@@ -160,3 +160,7 @@ path = "checks/install_request_owner.rs"
 [[test]]
 name = "contract_checks"
 path = "checks/contract_checks.rs"
+
+[[test]]
+name = "sub_assembly_contract"
+path = "checks/sub_assembly_contract.rs"

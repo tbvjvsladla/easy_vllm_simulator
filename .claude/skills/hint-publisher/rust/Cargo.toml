@@ -90,3 +90,7 @@ path = "checks/cli_cases.rs"
 [[test]]
 name = "contract_checks"
 path = "checks/contract_checks.rs"
+
+[[test]]
+name = "cli_usage_contract"
+path = "checks/cli_usage_contract.rs"
