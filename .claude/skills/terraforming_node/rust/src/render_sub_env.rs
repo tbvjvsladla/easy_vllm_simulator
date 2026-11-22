@@ -14,7 +14,7 @@
 //! runtime-block copies skip tracked `.py` files ([`is_retired_py`]); the explicit lists name launchers only
 //! (campaign tools, contract readers, the policy launchers `completion_gate.sh` / `evidence_publisher.sh` / `doc_naming.sh` /
 //! `topology_parity.sh`, node_blackbox, the hint-equip judge and the permission probe), and the crates they need
-//! (runtime-support, role-contract, parity, policy-gate, policy-publisher, hint-publisher, terraforming_node, and the owner
+//! (runtime-support, role-contract, policy-gate, policy-publisher, hint-publisher, terraforming_node, and the owner
 //! crates of the runtime blocks) are delivered with their path-dependency closure checked ([`assert_rust_path_closure`]).
 
 mod selftest;
@@ -84,7 +84,6 @@ pub const RUST_OWNER_MANIFESTS: [(&str, &str); 3] = [
 ];
 pub const SHARED_RUST_SUPPORT: &str = ".claude/rust/runtime-support";
 pub const ROLE_RUST_SUPPORT: &str = ".claude/rust/role-contract";
-pub const PARITY_RUST_TOOL: &str = ".claude/rust/parity";
 /// The terraforming_node Rust crate (launchers of the delivered terraforming programs + `rust_package_check`).
 pub const TERRAFORMING_RUST: &str = ".claude/skills/terraforming_node/rust";
 /// Policy crates the adversarial-benchmark crate path-depends on.
@@ -103,7 +102,7 @@ pub fn rust_only_inputs(name: &str) -> &'static [&'static str] {
 }
 /// `SHARED_RUST_LIBRARIES` (copy order).
 pub fn shared_rust_libraries() -> Vec<&'static str> {
-    let mut v = vec![SHARED_RUST_SUPPORT, ROLE_RUST_SUPPORT, PARITY_RUST_TOOL];
+    let mut v = vec![SHARED_RUST_SUPPORT, ROLE_RUST_SUPPORT];
     v.extend(POLICY_RUST_LIBRARIES);
     v.push(HINT_RUST_LIBRARY);
     v.push(TERRAFORMING_RUST);

@@ -434,9 +434,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
                 }
             }
         }
-        let parity_ok = isfile(&pj(&o, &format!("{PARITY_RUST_TOOL}/Cargo.toml")))
-            && isdir(&pj(&o, &format!("{PARITY_RUST_TOOL}/data")))
-            && isfile(&pj(&o, &format!("{PARITY_RUST_TOOL}/cases/s1.json")));
+        let parity_absent = !exists(&pj(&o, ".claude/rust/parity"));
         let refs = exists(&pj(&o, ".claude/skills/wiki-desk/reference/references.md"));
         let ref_ok = refs == want.iter().any(|w| w == "wiki-desk");
         let shared_rust_ok = shared_rust_libraries().iter().all(|s| isfile(&pj(&o, &format!("{s}/Cargo.toml"))));
@@ -570,7 +568,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
             && bench_ok
             && probe_ok
             && ronly_ok
-            && parity_ok
+            && parity_absent
             && !res_leak
             && sup_ok
             && never.is_empty();
