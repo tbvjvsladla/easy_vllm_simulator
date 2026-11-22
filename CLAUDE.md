@@ -39,11 +39,9 @@
   이어받을 사건이다. 다음 예산은 남은 작업·같은 단계의 실측·소진 원인·서브 제안에 따라 동적으로
   편성하며 같은 고정값을 기계적으로 반복하지 않는다. 이 예산 계약의 정본은 이 항목 한 곳이다.
 - **예산과 별개로 지키는 가드** — 사용자 중지·권한 거부·정체성 불일치·미해결 실행 상태의 가드는 별도로 지킨다.
-- 레이어 커플링: **prebuilt wheel 트랙에서는** 대상 vLLM 버전이 선언한 torch 버전과 NGC 컨테이너
-  베이스의 torch 빌드버전이 접두어 일치해야 한다(wheel `_C` 의 ABI 요건). source-build 트랙은 렌더가
-  torch 핀을 걷어내 NGC 베이스의 torch 를 그대로 쓰므로 이 접두어 불변식은 적용되지 않으며, 베이스
-  선택의 최종 중재는 어느 트랙이든 항상 스모크다. 빌드트랙(prebuilt wheel 대 소스빌드) 판정과 세대
-  경계·보강 원칙은 스킬 upstream-version-watch가 소유한다(상세·예시는 references.md).
+- 레이어 커플링: prebuilt wheel 트랙은 vLLM 이 선언한 torch 버전과 NGC 베이스의 torch 빌드버전이 접두어
+  일치해야 하고 source-build 트랙은 면제이며, 베이스 선택의 최종 중재는 어느 트랙이든 스모크다. 빌드트랙
+  판정과 면제 사유는 스킬 upstream-version-watch `references/resolve-and-render.md` 가 소유한다.
 - 이미지 네이밍: 이미지 하나가 모든 모델을 서빙한다(모델별로 이미지를 분기하지 않는다).
 - 산출물 통로: 빌드/렌더 산출물과 manifest 실값은 토폴로지별 산출물 디렉터리에 두어 단일/멀티 혼재를
   막는다. 통로는 체크아웃 브랜치가 선택하지만, 토폴로지 자체는 인터뷰로 결정한다(브랜치로 추론하지 않는다).
@@ -65,12 +63,10 @@
   다 돌면 사람에게 간다. 세션은 provider·노드·작업공간·역할·권한 선택에 결속되며, 다른 하네스로
   회전하면 네이티브 세션을 재사용하지 않고 캠페인 아티팩트로 인계한다.
   정본 `terraforming_node` SKILL.md §2.7.11(registry 미등재 규약 — `policy:` 접두 ✗).
-- 포크 의존은 상시화하지 않는다 — 포크 핀 앞에 자체 이식 칸을 두되 선판정 신호에 걸리면 건너뛴다
-  (policy:ARCH_WALL_VARIANT_LADDER · 절차는 workflow.md).
+- 포크 핀은 상시화하지 않고 앞에 자체 이식 칸을 둔다(policy:ARCH_WALL_VARIANT_LADDER · 절차는 workflow.md).
 - KV 캐시 이식성: policy:KV_ABSOLUTE_CLAMP_PORTABILITY.
 - 모델구동 런타임 패치: policy:RUNTIME_PATCH_NO_CARRY_FORWARD.
-- 모델별 서빙전략은 이전 모델의 전략과 완전히 달라질 수 있다 — carry-forward를 절대 하지 않는다. 정답은
-  모델·하드웨어 조합마다 참조-그라운디드로 재확정한다(사례는 references.md).
+- 모델별 서빙전략은 이전 모델에서 가져오지 않고 모델·하드웨어 조합마다 참조-그라운디드로 재확정한다(사례는 references.md).
 - 성능은 기능 스모크와 별개로 검증한다 — 적대적 벤치마크 게이트 없이 성능 "완료"를 선언하지 않는다
   (메커니즘·공식은 references.md, 절차는 스킬 adversarial-benchmark).
 - 성능 벤치마크는 종결 시 사람용 리포트(항상)와 재현성 인증서(통과 시만)를 자동 발행한다(스키마·상세는

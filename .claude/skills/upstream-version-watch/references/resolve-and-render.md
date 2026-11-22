@@ -61,6 +61,8 @@ bash scripts/resolve_build_track.sh --torch-pin <torch_pin> --topology <single|m
 - ①torch 핀: vLLM `pyproject.toml` `[build-system].requires` 에서 추출.
 - ②NGC 태그: `docker buildx imagetools inspect` 로 후보 태그의 `PYTORCH_BUILD_VERSION` 접두어를
   읽어 torch 핀과 매칭(skopeo 불필요). **접두어 매칭은 필요조건이지 충분조건 아님** — 스모크가 최종 중재자.
+  접두어 일치는 prebuilt wheel 트랙의 요건이다(wheel `_C` 의 ABI). source-build 트랙은 렌더가 torch 핀을 걷어내
+  NGC 베이스의 torch 를 그대로 쓰므로 이 불변식이 적용되지 않는다. 빌드트랙 판정과 세대 경계·보강 원칙은 ⑦이 소유한다.
 - ③wheel: 실제 Release 자산명에서 `cuXXX`·`manylinux_X_YY`·arch를 읽어 URL 구성(추측 금지).
 - ④deps: **wheel METADATA Requires-Dist가 정본**(requirements/common.txt엔 서버 deps·extra가 없어 누락 — 예 `fastapi[standard]`→uvloop). extra는 그대로 두어 pip가 transitive 해소(Option A).
   - **known-incompat 천장(불변식)**: regen 은 `KNOWN_INCOMPAT` 천장 테이블 적용 **후**가 정본 — 시간드리프트(upstream `>=` 가 최신으로 해소되며 깨진 고정 회귀)를 영속 차단한다(예 `fastapi<0.137.0` / vLLM #45596: 0.137 include_router 리팩터 × prometheus-instrumentator → /health 500). regen 마다 적용 override 를 **stdout·헤더에 표면화**해 게이트서 재평가/만료를 강제(전역-영속 핀의 역-드리프트 방지). `failure_patterns.yaml` 분류기가 사후 탐지하면 regen 이 예방으로 닫는다.

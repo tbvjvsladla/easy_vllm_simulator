@@ -51,7 +51,7 @@ S4 commit   → 스모크 통과분만 로컬 last-good 커밋
 
 - S2 runtime patch는 `validate_runtime_patch.sh`→materialize/arm→S3 순서이며 `policy:RUNTIME_PATCH_NO_CARRY_FORWARD`; 모델 triplet은 `policy:MODEL_TRIPLET_NO_SUB_PROPAGATION`; variant image/serve 입력은 `policy:VARIANT_IMAGE_BUILD_VS_SERVE_PLANE`을 따른다.
 - S3 모델 부재는 `policy:MODEL_ACQUISITION_TERNARY_GATE`; 모든 load/build/cleanup은 `policy:HOST_SAFETY_LAYERED_DEFENSE`; KV 산출은 `policy:KV_ABSOLUTE_CLAMP_PORTABILITY`. 실제 명령·health 판정·cleanup은 각 skill script가 소유한다.
-- S4 뒤 공유 빌딩블럭 동기화는 사람 질의로만 `.claude/skills/upstream-version-watch/scripts/sync_branches.sh`; hint 발행은 셀 단위(그 셀의 서빙·측정·문서 완료 후 · 제안 Y/N)이며 `policy:HINT_TAG_ACTIVATION_GATE`와 `.claude/skills/hint-publisher/scripts/hint.sh`(Rust)의 publish(기본 이름으로 스캐폴드 후 정지)→서사·이름 꼬리 저작→독립 사실 검증→continue(승인→이름 확정→린트→사실 검증 게이트→커밋(부모 = hint 브랜치 안내 커밋 · 브랜치 불이동)→봉인→이 태그 검증→태그 1개 push→카탈로그 파생·커밋) 순서만 허용한다(match 는 읽기 전용 · hint 브랜치 push 는 발행이 아니라 사람 승인 형식 전환 `branch-transition` 뿐).
+- S4 뒤 공유 빌딩블럭 동기화는 사람 질의로만 `.claude/skills/upstream-version-watch/scripts/sync_branches.sh`; hint 발행은 셀 단위(그 셀의 서빙·측정·문서 완료 후 · 제안 Y/N)이며 `policy:HINT_TAG_ACTIVATION_GATE`를 따른다. 발행 순서는 hint-publisher 스킬(`.claude/skills/hint-publisher/scripts/hint.sh`)이 소유하고 그 순서만 허용한다.
 
 ## 실패 라우팅
 
@@ -62,8 +62,8 @@ S4 commit   → 스모크 통과분만 로컬 last-good 커밋
 | NGC base mismatch | `resolve_ngc_tag.sh` + source-build owner | 후보 헤더/로그 증거→HITL→해소값 override→S3 |
 | stock-구조적-불가 | upstream arch variant owner | 아래 사다리·증거·승인 후 S3 |
 | 토폴로지 전용 실패(분산 런타임 등) | 특화헌법 §실패 라우팅이 owner 를 정한다 | 증거 보존→Model-C |
-| **lite ① 측정 경로 불성립**(`lite_verdict=measurement_path_failed` · lite/sweep exit 6 — 요청이 서버에 닿지 못함 · 측정기가 값을 못 냄) | 하네스 수리(`adversarial-benchmark` lite 실행기) | 하네스 결함 — 재빌드 ✗ · loop cap 차감 ✗ · GuideLLM·인증서 ✗. 판정 단일 권위 = lite raw `lite_verdict`(2026-09-29 · `plan_26092923`) |
-| **lite ② 서버 응답 실패**(`lite_verdict=server_failed` · lite/sweep exit 7 — 5xx·빈 출력·타임아웃·측정 중 서버 사망) | upstream(재빌드)·explorer(서빙전략) 재발동 — **제안까지 기계, 실행은 사람** | 실사용 불가 — 셀 기록 사유 `lite_server_failed`(classify_cell ← 이번 셀 lite raw) · 캠페인 셀이면 writer(`campaign_init --cell-set --lite-raw`)가 `reconciliation.charges[]` 1건(멱등 · 키 = raw measured_utc)과 `reentry: proposed` 를 적고 `--resume-brief` 가 "재발동 대기" 로 올린다 · explorer 는 같은 셀에서 cap = `--cap` − 차감 수(소진 = 트라이얼 없이 Model-C) · 사람 결정은 `--reentry-decide` 로 기록(진행 차단 ✗). cap 값의 소유는 explorer 뿐이다(셀 상태는 몇 번 썼나만 든다). α 서빙 직후 자동 핸드오프는 기록·보고만(헌법 트리거 절) · 2026-09-29 `plan_26092923_58_27` |
+| **lite ① 측정 경로 불성립**(`lite_verdict=measurement_path_failed` · exit 6) | 하네스 수리(`adversarial-benchmark` lite 실행기) | 하네스 결함 — 재빌드 ✗ · loop cap 차감 ✗ · GuideLLM·인증서 ✗. 판정 단일 권위 = lite raw `lite_verdict` |
+| **lite ② 서버 응답 실패**(`lite_verdict=server_failed` · exit 7) | upstream(재빌드)·explorer(서빙전략) 재발동 — **제안까지 기계, 실행은 사람** | 실사용 불가 — 셀 기록 사유 `lite_server_failed` · 캠페인 셀의 cap 차감과 재발동 제안 기록 절차는 adversarial-benchmark `references/lite-and-publication.md` §1 · cap 값의 소유는 explorer 뿐이다 |
 | **러너 평면 실패**(백엔드 한도·인증·미도달·바이너리 부재) | `terraforming_node` SKILL.md §2.7.11 | 회전 ≠ 예산 사건 · 판정은 `terminal_reason` 구조 신호 · 한 바퀴 소진 = 차단성 HITL |
 | unknown | 사람 | `{proposed_class,evidence}`만 제시; 승인 전 무행동 |
 | recipe 중 구조적 불가 발견 | recipe §5.5→upstream §3.6 | 공식 bump / 포크 SHA pin / 음성정직; cap 뒤 Model-C |
@@ -99,19 +99,13 @@ arch-wall은 단계를 건너뛰지 않는다: deps-패치 → 소스-게이트 
 > §escalation 으로 **핸드오프**한다. explorer 는 버전핀 변경·이미지 빌드를 **하지 않는다**. 왕복은
 > 발견 1회 → 소유 1회이며, 핑퐁이 생기면 그것은 owner 표가 아니라 증거가 부족한 것이다.
 
-- **위상 오배정의 실증**: 동일 게이트 완화를 런타임 `.pth`로 시도했으나 **vllm/ray 워커가 site-init을 안 타 불발**했고(발화 0회), 소스 패치는 전 프로세스에 균일하게 먹었다(`build_patches/30-mxfp4-triton-sm121.sh` 헤더). **런타임 슬롯은 "먹었는지"를 반드시 로그로 실증**하라.
+- **런타임 슬롯은 "먹었는지"를 반드시 로그로 실증**한다 — 위상을 틀리면 조용히 무효화된다(실증 사례는 upstream `references/source-build.md` §4.2).
 - **native lib 은 `patch.py` ✗**(Python 몽키패치 불가) · **소스 수정은 post 슬롯 ✗**(컴파일이 이미 끝났다).
-- ⚠ **`build_patches_src/` 는 미검증 슬롯이다** — 배관(Dockerfile 스탠자·순서·fail-loud 게이트)은 실제로 동작함이 확인됐으나(적용 92파일·무결성 검증 통과), **그 위에서 서빙에 성공한 사례가 아직 없다**(첫 사용 = `testlog_26080223`, 이식 3회 실패). 쓰는 사람이 **첫 검증자**이며, 실패해도 슬롯 탓인지 이식 내용 탓인지 먼저 갈라야 한다. 성공 사례가 나오면 이 표기를 지운다.
+- ⚠ **`build_patches_src/` 는 미검증 슬롯이다** — 서빙 성공 사례가 아직 없고, 쓰는 사람이 첫 검증자다(근거와 갈라 보는 법은 같은 절).
 
 ## 자체 이식 칸 — 착수 전 선판정
 
-포크 전체를 핀하기 전에 **참조 포크를 분석해 우리 빌드 패치안을 만든다**. 단 아래 신호에 걸리면 **착수하지 말고 포크 핀으로 간다**(2026-08-02 실증 — `testlog_26080223`):
-
-1. **PR 이 상위 스택 리팩터를 전제**하는가 — PR 델타 **밖** 파일이 PR 변경의 호출자/피호출자면 스택 경계가 갈라진다
-2. **되돌림 비율** — "드리프트 위에 얹힘"으로 제외해야 하는 파일이 많을수록 그 브랜치 상태에 깊이 묶여 있다
-3. **merge-base 거리** — 목표 태그↔merge-base 드리프트가 PR 델타보다 크게 우세하면 불리하다
-
-착수 시 검증 순서(비용 절감용이며 **가능성 판정은 못 한다**): merge-base 분리 → 버킷 분류 → 3-way → 이식후 심볼 triage → **pyflakes 기준선 대비 증분** → 부재 모듈 검사 → AST 시그니처 대조 → import 시험 → **서빙 스모크(유일한 중재자)**.
+포크 전체를 핀하기 전에 참조 포크를 분석해 우리 빌드 패치안을 만든다. 상위 스택 리팩터 전제·되돌림 비율·merge-base 거리 세 신호 중 하나에 걸리면 착수하지 말고 포크 핀으로 간다. 신호 정의와 착수 시 검증 순서는 upstream `references/source-build.md` §5.1이 소유한다.
 
 ## 메인↔서브 노드 제어 — 정본은 `terraforming_node` SKILL.md §2.7
 

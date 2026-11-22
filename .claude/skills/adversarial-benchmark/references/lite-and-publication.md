@@ -46,6 +46,11 @@
   재스캔 금지"(A2A 경계)와 **다른 평면**이다. 서브 probe 실패 시 graceful — 마스터 단독 + 실패 음성정직 표기.
 - **down 시나리오**: "테스트만 하고 down" 케이스도 serve → **lite 수행** → 결과 표시 → down(라이브 엔드포인트가 있는 동안 측정).
   용처 매뉴얼은 생략(recipe-explorer 소관).
+- **lite ② 캠페인 셀 기록(workflow.md §실패 라우팅에서 이동)**: 셀 기록 사유 `lite_server_failed`는 classify_cell 이 이번 셀 lite raw 에서 읽는다.
+  캠페인 셀이면 writer(`campaign_init --cell-set --lite-raw`)가 `reconciliation.charges[]` 1건(멱등 · 키 = raw measured_utc)과
+  `reentry: proposed` 를 적고 `--resume-brief` 가 "재발동 대기"로 올린다. explorer 는 같은 셀에서 cap = `--cap` − 차감 수로 돌며
+  소진되면 트라이얼 없이 Model-C 로 간다. 사람 결정은 `--reentry-decide` 로 기록하고 진행을 막지 않는다. cap 값의 소유는 explorer 뿐이고
+  셀 상태는 몇 번 썼나만 든다. α 서빙 직후 자동 핸드오프는 기록·보고만 한다(2026-09-29 `plan_26092923_58_27`).
 - **경량 리포트 발행(`--publish-report` · 2026-09-14 · `plan_26091407` §4.5 · 사용자 결정 Q4·Q10)**: lite 만 잰 셀도 hint 를
   낸다. 그 hint(`hint_map_only`)가 바인딩할 문서를 `lite_bench.sh <config> … --publish-report` 의 종결부가
   `render_report.sh --lite-only --lite-raw-json <raw>` 로 발행한다 — `docs/benchmark/bench_report_<YYMMDDHH>[_MM_SS]_<model>_<gpu>_<vllm>.md`
