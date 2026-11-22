@@ -31,10 +31,10 @@ fn shown(violations: &[Violation]) -> String {
 }
 
 #[test]
-fn the_tracked_registry_is_a_version_3_document() {
+fn the_tracked_registry_is_a_version_4_document() {
     let doc = registry();
     let PyValue::Dict(top) = &doc else { panic!("the registry is an object") };
-    assert!(top.get("schema_version").is_some_and(|v| v.equals_int(&3.into())), "schema_version is not 3");
+    assert!(top.get("schema_version").is_some_and(|v| v.equals_int(&4.into())), "schema_version is not 4");
     let violations = schema_violations(&doc, &schema());
     assert!(violations.is_empty(), "{}", shown(&violations));
 }

@@ -1,7 +1,7 @@
 //! Goldens of the original Python predicates (captured by `checks/capture_goldens.sh` [retired with the originals · frozen · plan_26111717]; nothing here runs Python):
-//!   * the real tree: the original's verdict is PASS for all 79 clauses -> every ported clause passes here too, the
-//!     JSON payload of the ported set is byte-identical to the original's PASS payload, the mapping equals the real
-//!     registry's clause ids, and every clause that is not ported is reported as a failure (never a silent pass);
+//!   * the real tree (derived from the registry, no frozen verdict is compared): every ported clause passes, the mapping
+//!     equals the registry clauses that admit the predicate evidence kind, the payload says PASS / failed_count 0 /
+//!     predicate_count = that clause count, and every clause that is not ported is reported as a failure (never a silent pass);
 //!   * negative controls: each mutation of `checks/data/mutations.json`, applied to a copy of the tracked tree, makes
 //!     the targeted clause fail with exactly the original's `<Class>: <message>` (or, for the unittest suites, fails
 //!     the targeted test case with exit code 1).
@@ -78,24 +78,28 @@ fn run_clause(clause: &str) -> Option<String> {
 fn goldens() {
     std::env::set_var("POLICY_PREDICATES_REPO", repo());
 
-    // ---- real tree
-    let orig = load("orig_verdict.json");
-    let orig_stdout = s(get(&orig, "stdout"));
-    assert!(orig_stdout.contains("\"verdict\": \"PASS\""), "the golden is the original's PASS verdict");
+    // ---- real tree: the contract is derived from the registry (decision 27a / Q4), not from a frozen verdict
     let entries = claims::predicates();
-    assert_eq!(entries.len(), claims::EXPECTED_PREDICATES);
+    let admitted = claims::registry_predicate_clause_ids().unwrap();
     let ids: std::collections::BTreeSet<String> = entries.iter().map(|e| e.clause_id.to_string()).collect();
-    assert_eq!(ids, claims::registry_clause_ids().unwrap(), "mapping must equal the real registry clause ids");
+    assert_eq!(ids, admitted, "mapping must equal the registry clauses that admit the predicate kind");
+    assert_eq!(entries.len(), admitted.len());
     let ported: Vec<String> = entries.iter().filter(|e| matches!(e.imp, Impl::Ported(_))).map(|e| e.clause_id.to_string()).collect();
     let (payload, code) = claims::run_all(&ported);
-    assert_eq!(code, 0, "every ported clause passes on the real tree, as in the original: {payload}");
-    assert_eq!(format!("{payload}\n"), orig_stdout, "the PASS payload is byte-identical to the original's");
+    assert_eq!(code, 0, "every ported clause passes on the real tree: {payload}");
     let (full, full_code) = claims::run_all(&[]);
     let not_ported = entries.len() - ported.len();
+    let derived_pass = |text: &str| {
+        assert!(text.contains("\"verdict\": \"PASS\""), "{text}");
+        assert!(text.contains("\"failed_count\": 0,"), "{text}");
+        assert!(text.contains("\"failures\": [],"), "{text}");
+        assert!(text.contains(&format!("\"predicate_count\": {},", admitted.len())), "{text}");
+    };
+    derived_pass(&payload);
     if not_ported == 0 {
-        // Every clause is native: the full run is the original's full PASS verdict, byte for byte.
+        // Every clause is native: the full run passes the same derived facts (count = registry predicate-admitting clauses).
         assert_eq!(full_code, 0, "{full}");
-        assert_eq!(format!("{full}\n"), orig_stdout, "the full PASS payload is byte-identical to the original's");
+        derived_pass(&full);
     } else {
         assert_eq!(full_code, 1, "not-ported clauses must fail closed");
         assert!(full.contains(&format!("\"failed_count\": {not_ported},")), "{full}");

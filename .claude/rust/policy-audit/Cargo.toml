@@ -42,6 +42,10 @@ path = "checks/schema_v3_checks.rs"
 name = "contract_checks"
 path = "checks/contract_checks.rs"
 
+[[test]]
+name = "evidence_kinds_checks"
+path = "checks/evidence_kinds_checks.rs"
+
 [dependencies]
 agent-runtime-support = { path = "../runtime-support" }
 upstream-runtime = { path = "../../skills/upstream-version-watch/rust/runtime" }

@@ -120,9 +120,6 @@ pub fn predicates() -> Vec<Entry> {
     ]
 }
 
-/// The registry predicate count tripwire (`len(PREDICATES) != 79`).
-pub const EXPECTED_PREDICATES: usize = 79;
-
 /// The Rust sources of the ported predicates (the structural "direct explicit requirement" check reads them, as the
 /// original reads `inspect.getsource(fn)`).
 const SOURCES: [&str; 8] = [
@@ -149,17 +146,21 @@ pub fn direct_requires(name: &str) -> Option<usize> {
     None
 }
 
-/// `_load_real_registry_clause_ids()`.
-pub fn registry_clause_ids() -> R<std::collections::BTreeSet<String>> {
+/// The clause ids whose registry entry admits the `predicate` evidence kind (`allowed_evidence_kinds`) -- the set the
+/// mapping above must equal. The count is whatever the registry says: no number is kept here, and a clause that stops
+/// admitting `predicate` leaves the set together with its mapping entry. A clause without an explicit
+/// `allowed_evidence_kinds` is an error (the schema requires it; this reader does not default it).
+pub fn registry_predicate_clause_ids() -> R<std::collections::BTreeSet<String>> {
     use crate::support::*;
     let doc = json_load(".claude/policies/registry.yaml")?;
     let mut out = std::collections::BTreeSet::new();
     for p in jlist(jget(&doc, "policies")?) {
-        if let Ok(clauses) = jget(&p, "clauses") {
-            for c in jlist(clauses) {
-                if let Some(id) = jget(&c, "clause_id").ok().and_then(jstr) {
-                    out.insert(id);
-                }
+        let Ok(clauses) = jget(&p, "clauses") else { continue };
+        for c in jlist(clauses) {
+            let Some(id) = jget(&c, "clause_id").ok().and_then(jstr) else { continue };
+            let kinds = jget(&c, "allowed_evidence_kinds")?;
+            if jlist(kinds).iter().any(|k| jstr(k).as_deref() == Some("predicate")) {
+                out.insert(id);
             }
         }
     }
@@ -198,10 +199,10 @@ fn run_one(e: &Entry) -> Option<Failure> {
 pub fn run_all(only: &[String]) -> (String, i32) {
     let entries = predicates();
     let mut failures: Vec<Failure> = Vec::new();
-    match registry_clause_ids() {
+    match registry_predicate_clause_ids() {
         Ok(ids) => {
             let mine: std::collections::BTreeSet<String> = entries.iter().map(|e| e.clause_id.to_string()).collect();
-            if entries.len() != EXPECTED_PREDICATES || mine != ids {
+            if entries.len() != ids.len() || mine != ids {
                 failures.push(Failure { clause_id: "__mapping__".into(), error: format!("predicate/registry mismatch predicates={} registry={}", entries.len(), ids.len()), tails: None });
             }
         }

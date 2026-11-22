@@ -14,7 +14,7 @@ pub mod value;
 
 pub use registry::{
     check_removal_eligibility, check_removal_full, citation_violations, claim_binding_violations,
-    clause_executable_evidence_violations, compute_contract_tree_sha256, evaluate_lifecycle, evidence_structural_violations,
+    clause_allowed_kinds, clause_executable_evidence_violations, evaluate_lifecycle, evidence_structural_violations,
     git_available, resolve_evidence_path, safe_load_json_object, scan_policy_citations, schema_meta_violations, schema_violations,
     Violation,
 };

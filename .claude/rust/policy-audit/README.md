@@ -22,8 +22,8 @@ launcher and the repository root is derived from the same directory); a missing 
 - `evaluate_lifecycle(doc, repo_root, Option<claim_bindings>)`,
   `claim_binding_violations(policies, claim_bindings)`, `evidence_structural_violations`, `clause_executable_evidence_violations`
 - `arch_variant_contract_violations(repo_root)`, `git_available(repo_root)` (`_git_available`), `resolve_evidence_path`
-- `schema_meta_violations`, `schema_violations`, `safe_load_json_object`, `compute_contract_tree_sha256`,
-  `check_removal_eligibility`, `check_removal_full`, `extract_assertion_ids`
+- `schema_meta_violations`, `schema_violations`, `safe_load_json_object`, `clause_allowed_kinds`,
+  `check_removal_eligibility(policy, repo_root)`, `check_removal_full`, `extract_assertion_ids`
 - `self_test(repo_root)` (`policy_registry._self_test`)
 - No date rule, and no verdict reads the clock (h20, 2026-11-19): the review-cycle state machine, the 90-day rules, the date-chronology rules and
   `--as-of` are gone; the registry fields they read (`added_at`, `last_reproduced`, `review`) left the schema (v3).
@@ -43,8 +43,20 @@ launcher and the repository root is derived from the same directory); a missing 
   (`upstream_runtime::slave_forward::candidates`) instead of importing `slave_forward.py`; it still requires the owner files
   to exist (the original's "cannot judge" gate): the multi compose template and `arch::SLAVE_FORWARD_REL`, which now names the
   upstream Rust module `.claude/skills/upstream-version-watch/rust/runtime/src/slave_forward.rs` (the deleted `slave_forward.py` became it plus `slave_forward.sh`).
-- The contract-tree digest hashes the bytes of the validator source, now `.claude/rust/policy-audit/src/registry.rs`
-  (`CONTRACT_SCRIPT_REL`; the original hashed its own `policy_registry.py`). No policy carries a removal artifact, so no stored digest depends on the old input.
+- **Removal eligibility reads no digest** (decision 27a, 2026-11-22): the contract-tree digest (`tree_sha256`) and its
+  helpers are gone. A removal artifact must be a tracked JSON object with this policy's `policy_id` and `result: PASS`;
+  every other field, a legacy `tree_sha256` included, is ignored (no policy carries a removal artifact, so nothing stored
+  depends on the old input).
+- **Evidence kinds (schema version 4)**: a clause declares `allowed_evidence_kinds` (`file`, `predicate`, `approval`,
+  `e2e_step`) and `protected` (a mark only; no rule keys on it). A file entry `{path, supports, assertion_ids}` keeps every
+  git-native check; a non-file entry `{kind, ref, supports}` (kind `approval` | `e2e_step`) gets only the grammar of `ref`
+  (`<campaign-id>:h<n>`; `<single|multi>:<step>:<40-hex commit>`, or `<single|multi>:hint:<hint/... tag>` for the hint step;
+  no pending notation, no skill path) and the admitted-kind check -- existence is the verification gate's judgement. An entry
+  must be of a kind its clause admits (a file entry is `predicate` for the clause whose dedicated predicate it is, else
+  `file`); the dedicated predicate is required only of a clause that admits `predicate`. `claim_bindings.json` stays the
+  ledger of file tuples: a clause supported only by non-file evidence has no key in it. A clause document without
+  `allowed_evidence_kinds` (never schema-valid at version 4) is judged as admitting `file` and `predicate`, so older fixtures
+  keep their verdicts.
 - `--self-test`'s OK fixture cites `.claude/rust/runtime-support/src/schema.rs :: validate_against_schema` (tracked Rust)
   instead of `policy_registry.py :: evaluate_lifecycle`, so it survives the deletion of the Python original.
 - `harness_verify` runs its stages through the Rust launchers (`policy_registry.sh verify`, `runtime_selftest.sh`,
@@ -62,8 +74,11 @@ launcher and the repository root is derived from the same directory); a missing 
   cases whose output changed when the date rules and `--as-of` were removed, and the cases added after that, are
   recorded from the Rust launchers (`checks/run_case.sh <case dir> <out dir> rust`).
   Fixtures are git repos built from commit `b1f3563e`'s blobs or literal text (helpers in `checks/fixture_lib.sh`).
-- `schema_v3_checks` — the tracked schema accepts the tracked registry (version 3) and refuses the version-2 fields
+- `schema_v3_checks` — the tracked schema accepts the tracked registry (version 4) and refuses the version-2 fields
   `added_at`, `last_reproduced`, `review` and `schema_version` 2.
+- `evidence_kinds_checks` — contract tests of the version-4 evidence shape (accepted/refused non-file evidence, admitted
+  kinds, the predicate rule, claim_bindings closure), the registry-derived predicate set, the removal artifact without a
+  digest, and the key lines of `--help` (fixtures are built inside the tests).
 - `citations_golden` — `scan_policy_citations` / `citation_violations` vs. `checks/data/citations.json`
   (frozen — capture tool retired).
 - `harness_checks` — stage order / exit-code mapping with fake stage launchers.

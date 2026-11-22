@@ -54,9 +54,18 @@ Design (cycle2):
     rest of the registry being invalid. Only once the WHOLE registry is clean does the selected
     policy's own removal_evidence get checked: its `path` must resolve through the same
     manifest+digest+symlink gate, and the JSON artifact it points to must be a structured
-    contract/E2E-PASS record containing this policy's own policy_id, a PASS result and a
-    well-formed tree_sha256 -- never a bare status literal plus an arbitrary
-    allowlisted source file (cycle1's exact reviewer-reported tautology).
+    contract/E2E-PASS record containing this policy's own policy_id and a PASS result --
+    never a bare status literal plus an arbitrary allowlisted source file (cycle1's exact
+    reviewer-reported tautology). No digest of the contract tree is required or read: git
+    holds those bytes (2026-11-22, decision 27a); any other field of the artifact is ignored.
+  - Evidence kinds (schema version 4): every clause declares the evidence kinds it admits
+    (`allowed_evidence_kinds`: file, predicate, approval, e2e_step) and whether it is on the
+    protected list (`protected`, a shape-checked mark only). A file entry {path, supports,
+    assertion_ids} keeps every check above; a non-file entry {kind, ref, supports} (kind
+    approval or e2e_step) gets only a shape check of `ref` and the admitted-kind check --
+    its existence and meaning are judged by the verification gate, not here. Every entry
+    must be of a kind its clause admits, and the dedicated predicate is required only of a
+    clause that admits `predicate`.
   - CLI hardening (cycle2 fix): every JSON file this module reads (registry, schema, evidence
     manifest, removal artifact) goes through one safe loader that catches OSError, UnicodeError,
     and json.JSONDecodeError, and validates the parsed root is a JSON object (dict) before any

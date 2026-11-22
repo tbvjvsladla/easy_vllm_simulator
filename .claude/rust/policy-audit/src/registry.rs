@@ -8,16 +8,12 @@ use crate::value::*;
 use agent_runtime_support::pyjson;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub const ENVELOPE_SCHEMA_VERSION: i64 = 2;
 pub const CLAIM_BINDINGS_REL: &str = ".claude/policies/claim_bindings.json";
-/// The validator source whose bytes enter the contract-tree digest (`compute_contract_tree_sha256`).
-pub const CONTRACT_SCRIPT_REL: &str = ".claude/rust/policy-audit/src/registry.rs";
-
 /// Directory of the claim predicates port; a clause's dedicated predicate lives in one of its `claims*.rs` files.
 pub const CLAIM_PREDICATES_SRC_DIR: &str = ".claude/rust/policy-predicates/src/";
 
@@ -28,7 +24,19 @@ pub fn is_claim_predicate_source(path: &str) -> bool {
         None => false,
     }
 }
-const CONTRACT_TREE_SCOPE: &str = ".claude";
+/// The closed set of evidence kinds a clause may admit (`allowed_evidence_kinds`).
+pub const EVIDENCE_KINDS: [&str; 4] = ["file", "predicate", "approval", "e2e_step"];
+/// The kinds of a non-file evidence entry (`{kind, ref, supports}`).
+pub const NONFILE_KINDS: [&str; 2] = ["approval", "e2e_step"];
+/// What a clause admits when its document carries no `allowed_evidence_kinds` at all (a schema-version-3 document that
+/// never passed the version-4 schema). The version-4 schema makes the field required, so a current registry cannot
+/// reach this default; it exists so older fixtures judge the same as before.
+const LEGACY_ALLOWED_KINDS: [&str; 2] = ["file", "predicate"];
+const E2E_TOPOLOGIES: [&str; 2] = ["single", "multi"];
+/// A ref component that names a not-yet-happened event. Pending state lives in the verification gate's ledger only.
+const PENDING_TOKENS: [&str; 4] = ["pending", "tbd", "todo", "대기"];
+/// The e2e_step step whose ref is a pushed tag rather than a commit address.
+const E2E_HINT_STEP: &str = "hint";
 const LAZY_PLACEHOLDERS: &[&str] = &["", "tbd", "todo", "unknown", "n/a", "na", "none"];
 const MIN_SUBSTANTIVE_LEN: usize = 40;
 const MIN_SUBSTANTIVE_WORDS: usize = 6;
@@ -705,11 +713,116 @@ fn clause_id_set(p: &PyValue) -> Vec<PyValue> {
     out
 }
 
+/// The evidence kinds `clause` admits. A missing `allowed_evidence_kinds` is the legacy default (see `LEGACY_ALLOWED_KINDS`);
+/// a present one is read as given (the schema owns its shape).
+pub fn clause_allowed_kinds(clause: &PyValue) -> Vec<String> {
+    if !has(clause, "allowed_evidence_kinds") {
+        return LEGACY_ALLOWED_KINDS.iter().map(|k| k.to_string()).collect();
+    }
+    or_items(get(clause, "allowed_evidence_kinds")).iter().filter_map(as_str).collect()
+}
+
+fn clause_of<'a>(clauses: &'a [PyValue], cid: &PyValue) -> Option<&'a PyValue> {
+    clauses.iter().find(|c| is_dict(c) && get(c, "clause_id") == cid)
+}
+
+/// A non-file evidence entry is recognised by carrying a `kind`.
+pub fn is_nonfile_evidence(entry: &PyValue) -> bool {
+    has(entry, "kind")
+}
+
+/// The kind a FILE entry has for one clause it supports: `predicate` when it is that clause's dedicated predicate (a claim
+/// predicate source naming `predicate_<clause id>`), else `file`.
+fn file_entry_kind(entry: &PyValue, cid: &str) -> &'static str {
+    let want = format!("predicate_{}", cid.replace('.', "_"));
+    let named = or_items(get(entry, "assertion_ids")).iter().any(|a| as_str(a).as_deref() == Some(want.as_str()));
+    if named && as_str(get(entry, "path")).as_deref().map_or(false, is_claim_predicate_source) {
+        "predicate"
+    } else {
+        "file"
+    }
+}
+
+fn is_campaign_id(s: &str) -> bool {
+    let mut it = s.chars();
+    matches!(it.next(), Some(c) if c.is_ascii_alphanumeric()) && it.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn is_positive_decimal(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with('0') && s.chars().all(|c| c.is_ascii_digit())
+}
+
+fn is_step_name(s: &str) -> bool {
+    let mut it = s.chars();
+    matches!(it.next(), Some(c) if c.is_ascii_lowercase()) && it.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+fn is_commit_address(s: &str) -> bool {
+    s.len() == 40 && s.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+}
+
+/// `hint/<one or more path segments>`: a pushed tag of the hint namespace.
+fn is_hint_tag(s: &str) -> bool {
+    match s.strip_prefix("hint/") {
+        Some(rest) => {
+            !rest.is_empty()
+                && rest.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != ".." && seg.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+')))
+        }
+        None => false,
+    }
+}
+
+/// The skill-tree path marker, spelled in two pieces so this source is not itself read as a base-to-skill edge.
+fn skill_path_marker() -> String {
+    format!("{}{}", "skills", "/")
+}
+
+/// The shape of a non-file `ref`: `(reason_code, message)` of the first rule it breaks, `None` when it is well formed.
+/// Only the grammar is judged -- whether the approval or the step exists is the verification gate's question.
+pub fn nonfile_ref_problem(kind: &str, reference: &str) -> Option<(&'static str, String)> {
+    if reference.to_lowercase().contains(&skill_path_marker()) {
+        return Some(("EVIDENCE_REF_SKILL_PATH", format!("ref {} names a skill path; a non-file ref is an identifier, not a path", r(reference))));
+    }
+    if reference.split(':').any(|part| PENDING_TOKENS.contains(&part.to_lowercase().as_str())) {
+        return Some((
+            "EVIDENCE_REF_PENDING",
+            format!("ref {} is a pending notation; a registry ref names an event that happened (pending state lives in the verification ledger only)", r(reference)),
+        ));
+    }
+    let parts: Vec<&str> = reference.split(':').collect();
+    match kind {
+        "approval" => {
+            let ok = parts.len() == 2 && is_campaign_id(parts[0]) && parts[1].strip_prefix('h').map_or(false, is_positive_decimal);
+            if ok {
+                None
+            } else {
+                Some(("EVIDENCE_REF_GRAMMAR", format!("approval ref {} is not <campaign-id>:h<n>", r(reference))))
+            }
+        }
+        "e2e_step" => {
+            let ok = parts.len() == 3
+                && E2E_TOPOLOGIES.contains(&parts[0])
+                && is_step_name(parts[1])
+                && if parts[1] == E2E_HINT_STEP { is_hint_tag(parts[2]) } else { is_commit_address(parts[2]) };
+            if ok {
+                None
+            } else {
+                Some((
+                    "EVIDENCE_REF_GRAMMAR",
+                    format!("e2e_step ref {} is not <single|multi>:<step>:<40-hex commit>, nor <single|multi>:hint:<hint/... tag>", r(reference)),
+                ))
+            }
+        }
+        _ => Some(("EVIDENCE_KIND_INVALID", format!("kind {} is not one of {}", r(kind), list_repr(NONFILE_KINDS.to_vec())))),
+    }
+}
+
 pub fn evidence_structural_violations(policies: &[PyValue], repo_root: &Path) -> Vec<Violation> {
     let mut out = Vec::new();
     for p in policies {
         let pid = get(p, "policy_id");
         let clause_ids = clause_id_set(p);
+        let clauses: Vec<PyValue> = or_items(get(p, "clauses"));
         let evidence = or_items(get(p, "evidence"));
         if evidence.is_empty() {
             out.push(Violation::new("EVIDENCE_EMPTY", "no evidence entries at all").pid(pid).path_s(pol_path(pid, ".evidence")));
@@ -719,8 +832,51 @@ pub fn evidence_structural_violations(policies: &[PyValue], repo_root: &Path) ->
             if !is_dict(e) {
                 continue;
             }
-            let path = get(e, "path");
             let supports = or_items(get(e, "supports"));
+            if is_nonfile_evidence(e) {
+                let kind = as_str(get(e, "kind")).unwrap_or_default();
+                let reference = as_str(get(e, "ref")).unwrap_or_default();
+                let label = s(&format!("{kind}:{reference}"));
+                if has(e, "path") || has(e, "assertion_ids") {
+                    out.push(Violation::new("EVIDENCE_NONFILE_HAS_FILE_FIELDS", "a non-file evidence entry carries path/assertion_ids; those belong to a file entry").pid(pid).path(&label));
+                }
+                if !NONFILE_KINDS.contains(&kind.as_str()) {
+                    out.push(Violation::new("EVIDENCE_KIND_INVALID", format!("kind {} is not one of {}", r(&kind), list_repr(NONFILE_KINDS.to_vec()))).pid(pid).path(&label));
+                } else if let Some((code, msg)) = nonfile_ref_problem(&kind, &reference) {
+                    out.push(Violation::new(code, msg).pid(pid).path(&label));
+                }
+                for cid in &supports {
+                    match clause_of(&clauses, cid) {
+                        None => out.push(
+                            Violation::new("EVIDENCE_DANGLING_CLAUSE_REF", format!("supports references clause_id {} which this policy does not declare", cid.repr()))
+                                .pid(pid)
+                                .cid(cid)
+                                .path(&label),
+                        ),
+                        Some(c) => {
+                            if !clause_allowed_kinds(c).iter().any(|k| *k == kind) {
+                                out.push(
+                                    Violation::new(
+                                        "EVIDENCE_KIND_NOT_ALLOWED",
+                                        format!("clause {} does not admit evidence kind {} (it admits {})", cid.repr(), r(&kind), list_repr(clause_allowed_kinds(c))),
+                                    )
+                                    .pid(pid)
+                                    .cid(cid)
+                                    .path(&label),
+                                );
+                            }
+                            if !supported.contains(cid) {
+                                supported.push(cid.clone());
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            let path = get(e, "path");
+            if has(e, "ref") {
+                out.push(Violation::new("EVIDENCE_FILE_HAS_NONFILE_FIELDS", "a file evidence entry carries a ref; a ref belongs to a non-file entry (one with a kind)").pid(pid).path(path));
+            }
             let assertion_ids = or_items(get(e, "assertion_ids"));
             let status = resolve_evidence_path(repo_root, path);
             if status != "ok" {
@@ -761,8 +917,24 @@ pub fn evidence_structural_violations(policies: &[PyValue], repo_root: &Path) ->
                             .cid(cid)
                             .path(path),
                     );
-                } else if !supported.contains(cid) {
-                    supported.push(cid.clone());
+                } else {
+                    if let (Some(c), Some(cid_s)) = (clause_of(&clauses, cid), as_str(cid)) {
+                        let kind = file_entry_kind(e, &cid_s);
+                        if !clause_allowed_kinds(c).iter().any(|k| k == kind) {
+                            out.push(
+                                Violation::new(
+                                    "EVIDENCE_KIND_NOT_ALLOWED",
+                                    format!("clause {} does not admit evidence kind {} (it admits {})", cid.repr(), r(kind), list_repr(clause_allowed_kinds(c))),
+                                )
+                                .pid(pid)
+                                .cid(cid)
+                                .path(path),
+                            );
+                        }
+                    }
+                    if !supported.contains(cid) {
+                        supported.push(cid.clone());
+                    }
                 }
             }
         }
@@ -834,6 +1006,23 @@ fn tup_list_repr(v: &[Tup]) -> String {
     PyValue::List(v.iter().map(|(a, b)| PyValue::Tuple(vec![a.clone(), b.clone()])).collect()).repr()
 }
 
+/// A clause every supporting entry of which is non-file (and at least one exists) has no path/assertion tuple to bind:
+/// claim_bindings is the ledger of file tuples, so such a clause has no key there. A clause with no entry at all keeps
+/// its key (that gap is `CLAUSE_WITHOUT_EVIDENCE`'s to report, as before).
+fn clause_has_only_nonfile_evidence(p: &PyValue, cid: &PyValue) -> bool {
+    let (mut file, mut nonfile) = (false, false);
+    for e in or_items(get(p, "evidence")) {
+        if is_dict(&e) && or_items(get(&e, "supports")).contains(cid) {
+            if is_nonfile_evidence(&e) {
+                nonfile = true;
+            } else {
+                file = true;
+            }
+        }
+    }
+    nonfile && !file
+}
+
 pub fn claim_binding_violations(policies: &[PyValue], claim_bindings: &PyValue) -> Vec<Violation> {
     let mut canonical: BTreeSet<String> = BTreeSet::new();
     for p in policies {
@@ -845,7 +1034,7 @@ pub fn claim_binding_violations(policies: &[PyValue], claim_bindings: &PyValue) 
                 continue;
             }
             if let Some(id) = as_str(get(&c, "clause_id")) {
-                if !id.starts_with("TEST_") {
+                if !id.starts_with("TEST_") && !clause_has_only_nonfile_evidence(p, get(&c, "clause_id")) {
                     canonical.insert(id);
                 }
             }
@@ -926,7 +1115,7 @@ pub fn claim_binding_violations(policies: &[PyValue], claim_bindings: &PyValue) 
         let clause_ids = clause_id_set(p);
         let mut actual: Vec<(PyValue, Vec<Tup>)> = clause_ids.iter().map(|c| (c.clone(), Vec::new())).collect();
         for e in or_items(get(p, "evidence")) {
-            if !is_dict(&e) {
+            if !is_dict(&e) || is_nonfile_evidence(&e) {
                 continue;
             }
             let path = get(&e, "path").clone();
@@ -981,7 +1170,8 @@ pub fn claim_binding_violations(policies: &[PyValue], claim_bindings: &PyValue) 
                 );
                 continue;
             }
-            if !cid_s.starts_with("TEST_") {
+            let admits_predicate = or_items(get(p, "clauses")).iter().find(|c| is_dict(c) && get(c, "clause_id") == &cid).map_or(false, |c| clause_allowed_kinds(c).iter().any(|k| k == "predicate"));
+            if !cid_s.starts_with("TEST_") && admits_predicate {
                 let want_id = format!("predicate_{}", cid_s.replace('.', "_"));
                 let found = act.iter().any(|(p, a)| {
                     as_str(a).as_deref() == Some(want_id.as_str()) && as_str(p).as_deref().map_or(false, is_claim_predicate_source)
@@ -1026,51 +1216,6 @@ pub fn evaluate_lifecycle(doc: &PyValue, repo_root: &Path, claim_bindings: Optio
     out
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn git_contract_tree_digest(repo_root: &Path, exclude: &BTreeSet<String>) -> String {
-    if !git_inside_work_tree(repo_root) {
-        return "unavailable".into();
-    }
-    let Some(o) = git(repo_root, &["ls-tree", "-r", "-z", "HEAD", "--", CONTRACT_TREE_SCOPE]) else { return "unavailable".into() };
-    if o.status.code() != Some(0) {
-        return "unavailable".into();
-    }
-    let text = String::from_utf8_lossy(&o.stdout).into_owned();
-    let mut lines: Vec<String> = Vec::new();
-    for record in text.split('\0') {
-        if record.is_empty() {
-            continue;
-        }
-        let (meta, path) = record.split_once('\t').unwrap_or((record, ""));
-        let fields: Vec<&str> = meta.split(is_py_ws).filter(|x| !x.is_empty()).collect();
-        if fields.len() < 3 || path.is_empty() || exclude.contains(path) {
-            continue;
-        }
-        lines.push(format!("{} {path}", fields[2]));
-    }
-    lines.sort();
-    sha256_hex(lines.join("\n").as_bytes())
-}
-
-pub fn compute_contract_tree_sha256(doc: &PyValue, schema: &PyValue, claim_bindings: &PyValue, repo_root: &Path, selected_artifact: Option<&str>) -> String {
-    let exclude: BTreeSet<String> = selected_artifact.map(|x| x.to_string()).into_iter().collect();
-    let script = std::fs::read(repo_root.join(CONTRACT_SCRIPT_REL)).unwrap_or_default();
-    let mut parts = vec![
-        format!("registry:{}", sha256_hex(&dumps_sorted_unicode(doc))),
-        format!("schema:{}", sha256_hex(&dumps_sorted_unicode(schema))),
-        format!("claim_bindings:{}", sha256_hex(&dumps_sorted_unicode(claim_bindings))),
-        format!("git_tree:{}", git_contract_tree_digest(repo_root, &exclude)),
-        format!("policy_registry.sh:{}", sha256_hex(&script)),
-    ];
-    parts.sort();
-    sha256_hex(parts.join("\n").as_bytes())
-}
-
 fn load_removal_artifact(repo_root: &Path, rel: &PyValue) -> Result<PyValue, &'static str> {
     let status = resolve_evidence_path(repo_root, rel);
     if status != "ok" {
@@ -1079,17 +1224,9 @@ fn load_removal_artifact(repo_root: &Path, rel: &PyValue) -> Result<PyValue, &'s
     safe_load_json_object(&repo_root.join(as_str(rel).unwrap_or_default()), "REMOVAL_EVIDENCE_ARTIFACT").map_err(|_| "REMOVAL_EVIDENCE_ARTIFACT_UNREADABLE")
 }
 
-fn is_tree_sha(v: &PyValue) -> bool {
-    match as_str(v) {
-        Some(t) => {
-            let t = strip_one_nl(&t);
-            t.len() == 64 && t.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
-        }
-        None => false,
-    }
-}
-
-pub fn check_removal_eligibility(policy: &PyValue, repo_root: &Path, expected_tree: Option<&str>) -> Vec<Violation> {
+/// Removal eligibility of one retired policy. The removal artifact must be a tracked JSON object naming this policy and
+/// carrying `result: PASS`; no other field is read (a legacy `tree_sha256` in it is ignored -- git holds those bytes).
+pub fn check_removal_eligibility(policy: &PyValue, repo_root: &Path) -> Vec<Violation> {
     let pid = get(policy, "policy_id");
     let mut out = Vec::new();
     if as_str(get(policy, "status")).as_deref() != Some("retired") {
@@ -1124,26 +1261,6 @@ pub fn check_removal_eligibility(policy: &PyValue, repo_root: &Path, expected_tr
             Violation::new("REMOVAL_EVIDENCE_RESULT_NOT_PASS", format!("removal artifact result {} is not 'PASS'", result.repr())).pid(pid).path(&path),
         );
     }
-    let tree = get(&artifact, "tree_sha256");
-    if !is_tree_sha(tree) {
-        out.push(
-            Violation::new("REMOVAL_EVIDENCE_DIGEST_FIELD_INVALID", format!("removal artifact tree_sha256 {} is not a well-formed 64-hex digest", tree.repr()))
-                .pid(pid)
-                .path(&path),
-        );
-    } else if let Some(exp) = expected_tree {
-        let got = as_str(tree).unwrap_or_default();
-        if got != exp {
-            out.push(
-                Violation::new(
-                    "REMOVAL_EVIDENCE_TREE_MISMATCH",
-                    format!("removal artifact tree_sha256 does not match the exact contract tree that was checked (expected {exp}, got {got})"),
-                )
-                .pid(pid)
-                .path(&path),
-            );
-        }
-    }
     out
 }
 
@@ -1160,10 +1277,7 @@ pub fn check_removal_full(doc: &PyValue, policy_id: &str, schema: &PyValue, repo
     let Some((_, policy)) = by_id.iter().find(|(k, _)| as_str(k).as_deref() == Some(policy_id)) else {
         return vec![Violation::new("UNKNOWN_POLICY_ID", format!("{} not found in registry", r(policy_id))).path_s("$.policies")];
     };
-    let removal = get(policy, "removal_evidence");
-    let artifact = if truthy(removal) { as_str(get(removal, "path")) } else { None };
-    let expected = compute_contract_tree_sha256(doc, schema, claim_bindings, repo_root, artifact.as_deref());
-    check_removal_eligibility(policy, repo_root, Some(&expected))
+    check_removal_eligibility(policy, repo_root)
 }
 
 pub fn read_text(path: &Path) -> Result<String, String> {

@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "policies": [
     {
       "policy_id": "HOST_SAFETY_LAYERED_DEFENSE",
@@ -13,42 +13,62 @@
       "clauses": [
         {
           "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Layered defense = a systemd-resident mem_watchdog (broad @vllm mode) plus a harness-scoped watchdog instance auto-started by run_trial/multinode_serve_smoke.sh, container oom_score_adj=800, earlyoom as a process-level backstop, and a pre-load RAM gate that compares checkpoint total_size/TP plus a floor against MemAvailable. Broad mode selects kill targets by matching vllm against the container name and the image repository name only; registry and organisation path segments are outside the matching plane (rationale: terraforming_node references/blackbox/policy_rationale.md §C1)."
         },
         {
           "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Installation is offered only as a terraforming session-final opt-in choice, surfaced after the completion Flag has already been issued, in an informative rather than mandatory tone, via human-executed sudo (install_host_safety.sh --apply), identically on main and sub."
         },
         {
           "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Host-safety installation status is independent of the completion Flag -- the Flag stays valid whether or not host-safety is installed. An opt-out node is recorded as host_safety.installed:false in the manifest (a neutral record, not a rebuke) and gets exactly one chat-only warning line, only when serving on unified memory, with no serve-script or log banner code change."
         },
         {
           "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Only the harness-scoped watchdog is guaranteed installation-independent: it keeps protecting an opt-out node's trials regardless of whether the systemd-resident watchdog was ever installed. The systemd-resident watchdog and the installed vllm-drop-caches helper may both be genuinely absent on an opt-out node -- when the helper is missing, try_drop_caches is skipped and truthfully reported, but the gate's own refusal (exit code 7 on insufficient memory) is preserved either way."
         },
         {
           "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C5",
+          "allowed_evidence_kinds": ["file", "predicate", "approval"],
+          "protected": true,
           "statement": "The standing watchdog daemon (observation plus protective-kill only, deployed via install_host_safety) is a deliberate, explicit exception to the project's 'no unattended autorun' trigger policy -- it never triggers a build, bump, or model download, which stay fully manual."
         },
         {
           "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C6",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "sudo delegation for page-cache drops uses exactly one fixed helper path via a single sudoers NOPASSWD entry; watchdog shutdown is PID-based only -- a blanket process-name kill is forbidden because it can match and kill its own invoking shell."
         },
         {
           "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C7",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Post-mortem capture on unified-memory nodes is efi_pstore, not kdump: node-blackbox level L3 removes crashkernel and ramoops and disarms kdump-tools (one reboot, explicit HITL), the legacy installer's --with-kdump is refused with that reason rather than silently removed, multi-node additionally cross-streams kmsg to the peer via netconsole, and capture is claimed only after verify_node_blackbox.sh --crash-test/--post-crash writes capture_verified (rationale: terraforming_node references/blackbox/policy_rationale.md §C7)."
         },
         {
           "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C8",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "The vllm-recipe-explorer owner-local cleanup_docker.py reclaims docker image/cache debris: it always prints a dry-run table of deletion candidates against a deterministic preserve-set first, and only deletes once a human explicitly re-invokes it with --apply; it is never a periodic/scheduled job -- its trigger points are the end of a version-bump S4 commit step and an end-of-session human query."
         },
         {
           "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C9",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Removal of the legacy host-safety installation is only the separate non-installing script node_blackbox/purge_host_safety.sh: dry-run by default and destructive only on a human root --apply; refused before the Phase 0 journal harvest unless waived with --no-require-seed or given --seed-dir; every destructive step's rc folds into a single FAIL verdict; stray narrow-scope watchdogs are terminated by PID resolved through argv field anchors only, never pgrep -f/pkill -f; GRUB is regenerated only after a verified backup, and an unreadable grub.cfg is reported as undecidable, never as clean (rationale: terraforming_node references/blackbox/policy_rationale.md §C9)."
         },
         {
           "clause_id": "HOST_SAFETY_LAYERED_DEFENSE.C10",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "The full-mode measurement tool runs as a separate container owned by the benchmark skill under a teardown contract, which is a host-safety concern because the load generator shares unified memory with the inference server: its memory budget is explicitly declared with no default and enforced by the kernel via --memory, it is launched with --rm and removed by a teardown trap on every exit path so a crashed run cannot leak a container that keeps holding memory, and its image is resolved from a tracked digest pin whose absence and drift are distinguishable fail-closed refusals rather than an implicit pull. The inference server itself is still never started or stopped by this skill."
         }
       ],
@@ -312,14 +332,20 @@
       "clauses": [
         {
           "clause_id": "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "A non-default image variant (e.g. a '...-source-sm12x' fork build) is cluster-wide on the build plane: every node, including Band2-only slaves, must build and run the exact same image identity (IMAGE_TAG / VLLM_REPO / VLLM_REF)."
         },
         {
           "clause_id": "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "This is strictly a build-plane invariant -- it does not relax the separate serve-plane invariant that a TP slave's runtime env stays Band2-only (.env.cluster + .env.interconnect, no per-model CONFIG_FILE)."
         },
         {
           "clause_id": "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "The two planes are independent: a slave can and must build a cluster-wide variant image while still receiving zero model-serve configuration at the container env_file level."
         }
       ],
@@ -399,14 +425,20 @@
       "clauses": [
         {
           "clause_id": "MODEL_TRIPLET_NO_SUB_PROPAGATION.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "The per-model triplet (<model>.{yaml,sh} and .env.<model>) is never propagated main-to-sub -- it is structurally excluded from sync_to_sub.sh's delivery set (the runtime patch <model>_patch.py is the sole model-keyed exception)."
         },
         {
           "clause_id": "MODEL_TRIPLET_NO_SUB_PROPAGATION.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "A multi-node TP slave is Band2-only: it must boot from .env.cluster (including MoE-JIT MAX_JOBS) plus .env.interconnect alone."
         },
         {
           "clause_id": "MODEL_TRIPLET_NO_SUB_PROPAGATION.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "A slave that depends on .env.<model> to start is itself the signal that this invariant has been violated by a direct-rsync workaround, which is explicitly forbidden."
         }
       ],
@@ -467,26 +499,38 @@
       "clauses": [
         {
           "clause_id": "HINT_TAG_ACTIVATION_GATE.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "A hint tag is an annotated tag on a payload commit whose single parent is the hint-branch guide commit (a README-only commit carrying the branch format marker), never on a source-tree commit: the payload tree is built by plumbing from a closed allowlist (README.md, 00-hint.md..03-benchmark.md, PAYLOAD.json, LINEAGE.json, PROVENANCE.json, artifacts/<slot>/**; a declared lite-only cell -- PAYLOAD.json cell_grade lite -- omits 03-benchmark.md and is labelled lite(기동 가능), never a performance verdict) without touching the main working tree, the index or any ref -- the payload commit is not stacked on the hint branch, only the tag reaches it -- so the tag's archive (zip) is exactly the reproduction kit. The annotation is only a brief (the first paragraph of 00-hint.md §0.1, machine-extracted) + a zip pointer + the 7-field evidence footer v2 (an address with bench_ref + bench_kind, not digests), streamed through stdin with --cleanup=verbatim; the full map lives in 00-hint.md inside the zip. The hint branch itself moves only by a human-approved format transition (hint.sh branch-transition), whose push follows ENV_SECRET_KEY_LEDGER.C3 -- the rule lives there and this clause only points to it; a publication never pushes it."
         },
         {
           "clause_id": "HINT_TAG_ACTIVATION_GATE.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "PII scanning is fail-closed on everything that ships: the payload tree, its file names, the payload commit message and the tag annotation are scanned with the deployment profile (4 generic patterns + the literal terms), and the payload commit's author/committer and the tagger must BE the synthetic project identity (judged by equality, not by PII-list membership) -- a hit or a non-synthetic identity blocks the commit, the seal and the push before the object is created."
         },
         {
           "clause_id": "HINT_TAG_ACTIVATION_GATE.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "Every hint carries the fixed carry-forward revalidation banner (a map, not an answer; re-verify through the consumer's own smoke; do not copy-paste -- re-plan) as text outside every PROMPT block and comment of the 00-hint template, so sealing cannot remove it; the payload linter blocks a 00-hint.md missing any banner line (HINT_BANNER_ABSENT), so a stale hint can never read as an executable recipe."
         },
         {
           "clause_id": "HINT_TAG_ACTIVATION_GATE.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Publication is main-only with one exception, the single-node sub (sub_mode a2a-agent) for its own cells (2026-10-11, plan_26101104): the hint engine (hint.sh, the Rust crate hint-publisher/rust) never executes a remote shell or calls the sub delivery/relay tooling; the main-to-sub delivery carries the engine and the hints/ contract+vocabulary only to a sub whose contract-derived runtime-skill plane includes hint-publisher (a2a-agent: the three runtime skills + hint-publisher; ray-worker: none) and never carries the catalog (hints/index.json, HINTS.md) or any role marker (hints/.central_authority, hints/.push_authority); a derived campaign slice carries exactly that node's hint_targets with their approvals when the node self-publishes and none otherwise (other nodes' entries, main's included, are cut), and a sub instance holding another node's entry or belonging to a non-self-publishing topology is refused; the sub pushes from a separate hint clone outside its workspace git, holds only the push-role marker, skips the catalog and reports by document -- catalog derivation stays main-only and multi-node subs never author or publish hints. The sub's hint clone fetches and pushes over https only: the equip tool (check_sub_hint_equip.sh --clone) pins its push address remote.origin.pushurl to the credential-free https --remote-url on a new clone and on an equipped one alike and refuses an ssh, scp-like or local --remote-url, and the equip verdict reads the push URLs too -- an ssh or scp-like fetch or push is a violation and an unpinned push address is pushurl_unpinned (not ready; the sub reinstalls). On every sync the main judges, after delivery, the sub's hint-clone push transport (sync_to_sub.sh check_sub_push_transport runs check_sub_hint_equip.sh --push-transport over its sub_run channel): only exit 0 passes; an ssh or scp-like push, an unpinned or non-https push URL, a sub executable that predates the mode, an absent launcher or an unreadable answer is a normal block -- the sync still closes its delivery transaction, so the delivered content stays, and then ends non-zero (sub rebuild, then reinstall, sub_agent_env.md §2.5.1); the main never corrects it, and a ray-worker (multi-node) sub, which has no equip tool, is not applicable and is not called."
         },
         {
           "clause_id": "HINT_TAG_ACTIVATION_GATE.C5",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Push is selective -- exactly one refspec refs/tags/<tag>:refs/tags/<tag> for a single validated hint/ tag (no glob, no refs/heads, never --tags, and --no-follow-tags so git config cannot widen it), verified locally for this tag only before it leaves and checked against the remote object after -- so no local ref beyond that one tag (a last-good-* anchor, another hint tag, the hint branch) reaches a public origin. The canonical tag-push remote is https with the PAT (main: origin; a single-node sub: its hint clone's origin). The rollback anchor is a local COMMIT, never a tag (2026-09-03 correction; the GIT_SINGLE_AUTHORITY tripwire forbids a last-good-* tag from existing at all), and the origin-side last-good-* existence scan the old verify carried stays deleted -- it asserted a condition about a tag this repo never creates."
         },
         {
           "clause_id": "HINT_TAG_ACTIVATION_GATE.C6",
+          "allowed_evidence_kinds": ["file", "predicate", "approval"],
+          "protected": true,
           "statement": "Activation is proposal-only and per cell: after that cell's serving, measurement and docs are finished, the agent proposes publishing (Y/N) -- unattended auto-tagging is never allowed. The Y/N is a recorded human approval: the campaign declaration's per-cell pre-approval (hint_targets[].approval, written by campaign_init --hint-approve from the declaration popup) or a transcription given to continue (--approved-by/--approved-utc); continue consults it before any branch, tag or push side effect. A published tag is immutable -- a name that already exists locally or on the remote is refused and a revision is a new tag. The tag push that follows an approved Y/N is the agent's standing call (2026-08-24); every branch push, the hint branch included, stays outside publication and remains the user's decision."
         }
       ],
@@ -704,14 +748,20 @@
       "clauses": [
         {
           "clause_id": "LAST_GOOD_ROLLBACK_ANCHOR.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "The rollback anchor is always the last local commit that passed smoke -- never a partially-applied or uncommitted working tree, which is treated as disposable."
         },
         {
           "clause_id": "LAST_GOOD_ROLLBACK_ANCHOR.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "single-node and multi-node roll back independently -- a multi-node-only failure never reverts a passing single-node state."
         },
         {
           "clause_id": "LAST_GOOD_ROLLBACK_ANCHOR.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "Recovery restores the working tree to that anchor commit; origin, when configured, comes from the user's own environment value (manifest.origin_url) -- there is no hardcoded remote."
         }
       ],
@@ -788,22 +838,32 @@
       "clauses": [
         {
           "clause_id": "MODEL_ACQUISITION_TERNARY_GATE.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "model_source has exactly three modes: managed (pre-staged on a read-only NAS, no unauthorized HF download), ephemeral (downloaded into the container's HF cache, deleted on container down -- the majority default), and custom (downloaded once to a user-specified path, volume-mounted)."
         },
         {
           "clause_id": "MODEL_ACQUISITION_TERNARY_GATE.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Any external fetch (download) requires per-event user approval through the acquisition decision tree only -- selecting a mode is not a standing blanket authorization for unattended downloads."
         },
         {
           "clause_id": "MODEL_ACQUISITION_TERNARY_GATE.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "External cross-check of a serving strategy against the HF model card and vLLM GitHub is always required regardless of acquisition mode -- that obligation sits on a separate plane from acquisition-mode gating and is never blocked by acquisition isolation."
         },
         {
           "clause_id": "MODEL_ACQUISITION_TERNARY_GATE.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "HF_TOKEN, when needed, is the key HF_TOKEN in the untracked workspace file envs/.env (a fixed path; ENV_SECRET_KEY_LEDGER) -- there is no manifest pointer field; the value is never tracked, never emitted, never printed; a download that uses it still needs the per-event approval of C2."
         },
         {
           "clause_id": "MODEL_ACQUISITION_TERNARY_GATE.C5",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "For ephemeral/custom approval requests, a pre-download size estimate (crosscheck_model_card.py --ephemeral-estimate, no download performed) must accompany the approval ask; a failed lookup is reported honestly, never replaced by a fabricated substitute value."
         }
       ],
@@ -922,18 +982,26 @@
       "clauses": [
         {
           "clause_id": "KV_ABSOLUTE_CLAMP_PORTABILITY.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "A final serving recipe controls KV cache sizing by a measured, absolute per-target-GPU kv-cache-memory-bytes value, never by a gpu-memory-utilization ratio alone -- gmu-derived KV sizing does not survive a host-to-target VRAM difference and can OOM."
         },
         {
           "clause_id": "KV_ABSOLUTE_CLAMP_PORTABILITY.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "gpu-memory-utilization is still emitted alongside it, but only as the startup free-memory gate and total cap (clamped to <= 0.90 on unified-memory targets); vLLM itself ignores gmu for KV sizing once the absolute byte value is set."
         },
         {
           "clause_id": "KV_ABSOLUTE_CLAMP_PORTABILITY.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "When porting host-measured weights/overhead/per-token-KV to a different target GPU, the budget is the target GPU's VRAM times its target_gmu -- an invariant transfer, not an approximation, and not a reversal of any prior verdict."
         },
         {
           "clause_id": "KV_ABSOLUTE_CLAMP_PORTABILITY.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "Target hardware is config-time intent, declared in vllm-recipe-explorer's own config.yaml -- orthogonal to manifest-observed hardware facts: what manifest.yaml physically scans on this node is a different plane from what config.yaml declares as the porting destination."
         }
       ],
@@ -1005,18 +1073,26 @@
       "clauses": [
         {
           "clause_id": "RUNTIME_PATCH_NO_CARRY_FORWARD.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "A model that cannot boot on the current stock image is fixed with a stock image plus a volatile, untracked runtime patch (<model>_patch.py), never by baking a derived image -- that would violate the image-naming invariant (one image serves every model)."
         },
         {
           "clause_id": "RUNTIME_PATCH_NO_CARRY_FORWARD.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "The patch is authored main-side only and delivered downward; it is re-derived per environment or version bump rather than carried forward."
         },
         {
           "clause_id": "RUNTIME_PATCH_NO_CARRY_FORWARD.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "Deterministic arming (.pth auto-apply via arm_patch.sh / serve_runner) applies the patch at container start."
         },
         {
           "clause_id": "RUNTIME_PATCH_NO_CARRY_FORWARD.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "A source-build-time patch is the one exception: because it is baked at build time, it is frozen into the tracked Dockerfile.source-build for reproducibility instead of staying volatile."
         }
       ],
@@ -1114,18 +1190,26 @@
       "clauses": [
         {
           "clause_id": "SUB_SYNC_DIRTY_AUTOSAVE.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Before sync_to_sub.sh delivers anything to a sub node, it checks the sub's working-tree cleanliness (git status --porcelain)."
         },
         {
           "clause_id": "SUB_SYNC_DIRTY_AUTOSAVE.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "If it is not clean, the main node preserves the sub's work as an [improve] commit in the sub's local git -- never a stash, because a stash is volatile while sub git exists precisely so main can track sub work history."
         },
         {
           "clause_id": "SUB_SYNC_DIRTY_AUTOSAVE.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "The preservation commit strictly precedes any checkout or rsync, so no sub-authored change is ever overwritten before it is recorded."
         },
         {
           "clause_id": "SUB_SYNC_DIRTY_AUTOSAVE.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Delivery is refused (non-zero exit) only when preservation fails or dirt remains after it -- delivering without preservation is the sole real loss risk."
         }
       ],
@@ -1195,18 +1279,26 @@
       "clauses": [
         {
           "clause_id": "SUB_GIT_LOCAL_ONLY.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "A sub node's git workspace is local-only: origin is permanently unconfigured; the main sync attests this on every sync -- at B0 and at the start of each B1 target -- with one read-only git remote read (sync_to_sub.sh assert_sub_origin_zero), and a remote present or an unreadable answer stops the sync."
         },
         {
           "clause_id": "SUB_GIT_LOCAL_ONLY.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "push/pull/fetch/remote on the sub workspace repo are denied at the persona layer, backed by the structural fact that no remote exists, which the main sync attests on every sync (B0 and each B1 target)."
         },
         {
           "clause_id": "SUB_GIT_LOCAL_ONLY.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "git on a sub node exists only to switch between the single/multi branches for model-load-strategy selection and to keep local history/rollback -- it is never a recovery or publication vehicle back to main."
         },
         {
           "clause_id": "SUB_GIT_LOCAL_ONLY.C4",
+          "allowed_evidence_kinds": ["file", "predicate", "approval"],
+          "protected": true,
           "statement": "Cloning an external repository for reference (code, recipes, patches) is permitted on main and sub, outside the workspace repo's git (no remote is added to it); weight repositories (huggingface.co, hf.co) and git-lfs are excluded so model acquisition stays under MODEL_ACQUISITION_TERNARY_GATE; anything built or served from a clone is pinned to a commit SHA."
         }
       ],
@@ -1285,18 +1377,26 @@
       "clauses": [
         {
           "clause_id": "TERRAFORM_FLAG_GATE.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "terraforming_node runs first; a completion Flag attestation is written into the manifest only on genuine completion (topology confirmed, branch-topology match verified) -- conservatively fail-closed, never issued speculatively. A sub node's manifest is readiness only when the sub issued it itself (issued_by: sub) and the main confirmed it by supervision (confirmed_by: main with its time); the main never issues it on the sub's behalf."
         },
         {
           "clause_id": "TERRAFORM_FLAG_GATE.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Flag absence keeps the three runtime skills (upstream, recipe, adversarial) info-only: informational/advisory answers and HF lookups are allowed, but no environment-specific deliverable may be generated."
         },
         {
           "clause_id": "TERRAFORM_FLAG_GATE.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Enforcement is two-layered: a deterministic script-level non-zero exit (_require_terraform_flag in recipe.py, run_bench.sh via manifest_contract.py --require-flag) plus a persona-level redirect template so a verbal generic command cannot leak past it. The same script-level gate rejects a sub manifest that is not sub-issued and main-confirmed (info-only)."
         },
         {
           "clause_id": "TERRAFORM_FLAG_GATE.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "wiki-desk (the self-improvement-loop librarian) is explicitly exempt from this gate -- outside it, always available, regardless of Flag state."
         }
       ],
@@ -1415,18 +1515,26 @@
       "clauses": [
         {
           "clause_id": "A2A_IDENTITY_PROOF_FAIL_CLOSED.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Terraforming must verify non-interactive SSH public-key authentication and reject host-key mismatch or client-key rejection; unverified reachability is not identity."
         },
         {
           "clause_id": "A2A_IDENTITY_PROOF_FAIL_CLOSED.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Git user identity and exact work-manifest approval atoms record who approved and authored work, but do not replace SSH endpoint authentication or grant execution by themselves."
         },
         {
           "clause_id": "A2A_IDENTITY_PROOF_FAIL_CLOSED.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Execution additionally requires current work-manifest HITL, campaign assignment, capability and scope checks; authenticated SSH never substitutes for authorization."
         },
         {
           "clause_id": "A2A_IDENTITY_PROOF_FAIL_CLOSED.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Agent Card remains unsigned capability and endpoint metadata; no topology-output private key, co-delivered trust store, or app-level fingerprint/digest ledger is an identity authority."
         }
       ],
@@ -1530,22 +1638,32 @@
       "clauses": [
         {
           "clause_id": "ARCH_WALL_VARIANT_LADDER.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "When stock vLLM is structurally incapable (an arch-wall) of serving a target model, Docker patch scope may only expand along one fixed ladder: dependency patch, then source-gate patch, then a vLLM source-repo override pinned to a fork commit SHA (VLLM_REPO/VLLM_REF build-arg), then checkpoint replacement."
         },
         {
           "clause_id": "ARCH_WALL_VARIANT_LADDER.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "The result is a superset variant image (e.g. '...-source-sm12x'), never a model-keyed image."
         },
         {
           "clause_id": "ARCH_WALL_VARIANT_LADDER.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "Only one variant track may be active at a time."
         },
         {
           "clause_id": "ARCH_WALL_VARIANT_LADDER.C4",
+          "allowed_evidence_kinds": ["file", "predicate", "approval"],
+          "protected": true,
           "statement": "Every override requires HITL approval backed by reference-grounded evidence -- never speculative."
         },
         {
           "clause_id": "ARCH_WALL_VARIANT_LADDER.C5",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "Promotion requires a regression re-smoke of existing models on the new track before it becomes the default."
         }
       ],
@@ -1647,10 +1765,14 @@
       "clauses": [
         {
           "clause_id": "GIT_SINGLE_AUTHORITY.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Backup practice is forbidden outright rather than hidden: no path whose name carries a `.bak`/`.orig` suffix or a `backup`/`백업` token may exist in the working tree, `.gitignore` may not carry `*.bak`/`*.orig` lines that would hide such a path from `git status`, `refs/heads` must stay a subset of {single-node, multi-node, hint}, and every tag must live under the `hint/` prefix -- a last-good anchor is a commit, never a tag or a branch of its own."
         },
         {
           "clause_id": "GIT_SINGLE_AUTHORITY.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "No tracked .json/.yaml/.yml file may restate a digest of bytes git already carries: the check is a derived predicate over the live tracked-blob digest set (git blob sha1 union sha256) with no allowlist, so a constant that moves file or a newly created file is still caught. Digests of inputs git does NOT carry -- upstream source payloads, fork pins, commit/tag object ids -- are outside the predicate's reach by construction, not exempted from it."
         }
       ],
@@ -1707,14 +1829,20 @@
       "clauses": [
         {
           "clause_id": "ROOT_SURFACE_REGISTRY.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "root_registry.json is the single authority over the repository root: every root entry is declared there with its kind, git state, owner and role, retired entries stay as tombstones naming their successor path, and an unlisted root artifact is a placement error to be re-derived into a channel (campaigns/, output/, docs/) rather than an addition to the list. The list is deliberately closed so that changing the root surface forces human review."
         },
         {
           "clause_id": "ROOT_SURFACE_REGISTRY.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "campaigns/ splits by lifetime, not by content: campaigns/README.md and campaigns/_template/** are tracked skeleton the user maintains, campaigns/<camp-id>/** is an untracked volatile instance the agent authors, and no integrity digest is placed on either -- git already carries the skeleton's bytes and the instance has no second copy to compare against. A new campaign's init purges the previous instance, and that deletion opens only when the previous instance's evidence pointers all resolve in the docs plane and its relay summary has been published as a testlog; sync_staging/ is a standing root resource outside the purge."
         },
         {
           "clause_id": "ROOT_SURFACE_REGISTRY.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "Campaign stages exchange information through artifacts, not conversation memory: a phase records its result with a proof carrying the producing command or file, a failed phase still writes its status file, and every producer derives its output path from the active campaign declaration with no root default (procedure: terraforming_node references/campaign/phases.md)."
         }
       ],
@@ -1840,26 +1968,38 @@
       "clauses": [
         {
           "clause_id": "LIBRARY_GROUNDING_FAIL_CLOSED.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "A campaign records a grounding record under campaigns/<id>/grounding/<utc>.json in a three-part shape (request/export/attestation), with the query terms DERIVED from the campaign's own control_variables rather than hand-written, so the query cannot drift from what the campaign actually runs. Main and sub write it with the same function; the sub's query reaches the main library through its accessor."
         },
         {
           "clause_id": "LIBRARY_GROUNDING_FAIL_CLOSED.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "The serve and trial entry points are fail-closed backstops: without a grounding record they exit 4 and never start a container. The check is a no-op outside a campaign (ACTIVE=_bootstrap) and on dry-run/mock, so ordinary serving is unaffected. A librarian answer of 'unresolved' PASSES -- an honest gap is recorded and the work proceeds -- and only 'refused' blocks, because blocking on emptiness would make a genuinely new subject impossible to ever run."
         },
         {
           "clause_id": "LIBRARY_GROUNDING_FAIL_CLOSED.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "Artifacts declare their own grounding: every cell status carries grounding.status, grounding.source (the record it was decided against) and grounding.gap, and the absence of a record is written as status 'absent' rather than left empty -- without that field, 'decided from a reference' and 'decided from nothing' are indistinguishable in the data and the constitution's invariant B is unenforceable."
         },
         {
           "clause_id": "LIBRARY_GROUNDING_FAIL_CLOSED.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "Publication feeds the shelf: evidence_publisher finalize and the publish phase writer both trigger an incremental intake (wiki-desk `sync --apply` -- on a sub this is mirror push + remote intake), and a grounding query ingests before asking; a stale shelf's 'nothing found' is a false negative, not an absence. An unreachable library is recorded as not-yet-ingested and never blocks the publication; the next intake catches up."
         },
         {
           "clause_id": "LIBRARY_GROUNDING_FAIL_CLOSED.C5",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "A sub reaches the same library with the same CLI as main -- only the accessor path differs (2026-10-19 · plan_26101912): the manifest `library` block is the accessor (main transport local, sub transport ssh), the sub's key is bound by main to a forced-command gateway that accepts only a closed list of librarian commands plus a write-only rsync into that node's own mirror, the node identity is fixed by the key line (never claimed by the sub), and the retired A2A library exchange (library_request relay, export, attestation judge) leaves no surviving part -- coexistence with it was rejected."
         },
         {
           "clause_id": "LIBRARY_GROUNDING_FAIL_CLOSED.C6",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "N access points writing one library follow the concurrency protocol in wiki-desk references/concurrency.md, chosen by the h_report decision order: single owner per card key (C12), kernel flock -- exclusive for writes, shared for reads -- whose release on process death leaves no stale lock (so no lease and no fencing token, C15 rejected with reason), a write-ahead journal that the next exclusive holder rolls back so no intermediate state is ever observable, and an idempotency ledger keyed by node_id + request_id + payload sha256 (C16) inside the same transaction as the effect. Proven by running real CLI processes through the h_report section 6.1 failure orders, with a lock-off negative control."
         }
       ],
@@ -2050,22 +2190,32 @@
       "clauses": [
         {
           "clause_id": "BRANCH_CONSTITUTION_LAYERING.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "A constitution file is topology-specialized if and only if its path matches the suffix convention *.topology.md. Membership is derived from the path, never from a hand-maintained per-file registration: a list that must be edited alongside each new file is the shape that produced four silent omissions in the branch-synchronisation allowlist. The convention is expressed once as a git pathspec and both the predicate that enumerates specialized files and the synchronisation that excludes them use that same pathspec, because pathlib and git disagree about what a leading double-star matches and a split there would be silent."
         },
         {
           "clause_id": "BRANCH_CONSTITUTION_LAYERING.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "Every specialized file carries a self-declaration header in its body: a line beginning with a bold topology marker naming single or multi, within the first ten lines, exactly once. The declaration lives in the body rather than in frontmatter or an HTML comment because the disposition of unrecognized frontmatter keys is not documented behaviour and block HTML comments are stripped before context injection; either would let the bytes the predicate reads diverge from the context the agent reads. The format is closed, so a malformed, absent, or duplicated declaration fails rather than degrading quietly."
         },
         {
           "clause_id": "BRANCH_CONSTITUTION_LAYERING.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Branch synchronisation copies the common layer only. Specialized files are excluded from the checkout pathspec in either direction, and the exclusion is carried inside the path array rather than appended to the checkout invocation, whose exact text is asserted elsewhere. The hint catalog is re-derived on each branch from the remote publishing tags rather than copied. Outbound reports converge by union: paths absent on the destination are added, identical paths are skipped, and a path present on both with different content stops the run instead of being overwritten, because a report is an append-only announcement whose publication time is fixed."
         },
         {
           "clause_id": "BRANCH_CONSTITUTION_LAYERING.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "Common-layer constitutional prose carries no vocabulary that is true of only one topology. The vocabulary is a closed list held by the enforcing tripwire so that widening or narrowing it forces a review, comparison is case-sensitive, and every exemption must carry a written reason. This is the second line of defence against misclassification: a correction wrongly promoted to the common layer is caught on the opposite branch even after a human approved it."
         },
         {
           "clause_id": "BRANCH_CONSTITUTION_LAYERING.C5",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "Branch, specialized self-declaration, the topology recorded in the per-topology manifest, and the active campaign's declared topology must agree. A single deterministic predicate decides this, is executed at commit time and at serving, benchmarking, and delivery entry points, and never auto-corrects, because choosing which side to correct would re-invert the authority the policy exists to protect. Absence and disagreement are different findings: untracked inputs that are simply not present are reported as absent and do not fail, while the count of legs actually judged is always disclosed so a partial judgment is never read as a full one."
         }
       ],
@@ -2222,18 +2372,26 @@
       "clauses": [
         {
           "clause_id": "ENV_SECRET_KEY_LEDGER.C1",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "Storage: envs/.env is untracked (.gitignore), never delivered, and placed by a human; terraforming_node reads only its mode bits (stat, never the content), narrows a wider mode to mode & 0o600 (never widening) and records before/after; no value is ever printed. It covers the workspace envs/.env of main and of every sub (single a2a-agent, multi ray-worker); when both topologies share one sub workspace (node_role_contract sub_workspace_shared=shared) the one file is corrected once in a2a-agent mode for both; the main sync only observes and records the sub's mode on every delivery and never blocks on it; main never corrects a sub's file itself."
         },
         {
           "clause_id": "ENV_SECRET_KEY_LEDGER.C2",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "The ledger is a closed list (a tripwire: a new key needs a revised plan and HITL): GITHUB_TOKEN (secret; use owner hint-publisher), HF_TOKEN (secret; use rule MODEL_ACQUISITION_TERNARY_GATE), HINT_CLONE_DIR (not secret; single-node sub; use owner terraforming_node then hint-publisher)."
         },
         {
           "clause_id": "ENV_SECRET_KEY_LEDGER.C3",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": true,
           "statement": "GITHUB_TOKEN authenticates only the hint tag push and its remote query; no branch push is ever authenticated with it -- a branch push (the closing-sequence push_branches and the hint branch-transition) runs on main and over an ssh key only."
         },
         {
           "clause_id": "ENV_SECRET_KEY_LEDGER.C4",
+          "allowed_evidence_kinds": ["file", "predicate"],
+          "protected": false,
           "statement": "HF_TOKEN use follows MODEL_ACQUISITION_TERNARY_GATE; the rule lives there and this clause only points to it."
         }
       ],
