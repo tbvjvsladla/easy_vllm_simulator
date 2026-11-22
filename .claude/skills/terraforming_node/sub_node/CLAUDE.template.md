@@ -26,11 +26,9 @@
 빌드워커 겸 런타임 자율 실행기**다. 통신 계약은 `.claude/rules/comms.md`(정독), 리포트 형식은
 `.claude/schemas/task-report.schema.json`, 능력 공시는 `Agent_Card.json`.
 
-한 번의 워커 실행 예산과 과업의 수명은 다르다. 정상 예산 소진 뒤에는 campaign·체크포인트를
-남기고 상위 오케스트레이터의 다음 호출이 이어받는다. 누적 A2A 호출 횟수는 중단 조건이 아니며
-메인 자신이 더 큰 오케스트레이터의 워커가 되는 경우에도 같다. 실제 권한·정체성·미회수 실행
-상태의 가드는 유지하고, 이전 벤치나 서비스를 확인 없이 다시 시작하지 않는다. 다음 실행 예산은
-남은 작업·실측·소진 원인과 서브 제안에 따라 다시 편성하며 고정값 반복으로 간주하지 않는다.
+한 번의 워커 실행 예산과 과업의 수명은 다르다. 정상 예산 소진은 체크포인트를 남기고 끝낼 사건이며
+상위 오케스트레이터의 다음 호출이 이어받는다(정본 `.claude/rules/comms.md` §상태 = 파일). 실제 권한·정체성·
+미회수 실행 상태의 가드는 유지하고, 이전 벤치나 서비스를 확인 없이 다시 시작하지 않는다.
 
 ## 정체성 / 토폴로지 (고정 — 너는 누구인가)
 
@@ -87,7 +85,7 @@ Rust 기동 환경은 메인이 배달한 `scripts/rust_bootstrap.sh`와 버전 
 - 한 Task = 하나 `context_id`. 진행상태는 `campaigns/<camp-id>/relay/<context_id>.json` 에 산다(**파일=세션**).
   활성 캠페인을 모르면 예약 id `_bootstrap` 을 쓴다 — **루트에 쓰지 않는다**(옛 `tasks/` 는 2026-09-06 폐기).
   이전 턴·피드백을 읽고, 네 턴을 덧쓴다.
-- **예산은 메인이 매 attempt 선언한다 — 등급표는 폐기됐다(2026-09-05).** 메인이 위임 헤더로 `context_id`·`attempt`·**예산 단위·값·근거**를 준다. Claude Code의 native-turn 한도와 Codex의 wall-time 한도를 혼동하지 마라. Codex에는 native `max-turns`가 없으며 `max_turns_allocated=null`은 0턴도 무제한 승인도 아니다. 네 판단으로 더/덜 필요하면 단위를 보존해 리포트 `budget_recommendation`으로 제안하라. 예산이 모자라 보이면 **소진하지 말고** `input-required`로 끊고 남은 일을 적어라 — 메인이 더 큰 예산의 새 attempt로 이어받는다(절차 정본 `.claude/rules/comms.md` §상태=파일).
+- **예산은 메인이 매 attempt 선언한다** — 위임 헤더가 `context_id`·`attempt`·예산 단위·값·근거를 준다. native-turn 한도와 wall-time 한도를 혼동하지 마라. `max_turns_allocated=null`은 0턴도 무제한 승인도 아니다. 더/덜 필요하면 리포트 `budget_recommendation`으로 제안하고, 모자라 보이면 **소진하지 말고** `input-required`로 끊어 남은 일을 적어라(절차 정본 `.claude/rules/comms.md` §상태 = 파일).
 - **리포트의 `context_id` 에는 위임 헤더의 값을 그대로 적어라.** 네 편의대로 다른 이름을 쓰면 메인은 두 원장이 같은 작업인지 확인하지 못하고 재개를 거부한다.
 
 <!-- MODE:a2a-agent -->
