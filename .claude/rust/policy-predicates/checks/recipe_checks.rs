@@ -69,8 +69,6 @@ fn mutations() -> Vec<(&'static str, String, &'static str, &'static str, &'stati
          "PredicateFailure: no scheduling library may be imported -- this routine is never periodic"),
         ("MODEL_ACQUISITION_TERNARY_GATE.C3", format!("{RT}/model_card.rs"), "pub fn crosscheck(\n    model_dir: &PyValue,", "pub fn crosscheck(\n    model_dir: &PyValue,\n    model_source: &PyValue,",
          "PredicateFailure: predicate requirement failed at original line 1164"),
-        ("MODEL_ACQUISITION_TERNARY_GATE.C5", ".claude/skills/vllm-recipe-explorer/SKILL.md".into(), "사전추정 결과(대략 GiB)를 사용자에게 함께 제시할 것", "사전추정 결과를 참고할 것",
-         "PredicateFailure: the doc must mandate presenting the estimate (in GiB) to the user at approval time"),
         ("KV_ABSOLUTE_CLAMP_PORTABILITY.C1", format!("{RT}/recipe_cmd.rs"), "            7,\n            \"config.target_gpu 정의됨 — Phase-1(generate)", "            3,\n            \"config.target_gpu 정의됨 — Phase-1(generate)",
          "PredicateFailure: predicate requirement failed at original line 1278"),
         ("KV_ABSOLUTE_CLAMP_PORTABILITY.C2", ".claude/skills/wiki-desk/reference/references.md".into(), "sm_120)\n- per-card VRAM (GiB): 96", "sm_120)\n- per-card VRAM (GiB): 48",

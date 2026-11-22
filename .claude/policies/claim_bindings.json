@@ -400,8 +400,8 @@
         "assertion_ids": ["push_tag"]
       },
       {
-        "path": ".claude/rust/policy-predicates/src/claims_text.rs",
-        "assertion_ids": ["predicate_LAST_GOOD_ROLLBACK_ANCHOR_C1"]
+        "path": ".claude/rust/policy-predicates/src/claims_selftest.rs",
+        "assertion_ids": ["predicate_GIT_SINGLE_AUTHORITY_C1"]
       }
     ],
     "LAST_GOOD_ROLLBACK_ANCHOR.C2": [

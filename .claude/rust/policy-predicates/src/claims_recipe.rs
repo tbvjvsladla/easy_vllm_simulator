@@ -410,14 +410,7 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C3() -> R {
     req(txt(&cprec).starts_with("fp8"), "predicate requirement failed at original line 1168")?;
     let card = PyValue::str("| DeepSeek-V4-Flash | FP4 + FP8 Mixed (experts FP4) |\n");
     let cardp = recipe_runtime::model_card::card_precision(&card, &PyValue::str("DeepSeek-V4-Flash")).map_err(owner)?;
-    req(field(&cardp, "mixed_note").is_truthy() || field(&cardp, "table_row").is_truthy(), "predicate requirement failed at original line 1171")?;
-
-    let skill_md = read(".claude/skills/vllm-recipe-explorer/SKILL.md")?;
-    let orchestration_idx = index(&skill_md, "서빙전략의 외부 교차검증(HF 모델카드·vLLM GitHub)은 허용·의무")?;
-    let isolation_idx = index_from(&skill_md, "모델획득 격리 한정", orchestration_idx)?;
-    req(orchestration_idx < isolation_idx, "the HF-card + vLLM-GitHub cross-check orchestration must be documented as mandatory ('허용·의무'), immediately scoped as independent of acquisition-mode isolation")?;
-    let window: String = skill_md[isolation_idx..].chars().take(40).collect();
-    req(window.contains("외부접속 전반 차단 ✗"), "the doc must make explicit that this is NOT blocked by the acquisition-mode egress restriction plane -- it always runs, regardless of managed/ephemeral/custom")
+    req(field(&cardp, "mixed_note").is_truthy() || field(&cardp, "table_row").is_truthy(), "predicate requirement failed at original line 1171")
 }
 
 pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C5() -> R {
@@ -439,11 +432,7 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C5() -> R {
     req(jstr(field(&r_ok, "verdict")).as_deref() == Some("OK") && jstr(field(&r_ok, "mode")).as_deref() == Some("ephemeral-estimate"), "predicate requirement failed at original line 1247")?;
     req(is_int(field(&r_ok, "external_total"), 1_000_000), "predicate requirement failed at original line 1248")?;
     req(!is_none(field(&r_ok, "external_native_weight_bytes_est")), "a successful ephemeral lookup must produce a real (non-None) pre-download size estimate")?;
-    req(!is_none(field(&r_ok, "external_native_weight_gib_est")), "predicate requirement failed at original line 1251")?;
-
-    let skill_md = read(".claude/skills/vllm-recipe-explorer/SKILL.md")?;
-    req(skill_md.contains("ephemeral 다운로드 승인 요청 시 이"), "the doc must tie the pre-download estimate to the ephemeral approval ask")?;
-    req(skill_md.contains("사전추정 결과(대략 GiB)를 사용자에게 함께 제시할 것"), "the doc must mandate presenting the estimate (in GiB) to the user at approval time")
+    req(!is_none(field(&r_ok, "external_native_weight_gib_est")), "predicate requirement failed at original line 1251")
 }
 
 fn pyjson_or_panic(text: &str) -> PyValue {

@@ -976,12 +976,6 @@
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_recipe.rs",
-      "callee": "vllm-recipe-explorer/SKILL.md",
-      "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
-    },
-    {
-      "caller": ".claude/rust/policy-predicates/src/claims_recipe.rs",
       "callee": "vllm-recipe-explorer/rust/runtime",
       "phase": "verification_plane",
       "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — plan_26111615 Rust 이식: 같은 간선을 vllm-recipe-explorer/rust/runtime 가 잇는다(원본 vllm-recipe-explorer/recipe.py)"
@@ -1121,12 +1115,6 @@
     {
       "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
       "callee": "wiki-desk/checks/concurrency.check.ts",
-      "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
-    },
-    {
-      "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
-      "callee": "wiki-desk/references/concurrency.md",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
     },

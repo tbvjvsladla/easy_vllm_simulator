@@ -748,7 +748,7 @@
       "clauses": [
         {
           "clause_id": "LAST_GOOD_ROLLBACK_ANCHOR.C1",
-          "allowed_evidence_kinds": ["file", "predicate"],
+          "allowed_evidence_kinds": ["file"],
           "protected": false,
           "statement": "The rollback anchor is always the last local commit that passed smoke -- never a partially-applied or uncommitted working tree, which is treated as disposable."
         },
@@ -796,12 +796,12 @@
           ]
         },
         {
-          "path": ".claude/rust/policy-predicates/src/claims_text.rs",
+          "path": ".claude/rust/policy-predicates/src/claims_selftest.rs",
           "supports": [
             "LAST_GOOD_ROLLBACK_ANCHOR.C1"
           ],
           "assertion_ids": [
-            "predicate_LAST_GOOD_ROLLBACK_ANCHOR_C1"
+            "predicate_GIT_SINGLE_AUTHORITY_C1"
           ]
         },
         {

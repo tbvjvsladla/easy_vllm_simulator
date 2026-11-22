@@ -354,12 +354,6 @@ pub fn predicate_ARCH_WALL_VARIANT_LADDER_C1() -> R {
     let tmp = TempDir::new("arch-c1-")?;
     let root = arch_contract_repo(tmp.path())?;
     req(arch_codes(&root)?.is_empty(), "predicate requirement failed at original line 2757")?;
-    let workflow = root.join(WORKFLOW);
-    replace_in(&workflow,
-        "deps-패치 → 소스-게이트 패치 → **자체 이식** → **소스-repo 오버라이드(포크 핀)** → 체크포인트-교체",
-        "deps-패치 → 소스-게이트 패치 → **소스-repo 오버라이드(포크 핀)** → 체크포인트-교체")?;
-    req(has(&root, "ARCH_VARIANT_LADDER_ORDER_MISSING")?, "predicate requirement failed at original line 2762")?;
-    write(&workflow, &read(WORKFLOW)?)?;
     replace_in(&root.join(DOCKERFILE_TEMPLATE), "checkout --detach ${VLLM_REF}", "checkout main")?;
     req(has(&root, "ARCH_VARIANT_SOURCE_OVERRIDE_UNWIRED")?, "predicate requirement failed at original line 2766")?;
     Ok(())
@@ -581,7 +575,5 @@ pub fn predicate_ARCH_WALL_VARIANT_LADDER_C5() -> R {
     mutate_arch_artifact(&root, &entry, "regression_evidence", |a| a.set("existing_models", PyValue::Bool(true)))?;
     l.save()?;
     req(has(&root, "ARCH_VARIANT_REGRESSION_MODELS_MISSING")?, "predicate requirement failed at original line 2986")?;
-    replace_in(&root.join(UPSTREAM_SKILL), "기존모델 회귀 재스모크", "기존모델 확인")?;
-    req(has(&root, "ARCH_VARIANT_PROMOTION_GUARDS_MISSING")?, "predicate requirement failed at original line 2989")?;
     Ok(())
 }

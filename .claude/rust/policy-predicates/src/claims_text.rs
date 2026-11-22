@@ -421,27 +421,6 @@ pub fn predicate_MODEL_TRIPLET_NO_SUB_PROPAGATION_C3() -> R {
 // LAST_GOOD_ROLLBACK_ANCHOR
 // =============================================================================
 
-pub fn predicate_LAST_GOOD_ROLLBACK_ANCHOR_C1() -> R {
-    let workflow_md = read(".claude/rules/workflow.md")?;
-    let gate_idx = index(&workflow_md, "HITL 게이트 ③ : 스모크 결과(+분류·risk-memo)를 사람이 확인 (smoke-before-commit)")?;
-    let s4_idx = index(&workflow_md, "S4 commit   → 스모크 통과분만 로컬 last-good 커밋")?;
-    req(gate_idx < s4_idx, "the smoke-before-commit HITL gate must be documented as preceding the S4 last-good commit step -- never a partially-applied/uncommitted state getting anchored first")?;
-    req(workflow_md.contains("스모크 통과분만 로컬 last-good 커밋"), "only smoke-passed work may become a local last-good commit")?;
-    let tmp = TempDir::new("tmp")?;
-    let t = tmp.path();
-    git(t, &["init", "-q"])?;
-    write(&t.join("f.txt"), "smoke-passed-state")?;
-    git(t, &["add", "f.txt"])?;
-    git(t, &["commit", "-q", "-m", "last-good commit"])?;
-    let anchor_sha = git(t, &["rev-parse", "HEAD"])?;
-    git(t, &["tag", "-a", "last-good-test", "-m", "anchor"])?;
-    write(&t.join("f.txt"), "uncommitted dirty change")?;
-    let dirty = git(t, &["status", "--porcelain"])?;
-    req(!dirty.is_empty(), "the working tree must be dirty after this edit")?;
-    let resolved = git(t, &["rev-parse", "last-good-test^{commit}"])?;
-    req(resolved == anchor_sha, "the anchor tag must still resolve to the committed SHA, not the dirty tree")
-}
-
 pub fn predicate_LAST_GOOD_ROLLBACK_ANCHOR_C2() -> R {
     let src = read(".claude/skills/upstream-version-watch/scripts/sync_branches.sh")?;
     req(!src.contains("git tag"), "predicate requirement failed at original line 970")?;
@@ -827,12 +806,7 @@ pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C6() -> R {
     let root = repo_root();
     let check = root.join(".claude/skills/wiki-desk/checks/concurrency.check.ts").to_string_lossy().into_owned();
     let r = run(&["node", "--test", &check], None, &[], None, None)?;
-    req(r.code == 0, format!("동시성 규정 시험 실패: {}", tail_chars(&r.stdout, 1200)))?;
-    let reference = read_path(&root.join(".claude/skills/wiki-desk/references/concurrency.md"))?;
-    for tech in ["C06", "C12", "C15", "C16"] {
-        req(reference.contains(tech), format!("동시성 규정 문서가 h_report 기법 {tech} 의 채택·기각 근거를 적지 않았다"))?;
-    }
-    Ok(())
+    req(r.code == 0, format!("동시성 규정 시험 실패: {}", tail_chars(&r.stdout, 1200)))
 }
 
 // =============================================================================

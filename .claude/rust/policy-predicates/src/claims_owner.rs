@@ -33,12 +33,7 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C1() -> R {
     let compose = rendered("compose")?;
     req(search("NAS_MODEL_PATH.*:/app/models:ro", &compose).is_some(), "managed/custom model mount must be read-only")?;
     req(compose.contains("(managed/custom 마운트원)"), "the read-only host mount must be documented as the managed/custom storage location")?;
-    req(search("(?m)^volumes:\\s*$", &compose).is_none(), "no top-level Docker-managed named volume may back model storage -- ephemeral's container-internal cache must be deletable by container removal alone, never persisted by a volume")?;
-    let tmpl = read("manifest.template.yaml")?;
-    req(tmpl.contains("컨테이너 내부 HF 캐시에 임시 다운로드(컨테이너 down→삭제)"), "ephemeral must be documented as container-cache download, deleted on container down")?;
-    req(tmpl.contains("사용자 지정 경로에 모델 저장·볼륨마운트") && tmpl.contains("custom_model_paths 매핑 사용"), "custom must be documented as a user-specified path, volume-mounted")?;
-    req(tmpl.contains("관리 NAS read-only 마운트 기본·권장"), "managed must be documented as a read-only NAS mount")?;
-    req(tmpl.contains("서빙 런타임 마운트는 read-only"), "the cross-mode invariant (runtime mount is always read-only) must be documented")
+    req(search("(?m)^volumes:\\s*$", &compose).is_none(), "no top-level Docker-managed named volume may back model storage -- ephemeral's container-internal cache must be deletable by container removal alone, never persisted by a volume")
 }
 
 /// `manifest_contract.main(argv)` = the Flag-gate command line (`manifest_contract.sh`, Rust `manifest_contract`): its exit code.

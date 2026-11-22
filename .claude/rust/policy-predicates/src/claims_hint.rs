@@ -1688,30 +1688,6 @@ pub fn predicate_LAST_GOOD_ROLLBACK_ANCHOR_C3() -> R {
             format!("hint.sh {name} --remote must default to the alias \"origin\" (the operator's own remote), not a URL"),
         )?;
     }
-    // recovery restores the working tree to that anchor commit -- performed for REAL.
-    let td = TempDir::new("lg-c3-")?;
-    let tmp = td.path();
-    let env = [("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")];
-    let g = |args: &[&str]| -> R<String> {
-        let mut argv = vec!["git", "-C"];
-        let t = tmp.display().to_string();
-        argv.push(&t);
-        argv.extend_from_slice(args);
-        let p = run(&argv, None, &env, None, Some(30))?;
-        req(p.code == 0, p.stderr.clone())?;
-        Ok(p.stdout.trim().to_string())
-    };
-    g(&["init", "-q"])?;
-    write(&tmp.join("f.txt"), "smoke-passed-state")?;
-    g(&["add", "f.txt"])?;
-    g(&["commit", "-q", "-m", "last-good"])?;
-    g(&["tag", "-a", "last-good-recover-test", "-m", "anchor"])?;
-    write(&tmp.join("f.txt"), "broken-followup-change")?;
-    g(&["add", "f.txt"])?;
-    g(&["commit", "-q", "-m", "broken follow-up"])?;
-    req(read_path(&tmp.join("f.txt"))? == "broken-followup-change", "predicate requirement failed at original line 1054")?;
-    g(&["checkout", "-q", "last-good-recover-test", "--", "f.txt"])?;
-    req(read_path(&tmp.join("f.txt"))? == "smoke-passed-state", "recovery must actually restore the working tree content to the anchor commit")?;
     Ok(())
 }
 

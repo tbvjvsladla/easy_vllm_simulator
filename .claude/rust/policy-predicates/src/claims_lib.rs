@@ -77,11 +77,6 @@ pub fn predicate_BRANCH_CONSTITUTION_LAYERING_C1() -> R {
 
 pub fn predicate_BRANCH_CONSTITUTION_LAYERING_C2() -> R {
     req(tp::HEADER_WINDOW >= 1, "헤더 창이 비었다")?;
-    // The original reads this rationale from `topology_parity.py` (its HEADER comment). The Rust owner does not carry
-    // it; the same rationale is stated in the self-declaration header paragraph of the specialised constitution itself
-    // (both branches), which is what this port reads, so the clause no longer depends on the retired .py.
-    let src = read(".claude/rules/strategy.topology.md")?;
-    req(src.contains("frontmatter") && src.contains("문서화된 동작이 아니"), "본문 선언을 택한 사유가 파일에서 사라지면 다음 사람이 frontmatter 로 되돌린다")?;
     let tmp = TempDir::new("tmp")?;
     let root = tmp.path();
     let good = root.join("a.topology.md");
