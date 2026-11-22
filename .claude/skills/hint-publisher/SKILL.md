@@ -71,20 +71,10 @@ bash $H continue --campaign <id> --cell <cell> --generated-utc <UTC>  # 승인 �
 - **발행 전 독립 사실 검증**(필수 · 2026-09-22 S2 round 2 — 린트 0 · 발췌 무결성 통과인 1차 재생 페이로드가 독립 검증에서 사실 오류 25건을
   냈다: 인용이 원문과 같은가는 린터가 보지만 **주장이 원문과 맞는가**는 보지 못한다). 저작이 lint 0 에 이르면 **저작자가 아닌 Agent** 가
   페이로드(00~03 산문 · hint-event · **FACT 블록**)의 사실 주장을 전부 뽑아 인용 출처(계보 문서 · 원장 · 로그 · 이미지 · 인증서)와 대조하고,
-  아래 7부류를 **전부** 점검한 결과를 `<draft>/inputs/factcheck.json` 으로 남긴다. 항목마다 `target: prose|fact` 로 누가 고칠지 적는다 —
+  7부류(정의의 정본 = 코드 `template.FACTCHECK_CLASSES` · 저작 프롬프트 `templates/*.prompt.md`)를 **전부** 점검한 결과를 `<draft>/inputs/factcheck.json` 으로 남긴다. 항목마다 `target: prose|fact` 로 누가 고칠지 적는다 —
   산문(`prose`)은 저작자가 고치고(또는 주장을 빼고), FACT(`fact` · 기계 전사 · 편집 ✗)는 **지적만** 하고 생산자(증거 · 도구)를 고친 뒤
   `hint.sh refacts` 로 재파생한다(v7 · 2026-09-29: "기계 전사는 오기 0" 전제가 D1 · N1 FACT 오기로 깨졌다 — 부류 7 "기록된 것을
   미관측이라 함" 은 FACT 도 대상이다). 항목을 `status: fixed` + `resolution` 으로 닫은 뒤 lint 를 다시 0 으로 만든다.
-
-  | # | 부류(`template.FACTCHECK_CLASSES`) | 검증자가 묻는 것 |
-  |---|---|---|
-  | 1 | 수치의 귀속 | 이 수치는 어느 셀 · 어느 실행(시도) · 어느 측정의 것인가 — 자매 셀 · 옛 측정 · 다른 캠페인 값이 섞였나 |
-  | 2 | 선언 대 측정 | 예산 산식 · 설정 · 원장 선언값을 측정값처럼 적었나(엔진 로그 실측과 나란히 · 어느 쪽인지) |
-  | 3 | 가설을 처방으로 | 강등된 기전 · 설계 단계 추론 · 조건이 다른 검증(예: MTP off)을 확정 처방 · 이 셀의 관측으로 적었나 |
-  | 4 | 문서 순서 · 정체 | "첫째/둘째 plan" · "이 셀의 attestation" 같은 순서 · 소속 주장이 계보 날짜 · 파일 내용(config · mtime)과 맞나 |
-  | 5 | 출처 없는 인과 | "~때문에" 에 출처가 있나(없으면 추론이라고 밝혔나) |
-  | 6 | '유일한 차이' 주장 | 셀 간 차이를 하나로 말했다면 인증서 소프트 지문 키 전부와 부하 조건을 대조했나 |
-  | 7 | 기록된 것을 미관측이라 함 | "미관측 · 미기록" 이라 적은 것을 원장(01 §1.4 이벤트 표) · docker history · 이미지 안 파일 · 로그가 기록하고 있나 |
 
   `factcheck.json`(schema 1) = `{schema_version: 1, tag: <draft 태그>, author: <저작 Agent 역할>, checker: <검증 Agent 역할 — author 와
   달라야 한다>, checked_utc, claims_checked: <점검한 주장 수 ≥ 1>, classes_checked: [1,2,3,4,5,6,7], items: [{id, where: "<파일>:<줄|§절>",
@@ -114,16 +104,16 @@ bash $H continue --campaign <id> --cell <cell> --generated-utc <UTC>  # 승인 �
 
 | 명령 | 부수효과 | 게이트 | 요지 |
 |---|---|---|---|
-| `publish` | draft(캠페인 모드는 셀 발행 기록 · work-manifest 도 · 측정 도구 스냅샷 `inputs/sources/`) · 시작하지 않는 컨테이너 create/rm(탐침 · 기본) | — (사전 확인만) | `--campaign/--cell` 또는 `--publication <topic> --replay` · `--node` · `--generated-utc` · `--lineage-add PATH=REASON`(끊긴 계보 사람 보충) · `--out` · `--remote` · `--no-remote-check`(오프라인 · 로컬 충돌만) · `--docker-read-only`(이미지 탐침 ✗ — inspect · history 만 · 이미지 안 원장 · 패치 사본은 관측 실패로 기재) · `--docker-probe`(옛 이름 · no-op — 탐침은 기본이다: create(`--pull never`)·cp·rm 만 · run/start ✗) |
+| `publish` | draft(캠페인 모드는 셀 발행 기록 · work-manifest 도 · 측정 도구 스냅샷 `inputs/sources/`) · 시작하지 않는 컨테이너 create/rm(탐침 · 기본) | — (사전 확인만) | `--campaign/--cell` 또는 `--publication <topic> --replay` · `--generated-utc` · `--lineage-add PATH=REASON`(끊긴 계보 사람 보충) · `--docker-read-only`(이미지 탐침 ✗ — 이미지 안 원장 · 패치 사본은 관측 실패로 기재). 이미지 탐침은 기본이며 create(`--pull never`)·cp·rm 만 쓴다(run/start ✗). 나머지 플래그는 `--help` |
 | `continue` | draft 안 이름 확정 · 페이로드 커밋 오브젝트(부모 = 안내 커밋 · ref 이동 ✗) · 태그 · push · 카탈로그 파생 + 두 경로 자동 커밋 · 캠페인 위상 | `hint_finalize` · `hint_push` · push 까지 가면 중앙 권위 선언(D8) · 발행 전 독립 사실 검증(`inputs/factcheck.json`) · 꼬리 근거 대조(`inputs/tail.json`) | `--draft` 또는 `--campaign/--cell [--node]` · `--remote`(기본 origin · 안내 커밋도 여기서 읽는다) · `--no-push` · `--guide-commit SHA`(`--no-push` 전용 · 오프라인 재생) · 캠페인 밖 `--approved-by/--approved-utc` · 사람 면제 `--factcheck-waiver "<발화 전사>"` |
 | `lint` | 0(사본에서 파생 블록 반영 후 판정) | — | `--json` · rc 1 = 결함 있음 · 텍스트 출력 끝에 사실 검증 보고 상태(게이트 판정 미리 보기) |
 | `refresh` | draft 안 00 §0.3 · §0.5 파생 블록만 | — | 저작 중 파생 요약 미리 보기(lint 는 여전히 사본을 refresh 해 판정) · 커밋 뒤 거부(`HINT_DRAFT_ALREADY_COMMITTED`) |
 | `refacts` | draft 안(FACT · PAYLOAD · LINEAGE · PROVENANCE · template_facts) | — | 같은 `generated_utc` 로 사실 재파생 · 저작 산문 · `tail.json` · `factcheck.json` 보존 · 바뀐 FACT diff · `--docker-read-only` · 커밋 뒤 거부 |
-| `excerpt` | 0 | — | 린터가 대조하는 **정규화 · 치환 후 원문** 출력 · `--draft` · `--source <stem\|경로\|artifacts 파일명\|<도구>@<rev12>>` · `--lines a-b`(= 비-마크다운 발췌 머리 `§L<a>-<b>` 의 번호) · `--numbered`(줄마다 `L<n>` — 그 번호를 보여 준다) |
+| `excerpt` | 0 | — | 린터가 대조하는 **정규화 · 치환 후 원문** 출력 · `--numbered` 는 줄마다 `L<n>` 번호를 보여 준다(비-마크다운 발췌 머리 `§L<a>-<b>` 의 번호) · 플래그는 `--help` |
 | `name` | 0 | — | 기본 이름(결정론부) · 세그먼트 · 축별 출처 · 빌드 입력 · 꼬리 후보(강제 ✗)(`--json`) |
 | `verify --tag T` | 0 | `hint_verify` | 이 태그 1개 · 로컬 봉인 검증(서사 린트 포함 → 봉인한 draft 필요 · `--draft`) · 봉인 뒤 출처 문서가 바뀌어 생긴 출처 의존 린트는 `INFO: 출처 변경됨(봉인 뒤)` 로 보고(FAIL ✗ · 구조 검사는 그대로 FAIL) |
 | `push --tag T` | `--apply` 때만 원격 쓰기 | `hint_push` · 중앙 권위 선언(D8) | 정확한 태그 1개 · 기본 dry-run(실패 안 삼킴) · 카탈로그 · 위상은 하지 않는다(continue 가 한다) |
-| `catalog derive` | `hints/index.json` · `HINTS.md` | 중앙 권위 선언 | `--remote` · `--generated-kst` · `--record-missing`(로컬 오브젝트 없는 원격 태그를 정직한 행으로 · rc 0) · `--dry-run` · `--allow-empty`(원격 hint 태그 0건을 정상으로 선언) |
+| `catalog derive` | `hints/index.json` · `HINTS.md` | 중앙 권위 선언 | `--record-missing`(로컬 오브젝트 없는 원격 태그를 정직한 행으로 · rc 0) · `--allow-empty`(원격 hint 태그 0건을 정상으로 선언) · 나머지 플래그는 `--help` |
 | `match` | 0 | — | 수신자 근-미스 발견 · gitless(`hints/index.json` 만) · 정규화 슬러그 + `base_model` · 결정론부로 1차 매칭(꼬리 뜻은 보조) |
 | `branch-transition` | 원격 `refs/heads/hint` 1개(exact refspec · non-force) · 로컬 `hint` | 사람 승인 전사 필수(`--approved-by` · `--approved-utc`) · 메인(`hints/.central_authority`) · ssh 키만(https·http 원격 = `_SSH_ONLY` · 선언 없음 = `_MAIN_ONLY` · 원격 조회 전) | **형식 전환 때만** — 원격 hint tip 위에 이 발행기 형식(v7)의 안내 커밋(README 하나 · 첫 줄 `<!-- hint-branch-format: v7 -->`)을 얹고 민다 · 태그 · 카탈로그 · 코드 워크트리 ✗ · 더 새 형식이면 거부(`_DOWNGRADE`) · 태그 없는 페이로드 커밋을 고아로 만들면 거부(`_ORPHAN_PAYLOAD`) |
 | `--self-test` | 0(격리 임시 저장소) | — | 전 모듈 자체검사 + 파서 + 격리 E2E(라이브 태그 · 브랜치 · 캠페인 비의존) |
