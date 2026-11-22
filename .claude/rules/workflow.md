@@ -77,7 +77,6 @@ arch-wall은 단계를 건너뛰지 않는다: deps-패치 → 소스-게이트 
 - **좌표는 `.claude/policies/arch_variant_ledger.json`(tracked·Band2)에 등재한다.** 스키마는 기존 `source_build_variants` 항목(`variant_id`·`vllm_repo`·`vllm_ref`·`image_tag`·`evidence`·`status`)을 따른다.
 - **`.env.<model>` 에는 `VARIANT=<variant_id>` 한 줄만** 둔다. 줄이 **없으면 stock** 이다 — 부재가 기본값이므로 "까다로운 절차를 벗겨낸 상태"가 값 수정이 아니라 줄 삭제로 표현되고, 오설정이 구조적으로 어려워진다.
 - 이득: 좌표가 Band2 로 전달되므로 서브가 **트리플렛 전파 금지를 깨지 않고** 변종을 재현한다. 이미지:모델은 N:M 이며 N≪M 이다(2026-08-13 실측: 모델 env 25종 → 이미지 9종, 변종 접미사는 4종뿐).
-- ⚠ **과잉 후보**: 변종 생성 빈도가 낮으면 등재 절차가 이득을 못 낼 수 있다. 변종 하나 만드는 손이 이전보다 늘면 이 규약을 버리고 build-arg 직접 지정으로 복귀한다(`plan_26081310` §철회 조건).
 
 ## 3+1+1 슬롯 판정 (2026-08-02 명문화)
 
@@ -121,7 +120,7 @@ arch-wall은 단계를 건너뛰지 않는다: deps-패치 → 소스-게이트 
 
 ### 결정론 규율 — 출처 표시와 4종 안티패턴 (2026-08-13 신설 · `plan_26081314`)
 
-**규율**: 결정론으로 계산한 값과 그렇지 않은 값은 **데이터에서 구분되어야 한다.** 구분이 없으면 하류 판정·인증서가 무엇을 근거로 삼았는지 알 수 없고, 헌법의 `합성 금지`·`측정 > 공식`이 집행 불가가 된다. (근거 규율은 `seed/Chain of Code…pdf` Fig.1 — 인터프리터 실행분과 LM 에뮬레이션분을 program state 에서 가른다. **기법이 아니라 이 구분 규율만** 이식한다.)
+**규율**: 결정론으로 계산한 값과 그렇지 않은 값은 **데이터에서 구분되어야 한다.** 구분이 없으면 하류 판정·인증서가 무엇을 근거로 삼았는지 알 수 없고, 헌법의 `합성 금지`·`측정 > 공식`이 집행 불가가 된다.
 
 - 산출물은 출처를 스스로 밝힌다: `provenance`(`measured`/`mock`/`dry-run`) · `tp_source` · `bandwidth_source` 처럼 **값 옆에 출처 필드**를 둔다.
 - 금지가 아니라 **표시**가 처방이다 — mock 모드 자체는 배선 점검에 필요하다. 문제는 그것이 *실측인 척하는 것*이다.
@@ -203,8 +202,6 @@ arch-wall은 단계를 건너뛰지 않는다: deps-패치 → 소스-게이트 
 
 - 승격 없이 하네스가 scratch 를 참조하면 fresh clone 에서 그 검사가 깨진다 — 이것은 정상 차단이며 우회가
   아니라 심사로 해소한다(§막힘 3분류).
-- 첫 사례: wiki-desk `concurrency.test.ts` → `checks/concurrency.check.ts`(C5·C6 유일 실행 증명 · 공통층) ·
-  `tests/test_resolve_render_input.sh` 퇴역(`verify_distribution` 와 중복층).
 
 ## 캠페인 아티팩트 체인 — `campaigns/` (`policy:ROOT_SURFACE_REGISTRY`)
 
