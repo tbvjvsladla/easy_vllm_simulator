@@ -67,41 +67,7 @@ bash $H refacts  --draft <draft>                                        # (FACT 
 bash $H continue --campaign <id> --cell <cell> --generated-utc <UTC>  # 승인 → 이름 확정 → 안내 커밋 → 린트 → 사실 검증 게이트 → 커밋 → 봉인 → push → 카탈로그(자동 커밋)
 ```
 
-- **publish** 는 셀 증거(명시 id 만 · `campaigns/ACTIVE` 를 읽지 않는다) → 발행 자격 **관측**(계약 §2) → **기본 이름**(결정론 vllm ·
-  model · arch · q · len · kv) 파생 · 충돌 확인(§4) → 발행기 구동과 게이트 사전 확인 → 계보(전체 = `inputs/LINEAGE.full.json` · zip 에는
-  수신자 요약) → 적용된 산출물 수집(§3 A · native 도 같은 슬롯) → 사실 블록을 채운 스캐폴드 → **정지**한다. 태그 · 브랜치 부수효과 0.
-  출력은 채울 PROMPT 목록 · 계보 읽기 목록(크기 포함) · 다음 명령이다. draft 는 `hints/.drafts/<draft_id>/`
-  (gitignored — `payload/` · `state.json` · 도구가 쓴 `inputs/`(`naming_base.json` · `tail_sources.json` · 측정 도구 원문 스냅샷
-  `inputs/sources/<도구>@<rev12>` 등)). **`--node` 는 생략한다** — 셀 측정 TP > 노드당 GPU 이거나 멀티 serve proof · attestation 이
-  있으면 `cluster`, 그 밖은 인증서 `measured_node` 로 도구가 파생한다(모호하면 차단 · 명시는 그때만). **시각 채택**: 앞선 publish 가
-  스캐폴드 전에 멈춰 셀 발행 기록만 옛 시각으로 묶였으면 그 시각을 채택해 진행하고 로그로 알린다(사람이 옛 시각을 기억해 넣지 않는다) —
-  이미 스캐폴드된 draft 가 있을 때만 `HINT_PUBLICATION_TIME_BOUND`(그 draft 를 이어 저작한다). **이미지
-  탐침은 기본이다**(2026-09-22 S2 round 3): 측정 이미지가 이 호스트에 있으면 **시작하지 않는** 컨테이너의 create(`--pull never --network none` · 규칙 소유 = artifacts 실행기) · cp · rm
-  만으로 이미지 안 패치 사본 · 적용 표지 · 원장을 본다(run · start ✗ · 정책 자체검사 계약도 이 모양이다). `--docker-read-only` 가 끈다 —
-  그러면 docker 호출은 inspect · history 뿐이고 이미지 표지로만 가를 수 있는 패치는 1.1 에 `unobserved` 로 남는다(태그2 셀: 9개 중 7개).
-  `--docker-probe` 는 옛 이름이다(받되 아무것도 바꾸지 않는다).
-  SHA로 고정한 상류 소스 입력의 릴리스 근거가 없으면 active publish/refacts가 측정된 불변 이미지의 Git HEAD와 exact tag도
-  create/cp/rm으로 대조한다. 로컬 관측 권한·SHA·태그가 확인될 때만 이름에 사용하며 이미지와 빌드 원장은 바꾸지 않는다.
-  `name`은 읽기 전용이므로 이 탐침을 실행하지 않는다. 이 경우 선택적 `name`의 근거 부재를 active publish의 선행 차단으로 삼지 않는다.
-- **저작**은 발행 Agent 의 일이다. LINEAGE 읽기 목록을 읽고 챕터마다 질문에 답한다: 02 에 벽마다 산문 + `kind: wall` 블록(≥ 1 필수) ·
-  기각 · 오진 · 열린 물음 · 01 §1.3 의 서빙 노브마다 `kind: value-status` 블록(전송·신원 노브 `model`·`host`·`port`·`served-model-name` 제외) ·
-  원인·해소는 출처의 **원문 발췌**로. 발췌와 서명은 `excerpt` 출력에서 글자 그대로 옮긴다 — 린터가 출처와 대조한다(계약 §8).
-  **이름 꼬리**(00 §0.9 · 계약 §4.2): 이 셀을 같은 `q·len·kv` 의 다른 셀과 가르는 노브를 골라 draft `inputs/tail.json` =
-  `[{token, meaning, evidence: {file, key, value}}]` 로 적는다(근거 = 이 셀의 서빙 yaml · 셀 env · 러너 · 셀 config 의 키와 값 그대로 ·
-  가르는 노브가 없으면 `[]` 를 **명시**). 후보 표는 참고일 뿐이다(강제 ✗). 후보 셋을 v6 순서 그대로(`ple…-spec…-graph|eager`) 쓰면
-  거부된다 · 산문에 태그 이름을 글자로 적지 않는다(`HINT_TAG_LITERAL_IN_PROSE` — 이름은 사실 블록이 소유한다). **Agent 저작 파일**:
-  렌더러로 만들 수 없는 슬롯 파일은 publish 가 빈 파일 + PROMPT 로 요청한다 — 첫 줄 `⚠ generated-unverified` 경고를 지우지 말고 본문을
-  채운다(`HINT_AGENT_ARTIFACT_ABSENT` · `_UNAUTHORED` · 경고 불일치 `HINT_VERIFICATION_MARK_MISMATCH`).
-  `excerpt` 출력은 **정규화된** 원문이다(`\n` 으로만 줄을 가른다 · tqdm `\r` 진행 조각은 마지막만 · ANSI 색 제거 · 노드 호스트/IP ·
-  NIC 장치 이름 · 운영자 경로는 자리표시) — 줄 번호는 grep -n 과 같다(`--numbered` 가 그 번호를 `L<n>` 으로 붙여 보여 준다 — 발췌
-  본문에는 번호를 옮기지 않는다). 로그 · .sh · Dockerfile · JSON 같은 비-마크다운 출처의 발췌 머리는 `§L<a>-<b>`(그 줄 번호)이고 마크다운
-  출처는 제목 줄의 앞부분이다(계약 §8.3). 측정 도구(sweep_bench · run_bench · lite_bench · 드라이버)의 **측정 시점 원문**은 publish 가
-  draft `inputs/sources/<도구>@<rev12>` 에 스냅샷하고 LINEAGE 후보로 올린다 — 발췌 출처 토큰은 `<도구>@<rev12>` 이고 머리는 언제나
-  `§L<a>-<b>` 다(03 §3.4 사실 블록이 목록 · `git show` 좌표를 싣는다). bench JSON 에 없는 인자(temperature · ignore-eos · range-ratio)는
-  거기서 인용한다. 사실 블록(`<!-- FACT -->`) · 03 부하 곡선 · 00 배너는
-  손대지 않는다. 템플릿 최상단의 **저작 자기점검**(`<!-- SELFCHECK -->` · 아래 7부류)을 사실 검증에 넘기기 전에 스스로 훑는다(봉인이 지운다).
-  오진 블록의 `현재지위` 는 **원래 주장**(서명에 옮긴 당시 주장)의 지위다 — 반증 = 원래 주장이 거짓 · 확증 = 참 · 가설(강등) = 확인되지
-  않아 가설로 내림 · 미결(정정된 이해는 `해소` 칸 · 정본 `template.CURRENT_STATUS_MEANINGS`).
+- **publish** 는 셀 증거에서 발행 자격을 관측하고 기본 이름 · 계보 · 산출물 · 사실 블록을 파생해 스캐폴드한 뒤 **정지**한다(태그 · 브랜치 부수효과 0). **저작**은 발행 Agent 의 일이다 — 산문 · 원문 발췌 · 이름 꼬리(`inputs/tail.json`)를 쓰고 사실 블록(`<!-- FACT -->`) · 03 부하 곡선 · 00 배너는 손대지 않는다. 단계별 상세는 `references/publish-procedure.md` 다.
 - **발행 전 독립 사실 검증**(필수 · 2026-09-22 S2 round 2 — 린트 0 · 발췌 무결성 통과인 1차 재생 페이로드가 독립 검증에서 사실 오류 25건을
   냈다: 인용이 원문과 같은가는 린터가 보지만 **주장이 원문과 맞는가**는 보지 못한다). 저작이 lint 0 에 이르면 **저작자가 아닌 Agent** 가
   페이로드(00~03 산문 · hint-event · **FACT 블록**)의 사실 주장을 전부 뽑아 인용 출처(계보 문서 · 원장 · 로그 · 이미지 · 인증서)와 대조하고,
@@ -142,15 +108,7 @@ bash $H continue --campaign <id> --cell <cell> --generated-utc <UTC>  # 승인 �
   **두 경로(`HINTS.md` · `hints/index.json`)만 자동 커밋**(메시지 `chore(hint): 카탈로그 파생 — <태그> 발행 반영` · 추적 파일에 다른 변경이
   있으면 커밋하지 않고 경고 · 훅 우회 ✗) · 캠페인 publish 위상 순이다(계약 §6). 각 단계는 `state.json` 에 남아 **재실행은 멱등**이고
   (같은 입력 = 같은 이름 · 같은 커밋), 커밋 시각은 첫 커밋 때 적은 값을 다시 쓴다.
-- **refacts**(`hint.sh refacts --draft <draft>`): 같은 `generated_utc` 로 FACT 블록 · PAYLOAD · LINEAGE · PROVENANCE · template_facts 를
-  재생성하고 저작 산문 · `tail.json` · `factcheck.json` 은 보존한다 · 바뀐 FACT 를 diff 로 출력 · 부수효과는 draft 안뿐이다(커밋 뒤 거부).
-  FACT 오기의 처방이 "`--out` 재생성 + 손 이식" 이던 손작업을 대신한다.
-- **캠페인 밖(발행 기록 재생)**: 입력은 이미 있는 발행 기록(`docs/_evidence/<topic>.json` · `evidence_publisher` 가 만든다 —
-  `.claude/rules/docs.md` §publisher 계약)이다. `publish --publication <topic> --replay [--node cluster]` → 저작 →
-  `continue --draft <draft> --generated-utc <UTC> --approved-by "<사람 발화 전사>" --approved-utc <UTC>`. 재생 publish 는 draft 밖에 쓰지
-  않는다 — draft 밖 쓰기는 continue 가 그 발행 기록의 promotion_target 을 새 태그로 다시 적는 것부터다(계약 §6).
-- **멈춰 확인하고 싶으면** `continue --no-push`(봉인 · 로컬 검증까지) → 이어가기는 **continue 재실행**이다. 오프라인 재생(원격 조회 없음)은
-  `continue --no-push --guide-commit <안내 커밋 SHA>` 로 부모를 지정한다(push 까지 가는 발행에서는 쓸 수 없다 — `HINT_GUIDE_PIN_REQUIRES_NO_PUSH`).
+- **refacts**(FACT 지적 뒤 사실 재파생) · **캠페인 밖 발행 기록 재생**(`publish --publication <topic> --replay`) · **멈춰 확인**(`continue --no-push`)의 절차는 `references/publish-procedure.md` 다.
 
 ## 3. 명령 일람
 
@@ -176,51 +134,11 @@ stdout 에 그대로 내고 그 종료코드로 끝난다(게이트를 실행하
 
 ## 4. 무엇이 실리나
 
-```
-README.md · 00-hint.md(지도 — 먼저 읽는다) · 01-artifacts.md · 02-narrative.md · 03-benchmark.md ·
-PAYLOAD.json · LINEAGE.json(수신자 요약 ≤ 20KB + 봉인 출처 스냅샷) · PROVENANCE.json · artifacts/<slot>/… · (multi) artifacts/compose/sub_recipe.json
-```
-
-- **lite 셀은 `03-benchmark.md` 를 싣지 않는다**(2026-10-16 · plan_26101614 U14): 선언된 lite-only 셀(`PAYLOAD.cell_grade: lite` · 단일 술어
-  `template.is_lite_cell`)은 판정 표기가 **`lite(기동 가능)`**(성능 판정 아님 · 기계 판정 칸은 OBSERVATION-ONLY 그대로)이고 lite 수치 · 측정
-  구성 · 도구 원문은 00 머리 `FACT:lite_summary` 에 둔다. full 셀의 03 §3.3 에는 데이터셋 출처 절(`FACT:dataset_provenance` · 부재 = synthetic
-  부재 추론 · 소급 ✗)이 실린다.
-
-- annotated 태그 본문은 brief 한 문단 + "zip 의 `00-hint.md` 부터" 포인터 + 증거 주소 footer **v2**(`bench_ref` + `bench_kind:
-  certificate|bench_report` — 발행 저장소 로컬 경로 · 수신자 해소 대상 아님)뿐이다 — 지도는 zip 안에 있다(계약 §7.3).
-- 페이로드 `README.md` 는 `PAYLOAD.naming` 에서 **"이 태그 이름 읽는 법"**(세그먼트별 값 · 뜻 · 출처 · 꼬리 토큰 뜻 · timestamp · `native`
-  = 실 하드웨어(Docker 여부 무관) · `-bare` = Docker 없이 · 세대 표)을 생성한다.
-- **판정의 기계 표면**: `PAYLOAD.measurement.verdict` ∈ PASS · REFUTE · OBSERVATION-ONLY(인증서 유무와 무관 · 판정 원천에서) · 00 사실 블록
-  판정 행 · REFUTE/OBSERVATION-ONLY 배너 · 카탈로그 `판정` 열(계약 §3.0.2).
-- **native 셀도 Docker 셀과 같은 슬롯**(build_recipe · build_patch_pre/post · compose · triplet + native 고유 `native-install.sh` · pip freeze ·
-  기동 기록)을 싣는다. 슬롯 파일마다 `verification`(verified | generated-unverified) · `generated_by`(cell-run | renderer | agent) ·
-  `relevance`(required | inactive-inferred | unknown)와 근거가 붙고, generated-unverified 파일은 **첫 줄 경고** · `PAYLOAD.slots[*].file_records` ·
-  01 `검증` 열의 세 자리가 일치해야 한다(계약 §3.3 · 불일치 `HINT_VERIFICATION_MARK_MISMATCH`). native 의 compose · `serve_runner.sh` 는
-  Docker 셀과 같은 렌더러로 이 셀의 트리플렛을 넣어 생성한 `generated-unverified/renderer` 다. 적용된 빌드 패치는 다 싣고 이 모델에 필요한지는
-  `relevance` 로 따로 말한다(패치 헤더 대상 × 모델 `architectures` × 엔진 로그 발화 · 하나라도 없으면 `unknown`).
-- `artifacts/` 는 **그 셀이 실제로 쓴 것만** 싣는다: 쓰인 Dockerfile 1종과 그것이 COPY 하는 파일(소스빌드도 `requirements.txt` — D-a) ·
-  compose · `serve_runner.sh` · env **형상** 템플릿(실물 `.env` ✗) · 적용된 빌드 패치. skip 된 패치 · 쓰이지 않은 Dockerfile · 다른 평면
-  파일은 싣지 않는다. 측정 **뒤** 재생성된 env 형상도 싣지 않는다(렌더러가 바뀌면 측정 당시 없던 키 · 다른 값이 실린다 — 01 §1.1 '싣지
-  않은 파일' `post-measurement-regenerated`) — 측정 당시 값은 측정한 실행의 엔진 로그 env echo(01 §1.4 '측정 실행의 env 관측')가 사실로
-  대신한다. compose 슬롯 추적 파일도 Dockerfile 처럼 측정 당시 개정을 싣는다(01 §1.1 '실린 리비전'). 적용 판정 1순위는 이미지 안 빌드 원장, 원장 없는 옛 이미지는 `unobservable` + 라벨된 재구성(계약 §3 A).
-- 결손은 차단이 아니라 **기재**다(00 · `PAYLOAD.missing[]` · 카탈로그 결손 열 · 01 결손 문구도 `missing` 에서 파생 — v7 신설
-  `HINT_MISSING_SUB_RECIPE` · `HINT_MISSING_APPLIED_SET` · `HINT_MISSING_NATIVE_LAUNCH`). 부재로 막는 자리는 닫힌 목록이다 — 관측 · A 층 · 여정 ·
-  셀 서사 증거(plan·devlog·testlog) · 계측 바인딩(인증서 또는 bench_report) · 이름·노드 축의 증거 · 승인 기록 · `pii_terms.txt`. 그 밖의
-  차단은 양성 검출이다(계약 §3.1 표 · §5 표).
+페이로드는 `README.md` · `00-hint.md`(지도 — 먼저 읽는다) · `01-artifacts.md` · `02-narrative.md` · `03-benchmark.md`(lite-only 셀은 싣지 않는다) · `PAYLOAD.json` · `LINEAGE.json` · `PROVENANCE.json` · `artifacts/<slot>/…` 이다. 결손은 차단이 아니라 **기재**다(`PAYLOAD.missing[]`) — 부재로 막는 자리는 닫힌 목록이고 그 밖의 차단은 양성 검출이다(계약 §3.1 표 · §5 표). 슬롯 · 검증 표지 · 판정 표면 · 결손 규칙 상세는 `references/payload-contents.md` 다.
 
 ## 5. 이름 — 결정론부는 입력하지 않고, 꼬리는 근거와 함께 적는다 (v7)
 
-`hint/<vllm>/<model>/<arch>/q<quant>-len<n>-kv<dtype>[-<꼬리>][-t<YYMMDDHHMM>]` — 예
-`hint/0.29.0rc6/qwen3.8-flash-next-nvfp4/gb10-1g2n-cluster-native/qnvfp4-len262144-kvauto-plemmap-eager`.
-`<vllm>` = 빌드 입력(릴리스 태그 또는 `<직전 릴리스>-g<sha12>`) · `<model>` = HF 등록명 소문자(양자화 접미사 중복 수용) · `<arch>` =
-`<hw>-<G>g<N>n-<main|sub|cluster>-<target>[-bare]`(`native` = 실 하드웨어 · Docker 여부 무관 · `-bare` = Docker 없이 호스트 venv ·
-2026-09-23 plan_26092311 O-N1) · `q·len·kv` = 체크포인트가 **선언한** 양자화 · 최대 길이 · KV dtype(도구 파생 · 혼합 구성은
-`PAYLOAD.identity.quant_composition`). 결정론부의 어휘는 `hints/vocab.json`(사람 편집 tripwire) — 어휘 밖 = `HINT_VOCAB_UNKNOWN` · 파생 불가 =
-`HINT_AXIS_UNDERIVABLE`. **꼬리**(PLE · spec · graph 등 그 밖의 노브)는 발행 Agent 가 `tail.json` 에 토큰 · 뜻 · 근거로 적고 continue 가
-형식(`HINT_TAIL_FORMAT` — `[a-z0-9]+` · 토큰 ≤ 24자 · 꼬리 ≤ 64자 · 중복 ✗ · `t`+숫자 10자리 ✗ · v6 뒤 3축 모양 ✗) · 뜻(`HINT_TAIL_MEANING_ABSENT`) ·
-근거(`HINT_TAIL_UNGROUNDED` — 파일 · 키 실재 · 값 일치)를 대조한다(규칙 목록을 늘리지 않고 **거짓 꼬리만** 막는다 · vocab 의 `ple` · `graph` 는
-꼬리 권장 토큰 참고 목록). 최종 이름이 로컬 · 원격에 이미 있으면 `-t<YYMMDDHHMM>`(같은 셀의 새 판) · 그래도 있으면 `HINT_NAME_COLLISION`.
-v6 이름은 "결정론 3축 + 꼬리 3토큰" 으로 그대로 읽힌다(카탈로그 `문법` 열은 v6 유지). 정의 전체는 계약 §4.
+`hint/<vllm>/<model>/<arch>/q<quant>-len<n>-kv<dtype>[-<꼬리>][-t<YYMMDDHHMM>]` — 결정론부는 도구가 파생하고(어휘 `hints/vocab.json`), **꼬리**는 발행 Agent 가 `tail.json` 에 토큰 · 뜻 · 근거로 적는다. continue 는 거짓 꼬리만 막는다(`HINT_TAIL_*`). 각 세그먼트의 뜻 · 꼬리 형식 · 충돌 처리는 `references/naming.md` 이고 정의 전체는 계약 §4 다.
 
 ## 6. 권한 — 누가 어느 원격의 카탈로그를 소유하는가
 
