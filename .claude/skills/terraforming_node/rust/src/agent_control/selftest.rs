@@ -455,6 +455,14 @@ pub fn run() -> i32 {
             || format!("schema paths must resolve from the repo root (REPO_ROOT={})", repo_root().display()))?;
         req(rsv(&request("ssh")).is_empty(), || "the public transport gate must accept a well-formed ssh request".into())?;
         req(!rsv(&dict(vec![])).is_empty(), || "the public transport gate must reject an empty request".into())?;
+        for (role, transport) in [("main", "ssh"), ("sub", "local")] {
+            let mut crossed = request(transport);
+            let target = with(get(&crossed, "target").unwrap(), vec![("role", s(role))]);
+            set(&mut crossed, "target", target);
+            let violations = rsv(&crossed);
+            req(violations.iter().any(|v| v.contains("role/transport mismatch")),
+                || format!("role={role} over transport={transport} must be reported as a role/transport mismatch: {violations:?}"))?;
+        }
         test_turn_exhaustion()?;
         test_boundary()?;
         test_runner_ladder()?;

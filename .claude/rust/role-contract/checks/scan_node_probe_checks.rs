@@ -390,6 +390,32 @@ fn peer_hw_parses_key_values_and_folds_every_failure_to_the_empty_dictionary_wit
 }
 
 #[test]
+fn peer_ssh_failures_are_told_apart_host_key_mismatch_from_key_rejection() {
+    let failing = |stderr: &'static str| {
+        ssh_host(move |_, _| Capture::Exited {
+            code: 255,
+            stdout: Vec::new(),
+            stderr: stderr.as_bytes().to_vec(),
+        })
+    };
+    let cause_of = |stderr: &'static str| {
+        let host = failing(stderr);
+        let hw = probe::collect_peer_hw(&host, &s("user@h"), &PyValue::None).expect("hw");
+        assert_eq!(shown(&hw), "{}", "a failed probe folds to the empty dictionary");
+        let errors = host.errors.borrow().clone();
+        assert_eq!(errors.len(), 1, "one diagnostic per failed round");
+        errors[0].1.clone()
+    };
+    let mismatch = cause_of("Host key verification failed.");
+    let changed = cause_of("WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!");
+    let rejected = cause_of("user@h: Permission denied (publickey).");
+    assert!(mismatch.starts_with("host-key 미등록/불일치"), "{mismatch}");
+    assert_eq!(mismatch, changed, "both host-key signals fold to one cause");
+    assert!(rejected.starts_with("키 인증 거부"), "{rejected}");
+    assert_ne!(mismatch, rejected, "host-key mismatch and key rejection are distinct causes");
+}
+
+#[test]
 fn peer_egress_and_model_env_follow_the_originals_probe_text_and_folding() {
     let host = ssh_host(|argv, stdin| {
         assert_eq!(String::from_utf8_lossy(&argv[argv.len() - 1]), "-ls");

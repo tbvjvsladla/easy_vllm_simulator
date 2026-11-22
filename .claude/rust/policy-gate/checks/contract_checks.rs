@@ -264,8 +264,24 @@ fn authorize_allowed_exit_and_reason_codes() {
         bool,
         &'static [&'static str],
     );
-    let rows: [Row; 9] = [
+    let rows: [Row; 11] = [
         ("a_ok", "experimental", "sync_branches", 0, true, &[]),
+        (
+            "a_digest",
+            "experimental",
+            "sync_branches",
+            2,
+            false,
+            &["EXECUTION_APPROVAL_PLAN_DIGEST_MISMATCH"],
+        ),
+        (
+            "a_atoms",
+            "experimental",
+            "sync_branches",
+            2,
+            false,
+            &["EXECUTION_APPROVAL_ATOMS_INVALID"],
+        ),
         (
             "a_ok",
             "experimental",

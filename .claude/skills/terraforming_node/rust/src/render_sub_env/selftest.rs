@@ -264,14 +264,20 @@ fn body(ctx: &Ctx) -> Res<bool> {
             ]
             .iter()
             .all(|d| has(&deny, d));
-        let c4 = have && leftover.is_empty() && git_ok && docs_ok;
+        let retired_markers = ["signing_key", "a2a_signing", "trusted_keys.json", "runtime/a2a"];
+        let retired_material: Vec<String> = all_files(&out)
+            .into_iter()
+            .filter(|p| retired_markers.iter().any(|m| p.contains(m)))
+            .collect();
+        let c4 = have && leftover.is_empty() && git_ok && docs_ok && retired_material.is_empty();
         println!(
-            "  [{}] 전체 렌더(미치환={}, 누락아티팩트={}, git권한정합={}, docs계약5종={})",
+            "  [{}] 전체 렌더(미치환={}, 누락아티팩트={}, git권한정합={}, docs계약5종={}, 은퇴서명·신뢰자재={})",
             pf(c4),
             list_repr(&leftover),
             list_repr(&missing_art),
             tf(git_ok),
-            list_repr(&sorted(rendered))
+            list_repr(&sorted(rendered)),
+            list_repr(&retired_material)
         );
         ok &= c4;
         Ok(())
