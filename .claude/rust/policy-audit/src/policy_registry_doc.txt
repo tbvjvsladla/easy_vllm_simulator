@@ -65,7 +65,8 @@ Design (cycle2):
     approval or e2e_step) gets only a shape check of `ref` and the admitted-kind check --
     its existence and meaning are judged by the verification gate, not here. Every entry
     must be of a kind its clause admits, and the dedicated predicate is required only of a
-    clause that admits `predicate`.
+    clause that admits `predicate` -- also when the clause rests on non-file evidence only
+    and so has no claim_bindings key.
   - CLI hardening (cycle2 fix): every JSON file this module reads (registry, schema, evidence
     manifest, removal artifact) goes through one safe loader that catches OSError, UnicodeError,
     and json.JSONDecodeError, and validates the parsed root is a JSON object (dict) before any

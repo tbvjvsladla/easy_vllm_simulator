@@ -54,7 +54,9 @@ launcher and the repository root is derived from the same directory); a missing 
   no pending notation, no skill path) and the admitted-kind check -- existence is the verification gate's judgement. An entry
   must be of a kind its clause admits (a file entry is `predicate` for the clause whose dedicated predicate it is, else
   `file`); the dedicated predicate is required only of a clause that admits `predicate`. `claim_bindings.json` stays the
-  ledger of file tuples: a clause supported only by non-file evidence has no key in it. A clause document without
+  ledger of file tuples: a clause supported only by non-file evidence has no key in it, so the structural pass reports
+  `CLAIM_BINDING_MISSING_DEDICATED_PREDICATE` for such a clause that admits `predicate` (a clause with a file entry is
+  judged by the claim_bindings pass as before, never twice). A clause document without
   `allowed_evidence_kinds` (never schema-valid at version 4) is judged as admitting `file` and `predicate`, so older fixtures
   keep their verdicts.
 - `--self-test`'s OK fixture cites `.claude/rust/runtime-support/src/schema.rs :: validate_against_schema` (tracked Rust)

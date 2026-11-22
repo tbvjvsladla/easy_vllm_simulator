@@ -191,6 +191,70 @@ fn the_dedicated_predicate_is_required_only_of_a_clause_that_admits_predicate() 
 }
 
 #[test]
+fn an_approval_alone_on_a_clause_that_admits_predicate_loses_its_dedicated_predicate() {
+    // Review round 1 r1-1: with no file entry the clause has no claim_bindings key, yet it still admits predicate.
+    let doc = registry(r#"["file", "predicate", "approval"]"#, &[approval("evs-rust-261122:h7")]);
+    assert_refused(&doc, &no_bindings(), "CLAIM_BINDING_MISSING_DEDICATED_PREDICATE");
+    let got = codes(&doc, &no_bindings());
+    assert_eq!(got.iter().filter(|c| c.as_str() == "CLAIM_BINDING_MISSING_DEDICATED_PREDICATE").count(), 1, "{got:?}");
+}
+
+#[test]
+fn an_approval_beside_the_dedicated_predicate_is_clean() {
+    let doc = registry(r#"["file", "predicate", "approval"]"#, &[predicate_entry(), approval("evs-rust-261122:h7")]);
+    assert_clean(&doc, &bindings(&bind_file(PREDICATE_SRC, "predicate_A2A_IDENTITY_PROOF_FAIL_CLOSED_C1")));
+}
+
+fn list_mut<'a>(v: &'a mut PyValue, key: &str) -> &'a mut Vec<PyValue> {
+    let PyValue::Dict(d) = v else { panic!("object") };
+    let Some(PyValue::List(l)) = d.get_mut(key) else { panic!("list {key}") };
+    l
+}
+
+fn dict_value<'a>(v: &'a mut PyValue, key: &str) -> &'a mut PyValue {
+    let PyValue::Dict(d) = v else { panic!("object") };
+    d.get_mut(key).unwrap_or_else(|| panic!("key {key}"))
+}
+
+fn text_of(v: &PyValue, key: &str) -> Option<String> {
+    let PyValue::Dict(d) = v.peel() else { return None };
+    match d.get(key).map(|x| x.peel()) {
+        Some(PyValue::Str(s)) => s.to_utf8(),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_tracked_c5_resting_on_an_approval_alone_is_refused() {
+    // The reviewer's reproduction, built in memory from copies of the tracked files; the files themselves are not touched.
+    const C5: &str = "HOST_SAFETY_LAYERED_DEFENSE.C5";
+    let mut doc = tracked_registry();
+    let mut cb = safe_load_json_object(&repo().join(".claude/policies/claim_bindings.json"), "CB").expect("tracked claim_bindings");
+    for p in list_mut(&mut doc, "policies").iter_mut() {
+        if text_of(p, "policy_id").as_deref() != Some("HOST_SAFETY_LAYERED_DEFENSE") {
+            continue;
+        }
+        for e in list_mut(p, "evidence").iter_mut() {
+            let supports = list_mut(e, "supports");
+            supports.retain(|c| !matches!(c.peel(), PyValue::Str(s) if s.to_utf8().as_deref() == Some(C5)));
+        }
+        // An entry that supported only C5 (the dedicated predicate) has nothing left to support: the schema wants one.
+        list_mut(p, "evidence").retain(|e| !matches!(e.peel(), PyValue::Dict(d) if matches!(d.get("supports").map(|v| v.peel()), Some(PyValue::List(l)) if l.is_empty())));
+        let approval_entry = pyjson::loads(&format!(r#"{{"kind": "approval", "ref": "evs-rust-261122:h7", "supports": ["{C5}"]}}"#)).unwrap();
+        list_mut(p, "evidence").push(approval_entry);
+    }
+    let PyValue::Dict(bindings) = dict_value(&mut cb, "bindings") else { panic!("bindings object") };
+    assert!(bindings.get(C5).is_some(), "the tracked C5 binding key is gone before the edit");
+    let kept: Vec<_> = bindings.iter().filter(|(k, _)| k.to_utf8().as_deref() != Some(C5)).cloned().collect();
+    let mut rebuilt = agent_runtime_support::pyvalue::PyDict::new();
+    for (k, v) in kept {
+        rebuilt.insert(k, v);
+    }
+    *bindings = rebuilt;
+    assert_refused(&doc, &cb, "CLAIM_BINDING_MISSING_DEDICATED_PREDICATE");
+}
+
+#[test]
 fn prose_alone_is_still_not_executable_evidence() {
     let md = r#"{"path": ".claude/rules/docs.md", "supports": ["A2A_IDENTITY_PROOF_FAIL_CLOSED.C1"], "assertion_ids": ["docs.md"]}"#.to_string();
     assert_refused(&registry(r#"["file"]"#, &[md]), &bindings(&bind_file(".claude/rules/docs.md", "docs.md")), "CLAUSE_LACKS_EXECUTABLE_EVIDENCE");

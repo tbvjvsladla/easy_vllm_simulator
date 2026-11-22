@@ -947,6 +947,28 @@ pub fn evidence_structural_violations(policies: &[PyValue], repo_root: &Path) ->
                     .path_s(format!("$.policies[{}].clauses[{}]", py_str(pid), py_str(&cid))),
             );
         }
+        // A clause admitting `predicate` keeps its dedicated predicate whatever else supports it. The claim_bindings pass
+        // enforces this for a clause that has a binding key; a clause resting only on non-file evidence has no key there
+        // (claim_bindings is the ledger of file tuples), so that pass never reaches it -- this is the same rule for exactly
+        // that gap. A clause with a file entry is left to the claim_bindings pass, so no clause is reported twice.
+        for c in &clauses {
+            let Some(cid_s) = as_str(get(c, "clause_id")) else { continue };
+            if !is_dict(c) || cid_s.starts_with("TEST_") || !clause_allowed_kinds(c).iter().any(|k| k == "predicate") {
+                continue;
+            }
+            if clause_has_only_nonfile_evidence(p, get(c, "clause_id")) {
+                let dedicated = PyValue::Tuple(vec![s(&format!("{CLAIM_PREDICATES_SRC_DIR}claims*.rs")), s(&format!("predicate_{}", cid_s.replace('.', "_")))]).repr();
+                out.push(
+                    Violation::new(
+                        "CLAIM_BINDING_MISSING_DEDICATED_PREDICATE",
+                        format!("clause {} admits predicate but has no file evidence, so it lacks required dedicated predicate {dedicated}", r(&cid_s)),
+                    )
+                    .pid(pid)
+                    .cid(get(c, "clause_id"))
+                    .path_s(format!("$.policies[{}].clauses[{}]", py_str(pid), cid_s)),
+                );
+            }
+        }
     }
     out
 }
