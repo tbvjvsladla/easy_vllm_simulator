@@ -151,6 +151,20 @@ pub fn build_sub_manifest(
     egress_peer: &PyValue,
     clock: &dyn Clock,
 ) -> Res<PyValue> {
+    build_sub_manifest_as("main", result, peer_hw, main_manifest, scanned_at, egress_peer, clock)
+}
+
+/// `build_sub_manifest` with the issuer of the Flag as an argument: `"main"` is the main-side emission (the retired boundary), `"sub"` is the
+/// sub node's own assembly (`sub_assembly`). Everything else is the same code.
+pub fn build_sub_manifest_as(
+    issuer: &str,
+    result: &PyValue,
+    peer_hw: &PyValue,
+    main_manifest: &PyValue,
+    scanned_at: &PyValue,
+    egress_peer: &PyValue,
+    clock: &dyn Clock,
+) -> Res<PyValue> {
     let cuda_raw = dict_get(peer_hw, "cuda")?;
     let searched = if cuda_raw.is_truthy() {
         shown(&cuda_raw)
@@ -190,7 +204,7 @@ pub fn build_sub_manifest(
             ("complete", PyValue::Bool(true)),
             ("branch_verified", PyValue::Bool(true)),
             ("scanned_at", scanned),
-            ("issued_by", text("main")),
+            ("issued_by", text(issuer)),
             ("verified_rule", verified_rule),
         ]),
     );

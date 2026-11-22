@@ -245,13 +245,25 @@ fn require_terraform_flag(root: &PyStr) -> Step<()> {
             "테라포밍 완수 Flag 미발급(terraforming.complete/branch_verified != true) — info-only.",
         ));
     }
-    if get(&man, "self_role").map_or(false, |r| str_of(&r).as_deref() == Some("sub"))
-        && str_of(&flag("issued_by")).as_deref() != Some("main")
-    {
-        return Err(die(
-            4,
-            "self_role=sub 이지만 terraforming.issued_by != 'main' — 메인 발급 서브 manifest가 아니다(fail-closed).",
-        ));
+    if get(&man, "self_role").map_or(false, |r| str_of(&r).as_deref() == Some("sub")) {
+        if str_of(&flag("issued_by")).as_deref() != Some("sub") {
+            return Err(die(
+                4,
+                "self_role=sub 이지만 terraforming.issued_by != 'sub' — 서브가 자기 조립·발급한 manifest가 아니다(fail-closed).",
+            ));
+        }
+        if str_of(&flag("confirmed_by")).as_deref() != Some("main") {
+            return Err(die(
+                4,
+                "self_role=sub 이지만 terraforming.confirmed_by != 'main' — 메인 감독 대조 확인이 없다(fail-closed · info-only).",
+            ));
+        }
+        if !flag("confirmed_at").is_truthy() {
+            return Err(die(
+                4,
+                "self_role=sub 이지만 terraforming.confirmed_at 누락 — 메인 확인 시각이 없다(fail-closed).",
+            ));
+        }
     }
     let missing: Vec<&str> = ["topology", "gpus_per_node"]
         .into_iter()

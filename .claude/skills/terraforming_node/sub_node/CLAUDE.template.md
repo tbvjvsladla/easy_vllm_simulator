@@ -7,7 +7,7 @@
 > 정본: 메인 `.claude/skills/terraforming_node/sub_node/CLAUDE.template.md`. (이 블록은 렌더 시 제거됨.)
 > placeholder ← manifest: SUB_HOST←nodes[sub].host · SUB_HOSTNAME←(없으면 host) · MASTER_HOST←nodes[main].host ·
 > SSH_USER←nodes[].ssh_user · INTERCONNECT/INTERCONNECT_IFACE/INTERCONNECT_MTU/GID_INDEX/HCA_DEVICES/PLATFORM_PRESET←interconnect ·
-> RAY_PORT←6379(기본) · CPU_ARCH←cpu_arch · GPU_MODEL←gpu_model · WORKSPACE_PATH←nodes[sub].work_dir · NAS_MOUNT←nas_model_path · TOPOLOGY←topology ·
+> RAY_PORT←6379(기본) · CPU_ARCH←cpu_arch · GPU_MODEL←gpu_model(서브 manifest 없는 부트스트랩 렌더에서는 둘 다 "자기 manifest 참조") · WORKSPACE_PATH←nodes[sub].work_dir · NAS_MOUNT←nas_model_path · TOPOLOGY←topology ·
 > **SUB_MODE←node_role_contract(sub_mode)**.
 > **MODE 블록(2026-09-03 · S2)**: `<!-- MODE:ray-worker -->…<!-- /MODE:ray-worker -->` / `<!-- MODE:a2a-agent -->…<!-- /MODE:a2a-agent -->`
 > 는 렌더러가 `SUB_MODE` 와 일치하는 쪽만 남기고 나머지를 **바이트째 제거**한다(헌법 불변식 A — 한 스킴으로
@@ -117,7 +117,7 @@ Rust 기동 환경은 메인이 배달한 `scripts/rust_bootstrap.sh`와 버전 
 2. **config (트리플렛 자작 ✗)** — 멀티의 너는 **Ray 워커**다. 서빙 트리플렛은 이 노드에서 저작하지 않는다(`policy:MODEL_TRIPLET_NO_SUB_PROPAGATION` — Band3 는 서브로 전파되지 않으며, serve 시점 값은 메인이 compose 보간으로 넘긴다). 네가 자작하는 것은 없고, 받은 빌드킷과 주입된 env 로 합류만 한다. ✅ = 받은 것으로 합류 성공.
 <!-- /MODE:ray-worker -->
 <!-- MODE:a2a-agent -->
-2. **config (자율 triplet 저작)** — 지정 모델의 서빙 3종(`.yaml`+`.sh`+`.env`)을 **`vllm-recipe-explorer` 런타임블럭 스킬(결정론 엔진)을 스스로 돌려** 생성. HW 사실·경로·획득 모드는 **이 노드의 `output/{{ TOPOLOGY }}/manifest.yaml`**(메인 terraforming 발급 · `self_role: sub`)에서, per-task 값(모델명·VRAM 예산·NAS 서브디렉토리)은 **Task Message 에서** 읽는다. ✅ = 3종 생성 + config-parse OK (+ 가능 시 로컬 스모크).
+2. **config (자율 triplet 저작)** — 지정 모델의 서빙 3종(`.yaml`+`.sh`+`.env`)을 **`vllm-recipe-explorer` 런타임블럭 스킬(결정론 엔진)을 스스로 돌려** 생성. HW 사실·경로·획득 모드는 **이 노드의 `output/{{ TOPOLOGY }}/manifest.yaml`**(네가 설치 뒤 스스로 조립 · 메인 감독 대조로 확인 · `self_role: sub`)에서, per-task 값(모델명·VRAM 예산·NAS 서브디렉토리)은 **Task Message 에서** 읽는다. ✅ = 3종 생성 + config-parse OK (+ 가능 시 로컬 스모크).
 <!-- /MODE:a2a-agent -->
 <!-- MODE:ray-worker -->
 3. **build** — `docker compose --profile slave build`. 메인 성공 빌드를 **독립 재현**한다 — 일치해야 하는 것은 **vLLM git SHA · torch · driver** 셋이지 image digest 가 아니다(digest 는 정상적으로 서로 다르다 · 정본 `.claude/rules/strategy.topology.md`).

@@ -1738,6 +1738,72 @@ fn render_main_manifest(topology: &str) -> String {
     format!("topology: {topology}\ncpu_arch: \"aarch64\"\ncuda_version: \"132\"\ngpus_per_node: 1\ngpu_model: \"TEST-GPU\"\nnas_model_path: /srv/test-models\nmodel_source: nas\ninterconnect:\n  type: RoCE v2\n  hca_devices: [testhca0, testhca1]\n  gid_index: 3\n  socket_iface: testif0\n  mtu: 9000\n  bandwidth_gbps: 200\n  platform_preset: test-preset\nnodes:\n  - role: main\n    host: main.invalid\n    ssh_user: tester\n    work_dir: /srv/tester/ws\n  - role: sub\n    host: sub.invalid\n    ssh_user: tester\n    work_dir: /srv/tester/ws\n")
 }
 
+/// evs-rust-261122 b0a-sub-manifest-fix: the single bootstrap render. Without a sub manifest the render succeeds, delivers the main values
+/// file (`output/single/sub_main_values.yaml`: the main facts the sub cannot measure, no secret) but never the main manifest, and writes
+/// no main hardware fact into the sub's identity (the placeholders point at the sub's own manifest).
+#[test]
+fn render_sub_env_bootstrap_render_delivers_the_values_file_and_no_main_hardware() {
+    let t = rules_topology();
+    if t != "single" || skill().join("../../../output/single/sub_manifest.yaml").exists() {
+        return;
+    }
+    let s = scratch("bootstrap");
+    let main = s.0.join("manifest.yaml");
+    write(&main, &render_main_manifest(&t));
+    let o = s.0.join("out");
+    let out = launch(
+        &s.0,
+        "render_sub_env.sh",
+        &["--topology", &t, "--manifest", main.to_str().unwrap(), "--out", o.to_str().unwrap(), "--no-runtime-block"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let values = std::fs::read_to_string(o.join("output/single/sub_main_values.yaml")).unwrap();
+    assert!(values.contains("nas_model_path: /srv/test-models"), "{values}");
+    assert!(values.contains("role: sub"), "{values}");
+    assert!(!values.contains("gpu_model"), "main hardware facts are not in the values file: {values}");
+    assert!(!o.join("output/single/manifest.yaml").exists(), "the main manifest is not delivered, and no sub manifest exists yet");
+    let identity = std::fs::read_to_string(o.join("CLAUDE.md")).unwrap();
+    assert!(!identity.contains("TEST-GPU"), "the main's GPU model is not written into the sub identity");
+    assert!(identity.contains("자기 manifest 참조"));
+}
+
+/// The main's supervision command: a matching report yields the confirmation record (exit 0); a differing field is exit 3 and named;
+/// a missing input is usage (exit 2). The confirmation time is an input.
+#[test]
+fn render_sub_env_verify_sub_assembly_confirms_by_value_comparison() {
+    let s = scratch("verify");
+    let main = s.0.join("manifest.yaml");
+    write(
+        &main,
+        &render_main_manifest("single").replace("    host: sub.invalid
+", "    host: sub.invalid
+    hw_verified: true
+"),
+    );
+    let report = s.0.join("report.json");
+    let peer = s.0.join("peer.json");
+    let summary = |driver: &str| {
+        format!("{{\"assembly_summary\":{{\"self_role\":\"sub\",\"topology\":\"single\",\"gpus_per_node\":1,\"gpu_model\":\"SUB-GPU\",\"driver_version\":\"{driver}\",\"cuda_version\":\"132\",\"terraforming\":{{\"complete\":true,\"branch_verified\":true,\"issued_by\":\"sub\"}}}}}}")
+    };
+    write(&peer, "{\"homogeneity\":{\"peer\":{\"gpu_model\":\"SUB-GPU\",\"gpus_per_node\":1,\"cuda\":\"13.2\",\"driver\":\"580.0.1\"}}}");
+    let run = |extra: &[&str]| {
+        let mut args = vec!["--verify-sub-assembly", report.to_str().unwrap(), "--manifest", main.to_str().unwrap(), "--peer-facts", peer.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        launch(&s.0, "render_sub_env.sh", &args)
+    };
+    write(&report, &summary("580.0.1"));
+    let ok = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
+    assert_eq!(ok.status.code(), Some(0), "{}", text(&ok.stderr));
+    let record = text(&ok.stdout);
+    assert!(record.contains("\"confirmed_by\": \"main\"") && record.contains("2026-11-22T13:40:00Z"), "{record}");
+    write(&report, &summary("999.9.9"));
+    let bad = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
+    assert_eq!(bad.status.code(), Some(3), "{}", text(&bad.stderr));
+    assert!(text(&bad.stderr).contains("driver_version"), "{}", text(&bad.stderr));
+    assert_eq!(text(&bad.stdout), "", "a mismatch produces no confirmation record");
+    assert_eq!(run(&[]).status.code(), Some(2), "the confirmation time is required");
+}
+
 /// The sub's manifest reaches the sub through render_sub_env (consumers.md 「영속 데이터」 manifest 줄 모양): `--topology T
 /// --manifest M --sub-manifest S --out O --no-runtime-block` (the overlay only) refuses a sub manifest whose `self_role`
 /// is not `sub` and writes S unchanged to `O/output/T/manifest.yaml`. Its top-level `self_role: sub` line is what
@@ -1750,7 +1816,7 @@ fn render_sub_env_delivers_the_sub_manifest_self_role_line() {
     let t = rules_topology();
     let main = s.0.join("manifest.yaml");
     write(&main, &render_main_manifest(&t));
-    let sub_text = format!("self_role: sub\ntopology: {t}\ncpu_arch: aarch64\ngpus_per_node: 1\ngpu_model: SUB-GPU\nmodel_source: managed\nnas_model_path: /srv/test-models\nterraforming:\n  complete: true\n  branch_verified: true\n  issued_by: main\nnodes:\n  - role: main\n    host: main.invalid\n  - role: sub\n    host: sub.invalid\n");
+    let sub_text = format!("self_role: sub\ntopology: {t}\ncpu_arch: aarch64\ngpus_per_node: 1\ngpu_model: SUB-GPU\nmodel_source: managed\nnas_model_path: /srv/test-models\nterraforming:\n  complete: true\n  branch_verified: true\n  issued_by: sub\n  confirmed_by: main\n  confirmed_at: '2026-11-22T13:40:00Z'\nnodes:\n  - role: main\n    host: main.invalid\n  - role: sub\n    host: sub.invalid\n");
     let render = |sub: &Path, out: &Path| {
         launch(
             &s.0,

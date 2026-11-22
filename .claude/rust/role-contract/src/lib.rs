@@ -34,6 +34,7 @@ pub mod scan_node_probe;
 pub mod scan_node_selftest;
 pub mod self_test;
 pub mod source_identity;
+pub mod sub_assembly;
 pub mod topology;
 pub mod topology_cli;
 pub mod turn_budget;

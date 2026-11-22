@@ -82,7 +82,7 @@ node .claude/skills/wiki-desk/src/cli.ts sync --apply                           
 - 메인은 **네 리포트와 반환 문서**로 결과를 인수한다. 정상 인계에 추가 검증을 기본으로 두지 않는다. 그러니 **정직하게** attest 하라(허위 attest = 신뢰 붕괴).
 
 ## 서브 준비성 — manifest/Flag/topology (자격증명·면제 없음)
-- SSH public-key 관계가 메인이 프로비저닝한 endpoint를 인증한다. 실행 준비성은 배달된 서브 manifest의 `self_role: sub`·`terraforming.complete`·`branch_verified`·`issued_by: main`과 topology 계약으로 fail-closed 판정한다.
+- SSH public-key 관계가 메인이 프로비저닝한 endpoint를 인증한다. 실행 준비성은 배달된 서브 manifest의 `self_role: sub`·`terraforming.complete`·`branch_verified`·`issued_by: sub`·`confirmed_by: main`(+`confirmed_at`)과 topology 계약으로 fail-closed 판정한다. 확인 전의 서브 Flag 는 readiness 가 아니다(info-only).
 - `Agent_Card.json`은 메인이 배달한 unsigned capability/discovery metadata다. 직접 고치지 마라. 부재·손상은 capability discovery 결손으로 `status=input-required`에 보고하되 실행 게이트의 면제가 되거나 실행을 막지 않는다.
 - 리포트의 `self_verification.identity_ok`에는 manifest Flag와 topology 계약을 대조한 결과를 기록한다.
 
@@ -113,4 +113,4 @@ node .claude/skills/wiki-desk/src/cli.ts sync --apply                           
 <!-- MODE:ray-worker -->
 - 너는 서빙 설정을 자작하지 않는다 — `configs/`·`envs/` 도 메인이 배달한다. 컨테이너 정본(Dockerfile/requirements/compose/serve_runner)·빌딩블럭(.claude/, CLAUDE.md, Agent_Card.json)은 **건드리지 않는다**.
 <!-- /MODE:ray-worker -->
-- HW 사실·경로·획득 모드와 노드 role은 **이 노드의 `output/<topology>/manifest.yaml`** 에서 읽는다 — 메인 terraforming 이 `--peer-ssh` 로 너를 실측해 발급·배달한 **서브 manifest**(`self_role: sub` · `terraforming.issued_by: main`)다. 너는 이 파일을 손으로 고치지 않는다(권위는 메인 스캔 · 재발급은 메인 `scan_node.sh --emit-sub-manifest`). per-task 값(모델명·VRAM 예산·NAS 서브디렉토리)은 Task Message 에서 읽는다. SSH는 endpoint 인증만 담당하며, Flag와 topology 계약이 실행 준비성을 결정한다.
+- HW 사실·경로·획득 모드와 노드 role은 **이 노드의 `output/<topology>/manifest.yaml`** 에서 읽는다 — **네가 설치 뒤 스스로 조립한 서브 manifest**(`self_role: sub` · `terraforming.issued_by: sub`)다 — 메인이 배달한 메인 값 파일(`output/<topology>/sub_main_values.yaml`)과 너 자신의 실측으로 `scan_node.sh --assemble-sub-manifest <값 파일>` 이 조립한다. 조립 결과 요약(stdout JSON)을 리포트에 싣는다. 메인이 감독 대조로 확인해 보낸 확인 기록은 `scan_node.sh --confirm-sub-manifest <기록.json>` 으로 **네가** 적는다(기록의 값이 네 manifest 와 다르면 적히지 않는다). 이 파일을 손으로 고치지 않는다. per-task 값(모델명·VRAM 예산·NAS 서브디렉토리)은 Task Message 에서 읽는다. SSH는 endpoint 인증만 담당하며, Flag와 topology 계약이 실행 준비성을 결정한다.

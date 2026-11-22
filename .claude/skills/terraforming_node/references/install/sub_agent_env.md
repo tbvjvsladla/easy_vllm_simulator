@@ -84,7 +84,7 @@ Rust 실행환경 지원분은 `scripts/rust_bootstrap.sh`·`scripts/rust_toolch
   ```
   — `--branch` 는 **이 체크아웃의 특화헌법·4자일치가 말하는 토폴로지와 같아야** 한다. 어긋나거나 `both` 면 인가 전에
   exit 12 로 멈춘다(특화층 오배달 · 옛 빌드킷 다운그레이드 차단 · 2026-09-14). 렌더 성공 화면은 렌더한 통로를 그대로 찍는다.
-  — 메인 rsync(코드) **이후** 스테이징을 서브 루트로 **오버레이(--delete 없음)**. 빌딩블럭 스킬·메인 manifest 는 전달 안 됨(런타임블럭 · 서브 manifest 는 §2.7.10 설치 오버레이만).
+  — 메인 rsync(코드) **이후** 스테이징을 서브 루트로 **오버레이(--delete 없음)**. 빌딩블럭 스킬·메인 manifest 는 전달 안 됨(런타임블럭 · 메인 값 파일 `sub_main_values.yaml` 은 §2.7.10 설치 오버레이로 배달되고 서브 manifest 는 서브가 자기 조립한다).
   - `--mode promotion` 은 verify 가 `promotion-ready` 에 도달한 경우에만 열린다(hint·last-good 평면). 서브 배달은 통상 `experimental`.
 - **단일 전달차**: 코드+에이전트환경 모두 sync_to_sub.sh 한 경로. dry-run 기본 → 사람 검토 후 --apply.
 - 기존 서브의 지침·하네스 환경만 갱신하면 같은 정식 명령에 `--overlay-only`를 준다.
@@ -214,6 +214,20 @@ bwrap/AppArmor 설치를 요구하지 않는다. bwrap 기동 실패는 실제 �
 진단한다. 설정 진단 request 경로는 `templates/requests/codex_linux_sandbox.md`다.
 운영자 설치 완료·실제 native 권한·A2A 왕복·캠페인 Full/hint는 서로 별개의 완료 조건이다.
 
+### 서브 에이전트 활성화 · manifest 자기조립 흐름 (신설 2026-11-22 · `evs-rust-261122` b0a-sub-manifest-fix · Flag 변경 승인 `evs-rust-261122:h1`)
+
+서브 manifest 는 메인이 대리 발급하지 않는다 — 서브의 에이전트가 설치 뒤 자기 조립하고 메인은 감독 대조로 확인한다.
+순서(앞 단계가 안 서면 다음으로 가지 않는다):
+
+1. **설치 배달** — 메인 `render_sub_env.sh --topology single`(서브 manifest 없는 부트스트랩 렌더 · 메인 값 파일 `sub_main_values.yaml` 생성) → `sync_to_sub.sh --apply --provision --branch single`. 메인 `manifest.yaml` 자체는 배달하지 않는다.
+2. **활성 확인** — `bootstrap_canary.sh --target sub --invoke`(discovery). 비활성 신호(exit 4 · 5 · 124)면 **메인은 대리 발급하지 않는다** — `templates/requests/sub_agent_activation.md` 를 `docs/request/` 에 발행해 사람(사용자 책임)에게 활성화를 요청하고 멈춘다. 서브 Flag 가 없는 동안은 기존 게이트가 막는다(info-only).
+3. **서브 자기조립** — 메인이 relay 로 서브에 조립을 맡긴다(Task: `scan_node.sh --assemble-sub-manifest output/single/sub_main_values.yaml`, 결과 요약 stdout JSON 을 리포트에 싣는다). 조립 직후의 서브 Flag(`issued_by: sub`)는 readiness 가 아니다.
+4. **메인 감독 대조** — `render_sub_env.sh --verify-sub-assembly` 가 서브 리포트의 조립 요약을 메인 manifest·메인의 `scan_node.sh --peer-ssh` 실측과 값으로 대조한다. 어긋나면 비0 + 어긋난 필드(확인하지 않는다).
+5. **확인 기록 전달** — 맞으면 확인 기록(`confirmed_by: main` · 확인 시각 UTC · 대조값)을 relay 로 서브에 보내고, 서브가 `scan_node.sh --confirm-sub-manifest` 로 자기 manifest 에 적는다(기록 값이 자기 manifest 와 다르면 적지 않는다).
+6. **카나리 `identity_ok` → permissions** — 카나리 discovery 를 다시 돌려 서브 Flag(readiness)와 `identity_ok` 를 확인한 뒤 permissions.
+
+손편집 금지는 그대로다(서브 manifest 를 손으로 고치지 않는다). 메인 쪽 `scan_node.sh --emit-sub-manifest` 경계는 이 흐름에서 역할이 없다(퇴역 후보 — 삭제는 gate 묶음 승인).
+
 ### 2.7.10 Agent_Card v2 (A2A 1.0.1) · 서브 manifest (신설 2026-09-05 · `plan_26090516` §7.2–7.3 · H1)
 
 | 항목 | 정본 | 내용 |
@@ -223,10 +237,10 @@ bwrap/AppArmor 설치를 요구하지 않는다. bwrap 기동 실패는 실제 �
 | **노드 역할** | `capabilities.extensions[urn:easy-vllm:ext:node-role:v1]` | §2.7.6(c). 값은 `node_role_contract.sh` 해소 · 렌더러는 적기만 |
 | **skills 6** | `inspect`·`config`·`build`·`serve`·`bench`·`publish` | `publish` = §2.7.9 발행 Phase. 6종 미만이면 계약 위반 |
 | **HW 사실** | **카드에 없다** → 서브 manifest | 카드 = "무엇을 할 수 있나"(A2A 평면) · manifest = "무엇 위에서 도나"(HW·경로·획득 모드) |
-| **서브 manifest** | `scan_node.sh --topology single --peer-ssh <sub> --model-source <m> --emit-sub-manifest output/single/sub_manifest.yaml` | 메인이 `--peer-ssh` 로 실측(HW 5종·모델 환경·egress)해 조립 · 스키마 = 메인 manifest + `self_role: sub` + `terraforming.issued_by: main`. 서브는 HW 스캔 권위 데이터를 스스로 만들지 않는다. `render_sub_env.sh --sub-manifest` 가 스테이징 `output/<topology>/manifest.yaml` 로 넣고 **설치 오버레이**가 배달한다(빌드킷 배달 평면 D10 과 무관) |
+| **서브 manifest** | 서브: `scan_node.sh --assemble-sub-manifest output/single/sub_main_values.yaml` · 메인 감독: `render_sub_env.sh --verify-sub-assembly <서브 리포트.json> --manifest <메인 manifest> --peer-facts <scan_node --peer-ssh 봉투.json> --confirmed-at <UTC> --out <확인 기록.json>` · 서브 적기: `scan_node.sh --confirm-sub-manifest <확인 기록.json>` | **서브가 설치 뒤 자기 조립한다**(HW 5종은 서브 자기 실측 · 메인 값은 설치 오버레이가 배달한 `sub_main_values.yaml` — 비밀 없음) · 스키마 = 메인 manifest 형 + `self_role: sub` + `terraforming.issued_by: sub`. 메인은 서브 보고를 자기 `--peer-ssh` 실측과 **값 대조**해 확인 기록(`confirmed_by: main` · 확인 시각 · 대조값)을 내고 relay 로 보낸다 — 서브가 자기 manifest 에 적는다(기록 값이 자기 manifest 와 다르면 적지 않는다 · 메인이 서브 파일을 쓰지 않는다 · digest 대조 없음). 서브 manifest 없이 설치하는 **부트스트랩 렌더**를 `render_sub_env.sh --topology single` 이 지원한다(HW placeholder 는 "자기 manifest 참조") |
 | **Card 보안 경계** | `agent_card_contract.sh validate` | Card는 unsigned capability/discovery metadata다. `signatures`·JWS·별도 trust store는 계약 밖이며 endpoint 인증이나 실행 허가를 대신하지 않는다. |
 | **검증기** | `agent_card_contract.sh validate` · `render_sub_env --self-test` | 필수 필드·바인딩 URI·node-role 확장·skills·float 금지를 검증하고 credential 필드 재도입을 거부한다. |
-| **정체성·준비성** | SSH + `manifest_contract.sh` | SSH public-key/known-host가 endpoint를 인증한다. manifest가 role·rank·HW 사실을 소유하며, sub readiness는 Flag와 `terraforming.issued_by: main`을 요구한다. 실행 허가는 work manifest·campaign assignment·scope가 별도로 소유한다. |
+| **정체성·준비성** | SSH + `manifest_contract.sh` | SSH public-key/known-host가 endpoint를 인증한다. manifest가 role·rank·HW 사실을 소유하며, sub readiness는 Flag와 `terraforming.issued_by: sub`·`confirmed_by: main`·확인 시각을 요구한다(evs-rust-261122:h1). 실행 허가는 work manifest·campaign assignment·scope가 별도로 소유한다. |
 
 
 ## 서브 템플릿 (옛 §4 에서 이관)

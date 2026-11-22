@@ -570,12 +570,28 @@ pub fn evaluate_contract_value(
             EXIT_NO_FLAG,
         );
     }
-    if text_is(man.get("self_role"), "sub") && !text_is(terra.get("issued_by"), "main") {
-        return finish(
-            res,
-            "self_role=sub 이지만 terraforming.issued_by != 'main' — 메인이 발급한 서브 manifest가 아니므로 readiness를 인정하지 않는다",
-            EXIT_NO_FLAG,
-        );
+    if text_is(man.get("self_role"), "sub") {
+        if !text_is(terra.get("issued_by"), "sub") {
+            return finish(
+                res,
+                "self_role=sub 이지만 terraforming.issued_by != 'sub' — 서브가 자기 manifest 를 조립·발급해야 하므로 readiness를 인정하지 않는다",
+                EXIT_NO_FLAG,
+            );
+        }
+        if !text_is(terra.get("confirmed_by"), "main") {
+            return finish(
+                res,
+                "self_role=sub 이지만 terraforming.confirmed_by != 'main' — 메인 감독 대조 확인이 없는 서브 manifest 이므로 readiness를 인정하지 않는다(info-only)",
+                EXIT_NO_FLAG,
+            );
+        }
+        if !truthy(terra.get("confirmed_at")) {
+            return finish(
+                res,
+                "self_role=sub 이지만 terraforming.confirmed_at 누락 — 메인 확인 시각이 없으므로 readiness를 인정하지 않는다",
+                EXIT_NO_FLAG,
+            );
+        }
     }
 
     let missing: Vec<&str> = ["topology", "gpus_per_node"]

@@ -132,6 +132,7 @@ pub mod role_bridge;
 pub mod roofline;
 pub mod roofline_cli;
 mod roofline_selftest;
+pub mod scan_node_assemble;
 pub mod scan_node_boundary;
 pub mod scan_node_bridge;
 pub mod scan_node_cli;

@@ -837,7 +837,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
     v7b.extend(crate::agent_card::require_skills(&card_full)?);
     let std_ok = v7b.is_empty() && !has_key(&card_full, "node_identity") && !has_key(&card_full, "topology_contract");
     let sub_man_path = pj(&tmp, "sub_manifest.yaml");
-    let sub_text = "self_role: sub\ntopology: single\ncpu_arch: aarch64\ngpus_per_node: 1\ngpu_model: SUB-GPU\nmodel_source: managed\nnas_model_path: /srv/test-models\nterraforming:\n  complete: true\n  branch_verified: true\n  issued_by: main\nnodes:\n  - role: main\n    host: 203.0.113.10\n  - role: sub\n    host: 203.0.113.11\n";
+    let sub_text = "self_role: sub\ntopology: single\ncpu_arch: aarch64\ngpus_per_node: 1\ngpu_model: SUB-GPU\nmodel_source: managed\nnas_model_path: /srv/test-models\nterraforming:\n  complete: true\n  branch_verified: true\n  issued_by: sub\n  confirmed_by: main\n  confirmed_at: '2026-11-22T13:40:00Z'\nnodes:\n  - role: main\n    host: 203.0.113.10\n  - role: sub\n    host: 203.0.113.11\n";
     write_text(&sub_man_path, sub_text)?;
     let sub_parsed = parse_manifest(&sub_man_path)?;
     let (ph7b, _) = build_placeholders(ctx, &data7s, Some(&sub_parsed))?;

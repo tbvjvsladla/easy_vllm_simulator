@@ -33,3 +33,7 @@ path = "checks/topology_checks.rs"
 [[test]]
 name = "manifest_gate_checks"
 path = "checks/manifest_gate_checks.rs"
+
+[[test]]
+name = "sub_assembly_checks"
+path = "checks/sub_assembly_checks.rs"

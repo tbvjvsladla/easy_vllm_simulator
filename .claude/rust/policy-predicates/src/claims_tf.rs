@@ -361,6 +361,26 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C1() -> R {
     let (b, s, e) = single("single", "single", "multi")?;
     req(b == "alpha" && s == "blocked" && e == 2, "an on-disk manifest topology disagreeing with branch/declared must block, alone")?;
 
+    // --- Layer A: a SUB manifest is readiness only when the sub issued it and the main confirmed it (evs-rust-261122:h1). The real
+    // --require-flag command line decides, over manifests written by this predicate (exit 0 = readiness, 4 = no Flag / info-only).
+    let tmp = TempDir::new("pp-flag-c1-sub-")?;
+    let sub_manifest = |terra: &str| {
+        format!("self_role: sub\ntopology: single\ngpus_per_node: 1\nmodel_source: managed\nnas_model_path: /srv/models\nterraforming:\n  complete: true\n  branch_verified: true\n{terra}")
+    };
+    let rc_of = |terra: &str| -> R<i32> {
+        let repo = tmp.path();
+        let dir = repo.join("output/single");
+        std::fs::create_dir_all(&dir).map_err(|e| Fail::predicate(e.to_string()))?;
+        std::fs::write(dir.join("manifest.yaml"), sub_manifest(terra)).map_err(|e| Fail::predicate(e.to_string()))?;
+        Ok(manifest_contract_cli(&["--topology", "single", "--repo", &ps(repo), "--require-flag"])?.code)
+    };
+    let confirmed = "  issued_by: sub\n  confirmed_by: main\n  confirmed_at: '2026-11-22T00:00:00Z'\n";
+    req(rc_of(confirmed)? == 0, "control: a sub manifest the sub issued and the main confirmed (with its time) must be readiness")?;
+    req(rc_of("  issued_by: sub\n")? == 4, "a sub manifest the main has not confirmed must stay info-only (exit 4)")?;
+    req(rc_of("  issued_by: main\n  confirmed_by: main\n  confirmed_at: x\n")? == 4, "a sub manifest issued by the main must never be readiness (exit 4)")?;
+    req(rc_of("  issued_by: sub\n  confirmed_by: sub\n  confirmed_at: x\n")? == 4, "only the main may confirm a sub manifest (exit 4)")?;
+    req(rc_of("  issued_by: sub\n  confirmed_by: main\n")? == 4, "a confirmation without its time must not be readiness (exit 4)")?;
+
     // --- Layer A: multi-topology matrix
     let multi = |ic: bool, reach: bool, bw: Option<f64>, ip: Option<&str>| gate("multi", ic, true, Some(reach), bw, "multi-node", "multi", "multi", ip);
     let (b, s, e) = multi(true, true, Some(208.2), None)?;

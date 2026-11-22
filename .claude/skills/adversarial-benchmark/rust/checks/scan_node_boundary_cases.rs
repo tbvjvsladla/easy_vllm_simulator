@@ -129,8 +129,8 @@ fn executable_without_the_bridge_is_the_native_scanner_command_line() {
     assert!(String::from_utf8_lossy(&bad.stderr)
         .ends_with("scan_node.sh: error: unrecognized arguments: --bogus\n"));
     let selftest = run(&["--self-test"]);
-    assert_eq!(selftest.status.code(), Some(0), "c31: --self-test is native; the original's 59 checks run in Rust");
-    assert!(String::from_utf8_lossy(&selftest.stdout).ends_with("self-test: 59/59 PASS\n"));
+    assert_eq!(selftest.status.code(), Some(0), "c31: --self-test is native; the original's 59 checks plus the two sub-issuance checks of evs-rust-261122:h1 run in Rust");
+    assert!(String::from_utf8_lossy(&selftest.stdout).ends_with("self-test: 61/61 PASS\n"));
     let gate = run(&["--emit-manifest"]);
     assert_eq!(
         gate.status.code(),

@@ -285,6 +285,10 @@ name = "scan_node_boundary_cases"
 path = "checks/scan_node_boundary_cases.rs"
 
 [[test]]
+name = "scan_node_assemble_cases"
+path = "checks/scan_node_assemble_cases.rs"
+
+[[test]]
 name = "scan_node_identity_cases"
 path = "checks/scan_node_identity_cases.rs"
 

@@ -34,6 +34,7 @@ pub mod harness_permission_probe;
 pub mod provider_claude_code;
 pub mod provider_codex_cli;
 pub mod relay;
+pub mod sub_supervision;
 pub mod render_sub_env;
 pub mod staleness_gate;
 pub mod sysexit;

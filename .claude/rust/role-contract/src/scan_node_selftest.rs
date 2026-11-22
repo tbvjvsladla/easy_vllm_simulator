@@ -7,7 +7,7 @@ use crate::scan_node::{
     assert_homogeneity, check_model_env, emit_gate, evaluate_gate, parse_gpu_memory_line, GateArgs,
 };
 use crate::scan_node_files::{cross_validate, Files};
-use crate::scan_node_manifest::{build_sub_manifest, emit_manifest_block, Clock};
+use crate::scan_node_manifest::{build_sub_manifest, build_sub_manifest_as, emit_manifest_block, Clock};
 use crate::scan_node_probe::{iface_ipv4, resolves_to_loopback, Host};
 use agent_runtime_support::pyjson::loads_text;
 use agent_runtime_support::pystr::PyStr;
@@ -340,15 +340,32 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
         }
         v
     };
+    // evs-rust-261122:h1 — the sub issues (`issued_by: sub`); the Flag is readiness only after the main's confirmation, which these cases set
+    // by hand on the dictionary (the writer under test elsewhere is `sub_assembly::apply_confirmation`).
+    let confirmed_by_hand = |m: PyValue| {
+        let mut m = m;
+        if let PyValue::Dict(map) = &mut m {
+            if let Some(PyValue::Dict(terra)) = map.get_mut("terraforming") {
+                terra.set("confirmed_by", s("main"));
+                terra.set("confirmed_at", s("2026-11-22T13:40:00Z"));
+            }
+        }
+        m
+    };
     let flag_of = |sub: crate::scan_node::Res<PyValue>| {
         sub.ok()
+            .map(confirmed_by_hand)
             .and_then(|m| evaluate_contract(&m, "single").ok())
             .is_some_and(|e| e.flag())
     };
     let build = |r: &PyValue, p: &PyValue, scanned: PyValue, egress: PyValue| {
-        build_sub_manifest(r, p, &j(fx_main), &scanned, &egress, clock)
+        build_sub_manifest_as("sub", r, p, &j(fx_main), &scanned, &egress, clock)
     };
-    let sm = build(&j(fx_result), &j(fx_peer), s("2026090516"), s("online")).unwrap_or(PyValue::None);
+    let sm_unconfirmed = build(&j(fx_result), &j(fx_peer), s("2026090516"), s("online")).unwrap_or(PyValue::None);
+    let sm = confirmed_by_hand(sm_unconfirmed.clone());
+    let main_issued = build_sub_manifest(&j(fx_result), &j(fx_peer), &j(fx_main), &s("2026090516"), &s("online"), clock)
+        .map(confirmed_by_hand)
+        .unwrap_or(PyValue::None);
     let flag = sm_flag(&sm);
     let roles: Vec<String> = match g(&sm, "nodes").peel() {
         PyValue::List(items) => items.iter().map(|n| shown(&g(n, "role"))).collect(),
@@ -356,7 +373,9 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
     };
     let net = g(&sm, "network");
     let sc: Vec<(&str, bool)> = vec![
-        ("sub-manifest: Flag 계약 통과(issued_by=main)", flag && eqs(&g(&g(&sm, "terraforming"), "issued_by"), "main")),
+        ("sub-manifest: Flag 계약 통과(issued_by=sub + 메인 확인)", flag && eqs(&g(&g(&sm, "terraforming"), "issued_by"), "sub")),
+        ("sub-manifest: 메인 확인 전에는 readiness 아님", !sm_flag(&sm_unconfirmed)),
+        ("sub-manifest 음성대조: 메인 발급(issued_by=main)은 확인돼도 무효", !sm_flag(&main_issued)),
         ("sub-manifest: self_role=sub · topology=single", eqs(&g(&sm, "self_role"), "sub") && eqs(&g(&sm, "topology"), "single")),
         ("sub-manifest: cuda 13.2→'132' · gpus int · driver 실측", eqs(&g(&sm, "cuda_version"), "132") && eqi(&g(&sm, "gpus_per_node"), 1) && eqs(&g(&sm, "driver_version"), "580.0.1")),
         ("sub-manifest: 경로는 공유 NAS(메인 manifest) · egress 는 서브 실측 출처", eqs(&g(&sm, "quant_model_path"), "/srv/quant") && len_of(&net) == 2 && eqs(&g(&net, "egress"), "online") && eqs(&g(&net, "egress_source"), "measured:peer-probe")),

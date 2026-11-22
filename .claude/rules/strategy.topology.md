@@ -23,7 +23,7 @@
 ## 서브는 A2A 원격 에이전트다 — 그래서 동기가 필요 없다
 
 싱글의 `sub` 는 **A2A 원격 에이전트**다: SSH public-key/known-host 관계가 endpoint를 인증하고,
-메인이 발급한 서브 manifest(`self_role: sub` · `terraforming.issued_by: main`)가 role·readiness 사실을 소유한다. `Agent_Card.json`은 unsigned capability/discovery metadata다. 서브는 자율적으로 처리하며 통신은 client↔server 다. `sub_mode`
+서브가 자기 에이전트로 조립한 서브 manifest(`self_role: sub` · `terraforming.issued_by: sub`)가 role·HW 사실을 소유하고, 메인은 감독 대조로 확인해(`confirmed_by: main` + 확인 시각 · 서브가 자기 manifest 에 적는다) readiness 를 연다 — 메인이 서브 파일을 쓰지 않는다. `Agent_Card.json`은 unsigned capability/discovery metadata다. 서브는 자율적으로 처리하며 통신은 client↔server 다. `sub_mode`
 는 `a2a-agent` 이고 sub↔sub 통신은 없다 — 각자 메인하고만 대화한다. **이 문단은 "왜"만 적는다** —
 판정·배선의 정본은 `node_role_contract.sh`(manifest 파생)와 SKILL.md §2.7.0 이며, 파생값을 여기에
 다시 적지 않는다.
@@ -33,8 +33,8 @@
 - **manifest 에 서브가 등록되면 A2A 에이전트 제어 확장기능이 열린다** — 얻는 것은 위임·관측이지
   배달 평면이 아니다. 서브 등록은 그 평면을 켜지 못한다.
 - **서브는 자기 빌드킷을 자율 저작한다.** 메인은 서브의 빌드 산출물을 밀어 넣지 않는다.
-- **서브도 자기 manifest 를 갖는다** — 메인 terraforming 이 실측·생성·배달하며(`self_role: sub` ·
-  Flag `issued_by: main`), `Agent_Card` 는 A2A 평면 계약이지 HW 사실의 자리가 아니다.
+- **서브도 자기 manifest 를 갖는다** — 서브 에이전트가 설치 뒤 자기 조립하고 메인이 감독 대조로 확인하며(`self_role: sub` ·
+  Flag `issued_by: sub` · `confirmed_by: main`), `Agent_Card` 는 A2A 평면 계약이지 HW 사실의 자리가 아니다.
 
 ## 결과 인수
 

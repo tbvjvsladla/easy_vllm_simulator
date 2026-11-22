@@ -399,6 +399,9 @@ fn ends_with(failure: &Failure, stderr: &RefCell<PyStr>) -> i32 {
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
 pub fn run(arguments: &[BStr], io: &mut Streams<'_>, world: &World<'_>) -> i32 {
+    if crate::scan_node_assemble::selects(arguments) {
+        return crate::scan_node_assemble::run(arguments, io, world);
+    }
     let matches = match parse_with(&SCAN_NODE, arguments) {
         Outcome::Run(matches) => matches,
         Outcome::Help => {

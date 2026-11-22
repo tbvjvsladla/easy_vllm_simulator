@@ -1285,7 +1285,7 @@
       "clauses": [
         {
           "clause_id": "TERRAFORM_FLAG_GATE.C1",
-          "statement": "terraforming_node runs first; a completion Flag attestation is written into the manifest only on genuine completion (topology confirmed, branch-topology match verified) -- conservatively fail-closed, never issued speculatively."
+          "statement": "terraforming_node runs first; a completion Flag attestation is written into the manifest only on genuine completion (topology confirmed, branch-topology match verified) -- conservatively fail-closed, never issued speculatively. A sub node's manifest is readiness only when the sub issued it itself (issued_by: sub) and the main confirmed it by supervision (confirmed_by: main with its time); the main never issues it on the sub's behalf."
         },
         {
           "clause_id": "TERRAFORM_FLAG_GATE.C2",
@@ -1293,7 +1293,7 @@
         },
         {
           "clause_id": "TERRAFORM_FLAG_GATE.C3",
-          "statement": "Enforcement is two-layered: a deterministic script-level non-zero exit (_require_terraform_flag in recipe.py, run_bench.sh via manifest_contract.py --require-flag) plus a persona-level redirect template so a verbal generic command cannot leak past it."
+          "statement": "Enforcement is two-layered: a deterministic script-level non-zero exit (_require_terraform_flag in recipe.py, run_bench.sh via manifest_contract.py --require-flag) plus a persona-level redirect template so a verbal generic command cannot leak past it. The same script-level gate rejects a sub manifest that is not sub-issued and main-confirmed (info-only)."
         },
         {
           "clause_id": "TERRAFORM_FLAG_GATE.C4",

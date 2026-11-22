@@ -640,8 +640,14 @@ fn or(a: String, b: &str) -> String {
     }
 }
 
+/// What a hardware placeholder says in the bootstrap render (no sub manifest yet): where the value will be.
+pub const SELF_MANIFEST_POINTER: &str = "자기 manifest 참조";
+
 /// `build_placeholders(data, sub_manifest)` → (placeholders, missing_required).
 pub fn build_placeholders(ctx: &Ctx, data: &Man, sub_manifest: Option<&Man>) -> Res<(Ph, Vec<String>)> {
+    // single without a sub manifest = the bootstrap render: the sub assembles its own manifest after install, so the main's hardware
+    // facts are never written into the sub's identity (the sub reads them from its own manifest).
+    let bootstrap = data.s("topology") == "single" && !sub_manifest.is_some_and(|m| !m.0.is_empty());
     let hw = match sub_manifest {
         Some(m) if !m.0.is_empty() => m,
         _ => data,
@@ -661,8 +667,9 @@ pub fn build_placeholders(ctx: &Ctx, data: &Man, sub_manifest: Option<&Man>) -> 
     put("MASTER_HOST", map_str(&main, "host"));
     put("SSH_USER", ssh_user);
     put("WORKSPACE_PATH", work_dir);
+    // `nas_model_path` is the shared model store path (a main value the values file carries), not a hardware fact of the sub.
     put("NAS_MOUNT", hw.s("nas_model_path"));
-    put("CPU_ARCH", hw.s("cpu_arch"));
+    put("CPU_ARCH", if bootstrap { SELF_MANIFEST_POINTER.to_string() } else { hw.s("cpu_arch") });
     put("TOPOLOGY", data.s("topology"));
     put("INTERCONNECT", map_str(&ic, "type"));
     put("INTERCONNECT_IFACE", map_str(&ic, "socket_iface"));
@@ -671,14 +678,14 @@ pub fn build_placeholders(ctx: &Ctx, data: &Man, sub_manifest: Option<&Man>) -> 
     put("HCA_DEVICES", or(map_str(&ic, "hca_devices"), "[]"));
     put("PLATFORM_PRESET", map_str(&ic, "platform_preset"));
     put("RAY_PORT", or(data.s("ray_port"), "6379"));
-    put("GPU_MODEL", hw.s("gpu_model"));
+    put("GPU_MODEL", if bootstrap { SELF_MANIFEST_POINTER.to_string() } else { hw.s("gpu_model") });
     put("SUB_HW_VERIFIED", map_str(&sub, "hw_verified"));
     // `(hw.get("network") or {}).get("egress") or "unknown"`
     let egress = match hw.get("network") {
         Some(MVal::Map(m)) => map_str(m, "egress"),
         _ => String::new(),
     };
-    put("EGRESS_STATE", or(egress, "unknown"));
+    put("EGRESS_STATE", if bootstrap { SELF_MANIFEST_POINTER.to_string() } else { or(egress, "unknown") });
     for (k, v) in contract_placeholders(ctx, data)? {
         ph.insert(k, v);
     }
@@ -688,6 +695,7 @@ pub fn build_placeholders(ctx: &Ctx, data: &Man, sub_manifest: Option<&Man>) -> 
     ];
     let missing = required
         .iter()
+        .filter(|k| !(bootstrap && matches!(**k, "CPU_ARCH" | "GPU_MODEL")))
         .filter(|k| ph.get(**k).map_or(true, |v| v.is_empty()))
         .map(|k| k.to_string())
         .collect();
@@ -1480,7 +1488,7 @@ pub fn render_tree(
         let dest = pj(out_dir, &dest_rel);
         makedirs(&dirname(&dest))?;
         copyfile(smp, &dest)?;
-        produced.push(format!("{dest_rel} (서브 manifest · terraforming 실측 · Flag issued_by=main)"));
+        produced.push(format!("{dest_rel} (서브 manifest · 서브 자기조립 · Flag issued_by=sub · 메인 확인 confirmed_by=main)"));
     }
 
     // 2) static contracts (comms · schema)
@@ -1794,6 +1802,9 @@ pub static SPEC: Spec = Spec {
 };
 
 pub fn main(argv: &[String]) -> i32 {
+    if crate::sub_supervision::selects(argv) {
+        return crate::sub_supervision::verify_main(argv);
+    }
     let a = match argp::parse(&SPEC, argv) {
         Outcome::Ok(p) => p,
         Outcome::Exit(c) => return c,
@@ -1829,13 +1840,6 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
     let mut sub_manifest =
         Some(a.text(6).map(String::from).unwrap_or_else(|| pj(&ctx.repo, &format!("output/{topology}/sub_manifest.yaml"))));
     if !isfile(sub_manifest.as_deref().unwrap()) {
-        if topology == "single" {
-            let sm = sub_manifest.unwrap();
-            eprintln!(
-                "[render] FAIL: 서브 manifest 파일이 아직 생성되지 않았다 — {sm}\n        single 의 서브는 자기 manifest 를 갖는다(terraforming 실측·생성): bash .claude/skills/terraforming_node/scripts/scan_node.sh --topology single --peer-ssh <user@sub> --model-source <managed|ephemeral|custom> --emit-sub-manifest {sm}"
-            );
-            return Ok(2);
-        }
         sub_manifest = None;
     }
     let mut data = parse_manifest(&manifest)?;
@@ -1879,9 +1883,19 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         sub_manifest.as_deref(),
         scopes.as_ref(),
     )?;
+    let mut produced = res.produced.clone();
+    if sub_manifest.is_none() && topology == "single" {
+        let rel = pj(&pj("output", &topology), crate::sub_supervision::VALUES_FILE);
+        let text = crate::sub_supervision::values_file_text(&manifest, &topology)
+            .map_err(|m| Raised::new("RuntimeError", &format!("[render] FAIL: 메인 값 파일 — {m}")))?;
+        let dest = pj(&res.out_dir, &rel);
+        makedirs(&dirname(&dest))?;
+        write_text(&dest, &text)?;
+        produced.push(format!("{rel} (메인 값 파일 · 서브 자기조립 입력 · 비밀값 없음)"));
+    }
     println!("[render] OK → {}", res.out_dir);
     println!("[render] external hint write scopes: {} (native access unverified)", res.scopes.status);
-    for p in &res.produced {
+    for p in &produced {
         println!("   + {p}");
     }
     println!("[render] 다음(HITL · 인가 인자 필수):");

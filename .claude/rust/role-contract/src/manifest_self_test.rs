@@ -127,19 +127,34 @@ pub fn run() -> (String, i32) {
                 terra(vec![
                     ("complete", PyValue::Bool(true)),
                     ("branch_verified", PyValue::Bool(true)),
-                    ("issued_by", s("main")),
+                    ("issued_by", s("sub")),
+                    ("confirmed_by", s("main")),
+                    ("confirmed_at", s("2026-11-22T13:40:00Z")),
                 ]),
             ),
         ],
     );
-    c.chk("valid-sub-issued-by-main", &sub_ok, "single", true, EXIT_OK);
-    for (label, issued) in [("missing", None), ("sub", Some("sub")), ("unknown", Some("unknown"))] {
+    c.chk("valid-sub-issued-by-sub-confirmed-by-main", &sub_ok, "single", true, EXIT_OK);
+    for (label, issued, confirmed, at) in [
+        ("missing", None, Some("main"), true),
+        ("main", Some("main"), Some("main"), true),
+        ("unknown", Some("unknown"), Some("main"), true),
+        ("sub-unconfirmed", Some("sub"), None, true),
+        ("sub-confirmed-by-sub", Some("sub"), Some("sub"), true),
+        ("sub-confirmed-without-time", Some("sub"), Some("main"), false),
+    ] {
         let mut t = vec![("complete", PyValue::Bool(true)), ("branch_verified", PyValue::Bool(true))];
         if let Some(by) = issued {
             t.push(("issued_by", s(by)));
         }
+        if let Some(by) = confirmed {
+            t.push(("confirmed_by", s(by)));
+        }
+        if at {
+            t.push(("confirmed_at", s("2026-11-22T13:40:00Z")));
+        }
         let man = with(&base_ok, vec![("self_role", s("sub")), ("terraforming", terra(t))]);
-        c.chk(&format!("sub-issued-by-{label}-rejected"), &man, "single", false, EXIT_NO_FLAG);
+        c.chk(&format!("sub-issuance-{label}-rejected"), &man, "single", false, EXIT_NO_FLAG);
     }
     let multi_ok = d(vec![
         ("topology", s("multi")),

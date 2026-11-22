@@ -80,8 +80,28 @@ fn the_flag_is_identity_true_not_truthiness() {
     }
     let sub = format!("self_role: sub\n{OK}");
     assert_eq!(answered(&sub, "single").exit_code(), 4);
-    let issued = sub.replace("complete: true,", "complete: true, issued_by: main,");
-    assert!(answered(&issued, "single").flag());
+}
+
+/// evs-rust-261122:h1 — a sub manifest is readiness only when the sub issued it AND the main confirmed it, with a time.
+#[test]
+fn a_sub_manifest_needs_sub_issuance_and_main_confirmation() {
+    let sub = format!("self_role: sub\n{OK}");
+    let with = |terra: &str| sub.replace("complete: true,", &format!("complete: true, {terra},"));
+    let confirmed = with("issued_by: sub, confirmed_by: main, confirmed_at: '2026-11-22T13:40:00Z'");
+    assert!(answered(&confirmed, "single").flag());
+    for (label, yaml, needle) in [
+        ("sub, unconfirmed", with("issued_by: sub"), "confirmed_by != 'main'"),
+        ("issued by main", with("issued_by: main, confirmed_by: main, confirmed_at: x"), "issued_by != 'sub'"),
+        ("no issuer", with("confirmed_by: main, confirmed_at: x"), "issued_by != 'sub'"),
+        ("confirmed by sub", with("issued_by: sub, confirmed_by: sub, confirmed_at: x"), "confirmed_by != 'main'"),
+        ("no time", with("issued_by: sub, confirmed_by: main"), "confirmed_at 누락"),
+    ] {
+        let evaluation = answered(&yaml, "single");
+        assert!(!evaluation.flag(), "{label}");
+        assert_eq!(evaluation.exit_code(), 4, "{label}");
+        assert!(reason(&evaluation).contains(needle), "{label}: {}", reason(&evaluation));
+    }
+    assert!(answered(OK, "single").flag(), "a main manifest needs no confirmation");
 }
 
 #[test]

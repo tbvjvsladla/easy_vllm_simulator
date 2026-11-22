@@ -473,7 +473,7 @@ SOURCE_PORT_BUNDLE_SHA=""                          # materialize 단계에서 �
 #     처방은 전파 경로 신설이 아니라 **공유 스토리지 + manifest 포인터**다(사용자 결정 — NAS 배치).
 #       자산 정본 = `manifest.tiktoken_host_path` 가 가리키는 공유 경로. 그러면 전파가 불필요해지므로
 #       이 제외 목록은 그대로 옳다. 되돌아감 방지는 `manifest_contract.py` 의 노드-로컬 경고가 맡는다.
-BAND2_EXCLUDED_TOP=(manifest.yaml sub_provision .env benchlog cache tiktoken_cache a2a_signing sub_manifest.yaml)
+BAND2_EXCLUDED_TOP=(manifest.yaml sub_provision .env benchlog cache tiktoken_cache a2a_signing sub_manifest.yaml sub_main_values.yaml)
 #   Legacy build_patches_src remains excluded dynamically; only verified script-modules
 #   enter Band2. files/ never enters this direct-file plane.
 #   build_patches is admitted by snapshot_post_build_patches; absent/empty slots stay
@@ -482,6 +482,9 @@ BAND2_EXCLUDED_TOP=(manifest.yaml sub_provision .env benchlog cache tiktoken_cac
 #   abandoned key directory can never reach a sub; it is not a render input or runtime dependency.
 #   sub_manifest.yaml=서브 manifest 의 **발급 원본**(서브 사본은 오버레이가 output/<t>/manifest.yaml 로 나른다).
 #   여기 등재는 배달 제외 + 삭제 보호 + 밴드 분류를 동시에 준다.
+#   sub_main_values.yaml=서브가 자기 manifest 를 조립할 때 읽는 **메인 값 파일**(2026-11-22 · evs-rust-261122 b0a-sub-manifest-fix).
+#   render_sub_env 가 스테이징(sub_provision)에 만들고 오버레이 배달이 output/<t>/ 로 나른다. 여기 등재 = 서브에 도착한 사본의
+#   삭제 보호 + 밴드 분류(직접 rsync 대상은 아님). 메인 manifest.yaml 은 여전히 배달하지 않는다.
 BAND2_RUNTIME_PATCH_STEMS=(exaone45-33b hy3 solar31-nv4-1m-tp2 solar032-nv4-safe-tp2 q38fn31-nv4-mmap-1m-tp2 q38fn31-fp8-1m-tp2)          # owner-local provenance-bound runtime patches; wildcard authority 금지
 # ↑ Dockerfile.source-build-upstage = Solar-Open2 변종 트랙(UpstageAI 포크 @ v0.22.0-solar-open2).
 #   Band2 편입 근거 = **빌드-평면**: 멀티는 클러스터-와이드 이미지라 슬레이브도 동일 이미지를 빌드해야 한다
