@@ -120,6 +120,23 @@ fn gate(manifest: &PyValue, topology: &PyValue) -> Result<(bool, i32, String), S
     Ok((verdict.flag(), verdict.exit_code(), reason))
 }
 
+/// A copy of the assembled manifest with `terraforming.confirmed_by: main` and a non-empty `confirmed_at`, used only to evaluate the
+/// rest of the Flag contract; the copy is never written.
+fn with_stand_in_confirmation(manifest: &PyValue) -> PyValue {
+    let mut out = match manifest.peel() {
+        PyValue::Dict(map) => map.clone(),
+        _ => PyDict::new(),
+    };
+    let mut terra = match field(manifest, "terraforming").peel() {
+        PyValue::Dict(map) => map.clone(),
+        _ => PyDict::new(),
+    };
+    terra.set("confirmed_by", PyValue::str("main"));
+    terra.set("confirmed_at", PyValue::str("stand-in"));
+    out.set("terraforming", PyValue::Dict(terra));
+    PyValue::Dict(out)
+}
+
 fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'_>) -> i32 {
     let values = match load(&options.input) {
         Ok(values) => values,
@@ -157,6 +174,15 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
     let only_unconfirmed = !flag && code == EXIT_NO_FLAG && reason.contains("confirmed_by");
     if !only_unconfirmed {
         return fail(io, EXIT_NOT_VALID, &format!("조립 결과가 계약을 통과하지 못한다(확인 대기 외 사유) — exit {code}: {reason} — 아무것도 쓰지 않았다"));
+    }
+    // The gate stops at the first missing confirmation, so it cannot see a missing field or a GPU-less manifest behind it. Run it on a
+    // copy that carries a stand-in confirmation: that copy must be a ready Flag, or nothing is written over the existing manifest.
+    let (stand_in_flag, stand_in_code, stand_in_reason) = match gate(&with_stand_in_confirmation(&manifest), &PyValue::str(&topology_name)) {
+        Ok(verdict) => verdict,
+        Err(message) => return fail(io, EXIT_NOT_VALID, &message),
+    };
+    if !stand_in_flag {
+        return fail(io, EXIT_NOT_VALID, &format!("확인을 가정해도 계약을 통과하지 못한다(GPU 미관측·필드 누락) — exit {stand_in_code}: {stand_in_reason} — 아무것도 쓰지 않았다"));
     }
     let target = options.target.clone().unwrap_or_else(|| format!("output/{topology_name}/manifest.yaml"));
     if let Err(message) = write_manifest(&target, &manifest) {

@@ -23,8 +23,9 @@
 > **메인에서 렌더해(render-on-main) 서브로 전달하고 카나리로 검증**한다.
 
 ### 2.1 스킬 분류학 (결정론↔자율성 충돌 해소)
-- **빌딩블럭**(메인 전용, 서브 전달 ✗): `terraforming_node`. 온보딩·노드 계약·서브 정체성 판정은
-  영구히 메인 단독이다(서브 자가스캔 ✗).
+- **빌딩블럭**(메인 전용, 서브 전달 ✗): `terraforming_node`. 온보딩·노드 계약 판정은 메인 단독이다. 서브 정체성은
+  **서브가 자기 manifest 를 조립(`issued_by: sub`)하고 메인이 감독 대조로 확인(`confirmed_by: main` · 확인 시각)** 해야 readiness 가 된다 —
+  메인이 서브 manifest 를 대리 발급하거나 서브 파일을 쓰지 않는다(§서브 에이전트 활성화 · manifest 자기조립 흐름).
 - **`upstream-version-watch` 는 스킬 전체가 아니라 경로 단위로 갈린다**(2026-09-03 개정 · `plan_26090317` P2).
   한 스킬 안에 성질이 다른 둘이 섞여 있었고, "전체를 주느냐 마느냐" 로 물으면 어느 답도 옳지 않았다:
   - **서브에 간다(a2a-agent 만)** — 해소·렌더 능력: `resolve_*`·`render_dockerfile`·`regen_requirements`·
@@ -220,9 +221,9 @@ bwrap/AppArmor 설치를 요구하지 않는다. bwrap 기동 실패는 실제 �
 순서(앞 단계가 안 서면 다음으로 가지 않는다):
 
 1. **설치 배달** — 메인 `render_sub_env.sh --topology single`(서브 manifest 없는 부트스트랩 렌더 · 메인 값 파일 `sub_main_values.yaml` 생성) → `sync_to_sub.sh --apply --provision --branch single`. 메인 `manifest.yaml` 자체는 배달하지 않는다.
-2. **활성 확인** — `bootstrap_canary.sh --target sub --invoke`(discovery). 비활성 신호(exit 4 · 5 · 124)면 **메인은 대리 발급하지 않는다** — `templates/requests/sub_agent_activation.md` 를 `docs/request/` 에 발행해 사람(사용자 책임)에게 활성화를 요청하고 멈춘다. 서브 Flag 가 없는 동안은 기존 게이트가 막는다(info-only).
-3. **서브 자기조립** — 메인이 relay 로 서브에 조립을 맡긴다(Task: `scan_node.sh --assemble-sub-manifest output/single/sub_main_values.yaml`, 결과 요약 stdout JSON 을 리포트에 싣는다). 조립 직후의 서브 Flag(`issued_by: sub`)는 readiness 가 아니다.
-4. **메인 감독 대조** — `render_sub_env.sh --verify-sub-assembly` 가 서브 리포트의 조립 요약을 메인 manifest·메인의 `scan_node.sh --peer-ssh` 실측과 값으로 대조한다. 어긋나면 비0 + 어긋난 필드(확인하지 않는다).
+2. **활성 확인** — `bootstrap_canary.sh --topology single --target sub --max-turns <N> --timeout-seconds <S> --budget-source "<선언 근거>" --invoke`(discovery · 토폴로지와 예산 3종은 필수 선언). 비활성 신호(exit 4 = 실행 실패: SSH rc 255·`runner_unavailable`·비0 종료 · exit 5 = JSON 아닌 출력 · exit 124 = 시간 초과)면 **메인은 대리 발급하지 않는다** — `templates/requests/sub_agent_activation.md` 를 `docs/request/` 에 발행해 사람(사용자 책임)에게 활성화를 요청하고 멈춘다. 서브 Flag 가 없는 동안은 기존 게이트가 막는다(info-only).
+3. **서브 자기조립** — 메인이 relay 로 서브에 조립을 맡긴다(Task: `scan_node.sh --assemble-sub-manifest output/single/sub_main_values.yaml`, stdout JSON 의 `assembly_summary` 객체를 리포트 최상위 `assembly_summary` 필드에 그대로 싣는다 — `task-report.schema.json` 에 닫힌 객체로 정의돼 있다). 조립 직후의 서브 Flag(`issued_by: sub`)는 readiness 가 아니다.
+4. **메인 감독 대조** — `render_sub_env.sh --verify-sub-assembly <relay 가 저장한 리포트(`campaigns/<camp-id>/relay/<context_id>.reports/attempt-NN.json` 의 `report`)>` 가 그 리포트의 `assembly_summary` 를(리포트가 task-report 스키마에 맞지 않거나 요약이 없으면 확인하지 않고 비0)  메인 manifest·메인의 `scan_node.sh --peer-ssh` 실측과 값으로 대조한다. 어긋나면 비0 + 어긋난 필드(확인하지 않는다).
 5. **확인 기록 전달** — 맞으면 확인 기록(`confirmed_by: main` · 확인 시각 UTC · 대조값)을 relay 로 서브에 보내고, 서브가 `scan_node.sh --confirm-sub-manifest` 로 자기 manifest 에 적는다(기록 값이 자기 manifest 와 다르면 적지 않는다).
 6. **카나리 `identity_ok` → permissions** — 카나리 discovery 를 다시 돌려 서브 Flag(readiness)와 `identity_ok` 를 확인한 뒤 permissions.
 
@@ -237,7 +238,7 @@ bwrap/AppArmor 설치를 요구하지 않는다. bwrap 기동 실패는 실제 �
 | **노드 역할** | `capabilities.extensions[urn:easy-vllm:ext:node-role:v1]` | §2.7.6(c). 값은 `node_role_contract.sh` 해소 · 렌더러는 적기만 |
 | **skills 6** | `inspect`·`config`·`build`·`serve`·`bench`·`publish` | `publish` = §2.7.9 발행 Phase. 6종 미만이면 계약 위반 |
 | **HW 사실** | **카드에 없다** → 서브 manifest | 카드 = "무엇을 할 수 있나"(A2A 평면) · manifest = "무엇 위에서 도나"(HW·경로·획득 모드) |
-| **서브 manifest** | 서브: `scan_node.sh --assemble-sub-manifest output/single/sub_main_values.yaml` · 메인 감독: `render_sub_env.sh --verify-sub-assembly <서브 리포트.json> --manifest <메인 manifest> --peer-facts <scan_node --peer-ssh 봉투.json> --confirmed-at <UTC> --out <확인 기록.json>` · 서브 적기: `scan_node.sh --confirm-sub-manifest <확인 기록.json>` | **서브가 설치 뒤 자기 조립한다**(HW 5종은 서브 자기 실측 · 메인 값은 설치 오버레이가 배달한 `sub_main_values.yaml` — 비밀 없음) · 스키마 = 메인 manifest 형 + `self_role: sub` + `terraforming.issued_by: sub`. 메인은 서브 보고를 자기 `--peer-ssh` 실측과 **값 대조**해 확인 기록(`confirmed_by: main` · 확인 시각 · 대조값)을 내고 relay 로 보낸다 — 서브가 자기 manifest 에 적는다(기록 값이 자기 manifest 와 다르면 적지 않는다 · 메인이 서브 파일을 쓰지 않는다 · digest 대조 없음). 서브 manifest 없이 설치하는 **부트스트랩 렌더**를 `render_sub_env.sh --topology single` 이 지원한다(HW placeholder 는 "자기 manifest 참조") |
+| **서브 manifest** | 서브: `scan_node.sh --assemble-sub-manifest output/single/sub_main_values.yaml` · 메인 감독: `render_sub_env.sh --verify-sub-assembly <relay 저장 attempt 파일(`…/relay/<context_id>.reports/attempt-NN.json`) 그대로> --manifest <메인 manifest> --peer-facts <scan_node --peer-ssh 봉투.json> --confirmed-at <UTC> --out <확인 기록.json>` · 서브 적기: `scan_node.sh --confirm-sub-manifest <확인 기록.json>` | **서브가 설치 뒤 자기 조립한다**(HW 5종은 서브 자기 실측 · 메인 값은 설치 오버레이가 배달한 `sub_main_values.yaml` — 비밀 없음) · 스키마 = 메인 manifest 형 + `self_role: sub` + `terraforming.issued_by: sub`. 메인은 서브 보고를 자기 `--peer-ssh` 실측과 **값 대조**해 확인 기록(`confirmed_by: main` · 확인 시각 · 대조값)을 내고 relay 로 보낸다 — 서브가 자기 manifest 에 적는다(기록 값이 자기 manifest 와 다르면 적지 않는다 · 메인이 서브 파일을 쓰지 않는다 · digest 대조 없음). 서브 manifest 없이 설치하는 **부트스트랩 렌더**를 `render_sub_env.sh --topology single` 이 지원한다(HW placeholder 는 "자기 manifest 참조") |
 | **Card 보안 경계** | `agent_card_contract.sh validate` | Card는 unsigned capability/discovery metadata다. `signatures`·JWS·별도 trust store는 계약 밖이며 endpoint 인증이나 실행 허가를 대신하지 않는다. |
 | **검증기** | `agent_card_contract.sh validate` · `render_sub_env --self-test` | 필수 필드·바인딩 URI·node-role 확장·skills·float 금지를 검증하고 credential 필드 재도입을 거부한다. |
 | **정체성·준비성** | SSH + `manifest_contract.sh` | SSH public-key/known-host가 endpoint를 인증한다. manifest가 role·rank·HW 사실을 소유하며, sub readiness는 Flag와 `terraforming.issued_by: sub`·`confirmed_by: main`·확인 시각을 요구한다(evs-rust-261122:h1). 실행 허가는 work manifest·campaign assignment·scope가 별도로 소유한다. |

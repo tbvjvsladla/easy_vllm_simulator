@@ -71,6 +71,29 @@ fn a_main_issued_manifest_is_never_confirmed_into_readiness() {
     assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// The sub's self-assembly on a host where no GPU probe can run (an empty `PATH`: no `nvidia-smi`) refuses and leaves the sub's existing
+/// manifest byte for byte as it was — the gate that stops at the missing confirmation must not let a GPU-less manifest through.
+#[test]
+fn assembly_without_a_gpu_probe_writes_nothing_over_the_existing_manifest() {
+    let dir = scratch("nogpu");
+    let empty_path = dir.join("empty-path");
+    std::fs::create_dir_all(&empty_path).unwrap();
+    let values = dir.join("values.yaml");
+    std::fs::write(&values, "topology: single\nmodel_source: managed\nnas_model_path: /srv/models\nnodes:\n- role: main\n  host: main.invalid\n- role: sub\n  host: sub.invalid\n  hw_verified: true\n").unwrap();
+    let manifest = dir.join("manifest.yaml");
+    std::fs::write(&manifest, SUB_MANIFEST).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_scan_node"))
+        .args(["--assemble-sub-manifest", values.to_str().unwrap(), "--out", manifest.to_str().unwrap()])
+        .current_dir(&dir)
+        .env_remove("SCAN_NODE_BRIDGE")
+        .env("PATH", &empty_path)
+        .output()
+        .unwrap();
+    assert_ne!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.stdout.is_empty(), "no assembly summary is reported for a refused assembly");
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), SUB_MANIFEST, "the existing manifest is untouched");
+}
+
 #[test]
 fn the_modes_refuse_missing_inputs_as_usage() {
     let dir = scratch("usage");

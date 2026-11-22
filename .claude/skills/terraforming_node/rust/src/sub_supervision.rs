@@ -8,6 +8,8 @@
 //!   record the main sends back by relay (the sub writes it itself — the main never writes a sub file); a mismatch exits non-zero and names
 //!   each differing field. The confirmation time is an input, never read from the clock.
 
+use crate::agent_control::{load_schema, schema_violations};
+use crate::relay::core::task_report_schema;
 use agent_runtime_support::pyjson;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::pyyaml::safe_dump_text;
@@ -71,7 +73,7 @@ fn field(value: &PyValue, key: &str) -> PyValue {
     }
 }
 
-const USAGE: &str = "usage: render_sub_env.sh --verify-sub-assembly <sub-report.json> --manifest <main manifest.yaml> --peer-facts <scan_node peer envelope.json> --confirmed-at <UTC text> [--out <record.json>]";
+const USAGE: &str = "usage: render_sub_env.sh --verify-sub-assembly <relay attempt file as stored: campaigns/<camp-id>/relay/<context_id>.reports/attempt-NN.json (its `report` follows task-report.schema.json with a top-level assembly_summary)> --manifest <main manifest.yaml> --peer-facts <scan_node peer envelope.json> --confirmed-at <UTC text> [--out <record.json>]";
 
 /// `render_sub_env --verify-sub-assembly ...` (`argv` starts with the flag). Exit 0 = confirmed · 2 = usage · 3 = mismatch.
 pub fn verify_main(argv: &[String]) -> i32 {
@@ -116,8 +118,32 @@ pub fn verify_main(argv: &[String]) -> i32 {
             return 2;
         }
     };
-    let nested = field(&report, "assembly_summary");
-    let summary = if nested.is_truthy() { nested } else { report };
+    let stored = report;
+    let report = field(&stored, "report");
+    if !matches!(report.peel(), PyValue::Dict(_)) {
+        eprintln!("[verify-sub-assembly] 입력에 'report' 객체가 없다 — relay 가 저장한 attempt 파일(campaigns/<camp-id>/relay/<context_id>.reports/attempt-NN.json)을 그대로 넣어라. 확인하지 않는다");
+        return 3;
+    }
+    let schema = match load_schema(&task_report_schema()) {
+        Ok(schema) => schema,
+        Err(message) => {
+            eprintln!("[verify-sub-assembly] task-report.schema.json 을 읽을 수 없다: {message}");
+            return 2;
+        }
+    };
+    let violations = schema_violations(&report, &schema, "$");
+    if !violations.is_empty() {
+        for line in &violations {
+            eprintln!("[verify-sub-assembly] 리포트가 task-report 스키마에 맞지 않는다 — {line}");
+        }
+        eprintln!("[verify-sub-assembly] 확인하지 않는다 — relay 리포트 그대로를 넣어라(손으로 뽑은 파일 ✗)");
+        return 3;
+    }
+    let summary = field(&report, "assembly_summary");
+    if !matches!(summary.peel(), PyValue::Dict(_)) {
+        eprintln!("[verify-sub-assembly] 리포트에 assembly_summary 가 없다 — 서브 자기조립 위임의 리포트가 아니다. 확인하지 않는다");
+        return 3;
+    }
     match verify_report(&summary, &main_manifest, &peer_facts, &at) {
         Ok(record) => {
             let Ok(text) = record.dumps_pretty() else {

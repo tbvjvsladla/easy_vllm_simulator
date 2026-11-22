@@ -18,7 +18,7 @@ description: >-
 **런타임블럭 검증 스킬**. 동기 = self-preference 사건(에이전트가 DeepSeek 15 t/s 를 "천장"으로 자기-선호 →
 사용자 외부 레퍼런스가 반증; testlog_26063004). **기능 스모크는 *작동*만, 이 스킬은 *성능*을 별도 게이트.**
 
-> **§0.0 진입 전제 — 테라포밍-완수 Flag 게이트 (헌법 §테라포밍-완수 Flag 게이트 따름정리 · plan_26063018)**: bench·verdict 는 *돌고 있는 serve* 전제 — 그 serve 자체가 recipe/upstream(=Flag)을 거쳤다(**전이적 게이트**). 직접 진입 시에도 `manifest_contract.sh --require-flag`가 manifest 존재·`terraforming.complete/branch_verified`·HW 사실·model source를 검사하고, `self_role: sub`이면 `terraforming.issued_by: main`까지 fail-closed로 요구한다. 미발급이면 **info-only**(루프라인 개념 설명 OK / bench·verdict ✗)다. SSH가 프로비저닝된 endpoint를 인증하며 unsigned Agent Card는 capability/discovery metadata일 뿐 실행 readiness의 credential이나 면제가 아니다. egress는 스캔 시점 attestation이고 서브는 자기 검색 이력을 `external_search[]`로 회수한다.
+> **§0.0 진입 전제 — 테라포밍-완수 Flag 게이트 (헌법 §테라포밍-완수 Flag 게이트 따름정리 · plan_26063018)**: bench·verdict 는 *돌고 있는 serve* 전제 — 그 serve 자체가 recipe/upstream(=Flag)을 거쳤다(**전이적 게이트**). 직접 진입 시에도 `manifest_contract.sh --require-flag`가 manifest 존재·`terraforming.complete/branch_verified`·HW 사실·model source를 검사하고, `self_role: sub`이면 `terraforming.issued_by: sub`(서브 자기조립)와 `terraforming.confirmed_by: main` + `confirmed_at`(메인 감독 확인)까지 fail-closed로 요구한다. 미발급이면 **info-only**(루프라인 개념 설명 OK / bench·verdict ✗)다. SSH가 프로비저닝된 endpoint를 인증하며 unsigned Agent Card는 capability/discovery metadata일 뿐 실행 readiness의 credential이나 면제가 아니다. egress는 스캔 시점 attestation이고 서브는 자기 검색 이력을 `external_search[]`로 회수한다.
 
 > 설계 원칙(하네스 엔지니어링): **측정·루프라인·게이트는 결정론 스크립트**(`scripts/`). LLM 은 **외부검색(E)·
 > 정성 진단·재탐색 힌트**만 생산해 결정론 게이트에 투입한다. PASS/REFUTE 는 규칙이 결정(LLM 다수결 아님).

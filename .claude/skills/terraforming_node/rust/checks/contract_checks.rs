@@ -1782,9 +1782,15 @@ fn render_sub_env_verify_sub_assembly_confirms_by_value_comparison() {
     );
     let report = s.0.join("report.json");
     let peer = s.0.join("peer.json");
-    let summary = |driver: &str| {
-        format!("{{\"assembly_summary\":{{\"self_role\":\"sub\",\"topology\":\"single\",\"gpus_per_node\":1,\"gpu_model\":\"SUB-GPU\",\"driver_version\":\"{driver}\",\"cuda_version\":\"132\",\"terraforming\":{{\"complete\":true,\"branch_verified\":true,\"issued_by\":\"sub\"}}}}}}")
+    let summary_body = |driver: &str| {
+        format!("{{\"self_role\":\"sub\",\"topology\":\"single\",\"gpus_per_node\":1,\"gpu_model\":\"SUB-GPU\",\"driver_version\":\"{driver}\",\"cuda_version\":\"132\",\"terraforming\":{{\"complete\":true,\"branch_verified\":true,\"issued_by\":\"sub\"}}}}")
     };
+    let relay_report = |extra: &str| {
+        format!("{{\"task_id\":\"t1\",\"context_id\":\"c1\",\"turn\":1,\"phase\":\"inspect\",\"status\":\"completed\",\"node_id\":\"sub\",\"self_verification\":{{\"checks_run\":[\"identity\"]}}{extra}}}")
+    };
+    // The relay stores each attempt as {attempt, control, raw_output, report}; --verify-sub-assembly takes that stored file as it is.
+    let stored = |report: &str| format!("{{\"attempt\":1,\"control\":{{}},\"raw_output\":\"\",\"report\":{report}}}");
+    let summary = |driver: &str| stored(&relay_report(&format!(",\"assembly_summary\":{}", summary_body(driver))));
     write(&peer, "{\"homogeneity\":{\"peer\":{\"gpu_model\":\"SUB-GPU\",\"gpus_per_node\":1,\"cuda\":\"13.2\",\"driver\":\"580.0.1\"}}}");
     let run = |extra: &[&str]| {
         let mut args = vec!["--verify-sub-assembly", report.to_str().unwrap(), "--manifest", main.to_str().unwrap(), "--peer-facts", peer.to_str().unwrap()];
@@ -1792,6 +1798,17 @@ fn render_sub_env_verify_sub_assembly_confirms_by_value_comparison() {
         launch(&s.0, "render_sub_env.sh", &args)
     };
     write(&report, &summary("580.0.1"));
+    let relay_schema = terraforming_runtime::agent_control::load_schema(&skill().join("sub_node/task-report.schema.json")).unwrap();
+    let stored_file = agent_runtime_support::pyjson::loads(&std::fs::read_to_string(&report).unwrap()).unwrap();
+    let parsed = match stored_file.peel() {
+        agent_runtime_support::pyvalue::PyValue::Dict(map) => map.get("report").cloned().expect("stored attempt has a report"),
+        other => panic!("stored attempt is not an object: {other:?}"),
+    };
+    assert_eq!(
+        terraforming_runtime::agent_control::schema_violations(&parsed, &relay_schema, "$"),
+        Vec::<String>::new(),
+        "the verify input is a report the relay's own schema validation accepts"
+    );
     let ok = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
     assert_eq!(ok.status.code(), Some(0), "{}", text(&ok.stderr));
     let record = text(&ok.stdout);
@@ -1801,6 +1818,20 @@ fn render_sub_env_verify_sub_assembly_confirms_by_value_comparison() {
     assert_eq!(bad.status.code(), Some(3), "{}", text(&bad.stderr));
     assert!(text(&bad.stderr).contains("driver_version"), "{}", text(&bad.stderr));
     assert_eq!(text(&bad.stdout), "", "a mismatch produces no confirmation record");
+    write(&report, &summary_body("580.0.1"));
+    let bare = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
+    assert_eq!(bare.status.code(), Some(3), "a bare summary is not a stored relay attempt: {}", text(&bare.stderr));
+    assert_eq!(text(&bare.stdout), "", "no confirmation record for an input outside the stored shape");
+    write(&report, &stored(&format!("{{\"assembly_summary\":{},\"task_id\":\"t1\"}}", summary_body("580.0.1"))));
+    let off_schema = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
+    assert_eq!(off_schema.status.code(), Some(3), "a report missing the schema's required fields is not confirmed: {}", text(&off_schema.stderr));
+    assert_eq!(text(&off_schema.stdout), "");
+    write(&report, &stored(&relay_report("")));
+    let missing = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
+    assert_eq!(missing.status.code(), Some(3), "{}", text(&missing.stderr));
+    assert!(text(&missing.stderr).contains("assembly_summary"), "{}", text(&missing.stderr));
+    assert_eq!(text(&missing.stdout), "", "no confirmation record without the summary");
+    write(&report, &summary("580.0.1"));
     assert_eq!(run(&[]).status.code(), Some(2), "the confirmation time is required");
 }
 

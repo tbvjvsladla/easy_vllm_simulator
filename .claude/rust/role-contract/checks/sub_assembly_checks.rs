@@ -114,6 +114,14 @@ fn the_sub_refuses_a_record_that_differs_from_its_own_manifest_or_is_not_the_mai
 fn no_gpu_observed_gives_no_readiness_even_when_confirmed_by_hand() {
     let hw = j(&HW.replace("\"gpus_per_node\":1", "\"gpus_per_node\":0"));
     let manifest = assemble_sub_manifest(&j(VALUES), &hw, &Hour).expect("assembly");
-    let verdict = evaluate_contract_value(&manifest, &PyValue::str("single")).expect("evaluation");
-    assert!(!verdict.flag());
+    let mut confirmed = manifest.clone();
+    if let PyValue::Dict(map) = &mut confirmed {
+        if let Some(PyValue::Dict(terra)) = map.get_mut("terraforming") {
+            terra.set("confirmed_by", PyValue::str("main"));
+            terra.set("confirmed_at", PyValue::str("2026-11-22T13:40:00Z"));
+        }
+    }
+    let verdict = evaluate_contract_value(&confirmed, &PyValue::str("single")).expect("evaluation");
+    assert!(!verdict.flag(), "the GPU defect alone must refuse readiness");
+    assert_eq!(verdict.exit_code(), 5, "missing hardware field (EXIT_MISSING_FIELD), not the unconfirmed state (4)");
 }
