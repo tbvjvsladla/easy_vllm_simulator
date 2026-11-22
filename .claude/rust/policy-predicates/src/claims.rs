@@ -115,7 +115,6 @@ pub fn predicates() -> Vec<Entry> {
         p!("ENV_SECRET_KEY_LEDGER.C1", h::predicate_ENV_SECRET_KEY_LEDGER_C1),
         p!("ENV_SECRET_KEY_LEDGER.C2", tf::predicate_ENV_SECRET_KEY_LEDGER_C2),
         p!("ENV_SECRET_KEY_LEDGER.C3", h::predicate_ENV_SECRET_KEY_LEDGER_C3),
-        p!("ENV_SECRET_KEY_LEDGER.C4", tf::predicate_ENV_SECRET_KEY_LEDGER_C4),
     ]
 }
 

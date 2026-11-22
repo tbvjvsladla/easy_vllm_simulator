@@ -2387,12 +2387,6 @@
           "allowed_evidence_kinds": ["file", "predicate"],
           "protected": true,
           "statement": "GITHUB_TOKEN authenticates only the hint tag push and its remote query; no branch push is ever authenticated with it -- a branch push (the closing-sequence push_branches and the hint branch-transition) runs on main and over an ssh key only."
-        },
-        {
-          "clause_id": "ENV_SECRET_KEY_LEDGER.C4",
-          "allowed_evidence_kinds": ["file", "predicate"],
-          "protected": false,
-          "statement": "HF_TOKEN use follows MODEL_ACQUISITION_TERNARY_GATE; the rule lives there and this clause only points to it."
         }
       ],
       "evidence": [
@@ -2496,15 +2490,6 @@
           ],
           "assertion_ids": [
             "predicate_ENV_SECRET_KEY_LEDGER_C3"
-          ]
-        },
-        {
-          "path": ".claude/rust/policy-predicates/src/claims_tf.rs",
-          "supports": [
-            "ENV_SECRET_KEY_LEDGER.C4"
-          ],
-          "assertion_ids": [
-            "predicate_ENV_SECRET_KEY_LEDGER_C4"
           ]
         }
       ],

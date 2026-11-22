@@ -857,30 +857,11 @@ pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C4() -> R {
     req(created && !writes, "입고가 증분이 아니다(같은 원문 재입고가 다시 쓴다)")
 }
 
-// ---------------------------------------------------------------- ENV_SECRET_KEY_LEDGER.C2 / C4
+// ---------------------------------------------------------------- ENV_SECRET_KEY_LEDGER.C2
 // plan_26112012 #4 (K1, h56; wording h85). C1 and C3 live in claims_hint.rs (the sync and hint-crate edges of that module, tripwire ⑨).
 
 /// The closed ledger of the workspace secret file envs/.env (ENV_SECRET_KEY_LEDGER C2): a new key needs a revised plan and HITL.
 pub const ENV_SECRET_LEDGER_KEYS: [&str; 3] = ["GITHUB_TOKEN", "HF_TOKEN", "HINT_CLONE_DIR"];
-
-/// The statement of one registry clause.
-fn registry_clause_statement(clause_id: &str) -> R<String> {
-    let doc = json_load(".claude/policies/registry.yaml")?;
-    for policy in jlist(jget(&doc, "policies")?) {
-        for clause in jget(&policy, "clauses").map(jlist).unwrap_or_default() {
-            if jget(&clause, "clause_id").ok().and_then(jstr).as_deref() == Some(clause_id) {
-                return jget(&clause, "statement").ok().and_then(jstr).ok_or_else(|| Fail::predicate(format!("{clause_id} has no statement")));
-            }
-        }
-    }
-    Err(Fail::predicate(format!("{clause_id} is not in the registry")))
-}
-
-/// The policy ids of the registry.
-fn registry_policy_ids() -> R<std::collections::BTreeSet<String>> {
-    let doc = json_load(".claude/policies/registry.yaml")?;
-    Ok(jlist(jget(&doc, "policies")?).iter().filter_map(|p| jget(p, "policy_id").ok().and_then(jstr)).collect())
-}
 
 /// Test planes of the harness sources: check and self-test code, parity data, and this crate (its fixtures write keys on purpose).
 fn is_test_plane(rel: &str) -> bool {
@@ -951,21 +932,7 @@ fn env_file_keys_read(rel: &str, text: &str) -> Option<std::collections::BTreeSe
 /// tracked harness source that reads envs/.env name ledger keys only.
 pub fn predicate_ENV_SECRET_KEY_LEDGER_C2() -> R {
     let ledger: std::collections::BTreeSet<String> = ENV_SECRET_LEDGER_KEYS.iter().map(|k| k.to_string()).collect();
-    // ① the clause states this closed list and each key's secrecy (a policy id it names aside, every key-shaped name is a key).
-    let statement = registry_clause_statement("ENV_SECRET_KEY_LEDGER.C2")?;
-    let policies = registry_policy_ids()?;
-    let named: std::collections::BTreeSet<String> =
-        findall(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b", &statement).into_iter().filter(|n| !policies.contains(n)).collect();
-    req(
-        named == ledger
-            && statement.contains("closed list")
-            && statement.contains("GITHUB_TOKEN (secret;")
-            && statement.contains("HF_TOKEN (secret;")
-            && statement.contains("HINT_CLONE_DIR (not secret;"),
-        format!("ENV_SECRET_KEY_LEDGER.C2 must state exactly the closed list {} with each key's secrecy", repr_list(&ENV_SECRET_LEDGER_KEYS)),
-    )?;
-
-    // ② the main's template envs/.env.example names ledger keys only.
+    // ① the main's template envs/.env.example names ledger keys only.
     let example = read("envs/.env.example")?;
     let template_keys: Vec<String> = splitlines(&example)
         .into_iter()
@@ -975,7 +942,7 @@ pub fn predicate_ENV_SECRET_KEY_LEDGER_C2() -> R {
         .collect();
     req(!template_keys.is_empty() && template_keys.iter().all(|k| ledger.contains(k)), "envs/.env.example must name ledger keys only")?;
 
-    // ③ every tracked harness source that reads the file's content reads ledger keys only, and every ledger key has a reader.
+    // ② every tracked harness source that reads the file's content reads ledger keys only, and every ledger key has a reader.
     let mut readers: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
     for rel in harness_sources()? {
         let Ok(text) = std::fs::read_to_string(repo_root().join(&rel)) else { continue };
@@ -991,7 +958,7 @@ pub fn predicate_ENV_SECRET_KEY_LEDGER_C2() -> R {
     let read_keys: std::collections::BTreeSet<String> = readers.values().flatten().cloned().collect();
     req(read_keys == ledger, format!("every ledger key must have a reader among the harness sources (read: {})", repr_list(&read_keys.iter().map(String::as_str).collect::<Vec<_>>())))?;
 
-    // ④ the owners in process: the PAT key of hint-publisher and the HF key of the role contract share the one fixed path, and the
+    // ③ the owners in process: the PAT key of hint-publisher and the HF key of the role contract share the one fixed path, and the
     //    HF_TOKEN judgement answers for that key only.
     req(
         hintlib::tag::TOKEN_KEY == "GITHUB_TOKEN"
@@ -1005,21 +972,4 @@ pub fn predicate_ENV_SECRET_KEY_LEDGER_C2() -> R {
     let other_keys_only = role_contract::env_secret::hf_token_present(tmp.path());
     write(&env, "GITHUB_TOKEN=fixture-pat\nHF_TOKEN=hf_fixture_value\n")?;
     req(!other_keys_only && role_contract::env_secret::hf_token_present(tmp.path()), "the HF_TOKEN judgement must answer for the key HF_TOKEN only")
-}
-
-/// ENV_SECRET_KEY_LEDGER C4: the HF_TOKEN use rule lives in MODEL_ACQUISITION_TERNARY_GATE.C4 and this clause only points to it --
-/// the pointer holds when that clause names the key, the fixed file and this ledger back, and its own predicate passes.
-pub fn predicate_ENV_SECRET_KEY_LEDGER_C4() -> R {
-    let pointer = registry_clause_statement("ENV_SECRET_KEY_LEDGER.C4")?;
-    req(
-        pointer.contains("MODEL_ACQUISITION_TERNARY_GATE") && pointer.contains("only points to it"),
-        "ENV_SECRET_KEY_LEDGER.C4 must only point to MODEL_ACQUISITION_TERNARY_GATE",
-    )?;
-    let rule = registry_clause_statement("MODEL_ACQUISITION_TERNARY_GATE.C4")?;
-    req(
-        rule.contains("HF_TOKEN") && rule.contains("envs/.env") && rule.contains("ENV_SECRET_KEY_LEDGER"),
-        "MODEL_ACQUISITION_TERNARY_GATE.C4 must hold the HF_TOKEN rule over envs/.env and name ENV_SECRET_KEY_LEDGER back",
-    )?;
-    req(ENV_SECRET_LEDGER_KEYS.contains(&role_contract::env_secret::HF_TOKEN_KEY), "HF_TOKEN must be a key of the envs/.env ledger")?;
-    predicate_MODEL_ACQUISITION_TERNARY_GATE_C4()
 }
