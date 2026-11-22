@@ -57,7 +57,7 @@ node .claude/skills/wiki-desk/src/cli.ts sync --apply   # 계획 적용(카드 �
 
 ## 이 프로젝트에서 (easy_vllm_simulator)
 - **계약**: `assets/project-contract.json`(입고 범위 = `docs/{plan,devlog,testlog,simlog}` · 서브 미러 `sync_staging/library_mirror/<node_id>/` ·
-  `seed`(vendored 제외) · 권위 devlog 100 > testlog 85 > sub-doc 70 > plan 55 > simlog 40 > seed 25). 재구축은 `init --contract assets/project-contract.json --apply` → `sync --apply --as all`.
+  `seed`(vendored 제외) · 권위 devlog 100 > testlog 85 > sub-doc 70 > plan 55 > simlog 40 > seed 25). 서고(`__llm-wiki/`)는 비추적이라 **새 clone에는 없다**. 메인 노드에서 프로젝트 루트 기준으로 비어 있는 source_roots 폴더(`seed`·`sync_staging/library_mirror`)를 만든 뒤 `init --contract .claude/skills/wiki-desk/assets/project-contract.json --apply` → `sync --apply --as all` → `check`·`status`로 재구축한다. 절차 정본은 [references/installation.md](references/installation.md) 「새 clone의 메인 서고」.
 - **입고 시점**: `evidence_publisher.sh finalize` 와 `campaign_init.sh`(publish 위상·그라운딩 질의 직전)가 `sync --apply` 를 **자동으로** 부른다
   (policy:LIBRARY_GROUNDING_FAIL_CLOSED C4). 서브에서 서고에 닿지 못하면 exit 4 · `not-yet-ingested` — 발행은 막지 않고 다음 입고가 따라잡는다.
 - **소유(`--as`)**: 메인 로컬 기본 = `main`(메인 원문 카드만) · `all` = 관리자 전체 재구축(로컬 전용) · 게이트웨이는 키의 node_id 를 강제한다.

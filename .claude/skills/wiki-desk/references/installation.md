@@ -22,6 +22,15 @@
 - `wiki_dir`는 계약의 리터럴 그대로다(`__llm-wiki`와 `__llm_wiki`는 다른 값).
 - 적용 후 `status`·`check`·원문 불변(`git diff --diff-filter=MD -- <source_roots>` 공집합)을 확인한다.
 
+## 새 clone의 메인 서고
+서고(`__llm-wiki/`)는 비추적이라 새 clone에는 없다. 계약이 없으면 `init` 밖의 모든 명령(`query`·`sync`·`check`·`status`)이 `계약 파일은 정확히 하나여야 한다 … 발견 0개`로 rc 1이다. **메인 노드에서만** 프로젝트 루트에서 아래 순서로 만든다(서브는 `library_access.sh` 접근자로 메인 서고를 쓴다).
+
+1. 서고가 이미 있으면(`__llm-wiki/contract.json`) 2~4를 건너뛰고 `node .claude/skills/wiki-desk/src/cli.ts sync --apply`만 한다(`init`은 덮어쓰지 않는다).
+2. 계약 `source_roots` 가운데 없는 폴더를 빈 폴더로 만든다. `listSources`가 없는 root에서 raise하는 것은 오타를 잡으려는 의도된 동작이다. 이 프로젝트에서는 비추적인 `seed`와 `sync_staging/library_mirror`다(`mkdir -p seed sync_staging/library_mirror` — 내용은 넣지 않는다).
+3. `node .claude/skills/wiki-desk/src/cli.ts init --contract .claude/skills/wiki-desk/assets/project-contract.json --apply` (`--contract`는 현재 디렉터리 기준이다)
+4. `node .claude/skills/wiki-desk/src/cli.ts sync --apply --as all` (관리자 전체 재구축 · 평소 입고는 `--as` 없이 `sync --apply`)
+5. `node .claude/skills/wiki-desk/src/cli.ts check`가 ok이고 `… status`가 rc 0인지 확인한다.
+
 ## 제거
 | 명령 | 동작 |
 |---|---|
