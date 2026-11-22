@@ -65,3 +65,16 @@
 - **멀티노드 deps = wheel METADATA + ray**: vLLM 은 ray 를 핵심 Requires-Dist 로 선언하지 않음(단일노드 불필요).
   멀티노드 분산(serve_runner 의 `ray start`)엔 **ray 필수** → multi-node requirements.txt 에 명시 추가
   (0.18.0 핀 `ray==2.48.0`, vLLM `requirements/test.txt` 기준). 캐시가 가리면 비재현 → `--build` 재현빌드로 확인(testlog_260607_8).
+
+## 전달·스모크 스크립트 상세 (SKILL.md 보조 파일에서 옮김)
+
+- `scripts/sync_to_sub.sh` — 매 동기화마다(plan_26112012 #3 M1 · #2b) B0 와 B1 각 타겟 시작에서 서브 작업 폴더 원격 0 을 확증하고(`assert_sub_origin_zero` ·
+  어긋나면 exit 7), B1 각 타겟의 배달 뒤에 `[sync] env-mode(<t>)`(서브 `envs/.env` 의 종류·mode 만 · 막지 않음)와
+  `[sync] push-transport(<t>)`(서브 hint 클론 push 전송 · ray-worker 는 `not_applicable`)를 적는다. push 전송 차단은
+  배달 거래를 마감한 뒤 **exit 13** 으로 끝난다 — 배달된 내용은 남고, 이것은 실패가 아니라 정상 차단이다(서브 재빌드 뒤 재장착 ·
+  terraforming_node §2.5.1). 우회하지 않는다.
+- `scripts/multinode_serve_smoke.sh` — 스모크 합격 기준은 **생성 실재**다(2026-08-22 · W-10): `content` 비었고 `reasoning` 만 있으면
+  PASS 하지 않고 파서를 우회한 `/v1/completions` 로 확증한다. 통과 로그는 언제나 증거원을 밝힌다
+  (`evidence=chat.content` \| `v1.completions`). 완화 탈출구 `SMOKE_ALLOW_REASONING_ONLY=1` 은 쓰면 로그에 크게 남는다.
+  `--keep-up` 상주분은 **예산 갱신 루프**(`budget_renew_loop.sh`)를 양 노드에 무장한다(W-7). 컨테이너가 사라지면 루프가 스스로 끝나고,
+  회수는 `--down` 이 함께 한다.

@@ -88,83 +88,9 @@ hint 발행을 제안한다. 발동 규칙(셀 단위 · 제안 Y/N · 무인 �
 절차 `.claude/skills/hint-publisher/SKILL.md` · 헌법 §hint 배포 레이어 따름정리 §발동 시점 ·
 절차-홈 `workflow.md` S4 · 설계 `plan_26070222`·`plan_26071607`·`plan_26082008`. main-only(서브 미전파).
 
-## 종료 시퀀스 — 커밋 → 브랜치 동기화 → 서브 전파 (2026-09-12 신설 · policy:BRANCH_CONSTITUTION_LAYERING)
+## 종료 시퀀스 — 커밋 → 브랜치 동기화 → 서브 전파 (policy:BRANCH_CONSTITUTION_LAYERING)
 
-> 사용자가 "브랜치 동기화" 또는 작업 종료를 지시하면 이 절차가 돈다. 실행자는
-> `scripts/closing_sequence.sh` 이고, 이 절은 그 스크립트가 **하지 않는 두 걸음**을 소유한다.
-
-| 단계 | 누가 | 무엇 |
-|---|---|---|
-| ⓪ 전제 | 스크립트 | 4자일치 PASS · 잔존 워크트리 0 · 원장 동기 지점 조회 |
-| ① 열거 | 스크립트 | 동기 지점 이후 공통층 변경 → **분류표 빈칸** JSON |
-| **② 분류** | **Agent** | 파일마다 `common_promote` / `branch_only` 판정 + 근거 |
-| **③ 승인** | **사람** | 분류표를 보고 1회 승인. **이 시퀀스의 유일한 사람 게이트** |
-| ④~⑦ 집행 | 스크립트 | 원장 append·커밋 → 워크트리 동기화 → 서브 오버레이 → push |
-
-### ② 분류 — Agent 가 판정한다
-
-작업 중의 헌법 갱신은 **기본적으로 공통층에 들어간다**(그래야 잊히지 않는다). 종료 시점에 그
-갱신분을 다시 읽고, 한쪽 토폴로지에서만 참인 것을 특화층으로 내린다. 판정 질문은 하나다:
-
-> **이 문장이 반대 토폴로지 체크아웃에서 읽힐 가치가 있는가.**
-
-- 있다 → `common_promote`. 비교·대조("왜 두 토폴로지가 다른가")는 **양쪽이 읽어야 하므로 공통**이다.
-- 없다 → `branch_only`. 그 내용을 `*.topology.md` 로 옮기고 공통층에서 걷어낸 **뒤** ①을 다시 돌린다
-  — 분류표는 최종 트리를 반영해야 한다.
-- 계약기가 파생하는 값(서브 정체·활성 스킬·배달 평면)은 **어느 층에도 재기재하지 않는다**. 특화층은
-  "왜"와 참조만 든다.
-
-모든 행은 `provenance: agent-judged` 를 단다. 근거가 빈 행은 원장이 거부한다 — 근거 없는 판정은
-사람이 검토할 수 없고, 검토할 수 없는 것을 승인하면 게이트가 이름만 남는다.
-
-### ③ 승인 — 사람 게이트 1회
-
-분류표·근거·린트 요약을 한국어 팝업으로 제시하고 승인/수정/중단을 받는다. 승인 이후 ④~⑦에는
-**추가 프롬프트가 없다** — branch push(`push_branches.sh`, Rust)는 메인에서 ssh 키로만 한다(h53 · 규칙의 권위 =
-키 대장 `ENV_SECRET_KEY_LEDGER` C3): ssh · scp형 · 로컬 경로 원격만 밀고, 선언된 push 주소(`pushurl` → 없으면 `url`)가
-https · http 면 `BRANCH_PUSH_HTTPS_REFUSED` 로 멈춘다 — https 거부는 이식 공백이 아니라 정책이다. PAT 경로
-(`hint-publisher/rust/src/tag.rs::git_push_authenticated`)는 hint 태그 push 만 쓴다.
-
-### 이중 방어
-
-오분류는 두 번 걸린다. ③에서 사람이 근거를 보고 거르고, 통과해도 ⑤의 반대 브랜치 커밋에서
-**tripwire ⑧ 의 공통층 어휘 스캔**이 RED 를 낸다. 그래서 사람이 한 번 잘못 승인해도 두 브랜치가
-조용히 같아지지 않는다.
-
-### 멈추는 자리
-
-RED 만 멈춘다 — 채우지 않은 분류표(자리표시자 · execute 가 **어떤 부작용보다 먼저** 거부) · 4자일치 불일치 ·
-잔존 워크트리 · 미커밋(자동 보관 ✗) · 공통층 갈라짐(cherry-pick 선행) · 공통층 갈라짐 **판정 불가**
-(`COMMON_LAYER_UNJUDGED` — 판정하지 못한 덮어쓰기를 통과로 두지 않는다) · 같은 경로의 report 충돌.
-나머지 결손(카탈로그 재파생 실패 · 서브 전파 실패)은 **기재하고 진행한다** — 단 원인은 말한다(원격 전용
-hint 태그의 로컬 오브젝트 부재면 그 원격의 fetch 명령을 안내하고 자동 fetch 는 하지 않는다). 결정론이 과하면
-시퀀스가 그 자리에서 영원히 선다. 서브 전파는 `sync_to_sub` 종료 코드로 원인을 가른다 — exit 13(push 전송 차단)은 결손이 아니라 정상 차단이고(배달된 내용은 남는다 · 서브 재빌드 뒤 재장착 §2.5.1), exit 7(원격 0 확증 실패 · D12)은 이번 배달이 남지 않는다. 둘 다 다음 B1 이 수렴시키지 않는다.
-
-### 갈라짐 판정은 무엇을 읽나 (2026-09-14 · plan_26091407 §9 ⑧-pre D2)
-
-- **원장은 복제하지 않고 ref 에서 읽는다.** 원장은 동기화 제외라 대상 워크트리에는 없을 수 있다(single-node 는
-  원장을 추적하지 않는다 · multi-node 는 자기 원장을 든다). ⑤ 의 판정은 출발 브랜치 ref 의 원장을 **읽기만** 해
-  워크트리 원장과 entry_id 합집합으로 본다(`layer_ledger --ledger-ref`) — 대상에 사본을 두면 두 번째 자리다.
-- **동기 지점 = 실제로 내려앉은 공통층 트리.** 원장 항목을 새것부터 거꾸로 훑어, 출발 계보의 커밋과 공통층
-  트리가 같은 대상 커밋을 찾는다. 같은 분류표로 재실행한 회차의 착지도, ④ 가 막 적은 이번 항목(아직 미착지)도
-  이렇게 해소된다. 과거 항목은 고치지 않고 차이는 `departure_drift` 로 표시한다. 후보가 여럿이면 **계보상 가장 새
-  출발 커밋**에 맞는 것이 착지다 — 옛 출발 트리로 되돌린 대상 커밋은 착지가 아니라 대상 쪽 되돌림이다.
-- **갈라짐 = 대상이 바꿨고 ∧ 덮으면 사라지고 ∧ 상대가 받지 않았다.** 동기 지점 이후 대상이 바꾼 파일 중 상대와
-  바이트가 같거나, 대상의 바이트가 **동기 지점 이후** 상대 계보에 들어온 것은 흡수(`absorbed`)로 뺀다. 그래서
-  처방(대상 전용 변경을 출발 브랜치로 cherry-pick)을 따르면 다시 돌린 ⑤ 가 풀린다 — 풀리지 않는 안내는 교착이다.
-  동기 지점 이전 바이트로의 되돌림은 흡수가 아니다.
-- **동기 지점이 없으면 blob 조상으로 판정한다** — 대상 바이트가 출발 이력에 한 번도 없었거나(삭제면: 출발이 지운
-  적 없음), 대상이 출발 이력의 더 새 판본을 든 뒤 옛 판본(또는 삭제)으로 되돌렸으면 갈라짐이다. "언제부터" 를
-  모르는 **약한 판정**이라 clean 줄에 그렇게 적는다. 판정 근거는 `basis` 로 드러난다.
-- **원장 무결성이 깨졌으면 판정하지 않는다.** 같은 entry_id 다른 내용(`ledger-conflict`)·못 읽는 원장·풀리지 않는
-  ref(`ledger-unreadable`)는 `unjudged`(basis=`ledger-integrity`) → `COMMON_LAYER_UNJUDGED` 로 멈춘다. 약한 판정으로
-  접지 않는다. 출발 브랜치에 판정기 자체가 없을 때(도입 이전 브랜치)도 같은 코드로 멈춘다.
-- **판정기도 정본 판본이어야 한다.** ⑤ 는 `sync_branches.sh` 와 함께 판정기(`layer_ledger.sh` + `rust/runtime/src/layer_ledger.rs`)를 워크트리로 먼저
-  당긴다 — 대상의 옛 판정기로 판정하지 않는다(`LEDGER_JUDGE_STALE`).
-- **서브 전파 ⑥ 의 통로는 체크아웃이 정한다.** `sync_to_sub --branch` 는 이 체크아웃의 4자일치
-  (`topology_parity --expect`)와 같아야 하고 어긋나면 인가 전에 exit 12 다(특화층 오배달 · 옛 빌드킷 다운그레이드 차단).
-  안내는 원인별이다 — `--branch` 값만 틀렸으면 이 체크아웃의 통로와 반대 체크아웃 두 선택지를, 체크아웃 자체가
-  4자일치 RED(manifest·활성 캠페인·특화헌법)면 그 선언을 고치라고 말한다. 통과 줄은 판정 다리 수를 밝힌다.
+"브랜치 동기화"나 작업 종료 지시에는 `scripts/closing_sequence.sh` 가 돈다. 스크립트가 하지 않는 두 걸음은 ② 분류(Agent)와 ③ 승인(사람, 이 시퀀스의 유일한 사람 게이트)이다. 승인 뒤 ④~⑦에는 추가 프롬프트가 없고 branch push 는 메인에서 ssh 키로만 한다(규칙의 권위 = `ENV_SECRET_KEY_LEDGER` C3). 분류 질문·멈추는 자리·갈라짐 판정 규칙의 본문은 `references/closing-sequence.md` 다.
 
 ## 금지
 
@@ -179,51 +105,23 @@ hint 태그의 로컬 오브젝트 부재면 그 원격의 fetch 명령을 안�
 **결정론 스크립트**
 - `scripts/resolve_torch_pin.sh` `resolve_ngc_tag.sh` `resolve_wheel.sh` — ①②③ 해소(Rust 런처).
 - `scripts/regen_requirements.sh` — ④ 호스트 wheel METADATA에서 requirements 재생성(`--from-wheel-url`); 준비된 Rust 실행 파일을 직접 기동한다.
-- `scripts/regen_requirements.sh --use-installed` — 컨테이너 안 설치본의 정합 재생성. 런처·ELF 는 호스트에 있고 읽을 대상은 컨테이너의 vLLM 설치 메타데이터이므로, 컨테이너의 `vllm-*.dist-info` 를 호스트 임시 폴더로 꺼내 그 절대 경로를 `PYTHONPATH` 로 선언해 부른다(명령 `references/resolve-and-render.md` ④′ · **미검증** — 컨테이너 실행 확인 전). Rust installed 모드는 선언된 PYTHONPATH(절대 경로)·격리 검색 프로필(CPython 3.12 `-P -s -S -B`) 범위다. 옛 컨테이너 안 Python 진입점 `regen_requirements.py` 는 bf23f11e 에서 지워졌다.
+- `scripts/regen_requirements.sh --use-installed` — 컨테이너 안 설치본의 정합 재생성(명령·미검증 표지 `references/resolve-and-render.md` ④′).
 - `scripts/resolve_build_track.sh` — ⑦ 트랙 제안자(휴리스틱만 결정론, 최종은 스모크 중재).
 - `scripts/judge_version_delta.sh` — 2.5 버전 델타 3축 영향판정(D0 수집 · D1 닫힌열거 평면 · D2 이식 스코프 교차 + 침묵-되돌림 프로브). `--self-test`/`--check-fixture` 회귀. **C축(D3·D4)은 미구현**(`NOT_IMPLEMENTED` · 전역 verdict 에서 제외).
 - `scripts/render_dockerfile.sh` — 렌더 시퀀스(template · `--materialize-configs` · `--materialize-env`) + source-build 가드 3출구(상속/시도-빌드/발견 — `references/source-build.md` §3.1).
 - `scripts/check_smoke_model.sh` — ⑤ no-download NAS 모델 실재 체크.
 - `scripts/classify_failure.sh` + `failure_patterns.yaml` — ⑥ 실패 결정론 분류(미지→Model-C). Rust 실행 파일로 저장소 registry의 빌드/스모크 로그를 분류한다.
-- `scripts/sync_to_sub.sh` — 멀티노드 [전달](dry-run 기본/`--apply`, 체크섬, 빌딩블럭 제외).
-  매 동기화마다(plan_26112012 #3 M1 · #2b) B0 와 B1 각 타겟 시작에서 서브 작업 폴더 원격 0 을 확증하고(`assert_sub_origin_zero` ·
-  어긋나면 exit 7), B1 각 타겟의 배달 뒤에 `[sync] env-mode(<t>)`(서브 `envs/.env` 의 종류·mode 만 · 막지 않음)와
-  `[sync] push-transport(<t>)`(서브 hint 클론 push 전송 · ray-worker 는 `not_applicable`)를 적는다. push 전송 차단은
-  배달 거래를 마감한 뒤 **exit 13** 으로 끝난다 — 배달된 내용은 남고, 이것은 실패가 아니라 정상 차단이다(서브 재빌드 뒤 재장착 ·
-  terraforming_node §2.5.1). 우회하지 않는다.
-- `scripts/multinode_serve_smoke.sh` — 2노드 Ray 서빙+multi-smoke 오케스트레이션. **teardown(`--down`)은 멀티 전용**이다(경로가 `output/multi/` 고정 · SSH 슬레이브 전제).
-  - 스모크 합격 기준은 **생성 실재**다(2026-08-22 · W-10): `content` 비었고 `reasoning` 만 있으면
-    PASS 하지 않고 파서를 우회한 `/v1/completions` 로 확증한다. 통과 로그는 언제나 증거원을 밝힌다
-    (`evidence=chat.content` \| `v1.completions`). 완화 탈출구 `SMOKE_ALLOW_REASONING_ONLY=1` 은
-    쓰면 로그에 크게 남는다.
-  - `--keep-up` 상주분은 **예산 갱신 루프**(`budget_renew_loop.sh`)를 양 노드에 무장한다(W-7).
-    컨테이너가 사라지면 루프가 스스로 끝나고, 회수는 `--down` 이 함께 한다.
-- `scripts/single_serve_up.sh` — **단일노드 정규 기동 진입점**(2026-09-04 신설 · `plan_26090419` P1).
-  `bash single_serve_up.sh <config> [--dry-run] [--ready-max 600] …`. 7단계(통로·전제 · 모델+로드-전
-  RAM 게이트 · **예산 선언** · 블랙박스 세션 · compose up(두 env-file) · 예산 갱신 루프 · health 대기).
-  **순서가 곧 판정 기준이다** — 예산 선언 → *그 다음* up. 사후 선언은 무의미하다(로드 골짜기는
-  이미 지나갔다). 입력(weights·kv·tp)은 `check_smoke_model.sh --emit-gate-params` 한 곳에서
-  **파생**한다(손저작 ✗). 어느 단계든 실패하면 `single_serve_down.sh` 로 **되돌린다** — 반쯤
-  올라간 서빙과 남은 예산 선언은 다음 로드를 *남의 바닥*으로 무장시킨다.
-  종전에는 이 경로가 **없어서** 사람이 `docker compose up` 을 직접 쳤고, 그것은 예산선언·워치독
-  무장이 빠진 **무보호 기동**이었다(`workflow.md` §막힘 3분류의 침묵 누락 — 처방은 우회가 아니라
-  경로 신설이다).
-- `scripts/container_inventory.sh` — **read-only 인벤토리**(빌드된 이미지 · 서빙 중 컨테이너 ·
-  envfile 참조 관계). 아무것도 지우거나 내리지 않는다(정리는 down 진입점, 이미지 회수는
-  explorer `cleanup_docker.sh` 소유). **크기로 노드를 비교하지 않는다** — storage driver 가 다르면
-  같은 내용이 45.5GB 대 30.8GB 로 보인 실측이 있다. 신원은 digest 가 답한다.
-  `docker` 조회가 rc≠0 이면 **부재가 아니라 판정 불가**로 멈춘다.
-- `scripts/single_serve_down.sh` — **단일노드 정규 teardown 진입점**(2026-08-22 신설 · W-6).
-  `bash single_serve_down.sh <config> [--dry-run]`. 5단계(컨테이너 down · 상주 사이드카 회수 ·
-  페이지캐시 · 예산선언 회수 · 블랙박스 세션 stop)를 수행하고 **각 단계의 DONE/SKIPPED(사유)/FAIL 을
-  반드시 출력한다** — README §B-3 의 `docker compose … down` 직접 호출은 뒤 셋을 조용히 빠뜨린다
-  (`testlog_26082215` §4.0 R-0). 열린 세션이 둘 이상이면 조용히 고르지 않고 fail-loud 한다.
+- `scripts/sync_to_sub.sh` — 멀티노드 [전달](dry-run 기본/`--apply`, 체크섬, 빌딩블럭 제외). 서브 원격 0 확증 실패는 exit 7, push 전송 차단은 exit 13(실패가 아니라 정상 차단 — 우회하지 않는다). 상세 `references/multinode-build.md`.
+- `scripts/multinode_serve_smoke.sh` — 2노드 Ray 서빙+multi-smoke 오케스트레이션. **teardown(`--down`)은 멀티 전용**이다(경로가 `output/multi/` 고정 · SSH 슬레이브 전제). 스모크 합격 기준은 **생성 실재**다. 상세 `references/multinode-build.md`.
+- `scripts/single_serve_up.sh` · `single_serve_down.sh` — 단일노드 정규 기동·teardown 진입점(예산 선언 → 그 다음 up, 실패하면 되돌린다). `scripts/container_inventory.sh` — read-only 인벤토리. 상세 `references/serve-entrypoints.md`.
 
 **조건부 references(필요할 때만 연다)**
 - `references/resolve-and-render.md` — config 입력 · Phase 분기 · ①~⑦ 해소 근거 · bump 매핑표 · render 시퀀스.
 - `references/failure-recovery.md` — class 별 처방(requirements-fixable / source-build-class / 멀티 / arch-wall / unknown).
 - `references/source-build.md` — Phase 2 소스빌드 · 패치 동결 라이프사이클 · `build_patches/` · 패치 래더.
-- `references/multinode-build.md` — 멀티노드 4단 절차 + 학습(health 판정·ray 핀·Band2 경계).
+- `references/multinode-build.md` — 멀티노드 4단 절차 + 학습(health 판정·ray 핀·Band2 경계) + 전달·스모크 스크립트 상세.
+- `references/serve-entrypoints.md` — 단일노드 기동·teardown·인벤토리 진입점 상세.
+- `references/closing-sequence.md` — 종료 시퀀스(② 분류 · ③ 승인 · 갈라짐 판정).
 
 **기타**
 - (서브노드 CC 페르소나·Agent_Card·통신프로토콜은 **`terraforming_node` 소유·렌더** — 이 스킬은 `sync_to_sub.sh`·`multinode_serve_smoke.sh` 제어평면만.)
