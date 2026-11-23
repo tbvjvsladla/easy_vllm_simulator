@@ -83,3 +83,23 @@ fn the_regression_suite_fails_closed_outside_a_checkout() {
     let out = launch(&launcher, "RUNTIME_SELFTEST_BIN", env!("CARGO_BIN_EXE_runtime_selftest"), &s.0, &[]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
 }
+
+/// `antipattern_scan.sh --inventory`: a shell default past u64 is written as its digits, a trivial one is not listed,
+/// and a `.py` file (no tracked `.py` remains) has no inventory rows.
+#[test]
+fn the_inventory_lists_shell_defaults_and_no_python_rows() {
+    let s = scratch("inventory");
+    std::fs::write(s.0.join("a.sh"), "X=\"${X:-123456789012345678901234567890}\"\nY=\"${Y:-4321}\"\nZ=\"${Z:-8}\"\n").unwrap();
+    std::fs::write(s.0.join("b.py"), "BIG = 123456789012345678901234567890\nV = \"1.2.3\"\n").unwrap();
+    let inv = s.0.join("inv.jsonl");
+    let root_arg = s.0.to_str().unwrap();
+    let args = ["--root", root_arg, "--inventory", inv.to_str().unwrap(), "--files", "a.sh", "b.py"];
+    let out = launch(&root().join(ANTIPATTERN_REL), "ANTIPATTERN_SCAN_BIN", env!("CARGO_BIN_EXE_antipattern_scan"), &s.0, &args);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let body = std::fs::read_to_string(&inv).unwrap();
+    let defaults: Vec<&str> = body.lines().filter(|l| l.contains("\"shell-default\"")).collect();
+    assert_eq!(defaults.len(), 2, "{body}");
+    assert!(defaults[0].contains("\"line\": 1, ") && defaults[0].contains("\"value\": 123456789012345678901234567890, "), "{body}");
+    assert!(defaults[1].contains("\"line\": 2, ") && defaults[1].contains("\"value\": 4321, "), "{body}");
+    assert!(body.lines().all(|l| l.starts_with("{\"file\": \"a.sh\", ")), "{body}");
+}

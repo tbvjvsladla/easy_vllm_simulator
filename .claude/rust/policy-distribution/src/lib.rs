@@ -5,7 +5,6 @@
 pub mod checks;
 pub mod cli;
 pub mod fsglob;
-pub mod pyassert;
 pub mod pytext;
 pub mod runner;
 pub mod toml;
@@ -13,7 +12,7 @@ pub mod toml;
 pub use agent_runtime_support::serde_json::{Map, Value};
 pub use checks::{
     active_retirement_consumers, codex_discovery_checks, ordered_between_detail, policy_registry_check, shell_array,
-    shipped_python_paths, tracked_scratch_paths, verify, verify_with, walk_strings, Hooks,
+    tracked_scratch_paths, verify, verify_with, walk_strings, Hooks,
 };
 pub use runner::run;
 

@@ -378,6 +378,11 @@ impl Drop for Scratch {
 }
 
 fn scratch_repo(artifact: &str) -> Scratch {
+    scratch_with(&[("r/art.json", artifact)])
+}
+
+/// A scratch git repository whose index holds `files` (repo-relative path, text).
+fn scratch_with(files: &[(&str, &str)]) -> Scratch {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = loop {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -388,13 +393,35 @@ fn scratch_repo(artifact: &str) -> Scratch {
             Err(e) => panic!("cannot create {}: {e}", dir.display()),
         }
     };
-    std::fs::create_dir(dir.join("r")).unwrap();
-    std::fs::write(dir.join("r/art.json"), artifact).unwrap();
-    for args in [vec!["init", "-q"], vec!["add", "r/art.json"]] {
+    let mut add = vec!["add"];
+    for (rel, text) in files {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+        add.push(rel);
+    }
+    for args in [vec!["init", "-q"], add] {
         let st = Command::new("git").args(&args).current_dir(&dir).env("GIT_CONFIG_NOSYSTEM", "1").status().unwrap();
         assert!(st.success(), "git {args:?}");
     }
     Scratch(std::fs::canonicalize(&dir).unwrap())
+}
+
+fn lifecycle_codes(root: &Path, evidence: &str) -> Vec<String> {
+    evaluate_lifecycle(&registry(r#"["file"]"#, &[evidence.to_string()]), root, None).into_iter().map(|v| v.reason_code).collect()
+}
+
+/// A `.py` evidence file (none is tracked, and py_boundary_guard admits none) has no assertion-id extraction: the entry
+/// is refused as an unsupported kind and is never read as Python. The same file as `.rs` is read.
+#[test]
+fn a_python_evidence_file_is_an_unsupported_kind() {
+    let sc = scratch_with(&[("r/a.py", "def f():\n    pass\n"), ("r/a.rs", "fn f() {}\n")]);
+    let entry = |path: &str| format!(r#"{{"path": "{path}", "supports": ["{PID}.C1"], "assertion_ids": ["f"]}}"#);
+    let py = lifecycle_codes(&sc.0, &entry("r/a.py"));
+    assert!(py.iter().any(|c| c == "EVIDENCE_ASSERTION_KIND_UNSUPPORTED"), "{py:?}");
+    assert!(!py.iter().any(|c| c == "EVIDENCE_ASSERTION_ID_NOT_FOUND"), "{py:?}");
+    let rs = lifecycle_codes(&sc.0, &entry("r/a.rs"));
+    assert!(!rs.iter().any(|c| c.starts_with("EVIDENCE_ASSERTION")), "{rs:?}");
 }
 
 fn retired_policy() -> Value {

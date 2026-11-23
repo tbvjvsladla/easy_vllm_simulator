@@ -36,9 +36,10 @@ Design (cycle2):
     which a single appended keyword could satisfy, and which returned zero violations on Korean-
     only clause text with zero extracted keywords). Cycle2 requires each evidence entry to name
     exact, executable `assertion_ids` -- identifiers that must literally exist in the cited file:
-    unittest `ClassName.method_name` dotted names, bare top-level function names, or bare
-    top-level variable-assignment targets for `.py` (AST-derived, not substring-matched); for
-    `.sh` (bash has no stdlib AST) the anchored-regex
+    column-0 item names (`fn`, `const`, `static`, `struct`, `enum`, `trait`) for `.rs`,
+    declaration names for `.ts`, and top-level object keys for `.json`; a `.py` file has no
+    extraction (EVIDENCE_ASSERTION_KIND_UNSUPPORTED); for
+    `.sh` the anchored-regex
     analogue -- function names (`name() {`), top-level UPPERCASE variable assignments
     (`KEY_OK=`), and `case`-branch long CLI options (`--topology)`); YAML mapping keys for
     `.yaml`/`.yml` (anchored `key:` regex); and heading

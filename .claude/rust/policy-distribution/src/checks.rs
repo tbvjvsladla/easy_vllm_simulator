@@ -1,6 +1,5 @@
 //! `verify()` of verify_distribution.py: the static contract checks and the named child runs, in the original order.
 use crate::fsglob::{glob, glob_child_literal, rglob};
-use crate::pyassert::assert_lines;
 use crate::pytext::{
     find, os_error, py_strip, read_text, read_text_replace, rel, sort_paths, splitlines, strip_chars, PyError,
 };
@@ -244,59 +243,6 @@ fn terraform_flag_issued(repo: &Path) -> bool {
     {
         Ok(o) => o.status.code() == Some(0),
         Err(_) => false,
-    }
-}
-
-/// `_shipped_python_paths(root)`.
-pub fn shipped_python_paths(root: &Path) -> Vec<PathBuf> {
-    let excluded = [root.join(".claude/worktrees"), root.join(".claude/runtime")];
-    let mut candidates: Vec<PathBuf> = rglob(&root.join(".claude"), "*.py")
-        .into_iter()
-        .filter(|p| !excluded.iter().any(|d| p.ancestors().skip(1).any(|a| a == d)))
-        .collect();
-    sort_paths(&mut candidates);
-    if candidates.is_empty() {
-        return candidates;
-    }
-    let mut stdin = Vec::new();
-    for p in &candidates {
-        use std::os::unix::ffi::OsStrExt;
-        stdin.extend_from_slice(p.strip_prefix(root).unwrap_or(p).as_os_str().as_bytes());
-        stdin.push(0);
-    }
-    let child = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["check-ignore", "-z", "--stdin"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn();
-    let mut child = match child {
-        Ok(c) => c,
-        Err(_) => return candidates,
-    };
-    {
-        use std::io::Write;
-        let mut si = child.stdin.take().unwrap();
-        let writer = std::thread::spawn(move || {
-            let _ = si.write_all(&stdin);
-        });
-        let out = child.wait_with_output();
-        let _ = writer.join();
-        let out = match out {
-            Ok(o) => o,
-            Err(_) => return candidates,
-        };
-        if !matches!(out.status.code(), Some(0) | Some(1)) {
-            return candidates;
-        }
-        use std::os::unix::ffi::OsStrExt;
-        let ignored: BTreeSet<Vec<u8>> = out.stdout.split(|&c| c == 0).filter(|i| !i.is_empty()).map(|i| i.to_vec()).collect();
-        candidates
-            .into_iter()
-            .filter(|p| !ignored.contains(p.strip_prefix(root).unwrap_or(p).as_os_str().as_bytes()))
-            .collect()
     }
 }
 
@@ -811,23 +757,6 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
             Err(e) => checks.push(dict(vec![("name", s(&name)), ("ok", b(false)), ("error", s(&e.colon_space()))])),
         }
     }
-
-    let mut bare: Vec<String> = Vec::new();
-    for path in shipped_python_paths(repo) {
-        let rp = rel(&path, repo);
-        if is_symlink(&path) {
-            bare.push(format!("{rp}:OSError:shipped Python symlink is forbidden"));
-            continue;
-        }
-        match read_text(&path) {
-            Err(e) => bare.push(format!("{rp}:{}:{}", e.type_name, e.message)),
-            Ok(text) => match assert_lines(&text, &rp) {
-                Ok(lines) => bare.extend(lines.into_iter().map(|l| format!("{rp}:{l}"))),
-                Err(msg) => bare.push(format!("{rp}:SyntaxError:{msg}")),
-            },
-        }
-    }
-    checks.push(dict(vec![("name", s("shipped_python_has_no_bare_assert")), ("ok", b(bare.is_empty())), ("violations", list_strs(&bare))]));
 
     let local_sync = repo.join(".claude/skills/upstream-version-watch/scripts/sync_branches.sh");
     let sub_sync = repo.join(".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh");

@@ -4,7 +4,6 @@
 use crate::antipattern;
 use crate::gitx;
 use crate::pjson::{self, JV};
-use crate::pyast::{self, CmpOp, Const, Kind, Node};
 use crate::pytext::{self, py_repr_list, py_repr_str, py_splitlines, py_strip, repr_value, str_value, take_chars, truthy};
 use agent_runtime_support::json;
 use agent_runtime_support::serde_json::{self, Map, Value};
@@ -1230,83 +1229,15 @@ pub fn router_binding_violations(root: &Path) -> R<Vec<String>> {
     Ok(set.into_iter().collect())
 }
 
-fn text_span(lines: &[&str], n: &Node) -> String {
-    let a = n.line.saturating_sub(1).min(lines.len());
-    let b = n.end_line.min(lines.len()).max(a);
-    lines[a..b].join("\n")
-}
-
-fn walk_all(n: &Node) -> Vec<&Node> {
-    pyast::walk(n)
-}
-
+/// ⑩④: the literals the policy sources bind to the terraforming_node SKILL.md must keep their truth there.
 pub fn skill_literal_binding_violations(root: &Path, skill: &str) -> R<Vec<String>> {
-    let out = gitx::git(&ps(root), &["ls-files", "-z", "--", ".claude/policies"]);
-    let mut rels: Vec<String> = gitx::split_z(&out.stdout).into_iter().filter(|x| x.ends_with(".py")).collect();
-    rels.sort();
-    let lit = "terraforming_node/SKILL.md";
-    let mut res = Vec::new();
-    for rel in rels {
-        // A listed `.py` that is not on disk (a reference original removed ahead of its index entry, plan_26111615 P6)
-        // binds nothing -- the same rule tripwire ⑨ applies to an absent source.
-        if !root.join(&rel).is_file() {
-            continue;
-        }
-        let bytes = std::fs::read(root.join(&rel)).map_err(|e| Fail::Crash(format!("OSError: {e}: {rel}")))?;
-        let src = String::from_utf8(bytes).map_err(|_| Fail::Crash(format!("UnicodeDecodeError: {rel}")))?;
-        if !src.contains(lit) {
-            continue;
-        }
-        let tree = pyast::parse(&src).map_err(|e| Fail::Crash(format!("SyntaxError: {e} ({rel})")))?;
-        let lines = py_splitlines(&src);
-        for f in walk_all(&tree) {
-            if !matches!(f.kind, Kind::FunctionDef | Kind::AsyncFunctionDef) {
-                continue;
-            }
-            if !text_span(&lines, f).contains(lit) {
-                continue;
-            }
-            let mut names: Vec<String> = Vec::new();
-            for node in walk_all(f) {
-                if node.kind == Kind::Assign && node.count == 1 && node.children[0].kind == Kind::Name {
-                    let seg = text_span(&lines, &node.children[1]);
-                    let hit = seg.contains(lit)
-                        || names.iter().any(|v| pytext::search(&pytext::re(&format!(r"\b{}\.read_text\b", re_escape(v))), &seg));
-                    if hit && !names.contains(&node.children[0].name) {
-                        names.push(node.children[0].name.clone());
-                    }
-                }
-            }
-            if names.is_empty() {
-                continue;
-            }
-            for node in walk_all(f) {
-                if node.kind == Kind::Compare
-                    && node.ops.len() == 1
-                    && node.children[0].kind == Kind::Constant
-                    && node.children[1].kind == Kind::Name
-                    && names.contains(&node.children[1].name)
-                {
-                    if let Some(Const::Str(l)) = &node.children[0].constant {
-                        if node.ops[0] == CmpOp::In && !skill.contains(l.as_str()) {
-                            res.push(format!("④ 결속 리터럴 부재 {}:{}: {}", rel, node.line, py_repr_str(l)));
-                        }
-                        if node.ops[0] == CmpOp::NotIn && skill.contains(l.as_str()) {
-                            res.push(format!("④ 금지 리터럴 존재 {}:{}: {}", rel, node.line, py_repr_str(l)));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    res.extend(rust_literal_binding_violations(root, skill, lit)?);
-    Ok(res)
+    rust_literal_binding_violations(root, skill, "terraforming_node/SKILL.md")
 }
 
-/// ⑩④ over the Rust policy sources (plan_26111615: the predicates/runtime that read the terraforming_node SKILL.md are
-/// Rust now). Same rule as the `.py` scan: inside one top-level `fn`, a variable bound by a `let` statement that names
-/// the SKILL.md (directly, or by reading a variable already bound to it) is a binding; `v.contains("L")` requires `L` in
-/// the SKILL.md, `!v.contains("L")` forbids it. Item = the column-0 `fn` head up to its column-0 `}` (rustfmt layout).
+/// ⑩④ over the Rust policy sources (the predicates/runtime that read the terraforming_node SKILL.md): inside one
+/// top-level `fn`, a variable bound by a `let` statement that names the SKILL.md (directly, or by reading a variable
+/// already bound to it) is a binding; `v.contains("L")` requires `L` in the SKILL.md, `!v.contains("L")` forbids it.
+/// Item = the column-0 `fn` head up to its column-0 `}` (rustfmt layout).
 pub fn rust_literal_binding_violations(root: &Path, skill: &str, lit: &str) -> R<Vec<String>> {
     let out = gitx::git(&ps(root), &["ls-files", "-z", "--", ".claude/rust"]);
     let mut rels: Vec<String> = gitx::split_z(&out.stdout)

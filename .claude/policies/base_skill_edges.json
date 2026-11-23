@@ -1372,6 +1372,18 @@
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire 의 path_re(모델 게이트 G-A1 의 Rust 소유자 agent_control·provider_*)"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
+      "callee": "terraforming_node/rust/src/provider_claude_code.rs",
+      "phase": "verification_plane",
+      "reason": "제거 tripwire self-test T3 의 픽스처 경로"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
       "callee": "terraforming_node/scripts",
       "phase": "verification_plane",
       "reason": "제거 tripwire 의 path_re(결함이 살던 자리)와 self-test 픽스처 경로"
@@ -1379,12 +1391,6 @@
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
       "callee": "terraforming_node/scripts/node_blackbox/budget_renew_loop",
-      "phase": "verification_plane",
-      "reason": "제거 tripwire 의 path_re(결함이 살던 자리)와 self-test 픽스처 경로"
-    },
-    {
-      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
-      "callee": "terraforming_node/scripts/providers/claude_code.py",
       "phase": "verification_plane",
       "reason": "제거 tripwire 의 path_re(결함이 살던 자리)와 self-test 픽스처 경로"
     },
@@ -1409,12 +1415,6 @@
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
       "callee": "upstream-version-watch/scripts/multinode_serve_smoke.sh",
-      "phase": "verification_plane",
-      "reason": "제거 tripwire 의 path_re(결함이 살던 자리)와 self-test 픽스처 경로"
-    },
-    {
-      "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
-      "callee": "vllm-recipe-explorer/scripts/run_trial",
       "phase": "verification_plane",
       "reason": "제거 tripwire 의 path_re(결함이 살던 자리)와 self-test 픽스처 경로"
     },

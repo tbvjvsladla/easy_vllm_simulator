@@ -9,7 +9,6 @@ pub mod constitution_lint;
 pub mod gitx;
 pub mod hint_suite;
 pub mod pjson;
-pub mod pyast;
 pub mod pytext;
 pub mod selftest;
 pub mod suite;

@@ -1,10 +1,9 @@
 //! Port of `.claude/policies/runtime/antipattern_scan.py`: harness antipattern inventory + removal tripwire +
 //! public-surface tripwire. Messages, exit codes and the JSONL inventory are the original's.
 use crate::gitx;
-use crate::pyast::{self, Const, Kind};
 use crate::pytext::{self, py_splitlines, py_strip, take_chars};
 use agent_runtime_support::json;
-use agent_runtime_support::serde_json::{Number, Value};
+use agent_runtime_support::serde_json::Value;
 use fancy_regex::Regex;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -22,10 +21,10 @@ pub struct Shape {
     pub why: &'static str,
 }
 
-pub const REMOVED_SHAPES: [Shape; 9] = [
+pub const REMOVED_SHAPES: [Shape; 8] = [
     Shape {
         id: "G-A1-sonnet-gate",
-        path_re: r"^\.claude/skills/terraforming_node/scripts/(agent_control|providers/[a-z_]+)\.py$",
+        path_re: r"^\.claude/skills/terraforming_node/rust/src/(agent_control(/[a-z_]+)?|provider_[a-z_]+)\.rs$",
         pattern: r#"request\[["']model["']\]\s*!=\s*["']sonnet["']|REQUESTED_MODEL_NOT_SONNET"#,
         why: "모델 게이트 — 모델은 요청의 선언이고 실행 모델은 기록한다(G-A1)",
     },
@@ -58,7 +57,6 @@ pub const REMOVED_SHAPES: [Shape; 9] = [
         id: "G-B2-ttl-mirror",
         path_re: concat!(
             r"^\.claude/(skills/upstream-version-watch/scripts/(single_serve_up|multinode_serve_smoke)\.sh",
-            r"|skills/vllm-recipe-explorer/scripts/run_trial\.py",
             r"|skills/terraforming_node/scripts/node_blackbox/budget_renew_loop\.sh)$"
         ),
         pattern: r"(TTL_S\s*=\s*7200|:-7200|BUDGET_TTL_MIN_S\s*=\s*7200)",
@@ -81,17 +79,8 @@ pub const REMOVED_SHAPES: [Shape; 9] = [
         why: "READY_MAX 기본값 — 로드 시간은 모델·HW 의 함수라 선언한다(G-B6)",
     },
     Shape {
-        id: "G-B8-topology-default",
-        path_re: concat!(
-            r"^\.claude/skills/(adversarial-benchmark/scripts/lite_metrics\.py",
-            r"|terraforming_node/scripts/library_access\.py)$"
-        ),
-        pattern: r#"get\(\s*["']topology["']\s*,\s*["']single["']|get\(\s*["']role["']\s*,\s*["']main["']"#,
-        why: "토폴로지·역할 기본값 — 인터뷰/manifest 만이 정한다(G-B8 · 헌법)",
-    },
-    Shape {
         id: "G-C1-worktree-drift-gate",
-        path_re: r"^\.claude/policies/runtime/policy_registry\.py$",
+        path_re: r"^\.claude/rust/policy-audit/src/registry\.rs$",
         pattern: r"worktree_drift|_git_worktree_blob_sha",
         why: "정책 증거의 워크트리 대조 — 드리프트는 git status 가 답한다(G-C1)",
     },
@@ -145,24 +134,18 @@ fn rx() -> &'static Rx {
     })
 }
 
-/// The `TRIVIAL` set membership of the original (`v not in TRIVIAL` with Python numeric equality).
-fn trivial(c: &Const) -> bool {
-    const INTS: [i64; 18] = [0, 1, 2, -1, 10, 100, 1000, 1024, 3, 4, 8, 16, 32, 64, 60, 0, 1, 0];
-    match c {
-        Const::Int(v) => INTS.iter().any(|i| num_bigint::BigInt::from(*i) == *v),
-        Const::Float(f) => *f == 0.5 || INTS.iter().any(|i| *i as f64 == *f),
-        _ => false,
-    }
+/// The trivial shell defaults the inventory does not list (the decimal digits of `${X:-N}`).
+fn trivial(digits: &str) -> bool {
+    const INTS: [u64; 14] = [0, 1, 2, 3, 4, 8, 10, 16, 32, 60, 64, 100, 1000, 1024];
+    digits.parse::<u64>().map_or(false, |v| INTS.contains(&v))
 }
 
 /// One field of a hit (an inventory row).
 #[derive(Clone, Debug)]
 pub enum HitValue {
     Json(Value),
-    /// JSON text of a number `Value` cannot hold (an integer beyond u64, `Infinity`, `NaN`): written as it is.
+    /// JSON text of an integer `Value` cannot hold (beyond u64): written as it is.
     Raw(String),
-    /// A constant json.dumps cannot write; carries its Python type name. Writing the row raises.
-    Unserializable(&'static str),
 }
 
 pub type Hit = Vec<(&'static str, HitValue)>;
@@ -186,41 +169,16 @@ fn get_str(hit: &Hit, key: &str) -> String {
     }
 }
 
-/// Raised where the original would raise (a constant json.dumps cannot write).
-#[derive(Debug)]
-pub struct Crash(pub String);
-
-fn int_value(v: &num_bigint::BigInt) -> HitValue {
-    match (i64::try_from(v), u64::try_from(v)) {
-        (Ok(i), _) => HitValue::Json(Value::from(i)),
-        (_, Ok(u)) => HitValue::Json(Value::from(u)),
-        _ => HitValue::Raw(v.to_string()),
+/// The decimal digits of a shell default as a row value: a number when it fits u64, else its digits as written
+/// (leading zeros dropped).
+fn int_value(digits: &str) -> HitValue {
+    match digits.parse::<u64>() {
+        Ok(u) => HitValue::Json(Value::from(u)),
+        Err(_) => {
+            let t = digits.trim_start_matches('0');
+            HitValue::Raw(if t.is_empty() { "0" } else { t }.to_string())
+        }
     }
-}
-
-fn const_value(c: &Const) -> Result<HitValue, Crash> {
-    Ok(match c {
-        Const::None => HitValue::Json(Value::Null),
-        Const::Bool(b) => HitValue::Json(Value::Bool(*b)),
-        Const::Int(v) => int_value(v),
-        Const::Float(f) => match Number::from_f64(*f) {
-            Some(x) => HitValue::Json(Value::Number(x)),
-            None => HitValue::Raw(if f.is_nan() { "NaN" } else if *f > 0.0 { "Infinity" } else { "-Infinity" }.to_string()),
-        },
-        Const::Str(t) => s(t),
-        // a value json.dumps cannot write: kept as a marker carrying its Python type name; writing it raises
-        Const::Bytes(_) => HitValue::Unserializable("bytes"),
-        Const::Complex => HitValue::Unserializable("complex"),
-        Const::Ellipsis => HitValue::Unserializable("ellipsis"),
-    })
-}
-
-/// The `TypeError` json.dumps raises for a hit holding an unserializable constant.
-pub fn unserializable(h: &Hit) -> Option<String> {
-    h.iter().find_map(|(_, v)| match v {
-        HitValue::Unserializable(t) => Some(format!("TypeError: Object of type {t} is not JSON serializable")),
-        _ => None,
-    })
 }
 
 pub fn harness_files(root: &str) -> Result<Vec<String>, String> {
@@ -252,10 +210,6 @@ pub fn disposition(hit: &Hit) -> &'static str {
         ["print", "log", "warn", "error", "fail", "die", "exit", "diag", "raise", "abort", "stderr", "write", "emit", "report"];
     if LOUD.iter().any(|n| src.contains(n)) {
         return "diagnostic";
-    }
-    if get_str(hit, "cat") == "MAGIC_NUM_CONST" && get_str(hit, "scope") == "module"
-    {
-        return "local-const";
     }
     "review"
 }
@@ -318,83 +272,6 @@ fn hard_search(r: &Regex, sub: &str, line: &str) -> bool {
     pytext::search(r, line)
 }
 
-fn hardcode_hits(rel: &str, lines: &[&str], hits: &mut Vec<Hit>) {
-    for (i, line) in lines.iter().enumerate() {
-        for (r, sub) in &rx().hard {
-            let found = hard_search(r, sub, line);
-            if found {
-                hits.push(vec![
-                    ("file", s(rel)),
-                    ("line", n(i as i64 + 1)),
-                    ("cat", s("HARDCODE_STR")),
-                    ("sub", s(sub)),
-                    ("src", s(&take_chars(py_strip(line), 200))),
-                ]);
-            }
-        }
-    }
-}
-
-pub fn scan_py(rel: &str, text: &str) -> Result<Vec<Hit>, Crash> {
-    let mut hits = Vec::new();
-    let tree = match pyast::parse(text) {
-        Ok(t) => t,
-        Err(_) => return Ok(hits),
-    };
-    let lines = py_splitlines(text);
-    let src = |i: usize| -> String {
-        if i > 0 && i <= lines.len() {
-            take_chars(py_strip(lines[i - 1]), 200)
-        } else {
-            String::new()
-        }
-    };
-    for node in pyast::walk(&tree) {
-        if node.kind == Kind::Assign {
-            let value = &node.children[node.count];
-            if value.kind == Kind::Constant {
-                let c = value.constant.as_ref().unwrap();
-                if matches!(c, Const::Int(_) | Const::Float(_)) && !trivial(c) {
-                    for t in &node.children[..node.count] {
-                        if t.kind == Kind::Name {
-                            hits.push(vec![
-                                ("file", s(rel)),
-                                ("line", n(node.line as i64)),
-                                ("cat", s("MAGIC_NUM_CONST")),
-                                ("sub", s("module")),
-                                ("name", s(&t.name)),
-                                ("value", const_value(c)?),
-                                ("src", s(&src(node.line))),
-                                ("scope", s("module")),
-                            ]);
-                        }
-                    }
-                }
-            }
-        }
-        if node.kind == Kind::Call {
-            let func = &node.children[0];
-            let fname = match func.kind {
-                Kind::Attribute | Kind::Name if !func.name.is_empty() => func.name.as_str(),
-                _ => "",
-            };
-            if (fname == "get" || fname == "getenv") && node.count == 2 && node.children[2].kind == Kind::Constant {
-                let c = node.children[2].constant.as_ref().unwrap();
-                hits.push(vec![
-                    ("file", s(rel)),
-                    ("line", n(node.line as i64)),
-                    ("cat", s("DEFAULT_FALLBACK")),
-                    ("sub", s(fname)),
-                    ("value", const_value(c)?),
-                    ("src", s(&src(node.line))),
-                ]);
-            }
-        }
-    }
-    hardcode_hits(rel, &lines, &mut hits);
-    Ok(hits)
-}
-
 pub fn scan_sh(rel: &str, text: &str) -> Vec<Hit> {
     let mut hits = Vec::new();
     for (i, line) in py_splitlines(text).iter().enumerate() {
@@ -411,14 +288,13 @@ pub fn scan_sh(rel: &str, text: &str) -> Vec<Hit> {
         }
         if let Ok(Some(m)) = rx().sh_default.captures(line) {
             let digits = m.get(1).unwrap().as_str();
-            let v: num_bigint::BigInt = digits.parse().unwrap();
-            if !trivial(&Const::Int(v.clone())) {
+            if !trivial(digits) {
                 hits.push(vec![
                     ("file", s(rel)),
                     ("line", n(i as i64 + 1)),
                     ("cat", s("DEFAULT_FALLBACK")),
                     ("sub", s("shell-default")),
-                    ("value", int_value(&v)),
+                    ("value", int_value(digits)),
                     ("src", s(&take_chars(py_strip(line), 200))),
                 ]);
             }
@@ -442,12 +318,12 @@ pub fn inventory(root: &str, files: Option<Vec<String>>) -> Result<Vec<Hit>, Str
         if !full.is_file() {
             continue;
         }
-        let Some(text) = read_replace(&full) else { continue };
+        // A `.py` (none is tracked; py_boundary_guard admits none) has no inventory scan.
         if rel.ends_with(".py") {
-            hits.extend(scan_py(rel, &text).map_err(|c| c.0)?);
-        } else {
-            hits.extend(scan_sh(rel, &text));
+            continue;
         }
+        let Some(text) = read_replace(&full) else { continue };
+        hits.extend(scan_sh(rel, &text));
     }
     for h in hits.iter_mut() {
         let d = disposition(h);
@@ -659,7 +535,7 @@ pub fn public_surface_violations(root: &str) -> Vec<String> {
 }
 
 /// One inventory row: `{"k": v, ...}` with Python's default `", "` / `": "` separators and non-ASCII text as UTF-8. A
-/// `Raw` field is written as its text; an `Unserializable` field never reaches here (`unserializable` stops the write).
+/// `Raw` field is written as its text.
 pub fn dumps_hit(h: &Hit) -> String {
     let fields: Vec<String> = h
         .iter()
@@ -667,7 +543,6 @@ pub fn dumps_hit(h: &Hit) -> String {
             let text = match v {
                 HitValue::Json(x) => json::python_default(x),
                 HitValue::Raw(t) => t.clone(),
-                HitValue::Unserializable(t) => format!("<{t}>"),
             };
             format!("{}: {text}", json::python_default(&Value::String(k.to_string())))
         })
@@ -707,8 +582,8 @@ pub fn self_test(repo: &str) -> i32 {
         check("T1 등급표 부활을 잡는다", v.len() == 1 && v[0].shape == "G-A2-grade-table", String::new());
         write(d.path(), rel, "# GRADES 표는 2026-09-05 에 삭제됐다(G-A2)\n");
         check("T2 주석의 서술은 잡지 않는다(제거 사실을 적을 수 있어야 한다)", tripwire(&ds, Some(vec![rel.into()])).is_empty(), String::new());
-        let rel2 = ".claude/skills/terraforming_node/scripts/providers/claude_code.py";
-        write(d.path(), rel2, "if request[\"model\"] != \"sonnet\":\n    pass\n");
+        let rel2 = ".claude/skills/terraforming_node/rust/src/provider_claude_code.rs";
+        write(d.path(), rel2, "if model != \"sonnet\" {\n    return Err(\"REQUESTED_MODEL_NOT_SONNET\");\n}\n");
         check("T3 모델 게이트 부활을 잡는다", shapes(&tripwire(&ds, Some(vec![rel2.into()]))) == ["G-A1-sonnet-gate"], String::new());
         let rel3 = ".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh";
         write(d.path(), rel3, "READY_MAX=\"${READY_MAX:-180}\"\n");
@@ -854,22 +729,12 @@ pub fn main(argv: &[String], repo: &str) -> i32 {
             }
         };
         let mut body = String::new();
-        let mut crash = None;
         for h in &hits {
-            if let Some(e) = unserializable(h) {
-                crash = Some(e);
-                break;
-            }
             body.push_str(&dumps_hit(h));
             body.push('\n');
         }
-        // the original opens the file first and writes row by row: a crash leaves the rows before it
         if let Err(e) = std::fs::write(out_path, body) {
             eprintln!("OSError: {e}: '{out_path}'");
-            return 1;
-        }
-        if let Some(e) = crash {
-            eprintln!("Traceback (most recent call last):\n  File \"antipattern_scan.py\", line 461, in main\n{e}");
             return 1;
         }
         let mut c: BTreeMap<String, usize> = BTreeMap::new();

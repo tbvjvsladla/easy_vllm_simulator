@@ -1,7 +1,7 @@
 use agent_runtime_support::repr_text::repr_float as float_repr;
 use agent_runtime_support::serde_json::{self, Map, Value};
 use policy_distribution::checks::{verify_with, Hooks};
-use policy_distribution::{dict, json_int, json_str, list_ints, ordered_between_detail, shell_array, shipped_python_paths};
+use policy_distribution::{dict, json_int, json_str, list_ints, ordered_between_detail, shell_array};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -344,44 +344,6 @@ fn missing_policy_launcher_fails_closed() {
 #[test]
 fn verify_static_failing_branches_match_original() {
     compare_reports("verify_static_mutated.json", true);
-}
-
-#[test]
-fn assert_detector_matches_ast() {
-    let g = golden("asserts.json");
-    let tree = frozen_tree("b1f3563e", "ast");
-    let files = match get(&g, "files") {
-        Value::Object(d) => d.clone(),
-        _ => panic!(),
-    };
-    let paths = shipped_python_paths(&tree.0);
-    let rels: Vec<String> = paths.iter().map(|p| p.strip_prefix(&tree.0).unwrap().to_string_lossy().into_owned()).collect();
-    let want: Vec<String> = files.iter().map(|(k, _)| k.clone()).collect();
-    assert_eq!(rels, want, "shipped python set and order");
-    for (p, r) in paths.iter().zip(rels.iter()) {
-        let text = std::fs::read_to_string(p).unwrap();
-        let mut lines = policy_distribution::pyassert::assert_lines(&text, r).unwrap();
-        lines.sort();
-        let got = list_ints(&lines.iter().map(|&n| n as i64).collect::<Vec<_>>());
-        assert_eq!(dumps(&got), dumps(files.get(r).unwrap()), "{r}");
-    }
-    let snippets = match get(&g, "snippets") {
-        Value::Object(d) => d.clone(),
-        _ => panic!(),
-    };
-    for (k, case) in snippets.iter() {
-        let key = k.clone();
-        let text = st(get(case, "text"));
-        let res = policy_distribution::pyassert::assert_lines(&text, &key);
-        match policy_distribution::get(case, "error") {
-            Some(e) => assert_eq!(res.unwrap_err(), st(e), "{key}"),
-            None => {
-                let mut lines = res.unwrap();
-                lines.sort();
-                assert_eq!(dumps(&list_ints(&lines.iter().map(|&n| n as i64).collect::<Vec<_>>())), dumps(get(case, "lines")), "{key}");
-            }
-        }
-    }
 }
 
 #[test]

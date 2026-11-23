@@ -7,7 +7,6 @@
 //! unit judges through the `hintlib` crate, the CLI under test through its deployed launcher (`scripts/hint.sh`).
 use crate::gitx;
 use crate::hint_suite as hs;
-use crate::pyast::{self, Kind};
 use crate::pytext::{py_repr_list, py_strip};
 use crate::tempdir::TempDir;
 use crate::tripwires::{self as tw, require, Fail, R};
@@ -92,27 +91,6 @@ fn expect_fail(r: R<()>) -> R<Option<String>> {
     }
 }
 
-pub fn assert_offenders(root: &Path) -> R<Vec<String>> {
-    let mut out = Vec::new();
-    for path in tw::walk_governing_files(root, "*.py") {
-        let text = std::fs::read(&path).map_err(|e| Fail::Crash(format!("OSError: {e}: {}", ps(&path))))?;
-        let text = String::from_utf8(text).map_err(|_| Fail::Crash(format!("UnicodeDecodeError: {}", ps(&path))))?;
-        let tree = pyast::parse(&text).map_err(|e| Fail::Crash(format!("SyntaxError: {e} ({})", ps(&path))))?;
-        let rel = ps(path.strip_prefix(root).unwrap_or(&path));
-        for n in pyast::walk(&tree) {
-            if n.kind == Kind::Assert {
-                out.push(format!("{rel}:{}", n.line));
-            }
-        }
-    }
-    Ok(out)
-}
-
-pub fn no_production_asserts(root: &Path) -> R<()> {
-    let off = assert_offenders(root)?;
-    require(off.is_empty(), || format!("bare assert is optimization-unsafe: {}", py_repr_list(&off)))
-}
-
 pub fn nested_worktree_isolation() -> R<()> {
     let td = TempDir::new();
     let root = std::fs::canonicalize(td.path()).unwrap();
@@ -173,27 +151,12 @@ pub fn nested_worktree_isolation() -> R<()> {
         let live = tw::live_registered_worktree_branches(&root)?;
         require(live == expected, || "live/locked/special/trailing/raw or detached worktree registration parsed incorrectly".into())?;
         require(tw::live_registered_worktree_branches(&bare)?.is_empty(), || "bare repository yielded a worktree branch".into())?;
-        write(&nested.join("stale.py"), "assert False\n");
         write(&nested.join("stale.bak"), "stale\n");
         write(&nested.join("stale.md"), "tracked_index\n");
         let generated = root.join(".claude/runtime/rust/lib");
-        write(&generated.join("debugger.py"), "assert False\n");
         write(&generated.join("Cargo.toml.orig"), "third-party Cargo metadata\n");
-        no_production_asserts(&root)?;
         tw::no_backup_artifacts(&root)?;
         tw::no_retired_hash_mechanism_prose(&root)?;
-        require(policy_distribution::shipped_python_paths(&root).is_empty(), || {
-            "distribution scan included nested worktree or installed runtime Python".into()
-        })?;
-        let current_python = root.join(".claude/current.py");
-        write(&current_python, "assert False\n");
-        require(policy_distribution::shipped_python_paths(&root) == vec![current_python.clone()], || {
-            "distribution scan omitted current-tree Python".into()
-        })?;
-        if expect_fail(no_production_asserts(&root))?.is_none() {
-            return Err(Fail::Selftest("Python scan did not catch current-tree violation".into()));
-        }
-        let _ = std::fs::remove_file(&current_python);
         let cb = root.join(".claude/current.bak");
         write(&cb, "current violation\n");
         if expect_fail(tw::no_backup_artifacts(&root))?.is_none() {
@@ -1256,8 +1219,8 @@ pub fn router_bindings_predicate() -> R<()> {
     write(&r.join(tw::TN_SKILL_REL), "## 2.6 호스트\n### 2.7.1 평면\n→ `references/a.md`\n");
     write(&r.join("cite.md"), &format!("`{tn}` SKILL.md §2.7.1 · {tn}/references/a.md\n"));
     write(
-        &r.join(".claude/policies/runtime/p.py"),
-        &format!("def f():\n    s = _read('.claude/{}/{tn}/SKILL.md')\n    _require('## 2.6 호스트' in s)\n", format!("skill{}", "s")),
+        &r.join(".claude/rust/policy-x/src/p.rs"),
+        &format!("fn f() {{\n    let s = read(\".claude/{}/{tn}/SKILL.md\");\n    require(s.contains(\"## 2.6 호스트\"));\n}}\n", format!("skill{}", "s")),
     );
     git_ok(&["-C", &rs, "add", "-A"])?;
     let v = tw::router_binding_violations(&r)?;
@@ -1278,7 +1241,6 @@ fn crash(msg: &str) -> i32 {
 
 pub fn run(repo: &Path) -> i32 {
     let steps: Vec<(&str, Box<dyn Fn() -> R<()>>)> = vec![
-        ("_test_no_production_asserts", Box::new(|| no_production_asserts(repo))),
         ("_test_nested_worktree_isolation", Box::new(nested_worktree_isolation)),
         ("_test_completion_gate", Box::new(|| completion_gate(repo))),
         ("_test_promotion_rubric_carrier", Box::new(|| promotion_rubric_carrier(repo))),

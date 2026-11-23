@@ -391,7 +391,6 @@ dependencies = [
  "glob",
  "hint-publisher",
  "libc",
- "num-bigint",
  "policy-audit",
  "policy-distribution",
  "policy-gate",
