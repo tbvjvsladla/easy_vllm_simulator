@@ -234,7 +234,7 @@ fn load_failure(failure: &LoadFailure) -> PyValue {
                 ("obj", PyValue::None),
             ])
         }
-        LoadFailure::Yaml(error) => yaml_failure(error),
+        LoadFailure::Yaml(error) => plain("YAMLError", &error.to_string()),
         LoadFailure::Unsupported { boundary, detail } => unsupported(boundary, detail),
     }
 }

@@ -87,10 +87,7 @@ fn failure_of(failure: LoadFailure) -> RoleFailure {
                 &PyStr::from_code_points(filename.code_points().to_vec()),
             )),
         },
-        LoadFailure::Yaml(error) => RoleFailure {
-            class: error.class,
-            message: PyStr::from_code_points(error.message.code_points().to_vec()),
-        },
+        LoadFailure::Yaml(error) => RoleFailure::new("YAMLError", &error.to_string()),
         LoadFailure::Unsupported { boundary, detail } => bridge(&format!(
             "outside the role-contract profile ({boundary}): {detail}"
         )),
