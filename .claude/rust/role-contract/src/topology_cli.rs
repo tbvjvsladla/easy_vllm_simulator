@@ -611,4 +611,22 @@ mod tests {
             Parsed::Run { self_test: true, .. }
         ));
     }
+
+    /// `--self-test` is a top-level option: it is read before the subcommand, and after `evaluate` it is a usage error (status 2).
+    #[test]
+    fn the_self_test_option_is_read_before_the_subcommand_and_refused_after_it() {
+        match parse(&args(&["--self-test", "evaluate"])) {
+            Parsed::Run {
+                self_test, command, ..
+            } => {
+                assert!(self_test);
+                assert_eq!(command.as_deref(), Some("evaluate"));
+            }
+            _ => panic!("--self-test before evaluate must run"),
+        }
+        assert!(matches!(
+            parse(&args(&["evaluate", "--self-test"])),
+            Parsed::Usage(_)
+        ));
+    }
 }

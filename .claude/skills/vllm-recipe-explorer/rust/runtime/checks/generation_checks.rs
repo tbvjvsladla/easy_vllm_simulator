@@ -965,15 +965,15 @@ mod clock_cases {
     use super::*;
     use recipe_runtime::feedback::{iso_text, local_now_iso};
 
-    /// The record stamped by the production clock carries one local ISO text in both timestamp fields, and the microseconds are
-    /// written only when they are not zero.
-    #[test]
-    fn the_production_clock_stamps_one_iso_text_and_microseconds_appear_only_when_not_zero() {
+    /// Runs the service once with an empty environment except `TZ=<tz>` and returns the `timestamp` and `selection_timestamp`
+    /// texts of one `feedback_log.build_record` answer.
+    fn stamps_under(tz: &str) -> (String, String) {
         let request = r#"{"id":"c","operation":"feedback_log.build_record","args":["m","q",1,0.5,1,1,1,0.5]}"#;
         let mut command = Command::new(env!("CARGO_BIN_EXE_recipe_generation_api"));
         command
             .arg("evaluate-jsonl")
             .env_clear()
+            .env("TZ", tz)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -992,17 +992,44 @@ mod clock_cases {
             output.stdout.split(|&b| b == b'\n').next().expect("a line"),
         ))
         .expect("a record");
-        let stamp = text_of(member(member(&record, "value"), "timestamp"))
-            .to_utf8()
-            .expect("text");
-        assert_eq!(
-            stamp,
-            text_of(member(member(&record, "value"), "selection_timestamp"))
+        let field = |name: &str| {
+            text_of(member(member(&record, "value"), name))
                 .to_utf8()
                 .expect("text")
-        );
+        };
+        (field("timestamp"), field("selection_timestamp"))
+    }
+
+    /// Seconds since 1970 of the wall-clock fields of `YYYY-MM-DDTHH:MM:SS[.ffffff]`, read as if they were UTC.
+    fn wall_seconds(stamp: &str) -> i64 {
+        let number = |range: std::ops::Range<usize>| stamp[range].parse::<i64>().expect("digits");
+        let (year, month, day) = (number(0..4), number(5..7), number(8..10));
+        let shifted_year = if month <= 2 { year - 1 } else { year };
+        let era = shifted_year.div_euclid(400);
+        let year_of_era = shifted_year - era * 400;
+        let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+        let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+        let days = era * 146_097 + day_of_era - 719_468;
+        days * 86_400 + number(11..13) * 3600 + number(14..16) * 60 + number(17..19)
+    }
+
+    /// The record stamped by the production clock carries one local ISO text in both timestamp fields, the microseconds are
+    /// written only when they are not zero, and the text follows the process time zone.
+    #[test]
+    fn the_production_clock_stamps_one_iso_text_and_microseconds_appear_only_when_not_zero() {
+        let (stamp, selection) = stamps_under("UTC0");
+        assert_eq!(stamp, selection);
         assert!(stamp.len() == 19 || stamp.len() == 26, "{stamp}");
         assert_eq!(&stamp[10..11], "T", "{stamp}");
+
+        // Two processes run one after the other, so the gap is 9 hours plus the time between their starts; 120 s is far above
+        // that and far below any other offset.
+        let (east, _) = stamps_under("<+09>-9");
+        let gap = wall_seconds(&east) - wall_seconds(&stamp);
+        assert!(
+            (gap - 9 * 3600).abs() <= 120,
+            "UTC0 {stamp} and <+09>-9 {east} differ by {gap} s, not 9 hours"
+        );
 
         assert_eq!(iso_text(1_730_000_000, 0).len(), 19);
         assert!(iso_text(1_730_000_000, 5).ends_with(".000005"));
