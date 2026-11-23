@@ -110,7 +110,7 @@ Rust 설치·노드별 검증·새 프로세스 실행은 `references/install/ru
 
 - 거부(opt-out)는 존중한다. 통합메모리 노드의 후속 안내는 서빙 기동 직전 **채팅 1줄**뿐이다 — **serve 스크립트/로그 배너 코드변경 ✗**. **discrete GPU 노드는 무경고.**
 - 설치·검증은 사람이 sudo 로 한다(에이전트 무인 sudo ✗). 절차·레벨(L1/L2/L3)·자산 표 → `references/blackbox/host_safety.md` · ### 2.6.1 노드블랙박스 설치 — `docs/request/` 수행지시서 위임도 같은 파일.
-- 자산 뿌리: `.claude/skills/terraforming_node/scripts/node_blackbox/`(현행 설치자·워치독·데이터 평면) · `.claude/skills/terraforming_node/scripts/host_safety/`(협역 워치독 정본 `mem_watchdog.sh` + 승계된 레거시).
+- 자산 뿌리: `.claude/skills/terraforming_node/scripts/node_blackbox/`(현행 설치자·워치독·데이터 평면) · `.claude/skills/terraforming_node/scripts/host_safety/`(협역 워치독 `mem_watchdog.sh` 런처 — 본체 `mem_watchdog` 실행파일 · 승계된 레거시).
 - 데이터 평면 `docs/logs/<node_id>/` 의 경로·포맷·수명 → `references/blackbox/logs_plane.md`.
 
 ### 오케스트레이션 — `references/orchestration/`
@@ -209,9 +209,9 @@ ib_write_bw 오케스트레이션 · 호스트 안전체계 Y/N 설명·승인(�
 | `scripts/node_blackbox/adversarial_stress.sh` | §2.6 | — | 방어층 시험용 가압기(벤치마커 ✗) — `adversarial_stress` Rust 실행파일 런처(평문 `http://` 엔드포인트 · 부재 = 상태 2 + 빌드 안내 · Python 경로 없음) |
 | `scripts/node_blackbox/adversarial_stress.py` | §2.6 | — | 지워진 원본의 이름(bf23f11e). 남은 참조는 동결 골든(parity `cases/s5.json`·`data/S5-05-*`)과 런처·Rust 의 출처 주석이고, 호출은 `adversarial_stress.sh` |
 | `scripts/node_blackbox/node_identity.sh` | §2.7.6 | ✓ | node_id 해소(실패하면 죽는다 · `bb_host identity` 런처, `--resolve --repo --node-id`) |
-| `scripts/node_blackbox/`(런타임: `blackbox_session.sh` · `budget_renew_loop.sh` · `blackbox_eta.sh` · `regen_envelope.sh` · `blackbox_thermal.sh` · `mem_watchdog_eta.sh` · `thermal_watchdog.sh` · `agent_guard.sh` — `.sh` 는 Rust 실행파일 런처) | §2.6 | ✓ | `references/blackbox/host_safety.md` |
+| `scripts/node_blackbox/`(런타임: `blackbox_session.sh` · `budget_renew_loop.sh` · `blackbox_eta.sh` · `regen_envelope.sh` · `blackbox_thermal.sh` · `mem_watchdog_eta.sh`(`blackbox_watchdog mem`) · `thermal_watchdog.sh`(`blackbox_watchdog thermal`) · `agent_guard.sh` — `.sh` 는 Rust 실행파일 런처, 워치독 런처는 `exec -a` 로 프로세스 argv 에 자기 이름을 남긴다) | §2.6 | ✓ | `references/blackbox/host_safety.md` |
 | `scripts/node_blackbox/`(설치: `install_node_blackbox.sh` · `verify_node_blackbox.sh` · `purge_host_safety.sh` — `bb_host install`·`verify`·`purge` 런처, 본체 `rust/src/hostsafety/` · `publish_install_request.sh`) | §2.6 · §2.6.1 | ✓ | HITL sudo |
-| `.claude/skills/terraforming_node/scripts/host_safety/` | §2.6 | ✓ | 협역 워치독 정본 `mem_watchdog.sh` · 호스트 안전 설치자 `install_host_safety.sh`(`bb_host host-safety` 런처 — memwatch 상시 유닛·drop-caches+sudoers·earlyoom·SBSA 하드웨어 워치독) |
+| `.claude/skills/terraforming_node/scripts/host_safety/` | §2.6 | ✓ | 협역 워치독 `mem_watchdog.sh`(`mem_watchdog` 실행파일의 런처) · 호스트 안전 설치자 `install_host_safety.sh`(`bb_host host-safety` 런처 — memwatch 상시 유닛·drop-caches+sudoers·earlyoom·SBSA 하드웨어 워치독) |
 
 - 벤치 owner 의 build→native 자체검사가 원래 정본 경로에서 읽는 기초층 의존은 닫힌 목록 `SUB_BENCH_FOUNDATION_RUNTIME`(`render_sub_env.rs` · 목록의 정본)으로 adversarial-benchmark 가 가는 서브에만 배달된다. 오케스트레이터가 아니며 `.claude/runtime/node_blackbox/` 의 설치용 사본과는 다른 자리다.
 - 서브 배달에는 `.py` 가 없다 — 하네스 프로그램은 `.sh` 런처 + 그것을 빌드하는 Rust 크레이트 **소스**(경로 의존 폐포 포함 · `target/` 제외)로만 가고, 서브가 배달된 `build_rust_packages.sh`·adversarial-benchmark `build_rust.sh` 로 자기 아키텍처용 ELF 를 빌드한다. 런타임블럭 복제는 추적 `.py` 를 건너뛴다.

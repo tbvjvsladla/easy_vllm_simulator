@@ -722,19 +722,9 @@ fn blackbox_samples_csv_rows_the_watchdog_reads() {
     assert_eq!(rows.len(), 3, "{rows:?}");
     let last = rows.last().unwrap();
     assert_eq!(last[4], "87.25", "gpu_pwr is the fifth field: {last:?}");
-    let script = std::fs::read_to_string(skill().join("scripts/node_blackbox/thermal_watchdog.sh")).unwrap();
-    let lines: Vec<&str> = script.lines().collect();
-    let start = lines.iter().position(|l| l.starts_with("tp_read_gpu(){")).expect("tp_read_gpu in thermal_watchdog.sh");
-    let end = (start..lines.len()).find(|&i| lines[i] == "}").unwrap();
-    let watchdog = Command::new("bash")
-        .arg("-c")
-        .arg(format!("ABSENT=-1\n{}\ntp_read_gpu \"$1\"\nprintf '%s %s\\n' \"$GPU_TS\" \"$GPU_PWR_DW\"\n", lines[start..=end].join("\n")))
-        .arg("thermal-watchdog")
-        .arg(files.last().unwrap())
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert_eq!(text(&watchdog.stdout), format!("{} 873\n", last[0]), "{}", text(&watchdog.stderr));
+    // the thermal watchdog's reader reads that same file: GPU_TS = the last row's ts, GPU_PWR_DW = round(gpu_pwr × 10)
+    let (ts, pwr_dw) = terraforming_runtime::hostsafety::thermal_watchdog::read_gpu(files.last().unwrap().to_str().unwrap());
+    assert_eq!((ts.to_string(), pwr_dw), (last[0].clone(), 873));
 }
 
 /// The launchers (relative to `scripts/`); each starts `$TERRAFORMING_BIN_DIR/<file stem>`. The shells, hooks and the

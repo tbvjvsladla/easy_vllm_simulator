@@ -513,17 +513,18 @@ fi
 #   **선언된 바닥을 모른다** — 즉 위양성 사살기가 백그라운드에 누적된다. 기동 전에 회수한다.
 #   멀티는 클러스터 전체가 한 서빙에 전용되므로 "동시 서빙 보호"를 깨뜨리지 않는다.
 #
-#   ★ 판정은 argv **위치**로만 한다: argv[1]=bash · argv[2]=…/mem_watchdog.sh(끝 앵커).
+#   ★ 판정은 argv **위치**로만 한다: argv[1]=bash · argv[2]=…/mem_watchdog.sh(끝 앵커), 또는 Rust 런처가
+#     `exec -a` 로 argv[1]=…/mem_watchdog.sh 인 프로세스(런처 교체 뒤의 현행 모양).
 #     부분문자열 매칭(`pkill -f`·`pgrep -fc`·`case *…*`)은 **이름을 언급만 한 명령까지** 잡아
 #     자기 부모셸을 죽이거나(exit 144, devlog_26062718) 자기 진단 명령을 좀비로 센다
 #     (testlog_26080207 §7). 2026-08-02 이 트랩을 또 밟았다 — 위치 대조가 유일한 정답이다.
 reap_stale_watchdogs() {   # $1 = "master" | "slave"
   if [ "$1" = "master" ]; then
     ps -eo pid= -o args= | awk -v self="$$" \
-      '$1 != self && $2 ~ /(^|\/)bash$/ && $3 ~ /mem_watchdog\.sh$/ {print $1}' \
+      '$1 != self && (($2 ~ /(^|\/)bash$/ && $3 ~ /mem_watchdog\.sh$/) || $2 ~ /(^|\/)mem_watchdog\.sh$/) {print $1}' \
       | while read -r p; do kill "$p" 2>/dev/null && echo "[mn] 잔존 워치독 회수(master pid=$p)"; done
   else
-    timeout 20 $SSH -n "$SUB_HOST" "ps -eo pid= -o args= | awk '\$2 ~ /(^|\/)bash\$/ && \$3 ~ /mem_watchdog\.sh\$/ {print \$1}' | while read -r p; do kill \$p 2>/dev/null && echo \$p; done" 2>/dev/null \
+    timeout 20 $SSH -n "$SUB_HOST" "ps -eo pid= -o args= | awk '(\$2 ~ /(^|\/)bash\$/ && \$3 ~ /mem_watchdog\.sh\$/) || \$2 ~ /(^|\/)mem_watchdog\.sh\$/ {print \$1}' | while read -r p; do kill \$p 2>/dev/null && echo \$p; done" 2>/dev/null \
       | while read -r p; do [ -n "$p" ] && echo "[mn] 잔존 워치독 회수(slave pid=$p)"; done
   fi
 }

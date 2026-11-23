@@ -61,8 +61,12 @@ fn mutations() -> Vec<(&'static str, String, &'static str, &'static str, &'stati
     vec![
         ("HOST_SAFETY_LAYERED_DEFENSE.C1", format!("{RT}/run_trial_session.rs"), "        .arg(container)\n", "        .arg(\"fixed\")\n",
          "PredicateFailure: watchdog Popen must bind the resolved script and this trial's container identity"),
-        ("HOST_SAFETY_LAYERED_DEFENSE.C1", ".claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh".into(), "THRESH_MIB=\"${2:-10240}\"", "THRESH_MIB=\"${2:-4096}\"",
+        ("HOST_SAFETY_LAYERED_DEFENSE.C1", ".claude/skills/terraforming_node/rust/src/hostsafety/target.rs".into(), "pub const DEFAULT_THRESH_MIB: i64 = 10240;", "pub const DEFAULT_THRESH_MIB: i64 = 4096;",
          "PredicateFailure: default MemAvailable threshold must be 10240 MiB"),
+        ("HOST_SAFETY_LAYERED_DEFENSE.C1", ".claude/skills/terraforming_node/rust/src/hostsafety/target.rs".into(), "let repo = image.rsplit('/').next().unwrap_or(image).to_lowercase();", "let repo = image.to_lowercase();",
+         "PredicateFailure: the kill-target rule must look at the repository name of the image (registry and organisation dropped) and at the container name, case-insensitively"),
+        ("HOST_SAFETY_LAYERED_DEFENSE.C1", ".claude/skills/terraforming_node/rust/src/hostsafety/eta_watchdog.rs".into(), "daemon::targets(&w.cfg.docker, &w.cfg.filter)", "target_list(&w.cfg.docker, &w.cfg.filter)",
+         "PredicateFailure: eta_watchdog.rs must select its targets with the shared predicate, not a copy"),
         ("HOST_SAFETY_LAYERED_DEFENSE.C8", format!("{RT}/cleanup_docker.rs"), "Some(\"dry-run 표의 항목을 실제 삭제(사람 승인 후)\")", "Some(\"dry-run 표의 항목을 실제 삭제\")",
          "PredicateFailure: predicate requirement failed at original line 450"),
         ("HOST_SAFETY_LAYERED_DEFENSE.C8", format!("{RT}/cleanup_cli.rs"), "pub fn default_repo()", "fn _tick() { std::thread::sleep(std::time::Duration::from_secs(3600)); }\npub fn default_repo()",

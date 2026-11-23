@@ -119,7 +119,7 @@
 - 소비자가 직접 설정하는 덮어쓰기 변수: `COMPLETION_GATE_BIN`, `RUNTIME_SELFTEST_BIN`, `PY_BOUNDARY_GUARD_BIN`, `CAMPAIGN_READ_BIN`, `CAMPAIGN_VALIDATOR_BIN`, `MANIFEST_CONTRACT_BIN`,
   `TOPOLOGY_PARITY_BIN`, `BENCH_SHELL_BIN`, `TURN_BUDGET_BIN`, `HINT_BIN`, `CAMPAIGN_READ_COMPAT_OWNER`, `CAMPAIGN_READ_VALIDATE_ONLY`, `MANIFEST_CONTRACT_VALIDATE_ONLY`. 이름은 L1이다.
 - **런처 없이 도는 설치 사본(L1 실행 맥락):** 블랙박스 데몬은 런처를 거치지 않는다.
-  - 설치기 `bb_host install`(런처 `install_node_blackbox.sh`)이 자산 표 `src/hostsafety/units.rs:57-67`(`BLACKBOX_ASSETS`)대로 terraforming ELF를 `/usr/local/sbin/easy-vllm-bb-*`로 복사한다. 대상은 collect·eta·events·lifecycle·regen-envelope·thermal이다.
+  - 설치기 `bb_host install`(런처 `install_node_blackbox.sh`)이 자산 표 `src/hostsafety/units.rs:57-67`(`BLACKBOX_ASSETS`)대로 terraforming ELF를 `/usr/local/sbin/easy-vllm-bb-*`로 복사한다. 대상은 collect·eta·events·lifecycle·regen-envelope·thermal과 워치독 둘(`easy-vllm-bb-watchdog`·`easy-vllm-bb-tp-watchdog` — 같은 `blackbox_watchdog` ELF의 두 사본, 유닛 ExecStart가 하위 명령 `mem`·`thermal`을 지정한다)이고, `vllm-drop-caches`는 `vllm_drop_caches` ELF(인자 없는 단일 목적)다. 호스트 안전 설치기 `bb_host host-safety`는 `mem_watchdog` ELF를 `/usr/local/sbin/easy-vllm-memwatch`로, 같은 `vllm_drop_caches`를 `/usr/local/sbin/vllm-drop-caches`로 복사한다(바이트 복사, 링크 아님). 런처 `mem_watchdog.sh`·`mem_watchdog_eta.sh`·`thermal_watchdog.sh`는 `exec -a`로 자기 이름을 argv[0]에 남기고, 회수처(`units::narrow_memwatch_args`·`multinode_serve_smoke.sh`·`single_serve_down.sh`)는 `bash <경로>`와 `<경로>` 두 모양을 모두 받는다.
   - systemd 유닛(`units.rs` `blackbox_units`)이 그 사본을 직접 띄운다.
     - collect(`units.rs:109`): `--node-dir <NODE_DIR> --interval 1`, `Restart=always`.
     - events(`:170`): `--node-dir <NODE_DIR>`, oneshot과 timer.

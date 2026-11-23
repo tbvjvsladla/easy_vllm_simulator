@@ -75,12 +75,19 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C5() -> R {
         "the daemon must be a persistent, auto-starting systemd unit (the exception itself)")?;
     req(units.contains("ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm 10240 1"), "the persistent unit runs the installed copy with the wide filter")?;
     hs_cases(&["host_safety_apply_enables_the_memwatch_unit_and_arms_the_watchdog"])?;
-    let mw = read(".claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh")?;
-    for banned in ["docker build", "docker pull", "docker run", "docker compose"] {
-        req(!mw.contains(banned), format!("mem_watchdog.sh must never itself trigger {}", repr(banned)))?;
+    // The daemons are Rust executables (`mem_watchdog`, `blackbox_watchdog`); they call docker from one place, `daemon.rs`.
+    for f in WATCHDOG_SOURCES {
+        let src = hs_rs(f)?;
+        for banned in ["docker build", "docker pull", "docker run", "docker compose", "\"build\"", "\"pull\"", "\"run\"", "\"compose\""] {
+            req(!src.contains(banned), format!("{f} must never itself trigger {}", repr(banned)))?;
+        }
     }
-    req(mw.contains("docker kill"), "the daemon's only destructive action must be a protective kill")
+    let daemon = hs_rs("daemon.rs")?;
+    req(daemon.contains("pub fn docker_kill(") && daemon.contains(".arg(\"kill\")"), "the daemon's only destructive action must be a protective kill")
 }
+
+/// The Rust sources of the watchdog daemons and the drop-caches helper (under `hostsafety/`).
+const WATCHDOG_SOURCES: [&str; 6] = ["daemon.rs", "mem_watchdog.rs", "eta_watchdog.rs", "thermal_watchdog.rs", "drop_caches.rs", "watchdog_cli.rs"];
 
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C6() -> R {
     let units = hs_rs("units.rs")?;
@@ -89,9 +96,9 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C6() -> R {
     for name in ["install.rs", "host_safety.rs", "common.rs", "host.rs"] {
         req(!hs_rs(name)?.contains("NOPASSWD:"), format!("{name}: the sudoers line is written from units::sudoers_line only"))?;
     }
-    let mw = read(".claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh")?;
-    for line in non_comment_lines(&mw) {
-        req(!line.contains("pkill -f"), "blanket process-name kill is forbidden (self-referential exit144 class)")?;
+    for f in WATCHDOG_SOURCES {
+        let src = hs_rs(f)?;
+        req(!src.contains("pkill") && !src.contains("pgrep"), format!("{f}: blanket process-name kill is forbidden (self-referential exit144 class)"))?;
     }
     let mn = read(".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh")?;
     for line in non_comment_lines(&mn) {

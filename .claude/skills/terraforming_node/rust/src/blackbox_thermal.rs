@@ -544,65 +544,25 @@ fn self_test() -> i32 {
         crate::blackbox_collect::SOC_TEMP_PLAUSIBLE_C == SOC_PLAUSIBLE_C,
     );
 
-    // the hot loop's built-in defaults must not drift from DEFAULTS
-    let sh = bb::join(
-        &bb::dirname(
-            &crate::owner::owner_path("node_blackbox/blackbox_thermal.sh")
-                .display()
-                .to_string(),
-        ),
-        "thermal_watchdog.sh",
-    );
-    let mut shvals: Vec<(String, i64)> = vec![];
+    // the hot loop (`blackbox_watchdog thermal`) judges with the parameters it loads when no file is given: they are
+    // DEFAULTS themselves (one source), with the power axis armed and the bucket cap derived from the sustain time
+    let loaded = crate::hostsafety::thermal_watchdog::load_params(&[]);
     let mut mismatch: Vec<String> = vec![];
-    match std::fs::read(&sh) {
-        Ok(bytes) => {
-            let text = bb::universal_newlines(&String::from_utf8_lossy(&bytes));
-            for ln in bb::text_lines(&text) {
-                let ln = py::strip(ln);
-                if !ln.starts_with("BB_TP_") {
-                    continue;
-                }
-                for asgn in ln.split(';') {
-                    let asgn = py::strip(asgn);
-                    if !asgn.starts_with("BB_TP_") || !asgn.contains('=') {
-                        continue;
-                    }
-                    let (k, v) = asgn.split_once('=').unwrap();
-                    let digits = v.trim_start_matches('-');
-                    if !shvals.iter().any(|(n, _)| n == k) && isdigit(digits) {
-                        if let Some(n) = bb::py_int_text(v) {
-                            shvals.push((k.to_string(), n));
-                        }
-                    }
-                }
-            }
-        }
-        Err(_) => mismatch.push("thermal_watchdog.sh 판독 불가".into()),
-    }
-    let mut expect: Vec<(String, i64)> = vec![
-        ("BB_TP_GPU_PWR_DW".into(), 800),
-        ("BB_TP_GPU_AXIS".into(), 1),
-        ("BB_TP_GPU_BUCKET_CAP".into(), bucket_cap(60)),
-        ("BB_TP_SOC_BUCKET_CAP".into(), bucket_cap(30)),
-        ("BB_TP_SOC_PLAUSIBLE_MIN_C".into(), SOC_PLAUSIBLE_C.0),
-        ("BB_TP_SOC_PLAUSIBLE_MAX_C".into(), SOC_PLAUSIBLE_C.1),
-    ];
     for (k, v) in defaults() {
-        if *k == "gpu_pwr_w" {
-            continue;
-        }
-        let key = format!("BB_TP_{}", k.to_uppercase());
-        if !expect.iter().any(|(n, _)| *n == key) {
-            expect.push((key, *v));
+        let got = loaded.p.i(k);
+        if got != *v {
+            mismatch.push(format!("BB_TP_{}: 핫루프={} 정본={}", k.to_uppercase(), got, v));
         }
     }
-    expect.sort();
-    for (k, v) in &expect {
-        let got = shvals.iter().find(|(n, _)| n == k).map(|x| x.1);
-        if got != Some(*v) {
-            mismatch.push(format!("{}: 셸={} 정본={}", k, opt_i_repr(got), v));
-        }
+    if !loaded.gpu_axis {
+        mismatch.push("BB_TP_GPU_AXIS: 핫루프=0 정본=1".into());
+    }
+    let mut capped = State::default();
+    for _ in 0..(loaded.p.i("gpu_sustain_s") * 3) {
+        step(&mut capped, 5000, ABSENT, &loaded.p, false);
+    }
+    if capped.gpu_bucket != bucket_cap(60) {
+        mismatch.push(format!("BB_TP_GPU_BUCKET_CAP: 핫루프={} 정본={}", capped.gpu_bucket, bucket_cap(60)));
     }
     chk(
         &format!(

@@ -1700,13 +1700,10 @@ pub fn render_tree(
     produced.push("campaigns/README.md".into());
 
     // 4.5) host safety: the installer launcher (`bb_host host-safety` of the terraforming crate built on the Sub, which
-    // embeds the memwatch unit and runs netconsole as an internal L2 step) and the two assets it copies.
+    // embeds the memwatch unit and runs netconsole as an internal L2 step) and the launcher of the narrow memwatch. The
+    // installed copies (memwatch, drop-caches helper) are executables of that crate, not files delivered here.
     let hs_src = pj(&ctx.repo, ".claude/skills/terraforming_node/scripts/host_safety");
-    let hs_files: [(&str, u32); 3] = [
-        ("mem_watchdog.sh", 0o755),
-        ("install_host_safety.sh", 0o755),
-        ("host/vllm-drop-caches.sh", 0o755),
-    ];
+    let hs_files: [(&str, u32); 2] = [("mem_watchdog.sh", 0o755), ("install_host_safety.sh", 0o755)];
     for (rel_src, mode) in hs_files {
         let src = pj(&hs_src, rel_src);
         if !isfile(&src) {

@@ -74,15 +74,38 @@
       ],
       "evidence": [
         {
-          "path": ".claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh",
+          "path": ".claude/skills/terraforming_node/rust/src/hostsafety/target.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C1",
+            "HOST_SAFETY_LAYERED_DEFENSE.C6"
+          ],
+          "assertion_ids": [
+            "bb_target_match",
+            "DEFAULT_FILTER",
+            "DEFAULT_THRESH_MIB"
+          ]
+        },
+        {
+          "path": ".claude/skills/terraforming_node/rust/src/hostsafety/daemon.rs",
           "supports": [
             "HOST_SAFETY_LAYERED_DEFENSE.C1",
             "HOST_SAFETY_LAYERED_DEFENSE.C6"
           ],
           "assertion_ids": [
             "targets",
-            "FILTER",
-            "THRESH_MIB"
+            "docker_kill"
+          ]
+        },
+        {
+          "path": ".claude/skills/terraforming_node/rust/checks/watchdog_contract.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C1",
+            "HOST_SAFETY_LAYERED_DEFENSE.C6"
+          ],
+          "assertion_ids": [
+            "target_table_and_defaults",
+            "the_three_watchdogs_use_the_one_predicate",
+            "new_executables_make_no_forbidden_call"
           ]
         },
         {

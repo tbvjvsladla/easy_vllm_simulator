@@ -1,7 +1,7 @@
 //! What the installers, the verifier and the purger share: the run context (prefix, `--apply`, the single FAIL
 //! verdict), where the assets are, the node identity and the sudoers/earlyoom steps.
 use super::host::{find_repo, Host};
-use super::units::{self, Dir, Source};
+use super::units;
 use role_contract::identity::{self, Profile};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -78,12 +78,9 @@ impl Assets {
         })
     }
 
-    pub fn source(&self, s: Source) -> PathBuf {
-        match s {
-            Source::Script(Dir::HostSafety, rel) => self.host_safety.join(rel),
-            Source::Script(Dir::NodeBlackbox, rel) => self.node_blackbox.join(rel),
-            Source::Rust(name) => self.rust.join(name),
-        }
+    /// The executable an asset row names (`target/release/<name>`).
+    pub fn source(&self, exe: &str) -> PathBuf {
+        self.rust.join(exe)
     }
 
     pub fn repo(&self) -> Option<PathBuf> {

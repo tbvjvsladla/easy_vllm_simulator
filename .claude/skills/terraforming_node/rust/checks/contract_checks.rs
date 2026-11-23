@@ -1115,21 +1115,26 @@ fn euid() -> u32 {
 fn blackbox_daemons_run_as_installed() {
     let s = scratch("installed");
     // The installer is `bb_host install`; its asset table and unit texts are read from the Rust source of truth.
-    use terraforming_runtime::hostsafety::units::{self, Source};
+    use terraforming_runtime::hostsafety::units;
     for (name, exe) in [
         ("easy-vllm-bb-collect", "blackbox_collect"),
         ("easy-vllm-bb-eta", "blackbox_eta"),
         ("easy-vllm-bb-events", "blackbox_events"),
         ("easy-vllm-bb-lifecycle", "logs_lifecycle"),
         ("easy-vllm-bb-regen-envelope", "regen_envelope"),
+        ("easy-vllm-bb-watchdog", "blackbox_watchdog"),
+        ("easy-vllm-bb-tp-watchdog", "blackbox_watchdog"),
+        ("vllm-drop-caches", "vllm_drop_caches"),
     ] {
-        assert!(units::BLACKBOX_ASSETS.contains(&(name, Source::Rust(exe))), "bb_host install lacks the copy {exe} -> {name}");
+        assert!(units::BLACKBOX_ASSETS.contains(&(name, exe)), "bb_host install lacks the copy {exe} -> {name}");
     }
     let unit_texts = units::blackbox_units("$BIN", "$ETC", "$NODE_DIR");
     let execs: Vec<&str> = unit_texts.iter().flat_map(|(_, u)| units::exec_starts(u)).collect();
     for exec in [
         "$BIN/easy-vllm-bb-collect --node-dir $NODE_DIR --interval 1",
         "$BIN/easy-vllm-bb-events --node-dir $NODE_DIR",
+        "$BIN/easy-vllm-bb-watchdog mem @vllm 1",
+        "$BIN/easy-vllm-bb-tp-watchdog thermal @vllm 1",
         r#"/bin/sh -c '$BIN/easy-vllm-bb-lifecycle --node-dir $NODE_DIR --now "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" --apply'"#,
         r#"/bin/sh -c '$BIN/easy-vllm-bb-regen-envelope --node-dir $NODE_DIR regen --now "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)"'"#,
     ] {
@@ -1688,32 +1693,9 @@ fn blackbox_samples_csv_rows_the_watchdog_reads() {
         looks.iter().any(|(n, _)| *n > 0 && *n < total),
         "the rows came one at a time, each flushed: {looks:?}"
     );
-    // thermal_watchdog.sh's reader, the function itself: GPU_TS = the last row's ts, GPU_PWR_DW = round(gpu_pwr × 10)
-    let script =
-        std::fs::read_to_string(skill().join("scripts/node_blackbox/thermal_watchdog.sh")).unwrap();
-    let lines: Vec<&str> = script.lines().collect();
-    let start = lines
-        .iter()
-        .position(|l| l.starts_with("tp_read_gpu(){"))
-        .expect("tp_read_gpu in thermal_watchdog.sh");
-    let end = (start..lines.len()).find(|&i| lines[i] == "}").unwrap();
-    let watchdog = Command::new("bash")
-        .arg("-c")
-        .arg(format!(
-            "ABSENT=-1\n{}\ntp_read_gpu \"$1\"\nprintf '%s %s\\n' \"$GPU_TS\" \"$GPU_PWR_DW\"\n",
-            lines[start..=end].join("\n")
-        ))
-        .arg("thermal-watchdog")
-        .arg(files.last().unwrap())
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert_eq!(
-        text(&watchdog.stdout),
-        format!("{} 873\n", last[0]),
-        "{}",
-        text(&watchdog.stderr)
-    );
+    // the thermal watchdog's reader: GPU_TS = the last row's ts, GPU_PWR_DW = round(gpu_pwr × 10)
+    let (ts, pwr_dw) = terraforming_runtime::hostsafety::thermal_watchdog::read_gpu(files.last().unwrap().to_str().unwrap());
+    assert_eq!((ts.to_string(), pwr_dw), (last[0].clone(), 873));
 }
 
 /// The topology this checkout's constitution declares (`.claude/rules/strategy.topology.md`, `**topology: <t>**`) — the

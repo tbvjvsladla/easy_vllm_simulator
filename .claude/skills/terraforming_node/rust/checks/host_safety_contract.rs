@@ -105,7 +105,6 @@ fn fx(tag: &str) -> Fx {
     let hs = repo.join("scripts/host_safety");
     let nb = repo.join("scripts/node_blackbox");
     write_exec(&hs.join("mem_watchdog.sh"), "#!/bin/bash\n# memwatch asset\n");
-    write_exec(&hs.join("host/vllm-drop-caches.sh"), "#!/bin/bash\n# drop-caches asset\n");
     write_exec(&nb.join("mem_watchdog_eta.sh"), "#!/bin/bash\n# eta watchdog asset\n");
     write_exec(&nb.join("thermal_watchdog.sh"), "#!/bin/bash\n# thermal watchdog asset\n");
     // The params generators: write the file named after --emit-params (builtins only).
@@ -290,6 +289,15 @@ fn install_l1_apply_places_copies_units_and_one_sudoers_line() {
         let p = f.at(&format!("/usr/local/sbin/{name}"));
         assert!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o111 != 0, "{name}");
     }
+    // the two watchdog copies are byte copies of the one `blackbox_watchdog` executable; their units name the sub-command
+    let elf = std::fs::read(env!("CARGO_BIN_EXE_blackbox_watchdog")).unwrap();
+    for name in ["easy-vllm-bb-watchdog", "easy-vllm-bb-tp-watchdog"] {
+        assert_eq!(std::fs::read(f.at(&format!("/usr/local/sbin/{name}"))).unwrap(), elf, "{name}");
+    }
+    assert_eq!(std::fs::read(f.at("/usr/local/sbin/vllm-drop-caches")).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_vllm_drop_caches")).unwrap());
+    let unit = |n: &str| std::fs::read_to_string(f.at(&format!("/etc/systemd/system/{n}.service"))).unwrap();
+    assert!(unit("easy-vllm-blackbox-watchdog").lines().any(|l| l == "ExecStart=/usr/local/sbin/easy-vllm-bb-watchdog mem @vllm 1"));
+    assert!(unit("easy-vllm-blackbox-thermal").lines().any(|l| l == "ExecStart=/usr/local/sbin/easy-vllm-bb-tp-watchdog thermal @vllm 1"));
     let collect = std::fs::read_to_string(f.at("/etc/systemd/system/easy-vllm-blackbox-collect.service")).unwrap();
     assert!(collect.contains(&format!("ExecStart=/usr/local/sbin/easy-vllm-bb-collect --node-dir {}/docs/logs/{NODE} --interval 1", f.repo.display())), "{collect}");
     let calls = f.calls();
@@ -420,7 +428,12 @@ fn host_safety_apply_enables_the_memwatch_unit_and_arms_the_watchdog() {
     assert_eq!(code(&o), 0, "{}", both(&o));
     let unit = std::fs::read_to_string(f.at("/etc/systemd/system/easy-vllm-memwatch.service")).unwrap();
     assert!(unit.lines().any(|l| l == "ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm 10240 1"), "{unit}");
-    assert_eq!(std::fs::read_to_string(f.at("/usr/local/sbin/easy-vllm-memwatch")).unwrap(), "#!/bin/bash\n# memwatch asset\n");
+    // the installed copies are byte copies of the built executables (not links), and the drop helper is its own executable
+    let copy = std::fs::read(f.at("/usr/local/sbin/easy-vllm-memwatch")).unwrap();
+    assert_eq!(copy, std::fs::read(env!("CARGO_BIN_EXE_mem_watchdog")).unwrap());
+    assert!(copy.starts_with(b"\x7fELF"));
+    assert!(!std::fs::symlink_metadata(f.at("/usr/local/sbin/easy-vllm-memwatch")).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read(f.at("/usr/local/sbin/vllm-drop-caches")).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_vllm_drop_caches")).unwrap());
     let calls = f.calls();
     assert!(calls.contains(&"systemctl enable --now easy-vllm-memwatch.service".to_string()), "{calls:?}");
     assert!(calls.contains(&"systemctl daemon-reexec".to_string()), "{calls:?}");
@@ -644,6 +657,37 @@ fn no_zombie_counts_watchdogs_by_argv_fields_not_by_mention() {
     assert!(line.contains(&format!("'{filter}'→0개(고아)")), "the narrow watchdog is an orphan (no container answers): {out}");
     assert_eq!(line.matches(&filter).count(), 1, "the decoy that only names the script is not counted: {line}");
     assert!(f.calls().contains(&format!("docker ps --filter name={filter} --filter status=running -q")), "{:?}", f.calls());
+}
+
+#[test]
+fn no_zombie_counts_the_launcher_exec_shape_and_spares_a_decoy_that_only_names_it() {
+    use std::os::unix::process::CommandExt;
+    let f = fx("zombie-exec");
+    // the launcher's `exec -a` shape: argv[0] is `<dir>/mem_watchdog.sh`, argv[1] the first argument (here `300`, which
+    // `sleep` needs and the verifier reads as the instance's name filter)
+    let filter = "300";
+    let script = f._s.0.join("mem_watchdog.sh");
+    let wd = Command::new("/bin/bash")
+        .args(["-c", &format!("exec -a '{}' /bin/sleep {filter}", script.display())])
+        .stdin(Stdio::null())
+        .spawn();
+    // a program that merely carries the name in a later argument
+    let decoy = Command::new("/bin/sleep").arg0("sleep").arg("301").stdin(Stdio::null()).spawn();
+    // and one whose program name only starts like the script
+    let near = Command::new("/bin/sleep").arg0("mem_watchdog.sh.d/other").arg("302").stdin(Stdio::null()).spawn();
+    let procs = Procs(vec![wd.unwrap(), decoy.unwrap(), near.unwrap()]);
+    for _ in 0..50 {
+        if procs.0.iter().all(|c| std::fs::read(format!("/proc/{}/cmdline", c.id())).map(|v| !v.is_empty()).unwrap_or(false)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    stage_procs(&f, &procs);
+    let o = f.run(VB, "verify", &["--node-id", NODE, "--now", NOW]);
+    let out = text(&o.stdout);
+    let line = out.lines().find(|l| l.contains("협역 워치독 고아")).unwrap_or_default().to_string();
+    assert!(line.contains(&format!("'{filter}'→0개(고아)")), "the exec-shape instance is found by its argv[0]: {out}");
+    assert!(!line.contains("301") && !line.contains("302"), "a process that is not an instance is not counted: {line}");
 }
 
 // ── C9: purge ────────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -1053,25 +1053,11 @@ fn self_test() -> i32 {
         vp(&[("abs_band_mib", PyValue::int(10240))]).0,
     );
 
-    let legacy = bb::join(
-        &bb::dirname(&crate::owner::owner_path("node_blackbox/blackbox_eta.sh").display().to_string()),
-        "../host_safety/mem_watchdog.sh",
+    // the absolute-threshold watchdog (`mem_watchdog`) and this engine's band are two views of one number
+    c(
+        "★ 레거시 워치독 절대임계와 abs_band_mib 일치(교차검증)",
+        crate::hostsafety::target::DEFAULT_THRESH_MIB == default_int("abs_band_mib"),
     );
-    if bb::is_file(&legacy) {
-        let t = std::fs::read(&legacy).unwrap_or_default();
-        let t = String::from_utf8_lossy(&t);
-        c(
-            "★ 레거시 워치독 절대임계와 abs_band_mib 일치(교차검증)",
-            t.contains(&format!(
-                "THRESH_MIB=\"${{2:-{}}}\"",
-                default_int("abs_band_mib")
-            )),
-        );
-    } else {
-        println!(
-            "  [INFO] 레거시 워치독 부재({legacy}) — 교차검증 생략. abs_band_mib 의 정본이 이 파일 하나뿐인지 확인하라."
-        );
-    }
 
     let td2 = bb::TempDir::new();
     let hdr = "ts,mem_avail,mem_rate,gpu_temp,gpu_pwr,gpu_sm,gpu_util,gpu_mem,load1,ctr_n\n";

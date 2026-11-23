@@ -155,49 +155,40 @@ fn mib(n: i64) -> PyValue {
 }
 
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
-    let mw = read(".claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh")?;
-    req(mw.contains("FILTER=\"${1:-@vllm}\""), "mem_watchdog.sh must default to the broad @vllm filter")?;
-    req(mw.contains("THRESH_MIB=\"${2:-10240}\""), "default MemAvailable threshold must be 10240 MiB")?;
-    req(mw.contains("# ── BB_TARGET_PREDICATE_V1"), "mem_watchdog.sh must carry the shared BB_TARGET_PREDICATE_V1 kill-target block")?;
-    let mut block: Vec<&str> = Vec::new();
-    let mut in_block = false;
-    for line in splitlines(&mw) {
-        if strip(line).starts_with("# ── BB_TARGET_PREDICATE_V1") {
-            in_block = true;
-        }
-        if in_block {
-            block.push(line);
-        }
-        if in_block && strip(line).starts_with("# ── /BB_TARGET_PREDICATE_V1") {
-            break;
-        }
-    }
-    req(block.last().map_or(false, |l| strip(l).starts_with("# ── /BB_TARGET_PREDICATE_V1")), "BB_TARGET_PREDICATE_V1 block is not terminated in mem_watchdog.sh")?;
-    let cases: [(&str, &str, &str, i32); 8] = [
-        ("serve_image_local_build", "easy-vllm:0.19.1-cu130-aarch64-wheel", "vllm-serve-container", 0),
-        ("serve_image_name_without_vllm", "easy-vllm:0.27.1-cu133-aarch64-source", "mn-hy3-master", 0),
-        ("serve_image_upstream", "vllm/vllm-openai:latest", "openai-server", 0),
-        ("serve_name_only", "ubuntu:24.04", "vllm_trial01", 0),
-        ("case_insensitive", "EASY-VLLM:0.19.1", "SERVE", 0),
-        ("measurement_tool_tag", "ghcr.io/vllm-project/guidellm:latest", "guidellm-bench", 1),
-        ("measurement_tool_digest", "ghcr.io/vllm-project/guidellm@sha256:00ff", "guidellm-bench", 1),
-        ("unrelated_base_image", "nvcr.io/nvidia/pytorch:25.08-py3", "build-helper", 1),
+    // The three watchdogs (the absolute-threshold `mem_watchdog`, the ETA watchdog, the thermal watchdog) share one
+    // kill-target predicate, `hostsafety/target.rs`. Its rule text, defaults and 8-case table are fixed here; the contract
+    // test `target_table_and_defaults` (terraforming `checks/watchdog_contract.rs`) runs the real function over that table.
+    let hs = ".claude/skills/terraforming_node/rust/src/hostsafety";
+    let tgt = read(&format!("{hs}/target.rs"))?;
+    req(tgt.contains("pub const DEFAULT_FILTER: &str = \"@vllm\";"), "the watchdog must default to the broad @vllm filter")?;
+    req(tgt.contains("pub const DEFAULT_THRESH_MIB: i64 = 10240;"), "default MemAvailable threshold must be 10240 MiB")?;
+    req(tgt.contains("pub fn bb_target_match(image: &str, names: &str) -> bool"), "target.rs must own the shared bb_target_match kill-target predicate")?;
+    req(
+        tgt.contains("let repo = image.rsplit('/').next().unwrap_or(image).to_lowercase();")
+            && tgt.contains("repo.contains(\"vllm\") || names.to_lowercase().contains(\"vllm\")"),
+        "the kill-target rule must look at the repository name of the image (registry and organisation dropped) and at the container name, case-insensitively",
+    )?;
+    let cases: [(&str, &str, &str, bool); 8] = [
+        ("serve_image_local_build", "easy-vllm:0.19.1-cu130-aarch64-wheel", "vllm-serve-container", true),
+        ("serve_image_name_without_vllm", "easy-vllm:0.27.1-cu133-aarch64-source", "mn-hy3-master", true),
+        ("serve_image_upstream", "vllm/vllm-openai:latest", "openai-server", true),
+        ("serve_name_only", "ubuntu:24.04", "vllm_trial01", true),
+        ("case_insensitive", "EASY-VLLM:0.19.1", "SERVE", true),
+        ("measurement_tool_tag", "ghcr.io/vllm-project/guidellm:latest", "guidellm-bench", false),
+        ("measurement_tool_digest", "ghcr.io/vllm-project/guidellm@sha256:00ff", "guidellm-bench", false),
+        ("unrelated_base_image", "nvcr.io/nvidia/pytorch:25.08-py3", "build-helper", false),
     ];
-    let probe = format!(
-        "{}\n{}",
-        block.join("\n"),
-        cases.iter().map(|(l, i, n, _)| format!("bb_target_match id {} {}; echo \"{l}=$?\"", shlex_quote(i), shlex_quote(n))).collect::<Vec<_>>().join("\n")
-    );
-    let proc_ = run_bash(&probe)?;
-    req(proc_.code == 0, format!("kill-target predicate probe failed to run: {}", tail_chars(&proc_.stderr, 400)))?;
-    let got: std::collections::HashMap<&str, &str> = proc_.stdout.split_whitespace().filter_map(|t| t.split_once('=')).collect();
     for (label, img, name, want) in cases {
-        let g = got.get(label).copied();
-        req(g == Some(want.to_string().as_str()), format!(
-            "broad-mode kill-target predicate: {label} ({}, {}) expected rc={want}, got rc={}",
-            repr(img), repr(name), g.map(repr).unwrap_or_else(|| "None".into())
-        ))?;
+        let row = format!("(\"{label}\", \"{img}\", \"{name}\", {want}),");
+        req(tgt.contains(&row), format!("broad-mode kill-target table: row {label} ({}, {}) expected is-target={want} is missing or changed", repr(img), repr(name)))?;
     }
+    let daemon = read(&format!("{hs}/daemon.rs"))?;
+    req(daemon.contains("super::target::bb_target_match"), "the daemons' target selection must be the shared predicate")?;
+    for f in ["mem_watchdog.rs", "eta_watchdog.rs", "thermal_watchdog.rs"] {
+        let src = read(&format!("{hs}/{f}"))?;
+        req(src.contains("daemon::targets(") && !src.contains("fn bb_target_match"), format!("{f} must select its targets with the shared predicate, not a copy"))?;
+    }
+    req(read(".claude/skills/terraforming_node/rust/checks/watchdog_contract.rs")?.contains("fn target_table_and_defaults()"), "the replacement test of the kill-target table must exist")?;
 
     let mn = read(".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh")?;
     req(mn.contains("MAIN_WATCHDOG=\"$REPO/.claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh\"")

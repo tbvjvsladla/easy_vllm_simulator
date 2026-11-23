@@ -1104,61 +1104,53 @@ pub fn topology_layer_parity_predicate() -> R<()> {
     })
 }
 
+/// The Rust modules of the three watchdogs, and the one that owns the kill-target predicate they share.
+const WATCHDOG_TARGET_OWNER: &str = ".claude/skills/terraforming_node/rust/src/hostsafety/target.rs";
+const WATCHDOG_DAEMON_HELPER: &str = ".claude/skills/terraforming_node/rust/src/hostsafety/daemon.rs";
 pub const WATCHDOG_PREDICATE_FILES: [&str; 3] = [
+    ".claude/skills/terraforming_node/rust/src/hostsafety/eta_watchdog.rs",
+    ".claude/skills/terraforming_node/rust/src/hostsafety/mem_watchdog.rs",
+    ".claude/skills/terraforming_node/rust/src/hostsafety/thermal_watchdog.rs",
+];
+/// The launchers whose executables run the self-check of the kill-target table.
+const WATCHDOG_LAUNCHERS: [&str; 3] = [
     ".claude/skills/terraforming_node/scripts/node_blackbox/mem_watchdog_eta.sh",
     ".claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh",
     ".claude/skills/terraforming_node/scripts/node_blackbox/thermal_watchdog.sh",
 ];
 
-fn extract_marked_block(text: &str, marker: &str) -> Option<String> {
-    let lines = crate::pytext::py_splitlines(text);
-    let (mut start, mut end) = (None, None);
-    for (i, l) in lines.iter().enumerate() {
-        let st = py_strip(l);
-        if st.starts_with(&format!("# ── /{marker}")) {
-            end = Some(i);
-            break;
-        }
-        if start.is_none() && st.starts_with(&format!("# ── {marker}")) {
-            start = Some(i);
-        }
-    }
-    match (start, end) {
-        (Some(a), Some(b)) if b > a => Some(lines[a..=b].join("\n")),
-        _ => None,
-    }
-}
-
+/// One predicate, three daemons: the kill-target selection lives in `hostsafety/target.rs` and is reached by every
+/// watchdog through `daemon::targets`; no watchdog module and no launcher carries a copy, and the launchers' executables
+/// pass the self-check of the target table (the negative control: the measurement tool is not a target).
 pub fn watchdog_target_predicate_parity(root: &Path) -> R<()> {
     if !tw::is_canonical(root) {
         return Ok(());
     }
-    let selftest_files = [WATCHDOG_PREDICATE_FILES[0], WATCHDOG_PREDICATE_FILES[2]];
-    for (marker, files) in [("BB_TARGET_PREDICATE_V1", &WATCHDOG_PREDICATE_FILES[..]), ("BB_TARGET_PREDICATE_SELFTEST_V1", &selftest_files[..])] {
-        let mut blocks: Vec<(String, String)> = Vec::new();
-        for rel in files {
-            let p = root.join(rel);
-            require(p.is_file(), || format!("watchdog predicate carrier missing: {rel}"))?;
-            let text = std::fs::read_to_string(&p).map_err(|e| Fail::Crash(e.to_string()))?;
-            let b = extract_marked_block(&text, marker);
-            require(b.is_some(), || format!("{rel} lost its {marker} block (guard would silently disarm)"))?;
-            blocks.push((rel.to_string(), b.unwrap()));
-        }
-        let distinct: std::collections::BTreeSet<&String> = blocks.iter().map(|x| &x.1).collect();
-        require(distinct.len() == 1, || {
-            format!(
-                "{marker} diverged across {} carriers: {}",
-                files.len(),
-                blocks.iter().map(|(r, b)| format!("{r}={}", &sha256_hex(b.as_bytes())[..12])).collect::<Vec<_>>().join(", ")
-            )
-        })?;
+    let read = |rel: &str| -> R<String> {
+        let p = root.join(rel);
+        require(p.is_file(), || format!("watchdog predicate carrier missing: {rel}"))?;
+        std::fs::read_to_string(&p).map_err(|e| Fail::Crash(e.to_string()))
+    };
+    let owner = read(WATCHDOG_TARGET_OWNER)?;
+    require(owner.contains("pub fn bb_target_match(image: &str, names: &str) -> bool"), || {
+        format!("{WATCHDOG_TARGET_OWNER} lost bb_target_match (the guard would silently disarm)")
+    })?;
+    require(owner.matches("measurement_tool_").count() >= 2, || format!("{WATCHDOG_TARGET_OWNER} lost the measurement-tool negative control rows"))?;
+    require(read(WATCHDOG_DAEMON_HELPER)?.contains("super::target::bb_target_match"), || {
+        format!("{WATCHDOG_DAEMON_HELPER} no longer selects its targets with the shared predicate")
+    })?;
+    for rel in WATCHDOG_PREDICATE_FILES {
+        let text = read(rel)?;
+        require(text.contains("daemon::targets("), || format!("{rel} does not select its targets with daemon::targets"))?;
+        require(!text.contains("fn bb_target_match"), || format!("{rel} carries its own copy of the kill-target predicate"))?;
     }
-    for rel in selftest_files {
+    for rel in WATCHDOG_LAUNCHERS {
+        require(!read(rel)?.contains("BB_TARGET_PREDICATE_V1"), || format!("{rel} carries a copy of the kill-target predicate; it is a launcher"))?;
         let o = gitx::run("bash", &[&ps(&root.join(rel)), "--self-test"], None, None);
         let out = o.text();
         let c: Vec<char> = out.chars().collect();
         require(o.code == 0, || format!("{rel} --self-test failed: {}", c[c.len().saturating_sub(800)..].iter().collect::<String>()))?;
-        require(out.contains("★음성대조"), || format!("{rel} --self-test ran without the kill-target negative control"))?;
+        require(out.contains("measurement_tool_tag"), || format!("{rel} --self-test ran without the kill-target negative control"))?;
     }
     Ok(())
 }

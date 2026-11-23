@@ -37,40 +37,24 @@ OOMScoreAdjust=-500
 WantedBy=multi-user.target
 ";
 
-/// Where an installed asset comes from. The watchdog daemons and the drop-caches helper are shell programs today;
-/// when one of them becomes an executable of this crate only its row changes (`Script` → `Rust`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    /// A file next to the launchers: `host_safety/<rel>` or `node_blackbox/<rel>`.
-    Script(Dir, &'static str),
-    /// An executable of this crate (`target/release/<name>`).
-    Rust(&'static str),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dir {
-    HostSafety,
-    NodeBlackbox,
-}
-
-/// The node blackbox's `/usr/local/sbin` copies (installed name, source).
-pub const BLACKBOX_ASSETS: [(&str, Source); 9] = [
-    ("easy-vllm-bb-collect", Source::Rust("blackbox_collect")),
-    ("easy-vllm-bb-eta", Source::Rust("blackbox_eta")),
-    ("easy-vllm-bb-events", Source::Rust("blackbox_events")),
-    ("easy-vllm-bb-lifecycle", Source::Rust("logs_lifecycle")),
-    ("easy-vllm-bb-regen-envelope", Source::Rust("regen_envelope")),
-    ("easy-vllm-bb-watchdog", Source::Script(Dir::NodeBlackbox, "mem_watchdog_eta.sh")),
-    ("easy-vllm-bb-thermal", Source::Rust("blackbox_thermal")),
-    ("easy-vllm-bb-tp-watchdog", Source::Script(Dir::NodeBlackbox, "thermal_watchdog.sh")),
-    ("vllm-drop-caches", Source::Script(Dir::HostSafety, "host/vllm-drop-caches.sh")),
+/// The node blackbox's `/usr/local/sbin` copies: (installed name, executable of this crate it is a byte copy of, found in
+/// `target/release`). Every row is an ELF; `easy-vllm-bb-watchdog` and `easy-vllm-bb-tp-watchdog` are two copies of one
+/// executable whose units name the sub-command (`mem`, `thermal`).
+pub const BLACKBOX_ASSETS: [(&str, &str); 9] = [
+    ("easy-vllm-bb-collect", "blackbox_collect"),
+    ("easy-vllm-bb-eta", "blackbox_eta"),
+    ("easy-vllm-bb-events", "blackbox_events"),
+    ("easy-vllm-bb-lifecycle", "logs_lifecycle"),
+    ("easy-vllm-bb-regen-envelope", "regen_envelope"),
+    ("easy-vllm-bb-watchdog", "blackbox_watchdog"),
+    ("easy-vllm-bb-thermal", "blackbox_thermal"),
+    ("easy-vllm-bb-tp-watchdog", "blackbox_watchdog"),
+    ("vllm-drop-caches", "vllm_drop_caches"),
 ];
 
-/// The host-safety installer's copies.
-pub const HOST_SAFETY_ASSETS: [(&str, Source); 2] = [
-    ("easy-vllm-memwatch", Source::Script(Dir::HostSafety, "mem_watchdog.sh")),
-    ("vllm-drop-caches", Source::Script(Dir::HostSafety, "host/vllm-drop-caches.sh")),
-];
+/// The host-safety installer's copies. `vllm-drop-caches` is the single-purpose helper the sudoers line delegates by
+/// path without arguments, so it is an executable of its own (no sub-commands).
+pub const HOST_SAFETY_ASSETS: [(&str, &str); 2] = [("easy-vllm-memwatch", "mem_watchdog"), ("vllm-drop-caches", "vllm_drop_caches")];
 
 /// The single sudoers line: `<user>` may run the drop-caches helper (that one fixed path, no arguments) as root
 /// without a password. It is the only place the line is spelled.
@@ -127,7 +111,7 @@ Wants=docker.service
 Type=simple
 Environment=BB_PARAMS={etc}/eta_params.env
 Environment=BB_EVENTS={node_dir}/events/watchdog.jsonl
-ExecStart={bin}/easy-vllm-bb-watchdog @vllm 1
+ExecStart={bin}/easy-vllm-bb-watchdog mem @vllm 1
 Restart=always
 RestartSec=5
 Nice=-10
@@ -150,7 +134,7 @@ Type=simple
 Environment=BB_TP_PARAMS={etc}/thermal_params.env
 Environment=BB_TP_NODE_DIR={node_dir}
 Environment=BB_TP_EVENTS={node_dir}/events/thermal.jsonl
-ExecStart={bin}/easy-vllm-bb-tp-watchdog @vllm 1
+ExecStart={bin}/easy-vllm-bb-tp-watchdog thermal @vllm 1
 Restart=always
 RestartSec=5
 Nice=-10
@@ -234,15 +218,26 @@ pub const L1_RESTART: [&str; 3] = [
     "easy-vllm-blackbox-thermal.service",
 ];
 
-/// The argv anchor of a hand-started narrow memwatch instance: `bash …/mem_watchdog.sh [filter …]` (argv[0] the
-/// interpreter, argv[1] the script, compared by base name). The persistent unit runs `/usr/local/sbin/easy-vllm-memwatch`
-/// and is not matched. verify (`no_zombie`) and purge (`wd_pids`) both use this one test; when the narrow memwatch
-/// becomes an executable of this crate, this pair is the one place to change.
+/// The argv anchor of a hand-started narrow memwatch instance, compared by base name: the launcher
+/// `scripts/host_safety/mem_watchdog.sh` replaces itself with the `mem_watchdog` executable under its own name
+/// (`exec -a`), so the instance is `<…>/mem_watchdog.sh [filter …]` (argv[0] the script). An instance started before that
+/// change is `bash <…>/mem_watchdog.sh [filter …]` (argv[0] the interpreter, argv[1] the script); both shapes are
+/// recognised. The persistent unit runs `/usr/local/sbin/easy-vllm-memwatch` and is not matched, and a process that only
+/// mentions the name in a later argument is not either. verify (`no_zombie`) and purge (`wd_pids`) use this one test.
 pub const NARROW_MEMWATCH_ARGV: (&str, &str) = ("bash", "mem_watchdog.sh");
 
-pub fn is_narrow_memwatch(argv: &[String]) -> bool {
+/// The arguments of a narrow memwatch instance (what follows its program name), or `None` when `argv` is not one.
+pub fn narrow_memwatch_args(argv: &[String]) -> Option<&[String]> {
     let base = |s: &str| s.rsplit('/').next().unwrap_or(s).to_string();
-    argv.len() >= 2 && base(&argv[0]) == NARROW_MEMWATCH_ARGV.0 && base(&argv[1]) == NARROW_MEMWATCH_ARGV.1
+    let script = NARROW_MEMWATCH_ARGV.1;
+    if argv.first().is_some_and(|a| base(a) == script) {
+        return Some(&argv[1..]);
+    }
+    (argv.len() >= 2 && base(&argv[0]) == NARROW_MEMWATCH_ARGV.0 && base(&argv[1]) == script).then(|| &argv[2..])
+}
+
+pub fn is_narrow_memwatch(argv: &[String]) -> bool {
+    narrow_memwatch_args(argv).is_some()
 }
 
 /// The processes whose argv passes [`is_narrow_memwatch`]: (pid, argv), read from `<proc>/<pid>/cmdline`.

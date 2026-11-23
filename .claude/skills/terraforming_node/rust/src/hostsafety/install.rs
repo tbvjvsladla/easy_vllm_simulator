@@ -74,16 +74,13 @@ pub fn run(a: Args) -> i32 {
     let node_dir = format!("{logs_root}/{node_id}");
     let user = a.user.clone().unwrap_or_else(invoking_user);
 
-    // Preconditions: the installed copies come from built executables and the sibling scripts.
-    for (name, src) in units::BLACKBOX_ASSETS {
+    // Preconditions: every installed copy is a byte copy of a built executable.
+    for (_, src) in units::BLACKBOX_ASSETS {
         let p = assets.source(src);
         let ok = std::fs::metadata(&p).map(|m| m.is_file()).unwrap_or(false);
         if !ok {
             let build = assets.rust.join("../../../scripts/build_rust_packages.sh");
-            ctx.say(match src {
-                units::Source::Rust(_) => format!("FAIL: Rust 실행파일 부재: {} — 먼저 bash {}", p.display(), build.display()),
-                units::Source::Script(..) => format!("FAIL: {} 부재 ({name} 의 원본)", p.display()),
-            });
+            ctx.say(format!("FAIL: Rust 실행파일 부재: {} — 먼저 bash {}", p.display(), build.display()));
             return 1;
         }
     }

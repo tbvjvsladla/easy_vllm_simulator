@@ -112,9 +112,21 @@
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "terraforming_node/scripts/host_safety/mem_watchdog.sh",
+      "callee": "terraforming_node/rust/checks/watchdog_contract.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — c4 K10: 옛 mem_watchdog.sh 증거(C1·C6)가 Rust 소스·계약 시험으로 옮겨졌다"
+    },
+    {
+      "caller": ".claude/policies/claim_bindings.json",
+      "callee": "terraforming_node/rust/src/hostsafety/daemon.rs",
+      "phase": "verification_plane",
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — c4 K10: 옛 mem_watchdog.sh 증거(C1·C6)"
+    },
+    {
+      "caller": ".claude/policies/claim_bindings.json",
+      "callee": "terraforming_node/rust/src/hostsafety/target.rs",
+      "phase": "verification_plane",
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — c4 K10: 옛 mem_watchdog.sh 증거(C1·C6)"
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
@@ -376,9 +388,21 @@
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "terraforming_node/scripts/host_safety/mem_watchdog.sh",
+      "callee": "terraforming_node/rust/checks/watchdog_contract.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — c4 K10: 옛 mem_watchdog.sh 증거(C1·C6)가 Rust 소스·계약 시험으로 옮겨졌다"
+    },
+    {
+      "caller": ".claude/policies/registry.yaml",
+      "callee": "terraforming_node/rust/src/hostsafety/daemon.rs",
+      "phase": "verification_plane",
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — c4 K10: 옛 mem_watchdog.sh 증거(C1·C6)"
+    },
+    {
+      "caller": ".claude/policies/registry.yaml",
+      "callee": "terraforming_node/rust/src/hostsafety/target.rs",
+      "phase": "verification_plane",
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — c4 K10: 옛 mem_watchdog.sh 증거(C1·C6)"
     },
     {
       "caller": ".claude/policies/registry.yaml",
@@ -970,6 +994,18 @@
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_recipe.rs",
+      "callee": "terraforming_node/rust/checks/watchdog_contract.rs",
+      "phase": "verification_plane",
+      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — c4 K10: 킬 술어 표 시험의 존재를 본다(h18)"
+    },
+    {
+      "caller": ".claude/rust/policy-predicates/src/claims_recipe.rs",
+      "callee": "terraforming_node/rust/src/hostsafety",
+      "phase": "verification_plane",
+      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1) — c4 K10: 킬 술어(target.rs)·데몬 공용 모듈(daemon.rs)·세 워치독 소스를 읽는다(h18)"
+    },
+    {
+      "caller": ".claude/rust/policy-predicates/src/claims_recipe.rs",
       "callee": "terraforming_node/scripts/host_safety/mem_watchdog.sh",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
@@ -1061,12 +1097,6 @@
     {
       "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
       "callee": "terraforming_node/scripts/host_safety/install_host_safety.sh",
-      "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
-    },
-    {
-      "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
-      "callee": "terraforming_node/scripts/host_safety/mem_watchdog.sh",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
     },
@@ -1561,6 +1591,36 @@
       "callee": "terraforming_node/scripts/node_blackbox/thermal_watchdog.sh",
       "phase": "verification_plane",
       "reason": "self-test 러너 — owner --self-test 호출·픽스처 복사·워치독 패리티 텍스트 대조"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/suite.rs",
+      "callee": "terraforming_node/rust/src/hostsafety/daemon.rs",
+      "phase": "verification_plane",
+      "reason": "self-test 러너 — 세 워치독이 킬 술어 하나를 공유하는지 소스로 대조(c4 K10: 옛 셸 텍스트 패리티 tripwire 의 후계)"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/suite.rs",
+      "callee": "terraforming_node/rust/src/hostsafety/eta_watchdog.rs",
+      "phase": "verification_plane",
+      "reason": "self-test 러너 — 세 워치독이 킬 술어 하나를 공유하는지 소스로 대조(c4 K10)"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/suite.rs",
+      "callee": "terraforming_node/rust/src/hostsafety/mem_watchdog.rs",
+      "phase": "verification_plane",
+      "reason": "self-test 러너 — 세 워치독이 킬 술어 하나를 공유하는지 소스로 대조(c4 K10)"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/suite.rs",
+      "callee": "terraforming_node/rust/src/hostsafety/target.rs",
+      "phase": "verification_plane",
+      "reason": "self-test 러너 — 킬 술어의 단일 소유 소스(c4 K10)"
+    },
+    {
+      "caller": ".claude/rust/policy-selftest/src/suite.rs",
+      "callee": "terraforming_node/rust/src/hostsafety/thermal_watchdog.rs",
+      "phase": "verification_plane",
+      "reason": "self-test 러너 — 세 워치독이 킬 술어 하나를 공유하는지 소스로 대조(c4 K10)"
     },
     {
       "caller": ".claude/rust/policy-selftest/src/suite.rs",

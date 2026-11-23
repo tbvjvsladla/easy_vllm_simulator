@@ -502,8 +502,9 @@ fn l1_runtime(host: &Host, assets: &Assets, node_dir: &str, now: Option<&str>, t
 /// The watchdog's own target from its argv: `pgid:<N>:<starttime>` for the pgid mode, else the name filter (argv[2];
 /// absent = `@vllm`).
 fn watchdog_target(argv: &[String]) -> String {
+    let args = units::narrow_memwatch_args(argv).unwrap_or(&[]);
     let (mut pg, mut st) = (None, None);
-    for w in argv.windows(2).skip(2) {
+    for w in args.windows(2) {
         if w[0] == "--pgid" {
             pg = Some(w[1].clone());
         }
@@ -514,7 +515,7 @@ fn watchdog_target(argv: &[String]) -> String {
     if pg.is_some() || st.is_some() {
         return format!("pgid:{}:{}", pg.unwrap_or_default(), st.unwrap_or_default());
     }
-    argv.get(2).cloned().unwrap_or_else(|| "@vllm".into())
+    args.first().cloned().unwrap_or_else(|| "@vllm".into())
 }
 
 /// How many of a watchdog's targets are alive: the pgid leader with the same start time, else running containers.
@@ -783,6 +784,10 @@ mod tests {
         assert_eq!(super::watchdog_target(&v(&["bash", "/x/mem_watchdog.sh"])), "@vllm");
         assert_eq!(super::watchdog_target(&v(&["bash", "/x/mem_watchdog.sh", "mn-hy3", "10240"])), "mn-hy3");
         assert_eq!(super::watchdog_target(&v(&["bash", "/x/mem_watchdog.sh", "--pgid", "12", "--starttime", "99"])), "pgid:12:99");
+        // the launcher's `exec -a` shape: argv[0] is the script
+        assert_eq!(super::watchdog_target(&v(&["/x/mem_watchdog.sh"])), "@vllm");
+        assert_eq!(super::watchdog_target(&v(&["/x/mem_watchdog.sh", "mn-hy3", "10240"])), "mn-hy3");
+        assert_eq!(super::watchdog_target(&v(&["/x/mem_watchdog.sh", "--pgid", "12", "--starttime", "99"])), "pgid:12:99");
         assert_eq!(super::env_file("# c\nBB_A=1\nexport BB_B=\"x\"\n"), vec![("BB_A".into(), "1".into()), ("BB_B".into(), "x".into())]);
     }
 }

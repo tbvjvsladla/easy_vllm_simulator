@@ -2153,8 +2153,7 @@ verify_destination_host_safety_modes() {
     local fail=0 f expected mode
     for f in \
         .claude/runtime/host_safety/mem_watchdog.sh \
-        .claude/runtime/host_safety/install_host_safety.sh \
-        .claude/runtime/host_safety/host/vllm-drop-caches.sh; do
+        .claude/runtime/host_safety/install_host_safety.sh; do
         expected=755
         mode="$(ssh_run "$SUB_HOST" "stat -c '%a' '$SUB_WORK_DIR/$f' 2>/dev/null" || true)"
         if [ "$mode" != "$expected" ]; then

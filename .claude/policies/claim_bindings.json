@@ -229,8 +229,16 @@
         "assertion_ids": ["earlyoom_defaults", "sudoers_line", "MEMWATCH_SERVICE"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh",
-        "assertion_ids": ["FILTER", "THRESH_MIB", "targets"]
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/target.rs",
+        "assertion_ids": ["DEFAULT_FILTER", "DEFAULT_THRESH_MIB", "bb_target_match"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/daemon.rs",
+        "assertion_ids": ["docker_kill", "targets"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/checks/watchdog_contract.rs",
+        "assertion_ids": ["new_executables_make_no_forbidden_call", "target_table_and_defaults", "the_three_watchdogs_use_the_one_predicate"]
       },
       {
         "path": ".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh",
@@ -319,8 +327,16 @@
         "assertion_ids": ["earlyoom_defaults", "sudoers_line", "MEMWATCH_SERVICE"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh",
-        "assertion_ids": ["FILTER", "THRESH_MIB", "targets"]
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/target.rs",
+        "assertion_ids": ["DEFAULT_FILTER", "DEFAULT_THRESH_MIB", "bb_target_match"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/daemon.rs",
+        "assertion_ids": ["docker_kill", "targets"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/checks/watchdog_contract.rs",
+        "assertion_ids": ["new_executables_make_no_forbidden_call", "target_table_and_defaults", "the_three_watchdogs_use_the_one_predicate"]
       },
       {
         "path": ".claude/skills/terraforming_node/rust/src/hostsafety/common.rs",

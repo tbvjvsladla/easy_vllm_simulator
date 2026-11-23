@@ -220,7 +220,6 @@ fn body(ctx: &Ctx) -> Res<bool> {
             ".codex/rules/sub.rules", ".claude/rules/comms.md", ".claude/schemas/task-report.schema.json",
             "campaigns/README.md", ".gitignore", ".claude/rules/strategy.topology.md",
             ".claude/runtime/host_safety/mem_watchdog.sh", ".claude/runtime/host_safety/install_host_safety.sh",
-            ".claude/runtime/host_safety/host/vllm-drop-caches.sh",
         ]
         .iter()
         .map(|s| s.to_string())

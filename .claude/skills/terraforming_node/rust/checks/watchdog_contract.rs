@@ -832,3 +832,102 @@ fn thermal_daemon_dry_run_trips_on_the_hard_ceiling() {
     assert!(events.contains("\"kind\":\"thermal_watchdog_start\"") && events.contains("\"soc_axis\":\"on\""), "{events}");
     assert!(!std::fs::read_to_string(&log).unwrap().lines().any(|l| l.starts_with("kill")), "a dry run kills nothing");
 }
+
+// ── the launchers ───────────────────────────────────────────────────────────
+
+fn launcher(rel: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts").join(rel)
+}
+
+fn bin_dir() -> PathBuf {
+    mem_bin().parent().unwrap().to_path_buf()
+}
+
+fn via_launcher(rel: &str, args: &[&str], envs: &[(&str, &str)], path_front: &Path, out: &Path) -> Child {
+    let mut all = vec![launcher(rel).to_string_lossy().into_owned()];
+    all.extend(args.iter().map(|s| s.to_string()));
+    let argv: Vec<&str> = all.iter().map(String::as_str).collect();
+    let bd = bin_dir();
+    let mut envs = envs.to_vec();
+    envs.push(("TERRAFORMING_BIN_DIR", bd.to_str().unwrap()));
+    spawn_daemon(Path::new("/bin/bash"), &argv, &envs, path_front, out)
+}
+
+#[test]
+fn launchers_run_the_self_tests_of_their_executables() {
+    for rel in ["host_safety/mem_watchdog.sh", "node_blackbox/mem_watchdog_eta.sh", "node_blackbox/thermal_watchdog.sh"] {
+        let o = Command::new("bash")
+            .arg(launcher(rel))
+            .arg("--self-test")
+            .env("TERRAFORMING_BIN_DIR", bin_dir())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(0), "{rel}: {}", String::from_utf8_lossy(&o.stdout));
+        assert!(String::from_utf8_lossy(&o.stdout).contains("self-test: PASS"), "{rel}");
+    }
+}
+
+#[test]
+fn the_launcher_keeps_its_name_as_argv_zero_so_teardown_finds_it() {
+    // verify, purge, single_serve_down.sh and multinode_serve_smoke.sh recognise a narrow instance by `<path>/mem_watchdog.sh`
+    // in argv[0] (or `bash <path>/mem_watchdog.sh` for an instance started before the launcher became a launcher)
+    let s = scratch();
+    let (bin, _) = fake_docker(&s.0, 0);
+    let out = s.0.join("l.log");
+    let child = via_launcher("host_safety/mem_watchdog.sh", &["x", "999999999", "1"], &[], &bin, &out);
+    assert!(wait_for(&out, "[mem-watchdog] start filter='x'", 100));
+    let raw = std::fs::read(format!("/proc/{}/cmdline", child.id())).unwrap();
+    let argv: Vec<String> = raw.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+    assert!(argv[0].ends_with("/scripts/host_safety/mem_watchdog.sh"), "{argv:?}");
+    assert_eq!(&argv[1..], ["x", "999999999", "1"], "{argv:?}");
+    assert!(terraforming_runtime::hostsafety::units::is_narrow_memwatch(&argv), "{argv:?}");
+    // the resident unit's name and a bare mention are not an instance
+    let unit = ["/usr/local/sbin/easy-vllm-memwatch", "@vllm", "10240", "1"].map(String::from);
+    assert!(!terraforming_runtime::hostsafety::units::is_narrow_memwatch(&unit));
+    let mention = ["bash", "-c", "echo mem_watchdog.sh"].map(String::from);
+    assert!(!terraforming_runtime::hostsafety::units::is_narrow_memwatch(&mention));
+    let old = ["bash", "/x/mem_watchdog.sh", "x"].map(String::from);
+    assert!(terraforming_runtime::hostsafety::units::is_narrow_memwatch(&old), "the earlier `bash <script>` shape is still found");
+    stop_with_term(child);
+}
+
+#[test]
+fn a_launcher_without_its_executable_says_what_to_build() {
+    let s = scratch();
+    let empty = s.0.join("none");
+    std::fs::create_dir_all(&empty).unwrap();
+    for rel in ["host_safety/mem_watchdog.sh", "node_blackbox/mem_watchdog_eta.sh", "node_blackbox/thermal_watchdog.sh"] {
+        let o = Command::new("bash").arg(launcher(rel)).env("TERRAFORMING_BIN_DIR", &empty).stdin(Stdio::null()).output().unwrap();
+        assert_eq!(o.status.code(), Some(2), "{rel}");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(err.contains("Rust 실행파일이 없다") && err.contains("build_rust_packages.sh"), "{rel}: {err}");
+    }
+    // a file that is not an ELF is refused too
+    let fake = s.0.join("fake");
+    std::fs::create_dir_all(&fake).unwrap();
+    std::fs::write(fake.join("mem_watchdog"), "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(fake.join("mem_watchdog"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let o = Command::new("bash").arg(launcher("host_safety/mem_watchdog.sh")).env("TERRAFORMING_BIN_DIR", &fake).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("ELF 가 아니다"));
+}
+
+#[test]
+fn the_eta_and_thermal_launchers_pass_the_sub_command_and_keep_their_names() {
+    let s = scratch();
+    let (bin, _) = fake_docker(&s.0, 0);
+    let node = s.0.join("node");
+    std::fs::create_dir_all(node.join("events")).unwrap();
+    for (rel, sub, needle) in [("node_blackbox/mem_watchdog_eta.sh", "mem", "[bb-watchdog] start mode=dry-run"), ("node_blackbox/thermal_watchdog.sh", "thermal", "[tp-watchdog] start mode=dry-run")] {
+        let out = s.0.join(format!("{sub}.log"));
+        let envs = [("BB_TP_NODE_DIR", node.to_str().unwrap()), ("BB_TP_PARAMS", "/nonexistent"), ("BB_PARAMS", "/nonexistent")];
+        let child = via_launcher(rel, &["--dry-run", "@vllm", "1"], &envs, &bin, &out);
+        assert!(wait_for(&out, needle, 100), "{rel}: {}", std::fs::read_to_string(&out).unwrap_or_default());
+        let raw = std::fs::read(format!("/proc/{}/cmdline", child.id())).unwrap();
+        let argv: Vec<String> = raw.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+        assert!(argv[0].ends_with(rel.rsplit('/').next().unwrap()), "{argv:?}");
+        assert_eq!(argv[1], sub, "{argv:?}");
+        assert_eq!(stop_with_term(child), Some(143));
+    }
+}
