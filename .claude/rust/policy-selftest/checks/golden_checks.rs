@@ -26,8 +26,14 @@ fn fixtures(args: &[&str]) -> String {
 }
 
 fn scratch(case: &str) -> PathBuf {
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    std::env::temp_dir().join(format!("policy-selftest-golden-{case}-{}-{n}", std::process::id()))
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("policy-selftest-golden-{case}-{}-{n}", std::process::id()));
+        if !p.exists() {
+            return p;
+        }
+    }
 }
 
 fn run_case(case: &str) -> Result<(), String> {

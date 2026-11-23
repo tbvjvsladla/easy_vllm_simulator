@@ -12,31 +12,17 @@
 .claude/rust/parity/checks/contract_checks.rs	std::time::SystemTime::now()	1	record-only	CKG-013 SystemTime::now→nanos 계약 시험 scratch 폴더 이름 유일성
 .claude/rust/parity/src/main.rs	std::time::SystemTime::now()	1	record-only	CK-093 SystemTime::now→nanos
 .claude/rust/policy-audit/checks/contract_checks.rs	std::time::SystemTime::now()	1	record-only	CKG-002 SystemTime::now→nanos 계약 시험 scratch 폴더 이름 유일성
-.claude/rust/policy-audit/src/selftest.rs	std::time::SystemTime::now()	1	record-only	CK-014 SystemTime::now→subsec_nanos
 .claude/rust/policy-distribution/checks/contract_checks.rs	std::time::SystemTime::now()	1	record-only	CKG-009 SystemTime::now→nanos 계약 시험 scratch 폴더 이름 유일성
-.claude/rust/policy-distribution/checks/pure_goldens.rs	std::time::SystemTime::now()	1	record-only	CK-046 SystemTime::now→nanos
-.claude/rust/policy-distribution/src/checks.rs	std::time::SystemTime::now()	1	record-only	CK-039 SystemTime::now→nanos
 .claude/rust/policy-distribution/src/runner.rs	Instant::now()	2	runtime-fact	CK-042 Instant::now + 180 s child timeout
 .claude/rust/policy-gate/checks/contract_checks.rs	std::time::SystemTime::now()	1	record-only	CKG-014 SystemTime::now→nanos 계약 시험 scratch 폴더 이름 유일성
-.claude/rust/policy-gate/checks/golden_checks.rs	std::time::SystemTime::now()	1	record-only	CK-060 SystemTime::now→nanos
 .claude/rust/policy-gate/src/completion_gate.rs	std::time::Instant::now()	2	runtime-fact	CK-059 Instant::now + timeout_s deadline
 .claude/rust/policy-predicates/checks/contract_checks.rs	std::time::SystemTime::now()	1	record-only	CKG-015 SystemTime::now→nanos 계약 시험 scratch 폴더 이름 유일성
-.claude/rust/policy-predicates/checks/hint_checks.rs	std::time::SystemTime::now()	1	record-only	CK-068 SystemTime::now→nanos
-.claude/rust/policy-predicates/checks/predicate_checks.rs	std::time::SystemTime::now()	1	record-only	CK-067 SystemTime::now→nanos
-.claude/rust/policy-predicates/checks/tf_checks.rs	std::time::SystemTime::now()	1	record-only	CK-066 SystemTime::now→nanos
-.claude/rust/policy-predicates/src/support.rs	std::time::SystemTime::now()	1	record-only	CK-061 SystemTime::now→subsec_nanos
 .claude/rust/policy-predicates/src/support.rs	Instant::now()	1	runtime-fact	CK-062 Instant::now; elapsed > timeout → kill
 .claude/rust/policy-predicates/src/support.rs	.elapsed()	1	runtime-fact	CK-062 Instant::now; elapsed > timeout → kill
 .claude/rust/policy-publisher/checks/contract_checks.rs	std::time::SystemTime::now()	1	record-only	CKG-016 SystemTime::now→nanos 계약 시험 scratch 폴더 이름 유일성
-.claude/rust/policy-publisher/checks/golden_scenarios.rs	std::time::SystemTime::now()	1	record-only	CK-072 SystemTime::now→nanos
 .claude/rust/policy-publisher/src/publisher.rs	std::time::Instant::now()	1	runtime-fact	CK-070 Instant::now; elapsed >= secs → kill
 .claude/rust/policy-publisher/src/publisher.rs	.elapsed()	1	runtime-fact	CK-070 Instant::now; elapsed >= secs → kill
-.claude/rust/policy-publisher/src/selftest.rs	std::time::SystemTime::now()	1	record-only	CK-071 SystemTime::now→subsec_nanos
 .claude/rust/policy-selftest/checks/contract_checks.rs	std::time::SystemTime::now()	1	record-only	CKG-017 SystemTime::now→nanos 계약 시험 scratch 폴더 이름 유일성
-.claude/rust/policy-selftest/checks/golden_checks.rs	std::time::SystemTime::now()	1	record-only	CK-058 SystemTime::now→nanos
-.claude/rust/policy-selftest/checks/hint_suite_cases.rs	std::time::SystemTime::now()	1	record-only	CK-057 SystemTime::now→nanos
-.claude/rust/policy-selftest/src/hint_suite.rs	std::time::SystemTime::now()	1	record-only	CK-056 SystemTime::now→nanos
-.claude/rust/policy-selftest/src/tempdir.rs	std::time::SystemTime::now()	1	record-only	CK-055 SystemTime::now→nanos
 .claude/rust/py-boundary-guard/checks/contract_checks.rs	std::time::SystemTime::now()	1	record-only	CKG-018 SystemTime::now→nanos 계약 시험 scratch 폴더 이름 유일성
 .claude/rust/py-boundary-guard/src/bin/py_exec_trap.rs	std::time::SystemTime::now()	1	record-only	CK-088 SystemTime::now→UTC timestamp
 .claude/rust/role-contract/src/topology.rs	Instant::now()	2	runtime-fact	CK-073 Instant::now + GIT_TIMEOUT

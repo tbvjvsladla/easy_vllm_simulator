@@ -410,10 +410,11 @@ fn copy_file(src: &Path, dst: &Path) -> Result<(), PyError> {
 pub struct TempDir(pub PathBuf);
 impl TempDir {
     pub fn new(prefix: &str) -> std::io::Result<Self> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let base = std::env::temp_dir();
-        for attempt in 0..100u32 {
-            let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-            let p = base.join(format!("{prefix}{}{:x}{attempt}", std::process::id(), n));
+        for _ in 0..100u32 {
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let p = base.join(format!("{prefix}{}-{n}", std::process::id()));
             match fs::create_dir(&p) {
                 Ok(()) => {
                     let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o700));

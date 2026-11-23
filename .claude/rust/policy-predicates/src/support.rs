@@ -217,8 +217,7 @@ impl TempDir {
         let base = std::env::temp_dir();
         for _ in 0..100 {
             let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-            let p = base.join(format!("{}{}{:x}{:x}", prefix, std::process::id(), nanos, n));
+            let p = base.join(format!("{}{}-{}", prefix, std::process::id(), n));
             match fs::create_dir(&p) {
                 Ok(()) => return Ok(TempDir(p)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,

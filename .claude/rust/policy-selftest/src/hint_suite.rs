@@ -130,10 +130,11 @@ impl Drop for EnvScope {
 struct Td(PathBuf);
 impl Td {
     fn new(prefix: &str) -> R<Td> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let base = std::env::temp_dir();
-        for i in 0..1000u32 {
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-            let p = base.join(format!("{prefix}{}{nanos:x}{i}", std::process::id()));
+        for _ in 0..1000u32 {
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let p = base.join(format!("{prefix}{}-{n}", std::process::id()));
             if std::fs::create_dir(&p).is_ok() {
                 return Ok(Td(std::fs::canonicalize(&p).unwrap_or(p)));
             }

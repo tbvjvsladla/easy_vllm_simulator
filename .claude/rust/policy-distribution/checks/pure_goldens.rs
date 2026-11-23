@@ -73,9 +73,16 @@ impl Drop for Tree {
     }
 }
 fn frozen_tree(rev: &str, tag: &str) -> Tree {
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("vd-golden-rs-{tag}-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("vd-golden-rs-{tag}-{}-{n}", std::process::id()));
+        match std::fs::create_dir(&p) {
+            Ok(()) => break p,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("cannot create {}: {e}", p.display()),
+        }
+    };
     let r = repo();
     sh(&format!("git -C '{}' archive {rev} | tar -x -C '{}'", r.display(), dir.display()), &dir);
     sh("git init -q -b single-node . && git add -A", &dir);

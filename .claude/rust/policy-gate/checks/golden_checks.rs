@@ -25,10 +25,16 @@ fn copy_tree(src: &Path, dst: &Path) {
 }
 
 fn scratch(tag: &str) -> PathBuf {
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let p = std::env::temp_dir().join(format!("policy-gate-{tag}-{}-{n}", std::process::id()));
-    fs::create_dir_all(&p).unwrap();
-    fs::canonicalize(&p).unwrap()
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("policy-gate-{tag}-{}-{n}", std::process::id()));
+        match fs::create_dir(&p) {
+            Ok(()) => return fs::canonicalize(&p).unwrap(),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("cannot create {}: {e}", p.display()),
+        }
+    }
 }
 
 fn normalize(text: &str, tmp: &Path, repo: &Path) -> String {

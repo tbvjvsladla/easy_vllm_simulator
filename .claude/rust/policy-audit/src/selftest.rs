@@ -117,10 +117,11 @@ impl Drop for TempDir {
 }
 
 pub fn tempdir() -> std::io::Result<TempDir> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let base = std::env::temp_dir();
-    for n in 0..1000u32 {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-        let p = base.join(format!("policy-registry-sf-{}-{}-{n}", std::process::id(), nanos));
+    for _ in 0..1000u32 {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = base.join(format!("policy-registry-sf-{}-{n}", std::process::id()));
         match std::fs::create_dir(&p) {
             Ok(()) => return Ok(TempDir(p)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
