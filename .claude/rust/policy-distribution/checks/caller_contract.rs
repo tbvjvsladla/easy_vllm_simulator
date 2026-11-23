@@ -65,6 +65,46 @@ fn a_failing_checkout_is_exit_1_with_the_fail_report_on_stdout_and_in_json_out()
     assert_eq!(written.trim_end(), stdout.trim_end(), "--json-out holds the report printed on stdout");
 }
 
+fn launch(s: &Scratch, args: &[&str]) -> std::process::Output {
+    Command::new("bash")
+        .arg(s.0.join(LAUNCHER_REL))
+        .args(args)
+        .env("VERIFY_DISTRIBUTION_BIN", env!("CARGO_BIN_EXE_verify_distribution"))
+        .current_dir(&s.0)
+        .output()
+        .unwrap()
+}
+
+/// The command line (evs-rust-261122 c7, decision h11): `-h` is exit 0 with the help on stdout and stderr empty; a usage
+/// error (unknown option — the retired `--policy-as-of` included —, `--json-out` without its value, a stray positional,
+/// a value given to `--help`) is exit 2 with
+/// the message on stderr, nothing on stdout and no check run; `--json-out=PATH` is `--json-out PATH`. Texts not fixed.
+#[test]
+fn help_usage_errors_and_the_equals_form() {
+    let s = failing_checkout();
+    for args in [&["-h"][..], &["--help"]] {
+        let out = launch(&s, args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("--json-out"), "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
+    }
+    let retired: [&[&str]; 2] = [&["--policy-as-of", "2026-11-16"], &["--policy-as-of=2026-11-16"]];
+    for args in [&["--bogus"][..], &["--json-out"], &["extra"], &["--help=x"], &["--json-out", "a", "extra"]].into_iter().chain(retired) {
+        let out = launch(&s, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "", "{args:?}");
+        assert!(!out.stderr.is_empty(), "{args:?}");
+    }
+    let (a, b) = (s.0.join("a.json"), s.0.join("b.json"));
+    let eq = format!("--json-out={}", b.to_str().unwrap());
+    let x = launch(&s, &["--json-out", a.to_str().unwrap()]);
+    let y = launch(&s, &[eq.as_str()]);
+    assert_eq!(x.status.code(), Some(1));
+    assert_eq!(y.status.code(), Some(1));
+    assert_eq!(x.stdout, y.stdout);
+    assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap());
+}
+
 /// The report's `checks` names in report order for the failing checkout: a closed list, so adding, dropping or
 /// reordering a check is a change to this test. A full checkout adds the checks whose inputs exist (the `sub_*` group
 /// stands as one `sub_relocation_contract` here). `shipped_python_has_no_bare_assert` is gone with the `.py` scan (no

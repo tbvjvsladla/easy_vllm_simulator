@@ -5,8 +5,10 @@ distribution). Entry: `bash .claude/policies/runtime/verify_distribution.sh [--j
 (native binary `target/release/verify_distribution`, built by `terraforming_node/scripts/build_rust_packages.sh`; a
 missing binary is exit 2 with build guidance, never a Python start).
 
-Check names and order, the report (`json.dumps(indent=2, ensure_ascii=False)` key order), exit codes (0 PASS · 1 FAIL ·
-2 usage) and usage/help/error text (argparse, default 80 columns) follow the original, with these differences: the
+The command line is a `clap` command (evs-rust-261122 c7): help and usage-error texts are clap's and `--json-out` is not
+abbreviated; `checks/caller_contract.rs` fixes `-h` exit 0, usage errors exit 2 on stderr and `--json-out=PATH`.
+Check names and order, the report (`json.dumps(indent=2, ensure_ascii=False)` key order) and exit codes (0 PASS · 1 FAIL ·
+2 usage) follow the original, with these differences: the
 checks `verdict_clock_scan` (`verdict_clock_scan.sh check --repo .`) and `verdict_clock_scan_selftest` (`--self-test`),
 both expecting 0, run right after `inline_python_scan`; the policy audit runs as
 `policy_registry.sh verify --repo-root <repo>` and the report has no `policy_as_of`; usage and help have no
