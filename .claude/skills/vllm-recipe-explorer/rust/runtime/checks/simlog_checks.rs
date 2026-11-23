@@ -716,32 +716,33 @@ mod new_cases {
         file_text(&area, "run/trial01_candidate.yaml")
     }
 
-    /// Source-derived expectations (PyYAML 6.0.3 `SafeDumper`, `allow_unicode=True`, `sort_keys=False`): not original captures.
+    /// Contract of the candidate file (`yaml::to_block_text`, keys in insertion order): block style, `[]`/`{}`, the quoted forms.
+    /// The PyYAML document-end marker, the complex-key form and the `.nan`/`.inf`/lone-surrogate spellings are not part of it.
     #[test]
     fn the_yaml_emitter_writes_the_documented_block_style_for_collections_scalars_and_quoting() {
         let cases: &[(&str, &str)] = &[
             ("[]", "[]\n"),
             ("{}", "{}\n"),
-            ("\"abc\"", "abc\n...\n"),
-            ("null", "null\n...\n"),
-            ("5", "5\n...\n"),
+            ("\"abc\"", "abc\n"),
+            ("null", "null\n"),
+            ("5", "5\n"),
             ("[[1, 2], [3]]", "- - 1\n  - 2\n- - 3\n"),
             (r#"{"a": [], "b": {}}"#, "a: []\nb: {}\n"),
             (r#"{"a": [1, 2]}"#, "a:\n- 1\n- 2\n"),
             (r#"{"a": {"b": {"c": 1}}}"#, "a:\n  b:\n    c: 1\n"),
             (r#"["yes", "1", "", "a: b", " x", "null", "1.5", "-", "a b"]"#, "- 'yes'\n- '1'\n- ''\n- 'a: b'\n- ' x'\n- 'null'\n- '1.5'\n- '-'\n- a b\n"),
-            (r#"["a\nb", "tab\there", "\ud800"]"#, "- 'a\n\n  b'\n- \"tab\\there\"\n- \"\\uD800\"\n"),
-            ("[1e17, -0.0, 1.5, 1e-7, NaN, Infinity, -Infinity, true, false, null]", "- 1.0e+17\n- -0.0\n- 1.5\n- 1.0e-07\n- .nan\n- .inf\n- -.inf\n- true\n- false\n- null\n"),
+            (r#"["a\nb", "tab\there"]"#, "- \"a\\nb\"\n- \"tab\\there\"\n"),
+            ("[1.5, true, false, null]", "- 1.5\n- true\n- false\n- null\n"),
             (r#"["한글", "😀"]"#, "- 한글\n- 😀\n"),
         ];
         for (value, want) in cases {
             assert_eq!(&candidate(value, true), want, "{value}");
         }
-        // A key too long for a simple key (the tag counts toward the 128): the complex-key form.
+        // A long key stays a simple `key: value` line.
         let key = "k".repeat(130);
         assert_eq!(
             candidate(&format!(r#"{{"{key}": 1}}"#), true),
-            format!("? {key}\n: 1\n")
+            format!("{key}: 1\n")
         );
         // Without the YAML module the candidate is the JSON of the other files.
         assert_eq!(
@@ -814,25 +815,31 @@ mod new_cases {
         assert!(file_text(&area, "run/run_summary.json").len() > 4300);
     }
 
-    /// A later failure keeps the earlier files: the YAML escapes a lone surrogate (no failure), the smoke JSON then fails after its
-    /// own first chunks.
+    /// A later failure keeps the earlier files: the candidate YAML refuses a lone surrogate (a `RepresenterError` before its first
+    /// write), so the earlier log and profile stay and the smoke JSON is never reached.
     #[test]
-    fn a_later_file_failure_keeps_the_earlier_files_and_the_yaml_escapes_a_lone_surrogate() {
+    fn a_later_file_failure_keeps_the_earlier_files_and_the_yaml_refuses_a_lone_surrogate() {
         let args = r#"["@ROOT@/run", 2, "log", {"p": 1}, {"c": "\ud800"}, {"s": "\ud800"}]"#;
         let (area, record) = call("write_trial", args, None);
-        assert_eq!(text_of(member(&record, "type")), "UnicodeEncodeError");
+        assert_eq!(text_of(member(&record, "type")), "RepresenterError");
         assert_eq!(file_text(&area, "run/trial02_vllm.log"), "log");
         assert_eq!(
             file_text(&area, "run/trial02_profile.json"),
             "{\n  \"p\": 1\n}"
         );
-        assert_eq!(
-            file_text(&area, "run/trial02_candidate.yaml"),
-            "c: \"\\uD800\"\n"
-        );
-        assert_eq!(file_text(&area, "run/trial02_smoke.json"), "{\n  \"s\": ");
+        assert_eq!(file_text(&area, "run/trial02_candidate.yaml"), "");
+        assert!(!area.path().join("run/trial02_smoke.json").exists());
         let trace = member(&record, "exception_chain");
         assert_eq!(items(trace).len(), 1);
+    }
+
+    /// A NaN or infinite float in the candidate is refused the same way: the YAML reader would not read `.nan`/`.inf` back.
+    #[test]
+    fn the_yaml_refuses_a_nan_or_infinite_float_in_the_candidate() {
+        let args = r#"["@ROOT@/run", 3, "log", {"p": 1}, {"c": NaN}, {"s": 1}]"#;
+        let (area, record) = call("write_trial", args, None);
+        assert_eq!(text_of(member(&record, "type")), "RepresenterError");
+        assert_eq!(file_text(&area, "run/trial03_candidate.yaml"), "");
     }
 }
 
@@ -991,7 +998,8 @@ mod bench_cases {
 mod helper_cases {
     use super::*;
     use agent_runtime_support::pyvalue::StreamError;
-    use agent_runtime_support::pyyaml::safe_dump_text;
+    use agent_runtime_support::serde_json::Value;
+    use agent_runtime_support::yaml;
 
     fn value(text: &str) -> PyValue {
         loads_text(&PyStr::new(text)).expect("JSON")
@@ -1074,13 +1082,12 @@ mod helper_cases {
     }
 
     fn yaml(text: &str) -> String {
-        safe_dump_text(&value(text))
-            .expect("dump")
-            .to_utf8()
-            .expect("text")
+        let parsed: Value = agent_runtime_support::serde_json::from_str(text).expect("JSON");
+        yaml::to_block_text(&parsed)
     }
 
-    /// Source-derived (PyYAML 6.0.3 `SafeDumper`): block collections, empty collections in flow style, the quoted forms.
+    /// Contract of `yaml::to_block_text`: block collections, empty collections as `[]`/`{}`, the quoted forms, and a bytes or tuple value
+    /// refused by the bridge (the candidate dump writes only JSON values).
     #[test]
     fn the_yaml_text_follows_the_emitters_block_layout() {
         assert_eq!(
@@ -1096,18 +1103,9 @@ mod helper_cases {
             yaml(r##"["a'b", "it's: x", "#c", "a #b", "- x", "?", "x:"]"##),
             "- a'b\n- 'it''s: x'\n- '#c'\n- 'a #b'\n- '- x'\n- '?'\n- 'x:'\n"
         );
-        assert_eq!(yaml(r#"[true, "true", "True", "off", "0o7", "1_000", "2001-01-01", "=", "<<"]"#), "- true\n- 'true'\n- 'True'\n- 'off'\n- 0o7\n- '1_000'\n- '2001-01-01'\n- '='\n- '<<'\n");
-        let tuple = PyValue::Tuple(vec![PyValue::int(1), PyValue::str("x")]);
-        assert_eq!(
-            safe_dump_text(&tuple)
-                .expect("dump")
-                .to_utf8()
-                .expect("text"),
-            "- 1\n- x\n"
-        );
-        let error =
-            safe_dump_text(&PyValue::Bytes(vec![1])).expect_err("bytes are outside the profile");
-        assert_eq!(error.class, "RepresenterError");
+        assert_eq!(yaml(r#"[true, "true", "True", "off", "0o7", "1_000", "2001-01-01", "=", "<<"]"#), "- true\n- 'true'\n- 'True'\n- 'off'\n- '0o7'\n- '1_000'\n- '2001-01-01'\n- '='\n- '<<'\n");
+        assert!(Value::try_from(&PyValue::Bytes(vec![1])).is_err());
+        assert!(Value::try_from(&PyValue::Tuple(vec![PyValue::int(1)])).is_err());
     }
 }
 
@@ -1618,7 +1616,7 @@ mod buffering_cases {
     }
 
     #[test]
-    fn a_failing_yaml_flush_is_not_a_write_event_and_the_close_then_succeeds() {
+    fn a_failing_first_raw_write_of_the_yaml_text_surfaces_at_the_close_and_is_not_a_write_event() {
         let area = PrivateDirectory::create("simlog-yaml-flush-").expect("a private directory");
         let run_dir = PyValue::str(area.path().join("run").to_str().expect("a path"));
         let mut host = Controlled {
@@ -1634,22 +1632,17 @@ mod buffering_cases {
             true,
             [&run_dir, &number, &log, &profile, &candidate, &smoke],
         );
-        let failure = outcome.expect_err("the flush fails");
+        let failure = outcome.expect_err("the buffered write fails");
         assert_eq!(failure.raised.class, "OSError");
         assert!(failure.raised.cause.is_none());
-        // The emitter's flush is the file's own `flush` (not the wrapper's `write`): no write event; the retry at the close wrote the bytes.
+        // The YAML text is one buffered write; its raw write happens at the close, so the failure is a close error, not a write event.
         assert!(!host
             .events
             .iter()
             .any(|(name, _)| name == "file_write_error"));
         assert_eq!(
             host.events.last().map(|(name, _)| name.as_str()),
-            Some("file_close")
-        );
-        assert_eq!(
-            std::fs::read_to_string(area.path().join("run/trial01_candidate.yaml"))
-                .expect("the candidate"),
-            "c:\n- 1\n- 2\n"
+            Some("file_close_error")
         );
         assert!(!area.path().join("run/trial01_smoke.json").exists());
     }

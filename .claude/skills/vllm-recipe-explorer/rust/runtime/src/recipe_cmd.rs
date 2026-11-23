@@ -21,7 +21,7 @@ use crate::rank_recipes::{auto_candidates, rank, render_report};
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use agent_runtime_support::pyyaml;
+use agent_runtime_support::yaml;
 use num_bigint::BigInt;
 use std::process::Command;
 
@@ -158,8 +158,12 @@ fn is_true(value: &PyValue) -> bool {
     matches!(value.peel(), PyValue::Bool(true))
 }
 
-fn yaml_failure(error: pyyaml::YamlError) -> Failure {
-    Failure::with_message(error.class, error.message)
+fn yaml_failure(error: yaml::YamlError) -> Failure {
+    Failure::new("YAMLError", &error.to_string())
+}
+
+fn load_yaml(bytes: &[u8]) -> Result<PyValue, Failure> {
+    yaml::from_slice(bytes).map(|value| PyValue::from(&value)).map_err(yaml_failure)
 }
 
 fn empty_dict() -> PyValue {
@@ -175,7 +179,7 @@ fn read_manifest(root: &PyStr) -> Step<(PyValue, PyStr)> {
     if !is_file(&path) {
         return Ok((empty_dict(), path));
     }
-    let loaded = read_bytes(&path).and_then(|bytes| pyyaml::safe_load(&bytes, &path).map_err(yaml_failure));
+    let loaded = read_bytes(&path).and_then(|bytes| load_yaml(&bytes));
     match loaded {
         Ok(PyValue::None) => Ok((empty_dict(), path)),
         Ok(value) => Ok((value, path)),
@@ -359,7 +363,7 @@ fn load_config(path: &PyStr) -> Step<PyValue> {
     if !is_file(path) {
         return Err(die_py(1, Message::new().lit("config 파일 없음: ").text(path).done()));
     }
-    let loaded = read_bytes(path).and_then(|bytes| pyyaml::safe_load(&bytes, path).map_err(yaml_failure));
+    let loaded = read_bytes(path).and_then(|bytes| load_yaml(&bytes));
     match loaded {
         Ok(PyValue::None) => Ok(empty_dict()),
         Ok(value) => match value.peel() {

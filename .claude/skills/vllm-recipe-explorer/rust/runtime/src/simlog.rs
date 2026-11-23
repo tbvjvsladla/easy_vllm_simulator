@@ -13,8 +13,8 @@
 //! number; an earlier file or the beginning of a failed one stays. `json.dump` writes the chunks of the pure-Python encoder one by one
 //! (see `PyValue::json_dump_chunks`), so what a file holds when a chunk cannot be encoded as UTF-8 (a lone surrogate) is every chunk
 //! before it; a text file's `write` encodes its chunk first, so the failing chunk is not written and the bytes of the earlier ones are
-//! flushed when the file is closed. `yaml.safe_dump` fails (if at all) before its first write, and the YAML it writes never needs the
-//! encoding to fail (every character it cannot write is escaped), so its text is written as one piece.
+//! flushed when the file is closed. The candidate YAML is rendered whole by `yaml::to_block_text` before any write, and the text it
+//! writes never needs the encoding to fail (every character it cannot write is escaped), so it is written as one piece.
 //!
 //! Observation: every file-system step is the real one; a [`Host`] may be told about them (the checks' control record), and production
 //! passes one that is not interested. Nothing here selects a provider or looks anything up.
@@ -27,7 +27,8 @@ use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pycall::{required, Param, Signature};
 use agent_runtime_support::pystr::{EncodeFailure, PyStr};
 use agent_runtime_support::pyvalue::{DumpError, PyDict, PyValue, StreamError};
-use agent_runtime_support::pyyaml::{safe_dump_pieces, Piece};
+use agent_runtime_support::serde_json::Value;
+use agent_runtime_support::yaml;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
@@ -732,20 +733,10 @@ pub fn write_trial(
     let candidate_path = named("_candidate.yaml");
     with_text(host, &candidate_path, false, |host, file| {
         if yaml_enabled {
-            let pieces = safe_dump_pieces(candidate).map_err(|error| {
-                let module = match error.class {
-                    "RepresenterError" => "yaml.representer",
-                    _ => "builtins",
-                };
-                thrown(Raised::new(error.class, module, error.message))
+            let value = Value::try_from(candidate).map_err(|error| {
+                thrown(Raised::new("RepresenterError", "yaml.representer", PyStr::new(&error.to_string())))
             })?;
-            for piece in pieces {
-                match piece {
-                    Piece::Write(text) => file.write_text(host, &text)?,
-                    Piece::Flush => file.flush()?,
-                }
-            }
-            Ok(())
+            file.write_text(host, &PyStr::new(&yaml::to_block_text(&value)))
         } else {
             dump_json(host, file, candidate)
         }
