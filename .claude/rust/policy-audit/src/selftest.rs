@@ -2,7 +2,8 @@
 
 use crate::arch::{slave_forward_groups, smoke_forwards_image_identity, COMPOSE_MULTI_TEMPLATE_REL, SLAVE_FORWARD_REL};
 use crate::registry::evaluate_lifecycle;
-use agent_runtime_support::pyjson;
+use crate::value::ReprExt;
+use agent_runtime_support::serde_json::{self, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -33,13 +34,13 @@ fn fixture(pid: &str, bad: bool) -> String {
 }
 
 pub fn self_test(repo: &Path) -> i32 {
-    let ok = pyjson::loads(&fixture("SELFTEST_OK", false)).unwrap();
+    let ok: Value = serde_json::from_str(&fixture("SELFTEST_OK", false)).unwrap();
     let v = evaluate_lifecycle(&ok, repo, None);
     if !v.is_empty() {
         let dicts: Vec<String> = v.iter().map(|x| x.to_dict().repr()).collect();
         return fail(format!("self-test OK fixture unexpectedly flagged: [{}]", dicts.join(", ")));
     }
-    let bad = pyjson::loads(&fixture("SELFTEST_BAD", true)).unwrap();
+    let bad: Value = serde_json::from_str(&fixture("SELFTEST_BAD", true)).unwrap();
     let v = evaluate_lifecycle(&bad, repo, None);
     let codes: BTreeSet<String> = v.iter().map(|x| x.reason_code.clone()).collect();
     let expected = ["LAZY_REMOVE_WHEN"];

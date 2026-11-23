@@ -15,10 +15,8 @@ impl Drop for Scratch {
 }
 
 fn scratch(tag: &str) -> Scratch {
-    let n = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let p = std::env::temp_dir().join(format!(
         "policy-audit-contract-{tag}-{}-{n}",
         std::process::id()
@@ -246,6 +244,36 @@ fn registry_usage_and_input_errors_are_exit_2() {
 
 /// A scratch tree holding a copy of the harness launcher and stub stage launchers that log `<name> <argv>` to `$HV_LOG`
 /// and exit `$RC_<NAME>` (default 0).
+/// What a caller reads of an unreadable registry is the exit code and the reason code; the parser's and the decoder's own
+/// message text is not part of the surface (the frozen goldens PA-in-reg-{badjson,bom,empty,utf8} carry CPython's wording).
+/// NaN and Infinity are not JSON and are refused like any other syntax error.
+#[test]
+fn registry_unreadable_inputs_keep_exit_2_and_their_reason_code() {
+    let s = scratch("unreadable");
+    std::fs::write(s.0.join("bom.json"), b"\xef\xbb\xbf{}").unwrap();
+    write(&s.0.join("empty.json"), "");
+    std::fs::write(s.0.join("latin.json"), b"\xff{}").unwrap();
+    write(&s.0.join("nan.json"), "{\"policies\": [], \"x\": NaN}");
+    write(&s.0.join("inf.json"), "{\"policies\": [], \"x\": Infinity}");
+    write(&s.0.join("trailing.json"), "{} {}");
+    let rows: [(&str, &str); 6] = [
+        ("bom.json", "REGISTRY_INVALID_JSON"),
+        ("empty.json", "REGISTRY_INVALID_JSON"),
+        ("latin.json", "REGISTRY_INVALID_UTF8"),
+        ("nan.json", "REGISTRY_INVALID_JSON"),
+        ("inf.json", "REGISTRY_INVALID_JSON"),
+        ("trailing.json", "REGISTRY_INVALID_JSON"),
+    ];
+    for (file, code) in rows {
+        let out = registry(&s.0, &["verify", "--registry", file]);
+        assert_eq!(out.status.code(), Some(2), "{file}");
+        let doc = envelope(&out);
+        assert_eq!(codes(&doc), [code], "{file}");
+        let message = doc.at("violations").arr().unwrap()[0].at("message").str().unwrap().to_string();
+        assert!(message.contains(file), "{file}: the message names the file: {message}");
+    }
+}
+
 fn harness_tree(tag: &str) -> Scratch {
     let s = scratch(tag);
     let l = s.0.join(HARNESS_REL);

@@ -1,16 +1,15 @@
 //! `scan_policy_citations` / `citation_violations` against the original's answers (checks/data/citations.json, captured by
 //! checks/capture_citations.sh [retired with the originals · frozen · plan_26111717]). No Python runs here.
 
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::{self, Value};
 use policy_audit::value::{as_str, get, list};
 use std::path::Path;
 
 #[test]
 fn citations_equal_the_original() {
     let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/citations.json")).unwrap();
-    let cases = pyjson::loads(&text).unwrap();
-    let registry = pyjson::loads(r#"{"policies": [{"policy_id": "KNOWN", "status": "active"}, {"policy_id": "OLD", "status": "retired"}, "junk"]}"#).unwrap();
+    let cases: Value = serde_json::from_str(&text).unwrap();
+    let registry: Value = serde_json::from_str(r#"{"policies": [{"policy_id": "KNOWN", "status": "active"}, {"policy_id": "OLD", "status": "retired"}, "junk"]}"#).unwrap();
     let mut n = 0;
     for case in list(&cases).unwrap() {
         let t = as_str(get(case, "text")).unwrap();
@@ -19,10 +18,7 @@ fn citations_equal_the_original() {
             .iter()
             .map(|pair| {
                 let l = list(pair).unwrap();
-                let line = match &l[0] {
-                    PyValue::Int(i) => i.to_string().parse().unwrap(),
-                    _ => panic!(),
-                };
+                let line = l[0].as_u64().expect("line number") as usize;
                 (line, as_str(&l[1]).unwrap())
             })
             .collect();

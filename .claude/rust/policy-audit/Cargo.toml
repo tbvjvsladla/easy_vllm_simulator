@@ -49,8 +49,6 @@ path = "checks/evidence_kinds_checks.rs"
 [dependencies]
 agent-runtime-support = { path = "../runtime-support" }
 upstream-runtime = { path = "../../skills/upstream-version-watch/rust/runtime" }
-num-bigint = "0.4"
-num-traits = "0.2"
 fancy-regex = { version = "=0.19.2", default-features = false, features = ["std", "unicode", "perf"] }
 sha2 = "=0.10.9"
 libc = "=0.2.191"

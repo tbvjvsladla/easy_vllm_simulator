@@ -4,7 +4,7 @@
 
 use crate::registry::{read_text, resolve_evidence_path, safe_load_json_object, Violation};
 use crate::value::*;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::Value;
 use fancy_regex::Regex;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -47,7 +47,7 @@ pub fn smoke_forwards_image_identity(smoke: &str) -> bool {
     smoke.contains("SF=\"$SDIR/slave_forward.sh\"") && smoke.contains("--cell-env \"$EF\"") && imgvars.contains("\"$SF\" prefix --group image_identity")
 }
 
-fn str_of(v: &PyValue) -> Option<String> {
+fn str_of(v: &Value) -> Option<String> {
     as_str(v)
 }
 
@@ -107,7 +107,7 @@ pub fn arch_variant_contract_violations(repo_root: &Path) -> Vec<Violation> {
     let smoke = read_text(&repo_root.join(smoke_rel)).unwrap_or_default();
     let mut sf_state: Option<Result<Vec<String>, String>> = None;
 
-    let validate_bound_artifact = |out: &mut Vec<Violation>, name: &str, item: &PyValue, field: &str, kind: &str, pfx: &str| {
+    let validate_bound_artifact = |out: &mut Vec<Violation>, name: &str, item: &Value, field: &str, kind: &str, pfx: &str| {
         let pointer = get(item, field);
         let pointer_ok = dict(pointer).map_or(false, |d| keys(d) == vec!["path".to_string()]);
         if !pointer_ok {
@@ -152,7 +152,7 @@ pub fn arch_variant_contract_violations(repo_root: &Path) -> Vec<Violation> {
                 format!("{pfx}.{field}.path"),
             );
         }
-        let expected: Vec<(&str, PyValue)> = vec![
+        let expected: Vec<(&str, Value)> = vec![
             ("kind", s(kind)),
             ("result", s("PASS")),
             ("variant_id", get(item, "variant_id").clone()),
@@ -209,7 +209,7 @@ pub fn arch_variant_contract_violations(repo_root: &Path) -> Vec<Violation> {
         }
         if kind == "arch_variant_regression" {
             let models = get(&artifact, "existing_models");
-            let ok = matches!(models.peel(), PyValue::List(l) if !l.is_empty() && l.iter().all(nonblank_str));
+            let ok = matches!(models, Value::Array(l) if !l.is_empty() && l.iter().all(nonblank_str));
             if !ok {
                 fail(
                     out,
@@ -221,7 +221,7 @@ pub fn arch_variant_contract_violations(repo_root: &Path) -> Vec<Violation> {
         }
     };
 
-    let validate_candidate_evidence = |out: &mut Vec<Violation>, name: &str, item: &PyValue, pfx: &str| {
+    let validate_candidate_evidence = |out: &mut Vec<Violation>, name: &str, item: &Value, pfx: &str| {
         let fail = |out: &mut Vec<Violation>, code: &str, message: String, path: String| {
             out.push(Violation::new(code, message).pid(&s("ARCH_WALL_VARIANT_LADDER")).path_s(path));
         };
@@ -249,7 +249,7 @@ pub fn arch_variant_contract_violations(repo_root: &Path) -> Vec<Violation> {
             );
         }
         let logs = get(pointer, "stock_infeasible_testlogs");
-        let logs_ok = matches!(logs.peel(), PyValue::List(l) if !l.is_empty()
+        let logs_ok = matches!(logs, Value::Array(l) if !l.is_empty()
             && l.iter().all(|e| str_of(e).map_or(false, |t| full(r"docs/testlog/testlog_\d{8}(?:_\d{2}_\d{2})?_[^/]+\.md", &t))));
         if !logs_ok {
             fail(
@@ -261,7 +261,7 @@ pub fn arch_variant_contract_violations(repo_root: &Path) -> Vec<Violation> {
         }
     };
 
-    let mut validate_build_patch_selectors = |out: &mut Vec<Violation>, name: &str, selectors: &PyValue, pfx: &str| {
+    let mut validate_build_patch_selectors = |out: &mut Vec<Violation>, name: &str, selectors: &Value, pfx: &str| {
         let fail = |out: &mut Vec<Violation>, code: &str, message: String, path: String| {
             out.push(Violation::new(code, message).pid(&s("ARCH_WALL_VARIANT_LADDER")).path_s(path));
         };
@@ -357,7 +357,7 @@ pub fn arch_variant_contract_violations(repo_root: &Path) -> Vec<Violation> {
         }
     };
 
-    let validate_port_manifest = |out: &mut Vec<Violation>, name: &str, pm: &PyValue, pfx: &str| {
+    let validate_port_manifest = |out: &mut Vec<Violation>, name: &str, pm: &Value, pfx: &str| {
         let fail = |out: &mut Vec<Violation>, code: &str, message: String, path: String| {
             out.push(Violation::new(code, message).pid(&s("ARCH_WALL_VARIANT_LADDER")).path_s(path));
         };
@@ -402,22 +402,22 @@ pub fn arch_variant_contract_violations(repo_root: &Path) -> Vec<Violation> {
                 }
             }
         }
-        let files_ok = matches!(get(pm, "files").peel(), PyValue::Int(i) if *i > num_bigint::BigInt::from(0));
+        let files_ok = matches!(get(pm, "files"), Value::Number(n) if !n.is_f64() && n.as_f64().is_some_and(|f| f > 0.0));
         if !files_ok {
             fail(out, "ARCH_VARIANT_PORT_MANIFEST_INVALID", format!("{} port_manifest.files must be a positive integer file count", r(name)), format!("{pfx}.port_manifest.files"));
         }
     };
 
     let metadata_keys = ["_note", "_deprecation_0.24.0"];
-    let mut promoted: Vec<(String, PyValue)> = Vec::new();
-    let mut candidates: Vec<(String, PyValue)> = Vec::new();
+    let mut promoted: Vec<(String, Value)> = Vec::new();
+    let mut candidates: Vec<(String, Value)> = Vec::new();
     let mut all_tagged: Vec<(String, String)> = Vec::new();
     let allowed_entry_fields = [
         "variant_id", "architecture", "vllm_repo", "vllm_ref", "tag", "image_tag", "track", "evidence", "status", "regression_evidence", "build_patch_selectors",
         "port_manifest",
     ];
-    for (name_ps, item) in vd.iter() {
-        let name = name_ps.to_utf8().unwrap_or_default();
+    for (name, item) in vd.iter() {
+        let name = name.clone();
         if name.starts_with('_') {
             if !metadata_keys.contains(&name.as_str()) || !nonblank_str(item) {
                 fail(&mut out, "ARCH_VARIANT_METADATA_KEY_INVALID", format!("{} is not an allowlisted scalar metadata key", r(&name)), format!("{LEDGER}.source_build_variants.{name}"));
@@ -484,8 +484,8 @@ pub fn arch_variant_contract_violations(repo_root: &Path) -> Vec<Violation> {
         }
         let selectors = get(item, "build_patch_selectors").clone();
         let port_manifest = get(item, "port_manifest").clone();
-        let has_selectors = !matches!(selectors.peel(), PyValue::None);
-        let has_pm = !matches!(port_manifest.peel(), PyValue::None);
+        let has_selectors = !matches!(selectors, Value::Null);
+        let has_pm = !matches!(port_manifest, Value::Null);
         let vref = field_or_empty("vllm_ref").unwrap_or_default();
         let ref_is_sha = full(r"[0-9a-f]{40}", &vref);
         if port_track {

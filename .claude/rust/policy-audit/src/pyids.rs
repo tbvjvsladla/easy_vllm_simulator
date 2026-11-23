@@ -8,8 +8,7 @@
 //! not detected (evidence files are importable modules). The answers equal the original's on every `.py` of the
 //! repository (golden `checks/data/assertion_ids.json`).
 
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::{self, Value};
 use fancy_regex::Regex;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -47,8 +46,19 @@ pub fn py_strip(s: &str) -> &str {
     s.trim_matches(is_py_space)
 }
 
+/// Python's whitespace: the Unicode White_Space characters plus the four information separators U+001C..U+001F.
 pub fn is_py_space(c: char) -> bool {
-    agent_runtime_support::pystr::is_python_space(c as u32)
+    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
+}
+
+/// `open(path, encoding="utf-8").read()` on bytes: strict UTF-8, then universal newlines (`\r\n` and `\r` become `\n`).
+/// The error is Rust's `Utf8Error` text.
+pub fn decode_file_text(bytes: &[u8]) -> Result<String, std::str::Utf8Error> {
+    let text = std::str::from_utf8(bytes)?;
+    if !text.contains('\r') {
+        return Ok(text.to_string());
+    }
+    Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
 /// `open(path, encoding="utf-8").read()`; `None` = OSError/UnicodeError.
@@ -58,8 +68,7 @@ fn read_text(path: &Path) -> Option<String> {
 }
 
 pub fn read_text_bytes(bytes: &[u8]) -> Option<String> {
-    let text = pyjson::decode_file_text(bytes).ok()?;
-    text.to_utf8()
+    decode_file_text(bytes).ok()
 }
 
 fn re(pattern: &str) -> Regex {
@@ -299,8 +308,8 @@ fn raw_string_open(b: &[u8], start: usize) -> Option<(usize, usize)> {
 /// `_json_assertion_ids`: the top-level keys of a JSON object file (`safe_load_json_object` failures -> None).
 pub fn json_ids_bytes(bytes: &[u8]) -> Option<Ids> {
     let text = std::str::from_utf8(bytes).ok()?;
-    match pyjson::loads(text) {
-        Ok(PyValue::Dict(d)) => Some(d.iter().map(|(k, _)| k.to_utf8().unwrap_or_default()).collect()),
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(d)) => Some(d.keys().cloned().collect()),
         _ => None,
     }
 }

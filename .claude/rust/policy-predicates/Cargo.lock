@@ -375,8 +375,6 @@ dependencies = [
  "agent-runtime-support",
  "fancy-regex",
  "libc",
- "num-bigint",
- "num-traits",
  "sha2",
  "upstream-runtime",
 ]

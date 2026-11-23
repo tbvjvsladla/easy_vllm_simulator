@@ -4,9 +4,8 @@
 use crate::argparse::{Exit, Opt, Parser};
 use crate::pathutil;
 use crate::registry::*;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use num_bigint::BigInt;
+use agent_runtime_support::json;
+use agent_runtime_support::serde_json::{Map, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -55,14 +54,14 @@ pub fn parser(prog: &str) -> Parser {
     }
 }
 
+/// The stable envelope, indent 2, keys in this (sorted) order. Non-ASCII text is written as UTF-8.
 pub fn envelope(violations: &[Violation], exit_code: i64) -> String {
-    let mut d = PyDict::new();
-    d.insert(PyStr::new("exit_code"), PyValue::Int(BigInt::from(exit_code)));
-    d.insert(PyStr::new("schema_version"), PyValue::Int(BigInt::from(ENVELOPE_SCHEMA_VERSION)));
-    d.insert(PyStr::new("violation_count"), PyValue::Int(BigInt::from(violations.len())));
-    d.insert(PyStr::new("violations"), PyValue::List(violations.iter().map(|v| v.to_dict()).collect()));
-    let text = PyValue::Dict(d).dumps_indented(2).unwrap_or_default();
-    text.to_utf8().unwrap_or_else(|| String::from_utf8_lossy(&text.to_surrogateescape_bytes().unwrap_or_default()).into_owned())
+    let mut d = Map::new();
+    d.insert("exit_code".into(), Value::from(exit_code));
+    d.insert("schema_version".into(), Value::from(ENVELOPE_SCHEMA_VERSION));
+    d.insert("violation_count".into(), Value::from(violations.len()));
+    d.insert("violations".into(), Value::Array(violations.iter().map(|v| v.to_dict()).collect()));
+    json::pretty(&Value::Object(d))
 }
 
 fn emit(violations: &[Violation], exit_code: i64) -> i32 {
@@ -78,9 +77,9 @@ fn resolve_arg(v: Option<&str>) -> Option<PathBuf> {
 
 struct Inputs {
     repo_root: PathBuf,
-    doc: PyValue,
-    schema: PyValue,
-    claim_bindings: PyValue,
+    doc: Value,
+    schema: Value,
+    claim_bindings: Value,
 }
 
 fn load_inputs(sub: &crate::argparse::Parsed, repo: &Path) -> Result<Inputs, i32> {

@@ -4,8 +4,7 @@
 //! digest, the h6 / h7 marks of the tracked registry, and the key lines of `--help`.
 //! Every fixture is built inside the test (in memory or in a scratch git repo); no frozen golden is read or changed.
 
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::{self, Map, Value};
 use policy_audit::{evaluate_lifecycle, safe_load_json_object, schema_violations};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -15,7 +14,7 @@ fn repo() -> PathBuf {
     std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")).unwrap()
 }
 
-fn schema() -> PyValue {
+fn schema() -> Value {
     safe_load_json_object(&repo().join(".claude/schemas/policy-registry.schema.json"), "SCHEMA").expect("tracked schema")
 }
 
@@ -41,8 +40,8 @@ fn e2e(reference: &str) -> String {
 }
 
 /// A one-policy, one-clause version-4 registry: `allowed` is the JSON array of admitted kinds, `evidence` the entries.
-fn registry(allowed: &str, evidence: &[String]) -> PyValue {
-    pyjson::loads(&registry_text(allowed, evidence)).expect("fixture JSON")
+fn registry(allowed: &str, evidence: &[String]) -> Value {
+    serde_json::from_str(&registry_text(allowed, evidence)).expect("fixture JSON")
 }
 
 fn registry_text(allowed: &str, evidence: &[String]) -> String {
@@ -56,8 +55,8 @@ fn registry_text(allowed: &str, evidence: &[String]) -> String {
     )
 }
 
-fn bindings(entries: &str) -> PyValue {
-    pyjson::loads(&format!(r#"{{"schema_version": 1, "bindings": {{{entries}}}}}"#)).expect("bindings JSON")
+fn bindings(entries: &str) -> Value {
+    serde_json::from_str(&format!(r#"{{"schema_version": 1, "bindings": {{{entries}}}}}"#)).expect("bindings JSON")
 }
 
 fn bind_file(path: &str, id: &str) -> String {
@@ -65,7 +64,7 @@ fn bind_file(path: &str, id: &str) -> String {
 }
 
 /// Reason codes of the whole verification the CLI does: the schema shape first, then the lifecycle.
-fn codes(doc: &PyValue, cb: &PyValue) -> Vec<String> {
+fn codes(doc: &Value, cb: &Value) -> Vec<String> {
     let shape = schema_violations(doc, &schema());
     if !shape.is_empty() {
         return shape.into_iter().map(|v| format!("{} {}", v.reason_code, v.message)).collect();
@@ -73,17 +72,17 @@ fn codes(doc: &PyValue, cb: &PyValue) -> Vec<String> {
     evaluate_lifecycle(doc, &repo(), Some(cb)).into_iter().map(|v| v.reason_code).collect()
 }
 
-fn assert_clean(doc: &PyValue, cb: &PyValue) {
+fn assert_clean(doc: &Value, cb: &Value) {
     let got = codes(doc, cb);
     assert!(got.is_empty(), "expected a clean verdict, got {got:?}");
 }
 
-fn assert_refused(doc: &PyValue, cb: &PyValue, needle: &str) {
+fn assert_refused(doc: &Value, cb: &Value, needle: &str) {
     let got = codes(doc, cb);
     assert!(got.iter().any(|c| c.contains(needle)), "expected {needle}, got {got:?}");
 }
 
-fn no_bindings() -> PyValue {
+fn no_bindings() -> Value {
     bindings("")
 }
 
@@ -205,23 +204,19 @@ fn an_approval_beside_the_dedicated_predicate_is_clean() {
     assert_clean(&doc, &bindings(&bind_file(PREDICATE_SRC, "predicate_A2A_IDENTITY_PROOF_FAIL_CLOSED_C1")));
 }
 
-fn list_mut<'a>(v: &'a mut PyValue, key: &str) -> &'a mut Vec<PyValue> {
-    let PyValue::Dict(d) = v else { panic!("object") };
-    let Some(PyValue::List(l)) = d.get_mut(key) else { panic!("list {key}") };
+fn list_mut<'a>(v: &'a mut Value, key: &str) -> &'a mut Vec<Value> {
+    let Value::Object(d) = v else { panic!("object") };
+    let Some(Value::Array(l)) = d.get_mut(key) else { panic!("list {key}") };
     l
 }
 
-fn dict_value<'a>(v: &'a mut PyValue, key: &str) -> &'a mut PyValue {
-    let PyValue::Dict(d) = v else { panic!("object") };
+fn dict_value<'a>(v: &'a mut Value, key: &str) -> &'a mut Value {
+    let Value::Object(d) = v else { panic!("object") };
     d.get_mut(key).unwrap_or_else(|| panic!("key {key}"))
 }
 
-fn text_of(v: &PyValue, key: &str) -> Option<String> {
-    let PyValue::Dict(d) = v.peel() else { return None };
-    match d.get(key).map(|x| x.peel()) {
-        Some(PyValue::Str(s)) => s.to_utf8(),
-        _ => None,
-    }
+fn text_of(v: &Value, key: &str) -> Option<String> {
+    v.get(key).and_then(|x| x.as_str()).map(str::to_string)
 }
 
 #[test]
@@ -236,17 +231,17 @@ fn the_tracked_c5_resting_on_an_approval_alone_is_refused() {
         }
         for e in list_mut(p, "evidence").iter_mut() {
             let supports = list_mut(e, "supports");
-            supports.retain(|c| !matches!(c.peel(), PyValue::Str(s) if s.to_utf8().as_deref() == Some(C5)));
+            supports.retain(|c| c.as_str() != Some(C5));
         }
         // An entry that supported only C5 (the dedicated predicate) has nothing left to support: the schema wants one.
-        list_mut(p, "evidence").retain(|e| !matches!(e.peel(), PyValue::Dict(d) if matches!(d.get("supports").map(|v| v.peel()), Some(PyValue::List(l)) if l.is_empty())));
-        let approval_entry = pyjson::loads(&format!(r#"{{"kind": "approval", "ref": "evs-rust-261122:h7", "supports": ["{C5}"]}}"#)).unwrap();
+        list_mut(p, "evidence").retain(|e| !matches!(e.get("supports"), Some(Value::Array(l)) if l.is_empty()));
+        let approval_entry: Value = serde_json::from_str(&format!(r#"{{"kind": "approval", "ref": "evs-rust-261122:h7", "supports": ["{C5}"]}}"#)).unwrap();
         list_mut(p, "evidence").push(approval_entry);
     }
-    let PyValue::Dict(bindings) = dict_value(&mut cb, "bindings") else { panic!("bindings object") };
+    let Value::Object(bindings) = dict_value(&mut cb, "bindings") else { panic!("bindings object") };
     assert!(bindings.get(C5).is_some(), "the tracked C5 binding key is gone before the edit");
-    let kept: Vec<_> = bindings.iter().filter(|(k, _)| k.to_utf8().as_deref() != Some(C5)).cloned().collect();
-    let mut rebuilt = agent_runtime_support::pyvalue::PyDict::new();
+    let kept: Vec<(String, Value)> = bindings.iter().filter(|(k, _)| k.as_str() != C5).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut rebuilt = Map::new();
     for (k, v) in kept {
         rebuilt.insert(k, v);
     }
@@ -282,7 +277,7 @@ fn a_clause_must_declare_its_admitted_kinds_and_its_mark() {
             _ => r#""protected": false, "#,
         };
         assert!(text.contains(piece), "fixture lacks {piece}");
-        let doc = pyjson::loads(&text.replace(piece, "")).expect("fixture JSON");
+        let doc: Value = serde_json::from_str(&text.replace(piece, "")).expect("fixture JSON");
         let got = schema_violations(&doc, &schema());
         assert!(got.iter().any(|v| v.reason_code.starts_with("SCHEMA:") && v.message.contains(field)), "{field}: {:?}", got.iter().map(|v| &v.message).collect::<Vec<_>>());
     }
@@ -303,23 +298,23 @@ fn claim_bindings_hold_file_tuples_only() {
 
 // ---------------------------------------------------------------- the tracked registry
 
-fn tracked_registry() -> PyValue {
+fn tracked_registry() -> Value {
     let text = std::fs::read_to_string(repo().join(".claude/policies/registry.yaml")).expect("tracked registry");
-    pyjson::loads(&text).expect("registry JSON")
+    serde_json::from_str(&text).expect("registry JSON")
 }
 
-fn clause_ids_where(doc: &PyValue, pick: impl Fn(&PyValue) -> bool) -> BTreeSet<String> {
-    let PyValue::Dict(top) = doc.peel() else { panic!("object") };
-    let Some(PyValue::List(policies)) = top.get("policies").map(|v| v.peel()) else { panic!("policies") };
+fn clause_ids_where(doc: &Value, pick: impl Fn(&Value) -> bool) -> BTreeSet<String> {
+    let Value::Object(top) = doc else { panic!("object") };
+    let Some(Value::Array(policies)) = top.get("policies") else { panic!("policies") };
     let mut out = BTreeSet::new();
     for p in policies {
-        let PyValue::Dict(pd) = p.peel() else { continue };
-        let Some(PyValue::List(clauses)) = pd.get("clauses").map(|v| v.peel()) else { continue };
+        let Value::Object(pd) = p else { continue };
+        let Some(Value::Array(clauses)) = pd.get("clauses") else { continue };
         for c in clauses {
-            let PyValue::Dict(cd) = c.peel() else { continue };
+            let Value::Object(cd) = c else { continue };
             if pick(c) {
-                if let Some(PyValue::Str(id)) = cd.get("clause_id").map(|v| v.peel()) {
-                    out.insert(id.to_utf8().unwrap());
+                if let Some(Value::String(id)) = cd.get("clause_id") {
+                    out.insert(id.clone());
                 }
             }
         }
@@ -327,14 +322,12 @@ fn clause_ids_where(doc: &PyValue, pick: impl Fn(&PyValue) -> bool) -> BTreeSet<
     out
 }
 
-fn field_has(c: &PyValue, field: &str, want: &str) -> bool {
-    let PyValue::Dict(cd) = c.peel() else { return false };
-    matches!(cd.get(field).map(|v| v.peel()), Some(PyValue::List(l)) if l.iter().any(|k| matches!(k.peel(), PyValue::Str(s) if s.to_utf8().as_deref() == Some(want))))
+fn field_has(c: &Value, field: &str, want: &str) -> bool {
+    matches!(c.get(field), Some(Value::Array(l)) if l.iter().any(|k| k.as_str() == Some(want)))
 }
 
-fn is_true(c: &PyValue, field: &str) -> bool {
-    let PyValue::Dict(cd) = c.peel() else { return false };
-    matches!(cd.get(field).map(|v| v.peel()), Some(PyValue::Bool(true)))
+fn is_true(c: &Value, field: &str) -> bool {
+    matches!(c.get(field), Some(Value::Bool(true)))
 }
 
 /// The user-approved protection list h6 (2026-11-22T20:25Z): a closed tripwire list, so a change to the marks is a
@@ -404,8 +397,8 @@ fn scratch_repo(artifact: &str) -> Scratch {
     Scratch(std::fs::canonicalize(&dir).unwrap())
 }
 
-fn retired_policy() -> PyValue {
-    pyjson::loads(r#"{"policy_id": "OLD_ONE", "status": "retired", "removal_evidence": {"status": "contract_e2e_green", "path": "r/art.json"}}"#).unwrap()
+fn retired_policy() -> Value {
+    serde_json::from_str(r#"{"policy_id": "OLD_ONE", "status": "retired", "removal_evidence": {"status": "contract_e2e_green", "path": "r/art.json"}}"#).unwrap()
 }
 
 fn removal_codes(artifact: &str) -> Vec<String> {
