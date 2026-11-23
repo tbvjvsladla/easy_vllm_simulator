@@ -52,18 +52,19 @@ fn copy_tree(src: &Path, dst: &Path) {
 const IDENTITY: &str = r#"{"model":"m","gpu":"NVIDIA GB10","vllm":"0.31.0","quant":"nvfp4","topology":"single","tp":1}"#;
 const HARNESS_EVIDENCE: &str = r#""evidence":{"plan":{"path":"docs/plan.md"},"devlog":{"path":"docs/devlog.md"},"testlog":{"path":"docs/testlog.md"}},"pii_scan":{"passed":true,"scanned_paths":["docs/plan.md","docs/devlog.md","docs/testlog.md"]}"#;
 
-/// A scratch repository holding the fixture documents, the schemas and one manifest named `m.json`.
+/// A scratch repository holding the fixture documents and one manifest named `m.json`.
 fn repo_with(manifest_tail: &str, task_class: &str) -> Scratch {
     let s = scratch("repo");
     copy_tree(&Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/cg/fx"), &s.0);
-    copy_tree(&root().join(".claude/schemas"), &s.0.join(".claude/schemas"));
     let manifest = format!(r#"{{"schema_version":1,"identity":{IDENTITY},"task_class":"{task_class}",{manifest_tail}}}"#);
     std::fs::write(s.0.join("m.json"), manifest).unwrap();
     s
 }
 
 fn gate(repo: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_completion_gate"))
+    Command::new("bash")
+        .arg(root().join(".claude/policies/runtime/completion_gate.sh"))
+        .env("COMPLETION_GATE_BIN", env!("CARGO_BIN_EXE_completion_gate"))
         .args(args)
         .arg("--manifest")
         .arg(repo.join("m.json"))

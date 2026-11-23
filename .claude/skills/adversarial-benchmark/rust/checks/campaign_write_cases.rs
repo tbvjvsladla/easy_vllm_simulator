@@ -487,8 +487,49 @@ fn a_failed_library_command_reports_the_cause_line_and_the_whole_stderr() {
     let (status, _, err) = call(&root, &["--ground", "--utc", "2026-11-15T01:00:00Z"]);
     assert_eq!(status, Some(0), "{err}");
     assert!(err.contains("입고 실패(rc=1)") && err.contains("LIBRARY_CAUSE_MARKER"), "{err}");
-    let grounding = std::fs::read_to_string(root.join("campaigns/camp-a/grounding/20261115T010000Z.json")).unwrap();
-    assert!(grounding.contains("사서 질의 실패(rc=1)") && grounding.contains("LIBRARY_CAUSE_MARKER"), "{grounding}");
+    let (status, reason, gap_reason) = grounding_resolution(&root, "campaigns/camp-a/grounding/20261115T010000Z.json");
+    assert_eq!(status, "unresolved");
+    for text in [&reason, &gap_reason] {
+        assert!(text.contains("사서 질의 실패(rc=1)") && text.contains("LIBRARY_CAUSE_MARKER") && text.contains("at frame39"), "{text}");
+    }
+}
+
+/// A stand-in `cli.ts` that refuses (exit 126) with the cause on the first stderr line and frames past 300 characters.
+const REFUSING_WIKI_CLI: &str = "process.stderr.write('Error: LIBRARY_REFUSAL_MARKER 서고 접근이 거절되었다\\n');\n\
+for (let i = 0; i < 40; i++) process.stderr.write('    at frame' + i + ' (file:///stand/in/frame.js:1:1) padding padding padding\\n');\n\
+process.exit(126);\n";
+
+#[test]
+fn a_refused_library_query_reports_the_cause_line_and_the_whole_stderr() {
+    let root = scratch("wikirefused");
+    active(&root);
+    put(&root, "campaigns/camp-a/campaign.yaml", "{\"id\": \"camp-a\", \"nodes\": [{\"node_id\": \"main\", \"role\": \"main\"}], \"assignments\": {\"main\": [{\"cell\": \"c1\"}]}, \"control_variables\": {\"topology\": \"single\", \"model\": \"M\"}}");
+    put(&root, ".claude/skills/wiki-desk/src/cli.ts", REFUSING_WIKI_CLI);
+    let (status, _, err) = call(&root, &["--ground", "--utc", "2026-11-15T01:00:00Z"]);
+    assert_eq!(status, Some(0), "{err}");
+    let (status, reason, gap_reason) = grounding_resolution(&root, "campaigns/camp-a/grounding/20261115T010000Z.json");
+    assert_eq!(status, "refused");
+    for text in [&reason, &gap_reason] {
+        assert!(text.contains("LIBRARY_REFUSAL_MARKER") && text.contains("at frame39"), "{text}");
+    }
+}
+
+/// `export.resolution.{status,reason}` and `attestation.grounding_gap.reason` of a written grounding document.
+fn grounding_resolution(root: &Path, rel: &str) -> (String, String, String) {
+    use sweep_stop::pyvalue::PyValue;
+    let text = std::fs::read_to_string(root.join(rel)).unwrap();
+    let doc = sweep_stop::pyjson::loads(&text).unwrap_or_else(|_| panic!("grounding is not JSON: {text}"));
+    let field = |value: &PyValue, key: &str| match value.peel() {
+        PyValue::Dict(d) => d.get(key).cloned().unwrap_or_else(|| panic!("no {key} in {text}")),
+        _ => panic!("{key}: parent is not an object in {text}"),
+    };
+    let string = |value: PyValue| match value.peel() {
+        PyValue::Str(s) => s.to_utf8().unwrap_or_else(|| panic!("not UTF-8 in {text}")),
+        _ => panic!("not a string in {text}"),
+    };
+    let resolution = field(&field(&doc, "export"), "resolution");
+    let gap = field(&field(&doc, "attestation"), "grounding_gap");
+    (string(field(&resolution, "status")), string(field(&resolution, "reason")), string(field(&gap, "reason")))
 }
 
 #[test]
