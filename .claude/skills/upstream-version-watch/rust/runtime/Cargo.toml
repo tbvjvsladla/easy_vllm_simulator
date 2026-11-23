@@ -338,3 +338,8 @@ path = "checks/native_multinode_checks.rs"
 [[test]]
 name = "contract_checks"
 path = "checks/contract_checks.rs"
+
+# What the shells and other binaries of the repository read from the executables: exit codes, line shapes, JSON keys (evs-rust-261122 c3).
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"
