@@ -1,6 +1,7 @@
-//! `bb_host` — the node blackbox's host side: installation (`install`, `host-safety`) and the proof-of-capture gate
-//! (`verify`), started by a human with sudo through the launchers `scripts/node_blackbox/install_node_blackbox.sh`,
-//! `scripts/host_safety/install_host_safety.sh` and `scripts/node_blackbox/verify_node_blackbox.sh`.
+//! `bb_host` — the node blackbox's host side: installation (`install`, `host-safety`), the proof-of-capture gate
+//! (`verify`) and the legacy removal (`purge`), started by a human with sudo through the launchers
+//! `scripts/node_blackbox/install_node_blackbox.sh`, `scripts/host_safety/install_host_safety.sh`,
+//! `scripts/node_blackbox/verify_node_blackbox.sh` and `scripts/node_blackbox/purge_host_safety.sh`.
 //!
 //! `--root DIR` stages every file under DIR instead of `/` (a chroot or an image being prepared); see [`host`].
 pub mod clock;
@@ -9,6 +10,7 @@ pub mod host;
 pub mod host_safety;
 pub mod install;
 pub mod netconsole;
+pub mod purge;
 pub mod units;
 pub mod verify;
 
@@ -58,6 +60,17 @@ fn cli() -> Command {
                 .arg(Arg::new("peer").long("peer").value_name("IP").help("netconsole kmsg 왕복을 시험할 peer"))
                 .arg(Arg::new("confirm").long("confirm").value_name("TOKEN").help("--crash-test 확인 문자열"))
                 .arg(Arg::new("now").long("now").value_name("ISO").help("판정 기록 시각·오늘 샘플 파일의 UTC 시각(기본 현재 시각)")),
+        )
+        .subcommand(
+            Command::new("purge")
+                .about("레거시 호스트 안전체계 전면 제거(설치와 분리 — 재설치는 install). 기본 dry-run · Phase 0 시드 선행. 종료: 0 성공/dry-run · 1 전제 실패 · 2 제거·검증 실패")
+                .arg(Arg::new("apply").long("apply").action(ArgAction::SetTrue).help("실제로 제거한다(없으면 dry-run, root 필요)"))
+                .arg(Arg::new("purge_packages").long("purge-packages").action(ArgAction::SetTrue).help("earlyoom·kdump-tools 패키지까지 제거"))
+                .arg(Arg::new("purge_watchdog").long("purge-watchdog").action(ArgAction::SetTrue).help("하드웨어 워치독 drop-in 도 제거(기본 보존)"))
+                .arg(Arg::new("seed_dir").long("seed-dir").value_name("DIR").help("Phase 0 시드 디렉터리(기본 <repo>/docs/logs/<node>/seed)"))
+                .arg(Arg::new("node_id").long("node-id").value_name("SLUG").help("node_id 명시(없으면 manifest 에서 해소)"))
+                .arg(Arg::new("require_seed").long("require-seed").action(ArgAction::SetTrue).overrides_with("no_require_seed").help("Phase 0 시드 선행 요구(기본)"))
+                .arg(Arg::new("no_require_seed").long("no-require-seed").action(ArgAction::SetTrue).overrides_with("require_seed").help("시드 선행 요구를 명시 우회")),
         )
 }
 
@@ -114,6 +127,15 @@ pub fn main_with(argv: Vec<String>) -> i32 {
             peer: s(sm, "peer"),
             confirm: s(sm, "confirm"),
             now: s(sm, "now"),
+        }),
+        Some(("purge", sm)) => purge::run(purge::Args {
+            root,
+            apply: sm.get_flag("apply"),
+            purge_packages: sm.get_flag("purge_packages"),
+            purge_watchdog: sm.get_flag("purge_watchdog"),
+            seed_dir: s(sm, "seed_dir"),
+            node_id: s(sm, "node_id"),
+            require_seed: !sm.get_flag("no_require_seed"),
         }),
         _ => 1,
     }

@@ -623,16 +623,160 @@ fn watchdog_and_decoy(dir: &Path, filter: &str) -> Procs {
     Procs(vec![a, b])
 }
 
+/// The staged `/proc` holds only the fixture processes (links to their real entries): the host's own watchdogs are never
+/// seen, so an `--apply` purge cannot signal them.
+fn stage_procs(f: &Fx, procs: &Procs) {
+    std::fs::create_dir_all(f.at("/proc")).unwrap();
+    for c in &procs.0 {
+        std::os::unix::fs::symlink(format!("/proc/{}", c.id()), f.at(&format!("/proc/{}", c.id()))).unwrap();
+    }
+}
+
 #[test]
 fn no_zombie_counts_watchdogs_by_argv_fields_not_by_mention() {
     let f = fx("zombie");
-    std::os::unix::fs::symlink("/proc", f.at("/proc")).unwrap();
     let filter = format!("tn-zombie-{}", std::process::id());
-    let _procs = watchdog_and_decoy(&f._s.0, &filter);
+    let procs = watchdog_and_decoy(&f._s.0, &filter);
+    stage_procs(&f, &procs);
     let o = f.run(VB, "verify", &["--node-id", NODE, "--now", NOW]);
     let out = text(&o.stdout);
     let line = out.lines().find(|l| l.contains("협역 워치독 고아")).unwrap_or_default().to_string();
     assert!(line.contains(&format!("'{filter}'→0개(고아)")), "the narrow watchdog is an orphan (no container answers): {out}");
     assert_eq!(line.matches(&filter).count(), 1, "the decoy that only names the script is not counted: {line}");
     assert!(f.calls().contains(&format!("docker ps --filter name={filter} --filter status=running -q")), "{:?}", f.calls());
+}
+
+// ── C9: purge ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const PG: &str = "node_blackbox/purge_host_safety.sh";
+
+/// What a purge may run without `--apply`: read-only queries only.
+fn mutating(calls: &[String]) -> Vec<String> {
+    calls
+        .iter()
+        .filter(|c| {
+            !(c.starts_with("systemctl list-unit-files ") || c.starts_with("systemctl is-active ") || c.starts_with("ufw status"))
+        })
+        .cloned()
+        .collect()
+}
+
+fn purgeable(f: &Fx) {
+    f.put("/boot/grub/grub.cfg", "menuentry 'x' { linux /vmlinuz ro }\n");
+    for (k, v) in [("kernel.hung_task_panic", "0"), ("kernel.softlockup_panic", "0"), ("kernel.hung_task_timeout_secs", "120")] {
+        f.answer(&format!("sysctl.-n.{k}"), Some(v), None);
+    }
+    f.answer("systemctl.is-active", None, Some(3));
+    f.put("/usr/local/sbin/easy-vllm-memwatch", "old\n");
+    f.put("/etc/sudoers.d/easy-vllm-host-safety", "x\n");
+    f.put("/etc/default/grub.d/zz-easy-vllm-blackbox.cfg", "x\n");
+}
+
+#[test]
+fn a_purge_dry_run_changes_nothing() {
+    let f = fx("pdry");
+    purgeable(&f);
+    let before = f.tree();
+    let o = f.run(PG, "purge", &["--node-id", NODE, "--no-require-seed", "--purge-packages"]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    let out = text(&o.stdout);
+    assert!(out.contains("모드: DRY-RUN") && out.contains("DRY-RUN 종료") && !out.contains("PURGE PASS"), "{out}");
+    assert!(out.lines().filter(|l| l.trim_start().starts_with("(dry-run) ")).count() >= 5, "{out}");
+    assert_eq!(f.tree(), before);
+    assert_eq!(mutating(&f.calls()), Vec::<String>::new());
+}
+
+#[test]
+fn the_seed_gate_refuses_before_any_step_and_apply_needs_privilege() {
+    let f = fx("pseed");
+    let o = f.run(PG, "purge", &["--node-id", NODE, "--seed-dir=/nonexistent-c4-probe"]);
+    assert_eq!(code(&o), 1, "{}", both(&o));
+    assert!(text(&o.stdout).contains("저널 수확 전 제거 금지") && !text(&o.stdout).contains("(dry-run)"), "{}", both(&o));
+    assert_eq!(f.calls(), Vec::<String>::new());
+    let seed = f._s.0.join("seed");
+    write(&seed.join("memwatch-journal.txt"), "a\nb\n");
+    let o = f.run(PG, "purge", &["--node-id", NODE, "--seed-dir", seed.to_str().unwrap()]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    assert!(text(&o.stdout).contains("✓ Phase 0 시드 확인") && text(&o.stdout).contains("(2 줄)"), "{}", both(&o));
+    std::fs::set_permissions(&f.root, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let o = f.run(PG, "purge", &["--apply", "--node-id", NODE, "--no-require-seed"]);
+    assert_eq!(code(&o), 1, "{}", both(&o));
+    assert_eq!(mutating(&f.calls()), Vec::<String>::new());
+}
+
+#[test]
+fn purge_apply_removes_and_rereads_every_result() {
+    let f = fx("papply");
+    purgeable(&f);
+    let o = f.run(PG, "purge", &["--apply", "--node-id", NODE, "--no-require-seed"]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    assert!(text(&o.stdout).contains("PURGE PASS — 잔재 0"), "{}", both(&o));
+    for p in ["/usr/local/sbin/easy-vllm-memwatch", "/etc/sudoers.d/easy-vllm-host-safety", "/etc/default/grub.d/zz-easy-vllm-blackbox.cfg"] {
+        assert!(!f.at(p).exists(), "{p}");
+    }
+    assert_eq!(std::fs::read(f.at("/boot/grub/grub.cfg.easy-vllm-purge-backup")).unwrap(), std::fs::read(f.at("/boot/grub/grub.cfg")).unwrap());
+    let calls = f.calls();
+    assert!(calls.contains(&"update-grub ".to_string()), "{calls:?}");
+    assert!(calls.contains(&"sysctl -w kernel.hung_task_panic=0".to_string()), "{calls:?}");
+    assert!(!calls.iter().any(|c| c.contains("install_") || c.starts_with("pkill") || c.starts_with("pgrep")), "{calls:?}");
+}
+
+#[test]
+fn failing_package_and_sysctl_steps_fold_into_fail() {
+    let f = fx("pfail");
+    purgeable(&f);
+    f.answer("apt-get", None, Some(100));
+    f.answer("dpkg-query", Some("install ok installed"), None);
+    f.answer("sysctl.-n.kernel.softlockup_panic", Some("1"), None);
+    let o = f.run(PG, "purge", &["--apply", "--purge-packages", "--node-id", NODE, "--no-require-seed"]);
+    assert_eq!(code(&o), 2, "{}", both(&o));
+    let out = text(&o.stdout);
+    assert!(out.contains("✗ 실패(rc=100): env DEBIAN_FRONTEND=noninteractive apt-get purge -y earlyoom"), "{out}");
+    assert!(out.contains("✗ 패키지 잔존: earlyoom") && out.contains("kernel.softlockup_panic=1 (기대 0)"), "{out}");
+    assert!(out.contains("PURGE FAIL"), "{out}");
+}
+
+#[test]
+fn a_stale_backup_with_a_failed_copy_never_regenerates_grub() {
+    let f = fx("pstale");
+    purgeable(&f);
+    let bak = f.at("/boot/grub/grub.cfg.easy-vllm-purge-backup");
+    write(&bak, "an older grub.cfg\n");
+    std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::set_permissions(bak.parent().unwrap(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let o = f.run(PG, "purge", &["--apply", "--node-id", NODE, "--no-require-seed"]);
+    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert!(text(&o.stdout).contains("백업 미확보") && text(&o.stdout).contains("GRUB 재생성 건너뜀"), "{}", both(&o));
+    assert!(!f.calls().iter().any(|c| c.starts_with("update-grub") || c.starts_with("grub-mkconfig")), "{:?}", f.calls());
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), "an older grub.cfg\n", "the stale backup is kept for a human restore");
+}
+
+#[test]
+fn an_unreadable_grub_cfg_is_undecidable() {
+    let f = fx("punread");
+    purgeable(&f);
+    std::fs::set_permissions(f.at("/boot/grub/grub.cfg"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(f.at("/boot/grub/grub.cfg")).is_ok() {
+        return; // running as root: mode 000 does not stop the read, nothing to observe
+    }
+    let o = f.run(PG, "purge", &["--apply", "--node-id", NODE, "--no-require-seed"]);
+    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert!(text(&o.stdout).contains("crashkernel 잔재를 **판정할 수 없다**"), "{}", both(&o));
+    assert!(!text(&o.stdout).contains("✓ grub.cfg crashkernel 제거됨"), "{}", both(&o));
+}
+
+#[test]
+fn purge_ends_narrow_watchdogs_by_argv_anchor_and_spares_a_decoy() {
+    let f = fx("pwd");
+    purgeable(&f);
+    let filter = format!("tn-purge-{}", std::process::id());
+    let mut procs = watchdog_and_decoy(&f._s.0, &filter);
+    stage_procs(&f, &procs);
+    let (wd, decoy) = (procs.0[0].id(), procs.0[1].id());
+    let o = f.run(PG, "purge", &["--apply", "--node-id", NODE, "--no-require-seed"]);
+    let out = text(&o.stdout);
+    assert!(out.contains(&format!("✓ PID {wd} 종료 확인")), "{out}");
+    assert!(!out.contains(&format!("kill {decoy} ")), "the decoy only names the script: {out}");
+    assert!(matches!(procs.0[0].try_wait(), Ok(Some(_))), "the watchdog fixture still runs");
+    assert!(matches!(procs.0[1].try_wait(), Ok(None)), "the decoy was killed");
 }
