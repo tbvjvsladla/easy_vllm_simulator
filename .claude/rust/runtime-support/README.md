@@ -15,9 +15,12 @@ re-exports them under its old paths (`sweep_stop::py*`, plan_26111708 A2), so a 
 Third-party notices (PSF, Unicode License V3, and the retired PyYAML MIT port) are in `notices/`.
 
 YAML (campaign evs-rust-261122, cell c12, approvals h10 and h29): `yaml` is the one YAML layer. `from_str`/`from_slice` read one document
-into a `serde_json::Value` on the `yaml-rust2` 0.13.0 event parser (YAML 1.2 core; plain `<<` merge done by the adapter; `.nan`/`.inf`, non-core
-tags, non-string and duplicate keys, self references and a second document are `YamlError`s with line and column); `to_block_text` writes a
-`Value` as block YAML line by line. The PyYAML port that used to be here (`src/pyyaml/`) is no longer part of the build: `lib.rs` does not
+into a `serde_json::Value` on the `yaml-rust2` 0.13.0 event parser (YAML 1.2 core; plain `<<` merge done by the adapter in PyYAML's
+`flatten_mapping` order; `.nan`/`.inf`, non-core tags, non-string and duplicate keys, self references, an alias landing deeper than the
+nesting cap and a second document are `YamlError`s with line and column); `to_block_text` writes a `Value` as block YAML line by line (no
+80-column folding), plain unless the grammar, this reader or a YAML 1.1 reader would retype the string (addresses and dotted versions stay
+plain), floats in Python's `repr` spelling, a plain scalar document closed with `...`, keys past the reader's 1024-character simple-key limit
+as explicit `? key` pairs. The PyYAML port that used to be here (`src/pyyaml/`) is no longer part of the build: `lib.rs` does not
 declare it, and its files stay in the tree as a retirement candidate. Contract tests: `checks/yaml_cases.rs`.
 
 Native layer (campaign evs-rust-261122, cell c13), beside the `py*` modules that it will replace: `serde_json` is re-exported

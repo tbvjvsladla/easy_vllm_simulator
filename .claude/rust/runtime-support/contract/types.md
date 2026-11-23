@@ -220,7 +220,8 @@ PyYAML 1.1 해소, argparse 문구, Traceback 흉내)는 보존 대상이 아니
 
 > **현재 상태(c12, h10·h29)**: 구현은 `src/yaml.rs`(`agent_runtime_support::yaml`)이고 계약 시험은 `checks/yaml_cases.rs`다. 이 절의 표는 설계
 > 때의 yaml-rust2 대 PyYAML 비교 근거이며, 어댑터가 실제로 지키는 규칙(YAML 1.2 core, 정수 i64→u64→f64, `.nan`·`.inf` 오류, 코어 태그 7종만,
-> 문자열 키만, 중복 키 오류, plain `<<` 병합, 자기 참조·모르는 별칭 오류, 다중 문서 오류, 깊이 512·노드 1,000,000 상한)은 `yaml.rs` 머리 문서가 정본이다.
+> 문자열 키만, 중복 키 오류, PyYAML `flatten_mapping` 순서의 plain `<<` 병합, 자기 참조·모르는 별칭 오류, 다중 문서 오류, 깊이 512(별칭은 앵커 값의
+> 깊이로 잰다)·노드 1,000,000 상한, 쓰기의 따옴표 판정 = 문법·이 리더·YAML 1.1 리더 셋 다 같은 문자열로 읽을 때만 평문)은 `yaml.rs` 머리 문서가 정본이다.
 > 아래 표가 `Yaml→값 변환`이나 "base(PyYAML)"를 말하는 곳은 설계 시점의 서술이다. 지금 로더는 PyYAML 이식(`src/pyyaml/`)이 아니라 `yaml` 이다.
 
 - 파서: `yaml-rust2 = { version = "=0.13.0", default-features = false }`(기준 목록 h9 승인, D9 YAML 크레이트 선택). 결과는 아래 「Yaml→값 변환」(c30 한 곳)으로 4절의 JSON 값
