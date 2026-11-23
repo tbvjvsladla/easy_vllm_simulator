@@ -258,6 +258,11 @@ hint-publisher	status	status	ok	연산 정상 종료	fixed	-	.claude/skills/hint
 hint-publisher	status	status	open	사실확인 단계·항목: 열림	fixed	-	.claude/skills/hint-publisher/rust/src/cli/ops.rs:732	-
 hint-publisher	status	status	passed	사실확인 단계: 사람 확인을 마침(검증 통과 PASS 와 뜻이 다르다 · h32 W1 제외)	fixed	-	.claude/skills/hint-publisher/rust/src/cli/ops.rs:747	evs-rust-261122:h32
 hint-publisher	status	status	waived	사실확인 단계: 면제	fixed	-	.claude/skills/hint-publisher/rust/src/cli/ops.rs:762	-
+hint-publisher	status	status	fixed	사실확인 항목: 고침	fixed	-	.claude/skills/hint-publisher/rust/src/cli/mod.rs:74	-
+hint-publisher	status	status	disputed	사실확인 항목: 이의 있음	fixed	-	.claude/skills/hint-publisher/rust/src/cli/mod.rs:74	-
+hint-publisher	verdict	verdict	wrong	사실확인 항목 판정: 틀림	fixed	-	.claude/skills/hint-publisher/rust/src/cli/mod.rs:73	-
+hint-publisher	verdict	verdict	misleading	사실확인 항목 판정: 오해를 부름	fixed	-	.claude/skills/hint-publisher/rust/src/cli/mod.rs:73	-
+hint-publisher	verdict	verdict	unsupported	사실확인 항목 판정: 근거 없음	fixed	-	.claude/skills/hint-publisher/rust/src/cli/mod.rs:73	-
 hint-publisher	status	status	observed	패치 관측됨	fixed	-	.claude/skills/hint-publisher/rust/src/artifacts/a2.rs:2134	-
 hint-publisher	status	status	unobservable	관측할 수 없음	fixed	-	.claude/skills/hint-publisher/rust/src/artifacts/a2.rs:2220	-
 hint-publisher	status	status	recorded	데이터셋이 기록됨	fixed	-	.claude/skills/hint-publisher/rust/src/template/selftest.rs:668	-
@@ -394,6 +399,15 @@ terraforming_node	status	end_reason	runner_ladder_exhausted	relay 끝난 이유:
 terraforming_node	status	end_reason	sub_input_required	relay 끝난 이유: 서브가 사람 입력을 요구	fixed	-	.claude/skills/terraforming_node/rust/src/relay/selftest.rs:563	-
 terraforming_node	status	end_reason	transport_or_launch_failure	relay 끝난 이유: 전송·기동 실패	fixed	-	.claude/skills/terraforming_node/rust/src/relay/selftest.rs:557	-
 terraforming_node	status	end_reason	unclassified	relay 끝난 이유: 분류되지 않음	fixed	-	.claude/skills/terraforming_node/rust/src/relay/selftest.rs:549	-
+terraforming_node	status	end_reason	process_interrupted	relay 끝난 이유: 프로세스가 끊김	fixed	-	.claude/skills/terraforming_node/rust/src/relay/core.rs:367	-
+terraforming_node	status	end_reason	control_failure	relay 끝난 이유: 제어 실패	fixed	-	.claude/skills/terraforming_node/rust/src/relay/core.rs:380	-
+terraforming_node	status	end_reason	external_interruption	relay 끝난 이유: 외부 중단(budget_outcome external_interruption 또는 TIMEOUT)	fixed	-	.claude/skills/terraforming_node/rust/src/relay/core.rs:387	-
+terraforming_node	status	end_reason	invalid_request	relay 끝난 이유: 요청 무효	fixed	-	.claude/skills/terraforming_node/rust/src/relay/core.rs:390	-
+terraforming_node	status	end_reason	model_blocked	relay 끝난 이유: 모델 안전 차단(control_status model_safety_blocked)	fixed	-	.claude/skills/terraforming_node/rust/src/relay/core.rs:393	-
+terraforming_node	status	end_reason	sub_failed	relay 끝난 이유: 서브 과업 실패	fixed	-	.claude/skills/terraforming_node/rust/src/relay/core.rs:405	-
+terraforming_node	status	control_status	invalid_request	relay 시도 제어 결과: 요청 무효	fixed	-	.claude/schemas/agent-control-result.schema.json	-
+terraforming_node	status	control_status	model_safety_blocked	relay 시도 제어 결과: 모델 안전 차단(소비만 있고 생산자를 찾지 못함)	fixed	-	.claude/skills/terraforming_node/rust/src/relay/core.rs:392	-
+terraforming_node	status	status	unknown	check_sub_hint_equip: 알 수 없음	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:971	-
 terraforming_node	status	state	active	캠페인 수명: 진행 중	fixed	-	.claude/skills/terraforming_node/rust/src/selftests/campaign_lifecycle.rs:542	-
 terraforming_node	status	state	suspended	캠페인 수명: 일시 중지	fixed	-	.claude/skills/terraforming_node/rust/src/selftests/campaign_lifecycle.rs:541	-
 terraforming_node	status	state	closed	캠페인 수명: 종결	fixed	-	.claude/skills/terraforming_node/rust/src/selftests/campaign_lifecycle.rs:619	-
