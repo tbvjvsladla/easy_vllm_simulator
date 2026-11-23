@@ -151,14 +151,14 @@ pub fn completion_gate_main(argv: &[String]) -> Outcome {
     }
 }
 
-fn with_defaults_auth(mut v: agent_runtime_support::pyvalue::PyValue) -> agent_runtime_support::pyvalue::PyValue {
-    use agent_runtime_support::pyvalue::{PyDict, PyValue};
-    if let PyValue::Dict(d) = &mut v {
+fn with_defaults_auth(mut v: agent_runtime_support::serde_json::Value) -> agent_runtime_support::serde_json::Value {
+    use agent_runtime_support::serde_json::{Map, Value};
+    if let Value::Object(d) = &mut v {
         if !d.contains_key("messages") {
-            d.set("messages", PyValue::Dict(PyDict::new()));
+            d.insert("messages".to_string(), Value::Object(Map::new()));
         }
         if !d.contains_key("propagation_scope") {
-            d.set("propagation_scope", PyValue::None);
+            d.insert("propagation_scope".to_string(), Value::Null);
         }
     }
     v

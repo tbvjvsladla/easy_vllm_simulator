@@ -607,6 +607,42 @@ fn non_utf8_text_argument_is_exit_2() {
 }
 
 /// policy-distribution: `doc_naming.sh --self-test` is exit 0; usage errors are exit 2 with nothing on stdout.
+/// A manifest the native reader cannot take (RFC 8259 only: `NaN` and `Infinity` tokens are not JSON; a truncated
+/// document is not JSON) is an input error for both subcommands — exit 2 and the reason code, the message free (L3).
+/// h11: the Python reader used to take `NaN`; the fixed surface is the code and the reason string.
+#[test]
+fn non_json_number_tokens_are_invalid_json_exit_2() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "policy-gate-nonjson-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let guard = Scratch(dir.clone());
+    for (name, body) in [
+        ("nan.mf", "{\"schema_version\": 1, \"x\": NaN}\n"),
+        ("inf.mf", "{\"schema_version\": 1, \"x\": -Infinity}\n"),
+        ("cut.mf", "{\"schema_version\": 1,\n"),
+    ] {
+        std::fs::write(dir.join(name), body).unwrap();
+        let out = gate(&dir, &["verify", "--manifest", name, "--repo-root", "."]);
+        assert_eq!(out.status.code(), Some(2), "{name}");
+        let doc = gate_json(&out);
+        assert_eq!(doc.at("reason_codes").strs(), vec!["MANIFEST_INVALID_JSON".to_string()], "{name}");
+        let out = gate(
+            &dir,
+            &["authorize", "--manifest", name, "--mode", "experimental", "--action", "sync_branches", "--repo-root", "."],
+        );
+        assert_eq!(out.status.code(), Some(2), "{name}");
+        let doc = gate_json(&out);
+        assert_eq!(doc.at("allowed"), &Json::Bool(false), "{name}");
+        assert_eq!(doc.at("reason_codes").strs(), vec!["MANIFEST_INVALID_JSON".to_string()], "{name}");
+    }
+    drop(guard);
+}
+
 #[test]
 fn doc_naming_self_test_and_usage() {
     let dn = |args: &[&str]| {

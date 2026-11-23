@@ -238,7 +238,8 @@ fn schema_dir(repo: &Path) -> PathBuf {
 
 pub fn completion_gate(repo: &Path) -> R<()> {
     use policy_gate::completion_gate as g;
-    let load = |n: &str| g::load_schema(&schema_dir(repo), n).map_err(|e| Fail::Crash(e));
+    // c13: the gate's schemas are `serde_json::Value`; this suite still builds PyValue, so cross the bridge here.
+    let load = |n: &str| g::load_schema(&schema_dir(repo), n).map(|v| PyValue::from(&v)).map_err(|e| Fail::Crash(e));
     let work = load("work-manifest.schema.json")?;
     let side = load("side-effect-authorization.schema.json")?;
     let strs = |v: Option<&PyValue>| -> Vec<String> {
@@ -274,7 +275,8 @@ pub fn completion_gate(repo: &Path) -> R<()> {
     let out = agent_runtime_support::schema::validate_against_schema(&PyValue::None, &refschema);
     require(matches!(&out, Err(e) if e.class == "ValueError"), || "completion gate accepted a non-local $ref".into())?;
     let bad = obj(vec![("title", s("runtime-selftest")), ("type", s("object")), ("required", PyValue::List(vec![s("must_exist")]))]);
-    require(g::emit_with_schema(obj(vec![]), 0, &bad).is_err(), || "completion gate emitted schema-invalid own output".into())?;
+    let (empty_v, bad_v) = (agent_runtime_support::serde_json::Value::try_from(&obj(vec![])).unwrap(), agent_runtime_support::serde_json::Value::try_from(&bad).unwrap());
+    require(g::emit_with_schema(empty_v, 0, &bad_v).is_err(), || "completion gate emitted schema-invalid own output".into())?;
     let td = TempDir::new();
     let root = std::fs::canonicalize(td.path()).unwrap();
     let mdir = root.join("docs/_evidence");
@@ -654,7 +656,9 @@ pub fn promotion_rubric_carrier(repo: &Path) -> R<()> {
 
 pub fn certificate_waiver_by_authority(repo: &Path) -> R<()> {
     use policy_gate::completion_gate as g;
-    let empty = obj(vec![]);
+    // c13: the gate takes `serde_json::Value`; these cases are built as PyValue, so each crosses the bridge.
+    let nv = |p: &PyValue| agent_runtime_support::serde_json::Value::try_from(p).expect("JSON-shaped case value");
+    let empty = nv(&obj(vec![]));
     for (verdict, authority, expect) in [
         ("PASS", Some("explicit"), true),
         ("PASS", None, true),
@@ -666,7 +670,7 @@ pub fn certificate_waiver_by_authority(repo: &Path) -> R<()> {
         ("OBSERVATION-ONLY", Some("weak"), false),
         ("OBSERVATION-ONLY", None, false),
     ] {
-        let got = g::required_evidence_for("full_benchmark", Some(&empty), Some(&s(verdict)), authority).iter().any(|x| x == "certificate");
+        let got = g::required_evidence_for("full_benchmark", Some(&empty), Some(&nv(&s(verdict))), authority).iter().any(|x| x == "certificate");
         require(got == expect, || {
             format!(
                 "required_evidence_for(full_benchmark, {verdict}, {}) certificate={} (expected {})",
@@ -676,10 +680,10 @@ pub fn certificate_waiver_by_authority(repo: &Path) -> R<()> {
             )
         })?;
     }
-    require(!g::required_evidence_for("hint_map_only", Some(&empty), Some(&s("PASS")), None).iter().any(|x| x == "certificate"), || {
+    require(!g::required_evidence_for("hint_map_only", Some(&empty), Some(&nv(&s("PASS"))), None).iter().any(|x| x == "certificate"), || {
         "hint_map_only must never require a certificate".into()
     })?;
-    require(g::certificate_requirement_authority(&rubric()).as_deref() == Some("explore"), || {
+    require(g::certificate_requirement_authority(&nv(&rubric())).as_deref() == Some("explore"), || {
         "a verdict_json-sourced explore authority was not recognized".into()
     })?;
     for bad in [
@@ -689,7 +693,7 @@ pub fn certificate_waiver_by_authority(repo: &Path) -> R<()> {
         obj(vec![]),
         PyValue::None,
     ] {
-        require(g::certificate_requirement_authority(&bad).is_none(), || {
+        require(g::certificate_requirement_authority(&nv(&bad)).is_none(), || {
             format!("an unsourced/invalid rubric opened the certificate waiver: {}", bad.repr())
         })?;
     }

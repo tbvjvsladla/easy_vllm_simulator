@@ -66,7 +66,7 @@ fn is_negative_number(s: &str) -> bool {
         Some(b) => b,
         None => return false,
     };
-    let digit = |c: char| agent_runtime_support::pystr::is_decimal_digit(c as u32);
+    let digit = |c: char| c.is_ascii_digit();
     if !body.is_empty() && body.chars().all(digit) {
         return true;
     }

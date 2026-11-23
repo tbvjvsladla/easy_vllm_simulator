@@ -4,16 +4,14 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use agent_runtime_support::pysort::py_eq;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 
 use crate::fsx::{self, Fd};
 use crate::markdown::{classify_link_target, scan_markdown_links, LinkKind};
-use crate::pytext::{self, display, repr, repr_list, repr_opt};
+use crate::pytext::{self, display, py_eq, repr, repr_list, repr_opt, MapExt, ValueExt};
 
-pub use agent_runtime_support::schema::validate_against_schema;
+pub use agent_runtime_support::schema_value::validate_against_schema;
 
 pub const SCHEMA_VERSION: i64 = 1;
 
@@ -65,71 +63,76 @@ pub fn base_required_evidence(task_class: &str) -> &'static [&'static str] {
 
 // ============================================================================ value helpers
 
-pub fn get<'a>(v: &'a PyValue, key: &str) -> Option<&'a PyValue> {
-    match v.peel() {
-        PyValue::Dict(d) => d.get(key),
+pub fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    match v {
+        Value::Object(d) => d.get(key),
         _ => None,
     }
 }
 
-fn get_dict<'a>(v: &'a PyValue, key: &str) -> Option<&'a PyValue> {
-    get(v, key).filter(|x| matches!(x.peel(), PyValue::Dict(_)))
+fn get_dict<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    get(v, key).filter(|x| matches!(x, Value::Object(_)))
 }
 
-pub fn truthy(v: Option<&PyValue>) -> bool {
+pub fn truthy(v: Option<&Value>) -> bool {
     v.is_some_and(|x| x.is_truthy())
 }
 
-fn is_true(v: Option<&PyValue>) -> bool {
-    matches!(v.map(|x| x.peel()), Some(PyValue::Bool(true)))
+fn is_true(v: Option<&Value>) -> bool {
+    matches!(v, Some(Value::Bool(true)))
 }
 
-pub fn as_str(v: Option<&PyValue>) -> Option<String> {
-    match v.map(|x| x.peel()) {
-        Some(PyValue::Str(s)) => Some(pytext::pystr_text(s)),
+pub fn as_str(v: Option<&Value>) -> Option<String> {
+    match v {
+        Some(Value::String(s)) => Some(s.clone()),
         _ => None,
     }
 }
 
-fn eq_str(v: Option<&PyValue>, s: &str) -> bool {
-    matches!(v.map(|x| x.peel()), Some(PyValue::Str(t)) if t.equals(s))
+fn eq_str(v: Option<&Value>, s: &str) -> bool {
+    matches!(v, Some(Value::String(t)) if t == s)
 }
 
-fn s(text: &str) -> PyValue {
-    PyValue::Str(PyStr::new(text))
+fn s(text: &str) -> Value {
+    Value::String(text.to_string())
 }
 
-fn opt_s(text: Option<&str>) -> PyValue {
-    text.map(s).unwrap_or(PyValue::None)
+fn json_int(n: i64) -> Value {
+    Value::Number(Number::from(n))
 }
 
-fn opt_f(x: Option<f64>) -> PyValue {
-    x.map(PyValue::Float).unwrap_or(PyValue::None)
+fn opt_s(text: Option<&str>) -> Value {
+    text.map(s).unwrap_or(Value::Null)
 }
 
-fn list_s<S: AsRef<str>>(items: &[S]) -> PyValue {
-    PyValue::List(items.iter().map(|x| s(x.as_ref())).collect())
+/// A finite float as a JSON number (a non-finite value cannot be one; the gate only emits measured finite values).
+fn opt_f(x: Option<f64>) -> Value {
+    x.and_then(Number::from_f64).map(Value::Number).unwrap_or(Value::Null)
+}
+
+fn list_s<S: AsRef<str>>(items: &[S]) -> Value {
+    Value::Array(items.iter().map(|x| s(x.as_ref())).collect())
 }
 
 fn float_repr(x: Option<f64>) -> String {
     match x {
         None => "None".into(),
-        Some(v) => agent_runtime_support::pyvalue::float_repr(v),
+        Some(v) => pytext::float_repr(v),
     }
 }
 
-/// Builder for a Python dict literal.
-pub struct D(PyDict);
+/// Builder for a JSON object literal (insertion order kept).
+pub struct D(Map<String, Value>);
 impl D {
     pub fn new() -> D {
-        D(PyDict::new())
+        D(Map::new())
     }
-    pub fn put(mut self, k: &str, v: PyValue) -> D {
+    pub fn put(mut self, k: &str, v: Value) -> D {
         self.0.set(k, v);
         self
     }
-    pub fn v(self) -> PyValue {
-        PyValue::Dict(self.0)
+    pub fn v(self) -> Value {
+        Value::Object(self.0)
     }
 }
 impl Default for D {
@@ -138,14 +141,14 @@ impl Default for D {
     }
 }
 
-fn dict_set(v: &mut PyValue, k: &str, x: PyValue) {
-    if let PyValue::Dict(d) = v {
+fn dict_set(v: &mut Value, k: &str, x: Value) {
+    if let Value::Object(d) = v {
         d.set(k, x);
     }
 }
 
-fn dict_setdefault(v: &mut PyValue, k: &str, x: PyValue) {
-    if let PyValue::Dict(d) = v {
+fn dict_setdefault(v: &mut Value, k: &str, x: Value) {
+    if let Value::Object(d) = v {
         if !d.contains_key(k) {
             d.set(k, x);
         }
@@ -153,24 +156,23 @@ fn dict_setdefault(v: &mut PyValue, k: &str, x: PyValue) {
 }
 
 /// `json.dumps(obj, ensure_ascii=False, sort_keys=True, indent=2)`.
-pub fn dumps_sorted(v: &PyValue) -> String {
-    let sorted = sort_keys(v);
-    let text = sorted.dumps_pretty().expect("JSON-serializable output");
-    pytext::pystr_text(&text)
+pub fn dumps_sorted(v: &Value) -> String {
+    agent_runtime_support::json::pretty(&sort_keys(v))
 }
 
-fn sort_keys(v: &PyValue) -> PyValue {
-    match v.peel() {
-        PyValue::Dict(d) => {
-            let mut items: Vec<(PyStr, PyValue)> = d.iter().map(|(k, x)| (k.clone(), sort_keys(x))).collect();
-            items.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
-            let mut out = PyDict::new();
+fn sort_keys(v: &Value) -> Value {
+    match v {
+        Value::Object(d) => {
+            let mut items: Vec<(String, Value)> = d.iter().map(|(k, x)| (k.clone(), sort_keys(x))).collect();
+            // UTF-8 byte order is code point order.
+            items.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut out = Map::new();
             for (k, x) in items {
                 out.insert(k, x);
             }
-            PyValue::Dict(out)
+            Value::Object(out)
         }
-        PyValue::List(items) => PyValue::List(items.iter().map(sort_keys).collect()),
+        Value::Array(items) => Value::Array(items.iter().map(sort_keys).collect()),
         other => other.clone(),
     }
 }
@@ -293,8 +295,7 @@ pub fn walk_nofollow(repo_root_fd: &Fd, parts: &[String]) -> Result<Fd, Walk> {
         if !last {
             flags |= libc::O_DIRECTORY;
         }
-        let bytes = PyStr::new(part).to_surrogateescape_bytes().unwrap_or_else(|_| part.as_bytes().to_vec());
-        match fsx::openat(cur.raw(), &bytes, flags) {
+        match fsx::openat(cur.raw(), part.as_bytes(), flags) {
             Ok(next) => cur = next,
             Err(e) if e == libc::ENOENT => return Err(Walk::NotFound),
             Err(e) if e == libc::ENOTDIR => return Err(Walk::NotADirectory),
@@ -318,7 +319,8 @@ pub fn hex(bytes: &[u8]) -> String {
 /// `_tree_fingerprint` -> Ok((hash, has_raw_evidence)) | Err(reason).
 fn tree_fingerprint(dir: &Fd) -> Result<(String, bool), &'static str> {
     let mut names = fsx::listdir_fd(dir.raw()).map_err(|_| "tree_unreadable")?;
-    names.sort_by(|a, b| PyStr::from_surrogateescape(a).code_points().cmp(PyStr::from_surrogateescape(b).code_points()));
+    // Raw name bytes: for valid UTF-8 byte order is code point order, and a non-UTF-8 name is carried as bytes.
+    names.sort();
     let mut records: Vec<u8> = Vec::new();
     let mut has_raw = false;
     for name in names {
@@ -550,32 +552,16 @@ pub fn certificate_run_key(fields: &Fields) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// Python `int(text)` for a str.
-fn py_int(text: &str) -> Option<num_bigint::BigInt> {
-    let t = pytext::strip(text);
-    let (neg, body) = match t.strip_prefix('-') {
-        Some(b) => (true, b),
-        None => (false, t.strip_prefix('+').unwrap_or(t)),
-    };
-    if body.is_empty() || body.starts_with('_') || body.ends_with('_') || body.contains("__") {
-        return None;
-    }
-    let mut digits = String::new();
-    for c in body.chars() {
-        if c == '_' {
-            continue;
-        }
-        let d = agent_runtime_support::pystr::decimal_digit_value(c as u32)?;
-        digits.push(char::from_digit(d, 10)?);
-    }
-    let n: num_bigint::BigInt = digits.parse().ok()?;
-    Some(if neg { -n } else { n })
+/// The certificate's `tensor_parallel_size` as an integer (ASCII digits, optional sign; no `_` separators, no
+/// non-ASCII digits, i64 range).
+fn parse_int(text: &str) -> Option<i64> {
+    pytext::strip(text).parse::<i64>().ok()
 }
 
 /// `_certificate_strong_identity_matches` -> (mapped (field, cert value), mismatched fields).
 pub fn certificate_strong_identity_matches(
     fields: &Fields,
-    identity: &PyValue,
+    identity: &Value,
 ) -> (Vec<(&'static str, Option<String>)>, Vec<&'static str>) {
     let mut mapped = Vec::new();
     let mut mismatched = Vec::new();
@@ -583,7 +569,7 @@ pub fn certificate_strong_identity_matches(
         let cert_val = fields.get(cert_key).map(str::to_string);
         mapped.push((f, cert_val.clone()));
         if f == "tp" {
-            let cert_tp = match cert_val.as_deref().and_then(py_int) {
+            let cert_tp = match cert_val.as_deref().and_then(parse_int) {
                 Some(n) => n,
                 None => {
                     mismatched.push(f);
@@ -592,7 +578,7 @@ pub fn certificate_strong_identity_matches(
             };
             let manifest_tp = get(identity, "tp");
             let same = match manifest_tp {
-                Some(v) => py_eq(&PyValue::Int(cert_tp), v),
+                Some(v) => py_eq(&json_int(cert_tp), v),
                 None => false,
             };
             if !same {
@@ -601,7 +587,7 @@ pub fn certificate_strong_identity_matches(
         } else {
             let manifest_cmp = match get(identity, f) {
                 None => "N/A".to_string(),
-                Some(v) if matches!(v.peel(), PyValue::None) => "N/A".to_string(),
+                Some(v) if matches!(v, Value::Null) => "N/A".to_string(),
                 Some(v) => display(v),
             };
             if cert_val.as_deref() != Some(manifest_cmp.as_str()) {
@@ -626,54 +612,22 @@ pub fn certificate_number_text(raw: Option<&str>) -> Option<f64> {
 }
 
 /// `_certificate_number` for a JSON value (`str(raw)` first).
-pub fn certificate_number(raw: Option<&PyValue>) -> Option<f64> {
+pub fn certificate_number(raw: Option<&Value>) -> Option<f64> {
     match raw {
         None => None,
-        Some(v) if matches!(v.peel(), PyValue::None) => None,
+        Some(v) if matches!(v, Value::Null) => None,
         Some(v) => certificate_number_text(Some(&display(v))),
     }
 }
 
-/// Python `float(text)` (text already stripped).
+/// The certificate's number text as a float (Rust grammar: ASCII digits, no `_` separators; the caller drops
+/// non-finite values).
 fn py_float(text: &str) -> Option<f64> {
-    let mut t = String::new();
-    for c in text.chars() {
-        if let Some(d) = agent_runtime_support::pystr::decimal_digit_value(c as u32) {
-            if !c.is_ascii_digit() {
-                t.push(char::from_digit(d, 10)?);
-                continue;
-            }
-        }
-        t.push(c);
-    }
-    if t.contains('_') {
-        let cs: Vec<char> = t.chars().collect();
-        for (i, c) in cs.iter().enumerate() {
-            if *c == '_' {
-                let ok = i > 0 && i + 1 < cs.len() && cs[i - 1].is_ascii_digit() && cs[i + 1].is_ascii_digit();
-                if !ok {
-                    return None;
-                }
-            }
-        }
-        t = t.replace('_', "");
-    }
-    let lower = t.to_ascii_lowercase();
-    let unsigned = lower.trim_start_matches(['+', '-']);
-    if lower.len() - unsigned.len() > 1 {
-        return None;
-    }
-    if matches!(unsigned, "inf" | "infinity" | "nan") {
-        return lower.parse::<f64>().ok().or(Some(f64::NAN));
-    }
-    if !unsigned.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | '+' | '-')) {
-        return None;
-    }
-    t.parse::<f64>().ok()
+    text.parse::<f64>().ok()
 }
 
 /// `certificate_requirement_authority`.
-pub fn certificate_requirement_authority(benchmark: &PyValue) -> Option<String> {
+pub fn certificate_requirement_authority(benchmark: &Value) -> Option<String> {
     let authority = as_str(get(benchmark, "rubric_authority"))?;
     let source = as_str(get(benchmark, "rubric_source"))?;
     let (a, so) = (pytext::strip(&authority), pytext::strip(&source));
@@ -684,7 +638,7 @@ pub fn certificate_requirement_authority(benchmark: &PyValue) -> Option<String> 
 }
 
 /// `certificate_waived`.
-pub fn certificate_waived(task_class: &str, verdict: Option<&PyValue>, authority: Option<&str>) -> bool {
+pub fn certificate_waived(task_class: &str, verdict: Option<&Value>, authority: Option<&str>) -> bool {
     task_class == "full_benchmark"
         && eq_str(verdict, "PASS")
         && authority.is_some_and(|a| CERTIFICATE_NON_ISSUING_AUTHORITIES.contains(&a))
@@ -693,8 +647,8 @@ pub fn certificate_waived(task_class: &str, verdict: Option<&PyValue>, authority
 /// `required_evidence_for`.
 pub fn required_evidence_for(
     task_class: &str,
-    conditions: Option<&PyValue>,
-    verdict: Option<&PyValue>,
+    conditions: Option<&Value>,
+    verdict: Option<&Value>,
     authority: Option<&str>,
 ) -> Vec<String> {
     let mut required: Vec<String> = base_required_evidence(task_class).iter().map(|s| s.to_string()).collect();
@@ -783,11 +737,11 @@ pub struct ManifestRubric {
     pub problems: Vec<(String, String)>,
 }
 
-fn strip_str_or_empty(v: Option<&PyValue>) -> String {
+fn strip_str_or_empty(v: Option<&Value>) -> String {
     as_str(v).map(|x| pytext::strip(&x).to_string()).unwrap_or_default()
 }
 
-pub fn manifest_rubric_contract(benchmark: &PyValue) -> ManifestRubric {
+pub fn manifest_rubric_contract(benchmark: &Value) -> ManifestRubric {
     let mut out = ManifestRubric {
         declared: false,
         ok: false,
@@ -797,7 +751,7 @@ pub fn manifest_rubric_contract(benchmark: &PyValue) -> ManifestRubric {
         primary_source: None,
         problems: vec![],
     };
-    if !matches!(benchmark.peel(), PyValue::Dict(_)) {
+    if !matches!(benchmark, Value::Object(_)) {
         return out;
     }
     let raw_authority = strip_str_or_empty(get(benchmark, "rubric_authority"));
@@ -869,7 +823,7 @@ pub fn manifest_rubric_contract(benchmark: &PyValue) -> ManifestRubric {
 
 // ============================================================================ simlog termination
 
-fn read_json_file(p: &Path) -> Result<PyValue, String> {
+fn read_json_file(p: &Path) -> Result<Value, String> {
     let bytes = std::fs::read(p).map_err(|e| match e.raw_os_error() {
         Some(libc::EACCES) | Some(libc::EPERM) => "PermissionError".to_string(),
         Some(libc::ENOENT) => "FileNotFoundError".to_string(),
@@ -877,11 +831,8 @@ fn read_json_file(p: &Path) -> Result<PyValue, String> {
         Some(libc::ENOTDIR) => "NotADirectoryError".to_string(),
         _ => "OSError".to_string(),
     })?;
-    let text = agent_runtime_support::pyjson::decode_file_text(&bytes).map_err(|_| "UnicodeDecodeError".to_string())?;
-    agent_runtime_support::pyjson::loads_text(&text).map_err(|e| match e {
-        agent_runtime_support::pyjson::LoadError::Decode { .. } => "JSONDecodeError".to_string(),
-        _ => "ValueError".to_string(),
-    })
+    let text = std::str::from_utf8(&bytes).map_err(|_| "UnicodeDecodeError".to_string())?;
+    agent_runtime_support::serde_json::from_str::<Value>(text).map_err(|_| "JSONDecodeError".to_string())
 }
 
 /// Python `Path.resolve()` (non-strict).
@@ -934,13 +885,13 @@ fn simlog_terminated(repo_root: &Path, manifest_dir: &Path, rel_path: &str) -> (
             Ok(d) => d,
             Err(cls) => return (false, format!("run_summary.json 판독 실패({cls})")),
         };
-        if !matches!(doc.peel(), PyValue::Dict(_)) {
+        if !matches!(doc, Value::Object(_)) {
             return (false, "run_summary.json 이 객체가 아니다".into());
         }
         let fc = get(&doc, "final_class");
         let fc_present = match fc {
             None => false,
-            Some(v) => !(py_eq(v, &PyValue::None) || py_eq(v, &s(""))),
+            Some(v) => !(py_eq(v, &Value::Null) || py_eq(v, &s(""))),
         };
         if is_true(get(&doc, "converged")) || fc_present {
             return (true, "trial vault: run_summary 가 종결을 말한다".into());
@@ -978,7 +929,7 @@ fn simlog_terminated(repo_root: &Path, manifest_dir: &Path, rel_path: &str) -> (
     second.sort_by_key(key);
     for m in first.iter().chain(second.iter()) {
         if let Ok(doc) = read_json_file(m) {
-            if let PyValue::Dict(d) = doc.peel() {
+            if let Value::Object(d) = doc {
                 if d.contains_key("measurement_ok") {
                     let name = m.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     return (true, format!("bench vault: {name} 이 측정 종결을 말한다"));
@@ -1025,17 +976,17 @@ impl Env {
 }
 
 /// Load one schema file (`_load_schema`).
-pub fn load_schema(schema_dir: &Path, name: &str) -> Result<PyValue, String> {
+pub fn load_schema(schema_dir: &Path, name: &str) -> Result<Value, String> {
     let p = schema_dir.join(name);
     let bytes = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-    let text = agent_runtime_support::pyjson::decode_file_text(&bytes).map_err(|e| e.to_string())?;
-    agent_runtime_support::pyjson::loads_text(&text).map_err(|e| e.to_string())
+    let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+    agent_runtime_support::serde_json::from_str::<Value>(text).map_err(|e| e.to_string())
 }
 
 pub struct Schemas {
-    pub work: PyValue,
-    pub completion: PyValue,
-    pub side_effect: PyValue,
+    pub work: Value,
+    pub completion: Value,
+    pub side_effect: Value,
 }
 
 impl Schemas {
@@ -1056,8 +1007,8 @@ pub struct Exit {
 }
 
 /// `_emit_with_schema`: set exit_code, self-validate, render. Err = the internal-bug RuntimeError text.
-pub fn emit_with_schema(mut obj: PyValue, exit_code: i32, schema: &PyValue) -> Result<Exit, String> {
-    dict_set(&mut obj, "exit_code", PyValue::int(exit_code));
+pub fn emit_with_schema(mut obj: Value, exit_code: i32, schema: &Value) -> Result<Exit, String> {
+    dict_set(&mut obj, "exit_code", json_int(i64::from(exit_code)));
     let violations = validate_against_schema(&obj, schema).map_err(|e| format!("{}: {}", e.class, e.message))?;
     if !violations.is_empty() {
         let title = as_str(get(schema, "title")).unwrap_or_else(|| "?".into());
@@ -1072,42 +1023,42 @@ pub fn emit_with_schema(mut obj: PyValue, exit_code: i32, schema: &PyValue) -> R
 
 type R = Result<Exit, String>;
 
-fn emit(sch: &Schemas, mut obj: PyValue, code: i32) -> R {
-    dict_setdefault(&mut obj, "certificate", PyValue::None);
+fn emit(sch: &Schemas, mut obj: Value, code: i32) -> R {
+    dict_setdefault(&mut obj, "certificate", Value::Null);
     emit_with_schema(obj, code, &sch.completion)
 }
 
-fn emit_authorization(sch: &Schemas, mut obj: PyValue, code: i32) -> R {
-    dict_setdefault(&mut obj, "messages", PyValue::Dict(PyDict::new()));
-    dict_setdefault(&mut obj, "propagation_scope", PyValue::None);
+fn emit_authorization(sch: &Schemas, mut obj: Value, code: i32) -> R {
+    dict_setdefault(&mut obj, "messages", Value::Object(Map::new()));
+    dict_setdefault(&mut obj, "propagation_scope", Value::Null);
     emit_with_schema(obj, code, &sch.side_effect)
 }
 
-pub fn bare_result(code: &str, message: &str) -> PyValue {
+pub fn bare_result(code: &str, message: &str) -> Value {
     D::new()
-        .put("schema_version", PyValue::int(SCHEMA_VERSION))
-        .put("task_class", PyValue::None)
-        .put("state", PyValue::None)
-        .put("eligible_for_promotion", PyValue::Bool(false))
+        .put("schema_version", json_int(SCHEMA_VERSION))
+        .put("task_class", Value::Null)
+        .put("state", Value::Null)
+        .put("eligible_for_promotion", Value::Bool(false))
         .put("reason_codes", list_s(&[code]))
         .put("messages", D::new().put(code, s(message)).v())
         .put("checked_evidence", D::new().v())
-        .put("identity", PyValue::None)
-        .put("certificate", PyValue::None)
+        .put("identity", Value::Null)
+        .put("certificate", Value::Null)
         .v()
 }
 
-pub fn authorize_bare_result(mode: Option<&str>, action: Option<&str>, code: &str, message: &str) -> PyValue {
+pub fn authorize_bare_result(mode: Option<&str>, action: Option<&str>, code: &str, message: &str) -> Value {
     D::new()
-        .put("schema_version", PyValue::int(SCHEMA_VERSION))
+        .put("schema_version", json_int(SCHEMA_VERSION))
         .put("mode", opt_s(mode))
         .put("action", opt_s(action))
-        .put("task_class", PyValue::None)
-        .put("authorization_state", PyValue::None)
-        .put("allowed", PyValue::Bool(false))
+        .put("task_class", Value::Null)
+        .put("authorization_state", Value::Null)
+        .put("allowed", Value::Bool(false))
         .put("reason_codes", list_s(&[code]))
         .put("messages", D::new().put(code, s(message)).v())
-        .put("identity", PyValue::None)
+        .put("identity", Value::Null)
         .v()
 }
 
@@ -1116,7 +1067,7 @@ struct LoadErr {
     message: String,
 }
 
-fn read_manifest_text(path_arg: &str) -> Result<PyStr, LoadErr> {
+fn read_manifest_text(path_arg: &str) -> Result<String, LoadErr> {
     let shown = pytext::pure_path_str(path_arg);
     let bytes = match std::fs::read(&shown) {
         Ok(b) => b,
@@ -1135,24 +1086,20 @@ fn read_manifest_text(path_arg: &str) -> Result<PyStr, LoadErr> {
             });
         }
     };
-    agent_runtime_support::pyjson::decode_file_text(&bytes).map_err(|e| LoadErr {
+    String::from_utf8(bytes).map_err(|e| LoadErr {
         code: "MANIFEST_INVALID_UTF8",
-        message: format!("manifest file is not valid UTF-8: {e}"),
+        message: format!("manifest file is not valid UTF-8: {}", e.utf8_error()),
     })
 }
 
-fn parse_manifest_json(text: &PyStr) -> Result<PyValue, Result<LoadErr, String>> {
-    match agent_runtime_support::pyjson::loads_text(text) {
+fn parse_manifest_json(text: &str) -> Result<Value, Result<LoadErr, String>> {
+    match agent_runtime_support::serde_json::from_str::<Value>(text) {
         Ok(v) => Ok(v),
-        Err(e @ agent_runtime_support::pyjson::LoadError::Decode { .. }) => Err(Ok(LoadErr {
-            code: "MANIFEST_INVALID_JSON",
-            message: format!("manifest is not valid JSON: {e}"),
-        })),
-        Err(e) => Err(Err(format!("{e}"))),
+        Err(e) => Err(Ok(LoadErr { code: "MANIFEST_INVALID_JSON", message: format!("manifest is not valid JSON: {e}") })),
     }
 }
 
-fn load_manifest(path_arg: &str) -> Result<PyValue, Result<LoadErr, String>> {
+fn load_manifest(path_arg: &str) -> Result<Value, Result<LoadErr, String>> {
     let text = read_manifest_text(path_arg).map_err(Ok)?;
     parse_manifest_json(&text)
 }
@@ -1171,7 +1118,7 @@ pub fn find_repo_root(start: &Path) -> Option<PathBuf> {
 }
 
 /// `_is_valid_utc_timestamp`.
-pub fn is_valid_utc_timestamp(v: Option<&PyValue>) -> bool {
+pub fn is_valid_utc_timestamp(v: Option<&Value>) -> bool {
     let text = match as_str(v) {
         Some(t) => t,
         None => return false,
@@ -1181,7 +1128,7 @@ pub fn is_valid_utc_timestamp(v: Option<&PyValue>) -> bool {
         t = x;
     }
     let cs: Vec<char> = t.chars().collect();
-    let dig = |c: char| agent_runtime_support::pystr::decimal_digit_value(c as u32);
+    let dig = |c: char| c.to_digit(10);
     let num = |a: usize, b: usize| -> Option<u32> {
         let mut n = 0u32;
         for c in &cs[a..b] {
@@ -1233,7 +1180,7 @@ fn first_alnum(t: &str) -> bool {
     t.as_bytes().first().is_some_and(|b| b.is_ascii_alphanumeric())
 }
 
-fn propagation_scope_error(scope: &PyValue) -> Option<(&'static str, &'static str)> {
+fn propagation_scope_error(scope: &Value) -> Option<(&'static str, &'static str)> {
     let node_id = as_str(get(scope, "node_id")).unwrap_or_default();
     let ssh_host = as_str(get(scope, "ssh_host")).unwrap_or_default();
     let work_dir = as_str(get(scope, "work_dir")).unwrap_or_default();
@@ -1259,7 +1206,7 @@ fn propagation_scope_error(scope: &PyValue) -> Option<(&'static str, &'static st
     {
         return Some(("PROPAGATION_AUTHORIZATION_WORK_DIR_INVALID", "work_dir must be a normalized non-root absolute safe path"));
     }
-    let expected: PyValue =
+    let expected: Value =
         if eq_str(get(scope, "topology"), "single") { list_s(&["overlay"]) } else { list_s(&["band2", "overlay"]) };
     if !get(scope, "planes").is_some_and(|p| py_eq(p, &expected)) {
         return Some(("PROPAGATION_AUTHORIZATION_PLANES_INVALID", "planes must be canonical for topology"));
@@ -1267,10 +1214,10 @@ fn propagation_scope_error(scope: &PyValue) -> Option<(&'static str, &'static st
     None
 }
 
-fn propagation_scope_atoms(scope: &PyValue) -> Vec<String> {
+fn propagation_scope_atoms(scope: &Value) -> Vec<String> {
     let f = |k: &str| get(scope, k).map(display).unwrap_or_default();
-    let planes: Vec<String> = match get(scope, "planes").map(|p| p.peel()) {
-        Some(PyValue::List(items)) => items.iter().map(display).collect(),
+    let planes: Vec<String> = match get(scope, "planes").map(|p| p) {
+        Some(Value::Array(items)) => items.iter().map(display).collect(),
         _ => vec![],
     };
     vec![
@@ -1338,9 +1285,9 @@ fn plan_path_reason(status: &str) -> &'static str {
 }
 
 /// `(task_class_echo, identity_echo)`.
-fn echo(manifest: &PyValue) -> (PyValue, PyValue) {
-    let tc = get(manifest, "task_class").filter(|v| matches!(v.peel(), PyValue::Str(_))).cloned().unwrap_or(PyValue::None);
-    let id = get(manifest, "identity").filter(|v| matches!(v.peel(), PyValue::Dict(_))).cloned().unwrap_or(PyValue::None);
+fn echo(manifest: &Value) -> (Value, Value) {
+    let tc = get(manifest, "task_class").filter(|v| matches!(v, Value::String(_))).cloned().unwrap_or(Value::Null);
+    let id = get(manifest, "identity").filter(|v| matches!(v, Value::Object(_))).cloned().unwrap_or(Value::Null);
     (tc, id)
 }
 
@@ -1362,32 +1309,32 @@ impl Reasons {
             self.messages.push((code, msg));
         }
     }
-    fn sorted_codes(&self) -> PyValue {
+    fn sorted_codes(&self) -> Value {
         let mut c = self.codes.clone();
         c.sort();
         list_s(&c)
     }
-    fn messages(&self) -> PyValue {
-        let mut d = PyDict::new();
+    fn messages(&self) -> Value {
+        let mut d = Map::new();
         for (c, m) in &self.messages {
             d.set(c, s(m));
         }
-        PyValue::Dict(d)
+        Value::Object(d)
     }
 }
 
-fn shape_violations(manifest: &PyValue, schema: &PyValue) -> Result<Vec<(String, String)>, String> {
+fn shape_violations(manifest: &Value, schema: &Value) -> Result<Vec<(String, String)>, String> {
     validate_against_schema(manifest, schema).map_err(|e| format!("{}: {}", e.class, e.message))
 }
 
-fn violations_obj(v: &[(String, String)]) -> (PyValue, PyValue) {
+fn violations_obj(v: &[(String, String)]) -> (Value, Value) {
     let mut codes: Vec<String> = v.iter().map(|(c, _)| c.clone()).collect();
     codes.sort();
-    let mut d = PyDict::new();
+    let mut d = Map::new();
     for (c, m) in v {
         d.set(c, s(m));
     }
-    (list_s(&codes), PyValue::Dict(d))
+    (list_s(&codes), Value::Object(d))
 }
 
 fn open_dir(p: &Path) -> Result<Fd, i32> {
@@ -1408,12 +1355,12 @@ fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg:
         return emit_authorization(
             sch,
             D::new()
-                .put("schema_version", PyValue::int(SCHEMA_VERSION))
+                .put("schema_version", json_int(SCHEMA_VERSION))
                 .put("mode", s(mode))
                 .put("action", s(action))
                 .put("task_class", tc)
-                .put("authorization_state", PyValue::None)
-                .put("allowed", PyValue::Bool(false))
+                .put("authorization_state", Value::Null)
+                .put("allowed", Value::Bool(false))
                 .put("reason_codes", codes)
                 .put("messages", msgs)
                 .put("identity", id)
@@ -1421,21 +1368,21 @@ fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg:
             2,
         );
     }
-    let task_class = get(&manifest, "task_class").cloned().unwrap_or(PyValue::None);
-    let identity = get(&manifest, "identity").cloned().unwrap_or(PyValue::None);
-    let evidence = get(&manifest, "evidence").filter(|e| e.is_truthy()).cloned().unwrap_or(PyValue::Dict(PyDict::new()));
-    let ea = get(&manifest, "execution_approval").filter(|v| !matches!(v.peel(), PyValue::None)).cloned();
+    let task_class = get(&manifest, "task_class").cloned().unwrap_or(Value::Null);
+    let identity = get(&manifest, "identity").cloned().unwrap_or(Value::Null);
+    let evidence = get(&manifest, "evidence").filter(|e| e.is_truthy()).cloned().unwrap_or(Value::Object(Map::new()));
+    let ea = get(&manifest, "execution_approval").filter(|v| !matches!(v, Value::Null)).cloned();
     let mut rs = Reasons::default();
     let fail = |rs: &Reasons, code: i32| {
         emit_authorization(
             sch,
             D::new()
-                .put("schema_version", PyValue::int(SCHEMA_VERSION))
+                .put("schema_version", json_int(SCHEMA_VERSION))
                 .put("mode", s(mode))
                 .put("action", s(action))
                 .put("task_class", task_class.clone())
-                .put("authorization_state", PyValue::None)
-                .put("allowed", PyValue::Bool(false))
+                .put("authorization_state", Value::Null)
+                .put("allowed", Value::Bool(false))
                 .put("reason_codes", rs.sorted_codes())
                 .put("messages", rs.messages())
                 .put("identity", identity.clone())
@@ -1443,7 +1390,7 @@ fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg:
             code,
         )
     };
-    let pa = get(&manifest, "propagation_authorization").filter(|v| !matches!(v.peel(), PyValue::None)).cloned();
+    let pa = get(&manifest, "propagation_authorization").filter(|v| !matches!(v, Value::Null)).cloned();
     let pa_active = action == "sync_to_sub" && pa.is_some();
     if pa_active {
         let pa = pa.as_ref().unwrap();
@@ -1462,11 +1409,11 @@ fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg:
             rs.add(c, m);
             return fail(&rs, 2);
         }
-        if !py_eq(get(pa, "approved_utc").unwrap_or(&PyValue::None), get(ea, "approved_at_utc").unwrap_or(&PyValue::None)) {
+        if !py_eq(get(pa, "approved_utc").unwrap_or(&Value::Null), get(ea, "approved_at_utc").unwrap_or(&Value::Null)) {
             rs.add("PROPAGATION_AUTHORIZATION_TIMESTAMP_MISMATCH", "propagation authorization time must equal execution approval time");
             return fail(&rs, 2);
         }
-        if !py_eq(get(pa, "topology").unwrap_or(&PyValue::None), get(&identity, "topology").unwrap_or(&PyValue::None)) {
+        if !py_eq(get(pa, "topology").unwrap_or(&Value::Null), get(&identity, "topology").unwrap_or(&Value::Null)) {
             rs.add("PROPAGATION_AUTHORIZATION_TOPOLOGY_MISMATCH", "propagation_authorization.topology must equal identity.topology");
             return fail(&rs, 2);
         }
@@ -1536,8 +1483,8 @@ fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg:
         format!("approved_by: {}", get(&ea, "approved_by").map(display).unwrap_or_default()),
         format!("approved_at_utc: {}", get(&ea, "approved_at_utc").map(display).unwrap_or_default()),
     ];
-    let allowed: Vec<PyValue> = match get(&ea, "allowed_actions").map(|x| x.peel()) {
-        Some(PyValue::List(items)) => items.clone(),
+    let allowed: Vec<Value> = match get(&ea, "allowed_actions").map(|x| x) {
+        Some(Value::Array(items)) => items.clone(),
         _ => vec![],
     };
     for a in &allowed {
@@ -1595,16 +1542,16 @@ fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg:
     emit_authorization(
         sch,
         D::new()
-            .put("schema_version", PyValue::int(SCHEMA_VERSION))
+            .put("schema_version", json_int(SCHEMA_VERSION))
             .put("mode", s(mode))
             .put("action", s(action))
             .put("task_class", task_class.clone())
             .put("authorization_state", s("execution-approved"))
-            .put("allowed", PyValue::Bool(true))
-            .put("reason_codes", PyValue::List(vec![]))
+            .put("allowed", Value::Bool(true))
+            .put("reason_codes", Value::Array(vec![]))
             .put("messages", D::new().v())
             .put("identity", identity.clone())
-            .put("propagation_scope", if pa_active { pa.unwrap() } else { PyValue::None })
+            .put("propagation_scope", if pa_active { pa.unwrap() } else { Value::Null })
             .v(),
         0,
     )
@@ -1668,7 +1615,7 @@ fn authorize_promotion(sch: &Schemas, env: &Env, mode: &str, action: &str, manif
         }
     };
     let out_text = String::from_utf8_lossy(&out).into_owned();
-    let verify_out = match agent_runtime_support::pyjson::loads(&out_text) {
+    let verify_out = match agent_runtime_support::serde_json::from_str::<Value>(&out_text) {
         Ok(v) => v,
         Err(_) => {
             let e = String::from_utf8_lossy(&err).into_owned();
@@ -1690,27 +1637,27 @@ fn authorize_promotion(sch: &Schemas, env: &Env, mode: &str, action: &str, manif
         }
     };
     let (tc, id) = echo(&verify_out);
-    let mut verify_codes: Vec<String> = match get(&verify_out, "reason_codes").map(|x| x.peel()) {
-        Some(PyValue::List(items)) => items.iter().filter_map(|x| as_str(Some(x))).collect(),
+    let mut verify_codes: Vec<String> = match get(&verify_out, "reason_codes").map(|x| x) {
+        Some(Value::Array(items)) => items.iter().filter_map(|x| as_str(Some(x))).collect(),
         _ => vec![],
     };
-    let verify_messages: PyDict = match get(&verify_out, "messages").map(|x| x.peel()) {
-        Some(PyValue::Dict(d)) => d.clone(),
-        _ => PyDict::new(),
+    let verify_messages: Map<String, Value> = match get(&verify_out, "messages").map(|x| x) {
+        Some(Value::Object(d)) => d.clone(),
+        _ => Map::new(),
     };
-    let exit_is = |n: i64| get(&verify_out, "exit_code").is_some_and(|x| py_eq(x, &PyValue::int(n)));
+    let exit_is = |n: i64| get(&verify_out, "exit_code").is_some_and(|x| py_eq(x, &json_int(n)));
     let eligible = rc == 0 && exit_is(0) && eq_str(get(&verify_out, "state"), "promotion-ready") && is_true(get(&verify_out, "eligible_for_promotion"));
     if eligible {
         return emit_authorization(
             sch,
             D::new()
-                .put("schema_version", PyValue::int(SCHEMA_VERSION))
+                .put("schema_version", json_int(SCHEMA_VERSION))
                 .put("mode", s(mode))
                 .put("action", s(action))
                 .put("task_class", tc)
                 .put("authorization_state", s("promotion-ready"))
-                .put("allowed", PyValue::Bool(true))
-                .put("reason_codes", PyValue::List(vec![]))
+                .put("allowed", Value::Bool(true))
+                .put("reason_codes", Value::Array(vec![]))
                 .put("messages", D::new().v())
                 .put("identity", id)
                 .v(),
@@ -1736,14 +1683,14 @@ fn authorize_promotion(sch: &Schemas, env: &Env, mode: &str, action: &str, manif
     emit_authorization(
         sch,
         D::new()
-            .put("schema_version", PyValue::int(SCHEMA_VERSION))
+            .put("schema_version", json_int(SCHEMA_VERSION))
             .put("mode", s(mode))
             .put("action", s(action))
             .put("task_class", tc)
-            .put("authorization_state", PyValue::None)
-            .put("allowed", PyValue::Bool(false))
+            .put("authorization_state", Value::Null)
+            .put("allowed", Value::Bool(false))
             .put("reason_codes", list_s(&verify_codes))
-            .put("messages", PyValue::Dict(messages))
+            .put("messages", Value::Object(messages))
             .put("identity", id)
             .v(),
         if invalid { 2 } else { 1 },
@@ -1841,8 +1788,8 @@ fn sibling_certificates_with_key(
         Err(_) => return vec![],
         Ok(fd) => fsx::listdir_fd(fd.raw()).unwrap_or_default(),
     };
-    let mut names: Vec<String> = names.iter().map(|n| pytext::pystr_text(&PyStr::from_surrogateescape(n))).collect();
-    names.sort_by(|a, b| a.chars().map(u32::from).cmp(b.chars().map(u32::from)));
+    let mut names: Vec<String> = names.iter().map(|n| String::from_utf8_lossy(n).into_owned()).collect();
+    names.sort();
     let mut out = Vec::new();
     for name in names {
         if name == *self_name || !(name.starts_with("benchmark_") && name.ends_with(".yaml")) {
@@ -1870,19 +1817,19 @@ fn sibling_certificates_with_key(
     out
 }
 
-fn resolved_out(r: Option<&Resolved>) -> (PyValue, PyValue, PyValue) {
+fn resolved_out(r: Option<&Resolved>) -> (Value, Value, Value) {
     match r {
-        None => (PyValue::None, PyValue::None, PyValue::None),
+        None => (Value::Null, Value::Null, Value::Null),
         Some(r) => (opt_s(r.kind), opt_s(r.sha256.as_deref()), opt_s(r.tree_sha256.as_deref())),
     }
 }
 
-fn mapped_identity(mapped: &[(&'static str, Option<String>)]) -> PyValue {
-    let mut d = PyDict::new();
+fn mapped_identity(mapped: &[(&'static str, Option<String>)]) -> Value {
+    let mut d = Map::new();
     for (k, v) in mapped {
         d.set(k, opt_s(v.as_deref()));
     }
-    PyValue::Dict(d)
+    Value::Object(d)
 }
 
 /// `cmd_verify`.
@@ -1915,10 +1862,10 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         return emit(
             sch,
             D::new()
-                .put("schema_version", PyValue::int(SCHEMA_VERSION))
+                .put("schema_version", json_int(SCHEMA_VERSION))
                 .put("task_class", tc)
-                .put("state", PyValue::None)
-                .put("eligible_for_promotion", PyValue::Bool(false))
+                .put("state", Value::Null)
+                .put("eligible_for_promotion", Value::Bool(false))
                 .put("reason_codes", codes)
                 .put("messages", msgs)
                 .put("checked_evidence", D::new().v())
@@ -1927,13 +1874,13 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
             2,
         );
     }
-    let task_class_v = get(&manifest, "task_class").cloned().unwrap_or(PyValue::None);
+    let task_class_v = get(&manifest, "task_class").cloned().unwrap_or(Value::Null);
     let task_class = as_str(Some(&task_class_v)).unwrap_or_default();
-    let identity = get(&manifest, "identity").cloned().unwrap_or(PyValue::None);
-    let empty = PyValue::Dict(PyDict::new());
+    let identity = get(&manifest, "identity").cloned().unwrap_or(Value::Null);
+    let empty = Value::Object(Map::new());
     let evidence = get(&manifest, "evidence").filter(|e| e.is_truthy()).cloned().unwrap_or_else(|| empty.clone());
-    let runtime = get(&manifest, "runtime").cloned().filter(|v| !matches!(v.peel(), PyValue::None));
-    let capacity = get(&manifest, "capacity_rejection").cloned().filter(|v| !matches!(v.peel(), PyValue::None));
+    let runtime = get(&manifest, "runtime").cloned().filter(|v| !matches!(v, Value::Null));
+    let capacity = get(&manifest, "capacity_rejection").cloned().filter(|v| !matches!(v, Value::Null));
     let benchmark = get(&manifest, "benchmark").filter(|e| e.is_truthy()).cloned().unwrap_or_else(|| empty.clone());
     let conditions = get(&manifest, "conditions").filter(|e| e.is_truthy()).cloned().unwrap_or_else(|| empty.clone());
     let pii_scan = get(&manifest, "pii_scan").cloned().unwrap_or_else(|| empty.clone());
@@ -1942,25 +1889,25 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
     let verdict_ref = verdict.as_ref();
 
     let mut rs = Reasons::default();
-    let mut checked = PyDict::new();
-    let base_obj = |rs: &Reasons, checked: &PyDict| {
+    let mut checked = Map::new();
+    let base_obj = |rs: &Reasons, checked: &Map<String, Value>| {
         D::new()
-            .put("schema_version", PyValue::int(SCHEMA_VERSION))
+            .put("schema_version", json_int(SCHEMA_VERSION))
             .put("task_class", task_class_v.clone())
-            .put("state", PyValue::None)
-            .put("eligible_for_promotion", PyValue::Bool(false))
+            .put("state", Value::Null)
+            .put("eligible_for_promotion", Value::Bool(false))
             .put("reason_codes", rs.sorted_codes())
             .put("messages", rs.messages())
-            .put("checked_evidence", PyValue::Dict(checked.clone()))
+            .put("checked_evidence", Value::Object(checked.clone()))
             .put("identity", identity.clone())
             .v()
     };
 
-    let ev_items: Vec<(String, PyValue)> = match evidence.peel() {
-        PyValue::Dict(d) => d.iter().map(|(k, v)| (pytext::pystr_text(k), v.clone())).collect(),
+    let ev_items: Vec<(String, Value)> = match &evidence {
+        Value::Object(d) => d.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         _ => vec![],
     };
-    let item_path = |item: Option<&PyValue>| -> Option<String> {
+    let item_path = |item: Option<&Value>| -> Option<String> {
         let item = item.filter(|i| i.is_truthy())?;
         get(item, "path").filter(|p| p.is_truthy()).and_then(|p| as_str(Some(p)))
     };
@@ -1986,9 +1933,9 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
             ));
         }
     }
-    let list_of = |v: Option<&PyValue>| -> Vec<PyValue> {
-        match v.filter(|x| x.is_truthy()).map(|x| x.peel()) {
-            Some(PyValue::List(items)) => items.clone(),
+    let list_of = |v: Option<&Value>| -> Vec<Value> {
+        match v.filter(|x| x.is_truthy()).map(|x| x) {
+            Some(Value::Array(items)) => items.clone(),
             _ => vec![],
         }
     };
@@ -2111,14 +2058,14 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         checked.set(
             "capacity_rejection.gate_evidence",
             D::new()
-                .put("required", PyValue::Bool(task_class == "capacity_rejection"))
-                .put("path", get(c, "gate_evidence").cloned().unwrap_or(PyValue::None))
-                .put("exists", PyValue::Bool(cr_gate.as_ref().is_some_and(|r| r.ok())))
+                .put("required", Value::Bool(task_class == "capacity_rejection"))
+                .put("path", get(c, "gate_evidence").cloned().unwrap_or(Value::Null))
+                .put("exists", Value::Bool(cr_gate.as_ref().is_some_and(|r| r.ok())))
                 .put("type", ty)
                 .put("sha256", sha)
                 .put("tree_sha256", tree)
-                .put("identity_checked", PyValue::Bool(false))
-                .put("identity_match", PyValue::None)
+                .put("identity_checked", Value::Bool(false))
+                .put("identity_match", Value::Null)
                 .v(),
         );
     }
@@ -2150,7 +2097,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
             match rt.and_then(|r| get_dict(r, "identity")) {
                 None => rs.add("RUNTIME_IDENTITY_MISSING", "runtime.identity is absent"),
                 Some(rid) => {
-                    let none = PyValue::None;
+                    let none = Value::Null;
                     let mismatched: Vec<&str> = STRONG_IDENTITY_FIELDS
                         .iter()
                         .copied()
@@ -2182,7 +2129,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
     let mut all_present = true;
     let mut identity_ok = true;
     let mut links_ok = true;
-    let mut certificate_output: Option<PyValue> = None;
+    let mut certificate_output: Option<Value> = None;
     let mut cert_grade_lite_ok = false;
     let mut cert_is_lite = false;
     let mut cert_floor: Option<f64> = None;
@@ -2197,8 +2144,8 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         let r = res_get(key);
         let exists = r.is_some_and(|r| r.ok());
         let mut identity_checked = false;
-        let mut identity_match = PyValue::None;
-        let ipath = item.and_then(|i| get(i, "path")).cloned().unwrap_or(PyValue::None);
+        let mut identity_match = Value::Null;
+        let ipath = item.and_then(|i| get(i, "path")).cloned().unwrap_or(Value::Null);
         let ipath_repr = ipath.repr();
 
         if key == "certificate" && exists {
@@ -2211,28 +2158,28 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
             };
             if !parse_ok {
                 identity_ok = false;
-                identity_match = PyValue::Bool(false);
+                identity_match = Value::Bool(false);
                 rs.add("CERTIFICATE_UNPARSEABLE", format!("certificate at {ipath_repr} is not in the recognized flat-scalar format"));
                 certificate_output = Some(
                     D::new()
                         .put("path", ipath.clone())
-                        .put("parsed", PyValue::Bool(false))
-                        .put("identity", PyValue::None)
-                        .put("verdict", PyValue::None)
-                        .put("benchmark_mode", PyValue::None)
-                        .put("identity_match", PyValue::None)
-                        .put("rubric_authority", PyValue::None)
-                        .put("floor_tps", PyValue::None)
-                        .put("ratio_M_over_primary", PyValue::None)
-                        .put("primary_source", PyValue::None)
-                        .put("rubric_contract_ok", PyValue::Bool(false))
-                        .put("run_key", PyValue::None)
-                        .put("duplicates", PyValue::List(vec![]))
+                        .put("parsed", Value::Bool(false))
+                        .put("identity", Value::Null)
+                        .put("verdict", Value::Null)
+                        .put("benchmark_mode", Value::Null)
+                        .put("identity_match", Value::Null)
+                        .put("rubric_authority", Value::Null)
+                        .put("floor_tps", Value::Null)
+                        .put("ratio_M_over_primary", Value::Null)
+                        .put("primary_source", Value::Null)
+                        .put("rubric_contract_ok", Value::Bool(false))
+                        .put("run_key", Value::Null)
+                        .put("duplicates", Value::Array(vec![]))
                         .v(),
                 );
             } else {
                 let (mapped, mismatched) = certificate_strong_identity_matches(&cf, &identity);
-                identity_match = PyValue::Bool(mismatched.is_empty());
+                identity_match = Value::Bool(mismatched.is_empty());
                 if !mismatched.is_empty() {
                     identity_ok = false;
                     for f in &mismatched {
@@ -2300,7 +2247,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                 let cert_verdict = cf.get("verdict");
                 let cert_mode = cf.get("benchmark_mode");
                 let grade = certificate_grade(&cf);
-                let run_key_v = run_key.as_ref().map(|k| list_s(k)).unwrap_or(PyValue::None);
+                let run_key_v = run_key.as_ref().map(|k| list_s(k)).unwrap_or(Value::Null);
                 let dup_v = list_s(&duplicates.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>());
                 let opt_repr = |x: Option<&str>| x.map(repr).unwrap_or_else(|| "None".into());
                 if grade == Some("lite") {
@@ -2336,19 +2283,19 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                     certificate_output = Some(
                         D::new()
                             .put("path", ipath.clone())
-                            .put("parsed", PyValue::Bool(true))
+                            .put("parsed", Value::Bool(true))
                             .put("identity", mapped_identity(&mapped))
                             .put("verdict", opt_s(cert_verdict))
                             .put("benchmark_mode", opt_s(cert_mode))
                             .put("grade", s("lite"))
                             .put("lite_verdict", opt_s(cf.get("lite_verdict")))
-                            .put("lite_contract_ok", PyValue::Bool(lite_ok))
+                            .put("lite_contract_ok", Value::Bool(lite_ok))
                             .put("identity_match", identity_match.clone())
-                            .put("rubric_authority", PyValue::None)
-                            .put("floor_tps", PyValue::None)
-                            .put("ratio_M_over_primary", PyValue::None)
-                            .put("primary_source", PyValue::None)
-                            .put("rubric_contract_ok", PyValue::Bool(false))
+                            .put("rubric_authority", Value::Null)
+                            .put("floor_tps", Value::Null)
+                            .put("ratio_M_over_primary", Value::Null)
+                            .put("primary_source", Value::Null)
+                            .put("rubric_contract_ok", Value::Bool(false))
                             .put("run_key", run_key_v)
                             .put("duplicates", dup_v)
                             .v(),
@@ -2432,7 +2379,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                     certificate_output = Some(
                         D::new()
                             .put("path", ipath.clone())
-                            .put("parsed", PyValue::Bool(true))
+                            .put("parsed", Value::Bool(true))
                             .put("identity", mapped_identity(&mapped))
                             .put("verdict", opt_s(cert_verdict))
                             .put("benchmark_mode", opt_s(cert_mode))
@@ -2442,7 +2389,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                             .put("floor_tps", opt_f(floor))
                             .put("ratio_M_over_primary", opt_f(ratio))
                             .put("primary_source", opt_s(cert_primary.as_deref()))
-                            .put("rubric_contract_ok", PyValue::Bool(cert_rubric_ok))
+                            .put("rubric_contract_ok", Value::Bool(cert_rubric_ok))
                             .put("run_key", run_key_v)
                             .put("duplicates", dup_v)
                             .v(),
@@ -2494,13 +2441,13 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         checked.set(
             key,
             D::new()
-                .put("required", PyValue::Bool(required))
-                .put("path", item.filter(|i| i.is_truthy()).and_then(|i| get(i, "path")).cloned().unwrap_or(PyValue::None))
-                .put("exists", PyValue::Bool(exists))
+                .put("required", Value::Bool(required))
+                .put("path", item.filter(|i| i.is_truthy()).and_then(|i| get(i, "path")).cloned().unwrap_or(Value::Null))
+                .put("exists", Value::Bool(exists))
                 .put("type", ty)
                 .put("sha256", sha)
                 .put("tree_sha256", tree)
-                .put("identity_checked", PyValue::Bool(identity_checked))
+                .put("identity_checked", Value::Bool(identity_checked))
                 .put("identity_match", identity_match.clone())
                 .v(),
         );
@@ -2543,7 +2490,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
             // table values are str|None; verdict is the manifest JSON value
             let v_ok = match (tv, verdict_ref) {
                 (Some(a), Some(b)) => py_eq(&s(a), b),
-                (None, Some(b)) => matches!(b.peel(), PyValue::None),
+                (None, Some(b)) => matches!(b, Value::Null),
                 (None, None) => true,
                 (Some(_), None) => false,
             };
@@ -2600,12 +2547,12 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
     }
 
     let pii_ok = is_true(get(&pii_scan, "passed"));
-    let scanned: Vec<PyValue> = scanned_list.clone();
+    let scanned: Vec<Value> = scanned_list.clone();
     let in_scanned = |p: &str| scanned.iter().any(|x| py_eq(x, &s(p)));
-    let mut exempt: Vec<(String, PyValue)> = Vec::new();
+    let mut exempt: Vec<(String, Value)> = Vec::new();
     for e in &exempt_list {
-        if let Some(p) = as_str(get(e, "path")).filter(|_| matches!(e.peel(), PyValue::Dict(_))) {
-            let reason = get(e, "reason").cloned().unwrap_or(PyValue::None);
+        if let Some(p) = as_str(get(e, "path")).filter(|_| matches!(e, Value::Object(_))) {
+            let reason = get(e, "reason").cloned().unwrap_or(Value::Null);
             if let Some(slot) = exempt.iter_mut().find(|(k, _)| *k == p) {
                 slot.1 = reason;
             } else {
@@ -2716,13 +2663,13 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         D::new()
             .put("authority", opt_s(rubric_authority.as_deref()))
             .put("authority_source", opt_s(rubric_source))
-            .put("contract_ok", PyValue::Bool(rubric_ok))
+            .put("contract_ok", Value::Bool(rubric_ok))
             .put("floor_tps", opt_f(rubric_floor))
             .put("ratio_M_over_primary", opt_f(rubric_ratio))
             .put("primary_source", opt_s(rubric_primary.as_deref()))
             .v()
     } else {
-        PyValue::None
+        Value::Null
     };
 
     // ---- promotion tier
@@ -2770,16 +2717,16 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                         repr_list(&MANIFEST_RUBRIC_SOURCES)
                     ));
                 }
-                let mut claimed = PyDict::new();
+                let mut claimed = Map::new();
                 for k in ["floor_tps", "ratio_M_over_primary", "primary_source"] {
                     if let Some(v) = get(&benchmark, k) {
-                        if !(py_eq(v, &PyValue::None) || py_eq(v, &s(""))) {
+                        if !(py_eq(v, &Value::Null) || py_eq(v, &s(""))) {
                             claimed.set(k, v.clone());
                         }
                     }
                 }
                 if !claimed.is_empty() {
-                    probs.push(format!("루브릭 수치가 실려 있다({}) — 관측 전용 셀은 문턱을 주장하지 않는다", PyValue::Dict(claimed).repr()));
+                    probs.push(format!("루브릭 수치가 실려 있다({}) — 관측 전용 셀은 문턱을 주장하지 않는다", Value::Object(claimed).repr()));
                 }
                 if !probs.is_empty() {
                     rs.add("BENCHMARK_OBSERVATION_ONLY_INVALID", format!("benchmark.verdict='OBSERVATION-ONLY' 승격 불가 — {}", probs.join(" · ")));
@@ -2852,16 +2799,16 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         state = "promotion-ready";
     }
     let out = D::new()
-        .put("schema_version", PyValue::int(SCHEMA_VERSION))
+        .put("schema_version", json_int(SCHEMA_VERSION))
         .put("task_class", task_class_v.clone())
         .put("state", s(state))
-        .put("eligible_for_promotion", PyValue::Bool(eligible))
+        .put("eligible_for_promotion", Value::Bool(eligible))
         .put("reason_codes", rs.sorted_codes())
         .put("messages", rs.messages())
-        .put("checked_evidence", PyValue::Dict(checked))
+        .put("checked_evidence", Value::Object(checked))
         .put("identity", identity.clone())
         .put("rubric", rubric_output)
-        .put("certificate", certificate_output.unwrap_or(PyValue::None))
+        .put("certificate", certificate_output.unwrap_or(Value::Null))
         .v();
     drop(root_fd);
     emit(sch, out, if eligible { 0 } else { 1 })

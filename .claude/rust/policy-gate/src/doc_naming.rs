@@ -7,8 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{Map, Value};
+
+use crate::pytext::{MapExt, ValueExt};
 
 pub const NODE_MAJOR_MIN: u32 = 24;
 
@@ -66,7 +67,7 @@ pub struct DocNaming {
     pub dated_doc_pattern: String,
     pub report_pattern: String,
     /// `BENCH_KIND_DEFAULT_EXT`.
-    pub bench_kind_default_ext: PyValue,
+    pub bench_kind_default_ext: Value,
 }
 
 fn which(name: &str) -> Option<PathBuf> {
@@ -83,16 +84,16 @@ fn which(name: &str) -> Option<PathBuf> {
     None
 }
 
-fn get<'a>(v: &'a PyValue, k: &str) -> Option<&'a PyValue> {
-    match v.peel() {
-        PyValue::Dict(d) => d.get(k),
+fn get<'a>(v: &'a Value, k: &str) -> Option<&'a Value> {
+    match v {
+        Value::Object(d) => d.get(k),
         _ => None,
     }
 }
 
-fn text(v: Option<&PyValue>) -> Option<String> {
-    match v.map(|x| x.peel()) {
-        Some(PyValue::Str(s)) => s.to_utf8(),
+fn text(v: Option<&Value>) -> Option<String> {
+    match v.map(|x| x) {
+        Some(Value::String(s)) => Some(s.clone()),
         _ => None,
     }
 }
@@ -123,15 +124,15 @@ impl DocNaming {
             topic_pattern: String::new(),
             dated_doc_pattern: String::new(),
             report_pattern: String::new(),
-            bench_kind_default_ext: PyValue::None,
+            bench_kind_default_ext: Value::Null,
         };
         let constants = me.bench_run("constants", None)?;
-        let constants = agent_runtime_support::pyjson::loads(&constants)
+        let constants = agent_runtime_support::serde_json::from_str::<Value>(&constants)
             .map_err(|e| NamingError::Other("JSONDecodeError".into(), e.to_string()))?;
-        if !matches!(constants.peel(), PyValue::Dict(_)) {
+        if !matches!(constants, Value::Object(_)) {
             return Err(NamingError::Other("RuntimeError".into(), "reporting native constants are not an object".into()));
         }
-        me.bench_kind_default_ext = get(&constants, "BENCH_KIND_DEFAULT_EXT").cloned().unwrap_or(PyValue::None);
+        me.bench_kind_default_ext = get(&constants, "BENCH_KIND_DEFAULT_EXT").cloned().unwrap_or(Value::Null);
         let node = which("node").filter(|_| ts.is_file()).ok_or_else(|| {
             NamingError::Other(
                 "ImportError".into(),
@@ -147,14 +148,14 @@ impl DocNaming {
         me.topic_pattern = py("topic").ok_or_else(|| NamingError::Other("KeyError".into(), "'topic'".into()))?;
         me.dated_doc_pattern = py("dated_doc").ok_or_else(|| NamingError::Other("KeyError".into(), "'dated_doc'".into()))?;
         me.report_pattern = py("report").ok_or_else(|| NamingError::Other("KeyError".into(), "'report'".into()))?;
-        me.dated_doc_types = match get(&p, "dated_doc_types").map(|x| x.peel()) {
-            Some(PyValue::List(items)) => items.iter().filter_map(|x| text(Some(x))).collect(),
+        me.dated_doc_types = match get(&p, "dated_doc_types").map(|x| x) {
+            Some(Value::Array(items)) => items.iter().filter_map(|x| text(Some(x))).collect(),
             _ => return Err(NamingError::Other("KeyError".into(), "'dated_doc_types'".into())),
         };
         Ok(me)
     }
 
-    fn ts_run(&self, args: &[String]) -> Result<PyValue, NamingError> {
+    fn ts_run(&self, args: &[String]) -> Result<Value, NamingError> {
         let out = Command::new(&self.node)
             .arg(&self.ts)
             .args(args)
@@ -170,15 +171,15 @@ impl DocNaming {
                 format!("doc_naming.ts failed (exit {code}): {}", crate::pytext::strip(&stderr)),
             ));
         }
-        agent_runtime_support::pyjson::loads(&stdout).map_err(|e| NamingError::Other("JSONDecodeError".into(), e.to_string()))
+        agent_runtime_support::serde_json::from_str::<Value>(&stdout).map_err(|e| NamingError::Other("JSONDecodeError".into(), e.to_string()))
     }
 
     /// `_call(fn, *args)` of the TS owner.
-    pub fn ts_call(&self, function: &str, args: Vec<PyValue>) -> Result<PyValue, NamingError> {
-        let payload = PyValue::List(args).dumps_unicode().map_err(|e| NamingError::Other("TypeError".into(), e.to_string()))?;
-        let out = self.ts_run(&[function.to_string(), crate::pytext::pystr_text(&payload)])?;
+    pub fn ts_call(&self, function: &str, args: Vec<Value>) -> Result<Value, NamingError> {
+        let payload = agent_runtime_support::json::python_default(&Value::Array(args));
+        let out = self.ts_run(&[function.to_string(), payload])?;
         if matches!(get(&out, "ok"), Some(v) if v.is_truthy()) {
-            return Ok(get(&out, "value").cloned().unwrap_or(PyValue::None));
+            return Ok(get(&out, "value").cloned().unwrap_or(Value::Null));
         }
         let message = get(&out, "message").map(crate::pytext::display).unwrap_or_else(|| "None".into());
         if text(get(&out, "error")).as_deref() == Some("NamingCollisionExhausted") {
@@ -220,12 +221,12 @@ impl DocNaming {
 
     /// One `doc_naming.<function>` row of the bench owner (`reporting_native._call`). Stderr the owner reports is
     /// returned alongside the value (the Python bridge wrote it to `sys.stderr`).
-    pub fn bench_call(&self, function: &str, arguments: PyDict) -> Result<(PyValue, String), NamingError> {
-        let mut row = PyDict::new();
-        row.set("id", PyValue::Str(PyStr::new("call")));
-        row.set("operation", PyValue::Str(PyStr::new(&format!("doc_naming.{function}"))));
-        row.set("arguments", PyValue::Dict(arguments));
-        let line = PyValue::Dict(row).dumps_ascii().map_err(|e| NamingError::Other("TypeError".into(), e.to_string()))?;
+    pub fn bench_call(&self, function: &str, arguments: Map<String, Value>) -> Result<(Value, String), NamingError> {
+        let mut row = Map::new();
+        row.set("id", Value::String("call".to_string()));
+        row.set("operation", Value::String(format!("doc_naming.{function}")));
+        row.set("arguments", Value::Object(arguments));
+        let line = agent_runtime_support::json::python_default(&Value::Object(row));
         let out = self.bench_run("evaluate-jsonl", Some(&(line + "\n")))?;
         let records: Vec<&str> = out.lines().filter(|l| !crate::pytext::strip(l).is_empty()).collect();
         if records.len() != 1 {
@@ -234,7 +235,7 @@ impl DocNaming {
                 format!("reporting native transport returned {} rows, expected one", records.len()),
             ));
         }
-        let rec = agent_runtime_support::pyjson::loads(records[0]).map_err(|e| NamingError::Other("JSONDecodeError".into(), e.to_string()))?;
+        let rec = agent_runtime_support::serde_json::from_str::<Value>(records[0]).map_err(|e| NamingError::Other("JSONDecodeError".into(), e.to_string()))?;
         let kind = text(get(&rec, "kind"));
         if text(get(&rec, "id")).as_deref() != Some("call") || !matches!(kind.as_deref(), Some("value") | Some("exception")) {
             return Err(NamingError::Other("RuntimeError".into(), "reporting native transport returned the wrong row".into()));
@@ -268,7 +269,7 @@ impl DocNaming {
     pub fn dated_doc_basename(
         &self,
         doc_type: &str,
-        generated_utc: &PyValue,
+        generated_utc: &Value,
         topic: &str,
         existing: &[String],
         ext: &str,
@@ -277,15 +278,15 @@ impl DocNaming {
         ex.sort();
         let v = self.ts_call(
             "dated_doc_basename",
-            vec![s(doc_type), generated_utc.clone(), s(topic), PyValue::List(ex.iter().map(|x| s(x)).collect()), s(ext)],
+            vec![s(doc_type), generated_utc.clone(), s(topic), Value::Array(ex.iter().map(|x| s(x)).collect()), s(ext)],
         )?;
         Ok(crate::pytext::display(&v))
     }
 
-    pub fn simlog_dirname(&self, generated_utc: &PyValue, topic: &str, existing: &[String]) -> Result<String, NamingError> {
+    pub fn simlog_dirname(&self, generated_utc: &Value, topic: &str, existing: &[String]) -> Result<String, NamingError> {
         let mut ex = existing.to_vec();
         ex.sort();
-        let v = self.ts_call("simlog_dirname", vec![generated_utc.clone(), s(topic), PyValue::List(ex.iter().map(|x| s(x)).collect())])?;
+        let v = self.ts_call("simlog_dirname", vec![generated_utc.clone(), s(topic), Value::Array(ex.iter().map(|x| s(x)).collect())])?;
         Ok(crate::pytext::display(&v))
     }
 
@@ -297,12 +298,12 @@ impl DocNaming {
     // ------------------------------------------------------------------ bench naming (Rust owner, re-exported)
 
     /// `kst_tokens(generated_utc)` -> (YYMMDDHH, MM, SS).
-    pub fn kst_tokens(&self, generated_utc: &PyValue) -> Result<(String, String, String), NamingError> {
-        let mut a = PyDict::new();
+    pub fn kst_tokens(&self, generated_utc: &Value) -> Result<(String, String, String), NamingError> {
+        let mut a = Map::new();
         a.set("generated_utc", generated_utc.clone());
         let (v, _err) = self.bench_call("kst_tokens", a)?;
-        match v.peel() {
-            PyValue::List(items) if items.len() == 3 => {
+        match v {
+            Value::Array(items) if items.len() == 3 => {
                 let t: Vec<String> = items.iter().map(crate::pytext::display).collect();
                 Ok((t[0].clone(), t[1].clone(), t[2].clone()))
             }
@@ -310,20 +311,20 @@ impl DocNaming {
         }
     }
 
-    pub fn gpu_key(&self, gpu_model: &PyValue) -> Result<String, NamingError> {
-        let mut a = PyDict::new();
+    pub fn gpu_key(&self, gpu_model: &Value) -> Result<String, NamingError> {
+        let mut a = Map::new();
         a.set("gpu_model", gpu_model.clone());
         self.bench_call("gpu_key", a).map(|(v, _)| crate::pytext::display(&v))
     }
 
-    pub fn measurement_ts(&self, text: &PyValue) -> Result<PyValue, NamingError> {
-        let mut a = PyDict::new();
+    pub fn measurement_ts(&self, text: &Value) -> Result<Value, NamingError> {
+        let mut a = Map::new();
         a.set("text", text.clone());
         self.bench_call("measurement_ts", a).map(|(v, _)| v)
     }
 
-    pub fn scan_bench_dir(&self, out_dir: &str, kind: Option<&str>) -> Result<(PyValue, String), NamingError> {
-        let mut a = PyDict::new();
+    pub fn scan_bench_dir(&self, out_dir: &str, kind: Option<&str>) -> Result<(Value, String), NamingError> {
+        let mut a = Map::new();
         a.set("out_dir", s(out_dir));
         if let Some(k) = kind {
             a.set("kind", s(k));
@@ -335,12 +336,12 @@ impl DocNaming {
     pub fn bench_filename(
         &self,
         kind: &str,
-        meta: &PyValue,
-        generated_utc: &PyValue,
-        existing: Option<&PyValue>,
+        meta: &Value,
+        generated_utc: &Value,
+        existing: Option<&Value>,
         ext: Option<&str>,
-    ) -> Result<(PyValue, String), NamingError> {
-        let mut a = PyDict::new();
+    ) -> Result<(Value, String), NamingError> {
+        let mut a = Map::new();
         a.set("kind", s(kind));
         a.set("meta", meta.clone());
         a.set("generated_utc", generated_utc.clone());
@@ -354,12 +355,12 @@ impl DocNaming {
     }
 }
 
-fn s(t: &str) -> PyValue {
-    PyValue::Str(PyStr::new(t))
+fn s(t: &str) -> Value {
+    Value::String(t.to_string())
 }
 
-fn opt_utc(t: Option<&str>) -> PyValue {
-    t.map(s).unwrap_or(PyValue::None)
+fn opt_utc(t: Option<&str>) -> Value {
+    t.map(s).unwrap_or(Value::Null)
 }
 
 /// `_self_test()`; Err = the AssertionError / exception text.
@@ -376,8 +377,8 @@ pub fn self_test(dn: &DocNaming) -> Result<(), String> {
     ] {
         let v = opt_utc(utc);
         let ts = dn.ts_call("kst_tokens", vec![v.clone()]).map_err(e)?;
-        let ts: Vec<String> = match ts.peel() {
-            PyValue::List(items) => items.iter().map(crate::pytext::display).collect(),
+        let ts: Vec<String> = match ts {
+            Value::Array(items) => items.iter().map(crate::pytext::display).collect(),
             _ => vec![],
         };
         let b = dn.kst_tokens(&v).map_err(e)?;

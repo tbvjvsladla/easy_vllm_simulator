@@ -259,7 +259,7 @@ fn parse_inline_link_tail(text: &T, i: usize) -> (Option<String>, usize, bool) {
 /// `str.casefold()` over the Python lowercase mapping plus the full case foldings that differ from `lower()`
 /// for common scripts (ß/ẞ, final sigma, long s, micro sign and the Latin ligatures).
 pub fn casefold(text: &str) -> String {
-    let lowered = agent_runtime_support::pylower::python_lower(text);
+    let lowered = text.to_lowercase();
     let mut out = String::with_capacity(lowered.len());
     for c in lowered.chars() {
         match c {
@@ -512,7 +512,7 @@ pub fn classify_link_target(raw_target: &str) -> LinkKind {
     let target = unescape_markdown(&target);
     if target.is_empty()
         || target.starts_with('#')
-        || agent_runtime_support::pylower::python_lower(&target).starts_with("mailto:")
+        || target.to_lowercase().starts_with("mailto:")
         || has_external_scheme(&target)
     {
         return LinkKind::Skip;

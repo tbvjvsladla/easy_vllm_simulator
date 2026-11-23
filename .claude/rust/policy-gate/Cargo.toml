@@ -39,8 +39,7 @@ name = "runtime_tier_contract"
 path = "checks/runtime_tier_contract.rs"
 
 [dependencies]
-# Python-compatible JSON values, repr, str semantics and the Draft-07-subset schema engine (local path dependency).
+# Native value layer (serde_json `Value`, duplicate-key reader, Python-layout writers, schema over `Value`; local path dependency).
 agent-runtime-support = { path = "../runtime-support" }
-num-bigint = "0.4"
 sha2 = "=0.10.9"
 libc = "=0.2.191"
