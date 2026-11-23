@@ -59,10 +59,18 @@ bash .claude/skills/terraforming_node/scripts/agent_control.sh invoke --request 
 claude -p '<task>' --model <요청이 선언한 model> --output-format json --max-turns <N> --allowedTools <TOOLS>
 ```
 
-실제 도구 결과를 검증하는 카나리는 선택 필드 `capture_native_events: true`를 명시한다.
+실제 도구 결과를 검증하려는 호출(카나리·증거용 위임 등, intent 무관)은 선택 필드 `capture_native_events: true`를 명시한다
+(결정 27b · 2026-11-23 개정: 종전에는 probe·bootstrap_canary intent 에만 허용했다).
 이때만 adapter가 `--output-format stream-json --verbose`로 실행하고 native 이벤트를 `raw_events`에 보존한다.
+증거용 위임은 Bash 전체를 열지 않고 선택 필드 `allowed_commands`(Claude 전용 · `Bash(...)` 괄호 안 패턴의 배열,
+예 `git status:*`)로 허용할 호출만 적는다. 그 줄이 없으면 거부됐을 명령을 고르고, 차단 명령의
+`PERMISSION_DENIED`(exit 4)는 기대 결과로 읽는다 — 허용 명령의 `tool_use`/`tool_result` 와 마지막 result 이벤트의
+`permission_denials` 가 함께 `raw_events` 에 남는다(계약 시험 `rust/checks/agent_control_native_events.rs`).
+요청 쪽 좁힘은 노드 settings 의 allow 와 합집합이라 허용을 줄이지 못한다 — 넓은 allow 가 있는 노드에서는 deny 에
+걸리는 명령을 차단 명령으로 고른다.
 최종 result·session·turn/budget 판정은 동일하며, 잘린 stream·중복 terminal result를 성공으로 바꾸지 않는다.
-필드 부재/false인 일반 호출은 기존 JSON 계약을 유지한다. 이 옵션은 Claude v1 전용이며 Codex v2에는 싣지 않는다.
+필드 부재/false인 일반 호출은 기존 JSON 계약을 유지한다. 두 옵션은 Claude v1 전용이며 Codex v2에는 싣지 않는다
+(Codex 는 모든 intent 에서 native JSONL 을 `raw_events` 로 이미 돌려준다).
 native tool_use/tool_result 결속과 실제 출력은 실행 증거이지, 해당 업무의 성공을 자동으로 보장하는 표식은 아니다.
 
 ### 2.1 백엔드 축 (`backend` 선택 필드 · 2026-09-07 신설)
@@ -108,7 +116,9 @@ minimax/`MiniMax-M3`). 백엔드별 기본 모델은 `BACKEND_DEFAULT_MODEL` 이
   `runtime_selftest` 가 이 순서를 계약으로 고정한다). 자동 재개는 공식적으로 대화형 claude.ai 로그인에만
   있고 `-p`/게이트웨이 경로에는 없다 — 있는 것은 이 재시도 변수뿐이라 서브 위임에만 켠다(2026-09-05).
 - `bypassPermissions`와 `--dangerously-skip-permissions`는 어떤 경로에서도 허용하지 않는다.
-- `capabilities`는 adapter 내부에서만 `Read`, `Bash`, `Edit`, `Write`로 매핑한다.
+- `capabilities`는 adapter 내부에서만 `Read`, `Bash`, `Edit`, `Write`로 매핑한다. `allowed_commands`가 있으면
+  `execute`는 맨 `Bash` 대신 항목마다 `Bash(<패턴>)` 하나로 매핑되고, `execute`가 `capabilities`에 있어야 한다
+  (패턴에 괄호·쉼표·제어문자를 두지 않는다 — 쉼표로 잇는 도구 목록에 규칙이 더해지지 않게).
 - 긴 build/serve는 agent-control에 위임하지 않고 별도 감독 실행계약을 사용한다.
 
 ## 3. result와 fail-closed 판정

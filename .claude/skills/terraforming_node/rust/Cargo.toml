@@ -169,3 +169,7 @@ path = "checks/sub_assembly_contract.rs"
 [[test]]
 name = "caller_contract"
 path = "checks/caller_contract.rs"
+
+[[test]]
+name = "agent_control_native_events"
+path = "checks/agent_control_native_events.rs"

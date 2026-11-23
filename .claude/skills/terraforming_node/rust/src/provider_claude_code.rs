@@ -200,7 +200,18 @@ pub fn inner_argv(request: &PyValue) -> Vec<String> {
         Some(PyValue::List(l)) => l.iter().map(str_of).collect(),
         _ => vec![],
     };
-    let allowed: Vec<&str> = caps.iter().flat_map(|c| capability_tools(c).iter().copied()).collect();
+    // `allowed_commands` narrows `execute` from the whole Bash tool to one `Bash(<pattern>)` rule per entry
+    let commands: Option<Vec<String>> = match get(request, "allowed_commands") {
+        Some(PyValue::List(l)) => Some(l.iter().map(|p| format!("Bash({})", str_of(p))).collect()),
+        _ => None,
+    };
+    let allowed: Vec<String> = caps
+        .iter()
+        .flat_map(|c| match (c.as_str(), &commands) {
+            ("execute", Some(rules)) => rules.clone(),
+            _ => capability_tools(c).iter().map(|t| t.to_string()).collect(),
+        })
+        .collect();
     let backend = match get(request, "backend") {
         Some(b) if b.is_truthy() => str_of(b),
         _ => "anthropic".into(),

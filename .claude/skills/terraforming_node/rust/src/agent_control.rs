@@ -263,11 +263,17 @@ fn request_contract_violations(request: &PyValue) -> Vec<String> {
     let role = get(&target, "role").map(str_of).unwrap_or_default();
     let transport = get(&target, "transport").map(str_of).unwrap_or_default();
     let mut out = vec![];
-    let intent = get(request, "intent").map(str_of).unwrap_or_default();
-    if matches!(get(request, "capture_native_events"), Some(PyValue::Bool(true))) && intent != "probe"
-        && intent != "bootstrap_canary"
-    {
-        out.push("$.capture_native_events: native evidence capture is diagnostic-only".into());
+    if let Some(PyValue::List(patterns)) = get(request, "allowed_commands") {
+        let execute = matches!(get(request, "capabilities"), Some(PyValue::List(c)) if c.iter().any(|x| str_of(x) == "execute"));
+        if !execute {
+            out.push("$.allowed_commands: requires execute in capabilities".into());
+        }
+        // each entry becomes one `Bash(<pattern>)` rule in a comma-joined tool list: a delimiter inside it would add a rule
+        for (i, p) in patterns.iter().enumerate() {
+            if str_of(p).chars().any(|c| matches!(c, '(' | ')' | ',') || c.is_control()) {
+                out.push(format!("$.allowed_commands[{i}]: parentheses, commas and control characters are not allowed"));
+            }
+        }
     }
     if !matches!((role.as_str(), transport.as_str()), ("main", "local") | ("sub", "ssh")) {
         out.push("$.target: role/transport mismatch".into());

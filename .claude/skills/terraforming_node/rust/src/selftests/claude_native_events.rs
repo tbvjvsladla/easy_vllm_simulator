@@ -223,10 +223,16 @@ pub fn run() -> i32 {
             pv::update(&mut r, &j(changes));
             r
         };
-        c.ck("capture true on bootstrap_canary is a valid request",
-             request_schema_violations(&with(r#"{"capture_native_events": true}"#)).is_empty(), String::new);
+        for changes in [r#"{"capture_native_events": true}"#, r#"{"capture_native_events": true, "intent": "delegate"}"#,
+                        r#"{"capture_native_events": true, "intent": "delegate", "allowed_commands": ["git status:*"]}"#] {
+            c.ck(&format!("valid request {changes}"), request_schema_violations(&with(changes)).is_empty(),
+                 || format!("{:?}", request_schema_violations(&with(changes))));
+        }
         for changes in [r#"{"capture_native_events": "true"}"#, r#"{"capture_native_events": 1}"#,
-                        r#"{"capture_native_events": true, "intent": "delegate"}"#] {
+                        r#"{"allowed_commands": ["git status:*"], "capabilities": ["read"]}"#,
+                        r#"{"allowed_commands": []}"#, r#"{"allowed_commands": ["git status:*", "git status:*"]}"#,
+                        r#"{"allowed_commands": [""]}"#, r#"{"allowed_commands": ["git log:*,Edit"]}"#,
+                        r#"{"allowed_commands": ["git log:*) Edit("]}"#] {
             c.ck(&format!("rejected request {changes}"), !request_schema_violations(&with(changes)).is_empty(), String::new);
         }
         let codex = with(r#"{"schema_version": 2, "provider": "codex_cli", "backend": "openai", "max_turns": null,
@@ -237,6 +243,9 @@ pub fn run() -> i32 {
             set(&mut r, "capture_native_events", V::Bool(value));
             c.ck(&format!("codex rejects capture_native_events={value}"), !request_schema_violations(&r).is_empty(), String::new);
         }
+        let mut r = codex.clone();
+        set(&mut r, "allowed_commands", j(r#"["git status:*"]"#));
+        c.ck("codex rejects allowed_commands", !request_schema_violations(&r).is_empty(), String::new);
         let (plain, _) = fx.invoke(&mut c, "plain", &[], 0, None, Capture::Absent, None);
         c.ck("plain result violates a capture request",
              !result_contract_violations(&plain, &with(r#"{"capture_native_events": true}"#)).is_empty(), String::new);
