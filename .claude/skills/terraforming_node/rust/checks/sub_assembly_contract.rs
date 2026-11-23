@@ -262,6 +262,28 @@ fn verify_sub_assembly_confirms_by_value_comparison() {
     assert_eq!(run(&[]).status.code(), Some(2), "the confirmation time is required");
 }
 
+/// A sub manifest shape with addresses and a dotted version, written by the YAML writer the sub's assembly and the main's
+/// values file use: `netconsole::manifest_host` (it strips only `"`) reads the address back unquoted, so the cross-streaming
+/// install still matches the route it finds.
+#[test]
+fn written_manifests_keep_addresses_readable_to_the_netconsole_reader() {
+    use agent_runtime_support::serde_json::json;
+    use terraforming_runtime::hostsafety::netconsole::manifest_host;
+    let assembled = json!({
+        "self_role": "sub", "topology": "single", "vllm_version": "0.31.0", "cuda_version": "13.2",
+        "nodes": [{"role": "main", "host": "192.0.2.1"}, {"role": "sub", "host": "192.0.2.2"}],
+    });
+    let text = agent_runtime_support::yaml::to_block_text(&assembled);
+    assert_eq!(manifest_host(&text, "main").as_deref(), Some("192.0.2.1"), "{text}");
+    assert_eq!(manifest_host(&text, "sub").as_deref(), Some("192.0.2.2"), "{text}");
+    let s = scratch("values-ip");
+    let main = s.0.join("manifest.yaml");
+    write(&main, &render_main_manifest("single").replace("main.invalid", "192.0.2.1").replace("sub.invalid", "192.0.2.2"));
+    let values = terraforming_runtime::sub_supervision::values_file_text(main.to_str().unwrap(), "single").unwrap();
+    assert_eq!(manifest_host(&values, "main").as_deref(), Some("192.0.2.1"), "{values}");
+    assert_eq!(manifest_host(&values, "sub").as_deref(), Some("192.0.2.2"), "{values}");
+}
+
 /// A main manifest whose anchors alias one another into a value far deeper than the reader's cap (a small file) ends the
 /// values file the way a malformed manifest does: the same refusal, no crash.
 #[test]

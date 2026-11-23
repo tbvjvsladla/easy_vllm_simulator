@@ -716,16 +716,18 @@ mod new_cases {
         file_text(&area, "run/trial01_candidate.yaml")
     }
 
-    /// Contract of the candidate file (`yaml::to_block_text`, keys in insertion order): block style, `[]`/`{}`, the quoted forms.
-    /// The PyYAML document-end marker, the complex-key form and the `.nan`/`.inf`/lone-surrogate spellings are not part of it.
+    /// Contract of the candidate file (`yaml::to_block_text`, keys in insertion order): block style, `[]`/`{}`, the quoted forms,
+    /// the `...` end of a plain scalar document. The 80-column folding, the complex-key form below the reader's simple-key limit
+    /// and the `.nan`/`.inf`/lone-surrogate spellings are not part of it.
     #[test]
     fn the_yaml_emitter_writes_the_documented_block_style_for_collections_scalars_and_quoting() {
         let cases: &[(&str, &str)] = &[
             ("[]", "[]\n"),
             ("{}", "{}\n"),
-            ("\"abc\"", "abc\n"),
-            ("null", "null\n"),
-            ("5", "5\n"),
+            ("\"abc\"", "abc\n...\n"),
+            ("null", "null\n...\n"),
+            ("5", "5\n...\n"),
+            ("\"\"", "''\n"),
             ("[[1, 2], [3]]", "- - 1\n  - 2\n- - 3\n"),
             (r#"{"a": [], "b": {}}"#, "a: []\nb: {}\n"),
             (r#"{"a": [1, 2]}"#, "a:\n- 1\n- 2\n"),

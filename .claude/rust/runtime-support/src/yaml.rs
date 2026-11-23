@@ -18,7 +18,11 @@
 //! - One document only; an empty stream is `Value::Null`; a leading BOM is dropped.
 //!
 //! Writing ([`to_block_text`]) is line by line: block style, two-space indent, a sequence under a mapping key not indented,
-//! `[]` and `{}` for empty collections. Every JSON `Value` reads back from [`from_str`] as the same `Value`.
+//! `[]` and `{}` for empty collections, no folding of long lines. A string is plain unless the grammar, this reader or a
+//! YAML 1.1 reader would not give it back as that string (so `192.0.2.1` and `0.31.0` stay plain, `0.31`, `1e3`, `12:30`,
+//! `2026-11-24` and `yes` are quoted); then it is single-quoted, or double-quoted when it holds a control or line separator.
+//! A key longer than the reader's simple-key limit is written as an explicit `? key` / `: value` pair. Every JSON `Value`
+//! reads back from [`from_str`] as the same `Value`.
 
 use serde_json::{Map, Number, Value};
 use std::collections::HashMap;
@@ -475,8 +479,13 @@ pub fn to_block_text(value: &Value) -> String {
         Value::Object(map) if !map.is_empty() => write_map(&mut out, map, 0, false),
         Value::Array(items) if !items.is_empty() => write_seq(&mut out, items, 0, false),
         scalar => {
-            out.push_str(&inline(scalar));
+            let text = inline(scalar);
+            out.push_str(&text);
             out.push('\n');
+            // A plain scalar as the whole document leaves the document open-ended; the earlier writer closed it with `...`.
+            if !text.starts_with(['\'', '"', '[', '{']) {
+                out.push_str("...\n");
+            }
         }
     }
     out
@@ -496,12 +505,25 @@ fn is_collection(value: &Value) -> bool {
     }
 }
 
+/// The longest key, as written (quotes included, in characters), the reader takes as an implicit key: `yaml-rust2` drops a
+/// simple key candidate whose `:` is more than 1024 characters past its start.
+const SIMPLE_KEY_LIMIT: usize = 1024;
+
 fn write_map(out: &mut String, map: &Map<String, Value>, indent: usize, first_inline: bool) {
     for (index, (key, value)) in map.iter().enumerate() {
         if !(first_inline && index == 0) {
             pad(out, indent);
         }
-        out.push_str(&string_text(key));
+        let key_text = string_text(key);
+        if key_text.chars().count() > SIMPLE_KEY_LIMIT {
+            // An explicit key: `? <key>` and the value after `:` on the next line, at the key's indent.
+            out.push_str("? ");
+            out.push_str(&key_text);
+            out.push('\n');
+            pad(out, indent);
+        } else {
+            out.push_str(&key_text);
+        }
         out.push(':');
         match value {
             Value::Object(inner) if !inner.is_empty() => {
@@ -559,9 +581,23 @@ fn number_text(number: &Number) -> String {
     } else if let Some(n) = number.as_u64() {
         n.to_string()
     } else {
-        // `{:?}` keeps a whole float readable as a float (`1.0`, `1e21`), so it reads back as an `f64`.
-        format!("{:?}", number.as_f64().unwrap_or(0.0))
+        float_text(number.as_f64().unwrap_or(0.0))
     }
+}
+
+/// Python's `repr` spelling, as the earlier writer wrote floats: `{:?}` (shortest round trip, `1.0` for a whole number, an
+/// exponent below 1e-4 and from 1e16 on, as `repr`), the exponent's mantissa given a `.0` and the exponent a sign and two
+/// digits (`1.0e+21`, `1.5e-07`). Both this reader and a YAML 1.1 reader (whose float needs a `.` and a signed exponent)
+/// take it as a float.
+fn float_text(n: f64) -> String {
+    let text = format!("{n:?}");
+    let Some((mantissa, exponent)) = text.split_once('e') else { return text };
+    let (sign, digits) = match exponent.strip_prefix('-') {
+        Some(digits) => ('-', digits),
+        None => ('+', exponent),
+    };
+    let dot = if mantissa.contains('.') { "" } else { ".0" };
+    format!("{mantissa}{dot}e{sign}{digits:0>2}")
 }
 
 /// Characters a single-quoted scalar cannot carry on one line, or that a reader may treat as a break or a nonprintable.
@@ -572,34 +608,201 @@ fn needs_escape(c: char) -> bool {
         || (!c.is_ascii() && c.is_whitespace())
 }
 
-fn yaml11_word(text: &str) -> bool {
-    matches!(
-        text.to_ascii_lowercase().as_str(),
-        "y" | "n" | "yes" | "no" | "on" | "off" | "true" | "false" | "null" | "~" | "=" | "<<"
-    )
-}
+// A string is written plain only when three readers agree it is that string: the YAML grammar (it can stand as a plain
+// scalar at all), this layer's own reader (`from_str`, YAML 1.2 core), and a YAML 1.1 reader (PyYAML's implicit resolvers,
+// as the port this layer replaced had them in `compose.rs` `implicit_tag`), so files the earlier writer wrote plain stay
+// plain and a 1.1 reader never turns a written string into a number, a boolean or a date.
 
-fn numeric_look(text: &str) -> bool {
-    let body = text.trim_start_matches(['+', '-']);
-    let starts = body.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.');
-    starts && text.chars().all(|c| c.is_ascii_hexdigit() || "_:.,+-xXoO".contains(c))
-}
-
-fn plain_safe(text: &str) -> bool {
-    let Some(first) = text.chars().next() else { return false };
-    if "-?:,[]{}#&*!|>'\"%@`".contains(first) || text.starts_with("---") || text.starts_with("...") {
+/// The grammar: a plain scalar in block context (PyYAML's `analyze_scalar` rules for block plain, with every control,
+/// non-ASCII space or line separator sent to a quoted form instead).
+fn plain_grammar(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else { return false };
+    let second_is_space = chars.next().is_none_or(char::is_whitespace);
+    if "#,[]{}&*!|>'\"%@`".contains(first) || ("-?:".contains(first) && second_is_space) {
+        return false;
+    }
+    if text.starts_with("---") || text.starts_with("...") {
         return false;
     }
     if text.starts_with(char::is_whitespace) || text.ends_with(char::is_whitespace) {
         return false;
     }
-    if text.chars().any(needs_escape) || text.contains(": ") || text.contains(" #") || text.ends_with(':') {
+    !(text.chars().any(needs_escape) || text.contains(": ") || text.contains(" #") || text.ends_with(':'))
+}
+
+/// `[0-9_]*` over all of `text`.
+fn digits_or_underscores(text: &str) -> bool {
+    text.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+}
+
+/// `(?::[0-5]?[0-9])+` over all of `tail`.
+fn sexagesimal_tail(tail: &str) -> bool {
+    let Some(groups) = tail.strip_prefix(':') else { return false };
+    groups.split(':').all(|group| match group.as_bytes() {
+        [digit] => digit.is_ascii_digit(),
+        [tens, units] => (b'0'..=b'5').contains(tens) && units.is_ascii_digit(),
+        _ => false,
+    })
+}
+
+/// `[-+]?0b[0-1_]+ | [-+]?0[0-7_]+ | [-+]?(?:0|[1-9][0-9_]*) | [-+]?0x[0-9a-fA-F_]+ | [-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+`
+fn yaml11_int(text: &str) -> bool {
+    let body = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let nonempty = |rest: &str, allowed: fn(u8) -> bool| !rest.is_empty() && rest.bytes().all(allowed);
+    if body.strip_prefix("0b").is_some_and(|rest| nonempty(rest, |b| matches!(b, b'0' | b'1' | b'_'))) {
+        return true;
+    }
+    if body.strip_prefix("0x").is_some_and(|rest| nonempty(rest, |b| b.is_ascii_hexdigit() || b == b'_')) {
+        return true;
+    }
+    if let Some(rest) = body.strip_prefix('0') {
+        return rest.is_empty() || nonempty(rest, |b| matches!(b, b'0'..=b'7' | b'_'));
+    }
+    if !body.starts_with(|c: char| c.is_ascii_digit()) {
         return false;
     }
-    if yaml11_word(text) || numeric_look(text) {
+    match body.find(':') {
+        None => digits_or_underscores(body),
+        Some(at) => digits_or_underscores(&body[..at]) && sexagesimal_tail(&body[at..]),
+    }
+}
+
+/// `(?:[eE][-+][0-9]+)?` over all of `rest`.
+fn yaml11_exponent(rest: &str) -> bool {
+    if rest.is_empty() {
+        return true;
+    }
+    let Some(number) = rest.strip_prefix(['e', 'E']).and_then(|tail| tail.strip_prefix(['-', '+'])) else {
+        return false;
+    };
+    !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `[-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+][0-9]+)? | \.[0-9][0-9_]*(?:[eE][-+][0-9]+)?
+/// | [-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]* | [-+]?\.(?:inf|Inf|INF) | \.(?:nan|NaN|NAN)`
+fn yaml11_float(text: &str) -> bool {
+    let body = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let signed = body.len() != text.len();
+    if matches!(body, ".inf" | ".Inf" | ".INF") || (!signed && matches!(body, ".nan" | ".NaN" | ".NAN")) {
+        return true;
+    }
+    let fraction_end = |rest: &str| rest.find(|c: char| !(c.is_ascii_digit() || c == '_')).unwrap_or(rest.len());
+    if let Some(rest) = body.strip_prefix('.') {
+        return !signed && rest.starts_with(|c: char| c.is_ascii_digit()) && yaml11_exponent(&rest[fraction_end(rest)..]);
+    }
+    let Some(dot) = body.find('.') else { return false };
+    let (whole, fraction) = (&body[..dot], &body[dot + 1..]);
+    if !whole.starts_with(|c: char| c.is_ascii_digit()) {
         return false;
     }
-    matches!(resolve_plain(text), Resolved::Text)
+    if digits_or_underscores(whole) {
+        return yaml11_exponent(&fraction[fraction_end(fraction)..]);
+    }
+    whole.find(':').is_some_and(|at| {
+        digits_or_underscores(&whole[..at]) && sexagesimal_tail(&whole[at..]) && digits_or_underscores(fraction)
+    })
+}
+
+/// `[0-9]{4}-[0-9]{2}-[0-9]{2} | [0-9]{4}-[0-9][0-9]?-[0-9][0-9]?(?:[Tt]|[ \t]+)[0-9][0-9]?:[0-9]{2}:[0-9]{2}(?:\.[0-9]*)?
+/// (?:[ \t]*(?:Z|[-+][0-9][0-9]?(?::[0-9]{2})?))?`
+fn yaml11_timestamp(text: &str) -> bool {
+    let b = text.as_bytes();
+    let at_byte = |at: usize| b.get(at).copied();
+    let take = |at: &mut usize, min: usize, max: usize| {
+        let start = *at;
+        while *at - start < max && at_byte(*at).is_some_and(|c| c.is_ascii_digit()) {
+            *at += 1;
+        }
+        *at - start >= min
+    };
+    let mut at = 0;
+    if !take(&mut at, 4, 4) || at_byte(at) != Some(b'-') {
+        return false;
+    }
+    at += 1;
+    let month = at;
+    if !take(&mut at, 1, 2) || at_byte(at) != Some(b'-') {
+        return false;
+    }
+    let month_len = at - month;
+    at += 1;
+    let day = at;
+    if !take(&mut at, 1, 2) {
+        return false;
+    }
+    if at == b.len() {
+        return month_len == 2 && at - day == 2;
+    }
+    match at_byte(at) {
+        Some(b'T' | b't') => at += 1,
+        Some(b' ' | b'\t') => {
+            while matches!(at_byte(at), Some(b' ' | b'\t')) {
+                at += 1;
+            }
+        }
+        _ => return false,
+    }
+    for (min, max) in [(1, 2), (2, 2)] {
+        if !take(&mut at, min, max) || at_byte(at) != Some(b':') {
+            return false;
+        }
+        at += 1;
+    }
+    if !take(&mut at, 2, 2) {
+        return false;
+    }
+    if at_byte(at) == Some(b'.') {
+        at += 1;
+        while at_byte(at).is_some_and(|c| c.is_ascii_digit()) {
+            at += 1;
+        }
+    }
+    if at < b.len() {
+        while matches!(at_byte(at), Some(b' ' | b'\t')) {
+            at += 1;
+        }
+        match at_byte(at) {
+            Some(b'Z') => at += 1,
+            Some(b'-' | b'+') => {
+                at += 1;
+                if !take(&mut at, 1, 2) {
+                    return false;
+                }
+                if at_byte(at) == Some(b':') {
+                    at += 1;
+                    if !take(&mut at, 2, 2) {
+                        return false;
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+    at == b.len()
+}
+
+/// A YAML 1.1 reader takes the plain `text` as something other than a string: the implicit resolvers of PyYAML, tried for
+/// the candidates its first character selects (bool `yes|Yes|YES|no|…|on|…|off|…|true|…|false|…`, null `~|null|Null|NULL|`,
+/// int, float, timestamp, merge `<<`, value `=`). The `!`, `&`, `*` of the `yaml` resolver never pass [`plain_grammar`].
+fn yaml11_implicit(text: &str) -> bool {
+    let word = |words: &[&str]| words.contains(&text);
+    let bool_words = ["yes", "Yes", "YES", "no", "No", "NO", "true", "True", "TRUE", "false", "False", "FALSE", "on", "On", "ON", "off", "Off", "OFF"];
+    match text.chars().next() {
+        None => true,
+        Some('y' | 'Y' | 'n' | 'N' | 't' | 'T' | 'f' | 'F' | 'o' | 'O') => word(&bool_words) || word(&["null", "Null", "NULL"]),
+        Some('-' | '+') => yaml11_float(text) || yaml11_int(text),
+        Some('0'..='9') => yaml11_float(text) || yaml11_int(text) || yaml11_timestamp(text),
+        Some('.') => yaml11_float(text),
+        Some('<') => text == "<<",
+        Some('~') => text == "~",
+        Some('=') => text == "=",
+        _ => false,
+    }
+}
+
+fn plain_safe(text: &str) -> bool {
+    plain_grammar(text) && !yaml11_implicit(text) && matches!(resolve_plain(text), Resolved::Text)
 }
 
 fn string_text(text: &str) -> String {

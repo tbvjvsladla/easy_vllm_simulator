@@ -323,8 +323,6 @@ fn roundtrip(v: &Value) {
 #[test]
 fn writer_line_shapes() {
     assert_eq!(to_block_text(&json!({"a": ["x", "z"]})), "a:\n- x\n- z\n");
-    // The 1.1 spellings are quoted so a PyYAML-style reader keeps them strings.
-    assert_eq!(to_block_text(&json!({"a": ["yes", "n"]})), "a:\n- 'yes'\n- 'n'\n");
     assert_eq!(to_block_text(&json!({"self_role": "sub"})), "self_role: sub\n");
     assert_eq!(
         to_block_text(&json!({"a": {"b": {"c": 1}}, "d": [{"e": 1, "f": 2}, [3, 4]]})),
@@ -333,7 +331,11 @@ fn writer_line_shapes() {
     assert_eq!(to_block_text(&json!({"a": [], "b": {}})), "a: []\nb: {}\n");
     assert_eq!(to_block_text(&json!([])), "[]\n");
     assert_eq!(to_block_text(&json!({})), "{}\n");
-    assert_eq!(to_block_text(&json!("x")), "x\n");
+    // A plain scalar document is closed with `...`; a quoted one and a flow collection close themselves.
+    for (v, text) in [(json!("x"), "x\n...\n"), (json!(null), "null\n...\n"), (json!(1.25), "1.25\n...\n"), (json!(""), "''\n"), (json!("yes"), "'yes'\n")] {
+        assert_eq!(to_block_text(&v), text);
+        assert_eq!(read(text), v);
+    }
     assert_eq!(to_block_text(&json!({"quant_model_path": "/mnt/q/m"})), "quant_model_path: /mnt/q/m\n");
 }
 
@@ -367,6 +369,78 @@ fn scalar_round_trips() {
         roundtrip(&v);
         roundtrip(&json!({"k": v.clone()}));
         roundtrip(&json!([v]));
+    }
+}
+
+/// The value line `to_block_text` writes for `{"v": s}`, without `v: ` and the newline.
+fn written_value(s: &str) -> String {
+    let text = to_block_text(&json!({ "v": s }));
+    roundtrip(&json!({ "v": s }));
+    text.strip_prefix("v: ").and_then(|rest| rest.strip_suffix('\n')).unwrap_or_else(|| panic!("{text:?}")).to_owned()
+}
+
+#[test]
+fn addresses_and_dotted_versions_stay_plain() {
+    // Line readers of these files (awk `host:` readers, `netconsole::manifest_host`) strip `"` only: a plain address is the
+    // only form they read right.
+    for s in ["192.0.2.1", "198.51.100.254", "0.31.0", "0.30.0rc1", "13.2.1", "1.2.3.4.5", "v0.31.0", "fe80::1", "aarch64", "sm_121"] {
+        assert_eq!(written_value(s), s, "{s:?} is written plain");
+        assert_eq!(read(&format!("host: {s}\n"))["host"], json!(s));
+    }
+    // PyYAML's resolver has no `y`/`n` booleans, and the 1.2 reader none either: plain, as the earlier writer wrote them.
+    for s in ["y", "n", "Y", "N", "yEs", "nULL", "-x", "?x", ":x", "a:b", "x?", "a,b", "1.2.3", "1e", "0b", "0x", "1:60", "2026-11-245"] {
+        assert_eq!(written_value(s), s, "{s:?} is written plain");
+    }
+}
+
+#[test]
+fn strings_a_reader_would_retype_are_quoted() {
+    // YAML 1.1 (PyYAML resolvers): bool, null, int (binary, octal, hex, `_`, base 60), float (a `.`, base 60, inf, nan),
+    // timestamp, merge, value.
+    let yaml11 = [
+        "yes", "No", "ON", "off", "True", "FALSE", "null", "Null", "~", "", "0", "-0", "+12", "017", "0b101", "0x1F", "0x_f", "1_000",
+        "12:30", "1:30:59", "-1:30", "0.31", "1.", "1_0.5", "-0.5", ".5", "+.inf", "-.Inf", ".NaN", "1.5e+3", "1:30.5", "2026-11-24",
+        "2026-11-24T10:00:00Z", "2026-1-2 3:04:05", "2026-11-24t10:00:00.5 +09:00", "2026-11-24 10:00:00-9", "<<", "=",
+    ];
+    // YAML 1.2 core (this reader) but not 1.1: exponents without a dot or sign, octal `0o`, `.inf` spellings 1.1 lacks.
+    let yaml12 = ["1e3", "1E3", "-1e-3", "0o17", "1e400"];
+    for s in yaml11.iter().chain(yaml12.iter()) {
+        let written = written_value(s);
+        assert!(written.starts_with('\'') || written.starts_with('"'), "{s:?} is written quoted, not {written:?}");
+    }
+}
+
+#[test]
+fn long_keys_round_trip_on_both_sides_of_the_simple_key_limit() {
+    // The written key, quotes included, is what the reader counts.
+    let around = |written_len: usize| -> [String; 3] {
+        ["k".repeat(written_len), format!("a: {}", "k".repeat(written_len - 5)), "é".repeat(written_len)]
+    };
+    for written_len in [1023, 1024, 1025, 1026, 3000] {
+        for key in around(written_len) {
+            for v in [json!(1), json!("x"), json!([1, [2]]), json!({"in": {"deeper": 1}}), json!([]), json!({})] {
+                roundtrip(&json!({ key.clone(): v.clone() }));
+                roundtrip(&json!({"m": { key.clone(): v.clone(), "next": 1 }}));
+                roundtrip(&json!([{ key.clone(): v.clone(), "next": 1 }]));
+                roundtrip(&json!({"s": [{"first": 0, key.clone(): v.clone()}]}));
+            }
+        }
+    }
+    let written = to_block_text(&json!({ "k".repeat(1025): 1 }));
+    assert!(written.starts_with("? "), "a key past the limit is written explicit");
+    let written = to_block_text(&json!({ "k".repeat(1024): 1 }));
+    assert!(written.starts_with('k'), "a key at the limit stays a simple key");
+}
+
+#[test]
+fn exponent_floats_are_floats_to_a_yaml11_reader_too() {
+    // A 1.1 float needs a `.` and a signed exponent; `1e21` would be a string there.
+    for n in [1e21, 1e-7, 1.5e-7, -2.5e300, f64::MAX, f64::MIN_POSITIVE, 5e-324, 1e16, 1e-5] {
+        let text = to_block_text(&json!({ "v": n }));
+        let written = text.strip_prefix("v: ").unwrap().trim_end();
+        let (mantissa, exponent) = written.split_once('e').unwrap_or_else(|| panic!("{n} wrote {written:?}"));
+        assert!(mantissa.contains('.') && exponent.starts_with(['-', '+']), "{n} wrote {written:?}");
+        assert_eq!(read(&text)["v"].as_f64(), Some(n), "{n} wrote {written:?}");
     }
 }
 
