@@ -9,7 +9,7 @@ use crate::model_dyn::{
     rstrip_slashes, s, starts_with, tail_from, KeyMap, Message, Warnings,
 };
 use crate::model_files::{
-    basename, decode_utf8, exists, file_size, fspath, glob, handle_size, is_dir, is_file, join,
+    basename, decode_utf8, entries_ending_with, exists, file_size, fspath, handle_size, is_dir, is_file, join,
     join_values, load_json_file, load_json_file_unique, loads_bytes, loads_bytes_unique, loads_str,
     lower, open_binary, read_up_to,
 };
@@ -669,7 +669,7 @@ pub fn native_weight_bytes(
         }
         Ok(total)
     };
-    let safetensors = sorted_texts(glob(&join(&host, &s("*.safetensors"))));
+    let safetensors = sorted_texts(entries_ending_with(&host, ".safetensors"));
     if !safetensors.is_empty() {
         match sum_sizes(&safetensors) {
             Ok(total) => return Ok(Some(total)),
@@ -684,7 +684,7 @@ pub fn native_weight_bytes(
             Err(failure) => return Err(failure),
         }
     }
-    let bins = sorted_texts(glob(&join(&host, &s("*.bin"))));
+    let bins = sorted_texts(entries_ending_with(&host, ".bin"));
     if !bins.is_empty() {
         match sum_sizes(&bins) {
             Ok(total) => return Ok(Some(total)),
@@ -889,7 +889,7 @@ pub fn offloadable_weight_bytes(
 /// `_largest_safetensors(host_path)`: the largest `*.safetensors` file in directory order (the first of equals), or `None`.
 pub fn largest_safetensors(host_path: &PyValue) -> Res<Option<PyStr>> {
     let host = fspath(host_path, true)?;
-    let files = glob(&join(host, &s("*.safetensors")));
+    let files = entries_ending_with(host, ".safetensors");
     if files.is_empty() {
         return Ok(None);
     }
@@ -940,7 +940,7 @@ pub fn count_params_from_headers(host_path: &PyValue) -> Res<Option<BigInt>> {
     }
     let files = match referenced {
         Some(files) if !files.is_empty() => files,
-        _ => sorted_texts(glob(&join(&host, &s("*.safetensors")))),
+        _ => sorted_texts(entries_ending_with(&host, ".safetensors")),
     };
     if files.is_empty() {
         return Ok(None);
@@ -1047,7 +1047,7 @@ pub fn count_mxfp4_params(host_path: &PyValue) -> Res<PyDict> {
         }
         sorted_texts(shards)
     } else {
-        let listed: Vec<PyStr> = glob(&join(&host, &s("*.safetensors")))
+        let listed: Vec<PyStr> = entries_ending_with(&host, ".safetensors")
             .iter()
             .map(basename)
             .collect();

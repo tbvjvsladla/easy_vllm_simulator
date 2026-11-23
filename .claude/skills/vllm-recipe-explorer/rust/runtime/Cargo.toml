@@ -239,6 +239,8 @@ inherits = "release"
 agent-runtime-support = { path = "../../../../rust/runtime-support" }
 # The same locked versions the common package uses; needed directly for the arbitrary-precision integers of the formulas.
 num-bigint = "0.4"
+# The fixed exception patterns of the classifier; the same version and features the other packages pin.
+fancy-regex = { version = "=0.19.2", default-features = false, features = ["std", "unicode", "perf"] }
 num-traits = "0.2"
 # The one network call of the model scripts (Hugging Face model metadata over HTTP/HTTPS): the same small synchronous client the
 # benchmark owner already pins, with the same features, and the two helpers that pick the host's CA certificates (both were

@@ -10,7 +10,7 @@ use crate::model_dyn::{
     int_over_int, is_os_error, is_value_error, rstrip_slashes, s, starts_with, KeyMap, Message,
 };
 use crate::model_files::{
-    basename, exists, fspath, glob, is_dir, is_file, join, join_values, load_json_file,
+    basename, entries_ending_with, exists, fspath, is_dir, is_file, join, join_values, load_json_file,
     loads_bytes, lower, open_binary, read_text_replacing, read_up_to,
 };
 use crate::pyexpr::Res;
@@ -387,7 +387,7 @@ pub fn canonical_shards(model_dir: &PyValue) -> Res<Vec<PyStr>> {
             Err(failure) => return Err(failure),
         }
     }
-    Ok(sorted_texts(glob(&join(&dir, &s("*.safetensors")))))
+    Ok(sorted_texts(entries_ending_with(&dir, ".safetensors")))
 }
 
 fn number_add(left: &PyValue, right: &PyValue) -> Res<PyValue> {

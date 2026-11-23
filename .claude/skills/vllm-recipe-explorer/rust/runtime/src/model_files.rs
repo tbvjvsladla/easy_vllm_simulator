@@ -1,5 +1,5 @@
-//! The file-system and text-file behaviour of Python that the two model scripts rely on: `os.path` joins and tests, `glob.glob`
-//! in directory order, `open(...)` for text and bytes, universal newlines, the `OSError` hierarchy by errno, `json.loads(bytes)`
+//! The file-system and text-file behaviour of Python that the two model scripts rely on: `os.path` joins and tests, the files of a
+//! directory by name tail in directory order, `open(...)` for text and bytes, universal newlines, the `OSError` hierarchy by errno, `json.loads(bytes)`
 //! with its encoding detection, and `str.splitlines`. Every function returns the exception (class and message) CPython raises.
 //! Nothing here decides a rule of the model scripts.
 
@@ -150,13 +150,6 @@ pub fn exists(path: &PyStr) -> bool {
     os_path(path)
         .ok()
         .is_some_and(|path| std::fs::metadata(path).is_ok())
-}
-
-/// `os.path.lexists(path)` (does not follow a final link).
-fn lexists(path: &PyStr) -> bool {
-    os_path(path)
-        .ok()
-        .is_some_and(|path| std::fs::symlink_metadata(path).is_ok())
 }
 
 /// `os.path.getsize(path)`.
@@ -524,248 +517,9 @@ impl Drop for PrivateDirectory {
     }
 }
 
-// ── glob ─────────────────────────────────────────────────────────────────────────────────────────
+// ── directory listing ────────────────────────────────────────────────────────────────────────────
 
-fn has_magic(text: &PyStr) -> bool {
-    text.code_points()
-        .iter()
-        .any(|&c| c == point('*') || c == point('?') || c == point('['))
-}
-
-/// `os.path.split(path)` for the head/tail `glob` uses.
-fn split(path: &PyStr) -> (PyStr, PyStr) {
-    let points = path.code_points();
-    let slash = point('/');
-    let cut = points
-        .iter()
-        .rposition(|&c| c == slash)
-        .map_or(0, |at| at + 1);
-    let (mut head, tail) = (points[..cut].to_vec(), points[cut..].to_vec());
-    if !head.is_empty() && head.iter().any(|&c| c != slash) {
-        while head.last() == Some(&slash) {
-            head.pop();
-        }
-    }
-    (PyStr::from_code_points(head), PyStr::from_code_points(tail))
-}
-
-/// One element of a translated `fnmatch` pattern (`fnmatch.translate`).
-enum Token {
-    /// `*`
-    Star,
-    /// `?` (any character, a line break included)
-    Any,
-    Literal(u32),
-    /// `[...]`: the ranges of the set and whether it is negated
-    Set {
-        negate: bool,
-        ranges: Vec<(u32, u32)>,
-    },
-    /// `[]`-like set that can never match (`(?!)`)
-    Never,
-}
-
-/// The characters and ranges of a regular-expression set body as `fnmatch.translate` writes it: `\x` is the character `x`, a plain
-/// `-` between two items is a range.
-fn parse_set(body: &[u32]) -> Vec<(u32, u32)> {
-    let mut ranges = Vec::new();
-    let mut at = 0;
-    let item = |at: &mut usize| -> Option<(u32, bool)> {
-        let &first = body.get(*at)?;
-        if first == point('\\') && *at + 1 < body.len() {
-            *at += 2;
-            Some((body[*at - 1], true))
-        } else {
-            *at += 1;
-            Some((first, false))
-        }
-    };
-    while let Some((low, _)) = item(&mut at) {
-        if body.get(at) == Some(&point('-')) && at + 1 < body.len() {
-            at += 1;
-            if let Some((high, _)) = item(&mut at) {
-                ranges.push((low, high));
-                continue;
-            }
-        }
-        ranges.push((low, low));
-    }
-    ranges
-}
-
-/// `fnmatch.translate(pattern)` as tokens (the character-set logic is a transcription of the standard library's: the
-/// treatment of `]` first in a set, `!` negation, ranges split at `-`, empty ranges removed, a lone `[` as itself).
-fn translate(pattern: &[u32]) -> Vec<Token> {
-    let n = pattern.len();
-    let mut tokens = Vec::new();
-    let mut i = 0;
-    while i < n {
-        let c = pattern[i];
-        i += 1;
-        if c == point('*') {
-            if !matches!(tokens.last(), Some(Token::Star)) {
-                tokens.push(Token::Star);
-            }
-        } else if c == point('?') {
-            tokens.push(Token::Any);
-        } else if c == point('[') {
-            let mut j = i;
-            if j < n && pattern[j] == point('!') {
-                j += 1;
-            }
-            if j < n && pattern[j] == point(']') {
-                j += 1;
-            }
-            while j < n && pattern[j] != point(']') {
-                j += 1;
-            }
-            if j >= n {
-                tokens.push(Token::Literal(point('[')));
-                continue;
-            }
-            let escape = |text: &[u32]| -> Vec<u32> {
-                let mut out = Vec::new();
-                for &c in text {
-                    if c == point('\\') || c == point('-') {
-                        out.push(point('\\'));
-                    }
-                    out.push(c);
-                }
-                out
-            };
-            let mut stuff: Vec<u32> = if !pattern[i..j].contains(&point('-')) {
-                let mut out = Vec::new();
-                for &c in &pattern[i..j] {
-                    if c == point('\\') {
-                        out.push(point('\\'));
-                    }
-                    out.push(c);
-                }
-                out
-            } else {
-                let mut chunks: Vec<Vec<u32>> = Vec::new();
-                let mut start = i;
-                let mut k = if pattern[i] == point('!') {
-                    i + 2
-                } else {
-                    i + 1
-                };
-                while let Some(found) = pattern[k.min(j)..j].iter().position(|&c| c == point('-')) {
-                    let hyphen = k.min(j) + found;
-                    chunks.push(pattern[start..hyphen].to_vec());
-                    start = hyphen + 1;
-                    k = hyphen + 3;
-                }
-                let chunk = pattern[start..j].to_vec();
-                if !chunk.is_empty() {
-                    chunks.push(chunk);
-                } else if let Some(last) = chunks.last_mut() {
-                    last.push(point('-'));
-                }
-                // Remove empty ranges: they are invalid in a regular expression.
-                let mut index = chunks.len();
-                while index > 1 {
-                    index -= 1;
-                    let (before, after) = (
-                        chunks[index - 1].last().copied(),
-                        chunks[index].first().copied(),
-                    );
-                    if let (Some(before), Some(after)) = (before, after) {
-                        if before > after {
-                            let mut merged = chunks[index - 1].clone();
-                            merged.pop();
-                            merged.extend_from_slice(&chunks[index][1..]);
-                            chunks[index - 1] = merged;
-                            chunks.remove(index);
-                        }
-                    }
-                }
-                let mut out = Vec::new();
-                for (position, chunk) in chunks.iter().enumerate() {
-                    if position > 0 {
-                        out.push(point('-'));
-                    }
-                    out.extend(escape(chunk));
-                }
-                out
-            };
-            // Escape set operations (`&&`, `~~` and `||`).
-            let mut escaped = Vec::new();
-            for &c in &stuff {
-                if c == point('&') || c == point('~') || c == point('|') {
-                    escaped.push(point('\\'));
-                }
-                escaped.push(c);
-            }
-            stuff = escaped;
-            i = j + 1;
-            if stuff.is_empty() {
-                tokens.push(Token::Never);
-            } else if stuff == [point('!')] {
-                tokens.push(Token::Any);
-            } else {
-                let negate = stuff[0] == point('!');
-                if negate {
-                    stuff.remove(0);
-                } else if stuff[0] == point('^') || stuff[0] == point('[') {
-                    stuff.insert(0, point('\\'));
-                }
-                tokens.push(Token::Set {
-                    negate,
-                    ranges: parse_set(&stuff),
-                });
-            }
-        } else {
-            tokens.push(Token::Literal(c));
-        }
-    }
-    tokens
-}
-
-/// `fnmatch.fnmatchcase(name, pattern)` (what `glob` applies on POSIX).
-pub fn fnmatch(name: &[u32], pattern: &[u32]) -> bool {
-    let tokens = translate(pattern);
-    // reachable[t]: the first `t` tokens can match the characters consumed so far.
-    let mut reachable = vec![false; tokens.len() + 1];
-    reachable[0] = true;
-    let close_stars = |reachable: &mut Vec<bool>| {
-        for t in 0..tokens.len() {
-            if matches!(tokens[t], Token::Star) && reachable[t] {
-                reachable[t + 1] = true;
-            }
-        }
-    };
-    close_stars(&mut reachable);
-    for &c in name {
-        let mut next = vec![false; tokens.len() + 1];
-        for t in 0..tokens.len() {
-            if !reachable[t] {
-                continue;
-            }
-            let hit = match &tokens[t] {
-                Token::Star => {
-                    next[t] = true;
-                    false
-                }
-                Token::Any => true,
-                Token::Literal(expected) => *expected == c,
-                Token::Set { negate, ranges } => {
-                    ranges.iter().any(|&(low, high)| low <= c && c <= high) != *negate
-                }
-                Token::Never => false,
-            };
-            if hit {
-                next[t + 1] = true;
-            }
-        }
-        close_stars(&mut next);
-        reachable = next;
-    }
-    reachable[tokens.len()]
-}
-
-/// The entry names of a directory in the order the operating system lists them (`os.scandir`), as text; an unreadable
-/// directory is empty, as `glob` treats it.
+/// The entry names of a directory in the order the operating system lists them, as text; an unreadable directory is empty.
 fn list_directory(directory: &PyStr) -> Vec<PyStr> {
     let path = if directory.is_empty() {
         PathBuf::from(".")
@@ -787,46 +541,15 @@ fn is_hidden(name: &PyStr) -> bool {
     name.code_points().first() == Some(&point('.'))
 }
 
-/// `glob.glob(pathname)`: the matches in directory order (what `os.scandir` lists), joined to the directory part.
-pub fn glob(pathname: &PyStr) -> Vec<PyStr> {
-    if !has_magic(pathname) {
-        return if lexists(pathname) {
-            vec![pathname.clone()]
-        } else {
-            Vec::new()
-        };
-    }
-    let (directory, basename) = split(pathname);
-    if directory.is_empty() {
-        return glob_in(&directory, &basename);
-    }
-    let directories = if directory != *pathname && has_magic(&directory) {
-        glob(&directory)
-    } else {
-        vec![directory]
-    };
-    let mut results = Vec::new();
-    for directory in directories {
-        for name in glob_in(&directory, &basename) {
-            results.push(join(&directory, &name));
-        }
-    }
-    results
-}
-
-fn glob_in(directory: &PyStr, basename: &PyStr) -> Vec<PyStr> {
-    if has_magic(basename) {
-        let hidden_allowed = is_hidden(basename);
-        list_directory(directory)
-            .into_iter()
-            .filter(|name| hidden_allowed || !is_hidden(name))
-            .filter(|name| fnmatch(name.code_points(), basename.code_points()))
-            .collect()
-    } else if lexists(&join(directory, basename)) {
-        vec![basename.clone()]
-    } else {
-        Vec::new()
-    }
+/// The entries of `directory` whose name ends with `suffix` (a file-name tail such as `.safetensors`) and does not start with a
+/// dot, each joined to `directory`, in the order the operating system lists them. A missing or unreadable directory has none.
+pub fn entries_ending_with(directory: &PyStr, suffix: &str) -> Vec<PyStr> {
+    let tail: Vec<u32> = suffix.chars().map(u32::from).collect();
+    list_directory(directory)
+        .into_iter()
+        .filter(|name| !is_hidden(name) && name.code_points().ends_with(&tail))
+        .map(|name| join(directory, &name))
+        .collect()
 }
 
 // ── str.splitlines ───────────────────────────────────────────────────────────────────────────────

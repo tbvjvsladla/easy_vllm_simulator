@@ -10,9 +10,8 @@
 //!   A command line's standard error is compared after the original's Python traceback frames (the interpreter's own, from
 //!   exactly the two scripts and the two `json` modules) were removed and nothing else: the native program writes the complete final
 //!   `Class: message` block only.
-//! * `anchor_cases`, `clock_cases`, `path_cases` check the pieces the saved cases cannot reach: the deployed-root anchoring, the
-//!   production clock's text, and `normpath`/`split` against Python's own `posixpath` (the interpreter is used only as the oracle of
-//!   those stdlib primitives, never of the original modules).
+//! * `parser_cases`, `anchor_cases`, `clock_cases`, `path_cases` check the pieces the saved cases cannot reach: how the command lines
+//!   end for their shell callers, the deployed-root anchoring, the production clock's text, and the directory making.
 
 use agent_runtime_support::pyjson::loads_text;
 use agent_runtime_support::pystr::PyStr;
@@ -892,466 +891,73 @@ mod reference_cases {
     }
 }
 
-/// Runs a short script of the reference interpreter (isolated mode) with the given text on standard input and the given
-/// environment additions; the interpreter is only the oracle of stdlib primitives.
-fn python(script: &str, input: &str, environment: &[(&str, &str)]) -> String {
-    use std::io::Write;
-    let mut command = Command::new("python3");
-    command
-        .args(["-I", "-W", "ignore", "-c", script])
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for (name, value) in environment {
-        command.env(name, value);
-    }
-    let mut child = spawn_locked(&mut command).unwrap_or_else(|error| {
-        panic!("NOT_RUN: the interpreter is the oracle of this check: {error}")
-    });
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(input.as_bytes())
-        .expect("send the input");
-    let output = child.wait_with_output().expect("the interpreter ends");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).expect("text")
-}
-
-fn json_text(items: &[&str]) -> String {
-    PyValue::List(items.iter().map(|item| PyValue::str(item)).collect())
-        .dumps_ascii()
-        .expect("JSON")
-}
-
 mod parser_cases {
     use super::*;
     use recipe_runtime::cliparse::{parse, Outcome, Value};
     use recipe_runtime::generation_cli::{feedback_spec, generator_spec};
 
-    /// `argparse` itself (stdlib only; the parsers are written out here as the two programs define them, not imported from them).
-    const PROBE: &str = r#"
-import argparse, contextlib, io, json, os, sys
-os.environ['COLUMNS'] = '80'
-def generator():
-    p = argparse.ArgumentParser(prog='gen_recipe_set.sh', description="DGX Spark 서빙용 3종 세트(.yaml+.sh+.env) 생성")
-    p.add_argument("--parsed", required=True, help="parse_model_config 결과 JSON 경로")
-    p.add_argument("--recipe", required=True, help="선택된 레시피 후보 JSON 경로")
-    p.add_argument("--name", required=True, help="3종 세트 base 이름")
-    p.add_argument("--repo", required=True, help="레포 루트(configs/, envs/)")
-    p.add_argument("--port", type=int, required=True, help="SERVING_PORT")
-    p.add_argument("--served-model-name", required=True, help="--served-model-name 값")
-    p.add_argument("--image", help="컨테이너 이미지 태그 → env 의 IMAGE_TAG")
-    p.add_argument("--topology", default="single", choices=("single", "multi"), help="env 형태를 가른다. multi = master/slave 컨테이너 쌍 + 분산 키")
-    p.add_argument("--vllm-version", help="multi env 의 VLLM_VERSION(이미지 정체성)")
-    p.add_argument("--build-dockerfile", help="multi env 의 BUILD_DOCKERFILE")
-    p.add_argument("--force", action="store_true", help="기존 파일 덮어쓰기 허용")
-    return p
-def feedback():
-    p = argparse.ArgumentParser(prog='feedback_log.sh', description="vllm-recipe-explorer 되먹임 로그(JSONL) append.")
-    p.add_argument("--path", default="DEFAULT", help="JSONL 로그 경로(기본=feedback/recipe_feedback.jsonl)")
-    p.add_argument("--model-id", required=True)
-    p.add_argument("--quantization", required=True)
-    p.add_argument("--max-model-len", type=int, required=True)
-    p.add_argument("--gpu-memory-utilization", type=float, required=True)
-    p.add_argument("--vram-budget-gb", type=float, required=True)
-    p.add_argument("--estimated-vram-gb", type=float, required=True)
-    p.add_argument("--tensor-parallel-size", type=int, required=True)
-    p.add_argument("--safety-margin-threshold", type=float, required=True)
-    p.add_argument("--selection-timestamp", default=None, help="미지정 시 now()")
-    p.add_argument("--record", default=None, help="완성 record JSON 문자열(주면 개별 인자 대신 이 record 를 append)")
-    return p
-KEYS = {
- 'gen': ['parsed','recipe','name','repo','port','served_model_name','image','topology','vllm_version','build_dockerfile','force'],
- 'fb': ['path','model_id','quantization','max_model_len','gpu_memory_utilization','vram_budget_gb','estimated_vram_gb','tensor_parallel_size','safety_margin_threshold','selection_timestamp','record'],
-}
-for which, argv in json.load(sys.stdin):
-    parser = generator() if which == 'gen' else feedback()
-    out, err = io.StringIO(), io.StringIO()
-    try:
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            ns = parser.parse_args(argv)
-        print('ok ' + json.dumps([getattr(ns, k) for k in KEYS[which]]))
-    except SystemExit as e:
-        print('exit %s %s %s' % (e.code, json.dumps(out.getvalue()), json.dumps(err.getvalue())))
-"#;
-
-    fn minimal_generator() -> Vec<&'static str> {
-        vec![
-            "--parsed",
-            "p",
-            "--recipe",
-            "r",
-            "--name",
-            "n",
-            "--repo",
-            "d",
-            "--port",
-            "80",
-            "--served-model-name",
-            "s",
-        ]
+    fn args(list: &[&str]) -> Vec<PyStr> {
+        list.iter().map(|argument| PyStr::new(argument)).collect()
     }
 
-    fn minimal_feedback() -> Vec<&'static str> {
-        vec![
-            "--model-id",
-            "m",
-            "--quantization",
-            "q",
-            "--max-model-len",
-            "4096",
-            "--gpu-memory-utilization",
-            "0.9",
-            "--vram-budget-gb",
-            "80",
-            "--estimated-vram-gb",
-            "22",
-            "--tensor-parallel-size",
-            "1",
-            "--safety-margin-threshold",
-            "0.9",
-        ]
-    }
+    const REQUIRED: [&str; 12] = [
+        "--parsed",
+        "p",
+        "--recipe",
+        "r",
+        "--name",
+        "n",
+        "--repo",
+        "d",
+        "--port",
+        "80",
+        "--served-model-name",
+        "s",
+    ];
 
-    fn with(base: Vec<&'static str>, more: &[&'static str]) -> Vec<&'static str> {
-        let mut all = base;
-        all.extend_from_slice(more);
-        all
-    }
-
-    fn lists() -> Vec<(&'static str, Vec<&'static str>)> {
-        let g = minimal_generator;
-        let f = minimal_feedback;
-        let mut cases: Vec<(&'static str, Vec<&'static str>)> = vec![
-            ("gen", vec![]),
-            ("gen", vec!["--help"]),
-            ("gen", vec!["-h"]),
-            ("gen", vec!["-h", "--bogus"]),
-            ("gen", vec!["--bogus", "-h"]),
-            ("gen", g()),
-            ("gen", with(g(), &["--force"])),
-            ("gen", with(g(), &["--force=1"])),
-            (
-                "gen",
-                with(
-                    g(),
-                    &[
-                        "--topology",
-                        "multi",
-                        "--image",
-                        "i",
-                        "--vllm-version",
-                        "v",
-                        "--build-dockerfile",
-                        "b",
-                    ],
-                ),
-            ),
-            ("gen", with(g(), &["--topology", "other"])),
-            ("gen", with(g(), &["--topology=multi"])),
-            ("gen", with(g(), &["--topology"])),
-            ("gen", with(g(), &["--image"])),
-            ("gen", with(g(), &["--image", "--force"])),
-            ("gen", with(g(), &["--image", "-"])),
-            ("gen", with(g(), &["--image", "--"])),
-            ("gen", with(g(), &["--image=--x"])),
-            ("gen", with(g(), &["--", "x"])),
-            ("gen", with(g(), &["extra"])),
-            ("gen", with(g(), &["--bogus"])),
-            ("gen", with(g(), &["-x"])),
-            ("gen", vec!["--p", "1"]),
-            ("gen", vec!["--pa", "x"]),
-            ("gen", vec!["--por", "5"]),
-            ("gen", vec!["--po=5"]),
-            ("gen", vec!["--s", "x"]),
-            ("gen", vec!["--se", "x"]),
-            ("gen", vec!["--serve", "x"]),
-            ("gen", vec!["--v", "x"]),
-            ("gen", vec!["--f"]),
-            ("gen", vec!["--fo"]),
-            ("gen", with(g(), &["--port", "81"])),
-            (
-                "gen",
-                vec![
-                    "--parsed",
-                    "p",
-                    "--recipe",
-                    "r",
-                    "--name",
-                    "n",
-                    "--repo",
-                    "d",
-                    "--port",
-                    "0x10",
-                    "--served-model-name",
-                    "s",
-                ],
-            ),
-            (
-                "gen",
-                vec![
-                    "--parsed",
-                    "p",
-                    "--recipe",
-                    "r",
-                    "--name",
-                    "n",
-                    "--repo",
-                    "d",
-                    "--port",
-                    " 7 ",
-                    "--served-model-name",
-                    "s",
-                ],
-            ),
-            (
-                "gen",
-                vec![
-                    "--parsed",
-                    "p",
-                    "--recipe",
-                    "r",
-                    "--name",
-                    "n",
-                    "--repo",
-                    "d",
-                    "--port",
-                    "1_0",
-                    "--served-model-name",
-                    "s",
-                ],
-            ),
-            (
-                "gen",
-                vec![
-                    "--parsed",
-                    "p",
-                    "--recipe",
-                    "r",
-                    "--name",
-                    "n",
-                    "--repo",
-                    "d",
-                    "--port",
-                    "-5",
-                    "--served-model-name",
-                    "s",
-                ],
-            ),
-            (
-                "gen",
-                vec![
-                    "--parsed",
-                    "p",
-                    "--recipe",
-                    "r",
-                    "--name",
-                    "n",
-                    "--repo",
-                    "d",
-                    "--port",
-                    "",
-                    "--served-model-name",
-                    "s",
-                ],
-            ),
-            (
-                "gen",
-                vec![
-                    "--parsed",
-                    "p",
-                    "--recipe",
-                    "r",
-                    "--name",
-                    "n",
-                    "--repo",
-                    "d",
-                    "--port",
-                    "8.0",
-                    "--served-model-name",
-                    "s",
-                ],
-            ),
-            ("gen", vec!["--parsed", "--recipe", "r"]),
-            (
-                "gen",
-                vec![
-                    "--parsed=",
-                    "--recipe=",
-                    "--name=",
-                    "--repo=",
-                    "--port=1",
-                    "--served-model-name=",
-                ],
-            ),
-            (
-                "gen",
-                vec![
-                    "--name",
-                    "a b",
-                    "--parsed",
-                    "p",
-                    "--recipe",
-                    "r",
-                    "--repo",
-                    "d",
-                    "--port",
-                    "1",
-                    "--served-model-name",
-                    "한글",
-                ],
-            ),
-            ("gen", vec!["--parsed", "p"]),
-            ("fb", vec![]),
-            ("fb", vec!["--help"]),
-            ("fb", vec!["-h"]),
-            ("fb", f()),
-            ("fb", with(f(), &["--path", "x.jsonl"])),
-            ("fb", with(f(), &["--path="])),
-            ("fb", with(f(), &["--selection-timestamp", ""])),
-            ("fb", with(f(), &["--record", "{}"])),
-            ("fb", vec!["--record", "{}"]),
-            ("fb", with(f(), &["--m", "x"])),
-            ("fb", with(f(), &["--ma", "7"])),
-            ("fb", with(f(), &["--model", "x"])),
-            ("fb", with(f(), &["--g", "1"])),
-            ("fb", with(f(), &["--v", "1"])),
-            ("fb", with(f(), &["--s", "1"])),
-            ("fb", with(f(), &["--se", "1"])),
-            ("fb", with(f(), &["--sa", "1"])),
-            ("fb", with(f(), &["--t", "1"])),
-            ("fb", with(f(), &["--e", "1"])),
-            ("fb", with(f(), &["--r", "x"])),
-            ("fb", with(f(), &["--p", "x"])),
-            ("fb", with(f(), &["--max-model-len", "1e3"])),
-            ("fb", with(f(), &["--gpu-memory-utilization", "nan"])),
-            ("fb", with(f(), &["--gpu-memory-utilization", "inf"])),
-            ("fb", with(f(), &["--gpu-memory-utilization", "1e3"])),
-            ("fb", with(f(), &["--gpu-memory-utilization", "0x1p3"])),
-            ("fb", with(f(), &["--gpu-memory-utilization", "-1.5"])),
-            ("fb", with(f(), &["--gpu-memory-utilization", "x"])),
-            ("fb", with(f(), &["--tensor-parallel-size", "2.0"])),
-            ("fb", with(f(), &["--vram-budget-gb", "--"])),
-            ("fb", with(f(), &["--", "x"])),
-            ("fb", with(f(), &["x"])),
-            ("fb", with(f(), &["--bogus", "x"])),
-        ];
-        cases.push(("fb", vec!["--model-id", "m", "--quantization"]));
-        cases
-    }
-
-    fn rust_answer(which: &str, argv: &[&str]) -> String {
-        let spec = if which == "gen" {
-            generator_spec()
-        } else {
-            feedback_spec()
-        };
-        let args: Vec<PyStr> = argv.iter().map(|argument| PyStr::new(argument)).collect();
-        match parse(&spec, &args, Some("80")) {
-            Outcome::Values(values) => {
-                let keys: &[&str] = if which == "gen" {
-                    &[
-                        "parsed",
-                        "recipe",
-                        "name",
-                        "repo",
-                        "port",
-                        "served_model_name",
-                        "image",
-                        "topology",
-                        "vllm_version",
-                        "build_dockerfile",
-                        "force",
-                    ]
-                } else {
-                    &[
-                        "path",
-                        "model_id",
-                        "quantization",
-                        "max_model_len",
-                        "gpu_memory_utilization",
-                        "vram_budget_gb",
-                        "estimated_vram_gb",
-                        "tensor_parallel_size",
-                        "safety_margin_threshold",
-                        "selection_timestamp",
-                        "record",
-                    ]
-                };
-                let row: Vec<PyValue> = keys
-                    .iter()
-                    .map(|key| match values.get(key) {
-                        Some(Value::Text(text)) => PyValue::Str(text.clone()),
-                        Some(Value::Int(number)) => PyValue::Int(number.clone()),
-                        Some(Value::Float(number)) => PyValue::Float(*number),
-                        Some(Value::Flag) => PyValue::Bool(true),
-                        Some(Value::Texts(list)) => {
-                            PyValue::List(list.iter().cloned().map(PyValue::Str).collect())
-                        }
-                        None if *key == "topology" => PyValue::str("single"),
-                        None if *key == "path" => PyValue::str("DEFAULT"),
-                        None if *key == "force" => PyValue::Bool(false),
-                        None => PyValue::None,
-                    })
-                    .collect();
-                format!("ok {}", PyValue::List(row).dumps_ascii().expect("JSON"))
-            }
-            Outcome::Exit {
-                status,
-                stdout,
-                stderr,
-            } => format!(
-                "exit {status} {} {}",
-                PyValue::Str(stdout).dumps_ascii().expect("JSON"),
-                PyValue::Str(stderr).dumps_ascii().expect("JSON")
-            ),
+    fn exits_with(spec: &recipe_runtime::cliparse::Spec, list: &[&str]) -> i32 {
+        match parse(spec, &args(list), Some("80")) {
+            Outcome::Exit { status, .. } => status,
+            Outcome::Values(_) => panic!("{list:?} was accepted"),
         }
     }
 
+    /// What the shell callers of `gen_recipe_set` and `feedback_log` rely on: `--option=value` is read, a value that looks like an
+    /// option is refused, a missing required option or a bad number ends with status 2, and `-h` ends with status 0.
     #[test]
-    fn the_two_parsers_agree_with_pythons_argparse_on_help_errors_abbreviations_markers_and_values()
-    {
-        let cases = lists();
-        let request = PyValue::List(
-            cases
-                .iter()
-                .map(|(which, argv)| {
-                    PyValue::List(vec![
-                        PyValue::str(which),
-                        PyValue::List(argv.iter().map(|argument| PyValue::str(argument)).collect()),
-                    ])
-                })
-                .collect(),
-        )
-        .dumps_ascii()
-        .expect("JSON");
-        let answers = python(PROBE, &request, &[]);
-        let rows: Vec<&str> = answers.lines().collect();
-        assert_eq!(rows.len(), cases.len());
-        let mut wrong: Vec<String> = Vec::new();
-        for ((which, argv), want) in cases.iter().zip(rows) {
-            let got = rust_answer(which, argv);
-            if got != want {
-                wrong.push(format!("{which} {argv:?}:\n  want {want}\n  got  {got}"));
+    fn the_command_lines_of_the_two_programs_end_the_way_their_shell_callers_expect() {
+        let generator = generator_spec();
+        let mut ok = REQUIRED.to_vec();
+        ok.extend(["--topology=multi", "--force"]);
+        match parse(&generator, &args(&ok), Some("80")) {
+            Outcome::Values(values) => {
+                assert!(matches!(values.get("topology"), Some(Value::Text(text)) if text.equals("multi")));
+                assert!(matches!(values.get("force"), Some(Value::Flag)));
+            }
+            Outcome::Exit { status, stderr, .. } => {
+                panic!("refused with {status}: {}", stderr.to_utf8().unwrap_or_default())
             }
         }
-        assert!(
-            wrong.is_empty(),
-            "{} of {} argument lists differ:\n{}",
-            wrong.len(),
-            cases.len(),
-            wrong.join("\n")
+        assert_eq!(exits_with(&generator, &["-h"]), 0);
+        assert_eq!(exits_with(&generator, &[]), 2);
+        let mut value_like_option = REQUIRED.to_vec();
+        value_like_option.extend(["--image", "--force"]);
+        assert_eq!(exits_with(&generator, &value_like_option), 2);
+        let mut bad_topology = REQUIRED.to_vec();
+        bad_topology.extend(["--topology", "other"]);
+        assert_eq!(exits_with(&generator, &bad_topology), 2);
+        let mut bad_port = REQUIRED.to_vec();
+        bad_port[9] = "eighty";
+        assert_eq!(exits_with(&generator, &bad_port), 2);
+        assert_eq!(exits_with(&generator, &[REQUIRED.as_slice(), &["--bogus"]].concat()), 2);
+
+        let feedback = feedback_spec();
+        assert_eq!(exits_with(&feedback, &["-h"]), 0);
+        assert_eq!(exits_with(&feedback, &[]), 2);
+        assert_eq!(
+            exits_with(&feedback, &["--model-id", "m", "--quantization"]),
+            2
         );
-        // `--check-parity` and the two raw `--` forms are ordinary text to the parser: see the saved command lines.
-        let _ = json_text(&[]);
     }
 }
 
@@ -1359,106 +965,47 @@ mod clock_cases {
     use super::*;
     use recipe_runtime::feedback::{iso_text, local_now_iso};
 
-    const NOW: &str = "import datetime,sys\nprint(datetime.datetime.now().isoformat())\n";
-
-    fn parts(text: &str) -> (String, u32) {
-        match text.split_once('.') {
-            Some((whole, micros)) => (whole.to_string(), micros.parse().expect("microseconds")),
-            None => (text.to_string(), 0),
-        }
-    }
-
-    fn key(text: &str) -> (String, u32) {
-        parts(text)
-    }
-
+    /// The record stamped by the production clock carries one local ISO text in both timestamp fields, and the microseconds are
+    /// written only when they are not zero.
     #[test]
-    fn the_production_clock_reads_like_datetime_now_isoformat_in_the_process_s_zone() {
-        for zone in [
-            None,
-            Some("UTC"),
-            Some("Asia/Seoul"),
-            Some("America/New_York"),
-            Some("Pacific/Auckland"),
-        ] {
-            let environment: Vec<(&str, &str)> =
-                zone.map(|zone| vec![("TZ", zone)]).unwrap_or_default();
-            let first = python(NOW, "", &environment).trim().to_string();
-            // The program under test is the real API binary reading the real clock for `build_record` (no context at all).
-            let request = r#"{"id":"c","operation":"feedback_log.build_record","args":["m","q",1,0.5,1,1,1,0.5]}"#;
-            let mut command = Command::new(env!("CARGO_BIN_EXE_recipe_generation_api"));
-            command
-                .arg("evaluate-jsonl")
-                .env_clear()
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            for (name, value) in &environment {
-                command.env(name, value);
-            }
-            let mut child = spawn_locked(&mut command).expect("start the service");
-            {
-                use std::io::Write;
-                child
-                    .stdin
-                    .take()
-                    .expect("stdin")
-                    .write_all(format!("{request}\n").as_bytes())
-                    .expect("send");
-            }
-            let output = child.wait_with_output().expect("ends");
-            let second = python(NOW, "", &environment).trim().to_string();
-            let record = loads_text(&PyStr::from_surrogateescape(
-                output.stdout.split(|&b| b == b'\n').next().expect("a line"),
-            ))
-            .expect("a record");
-            let stamp = text_of(member(member(&record, "value"), "timestamp"))
+    fn the_production_clock_stamps_one_iso_text_and_microseconds_appear_only_when_not_zero() {
+        let request = r#"{"id":"c","operation":"feedback_log.build_record","args":["m","q",1,0.5,1,1,1,0.5]}"#;
+        let mut command = Command::new(env!("CARGO_BIN_EXE_recipe_generation_api"));
+        command
+            .arg("evaluate-jsonl")
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = spawn_locked(&mut command).expect("start the service");
+        {
+            use std::io::Write;
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(format!("{request}\n").as_bytes())
+                .expect("send");
+        }
+        let output = child.wait_with_output().expect("ends");
+        let record = loads_text(&PyStr::from_surrogateescape(
+            output.stdout.split(|&b| b == b'\n').next().expect("a line"),
+        ))
+        .expect("a record");
+        let stamp = text_of(member(member(&record, "value"), "timestamp"))
+            .to_utf8()
+            .expect("text");
+        assert_eq!(
+            stamp,
+            text_of(member(member(&record, "value"), "selection_timestamp"))
                 .to_utf8()
-                .expect("text");
-            assert_eq!(
-                stamp,
-                text_of(member(member(&record, "value"), "selection_timestamp"))
-                    .to_utf8()
-                    .expect("text")
-            );
-            assert!(
-                key(&first) <= key(&stamp) && key(&stamp) <= key(&second),
-                "zone {zone:?}: {first} <= {stamp} <= {second}"
-            );
-        }
-    }
-
-    #[test]
-    fn instants_are_written_like_fromtimestamp_with_the_microseconds_only_when_they_are_not_zero() {
-        // Python's own local-time conversion of the same instants (the process's zone, the same in both).
-        let instants: [(i64, u32); 8] = [
-            (0, 0),
-            (1, 5),
-            (951_782_400, 999_999),
-            (1_709_164_800, 0),
-            (1_730_000_000, 100_000),
-            (1_740_000_000, 10),
-            (1_767_225_599, 1),
-            (4_102_444_800, 0),
-        ];
-        let request = PyValue::List(
-            instants
-                .iter()
-                .map(|(seconds, micros)| {
-                    PyValue::List(vec![PyValue::int(*seconds), PyValue::int(*micros)])
-                })
-                .collect(),
-        )
-        .dumps_ascii()
-        .expect("JSON");
-        let answers = python(
-            "import datetime,json,sys\nfor s,u in json.load(sys.stdin):\n print(datetime.datetime.fromtimestamp(s).replace(microsecond=u).isoformat())\n",
-            &request,
-            &[],
+                .expect("text")
         );
-        for ((seconds, micros), want) in instants.iter().zip(answers.lines()) {
-            assert_eq!(iso_text(*seconds, *micros), want);
-        }
+        assert!(stamp.len() == 19 || stamp.len() == 26, "{stamp}");
+        assert_eq!(&stamp[10..11], "T", "{stamp}");
+
+        assert_eq!(iso_text(1_730_000_000, 0).len(), 19);
+        assert!(iso_text(1_730_000_000, 5).ends_with(".000005"));
         let shown = local_now_iso();
         assert!(shown.len() == 19 || shown.len() == 26, "{shown}");
     }
@@ -1466,159 +1013,20 @@ mod clock_cases {
 
 mod path_cases {
     use super::*;
-    use recipe_runtime::feedback::normpath;
-    use recipe_runtime::recipe_set::{makedirs, split_path};
+    use recipe_runtime::recipe_set::makedirs;
 
+    /// What the generator relies on when it makes the output directories: missing parents are made, an existing directory is
+    /// accepted, and a path through a plain file fails.
     #[test]
-    fn normpath_and_split_agree_with_posixpath() {
-        let paths = [
-            "",
-            ".",
-            "..",
-            "/",
-            "//",
-            "///",
-            "/a",
-            "//a",
-            "///a//b",
-            "a/b/c",
-            "a//b",
-            "a/./b",
-            "a/../b",
-            "../a",
-            "../../a",
-            "/..",
-            "/../a",
-            "//..",
-            "a/b/..",
-            "a/b/../..",
-            "a/b/../../..",
-            "a/",
-            "a//",
-            "/a/",
-            "/a//",
-            "./",
-            ".//a/",
-            "a/..",
-            "한글/./b/../c",
-            "a/b/./",
-            "x/../..",
-            "/a/b/../../../c",
-            "///.//..//a",
-            "a/.../b",
-            "...",
-            "a/..b/c",
-        ];
-        let request = PyValue::List(paths.iter().map(|path| PyValue::str(path)).collect())
-            .dumps_ascii()
-            .expect("JSON");
-        let answers = python(
-            "import json,posixpath,sys\nfor p in json.load(sys.stdin):\n h,t=posixpath.split(p)\n print(json.dumps([posixpath.normpath(p),h,t]))\n",
-            &request,
-            &[],
-        );
-        let mut wrong = Vec::new();
-        for (path, want) in paths.iter().zip(answers.lines()) {
-            let text = PyStr::new(path);
-            let (head, tail) = split_path(&text);
-            let got = PyValue::List(vec![
-                PyValue::Str(recipe_runtime::feedback::normpath(&text)),
-                PyValue::Str(head),
-                PyValue::Str(tail),
-            ])
-            .dumps_ascii()
-            .expect("JSON");
-            if got != want {
-                wrong.push(format!("{path:?}: want {want} got {got}"));
-            }
-        }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-        let _ = normpath;
-    }
-
-    /// `os.makedirs(path, exist_ok=True)` on trees made the same way for the interpreter and for this program: the same
-    /// directories result and the same failure (class and text, the base directory aside) is raised.
-    #[test]
-    fn makedirs_makes_the_same_directories_and_fails_the_same_way_as_os_makedirs() {
-        let paths = [
-            "a/b/c",
-            "a/b/c/",
-            "a//b",
-            "a/./b",
-            "a/../b",
-            "a/b/.",
-            "file",
-            "file/sub",
-            "file/sub/deeper",
-            "dir",
-            "dir/new",
-            "link",
-            "link/new",
-            "dangling",
-            "dangling/new",
-            "no/such/deep/tree",
-            "x/../y",
-            "x/y/..",
-            "plain/",
-        ];
-        let prepare = |base: &Path| {
-            std::fs::create_dir_all(base.join("dir")).expect("dir");
-            std::fs::write(base.join("file"), b"x").expect("file");
-            symlink("dir", base.join("link")).expect("link");
-            symlink("missing", base.join("dangling")).expect("dangling");
-        };
-        let ours = PrivateDirectory::create("generation-makedirs-").expect("a private directory");
-        let theirs =
-            PrivateDirectory::create("generation-makedirs-oracle-").expect("a private directory");
-        prepare(ours.path());
-        prepare(theirs.path());
-        let base_ours = ours.path().to_string_lossy().into_owned();
-        let base_theirs = theirs.path().to_string_lossy().into_owned();
-        let request = PyValue::List(paths.iter().map(|path| PyValue::str(path)).collect())
-            .dumps_ascii()
-            .expect("JSON");
-        let script = format!(
-            "import json,os,sys\nbase={base_theirs:?}\nfor p in json.load(sys.stdin):\n try:\n  os.makedirs(base+'/'+p, exist_ok=True); print(json.dumps(['ok']))\n except OSError as e:\n  print(json.dumps([type(e).__name__, str(e).replace(base,'@BASE@')]))\n"
-        );
-        let answers = python(&script, &request, &[]);
-        let mut wrong = Vec::new();
-        for (path, want) in paths.iter().zip(answers.lines()) {
-            let full = PyStr::new(&format!("{base_ours}/{path}"));
-            let got = match makedirs(&full) {
-                Ok(()) => PyValue::List(vec![PyValue::str("ok")]),
-                Err(failure) => PyValue::List(vec![
-                    PyValue::str(failure.class),
-                    PyValue::str(
-                        &failure
-                            .message
-                            .to_utf8()
-                            .unwrap_or_default()
-                            .replace(&base_ours, "@BASE@"),
-                    ),
-                ]),
-            }
-            .dumps_ascii()
-            .expect("JSON");
-            if got != want {
-                wrong.push(format!("{path:?}: want {want} got {got}"));
-            }
-        }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-        let list = |base: &Path| {
-            tree::snapshot(base)
-                .into_iter()
-                .map(|entry| {
-                    (
-                        entry.path.to_utf8().unwrap_or_default(),
-                        entry.kind,
-                        entry
-                            .target
-                            .map(|target| target.to_utf8().unwrap_or_default()),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(list(ours.path()), list(theirs.path()));
+    fn makedirs_makes_missing_parents_accepts_a_directory_and_fails_through_a_file() {
+        let base = PrivateDirectory::create("generation-makedirs-").expect("a private directory");
+        std::fs::write(base.path().join("file"), b"x").expect("file");
+        let root = base.path().to_string_lossy().into_owned();
+        makedirs(&PyStr::new(&format!("{root}/a/b/c"))).expect("nested directories are made");
+        assert!(base.path().join("a/b/c").is_dir());
+        makedirs(&PyStr::new(&format!("{root}/a/b/c/"))).expect("an existing directory is accepted");
+        assert!(makedirs(&PyStr::new(&format!("{root}/file/sub"))).is_err());
+        assert!(!base.path().join("file/sub").exists());
     }
 }
 

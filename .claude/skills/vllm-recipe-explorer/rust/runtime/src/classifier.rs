@@ -6,19 +6,19 @@
 //! The inputs are JSON-shaped values of any type, so every `.get`, `or {}`, `float()`, `int()`, `//`, `*` and comparison is the
 //! Python operation on a [`PyValue`], with the exception Python raises, in the order Python evaluates them: nothing is parsed
 //! before the original parses it (a known OOM signature returns before the profile is read), and the values the original keeps
-//! are returned as they came. The two regular-expression families the original applies to the error text are written out
-//! against code points, with Python's own Unicode 15 notion of a word character and of white space (`\w`, `\s`, `\b`), `^` at
-//! the start of a line after `\n` only, and a dot that excludes only `\n`.
+//! are returned as they came. The exception shapes of the error text are one `fancy_regex` pattern.
 
 use crate::model_dyn::{int_floor_div, Message};
 use crate::pyexpr::{exception, get, Res};
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pydyn::{as_get_target, ensure_hashable, is_text};
 use agent_runtime_support::pyops::{compare, multiply, percent_fixed, Compare};
-use agent_runtime_support::pystr::{is_python_space, is_python_word, PyStr};
+use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use fancy_regex::Regex;
 use num_bigint::BigInt;
 use num_traits::One;
+use std::sync::LazyLock;
 
 /// The unit of the VRAM figures: GiB = 1024 ** 3.
 pub const GIB: u64 = 1 << 30;
@@ -164,7 +164,7 @@ pub fn kv_fit_check(trial: &PyValue, typical: &PyValue) -> Res<PyDict> {
     Ok(out)
 }
 
-// ── the error text: the two families of patterns, against code points ────────────────────────────
+// ── the error text ────────────────────────────────────────────────────────────────────────────────
 
 fn points_of(literal: &str) -> Vec<u32> {
     literal.chars().map(u32::from).collect()
@@ -177,84 +177,26 @@ fn find_literal(haystack: &[u32], needle: &[u32]) -> bool {
             .any(|window| window == needle)
 }
 
-fn at(points: &[u32], index: usize, literal: &[u32]) -> bool {
-    points
-        .get(index..)
-        .is_some_and(|rest| rest.starts_with(literal))
-}
+/// The five shapes of an error text that show an exception: a traceback header, the word `ERROR` followed on its line by `Error` or
+/// `Exception`, an exception name with a colon at the start of a line, `CompilationError`, and the engine's initialization failure.
+static EXCEPTION_SHAPES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?m)Traceback \(most recent call last\)|\bERROR\b.*(Error|Exception)|^\s*\w*(Error|Exception):|CompilationError|Engine core initialization failed",
+    )
+    .expect("the fixed exception pattern compiles")
+});
 
-/// `re.search(r"\bERROR\b.*(Error|Exception)", text)`: the word ERROR, then on the same line (a dot is anything but `\n`) the
-/// text `Error` or `Exception`.
-fn error_marker_on_a_line(points: &[u32]) -> bool {
-    let (marker, error, exception) = (
-        points_of("ERROR"),
-        points_of("Error"),
-        points_of("Exception"),
-    );
-    (0..points.len()).any(|start| {
-        if !at(points, start, &marker) {
-            return false;
-        }
-        let end = start + marker.len();
-        let boundary_before = start == 0 || !is_python_word(points[start - 1]);
-        let boundary_after = end == points.len() || !is_python_word(points[end]);
-        if !(boundary_before && boundary_after) {
-            return false;
-        }
-        let mut at_index = end;
-        loop {
-            if at(points, at_index, &error) || at(points, at_index, &exception) {
-                return true;
-            }
-            if at_index >= points.len() || points[at_index] == u32::from('\n') {
-                return false;
-            }
-            at_index += 1;
-        }
-    })
-}
-
-/// `re.search(r"^\s*\w*(Error|Exception):", text, re.MULTILINE)`: at the start of the text or of a line (after `\n` only),
-/// white space (newlines included), word characters, then `Error:` or `Exception:`.
-fn error_name_at_a_line_start(points: &[u32]) -> bool {
-    let (error, exception) = (points_of("Error:"), points_of("Exception:"));
-    let n = points.len();
-    let mut start = 0;
-    loop {
-        let mut spaces_end = start;
-        while spaces_end < n && is_python_space(points[spaces_end]) {
-            spaces_end += 1;
-        }
-        for after_spaces in start..=spaces_end {
-            let mut word_end = after_spaces;
-            while word_end < n && is_python_word(points[word_end]) {
-                word_end += 1;
-            }
-            for name_at in after_spaces..=word_end {
-                if at(points, name_at, &error) || at(points, name_at, &exception) {
-                    return true;
-                }
-            }
-        }
-        match points[start..]
-            .iter()
-            .position(|&point| point == u32::from('\n'))
-        {
-            Some(offset) => start += offset + 1,
-            None => return false,
-        }
-    }
-}
-
-/// Whether the error excerpt shows an exception: a traceback header, an `ERROR ... Error|Exception` line, an exception name with
-/// a colon at the start of a line, `CompilationError`, or the engine's initialization failure message.
+/// Whether the error excerpt shows an exception (see [`EXCEPTION_SHAPES`]). A code point that is not a scalar value (a lone
+/// surrogate) is read as U+FFFD.
 pub fn has_exception(excerpt: &PyStr) -> bool {
-    let points = excerpt.code_points();
-    find_literal(points, &points_of("Traceback (most recent call last)"))
-        || error_marker_on_a_line(points)
-        || error_name_at_a_line_start(points)
-        || find_literal(points, &points_of("CompilationError"))
-        || find_literal(points, &points_of("Engine core initialization failed"))
+    let text: String = excerpt
+        .code_points()
+        .iter()
+        .map(|&point| char::from_u32(point).unwrap_or('\u{fffd}'))
+        .collect();
+    EXCEPTION_SHAPES
+        .is_match(&text)
+        .expect("a pattern without look-around or back-references cannot fail while matching")
 }
 
 /// The text `re.search` is given: only a string can be searched.
