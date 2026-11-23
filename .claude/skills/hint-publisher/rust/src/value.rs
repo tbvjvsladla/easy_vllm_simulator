@@ -421,12 +421,10 @@ pub fn loads(text: &str) -> Result<J, String> {
     serde_json::from_str::<Value>(text).map(|v| from_value(&v)).map_err(|e| e.to_string())
 }
 
-/// `yaml.safe_load(text)` of a `str`. The YAML reader is still the shared PyYAML port (the YAML cell replaces it);
-/// its value crosses to the native `Value` here, and a value JSON cannot hold is an input error.
+/// The one YAML document of `text` as a `J`, read by the shared native YAML layer; a value JSON cannot hold, or a
+/// construct the layer refuses, is an input error carrying the layer's message.
 pub fn yaml_loads(text: &str) -> Result<J, String> {
-    let py = agent_runtime_support::pyyaml::safe_load_text(&agent_runtime_support::pystr::PyStr::new(text), 3)
-        .map_err(|e| String::from_utf8_lossy(&e.message.to_backslashreplace_bytes()).into_owned())?;
-    let v = Value::try_from(&py).map_err(|e| format!("{e:?}"))?;
+    let v = agent_runtime_support::yaml::from_str(text).map_err(|e| e.to_string())?;
     Ok(from_value(&v))
 }
 
