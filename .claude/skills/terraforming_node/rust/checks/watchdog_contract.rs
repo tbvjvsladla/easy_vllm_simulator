@@ -6,10 +6,12 @@
 //! built executables with a fake `docker` first on `PATH`, a scratch directory for every file they read or write, and a
 //! stop by TERM once the line under test has appeared. Nothing needs the network, a GPU or sudo. Scratch names are the
 //! process id and a counter; no case reads the clock.
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+
+#[path = "exec_gate.rs"]
+mod exec_gate;
 use terraforming_runtime::blackbox_eta;
 use terraforming_runtime::hostsafety::eta_watchdog::{self as eta, Params, NO_CEILING};
 use terraforming_runtime::hostsafety::mem_watchdog as mw;
@@ -447,7 +449,7 @@ fn drop_caches_executable_ignores_its_arguments() {
         return;
     }
     let bin = Path::new(env!("CARGO_BIN_EXE_vllm_drop_caches"));
-    let o = Command::new(bin).args(["--anything", "x"]).stdin(Stdio::null()).output().unwrap();
+    let o = exec_gate::output(Command::new(bin).args(["--anything", "x"]));
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stderr).contains("root 필요"));
 }
@@ -459,7 +461,7 @@ fn mem_bin() -> PathBuf {
 }
 
 fn exit_code(args: &[&str]) -> Option<i32> {
-    Command::new(mem_bin()).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().code()
+    exec_gate::spawn(Command::new(mem_bin()).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).wait().unwrap().code()
 }
 
 #[test]
@@ -509,9 +511,7 @@ fn fake_docker(dir: &Path, kill_rc: i32) -> (PathBuf, PathBuf) {
         "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in\n  ps) case \"$*\" in\n    *--format*) printf 'aaa|easy-vllm:1|serve\\nbbb|ghcr.io/vllm-project/guidellm:latest|guidellm-bench\\nccc|ubuntu:24.04|helper\\n' ;;\n    *) echo cafe1234 ;;\n  esac ;;\n  kill) exit {kill_rc} ;;\nesac\nexit 0\n",
         log.display()
     );
-    let f = bin.join("docker");
-    std::fs::write(&f, body).unwrap();
-    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    exec_gate::write_exec(&bin.join("docker"), &body);
     (bin, log)
 }
 
@@ -527,7 +527,7 @@ fn spawn_daemon(bin: &Path, args: &[&str], envs: &[(&str, &str)], path_front: &P
         .stdin(Stdio::null())
         .stdout(file)
         .stderr(err);
-    c.spawn().unwrap()
+    exec_gate::spawn(&mut c)
 }
 
 /// Waits (in 100 ms steps, at most `steps`) until the file contains `needle`.
@@ -608,7 +608,7 @@ impl Group {
                 Ok(())
             });
         }
-        let child = c.spawn().unwrap();
+        let child = exec_gate::spawn(&mut c);
         let pgid = child.id() as i32;
         let proc = Path::new("/proc");
         for _ in 0..100 {
@@ -711,12 +711,12 @@ fn bw_bin() -> PathBuf {
 #[test]
 fn blackbox_watchdog_has_two_subcommands_and_self_tests() {
     for sub in ["mem", "thermal"] {
-        let o = Command::new(bw_bin()).args([sub, "--self-test"]).stdin(Stdio::null()).output().unwrap();
+        let o = exec_gate::output(Command::new(bw_bin()).args([sub, "--self-test"]));
         assert_eq!(o.status.code(), Some(0), "{sub}: {}", String::from_utf8_lossy(&o.stdout));
         assert!(String::from_utf8_lossy(&o.stdout).contains("self-test: PASS"));
     }
-    assert_eq!(Command::new(bw_bin()).stdin(Stdio::null()).stderr(Stdio::null()).status().unwrap().code(), Some(2));
-    assert_eq!(Command::new(bw_bin()).arg("other").stdin(Stdio::null()).stderr(Stdio::null()).status().unwrap().code(), Some(2));
+    assert_eq!(exec_gate::output(&mut Command::new(bw_bin())).status.code(), Some(2));
+    assert_eq!(exec_gate::output(Command::new(bw_bin()).arg("other")).status.code(), Some(2));
 }
 
 #[test]
@@ -856,13 +856,7 @@ fn via_launcher(rel: &str, args: &[&str], envs: &[(&str, &str)], path_front: &Pa
 #[test]
 fn launchers_run_the_self_tests_of_their_executables() {
     for rel in ["host_safety/mem_watchdog.sh", "node_blackbox/mem_watchdog_eta.sh", "node_blackbox/thermal_watchdog.sh"] {
-        let o = Command::new("bash")
-            .arg(launcher(rel))
-            .arg("--self-test")
-            .env("TERRAFORMING_BIN_DIR", bin_dir())
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let o = exec_gate::output(Command::new("bash").arg(launcher(rel)).arg("--self-test").env("TERRAFORMING_BIN_DIR", bin_dir()));
         assert_eq!(o.status.code(), Some(0), "{rel}: {}", String::from_utf8_lossy(&o.stdout));
         assert!(String::from_utf8_lossy(&o.stdout).contains("self-test: PASS"), "{rel}");
     }
@@ -898,7 +892,7 @@ fn a_launcher_without_its_executable_says_what_to_build() {
     let empty = s.0.join("none");
     std::fs::create_dir_all(&empty).unwrap();
     for rel in ["host_safety/mem_watchdog.sh", "node_blackbox/mem_watchdog_eta.sh", "node_blackbox/thermal_watchdog.sh"] {
-        let o = Command::new("bash").arg(launcher(rel)).env("TERRAFORMING_BIN_DIR", &empty).stdin(Stdio::null()).output().unwrap();
+        let o = exec_gate::output(Command::new("bash").arg(launcher(rel)).env("TERRAFORMING_BIN_DIR", &empty));
         assert_eq!(o.status.code(), Some(2), "{rel}");
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(err.contains("Rust 실행파일이 없다") && err.contains("build_rust_packages.sh"), "{rel}: {err}");
@@ -906,9 +900,8 @@ fn a_launcher_without_its_executable_says_what_to_build() {
     // a file that is not an ELF is refused too
     let fake = s.0.join("fake");
     std::fs::create_dir_all(&fake).unwrap();
-    std::fs::write(fake.join("mem_watchdog"), "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(fake.join("mem_watchdog"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let o = Command::new("bash").arg(launcher("host_safety/mem_watchdog.sh")).env("TERRAFORMING_BIN_DIR", &fake).stdin(Stdio::null()).output().unwrap();
+    exec_gate::write_exec(&fake.join("mem_watchdog"), "#!/bin/sh\nexit 0\n");
+    let o = exec_gate::output(Command::new("bash").arg(launcher("host_safety/mem_watchdog.sh")).env("TERRAFORMING_BIN_DIR", &fake));
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("ELF 가 아니다"));
 }

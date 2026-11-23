@@ -7,9 +7,12 @@
 //! `selftest_claude_native_events`; a Codex `forbidden` event shape has not been measured and is not asserted here.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 
 use terraforming_runtime::relay::pv::{self, g, items, py_str, V};
+
+#[path = "exec_gate.rs"]
+mod exec_gate;
 
 /// `.claude/skills/terraforming_node` (this crate is its `rust/`).
 fn skill() -> PathBuf {
@@ -80,7 +83,7 @@ impl Case {
         lines.push('\n');
         write(&s.0.join("events.jsonl"), &lines);
         let stub = s.0.join("bin").join(cli);
-        write(
+        exec_gate::write_exec(
             &stub,
             &format!(
                 "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > {}\ncat {}\n",
@@ -88,8 +91,6 @@ impl Case {
                 sq(&s.0.join("events.jsonl"))
             ),
         );
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
         Case { s }
     }
 
@@ -102,18 +103,17 @@ impl Case {
         let req = self.s.0.join("request.json");
         write(&req, request);
         let path = format!("{}:{}", self.s.0.join("bin").display(), std::env::var("PATH").unwrap_or_default());
-        let out = Command::new("bash")
-            .arg(skill().join("scripts/agent_control.sh"))
-            .args(["invoke", "--request"])
-            .arg(&req)
-            .env("TERRAFORMING_BIN_DIR", bin_dir())
-            .env_remove("TERRAFORMING_OWNER_PATH")
-            .env("PATH", path)
-            .env("HOME", self.s.0.join("home"))
-            .current_dir(&self.s.0)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let out = exec_gate::output(
+            Command::new("bash")
+                .arg(skill().join("scripts/agent_control.sh"))
+                .args(["invoke", "--request"])
+                .arg(&req)
+                .env("TERRAFORMING_BIN_DIR", bin_dir())
+                .env_remove("TERRAFORMING_OWNER_PATH")
+                .env("PATH", path)
+                .env("HOME", self.s.0.join("home"))
+                .current_dir(&self.s.0),
+        );
         let result = pv::loads(&text(&out.stdout)).unwrap_or(V::None);
         (out, result)
     }
@@ -192,7 +192,7 @@ fn tree(dir: &Path) -> Vec<String> {
 
 /// `git status --porcelain --ignored` of the repository: the work tree, tracked and ignored, outside the scratch.
 fn repo_status() -> String {
-    let o = Command::new("git").arg("-C").arg(root()).args(["status", "--porcelain", "--ignored"]).output().unwrap();
+    let o = exec_gate::output(Command::new("git").arg("-C").arg(root()).args(["status", "--porcelain", "--ignored"]));
     assert!(o.status.success(), "{}", text(&o.stderr));
     text(&o.stdout)
 }
@@ -269,17 +269,16 @@ fn invalid_narrowing_or_codex_capture_is_refused_before_the_cli_runs() {
 /// `bash scripts/relay.sh <args>` on a scratch repository root (`--repo-root`, the single manifest at
 /// `output/single/manifest.yaml`), stdin closed.
 fn relay(root: &Path, args: &[&str]) -> Output {
-    Command::new("bash")
-        .arg(skill().join("scripts/relay.sh"))
-        .args(args)
-        .args(["--repo-root", root.to_str().unwrap()])
-        .env("TERRAFORMING_BIN_DIR", bin_dir())
-        .env_remove("TERRAFORMING_OWNER_PATH")
-        .env("HOME", root.join("home"))
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
+    exec_gate::output(
+        Command::new("bash")
+            .arg(skill().join("scripts/relay.sh"))
+            .args(args)
+            .args(["--repo-root", root.to_str().unwrap()])
+            .env("TERRAFORMING_BIN_DIR", bin_dir())
+            .env_remove("TERRAFORMING_OWNER_PATH")
+            .env("HOME", root.join("home"))
+            .current_dir(root),
+    )
 }
 
 /// The relay entry of 27b (main's settings allow only `relay.sh`, so an evidence delegation is sent through it):

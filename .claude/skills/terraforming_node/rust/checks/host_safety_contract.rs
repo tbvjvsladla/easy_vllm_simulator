@@ -10,6 +10,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+#[path = "exec_gate.rs"]
+mod exec_gate;
+
 struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -49,8 +52,7 @@ fn write(path: &Path, body: &str) {
 }
 
 fn write_exec(path: &Path, body: &str) {
-    write(path, body);
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    exec_gate::write_exec(path, body);
 }
 
 fn text(b: &[u8]) -> String {
@@ -144,20 +146,19 @@ impl Fx {
 
     /// `bb_host <sub> --root <root> <args…>` as the launcher in `dir` starts it.
     fn run(&self, launcher: &str, sub: &str, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_bb_host"))
-            .arg(sub)
-            .arg("--root")
-            .arg(&self.root)
-            .args(args)
-            .env_clear()
-            .env("PATH", &self.bin)
-            .env("BB_STUB_LOG", &self.log)
-            .env("BB_STUB_DIR", &self.answers)
-            .env("TERRAFORMING_OWNER_PATH", self.repo.join("scripts").join(launcher))
-            .env("SUDO_USER", user())
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+        exec_gate::output(
+            Command::new(env!("CARGO_BIN_EXE_bb_host"))
+                .arg(sub)
+                .arg("--root")
+                .arg(&self.root)
+                .args(args)
+                .env_clear()
+                .env("PATH", &self.bin)
+                .env("BB_STUB_LOG", &self.log)
+                .env("BB_STUB_DIR", &self.answers)
+                .env("TERRAFORMING_OWNER_PATH", self.repo.join("scripts").join(launcher))
+                .env("SUDO_USER", user()),
+        )
     }
 
     fn calls(&self) -> Vec<String> {
@@ -183,7 +184,7 @@ impl Fx {
 
 /// The current user's name (the fixture's delegated user; `chown` to oneself needs no privilege).
 fn user() -> String {
-    let out = Command::new("/usr/bin/id").arg("-un").output().unwrap();
+    let out = exec_gate::output(Command::new("/usr/bin/id").arg("-un"));
     text(&out.stdout).trim().to_string()
 }
 
@@ -240,15 +241,15 @@ fn apply_refuses_without_privilege() {
     // The live host (`--root /`) as a non-root user: refused before anything happens (skipped when run as root).
     if user() != "root" {
         let f = fx("live");
-        let o = Command::new(env!("CARGO_BIN_EXE_bb_host"))
-            .args(["host-safety", "--apply"])
-            .env_clear()
-            .env("PATH", &f.bin)
-            .env("BB_STUB_LOG", &f.log)
-            .env("BB_STUB_DIR", &f.answers)
-            .env("TERRAFORMING_OWNER_PATH", f.repo.join("scripts").join(HS))
-            .output()
-            .unwrap();
+        let o = exec_gate::output(
+            Command::new(env!("CARGO_BIN_EXE_bb_host"))
+                .args(["host-safety", "--apply"])
+                .env_clear()
+                .env("PATH", &f.bin)
+                .env("BB_STUB_LOG", &f.log)
+                .env("BB_STUB_DIR", &f.answers)
+                .env("TERRAFORMING_OWNER_PATH", f.repo.join("scripts").join(HS)),
+        );
         assert_eq!(code(&o), 1, "{}", both(&o));
         assert!(text(&o.stdout).contains("FAIL: --apply 는 root 필요"), "{}", both(&o));
         assert_eq!(f.calls(), Vec::<String>::new());
@@ -479,7 +480,7 @@ fn the_level_is_accepted_in_three_spellings_and_unknown_flags_exit_1() {
 
 #[test]
 fn help_names_the_flags_callers_use() {
-    let out = Command::new(env!("CARGO_BIN_EXE_bb_host")).args(["install", "--help"]).output().unwrap();
+    let out = exec_gate::output(Command::new(env!("CARGO_BIN_EXE_bb_host")).args(["install", "--help"]));
     assert_eq!(code(&out), 0);
     let h = text(&out.stdout);
     for w in ["--apply", "--level", "L1|L2|L3", "--root", "--suggest-ramoops"] {
@@ -619,12 +620,12 @@ fn watchdog_and_decoy(dir: &Path, filter: &str) -> Procs {
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
     let wd = dir.join("mem_watchdog.sh");
     write(&wd, &format!("read -r _ < '{}'\n", fifo.display()));
-    let a = Command::new("/bin/bash").arg(&wd).arg(filter).stdin(Stdio::null()).spawn().unwrap();
-    let b = Command::new("/bin/bash")
-        .args(["-c", &format!("read -r _ < '{}'", fifo.display()), "mem_watchdog.sh"])
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
+    let a = exec_gate::spawn(Command::new("/bin/bash").arg(&wd).arg(filter).stdin(Stdio::null()));
+    let b = exec_gate::spawn(
+        Command::new("/bin/bash")
+            .args(["-c", &format!("read -r _ < '{}'", fifo.display()), "mem_watchdog.sh"])
+            .stdin(Stdio::null()),
+    );
     // Both block in open(2) on the FIFO; give them the moment to get there.
     for _ in 0..50 {
         let ready = [a.id(), b.id()].iter().all(|p| std::fs::read(format!("/proc/{p}/cmdline")).map(|v| !v.is_empty()).unwrap_or(false));
@@ -667,15 +668,16 @@ fn no_zombie_counts_the_launcher_exec_shape_and_spares_a_decoy_that_only_names_i
     // `sleep` needs and the verifier reads as the instance's name filter)
     let filter = "300";
     let script = f._s.0.join("mem_watchdog.sh");
-    let wd = Command::new("/bin/bash")
-        .args(["-c", &format!("exec -a '{}' /bin/sleep {filter}", script.display())])
-        .stdin(Stdio::null())
-        .spawn();
+    let wd = exec_gate::spawn(
+        Command::new("/bin/bash")
+            .args(["-c", &format!("exec -a '{}' /bin/sleep {filter}", script.display())])
+            .stdin(Stdio::null()),
+    );
     // a program that merely carries the name in a later argument
-    let decoy = Command::new("/bin/sleep").arg0("sleep").arg("301").stdin(Stdio::null()).spawn();
+    let decoy = exec_gate::spawn(Command::new("/bin/sleep").arg0("sleep").arg("301").stdin(Stdio::null()));
     // and one whose program name only starts like the script
-    let near = Command::new("/bin/sleep").arg0("mem_watchdog.sh.d/other").arg("302").stdin(Stdio::null()).spawn();
-    let procs = Procs(vec![wd.unwrap(), decoy.unwrap(), near.unwrap()]);
+    let near = exec_gate::spawn(Command::new("/bin/sleep").arg0("mem_watchdog.sh.d/other").arg("302").stdin(Stdio::null()));
+    let procs = Procs(vec![wd, decoy, near]);
     for _ in 0..50 {
         if procs.0.iter().all(|c| std::fs::read(format!("/proc/{}/cmdline", c.id())).map(|v| !v.is_empty()).unwrap_or(false)) {
             break;

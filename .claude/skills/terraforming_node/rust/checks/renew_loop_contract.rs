@@ -5,10 +5,12 @@
 //! turns (renew, wait, probe again) run through the library with a scripted world, so no case waits for the 60-second
 //! interval floor, reads the clock (every instant is given) or starts a process. Scratch names are the process id and
 //! a counter.
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 use terraforming_runtime::renew_loop::{self, Alive, Cfg, Env, Target};
+
+#[path = "exec_gate.rs"]
+mod exec_gate;
 
 struct Scratch(PathBuf);
 impl Drop for Scratch {
@@ -62,9 +64,7 @@ fn docker_stub(dir: &Path, answer: &str, rc: i32, log: Option<&Path>) {
     std::fs::create_dir_all(dir).unwrap();
     let record = log.map_or(String::new(), |l| format!("tr '\\0' ' ' < /proc/$PPID/cmdline > '{}'\n", l.display()));
     let body = format!("#!/bin/sh\n{record}printf '%s' '{answer}'\nexit {rc}\n");
-    let f = dir.join("docker");
-    std::fs::write(&f, body).unwrap();
-    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    exec_gate::write_exec(&dir.join("docker"), &body);
 }
 
 fn bin_dir() -> PathBuf {
@@ -77,15 +77,14 @@ fn launcher() -> PathBuf {
 
 /// The launcher, started with only the stub directory on `PATH` (plus `/bin` for the stub's shell).
 fn run(stub: &Path, args: &[&str]) -> Output {
-    Command::new("bash")
-        .arg(launcher())
-        .args(args)
-        .env_clear()
-        .env("PATH", format!("{}:/bin:/usr/bin", stub.display()))
-        .env("TERRAFORMING_BIN_DIR", bin_dir())
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
+    exec_gate::output(
+        Command::new("bash")
+            .arg(launcher())
+            .args(args)
+            .env_clear()
+            .env("PATH", format!("{}:/bin:/usr/bin", stub.display()))
+            .env("TERRAFORMING_BIN_DIR", bin_dir()),
+    )
 }
 
 fn code(o: &Output) -> i32 {
@@ -320,14 +319,14 @@ fn the_process_carries_the_launcher_name_in_its_argv() {
 #[test]
 fn a_missing_executable_is_an_explicit_error_not_a_silent_start() {
     let s = scratch();
-    let o = Command::new("bash")
-        .arg(launcher())
-        .arg("--help")
-        .env_clear()
-        .env("PATH", "/bin:/usr/bin")
-        .env("TERRAFORMING_BIN_DIR", s.0.join("no-such-dir"))
-        .output()
-        .unwrap();
+    let o = exec_gate::output(
+        Command::new("bash")
+            .arg(launcher())
+            .arg("--help")
+            .env_clear()
+            .env("PATH", "/bin:/usr/bin")
+            .env("TERRAFORMING_BIN_DIR", s.0.join("no-such-dir")),
+    );
     assert_eq!(code(&o), 2);
     assert!(err(&o).contains("Rust 실행파일이 없다"), "{}", err(&o));
 }
