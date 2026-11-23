@@ -7,14 +7,21 @@
 //! `--root DIR` stages every file under DIR instead of `/` (a chroot or an image being prepared); see [`host`].
 pub mod clock;
 pub mod common;
+pub mod daemon;
+pub mod drop_caches;
+pub mod eta_watchdog;
 pub mod host;
 pub mod host_safety;
 pub mod identity;
 pub mod install;
+pub mod mem_watchdog;
 pub mod netconsole;
 pub mod purge;
+pub mod target;
+pub mod thermal_watchdog;
 pub mod units;
 pub mod verify;
+pub mod watchdog_cli;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::path::PathBuf;

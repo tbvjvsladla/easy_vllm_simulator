@@ -1,0 +1,184 @@
+//! What the resident watchdogs (`mem_watchdog`, `blackbox_watchdog`) share: stop signals, interruptible waits, the
+//! time stamp of a log line, the event file, the parameter files and the `docker` calls.
+//!
+//! The only wall-clock read of the watchdogs is `clock::epoch_secs()`; it feeds log time stamps, the heartbeat period,
+//! the budget-declaration expiry and the name and freshness of the collector's sample file (runtime facts and records).
+use super::clock;
+use std::io::Write;
+use std::os::unix::fs::MetadataExt;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
+
+static SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn on_signal(sig: libc::c_int) {
+    SIGNAL.store(sig, Ordering::SeqCst);
+}
+
+/// Makes TERM, INT and HUP set a flag the loops read; no `SA_RESTART`, so a blocked call returns early.
+pub fn install_stop_handlers() {
+    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: the zeroed `sigaction` is filled with a valid handler (an `extern "C"` function that only stores into
+        // an atomic) and an empty mask before it is passed to the kernel.
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
+            libc::sigemptyset(&mut sa.sa_mask);
+            sa.sa_flags = 0;
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
+    }
+}
+
+/// The stop signal received so far: (exit code `128 + signum`, name).
+pub fn stop_requested() -> Option<(i32, &'static str)> {
+    match SIGNAL.load(Ordering::SeqCst) {
+        0 => None,
+        s if s == libc::SIGTERM => Some((143, "TERM")),
+        s if s == libc::SIGINT => Some((130, "INT")),
+        s if s == libc::SIGHUP => Some((129, "HUP")),
+        s => Some((128 + s, "SIG")),
+    }
+}
+
+/// Waits `secs` seconds (a whole number or a quarter step), ending early when a stop signal arrives.
+pub fn sleep_secs(secs: f64) {
+    let mut left = (secs * 1000.0) as i64;
+    while left > 0 && stop_requested().is_none() {
+        let step = left.min(50);
+        std::thread::sleep(std::time::Duration::from_millis(step as u64));
+        left -= step;
+    }
+}
+
+/// `date -u +%FT%TZ`.
+pub fn ts() -> String {
+    clock::iso(clock::epoch_secs())
+}
+
+/// One JSON string body: quotes, backslashes and control characters escaped.
+pub fn json_escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+/// Appends one event line `{"ts":…,"kind":…,"source":…,"mode":…[,<fragment>]}` to `path` (nothing when `path` is empty).
+/// A file this call creates as root is handed to the owner of its directory: the root daemon and the user tools
+/// append to the same file, and whoever creates it first would otherwise lock the other out.
+pub fn emit_event(path: &str, source: &str, mode: &str, kind: &str, fragment: &str) {
+    if path.is_empty() {
+        return;
+    }
+    let existed = std::path::Path::new(path).exists();
+    let line = format!(
+        "{{\"ts\":\"{}\",\"kind\":\"{}\",\"source\":\"{}\",\"mode\":\"{}\"{}}}\n",
+        ts(),
+        kind,
+        source,
+        mode,
+        if fragment.is_empty() { String::new() } else { format!(",{fragment}") }
+    );
+    let wrote = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
+    if wrote.is_err() {
+        return;
+    }
+    // SAFETY: geteuid has no preconditions.
+    let root = unsafe { libc::geteuid() } == 0;
+    if !existed && root {
+        if let Some(dir) = std::path::Path::new(path).parent().and_then(|d| std::fs::metadata(d).ok()) {
+            if let Ok(c) = std::ffi::CString::new(path) {
+                // SAFETY: `c` is a valid NUL-terminated path; the ids come from the directory's metadata.
+                unsafe { libc::chown(c.as_ptr(), dir.uid(), dir.gid()) };
+            }
+        }
+    }
+}
+
+/// The `KEY=VALUE` lines of a settings file the `blackbox_eta`/`blackbox_thermal` `--emit-params` commands write, with a
+/// pair of double quotes around the value removed. Comments, blank lines and anything that is not `NAME=value` are
+/// skipped; the file is never executed.
+pub fn read_settings(path: &str) -> Option<Vec<(String, String)>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let k = k.trim();
+        if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let v = v.trim();
+        let v = v.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(v);
+        out.push((k.to_string(), v.to_string()));
+    }
+    Some(out)
+}
+
+/// The value of `key` (the last assignment wins, as a sourced file would leave it).
+pub fn setting<'a>(all: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    all.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+}
+
+/// `${v%%.*}` then an integer: the whole part of a number a settings file may have written with a fraction.
+pub fn whole_part(v: &str) -> Option<i64> {
+    v.split('.').next().unwrap_or("").trim().parse::<i64>().ok()
+}
+
+/// The running containers a watchdog may kill: with `@vllm` the ones [`super::target::bb_target_match`] accepts, otherwise
+/// the ones whose name contains `filter`. A failing `docker ps` is "no target" (the caller reports that as a trip without
+/// a match).
+pub fn targets(docker: &str, filter: &str) -> Vec<String> {
+    if filter == super::target::DEFAULT_FILTER {
+        let out = Command::new(docker)
+            .args(["ps", "--filter", "status=running", "--format", "{{.ID}}|{{.Image}}|{{.Names}}"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        let Ok(o) = out else { return Vec::new() };
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter_map(|l| {
+                let mut it = l.splitn(3, '|');
+                let id = it.next().unwrap_or("");
+                let image = it.next().unwrap_or("");
+                let names = it.next().unwrap_or("");
+                (!id.is_empty() && super::target::bb_target_match(image, names)).then(|| id.to_string())
+            })
+            .collect()
+    } else {
+        let out = Command::new(docker)
+            .args(["ps", "--filter", &format!("name={filter}"), "--filter", "status=running", "-q"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        let Ok(o) = out else { return Vec::new() };
+        String::from_utf8_lossy(&o.stdout).split_whitespace().map(str::to_string).collect()
+    }
+}
+
+/// `docker kill <ids>`: (exit code, its output). The only call a watchdog makes to kill a container; -1 when `docker`
+/// could not be started.
+pub fn docker_kill(docker: &str, ids: &[String]) -> (i32, String) {
+    match Command::new(docker).arg("kill").args(ids).stdin(Stdio::null()).output() {
+        Ok(o) => {
+            let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&o.stderr));
+            (o.status.code().unwrap_or(-1), text)
+        }
+        Err(e) => (-1, format!("{docker}: {e}\n")),
+    }
+}

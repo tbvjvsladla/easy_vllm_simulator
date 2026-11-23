@@ -81,6 +81,18 @@ name = "bb_host"
 path = "src/bin/bb_host.rs"
 
 [[bin]]
+name = "mem_watchdog"
+path = "src/bin/mem_watchdog.rs"
+
+[[bin]]
+name = "blackbox_watchdog"
+path = "src/bin/blackbox_watchdog.rs"
+
+[[bin]]
+name = "vllm_drop_caches"
+path = "src/bin/vllm_drop_caches.rs"
+
+[[bin]]
 name = "agent_guard"
 path = "src/bin/agent_guard.rs"
 
@@ -191,3 +203,7 @@ path = "checks/node_identity_contract.rs"
 [[test]]
 name = "renew_loop_contract"
 path = "checks/renew_loop_contract.rs"
+
+[[test]]
+name = "watchdog_contract"
+path = "checks/watchdog_contract.rs"

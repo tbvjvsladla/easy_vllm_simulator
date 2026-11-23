@@ -111,5 +111,12 @@ if [ -f "$r/Cargo.toml" ]; then
     env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 TMPDIR="${TMPDIR:-/tmp}" "$r/target/release/$prog" --self-test >/dev/null || {
       echo "$prog --self-test smoke failed" >&2; exit 1; }
   done
+  # the watchdog daemons: the kill-target table and the verdict anchors (no docker, no host state)
+  env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 "$r/target/release/mem_watchdog" --self-test >/dev/null || {
+    echo "mem_watchdog --self-test smoke failed" >&2; exit 1; }
+  for sub in mem thermal; do
+    env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 "$r/target/release/blackbox_watchdog" "$sub" --self-test >/dev/null || {
+      echo "blackbox_watchdog $sub --self-test smoke failed" >&2; exit 1; }
+  done
 fi
 echo '[build_rust_packages] PASS: delivered normal Q/T/P/U build and applicable native startup smokes'
