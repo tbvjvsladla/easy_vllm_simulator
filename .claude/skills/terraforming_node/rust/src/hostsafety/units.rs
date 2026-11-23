@@ -235,11 +235,14 @@ pub const L1_RESTART: [&str; 3] = [
 ];
 
 /// The argv anchor of a hand-started narrow memwatch instance: `bash …/mem_watchdog.sh [filter …]` (argv[0] the
-/// interpreter, argv[1] the script). The persistent unit runs `/usr/local/sbin/easy-vllm-memwatch` and is not matched.
-/// verify (`no_zombie`) and purge (`wd_pids`) both use this one test.
+/// interpreter, argv[1] the script, compared by base name). The persistent unit runs `/usr/local/sbin/easy-vllm-memwatch`
+/// and is not matched. verify (`no_zombie`) and purge (`wd_pids`) both use this one test; when the narrow memwatch
+/// becomes an executable of this crate, this pair is the one place to change.
+pub const NARROW_MEMWATCH_ARGV: (&str, &str) = ("bash", "mem_watchdog.sh");
+
 pub fn is_narrow_memwatch(argv: &[String]) -> bool {
     let base = |s: &str| s.rsplit('/').next().unwrap_or(s).to_string();
-    argv.len() >= 2 && base(&argv[0]) == "bash" && base(&argv[1]) == "mem_watchdog.sh"
+    argv.len() >= 2 && base(&argv[0]) == NARROW_MEMWATCH_ARGV.0 && base(&argv[1]) == NARROW_MEMWATCH_ARGV.1
 }
 
 /// The processes whose argv passes [`is_narrow_memwatch`]: (pid, argv), read from `<proc>/<pid>/cmdline`.

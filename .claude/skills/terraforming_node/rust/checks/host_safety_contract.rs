@@ -489,3 +489,150 @@ fn the_sources_never_run_pkill_or_pgrep() {
     }
     assert!(n >= 5, "the host-safety sources were not found in {}", dir.display());
 }
+
+// ── C7 (verify): the crash test's gates and the proof record ─────────────────────────────────────────────────────────
+
+const VB: &str = "node_blackbox/verify_node_blackbox.sh";
+
+/// A staged `/proc/sysrq-trigger` that must stay empty: the crash test may only write it after all three gates.
+fn sysrq_armed(f: &Fx) -> PathBuf {
+    f.put("/proc/sysrq-trigger", "");
+    f.put("/proc/sys/kernel/sysrq", "");
+    f.at("/proc/sysrq-trigger")
+}
+
+fn untouched(f: &Fx, sysrq: &Path) {
+    assert_eq!(std::fs::read_to_string(sysrq).unwrap(), "", "the staged sysrq trigger was written");
+    assert_eq!(std::fs::read_to_string(f.at("/proc/sys/kernel/sysrq")).unwrap(), "");
+    assert!(!f.node_dir().join(".crash_test_marker").exists(), "a marker was left before the gates passed");
+}
+
+#[test]
+fn the_crash_test_refuses_while_vllm_runs_or_docker_cannot_answer() {
+    for (reply, rc, want) in [
+        (Some("abc123 easy-vllm:0.31 single-serve"), None, "vLLM 컨테이너가 실행 중"),
+        // A serving container named without "vllm" is caught by its image.
+        (Some("abc123 vllm/vllm-openai:v1 mn-hy3-master"), None, "vLLM 컨테이너가 실행 중"),
+        (None, Some(1), "docker 상태를 조회할 수 없다"),
+    ] {
+        let f = fx("crash");
+        let sysrq = sysrq_armed(&f);
+        f.put("/sys/module/pstore/parameters/backend", "efi_pstore\n");
+        f.answer("docker.ps", reply, rc);
+        let o = f.run(VB, "verify", &["--crash-test", "--node-id", NODE, "--confirm=CRASH-anything"]);
+        assert_eq!(code(&o), 3, "{}", both(&o));
+        assert!(text(&o.stdout).contains(want), "{}", both(&o));
+        untouched(&f, &sysrq);
+    }
+}
+
+#[test]
+fn the_crash_test_refuses_without_a_capture_path_or_with_a_wrong_token() {
+    let f = fx("crash2");
+    let sysrq = sysrq_armed(&f);
+    let o = f.run(VB, "verify", &["--crash-test", "--node-id", NODE]);
+    assert_eq!(code(&o), 3, "{}", both(&o));
+    assert!(text(&o.stdout).contains("포착 수단 부재"), "{}", both(&o));
+    untouched(&f, &sysrq);
+    f.put("/sys/module/pstore/parameters/backend", "efi_pstore\n");
+    let o = f.run(VB, "verify", &["--crash-test", "--node-id", NODE, "--confirm", "CRASH-not-this-host"]);
+    assert_eq!(code(&o), 3, "{}", both(&o));
+    assert!(text(&o.stdout).contains("확인 문자열 불일치"), "{}", both(&o));
+    untouched(&f, &sysrq);
+    std::fs::set_permissions(&f.root, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let o = f.run(VB, "verify", &["--crash-test", "--node-id", NODE]);
+    assert_eq!(code(&o), 1, "{}", both(&o));
+    assert!(f.calls().iter().all(|c| !c.starts_with("docker ") || c.starts_with("docker ps ")), "{:?}", f.calls());
+}
+
+fn record(f: &Fx) -> String {
+    std::fs::read_to_string(f.node_dir().join("capture_verified.json")).unwrap()
+}
+
+#[test]
+fn check_carries_a_previous_proof_and_never_creates_one() {
+    let f = fx("record");
+    std::fs::create_dir_all(f.node_dir()).unwrap();
+    let o = f.run(VB, "verify", &["--check", "--node-id", NODE, "--now", NOW]);
+    assert_eq!(code(&o), 2, "the stub node has failing checks: {}", both(&o));
+    let r = record(&f);
+    assert!(r.starts_with("{\n  \"schema_version\": 2,\n  \"node_id\": \"probe\",\n  \"mode\": \"check\",\n  \"checked_utc\": \"2026-11-18T03:00:00Z\",\n  \"capture_proven\": null,\n"), "{r}");
+    assert!(r.contains("{\"check\":\"kdump_disarmed\",\"verdict\":\"pass\"}") && r.contains("{\"check\":\"pstore_backend\",\"verdict\":\"fail\"}"), "{r}");
+    // A schema-1 post record is carried forward as the proof, unchanged by a --check.
+    write(&f.node_dir().join("capture_verified.json"), "{\"mode\": \"post\", \"verified_utc\": \"2026-07-31T00:00:00Z\", \"pass\": 28, \"fail\": 0, \"pending\": 0}");
+    let o = f.run(VB, "verify", &["--node-id", NODE, "--now", NOW]);
+    assert_eq!(code(&o), 2, "{}", both(&o));
+    let r = record(&f);
+    assert!(r.contains("\"capture_proven\": {\"proven_utc\": \"2026-07-31T00:00:00Z\", \"pass\": 28, \"fail\": 0, \"pending\": 0},"), "{r}");
+    assert!(text(&o.stdout).contains("이월했다"), "{}", both(&o));
+}
+
+#[test]
+fn post_crash_with_a_failure_carries_the_proof_and_reads_record_content() {
+    let f = fx("post");
+    std::fs::create_dir_all(f.node_dir()).unwrap();
+    let marker = f.node_dir().join(".crash_test_marker");
+    write(&marker, "2026-11-18T02:59:00Z\n");
+    // The marker is older than the bundle (a fixed past time, not a clock reading).
+    std::fs::File::options().write(true).open(&marker).unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)).unwrap();
+    // An archive bundle written after the marker, holding the panic text.
+    write(&f.at("/var/lib/systemd/pstore/1763434800/001/dmesg.txt"), "<0>Kernel panic - not syncing: sysrq triggered crash\n");
+    let o = f.run(VB, "verify", &["--post-crash", "--node-id", NODE, "--now", NOW]);
+    assert_eq!(code(&o), 2, "{}", both(&o));
+    let r = record(&f);
+    assert!(r.contains("\"mode\": \"post\"") && r.contains("\"capture_proven\": null,"), "a failing post-crash run proves nothing: {r}");
+    for check in ["crash_marker", "pstore_landed", "pstore_content"] {
+        assert!(r.contains(&format!("{{\"check\":\"{check}\",\"verdict\":\"pass\"}}")), "{check}: {r}");
+    }
+}
+
+/// A fixture process whose argv is `bash <scratch>/mem_watchdog.sh <filter>` (blocked on a FIFO, no child), and a decoy
+/// that only mentions the name (`bash -c … mem_watchdog.sh`).
+struct Procs(Vec<std::process::Child>);
+impl Drop for Procs {
+    fn drop(&mut self) {
+        for c in &mut self.0 {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+fn watchdog_and_decoy(dir: &Path, filter: &str) -> Procs {
+    let fifo = dir.join("hold");
+    let c = std::ffi::CString::new(fifo.display().to_string()).unwrap();
+    // SAFETY: a valid NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let wd = dir.join("mem_watchdog.sh");
+    write(&wd, &format!("read -r _ < '{}'\n", fifo.display()));
+    let a = Command::new("/bin/bash").arg(&wd).arg(filter).stdin(Stdio::null()).spawn().unwrap();
+    let b = Command::new("/bin/bash")
+        .args(["-c", &format!("read -r _ < '{}'", fifo.display()), "mem_watchdog.sh"])
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    // Both block in open(2) on the FIFO; give them the moment to get there.
+    for _ in 0..50 {
+        let ready = [a.id(), b.id()].iter().all(|p| std::fs::read(format!("/proc/{p}/cmdline")).map(|v| !v.is_empty()).unwrap_or(false));
+        if ready {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Procs(vec![a, b])
+}
+
+#[test]
+fn no_zombie_counts_watchdogs_by_argv_fields_not_by_mention() {
+    let f = fx("zombie");
+    std::os::unix::fs::symlink("/proc", f.at("/proc")).unwrap();
+    let filter = format!("tn-zombie-{}", std::process::id());
+    let _procs = watchdog_and_decoy(&f._s.0, &filter);
+    let o = f.run(VB, "verify", &["--node-id", NODE, "--now", NOW]);
+    let out = text(&o.stdout);
+    let line = out.lines().find(|l| l.contains("협역 워치독 고아")).unwrap_or_default().to_string();
+    assert!(line.contains(&format!("'{filter}'→0개(고아)")), "the narrow watchdog is an orphan (no container answers): {out}");
+    assert_eq!(line.matches(&filter).count(), 1, "the decoy that only names the script is not counted: {line}");
+    assert!(f.calls().contains(&format!("docker ps --filter name={filter} --filter status=running -q")), "{:?}", f.calls());
+}

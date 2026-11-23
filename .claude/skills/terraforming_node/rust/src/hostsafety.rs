@@ -1,5 +1,6 @@
-//! `bb_host` — the node blackbox's host side: installation (`install`, `host-safety`), started by a human with sudo
-//! through the launchers `scripts/node_blackbox/install_node_blackbox.sh` and `scripts/host_safety/install_host_safety.sh`.
+//! `bb_host` — the node blackbox's host side: installation (`install`, `host-safety`) and the proof-of-capture gate
+//! (`verify`), started by a human with sudo through the launchers `scripts/node_blackbox/install_node_blackbox.sh`,
+//! `scripts/host_safety/install_host_safety.sh` and `scripts/node_blackbox/verify_node_blackbox.sh`.
 //!
 //! `--root DIR` stages every file under DIR instead of `/` (a chroot or an image being prepared); see [`host`].
 pub mod clock;
@@ -9,6 +10,7 @@ pub mod host_safety;
 pub mod install;
 pub mod netconsole;
 pub mod units;
+pub mod verify;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use std::path::PathBuf;
@@ -44,6 +46,18 @@ fn cli() -> Command {
                 .arg(Arg::new("earlyoom_deb").long("earlyoom-deb").value_name("PATH").help("오프라인 earlyoom .deb"))
                 .arg(Arg::new("watchdog_sec").long("watchdog-sec").value_name("N").default_value("60").help("하드웨어 워치독 타임아웃(초, 하한 15)"))
                 .arg(Arg::new("no_watchdog").long("no-watchdog").action(ArgAction::SetTrue).help("하드웨어 워치독 무장을 건너뛴다")),
+        )
+        .subcommand(
+            Command::new("verify")
+                .about("proof-of-capture 게이트 — 비파괴 검사·파괴적 크래시 시험·크래시 후 확인. capture_verified.json 의 capture_proven 은 --post-crash 만 쓴다. 종료: 0 전항 통과 · 2 검사 실패 · 3 크래시 시험 거부 · 1 인자/전제 오류")
+                .arg(Arg::new("check").long("check").action(ArgAction::SetTrue).overrides_with_all(["crash_test", "post_crash"]).help("비파괴 전수 검사(기본)"))
+                .arg(Arg::new("crash_test").long("crash-test").action(ArgAction::SetTrue).overrides_with_all(["check", "post_crash"]).help("★파괴적★ 강제 커널 패닉(서빙 컨테이너 없음·포착 수단·--confirm=CRASH-<hostname> 세 게이트)"))
+                .arg(Arg::new("post_crash").long("post-crash").action(ArgAction::SetTrue).overrides_with_all(["check", "crash_test"]).help("재부팅 후 efi_pstore 실착지 확인 → capture_proven 확정"))
+                .arg(Arg::new("node_id").long("node-id").value_name("SLUG").help("node_id 명시(없으면 manifest 에서 해소)"))
+                .arg(Arg::new("logs_root").long("logs-root").value_name("DIR").help("로그 루트(기본 <repo>/docs/logs)"))
+                .arg(Arg::new("peer").long("peer").value_name("IP").help("netconsole kmsg 왕복을 시험할 peer"))
+                .arg(Arg::new("confirm").long("confirm").value_name("TOKEN").help("--crash-test 확인 문자열"))
+                .arg(Arg::new("now").long("now").value_name("ISO").help("판정 기록 시각·오늘 샘플 파일의 UTC 시각(기본 현재 시각)")),
         )
 }
 
@@ -85,6 +99,21 @@ pub fn main_with(argv: Vec<String>) -> i32 {
             earlyoom_deb: s(sm, "earlyoom_deb"),
             watchdog_sec: s(sm, "watchdog_sec").unwrap_or_else(|| "60".into()),
             no_watchdog: sm.get_flag("no_watchdog"),
+        }),
+        Some(("verify", sm)) => verify::run(verify::Args {
+            root,
+            mode: if sm.get_flag("crash_test") {
+                verify::Mode::Crash
+            } else if sm.get_flag("post_crash") {
+                verify::Mode::Post
+            } else {
+                verify::Mode::Check
+            },
+            node_id: s(sm, "node_id"),
+            logs_root: s(sm, "logs_root"),
+            peer: s(sm, "peer"),
+            confirm: s(sm, "confirm"),
+            now: s(sm, "now"),
         }),
         _ => 1,
     }

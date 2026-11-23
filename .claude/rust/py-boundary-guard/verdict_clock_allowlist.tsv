@@ -146,7 +146,8 @@
 .claude/skills/terraforming_node/rust/src/blackbox_session.rs	.elapsed()	1	runtime-fact	CK-401 Instant::now + elapsed()>=5s
 .claude/skills/terraforming_node/rust/src/bootstrap_canary.rs	std::time::SystemTime::now()	2	record-only	CK-406 SystemTime::now→as_nanos
 .claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs	std::time::SystemTime::now()	1	record-only	CK-407 SystemTime::now→as_nanos
-.claude/skills/terraforming_node/rust/src/hostsafety/clock.rs	std::time::SystemTime::now()	1	runtime-fact	CK-360 (h19 이전 · install_node_blackbox.sh 의 $(date -u +%F)) 오늘 샘플 파일 이름 — --now 가 없을 때만
+.claude/skills/terraforming_node/rust/src/hostsafety/clock.rs	std::time::SystemTime::now()	1	runtime-fact	CK-360,CK-371,CK-372,CK-373,CK-375 (h19 이전 · install_node_blackbox.sh·verify_node_blackbox.sh 의 date -u) 오늘 샘플 파일 이름·판정 기록 시각(--now 가 없을 때만) · .crash_test_marker·kmsg 마커·peertest 토큰의 기록 시각
+.claude/skills/terraforming_node/rust/src/hostsafety/verify.rs	.modified()	2	runtime-fact	CK-374 (h19 이전 · verify_node_blackbox.sh 의 find -newer "$MARK") 이번 크래시의 pstore 아카이브만 센다(마커보다 새 것)
 .claude/skills/terraforming_node/rust/src/hostsafety/units.rs	date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ	2	runtime-fact	CK-359 (h19 이전 · install_node_blackbox.sh) systemd lifecycle 유닛 ExecStart --now "$(date -u ...)" — 유닛 텍스트(bb_host 는 실행하지 않음)
 .claude/skills/terraforming_node/rust/src/harness_permission_probe.rs	Instant::now()	1	runtime-fact	CK-409 Instant::now + elapsed()>=20s
 .claude/skills/terraforming_node/rust/src/harness_permission_probe.rs	.elapsed()	1	runtime-fact	CK-409 Instant::now + elapsed()>=20s
