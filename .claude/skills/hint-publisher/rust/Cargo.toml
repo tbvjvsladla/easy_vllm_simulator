@@ -94,3 +94,7 @@ path = "checks/contract_checks.rs"
 [[test]]
 name = "cli_usage_contract"
 path = "checks/cli_usage_contract.rs"
+
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"

@@ -46,6 +46,11 @@ path = "checks/verdict_clock_checks.rs"
 name = "contract_checks"
 path = "checks/contract_checks.rs"
 
+# What the pre-commit hook and policy-distribution read from the launchers (evs-rust-261122 c3).
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"
+
 [dependencies]
 syn = { version = "3.0.9", default-features = false, features = ["clone-impls", "full", "parsing", "printing", "visit"] }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }

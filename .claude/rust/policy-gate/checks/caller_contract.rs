@@ -1,0 +1,76 @@
+//! What the sync scripts and hint-publisher read from `completion_gate authorize` when the tripwires fail
+//! (evs-rust-261122 c3, decision h13; callers `sync_branches.sh`, `sync_to_sub.sh`, hint-publisher `evidence/e1.rs`):
+//! `authorize` runs `runtime_selftest.sh --tripwires-only` beside the program when `--repo-root` is the program's own
+//! repository; a failing tripwire is a refusal (exit 2, `allowed` false, reason code `TRIPWIRE_FAILED`) and a passing one
+//! is exit 0 with `allowed` true. The tripwire runner is a stub script; no network, GPU or sudo.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn root() -> PathBuf {
+    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")).unwrap()
+}
+
+struct Scratch(PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.0) {
+            if e.kind() != std::io::ErrorKind::NotFound && !std::thread::panicking() {
+                panic!("removing {}: {e}", self.0.display());
+            }
+        }
+    }
+}
+
+fn scratch(tag: &str) -> Scratch {
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let p = std::env::temp_dir().join(format!("policy-gate-caller-{tag}-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&p).unwrap();
+    Scratch(std::fs::canonicalize(&p).unwrap())
+}
+
+fn copy_tree(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for e in std::fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        let to = dst.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_tree(&e.path(), &to);
+        } else {
+            std::fs::copy(e.path(), &to).unwrap();
+        }
+    }
+}
+
+#[test]
+fn authorize_refuses_when_the_tripwires_fail_and_allows_when_they_pass() {
+    for (stub, rc, allowed, refusal) in [
+        ("exit 0\n", 0, "\"allowed\": true", false),
+        ("echo '[tripwire] FAIL caller stub' >&2\nexit 1\n", 2, "\"allowed\": false", true),
+    ] {
+        let s = scratch("tripwire");
+        let repo = &s.0;
+        copy_tree(&Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/cg/fx"), repo);
+        copy_tree(&root().join(".claude/schemas"), &repo.join(".claude/schemas"));
+        let runtime = repo.join(".claude/policies/runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::write(runtime.join("runtime_selftest.sh"), stub).unwrap();
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg("exec -a \"$0\" \"$GATE_BIN\" \"$@\"")
+            .arg(runtime.join("completion_gate.sh"))
+            .args(["authorize", "--manifest", "a_ok.mf", "--mode", "experimental", "--action", "sync_branches", "--repo-root"])
+            .arg(repo)
+            .env("GATE_BIN", env!("CARGO_BIN_EXE_completion_gate"))
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(rc), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(stdout.contains(allowed), "{stdout}");
+        assert_eq!(stdout.contains("TRIPWIRE_FAILED"), refusal, "{stdout}");
+    }
+}

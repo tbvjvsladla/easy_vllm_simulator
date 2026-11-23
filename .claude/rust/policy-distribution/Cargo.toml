@@ -22,6 +22,11 @@ path = "checks/pure_goldens.rs"
 name = "contract_checks"
 path = "checks/contract_checks.rs"
 
+# What an agent running verify_distribution.sh reads (evs-rust-261122 c3).
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"
+
 [dependencies]
 agent-runtime-support = { path = "../runtime-support" }
 fancy-regex = "=0.19.2"

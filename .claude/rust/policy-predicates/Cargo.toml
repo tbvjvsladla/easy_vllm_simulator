@@ -52,6 +52,11 @@ path = "checks/hint_checks.rs"
 name = "contract_checks"
 path = "checks/contract_checks.rs"
 
+# What harness_verify stage 3 reads from the predicate launchers (evs-rust-261122 c3).
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"
+
 [dependencies]
 # Python-compatible JSON reader (json.loads of registry.yaml / claim_bindings.json / settings templates).
 agent-runtime-support = { path = "../runtime-support" }

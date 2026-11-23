@@ -40,6 +40,11 @@ path = "checks/hint_suite_cases.rs"
 name = "contract_checks"
 path = "checks/contract_checks.rs"
 
+# What the pre-commit hook and harness_verify read from the launchers (evs-rust-261122 c3).
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"
+
 [dependencies]
 # Python json.dumps writers, str semantics and the topology parity library (path dependencies, read-only).
 agent-runtime-support = { path = "../runtime-support" }

@@ -709,3 +709,8 @@ path = "checks/contract_checks.rs"
 [[test]]
 name = "contract_checks_campaign"
 path = "checks/contract_checks_campaign.rs"
+
+# What the shells and bins that call this skill read from it (evs-rust-261122 c3); the two files above are retired in A19.
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"
