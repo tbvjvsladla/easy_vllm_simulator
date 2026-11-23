@@ -24,6 +24,11 @@ path = "checks/golden_scenarios.rs"
 name = "contract_checks"
 path = "checks/contract_checks.rs"
 
+# finalize without a runtime block for a non-serving harness_change, and a failed ingest on stderr (evs-rust-261122 c10).
+[[test]]
+name = "finalize_contract"
+path = "checks/finalize_contract.rs"
+
 [dependencies]
 # Python-compatible JSON values, repr and text semantics (local path dependency).
 agent-runtime-support = { path = "../runtime-support" }

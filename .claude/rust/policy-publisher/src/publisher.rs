@@ -1962,10 +1962,7 @@ pub fn cmd_finalize(ctx: &Ctx, a: &Args) -> R<Exit> {
         let msg = match parsed {
             None => {
                 let src = if !stderr.is_empty() { stderr } else { stdout };
-                let t = py_strip(&src);
-                let chars: Vec<char> = t.chars().collect();
-                let tail: String = chars[chars.len().saturating_sub(200)..].iter().collect();
-                format!("입고 실패(rc={rc}): {tail}")
+                format!("입고 실패(rc={rc}): {}", py_strip(&src))
             }
             Some(out) => {
                 if get_str(&out, "ingest_status").as_deref() == Some("not-yet-ingested") {

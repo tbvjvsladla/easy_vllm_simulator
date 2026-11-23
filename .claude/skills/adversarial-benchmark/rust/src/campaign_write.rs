@@ -4088,7 +4088,7 @@ fn warm_start_library(ctx: &Ctx) -> R<String> {
     }
     let run = wiki(ctx, &["sync".to_string(), "--apply".to_string()])?;
     if run.status != 0 && run.status != 4 {
-        return Ok(format!("입고 실패(rc={}): {}", run.status, tail_chars(&run.stderr, 200)));
+        return Ok(format!("입고 실패(rc={}): {}", run.status, run.stderr.trim()));
     }
     let out = match pyjson::loads(&run.stdout) {
         Ok(v) => v,
@@ -4134,13 +4134,13 @@ fn query_library(ctx: &Ctx, terms: &[String]) -> R<PyDict> {
     }
     let run = wiki(ctx, &argv)?;
     if run.status == 126 {
-        return Ok(resolution("refused", py(&tail_chars(&run.stderr, 300)), vec![]));
+        return Ok(resolution("refused", py(run.stderr.trim()), vec![]));
     }
     let out = if run.status == 0 { pyjson::loads(&run.stdout).ok() } else { None };
     let Some(out) = out else {
         return Ok(resolution(
             "unresolved",
-            py(&format!("사서 질의 실패(rc={}): {}", run.status, tail_chars(&run.stderr, 200))),
+            py(&format!("사서 질의 실패(rc={}): {}", run.status, run.stderr.trim())),
             vec![],
         ));
     };

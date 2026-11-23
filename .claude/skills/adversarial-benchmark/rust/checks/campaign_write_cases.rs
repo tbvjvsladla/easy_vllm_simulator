@@ -471,6 +471,26 @@ fn grounding_without_the_library_tool_records_an_honest_gap() {
     assert!(out.starts_with("[campaign_init] 입고 건너뜀"), "{out}");
 }
 
+/// A stand-in `cli.ts` a real `node` runs: the cause on the first stderr line, frames past 200 characters, exit 1.
+const FAILING_WIKI_CLI: &str = "process.stderr.write('Error: LIBRARY_CAUSE_MARKER 계약 파일은 정확히 하나여야 한다\\n');\n\
+for (let i = 0; i < 40; i++) process.stderr.write('    at frame' + i + ' (file:///stand/in/frame.js:1:1) padding padding padding\\n');\n\
+process.exit(1);\n";
+
+#[test]
+fn a_failed_library_command_reports_the_cause_line_and_the_whole_stderr() {
+    let root = scratch("wikifail");
+    active(&root);
+    put(&root, "campaigns/camp-a/campaign.yaml", "{\"id\": \"camp-a\", \"nodes\": [{\"node_id\": \"main\", \"role\": \"main\"}], \"assignments\": {\"main\": [{\"cell\": \"c1\"}]}, \"control_variables\": {\"topology\": \"single\", \"model\": \"M\"}}");
+    put(&root, ".claude/skills/wiki-desk/src/cli.ts", FAILING_WIKI_CLI);
+    let (_, out, _) = call(&root, &["--warm-start-library"]);
+    assert!(out.contains("입고 실패(rc=1)") && out.contains("LIBRARY_CAUSE_MARKER") && out.contains("at frame39"), "{out}");
+    let (status, _, err) = call(&root, &["--ground", "--utc", "2026-11-15T01:00:00Z"]);
+    assert_eq!(status, Some(0), "{err}");
+    assert!(err.contains("입고 실패(rc=1)") && err.contains("LIBRARY_CAUSE_MARKER"), "{err}");
+    let grounding = std::fs::read_to_string(root.join("campaigns/camp-a/grounding/20261115T010000Z.json")).unwrap();
+    assert!(grounding.contains("사서 질의 실패(rc=1)") && grounding.contains("LIBRARY_CAUSE_MARKER"), "{grounding}");
+}
+
 #[test]
 fn assign_set_refuses_a_cell_that_already_ran_and_a_cell_of_another_node() {
     let root = scratch("assign");
