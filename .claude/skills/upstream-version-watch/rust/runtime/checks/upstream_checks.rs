@@ -2137,6 +2137,29 @@ mod new_cases {
         }
     }
 
+    /// What a JSON value cannot hold is a YAML error for the whole manifest, wherever it stands: a non-string key, a number
+    /// past an `f64`, a duplicate key (c12 question `c12-unread-unholdable-yaml`, answer A: refusal stays).
+    #[test]
+    fn keys_numbers_and_duplicates_a_value_cannot_hold_refuse_the_manifest() {
+        let work = area("yaml12-unholdable");
+        for (at, manifest) in [
+            "sm_arch: '12.1'\ntrue: x\n",
+            "sm_arch: '12.1'\n2026: x\n",
+            "sm_arch: '12.1'\na: 1e400\n",
+            "sm_arch: '12.1'\na: .nan\n",
+            "sm_arch: x\nsm_arch: y\n",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let name = format!("unholdable-{at}.yaml");
+            put(&work.root, &name, manifest.as_bytes());
+            let (class, message) = exception_of(&call1(&work, false, "load_manifest", &path_arg(&work, &name)));
+            assert_eq!(class, "YAMLError", "{manifest:?}");
+            assert!(message.contains("line 2"), "{manifest:?}: {message}");
+        }
+    }
+
     /// The build-track command shows a manifest's `compute_capability` as Python's `str` of the value read: a date or time is
     /// its own text, a collection its repr with the text inside.
     #[test]

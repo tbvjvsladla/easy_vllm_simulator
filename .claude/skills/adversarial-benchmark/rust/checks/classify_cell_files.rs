@@ -1079,6 +1079,27 @@ fn a_number_the_reader_cannot_hold_makes_the_plan_a_reported_read_failure() {
     }
 }
 
+/// The real library on a manifest holding what a JSON value cannot hold, even where the classifier never reads (a non-string
+/// key, a self-referencing anchor, a duplicate key): the whole manifest is the reported read failure, not a plan (decision
+/// `evs-rust-261122` c12 question `c12-unread-unholdable-yaml`, answer A: refusal stays).
+#[test]
+fn unholdable_metadata_the_classifier_never_reads_makes_the_plan_a_reported_read_failure() {
+    for (label, extra) in [
+        ("realkey", format!("{}: unused\n", "9".repeat(617))),
+        ("realcycle", "unused: &loop [*loop]\n".to_string()),
+        ("boolkey", "true: unused\n".to_string()),
+        ("dupkey", "unused: 1\nunused: 2\n".to_string()),
+    ] {
+        let (layout, manifest) = owned_layout(label);
+        std::fs::write(&manifest, format!("topology: multi\nnodes:\n  - role: main\n  - role: sub\n{extra}")).expect("manifest");
+        let plan = multi_plan(&layout.owners(), &layout.root, &manifest).expect(label);
+        let undeterminable = field(&plan, "undeterminable");
+        let prefix = format!("manifest 판독 실패({}): ", manifest.display());
+        assert!(undeterminable.starts_with(&prefix) && undeterminable.len() > prefix.len(), "{label}: {undeterminable}");
+        assert_eq!(field(&plan, "nodes"), "[]", "{label}");
+    }
+}
+
 /// A violation produced by the REAL library (no stand-in): the manifest declares `a2a-agent` for the sub of a multi
 /// topology, which the owner's rule `SUB_MODE_TOPOLOGY_CONFLICT` refuses.
 #[test]
