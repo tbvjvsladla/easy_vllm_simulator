@@ -308,14 +308,14 @@ pub fn codex_discovery_checks(root: &Path) -> Value {
         }
         Ok(bytes) => match crate::pytext::decode_strict(&bytes) {
             Err(e) => defects.push(format!("main-config:{}:{}", e.type_name, e.message)),
-            Ok(text) => match crate::toml::loads(&text) {
-                Err(e) => defects.push(format!("main-config:TOMLDecodeError:{}", e.0)),
+            Ok(text) => match text.parse::<toml::Table>() {
+                Err(e) => defects.push(format!("main-config:{}", toml_error_line(&text, &e))),
                 Ok(config) => {
-                    use crate::toml::Value;
-                    if config.get("default_permissions") != Some(&Value::Str(":danger-full-access".into())) {
+                    let string_of = |key: &str| config.get(key).and_then(toml::Value::as_str);
+                    if string_of("default_permissions") != Some(":danger-full-access") {
                         defects.push("main-permission-profile".into());
                     }
-                    if config.get("approval_policy") != Some(&Value::Str("never".into())) {
+                    if string_of("approval_policy") != Some("never") {
                         defects.push("main-approval-policy".into());
                     }
                     if config.contains_key("permissions") {
@@ -329,6 +329,20 @@ pub fn codex_discovery_checks(root: &Path) -> Value {
         },
     }
     dict(vec![("name", s("codex_entry_and_skill_closure")), ("ok", b(defects.is_empty())), ("defects", list_strs(&defects))])
+}
+
+/// The crate's short message on one line, with the line and column of the error's start when it has a span.
+fn toml_error_line(text: &str, e: &toml::de::Error) -> String {
+    let message = e.message().lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("; ");
+    match e.span().and_then(|span| text.get(..span.start)) {
+        Some(before) => {
+            let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+            let line = before.matches('\n').count() + 1;
+            let column = before[line_start..].chars().count() + 1;
+            format!("{message} (at line {line}, column {column})")
+        }
+        None => message,
+    }
 }
 
 fn check_ok(v: &Value) -> bool {

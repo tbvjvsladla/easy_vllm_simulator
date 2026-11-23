@@ -7,7 +7,6 @@ pub mod cli;
 pub mod fsglob;
 pub mod pytext;
 pub mod runner;
-pub mod toml;
 
 pub use agent_runtime_support::serde_json::{Map, Value};
 pub use checks::{

@@ -1,4 +1,3 @@
-use agent_runtime_support::repr_text::repr_float as float_repr;
 use agent_runtime_support::serde_json::{self, Map, Value};
 use policy_distribution::checks::{verify_with, Hooks};
 use policy_distribution::{dict, json_int, json_str, list_ints, ordered_between_detail, shell_array};
@@ -34,33 +33,6 @@ fn items(v: &Value) -> Vec<Value> {
 fn dumps(v: &Value) -> String {
     agent_runtime_support::json::pretty(v)
 }
-fn canon(v: &Value) -> String {
-    match v {
-        Value::Object(d) => {
-            let mut parts: Vec<(String, String)> = d.iter().map(|(k, x)| (k.clone(), canon(x))).collect();
-            parts.sort();
-            format!("{{{}}}", parts.iter().map(|(k, x)| format!("{k:?}:{x}")).collect::<Vec<_>>().join(","))
-        }
-        Value::Array(l) => format!("[{}]", l.iter().map(canon).collect::<Vec<_>>().join(",")),
-        other => agent_runtime_support::json::tight(other),
-    }
-}
-fn toml_canon(v: &policy_distribution::toml::Value) -> String {
-    use policy_distribution::toml::Value;
-    match v {
-        Value::Str(s) => agent_runtime_support::json::tight(&agent_runtime_support::serde_json::Value::String(s.clone())),
-        Value::Int(n) => n.to_string(),
-        Value::Float(f) => float_repr(*f),
-        Value::Bool(b) => if *b { "true".into() } else { "false".into() },
-        Value::Array(a) => format!("[{}]", a.iter().map(toml_canon).collect::<Vec<_>>().join(",")),
-        Value::Table(t) => {
-            let mut parts: Vec<(String, String)> = t.iter().map(|(k, x)| (k.clone(), toml_canon(x))).collect();
-            parts.sort();
-            format!("{{{}}}", parts.iter().map(|(k, x)| format!("{k:?}:{x}")).collect::<Vec<_>>().join(","))
-        }
-    }
-}
-
 fn sh(cmd: &str, cwd: &Path) {
     let st = Command::new("sh").arg("-c").arg(cmd).current_dir(cwd).status().unwrap();
     assert!(st.success(), "{cmd}");
@@ -344,27 +316,6 @@ fn missing_policy_launcher_fails_closed() {
 #[test]
 fn verify_static_failing_branches_match_original() {
     compare_reports("verify_static_mutated.json", true);
-}
-
-#[test]
-fn toml_subset_matches_tomllib() {
-    let g = golden("toml.json");
-    let cases = match g {
-        Value::Object(d) => d.clone(),
-        _ => panic!(),
-    };
-    for (k, case) in cases.iter() {
-        let key = k.clone();
-        let res = policy_distribution::toml::loads(&st(get(case, "text")));
-        match policy_distribution::get(case, "error") {
-            Some(e) => assert_eq!(res.unwrap_err().0, st(e), "{key}"),
-            None => {
-                let table = res.unwrap_or_else(|e| panic!("{key}: {}", e.0));
-                let got = toml_canon(&policy_distribution::toml::Value::Table(table));
-                assert_eq!(got, canon(get(case, "value")), "{key}");
-            }
-        }
-    }
 }
 
 #[test]

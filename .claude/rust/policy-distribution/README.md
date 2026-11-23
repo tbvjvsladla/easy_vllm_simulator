@@ -36,7 +36,8 @@ its Rust launcher (`bash <dir>/<x>.sh`; was `python3 <x>.py`, plan_26111615 — 
 Residual divergences (no gate decision on the repository's inputs depends on them; each is pinned by a check or noted):
 - shipped-python `assert` scan: a keyword lexer (comments, all string forms incl. PEP 701 f-strings), not `ast.parse`;
   violations in source order (ast.walk is breadth-first); only null-byte / unterminated-string syntax errors are seen.
-- TOML: a 1.0 subset reader (no date-times); error wording/position match tomllib for the detected cases.
+- TOML: `.codex/config.toml` is read by the `toml` crate (TOML 1.1, evs-rust-261122 c7 h24); a decode failure is one
+  `main-config:<message> (at line L, column C)` defect in the crate's wording, not tomllib's `TOMLDecodeError` text.
 - child output is decoded lossily (the original raised UnicodeDecodeError on non-UTF-8 child output).
 - an exception the original left uncaught (unreadable `.dockerignore` / terraforming SKILL.md / skeletons,
   unwritable `--json-out`) ends the run with exit 1 and a short stderr notice instead of a Python traceback.
@@ -52,10 +53,10 @@ Residual divergences (no gate decision on the repository's inputs depends on the
 
 ## Checks
 
-`cargo test` (`checks/pure_goldens.rs`, 10 tests) compares against the goldens in `checks/data/`. Most are captures of
+`cargo test` (`checks/pure_goldens.rs`, 8 tests) compares against the goldens in `checks/data/`. Most are captures of
 the original (its capture script was retired with the `.py`): the full static report with stubbed children on the
 frozen tree of commit `b1f3563e` and on a mutated copy that fails every static check (`mutations.json`; the report
-goldens without the retired `policy_as_of` fields), the assert detector over every shipped `.py` + snippets, TOML cases,
+goldens without the retired `policy_as_of` fields), the assert detector over every shipped `.py` + snippets,
 shell arrays / ordered-between, and `_run` results (rc, CRLF, 1000-char tails, missing program/cwd, signal, env).
 `cli.json` holds the launcher's help and usage errors, recorded from the Rust launcher. Without a golden, a wiring test
 checks the argv and expected exit codes of `verdict_clock_scan` and `verdict_clock_scan_selftest` (right after

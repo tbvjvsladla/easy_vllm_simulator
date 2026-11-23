@@ -35,3 +35,5 @@ fancy-regex = "=0.19.2"
 # Name patterns of the tombstone and index lists (`*` crosses `/`, as the patterns are written).
 glob = "=0.3.4"
 hint-publisher = { path = "../../skills/hint-publisher/rust" }
+# Reads `.codex/config.toml` as a table (parser only; no display, no order preservation).
+toml = { version = "=1.2.1", default-features = false, features = ["parse", "serde"] }
