@@ -262,6 +262,25 @@ fn verify_sub_assembly_confirms_by_value_comparison() {
     assert_eq!(run(&[]).status.code(), Some(2), "the confirmation time is required");
 }
 
+/// A main manifest whose anchors alias one another into a value far deeper than the reader's cap (a small file) ends the
+/// values file the way a malformed manifest does: the same refusal, no crash.
+#[test]
+fn an_alias_chain_manifest_fails_the_values_file_like_malformed_yaml() {
+    let s = scratch("values-chain");
+    let main = s.0.join("manifest.yaml");
+    let wrap = |inner: &str| format!("{}{inner}{}", "[".repeat(200), "]".repeat(200));
+    let mut chain = format!("topology: single\na0: &a0 {}\n", wrap("1"));
+    for n in 1..90 {
+        chain.push_str(&format!("a{n}: &a{n} {}\n", wrap(&format!("*a{}", n - 1))));
+    }
+    write(&main, &chain);
+    let chained = terraforming_runtime::sub_supervision::values_file_text(main.to_str().unwrap(), "single");
+    write(&main, "topology: single\nnodes: [\n");
+    let malformed = terraforming_runtime::sub_supervision::values_file_text(main.to_str().unwrap(), "single");
+    assert!(malformed.is_err(), "{malformed:?}");
+    assert_eq!(chained, malformed);
+}
+
 /// The sub's manifest reaches the sub through render_sub_env: `--topology T --manifest M --sub-manifest S --out O
 /// --no-runtime-block` refuses a sub manifest whose `self_role` is not `sub`, or that the main did not issue-confirm the
 /// sub way (`issued_by: main`), and writes S unchanged to `O/output/T/manifest.yaml` otherwise. Its top-level `self_role: sub`

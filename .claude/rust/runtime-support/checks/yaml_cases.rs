@@ -1,6 +1,7 @@
 //! Contract cases for `agent_runtime_support::yaml`: the reader rules (merge, anchors, tags, keys, limits), the writer's line
 //! shapes, and the write-then-read round trip. No clock, no files, no processes.
 
+use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::{json, Value};
 use agent_runtime_support::yaml::{from_slice, from_str, to_block_text, YamlError, MAX_DEPTH, MAX_NODES};
 
@@ -160,6 +161,56 @@ fn nesting_has_a_depth_cap() {
     refuse_with(&deep(MAX_DEPTH + 1), "nesting");
     // Far past the cap the reader still stops at the cap instead of recursing with the input.
     refuse_with(&deep(200_000), "nesting");
+}
+
+/// `a0` nests `levels` flow sequences around a scalar; every next anchor nests `levels` more around the previous alias.
+fn alias_chain(anchors: usize, levels: usize) -> String {
+    let wrap = |inner: &str| format!("{}{inner}{}", "[".repeat(levels), "]".repeat(levels));
+    let mut text = format!("a0: &a0 {}\n", wrap("1"));
+    for n in 1..anchors {
+        text.push_str(&format!("a{n}: &a{n} {}\n", wrap(&format!("*a{}", n - 1))));
+    }
+    text
+}
+
+#[test]
+fn an_alias_chain_cannot_nest_past_the_depth_cap() {
+    // 90 anchors of 200 levels: a small input whose last alias would stand 18,000 levels deep.
+    let text = alias_chain(90, 200);
+    assert!(text.len() < 40_000, "{}", text.len());
+    refuse_with(&text, "nesting");
+    // Two anchors already fit (1 + 200 + 200); a third does not.
+    assert!(from_str(&alias_chain(2, 200)).is_ok());
+    refuse_with(&alias_chain(3, 200), "nesting");
+}
+
+/// An alias landing where it fits exactly: the root mapping (1) + `levels` sequences + the aliased depth (1 + 200 + 200 = 401
+/// counted from the root, so 400 for the anchored node itself).
+fn alias_at(levels: usize) -> String {
+    format!("{}c: {}*a1{}\n", alias_chain(2, 200), "[".repeat(levels), "]".repeat(levels))
+}
+
+#[test]
+fn an_alias_just_under_the_depth_cap_is_taken_and_stays_usable() {
+    let fitting = MAX_DEPTH - 1 - 400;
+    let value = from_str(&alias_at(fitting)).unwrap_or_else(|e| panic!("{e}"));
+    refuse_with(&alias_at(fitting + 1), "nesting");
+    // The deepest value the reader gives passes the bridge both ways and the writer on the test thread's own stack.
+    let py = PyValue::from(&value);
+    let back = Value::try_from(&py).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(back, value);
+    let text = to_block_text(&value);
+    assert_eq!(from_str(&text).unwrap_or_else(|e| panic!("{e}")), value);
+}
+
+#[test]
+fn merging_an_alias_counts_its_depth() {
+    // `b` is a mapping 200 deep. `<<: *b` stands in a mapping under the root mapping and `levels` block sequences.
+    let base = format!("b: &b {}1{}\n", "{k: ".repeat(200), "}".repeat(200));
+    let merged = |levels: usize| format!("{base}c:\n{}<<: *b\n", "- ".repeat(levels));
+    let fitting = MAX_DEPTH - 2 - 200;
+    assert!(from_str(&merged(fitting)).is_ok(), "{:?}", from_str(&merged(fitting)));
+    refuse_with(&merged(fitting + 1), "nesting");
 }
 
 #[test]

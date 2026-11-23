@@ -13,7 +13,8 @@
 //!   Explicit keys keep their place; merged keys follow them in source order, an earlier mapping of a sequence winning over a
 //!   later one.
 //! - An anchor can be aliased once its node is finished; a self reference and an unknown alias are errors. Alias and merge
-//!   expansion is capped at [`MAX_NODES`] nodes and nesting at [`MAX_DEPTH`].
+//!   expansion is capped at [`MAX_NODES`] nodes and nesting at [`MAX_DEPTH`]; an aliased node counts with its own depth
+//!   where it lands, so a chain of anchors cannot build a value deeper than the cap.
 //! - One document only; an empty stream is `Value::Null`; a leading BOM is dropped.
 //!
 //! Writing ([`to_block_text`]) is line by line: block style, two-space indent, a sequence under a mapping key not indented,
@@ -111,9 +112,11 @@ enum Pending {
     Merge,
 }
 
+/// An open collection. `height` is the deepest nesting among the nodes placed in it so far (a scalar is 0, a collection one
+/// more than its deepest child), so a finished collection knows its own depth without walking it.
 enum Frame {
-    Seq { items: Vec<Value>, anchor: usize },
-    Map { map: Map<String, Value>, merges: Vec<Value>, pending: Pending, anchor: usize },
+    Seq { items: Vec<Value>, anchor: usize, height: usize },
+    Map { map: Map<String, Value>, merges: Vec<Value>, pending: Pending, anchor: usize, height: usize },
 }
 
 impl Frame {
@@ -124,13 +127,19 @@ impl Frame {
     }
 }
 
+/// A finished anchored node with its nesting depth, so an alias is measured before it is copied.
+struct Anchored {
+    value: Value,
+    depth: usize,
+}
+
 #[derive(Default)]
 struct Builder {
     stack: Vec<Frame>,
     root: Option<Value>,
     documents: usize,
     nodes: usize,
-    finished: HashMap<usize, Value>,
+    finished: HashMap<usize, Anchored>,
     error: Option<YamlError>,
 }
 
@@ -246,33 +255,51 @@ impl Builder {
         matches!(self.stack.last(), Some(Frame::Map { pending: Pending::Key, .. }))
     }
 
-    /// Deliver a finished node to the open collection (or make it the root).
-    fn place(&mut self, value: Value, mark: Marker) {
+    /// Whether a node `depth` deep still fits under the open collections.
+    fn fits(&mut self, depth: usize, mark: Marker) -> bool {
+        if self.stack.len() + depth > MAX_DEPTH {
+            self.fail(format!("nesting deeper than {MAX_DEPTH}"), mark);
+            return false;
+        }
+        true
+    }
+
+    /// Deliver a finished node `depth` deep to the open collection (or make it the root).
+    fn place(&mut self, value: Value, depth: usize, mark: Marker) {
+        if !self.fits(depth, mark) {
+            return;
+        }
         let Some(frame) = self.stack.last_mut() else {
             self.root = Some(value);
             return;
         };
         let failure = match frame {
-            Frame::Seq { items, .. } => {
+            Frame::Seq { items, height, .. } => {
                 items.push(value);
+                *height = (*height).max(depth);
                 None
             }
-            Frame::Map { map, merges, pending, .. } => match std::mem::replace(pending, Pending::Key) {
+            Frame::Map { map, merges, pending, height, .. } => match std::mem::replace(pending, Pending::Key) {
                 Pending::Name(name) => {
                     if map.contains_key(&name) {
                         Some(format!("duplicate mapping key {name:?}"))
                     } else {
                         map.insert(name, value);
+                        *height = (*height).max(depth);
                         None
                     }
                 }
+                // A merged mapping's children become children of this one (one level less than the mapping; two less
+                // than a sequence of mappings).
                 Pending::Merge => match value {
                     Value::Object(_) => {
                         merges.push(value);
+                        *height = (*height).max(depth.saturating_sub(1));
                         None
                     }
                     Value::Array(items) if items.iter().all(Value::is_object) => {
                         merges.extend(items);
+                        *height = (*height).max(depth.saturating_sub(2));
                         None
                     }
                     _ => Some("a << merge needs a mapping or a sequence of mappings".to_owned()),
@@ -296,11 +323,11 @@ impl Builder {
         }
     }
 
-    fn finish(&mut self, value: Value, anchor: usize, mark: Marker) {
+    fn finish(&mut self, value: Value, depth: usize, anchor: usize, mark: Marker) {
         if anchor != 0 {
-            self.finished.insert(anchor, value.clone());
+            self.finished.insert(anchor, Anchored { value: value.clone(), depth });
         }
-        self.place(value, mark);
+        self.place(value, depth, mark);
     }
 
     fn open(&mut self, frame: Frame, tag: Option<&Tag>, want: &str, mark: Marker) {
@@ -321,8 +348,7 @@ impl Builder {
                 }
             }
         }
-        if self.stack.len() >= MAX_DEPTH {
-            self.fail(format!("nesting deeper than {MAX_DEPTH}"), mark);
+        if !self.fits(1, mark) {
             return;
         }
         if self.spend(1, mark) {
@@ -331,7 +357,7 @@ impl Builder {
     }
 
     fn close_map(&mut self, mark: Marker) {
-        let Some(Frame::Map { mut map, merges, anchor, .. }) = self.stack.pop() else {
+        let Some(Frame::Map { mut map, merges, anchor, height, .. }) = self.stack.pop() else {
             self.fail("unbalanced mapping end", mark);
             return;
         };
@@ -347,7 +373,7 @@ impl Builder {
                 }
             }
         }
-        self.finish(Value::Object(map), anchor, mark);
+        self.finish(Value::Object(map), 1 + height, anchor, mark);
     }
 }
 
@@ -382,15 +408,15 @@ impl MarkedEventReceiver for Builder {
                 };
                 if self.awaiting_key() {
                     if anchor != 0 {
-                        self.finished.insert(anchor, value.clone());
+                        self.finished.insert(anchor, Anchored { value: value.clone(), depth: 0 });
                     }
                     self.take_key(value, mark);
                 } else {
-                    self.finish(value, anchor, mark);
+                    self.finish(value, 0, anchor, mark);
                 }
             }
             Event::Alias(id) => {
-                let Some(value) = self.finished.get(&id) else {
+                let Some(depth) = self.finished.get(&id).map(|anchored| anchored.depth) else {
                     let message = if self.stack.iter().any(|f| f.anchor() == id) {
                         "an alias refers to the node that contains it"
                     } else {
@@ -399,25 +425,30 @@ impl MarkedEventReceiver for Builder {
                     self.fail(message, mark);
                     return;
                 };
-                let value = value.clone();
+                // Measured before the copy: an alias chain can stack anchors far past the cap in a small input.
+                if !self.fits(depth, mark) {
+                    return;
+                }
+                let value = self.finished[&id].value.clone();
                 if !self.spend(count_nodes(&value), mark) {
                     return;
                 }
                 if self.awaiting_key() {
                     self.take_key(value, mark);
                 } else {
-                    self.place(value, mark);
+                    self.place(value, depth, mark);
                 }
             }
             Event::SequenceStart(anchor, tag) => {
-                self.open(Frame::Seq { items: Vec::new(), anchor }, tag.as_ref(), "seq", mark);
+                self.open(Frame::Seq { items: Vec::new(), anchor, height: 0 }, tag.as_ref(), "seq", mark);
             }
             Event::SequenceEnd => match self.stack.pop() {
-                Some(Frame::Seq { items, anchor }) => self.finish(Value::Array(items), anchor, mark),
+                Some(Frame::Seq { items, anchor, height }) => self.finish(Value::Array(items), 1 + height, anchor, mark),
                 _ => self.fail("unbalanced sequence end", mark),
             },
             Event::MappingStart(anchor, tag) => {
-                let frame = Frame::Map { map: Map::new(), merges: Vec::new(), pending: Pending::Key, anchor };
+                let frame =
+                    Frame::Map { map: Map::new(), merges: Vec::new(), pending: Pending::Key, anchor, height: 0 };
                 self.open(frame, tag.as_ref(), "map", mark);
             }
             Event::MappingEnd => self.close_map(mark),
