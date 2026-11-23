@@ -3,8 +3,8 @@
 use crate::gitx;
 use crate::pyast::{self, Const, Kind};
 use crate::pytext::{self, py_splitlines, py_strip, take_chars};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{float_repr, PyDict, PyValue};
+use agent_runtime_support::json;
+use agent_runtime_support::serde_json::{Number, Value};
 use fancy_regex::Regex;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -155,19 +155,33 @@ fn trivial(c: &Const) -> bool {
     }
 }
 
-pub type Hit = Vec<(&'static str, PyValue)>;
-
-fn s(v: &str) -> PyValue {
-    PyValue::Str(PyStr::new(v))
+/// One field of a hit (an inventory row).
+#[derive(Clone, Debug)]
+pub enum HitValue {
+    Json(Value),
+    /// JSON text of a number `Value` cannot hold (an integer beyond u64, `Infinity`, `NaN`): written as it is.
+    Raw(String),
+    /// A constant json.dumps cannot write; carries its Python type name. Writing the row raises.
+    Unserializable(&'static str),
 }
 
-fn get<'a>(hit: &'a Hit, key: &str) -> Option<&'a PyValue> {
+pub type Hit = Vec<(&'static str, HitValue)>;
+
+fn s(v: &str) -> HitValue {
+    HitValue::Json(Value::String(v.to_string()))
+}
+
+fn n(v: i64) -> HitValue {
+    HitValue::Json(Value::from(v))
+}
+
+fn get<'a>(hit: &'a Hit, key: &str) -> Option<&'a HitValue> {
     hit.iter().find(|(k, _)| *k == key).map(|(_, v)| v)
 }
 
 fn get_str(hit: &Hit, key: &str) -> String {
     match get(hit, key) {
-        Some(PyValue::Str(t)) => t.to_utf8().unwrap_or_default(),
+        Some(HitValue::Json(Value::String(t))) => t.clone(),
         _ => String::new(),
     }
 }
@@ -176,24 +190,35 @@ fn get_str(hit: &Hit, key: &str) -> String {
 #[derive(Debug)]
 pub struct Crash(pub String);
 
-fn const_value(c: &Const) -> Result<PyValue, Crash> {
+fn int_value(v: &num_bigint::BigInt) -> HitValue {
+    match (i64::try_from(v), u64::try_from(v)) {
+        (Ok(i), _) => HitValue::Json(Value::from(i)),
+        (_, Ok(u)) => HitValue::Json(Value::from(u)),
+        _ => HitValue::Raw(v.to_string()),
+    }
+}
+
+fn const_value(c: &Const) -> Result<HitValue, Crash> {
     Ok(match c {
-        Const::None => PyValue::None,
-        Const::Bool(b) => PyValue::Bool(*b),
-        Const::Int(v) => PyValue::Int(v.clone()),
-        Const::Float(f) => PyValue::Float(*f),
+        Const::None => HitValue::Json(Value::Null),
+        Const::Bool(b) => HitValue::Json(Value::Bool(*b)),
+        Const::Int(v) => int_value(v),
+        Const::Float(f) => match Number::from_f64(*f) {
+            Some(x) => HitValue::Json(Value::Number(x)),
+            None => HitValue::Raw(if f.is_nan() { "NaN" } else if *f > 0.0 { "Infinity" } else { "-Infinity" }.to_string()),
+        },
         Const::Str(t) => s(t),
         // a value json.dumps cannot write: kept as a marker carrying its Python type name; writing it raises
-        Const::Bytes(_) => PyValue::Bytes(b"bytes".to_vec()),
-        Const::Complex => PyValue::Bytes(b"complex".to_vec()),
-        Const::Ellipsis => PyValue::Bytes(b"ellipsis".to_vec()),
+        Const::Bytes(_) => HitValue::Unserializable("bytes"),
+        Const::Complex => HitValue::Unserializable("complex"),
+        Const::Ellipsis => HitValue::Unserializable("ellipsis"),
     })
 }
 
 /// The `TypeError` json.dumps raises for a hit holding an unserializable constant.
 pub fn unserializable(h: &Hit) -> Option<String> {
     h.iter().find_map(|(_, v)| match v {
-        PyValue::Bytes(t) => Some(format!("TypeError: Object of type {} is not JSON serializable", String::from_utf8_lossy(t))),
+        HitValue::Unserializable(t) => Some(format!("TypeError: Object of type {t} is not JSON serializable")),
         _ => None,
     })
 }
@@ -228,8 +253,7 @@ pub fn disposition(hit: &Hit) -> &'static str {
     if LOUD.iter().any(|n| src.contains(n)) {
         return "diagnostic";
     }
-    if matches!(get(hit, "cat"), Some(PyValue::Str(t)) if t.equals("MAGIC_NUM_CONST"))
-        && matches!(get(hit, "scope"), Some(PyValue::Str(t)) if t.equals("module"))
+    if get_str(hit, "cat") == "MAGIC_NUM_CONST" && get_str(hit, "scope") == "module"
     {
         return "local-const";
     }
@@ -240,7 +264,13 @@ pub fn disposition(hit: &Hit) -> &'static str {
 /// start at the first digit of a digit run (the char before a digit inside a run is `\w`) and every `\d+` must be
 /// maximal (a shorter run is followed by a digit, which is neither `.` nor allowed by the lookahead).
 pub fn version_search(line: &str) -> bool {
-    use agent_runtime_support::pystr::{is_decimal_digit, is_python_word};
+    // `\d` is read as an ASCII digit and `\w` as an alphanumeric or `_` (std); the original's Unicode Nd/word tables are not copied.
+    fn is_decimal_digit(v: u32) -> bool {
+        char::from_u32(v).is_some_and(|c| c.is_ascii_digit())
+    }
+    fn is_python_word(v: u32) -> bool {
+        char::from_u32(v).is_some_and(|c| c.is_alphanumeric() || c == '_')
+    }
     let c: Vec<u32> = line.chars().map(|x| x as u32).collect();
     let dot = '.' as u32;
     let word_or_dot = |v: u32| v == dot || is_python_word(v);
@@ -295,7 +325,7 @@ fn hardcode_hits(rel: &str, lines: &[&str], hits: &mut Vec<Hit>) {
             if found {
                 hits.push(vec![
                     ("file", s(rel)),
-                    ("line", PyValue::int(i as i64 + 1)),
+                    ("line", n(i as i64 + 1)),
                     ("cat", s("HARDCODE_STR")),
                     ("sub", s(sub)),
                     ("src", s(&take_chars(py_strip(line), 200))),
@@ -329,7 +359,7 @@ pub fn scan_py(rel: &str, text: &str) -> Result<Vec<Hit>, Crash> {
                         if t.kind == Kind::Name {
                             hits.push(vec![
                                 ("file", s(rel)),
-                                ("line", PyValue::int(node.line as i64)),
+                                ("line", n(node.line as i64)),
                                 ("cat", s("MAGIC_NUM_CONST")),
                                 ("sub", s("module")),
                                 ("name", s(&t.name)),
@@ -352,7 +382,7 @@ pub fn scan_py(rel: &str, text: &str) -> Result<Vec<Hit>, Crash> {
                 let c = node.children[2].constant.as_ref().unwrap();
                 hits.push(vec![
                     ("file", s(rel)),
-                    ("line", PyValue::int(node.line as i64)),
+                    ("line", n(node.line as i64)),
                     ("cat", s("DEFAULT_FALLBACK")),
                     ("sub", s(fname)),
                     ("value", const_value(c)?),
@@ -372,7 +402,7 @@ pub fn scan_sh(rel: &str, text: &str) -> Vec<Hit> {
             if hard_search(r, sub, line) {
                 hits.push(vec![
                     ("file", s(rel)),
-                    ("line", PyValue::int(i as i64 + 1)),
+                    ("line", n(i as i64 + 1)),
                     ("cat", s("HARDCODE_STR")),
                     ("sub", s(sub)),
                     ("src", s(&take_chars(py_strip(line), 200))),
@@ -385,10 +415,10 @@ pub fn scan_sh(rel: &str, text: &str) -> Vec<Hit> {
             if !trivial(&Const::Int(v.clone())) {
                 hits.push(vec![
                     ("file", s(rel)),
-                    ("line", PyValue::int(i as i64 + 1)),
+                    ("line", n(i as i64 + 1)),
                     ("cat", s("DEFAULT_FALLBACK")),
                     ("sub", s("shell-default")),
-                    ("value", PyValue::Int(v)),
+                    ("value", int_value(&v)),
                     ("src", s(&take_chars(py_strip(line), 200))),
                 ]);
             }
@@ -628,17 +658,21 @@ pub fn public_surface_violations(root: &str) -> Vec<String> {
         .collect()
 }
 
+/// One inventory row: `{"k": v, ...}` with Python's default `", "` / `": "` separators and non-ASCII text as UTF-8. A
+/// `Raw` field is written as its text; an `Unserializable` field never reaches here (`unserializable` stops the write).
 pub fn dumps_hit(h: &Hit) -> String {
-    let mut d = PyDict::new();
-    for (k, v) in h {
-        d.set(k, v.clone());
-    }
-    PyValue::Dict(d).dumps_unicode().ok().and_then(|t| t.to_utf8()).unwrap_or_default()
-}
-
-#[allow(dead_code)]
-fn _float_repr_used(f: f64) -> String {
-    float_repr(f)
+    let fields: Vec<String> = h
+        .iter()
+        .map(|(k, v)| {
+            let text = match v {
+                HitValue::Json(x) => json::python_default(x),
+                HitValue::Raw(t) => t.clone(),
+                HitValue::Unserializable(t) => format!("<{t}>"),
+            };
+            format!("{}: {text}", json::python_default(&Value::String(k.to_string())))
+        })
+        .collect();
+    format!("{{{}}}", fields.join(", "))
 }
 
 pub use crate::tempdir::TempDir;

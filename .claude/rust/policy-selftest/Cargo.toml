@@ -63,5 +63,6 @@ hint-publisher = { path = "../../skills/hint-publisher/rust" }
 fancy-regex = "=0.19.2"
 regex-automata = "=0.4.18"
 sha2 = "=0.10.9"
+# Python integer literals of the scanned sources (`pyast::Const::Int`, the antipattern scanner's `value` column); not a value layer.
 num-bigint = "=0.4.8"
 libc = "=0.2.191"

@@ -1,4 +1,5 @@
 //! Python `str` text helpers the originals rely on: `splitlines()`, `strip()`, code-point slicing, `re` wrappers.
+use agent_runtime_support::serde_json::Value;
 use fancy_regex::Regex;
 
 /// `str.isspace()` for one code point (Python's whitespace set, wider than Rust's for the 0x1c..0x1f separators).
@@ -126,6 +127,51 @@ fn is_printable(c: char) -> bool {
 /// Python `repr(list_of_str)`.
 pub fn py_repr_list(items: &[String]) -> String {
     format!("[{}]", items.iter().map(|s| py_repr_str(s)).collect::<Vec<_>>().join(", "))
+}
+
+/// Python `repr(value)` of a JSON value (message text only; a float's exponent spelling is Rust's).
+pub fn repr_value(v: &Value) -> String {
+    match v {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Number(n) if n.is_f64() => agent_runtime_support::repr_text::repr_float(n.as_f64().unwrap_or(0.0)),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => py_repr_str(s),
+        Value::Array(a) => format!("[{}]", a.iter().map(repr_value).collect::<Vec<_>>().join(", ")),
+        Value::Object(m) => format!("{{{}}}", m.iter().map(|(k, x)| format!("{}: {}", py_repr_str(k), repr_value(x))).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+/// `value.repr()` spelling of [`repr_value`] (failure messages read it off the value).
+pub trait ReprExt {
+    fn repr(&self) -> String;
+}
+
+impl ReprExt for Value {
+    fn repr(&self) -> String {
+        repr_value(self)
+    }
+}
+
+/// `str(value)` of a JSON value.
+pub fn str_value(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => repr_value(other),
+    }
+}
+
+/// Python truthiness of a JSON value.
+pub fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+    }
 }
 
 /// `os.path.normpath` for relative POSIX paths.

@@ -1,6 +1,7 @@
 //! Parser fidelity: every case in `checks/data/pyast/cases.json` (source text + the CPython 3.12 `ast.walk` digest of
 //! the node kinds the originals inspect, captured by `checks/capture_goldens.sh` [retired with the originals · frozen · plan_26111717]) must parse to the same digest.
 //! `PYAST_EXTRA_FILES` (newline-separated paths) additionally reports parse errors for ad hoc corpora.
+use agent_runtime_support::serde_json::{self, Value};
 use policy_selftest::pyast::{self, Kind};
 
 fn digest(src: &str) -> Result<Vec<String>, String> {
@@ -54,22 +55,22 @@ fn b64(s: &str) -> Vec<u8> {
 #[test]
 fn golden_digests() {
     let data = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/checks/data/pyast/cases.json")).unwrap();
-    let v = agent_runtime_support::pyjson::loads(&data).unwrap();
-    let agent_runtime_support::pyvalue::PyValue::List(cases) = v else { panic!("cases") };
+    let v: Value = serde_json::from_str(&data).unwrap();
+    let Value::Array(cases) = v else { panic!("cases") };
     let mut bad = Vec::new();
     for c in &cases {
-        let agent_runtime_support::pyvalue::PyValue::Dict(d) = c else { panic!() };
+        let Value::Object(d) = c else { panic!() };
         let get = |k: &str| match d.get(k) {
-            Some(agent_runtime_support::pyvalue::PyValue::Str(s)) => s.to_utf8().unwrap(),
+            Some(Value::String(s)) => s.clone(),
             _ => String::new(),
         };
         let name = get("name");
         let src = String::from_utf8(b64(&get("source_b64"))).expect("utf-8 source");
         let want: Vec<String> = match d.get("walk") {
-            Some(agent_runtime_support::pyvalue::PyValue::List(l)) => l
+            Some(Value::Array(l)) => l
                 .iter()
                 .map(|x| match x {
-                    agent_runtime_support::pyvalue::PyValue::Str(s) => s.to_utf8().unwrap(),
+                    Value::String(s) => s.clone(),
                     _ => String::new(),
                 })
                 .collect(),

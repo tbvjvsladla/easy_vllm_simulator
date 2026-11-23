@@ -4,9 +4,8 @@
 use crate::gitx;
 use crate::pytext::{self, py_splitlines, py_strip, take_chars};
 use crate::tempdir::TempDir;
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json;
+use agent_runtime_support::serde_json::{self, Map, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -15,8 +14,21 @@ pub const EXIT_UNREADABLE: i32 = 2;
 pub const ALWAYS_LOADED: [&str; 3] = ["CLAUDE.md", ".claude/rules/workflow.md", ".claude/rules/docs.md"];
 pub const MIN_SENTENCE_CHARS: usize = 40;
 
-fn s(v: &str) -> PyValue {
-    PyValue::Str(PyStr::new(v))
+fn s(v: &str) -> Value {
+    Value::String(v.to_string())
+}
+
+/// `type(v).__name__` of a JSON value (the AttributeError text of the registry read names it).
+fn type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
+    }
 }
 
 fn layer_pathspec() -> &'static str {
@@ -129,19 +141,18 @@ pub fn ghost_policy_ids(root: &str) -> Ghosts {
         let bytes = std::fs::read(&reg).map_err(|e| {
             format!("[Errno {}] {}: {}", e.raw_os_error().unwrap_or(0), os_message(&e), pytext::py_repr_str(&reg.to_string_lossy()))
         })?;
-        let text = pyjson::decode_file_text(&bytes).map_err(|e| e.to_string())?;
-        let doc = pyjson::loads_text(&text).map_err(|e| e.to_string())?;
-        let PyValue::Dict(d) = doc.peel() else { return Err("string indices must be integers, not 'str'".into()) };
+        let doc: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let Value::Object(d) = &doc else { return Err("string indices must be integers, not 'str'".into()) };
         let Some(pol) = d.get("policies") else { return Err("'policies'".into()) };
-        let PyValue::List(items) = pol.peel() else { return Err("'policies' is not a list".into()) };
+        let Value::Array(items) = pol else { return Err("'policies' is not a list".into()) };
         let mut out = BTreeSet::new();
         for p in items {
-            match p.peel() {
-                PyValue::Dict(pd) => out.insert(match pd.get("policy_id").map(|v| v.peel()) {
-                    Some(PyValue::Str(t)) => t.to_utf8(),
+            match p {
+                Value::Object(pd) => out.insert(match pd.get("policy_id") {
+                    Some(Value::String(t)) => Some(t.clone()),
                     _ => None,
                 }),
-                other => return Err(format!("'{}' object has no attribute 'get'", other.type_name())),
+                other => return Err(format!("'{}' object has no attribute 'get'", type_name(other))),
             };
         }
         Ok(out)
@@ -228,71 +239,78 @@ pub fn lint(root: &str) -> Lint {
     Lint { dups, sizes, total, ghosts, router }
 }
 
-fn strs(v: &[String]) -> PyValue {
-    PyValue::List(v.iter().map(|x| s(x)).collect())
+fn strs(v: &[String]) -> Value {
+    Value::Array(v.iter().map(|x| s(x)).collect())
 }
 
-pub fn to_value(r: &Lint) -> PyValue {
-    let mut d = PyDict::new();
-    d.set("schema_version", PyValue::int(1));
-    d.set("verdict", s("INFO"));
-    d.set(
+/// `d["k"] = v` on an insertion-ordered object.
+fn set(d: &mut Map<String, Value>, k: &str, v: Value) {
+    d.insert(k.to_string(), v);
+}
+
+pub fn to_value(r: &Lint) -> Value {
+    let mut d = Map::new();
+    set(&mut d, "schema_version", Value::from(1));
+    set(&mut d, "verdict", s("INFO"));
+    set(
+        &mut d,
         "duplicate_sentences",
-        PyValue::List(
+        Value::Array(
             r.dups
                 .iter()
                 .map(|x| {
-                    let mut e = PyDict::new();
-                    e.set("sentence", s(&x.sentence));
-                    e.set("files", strs(&x.files));
-                    PyValue::Dict(e)
+                    let mut e = Map::new();
+                    set(&mut e, "sentence", s(&x.sentence));
+                    set(&mut e, "files", strs(&x.files));
+                    Value::Object(e)
                 })
                 .collect(),
         ),
     );
-    let mut al = PyDict::new();
-    let mut files = PyDict::new();
+    let mut al = Map::new();
+    let mut files = Map::new();
     for (k, v) in &r.sizes {
-        files.set(k, v.map_or(PyValue::None, |n| PyValue::int(n as i64)));
+        set(&mut files, k, v.map_or(Value::Null, |n| Value::from(n as i64)));
     }
-    al.set("files", PyValue::Dict(files));
-    al.set("total_bytes", PyValue::int(r.total as i64));
-    al.set("note", s("임계 없음 -- 숫자는 보여 주되 이 린트는 차단하지 않는다"));
-    d.set("always_loaded", PyValue::Dict(al));
-    d.set(
+    set(&mut al, "files", Value::Object(files));
+    set(&mut al, "total_bytes", Value::from(r.total as i64));
+    set(&mut al, "note", s("임계 없음 -- 숫자는 보여 주되 이 린트는 차단하지 않는다"));
+    set(&mut d, "always_loaded", Value::Object(al));
+    set(
+        &mut d,
         "ghost_policy_ids",
         match &r.ghosts {
             Ghosts::Error(e) => {
-                let mut g = PyDict::new();
-                g.set("error", s(e));
-                PyValue::List(vec![PyValue::Dict(g)])
+                let mut g = Map::new();
+                set(&mut g, "error", s(e));
+                Value::Array(vec![Value::Object(g)])
             }
-            Ghosts::Found(v) => PyValue::List(
+            Ghosts::Found(v) => Value::Array(
                 v.iter()
                     .map(|(k, files, n)| {
-                        let mut g = PyDict::new();
-                        g.set("policy_id", s(k));
-                        g.set("referenced_in", strs(files));
-                        g.set("count", PyValue::int(*n as i64));
-                        PyValue::Dict(g)
+                        let mut g = Map::new();
+                        set(&mut g, "policy_id", s(k));
+                        set(&mut g, "referenced_in", strs(files));
+                        set(&mut g, "count", Value::from(*n as i64));
+                        Value::Object(g)
                     })
                     .collect(),
             ),
         },
     );
-    let mut sr = PyDict::new();
+    let mut sr = Map::new();
     match &r.router {
-        Router::Error(e) => sr.set("error", s(e)),
+        Router::Error(e) => set(&mut sr, "error", s(e)),
         Router::Obs { skill_md_lines, dated, ref_files, ref_lines } => {
-            sr.set("skill_md_lines", PyValue::int(*skill_md_lines as i64));
-            sr.set("dated_narrative_lines", PyValue::int(*dated as i64));
-            sr.set("references_files", PyValue::int(*ref_files as i64));
-            sr.set("references_lines", PyValue::int(*ref_lines as i64));
-            sr.set("note", s("관측만 -- 줄 수·서사 비율은 합격 조건이 아니다(plan_26091210 §3.8)"));
+            set(&mut sr, "skill_md_lines", Value::from(*skill_md_lines as i64));
+            set(&mut sr, "dated_narrative_lines", Value::from(*dated as i64));
+            set(&mut sr, "references_files", Value::from(*ref_files as i64));
+            set(&mut sr, "references_lines", Value::from(*ref_lines as i64));
+            set(&mut sr, "note", s("관측만 -- 줄 수·서사 비율은 합격 조건이 아니다(plan_26091210 §3.8)"));
         }
     }
-    d.set("skill_router", PyValue::Dict(sr));
-    PyValue::Dict(d)
+    set(&mut d, "skill_router", Value::Object(sr));
+    Value::Object(d)
 }
 
 fn thousands(n: u64) -> String {
@@ -420,8 +438,7 @@ pub fn main(argv: &[String]) -> i32 {
     }
     let res = lint(&root_s);
     if a.value("--format") == Some("json") {
-        let text = to_value(&res).dumps_indented(2).ok().and_then(|t| t.to_utf8()).unwrap_or_default();
-        println!("{text}");
+        println!("{}", json::pretty(&to_value(&res)));
     } else {
         println!("{}", render(&res));
     }

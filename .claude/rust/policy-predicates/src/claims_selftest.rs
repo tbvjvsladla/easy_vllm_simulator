@@ -159,7 +159,8 @@ pub fn git_single_authority_c2_cycle(f: Tw) -> R {
 
 pub fn predicate_ROOT_SURFACE_REGISTRY_C1() -> R {
     req(tw::ROOT_REGISTRY_REL == ".claude/policies/root_registry.json", format!("등록부 경로가 옮겨졌다: {}", tw::ROOT_REGISTRY_REL))?;
-    let doc = tw::load_root_registry(&repo_root()).map_err(crash)?;
+    // c13 bridge: policy-selftest returns a serde_json Value; these predicates read a PyValue until the predicates cell (S6).
+    let doc = PyValue::from(&tw::load_root_registry(&repo_root()).map_err(crash)?);
     let mut names: Vec<String> = jlist(jget(&doc, "entries")?).iter().filter_map(|e| jget(e, "name").ok().and_then(jstr)).collect();
     names.sort();
     names.dedup();
@@ -266,7 +267,8 @@ fn field<'a>(v: &'a PyValue, path: &[&str]) -> R<&'a PyValue> {
 
 /// `topology_parity.evaluate(root)` (the owner library `role_contract::topology`).
 pub fn parity_evaluate(root: &Path) -> R<PyValue> {
-    Ok(tw::parity_evaluate(root).map_err(crash)?.3)
+    // c13 bridge (see predicate_ROOT_SURFACE_REGISTRY_C1): the verdict document crosses to PyValue here.
+    Ok(PyValue::from(&tw::parity_evaluate(root).map_err(crash)?.3))
 }
 
 fn codes(res: &PyValue) -> R<Vec<String>> {

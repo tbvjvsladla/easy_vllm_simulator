@@ -395,6 +395,37 @@ fn antipattern_inventory_rows() {
     }
 }
 
+/// The rows keep Python's `json.dumps` shape for values `serde_json::Value` cannot hold (an integer past u64 and an
+/// infinity are written as their tokens), and a constant `json.dumps` cannot write (bytes) stops the write with exit 1.
+#[test]
+fn antipattern_inventory_keeps_numbers_a_value_cannot_hold() {
+    let s = surface_repo("inventory-numbers");
+    write(
+        &s.0.join("nums.py"),
+        "BIG = 123456789012345678901234567890\nHUGE = 1e999\nSMALL = 4321\n",
+    );
+    write(&s.0.join("bytes.py"), "def f(d):\n    return d.get(\"k\", b\"v\")\n");
+    let inv = s.0.join("inv.jsonl");
+    let out = run(
+        ANTIPATTERN_REL,
+        &s.0,
+        &["--root", s.0.to_str().unwrap(), "--inventory", inv.to_str().unwrap(), "--files", "nums.py"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let body = std::fs::read_to_string(&inv).unwrap();
+    assert!(body.contains("\"value\": 123456789012345678901234567890, "), "{body}");
+    assert!(body.contains("\"value\": Infinity, "), "{body}");
+    assert!(body.contains("\"value\": 4321, "), "{body}");
+    assert!(body.lines().all(|l| l.starts_with("{\"file\": \"nums.py\", \"line\": ")), "{body}");
+    let out = run(
+        ANTIPATTERN_REL,
+        &s.0,
+        &["--root", s.0.to_str().unwrap(), "--inventory", inv.to_str().unwrap(), "--files", "bytes.py"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("is not JSON serializable"), "{}", text(&out.stderr));
+}
+
 /// closing_sequence.sh: `constitution_lint.sh --repo R` is exit 0 with the report on stdout; `--format json` prints one
 /// JSON object (`schema_version`, `verdict` = `INFO`, `duplicate_sentences`, `always_loaded`, `ghost_policy_ids`,
 /// `skill_router`); a tree without CLAUDE.md is exit 2 with nothing on stdout.

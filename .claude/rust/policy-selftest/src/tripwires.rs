@@ -5,8 +5,10 @@ use crate::antipattern;
 use crate::gitx;
 use crate::pjson::{self, JV};
 use crate::pyast::{self, CmpOp, Const, Kind, Node};
-use crate::pytext::{self, py_repr_list, py_repr_str, py_splitlines, py_strip, take_chars};
-use agent_runtime_support::pyvalue::PyValue;
+use crate::pytext::{self, py_repr_list, py_repr_str, py_splitlines, py_strip, repr_value, str_value, take_chars, truthy};
+use agent_runtime_support::json;
+use agent_runtime_support::serde_json::{self, Map, Value};
+use agent_runtime_support::value_bridge::BridgeError;
 use fancy_regex::Regex;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -408,20 +410,18 @@ fn py_eq_opt(a: &JV, b: Option<&JV>) -> bool {
 }
 
 pub fn digest_data_roles() -> R<()> {
-    use agent_runtime_support::pystr::PyStr;
-    use agent_runtime_support::pyvalue::PyDict;
     let digest = hex(&Sha256::digest(b""));
     let rel = "package/rust/checks/data/observations.json";
-    let st = |v: &str| PyValue::Str(PyStr::new(v));
-    let obj = |pairs: Vec<(&str, PyValue)>| {
-        let mut d = PyDict::new();
+    let st = |v: &str| Value::String(v.to_string());
+    let obj = |pairs: Vec<(&str, Value)>| {
+        let mut d = Map::new();
         for (k, v) in pairs {
-            d.set(k, v);
+            d.insert(k.to_string(), v);
         }
-        PyValue::Dict(d)
+        Value::Object(d)
     };
     let expected = obj(vec![("kind", st("value")), ("value", st(&digest))]);
-    let row_pairs = |exp: PyValue, args: PyValue, after: PyValue, extra: Option<(&str, PyValue)>| {
+    let row_pairs = |exp: Value, args: Value, after: Value, extra: Option<(&str, Value)>| {
         let mut v = vec![
             ("id", st("empty")),
             ("operation", st("directory_digest")),
@@ -437,9 +437,9 @@ pub fn digest_data_roles() -> R<()> {
     };
     let args0 = obj(vec![("d", st("@ROOT@"))]);
     let row = row_pairs(expected.clone(), args0.clone(), st("same"), None);
-    let dumps = |v: &PyValue| v.dumps_ascii().unwrap_or_default();
-    let check = |data: &PyValue, path: &str| digest_identity_literals(&dumps(data), path).contains(&digest);
-    let list = |v: Vec<PyValue>| PyValue::List(v);
+    let dumps = |v: &Value| json::python_default(v);
+    let check = |data: &Value, path: &str| digest_identity_literals(&dumps(data), path).contains(&digest);
+    let list = |v: Vec<Value>| Value::Array(v);
     require(!check(&list(vec![row.clone()]), rel), || "algorithm golden result was classified as tracked-file integrity metadata".into())?;
     let with_sha = row_pairs(expected.clone(), args0.clone(), st("same"), Some(("content_sha256", st(&digest))));
     require(check(&list(vec![with_sha]), rel), || "same-row integrity metadata escaped through an oracle".into())?;
@@ -704,14 +704,14 @@ impl TsScanner {
 
     pub fn new(path: PathBuf) -> R<TsScanner> {
         let out = Self::node(&path, &["--meta"], None)?;
-        let meta = agent_runtime_support::pyjson::loads(&out.text()).map_err(|e| Fail::Crash(format!("json.decoder.JSONDecodeError: {e}")))?;
-        let PyValue::Dict(d) = meta.peel() else { return Err(Fail::Crash("TypeError: meta".into())) };
-        let exempt_mark = match d.get("exempt_mark").map(|v| v.peel()) {
-            Some(PyValue::Str(s)) => s.to_utf8().unwrap_or_default(),
+        let meta: Value = serde_json::from_str(&out.text()).map_err(|e| Fail::Crash(format!("json.decoder.JSONDecodeError: {e}")))?;
+        let Value::Object(d) = &meta else { return Err(Fail::Crash("TypeError: meta".into())) };
+        let exempt_mark = match d.get("exempt_mark") {
+            Some(Value::String(s)) => s.clone(),
             _ => return Err(Fail::Crash("KeyError: 'exempt_mark'".into())),
         };
-        let max_bytes = match d.get("max_bytes").and_then(|v| v.as_plain_int()) {
-            Some(n) => n.to_string().parse().unwrap_or(0),
+        let max_bytes = match d.get("max_bytes").and_then(|v| v.as_i64()) {
+            Some(n) => n.try_into().unwrap_or(0),
             None => return Err(Fail::Crash("KeyError: 'max_bytes'".into())),
         };
         Ok(TsScanner { path, exempt_mark, max_bytes })
@@ -725,44 +725,41 @@ impl TsScanner {
             args.push(t);
         }
         let out = Self::node(&self.path, &args, Some(text.as_bytes()))?;
-        let v = agent_runtime_support::pyjson::loads(&out.text()).map_err(|e| Fail::Crash(format!("JSONDecodeError: {e}")))?;
-        let PyValue::List(items) = v.peel() else { return Err(Fail::Crash("TypeError: scan_lines".into())) };
+        let v: Value = serde_json::from_str(&out.text()).map_err(|e| Fail::Crash(format!("JSONDecodeError: {e}")))?;
+        let Value::Array(items) = &v else { return Err(Fail::Crash("TypeError: scan_lines".into())) };
         let mut res = Vec::new();
         for h in items {
-            let PyValue::Dict(d) = h.peel() else { continue };
-            let line = d.get("line").and_then(|x| x.as_plain_int()).map(|n| n.to_string().parse().unwrap_or(0)).unwrap_or(0);
-            let what = match d.get("what").map(|x| x.peel()) {
-                Some(PyValue::Str(s)) => s.to_utf8().unwrap_or_default(),
+            let Value::Object(d) = h else { continue };
+            let line = d.get("line").and_then(|x| x.as_i64()).unwrap_or(0);
+            let what = match d.get("what") {
+                Some(Value::String(s)) => s.clone(),
                 _ => String::new(),
             };
-            let exempt = matches!(d.get("exempt").map(|x| x.peel()), Some(PyValue::Bool(true)));
+            let exempt = matches!(d.get("exempt"), Some(Value::Bool(true)));
             res.push((line, what, exempt));
         }
         Ok(res)
     }
 
-    pub fn scan_files(&self, root: &Path, rels: &[String]) -> R<PyValue> {
+    pub fn scan_files(&self, root: &Path, rels: &[String]) -> R<Value> {
         let stdin: Vec<String> = rels.iter().map(|r| ps(&root.join(r))).collect();
         let out = Self::node(&self.path, &["--files-from", "-", "--json"], Some(stdin.join("\n").as_bytes()))?;
-        agent_runtime_support::pyjson::loads(&out.text()).map_err(|e| Fail::Crash(format!("JSONDecodeError: {e}")))
+        serde_json::from_str(&out.text()).map_err(|e| Fail::Crash(format!("JSONDecodeError: {e}")))
     }
 }
 
-fn list_of<'a>(v: &'a PyValue, key: &str) -> R<&'a Vec<PyValue>> {
-    match v.peel() {
-        PyValue::Dict(d) => match d.get(key).map(|x| x.peel()) {
-            Some(PyValue::List(l)) => Ok(l),
+fn list_of<'a>(v: &'a Value, key: &str) -> R<&'a Vec<Value>> {
+    match v {
+        Value::Object(d) => match d.get(key) {
+            Some(Value::Array(l)) => Ok(l),
             _ => Err(Fail::Crash(format!("KeyError: '{key}'"))),
         },
         _ => Err(Fail::Crash("TypeError: report".into())),
     }
 }
 
-fn str_of(v: &PyValue) -> String {
-    match v.peel() {
-        PyValue::Str(s) => s.to_utf8().unwrap_or_default(),
-        other => other.repr(),
-    }
+fn str_of(v: &Value) -> String {
+    str_value(v)
 }
 
 pub fn no_pii_in_deployed_artifacts(root: &Path, scanner_repo: &Path) -> R<()> {
@@ -781,10 +778,10 @@ pub fn no_pii_in_deployed_artifacts(root: &Path, scanner_repo: &Path) -> R<()> {
     }
     let mut offenders = Vec::new();
     for h in list_of(&report, "hits")? {
-        let PyValue::Dict(d) = h.peel() else { continue };
+        let Value::Object(d) = h else { continue };
         let path = d.get("path").map(str_of).unwrap_or_default();
         let rel = Path::new(&path).strip_prefix(root).map(ps).unwrap_or(path.clone());
-        let line = d.get("line").map(|x| x.repr()).unwrap_or_default();
+        let line = d.get("line").map(repr_value).unwrap_or_default();
         let what = d.get("what").map(str_of).unwrap_or_default();
         offenders.push(format!("{rel}:{line}:{what}"));
     }
@@ -810,13 +807,12 @@ pub fn no_revived_antipatterns(root: &Path) -> R<()> {
 }
 
 // ───────────────────────────────────────────── ⑦ root registry
-pub fn load_root_registry(root: &Path) -> R<PyValue> {
+pub fn load_root_registry(root: &Path) -> R<Value> {
     let path = root.join(ROOT_REGISTRY_REL);
     require(path.is_file(), || format!("root registry missing -- tripwire7 has no authority to compare against: {}", ps(&path)))?;
     let bytes = std::fs::read(&path).map_err(|e| Fail::Selftest(format!("root registry unreadable: {e}")))?;
-    let text = agent_runtime_support::pyjson::decode_file_text(&bytes).map_err(|e| Fail::Selftest(format!("root registry unreadable: {e}")))?;
-    let doc = agent_runtime_support::pyjson::loads_text(&text).map_err(|e| Fail::Selftest(format!("root registry unreadable: {e}")))?;
-    let ok = matches!(doc.peel(), PyValue::Dict(d) if matches!(d.get("entries").map(|x| x.peel()), Some(PyValue::List(_))));
+    let doc: Value = serde_json::from_slice(&bytes).map_err(|e| Fail::Selftest(format!("root registry unreadable: {e}")))?;
+    let ok = matches!(&doc, Value::Object(d) if matches!(d.get("entries"), Some(Value::Array(_))));
     require(ok, || "root registry must carry an `entries` list".into())?;
     Ok(doc)
 }
@@ -825,9 +821,9 @@ pub fn root_names_of(paths: &[String]) -> BTreeSet<String> {
     paths.iter().filter(|r| !r.is_empty()).map(|r| r.split('/').next().unwrap().to_string()).collect()
 }
 
-fn dict_str(d: &agent_runtime_support::pyvalue::PyDict, k: &str) -> Option<String> {
-    match d.get(k).map(|v| v.peel()) {
-        Some(PyValue::Str(s)) => s.to_utf8(),
+fn dict_str(d: &Map<String, Value>, k: &str) -> Option<String> {
+    match d.get(k) {
+        Some(Value::String(s)) => Some(s.clone()),
         _ => None,
     }
 }
@@ -837,11 +833,11 @@ pub fn root_surface_registry(root: &Path) -> R<()> {
         return Ok(());
     }
     let doc = load_root_registry(root)?;
-    let PyValue::Dict(d) = doc.peel() else { unreachable!() };
-    let PyValue::List(entries) = d.get("entries").unwrap().peel() else { unreachable!() };
+    let Value::Object(d) = &doc else { unreachable!() };
+    let Value::Array(entries) = d.get("entries").unwrap() else { unreachable!() };
     let mut declared: Vec<(String, Option<String>)> = Vec::new();
     for e in entries {
-        if let PyValue::Dict(ed) = e.peel() {
+        if let Value::Object(ed) = e {
             if let Some(n) = dict_str(ed, "name") {
                 let g = dict_str(ed, "git");
                 match declared.iter_mut().find(|(x, _)| *x == n) {
@@ -870,9 +866,9 @@ pub fn root_surface_registry(root: &Path) -> R<()> {
         format!("registry declares these root entries tracked but the index has none: {}", py_repr_list(&vanished))
     })?;
     let mut tombstoned = Vec::new();
-    if let Some(PyValue::List(ts)) = d.get("tombstones").map(|x| x.peel()) {
+    if let Some(Value::Array(ts)) = d.get("tombstones") {
         for t in ts {
-            let PyValue::Dict(td) = t.peel() else { continue };
+            let Value::Object(td) = t else { continue };
             let Some(name) = dict_str(td, "name") else { continue };
             let retired = td.get("retired_utc").map(|v| str_of(v)).unwrap_or_else(|| "None".into());
             let succ = td.get("successor").map(|v| str_of(v)).unwrap_or_else(|| "None".into());
@@ -952,18 +948,20 @@ pub fn vocabulary_offenders(root: &Path) -> Vec<String> {
 }
 
 /// The four-way parity verdict document of the owner library (`topology_parity.evaluate(root)`).
-pub fn parity_evaluate(root: &Path) -> R<(String, Vec<String>, Vec<String>, PyValue)> {
+pub fn parity_evaluate(root: &Path) -> R<(String, Vec<String>, Vec<String>, Value)> {
     use std::os::unix::ffi::OsStrExt;
-    let res = role_contract::topology::evaluate(root.as_os_str().as_bytes(), None)
+    let py = role_contract::topology::evaluate(root.as_os_str().as_bytes(), None)
         .map_err(|c| Fail::Crash(format!("{}: {}", c.class, c.message.to_utf8().unwrap_or_default())))?;
-    let PyValue::Dict(d) = res.peel() else { return Err(Fail::Crash("TypeError: parity".into())) };
+    // role-contract (S2) still returns its PyValue; the verdict document crosses to a Value here and nowhere else.
+    let res = Value::try_from(&py).map_err(|e: BridgeError| Fail::Crash(format!("parity verdict is not JSON-shaped: {e}")))?;
+    let Value::Object(d) = &res else { return Err(Fail::Crash("TypeError: parity".into())) };
     let verdict = d.get("verdict").map(str_of).unwrap_or_default();
-    let codes = match d.get("reason_codes").map(|x| x.peel()) {
-        Some(PyValue::List(l)) => l.iter().map(str_of).collect(),
+    let codes = match d.get("reason_codes") {
+        Some(Value::Array(l)) => l.iter().map(str_of).collect(),
         _ => vec![],
     };
-    let reasons = match d.get("reasons").map(|x| x.peel()) {
-        Some(PyValue::List(l)) => l.iter().map(str_of).collect(),
+    let reasons = match d.get("reasons") {
+        Some(Value::Array(l)) => l.iter().map(str_of).collect(),
         _ => vec![],
     };
     Ok((verdict, codes, reasons, res.clone()))
@@ -1101,26 +1099,26 @@ pub fn base_skill_edge_violations(root: &Path) -> R<Vec<String>> {
         return Ok(vec![format!("{BASE_SKILL_EDGES_REL} 부재 — 기초층→스킬 간선의 닫힌 목록이 없다")]);
     }
     let text = String::from_utf8(std::fs::read(&lp).unwrap_or_default()).map_err(|_| Fail::Crash("UnicodeDecodeError".into()))?;
-    let data = agent_runtime_support::pyjson::loads(&text).map_err(|e| Fail::Crash(format!("json.decoder.JSONDecodeError: {e}")))?;
+    let data: Value = serde_json::from_str(&text).map_err(|e| Fail::Crash(format!("json.decoder.JSONDecodeError: {e}")))?;
     let mut listed: BTreeSet<(Option<String>, Option<String>)> = BTreeSet::new();
     let mut problems = Vec::new();
-    let edges = match data.peel() {
-        PyValue::Dict(d) => match d.get("edges").map(|x| x.peel()) {
-            Some(PyValue::List(l)) => l.clone(),
+    let edges = match &data {
+        Value::Object(d) => match d.get("edges") {
+            Some(Value::Array(l)) => l.clone(),
             None => vec![],
             _ => return Err(Fail::Crash("TypeError: edges".into())),
         },
         _ => return Err(Fail::Crash("AttributeError: 'list' object has no attribute 'get'".into())),
     };
     for row in &edges {
-        let PyValue::Dict(rd) = row.peel() else { return Err(Fail::Crash("AttributeError: row".into())) };
+        let Value::Object(rd) = row else { return Err(Fail::Crash("AttributeError: row".into())) };
         let key = (dict_str(rd, "caller"), dict_str(rd, "callee"));
         let phase = dict_str(rd, "phase");
-        let reason_ok = match rd.get("reason").map(|v| v.peel()) {
-            None | Some(PyValue::None) => false,
+        let reason_ok = match rd.get("reason") {
+            None | Some(Value::Null) => false,
             Some(v) => {
-                let t = if let PyValue::Str(s) = v { s.to_utf8().unwrap_or_default() } else { v.repr() };
-                !py_strip(&t).is_empty() && v.is_truthy()
+                let t = str_value(v);
+                !py_strip(&t).is_empty() && truthy(v)
             }
         };
         if !matches!(phase.as_deref(), Some("runtime_operational") | Some("verification_plane")) || !reason_ok {
