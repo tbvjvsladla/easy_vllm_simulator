@@ -3,7 +3,8 @@
 //!   * the real tree: every clause passes;
 //!   * negative controls: one mutation per clause, applied to a copy of the tracked tree (Rust build outputs linked in),
 //!     makes exactly that clause fail with the asserted `<Class>: <message>` prefix.
-//! One sequential test: the predicates read the repository root from `POLICY_PREDICATES_REPO`.
+//! `tf_clauses` is one sequential test: the predicates read the repository root from `POLICY_PREDICATES_REPO`. The ledger-key pin
+//! test calls no predicate and reads files by the manifest-relative `repo()`, so it runs beside it safely.
 use policy_predicates::claims::{self, Impl};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -107,6 +108,33 @@ const MUTATIONS: [(&str, &str, &str, &str, &str); 13] = [
      "\"hint_targets\": [],", "\"hint_targets\": [{\"node_id\": \"main\"}],",
      "PredicateFailure: 뼈대가 무너졌다"),
 ];
+
+/// The closed key list that ENV_SECRET_KEY_LEDGER C2 (h6 protected) names, pinned here as this test's own literal. Neither the
+/// constant nor the registry sentence is read to build it, so changing the list needs a change in both places.
+const ENV_CLAUSE_CLOSED_KEYS: [&str; 3] = ["GITHUB_TOKEN", "HF_TOKEN", "HINT_CLONE_DIR"];
+
+/// Pins `ENV_SECRET_LEDGER_KEYS` and the template to the clause's closed key list. The predicate `ENV_SECRET_KEY_LEDGER.C2` judges the
+/// template and every reader of envs/.env against that constant; this test is the other half, tying the constant to the clause. It does
+/// not call the predicate (that would race `tf_clauses`, which swaps `POLICY_PREDICATES_REPO`); the readers' union is covered by the
+/// predicate's equality with the constant, which holds for the pinned set once this test passes.
+#[test]
+fn env_ledger_keys_constant_equals_the_clause_closed_list() {
+    use std::collections::BTreeSet;
+    let pinned: BTreeSet<&str> = ENV_CLAUSE_CLOSED_KEYS.iter().copied().collect();
+    let constant: BTreeSet<&str> = policy_predicates::claims_tf::ENV_SECRET_LEDGER_KEYS.iter().copied().collect();
+    assert_eq!(constant, pinned, "ENV_SECRET_LEDGER_KEYS differs from the three keys ENV_SECRET_KEY_LEDGER.C2 names");
+
+    let template = std::fs::read_to_string(repo().join("envs/.env.example")).unwrap();
+    let template_keys: Vec<&str> = template
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.split('=').next().unwrap_or("").trim())
+        .collect();
+    assert!(!template_keys.is_empty(), "envs/.env.example names no key");
+    let outside: Vec<&&str> = template_keys.iter().filter(|k| !pinned.contains(**k)).collect();
+    assert!(outside.is_empty(), "envs/.env.example names keys outside the clause's closed list: {outside:?}");
+}
 
 #[test]
 fn tf_clauses() {

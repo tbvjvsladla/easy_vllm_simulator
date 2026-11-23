@@ -861,6 +861,7 @@ pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C4() -> R {
 // plan_26112012 #4 (K1, h56; wording h85). C1 and C3 live in claims_hint.rs (the sync and hint-crate edges of that module, tripwire ⑨).
 
 /// The closed ledger of the workspace secret file envs/.env (ENV_SECRET_KEY_LEDGER C2): a new key needs a revised plan and HITL.
+/// `env_ledger_keys_constant_equals_the_clause_closed_list` pins this list to the clause's three keys.
 pub const ENV_SECRET_LEDGER_KEYS: [&str; 3] = ["GITHUB_TOKEN", "HF_TOKEN", "HINT_CLONE_DIR"];
 
 /// Test planes of the harness sources: check and self-test code, parity data, and this crate (its fixtures write keys on purpose).
