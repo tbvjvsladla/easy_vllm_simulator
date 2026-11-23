@@ -357,6 +357,7 @@ name = "policy-audit"
 version = "0.1.0"
 dependencies = [
  "agent-runtime-support",
+ "clap",
  "fancy-regex",
  "libc",
  "upstream-runtime",

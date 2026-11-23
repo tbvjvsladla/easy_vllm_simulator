@@ -1,9 +1,7 @@
-//! `policy-audit`: the Rust port of `.claude/policies/runtime/policy_registry.py` (registry validator/auditor) and
-//! `.claude/policies/runtime/harness_verify.py` (the three-stage completion gate). See README.md for the public API other
-//! packages use.
+//! `policy-audit`: the registry validator/auditor (`.claude/policies/runtime/policy_registry.sh`) and the three-stage
+//! completion gate (`.claude/policies/runtime/harness_verify.sh`). See README.md for the public API other packages use.
 
 pub mod arch;
-pub mod argparse;
 pub mod cli;
 pub mod harness;
 pub mod pathutil;

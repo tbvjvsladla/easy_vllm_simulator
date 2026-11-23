@@ -99,6 +99,6 @@ fn the_retired_as_of_option_is_a_usage_error() {
     for args in [&["--as-of", "2026-01-15"][..], &["--as-of=2026-01-15"][..]] {
         let (rc, out, err, log) = run(&t, args, &[]);
         assert_eq!((rc, out.as_str(), log.as_str()), (2, "", ""), "{args:?}: {err}");
-        assert!(err.contains("error: unrecognized arguments: --as-of"), "{args:?}: {err}");
+        assert!(err.contains("--as-of"), "{args:?}: the usage error names the option: {err}");
     }
 }

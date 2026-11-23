@@ -8,8 +8,8 @@ Rust port of `.claude/policies/runtime/policy_registry.py` (the registry validat
 | `policy_registry.py verify / check-removal / --self-test` | `policy_registry` | `.claude/policies/runtime/policy_registry.sh` |
 | `harness_verify.py` | `harness_verify` | `.claude/policies/runtime/harness_verify.sh` |
 
-The launchers start the node-built release binary directly (`exec -a <same dir>/<name>.sh`: the argparse `prog` text names the
-launcher and the repository root is derived from the same directory); a missing binary is exit 2 with the build command
+The launchers start the node-built release binary directly (`exec -a <same dir>/<name>.sh`: the repository root is derived
+from that directory; the program name in help is a constant, never argv0); a missing binary is exit 2 with the build command
 (`bash .claude/skills/terraforming_node/scripts/build_rust_packages.sh`). There is no Python fallback. `POLICY_REGISTRY_BIN` /
 `HARNESS_VERIFY_BIN` override the binary path (used by the checks).
 
@@ -28,6 +28,15 @@ launcher and the repository root is derived from the same directory); a missing 
 - No date rule, and no verdict reads the clock (h20, 2026-11-19): the review-cycle state machine, the 90-day rules, the date-chronology rules and
   `--as-of` are gone; the registry fields they read (`added_at`, `last_reproduced`, `review`) left the schema (v3).
 - `registry::policies_of(doc)` = `[p for p in doc["policies"] if isinstance(p, dict)]`
+
+## Command lines
+
+Both programs parse with `clap` 4.6.7 (builder API, no derive): `--opt value` and `--opt=value`, the last of a repeated
+option wins, no abbreviations, `-h`/`--help` on stdout with exit 0 (`--help` adds the long description). A
+`policy_registry` usage error is the `CLI_USAGE_ERROR` envelope on stdout with exit 2 (the message is clap's first line,
+`cli::usage_message`); a `harness_verify` usage error is clap's message on stderr with exit 2 and no stage run.
+`--self-test` is an option of `policy_registry` itself (`verify --self-test` is a usage error). No subcommand and no
+`--self-test` is the `CLI_USAGE_ERROR` envelope too.
 
 ## Behaviour notes
 
@@ -76,6 +85,8 @@ launcher and the repository root is derived from the same directory); a missing 
   cases whose output changed when the date rules and `--as-of` were removed, and the cases added after that, are
   recorded from the Rust launchers (`checks/run_case.sh <case dir> <out dir> rust`).
   Fixtures are git repos built from commit `b1f3563e`'s blobs or literal text (helpers in `checks/fixture_lib.sh`).
+  The help cases and the usage-error cases record argparse's wording; since the clap switch only their texts differ
+  (exit codes and envelope fields are unchanged and fixed by `caller_contract`), so they fail and are retirement candidates.
 - `schema_v3_checks` — the tracked schema accepts the tracked registry (version 4) and refuses the version-2 fields
   `added_at`, `last_reproduced`, `review` and `schema_version` 2.
 - `evidence_kinds_checks` — contract tests of the version-4 evidence shape (accepted/refused non-file evidence, admitted
@@ -84,6 +95,8 @@ launcher and the repository root is derived from the same directory); a missing 
 - `citations_golden` — `scan_policy_citations` / `citation_violations` vs. `checks/data/citations.json`
   (frozen — capture tool retired).
 - `harness_checks` — stage order / exit-code mapping with fake stage launchers.
+- `caller_contract` — what the callers rely on: help exit 0, usage errors exit 2 (the envelope's keys for
+  `policy_registry`), `--opt=value`, the last repeat, `--self-test` position, and every caller's command shape.
 
 The assertion-id and citation goldens are frozen captures: their capture tools were retired with the Python originals
 (plan_26111717 R1, 28556136). The checks never run Python.

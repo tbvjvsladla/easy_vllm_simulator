@@ -1,9 +1,8 @@
-policy_registry.sh -- stdlib-only validator/auditor for .claude/policies/registry.yaml
+policy_registry.sh -- validator/auditor for .claude/policies/registry.yaml
 (plan_26072506 Phase 4, review-cycle2 remediation -- subagent-summary-0/1-20260725_213652).
 
-`registry.yaml` is plain JSON text (a valid YAML 1.2 subset) -- this module, and every consumer
-in this repo, parses it with the stdlib `json` module only. PyYAML is not a dependency anywhere
-in this project.
+`registry.yaml` is plain JSON text (a valid YAML 1.2 subset) -- this program, and every consumer
+in this repo, parses it as JSON; no YAML parser reads it.
 
 Design (cycle2):
   - Schema-shape validation reuses the sibling completion_gate.sh generic Draft-07-subset
@@ -68,12 +67,12 @@ Design (cycle2):
     must be of a kind its clause admits, and the dedicated predicate is required only of a
     clause that admits `predicate` -- also when the clause rests on non-file evidence only
     and so has no claim_bindings key.
-  - CLI hardening (cycle2 fix): every JSON file this module reads (registry, schema, evidence
-    manifest, removal artifact) goes through one safe loader that catches OSError, UnicodeError,
-    and json.JSONDecodeError, and validates the parsed root is a JSON object (dict) before any
-    `.get()` call touches it -- cycle1's `verify`/`check-removal` let invalid UTF-8, malformed
-    JSON, missing files, and array roots raise uncaught Python tracebacks with process exit 1,
-    contradicting this module's own documented exit-2 invalid-input contract.
+  - CLI hardening (cycle2 fix): every JSON file this program reads (registry, schema, claim
+    bindings, removal artifact) goes through one safe loader that turns an unreadable file,
+    invalid UTF-8 or malformed JSON into a violation and requires the parsed root to be a JSON
+    object before any field of it is read -- cycle1's `verify`/`check-removal` ended with exit 1
+    on invalid UTF-8, malformed JSON, missing files and array roots, contradicting the documented
+    exit-2 invalid-input contract.
   - `policy:<ID>` citation scanning (cycle2 fix): the broad-capture regex now (a) requires a
     non-word-character boundary before the literal `policy:` so an embedded token like
     `xpolicy:BAD-ID` is correctly NOT recognized as a citation attempt at all (cycle1 falsely
@@ -86,7 +85,7 @@ Design (cycle2):
     still what gets reported, so a case like `policy:ALSO_BAD-ID!` is not silently "fixed" by
     punctuation-stripping into something that looks valid.
 
-Usage:
+Examples:
     bash .claude/policies/runtime/policy_registry.sh verify [--registry <path>] [--schema <path>]
         [--claim-bindings <path>] [--repo-root <path>]
     bash .claude/policies/runtime/policy_registry.sh check-removal --policy-id <ID>
@@ -94,17 +93,14 @@ Usage:
     bash .claude/policies/runtime/policy_registry.sh --self-test
 
 --claim-bindings defaults to <repo-root>/.claude/policies/claim_bindings.json (repo-root-
-relative -- NOT this script's own fixed location, unlike --registry/--schema) -- see
-_load_inputs_or_emit's docstring.
+relative -- NOT this checkout's own fixed location, unlike --registry/--schema).
 
 Exit codes (both subcommands):
     0  clean -- zero violations
     1  policy-block -- input was well-formed but carries one or more lifecycle/evidence/
        structural/removal-eligibility violations
     2  invalid-input -- malformed JSON / missing file / invalid UTF-8 / non-object root /
-       schema-shape violation / unknown --policy-id
+       schema-shape violation / unknown --policy-id / command-line usage error (CLI_USAGE_ERROR)
 
-Every invocation emits exactly one stable JSON envelope to stdout and calls sys.exit with the
-JSON body's own `exit_code` -- no bare Python traceback is ever the process's final output.
-
-No third-party dependencies (stdlib only).
+Every invocation but help emits exactly one stable JSON envelope to stdout and exits with the
+envelope's own `exit_code`.
