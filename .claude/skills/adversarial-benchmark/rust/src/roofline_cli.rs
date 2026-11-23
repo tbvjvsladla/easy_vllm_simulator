@@ -215,19 +215,15 @@ fn run_aggregate(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     }
 }
 
-/// `yaml-load PATH`: what `yaml.safe_load(open(PATH, encoding="utf-8"))` returns, as its `repr`, or the exception as
-/// `Class: message` (exit 1). A transport for differential tests of the YAML reader; not used by the programs.
+/// `yaml-load PATH`: what the common YAML reader (`agent_runtime_support::yaml`) returns for the file, as compact JSON, or the
+/// failure as `YAMLError: message` (exit 1). A transport for contract tests of the reader; not used by the programs.
 fn run_yaml_load(path: &PyStr, io: &mut Streams<'_>) -> i32 {
     let path = path.clone();
     let outcome = on_large_stack(move || -> Result<String, String> {
         let bytes = crate::cli::read_path(&path)?;
-        match crate::pyyaml::safe_load(&bytes, &path) {
-            Ok(value) => Ok(value.repr()),
-            Err(error) => Err(format!(
-                "{}: {}",
-                error.class,
-                error.message.to_utf8().unwrap_or_default()
-            )),
+        match agent_runtime_support::yaml::from_slice(&bytes) {
+            Ok(value) => Ok(value.to_string()),
+            Err(error) => Err(format!("YAMLError: {error}")),
         }
     });
     match outcome {
@@ -242,33 +238,23 @@ fn run_yaml_load(path: &PyStr, io: &mut Streams<'_>) -> i32 {
     }
 }
 
-/// `yaml-depth PATH`: the deepest Python stack the original's `yaml.safe_load` reaches for the document (`safe_load` = 1),
-/// the calls it makes while composing, and the result as `yaml-load` prints it - read without any recursion limit. A
-/// transport for comparing the port's call structure with the original's; not used by the programs.
+/// `yaml-depth PATH`: whether the common YAML reader takes the document within its nesting limit
+/// ([`agent_runtime_support::yaml::MAX_DEPTH`]), as one JSON object `{"limit": n, "within_limit": bool, "message": text}`
+/// (`message` is empty when the document reads). A transport for contract tests of the limit; not used by the programs.
 fn run_yaml_depth(path: &PyStr, io: &mut Streams<'_>) -> i32 {
     let path = path.clone();
     let outcome = on_large_stack(move || -> Result<String, String> {
         let bytes = crate::cli::read_path(&path)?;
-        let probe = crate::pyyaml::probe(&bytes, &path);
-        let result = match &probe.result {
-            Ok(value) => value.repr(),
-            Err(error) => format!(
-                "{}: {}",
-                error.class,
-                error.message.to_utf8().unwrap_or_default()
-            ),
+        let (within_limit, message) = match agent_runtime_support::yaml::from_slice(&bytes) {
+            Ok(_) => (true, String::new()),
+            Err(error) => (false, error.to_string()),
         };
-        let calls: Vec<String> = probe
-            .trace
-            .iter()
-            .map(|(depth, name)| format!("[{depth},\"{name}\"]"))
-            .collect();
-        Ok(format!(
-            "{{\"max\": {}, \"calls\": [{}], \"result\": {}}}",
-            probe.peak,
-            calls.join(","),
-            quoted(&result)
-        ))
+        Ok(agent_runtime_support::serde_json::json!({
+            "limit": agent_runtime_support::yaml::MAX_DEPTH,
+            "within_limit": within_limit,
+            "message": message,
+        })
+        .to_string())
     });
     match outcome {
         Ok(text) | Err(text) => match io.print(&PyStr::new(&text)) {
@@ -276,11 +262,4 @@ fn run_yaml_depth(path: &PyStr, io: &mut Streams<'_>) -> i32 {
             Err(failure) => print_failed(io, &failure, ""),
         },
     }
-}
-
-/// `result` as a JSON string literal with ASCII-only text.
-fn quoted(text: &str) -> String {
-    let mut out = PyStr::default();
-    PyStr::new(text).write_json(&mut out, true);
-    out.to_utf8().unwrap_or_default()
 }

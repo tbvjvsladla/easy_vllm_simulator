@@ -8,10 +8,14 @@
 
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{nan_object, DictKey, Opaque, PyDict, PyValue, Typed};
-use agent_runtime_support::pyyaml::{dict_key, safe_load_text};
+use agent_runtime_support::pydyn::dict_key;
 use num_bigint::{BigInt, Sign};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+/// The decode error of a `date`/`datetime` wire value: the YAML reader has no timestamp type, so the bridge cannot rebuild one and answers
+/// `unsupported` (see `manifest_contract_bridge::serve`).
+pub const TIMESTAMP_UNSUPPORTED: &str = "a date or datetime value is not carried by the YAML reader";
 
 pub fn tagged(tag: &str) -> PyDict {
     let mut dict = PyDict::new();
@@ -241,7 +245,8 @@ impl Decoder {
                     let value = self.decode(&pair[1])?;
                     let key = match key.peel() {
                         PyValue::Str(text) => DictKey::Str(text.clone()),
-                        _ => dict_key(&key, nan_origin(&key, index)),
+                        _ => dict_key(&key, nan_origin(&key, index))
+                            .map_err(|failure| failure.message.to_utf8().unwrap_or_default())?,
                     };
                     map.insert_key(key, value);
                 }
@@ -272,23 +277,7 @@ impl Decoder {
             }
             "date" | "datetime" => {
                 let iso = text_of(field(wire, "iso")?)?;
-                let loaded = safe_load_text(&PyStr::new(&iso), 0).map_err(|error| {
-                    format!(
-                        "timestamp {iso:?}: {}",
-                        error.message.to_utf8().unwrap_or_default()
-                    )
-                })?;
-                match loaded.peel() {
-                    PyValue::Opaque(opaque)
-                        if matches!(
-                            (&opaque.typed, tag.as_str()),
-                            (Typed::Date(_), "date") | (Typed::DateTime(_), "datetime")
-                        ) =>
-                    {
-                        loaded.clone()
-                    }
-                    _ => return Err(format!("{iso:?} is not a {tag}")),
-                }
+                return Err(format!("{TIMESTAMP_UNSUPPORTED} ({tag} {iso:?})"));
             }
             "ref" => {
                 let id = int_of(field(wire, "id")?)?;

@@ -593,6 +593,39 @@ fn run_manifest_inner(yaml: &str, json: bool) -> role_contract::manifest_gate_cl
 
 const VALID: &str = "terraforming: {complete: true, branch_verified: true}\ntopology: single\ngpus_per_node: 1\nmodel_source: managed\n";
 
+/// Contract of the common YAML reader (`agent_runtime_support::yaml`, YAML 1.2 core) as the manifest gate sees it: what PyYAML
+/// turned into timestamps, bytes, sets, cycles, NaNs and duplicate-key overwrites is either plain text or a parse failure
+/// (exit 2, `manifest 파싱 실패`). These replace the PyYAML-object recordings that the reader no longer produces.
+#[test]
+fn a_manifest_the_reader_cannot_hold_is_a_parse_failure_with_exit_2() {
+    let refused = [
+        format!("{VALID}nodes: [{{role: !!binary aGk=}}]\n"),
+        format!("{VALID}x: !!set {{a, b}}\n"),
+        format!("{VALID}x: !!omap [a: 1]\n"),
+        format!("{VALID}x: !!python/object/apply:os.system [echo]\n"),
+        format!("{VALID}gpus_per_node: .nan\n"),
+        format!("{VALID}x: .inf\n"),
+        format!("{VALID}topology: multi\n"),
+        format!("{VALID}custom_model_paths: &d {{a: *d}}\n"),
+        format!("{VALID}? [1, 2]\n: x\n"),
+        format!("{VALID}---\nb: 2\n"),
+        format!("{VALID}nodes: [\n"),
+    ];
+    for yaml in &refused {
+        let answer = run_manifest(yaml, false);
+        let stderr = answer.stderr.as_ref().and_then(|text| text.to_utf8()).unwrap_or_default();
+        assert_eq!(answer.status, 2, "{yaml:?}: {stderr}");
+        assert!(stderr.starts_with("manifest 파싱 실패: "), "{yaml:?}: {stderr}");
+    }
+}
+
+#[test]
+fn a_date_is_text_for_the_gate_and_for_json() {
+    let yaml = format!("{VALID}nodes: [{{role: 2026-11-08}}]\ncustom_model_paths: {{2026-11-08: x}}\n");
+    assert_eq!(run_manifest(&yaml, false).status, 0);
+    assert_eq!(run_manifest(&yaml, true).status, 0);
+}
+
 #[test]
 fn a_date_role_is_valid_for_the_gate_and_refused_by_json_as_a_value() {
     // The nodes list prints the date as a VALUE before the effective_model_source keys are reached (captured X06).

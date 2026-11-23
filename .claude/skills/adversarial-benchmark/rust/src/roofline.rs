@@ -770,15 +770,9 @@ pub fn run(options: &RooflineOptions) -> RooflineRun {
 /// `yaml.safe_load(open(path, encoding="utf-8")) or {}`.
 fn load_manifest(path: &PyStr) -> Result<PyValue, PyException> {
     let bytes = read_file(path)?;
-    let document = crate::pyyaml::safe_load(&bytes, path).map_err(|error| {
-        PyException::new(
-            error.class,
-            error
-                .message
-                .to_utf8()
-                .unwrap_or_else(|| error.message.repr()),
-        )
-    })?;
+    let document = agent_runtime_support::yaml::from_slice(&bytes)
+        .map(|value| PyValue::from(&value))
+        .map_err(|error| PyException::new("YAMLError", error.to_string()))?;
     Ok(if document.is_truthy() {
         document
     } else {

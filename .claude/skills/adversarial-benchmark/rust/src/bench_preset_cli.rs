@@ -18,7 +18,7 @@ use crate::argv::{
 };
 use crate::bench_preset::{
     self, load_preset, parse_knob_reasons, parse_pins, preset_error, repo_root_from_environment,
-    resolve, serving_caps, shell_text, CallDepth, ResolveArguments, SkillDir, BINDINGS_REL,
+    resolve, serving_caps, shell_text, ResolveArguments, SkillDir, BINDINGS_REL,
     DEFAULT_PRESET, FULL_BENCH, KNOB_SPECS, REPEAT_KIND,
 };
 use crate::bench_preset_selftest::run_self_test;
@@ -363,7 +363,7 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<Vec<PyStr>, Failure> 
     match command {
         Command::Validate(matches) => {
             let preset = text_value(matches, arg::validate::PRESET);
-            let loaded = load_preset(&preset, &runtime.skill_dir, CallDepth::PRESET_COMMAND)?;
+            let loaded = load_preset(&preset, &runtime.skill_dir)?;
             Ok(vec![cat!("[bench_preset] OK — ", loaded.path)])
         }
         Command::Default(matches) => default_line(matches, runtime),
@@ -373,7 +373,7 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<Vec<PyStr>, Failure> 
 
 fn default_line(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Failure> {
     let preset = text_value(matches, arg::default::PRESET);
-    let loaded = load_preset(&preset, &runtime.skill_dir, CallDepth::PRESET_COMMAND)?;
+    let loaded = load_preset(&preset, &runtime.skill_dir)?;
     let knob = matches
         .value(arg::default::KNOB)
         .cloned()
@@ -464,7 +464,7 @@ fn resolve_lines(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Fai
         )));
     }
     let preset = text_value(matches, option::PRESET);
-    let loaded = load_preset(&preset, &runtime.skill_dir, CallDepth::RESOLVE_COMMAND)?;
+    let loaded = load_preset(&preset, &runtime.skill_dir)?;
     let name = if preset.is_truthy() {
         preset.clone()
     } else {

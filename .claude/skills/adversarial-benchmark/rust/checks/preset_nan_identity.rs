@@ -1,27 +1,22 @@
 //! Which Python object a NaN is. CPython's `in`, dict lookup and container equality ask "same object?" before `==`,
 //! so a NaN two places share is found again although `nan != nan`. The observations below were made on the original
-//! interpreter (3.12.3, PyYAML 6.0.3) and frozen: `json.loads('[NaN,NaN]')` holds one object, shared with every other
-//! JSON load and different from YAML's; YAML `.nan` is one object for the process (`SafeConstructor.nan_value`), while
-//! `!!float nan` builds one per node (an alias reuses it); the numeric `==` of two NaNs stays false.
+//! interpreter (3.12.3) and frozen: `json.loads('[NaN,NaN]')` holds one object, shared with every other JSON load; the
+//! numeric `==` of two NaNs stays false. The YAML reader (`agent_runtime_support::yaml`) refuses `.nan`, so a YAML
+//! document never brings a NaN object: that refusal is the contract checked last.
 //!
 //! The identity is the object itself (an `Arc` carried as `PyValue::Shared`), not a number inside the float, so these
 //! checks need no count of loads or nodes: separate objects are separate allocations whatever their number.
 
+use agent_runtime_support::yaml;
 use sweep_stop::pyjson::{loads, loads_objects};
 use sweep_stop::pysort::{py_eq, same_or_eq};
-use sweep_stop::pystr::PyStr;
 use sweep_stop::pyvalue::{nan_object, same_nan_object, PyValue};
-use sweep_stop::pyyaml::{safe_load, safe_load_text};
 
 fn items(value: &PyValue) -> Vec<PyValue> {
     match value.peel() {
         PyValue::List(items) => items.clone(),
         other => panic!("not a list: {}", other.type_name()),
     }
-}
-
-fn yaml(text: &str) -> Vec<PyValue> {
-    items(&safe_load_text(&PyStr::new(text), 1).expect("YAML loads"))
 }
 
 #[test]
@@ -55,42 +50,20 @@ fn the_plain_decoder_keeps_plain_floats_for_its_readers() {
         "readers that match on Float see Float"
     );
     assert!(!same_nan_object(&plain[0], &plain[1]) && !same_or_eq(&plain[0], &plain[1]));
-    let file_mode = items(&safe_load(b"[.nan]", &PyStr::new("m.yaml")).unwrap());
-    assert!(
-        matches!(file_mode[0], PyValue::Float(number) if number.is_nan()),
-        "a YAML file load keeps plain floats too"
-    );
 }
 
 #[test]
-fn yaml_nan_origins_are_kept_apart() {
-    let all = yaml("[.nan, .NaN, !!float nan, !!float nan, &n !!float nan, *n]");
-    assert!(same_nan_object(&all[0], &all[1]), ".nan is one object");
-    assert!(
-        !same_nan_object(&all[2], &all[3]),
-        "two `!!float nan` nodes are two objects"
-    );
-    assert!(
-        same_nan_object(&all[4], &all[5]),
-        "an alias reuses its node's object"
-    );
-    assert!(!same_nan_object(&all[0], &all[2]));
-    let again = yaml("[.nan]");
-    assert!(
-        same_nan_object(&all[0], &again[0]),
-        ".nan is the same object across loads"
-    );
-    let fresh = yaml("[!!float nan]");
-    assert!(
-        !same_nan_object(&all[2], &fresh[0]),
-        "nodes of different documents are different objects"
-    );
-    let json = items(&loads_objects("[NaN]").unwrap());
-    assert!(
-        !same_nan_object(&json[0], &all[0]),
-        "JSON's NaN is not YAML's"
-    );
-    assert!(!same_or_eq(&all[2], &all[3]) && !py_eq(&all[2], &all[2]));
+fn the_yaml_reader_refuses_nan_and_infinity() {
+    for text in [
+        "[.nan]",
+        "[.NaN]",
+        "[.inf]",
+        "[-.inf]",
+        "[!!float nan]",
+        "a: .nan\n",
+    ] {
+        assert!(yaml::from_str(text).is_err(), "{text:?} must be refused");
+    }
 }
 
 #[test]

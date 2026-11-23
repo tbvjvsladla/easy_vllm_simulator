@@ -1643,10 +1643,10 @@ fn declared_target_gmu(ctx: &Ctx, cfg: &Path) -> R<(Option<f64>, String)> {
     let loaded = std::fs::read(cfg)
         .ok()
         .and_then(|b| String::from_utf8(b).ok())
-        .map(|text| crate::pyyaml::safe_load_text(&PyStr::new(&text), 0));
+        .map(|text| agent_runtime_support::yaml::from_str(&text).map(|value| PyValue::from(&value)));
     let doc = match loaded {
         Some(Ok(doc)) => doc,
-        // A YAML error message quotes the source line (a snippet of the text); that rendering is the owner's.
+        // A YAML error message names a place in the text; that rendering is the owner's.
         Some(Err(_)) | None => return Err(Stop::Fallback),
     };
     let value = dict_of(&doc)
@@ -4980,9 +4980,9 @@ fn load_yaml(path: &Path) -> R<Option<PyValue>> {
     let Some(text) = std::fs::read(path).ok().and_then(|b| String::from_utf8(b).ok()) else {
         return Err(Stop::Fallback);
     };
-    match crate::pyyaml::safe_load_text(&PyStr::new(&text), 0) {
-        Ok(PyValue::None) => Ok(None),
-        Ok(v) => Ok(Some(v)),
+    match agent_runtime_support::yaml::from_str(&text) {
+        Ok(agent_runtime_support::serde_json::Value::Null) => Ok(None),
+        Ok(v) => Ok(Some(PyValue::from(&v))),
         Err(_) => Err(Stop::Fallback),
     }
 }
@@ -5112,7 +5112,10 @@ fn op_cell_materialize(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         let v = if raw.trim().is_empty() {
             PyValue::None
         } else {
-            match crate::pyyaml::safe_load_text(&PyStr::new(raw), 0) { Ok(v) => v, Err(_) => return Err(Stop::Fallback) }
+            match agent_runtime_support::yaml::from_str(raw) {
+                Ok(v) => PyValue::from(&v),
+                Err(_) => return Err(Stop::Fallback),
+            }
         };
         put_val(k, v, "--set(사람 선언)".to_string(), &mut vals, &mut src);
     }

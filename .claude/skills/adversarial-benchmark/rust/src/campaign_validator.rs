@@ -11,7 +11,6 @@ use crate::campaign_write::{
     lockset_provenance_reason, py_repr, read_declaration, text_of, tuple_repr, Ctx, Sinks, FILL,
 };
 use crate::pyjson;
-use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use std::path::{Path, PathBuf};
 
@@ -647,7 +646,7 @@ pub(crate) fn config_binding_problem(
         let loaded = std::fs::read(cfg)
             .ok()
             .and_then(|b| String::from_utf8(b).ok())
-            .map(|text| crate::pyyaml::safe_load_text(&PyStr::new(&text), 0));
+            .map(|text| agent_runtime_support::yaml::from_str(&text).map(|value| PyValue::from(&value)));
         let Some(Ok(doc)) = loaded else {
             // A gate does not guess past an unreadable input (no silent fallback): the binding is undecided, say so.
             return Some(format!(

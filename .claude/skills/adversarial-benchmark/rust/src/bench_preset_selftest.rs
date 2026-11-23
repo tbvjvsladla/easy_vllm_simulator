@@ -9,7 +9,7 @@
 
 use crate::bench_preset::{
     self, dumps_sorted, load_bindings, load_preset, resolve, resolve_text, serving_caps,
-    validate_preset, CallDepth, ResolveArguments, SkillDir, BINDINGS_REL, DATASET_KNOBS, KNOB_KEYS,
+    validate_preset, ResolveArguments, SkillDir, BINDINGS_REL, DATASET_KNOBS, KNOB_KEYS,
     KNOB_SPECS, OPTION_KEYS, TOP_KEYS,
 };
 use crate::bench_preset_cli::Runtime;
@@ -378,7 +378,7 @@ fn text_dict(pairs: &[(&str, &str)]) -> PyValue {
 }
 
 fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
-    let loaded = load_preset(&PyValue::None, &runtime.skill_dir, CallDepth::API)?;
+    let loaded = load_preset(&PyValue::None, &runtime.skill_dir)?;
     let base = loaded.document.clone();
     let bindings = loaded.bindings.clone();
     let none_detail = || String::new();
@@ -558,13 +558,13 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     )?;
     suite.ck(
         "V14 바인딩 키 추가 거부",
-        rejected(load_bindings(&isolated, CallDepth::API))?,
+        rejected(load_bindings(&isolated))?,
         &none_detail,
     );
     write(&bindings_file, "full-bench: no-such-tool\n")?;
     suite.ck(
         "V15 바인딩이 없는 폴더를 가리키면 거부",
-        rejected(load_bindings(&isolated, CallDepth::API))?,
+        rejected(load_bindings(&isolated))?,
         &none_detail,
     );
     write(&bindings_file, "full-bench: guide-llm\n")?;
@@ -581,7 +581,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
             .dumps_ascii()
             .map_err(|e| Failure::new(e.python_type(), &e.to_string()))?,
     )?;
-    let named = load_preset(&s("long_ctx"), &isolated, CallDepth::API)?;
+    let named = load_preset(&s("long_ctx"), &isolated)?;
     suite.ck(
         "R14a 커스텀 프리셋 이름으로 선택 · 같은 검증 통과",
         named
@@ -598,11 +598,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         use std::os::unix::ffi::OsStrExt;
         PyStr::from_surrogateescape(long_ctx.as_os_str().as_bytes())
     };
-    let by_path = load_preset(
-        &PyValue::Str(long_ctx_text.clone()),
-        &isolated,
-        CallDepth::API,
-    )?;
+    let by_path = load_preset(&PyValue::Str(long_ctx_text.clone()), &isolated)?;
     suite.ck(
         "R14b 커스텀 프리셋 경로로 선택",
         by_path.path == resolve_text(&long_ctx_text),
@@ -620,12 +616,12 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     )?;
     suite.ck(
         "R14c 계약 위반 커스텀 프리셋은 선택되지 않는다",
-        rejected(load_preset(&s("bad"), &isolated, CallDepth::API))?,
+        rejected(load_preset(&s("bad"), &isolated))?,
         &none_detail,
     );
     suite.ck(
         "R14d 없는 프리셋 이름 거부",
-        rejected(load_preset(&s("nope"), &isolated, CallDepth::API))?,
+        rejected(load_preset(&s("nope"), &isolated))?,
         &none_detail,
     );
 

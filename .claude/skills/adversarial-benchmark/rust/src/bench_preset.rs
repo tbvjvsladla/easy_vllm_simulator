@@ -22,7 +22,6 @@ use crate::pyops::{compare, Compare};
 use crate::pysort::{py_eq, same_or_eq, sorted_by_key};
 use crate::pystr::{is_python_space, PyStr};
 use crate::pyvalue::{DumpError, NonStringKey, Opaque, PyDict, PyValue, Typed};
-use crate::pyyaml;
 use crate::repeat_axis::REPEAT_KIND_WARM;
 use crate::repeat_owner::{
     load_campaign_budgets, resolve_repeats, CampaignOwner, RepoRoot, ResolveRequest,
@@ -792,22 +791,9 @@ fn path_of(value: &PyValue) -> Result<PyStr, Failure> {
 
 // ── loading ─────────────────────────────────────────────────────────────────────
 
-/// The number of Python frames the original keeps open around `yaml.safe_load` (module, `main`, the command,
-/// `load_preset`, `_load_yaml`, ...): the recursion budget of a deeply nested document.
-#[derive(Clone, Copy, Debug)]
-pub struct CallDepth(pub usize);
-
-impl CallDepth {
-    /// `<module>`, `main`, `load_preset`, `_load_yaml` — the `validate` and `default` commands.
-    pub const PRESET_COMMAND: CallDepth = CallDepth(4);
-    /// The same under `_cmd_resolve`.
-    pub const RESOLVE_COMMAND: CallDepth = CallDepth(5);
-    /// A direct call of a public function (the frame of the caller counts as one).
-    pub const API: CallDepth = CallDepth(1);
-}
-
-/// `_load_yaml(path)`: an unreadable file or a YAML error is a `PresetError`; a document that is not UTF-8 is not.
-fn load_yaml(path: &PyStr, depth: CallDepth) -> Result<PyValue, Failure> {
+/// `_load_yaml(path)`: an unreadable file or a YAML error is a `PresetError`; a document that is not UTF-8 is not. The nesting
+/// limit is the reader's own ([`agent_runtime_support::yaml::MAX_DEPTH`]).
+fn load_yaml(path: &PyStr) -> Result<PyValue, Failure> {
     let os = pyfs::os_string(path).map_err(|failure| failure.into_failure())?;
     let bytes = match std::fs::read(std::path::Path::new(&os)) {
         Ok(bytes) => bytes,
@@ -823,23 +809,17 @@ fn load_yaml(path: &PyStr, depth: CallDepth) -> Result<PyValue, Failure> {
         let text = error.to_string();
         Failure::new("UnicodeDecodeError", &text)
     })?;
-    match pyyaml::safe_load_text(&text, depth.0) {
-        Ok(document) => Ok(document),
-        Err(error) if is_yaml_error(error.class) => Err(preset_error(cat!(
+    let text = text.to_utf8().ok_or_else(|| {
+        Failure::new("UnicodeDecodeError", "the preset is not text the YAML reader can take")
+    })?;
+    match agent_runtime_support::yaml::from_str(&text) {
+        Ok(document) => Ok(PyValue::from(&document)),
+        Err(error) => Err(preset_error(cat!(
             path,
             " 가 yaml 이 아니다: ",
-            error.message
+            PyStr::new(&error.to_string())
         ))),
-        Err(error) => Err(Failure::with_message(error.class, error.message)),
     }
-}
-
-/// The classes of `yaml.YAMLError` the original's `_load_yaml` catches.
-fn is_yaml_error(class: &str) -> bool {
-    matches!(
-        class,
-        "ReaderError" | "ScannerError" | "ParserError" | "ComposerError" | "ConstructorError"
-    )
 }
 
 /// `str.fullmatch(r"[a-z0-9][a-z0-9._-]*")`
@@ -883,10 +863,10 @@ fn is_preset_name(text: &PyStr) -> bool {
 }
 
 /// `load_bindings(skill_dir)`: the bindings document, when it is exactly `{full-bench: <existing tool folder>}`.
-pub fn load_bindings(skill_dir: &SkillDir, depth: CallDepth) -> Result<PyValue, Failure> {
+pub fn load_bindings(skill_dir: &SkillDir) -> Result<PyValue, Failure> {
     let skill = pyfs::normalize(skill_dir.get()?);
     let path = pyfs::join_text(&skill, &PyStr::new(BINDINGS_REL));
-    let document = load_yaml(&path, depth)?;
+    let document = load_yaml(&path)?;
     let single = match document.peel() {
         PyValue::Dict(map) => {
             let keys = dict_keys(map);
@@ -978,12 +958,11 @@ pub fn preset_path(
     name: &PyValue,
     skill_dir: &SkillDir,
     bindings: &PyValue,
-    depth: CallDepth,
 ) -> Result<PyStr, Failure> {
     let bindings = if bindings.is_truthy() {
         bindings.clone()
     } else {
-        load_bindings(skill_dir, depth)?
+        load_bindings(skill_dir)?
     };
     let skill = pyfs::normalize(skill_dir.get()?);
     let bound = item(&bindings, FULL_BENCH)?;
@@ -1053,14 +1032,10 @@ pub struct LoadedPreset {
 }
 
 /// `load_preset(name, skill_dir)`
-pub fn load_preset(
-    name: &PyValue,
-    skill_dir: &SkillDir,
-    depth: CallDepth,
-) -> Result<LoadedPreset, Failure> {
-    let bindings = load_bindings(skill_dir, depth)?;
-    let path = preset_path(name, skill_dir, &bindings, depth)?;
-    let document = load_yaml(&path, depth)?;
+pub fn load_preset(name: &PyValue, skill_dir: &SkillDir) -> Result<LoadedPreset, Failure> {
+    let bindings = load_bindings(skill_dir)?;
+    let path = preset_path(name, skill_dir, &bindings)?;
+    let document = load_yaml(&path)?;
     let problems = validate_preset(&document, &bindings)?;
     if !problems.is_empty() {
         let mut joined = PyStr::default();

@@ -13,12 +13,11 @@
 
 use crate::manifest_contract::Environment;
 use crate::typed_wire::{
-    field, hex_encode, int_of, items_of, str_value, tagged, text_of, Decoder, Encoder,
+    field, int_of, items_of, str_value, tagged, text_of, Decoder, Encoder, TIMESTAMP_UNSUPPORTED,
 };
 use agent_runtime_support::pyjson::loads_text;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use agent_runtime_support::pyyaml::{YamlDetail, YamlError};
 use role_contract::load::LoadFailure;
 use role_contract::manifest_gate::api::{
     effective_model_source_which, evaluate_contract_plan, load_manifest_answer, manifest_tp_answer,
@@ -131,82 +130,6 @@ fn plain(cls: &str, message: &str) -> PyValue {
         ("name", PyValue::None),
         ("obj", PyValue::None),
     ])
-}
-
-fn mark_value(mark: &agent_runtime_support::pyyaml::Mark6) -> PyValue {
-    object(vec![
-        ("name", text_value(&mark.name)),
-        ("index", PyValue::int(mark.index as i64)),
-        ("line", PyValue::int(mark.line as i64)),
-        ("column", PyValue::int(mark.column as i64)),
-        ("buffer", opt(mark.buffer.as_ref().map(text_value))),
-        ("pointer", opt(mark.pointer.map(|p| PyValue::int(p as i64)))),
-    ])
-}
-
-fn yaml_failure(error: &YamlError) -> PyValue {
-    let mut entries = vec![
-        ("status", PyValue::str("raised")),
-        ("cls", PyValue::str(error.class)),
-    ];
-    match &error.detail {
-        YamlDetail::Marked(marked) => {
-            entries.push(("kind", PyValue::str("yaml_marked")));
-            entries.push(("marks_shared", PyValue::Bool(marked.shared_marks)));
-            entries.push(("context", opt(marked.context.as_ref().map(text_value))));
-            entries.push((
-                "context_mark",
-                opt(marked.context_mark.as_ref().map(mark_value)),
-            ));
-            entries.push(("problem", opt(marked.problem.as_ref().map(text_value))));
-            entries.push((
-                "problem_mark",
-                opt(marked.problem_mark.as_ref().map(mark_value)),
-            ));
-            entries.push(("note", opt(marked.note.as_ref().map(text_value))));
-            // the number of positional arguments of the original construction: PyYAML's raise sites pass four and never a note
-            entries.push((
-                "args_arity",
-                PyValue::int(if marked.note.is_some() { 5 } else { 4 }),
-            ));
-        }
-        YamlDetail::Reader {
-            name,
-            position,
-            character,
-            encoding,
-            reason,
-        } => {
-            entries.push(("kind", PyValue::str("yaml_reader")));
-            entries.push(("source_name", text_value(name)));
-            entries.push(("position", PyValue::int(*position as i64)));
-            entries.push(("character", PyValue::int(i64::from(*character))));
-            entries.push(("encoding", PyValue::str(encoding)));
-            entries.push(("reason", PyValue::str(reason)));
-        }
-        YamlDetail::Decode {
-            encoding,
-            object: chunk,
-            start,
-            end,
-            reason,
-            ..
-        } => {
-            entries.push(("kind", PyValue::str("decode")));
-            entries.push(("encoding", PyValue::str(encoding)));
-            entries.push(("object", PyValue::str(&hex_encode(chunk))));
-            entries.push(("start", PyValue::int(*start as i64)));
-            entries.push(("end", PyValue::int(*end as i64)));
-            entries.push(("reason", PyValue::str(reason)));
-        }
-        _ => {
-            entries.push(("kind", PyValue::str("plain")));
-        }
-    }
-    entries.push(("message", text_value(&error.message)));
-    entries.push(("name", PyValue::None));
-    entries.push(("obj", PyValue::None));
-    object(entries)
 }
 
 fn load_failure(failure: &LoadFailure) -> PyValue {
@@ -506,7 +429,10 @@ pub fn serve(input: &[u8], env: &Environment) -> Result<String, String> {
         ));
     }
     event(env, "start", shape.as_deref(), None)?;
-    let answer = pyprofile::with_profile(&profile, || serve_request(&request))?;
+    let answer = pyprofile::with_profile(&profile, || match serve_request(&request) {
+        Err(why) if why.starts_with(TIMESTAMP_UNSUPPORTED) => Ok(unsupported("typed_timestamp", &why)),
+        other => other,
+    })?;
     event(env, "end", shape.as_deref(), Some(&outcome_of(&answer)))?;
     let mut framed = tagged("answer");
     framed.set("protocol", PyValue::str(PROTOCOL));

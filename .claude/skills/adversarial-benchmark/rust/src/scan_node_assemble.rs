@@ -15,7 +15,7 @@ use crate::scan_node_cli::World;
 use agent_runtime_support::pyjson;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use agent_runtime_support::pyyaml::safe_dump_text;
+use agent_runtime_support::yaml::to_block_text;
 use role_contract::load::load_yaml_objects;
 use role_contract::manifest_gate::{evaluate_contract_value, EXIT_NO_FLAG};
 use role_contract::scan_node_probe as probe;
@@ -90,11 +90,12 @@ fn text_of(value: &PyValue) -> String {
 }
 
 fn write_manifest(path: &str, manifest: &PyValue) -> Result<(), String> {
-    let body = safe_dump_text(manifest).map_err(|error| format!("manifest 를 YAML 로 쓸 수 없다: {error:?}"))?;
+    let value = agent_runtime_support::serde_json::Value::try_from(manifest).map_err(|error| format!("manifest 를 YAML 로 쓸 수 없다: {error}"))?;
+    let body = to_block_text(&value);
     if let Some(parent) = std::path::Path::new(path).parent() {
         std::fs::create_dir_all(parent).map_err(|error| format!("{path} 의 디렉터리를 만들 수 없다: {error}"))?;
     }
-    std::fs::write(path, body.to_utf8().unwrap_or_default()).map_err(|error| format!("{path} 를 쓸 수 없다: {error}"))
+    std::fs::write(path, body).map_err(|error| format!("{path} 를 쓸 수 없다: {error}"))
 }
 
 fn load(path: &str) -> Result<PyValue, String> {
