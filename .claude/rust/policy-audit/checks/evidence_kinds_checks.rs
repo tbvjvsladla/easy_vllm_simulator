@@ -385,9 +385,17 @@ impl Drop for Scratch {
 }
 
 fn scratch_repo(artifact: &str) -> Scratch {
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("policy-audit-removal-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(dir.join("r")).unwrap();
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("policy-audit-removal-{}-{n}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => break dir,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("cannot create {}: {e}", dir.display()),
+        }
+    };
+    std::fs::create_dir(dir.join("r")).unwrap();
     std::fs::write(dir.join("r/art.json"), artifact).unwrap();
     for args in [vec!["init", "-q"], vec!["add", "r/art.json"]] {
         let st = Command::new("git").args(&args).current_dir(&dir).env("GIT_CONFIG_NOSYSTEM", "1").status().unwrap();

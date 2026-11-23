@@ -25,12 +25,16 @@ impl Drop for Scratch {
 /// A scratch checkout holding a copy of the launcher and the two files the run reads before its first check
 /// (`.dockerignore`, terraforming_node SKILL.md); everything else is absent, so the checks that need it fail.
 fn failing_checkout() -> Scratch {
-    let n = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let p = std::env::temp_dir().join(format!("policy-distribution-caller-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&p).unwrap();
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let p = loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("policy-distribution-caller-{}-{n}", std::process::id()));
+        match std::fs::create_dir(&p) {
+            Ok(()) => break p,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("cannot create {}: {e}", p.display()),
+        }
+    };
     let s = Scratch(std::fs::canonicalize(&p).unwrap());
     let launcher = s.0.join(LAUNCHER_REL);
     std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
