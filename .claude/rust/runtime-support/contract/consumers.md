@@ -14,7 +14,7 @@
 
 | 열 | 뜻 |
 |---|---|
-| `bin` | Cargo bin 이름(16 크레이트, `[[bin]]`과 `src/bin/*.rs`, 201개) |
+| `bin` | Cargo bin 이름(16 크레이트, `[[bin]]`과 `src/bin/*.rs`, 201개 + 호스트 안전 이전분 4개 `bb_host`·`mem_watchdog`·`blackbox_watchdog`·`vllm_drop_caches` — 이 4개는 소비자 행만 있다) |
 | `crate` | T `crates.tsv`의 키 |
 | `launcher` | 그 bin을 `exec`하는 추적 `.sh`(`;`로 이음, 없으면 `-`) |
 | `launcher_env` | 런처의 실행체 덮어쓰기 변수(`<NAME>_BIN`, `TERRAFORMING_BIN_DIR`, `EASY_VLLM_UPSTREAM_RUNTIME_ROOT` 등)와 런처가 `export`하는 변수(`(export)`) |
