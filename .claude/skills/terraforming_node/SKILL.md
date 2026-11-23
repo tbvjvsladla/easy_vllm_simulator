@@ -208,7 +208,7 @@ ib_write_bw 오케스트레이션 · 호스트 안전체계 Y/N 설명·승인(�
 | `scripts/node_blackbox/seed_from_journal.py` | §2.6 | — | 지워진 원본의 이름(bf23f11e). 남은 참조는 동결 골든(parity `cases/s5.json`·`data/S5-06-*`)과 런처·Rust 의 출처 주석이고, 호출은 `seed_from_journal.sh` |
 | `scripts/node_blackbox/adversarial_stress.sh` | §2.6 | — | 방어층 시험용 가압기(벤치마커 ✗) — `adversarial_stress` Rust 실행파일 런처(평문 `http://` 엔드포인트 · 부재 = 상태 2 + 빌드 안내 · Python 경로 없음) |
 | `scripts/node_blackbox/adversarial_stress.py` | §2.6 | — | 지워진 원본의 이름(bf23f11e). 남은 참조는 동결 골든(parity `cases/s5.json`·`data/S5-05-*`)과 런처·Rust 의 출처 주석이고, 호출은 `adversarial_stress.sh` |
-| `scripts/node_blackbox/node_identity.sh` | §2.7.6 | ✓ | node_id 해소(실패하면 죽는다) |
+| `scripts/node_blackbox/node_identity.sh` | §2.7.6 | ✓ | node_id 해소(실패하면 죽는다 · `bb_host identity` 런처, `--resolve --repo --node-id`) |
 | `scripts/node_blackbox/`(런타임: `blackbox_session.sh` · `budget_renew_loop.sh` · `blackbox_eta.sh` · `regen_envelope.sh` · `blackbox_thermal.sh` · `mem_watchdog_eta.sh` · `thermal_watchdog.sh` · `agent_guard.sh` — `.sh` 는 Rust 실행파일 런처) | §2.6 | ✓ | `references/blackbox/host_safety.md` |
 | `scripts/node_blackbox/`(설치: `install_node_blackbox.sh` · `verify_node_blackbox.sh` · `purge_host_safety.sh` — `bb_host install`·`verify`·`purge` 런처, 본체 `rust/src/hostsafety/` · `publish_install_request.sh`) | §2.6 · §2.6.1 | ✓ | HITL sudo |
 | `.claude/skills/terraforming_node/scripts/host_safety/` | §2.6 | ✓ | 협역 워치독 정본 `mem_watchdog.sh` · 호스트 안전 설치자 `install_host_safety.sh`(`bb_host host-safety` 런처 — memwatch 상시 유닛·drop-caches+sudoers·earlyoom·SBSA 하드웨어 워치독) |
