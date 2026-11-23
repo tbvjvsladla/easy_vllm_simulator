@@ -1108,3 +1108,95 @@ fn resolve_build_track_fragment_keys() {
         assert_eq!(string(at(at(&doc, "source_build"), "torch_cuda_arch")).as_deref(), Some(arch), "{sm}: {}", doc.repr());
     }
 }
+
+/// The launchers the shells, hooks and policy-distribution start (relative to the repository root); each runs
+/// `$EASY_VLLM_UPSTREAM_RUNTIME_ROOT/target/release/<file stem>`, except `node_role_contract.sh` (terraforming_node's).
+const LAUNCHER_SCRIPTS: [&str; 22] = [
+    "budget_preflight.sh",
+    "check_smoke_model.sh",
+    "check_spec_layout.sh",
+    "classify_failure.sh",
+    "inline_json.sh",
+    "judge_version_delta.sh",
+    "layer_ledger.sh",
+    "native_multinode_serve.sh",
+    "native_wheelhouse.sh",
+    "push_branches.sh",
+    "regen_build_patches_src.sh",
+    "regen_requirements.sh",
+    "render_dockerfile.sh",
+    "render_native_triplet.sh",
+    "resolve_build_track.sh",
+    "resolve_ngc_tag.sh",
+    "resolve_torch_pin.sh",
+    "resolve_wheel.sh",
+    "selftest_branch_sync.sh",
+    "slave_forward.sh",
+    "validate_runtime_patch.sh",
+    "node_role_contract.sh",
+];
+
+/// An empty `EASY_VLLM_UPSTREAM_RUNTIME_ROOT` and a root without the executable are exit 2 with nothing on stdout: the
+/// callers read an empty stdout as "no answer" and exit 2 as "the tool is not installed".
+#[test]
+fn launchers_refuse_a_missing_runtime_root_or_bin_with_exit_2() {
+    let s = scratch("absent-runtime");
+    let empty_root = s.0.join("empty-root");
+    std::fs::create_dir_all(&empty_root).unwrap();
+    for name in LAUNCHER_SCRIPTS {
+        let launcher = if name == "node_role_contract.sh" { ROLE_LAUNCHER.to_string() } else { scripts(name) };
+        assert!(root().join(&launcher).is_file(), "{launcher}");
+        for bad in [Path::new(""), empty_root.as_path()] {
+            let out = launch(bad, &s.0, &launcher, &["--help"]);
+            assert_eq!(out.status.code(), Some(2), "{launcher} with runtime root {bad:?}: {}", text(&out.stderr));
+            assert_eq!(text(&out.stdout), "", "{launcher}");
+        }
+    }
+}
+
+/// A usage error of the parsers: exit 2 with a usage block on stderr.
+fn usage_error(out: &Output) -> bool {
+    out.status.code() == Some(2) && text(&out.stderr).to_ascii_lowercase().contains("usage")
+}
+
+/// The options sync_to_sub.sh passes to `regen_build_patches_src` (`snapshot-modules --canonical --snapshot --topology`,
+/// `snapshot-post … --kind`, `verify --root` with `--provenance --files-root`) that no other check runs are taken by the
+/// parser: the consumer's command line is not a usage error (a domain answer passes: exit 0 for an absent canonical tree,
+/// exit 1 for an absent PROVENANCE.json), while the same line with that option renamed is one, with nothing on stdout.
+#[test]
+fn regen_build_patches_src_consumer_options_are_taken_by_the_parser() {
+    let s = scratch("probe");
+    let rt = runtime_root(&s);
+    let path = |name: &str| s.0.join(name).to_str().unwrap().to_string();
+    let (canonical, snapshot, port) = (path("canonical"), path("snapshot"), path("port"));
+    std::fs::create_dir_all(&port).unwrap();
+    let (provenance, files) = (path("port/PROVENANCE.json"), path("port/files"));
+    let lines: [(Vec<&str>, &[&str]); 3] = [
+        (
+            vec!["snapshot-modules", "--canonical", &canonical, "--snapshot", &snapshot, "--topology", "single"],
+            &["--canonical", "--snapshot", "--topology"],
+        ),
+        (
+            vec!["snapshot-post", "--canonical", &canonical, "--snapshot", &snapshot, "--topology", "single", "--kind", "post"],
+            &["--kind"],
+        ),
+        (
+            vec!["verify", "--root", &port, "--provenance", &provenance, "--files-root", &files],
+            &["--root", "--provenance", "--files-root"],
+        ),
+    ];
+    let regen = |args: &[&str]| launch(&rt, &s.0, &scripts("regen_build_patches_src.sh"), args);
+    for (line, words) in lines {
+        let out = regen(&line);
+        assert!(!usage_error(&out), "{line:?} is a usage error:\n{}", text(&out.stderr));
+        for word in words {
+            let mut control = line.clone();
+            let at = control.iter().position(|w| w == word).unwrap();
+            control[at] = "--contract-no-such-option";
+            let out = regen(&control);
+            assert!(usage_error(&out), "{control:?}: an unknown option must be a usage error: {:?}\n{}", out.status, text(&out.stderr));
+            assert_eq!(text(&out.stdout), "", "{control:?}");
+        }
+    }
+    assert!(!Path::new(&snapshot).exists(), "nothing is snapshotted from an absent tree");
+}

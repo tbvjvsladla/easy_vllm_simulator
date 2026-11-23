@@ -276,6 +276,42 @@ fn topology_parity_evaluate_json_value_and_exit_codes() {
     assert!(out.stdout.is_empty());
 }
 
+/// The fourth leg: with the campaign writer's launcher in the checkout, the active campaign's `control_variables.topology`
+/// is judged too. `sync_to_sub.sh` prints `legs_judged` and `legs_checked` from the verdict, so a multi-node checkout
+/// agreeing on all four legs is PASS with `legs_checked` 4 and `legs_judged` naming the campaign; a campaign declared for the
+/// other topology is exit 5 with `CAMPAIGN_MISMATCH`.
+#[test]
+fn topology_parity_judges_the_active_campaign_as_a_fourth_leg() {
+    let s = scratch("parity4");
+    let repo = parity_repo(&s, "multi-node", "multi");
+    write(&repo.join("output/multi/manifest.yaml"), "topology: multi\n");
+    let launcher = repo.join(TS).join("campaign_init.sh");
+    std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    std::fs::copy(root().join(TS).join("campaign_init.sh"), &launcher).unwrap();
+    write(&repo.join("campaigns/ACTIVE"), "c1\n");
+    let decl = |t: &str| {
+        format!(r#"{{"id": "c1", "control_variables": {{"topology": "{t}"}}, "nodes": [{{"node_id": "main", "topology": "{t}"}}]}}"#)
+    };
+    write(&repo.join("campaigns/c1/campaign.yaml"), &decl("multi"));
+    let out = parity(&s.0, &repo, &strs(&["--expect", "multi", "--format", "json"]));
+    assert_rc(&out, 0, "four legs");
+    let doc = stdout_json(&out);
+    assert_eq!(field(&doc, "topology"), &PyValue::str("multi"));
+    assert_eq!(field(&doc, "legs_checked"), &PyValue::Int(4.into()));
+    let mut judged: Vec<PyValue> = items(&doc, "legs_judged").to_vec();
+    judged.sort_by_key(|v| v.repr());
+    assert_eq!(judged, ["branch", "campaign", "layer", "manifest"].map(PyValue::str), "{doc:?}");
+    let out = parity(&s.0, &repo, &strs(&["--format", "value"]));
+    assert_rc(&out, 0, "value");
+    assert_eq!(text(&out.stdout), "multi\n");
+
+    write(&repo.join("campaigns/c1/campaign.yaml"), &decl("single"));
+    let out = parity(&s.0, &repo, &strs(&["--format", "json"]));
+    assert_rc(&out, 5, "campaign mismatch");
+    let doc = stdout_json(&out);
+    assert!(items(&doc, "reason_codes").contains(&PyValue::str("CAMPAIGN_MISMATCH")), "{doc:?}");
+}
+
 /// The manifest block `scan_node --topology single --emit-manifest` writes (stdout after the JSON envelope and the
 /// `# ===== manifest 기입 블록` line) has the line shapes its readers grep: exactly one top-level `self_role: main` line, one
 /// `- role: main` node item, `topology: single` and the Flag lines. Placed at `output/single/manifest.yaml`, the real

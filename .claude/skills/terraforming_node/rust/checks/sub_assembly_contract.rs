@@ -82,38 +82,62 @@ fn sub_manifest(topology: &str) -> String {
     format!("self_role: sub\ntopology: {topology}\ncpu_arch: aarch64\ngpus_per_node: 1\ngpu_model: SUB-GPU\nmodel_source: managed\nnas_model_path: /srv/test-models\nterraforming:\n  complete: true\n  branch_verified: true\n  issued_by: sub\n  confirmed_by: main\n  confirmed_at: '2026-11-22T13:40:00Z'\nnodes:\n  - role: main\n    host: main.invalid\n  - role: sub\n    host: sub.invalid\n")
 }
 
-/// The single bootstrap render. Without a sub manifest the render succeeds, delivers the main values file
-/// (`output/single/sub_main_values.yaml`: the main facts the sub cannot measure, no secret) but never the main manifest, and writes
-/// no main hardware fact into the sub's identity (the placeholders point at the sub's own manifest).
+/// The topology other than `t`.
+fn other_topology(t: &str) -> &'static str {
+    match t {
+        "single" => "multi",
+        "multi" => "single",
+        other => panic!("the checkout's rules declare {other}, neither single nor multi"),
+    }
+}
+
+/// The render without a sub manifest, for the topology this checkout's rules declare (render_sub_env reads the rules at
+/// `.claude/rules/strategy.topology.md` and finds the repository from its launcher's path, src/render_sub_env.rs:355-367).
+/// Both topologies: the main manifest is not delivered, and `--topology` of the other topology is refused (exit 5, nothing written).
+/// single: the bootstrap render delivers the main values file (`output/single/sub_main_values.yaml`: the main facts the sub cannot
+/// measure, no secret) and writes no main hardware fact into the sub's identity (the placeholders point at the sub's own manifest).
+/// multi: there is no bootstrap (src/render_sub_env.rs:649), so no values file, and the identity carries the main manifest's hardware.
 #[test]
-fn bootstrap_render_delivers_the_values_file_and_no_main_hardware() {
-    // render_sub_env reads this checkout's rules (`.claude/rules/strategy.topology.md`) and finds the repository from its
-    // launcher's path (src/render_sub_env.rs:355-367), so the bootstrap render only exists on a single checkout.
+fn render_without_a_sub_manifest_follows_the_checkouts_topology() {
     let t = rules_topology();
-    assert_eq!(t, "single", "the bootstrap render is the single topology's; this checkout's rules declare {t}");
     let s = scratch("bootstrap");
     let main = s.0.join("manifest.yaml");
     write(&main, &render_main_manifest(&t));
-    let o = s.0.join("out");
     // an explicit sub manifest path that does not exist is "no sub manifest" (src/render_sub_env.rs:1839-1842): the
-    // render does not look at `output/single/sub_manifest.yaml` of the repository
+    // render does not look at `output/<topology>/sub_manifest.yaml` of the repository
     let absent_sub = s.0.join("no-sub-manifest.yaml");
-    let out = launch(
-        &s.0,
-        "render_sub_env.sh",
-        &[
-            "--topology", &t, "--manifest", main.to_str().unwrap(), "--sub-manifest", absent_sub.to_str().unwrap(), "--out",
-            o.to_str().unwrap(), "--no-runtime-block",
-        ],
-    );
+    let render = |topology: &str, out: &Path| {
+        launch(
+            &s.0,
+            "render_sub_env.sh",
+            &[
+                "--topology", topology, "--manifest", main.to_str().unwrap(), "--sub-manifest", absent_sub.to_str().unwrap(), "--out",
+                out.to_str().unwrap(), "--no-runtime-block",
+            ],
+        )
+    };
+    let wrong = other_topology(&t);
+    let refused_out = s.0.join("out-refused");
+    let refused = render(wrong, &refused_out);
+    assert_eq!(refused.status.code(), Some(5), "--topology {wrong} on a {t} checkout: {}", text(&refused.stderr));
+    assert!(text(&refused.stderr).contains("TOPOLOGY_RULES_MISMATCH"), "{}", text(&refused.stderr));
+    assert!(!refused_out.exists(), "a refused render writes nothing");
+    let o = s.0.join("out");
+    let out = render(&t, &o);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    let values = std::fs::read_to_string(o.join("output/single/sub_main_values.yaml")).unwrap();
-    assert!(values.contains("nas_model_path: /srv/test-models"), "{values}");
-    assert!(values.contains("role: sub"), "{values}");
-    assert!(!values.contains("gpu_model"), "main hardware facts are not in the values file: {values}");
-    assert!(!o.join("output/single/manifest.yaml").exists(), "the main manifest is not delivered, and no sub manifest exists yet");
+    assert!(!o.join("output").join(&t).join("manifest.yaml").exists(), "the main manifest is not delivered, and no sub manifest exists yet");
+    let values = o.join("output").join(&t).join("sub_main_values.yaml");
     let identity = std::fs::read_to_string(o.join("CLAUDE.md")).unwrap();
-    assert!(!identity.contains("TEST-GPU"), "the main's GPU model is not written into the sub identity");
+    if t == "single" {
+        let values = std::fs::read_to_string(&values).unwrap();
+        assert!(values.contains("nas_model_path: /srv/test-models"), "{values}");
+        assert!(values.contains("role: sub"), "{values}");
+        assert!(!values.contains("gpu_model"), "main hardware facts are not in the values file: {values}");
+        assert!(!identity.contains("TEST-GPU"), "the main's GPU model is not written into the sub identity");
+    } else {
+        assert!(!values.exists(), "only the single bootstrap render delivers a values file");
+        assert!(identity.contains("TEST-GPU"), "without a bootstrap the sub identity carries the main manifest's GPU model");
+    }
 }
 
 /// The main's supervision command: a matching report yields the confirmation record (exit 0); a differing field is exit 3 and named;

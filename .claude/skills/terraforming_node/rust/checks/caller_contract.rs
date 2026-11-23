@@ -657,3 +657,129 @@ fn blackbox_samples_csv_rows_the_watchdog_reads() {
         .unwrap();
     assert_eq!(text(&watchdog.stdout), format!("{} 873\n", last[0]), "{}", text(&watchdog.stderr));
 }
+
+/// The launchers (relative to `scripts/`); each starts `$TERRAFORMING_BIN_DIR/<file stem>`. The shells, hooks and the
+/// policy-distribution loop start the bins only through these.
+const LAUNCHERS: [&str; 26] = [
+    "agent_card_contract.sh",
+    "agent_control.sh",
+    "audit_session_ssh.sh",
+    "bootstrap_canary.sh",
+    "check_sub_hint_equip.sh",
+    "harness_permission_probe.sh",
+    "library_access.sh",
+    "relay.sh",
+    "render_sub_env.sh",
+    "selftest_bootstrap_permissions.sh",
+    "selftest_campaign_lifecycle.sh",
+    "selftest_claude_native_events.sh",
+    "selftest_harness_switch.sh",
+    "selftest_sub_hint_write_scopes.sh",
+    "staleness_gate.sh",
+    "node_blackbox/adversarial_stress.sh",
+    "node_blackbox/agent_guard.sh",
+    "node_blackbox/blackbox_collect.sh",
+    "node_blackbox/blackbox_eta.sh",
+    "node_blackbox/blackbox_events.sh",
+    "node_blackbox/blackbox_session.sh",
+    "node_blackbox/blackbox_thermal.sh",
+    "node_blackbox/logs_lifecycle.sh",
+    "node_blackbox/publish_install_request.sh",
+    "node_blackbox/regen_envelope.sh",
+    "node_blackbox/seed_from_journal.sh",
+];
+
+/// A `TERRAFORMING_BIN_DIR` without the launcher's executable is exit 2 with nothing on stdout: the callers read an empty
+/// stdout as "no answer" and exit 2 as "the tool is not installed".
+#[test]
+fn launchers_refuse_an_absent_bin_with_exit_2_and_nothing_on_stdout() {
+    let s = scratch("absent-bin");
+    let empty = s.0.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    for launcher in LAUNCHERS {
+        let path = skill().join("scripts").join(launcher);
+        assert!(path.is_file(), "{launcher}");
+        let out = Command::new("bash")
+            .arg(&path)
+            .arg("--help")
+            .env("TERRAFORMING_BIN_DIR", &empty)
+            .env_remove("TERRAFORMING_OWNER_PATH")
+            .current_dir(&s.0)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{launcher}: {}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "", "{launcher}");
+    }
+}
+
+/// The repository root (`.claude/skills/terraforming_node` → three levels up).
+fn root() -> PathBuf {
+    skill().join("../../..").canonicalize().unwrap()
+}
+
+/// A usage error of the parsers: exit 2 with a usage block on stderr.
+fn usage_error(out: &Output) -> bool {
+    out.status.code() == Some(2) && text(&out.stderr).to_ascii_lowercase().contains("usage")
+}
+
+/// The options other tools pass that no other check runs are taken by the parser: adversarial-benchmark `campaign_write`
+/// prints `relay.sh --campaign-control reslice --campaign-id <c> --node <n>` for the agent, and sync_to_sub.sh runs
+/// `render_sub_env.sh --topology <t> --tracked-list <f> [--hint-write-scopes <f>]`. Each line is not a usage error (a domain
+/// answer passes: relay asks for `--context-id`, render_sub_env finds no manifest), while the same line with one of its
+/// options renamed is one, with nothing on stdout. relay runs in a tree of copies; the render answers before it reads
+/// anything of the checkout when the options parse, whichever topology the checkout's rules declare.
+#[test]
+fn consumer_options_are_taken_by_the_parser() {
+    let s = scratch("probe");
+    let tree = s.0.join("tree");
+    for rel in [
+        ".claude/skills/terraforming_node/scripts/relay.sh",
+        ".claude/skills/terraforming_node/scripts/agent_control.sh",
+        ".claude/schemas/agent-control-request.schema.json",
+    ] {
+        let to = tree.join(rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(root().join(rel), &to).unwrap();
+    }
+    let relay = tree.join(".claude/skills/terraforming_node/scripts/relay.sh");
+    let render = skill().join("scripts/render_sub_env.sh");
+    let (absent, list, scopes) = (s.0.join("absent.yaml"), s.0.join("tracked.list"), s.0.join("scopes.json"));
+    write(&list, "CLAUDE.md\n");
+    write(&scopes, "{}\n");
+    let run = |launcher: &Path, args: &[&str]| {
+        Command::new("bash")
+            .arg(launcher)
+            .args(args)
+            .env("TERRAFORMING_BIN_DIR", bin_dir())
+            .env_remove("TERRAFORMING_OWNER_PATH")
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .current_dir(&s.0)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let probes: [(&Path, Vec<&str>, &[&str]); 2] = [
+        (&relay, vec!["--campaign-control", "reslice", "--campaign-id", "c1", "--node", "sub"], &["--campaign-control", "--campaign-id", "--node"]),
+        (
+            &render,
+            vec![
+                "--topology", "single", "--manifest", absent.to_str().unwrap(), "--tracked-list", list.to_str().unwrap(),
+                "--hint-write-scopes", scopes.to_str().unwrap(),
+            ],
+            &["--tracked-list", "--hint-write-scopes"],
+        ),
+    ];
+    for (launcher, line, words) in probes {
+        let out = run(launcher, &line);
+        assert!(!usage_error(&out), "{line:?} is a usage error:\n{}", text(&out.stderr));
+        for word in words {
+            let mut control = line.clone();
+            let at = control.iter().position(|w| w == word).unwrap();
+            control[at] = "--contract-no-such-option";
+            let out = run(launcher, &control);
+            assert!(usage_error(&out), "{control:?}: an unknown option must be a usage error: {:?}\n{}", out.status, text(&out.stderr));
+            assert_eq!(text(&out.stdout), "", "{control:?}");
+        }
+    }
+}
