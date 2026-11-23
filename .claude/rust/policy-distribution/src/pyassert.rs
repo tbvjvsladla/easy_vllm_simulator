@@ -7,7 +7,6 @@
 //! nodes `ast.walk` finds. Differences, documented: lines come in source order (ast.walk is breadth-first; the report is a
 //! list of violations whose emptiness is the gate decision), and only the syntax errors this lexer can see (null byte,
 //! unterminated string) are reported as `SyntaxError`; a file Python cannot parse for other reasons is not flagged.
-use agent_runtime_support::pystr::is_python_word;
 
 struct Lex<'a> {
     c: &'a [char],
@@ -17,7 +16,8 @@ struct Lex<'a> {
 }
 
 fn is_word(c: char) -> bool {
-    c == '_' || c.is_ascii_alphanumeric() || (!c.is_ascii() && is_python_word(c as u32))
+    // identifier characters: ASCII word characters plus the Unicode alphanumerics (std)
+    c == '_' || c.is_ascii_alphanumeric() || (!c.is_ascii() && c.is_alphanumeric())
 }
 
 fn string_prefix(word: &str) -> Option<(bool, bool)> {

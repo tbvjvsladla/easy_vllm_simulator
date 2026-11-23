@@ -146,13 +146,7 @@ pub fn main_with(argv: Vec<String>) -> i32 {
         }
         Ok(v) => v,
     };
-    let text = match result.dumps_pretty() {
-        Ok(t) => t.to_utf8().unwrap_or_default(),
-        Err(_) => {
-            eprintln!("[verify_distribution] report is not JSON-serialisable");
-            return 1;
-        }
-    };
+    let text = agent_runtime_support::json::pretty(&result);
     println!("{text}");
     let _ = std::io::stdout().flush();
     if let Some(path) = json_out {
@@ -162,6 +156,6 @@ pub fn main_with(argv: Vec<String>) -> i32 {
             return 1;
         }
     }
-    let pass = crate::get(&result, "verdict").map(|v| matches!(v.peel(), crate::PyValue::Str(s) if s.equals("PASS"))).unwrap_or(false);
+    let pass = crate::get(&result, "verdict").map(|v| matches!(v, crate::Value::String(s) if s == "PASS")).unwrap_or(false);
     if pass { 0 } else { 1 }
 }

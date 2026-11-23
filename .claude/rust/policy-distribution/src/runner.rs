@@ -2,7 +2,7 @@
 //! (inherited + `PYTHONDONTWRITEBYTECODE=1` + overrides), 180 s timeout, text-mode capture (UTF-8, universal newlines)
 //! and the same result object.
 use crate::pytext::{os_error, py_list_repr, tail_chars, universal_newlines};
-use crate::{dict, list_ints, PyValue};
+use crate::{dict, json_int, json_str, list_ints, Value};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -90,24 +90,24 @@ pub fn execute(argv: &[String], cwd: &Path, env_overrides: &[(&str, &str)]) -> O
 }
 
 /// `_run`.
-pub fn run(name: &str, argv: &[String], expected: &[i64], cwd: &Path, env_overrides: &[(&str, &str)]) -> PyValue {
+pub fn run(name: &str, argv: &[String], expected: &[i64], cwd: &Path, env_overrides: &[(&str, &str)]) -> Value {
     let mut exp = expected.to_vec();
     exp.sort();
     match execute(argv, cwd, env_overrides) {
         Outcome::Done { rc, stdout, stderr } => dict(vec![
-            ("name", PyValue::str(name)),
-            ("ok", PyValue::Bool(exp.contains(&rc))),
-            ("rc", PyValue::int(rc)),
+            ("name", json_str(name)),
+            ("ok", Value::Bool(exp.contains(&rc))),
+            ("rc", json_int(rc)),
             ("expected_rc", list_ints(&exp)),
-            ("stdout_tail", PyValue::str(&tail_chars(&stdout, 1000))),
-            ("stderr_tail", PyValue::str(&tail_chars(&stderr, 1000))),
+            ("stdout_tail", json_str(&tail_chars(&stdout, 1000))),
+            ("stderr_tail", json_str(&tail_chars(&stderr, 1000))),
         ]),
         Outcome::Failed(error) => dict(vec![
-            ("name", PyValue::str(name)),
-            ("ok", PyValue::Bool(false)),
-            ("rc", PyValue::None),
+            ("name", json_str(name)),
+            ("ok", Value::Bool(false)),
+            ("rc", Value::Null),
             ("expected_rc", list_ints(&exp)),
-            ("error", PyValue::str(&error)),
+            ("error", json_str(&error)),
         ]),
     }
 }

@@ -5,7 +5,7 @@ use crate::pytext::{
     find, os_error, py_strip, read_text, read_text_replace, rel, sort_paths, splitlines, strip_chars, PyError,
 };
 use crate::runner::{execute, run, Outcome};
-use crate::{dict, get, list_ints, list_strs, opt_str, update, PyValue};
+use crate::{dict, get, json_int, json_str, list_ints, list_strs, opt_str, update, Value};
 use fancy_regex::Regex;
 use std::collections::BTreeSet;
 use std::fs;
@@ -85,14 +85,14 @@ pub const HINT_LAUNCHER: &str = ".claude/skills/hint-publisher/scripts/hint.sh";
 fn set(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
-fn sorted(s: &BTreeSet<String>) -> PyValue {
+fn sorted(s: &BTreeSet<String>) -> Value {
     list_strs(&s.iter().cloned().collect::<Vec<_>>())
 }
-fn s(v: &str) -> PyValue {
-    PyValue::str(v)
+fn s(v: &str) -> Value {
+    json_str(v)
 }
-fn b(v: bool) -> PyValue {
-    PyValue::Bool(v)
+fn b(v: bool) -> Value {
+    Value::Bool(v)
 }
 fn args(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
@@ -102,13 +102,13 @@ fn re(pattern: &str) -> Regex {
 }
 
 /// `_walk_strings`: every string of a JSON value, keys included, depth-first in order.
-pub fn walk_strings(v: &PyValue, out: &mut Vec<String>) {
-    match v.peel() {
-        PyValue::Str(t) => out.push(t.to_utf8().unwrap_or_default()),
-        PyValue::List(items) | PyValue::Tuple(items) => items.iter().for_each(|i| walk_strings(i, out)),
-        PyValue::Dict(d) => {
+pub fn walk_strings(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(t) => out.push(t.clone()),
+        Value::Array(items) => items.iter().for_each(|i| walk_strings(i, out)),
+        Value::Object(d) => {
             for (k, item) in d.iter() {
-                out.push(k.to_utf8().unwrap_or_default());
+                out.push(k.clone());
                 walk_strings(item, out);
             }
         }
@@ -138,7 +138,7 @@ pub fn shell_array(text: &str, name: &str) -> BTreeSet<String> {
 }
 
 /// `_ordered_between_detail` → (ok, detail dict).
-pub fn ordered_between_detail(text: &str, marker: &str, end_marker: &str, tokens: &[&str]) -> (bool, PyValue) {
+pub fn ordered_between_detail(text: &str, marker: &str, end_marker: &str, tokens: &[&str]) -> (bool, Value) {
     let start = match text.find(marker) {
         Some(i) => i,
         None => return (false, dict(vec![("ok", b(false)), ("reason", s("start_anchor_missing")), ("missing", s(marker))])),
@@ -158,10 +158,10 @@ pub fn ordered_between_detail(text: &str, marker: &str, end_marker: &str, tokens
             }
         }
     }
-    (true, dict(vec![("ok", b(true)), ("reason", PyValue::None)]))
+    (true, dict(vec![("ok", b(true)), ("reason", Value::Null)]))
 }
 
-fn order_check(name: &str, text: &str, marker: &str, end_marker: &str, tokens: &[&str]) -> PyValue {
+fn order_check(name: &str, text: &str, marker: &str, end_marker: &str, tokens: &[&str]) -> Value {
     let (ok, detail) = ordered_between_detail(text, marker, end_marker, tokens);
     dict(vec![("name", s(name)), ("ok", b(ok)), ("order_detail", detail)])
 }
@@ -323,7 +323,7 @@ pub fn tracked_scratch_paths(repo: &Path) -> Vec<String> {
 }
 
 /// `_codex_discovery_checks(root)`.
-pub fn codex_discovery_checks(root: &Path) -> PyValue {
+pub fn codex_discovery_checks(root: &Path) -> Value {
     let mut defects: Vec<String> = Vec::new();
     for r in ["AGENTS.md", "CLAUDE.md", ".claude/rules/workflow.md", ".claude/rules/docs.md",
               ".claude/rules/strategy.topology.md", ".codex/config.toml"] {
@@ -385,11 +385,12 @@ pub fn codex_discovery_checks(root: &Path) -> PyValue {
     dict(vec![("name", s("codex_entry_and_skill_closure")), ("ok", b(defects.is_empty())), ("defects", list_strs(&defects))])
 }
 
-fn check_ok(v: &PyValue) -> bool {
-    get(v, "ok").map(|o| o.is_truthy()).unwrap_or(false)
+fn check_ok(v: &Value) -> bool {
+    // every `ok` of a check row is a bool built by this crate
+    matches!(get(v, "ok"), Some(Value::Bool(true)))
 }
 
-fn defects_of(v: &PyValue) -> Vec<String> {
+fn defects_of(v: &Value) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(d) = get(v, "defects") {
         walk_strings(d, &mut out);
@@ -431,7 +432,7 @@ impl Drop for TempDir {
     }
 }
 
-fn codex_discovery_selftest(repo: &Path) -> PyValue {
+fn codex_discovery_selftest(repo: &Path) -> Value {
     let name = "codex_gitless_discovery_selftest";
     let td = match TempDir::new("codex-discovery-contract.") {
         Ok(t) => t,
@@ -441,7 +442,7 @@ fn codex_discovery_selftest(repo: &Path) -> PyValue {
         }
     };
     let root = td.0.clone();
-    let body = || -> Result<PyValue, PyError> {
+    let body = || -> Result<Value, PyError> {
         let mut paths: Vec<String> = args(&["AGENTS.md", "CLAUDE.md", ".codex/config.toml", ".claude/rules/workflow.md",
                                             ".claude/rules/docs.md", ".claude/rules/strategy.topology.md"]);
         for n in EXPECTED_SKILLS {
@@ -486,9 +487,9 @@ fn codex_discovery_selftest(repo: &Path) -> PyValue {
 }
 
 /// `_policy_registry_check(policy_runner)`: `policy_registry.sh verify --repo-root <repo>` through `runner` (`_run`).
-pub fn policy_registry_check<F>(policy_runner: &Path, repo: &Path, runner: F) -> PyValue
+pub fn policy_registry_check<F>(policy_runner: &Path, repo: &Path, runner: F) -> Value
 where
-    F: FnOnce(&str, &[String], &[i64]) -> PyValue,
+    F: FnOnce(&str, &[String], &[i64]) -> Value,
 {
     let argv = vec![
         "bash".to_string(),
@@ -520,7 +521,7 @@ fn copytree_skipping(src: &Path, dst: &Path, skip: &[&Path]) -> Result<(), PyErr
     Ok(())
 }
 
-fn gitless_hint_match_checks(repo: &Path) -> Vec<PyValue> {
+fn gitless_hint_match_checks(repo: &Path) -> Vec<Value> {
     let skill = ".claude/skills/hint-publisher";
     let td = match TempDir::new("easy-vllm-gitless-hint.") {
         Ok(t) => t,
@@ -530,7 +531,7 @@ fn gitless_hint_match_checks(repo: &Path) -> Vec<PyValue> {
         }
     };
     let root = td.0.clone();
-    let prepared = (|| -> Result<PyValue, PyError> {
+    let prepared = (|| -> Result<Value, PyError> {
         copytree_skipping(&repo.join(skill), &root.join(skill), &[&repo.join(skill).join("rust/target")])?;
         let bin_rel = format!("{skill}/rust/target/release/hint");
         fs::create_dir_all(root.join(&bin_rel).parent().unwrap()).map_err(|e| os_error(&e, &bin_rel))?;
@@ -539,30 +540,30 @@ fn gitless_hint_match_checks(repo: &Path) -> Vec<PyValue> {
             copy_file(&repo.join(r), &root.join(r))?;
         }
         let text = read_text(&root.join("hints/index.json"))?;
-        let doc = agent_runtime_support::pyjson::loads(&text)
+        let doc = agent_runtime_support::serde_json::from_str::<Value>(&text)
             .map_err(|e| PyError::new("JSONDecodeError", e.to_string()))?;
         match get(&doc, "hints") {
             Some(v) => Ok(v.clone()),
-            None if matches!(doc.peel(), PyValue::Dict(_)) => Ok(PyValue::None),
-            None => Err(PyError::new("AttributeError", format!("'{}' object has no attribute 'get'", doc.type_name()))),
+            None if matches!(doc, Value::Object(_)) => Ok(Value::Null),
+            None => Err(PyError::new("AttributeError", format!("'{}' object has no attribute 'get'", crate::type_name(&doc)))),
         }
     })();
     let rows = match prepared {
         Ok(r) => r,
         Err(e) => return vec![dict(vec![("name", s("gitless_hint_match")), ("ok", b(false)), ("error", s(&e.colon_space()))])],
     };
-    let row_list: Option<&Vec<PyValue>> = match rows.peel() {
-        PyValue::List(l) => Some(l),
+    let row_list: Option<&Vec<Value>> = match &rows {
+        Value::Array(l) => Some(l),
         _ => None,
     };
-    let field = |r: &PyValue, k: &str| -> Option<String> {
-        match get(r, k).map(|v| v.peel()) {
-            Some(PyValue::Str(t)) if !t.is_empty() => t.to_utf8(),
+    let field = |r: &Value, k: &str| -> Option<String> {
+        match get(r, k).map(|v| v) {
+            Some(Value::String(t)) if !t.is_empty() => Some(t.clone()),
             _ => None,
         }
     };
     let probe = row_list.and_then(|l| {
-        l.iter().find(|r| matches!(r.peel(), PyValue::Dict(_)) && ["tag", "vllm", "model", "arch"].iter().all(|k| field(r, k).is_some()))
+        l.iter().find(|r| matches!(r, Value::Object(_)) && ["tag", "vllm", "model", "arch"].iter().all(|k| field(r, k).is_some()))
     });
     let probe = match probe {
         Some(p) => p,
@@ -579,31 +580,31 @@ fn gitless_hint_match_checks(repo: &Path) -> Vec<PyValue> {
     let gitless = [("PATH", "/nonexistent"), ("HINT_SKILL_DIR", skill_dir.as_str())];
     let cli = vec![root.join(format!("{skill}/rust/target/release/hint")).to_string_lossy().into_owned(), "match".into(), "--vllm".into(), pv.clone(), "--model".into(), pm.clone()];
     let mut first = run("gitless_hint_match", &cli, &[0], &root, &gitless);
-    let run_json = |extra: &[&str]| -> (Option<i64>, Option<String>, Option<PyValue>, Option<String>) {
+    let run_json = |extra: &[&str]| -> (Option<i64>, Option<String>, Option<Value>, Option<String>) {
         let mut argv = cli.clone();
         argv.extend(extra.iter().map(|e| e.to_string()));
         argv.push("--json".into());
         match execute(&argv, &root, &gitless) {
             Outcome::Failed(err) => (None, None, None, Some(err)),
             Outcome::Done { rc, stdout, stderr } => {
-                let parsed = agent_runtime_support::pyjson::loads(&stdout).ok();
+                let parsed = agent_runtime_support::serde_json::from_str::<Value>(&stdout).ok();
                 (Some(rc), Some(stderr), parsed, None)
             }
         }
     };
     let (rc, _stderr, got, err) = run_json(&["--arch", &pa]);
-    let hit = match got.as_ref().map(|g| g.peel()) {
-        Some(PyValue::List(items)) => items.iter().any(|g| {
-            matches!(g.peel(), PyValue::Dict(_))
-                && get(g, "tag").map(|t| matches!(t.peel(), PyValue::Str(x) if x.equals(&pt))).unwrap_or(false)
-                && get(g, "arch_match").map(|t| matches!(t.peel(), PyValue::Str(x) if x.equals("exact"))).unwrap_or(false)
+    let hit = match got.as_ref().map(|g| g) {
+        Some(Value::Array(items)) => items.iter().any(|g| {
+            matches!(g, Value::Object(_))
+                && get(g, "tag").map(|t| matches!(t, Value::String(x) if *x == pt)).unwrap_or(false)
+                && get(g, "arch_match").map(|t| matches!(t, Value::String(x) if x == "exact")).unwrap_or(false)
         }),
         _ => false,
     };
     let first_ok = check_ok(&first) && rc == Some(0) && hit && !root.join(".git").exists();
     update(&mut first, vec![
         ("probe", dict(vec![("vllm", s(&pv)), ("model", s(&pm)), ("arch", s(&pa)), ("tag", s(&pt))])),
-        ("json_rc", rc.map(PyValue::int).unwrap_or(PyValue::None)),
+        ("json_rc", rc.map(json_int).unwrap_or(Value::Null)),
         ("json_error", opt_str(&err)),
         ("probe_row_returned", b(hit)),
         ("ok", b(first_ok)),
@@ -617,17 +618,17 @@ fn gitless_hint_match_checks(repo: &Path) -> Vec<PyValue> {
         }
         Some(rc) => rc,
     };
-    let got_len = match got.as_ref().map(|g| g.peel()) {
-        Some(PyValue::List(l)) => Some(l.len()),
+    let got_len = match got.as_ref().map(|g| g) {
+        Some(Value::Array(l)) => Some(l.len()),
         _ => None,
     };
     let rows_len = row_list.map(|l| l.len());
     let stderr = stderr.unwrap_or_default();
     update(&mut second, vec![
-        ("rc", PyValue::int(rc)),
+        ("rc", json_int(rc)),
         ("stderr_tail", s(&crate::pytext::tail_chars(&stderr, 1000))),
-        ("index_rows", rows_len.map(|n| PyValue::int(n as i64)).unwrap_or(PyValue::None)),
-        ("matched_rows", got_len.map(|n| PyValue::int(n as i64)).unwrap_or(PyValue::None)),
+        ("index_rows", rows_len.map(|n| json_int(n as i64)).unwrap_or(Value::Null)),
+        ("matched_rows", got_len.map(|n| json_int(n as i64)).unwrap_or(Value::Null)),
         ("ok", b(rc == 0 && got_len.is_some() && rows_len.is_some() && got_len == rows_len)),
     ]);
     vec![first, second]
@@ -651,7 +652,7 @@ fn must(r: Result<String, PyError>) -> Result<String, Uncaught> {
     r.map_err(|e| Uncaught(format!("{}: {}", e.type_name, e.message)))
 }
 
-fn sub_checks(repo: &Path, sub_text: &str) -> Result<Vec<PyValue>, PyError> {
+fn sub_checks(repo: &Path, sub_text: &str) -> Result<Vec<Value>, PyError> {
     let sub_actual = shell_array(sub_text, "OVERLAY_STALE_PATHS");
     let sub_relocations = shell_array(sub_text, "OVERLAY_RELOCATION_STALE_PATHS");
     let sub_retirements = shell_array(sub_text, "OVERLAY_RETIREMENT_STALE_PATHS");
@@ -742,7 +743,7 @@ fn sub_checks(repo: &Path, sub_text: &str) -> Result<Vec<PyValue>, PyError> {
                             "trap 'transactional_exit $?' EXIT", "rollback failed; recovery backups retained",
                             "rollback_remote_transactions || rc=11"].iter().all(|t| has(t))))]),
         dict(vec![("name", s("sub_transaction_precedes_remote_mutation")), ("ok", b(tx0.0 && tx1.0)),
-                  ("order_detail", PyValue::List(vec![tx0.1, tx1.1]))]),
+                  ("order_detail", Value::Array(vec![tx0.1, tx1.1]))]),
         dict(vec![("name", s("sub_foreign_workdir_guard_before_provision")),
                   ("ok", b(foreign.0 && foreign_tokens.iter().all(|t| has(t)))),
                   ("order_detail", foreign.1),
@@ -761,22 +762,22 @@ fn sub_checks(repo: &Path, sub_text: &str) -> Result<Vec<PyValue>, PyError> {
 /// The three side-effecting seams of `verify()` (the original's `_run`, `_gitless_hint_match_checks` and
 /// `_terraform_flag_issued`), injectable so a golden check can run every static check without starting children.
 pub struct Hooks<'a> {
-    pub run: &'a dyn Fn(&str, &[String], &[i64], &Path, &[(&str, &str)]) -> PyValue,
-    pub gitless: &'a dyn Fn(&Path) -> Vec<PyValue>,
+    pub run: &'a dyn Fn(&str, &[String], &[i64], &Path, &[(&str, &str)]) -> Value,
+    pub gitless: &'a dyn Fn(&Path) -> Vec<Value>,
     pub flag_issued: &'a dyn Fn(&Path) -> bool,
 }
 
 /// `verify()`. Uncaught for an exception the original does not catch (its traceback ends the run with exit 1).
-pub fn verify(repo: &Path) -> Result<PyValue, Uncaught> {
+pub fn verify(repo: &Path) -> Result<Value, Uncaught> {
     let hooks = Hooks { run: &run, gitless: &gitless_hint_match_checks, flag_issued: &terraform_flag_issued };
     verify_with(repo, &hooks)
 }
 
 /// `verify()` with explicit seams.
-pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<PyValue, Uncaught> {
+pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
     let run = |name: &str, argv: &[String], expected: &[i64], cwd: &Path, env: &[(&str, &str)]| (hooks.run)(name, argv, expected, cwd, env);
     let rr = |name: &str, argv: &[&str], expected: &[i64]| run(name, &args(argv), expected, repo, &[]);
-    let mut checks: Vec<PyValue> = Vec::new();
+    let mut checks: Vec<Value> = Vec::new();
     checks.push(codex_discovery_checks(repo));
     checks.push(codex_discovery_selftest(repo));
     let dockerignore = must(read_text(&repo.join(".dockerignore")))?;
@@ -797,7 +798,7 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<PyValue, Uncaught> {
     for rf in TRUST_FILES {
         let name = format!("trust_owner_paths:{rf}");
         let loaded = read_text(&repo.join(rf)).and_then(|t| {
-            agent_runtime_support::pyjson::loads(&t).map_err(|e| PyError::new("JSONDecodeError", e.to_string()))
+            agent_runtime_support::serde_json::from_str::<Value>(&t).map_err(|e| PyError::new("JSONDecodeError", e.to_string()))
         });
         match loaded {
             Ok(doc) => {
@@ -980,7 +981,7 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<PyValue, Uncaught> {
     checks.push(dict(vec![("name", s("upstream_owner_runtime_patch_pairing")), ("ok", b(patch_defects.is_empty())),
                           ("defects", list_strs(&patch_defects)),
                           ("subject_state", s(if pairs_checked > 0 { "evaluated" } else { "regulated-empty" })),
-                          ("pairs_checked", PyValue::int(pairs_checked)), ("present", list_strs(&present))]));
+                          ("pairs_checked", json_int(pairs_checked)), ("present", list_strs(&present))]));
     let provenance = repo.join(".claude/policies/provenance/plan_26062818_RouteB_jasl-fork_SM12x_DeepSeek-V4-Flash_2노드서빙.md");
     checks.push(dict(vec![("name", s("shipped_arch_approval_provenance")), ("ok", b(provenance.is_file() && nonempty(&provenance)))]));
     let mut skeleton_parts = Vec::new();
@@ -1050,7 +1051,7 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<PyValue, Uncaught> {
     checks.push(rr("recipe_serve_knob_parity", &["bash", ".claude/skills/vllm-recipe-explorer/scripts/gen_recipe_set.sh", "--check-parity"], &[0]));
     let ab = ".claude/skills/adversarial-benchmark/scripts";
     let rx = ".claude/skills/vllm-recipe-explorer/scripts";
-    let bash = |name: &str, script: &str, rest: &[&str], expected: &[i64]| -> PyValue {
+    let bash = |name: &str, script: &str, rest: &[&str], expected: &[i64]| -> Value {
         let mut argv = vec!["bash".to_string(), script.to_string()];
         argv.extend(rest.iter().map(|x| x.to_string()));
         run(name, &argv, expected, repo, &[])
@@ -1145,9 +1146,9 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<PyValue, Uncaught> {
 
     let all_ok = checks.iter().all(check_ok);
     Ok(dict(vec![
-        ("schema_version", PyValue::int(1)),
+        ("schema_version", json_int(1)),
         ("repo", s(&repo.to_string_lossy())),
         ("verdict", s(if all_ok { "PASS" } else { "FAIL" })),
-        ("checks", PyValue::List(checks)),
+        ("checks", Value::Array(checks)),
     ]))
 }

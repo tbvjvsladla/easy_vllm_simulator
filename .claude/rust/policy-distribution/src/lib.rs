@@ -10,49 +10,70 @@ pub mod pytext;
 pub mod runner;
 pub mod toml;
 
-pub use agent_runtime_support::pyvalue::{PyDict, PyValue};
+pub use agent_runtime_support::serde_json::{Map, Value};
 pub use checks::{
     active_retirement_consumers, codex_discovery_checks, ordered_between_detail, policy_registry_check, shell_array,
     shipped_python_paths, tracked_scratch_paths, verify, verify_with, walk_strings, Hooks,
 };
 pub use runner::run;
 
-/// A Python dict literal in insertion order.
-pub fn dict(items: Vec<(&str, PyValue)>) -> PyValue {
-    let mut d = PyDict::new();
+/// A JSON object in insertion order.
+pub fn dict(items: Vec<(&str, Value)>) -> Value {
+    let mut d = Map::new();
     for (k, v) in items {
-        d.set(k, v);
+        d.insert(k.to_string(), v);
     }
-    PyValue::Dict(d)
+    Value::Object(d)
 }
 
-pub fn list_strs<S: AsRef<str>>(items: &[S]) -> PyValue {
-    PyValue::List(items.iter().map(|s| PyValue::str(s.as_ref())).collect())
+pub fn json_str(text: &str) -> Value {
+    Value::String(text.to_string())
 }
 
-pub fn list_ints(items: &[i64]) -> PyValue {
-    PyValue::List(items.iter().map(|&n| PyValue::int(n)).collect())
+pub fn json_int(n: i64) -> Value {
+    Value::Number(n.into())
 }
 
-pub fn opt_str(v: &Option<String>) -> PyValue {
+pub fn list_strs<S: AsRef<str>>(items: &[S]) -> Value {
+    Value::Array(items.iter().map(|s| json_str(s.as_ref())).collect())
+}
+
+pub fn list_ints(items: &[i64]) -> Value {
+    Value::Array(items.iter().map(|&n| json_int(n)).collect())
+}
+
+pub fn opt_str(v: &Option<String>) -> Value {
     match v {
-        Some(s) => PyValue::str(s),
-        None => PyValue::None,
+        Some(s) => json_str(s),
+        None => Value::Null,
     }
 }
 
-/// Mutable access to a dict value (for `check.update(...)`, which keeps an existing key's position).
-pub fn update(target: &mut PyValue, items: Vec<(&str, PyValue)>) {
-    if let PyValue::Dict(d) = target {
+/// Set keys on an object value (for `check.update(...)`, which keeps an existing key's position).
+pub fn update(target: &mut Value, items: Vec<(&str, Value)>) {
+    if let Value::Object(d) = target {
         for (k, v) in items {
-            d.set(k, v);
+            d.insert(k.to_string(), v);
         }
     }
 }
 
-pub fn get<'a>(v: &'a PyValue, key: &str) -> Option<&'a PyValue> {
+pub fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     match v {
-        PyValue::Dict(d) => d.get(key),
+        Value::Object(d) => d.get(key),
         _ => None,
+    }
+}
+
+/// `type(value).__name__` of a JSON value (the AttributeError text of the hint-index probe names it).
+pub fn type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
     }
 }

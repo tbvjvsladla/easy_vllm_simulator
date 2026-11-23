@@ -1,9 +1,12 @@
 //! The few Python `str`/`pathlib` text semantics the original leans on: `Path.read_text(encoding="utf-8")` (strict
 //! decoding + universal newlines), `str.splitlines()`, `str.strip()`, `repr(str)`/`repr(list)` and the exception text
 //! of a failed read, so the report strings are byte-for-byte the original's.
-use agent_runtime_support::pyjson::utf8_error_text;
-use agent_runtime_support::pystr::{is_python_space, PyStr};
 use std::path::{Path, PathBuf};
+
+/// `str.isspace()` for one character: Unicode White_Space plus U+001C..U+001F.
+fn is_python_space(c: u32) -> bool {
+    char::from_u32(c).is_some_and(|ch| ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch))
+}
 
 /// A failed `read_text` as the original's `except (OSError, UnicodeError) as exc` sees it: type name + `str(exc)`.
 #[derive(Debug, Clone)]
@@ -62,7 +65,7 @@ pub fn os_error(err: &std::io::Error, filename: &str) -> PyError {
 
 /// `repr(str)`.
 pub fn py_repr(text: &str) -> String {
-    PyStr::new(text).repr()
+    agent_runtime_support::repr_text::repr_str(text)
 }
 
 /// `repr(list_of_str)` = `str(list)`.
@@ -95,7 +98,7 @@ pub fn universal_newlines(text: &str) -> String {
 pub fn decode_strict(bytes: &[u8]) -> Result<String, PyError> {
     match std::str::from_utf8(bytes) {
         Ok(s) => Ok(s.to_string()),
-        Err(e) => Err(PyError::new("UnicodeDecodeError", utf8_error_text(bytes, &e))),
+        Err(e) => Err(PyError::new("UnicodeDecodeError", format!("not valid UTF-8: {e}"))),
     }
 }
 

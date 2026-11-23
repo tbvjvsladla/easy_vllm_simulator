@@ -1,7 +1,7 @@
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::{float_repr, PyValue};
+use agent_runtime_support::repr_text::repr_float as float_repr;
+use agent_runtime_support::serde_json::{self, Map, Value};
 use policy_distribution::checks::{verify_with, Hooks};
-use policy_distribution::{dict, list_ints, ordered_between_detail, shell_array, shipped_python_paths};
+use policy_distribution::{dict, json_int, json_str, list_ints, ordered_between_detail, shell_array, shipped_python_paths};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -11,44 +11,44 @@ fn crate_dir() -> PathBuf {
 fn repo() -> PathBuf {
     crate_dir().join("../../..").canonicalize().unwrap()
 }
-fn golden(name: &str) -> PyValue {
+fn golden(name: &str) -> Value {
     let text = std::fs::read_to_string(crate_dir().join("checks/data").join(name)).unwrap();
     let text = text.replace("@TFN_SCRIPTS@/", concat!("terraforming", "_node/scripts/"));
-    pyjson::loads(&text).unwrap()
+    serde_json::from_str::<Value>(&text).unwrap()
 }
-fn get<'a>(v: &'a PyValue, k: &str) -> &'a PyValue {
+fn get<'a>(v: &'a Value, k: &str) -> &'a Value {
     policy_distribution::get(v, k).unwrap_or_else(|| panic!("missing key {k}"))
 }
-fn st(v: &PyValue) -> String {
-    match v.peel() {
-        PyValue::Str(s) => s.to_utf8().unwrap(),
-        other => panic!("not a str: {}", other.repr()),
+fn st(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => panic!("not a str: {other:?}"),
     }
 }
-fn items(v: &PyValue) -> Vec<PyValue> {
-    match v.peel() {
-        PyValue::List(l) => l.clone(),
+fn items(v: &Value) -> Vec<Value> {
+    match v {
+        Value::Array(l) => l.clone(),
         _ => panic!("not a list"),
     }
 }
-fn dumps(v: &PyValue) -> String {
-    v.dumps_pretty().unwrap().to_utf8().unwrap()
+fn dumps(v: &Value) -> String {
+    agent_runtime_support::json::pretty(v)
 }
-fn canon(v: &PyValue) -> String {
-    match v.peel() {
-        PyValue::Dict(d) => {
-            let mut parts: Vec<(String, String)> = d.iter().map(|(k, x)| (k.to_utf8().unwrap(), canon(x))).collect();
+fn canon(v: &Value) -> String {
+    match v {
+        Value::Object(d) => {
+            let mut parts: Vec<(String, String)> = d.iter().map(|(k, x)| (k.clone(), canon(x))).collect();
             parts.sort();
             format!("{{{}}}", parts.iter().map(|(k, x)| format!("{k:?}:{x}")).collect::<Vec<_>>().join(","))
         }
-        PyValue::List(l) => format!("[{}]", l.iter().map(canon).collect::<Vec<_>>().join(",")),
-        other => other.dumps_ascii().unwrap(),
+        Value::Array(l) => format!("[{}]", l.iter().map(canon).collect::<Vec<_>>().join(",")),
+        other => agent_runtime_support::json::tight(other),
     }
 }
 fn toml_canon(v: &policy_distribution::toml::Value) -> String {
     use policy_distribution::toml::Value;
     match v {
-        Value::Str(s) => PyValue::str(s).dumps_ascii().unwrap(),
+        Value::Str(s) => agent_runtime_support::json::tight(&agent_runtime_support::serde_json::Value::String(s.clone())),
         Value::Int(n) => n.to_string(),
         Value::Float(f) => float_repr(*f),
         Value::Bool(b) => if *b { "true".into() } else { "false".into() },
@@ -89,16 +89,16 @@ fn with_launcher(tree: &Path) {
 fn norm_str(text: &str, tree: &Path, py: &str) -> String {
     text.replace(&tree.to_string_lossy().to_string(), "<REPO>").replace(py, "<PY>")
 }
-fn norm(v: &PyValue, tree: &Path, py: &str) -> PyValue {
-    match v.peel() {
-        PyValue::Str(s) => PyValue::str(&norm_str(&s.to_utf8().unwrap(), tree, py)),
-        PyValue::List(l) => PyValue::List(l.iter().map(|x| norm(x, tree, py)).collect()),
-        PyValue::Dict(d) => {
-            let mut out = agent_runtime_support::pyvalue::PyDict::new();
+fn norm(v: &Value, tree: &Path, py: &str) -> Value {
+    match v {
+        Value::String(s) => json_str(&norm_str(s, tree, py)),
+        Value::Array(l) => Value::Array(l.iter().map(|x| norm(x, tree, py)).collect()),
+        Value::Object(d) => {
+            let mut out = Map::new();
             for (k, x) in d.iter() {
                 out.insert(k.clone(), norm(x, tree, py));
             }
-            PyValue::Dict(out)
+            Value::Object(out)
         }
         other => other.clone(),
     }
@@ -191,28 +191,28 @@ fn renamed(name: &str) -> String {
     }
 }
 
-fn stub_report(tree: &Path, py: &str) -> PyValue {
-    let run = |name: &str, argv: &[String], expected: &[i64], cwd: &Path, env: &[(&str, &str)]| -> PyValue {
+fn stub_report(tree: &Path, py: &str) -> Value {
+    let run = |name: &str, argv: &[String], expected: &[i64], cwd: &Path, env: &[(&str, &str)]| -> Value {
         let mut e: Vec<i64> = expected.to_vec();
         e.sort();
-        let mut envd = agent_runtime_support::pyvalue::PyDict::new();
+        let mut envd = Map::new();
         for (k, v) in env {
-            envd.set(k, PyValue::str(v));
+            envd.insert(k.to_string(), json_str(v));
         }
         dict(vec![
-            ("name", PyValue::str(name)),
-            ("ok", PyValue::Bool(true)),
-            ("rc", PyValue::int(0)),
+            ("name", json_str(name)),
+            ("ok", Value::Bool(true)),
+            ("rc", json_int(0)),
             ("expected_rc", list_ints(&e)),
-            ("argv", PyValue::List(argv.iter().map(|a| PyValue::str(a)).collect())),
-            ("cwd", PyValue::str(&cwd.to_string_lossy())),
-            ("env", PyValue::Dict(envd)),
+            ("argv", Value::Array(argv.iter().map(|a| json_str(a)).collect())),
+            ("cwd", json_str(&cwd.to_string_lossy())),
+            ("env", Value::Object(envd)),
         ])
     };
     let gitless = |_: &Path| {
         vec![
-            dict(vec![("name", PyValue::str("gitless_hint_match")), ("ok", PyValue::Bool(true)), ("stub", PyValue::Bool(true))]),
-            dict(vec![("name", PyValue::str("gitless_hint_match_reads_index")), ("ok", PyValue::Bool(true)), ("stub", PyValue::Bool(true))]),
+            dict(vec![("name", json_str("gitless_hint_match")), ("ok", Value::Bool(true)), ("stub", Value::Bool(true))]),
+            dict(vec![("name", json_str("gitless_hint_match_reads_index")), ("ok", Value::Bool(true)), ("stub", Value::Bool(true))]),
         ]
     };
     let flag = |_: &Path| false;
@@ -247,13 +247,13 @@ fn compare_reports(golden_name: &str, mutate: bool) {
     for key in ["schema_version", "repo", "verdict"] {
         assert_eq!(dumps(get(&got, key)), dumps(get(want, key)), "{golden_name}: top-level {key}");
     }
-    let gc: Vec<PyValue> = items(get(&got, "checks")).into_iter().filter(|c| !ADDED_CHECKS.contains(&st(get(c, "name")).as_str())).collect();
+    let gc: Vec<Value> = items(get(&got, "checks")).into_iter().filter(|c| !ADDED_CHECKS.contains(&st(get(c, "name")).as_str())).collect();
     for added in ADDED_CHECKS {
         let n = items(get(&got, "checks")).iter().filter(|c| st(get(c, "name")) == *added).count();
         assert_eq!(n, 1, "{golden_name}: added check {added} appears exactly once");
     }
     let wc = items(get(want, "checks"));
-    let names = |v: &[PyValue]| v.iter().map(|c| renamed(&st(get(c, "name")))).collect::<Vec<_>>();
+    let names = |v: &[Value]| v.iter().map(|c| renamed(&st(get(c, "name")))).collect::<Vec<_>>();
     assert_eq!(names(&gc), names(&wc), "{golden_name}: check names/order");
     let mut argv_changed = 0;
     for (g1, w1) in gc.iter().zip(wc.iter()) {
@@ -261,7 +261,7 @@ fn compare_reports(golden_name: &str, mutate: bool) {
         let golden_name_of_check = st(get(&w1, "name"));
         let name = renamed(&golden_name_of_check);
         if name != golden_name_of_check {
-            policy_distribution::update(&mut w1, vec![("name", PyValue::str(&name))]);
+            policy_distribution::update(&mut w1, vec![("name", json_str(&name))]);
         }
         if let Some(argv) = policy_distribution::get(&w1, "argv") {
             let wargv: Vec<String> = items(argv).iter().map(st).collect();
@@ -271,10 +271,10 @@ fn compare_reports(golden_name: &str, mutate: bool) {
                 argv_changed += 1;
             }
             let exp: Vec<String> = exp.iter().map(|a| a.replace(py, "<PY>")).collect();
-            policy_distribution::update(&mut w1, vec![("argv", PyValue::List(exp.iter().map(|a| PyValue::str(a)).collect()))]);
+            policy_distribution::update(&mut w1, vec![("argv", Value::Array(exp.iter().map(|a| json_str(a)).collect()))]);
         }
         if name == "hint_image_git_release_selftest" {
-            policy_distribution::update(&mut w1, vec![("cwd", PyValue::str("<REPO>"))]);
+            policy_distribution::update(&mut w1, vec![("cwd", json_str("<REPO>"))]);
         }
         assert_eq!(dumps(g1), dumps(&w1), "{golden_name}: check {name}");
     }
@@ -302,8 +302,8 @@ fn apply_mutations(tree: &Path) {
             "delete" => std::fs::remove_file(&p).unwrap(),
             "replace" => {
                 let t = std::fs::read_to_string(&p).unwrap();
-                let count = match get(&m, "count").peel() {
-                    PyValue::Int(n) => n.to_string().parse::<usize>().unwrap(),
+                let count = match get(&m, "count") {
+                    Value::Number(n) => n.as_u64().unwrap() as usize,
                     _ => 0,
                 };
                 let (old, new) = (st(get(&m, "old")), st(get(&m, "new")));
@@ -327,9 +327,9 @@ fn missing_policy_launcher_fails_closed() {
     let checks = items(get(&report, "checks"));
     let c = checks.iter().find(|c| st(get(c, "name")) == "policy_registry_verify").unwrap();
     assert_eq!(dumps(c), dumps(&dict(vec![
-        ("name", PyValue::str("policy_registry_verify")),
-        ("ok", PyValue::Bool(false)),
-        ("error", PyValue::str("missing .claude/policies/runtime/policy_registry.sh")),
+        ("name", json_str("policy_registry_verify")),
+        ("ok", Value::Bool(false)),
+        ("error", json_str("missing .claude/policies/runtime/policy_registry.sh")),
     ])));
     assert_eq!(st(get(&report, "verdict")), "FAIL");
 }
@@ -343,13 +343,13 @@ fn verify_static_failing_branches_match_original() {
 fn assert_detector_matches_ast() {
     let g = golden("asserts.json");
     let tree = frozen_tree("b1f3563e", "ast");
-    let files = match get(&g, "files").peel() {
-        PyValue::Dict(d) => d.clone(),
+    let files = match get(&g, "files") {
+        Value::Object(d) => d.clone(),
         _ => panic!(),
     };
     let paths = shipped_python_paths(&tree.0);
     let rels: Vec<String> = paths.iter().map(|p| p.strip_prefix(&tree.0).unwrap().to_string_lossy().into_owned()).collect();
-    let want: Vec<String> = files.iter().map(|(k, _)| k.to_utf8().unwrap()).collect();
+    let want: Vec<String> = files.iter().map(|(k, _)| k.clone()).collect();
     assert_eq!(rels, want, "shipped python set and order");
     for (p, r) in paths.iter().zip(rels.iter()) {
         let text = std::fs::read_to_string(p).unwrap();
@@ -358,12 +358,12 @@ fn assert_detector_matches_ast() {
         let got = list_ints(&lines.iter().map(|&n| n as i64).collect::<Vec<_>>());
         assert_eq!(dumps(&got), dumps(files.get(r).unwrap()), "{r}");
     }
-    let snippets = match get(&g, "snippets").peel() {
-        PyValue::Dict(d) => d.clone(),
+    let snippets = match get(&g, "snippets") {
+        Value::Object(d) => d.clone(),
         _ => panic!(),
     };
     for (k, case) in snippets.iter() {
-        let key = k.to_utf8().unwrap();
+        let key = k.clone();
         let text = st(get(case, "text"));
         let res = policy_distribution::pyassert::assert_lines(&text, &key);
         match policy_distribution::get(case, "error") {
@@ -380,12 +380,12 @@ fn assert_detector_matches_ast() {
 #[test]
 fn toml_subset_matches_tomllib() {
     let g = golden("toml.json");
-    let cases = match g.peel() {
-        PyValue::Dict(d) => d.clone(),
+    let cases = match g {
+        Value::Object(d) => d.clone(),
         _ => panic!(),
     };
     for (k, case) in cases.iter() {
-        let key = k.to_utf8().unwrap();
+        let key = k.clone();
         let res = policy_distribution::toml::loads(&st(get(case, "text")));
         match policy_distribution::get(case, "error") {
             Some(e) => assert_eq!(res.unwrap_err().0, st(e), "{key}"),
@@ -461,10 +461,10 @@ fn the_clock_scan_and_the_policy_audit_are_wired_as_documented() {
     for name in ["verdict_clock_scan", "verdict_clock_scan_selftest"] {
         assert_eq!(st(get(check(name), "cwd")), "<REPO>", "{name}");
     }
-    let PyValue::Dict(row) = check("policy_registry_verify").peel() else { panic!("a check row is an object") };
-    assert!(row.iter().all(|(k, _)| !k.to_utf8().unwrap_or_default().starts_with("as_of")), "{}", dumps(check("policy_registry_verify")));
-    let PyValue::Dict(top) = report.peel() else { panic!("the report is an object") };
-    assert!(top.iter().all(|(k, _)| k.to_utf8().unwrap_or_default() != "policy_as_of"), "{}", dumps(&report));
+    let Value::Object(row) = check("policy_registry_verify") else { panic!("a check row is an object") };
+    assert!(row.iter().all(|(k, _)| !k.clone().starts_with("as_of")), "{}", dumps(check("policy_registry_verify")));
+    let Value::Object(top) = &report else { panic!("the report is an object") };
+    assert!(top.iter().all(|(k, _)| k.clone() != "policy_as_of"), "{}", dumps(&report));
 }
 
 #[test]
@@ -483,9 +483,9 @@ fn launcher_help_and_usage_errors_match_goldens() {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        let exit_code = match get(&case, "exit_code").peel() {
-            PyValue::Int(n) => n.to_string().parse::<i32>().unwrap(),
-            other => panic!("{id}: exit_code is not an int: {}", other.repr()),
+        let exit_code = match get(&case, "exit_code") {
+            Value::Number(n) => n.as_i64().unwrap() as i32,
+            other => panic!("{id}: exit_code is not an int: {other:?}"),
         };
         assert_eq!(String::from_utf8_lossy(&out.stdout), st(get(&case, "stdout")), "{id}: stdout");
         assert_eq!(String::from_utf8_lossy(&out.stderr), st(get(&case, "stderr")), "{id}: stderr");
@@ -501,14 +501,14 @@ fn child_run_result_matches_original_run() {
         let argv: Vec<String> = items(get(case, "argv")).iter().map(st).collect();
         let expected: Vec<i64> = items(get(case, "expected"))
             .iter()
-            .map(|v| match v.peel() {
-                PyValue::Int(n) => n.to_string().parse().unwrap(),
+            .map(|v| match v {
+                Value::Number(n) => n.as_i64().unwrap(),
                 _ => panic!(),
             })
             .collect();
         let cwd = policy_distribution::get(case, "cwd").map(|c| PathBuf::from(st(c))).unwrap_or_else(|| tree.0.clone());
-        let env_pairs: Vec<(String, String)> = match policy_distribution::get(case, "env").map(|e| e.peel()) {
-            Some(PyValue::Dict(d)) => d.iter().map(|(k, v)| (k.to_utf8().unwrap(), st(v))).collect(),
+        let env_pairs: Vec<(String, String)> = match policy_distribution::get(case, "env").map(|e| e) {
+            Some(Value::Object(d)) => d.iter().map(|(k, v)| (k.clone(), st(v))).collect(),
             _ => vec![],
         };
         let env: Vec<(&str, &str)> = env_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
