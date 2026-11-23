@@ -15,12 +15,23 @@ impl Drop for Scratch {
 }
 
 fn scratch(tag: &str) -> Scratch {
-    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let p = std::env::temp_dir().join(format!(
         "policy-audit-contract-{tag}-{}-{n}",
         std::process::id()
     ));
+    std::fs::create_dir_all(&p).unwrap();
+    Scratch(std::fs::canonicalize(&p).unwrap())
+}
+
+/// A scratch directory named by the process id and an atomic counter (no clock read); for new checks.
+fn scratch_counted(tag: &str) -> Scratch {
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let p = std::env::temp_dir().join(format!("policy-audit-contract-{tag}-{}-c{n}", std::process::id()));
     std::fs::create_dir_all(&p).unwrap();
     Scratch(std::fs::canonicalize(&p).unwrap())
 }
@@ -249,7 +260,7 @@ fn registry_usage_and_input_errors_are_exit_2() {
 /// NaN and Infinity are not JSON and are refused like any other syntax error.
 #[test]
 fn registry_unreadable_inputs_keep_exit_2_and_their_reason_code() {
-    let s = scratch("unreadable");
+    let s = scratch_counted("unreadable");
     std::fs::write(s.0.join("bom.json"), b"\xef\xbb\xbf{}").unwrap();
     write(&s.0.join("empty.json"), "");
     std::fs::write(s.0.join("latin.json"), b"\xff{}").unwrap();
