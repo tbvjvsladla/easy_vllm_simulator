@@ -1519,12 +1519,10 @@ fn read_node(
         let owned: Vec<PyStr> = parts.iter().map(|part| PyStr::new(part)).collect();
         tail.extend(owned.iter());
         let events = PyStr::new("events");
-        let pattern_name = PyStr::new("*.jsonl");
         tail.push(node_text);
         tail.push(&events);
-        tail.push(&pattern_name);
-        let pattern = ospath::join(repo_text, &tail);
-        for candidate in ospath::glob(&pattern) {
+        let directory = ospath::join(repo_text, &tail);
+        for candidate in ospath::entries_ending_with(&directory, ".jsonl") {
             if ospath::isfile(&candidate) {
                 found.push(candidate);
             }

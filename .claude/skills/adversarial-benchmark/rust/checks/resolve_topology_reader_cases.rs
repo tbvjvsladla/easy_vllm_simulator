@@ -150,28 +150,26 @@ fn the_value_is_what_follows_the_first_colon_up_to_the_first_hash_without_white_
 }
 
 #[test]
-fn glob_characters_in_the_repository_path_are_patterns_as_in_the_original() {
-    let scratch = Scratch::new("glob");
+fn the_manifests_are_the_files_one_level_below_output_and_the_repository_path_is_literal() {
+    let scratch = Scratch::new("listing");
     for (directory, channel) in [("a[b]c", "single"), ("abc", "other")] {
         let folder = scratch.root.join(directory).join("output").join(channel);
         std::fs::create_dir_all(&folder).expect("folder");
         std::fs::write(folder.join("manifest.yaml"), "topology: x\n").expect("manifest");
     }
-    let pattern = format!("{}/a[b]c", scratch.text());
-    // the pattern `a[b]c` matches the folder `abc` and not the folder named with the brackets
+    let hidden = scratch.root.join("a[b]c").join("output").join(".hidden");
+    std::fs::create_dir_all(&hidden).expect("hidden folder");
+    std::fs::write(hidden.join("manifest.yaml"), "topology: x\n").expect("manifest");
+    let literal = format!("{}/a[b]c", scratch.text());
+    // the brackets are part of the folder name, a hidden folder is not read, and a trailing slash changes nothing
+    let want = value(&format!(
+        "[\"{}/output/single/manifest.yaml\"]",
+        literal
+    ));
+    assert_eq!(ask(&scratch, "_manifests", "repo", &literal), want);
     assert_eq!(
-        ask(&scratch, "_manifests", "repo", &pattern),
-        value(&format!(
-            "[\"{}/abc/output/other/manifest.yaml\"]",
-            scratch.text()
-        ))
-    );
-    assert_eq!(
-        ask(&scratch, "_manifests", "repo", &format!("{pattern}/")),
-        value(&format!(
-            "[\"{}/abc/output/other/manifest.yaml\"]",
-            scratch.text()
-        ))
+        ask(&scratch, "_manifests", "repo", &format!("{literal}/")),
+        want
     );
 }
 

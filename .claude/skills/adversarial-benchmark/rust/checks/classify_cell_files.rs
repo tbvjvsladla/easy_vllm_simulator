@@ -264,34 +264,36 @@ fn files_of(scans: &PyValue, repo: &Path) -> Vec<String> {
 }
 
 #[test]
-fn glob_characters_in_a_repository_or_node_name_are_patterns_as_in_the_original() {
-    let root = scratch("glob");
+fn a_node_events_folder_is_read_by_its_jsonl_files_and_names_are_literal() {
+    let root = scratch("listing");
     for relative in [
         "m[1]/docs/logs/main/events/a.jsonl",
         "m1/docs/logs/main/events/a.jsonl",
         "r/docs/logs/we[ir]d/events/a.jsonl",
         "r/docs/logs/we*/events/a.jsonl",
         "r/docs/logs/main/events/a.jsonl",
+        "r/docs/logs/main/events/.hidden.jsonl",
+        "r/docs/logs/main/events/note.txt",
     ] {
         put(&root, relative, b"{}\n");
     }
-    // `m[1]` is the pattern for `m1`; the literal directory `m[1]` is not matched by it.
+    // a repository name with brackets is a plain name
     let (scans, _) = scan(&root.join("m[1]"), r#"{"nodes": ["main"]}"#);
     assert_eq!(
         files_of(&scans, &root),
-        ["@REPO@/m1/docs/logs/main/events/a.jsonl"]
+        ["@REPO@/m[1]/docs/logs/main/events/a.jsonl"]
     );
-    // a node name is a pattern as well: `we*` matches both directories, `we[ir]d` matches neither (`weid`/`werd`).
+    // a node name is a plain name too: only the folder that is named so is read, and only its `.jsonl` files
     let (scans, _) = scan(&root.join("r"), r#"{"nodes": ["we*"]}"#);
     assert_eq!(
         files_of(&scans, &root),
-        [
-            "@REPO@/r/docs/logs/we*/events/a.jsonl",
-            "@REPO@/r/docs/logs/we[ir]d/events/a.jsonl"
-        ]
+        ["@REPO@/r/docs/logs/we*/events/a.jsonl"]
     );
-    let (scans, _) = scan(&root.join("r"), r#"{"nodes": ["we[ir]d"]}"#);
-    assert!(files_of(&scans, &root).is_empty());
+    let (scans, _) = scan(&root.join("r"), r#"{"nodes": ["main"]}"#);
+    assert_eq!(
+        files_of(&scans, &root),
+        ["@REPO@/r/docs/logs/main/events/a.jsonl"]
+    );
 }
 
 #[test]

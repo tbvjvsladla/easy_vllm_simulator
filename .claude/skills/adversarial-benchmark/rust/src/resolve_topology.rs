@@ -165,13 +165,13 @@ fn installed_helper() -> Option<PathBuf> {
 
 // ── _manifests ──────────────────────────────────────────────────────────────────
 
-/// `sorted(p for p in glob.glob(os.path.join(repo, "output", "*", "manifest.yaml")) if os.path.isfile(p))`.
-///
-/// The repository path is part of the glob pattern, so `*`, `?` and `[` in it are patterns, as in the original.
+/// The `manifest.yaml` files one level below `<repo>/output/`, sorted by path: each non-hidden entry of `output` that holds a regular
+/// file `manifest.yaml`.
 pub fn manifests_of(repo: &PyStr) -> Vec<PyStr> {
-    let pattern = ospath::join_all(repo, &["output", "*", "manifest.yaml"]);
-    let mut found: Vec<PyStr> = ospath::glob(&pattern)
+    let output = ospath::join_all(repo, &["output"]);
+    let mut found: Vec<PyStr> = ospath::entries_ending_with(&output, "")
         .into_iter()
+        .map(|topology| ospath::join_all(&topology, &["manifest.yaml"]))
         .filter(ospath::isfile)
         .collect();
     found.sort_by(|a, b| a.code_points().cmp(b.code_points()));
