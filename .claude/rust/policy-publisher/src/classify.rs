@@ -3,8 +3,7 @@
 //! request per call. No rule of the owner is copied here.
 
 use crate::json::{dict, dumps_ascii, get_str, obj, s, text, V};
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::{self, Value};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -38,12 +37,12 @@ pub struct Owner {
 /// Loads the owner (the original's import of `classify_cell_native.py`, which reads the constants at import).
 pub fn load(repo: &Path) -> Result<Owner, String> {
     let raw = run(repo, &["constants"], None)?;
-    let doc = pyjson::loads(&raw).map_err(|e| e.to_string())?;
+    let doc = serde_json::from_str::<Value>(&raw).map_err(|e| e.to_string())?;
     let reasons = dict(&doc)
         .and_then(|d| d.get("DOWNGRADE_REASONS"))
         .ok_or_else(|| "module has no attribute 'DOWNGRADE_REASONS'".to_string())?;
     let mut out = Vec::new();
-    if let PyValue::List(items) = reasons.peel() {
+    if let Value::Array(items) = reasons {
         for item in items {
             out.push(text(item).unwrap_or_default());
         }
@@ -63,7 +62,7 @@ impl Owner {
             ("id", s("python-consumer")),
             ("operation", s("bench_mode_kind")),
             ("arguments_json", obj(vec![("record", s(&dumps_ascii(record)))])),
-            ("result_json", PyValue::Bool(true)),
+            ("result_json", Value::Bool(true)),
         ]);
         let line = format!("{}\n", dumps_ascii(&request));
         let text = run(&self.repo, &["evaluate-jsonl"], Some(&line))?;
@@ -71,7 +70,7 @@ impl Owner {
         if lines.len() != 1 {
             return Err("classifier native transport did not return one record".to_string());
         }
-        let record = pyjson::loads(lines[0]).map_err(|e| e.to_string())?;
+        let record = serde_json::from_str::<Value>(lines[0]).map_err(|e| e.to_string())?;
         if get_str(&record, "id").as_deref() != Some("python-consumer")
             || get_str(&record, "encoding").as_deref() != Some("json-values-v1")
         {
@@ -81,7 +80,7 @@ impl Owner {
             eprint!("{err}");
         }
         match get_str(&record, "kind").as_deref() {
-            Some("value") => pyjson::loads(&get_str(&record, "value_json").unwrap_or_default()).map_err(|e| e.to_string()),
+            Some("value") => serde_json::from_str::<Value>(&get_str(&record, "value_json").unwrap_or_default()).map_err(|e| e.to_string()),
             Some("exception") => Err(format!(
                 "classifier native owner reported {}: {}",
                 get_str(&record, "type").unwrap_or_default(),

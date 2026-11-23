@@ -6,8 +6,7 @@
 //! never starts an interpreter. When hint-publisher moves to Rust this module is replaced by a call into that owner.
 
 use crate::json::{int, obj, s, V};
-use agent_runtime_support::pystr::{is_decimal_digit, is_python_space};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{Map, Value};
 
 pub const MEASUREMENT_CONFIG_TITLE: &str = "## 측정 구성 — bench_mode · 도구 · 반복 (기재 · 게이트 아님)";
 pub const MEASUREMENT_CONFIG_KEYS: [&str; 21] = [
@@ -21,7 +20,7 @@ pub const MEASUREMENT_CONFIG_KEYS: [&str; 21] = [
 const MEASUREMENT_INT_KEYS: [&str; 2] = ["repeats", "repeats_completed"];
 
 fn py_strip(t: &str) -> &str {
-    t.trim_matches(|c: char| is_python_space(c as u32))
+    t.trim_matches(policy_gate::pytext::is_space)
 }
 
 /// `str.splitlines()` (the line-boundary set of Python `str`).
@@ -96,7 +95,7 @@ pub fn parse_measurement_config(text: &str) -> Result<Option<V>, String> {
         Some(i) => i,
         None => return Ok(None),
     };
-    let mut out = PyDict::new();
+    let mut out: Map<String, Value> = Map::new();
     let mut seen_table = false;
     for ln in &lines[start + 1..] {
         let stripped = py_strip(ln);
@@ -126,23 +125,22 @@ pub fn parse_measurement_config(text: &str) -> Result<Option<V>, String> {
         }
         seen_table = true;
         let v = if is_na(value) || value.is_empty() {
-            PyValue::None
+            Value::Null
         } else if MEASUREMENT_INT_KEYS.contains(&key.as_str()) && is_int_text(value) {
-            match value.parse::<num_bigint::BigInt>() {
-                Ok(n) => PyValue::Int(n),
-                Err(_) => int(0),
+            match value.parse::<i64>() {
+                Ok(n) => int(n),
+                Err(_) => return Err(format!("측정 구성 표의 {} 값이 정수 범위(i64)를 넘는다: {}", crate::json::repr(key), crate::json::repr(value))),
             }
         } else {
             s(value)
         };
-        out.set(key, v);
+        out.insert(key.to_string(), v);
     }
     if out.is_empty() {
         return Err("측정 구성 절은 있는데 표 행이 하나도 없다 — 빈 기재로 접지 않는다".to_string());
     }
     let _ = obj; // (builder kept for symmetry with the other modules)
-    let _ = is_decimal_digit;
-    Ok(Some(PyValue::Dict(out)))
+    Ok(Some(Value::Object(out)))
 }
 
 #[cfg(test)]
@@ -153,7 +151,7 @@ mod unit {
     fn table_and_failures() {
         let t = format!("# r\n\n{MEASUREMENT_CONFIG_TITLE}\n\n| 키 | 값 |\n|---|---|\n| bench_mode | lite |\n| repeats | 3 |\n| downgrade_reason | N/A |\n");
         let v = parse_measurement_config(&t).unwrap().unwrap();
-        assert_eq!(v.repr(), "{'bench_mode': 'lite', 'repeats': 3, 'downgrade_reason': None}");
+        assert_eq!(crate::json::repr_v(&v), "{'bench_mode': 'lite', 'repeats': 3, 'downgrade_reason': None}");
         assert!(parse_measurement_config("# none\n").unwrap().is_none());
         assert!(parse_measurement_config(&format!("{MEASUREMENT_CONFIG_TITLE}\n| a | b | c |\n")).is_err());
         assert!(parse_measurement_config(&format!("{MEASUREMENT_CONFIG_TITLE}\nno table\n")).is_err());

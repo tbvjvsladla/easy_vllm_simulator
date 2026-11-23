@@ -131,6 +131,45 @@ fn publication_root(tag: &str) -> Scratch {
 
 /// The launcher: it is the file the documents and fixtures name; `EVIDENCE_PUBLISHER_BIN` selects the executable; an
 /// absent or non-ELF executable is exit 2 with nothing on stdout.
+/// An input file the native reader cannot take is an input error: exit 2 and the owner's reason code, the message free
+/// (L3). h11: RFC 8259 only — `NaN`/`Infinity` tokens and out-of-range numbers (`1e400`) are not JSON any more; the
+/// Python reader took them. Not UTF-8 stays `*_INVALID_UTF8`.
+#[test]
+fn non_json_and_non_utf8_input_files_are_exit_2_with_their_reason_codes() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "policy-publisher-nonjson-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let guard = Scratch(dir.clone());
+    let r = dir.to_str().unwrap();
+    let cases: [(&str, &[u8], &str); 4] = [
+        ("nan.json", b"{\"model\": NaN}", "IDENTITY_INVALID_JSON"),
+        ("big.json", b"{\"model\": 1e400}", "IDENTITY_INVALID_JSON"),
+        ("cut.json", b"{\"model\": ", "IDENTITY_INVALID_JSON"),
+        ("bin.json", b"\xff\xfe", "IDENTITY_INVALID_UTF8"),
+    ];
+    for (name, body, code) in cases {
+        std::fs::write(dir.join(name), body).unwrap();
+        let out = publish(
+            &dir,
+            &[
+                "init", "--repo-root", r, "--topic", "t1", "--task-class", "minor_patch", "--generated-utc",
+                "2026-01-01T00:00:00Z", "--identity-json", name,
+            ],
+        );
+        assert_eq!(out.status.code(), Some(2), "{name}: {}", text(&out.stdout));
+        let doc = envelope(&out);
+        assert_eq!(doc.at("ok"), &Json::Bool(false), "{name}");
+        assert_eq!(doc.at("reason_codes").strs(), [code], "{name}");
+        assert!(!dir.join("docs/_evidence/t1.json").exists(), "{name}: a refused init must write no record");
+    }
+    drop(guard);
+}
+
 #[test]
 fn launcher_override_and_absent_executable() {
     assert!(launcher().is_file());

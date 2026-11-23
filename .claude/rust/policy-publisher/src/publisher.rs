@@ -6,8 +6,7 @@ use crate::classify;
 use crate::fsx::{self, Fd};
 use crate::gate;
 use crate::json::*;
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{self, Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -67,7 +66,7 @@ fn ok_head(topic: &str) -> Vec<(&'static str, V)> {
     vec![
         ("schema_version", int(SCHEMA_VERSION)),
         ("ok", b(true)),
-        ("reason_codes", PyValue::List(vec![])),
+        ("reason_codes", Value::Array(vec![])),
         ("messages", obj(vec![])),
         ("publication_id", s(topic)),
     ]
@@ -102,7 +101,7 @@ fn is_utc_second(t: &str) -> bool {
     c.len() == shape.len()
         && shape.chars().zip(c.iter()).all(|(p, ch)| {
             if p == 'd' {
-                agent_runtime_support::pystr::is_decimal_digit(*ch as u32)
+                ch.is_ascii_digit()
             } else {
                 p == *ch
             }
@@ -117,7 +116,7 @@ fn bench_name_matches(name: &str, prefix: &str, ext: &str) -> bool {
         None => return false,
     };
     let chars: Vec<char> = rest.chars().collect();
-    if chars.len() < 8 || !chars[..8].iter().all(|ch| agent_runtime_support::pystr::is_decimal_digit(*ch as u32)) {
+    if chars.len() < 8 || !chars[..8].iter().all(|ch| ch.is_ascii_digit()) {
         return false;
     }
     let tail: String = chars[8..].iter().collect();
@@ -260,11 +259,11 @@ fn load_json(path: &str, label: &str) -> R<V> {
             return fail(&format!("{up}_FILE_UNREADABLE"), format!("{label} file could not be read: {}", fsx::os_error(code, Some(path))));
         }
     };
-    let text = match pyjson::decode_file_text(&bytes) {
+    let text = match String::from_utf8(bytes) {
         Ok(t) => t,
-        Err(e) => return fail(&format!("{up}_INVALID_UTF8"), format!("{label} file is not valid UTF-8: {e}")),
+        Err(e) => return fail(&format!("{up}_INVALID_UTF8"), format!("{label} file is not valid UTF-8: {}", e.utf8_error())),
     };
-    match pyjson::loads_text(&text) {
+    match serde_json::from_str::<Value>(&text) {
         Ok(v) => Ok(v),
         Err(e) => fail(&format!("{up}_INVALID_JSON"), format!("{label} file is not valid JSON: {e}")),
     }
@@ -434,8 +433,8 @@ pub fn resolve_repo_root(ctx: &Ctx, explicit: Option<&str>) -> R<PathBuf> {
 // ── record shape ──────────────────────────────────────────────────────────────────────────────────────────────
 
 fn str_list(value: &V) -> Option<Vec<String>> {
-    match value.peel() {
-        PyValue::List(items) => items.iter().map(text).collect(),
+    match value {
+        Value::Array(items) => items.iter().map(text).collect(),
         _ => None,
     }
 }
@@ -448,8 +447,8 @@ fn sorted_set(items: impl IntoIterator<Item = String>) -> Vec<String> {
     v.dedup();
     v
 }
-fn keys_of(d: &PyDict) -> Vec<String> {
-    d.iter().map(|(k, _)| k.to_utf8().unwrap_or_default()).collect()
+fn keys_of(d: &Map<String, Value>) -> Vec<String> {
+    d.keys().cloned().collect()
 }
 
 fn reclassification_shape_error(value: &V, task_class: &str) -> Option<String> {
@@ -461,8 +460,8 @@ fn reclassification_shape_error(value: &V, task_class: &str) -> Option<String> {
     if keys != vec!["from", "reason", "reason_source", "to"] {
         return Some(reclass_keys_msg());
     }
-    let from = d.get("from").cloned().unwrap_or(PyValue::None);
-    let to = d.get("to").cloned().unwrap_or(PyValue::None);
+    let from = d.get("from").cloned().unwrap_or(Value::Null);
+    let to = d.get("to").cloned().unwrap_or(Value::Null);
     let from_ok = text(&from).map(|f| DOWNGRADE_FROM_CLASSES.contains(&f.as_str())).unwrap_or(false);
     if !from_ok || text(&to).as_deref() != Some(DOWNGRADE_TO_CLASS) || task_class != DOWNGRADE_TO_CLASS {
         return Some(format!(
@@ -519,7 +518,7 @@ fn promotion_target_error(value: &V) -> Option<String> {
 }
 
 pub fn py_strip(t: &str) -> &str {
-    t.trim_matches(|c: char| agent_runtime_support::pystr::is_python_space(c as u32))
+    t.trim_matches(policy_gate::pytext::is_space)
 }
 
 fn required_for(task_class: &str, conditions: &V, verdict: Option<String>, benchmark: &V) -> Vec<String> {
@@ -558,7 +557,7 @@ pub fn validate_record_shape(record: &V) -> Option<(String, String)> {
             format!("publication record is missing producer fields {}", repr_sorted(&missing)),
         ));
     }
-    let g = |k: &str| d.get(k).cloned().unwrap_or(PyValue::None);
+    let g = |k: &str| d.get(k).cloned().unwrap_or(Value::Null);
     match text(&g("publication_id")) {
         Some(t) if !t.is_empty() => {}
         _ => return Some(("PUBLICATION_RECORD_PUBLICATION_ID_INVALID".into(), "publication_id must be a non-empty string".into())),
@@ -578,15 +577,15 @@ pub fn validate_record_shape(record: &V) -> Option<(String, String)> {
         }
     }
     for field in ["required_evidence", "or_group_scaffolded"] {
-        let ok = match g(field).peel() {
-            PyValue::List(items) => items.iter().all(|x| text(x).map(|t| ALL_EVIDENCE_KINDS.contains(&t.as_str())).unwrap_or(false)),
+        let ok = match g(field) {
+            Value::Array(items) => items.iter().all(|x| text(x).map(|t| ALL_EVIDENCE_KINDS.contains(&t.as_str())).unwrap_or(false)),
             _ => false,
         };
         if !ok {
             return Some((format!("PUBLICATION_RECORD_FIELD_INVALID:{field}"), format!("{field} must be a list of canonical evidence-kind strings")));
         }
     }
-    if !matches!(g("capacity_rejection_required").peel(), PyValue::Bool(_)) {
+    if !matches!(g("capacity_rejection_required"), Value::Bool(_)) {
         return Some(("PUBLICATION_RECORD_CAPACITY_FLAG_INVALID".into(), "capacity_rejection_required must be boolean".into()));
     }
     let task_class = text(&g("task_class")).unwrap_or_default();
@@ -604,7 +603,7 @@ pub fn validate_record_shape(record: &V) -> Option<(String, String)> {
     if str_list(&g("or_group_scaffolded")) != Some(expected_or) {
         return Some(("PUBLICATION_RECORD_OR_GROUP_MISMATCH".into(), "or_group_scaffolded does not match the task-class producer contract".into()));
     }
-    if !matches!(g("capacity_rejection_required").peel(), PyValue::Bool(x) if *x == expected_cap) {
+    if !matches!(g("capacity_rejection_required"), Value::Bool(x) if x == expected_cap) {
         return Some(("PUBLICATION_RECORD_CAPACITY_FLAG_MISMATCH".into(), "capacity_rejection_required does not match task_class".into()));
     }
     if text(&g("task_class")).is_none() {
@@ -643,7 +642,7 @@ pub fn validate_record_shape(record: &V) -> Option<(String, String)> {
                 sorted_set(keys_of(pd)) != vec!["generated_utc", "rebound_from", "writer"]
                     || get_str(&prov, "writer").as_deref() != Some("set-promotion-target")
                     || !get_str(&prov, "generated_utc").map(|t| is_utc_second(&t)).unwrap_or(false)
-                    || !matches!(pd.get("rebound_from").map(|x| x.peel()), Some(PyValue::None) | Some(PyValue::Dict(_)) | None)
+                    || !matches!(pd.get("rebound_from").map(|x| x), Some(Value::Null) | Some(Value::Object(_)) | None)
             }
         };
         if bad {
@@ -675,7 +674,7 @@ pub fn validate_record_shape(record: &V) -> Option<(String, String)> {
             ));
         }
         for (k, v) in sc.iter() {
-            let kind = k.to_utf8().unwrap_or_default();
+            let kind = k.clone();
             let ok = is_none(v) || matches!(text(v), Some(t) if !t.is_empty());
             if !ok {
                 return Some((
@@ -697,7 +696,7 @@ pub fn validate_record_shape(record: &V) -> Option<(String, String)> {
             ));
         }
         for (k, v) in ns.iter() {
-            let kind = k.to_utf8().unwrap_or_default();
+            let kind = k.clone();
             let vd = match dict(v) {
                 Some(x) => x,
                 None => {
@@ -740,7 +739,7 @@ pub fn validate_record_shape(record: &V) -> Option<(String, String)> {
         }
         let pid = text(&g("publication_id")).unwrap_or_default();
         for (k, v) in rl.iter() {
-            let key = k.to_utf8().unwrap_or_default();
+            let key = k.clone();
             let value = match text(v) {
                 Some(t) if !t.is_empty() => t,
                 _ => return Some((format!("PUBLICATION_RECORD_RAW_LOG_PATH_INVALID:{key}"), format!("raw_log_paths.{key} must be a nonempty string"))),
@@ -809,16 +808,16 @@ pub fn load_record(repo_root: &Path, topic: &str) -> R<Option<V>> {
     let bytes = fsx::read_to_end(fd.raw()).unwrap_or_default();
     drop(fd);
     drop(dir);
-    let text_ = match pyjson::decode_file_text(&bytes) {
+    let text_ = match String::from_utf8(bytes) {
         Ok(t) => t,
         Err(e) => {
             return fail(
                 "PUBLICATION_RECORD_INVALID_UTF8",
-                format!("publication record for topic {} is not valid UTF-8: {e}", repr(topic)),
+                format!("publication record for topic {} is not valid UTF-8: {}", repr(topic), e.utf8_error()),
             )
         }
     };
-    let record = match pyjson::loads_text(&text_) {
+    let record = match serde_json::from_str::<Value>(&text_) {
         Ok(v) => v,
         Err(e) => {
             return fail(
@@ -996,7 +995,7 @@ fn resolve_src(repo_root: &Path, src: &str, prefix: &str) -> R<(Vec<u8>, String)
         _ => {}
     }
     let content = r.content.unwrap_or_default();
-    if let Err(e) = pyjson::decode_utf8_strict(&content) {
+    if let Err(e) = std::str::from_utf8(&content) {
         return fail(&format!("{prefix}_SRC_INVALID_UTF8"), format!("src file is not valid UTF-8: {e}"));
     }
     Ok((content, r.sha256.unwrap_or_default()))
@@ -1004,7 +1003,7 @@ fn resolve_src(repo_root: &Path, src: &str, prefix: &str) -> R<(Vec<u8>, String)
 
 fn utf8_text(bytes: &[u8]) -> Option<String> {
     // bytes.decode("utf-8") (no newline translation)
-    pyjson::decode_utf8_strict(bytes).ok().and_then(|t| t.to_utf8())
+    std::str::from_utf8(bytes).ok().map(str::to_string)
 }
 
 // ── append-raw ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1019,11 +1018,10 @@ fn validate_ledger(content: &[u8], prefix: &str) -> R<usize> {
             "existing raw-evidence ledger does not end with a newline -- refusing to trust or append to a possibly-truncated/malformed ledger".into(),
         );
     }
-    let text_ = match pyjson::decode_utf8_strict(content) {
+    let t = match std::str::from_utf8(content) {
         Ok(t) => t,
         Err(e) => return fail(&format!("{prefix}_LEDGER_INVALID_UTF8"), format!("existing raw-evidence ledger is not valid UTF-8: {e}")),
     };
-    let t = text_.to_utf8().unwrap_or_default();
     let mut lines: Vec<&str> = t.split('\n').collect();
     lines.pop();
     for (i, line) in lines.iter().enumerate() {
@@ -1031,19 +1029,20 @@ fn validate_ledger(content: &[u8], prefix: &str) -> R<usize> {
         if line.is_empty() {
             return fail(&format!("{prefix}_LEDGER_BLANK_LINE"), format!("existing raw-evidence ledger has a blank line at position {n}"));
         }
-        let entry = match pyjson::loads(line) {
+        let entry = match serde_json::from_str::<Value>(line) {
             Ok(v) => v,
             Err(e) => return fail(&format!("{prefix}_LEDGER_MALFORMED_ENTRY"), format!("existing raw-evidence ledger line {n} is not valid JSON: {e}")),
         };
         if !is_dict(&entry) {
             return fail(&format!("{prefix}_LEDGER_ENTRY_NOT_AN_OBJECT"), format!("existing raw-evidence ledger line {n} is not a JSON object"));
         }
-        let seq = get(&entry, "seq").unwrap_or(PyValue::None);
-        let seq_int = match seq.peel() {
-            PyValue::Int(x) => x.clone(),
+        let seq = get(&entry, "seq").unwrap_or(Value::Null);
+        // an integer token only (a float such as 1.0 is a different type; an integer past u64 reads as a float)
+        let seq_int = match &seq {
+            Value::Number(x) if !x.is_f64() => x.to_string(),
             _ => return fail(&format!("{prefix}_LEDGER_SEQ_WRONG_TYPE"), format!("existing raw-evidence ledger line {n} has a non-integer 'seq'")),
         };
-        if seq_int != num_bigint::BigInt::from(n) {
+        if seq_int != n.to_string() {
             return fail(
                 &format!("{prefix}_LEDGER_SEQ_NOT_CONTIGUOUS"),
                 format!("existing raw-evidence ledger line {n} has seq={seq_int}, expected {n} -- ledger must be duplicate-free, gap-free, and in order"),
@@ -1402,7 +1401,7 @@ pub fn cmd_record_capacity_rejection(ctx: &Ctx, a: &Args) -> R<Exit> {
     let recorded = req(a, "--recorded-utc");
     validate_required_utc(recorded, "recorded-utc")?;
     let mut record = require_record(&repo_root, topic)?;
-    let tc = get(&record, "task_class").unwrap_or(PyValue::None);
+    let tc = get(&record, "task_class").unwrap_or(Value::Null);
     if text(&tc).as_deref() != Some("capacity_rejection") {
         return fail(
             "CAPACITY_REJECTION_WRONG_TASK_CLASS",
@@ -1495,17 +1494,16 @@ fn certificates_matching_key(repo_root: &Path, key: &[String], prefix: &str) -> 
 }
 
 fn py_number(v: Option<V>) -> V {
-    match v.map(|x| x.peel().clone()) {
-        Some(PyValue::Int(n)) => PyValue::Int(n),
-        Some(PyValue::Float(f)) => PyValue::Float(f),
-        _ => PyValue::None,
+    match v {
+        Some(n @ Value::Number(_)) => n,
+        _ => Value::Null,
     }
 }
 
 fn rubric_from_verdict_json(repo_root: &Path, src: &str, cli_verdict: &str, prefix: &str) -> R<Vec<(&'static str, V)>> {
     let (content, _) = resolve_src(repo_root, src, prefix)?;
-    let t = pyjson::decode_utf8_strict(&content);
-    let doc = match t.as_ref().map_err(|e| e.to_string()).and_then(|t| pyjson::loads_text(t).map_err(|e| e.to_string())) {
+    let t = std::str::from_utf8(&content);
+    let doc = match t.map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(t).map_err(|e| e.to_string())) {
         Ok(d) => d,
         Err(e) => {
             return fail(
@@ -1517,14 +1515,14 @@ fn rubric_from_verdict_json(repo_root: &Path, src: &str, cli_verdict: &str, pref
     if !is_dict(&doc) {
         return fail(&format!("{prefix}_WRONG_SHAPE"), format!("--verdict-json-src {} must contain a JSON object, got {}", repr(src), type_name(&doc)));
     }
-    let doc_verdict = get(&doc, "verdict").unwrap_or(PyValue::None);
+    let doc_verdict = get(&doc, "verdict").unwrap_or(Value::Null);
     let rub = match get(&doc, "rubric") {
         Some(r) if is_dict(&r) => r,
         _ => obj(vec![]),
     };
-    let rub_get = |k: &str| get(&rub, k).unwrap_or(PyValue::None);
+    let rub_get = |k: &str| get(&rub, k).unwrap_or(Value::Null);
     if cli_verdict == gate::OBSERVATION_ONLY_VERDICT {
-        let reason_code = get(&doc, "reason_code").unwrap_or(PyValue::None);
+        let reason_code = get(&doc, "reason_code").unwrap_or(Value::Null);
         let no_baseline =
             text(&doc_verdict).as_deref() == Some(gate::OBSERVATION_ONLY_JUDGE_VERDICT) && is_none(&rub_get("primary")) && is_none(&reason_code);
         if !no_baseline {
@@ -1565,10 +1563,10 @@ fn rubric_from_verdict_json(repo_root: &Path, src: &str, cli_verdict: &str, pref
     }
     let primary = text(&rub_get("source")).map(|t| py_strip(&t).to_string());
     Ok(vec![
-        ("rubric_authority", authority.filter(|x| !x.is_empty()).map(|x| s(&x)).unwrap_or(PyValue::None)),
+        ("rubric_authority", authority.filter(|x| !x.is_empty()).map(|x| s(&x)).unwrap_or(Value::Null)),
         ("floor_tps", py_number(get(&rub, "floor"))),
         ("ratio_M_over_primary", py_number(get(&rub, "ratio_M_over_primary"))),
-        ("primary_source", primary.filter(|x| !x.is_empty()).map(|x| s(&x)).unwrap_or(PyValue::None)),
+        ("primary_source", primary.filter(|x| !x.is_empty()).map(|x| s(&x)).unwrap_or(Value::Null)),
         ("rubric_source", s("verdict_json")),
     ])
 }
@@ -1586,7 +1584,7 @@ pub fn cmd_publish_benchmark(ctx: &Ctx, a: &Args) -> R<Exit> {
     validate_topic_or_die(topic)?;
     validate_required_utc(req(a, "--generated-utc"), "generated-utc")?;
     let mut record = require_record(&repo_root, topic)?;
-    let tc = get(&record, "task_class").unwrap_or(PyValue::None);
+    let tc = get(&record, "task_class").unwrap_or(Value::Null);
     if text(&tc).as_deref() != Some("full_benchmark") {
         return fail(
             "PUBLISH_BENCHMARK_WRONG_TASK_CLASS",
@@ -1611,7 +1609,7 @@ pub fn cmd_publish_benchmark(ctx: &Ctx, a: &Args) -> R<Exit> {
     let report_rel = require_canonical_bench_src(&repo_root, req(a, "--bench-report-src"), "bench_report", report_prefix)?;
     resolve_src(&repo_root, &report_rel, report_prefix)?;
     let vjs = arg(a, "--verdict-json-src").filter(|x| !x.is_empty());
-    let mut rubric: Vec<(&'static str, V)> = RUBRIC_RECORD_FIELDS.iter().map(|f| (*f, PyValue::None)).collect();
+    let mut rubric: Vec<(&'static str, V)> = RUBRIC_RECORD_FIELDS.iter().map(|f| (*f, Value::Null)).collect();
     if verdict == gate::OBSERVATION_ONLY_VERDICT && vjs.is_none() {
         return fail(
             "PUBLISH_BENCHMARK_OBSERVATION_ONLY_REQUIRES_VERDICT_JSON",
@@ -1623,7 +1621,7 @@ pub fn cmd_publish_benchmark(ctx: &Ctx, a: &Args) -> R<Exit> {
     } else if verdict != "PASS" {
         eprintln!("[evidence_publisher] WARN PUBLISH_BENCHMARK_RUBRIC_CARRIER_ABSENT: non-PASS publication without --verdict-json-src — rubric authority will not reach the promotion gate");
     }
-    let prior_cert = get(&scaffolded_before, "certificate").unwrap_or(PyValue::None);
+    let prior_cert = get(&scaffolded_before, "certificate").unwrap_or(Value::Null);
     let prior_cert_s = text(&prior_cert);
     let clear_prior = verdict != "PASS" && prior_cert.is_truthy();
     let mut cert_rel: Option<String> = None;
@@ -1718,19 +1716,19 @@ pub fn cmd_publish_benchmark(ctx: &Ctx, a: &Args) -> R<Exit> {
     }
     // COMMIT PHASE
     let mut events: Vec<(&'static str, V)> = Vec::new();
-    let before_report = get(&scaffolded_before, "bench_report").unwrap_or(PyValue::None);
+    let before_report = get(&scaffolded_before, "bench_report").unwrap_or(Value::Null);
     if !is_none(&before_report) && text(&before_report).as_deref() != Some(report_rel.as_str()) {
         events.push(("bench_report_rebound_from", before_report.clone()));
     }
     set_path(&mut record, "scaffolded", "bench_report", s(&report_rel));
     if clear_prior {
-        set_path(&mut record, "scaffolded", "certificate", PyValue::None);
+        set_path(&mut record, "scaffolded", "certificate", Value::Null);
         events.push(("certificate_unbound_from", prior_cert.clone()));
     }
-    let mut certificate_rel: V = if verdict == "PASS" { sub_get(&record, "scaffolded", "certificate").unwrap_or(PyValue::None) } else { PyValue::None };
+    let mut certificate_rel: V = if verdict == "PASS" { sub_get(&record, "scaffolded", "certificate").unwrap_or(Value::Null) } else { Value::Null };
     let rubric_v = obj(rubric.clone());
     let tc_s = text(&tc).unwrap_or_default();
-    let conditions = get(&record, "conditions").unwrap_or(PyValue::None);
+    let conditions = get(&record, "conditions").unwrap_or(Value::Null);
     let mut pending = required_for(&tc_s, &conditions, Some(verdict.to_string()), &rubric_v).iter().any(|x| x == "certificate");
     if let Some(rel) = &cert_rel {
         if !is_none(&prior_cert) && prior_cert_s.as_deref() != Some(rel.as_str()) {
@@ -1753,8 +1751,8 @@ pub fn cmd_publish_benchmark(ctx: &Ctx, a: &Args) -> R<Exit> {
     save_record(&repo_root, topic, &record)?;
     let mut binding: Vec<(&str, V)> = vec![
         ("bench_report", s("bound")),
-        ("certificate", if certificate_rel.is_truthy() { s("bound") } else { PyValue::None }),
-        ("certificate_key", cert_key.map(|k| list_s(&k)).unwrap_or(PyValue::None)),
+        ("certificate", if certificate_rel.is_truthy() { s("bound") } else { Value::Null }),
+        ("certificate_key", cert_key.map(|k| list_s(&k)).unwrap_or(Value::Null)),
     ];
     binding.extend(events);
     Ok(success(
@@ -1786,16 +1784,16 @@ pub fn cmd_set_promotion_target(ctx: &Ctx, a: &Args) -> R<Exit> {
     let prior = get(&record, "promotion_target").filter(is_dict);
     let prior_prov = get(&record, "promotion_target_provenance").filter(is_dict);
     if prior.as_ref().map(|p| py_eq(p, &target)).unwrap_or(false) && prior_prov.is_some() {
-        let rec_utc = get(prior_prov.as_ref().unwrap(), "generated_utc").unwrap_or(PyValue::None);
+        let rec_utc = get(prior_prov.as_ref().unwrap(), "generated_utc").unwrap_or(Value::Null);
         return Ok(success(
             topic,
             vec![
                 ("promotion_target", target),
-                ("binding", obj(vec![("state", s("unchanged")), ("rebound_from", PyValue::None), ("recorded_utc", rec_utc)])),
+                ("binding", obj(vec![("state", s("unchanged")), ("rebound_from", Value::Null), ("recorded_utc", rec_utc)])),
             ],
         ));
     }
-    let rebound = prior.clone().unwrap_or(PyValue::None);
+    let rebound = prior.clone().unwrap_or(Value::Null);
     set_top(&mut record, "promotion_target", target.clone());
     set_top(
         &mut record,
@@ -1870,36 +1868,36 @@ pub fn cmd_finalize(ctx: &Ctx, a: &Args) -> R<Exit> {
     };
     let capacity = match arg(a, "--capacity-rejection-json").filter(|x| !x.is_empty()) {
         Some(p) => load_json(p, "capacity_rejection")?,
-        None => get(&record, "capacity_rejection").unwrap_or(PyValue::None),
+        None => get(&record, "capacity_rejection").unwrap_or(Value::Null),
     };
     let manifest_dir = repo_root.join("docs").join("_evidence");
     let scaffolded = get(&record, "scaffolded").unwrap_or_else(|| obj(vec![]));
     let narrative_status = get(&record, "narrative_status").unwrap_or_else(|| obj(vec![]));
-    let mut evidence = PyDict::new();
+    let mut evidence = Map::new();
     let root = open_repo_root_fd(&repo_root)?;
     for key in ALL_EVIDENCE_KEYS {
         let rel = match get(&scaffolded, key).filter(|v| v.is_truthy()).and_then(|v| text(&v)) {
             Some(r) => r,
             None => {
-                evidence.set(key, PyValue::None);
+                evidence.set(key, Value::Null);
                 continue;
             }
         };
         if NARRATIVE_KINDS.contains(&key) {
             let st = get(&narrative_status, key).and_then(|v| get_str(&v, "status"));
             if !st.map(|x| NARRATIVE_STATUSES.contains(&x.as_str())).unwrap_or(false) {
-                evidence.set(key, PyValue::None);
+                evidence.set(key, Value::Null);
                 continue;
             }
             let r = gate::resolve_and_stat_evidence(&root, &repo_root, &repo_root, &rel, false, true);
             if r.status != "ok" {
-                evidence.set(key, PyValue::None);
+                evidence.set(key, Value::Null);
                 continue;
             }
             match utf8_text(&r.content.unwrap_or_default()) {
                 Some(t) if !t.contains(PLACEHOLDER_MARK) => {}
                 _ => {
-                    evidence.set(key, PyValue::None);
+                    evidence.set(key, Value::Null);
                     continue;
                 }
             }
@@ -1908,16 +1906,16 @@ pub fn cmd_finalize(ctx: &Ctx, a: &Args) -> R<Exit> {
         evidence.set(key, obj(vec![("path", s(&relpath(&joined, &path_str(&manifest_dir))))]));
     }
     drop(root);
-    let tc = text(&get(&record, "task_class").unwrap_or(PyValue::None)).unwrap_or_default();
+    let tc = text(&get(&record, "task_class").unwrap_or(Value::Null)).unwrap_or_default();
     let mut items: Vec<(&str, V)> = vec![
         ("schema_version", int(SCHEMA_VERSION)),
         ("task_class", s(&tc)),
-        ("identity", get(&record, "identity").unwrap_or(PyValue::None)),
-        ("evidence", PyValue::Dict(evidence)),
+        ("identity", get(&record, "identity").unwrap_or(Value::Null)),
+        ("evidence", Value::Object(evidence)),
         ("conditions", get(&record, "conditions").filter(|v| v.is_truthy()).unwrap_or_else(|| obj(vec![]))),
         (
             "benchmark",
-            get(&record, "benchmark").filter(|v| v.is_truthy()).unwrap_or_else(|| obj(vec![("mode", PyValue::None), ("verdict", PyValue::None)])),
+            get(&record, "benchmark").filter(|v| v.is_truthy()).unwrap_or_else(|| obj(vec![("mode", Value::Null), ("verdict", Value::Null)])),
         ),
         ("pii_scan", pii),
     ];
@@ -1958,7 +1956,7 @@ pub fn cmd_finalize(ctx: &Ctx, a: &Args) -> R<Exit> {
         let rc = o.status.code().unwrap_or(-1);
         let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&o.stderr).into_owned();
-        let parsed = if rc == 0 || rc == 4 { pyjson::loads(&stdout).ok() } else { None };
+        let parsed = if rc == 0 || rc == 4 { serde_json::from_str::<Value>(&stdout).ok() } else { None };
         let msg = match parsed {
             None => {
                 let src = if !stderr.is_empty() { stderr } else { stdout };
@@ -1966,12 +1964,12 @@ pub fn cmd_finalize(ctx: &Ctx, a: &Args) -> R<Exit> {
             }
             Some(out) => {
                 if get_str(&out, "ingest_status").as_deref() == Some("not-yet-ingested") {
-                    format!("not-yet-ingested — 서고 미도달(stage={}) · 다음 입고가 따라잡는다", get(&out, "stage").map(|v| v.display_text().to_utf8().unwrap_or_default()).unwrap_or("None".into()))
+                    format!("not-yet-ingested — 서고 미도달(stage={}) · 다음 입고가 따라잡는다", get(&out, "stage").map(|v| policy_gate::pytext::display(&v)).unwrap_or("None".into()))
                 } else {
-                    let n = |k: &str| match get(&out, k).map(|v| v.peel().clone()) {
-                        Some(PyValue::List(x)) => x.len(),
-                        Some(PyValue::Dict(x)) => x.len(),
-                        Some(PyValue::Str(x)) => x.len(),
+                    let n = |k: &str| match get(&out, k) {
+                        Some(Value::Array(x)) => x.len(),
+                        Some(Value::Object(x)) => x.len(),
+                        Some(Value::String(x)) => x.chars().count(),
                         _ => 0,
                     };
                     format!("입고 완료 — created={} updated={} archived={}", n("created"), n("updated"), n("archived"))
@@ -2001,7 +1999,7 @@ pub fn cmd_finalize(ctx: &Ctx, a: &Args) -> R<Exit> {
 
 fn bound_certificate_grade(repo_root: &Path, rel: &str) -> Option<&'static str> {
     let bytes = std::fs::read(repo_root.join(rel)).ok()?;
-    let t = pyjson::decode_file_text(&bytes).ok()?.to_utf8()?;
+    let t = String::from_utf8(bytes).ok()?;
     let (fields, ok) = gate::parse_flat_certificate(&t);
     if ok {
         gate::certificate_grade(&fields)
@@ -2062,7 +2060,7 @@ pub fn cmd_init(ctx: &Ctx, a: &Args) -> R<Exit> {
     let prior_opt = load_record(&repo_root, topic)?;
     let prior = prior_opt.clone().unwrap_or_else(|| obj(vec![]));
     let has_prior = prior_opt.is_some();
-    let mut reclass = get(&prior, "reclassification").unwrap_or(PyValue::None);
+    let mut reclass = get(&prior, "reclassification").unwrap_or(Value::Null);
     let dfrom = arg(a, "--downgrade-from");
     let dreason = arg(a, "--downgrade-reason");
     let bmode = arg(a, "--benchmark-mode");
@@ -2107,10 +2105,10 @@ pub fn cmd_init(ctx: &Ctx, a: &Args) -> R<Exit> {
                 ),
             );
         }
-        let prior_class = get(&prior, "task_class").unwrap_or(PyValue::None);
+        let prior_class = get(&prior, "task_class").unwrap_or(Value::Null);
         let pcs = text(&prior_class);
         if pcs.as_deref() == Some(from) {
-            reclass = obj(vec![("from", s(from)), ("to", s(DOWNGRADE_TO_CLASS)), ("reason", s(reason)), ("reason_source", PyValue::None)]);
+            reclass = obj(vec![("from", s(from)), ("to", s(DOWNGRADE_TO_CLASS)), ("reason", s(reason)), ("reason_source", Value::Null)]);
         } else if pcs.as_deref() == Some(DOWNGRADE_TO_CLASS)
             && is_dict(&reclass)
             && get_str(&reclass, "from").as_deref() == Some(from)
@@ -2120,8 +2118,8 @@ pub fn cmd_init(ctx: &Ctx, a: &Args) -> R<Exit> {
             let extra = if is_dict(&reclass) {
                 format!(
                     " (already reclassified from {} with reason {})",
-                    get(&reclass, "from").unwrap_or(PyValue::None).repr(),
-                    get(&reclass, "reason").unwrap_or(PyValue::None).repr()
+                    get(&reclass, "from").unwrap_or(Value::Null).repr(),
+                    get(&reclass, "reason").unwrap_or(Value::Null).repr()
                 )
             } else {
                 String::new()
@@ -2166,8 +2164,8 @@ pub fn cmd_init(ctx: &Ctx, a: &Args) -> R<Exit> {
             let (rbytes, _) = resolve_src(&repo_root, &report_rel, "INIT_DOWNGRADE_REPORT")?;
             let (mc, mc_state) = measurement_config(&utf8_text(&rbytes).unwrap_or_default());
             let owner = load_classify(ctx)?;
-            let kind_v = owner.bench_mode_kind(mc.as_ref().unwrap_or(&PyValue::None)).map_err(owner_crash)?;
-            let mc_get = |k: &str| mc.as_ref().and_then(|m| get(m, k)).unwrap_or(PyValue::None);
+            let kind_v = owner.bench_mode_kind(mc.as_ref().unwrap_or(&Value::Null)).map_err(owner_crash)?;
+            let mc_get = |k: &str| mc.as_ref().and_then(|m| get(m, k)).unwrap_or(Value::Null);
             let good = mc.is_some()
                 && text(&kind_v).as_deref() == Some("downgraded-lite")
                 && text(&mc_get("downgrade_reason")).as_deref() == Some(reason);
@@ -2184,7 +2182,7 @@ pub fn cmd_init(ctx: &Ctx, a: &Args) -> R<Exit> {
                     ),
                 );
             }
-            let kind_t = kind_v.display_text().to_utf8().unwrap_or_default();
+            let kind_t = policy_gate::pytext::display(&kind_v);
             if let Some(d) = dict_mut(&mut reclass) {
                 d.set(
                     "reason_source",
@@ -2225,7 +2223,7 @@ pub fn cmd_init(ctx: &Ctx, a: &Args) -> R<Exit> {
                     continue;
                 }
                 if let Some(v) = value {
-                    let pv = get(&pb, field).unwrap_or(PyValue::None);
+                    let pv = get(&pb, field).unwrap_or(Value::Null);
                     if !is_none(&pv) && text(&pv).as_deref() != Some(v) {
                         mism.push(format!("benchmark.{field}"));
                     }
@@ -2244,16 +2242,16 @@ pub fn cmd_init(ctx: &Ctx, a: &Args) -> R<Exit> {
             kinds.push(k.clone());
         }
     }
-    let mut scaffolded = PyDict::new();
+    let mut scaffolded = Map::new();
     for k in ["plan", "devlog", "testlog", "simlog", "report", "bench_report", "certificate", "verification", "commit"] {
-        scaffolded.set(k, get(&prior_scaffolded, k).unwrap_or(PyValue::None));
+        scaffolded.set(k, get(&prior_scaffolded, k).unwrap_or(Value::Null));
     }
     let mut created: Vec<String> = Vec::new();
     let mut existed: Vec<String> = Vec::new();
     let root = open_repo_root_fd(&repo_root)?;
     let prior_ns = get(&prior, "narrative_status").unwrap_or_else(|| obj(vec![]));
     for kind in &kinds {
-        let prior_path_v = get(&prior_scaffolded, kind).unwrap_or(PyValue::None);
+        let prior_path_v = get(&prior_scaffolded, kind).unwrap_or(Value::Null);
         let prior_path = text(&prior_path_v).filter(|x| !x.is_empty());
         let status = get(&prior_ns, kind).filter(|v| v.is_truthy()).and_then(|v| get_str(&v, "status"));
         if status.as_deref() == Some("bound") && prior_path_v.is_truthy() {
@@ -2275,13 +2273,13 @@ pub fn cmd_init(ctx: &Ctx, a: &Args) -> R<Exit> {
     let pending = sorted_set(required.iter().filter(|k| !SCAFFOLDABLE_KINDS.contains(&k.as_str())).cloned());
     let prior_benchmark = match get(&prior, "benchmark") {
         Some(v) if is_dict(&v) => v,
-        _ => obj(vec![("mode", PyValue::None), ("verdict", PyValue::None)]),
+        _ => obj(vec![("mode", Value::Null), ("verdict", Value::Null)]),
     };
-    let mut bench = PyDict::new();
-    bench.set("mode", bmode.map(s).unwrap_or_else(|| get(&prior_benchmark, "mode").unwrap_or(PyValue::None)));
+    let mut bench = Map::new();
+    bench.set("mode", bmode.map(s).unwrap_or_else(|| get(&prior_benchmark, "mode").unwrap_or(Value::Null)));
     bench.set(
         "verdict",
-        if bverdict.is_some() { opt_s(verdict.as_deref()) } else { get(&prior_benchmark, "verdict").unwrap_or(PyValue::None) },
+        if bverdict.is_some() { opt_s(verdict.as_deref()) } else { get(&prior_benchmark, "verdict").unwrap_or(Value::Null) },
     );
     for f in BENCHMARK_CARRY_FIELDS {
         if let Some(v) = get(&prior_benchmark, f).filter(|v| !is_none(v)) {
@@ -2291,21 +2289,21 @@ pub fn cmd_init(ctx: &Ctx, a: &Args) -> R<Exit> {
     if is_dict(&reclass) {
         bench.set("mode", s("lite"));
     }
-    let mut rec = PyDict::new();
+    let mut rec = Map::new();
     rec.set("schema_version", int(SCHEMA_VERSION));
     rec.set("publication_id", s(topic));
     rec.set("task_class", s(task_class));
     rec.set("generated_utc", s(utc));
     rec.set("identity", identity);
     rec.set("conditions", conditions);
-    rec.set("benchmark", PyValue::Dict(bench));
+    rec.set("benchmark", Value::Object(bench));
     rec.set("required_evidence", v_list(&required));
     rec.set("or_group_scaffolded", v_list(&or_group));
     rec.set("capacity_rejection_required", b(cap_req));
-    rec.set("scaffolded", PyValue::Dict(scaffolded.clone()));
+    rec.set("scaffolded", Value::Object(scaffolded.clone()));
     rec.set("narrative_status", get(&prior, "narrative_status").unwrap_or_else(|| obj(vec![])));
     rec.set("raw_log_paths", get(&prior, "raw_log_paths").unwrap_or_else(|| obj(vec![])));
-    rec.set("capacity_rejection", get(&prior, "capacity_rejection").unwrap_or(PyValue::None));
+    rec.set("capacity_rejection", get(&prior, "capacity_rejection").unwrap_or(Value::Null));
     if is_dict(&reclass) {
         rec.set("reclassification", reclass.clone());
     }
@@ -2313,7 +2311,7 @@ pub fn cmd_init(ctx: &Ctx, a: &Args) -> R<Exit> {
         rec.set("promotion_target", pt);
         rec.set("promotion_target_provenance", pp);
     }
-    let record = PyValue::Dict(rec);
+    let record = Value::Object(rec);
     let path = save_record(&repo_root, topic, &record)?;
     created.sort_by(|a, c| cmp_code_points(a, c));
     existed.sort_by(|a, c| cmp_code_points(a, c));
@@ -2324,12 +2322,12 @@ pub fn cmd_init(ctx: &Ctx, a: &Args) -> R<Exit> {
             ("required_evidence", v_list(&required)),
             ("or_group_scaffolded", v_list(&or_group)),
             ("capacity_rejection_required", b(cap_req)),
-            ("scaffolded", PyValue::Dict(scaffolded)),
+            ("scaffolded", Value::Object(scaffolded)),
             ("pending_evidence", v_list(&pending)),
             ("created_now", v_list(&created)),
             ("already_existed", v_list(&existed)),
             ("record_path", s(&repo_relative(&repo_root, &path))),
-            ("reclassification", if is_dict(&reclass) { reclass } else { PyValue::None }),
+            ("reclassification", if is_dict(&reclass) { reclass } else { Value::Null }),
         ],
     ))
 }
@@ -2342,7 +2340,7 @@ pub fn cmd_publish_lite_report(ctx: &Ctx, a: &Args) -> R<Exit> {
     validate_topic_or_die(topic)?;
     validate_required_utc(req(a, "--generated-utc"), "generated-utc")?;
     let mut record = require_record(&repo_root, topic)?;
-    let tc = get(&record, "task_class").unwrap_or(PyValue::None);
+    let tc = get(&record, "task_class").unwrap_or(Value::Null);
     if text(&tc).as_deref() != Some(DOWNGRADE_TO_CLASS) {
         return fail(
             "PUBLISH_LITE_REPORT_WRONG_TASK_CLASS",
@@ -2358,7 +2356,7 @@ pub fn cmd_publish_lite_report(ctx: &Ctx, a: &Args) -> R<Exit> {
     let report_rel = require_canonical_bench_src(&repo_root, req(a, "--bench-report-src"), "bench_report", prefix)?;
     let (rbytes, _) = resolve_src(&repo_root, &report_rel, prefix)?;
     let (mc, state) = measurement_config(&utf8_text(&rbytes).unwrap_or_default());
-    let mode = mc.as_ref().and_then(|m| get(m, "bench_mode")).unwrap_or(PyValue::None);
+    let mode = mc.as_ref().and_then(|m| get(m, "bench_mode")).unwrap_or(Value::Null);
     if !(mc.is_some() && text(&mode).as_deref() == Some(LITE_BENCH_MODE)) {
         return fail(
             "PUBLISH_LITE_REPORT_NOT_LITE",
@@ -2426,7 +2424,7 @@ pub fn cmd_publish_lite_report(ctx: &Ctx, a: &Args) -> R<Exit> {
         cert_rel = Some(rel);
     }
     let mut events: Vec<(&str, V)> = Vec::new();
-    let prev_report = sub_get(&record, "scaffolded", "bench_report").unwrap_or(PyValue::None);
+    let prev_report = sub_get(&record, "scaffolded", "bench_report").unwrap_or(Value::Null);
     if !is_none(&prev_report) && text(&prev_report).as_deref() != Some(report_rel.as_str()) {
         events.push(("bench_report_rebound_from", prev_report));
     }
@@ -2434,10 +2432,10 @@ pub fn cmd_publish_lite_report(ctx: &Ctx, a: &Args) -> R<Exit> {
     let mut bench = get(&record, "benchmark").filter(|v| v.is_truthy()).and_then(|v| dict(&v).cloned()).unwrap_or_default();
     bench.set("mode", s("lite"));
     if bench.get("verdict").is_none() {
-        bench.set("verdict", PyValue::None);
+        bench.set("verdict", Value::Null);
     }
     if let Some(rel) = &cert_rel {
-        let prev = sub_get(&record, "scaffolded", "certificate").unwrap_or(PyValue::None);
+        let prev = sub_get(&record, "scaffolded", "certificate").unwrap_or(Value::Null);
         if !is_none(&prev) && text(&prev).as_deref() != Some(rel.as_str()) {
             events.push(("certificate_rebound_from", prev));
         }
@@ -2445,10 +2443,10 @@ pub fn cmd_publish_lite_report(ctx: &Ctx, a: &Args) -> R<Exit> {
         bench.set("measured_utc", opt_s(cert_measured.as_deref()));
         events.push(("certificate", s("bound")));
     }
-    let bench_v = PyValue::Dict(bench);
+    let bench_v = Value::Object(bench);
     set_top(&mut record, "benchmark", bench_v.clone());
     let tcs = text(&tc).unwrap_or_default();
-    let conditions = get(&record, "conditions").unwrap_or(PyValue::None);
+    let conditions = get(&record, "conditions").unwrap_or(Value::Null);
     let required = required_for(&tcs, &conditions, get_str(&bench_v, "verdict"), &bench_v);
     set_top(&mut record, "required_evidence", v_list(&required));
     save_record(&repo_root, topic, &record)?;

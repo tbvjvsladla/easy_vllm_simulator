@@ -352,7 +352,6 @@ version = "0.1.0"
 dependencies = [
  "agent-runtime-support",
  "libc",
- "num-bigint",
  "sha2",
 ]
 

@@ -5,8 +5,7 @@ use crate::bench_section::MEASUREMENT_CONFIG_TITLE;
 use crate::gate;
 use crate::json::*;
 use crate::publisher::{relpath, validate_record_shape, Ctx, Exit, PLACEHOLDER};
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::{self, Map, Value};
 use std::path::{Path, PathBuf};
 
 struct TempDir(PathBuf);
@@ -39,7 +38,7 @@ impl T<'_> {
     fn invoke(&self, argv: &[&str]) -> Out {
         let args: Vec<String> = argv.iter().map(|x| x.to_string()).collect();
         let Exit { code, stdout } = crate::run(self.ctx, &args);
-        let v = if stdout.trim().is_empty() { None } else { pyjson::loads(&stdout).ok() };
+        let v = if stdout.trim().is_empty() { None } else { serde_json::from_str::<Value>(&stdout).ok() };
         (code, v)
     }
     fn r(&self) -> String {
@@ -53,7 +52,7 @@ impl T<'_> {
         std::fs::write(p, text).expect("write fixture");
     }
     fn read_json(&self, rel: &str) -> V {
-        pyjson::loads(&std::fs::read_to_string(self.root.join(rel)).unwrap_or_default()).unwrap_or(PyValue::None)
+        serde_json::from_str::<Value>(&std::fs::read_to_string(self.root.join(rel)).unwrap_or_default()).unwrap_or(Value::Null)
     }
     fn listdir(&self, rel: &str) -> Vec<String> {
         let mut v: Vec<String> = std::fs::read_dir(self.root.join(rel))
@@ -65,11 +64,11 @@ impl T<'_> {
 }
 
 fn okv(o: &Out) -> bool {
-    o.0 == 0 && o.1.as_ref().map(|v| matches!(get(v, "ok"), Some(PyValue::Bool(true)))).unwrap_or(false)
+    o.0 == 0 && o.1.as_ref().map(|v| matches!(get(v, "ok"), Some(Value::Bool(true)))).unwrap_or(false)
 }
 fn codes(o: &Out) -> Vec<String> {
-    o.1.as_ref().and_then(|v| get(v, "reason_codes")).map(|l| match l.peel() {
-        PyValue::List(x) => x.iter().filter_map(text).collect(),
+    o.1.as_ref().and_then(|v| get(v, "reason_codes")).map(|l| match l {
+        Value::Array(x) => x.iter().filter_map(text).collect(),
         _ => vec![],
     }).unwrap_or_default()
 }
@@ -80,12 +79,12 @@ fn rep(o: &Out) -> String {
     o.1.as_ref().map(|v| v.repr()).unwrap_or_else(|| "None".into())
 }
 fn field(o: &Out, k: &str) -> V {
-    o.1.as_ref().and_then(|v| get(v, k)).unwrap_or(PyValue::None)
+    o.1.as_ref().and_then(|v| get(v, k)).unwrap_or(Value::Null)
 }
 fn at(v: &V, path: &[&str]) -> V {
     let mut cur = v.clone();
     for k in path {
-        cur = get(&cur, k).unwrap_or(PyValue::None);
+        cur = get(&cur, k).unwrap_or(Value::Null);
     }
     cur
 }
@@ -93,7 +92,7 @@ fn st(v: &V) -> Option<String> {
     text(v)
 }
 fn list_has(v: &V, item: &str) -> bool {
-    matches!(v.peel(), PyValue::List(x) if x.iter().any(|y| text(y).as_deref() == Some(item)))
+    matches!(v, Value::Array(x) if x.iter().any(|y| text(y).as_deref() == Some(item)))
 }
 
 pub fn self_test(ctx: &Ctx) -> Exit {
@@ -133,8 +132,8 @@ fn run_all(ctx: &Ctx) -> Result<(), String> {
         let idp = format!("{r}/identity.json");
         let o = t.invoke(&["init", "--repo-root", r, "--topic", "selftest", "--task-class", "minor_patch", "--generated-utc", "2026-01-01T00:00:00Z", "--identity-json", idp.as_str()]);
         need(okv(&o), || format!("self-test init failed: {}", rep(&o)))?;
-        let mut req: Vec<String> = match field(&o, "required_evidence").peel() {
-            PyValue::List(x) => x.iter().filter_map(text).collect(),
+        let mut req: Vec<String> = match field(&o, "required_evidence") {
+            Value::Array(x) => x.iter().filter_map(text).collect(),
             _ => vec![],
         };
         req.sort();
@@ -154,7 +153,7 @@ fn run_all(ctx: &Ctx) -> Result<(), String> {
         );
         let o = t.invoke(&["finalize", "--repo-root", r, "--topic", "selftest", "--pii-scan-json", &format!("{r}/pii.json"), "--runtime-json", &format!("{r}/runtime.json")]);
         need(st(&field(&o, "state")).as_deref() == Some("evidence-complete"), || format!("self-test finalize state mismatch: {}", rep(&o)))?;
-        need(matches!(field(&o, "eligible_for_promotion").peel(), PyValue::Bool(false)), || format!("self-test promotion cap mismatch: {}", rep(&o)))?;
+        need(matches!(field(&o, "eligible_for_promotion"), Value::Bool(false)), || format!("self-test promotion cap mismatch: {}", rep(&o)))?;
     }
     // ── publish-benchmark binding and the rest ──
     let td = TempDir::new();
@@ -190,8 +189,8 @@ fn run_all(ctx: &Ctx) -> Result<(), String> {
         format!("publish must BIND the supplied canonical paths, got {}", rep(&o))
     })?;
     let binding = field(&o, "binding");
-    let key_last = match at(&binding, &["certificate_key"]).peel() {
-        PyValue::List(x) => x.last().and_then(text),
+    let key_last = match at(&binding, &["certificate_key"]) {
+        Value::Array(x) => x.last().and_then(text),
         _ => None,
     };
     need(st(&at(&binding, &["certificate"])).as_deref() == Some("bound") && key_last.as_deref() == Some("2026-01-01T00:00:00Z"), || {
@@ -231,7 +230,7 @@ fn run_all(ctx: &Ctx) -> Result<(), String> {
         let o = publish_vj(authority, "PASS");
         need(okv(&o), || format!("PASS+{authority} publish (verdict json, no certificate) failed: {}", rep(&o)))?;
         let rec = t.read_json("docs/_evidence/bench.json");
-        let pending = matches!(field(&o, "pending_certificate").peel(), PyValue::Bool(x) if *x == expect);
+        let pending = matches!(field(&o, "pending_certificate"), Value::Bool(x) if x == expect);
         need(pending && list_has(&at(&rec, &["required_evidence"]), "certificate") == expect, || {
             format!(
                 "PASS+{authority}: pending_certificate={} required={} (certificate expected only for explicit)",
@@ -243,7 +242,7 @@ fn run_all(ctx: &Ctx) -> Result<(), String> {
     }
     let o = publish("PASS", None, &rep_rel, "2026-01-01T02:25:00Z");
     let rec = t.read_json("docs/_evidence/bench.json");
-    need(o.0 == 0 && matches!(field(&o, "pending_certificate").peel(), PyValue::Bool(true)) && list_has(&at(&rec, &["required_evidence"]), "certificate"), || {
+    need(o.0 == 0 && matches!(field(&o, "pending_certificate"), Value::Bool(true)) && list_has(&at(&rec, &["required_evidence"]), "certificate"), || {
         format!("PASS without a derived authority must keep requiring the certificate: {}", rep(&o))
     })?;
     let o = publish("REFUTE", None, &rep_rel, "2026-01-01T02:30:00Z");
@@ -326,7 +325,7 @@ fn run_all(ctx: &Ctx) -> Result<(), String> {
         let o = down_init(topic, "full_benchmark", &["--benchmark-mode", "full", "--benchmark-verdict", "PASS"]);
         need(okv(&o), || format!("downgrade fixture init {topic} failed: {}", rep(&o)))?;
         let o = t.invoke(&["publish-benchmark", "--repo-root", r, "--topic", topic, "--verdict", "PASS", "--generated-utc", "2026-01-01T03:05:00Z", "--bench-report-src", &rel]);
-        need(o.0 == 0 && matches!(field(&o, "pending_certificate").peel(), PyValue::Bool(true)), || {
+        need(o.0 == 0 && matches!(field(&o, "pending_certificate"), Value::Bool(true)), || {
             format!("downgrade fixture publish {topic} (full 정의 미충족 → 인증서 억제 상태) failed: {}", rep(&o))
         })?;
         Ok(rel)
@@ -481,7 +480,7 @@ fn run_all(ctx: &Ctx) -> Result<(), String> {
     let pii_l = format!("{r}/pii_l.json");
     let rt_l = format!("{r}/runtime_l.json");
     let o = t.invoke(&["finalize", "--repo-root", r, "--topic", "lite", "--pii-scan-json", &pii_l, "--runtime-json", &rt_l]);
-    need(matches!(field(&o, "eligible_for_promotion").peel(), PyValue::Bool(true)) && has(&o, "HINT_MAP_ONLY_PROMOTION"), || {
+    need(matches!(field(&o, "eligible_for_promotion"), Value::Bool(true)) && has(&o, "HINT_MAP_ONLY_PROMOTION"), || {
         format!("a map_only topic with a bound lite report + lite certificate must reach the map publication path: {}", rep(&o))
     })?;
     let man = t.read_json("docs/_evidence/lite.work-manifest.json");
@@ -545,17 +544,17 @@ fn run_all(ctx: &Ctx) -> Result<(), String> {
     need(get(&man, "promotion_target").map(|p| py_eq(&p, &want)).unwrap_or(false), || {
         format!("finalize must emit the recorded promotion_target verbatim: {}", get(&man, "promotion_target").map(|v| v.repr()).unwrap_or("None".into()))
     })?;
-    need(matches!(field(&o, "eligible_for_promotion").peel(), PyValue::Bool(true)), || format!("emitting promotion_target must not change the gate's verdict: {}", rep(&o)))?;
+    need(matches!(field(&o, "eligible_for_promotion"), Value::Bool(true)), || format!("emitting promotion_target must not change the gate's verdict: {}", rep(&o)))?;
     let rec_hand = t.read_json("docs/_evidence/lite.json");
-    let mut stripped = agent_runtime_support::pyvalue::PyDict::new();
+    let mut stripped = Map::new();
     if let Some(d) = dict(&rec_hand) {
         for (k, v) in d.iter() {
-            if !k.equals("promotion_target_provenance") {
+            if k != "promotion_target_provenance" {
                 stripped.insert(k.clone(), v.clone());
             }
         }
     }
-    t.write("docs/_evidence/lite.json", &dumps_ascii(&PyValue::Dict(stripped)));
+    t.write("docs/_evidence/lite.json", &dumps_ascii(&Value::Object(stripped)));
     let o = t.invoke(&["finalize", "--repo-root", r, "--topic", "lite"]);
     need(o.0 == 2 && has(&o, "PUBLICATION_RECORD_PROMOTION_TARGET_INVALID"), || {
         format!("★a hand-appended promotion_target (no provenance) must be rejected at load, got {}", rep(&o))
@@ -581,7 +580,7 @@ fn run_all(ctx: &Ctx) -> Result<(), String> {
     let simlog_x = rel_of("simlog");
     let raw_reason = gate::PII_MACHINE_RAW_EXEMPTION_REASON;
     let pii_finalize = |exempt: &[(&str, &str)], scanned: &[String]| -> Out {
-        let ex = PyValue::List(exempt.iter().map(|(p, rr)| obj(vec![("path", s(p)), ("reason", s(rr))])).collect());
+        let ex = Value::Array(exempt.iter().map(|(p, rr)| obj(vec![("path", s(p)), ("reason", s(rr))])).collect());
         t.write("pii_x.json", &dumps_ascii(&obj(vec![("passed", b(true)), ("scanned_paths", list_s(scanned)), ("exempt_paths", ex)])));
         t.invoke(&["finalize", "--repo-root", r, "--topic", "piix", "--pii-scan-json", &format!("{r}/pii_x.json"), "--runtime-json", &rt_l])
     };
