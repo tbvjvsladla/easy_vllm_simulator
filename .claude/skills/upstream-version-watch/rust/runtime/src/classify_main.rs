@@ -4,8 +4,8 @@
 //! match).
 //!
 //! Outcomes this port does not decide are returned as a named [`Refusal`] (status 70, a report on standard error) rather than approximated: a lone
-//! surrogate in the text, an invalid-escape `DeprecationWarning` of a signature (visible for the script run as `__main__`), a pattern error whose
-//! traceback site was not captured, a `\N{name}` escape, and any non-decoded `PYTHONIOENCODING`.
+//! surrogate in the text, an invalid-escape `DeprecationWarning` of a signature (visible for the script run as `__main__`), a signature that does
+//! not compile, a `\N{name}` escape, and any non-decoded `PYTHONIOENCODING`. The signatures are `fancy_regex` patterns.
 //!
 //! The default registry path is the source's `os.path.join(os.path.dirname(__file__), "..", "failure_patterns.yaml")` computed from this process's
 //! `argv[0]` (the script path the legacy entry hands over), so the `scripts/..` segment stays literal.
@@ -16,14 +16,13 @@ use crate::host::Sink;
 use crate::http_direct::PyException;
 use crate::main_cmd::{argument_error, basename, intern, split_usage};
 use crate::py_errors::{builtin, os_error_with_filename};
-use crate::py_regex_engine::{compile, EngineFailure, PatternSource};
-use crate::py_regex_parse::ParseFailure;
 use crate::runtime_patch::StdioProfile;
 use crate::thrown::Done;
 use crate::torch_main::Refusal;
 use crate::wheel_main::ascii_encode_error;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
+use fancy_regex::Regex;
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,
 };
@@ -372,53 +371,28 @@ pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
             ),
         ));
     }
-    let class_key = PyStr::new("class");
+    let subject = text.to_utf8().ok_or_else(|| {
+        refusal(
+            "surrogate_text",
+            "a lone surrogate in the text cannot be searched",
+        )
+    })?;
     for record in &loaded.patterns {
         let Some(PyValue::Str(signature)) = record.get("signature") else {
             continue;
         };
-        let compiled =
-            compile(PatternSource::Text(signature)).map_err(|failure| match failure {
-                EngineFailure::Parse(ParseFailure::Re(error))
-                    if error.sub_depth == 1 && error.site != 0 =>
-                {
-                    Stop::Rendered(report(
-                        &crate::classify_source::re_error_exception(&error),
-                        Site::Parse {
-                            raise_line: error.site,
-                        },
-                        &script_path,
-                    ))
-                }
-                EngineFailure::Parse(ParseFailure::Re(error)) => refusal(
-                    "re_error_traceback_site",
-                    format!(
-                    "re.error {:?} was raised at a parser site whose traceback was not captured",
-                    error.msg.to_utf8().unwrap_or_default()
-                ),
-                ),
-                EngineFailure::Parse(ParseFailure::Overflow(message))
-                | EngineFailure::Parse(ParseFailure::Value(message)) => {
-                    refusal("re_error_traceback_site", message)
-                }
-                EngineFailure::Parse(ParseFailure::Unsupported { boundary, detail })
-                | EngineFailure::Unsupported { boundary, detail } => refusal(boundary, detail),
-            })?;
+        let pattern = signature
+            .to_utf8()
+            .ok_or_else(|| refusal("surrogate_signature", "a signature holds a lone surrogate"))?;
+        let compiled = Regex::new(&pattern)
+            .map_err(|error| refusal("signature_compile", format!("{pattern:?}: {error}")))?;
         let first = compiled
-            .finditer_text(&text)
-            .and_then(|mut matches| matches.next_span())
-            .map_err(|failure| match failure {
-                EngineFailure::Unsupported { boundary, detail }
-                | EngineFailure::Parse(ParseFailure::Unsupported { boundary, detail }) => {
-                    refusal(boundary, detail)
-                }
-                other => refusal("search_failure", format!("{other:?}")),
-            })?;
-        let Some((start, end)) = first else { continue };
+            .find(&subject)
+            .map_err(|error| refusal("search_failure", format!("{pattern:?}: {error}")))?;
+        let Some(found) = first else { continue };
         let Some(PyValue::Str(class)) = record.get("class") else {
             let mut error = builtin("KeyError", "'class'");
             error.args = vec![PyValue::str("class").into()];
-            let _ = &class_key;
             return Err(Stop::Rendered(report(&error, Site::ClassKey, &script_path)));
         };
         let note = match record.get("note") {
@@ -444,10 +418,7 @@ pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
         })?;
         let evidence = match evidence.value {
             PyValue::Str(lines) if !lines.is_empty() => lines,
-            _ => {
-                let stop = end.min(start + 200);
-                PyStr::from_code_points(text.code_points()[start..stop].to_vec())
-            }
+            _ => PyStr::new(&found.as_str().chars().take(200).collect::<String>()),
         };
         let signature_text = signature.clone();
         let out = object_text(&[

@@ -1,27 +1,26 @@
-//! The two public functions of `classify_failure.py` (`load_patterns`, `matched_lines`) over the Python-compatible regular-expression engine
-//! ([`crate::py_regex_engine`]) and the codec/text pieces of this crate.
+//! The two public functions of `classify_failure.py` (`load_patterns`, `matched_lines`) over `fancy_regex` and the codec/text pieces of this crate.
 //!
 //! **`load_patterns(path)`** reads the registry as `open(path, encoding="utf-8")` does (8 KiB chunk decoding, universal newlines, the file's own
-//! errno errors, a directory refused at `open`), recognises its three line forms with the source's own three regular expressions (run by the
-//! engine, not hand-parsed), and decodes each signature with `.encode().decode("unicode_escape")` ([`crate::unicode_escape`]). The registry file is
-//! read from the file system; nothing about its content is embedded here.
+//! errno errors, a directory refused at `open`), recognises its three line forms with three `fancy_regex` patterns (the registry is a fixed
+//! three-form text, not general YAML), and decodes each signature with `.encode().decode("unicode_escape")` ([`crate::unicode_escape`]). The
+//! registry file is read from the file system; nothing about its content is embedded here.
 //!
 //! **`matched_lines(text, pattern, max_lines=5, max_chars=1000)`** keeps the source's order of operations: compile first, then the subject type check,
-//! then `finditer`, the `rfind`/`find` line bounds, `strip`, the de-duplication, the `>= max_lines` test after every candidate and the final
-//! `[:max_chars]` slice, each with the exceptions CPython raises for the argument types the source does not guard.
+//! then the matches, the line bounds around each, `strip`, the de-duplication, the `>= max_lines` test after every candidate and the final
+//! `[:max_chars]` slice, each with the exceptions CPython raises for the argument types the source does not guard. A pattern that does not
+//! compile, a bytes pattern over bytes and a text with a lone surrogate are refused by name ([`SourceFailure::OutOfScope`]).
 //!
 //! **Identity.** CPython returns the very caller string in some cases (a full slice, a `strip` that removes nothing, a one-element `join`, a full
 //! `[:n]`), and the one shared object for the empty string and for a one-character Latin-1 string. [`Origin`] tracks exactly those rules through the
 //! string operations, so the public API can name the caller object a returned string *is*, without comparing values.
 
-use crate::http_direct::{ErrorValue, PyException};
-use crate::py_errors::{builtin, os_error_with_filename, with_message};
-use crate::py_regex_engine::{compile, CompiledPattern, EngineFailure, PatternSource};
-use crate::py_regex_parse::{ParseFailure, ReError};
+use crate::http_direct::PyException;
+use crate::py_errors::{builtin, os_error_with_filename};
 use crate::textfile::{StreamFailure, TextStream};
 use crate::unicode_escape::{decode, EscapeFailure, InvalidEscape};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use fancy_regex::Regex;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 use std::collections::HashSet;
@@ -61,70 +60,6 @@ pub fn type_name(value: &PyValue) -> &'static str {
 
 fn type_error(message: &str) -> SourceFailure {
     raised(builtin("TypeError", message))
-}
-
-/// `re.error` as `re/_constants.py` builds it, attributes in the interpreter's order (`msg`, `pattern`, `pos`, `lineno`, `colno`).
-pub fn re_error_exception(error: &ReError) -> PyException {
-    let mut message = error.msg.to_utf8().unwrap_or_default();
-    let pattern_value = match &error.pattern {
-        Some(pattern) if pattern.is_text => {
-            PyValue::Str(PyStr::from_code_points(pattern.points.clone()))
-        }
-        Some(pattern) => PyValue::Bytes(pattern.points.iter().map(|&p| p as u8).collect()),
-        None => PyValue::None,
-    };
-    let (lineno, colno) = match (&error.pattern, error.pos) {
-        (Some(pattern), Some(pos)) => {
-            let len = pattern.points.len() as i64;
-            let end = if pos < 0 {
-                (len + pos).max(0)
-            } else {
-                pos.min(len)
-            } as usize;
-            let before = &pattern.points[..end];
-            let lineno = before.iter().filter(|&&c| c == 10).count() as i64 + 1;
-            let last = before
-                .iter()
-                .rposition(|&c| c == 10)
-                .map_or(-1, |index| index as i64);
-            let colno = pos - last;
-            message = format!("{message} at position {pos}");
-            if pattern.points.contains(&10) {
-                message = format!("{message} (line {lineno}, column {colno})");
-            }
-            (PyValue::int(lineno), PyValue::int(colno))
-        }
-        _ => (PyValue::None, PyValue::None),
-    };
-    PyException {
-        class: "error",
-        module: "re",
-        message: PyStr::new(&message),
-        args: vec![PyValue::str(&message).into()],
-        attributes: vec![
-            ("msg", PyValue::Str(error.msg.clone()).into()),
-            ("pattern", pattern_value.into()),
-            ("pos", error.pos.map_or(PyValue::None, PyValue::int).into()),
-            ("lineno", lineno.into()),
-            ("colno", colno.into()),
-        ],
-        http_headers: None,
-        link: None,
-    }
-}
-
-fn compile_failure(failure: EngineFailure) -> SourceFailure {
-    match failure {
-        EngineFailure::Parse(ParseFailure::Re(error)) => raised(re_error_exception(&error)),
-        EngineFailure::Parse(ParseFailure::Overflow(message)) => {
-            raised(builtin("OverflowError", &message))
-        }
-        EngineFailure::Parse(ParseFailure::Value(message)) => {
-            raised(builtin("ValueError", &message))
-        }
-        EngineFailure::Parse(ParseFailure::Unsupported { boundary, detail })
-        | EngineFailure::Unsupported { boundary, detail } => out_of_scope(boundary, detail),
-    }
 }
 
 pub fn unicode_decode_exception(
@@ -167,31 +102,35 @@ pub fn unicode_decode_exception(
 // load_patterns
 
 struct LineForms {
-    signature: CompiledPattern,
-    class: CompiledPattern,
-    note: CompiledPattern,
+    signature: Regex,
+    class: Regex,
+    note: Regex,
 }
 
-/// The three regular expressions of `load_patterns`, compiled once from the source's own pattern text.
+/// The three line forms of the registry, each anchored at the start of the line and compiled once.
 fn line_forms() -> &'static LineForms {
     static FORMS: OnceLock<LineForms> = OnceLock::new();
     FORMS.get_or_init(|| {
         let build = |text: &str| {
-            compile(PatternSource::Text(&PyStr::new(text))).unwrap_or_else(|failure| {
-                panic!("the source's own pattern {text:?} must compile: {failure:?}")
-            })
+            Regex::new(text)
+                .unwrap_or_else(|error| panic!("the line form {text:?} must compile: {error}"))
         };
         LineForms {
-            signature: build(r#"\s*-\s*signature:\s*"(.*)"\s*$"#),
-            class: build(r"\s*class:\s*(\S+)"),
-            note: build(r#"\s*note:\s*"(.*)"\s*$"#),
+            signature: build(r#"\A\s*-\s*signature:\s*"(.*)"\s*$"#),
+            class: build(r"\A\s*class:\s*(\S+)"),
+            note: build(r#"\A\s*note:\s*"(.*)"\s*$"#),
         }
     })
 }
 
-fn group_text(line: &PyStr, spans: &[Option<(usize, usize)>], group: usize) -> PyStr {
-    let (start, end) = spans[group].unwrap_or((0, 0));
-    PyStr::from_code_points(line.code_points()[start..end].to_vec())
+/// The text of group 1 when the line has the form.
+fn form_group(form: &Regex, line: &str) -> Result<Option<PyStr>, SourceFailure> {
+    let captures = form
+        .captures(line)
+        .map_err(|error| out_of_scope("line_form_failure", error.to_string()))?;
+    Ok(captures
+        .and_then(|found| found.get(1))
+        .map(|group| PyStr::new(group.as_str())))
 }
 
 /// Result of a registry read.
@@ -278,16 +217,10 @@ pub fn load_patterns(path: &PyValue) -> Result<Loaded, SourceFailure> {
                 });
             }
         };
-        let line = PyStr::new(&line);
-        if let Some(spans) = forms
-            .signature
-            .match_at_start(&line)
-            .map_err(compile_failure)?
-        {
+        if let Some(signature) = form_group(&forms.signature, &line)? {
             if let Some(done) = current.take() {
                 patterns.push(done);
             }
-            let signature = group_text(&line, &spans, 1);
             let encoded = signature.to_utf8().ok_or_else(|| {
                 out_of_scope(
                     "surrogate_signature",
@@ -321,14 +254,14 @@ pub fn load_patterns(path: &PyValue) -> Result<Loaded, SourceFailure> {
             continue;
         }
         if let Some(record) = current.as_mut() {
-            if let Some(spans) = forms.class.match_at_start(&line).map_err(compile_failure)? {
-                record.set("class", PyValue::Str(group_text(&line, &spans, 1)));
+            if let Some(class) = form_group(&forms.class, &line)? {
+                record.set("class", PyValue::Str(class));
                 continue;
             }
         }
         if let Some(record) = current.as_mut() {
-            if let Some(spans) = forms.note.match_at_start(&line).map_err(compile_failure)? {
-                record.set("note", PyValue::Str(group_text(&line, &spans, 1)));
+            if let Some(note) = form_group(&forms.note, &line)? {
+                record.set("note", PyValue::Str(note));
             }
         }
     }
@@ -399,10 +332,23 @@ fn slice_stop(limit: &PyValue, length: usize) -> Result<usize, SourceFailure> {
     }
 }
 
-fn compiled_pattern(pattern: &PyValue) -> Result<CompiledPattern, SourceFailure> {
+/// A text pattern compiled, or a bytes pattern (which is never compiled: the engine searches text only).
+enum Pattern {
+    Text(Regex),
+    Bytes,
+}
+
+fn compiled_pattern(pattern: &PyValue) -> Result<Pattern, SourceFailure> {
     match pattern.peel() {
-        PyValue::Str(text) => compile(PatternSource::Text(text)).map_err(compile_failure),
-        PyValue::Bytes(bytes) => compile(PatternSource::Bytes(bytes)).map_err(compile_failure),
+        PyValue::Str(text) => {
+            let source = text.to_utf8().ok_or_else(|| {
+                out_of_scope("surrogate_pattern", "a pattern with a lone surrogate")
+            })?;
+            Regex::new(&source)
+                .map(Pattern::Text)
+                .map_err(|error| out_of_scope("pattern_compile", format!("{source:?}: {error}")))
+        }
+        PyValue::Bytes(_) => Ok(Pattern::Bytes),
         PyValue::List(_) | PyValue::Dict(_) => Err(type_error(&format!(
             "unhashable type: '{}'",
             type_name(pattern)
@@ -427,17 +373,6 @@ fn compiled_pattern(pattern: &PyValue) -> Result<CompiledPattern, SourceFailure>
     }
 }
 
-fn find_newline_before(points: &[u32], end: usize) -> Option<usize> {
-    points[..end].iter().rposition(|&c| c == 10)
-}
-
-fn find_newline_from(points: &[u32], start: usize) -> Option<usize> {
-    points[start..]
-        .iter()
-        .position(|&c| c == 10)
-        .map(|i| i + start)
-}
-
 /// `matched_lines(text, pattern, max_lines, max_chars)`.
 pub fn matched_lines(
     text: &PyValue,
@@ -446,15 +381,20 @@ pub fn matched_lines(
     max_chars: &PyValue,
 ) -> Result<MatchedLines, SourceFailure> {
     let compiled = compiled_pattern(pattern)?;
-    let subject = match (compiled.is_text, text.peel()) {
-        (true, PyValue::Str(subject)) => Some(subject.clone()),
-        (false, PyValue::Bytes(_)) => None,
-        (true, PyValue::Bytes(_)) => {
+    let (regex, subject) = match (compiled, text.peel()) {
+        (Pattern::Text(regex), PyValue::Str(subject)) => (regex, subject),
+        (Pattern::Bytes, PyValue::Bytes(_)) => {
+            return Err(out_of_scope(
+                "bytes_pattern",
+                "a bytes pattern over bytes is not searched",
+            ));
+        }
+        (Pattern::Text(_), PyValue::Bytes(_)) => {
             return Err(type_error(
                 "cannot use a string pattern on a bytes-like object",
             ));
         }
-        (false, PyValue::Str(_)) => {
+        (Pattern::Bytes, PyValue::Str(_)) => {
             return Err(type_error(
                 "cannot use a bytes pattern on a string-like object",
             ));
@@ -466,35 +406,24 @@ pub fn matched_lines(
             )));
         }
     };
-    let Some(subject) = subject else {
-        // bytes pattern over bytes: the first match reaches `text.rfind("\n", ...)`, which a bytes object answers with a TypeError for a str argument
-        let PyValue::Bytes(bytes) = text.peel() else {
-            unreachable!("checked above")
-        };
-        let mut matches = compiled.finditer_bytes(bytes);
-        if matches.next_span().map_err(compile_failure)?.is_some() {
-            return Err(type_error(
-                "argument should be integer or bytes-like object, not 'str'",
-            ));
-        }
-        let stop = slice_stop(max_chars, 0)?;
-        let _ = stop;
-        return Ok(MatchedLines {
-            value: PyValue::str(""),
-            origin: Origin::Singleton,
-        });
-    };
-    let points = subject.code_points();
-    let length = points.len();
+    let whole = subject.to_utf8().ok_or_else(|| {
+        out_of_scope(
+            "surrogate_text",
+            "a text with a lone surrogate cannot be searched",
+        )
+    })?;
     let mut lines: Vec<(PyStr, Origin)> = Vec::new();
     let mut seen: HashSet<Vec<u32>> = HashSet::new();
-    let mut matches = compiled.finditer_text(&subject).map_err(compile_failure)?;
-    while let Some((match_start, match_end)) = matches.next_span().map_err(compile_failure)? {
-        let start = find_newline_before(points, match_start).map_or(0, |i| i + 1);
-        let end = find_newline_from(points, match_end).unwrap_or(length);
-        let slice = PyStr::from_code_points(points[start..end].to_vec());
+    for found in regex.find_iter(&whole) {
+        let found =
+            found.map_err(|error| out_of_scope("search_failure", error.to_string()))?;
+        let start = whole[..found.start()].rfind('\n').map_or(0, |i| i + 1);
+        let end = whole[found.end()..]
+            .find('\n')
+            .map_or(whole.len(), |i| found.end() + i);
+        let slice = PyStr::new(&whole[start..end]);
         let line = slice.strip();
-        let same_object = start == 0 && end == length && line.len() == slice.len();
+        let same_object = start == 0 && end == whole.len() && line.len() == slice.len();
         if !line.is_empty() && seen.insert(line.code_points().to_vec()) {
             let origin = if same_object {
                 Origin::Text
@@ -539,11 +468,6 @@ pub fn matched_lines(
         value: PyValue::Str(value),
         origin,
     })
-}
-
-#[allow(dead_code)]
-fn unused(_: ErrorValue) -> PyException {
-    with_message("Exception", "builtins", "")
 }
 
 #[cfg(test)]
@@ -627,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn type_errors_and_regex_errors_use_the_interpreters_text_and_attributes() {
+    fn type_errors_use_the_interpreters_text_and_undecidable_patterns_are_refused_by_name() {
         let message = |text: PyValue, pattern: PyValue| match matched_lines(
             &text,
             &pattern,
@@ -645,24 +569,16 @@ mod tests {
             message(s("text"), PyValue::Bytes(b"x".to_vec())),
             "cannot use a bytes pattern on a string-like object"
         );
-        assert_eq!(
-            message(
-                PyValue::Bytes(b"x\n".to_vec()),
-                PyValue::Bytes(b"x".to_vec())
-            ),
-            "argument should be integer or bytes-like object, not 'str'"
-        );
-        assert_eq!(
-            message(s("text"), s("[")),
-            "unterminated character set at position 0"
-        );
-        match matched_lines(&s("text"), &s("["), &PyValue::int(5), &PyValue::int(1000)) {
-            Err(SourceFailure::Raised(error)) => {
-                assert_eq!((error.class, error.module), ("error", "re"));
-                let names: Vec<&str> = error.attributes.iter().map(|(n, _)| *n).collect();
-                assert_eq!(names, ["msg", "pattern", "pos", "lineno", "colno"]);
+        for (text, pattern, boundary) in [
+            (PyValue::Bytes(b"x\n".to_vec()), PyValue::Bytes(b"x".to_vec()), "bytes_pattern"),
+            (s("text"), s("["), "pattern_compile"),
+        ] {
+            match matched_lines(&text, &pattern, &PyValue::int(5), &PyValue::int(1000)) {
+                Err(SourceFailure::OutOfScope { boundary: named, .. }) => {
+                    assert_eq!(named, boundary)
+                }
+                other => panic!("{other:?}"),
             }
-            other => panic!("{other:?}"),
         }
     }
 

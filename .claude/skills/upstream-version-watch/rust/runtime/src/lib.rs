@@ -95,8 +95,6 @@ pub mod classify_cli;
 pub mod classify_main;
 pub mod classify_source;
 pub mod classify_traceback;
-pub mod py_regex_engine;
-pub mod py_regex_parse;
 pub mod unicode_escape;
 // R41 `node_role_contract.py`
 pub mod role_api;

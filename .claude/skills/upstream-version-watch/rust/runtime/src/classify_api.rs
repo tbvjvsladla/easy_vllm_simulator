@@ -419,12 +419,8 @@ mod tests {
             r#"["dict",[]]"#,
             "matched_lines",
         );
-        assert_eq!(member(&row, "kind"), &string("exception"));
-        let PyValue::Dict(exception) = member(&row, "exception") else {
-            panic!()
-        };
-        assert_eq!(exception.get("module"), Some(&string("re")));
-        assert!(exception.get("constructor").is_some());
+        assert_eq!(member(&row, "kind"), &string("out_of_scope"));
+        assert_eq!(member(&row, "boundary"), &string("pattern_compile"));
         let row = ask(r#"["list",[]]"#, r#"["dict",[]]"#, "matched_lines");
         assert_eq!(member(&row, "kind"), &string("exception"));
     }

@@ -305,6 +305,7 @@ name = "recipe-runtime"
 version = "0.1.0"
 dependencies = [
  "agent-runtime-support",
+ "fancy-regex",
  "num-bigint",
  "num-traits",
  "openssl-probe",
