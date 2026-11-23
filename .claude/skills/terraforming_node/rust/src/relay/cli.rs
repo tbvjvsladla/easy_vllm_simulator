@@ -52,6 +52,10 @@ pub struct Args {
     pub orphan_sweep: bool,
     pub reason: Option<String>,
     pub self_test: bool,
+    /// The delegation asks for the worker's native events (`capture_native_events` of the request, decision 27b).
+    pub capture_native_events: bool,
+    /// `--allow-command` (repeated): the request's `allowed_commands`, the only Bash calls the worker may run.
+    pub allow_command: Vec<String>,
     // ── attributes set while running
     pub ladder: Vec<V>,
     pub runner_efforts: Option<V>,
@@ -113,6 +117,8 @@ fn spec(backends: &'static [&'static str]) -> &'static Spec {
         flag(&["--orphan-sweep"]),
         store(&["--reason"]),
         flag(&["--self-test"]),
+        flag(&["--capture-native-events"]),
+        store(&["--allow-command"]).append(),
     ];
     Box::leak(Box::new(Spec {
         prog: "relay.sh",
@@ -175,6 +181,8 @@ fn parse(argv: &[String]) -> Res<Result<(Args, &'static Spec), i32>> {
         orphan_sweep: p.flag(40),
         reason: t(41),
         self_test: p.flag(42),
+        capture_native_events: p.flag(43),
+        allow_command: p.many(44).to_vec(),
         ..Default::default()
     };
     Ok(Ok((a, sp)))

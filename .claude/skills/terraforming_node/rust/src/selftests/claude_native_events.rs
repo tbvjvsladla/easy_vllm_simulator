@@ -224,7 +224,8 @@ pub fn run() -> i32 {
             r
         };
         for changes in [r#"{"capture_native_events": true}"#, r#"{"capture_native_events": true, "intent": "delegate"}"#,
-                        r#"{"capture_native_events": true, "intent": "delegate", "allowed_commands": ["git status:*"]}"#] {
+                        r#"{"capture_native_events": true, "intent": "delegate", "allowed_commands": ["git status:*"]}"#,
+                        r#"{"capture_native_events": true, "intent": "delegate", "allowed_commands": ["git log:*"], "resume_session_id": "native-1"}"#] {
             c.ck(&format!("valid request {changes}"), request_schema_violations(&with(changes)).is_empty(),
                  || format!("{:?}", request_schema_violations(&with(changes))));
         }

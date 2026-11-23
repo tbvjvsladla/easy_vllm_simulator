@@ -266,6 +266,107 @@ fn invalid_narrowing_or_codex_capture_is_refused_before_the_cli_runs() {
     assert!(codex.argv().is_none(), "the codex stub never ran");
 }
 
+/// `bash scripts/relay.sh <args>` on a scratch repository root (`--repo-root`, the single manifest at
+/// `output/single/manifest.yaml`), stdin closed.
+fn relay(root: &Path, args: &[&str]) -> Output {
+    Command::new("bash")
+        .arg(skill().join("scripts/relay.sh"))
+        .args(args)
+        .args(["--repo-root", root.to_str().unwrap()])
+        .env("TERRAFORMING_BIN_DIR", bin_dir())
+        .env_remove("TERRAFORMING_OWNER_PATH")
+        .env("HOME", root.join("home"))
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// The relay entry of 27b (main's settings allow only `relay.sh`, so an evidence delegation is sent through it):
+/// `--capture-native-events` and `--allow-command` (repeated) reach the delegation request as `capture_native_events`
+/// and `allowed_commands`; without them the request has neither key; a pattern agent_control refuses, or capture on a
+/// Codex runner, stops the relay before any dispatch. `-h` lists both flags.
+#[test]
+fn relay_carries_capture_and_allowed_commands_into_the_delegation_request() {
+    let s = scratch("relay");
+    let root = &s.0;
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    write(
+        &root.join("output/single/manifest.yaml"),
+        "topology: single\nnodes:\n  - role: sub\n    node_id: sub\n    host: sub.invalid\n    ssh_user: fixture\n    work_dir: /srv/fixture\n",
+    );
+    let help = relay(root, &["-h"]);
+    assert_eq!(help.status.code(), Some(0), "{}", text(&help.stderr));
+    assert!(text(&help.stdout).contains("--capture-native-events") && text(&help.stdout).contains("--allow-command PATTERN"), "{}", text(&help.stdout));
+    // a Codex runner has no native turn budget: --max-turns is given only for the Claude runner
+    let base = [
+        "--context-id", "evidence1", "--topology", "single", "--task", "x", "--resume", "new", "--no-campaign", "--emit-only",
+        "--timeout-seconds", "60", "--budget-source", "fixture budget",
+    ];
+    let emit = |extra: &[&str]| {
+        let mut args: Vec<&str> = base.to_vec();
+        if !extra.contains(&"codex_cli") {
+            args.extend_from_slice(&["--max-turns", "5"]);
+        }
+        args.extend_from_slice(extra);
+        relay(root, &args)
+    };
+
+    let out = emit(&["--capture-native-events", "--allow-command", "git status:*", "--allow-command=git log:*"]);
+    assert_eq!(out.status.code(), Some(0), "stderr={}", text(&out.stderr));
+    let req = pv::loads(&text(&out.stdout)).unwrap_or(V::None);
+    assert_eq!(py_str(g(&req, "intent")), "delegate");
+    assert!(matches!(g(&req, "capture_native_events"), V::Bool(true)), "{}", text(&out.stdout));
+    assert_eq!(items(g(&req, "allowed_commands")).iter().map(py_str).collect::<Vec<_>>(), ["git status:*", "git log:*"], "{}", text(&out.stdout));
+
+    let plain = emit(&[]);
+    assert_eq!(plain.status.code(), Some(0), "stderr={}", text(&plain.stderr));
+    let req = pv::loads(&text(&plain.stdout)).unwrap_or(V::None);
+    assert!(!pv::has(&req, "capture_native_events") && !pv::has(&req, "allowed_commands"), "{}", text(&plain.stdout));
+
+    for extra in [
+        &["--allow-command", "git status:*,Edit"][..],
+        &["--provider", "codex_cli", "--sandbox-mode", "read-only", "--capture-native-events"][..],
+        &["--provider", "codex_cli", "--sandbox-mode", "read-only", "--allow-command", "git status:*"][..],
+    ] {
+        let out = emit(extra);
+        assert_ne!(out.status.code(), Some(0), "{extra:?}: {}", text(&out.stdout));
+        assert!(text(&out.stderr).contains("request rejected before remote preflight"), "{extra:?}: {}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "", "{extra:?}: no request is emitted");
+    }
+}
+
+/// The relay's help and its argument-combination errors with the two flags added (what the frozen goldens TD-01, TD-04,
+/// TD-22, TD-23 and TD-24 held before the usage text grew): `-h` prints the usage and the options and exits 0; each refused
+/// combination exits 2 with the usage (now naming both flags) on stderr and its one error line last, nothing on stdout.
+#[test]
+fn relay_help_and_usage_errors_name_the_new_flags() {
+    let s = scratch("relay-usage");
+    let root = &s.0;
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    let help = relay(root, &["-h"]);
+    let out = text(&help.stdout);
+    assert_eq!(help.status.code(), Some(0), "{}", text(&help.stderr));
+    assert!(out.starts_with("usage: relay.sh [-h]"), "{out}");
+    for opt in ["  --emit-only", "  --self-test", "  --capture-native-events", "  --allow-command PATTERN"] {
+        assert!(out.lines().any(|l| l.starts_with(opt)), "the options list {opt:?}: {out}");
+    }
+    for (args, error) in [
+        (&["--context-id", "c", "--task", "x", "--task-file", "f"][..], "--task and --task-file are mutually exclusive"),
+        (&["--context-id", "c", "--handoff-issue", "x"][..], "--handoff-issue requires an observed issue and an explicit correction task"),
+        (&["--context-id", "c", "--continue", "--task", "x"][..], "--continue accepts --task-file, not --task"),
+        (&["--supervise-step", "camp-x", "--task", "x"][..], "--supervise-step does not accept task input"),
+    ] {
+        let o = relay(root, args);
+        let err = text(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.starts_with("usage: relay.sh [-h]"), "{args:?}: {err}");
+        assert!(err.contains("[--capture-native-events] [--allow-command PATTERN]"), "{args:?}: {err}");
+        assert_eq!(err.lines().last(), Some(format!("relay.sh: error: {error}").as_str()), "{args:?}: {err}");
+        assert_eq!(text(&o.stdout), "", "{args:?}");
+    }
+}
+
 /// 6: Codex v2 needs no capture field: a delegation returns the CLI's JSONL as raw events (here with a command execution item).
 #[test]
 fn codex_delegate_returns_raw_events_without_a_capture_field() {

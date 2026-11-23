@@ -84,7 +84,8 @@ impl Fx {
         let runner = if provider == "codex_cli" { &self.codex } else { &self.claude };
         let mut o = rd::BuildOpts { context_id: Some("switch".into()), attempt: 1, model: pv::st(g(runner, "model")), campaign_id: None,
             control_variables: V::None, backend: pv::st(g(runner, "backend")), delegated_node: None, provider: provider.into(),
-            sandbox_mode: None, permission_profile: None, reasoning_effort: None };
+            sandbox_mode: None, permission_profile: None, reasoning_effort: None, capture_native_events: false,
+            allowed_commands: vec![] };
         edit(&mut o);
         o
     }

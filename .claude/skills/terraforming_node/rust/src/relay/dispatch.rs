@@ -92,6 +92,14 @@ pub fn build_request(a_repo: &str, topology: &str, manifest: &str, task: &str, b
         set(&mut base, "control_variables", o.control_variables.clone());
     }
     set(&mut base, "capabilities", pv::strs(&DEFAULT_CAPABILITIES.iter().map(|x| x.to_string()).collect::<Vec<_>>()));
+    // decision 27b: an evidence delegation carries these to the request as given; agent_control validates them
+    // (Claude only, execute present) and the relay does not bind them across a continuation
+    if o.capture_native_events {
+        set(&mut base, "capture_native_events", V::Bool(true));
+    }
+    if !o.allowed_commands.is_empty() {
+        set(&mut base, "allowed_commands", pv::strs(&o.allowed_commands));
+    }
     if o.provider == "codex_cli" {
         let t = format!(
             "예산 단위는 wall_time 이며 native turn 제한은 없다. 시간 상한 {}초. max_turns_allocated=null 을 0턴이나 무제한 실행 승인으로 해석하지 마라. AGENTS.md와 그 문서가 지정한 정본을 읽고, 제공된 아티팩트에서 이어가라.\n{}",
@@ -119,6 +127,8 @@ pub struct BuildOpts {
     pub sandbox_mode: Option<String>,
     pub permission_profile: Option<String>,
     pub reasoning_effort: Option<String>,
+    pub capture_native_events: bool,
+    pub allowed_commands: Vec<String>,
 }
 
 pub fn resolve_campaign_axis(a: &Args) -> Res<(Option<String>, V)> {
@@ -1007,6 +1017,8 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &
             campaign_id: a.campaign_id.clone(),
             control_variables: a.cv(),
             delegated_node: if a.campaign_control.is_some() { None } else { a.node.clone() },
+            capture_native_events: a.capture_native_events,
+            allowed_commands: a.allow_command.clone(),
         },
     )?;
     set(&mut req, "reasoning_effort_source", s(&effort_source));

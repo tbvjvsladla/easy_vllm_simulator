@@ -350,6 +350,8 @@ pub fn self_test() -> Res<i32> {
                 sandbox_mode: None,
                 permission_profile: None,
                 reasoning_effort: None,
+                capture_native_events: false,
+                allowed_commands: vec![],
             },
         )?;
         let ip = format!("{d}/campaigns/_bootstrap/relay/ctx-c.requests/attempt-01.json");
