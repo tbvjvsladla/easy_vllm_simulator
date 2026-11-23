@@ -1,9 +1,8 @@
 //! The command line of `topology_parity.py` (`main`, its `argparse` parser, `--self-test`) over [`crate::topology`].
 //!
-//! The parser is the project's own model of the two `argparse` parsers the original builds (a main parser with
-//! `--self-test` and a required-by-use subcommand `evaluate`, whose options are `--repo`, `--expect {single,multi}` and
-//! `--format {json,value}`): unique-prefix abbreviations, `--opt=value`, the `error:` texts and exit status 2, `-h` output.
-//! The terminal width of `argparse` help is the 80-column default (a `COLUMNS` override is not modelled).
+//! The parser is a `clap` command (a main command with `--self-test` and the subcommand `evaluate`, whose options are `--repo`,
+//! `--expect {single,multi}` and `--format {json,value}`): `--opt=value`, a refused option-like value, exit status 2 for a usage
+//! error and 0 for `-h`. The help and error texts are clap's.
 //!
 //! stdout is encoded by the codec the locale names (UTF-8 or ASCII with strict errors, so a non-ASCII report under the
 //! plain C locale is the original's `UnicodeEncodeError` crash); stderr always uses `backslashreplace`, as Python does.
@@ -39,29 +38,51 @@ pub struct Environment {
     pub tmpdir: Option<Vec<u8>>,
 }
 
-// ── argparse model ──────────────────────────────────────────────────────────────
+// ── command line ────────────────────────────────────────────────────────────────
 
 const MAIN_USAGE: &str = "usage: topology_parity.sh [-h] [--self-test] {evaluate} ...\n";
-const EVAL_USAGE: &str = "usage: topology_parity.sh evaluate [-h] [--repo REPO]\n                                   [--expect {single,multi}]\n                                   [--format {json,value}]\n";
-const EVAL_HELP_TAIL: &str = "\noptions:\n  -h, --help            show this help message and exit\n  --repo REPO\n  --expect {single,multi}\n                        호출부가 기대하는 토폴로지(어긋나면 RED)\n  --format {json,value}\n";
 
-fn main_help() -> String {
-    format!(
-        "{MAIN_USAGE}\n{DESCRIPTION}\npositional arguments:\n  {{evaluate}}\n    evaluate   4자일치 판정\n\noptions:\n  -h, --help   show this help message and exit\n  --self-test  헤더 파서 자체검사\n"
-    )
-}
-
-fn eval_help() -> String {
-    format!("{EVAL_USAGE}{EVAL_HELP_TAIL}")
+/// The command line: `--self-test`, or the subcommand `evaluate` with `--repo`, `--expect {single,multi}` and `--format {json,value}`
+/// (`--opt value` and `--opt=value`, a value that looks like an option is refused, no abbreviations). A usage error is status 2.
+fn command() -> clap::Command {
+    use clap::builder::PossibleValuesParser;
+    use clap::{Arg, ArgAction, Command};
+    use std::ffi::OsString;
+    Command::new(PROG)
+        .about(DESCRIPTION)
+        .disable_help_subcommand(true)
+        .arg(
+            Arg::new("self_test")
+                .long("self-test")
+                .action(ArgAction::SetTrue)
+                .help("헤더 파서 자체검사"),
+        )
+        .subcommand(
+            Command::new("evaluate")
+                .about("4자일치 판정")
+                .arg(
+                    Arg::new("repo")
+                        .long("repo")
+                        .value_name("REPO")
+                        .value_parser(clap::value_parser!(OsString)),
+                )
+                .arg(
+                    Arg::new("expect")
+                        .long("expect")
+                        .value_parser(PossibleValuesParser::new(["single", "multi"]))
+                        .help("호출부가 기대하는 토폴로지(어긋나면 RED)"),
+                )
+                .arg(
+                    Arg::new("format")
+                        .long("format")
+                        .value_parser(PossibleValuesParser::new(["json", "value"])),
+                ),
+        )
 }
 
 enum Parsed {
     Help(String),
-    Error {
-        usage: &'static str,
-        prog: &'static str,
-        message: String,
-    },
+    Usage(String),
     Run {
         self_test: bool,
         command: Option<String>,
@@ -75,174 +96,33 @@ fn text(bytes: &[u8]) -> PyStr {
     fs_decode(bytes)
 }
 
-fn repr(bytes: &[u8]) -> String {
-    text(bytes).repr()
-}
-
-fn negative_number(arg: &[u8]) -> bool {
-    arg.len() > 1
-        && arg[0] == b'-'
-        && arg[1..].iter().all(|b| b.is_ascii_digit() || *b == b'.')
-        && arg[1..].iter().any(u8::is_ascii_digit)
-}
-
-/// argparse's "looks like an option" (`O`) test for a value position.
-fn option_like(arg: &[u8]) -> bool {
-    arg.len() > 1 && arg[0] == b'-' && !negative_number(arg) && !arg.contains(&b' ')
-}
-
-/// A unique match of `arg` (a `--long` option, abbreviated or not, without `=value`) among `candidates`.
-fn match_long<'a>(arg: &[u8], candidates: &[&'a str]) -> Option<&'a str> {
-    if arg.starts_with(b"--") {
-        let exact: Vec<&&str> = candidates.iter().filter(|c| c.as_bytes() == arg).collect();
-        if exact.len() == 1 {
-            return Some(exact[0]);
-        }
-        let prefixed: Vec<&&str> = candidates
-            .iter()
-            .filter(|c| c.as_bytes().starts_with(arg))
-            .collect();
-        if prefixed.len() == 1 {
-            return Some(prefixed[0]);
-        }
-        return None;
-    }
-    candidates.iter().find(|c| c.as_bytes() == arg).copied()
-}
-
 fn parse(args: &[Vec<u8>]) -> Parsed {
-    let mut self_test = false;
-    let mut extras: Vec<Vec<u8>> = Vec::new();
-    let mut index = 0;
-    let mut command: Option<String> = None;
-    let mut sub_args: &[Vec<u8>] = &[];
-    while index < args.len() {
-        let arg = &args[index];
-        if arg == b"--" {
-            index += 1;
-            if let Some(next) = args.get(index) {
-                if next != b"evaluate" {
-                    return Parsed::Error {
-                        usage: MAIN_USAGE,
-                        prog: PROG,
-                        message: format!(
-                            "argument cmd: invalid choice: {} (choose from 'evaluate')",
-                            repr(next)
-                        ),
-                    };
-                }
-                command = Some("evaluate".to_string());
-                sub_args = &args[index + 1..];
-            }
-            break;
-        }
-        if option_like(arg) {
-            match match_long(arg, &["-h", "--help", "--self-test"]) {
-                Some("-h") | Some("--help") => return Parsed::Help(main_help()),
-                Some("--self-test") => self_test = true,
-                _ => extras.push(arg.clone()),
-            }
-            index += 1;
-            continue;
-        }
-        if arg != b"evaluate" {
-            return Parsed::Error {
-                usage: MAIN_USAGE,
-                prog: PROG,
-                message: format!(
-                    "argument cmd: invalid choice: {} (choose from 'evaluate')",
-                    repr(arg)
-                ),
-            };
-        }
-        command = Some("evaluate".to_string());
-        sub_args = &args[index + 1..];
-        break;
-    }
-    let (mut repo, mut expect, mut value_format) = (b".".to_vec(), None, false);
-    if command.is_some() {
-        let long = ["--help", "--repo", "--expect", "--format"];
-        let mut i = 0;
-        while i < sub_args.len() {
-            let arg = &sub_args[i];
-            if arg == b"--" {
-                extras.extend(sub_args[i + 1..].iter().cloned());
-                break;
-            }
-            if !option_like(arg) {
-                extras.push(arg.clone());
-                i += 1;
-                continue;
-            }
-            let (name_part, inline): (&[u8], Option<&[u8]>) =
-                match arg.iter().position(|b| *b == b'=') {
-                    Some(at) if arg.starts_with(b"--") => (&arg[..at], Some(&arg[at + 1..])),
-                    _ => (&arg[..], None),
-                };
-            let matched = if name_part == b"-h" {
-                Some("--help")
+    use std::ffi::OsString;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let argv = std::iter::once(OsString::from(PROG))
+        .chain(args.iter().map(|arg| OsString::from_vec(arg.clone())));
+    let matches = match command().try_get_matches_from(argv) {
+        Ok(matches) => matches,
+        Err(error) => {
+            let shown = error.render().to_string();
+            return if error.use_stderr() {
+                Parsed::Usage(shown)
             } else {
-                match_long(name_part, &long)
+                Parsed::Help(shown)
             };
-            let Some(option) = matched else {
-                extras.push(arg.clone());
-                i += 1;
-                continue;
-            };
-            if option == "--help" {
-                return Parsed::Help(eval_help());
-            }
-            let value: Vec<u8> = match inline {
-                Some(value) => value.to_vec(),
-                None => match sub_args.get(i + 1) {
-                    Some(next) if !option_like(next) && next != b"--" => {
-                        i += 1;
-                        next.clone()
-                    }
-                    _ => {
-                        return Parsed::Error {
-                            usage: EVAL_USAGE,
-                            prog: "topology_parity.sh evaluate",
-                            message: format!("argument {option}: expected one argument"),
-                        };
-                    }
-                },
-            };
-            match option {
-                "--repo" => repo = value,
-                "--expect" => {
-                    if value != b"single" && value != b"multi" {
-                        return Parsed::Error { usage: EVAL_USAGE, prog: "topology_parity.sh evaluate", message: format!("argument --expect: invalid choice: {} (choose from 'single', 'multi')", repr(&value)) };
-                    }
-                    expect = Some(String::from_utf8_lossy(&value).to_string());
-                }
-                _ => {
-                    if value != b"json" && value != b"value" {
-                        return Parsed::Error { usage: EVAL_USAGE, prog: "topology_parity.sh evaluate", message: format!("argument --format: invalid choice: {} (choose from 'json', 'value')", repr(&value)) };
-                    }
-                    value_format = value == b"value";
-                }
-            }
-            i += 1;
         }
-    }
-    if !extras.is_empty() {
-        let shown: Vec<String> = extras
-            .iter()
-            .map(|e| text(e).to_utf8().unwrap_or_else(|| text(e).repr()))
-            .collect();
-        return Parsed::Error {
-            usage: MAIN_USAGE,
-            prog: PROG,
-            message: format!("unrecognized arguments: {}", shown.join(" ")),
-        };
-    }
+    };
+    let evaluate = matches.subcommand_matches("evaluate");
     Parsed::Run {
-        self_test,
-        command,
-        repo,
-        expect,
-        value_format,
+        self_test: matches.get_flag("self_test"),
+        command: evaluate.map(|_| "evaluate".to_string()),
+        repo: evaluate
+            .and_then(|found| found.get_one::<OsString>("repo"))
+            .map_or_else(|| b".".to_vec(), |repo| repo.as_bytes().to_vec()),
+        expect: evaluate.and_then(|found| found.get_one::<String>("expect").cloned()),
+        value_format: evaluate
+            .and_then(|found| found.get_one::<String>("format"))
+            .is_some_and(|format| format == "value"),
     }
 }
 
@@ -545,14 +425,6 @@ fn self_test(env: &Environment) -> Result<(), String> {
 
 // ── main ────────────────────────────────────────────────────────────────────────
 
-fn error_output(usage: &str, prog: &str, message: &str) -> CliOutput {
-    CliOutput {
-        status: EXIT_USAGE,
-        stdout: Vec::new(),
-        stderr: format!("{usage}{prog}: error: {message}\n").into_bytes(),
-    }
-}
-
 /// `main(argv)`: exactly the owner CLI's streams and status for `args` (the arguments after the program name).
 pub fn run(args: &[Vec<u8>], env: &Environment) -> CliOutput {
     with_profile(&env.profile, || run_in_profile(args, env))
@@ -588,11 +460,13 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
                 stderr: Vec::new(),
             }
         }
-        Parsed::Error {
-            usage,
-            prog,
-            message,
-        } => return error_output(usage, prog, &message),
+        Parsed::Usage(text) => {
+            return CliOutput {
+                status: EXIT_USAGE,
+                stdout: Vec::new(),
+                stderr: text.into_bytes(),
+            }
+        }
         Parsed::Run {
             self_test,
             command,
@@ -692,5 +566,49 @@ pub fn evaluate_target(args: &[Vec<u8>]) -> Option<Vec<u8>> {
             ..
         } => Some(repo),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<Vec<u8>> {
+        list.iter().map(|a| a.as_bytes().to_vec()).collect()
+    }
+
+    /// What the shell callers of `topology_parity.sh evaluate` rely on: `--opt value` and `--opt=value`, a refused option-like
+    /// value, exit status 2 for a usage error, a help text for `-h`.
+    #[test]
+    fn the_evaluate_command_line_reads_both_value_forms_and_refuses_the_rest_with_status_2() {
+        assert_eq!(
+            evaluate_target(&args(&["evaluate", "--repo", "/r", "--expect", "single"])),
+            Some(b"/r".to_vec())
+        );
+        assert_eq!(
+            evaluate_target(&args(&["evaluate", "--repo=/r", "--expect=multi", "--format=value"])),
+            Some(b"/r".to_vec())
+        );
+        assert_eq!(evaluate_target(&args(&["evaluate"])), Some(b".".to_vec()));
+        for refused in [
+            vec!["evaluate", "--expect", "other"],
+            vec!["evaluate", "--format", "xml"],
+            vec!["evaluate", "--repo"],
+            vec!["evaluate", "--repo", "--expect", "single"],
+            vec!["evaluate", "--bogus"],
+            vec!["evaluate", "extra"],
+            vec!["other"],
+        ] {
+            assert!(
+                matches!(parse(&args(&refused)), Parsed::Usage(_)),
+                "{refused:?}"
+            );
+        }
+        assert!(matches!(parse(&args(&["-h"])), Parsed::Help(_)));
+        assert!(matches!(parse(&args(&["evaluate", "-h"])), Parsed::Help(_)));
+        assert!(matches!(
+            parse(&args(&["--self-test"])),
+            Parsed::Run { self_test: true, .. }
+        ));
     }
 }

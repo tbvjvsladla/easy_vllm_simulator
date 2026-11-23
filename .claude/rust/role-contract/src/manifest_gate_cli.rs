@@ -3,11 +3,12 @@
 //! text, status and traceback the owner's process shows for it. Writing the bytes (the stdout codec, the stderr codec, the
 //! flush) is the caller's job; this module answers with text and a status.
 //!
-//! **Grammar.** Only the exact shapes native code answers: separate tokens, any order, each at most once, `--topology` followed by
-//! `single` or `multi`, `--repo` followed by a value that does not start with `-` (an empty value is accepted, as `argparse`
-//! does), plus the two switches. Everything else (`-h`, `--self-test`, abbreviations, `--opt=value`, duplicates, other
-//! options, positionals, dash-leading values, a topology outside the two choices) belongs to the owner's `argparse`: a caller
-//! routes it to the real original before any native business ([`parse_exact`] returning `None`).
+//! **Grammar.** [`parse_exact`] reads only the strict shapes the gate runs on: separate tokens, any order, each at most once,
+//! `--topology` followed by `single` or `multi`, `--repo` followed by a value that does not start with `-` (an empty value is
+//! accepted), plus the two switches. Everything else (`-h`, `--self-test`, abbreviations, `--opt=value`, duplicates, other
+//! options, positionals, dash-leading values, a topology outside the two choices) is `None`: the public command line, with its
+//! help and usage errors, is parsed by the caller (`adversarial-benchmark`'s `manifest_contract`), which hands the gate the
+//! normalised request.
 //!
 //! **Flow** (owner lines 401-462): `repo = os.path.abspath(--repo)` (lexical); a conflict between an explicit topology and the
 //! checkout branch's lane is exit 6; no topology is exit 2; a manifest path that is not a file is exit 3; a load failure of any
