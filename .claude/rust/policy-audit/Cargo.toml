@@ -2,7 +2,7 @@
 name = "policy-audit"
 version = "0.1.0"
 edition = "2021"
-description = "Rust port of policy_registry.py (registry validator/auditor) and harness_verify.py (three-stage completion gate)"
+description = "The policy registry validator/auditor (policy_registry.sh) and the three-stage completion gate (harness_verify.sh)"
 publish = false
 autotests = false
 
@@ -50,5 +50,4 @@ path = "checks/evidence_kinds_checks.rs"
 agent-runtime-support = { path = "../runtime-support" }
 upstream-runtime = { path = "../../skills/upstream-version-watch/rust/runtime" }
 fancy-regex = { version = "=0.19.2", default-features = false, features = ["std", "unicode", "perf"] }
-sha2 = "=0.10.9"
 libc = "=0.2.191"

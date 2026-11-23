@@ -7,14 +7,11 @@
 //! library functions, or the native command line when the original called `main(argv)`). Where the original read an owner's
 //! `.py` SOURCE text as evidence, the clause now reads the Rust source that carries the same property (the `.py` is no longer
 //! the implementation), with the same fail-closed, non-vacuous shape.
-#![allow(unused_imports)]
 use crate::support::*;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::PyValue;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-
-// ---------------------------------------------------------------- helpers
 
 /// The body (from the opening `{` to its matching `}`) of the first `fn <name>(` in a Rust source: strings, raw strings, char
 /// literals and comments are skipped, so braces inside `format!` texts never count. Absent = AssertionError (as
@@ -213,8 +210,6 @@ const SCAN_NODE_P1_T_SOURCES: [&str; 3] = [
 ];
 const CAMPAIGN_WRITE_RS: &str = ".claude/skills/adversarial-benchmark/rust/src/campaign_write.rs";
 
-// ---------------------------------------------------------------- MODEL_ACQUISITION_TERNARY_GATE.C4
-
 pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C4() -> R {
     // plan_26112012 #11 (h57 · h58 D3 (가-1)): HF_TOKEN is the key HF_TOKEN of the untracked workspace file envs/.env at a fixed path
     // (ENV_SECRET_KEY_LEDGER) -- no manifest pointer field; the value is never tracked, emitted or printed.
@@ -287,26 +282,36 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C4() -> R {
     req(!p1.iter().find(|(r, _)| r.ends_with("scan_node_files.rs")).map(|(_, t)| t.contains("hf_token")).unwrap_or(true), "the P1 file reader must not know the token at all")
 }
 
-// ---------------------------------------------------------------- TERRAFORM_FLAG_GATE.C1
+/// One `evaluate_gate` scenario of TERRAFORM_FLAG_GATE.C1.
+struct GateCase<'a> {
+    declared: &'a str,
+    ic: bool,
+    peer_given: bool,
+    peer_reachable: Option<bool>,
+    bandwidth: Option<f64>,
+    branch: &'a str,
+    branch_topo: &'a str,
+    mani_topo: &'a str,
+    peer_ip: Option<&'a str>,
+}
 
-#[allow(clippy::too_many_arguments)]
-fn gate(declared: &str, ic: bool, peer_given: bool, peer_reachable: Option<bool>, bandwidth: Option<f64>, branch: &str, branch_topo: &str, mani_topo: &str, peer_ip: Option<&str>) -> R<(String, String, i64)> {
+fn gate(c: &GateCase) -> R<(String, String, i64)> {
     use role_contract::scan_node::{evaluate_gate, GateArgs};
     let opt_b = |v: Option<bool>| v.map(PyValue::Bool).unwrap_or(PyValue::None);
     let args = GateArgs {
-        declared: PyValue::str(declared),
-        ic_present: PyValue::Bool(ic),
-        peer_given: PyValue::Bool(peer_given),
-        peer_reachable: opt_b(peer_reachable),
-        bandwidth: bandwidth.map(PyValue::Float).unwrap_or(PyValue::None),
+        declared: PyValue::str(c.declared),
+        ic_present: PyValue::Bool(c.ic),
+        peer_given: PyValue::Bool(c.peer_given),
+        peer_reachable: opt_b(c.peer_reachable),
+        bandwidth: c.bandwidth.map(PyValue::Float).unwrap_or(PyValue::None),
         bw_floor: PyValue::Float(180.0),
         per_port_gbps: PyValue::None,
         per_port_floor: PyValue::None,
-        branch: PyValue::str(branch),
-        branch_topo: PyValue::str(branch_topo),
-        mani_topo: PyValue::str(mani_topo),
+        branch: PyValue::str(c.branch),
+        branch_topo: PyValue::str(c.branch_topo),
+        mani_topo: PyValue::str(c.mani_topo),
         mani_path: PyValue::str("manifest.yaml"),
-        peer_ip: peer_ip.map(PyValue::str).unwrap_or(PyValue::None),
+        peer_ip: c.peer_ip.map(PyValue::str).unwrap_or(PyValue::None),
         egress_self: PyValue::None,
         egress_peer: PyValue::None,
         model_env_ok: PyValue::None,
@@ -347,8 +352,10 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C1() -> R {
         && index(&cli, gate_ok)? < index(&cli, cond)? && index(&cli, cond)? < index(&cli, "emit_manifest_block(")?,
         "the Flag-attestation emit call must be gated on gate.status=='ok' AND a CONFIRMED (non-auto) topology -- a regression loosening this condition would let emit_manifest_block stamp complete:true/branch_verified:true on a blocked or speculative gate")?;
 
-    // --- Layer A: single-topology matrix
-    let single = |declared: &str, branch_topo: &str, mani_topo: &str| gate(declared, false, false, None, None, "single-node", branch_topo, mani_topo, None);
+    // Layer A: single-topology matrix
+    let single = |declared: &str, branch_topo: &str, mani_topo: &str| {
+        gate(&GateCase { declared, ic: false, peer_given: false, peer_reachable: None, bandwidth: None, branch: "single-node", branch_topo, mani_topo, peer_ip: None })
+    };
     let (b, s, e) = single("single", "single", "single")?;
     req(b == "alpha" && s == "ok" && e == 0, "the genuinely-consistent single baseline must pass -- control for the flips below")?;
     let (b, s, _) = single("auto", "single", "single")?;
@@ -361,7 +368,7 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C1() -> R {
     let (b, s, e) = single("single", "single", "multi")?;
     req(b == "alpha" && s == "blocked" && e == 2, "an on-disk manifest topology disagreeing with branch/declared must block, alone")?;
 
-    // --- Layer A: a SUB manifest is readiness only when the sub issued it and the main confirmed it (evs-rust-261122:h1). The real
+    // Layer A: a SUB manifest is readiness only when the sub issued it and the main confirmed it (evs-rust-261122:h1). The real
     // --require-flag command line decides, over manifests written by this predicate (exit 0 = readiness, 4 = no Flag / info-only).
     let tmp = TempDir::new("pp-flag-c1-sub-")?;
     let sub_manifest = |terra: &str| {
@@ -381,8 +388,10 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C1() -> R {
     req(rc_of("  issued_by: sub\n  confirmed_by: sub\n  confirmed_at: x\n")? == 4, "only the main may confirm a sub manifest (exit 4)")?;
     req(rc_of("  issued_by: sub\n  confirmed_by: main\n")? == 4, "a confirmation without its time must not be readiness (exit 4)")?;
 
-    // --- Layer A: multi-topology matrix
-    let multi = |ic: bool, reach: bool, bw: Option<f64>, ip: Option<&str>| gate("multi", ic, true, Some(reach), bw, "multi-node", "multi", "multi", ip);
+    // Layer A: multi-topology matrix
+    let multi = |ic: bool, reach: bool, bandwidth: Option<f64>, peer_ip: Option<&str>| {
+        gate(&GateCase { declared: "multi", ic, peer_given: true, peer_reachable: Some(reach), bandwidth, branch: "multi-node", branch_topo: "multi", mani_topo: "multi", peer_ip })
+    };
     let (b, s, e) = multi(true, true, Some(208.2), None)?;
     req(b == "multi-ready" && s == "ok" && e == 0, "the genuinely-consistent multi baseline must pass -- control for the flips below")?;
     let (b, s, e) = multi(false, true, Some(208.2), None)?;
@@ -395,7 +404,7 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C1() -> R {
     req(b == "multi-ready-candidate" && s == "pending-perf" && s != "ok" && e == 2,
         "an untaken bandwidth measurement must stay pending-perf AND exit non-zero -- exit 0 is read as success by `scan_node.sh || abort` runners")?;
 
-    // --- Layer B: manifest_contract's read-gate
+    // Layer B: manifest_contract's read-gate
     use role_contract::manifest_gate::{EXIT_MISSING_FIELD, EXIT_NO_FLAG, EXIT_OK};
     let base = "{\"topology\": \"single\", \"gpus_per_node\": 1, \"model_source\": \"managed\", \"terraforming\": {\"complete\": true, \"branch_verified\": true}}";
     let (f, c) = contract(base)?;
@@ -411,8 +420,6 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C1() -> R {
     let (f, c) = contract("{\"topology\": \"single\", \"gpus_per_node\": 1, \"model_source\": \"nas-bogus\", \"terraforming\": {\"complete\": true, \"branch_verified\": true}}")?;
     req(!f && c == EXIT_MISSING_FIELD, "predicate requirement failed at original line 1998")
 }
-
-// ---------------------------------------------------------------- TERRAFORM_FLAG_GATE.C2
 
 /// The recipe deliverable dispatch: estimate/generate and simulate each pass the Flag gate after the command line parses.
 fn require_recipe_dispatch_source() -> R {
@@ -617,8 +624,6 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C2() -> R {
     req(truthy("mixed_note") || truthy("table_row"), "predicate requirement failed at original line 2184")
 }
 
-// ---------------------------------------------------------------- TERRAFORM_FLAG_GATE.C3
-
 pub fn predicate_TERRAFORM_FLAG_GATE_C3() -> R {
     use role_contract::manifest_gate::{EXIT_NO_MANIFEST, REDIRECT_TEMPLATE};
     let tmp = TempDir::new("pp-flag-c3-")?;
@@ -640,8 +645,6 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C3() -> R {
     req(REDIRECT_TEMPLATE.contains(shared), "predicate requirement failed at original line 2247")?;
     req(redirect.contains(shared), "the fragment proven live in workflow.md must be the SAME text the live CLI run actually emitted above, not merely present in the static constant somewhere else")
 }
-
-// ---------------------------------------------------------------- ROOT_SURFACE_REGISTRY.C2 / C3
 
 pub fn predicate_ROOT_SURFACE_REGISTRY_C2() -> R {
     use sweep_stop::campaign_write::{do_purge, purge_gate_reasons, Ctx, BOOTSTRAP, JOURNEY_NAME};
@@ -736,8 +739,6 @@ pub fn predicate_ROOT_SURFACE_REGISTRY_C3() -> R {
     let left = vi(&camp)?;
     req(left.is_empty(), format!("출처가 붙으면 통과해야 한다: {}", repr_list(&left)))
 }
-
-// ---------------------------------------------------------------- LIBRARY_GROUNDING_FAIL_CLOSED.C1..C4
 
 pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C1() -> R {
     use sweep_stop::campaign_write::{grounding_terms, FILL};
@@ -857,7 +858,6 @@ pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C4() -> R {
     req(created && !writes, "입고가 증분이 아니다(같은 원문 재입고가 다시 쓴다)")
 }
 
-// ---------------------------------------------------------------- ENV_SECRET_KEY_LEDGER.C2
 // plan_26112012 #4 (K1, h56; wording h85). C1 and C3 live in claims_hint.rs (the sync and hint-crate edges of that module, tripwire ⑨).
 
 /// The closed ledger of the workspace secret file envs/.env (ENV_SECRET_KEY_LEDGER C2): a new key needs a revised plan and HITL.

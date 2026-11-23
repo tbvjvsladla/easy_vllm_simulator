@@ -61,8 +61,6 @@ pub fn base_required_evidence(task_class: &str) -> &'static [&'static str] {
     }
 }
 
-// ============================================================================ value helpers
-
 pub fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     match v {
         Value::Object(d) => d.get(key),
@@ -176,8 +174,6 @@ fn sort_keys(v: &Value) -> Value {
         other => other.clone(),
     }
 }
-
-// ============================================================================ path helpers
 
 /// `_is_absolute_path_string`.
 pub fn is_absolute_path_string(p: &str) -> bool {
@@ -485,7 +481,7 @@ pub fn check_required_local_links(
     (false, broken, invalid)
 }
 
-// ============================================================================ flat certificate
+// flat certificate
 
 /// Ordered `dict[str, str]` of a flat certificate.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -821,7 +817,7 @@ pub fn manifest_rubric_contract(benchmark: &Value) -> ManifestRubric {
     out
 }
 
-// ============================================================================ simlog termination
+// simlog termination
 
 fn read_json_file(p: &Path) -> Result<Value, String> {
     let bytes = std::fs::read(p).map_err(|e| match e.raw_os_error() {
@@ -942,8 +938,6 @@ fn simlog_terminated(repo_root: &Path, manifest_dir: &Path, rel_path: &str) -> (
         "run_summary.json 도 없고 measurement_ok 를 담은 measured 산출물도 없다 — 이 vault 는 자기가 끝났는지를 말하지 않는다".into(),
     )
 }
-
-// ============================================================================ CLI plumbing
 
 /// Paths this program locates relative to the original script (`Path(__file__)`).
 #[derive(Clone)]
@@ -1908,7 +1902,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         get(item, "path").filter(|p| p.is_truthy()).and_then(|p| as_str(Some(p)))
     };
 
-    // ---- absolute-path input contract
+    // absolute-path input contract
     let mut absolute: Vec<(String, String)> = Vec::new();
     for (key, item) in &ev_items {
         if let Some(p) = item_path(Some(item)) {
@@ -2066,7 +2060,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         );
     }
 
-    // ---- runtime tier
+    // runtime tier
     let mut runtime_ok = false;
     if task_class == "capacity_rejection" {
         runtime_ok = capacity.as_ref().is_some_and(|c| is_true(get(c, "rejected")))
@@ -2121,7 +2115,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         return emit(sch, base_obj(&rs, &checked), 1);
     }
 
-    // ---- evidence tier
+    // evidence tier
     let mut all_present = true;
     let mut identity_ok = true;
     let mut links_ok = true;
@@ -2612,7 +2606,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         );
     }
 
-    // ---- rubric resolution
+    // rubric resolution
     let certificate_present = certificate_carried;
     let mr = manifest_rubric_contract(&benchmark);
     let mut rubric_authority = cert_rubric_authority.clone();
@@ -2668,7 +2662,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         Value::Null
     };
 
-    // ---- promotion tier
+    // promotion tier
     let mut eligible = false;
     let mode_repr = repr_opt(mode.as_ref());
     let verdict_repr = repr_opt(verdict_ref);

@@ -16,9 +16,7 @@
 //!     mutated" -> the set is a Rust `const` in the owner source (asserted textually) and equal before/after.
 //!   * `_arch_fixture_git` (stubs git's index oracle so the index = the bytes on disk) -> a real `git init` in the fixture
 //!     and `git add -A` before each verdict, which makes the index exactly the bytes on disk.
-#![allow(unused_imports)]
 use crate::support::*;
-use agent_runtime_support::pyjson;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use std::collections::BTreeSet;
@@ -36,8 +34,6 @@ const DOCKERFILE_TEMPLATE: &str = ".claude/skills/upstream-version-watch/templat
 const UPSTREAM_SKILL: &str = ".claude/skills/upstream-version-watch/SKILL.md";
 const PROVENANCE: &str = ".claude/policies/provenance/plan_26062818_RouteB_jasl-fork_SM12x_DeepSeek-V4-Flash_2노드서빙.md";
 const VARIANT: &str = "deepseek-v4-flash-sm12x";
-
-// ---------------------------------------------------------------- small value helpers
 
 fn vs(s: &str) -> V {
     V::Str(s.to_string())
@@ -70,8 +66,6 @@ fn rust_fn_params(src: &str, name: &str) -> R<Vec<String>> {
         .filter(|p| !p.is_empty())
         .collect())
 }
-
-// ---------------------------------------------------------------- RUNTIME_PATCH_NO_CARRY_FORWARD
 
 pub fn predicate_RUNTIME_PATCH_NO_CARRY_FORWARD_C1() -> R {
     let src = read(SYNC_TO_SUB)?;
@@ -165,8 +159,6 @@ pub fn predicate_RUNTIME_PATCH_NO_CARRY_FORWARD_C4() -> R {
     req(exact.contains("validated patch set") && !exact.contains("exit 1"), "production guard must accept the exact tracked Dockerfile source-build pair")?;
     Ok(())
 }
-
-// ---------------------------------------------------------------- ARCH_WALL_VARIANT_LADDER fixture
 
 /// `_arch_contract_repo(tmp)`: the arch-contract inputs copied into `tmp`. The slave-forward owner file is the one the
 /// auditor itself gates on (`policy_audit::arch::SLAVE_FORWARD_REL`), so the fixture follows the auditor.
@@ -322,8 +314,6 @@ fn replace_in(path: &Path, old: &str, new: &str) -> R {
     let text = read_path(path)?;
     write(path, &text.replace(old, new))
 }
-
-// ---------------------------------------------------------------- ARCH_WALL_VARIANT_LADDER
 
 /// `classify(text)` over the owner's `load_patterns` + Python-`re` matching (`classify_failure.matched_lines`).
 fn classify(patterns: &[PyDict], text: &str) -> R<String> {

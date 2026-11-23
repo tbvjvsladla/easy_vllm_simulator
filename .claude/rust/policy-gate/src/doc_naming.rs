@@ -253,7 +253,7 @@ impl DocNaming {
         Ok((value, stderr))
     }
 
-    // ------------------------------------------------------------------ prose naming (TS owner)
+    // prose naming (TS owner)
 
     pub fn validate_topic(&self, topic: &str) -> Result<(), NamingError> {
         self.ts_call("validate_topic", vec![s(topic)]).map(|_| ())
@@ -293,7 +293,7 @@ impl DocNaming {
         Ok(crate::pytext::display(&v))
     }
 
-    // ------------------------------------------------------------------ bench naming (Rust owner, re-exported)
+    // bench naming (Rust owner, re-exported)
 
     /// `kst_tokens(generated_utc)` -> (YYMMDDHH, MM, SS).
     pub fn kst_tokens(&self, generated_utc: &Value) -> Result<(String, String, String), NamingError> {

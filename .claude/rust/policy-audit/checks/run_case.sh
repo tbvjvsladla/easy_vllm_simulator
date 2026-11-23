@@ -17,7 +17,7 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 unset COLUMNS
 ARGS=(); ENVS=()
 cd "$ROOT" || exit 90
-# shellcheck disable=SC1091
+# shellcheck source=/dev/null
 . "$CASE_DIR/case.sh"
 if declare -F setup >/dev/null; then
   setup >/dev/null 2>&1 || { echo "setup failed for $CASE_DIR" >&2; exit 91; }

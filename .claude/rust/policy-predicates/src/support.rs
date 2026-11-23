@@ -82,7 +82,7 @@ pub fn shared_asset(name: &str) -> R<String> {
     read(&format!(".claude/skills/upstream-version-watch/assets/configs/{name}"))
 }
 
-// ---------------------------------------------------------------- Python str semantics (byte offsets)
+// str helpers; offsets are byte offsets
 
 /// `s.index(sub)` -- ValueError when absent.
 pub fn index(s: &str, sub: &str) -> R<usize> {
@@ -166,8 +166,6 @@ pub fn repr_list<S: AsRef<str>>(items: &[S]) -> String {
     format!("[{}]", items.iter().map(|s| repr(s.as_ref())).collect::<Vec<_>>().join(", "))
 }
 
-// ---------------------------------------------------------------- regex (Python `re`)
-
 /// The compiled pattern, compiled once per process (plan_26111708 A3 — the clauses call `search`/`findall`/`fullmatch` with the same
 /// source constants many times). A pattern the engine rejects still panics on its first use.
 pub fn re(pattern: &str) -> fancy_regex::Regex {
@@ -204,8 +202,6 @@ pub fn findall(pattern: &str, s: &str) -> Vec<String> {
 pub fn fullmatch(pattern: &str, s: &str) -> bool {
     re(&format!("\\A(?:{pattern})\\z")).is_match(s).unwrap_or(false)
 }
-
-// ---------------------------------------------------------------- temporary directory
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -267,8 +263,6 @@ pub fn rglob_files(dir: &Path) -> Vec<String> {
     out.sort();
     out
 }
-
-// ---------------------------------------------------------------- subprocesses
 
 pub struct Proc {
     pub code: i32,
@@ -344,8 +338,6 @@ pub fn git(dir: &Path, args: &[&str]) -> R<String> {
     Ok(strip(&p.stdout).to_string())
 }
 
-// ---------------------------------------------------------------- bash source extraction
-
 /// `_extract_bash_function(source, name)`: `^name\s*\(\)\s*\{` (multiline) then brace-depth matching.
 pub fn extract_bash_function(source: &str, name: &str) -> R<String> {
     let pat = format!("(?m)^{}\\s*\\(\\)\\s*\\{{", regex_escape(name));
@@ -402,7 +394,7 @@ pub fn shlex_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
 
-// ---------------------------------------------------------------- `_rendered(kind)` through the render CLI
+// `_rendered(kind)` through the render CLI
 
 /// `_rendered(kind, "multi")` = `render_dockerfile.render_shared(kind, "multi", {"cpu_arch": "aarch64", "nas_model_path": "/models"})`.
 /// The renderer's command line is the Rust `render_dockerfile` (launcher `render_dockerfile.sh`); its canonical render reads a
@@ -422,8 +414,6 @@ pub fn rendered(kind: &str) -> R<String> {
     }
     Ok(p.stdout)
 }
-
-// ---------------------------------------------------------------- JSON
 
 pub fn json_load(rel: &str) -> R<PyValue> {
     let text = read(rel)?;

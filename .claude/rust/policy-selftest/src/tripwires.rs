@@ -10,7 +10,7 @@ use agent_runtime_support::serde_json::{self, Map, Value};
 use agent_runtime_support::value_bridge::BridgeError;
 use fancy_regex::Regex;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -64,7 +64,7 @@ fn resolve(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-// ───────────────────────────────────────────── canonical repository
+// canonical repository
 pub fn canonical_repo_reason(root: &Path) -> Option<String> {
     let missing: Vec<String> = CANONICAL_MARKERS.iter().filter(|m| !root.join(m).is_file()).map(|m| m.to_string()).collect();
     if !missing.is_empty() {
@@ -160,7 +160,7 @@ pub fn live_registered_worktree_branches(root: &Path) -> R<BTreeSet<String>> {
     Ok(live)
 }
 
-// ───────────────────────────────────────────── ① backup artifacts
+// ① backup artifacts
 fn walk_backup(root: &Path, dir: &Path, rel_dir: &str, offenders: &mut Vec<String>, errors: &mut Vec<String>) {
     let rd = match std::fs::read_dir(dir) {
         Ok(r) => r,
@@ -257,7 +257,7 @@ pub fn no_backup_artifacts(root: &Path) -> R<()> {
     })
 }
 
-// ───────────────────────────────────────────── ② digests
+// ② digests
 /// `_HEX_CONST_RE`: a git blob sha1 (40-hex) or sha256 (64-hex) constant, not part of a longer hex run.
 pub const HEX_CONST_PATTERN: &str = r"(?<![0-9a-fA-F])(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})(?![0-9a-fA-F])";
 
@@ -508,7 +508,7 @@ pub fn no_tracked_digest_rewrite(root: &Path) -> R<()> {
     })
 }
 
-// ───────────────────────────────────────────── ③ retired prose
+// ③ retired prose
 /// Whether a file name matches a name pattern of the tombstone or index lists (`*` crosses `/`; case-sensitive). A pattern that
 /// does not parse is a defect of the list it came from and stops the check by name.
 pub fn name_matches(name: &str, pattern: &str) -> bool {
@@ -599,7 +599,7 @@ pub fn no_retired_hash_mechanism_prose(root: &Path) -> R<()> {
     })
 }
 
-// ───────────────────────────────────────────── ④ duplicate certificates
+// ④ duplicate certificates
 pub type CertKey = Vec<String>;
 
 /// `duplicate_certificate_groups(certs)`; `certs` in insertion order.
@@ -674,7 +674,7 @@ pub fn no_duplicate_certificates(root: &Path) -> R<()> {
     })
 }
 
-// ───────────────────────────────────────────── ⑤ deployed PII
+// ⑤ deployed PII
 pub struct TsScanner {
     pub path: PathBuf,
     pub exempt_mark: String,
@@ -793,7 +793,7 @@ pub fn no_pii_in_deployed_artifacts(root: &Path, scanner_repo: &Path) -> R<()> {
     })
 }
 
-// ───────────────────────────────────────────── ⑥ revived antipatterns
+// ⑥ revived antipatterns
 pub fn no_revived_antipatterns(root: &Path) -> R<()> {
     let (rc, stderr) = antipattern::tripwire_cli(&ps(root));
     if rc != 0 {
@@ -805,7 +805,7 @@ pub fn no_revived_antipatterns(root: &Path) -> R<()> {
     Ok(())
 }
 
-// ───────────────────────────────────────────── ⑦ root registry
+// ⑦ root registry
 pub fn load_root_registry(root: &Path) -> R<Value> {
     let path = root.join(ROOT_REGISTRY_REL);
     require(path.is_file(), || format!("root registry missing -- tripwire7 has no authority to compare against: {}", ps(&path)))?;
@@ -885,7 +885,7 @@ pub fn root_surface_registry(root: &Path) -> R<()> {
     })
 }
 
-// ───────────────────────────────────────────── ⑧ topology layer parity
+// ⑧ topology layer parity
 pub const TOPOLOGY_ONLY_VOCABULARY: [(&str, &[&str]); 2] = [
     ("multi", &["Ray 워커", "ray-worker", "집단 연산", "빌드킷 배달", "동일 ABI", "슬레이브", "양노드", "쌍노드"]),
     ("single", &["a2a-agent", "A2A 원격 에이전트", "위임 셀", "push-attestation"]),
@@ -990,7 +990,7 @@ pub fn topology_layer_parity(root: &Path) -> R<()> {
     Ok(())
 }
 
-// ───────────────────────────────────────────── executor wiring
+// executor wiring
 pub fn tripwire_executor_wiring(root: &Path) -> Vec<String> {
     let mut w = Vec::new();
     if !is_canonical(root) {
@@ -1015,7 +1015,7 @@ pub fn tripwire_executor_wiring(root: &Path) -> Vec<String> {
     w
 }
 
-// ───────────────────────────────────────────── ⑨ base → skill edges
+// ⑨ base → skill edges
 pub const BASE_SKILL_EDGES_REL: &str = ".claude/policies/base_skill_edges.json";
 
 fn skill_rx() -> &'static (Regex, Regex, Regex) {
@@ -1152,7 +1152,7 @@ pub fn base_skill_edges(root: &Path) -> R<()> {
     require(p.is_empty(), || format!("tripwire⑨ base_to_skill_edges: {}", p.join(" | ")))
 }
 
-// ───────────────────────────────────────────── ⑩ router bindings
+// ⑩ router bindings
 pub const TN_SKILL_REL: &str = ".claude/skills/terraforming_node/SKILL.md";
 pub const TN_DIR_REL: &str = ".claude/skills/terraforming_node/";
 
@@ -1324,7 +1324,6 @@ pub fn router_bindings(root: &Path) -> R<()> {
     })
 }
 
-// ───────────────────────────────────────────── entry
 fn print_crash(text: &str) {
     eprintln!("runtime_selftest: tripwire could not run: {text}");
 }
@@ -1367,6 +1366,3 @@ pub fn run_tripwires(root: &Path, repo: &Path) -> i32 {
     eprintln!("[tripwire] PASS");
     0
 }
-
-#[allow(dead_code)]
-fn _btree_used(_: BTreeMap<String, String>) {}

@@ -6,7 +6,6 @@
 //! as passing: it is a failure entry (`error` starts with `NotPorted:` and names the owner it needs), so the verdict is
 //! FAIL and the exit code 1 -- the same fail-closed outcome the original gives a clause that cannot be evaluated.
 use crate::support::{json_str, Fail, R};
-#[allow(unused_imports)]
 use crate::{claims_hint as h, claims_recipe as rx, claims_selftest as st, claims_tf as tf, claims_upstream as up};
 use crate::{claims_lib as l, claims_owner as o, claims_text as t};
 
@@ -27,13 +26,6 @@ macro_rules! p {
         Entry { clause_id: $cid, name: stringify!($f), imp: Impl::Ported($m::$f) }
     };
 }
-#[allow(unused_macros)]
-macro_rules! np {
-    ($cid:literal, $f:literal, $why:expr) => {
-        Entry { clause_id: $cid, name: $f, imp: Impl::NotPorted($why) }
-    };
-}
-
 
 /// The mapping, in the original's `PREDICATES` order.
 pub fn predicates() -> Vec<Entry> {

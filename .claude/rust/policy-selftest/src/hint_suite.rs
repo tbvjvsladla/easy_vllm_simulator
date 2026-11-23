@@ -44,7 +44,6 @@ fn fx_tail() -> J {
             "evidence": {"file": "output/multi/configs/c1-a.yaml", "key": "enforce-eager", "value": "true"}}]"#)
 }
 
-// ───────────────────────────────────────────── plumbing
 fn jv(text: &str) -> J {
     value::loads(text).expect("hint_suite JSON literal")
 }
@@ -231,7 +230,7 @@ fn tag_body(repo: &Path, t: &str) -> R<String> {
     hgit(repo, &["cat-file", "tag", &format!("refs/tags/{t}")])
 }
 
-// ───────────────────────────────────────────── fake docker
+// fake docker
 /// `_hint_shim_cid(n)`.
 fn shim_cid(n: usize) -> String {
     format!("c0ffee{n:058x}")
@@ -352,7 +351,7 @@ pub fn docker_calls_non_starting(calls: &[Vec<String>]) -> Vec<Vec<String>> {
     bad
 }
 
-// ───────────────────────────────────────────── CLI fixture
+// CLI fixture
 struct Fx {
     root: PathBuf,
     repo: PathBuf,
@@ -472,7 +471,6 @@ fn publish_and_author(f: &Fx, extra: &[&str]) -> R<(PathBuf, J)> {
     Ok((draft, st))
 }
 
-// ───────────────────────────────────────────── _test_hint_binding_source
 pub fn hint_binding_source(root: &Path) -> R<()> {
     let _lib = hint_lib_env(root);
     let bench_report_rel = "../benchmark/bench_report_selftest.md";
@@ -537,7 +535,6 @@ pub fn hint_binding_source(root: &Path) -> R<()> {
     })
 }
 
-// ───────────────────────────────────────────── _test_hint_cli_publication
 fn gate_denied(o: &Out, action: &str) -> bool {
     let Ok(g) = value::loads(&o.stdout) else { return false };
     o.code != 0
@@ -808,7 +805,6 @@ pub fn hint_cli_publication(root: &Path) -> R<()> {
     })
 }
 
-// ───────────────────────────────────────────── _test_hint_cli_refute_paths
 /// `_hint_fx_refute(repo, authority, floor)`.
 fn fx_refute(repo: &Path, authority: &str, floor: f64) -> R<()> {
     let sweep = repo.join(format!("output/multi/benchlog/sweep_{FX_CELL}"));
@@ -905,7 +901,6 @@ fn refute_publishes(root: &Path, authority: &str) -> R<()> {
     })
 }
 
-// ───────────────────────────────────────────── _test_hint_map_only_publication
 fn bench_env_remove() -> &'static [&'static str] {
     &["EASY_VLLM_VERSION"]
 }

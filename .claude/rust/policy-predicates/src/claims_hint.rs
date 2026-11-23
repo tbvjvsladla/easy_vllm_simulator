@@ -8,11 +8,10 @@
 //! lexer ([`lex`]) -- comments (doc comments included) never count, like docstrings in the original.
 //! Other owners: render_sub_env (terraforming_runtime), node_role_contract (role_contract), campaign_init /
 //! campaign_template_validator (sweep_stop), completion_gate (policy_gate).
-#![allow(unused_imports)]
 use crate::support::*;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::PyValue;
 use hintlib::core::{HintError, HR};
-use hintlib::value::{Map, J};
+use hintlib::value::J;
 use hintlib::{branch, cli, core, evidence, jd, pii, tag, template};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -44,8 +43,6 @@ fn operator_env() -> Vec<(String, String)> {
         ("GIT_COMMITTER_EMAIL".into(), e),
     ]
 }
-
-// ---------------------------------------------------------------------------------------------- owner error plumbing
 
 /// An uncaught owner error fails the clause the way the original's uncaught `HintError` does.
 fn hx<T>(r: HR<T>) -> R<T> {
@@ -120,7 +117,7 @@ fn problems_of(e: &HintError) -> Vec<String> {
     tag::problem_codes(e.problems.as_deref().unwrap_or(&[])).unwrap_or_default()
 }
 
-// ---------------------------------------------------------------------------------------------- Rust source lexer
+// Rust source lexer
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tk {
@@ -457,7 +454,7 @@ fn test_plane(name: &str) -> bool {
     name.contains("selftest") || name.contains("self_test") || name.starts_with("_fx") || name.starts_with("_FX")
 }
 
-// ---------------------------------------------------------------------------------------------- O6 approval order
+// O6 approval order
 
 const APPROVAL_CALLS: [&str; 1] = ["approval_for"];
 const SIDE_EFFECT_CALLS: [&str; 4] = ["commit_payload", "seal", "set_promotion_target", "push_tag"];
@@ -619,7 +616,7 @@ fn param_type(src: &str, name: &str, param: &str) -> R<Option<String>> {
     Ok(None)
 }
 
-// ---------------------------------------------------------------------------------------------- tar listing
+// tar listing
 
 /// The regular-file member names of a tar stream (ustar `prefix/name`, pax `path` records).
 fn tar_file_names(data: &[u8]) -> R<Vec<String>> {
@@ -671,10 +668,6 @@ fn tar_file_names(data: &[u8]) -> R<Vec<String>> {
     out.sort();
     Ok(out)
 }
-
-// =============================================================================
-// HINT_TAG_ACTIVATION_GATE
-// =============================================================================
 
 /// The single production `git tag -a` call site of the hint crate's `tag.rs` (argv string arrays of non-test-plane
 /// functions that carry both `tag` and `-a`).
@@ -1653,10 +1646,6 @@ pub fn predicate_HINT_TAG_ACTIVATION_GATE_C6() -> R {
     Ok(())
 }
 
-// =============================================================================
-// LAST_GOOD_ROLLBACK_ANCHOR
-// =============================================================================
-
 pub fn predicate_LAST_GOOD_ROLLBACK_ANCHOR_C3() -> R {
     let tmpl = read("manifest.template.yaml")?;
     req(search("(?m)^origin_url:\\s*\"\"", &tmpl).is_some(), "origin_url must default empty (user-supplied)")?;
@@ -1691,7 +1680,6 @@ pub fn predicate_LAST_GOOD_ROLLBACK_ANCHOR_C3() -> R {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------------------------- ENV_SECRET_KEY_LEDGER.C1 / C3
 // plan_26112012 #4 (K1, h56; wording h85). The two clauses read sync_to_sub.sh ([`SYNC_TO_SUB`]) and the hint crate's sources
 // ([`HINT_CRATE_SRC`]) and drive the equip tool, the main scan, the role contract and push_branches in process: the base-to-skill
 // edges this module already has (tripwire ⑨). C2 and C4 live in claims_tf.rs.

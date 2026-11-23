@@ -24,10 +24,6 @@ pub fn stem_allowlist(src: &str) -> R<Vec<String>> {
     Ok(stems)
 }
 
-// =============================================================================
-// HOST_SAFETY_LAYERED_DEFENSE
-// =============================================================================
-
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C2() -> R {
     let src = read(".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh")?;
     req(src.contains("APPLY=0; EARLYOOM_DEB=\"\""), "APPLY must default to 0 (dry-run) unless --apply is passed")?;
@@ -303,10 +299,6 @@ fn run_bash_in(script: &str) -> R<Proc> {
     run(&["bash", "-c", script], Some(&repo_root()), &[], None, Some(30))
 }
 
-// =============================================================================
-// VARIANT_IMAGE_BUILD_VS_SERVE_PLANE / MODEL_TRIPLET_NO_SUB_PROPAGATION
-// =============================================================================
-
 fn service_block(compose: &str, pattern: &str) -> Option<String> {
     search(pattern, compose).map(|m| m.2)
 }
@@ -417,10 +409,6 @@ pub fn predicate_MODEL_TRIPLET_NO_SUB_PROPAGATION_C3() -> R {
     req(bad.stderr.contains("FAIL(S4 미분류)") && bad.stderr.contains(".env.roguemodel"), "predicate requirement failed at original line 712")
 }
 
-// =============================================================================
-// LAST_GOOD_ROLLBACK_ANCHOR
-// =============================================================================
-
 pub fn predicate_LAST_GOOD_ROLLBACK_ANCHOR_C2() -> R {
     let src = read(".claude/skills/upstream-version-watch/scripts/sync_branches.sh")?;
     req(!src.contains("git tag"), "predicate requirement failed at original line 970")?;
@@ -447,10 +435,6 @@ pub fn predicate_LAST_GOOD_ROLLBACK_ANCHOR_C2() -> R {
     req(git(t, &["rev-parse", "multi-node"])? == multi_anchor, "multi-node's own committed anchor must also stay untouched (only the working tree/index changed -- the human commits deliberately, per the S4 HITL gate)")?;
     req(!git(t, &["status", "--porcelain"])?.is_empty(), "the pathspec checkout must genuinely stage a change, not silently no-op")
 }
-
-// =============================================================================
-// RUNTIME_PATCH_NO_CARRY_FORWARD (C2, C3)
-// =============================================================================
 
 pub fn predicate_RUNTIME_PATCH_NO_CARRY_FORWARD_C2() -> R {
     let src = sync_to_sub_src()?;
@@ -529,10 +513,6 @@ pub fn predicate_RUNTIME_PATCH_NO_CARRY_FORWARD_C3() -> R {
     req(master_cmd.contains("/app/configs/serve_runner.sh") && slave_cmd.contains("/app/configs/serve_runner.sh"), "docker-compose must actually invoke serve_runner.sh as the container command on both master and slave")
 }
 
-// =============================================================================
-// SUB_SYNC_DIRTY_AUTOSAVE
-// =============================================================================
-
 pub fn predicate_SUB_SYNC_DIRTY_AUTOSAVE_C1() -> R {
     let src = sync_to_sub_src()?;
     if search("(?m)^sub_dirty\\s*\\(\\)", &src).is_some() {
@@ -601,10 +581,6 @@ pub fn predicate_SUB_SYNC_DIRTY_AUTOSAVE_C4() -> R {
     }
     req(dirty_branch.contains("보존 완료"), "the dirty branch must have a success path that proceeds to delivery after preserving")
 }
-
-// =============================================================================
-// SUB_GIT_LOCAL_ONLY
-// =============================================================================
 
 pub fn predicate_SUB_GIT_LOCAL_ONLY_C1() -> R {
     let src = sync_to_sub_src()?;
@@ -736,10 +712,6 @@ pub fn predicate_SUB_GIT_LOCAL_ONLY_C3() -> R {
     req(tmpl.contains("코드/설정 patch 를 보내지 마라(회수는 문서기반 only)"), "predicate requirement failed at original line 1879")
 }
 
-// =============================================================================
-// A2A_IDENTITY_PROOF_FAIL_CLOSED
-// =============================================================================
-
 /// The Rust owners that now carry the A2A/sub-plane behaviour these clauses read (plan_26111615: the `.py` modules
 /// are reference originals pending deletion -- never the evidence).
 pub const RENDER_SUB_ENV_RS: &str = ".claude/skills/terraforming_node/rust/src/render_sub_env.rs";
@@ -777,10 +749,6 @@ pub fn predicate_A2A_IDENTITY_PROOF_FAIL_CLOSED_C4() -> R {
     req(!forbidden.iter().any(|t| render.contains(t)), "renderer must not discover, render, or deliver retired signing/trust runtime material")
 }
 
-// =============================================================================
-// LIBRARY_GROUNDING_FAIL_CLOSED (C5, C6)
-// =============================================================================
-
 pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C5() -> R {
     let root = repo_root();
     let tn = root.join(".claude/skills/terraforming_node");
@@ -809,9 +777,7 @@ pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C6() -> R {
     req(r.code == 0, format!("동시성 규정 시험 실패: {}", tail_chars(&r.stdout, 1200)))
 }
 
-// =============================================================================
-// BRANCH_CONSTITUTION_LAYERING (C3 is text-only; C1/C2 read the Rust topology_parity library -- see claims_lib.rs)
-// =============================================================================
+// BRANCH_CONSTITUTION_LAYERING: C3 is text-only; C1/C2 read the Rust topology_parity library (claims_lib.rs).
 
 /// `tp.LAYER_EXCLUDE_PATHSPEC`, derived from the owner's pathspec exactly as the original derives it.
 pub fn layer_exclude_pathspec() -> String {

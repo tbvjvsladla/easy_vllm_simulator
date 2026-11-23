@@ -49,8 +49,6 @@ fn sorted_repr(items: &[&str]) -> String {
     repr_list(&v)
 }
 
-// =============================================================================== GIT_SINGLE_AUTHORITY
-
 pub fn predicate_GIT_SINGLE_AUTHORITY_C1() -> R {
     let allowed: std::collections::BTreeSet<&str> = tw::ALLOWED_BRANCHES.iter().copied().collect();
     req(
@@ -155,8 +153,6 @@ pub fn git_single_authority_c2_cycle(f: Tw) -> R {
     req(!tripwire_raises(f, &root)?, "removing the transcription must return tripwire (2) to GREEN")
 }
 
-// =============================================================================== ROOT_SURFACE_REGISTRY
-
 pub fn predicate_ROOT_SURFACE_REGISTRY_C1() -> R {
     req(tw::ROOT_REGISTRY_REL == ".claude/policies/root_registry.json", format!("등록부 경로가 옮겨졌다: {}", tw::ROOT_REGISTRY_REL))?;
     // c13 bridge: policy-selftest returns a serde_json Value; these predicates read a PyValue until the predicates cell (S6).
@@ -225,8 +221,6 @@ pub fn root_surface_registry_c1_cycle(f: Tw) -> R {
         "등록부 자체가 사라지면 통과가 아니라 RED 다 — 무력한 가드를 통과한 가드로 보이게 하지 않는다",
     )
 }
-
-// =============================================================================== BRANCH_CONSTITUTION_LAYERING
 
 pub fn predicate_BRANCH_CONSTITUTION_LAYERING_C4() -> R {
     let vocab = tw::TOPOLOGY_ONLY_VOCABULARY;

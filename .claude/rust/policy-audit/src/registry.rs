@@ -1259,7 +1259,7 @@ pub fn check_removal_eligibility(policy: &Value, repo_root: &Path) -> Vec<Violat
         Ok(a) => a,
         Err(code) => {
             out.push(
-                Violation::new(code, "removal_evidence.path does not resolve to a readable, tracked, digest-matching JSON artifact").pid(pid).path(&path),
+                Violation::new(code, "removal_evidence.path does not resolve to a readable, tracked JSON object artifact").pid(pid).path(&path),
             );
             return out;
         }

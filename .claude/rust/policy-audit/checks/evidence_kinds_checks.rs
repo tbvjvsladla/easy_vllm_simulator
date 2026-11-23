@@ -90,7 +90,7 @@ fn skill_path() -> String {
     format!("{}{}", "skills", "/")
 }
 
-// ---------------------------------------------------------------- accepted shapes
+// accepted shapes
 
 #[test]
 fn an_approval_alone_supports_a_clause_that_admits_approval() {
@@ -121,7 +121,7 @@ fn a_clause_admitting_predicate_is_clean_with_its_dedicated_predicate() {
     assert_clean(&doc, &bindings(&bind_file(PREDICATE_SRC, "predicate_A2A_IDENTITY_PROOF_FAIL_CLOSED_C1")));
 }
 
-// ---------------------------------------------------------------- refused shapes
+// refused shapes
 
 #[test]
 fn a_kind_outside_the_closed_set_is_refused() {
@@ -283,7 +283,7 @@ fn a_clause_must_declare_its_admitted_kinds_and_its_mark() {
     }
 }
 
-// ---------------------------------------------------------------- claim_bindings closure
+// claim_bindings closure
 
 #[test]
 fn claim_bindings_hold_file_tuples_only() {
@@ -296,7 +296,7 @@ fn claim_bindings_hold_file_tuples_only() {
     assert_refused(&mixed, &bindings(&bind_file(SCHEMA_RS, "extract_assertion_ids")), "CLAIM_BINDING_MISMATCH");
 }
 
-// ---------------------------------------------------------------- the tracked registry
+// the tracked registry
 
 fn tracked_registry() -> Value {
     let text = std::fs::read_to_string(repo().join(".claude/policies/registry.yaml")).expect("tracked registry");
@@ -368,7 +368,7 @@ fn the_tracked_registry_verifies_clean() {
     assert_clean(&tracked_registry(), &cb);
 }
 
-// ---------------------------------------------------------------- removal without a digest
+// removal without a digest
 
 struct Scratch(PathBuf);
 impl Drop for Scratch {
@@ -442,7 +442,25 @@ fn a_removal_artifact_needs_the_policy_id_and_a_pass_and_no_digest() {
     assert_eq!(removal_codes(r#"{"policy_id": "OTHER", "result": "PASS"}"#), ["REMOVAL_EVIDENCE_POLICY_ID_MISMATCH"]);
 }
 
-// ---------------------------------------------------------------- the key lines of --help
+/// A removal artifact that is not a JSON object, or that git does not track, is refused by its code with a message
+/// naming what is checked (readable, tracked, a JSON object) and no digest.
+#[test]
+fn an_unreadable_or_untracked_removal_artifact_names_what_is_checked() {
+    let want = "removal_evidence.path does not resolve to a readable, tracked JSON object artifact";
+    let sc = scratch_repo("not json");
+    let v = policy_audit::check_removal_eligibility(&retired_policy(), &sc.0);
+    assert_eq!(v.iter().map(|x| (x.reason_code.as_str(), x.message.as_str())).collect::<Vec<_>>(), [("REMOVAL_EVIDENCE_ARTIFACT_UNREADABLE", want)]);
+    let sc = scratch_repo(r#"{"policy_id": "OLD_ONE", "result": "PASS"}"#);
+    std::fs::write(sc.0.join("r/untracked.json"), r#"{"policy_id": "OLD_ONE", "result": "PASS"}"#).unwrap();
+    let policy: Value = serde_json::from_str(
+        r#"{"policy_id": "OLD_ONE", "status": "retired", "removal_evidence": {"status": "contract_e2e_green", "path": "r/untracked.json"}}"#,
+    )
+    .unwrap();
+    let v = policy_audit::check_removal_eligibility(&policy, &sc.0);
+    assert_eq!(v.iter().map(|x| (x.reason_code.as_str(), x.message.as_str())).collect::<Vec<_>>(), [("EVIDENCE_UNTRACKED", want)]);
+}
+
+// the key lines of --help
 
 fn help(args: &[&str]) -> String {
     let out = Command::new("bash")

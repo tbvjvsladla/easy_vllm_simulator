@@ -2,7 +2,7 @@
 name = "policy-gate"
 version = "0.1.0"
 edition = "2021"
-description = "Rust port of .claude/policies/runtime/completion_gate.py (verify/authorize completion gate) and doc_naming.py (naming shim over wiki-desk doc_naming.ts + the bench naming owner)"
+description = "The verify/authorize completion gate (completion_gate.sh) and the naming shim over wiki-desk doc_naming.ts and the bench naming owner (doc_naming.sh)"
 publish = false
 # `tests/` is a scratch name in this repository; integration checks live in `checks/`.
 autotests = false

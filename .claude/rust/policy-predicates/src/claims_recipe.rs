@@ -77,7 +77,7 @@ fn rust_fn_body(src: &str, name: &str) -> R<String> {
     Ok(rest[..end].to_string())
 }
 
-// ---------------------------------------------------------------- the pre-load RAM gate host
+// the pre-load RAM gate host
 
 /// `os.path.exists(DROP_HELPER)` for a (possibly redirected) helper path; the run is never reached for a missing one.
 struct HelperAt(String);
@@ -262,7 +262,7 @@ pub fn host_safety_c4_scenario(missing: &str, mem_mib: i64) -> R {
     req(report.contains("REFUSE") && !report.contains("PASS"), "the CLI must truthfully report REFUSE, never a fabricated PASS")
 }
 
-// ---------------------------------------------------------------- cleanup_docker
+// cleanup_docker
 
 /// The cleanup's console: every write captured, parser sinks captured, no stdin.
 #[derive(Default)]
@@ -395,8 +395,6 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C8() -> R {
     req(report.contains("DRY-RUN 종료"), "predicate requirement failed at original line 510")
 }
 
-// ---------------------------------------------------------------- MODEL_ACQUISITION_TERNARY_GATE
-
 pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C3() -> R {
     // `inspect.signature(crosscheck)`: the Rust owner's parameter list.
     let src = rt_src("src/model_card.rs")?;
@@ -438,8 +436,6 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C5() -> R {
 fn pyjson_or_panic(text: &str) -> PyValue {
     agent_runtime_support::pyjson::loads(text).unwrap_or(PyValue::None)
 }
-
-// ---------------------------------------------------------------- KV_ABSOLUTE_CLAMP_PORTABILITY
 
 fn build_yaml_lines(recipe_json: &str) -> R<Vec<String>> {
     let parsed = json_loads("{\"model_path_container\": \"/app/models/org/model\", \"model_id\": \"org/model\"}")?;
