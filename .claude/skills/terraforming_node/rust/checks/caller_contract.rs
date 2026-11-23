@@ -25,12 +25,16 @@ impl Drop for Scratch {
 }
 
 fn scratch(tag: &str) -> Scratch {
-    let n = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let p = std::env::temp_dir().join(format!("tn-caller-{tag}-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&p).unwrap();
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let p = loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("tn-caller-{tag}-{}-{n}", std::process::id()));
+        match std::fs::create_dir(&p) {
+            Ok(()) => break p,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("cannot create {}: {e}", p.display()),
+        }
+    };
     Scratch(std::fs::canonicalize(&p).unwrap())
 }
 
@@ -64,15 +68,26 @@ fn bin_dir() -> PathBuf {
 
 /// `bash scripts/<launcher> <args>` with the launcher pointed at this build's executables, stdin closed.
 fn launch_in(cwd: &Path, launcher: &str, args: &[&str]) -> Output {
-    Command::new("bash")
-        .arg(skill().join("scripts").join(launcher))
+    launch_command(cwd, launcher, args, None)
+}
+
+/// `launch_in` whose child runs with `PATH` = `tools` alone.
+fn launch_on_path(cwd: &Path, launcher: &str, args: &[&str], tools: &Path) -> Output {
+    launch_command(cwd, launcher, args, Some(tools))
+}
+
+fn launch_command(cwd: &Path, launcher: &str, args: &[&str], tools: Option<&Path>) -> Output {
+    let mut c = Command::new(on_path("bash"));
+    c.arg(skill().join("scripts").join(launcher))
         .args(args)
         .env("TERRAFORMING_BIN_DIR", bin_dir())
         .env_remove("TERRAFORMING_OWNER_PATH")
         .current_dir(cwd)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
+        .stdin(Stdio::null());
+    if let Some(dir) = tools {
+        c.env("PATH", dir);
+    }
+    c.output().unwrap()
 }
 
 /// The first `name` on this process's `PATH`.
@@ -132,21 +147,30 @@ fn sed_label(out: &str) -> Option<String> {
     })
 }
 
+/// `declare-budget` asks `systemctl show easy-vllm-memwatch.service` for the watchdog's trip threshold. The child's `PATH`
+/// is a directory of the test holding a stand-in `systemctl` and nothing else, so no host unit is asked.
+fn fake_systemctl(dir: &Path, body: &str) {
+    install_script(&dir.join("systemctl"), &format!("#!/bin/sh\n{body}\n"));
+}
+
 /// run_bench.sh, budget_renew_loop.sh, single_serve_up/down.sh, multinode_serve_smoke.sh, native_multinode.rs and the
 /// recipe's `run_trial_session.rs` declare and renew the serving budget through `blackbox_session --node-dir D …`:
 /// `budget-defaults --field ttl_s` prints digits, `budget-status` is exit 3 until declared then JSON with `floor_mib`
 /// and a `label` the shell reads with sed, `renew-budget --expect-label` is exit 3 for another label. hint-publisher
-/// `e2.rs` reads the session file and the serve_start / serve_stop / budget_declare events.
+/// `e2.rs` reads the session file and the serve_start / serve_stop / budget_declare events. The node's watchdog unit
+/// cannot be queried here (the stand-in `systemctl` exits 1): the declaration goes through.
 #[test]
 fn blackbox_session_budget_declaration() {
     let s = scratch("session");
     let node = s.0.join("node");
     std::fs::create_dir_all(&node).unwrap();
     let n = node.to_str().unwrap();
+    let tools = s.0.join("tools");
+    fake_systemctl(&tools, "exit 1");
     let bs = |args: &[&str]| {
         let mut a = vec!["--node-dir", n];
         a.extend_from_slice(args);
-        launch_in(&s.0, "node_blackbox/blackbox_session.sh", &a)
+        launch_on_path(&s.0, "node_blackbox/blackbox_session.sh", &a, &tools)
     };
     let ok = |what: &str, out: Output| {
         assert_eq!(out.status.code(), Some(0), "{what}: {}{}", text(&out.stdout), text(&out.stderr));
@@ -234,6 +258,61 @@ fn blackbox_session_budget_declaration() {
     }
     ok("clear-budget", bs(&["clear-budget", "--now", now]));
     assert_eq!(bs(&["budget-status", "--now", now]).status.code(), Some(3));
+}
+
+/// single_serve_up.sh, multinode_serve_smoke.sh and budget_renew_loop.sh stop on a refused `declare-budget` (non-zero
+/// exit) and read `serve_budget.env` and the `budget_declare_rejected` event: when the node's watchdog unit reports a
+/// trip threshold at or above the floor (here `easy-vllm-memwatch @vllm 999999 1` against floor 997000) the declaration
+/// is refused, the earlier `serve_budget.env` stays byte for byte, and the event names the refused label.
+#[test]
+fn blackbox_session_declare_is_refused_at_the_watchdog_trip() {
+    let s = scratch("session-trip");
+    let node = s.0.join("node");
+    std::fs::create_dir_all(&node).unwrap();
+    let n = node.to_str().unwrap();
+    let now = "2026-11-18T03:00:00Z";
+    let declare = |tools: &Path, label: &str| {
+        launch_on_path(
+            &s.0,
+            "node_blackbox/blackbox_session.sh",
+            &[
+                "--node-dir", n, "declare-budget", "--mem-total-mib", "1000000", "--weights-mib", "1000", "--kv-mib", "1000",
+                "--overhead-mib", "1000", "--ttl-s", "600", "--expected-load-s", "60", "--label", label, "--now", now,
+            ],
+            tools,
+        )
+    };
+    let unreadable = s.0.join("tools-unreadable");
+    fake_systemctl(&unreadable, "exit 1");
+    let out = declare(&unreadable, "model-a");
+    assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
+    let declared = std::fs::read(node.join("serve_budget.env")).unwrap();
+
+    let tripping = s.0.join("tools-tripping");
+    fake_systemctl(&tripping, "echo 'easy-vllm-memwatch @vllm 999999 1'");
+    let out = declare(&tripping, "model-b");
+    assert_ne!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(std::fs::read(node.join("serve_budget.env")).unwrap(), declared, "a refused declaration changes nothing");
+    let events = node_events(&node);
+    let rejected: Vec<&PyValue> =
+        events.iter().filter(|e| field(e, "kind") == &PyValue::str("budget_declare_rejected")).collect();
+    assert_eq!(rejected.len(), 1, "{events:?}");
+    assert_eq!(field(rejected[0], "label"), &PyValue::str("model-b"));
+
+    let fresh = s.0.join("fresh");
+    std::fs::create_dir_all(&fresh).unwrap();
+    let out = launch_on_path(
+        &s.0,
+        "node_blackbox/blackbox_session.sh",
+        &[
+            "--node-dir", fresh.to_str().unwrap(), "declare-budget", "--mem-total-mib", "1000000", "--weights-mib", "1000",
+            "--kv-mib", "1000", "--overhead-mib", "1000", "--ttl-s", "600", "--expected-load-s", "60", "--label", "model-c",
+            "--now", now,
+        ],
+        &tripping,
+    );
+    assert_ne!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
+    assert!(!fresh.join("serve_budget.env").exists(), "a refused declaration on a fresh node writes no budget file");
 }
 
 /// multinode_serve_smoke.sh writes `budget-skip --reason=--no-watchdog` (a value that starts with `--` is accepted only
@@ -457,7 +536,7 @@ fn run_collector_as_installed(sbin: &Path, tools: &Path, node: &Path) {
 /// with no launcher; verify_node_blackbox.sh runs each copy's `--self-test` from `/` (exit 0 = deployed). Each copy runs
 /// as its unit runs it: copied (not linked) into a scratch `sbin/`, cwd `/`, neither `TERRAFORMING_OWNER_PATH` nor
 /// `TERRAFORMING_BIN_DIR`, `PATH` holding only `date`. The events unit and the lifecycle→regen units (through `sh -c` with
-/// the units' command text) are exit 0 and regen writes the node's `envelope.json`.
+/// the units' command text, `--now` given as a fixed time) are exit 0 and regen writes the node's `envelope.json`.
 #[test]
 fn blackbox_daemons_run_as_installed() {
     let s = scratch("installed");
@@ -505,8 +584,8 @@ fn blackbox_daemons_run_as_installed() {
     let out = c.output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
     for unit_command in [
-        format!(r#"{}/easy-vllm-bb-lifecycle --node-dir {n} --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --apply"#, sbin.display()),
-        format!(r#"{}/easy-vllm-bb-regen-envelope --node-dir {n} regen --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)""#, sbin.display()),
+        format!(r#"{}/easy-vllm-bb-lifecycle --node-dir {n} --now "2026-11-18T03:00:00Z" --apply"#, sbin.display()),
+        format!(r#"{}/easy-vllm-bb-regen-envelope --node-dir {n} regen --now "2026-11-18T03:00:00Z""#, sbin.display()),
     ] {
         let mut c = Command::new(on_path("sh"));
         installed(c.arg("-c").arg(&unit_command));
