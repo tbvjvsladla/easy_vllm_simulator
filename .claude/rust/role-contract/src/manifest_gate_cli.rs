@@ -1081,7 +1081,7 @@ fn parse_failure(failure: LoadFailure) -> Result<Answer, Unsupported> {
             &error,
             &filename.to_surrogateescape_bytes().unwrap_or_default(),
         ),
-        LoadFailure::Yaml(error) => error.message.clone(),
+        LoadFailure::Yaml(error) => PyStr::new(&error.to_string()),
         LoadFailure::NotPathLike(_) | LoadFailure::EmbeddedNull => {
             return Err(Unsupported {
                 boundary: "manifest_path_not_openable_text",

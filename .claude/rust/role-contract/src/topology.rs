@@ -14,7 +14,7 @@ use crate::campaign::{self, is_file, os_class, os_error_text, ReadFailure};
 use agent_runtime_support::pyjson::utf8_error_text;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use agent_runtime_support::pyyaml::safe_load;
+use agent_runtime_support::yaml;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -871,7 +871,9 @@ fn manifest_leg(
                     match std::io::Read::read_to_end(&mut &file, &mut bytes) {
                         Err(error) => Err(os_error_text(&error, &mpath)),
                         Ok(_) => {
-                            safe_load(&bytes, &as_surrogate_str(&mpath)).map_err(|e| e.message)
+                            yaml::from_slice(&bytes)
+                                .map(|value| PyValue::from(&value))
+                                .map_err(|e| PyStr::new(&e.to_string()))
                         }
                     }
                 }

@@ -23,7 +23,7 @@ use agent_runtime_support::pynumber::int_call;
 use agent_runtime_support::pyops::{compare, multiply, Compare};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{DictKey, PyDict, PyValue, Typed};
-use agent_runtime_support::pyyaml::dict_key;
+use agent_runtime_support::pydyn::dict_key;
 use std::sync::Arc;
 
 pub const EXIT_OK: i32 = 0;
@@ -806,7 +806,8 @@ fn effective_sources(nodes: &PyValue, ms: &PyValue) -> Result<PyValue, GateFailu
                     vec![EFFECTIVE_KEY],
                 ))
             }
-            Some(role) => dict_key(role, nan_origin(role, index)),
+            Some(role) => dict_key(role, nan_origin(role, index))
+                .map_err(|failure| raised(failure.class, failure.message.to_utf8().unwrap_or_default(), vec![EFFECTIVE_KEY]))?,
         };
         out.insert_key(
             key,

@@ -1,14 +1,13 @@
-//! `load_yaml(path)`: `yaml.safe_load(open(path, "r", encoding="utf-8"))` over the common YAML loader ([`agent_runtime_support::pyyaml`], a port of the
-//! PyYAML `SafeLoader` pipeline that reads the file like a text file: UTF-8, universal newlines, 8192-byte chunks).
+//! `load_yaml(path)`: open the file and read it with the common YAML reader ([`agent_runtime_support::yaml`], the YAML 1.2 core reader
+//! over yaml-rust2 with `<<` merge).
 //!
-//! Failures are returned as data ([`LoadFailure`]) so a shell can build the Python exception it needs; nothing is turned into a string here. The
-//! original's `import yaml` fallback (a `ModuleNotFoundError` retried with the active venv's `site-packages`) belongs to Python's import system; a
-//! native process always has its loader, so that branch does not exist here and is not emulated.
+//! Failures are returned as data ([`LoadFailure`]) so a shell can build the error it needs; nothing is turned into a string here. A YAML failure
+//! carries the reader's message and position only; it claims no Python traceback chain.
 
 use crate::{FrameRoot, SourceFrame, OWNER_FILE};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
-use agent_runtime_support::pyyaml::{safe_load, safe_load_objects, YamlError};
+use agent_runtime_support::yaml::{self, YamlError};
 
 #[derive(Debug)]
 pub enum LoadFailure {
@@ -21,7 +20,7 @@ pub enum LoadFailure {
         error: std::io::Error,
         filename: PyStr,
     },
-    /// A `yaml` or decoding error the loader raised.
+    /// A YAML or decoding error the reader raised.
     Yaml(Box<YamlError>),
     /// A situation outside the named profile.
     Unsupported {
@@ -31,9 +30,8 @@ pub enum LoadFailure {
 }
 
 impl LoadFailure {
-    /// The logical traceback of the original owner and the YAML package for this failure (outermost first): `load_yaml` at the `open` line (105) or
-    /// at the `yaml.safe_load` line (106) followed by the loader's own mapped frames. `None` when the loader has no mapped chain for the failure
-    /// (a scanner or constructor error, a late reader chunk): the chain is then not claimed.
+    /// The logical traceback of the original owner for this failure: `load_yaml` at the `open` line (105). `None` for a YAML failure and for
+    /// a situation outside the profile: the chain is then not claimed.
     pub fn frames(&self) -> Option<Vec<SourceFrame>> {
         let owner = |line| SourceFrame {
             root: FrameRoot::Owner,
@@ -45,41 +43,23 @@ impl LoadFailure {
             LoadFailure::NotPathLike(_) | LoadFailure::EmbeddedNull | LoadFailure::Os { .. } => {
                 Some(vec![owner(105)])
             }
-            LoadFailure::Unsupported { .. } => None,
-            LoadFailure::Yaml(error) => {
-                let mut frames = vec![owner(106)];
-                for site in error.frames()? {
-                    frames.push(SourceFrame {
-                        root: if site.file.starts_with("yaml/") {
-                            FrameRoot::Yaml
-                        } else {
-                            FrameRoot::Frozen
-                        },
-                        file: site.file,
-                        line: site.line,
-                        function: site.function,
-                    });
-                }
-                Some(frames)
-            }
+            LoadFailure::Unsupported { .. } | LoadFailure::Yaml(_) => None,
         }
     }
 }
 
 /// `load_yaml(path)`.
 pub fn load_yaml(path: &PyValue) -> Result<PyValue, LoadFailure> {
-    load_with(path, safe_load)
+    load_with(path)
 }
 
-/// `load_yaml(path)` for a caller that keys dictionaries or tests membership with the loaded values: NaNs are Python objects
-/// (one shared `.nan`, one object per other NaN node, an alias reuses it).
+/// `load_yaml(path)` for a caller that keys dictionaries or tests membership with the loaded values. The reader refuses `.nan`, so there is no
+/// NaN identity to keep and this is `load_yaml`.
 pub fn load_yaml_objects(path: &PyValue) -> Result<PyValue, LoadFailure> {
-    load_with(path, safe_load_objects)
+    load_yaml(path)
 }
 
-type Loader = fn(&[u8], &PyStr) -> Result<PyValue, YamlError>;
-
-fn load_with(path: &PyValue, loader: Loader) -> Result<PyValue, LoadFailure> {
+fn load_with(path: &PyValue) -> Result<PyValue, LoadFailure> {
     let name = match path.peel() {
         PyValue::Str(text) => text.clone(),
         PyValue::Bool(_) | PyValue::Int(_) => {
@@ -122,5 +102,7 @@ fn load_with(path: &PyValue, loader: Loader) -> Result<PyValue, LoadFailure> {
         use std::io::Read;
         file.read_to_end(&mut content).map_err(failed)?;
     }
-    loader(&content, &name).map_err(|error| LoadFailure::Yaml(Box::new(error)))
+    yaml::from_slice(&content)
+        .map(|value| PyValue::from(&value))
+        .map_err(|error| LoadFailure::Yaml(Box::new(error)))
 }

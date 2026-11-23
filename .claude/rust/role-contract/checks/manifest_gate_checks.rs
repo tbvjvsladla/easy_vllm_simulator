@@ -4,7 +4,7 @@
 
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
-use agent_runtime_support::pyyaml::{safe_load, safe_load_objects};
+use agent_runtime_support::yaml;
 use role_contract::manifest_gate::{
     branch_topology_conflict, evaluate_contract, manifest_tp_value, resolve_topology, BranchProbe,
     Evaluation, GateFailure, CALL_MANIFEST_TP, ENUMERATE_NODES, GENEXPR_RSTRIP_ATTR, MAN_GET,
@@ -14,7 +14,7 @@ use role_contract::manifest_gate::{
 const OK: &str = "terraforming: {complete: true, branch_verified: true}\ntopology: single\ngpus_per_node: 1\nmodel_source: managed\nnodes: []\n";
 
 fn load(yaml: &str) -> PyValue {
-    safe_load(yaml.as_bytes(), &PyStr::new("fixture.yaml")).expect("fixture YAML")
+    PyValue::from(&yaml::from_str(yaml).expect("fixture YAML"))
 }
 
 fn eval(yaml: &str, topology: &str) -> Result<Evaluation, GateFailure> {
@@ -150,24 +150,29 @@ fn gpus_per_node_coercion_follows_int_with_only_type_and_value_errors_caught() {
             Some(tp)
         );
     }
-    let failure = raised(
-        &OK.replace("gpus_per_node: 1", "gpus_per_node: .inf"),
-        "single",
-    );
-    assert_eq!(failure.class, "OverflowError");
-    assert_eq!(
-        failure.message.to_utf8().unwrap(),
-        "cannot convert float infinity to integer"
-    );
-    assert_eq!(failure.frames, vec![CALL_MANIFEST_TP, TP_INT]);
-    assert_eq!(
-        answered(
-            &OK.replace("gpus_per_node: 1", "gpus_per_node: .nan"),
-            "single"
-        )
-        .exit_code(),
-        5
-    );
+    // The YAML reader refuses `.inf` and `.nan`; the gate's own float handling is checked on values set directly.
+    let with_gpus = |value: f64| {
+        let mut man = load(OK);
+        if let PyValue::Dict(map) = &mut man {
+            map.set("gpus_per_node", PyValue::Float(value));
+        }
+        evaluate_contract(&man, "single")
+    };
+    match with_gpus(f64::INFINITY) {
+        Err(GateFailure::Raised(failure)) => {
+            assert_eq!(failure.class, "OverflowError");
+            assert_eq!(
+                failure.message.to_utf8().unwrap(),
+                "cannot convert float infinity to integer"
+            );
+            assert_eq!(failure.frames, vec![CALL_MANIFEST_TP, TP_INT]);
+        }
+        other => panic!("an OverflowError, got {other:?}"),
+    }
+    assert_eq!(with_gpus(f64::NAN).expect("an answer").exit_code(), 5);
+    for text in [".inf", ".nan"] {
+        assert!(yaml::from_str(&OK.replace("gpus_per_node: 1", &format!("gpus_per_node: {text}"))).is_err());
+    }
 }
 
 #[test]
@@ -390,8 +395,8 @@ fn role_keys_follow_python_dictionary_semantics() {
         effective_keys("[{role: null}, {role: false}, {role: 0}, {role: \"\"}, 7, {role: true}]"),
         "{'node0': 'managed', 'node1': 'managed', 'node2': 'managed', 'node3': 'managed', True: 'managed'}"
     );
-    // A date is a valid key (only json.dumps refuses it later).
-    assert!(effective_keys("[{role: 2026-11-08}]").starts_with("{datetime.date(2026, 11, 8): "));
+    // A date-shaped role is text under YAML 1.2 core (h11: the 1.1 timestamp type is gone).
+    assert!(effective_keys("[{role: 2026-11-08}]").starts_with("{'2026-11-08': "));
 }
 
 #[test]
@@ -434,22 +439,20 @@ fn str_of_a_date_or_timestamp_role_is_not_its_repr() {
 }
 
 #[test]
-fn nan_role_keys_follow_object_identity() {
-    // `.nan` is one shared object, an aliased `!!float nan` is one object, a separate `!!float nan` is another: three keys
-    // (captured Y07: values custom, ephemeral, managed).
+fn a_nan_role_is_refused_by_the_reader_so_no_nan_key_reaches_the_gate() {
+    // The YAML 1.2 reader refuses `.nan`; the manifest never carries a NaN role, so there is no NaN key identity to keep.
+    let yaml = OK.replace("nodes: []", "nodes: [{role: .nan}]");
+    let error = yaml::from_str(&yaml).expect_err(".nan is an error");
+    assert!(!error.message.is_empty());
+}
+
+#[test]
+fn a_merge_key_in_a_node_reaches_the_gate_as_plain_keys() {
     let yaml = OK.replace(
         "nodes: []",
-        "nodes: [{role: .nan}, {role: .nan, model_source: custom}, {role: &n !!float nan}, {role: *n, model_source: ephemeral}, {role: !!float nan}]",
+        "nodes: [{role: main, model_source: custom}, {<<: {role: sub}}]",
     );
-    let man =
-        safe_load_objects(yaml.as_bytes(), &PyStr::new("fixture.yaml")).expect("fixture YAML");
+    let man = load(&yaml);
     let evaluation = evaluate_contract(&man, "single").expect("an answer");
-    assert_eq!(
-        evaluation
-            .res
-            .get("effective_model_source")
-            .map(PyValue::repr)
-            .as_deref(),
-        Some("{nan: 'custom', nan: 'ephemeral', nan: 'managed'}")
-    );
+    assert!(evaluation.res.get("effective_model_source").is_some());
 }
