@@ -55,12 +55,44 @@ fn compose_merge_reaches_build_dockerfile() {
     assert!(v["services"]["vllm"].get("<<").is_none());
 }
 
+fn keys(v: &Value) -> Vec<&str> {
+    v.as_object().unwrap().keys().map(String::as_str).collect()
+}
+
+// The merge cases below read the same (values and key order) through the PyYAML port this layer replaced (c1dadf06).
+
 #[test]
-fn merged_keys_follow_explicit_keys_in_source_order() {
+fn an_explicit_key_overrides_a_merged_one_in_the_merged_place() {
     let v = read("base: &b {x: 1, y: 2, z: 3}\nm:\n  <<: *b\n  y: 20\n  w: 0\n");
-    let keys: Vec<&str> = v["m"].as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["y", "w", "x", "z"]);
-    assert_eq!(v["m"]["y"], json!(20));
+    assert_eq!(keys(&v["m"]), ["x", "y", "z", "w"]);
+    assert_eq!(v["m"], json!({"x": 1, "y": 20, "z": 3, "w": 0}));
+    // Wherever the `<<` stands among the explicit keys, the merged keys come first.
+    let v = read("a: &a {x: 1, y: 1}\nb: &b {y: 2, z: 2}\nm:\n  k: 0\n  <<: [*a, *b]\n  y: 9\n");
+    assert_eq!(keys(&v["m"]), ["y", "z", "x", "k"]);
+    assert_eq!(v["m"]["y"], json!(9));
+    // No deep merge: the explicit value replaces the merged one whole.
+    assert_eq!(read("a: &a {n: {p: 1}}\nm:\n  <<: *a\n  n: {q: 2}\n")["m"]["n"], json!({"q": 2}));
+}
+
+#[test]
+fn of_two_merge_keys_the_later_wins() {
+    let v = read("a: &a {x: 1, y: 1}\nb: &b {y: 2, z: 2}\nm:\n  <<: *a\n  <<: *b\n");
+    assert_eq!(v["m"], json!({"x": 1, "y": 2, "z": 2}));
+    assert_eq!(keys(&v["m"]), ["x", "y", "z"]);
+}
+
+#[test]
+fn in_a_merge_sequence_the_earlier_mapping_wins() {
+    let v = read("a: &a {x: 1, y: 1}\nb: &b {y: 2, z: 2}\nm:\n  <<: [*a, *b]\n");
+    assert_eq!(v["m"], json!({"y": 1, "z": 2, "x": 1}));
+    assert_eq!(keys(&v["m"]), ["y", "z", "x"]);
+}
+
+#[test]
+fn a_merge_sequence_then_a_merge_mapping_then_an_explicit_key() {
+    let v = read("a: &a {x: 1, y: 1}\nb: &b {y: 2, z: 2}\nc: &c {z: 3, w: 3}\nm:\n  <<: [*a, *b]\n  <<: *c\n  q: 0\n");
+    assert_eq!(v["m"], json!({"y": 1, "z": 3, "x": 1, "w": 3, "q": 0}));
+    assert_eq!(keys(&v["m"]), ["y", "z", "x", "w", "q"]);
 }
 
 #[test]
@@ -72,6 +104,9 @@ fn quoted_merge_key_is_an_ordinary_key() {
 fn merge_of_a_non_mapping_is_refused() {
     refuse_with("a:\n  <<: 5\n", "merge");
     refuse_with("a:\n  <<: [1, 2]\n", "merge");
+    // One mapping in the sequence is not enough: every element must be a mapping.
+    refuse_with("a: &a {x: 1}\nm:\n  <<: [*a, 1]\n", "merge");
+    refuse_with("a: &a {x: 1}\nm:\n  <<: [1, *a]\n", "merge");
 }
 
 // ── refusals ──

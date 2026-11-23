@@ -9,9 +9,9 @@
 //!   `f64`; `.nan`, `.inf` and a float out of `f64` range are errors because a `Value` cannot hold them.
 //! - Tags: only `!!str !!int !!float !!bool !!null !!map !!seq`. Any other tag is an error.
 //! - Keys must be strings; a duplicate explicit key is an error.
-//! - A plain `<<` key whose value is a mapping, or a sequence of mappings, merges the keys the mapping does not state itself.
-//!   Explicit keys keep their place; merged keys follow them in source order, an earlier mapping of a sequence winning over a
-//!   later one.
+//! - A plain `<<` key whose value is a mapping, or a sequence of mappings, merges the keys the mapping does not state itself,
+//!   as PyYAML's `flatten_mapping` does: an explicit key always wins; of two `<<` keys the later wins; inside a `<<` sequence
+//!   the earlier mapping wins. Merged keys come first (in the order PyYAML gives them), then the explicit keys not merged.
 //! - An anchor can be aliased once its node is finished; a self reference and an unknown alias are errors. Alias and merge
 //!   expansion is capped at [`MAX_NODES`] nodes and nesting at [`MAX_DEPTH`]; an aliased node counts with its own depth
 //!   where it lands, so a chain of anchors cannot build a value deeper than the cap.
@@ -290,7 +290,8 @@ impl Builder {
                     }
                 }
                 // A merged mapping's children become children of this one (one level less than the mapping; two less
-                // than a sequence of mappings).
+                // than a sequence of mappings). Sources are kept in the order [`Builder::close_map`] lets the later one
+                // win: one `<<` after another (a later `<<` wins), a `<<` sequence reversed (its earlier mapping wins).
                 Pending::Merge => match value {
                     Value::Object(_) => {
                         merges.push(value);
@@ -298,7 +299,7 @@ impl Builder {
                         None
                     }
                     Value::Array(items) if items.iter().all(Value::is_object) => {
-                        merges.extend(items);
+                        merges.extend(items.into_iter().rev());
                         *height = (*height).max(depth.saturating_sub(2));
                         None
                     }
@@ -356,24 +357,32 @@ impl Builder {
         }
     }
 
+    /// PyYAML's `flatten_mapping`: the merged keys come first, in the order their sources were taken, a later source
+    /// overwriting the value of a key an earlier one gave; the explicit keys then overwrite in place or follow.
     fn close_map(&mut self, mark: Marker) {
-        let Some(Frame::Map { mut map, merges, anchor, height, .. }) = self.stack.pop() else {
+        let Some(Frame::Map { map, merges, anchor, height, .. }) = self.stack.pop() else {
             self.fail("unbalanced mapping end", mark);
             return;
         };
+        if merges.is_empty() {
+            self.finish(Value::Object(map), 1 + height, anchor, mark);
+            return;
+        }
+        let mut combined = Map::new();
         for source in merges {
             if !self.spend(count_nodes(&source), mark) {
                 return;
             }
             if let Value::Object(source) = source {
                 for (key, value) in source {
-                    if !map.contains_key(&key) {
-                        map.insert(key, value);
-                    }
+                    combined.insert(key, value);
                 }
             }
         }
-        self.finish(Value::Object(map), 1 + height, anchor, mark);
+        for (key, value) in map {
+            combined.insert(key, value);
+        }
+        self.finish(Value::Object(combined), 1 + height, anchor, mark);
     }
 }
 
