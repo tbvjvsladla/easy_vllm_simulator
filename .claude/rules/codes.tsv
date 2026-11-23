@@ -321,7 +321,7 @@ policy-selftest	status	rubric_authority	explicit	루브릭 권한: 명시적 권
 policy-selftest	status	rubric_authority	explore	루브릭 권한: 탐색	fixed	-	.claude/rust/policy-selftest/src/hint_suite.rs:37	-
 policy-selftest	status	status	approved	propagation_scope 승인됨	fixed	-	.claude/rust/policy-selftest/src/suite.rs:850	-
 role-contract	verdict	verdict	PASS	topology_parity 4자일치 통과	fixed	-	.claude/rust/role-contract/src/topology.rs:1306	-
-role-contract	verdict	verdict	RED	topology_parity 4자일치 불일치(옛 철자 — h32 W2: FAIL 로 바꾼다)	clash-pending	c20-code-table	.claude/rust/role-contract/src/topology.rs:1311	evs-rust-261122:h32
+role-contract	verdict	verdict	RED	topology_parity 4자일치 불일치(옛 철자 — h32 W2: FAIL 로 바꾼다)	clash-pending	c20-code-table	.claude/rust/role-contract/src/topology.rs:1306	evs-rust-261122:h32
 role-contract	verdict	verdict	FAIL	topology_parity 4자일치 불일치(h32 W2 정본 철자)	fixed	-	h32 W2	evs-rust-261122:h32
 role-contract	status	status	ok	scan_node 점검 정상(판정 아님 · W4)	fixed	-	.claude/rust/role-contract/src/scan_node.rs:954	-
 role-contract	status	status	blocked	scan_node 차단	fixed	-	.claude/rust/role-contract/src/scan_node.rs:877	-
@@ -406,7 +406,7 @@ terraforming_node	status	status	failed	relay 원장 status 칸: 실패(A2A 규�
 terraforming_node	status	status	execution_failed	relay 원장 status 칸에 섞여 든 제어 결과 낱말 — failed 와 같은 뜻으로 받는다(W2, x1 경계)	clash-pending	x1-sync-common	.claude/skills/terraforming_node/rust/src/relay/core.rs:404;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」턴제 릴레이	evs-rust-261122:h32
 terraforming_node	status	status	invalid_request	provider 상태: 요청 무효	fixed	-	.claude/skills/terraforming_node/rust/src/agent_control.rs:400	-
 terraforming_node	status	status	malformed_output	provider 상태: 출력 형식 오류	fixed	-	.claude/skills/terraforming_node/rust/src/agent_control.rs:421	-
-terraforming_node	status	status	pass	bootstrap_canary 증거 통과(옛 철자 — h32 W1: PASS 로 바꾼다)	clash-pending	c20-code-table	.claude/skills/terraforming_node/rust/src/bootstrap_canary.rs:508	evs-rust-261122:h32
+terraforming_node	status	status	pass	bootstrap_canary 증거 통과(옛 철자 — h32 W1: PASS 로 바꾼다)	clash-pending	c20-code-table	.claude/skills/terraforming_node/rust/src/bootstrap_canary.rs:570;.claude/skills/terraforming_node/rust/src/bootstrap_canary.rs:639	evs-rust-261122:h32
 terraforming_node	status	status	PASS	bootstrap_canary 증거 통과(h32 W1 정본 철자)	fixed	-	h32 W1	evs-rust-261122:h32
 terraforming_node	status	status	unproven	bootstrap_canary 증거 없음(증명되지 않음 · W6 유지)	fixed	-	.claude/skills/terraforming_node/rust/src/bootstrap_canary.rs:1076	evs-rust-261122:h32
 terraforming_node	status	status	ok	check_sub_hint_equip 점검 정상	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:393	-
@@ -431,10 +431,10 @@ upstream-version-watch	verdict	verdict	common_promote	층 원장 분류: 공통�
 upstream-version-watch	verdict	verdict	branch_only	층 원장 분류: 브랜치 전용	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/checks/contract_checks.rs:1618	-
 upstream-version-watch	verdict	verdict	not-attempted	native up: 시도하지 않음(옛 철자 — h32 W5: not_attempted 로 바꾼다)	clash-pending	c20-code-table	.claude/skills/upstream-version-watch/rust/runtime/src/native_multinode/up.rs:204	evs-rust-261122:h32
 upstream-version-watch	verdict	verdict	not_attempted	시도하지 않음(h32 W5 정본 철자)	fixed	-	h32 W5	evs-rust-261122:h32
-upstream-version-watch	verdict	inference_verdict	pass	serve-proof 추론 통과(옛 철자 — h32 W1: PASS · 셸 위치 인자로 생산해 검사기가 보지 않음)	clash-pending	c20-code-table	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:1114	evs-rust-261122:h32
-upstream-version-watch	verdict	inference_verdict	fail	serve-proof 추론 실패(옛 철자 — h32 W2: FAIL)	clash-pending	c20-code-table	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:1143	evs-rust-261122:h32
-upstream-version-watch	verdict	inference_verdict	not-attempted	serve-proof 추론 시도 안 함(옛 철자 — h32 W5: not_attempted)	clash-pending	c20-code-table	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:1151	evs-rust-261122:h32
-upstream-version-watch	verdict	inference_verdict	relaxed-reasoning-only	reasoning 필드만 채워진 완화 통과	fixed	-	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:1126	-
+upstream-version-watch	verdict	inference_verdict	pass	serve-proof 추론 통과(옛 철자 — h32 W1: PASS · 셸 위치 인자로 생산해 검사기가 보지 않음)	clash-pending	c20-code-table	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:1126	evs-rust-261122:h32
+upstream-version-watch	verdict	inference_verdict	fail	serve-proof 추론 실패(옛 철자 — h32 W2: FAIL)	clash-pending	c20-code-table	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:1145	evs-rust-261122:h32
+upstream-version-watch	verdict	inference_verdict	not-attempted	serve-proof 추론 시도 안 함(옛 철자 — h32 W5: not_attempted)	clash-pending	c20-code-table	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:1114;.claude/skills/upstream-version-watch/rust/runtime/src/mn_attest.rs:362	evs-rust-261122:h32
+upstream-version-watch	verdict	inference_verdict	relaxed-reasoning-only	reasoning 필드만 채워진 완화 통과	fixed	-	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:1143	-
 upstream-version-watch	verdict	inference_verdict	PASS	serve-proof 추론 통과(h32 W1 정본 철자)	fixed	-	h32 W1	evs-rust-261122:h32
 upstream-version-watch	verdict	inference_verdict	FAIL	serve-proof 추론 실패(h32 W2 정본 철자)	fixed	-	h32 W2	evs-rust-261122:h32
 upstream-version-watch	verdict	inference_verdict	not_attempted	serve-proof 추론 시도 안 함(h32 W5 정본 철자)	fixed	-	h32 W5	evs-rust-261122:h32
@@ -473,6 +473,7 @@ upstream-version-watch	status	status	not_applicable	예산 선판정 해당 없�
 # ── 판정·상태값: vllm-recipe-explorer · wiki-desk
 vllm-recipe-explorer	verdict	verdict	OK	model card 대조: 맞음	fixed	-	.claude/skills/vllm-recipe-explorer/rust/runtime/src/model_card.rs:927	-
 vllm-recipe-explorer	verdict	verdict	MISMATCH	model card 대조: 다름	fixed	-	.claude/skills/vllm-recipe-explorer/rust/runtime/src/model_card.rs:1072	-
+vllm-recipe-explorer	verdict	verdict	WARN	model card special_deps 점검: 플래그된 의존이 있음(경고)	fixed	-	.claude/skills/vllm-recipe-explorer/rust/runtime/src/model_card.rs:1204	-
 vllm-recipe-explorer	verdict	verdict	UNAVAILABLE	model card 대조: 쓸 수 없음	fixed	-	.claude/skills/vllm-recipe-explorer/rust/runtime/src/model_card.rs:901	-
 vllm-recipe-explorer	verdict	verdict	info	model card 참고(옛 철자 — h32 W8: INFO 로 바꾼다)	clash-pending	c20-code-table	.claude/skills/vllm-recipe-explorer/rust/runtime/src/model_card.rs:1223	evs-rust-261122:h32
 vllm-recipe-explorer	verdict	verdict	INFO	model card 참고(h32 W8 정본 철자)	fixed	-	h32 W8	evs-rust-261122:h32
