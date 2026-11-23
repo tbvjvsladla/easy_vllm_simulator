@@ -116,7 +116,8 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C6() -> R {
 
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C7() -> R {
     let nb = hs_rs("install.rs")?;
-    let vb = read(".claude/skills/terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh")?;
+    hs_launcher(".claude/skills/terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh", "verify")?;
+    let vb = hs_rs("verify.rs")?;
     let ihs = hs_rs("host_safety.rs")?;
     let cli = read(".claude/skills/terraforming_node/rust/src/hostsafety.rs")?;
     req(nb.contains("\"USE_KDUMP=0\"") && !nb.contains("USE_KDUMP=1"), "L3 must set USE_KDUMP=0 (disarm), never 1")?;
@@ -137,9 +138,10 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C7() -> R {
     req(cli.contains("Arg::new(\"with_kdump\").long(\"with-kdump\")"), "legacy flag must remain recognised so the refusal is reachable")?;
     req(ihs.contains("거부: --with-kdump 는 폐지됐습니다"), "legacy flag must refuse explicitly")?;
     req(!ihs.contains("KDUMP_CRASHKERNEL=") && !ihs.contains("crashkernel="), "legacy installer must no longer reserve crashkernel")?;
-    req(vb.contains("capture_verified"), "verifier owns the capture_verified verdict file")?;
-    req(vb.contains("--crash-test") && vb.contains("--post-crash"), "crash-test/post-crash modes required")?;
-    req(vb.contains("Kernel panic"), "post-crash must confirm record CONTENT, not record count")?;
+    req(vb.contains("capture_verified.json"), "verifier owns the capture_verified verdict file")?;
+    req(cli.contains("long(\"crash-test\")") && cli.contains("long(\"post-crash\")"), "crash-test/post-crash modes required")?;
+    req(vb.contains("if mode == Mode::Post && t.fail == 0 {"), "only a failure-free --post-crash may write a new capture_proven")?;
+    req(vb.contains("\"Kernel panic\""), "post-crash must confirm record CONTENT, not record count")?;
     req(nb.contains("read_trim(\"/sys/kernel/kexec_crash_loaded\")"), "kdump disarm must be judged from kexec_crash_loaded, not from the disable command rc")?;
     req(nb.contains("kdump 무장 상태를 **판정할 수 없다**"), "an unreadable kexec_crash_loaded must be undecidable (FAIL), never reported as disarmed")?;
     req(nb.contains("[\"sysctl\", \"-n\", k]") && nb.contains("for line in PANIC_PROMOTE_BODY.lines()"), "panic-promotion must be judged by re-reading each key, with expected values DERIVED from the file just written")?;
@@ -154,6 +156,10 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C7() -> R {
         "l3_without_a_grub_backup_does_not_regenerate",
         "a_remaining_reservation_fails_the_install",
         "with_kdump_is_refused",
+        "the_crash_test_refuses_while_vllm_runs_or_docker_cannot_answer",
+        "the_crash_test_refuses_without_a_capture_path_or_with_a_wrong_token",
+        "check_carries_a_previous_proof_and_never_creates_one",
+        "post_crash_with_a_failure_carries_the_proof_and_reads_record_content",
     ])
 }
 

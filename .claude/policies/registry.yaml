@@ -147,7 +147,9 @@
           ],
           "assertion_ids": [
             "l3_apply_is_judged_by_kernel_facts",
-            "with_kdump_is_refused"
+            "with_kdump_is_refused",
+            "the_crash_test_refuses_while_vllm_runs_or_docker_cannot_answer",
+            "check_carries_a_previous_proof_and_never_creates_one"
           ]
         },
         {
@@ -303,16 +305,15 @@
           ]
         },
         {
-          "path": ".claude/skills/terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh",
+          "path": ".claude/skills/terraforming_node/rust/src/hostsafety/verify.rs",
           "supports": [
             "HOST_SAFETY_LAYERED_DEFENSE.C7"
           ],
           "assertion_ids": [
-            "MODE",
-            "CONFIRM",
-            "PEER_IP",
-            "ok",
-            "bad"
+            "crash_test",
+            "carried_proof",
+            "post_crash",
+            "record"
           ]
         },
         {

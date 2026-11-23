@@ -1100,17 +1100,11 @@ fn euid() -> u32 {
     line.split_whitespace().nth(2).unwrap().parse().unwrap()
 }
 
-/// Lines with their runs of blanks made one space.
-fn squeezed(body: &str) -> Vec<String> {
-    body.lines()
-        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-        .collect()
-}
-
 /// `bb_host install` (launcher install_node_blackbox.sh) copies the daemons' ELFs into `/usr/local/sbin`
 /// (`units::BLACKBOX_ASSETS`) and its systemd units (`units::blackbox_units`) start the copies with no launcher;
-/// verify_node_blackbox.sh :232-245 runs each installed copy's `--self-test` from `/` (exit 0 = deployed). The asset
-/// table and the units' `ExecStart` values are fixed as the installer writes them, then each is run the way the unit runs it: the ELF copied (not linked) into a scratch `sbin/`, cwd `/`,
+/// `bb_host verify` (launcher verify_node_blackbox.sh) runs each installed copy of `verify::DEPLOYED_EXEC` with
+/// `--self-test` from `/` (exit 0 = deployed). The asset table, the units' `ExecStart` values and that list are fixed as
+/// the Rust sources hold them, then each is run the way the unit runs it: the ELF copied (not linked) into a scratch `sbin/`, cwd `/`,
 /// argv[0] the installed path, neither `TERRAFORMING_OWNER_PATH` nor `TERRAFORMING_BIN_DIR` — the copy's place does not
 /// lead to the repository — and a scratch node directory as the installer prepares it (`samples`·`events`·`rollup`).
 /// `PATH` holds only `date` (the lifecycle units' `$(date -u …)`): the host's container, GPU and journal tools are not
@@ -1141,15 +1135,11 @@ fn blackbox_daemons_run_as_installed() {
     ] {
         assert!(execs.contains(&exec), "bb_host install units lack ExecStart={exec}: {execs:?}");
     }
-    let verifier = squeezed(
-        &std::fs::read_to_string(skill().join("scripts/node_blackbox/verify_node_blackbox.sh"))
-            .unwrap(),
-    )
-    .join("\n");
-    assert!(verifier.contains("for _b in easy-vllm-bb-eta easy-vllm-bb-collect easy-vllm-bb-events \\\neasy-vllm-bb-lifecycle easy-vllm-bb-regen-envelope; do"), "verify_node_blackbox.sh: the installed copies");
-    assert!(
-        verifier.contains(r#"( cd / && "$_d" --self-test >/dev/null 2>&1 )"#),
-        "verify_node_blackbox.sh: the self-test from /"
+    // The verifier (`bb_host verify`, launcher verify_node_blackbox.sh) runs these installed copies' self-tests from `/`.
+    assert_eq!(
+        terraforming_runtime::hostsafety::verify::DEPLOYED_EXEC,
+        ["easy-vllm-bb-eta", "easy-vllm-bb-collect", "easy-vllm-bb-events", "easy-vllm-bb-lifecycle", "easy-vllm-bb-regen-envelope"],
+        "bb_host verify: the installed copies"
     );
 
     let sbin = s.0.join("sbin");

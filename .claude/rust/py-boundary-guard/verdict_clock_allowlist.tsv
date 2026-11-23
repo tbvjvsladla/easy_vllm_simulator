@@ -182,11 +182,6 @@
 .claude/skills/terraforming_node/scripts/node_blackbox/mem_watchdog_eta.sh	date +%s	5	runtime-fact	CK-364,CK-365,CK-366 now=$(date +%s) vs expires_epoch
 .claude/skills/terraforming_node/scripts/node_blackbox/thermal_watchdog.sh	date -u +%FT%TZ	1	record-only	CK-369 date -u +%FT%TZ
 .claude/skills/terraforming_node/scripts/node_blackbox/thermal_watchdog.sh	date -u +'%s %F'	1	runtime-fact	CK-370 read now day <<< $(date -u +'%s %F'); now-GPU_TS>STALE_AFTER
-.claude/skills/terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh	date -u +%Y-%m-%dT%H:%M:%SZ	2	runtime-fact	CK-371,CK-375 date -u > .crash_test_marker; kmsg 마커
-.claude/skills/terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh	date -u +%FT%TZ	2	runtime-fact	CK-371,CK-373 date -u > .crash_test_marker; kmsg 마커
-.claude/skills/terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh	date -u +%F	1	runtime-fact	CK-372 $(date -u +%F) 오늘 샘플 파일
-.claude/skills/terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh	date -u +%s	1	record-only	CK-373 date -u 가 든 kmsg 마커·peertest 토큰
-.claude/skills/terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh	find -newer	1	runtime-fact	CK-374 find -newer "$MARK"
 .claude/skills/upstream-version-watch/rust/runtime/checks/classify_checks.rs	std::time::SystemTime::now()	1	record-only	CK-448 SystemTime::now→as_nanos
 .claude/skills/upstream-version-watch/rust/runtime/checks/contract_checks.rs	std::time::SystemTime::now()	1	record-only	CKG-021 SystemTime::now→nanos 계약 시험 scratch 폴더 이름 유일성
 .claude/skills/upstream-version-watch/rust/runtime/checks/layout_checks.rs	Instant::now()	2	runtime-fact	CK-452 Instant::now+Duration::from_secs(10) deadline

@@ -303,7 +303,7 @@ fn engines(host: &Host, assets: &Assets, t: &mut Tally) {
         }
     }
     // Content equality does not prove the copy runs where it is installed (2026-09-01: a placement split); run it there.
-    for name in ["easy-vllm-bb-eta", "easy-vllm-bb-collect", "easy-vllm-bb-events", "easy-vllm-bb-lifecycle", "easy-vllm-bb-regen-envelope"] {
+    for name in DEPLOYED_EXEC {
         let d = host.p(&format!("{}/{name}", units::BIN));
         let id = format!("deployed_exec_{name}");
         let exec = std::fs::metadata(&d).map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0).unwrap_or(false);
@@ -319,6 +319,10 @@ fn engines(host: &Host, assets: &Assets, t: &mut Tally) {
         }
     }
 }
+
+/// The installed ELF copies whose `--self-test` is run where they are installed, from `/` with no launcher.
+pub const DEPLOYED_EXEC: [&str; 5] =
+    ["easy-vllm-bb-eta", "easy-vllm-bb-collect", "easy-vllm-bb-events", "easy-vllm-bb-lifecycle", "easy-vllm-bb-regen-envelope"];
 
 /// Starts `bash <script>` with a `docker` that answers nothing and `BB_DRY_RUN=1`, waits 2 s, sends SIGTERM and gives it
 /// 2.5 s to end.

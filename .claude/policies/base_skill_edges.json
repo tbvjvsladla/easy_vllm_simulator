@@ -124,9 +124,9 @@
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh",
+      "callee": "terraforming_node/rust/src/hostsafety/verify.rs",
       "phase": "verification_plane",
-      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
+      "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사) — c4 K6: 옛 verify_node_blackbox.sh 증거(C7, 그 경로는 bb_host verify 런처)"
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
@@ -388,9 +388,9 @@
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh",
+      "callee": "terraforming_node/rust/src/hostsafety/verify.rs",
       "phase": "verification_plane",
-      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
+      "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사) — c4 K6: 옛 verify_node_blackbox.sh 증거(C7)"
     },
     {
       "caller": ".claude/policies/registry.yaml",
