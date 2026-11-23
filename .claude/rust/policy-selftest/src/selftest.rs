@@ -1,18 +1,24 @@
-//! `runtime_selftest.py` `main()`: `--tripwires-only` (pre-commit) and the full regression suite.
-use crate::argp::{self, Kind as K, Opt};
+//! `runtime_selftest.sh`: `--tripwires-only` (pre-commit) and the full regression suite.
 use crate::tripwires;
+use clap::{Arg, ArgAction, Command};
 use std::path::Path;
 
-pub const USAGE: &str = "usage: runtime_selftest.sh [-h] [--tripwires-only]\n";
+fn command() -> Command {
+    Command::new("runtime_selftest.sh").about(include_str!("runtime_selftest_help.txt").trim_end()).args_override_self(true).arg(
+        Arg::new("tripwires_only").long("tripwires-only").action(ArgAction::SetTrue).help(
+            "run only the pre-commit tripwires (backup artifacts / tracked digest rewrite / retired-mechanism prose / \
+             duplicate certificates / deployed-artifact PII / revived antipatterns / root-surface registry / \
+             branch-constitution layering / base-to-skill edge closed list); 1s budget, diagnostics on stderr",
+        ),
+    )
+}
 
 pub fn main(argv: &[String], repo: &Path) -> i32 {
-    let opts = [Opt { long: "--tripwires-only", kind: K::Flag }];
-    let help = format!("{USAGE}{}", include_str!("runtime_selftest_help.txt"));
-    let a = match argp::parse(argv, &opts, "runtime_selftest.sh", USAGE, &help) {
+    let a = match crate::parse(command(), argv) {
         Ok(a) => a,
-        Err(e) => return argp::finish(e),
+        Err(code) => return code,
     };
-    if a.flag("--tripwires-only") {
+    if a.get_flag("tripwires_only") {
         return tripwires::run_tripwires(repo, repo);
     }
     crate::suite::run(repo)

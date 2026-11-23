@@ -3,7 +3,6 @@
 //! `constitution_lint.py`. No Python is started; git, node (wiki-desk TS scanner) and bash children are the
 //! originals' own.
 pub mod antipattern;
-pub mod argp;
 pub mod certkey;
 pub mod constitution_lint;
 pub mod gitx;
@@ -44,6 +43,23 @@ pub fn repo_root() -> PathBuf {
         }
     }
     PathBuf::from(".")
+}
+
+/// Parse `argv` (without the program name) with `cmd`. Help is printed on stdout (`Err(0)`); a usage error is clap's
+/// message on stderr (`Err(2)`).
+pub fn parse(cmd: clap::Command, argv: &[String]) -> Result<clap::ArgMatches, i32> {
+    let name = cmd.get_name().to_string();
+    match cmd.try_get_matches_from(std::iter::once(name.as_str()).chain(argv.iter().map(String::as_str))) {
+        Ok(m) => Ok(m),
+        Err(e) if !e.use_stderr() => {
+            print!("{}", e.render());
+            Err(0)
+        }
+        Err(e) => {
+            eprint!("{}", e.render());
+            Err(2)
+        }
+    }
 }
 
 pub fn args() -> Vec<String> {

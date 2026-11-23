@@ -653,20 +653,20 @@ pub fn self_test(repo: &str) -> i32 {
     }
 }
 
-pub const USAGE: &str = "usage: antipattern_scan.sh [-h] [--root ROOT] [--inventory OUT.jsonl]
-                           [--tripwire] [--files [FILES ...]] [--self-test]
-";
-pub const HELP_TAIL: &str = "
-하네스 안티패턴 인벤토리 + 제거 tripwire
-
-options:
-  -h, --help            show this help message and exit
-  --root ROOT
-  --inventory OUT.jsonl
-  --tripwire
-  --files [FILES ...]
-  --self-test
-";
+/// The command line: one of `--self-test`, `--tripwire`, `--inventory OUT` (in that order of precedence), with
+/// `--root` (default `.`) and `--files [FILES ...]` (absent = the staged or harness files; present without a value =
+/// an empty list).
+fn command() -> clap::Command {
+    use clap::{Arg, ArgAction, Command};
+    Command::new("antipattern_scan.sh")
+        .about("하네스 안티패턴 인벤토리 + 제거 tripwire")
+        .args_override_self(true)
+        .arg(Arg::new("root").long("root").value_name("ROOT"))
+        .arg(Arg::new("inventory").long("inventory").value_name("OUT.jsonl"))
+        .arg(Arg::new("tripwire").long("tripwire").action(ArgAction::SetTrue))
+        .arg(Arg::new("files").long("files").value_name("FILES").num_args(0..))
+        .arg(Arg::new("self_test").long("self-test").action(ArgAction::SetTrue))
+}
 
 /// The `--tripwire` branch of `main()`: (exit code, stderr text).
 pub fn tripwire_run(root: &str, files: Option<Vec<String>>) -> (i32, String) {
@@ -697,30 +697,22 @@ pub fn tripwire_cli(root: &str) -> (i32, String) {
 
 /// `main()` of the original; returns the exit code.
 pub fn main(argv: &[String], repo: &str) -> i32 {
-    use crate::argp::{self, Kind as K, Opt};
-    let opts = [
-        Opt { long: "--root", kind: K::Value },
-        Opt { long: "--inventory", kind: K::Value },
-        Opt { long: "--tripwire", kind: K::Flag },
-        Opt { long: "--files", kind: K::Star },
-        Opt { long: "--self-test", kind: K::Flag },
-    ];
-    let help = format!("{USAGE}{HELP_TAIL}");
-    let a = match argp::parse(argv, &opts, "antipattern_scan.sh", USAGE, &help) {
+    let mut cmd = command();
+    let a = match crate::parse(cmd.clone(), argv) {
         Ok(a) => a,
-        Err(e) => return argp::finish(e),
+        Err(code) => return code,
     };
-    let root = a.value("--root").unwrap_or(".").to_string();
-    let files = a.list("--files").cloned();
-    if a.flag("--self-test") {
+    let root = a.get_one::<String>("root").map_or(".", String::as_str).to_string();
+    let files: Option<Vec<String>> = a.get_many::<String>("files").map(|v| v.cloned().collect());
+    if a.get_flag("self_test") {
         return self_test(repo);
     }
-    if a.flag("--tripwire") {
+    if a.get_flag("tripwire") {
         let (rc, err) = tripwire_run(&root, files);
         eprint!("{err}");
         return rc;
     }
-    if let Some(out_path) = a.value("--inventory") {
+    if let Some(out_path) = a.get_one::<String>("inventory") {
         let hits = match inventory(&root, files) {
             Ok(h) => h,
             Err(e) => {
@@ -752,6 +744,6 @@ pub fn main(argv: &[String], repo: &str) -> i32 {
         }
         return RC_OK;
     }
-    print!("{help}");
+    print!("{}", cmd.render_help());
     RC_ARGS
 }

@@ -410,26 +410,26 @@ pub fn self_test() -> i32 {
     EXIT_OK
 }
 
-pub const USAGE: &str = "usage: constitution_lint.sh [-h] [--repo REPO] [--format {json,text}]
-                            [--self-test]
-";
+fn command() -> clap::Command {
+    use clap::builder::PossibleValuesParser;
+    use clap::{Arg, ArgAction, Command};
+    Command::new("constitution_lint.sh")
+        .about(include_str!("constitution_lint_help.txt").trim())
+        .args_override_self(true)
+        .arg(Arg::new("repo").long("repo").value_name("REPO").help("repository root (default: the working directory)"))
+        .arg(Arg::new("format").long("format").value_name("FORMAT").value_parser(PossibleValuesParser::new(["json", "text"])))
+        .arg(Arg::new("self_test").long("self-test").action(ArgAction::SetTrue).help("run the built-in self-test and exit"))
+}
 
 pub fn main(argv: &[String]) -> i32 {
-    use crate::argp::{self, Kind as K, Opt};
-    let opts = [
-        Opt { long: "--repo", kind: K::Value },
-        Opt { long: "--format", kind: K::Choice(&["json", "text"]) },
-        Opt { long: "--self-test", kind: K::Flag },
-    ];
-    let help = format!("{USAGE}{}", include_str!("constitution_lint_help.txt"));
-    let a = match argp::parse(argv, &opts, "constitution_lint.sh", USAGE, &help) {
+    let a = match crate::parse(command(), argv) {
         Ok(a) => a,
-        Err(e) => return argp::finish(e),
+        Err(code) => return code,
     };
-    if a.flag("--self-test") {
+    if a.get_flag("self_test") {
         return self_test();
     }
-    let repo = a.value("--repo").unwrap_or(".");
+    let repo = a.get_one::<String>("repo").map_or(".", String::as_str);
     let root = std::fs::canonicalize(repo).unwrap_or_else(|_| std::env::current_dir().unwrap_or_default().join(repo));
     let root_s = root.to_string_lossy().into_owned();
     if !root.join("CLAUDE.md").is_file() {
@@ -437,7 +437,7 @@ pub fn main(argv: &[String]) -> i32 {
         return EXIT_UNREADABLE;
     }
     let res = lint(&root_s);
-    if a.value("--format") == Some("json") {
+    if a.get_one::<String>("format").is_some_and(|f| f == "json") {
         println!("{}", json::pretty(&to_value(&res)));
     } else {
         println!("{}", render(&res));
