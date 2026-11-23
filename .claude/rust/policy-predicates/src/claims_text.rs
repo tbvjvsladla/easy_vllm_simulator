@@ -165,45 +165,42 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C7() -> R {
 
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C9() -> R {
     let rel = ".claude/skills/terraforming_node/scripts/node_blackbox/purge_host_safety.sh";
-    let src = read(rel)?;
-    req(src.contains("APPLY=0;") || search("(?m)^APPLY=0\\b", &src).is_some(), "--apply must default to off (APPLY=0)")?;
-    req(search("run\\(\\)\\{\\s*\\n\\s*if \\[ \"\\$APPLY\" = \"1\" \\]", &src).is_some(), "the destructive wrapper run() must execute only under --apply")?;
-    req(src.contains("say \"FAIL: --apply 는 root 필요"), "--apply must refuse to proceed as non-root")?;
-    for line in splitlines(&src) {
-        let stripped = strip(line);
-        if stripped.starts_with('#') {
-            continue;
-        }
-        req(!stripped.contains("install_node_blackbox.sh") && !stripped.contains("install_host_safety.sh"), "the purger must never invoke an installer — purge and install stay separate scripts")?;
-    }
-    req(src.contains("if [ \"$_rc\" -ne 0 ]; then say \"   ✗ 실패(rc=$_rc): $*\"; FAIL=1; fi"), "run() must propagate a non-zero rc into the single FAIL verdict")?;
-    req(src.contains("if [ \"$FAIL\" = \"0\" ]; then say \"PURGE PASS") && src.contains("exit \"$FAIL\""), "the summary verdict and the exit code must both be derived from FAIL")?;
-    let invocation = re("(?:^|[;&|(]|\\$\\(|\\bthen\\b|\\belse\\b|\\bdo\\b)\\s*(?:pkill|pgrep)\\b");
-    for line in splitlines(&src) {
-        if strip(line).starts_with('#') {
-            continue;
-        }
-        req(!invocation.is_match(line).unwrap_or(false), "blanket process-name matching is forbidden on executable lines (2026-08-02 false positive)")?;
-    }
-    req(src.contains("awk '$2 ~ /(^|\\/)bash$/ && $3 ~ /(^|\\/)mem_watchdog\\.sh$/ {print $1}'"), "wd_pids must resolve PIDs by argv field anchors, not by a whole-line substring match")?;
-    req(src.contains("for _i in 0 1 2 3 4 5; do"), "the disappearance probe must sample t=0..5 — six checkpoints for a 5s horizon")?;
-    req(src.contains("[ \"$_i\" = \"0\" ] || sleep 1"), "the first probe must precede any sleep and the last must FOLLOW the 5th sleep (the old check→sleep order wasted the final second: real horizon 4s, not 5s)")?;
-    req(src.contains("kill -0 \"$p\" 2>/dev/null || { _gone=1; break; }"), "disappearance must be observed with kill -0, not inferred from the kill rc")?;
-    req(src.contains("case \"$(ps -o stat= -p \"$p\" 2>/dev/null)\" in Z*) _gone=1; break ;; esac"), "a zombie must count as gone — kill -0 succeeds on zombies (H83)")?;
-    let gone_ok = index(&src, "if [ \"$_gone\" = \"1\" ]; then say \"   ✓ PID $p 종료 확인\"")?;
-    let gone_bad = index_from(&src, "✗ PID $p 가 kill 후에도 살아 있다", gone_ok)?;
-    req(gone_ok < gone_bad && gone_bad < index_from(&src, "FAIL=1", gone_bad)?, "a survivor must raise FAIL; the ✓ line must be reachable only from _gone=1")?;
-    req(!src.contains("    run kill \"$p\""), "the pre-repair `run kill` (rc-based verdict, no disappearance check) must not return")?;
-    req(src.contains("_st=\"$(dpkg-query -W -f='${Status}' \"$1\" 2>/dev/null)\""), "package removal must be re-read from dpkg-query, not trusted from the apt-get rc")?;
-    req(src.contains("*\"install ok installed\"*) say \"   ✗ 패키지 잔존: $1 (status=$_st)\"; FAIL=1 ;;"), "a still-installed package must raise FAIL")?;
-    req(src.contains("_v=\"$(sysctl -n \"$1\" 2>/dev/null)\""), "sysctl revert must be re-read from the live key, not trusted from the `sysctl -w` rc")?;
-    req(src.contains("if [ -z \"$_v\" ]; then say \"   ✗ $1 을 읽지 못했다 — 되돌림 여부를 **판정할 수 없다**\"; FAIL=1"), "an unreadable sysctl key must be undecidable (FAIL), never reported as reverted")?;
-    req(src.contains("GRUB_BAK=/boot/grub/grub.cfg.easy-vllm-purge-backup"), "the GRUB backup path must be fixed")?;
-    req(src.contains("cmp -s /boot/grub/grub.cfg \"$GRUB_BAK\""), "the GRUB backup must be byte-verified against the CURRENT grub.cfg, not merely created")?;
-    req(src.contains("if [ \"$GRUB_OK\" != \"1\" ]; then"), "GRUB regeneration must be skipped when no verified backup was secured")?;
-    let (bak_idx, regen_idx) = (index(&src, "GRUB_BAK=/boot/grub")?, index(&src, "GRUB 재생성 (crashkernel")?);
+    hs_launcher(rel, "purge")?;
+    let cli = read(".claude/skills/terraforming_node/rust/src/hostsafety.rs")?;
+    let purge_cli = &cli[index(&cli, "Command::new(\"purge\")")?..];
+    req(purge_cli.contains("Arg::new(\"apply\").long(\"apply\").action(ArgAction::SetTrue)"), "--apply must default to off (dry-run)")?;
+    let src = hs_rs("purge.rs")?;
+    let common = hs_rs("common.rs")?;
+    req(common.contains("if !self.apply {\n            println!(\"            (dry-run) {what}\");\n            return true;\n        }"), "the destructive step wrapper must execute only under --apply")?;
+    req(src.contains("if ctx.apply && !ctx.host.privileged() {") && hs_rs("host.rs")?.contains("libc::geteuid() == 0"), "--apply must refuse to proceed as non-root")?;
+    req(!src.contains("install_node_blackbox") && !src.contains("install_host_safety") && !src.contains("install::"), "the purger must never invoke an installer — purge and install stay separate programs")?;
+    req(common.contains("self.say(format!(\"   ✗ 실패({e}): {what}\"));\n                self.fail = true;"), "a failed step must propagate into the single FAIL verdict")?;
+    req(src.contains("ctx.say(\"PURGE FAIL — 위 ✗ 항목 확인\");\n        2") && src.contains("ctx.say(\"PURGE PASS — 잔재 0\");\n        0"), "the summary verdict and the exit code must both be derived from FAIL")?;
+    req(!src.contains("\"pkill\"") && !src.contains("\"pgrep\""), "blanket process-name matching is forbidden (2026-08-02 false positive)")?;
+    let units = hs_rs("units.rs")?;
+    req(src.contains("units::narrow_memwatch_pids(&host.p(\"/proc\"))") && units.contains("pub const NARROW_MEMWATCH_ARGV: (&str, &str) = (\"bash\", \"mem_watchdog.sh\");"), "wd_pids must resolve PIDs by argv field anchors, not by a whole-line substring match")?;
+    req(src.contains("for i in 0..=5 {") && src.contains("if i > 0 {\n                std::thread::sleep(std::time::Duration::from_secs(1));"), "the disappearance probe must sample t=0..5 — six checkpoints for a 5s horizon, the first before any sleep")?;
+    req(src.contains("libc::kill(pid, 0) } != 0"), "disappearance must be observed with kill -0, not inferred from the kill rc")?;
+    req(src.contains("starts_with('Z')"), "a zombie must count as gone — kill -0 succeeds on zombies (H83)")?;
+    let (gone_ok, gone_bad) = (index(&src, "✓ PID {pid} 종료 확인")?, index(&src, "✗ PID {pid} 가 kill 후에도 살아 있다")?);
+    req(gone_ok < gone_bad && gone_bad < index_from(&src, "ctx.fail = true;", gone_bad)?, "a survivor must raise FAIL; the ✓ line must be reachable only from a observed disappearance")?;
+    req(src.contains("[\"dpkg-query\", \"-W\", \"-f=${Status}\", pkg]") && src.contains("✗ 패키지 잔존"), "package removal must be re-read from dpkg-query, not trusted from the apt-get rc")?;
+    req(src.contains("[\"sysctl\", \"-n\", key]") && src.contains("되돌림 여부를 **판정할 수 없다**"), "sysctl revert must be re-read from the live key; an unreadable key is undecidable (FAIL)")?;
+    req(src.contains("pub const GRUB_BAK: &str = \"/boot/grub/grub.cfg.easy-vllm-purge-backup\";"), "the GRUB backup path must be fixed")?;
+    req(src.contains("cur.ok() == bak"), "the GRUB backup must be byte-verified against the CURRENT grub.cfg, not merely created")?;
+    req(src.contains("if !grub_ok {"), "GRUB regeneration must be skipped when no verified backup was secured")?;
+    let (bak_idx, regen_idx) = (index(&src, "let mut grub_ok = true;")?, index(&src, "GRUB 재생성 (crashkernel")?);
     req(bak_idx < regen_idx, "the backup must be taken before regeneration, in source order")?;
-    req(src.contains("if [ ! -r /boot/grub/grub.cfg ]; then") && src.contains("crashkernel 잔재를 **판정할 수 없다**"), "an unreadable grub.cfg must be reported as undecidable (FAIL), never as clean")?;
+    req(src.contains("crashkernel 잔재를 **판정할 수 없다**"), "an unreadable grub.cfg must be reported as undecidable (FAIL), never as clean")?;
+    hs_cases(&[
+        "a_purge_dry_run_changes_nothing",
+        "the_seed_gate_refuses_before_any_step_and_apply_needs_privilege",
+        "purge_apply_removes_and_rereads_every_result",
+        "failing_package_and_sysctl_steps_fold_into_fail",
+        "a_stale_backup_with_a_failed_copy_never_regenerates_grub",
+        "an_unreadable_grub_cfg_is_undecidable",
+        "purge_ends_narrow_watchdogs_by_argv_anchor_and_spares_a_decoy",
+    ])?;
 
     let root = repo_root();
     let script = root.join(rel).to_string_lossy().into_owned();

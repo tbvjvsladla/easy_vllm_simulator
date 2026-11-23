@@ -317,19 +317,29 @@
           ]
         },
         {
-          "path": ".claude/skills/terraforming_node/scripts/node_blackbox/purge_host_safety.sh",
+          "path": ".claude/skills/terraforming_node/rust/src/hostsafety/purge.rs",
           "supports": [
             "HOST_SAFETY_LAYERED_DEFENSE.C9"
           ],
           "assertion_ids": [
-            "APPLY",
             "GRUB_BAK",
-            "REQUIRE_SEED",
-            "_gone",
+            "gone",
             "run",
             "verify_pkg_absent",
             "verify_sysctl",
             "wd_pids"
+          ]
+        },
+        {
+          "path": ".claude/skills/terraforming_node/rust/checks/host_safety_contract.rs",
+          "supports": [
+            "HOST_SAFETY_LAYERED_DEFENSE.C9"
+          ],
+          "assertion_ids": [
+            "a_purge_dry_run_changes_nothing",
+            "the_seed_gate_refuses_before_any_step_and_apply_needs_privilege",
+            "a_stale_backup_with_a_failed_copy_never_regenerates_grub",
+            "purge_ends_narrow_watchdogs_by_argv_anchor_and_spares_a_decoy"
           ]
         },
         {
