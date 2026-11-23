@@ -396,4 +396,3 @@ rm -f "$ROOT/docs/_evidence"; mv "$ROOT/elsewhere/_evidence" "$ROOT/docs/_eviden
 mv "$ROOT/docs/plan" "$ROOT/elsewhere/plan"; ln -s ../elsewhere/plan "$ROOT/docs/plan"
 st sym_plan_dir init "${R[@]}" --topic symp --task-class harness_change --generated-utc 2026-01-01T08:00:00Z --identity-json identity.json
 rm -f "$ROOT/docs/plan"; mv "$ROOT/elsewhere/plan" "$ROOT/docs/plan"
-st done_tree finalize "${R[@]}" --topic nar

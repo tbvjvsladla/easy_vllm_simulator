@@ -33,6 +33,11 @@ path = "checks/contract_checks.rs"
 name = "caller_contract"
 path = "checks/caller_contract.rs"
 
+# Where verify applies the runtime tier (evs-rust-261122 c10-policy-gate-defects).
+[[test]]
+name = "runtime_tier_contract"
+path = "checks/runtime_tier_contract.rs"
+
 [dependencies]
 # Python-compatible JSON values, repr, str semantics and the Draft-07-subset schema engine (local path dependency).
 agent-runtime-support = { path = "../runtime-support" }

@@ -2131,6 +2131,12 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         if !runtime_ok {
             rs.add("PRE_RUNTIME_NOT_HEALTHY", "no valid capacity_rejection substitute (rejected != true, or gate_evidence missing/unresolvable)");
         }
+    } else if task_class == "harness_change" && runtime.is_none() && !is_true(get(&conditions, "actual_trial")) {
+        runtime_ok = true;
+        rs.add(
+            "RUNTIME_TIER_NOT_APPLICABLE",
+            "서빙하지 않은 harness_change(runtime 블록 없음 · conditions.actual_trial 아님)라 runtime tier 를 판정하지 않았다. 이하 상태는 라이브 서비스를 주장하지 않는다",
+        );
     } else {
         let rt = runtime.as_ref().filter(|r| r.is_truthy());
         let containers = rt.map(|r| list_of(get(r, "containers"))).unwrap_or_default();
