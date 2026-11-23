@@ -1,7 +1,6 @@
-//! Rust port of `.claude/policies/runtime/doc_naming.py` — the naming SSOT shim (implementation in neither place
-//! here). Prose names: `node .claude/skills/wiki-desk/src/doc_naming.ts <fn> '<JSON args>'` and `--patterns`, exactly
-//! as the Python shim called them. Bench names: the adversarial-benchmark Rust owner through its
-//! `bench_reporting_api.sh evaluate-jsonl` transport (the same owner `doc_naming_native.py` reached). Owner absent =
+//! The naming SSOT shim (`doc_naming.sh`; implementation in neither place here). Prose names:
+//! `node .claude/skills/wiki-desk/src/doc_naming.ts <fn> '<JSON args>'` and `--patterns`. Bench names: the
+//! adversarial-benchmark Rust owner through its `bench_reporting_api.sh evaluate-jsonl` transport. Owner absent =
 //! fail loud; there is no local fallback implementation.
 
 use std::path::{Path, PathBuf};
@@ -101,7 +100,6 @@ fn text(v: Option<&Value>) -> Option<String> {
 impl DocNaming {
     /// Load the shim for repository `repo` (the import-time work of the Python module).
     pub fn load(repo: &Path) -> Result<DocNaming, NamingError> {
-        let bench_py = repo.join(".claude/skills/adversarial-benchmark/scripts/doc_naming_native.py");
         let bench_launcher = std::env::var_os("BENCH_REPORTING_API_LAUNCHER")
             .map(PathBuf::from)
             .unwrap_or_else(|| repo.join(".claude/skills/adversarial-benchmark/scripts/bench_reporting_api.sh"));
@@ -110,7 +108,7 @@ impl DocNaming {
                 "ImportError".into(),
                 format!(
                     "doc_naming: bench naming SSOT missing at {} -- this shim re-exports it and must not substitute its own copy (plan_26090410 P0.5b)",
-                    if bench_py.is_file() { bench_launcher.display().to_string() } else { bench_py.display().to_string() }
+                    bench_launcher.display()
                 ),
             ));
         }
@@ -442,7 +440,7 @@ pub fn main_cli(argv: &[String]) -> (String, String, i32) {
     }
     let dn = match DocNaming::load(&repo) {
         Ok(d) => d,
-        Err(x) => return (String::new(), format!("Traceback (most recent call last):\n{}: {}\n", x.class(), x.message()), 1),
+        Err(x) => return (String::new(), format!("doc_naming: cannot load the naming sources: {}: {}\n", x.class(), x.message()), 1),
     };
     let prog = crate::argp::prog_name(&argv0, "doc_naming.sh");
     let help = HELP.replace("{prog}", &prog);
@@ -460,7 +458,7 @@ pub fn main_cli(argv: &[String]) -> (String, String, i32) {
     if level.values.flag("self_test") {
         return match self_test(&dn) {
             Ok(()) => ("[doc_naming shim] self-test PASS\n".into(), String::new(), 0),
-            Err(t) => (String::new(), format!("Traceback (most recent call last):\n{t}\n"), 1),
+            Err(t) => (String::new(), format!("doc_naming: self-test failed: {t}\n"), 1),
         };
     }
     (String::new(), help, 2)

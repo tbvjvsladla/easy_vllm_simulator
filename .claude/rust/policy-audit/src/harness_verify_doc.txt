@@ -14,7 +14,7 @@ No clock (user decision h20, 2026-11-19): neither this gate nor the validator re
 whenever they run.
 
 Usage:
-    python3 .claude/policies/runtime/harness_verify.py
+    bash .claude/policies/runtime/harness_verify.sh
         [--registry PATH] [--schema PATH] [--claim-bindings PATH] [--repo-root PATH]
 
 Exit codes:

@@ -1455,12 +1455,8 @@ fn authorize_experimental(sch: &Schemas, mode: &str, action: &str, manifest_arg:
             }
         }
     }
-    let root_fd = open_dir(repo_root).map_err(|e| {
-        format!(
-            "Traceback (most recent call last):\n{}",
-            fsx::os_error_text(e, &repo_root.to_string_lossy())
-        )
-    })?;
+    let root_fd = open_dir(repo_root)
+        .map_err(|e| format!("cannot open the repository root: {}", fsx::os_error_text(e, &repo_root.to_string_lossy())))?;
     let manifest_dir = resolve_lenient(Path::new(&pytext::pure_path_str(manifest_arg))).parent().map(Path::to_path_buf).unwrap_or_default();
     let r = resolve_and_stat_evidence(&root_fd, repo_root, &manifest_dir, &plan_path, false, true);
     drop(root_fd);

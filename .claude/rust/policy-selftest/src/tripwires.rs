@@ -1326,7 +1326,7 @@ pub fn router_bindings(root: &Path) -> R<()> {
 
 // ───────────────────────────────────────────── entry
 fn print_crash(text: &str) {
-    eprintln!("Traceback (most recent call last):\n  File \"runtime_selftest.py\", in run_tripwires\n{text}");
+    eprintln!("runtime_selftest: tripwire could not run: {text}");
 }
 
 /// `run_tripwires(root)`: the pre-commit entry. `repo` is where the scanner programs live (the original's

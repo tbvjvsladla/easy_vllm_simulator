@@ -87,11 +87,11 @@ Design (cycle2):
     punctuation-stripping into something that looks valid.
 
 Usage:
-    python3 policy_registry.sh verify [--registry <path>] [--schema <path>]
+    bash .claude/policies/runtime/policy_registry.sh verify [--registry <path>] [--schema <path>]
         [--claim-bindings <path>] [--repo-root <path>]
-    python3 policy_registry.sh check-removal --policy-id <ID>
+    bash .claude/policies/runtime/policy_registry.sh check-removal --policy-id <ID>
         [--registry <path>] [--schema <path>] [--claim-bindings <path>] [--repo-root <path>]
-    python3 policy_registry.sh --self-test
+    bash .claude/policies/runtime/policy_registry.sh --self-test
 
 --claim-bindings defaults to <repo-root>/.claude/policies/claim_bindings.json (repo-root-
 relative -- NOT this script's own fixed location, unlike --registry/--schema) -- see

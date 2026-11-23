@@ -11,7 +11,7 @@ pub const OK_EVIDENCE_PATH: &str = ".claude/rust/runtime-support/src/schema.rs";
 pub const OK_EVIDENCE_ID: &str = "validate_against_schema";
 
 fn fail(msg: String) -> i32 {
-    eprintln!("Traceback (most recent call last):\nRuntimeError: {msg}");
+    eprintln!("policy_registry: self-test failed: {msg}");
     1
 }
 

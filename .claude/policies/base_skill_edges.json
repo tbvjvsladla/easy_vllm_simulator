@@ -772,12 +772,6 @@
     },
     {
       "caller": ".claude/rust/policy-gate/src/doc_naming.rs",
-      "callee": "adversarial-benchmark/scripts/doc_naming_native.py",
-      "phase": "runtime_operational",
-      "reason": "벤치 명명 SSOT 재수출 — 정본 모듈 객체를 그대로 다시 내보낸다(사본 ✗ · plan_26090410 P0.5b)"
-    },
-    {
-      "caller": ".claude/rust/policy-gate/src/doc_naming.rs",
       "callee": "wiki-desk/src/doc_naming.ts",
       "phase": "runtime_operational",
       "reason": "명명 SSOT shim — 산문 명명 정본(TS)을 subprocess 로 부르고 정규식 원문을 받는다(구현 복제 ✗ · plan_26101912 D6)"

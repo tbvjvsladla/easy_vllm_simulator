@@ -82,6 +82,20 @@ fn the_regression_suite_fails_closed_outside_a_checkout() {
     std::fs::copy(root().join(RUNTIME_REL), &launcher).unwrap();
     let out = launch(&launcher, "RUNTIME_SELFTEST_BIN", env!("CARGO_BIN_EXE_runtime_selftest"), &s.0, &[]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let err = text(&out.stderr);
+    assert!(err.lines().any(|l| l.starts_with("runtime_selftest: regression suite failed: ")), "{err}");
+    assert!(!err.contains("Traceback"), "{err}");
+}
+
+/// `constitution_lint.sh --help` is exit 0 and its usage line names the launcher.
+#[test]
+fn the_lint_help_names_its_launcher() {
+    let s = scratch("lint-help");
+    let out = launch(&root().join(LINT_REL), "CONSTITUTION_LINT_BIN", env!("CARGO_BIN_EXE_constitution_lint"), &s.0, &["--help"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let help = text(&out.stdout);
+    assert!(help.contains("  bash .claude/policies/runtime/constitution_lint.sh [--repo .]"), "{help}");
+    assert!(!help.contains("python3"), "{help}");
 }
 
 /// `antipattern_scan.sh --inventory`: a shell default past u64 is written as its digits, a trivial one is not listed,

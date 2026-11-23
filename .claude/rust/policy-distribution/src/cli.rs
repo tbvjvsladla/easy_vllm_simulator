@@ -141,7 +141,7 @@ pub fn main_with(argv: Vec<String>) -> i32 {
     let repo = repo_root(&argv0);
     let result = match verify(&repo) {
         Err(uncaught) => {
-            eprintln!("Traceback (most recent call last):\n  (native verify_distribution)\n{}", uncaught.0);
+            eprintln!("verify_distribution: verify failed: {}", uncaught.0);
             return 1;
         }
         Ok(v) => v,
@@ -152,7 +152,7 @@ pub fn main_with(argv: Vec<String>) -> i32 {
     if let Some(path) = json_out {
         if let Err(e) = std::fs::write(&path, format!("{text}\n")) {
             let pe = crate::pytext::os_error(&e, &path);
-            eprintln!("Traceback (most recent call last):\n  (native verify_distribution)\n{}: {}", pe.type_name, pe.message);
+            eprintln!("verify_distribution: cannot write --json-out: {}", pe.message);
             return 1;
         }
     }

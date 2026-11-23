@@ -100,13 +100,13 @@ pub fn completion_gate_main(argv: &[String]) -> Outcome {
     let env = Env { script: script_path(&argv0, "completion_gate.sh"), argv0: argv0.clone() };
     let sch = match Schemas::load(&env) {
         Ok(s) => s,
-        Err(e) => return fatal(format!("Traceback (most recent call last):\n  completion_gate: schema load failed: {e}")),
+        Err(e) => return fatal(format!("completion_gate: schema load failed: {e}")),
     };
     let prog = prog_name(&argv0, "completion_gate.sh");
     let args: Vec<String> = argv.iter().skip(1).cloned().collect();
     let finish = |r: Result<cg::Exit, String>| match r {
         Ok(e) => Outcome { stdout: e.stdout, stderr: String::new(), code: e.code },
-        Err(t) => fatal(format!("Traceback (most recent call last):\nRuntimeError: {t}")),
+        Err(t) => fatal(format!("completion_gate: {t}")),
     };
     let usage_error = |sub_prog: &str, message: &str| {
         let msg = format!("invalid command-line invocation: {message}");

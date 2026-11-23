@@ -364,7 +364,7 @@ pub fn render(r: &Lint) -> String {
 }
 
 fn fail(name: &str, got: &str) -> i32 {
-    eprintln!("Traceback (most recent call last):\nRuntimeError: [constitution_lint] self-test FAIL: {name} (got={got})");
+    eprintln!("constitution_lint: self-test failed: {name} (got={got})");
     1
 }
 

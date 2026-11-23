@@ -470,3 +470,28 @@ fn the_help_keeps_its_command_and_option_lines_and_names_no_digest() {
         assert!(removal.contains(line), "check-removal --help lacks {line:?}:\n{removal}");
     }
 }
+
+/// The usage examples of both programs' help name their launchers, never a Python interpreter.
+#[test]
+fn the_help_examples_name_the_launchers() {
+    let registry = help(&["--help"]);
+    // The description is reflowed to the terminal width: compare with whitespace runs collapsed.
+    let flat = registry.split_whitespace().collect::<Vec<_>>().join(" ");
+    for sub in ["verify", "check-removal", "--self-test"] {
+        let example = format!("bash .claude/policies/runtime/policy_registry.sh {sub}");
+        assert!(flat.contains(&example), "policy_registry --help lacks {example:?}:\n{registry}");
+    }
+    let out = Command::new("bash")
+        .arg(repo().join(".claude/policies/runtime/harness_verify.sh"))
+        .arg("--help")
+        .env("HARNESS_VERIFY_BIN", env!("CARGO_BIN_EXE_harness_verify"))
+        .env("COLUMNS", "80")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let hv = String::from_utf8(out.stdout).unwrap();
+    assert!(hv.contains("    bash .claude/policies/runtime/harness_verify.sh\n"), "{hv}");
+    for text in [&registry, &hv] {
+        assert!(!text.contains("python3"), "{text}");
+    }
+}

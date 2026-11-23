@@ -78,3 +78,29 @@ fn authorize_refuses_when_the_tripwires_fail_and_allows_when_they_pass() {
         assert_eq!(stdout.contains("TRIPWIRE_FAILED"), refusal, "{stdout}");
     }
 }
+
+/// `doc_naming.sh` in a tree without the bench naming launcher: exit 1, one stderr line that names the program, what
+/// failed and the launcher path it looked for; nothing on stdout.
+#[test]
+fn doc_naming_without_its_bench_owner_names_the_missing_launcher() {
+    let s = scratch("doc-naming");
+    let launcher = s.0.join(".claude/policies/runtime/doc_naming.sh");
+    std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    std::fs::copy(root().join(".claude/policies/runtime/doc_naming.sh"), &launcher).unwrap();
+    let out = Command::new("bash")
+        .arg(&launcher)
+        .env("DOC_NAMING_BIN", env!("CARGO_BIN_EXE_doc_naming"))
+        .env_remove("BENCH_REPORTING_API_LAUNCHER")
+        .current_dir(&s.0)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    let want = format!(
+        "doc_naming: cannot load the naming sources: ImportError: doc_naming: bench naming SSOT missing at {}",
+        s.0.join(".claude/skills/adversarial-benchmark/scripts/bench_reporting_api.sh").display()
+    );
+    assert!(err.starts_with(&want), "{err}");
+    assert!(!err.contains("Traceback"), "{err}");
+}

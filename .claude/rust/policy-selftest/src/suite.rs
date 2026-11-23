@@ -1235,7 +1235,7 @@ pub fn router_bindings_predicate() -> R<()> {
 }
 
 fn crash(msg: &str) -> i32 {
-    eprintln!("Traceback (most recent call last):\n  File \"runtime_selftest.py\", in main\n{msg}");
+    eprintln!("runtime_selftest: regression suite failed: {msg}");
     1
 }
 
@@ -1265,8 +1265,7 @@ pub fn run(repo: &Path) -> i32 {
     for (name, step) in steps {
         match step() {
             Ok(()) => {}
-            Err(Fail::Selftest(m)) => return crash(&format!("__main__.RuntimeSelftestFailure: {m}  [{name}]")),
-            Err(Fail::Crash(t)) => return crash(&format!("{t}  [{name}]")),
+            Err(Fail::Selftest(m)) | Err(Fail::Crash(m)) => return crash(&format!("{m}  [{name}]")),
         }
     }
     tw::announce_non_canonical(repo, "runtime_selftest");
@@ -1286,8 +1285,7 @@ pub fn run(repo: &Path) -> i32 {
     for step in repo_state {
         match step() {
             Ok(()) => {}
-            Err(Fail::Selftest(m)) => return crash(&format!("__main__.RuntimeSelftestFailure: {m}")),
-            Err(Fail::Crash(t)) => return crash(&t),
+            Err(Fail::Selftest(m)) | Err(Fail::Crash(m)) => return crash(&m),
         }
     }
     for w in tw::tripwire_executor_wiring(repo) {

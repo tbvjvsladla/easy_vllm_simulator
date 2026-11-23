@@ -103,7 +103,7 @@ pub fn self_test(ctx: &Ctx) -> Exit {
             Exit { code: 0, stdout: String::new() }
         }
         Err(m) => {
-            eprintln!("Traceback (most recent call last):\nRuntimeError: {m}");
+            eprintln!("evidence_publisher: self-test failed: {m}");
             Exit { code: 1, stdout: String::new() }
         }
     }
