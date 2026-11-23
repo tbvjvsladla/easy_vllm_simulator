@@ -217,17 +217,13 @@ fn ex(r: Res<impl Sized>) -> Option<String> {
     r.err().map(|e| msg(&e))
 }
 
-extern "C" {
-    fn utimes(path: *const std::os::raw::c_char, times: *const [i64; 4]) -> i32;
-}
 fn set_mtime(p: &Path, t: f64) {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
-    let sec = t.floor() as i64;
-    let usec = ((t - t.floor()) * 1e6) as i64;
-    let tv = [sec, usec, sec, usec];
+    let at = libc::timeval { tv_sec: t.floor() as libc::time_t, tv_usec: ((t - t.floor()) * 1e6) as libc::suseconds_t };
+    let tv = [at, at];
     unsafe {
-        utimes(c.as_ptr(), &tv);
+        libc::utimes(c.as_ptr(), tv.as_ptr());
     }
 }
 

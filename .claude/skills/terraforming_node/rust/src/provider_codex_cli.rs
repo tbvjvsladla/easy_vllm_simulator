@@ -573,13 +573,7 @@ pub fn parse_output(request: &PyValue, stdout: &str, stderr: &str, rc: i32, time
                                budget_outcome: Some("within_budget"), ..base() }))
 }
 
-extern "C" {
-    fn killpg(pgrp: i32, sig: i32) -> i32;
-    fn signal(signum: i32, handler: usize) -> usize;
-}
-const SIGINT: i32 = 2;
-const SIGKILL: i32 = 9;
-const SIGTERM: i32 = 15;
+use libc::{SIGINT, SIGKILL, SIGTERM};
 
 static CANCEL: AtomicI32 = AtomicI32::new(0);
 
@@ -589,7 +583,7 @@ extern "C" fn on_signal(signum: i32) {
 
 fn signal_group(pid: u32, sig: i32) {
     unsafe {
-        killpg(pid as i32, sig);
+        libc::killpg(pid as libc::pid_t, sig);
     }
 }
 
@@ -744,11 +738,12 @@ pub fn invoke_with(request: &PyValue, cfg: &Config) -> PyValue {
     };
     CANCEL.store(0, Ordering::SeqCst);
     let previous = unsafe {
-        [(SIGTERM, signal(SIGTERM, on_signal as *const () as usize)), (SIGINT, signal(SIGINT, on_signal as *const () as usize))]
+        let handler = on_signal as *const () as libc::sighandler_t;
+        [(SIGTERM, libc::signal(SIGTERM, handler)), (SIGINT, libc::signal(SIGINT, handler))]
     };
     let restore = || unsafe {
         for (n, p) in previous {
-            signal(n, p);
+            libc::signal(n, p);
         }
     };
     let (mut timed_out, mut cancelled, mut cancellation_signal) = (false, false, None);

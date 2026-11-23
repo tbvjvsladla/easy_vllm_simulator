@@ -16,6 +16,7 @@ role-contract = { path = "../../../rust/role-contract" }
 miniz_oxide = "0.9"
 crc32fast = "1"
 sha2 = "0.10"
+libc = "=0.2.191"
 
 [[bin]]
 name = "audit_session_ssh"

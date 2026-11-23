@@ -299,6 +299,7 @@ version = "0.1.0"
 dependencies = [
  "agent-runtime-support",
  "crc32fast",
+ "libc",
  "miniz_oxide",
  "role-contract",
  "sha2",

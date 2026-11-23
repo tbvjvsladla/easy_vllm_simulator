@@ -129,8 +129,5 @@ fn is_executable(p: &Path) -> bool {
     let Ok(c) = CString::new(p.as_os_str().as_bytes()) else {
         return false;
     };
-    extern "C" {
-        fn access(path: *const std::os::raw::c_char, mode: i32) -> i32;
-    }
-    unsafe { access(c.as_ptr(), 1) == 0 }
+    unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
 }

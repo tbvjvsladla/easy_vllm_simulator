@@ -273,16 +273,10 @@ pub struct GpuStream {
 pub const STALE_MULTIPLIER: i64 = 15;
 
 fn set_nonblocking(fd: i32) {
-    extern "C" {
-        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-    }
-    const F_GETFL: i32 = 3;
-    const F_SETFL: i32 = 4;
-    const O_NONBLOCK: i32 = 0o4000;
     unsafe {
-        let fl = fcntl(fd, F_GETFL);
+        let fl = libc::fcntl(fd, libc::F_GETFL);
         if fl >= 0 {
-            fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+            libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
         }
     }
 }
@@ -402,11 +396,8 @@ impl GpuStream {
     /// terminate, wait up to 3 s, then kill.
     pub fn close(&mut self) {
         if let Some(Src::Real { child, .. }) = self.proc_.as_mut() {
-            extern "C" {
-                fn kill(pid: i32, sig: i32) -> i32;
-            }
             unsafe {
-                kill(child.id() as i32, 15);
+                libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
             }
             let start = std::time::Instant::now();
             loop {
@@ -522,11 +513,8 @@ extern "C" fn on_sigint(_: i32) {
 }
 
 fn install_sigint() {
-    extern "C" {
-        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
-    }
     unsafe {
-        signal(2, on_sigint);
+        libc::signal(libc::SIGINT, on_sigint as *const () as libc::sighandler_t);
     }
 }
 

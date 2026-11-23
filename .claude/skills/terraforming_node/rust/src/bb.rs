@@ -231,10 +231,7 @@ pub fn join(a: &str, b: &str) -> String {
 }
 
 pub fn geteuid() -> u32 {
-    extern "C" {
-        fn geteuid() -> u32;
-    }
-    unsafe { geteuid() }
+    unsafe { libc::geteuid() }
 }
 
 fn exists(p: &str) -> bool {

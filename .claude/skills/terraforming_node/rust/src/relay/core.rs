@@ -186,12 +186,7 @@ pub fn load_ledger(path: &str) -> Res<V> {
     load_json_or_raise(path)
 }
 
-extern "C" {
-    fn flock(fd: i32, operation: i32) -> i32;
-}
-const LOCK_EX: i32 = 2;
-const LOCK_NB: i32 = 4;
-const LOCK_UN: i32 = 8;
+use libc::{flock, LOCK_EX, LOCK_NB, LOCK_UN};
 
 /// `state_lock(path)`: an exclusive `flock` on `<path>.lock` held while the returned guard lives.
 pub struct StateLock(std::fs::File);

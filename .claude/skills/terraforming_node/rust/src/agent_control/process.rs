@@ -119,10 +119,7 @@ pub fn spawn(argv: &[String], cwd: Option<&str>, new_session: bool) -> Result<Ch
     if new_session {
         unsafe {
             cmd.pre_exec(|| {
-                extern "C" {
-                    fn setsid() -> i32;
-                }
-                setsid();
+                libc::setsid();
                 Ok(())
             });
         }

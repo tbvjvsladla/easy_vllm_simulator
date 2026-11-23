@@ -219,13 +219,10 @@ struct Stat {
     last_err: String,
 }
 
-extern "C" {
-    fn strerror(errnum: i32) -> *const std::os::raw::c_char;
-}
 fn errno_text(e: &std::io::Error) -> String {
     match e.raw_os_error() {
         Some(n) => {
-            let msg = unsafe { std::ffi::CStr::from_ptr(strerror(n)) }
+            let msg = unsafe { std::ffi::CStr::from_ptr(libc::strerror(n)) }
                 .to_string_lossy()
                 .into_owned();
             format!("[Errno {n}] {msg}")
