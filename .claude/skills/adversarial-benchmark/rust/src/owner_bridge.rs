@@ -241,14 +241,8 @@ impl OwnerBridge {
     ) -> Result<PyValue, Raised> {
         match policy_publisher::report_measurement_config(text).0 {
             None => Ok(PyValue::None),
-            Some(table) => {
-                let json = table.dumps_unicode().map_err(|e| {
-                    bridge_error(&format!("measurement table is not JSON-safe: {e:?}"))
-                })?;
-                loads_text(&PyStr::new(&json.to_utf8().unwrap_or_default())).map_err(|e| {
-                    bridge_error(&format!("measurement table JSON reload failed: {e:?}"))
-                })
-            }
+            // c13: the publisher's table is a `serde_json::Value` now; cross to this package's PyValue by the bridge.
+            Some(table) => Ok(PyValue::from(&table)),
         }
     }
 
