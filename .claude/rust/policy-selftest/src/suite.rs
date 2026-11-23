@@ -1078,8 +1078,8 @@ pub fn deployed_pii_predicate(repo: &Path) -> R<()> {
 pub fn root_registry_predicate(repo: &Path) -> R<()> {
     let names = tw::root_names_of(&["a/b/c".into(), "x.md".into(), "campaigns/_template/t.json".into()]);
     require(names.into_iter().collect::<Vec<_>>() == ["a", "campaigns", "x.md"], || "root-name derivation must cut at the first path segment".into())?;
-    require(tw::fnmatch("config.camp1-20b-0180.yaml", "config.camp1-*.yaml"), || "tombstone globs must match the escaped campaign variants that caused the leak".into())?;
-    require(!tw::fnmatch("configs", "config*.yaml"), || "the tombstone glob must not swallow the tracked `configs/` directory".into())?;
+    require(tw::name_matches("config.camp1-20b-0180.yaml", "config.camp1-*.yaml"), || "tombstone globs must match the escaped campaign variants that caused the leak".into())?;
+    require(!tw::name_matches("configs", "config*.yaml"), || "the tombstone glob must not swallow the tracked `configs/` directory".into())?;
     if tw::is_canonical(repo) {
         let doc = tw::load_root_registry(repo)?;
         let mut names = std::collections::BTreeSet::new();

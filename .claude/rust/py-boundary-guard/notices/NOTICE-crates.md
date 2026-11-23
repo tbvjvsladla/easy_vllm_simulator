@@ -31,6 +31,11 @@
 | crypto-common | 0.1.7 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-gate, policy-predicates, policy-publisher, policy-selftest, terraforming |
 | digest | 0.10.7 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-gate, policy-predicates, policy-publisher, policy-selftest, terraforming |
 | errno | 0.3.14 | MIT OR Apache-2.0 | adversarial-benchmark, policy-predicates |
+| anstyle | 1.0.14 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, role-contract, terraforming, upstream-runtime |
+| clap | 4.6.7 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, role-contract, terraforming, upstream-runtime |
+| clap_builder | 4.6.7 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, role-contract, terraforming, upstream-runtime |
+| clap_lex | 1.1.1 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, role-contract, terraforming, upstream-runtime |
+| glob | 0.3.4 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-distribution, policy-predicates, policy-selftest, upstream-runtime |
 | fancy-regex | 0.19.2 | MIT | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-predicates, policy-selftest, upstream-runtime |
 | find-msvc-tools | 0.1.15 | MIT OR Apache-2.0 | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
 | generic-array | 0.14.7 | MIT | adversarial-benchmark, policy-audit, policy-gate, policy-predicates, policy-publisher, policy-selftest, terraforming |

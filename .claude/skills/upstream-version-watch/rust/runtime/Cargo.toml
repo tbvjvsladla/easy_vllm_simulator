@@ -229,6 +229,8 @@ fixture = []
 inherits = "release"
 
 [dependencies]
+# The `ld.so.conf` include patterns of the wheelhouse build.
+glob = "=0.3.4"
 fancy-regex = { version = "=0.19.2", default-features = false, features = ["std", "unicode", "perf"] }
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
 crc32fast = { version = "=1.5.3", default-features = false }

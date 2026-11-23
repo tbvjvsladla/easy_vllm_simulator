@@ -26,6 +26,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "anstyle"
+version = "1.0.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -88,6 +94,31 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "clap"
+version = "4.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa8876b300ab35ba921adea3dfd70157a46249b33f95c9084ae5709785478946"
+dependencies = [
+ "clap_builder",
+]
+
+[[package]]
+name = "clap_builder"
+version = "4.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec0797fb7aeb1406c84efac526901f7ec3ead2124f946b494e72879d4b54704d"
+dependencies = [
+ "anstyle",
+ "clap_lex",
+]
+
+[[package]]
+name = "clap_lex"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "core-foundation"
@@ -180,6 +211,12 @@ dependencies = [
  "libc",
  "wasi",
 ]
+
+[[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "hint-publisher"
@@ -306,6 +343,7 @@ version = "0.1.0"
 dependencies = [
  "agent-runtime-support",
  "fancy-regex",
+ "glob",
  "hint-publisher",
 ]
 
@@ -325,6 +363,7 @@ version = "0.1.0"
 dependencies = [
  "agent-runtime-support",
  "fancy-regex",
+ "glob",
  "hint-publisher",
  "libc",
  "num-bigint",
@@ -387,6 +426,7 @@ name = "role-contract"
 version = "0.1.0"
 dependencies = [
  "agent-runtime-support",
+ "clap",
 ]
 
 [[package]]
@@ -510,6 +550,7 @@ dependencies = [
  "agent-runtime-support",
  "crc32fast",
  "fancy-regex",
+ "glob",
  "hint-publisher",
  "libc",
  "miniz_oxide",

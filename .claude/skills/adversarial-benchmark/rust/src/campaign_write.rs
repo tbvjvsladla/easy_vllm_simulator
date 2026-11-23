@@ -3528,52 +3528,12 @@ fn op_lifecycle(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 
 // ── --residue-scan ───────────────────────────────────────────────────────────────────────────
 
-/// `fnmatch.fnmatch(name, pattern)` on POSIX (case-sensitive): `*`, `?`, `[seq]`, `[!seq]`.
-fn fnmatch(name: &str, pattern: &str) -> bool {
-    fn go(n: &[char], p: &[char]) -> bool {
-        match p.first() {
-            None => n.is_empty(),
-            Some('*') => (0..=n.len()).any(|k| go(&n[k..], &p[1..])),
-            Some('?') => !n.is_empty() && go(&n[1..], &p[1..]),
-            Some('[') => {
-                let mut i = 1;
-                if p.get(i) == Some(&'!') {
-                    i += 1;
-                }
-                if p.get(i) == Some(&']') {
-                    i += 1;
-                }
-                while i < p.len() && p[i] != ']' {
-                    i += 1;
-                }
-                if i >= p.len() {
-                    return !n.is_empty() && n[0] == '[' && go(&n[1..], &p[1..]);
-                }
-                if n.is_empty() {
-                    return false;
-                }
-                let (negate, body) = match p[1] {
-                    '!' => (true, &p[2..i]),
-                    _ => (false, &p[1..i]),
-                };
-                let mut hit = false;
-                let mut k = 0;
-                while k < body.len() {
-                    if k + 2 < body.len() && body[k + 1] == '-' {
-                        hit |= body[k] <= n[0] && n[0] <= body[k + 2];
-                        k += 3;
-                    } else {
-                        hit |= body[k] == n[0];
-                        k += 1;
-                    }
-                }
-                hit != negate && go(&n[1..], &p[i + 1..])
-            }
-            Some(c) => !n.is_empty() && n[0] == *c && go(&n[1..], &p[1..]),
-        }
-    }
-    let (n, p): (Vec<char>, Vec<char>) = (name.chars().collect(), pattern.chars().collect());
-    go(&n, &p)
+/// Whether a root entry name matches a tombstone pattern of the root registry (case-sensitive). A pattern that does not parse is a
+/// defect of the registry and stops the scan by name.
+fn matches_tombstone(name: &str, pattern: &str) -> bool {
+    glob::Pattern::new(pattern)
+        .unwrap_or_else(|error| panic!("tombstone pattern {pattern:?}: {error}"))
+        .matches(name)
 }
 
 fn residue_scan(ctx: &Ctx) -> PyDict {
@@ -3598,7 +3558,7 @@ fn residue_scan(ctx: &Ctx) -> PyDict {
     for name in children {
         if declared.contains(&name) {
             workspace.push(name);
-        } else if tombs.iter().any(|pat| fnmatch(&name, pat)) {
+        } else if tombs.iter().any(|pat| matches_tombstone(&name, pat)) {
             leak.push(name);
         } else {
             unclassified.push(name);

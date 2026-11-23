@@ -510,63 +510,12 @@ pub fn no_tracked_digest_rewrite(root: &Path) -> R<()> {
 }
 
 // ───────────────────────────────────────────── ③ retired prose
-fn fnmatch_star_suffix(name: &str, pattern: &str) -> bool {
-    fnmatch(name, pattern)
-}
-
-/// `fnmatch.fnmatch` (POSIX: case-sensitive) for `*`, `?`, `[seq]`, `[!seq]`.
-pub fn fnmatch(name: &str, pat: &str) -> bool {
-    let n: Vec<char> = name.chars().collect();
-    let p: Vec<char> = pat.chars().collect();
-    fn go(n: &[char], p: &[char]) -> bool {
-        if p.is_empty() {
-            return n.is_empty();
-        }
-        match p[0] {
-            '*' => (0..=n.len()).any(|k| go(&n[k..], &p[1..])),
-            '?' => !n.is_empty() && go(&n[1..], &p[1..]),
-            '[' => {
-                let mut j = 1;
-                let neg = j < p.len() && p[j] == '!';
-                if neg {
-                    j += 1;
-                }
-                let start = j;
-                if j < p.len() && p[j] == ']' {
-                    j += 1;
-                }
-                while j < p.len() && p[j] != ']' {
-                    j += 1;
-                }
-                if j >= p.len() {
-                    // no closing bracket: literal '['
-                    return !n.is_empty() && n[0] == '[' && go(&n[1..], &p[1..]);
-                }
-                if n.is_empty() {
-                    return false;
-                }
-                let set = &p[start..j];
-                let mut hit = false;
-                let mut k = 0;
-                while k < set.len() {
-                    if k + 2 < set.len() && set[k + 1] == '-' {
-                        if set[k] <= n[0] && n[0] <= set[k + 2] {
-                            hit = true;
-                        }
-                        k += 3;
-                    } else {
-                        if set[k] == n[0] {
-                            hit = true;
-                        }
-                        k += 1;
-                    }
-                }
-                hit != neg && go(&n[1..], &p[j + 1..])
-            }
-            c => !n.is_empty() && n[0] == c && go(&n[1..], &p[1..]),
-        }
-    }
-    go(&n, &p)
+/// Whether a file name matches a name pattern of the tombstone or index lists (`*` crosses `/`; case-sensitive). A pattern that
+/// does not parse is a defect of the list it came from and stops the check by name.
+pub fn name_matches(name: &str, pattern: &str) -> bool {
+    glob::Pattern::new(pattern)
+        .unwrap_or_else(|error| panic!("name pattern {pattern:?}: {error}"))
+        .matches(name)
 }
 
 fn drop_git_ignored(root: &Path, paths: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -602,7 +551,7 @@ pub fn walk_governing_files(root: &Path, pattern: &str) -> Vec<PathBuf> {
             let name = ent.file_name().to_string_lossy().into_owned();
             if p.is_dir() {
                 dirs.push((name, p));
-            } else if fnmatch_star_suffix(&name, pattern) {
+            } else if name_matches(&name, pattern) {
                 found.push(p);
             }
         }
@@ -927,7 +876,7 @@ pub fn root_surface_registry(root: &Path) -> R<()> {
             let Some(name) = dict_str(td, "name") else { continue };
             let retired = td.get("retired_utc").map(|v| str_of(v)).unwrap_or_else(|| "None".into());
             let succ = td.get("successor").map(|v| str_of(v)).unwrap_or_else(|| "None".into());
-            for n in index_roots.iter().filter(|n| fnmatch(n, &name)) {
+            for n in index_roots.iter().filter(|n| name_matches(n, &name)) {
                 tombstoned.push(format!("{n} (retired {retired} -> {succ})"));
             }
         }
@@ -967,7 +916,7 @@ pub fn common_layer_prose(root: &Path) -> Vec<PathBuf> {
                     .map(|e| e.path())
                     .filter(|p| {
                         let n = p.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-                        fnmatch(&n, "*.md") && !n.ends_with(".topology.md")
+                        name_matches(&n, "*.md") && !n.ends_with(".topology.md")
                     })
                     .collect()
             })

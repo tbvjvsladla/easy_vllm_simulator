@@ -46,6 +46,8 @@ name = "caller_contract"
 path = "checks/caller_contract.rs"
 
 [dependencies]
+# Name patterns of the tombstone and index lists.
+glob = "=0.3.4"
 # Python json.dumps writers, str semantics and the topology parity library (path dependencies, read-only).
 agent-runtime-support = { path = "../runtime-support" }
 role-contract = { path = "../role-contract" }

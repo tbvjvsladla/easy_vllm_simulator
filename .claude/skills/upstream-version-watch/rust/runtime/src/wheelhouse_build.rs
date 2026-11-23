@@ -364,7 +364,7 @@ fn ld_conf_dirs(src: &Source) -> Result<Vec<String>, Err> {
                     return Err(Err::Crash("IndexError: list index out of range".into()));
                 };
                 let pat = if pat.starts_with('/') { pat } else { join(&dirname(path), &pat) };
-                let hits: Vec<String> = src.index.keys().filter(|p| fnmatch(p, &pat)).cloned().collect();
+                let hits: Vec<String> = matching_names(src.index.keys(), &pat);
                 for p in hits {
                     parse(src, &p, depth + 1, out)?;
                 }

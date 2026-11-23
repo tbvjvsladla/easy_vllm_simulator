@@ -417,6 +417,8 @@ name = "guidellm_release_api_transport"
 path = "checks/guidellm_release_api_transport.rs"
 
 [dependencies]
+# Tombstone name patterns of the campaign purge.
+glob = "=0.3.4"
 num-bigint = "0.4"
 num-traits = "0.2"
 # The node-role policy library and the common Python-compatible package under it (local path dependencies, no external

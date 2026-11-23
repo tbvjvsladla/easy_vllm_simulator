@@ -17,7 +17,12 @@ fn digests_and_paths() {
     assert_eq!(normpath("/a/./b/../c//d"), "/a/c/d");
     assert_eq!(relpath("/a/b/c", "/a/x"), "../b/c");
     assert_eq!(dirname("/a/b"), "/a");
-    assert!(fnmatch("/etc/ld.so.conf.d/x.conf", "/etc/ld.so.conf.d/*.conf"));
+    let names = ["/etc/ld.so.conf.d/x.conf".to_string(), "/etc/ld.so.conf.d/x.txt".to_string()];
+    assert_eq!(
+        matching_names(names.iter(), "/etc/ld.so.conf.d/*.conf"),
+        ["/etc/ld.so.conf.d/x.conf"]
+    );
+    assert!(matching_names(names.iter(), "/etc/[").is_empty());
     let rows = vec![vec!["a,b".to_string(), "sha256=x".to_string(), "3".to_string()]];
     assert_eq!(csv_rows(&csv_write(&rows)), rows);
 }

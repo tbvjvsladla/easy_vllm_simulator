@@ -30,4 +30,6 @@ path = "checks/caller_contract.rs"
 [dependencies]
 agent-runtime-support = { path = "../runtime-support" }
 fancy-regex = "=0.19.2"
+# Name patterns of the tombstone and index lists (`*` crosses `/`, as the patterns are written).
+glob = "=0.3.4"
 hint-publisher = { path = "../../skills/hint-publisher/rust" }
