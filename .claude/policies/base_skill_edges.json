@@ -489,24 +489,6 @@
       "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
     },
     {
-      "caller": ".claude/policies/runtime/completion_gate.sh",
-      "callee": "terraforming_node/scripts/build_rust_packages.sh",
-      "phase": "verification_plane",
-      "reason": "런처가 실행파일 부재 시 Rust 빌드 진입점 경로를 안내 문자열로 출력한다(plan_26111615 · 설치·컴파일·Python 대체 없음)"
-    },
-    {
-      "caller": ".claude/policies/runtime/doc_naming.sh",
-      "callee": "terraforming_node/scripts/build_rust_packages.sh",
-      "phase": "verification_plane",
-      "reason": "런처가 실행파일 부재 시 Rust 빌드 진입점 경로를 안내 문자열로 출력한다(plan_26111615 · 설치·컴파일·Python 대체 없음)"
-    },
-    {
-      "caller": ".claude/policies/runtime/evidence_publisher.sh",
-      "callee": "terraforming_node/scripts/build_rust_packages.sh",
-      "phase": "verification_plane",
-      "reason": "런처가 실행파일 부재 시 Rust 빌드 진입점 경로를 안내 문자열로 출력한다(plan_26111615 · 설치·컴파일·Python 대체 없음)"
-    },
-    {
       "caller": ".claude/rust/policy-audit/src/arch.rs",
       "callee": "upstream-version-watch/SKILL.md",
       "phase": "verification_plane",

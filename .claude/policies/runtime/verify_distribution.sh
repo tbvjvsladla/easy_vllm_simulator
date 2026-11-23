@@ -1,8 +1,5 @@
 #!/bin/bash
-# `verify_distribution.py [--json-out PATH]` through the node-local Rust executable
-# (.claude/rust/policy-distribution). Installation and build are explicit operations: a missing executable is an explicit
-# exit 2 with guidance, never a Python start. argv[0] is this launcher's path (`exec -a`): usage/prog text names it and
-# the repository root is its fourth ancestor.
+# Runs the node-built verify_distribution executable ([--json-out PATH]; crate .claude/rust/policy-distribution).
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SDIR_RAW="${SELF%/*}"; [ -n "$SDIR_RAW" ] || SDIR_RAW=/ ;; *) SDIR_RAW=. ;; esac
@@ -14,8 +11,7 @@ if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   exit 2
 fi
 magic=''
-IFS= read -r -N 4 magic < "$BIN" || :
-if [ "$magic" != $'\177ELF' ]; then
+if ! IFS= read -r -N 4 magic < "$BIN" || [ "$magic" != $'\177ELF' ]; then
   printf '[verify_distribution] ERROR normal Rust ELF invalid: %s\n' "$BIN" >&2
   exit 2
 fi

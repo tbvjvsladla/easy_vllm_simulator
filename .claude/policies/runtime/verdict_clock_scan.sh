@@ -1,7 +1,5 @@
 #!/bin/bash
-# `verdict_clock_scan check [...]` / `--self-test` through the node-built native executable (crate .claude/rust/py-boundary-guard).
-# 하네스 판정은 벽시계를 읽지 않는다(CLAUDE.md 불변식 · h20): 추적 .rs·셸·.ts 의 시계 읽기 ⊆ verdict_clock_allowlist.tsv.
-# Direct normal ELF startup; no install/build/download: a missing executable is exit 2 with guidance.
+# Runs the node-built verdict_clock_scan executable (check [...] | --self-test: wall-clock reads within verdict_clock_allowlist.tsv; crate .claude/rust/py-boundary-guard).
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SDIR_RAW="${SELF%/*}"; [ -n "$SDIR_RAW" ] || SDIR_RAW=/ ;; *) SDIR_RAW=. ;; esac
@@ -13,8 +11,7 @@ if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   exit 2
 fi
 magic=''
-IFS= read -r -N 4 magic < "$BIN" || :
-if [ "$magic" != $'\177ELF' ]; then
+if ! IFS= read -r -N 4 magic < "$BIN" || [ "$magic" != $'\177ELF' ]; then
   printf '[verdict_clock_scan] ERROR normal Rust ELF invalid: %s\n' "$BIN" >&2
   exit 2
 fi

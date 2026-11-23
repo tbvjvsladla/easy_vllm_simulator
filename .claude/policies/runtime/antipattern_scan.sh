@@ -1,6 +1,5 @@
 #!/bin/bash
-# `antipattern_scan.py --inventory|--tripwire|--self-test` through the node-built native executable (crate
-# .claude/rust/policy-selftest). Direct normal ELF startup; no install/build/download and no Python fallback.
+# Runs the node-built antipattern_scan executable (--inventory|--tripwire|--self-test; crate .claude/rust/policy-selftest).
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SDIR_RAW="${SELF%/*}"; [ -n "$SDIR_RAW" ] || SDIR_RAW=/ ;; *) SDIR_RAW=. ;; esac
@@ -12,8 +11,7 @@ if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   exit 2
 fi
 magic=''
-IFS= read -r -N 4 magic < "$BIN" || :
-if [ "$magic" != $'\177ELF' ]; then
+if ! IFS= read -r -N 4 magic < "$BIN" || [ "$magic" != $'\177ELF' ]; then
   printf '[antipattern_scan] ERROR normal Rust ELF invalid: %s\n' "$BIN" >&2
   exit 2
 fi
