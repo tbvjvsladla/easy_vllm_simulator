@@ -58,6 +58,8 @@ name = "caller_contract"
 path = "checks/caller_contract.rs"
 
 [dependencies]
+# Command line of the three predicate executables (same version and feature set as role-contract).
+clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context"] }
 # Python-compatible JSON reader (json.loads of registry.yaml / claim_bindings.json / settings templates).
 agent-runtime-support = { path = "../runtime-support" }
 # Python `re` semantics (lookbehind in the original patterns).

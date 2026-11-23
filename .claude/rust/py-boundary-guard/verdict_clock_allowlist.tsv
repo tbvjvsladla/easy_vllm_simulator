@@ -27,8 +27,6 @@
 .claude/rust/policy-predicates/src/support.rs	std::time::SystemTime::now()	1	record-only	CK-061 SystemTime::now→subsec_nanos
 .claude/rust/policy-predicates/src/support.rs	Instant::now()	1	runtime-fact	CK-062 Instant::now; elapsed > timeout → kill
 .claude/rust/policy-predicates/src/support.rs	.elapsed()	1	runtime-fact	CK-062 Instant::now; elapsed > timeout → kill
-.claude/rust/policy-predicates/src/unit.rs	std::time::Instant::now()	1	record-only	CK-063 Instant::now; elapsed printed "Ran N tests in X s"
-.claude/rust/policy-predicates/src/unit.rs	.elapsed()	1	record-only	CK-063 Instant::now; elapsed printed "Ran N tests in X s"
 .claude/rust/policy-publisher/checks/contract_checks.rs	std::time::SystemTime::now()	1	record-only	CKG-016 SystemTime::now→nanos 계약 시험 scratch 폴더 이름 유일성
 .claude/rust/policy-publisher/checks/golden_scenarios.rs	std::time::SystemTime::now()	1	record-only	CK-072 SystemTime::now→nanos
 .claude/rust/policy-publisher/src/publisher.rs	std::time::Instant::now()	1	runtime-fact	CK-070 Instant::now; elapsed >= secs → kill

@@ -403,6 +403,7 @@ name = "policy-predicates"
 version = "0.1.0"
 dependencies = [
  "agent-runtime-support",
+ "clap",
  "fancy-regex",
  "hint-publisher",
  "policy-audit",

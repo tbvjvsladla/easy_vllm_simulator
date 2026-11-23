@@ -1,7 +1,9 @@
 //! What `harness_verify` (stage 3, `policy-audit/src/harness.rs`) reads from the three predicate launchers
 //! (evs-rust-261122 c3, decision h13; h11 for the one entry point that takes options): each launcher run without
 //! arguments is exit 0 on the checkout and exit 1 on a root without the owners it reads, so a missing owner can never
-//! read as a pass; `claim_predicates` answers an unknown option or a missing value with exit 2 and nothing on stdout.
+//! read as a pass. The command line is clap's: `-h` is exit 0 with the usage on stdout, an unknown option (and for
+//! `claim_predicates` a `--clause` without a value) is exit 2 with nothing on stdout; `--clause ID` and `--clause=ID`
+//! are the same.
 //! No external command is needed; the launchers run this build's executables.
 
 use std::path::{Path, PathBuf};
@@ -78,27 +80,54 @@ fn every_launcher_is_exit_1_on_a_root_without_its_owners() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("\"verdict\": \"FAIL\""));
 }
 
-/// The companion and runtime-patch suites pass on the checkout; the stderr summary `Ran <n> tests` shows that cases ran
-/// (an exit 0 of a suite that ran nothing is a failure).
+/// The companion and runtime-patch suites pass on the checkout (a passing run prints nothing; the exit code is the answer).
 #[test]
-fn the_companion_suites_pass_on_the_checkout_having_run_cases() {
+fn the_companion_suites_pass_on_the_checkout() {
     for l in [COMPANION, PATCH] {
         let out = launch(l, &[], None);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(0), "{}\nstderr:\n{stderr}", l.0);
-        let ran: usize = stderr
-            .lines()
-            .find_map(|line| line.strip_prefix("Ran ")?.split(' ').next()?.parse().ok())
-            .unwrap_or_else(|| panic!("{}: no `Ran <n> tests` line:\n{stderr}", l.0));
-        assert!(ran >= 1, "{}: no case ran", l.0);
+        assert_eq!(out.status.code(), Some(0), "{}\nstderr:\n{}", l.0, String::from_utf8_lossy(&out.stderr));
     }
 }
 
 #[test]
-fn claim_predicates_usage_errors_are_exit_2_with_nothing_on_stdout() {
-    for args in [&["--bogus"][..], &["--clause"], &["--clause=KV_ABSOLUTE_CLAMP_PORTABILITY.C1"]] {
-        let out = launch(CLAIM, args, None);
-        assert_eq!(out.status.code(), Some(2), "{args:?}");
-        assert!(out.stdout.is_empty(), "{args:?}");
+fn every_launcher_answers_help_with_usage_on_stdout_and_exit_0() {
+    for l in [CLAIM, COMPANION, PATCH] {
+        for flag in ["-h", "--help"] {
+            let out = launch(l, &[flag], None);
+            assert_eq!(out.status.code(), Some(0), "{} {flag}", l.0);
+            assert!(String::from_utf8_lossy(&out.stdout).contains("Usage:"), "{} {flag}", l.0);
+        }
     }
+}
+
+#[test]
+fn every_launcher_answers_an_unknown_option_with_exit_2_and_nothing_on_stdout() {
+    for l in [CLAIM, COMPANION, PATCH] {
+        let out = launch(l, &["--bogus"], None);
+        assert_eq!(out.status.code(), Some(2), "{}", l.0);
+        assert!(out.stdout.is_empty(), "{}", l.0);
+    }
+}
+
+#[test]
+fn claim_predicates_clause_without_a_value_is_exit_2_with_nothing_on_stdout() {
+    let out = launch(CLAIM, &["--clause"], None);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+}
+
+/// `--clause ID` and `--clause=ID` run only that clause: on a root without the owners both fail with the same verdict,
+/// which names that clause; on the checkout two clauses given with both spellings pass.
+#[test]
+fn claim_predicates_clause_option_takes_a_separate_or_an_attached_value() {
+    let s = empty_root();
+    let id = "KV_ABSOLUTE_CLAMP_PORTABILITY.C1";
+    let separate = launch(CLAIM, &["--clause", id], Some(&s.0));
+    let attached = launch(CLAIM, &["--clause=KV_ABSOLUTE_CLAMP_PORTABILITY.C1"], Some(&s.0));
+    assert_eq!(separate.status.code(), Some(1), "{}", String::from_utf8_lossy(&separate.stderr));
+    assert_eq!(attached.status.code(), separate.status.code());
+    assert_eq!(attached.stdout, separate.stdout);
+    assert!(String::from_utf8_lossy(&separate.stdout).contains(id));
+    let both = launch(CLAIM, &["--clause", id, "--clause=KV_ABSOLUTE_CLAMP_PORTABILITY.C2"], None);
+    assert_eq!(both.status.code(), Some(0), "{}", String::from_utf8_lossy(&both.stdout));
 }
