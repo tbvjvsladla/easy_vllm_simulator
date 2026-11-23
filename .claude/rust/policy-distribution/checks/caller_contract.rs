@@ -23,20 +23,24 @@ impl Drop for Scratch {
     }
 }
 
-/// A scratch checkout holding a copy of the launcher and the two files the run reads before its first check
-/// (`.dockerignore`, terraforming_node SKILL.md); everything else is absent, so the checks that need it fail.
-fn failing_checkout() -> Scratch {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn scratch(prefix: &str) -> Scratch {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let p = loop {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!("policy-distribution-caller-{}-{n}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("{prefix}-{}-{n}", std::process::id()));
         match std::fs::create_dir(&p) {
             Ok(()) => break p,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => panic!("cannot create {}: {e}", p.display()),
         }
     };
-    let s = Scratch(std::fs::canonicalize(&p).unwrap());
+    Scratch(std::fs::canonicalize(&p).unwrap())
+}
+
+/// A scratch checkout holding a copy of the launcher and the two files the run reads before its first check
+/// (`.dockerignore`, terraforming_node SKILL.md); everything else is absent, so the checks that need it fail.
+fn failing_checkout() -> Scratch {
+    let s = scratch("policy-distribution-caller");
     let launcher = s.0.join(LAUNCHER_REL);
     std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
     std::fs::copy(root().join(LAUNCHER_REL), &launcher).unwrap();
@@ -159,4 +163,79 @@ fn the_report_lists_its_checks_by_name_in_a_fixed_order() {
     let report: Value = serde_json::from_slice(&out.stdout).expect("the report is one JSON document");
     let names: Vec<&str> = report["checks"].as_array().expect("checks list").iter().map(|c| c["name"].as_str().expect("check name")).collect();
     assert_eq!(names, CHECK_NAMES);
+}
+
+/// A scratch root holding what `codex_entry_and_skill_closure` reads, copied from this checkout.
+fn codex_root() -> Scratch {
+    let s = scratch("policy-distribution-codex");
+    let mut paths: Vec<String> = ["AGENTS.md", "CLAUDE.md", ".codex/config.toml", ".claude/rules/workflow.md",
+                                  ".claude/rules/docs.md", ".claude/rules/strategy.topology.md"]
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+    for n in policy_distribution::checks::EXPECTED_SKILLS {
+        paths.push(format!(".agents/skills/{n}/SKILL.md"));
+        paths.push(format!(".claude/skills/{n}/SKILL.md"));
+    }
+    for p in &paths {
+        let dst = s.0.join(p);
+        std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        std::fs::copy(root().join(p), &dst).unwrap();
+    }
+    s
+}
+
+fn codex_defects(s: &Scratch, config: Option<&str>) -> Vec<String> {
+    if let Some(text) = config {
+        std::fs::write(s.0.join(".codex/config.toml"), text).unwrap();
+    }
+    let report = policy_distribution::codex_discovery_checks(&s.0);
+    report["defects"].as_array().expect("defects list").iter().map(|d| d.as_str().expect("defect").to_string()).collect()
+}
+
+const PERMISSIONS: &str = "default_permissions = \":danger-full-access\"\n";
+const APPROVAL: &str = "approval_policy = \"never\"\n";
+
+/// The four facts `verify_distribution` reads from `.codex/config.toml` (evs-rust-261122 c7): `default_permissions` and
+/// `approval_policy` are those strings, and neither a top-level `permissions` key nor a legacy sandbox key is present.
+/// Each broken fact is its own defect; the checkout's own config has none.
+#[test]
+fn the_codex_config_facts_are_each_a_named_defect() {
+    let s = codex_root();
+    assert_eq!(codex_defects(&s, None), Vec::<String>::new(), "this checkout's .codex/config.toml");
+    let cases: [(String, &str); 10] = [
+        (format!("default_permissions = \"vllm-main\"\n{APPROVAL}"), "main-permission-profile"),
+        (APPROVAL.to_string(), "main-permission-profile"),
+        (format!("default_permissions = 1\n{APPROVAL}"), "main-permission-profile"),
+        (format!("{PERMISSIONS}approval_policy = \"on-request\"\n"), "main-approval-policy"),
+        (PERMISSIONS.to_string(), "main-approval-policy"),
+        (format!("{PERMISSIONS}{APPROVAL}\n[permissions.vllm-main]\nextends = \":workspace\"\n"),
+         "unexpected-custom-permission-profiles"),
+        (format!("{PERMISSIONS}{APPROVAL}permissions = {{}}\n"), "unexpected-custom-permission-profiles"),
+        (format!("sandbox_mode = \"workspace-write\"\n{PERMISSIONS}{APPROVAL}"), "legacy-sandbox-overrides-profile"),
+        (format!("{PERMISSIONS}{APPROVAL}\n[sandbox_workspace_write]\nnetwork_access = true\n"),
+         "legacy-sandbox-overrides-profile"),
+        (format!("{PERMISSIONS}{APPROVAL}sandbox_workspace_write = {{}}\n"), "legacy-sandbox-overrides-profile"),
+    ];
+    for (text, defect) in cases {
+        assert_eq!(codex_defects(&s, Some(&text)), [defect], "{text}");
+    }
+}
+
+/// A config that is not TOML is one `main-config:` defect (the message after the prefix is not fixed) and none of the
+/// four fact defects.
+#[test]
+fn an_undecodable_codex_config_is_one_main_config_defect() {
+    let s = codex_root();
+    let broken = [
+        format!("{PERMISSIONS}{APPROVAL}{APPROVAL}"),
+        format!("{PERMISSIONS}approval_policy = \"never\n"),
+        format!("{PERMISSIONS}{APPROVAL}[permissions\n"),
+    ];
+    for text in broken {
+        let defects = codex_defects(&s, Some(&text));
+        assert_eq!(defects.len(), 1, "{text}: {defects:?}");
+        assert!(defects[0].starts_with("main-config:"), "{text}: {defects:?}");
+        assert!(!defects[0].contains('\n'), "{text}: {defects:?}");
+    }
 }
