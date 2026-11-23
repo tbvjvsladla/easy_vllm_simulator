@@ -3,7 +3,7 @@
 Unpublished library (`publish = false`, no `license` field on purpose, like the owner packages) with the Python-compatible
 typed data and text semantics that several owner Rust packages share: `pystr` (code-point text with lone surrogates), `pyvalue`
 (the JSON/YAML value type, key kinds, NaN identity, `repr`, JSON writers), `pyjson` (the JSON reader and its errors),
-`pyyaml` (the PyYAML 6.0.3 `safe_load` port over bytes the caller read), `pynumber`/`pyops`/`pydyn`/`pysort`/`pyformat`
+`yaml` (the YAML 1.2 core reader and the line-by-line block writer over `yaml-rust2`, below), `pynumber`/`pyops`/`pydyn`/`pysort`/`pyformat`
 (`int`/`float` grammars, operators, dynamic operations, ordering, `%`-formatting), `pylower` (`str.lower()`), the Unicode 15
 tables they need, and `failure::Failure` (class name plus message).
 
@@ -12,7 +12,13 @@ credential (the YAML reader takes the bytes its caller read). Owner packages dep
 (`../../../rust/runtime-support` from `.claude/skills/<skill>/rust`) and use the modules by these paths; the benchmark owner
 re-exports them under its old paths (`sweep_stop::py*`, plan_26111708 A2), so a type keeps one nominal identity. Dependencies are
 `num-bigint`, `num-traits` and, for the native layer below, `serde_json` (feature `preserve_order`; `arbitrary_precision` stays off) and `serde`.
-Third-party notices (PSF, PyYAML MIT, Unicode License V3) are in `notices/`.
+Third-party notices (PSF, Unicode License V3, and the retired PyYAML MIT port) are in `notices/`.
+
+YAML (campaign evs-rust-261122, cell c12, approvals h10 and h29): `yaml` is the one YAML layer. `from_str`/`from_slice` read one document
+into a `serde_json::Value` on the `yaml-rust2` 0.13.0 event parser (YAML 1.2 core; plain `<<` merge done by the adapter; `.nan`/`.inf`, non-core
+tags, non-string and duplicate keys, self references and a second document are `YamlError`s with line and column); `to_block_text` writes a
+`Value` as block YAML line by line. The PyYAML port that used to be here (`src/pyyaml/`) is no longer part of the build: `lib.rs` does not
+declare it, and its files stay in the tree as a retirement candidate. Contract tests: `checks/yaml_cases.rs`.
 
 Native layer (campaign evs-rust-261122, cell c13), beside the `py*` modules that it will replace: `serde_json` is re-exported
 (`agent_runtime_support::serde_json::{Value, Map, Number}`) so every consumer shares one feature set; `json` has the duplicate-key-refusing

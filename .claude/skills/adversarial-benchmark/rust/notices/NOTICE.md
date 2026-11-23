@@ -53,6 +53,9 @@ produced; no CPython source is reproduced in them.
   retained in … any derivative version". The agreement and that notice are in `CPython-3.12.3-LICENSE.txt`
   (from <https://raw.githubusercontent.com/python/cpython/v3.12.3/LICENSE>). The derived files above are, in the sense
   of that agreement, a derivative work based on Python; this document is the brief summary of changes it asks for.
+* PyYAML (status since cell c12): the PyYAML-derived `src/pyyaml/` is no longer compiled into this package or re-exported by it; YAML goes
+  through `agent_runtime_support::yaml` over yaml-rust2 (see the common package's notices). The notice below stays with the files until
+  they are retired, and the `yaml_reader_cases*.jsonl` captures are now unused test data.
 * PyYAML: the MIT License requires that the copyright notice and permission notice be included in all copies or
   substantial portions of the software. `PyYAML-6.0.3-LICENSE.txt` (from the PyYAML 6.0.3 distribution's
   `LICENSE`, installed copy checked against <https://github.com/yaml/pyyaml/blob/6.0.3/LICENSE>) carries them for

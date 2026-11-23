@@ -218,6 +218,11 @@ PyYAML 1.1 해소, argparse 문구, Traceback 흉내)는 보존 대상이 아니
 
 ## 5. YAML 1.2 값 모델 (pyyaml·yaml11_oracle 대체)
 
+> **현재 상태(c12, h10·h29)**: 구현은 `src/yaml.rs`(`agent_runtime_support::yaml`)이고 계약 시험은 `checks/yaml_cases.rs`다. 이 절의 표는 설계
+> 때의 yaml-rust2 대 PyYAML 비교 근거이며, 어댑터가 실제로 지키는 규칙(YAML 1.2 core, 정수 i64→u64→f64, `.nan`·`.inf` 오류, 코어 태그 7종만,
+> 문자열 키만, 중복 키 오류, plain `<<` 병합, 자기 참조·모르는 별칭 오류, 다중 문서 오류, 깊이 512·노드 1,000,000 상한)은 `yaml.rs` 머리 문서가 정본이다.
+> 아래 표가 `Yaml→값 변환`이나 "base(PyYAML)"를 말하는 곳은 설계 시점의 서술이다. 지금 로더는 PyYAML 이식(`src/pyyaml/`)이 아니라 `yaml` 이다.
+
 - 파서: `yaml-rust2 = { version = "=0.13.0", default-features = false }`(기준 목록 h9 승인, D9 YAML 크레이트 선택). 결과는 아래 「Yaml→값 변환」(c30 한 곳)으로 4절의 JSON 값
   모델로 옮긴다. 하네스가 YAML 로더로 읽는 것은 manifest·토폴로지·캠페인·서빙 설정·bench preset, 그리고 compose(`output/<topo>/docker-compose.yaml`)다.
   모두 JSON 모양 문서다. compose는 terraforming `harness_permission_probe`가 읽는다(`harness_permission_probe.rs:190` `load_manifest` → `:214-216` `build_files`).
@@ -396,7 +401,7 @@ runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다
 | `pystr::PyStr`(u32 코드 포인트, surrogateescape) | 549 | `String`·`&str`, 경로는 `PathBuf` (2절) | c30에서 네이티브 계층 추가, 소비자 이전 cell에서 교체 |
 | `pyvalue::{PyValue, PyDict, DictKey, Opaque}` + JSON 쓰기 | 1836 | `serde_json::Value`(+ `preserve_order`) 또는 serde 구조체 | 같음 |
 | `pyjson`(CPython `_json.c` 이식 읽기) | 1236 | `serde_json::from_str`·`from_slice` (4절) | 같음 |
-| `pyyaml/*`(PyYAML SafeLoader·dump 이식, `sites.rs` 생성 표 포함) | 12193 | `yaml-rust2` (5절) | c30 추가, c22 대조 도구, 소비자 이전 cell에서 교체 |
+| `pyyaml/*`(PyYAML SafeLoader·dump 이식, `sites.rs` 생성 표 포함) | 12193 | `yaml-rust2` 위의 `yaml`(5절) | c12에서 소비자를 `yaml` 로 옮기고 `lib.rs` 의 `pub mod pyyaml` 을 뺐다. 파일은 퇴역 후보로 남아 있다 |
 | `pynumber`(int/float/round, BigInt) | 762 | `i64`/`u64`/`f64`, 표준 `parse`, 반올림은 필요한 자리에서 명시 | 소비자 이전 cell |
 | `pyformat`(`str % float`) | 357 | `format!` | 같음 |
 | `pysort`(powersort 비교 순서 재현) | 734 | `slice::sort_by`(안정 정렬)·`Ord` 구현 | 같음 |
@@ -457,7 +462,7 @@ path 의존 층(Cargo.toml `path =` 기준, 아래가 먼저):
 - g-t2 안에서 c44(adversarial-benchmark)는 policy-publisher(c41)에 path로 의존한다. c41이 공개 API의 py 타입을 바꾸면 c44가 뒤에 와야 한다(같은 묶음 needs).
 - py 타입이 크레이트 경계를 넘는 자리(이전 때 같이 끊는다):
   upstream-runtime → `recipe_runtime::cliparse`(34 파일)·`recipe_runtime::model_files`(`layout_files.rs:26`, `manifest.rs:13`),
-  adversarial-benchmark의 재수출 `pub use agent_runtime_support::{pydyn,…,pyyaml}`(`src/lib.rs:101-111`)과 그것을 쓰는 policy-predicates(`claims_hint.rs:1244`, `claims_tf.rs:157`),
+  adversarial-benchmark의 재수출 `pub use agent_runtime_support::{pydyn,…}`(`src/lib.rs:101-111`, c12에서 `pyyaml` 재수출은 뺐다)과 그것을 쓰는 policy-predicates(`claims_hint.rs:1244`, `claims_tf.rs:157`),
   policy-distribution의 `pub use PyDict, PyValue`(`src/lib.rs:14`), policy-gate의 `schema::validate_against_schema` 재수출(`src/completion_gate.rs:16`).
 - 한 묶음 안에서 하위 크레이트의 공개 API를 네이티브 타입으로 바꾸면, 상위 소비자는 브리지(6절)로 잠시 잇는다. 브리지는 c60에서 사라진다.
 - 소비 크레이트별 py* 사용 파일 수(`.rs`, src+checks): sweep-stop 322 중 PyStr 192·PyValue 202, upstream 210 중 117·90, recipe 150 중 110·92, terraforming 86 중 27·33,
@@ -468,6 +473,6 @@ path 의존 층(Cargo.toml `path =` 기준, 아래가 먼저):
 
 - runtime-support `README.md`는 "47 unit tests"라고 적지만 `#[test]`는 85개다(+ `checks/` 6개).
 - `upstream-version-watch/rust/runtime/src/native_multinode/up.rs:4`의 모듈 문서는 "`blackbox_session.py` … Python that remains"라고 적지만, 세션 도구는 이미 Rust 런처다(`consumers.md` 「세션 도구」). 문서 줄만 낡았다.
-- `pyyaml/mod.rs:1`은 PyYAML 6.0.3, `pyyaml/sites.rs:1`과 wiki-desk 오라클은 6.0.1이라고 적는다.
+- `pyyaml/mod.rs:1`은 PyYAML 6.0.3, `pyyaml/sites.rs:1`과 wiki-desk 오라클은 6.0.1이라고 적는다(`pyyaml/` 는 c12 이후 빌드에 없다).
 - `docs/benchmark/benchmark_*.yaml`(메인 92개, 그중 30개에 `e_search: no`, 3개에 `*_backend_mismatch: no`)은 YAML 로더가 아니라 flat 문자열 파서(`completion_gate.rs:499`)가 읽는다.
   YAML 1.1 bool 의존 입력이 아니다(`yaml_inputs.tsv`).

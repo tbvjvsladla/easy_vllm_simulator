@@ -5,6 +5,18 @@
 이번 정지 판정 경계의 정본 호출/배치·독립 검증·전체 배포126검사를 통과했다.
 좁은 화면의 도움말은 COLUMNS와 실제 stdout 터미널 폭을 반영한다.
 
+## YAML (c12, 결정 h10·h29)
+
+이 패키지는 YAML 을 공용 층 `agent_runtime_support::yaml`(YAML 1.2 core, yaml-rust2 0.13.0 위의 어댑터와 줄 단위 블록 쓰기)로만 읽고 쓴다.
+PyYAML 6.0.3 이식(`pyyaml`)과 그 재수출은 빌드에서 빠졌다. 아래 기록 중 PyYAML·`pyyaml::` 을 말하는 서술(R3-I1, I3, 키 종류, NaN 객체 동일성,
+원본 190건과 API 87행의 YAML 줄)은 그 이식과 그 녹화에 대한 이행 시점의 기록이며 지금 동작이 아니다.
+
+- 잃은 것(h11 수용): YAML 1.1 의미(타임스탬프, `!!binary`·`!!set`·`!!omap`·python 태그, 큰 16진 정수, `.nan`·`.inf`, 중복 키 덮어쓰기), PyYAML 오류 문구와 Mark,
+  `RecursionError` 프레임 수. 받지 않는 입력은 모두 `YAMLError`(줄·열 포함)이고 manifest 게이트는 종료 2 `manifest 파싱 실패` 로 끝난다.
+- 계약 시험: `checks/yaml_reader.rs`(`yaml-load`), `checks/yaml_depth.rs`(깊이 512·노드 1,000,000 상한), `checks/preset_nan_identity.rs`(`.nan` 거부),
+  `checks/manifest_contract_cli.rs`(`a_manifest_the_reader_cannot_hold_is_a_parse_failure_with_exit_2`, `a_date_is_text_for_the_gate_and_for_json`).
+- 브리지: `date`/`datetime` 와이어 값은 새 층에 timestamp 가 없어 `unsupported`(`typed_timestamp`) 로 답한다. 프리셋 로더의 호출 스택 기준선(`CallDepth`)은 없어졌다.
+
 ## 기동과 빌드
 
 Terraform `references/install/rust_runtime.md`의 노드별 install/check 후 owner의
@@ -99,7 +111,8 @@ Python 전체 결과 구성21.61μs/Rust6.56μs(약3.30배), 실제 셸 런처�
 roofline --model-path PATH [--manifest M --tp N --accept-len L --accept-len-source S ...]   # 원본 옵션·약어·종료 0/2/1
 roofline self-test                                  # Rust 전용: selftest_roofline.py 이식 9시나리오(R1~R9) — 합성 헤더 fixture, 측정 아님
 roofline aggregate-moe --model-dir D --num-experts N --experts-per-token K    # _active_bytes_moe 를 JSON 으로 (Python 시험의 얇은 진입)
-roofline yaml-load PATH                             # manifest 리더 전송로: yaml.safe_load 결과의 repr 또는 Class: message
+roofline yaml-load PATH                             # 공용 YAML 리더(`yaml::from_slice`)의 결과를 compact JSON 으로, 실패는 `YAMLError: message`(종료 1) — c12 이후
+roofline yaml-depth PATH                            # 공용 리더의 깊이 상한 판정 JSON {limit, within_limit, message} — c12 이후(퇴역 후보)
 verdict_rule --measured M --roofline R [--authority ... --reference-tps ...]                # 원본 CLI · --self-test(T1~T23)
 verdict_rule evaluate-jsonl                         # Rust 전용: 각 줄 {id, operation, ...} → {id, kind: value|exception, ...}
 verdict_rule spec-row --index P --measured P --human-value T --level-rel T   # judge_bench SPEC_ROW (US 구분 4필드)

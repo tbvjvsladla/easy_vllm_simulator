@@ -2,7 +2,7 @@
 name = "upstream-runtime"
 version = "0.1.0"
 edition = "2021"
-description = "Rust port of resolve_build_track.py and check_spec_layout.py of the upstream-version-watch skill: the build-track proposal, the torch CUDA arch mapping, the manifest loader (PyYAML or the flat parser) and the command line"
+description = "Rust port of resolve_build_track.py and check_spec_layout.py of the upstream-version-watch skill: the build-track proposal, the torch CUDA arch mapping, the manifest loader (the common YAML 1.2 reader or the flat parser) and the command line"
 publish = false
 # `tests/` is a scratch name in this repository; integration checks live in `checks/`.
 autotests = false

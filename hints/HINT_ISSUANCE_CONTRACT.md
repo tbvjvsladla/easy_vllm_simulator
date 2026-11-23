@@ -943,8 +943,9 @@ artifacts 헤더에만 기록된 필요조건을 inherited 로 강등했다. 00 
 - **publish 의 PII 입력 재사용**: 캠페인 셀의 `continue` 는 promotion_target 을 적으며 finalize 를 다시 돌릴 때 publish 때 도구가 쓴
   `inputs/pii.json` 을 그대로 쓴다 — publish 뒤 편집된 서사 증거 문서(plan · devlog · testlog)는 다시 스캔되지 않는다. 배포되는
   바이트(페이로드 트리 · 커밋 메시지 · annotation)는 커밋·봉인·검증이 매번 다시 스캔한다.
-- **발행 호스트의 PyYAML**: manifest · 셀 config · 서빙 yaml 은 소유 로더(terraforming `manifest_contract`)로 읽으므로 발행(메인)에는
-  PyYAML 이 필요하다. hintlib 자체와 수신자 `match` 는 stdlib 만 쓴다.
+- **발행 호스트의 YAML 리더**: manifest · 셀 config · 서빙 yaml 은 공용 YAML 리더(`agent_runtime_support::yaml`, YAML 1.2 core, 네이티브 하네스에 내장)로
+  읽으므로 발행(메인)에 PyYAML 이 필요하지 않다. 이 리더는 YAML 1.1 의미(타임스탬프, `!!binary`·`!!set`·`!!omap`, `.nan`·`.inf`, 중복 키)를 받지 않고
+  입력 오류로 끝낸다. hintlib 자체와 수신자 `match` 는 stdlib 만 쓴다.
 - **PROVENANCE.source_anchor** 는 publish 때의 HEAD 이며 워킹트리가 dirty 여도 표시하지 않는다(스키마에 dirty 칸 없음) — 01 의 recipe-vs-image
   경고만 그 사실을 말한다.
 - `PAYLOAD.naming` 에 naming facts 원문은 싣지 않는다 — 로컬 검증의 이름 재대조는 축 · 꼬리 · timestamp 에서 이름을 다시 조립하는 검사까지만 한다.

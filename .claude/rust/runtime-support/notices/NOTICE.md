@@ -29,7 +29,9 @@ of their source is vendored. `Cargo.lock` pins the resolved versions (the same v
   requires to stay with any derivative version; the derived files above are such a work, and this document is the brief
   summary of changes it asks for.
 * PyYAML: `PyYAML-6.0.3-LICENSE.txt` carries the MIT License text and the copyright notices (Copyright (c) 2017-2021 Ingy döt Net,
-  (c) 2006-2016 Kirill Simonov) that must accompany the derived `src/pyyaml/`.
+  (c) 2006-2016 Kirill Simonov) that must accompany the derived `src/pyyaml/`. Since cell c12 `src/pyyaml/` is not declared in `lib.rs`
+  and is not compiled into any package (YAML goes through `src/yaml.rs` over `yaml-rust2`); the files, this notice and the license
+  text stay in the tree until the retirement candidate is decided.
 * Unicode, Inc.: `Unicode-License-V3.txt` carries the permission notice that must accompany the data-derived tables.
 
 ## Distribution
