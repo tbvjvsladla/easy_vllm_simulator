@@ -3,8 +3,7 @@
 //! re-implemented. The loaded owners (work-manifest schema, naming shim) are process-wide, as the imports were.
 
 use crate::fsx::Fd;
-use agent_runtime_support::schema::{SchemaError, Violation};
-use agent_runtime_support::schema_value;
+use agent_runtime_support::schema_value::{self, SchemaError, Violation};
 use agent_runtime_support::serde_json::Value;
 use policy_gate::completion_gate as cg;
 use policy_gate::doc_naming::{DocNaming, NamingError as DnError};
