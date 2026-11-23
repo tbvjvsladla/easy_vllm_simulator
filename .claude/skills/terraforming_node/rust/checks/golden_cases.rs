@@ -101,7 +101,9 @@ fn pairs(v: Option<&PyValue>) -> Vec<(String, String)> {
 #[test]
 fn a_manifest_that_does_not_parse_ends_library_access_with_the_golden_exit() {
     // The S5-03-bad-yaml golden freezes PyYAML's last traceback line; the contract kept here is exit 1 and a YAML error on stderr.
-    let root = std::env::temp_dir().join(format!("tf-library-badyaml-{}", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("tf-library-badyaml-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("output/multi")).unwrap();
     std::fs::write(root.join("output/multi/manifest.yaml"), "a: [1,\n").unwrap();

@@ -458,7 +458,9 @@ fn documented_subcommands_and_long_options() {
 /// (the shape of `output/<topology>/docker-compose.yaml`): the reader's merge keeps that read.
 #[test]
 fn compose_build_comes_through_the_merge_key() {
-    let dir = std::env::temp_dir().join(format!("terraforming-compose-merge-{}", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("terraforming-compose-merge-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     write(
         &dir.join("output/single/docker-compose.yaml"),
