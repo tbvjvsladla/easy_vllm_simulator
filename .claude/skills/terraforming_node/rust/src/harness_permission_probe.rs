@@ -3,13 +3,13 @@
 //! library query, hint clone markers). Same command line, exit codes and `HARNESS_PERMISSION_PROBE=<json>` line.
 //!
 //! Intentional difference: the original executed the delivered Python reader `manifest_contract_compat_owner.py` (after an
-//! integrity check of its bytes) to read the manifest/compose YAML; the port reads them natively (`yaml.safe_load` semantics of
-//! `agent_runtime_support::pyyaml`, `effective_model_source` inline), so there is no Python helper to verify or run.
+//! integrity check of its bytes) to read the manifest/compose YAML; the port reads them natively (`<<` merge reads through
+//! `agent_runtime_support::yaml`, `effective_model_source` inline), so there is no Python helper to verify or run.
 
 use crate::argp::{self, store, Outcome, Spec, HELP};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{float_repr, PyValue};
-use agent_runtime_support::pyyaml;
+use agent_runtime_support::yaml;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -193,7 +193,7 @@ fn load_manifest(path: &Path) -> Result<Option<PyValue>, crate::raise::Raised> {
     if std::str::from_utf8(&b).is_err() {
         return Ok(None);
     }
-    match pyyaml::safe_load(&b, &PyStr::new(&path.display().to_string())) {
+    match yaml::from_slice(&b).map(|v| PyValue::from(&v)) {
         Ok(v) if v.is_truthy() => Ok(Some(v)),
         Ok(_) => Ok(Some(PyValue::Dict(Default::default()))),
         Err(e) => Err(crate::raise::Raised::yaml(&e)),

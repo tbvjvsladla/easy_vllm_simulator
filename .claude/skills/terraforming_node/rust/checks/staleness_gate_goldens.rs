@@ -67,6 +67,28 @@ fn staleness_gate_command_lines_match_goldens() {
 }
 
 #[test]
+fn a_manifest_that_does_not_parse_is_reported_unreadable_with_the_golden_exit() {
+    // The TC-03-man-badyaml golden freezes PyYAML's message text; the contract kept here is the exit code and the report line.
+    let root = std::env::temp_dir().join(format!("tf-staleness-badyaml-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("output/single")).unwrap();
+    std::fs::write(root.join("output/single/manifest.yaml"), "a: [\n").unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_staleness_gate"))
+        .args(["--topology", "single"])
+        .current_dir(&root)
+        .env_remove("COLUMNS")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    let want: i32 = std::fs::read_to_string(data_dir().join("TC-03-man-badyaml/exit_code")).unwrap().trim().parse().unwrap();
+    assert_eq!(o.status.code(), Some(want));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.starts_with("manifest 판독 실패: ") && stderr.contains("line"), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), std::fs::read_to_string(data_dir().join("TC-03-man-badyaml/stdout")).unwrap());
+}
+
+#[test]
 fn retired_age_options_are_refused_by_name() {
     for args in [&["--now", "2026-07-25"][..], &["--max-age-days", "30"][..], &["--now=2026-07-25"][..]] {
         let o = Command::new(env!("CARGO_BIN_EXE_staleness_gate"))

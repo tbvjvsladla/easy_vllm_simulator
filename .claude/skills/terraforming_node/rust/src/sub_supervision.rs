@@ -12,7 +12,8 @@ use crate::agent_control::{load_schema, schema_violations};
 use crate::relay::core::task_report_schema;
 use agent_runtime_support::pyjson;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use agent_runtime_support::pyyaml::safe_dump_text;
+use agent_runtime_support::serde_json::Value;
+use agent_runtime_support::yaml;
 use role_contract::load::load_yaml_objects;
 use role_contract::sub_assembly::verify_report;
 
@@ -49,10 +50,10 @@ pub fn values_file_text(manifest_path: &str, topology: &str) -> Result<String, S
         }
     }
     out.set("topology", PyValue::str(topology));
-    let body = safe_dump_text(&PyValue::Dict(out)).map_err(|error| format!("값 파일을 YAML 로 쓸 수 없다: {error:?}"))?;
+    let value = Value::try_from(&PyValue::Dict(out)).map_err(|error| format!("값 파일을 YAML 로 쓸 수 없다: {error}"))?;
     Ok(format!(
         "# 메인이 설치 때 배달하는 메인 값 파일 — 서브가 자기 manifest 를 조립할 때 읽는다(scan_node --assemble-sub-manifest). 비밀값 없음.\n{}",
-        body.to_utf8().unwrap_or_default()
+        yaml::to_block_text(&value)
     ))
 }
 

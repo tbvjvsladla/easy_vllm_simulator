@@ -13,7 +13,7 @@ use crate::sysexit::{Exit, Res};
 use agent_runtime_support::pyjson;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use agent_runtime_support::pyyaml;
+use agent_runtime_support::yaml;
 use role_contract::turn_budget::{self as budget, Declaration, Failure, PathValue};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -149,10 +149,10 @@ fn task_by_mode(sub_mode: &str) -> Option<String> {
     }
 }
 
-/// `_load_yaml_min(path)`: `yaml.safe_load(f) or {}` (pyyaml is present on every node that runs the port).
+/// `_load_yaml_min(path)`: the YAML document at `path`, or an empty mapping when it is empty or falsy.
 fn load_yaml_min(path: &str) -> Res<PyValue> {
     let b = std::fs::read(path).map_err(|e| traceback(&crate::pathfmt::os_error(&e, path)))?;
-    match pyyaml::safe_load(&b, &PyStr::new(path)) {
+    match yaml::from_slice(&b).map(|v| PyValue::from(&v)) {
         Ok(v) if v.is_truthy() => Ok(v),
         Ok(_) => Ok(PyValue::Dict(PyDict::new())),
         Err(e) => Err(traceback(&crate::raise::Raised::yaml(&e).0)),

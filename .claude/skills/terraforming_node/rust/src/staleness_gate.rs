@@ -6,7 +6,7 @@ use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use agent_runtime_support::pyjson;
 use agent_runtime_support::pystr::{decimal_digit_value, PyStr};
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use agent_runtime_support::pyyaml;
+use agent_runtime_support::yaml;
 use role_contract::py_eq;
 
 pub const EXIT_OK: i32 = 0;
@@ -718,7 +718,9 @@ pub fn main(args: &[String]) -> i32 {
     let mut manifest: Option<PyValue> = None;
     if std::path::Path::new(&path).is_file() {
         let loaded = match std::fs::read(&path) {
-            Ok(b) => pyyaml::safe_load(&b, &PyStr::new(&path)).map_err(|e| crate::py::text(&e.message)),
+            Ok(b) => yaml::from_slice(&b)
+                .map(|v| PyValue::from(&v))
+                .map_err(|e| e.to_string()),
             Err(e) => Err(crate::pathfmt::os_error(&e, &path)),
         };
         manifest = Some(match loaded {

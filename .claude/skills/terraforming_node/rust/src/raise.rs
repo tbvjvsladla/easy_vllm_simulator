@@ -1,7 +1,7 @@
 //! Uncaught exceptions of the original programs. CPython prints a traceback and exits 1; the port prints the same header
 //! and the same final `Class: message` line (the Python source frames in between are not reproduced — documented residual).
 
-use agent_runtime_support::pyyaml::YamlError;
+use agent_runtime_support::yaml::YamlError;
 
 /// An exception the original lets escape: its final traceback line (`Class: message`).
 #[derive(Debug, Clone, PartialEq)]
@@ -15,19 +15,7 @@ impl Raised {
         Raised(crate::pathfmt::os_error(e, path))
     }
     pub fn yaml(e: &YamlError) -> Self {
-        let module = match e.class {
-            "ScannerError" => "yaml.scanner.",
-            "ParserError" => "yaml.parser.",
-            "ComposerError" => "yaml.composer.",
-            "ConstructorError" => "yaml.constructor.",
-            "ReaderError" => "yaml.reader.",
-            _ => "",
-        };
-        Raised(format!(
-            "{module}{}: {}",
-            e.class,
-            crate::py::text(&e.message)
-        ))
+        Raised::new("YAMLError", &e.to_string())
     }
 }
 

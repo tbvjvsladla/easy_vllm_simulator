@@ -11,7 +11,7 @@ use crate::py::{self, get, s};
 use crate::raise::Raised;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use agent_runtime_support::pyyaml;
+use agent_runtime_support::yaml;
 use std::path::{Path, PathBuf};
 
 pub const GATEWAY_REL: &str = ".claude/skills/wiki-desk/src/gateway.ts";
@@ -426,7 +426,8 @@ fn write_text(p: &Path, t: &str) -> Result<(), Raised> {
 
 fn load_yaml(p: &Path) -> Result<PyValue, Raised> {
     let b = std::fs::read(p).map_err(|e| Raised::os(&e, &p.display().to_string()))?;
-    let v = pyyaml::safe_load(&b, &PyStr::new(&p.display().to_string()))
+    let v = yaml::from_slice(&b)
+        .map(|v| PyValue::from(&v))
         .map_err(|e| Raised::yaml(&e))?;
     Ok(if v.is_truthy() {
         v
@@ -754,9 +755,9 @@ fn self_test(repo: &Path) -> i32 {
         ]),
     )
     .unwrap_or_default();
-    let lib = pyyaml::safe_load(blk.as_bytes(), &PyStr::new("m.yaml"))
+    let lib = yaml::from_str(&blk)
         .ok()
-        .and_then(|v| get(&v, "library").cloned());
+        .and_then(|v| get(&PyValue::from(&v), "library").cloned());
     let want = py::dict(vec![
         ("transport", s("ssh")),
         ("host", s("203.0.113.10")),

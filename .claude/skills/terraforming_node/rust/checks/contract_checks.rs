@@ -454,6 +454,24 @@ fn documented_subcommands_and_long_options() {
     );
 }
 
+/// harness_permission_probe reads `services.*.build` out of a compose file whose services get it from `<<: *gpu-common`
+/// (the shape of `output/<topology>/docker-compose.yaml`): the reader's merge keeps that read.
+#[test]
+fn compose_build_comes_through_the_merge_key() {
+    let dir = std::env::temp_dir().join(format!("terraforming-compose-merge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    write(
+        &dir.join("output/single/docker-compose.yaml"),
+        "x-gpu-common: &gpu-common\n  build:\n    context: .\n    dockerfile: Dockerfile.source-build\n  runtime: nvidia\nservices:\n  vllm:\n    <<: *gpu-common\n    container_name: v\n",
+    );
+    let files = terraforming_runtime::harness_permission_probe::build_files(&dir, "single").ok().flatten();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        files,
+        Some(vec!["docker-compose.yaml".to_string(), "requirements.txt".to_string(), "Dockerfile.source-build".to_string()])
+    );
+}
+
 /// The check lines of a self-test's merged output: (`[PASS] …` or `PASS …` lines, `[FAIL] …` or `FAIL …` lines).
 fn check_lines(out: &str) -> (usize, usize) {
     let starts = |l: &str, word: &str| {

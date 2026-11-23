@@ -99,6 +99,28 @@ fn pairs(v: Option<&PyValue>) -> Vec<(String, String)> {
 }
 
 #[test]
+fn a_manifest_that_does_not_parse_ends_library_access_with_the_golden_exit() {
+    // The S5-03-bad-yaml golden freezes PyYAML's last traceback line; the contract kept here is exit 1 and a YAML error on stderr.
+    let root = std::env::temp_dir().join(format!("tf-library-badyaml-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("output/multi")).unwrap();
+    std::fs::write(root.join("output/multi/manifest.yaml"), "a: [1,\n").unwrap();
+    let root = root.canonicalize().unwrap();
+    let o = Command::new(exe("library_access"))
+        .args(["--topology", "multi", "--plan"])
+        .current_dir(&root)
+        .env("TERRAFORMING_OWNER_PATH", root.join(".claude/skills/terraforming_node/scripts/library_access.sh"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    let want: i32 = std::fs::read_to_string(repo().join(".claude/rust/parity/data/S5-03-bad-yaml/exit_code")).unwrap().trim().parse().unwrap();
+    assert_eq!(o.status.code(), Some(want));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("Traceback (most recent call last):") && stderr.contains("YAMLError: "), "{stderr}");
+}
+
+#[test]
 fn s5_goldens() {
     let repo = repo();
     let parity = repo.join(".claude/rust/parity");
