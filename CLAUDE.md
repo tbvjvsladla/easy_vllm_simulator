@@ -184,6 +184,8 @@
   경로가 반대 브랜치에서는 다른 내용이고 동기화가 옮기지 않는다(policy:BRANCH_CONSTITUTION_LAYERING).
 - 다단계 전파 절차(해소·패치·동기화·스모크·커밋·escalation·양방향 브랜치싱크)는
   `.claude/rules/workflow.md`.
+- 종료 코드·판정·상태값의 뜻은 `.claude/rules/codes.tsv`(정본 표)가, 행 규칙·검사기(`code_table_scan`)는
+  `.claude/rules/codes.md`가 소유한다(h30).
 - 호환성 사례·서빙전략 배선 공식·적대적 벤치마크 메커니즘·계측 vault 스키마는
   `.claude/skills/wiki-desk/reference/references.md`.
 - 문서 종류(plan·devlog·testlog·simlog·benchmark·report·request)의 역할·명명·발행 순서는

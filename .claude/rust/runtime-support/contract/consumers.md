@@ -89,23 +89,7 @@
 
 ## 종료 코드
 
-모든 bin 공통: 0 통과, 1 실패·위반, 2 사용법·입력 오류(`types.md` 3절). 소비자가 따로 구분하는 코드(`consumers.tsv` `reads`의 `exit:`):
-
-| bin | 코드와 뜻(소비자가 구분하는 것) |
-|---|---|
-| `manifest_contract`, `resolve_topology`, `resolve_bench_tool`, `sweep_stop` | 3 = 사실 없음(manifest·도구 부재) — 다른 비0(정하지 못함)과 다르게 처리 |
-| `blackbox_session` | 3 = 예산 선언이 바뀜(renew) |
-| `budget_preflight` | 4 = 감시기가 거절할 선언 |
-| `check_smoke_model` | 2 = 모델 없음, 7 = RAM 게이트 거절 |
-| `render_sub_env` | 5·3(토폴로지 규칙 위반, stderr `TOPOLOGY_RUL…`) |
-| `render_dockerfile`, `recipe` | 4(소비자가 구분) |
-| `campaign_init` | 0/2 |
-| `escalation_predicate` | 0/1 = 판정 결과, 그 밖 = 거절 |
-| `lite_bench`·`sweep_bench` 경로(`lite_verdict`) | 6 = 측정 경로 불성립, 7 = 서버 응답 실패(`.claude/rules/workflow.md` §실패 라우팅) |
-| `hint` | 이름 붙은 종료 코드(`EXIT_LOCAL_TAG_OBJECT_MISSING` 등, hint-publisher 소스의 상수) |
-| `sub_runner` | `prune-empty-dirs` 9 = prune 실패, `retirement-scan` 1 = 스캐너 실패(빈 목록·심볼릭 링크), 2 = 사용법. 소비자 `sync_to_sub.sh`는 비0을 각각 9·98로 바꿔 멈춘다 |
-| `native_remote` | 0 = 요청 처리(결과 JSON), 비0 = 거절(stderr 꼬리를 메인이 사유로 싣는다, `native_multinode.rs:754-757`) |
-| `crate_allow` | 0 통과, 1 위반, 2 입력 오류(추적 lock 0개·비UTF-8 인자·읽을 수 없는 lock 키 포함) |
+> 종료 코드·판정·상태값의 뜻은 `.claude/rules/codes.tsv`(지침 `.claude/rules/codes.md`)가 유일한 정본이다. 이 절은 뜻을 적지 않는다.
 
 ## 런처와 환경 변수
 

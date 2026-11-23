@@ -86,21 +86,7 @@ PyYAML 1.1 해소, argparse 문구, Traceback 흉내)는 보존 대상이 아니
 
 ## 3. 오류와 종료 코드
 
-- `main`은 `std::process::ExitCode`를 돌려준다. 종료 코드는 `u8` 범위의 값으로만 만든다. `SystemExit` 흉내(`& 0xff` 대 `i32::try_from`의 갈림)는 버리고,
-  bin마다 실제로 쓰는 코드 집합을 계약 시험이 고정한다(`consumers.md` 「종료 코드」).
-- 공통 의미(지금 관례 그대로): 0 통과·성공, 1 검사 실패·위반, 2 사용법 또는 입력 오류(파싱 불가, 읽을 수 없는 파일, 비UTF-8 텍스트). 그 밖의 코드(예: lite/sweep 6·7)는 bin별 고정 표면이다.
-- 여러 실패가 한 실행에 겹칠 때 어느 코드를 내는지(우선순위)는 bin별 고정 표면이다. 지금 코드의 검사 순서를 그대로 옮긴다. 순서를 바꾸면 소비자가 구분하는 코드(`consumers.md` 「종료 코드」)가 달라지는지 보고, 달라지면 `surface-change`다.
-- 자식 프로세스가 신호로 끝난 것을 보고하는 표기는 지금 bin마다 다르다(Python `returncode` 음수 흉내, `128+N`, 문구 등 — 검토 T-N1).
-  - 소비자가 그 값을 기계로 읽는 자리만 L1이다. 이전 cell은 `ExitStatusExt::signal()`로 받아 그 bin의 지금 표기로 낸다.
-  - 소비자가 없으면 L3이다.
-- panic은 종료 101이다. 어느 bin의 계약 코드도 아니므로 소비자에게는 "정하지 못함"(비0)으로 읽힌다. 입력에서 닿는 panic(`unwrap`, 범위 밖 첨자)은 결함이며 입력 오류(종료 2)로 바꾼다.
-- stdout이 닫힌 파이프(EPIPE)일 때 `println!`은 panic한다. 셸 소비자가 `| head`·`| sed … | head -1`로 읽는 bin(`consumers.tsv` `invocation`)은 쓰기 오류를 받아 조용히 끝낸다.
-  끝내는 종료 코드는 그 bin의 정상 코드다. 정상 코드는 쓰기가 성공했다면 그 실행이 냈을 코드다(판정은 출력 전에 끝난다). 출력하면서 판정하는 bin은 끊긴 때까지의 판정 코드다.
-  Python 판의 BrokenPipeError 동작은 보존 대상이 아니다(L3).
-- 오류 값은 크레이트마다 `enum`(+ `std::error::Error`·`Display`)으로 둔다. 문구는 L3다. 소비자가 오류 **분류**를 기계로 읽는 자리(reason code, `CODE: …` 접두)는 L1이다.
-- Python Traceback 흉내(`Traceback (most recent call last):` 31개 파일)는 없앤다. tripwire·소비자가 그 줄을 읽는 자리가 있으면 `consumers.md`가 L1로 적는다.
-  manifest_contract 골든의 Traceback 행(Python 충돌, 종료 1)은 5절 처분을 따른다.
-- `agent_runtime_support::failure::Failure { class, message }`의 `class`가 소비자에게 기계로 쓰이는 자리는 열거형 이름(문자열)을 L1로 남기고, 나머지는 크레이트 오류 타입으로 옮긴다.
+> 종료 코드·판정·상태값의 뜻은 `.claude/rules/codes.tsv`(지침 `.claude/rules/codes.md`)가 유일한 정본이다. 이 절은 뜻을 적지 않는다.
 
 ## 4. JSON 값 모델 (PyValue·pyjson 대체)
 
