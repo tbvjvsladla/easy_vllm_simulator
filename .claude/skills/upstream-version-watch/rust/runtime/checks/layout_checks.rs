@@ -3057,53 +3057,15 @@ mod owned_dto_cases {
         }
     }
 
-    /// Through the ACTUAL loader (`safe_load_objects`, no Original cohort replay): a document whose anchor contains itself loads with the R48 Q
-    /// cycle marker, and the DTO refuses it with the exact R33 wording (borrowed and owned encoders alike), also inside a container.
+    /// Through the ACTUAL reader (`yaml::from_str`): a document whose anchor contains itself is a reader error (an anchor can only alias a
+    /// finished node), so no cyclic value reaches the DTO; a plain alias is its value and stays inside the profile.
     #[test]
-    fn a_self_containing_yaml_alias_loaded_by_the_actual_loader_gets_the_cyclic_refusal() {
-        use agent_runtime_support::pyyaml::safe_load_objects;
-        for (document, marker_kind) in [("&a [*a]\n", "list"), ("&a {k: *a}\n", "dict")] {
-            let value = safe_load_objects(document.as_bytes(), &PyStr::new("cycle.yaml"))
-                .unwrap_or_else(|e| {
-                    panic!(
-                        "{document:?} did not load: {}",
-                        e.message.to_utf8().unwrap_or_default()
-                    )
-                });
-            fn first_cycle(value: &PyValue) -> Option<&'static str> {
-                match value.peel() {
-                    PyValue::Opaque(o) if o.cycle_up().is_some() => Some(o.type_name),
-                    PyValue::List(items) | PyValue::Tuple(items) => {
-                        items.iter().find_map(first_cycle)
-                    }
-                    PyValue::Dict(map) => map.iter().find_map(|(_, v)| first_cycle(v)),
-                    _ => None,
-                }
-            }
-            assert_eq!(
-                first_cycle(&value),
-                Some(marker_kind),
-                "{document:?}: the loader must hand over the reader's cycle marker"
-            );
-            assert_eq!(
-                encode(&value).unwrap_err(),
-                "cyclic value outside R33 DTO profile",
-                "{document:?} borrowed"
-            );
-            assert_eq!(
-                encode_owned(value.clone()).unwrap_err(),
-                "cyclic value outside R33 DTO profile",
-                "{document:?} owned"
-            );
-            let wrapped = PyValue::List(vec![text("ok"), value]);
-            assert_eq!(
-                encode(&wrapped).unwrap_err(),
-                "cyclic value outside R33 DTO profile",
-                "{document:?} inside a list"
-            );
+    fn a_self_containing_yaml_alias_is_a_reader_error_and_a_plain_alias_encodes() {
+        use agent_runtime_support::yaml;
+        for document in ["&a [*a]\n", "&a {k: *a}\n"] {
+            assert!(yaml::from_str(document).is_err(), "{document:?}");
         }
-        // a plain alias (not self-containing) is its value and stays inside the profile
-        let plain = safe_load_objects(b"a: &x [1, 2]\nb: *x\n", &PyStr::new("alias.yaml")).unwrap();
+        let plain = PyValue::from(&yaml::from_str("a: &x [1, 2]\nb: *x\n").unwrap());
         assert!(encode(&plain).is_ok());
     }
 

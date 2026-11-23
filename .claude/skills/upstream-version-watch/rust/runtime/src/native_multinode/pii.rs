@@ -466,7 +466,8 @@ pub fn substitution_table(repo: &Path, manifest: Option<&PyValue>) -> R<Vec<(Str
 pub fn launch_substitution_table(c: &Ctx) -> R<Vec<(String, String)>> {
     let man_path = c.repo.join("output").join(TOPOLOGY).join("manifest.yaml");
     let bytes = std::fs::read(&man_path).map_err(|e| Err::Serve(format!("{}: {e}", man_path.display())))?;
-    let man = agent_runtime_support::pyyaml::safe_load(&bytes, &PyStr::new(&man_path.to_string_lossy()))
+    let man = agent_runtime_support::yaml::from_slice(&bytes)
+        .map(|value| PyValue::from(&value))
         .map_err(|_| Err::Serve(format!("yaml 해석 실패: {}", man_path.display())))?;
     let man = if man.is_truthy() { man } else { PyValue::Dict(PyDict::new()) };
     let mut extra: BTreeMap<String, String> = BTreeMap::new();

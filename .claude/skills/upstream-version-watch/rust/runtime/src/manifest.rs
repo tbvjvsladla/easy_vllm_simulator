@@ -1,4 +1,4 @@
-//! `load_manifest(path)` and `_load_yaml_flat(path)`: the manifest as PyYAML reads it, or, where the original's `import yaml` raises
+//! `load_manifest(path)` and `_load_yaml_flat(path)`: the manifest as the common YAML reader reads it, or, where the original's `import yaml` raises
 //! `ImportError`, as the flat mini parser reads it. The import is asked of the host at the very point the original makes it.
 
 use crate::business::strip_inline_comment;
@@ -7,7 +7,7 @@ use crate::textfile::TextStream;
 use crate::thrown::{encode_thrown, Ctor, Done, Thrown};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use agent_runtime_support::pyyaml::{safe_load_observed, ReadEvent, YamlDetail, YamlError};
+use agent_runtime_support::yaml::{self, YamlError};
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::memory::open_text_file;
 use recipe_runtime::model_files::{fspath, os_failure};
@@ -96,52 +96,11 @@ fn open_file(world: &mut World<'_>, path: &PyValue) -> Done<(PyStr, Vec<u8>)> {
     }
 }
 
-fn module_of(class: &str) -> &'static str {
-    match class {
-        "ReaderError" => "yaml.reader",
-        "ScannerError" => "yaml.scanner",
-        "ParserError" => "yaml.parser",
-        "ComposerError" => "yaml.composer",
-        "ConstructorError" => "yaml.constructor",
-        _ => "builtins",
-    }
-}
-
+/// A YAML failure carries the reader's message with its line and column; there is no constructor state to report.
 fn yaml_thrown(error: YamlError) -> Box<Thrown> {
-    let ctor = match error.detail {
-        // the marked-error constructor state is public data of the generic parser; this loader reports the class and text only
-        YamlDetail::None | YamlDetail::Marked(_) => None,
-        YamlDetail::Reader {
-            name,
-            position,
-            character,
-            encoding,
-            reason,
-        } => Some(Ctor::Reader {
-            name,
-            position,
-            character,
-            encoding: encoding.to_string(),
-            reason: reason.to_string(),
-        }),
-        YamlDetail::Decode {
-            encoding,
-            object,
-            start,
-            end,
-            reason,
-            ..
-        } => Some(Ctor::Decode {
-            encoding: encoding.to_string(),
-            object,
-            start,
-            end,
-            reason: reason.to_string(),
-        }),
-    };
     Box::new(Thrown {
-        raised: Raised::new(error.class, module_of(error.class), error.message),
-        ctors: vec![ctor],
+        raised: Raised::new("YAMLError", "yaml", PyStr::new(&error.to_string())),
+        ctors: vec![None],
         bases: None,
     })
 }
@@ -149,32 +108,16 @@ fn yaml_thrown(error: YamlError) -> Box<Thrown> {
 /// `with open(path, encoding="utf-8") as f: return yaml.safe_load(f) or {}`.
 fn yaml_branch(world: &mut World<'_>, path: &PyValue) -> Done<PyValue> {
     let (name, bytes) = open_file(world, path)?;
-    let (result, reads) = safe_load_observed(&bytes, &name);
-    for read in reads {
-        match read {
-            ReadEvent::Read { size } => world.event(
-                "file_read",
-                &name,
-                vec![
-                    ("args", PyValue::List(vec![PyValue::int(size)])),
-                    ("kwargs", PyValue::Dict(PyDict::new())),
-                ],
-            ),
-            ReadEvent::Return { text } => world.event(
-                "file_read_return",
-                &name,
-                vec![("text", PyValue::Str(text))],
-            ),
-            ReadEvent::Error { class, message } => world.event(
-                "file_read_error",
-                &name,
-                vec![
-                    ("type", PyValue::str(class)),
-                    ("message", PyValue::Str(message)),
-                ],
-            ),
-        }
-    }
+    // the file is read once, whole
+    world.event(
+        "file_read",
+        &name,
+        vec![
+            ("args", PyValue::List(Vec::new())),
+            ("kwargs", PyValue::Dict(PyDict::new())),
+        ],
+    );
+    let result = yaml::from_slice(&bytes).map(|value| PyValue::from(&value));
     world.event("file_close", &name, Vec::new());
     let value = result.map_err(yaml_thrown)?;
     Ok(if value.is_truthy() {

@@ -7,9 +7,8 @@
 
 use crate::gate_cli::{self, Values};
 use crate::render_dockerfile::{json_string, key_error, os_error, py_repr_str, type_name, value_error, Raised, V};
-use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
-use agent_runtime_support::pyyaml::safe_load;
+use agent_runtime_support::yaml;
 use agent_runtime_support::pyjson;
 use role_contract::manifest_gate::{evaluate_contract_value, GateFailure};
 use std::collections::BTreeSet;
@@ -600,9 +599,9 @@ fn render_shared(skill_root: &Path, kind: &str, topology: &str, manifest: &V, al
 
 fn load_manifest_py(path: &str) -> Result<PyValue, Raised> {
     let bytes = std::fs::read(path).map_err(|e| os_error("open", &e, Path::new(path)))?;
-    match safe_load(&bytes, &PyStr::new(path)) {
-        Ok(v) => Ok(v),
-        Err(error) => Err(Raised { class: error.class, message: error.message.to_utf8().unwrap_or_default() }),
+    match yaml::from_slice(&bytes) {
+        Ok(v) => Ok(PyValue::from(&v)),
+        Err(error) => Err(Raised { class: "YAMLError", message: error.to_string() }),
     }
 }
 

@@ -192,7 +192,9 @@ fn list_items(v: Option<&PyValue>) -> Vec<&PyValue> {
 }
 fn load_yaml(path: &Path) -> R<PyValue> {
     let bytes = std::fs::read(path).map_err(|e| Err::Serve(format!("{}: {e}", path.display())))?;
-    agent_runtime_support::pyyaml::safe_load(&bytes, &PyStr::new(&path.to_string_lossy())).map_err(|_| Err::Serve(format!("yaml 해석 실패: {}", path.display())))
+    agent_runtime_support::yaml::from_slice(&bytes)
+        .map(|value| PyValue::from(&value))
+        .map_err(|_| Err::Serve(format!("yaml 해석 실패: {}", path.display())))
 }
 pub fn utc(t: f64) -> String {
     let secs = t as i64;

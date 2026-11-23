@@ -10,7 +10,7 @@
 use crate::gate_cli::{self, Values};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
-use agent_runtime_support::pyyaml::safe_load;
+use agent_runtime_support::yaml;
 use recipe_runtime::cliparse::{Kind, Opt, Spec};
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
@@ -213,15 +213,15 @@ fn load_manifest(path: &str) -> Result<V, Raised> {
             e.to_string()
         },
     })?;
-    match safe_load(&bytes, &PyStr::new(path)) {
+    match yaml::from_slice(&bytes) {
         Ok(value) => {
-            let v = V::from_py(&value);
+            let v = V::from_py(&PyValue::from(&value));
             if !v.truthy() {
                 return Ok(V::Dict(Vec::new()));
             }
             Ok(v)
         }
-        Err(error) => Err(Raised { class: error.class, message: error.message.to_utf8().unwrap_or_default() }),
+        Err(error) => Err(Raised { class: "YAMLError", message: error.to_string() }),
     }
 }
 

@@ -81,7 +81,6 @@ fn argv_builders() {
 fn launch_pii_matches_hintlib() {
     // Address literals are assembled so this tracked file carries no operator-looking IPv4 (the deploy PII tripwire).
     let fx = |s: &str| s.replace("<L>", &["192", "168", ""].join(".")).replace("<Q>", &["172", "20", ""].join("."));
-    use agent_runtime_support::pystr::PyStr;
     use upstream_runtime::native_multinode::pii::{scan_deploy, substitute, substitution_table};
     // Fixed root: the repo path enters the substitution table, so it must not depend on TMPDIR or HOME.
     let d = std::path::PathBuf::from("/tmp").join(format!("nm-pii-{}", std::process::id()));
@@ -91,7 +90,7 @@ fn launch_pii_matches_hintlib() {
     std::fs::create_dir_all(repo.join(".claude")).unwrap();
     std::fs::write(repo.join(".claude/pii_terms.txt"), "# terms\nzzperson\n").unwrap();
     let man_src = &fx("nas_model_path: /mnt/nas/models\ninterconnect:\n  socket_iface: enP2p1s0f1np1\n  hca_devices: [rocep1s0f1, rocep1s0f1]\nlan: <L>5.9\nhostx: spark-1a2b\nnodes:\n  - role: main\n    host: <L>5.10\n    ssh_user: alice\n    work_dir: /home/alice/ws/repo\n    nic_name: eth7\n  - role: sub\n    hostname: node-b.lab\n    host_ip: 10.0.0.2\n    ssh_user: alice\n    work_dir: /home/alice/ws/sub\n    nic: eth7\n    other_nic: ib0\n");
-    let man = agent_runtime_support::pyyaml::safe_load(man_src.as_bytes(), &PyStr::new("m.yaml")).ok().unwrap();
+    let man = agent_runtime_support::yaml::from_str(man_src).map(|value| agent_runtime_support::pyvalue::PyValue::from(&value)).ok().unwrap();
     let rp = repo.to_string_lossy().into_owned();
     let want: Vec<(String, String)> = [
         ("/home/alice/ws/repo", "<manifest.nodes[main].work_dir>"),

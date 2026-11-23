@@ -127,7 +127,6 @@ fn error_value(value: &ErrorValue, from_none: bool) -> PyValue {
             PyValue::Dict(exception_row(error, from_none)),
         ]),
         ErrorValue::HttpMessage(items) => crate::http_direct::failure::http_message_dto(items),
-        ErrorValue::YamlMark(mark) => crate::http_direct::failure::yaml_mark_dto(mark),
         ErrorValue::Tuple(members) => PyValue::List(vec![
             PyValue::str("tuple"),
             PyValue::List(
