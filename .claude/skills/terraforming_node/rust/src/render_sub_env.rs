@@ -1804,15 +1804,21 @@ pub fn main(argv: &[String]) -> i32 {
     if crate::sub_supervision::selects(argv) {
         return crate::sub_supervision::verify_main(argv);
     }
+    run_with(&Ctx::from_owner(), argv)
+}
+
+/// The render (or `--self-test`) for the layout `ctx` names: `ctx.here` is the scripts directory and `ctx.repo` the tree whose
+/// rules, campaign skeleton and delivered files are read. `main` passes the layout of its launcher; a check passes a fixture tree.
+/// The command line is the same as `main`'s (without `--verify-sub-assembly`); there is no argument or variable that moves the rules.
+pub fn run_with(ctx: &Ctx, argv: &[String]) -> i32 {
     let a = match argp::parse(&SPEC, argv) {
         Outcome::Ok(p) => p,
         Outcome::Exit(c) => return c,
     };
-    let ctx = Ctx::from_owner();
     if a.flag(8) {
-        return selftest::self_test(&ctx);
+        return selftest::self_test(ctx);
     }
-    match run(&ctx, &a) {
+    match run(ctx, &a) {
         Ok(c) => c,
         Err(f) => f.finish(),
     }

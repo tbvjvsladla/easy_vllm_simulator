@@ -2,9 +2,15 @@
 //! the bootstrap render's values file, the main's supervision command `--verify-sub-assembly`, and the sub manifest that
 //! is delivered only when it is sub-issued and main-confirmed. Observed behaviour only: exit codes, the stdout record,
 //! the files the render writes. No external command is needed; the renderer and `node_identity.sh` run from this build.
+//!
+//! The renders run through `render_sub_env::run_with` on a fixture tree this file builds in scratch (the files the render
+//! reads, copied from this checkout, and a constitution rules file declaring the topology under test), so both topologies
+//! are checked from one checkout whatever its own rules declare.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+use terraforming_runtime::render_sub_env::{run_with, Ctx};
 
 /// `.claude/skills/terraforming_node` (this crate is its `rust/`).
 fn skill() -> PathBuf {
@@ -68,12 +74,69 @@ fn launch(cwd: &Path, launcher: &str, args: &[&str]) -> Output {
         .unwrap()
 }
 
-/// The topology this checkout's constitution declares (`**topology: <t>**`), the one render_sub_env lets through here.
-fn rules_topology() -> String {
-    let rules = std::fs::read_to_string(root().join(".claude/rules/strategy.topology.md")).unwrap();
-    let head = "**topology: ";
-    let at = rules.find(head).expect("the rules' topology header") + head.len();
-    rules[at..].split("**").next().unwrap().trim().to_string()
+/// What a `--no-runtime-block` render reads from its tree, relative to the root: the scripts directory (the launcher's
+/// home, the campaign tools, host safety and node blackbox files), the sub templates, the document skeletons, the Rust
+/// runtime reference and the campaign skeleton.
+const FIXTURE_COPIES: [&str; 6] = [
+    ".claude/skills/terraforming_node/scripts",
+    ".claude/skills/terraforming_node/sub_node",
+    ".claude/skills/terraforming_node/templates",
+    ".claude/skills/terraforming_node/references/install/rust_runtime.md",
+    "campaigns/README.md",
+    "campaigns/_template",
+];
+
+/// Copies `rel` (a file or a directory) from this checkout to `dst_root/rel`, returning the copied files' relative paths.
+fn copy_from_checkout(rel: &str, dst_root: &Path) -> Vec<String> {
+    let src = root().join(rel);
+    let meta = std::fs::symlink_metadata(&src).unwrap_or_else(|e| panic!("{}: {e}", src.display()));
+    if meta.is_file() {
+        let dst = dst_root.join(rel);
+        std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        std::fs::copy(&src, &dst).unwrap_or_else(|e| panic!("copy {}: {e}", src.display()));
+        return vec![rel.to_string()];
+    }
+    assert!(meta.is_dir(), "{} is neither a file nor a directory", src.display());
+    let mut names: Vec<String> =
+        std::fs::read_dir(&src).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    names.iter().flat_map(|n| copy_from_checkout(&format!("{rel}/{n}"), dst_root)).collect()
+}
+
+/// A tree to render from: `repo/` with [`FIXTURE_COPIES`] and `.claude/rules/strategy.topology.md` declaring `topology`,
+/// and `tracked.txt` beside it naming the copied files (the render's `--tracked-list`; the fixture has no git index).
+struct Fixture {
+    s: Scratch,
+    ctx: Ctx,
+    tracked: PathBuf,
+}
+
+fn fixture(tag: &str, topology: &str) -> Fixture {
+    let s = scratch(tag);
+    let repo = s.0.join("repo");
+    let mut copied: Vec<String> = FIXTURE_COPIES.iter().flat_map(|rel| copy_from_checkout(rel, &repo)).collect();
+    let rules = ".claude/rules/strategy.topology.md";
+    write(&repo.join(rules), &format!("# fixture constitution layer\n\n**topology: {topology}** · layer: topology · written by sub_assembly_contract\n"));
+    copied.push(rules.to_string());
+    let tracked = s.0.join("tracked.txt");
+    write(&tracked, &(copied.join("\n") + "\n"));
+    let here = repo.join(".claude/skills/terraforming_node/scripts");
+    let ctx = Ctx { here: here.display().to_string(), repo: repo.display().to_string() };
+    Fixture { s, ctx, tracked }
+}
+
+impl Fixture {
+    /// `render_sub_env --topology T --manifest M --sub-manifest S --out O --no-runtime-block --tracked-list <fixture list>`.
+    fn render(&self, topology: &str, main: &Path, sub: &Path, out: &Path) -> i32 {
+        let argv: Vec<String> = [
+            "--topology", topology, "--manifest", main.to_str().unwrap(), "--sub-manifest", sub.to_str().unwrap(), "--out",
+            out.to_str().unwrap(), "--no-runtime-block", "--tracked-list", self.tracked.to_str().unwrap(),
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        run_with(&self.ctx, &argv)
+    }
 }
 
 /// A main manifest the renderer accepts (the fields its placeholders need), for `topology`.
@@ -91,56 +154,46 @@ fn other_topology(t: &str) -> &'static str {
     match t {
         "single" => "multi",
         "multi" => "single",
-        other => panic!("the checkout's rules declare {other}, neither single nor multi"),
+        other => panic!("{other} is neither single nor multi"),
     }
 }
 
-/// The render without a sub manifest, for the topology this checkout's rules declare (render_sub_env reads the rules at
-/// `.claude/rules/strategy.topology.md` and finds the repository from its launcher's path, src/render_sub_env.rs:355-367).
-/// Both topologies: the main manifest is not delivered, and `--topology` of the other topology is refused (exit 5, nothing written).
+/// The render without a sub manifest, for a tree whose rules declare `single` and for one whose rules declare `multi`.
+/// Both topologies: the main manifest is not delivered, and `--topology` of the other topology is refused (exit 5, the
+/// TOPOLOGY_RULES_MISMATCH stop, nothing written).
 /// single: the bootstrap render delivers the main values file (`output/single/sub_main_values.yaml`: the main facts the sub cannot
 /// measure, no secret) and writes no main hardware fact into the sub's identity (the placeholders point at the sub's own manifest).
-/// multi: there is no bootstrap (src/render_sub_env.rs:649), so no values file, and the identity carries the main manifest's hardware.
+/// multi: there is no bootstrap, so no values file, and the identity carries the main manifest's hardware.
 #[test]
-fn render_without_a_sub_manifest_follows_the_checkouts_topology() {
-    let t = rules_topology();
-    let s = scratch("bootstrap");
-    let main = s.0.join("manifest.yaml");
-    write(&main, &render_main_manifest(&t));
-    // an explicit sub manifest path that does not exist is "no sub manifest" (src/render_sub_env.rs:1839-1842): the
-    // render does not look at `output/<topology>/sub_manifest.yaml` of the repository
-    let absent_sub = s.0.join("no-sub-manifest.yaml");
-    let render = |topology: &str, out: &Path| {
-        launch(
-            &s.0,
-            "render_sub_env.sh",
-            &[
-                "--topology", topology, "--manifest", main.to_str().unwrap(), "--sub-manifest", absent_sub.to_str().unwrap(), "--out",
-                out.to_str().unwrap(), "--no-runtime-block",
-            ],
-        )
-    };
-    let wrong = other_topology(&t);
-    let refused_out = s.0.join("out-refused");
-    let refused = render(wrong, &refused_out);
-    assert_eq!(refused.status.code(), Some(5), "--topology {wrong} on a {t} checkout: {}", text(&refused.stderr));
-    assert!(text(&refused.stderr).contains("TOPOLOGY_RULES_MISMATCH"), "{}", text(&refused.stderr));
-    assert!(!refused_out.exists(), "a refused render writes nothing");
-    let o = s.0.join("out");
-    let out = render(&t, &o);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert!(!o.join("output").join(&t).join("manifest.yaml").exists(), "the main manifest is not delivered, and no sub manifest exists yet");
-    let values = o.join("output").join(&t).join("sub_main_values.yaml");
-    let identity = std::fs::read_to_string(o.join("CLAUDE.md")).unwrap();
-    if t == "single" {
-        let values = std::fs::read_to_string(&values).unwrap();
-        assert!(values.contains("nas_model_path: /srv/test-models"), "{values}");
-        assert!(values.contains("role: sub"), "{values}");
-        assert!(!values.contains("gpu_model"), "main hardware facts are not in the values file: {values}");
-        assert!(!identity.contains("TEST-GPU"), "the main's GPU model is not written into the sub identity");
-    } else {
-        assert!(!values.exists(), "only the single bootstrap render delivers a values file");
-        assert!(identity.contains("TEST-GPU"), "without a bootstrap the sub identity carries the main manifest's GPU model");
+fn render_without_a_sub_manifest_follows_the_trees_topology() {
+    for t in ["single", "multi"] {
+        let f = fixture("bootstrap", t);
+        let main = f.s.0.join("manifest.yaml");
+        write(&main, &render_main_manifest(t));
+        // an explicit sub manifest path that does not exist is "no sub manifest": the render does not look at
+        // `output/<topology>/sub_manifest.yaml` of the tree
+        let absent_sub = f.s.0.join("no-sub-manifest.yaml");
+        let wrong = other_topology(t);
+        let refused_out = f.s.0.join("out-refused");
+        assert_eq!(f.render(wrong, &main, &absent_sub, &refused_out), 5, "--topology {wrong} on a {t} tree");
+        assert!(!refused_out.exists(), "{t}: a refused render writes nothing");
+        let o = f.s.0.join("out");
+        assert_eq!(f.render(t, &main, &absent_sub, &o), 0, "{t}");
+        assert!(!o.join("output").join(t).join("manifest.yaml").exists(), "{t}: the main manifest is not delivered, and no sub manifest exists yet");
+        let delivered_rules = std::fs::read_to_string(o.join(".claude/rules/strategy.topology.md")).unwrap();
+        assert!(delivered_rules.contains(&format!("**topology: {t}**")), "{t}: the tree's own rules are delivered: {delivered_rules}");
+        let values = o.join("output").join(t).join("sub_main_values.yaml");
+        let identity = std::fs::read_to_string(o.join("CLAUDE.md")).unwrap();
+        if t == "single" {
+            let values = std::fs::read_to_string(&values).unwrap();
+            assert!(values.contains("nas_model_path: /srv/test-models"), "{values}");
+            assert!(values.contains("role: sub"), "{values}");
+            assert!(!values.contains("gpu_model"), "main hardware facts are not in the values file: {values}");
+            assert!(!identity.contains("TEST-GPU"), "the main's GPU model is not written into the sub identity");
+        } else {
+            assert!(!values.exists(), "only the single bootstrap render delivers a values file");
+            assert!(identity.contains("TEST-GPU"), "without a bootstrap the sub identity carries the main manifest's GPU model");
+        }
     }
 }
 
@@ -212,44 +265,37 @@ fn verify_sub_assembly_confirms_by_value_comparison() {
 /// The sub's manifest reaches the sub through render_sub_env: `--topology T --manifest M --sub-manifest S --out O
 /// --no-runtime-block` refuses a sub manifest whose `self_role` is not `sub`, or that the main did not issue-confirm the
 /// sub way (`issued_by: main`), and writes S unchanged to `O/output/T/manifest.yaml` otherwise. Its top-level `self_role: sub`
-/// line is what `node_identity.sh --resolve --repo O` reads: it prints `sub`.
+/// line is what `node_identity.sh --resolve --repo O` reads: it prints `sub`. Both topologies, each on a tree declaring it.
 #[test]
 fn render_sub_env_delivers_only_a_sub_issued_sub_manifest() {
-    let s = scratch("submanifest");
-    let t = rules_topology();
-    let main = s.0.join("manifest.yaml");
-    write(&main, &render_main_manifest(&t));
-    let sub_text = sub_manifest(&t);
-    let render = |sub: &Path, out: &Path| {
-        launch(
-            &s.0,
-            "render_sub_env.sh",
-            &["--topology", &t, "--manifest", main.to_str().unwrap(), "--sub-manifest", sub.to_str().unwrap(), "--out", out.to_str().unwrap(), "--no-runtime-block"],
-        )
-    };
-    let delivered = |out: &Path| out.join("output").join(&t).join("manifest.yaml");
-    for (name, body) in [
-        ("sub-main", sub_text.replace("self_role: sub", "self_role: main")),
-        ("main-issued", sub_text.replace("issued_by: sub", "issued_by: main")),
-    ] {
-        let bad = s.0.join(format!("{name}.yaml"));
-        write(&bad, &body);
-        let out_bad = s.0.join(format!("out-{name}"));
-        let out = render(&bad, &out_bad);
-        assert!(!matches!(out.status.code(), Some(0) | Some(5)), "{name}: {:?}: {}", out.status, text(&out.stderr));
-        assert!(!delivered(&out_bad).exists(), "{name}: a refused sub manifest is not delivered");
+    for t in ["single", "multi"] {
+        let f = fixture("submanifest", t);
+        let main = f.s.0.join("manifest.yaml");
+        write(&main, &render_main_manifest(t));
+        let sub_text = sub_manifest(t);
+        let delivered = |out: &Path| out.join("output").join(t).join("manifest.yaml");
+        for (name, body) in [
+            ("sub-main", sub_text.replace("self_role: sub", "self_role: main")),
+            ("main-issued", sub_text.replace("issued_by: sub", "issued_by: main")),
+        ] {
+            let bad = f.s.0.join(format!("{name}.yaml"));
+            write(&bad, &body);
+            let out_bad = f.s.0.join(format!("out-{name}"));
+            let code = f.render(t, &main, &bad, &out_bad);
+            assert!(!matches!(code, 0 | 5), "{t} {name}: exit {code}");
+            assert!(!delivered(&out_bad).exists(), "{t} {name}: a refused sub manifest is not delivered");
+        }
+        let sub = f.s.0.join("sub_manifest.yaml");
+        write(&sub, &sub_text);
+        let o = f.s.0.join("out");
+        assert_eq!(f.render(t, &main, &sub, &o), 0, "{t}");
+        assert_eq!(std::fs::read_to_string(delivered(&o)).unwrap(), sub_text, "{t}: the sub manifest is delivered as written");
+        let resolved = Command::new("bash")
+            .arg(skill().join("scripts/node_blackbox/node_identity.sh"))
+            .args(["--resolve", "--repo", o.to_str().unwrap()])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!((resolved.status.code(), text(&resolved.stdout).trim()), (Some(0), "sub"), "{t}: {}", text(&resolved.stderr));
     }
-    let sub = s.0.join("sub_manifest.yaml");
-    write(&sub, &sub_text);
-    let o = s.0.join("out");
-    let out = render(&sub, &o);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(std::fs::read_to_string(delivered(&o)).unwrap(), sub_text, "the sub manifest is delivered as written");
-    let resolved = Command::new("bash")
-        .arg(skill().join("scripts/node_blackbox/node_identity.sh"))
-        .args(["--resolve", "--repo", o.to_str().unwrap()])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert_eq!((resolved.status.code(), text(&resolved.stdout).trim()), (Some(0), "sub"), "{}", text(&resolved.stderr));
 }
