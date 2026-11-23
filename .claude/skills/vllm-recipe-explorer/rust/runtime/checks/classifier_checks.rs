@@ -173,12 +173,6 @@ mod reference_cases {
         let mut wrong: Vec<String> = Vec::new();
         for (line, expected) in lines.iter().zip(items(&rows)) {
             let got = loads_text(&PyStr::from_surrogateescape(line)).expect("a record");
-            // The two cases whose saved answer rests on CPython's set of word characters at the edge of `ERROR` (a combining mark
-            // and a Cyrillic extended letter next to it): the classifier now uses the regex engine's Unicode word set, a decided
-            // change of behaviour (the saved data stays frozen; it is a retirement candidate).
-            if matches!(text_of(member(expected, "id")).as_str(), "api-076" | "api-077") {
-                continue;
-            }
             if !same_value(expected, &got) {
                 wrong.push(format!(
                     "{}\n  want {}\n  got  {}",

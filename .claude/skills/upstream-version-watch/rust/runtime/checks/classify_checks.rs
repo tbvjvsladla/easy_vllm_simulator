@@ -151,7 +151,7 @@ fn rebase(saved: &[u8], from: &str, to: &str) -> Vec<u8> {
 fn selected_saved_cli_cases_through_the_normal_program() {
     let subset = [
         "cli-001", "cli-002", "cli-003", "cli-004", "cli-006", "cli-013", "cli-014", "cli-015",
-        "cli-016", "cli-018", "cli-019", "cli-020", "cli-022",
+        "cli-016", "cli-017", "cli-018", "cli-019", "cli-020", "cli-022",
     ];
     for id in subset {
         let case = accepted_case(id);
@@ -219,8 +219,8 @@ fn selected_saved_cli_cases_through_the_normal_program() {
     }
 }
 
-/// A registry signature that does not compile ends the program with the named refusal (status 70) and prints no report. The saved
-/// Python traceback of this case (cli-017) is no longer the answer: the engine's own error text replaces it.
+/// A registry signature that does not compile ends the program with the named refusal (status 70) and prints no report. The input
+/// is the registry of the saved case cli-017.
 #[test]
 fn a_signature_that_does_not_compile_is_refused_by_name_with_status_70() {
     let case = accepted_case("cli-017");
@@ -287,6 +287,7 @@ fn selected_saved_api_cases_through_the_service() {
         "load-019",
         "load-020",
         "matched-001",
+        "matched-005",
         "matched-007",
         "matched-008",
         "matched-009",
@@ -296,11 +297,11 @@ fn selected_saved_api_cases_through_the_service() {
         "matched-014",
         "matched-019",
         "matched-020",
+        "matched-021",
         "matched-022",
+        "matched-023",
         "matched-024",
     ];
-    // Left out on purpose: matched-005 (`$` before a trailing newline), matched-021 (the saved `re.error` object) and matched-023 (a
-    // bytes pattern over bytes) rest on Python's `re` behaviour the classifier no longer reproduces; their saved data stays frozen.
     for id in subset {
         let case = accepted_case(id);
         let root = scratch(id);
