@@ -19,7 +19,11 @@ fn root() -> PathBuf {
 struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if let Err(e) = std::fs::remove_dir_all(&self.0) {
+            if e.kind() != std::io::ErrorKind::NotFound && !std::thread::panicking() {
+                panic!("removing {:?}: {e}", self.0);
+            }
+        }
     }
 }
 
@@ -83,18 +87,24 @@ fn sub_manifest(topology: &str) -> String {
 /// no main hardware fact into the sub's identity (the placeholders point at the sub's own manifest).
 #[test]
 fn bootstrap_render_delivers_the_values_file_and_no_main_hardware() {
+    // render_sub_env reads this checkout's rules (`.claude/rules/strategy.topology.md`) and finds the repository from its
+    // launcher's path (src/render_sub_env.rs:355-367), so the bootstrap render only exists on a single checkout.
     let t = rules_topology();
-    if t != "single" || root().join("output/single/sub_manifest.yaml").exists() {
-        return;
-    }
+    assert_eq!(t, "single", "the bootstrap render is the single topology's; this checkout's rules declare {t}");
     let s = scratch("bootstrap");
     let main = s.0.join("manifest.yaml");
     write(&main, &render_main_manifest(&t));
     let o = s.0.join("out");
+    // an explicit sub manifest path that does not exist is "no sub manifest" (src/render_sub_env.rs:1839-1842): the
+    // render does not look at `output/single/sub_manifest.yaml` of the repository
+    let absent_sub = s.0.join("no-sub-manifest.yaml");
     let out = launch(
         &s.0,
         "render_sub_env.sh",
-        &["--topology", &t, "--manifest", main.to_str().unwrap(), "--out", o.to_str().unwrap(), "--no-runtime-block"],
+        &[
+            "--topology", &t, "--manifest", main.to_str().unwrap(), "--sub-manifest", absent_sub.to_str().unwrap(), "--out",
+            o.to_str().unwrap(), "--no-runtime-block",
+        ],
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let values = std::fs::read_to_string(o.join("output/single/sub_main_values.yaml")).unwrap();

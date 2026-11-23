@@ -164,3 +164,7 @@ path = "checks/contract_checks.rs"
 [[test]]
 name = "sub_assembly_contract"
 path = "checks/sub_assembly_contract.rs"
+
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"
