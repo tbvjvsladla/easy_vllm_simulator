@@ -19,12 +19,16 @@ impl Drop for Scratch {
 }
 
 fn scratch(tag: &str) -> Scratch {
-    let n = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let p = std::env::temp_dir().join(format!("hint-caller-{tag}-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&p).unwrap();
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let p = loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("hint-caller-{tag}-{}-{n}", std::process::id()));
+        match std::fs::create_dir(&p) {
+            Ok(()) => break p,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("cannot create {}: {e}", p.display()),
+        }
+    };
     Scratch(std::fs::canonicalize(&p).unwrap())
 }
 
@@ -46,7 +50,11 @@ fn catalog_classify_fields_for_the_closing_sequence() {
     let s = scratch("classify");
     let index = s.0.join("index.json");
     let classify = |rc: &str| {
-        let out = hint(&s.0, &["catalog", "classify", "--index", index.to_str().unwrap(), "--rc", rc]);
+        let repo = s.0.to_str().unwrap();
+        let out = hint(
+            &s.0,
+            &["--repo", repo, "catalog", "classify", "--index", index.to_str().unwrap(), "--rc", rc],
+        );
         assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).split_whitespace().map(str::to_string).collect::<Vec<_>>()
     };
