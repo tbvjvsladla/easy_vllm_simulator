@@ -5,7 +5,12 @@
 //! Owner packages use these modules by their paths here; the benchmark owner (`sweep-stop`) re-exports them under its old paths
 //! (`sweep_stop::pystr`, `sweep_stop::pyvalue`, ...; plan_26111708 A2), so every type stays one nominal type.
 
+/// The one `serde_json` (feature `preserve_order`) every consumer shares: `agent_runtime_support::serde_json::{Value, Map, Number}`.
+/// A consumer that names `serde_json` itself must turn on the same feature, or the lock and the feature union diverge.
+pub use serde_json;
+
 pub mod failure;
+pub mod json;
 pub mod pycall;
 pub mod pydyn;
 pub mod pyformat;
@@ -16,8 +21,10 @@ pub mod pyops;
 pub mod pysort;
 pub mod pystr;
 pub mod schema;
+pub mod schema_value;
 pub mod pyvalue;
 pub mod pyyaml;
+pub mod value_bridge;
 mod unicode_alnum_table;
 mod unicode_lower_table;
 mod unicode_tables;
