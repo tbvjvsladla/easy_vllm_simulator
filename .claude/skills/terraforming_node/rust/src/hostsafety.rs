@@ -1,13 +1,15 @@
 //! `bb_host` — the node blackbox's host side: installation (`install`, `host-safety`), the proof-of-capture gate
 //! (`verify`) and the legacy removal (`purge`), started by a human with sudo through the launchers
 //! `scripts/node_blackbox/install_node_blackbox.sh`, `scripts/host_safety/install_host_safety.sh`,
-//! `scripts/node_blackbox/verify_node_blackbox.sh` and `scripts/node_blackbox/purge_host_safety.sh`.
+//! `scripts/node_blackbox/verify_node_blackbox.sh` and `scripts/node_blackbox/purge_host_safety.sh`; `identity` is the
+//! node-id resolver behind `scripts/node_blackbox/node_identity.sh`.
 //!
 //! `--root DIR` stages every file under DIR instead of `/` (a chroot or an image being prepared); see [`host`].
 pub mod clock;
 pub mod common;
 pub mod host;
 pub mod host_safety;
+pub mod identity;
 pub mod install;
 pub mod netconsole;
 pub mod purge;
@@ -60,6 +62,14 @@ fn cli() -> Command {
                 .arg(Arg::new("peer").long("peer").value_name("IP").help("netconsole kmsg 왕복을 시험할 peer"))
                 .arg(Arg::new("confirm").long("confirm").value_name("TOKEN").help("--crash-test 확인 문자열"))
                 .arg(Arg::new("now").long("now").value_name("ISO").help("판정 기록 시각·오늘 샘플 파일의 UTC 시각(기본 현재 시각)")),
+        )
+        .subcommand(
+            Command::new("identity")
+                .about("node_id 단일 해소기 — 명시 --node-id > manifest self_role > 유일한 role: main(hostname 폴백 없음). 종료: 0 해소(stdout 에 슬러그 한 줄) · 1 fail-loud")
+                .arg(Arg::new("resolve").long("resolve").action(ArgAction::SetTrue).help("해소한다(기본 동작, node_identity.sh 호출 모양 호환)"))
+                .arg(Arg::new("repo").long("repo").value_name("PATH").help("레포 루트(기본 런처 위치에서 파생)"))
+                .arg(Arg::new("node_id").long("node-id").value_name("SLUG").help("node_id 명시 override"))
+                .arg(Arg::new("self_test").long("self-test").action(ArgAction::SetTrue).help("런처 도달·슬러그 스킴·fail-loud 자체검사(부수효과 없음)")),
         )
         .subcommand(
             Command::new("purge")
@@ -127,6 +137,11 @@ pub fn main_with(argv: Vec<String>) -> i32 {
             peer: s(sm, "peer"),
             confirm: s(sm, "confirm"),
             now: s(sm, "now"),
+        }),
+        Some(("identity", sm)) => identity::run(identity::Args {
+            repo: s(sm, "repo"),
+            node_id: s(sm, "node_id"),
+            self_test: sm.get_flag("self_test"),
         }),
         Some(("purge", sm)) => purge::run(purge::Args {
             root,

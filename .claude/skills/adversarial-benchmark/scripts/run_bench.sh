@@ -376,10 +376,8 @@ bench_with_guidellm(){
   local _SESSION_SH="$_BB_DIR/blackbox_session.sh"
   local _PREFLIGHT="$REPO/.claude/skills/upstream-version-watch/scripts/budget_preflight.sh"
   if [ -f "$_BB_DIR/node_identity.sh" ] && [ -f "$_SESSION_SH" ] && [ -f "$_PREFLIGHT" ]; then
-    # shellcheck source=/dev/null
-    . "$_BB_DIR/node_identity.sh"
     local _NID _NDIR _BSTAT _BRC _FLOOR
-    if _NID="$(ni_resolve_node_id "$REPO" "" 2>/dev/null)" && [ -n "$_NID" ]; then
+    if _NID="$(bash "$_BB_DIR/node_identity.sh" --resolve --repo "$REPO" 2>/dev/null)" && [ -n "$_NID" ]; then
       _NDIR="$REPO/docs/logs/$_NID"
       _BSTAT="$(bash "$_SESSION_SH" --node-dir "$_NDIR" budget-status --now "$(date -u +%FT%TZ)" 2>/dev/null)"; _BRC=$?
       if [ "$_BRC" = "0" ]; then

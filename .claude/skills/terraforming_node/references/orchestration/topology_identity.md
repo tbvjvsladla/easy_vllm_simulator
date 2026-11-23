@@ -89,7 +89,7 @@ bash .claude/skills/terraforming_node/scripts/node_role_contract.sh \
 ### 2.7.6 노드 정체성(node-identity) — `role` + `rank` 스킴
 
 > 원문: `docs/plan/plan_26081514_노드정체성_명시화_role스킴_PII구조해소.md` §3 (R 스킴).
-> **실장 완료** — `scripts/node_blackbox/node_identity.sh`(node_id 단일 해소기, 소비자 4종이 source)
+> **실장 완료** — `scripts/node_blackbox/node_identity.sh`(node_id 단일 해소기 — `bb_host identity` 의 런처, 소비자는 `--resolve` 로 부른다)
 > + `scripts/node_role_contract.sh`(rank·sub_mode·정체성 권위). 2026-08-22 `plan_26082214` §4.2 에서
 > **토폴로지 축**(rank vs AgentCard)을 얹어 완성했다. 종전의 "⚠ 미실장" 표기는 이로써 해소된다.
 
@@ -114,7 +114,7 @@ node_id ::= manifest nodes[].role 슬러그
 | **의미 스코프** | **클러스터 스코프**(누구의 디스크에서 보든 같은 이름). 메인의 `docs/logs/sub/` = 서브 미러, 서브의 `docs/logs/sub/` = 정본. 경로 동일, 권위만 다름 |
 
 - **기본값 제거가 스킴의 핵심이었고, 지금은 제거되어 있다.** 옛 `NODE_ID="$(hostname)"` 은 헌법이 금지한 *"결정·게이트·안전 경로의 침묵 폴백"*(§결정론 규율 4종 안티패턴 판정표의 **결함** 칸)이었다 — 틀려도 조용히 새 로그 트리를 만들고, 워치독은 아무도 안 보는 곳에 기록하며, 관측 공백은 사고가 나야 발견된다. 현행 배선은 `ni_resolve_node_id` 하나가 해소하고 **실패하면 죽는다**(`node_identity.sh:ni_resolve_node_id` 마지막 분기 = 옛 hostname 자리).
-- **각자 파싱 금지.** 소비자(`install_node_blackbox.sh`·`verify_node_blackbox.sh`·`purge_host_safety.sh`·`multinode_serve_smoke.sh`)는 이 파일을 source 하고 `ni_resolve_node_id` 만 부른다 — 5개 스크립트가 제각기 `$(hostname)` 을 파생하던 것이 원래 문제였다.
+- **각자 파싱 금지.** 소비자(`bb_host` 의 install·verify·purge 는 `role_contract::identity` 를 직접, `single_serve_up/down.sh`·`run_bench.sh` 는 `node_identity.sh --resolve --repo` 를)는 이 해소기 하나만 부른다 — 5개 스크립트가 제각기 `$(hostname)` 을 파생하던 것이 원래 문제였다.
 
 #### (b) rank — 위치 (**멀티 전용** · 신설 2026-08-22)
 

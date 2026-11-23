@@ -90,8 +90,7 @@ BB_DIR="$(_bb_dir)" || {
   echo "$TAG FAIL: node_blackbox 도구 디렉터리를 찾지 못했다 — 메인 .claude/skills/terraforming_node/scripts/node_blackbox 도, 서브 .claude/runtime/node_blackbox 도 없다." >&2; exit 3; }
 
 # ── node_id 는 단일 해소기가 답한다(각자 파싱 ✗ · hostname 폴백 ✗) ──
-. "$BB_DIR/node_identity.sh"
-NODE_ID="$(ni_resolve_node_id "$REPO" "$EXPLICIT_NODE_ID")" || {
+NODE_ID="$(bash "$BB_DIR/node_identity.sh" --resolve --repo "$REPO" ${EXPLICIT_NODE_ID:+--node-id "$EXPLICIT_NODE_ID"})" || {
   echo "$TAG FAIL: node_id 미해소 — 예산·세션 회수 대상 디렉터리를 정할 수 없다(fail-loud)." >&2; exit 2; }
 NODE_DIR="$REPO/docs/logs/$NODE_ID"
 SESSION_SH="$BB_DIR/blackbox_session.sh"  # Rust 런처

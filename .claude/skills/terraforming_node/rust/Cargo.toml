@@ -183,3 +183,7 @@ path = "checks/agent_control_native_events.rs"
 [[test]]
 name = "host_safety_contract"
 path = "checks/host_safety_contract.rs"
+
+[[test]]
+name = "node_identity_contract"
+path = "checks/node_identity_contract.rs"
