@@ -13,6 +13,7 @@ pub mod blackbox_events;
 pub mod blackbox_session;
 pub mod blackbox_thermal;
 pub mod gz;
+pub mod hostsafety;
 pub mod library_access;
 pub mod logs_lifecycle;
 pub mod owner;

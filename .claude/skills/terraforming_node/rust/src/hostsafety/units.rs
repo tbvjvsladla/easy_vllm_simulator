@@ -1,0 +1,259 @@
+//! The files the installers place: systemd units, the earlyoom defaults, the sudoers line and the asset table.
+//!
+//! The units start installed copies under `/usr/local/sbin` (no repository path, no launcher). `blackbox_session`
+//! reads the trip threshold back from the memwatch unit's `ExecStart` (`easy-vllm-memwatch <filter> <MiB> <interval>`),
+//! so that line is fixed here once.
+
+pub const BIN: &str = "/usr/local/sbin";
+pub const ETC: &str = "/etc/easy-vllm";
+pub const UNIT_DIR: &str = "/etc/systemd/system";
+pub const SUDOERS_FRAGMENT: &str = "/etc/sudoers.d/easy-vllm-host-safety";
+pub const DROP_HELPER: &str = "/usr/local/sbin/vllm-drop-caches";
+pub const MEMWATCH_BIN: &str = "/usr/local/sbin/easy-vllm-memwatch";
+pub const MEMWATCH_UNIT: &str = "easy-vllm-memwatch.service";
+
+/// The persistent wide memwatch unit (plan_26071019 §2.2 layer 1): `@vllm`, 10240 MiB, 1 s.
+pub const MEMWATCH_SERVICE: &str = "\
+# easy-vllm-memwatch.service — mem_watchdog 상시(광역) 인스턴스 (plan_26071019 §2.2 계층 방어 1층).
+# 설치 = terraforming_node install_host_safety.sh (bb_host host-safety · HITL sudo). ExecStart 는 /usr/local/sbin 설치본을 가리킴
+# (레포 경로 비의존 — 포인터 원칙: 갱신은 installer 재실행).
+# 하네스 협역 인스턴스(run_trial·multinode_serve_smoke.sh)와 병행 — 임계 동급이나 필터가 넓어
+# 상시층이 최후 커버리지를 보장(δ2-1 \"미기동 상황이 유일한 실패 원인\" 교훈).
+[Unit]
+Description=easy-vllm mem watchdog (GB10 unified-memory host hard-down guard)
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm 10240 1
+Restart=always
+RestartSec=5
+# 메모리 압박 하에서도 워치독 자신은 살아남아야 함
+Nice=-10
+OOMScoreAdjust=-500
+
+[Install]
+WantedBy=multi-user.target
+";
+
+/// Where an installed asset comes from. The watchdog daemons and the drop-caches helper are shell programs today;
+/// when one of them becomes an executable of this crate only its row changes (`Script` → `Rust`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A file next to the launchers: `host_safety/<rel>` or `node_blackbox/<rel>`.
+    Script(Dir, &'static str),
+    /// An executable of this crate (`target/release/<name>`).
+    Rust(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
+    HostSafety,
+    NodeBlackbox,
+}
+
+/// The node blackbox's `/usr/local/sbin` copies (installed name, source).
+pub const BLACKBOX_ASSETS: [(&str, Source); 9] = [
+    ("easy-vllm-bb-collect", Source::Rust("blackbox_collect")),
+    ("easy-vllm-bb-eta", Source::Rust("blackbox_eta")),
+    ("easy-vllm-bb-events", Source::Rust("blackbox_events")),
+    ("easy-vllm-bb-lifecycle", Source::Rust("logs_lifecycle")),
+    ("easy-vllm-bb-regen-envelope", Source::Rust("regen_envelope")),
+    ("easy-vllm-bb-watchdog", Source::Script(Dir::NodeBlackbox, "mem_watchdog_eta.sh")),
+    ("easy-vllm-bb-thermal", Source::Rust("blackbox_thermal")),
+    ("easy-vllm-bb-tp-watchdog", Source::Script(Dir::NodeBlackbox, "thermal_watchdog.sh")),
+    ("vllm-drop-caches", Source::Script(Dir::HostSafety, "host/vllm-drop-caches.sh")),
+];
+
+/// The host-safety installer's copies.
+pub const HOST_SAFETY_ASSETS: [(&str, Source); 2] = [
+    ("easy-vllm-memwatch", Source::Script(Dir::HostSafety, "mem_watchdog.sh")),
+    ("vllm-drop-caches", Source::Script(Dir::HostSafety, "host/vllm-drop-caches.sh")),
+];
+
+/// The single NOPASSWD line: `<user> ALL=(root) NOPASSWD: /usr/local/sbin/vllm-drop-caches`.
+pub fn sudoers_line(user: &str) -> String {
+    format!("{user} ALL=(root) NOPASSWD: {DROP_HELPER}\n")
+}
+
+/// earlyoom defaults. The two installers protect different daemon name prefixes from earlyoom (`easy-vllm-memw` for
+/// the host-safety memwatch, `easy-vllm` for every blackbox daemon); each keeps its own.
+pub fn earlyoom_defaults(blackbox: bool) -> &'static str {
+    if blackbox {
+        "# easy-vllm node blackbox — ETA 워치독보다 낮은 프로세스-레벨 최후선.
+# 워치독은 컨테이너 평면만 본다(docker ps) → 빌드 평면(buildkit·cicc·JIT)은 여기서만 잡힌다.
+EARLYOOM_ARGS=\"-m 4 -r 3600 --prefer '(VLLM|EngineCor|ray::|vllm)' --avoid '(systemd|sshd|dockerd|containerd|journald|earlyoom|easy-vllm)'\"
+"
+    } else {
+        "# easy-vllm host-safety (plan_26071019 §2.5) — 워치독(10GiB)보다 낮은 최후선(≈4%).
+# prefer = vLLM 계열 우선 희생 · avoid = 시스템 핵심 보호.
+EARLYOOM_ARGS=\"-m 4 -r 3600 --prefer '(VLLM|EngineCor|ray::|vllm)' --avoid '(systemd|sshd|dockerd|containerd|journald|earlyoom|easy-vllm-memw)'\"
+"
+    }
+}
+
+/// The node blackbox's units (file name, text) for the installed copies in `bin`, the settings in `etc` and the log
+/// tree `node_dir`. Always placed; the level only decides which are enabled.
+pub fn blackbox_units(bin: &str, etc: &str, node_dir: &str) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "easy-vllm-blackbox-collect.service",
+            format!(
+                "[Unit]
+Description=easy-vllm node blackbox: 1s sampler (crash-safe, no batching)
+After=docker.service
+[Service]
+Type=simple
+ExecStart={bin}/easy-vllm-bb-collect --node-dir {node_dir} --interval 1
+Restart=always
+RestartSec=5
+Nice=-5
+OOMScoreAdjust=-500
+[Install]
+WantedBy=multi-user.target
+"
+            ),
+        ),
+        (
+            "easy-vllm-blackbox-watchdog.service",
+            format!(
+                "[Unit]
+Description=easy-vllm node blackbox: ETA reflex watchdog (unified-memory hard-down guard)
+After=docker.service
+Wants=docker.service
+[Service]
+Type=simple
+Environment=BB_PARAMS={etc}/eta_params.env
+Environment=BB_EVENTS={node_dir}/events/watchdog.jsonl
+ExecStart={bin}/easy-vllm-bb-watchdog @vllm 1
+Restart=always
+RestartSec=5
+Nice=-10
+OOMScoreAdjust=-500
+[Install]
+WantedBy=multi-user.target
+"
+            ),
+        ),
+        // The thermal/power watchdog stands behind the collector: it reads GPU power from the collector's CSV tail.
+        (
+            "easy-vllm-blackbox-thermal.service",
+            format!(
+                "[Unit]
+Description=easy-vllm node blackbox: thermal/power envelope watchdog (hard-lockup prevention)
+After=docker.service easy-vllm-blackbox-collect.service
+Wants=docker.service easy-vllm-blackbox-collect.service
+[Service]
+Type=simple
+Environment=BB_TP_PARAMS={etc}/thermal_params.env
+Environment=BB_TP_NODE_DIR={node_dir}
+Environment=BB_TP_EVENTS={node_dir}/events/thermal.jsonl
+ExecStart={bin}/easy-vllm-bb-tp-watchdog @vllm 1
+Restart=always
+RestartSec=5
+Nice=-10
+OOMScoreAdjust=-500
+[Install]
+WantedBy=multi-user.target
+"
+            ),
+        ),
+        (
+            "easy-vllm-blackbox-events.service",
+            format!(
+                "[Unit]
+Description=easy-vllm node blackbox: unify kill paths into the event plane
+[Service]
+Type=oneshot
+ExecStart={bin}/easy-vllm-bb-events --node-dir {node_dir}
+"
+            ),
+        ),
+        (
+            "easy-vllm-blackbox-events.timer",
+            "[Unit]
+Description=easy-vllm node blackbox: event collection every 5 minutes
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+[Install]
+WantedBy=timers.target
+"
+            .to_string(),
+        ),
+        // rollup → envelope regen (plan_26081415 C2-1): systemd runs the two ExecStart lines in order and stops at the
+        // first failure. `blackbox_eta --emit-params` is deliberately absent: regenerating the constants is a rule
+        // change and goes through a dry-run and HITL (C1), not a timer.
+        (
+            "easy-vllm-blackbox-lifecycle.service",
+            format!(
+                "[Unit]
+Description=easy-vllm node blackbox: logs lifecycle (rollup -> envelope regen -> compress -> evict)
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c '{bin}/easy-vllm-bb-lifecycle --node-dir {node_dir} --now \"$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)\" --apply'
+ExecStart=/bin/sh -c '{bin}/easy-vllm-bb-regen-envelope --node-dir {node_dir} regen --now \"$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)\"'
+"
+            ),
+        ),
+        (
+            "easy-vllm-blackbox-lifecycle.timer",
+            "[Unit]
+Description=easy-vllm node blackbox: daily lifecycle enforcement
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30min
+[Install]
+WantedBy=timers.target
+"
+            .to_string(),
+        ),
+    ]
+}
+
+/// The `ExecStart=` values of a unit text, in order.
+pub fn exec_starts(unit: &str) -> Vec<&str> {
+    unit.lines().filter_map(|l| l.strip_prefix("ExecStart=")).collect()
+}
+
+/// The blackbox units L1 enables, and the long-running ones a reinstall restarts (`enable --now` does not restart a
+/// running unit, so a replaced copy would keep running the old code).
+pub const L1_ENABLE: [&str; 5] = [
+    "easy-vllm-blackbox-collect.service",
+    "easy-vllm-blackbox-watchdog.service",
+    "easy-vllm-blackbox-thermal.service",
+    "easy-vllm-blackbox-events.timer",
+    "easy-vllm-blackbox-lifecycle.timer",
+];
+pub const L1_RESTART: [&str; 3] = [
+    "easy-vllm-blackbox-collect.service",
+    "easy-vllm-blackbox-watchdog.service",
+    "easy-vllm-blackbox-thermal.service",
+];
+
+/// The argv anchor of a hand-started narrow memwatch instance: `bash …/mem_watchdog.sh [filter …]` (argv[0] the
+/// interpreter, argv[1] the script). The persistent unit runs `/usr/local/sbin/easy-vllm-memwatch` and is not matched.
+/// verify (`no_zombie`) and purge (`wd_pids`) both use this one test.
+pub fn is_narrow_memwatch(argv: &[String]) -> bool {
+    let base = |s: &str| s.rsplit('/').next().unwrap_or(s).to_string();
+    argv.len() >= 2 && base(&argv[0]) == "bash" && base(&argv[1]) == "mem_watchdog.sh"
+}
+
+/// The processes whose argv passes [`is_narrow_memwatch`]: (pid, argv), read from `<proc>/<pid>/cmdline`.
+pub fn narrow_memwatch_pids(proc_dir: &std::path::Path) -> Vec<(i32, Vec<String>)> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(proc_dir) else { return found };
+    for e in entries.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
+        let Ok(raw) = std::fs::read(e.path().join("cmdline")) else { continue };
+        let argv: Vec<String> =
+            raw.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect();
+        if is_narrow_memwatch(&argv) {
+            found.push((pid, argv));
+        }
+    }
+    found.sort_by_key(|(p, _)| *p);
+    found
+}

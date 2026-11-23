@@ -1,0 +1,91 @@
+//! `bb_host` — the node blackbox's host side: installation (`install`, `host-safety`), started by a human with sudo
+//! through the launchers `scripts/node_blackbox/install_node_blackbox.sh` and `scripts/host_safety/install_host_safety.sh`.
+//!
+//! `--root DIR` stages every file under DIR instead of `/` (a chroot or an image being prepared); see [`host`].
+pub mod clock;
+pub mod common;
+pub mod host;
+pub mod host_safety;
+pub mod install;
+pub mod netconsole;
+pub mod units;
+
+use clap::{Arg, ArgAction, ArgMatches, Command};
+use std::path::PathBuf;
+
+const ROOT_HELP: &str = "파일 시스템 루트(기본 /). / 가 아니면 /etc·/usr/local/sbin·/proc·/sys·/boot·/run·/var·/dev 를 \
+모두 이 디렉터리 아래로 읽고 쓴다(chroot·이미지 스테이징 설치). 이때 --apply 의 권한 조건은 root 가 아니라 이 \
+디렉터리의 쓰기 권한이고, 유닛 기동 대기(sleep)는 생략한다. 외부 명령(systemctl·visudo·apt-get …)은 PATH 에서 찾는다";
+
+fn cli() -> Command {
+    Command::new("bb_host")
+        .about("노드 블랙박스 호스트 측 설치 — 기본은 dry-run, --apply 는 사람이 sudo 로 실행한다")
+        .disable_version_flag(true)
+        .subcommand_required(true)
+        .arg(Arg::new("root").long("root").global(true).value_name("DIR").default_value("/").help(ROOT_HELP))
+        .subcommand(
+            Command::new("install")
+                .about("노드 블랙박스 설치(L1 무재부팅 · L2 netconsole(multi) · L3 efi_pstore 확보, 재부팅 1회). 종료: 0 성공/dry-run · 1 전제 실패 · 2 설치·검증 실패")
+                .arg(Arg::new("apply").long("apply").action(ArgAction::SetTrue).help("실제로 설치한다(없으면 dry-run)"))
+                .arg(Arg::new("level").long("level").value_name("L1|L2|L3").help("활성화 계층(기본 L1)"))
+                .arg(Arg::new("level_word").value_name("LEVEL").value_parser(["L1", "L2", "L3"]).hide(true))
+                .arg(Arg::new("suggest_ramoops").long("suggest-ramoops").action(ArgAction::SetTrue).help("ramoops 예약 방식·잔존성 판정만(변경 없음, root 필요)"))
+                .arg(Arg::new("logs_root").long("logs-root").value_name("DIR").help("로그 루트(기본 <repo>/docs/logs)"))
+                .arg(Arg::new("user").long("user").value_name("NAME").help("sudoers 위임·로그 소유 사용자(기본 SUDO_USER)"))
+                .arg(Arg::new("node_id").long("node-id").value_name("SLUG").help("node_id 명시(없으면 manifest 에서 해소)"))
+                .arg(Arg::new("now").long("now").value_name("ISO").help("설치 직후 검증이 찾을 오늘 샘플 파일의 UTC 시각(YYYY-MM-DDTHH:MM:SSZ, 기본 현재 시각)")),
+        )
+        .subcommand(
+            Command::new("host-safety")
+                .about("호스트 안전체계 설치(memwatch 상시 유닛 · drop-caches+sudoers · earlyoom · SBSA 하드웨어 워치독). 종료: 0 성공/dry-run · 1 전제 실패 · 2 설치·검증 실패")
+                .arg(Arg::new("apply").long("apply").action(ArgAction::SetTrue).help("실제로 설치한다(없으면 dry-run)"))
+                .arg(Arg::new("with_kdump").long("with-kdump").action(ArgAction::SetTrue).help("폐지됨(2026-07-31) — 사유와 함께 거부한다(종료 1)"))
+                .arg(Arg::new("user").long("user").value_name("NAME").help("sudoers 위임 사용자(기본 SUDO_USER)"))
+                .arg(Arg::new("earlyoom_deb").long("earlyoom-deb").value_name("PATH").help("오프라인 earlyoom .deb"))
+                .arg(Arg::new("watchdog_sec").long("watchdog-sec").value_name("N").default_value("60").help("하드웨어 워치독 타임아웃(초, 하한 15)"))
+                .arg(Arg::new("no_watchdog").long("no-watchdog").action(ArgAction::SetTrue).help("하드웨어 워치독 무장을 건너뛴다")),
+        )
+}
+
+fn s(m: &ArgMatches, k: &str) -> Option<String> {
+    m.get_one::<String>(k).cloned()
+}
+
+/// Parses `argv` (without the program name) and runs the subcommand; the return value is the exit code. Usage errors
+/// are exit 1 (the original scripts' "알 수 없는 인자" status), help is exit 0.
+pub fn main_with(argv: Vec<String>) -> i32 {
+    let m = match cli().try_get_matches_from(std::iter::once("bb_host".to_string()).chain(argv)) {
+        Ok(m) => m,
+        Err(e) => {
+            let code = if e.use_stderr() { 1 } else { 0 };
+            let _ = e.print();
+            return code;
+        }
+    };
+    let root = PathBuf::from(s(&m, "root").unwrap_or_else(|| "/".into()));
+    match m.subcommand() {
+        Some(("install", sm)) => {
+            let level = s(sm, "level").or_else(|| s(sm, "level_word")).unwrap_or_else(|| "L1".into());
+            install::run(install::Args {
+                root,
+                apply: sm.get_flag("apply"),
+                level,
+                suggest_ramoops: sm.get_flag("suggest_ramoops"),
+                logs_root: s(sm, "logs_root"),
+                user: s(sm, "user"),
+                node_id: s(sm, "node_id"),
+                now: s(sm, "now"),
+            })
+        }
+        Some(("host-safety", sm)) => host_safety::run(host_safety::Args {
+            root,
+            apply: sm.get_flag("apply"),
+            with_kdump: sm.get_flag("with_kdump"),
+            user: s(sm, "user"),
+            earlyoom_deb: s(sm, "earlyoom_deb"),
+            watchdog_sec: s(sm, "watchdog_sec").unwrap_or_else(|| "60".into()),
+            no_watchdog: sm.get_flag("no_watchdog"),
+        }),
+        _ => 1,
+    }
+}
