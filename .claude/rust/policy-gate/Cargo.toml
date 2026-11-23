@@ -39,6 +39,8 @@ name = "runtime_tier_contract"
 path = "checks/runtime_tier_contract.rs"
 
 [dependencies]
+# The command lines of `completion_gate` and `doc_naming` (builder API only; no derive, colour or suggestions).
+clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context"] }
 # Native value layer (serde_json `Value`, duplicate-key reader, Python-layout writers, schema over `Value`; local path dependency).
 agent-runtime-support = { path = "../runtime-support" }
 sha2 = "=0.10.9"

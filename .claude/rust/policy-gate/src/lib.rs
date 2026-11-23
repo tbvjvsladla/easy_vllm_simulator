@@ -4,7 +4,6 @@
 //! * [`doc_naming`] — the naming SSOT shim: prose names from `wiki-desk/src/doc_naming.ts` (via `node`), bench
 //!   names from the adversarial-benchmark Rust owner (via its `bench_reporting_api` launcher), as the original.
 
-pub mod argp;
 pub mod cli;
 pub mod completion_gate;
 pub mod doc_naming;

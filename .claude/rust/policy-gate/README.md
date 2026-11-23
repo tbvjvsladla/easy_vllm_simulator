@@ -46,6 +46,9 @@ original `.py`); `cargo test` compares the Rust binaries against them and never 
 
 * `authorize` runs the pre-side-effect tripwires through `runtime_selftest.sh` (the Rust launcher) beside this file
   instead of `runtime_selftest.py`; the SKIPPED line names `runtime_selftest.sh`.
-* Help texts are the 80-column argparse rendering (Python re-wraps for a different `COLUMNS`).
+* The command lines are `clap` commands (evs-rust-261122 c7): help and usage-error texts are clap's, long options are
+  not abbreviated, and the goldens that fixed argparse's texts (`cli-*` but `cli-explicit-empty`, `dn-*` but
+  `dn-selftest`, the help half of `launcher_runs_the_native_program`) no longer match. Exit codes, the
+  `CLI_USAGE_ERROR` envelope fields and the callers' command shapes are fixed by `checks/caller_contract.rs`.
 * `casefold()` of Markdown reference labels covers the lowercase mapping plus the common full foldings (ß, ς, ſ, µ,
   Latin ligatures), not the whole Unicode CaseFolding table.

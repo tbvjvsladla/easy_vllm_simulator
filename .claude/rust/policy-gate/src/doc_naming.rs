@@ -428,9 +428,20 @@ pub fn self_test(dn: &DocNaming) -> Result<(), String> {
     Ok(())
 }
 
-const HELP: &str = "usage: {prog} [-h] [--self-test]\n\n{prog} -- Rust launcher that reads the naming SSOTs (wiki-desk doc_naming.ts, bench_reporting_api.sh)\n\noptions:\n  -h, --help   show this help message and exit\n  --self-test\n";
+/// The `clap` command: `--self-test` alone (`-h` = help on stdout, exit 0; a usage error = clap's message on stderr,
+/// exit 2).
+fn command() -> clap::Command {
+    clap::Command::new("doc_naming.sh")
+        .about("Rust launcher that reads the naming SSOTs (wiki-desk doc_naming.ts, bench_reporting_api.sh)")
+        .arg(
+            clap::Arg::new("self_test")
+                .long("self-test")
+                .action(clap::ArgAction::SetTrue)
+                .help("check both naming owners and exit"),
+        )
+}
 
-/// The whole `doc_naming.py` command line: (stdout, stderr, exit code).
+/// The whole `doc_naming.sh` command line: (stdout, stderr, exit code). No argument prints the help on stderr (exit 2).
 pub fn main_cli(argv: &[String]) -> (String, String, i32) {
     let argv0 = argv.first().cloned().unwrap_or_default();
     let script = crate::cli::script_path(&argv0, "doc_naming.sh");
@@ -442,24 +453,18 @@ pub fn main_cli(argv: &[String]) -> (String, String, i32) {
         Ok(d) => d,
         Err(x) => return (String::new(), format!("doc_naming: cannot load the naming sources: {}: {}\n", x.class(), x.message()), 1),
     };
-    let prog = crate::argp::prog_name(&argv0, "doc_naming.sh");
-    let help = HELP.replace("{prog}", &prog);
-    let usage = format!("usage: {prog} [-h] [--self-test]\n");
-    let opts = [crate::argp::Opt::help(), crate::argp::Opt::flag(&["--self-test"], "self_test")];
-    let args: Vec<String> = argv.iter().skip(1).cloned().collect();
-    let level = match crate::argp::parse_level(&prog, &opts, &args, None) {
-        Ok(l) => l,
-        Err(crate::argp::Stop::Help { .. }) => return (help, String::new(), 0),
-        Err(crate::argp::Stop::Error { message, .. }) => return (String::new(), format!("{usage}{prog}: error: {message}\n"), 2),
+    let mut cmd = command();
+    let args = argv.iter().skip(1).map(String::as_str);
+    let matches = match cmd.try_get_matches_from_mut(std::iter::once("doc_naming.sh").chain(args)) {
+        Ok(m) => m,
+        Err(e) if !e.use_stderr() => return (e.render().to_string(), String::new(), 0),
+        Err(e) => return (String::new(), e.render().to_string(), 2),
     };
-    if !level.extras.is_empty() {
-        return (String::new(), format!("{usage}{prog}: error: unrecognized arguments: {}\n", level.extras.join(" ")), 2);
-    }
-    if level.values.flag("self_test") {
+    if matches.get_flag("self_test") {
         return match self_test(&dn) {
             Ok(()) => ("[doc_naming shim] self-test PASS\n".into(), String::new(), 0),
             Err(t) => (String::new(), format!("doc_naming: self-test failed: {t}\n"), 1),
         };
     }
-    (String::new(), help, 2)
+    (String::new(), cmd.render_help().to_string(), 2)
 }
