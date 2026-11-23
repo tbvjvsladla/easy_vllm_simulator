@@ -177,8 +177,6 @@
 .claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh	date -u +%FT%TZ	1	record-only	CK-353 date -u +%FT%TZ
 .claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh	date +%s	1	runtime-fact	CK-354 now=$(date +%s)
 .claude/skills/terraforming_node/scripts/node_blackbox/budget_renew_loop.sh	date -u +%FT%TZ	1	runtime-fact	CK-356 date -u +%FT%TZ
-.claude/skills/terraforming_node/scripts/node_blackbox/install_node_blackbox.sh	date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ	2	runtime-fact	CK-359 systemd ExecStart --now "$(date -u ...)"
-.claude/skills/terraforming_node/scripts/node_blackbox/install_node_blackbox.sh	date -u +%F	1	runtime-fact	CK-360 $(date -u +%F) 오늘 샘플 파일 경로
 .claude/skills/terraforming_node/scripts/node_blackbox/mem_watchdog_eta.sh	date -u +%FT%TZ	1	record-only	CK-363 date -u +%FT%TZ
 .claude/skills/terraforming_node/scripts/node_blackbox/mem_watchdog_eta.sh	date +%s	5	runtime-fact	CK-364,CK-365,CK-366 now=$(date +%s) vs expires_epoch
 .claude/skills/terraforming_node/scripts/node_blackbox/thermal_watchdog.sh	date -u +%FT%TZ	1	record-only	CK-369 date -u +%FT%TZ

@@ -218,8 +218,9 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
     let compose = rendered("compose")?;
     req(compose.contains("oom_score_adj: 800"), "container oom_score_adj must be 800 (kernel OOM-killer targeting)")?;
 
-    let ihs = read(".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh")?;
-    req(ihs.contains("earlyoom") && ihs.contains("-m 4"), "earlyoom backstop must be installed at the -m 4 threshold")?;
+    // The installers' earlyoom defaults live in the Rust host-safety sources (bb_host; install_host_safety.sh is its launcher).
+    let ihs = read(".claude/skills/terraforming_node/rust/src/hostsafety/units.rs")?;
+    req(ihs.contains("fn earlyoom_defaults(") && ihs.contains("EARLYOOM_ARGS=\\\"-m 4 "), "earlyoom backstop must be installed at the -m 4 threshold")?;
 
     let mut real = GateHost::new(None, mem::DROP_HELPER);
     let res = gate(&mut real, PyValue::None, 1, mem::DEFAULT_FLOOR_MIB, true)?;

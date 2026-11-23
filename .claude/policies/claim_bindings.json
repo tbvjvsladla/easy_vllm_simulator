@@ -225,8 +225,8 @@
         "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C1"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh",
-        "assertion_ids": ["APPLY", "TARGET_USER", "say"]
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/units.rs",
+        "assertion_ids": ["earlyoom_defaults", "sudoers_line", "MEMWATCH_SERVICE"]
       },
       {
         "path": ".claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh",
@@ -255,8 +255,12 @@
         "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C2"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh",
-        "assertion_ids": ["APPLY", "TARGET_USER", "say"]
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/host_safety.rs",
+        "assertion_ids": ["run", "kdump_refusal", "watchdog_dropin"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/checks/host_safety_contract.rs",
+        "assertion_ids": ["without_apply_nothing_is_written_and_nothing_is_run", "apply_refuses_without_privilege"]
       }
     ],
     "HOST_SAFETY_LAYERED_DEFENSE.C3": [
@@ -289,8 +293,16 @@
         "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C5"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh",
-        "assertion_ids": ["APPLY", "TARGET_USER", "say"]
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/host_safety.rs",
+        "assertion_ids": ["run", "kdump_refusal", "watchdog_dropin"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/units.rs",
+        "assertion_ids": ["earlyoom_defaults", "sudoers_line", "MEMWATCH_SERVICE"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/checks/host_safety_contract.rs",
+        "assertion_ids": ["host_safety_apply_enables_the_memwatch_unit_and_arms_the_watchdog"]
       }
     ],
     "HOST_SAFETY_LAYERED_DEFENSE.C6": [
@@ -299,16 +311,24 @@
         "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C6"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh",
-        "assertion_ids": ["APPLY", "TARGET_USER", "say"]
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/host_safety.rs",
+        "assertion_ids": ["run", "kdump_refusal", "watchdog_dropin"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/units.rs",
+        "assertion_ids": ["earlyoom_defaults", "sudoers_line", "MEMWATCH_SERVICE"]
       },
       {
         "path": ".claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh",
         "assertion_ids": ["FILTER", "THRESH_MIB", "targets"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/node_blackbox/install_node_blackbox.sh",
-        "assertion_ids": ["SUDOERS_F", "TARGET_USER"]
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/common.rs",
+        "assertion_ids": ["place_sudoers"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/checks/host_safety_contract.rs",
+        "assertion_ids": ["a_failing_visudo_leaves_no_fragment_and_exits_2", "the_sources_never_run_pkill_or_pgrep"]
       }
     ],
     "HOST_SAFETY_LAYERED_DEFENSE.C7": [
@@ -317,8 +337,12 @@
         "assertion_ids": ["predicate_HOST_SAFETY_LAYERED_DEFENSE_C7"]
       },
       {
-        "path": ".claude/skills/terraforming_node/scripts/node_blackbox/install_node_blackbox.sh",
-        "assertion_ids": ["APPLY", "CKS_NOW", "LEVEL", "_KL", "_PP_BAD", "_PS_EN", "run", "say"]
+        "path": ".claude/skills/terraforming_node/rust/src/hostsafety/install.rs",
+        "assertion_ids": ["run", "l3", "GRUB_DROPIN_BODY"]
+      },
+      {
+        "path": ".claude/skills/terraforming_node/rust/checks/host_safety_contract.rs",
+        "assertion_ids": ["l3_apply_is_judged_by_kernel_facts", "with_kdump_is_refused"]
       },
       {
         "path": ".claude/skills/terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh",

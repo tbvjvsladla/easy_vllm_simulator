@@ -2154,10 +2154,8 @@ verify_destination_host_safety_modes() {
     for f in \
         .claude/runtime/host_safety/mem_watchdog.sh \
         .claude/runtime/host_safety/install_host_safety.sh \
-        .claude/runtime/host_safety/install_netconsole.sh \
-        .claude/runtime/host_safety/host/vllm-drop-caches.sh \
-        .claude/runtime/host_safety/systemd/easy-vllm-memwatch.service; do
-        case "$f" in *.service) expected=644;; *) expected=755;; esac
+        .claude/runtime/host_safety/host/vllm-drop-caches.sh; do
+        expected=755
         mode="$(ssh_run "$SUB_HOST" "stat -c '%a' '$SUB_WORK_DIR/$f' 2>/dev/null" || true)"
         if [ "$mode" != "$expected" ]; then
             echo "  ❌ destination host-safety mode $f=${mode:-missing}, expected=$expected" >&2

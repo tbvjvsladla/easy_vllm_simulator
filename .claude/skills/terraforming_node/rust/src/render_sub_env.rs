@@ -1699,13 +1699,12 @@ pub fn render_tree(
     copy2(&readme_src, &readme_dst)?;
     produced.push("campaigns/README.md".into());
 
-    // 4.5) host safety
+    // 4.5) host safety: the installer launcher (`bb_host host-safety` of the terraforming crate built on the Sub, which
+    // embeds the memwatch unit and runs netconsole as an internal L2 step) and the two assets it copies.
     let hs_src = pj(&ctx.repo, ".claude/skills/terraforming_node/scripts/host_safety");
-    let hs_files: [(&str, u32); 5] = [
+    let hs_files: [(&str, u32); 3] = [
         ("mem_watchdog.sh", 0o755),
         ("install_host_safety.sh", 0o755),
-        ("install_netconsole.sh", 0o755),
-        ("systemd/easy-vllm-memwatch.service", 0o644),
         ("host/vllm-drop-caches.sh", 0o755),
     ];
     for (rel_src, mode) in hs_files {

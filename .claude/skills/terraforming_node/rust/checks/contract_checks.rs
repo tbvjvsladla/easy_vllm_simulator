@@ -1107,10 +1107,10 @@ fn squeezed(body: &str) -> Vec<String> {
         .collect()
 }
 
-/// install_node_blackbox.sh copies the daemons' ELFs into its `$BIN` (`install -m 0755 … $BIN/easy-vllm-bb-<name>`,
-/// :255-263) and its systemd units start the copies with no launcher (:332, :383, :406-407); verify_node_blackbox.sh
-/// :232-245 runs each installed copy's `--self-test` from `/` (exit 0 = deployed). The installer's lines are fixed as it
-/// writes them, then each is run the way the unit runs it: the ELF copied (not linked) into a scratch `sbin/`, cwd `/`,
+/// `bb_host install` (launcher install_node_blackbox.sh) copies the daemons' ELFs into `/usr/local/sbin`
+/// (`units::BLACKBOX_ASSETS`) and its systemd units (`units::blackbox_units`) start the copies with no launcher;
+/// verify_node_blackbox.sh :232-245 runs each installed copy's `--self-test` from `/` (exit 0 = deployed). The asset
+/// table and the units' `ExecStart` values are fixed as the installer writes them, then each is run the way the unit runs it: the ELF copied (not linked) into a scratch `sbin/`, cwd `/`,
 /// argv[0] the installed path, neither `TERRAFORMING_OWNER_PATH` nor `TERRAFORMING_BIN_DIR` — the copy's place does not
 /// lead to the repository — and a scratch node directory as the installer prepares it (`samples`·`events`·`rollup`).
 /// `PATH` holds only `date` (the lifecycle units' `$(date -u …)`): the host's container, GPU and journal tools are not
@@ -1120,24 +1120,26 @@ fn squeezed(body: &str) -> Vec<String> {
 #[test]
 fn blackbox_daemons_run_as_installed() {
     let s = scratch("installed");
-    let installer = squeezed(
-        &std::fs::read_to_string(skill().join("scripts/node_blackbox/install_node_blackbox.sh"))
-            .unwrap(),
-    );
-    let has = |line: &str| installer.iter().any(|l| l == line);
-    for line in [
-        r#"LIFECYCLE_BIN="$RUST_REL/logs_lifecycle""#,
-        r#"run install -m 0755 "$RUST_REL/blackbox_collect" "$BIN/easy-vllm-bb-collect""#,
-        r#"run install -m 0755 "$RUST_REL/blackbox_eta" "$BIN/easy-vllm-bb-eta""#,
-        r#"run install -m 0755 "$RUST_REL/blackbox_events" "$BIN/easy-vllm-bb-events""#,
-        r#"run install -m 0755 "$LIFECYCLE_BIN" "$BIN/easy-vllm-bb-lifecycle""#,
-        r#"run install -m 0755 "$RUST_REL/regen_envelope" "$BIN/easy-vllm-bb-regen-envelope""#,
-        "ExecStart=$BIN/easy-vllm-bb-collect --node-dir $NODE_DIR --interval 1",
-        "ExecStart=$BIN/easy-vllm-bb-events --node-dir $NODE_DIR",
-        r#"ExecStart=/bin/sh -c '$BIN/easy-vllm-bb-lifecycle --node-dir $NODE_DIR --now "\$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" --apply'"#,
-        r#"ExecStart=/bin/sh -c '$BIN/easy-vllm-bb-regen-envelope --node-dir $NODE_DIR regen --now "\$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)"'"#,
+    // The installer is `bb_host install`; its asset table and unit texts are read from the Rust source of truth.
+    use terraforming_runtime::hostsafety::units::{self, Source};
+    for (name, exe) in [
+        ("easy-vllm-bb-collect", "blackbox_collect"),
+        ("easy-vllm-bb-eta", "blackbox_eta"),
+        ("easy-vllm-bb-events", "blackbox_events"),
+        ("easy-vllm-bb-lifecycle", "logs_lifecycle"),
+        ("easy-vllm-bb-regen-envelope", "regen_envelope"),
     ] {
-        assert!(has(line), "install_node_blackbox.sh lacks: {line}");
+        assert!(units::BLACKBOX_ASSETS.contains(&(name, Source::Rust(exe))), "bb_host install lacks the copy {exe} -> {name}");
+    }
+    let unit_texts = units::blackbox_units("$BIN", "$ETC", "$NODE_DIR");
+    let execs: Vec<&str> = unit_texts.iter().flat_map(|(_, u)| units::exec_starts(u)).collect();
+    for exec in [
+        "$BIN/easy-vllm-bb-collect --node-dir $NODE_DIR --interval 1",
+        "$BIN/easy-vllm-bb-events --node-dir $NODE_DIR",
+        r#"/bin/sh -c '$BIN/easy-vllm-bb-lifecycle --node-dir $NODE_DIR --now "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" --apply'"#,
+        r#"/bin/sh -c '$BIN/easy-vllm-bb-regen-envelope --node-dir $NODE_DIR regen --now "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)"'"#,
+    ] {
+        assert!(execs.contains(&exec), "bb_host install units lack ExecStart={exec}: {execs:?}");
     }
     let verifier = squeezed(
         &std::fs::read_to_string(skill().join("scripts/node_blackbox/verify_node_blackbox.sh"))

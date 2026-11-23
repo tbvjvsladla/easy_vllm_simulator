@@ -72,7 +72,8 @@ pub const HOST_SAFETY_ASSETS: [(&str, Source); 2] = [
     ("vllm-drop-caches", Source::Script(Dir::HostSafety, "host/vllm-drop-caches.sh")),
 ];
 
-/// The single NOPASSWD line: `<user> ALL=(root) NOPASSWD: /usr/local/sbin/vllm-drop-caches`.
+/// The single sudoers line: `<user>` may run the drop-caches helper (that one fixed path, no arguments) as root
+/// without a password. It is the only place the line is spelled.
 pub fn sudoers_line(user: &str) -> String {
     format!("{user} ALL=(root) NOPASSWD: {DROP_HELPER}\n")
 }

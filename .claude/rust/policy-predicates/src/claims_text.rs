@@ -24,18 +24,44 @@ pub fn stem_allowlist(src: &str) -> R<Vec<String>> {
     Ok(stems)
 }
 
+/// The Rust host-safety sources behind the installer/verifier/purger launchers (terraforming_node `bb_host`).
+const HS_RS: &str = ".claude/skills/terraforming_node/rust/src/hostsafety";
+/// The contract test that observes their behaviour on a staging root with stub programs.
+const HS_CONTRACT: &str = ".claude/skills/terraforming_node/rust/checks/host_safety_contract.rs";
+
+fn hs_rs(name: &str) -> R<String> {
+    read(&format!("{HS_RS}/{name}"))
+}
+
+/// The contract cases a clause rests on must exist as `#[test]` functions (they run in the terraforming cargo test).
+fn hs_cases(cases: &[&str]) -> R {
+    let src = read(HS_CONTRACT)?;
+    for case in cases {
+        req(src.contains(&format!("#[test]\nfn {case}()")), format!("host_safety_contract must keep the case {case}"))?;
+    }
+    Ok(())
+}
+
+/// The launcher at `rel` only starts `bb_host <sub>`: an ELF check and one `exec` (the logic lives in Rust).
+fn hs_launcher(rel: &str, sub: &str) -> R {
+    let src = read(rel)?;
+    req(src.contains("$'\\177ELF'"), format!("{rel} must refuse a non-ELF executable"))?;
+    req(count(&src, "exec \"$BIN\"") == 1 && src.contains(&format!("exec \"$BIN\" {sub} \"$@\"")), format!("{rel} must exec bb_host {sub} exactly once"))
+}
+
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C2() -> R {
-    let src = read(".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh")?;
-    req(src.contains("APPLY=0; EARLYOOM_DEB=\"\""), "APPLY must default to 0 (dry-run) unless --apply is passed")?;
-    req(src.contains("--apply) APPLY=1 ;;"), "--apply is the sole toggle to 1")?;
-    req(src.contains("if [ \"$APPLY\" = \"1\" ] && [ \"$(id -u)\" -ne 0 ]; then"), "--apply must require root (HITL sudo), never a passwordless/automatic escalation")?;
-    req(src.contains("say \"DRY-RUN 종료"), "default path must end in an informative DRY-RUN message, not an install")?;
-    let final_if_idx = rindex(&src, "if [ \"$APPLY\" = \"1\" ]; then")?;
-    let summary_idx = index_from(&src, "say \"설치 요약", final_if_idx)?;
-    let else_idx = index_from(&src, "else", summary_idx)?;
-    let dryrun_idx = index_from(&src, "say \"DRY-RUN 종료", else_idx)?;
-    req(final_if_idx < summary_idx && summary_idx < else_idx && else_idx < dryrun_idx, "the DRY-RUN message must live in the else-branch of the APPLY guard, after the apply summary")?;
-    req(search("\\brole\\b", &src).is_none(), "predicate requirement failed at original line 250")?;
+    hs_launcher(".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh", "host-safety")?;
+    let cli = read(".claude/skills/terraforming_node/rust/src/hostsafety.rs")?;
+    req(cli.contains("Arg::new(\"apply\").long(\"apply\").action(ArgAction::SetTrue)"), "APPLY must default to off (dry-run) and --apply is the sole toggle")?;
+    let host = hs_rs("host.rs")?;
+    req(host.contains("libc::geteuid() == 0"), "--apply must require root (HITL sudo) on the live host, never a passwordless/automatic escalation")?;
+    let src = hs_rs("host_safety.rs")?;
+    req(src.contains("if ctx.apply && !ctx.host.privileged() {") && src.contains("common::privilege_refusal"), "--apply must be refused without privilege before anything is done")?;
+    req(src.contains("DRY-RUN 종료"), "default path must end in an informative DRY-RUN message, not an install")?;
+    let (dry_idx, summary_idx) = (index(&src, "if !ctx.apply {\n        ctx.say(format!(\"DRY-RUN 종료")?, index(&src, "설치 요약")?);
+    req(dry_idx < summary_idx, "the DRY-RUN exit must precede the apply summary (no summary without --apply)")?;
+    req(search("\\brole\\b", &src).is_none(), "the host-safety installer must not branch on the node role (main and sub install the same way)")?;
+    hs_cases(&["without_apply_nothing_is_written_and_nothing_is_run", "apply_refuses_without_privilege"])?;
     let skill_src = read(".claude/skills/terraforming_node/SKILL.md")?;
     req(skill_src.contains("## 2.6 호스트 안전체계 — 세션 최종 선택조항"), "host-safety must be documented as the session-FINAL opt-in step")?;
     req(skill_src.contains("Flag 발급 이후") && skill_src.contains("독립 Y/N 선택조항"), "must be documented as coming strictly AFTER Flag issuance, as an independent choice")?;
@@ -43,8 +69,12 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C2() -> R {
 }
 
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C5() -> R {
-    let ihs = read(".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh")?;
-    req(ihs.contains("systemctl enable --now easy-vllm-memwatch.service"), "the daemon must be a persistent, auto-starting systemd unit (the exception itself)")?;
+    let ihs = hs_rs("host_safety.rs")?;
+    let units = hs_rs("units.rs")?;
+    req(ihs.contains("[\"systemctl\", \"enable\", \"--now\", MEMWATCH_UNIT]") && units.contains("pub const MEMWATCH_UNIT: &str = \"easy-vllm-memwatch.service\";"),
+        "the daemon must be a persistent, auto-starting systemd unit (the exception itself)")?;
+    req(units.contains("ExecStart=/usr/local/sbin/easy-vllm-memwatch @vllm 10240 1"), "the persistent unit runs the installed copy with the wide filter")?;
+    hs_cases(&["host_safety_apply_enables_the_memwatch_unit_and_arms_the_watchdog"])?;
     let mw = read(".claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh")?;
     for banned in ["docker build", "docker pull", "docker run", "docker compose"] {
         req(!mw.contains(banned), format!("mem_watchdog.sh must never itself trigger {}", repr(banned)))?;
@@ -53,9 +83,12 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C5() -> R {
 }
 
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C6() -> R {
-    let ihs = read(".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh")?;
-    req(count(&ihs, "NOPASSWD: /usr/local/sbin/vllm-drop-caches") == 1, "exactly one fixed sudoers NOPASSWD helper path")?;
-    req(count(&ihs, "/usr/local/sbin/vllm-drop-caches") >= 2, "predicate requirement failed at original line 378")?;
+    let units = hs_rs("units.rs")?;
+    req(count(&units, "NOPASSWD: {DROP_HELPER}") == 1 && count(&units, "NOPASSWD:") == 1, "exactly one fixed sudoers NOPASSWD helper path")?;
+    req(units.contains("pub const DROP_HELPER: &str = \"/usr/local/sbin/vllm-drop-caches\";"), "the helper path is a single fixed constant")?;
+    for name in ["install.rs", "host_safety.rs", "common.rs", "host.rs"] {
+        req(!hs_rs(name)?.contains("NOPASSWD:"), format!("{name}: the sudoers line is written from units::sudoers_line only"))?;
+    }
     let mw = read(".claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh")?;
     for line in non_comment_lines(&mw) {
         req(!line.contains("pkill -f"), "blanket process-name kill is forbidden (self-referential exit144 class)")?;
@@ -65,65 +98,63 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C6() -> R {
         req(!line.contains("pkill -f"), "predicate requirement failed at original line 391")?;
     }
     req(mn.contains("kill \"$WD_MAIN_PID\""), "watchdog shutdown must be PID-based")?;
-    let nbi = read(".claude/skills/terraforming_node/scripts/node_blackbox/install_node_blackbox.sh")?;
-    req(count(&nbi, "NOPASSWD: %s/vllm-drop-caches") == 1, "the node_blackbox installer must grant exactly one fixed NOPASSWD helper path")?;
-    req(nbi.contains("SUDOERS_F=/etc/sudoers.d/easy-vllm-host-safety"), "the sudoers fragment path must be a single named constant, not re-typed per use")?;
-    req(nbi.contains("if run install -m 0440 \"$T\" \"$SUDOERS_F\" \\"), "the fragment must be PLACED through run() so a failed placement reaches the FAIL verdict")?;
-    req(nbi.contains("&& [ \"$(stat -c %a \"$SUDOERS_F\" 2>/dev/null)\" = \"440\" ] \\"), "the placed fragment must be re-read for mode 0440 — sudo silently ignores any other mode")?;
-    req(nbi.contains("&& visudo -cf \"$SUDOERS_F\" >/dev/null 2>&1; then"), "the PLACED fragment (not merely the mktemp candidate) must re-pass visudo")?;
-    req(!nbi.contains("install -m 0440 \"$T\" /etc/sudoers.d/easy-vllm-host-safety"), "the pre-repair unconditional placement (rc discarded, ✓ printed regardless) must not return")?;
-    req(!nbi.contains("say \"   ✓ sudoers(visudo 검증 통과)\""), "a sudoers success line must never be printed without re-reading the placed fragment")?;
-    let sud_place = index(&nbi, "if run install -m 0440 \"$T\" \"$SUDOERS_F\"")?;
-    let sud_ok = index_from(&nbi, "say \"   ✓ sudoers(visudo 검증 통과 · $SUDOERS_F 0440 배치 확인)\"", sud_place)?;
-    let sud_bad = index_from(&nbi, "say \"   ✗ sudoers 배치 실패: $SUDOERS_F", sud_ok)?;
-    let sud_fail = index_from(&nbi, "FAIL=1", sud_bad)?;
-    req(sud_place < sud_ok && sud_ok < sud_bad && sud_bad < sud_fail, "the ✓ line must sit inside the verified branch and the ✗ branch must raise FAIL")
+    hs_launcher(".claude/skills/terraforming_node/scripts/node_blackbox/install_node_blackbox.sh", "install")?;
+    let common = hs_rs("common.rs")?;
+    req(units.contains("pub const SUDOERS_FRAGMENT: &str = \"/etc/sudoers.d/easy-vllm-host-safety\";"), "the sudoers fragment path must be a single named constant, not re-typed per use")?;
+    req(common.contains("ctx.host.write(frag, &line, 0o440)"), "the fragment must be placed with mode 0440 and its result must reach the FAIL verdict")?;
+    req(common.contains("ctx.host.mode(frag).as_deref() == Some(\"440\")"), "the placed fragment must be re-read for mode 0440 — sudo silently ignores any other mode")?;
+    req(common.contains("ctx.host.run(&[\"visudo\", \"-cf\", &placed_s]).ok()"), "the PLACED fragment (not merely the candidate) must re-pass visudo")?;
+    let (sud_ok, sud_bad) = (index(&common, "✓ sudoers(visudo 검증 통과")?, index(&common, "✗ sudoers 배치 실패")?);
+    req(sud_ok < sud_bad && index_from(&common, "ctx.fail = true;", sud_bad)? > sud_bad, "the ✓ line must sit inside the verified branch and the ✗ branch must raise FAIL")?;
+    hs_cases(&[
+        "install_l1_apply_places_copies_units_and_one_sudoers_line",
+        "a_failing_visudo_leaves_no_fragment_and_exits_2",
+        "a_placed_fragment_failing_visudo_is_a_failure",
+        "the_sources_never_run_pkill_or_pgrep",
+    ])
 }
 
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C7() -> R {
-    let nb = read(".claude/skills/terraforming_node/scripts/node_blackbox/install_node_blackbox.sh")?;
+    let nb = hs_rs("install.rs")?;
     let vb = read(".claude/skills/terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh")?;
-    let ihs = read(".claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh")?;
-    req(nb.contains("USE_KDUMP=0"), "L3 must set USE_KDUMP=0 (disarm), never 1")?;
-    req(nb.contains("systemctl disable --now kdump-tools"), "L3 must disable kdump-tools")?;
-    req(nb.contains("kdump-config unload"), "L3 must unload any already-loaded kexec image")?;
-    let m = re("(?s)cat > /etc/default/grub\\.d/zz-easy-vllm-blackbox\\.cfg <<'?EOF'?\\n(.*?)\\nEOF").captures(&nb).ok().flatten();
-    req(m.is_some(), "L3 must write the GRUB drop-in via a heredoc we can inspect")?;
-    let emitted = m.and_then(|c| c.get(1).map(|g| g.as_str().to_string())).unwrap_or_default();
+    let ihs = hs_rs("host_safety.rs")?;
+    let cli = read(".claude/skills/terraforming_node/rust/src/hostsafety.rs")?;
+    req(nb.contains("\"USE_KDUMP=0\"") && !nb.contains("USE_KDUMP=1"), "L3 must set USE_KDUMP=0 (disarm), never 1")?;
+    req(nb.contains("[\"systemctl\", \"disable\", \"--now\", \"kdump-tools\"]"), "L3 must disable kdump-tools")?;
+    req(nb.contains("[\"kdump-config\", \"unload\"]"), "L3 must unload any already-loaded kexec image")?;
+    let start = index(&nb, "pub const GRUB_DROPIN_BODY: &str = \"")?;
+    let emitted = &nb[start..index_from(&nb, "\";\n", start)?];
     for tok in ["crashkernel=", "reserve_mem=", "ramoops."] {
         req(!emitted.contains(tok), format!("L3 GRUB drop-in must emit no {tok} (kdump blocks pstore; ramoops cannot survive reset on this platform)"))?;
     }
     req(!emitted.contains("GRUB_CMDLINE_LINUX_DEFAULT"), "L3 GRUB drop-in must not re-append kernel parameters at all")?;
-    req(nb.contains("rm -f /etc/modules-load.d/easy-vllm-ramoops.conf"), "L3 must withdraw the ramoops autoload config")?;
-    req(nb.contains("systemctl enable systemd-pstore"), "systemd-pstore archival required (else EFI NVRAM fills and capture fails)")?;
+    req(nb.contains("remove(\"/etc/modules-load.d/easy-vllm-ramoops.conf\")"), "L3 must withdraw the ramoops autoload config")?;
+    req(nb.contains("[\"systemctl\", \"enable\", \"systemd-pstore\"]"), "systemd-pstore archival required (else EFI NVRAM fills and capture fails)")?;
     req(nb.contains("kernel.hung_task_panic=1") && nb.contains("kernel.softlockup_panic=1"), "hang->panic promotion retained so silent hangs reach kmsg_dump")?;
     req(nb.contains("재부팅 1회"), "L3 is documented as requiring exactly one reboot")?;
     req(nb.contains("다음 단계(사람)"), "L3 reboot must be documented as a human-performed step, never unattended")?;
-    req(search("(?m)^\\s*(sudo\\s+)?(systemctl\\s+)?reboot\\b", &nb).is_none(), "the install script must never itself execute a reboot — HITL only")?;
-    req(ihs.contains("--with-kdump)"), "legacy flag must remain recognised so the refusal is reachable")?;
+    req(!nb.contains("\"reboot\"") && !ihs.contains("\"reboot\""), "the installers must never themselves execute a reboot — HITL only")?;
+    req(cli.contains("Arg::new(\"with_kdump\").long(\"with-kdump\")"), "legacy flag must remain recognised so the refusal is reachable")?;
     req(ihs.contains("거부: --with-kdump 는 폐지됐습니다"), "legacy flag must refuse explicitly")?;
-    req(!ihs.contains("KDUMP_CRASHKERNEL="), "legacy installer must no longer reserve crashkernel")?;
+    req(!ihs.contains("KDUMP_CRASHKERNEL=") && !ihs.contains("crashkernel="), "legacy installer must no longer reserve crashkernel")?;
     req(vb.contains("capture_verified"), "verifier owns the capture_verified verdict file")?;
     req(vb.contains("--crash-test") && vb.contains("--post-crash"), "crash-test/post-crash modes required")?;
     req(vb.contains("Kernel panic"), "post-crash must confirm record CONTENT, not record count")?;
-    req(nb.contains("_KL=\"$(cat /sys/kernel/kexec_crash_loaded 2>/dev/null || echo '')\""), "kdump disarm must be judged from kexec_crash_loaded, not from the disable command rc")?;
-    req(nb.contains("if [ -z \"$_KL\" ]; then") && nb.contains("elif [ \"$_KL\" = \"0\" ]; then"), "an unreadable kexec_crash_loaded must be undecidable (FAIL), never reported as disarmed")?;
-    req(!nb.contains("say \"   ✓ kdump 무장 해제(USE_KDUMP=0 · 서비스 disable · kexec unload)\""), "the pre-repair unconditional kdump ✓ (result never read) must not return")?;
-    req(nb.contains("_got=\"$(sysctl -n \"$_k\" 2>/dev/null)\""), "panic-promotion must be judged by re-reading each key, not by the `sysctl -p` rc alone")?;
-    req(nb.contains("done < /etc/sysctl.d/99-easy-vllm-panic-promote.conf"), "expected values must be DERIVED from the file just written (hand-restating them splits the two)")?;
-    req(nb.contains("if [ -n \"$_PP_BAD\" ]; then") && nb.contains("elif [ \"$_SP_RC\" -ne 0 ]; then"), "both a value mismatch and a failed `sysctl -p` (reboot persistence) must raise FAIL")?;
-    req(!nb.contains("say \"   ✓ hang→panic 승격 sysctl (이제 efi_pstore 를 먹인다)\""), "the pre-repair unconditional sysctl ✓ must not return")?;
-    req(nb.contains("_PS_EN=\"$(systemctl is-enabled systemd-pstore 2>/dev/null)\""), "systemd-pstore must be judged by is-enabled, never by the enable rc alone")?;
-    req(nb.contains("case \"$_PS_EN\" in") && nb.contains("enabled|enabled-runtime|static|indirect|generated)"), "the is-enabled verdict must enumerate the accepting states explicitly")?;
-    req(!nb.contains("say \"   ✓ systemd-pstore 아카이브 활성(NVRAM 누적 방지)\""), "the pre-repair unconditional systemd-pstore ✓ must not return")?;
-    req(nb.contains("CKS_NOW=\"$(cat /sys/kernel/kexec_crash_size 2>/dev/null || echo '')\""), "the reservation must be read into a named result, not interpolated into a say-line")?;
-    req(nb.contains("elif [ \"$CKS_NOW\" -eq 0 ] 2>/dev/null; then"), "the reservation must be JUDGED == 0, not merely printed for a human to read")?;
-    req(!nb.contains("현재 커널의 kdump 예약: $(cat /sys/kernel/kexec_crash_size"), "the pre-repair print-only reservation line (no verdict) must not return")?;
-    for undecidable in ["say \"   ✗ /sys/kernel/kexec_crash_loaded 를 읽지 못했다", "say \"  ✗ /sys/kernel/kexec_crash_size 를 읽지 못했다"] {
-        let head: String = undecidable.chars().take(60).collect();
-        req(nb.contains(undecidable), format!("an unreadable kernel fact must be reported as undecidable: {head}"))?;
-    }
-    Ok(())
+    req(nb.contains("read_trim(\"/sys/kernel/kexec_crash_loaded\")"), "kdump disarm must be judged from kexec_crash_loaded, not from the disable command rc")?;
+    req(nb.contains("kdump 무장 상태를 **판정할 수 없다**"), "an unreadable kexec_crash_loaded must be undecidable (FAIL), never reported as disarmed")?;
+    req(nb.contains("[\"sysctl\", \"-n\", k]") && nb.contains("for line in PANIC_PROMOTE_BODY.lines()"), "panic-promotion must be judged by re-reading each key, with expected values DERIVED from the file just written")?;
+    req(nb.contains("} else if !sp.ok() {"), "both a value mismatch and a failed `sysctl -p` (reboot persistence) must raise FAIL")?;
+    req(nb.contains("[\"systemctl\", \"is-enabled\", \"systemd-pstore\"]") && nb.contains("\"enabled\" | \"enabled-runtime\" | \"static\" | \"indirect\" | \"generated\""), "systemd-pstore must be judged by an explicit is-enabled state list, never by the enable rc alone")?;
+    req(nb.contains("read_trim(\"/sys/kernel/kexec_crash_size\")") && nb.contains("parse::<i64>() == Ok(0)"), "the reservation must be JUDGED == 0, not merely printed for a human to read")?;
+    req(nb.contains("예약 여부를 **판정할 수 없다**"), "an unreadable kernel fact must be reported as undecidable")?;
+    hs_cases(&[
+        "l3_apply_is_judged_by_kernel_facts",
+        "l3_kdump_state_loaded_or_unreadable_is_a_failure",
+        "l3_sysctl_mismatch_is_a_failure",
+        "l3_without_a_grub_backup_does_not_regenerate",
+        "a_remaining_reservation_fails_the_install",
+        "with_kdump_is_refused",
+    ])
 }
 
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C9() -> R {
