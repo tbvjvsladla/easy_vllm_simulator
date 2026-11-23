@@ -70,9 +70,10 @@ fn yaml_one_one_booleans_are_strings() {
 
 #[test]
 fn the_merge_key_adds_what_the_mapping_does_not_state() {
+    // PyYAML's order: the merged keys first, the explicit value overriding in place.
     reads_as(
         "base: &b {x: 1, y: 2}\nuse:\n  <<: *b\n  y: 3\n",
-        r#"{"base":{"x":1,"y":2},"use":{"y":3,"x":1}}"#,
+        r#"{"base":{"x":1,"y":2},"use":{"x":1,"y":3}}"#,
     );
 }
 

@@ -619,6 +619,19 @@ fn a_manifest_the_reader_cannot_hold_is_a_parse_failure_with_exit_2() {
     }
 }
 
+/// A flat anchor chain whose last alias would stand deeper than the reader's nesting cap is refused by the reader, with and
+/// without `--json`, the same way as any manifest it cannot hold (it never reaches the encoder); a chain that fits passes.
+#[test]
+fn an_alias_chain_deeper_than_the_reader_cap_is_a_parse_failure_with_exit_2() {
+    for json in [false, true] {
+        let answer = run_manifest(&nested_manifest("[", "]", 1100), json);
+        let stderr = answer.stderr.as_ref().and_then(|text| text.to_utf8()).unwrap_or_default();
+        assert!(!answer.crashed && answer.status == 2, "json={json}: {stderr}");
+        assert!(stderr.starts_with("manifest 파싱 실패: ") && stderr.contains("nesting"), "json={json}: {stderr}");
+    }
+    assert_eq!(run_manifest(&nested_manifest("[", "]", 100), false).status, 0);
+}
+
 #[test]
 fn a_date_is_text_for_the_gate_and_for_json() {
     let yaml = format!("{VALID}nodes: [{{role: 2026-11-08}}]\ncustom_model_paths: {{2026-11-08: x}}\n");
