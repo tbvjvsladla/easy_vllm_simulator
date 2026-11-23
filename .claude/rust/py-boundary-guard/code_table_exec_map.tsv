@@ -1,0 +1,33 @@
+# 파일 → 실행파일 대응표 — code_table_scan(crate py-boundary-guard)이 읽는다(h30 결정 7 · 지침 .claude/rules/codes.md).
+# 셸·TypeScript 파일은 자기 파일 이름이, Cargo [[bin]] 루트는 bin 이름이 실행파일이다. 이 표는 그 밖의 라이브러리 소스가
+#   내는 종료 코드(EXIT_* 상수·process::exit·ExitCode::from)가 어느 실행파일로 나가는지만 적는다.
+# 열: path · target(실행파일 이름, 또는 실행파일 여럿에 대응하면 library:<이름>) · reason. 판정되는 리터럴 종료 지점이 없는 행은 낡은 행(MAP-STALE)이다.
+# 실행파일 대응이 우선이다. *_api·*_bench 는 계약 시험용 다리 bin 이라 대응의 근거가 되지 않는다.
+path	target	reason
+.claude/rust/policy-publisher/src/gate.rs	evidence_publisher	policy-publisher 의 bin 은 evidence_publisher 하나다
+.claude/rust/policy-selftest/src/constitution_lint.rs	constitution_lint	EXIT_* 를 bin constitution_lint(src/bin/constitution_lint.rs)만 쓴다
+.claude/rust/role-contract/src/lib.rs	library:role-contract	role-contract 는 bin 이 없는 라이브러리이고 EXIT_CONTRACT_VIOLATION 을 여러 크레이트의 bin 이 함께 쓴다
+.claude/rust/role-contract/src/manifest_gate.rs	manifest_contract	manifest_gate_cli 를 거쳐 bin manifest_contract 로 나간다
+.claude/rust/role-contract/src/topology_cli.rs	topology_parity	run 은 topology_parity_run(bin topology_parity)만 부른다
+.claude/rust/role-contract/src/turn_budget.rs	turn_budget	EXIT_SELF_TEST_FAILED 는 turn_budget --self-test 로만 나간다
+.claude/skills/adversarial-benchmark/rust/src/campaign_read.rs	campaign_read	bin campaign_read 의 본체 모듈
+.claude/skills/adversarial-benchmark/rust/src/manifest_contract.rs	manifest_contract	bin manifest_contract 의 본체 모듈
+.claude/skills/adversarial-benchmark/rust/src/resolve_topology.rs	resolve_topology	resolve_topology_cli 를 거쳐 bin resolve_topology 로 나간다(_api·_bench 는 다리 bin)
+.claude/skills/adversarial-benchmark/rust/src/scan_node_assemble.rs	scan_node	--assemble-sub-manifest·--confirm-sub-manifest 는 scan_node 의 플래그다
+.claude/skills/adversarial-benchmark/rust/src/scan_node_bridge.rs	scan_node	bin scan_node 의 본체 모듈
+.claude/skills/adversarial-benchmark/rust/src/scan_node_cli.rs	scan_node	bin scan_node 의 본체 모듈
+.claude/skills/adversarial-benchmark/rust/src/stdout.rs	library:sweep-stop-stdout	EXIT_FLUSH_FAILED 를 sweep-stop 크레이트의 stdout 쓰는 bin 이 모두 함께 쓴다
+.claude/skills/adversarial-benchmark/rust/src/turn_budget_cli.rs	turn_budget	bin turn_budget 의 본체 모듈
+.claude/skills/hint-publisher/rust/src/catalog.rs	hint	EXIT_LOCAL_TAG_OBJECT_MISSING 은 cli/ops.rs 를 거쳐 bin hint 로 나간다(hint_api 는 다리 bin)
+.claude/skills/terraforming_node/rust/src/agent_card.rs	agent_card_contract	bin agent_card_contract 의 본체 모듈
+.claude/skills/terraforming_node/rust/src/agent_control.rs	agent_control	bin agent_control 의 본체 모듈
+.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs	check_sub_hint_equip	bin check_sub_hint_equip 의 본체 모듈
+.claude/skills/terraforming_node/rust/src/library_access.rs	library_access	bin library_access 의 본체 모듈
+.claude/skills/terraforming_node/rust/src/provider_claude_code.rs	agent_control	agent_control.rs invoke 로 agent_control 의 종료 코드가 된다(relay 는 같은 크레이트 안에서 agent_control 을 부르고 결과 JSON 을 읽는다)
+.claude/skills/terraforming_node/rust/src/renew_loop.rs	blackbox_session	blackbox_session renew-loop 서브커맨드(런처 budget_renew_loop.sh)
+.claude/skills/terraforming_node/rust/src/staleness_gate.rs	staleness_gate	bin staleness_gate 의 본체 모듈
+.claude/skills/upstream-version-watch/rust/runtime/src/jsonl_program.rs	library:upstream-jsonl-api	upstream_http_direct_api·upstream_https_api·upstream_requirement_api·upstream_toml_api 가 함께 쓰는 JSONL 다리 본체
+.claude/skills/upstream-version-watch/rust/runtime/src/native_multinode.rs	native_multinode_serve	EXIT_* 는 bin native_multinode_serve 의 판정이다(native_remote 의 거절은 remote.rs 가 낸다)
+.claude/skills/upstream-version-watch/rust/runtime/src/native_multinode/remote.rs	native_remote	die() 의 exit 3 은 native_remote 쪽에만 있다
+.claude/skills/wiki-desk/src/concurrency.ts	cli.ts	잠금·저널 모듈 — cli.ts 의 종료 코드가 된다
+.claude/skills/wiki-desk/src/remote.ts	cli.ts	서고 접근자 모듈 — cli.ts 의 종료 코드가 된다

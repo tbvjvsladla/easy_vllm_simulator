@@ -1,0 +1,8 @@
+[package]
+name = "fx"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "fx_bin"
+path = "src/main.rs"

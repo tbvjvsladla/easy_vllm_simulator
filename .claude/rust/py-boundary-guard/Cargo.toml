@@ -2,7 +2,7 @@
 name = "py-boundary-guard"
 version = "0.1.0"
 edition = "2021"
-description = "Harness static guards: tracked *.py must be a subset of the approved out-of-boundary allowlist (plan_26111615 D5); inline_python_scan finds Python started from tracked non-.py surfaces and from tracked .rs sources (syn); verdict_clock_scan finds clock reads, file times and calendar periods in tracked .rs, shell and .ts sources outside verdict_clock_allowlist.tsv (h20)."
+description = "Harness static guards: tracked *.py must be a subset of the approved out-of-boundary allowlist (plan_26111615 D5); inline_python_scan finds Python started from tracked non-.py surfaces and from tracked .rs sources (syn); verdict_clock_scan finds clock reads, file times and calendar periods in tracked .rs, shell and .ts sources outside verdict_clock_allowlist.tsv (h20); code_table_scan checks exit codes and verdict/status values of tracked sources against the code table .claude/rules/codes.tsv with a counted allowlist (h30)."
 publish = false
 autotests = false
 
@@ -17,6 +17,10 @@ path = "src/inline_python_scan.rs"
 [[bin]]
 name = "verdict_clock_scan"
 path = "src/verdict_clock_scan.rs"
+
+[[bin]]
+name = "code_table_scan"
+path = "src/code_table_scan.rs"
 
 [[bin]]
 name = "crate_allow"
@@ -43,6 +47,10 @@ name = "verdict_clock_checks"
 path = "checks/verdict_clock_checks.rs"
 
 [[test]]
+name = "code_table_checks"
+path = "checks/code_table_checks.rs"
+
+[[test]]
 name = "contract_checks"
 path = "checks/contract_checks.rs"
 
@@ -55,6 +63,7 @@ path = "checks/caller_contract.rs"
 syn = { version = "3.0.9", default-features = false, features = ["clone-impls", "full", "parsing", "printing", "visit"] }
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 quote = { version = "1.0.47", default-features = false }
+serde_json = { version = "=1.0.154", default-features = false, features = ["std"] }
 
 [[bin]]
 name = "py_exec_trap"

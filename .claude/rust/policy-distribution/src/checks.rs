@@ -75,6 +75,8 @@ pub const RUNTIME_SELFTEST_LAUNCHER: &str = ".claude/policies/runtime/runtime_se
 /// Tracked non-.py executable surfaces start no Python on the host/sub (container lines allow-listed with a reason).
 pub const INLINE_PYTHON_SCAN_LAUNCHER: &str = ".claude/rust/py-boundary-guard/inline_python_scan.sh";
 pub const VERDICT_CLOCK_SCAN_LAUNCHER: &str = ".claude/policies/runtime/verdict_clock_scan.sh";
+/// Exit codes and verdict/status values of tracked sources against the code table `.claude/rules/codes.tsv` (h30).
+pub const CODE_TABLE_SCAN_LAUNCHER: &str = ".claude/policies/runtime/code_table_scan.sh";
 pub const ANTIPATTERN_SCAN_LAUNCHER: &str = ".claude/policies/runtime/antipattern_scan.sh";
 pub const CONSTITUTION_LINT_LAUNCHER: &str = ".claude/policies/runtime/constitution_lint.sh";
 pub const DOC_NAMING_LAUNCHER: &str = ".claude/policies/runtime/doc_naming.sh";
@@ -975,6 +977,8 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
     checks.push(rr("inline_python_scan", &["bash", INLINE_PYTHON_SCAN_LAUNCHER, "check", "--repo", "."], &[0]));
     checks.push(rr("verdict_clock_scan", &["bash", VERDICT_CLOCK_SCAN_LAUNCHER, "check", "--repo", "."], &[0]));
     checks.push(rr("verdict_clock_scan_selftest", &["bash", VERDICT_CLOCK_SCAN_LAUNCHER, "--self-test"], &[0]));
+    checks.push(rr("code_table_scan", &["bash", CODE_TABLE_SCAN_LAUNCHER, "check", "--repo", "."], &[0]));
+    checks.push(rr("code_table_scan_selftest", &["bash", CODE_TABLE_SCAN_LAUNCHER, "--self-test"], &[0]));
     checks.extend((hooks.gitless)(repo));
     let uw = ".claude/skills/upstream-version-watch/scripts";
     checks.push(rr("upstream_slave_forward_selftest", &["bash", &format!("{uw}/slave_forward.sh"), "--self-test"], &[0]));

@@ -10,7 +10,8 @@ abbreviated; `checks/caller_contract.rs` fixes `-h` exit 0, usage errors exit 2 
 Check names and order, the report (`json.dumps(indent=2, ensure_ascii=False)` key order) and exit codes (0 PASS · 1 FAIL ·
 2 usage) follow the original, with these differences: the
 checks `verdict_clock_scan` (`verdict_clock_scan.sh check --repo .`) and `verdict_clock_scan_selftest` (`--self-test`),
-both expecting 0, run right after `inline_python_scan`; the policy audit runs as
+both expecting 0, run right after `inline_python_scan`, followed by `code_table_scan` (`code_table_scan.sh check --repo .`)
+and `code_table_scan_selftest` (`--self-test`), both expecting 0 (h30, code table `.claude/rules/codes.tsv`); the policy audit runs as
 `policy_registry.sh verify --repo-root <repo>` and the report has no `policy_as_of`; usage and help have no
 `--policy-as-of`. Its verdicts read no clock; the clock reads it keeps (a stamp in a scratch name, the child timeout) are
 rows of `verdict_clock_allowlist.tsv`.

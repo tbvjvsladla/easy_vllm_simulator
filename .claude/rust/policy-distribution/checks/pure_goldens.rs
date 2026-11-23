@@ -161,6 +161,8 @@ const ADDED_CHECKS: &[&str] = &[
     "inline_python_scan",
     "verdict_clock_scan",
     "verdict_clock_scan_selftest",
+    "code_table_scan",
+    "code_table_scan_selftest",
 ];
 
 fn renamed(name: &str) -> String {

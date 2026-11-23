@@ -1,0 +1,6 @@
+# code_table_scan --self-test base allowlist.
+path	form	count	reason
+fx/scripts/tool.sh	exit-dynamic	1	child code passed on · evs-rust-261122:h30
+fx/src/main.rs	exit-dynamic	1	main returns the library code · evs-rust-261122:h30
+fx/frozen/	value-exclude	1	frozen record · evs-rust-261122:h30
+fx/src/lib.rs	value:status=nope	1	negative input · evs-rust-261122:h30

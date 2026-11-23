@@ -128,7 +128,7 @@ const CHECK_NAMES: &[&str] = &[
     "terraform_rust_bootstrap_selftest", "terraform_sub_hint_write_scopes_selftest", "terraform_check_sub_hint_equip_selftest",
     "terraform_agent_guard_selftest", "terraform_node_identity_selftest", "terraform_host_safety_mem_watchdog_selftest",
     "terraform_budget_renew_loop_selftest", "runtime_regression_selftest", "inline_python_scan", "verdict_clock_scan",
-    "verdict_clock_scan_selftest", "gitless_hint_match", "upstream_slave_forward_selftest", "upstream_render_dockerfile_selftest",
+    "verdict_clock_scan_selftest", "code_table_scan", "code_table_scan_selftest", "gitless_hint_match", "upstream_slave_forward_selftest", "upstream_render_dockerfile_selftest",
     "upstream_help:resolve_torch_pin.sh", "upstream_help:resolve_ngc_tag.sh", "upstream_help:resolve_build_track.sh",
     "upstream_help:resolve_wheel.sh", "upstream_help:render_dockerfile.sh", "upstream_help:regen_requirements.sh",
     "upstream_help:classify_failure.sh", "upstream_help:check_smoke_model.sh", "upstream_help:slave_forward.sh",
