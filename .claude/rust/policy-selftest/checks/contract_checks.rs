@@ -45,6 +45,15 @@ fn scratch(tag: &str) -> Scratch {
     Scratch(std::fs::canonicalize(&p).unwrap())
 }
 
+/// A scratch directory named by the process id and an atomic counter (no clock read); for new checks.
+fn scratch_counted(tag: &str) -> Scratch {
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let p = std::env::temp_dir().join(format!("policy-selftest-contract-{tag}-{}-c{n}", std::process::id()));
+    std::fs::create_dir_all(&p).unwrap();
+    Scratch(std::fs::canonicalize(&p).unwrap())
+}
+
 fn text(b: &[u8]) -> String {
     String::from_utf8(b.to_vec()).unwrap()
 }
@@ -283,7 +292,11 @@ fn caller_line(name: &str) -> String {
 
 /// A scratch git repository whose owner SKILL.md carries the `## 4. 공개 표면` table listing `scripts/a.sh`.
 fn surface_repo(tag: &str) -> Scratch {
-    let s = scratch(tag);
+    surface_repo_in(scratch(tag))
+}
+
+/// The `surface_repo` contents (owner SKILL.md §4 table, `ok.sh` caller, git init and add) written into `s`.
+fn surface_repo_in(s: Scratch) -> Scratch {
     write(
         &s.0.join(SURFACE_SKILL).join("SKILL.md"),
         "# t\n## 4. 공개 표면 — 전수\n\n| 진입점 | 소유 |\n|---|---|\n| `scripts/a.sh` | x |\n\n## 5. 금지\n",
@@ -399,7 +412,7 @@ fn antipattern_inventory_rows() {
 /// infinity are written as their tokens), and a constant `json.dumps` cannot write (bytes) stops the write with exit 1.
 #[test]
 fn antipattern_inventory_keeps_numbers_a_value_cannot_hold() {
-    let s = surface_repo("inventory-numbers");
+    let s = surface_repo_in(scratch_counted("inventory-numbers"));
     write(
         &s.0.join("nums.py"),
         "BIG = 123456789012345678901234567890\nHUGE = 1e999\nSMALL = 4321\n",
