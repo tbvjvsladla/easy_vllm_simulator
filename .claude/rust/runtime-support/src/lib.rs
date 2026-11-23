@@ -24,6 +24,7 @@ pub mod schema;
 pub mod schema_value;
 pub mod pyvalue;
 pub mod pyyaml;
+pub mod repr_text;
 pub mod value_bridge;
 mod unicode_alnum_table;
 mod unicode_lower_table;

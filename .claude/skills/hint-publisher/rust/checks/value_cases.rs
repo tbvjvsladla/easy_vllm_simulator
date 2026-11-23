@@ -11,7 +11,10 @@ fn dumps_matches_python() {
     assert_eq!(dumps_unicode(&v), "{\"b\": [1, 2.5, null, true], \"a\": \"가\\n\"}");
     assert_eq!(dumps_pretty_sorted(&v), "{\n  \"a\": \"가\\n\",\n  \"b\": [\n    1,\n    2.5,\n    null,\n    true\n  ]\n}");
     assert_eq!(dumps_tight_sorted(&jd! {"z" => jd!{}, "a" => jl![]}), r#"{"a":[],"z":{}}"#);
-    assert_eq!(dumps_default(&J::Float(1e16)), "1e+16");
+    // h11: the exponent spelling is Rust's shortest round trip (`1e16`), no longer Python's `1e+16`; both read back as
+    // the same JSON number.
+    assert_eq!(dumps_default(&J::Float(1e16)), "1e16");
+    assert_eq!(loads("1e16").unwrap(), J::Float(1e16));
     assert_eq!(dumps_default(&J::Float(0.1)), "0.1");
     assert_eq!(dumps_default(&J::Str("\u{1F600}".into())), "\"\\ud83d\\ude00\"");
 }
@@ -21,6 +24,17 @@ fn loads_keeps_order_and_last_duplicate() {
     let v = loads(r#"{"b": 1, "a": 2, "b": 3}"#).unwrap();
     assert_eq!(dumps_unicode(&v), r#"{"b": 3, "a": 2}"#);
     assert!(loads("{").is_err());
+}
+
+/// h11: the reader is RFC 8259 only — `NaN`/`Infinity` tokens and out-of-range numbers are read errors (the Python
+/// reader took them); a plain document, duplicate keys (last wins) and big-but-finite numbers still read.
+#[test]
+fn loads_is_rfc_8259_only() {
+    for bad in ["NaN", "[Infinity]", "{\"a\": -Infinity}", "1e400", "{\"a\": }", ""] {
+        assert!(loads(bad).is_err(), "{bad}");
+    }
+    assert_eq!(loads("[1, 2.5, \"x\", null, true]").unwrap(), jl![1, 2.5, "x", J::Null, true]);
+    assert_eq!(loads("18446744073709551616").unwrap(), J::Float(18446744073709551616.0));
 }
 
 #[test]

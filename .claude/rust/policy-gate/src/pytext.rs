@@ -50,37 +50,7 @@ pub fn splitlines(s: &str) -> Vec<&str> {
 
 /// `repr(s)` of a `str`.
 pub fn repr(s: &str) -> String {
-    let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push(quote);
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c == quote => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c if (c as u32) < 0x7f => out.push(c),
-            c => {
-                let printable = !(c.is_control() || c.is_whitespace() || c.escape_debug().to_string().starts_with("\\u{"));
-                if printable {
-                    out.push(c);
-                } else if (c as u32) <= 0xff {
-                    out.push_str(&format!("\\x{:02x}", c as u32));
-                } else if (c as u32) <= 0xffff {
-                    out.push_str(&format!("\\u{:04x}", c as u32));
-                } else {
-                    out.push_str(&format!("\\U{:08x}", c as u32));
-                }
-            }
-        }
-    }
-    out.push(quote);
-    out
+    agent_runtime_support::repr_text::repr_str(s)
 }
 
 /// `repr(list_of_str)`.
@@ -91,7 +61,7 @@ pub fn repr_list<S: AsRef<str>>(items: &[S]) -> String {
 
 /// `repr(float)` for a finite value (shortest round trip; the exponent spelling is Rust's).
 pub fn float_repr(x: f64) -> String {
-    format!("{x:?}")
+    agent_runtime_support::repr_text::repr_float(x)
 }
 
 fn number_repr(n: &agent_runtime_support::serde_json::Number) -> String {

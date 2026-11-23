@@ -15,8 +15,18 @@
 //! `Vec<(String, Axis)>` (dict insertion order).
 use std::path::Path;
 
-use agent_runtime_support::pylower::python_lower;
-use agent_runtime_support::pystr::{decimal_digit_value, is_python_space};
+/// `str.lower()` (Rust std Unicode lowercase).
+fn python_lower(s: &str) -> String {
+    s.to_lowercase()
+}
+/// `str.isspace()` for one character: Unicode White_Space plus U+001C..U+001F.
+fn is_python_space(c: u32) -> bool {
+    char::from_u32(c).is_some_and(|ch| ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch))
+}
+/// The value of an ASCII decimal digit.
+fn decimal_digit_value(c: u32) -> Option<u32> {
+    char::from_u32(c).and_then(|ch| ch.to_digit(10))
+}
 
 use crate::core::{self, fail, HintError, HR};
 use crate::pyre::named;

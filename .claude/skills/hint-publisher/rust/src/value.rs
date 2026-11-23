@@ -11,8 +11,8 @@
 use std::fmt::Write as _;
 use std::ops::Index;
 
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{float_repr, PyDict, PyValue};
+use agent_runtime_support::repr_text::{repr_float as float_repr, repr_str};
+use agent_runtime_support::serde_json::{self, Value};
 
 /// Insertion-ordered string-keyed map (a Python `dict` with `str` keys).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -389,58 +389,45 @@ macro_rules! jl {
 // ── repr ───────────────────────────────────────────────────────────────────────────────────────
 /// Python `repr(str)`.
 pub fn py_repr(s: &str) -> String {
-    PyStr::new(s).repr()
+    repr_str(s)
 }
 
-// ── conversion from the shared Python-compatible readers ───────────────────────────────────────
-pub fn from_py(v: &PyValue) -> J {
-    match v.peel() {
-        PyValue::None => J::Null,
-        PyValue::Bool(b) => J::Bool(*b),
-        PyValue::Int(i) => {
-            use num_traits::ToPrimitive;
-            match i.to_i64() {
-                Some(x) => J::Int(x),
-                None => J::Float(i.to_f64().unwrap_or(f64::INFINITY)),
+// ── conversion from the native JSON value ───────────────────────────────────────────────────────
+/// A `serde_json::Value` as the dynamic value of this crate (an integer past `i64` reads as a float, as the reader
+/// itself delivers it).
+pub fn from_value(v: &Value) -> J {
+    match v {
+        Value::Null => J::Null,
+        Value::Bool(b) => J::Bool(*b),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => J::Int(i),
+            None => J::Float(n.as_f64().unwrap_or(f64::INFINITY)),
+        },
+        Value::String(s) => J::Str(s.clone()),
+        Value::Array(items) => J::List(items.iter().map(from_value).collect()),
+        Value::Object(m) => {
+            let mut out = Map::new();
+            for (k, x) in m {
+                out.insert(k.clone(), from_value(x));
             }
+            J::Dict(out)
         }
-        PyValue::Float(f) => J::Float(*f),
-        PyValue::Str(s) => J::Str(pystr_lossy(s)),
-        PyValue::List(v) | PyValue::Tuple(v) => J::List(v.iter().map(from_py).collect()),
-        PyValue::Dict(d) => J::Dict(from_pydict(d)),
-        PyValue::Bytes(b) => J::Str(String::from_utf8_lossy(b).into_owned()),
-        PyValue::Opaque(o) => J::Str(o.repr.clone()),
-        PyValue::Shared(inner) => from_py(inner),
     }
 }
 
-fn from_pydict(d: &PyDict) -> Map {
-    let mut m = Map::new();
-    for (other, k, v) in d.keyed_entries() {
-        let key = match other {
-            Some(_) => pystr_lossy(k),
-            None => pystr_lossy(k),
-        };
-        m.insert(key, from_py(v));
-    }
-    m
-}
-
-pub fn pystr_lossy(s: &PyStr) -> String {
-    match s.to_utf8() {
-        Some(t) => t,
-        None => s.code_points().iter().map(|&c| char::from_u32(c).unwrap_or('\u{FFFD}')).collect(),
-    }
-}
-
-/// `json.loads(text)`; the error text is Python's `str(JSONDecodeError)` (e.g. `Expecting value: line 1 column 1 (char 0)`).
+/// `json.loads(text)` over the native reader (RFC 8259 only: `NaN`/`Infinity` and out-of-range numbers are errors,
+/// h11); the error text is serde_json's, not Python's `JSONDecodeError`.
 pub fn loads(text: &str) -> Result<J, String> {
-    agent_runtime_support::pyjson::loads(text).map(|v| from_py(&v)).map_err(|e| e.to_string())
+    serde_json::from_str::<Value>(text).map(|v| from_value(&v)).map_err(|e| e.to_string())
 }
 
-/// `yaml.safe_load(text)` of a `str`; the error text is `str(exc)` of the PyYAML error.
+/// `yaml.safe_load(text)` of a `str`. The YAML reader is still the shared PyYAML port (the YAML cell replaces it);
+/// its value crosses to the native `Value` here, and a value JSON cannot hold is an input error.
 pub fn yaml_loads(text: &str) -> Result<J, String> {
-    agent_runtime_support::pyyaml::safe_load_text(&PyStr::new(text), 3).map(|v| from_py(&v)).map_err(|e| pystr_lossy(&e.message))
+    let py = agent_runtime_support::pyyaml::safe_load_text(&agent_runtime_support::pystr::PyStr::new(text), 3)
+        .map_err(|e| String::from_utf8_lossy(&e.message.to_backslashreplace_bytes()).into_owned())?;
+    let v = Value::try_from(&py).map_err(|e| format!("{e:?}"))?;
+    Ok(from_value(&v))
 }
 
 // ── json.dumps ─────────────────────────────────────────────────────────────────────────────────
