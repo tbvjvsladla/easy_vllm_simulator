@@ -129,8 +129,8 @@ impl PartialEq for PyValue {
 /// An object is an `Arc` around the number, carried as [`PyValue::Shared`] (the carrier YAML aliases already use):
 /// cloning a value clones the reference, so one object stays one object, and two separate `Arc`s are two objects. Its
 /// identity is the allocation, so nothing is encoded in the number and nothing can collide. A bare `PyValue::Float`
-/// is a NaN object nobody else refers to. Only the decoders that were asked for identity (see `pyjson::loads_objects`
-/// and `pyyaml::safe_load_text`) produce the carrier; every other reader keeps plain floats.
+/// is a NaN object nobody else refers to. Only the decoder that was asked for identity (`pyjson::loads_objects`)
+/// produces the carrier; every other reader keeps plain floats. The YAML reader (`yaml`) refuses `.nan`, so it never does.
 pub fn nan_object() -> PyValue {
     PyValue::Shared(Arc::new(PyValue::Float(f64::NAN)))
 }

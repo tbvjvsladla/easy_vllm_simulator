@@ -186,7 +186,8 @@ pub fn hint_root(workspace: &Path) -> Option<PathBuf> {
     None
 }
 
-/// The YAML reader the original borrowed from `manifest_contract_compat_owner._load_manifest`: `yaml.safe_load(f) or {}`.
+/// The manifest reader of the original's `manifest_contract_compat_owner._load_manifest` (`yaml.safe_load(f) or {}`), over the common
+/// YAML reader (`agent_runtime_support::yaml`).
 /// `Ok(None)` = an OSError/ValueError the callers turn into "unobserved"; `Err` = a YAML error, which escaped the original.
 fn load_manifest(path: &Path) -> Result<Option<PyValue>, crate::raise::Raised> {
     let Ok(b) = std::fs::read(path) else { return Ok(None) };

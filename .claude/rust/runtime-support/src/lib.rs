@@ -23,7 +23,6 @@ pub mod pystr;
 pub mod schema;
 pub mod schema_value;
 pub mod pyvalue;
-pub mod pyyaml;
 pub mod repr_text;
 pub mod value_bridge;
 pub mod yaml;

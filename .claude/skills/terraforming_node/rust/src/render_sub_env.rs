@@ -1434,7 +1434,7 @@ pub fn render_tree(
 
     // 1.6) sub manifest → output/<topology>/manifest.yaml
     if let Some(smp) = sub_manifest_path {
-        // `_load_manifest(path)`: `yaml.safe_load(open(path, "r", encoding="utf-8")) or {}`
+        // `_load_manifest(path)`: the common YAML reader over the file, `or {}` when the document is empty
         let sub_man = role_contract::load::load_yaml_objects(&PyValue::str(smp)).map_err(load_failure)?;
         let sub_man = if sub_man.is_truthy() { sub_man } else { PyValue::Dict(PyDict::new()) };
         let get = |k: &str| match sub_man.peel() {
