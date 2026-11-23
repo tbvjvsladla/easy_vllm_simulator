@@ -26,6 +26,7 @@ pub mod pyvalue;
 pub mod pyyaml;
 pub mod repr_text;
 pub mod value_bridge;
+pub mod yaml;
 mod unicode_alnum_table;
 mod unicode_lower_table;
 mod unicode_tables;

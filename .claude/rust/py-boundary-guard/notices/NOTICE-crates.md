@@ -107,3 +107,6 @@
 | winnow | 1.0.5 | MIT | policy-distribution, policy-predicates, policy-selftest |
 | zeroize | 1.9.1 | Apache-2.0 OR MIT | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
 | zmij | 1.0.23 | MIT | adversarial-benchmark, policy-predicates |
+| yaml-rust2 | 0.13.0 | MIT OR Apache-2.0 | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-gate, policy-predicates, policy-publisher, policy-selftest, recipe-runtime, role-contract, runtime-support, terraforming, upstream-runtime |
+| hashlink | 0.12.2 | MIT OR Apache-2.0 | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-gate, policy-predicates, policy-publisher, policy-selftest, recipe-runtime, role-contract, runtime-support, terraforming, upstream-runtime |
+| arraydeque | 0.5.1 | MIT/Apache-2.0 | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-gate, policy-predicates, policy-publisher, policy-selftest, recipe-runtime, role-contract, runtime-support, terraforming, upstream-runtime |

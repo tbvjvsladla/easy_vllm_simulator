@@ -1,0 +1,601 @@
+//! YAML in and out as a native `serde_json::Value` (feature `preserve_order`), on the `yaml-rust2` 0.13.0 event parser
+//! (c12 approval `evs-rust-261122:h29`). It replaces the PyYAML port (`pyyaml`) for the owner packages.
+//!
+//! Reading builds the `Value` straight from parser events (not `YamlLoader`), because mapping keys, `<<` merges, anchors and
+//! tags need rules of their own:
+//!
+//! - Plain scalars follow the YAML 1.2 core rules of `yaml_rust2::Yaml::from_str`: `yes`/`no`/`on`/`off` are strings. Quoted
+//!   and block scalars are strings. An integer is an `i64`, else a `u64` (the range `serde_json` reads as an integer), else an
+//!   `f64`; `.nan`, `.inf` and a float out of `f64` range are errors because a `Value` cannot hold them.
+//! - Tags: only `!!str !!int !!float !!bool !!null !!map !!seq`. Any other tag is an error.
+//! - Keys must be strings; a duplicate explicit key is an error.
+//! - A plain `<<` key whose value is a mapping, or a sequence of mappings, merges the keys the mapping does not state itself.
+//!   Explicit keys keep their place; merged keys follow them in source order, an earlier mapping of a sequence winning over a
+//!   later one.
+//! - An anchor can be aliased once its node is finished; a self reference and an unknown alias are errors. Alias and merge
+//!   expansion is capped at [`MAX_NODES`] nodes and nesting at [`MAX_DEPTH`].
+//! - One document only; an empty stream is `Value::Null`; a leading BOM is dropped.
+//!
+//! Writing ([`to_block_text`]) is line by line: block style, two-space indent, a sequence under a mapping key not indented,
+//! `[]` and `{}` for empty collections. Every JSON `Value` reads back from [`from_str`] as the same `Value`.
+
+use serde_json::{Map, Number, Value};
+use std::collections::HashMap;
+use std::fmt;
+use yaml_rust2::parser::{Event, MarkedEventReceiver, Parser, Tag};
+use yaml_rust2::scanner::{Marker, TScalarStyle};
+use yaml_rust2::yaml::Yaml;
+
+/// Upper bound of nodes one document may expand to through aliases and merges.
+pub const MAX_NODES: usize = 1_000_000;
+/// Upper bound of collection nesting.
+pub const MAX_DEPTH: usize = 512;
+
+const CORE_TAG_HANDLE: &str = "tag:yaml.org,2002:";
+
+/// A read failure with its place (1-based line and column) when the input has one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YamlError {
+    pub message: String,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+}
+
+impl YamlError {
+    fn at(message: impl Into<String>, mark: Marker) -> YamlError {
+        YamlError { message: message.into(), line: Some(mark.line()), column: Some(mark.col() + 1) }
+    }
+}
+
+impl fmt::Display for YamlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.line, self.column) {
+            (Some(line), Some(column)) => write!(f, "{} at line {line} column {column}", self.message),
+            (Some(line), None) => write!(f, "{} at line {line}", self.message),
+            _ => f.write_str(&self.message),
+        }
+    }
+}
+
+impl std::error::Error for YamlError {}
+
+/// Read the one YAML document of `text` into a `Value`.
+pub fn from_str(text: &str) -> Result<Value, YamlError> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut builder = Builder::default();
+    let mut parser = Parser::new_from_str(text);
+    // The event stream is pulled one event at a time (not through `Parser::load`, which recurses natively with nesting and
+    // would not stop at the first refused event).
+    loop {
+        let (event, mark) = parser.next_token().map_err(|e| YamlError::at(scan_message(&e), *e.marker()))?;
+        let end = matches!(event, Event::StreamEnd);
+        builder.on_event(event, mark);
+        if let Some(error) = builder.error.take() {
+            return Err(error);
+        }
+        if end {
+            break;
+        }
+    }
+    Ok(builder.root.unwrap_or(Value::Null))
+}
+
+/// Read the one YAML document of UTF-8 `bytes`; an invalid sequence is an error at its byte position.
+pub fn from_slice(bytes: &[u8]) -> Result<Value, YamlError> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => from_str(text),
+        Err(e) => {
+            let valid = e.valid_up_to();
+            let prefix = &bytes[..valid];
+            let line = prefix.iter().filter(|b| **b == b'\n').count() + 1;
+            let line_start = prefix.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+            let column = String::from_utf8_lossy(&prefix[line_start..]).chars().count() + 1;
+            Err(YamlError {
+                message: format!("invalid UTF-8 at byte {valid}"),
+                line: Some(line),
+                column: Some(column),
+            })
+        }
+    }
+}
+
+fn scan_message(error: &yaml_rust2::ScanError) -> String {
+    error.info().to_owned()
+}
+
+// ── reading ───────────────────────────────────────────────────────────────────────────────────
+
+enum Pending {
+    Key,
+    Name(String),
+    Merge,
+}
+
+enum Frame {
+    Seq { items: Vec<Value>, anchor: usize },
+    Map { map: Map<String, Value>, merges: Vec<Value>, pending: Pending, anchor: usize },
+}
+
+impl Frame {
+    fn anchor(&self) -> usize {
+        match self {
+            Frame::Seq { anchor, .. } | Frame::Map { anchor, .. } => *anchor,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Builder {
+    stack: Vec<Frame>,
+    root: Option<Value>,
+    documents: usize,
+    nodes: usize,
+    finished: HashMap<usize, Value>,
+    error: Option<YamlError>,
+}
+
+enum Resolved {
+    Null,
+    Bool(bool),
+    Int(i64),
+    UInt(u64),
+    Float(f64),
+    Text,
+}
+
+fn resolve_plain(text: &str) -> Resolved {
+    match Yaml::from_str(text) {
+        Yaml::Null => Resolved::Null,
+        Yaml::Boolean(flag) => Resolved::Bool(flag),
+        Yaml::Integer(n) => Resolved::Int(n),
+        Yaml::Real(real) => {
+            if let Ok(n) = real.parse::<u64>() {
+                return Resolved::UInt(n);
+            }
+            Resolved::Float(match real.as_str() {
+                ".inf" | ".Inf" | ".INF" | "+.inf" | "+.Inf" | "+.INF" => f64::INFINITY,
+                "-.inf" | "-.Inf" | "-.INF" => f64::NEG_INFINITY,
+                ".nan" | ".NaN" | ".NAN" => f64::NAN,
+                _ => real.parse::<f64>().unwrap_or(f64::NAN),
+            })
+        }
+        _ => Resolved::Text,
+    }
+}
+
+fn float_value(n: f64) -> Result<Value, String> {
+    Number::from_f64(n).map(Value::Number).ok_or_else(|| "a NaN or infinite number cannot be held as a value".to_owned())
+}
+
+fn core_suffix(tag: &Tag) -> Result<&str, String> {
+    if tag.handle == CORE_TAG_HANDLE {
+        if matches!(tag.suffix.as_str(), "str" | "int" | "float" | "bool" | "null" | "map" | "seq") {
+            return Ok(&tag.suffix);
+        }
+    }
+    Err(format!("unsupported tag {}{}", tag.handle, tag.suffix))
+}
+
+fn scalar_value(text: &str, style: TScalarStyle, tag: Option<&Tag>) -> Result<Value, String> {
+    let plain = matches!(style, TScalarStyle::Plain);
+    let Some(tag) = tag else {
+        if !plain {
+            return Ok(Value::String(text.to_owned()));
+        }
+        return match resolve_plain(text) {
+            Resolved::Null => Ok(Value::Null),
+            Resolved::Bool(flag) => Ok(Value::Bool(flag)),
+            Resolved::Int(n) => Ok(Value::Number(n.into())),
+            Resolved::UInt(n) => Ok(Value::Number(n.into())),
+            Resolved::Float(n) => float_value(n),
+            Resolved::Text => Ok(Value::String(text.to_owned())),
+        };
+    };
+    let mismatch = |want: &str| format!("scalar {text:?} does not read as !!{want}");
+    match core_suffix(tag)? {
+        "str" => Ok(Value::String(text.to_owned())),
+        "int" => match resolve_plain(text) {
+            Resolved::Int(n) => Ok(Value::Number(n.into())),
+            Resolved::UInt(n) => Ok(Value::Number(n.into())),
+            Resolved::Float(n) if text.trim_start_matches(['+', '-']).bytes().all(|b| b.is_ascii_digit()) => float_value(n),
+            _ => Err(mismatch("int")),
+        },
+        "float" => match resolve_plain(text) {
+            Resolved::Int(n) => float_value(n as f64),
+            Resolved::UInt(n) => float_value(n as f64),
+            Resolved::Float(n) => float_value(n),
+            _ => Err(mismatch("float")),
+        },
+        "bool" => match resolve_plain(text) {
+            Resolved::Bool(flag) => Ok(Value::Bool(flag)),
+            _ => Err(mismatch("bool")),
+        },
+        "null" => match resolve_plain(text) {
+            Resolved::Null => Ok(Value::Null),
+            _ => Err(mismatch("null")),
+        },
+        other => Err(format!("a scalar cannot be tagged !!{other}")),
+    }
+}
+
+fn count_nodes(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(count_nodes).sum::<usize>(),
+        Value::Object(map) => 1 + map.values().map(count_nodes).sum::<usize>(),
+        _ => 1,
+    }
+}
+
+impl Builder {
+    fn fail(&mut self, message: impl Into<String>, mark: Marker) {
+        if self.error.is_none() {
+            self.error = Some(YamlError::at(message, mark));
+        }
+    }
+
+    fn spend(&mut self, nodes: usize, mark: Marker) -> bool {
+        self.nodes = self.nodes.saturating_add(nodes);
+        if self.nodes > MAX_NODES {
+            self.fail(format!("document expands to more than {MAX_NODES} nodes"), mark);
+            return false;
+        }
+        true
+    }
+
+    fn awaiting_key(&self) -> bool {
+        matches!(self.stack.last(), Some(Frame::Map { pending: Pending::Key, .. }))
+    }
+
+    /// Deliver a finished node to the open collection (or make it the root).
+    fn place(&mut self, value: Value, mark: Marker) {
+        let Some(frame) = self.stack.last_mut() else {
+            self.root = Some(value);
+            return;
+        };
+        let failure = match frame {
+            Frame::Seq { items, .. } => {
+                items.push(value);
+                None
+            }
+            Frame::Map { map, merges, pending, .. } => match std::mem::replace(pending, Pending::Key) {
+                Pending::Name(name) => {
+                    if map.contains_key(&name) {
+                        Some(format!("duplicate mapping key {name:?}"))
+                    } else {
+                        map.insert(name, value);
+                        None
+                    }
+                }
+                Pending::Merge => match value {
+                    Value::Object(_) => {
+                        merges.push(value);
+                        None
+                    }
+                    Value::Array(items) if items.iter().all(Value::is_object) => {
+                        merges.extend(items);
+                        None
+                    }
+                    _ => Some("a << merge needs a mapping or a sequence of mappings".to_owned()),
+                },
+                Pending::Key => None,
+            },
+        };
+        if let Some(message) = failure {
+            self.fail(message, mark);
+        }
+    }
+
+    /// A scalar or alias met while the open mapping waits for a key.
+    fn take_key(&mut self, value: Value, mark: Marker) {
+        let Value::String(name) = value else {
+            self.fail("mapping keys must be strings", mark);
+            return;
+        };
+        if let Some(Frame::Map { pending, .. }) = self.stack.last_mut() {
+            *pending = Pending::Name(name);
+        }
+    }
+
+    fn finish(&mut self, value: Value, anchor: usize, mark: Marker) {
+        if anchor != 0 {
+            self.finished.insert(anchor, value.clone());
+        }
+        self.place(value, mark);
+    }
+
+    fn open(&mut self, frame: Frame, tag: Option<&Tag>, want: &str, mark: Marker) {
+        if self.awaiting_key() {
+            self.fail("mapping keys must be strings", mark);
+            return;
+        }
+        if let Some(tag) = tag {
+            match core_suffix(tag) {
+                Ok(suffix) if suffix == want => {}
+                Ok(suffix) => {
+                    self.fail(format!("a {want} cannot be tagged !!{suffix}"), mark);
+                    return;
+                }
+                Err(message) => {
+                    self.fail(message, mark);
+                    return;
+                }
+            }
+        }
+        if self.stack.len() >= MAX_DEPTH {
+            self.fail(format!("nesting deeper than {MAX_DEPTH}"), mark);
+            return;
+        }
+        if self.spend(1, mark) {
+            self.stack.push(frame);
+        }
+    }
+
+    fn close_map(&mut self, mark: Marker) {
+        let Some(Frame::Map { mut map, merges, anchor, .. }) = self.stack.pop() else {
+            self.fail("unbalanced mapping end", mark);
+            return;
+        };
+        for source in merges {
+            if !self.spend(count_nodes(&source), mark) {
+                return;
+            }
+            if let Value::Object(source) = source {
+                for (key, value) in source {
+                    if !map.contains_key(&key) {
+                        map.insert(key, value);
+                    }
+                }
+            }
+        }
+        self.finish(Value::Object(map), anchor, mark);
+    }
+}
+
+impl MarkedEventReceiver for Builder {
+    fn on_event(&mut self, event: Event, mark: Marker) {
+        if self.error.is_some() {
+            return;
+        }
+        match event {
+            Event::DocumentStart => {
+                self.documents += 1;
+                if self.documents > 1 {
+                    self.fail("more than one document in the stream", mark);
+                }
+            }
+            Event::Scalar(text, style, anchor, tag) => {
+                if self.awaiting_key() && tag.is_none() && matches!(style, TScalarStyle::Plain) && text == "<<" {
+                    if let Some(Frame::Map { pending, .. }) = self.stack.last_mut() {
+                        *pending = Pending::Merge;
+                    }
+                    return;
+                }
+                if !self.spend(1, mark) {
+                    return;
+                }
+                let value = match scalar_value(&text, style, tag.as_ref()) {
+                    Ok(value) => value,
+                    Err(message) => {
+                        self.fail(message, mark);
+                        return;
+                    }
+                };
+                if self.awaiting_key() {
+                    if anchor != 0 {
+                        self.finished.insert(anchor, value.clone());
+                    }
+                    self.take_key(value, mark);
+                } else {
+                    self.finish(value, anchor, mark);
+                }
+            }
+            Event::Alias(id) => {
+                let Some(value) = self.finished.get(&id) else {
+                    let message = if self.stack.iter().any(|f| f.anchor() == id) {
+                        "an alias refers to the node that contains it"
+                    } else {
+                        "an alias refers to an anchor that is not defined"
+                    };
+                    self.fail(message, mark);
+                    return;
+                };
+                let value = value.clone();
+                if !self.spend(count_nodes(&value), mark) {
+                    return;
+                }
+                if self.awaiting_key() {
+                    self.take_key(value, mark);
+                } else {
+                    self.place(value, mark);
+                }
+            }
+            Event::SequenceStart(anchor, tag) => {
+                self.open(Frame::Seq { items: Vec::new(), anchor }, tag.as_ref(), "seq", mark);
+            }
+            Event::SequenceEnd => match self.stack.pop() {
+                Some(Frame::Seq { items, anchor }) => self.finish(Value::Array(items), anchor, mark),
+                _ => self.fail("unbalanced sequence end", mark),
+            },
+            Event::MappingStart(anchor, tag) => {
+                let frame = Frame::Map { map: Map::new(), merges: Vec::new(), pending: Pending::Key, anchor };
+                self.open(frame, tag.as_ref(), "map", mark);
+            }
+            Event::MappingEnd => self.close_map(mark),
+            Event::Nothing | Event::StreamStart | Event::StreamEnd | Event::DocumentEnd => {}
+        }
+    }
+}
+
+// ── writing ───────────────────────────────────────────────────────────────────────────────────
+
+/// Write `value` as block-style YAML, one line per scalar, two-space indent.
+pub fn to_block_text(value: &Value) -> String {
+    let mut out = String::new();
+    match value {
+        Value::Object(map) if !map.is_empty() => write_map(&mut out, map, 0, false),
+        Value::Array(items) if !items.is_empty() => write_seq(&mut out, items, 0, false),
+        scalar => {
+            out.push_str(&inline(scalar));
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn pad(out: &mut String, indent: usize) {
+    for _ in 0..indent {
+        out.push(' ');
+    }
+}
+
+fn is_collection(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => !map.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        _ => false,
+    }
+}
+
+fn write_map(out: &mut String, map: &Map<String, Value>, indent: usize, first_inline: bool) {
+    for (index, (key, value)) in map.iter().enumerate() {
+        if !(first_inline && index == 0) {
+            pad(out, indent);
+        }
+        out.push_str(&string_text(key));
+        out.push(':');
+        match value {
+            Value::Object(inner) if !inner.is_empty() => {
+                out.push('\n');
+                write_map(out, inner, indent + 2, false);
+            }
+            Value::Array(items) if !items.is_empty() => {
+                out.push('\n');
+                write_seq(out, items, indent, false);
+            }
+            scalar => {
+                out.push(' ');
+                out.push_str(&inline(scalar));
+                out.push('\n');
+            }
+        }
+    }
+}
+
+fn write_seq(out: &mut String, items: &[Value], indent: usize, first_inline: bool) {
+    for (index, value) in items.iter().enumerate() {
+        if !(first_inline && index == 0) {
+            pad(out, indent);
+        }
+        out.push('-');
+        if is_collection(value) {
+            out.push(' ');
+            match value {
+                Value::Object(inner) => write_map(out, inner, indent + 2, true),
+                Value::Array(inner) => write_seq(out, inner, indent + 2, true),
+                _ => {}
+            }
+        } else {
+            out.push(' ');
+            out.push_str(&inline(value));
+            out.push('\n');
+        }
+    }
+}
+
+fn inline(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_owned(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number_text(number),
+        Value::String(text) => string_text(text),
+        Value::Array(_) => "[]".to_owned(),
+        Value::Object(_) => "{}".to_owned(),
+    }
+}
+
+fn number_text(number: &Number) -> String {
+    if let Some(n) = number.as_i64() {
+        n.to_string()
+    } else if let Some(n) = number.as_u64() {
+        n.to_string()
+    } else {
+        // `{:?}` keeps a whole float readable as a float (`1.0`, `1e21`), so it reads back as an `f64`.
+        format!("{:?}", number.as_f64().unwrap_or(0.0))
+    }
+}
+
+/// Characters a single-quoted scalar cannot carry on one line, or that a reader may treat as a break or a nonprintable.
+fn needs_escape(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{feff}' | '\u{2028}' | '\u{2029}')
+        || (c as u32 & 0xfffe) == 0xfffe
+        || (!c.is_ascii() && c.is_whitespace())
+}
+
+fn yaml11_word(text: &str) -> bool {
+    matches!(
+        text.to_ascii_lowercase().as_str(),
+        "y" | "n" | "yes" | "no" | "on" | "off" | "true" | "false" | "null" | "~" | "=" | "<<"
+    )
+}
+
+fn numeric_look(text: &str) -> bool {
+    let body = text.trim_start_matches(['+', '-']);
+    let starts = body.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.');
+    starts && text.chars().all(|c| c.is_ascii_hexdigit() || "_:.,+-xXoO".contains(c))
+}
+
+fn plain_safe(text: &str) -> bool {
+    let Some(first) = text.chars().next() else { return false };
+    if "-?:,[]{}#&*!|>'\"%@`".contains(first) || text.starts_with("---") || text.starts_with("...") {
+        return false;
+    }
+    if text.starts_with(char::is_whitespace) || text.ends_with(char::is_whitespace) {
+        return false;
+    }
+    if text.chars().any(needs_escape) || text.contains(": ") || text.contains(" #") || text.ends_with(':') {
+        return false;
+    }
+    if yaml11_word(text) || numeric_look(text) {
+        return false;
+    }
+    matches!(resolve_plain(text), Resolved::Text)
+}
+
+fn string_text(text: &str) -> String {
+    if plain_safe(text) {
+        text.to_owned()
+    } else if text.chars().any(needs_escape) {
+        double_quoted(text)
+    } else {
+        format!("'{}'", text.replace('\'', "''"))
+    }
+}
+
+fn double_quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            c if needs_escape(c) => {
+                let code = c as u32;
+                if code <= 0xff {
+                    out.push_str(&format!("\\x{code:02x}"));
+                } else if code <= 0xffff {
+                    out.push_str(&format!("\\u{code:04x}"));
+                } else {
+                    out.push_str(&format!("\\U{code:08x}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
