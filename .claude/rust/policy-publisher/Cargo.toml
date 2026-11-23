@@ -29,7 +29,14 @@ path = "checks/contract_checks.rs"
 name = "finalize_contract"
 path = "checks/finalize_contract.rs"
 
+# The command line as its callers read it (evs-rust-261122 c7).
+[[test]]
+name = "caller_contract"
+path = "checks/caller_contract.rs"
+
 [dependencies]
+# The command line of `evidence_publisher` (builder API only; no derive, colour or suggestions).
+clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context"] }
 # Python-compatible JSON values, repr and text semantics (local path dependency).
 agent-runtime-support = { path = "../runtime-support" }
 # The completion gate and the naming shim this publisher delegates to (never re-implemented here).
