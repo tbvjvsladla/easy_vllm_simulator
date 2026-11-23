@@ -69,7 +69,7 @@
 | `budget_preflight` | `multinode_serve_smoke.sh`·`single_serve_up.sh` | `--json` 출력의 `"floor_mib"`·`"arm_ceiling_mib"`·`"overhead_max_mib"`·`"decl_min_ceiling_mib"`, 종료 4 = 감시기가 거절할 선언, `--render gmu|reasons|summary`(stdin JSON) |
 | `check_smoke_model` | 같은 두 스크립트 | `<CONFIG> --emit-gate-params`, 합친 출력의 `required_mib=<N>`·`BUDGET_PARAMS … ckpt_mib= tp= kv_mib=` 줄, 종료 0/2(모델 없음)/7(RAM 게이트 거절) |
 | `layer_ledger`·`slave_forward`·`blackbox_eta`·`blackbox_thermal` | `sync_branches.sh`(`inline_json divergence-summary` 경유), policy-predicates `claims_owner.rs`, hint `a2.rs`·`a3/collect.rs`, 감시기 스크립트 | `divergence` JSON `status`·`basis`·`base`·`sync_point.status`·`absorbed`(stdout/stderr 분리), `slave_forward prefix|json`의 `forwards[].key/group/value`·`sub_recipe`·stderr `[slave-forward] FAIL(<code>): <msg>`, `--emit-params`가 쓰는 `BB_*`·`BB_TP_*` 파일(감시기가 `source`). `layer_ledger append`·`merge`는 원장의 모르는 키를 보존한다(`types.md` 4절) |
-| `blackbox_collect`·`blackbox_events`·`logs_lifecycle`·`regen_envelope`(설치 사본) | systemd 유닛(`install_node_blackbox.sh:332`·`:383`·`:406`·`:407`), `verify_node_blackbox.sh:232-245` | 설치 이름 `/usr/local/sbin/easy-vllm-bb-{collect,events,lifecycle,regen-envelope}`, 유닛 argv(위 「런처와 환경 변수」), 런처 없는 실행 맥락(cwd `/`, argv[0] 설치 경로, owner 경로 없음), 설치본 `--self-test` 종료 0 |
+| `blackbox_collect`·`blackbox_events`·`logs_lifecycle`·`regen_envelope`(설치 사본) | systemd 유닛(terraforming `src/hostsafety/units.rs:109`·`:170`·`:196`·`:197`), `src/hostsafety/verify.rs:306`(`DEPLOYED_EXEC`) | 설치 이름 `/usr/local/sbin/easy-vllm-bb-{collect,events,lifecycle,regen-envelope}`, 유닛 argv(위 「런처와 환경 변수」), 런처 없는 실행 맥락(cwd `/`, argv[0] 설치 경로, owner 경로 없음), 설치본 `--self-test` 종료 0 |
 | `sub_runner`(서브에서, 메인이 배달) | `sync_to_sub.sh:886-891`(`sub_runner_run`, ssh `cd '<SUB_WORK_DIR>' && '<SUB_ELF_REL>/sub_runner' <args %q>`), `:1090`·`:1111`·`:2001`, policy-distribution `src/checks.rs:698-699`·`:735-739`(소스 토큰) | `prune-empty-dirs ROOT SKIP POST`·`validate-names ROOT SKIP POST`(SKIP·POST는 `:`로 이은 이름, stdin `/dev/null`, stdout = 줄마다 상대 경로), `retirement-scan STALE`(stdin = 줄마다 활성 표면 상대 경로, stdout 첫 줄 = 분류한 파일 수 N, 다음 줄부터 `<rel>:<줄 번호>:<줄>`), 종료 코드(위 「종료 코드」). 소스 토큰 `let owner = format!(`·`while lo > 0 && is_chars(cs[lo - 1])`·`if token != owner`가 `sub_runner.rs`에 그대로 있어야 한다(distribution 검사 `sub_retirement_consumer_audit_before_tombstone`) |
 | `native_remote`(서브에서, 메인이 배달) | upstream `native_multinode.rs:739-760` `Ssh::call`(메인 `native_multinode_serve`) | ssh `ssh -o BatchMode=yes -o ConnectTimeout=8 <host> '<SUB_WORK_DIR>/<SUB_REMOTE_REL> -'`, stdin = 한 줄 base64(빽빽한 JSON 요청: 호출 인자 + `op`·`root`·`run_id`·`marker`·`created_by`), `op` 11종(`init`·`put`·`run`·`start`·`stop`·`text`·`tree`·`gpu`·`ports`·`exists`·`remove_owned_tree`, `:740` 허용 목록과 `remote.rs:108-213`), stdout = 결과 JSON 객체(`run` = `rc`·`out`·`err`, `tree`·`gpu` = `processes`, `ports`, `exists`), 종료 비0 = 거절 |
 | `library_access`(`library_access.sh`) | wiki-desk `src/accessor.ts:39-61`(manifest `library` 블록), `src/gateway.ts:76-78`(강제명령 argv) | manifest `library` 블록(`library_access.rs:348-393`의 키 `transport`·`wiki_dir`·`repo_root`·`access_points.<id>.{identity_file,known_hosts,host_of}`, 서브 블록은 `host`·`user`·`identity_file`·`known_hosts`·`node_id`, 경로 값은 JSON 문자열 인용). `accessor.ts`는 자체 YAML 부분집합 파서(`frontmatter.ts` `parseYaml`)와 정규식으로 읽는다. authorized_keys 줄은 `command="<node> <repo>/.claude/skills/wiki-desk/src/gateway.ts --node <id>",restrict ssh-ed25519 <key> wiki-desk-gateway:<id>`(`:256-282`)이고, 표지 `wiki-desk-gateway:<id>`(`:284`)로 바꾸거나 거둔다 |
@@ -119,16 +119,16 @@
 - 소비자가 직접 설정하는 덮어쓰기 변수: `COMPLETION_GATE_BIN`, `RUNTIME_SELFTEST_BIN`, `PY_BOUNDARY_GUARD_BIN`, `CAMPAIGN_READ_BIN`, `CAMPAIGN_VALIDATOR_BIN`, `MANIFEST_CONTRACT_BIN`,
   `TOPOLOGY_PARITY_BIN`, `BENCH_SHELL_BIN`, `TURN_BUDGET_BIN`, `HINT_BIN`, `CAMPAIGN_READ_COMPAT_OWNER`, `CAMPAIGN_READ_VALIDATE_ONLY`, `MANIFEST_CONTRACT_VALIDATE_ONLY`. 이름은 L1이다.
 - **런처 없이 도는 설치 사본(L1 실행 맥락):** 블랙박스 데몬은 런처를 거치지 않는다.
-  - 설치기 `install_node_blackbox.sh:255-267`이 terraforming ELF를 `/usr/local/sbin/easy-vllm-bb-*`로 복사한다. 대상은 collect·eta·events·lifecycle·regen-envelope·thermal이다.
-  - systemd 유닛이 그 사본을 직접 띄운다.
-    - collect(`:332`): `--node-dir <NODE_DIR> --interval 1`, `Restart=always`.
-    - events(`:383`): `--node-dir <NODE_DIR>`, oneshot과 timer.
-    - lifecycle(`:406`): `/bin/sh -c '… --node-dir <NODE_DIR> --now <UTC> --apply'`.
-    - regen-envelope(`:407`): `--node-dir <NODE_DIR> regen --now <UTC>`. lifecycle 뒤 같은 유닛에서 차례로 돌고, 앞이 실패하면 돌지 않는다.
+  - 설치기 `bb_host install`(런처 `install_node_blackbox.sh`)이 자산 표 `src/hostsafety/units.rs:57-67`(`BLACKBOX_ASSETS`)대로 terraforming ELF를 `/usr/local/sbin/easy-vllm-bb-*`로 복사한다. 대상은 collect·eta·events·lifecycle·regen-envelope·thermal이다.
+  - systemd 유닛(`units.rs` `blackbox_units`)이 그 사본을 직접 띄운다.
+    - collect(`units.rs:109`): `--node-dir <NODE_DIR> --interval 1`, `Restart=always`.
+    - events(`:170`): `--node-dir <NODE_DIR>`, oneshot과 timer.
+    - lifecycle(`:196`): `/bin/sh -c '… --node-dir <NODE_DIR> --now <UTC> --apply'`.
+    - regen-envelope(`:197`): `--node-dir <NODE_DIR> regen --now <UTC>`. lifecycle 뒤 같은 유닛에서 차례로 돌고, 앞이 실패하면 돌지 않는다.
   - 실행 맥락: cwd는 `/`, argv[0]은 설치 경로이고, `TERRAFORMING_OWNER_PATH`가 없다. 그래서 `owner.rs:13-19`가 `current_exe()`의 7단계 위로 추정하는 저장소 경로가 저장소에 닿지 않는다.
     이 bin들은 owner 경로 없이 동작해야 한다(L1).
-  - `verify_node_blackbox.sh:232-245`는 설치본 5개(eta·collect·events·lifecycle·regen-envelope)의 ELF 매직을 보고 `cd / && <설치본> --self-test`를 돌린다(종료 0 = 통과).
-  - eta·thermal 사본은 설치만 확인된다. 유닛과 감시기가 사본을 띄우는 줄은 없고, 감시기는 `--emit-params`가 쓴 env 파일을 `source`한다(`:299`·`:315`, 저장소 런처로 돈다).
+  - `bb_host verify`(런처 `verify_node_blackbox.sh`, `src/hostsafety/verify.rs:306`)는 설치본 5개(`DEPLOYED_EXEC`: eta·collect·events·lifecycle·regen-envelope)의 ELF 매직을 보고 `/` 에서 `<설치본> --self-test`를 돌린다(종료 0 = 통과).
+  - eta·thermal 사본은 설치만 확인된다. 유닛과 감시기가 사본을 띄우는 줄은 없고, 감시기는 `--emit-params`가 쓴 env 파일을 `source`한다(`install.rs:147`·`:161`, 저장소 런처로 돈다).
   - E2E strace는 이 데몬을 보지 못한다(systemd 자손, 「라이브 E2E 계수 경계」 사각).
 - 런처 51개는 `exec -a "<런처 경로>"`로 argv[0]을 런처 경로로 둔다. 일부 bin은 그 경로에서 저장소 루트를 찾는다(예: `verify_distribution.sh` 머리 주석). argv[0] 해석은 런처↔bin 내부 계약(L1)이다.
   clap으로 바꿀 때 `prog` 이름(도움말 L3)과 루트 탐색(L1)을 섞지 않는다.

@@ -105,7 +105,7 @@
 
   | 자산 | 상태 | 소유·호출자 |
   |---|---|---|
-  | `node_blackbox/install_node_blackbox.sh` · `verify_node_blackbox.sh` | **현행 설치자·검증기**(L1/L2/L3) | §2.6 Y 분기 · HITL sudo |
+  | `node_blackbox/install_node_blackbox.sh` · `verify_node_blackbox.sh` | **현행 설치자·검증기**(L1/L2/L3) — `bb_host install`·`bb_host verify` 의 런처(본체 `rust/src/hostsafety/`, 계약 시험 `rust/checks/host_safety_contract.rs`). `--root <DIR>` 는 chroot·이미지 스테이징 설치(파일을 그 아래에만 쓴다) | §2.6 Y 분기 · HITL sudo |
   | `node_blackbox/publish_install_request.sh`(Rust) | **현행** — L3 지시서 발행 | §2.6.1 |
   | `node_blackbox/mem_watchdog_eta.sh`(RAM) · `thermal_watchdog.sh`(열·전력) · `blackbox_*.sh`(Rust) · `logs_lifecycle.sh`(Rust) · `regen_envelope.sh`(Rust) · `node_identity.sh` | **현행** — systemd 상시층·데이터 평면 | 설치자가 배치 |
   | `node_blackbox/agent_guard.sh`(Rust) | **현행** — 3단 응답의 1단(에이전트 예방 트리거 · 데몬 SIGKILL 보다 앞서 개입) | 서빙 중 에이전트 |
@@ -113,7 +113,10 @@
   | `node_blackbox/adversarial_stress.sh`(Rust · 원본 `.py` 보존) | **시험용 가압기** — 방어층 발동 시험(벤치마커 ✗) | 사람 지시 시험 |
   | `node_blackbox/seed_from_journal.sh`(Rust · 원본 `.py` 보존) | **Phase 0 수확기** — 레거시 저널 → `docs/logs/<node>/seed/` | 안전체계 제거 전 1회 |
   | `host_safety/mem_watchdog.sh` | ★ **정본으로 유지** — **협역(harness-scoped) 워치독**. `policy:HOST_SAFETY_LAYERED_DEFENSE.C1` 이 요구하는 계층이며, `multinode_serve_smoke.sh:274-276` 이 이를 *canonical* 로 부르고 **부재 시 exit 2** 로 죽는다 | `run_trial` · `multinode_serve_smoke.sh` 가 자동 기동 |
-  | `host_safety/install_host_safety.sh` · `install_netconsole.sh` · `systemd/` · `host/` | **승계됨**(`plan_26073109`) | 잔재는 `node_blackbox/purge_host_safety.sh --require-seed` 로 제거 |
+  | `host_safety/install_host_safety.sh` | **현행** — `bb_host host-safety` 런처(memwatch 상시 유닛 · drop-caches+sudoers · earlyoom · SBSA 하드웨어 워치독의 유일한 설치 경로) | §2.6 · HITL sudo |
+  | `host_safety/host/vllm-drop-caches.sh` | **현행** — sudoers 단일 경로 위임 헬퍼의 원본(설치기가 `/usr/local/sbin/vllm-drop-caches` 로 복사) | 설치기 |
+  | `host_safety/install_netconsole.sh` · `systemd/easy-vllm-memwatch.service` | **퇴역 후보** — netconsole 은 `bb_host install` L2 의 내부 단계, memwatch 유닛은 설치기에 내장됐다(서브 배달 제외). 파일 삭제는 승인 뒤 | — |
+  | 레거시 설치물(구 `plan_26073109` 이전 배치) | **승계됨** | 잔재는 `node_blackbox/purge_host_safety.sh --require-seed` 로 제거 |
 
   - 서브 materialization: 블랙박스 = `.claude/runtime/node_blackbox/` · 협역 워치독 = `.claude/runtime/host_safety/mem_watchdog.sh`(둘 다 `render_sub_env.sh` 가 배달).
   - ⚠ **`--keep-up` 상주 서빙 중에는 협역 워치독이 `PPID=1` 로 떠 있는 것이 정상이다** — 스모크 스크립트가 워치독만 남기고 종료하는 설계다. **`docker ps` 로 그 필터에 매칭되는 실행 중 컨테이너가 있으면 좀비가 아니다.** 정리는 `--down`(정식 teardown 5단계) 또는 `reap_stale_watchdogs` 가 하며, **손으로 `kill` 하면 살아 있는 서빙의 보호층이 사라진다.**
