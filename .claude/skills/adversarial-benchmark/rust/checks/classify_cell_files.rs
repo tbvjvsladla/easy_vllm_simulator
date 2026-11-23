@@ -1062,6 +1062,23 @@ fn a_huge_integer_the_classifier_reads_is_exact_and_the_digit_limit_is_the_owner
     );
 }
 
+/// The real library on a manifest whose number the YAML reader cannot hold (a 5000-digit decimal is past an `f64`; the
+/// earlier loader stopped at Python's 4300-digit limit): the plan is not a plan but the reported read failure, naming the file
+/// and the reader's reason, with no node.
+#[test]
+fn a_number_the_reader_cannot_hold_makes_the_plan_a_reported_read_failure() {
+    for (label, number) in [("realdigits5000", "9".repeat(5000)), ("realfloat", "1e400".to_string())] {
+        let (layout, manifest) = owned_layout(label);
+        std::fs::write(&manifest, format!("topology: multi\nnodes:\n  - role: main\n  - role: sub\nbig: {number}\n")).expect("manifest");
+        let plan = multi_plan(&layout.owners(), &layout.root, &manifest).expect("plan");
+        let undeterminable = field(&plan, "undeterminable");
+        let prefix = format!("manifest 판독 실패({}): ", manifest.display());
+        assert!(undeterminable.starts_with(&prefix) && undeterminable.len() > prefix.len(), "{label}: {undeterminable}");
+        assert!(undeterminable.contains("line 5"), "{label}: {undeterminable}");
+        assert_eq!(field(&plan, "nodes"), "[]", "{label}");
+    }
+}
+
 /// A violation produced by the REAL library (no stand-in): the manifest declares `a2a-agent` for the sub of a multi
 /// topology, which the owner's rule `SUB_MODE_TOPOLOGY_CONFLICT` refuses.
 #[test]

@@ -2106,6 +2106,145 @@ mod new_cases {
         assert_eq!(class, "ValueError");
         assert_eq!(message, "invalid literal for int() with base 10: '²'");
     }
+
+    // ── the YAML 1.2 manifest reader (c12: what the PyYAML-model cases above assert, as the native reader's contract) ──
+
+    /// Dates and times are the text they are written as (no 1.1 timestamp type): values and keys, in file order, one key per
+    /// spelling. The 1.1-only tags are a YAML error, not a value.
+    #[test]
+    fn yaml_dates_and_times_read_as_their_text_and_the_1_1_only_tags_are_refused() {
+        let work = area("yaml12-text");
+        put(
+            &work.root,
+            "manifest.yaml",
+            b"d: 2026-01-01\ndt: 2026-01-01 01:02:03.5-03:30\n2026-02-03: dkey\n? 2001-12-14T21:59:43Z\n: a\n? 2001-12-14T22:59:43+01:00\n: b\n",
+        );
+        let record = call1(&work, false, "load_manifest", &path_arg(&work, "manifest.yaml"));
+        let want = dto(r#"["dict", [
+              [["str", "d"], ["str", "2026-01-01"]],
+              [["str", "dt"], ["str", "2026-01-01 01:02:03.5-03:30"]],
+              [["str", "2026-02-03"], ["str", "dkey"]],
+              [["str", "2001-12-14T21:59:43Z"], ["str", "a"]],
+              [["str", "2001-12-14T22:59:43+01:00"], ["str", "b"]]
+            ]]"#);
+        assert!(same_value(&want, value_of(&record)), "{}", value_of(&record).repr());
+        for (at, tagged) in ["!!set {a, b}", "!!binary SGk=", "!!timestamp 2026-01-01", "!!omap [x: 1]", "!!pairs [a: 1]"].iter().enumerate() {
+            let name = format!("tagged-{at}.yaml");
+            put(&work.root, &name, format!("a: 1\nb: {tagged}\n").as_bytes());
+            let (class, message) = exception_of(&call1(&work, false, "load_manifest", &path_arg(&work, &name)));
+            assert_eq!(class, "YAMLError", "{tagged}");
+            assert!(message.contains("unsupported tag") && message.contains("line 2"), "{tagged}: {message}");
+        }
+    }
+
+    /// The build-track command shows a manifest's `compute_capability` as Python's `str` of the value read: a date or time is
+    /// its own text, a collection its repr with the text inside.
+    #[test]
+    fn the_sm_arch_input_of_a_date_like_compute_capability_is_its_text() {
+        let cases = [
+            ("compute_capability: 2026-11-07T01:02:03+09:00\n", "2026-11-07T01:02:03+09:00"),
+            ("compute_capability: 2026-11-07\n", "2026-11-07"),
+            ("compute_capability: {x: 2001-12-14T21:59:00+00:00}\n", "{'x': '2001-12-14T21:59:00+00:00'}"),
+            ("compute_capability: [1, 2]\n", "[1, 2]"),
+            ("compute_capability: 12.0\n", "12.0"),
+        ];
+        for (at, (manifest, shown)) in cases.iter().enumerate() {
+            let work = area(&format!("yaml12-str-{at}"));
+            put(&work.root, "manifest.yaml", manifest.as_bytes());
+            let line = request(1, "main", "[]", "{}", r#"{"argv": ["resolve_build_track.sh", "--torch-pin", "2.11"]}"#);
+            let (output, records) = serve_lines(&work, &[line], false);
+            assert_eq!(output.status.code(), Some(0));
+            let stdout = text_of(member(&records[0], "stdout"));
+            assert!(stdout.contains(&format!("\"sm_arch_input\": {}", jstr(shown))), "{manifest}: {stdout}");
+            assert!(stdout.contains("\"sm_arch_source\": \"manifest[compute_capability]\""));
+        }
+    }
+
+    /// The reader takes the whole file in one read and closes it; a file larger than any pull size reads back whole.
+    #[test]
+    fn the_yaml_reader_reads_the_manifest_whole_once_and_closes_it() {
+        let work = area("yaml12-whole");
+        let mut text = String::new();
+        let mut keys = 0;
+        while text.len() < 10_000 {
+            text.push_str(&format!("key{keys}: v{keys}\n"));
+            keys += 1;
+        }
+        put(&work.root, "manifest.yaml", text.as_bytes());
+        let record = fixture_api(&work, "load_manifest", &path_arg(&work, "manifest.yaml"), "pyyaml-6.0.3");
+        assert_eq!(text_of(member(&record, "kind")), "value");
+        let names: Vec<String> = trace_of(&record).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["file_open", "file_read", "file_close"]);
+        let PyValue::List(parts) = value_of(&record) else { panic!("a dto") };
+        assert_eq!(items(&parts[1]).len(), keys);
+    }
+
+    /// Invalid UTF-8 anywhere in the manifest is one YAML error naming its byte and place, after the whole file was read and
+    /// closed. The flat parser (no YAML module) keeps the codec's chunked decoding.
+    #[test]
+    fn invalid_utf8_in_a_manifest_is_a_yaml_error_naming_its_byte() {
+        let work = area("yaml12-utf8");
+        let mut bytes = b"x: ".to_vec();
+        bytes.extend(std::iter::repeat_n(b'a', 8998));
+        bytes.extend_from_slice(b"\xff\n");
+        put(&work.root, "manifest.yaml", &bytes);
+        let record = fixture_api(&work, "load_manifest", &path_arg(&work, "manifest.yaml"), "pyyaml-6.0.3");
+        let (class, message) = exception_of(&record);
+        assert_eq!(class, "YAMLError");
+        assert!(message.contains("byte 9001") && message.contains("line 1"), "{message}");
+        let names: Vec<String> = trace_of(&record).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["file_open", "file_read", "file_close"]);
+        let flat = fixture_api(&work, "_load_yaml_flat", &path_arg(&work, "manifest.yaml"), "flat");
+        assert_eq!(
+            exception_of(&flat),
+            ("UnicodeDecodeError".to_string(), "'utf-8' codec can't decode byte 0xff in position 809: invalid start byte".to_string())
+        );
+        // the same through the command: status 1, nothing on stdout, the error on stderr
+        put(&work.root, "manifest.yaml", b"a\xff\n");
+        let mut run = command(env!("CARGO_BIN_EXE_resolve_build_track"), &work, false);
+        run.args(["--torch-pin", "2.11"]);
+        let output = finish(run, None);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with("yaml.YAMLError: ") && stderr.contains("byte 1"), "{stderr}");
+    }
+
+    /// Every manifest the reader refuses ends the command the one way an unhandled exception does: status 1, nothing on
+    /// stdout, one `yaml.YAMLError` line on stderr with the place. Without the YAML module the flat parser's failure keeps the
+    /// import error as its context.
+    #[test]
+    fn a_refused_manifest_ends_the_command_with_status_1_and_one_yaml_error_line() {
+        let work = area("yaml12-refused");
+        for (manifest, place) in [
+            ("a: [\n", "line 2"),
+            ("a: *nope\n", "line 1"),
+            ("a: 1\n---\nb: 2\n", "line 2"),
+            ("a: !x 1\n", "line 1"),
+            ("a: @x\n", "line 1"),
+            ("a: {b: 1\n", "line 2"),
+        ] {
+            put(&work.root, "manifest.yaml", manifest.as_bytes());
+            let mut run = command(env!("CARGO_BIN_EXE_resolve_build_track"), &work, false);
+            run.args(["--torch-pin", "2.11"]);
+            let output = finish(run, None);
+            assert_eq!(output.status.code(), Some(1), "{manifest:?}");
+            assert!(output.stdout.is_empty(), "{manifest:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.starts_with("yaml.YAMLError: ") && stderr.ends_with('\n'), "{manifest:?}: {stderr}");
+            assert_eq!(stderr.lines().count(), 1, "{manifest:?}: {stderr}");
+            assert!(stderr.contains(place), "{manifest:?}: {stderr}");
+        }
+        put(&work.root, "manifest.yaml", b"a\xff\n");
+        let mut flat = command(env!("CARGO_BIN_EXE_resolve_build_track"), &work, true);
+        flat.args(["--torch-pin", "2.11"]);
+        let output = finish(flat, None);
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "ModuleNotFoundError: No module named 'yaml'\n\nDuring handling of the above exception, another exception occurred:\n\nUnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 1: invalid start byte\n"
+        );
+    }
 }
 
 mod bench_cases {
