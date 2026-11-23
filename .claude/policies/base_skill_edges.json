@@ -1438,7 +1438,7 @@
     },
     {
       "caller": ".claude/rust/policy-selftest/src/antipattern.rs",
-      "callee": "terraforming_node/scripts/node_blackbox/budget_renew_loop",
+      "callee": "terraforming_node/rust/src/renew_loop",
       "phase": "verification_plane",
       "reason": "제거 tripwire 의 path_re(결함이 살던 자리)와 self-test 픽스처 경로"
     },

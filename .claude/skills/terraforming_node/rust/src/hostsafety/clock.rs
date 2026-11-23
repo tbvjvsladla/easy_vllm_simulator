@@ -1,6 +1,7 @@
 //! The one wall-clock read of `bb_host`. It is used for runtime facts and records only, never for a verdict rule:
 //! the name of today's sample file (the collector names it by the current UTC date), the crash-test marker, the kmsg
-//! markers and the peer round-trip token, and the time stamp of `capture_verified.json`.
+//! markers and the peer round-trip token, the time stamp of `capture_verified.json`, and the record time of each
+//! renewal of `blackbox_session renew-loop` (a `--now` given to either command replaces the read).
 
 /// Seconds since the Unix epoch, now.
 pub fn epoch_secs() -> u64 {

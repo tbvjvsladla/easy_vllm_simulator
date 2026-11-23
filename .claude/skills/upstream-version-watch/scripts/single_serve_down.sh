@@ -114,7 +114,8 @@ else
 fi
 
 # ── 2/5 상주 사이드카 회수 (협역 워치독 · 예산갱신 루프) ──────────────────────────────
-#   판정은 argv **위치**로만 한다: argv[1]=bash · argv[2]=…/<script>(끝 앵커). 부분문자열 매칭
+#   판정은 argv **위치**로만 한다: argv[1]=bash · argv[2]=…/<script>(끝 앵커), 또는 Rust 런처가 `exec -a`
+#   로 argv[1]=…/<script> 인 프로세스(예산갱신 루프 · budget_renew_loop.sh). 부분문자열 매칭
 #   (`pkill -f`)은 이름을 언급만 한 명령까지 잡아 자기 부모셸을 죽인 선례가 있다(exit144).
 reap_by_argv(){   # $1=스크립트 basename(정규식 앵커용) $2=라벨
   local script="$1" label="$2" n=0 p
@@ -123,7 +124,7 @@ reap_by_argv(){   # $1=스크립트 basename(정규식 앵커용) $2=라벨
     if [ "$DRY" = "1" ]; then echo "$TAG   (dry-run) kill $p ($label)"; n=$((n+1)); continue; fi
     kill "$p" 2>/dev/null && { echo "$TAG   회수 $label pid=$p"; n=$((n+1)); }
   done < <(ps -eo pid= -o args= | awk -v self="$$" -v s="$script" \
-             '$1 != self && $2 ~ /(^|\/)bash$/ && $3 ~ ("(^|/)" s "$") {print $1}')
+             '$1 != self && (($2 ~ /(^|\/)bash$/ && $3 ~ ("(^|/)" s "$")) || $2 ~ ("(^|/)" s "$")) {print $1}')
   echo "$n"
 }
 # ⚠ awk **문자열 리터럴**로 넘어가므로 백슬래시를 한 겹 더 쓴다("\\." → awk 문자열 `\.` → 정규식 `\.`).

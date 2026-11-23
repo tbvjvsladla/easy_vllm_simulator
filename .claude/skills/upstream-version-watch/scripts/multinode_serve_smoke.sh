@@ -536,10 +536,10 @@ reap_stale_watchdogs() {   # $1 = "master" | "slave"
 reap_renew_loops() {   # $1 = "master" | "slave"
   if [ "$1" = "master" ]; then
     ps -eo pid= -o args= | awk -v self="$$" \
-      '$1 != self && $2 ~ /(^|\/)bash$/ && $3 ~ /budget_renew_loop\.sh$/ {print $1}' \
+      '$1 != self && (($2 ~ /(^|\/)bash$/ && $3 ~ /budget_renew_loop\.sh$/) || $2 ~ /(^|\/)budget_renew_loop\.sh$/) {print $1}' \
       | while read -r p; do kill "$p" 2>/dev/null && echo "[mn] 예산갱신 루프 회수(master pid=$p)"; done
   else
-    timeout 20 $SSH -n "$SUB_HOST" "ps -eo pid= -o args= | awk '\$2 ~ /(^|\/)bash\$/ && \$3 ~ /budget_renew_loop\\.sh\$/ {print \$1}' | while read -r p; do kill \$p 2>/dev/null && echo \$p; done" 2>/dev/null \
+    timeout 20 $SSH -n "$SUB_HOST" "ps -eo pid= -o args= | awk '(\$2 ~ /(^|\/)bash\$/ && \$3 ~ /budget_renew_loop\\.sh\$/) || \$2 ~ /(^|\/)budget_renew_loop\\.sh\$/ {print \$1}' | while read -r p; do kill \$p 2>/dev/null && echo \$p; done" 2>/dev/null \
       | while read -r p; do [ -n "$p" ] && echo "[mn] 예산갱신 루프 회수(slave pid=$p)"; done
   fi
 }

@@ -25,6 +25,7 @@ pub mod pyre;
 pub mod pytime;
 pub mod raise;
 pub mod regen_envelope;
+pub mod renew_loop;
 pub mod seed_journal;
 pub mod stress;
 // A2A control plane (relay, agent_control and its providers, sub-env rendering, canary, probes, gates).

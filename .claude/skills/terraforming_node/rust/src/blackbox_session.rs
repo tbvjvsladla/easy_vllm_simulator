@@ -811,6 +811,11 @@ fn subn_expires(raw: &str, new_exp: i64) -> (String, usize) {
 }
 
 pub fn cmd_renew_budget(a: &A) -> R<i32> {
+    renew_budget_into(a, &mut std::io::stdout().lock())
+}
+
+/// `renew-budget` with its report lines written to `out` (the `renew-loop` sub-command prefixes them with its tag).
+pub fn renew_budget_into(a: &A, out: &mut dyn Write) -> R<i32> {
     let now = parse_now(a.now.as_deref())?;
     let ttl = a.ttl_s.unwrap_or(DEFAULT_TTL_S);
     validate_ttl(ttl, a.expected_load_s.unwrap_or(0))?;
@@ -849,7 +854,8 @@ pub fn cmd_renew_budget(a: &A) -> R<i32> {
                     ("expires_epoch", PyValue::int(ex)),
                 ]),
             )?;
-            println!(
+            let _ = writeln!(
+                out,
                 "갱신 중단(대체됨): {path} 의 선언은 label={have} 다(기대 {want}) — 다른 모델이 공존 적층했다. 이 선언을 갱신하지 않는다(exit {RENEW_SUPERSEDED_RC})."
             );
             return Ok(RENEW_SUPERSEDED_RC);
@@ -890,8 +896,9 @@ pub fn cmd_renew_budget(a: &A) -> R<i32> {
             ("ttl_s", PyValue::int(ttl)),
         ]),
     )?;
-    println!("선언 갱신: {path}");
-    println!(
+    let _ = writeln!(out, "선언 갱신: {path}");
+    let _ = writeln!(
+        out,
         "  바닥 {floor} MiB 유지 · 만료 {ex} → {new_exp} (갱신 전 잔여 {}s · 새 TTL {ttl}s)",
         ex - now_epoch
     );
@@ -1934,6 +1941,11 @@ fn run(p: &Parsed) -> R<i32> {
 }
 
 pub fn main(argv: &[String]) -> i32 {
+    // `renew-loop` has its own command line (the one of `budget_renew_loop.sh`, `--node-dir` included) and is the only
+    // sub-command not routed through `SPEC`.
+    if argv.first().map(String::as_str) == Some("renew-loop") {
+        return crate::renew_loop::main(&argv[1..]);
+    }
     match argp::parse(&SPEC, argv) {
         Outcome::Exit(c) => c,
         Outcome::Ok(p) => bb::finish(run(&p)),

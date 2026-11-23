@@ -187,3 +187,7 @@ path = "checks/host_safety_contract.rs"
 [[test]]
 name = "node_identity_contract"
 path = "checks/node_identity_contract.rs"
+
+[[test]]
+name = "renew_loop_contract"
+path = "checks/renew_loop_contract.rs"

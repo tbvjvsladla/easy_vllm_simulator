@@ -80,7 +80,7 @@
 | `crate_allow`(`crate_allow.sh`, c20) | 캠페인 검사 `deps-allow` | `check`, 마지막 줄 `DEPS-ALLOW-PASS`, `DEPS-VIOLATION <kind> <crate>@<version> …` 줄(kind: `source`·`unlisted`·`license-denied`·`license-invalid`·`license-mismatch`·`license-undeclared`·`no-source`·`no-notice`·`notice-license`·`path-unknown`), 종료 0/1/2 |
 
 **텍스트로 읽는 JSON(L1 주의):** 셸 소비자 일부가 JSON을 `sed`·`grep`으로 읽는다.
-- `budget_renew_loop.sh:145`는 `"label": *"…"`를 한 줄 정규식으로 읽는다.
+- `budget_renew_loop.sh`는 2026-11-23 부터 `blackbox_session renew-loop` 런처다. 루프는 같은 크레이트 안에서 `read_budget`(`renew_loop.rs:231`, 선언의 `label` 고정)·`renew_budget_into`(`:190`, `--expect-label`, 종료 3 = 선언 교체)·`DEFAULT_TTL_S`(`:145`)를 부르며 `budget-status` JSON 을 정규식으로 읽지 않는다.
 - `multinode_serve_smoke.sh:883-885`는 `"floor_mib"` 등의 키를 줄 단위로 찾는다.
 - `multinode_serve_smoke.sh:440-441`은 `resolve_torch_pin`의 `"torch_prefix": "…"`를 줄 시작 정규식으로 찾는다.
 - 이전한 bin이 이 출력을 `serde_json` pretty로 쓰면 지금처럼 키와 값이 한 줄에 남는다. 압축(한 줄 전체) 출력이나 키 뒤 줄바꿈으로 바꾸지 않는다. 계약 시험은 이 줄들을 L1로 고정한다.

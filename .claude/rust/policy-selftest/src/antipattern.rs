@@ -57,7 +57,7 @@ pub const REMOVED_SHAPES: [Shape; 8] = [
         id: "G-B2-ttl-mirror",
         path_re: concat!(
             r"^\.claude/(skills/upstream-version-watch/scripts/(single_serve_up|multinode_serve_smoke)\.sh",
-            r"|skills/terraforming_node/scripts/node_blackbox/budget_renew_loop\.sh)$"
+            r"|skills/terraforming_node/rust/src/renew_loop\.rs)$"
         ),
         pattern: r"(TTL_S\s*=\s*7200|:-7200|BUDGET_TTL_MIN_S\s*=\s*7200)",
         why: "예산 TTL 손기재 — 단일 소유자(blackbox_session budget-defaults)에게 묻는다(G-B2)",
