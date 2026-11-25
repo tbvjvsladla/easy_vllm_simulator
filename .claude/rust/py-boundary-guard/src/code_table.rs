@@ -203,13 +203,33 @@ pub fn table_findings(rows: &[Row], consumers_md: Option<&str>) -> Vec<Finding> 
     out
 }
 
-/// New clash-pending rows need an approval ref; the baseline is the committed table (absent = empty).
-pub fn ratchet_table(rows: &[Row], base: &[Row]) -> Vec<Finding> {
-    let before: BTreeSet<String> = base.iter().filter(|r| r.status == "clash-pending").map(Row::key).collect();
-    rows.iter()
-        .filter(|r| r.status == "clash-pending" && !before.contains(&r.key()) && r.approval_ref == "-")
-        .map(|r| finding("TABLE-CLASH-NEW-WITHOUT-REF", format!("codes.tsv line {}: new clash-pending row {} has no approval ref", r.line, r.key().replace('\t', " · "))))
-        .collect()
+/// New clash-pending keys need an approval ref, and a committed table caps the total.
+pub fn ratchet_table(rows: &[Row], base: Option<&[Row]>) -> Vec<Finding> {
+    let mut before = BTreeSet::new();
+    let mut before_count = 0;
+    for row in base.unwrap_or_default().iter().filter(|r| r.status == "clash-pending") {
+        before.insert(row.key());
+        before_count += 1;
+    }
+    let mut out = Vec::new();
+    let mut after_count = 0;
+    for row in rows.iter().filter(|r| r.status == "clash-pending") {
+        after_count += 1;
+        // table_findings validates the format of any supplied ref.
+        if row.approval_ref == "-" && !before.contains(&row.key()) {
+            out.push(finding(
+                "TABLE-CLASH-NEW-WITHOUT-REF",
+                format!("codes.tsv line {}: new clash-pending row {} has no approval ref", row.line, row.key().replace('\t', " · ")),
+            ));
+        }
+    }
+    if base.is_some() && after_count > before_count {
+        out.push(finding(
+            "TABLE-CLASH-GREW",
+            format!("codes.tsv: clash-pending row count grew from {before_count} to {after_count}"),
+        ));
+    }
+    out
 }
 
 pub fn family_findings(text: &str) -> Result<Vec<Finding>, String> {
@@ -487,7 +507,16 @@ fn retired_in_patterns(text: &str, value: &str) -> Vec<usize> {
         }
         let pattern = line.split_once(')').filter(|(head, _)| !head.contains('(') && !head.contains(' ') || head.contains('|')).map(|(head, _)| head);
         let in_case = pattern.is_some_and(|head| head.split('|').any(|alt| alt.trim().trim_matches(|c| c == '"' || c == '\'') == value));
-        let in_grep = line.split_once("grep ").is_some_and(|(_, rest)| word(grep_arguments(rest)));
+        let mut remaining = line;
+        let mut in_grep = false;
+        while let Some((_, rest)) = remaining.split_once("grep ") {
+            let args = grep_arguments(rest);
+            if word(args) {
+                in_grep = true;
+                break;
+            }
+            remaining = &rest[args.len()..];
+        }
         if in_case || in_grep {
             hits.push(no + 1);
         }
@@ -497,10 +526,7 @@ fn retired_in_patterns(text: &str, value: &str) -> Vec<usize> {
 
 pub fn judge(inputs: &Inputs) -> Result<(Vec<Finding>, Tally), String> {
     let rows = parse_table(inputs.table, "codes.tsv")?;
-    let base_rows = match inputs.base_table {
-        Some(text) => parse_table(text, "committed codes.tsv")?,
-        None => Vec::new(),
-    };
+    let base_rows = inputs.base_table.map(|text| parse_table(text, "committed codes.tsv")).transpose()?;
     let allow = parse_allowlist(inputs.allowlist)?;
     let base_allow = match inputs.base_allowlist {
         Some(text) => parse_allowlist(text)?,
@@ -508,7 +534,7 @@ pub fn judge(inputs: &Inputs) -> Result<(Vec<Finding>, Tally), String> {
     };
     let map = parse_exec_map(inputs.exec_map)?;
     let mut findings = table_findings(&rows, inputs.docs.get(CONSUMERS_MD).map(String::as_str));
-    findings.extend(ratchet_table(&rows, &base_rows));
+    findings.extend(ratchet_table(&rows, base_rows.as_deref()));
     findings.extend(family_findings(inputs.families)?);
     findings.extend(ratchet_allowlist(&allow, &base_allow));
 

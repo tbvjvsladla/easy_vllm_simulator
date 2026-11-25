@@ -115,11 +115,11 @@ fn the_self_test_fails_every_negative_case() {
     for tag in [
         "EXIT-NOT-IN-TABLE", "VALUE-NOT-IN-TABLE", "ALLOW-STALE", "EXIT-UNMAPPED", "ALLOW-GREW-WITHOUT-REF", "TABLE-FORMAT",
         "VALUE-RETIRED", "RETIRED-IN-PATTERN", "EXIT-RETIRED", "TABLE-CASE-DUP", "DOC-MARKER-MISSING", "CONSUMER-EXIT-UNRESOLVED",
-        "TABLE-CLASH-NEW-WITHOUT-REF", "MAP-STALE", "FAMILY-FORMAT",
+        "TABLE-CLASH-NEW-WITHOUT-REF", "TABLE-CLASH-GREW", "MAP-STALE", "FAMILY-FORMAT",
     ] {
         assert!(stdout.contains(&format!("× {tag})")), "{tag} missing from\n{stdout}");
     }
-    assert_eq!(stdout.lines().filter(|l| l.starts_with("CASE ")).count(), 23, "{stdout}");
+    assert_eq!(stdout.lines().filter(|l| l.starts_with("CASE ")).count(), 30, "{stdout}");
 }
 
 #[test]
@@ -151,11 +151,15 @@ fn a_grown_count_needs_an_approval_ref_against_head() {
 }
 
 #[test]
-fn a_new_clash_pending_row_needs_an_approval_ref_against_head() {
+fn clash_pending_count_is_capped_at_head_and_replacements_need_a_ref() {
     let s = planted("clash");
     let table = ".claude/rules/codes.tsv";
     let body = std::fs::read_to_string(s.0.join(table)).unwrap();
     write(&s.0, table, &format!("{body}exec\texit\ttool.sh\t8\tnew clash\tclash-pending\tc99-fixture\t-\t-\n"));
+    let out = check(&s.0);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+    assert!(text(&out.stdout).contains("TABLE-CLASH-GREW "), "{}", text(&out.stdout));
+    replace(&s.0, table, "shell exit 5 waiting for its cell\tclash-pending", "shell exit 5 resolved\tfixed");
     let out = check(&s.0);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
     assert!(text(&out.stdout).starts_with("TABLE-CLASH-NEW-WITHOUT-REF "), "{}", text(&out.stdout));

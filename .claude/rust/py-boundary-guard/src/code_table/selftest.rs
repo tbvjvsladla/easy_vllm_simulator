@@ -1,6 +1,6 @@
 //! `--self-test`: the judgement against the planted tree of `checks/data/code_table/` (compiled in). The base tree
-//! must pass with no finding; every negative case changes one thing and must give exactly its expected findings
-//! (tag and count) and nothing else. The baseline cases hand the judgement a committed table or allowlist directly,
+//! must pass with no finding; each case must give exactly its expected findings (tag and count).
+//! The baseline cases hand the judgement a committed table or allowlist directly,
 //! so no case reads git.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,8 +39,16 @@ const DATA_UNKNOWN: &str = fixture!("data_unknown.json");
 const UNMAPPED: &str = fixture!("unmapped.rs");
 const MAIN: &str = fixture!("main.rs");
 const NO_CONSUMERS: &str = "bin\tconsumer\treads\n";
-/// One `grep` whose pattern is the retired word, and two lines where the word is only a later command (a variable).
-const GREP_THEN_COMMAND: &str = "#!/bin/bash\ngrep -q 'x|pass' f\ngrep -Fqx \"$d\" f || pass=1\nssh h \"grep -Fqx \\\"\\$d\\\" f || true\"; pass=2\n";
+const GREP_PIPELINE: &str = "grep -F status f | grep -F pass\n";
+const GREP_QUOTED_OR_ESCAPED: &str = r#"grep -q 'x|pass' f
+grep -q "x;pass" f
+grep -q x\&pass f
+"#;
+const GREP_THEN_ASSIGNMENT: &str = r#"grep -Fqx "$d" f || pass=1
+ssh h "grep -Fqx \"\$d\" f || true"; pass=2
+grep -F 'x | grep -F status' f | grep -F PASS && pass=3
+"#;
+const NEW_CLASH: &str = "exec\texit\ttool.sh\t8\tnew clash\tclash-pending\tc99-fixture\t-\t";
 
 /// One planted tree: every input of `judge` as owned text.
 #[derive(Clone)]
@@ -162,9 +170,17 @@ fn cases() -> Vec<Case> {
     let mut t = b.clone();
     t.table = set_cell(&t.table, &["fx\tstatus\tstatus\tpass"], status_col, "retired");
     out.push(("a retired spelling left in a shell case pattern", t, "RETIRED-IN-PATTERN", 1));
-    let mut t = with_source(b.clone(), "fx/scripts/grep_then.sh", Surface::Shell, GREP_THEN_COMMAND);
+    let tool = SOURCES[0].2.replace("  pass)", "  PASS)");
+    let mut t = with_source(b.clone(), "fx/scripts/tool.sh", Surface::Shell, &tool);
     t.table = set_cell(&t.table, &["fx\tstatus\tstatus\tpass"], status_col, "retired");
-    out.push(("a retired spelling in a grep pattern, not in the command after it", t, "RETIRED-IN-PATTERN", 2));
+    for (name, source, count) in [
+        ("a retired spelling in the second grep of a pipeline", GREP_PIPELINE, 1),
+        ("retired grep words after quoted or escaped separators", GREP_QUOTED_OR_ESCAPED, 3),
+        ("grep segments followed by assignments using the retired word", GREP_THEN_ASSIGNMENT, 0),
+    ] {
+        let t = with_source(t.clone(), "fx/scripts/grep_then.sh", Surface::Shell, source);
+        out.push((name, t, "RETIRED-IN-PATTERN", count));
+    }
     let mut t = b.clone();
     t.table = set_cell(&t.table, &["tool.sh\t3"], status_col, "retired");
     t.consumers = NO_CONSUMERS.to_string();
@@ -180,8 +196,22 @@ fn cases() -> Vec<Case> {
     out.push(("a consumers.tsv exit: key not in the table", t, "CONSUMER-EXIT-UNRESOLVED", 1));
     let mut t = b.clone();
     t.base_table = Some(TABLE.to_string());
-    t.table.push_str("exec\texit\ttool.sh\t8\tnew clash\tclash-pending\tc99-fixture\t-\t-\n");
-    out.push(("a new clash-pending row without an approval ref", t, "TABLE-CLASH-NEW-WITHOUT-REF", 1));
+    t.table.push_str(&format!("{NEW_CLASH}evs-rust-261122:h99\n"));
+    out.push(("an approved clash-pending row grows the committed count", t.clone(), "TABLE-CLASH-GREW", 1));
+    t.table = set_cell(&t.table, &["tool.sh\t5"], status_col, "fixed");
+    out.push(("an approved clash-pending row replaces a resolved row", t.clone(), "TABLE-CLASH-GREW", 0));
+    t.table = set_cell(&t.table, &["tool.sh\t8"], ref_col, "-");
+    out.push(("a replacement clash-pending row without an approval ref", t, "TABLE-CLASH-NEW-WITHOUT-REF", 1));
+    let mut t = b.clone();
+    t.table = set_cell(&t.table, &["tool.sh\t5"], status_col, "fixed");
+    t.table = set_cell(&t.table, &["sub_tool\t9"], status_col, "fixed");
+    out.push(("approved initial clash-pending row without a committed table", t.clone(), "TABLE-CLASH-GREW", 0));
+    t.base_table = Some(super::TABLE_HEADER.to_string());
+    out.push(("an approved clash-pending row grows a committed zero-row table", t, "TABLE-CLASH-GREW", 1));
+    let mut t = b.clone();
+    t.base_table = Some(TABLE.to_string());
+    t.table = set_cell(&t.table, &["tool.sh\t5"], status_col, "fixed");
+    out.push(("resolving a clash-pending row reduces the committed count", t, "TABLE-CLASH-GREW", 0));
     let mut t = b.clone();
     t.exec_map.push_str("fx/src/other_lib.rs\tfx_bin\ta library with no literal exit\n");
     out.push(("an exec map row with no judged literal exit", t, "MAP-STALE", 1));
@@ -230,7 +260,8 @@ pub fn run() -> Result<Vec<String>, Vec<String>> {
                 let hits = found.iter().filter(|f| f.tag == tag).count();
                 let others: Vec<String> = found.iter().filter(|f| f.tag != tag).map(|f| format!("{} {}", f.tag, f.text)).collect();
                 if hits == count && others.is_empty() {
-                    lines.push(format!("CASE {name}: FAIL as expected ({count} × {tag})"));
+                    let result = if count == 0 { "PASS (no finding)".to_string() } else { format!("FAIL as expected ({count} × {tag})") };
+                    lines.push(format!("CASE {name}: {result}"));
                 } else {
                     failures.push(format!("{name}: expected {count} × {tag} only, got {hits} × {tag} and {others:?}"));
                 }
