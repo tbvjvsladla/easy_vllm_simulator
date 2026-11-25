@@ -21,11 +21,11 @@
 #        (측정 산출물 raw/warm/cold/엔진 로그는 그대로 남는다).
 #
 # ★ lite 판정 = full 의 진입 게이트(2026-09-29 · plan_26092923 · 인터뷰 interview_20260929_132122) — lite ⊂ full.
-#   측정 뒤 `lite_metrics.py --judge` 가 raw 에 `lite_verdict`(pass | measurement_path_failed | server_failed)를 적고,
+#   측정 뒤 `lite_metrics.py --judge` 가 raw 에 `lite_verdict`(PASS | measurement_path_failed | server_failed)를 적고,
 #   이 스크립트의 종료코드는 **그 값에서 파생**한다(0 / 6 / 7). 단일 권위는 raw 이고 호출부(sweep_bench·인증서 발행기)는
 #   raw 부재·어휘 밖 값·모르는 종료코드를 불통과로 읽는다. 종전에는 측정 0건도 rc 0 이었다(D1 · 2026-09-29 실측).
 #   행동은 진입 경로가 정한다 — α 서빙 직후 자동 핸드오프는 판정을 **기록·보고만** 한다(인증서 ✗ · 재빌드 ✗ · 헌법 트리거 절).
-#   β lite-only 캠페인 셀은 `--publish-report` 로 리포트를, 판정이 pass 일 때만 lite 등급 인증서를 낸다. γ 강등 셀은 sweep 경로다.
+#   β lite-only 캠페인 셀은 `--publish-report` 로 리포트를, 판정이 PASS 일 때만 lite 등급 인증서를 낸다. γ 강등 셀은 sweep 경로다.
 #
 # 사용: lite_bench.sh <config_name> [--topology single|multi] [--serve-plane docker|native] [--host-endpoint URL]
 #        [--engine-log PATH(native 필수 · 서버 로그)] [--burst-n N] [--out-dir DIR] [--no-sub-probe] [--publish-report]
@@ -209,7 +209,7 @@ _campaign_phase() {  # $1=state(running|done|failed) $2=rc
   local _now; _now="$(date -u +%FT%TZ)"
   local _a=(--phase-set bench --cell "$CAMPAIGN_CELL" --state "$1")
   if [ "$1" = running ]; then _CAMPAIGN_STARTED="$_now"; _a+=(--started-utc "$_now"); else
-    _a+=(--started-utc "$_CAMPAIGN_STARTED" --ended-utc "$_now" --proof-predicate "lite_bench exit=$2 (0=lite pass)")
+    _a+=(--started-utc "$_CAMPAIGN_STARTED" --ended-utc "$_now" --proof-predicate "lite_bench exit=$2 (0=lite PASS)")
     if [ "$1" = done ]; then _a+=(--proof-ok --proof-source "lite_bench: $RAW#lite_verdict"); fi
   fi
   bash "$_CI" "${_a[@]}" >&2 \
@@ -324,12 +324,12 @@ echo ""
 # 종료코드는 raw 의 판정에서 **파생**한다(두 자리가 갈라질 수 없다 — 같은 값을 읽는다).
 LITE_VERDICT="$(bash "$SDIR/bench_shell.sh" lite-verdict "$RAW" 2>/dev/null || true)"
 case "$LITE_VERDICT" in
-  pass) LITE_RC=0 ;;
+  PASS) LITE_RC=0 ;;
   server_failed) LITE_RC=7 ;;
   *) LITE_RC=6 ;;   # measurement_path_failed · 판독 불가 — 부재를 통과로 접지 않는다
 esac
 if [ "$PUBLISH_REPORT" = "1" ]; then
-  # 리포트는 판정과 무관하게 발행한다("왜 실패했나"도 사람이 본다 — full report 와 같은 규율). 인증서는 pass 만.
+  # 리포트는 판정과 무관하게 발행한다("왜 실패했나"도 사람이 본다 — full report 와 같은 규율). 인증서는 PASS 만.
   if REPORT_PATH="$(bash "$REPO/.claude/skills/adversarial-benchmark/scripts/render_report.sh" --lite-only --lite-raw-json "$RAW")"; then
     echo "[lite_bench] 경량 리포트 발행 → $REPORT_PATH (mode: lite · lite_verdict=$LITE_VERDICT)"
   else

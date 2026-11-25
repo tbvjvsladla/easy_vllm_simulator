@@ -1283,7 +1283,8 @@ fn bench_shell_operations_lines_and_exit_codes() {
     );
     let lv = d.join("lite_raw.json");
     for (stored, word, vocab) in [
-        ("pass", "pass", "pass"),
+        ("PASS", "PASS", "PASS"),
+        ("pass", "pass", ""),
         ("server_failed", "server_failed", "server_failed"),
         (
             "measurement_path_failed",
@@ -2397,10 +2398,10 @@ fn lite_metrics_judge_records_the_verdict() {
     );
     assert_eq!(
         api.at("LITE_VERDICTS").strs(),
-        ["pass", "measurement_path_failed", "server_failed"]
+        ["PASS", "measurement_path_failed", "server_failed"]
     );
     let exits = api.at("LITE_EXIT");
-    assert_eq!(exits.at("pass"), &Json::Num("0".into()));
+    assert_eq!(exits.at("PASS"), &Json::Num("0".into()));
     assert_eq!(exits.at("measurement_path_failed"), &Json::Num("6".into()));
     assert_eq!(exits.at("server_failed"), &Json::Num("7".into()));
 }
@@ -2429,7 +2430,7 @@ fn lite_pass_raw(d: &Path) -> PathBuf {
         &format!(
             "{{\"topology\": \"multi\", \"burst_n\": 3, \"config_name\": \"cellx\", \"measured_utc\": \"2026-09-04T09:00:00Z\", \"backend\": \"openai\", \
              \"endpoint\": \"/v1/completions\", \"config_yaml\": {}, \"env_file\": {}, \"manifest\": {}, \"bench_warm_json\": {}, \"bench_cold_json\": {}, \
-             \"engine_log\": {}, \"lite_verdict\": \"pass\", \"lite_exit\": 0, \"lite_verdict_source\": \"fixture\", \"nodes\": [{{\"role\": \"main\", \
+             \"engine_log\": {}, \"lite_verdict\": \"PASS\", \"lite_exit\": 0, \"lite_verdict_source\": \"fixture\", \"nodes\": [{{\"role\": \"main\", \
              \"gpu_smi_used_mib\": null, \"gpu_smi_total_mib\": null, \"ram_total_kib\": 128000000, \"ram_avail_kib\": 64000000}}]}}",
             p("serve.yaml"),
             p("envx"),
@@ -2538,7 +2539,7 @@ fn lite_report_and_certificate() {
     );
     let c = flat_certificate(&cert);
     assert_eq!(flat(&c, "benchmark_mode"), "lite");
-    assert_eq!(flat(&c, "lite_verdict"), "pass");
+    assert_eq!(flat(&c, "lite_verdict"), "PASS");
     assert_eq!(flat(&c, "record_type"), "benchmark_certificate");
     let printed = ok(
         &run(
@@ -2562,29 +2563,28 @@ fn lite_report_and_certificate() {
             .starts_with("benchmark_"),
         "{path}"
     );
-    // not pass: no certificate
-    let failed = s.0.join("failed");
-    std::fs::create_dir_all(&failed).unwrap();
-    let fraw = failed.join("raw.json");
-    std::fs::write(
-        &fraw,
-        std::fs::read_to_string(&raw).unwrap().replace(
-            "\"lite_verdict\": \"pass\"",
-            "\"lite_verdict\": \"server_failed\"",
-        ),
-    )
-    .unwrap();
-    let fout = failed.join("out");
-    let out = run(
-        &s.0,
-        "publish_benchmark_record.sh",
-        &["--lite-raw-json", ps(&fraw), "--out-dir", ps(&fout)],
-    );
-    assert_ne!(out.status.code(), Some(0));
-    assert!(
-        !fout.exists() || std::fs::read_dir(&fout).unwrap().next().is_none(),
-        "nothing written"
-    );
+    // not PASS (a failed verdict, or the retired spelling of an old raw): no certificate
+    for (tag, stored) in [("failed", "\"lite_verdict\": \"server_failed\""), ("retired", "\"lite_verdict\": \"pass\"")] {
+        let failed = s.0.join(tag);
+        std::fs::create_dir_all(&failed).unwrap();
+        let fraw = failed.join("raw.json");
+        std::fs::write(
+            &fraw,
+            std::fs::read_to_string(&raw).unwrap().replace("\"lite_verdict\": \"PASS\"", stored),
+        )
+        .unwrap();
+        let fout = failed.join("out");
+        let out = run(
+            &s.0,
+            "publish_benchmark_record.sh",
+            &["--lite-raw-json", ps(&fraw), "--out-dir", ps(&fout)],
+        );
+        assert_ne!(out.status.code(), Some(0), "{tag}");
+        assert!(
+            !fout.exists() || std::fs::read_dir(&fout).unwrap().next().is_none(),
+            "{tag}: nothing written"
+        );
+    }
 }
 
 /// The full report (render_report `--sweep-index --verdict-json`) carries what hint-publisher `render_bench_section.rs`,

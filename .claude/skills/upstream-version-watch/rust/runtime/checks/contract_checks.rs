@@ -744,7 +744,7 @@ fn inline_json_lines_for_the_shell_consumers() {
             "cfg",
             "1",
             "200",
-            "pass",
+            "PASS",
             "chat.content",
             "5",
             "",

@@ -170,7 +170,7 @@ mod e4 {
         assert!(e::_same(&J::from("0.9"), &J::Float(0.90)).unwrap());
         assert!(e::_same(&J::from("true"), &J::Bool(true)).unwrap());
         assert!(!e::_same(&J::from("x"), &J::from("y")).unwrap());
-        let sp = jd! {"config" => "c1", "health_http" => 200, "inference_verdict" => "pass", "evidence" => "v1.completions",
+        let sp = jd! {"config" => "c1", "health_http" => 200, "inference_verdict" => "PASS", "evidence" => "v1.completions",
                       "completion_text_len" => "5", "provenance" => "measured(x)"};
         assert!(e::_serve_proof_ok(&sp, "c1", None).unwrap().0);
         assert!(!e::_serve_proof_ok(&sp, "c2", None).unwrap().0);

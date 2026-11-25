@@ -303,7 +303,7 @@ pub fn layering_c5_cycle(evaluate: fn(&Path) -> R<PyValue>, f: Tw) -> R {
         let c = codes(&res)?;
         req(c.iter().any(|x| x == "LAYER_HEADER_MISMATCH"), format!("2026-09-11 사고의 형태가 발화하지 않았다: {}", repr_list(&c)))?;
         let remediation = jstr(jget(&res, "remediation")?).unwrap_or_default();
-        req(jstr(jget(&res, "verdict")?).as_deref() == Some("RED") && !remediation.is_empty(), "불일치에 해소 안내가 없다")?;
+        req(jstr(jget(&res, "verdict")?).as_deref() == Some("FAIL") && !remediation.is_empty(), "불일치에 해소 안내가 없다")?;
         req(remediation.contains("자동 교정하지 않는다"), "자동 교정 금지가 출력에서 사라졌다")?;
         req(tripwire_raises(f, &root)?, "tripwire 가 불일치에서 fail-closed 하지 않았다")?;
         let spec = root.join(".claude/rules/strategy.topology.md");

@@ -96,7 +96,7 @@ fn assert_whole_pass(record: &PyDict) {
     assert_eq!(field(record, "value"), &PyValue::int(0));
     assert_eq!(
         text(field(record, "stdout")),
-        read_text("normal_stdout.txt")
+        current_normal_stdout()
     );
 }
 
@@ -178,7 +178,7 @@ fn the_command_line_main_imports_the_metrics_once() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        read_text("normal_stdout.txt")
+        current_normal_stdout()
     );
     assert_eq!(count(&events(&scripts), "constants"), 1);
 }
@@ -191,7 +191,7 @@ fn the_module_state_is_shared_by_clones_and_not_by_separate_contexts() {
     tree.write("lite_metrics_api.sh", b"");
     tree.write(
         "lite_metrics_api.sh",
-        b"printf '%s\\n' \"$1\" >> \"$(dirname \"$0\")/events.txt\"\nprintf '%s\\n' '{\"LITE_VERDICTS\": [\"pass\"], \"LITE_EXIT\": {\"pass\": 0}}'\n",
+        b"printf '%s\\n' \"$1\" >> \"$(dirname \"$0\")/events.txt\"\nprintf '%s\\n' '{\"LITE_VERDICTS\": [\"PASS\"], \"LITE_EXIT\": {\"PASS\": 0}}'\n",
     );
     let context: Context = tree.context();
     let first = LiteMetrics::beside_adapter(&context)

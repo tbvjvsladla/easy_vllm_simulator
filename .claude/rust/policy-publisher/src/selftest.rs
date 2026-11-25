@@ -439,13 +439,14 @@ fn run_all(ctx: &Ctx) -> Result<(), String> {
     })?;
     need(t.listdir("docs/benchmark") == before, || "publish-lite-report must not create files under docs/benchmark/ (no copies)".into())?;
     let lcert = format!("docs/benchmark/benchmark_{lstem}.yaml");
-    let lcert_text = "schema_version: 1\nrecord_type: benchmark_certificate\nverdict: not_applicable\nmodel: self-test-model\ngpu_model: GB10\nvllm_version: 0.0.0\nquantization: N/A\ntopology: single\ntensor_parallel_size: 1\nbenchmark_mode: lite\nlite_verdict: pass\nentry_path: beta_lite_only_cell\nlite_included: true\nlite_gen_tps_warm: 40.0\nmeasured_utc: \"2026-01-01T04:00:00Z\"\nmeasured_node: main\n";
+    let lcert_text = "schema_version: 1\nrecord_type: benchmark_certificate\nverdict: not_applicable\nmodel: self-test-model\ngpu_model: GB10\nvllm_version: 0.0.0\nquantization: N/A\ntopology: single\ntensor_parallel_size: 1\nbenchmark_mode: lite\nlite_verdict: PASS\nentry_path: beta_lite_only_cell\nlite_included: true\nlite_gen_tps_warm: 40.0\nmeasured_utc: \"2026-01-01T04:00:00Z\"\nmeasured_node: main\n";
     let lite_cert_bind = |src: &str, text_: &str| -> Out {
         t.write(src, text_);
         t.invoke(&["publish-lite-report", "--repo-root", r, "--topic", "lite", "--generated-utc", "2026-01-01T04:05:00Z", "--bench-report-src", &lrep, "--certificate-src", src])
     };
     for (bad, want) in [
-        (lcert_text.replace("lite_verdict: pass", "lite_verdict: server_failed"), "PUBLISH_LITE_REPORT_CERTIFICATE_GRADE_MISMATCH"),
+        (lcert_text.replace("lite_verdict: PASS", "lite_verdict: server_failed"), "PUBLISH_LITE_REPORT_CERTIFICATE_GRADE_MISMATCH"),
+        (lcert_text.replace("lite_verdict: PASS", "lite_verdict: pass"), "PUBLISH_LITE_REPORT_CERTIFICATE_GRADE_MISMATCH"),
         (lcert_text.replace("benchmark_mode: lite", "benchmark_mode: full"), "PUBLISH_LITE_REPORT_CERTIFICATE_GRADE_MISMATCH"),
         (lcert_text.replace("model: self-test-model", "model: other-model"), "PUBLISH_LITE_REPORT_CERTIFICATE_IDENTITY_MISMATCH"),
     ] {

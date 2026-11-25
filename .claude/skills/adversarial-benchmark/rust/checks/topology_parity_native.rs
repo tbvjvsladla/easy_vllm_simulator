@@ -396,8 +396,8 @@ fn an_invalid_pythonutf8_value_fails_the_startup_profile() {
 
 // ---- plan_26111615 pass 3: the native helper is the only judge -------------------------------------------------------------
 
-/// A Python stand-in owner that would prove it ran (a RED verdict with a marker) if anything started it.
-const MARKER_OWNER: &str = "import json,sys\nprint(json.dumps({'verdict':'RED','topology':None,'reasons':['PYTHON-OWNER-RAN']}))\nsys.exit(5)\n";
+/// A Python stand-in owner that would prove it ran (a FAIL verdict with a marker) if anything started it.
+const MARKER_OWNER: &str = "import json,sys\nprint(json.dumps({'verdict':'FAIL','topology':None,'reasons':['PYTHON-OWNER-RAN']}))\nsys.exit(5)\n";
 
 #[test]
 fn the_resolver_runs_only_the_native_helper_and_names_a_request_for_the_retired_interpreter_route() {

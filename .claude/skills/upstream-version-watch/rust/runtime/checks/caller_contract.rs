@@ -289,7 +289,7 @@ fn inline_json_lines_for_the_shell_consumers() {
     }
     let proof = s.0.join("serve_proof_c1.json");
     let (rc, _) = ij(
-        &["serve-proof", proof.to_str().unwrap(), "cfg", "1", "200", "pass", "chat.content", "5", "", "0", "stop", "img:1", "mc", ""],
+        &["serve-proof", proof.to_str().unwrap(), "cfg", "1", "200", "PASS", "chat.content", "5", "", "0", "stop", "img:1", "mc", ""],
         None,
     );
     assert_eq!(rc, Some(0));
@@ -298,6 +298,15 @@ fn inline_json_lines_for_the_shell_consumers() {
     assert_eq!(at(&doc, "ready").repr(), "True");
     assert_eq!(at(&doc, "health_http").repr(), "200");
     assert_eq!(at(&doc, "content_len").repr(), "5");
+    for (verdict, content_len) in [("not_attempted", "None"), ("pass", "0"), ("not-attempted", "0")] {
+        let (rc, _) = ij(
+            &["serve-proof", proof.to_str().unwrap(), "cfg", "1", "200", verdict, "chat.content", "5", "", "0", "stop", "img:1", "mc", ""],
+            None,
+        );
+        assert_eq!(rc, Some(0), "{verdict}");
+        let doc = parse(&std::fs::read_to_string(&proof).unwrap());
+        assert_eq!(at(&doc, "content_len").repr(), content_len, "{verdict}: only the canonical words carry a length");
+    }
     let rows = s.0.join("rows.tsv");
     write(&rows, "vllm_version\tmain\t0.1.0\t\nvllm_version\tsub\t0.1.0\t0.1.0\n");
     let att = s.0.join("attest/attestation.json");

@@ -352,7 +352,7 @@ fn evaluate_answers_the_verdict_dict_in_construction_order_and_the_bridge_names_
     assert!(verdict.starts_with(r#"["dict", [[["str", "schema_version"], ["int", "1"]], [["str", "predicate"], ["str", "topology_parity"]], [["str", "policy"], ["str", "BRANCH_CONSTITUTION_LAYERING.C5"]], [["str", "verdict"], ["str", "PASS"]], [["str", "topology"], ["str", "single"]]"#), "{verdict}");
     let invalid = json(&field(&answers[1], "value"));
     assert!(
-        invalid.contains("EXPECT_INVALID") && invalid.contains(r#"["str", "RED"]"#),
+        invalid.contains("EXPECT_INVALID") && invalid.contains(r#"["str", "FAIL"]"#),
         "{invalid}"
     );
     for index in [2, 3] {

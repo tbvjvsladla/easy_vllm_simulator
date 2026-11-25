@@ -236,8 +236,8 @@ fn strs(args: &[&'static str]) -> Vec<&'static OsStr> {
 }
 
 /// `evaluate --repo --expect --format json|value`: PASS is exit 0 with `verdict` PASS and the topology; a contract violation
-/// is exit 5 with `verdict` RED and the reason codes; `--format value` prints the bare topology line on PASS and nothing on
-/// stdout on RED; a value outside the choices is usage (exit 2, nothing on stdout).
+/// is exit 5 with `verdict` FAIL and the reason codes; `--format value` prints the bare topology line on PASS and nothing on
+/// stdout on FAIL; a value outside the choices is usage (exit 2, nothing on stdout).
 #[test]
 fn topology_parity_evaluate_json_value_and_exit_codes() {
     let s = scratch("parity");
@@ -258,7 +258,7 @@ fn topology_parity_evaluate_json_value_and_exit_codes() {
     let out = parity(&s.0, &repo, &strs(&["--expect", "multi", "--format", "json"]));
     assert_rc(&out, 5, "--expect multi on single-node");
     let doc = stdout_json(&out);
-    assert_eq!(field(&doc, "verdict"), &PyValue::str("RED"));
+    assert_eq!(field(&doc, "verdict"), &PyValue::str("FAIL"));
     assert!(items(&doc, "reason_codes").contains(&PyValue::str("EXPECT_MISMATCH")), "{doc:?}");
 
     write(&repo.join("output/single/manifest.yaml"), "topology: multi\n");
@@ -267,8 +267,8 @@ fn topology_parity_evaluate_json_value_and_exit_codes() {
     let doc = stdout_json(&out);
     assert!(items(&doc, "reason_codes").contains(&PyValue::str("MANIFEST_MISMATCH")), "{doc:?}");
     let out = parity(&s.0, &repo, &strs(&["--format", "value"]));
-    assert_rc(&out, 5, "value on RED");
-    assert!(out.stdout.is_empty() && !out.stderr.is_empty(), "no topology line on RED, the reason on stderr");
+    assert_rc(&out, 5, "value on FAIL");
+    assert!(out.stdout.is_empty() && !out.stderr.is_empty(), "no topology line on FAIL, the reason on stderr");
 
     for bad in [&b"triple"[..], &b"sin\xffgle"[..]] {
         let out = parity(&s.0, &repo, &[OsStr::new("--expect"), OsStr::from_bytes(bad)]);

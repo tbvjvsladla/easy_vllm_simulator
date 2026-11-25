@@ -36,7 +36,7 @@
      `equal|differ|unobservable` 을 **기록만** 한다(differ 차단 여부 = 사람 결정 D-5). image digest 는 판정 축이 아니다(동일 ABI ≠
      동일 이미지 — 2026-08-22). `checks` 는 대조 **행** 목록이다: `--build` 실행의 빌드 후 대조 행(`phase: build`)과
      serve 시점 관측 행(`phase: serve` · `expected` = 상대 노드의 관측값 · 관측 못 한 값은 행을 만들지 않는다 — 행 0 이 곧 결손).
-   - `serve_proof_<CONFIG>.json` — `health_http`·`inference_verdict`(pass | relaxed-reasoning-only | fail | not-attempted)·`evidence`
+   - `serve_proof_<CONFIG>.json` — `health_http`·`inference_verdict`(PASS | relaxed-reasoning-only | FAIL | not_attempted)·`evidence`
      (chat.content | v1.completions)·`content_len`(**추론 증거가 된 생성 텍스트의 길이** — v1.completions 증거면 그 텍스트 길이 ·
      완화 PASS·실패 = 0 · 미시도 = null) · `chat_content_len` · `provenance: measured(multinode_serve_smoke)`. 실패도 적는다
      (옛 PASS 가 남지 않게) · 시각 없음. hint 발행 자격(X8)의 1순위 입력이다(`content_len ≥ 1` 을 본다).

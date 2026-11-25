@@ -2209,8 +2209,8 @@ pub fn bench_definition(repo: &Path, ev: &J) -> HR<J> {
             counts.push(as_int(&lv["measured"]["repeats_completed"])?);
         }
         let n = need.unwrap_or(0);
-        if lite["lite_verdict"].as_str() == Some("pass") && !levels.is_empty() && counts.len() == levels.len() && counts.iter().all(|c| c.map_or(false, |c| c >= n)) {
-            reasons.push(format!("sweep_index lite_verdict=pass · 측정 레벨 {}개 모두 완주 반복 ≥{}", levels.len(), opt_disp(&need.map(|x| x.to_string()))));
+        if lite["lite_verdict"].as_str() == Some("PASS") && !levels.is_empty() && counts.len() == levels.len() && counts.iter().all(|c| c.map_or(false, |c| c >= n)) {
+            reasons.push(format!("sweep_index lite_verdict=PASS · 측정 레벨 {}개 모두 완주 반복 ≥{}", levels.len(), opt_disp(&need.map(|x| x.to_string()))));
         } else {
             meets = J::Null;
             reasons.push("판정점 반복과 도구는 확인했다 — lite 통과 또는 전체 측정 레벨의 완주 반복을 확인하지 못했다".into());

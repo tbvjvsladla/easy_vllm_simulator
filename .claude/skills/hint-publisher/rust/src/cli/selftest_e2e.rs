@@ -2036,7 +2036,7 @@ pub(super) fn _selftest_lite_e2e(c: &mut Ck) -> HR<()> {
         &format!(
             "schema_version: 1\nrecord_type: benchmark_certificate\nverdict: not_applicable\nmodel: fixture-model-nvfp4\n\
              gpu_model: \"NVIDIA GB10\"\nvllm_version: 0.9.0\nquantization: N/A\ntopology: multi\ntensor_parallel_size: 2\n\
-             benchmark_mode: lite\nlite_verdict: pass\nentry_path: beta_lite_only_cell\nlite_included: true\nlite_gen_tps_warm: 9.0\n\
+             benchmark_mode: lite\nlite_verdict: PASS\nentry_path: beta_lite_only_cell\nlite_included: true\nlite_gen_tps_warm: 9.0\n\
              measured_utc: \"{m_utc}\"\nmeasured_node: cluster\n"
         ),
     )?;

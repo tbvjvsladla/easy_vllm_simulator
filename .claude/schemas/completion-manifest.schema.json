@@ -405,11 +405,11 @@
           "enum": ["full", "lite", null]
         },
         "lite_verdict": {
-          "description": "lite 등급 인증서의 lite 판정(pass 여야 한다 · lite raw 단일 권위의 사본). full 등급에는 없다.",
+          "description": "lite 등급 인증서의 lite 판정(PASS 여야 한다 · lite raw 단일 권위의 사본). full 등급에는 없다.",
           "type": ["string", "null"]
         },
         "lite_contract_ok": {
-          "description": "lite 등급 인증서 계약(verdict=not_applicable · lite_verdict=pass · task_class=hint_map_only)을 모두 만족했는가.",
+          "description": "lite 등급 인증서 계약(verdict=not_applicable · lite_verdict=PASS · task_class=hint_map_only)을 모두 만족했는가.",
           "type": "boolean"
         },
         "run_key": {

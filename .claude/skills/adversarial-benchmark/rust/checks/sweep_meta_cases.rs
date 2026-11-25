@@ -1103,7 +1103,7 @@ fn the_backends_are_measured_first_and_a_disagreement_is_said_on_standard_error(
 #[test]
 fn the_lite_block_is_the_owners_figures_and_the_raw_records_own_verdict() {
     let cell = Cell::new("lite");
-    let raw = lite_raw_from_fixture(&cell, "pass");
+    let raw = lite_raw_from_fixture(&cell, "PASS");
     let _ = done_line(&produce(&cell.env().with("LITE_RAW", &raw)));
     let lite = member(&cell.index(), "lite");
     assert_eq!(
@@ -1123,7 +1123,7 @@ fn the_lite_block_is_the_owners_figures_and_the_raw_records_own_verdict() {
         ]
     );
     assert_eq!(text_of(&member(&lite, "raw_json")), raw);
-    assert_eq!(text_of(&member(&lite, "lite_verdict")), "pass");
+    assert_eq!(text_of(&member(&lite, "lite_verdict")), "PASS");
     assert!(
         text_of(&member(&lite, "table")).contains('|'),
         "the owner's rendered table"

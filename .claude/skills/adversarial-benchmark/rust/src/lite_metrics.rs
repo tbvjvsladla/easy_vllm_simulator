@@ -36,10 +36,10 @@ use num_traits::{ToPrimitive, Zero};
 /// `GIB = 1024.0 ** 3`.
 pub const GIB: f64 = 1_073_741_824.0;
 /// `LITE_VERDICTS`, in the original's order.
-pub const LITE_VERDICT_NAMES: [&str; 3] = ["pass", "measurement_path_failed", "server_failed"];
+pub const LITE_VERDICT_NAMES: [&str; 3] = ["PASS", "measurement_path_failed", "server_failed"];
 /// `LITE_EXIT`.
 pub const LITE_EXIT_CODES: [(&str, i64); 3] = [
-    ("pass", 0),
+    ("PASS", 0),
     ("measurement_path_failed", 6),
     ("server_failed", 7),
 ];
@@ -1036,7 +1036,7 @@ pub enum LiteVerdict {
 impl LiteVerdict {
     pub fn label(self) -> &'static str {
         match self {
-            LiteVerdict::Pass => "pass",
+            LiteVerdict::Pass => "PASS",
             LiteVerdict::MeasurementPathFailed => "measurement_path_failed",
             LiteVerdict::ServerFailed => "server_failed",
         }

@@ -30,6 +30,8 @@ path	form	count	reason
 .claude/skills/adversarial-benchmark/rust/checks/contract_checks.rs	value:rubric_authority=bogus	1	음성 입력: 어휘 밖 루브릭 권한(W14) · evs-rust-261122:h32
 .claude/skills/adversarial-benchmark/rust/src/conformance_checks.rs	value:lite_verdict=ok	1	음성 입력: 어휘 밖 lite_verdict(W14) · evs-rust-261122:h32
 .claude/skills/adversarial-benchmark/rust/src/lite_metrics_selftest.rs	value:lite_verdict=ok	1	음성 입력: 어휘 밖 lite_verdict(W14) · evs-rust-261122:h32
+.claude/skills/adversarial-benchmark/rust/src/lite_metrics_selftest.rs	value:lite_verdict=pass	1	음성 입력: 옛 철자 lite_verdict 는 읽히지 않는다(R1) · evs-rust-261122:h32
+.claude/skills/adversarial-benchmark/rust/checks/contract_checks.rs	value:lite_verdict=pass	1	음성 입력: 옛 철자 lite raw 는 인증서를 열지 않는다(R1) · evs-rust-261122:h32
 .claude/skills/hint-publisher/rust/src/catalog.rs	value:verdict=MAYBE	1	음성 입력: 어휘 밖 판정(W14) · evs-rust-261122:h32
 .claude/rust/policy-selftest/src/suite.rs	value:rubric_authority=EXPLORE	1	음성 입력: 대소문자 변종(W14) · evs-rust-261122:h32
 .claude/skills/hint-publisher/rust/src/evidence/selftest.rs	value:verdict=explicit	1	오탐: ("verdict", pass_rub("explicit")) — 값이 아니라 루브릭 구조를 만드는 호출 · evs-rust-261122:h30

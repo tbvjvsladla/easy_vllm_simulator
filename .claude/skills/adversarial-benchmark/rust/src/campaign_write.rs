@@ -1735,7 +1735,7 @@ fn compare_with_sweep(
                 let mut m = PyDict::new();
                 m.set("knob", py(lkey));
                 m.set("declared", PyValue::None);
-                m.set("declared_state", py("undetermined"));
+                m.set("declared_state", py("UNDETERMINED"));
                 m.set(
                     "declared_source",
                     match &lockset_source {
@@ -6456,7 +6456,7 @@ fn op_lockset_precheck(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             ));
         }
     }
-    verdict.set("status", py(if why.is_some() { "refused" } else { "passed" }));
+    verdict.set("status", py(if why.is_some() { "refused" } else { "PASS" }));
     verdict.set("campaign_id", py(&camp));
     verdict.set("cell", py(cell));
     verdict.set("lockset", py(&ctx.rel(&path)));

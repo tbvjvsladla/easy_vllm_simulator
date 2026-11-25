@@ -441,7 +441,7 @@ fn the_command_prints_the_first_exact_match_and_collects_prefix_matches() {
     );
     assert_eq!(ran.status, 0, "{}", ran.stderr);
     assert!(ran.stderr.is_empty());
-    let expected = "{\n  \"torch_pin\": \"2.11.0\",\n  \"torch_prefix\": \"2.11.0\",\n  \"matched_tag\": \"t2\",\n  \"build_version\": \"2.11.0\",\n  \"cuda_version\": \"13.0\",\n  \"image\": \"nvcr.io/nvidia/pytorch:t2\",\n  \"arch\": \"arm64\",\n  \"probed\": [\n    {\n      \"tag\": \"t0\",\n      \"status\": \"unavailable\"\n    },\n    {\n      \"tag\": \"t1\",\n      \"build_version\": \"2.11\",\n      \"prefix\": \"2.11\"\n    },\n    {\n      \"tag\": \"t2\",\n      \"build_version\": \"2.11.0\",\n      \"prefix\": \"2.11.0\"\n    }\n  ],\n  \"prefix_candidates\": [\n    {\n      \"tag\": \"t1\",\n      \"build_version\": \"2.11\",\n      \"note\": \"prefix-match — 최종 중재=스모크\"\n    }\n  ]\n}\n";
+    let expected = "{\n  \"torch_pin\": \"2.11.0\",\n  \"torch_prefix\": \"2.11.0\",\n  \"matched_tag\": \"t2\",\n  \"build_version\": \"2.11.0\",\n  \"cuda_version\": \"13.0\",\n  \"image\": \"nvcr.io/nvidia/pytorch:t2\",\n  \"arch\": \"arm64\",\n  \"probed\": [\n    {\n      \"tag\": \"t0\",\n      \"status\": \"UNAVAILABLE\"\n    },\n    {\n      \"tag\": \"t1\",\n      \"build_version\": \"2.11\",\n      \"prefix\": \"2.11\"\n    },\n    {\n      \"tag\": \"t2\",\n      \"build_version\": \"2.11.0\",\n      \"prefix\": \"2.11.0\"\n    }\n  ],\n  \"prefix_candidates\": [\n    {\n      \"tag\": \"t1\",\n      \"build_version\": \"2.11\",\n      \"note\": \"prefix-match — 최종 중재=스모크\"\n    }\n  ]\n}\n";
     assert_eq!(ran.stdout, expected);
     let argv = std::fs::read_to_string(dir.join("argv")).unwrap();
     assert_eq!(argv.lines().count(), 3);

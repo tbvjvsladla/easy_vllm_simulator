@@ -259,12 +259,12 @@ fn run_cases(
     let run = sandbox.lite(&[])?;
     let raw = or_empty(raw_of(sandbox));
     let cond = run.status == 0
-        && get_text(&raw, "lite_verdict", "pass")?
+        && get_text(&raw, "lite_verdict", "PASS")?
         && sandbox.reports().is_empty()
         && sandbox.certs().is_empty()
-        && run.stdout.contains("lite_verdict: pass");
+        && run.stdout.contains("lite_verdict: PASS");
     checks.check(
-        "K2★ α 통과(플래그 없음) → exit 0 · raw pass · 리포트·인증서 0 · 판정을 출력으로 보고",
+        "K2★ α 통과(플래그 없음) → exit 0 · raw PASS · 리포트·인증서 0 · 판정을 출력으로 보고",
         cond,
         || -> Result<String, Raised> {
             Ok(tuple_text(vec![
@@ -313,11 +313,11 @@ fn run_cases(
     let cond = parsed_ok
         && get_text(&fields, "benchmark_mode", "lite")?
         && get_text(&fields, "verdict", "not_applicable")?
-        && get_text(&fields, "lite_verdict", "pass")?
+        && get_text(&fields, "lite_verdict", "PASS")?
         && get_text(&fields, "entry_path", "beta_lite_only_cell")?
         && get_text(&fields, "record_type", "benchmark_certificate")?;
     checks.check(
-        "K4 인증서 = benchmark_mode lite · verdict not_applicable · lite_verdict pass · entry β · 게이트 파서 ok",
+        "K4 인증서 = benchmark_mode lite · verdict not_applicable · lite_verdict PASS · entry β · 게이트 파서 ok",
         cond,
         || tuple_text(vec![PyValue::Bool(parsed_ok), fields.clone()]),
     )?;

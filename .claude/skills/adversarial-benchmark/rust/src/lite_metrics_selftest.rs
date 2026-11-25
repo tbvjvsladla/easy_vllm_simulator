@@ -117,22 +117,23 @@ fn fixture_checks(rec: &mut Recorder, fixture: &PyValue) {
 
 fn core_checks(rec: &mut Recorder) {
     rec.check(
-        "verdict vocabulary and exit codes: pass 0, measurement_path_failed 6, server_failed 7",
-        LITE_VERDICT_NAMES == ["pass", "measurement_path_failed", "server_failed"]
+        "verdict vocabulary and exit codes: PASS 0, measurement_path_failed 6, server_failed 7",
+        LITE_VERDICT_NAMES == ["PASS", "measurement_path_failed", "server_failed"]
             && LITE_EXIT_CODES
                 == [
-                    ("pass", 0),
+                    ("PASS", 0),
                     ("measurement_path_failed", 6),
                     ("server_failed", 7),
                 ],
     );
     rec.check(
-        "read_lite_verdict: absent or out-of-vocabulary is None, a stored verdict is read back",
+        "read_lite_verdict: absent, out-of-vocabulary or the retired spelling is None, a stored verdict is read back",
         read_lite_verdict(&PyValue::None).is_none()
             && read_lite_verdict(&document("{}")).is_none()
             && read_lite_verdict(&document(r#"{"lite_verdict": "ok"}"#)).is_none()
+            && read_lite_verdict(&document(r#"{"lite_verdict": "pass"}"#)).is_none()
             && read_lite_verdict(&document(r#"{"lite_verdict": true}"#)).is_none()
-            && read_lite_verdict(&document(r#"{"lite_verdict": "pass"}"#))
+            && read_lite_verdict(&document(r#"{"lite_verdict": "PASS"}"#))
                 == Some(LiteVerdict::Pass),
     );
     let tpot = gen_tps_from_bench(&document(

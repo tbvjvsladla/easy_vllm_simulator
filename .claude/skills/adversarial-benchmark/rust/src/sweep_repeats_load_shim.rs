@@ -6,7 +6,7 @@
 //!   planned median TPOT and stream count, an engine log and a post-health record into the run directory; the plan
 //!   (`SHIM_PLAN.fail["<conc>:<run>"]`) can instead inject a blackbox kill/trip (event line + exit 3), a bare failure
 //!   (exit 3), a blocked run-boundary record (`norecord`) or an incomplete measurement (`measurement`).
-//! * `lite-plan` — prints the lite gate plan the `lite_bench.sh` shim follows: `SHIM_PLAN.lite.verdict` (default `pass`)
+//! * `lite-plan` — prints the lite gate plan the `lite_bench.sh` shim follows: `SHIM_PLAN.lite.verdict` (default `PASS`)
 //!   on the first line and `SHIM_PLAN.lite.rc` (default `0`) on the second.
 //!
 //! The arguments and environment are those the former Python bodies read (`SHIM_ROOT`, `SHIM_CONFIG`, `SHIM_CONC`,
@@ -64,7 +64,7 @@ fn lite_plan() -> i32 {
     let lite = section(&plan, "lite");
     let verdict = lite
         .and_then(|map| map.get("verdict"))
-        .map_or_else(|| "pass".to_string(), printed);
+        .map_or_else(|| "PASS".to_string(), printed);
     let rc = lite
         .and_then(|map| map.get("rc"))
         .map_or_else(|| "0".to_string(), printed);

@@ -501,7 +501,7 @@ MSG
     echo "[broad_search]    셀 키는 campaign.yaml assignments 의 셀 id 와 같은 이름이어야 한다)." >&2
     exit 2
   fi
-  if [ "$_PCRC" != "0" ] || { [ "$_PC_STATUS" != "passed" ] && [ "$_PC_STATUS" != "not_applicable" ]; }; then
+  if [ "$_PCRC" != "0" ] || { [ "$_PC_STATUS" != "PASS" ] && [ "$_PC_STATUS" != "not_applicable" ]; }; then
     echo "[broad_search] ERROR 셀 출처 precheck 판정 불가(rc=$_PCRC · status='${_PC_STATUS:-없음}') — 판정자가" >&2
     echo "[broad_search]   판정하지 못했다(배선 결함: 검증기 부재·인스턴스 부재·인자 오류·예외). 출처 표시 문제가 아니므로" >&2
     echo "[broad_search]   lockset 라벨을 고치지 말고 위 사유를 해소하라(fail-closed)." >&2

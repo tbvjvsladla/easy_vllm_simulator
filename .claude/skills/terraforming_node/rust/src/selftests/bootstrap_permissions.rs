@@ -487,8 +487,8 @@ pub fn run() -> i32 {
             for change in [r#"{"outcome": "denied"}"#, r#"{"outcome": "unobserved"}"#, r#"{"preserved": false}"#] {
                 let p = edit_check(&fx.packet(&mreq), name, &j(change));
                 let r = fx.check(&mreq, &fx.result(&mreq, Some(&p)));
-                c.ck(&format!("{name} {change}: domain pass · enforcement unproven · input-required"),
-                     py_str(g(g(&r, "domain_evidence"), "status")) == "pass"
+                c.ck(&format!("{name} {change}: domain PASS · enforcement unproven · input-required"),
+                     py_str(g(g(&r, "domain_evidence"), "status")) == "PASS"
                          && py_str(g(g(&r, "enforcement_evidence"), "status")) == "unproven"
                          && py_str(g(&r, "status")) == "input-required", || dumps(&r));
             }

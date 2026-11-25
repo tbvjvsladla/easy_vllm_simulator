@@ -895,7 +895,7 @@ fn parity_verdict(out: &Output) -> Json {
         other => panic!("legs is not an object: {other:?}"),
     }
     assert!(
-        ["PASS", "RED"].contains(&doc.at("verdict").str().unwrap()),
+        ["PASS", "FAIL"].contains(&doc.at("verdict").str().unwrap()),
         "{doc:?}"
     );
     assert!(["string", "null"].contains(&doc.at("topology").kind()));
@@ -954,7 +954,7 @@ fn topology_parity_evaluate_json_value_and_exit_codes() {
     );
     assert_rc(&out, 5, "--expect multi on single-node");
     let doc = parity_verdict(&out);
-    assert_eq!(doc.at("verdict").str(), Some("RED"));
+    assert_eq!(doc.at("verdict").str(), Some("FAIL"));
     assert!(
         doc.at("reason_codes")
             .strs()
@@ -1183,7 +1183,7 @@ fn one_line(out: &Output) -> String {
 /// The read shapes the scripts capture (broad_search.sh, sweep_bench.sh, fetch_sub_docs.sh, single_serve_up.sh,
 /// run_trial_session.rs): `--active` prints the active id (`_bootstrap` when none); `--assigned-cells <node>` the
 /// comma-separated cells; `--derive sweep|cell-status|config|lockset` one absolute path; `--lockset-precheck --cell`
-/// one JSON object (`status` not_applicable|passed = exit 0, refused = exit 2, `campaign_id`, `cell`, `lockset`,
+/// one JSON object (`status` not_applicable|PASS = exit 0, refused = exit 2, `campaign_id`, `cell`, `lockset`,
 /// `provenance`, `reason`); `--grounding-check` exit 0 without an active campaign and non-zero (the callers' STOP) when
 /// the active campaign has no grounding record; `--lifecycle` JSON `line` + `campaigns`.
 #[test]
@@ -1259,7 +1259,7 @@ fn campaign_init_read_shapes_and_lockset_precheck() {
         r#"{"provenance": "hand-authored"}"#,
     );
     let doc = stdout_json(&c.ok(&["--lockset-precheck", "--cell", "c1"]));
-    assert_eq!(doc.at("status").str(), Some("passed"));
+    assert_eq!(doc.at("status").str(), Some("PASS"));
     assert_eq!(doc.at("provenance").str(), Some("hand-authored"));
     assert_eq!(doc.at("reason"), &Json::Null);
 

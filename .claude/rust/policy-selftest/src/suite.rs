@@ -289,7 +289,7 @@ quantization: fp8
 topology: single
 tensor_parallel_size: 1
 benchmark_mode: lite
-lite_verdict: pass
+lite_verdict: PASS
 entry_path: beta_lite_only_cell
 lite_included: true
 lite_gen_tps_warm: 40.0
@@ -751,9 +751,14 @@ pub fn hint_map_only_promotion(repo: &Path) -> R<()> {
     require(!is_true(&out, "eligible_for_promotion") && has(&out, "HINT_MAP_REQUIRES_LITE_PASS_CERTIFICATE"), || {
         format!("hint_map_only reached promotion without a lite-pass certificate: {}", out.repr())
     })?;
-    let bad_lite = PROMO_LITE_CERTIFICATE.replace("lite_verdict: pass", "lite_verdict: server_failed");
+    let bad_lite = PROMO_LITE_CERTIFICATE.replace("lite_verdict: PASS", "lite_verdict: server_failed");
+    let retired_lite = PROMO_LITE_CERTIFICATE.replace("lite_verdict: PASS", "lite_verdict: pass");
     let full_cert = cert("explore");
-    for (bad, code) in [(bad_lite.as_str(), "CERTIFICATE_LITE_VERDICT_NOT_PASS"), (full_cert.as_str(), "CERTIFICATE_GRADE_MISMATCH")] {
+    for (bad, code) in [
+        (bad_lite.as_str(), "CERTIFICATE_LITE_VERDICT_NOT_PASS"),
+        (retired_lite.as_str(), "CERTIFICATE_LITE_VERDICT_NOT_PASS"),
+        (full_cert.as_str(), "CERTIFICATE_GRADE_MISMATCH"),
+    ] {
         let out = v("PASS", PromoOpts { certificate: Some(bad), task_class: Some("hint_map_only"), drop: drop2, ..Default::default() })?;
         require(!is_true(&out, "eligible_for_promotion") && has(&out, code), || {
             format!("hint_map_only accepted a non-lite-pass certificate (want {code}): {}", out.repr())

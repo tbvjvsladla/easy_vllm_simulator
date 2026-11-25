@@ -2380,11 +2380,11 @@ pub fn cmd_publish_lite_report(ctx: &Ctx, a: &Args) -> R<Exit> {
         if !ok {
             return fail(&format!("{cp}_UNPARSEABLE"), format!("--certificate-src {} is not a recognized flat-scalar certificate", repr(csrc)));
         }
-        if gate::certificate_grade(&fields) != Some("lite") || fields.get("verdict") != Some(gate::LITE_CERT_VERDICT) || fields.get("lite_verdict") != Some("pass") {
+        if gate::certificate_grade(&fields) != Some("lite") || fields.get("verdict") != Some(gate::LITE_CERT_VERDICT) || fields.get("lite_verdict") != Some("PASS") {
             return fail(
                 &format!("{cp}_GRADE_MISMATCH"),
                 format!(
-                    "certificate benchmark_mode={} verdict={} lite_verdict={} -- a map-only topic binds only a lite-grade certificate (lite · not_applicable · pass)",
+                    "certificate benchmark_mode={} verdict={} lite_verdict={} -- a map-only topic binds only a lite-grade certificate (lite · not_applicable · PASS)",
                     repr_opt(fields.get("benchmark_mode")),
                     repr_opt(fields.get("verdict")),
                     repr_opt(fields.get("lite_verdict"))

@@ -258,7 +258,7 @@ pub fn build_lite_yaml(
     out.add(lit!("#   ★ lite 등급 인증서 — 서빙이 실사용 최소 시나리오(cold 1 + warm burst · 동시성 1)에서 **성립**했다는 기록이다."));
     out.add(lit!("#     성능 판정(verdict)이 아니다 · 성능 완료 선언의 근거가 될 수 없다(benchmark_mode=full 만). hint 발행 자격의 근거다."));
     out.add(lit!(
-        "#   발행 = lite_verdict==pass 시만(결정론 publish_benchmark_record.sh · inform-record)."
+        "#   발행 = lite_verdict==PASS 시만(결정론 publish_benchmark_record.sh · inform-record)."
     ));
     out.add(lit!("schema_version: 1"));
     out.add(lit!("record_type: benchmark_certificate"));
@@ -284,7 +284,7 @@ pub fn build_lite_yaml(
     out.add(lit!(""));
     out.add(lit!("# --- 등급(인증서 본문) ---"));
     out.add(lit!("benchmark_mode: lite"));
-    out.add(lit!("lite_verdict: pass"));
+    out.add(lit!("lite_verdict: PASS"));
     out.field("lite_verdict_source", verdict_source);
     let mut entry = lit!("entry_path: ");
     entry.push_py(&display(entry_path));

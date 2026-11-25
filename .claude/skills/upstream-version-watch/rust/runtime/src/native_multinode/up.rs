@@ -201,7 +201,7 @@ impl Obs {
     }
     fn inference_v(&self) -> PyValue {
         if !self.inf_attempted {
-            return dict(vec![("ok", PyValue::Bool(false)), ("verdict", vs("not-attempted"))]);
+            return dict(vec![("ok", PyValue::Bool(false)), ("verdict", vs("not_attempted"))]);
         }
         dict(vec![
             ("chat_content_len", vi(self.chat_len)),

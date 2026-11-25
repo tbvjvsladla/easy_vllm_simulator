@@ -97,7 +97,7 @@ fn arguments_are_ignored_help_included() {
         assert_eq!(output.status.code(), Some(0), "{arguments:?}");
         assert_eq!(
             stdout_of(&output),
-            read_text("normal_stdout.txt"),
+            current_normal_stdout(),
             "{arguments:?}"
         );
         assert!(output.stderr.is_empty(), "{arguments:?}");
@@ -194,7 +194,7 @@ fn a_host_dead_d1_verdict_ends_the_report_with_the_original_type_error() {
     let output = cli(&[], &scripts);
     assert_eq!(output.status.code(), Some(1));
     // The report is printed row by row: everything before the failing D1 row is on standard output, no summary.
-    let normal = read_text("normal_stdout.txt");
+    let normal = current_normal_stdout();
     let d1_row = normal
         .find("PASS E D1 연결거부 픽스처")
         .expect("the D1 row of the normal report");
@@ -342,7 +342,7 @@ fn a_copy_of_the_binary_inside_an_installation_finds_its_scripts() {
     std::fs::copy(CLI, &installed).expect("place binary");
     let output = launch(installed.to_str().expect("path"), &[], None);
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(stdout_of(&output), read_text("normal_stdout.txt"));
+    assert_eq!(stdout_of(&output), current_normal_stdout());
 }
 
 #[test]
@@ -367,7 +367,7 @@ fn install_metrics_double(scripts: &Path, class: &str, message: &str) {
         "{{\"id\":\"python-consumer\",\"encoding\":\"json-values-v1\",\"kind\":\"exception\",\"type\":\"{class}\",\"message\":\"{message}\"}}"
     );
     let script = format!(
-        "#!/bin/bash\nif [ \"$1\" = constants ]; then\ncat <<'JSON'\n{{\"LITE_VERDICTS\":[\"pass\",\"measurement_path_failed\",\"server_failed\"],\"LITE_EXIT\":{{\"pass\":0,\"measurement_path_failed\":6,\"server_failed\":7}}}}\nJSON\nelse\ncat >/dev/null\ncat <<'JSON'\n{record}\nJSON\nfi\n"
+        "#!/bin/bash\nif [ \"$1\" = constants ]; then\ncat <<'JSON'\n{{\"LITE_VERDICTS\":[\"PASS\",\"measurement_path_failed\",\"server_failed\"],\"LITE_EXIT\":{{\"PASS\":0,\"measurement_path_failed\":6,\"server_failed\":7}}}}\nJSON\nelse\ncat >/dev/null\ncat <<'JSON'\n{record}\nJSON\nfi\n"
     );
     std::fs::write(scripts.join("lite_metrics_api.sh"), script).expect("write double");
 }

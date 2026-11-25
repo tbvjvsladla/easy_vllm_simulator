@@ -183,21 +183,41 @@ fn card_precision_follows_python_re_ignorecase_for_unicode_letters() {
     }
 }
 
-/// `crosscheck` of a directory holding only a `config.json` and the given README; returns the `checks` list.
-fn checks_for_readme(readme: &str) -> Vec<PyValue> {
+fn report_for_readme(readme: &str) -> PyValue {
     let dir = Dir::new("readme");
     dir.write("config.json", b"{}")
         .write("README.md", readme.as_bytes());
-    let report = value_of(&ask(
+    value_of(&ask(
         "crosscheck_model_card.crosscheck",
         vec![dir.path()],
         vec![],
         None,
-    ));
+    ))
+}
+
+fn checks_for_readme(readme: &str) -> Vec<PyValue> {
+    let report = report_for_readme(readme);
     match member(&report, "checks") {
         PyValue::List(items) => items.clone(),
         other => panic!("{}", other.repr()),
     }
+}
+
+#[test]
+fn informational_model_card_checks_emit_info_and_keep_the_skip_reason() {
+    let report = report_for_readme("");
+    assert_eq!(member(&report, "verdict"), &text("OK"));
+    let PyValue::List(checks) = member(&report, "checks") else {
+        panic!("expected a list of checks");
+    };
+    let names = ["precision", "special_deps", "context", "arch", "reasoning", "external_vram"];
+    assert_eq!(checks.len(), names.len());
+    for (check, name) in checks.iter().zip(names) {
+        assert_eq!(member(check, "name"), &text(name));
+        assert_eq!(member(check, "verdict"), &text("INFO"), "{name}");
+    }
+    let rendered = recipe_runtime::model_card::human(&report).unwrap().to_utf8().unwrap();
+    assert!(rendered.lines().any(|line| line.trim() == "· external_vram: hf_repo_id 미지정 — 외부 이중검증 스킵"), "{rendered}");
 }
 
 #[test]

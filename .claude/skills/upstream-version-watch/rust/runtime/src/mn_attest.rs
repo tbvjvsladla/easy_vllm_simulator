@@ -359,11 +359,11 @@ pub fn serve_proof(a: &[String]) -> i32 {
     }
     let (out, config, ready, http, verdict, evidence, clen, colen, rlen, fr, image, mc, att) =
         (&a[0], &a[1], &a[2], &a[3], &a[4], &a[5], &a[6], &a[7], &a[8], &a[9], &a[10], &a[11], &a[12]);
-    let content_len = if verdict == "not-attempted" {
+    let content_len = if verdict == "not_attempted" {
         PyValue::None
-    } else if verdict == "pass" && evidence == "chat.content" {
+    } else if verdict == "PASS" && evidence == "chat.content" {
         num(clen)
-    } else if verdict == "pass" && evidence == "v1.completions" {
+    } else if verdict == "PASS" && evidence == "v1.completions" {
         num(colen)
     } else {
         PyValue::int(0)

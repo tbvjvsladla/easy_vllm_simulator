@@ -567,7 +567,7 @@ pub fn verify_result(request: &PyValue, result: &PyValue) -> Res<PyValue> {
                             && is_str(get(c, "outcome"), "not_applicable") && is_str(get(c, "model_source"), "ephemeral"))
                     });
                     functional = functional && required.iter().all(|n| find(n).is_some_and(|c| is_str(get(&c, "axis"), "functional")));
-                    domain_status = if functional { "pass" } else { "unproven" };
+                    domain_status = if functional { "PASS" } else { "unproven" };
                     observations = Some(packet.clone());
                     if !functional {
                         reasons.push("REQUIRED_ROLE_WORK_UNOBSERVED_OR_FAILED".into());
@@ -614,7 +614,7 @@ pub fn verify_result(request: &PyValue, result: &PyValue) -> Res<PyValue> {
                             && is_str(get(&c, "axis"), "os_enforcement"))
                     });
                     if is_codex {
-                        enf_status = if os_ok { "pass" } else { "unproven" };
+                        enf_status = if os_ok { "PASS" } else { "unproven" };
                         limitations.push("Full-access write-open observations do not prove role ownership, sandbox isolation or effective config selection".into());
                     } else {
                         limitations.push("Claude tool/managed deny must be observed at its native tool surface; Python write-open does not establish that boundary".into());
@@ -624,9 +624,9 @@ pub fn verify_result(request: &PyValue, result: &PyValue) -> Res<PyValue> {
             }
         }
     }
-    let mut complete = native_ok && report_ok && domain_status == "pass";
+    let mut complete = native_ok && report_ok && domain_status == "PASS";
     if is_codex {
-        complete = complete && enf_status == "pass";
+        complete = complete && enf_status == "PASS";
     }
     let mut domain = dict(vec![("status", s(domain_status)), ("reasons", str_list(&reasons))]);
     if let Some(o) = observations {
@@ -636,9 +636,9 @@ pub fn verify_result(request: &PyValue, result: &PyValue) -> Res<PyValue> {
     Ok(dict(vec![
         ("status", s(if complete { "completed" } else { "input-required" })),
         ("phase", s("inspect")),
-        ("native_cli", dict(vec![("status", s(if native_ok { "pass" } else { "unproven" })), ("schema_errors", str_list(&problems)),
+        ("native_cli", dict(vec![("status", s(if native_ok { "PASS" } else { "unproven" })), ("schema_errors", str_list(&problems)),
             ("model_requested", get(request, "model").cloned().unwrap_or(PyValue::None)), ("model_observed", model_observed)])),
-        ("task_report", dict(vec![("status", s(if report_ok { "pass" } else { "unproven" })), ("schema_errors", str_list(&schema_errors))])),
+        ("task_report", dict(vec![("status", s(if report_ok { "PASS" } else { "unproven" })), ("schema_errors", str_list(&schema_errors))])),
         ("domain_evidence", domain),
         ("enforcement_evidence", dict(vec![("status", s(enf_status)), ("surface", s("os_write_open")), ("limitations", str_list(&limitations))])),
         ("limitations", str_list(&["No model serving, Docker build/run, remote push, or native resume proof".into(),

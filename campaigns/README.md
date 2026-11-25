@@ -146,7 +146,7 @@ campaigns writer(`--phase-set`·`--cell-set`·`--evidence-add`)는 **no-op** 이
   (2026-09-14 · 단계 ②): lockset `batch` ↔ 서빙 yaml `max-num-seqs`(sweep `coordinates.max_num_seqs`) · lockset
   `kv_cache_memory_bytes` ↔ 서빙 클램프(sweep `capacity.kv_cache_memory_bytes`) · 손레버 batch ↔ explorer 재계산
   (`batch_hand_lever` — lockset `batch_derivation.derived_batch_would_be`). lockset 쪽이 비었는데(null = "아직 정하지
-  않았다") 서빙이 수를 실으면 `declared=null`·`declared_state=undetermined` **불일치**로 적고(손값이 lockset 밖에서 들어온
+  않았다") 서빙이 수를 실으면 `declared=null`·`declared_state=UNDETERMINED` **불일치**로 적고(손값이 lockset 밖에서 들어온
   F1 형태), 양쪽 다 비었을 때만 **대조 불가**로 적는다. 대조 수단이 없는 노브가 생기면
   `provenance.pending_knobs[]` 에 이름으로 남는다(지금은 비어 있다) — 목록에 없는 노브를 "일치"로 읽지 않는다.
   메인 인스턴스에 회수 편입된 서브 배정 셀은 `provenance.observability=not_observable` 이다(부재가 아니라 관측 불가 — 메인은 서브 인스턴스를 읽지 않는다).

@@ -172,7 +172,7 @@ fn lockset_precheck_names_the_verdict_on_one_line() {
     put(&root, "campaigns/camp-a/cells/c1/lockset.json", "{\"provenance\": \"hand-authored\"}");
     let (status, out, _) = call(&root, &["--lockset-precheck", "--cell", "c1"]);
     assert_eq!(status, Some(0));
-    assert!(out.contains("\"status\": \"passed\"") && out.contains("\"provenance\": \"hand-authored\""), "{out}");
+    assert!(out.contains("\"status\": \"PASS\"") && out.contains("\"provenance\": \"hand-authored\""), "{out}");
 }
 
 #[test]

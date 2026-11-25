@@ -559,7 +559,7 @@ pub fn _serve_proof_ok(sp: &J, cell: &str, image_tag: Option<&str>) -> HR<(bool,
     if sp["config"].as_str() != Some(cell) || ps(&http) != "200" || sp["ready"] == J::Bool(false) {
         return Ok((false, why));
     }
-    if verdict != "pass" || len_key.is_none() || n.unwrap_or(0) < 1 {
+    if verdict != "PASS" || len_key.is_none() || n.unwrap_or(0) < 1 {
         return Ok((false, why));
     }
     if !ps_or(&sp["provenance"]).starts_with("measured") {

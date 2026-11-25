@@ -956,7 +956,7 @@ fn fx_lite_cell(root: &Path, repo: &Path, fx: &J, with_report_pointer: bool) -> 
         ("bench_warm_json", J::from(ps(&warm))),
         ("bench_cold_json", J::from(ps(&cold))),
         ("engine_log", J::from(ps(&elog))),
-        ("lite_verdict", J::from("pass")),
+        ("lite_verdict", J::from("PASS")),
         ("lite_exit", J::from(0i64)),
         ("lite_verdict_source", J::from("selftest fixture(lite_bench 판정 결과 모양)")),
         ("nodes", J::List(vec![node])),

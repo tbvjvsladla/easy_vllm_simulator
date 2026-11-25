@@ -910,12 +910,13 @@ impl Program<'_, '_> {
 
     /// G: a lite result that does not pass keeps the run out of GuideLLM (lite ⊂ full).
     fn lite_gate(&mut self) -> Outcome {
-        let cases: [(&str, &str, i64, i64); 5] = [
+        let cases: [(&str, &str, i64, i64); 6] = [
             ("mpf", "measurement_path_failed", 6, 6),
             ("srv", "server_failed", 7, 7),
             ("abs", "absent", 0, 6),
-            ("unk", "pass", 9, 6),
+            ("unk", "PASS", 9, 6),
             ("voc", "ok", 0, 6),
+            ("old", "pass", 0, 6),
         ];
         for (tag, verdict, shim_rc, want) in cases {
             self.sb.reset_calls()?;
@@ -1083,7 +1084,7 @@ impl Program<'_, '_> {
             && !out.contains("benchmark_mode: full")
             && out.contains("benchmark_mode: lite")
             && out.contains("verdict: not_applicable")
-            && out.contains("lite_verdict: pass")
+            && out.contains("lite_verdict: PASS")
             && out.contains("entry_path: gamma_demoted_lite");
         self.ck(
             "F3★ 강등 셀(판정 기록 lite)에는 PASS 여도 full 인증서를 내지 않고 lite 등급 인증서(γ)를 낸다",

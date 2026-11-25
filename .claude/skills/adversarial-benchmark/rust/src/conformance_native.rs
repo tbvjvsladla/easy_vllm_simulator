@@ -314,7 +314,7 @@ pub fn native_lite_certificate_gates(context: &Context) -> Result<bool, Raised> 
         PyValue::Dict(map) => map.get_mut("lite"),
         _ => None,
     } {
-        lite.set("lite_verdict", PyValue::str("pass"));
+        lite.set("lite_verdict", PyValue::str("PASS"));
     }
     write_json(&sweep_index, &index)?;
     let gamma_published = run(&gamma_arguments)?;

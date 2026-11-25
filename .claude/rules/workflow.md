@@ -14,7 +14,7 @@
 | S2.5 sync | `upstream-version-watch` | manifest·렌더 산출물 | 검증된 메인→서브 배달 | dry-run→apply·checksum | `sync_to_sub.sh`(어느 평면이 열리는지는 특화헌법) |
 | S3 smoke | upstream + recipe | 렌더 산출물·모델·HW | 기능 스모크·분류·risk memo | 아래 HITL ③ | `classify_failure.sh`·owner reference |
 | S4 commit | 사람 + upstream | S3 PASS 증거 | 로컬 last-good·문서·선택적 전파 | 최종 HITL ④ | `policy:LAST_GOOD_ROLLBACK_ANCHOR` |
-| benchmark | `adversarial-benchmark` | 성공 recipe·manifest | lite 판정(pass→lite 등급 인증서 가능) 또는 full report/certificate | lite = full 의 진입 게이트 · full 수동 게이트 | lite exit 6/7 → §실패 라우팅 · 해당 skill references/scripts |
+| benchmark | `adversarial-benchmark` | 성공 recipe·manifest | lite 판정(PASS→lite 등급 인증서 가능) 또는 full report/certificate | lite = full 의 진입 게이트 · full 수동 게이트 | lite exit 6/7 → §실패 라우팅 · 해당 skill references/scripts |
 | docs | `wiki-desk` + publisher | plan/raw/narrative | 규약 문서·evidence record | `.claude/rules/docs.md` | publisher stable rejection |
 
 스킬 의존순서는 `terraforming_node` → `upstream-version-watch` → `vllm-recipe-explorer` → `adversarial-benchmark`; `wiki-desk`는 discovery/failure/publication sidecar이며 상태를 전이하지 않는다.

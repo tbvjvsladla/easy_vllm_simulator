@@ -25,7 +25,7 @@ use crate::classify_cell::{bench_mode_kind, read_bench_mode_record};
 use crate::cli::{on_large_stack, Streams};
 use crate::guidellm::Failure;
 use crate::json_stream::{dump_indented, open_for_writing, write_text_once, FileSink};
-use crate::lite_metrics::{build as build_lite_metrics, read_lite_verdict};
+use crate::lite_metrics::{build as build_lite_metrics, read_lite_verdict, LiteVerdict};
 use crate::ospath;
 use crate::pydyn::as_get_target;
 use crate::pyfs;
@@ -672,14 +672,14 @@ fn publish_lite_only(run: &mut Run, lite_raw: &PyStr, options: &PublishOptions) 
         &PyValue::str("lite-raw-json"),
         &mut run.diagnostics,
     )?;
-    let passed = read_lite_verdict(&raw).is_some_and(|verdict| verdict.label() == "pass");
+    let passed = read_lite_verdict(&raw) == Some(LiteVerdict::Pass);
     if !passed {
         let shown = match raw.peel() {
             PyValue::Dict(map) => map.get("lite_verdict").cloned().unwrap_or(PyValue::None),
             _ => PyValue::None,
         };
         run.warn(&format!(
-            "[publish_record] lite_verdict={} ≠ pass → lite 인증서 미발행(lite 불통과·판정 부재는 인증서를 열지 않는다)\n",
+            "[publish_record] lite_verdict={} ≠ PASS → lite 인증서 미발행(lite 불통과·판정 부재는 인증서를 열지 않는다)\n",
             shown.repr()
         ));
         return Ok(3);
@@ -804,9 +804,9 @@ fn publish_demoted_lite(
         .get("lite_verdict")
         .cloned()
         .unwrap_or(PyValue::None);
-    if !matches!(verdict.peel(), PyValue::Str(text) if text.equals("pass")) {
+    if !matches!(verdict.peel(), PyValue::Str(text) if text.equals(LiteVerdict::Pass.label())) {
         run.warn(&format!(
-            "[publish_record] 강등 셀이지만 lite 판정={} ≠ pass → lite 인증서 미발행\n",
+            "[publish_record] 강등 셀이지만 lite 판정={} ≠ PASS → lite 인증서 미발행\n",
             verdict.repr()
         ));
         return Ok(None);

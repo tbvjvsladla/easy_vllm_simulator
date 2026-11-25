@@ -380,7 +380,7 @@ fn run_cases(
     let verdict = get_object(&record, "cell_provenance")?;
     checks.check(
         "E 스윕 셀 기록에 precheck 판정이 남는다",
-        is_text(&get(&verdict, "status")?, "passed")
+        is_text(&get(&verdict, "status")?, "PASS")
             && is_text(&get(&verdict, "provenance")?, "hand-authored"),
         &detail_json_ascii(&verdict)?,
     )?;
@@ -559,7 +559,7 @@ fn run_cases(
     checks.check(
         "L 음성대조: 같은 조건에서 표시가 있으면 통과하고 판정 캠페인은 상태 파일의 캠페인이다",
         run.status == 0
-            && is_text(&get(&verdict, "status")?, "passed")
+            && is_text(&get(&verdict, "status")?, "PASS")
             && is_text(&get(&verdict, "campaign_id")?, CAMPAIGN),
         &format!(
             "rc={} {} {}",

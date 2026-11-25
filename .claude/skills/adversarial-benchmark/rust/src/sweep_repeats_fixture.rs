@@ -127,7 +127,7 @@ echo "$CONFIG lite" >> "$ROOT/SHIM_CALLS"
 cat > "$OUT/lite_warm_$CONFIG.json" <<JSON
 {"completed": 3, "failed": 0, "median_tpot_ms": 25.0, "spec_decode_acceptance_length": 2.0, "_shim": "selftest"}
 JSON
-# SHIM_PLAN.lite = {"verdict": <lite_verdict 또는 "absent">, "rc": <종료코드>} — lite 게이트 시험용(기본 pass · rc 0).
+# SHIM_PLAN.lite = {"verdict": <lite_verdict 또는 "absent">, "rc": <종료코드>} — lite 게이트 시험용(기본 PASS · rc 0).
 { read -r LV; read -r LRC; } < <("$ROOT/.claude/skills/adversarial-benchmark/rust/target/release/selftest_load_shim" lite-plan)
 if [ "$LV" = "absent" ]; then
   rm -f "$OUT/lite_raw_$CONFIG.json"

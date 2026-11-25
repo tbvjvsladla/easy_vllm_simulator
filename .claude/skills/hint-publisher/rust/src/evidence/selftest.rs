@@ -830,7 +830,7 @@ fn st_main2(c: &mut Ck, repo: &Path, td: &Path, ev: &J, fx: &J, dk: Dk, tag: &st
     c.ck("★스윕 미바인딩 → 자격 관측 불가 차단", _code(qualification(&ev3))?.as_deref() == Some("HINT_QUALIFICATION_UNOBSERVED"));
     let spp = repo.join("output/multi/benchlog/serve_proof_c1-a.json");
     let sp_base = jd! {"schema_version" => 1, "kind" => "multinode_serve_proof", "config" => "c1-a", "topology" => "multi", "ready" => true,
-        "health_http" => 200, "inference_verdict" => "pass", "evidence" => "chat.content", "content_len" => 12,
+        "health_http" => 200, "inference_verdict" => "PASS", "evidence" => "chat.content", "content_len" => 12,
         "completion_text_len" => J::Null, "image_tag" => "fixture:0.9.0-source", "provenance" => "measured(multinode_serve_smoke)"};
     wj(&spp, &sp_base)?;
     c.ck("serve_proof 가 1순위 자격", eqs(&qualification(&fc(repo, "c1-a", None, Some(dk))?)?["method"], "serve_proof"));
@@ -882,9 +882,10 @@ fn st_main2(c: &mut Ck, repo: &Path, td: &Path, ev: &J, fx: &J, dk: Dk, tag: &st
     c.ck("★native cleanup signal 없음 차단", _code(fc(repo, "c1-a", None, Some(dk)))?.as_deref() == Some("HINT_NATIVE_EVIDENCE_MISSING"));
     wj(&spp, &sp_base)?;
     let patches: Vec<(J, &str)> = vec![
-        (jd! {"inference_verdict" => "fail", "evidence" => J::Null, "content_len" => 0}, "빈 응답 fail"),
+        (jd! {"inference_verdict" => "FAIL", "evidence" => J::Null, "content_len" => 0}, "빈 응답 FAIL"),
         (jd! {"inference_verdict" => "relaxed-reasoning-only", "evidence" => "chat.reasoning(relaxed)", "content_len" => 0, "reasoning_len" => 40}, "완화 PASS(reasoning-only)"),
-        (jd! {"inference_verdict" => "not-attempted", "ready" => false, "health_http" => J::Null, "evidence" => J::Null, "content_len" => J::Null}, "READY 미도달"),
+        (jd! {"inference_verdict" => "not_attempted", "ready" => false, "health_http" => J::Null, "evidence" => J::Null, "content_len" => J::Null}, "READY 미도달"),
+        (jd! {"inference_verdict" => "pass"}, "옛 철자 pass 의 serve_proof(다시 만들어야 하는 기록)"),
         (jd! {"image_tag" => "fixture:0.8.0-source"}, "다른 이미지 태그의 스모크"),
         (jd! {"inference_verdict" => "passed-somehow"}, "모르는 판정어"),
     ];
@@ -1036,7 +1037,7 @@ fn st_main3(c: &mut Ck, repo: &Path, td: &Path, fx: &J, dk: Dk, idx: &J) -> HR<(
     let lite_cert_rel = "docs/benchmark/benchmark_26010214_fixture-model-nvfp4_GB10_0.9.0.yaml";
     wr0(&repo.join(lite_cert_rel), "schema_version: 1\nrecord_type: benchmark_certificate\nverdict: not_applicable\n\
         model: fixture-model-nvfp4\ngpu_model: NVIDIA GB10\nvllm_version: 0.9.0\nquantization: N/A\n\
-        topology: multi\ntensor_parallel_size: 2\nbenchmark_mode: lite\nlite_verdict: pass\n\
+        topology: multi\ntensor_parallel_size: 2\nbenchmark_mode: lite\nlite_verdict: PASS\n\
         entry_path: beta_lite_only_cell\nlite_included: true\nlite_gen_tps_warm: 9.0\n\
         measured_utc: \"2026-01-02T14:00:00Z\"\nmeasured_node: sub\n")?;
     pm(&mut ptrs, &["pointers"]).push(jd! {"kind" => "certificate", "path" => lite_cert_rel, "cell_id" => "c1-b", "node_id" => "sub"});
@@ -1092,7 +1093,7 @@ fn st_main3(c: &mut Ck, repo: &Path, td: &Path, fx: &J, dk: Dk, idx: &J) -> HR<(
     let cert_d = "docs/benchmark/benchmark_26010310_fixture-model-nvfp4_GB10_0.9.0.yaml";
     wr0(&repo.join(cert_d), &format!("schema_version: 1\nrecord_type: benchmark_certificate\nverdict: not_applicable\n\
         model: fixture-model-nvfp4\ngpu_model: NVIDIA GB10\nvllm_version: 0.9.0\nquantization: N/A\n\
-        topology: multi\ntensor_parallel_size: 2\nbenchmark_mode: lite\nlite_verdict: pass\n\
+        topology: multi\ntensor_parallel_size: 2\nbenchmark_mode: lite\nlite_verdict: PASS\n\
         entry_path: gamma_demoted_lite\nlite_included: true\nlite_gen_tps_warm: 10.0\n\
         measured_utc: \"{d_utc}\"\nmeasured_node: cluster\n"))?;
     pm(&mut ptrs, &["pointers"]).push(jd! {"kind" => "certificate", "path" => cert_d, "cell_id" => "c1-d", "node_id" => "cluster"});
@@ -1509,7 +1510,7 @@ fn _selftest_round2(c: &mut Ck, repo: &Path, td: &Path, ev: &J, ident: &J) -> HR
     let skill = repo.join(".claude/skills/adversarial-benchmark/SKILL.md");
     wr(&skill, "- **full bench 의 정의** — **`full = lite ∪ GuideLLM × 반복 ≥3`**\n")?;
     let mut sw_skill = ev["sweep"].clone();
-    sw_skill.set("index", rep(&ev["sweep"]["index"], &[("lite", jd! {"lite_verdict" => "pass"})]));
+    sw_skill.set("index", rep(&ev["sweep"]["index"], &[("lite", jd! {"lite_verdict" => "PASS"})]));
     sw_skill.set("levels", jl![jd! {"level" => 1, "measured" => jd! {"repeats_completed" => 3}}, jd! {"level" => 2, "measured" => jd! {"repeats_completed" => 3}}]);
     let ev_skill = rep(ev, &[("certificate", rep(&cert, &[("bench_tool", J::from("guidellm"))])), ("sweep", sw_skill.clone())]);
     let fallback = bench_definition(repo, &ev_skill)?;

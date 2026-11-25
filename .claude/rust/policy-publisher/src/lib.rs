@@ -139,7 +139,7 @@ fn subs() -> Vec<cli::Sub> {
                 h(
                     "--certificate-src",
                     false,
-                    "같은 측정의 lite 등급 인증서(benchmark_mode: lite · verdict: not_applicable · lite_verdict: pass) — hint 발행 \
+                    "같은 측정의 lite 등급 인증서(benchmark_mode: lite · verdict: not_applicable · lite_verdict: PASS) — hint 발행 \
                      자격의 근거(2026-09-29 plan_26092923)",
                 ),
             ],

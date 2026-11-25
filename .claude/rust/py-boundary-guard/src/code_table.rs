@@ -456,6 +456,26 @@ fn file_name(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_string()
 }
 
+/// The arguments of one `grep` command: the text up to the first `|`, `;` or `&` outside quotes (a backslash escapes
+/// the next character), so a later command on the same line (`grep -q x f || fail=1`) is not read as its pattern.
+fn grep_arguments(rest: &str) -> &str {
+    let (mut single, mut double, mut escaped) = (false, false, false);
+    for (i, c) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' if !single => escaped = true,
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '|' | ';' | '&' if !single && !double => return &rest[..i],
+            _ => {}
+        }
+    }
+    rest
+}
+
 /// A retired value left in a shell `case` pattern or `grep` argument of its owner.
 fn retired_in_patterns(text: &str, value: &str) -> Vec<usize> {
     let word = |s: &str| s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).any(|w| w == value);
@@ -467,7 +487,7 @@ fn retired_in_patterns(text: &str, value: &str) -> Vec<usize> {
         }
         let pattern = line.split_once(')').filter(|(head, _)| !head.contains('(') && !head.contains(' ') || head.contains('|')).map(|(head, _)| head);
         let in_case = pattern.is_some_and(|head| head.split('|').any(|alt| alt.trim().trim_matches(|c| c == '"' || c == '\'') == value));
-        let in_grep = line.split_once("grep ").is_some_and(|(_, rest)| word(rest));
+        let in_grep = line.split_once("grep ").is_some_and(|(_, rest)| word(grep_arguments(rest)));
         if in_case || in_grep {
             hits.push(no + 1);
         }

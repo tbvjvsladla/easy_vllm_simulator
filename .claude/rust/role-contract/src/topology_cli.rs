@@ -70,7 +70,7 @@ fn command() -> clap::Command {
                     Arg::new("expect")
                         .long("expect")
                         .value_parser(PossibleValuesParser::new(["single", "multi"]))
-                        .help("호출부가 기대하는 토폴로지(어긋나면 RED)"),
+                        .help("호출부가 기대하는 토폴로지(어긋나면 FAIL)"),
                 )
                 .arg(
                     Arg::new("format")

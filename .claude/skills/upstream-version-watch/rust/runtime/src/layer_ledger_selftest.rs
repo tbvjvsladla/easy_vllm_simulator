@@ -359,16 +359,16 @@ fn fixtures(td: &Path, real_sync: &Path) -> R {
     let conf = sp_(&wt, "single-node", Some("multi-node"), mref())?;
     ck("★음성: 출처마다 다른 같은 entry_id → ledger-conflict", st(&conf, "status") == "ledger-conflict", &conf)?;
     let dconf = dv_(&wt, "single-node", Some("multi-node"), mref())?;
-    ck("★음성: 원장 충돌이면 갈라짐 판정은 unjudged(basis=ledger-integrity) -- blob 조상으로 접지 않는다", st(&dconf, "status") == "unjudged" && st(&dconf, "basis") == "ledger-integrity" && is_none(&dconf, "diverged"), &dconf)?;
+    ck("★음성: 원장 충돌이면 갈라짐 판정은 UNDETERMINED(basis=ledger-integrity) -- blob 조상으로 접지 않는다", st(&dconf, "status") == "UNDETERMINED" && st(&dconf, "basis") == "ledger-integrity" && is_none(&dconf, "diverged"), &dconf)?;
     std::fs::remove_file(wt.join(LEDGER_REL)).map_err(|e| e.to_string())?;
     let nosuch = || vec!["no-such-ref".to_string()];
     let unres = sp_(&wt, "single-node", Some("multi-node"), nosuch())?;
     ck("★음성: 풀리지 않는 ledger-ref → ledger-unreadable(빈 원장으로 접지 않는다)", st(&unres, "status") == "ledger-unreadable", &unres)?;
     let dunres = dv_(&wt, "single-node", Some("multi-node"), nosuch())?;
-    ck("★음성: 못 읽는 원장이면 갈라짐 판정은 unjudged(basis=ledger-integrity)", st(&dunres, "status") == "unjudged" && st(&dunres, "basis") == "ledger-integrity", &dunres)?;
+    ck("★음성: 못 읽는 원장이면 갈라짐 판정은 UNDETERMINED(basis=ledger-integrity)", st(&dunres, "status") == "UNDETERMINED" && st(&dunres, "basis") == "ledger-integrity", &dunres)?;
     fx.write(&wt, LEDGER_REL, "{\"entries\": [ {\"entry_id\"")?;
     let dbroken = dv_(&wt, "single-node", Some("multi-node"), mref())?;
-    ck("★음성: 깨진 JSON 원장이면 갈라짐 판정은 unjudged", st(&dbroken, "status") == "unjudged", &dbroken)?;
+    ck("★음성: 깨진 JSON 원장이면 갈라짐 판정은 UNDETERMINED", st(&dbroken, "status") == "UNDETERMINED", &dbroken)?;
     std::fs::remove_file(wt.join(LEDGER_REL)).map_err(|e| e.to_string())?;
 
     // blob ancestry

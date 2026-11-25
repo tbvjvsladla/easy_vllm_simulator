@@ -2248,10 +2248,10 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                             format!("lite certificate verdict={} (must be {} — verdict 칸은 full 루브릭 전용)", opt_repr(cert_verdict), repr(LITE_CERT_VERDICT)),
                         ));
                     }
-                    if cf.get("lite_verdict") != Some("pass") {
+                    if cf.get("lite_verdict") != Some("PASS") {
                         lite_problems.push((
                             "CERTIFICATE_LITE_VERDICT_NOT_PASS",
-                            format!("lite certificate lite_verdict={} (must be 'pass' — lite 불통과는 인증서를 열지 않는다)", opt_repr(cf.get("lite_verdict"))),
+                            format!("lite certificate lite_verdict={} (must be 'PASS' — lite 불통과는 인증서를 열지 않는다)", opt_repr(cf.get("lite_verdict"))),
                         ));
                     }
                     if task_class != "hint_map_only" {
@@ -2673,7 +2673,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
             if !lite_cert_ok {
                 rs.add(
                     "HINT_MAP_REQUIRES_LITE_PASS_CERTIFICATE",
-                    "hint_map_only 발행 자격은 lite 등급 인증서(benchmark_mode: lite · verdict: not_applicable · lite_verdict: pass)가 연다 — evidence.certificate 가 없거나 lite 등급이 아니다. lite_bench.sh --publish-report(β) 또는 강등 셀 판정(γ)이 발행하고 evidence_publisher.sh publish-lite-report --certificate-src 로 바인딩한다.",
+                    "hint_map_only 발행 자격은 lite 등급 인증서(benchmark_mode: lite · verdict: not_applicable · lite_verdict: PASS)가 연다 — evidence.certificate 가 없거나 lite 등급이 아니다. lite_bench.sh --publish-report(β) 또는 강등 셀 판정(γ)이 발행하고 evidence_publisher.sh publish-lite-report --certificate-src 로 바인딩한다.",
                 );
             } else {
                 eligible = true;

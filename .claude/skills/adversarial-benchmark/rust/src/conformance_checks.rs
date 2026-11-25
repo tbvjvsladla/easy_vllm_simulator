@@ -453,7 +453,7 @@ fn lite_verdict_checks(context: &Context, report: &mut Report) -> Result<(), Rai
     let lite = LiteMetrics::beside_adapter(context);
     let bindings = lite.load(context.modules())?;
 
-    let expected_vocabulary = ["pass", "measurement_path_failed", "server_failed"];
+    let expected_vocabulary = ["PASS", "measurement_path_failed", "server_failed"];
     let vocabulary_matches = bindings.verdicts.len() == expected_vocabulary.len()
         && bindings
             .verdicts
@@ -461,12 +461,12 @@ fn lite_verdict_checks(context: &Context, report: &mut Report) -> Result<(), Rai
             .zip(expected_vocabulary)
             .all(|(own, expected)| equals_text(own, expected));
     let expected_exit = object([
-        ("pass", PyValue::int(0)),
+        ("PASS", PyValue::int(0)),
         ("measurement_path_failed", PyValue::int(6)),
         ("server_failed", PyValue::int(7)),
     ]);
     report.check(
-        "E 판정 어휘·종료코드 = pass 0 · measurement_path_failed 6 · server_failed 7",
+        "E 판정 어휘·종료코드 = PASS 0 · measurement_path_failed 6 · server_failed 7",
         vocabulary_matches && py_equals(&bindings.exit, &expected_exit),
         "",
     );
@@ -475,8 +475,8 @@ fn lite_verdict_checks(context: &Context, report: &mut Report) -> Result<(), Rai
         && is_none(&lite.read_lite_verdict(&empty_object())?)
         && is_none(&lite.read_lite_verdict(&object([("lite_verdict", PyValue::str("ok"))]))?)
         && equals_text(
-            &lite.read_lite_verdict(&object([("lite_verdict", PyValue::str("pass"))]))?,
-            "pass",
+            &lite.read_lite_verdict(&object([("lite_verdict", PyValue::str("PASS"))]))?,
+            "PASS",
         );
     report.check(
         "E 판정 읽기 규칙: 부재·어휘 밖 = None(호출부는 불통과로 읽는다)",

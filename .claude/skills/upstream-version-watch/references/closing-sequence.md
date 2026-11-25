@@ -67,7 +67,7 @@ hint 태그의 로컬 오브젝트 부재면 그 원격의 fetch 명령을 안�
   적 없음), 대상이 출발 이력의 더 새 판본을 든 뒤 옛 판본(또는 삭제)으로 되돌렸으면 갈라짐이다. "언제부터" 를
   모르는 **약한 판정**이라 clean 줄에 그렇게 적는다. 판정 근거는 `basis` 로 드러난다.
 - **원장 무결성이 깨졌으면 판정하지 않는다.** 같은 entry_id 다른 내용(`ledger-conflict`)·못 읽는 원장·풀리지 않는
-  ref(`ledger-unreadable`)는 `unjudged`(basis=`ledger-integrity`) → `COMMON_LAYER_UNJUDGED` 로 멈춘다. 약한 판정으로
+  ref(`ledger-unreadable`)는 `UNDETERMINED`(basis=`ledger-integrity`) → `COMMON_LAYER_UNJUDGED` 로 멈춘다. 약한 판정으로
   접지 않는다. 출발 브랜치에 판정기 자체가 없을 때(도입 이전 브랜치)도 같은 코드로 멈춘다.
 - **판정기도 정본 판본이어야 한다.** ⑤ 는 `sync_branches.sh` 와 함께 판정기(`layer_ledger.sh` + `rust/runtime/src/layer_ledger.rs`)를 워크트리로 먼저
   당긴다 — 대상의 옛 판정기로 판정하지 않는다(`LEDGER_JUDGE_STALE`).

@@ -1091,7 +1091,7 @@ pub fn crosscheck(
     } else {
         PyValue::List(Vec::new())
     };
-    let mut verdict = "info";
+    let mut verdict = "INFO";
     let mut note = PyStr::default();
     let table_row = cp("table_row");
     let card_says_mixed = cp("mixed_note").is_truthy()
@@ -1201,7 +1201,7 @@ pub fn crosscheck(
         ("name", PyValue::str("special_deps")),
         (
             "verdict",
-            PyValue::str(if any_flagged { "WARN" } else { "info" }),
+            PyValue::str(if any_flagged { "WARN" } else { "INFO" }),
         ),
         ("flagged", PyValue::List(flagged)),
     ]));
@@ -1220,7 +1220,7 @@ pub fn crosscheck(
         ("name", PyValue::str("context")),
         ("config_max_position_embeddings", mpe),
         ("card", card_ctx),
-        ("verdict", PyValue::str("info")),
+        ("verdict", PyValue::str("INFO")),
     ]));
     let card_lower = lower(&card);
     let mut card_keywords: Vec<PyStr> = Vec::new();
@@ -1258,7 +1258,7 @@ pub fn crosscheck(
                     .collect(),
             ),
         ),
-        ("verdict", PyValue::str("info")),
+        ("verdict", PyValue::str("INFO")),
     ]));
     let is_reasoning = !card.is_empty() && mentions_reasoning(&card);
     if is_reasoning {
@@ -1266,7 +1266,7 @@ pub fn crosscheck(
     }
     checks.push(check(vec![
         ("name", PyValue::str("reasoning")),
-        ("verdict", PyValue::str("info")),
+        ("verdict", PyValue::str("INFO")),
         ("is_reasoning", flag(is_reasoning)),
     ]));
 
@@ -1313,7 +1313,7 @@ pub fn crosscheck(
     } else {
         checks.push(check(vec![
             ("name", PyValue::str("external_vram")),
-            ("verdict", PyValue::str("info")),
+            ("verdict", PyValue::str("INFO")),
             (
                 "reason",
                 PyValue::str("hf_repo_id 미지정 — 외부 이중검증 스킵"),
@@ -1479,7 +1479,7 @@ pub fn human(report: &PyValue) -> Res<PyStr> {
                     .done(),
             );
         } else if name_is("external_vram") {
-            let info = matches!(verdict.peel(), PyValue::Str(text) if text.equals("info"));
+            let info = matches!(verdict.peel(), PyValue::Str(text) if text.equals("INFO"));
             let reason = dict_get_value(&entry, "reason")?;
             if info && reason.is_truthy() {
                 lines.push(

@@ -29,6 +29,10 @@ pub fn read_text(name: &str) -> String {
     std::fs::read_to_string(data(name)).unwrap_or_else(|e| panic!("NOT_RUN: {name}: {e}"))
 }
 
+pub fn current_normal_stdout() -> String {
+    read_text("normal_stdout.txt").replacen("E 판정 어휘·종료코드 = pass 0", "E 판정 어휘·종료코드 = PASS 0", 1)
+}
+
 pub fn list(value: PyValue) -> Vec<PyValue> {
     match value {
         PyValue::List(items) => items,

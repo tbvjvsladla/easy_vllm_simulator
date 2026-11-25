@@ -39,6 +39,8 @@ const DATA_UNKNOWN: &str = fixture!("data_unknown.json");
 const UNMAPPED: &str = fixture!("unmapped.rs");
 const MAIN: &str = fixture!("main.rs");
 const NO_CONSUMERS: &str = "bin\tconsumer\treads\n";
+/// One `grep` whose pattern is the retired word, and two lines where the word is only a later command (a variable).
+const GREP_THEN_COMMAND: &str = "#!/bin/bash\ngrep -q 'x|pass' f\ngrep -Fqx \"$d\" f || pass=1\nssh h \"grep -Fqx \\\"\\$d\\\" f || true\"; pass=2\n";
 
 /// One planted tree: every input of `judge` as owned text.
 #[derive(Clone)]
@@ -160,6 +162,9 @@ fn cases() -> Vec<Case> {
     let mut t = b.clone();
     t.table = set_cell(&t.table, &["fx\tstatus\tstatus\tpass"], status_col, "retired");
     out.push(("a retired spelling left in a shell case pattern", t, "RETIRED-IN-PATTERN", 1));
+    let mut t = with_source(b.clone(), "fx/scripts/grep_then.sh", Surface::Shell, GREP_THEN_COMMAND);
+    t.table = set_cell(&t.table, &["fx\tstatus\tstatus\tpass"], status_col, "retired");
+    out.push(("a retired spelling in a grep pattern, not in the command after it", t, "RETIRED-IN-PATTERN", 2));
     let mut t = b.clone();
     t.table = set_cell(&t.table, &["tool.sh\t3"], status_col, "retired");
     t.consumers = NO_CONSUMERS.to_string();

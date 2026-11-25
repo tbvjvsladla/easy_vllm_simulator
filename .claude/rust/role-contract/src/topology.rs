@@ -1303,7 +1303,7 @@ impl Predicate {
             }
         }
         judged.sort();
-        let verdict = if reasons.is_empty() { "PASS" } else { "RED" };
+        let verdict = if reasons.is_empty() { "PASS" } else { "FAIL" };
         let mut out = PyDict::new();
         put(&mut out, "schema_version", PyValue::int(1));
         put(&mut out, "predicate", s("topology_parity"));

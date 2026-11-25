@@ -79,7 +79,7 @@ fn last_line(bytes: &[u8]) -> String {
 fn is_verdict_passing(output: &std::process::Output) -> bool {
     output.status.code() == Some(0)
         && output.stderr.is_empty()
-        && String::from_utf8_lossy(&output.stdout).contains("lite_verdict: pass (exit 0)")
+        && String::from_utf8_lossy(&output.stdout).contains("lite_verdict: PASS (exit 0)")
 }
 
 fn is_symlink(path: &Path) -> bool {
@@ -106,7 +106,7 @@ fn symlinked_raw_reading_is_replaced_by_a_regular_file() {
         std::fs::read(s.path("source/raw-target.json")).unwrap(),
         target_before
     );
-    assert!(s.raw_text().contains("\"lite_verdict\": \"pass\""));
+    assert!(s.raw_text().contains("\"lite_verdict\": \"PASS\""));
 }
 
 #[test]

@@ -1111,7 +1111,7 @@ fi
 #     ③ 둘 다 비었음                          → FAIL (종전과 동일)
 #   ②의 탈출구는 `SMOKE_ALLOW_REASONING_ONLY=1` 이며, 쓰면 **크게 로그를 남긴다**(침묵 완화 ✗).
 RESULT=2
-SMOKE_VERDICT="not-attempted"; SMOKE_EVIDENCE=""; CH_CLEN=""; CH_RLEN=""; CH_FR=""; CO_LEN=""
+SMOKE_VERDICT="not_attempted"; SMOKE_EVIDENCE=""; CH_CLEN=""; CH_RLEN=""; CH_FR=""; CO_LEN=""
 if [ "$READY" = "1" ]; then
   printf '{"model":"%s","messages":[{"role":"user","content":"2+2= ? \xec\x88\xab\xec\x9e\x90\xeb\xa7\x8c \xeb\x8b\xb5\xed\x95\x98\xec\x84\xb8\xec\x9a\x94."}],"max_tokens":256}' "$MODEL" > /tmp/mn_req.json
   curl -s -m 120 "http://localhost:$PORT/v1/chat/completions" -H "Content-Type: application/json" -d @/tmp/mn_req.json -o /tmp/mn_resp.json
@@ -1123,7 +1123,7 @@ if [ "$READY" = "1" ]; then
   case "$CH_VERDICT" in
     content)
       echo "[mn] SMOKE PASS — evidence=chat.content (content_len=$CH_CLEN fr=$CH_FR)"; RESULT=0
-      SMOKE_VERDICT="pass"; SMOKE_EVIDENCE="chat.content" ;;
+      SMOKE_VERDICT="PASS"; SMOKE_EVIDENCE="chat.content" ;;
     reasoning-only)
       # 파서 우회 프로브: reasoning 파서가 content 를 비워도 /v1/completions 는 원시 텍스트를 돌려준다.
       echo "[mn] ⚠ chat content 가 비었다(reasoning_len=$CH_RLEN · fr=$CH_FR) — 생성 실재를 /v1/completions 로 확증한다."
@@ -1134,21 +1134,21 @@ if [ "$READY" = "1" ]; then
         echo "[mn] SMOKE PASS — evidence=v1.completions (text_len=$CO_LEN · chat.reasoning_len=$CH_RLEN)"
         echo "[mn]   ⚠ 그러나 chat content 는 비어 있다(fr=$CH_FR). reasoning 파서가 활성인데 사고 블록이"
         echo "[mn]     max_tokens 안에서 끝나지 않은 형태다 — 서빙 레시피(max_tokens·reasoning-parser)를 점검하라."
-        RESULT=0; SMOKE_VERDICT="pass"; SMOKE_EVIDENCE="v1.completions"
+        RESULT=0; SMOKE_VERDICT="PASS"; SMOKE_EVIDENCE="v1.completions"
       elif [ "${SMOKE_ALLOW_REASONING_ONLY:-0}" = "1" ]; then
         echo "[mn] SMOKE PASS(완화) — evidence=chat.reasoning only · SMOKE_ALLOW_REASONING_ONLY=1 탈출구 사용"
         echo "[mn]   ⚠ /v1/completions 확증에 실패했다(text_len=${CO_LEN:-0}). 이 PASS 는 생성 실재를 증명하지 않는다."
-        # 완화 PASS 는 생성 실재를 증명하지 않는다 — serve_proof 에는 pass 가 아니라 그 사실대로 적는다
+        # 완화 PASS 는 생성 실재를 증명하지 않는다 — serve_proof 에는 PASS 가 아니라 그 사실대로 적는다
         #   (hint 발행 자격 X8 은 이 값을 추론 관측으로 인정하지 않는다).
         RESULT=0; SMOKE_VERDICT="relaxed-reasoning-only"; SMOKE_EVIDENCE="chat.reasoning(relaxed)"
       else
-        SMOKE_VERDICT="fail"
+        SMOKE_VERDICT="FAIL"
         echo "[mn] SMOKE FAIL — 생성 실재 미확증: chat content 비었고 /v1/completions 도 비었다(text_len=${CO_LEN:-0})."
         echo "[mn]   reasoning 만으로 통과시키려면 SMOKE_ALLOW_REASONING_ONLY=1 (완화는 로그에 남는다). raw:"
         head -c 300 /tmp/mn_resp_compl.json; echo
       fi ;;
     *)
-      SMOKE_VERDICT="fail"
+      SMOKE_VERDICT="FAIL"
       echo "[mn] SMOKE FAIL — content·reasoning 모두 비었다(verdict=$CH_VERDICT). raw:"
       head -c 300 /tmp/mn_resp.json; echo ;;
   esac
@@ -1181,7 +1181,7 @@ if "$SDIR/inline_json.sh" serve-proof "$SERVE_PROOF" "$CONFIG" "$READY" "$LAST_H
      "${CO_LEN:-}" "${CH_RLEN:-}" "${CH_FR:-}" "$IMG" "$MC" "$_ATT_REF"
 then echo "[mn] serve proof → ${SERVE_PROOF#$REPO/} (verdict=$SMOKE_VERDICT evidence=${SMOKE_EVIDENCE:-없음})"
 else echo "[mn] ⚠ serve proof 기록 실패 — hint 발행 자격을 이 셀에서 관측할 수 없다"; fi
-if [ "$RESULT" = "0" ] && [ "$SMOKE_VERDICT" = "pass" ]; then
+if [ "$RESULT" = "0" ] && [ "$SMOKE_VERDICT" = "PASS" ]; then
   _campaign_phase serve done 1 "health 200 + 추론 1회" \
     "multinode_serve_smoke.sh: /health=200 · 추론 evidence=$SMOKE_EVIDENCE → ${SERVE_PROOF#$REPO/}" "$_SERVE_T0"
 else

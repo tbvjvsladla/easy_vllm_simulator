@@ -968,7 +968,7 @@ pub fn parity_evaluate(root: &Path) -> R<(String, Vec<String>, Vec<String>, Valu
 
 pub fn topology_layer_parity(root: &Path) -> R<()> {
     let (verdict, codes, reasons, _) = parity_evaluate(root)?;
-    require(verdict == "PASS", || format!("topology parity RED ({}): {}", codes.join(", "), reasons.join(" · ")))?;
+    require(verdict == "PASS", || format!("topology parity FAIL ({}): {}", codes.join(", "), reasons.join(" · ")))?;
     let offenders = vocabulary_offenders(root);
     require(offenders.is_empty(), || {
         format!(

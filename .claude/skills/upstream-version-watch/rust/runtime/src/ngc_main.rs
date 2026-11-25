@@ -404,7 +404,7 @@ pub fn main(world: &mut NgcWorld<'_>) -> Flow<()> {
         let Some(env) = probe else {
             probed.push(dict_of(vec![
                 ("tag", PyValue::Str(tag)),
-                ("status", PyValue::str("unavailable")),
+                ("status", PyValue::str("UNAVAILABLE")),
             ]));
             continue;
         };

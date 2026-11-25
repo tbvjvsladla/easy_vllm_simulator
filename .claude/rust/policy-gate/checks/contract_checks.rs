@@ -214,6 +214,23 @@ fn verify_exit_state_and_reason_codes() {
         ("m_badjson", 2, None, false, &["MANIFEST_INVALID_JSON"]),
     ];
     let s = fixtures("verify");
+    // The frozen lite certificate is an old record (`lite_verdict: pass`, retired by h32 W1): it no longer opens the
+    // map-only promotion. The rows below judge the same certificate rewritten in the canonical spelling.
+    let lite_cert = s.0.join("fx/bench/benchmark_lite.yaml");
+    let old_cert = std::fs::read_to_string(&lite_cert).unwrap();
+    assert!(old_cert.contains("\nlite_verdict: pass\n"), "{old_cert}");
+    let out = gate(&s.0, &["verify", "--manifest", "fx/m_map.mf", "--repo-root", "fx"]);
+    assert_eq!(out.status.code(), Some(1), "old lite certificate: {}", text(&out.stdout));
+    let doc = gate_json(&out);
+    assert_eq!(doc.at("eligible_for_promotion"), &Json::Bool(false));
+    assert_eq!(doc.at("certificate").at("lite_contract_ok"), &Json::Bool(false));
+    assert_eq!(
+        doc.at("reason_codes").strs(),
+        ["CERTIFICATE_LITE_VERDICT_NOT_PASS"],
+        "{}",
+        text(&out.stdout)
+    );
+    std::fs::write(&lite_cert, old_cert.replace("\nlite_verdict: pass\n", "\nlite_verdict: PASS\n")).unwrap();
     for (mf, rc, state, eligible, codes) in rows {
         let manifest = format!("fx/{mf}.mf");
         let out = gate(

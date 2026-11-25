@@ -708,7 +708,7 @@ fn pending(repo: &Path, counterpart: &str, branch: &str, spec: &[String]) -> Opt
 
 fn unjudged(basis: &str, sp: &PyValue, detail: &str) -> PyValue {
     obj(vec![
-        ("status", s("unjudged")),
+        ("status", s("UNDETERMINED")),
         ("diverged", PyValue::None),
         ("basis", s(basis)),
         ("base", PyValue::None),

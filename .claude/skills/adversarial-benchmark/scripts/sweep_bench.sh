@@ -446,7 +446,7 @@ LITE_PLANE_ARGS=(--serve-plane "$SERVE_PLANE")
 # ★ 2026-09-29(plan_26092923 · 인터뷰 interview_20260929_132122): lite 는 full 의 **진입 게이트**다(lite ⊂ full).
 #   종전은 fail-soft 였다 — lite 가 실패해도 `lite truncated` 로 적고 GuideLLM 으로 넘어가, "full 은 됐는데 lite 는
 #   성립하지 않음" 이라는 교집합 상태가 존재할 수 있었다(D1 · single lite 측정 0건 rc 0 · 2026-09-29 실측).
-#   이제 lite 판정(raw 의 `lite_verdict` 단일 권위 · lite_metrics.read_lite_verdict)이 pass 가 아니면 **GuideLLM 에
+#   이제 lite 판정(raw 의 `lite_verdict` 단일 권위 · lite_metrics.read_lite_verdict)이 PASS 가 아니면 **GuideLLM 에
 #   들어가지 않고** lite 종료코드(6 = 측정 경로 불성립 · 7 = 서버 응답 실패)로 끝난다. raw 부재·어휘 밖 값·모르는
 #   종료코드는 6 으로 읽는다(부재를 통과로 접지 않는다). index·리포트·인증서는 만들지 않는다 — 판정점 측정이 없다.
 LITE_LOG="$SWEEPDIR/lite_leg.log"
@@ -454,8 +454,8 @@ LITE_RC=0
 bash "$SDIR/lite_bench.sh" "$CONFIG" --topology "$TOPO" "${LITE_PLANE_ARGS[@]}" --backend "$BACKEND" --out-dir "$SWEEPDIR" >"$LITE_LOG" 2>&1 \
   || LITE_RC=$?
 LITE_VERDICT="$(bash "$SDIR/bench_shell.sh" read-lite-verdict "$LITE_RAW" 2>/dev/null || true)"
-if [ "$LITE_RC" = 0 ] && [ "$LITE_VERDICT" = "pass" ]; then
-  echo "[sweep_bench] lite 게이트 통과(lite_verdict=pass) → $LITE_RAW"
+if [ "$LITE_RC" = 0 ] && [ "$LITE_VERDICT" = "PASS" ]; then
+  echo "[sweep_bench] lite 게이트 통과(lite_verdict=PASS) → $LITE_RAW"
 else
   case "$LITE_RC" in 6|7) GATE_RC="$LITE_RC" ;; *) GATE_RC=6 ;; esac
   [ "$LITE_VERDICT" = "server_failed" ] && GATE_RC=7
