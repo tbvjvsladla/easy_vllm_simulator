@@ -7,8 +7,8 @@
 
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::campaign_write::{
-    assigned_cells, assigned_cells_in, assignments_of, cell_serving_config, dict_of, get_text, list_of,
-    lockset_observable, lockset_provenance_reason, py, py_repr, read_declaration,
+    assigned_cells_in, assignments_of, cell_serving_config, dict_of, get_text, list_of,
+    lockset_observable, lockset_provenance_reason, py, py_repr,
     read_declaration_record, read_json, text_of, tuple_repr, Ctx, Sinks, FILL,
 };
 use crate::pyjson;
@@ -241,16 +241,15 @@ fn knob_source_reasons(path: &Path) -> Vec<String> {
 /// `p6_observations(camp_dir)`: `(problems, notes)`.
 fn p6_observations(ctx: &Ctx, camp_dir: &Path) -> (Vec<String>, Vec<String>) {
     let (mut problems, mut notes) = (Vec::new(), Vec::new());
-    let decl = read_declaration(camp_dir);
-    if decl.is_empty() {
-        return (problems, notes);
-    }
-    for (node, _) in assignments_of(&decl) {
-        let cells: Vec<String> = assigned_cells(&decl, Some(&node))
+    let record = read_declaration_record(camp_dir);
+    let decl = record.value();
+    let assignments = decl.get("assignments");
+    for (node, _) in assignments.into_iter().flat_map(CampaignField::members) {
+        let cells: Vec<String> = assigned_cells_in(assignments, Some(&node))
             .into_iter()
             .filter(|c| !RESERVED_CELL_NAMES.contains(&c.as_str()))
             .collect();
-        if !lockset_observable(&decl, Some(&node)) {
+        if !lockset_observable(decl, Some(&node)) {
             if !cells.is_empty() {
                 notes.push(format!(
                     "P6 ⓘ 관측 대상 밖(서브 인스턴스 소관 · 메인은 서브 인스턴스를 읽지 않는다) node={node}: {}",
@@ -589,6 +588,30 @@ pub fn strip_annotations(doc: &PyDict) -> PyDict {
     out
 }
 
+/// Applies declaration fields to a JSON template and emits the compact declaration.
+/// Root annotations are omitted. Decode and serialization errors retain their classes.
+/// A wire declaration containing lone surrogates yields empty UTF-8 output.
+pub fn render_declaration(
+    template: &str,
+    fields: agent_runtime_support::serde_json::Map<String, Value>,
+) -> Result<String, agent_runtime_support::failure::Failure> {
+    use agent_runtime_support::failure::Failure;
+
+    let declaration = CampaignRecord::parse(template)
+        .map_err(|error| Failure::new("ValueError", &format!("{error:?}")))?;
+    if !declaration.value().is_object() {
+        return Err(Failure::new("TypeError", "expected a JSON object"));
+    }
+    let mut declaration = declaration.without_annotations();
+    for (key, value) in fields {
+        declaration.set(&key, value);
+    }
+    let text = declaration
+        .dumps_compact()
+        .map_err(|error| Failure::new("TypeError", &format!("{error:?}")))?;
+    Ok(text.to_utf8().unwrap_or_default())
+}
+
 /// `scan_fill_file(path)`: where placeholders remain in one file.
 fn scan_fill_file(path: &Path) -> Vec<String> {
     let text = match std::fs::read(path).map(String::from_utf8) {
@@ -597,15 +620,9 @@ fn scan_fill_file(path: &Path) -> Vec<String> {
     };
     let rows = |t: &str| fill_rows(t).into_iter().map(|i| format!("{i}행")).collect::<Vec<_>>();
     if path.extension().map(|e| e == "json").unwrap_or(false) {
-        return match pyjson::loads(&text) {
+        return match CampaignRecord::parse(&text) {
             Err(_) => rows(&text),
-            Ok(doc) => {
-                let doc = match doc.peel() {
-                    PyValue::Dict(d) => PyValue::Dict(strip_annotations(d)),
-                    _ => doc,
-                };
-                find_fill_paths(CampaignRecord::from_wire(doc).value(), "")
-            }
+            Ok(doc) => find_fill_paths(doc.without_annotations().into_native_if_lossless().value(), ""),
         };
     }
     rows(&text)
@@ -682,7 +699,7 @@ fn retired_hint_key_reasons(targets: CampaignField<'_>) -> Vec<String> {
 ///    main cannot observe the sub's configs and the sub's own `--cell-materialize` names the expected file.
 pub(crate) fn config_binding_problem(
     ctx: &Ctx,
-    doc: &PyDict,
+    doc: CampaignField<'_>,
     node: &str,
     cell: &str,
     cfg: &Path,
@@ -731,7 +748,7 @@ pub(crate) fn config_binding_problem(
         };
     }
     if !absent_is_problem
-        || get_text(doc, "self_role").as_deref() == Some("sub")
+        || doc.get("self_role").is_some_and(|role| role.text_is("sub"))
         || serving.is_file()
     {
         return None;
@@ -755,7 +772,7 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
         return Ok(vec![format!("campaign 선언 부재: {}", campaign_path.display())]);
     }
     let raw = std::fs::read(campaign_path).ok().and_then(|b| String::from_utf8(b).ok()).ok_or(Failure::Owner)?;
-    let doc = match pyjson::loads(&raw) {
+    let doc = match CampaignRecord::parse(&raw) {
         Ok(d) => d,
         Err(error) => {
             let rows = fill_rows(&raw);
@@ -767,13 +784,13 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
             return Ok(out);
         }
     };
-    let Some(doc) = dict_of(&doc) else {
+    if !doc.value().is_object() {
         return Ok(vec![format!("{name}: 최상위가 객체가 아니다")]);
-    };
-    let doc = strip_annotations(doc);
-    let doc_value = CampaignRecord::from_wire(PyValue::Dict(doc.clone()));
+    }
+    let doc_record = doc.without_annotations().into_native_if_lossless();
+    let doc = doc_record.value();
     let mut problems: Vec<String> = Vec::new();
-    let fills = find_fill_paths(doc_value.value(), "");
+    let fills = find_fill_paths(doc, "");
     if !fills.is_empty() {
         problems.push(format!(
             "{name}: 플레이스홀더 {FILL} 가 {}곳에 남아 있다({})",
@@ -786,19 +803,19 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
         return die(format!("campaign schema 부재: {}", schema_path.display()));
     }
     let schema_text = std::fs::read(&schema_path).ok().and_then(|b| String::from_utf8(b).ok()).ok_or(Failure::Owner)?;
-    let schema = match pyjson::loads(&schema_text) {
-        Ok(s) => CampaignRecord::from_wire(s),
+    let schema = match CampaignRecord::parse(&schema_text) {
+        Ok(s) => s.into_native_if_lossless(),
         Err(error) => return die(format!("campaign schema 파손({}): {error}", schema_path.display())),
     };
-    problems.extend(validate_schema(ctx, &doc_value, &schema, &name)?);
-    if let Some(targets) = doc_value.value().get("hint_targets") {
+    problems.extend(validate_schema(ctx, &doc_record, &schema, &name)?);
+    if let Some(targets) = doc.get("hint_targets") {
         problems.extend(retired_hint_key_reasons(targets));
     }
     if !problems.is_empty() {
         return Ok(problems);
     }
-    let camp_id = doc.get("id").cloned().unwrap_or(PyValue::None);
-    let id_text = text_of(&camp_id);
+    let camp_id = doc.get("id").unwrap_or(CampaignField::NULL);
+    let id_text = camp_id.text();
     if matches!(id_text.as_deref(), Some("_template" | "_bootstrap")) {
         problems.push(format!("예약 id 는 캠페인 이름이 될 수 없다: {} (예약: ('_template', '_bootstrap'))", camp_id.repr()));
     }
@@ -812,74 +829,72 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
             ));
         }
     }
-    let nodes: Vec<PyValue> = list_of(doc.get("nodes").unwrap_or(&PyValue::None)).cloned().unwrap_or_default();
-    let node_ids: Vec<PyValue> = nodes.iter().map(|n| dict_of(n).and_then(|d| d.get("node_id").cloned()).unwrap_or(PyValue::None)).collect();
-    let mut unique: Vec<&PyValue> = Vec::new();
-    for id in &node_ids {
-        if !unique.contains(&id) {
+    let node_ids: Vec<_> = doc.get("nodes").into_iter().flat_map(CampaignField::items)
+        .map(|node| node.get("node_id").unwrap_or(CampaignField::NULL)).collect();
+    let mut unique: Vec<CampaignField<'_>> = Vec::new();
+    for &id in &node_ids {
+        if !unique.iter().any(|prior| prior.same_declaration_value(id)) {
             unique.push(id);
         }
     }
-    if unique.len() != nodes.len() {
+    if unique.len() != node_ids.len() {
         problems.push("nodes[].node_id 가 중복이다 — 노드 정체성이 갈리지 않는다".to_string());
     }
-    let budgets = doc_value.value().get("budgets").unwrap_or(CampaignField::NULL);
+    let budgets = doc.get("budgets").unwrap_or(CampaignField::NULL);
     for key in ["smoke_budget_overhead_mib", "ready_max_seconds"] {
         let ok = budgets.get(key).and_then(CampaignField::plain_integer).is_some_and(|n| n > 0.into());
         if !ok {
             problems.push(format!("budgets.{key} 가 선언되지 않았다(0/기본값 금지 — 선언 없으면 무방비)"));
         }
     }
-    let cv = doc.get("control_variables").and_then(dict_of).cloned().unwrap_or_default();
+    let cv = doc.get("control_variables").unwrap_or(CampaignField::NULL);
     for key in ["model", "vllm_version", "topology", "target_gpu"] {
-        let shown = cv.get(key).map(|v| v.display_text().to_utf8().unwrap_or_default()).unwrap_or_default();
+        let shown = cv.get(key).map(CampaignField::display).unwrap_or_default();
         if shown.trim().is_empty() {
             problems.push(format!("control_variables.{key} 공란 — 서브가 저장소 기본값으로 되돌아간다(2026-09-05 실측)"));
         }
     }
-    problems.extend(hint_target_field_reasons(|key| doc_value.value().get(key)));
+    problems.extend(hint_target_field_reasons(|key| doc.get(key)));
     let cells_dir = campaign_path.parent().map(|p| p.join("cells")).unwrap_or_default();
-    let assigns = assignments_of(&doc);
-    if assigns.is_empty() {
+    let mut assigns = doc.get("assignments").into_iter().flat_map(CampaignField::members).peekable();
+    if assigns.peek().is_none() {
         problems.push("assignments 가 비었다 — 배정이 없으면 어느 노드도 돌 것이 없다".to_string());
     }
     let mut owner: Vec<(String, String)> = Vec::new();
-    for (node, items) in &assigns {
-        if !node_ids.iter().any(|n| text_of(n).as_deref() == Some(node.as_str())) {
-            problems.push(format!("assignments 의 노드 {} 가 nodes[] 에 없다", py_repr(node)));
+    for (node, items) in assigns {
+        if !node_ids.iter().any(|n| n.text_is(&node)) {
+            problems.push(format!("assignments 의 노드 {} 가 nodes[] 에 없다", py_repr(&node)));
         }
-        let items: Vec<PyValue> = list_of(items).cloned().unwrap_or_default();
-        for (i, item) in items.iter().enumerate() {
-            let Some(item) = dict_of(item) else { continue };
-            let mode = item.get("mode").cloned().unwrap_or_else(|| py("AUTO"));
-            if text_of(&mode).as_deref() == Some("STAY") && i != items.len() - 1 {
+        let item_count = items.items().count();
+        for (i, item) in items.items().enumerate() {
+            if item.get("mode").is_some_and(|mode| mode.text_is("STAY")) && i + 1 != item_count {
                 problems.push(format!(
                     "assignments[{}][{i}] 의 mode=STAY 가 마지막이 아니다 — STAY 는 벤치 뒤에도 서빙을 유지하므로 뒤에 남은 {}개 셀이 영원히 돌지 않는다",
-                    py_repr(node),
-                    items.len() - 1 - i
+                    py_repr(&node),
+                    item_count - 1 - i
                 ));
             }
-            let Some(cell) = get_text(item, "cell").filter(|c| !c.is_empty()) else { continue };
-            if RESERVED_CELL_NAMES.contains(&cell.as_str()) {
+            let Some(cell) = item.get("cell").and_then(CampaignField::text).filter(|c| !c.is_empty()) else { continue };
+            if RESERVED_CELL_NAMES.contains(&cell.as_ref()) {
                 problems.push(format!("assignments 에 틀 디렉터리 {} 가 들어 있다 — 틀은 실행 대상이 아니다", py_repr(&cell)));
                 continue;
             }
-            if let Some((_, prev)) = owner.iter().find(|(c, _)| *c == cell) {
+            if let Some((_, prev)) = owner.iter().find(|(c, _)| c == cell.as_ref()) {
                 problems.push(format!(
                     "셀 {} 이 노드 {} 와 {} 에 이중 배정됐다 — 셀의 수행 노드는 하나다(증거 태그가 갈린다)",
                     py_repr(&cell),
                     py_repr(prev),
-                    py_repr(node)
+                    py_repr(&node)
                 ));
                 continue;
             }
-            owner.push((cell.clone(), node.clone()));
-            let cfg = cells_dir.join(&cell).join("config.yaml");
-            if !lockset_observable(&doc, Some(node)) {
+            owner.push((cell.to_string(), node.to_string()));
+            let cfg = cells_dir.join(cell.as_ref()).join("config.yaml");
+            if !lockset_observable(doc, Some(&node)) {
                 continue;
             }
             // plan_26111708 B L11: the cell id ↔ serving config binding is a declaration fact, not a materialize-time surprise.
-            if let Some(problem) = config_binding_problem(ctx, &doc, node, &cell, &cfg, strict_paths) {
+            if let Some(problem) = config_binding_problem(ctx, doc, &node, &cell, &cfg, strict_paths) {
                 problems.push(problem);
                 if !cfg.is_file() {
                     // The binding sentence names both missing pieces; the bare "입력이 없다" line would only repeat it.
@@ -894,7 +909,7 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
                 continue;
             }
             for fname in ["config.yaml", "lockset.json"] {
-                let f = cells_dir.join(&cell).join(fname);
+                let f = cells_dir.join(cell.as_ref()).join(fname);
                 if !f.is_file() {
                     continue;
                 }
@@ -1150,14 +1165,13 @@ fn py_list_repr_v(items: &[String]) -> String {
 
 /// `instance_notes(camp_dir)`: the non-blocking observation lines.
 pub fn instance_notes(camp_dir: &Path) -> Vec<String> {
-    let decl = read_declaration(camp_dir);
+    let record = read_declaration_record(camp_dir);
+    let decl = record.value();
     let mut out = Vec::new();
-    if decl.is_empty() {
-        return out;
-    }
-    for (node, _) in assignments_of(&decl) {
-        let cells: Vec<String> = assigned_cells(&decl, Some(&node)).into_iter().filter(|c| !RESERVED_CELL_NAMES.contains(&c.as_str())).collect();
-        if !cells.is_empty() && !lockset_observable(&decl, Some(&node)) {
+    let assignments = decl.get("assignments");
+    for (node, _) in assignments.into_iter().flat_map(CampaignField::members) {
+        let cells: Vec<String> = assigned_cells_in(assignments, Some(&node)).into_iter().filter(|c| !RESERVED_CELL_NAMES.contains(&c.as_str())).collect();
+        if !cells.is_empty() && !lockset_observable(decl, Some(&node)) {
             out.push(format!("ⓘ 서브 자율 저작 · 관측 대상 밖(셀 입력은 서브 인스턴스 소관) node={node}: {}", cells.join(", ")));
         }
     }

@@ -9,7 +9,7 @@ use crate::pystr::PyStr;
 use crate::pyvalue::{DumpError, PyDict, PyValue};
 use crate::report_support::{json_text, JsonText, ReportValue};
 use agent_runtime_support::repr_text::exact;
-use agent_runtime_support::serde_json::{Map, Value};
+use agent_runtime_support::serde_json::{self, Map, Number, Value};
 use num_bigint::BigInt;
 use std::borrow::Cow;
 
@@ -21,6 +21,15 @@ pub(crate) enum CampaignRecord {
 
 impl CampaignRecord {
     pub(crate) const NULL: Self = Self::Native(Value::Null);
+
+    pub(crate) fn parse(text: &str) -> Result<Self, crate::pyjson::LoadError> {
+        if numbers_fit_native(text) {
+            if let Ok(value) = serde_json::from_str(text) {
+                return Ok(Self::Native(value));
+            }
+        }
+        crate::pyjson::loads(text).map(Self::Wire)
+    }
 
     pub(crate) fn object() -> Self {
         Self::Native(Value::Object(Map::new()))
@@ -75,10 +84,30 @@ impl CampaignRecord {
         }
     }
 
+    pub(crate) fn into_native_if_lossless(self) -> Self {
+        match self {
+            Self::Wire(value) => Self::from_wire(value),
+            native => native,
+        }
+    }
+
     pub(crate) fn value(&self) -> CampaignField<'_> {
         match self {
             Self::Native(value) => CampaignField::Native(value),
             Self::Wire(value) => CampaignField::Wire(value),
+        }
+    }
+
+    pub(crate) fn without_annotations(self) -> Self {
+        match self {
+            Self::Native(Value::Object(mut fields)) => {
+                fields.retain(|key, _| !key.starts_with('_'));
+                Self::Native(Value::Object(fields))
+            }
+            Self::Wire(PyValue::Dict(fields)) => Self::Wire(PyValue::Dict(
+                crate::campaign_validator::strip_annotations(&fields),
+            )),
+            other => other,
         }
     }
 
@@ -140,12 +169,58 @@ impl CampaignRecord {
         }
     }
 
+    pub(crate) fn dumps_compact(&self) -> Result<PyStr, DumpError> {
+        match self {
+            Self::Native(value) => Ok(json_text(value, JsonText::Wire)),
+            Self::Wire(value) => value.dumps_unicode(),
+        }
+    }
+
     pub(crate) fn dumps_cli_pretty(&self) -> Result<PyStr, DumpError> {
         match self {
             Self::Native(value) => crate::report_support::cli_pretty_json(value),
             Self::Wire(value) => value.dumps_pretty(),
         }
     }
+}
+
+/// Serde checks the JSON grammar. Check the number tokens first because its
+/// default decoder can round wide integers and parse some decimals differently.
+fn numbers_fit_native(text: &str) -> bool {
+    let mut quoted = false;
+    let mut bytes = text.bytes().enumerate().peekable();
+    while let Some((start, byte)) = bytes.next() {
+        match byte {
+            b'"' => quoted = !quoted,
+            b'\\' if quoted => {
+                bytes.next();
+            }
+            b'0'..=b'9' | b'-' if !quoted => {
+                while bytes.peek().is_some_and(|(_, next)| {
+                    matches!(next, b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+                }) {
+                    bytes.next();
+                }
+                let end = bytes.peek().map_or(text.len(), |&(index, _)| index);
+                let token = &text[start..end];
+                if token.contains(['.', 'e', 'E']) {
+                    let Ok(number) = serde_json::from_str::<Number>(token) else {
+                        return false;
+                    };
+                    let exact = token.parse::<f64>().ok().map(f64::to_bits);
+                    if number.as_f64().map(f64::to_bits) != exact {
+                        return false;
+                    }
+                } else if token == "-0"
+                    || (token.parse::<i64>().is_err() && token.parse::<u64>().is_err())
+                {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 #[derive(Clone, Copy)]
@@ -215,6 +290,32 @@ impl<'a> CampaignField<'a> {
             (Self::Native(left), Self::Native(right)) => left.same_value(right),
             (Self::Wire(left), Self::Wire(right)) => crate::pysort::py_eq(left, right),
             _ => crate::pysort::py_eq(&self.to_wire(), &other.to_wire()),
+        }
+    }
+
+    /// Declaration duplicate checks compare types and object entry order.
+    pub(crate) fn same_declaration_value(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Native(Value::Object(left)), Self::Native(Value::Object(right))) => {
+                left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(right)
+                        .all(|((key, value), (other_key, other_value))| {
+                            key == other_key
+                                && Self::Native(value)
+                                    .same_declaration_value(Self::Native(other_value))
+                        })
+            }
+            (Self::Native(Value::Array(left)), Self::Native(Value::Array(right))) => {
+                left.len() == right.len()
+                    && left.iter().zip(right).all(|(value, other_value)| {
+                        Self::Native(value).same_declaration_value(Self::Native(other_value))
+                    })
+            }
+            (Self::Native(left), Self::Native(right)) => left == right,
+            (Self::Wire(left), Self::Wire(right)) => left == right,
+            _ => self.to_wire() == other.to_wire(),
         }
     }
 

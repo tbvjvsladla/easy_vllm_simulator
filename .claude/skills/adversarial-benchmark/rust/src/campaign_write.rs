@@ -514,9 +514,10 @@ pub fn read_declaration(base: &Path) -> PyDict {
 }
 
 pub(crate) fn read_declaration_record(base: &Path) -> CampaignRecord {
-    read_json(&base.join("campaign.yaml"))
-        .map(CampaignRecord::from_wire)
-        .unwrap_or(CampaignRecord::Native(Value::Null))
+    std::fs::read_to_string(base.join("campaign.yaml"))
+        .ok()
+        .and_then(|text| CampaignRecord::parse(&text).ok())
+        .unwrap_or(CampaignRecord::NULL)
 }
 
 fn dump(value: &PyValue, indent: usize) -> R<String> {
@@ -543,6 +544,15 @@ pub fn write_json(path: &Path, doc: &PyValue) -> R<()> {
 /// `json.dumps(doc, ensure_ascii=False, indent=2) + "\n"` in insertion order.
 fn write_json_ordered(path: &Path, doc: &PyValue) -> R<()> {
     let text = dump(doc, 2)?;
+    write_text(path, &(text + "\n"))
+}
+
+fn write_declaration_record(path: &Path, declaration: &CampaignRecord) -> R<()> {
+    let text = declaration
+        .dumps_pretty()
+        .map_err(|error| Stop::Refuse(error.to_string()))?
+        .to_utf8()
+        .ok_or_else(|| Stop::Refuse("UnicodeEncodeError: surrogates not allowed".to_string()))?;
     write_text(path, &(text + "\n"))
 }
 
@@ -664,18 +674,16 @@ fn node_of_cell(base: &Path, cell: &str) -> Option<String> {
 }
 
 /// `lockset_observable(decl, node)`.
-pub(crate) fn lockset_observable(decl: &PyDict, node: Option<&str>) -> bool {
-    if get_text(decl, "self_role").as_deref() == Some("sub") {
+pub(crate) fn lockset_observable(decl: CampaignField<'_>, node: Option<&str>) -> bool {
+    if decl.get("self_role").is_some_and(|role| role.text_is("sub")) {
         return true;
     }
-    let role = list_of(decl.get("nodes").unwrap_or(&PyValue::None))
+    let role = decl.get("nodes")
         .into_iter()
-        .flatten()
-        .filter_map(dict_of)
-        .filter(|n| get_text(n, "node_id").as_deref() == node && node.is_some())
-        .last()
-        .and_then(|n| get_text(n, "role"));
-    role.as_deref() != Some("sub")
+        .flat_map(CampaignField::items)
+        .rfind(|n| node.is_some_and(|id| n.get("node_id").is_some_and(|value| value.text_is(id))))
+        .and_then(|n| n.get("role"));
+    !role.is_some_and(|role| role.text_is("sub"))
 }
 
 /// `lockset_provenance_reason(path)`.
@@ -1627,9 +1635,9 @@ fn cell_provenance(
     prior_mismatch: Vec<PyValue>,
 ) -> R<(PyDict, Vec<PyValue>)> {
     need_validator(ctx)?;
-    let decl = read_declaration(base);
+    let decl = read_declaration_record(base);
     let mut prov = PyDict::new();
-    if !lockset_observable(&decl, node) {
+    if !lockset_observable(decl.value(), node) {
         prov.set("observability", py("not_observable"));
         prov.set(
             "observability_reason",
@@ -4528,22 +4536,22 @@ fn op_ground(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 // ── --assign-set ─────────────────────────────────────────────────────────────────────────────
 
 /// `_parse_assign_cells(spec)`: `c1,c2:HITL,c3:STAY` as assignment items (an omitted mode is not written).
-fn parse_assign_cells(spec: &str) -> R<Vec<PyValue>> {
+fn parse_assign_cells(spec: &str) -> R<Vec<CampaignRecord>> {
     let mut out = Vec::new();
     for tok in spec.split(',').map(str::trim).filter(|t| !t.is_empty()) {
         let (cell, mode) = match tok.split_once(':') {
             Some((c, m)) => (c, m),
             None => (tok, ""),
         };
-        let mut item = PyDict::new();
-        item.set("cell", py(cell.trim()));
+        let mut item = CampaignRecord::object();
+        item.set("cell", cell.trim().into());
         if !mode.is_empty() {
             if !["AUTO", "HITL", "STAY"].contains(&mode) {
                 return refuse(format!("--assign-cells 의 mode 는 ('AUTO', 'HITL', 'STAY') 중 하나다: {}", py_repr(tok)));
             }
-            item.set("mode", py(mode));
+            item.set("mode", mode.into());
         }
-        out.push(PyValue::Dict(item));
+        out.push(item);
     }
     Ok(out)
 }
@@ -4597,10 +4605,10 @@ fn assign_set(
     ctx: &Ctx,
     base: &Path,
     node: &str,
-    items: Vec<PyValue>,
+    items: Vec<CampaignRecord>,
     values: [Option<&str>; 4],
     source: &str,
-) -> R<(PathBuf, PyDict, Vec<String>)> {
+) -> R<(PathBuf, CampaignRecord, Vec<String>)> {
     let [reason, evidence, approved_by, utc] = values.map(|v| v.filter(|s| !s.is_empty()));
     for (need, val) in [("--assign-reason", reason), ("--assign-evidence", evidence), ("--assign-approved-by", approved_by), ("--utc", utc)] {
         if val.is_none() {
@@ -4609,28 +4617,37 @@ fn assign_set(
     }
     let (reason, evidence, approved_by, utc) = (reason.expect("c"), evidence.expect("c"), approved_by.expect("c"), utc.expect("c"));
     let path = base.join("campaign.yaml");
-    let mut doc = read_declaration(base);
-    if doc.is_empty() {
+    let mut record = read_declaration_record(base);
+    let doc = record.value();
+    if doc.members().next().is_none() {
         return refuse("campaign.yaml 이 없거나 파손");
     }
-    let node_ids: Vec<String> = list_of(doc.get("nodes").unwrap_or(&PyValue::None))
+    let node_known = doc.get("nodes")
         .into_iter()
-        .flatten()
-        .filter_map(dict_of)
-        .filter_map(|n| get_text(n, "node_id"))
-        .collect();
-    if !node_ids.iter().any(|n| n == node) {
+        .flat_map(CampaignField::items)
+        .any(|n| n.get("node_id").is_some_and(|id| id.text_is(node)));
+    if !node_known {
         return refuse(format!("nodes[] 에 {} 가 없다", py_repr(node)));
     }
-    let old_items: Vec<PyValue> = assignments_of(&doc)
+    let assignments = doc.get("assignments");
+    let old_items = assignments
         .into_iter()
-        .find(|(n, _)| n == node)
-        .and_then(|(_, v)| list_of(&v).map(|l| l.iter().filter(|x| dict_of(x).is_some()).cloned().collect()))
-        .unwrap_or_default();
-    let mode_of = |item: &PyValue| -> PyValue { dict_of(item).and_then(|d| d.get("mode").cloned()).unwrap_or_else(|| py("AUTO")) };
-    let cell_of = |item: &PyValue| -> PyValue { dict_of(item).and_then(|d| d.get("cell").cloned()).unwrap_or(PyValue::None) };
-    let old_mode: Vec<(PyValue, PyValue)> = old_items.iter().map(|i| (cell_of(i), mode_of(i))).collect();
-    let new_cells: Vec<String> = items.iter().filter_map(|i| text_of(&cell_of(i))).collect();
+        .flat_map(CampaignField::members)
+        .find(|(id, _)| *id == node)
+        .into_iter()
+        .flat_map(|(_, items)| items.items())
+        .filter(|item| item.is_object());
+    let default_mode = Value::String("AUTO".to_owned());
+    fn cell_of(item: CampaignField<'_>) -> CampaignField<'_> {
+        item.get("cell").unwrap_or(CampaignField::NULL)
+    }
+    fn mode_of<'a>(item: CampaignField<'a>, default: &'a Value) -> CampaignField<'a> {
+        item.get("mode").unwrap_or(CampaignField::Native(default))
+    }
+    let old_mode: Vec<_> = old_items.map(|item| (cell_of(item), mode_of(item, &default_mode))).collect();
+    let new_cells: Vec<String> = items.iter()
+        .filter_map(|item| cell_of(item.value()).text().map(|cell| cell.into_owned()))
+        .collect();
     let mut seen: Vec<&String> = Vec::new();
     for c in &new_cells {
         if seen.contains(&c) {
@@ -4642,7 +4659,8 @@ fn assign_set(
         if RESERVED_CELL_NAMES_W.contains(&cell.as_str()) || cell.is_empty() || cell.contains(FILL) {
             return refuse(format!("셀 이름으로 쓸 수 없다: {}", py_repr(cell)));
         }
-        let other = assignments_of(&doc).into_iter().map(|(n, _)| n).find(|n| n != node && assigned_cells(&doc, Some(n)).contains(cell));
+        let other = assignments.into_iter().flat_map(CampaignField::members).map(|(id, _)| id)
+            .find(|id| *id != node && assigned_cells_in(assignments, Some(id)).contains(cell));
         if let Some(other) = other {
             return refuse(format!(
                 "셀 {} 은 노드 {} 에 배정돼 있다 — 이동은 그 노드에서 먼저 빼고 넣는다(제거+추가 · pending 일 때만)",
@@ -4651,12 +4669,18 @@ fn assign_set(
             ));
         }
     }
-    let new_cell_values: Vec<PyValue> = new_cells.iter().map(|c| py(c)).collect();
-    let removed: Vec<String> = old_mode.iter().filter(|(c, _)| !new_cell_values.contains(c)).filter_map(|(c, _)| text_of(c)).collect();
+    let removed: Vec<String> = old_mode.iter()
+        .filter_map(|(cell, _)| cell.text())
+        .filter(|cell| !new_cells.iter().any(|new| new == cell.as_ref()))
+        .map(|cell| cell.into_owned())
+        .collect();
     let changed: Vec<String> = items
         .iter()
-        .filter(|i| old_mode.iter().any(|(c, m)| *c == cell_of(i) && *m != mode_of(i)))
-        .filter_map(|i| text_of(&cell_of(i)))
+        .map(CampaignRecord::value)
+        .filter(|&item| old_mode.iter().any(|(cell, mode)| {
+            cell.same_declaration_value(cell_of(item)) && !mode.same_declaration_value(mode_of(item, &default_mode))
+        }))
+        .filter_map(|item| cell_of(item).text().map(|cell| cell.into_owned()))
         .collect();
     let locked: Vec<String> = removed
         .iter()
@@ -4668,9 +4692,10 @@ fn assign_set(
     }
     let mut approved: Vec<String> = Vec::new();
     for c in &removed {
-        for t in list_or_empty(doc.get("hint_targets")).iter().filter_map(dict_of) {
-            let cells: Vec<String> = list_or_empty(t.get("cells")).iter().filter_map(text_of).collect();
-            if cells.contains(c) && truthy(t.get("approval")) {
+        for target in doc.get("hint_targets").into_iter().flat_map(CampaignField::items) {
+            let contains_cell = target.get("cells").into_iter().flat_map(CampaignField::items)
+                .any(|cell| cell.text_is(c));
+            if contains_cell && target.get("approval").is_some_and(CampaignField::truthy) {
                 approved.push(c.clone());
             }
         }
@@ -4680,18 +4705,21 @@ fn assign_set(
         approved.dedup();
         return refuse(format!("hint 사전승인을 든 셀은 뺄 수 없다: {} — 승인을 먼저 다시 받는다(무인 재태깅 ✗)", py_list_repr(&approved)));
     }
-    let added: Vec<String> = new_cells.iter().filter(|c| !old_mode.iter().any(|(o, _)| *o == py(c))).cloned().collect();
+    let added: Vec<String> = new_cells.iter()
+        .filter(|c| !old_mode.iter().any(|(old, _)| old.text_is(c)))
+        .cloned()
+        .collect();
     // plan_26111708 B L11: an added cell is bound to its serving config here, at declaration, not first at
     // `--cell-materialize`. Asked directly (not only through the trial validation below): once a declaration carries a key
     // the schema does not list, both validations stop at the schema and the per-cell checks would never run (2026-11-17:
     // `assignment_revisions` itself was such a key until the template schema listed it).
     // A contradiction (a cell input naming another config, an unreadable input) is refused; an absence (no config and no
     // cell input yet — declaration may precede the triplet) is reported by the caller and the change proceeds.
-    let observable = lockset_observable(&doc, Some(node));
+    let observable = lockset_observable(doc, Some(node));
     let binding = |cell: &String, absent_is_problem: bool| {
         crate::campaign_validator::config_binding_problem(
             ctx,
-            &doc,
+            doc,
             node,
             cell,
             &base.join("cells").join(cell).join("config.yaml"),
@@ -4711,33 +4739,26 @@ fn assign_set(
             unbound.iter().map(|w| format!("  - {w}")).collect::<Vec<_>>().join("\n")
         ));
     }
-    let mut revs = list_or_empty(doc.get("assignment_revisions"));
-    if doc.get("assignment_revisions").and_then(list_of).is_none() {
-        revs = Vec::new();
+    let mut revs: Vec<_> = doc.get("assignment_revisions").into_iter()
+        .flat_map(CampaignField::items).map(CampaignField::to_record).collect();
+    let mut assigns = CampaignRecord::object();
+    for (id, value) in assignments.into_iter().flat_map(CampaignField::members) {
+        assigns.set_record(&id, value.to_record());
     }
-    let current_assignments = {
-        let mut d = PyDict::new();
-        for (n, v) in assignments_of(&doc) {
-            d.set(&n, v);
-        }
-        d
-    };
     if revs.is_empty() {
-        let mut t0 = PyDict::new();
-        t0.set("rev", PyValue::int(0));
-        t0.set("declared_utc", doc.get("declared_utc").cloned().unwrap_or(PyValue::None));
-        t0.set("assignments", PyValue::Dict(current_assignments.clone()));
-        t0.set("reason", py("t0 선언"));
-        t0.set("evidence", doc.get("plan_ref").cloned().unwrap_or(PyValue::None));
-        t0.set("approved_by", py("t0"));
-        revs.push(PyValue::Dict(t0));
+        let mut t0 = CampaignRecord::object();
+        t0.set("rev", 0.into());
+        t0.set_record("declared_utc", doc.get("declared_utc").map_or(CampaignRecord::NULL, CampaignField::to_record));
+        t0.set_record("assignments", assigns.clone());
+        t0.set("reason", "t0 선언".into());
+        t0.set_record("evidence", doc.get("plan_ref").map_or(CampaignRecord::NULL, CampaignField::to_record));
+        t0.set("approved_by", "t0".into());
+        revs.push(t0);
     }
-    let mut assigns = current_assignments.clone();
-    assigns.set(node, PyValue::List(items.clone()));
-    let mut trial = doc.clone();
-    trial.set("assignments", PyValue::Dict(assigns.clone()));
+    assigns.set_record(node, CampaignRecord::array(items));
+    record.set_record("assignments", assigns.clone());
     let tmp = base.join(".assign_trial.campaign.yaml");
-    write_json_ordered(&tmp, &PyValue::Dict(trial))?;
+    write_declaration_record(&tmp, &record)?;
     let verdict = (|| -> Result<Vec<String>, crate::campaign_validator::Failure> {
         let before = crate::campaign_validator::validate_campaign(ctx, &path, false)?;
         let after = crate::campaign_validator::validate_campaign(ctx, &tmp, false)?;
@@ -4755,22 +4776,21 @@ fn assign_set(
             why.iter().map(|w| format!("  - {w}")).collect::<Vec<_>>().join("\n")
         ));
     }
-    let mut rev = PyDict::new();
-    rev.set("rev", PyValue::int(revs.len() as i64));
-    rev.set("declared_utc", py(utc));
-    rev.set("node", py(node));
-    rev.set("assignments", PyValue::Dict(assigns.clone()));
-    rev.set("removed", str_list(removed.clone()));
-    rev.set("added", str_list(added.clone()));
-    rev.set("reason", py(reason));
-    rev.set("evidence", py(evidence));
-    rev.set("approved_by", py(approved_by));
-    rev.set("source", py(source));
     let rev_number = revs.len() as i64;
-    revs.push(PyValue::Dict(rev.clone()));
-    doc.set("assignments", PyValue::Dict(assigns));
-    doc.set("assignment_revisions", PyValue::List(revs));
-    write_json_ordered(&path, &PyValue::Dict(doc))?;
+    let mut rev = CampaignRecord::object();
+    rev.set("rev", rev_number.into());
+    rev.set("declared_utc", utc.into());
+    rev.set("node", node.into());
+    rev.set_record("assignments", assigns);
+    rev.set("removed", json!(&removed));
+    rev.set("added", json!(&added));
+    rev.set("reason", reason.into());
+    rev.set("evidence", evidence.into());
+    rev.set("approved_by", approved_by.into());
+    rev.set("source", source.into());
+    revs.push(rev.clone());
+    record.set_record("assignment_revisions", CampaignRecord::array(revs));
+    write_declaration_record(&path, &record)?;
     let sub_target = sub_nodes_of(ctx, base).iter().filter_map(text_of).any(|n| n == node);
     append_journey(
         base,
@@ -4803,12 +4823,12 @@ fn op_assign_set(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     need_validator(ctx)?;
     let items = parse_assign_cells(spec)?;
     let values = [args.get("--assign-reason"), args.get("--assign-evidence"), args.get("--assign-approved-by"), args.get("--utc")];
-    let (path, rev, unbound_absent) = assign_set(ctx, &base, &node, items, values, "campaign_init --assign-set")?;
+    let (path, _, unbound_absent) = assign_set(ctx, &base, &node, items, values, "campaign_init --assign-set")?;
     // plan_26111708 B L11: an added cell with no config and no cell input yet is recorded, not refused (the change proceeds).
     for absent in &unbound_absent {
         io.warn(&format!("[campaign_init] 경고(기재 · 진행): {absent}"));
     }
-    if sub_nodes_of(ctx, &base).iter().filter_map(text_of).any(|n| Some(&n) == get_text(&rev, "node").as_ref()) {
+    if sub_nodes_of(ctx, &base).iter().filter_map(text_of).any(|n| n == node) {
         // plan_26111708 B L8: the A2A entry point is the `relay.sh` launcher (the retired relay.py no longer exists).
         io.warn(&format!(
             "[campaign_init] 서브 재배정은 A2A 제어명령으로 전한다: relay.sh --campaign-control reslice --campaign-id {camp} --node {node} … (echo 가 오기 전까지 '재배정 미수렴')"
@@ -4990,11 +5010,11 @@ fn op_slice_update(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             ctx,
             &base,
             &node,
-            items,
+            items.into_iter().map(CampaignRecord::Wire).collect(),
             [meta.get("reason").and_then(text_of).as_deref(), meta.get("evidence").and_then(text_of).as_deref(), Some(&approved), Some(utc)],
             &source_note,
         )?;
-        shown(rev.get("rev"))
+        rev.value().get("rev").map(CampaignField::display).unwrap_or_else(|| "None".to_string())
     } else {
         "unchanged".to_string()
     };
@@ -5227,25 +5247,21 @@ fn load_yaml(path: &Path) -> R<Option<PyValue>> {
 /// A cell id IS its serving config name (`_template/cells/_cell/config.yaml` `serving.config_name = cell_id` — the hint gate
 /// and the materialize step bind by it), so there is no mapping to consult. plan_26111708 B L11: the one owner of this path
 /// rule — `--cell-materialize` reads it and the declaration check (`campaign_validator`) asks it before a cell is accepted.
-pub(crate) fn cell_serving_config(ctx: &Ctx, decl: &PyDict, node: &str, cell: &str) -> Result<(String, PathBuf), String> {
-    let node_decl = list_of(decl.get("nodes").unwrap_or(&PyValue::None))
+pub(crate) fn cell_serving_config(ctx: &Ctx, decl: CampaignField<'_>, node: &str, cell: &str) -> Result<(String, PathBuf), String> {
+    let node_decl = decl.get("nodes")
         .into_iter()
-        .flatten()
-        .filter_map(dict_of)
-        .find(|n| get_text(n, "node_id").as_deref() == Some(node))
-        .cloned()
-        .unwrap_or_default();
+        .flat_map(CampaignField::items)
+        .find(|n| n.get("node_id").is_some_and(|value| value.text_is(node)));
     let topo_value = node_decl
-        .get("topology")
-        .filter(|v| v.is_truthy())
-        .cloned()
-        .or_else(|| get_dict(decl, "control_variables").and_then(|c| c.get("topology").cloned()).filter(|v| v.is_truthy()))
-        .unwrap_or(PyValue::None);
-    let Some(topo) = text_of(&topo_value).filter(|t| t == "single" || t == "multi") else {
+        .and_then(|n| n.get("topology"))
+        .filter(|v| v.truthy())
+        .or_else(|| decl.get("control_variables").and_then(|c| c.get("topology")).filter(|v| v.truthy()))
+        .unwrap_or(CampaignField::NULL);
+    let Some(topo) = topo_value.text().filter(|t| matches!(t.as_ref(), "single" | "multi")) else {
         return Err(format!("노드 {} 의 topology 를 선언에서 해소하지 못했다: {}(추측 ✗)", py_repr(node), topo_value.repr()));
     };
-    let path = ctx.root.join("output").join(&topo).join("configs").join(format!("{cell}.yaml"));
-    Ok((topo, path))
+    let path = ctx.root.join("output").join(topo.as_ref()).join("configs").join(format!("{cell}.yaml"));
+    Ok((topo.into_owned(), path))
 }
 
 fn op_cell_materialize(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
@@ -5279,8 +5295,8 @@ fn op_cell_materialize(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     if !have.is_empty() {
         return refuse(format!("cells/{cell}/ 에 이미 {} 가 있다 — 덮어쓰지 않는다", py_list_repr(&have)));
     }
-    let decl = read_declaration(&base);
-    let (topo, syaml) = match cell_serving_config(ctx, &decl, &node, &cell) {
+    let decl = read_declaration_record(&base);
+    let (topo, syaml) = match cell_serving_config(ctx, decl.value(), &node, &cell) {
         Ok(found) => found,
         Err(reason) => return refuse(reason),
     };

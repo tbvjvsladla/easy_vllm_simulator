@@ -151,17 +151,6 @@ fn recipe_dispatch(tmp: &Path, argv: &[String]) -> R<i32> {
     Ok(run.status)
 }
 
-fn sweep(text: &str) -> R<sweep_stop::pyvalue::PyValue> {
-    sweep_stop::pyjson::loads(text).map_err(|e| Fail::new("ValueError", format!("{e:?}")))
-}
-
-fn sweep_dict(text: &str) -> R<sweep_stop::pyvalue::PyDict> {
-    match sweep(text)? {
-        sweep_stop::pyvalue::PyValue::Dict(d) => Ok(d),
-        _ => Err(Fail::new("TypeError", "expected a JSON object")),
-    }
-}
-
 fn stop_text(s: sweep_stop::campaign_write::Stop) -> Fail {
     match s {
         sweep_stop::campaign_write::Stop::Refuse(t) => Fail::new("PurgeGateRefusal", t),
@@ -668,8 +657,9 @@ pub fn predicate_ROOT_SURFACE_REGISTRY_C2() -> R {
 }
 
 pub fn predicate_ROOT_SURFACE_REGISTRY_C3() -> R {
+    use agent_runtime_support::serde_json::json;
     use role_contract::campaign::{derive_path, Derived, ModuleSite, BOOTSTRAP};
-    use sweep_stop::campaign_validator::{fill_rows, strip_annotations, validate_instance, validate_template};
+    use sweep_stop::campaign_validator::{fill_rows, render_declaration, validate_instance, validate_template};
     use sweep_stop::campaign_write::Ctx;
     let real = repo_root();
     let root_b = ps(&real).into_bytes();
@@ -698,22 +688,21 @@ pub fn predicate_ROOT_SURFACE_REGISTRY_C3() -> R {
     let camp = tmp.path().join("camp-x");
     mkdirs(&camp.join("phases/main"))?;
     write(&camp.join("cells/cell-a/config.yaml"), "cell_id: cell-a\n")?;
-    let mut good = strip_annotations(&sweep_dict(&read("campaigns/_template/campaign.yaml")?)?);
-    for (k, v) in [
-        ("id", "\"camp-x\""),
-        ("plan_ref", "\"docs/plan/p.md\""),
-        ("declared_utc", "\"2026-09-06T00:00:00Z\""),
-        ("nodes", "[{\"node_id\": \"main\", \"role\": \"main\", \"topology\": \"single\", \"hw\": \"gb10\"}]"),
-        ("matrix", "{\"versions\": [\"0.18.0\"], \"models\": [\"m\"]}"),
-        ("assignments", "{\"main\": [{\"cell\": \"cell-a\"}]}"),
-        ("budgets", "{\"smoke_budget_overhead_mib\": 1, \"ready_max_seconds\": 1}"),
-        ("control_variables", "{\"model\": \"m\", \"vllm_version\": \"0.18.0\", \"topology\": \"single\", \"target_gpu\": \"H100\"}"),
-        ("hint_targets", "[{\"node_id\": \"main\", \"cells\": [\"cell-a\"], \"approval\": {\"approved_by\": \"fixture transcription\", \"approved_utc\": \"2026-09-06T00:00:00Z\", \"source\": \"declaration-popup\"}}]"),
-    ] {
-        good.set(k, sweep(v)?);
-    }
-    let text = sweep_stop::pyvalue::PyValue::Dict(good).dumps_unicode().map_err(|e| Fail::new("TypeError", format!("{e:?}")))?;
-    write(&camp.join("campaign.yaml"), &text.to_utf8().unwrap_or_default())?;
+    let fields = [
+        ("id", json!("camp-x")),
+        ("plan_ref", json!("docs/plan/p.md")),
+        ("declared_utc", json!("2026-09-06T00:00:00Z")),
+        ("nodes", json!([{"node_id": "main", "role": "main", "topology": "single", "hw": "gb10"}])),
+        ("matrix", json!({"versions": ["0.18.0"], "models": ["m"]})),
+        ("assignments", json!({"main": [{"cell": "cell-a"}]})),
+        ("budgets", json!({"smoke_budget_overhead_mib": 1, "ready_max_seconds": 1})),
+        ("control_variables", json!({"model": "m", "vllm_version": "0.18.0", "topology": "single", "target_gpu": "H100"})),
+        ("hint_targets", json!([{"node_id": "main", "cells": ["cell-a"], "approval": {"approved_by": "fixture transcription", "approved_utc": "2026-09-06T00:00:00Z", "source": "declaration-popup"}}])),
+    ];
+    let fields = fields.into_iter().map(|(key, value)| (key.to_owned(), value)).collect();
+    let text = render_declaration(&read("campaigns/_template/campaign.yaml")?, fields)
+        .map_err(|error| Fail::new(error.class, error.message.to_utf8().unwrap_or_default()))?;
+    write(&camp.join("campaign.yaml"), &text)?;
     let st = camp.join("phases/main/serve.status.json");
     let body = |source: &str| format!("{{\"schema_version\": 1, \"node_id\": \"main\", \"phase\": \"serve\", \"cell_id\": \"cell-a\", \"state\": \"done\", \"proof\": {{\"predicate\": \"health200\", \"ok\": true, \"source\": {}}}}}", json_str(source));
     let vi = |c: &Path| validate_instance(&ctx, c).map_err(|e| match e { sweep_stop::campaign_validator::Failure::Contract(t) => Fail::new("CampaignContractFailure", t), sweep_stop::campaign_validator::Failure::Owner => Fail::new("CampaignContractFailure", "owner-rendered failure (schema unreadable)") });
