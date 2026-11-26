@@ -32,7 +32,7 @@ use crate::ospath;
 use crate::pydyn::as_get_target;
 use crate::pyfs;
 use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::pyvalue::PyValue;
 use crate::render_max_report;
 use crate::render_report::{
     build_lite_md, build_md, resolve_lite_identity, LiteIdentity, LITE_ONLY_ERROR_CLASS,
@@ -40,8 +40,8 @@ use crate::render_report::{
 use crate::render_sweep_map::{assert_no_ranking_at, build, render_markdown, RENDER_ERROR};
 use crate::report_cli::{finish, parse_or_finish, parser_error, Run};
 use crate::report_support::{
-    display, load_json_or_exit, manifest_path_labels, native_inputs, py, repo_root, ReportValue,
-    Res,
+    display, load_json_or_exit, load_report_record_or_exit, manifest_path_labels, native_inputs,
+    py, read_report_record, repo_root, ReportValue, Res,
 };
 use crate::reporting_selftest::{run_naming_self_test, run_sweep_map_self_test};
 use std::process::{Command, Stdio};
@@ -428,14 +428,6 @@ fn is_os_error_class(class: &str) -> bool {
     )
 }
 
-fn read_json_document(path: &PyStr) -> Res<PyValue> {
-    let location = ospath::fspath(&as_value(path))?;
-    let bytes = pyfs::read_bytes(&location)?;
-    let text = crate::pyjson::decode_file_text(&bytes)
-        .map_err(|error| crate::repeat_api_cli::load_failure(&error))?;
-    crate::pyjson::loads_text(&text).map_err(|error| crate::repeat_api_cli::load_failure(&error))
-}
-
 fn sweep_map_body(matches: &Matches, run: &mut Run) -> Res<i32> {
     let (state_path, stop_path, md_path) = (
         option_text(matches, sweep_map_args::STATE),
@@ -448,19 +440,23 @@ fn sweep_map_body(matches: &Matches, run: &mut Run) -> Res<i32> {
         return Ok(2);
     };
     let json_path = option_text(matches, sweep_map_args::OUT_JSON);
-    let inputs = (|| {
-        Ok((
-            read_json_document(&state_path)?,
-            read_json_document(&stop_path)?,
-        ))
-    })();
+    let inputs = read_report_record(&state_path)
+        .and_then(|state| read_report_record(&stop_path).map(|stop| (state, stop)));
     let (state, stop) = match inputs {
         Ok(inputs) => inputs,
         Err(failure) => return sweep_input_failure(run, failure),
     };
-    match native_inputs([&state, &stop]) {
-        Some([state, stop]) => build_sweep_map(&state, &stop, &md_path, json_path.as_ref(), run),
-        None => build_sweep_map(&state, &stop, &md_path, json_path.as_ref(), run),
+    match (state, stop) {
+        (CampaignRecord::Native(state), CampaignRecord::Native(stop)) => {
+            build_sweep_map(&state, &stop, &md_path, json_path.as_ref(), run)
+        }
+        (state, stop) => build_sweep_map(
+            &state.into_wire(),
+            &stop.into_wire(),
+            &md_path,
+            json_path.as_ref(),
+            run,
+        ),
     }
 }
 
@@ -554,51 +550,47 @@ pub fn run_render_max_report(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 fn max_report_body(matches: &Matches, run: &mut Run) -> Res<i32> {
     let max_index = matches
         .value(max_report_args::MAX_INDEX)
-        .cloned()
         .expect("argparse enforces --max-index");
     let out_dir = option_text(matches, max_report_args::OUT_DIR);
     let to_stdout = matches.flag(max_report_args::STDOUT);
-    let index = load_json_or_exit(
-        &as_value(&max_index),
-        TAG_MAX,
-        &PyValue::str("max-index"),
-        &mut run.diagnostics,
-    )?;
-    let markdown = render_max_report::build_md_compat(&index)?;
-    let meta = as_get_target(&index)?
-        .get("meta")
-        .cloned()
-        .unwrap_or_else(|| PyValue::Dict(PyDict::new()));
-    let directory = output_directory(&out_dir, &max_index)?;
-    let generated = as_get_target(&index)?
-        .get("generated_utc")
-        .cloned()
-        .unwrap_or(PyValue::None);
+    let index = load_report_record_or_exit(max_index, TAG_MAX, "max-index", &mut run.diagnostics)?;
+    let markdown = match &index {
+        CampaignRecord::Native(index) => py(&render_max_report::build_md(index)?),
+        CampaignRecord::Wire(index) => render_max_report::build_md_compat(index)?,
+    };
+    let fields = index.value();
+    let meta = fields
+        .checked_get("meta")?
+        .unwrap_or_else(|| CampaignField::Native(ReportValue::empty_object()));
+    let directory = output_directory(&out_dir, max_index)?;
+    let generated = fields.get_or_null("generated_utc")?;
     let existing = if to_stdout {
         PyValue::None
     } else {
         PyValue::Dict(scan_bench_dir(&as_value(&directory), &PyValue::None)?)
     };
-    let name = bench_filename(
-        &PyValue::str("max_envelope"),
-        &meta,
-        &generated,
-        &existing,
-        &PyValue::str("md"),
-    )?;
+    let name = match (meta, generated) {
+        (CampaignField::Native(meta), CampaignField::Native(generated)) => {
+            filename_for_measurement("max_envelope", meta, generated, &existing, &py("md"))?
+        }
+        _ => bench_filename(
+            &PyValue::str("max_envelope"),
+            &meta.to_wire(),
+            &generated.to_wire(),
+            &existing,
+            &PyValue::str("md"),
+        )?,
+    };
     if to_stdout {
         run.write_plain(markdown);
         return Ok(0);
     }
     let path = write_document(&directory, &name, &markdown)?;
-    let ceiling = as_get_target(&index)?
-        .get("safe_ceiling_max_model_len")
-        .cloned()
-        .unwrap_or(PyValue::None);
+    let ceiling = fields.get_or_null("safe_ceiling_max_model_len")?;
     let mut message = py("[render_max] 발행: ");
     message.push_py(&path);
     message.push_str(" (안전상한=");
-    message.push_py(&display(&ceiling));
+    message.push_py(&ceiling.display_text());
     message.push_str(")\n");
     run.diagnostics.write(&message);
     run.print(path);

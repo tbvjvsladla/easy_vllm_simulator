@@ -22,7 +22,7 @@ use crate::bench_naming::{
 };
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
-use crate::pyjson::{decode_file_text, loads_objects};
+use crate::pyjson::{decode_file_utf8, loads_objects};
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::render_max_report;
@@ -37,27 +37,47 @@ use crate::render_sweep_map::{
     assert_no_ranking, build, render_markdown, FORBIDDEN_HEADERS, FORBIDDEN_KEYS,
 };
 use crate::repeat_api_cli::{
-    exception_record, load_failure, print_failed, print_text, row_arguments, strings, value_record,
-    Bound, Signature, Wire,
+    exception_record, load_failure, print_failed, row_arguments, strings, value_record, Bound,
+    Signature, Wire,
 };
 use crate::report_support::{
     fnum, grep_env, grep_yaml, load_json_or_exit, na_with_suffix, native_inputs,
     read_text_or_empty, repo_root, table_cell, yaml_scalar, Diagnostics,
 };
+use agent_runtime_support::repr_text::exact;
+use std::ffi::OsString;
 
 const NATIVE_HELP: &str = "bench_reporting_api Rust-only commands:\n  bench_reporting_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  bench_reporting_api constants        the module constants as one JSON object\n  bench_reporting_api native-help      this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
 pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
-    let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
-        Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(io),
-        Some("constants") if args.len() == 1 => {
-            print_text(io, &constants().dumps_ascii().unwrap_or_default())
+    let command = match args {
+        [command] => command.to_utf8(),
+        _ => None,
+    };
+    run_command(command.as_deref(), io)
+}
+
+/// Process entry point. Only one exact ASCII subcommand is accepted.
+pub fn run_os(args: &[OsString], io: &mut Streams<'_>) -> i32 {
+    let command = match args {
+        [command] => command.to_str(),
+        _ => None,
+    };
+    run_command(command, io)
+}
+
+fn run_command(command: Option<&str>, io: &mut Streams<'_>) -> i32 {
+    let status = match command {
+        Some("evaluate-jsonl") => run_jsonl(io),
+        Some("constants") => {
+            let text = constants().dumps_ascii().unwrap_or_default();
+            match io.print_encoded(text.as_bytes()) {
+                Ok(()) => 0,
+                Err(failure) => print_failed(io, &failure),
+            }
         }
-        Some("native-help") if args.len() == 1 => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
-            Ok(()) => 0,
-            Err(failure) => print_failed(io, &failure),
-        },
+        Some("native-help") => print_lines(io, NATIVE_HELP),
         _ => {
             write_stderr(io, &PyStr::new(NATIVE_HELP));
             2
@@ -469,7 +489,7 @@ pub fn evaluate_operation(
         }
         _ => Err(Failure::new(
             "ValueError",
-            &format!("unknown operation {}", PyStr::new(operation).repr()),
+            &format!("unknown operation {}", exact::repr_str(operation)),
         )),
     }
 }
@@ -550,10 +570,8 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         return 2;
     }
     // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
-    let text = match decode_file_text(&bytes) {
-        Ok(text) => text
-            .to_utf8()
-            .expect("strict decoding yields no surrogates"),
+    let text = match decode_file_utf8(&bytes) {
+        Ok(text) => text,
         Err(error) => {
             write_stderr(
                 io,
@@ -595,8 +613,15 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         }
         out
     });
-    match io.print_lines(&PyStr::new(&output)) {
-        Ok(()) => 0,
-        Err(failure) => print_failed(io, &failure),
+    print_lines(io, &output)
+}
+
+fn print_lines(io: &mut Streams<'_>, text: &str) -> i32 {
+    // Keep each line and its newline as separate writes to the stdout model.
+    for line in text.split_terminator('\n') {
+        if let Err(failure) = io.print_encoded(line.as_bytes()) {
+            return print_failed(io, &failure);
+        }
     }
+    0
 }

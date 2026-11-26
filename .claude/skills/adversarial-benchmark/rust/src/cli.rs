@@ -242,11 +242,15 @@ pub(crate) fn write_stderr(io: &mut Streams<'_>, text: &PyStr) {
 
 /// An `OSError` message: `[Errno N] <strerror>: '<path>'`.
 pub(crate) fn os_error_text(error: &std::io::Error, path: &PyStr) -> String {
+    os_error_text_for_repr(error, &path.repr())
+}
+
+pub(crate) fn os_error_text_for_repr(error: &std::io::Error, path_repr: &str) -> String {
     let detail = error.to_string();
     let message = detail.split(" (os error").next().unwrap_or(&detail);
     match error.raw_os_error() {
-        Some(errno) => format!("[Errno {errno}] {message}: {}", path.repr()),
-        None => format!("{message}: {}", path.repr()),
+        Some(errno) => format!("[Errno {errno}] {message}: {path_repr}"),
+        None => format!("{message}: {path_repr}"),
     }
 }
 

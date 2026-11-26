@@ -66,48 +66,33 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-/// Universal-newline translation of a text stream opened with `newline=None`.
-pub(crate) fn translate_newlines(points: Vec<u32>) -> PyStr {
-    const CR: u32 = 0x0D;
-    const LF: u32 = 0x0A;
-    if !points.contains(&CR) {
-        return PyStr::from_code_points(points);
-    }
-    let mut out = Vec::with_capacity(points.len());
-    let mut index = 0;
-    while index < points.len() {
-        if points[index] == CR {
-            out.push(LF);
-            if points.get(index + 1) == Some(&LF) {
-                index += 1;
-            }
-        } else {
-            out.push(points[index]);
-        }
-        index += 1;
-    }
-    PyStr::from_code_points(out)
-}
-
 /// `open(path, encoding="utf-8").read()`: strict UTF-8 and universal newlines.
 ///
 /// The message names the offending bytes the way `UnicodeDecodeError` does: one byte as `byte 0xXX in position
 /// P`, a longer invalid or truncated sequence as `bytes in position P-Q`.
 pub fn decode_file_text(bytes: &[u8]) -> Result<PyStr, LoadError> {
-    let text = decode_utf8_strict(bytes)?;
-    // without a carriage return there is nothing to translate (and nothing to copy)
-    if !bytes.contains(&b'\r') {
-        return Ok(text);
+    decode_file_utf8(bytes).map(|text| PyStr::new(&text))
+}
+
+/// Strict UTF-8 with the same errors and newline translation as [`decode_file_text`].
+pub fn decode_file_utf8(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>, LoadError> {
+    use std::borrow::Cow;
+
+    let text = strict_utf8(bytes)?;
+    if bytes.contains(&b'\r') {
+        Ok(Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n")))
+    } else {
+        Ok(Cow::Borrowed(text))
     }
-    Ok(translate_newlines(text.code_points().to_vec()))
 }
 
 /// `bytes.decode("utf-8")`: strict, with no newline translation (what `open()` adds on top of it).
 pub fn decode_utf8_strict(bytes: &[u8]) -> Result<PyStr, LoadError> {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => Ok(PyStr::new(text)),
-        Err(error) => Err(LoadError::Encoding(utf8_error_text(bytes, &error))),
-    }
+    strict_utf8(bytes).map(PyStr::new)
+}
+
+fn strict_utf8(bytes: &[u8]) -> Result<&str, LoadError> {
+    std::str::from_utf8(bytes).map_err(|error| LoadError::Encoding(utf8_error_text(bytes, &error)))
 }
 
 /// The `start`, the length of the undecodable run (`end - start`) and the `reason` of the `UnicodeDecodeError` that

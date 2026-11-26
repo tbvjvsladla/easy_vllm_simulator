@@ -321,13 +321,29 @@ pub fn load_json_or_none(path: &PyStr) -> Result<Option<PyValue>, Failure> {
 
 /// `Path.read_bytes()`.
 pub fn read_bytes(path: &PyStr) -> Result<Vec<u8>, Failure> {
-    use std::io::Read;
     let os = os_string(path).map_err(FsFailure::into_failure)?;
+    read_bytes_at(Path::new(&os)).map_err(|error| os_failure(error, path).into_failure())
+}
+
+pub(crate) fn read_bytes_utf8(path: &str) -> Result<Vec<u8>, Failure> {
+    if path.as_bytes().contains(&0) {
+        return Err(FsFailure::EmbeddedNul.into_failure());
+    }
+    read_bytes_at(Path::new(path)).map_err(|error| {
+        let repr = agent_runtime_support::repr_text::exact::repr_str(path);
+        Failure::new(
+            os_error_class(&error),
+            &crate::cli::os_error_text_for_repr(&error, &repr),
+        )
+    })
+}
+
+fn read_bytes_at(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
     // open, then read until the end: the same errors at the same steps as `std::fs::read`, but without the size query
     // (`statx`, `lseek`) it makes first. A record file is a few hundred bytes, so the first block takes it whole and the
     // next read sees the end; a larger file grows the buffer.
-    let mut file = std::fs::File::open(Path::new(&os))
-        .map_err(|error| os_failure(error, path).into_failure())?;
+    let mut file = std::fs::File::open(path)?;
     let mut bytes = vec![0_u8; 4096];
     let mut filled = 0;
     loop {
@@ -338,7 +354,7 @@ pub fn read_bytes(path: &PyStr) -> Result<Vec<u8>, Failure> {
             Ok(0) => break,
             Ok(count) => filled += count,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(os_failure(error, path).into_failure()),
+            Err(error) => return Err(error),
         }
     }
     bytes.truncate(filled);

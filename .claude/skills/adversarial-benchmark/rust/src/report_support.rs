@@ -5,6 +5,7 @@
 //! All of it mirrors Python on dynamically typed [`PyValue`]s: a wrong-typed argument fails with the exception
 //! CPython raises, and text read from files keeps universal-newline translation and the decoder's error handling.
 
+use crate::campaign_record::CampaignRecord;
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::ospath;
@@ -553,6 +554,39 @@ pub fn read_text_strict_or_none(path: &PyValue) -> Res<Option<PyStr>> {
     }
 }
 
+fn read_report_bytes(path: &PyStr) -> Res<Vec<u8>> {
+    match path.to_utf8() {
+        Some(path) => pyfs::read_bytes_utf8(&path),
+        None => pyfs::read_bytes(path),
+    }
+}
+
+fn parse_report_record(bytes: &[u8]) -> Res<CampaignRecord> {
+    let text = crate::pyjson::decode_file_utf8(bytes).map_err(|error| load_failure(&error))?;
+    // A decimal may need the exact wire decoder and still fit the native renderer afterward.
+    CampaignRecord::parse(&text)
+        .map(CampaignRecord::into_native_if_lossless)
+        .map_err(|error| load_failure(&error))
+}
+
+pub(crate) fn read_report_record(path: &PyStr) -> Res<CampaignRecord> {
+    parse_report_record(&read_report_bytes(path)?)
+}
+
+pub(crate) fn load_report_record_or_exit(
+    path: &PyStr,
+    tag: &str,
+    label: &str,
+    diagnostics: &mut Diagnostics,
+) -> Res<CampaignRecord> {
+    report_load_outcome(
+        load_report_file(path, parse_report_record),
+        tag,
+        || py(label),
+        diagnostics,
+    )
+}
+
 /// `load(path, label)` of the three renderers: the JSON document of a file, or — for any exception — a line
 /// `"<tag> ERROR <label>: <reason>"` on stderr and `SystemExit(2)`.
 pub fn load_json_or_exit(
@@ -561,37 +595,47 @@ pub fn load_json_or_exit(
     label: &PyValue,
     diagnostics: &mut Diagnostics,
 ) -> Res<PyValue> {
-    let reason: PyStr = match ospath::fspath(path) {
-        Err(failure) => failure.message,
-        Ok(path) => match pyfs::read_bytes(&path) {
-            Err(failure) => {
-                if failure.class == "ValueError" {
-                    failure.message
-                } else {
-                    // the same text `str(OSError)` gives
-                    match crate::pyfs::os_string(&path) {
-                        Ok(os) => match std::fs::read(std::path::Path::new(&os)) {
-                            Err(error) => py(&os_error_text(&error, &path)),
-                            Ok(_) => failure.message,
-                        },
-                        Err(_) => failure.message,
-                    }
-                }
+    let result = ospath::fspath(path).and_then(|path| {
+        load_report_file(&path, |bytes| {
+            let text =
+                crate::pyjson::decode_file_utf8(bytes).map_err(|error| load_failure(&error))?;
+            crate::pyjson::loads(&text).map_err(|error| load_failure(&error))
+        })
+    });
+    report_load_outcome(result, tag, || display(label), diagnostics)
+}
+
+fn load_report_file<T>(path: &PyStr, decode: impl FnOnce(&[u8]) -> Res<T>) -> Res<T> {
+    let bytes = read_report_bytes(path).map_err(|mut failure| {
+        if failure.class != "ValueError" {
+            // Keep the historical second read for the str(OSError) diagnostic.
+            if let Some(error) = pyfs::os_string(path)
+                .ok()
+                .and_then(|os| std::fs::read(os).err())
+            {
+                failure.message = py(&os_error_text(&error, path));
             }
-            Ok(bytes) => match crate::pyjson::decode_file_text(&bytes) {
-                Err(error) => load_failure(&error).message,
-                Ok(text) => match crate::pyjson::loads_text(&text) {
-                    Ok(document) => return Ok(document),
-                    Err(error) => load_failure(&error).message,
-                },
-            },
-        },
+        }
+        failure
+    })?;
+    decode(&bytes)
+}
+
+fn report_load_outcome<T>(
+    result: Res<T>,
+    tag: &str,
+    label: impl FnOnce() -> PyStr,
+    diagnostics: &mut Diagnostics,
+) -> Res<T> {
+    let failure = match result {
+        Ok(document) => return Ok(document),
+        Err(failure) => failure,
     };
     let mut line = py(tag);
     line.push_str(" ERROR ");
-    line.push_py(&display(label));
+    line.push_py(&label());
     line.push_str(": ");
-    line.push_py(&reason);
+    line.push_py(&failure.message);
     line.push_str("\n");
     diagnostics.write(&line);
     Err(system_exit(2))
