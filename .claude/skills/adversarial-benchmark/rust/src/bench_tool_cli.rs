@@ -9,17 +9,17 @@
 
 use crate::argv::{self, bench_tool_args as arg, Outcome, BENCH_TOOL};
 use crate::bench_tool_pin::{
-    classify, default_pin_path, inspect, is_pin_error, load_pin, DEFAULT_TOOL, DIGEST_SOURCE,
-    RC_ABSENT, RC_ARGS,
+    default_pin_path, is_pin_error, load_installed_pin, resolve_installed_pin, DEFAULT_TOOL,
+    DIGEST_SOURCE, RC_ABSENT, RC_ARGS,
 };
 use crate::bench_tool_selftest::self_test;
+use crate::campaign_record::CampaignRecord;
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::dataset_prep::{dump_failure, Console};
 use crate::dataset_prep_cli::{exit_status, StreamsConsole};
 use crate::guidellm::Failure;
 use crate::pydyn::Text;
 use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
 use crate::terminal;
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
@@ -81,16 +81,14 @@ pub fn main_with(args: &[PyStr], console: &mut dyn Console) -> Result<i32, Failu
     }
     let default_tool = PyStr::new(DEFAULT_TOOL);
     let tool = text_or(matches.value(arg::TOOL), &default_tool);
-    let version = matches
-        .value(arg::TOOL_VERSION)
-        .map_or(PyValue::None, |version| PyValue::Str(version.clone()));
+    let version = matches.value(arg::TOOL_VERSION);
     let pin = matches
         .value(arg::PIN)
         .cloned()
         .unwrap_or_else(default_pin_path);
 
-    let row = match load_pin(&PyValue::Str(pin), &PyValue::Str(tool.clone()), &version) {
-        Ok(row) => row,
+    let pin = match load_installed_pin(&pin, tool, version) {
+        Ok(pin) => pin,
         Err(failure) if is_pin_error(&failure) => {
             let mut text = PyStr::new("[resolve_bench_tool] ERROR ");
             text.push_py(&failure.message);
@@ -100,47 +98,27 @@ pub fn main_with(args: &[PyStr], console: &mut dyn Console) -> Result<i32, Failu
         }
         Err(failure) => return Err(failure),
     };
-    let image_ref = crate::pydyn::or_none(row.get("image_ref"));
-    let local = inspect(&image_ref)?.map_or(PyValue::None, PyValue::List);
-    let entry = PyValue::Dict(row);
-    let classification = classify(&entry, &local)?;
-    let PyValue::Dict(row) = &entry else {
-        unreachable!("the entry was built as a dict");
-    };
-
-    let recorded = crate::pydyn::or_none(row.get("index_digest"));
-    let mut result = PyDict::new();
-    result.set("tool", PyValue::Str(tool.clone()));
-    result.set("version", crate::pydyn::or_none(row.get("version")));
-    result.set(
-        "version_source",
-        crate::pydyn::or_none(row.get("version_source")),
-    );
-    result.set("image_ref", image_ref.clone());
-    result.set("recorded_digest", recorded.clone());
-    result.set(
-        "observed_digest",
-        classification
-            .observed_digest
-            .clone()
-            .map_or(PyValue::None, PyValue::Str),
-    );
-    result.set("digest_source", PyValue::str(DIGEST_SOURCE));
-    result.set(
-        "matches_record",
-        classification
-            .matches_record
-            .map_or(PyValue::None, PyValue::Bool),
-    );
-    result.set(
-        "platform_note",
-        matches
-            .value(arg::PLATFORM)
-            .map_or(PyValue::None, |note| PyValue::Str(note.clone())),
-    );
-    result.set("status", PyValue::str(classification.resolution.status()));
+    let classification = resolve_installed_pin(&pin)?;
+    let observed = classification.observed_digest.as_ref();
+    let recorded = pin.index_digest.as_ref();
     if matches.flag(arg::JSON) {
-        let document = PyValue::Dict(result).dumps_pretty().map_err(dump_failure)?;
+        let mut result = CampaignRecord::object();
+        let text = |value: Option<&PyStr>| {
+            value
+                .cloned()
+                .map_or(CampaignRecord::NULL, CampaignRecord::from_text)
+        };
+        result.set_record("tool", text(Some(tool)));
+        result.set_record("version", CampaignRecord::from_text(pin.version));
+        result.set_record("version_source", pin.version_source);
+        result.set_record("image_ref", text(Some(&pin.image_ref)));
+        result.set_record("recorded_digest", text(recorded));
+        result.set_record("observed_digest", text(observed));
+        result.set("digest_source", DIGEST_SOURCE.into());
+        result.set("matches_record", classification.matches_record.into());
+        result.set_record("platform_note", text(matches.value(arg::PLATFORM)));
+        result.set("status", classification.resolution.status().into());
+        let document = result.dumps_cli_pretty().map_err(dump_failure)?;
         console.print(&document)?;
     }
 
@@ -148,24 +126,21 @@ pub fn main_with(args: &[PyStr], console: &mut dyn Console) -> Result<i32, Failu
     if code == RC_ABSENT {
         let message = Text::new()
             .lit("[resolve_bench_tool] ABSENT ")
-            .val(&image_ref)
+            .str(&pin.image_ref)
             .lit(" 가 이 노드에 없다. 자동 pull 하지 않는다(airgap-safe 불변식). 사전 스테이징:\n  docker pull ")
-            .val(&image_ref)
+            .str(&pin.image_ref)
             .lit("\n")
             .done();
         console.error(&message);
     } else if classification.matches_record == Some(false) {
-        let observed = classification
-            .observed_digest
-            .clone()
-            .map_or(PyValue::None, PyValue::Str);
+        let none = PyStr::new("None");
         let message = Text::new()
             .lit("[resolve_bench_tool] NOTE ")
-            .val(&image_ref)
+            .str(&pin.image_ref)
             .lit(" 의 로컬 digest(")
-            .val(&observed)
+            .str(observed.unwrap_or(&none))
             .lit(")가 기록(")
-            .val(&recorded)
+            .str(recorded.unwrap_or(&none))
             // plan_26111708 B L8: the remedy names the live `resolve_guidellm.sh` launcher (resolve_guidellm.py is retired).
             .lit(")과 다르다. 막지 않는다 — 실제로 돈 digest 를 결과·리포트에 적는다(측정 provenance). 기록을 갱신하려면 resolve_guidellm.sh --record 를 쓴다.\n")
             .done();

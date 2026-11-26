@@ -6,19 +6,22 @@
 //! fact, not a gate: a digest the record does not know is returned as `matches_record == Some(false)` and never
 //! refused. Only an image that is **absent** is a failure, and the image is never pulled.
 //!
-//! Values that come from the pin file or from a caller keep Python's dynamic typing ([`PyValue`]) because the
-//! original accepts any JSON shape and fails with the exception Python raises for it (`.get` on a list, hashing a
-//! dict, iterating an integer). The decisions themselves - which row, which digest, which status - are typed here.
+//! The installed resolver reads native JSON and carries a selected pin and observed digests into classification.
+//! The public value functions also serve callers of the original Python-shaped API.
 
-use crate::captured_process::{captured_text, run_captured_within, seconds_text, Captured};
+use crate::campaign_record::{CampaignField, CampaignRecord};
+use crate::captured_process::{
+    captured_text, run_captured_in_with_display, seconds_text, ChildSettings,
+};
 use crate::dataset_commands::exec_argument;
 use crate::dataset_prep::{is_os_or_value_error, read_text};
 use crate::guidellm::Failure;
-use crate::pydyn::{as_get_target, ensure_hashable, iterate};
+use crate::pydyn::{as_get_target, ensure_hashable, iterate, Text};
 use crate::pyjson::{loads_text, loads_text_objects, LoadError};
 use crate::pysort::py_eq;
 use crate::pystr::PyStr;
 use crate::pyvalue::{DictKey, NonStringKey, PyDict, PyValue};
+use agent_runtime_support::serde_json::{self, Value};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::time::Duration;
@@ -95,7 +98,11 @@ pub(crate) fn dict_key(value: &PyValue) -> Result<DictKey, Failure> {
         }
         other => (format!("v:{}", other.repr()), other.repr()),
     };
-    Ok(DictKey::Other(NonStringKey { identity, repr, value: None }))
+    Ok(DictKey::Other(NonStringKey {
+        identity,
+        repr,
+        value: None,
+    }))
 }
 
 /// One element of the iterable handed to `dict(...)`: a two-item sequence (a list, a two-character string, or a
@@ -162,17 +169,19 @@ fn pin_path_text(path: &PyValue) -> Result<PyStr, Failure> {
 
 /// `json.load(open(path, encoding="utf-8"))`: an unreadable file, undecodable text or malformed JSON is a
 /// `PinError`; anything else (nesting beyond the recursion limit) escapes.
-fn read_pin_document(path: &PyValue) -> Result<PyValue, Failure> {
-    let text_path = pin_path_text(path)?;
-    let read = read_text(&text_path).and_then(|text| {
-        loads_text_objects(&text).map_err(|error| crate::repeat_api_cli::load_failure(&error))
+fn read_pin_document<T>(
+    path: &PyStr,
+    decode: impl FnOnce(&PyStr) -> Result<T, LoadError>,
+) -> Result<T, Failure> {
+    let read = read_text(path).and_then(|text| {
+        decode(&text).map_err(|error| crate::repeat_api_cli::load_failure(&error))
     });
     match read {
         Ok(document) => Ok(document),
         Err(failure) if is_os_or_value_error(failure.class) => Err(pin_error(
-            crate::pydyn::Text::new()
+            Text::new()
                 .lit("기록 파일을 읽을 수 없다(")
-                .val(path)
+                .str(path)
                 .lit("): ")
                 .str(&failure.message)
                 .done(),
@@ -182,46 +191,70 @@ fn read_pin_document(path: &PyValue) -> Result<PyValue, Failure> {
 }
 
 /// `sorted(mapping)` as `str(list)`: the keys in code point order, shown the way a list of strings is.
-fn sorted_keys_text(map: &PyDict) -> String {
-    let mut keys: Vec<&PyStr> = map.iter().map(|(key, _)| key).collect();
-    keys.sort_by(|left, right| left.code_points().cmp(right.code_points()));
-    PyValue::List(
-        keys.into_iter()
-            .map(|key| PyValue::Str(key.clone()))
+fn sorted_keys_text(map: CampaignField<'_>) -> String {
+    let mut keys: Vec<PyStr> = match map {
+        CampaignField::Native(value) => value
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.keys())
+            .map(|key| PyStr::new(key))
             .collect(),
+        CampaignField::Wire(value) => crate::pydyn::dict_of(value)
+            .into_iter()
+            .flat_map(|map| map.iter())
+            .map(|(key, _)| key.clone())
+            .collect(),
+    };
+    keys.sort_by(|left, right| left.code_points().cmp(right.code_points()));
+    format!(
+        "[{}]",
+        keys.iter().map(PyStr::repr).collect::<Vec<_>>().join(", ")
     )
-    .repr()
 }
 
 /// `key in mapping` for a key of any type: unhashable keys are a `TypeError`; only a string can be a key of a
 /// JSON object.
-fn member<'a>(map: &'a PyDict, key: &PyValue) -> Result<Option<&'a PyValue>, Failure> {
-    ensure_hashable(key)?;
-    let PyValue::Str(text) = key.peel() else {
-        return Ok(None);
-    };
-    Ok(map
-        .keyed_entries()
-        .find(|(other, name, _)| other.is_none() && *name == text)
-        .map(|(_, _, value)| value))
+fn member<'a>(
+    map: CampaignField<'a>,
+    key: CampaignField<'_>,
+) -> Result<Option<CampaignField<'a>>, Failure> {
+    if let CampaignField::Wire(value) = key {
+        ensure_hashable(value)?;
+    } else if key.is_array() || key.is_object() {
+        return Err(crate::pydyn::type_error(&format!(
+            "unhashable type: '{}'",
+            key.type_name()
+        )));
+    }
+    match map {
+        CampaignField::Native(_) => Ok(key.text().and_then(|text| map.get(&text))),
+        CampaignField::Wire(value) => {
+            let Some(text) = key.text_points() else {
+                return Ok(None);
+            };
+            Ok(crate::pydyn::dict_of(value).and_then(|map| {
+                map.keyed_entries()
+                    .find(|(other, name, _)| other.is_none() && **name == text)
+                    .map(|(_, _, value)| CampaignField::Wire(value))
+            }))
+        }
+    }
 }
 
-/// The entry of one tool and version of a pin record (schema version 2, `versions{}` form), as a row of the
-/// record's own keys with `version` added last.
-///
-/// An empty `version` (any falsy value) means the record's `default_version`, the version staged last; resolving
-/// the newest release is the staging plane's job, never done here (the airgap-safe invariant).
-pub fn load_pin(path: &PyValue, tool: &PyValue, version: &PyValue) -> Result<PyDict, Failure> {
-    use crate::pydyn::Text;
-    let document = read_pin_document(path)?;
-    let tools = as_get_target(&document)?.get("tools");
-    let known_tools = tools.and_then(crate::pydyn::dict_of);
-    let entry = match known_tools {
-        Some(known) => member(known, tool)?,
+fn select_pin<'a>(
+    document: CampaignField<'a>,
+    tool: CampaignField<'_>,
+    version: CampaignField<'a>,
+) -> Result<(CampaignField<'a>, CampaignField<'a>), Failure> {
+    let tools = document
+        .checked_get("tools")?
+        .filter(|tools| tools.is_object());
+    let entry = match tools {
+        Some(tools) => member(tools, tool)?,
         None => None,
     };
-    let (Some(_), Some(entry)) = (known_tools, entry) else {
-        let listed = known_tools.map_or_else(|| "없음".to_string(), sorted_keys_text);
+    let Some(entry) = entry else {
+        let listed = tools.map_or_else(|| "없음".to_string(), sorted_keys_text);
         return Err(pin_error(
             Text::new()
                 .lit("기록에 도구 ")
@@ -233,9 +266,9 @@ pub fn load_pin(path: &PyValue, tool: &PyValue, version: &PyValue) -> Result<PyD
         ));
     };
     let tool_name = tool.display_text();
-    let entry_map = as_get_target(entry)?;
-    let versions = entry_map.get("versions").and_then(crate::pydyn::dict_of);
-    let Some(versions) = versions.filter(|versions| !versions.is_empty()) else {
+    let versions = entry.checked_get("versions")?;
+    let Some(versions) = versions.filter(|versions| versions.is_object() && versions.truthy())
+    else {
         return Err(pin_error(
             Text::new()
                 .lit("기록 ")
@@ -245,12 +278,12 @@ pub fn load_pin(path: &PyValue, tool: &PyValue, version: &PyValue) -> Result<PyD
                 .done(),
         ));
     };
-    let wanted = if version.is_truthy() {
-        version.clone()
+    let wanted = if version.truthy() {
+        version
     } else {
-        crate::pydyn::or_none(entry_map.get("default_version"))
+        entry.get("default_version").unwrap_or(CampaignField::NULL)
     };
-    let Some(chosen) = member(versions, &wanted)? else {
+    let Some(chosen) = member(versions, wanted)? else {
         return Err(pin_error(
             Text::new()
                 .lit("기록에 ")
@@ -263,44 +296,137 @@ pub fn load_pin(path: &PyValue, tool: &PyValue, version: &PyValue) -> Result<PyD
                 .done(),
         ));
     };
-    let wanted_name = wanted.display_text();
-    let mut row = dict_from(chosen)?;
-    row.set("version", wanted.clone());
-    let image_ref_usable =
-        matches!(row.get("image_ref"), Some(PyValue::Str(text)) if !text.is_blank());
-    if !image_ref_usable {
+    Ok((chosen, wanted))
+}
+
+fn pin_fields(
+    row: CampaignField<'_>,
+    tool: &PyStr,
+    version: &PyStr,
+) -> Result<(PyStr, Option<PyStr>), Failure> {
+    let image_ref = row.get("image_ref").and_then(CampaignField::text_points);
+    let Some(image_ref) = image_ref.filter(|text| !text.is_blank()) else {
         return Err(pin_error(
             Text::new()
                 .lit("기록 ")
-                .str(&tool_name)
+                .str(tool)
                 .lit(".")
-                .str(&wanted_name)
+                .str(version)
                 .lit(".image_ref 가 비었다")
                 .done(),
         ));
-    }
-    let index_digest = crate::pydyn::or_none(row.get("index_digest"));
-    let index_ok = match index_digest.peel() {
-        PyValue::None => true,
-        PyValue::Str(text) => text
-            .code_points()
-            .starts_with(PyStr::static_points("sha256:")),
-        _ => false,
     };
-    if !index_ok {
-        return Err(pin_error(
-            Text::new()
-                .lit("기록 ")
-                .str(&tool_name)
-                .lit(".")
-                .str(&wanted_name)
-                .lit(".index_digest 가 sha256: 로 시작하지 않는다(")
-                .lit(&index_digest.repr())
-                .lit(")")
-                .done(),
-        ));
+    let index = row.get("index_digest").unwrap_or(CampaignField::NULL);
+    if index.is_null() {
+        return Ok((image_ref, None));
     }
+    if let Some(text) = index.text_points().filter(|text| {
+        text.code_points()
+            .starts_with(PyStr::static_points("sha256:"))
+    }) {
+        return Ok((image_ref, Some(text)));
+    }
+    Err(pin_error(
+        Text::new()
+            .lit("기록 ")
+            .str(tool)
+            .lit(".")
+            .str(version)
+            .lit(".index_digest 가 sha256: 로 시작하지 않는다(")
+            .lit(&index.repr())
+            .lit(")")
+            .done(),
+    ))
+}
+
+/// The selected record's own fields, with `version` added. Any falsy version selects `default_version`.
+pub fn load_pin(path: &PyValue, tool: &PyValue, version: &PyValue) -> Result<PyDict, Failure> {
+    let document = read_pin_document(&pin_path_text(path)?, loads_text_objects)?;
+    let (chosen, wanted) = select_pin(
+        CampaignField::Wire(&document),
+        CampaignField::Wire(tool),
+        CampaignField::Wire(version),
+    )?;
+    let mut row = dict_from(&chosen.to_wire())?;
+    row.set("version", wanted.to_wire());
+    let row = PyValue::Dict(row);
+    pin_fields(
+        CampaignField::Wire(&row),
+        &tool.display_text(),
+        &wanted.display_text(),
+    )?;
+    let PyValue::Dict(row) = row else {
+        unreachable!("dict_from returns a dict")
+    };
     Ok(row)
+}
+
+/// The fields used by the installed resolver. Version source is an open JSON field.
+pub(crate) struct Pin {
+    pub(crate) version: PyStr,
+    pub(crate) image_ref: PyStr,
+    pub(crate) index_digest: Option<PyStr>,
+    pub(crate) version_source: CampaignRecord,
+    digests: AcceptedDigests,
+}
+
+fn has_float(value: &Value) -> bool {
+    match value {
+        Value::Number(number) => number.is_f64(),
+        Value::Array(items) => items.iter().any(has_float),
+        Value::Object(fields) => fields.values().any(has_float),
+        _ => false,
+    }
+}
+
+fn decode_pin(text: &PyStr) -> Result<CampaignRecord, LoadError> {
+    if let Some(value) = text
+        .to_utf8()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .filter(|value| !has_float(value))
+    {
+        return Ok(CampaignRecord::Native(value));
+    }
+    // The installed reader also accepts extended JSON. Decode floats here to retain their exact
+    // rounding, the integer spelling of -0, and oversized integers.
+    loads_text_objects(text).map(CampaignRecord::from_wire)
+}
+
+pub(crate) fn load_installed_pin(
+    path: &PyStr,
+    tool: &PyStr,
+    version: Option<&PyStr>,
+) -> Result<Pin, Failure> {
+    let document = read_pin_document(path, decode_pin)?;
+    let tool_value = CampaignRecord::from_text(tool.clone());
+    let version = version
+        .cloned()
+        .map_or(CampaignRecord::NULL, CampaignRecord::from_text);
+    let (chosen, wanted) = select_pin(document.value(), tool_value.value(), version.value())?;
+    let coerced;
+    let row = if chosen.is_object() {
+        chosen
+    } else {
+        coerced = PyValue::Dict(dict_from(&chosen.to_wire())?);
+        CampaignField::Wire(&coerced)
+    };
+    let version = wanted.display_text();
+    let (image_ref, index_digest) = pin_fields(row, tool, &version)?;
+    let mut digests = AcceptedDigests::default();
+    if let Some(index) = &index_digest {
+        digests.insert_text(index);
+    }
+    digests.add_platforms(row.get("platform_digests"));
+    Ok(Pin {
+        version,
+        image_ref,
+        index_digest,
+        version_source: row
+            .get("version_source")
+            .unwrap_or(CampaignField::NULL)
+            .to_record(),
+        digests,
+    })
 }
 
 // ── accepted_digests / classify ─────────────────────────────────────────────────
@@ -334,10 +460,22 @@ impl AcceptedDigests {
 
     fn add(&mut self, value: &PyValue) {
         match value.peel() {
-            PyValue::Str(text) => {
-                self.texts.insert(text.code_points().to_vec());
-            }
+            PyValue::Str(text) => self.insert_text(text),
             _ => self.has_non_text_member = true,
+        }
+    }
+
+    fn insert_text(&mut self, text: &PyStr) {
+        self.texts.insert(text.code_points().to_vec());
+    }
+
+    fn add_platforms(&mut self, platforms: Option<CampaignField<'_>>) {
+        if let Some(platforms) = platforms {
+            for (_, value) in platforms.members() {
+                if let Some(text) = value.text_points().filter(|text| !text.is_empty()) {
+                    self.insert_text(&text);
+                }
+            }
         }
     }
 }
@@ -351,13 +489,7 @@ pub fn accepted_digests(entry: &PyValue) -> Result<AcceptedDigests, Failure> {
         ensure_hashable(index)?;
         digests.add(index);
     }
-    if let Some(PyValue::Dict(per_platform)) = record.get("platform_digests").map(PyValue::peel) {
-        for (_, value) in per_platform.iter() {
-            if matches!(value.peel(), PyValue::Str(text) if !text.is_empty()) {
-                digests.add(value);
-            }
-        }
-    }
+    digests.add_platforms(record.get("platform_digests").map(CampaignField::Wire));
     Ok(digests)
 }
 
@@ -396,6 +528,14 @@ pub struct Classification {
 }
 
 impl Classification {
+    fn absent() -> Self {
+        Self {
+            resolution: Resolution::Absent,
+            observed_digest: None,
+            matches_record: None,
+        }
+    }
+
     /// The tuple the original returns.
     pub fn to_value(&self) -> PyValue {
         PyValue::Tuple(vec![
@@ -408,18 +548,20 @@ impl Classification {
     }
 }
 
+fn record_digest(observed: &mut BTreeSet<Vec<u32>>, text: &PyStr) {
+    let points = text.code_points();
+    if let Some(at) = points.iter().position(|&point| point == u32::from('@')) {
+        observed.insert(points[at + 1..].to_vec());
+    }
+}
+
 /// The digests (the part after the first `@`) of every item of a `RepoDigests` list that has one, in code point
 /// order and without repeats. Items follow Python's `"@" in item` and `item.split("@", 1)`.
 fn observed_digests(repo_digests: &PyValue) -> Result<BTreeSet<Vec<u32>>, Failure> {
-    let at = u32::from('@');
     let mut observed = BTreeSet::new();
     for item in iterate(repo_digests)? {
         match item.peel() {
-            PyValue::Str(text) => {
-                if let Some(position) = text.code_points().iter().position(|&point| point == at) {
-                    observed.insert(text.code_points()[position + 1..].to_vec());
-                }
-            }
+            PyValue::Str(text) => record_digest(&mut observed, text),
             PyValue::List(_) | PyValue::Tuple(_) | PyValue::Dict(_) => {
                 let holds_at = match item.peel() {
                     PyValue::Dict(map) => map.contains_key("@"),
@@ -449,83 +591,103 @@ fn observed_digests(repo_digests: &PyValue) -> Result<BTreeSet<Vec<u32>>, Failur
 /// `repo_digests` is `None` when the image is absent; any other value is iterated as the original does.
 pub fn classify(entry: &PyValue, repo_digests: &PyValue) -> Result<Classification, Failure> {
     if matches!(repo_digests.peel(), PyValue::None) {
-        return Ok(Classification {
-            resolution: Resolution::Absent,
-            observed_digest: None,
-            matches_record: None,
-        });
+        return Ok(Classification::absent());
     }
     let observed = observed_digests(repo_digests)?;
     let known = accepted_digests(entry)?;
+    Ok(classify_digests(observed, &known))
+}
+
+fn classify_digests(observed: BTreeSet<Vec<u32>>, known: &AcceptedDigests) -> Classification {
     if let Some(hit) = observed.iter().find(|digest| known.contains(digest)) {
-        return Ok(Classification {
+        return Classification {
             resolution: Resolution::Resolved,
             observed_digest: Some(PyStr::from_code_points(hit.clone())),
             matches_record: Some(true),
-        });
+        };
     }
-    Ok(Classification {
+    Classification {
         resolution: Resolution::Resolved,
         observed_digest: observed
             .iter()
             .next()
             .map(|digest| PyStr::from_code_points(digest.clone())),
         matches_record: if known.is_empty() { None } else { Some(false) },
-    })
+    }
 }
 
 // ── inspect ─────────────────────────────────────────────────────────────────────
 
-/// `subprocess.run(command, capture_output=True, timeout=120)`.
-fn run_captured(command: &[OsString], shown: &[PyValue]) -> Result<Captured, Failure> {
-    run_captured_within(
-        command,
-        shown,
-        INSPECT_TIMEOUT,
-        &seconds_text(INSPECT_TIMEOUT),
-    )
-}
-
-/// `_inspect(image_ref)`: the `RepoDigests` of the local image, or `None` when the engine does not have it (or
-/// answers with anything but a JSON list). **Never pulls.** Both streams are decoded before the exit status is
-/// looked at, so undecodable output is an error even for a failed command.
-pub fn inspect(image_ref: &PyValue) -> Result<Option<Vec<PyValue>>, Failure> {
-    let program = OsString::from("docker");
-    let reference = exec_argument(image_ref)?;
+fn inspect_document(image_ref: &PyStr, reference: OsString) -> Result<Option<PyStr>, Failure> {
     let command = [
-        program,
+        OsString::from("docker"),
         OsString::from("image"),
         OsString::from("inspect"),
         reference,
         OsString::from("--format"),
         OsString::from("{{json .RepoDigests}}"),
     ];
-    let shown = [
-        PyValue::str("docker"),
-        PyValue::str("image"),
-        PyValue::str("inspect"),
-        image_ref.peel().clone(),
-        PyValue::str("--format"),
-        PyValue::str("{{json .RepoDigests}}"),
-    ];
-    let captured = run_captured(&command, &shown)?;
+    let captured = run_captured_in_with_display(
+        &command,
+        || {
+            format!(
+                "['docker', 'image', 'inspect', {}, '--format', '{{{{json .RepoDigests}}}}']",
+                image_ref.repr()
+            )
+        },
+        INSPECT_TIMEOUT,
+        &seconds_text(INSPECT_TIMEOUT),
+        &ChildSettings::default(),
+    )?;
     let stdout = captured_text(&captured.stdout)?;
     captured_text(&captured.stderr)?;
     if captured.status != 0 {
         return Ok(None);
     }
-    let stripped = stdout.strip();
-    let document = if stripped.is_empty() {
-        PyStr::new("null")
-    } else {
-        stripped
-    };
-    match loads_text(&document) {
+    Ok(Some(stdout.strip()))
+}
+
+fn decode_inspection(document: &PyStr) -> Result<Option<Vec<PyValue>>, Failure> {
+    match loads_text(document) {
         Ok(PyValue::List(items)) => Ok(Some(items)),
         Ok(_) => Ok(None),
         Err(error @ LoadError::TooDeep { .. }) => Err(crate::repeat_api_cli::load_failure(&error)),
         Err(_) => Ok(None),
     }
+}
+
+/// Inspect the local image, decoding both streams even when Docker fails. This operation never pulls.
+pub fn inspect(image_ref: &PyValue) -> Result<Option<Vec<PyValue>>, Failure> {
+    let reference = exec_argument(image_ref)?;
+    match inspect_document(&image_ref.display_text(), reference)? {
+        Some(document) => decode_inspection(&document),
+        None => Ok(None),
+    }
+}
+
+pub(crate) fn resolve_installed_pin(pin: &Pin) -> Result<Classification, Failure> {
+    let reference =
+        crate::pyfs::os_string(&pin.image_ref).map_err(crate::pyfs::FsFailure::into_failure)?;
+    let Some(document) = inspect_document(&pin.image_ref, reference)? else {
+        return Ok(Classification::absent());
+    };
+    let observed = match document
+        .to_utf8()
+        .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok())
+    {
+        Some(items) => {
+            let mut observed = BTreeSet::new();
+            for item in items {
+                record_digest(&mut observed, &PyStr::new(&item));
+            }
+            observed
+        }
+        None => match decode_inspection(&document)? {
+            Some(items) => observed_digests(&PyValue::List(items))?,
+            None => return Ok(Classification::absent()),
+        },
+    };
+    Ok(classify_digests(observed, &pin.digests))
 }
 
 #[cfg(test)]
