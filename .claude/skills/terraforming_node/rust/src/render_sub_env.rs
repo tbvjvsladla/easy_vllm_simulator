@@ -27,7 +27,7 @@ use crate::sysexit::Exit;
 use agent_runtime_support::{json, pyjson};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use agent_runtime_support::serde_json::Value;
+use agent_runtime_support::serde_json::{Map, Value};
 use role_contract::manifest_gate::{evaluate_manifest_value, manifest_or_empty, GateFailure};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -383,11 +383,11 @@ impl Ctx {
 // ── MODE blocks / prefixes ───────────────────────────────────────────────────────────────────────────────────────────
 
 fn tuple_repr(items: &[&str]) -> String {
-    format!("({})", items.iter().map(|s| PyStr::new(s).repr()).collect::<Vec<_>>().join(", "))
+    format!("({})", items.iter().map(|s| crate::bb::repr(s)).collect::<Vec<_>>().join(", "))
 }
 
 pub fn list_repr<S: AsRef<str>>(items: &[S]) -> String {
-    format!("[{}]", items.iter().map(|s| PyStr::new(s.as_ref()).repr()).collect::<Vec<_>>().join(", "))
+    format!("[{}]", items.iter().map(|s| crate::bb::repr(s.as_ref())).collect::<Vec<_>>().join(", "))
 }
 
 /// `apply_mode_blocks(text, sub_mode)`.
@@ -416,6 +416,45 @@ pub fn apply_mode_blocks(text: &str, sub_mode: &str) -> Res<String> {
     Ok(out)
 }
 
+// None means the list item has no mode marker. An empty replacement drops it.
+fn mode_list_entry(text: &str, sub_mode: &str) -> Res<Option<Option<String>>> {
+    let Some((mode, rest)) = textre::mode_prefix(text) else { return Ok(None) };
+    if !KNOWN_SUB_MODES.contains(&mode.as_str()) {
+        return Err(sys(format!(
+            "[render] FAIL: 미지의 MODE 접두 '{mode}' — 알려진 모드 {}",
+            tuple_repr(&KNOWN_SUB_MODES)
+        )));
+    }
+    Ok(Some((mode == sub_mode).then_some(rest)))
+}
+
+/// `apply_mode_prefixes(obj, sub_mode)` (recursive over dicts and lists).
+fn apply_native_mode_prefixes(obj: Value, sub_mode: &str) -> Res<Value> {
+    Ok(match obj {
+        Value::Object(d) => {
+            let mut nd = Map::new();
+            for (k, v) in d {
+                nd.insert(k, apply_native_mode_prefixes(v, sub_mode)?);
+            }
+            Value::Object(nd)
+        }
+        Value::Array(l) => {
+            let mut out = vec![];
+            for item in l {
+                if let Value::String(s) = &item {
+                    if let Some(replacement) = mode_list_entry(s, sub_mode)? {
+                        out.extend(replacement.map(Value::String));
+                        continue;
+                    }
+                }
+                out.push(apply_native_mode_prefixes(item, sub_mode)?);
+            }
+            Value::Array(out)
+        }
+        other => other,
+    })
+}
+
 /// `apply_mode_prefixes(obj, sub_mode)` (recursive over dicts and lists).
 pub fn apply_mode_prefixes(obj: &PyValue, sub_mode: &str) -> Res<PyValue> {
     Ok(match obj.peel() {
@@ -430,17 +469,8 @@ pub fn apply_mode_prefixes(obj: &PyValue, sub_mode: &str) -> Res<PyValue> {
             let mut out = vec![];
             for item in l {
                 if let PyValue::Str(s) = item.peel() {
-                    if let Some((mode, rest)) = textre::mode_prefix(&crate::py::text(s)) {
-                        if !KNOWN_SUB_MODES.contains(&mode.as_str()) {
-                            return Err(sys(format!(
-                                "[render] FAIL: 미지의 MODE 접두 '{mode}' — 알려진 모드 {}",
-                                tuple_repr(&KNOWN_SUB_MODES)
-                            )));
-                        }
-                        if mode != sub_mode {
-                            continue;
-                        }
-                        out.push(PyValue::str(&rest));
+                    if let Some(replacement) = mode_list_entry(&crate::py::text(s), sub_mode)? {
+                        out.extend(replacement.map(|text| PyValue::str(&text)));
                         continue;
                     }
                 }
@@ -976,8 +1006,13 @@ fn iso_utc_zero(value: &str) -> bool {
     matches!(parsed, Some(0))
 }
 
+pub enum HintScopeDeclaration {
+    Native(Value),
+    Compatibility(PyDict),
+}
+
 /// `validate_hint_write_scopes(ph, declaration)`.
-pub fn validate_hint_write_scopes(ph: &Ph, declaration: Option<&PyValue>) -> Res<Scopes> {
+pub fn validate_hint_write_scopes(ph: &Ph, declaration: Option<&HintScopeDeclaration>) -> Res<Scopes> {
     let Some(decl) = declaration else {
         return Ok(Scopes { status: "not-declared", write_paths: vec![] });
     };
@@ -992,21 +1027,28 @@ pub fn validate_hint_write_scopes(ph: &Ph, declaration: Option<&PyValue>) -> Res
         "schema_version", "topology", "target", "observed_home_dir", "hint_clone_dir", "git_dir",
         "git_common_dir", "observation_source", "observed_utc", "approved_by", "approved_utc", "evidence",
     ];
-    let d = match decl.peel() {
-        PyValue::Dict(d) => Some(d),
-        _ => None,
+    let keys_ok = match decl {
+        HintScopeDeclaration::Native(value) => value.as_object().is_some_and(|map| {
+            map.len() == KEYS.len() && KEYS.iter().all(|key| map.contains_key(*key))
+        }),
+        HintScopeDeclaration::Compatibility(map) => {
+            map.len() == KEYS.len() && KEYS.iter().all(|key| map.contains_key(key))
+        }
     };
-    let keys_ok = d.map_or(false, |d| {
-        d.len() == KEYS.len() && d.iter().all(|(k, _)| KEYS.iter().any(|x| k.equals(x)))
-    });
     require(keys_ok, "explicit observation, target and existing approval fields are required")?;
-    let d = d.unwrap();
-    let g = |k: &str| d.get(k).cloned().unwrap_or(PyValue::None);
-    let sv = g("schema_version");
-    require(matches!(sv.peel(), PyValue::Int(n) if n.to_string() == "1"), "schema_version must be 1")?;
-    let gs = |k: &str| match g(k).peel() {
-        PyValue::Str(s) => Some(crate::py::text(s)),
-        _ => None,
+    let version_is_one = match decl {
+        HintScopeDeclaration::Native(value) => value["schema_version"].as_u64() == Some(1),
+        HintScopeDeclaration::Compatibility(map) => {
+            matches!(map.get("schema_version"), Some(PyValue::Int(n)) if n.to_string() == "1")
+        }
+    };
+    require(version_is_one, "schema_version must be 1")?;
+    let gs = |key: &str| match decl {
+        HintScopeDeclaration::Native(value) => value.get(key).and_then(Value::as_str).map(str::to_owned),
+        HintScopeDeclaration::Compatibility(map) => match map.get(key) {
+            Some(PyValue::Str(value)) => Some(crate::py::text(value)),
+            _ => None,
+        },
     };
     let phg = |k: &str| ph.get(k).cloned().unwrap_or_default();
     require(
@@ -1014,12 +1056,22 @@ pub fn validate_hint_write_scopes(ph: &Ph, declaration: Option<&PyValue>) -> Res
         "external hint writes are single a2a-agent only",
     )?;
     let expected = [("host", phg("SUB_HOST")), ("ssh_user", phg("SSH_USER")), ("work_dir", phg("WORKSPACE_PATH"))];
-    let target_ok = match g("target").peel() {
-        PyValue::Dict(t) => {
-            t.len() == 3
-                && expected.iter().all(|(k, v)| matches!(t.get(k).map(PyValue::peel), Some(PyValue::Str(s)) if s.equals(v)))
-        }
-        _ => false,
+    let target_ok = match decl {
+        HintScopeDeclaration::Native(value) => value["target"].as_object().is_some_and(|target| {
+            target.len() == expected.len()
+                && expected.iter().all(|(key, value)| {
+                    target.get(*key).and_then(Value::as_str) == Some(value.as_str())
+                })
+        }),
+        HintScopeDeclaration::Compatibility(map) => match map.get("target") {
+            Some(PyValue::Dict(target)) => {
+                target.len() == expected.len()
+                    && expected.iter().all(|(key, value)| {
+                        matches!(target.get(key), Some(PyValue::Str(text)) if text.equals(value))
+                    })
+            }
+            _ => false,
+        },
     };
     require(target_ok, "target must match this exact manifest sub endpoint/workspace")?;
     for key in ["observation_source", "approved_by", "evidence"] {
@@ -1028,7 +1080,7 @@ pub fn validate_hint_write_scopes(ph: &Ph, declaration: Option<&PyValue>) -> Res
                 v == pystrip(&v)
                     && !v.is_empty()
                     && !v.chars().any(|c| (c as u32) < 32)
-                    && !["unknown", "pending", "tbd", "none"].contains(&crate::py::text(&PyStr::new(&v)).to_lowercase().as_str())
+                    && !["unknown", "pending", "tbd", "none"].contains(&v.to_lowercase().as_str())
                     && !v.chars().any(|c| c == '<' || c == '>')
             }
             None => false,
@@ -1105,7 +1157,7 @@ pub fn validate_hint_write_scopes(ph: &Ph, declaration: Option<&PyValue>) -> Res
 }
 
 /// `load_hint_write_scopes(path)`.
-pub fn load_hint_write_scopes(path: Option<&str>) -> Res<Option<PyValue>> {
+pub fn load_hint_write_scopes(path: Option<&str>) -> Res<Option<HintScopeDeclaration>> {
     let Some(path) = path else { return Ok(None) };
     let fail = |cls: &str| sys(format!("[render] HINT_WRITE_SCOPES_INVALID: cannot read declaration ({cls})"));
     let bytes = match std::fs::read(path) {
@@ -1122,15 +1174,19 @@ pub fn load_hint_write_scopes(path: Option<&str>) -> Res<Option<PyValue>> {
         }
     };
     let Ok(text) = String::from_utf8(bytes) else { return Err(fail("UnicodeDecodeError")) };
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let text = crate::bb::universal_newlines(&text);
+    if let Ok(value) = agent_runtime_support::json::from_str_unique(&text) {
+        return if value.is_object() {
+            Ok(Some(HintScopeDeclaration::Native(value)))
+        } else {
+            Err(fail("ValueError"))
+        };
+    }
+    // Preserve the previous error class and its precedence when malformed input also repeats
+    // a key. The legacy reader also accepts numbers and escapes outside native JSON.
     match pyjson::loads_text_unique(&PyStr::new(&text)) {
-        Ok(v) => {
-            if matches!(v.peel(), PyValue::Dict(_)) {
-                Ok(Some(v))
-            } else {
-                Err(fail("ValueError"))
-            }
-        }
+        Ok(PyValue::Dict(declaration)) => Ok(Some(HintScopeDeclaration::Compatibility(declaration))),
+        Ok(_) => Err(fail("ValueError")),
         Err(pyjson::UniqueError::DuplicateKey(_)) => Err(fail("ValueError")),
         Err(pyjson::UniqueError::Load(e)) => Err(fail(match e {
             pyjson::LoadError::Decode { .. } => "JSONDecodeError",
@@ -1301,11 +1357,7 @@ pub struct RenderOut {
 
 /// `json.load(open(path))` (errors as the traceback's last line).
 pub fn load_json(path: &str) -> Res<PyValue> {
-    crate::agent_card::load_card(path).map_err(Fail::Raise)
-}
-
-fn json_dumps_pretty(v: &PyValue) -> String {
-    crate::py::text(&v.dumps_pretty().expect("JSON-safe"))
+    crate::agent_card::load_card(path).map(crate::bb::OpenJson::into_legacy).map_err(Fail::Raise)
 }
 
 fn load_failure(e: role_contract::load::LoadFailure) -> Fail {
@@ -1325,7 +1377,7 @@ pub fn render_tree(
     copy_runtime_block: bool,
     tracked: Option<&[String]>,
     sub_manifest_path: Option<&str>,
-    hint_write_scopes: Option<&PyValue>,
+    hint_write_scopes: Option<&HintScopeDeclaration>,
 ) -> Res<RenderOut> {
     let scopes = validate_hint_write_scopes(ph, hint_write_scopes)?;
     if isdir(out_dir) {
@@ -1350,21 +1402,33 @@ pub fn render_tree(
             return Err(sys(format!("[render] FAIL: 미치환 placeholder {} in {tmpl}", list_repr(&left))));
         }
         if kind == "json" {
-            let obj = pyjson::loads(&txt).map_err(|e| Fail::Raise(Raised::new("json.decoder.JSONDecodeError", &e.to_string())))?;
-            let obj = apply_mode_prefixes(&obj, &sub_mode)?;
-            let obj = match obj {
-                PyValue::Dict(d) => {
-                    let mut nd = PyDict::new();
-                    for (k, v) in d.iter() {
-                        if !crate::py::text(k).starts_with('_') {
-                            nd.insert(k.clone(), v.clone());
-                        }
+            let template = crate::bb::OpenJson::parse(&txt)
+                .map_err(|e| Fail::Raise(Raised::new("json.decoder.JSONDecodeError", &e.to_string())))?;
+            let body = match template {
+                crate::bb::OpenJson::Native(value) => {
+                    let mut value = apply_native_mode_prefixes(value, &sub_mode)?;
+                    if let Value::Object(fields) = &mut value {
+                        fields.retain(|key, _| !key.starts_with('_'));
                     }
-                    PyValue::Dict(nd)
+                    crate::agent_control::pyhelp::dumps_pretty(&value)
                 }
-                other => other,
+                crate::bb::OpenJson::Historical(value) => {
+                    let value = match apply_mode_prefixes(&value, &sub_mode)? {
+                        PyValue::Dict(fields) => {
+                            let mut retained = PyDict::new();
+                            for (key, value) in fields.iter() {
+                                if !crate::py::text(key).starts_with('_') {
+                                    retained.insert(key.clone(), value.clone());
+                                }
+                            }
+                            PyValue::Dict(retained)
+                        }
+                        other => other,
+                    };
+                    crate::py::dumps_pretty(&value)
+                }
             };
-            txt = json_dumps_pretty(&obj) + "\n";
+            txt = body + "\n";
         }
         if kind == "toml" {
             toml::loads(&txt).map_err(|e| Fail::Raise(Raised::new("tomllib.TOMLDecodeError", &e)))?;
@@ -1388,9 +1452,9 @@ pub fn render_tree(
     produced.push(".codex/rules/sub.rules".into());
 
     // 1.5) Agent Card structural validation
-    let card = load_json(&card_path)?;
-    let mut violations = crate::agent_card::validate_card(&card)?;
-    violations.extend(crate::agent_card::require_skills(&card)?);
+    let card = crate::agent_card::load_card(&card_path)?;
+    let mut violations = crate::agent_card::validate_card(card.as_ref())?;
+    violations.extend(crate::agent_card::require_skills(card.as_ref())?);
     if !violations.is_empty() {
         return Err(sys(format!(
             "[render] FAIL: Agent Card capability contract violation — {}",
@@ -1458,7 +1522,7 @@ pub fn render_tree(
     for schema_name in ["task-report.schema.json"] {
         let schema_dst = pj(&claude, &format!("schemas/{schema_name}"));
         copyfile(&pj(&subnode, schema_name), &schema_dst)?;
-        load_json(&schema_dst)?;
+        crate::agent_card::load_card(&schema_dst)?;
         produced.push(format!(".claude/schemas/{schema_name}"));
     }
     // topology constitution layer

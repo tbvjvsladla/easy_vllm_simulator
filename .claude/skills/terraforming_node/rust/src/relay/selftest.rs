@@ -24,7 +24,7 @@ pub fn hook_resolve_ladder() -> Option<Vec<V>> {
 }
 pub fn hook_campaign_axis() -> Option<(Option<String>, V)> {
     if AXIS.with(|a| *a.borrow()) {
-        Some((None, V::None))
+        Some((None, V::Null))
     } else {
         None
     }
@@ -126,13 +126,13 @@ fn self_test_handoff_reuse(chk: &mut Chk) -> Res<()> {
         ("attempts", pv::list(vec![att.clone()])),
     ]);
     let a = handoff_args(&tds, ctx);
-    let (reused, out) = capture(|| reuse_completed_handoff(&a, &mut base.clone(), &lp));
-    let got = pv::loads(out.trim_end()).unwrap_or(V::None);
+    let (reused, out) = capture(|| reuse_completed_handoff(&a, &mut base.clone().into(), &lp));
+    let got = pv::loads(out.trim_end()).unwrap_or(V::Null);
     chk.c(
         matches!(reused, Ok(true)) && pv::eq(g(&got, "report"), &report) && pv::is_false(g(&got, "execution_started")) && truthy(g(&got, "continue_workflow")),
         "handoff: return the original report without native execution",
     );
-    let rejected = |doc: V, args: &Args| -> bool { capture(|| reuse_completed_handoff(args, &mut doc.clone(), &lp)).0.is_err() };
+    let rejected = |doc: V, args: &Args| -> bool { capture(|| reuse_completed_handoff(args, &mut doc.into(), &lp)).0.is_err() };
     let mut inflight = base.clone();
     set(&mut inflight, "inflight", obj(vec![("dispatch_id", s("running"))]));
     chk.c(rejected(inflight, &a), "handoff: unresolved execution is not hidden by reuse");
@@ -145,16 +145,16 @@ fn self_test_handoff_reuse(chk: &mut Chk) -> Res<()> {
     chk.c(rejected(base.clone(), &a), "handoff: wrong report context is not accepted");
     atomic_json(&format!("{tds}/{rel}"), &obj(vec![("report", report.clone())]))?;
     let mut changed = base.clone();
-    if let Some(V::List(l)) = pv::get_mut(&mut changed, "attempts") {
+    if let Some(V::Array(l)) = pv::get_mut(&mut changed, "attempts") {
         set(&mut l[0], "control_variables_echo", obj(vec![("model", s("old"))]));
     }
     set(&mut changed, "control_variables", obj(vec![("model", s("new"))]));
-    chk.c(matches!(capture(|| reuse_completed_handoff(&a, &mut changed, &lp)).0, Ok(false)), "handoff: changed declared inputs require actual work");
+    chk.c(matches!(capture(|| reuse_completed_handoff(&a, &mut changed.into(), &lp)).0, Ok(false)), "handoff: changed declared inputs require actual work");
     let mut failed = base.clone();
-    if let Some(V::List(l)) = pv::get_mut(&mut failed, "attempts") {
+    if let Some(V::Array(l)) = pv::get_mut(&mut failed, "attempts") {
         set(&mut l[0], "status", s("failed"));
     }
-    chk.c(matches!(capture(|| reuse_completed_handoff(&a, &mut failed, &lp)).0, Ok(false)), "handoff: failed work is not reused as success");
+    chk.c(matches!(capture(|| reuse_completed_handoff(&a, &mut failed.into(), &lp)).0, Ok(false)), "handoff: failed work is not reused as success");
 
     let runner = vec![obj(vec![("name", s("fixture")), ("provider", s("claude_code")), ("backend", s("anthropic")), ("model", s("sonnet"))])];
     LADDER.with(|l| *l.borrow_mut() = Some(runner));
@@ -166,7 +166,7 @@ fn self_test_handoff_reuse(chk: &mut Chk) -> Res<()> {
     };
     for flags in [vec!["--continue", "--apply"], vec!["--topology", "single", "--task", "다시 전부 검증"]] {
         let _ = std::fs::remove_file(&lp);
-        save_ledger(&lp, &mut base.clone())?;
+        save_ledger(&lp, &mut base.clone().into())?;
         RUN.with(|r| *r.borrow_mut() = Some(None));
         let (rc, _) = capture(|| real_main(&cli(&flags)));
         RUN.with(|r| *r.borrow_mut() = None);
@@ -177,7 +177,7 @@ fn self_test_handoff_reuse(chk: &mut Chk) -> Res<()> {
         );
     }
     let _ = std::fs::remove_file(&lp);
-    save_ledger(&lp, &mut base.clone())?;
+    save_ledger(&lp, &mut base.clone().into())?;
     RUN.with(|r| *r.borrow_mut() = Some(Some(73)));
     RUN_CALLS.with(|c| c.borrow_mut().clear());
     let rc = real_main(&cli(&[
@@ -198,20 +198,20 @@ fn self_test_handoff_reuse(chk: &mut Chk) -> Res<()> {
 
 fn meta() -> AttemptMeta {
     AttemptMeta {
-        resume_declared: V::None,
-        request_path: V::None,
-        runner: V::None,
-        started_utc: V::None,
-        ended_utc: V::None,
-        session_binding: V::None,
-        dispatch_id: V::None,
+        resume_declared: V::Null,
+        request_path: V::Null,
+        runner: V::Null,
+        started_utc: V::Null,
+        ended_utc: V::Null,
+        session_binding: V::Null,
+        dispatch_id: V::Null,
     }
 }
 fn rec(doc: &mut V, ctx: &str, bud: &V, result: &str, report: Option<&str>) -> V {
-    record_attempt(doc, ctx, bud, &j(result), &report.map(j).unwrap_or(V::None), &meta())
+    record_attempt(doc, ctx, bud, &j(result), &report.map(j).unwrap_or(V::Null), &meta())
 }
 fn rec_m(doc: &mut V, ctx: &str, bud: &V, result: &str, report: Option<&str>, m: AttemptMeta) -> V {
-    record_attempt(doc, ctx, bud, &j(result), &report.map(j).unwrap_or(V::None), &m)
+    record_attempt(doc, ctx, bud, &j(result), &report.map(j).unwrap_or(V::Null), &m)
 }
 fn ex(r: Res<impl Sized>) -> Option<String> {
     r.err().map(|e| msg(&e))
@@ -264,10 +264,10 @@ pub fn self_test() -> Res<i32> {
         chk.c(pv::is(g(&lk, "session_id"), "s3") && pv::is(g(&lk, "budget_outcome"), "exhausted"), "소진된 세션도 **사실로는** 보인다 — 이을지는 --resume 선언이 정한다");
         chk.c(budget_floor(&doc) == 25, &format!("집행된 예산 바닥이 사실로 남는다 → {}", budget_floor(&doc)));
         chk.c(pv::is_false(g(attempts(&doc).last().unwrap(), "sub_reported")), "서브 리포트 없는 attempt 는 sub_reported=false(메인 대행을 성공으로 집계 ✗)");
-        let p = surface_requests(&d, "ctx-1", &j(r#"{"hitl": {"needed": true, "request_id": "h1", "prompt": "어느 핀?"}}"#), 1, &V::None)?;
+        let p = surface_requests(&d, "ctx-1", &j(r#"{"hitl": {"needed": true, "request_id": "h1", "prompt": "어느 핀?"}}"#), 1, &V::Null)?;
         let ok = p.as_ref().is_some_and(|p| pv::is(g(&pv::items(g(&load_json_or_raise(p).unwrap(), "pending"))[0], "request_id"), "h1"));
         chk.c(ok, "HITL 표면화");
-        let p2 = surface_requests(&d, "ctx-2", &j(r#"{"hitl": {"needed": false}}"#), 1, &V::None)?;
+        let p2 = surface_requests(&d, "ctx-2", &j(r#"{"hitl": {"needed": false}}"#), 1, &V::Null)?;
         chk.c(p2.is_none(), "요청이 없으면 새 항목을 만들지 않는다(메인이 대신 만들지 않는다)");
         chk.c(pv::is(g(&parse_report(&s("어쩌고 {\"status\": \"completed\"} 끝")), "status"), "completed"), "산문 속 JSON 리포트 추출");
         chk.c(pv::is_none(&parse_report(&s("리포트 없음"))), "JSON 이 없으면 None(추측 파싱 ✗)");
@@ -302,19 +302,19 @@ pub fn self_test() -> Res<i32> {
         let d7 = j(r#"{"attempts": [{"attempt": 1, "status": "input-required", "phase": "config", "session_id": "s1"}, {"attempt": 2, "status": "input-required", "phase": "build", "session_id": "s2"}]}"#);
         chk.c(stalled_attempts(&d7) == 1, "phase 가 바뀌면 전진으로 센다(예산만 태운 것과 구분)");
         let rep_lib = j(r#"{"hitl": {"needed": true, "prompt": "q1", "blocking": true, "request_id": "r1"}}"#);
-        let pth = surface_requests(&d, "ctx-lib", &rep_lib, 1, &V::None)?;
+        let pth = surface_requests(&d, "ctx-lib", &rep_lib, 1, &V::Null)?;
         chk.c(pth.is_some(), "hitl.needed 는 표면화된다");
         chk.c(entry_blocking(&pending_for(&d, &s("ctx-lib"))?[0]), "blocking 을 메인이 **읽는다**(hitl 절의 차단성 선언)");
-        let old = surface_requests(&d, "ctx-old", &j(r#"{"library_request": [{"question": "q0", "blocking": true, "request_id": "r0"}]}"#), 1, &V::None)?;
+        let old = surface_requests(&d, "ctx-old", &j(r#"{"library_request": [{"question": "q0", "blocking": true, "request_id": "r0"}]}"#), 1, &V::Null)?;
         chk.c(old.is_none() && !entry_blocking(&j(r#"{"library_request": [{"blocking": true}]}"#)), "★서고 교환 은퇴: 옛 요청 배열은 읽혀도 표면화·차단성을 만들지 않는다(plan_26101912)");
-        surface_requests(&d, "ctx-nb", &j(r#"{"hitl": {"needed": true, "prompt": "q2", "blocking": false, "request_id": "r2"}}"#), 1, &V::None)?;
+        surface_requests(&d, "ctx-nb", &j(r#"{"hitl": {"needed": true, "prompt": "q2", "blocking": false, "request_id": "r2"}}"#), 1, &V::Null)?;
         let mut both = pending_for(&d, &s("ctx-nb"))?;
         both.extend(pending_for(&d, &s("ctx-lib"))?);
         let order: Vec<String> = sort_pending(both).iter().map(|e| py_str(g(e, "request_id"))).collect();
         chk.c(order.first().is_some_and(|x| x == "r1"), &format!("★우선순위: blocking 이 먼저다(사전순이 아니다) → {}", py_repr(&pv::strs(&order))));
         let pp = join(&relay_root(&d)?, PENDING_HITL);
         let mut pdoc = load_json_or_raise(&pp)?;
-        if let Some(V::List(l)) = pv::get_mut(&mut pdoc, "pending") {
+        if let Some(V::Array(l)) = pv::get_mut(&mut pdoc, "pending") {
             for e in l.iter_mut() {
                 if pv::is(g(e, "request_id"), "r1") {
                     set(e, "answer", s("NAS 경로 X 를 쓴다"));
@@ -322,9 +322,9 @@ pub fn self_test() -> Res<i32> {
             }
         }
         std::fs::write(&pp, pv::dumps_u(&pdoc)).unwrap();
-        surface_requests(&d, "ctx-lib", &rep_lib, 2, &V::None)?;
+        surface_requests(&d, "ctx-lib", &rep_lib, 2, &V::Null)?;
         chk.c(pv::is(g(&pending_for(&d, &s("ctx-lib"))?[0], "answer"), "NAS 경로 X 를 쓴다"), "재표면화가 사람의 답을 지우지 않는다(두 번 답하게 하지 않는다)");
-        surface_requests(&d, "ctx-lib", &j(r#"{"hitl": {"needed": false}}"#), 3, &V::None)?;
+        surface_requests(&d, "ctx-lib", &j(r#"{"hitl": {"needed": false}}"#), 3, &V::Null)?;
         chk.c(pending_for(&d, &s("ctx-lib"))?.is_empty(), "★음성대조: 요청이 사라진 턴에는 낡은 항목이 제거된다(라이브 잔존 실측 교정)");
 
         let rd = join(&relay_root(&d)?, "ctx-c.reports");
@@ -343,7 +343,7 @@ pub fn self_test() -> Res<i32> {
                 attempt: 1,
                 model: Some("sonnet".into()),
                 campaign_id: None,
-                control_variables: V::None,
+                control_variables: V::Null.into(),
                 backend: Some("anthropic".into()),
                 delegated_node: None,
                 provider: "claude_code".into(),
@@ -358,7 +358,7 @@ pub fn self_test() -> Res<i32> {
         write(&ip, &pv::dumps_a(&iq));
         let ipb = std::fs::read(&ip).unwrap();
         let scope = instruction_scope(&d8);
-        if let Some(V::List(l)) = pv::get_mut(&mut d8, "attempts") {
+        if let Some(V::Array(l)) = pv::get_mut(&mut d8, "attempts") {
             let a = &mut l[0];
             set(a, "provider", s("claude_code"));
             set(a, "session_binding", permission_binding(&iq));
@@ -377,12 +377,12 @@ pub fn self_test() -> Res<i32> {
                 ]),
             );
         }
-        let body = assemble_continuation(&d, &d8, &[j(r#"{"request_id": "r9", "blocking": true, "answer": "답 A", "prompt": "질문 Q"}"#)]).unwrap_or_default();
+        let body = assemble_continuation(&d, &d8.into(), &[j(r#"{"request_id": "r9", "blocking": true, "answer": "답 A", "prompt": "질문 Q"}"#)]).unwrap_or_default();
         for token in ["output/x.json", "serve 재기동", "KV 미정", "답 A", "원 지시 본문", "예산 소진"] {
             chk.c(body.contains(token), &format!("조립 본문이 기록된 사실을 담는다: {}", pv::repr_s(token)));
         }
         chk.c(!body.replace("추측 없음", "").contains("추측"), "조립기는 추측을 적지 않는다");
-        let hdr = relay_header("ctx-h", 3, &pv::i(40), "선언: 빌드 1회 — 원장 attempt 2 실측 turns=31", &V::None);
+        let hdr = relay_header("ctx-h", 3, &pv::i(40), "선언: 빌드 1회 — 원장 attempt 2 실측 turns=31", &V::Null);
         chk.c(
             hdr.contains("context_id: ctx-h") && hdr.contains("max_turns_allocated: 40") && hdr.contains("실측 turns=31"),
             "위임 헤더가 context_id·예산·**그 근거**를 서브에게 알린다(comms.md 규약의 실배선)",
@@ -454,9 +454,9 @@ pub fn self_test() -> Res<i32> {
     let blk = campaign_control_block(Some("camp-x"), &cv);
     chk.c(blk.contains("campaign_id: camp-x"), "위임 헤더가 campaign_id 를 싣는다");
     chk.c(blk.contains("campaigns/camp-x/"), "서브 인스턴스 경로를 디렉터리명 = campaign_id 로 지시한다");
-    chk.c(pv::entries(&cv).iter().all(|(k, v)| blk.contains(&format!("- {k}: {}", py_str(v)))), "★layer-1 통제변인 4키가 전부 실린다(2026-09-05 에 모델 행이 빠졌다)");
+    chk.c(pv::entries(&cv).all(|(k, v)| blk.contains(&format!("- {k}: {}", py_str(v)))), "★layer-1 통제변인 4키가 전부 실린다(2026-09-05 에 모델 행이 빠졌다)");
     chk.c(blk.contains("control_variables_echo") && blk.contains("부재도 불일치도"), "echo 규약과 fail-closed 를 서브에게 명시한다");
-    chk.c(campaign_control_block(None, &V::None).is_empty(), "캠페인 밖(_bootstrap)에서는 캠페인 축을 싣지 않는다");
+    chk.c(campaign_control_block(None, &V::Null).is_empty(), "캠페인 밖(_bootstrap)에서는 캠페인 축을 싣지 않는다");
     chk.c(campaign_slice_block(&repo(), "multi", Some("camp-x"), Some("sub")).map(|x| x.is_empty()).unwrap_or(false), "★multi Ray-worker request에는 autonomous slice를 싣지 않는다");
     let att_of = |kw: &[(&str, V)]| -> V {
         let mut b = obj(vec![
@@ -472,20 +472,20 @@ pub fn self_test() -> Res<i32> {
     };
     let sr = |att: &V| echo_stop_reasons(att, &s("ctx-1"), &s("camp-x"), &cv);
     chk.c(sr(&att_of(&[])).is_empty(), "전부 일치하면 통과");
-    chk.c(sr(&att_of(&[("context_id_reported", V::None)])).iter().any(|r| r.contains("context_id echo 부재")), "★음성대조 context_id echo **부재**도 STOP(종전 `if 값 and` 는 침묵 통과했다)");
+    chk.c(sr(&att_of(&[("context_id_reported", V::Null)])).iter().any(|r| r.contains("context_id echo 부재")), "★음성대조 context_id echo **부재**도 STOP(종전 `if 값 and` 는 침묵 통과했다)");
     chk.c(sr(&att_of(&[("context_id_reported", s("other"))])).iter().any(|r| r.contains("context_id 불일치")), "★음성대조 context_id 불일치 STOP");
-    chk.c(sr(&att_of(&[("campaign_id_reported", V::None)])).iter().any(|r| r.contains("campaign_id echo 부재")), "★음성대조 campaign_id echo 부재 STOP(서브가 이름을 스스로 짓는 것을 막는다)");
+    chk.c(sr(&att_of(&[("campaign_id_reported", V::Null)])).iter().any(|r| r.contains("campaign_id echo 부재")), "★음성대조 campaign_id echo 부재 STOP(서브가 이름을 스스로 짓는 것을 막는다)");
     chk.c(sr(&att_of(&[("campaign_id_reported", s("camp7-sub-native"))])).iter().any(|r| r.contains("campaign_id 불일치")), "★음성대조 서브 자작 인스턴스명 STOP(2026-09-07 실측 형태)");
-    chk.c(sr(&att_of(&[("control_variables_echo", V::None)])).iter().any(|r| r.contains("control_variables echo 부재")), "★음성대조 통제변인 echo 부재 STOP");
+    chk.c(sr(&att_of(&[("control_variables_echo", V::Null)])).iter().any(|r| r.contains("control_variables echo 부재")), "★음성대조 통제변인 echo 부재 STOP");
     let mut drift = cv.clone();
     set(&mut drift, "model", s("gpt-oss-120b"));
     chk.c(
         sr(&att_of(&[("control_variables_echo", drift)])).iter().any(|r| r.contains("control_variables 불일치") && r.contains("gpt-oss-120b")),
         "★음성대조 서브가 모델을 바꾸면 드리프트로 STOP(2026-09-05 서브 120b 사건 형태)",
     );
-    chk.c(sr(&att_of(&[("sub_reported", V::Bool(false)), ("context_id_reported", V::None)])).is_empty(), "리포트 없는 크래시는 echo 위반이 아니다(같은 사실을 두 사유로 세지 않는다)");
+    chk.c(sr(&att_of(&[("sub_reported", V::Bool(false)), ("context_id_reported", V::Null)])).is_empty(), "리포트 없는 크래시는 echo 위반이 아니다(같은 사실을 두 사유로 세지 않는다)");
     chk.c(
-        echo_stop_reasons(&att_of(&[("campaign_id_reported", V::None), ("control_variables_echo", V::None)]), &s("ctx-1"), &V::None, &V::None).is_empty(),
+        echo_stop_reasons(&att_of(&[("campaign_id_reported", V::Null), ("control_variables_echo", V::Null)]), &s("ctx-1"), &V::Null, &V::Null).is_empty(),
         "캠페인 축을 안 실었으면 그 echo 도 묻지 않는다",
     );
     {
@@ -514,7 +514,7 @@ pub fn self_test() -> Res<i32> {
         chk.c(pv::is_none(g(attempts(&doc4).last().unwrap(), "running_services")), "★말하지 않은 것은 None(모름)이지 빈 목록(없다는 선언)이 아니다");
     }
     chk.c(relay_header("c", 1, &pv::i(40), "근거", &pv::i(3600)).contains("timeout_seconds_allocated"), "★위임 헤더가 시간 상한도 말한다(서브가 몇 초 뒤 잘리는지 알아야 한다)");
-    chk.c(!relay_header("c", 1, &pv::i(40), "근거", &V::None).contains("timeout_seconds_allocated"), "시간 상한이 없으면 없다고 적지 않는다(모르는 값을 지어내지 않는다)");
+    chk.c(!relay_header("c", 1, &pv::i(40), "근거", &V::Null).contains("timeout_seconds_allocated"), "시간 상한이 없으면 없다고 적지 않는다(모르는 값을 지어내지 않는다)");
     let mut dd = pv::empty();
     bind_campaign_context(&mut dd, Some("sub"), Some("cell"), Some("c1"))?;
     chk.c(pv::is(g(&dd, "campaign_node"), "sub") && pv::is(g(&dd, "campaign_context_kind"), "cell") && pv::is(g(&dd, "campaign_cell"), "c1"), "원장이 캠페인 축을 못박는다(P4 가 읽을 자리)");
@@ -538,11 +538,11 @@ pub fn self_test() -> Res<i32> {
         b
     };
     let atts = |v: Vec<V>| obj(vec![("attempts", pv::list(v))]);
-    let sd = |doc: &V| py_str(g(&supervise_decide(doc, &V::None, &[], None), "action"));
+    let sd = |doc: &V| py_str(g(&supervise_decide(doc, &V::Null, &[], None), "action"));
     let sdb = |doc: &V, brief: &V| py_str(g(&supervise_decide(doc, brief, &[], None), "action"));
     chk.c(sd(&atts(vec![])) == "await_dispatch", "감독: 아무것도 안 나갔으면 지시서를 열라고 말한다");
     chk.c(sd(&atts(vec![mk(&[("end_reason", s("completed")), ("status", s("completed"))])])) == "next_cell", "감독: completed → 다음 셀");
-    let cwd = supervise_decide(&atts(vec![mk(&[("end_reason", s("completed_with_denials")), ("status", s("completed")), ("control_status", s("execution_failed"))])]), &V::None, &[], None);
+    let cwd = supervise_decide(&atts(vec![mk(&[("end_reason", s("completed_with_denials")), ("status", s("completed")), ("control_status", s("execution_failed"))])]), &V::Null, &[], None);
     chk.c(pv::is(g(&cwd, "action"), "next_cell") && py_str(g(&cwd, "reason")).contains("권한 거부"), "★감독: completed_with_denials → 다음 셀(차단 ✗) · 사유에 거부 사건을 적는다");
     let prog = atts(vec![mk(&[("end_reason", s("budget_exhausted")), ("phase", s("build"))]), mk(&[("attempt", pv::i(2)), ("end_reason", s("budget_exhausted")), ("phase", s("serve"))])]);
     chk.c(sd(&prog) == "resume", "★감독: 소진이지만 phase 가 전진했으면 **자동 재발급**(D9 항상 자동)");
@@ -555,7 +555,7 @@ pub fn self_test() -> Res<i32> {
     chk.c(sdb(&seen, &brief) == "popup", "★감독: 브리핑이 직전 스텝이 본 값보다 앞서지 않으면 전진이 아니다");
     chk.c(sd(&prog) == "resume", "★감독: 과거 누적 비용 상한은 재개를 막지 않는다");
     chk.c(sd(&atts(vec![mk(&[("end_reason", s("transport_or_launch_failure"))])])) == "popup", "★감독: 통신·모델 평면이 깨지면 재개로 낫지 않는다 → 팝업");
-    let pd = supervise_decide(&atts(vec![mk(&[("end_reason", s("permission_denied"))])]), &V::None, &[], None);
+    let pd = supervise_decide(&atts(vec![mk(&[("end_reason", s("permission_denied"))])]), &V::Null, &[], None);
     chk.c(
         pv::is(g(&pd, "action"), "popup") && py_str(g(&pd, "reason")).contains("권한 평면") && !py_str(g(&pd, "reason")).contains("모델·통신"),
         "★감독: 권한 거부는 **권한 거부라고** 말한다(사유가 과장되면 사람이 엉뚱한 곳을 본다)",
@@ -577,7 +577,7 @@ pub fn self_test() -> Res<i32> {
     };
     chk.c(sd(&atts(vec![mk(&y)])) == "resume", "★감독: 예산 양보 input-required + 일한 흔적 → 자동 재발급(브리핑 없는 멀티 워커)");
     chk.c(sd(&atts(vec![with(&y, &[("hitl_needed", V::Bool(true))])])) == "popup", "★감독 음성대조: hitl.needed 가 있으면 질문이다 → 팝업");
-    chk.c(sd(&atts(vec![with(&y, &[("hitl_needed", V::None)])])) == "popup", "★감독 음성대조: hitl 표지를 모르는 옛 원장(None)은 양보로 읽지 않는다 — 모르면 묻는다");
+    chk.c(sd(&atts(vec![with(&y, &[("hitl_needed", V::Null)])])) == "popup", "★감독 음성대조: hitl 표지를 모르는 옛 원장(None)은 양보로 읽지 않는다 — 모르면 묻는다");
     chk.c(sd(&atts(vec![mk(&y)])) == "resume", "★감독 음성대조: 예산 양보 재개도 비용 상한을 넘지 않는다");
     chk.c(
         ledger_runner_spec(&j(r#"{"runner_ladder": "kimi-claude,sonnet-5.5", "attempts": [{"runner": {"name": "sonnet"}}]}"#)).as_deref() == Some("kimi-claude,sonnet-5.5")
@@ -621,7 +621,7 @@ pub fn self_test() -> Res<i32> {
         let dp = doc_plane_progress(&d, &cut);
         chk.c(dp.as_deref().is_some_and(|x| x.contains("a.md")), &format!("★문서 평면: 창 안 · 같은 context 문서 → 전진 ({})", pv::fmt_opt(&dp)));
         chk.c(
-            sd(&cut) == "resume" && py_str(g(&supervise_decide(&cut, &V::None, &[], dp.as_deref()), "action")) == "resume",
+            sd(&cut) == "resume" && py_str(g(&supervise_decide(&cut, &V::Null, &[], dp.as_deref()), "action")) == "resume",
             "★감독: 호출 예산 소진은 증거 검증 후 이어진다",
         );
     }
@@ -704,20 +704,20 @@ pub fn self_test() -> Res<i32> {
     );
     chk.c(end_reason(&j(r#"{"reason_codes": ["RUNNER_UNAVAILABLE"], "control_status": "execution_failed"}"#)) == "runner_unavailable", "러너 실패는 전송·예산과 **다른 라벨**을 받는다");
     chk.c(end_reason(&j(r#"{"reason_codes": ["NONZERO_EXIT"], "control_status": "execution_failed", "session_id": "s1", "status": "failed"}"#)) == "sub_failed", "★음성대조: 서브가 일하다 실패한 것은 러너 실패로 접히지 않는다");
-    let dec = supervise_decide(&atts(vec![ru(1, "kimi-claude", true, "stub")]), &V::None, &lad, None);
+    let dec = supervise_decide(&atts(vec![ru(1, "kimi-claude", true, "stub")]), &V::Null, &lad, None);
     chk.c(pv::is(g(&dec, "action"), "rotate_runner"), "감독: 칸이 남으면 **회전**(예산·범위 불변)");
-    let dec4 = supervise_decide(&d4r, &V::None, &lad, None);
+    let dec4 = supervise_decide(&d4r, &V::Null, &lad, None);
     chk.c(pv::is(g(&dec4, "action"), "popup") && py_str(g(&dec4, "reason")).contains("소진"), "감독: 한 바퀴를 다 돌면 **팝업**(사용자 규격 — 다 안 되면 HITL)");
     let one = resolve_ladder(&repo(), Some("sonnet"), None, None, None)?;
-    chk.c(pv::is(g(&supervise_decide(&atts(vec![ru(1, "sonnet", true, "stub")]), &V::None, &one, None), "action"), "popup"), "★사다리 1칸이면 첫 실패가 곧 소진 → 즉시 HITL(사용자 규격)");
-    let capd = supervise_decide(&atts(vec![ru(1, "kimi-claude", true, "stub"), ru(2, "minimax-claude", true, "stub")]), &V::None, &lad, None);
+    chk.c(pv::is(g(&supervise_decide(&atts(vec![ru(1, "sonnet", true, "stub")]), &V::Null, &one, None), "action"), "popup"), "★사다리 1칸이면 첫 실패가 곧 소진 → 즉시 HITL(사용자 규격)");
+    let capd = supervise_decide(&atts(vec![ru(1, "kimi-claude", true, "stub"), ru(2, "minimax-claude", true, "stub")]), &V::Null, &lad, None);
     chk.c(pv::is(g(&capd, "action"), "rotate_runner"), "★음성대조: 회전은 **비용이 아니다** — 상한 2에 회전 2회가 닿아도 팝업이 아니다");
     let ru_out = "[runner_unavailable] {\"rotate\": true, \"signal\": \"api_error\", \"detail\": \"x\"}";
     chk.c(!pv::is_none(&parse_report(&s(ru_out))), "음성대조: `parse_report` 는 이 문자열에서 JSON 을 **집는다**(그래서 위험했다)");
     let ru_res = obj(vec![("reason_codes", pv::strs(&[RUNNER_UNAVAILABLE.to_string()])), ("output", s(ru_out)), ("status", s("execution_failed"))]);
-    let guarded = if pv::contains_str(g(&ru_res, "reason_codes"), RUNNER_UNAVAILABLE) { V::None } else { parse_report(g(&ru_res, "output")) };
+    let guarded = if pv::contains_str(g(&ru_res, "reason_codes"), RUNNER_UNAVAILABLE) { V::Null } else { parse_report(g(&ru_res, "output")) };
     chk.c(pv::is_none(&guarded), "★라이브 교정: 러너-불가 진단이 **서브 리포트로 집계되지 않는다** (종전엔 sub_reported=true 가 적혔다 — 메인 산출을 서브 산출로 세는 형태)");
-    chk.c(echo_stop_reasons(&ru(1, "kimi-claude", true, "stub"), &s("ctx-1"), &V::None, &V::None).is_empty(), "닿지 않은 attempt 에는 echo 판정을 걸지 않는다(sub_reported 가드)");
+    chk.c(echo_stop_reasons(&ru(1, "kimi-claude", true, "stub"), &s("ctx-1"), &V::Null, &V::Null).is_empty(), "닿지 않은 attempt 에는 echo 판정을 걸지 않는다(sub_reported 가드)");
     let pe = parse_runner_evidence(&j(r#"{"reason_codes": ["RUNNER_UNAVAILABLE"], "output": "[runner_unavailable] {\"rotate\": true, \"signal\": \"api_error\"}"}"#));
     chk.c(pv::is_true(g(&pe, "rotate")), "증거는 output 에서 **되읽힌다**(실어만 보내면 또 못 닿는다)");
     chk.c(pv::is_false(g(&parse_runner_evidence(&j(r#"{"reason_codes": ["RUNNER_UNAVAILABLE"], "output": "깨진 텍스트"}"#)), "rotate")), "★판독 불가 증거는 회전하지 않는다(모르면 태우지 않는다)");

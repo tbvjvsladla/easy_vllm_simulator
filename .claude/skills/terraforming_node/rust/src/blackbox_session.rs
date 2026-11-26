@@ -18,13 +18,15 @@
 //! exit 3 once the declaration carries another label. Anything it cannot decide fails closed and leaves the live
 //! declaration untouched; with no live declaration of another label the path is byte-identical to before.
 
+use crate::agent_control::pyhelp::{dumps_sorted_pretty, dumps_sorted_unicode};
 use crate::argp::{self, flag, store, Arg, Outcome, Parsed, Spec, HELP};
-use crate::bb::{self, repr, Fail, R};
+use crate::bb::{JsonRef, OpenJson, self, repr, Fail, R};
 use crate::blackbox_eta;
 use crate::py;
 use crate::pyre::Regex;
 use crate::raise::Raised;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::{json, Map, Value};
 use std::io::Write;
 
 pub const BUDGET_FILE: &str = "serve_budget.env";
@@ -90,12 +92,15 @@ fn session_path(node_dir: &str, session_id: Option<&str>) -> R<String> {
 }
 
 /// `_append_event(node_dir, rec)`: `events/<YYYY-MM>.jsonl`, one sorted-key JSON object per line.
-fn append_event(node_dir: &str, rec: &PyValue) -> Result<String, Raised> {
-    let ts = py::get_str(rec, "ts").unwrap_or_default();
+fn append_event(node_dir: &str, rec: &Value) -> Result<String, Raised> {
+    append_event_line(node_dir, rec["ts"].as_str().unwrap_or(""), &dumps_sorted_unicode(rec))
+}
+
+fn append_event_line(node_dir: &str, ts: &str, line: &str) -> Result<String, Raised> {
     let month: String = ts.chars().take(7).collect();
     let path = bb::join(&bb::join(node_dir, "events"), &format!("{month}.jsonl"));
     bb::makedirs_as_ancestor_owner(&bb::dirname(&path))?;
-    bb::append(&path, &(bb::dumps_sorted(rec) + "\n"))?;
+    bb::append(&path, &format!("{line}\n"))?;
     Ok(path)
 }
 
@@ -130,18 +135,6 @@ pub struct A {
     pub detail: Vec<String>,
 }
 
-fn os(v: &Option<String>) -> PyValue {
-    py::opt_str(v.as_deref())
-}
-fn oi(v: Option<i64>) -> PyValue {
-    v.map_or(PyValue::None, PyValue::int)
-}
-
-/// Writes the session document (`json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n"`).
-fn write_doc(path: &str, doc: &PyValue) -> Result<(), Raised> {
-    bb::write(path, &(bb::dumps_sorted_pretty(doc) + "\n"))
-}
-
 pub fn cmd_start(a: &A) -> R<i32> {
     let now = parse_now(a.now.as_deref())?;
     let path = session_path(&a.node_dir, a.session_id.as_deref())?;
@@ -151,37 +144,34 @@ pub fn cmd_start(a: &A) -> R<i32> {
         )));
     }
     bb::makedirs_as_ancestor_owner(&bb::dirname(&path))?;
-    let doc = py::dict(vec![
-        ("session_id", os(&a.session_id)),
-        ("model", os(&a.model)),
-        ("model_path", os(&a.model_path)),
-        ("recipe", os(&a.recipe)),
-        ("topology", os(&a.topology)),
-        ("tensor_parallel_size", oi(a.tp)),
-        ("config_file", os(&a.config_file)),
-        ("image", os(&a.image)),
-        ("started_utc", py::s(&now)),
-        ("started_epoch", PyValue::int(epoch(&now)?)),
-        ("stopped_utc", PyValue::None),
-        ("stopped_epoch", PyValue::None),
-        ("verdict", PyValue::None),
-        (
-            "notes",
-            py::list_str(a.note.as_deref().filter(|n| !n.is_empty()).unwrap_or(&[])),
-        ),
-    ]);
-    write_doc(&path, &doc)?;
+    let doc = json!({
+        "session_id": a.session_id,
+        "model": a.model,
+        "model_path": a.model_path,
+        "recipe": a.recipe,
+        "topology": a.topology,
+        "tensor_parallel_size": a.tp,
+        "config_file": a.config_file,
+        "image": a.image,
+        "started_utc": now,
+        "started_epoch": epoch(&now)?,
+        "stopped_utc": null,
+        "stopped_epoch": null,
+        "verdict": null,
+        "notes": a.note.as_deref().unwrap_or(&[]),
+    });
+    bb::write(&path, &(dumps_sorted_pretty(&doc) + "\n"))?;
     let ev = append_event(
         &a.node_dir,
-        &py::dict(vec![
-            ("kind", py::s("serve_start")),
-            ("ts", py::s(&now)),
-            ("source", py::s("blackbox_session")),
-            ("session_id", os(&a.session_id)),
-            ("model", os(&a.model)),
-            ("topology", os(&a.topology)),
-            ("tensor_parallel_size", oi(a.tp)),
-        ]),
+        &json!({
+            "kind": "serve_start",
+            "ts": now,
+            "source": "blackbox_session",
+            "session_id": a.session_id,
+            "model": a.model,
+            "topology": a.topology,
+            "tensor_parallel_size": a.tp,
+        }),
     )?;
     println!("세션 시작: {path}");
     println!("이벤트   : {ev}");
@@ -199,80 +189,64 @@ fn type_err_sub(a: &PyValue, b: &PyValue) -> Raised {
     )
 }
 
-fn as_i64(v: &PyValue) -> Option<i64> {
-    match v.peel() {
-        PyValue::Int(n) => i64::try_from(n.clone()).ok(),
-        PyValue::Bool(b) => Some(*b as i64),
-        _ => None,
-    }
-}
-
 pub fn cmd_stop(a: &A) -> R<i32> {
     let now = parse_now(a.now.as_deref())?;
     let path = session_path(&a.node_dir, a.session_id.as_deref())?;
     if !bb::is_file(&path) {
         return Err(exit(format!("세션 파일이 없다: {path}")));
     }
-    let mut doc = bb::load_json(&path)?;
-    let PyValue::Dict(d) = &mut doc else {
-        return Err(Fail::Raise(Raised::new(
+    let mut doc = OpenJson::read(&path)?;
+    if !doc.as_ref().is_object() {
+        return Err(Raised::new(
             "TypeError",
-            &format!(
-                "'{}' object does not support item assignment",
-                doc.type_name()
-            ),
-        )));
-    };
-    let stop_e = epoch(&now)?;
-    d.set("stopped_utc", py::s(&now));
-    d.set("stopped_epoch", PyValue::int(stop_e));
-    d.set("verdict", os(&a.verdict));
-    if let Some(notes) = a.note.as_ref().filter(|n| !n.is_empty()) {
-        let prev = d.get("notes").cloned().filter(|v| v.is_truthy());
-        let mut l = match prev.as_ref().map(|v| v.peel()) {
-            None => vec![],
-            Some(PyValue::List(l)) => l.clone(),
-            Some(other) => {
-                return Err(Fail::Raise(Raised::new(
-                    "TypeError",
-                    &format!(
-                        "can only concatenate {} (not \"list\") to {}",
-                        other.type_name(),
-                        other.type_name()
-                    ),
-                )))
-            }
-        };
-        l.extend(notes.iter().map(|x| py::s(x)));
-        d.set("notes", PyValue::List(l));
+            &format!("'{}' object does not support item assignment", doc.as_ref().type_name()),
+        ).into());
     }
-    let started = d
-        .get("started_epoch")
-        .cloned()
-        .unwrap_or(PyValue::int(stop_e));
-    let dur = match as_i64(&started) {
-        Some(s) => stop_e - s,
-        None => return Err(Fail::Raise(type_err_sub(&PyValue::int(stop_e), &started))),
+    let stop_e = epoch(&now)?;
+    doc.set("stopped_utc", OpenJson::Native(json!(now)));
+    doc.set("stopped_epoch", OpenJson::Native(json!(stop_e)));
+    doc.set("verdict", OpenJson::Native(json!(a.verdict)));
+    if let Some(notes) = a.note.as_ref().filter(|notes| !notes.is_empty()) {
+        let prev = doc.as_ref().get("notes").filter(|value| value.truthy());
+        let items = match prev {
+            None => Vec::new(),
+            Some(value) => value.items().ok_or_else(|| Raised::new(
+                "TypeError",
+                &format!("can only concatenate {} (not \"list\") to {}", value.type_name(), value.type_name()),
+            ))?,
+        };
+        let notes = OpenJson::array(items.into_iter().map(JsonRef::to_owned)
+            .chain(notes.iter().map(|note| OpenJson::Native(json!(note)))));
+        doc.set("notes", notes);
+    }
+    let duration = if let Some(started) = doc.as_ref().get("started_epoch") {
+        let started_epoch = match started.type_name() {
+            "int" | "bool" => started.integer_text()?.parse::<i64>().ok(),
+            _ => None,
+        };
+        stop_e - started_epoch.ok_or_else(|| type_err_sub(
+            &PyValue::int(stop_e), &started.to_owned().into_legacy(),
+        ))?
+    } else {
+        0
     };
-    d.set("duration_s", PyValue::int(dur));
-    let model = d.get("model").cloned().unwrap_or(PyValue::None);
-    write_doc(&path, &doc)?;
-    let ev = append_event(
-        &a.node_dir,
-        &py::dict(vec![
-            ("kind", py::s("serve_stop")),
-            ("ts", py::s(&now)),
-            ("source", py::s("blackbox_session")),
-            ("session_id", os(&a.session_id)),
-            ("model", model),
-            ("verdict", os(&a.verdict)),
-            ("duration_s", PyValue::int(dur)),
-        ]),
-    )?;
+    doc.set("duration_s", OpenJson::Native(json!(duration)));
+    bb::write(&path, &(doc.sorted_pretty() + "\n"))?;
+    let model = doc.as_ref().get("model").map_or(OpenJson::Native(Value::Null), JsonRef::to_owned);
+    let record = OpenJson::object([
+        ("kind", OpenJson::Native(json!("serve_stop"))),
+        ("ts", OpenJson::Native(json!(now))),
+        ("source", OpenJson::Native(json!("blackbox_session"))),
+        ("session_id", OpenJson::Native(json!(a.session_id))),
+        ("model", model),
+        ("verdict", OpenJson::Native(json!(a.verdict))),
+        ("duration_s", OpenJson::Native(json!(duration))),
+    ]);
+    let ev = append_event_line(&a.node_dir, &now, &record.sorted_spaced())?;
     println!(
         "세션 종료: {} ({}s · verdict={})",
         path,
-        dur,
+        duration,
         a.verdict.as_deref().unwrap_or("None")
     );
     println!("이벤트   : {ev}");
@@ -376,29 +350,29 @@ fn budget_path(node_dir: &str) -> String {
 }
 
 /// `_read_budget(node_dir)`: the current declaration as an ordered dict (floor_mib, expires_epoch as ints), or None.
-pub fn read_budget(node_dir: &str) -> Result<Option<PyDict>, Raised> {
+pub fn read_budget(node_dir: &str) -> Result<Option<Map<String, Value>>, Raised> {
     let path = budget_path(node_dir);
     if !bb::is_file(&path) {
         return Ok(None);
     }
     let text = bb::read_text(&path)?;
     let re = Regex::new(r"^\s*([A-Za-z_]+)\s*=\s*([A-Za-z0-9._-]{1,64})\s*$");
-    let mut out = PyDict::new();
+    let mut out = Map::new();
     for line in bb::text_lines(&text) {
         if let Some(m) = re.match_(line) {
-            out.set(m.group(1).unwrap(), py::s(m.group(2).unwrap()));
+            out.insert(m.group(1).unwrap().to_owned(), json!(m.group(2).unwrap()));
         }
     }
     if !out.contains_key("floor_mib") || !out.contains_key("expires_epoch") {
         return Ok(None);
     }
-    let fl = bb::py_int_text(&bb::s(out.get("floor_mib").unwrap()));
-    let ex = bb::py_int_text(&bb::s(out.get("expires_epoch").unwrap()));
+    let fl = out.get("floor_mib").and_then(Value::as_str).and_then(bb::py_int_text);
+    let ex = out.get("expires_epoch").and_then(Value::as_str).and_then(bb::py_int_text);
     let (Some(fl), Some(ex)) = (fl, ex) else {
         return Ok(None);
     };
-    out.set("floor_mib", PyValue::int(fl));
-    out.set("expires_epoch", PyValue::int(ex));
+    out.insert("floor_mib".into(), json!(fl));
+    out.insert("expires_epoch".into(), json!(ex));
     Ok(Some(out))
 }
 
@@ -471,22 +445,19 @@ fn safe_label_for_event(label: Option<&str>) -> String {
 }
 
 fn record_declare_rejection(a: &A, now: &str, reason: &str) {
-    let rec = py::dict(vec![
-        ("kind", py::s("budget_declare_rejected")),
-        ("ts", py::s(now)),
-        ("source", py::s("blackbox_session")),
-        ("reason", py::s(reason)),
-        ("label", py::s(&safe_label_for_event(a.label.as_deref()))),
-        ("mem_total_mib", oi(a.mem_total_mib)),
-        ("weights_mib", oi(a.weights_mib)),
-        ("kv_mib", oi(a.kv_mib)),
-        ("overhead_mib", oi(a.overhead_mib)),
-        ("ttl_s", oi(a.ttl_s)),
-        (
-            "expected_load_s",
-            PyValue::int(a.expected_load_s.unwrap_or(0)),
-        ),
-    ]);
+    let rec = json!({
+        "kind": "budget_declare_rejected",
+        "ts": now,
+        "source": "blackbox_session",
+        "reason": reason,
+        "label": safe_label_for_event(a.label.as_deref()),
+        "mem_total_mib": a.mem_total_mib,
+        "weights_mib": a.weights_mib,
+        "kv_mib": a.kv_mib,
+        "overhead_mib": a.overhead_mib,
+        "ttl_s": a.ttl_s,
+        "expected_load_s": a.expected_load_s.unwrap_or(0),
+    });
     if let Err(e) = append_event(&a.node_dir, &rec) {
         // the OSError text as `str(e)` (the class name is not part of it)
         let msg = e.0.split_once(": ").map_or(e.0.clone(), |x| x.1.to_string());
@@ -536,18 +507,19 @@ fn co_resident_stack(a: &A, now: &str, mt: i64, own_oh: i64, mem_fn: MeminfoFn) 
     let Ok(now_e) = epoch(now) else {
         return Ok(None);
     };
-    let ex = as_i64(cur.get("expires_epoch").unwrap()).unwrap();
+    let ex = cur.get("expires_epoch").and_then(Value::as_i64).unwrap();
     if ex <= now_e {
         return Ok(None);
     }
     let on_label = cur
         .get("label")
-        .map(bb::s)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
         .unwrap_or_else(|| "unlabeled".into());
     if on_label == label {
         return Ok(None);
     }
-    let live_floor = as_i64(cur.get("floor_mib").unwrap()).unwrap();
+    let live_floor = cur.get("floor_mib").and_then(Value::as_i64).unwrap();
     let ctx = format!(
         "살아 있는 다른 모델의 선언(label={on_label} · floor {live_floor} MiB · 잔여 {}s) 위 공존 적층",
         ex - now_e
@@ -676,31 +648,29 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
     }
     bb::write_atomic(&path, &body)?;
     let ceiling = floor - margin;
-    let mut ev = vec![
-        ("kind", py::s("budget_declare")),
-        ("ts", py::s(now)),
-        ("source", py::s("blackbox_session")),
-        ("label", py::s(&label)),
-        ("floor_mib", PyValue::int(floor)),
-        ("expires_epoch", PyValue::int(expires)),
-        ("weights_mib", PyValue::int(w)),
-        ("kv_mib", PyValue::int(kv)),
-        ("overhead_mib", PyValue::int(oh)),
-        ("mem_total_mib", PyValue::int(mt)),
-    ];
+    let mut event = json!({
+        "kind": "budget_declare",
+        "ts": now,
+        "source": "blackbox_session",
+        "label": label,
+        "floor_mib": floor,
+        "expires_epoch": expires,
+        "weights_mib": w,
+        "kv_mib": kv,
+        "overhead_mib": oh,
+        "mem_total_mib": mt,
+    });
     if let Some(s) = &stack {
-        // overhead_mib stays the one that reproduces floor (= mem_total − weights − kv − overhead); its parts follow.
-        ev.extend([
-            ("stacked_on", py::s(&s.on_label)),
-            ("stacked_on_floor_mib", PyValue::int(s.live_floor)),
-            ("own_overhead_mib", PyValue::int(s.own_overhead_mib)),
-            ("stack_used_mib", PyValue::int(s.used_mib)),
-            ("meminfo_total_mib", PyValue::int(s.mem.total_mib)),
-            ("meminfo_available_mib", PyValue::int(s.mem.avail_mib)),
-            ("stack_source", py::s(&s.mem.source)),
-        ]);
+        // Keep total overhead, then record its measured components.
+        event["stacked_on"] = json!(s.on_label);
+        event["stacked_on_floor_mib"] = json!(s.live_floor);
+        event["own_overhead_mib"] = json!(s.own_overhead_mib);
+        event["stack_used_mib"] = json!(s.used_mib);
+        event["meminfo_total_mib"] = json!(s.mem.total_mib);
+        event["meminfo_available_mib"] = json!(s.mem.avail_mib);
+        event["stack_source"] = json!(s.mem.source);
     }
-    append_event(&a.node_dir, &py::dict(ev))?;
+    append_event(&a.node_dir, &event)?;
     println!("선언 발행: {path}");
     println!(
         "  예상 상주 {resident} MiB → 예상 바닥 {floor} MiB · 만료 epoch {expires} (TTL {ttl}s)"
@@ -730,27 +700,26 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
 
 pub fn cmd_budget_status(a: &A) -> R<i32> {
     let cur = read_budget(&a.node_dir)?;
+    let path = budget_path(&a.node_dir);
     let Some(cur) = cur else {
-        let doc = py::dict(vec![
-            ("declared", PyValue::Bool(false)),
-            ("path", py::s(&budget_path(&a.node_dir))),
-        ]);
-        println!("{}", py::dumps_unicode(&doc));
+        println!("{}", agent_runtime_support::json::python_default(&json!({
+            "declared": false, "path": path,
+        })));
         return Ok(3);
     };
     let now_epoch = match a.now.as_deref().filter(|n| !n.is_empty()) {
         Some(n) => Some(epoch(&parse_now(Some(n))?)?),
         None => None,
     };
-    let mut out = cur.clone();
-    out.set("declared", PyValue::Bool(true));
-    out.set("path", py::s(&budget_path(&a.node_dir)));
+    let mut out = Value::Object(cur);
+    out["declared"] = json!(true);
+    out["path"] = json!(path);
     if let Some(ne) = now_epoch {
-        let ex = as_i64(cur.get("expires_epoch").unwrap()).unwrap();
-        out.set("remaining_s", PyValue::int(ex - ne));
-        out.set("expired", PyValue::Bool(ex <= ne));
+        let ex = out["expires_epoch"].as_i64().unwrap();
+        out["remaining_s"] = json!(ex - ne);
+        out["expired"] = json!(ex <= ne);
     }
-    println!("{}", py::dumps_unicode(&PyValue::Dict(out)));
+    println!("{}", agent_runtime_support::json::python_default(&out));
     Ok(0)
 }
 
@@ -780,7 +749,7 @@ fn subn_expires(raw: &str, new_exp: i64) -> (String, usize) {
                 let prefix_end = j;
                 let mut k = j;
                 while k < chars.len()
-                    && agent_runtime_support::pystr::is_decimal_digit(chars[k] as u32)
+                    && bb::decimal_digit(chars[k]).is_some()
                 {
                     k += 1;
                 }
@@ -826,8 +795,8 @@ pub fn renew_budget_into(a: &A, out: &mut dyn Write) -> R<i32> {
         )));
     };
     let now_epoch = epoch(&now)?;
-    let ex = as_i64(cur.get("expires_epoch").unwrap()).unwrap();
-    let floor = as_i64(cur.get("floor_mib").unwrap()).unwrap();
+    let ex = cur.get("expires_epoch").and_then(Value::as_i64).unwrap();
+    let floor = cur.get("floor_mib").and_then(Value::as_i64).unwrap();
     // plan_26111708 B L6: a refresh loop renews only ITS declaration. Once a co-resident model stacked on top, the label
     // differs and renewing would tie the stacked floor to the wrong serving's lifetime (it would outlive the stacker).
     if let Some(want) = a.expect_label.as_deref() {
@@ -839,20 +808,21 @@ pub fn renew_budget_into(a: &A, out: &mut dyn Write) -> R<i32> {
         }
         let have = cur
             .get("label")
-            .map(bb::s)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
             .unwrap_or_else(|| "unlabeled".into());
         if have != want {
             append_event(
                 &a.node_dir,
-                &py::dict(vec![
-                    ("kind", py::s("budget_renew_superseded")),
-                    ("ts", py::s(&now)),
-                    ("source", py::s("blackbox_session")),
-                    ("label", py::s(&have)),
-                    ("expected_label", py::s(want)),
-                    ("floor_mib", PyValue::int(floor)),
-                    ("expires_epoch", PyValue::int(ex)),
-                ]),
+                &json!({
+                    "kind": "budget_renew_superseded",
+                    "ts": now,
+                    "source": "blackbox_session",
+                    "label": &have,
+                    "expected_label": want,
+                    "floor_mib": floor,
+                    "expires_epoch": ex,
+                }),
             )?;
             let _ = writeln!(
                 out,
@@ -880,21 +850,22 @@ pub fn renew_budget_into(a: &A, out: &mut dyn Write) -> R<i32> {
     write_budget(&a.node_dir, &body)?;
     let label = cur
         .get("label")
-        .cloned()
-        .unwrap_or_else(|| py::s("unlabeled"));
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| "unlabeled".into());
     append_event(
         &a.node_dir,
-        &py::dict(vec![
-            ("kind", py::s("budget_renew")),
-            ("ts", py::s(&now)),
-            ("source", py::s("blackbox_session")),
-            ("label", label),
-            ("floor_mib", PyValue::int(floor)),
-            ("expires_epoch", PyValue::int(new_exp)),
-            ("prev_expires_epoch", PyValue::int(ex)),
-            ("remaining_before_s", PyValue::int(ex - now_epoch)),
-            ("ttl_s", PyValue::int(ttl)),
-        ]),
+        &json!({
+            "kind": "budget_renew",
+            "ts": now,
+            "source": "blackbox_session",
+            "label": label,
+            "floor_mib": floor,
+            "expires_epoch": new_exp,
+            "prev_expires_epoch": ex,
+            "remaining_before_s": ex - now_epoch,
+            "ttl_s": ttl,
+        }),
     )?;
     let _ = writeln!(out, "선언 갱신: {path}");
     let _ = writeln!(
@@ -909,16 +880,13 @@ pub fn cmd_budget_skip(a: &A) -> R<i32> {
     let now = parse_now(a.now.as_deref())?;
     append_event(
         &a.node_dir,
-        &py::dict(vec![
-            ("kind", py::s("budget_skipped")),
-            ("ts", py::s(&now)),
-            ("source", py::s("blackbox_session")),
-            ("reason", os(&a.reason)),
-            (
-                "label",
-                py::s(a.label.as_deref().filter(|l| !l.is_empty()).unwrap_or("unlabeled")),
-            ),
-        ]),
+        &json!({
+            "kind": "budget_skipped",
+            "ts": now,
+            "source": "blackbox_session",
+            "reason": a.reason,
+            "label": a.label.as_deref().filter(|l| !l.is_empty()).unwrap_or("unlabeled"),
+        }),
     )?;
     println!(
         "무보호 진입 기록: reason={} (선언 없음 = 워치독 현행 규칙 그대로)",
@@ -944,54 +912,67 @@ pub fn cmd_budget_block(a: &A) -> R<i32> {
             a.reason.as_deref().map_or("None".into(), repr)
         )));
     }
-    let mut rec = PyDict::new();
-    rec.set("kind", py::s("budget_blocked"));
-    rec.set("ts", py::s(&now));
-    rec.set("source", py::s("blackbox_session"));
-    rec.set("stage", py::s(&stage));
-    rec.set("reason", py::s(&reason));
-    rec.set("label", py::s(&safe_label_for_event(a.label.as_deref())));
+    let mut rec = json!({
+        "kind": "budget_blocked",
+        "ts": now,
+        "source": "blackbox_session",
+        "stage": stage,
+        "reason": reason,
+        "label": safe_label_for_event(a.label.as_deref()),
+    });
+    let mut oversized = Vec::new();
     let intre = Regex::new(r"^-?\d+$");
     for item in &a.detail {
         let (k, v) = match item.split_once('=') {
             Some((k, v)) => (k, Some(v)),
             None => (item.as_str(), None),
         };
-        let Some(v) = v.filter(|_| safe_id(k) && !rec.contains_key(k)) else {
+        let Some(v) = v.filter(|_| safe_id(k) && rec.get(k).is_none() && !oversized.iter().any(|(key, _)| *key == k)) else {
             return Err(exit(format!(
                 "--detail 은 예약키가 아닌 key=value 여야 한다(key 문자셋 [A-Za-z0-9._-]): {}",
                 repr(item)
             )));
         };
-        let val = if intre.match_(v).is_some() {
-            let n = agent_runtime_support::pynumber::int_from_str(
-                &agent_runtime_support::pystr::PyStr::new(v),
-            )
-            .map_err(|e| Fail::Raise(Raised::new(e.class, &e.message)))?;
-            PyValue::Int(n)
+        if intre.match_(v).is_some() {
+            let n = bb::parse_integer(v)?;
+            if let Ok(n) = n.parse::<i64>() {
+                rec[k] = json!(n);
+            } else if let Ok(n) = n.parse::<u64>() {
+                rec[k] = json!(n);
+            } else {
+                oversized.push((k, n));
+            }
         } else {
-            py::s(&v.chars().take(200).collect::<String>())
-        };
-        rec.set(k, val);
+            rec[k] = json!(v.chars().take(200).collect::<String>());
+        }
     }
-    let ev = append_event(&a.node_dir, &PyValue::Dict(rec))?;
+    let ev = if oversized.is_empty() {
+        append_event(&a.node_dir, &rec)?
+    } else {
+        // Budget details historically write exact integers wider than the native range.
+        let PyValue::Dict(mut legacy) = PyValue::from(rec) else { unreachable!() };
+        for (key, digits) in oversized {
+            legacy.set(key, PyValue::Int(digits.parse().expect("normalized integer")));
+        }
+        append_event_line(&a.node_dir, &now, &bb::dumps_sorted(&PyValue::Dict(legacy)))?
+    };
     println!("진입 차단 기록: stage={stage} reason={reason} → {ev}");
     Ok(0)
 }
 
 pub fn cmd_budget_defaults(a: &A) -> R<i32> {
-    let doc = py::dict(vec![
-        ("ttl_s", PyValue::int(DEFAULT_TTL_S)),
-        ("max_ttl_s", PyValue::int(MAX_TTL_S)),
-        ("ttl_safety_mult", PyValue::int(TTL_SAFETY_MULT)),
-        ("source", py::s("single-owner:blackbox_session.sh")),
-    ]);
+    let doc = json!({
+        "ttl_s": DEFAULT_TTL_S,
+        "max_ttl_s": MAX_TTL_S,
+        "ttl_safety_mult": TTL_SAFETY_MULT,
+        "source": "single-owner:blackbox_session.sh",
+    });
     match a.field.as_deref().filter(|f| !f.is_empty()) {
-        Some(f) => println!("{}", bb::s(py::get(&doc, f).unwrap())),
-        None => {
-            let mut o = std::io::stdout().lock();
-            let _ = writeln!(o, "{}", py::dumps_pretty(&doc));
+        Some(f) => {
+            let value = doc.get(f).unwrap();
+            println!("{}", value.as_str().map_or_else(|| value.to_string(), str::to_owned));
         }
+        None => println!("{}", crate::agent_control::pyhelp::dumps_pretty(&doc)),
     }
     Ok(0)
 }
@@ -1005,12 +986,12 @@ pub fn cmd_clear_budget(a: &A) -> R<i32> {
     }
     append_event(
         &a.node_dir,
-        &py::dict(vec![
-            ("kind", py::s("budget_clear")),
-            ("ts", py::s(&now)),
-            ("source", py::s("blackbox_session")),
-            ("existed", PyValue::Bool(existed)),
-        ]),
+        &json!({
+            "kind": "budget_clear",
+            "ts": now,
+            "source": "blackbox_session",
+            "existed": existed,
+        }),
     )?;
     println!(
         "선언 해제: {} ({})",
@@ -1020,14 +1001,8 @@ pub fn cmd_clear_budget(a: &A) -> R<i32> {
     Ok(0)
 }
 
-fn get_or<'a>(d: &'a PyValue, k: &str) -> Option<&'a PyValue> {
-    py::get(d, k)
-}
-fn or_q(v: Option<&PyValue>) -> String {
-    match v {
-        Some(x) if x.is_truthy() => bb::s(x),
-        _ => "?".into(),
-    }
+fn or_q(value: Option<JsonRef<'_>>) -> String {
+    value.filter(|value| value.truthy()).map_or_else(|| "?".into(), JsonRef::display)
 }
 
 pub fn cmd_list(a: &A) -> R<i32> {
@@ -1041,7 +1016,7 @@ pub fn cmd_list(a: &A) -> R<i32> {
         if !f.ends_with(".json") {
             continue;
         }
-        rows.push(bb::load_json(&bb::join(&d, &f))?);
+        rows.push(OpenJson::read(&bb::join(&d, &f))?);
     }
     if rows.is_empty() {
         println!("(세션 없음)");
@@ -1072,14 +1047,13 @@ pub fn cmd_list(a: &A) -> R<i32> {
         ])
     );
     for r in &rows {
-        let sid = get_or(r, "session_id").map_or("?".into(), bb::s);
-        let model: String = or_q(get_or(r, "model")).chars().take(22).collect();
-        let dur = match get_or(r, "duration_s") {
-            Some(PyValue::None) | None => "(진행중)".into(),
-            Some(x) => bb::s(x),
-        };
-        let verdict = match get_or(r, "verdict") {
-            Some(x) if x.is_truthy() => bb::s(x),
+        let record = r.as_ref();
+        let sid = record.get("session_id").map_or("?".into(), JsonRef::display);
+        let model: String = or_q(record.get("model")).chars().take(22).collect();
+        let dur = record.get("duration_s").filter(|value| !value.is_null())
+            .map_or_else(|| "(진행중)".into(), JsonRef::display);
+        let verdict = match record.get("verdict") {
+            Some(x) if x.truthy() => x.display(),
             _ => "-".into(),
         };
         println!(
@@ -1087,9 +1061,9 @@ pub fn cmd_list(a: &A) -> R<i32> {
             line([
                 sid,
                 model,
-                or_q(get_or(r, "topology")),
-                or_q(get_or(r, "tensor_parallel_size")),
-                or_q(get_or(r, "started_utc")),
+                or_q(record.get("topology")),
+                or_q(record.get("tensor_parallel_size")),
+                or_q(record.get("started_utc")),
                 dur,
                 verdict
             ])
@@ -1103,17 +1077,17 @@ pub fn cmd_slice(a: &A) -> R<i32> {
     if !bb::is_file(&path) {
         return Err(exit(format!("세션 파일이 없다: {path}")));
     }
-    let doc = bb::load_json(&path)?;
-    let lo = py::get(&doc, "started_epoch").filter(|v| !matches!(v, PyValue::None));
-    let hi = py::get(&doc, "stopped_epoch").filter(|v| !matches!(v, PyValue::None));
+    let doc = OpenJson::read(&path)?;
+    let lo = doc.as_ref().get("started_epoch").filter(|value| !value.is_null());
+    let hi = doc.as_ref().get("stopped_epoch").filter(|value| !value.is_null());
     let Some(lo) = lo else {
         return Err(exit(format!(
             "started_epoch 이 없다(손상된 세션): {path}"
         )));
     };
-    let lo = blackbox_eta::num(lo)?;
+    let lo = blackbox_eta::numeric_value(lo)?;
     let hi = match hi {
-        Some(h) => Some(blackbox_eta::num(h)?),
+        Some(h) => Some(blackbox_eta::numeric_value(h)?),
         None => None,
     };
     let sdir = bb::join(&a.node_dir, "samples");
@@ -1139,7 +1113,7 @@ pub fn cmd_slice(a: &A) -> R<i32> {
             if ts.is_empty()
                 || !ts
                     .chars()
-                    .all(|c| agent_runtime_support::pystr::is_decimal_digit(c as u32))
+                    .all(|c| bb::decimal_digit(c).is_some())
             {
                 continue;
             }
@@ -1161,14 +1135,14 @@ pub fn cmd_slice(a: &A) -> R<i32> {
             let _ = writeln!(o, "{l}");
         }
     }
-    let stopped = match py::get(&doc, "stopped_utc") {
-        Some(x) if x.is_truthy() => bb::s(x),
+    let stopped = match doc.as_ref().get("stopped_utc") {
+        Some(x) if x.truthy() => x.display(),
         _ => "진행중".into(),
     };
     eprintln!(
         "# {} 행 · 구간 [{}, {}]",
         out.len(),
-        py::display_opt(py::get(&doc, "started_utc")),
+        doc.as_ref().get("started_utc").map_or_else(|| "None".into(), JsonRef::display),
         stopped
     );
     Ok(0)
@@ -1219,7 +1193,7 @@ fn self_test() -> i32 {
     };
     let _ = quiet(cmd_start(&base));
     let p = session_path(&node, Some("s1")).unwrap_or_default();
-    let doc = bb::load_json(&p).unwrap_or(PyValue::None);
+    let doc = bb::load_open_json(&p).unwrap_or(PyValue::None);
     c(
         "start 사이드카 생성",
         bb::is_file(&p) && matches!(py::get(&doc, "stopped_utc"), Some(PyValue::None)),
@@ -1237,7 +1211,7 @@ fn self_test() -> i32 {
         ..Default::default()
     };
     let _ = quiet(cmd_stop(&stop));
-    let doc = bb::load_json(&p).unwrap_or(PyValue::None);
+    let doc = bb::load_open_json(&p).unwrap_or(PyValue::None);
     c(
         "stop duration 600s",
         py::get(&doc, "duration_s") == Some(&PyValue::int(600)),
@@ -1494,7 +1468,7 @@ fn self_test() -> i32 {
         ..base.clone()
     };
     let _ = quiet(cmd_start(&a2));
-    let doc2 = bb::load_json(&session_path(&node, Some("s2")).unwrap_or_default())
+    let doc2 = bb::load_open_json(&session_path(&node, Some("s2")).unwrap_or_default())
         .unwrap_or(PyValue::None);
     c(
         "미종료 세션은 stopped_utc=None",
@@ -1620,7 +1594,7 @@ fn self_test() -> i32 {
         read_budget(&co)
             .ok()
             .flatten()
-            .is_some_and(|d| d.get("stacked_on").map(bb::s).as_deref() == Some("model-a")),
+            .is_some_and(|d| d.get("stacked_on").and_then(Value::as_str) == Some("model-a")),
     );
     let ren_x = |want: &str| A {
         node_dir: co.clone(),

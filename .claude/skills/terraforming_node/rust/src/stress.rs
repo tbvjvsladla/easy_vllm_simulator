@@ -9,8 +9,7 @@
 
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use crate::py;
-use agent_runtime_support::pynumber::format_fixed;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -174,40 +173,23 @@ pub struct Params {
     pub multimodal: bool,
 }
 
-pub fn payload(a: &Params, seed: u64) -> PyValue {
+pub fn payload(a: &Params, seed: u64) -> Value {
+    let text = filler(a.prompt_tokens, seed);
     let content = if a.multimodal {
-        PyValue::List(vec![
-            py::dict(vec![
-                ("type", py::s("text")),
-                ("text", py::s(&filler(a.prompt_tokens, seed))),
-            ]),
-            py::dict(vec![
-                ("type", py::s("image_url")),
-                (
-                    "image_url",
-                    py::dict(vec![(
-                        "url",
-                        py::s(&format!("data:image/png;base64,{PNG_B64}")),
-                    )]),
-                ),
-            ]),
+        json!([
+            {"type": "text", "text": text},
+            {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{PNG_B64}")}},
         ])
     } else {
-        py::s(&filler(a.prompt_tokens, seed))
+        json!(text)
     };
-    py::dict(vec![
-        ("model", py::s(&a.model)),
-        (
-            "messages",
-            PyValue::List(vec![py::dict(vec![
-                ("role", py::s("user")),
-                ("content", content),
-            ])]),
-        ),
-        ("max_tokens", PyValue::int(a.max_tokens)),
-        ("temperature", PyValue::Float(0.8)),
-        ("stream", PyValue::Bool(false)),
-    ])
+    json!({
+        "model": a.model,
+        "messages": [{"role": "user", "content": content}],
+        "max_tokens": a.max_tokens,
+        "temperature": 0.8,
+        "stream": false,
+    })
 }
 
 #[derive(Default, Clone)]
@@ -370,18 +352,17 @@ fn self_test() -> i32 {
         max_tokens: 8,
         multimodal: false,
     };
-    let content = |p: &PyValue| match py::get(p, "messages") {
-        Some(PyValue::List(l)) => l.first().and_then(|m| py::get(m, "content")).cloned(),
-        _ => None,
-    };
+    let plain = payload(&ns, 1);
     chk(
-        matches!(content(&payload(&ns, 1)), Some(PyValue::Str(_))),
+        plain["messages"][0]["content"].is_string(),
         "텍스트 모드 = 문자열 content",
     );
     ns.multimodal = true;
-    let c = content(&payload(&ns, 1));
+    let multimodal = payload(&ns, 1);
     chk(
-        matches!(&c, Some(PyValue::List(l)) if l.iter().any(|x| matches!(py::get(x, "type"), Some(PyValue::Str(t)) if t.equals("image_url")))),
+        multimodal["messages"][0]["content"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["type"] == "image_url")),
         "멀티모달 모드 = image_url 포함",
     );
     let png = b64decode(PNG_B64);
@@ -419,7 +400,7 @@ pub static SPEC: Spec = Spec {
 };
 
 fn f0(x: f64) -> String {
-    format_fixed(x, 0)
+    crate::bb::fixed(x, 0)
 }
 
 pub fn main(args: &[String]) -> i32 {
@@ -494,7 +475,7 @@ pub fn main(args: &[String]) -> i32 {
                     }
                 }
                 seed += 1;
-                let body = payload(&params, seed).dumps_ascii().unwrap_or_default();
+                let body = crate::agent_control::pyhelp::dumps_ascii(&payload(&params, seed));
                 stat.lock().unwrap().sent += 1;
                 let r = post(&url, body.as_bytes(), timeout);
                 let mut s = stat.lock().unwrap();

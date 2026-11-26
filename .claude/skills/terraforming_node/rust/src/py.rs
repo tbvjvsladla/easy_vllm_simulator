@@ -1,10 +1,10 @@
 //! Small Python `str` behaviours the ported programs rely on (code-point semantics over Rust `String`s).
 
-use agent_runtime_support::pystr::{is_python_space, is_python_word, PyStr};
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::pystr::{is_python_word, PyStr};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 pub fn is_space(c: char) -> bool {
-    is_python_space(c as u32)
+    c.is_whitespace() || matches!(c, '\x1c'..='\x1f')
 }
 pub fn is_word(c: char) -> bool {
     is_python_word(c as u32)
@@ -82,14 +82,34 @@ pub fn slice_end(len: usize, k: i64) -> usize {
     }
 }
 
-/// `json.dumps(value, ensure_ascii=False, indent=2)` as UTF-8 text.
+/// Legacy writer for callers that still own a legacy value, such as open blackbox records.
 pub fn dumps_pretty(v: &PyValue) -> String {
     text(&v.dumps_pretty().expect("serialisable value"))
 }
 
-/// `json.dumps(value, ensure_ascii=False)`.
+/// Legacy writer with default separators for those same callers.
 pub fn dumps_unicode(v: &PyValue) -> String {
     text(&v.dumps_unicode().expect("serialisable value"))
+}
+
+/// A copy of `value` with legacy dict keys sorted by code point at every level.
+pub fn sorted_legacy(value: &PyValue) -> PyValue {
+    match value.peel() {
+        PyValue::Dict(map) => {
+            let mut items: Vec<_> = map
+                .iter()
+                .map(|(key, item)| (key, sorted_legacy(item)))
+                .collect();
+            items.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
+            let mut sorted = PyDict::new();
+            for (key, item) in items {
+                sorted.insert(key.clone(), item);
+            }
+            PyValue::Dict(sorted)
+        }
+        PyValue::List(items) => PyValue::List(items.iter().map(sorted_legacy).collect()),
+        other => other.clone(),
+    }
 }
 
 pub fn s(t: &str) -> PyValue {

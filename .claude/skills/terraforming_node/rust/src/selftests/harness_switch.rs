@@ -61,8 +61,8 @@ fn rejected<T>(r: Result<T, crate::sysexit::Exit>, message: &str) -> bool {
 }
 
 fn meta(runner: &V) -> AttemptMeta {
-    AttemptMeta { resume_declared: V::None, request_path: V::None, runner: runner.clone(), started_utc: V::None, ended_utc: V::None,
-                  session_binding: V::None, dispatch_id: V::None }
+    AttemptMeta { resume_declared: V::Null, request_path: V::Null, runner: runner.clone(), started_utc: V::Null, ended_utc: V::Null,
+                  session_binding: V::Null, dispatch_id: V::Null }
 }
 
 impl Fx {
@@ -71,8 +71,8 @@ impl Fx {
         let root = tmp.path().to_path_buf();
         let manifest = root.join("manifest.yaml");
         std::fs::write(&manifest, MANIFEST).expect("manifest");
-        let native = rc::declare(V::int(12), V::int(90), "selftest explicit declaration", "native_turns").expect("native budget");
-        let wall = rc::declare(V::None, V::int(90), "selftest explicit declaration", "wall_time").expect("wall budget");
+        let native = rc::declare(V::from(12), V::from(90), "selftest explicit declaration", "native_turns").expect("native budget");
+        let wall = rc::declare(V::Null, V::from(90), "selftest explicit declaration", "wall_time").expect("wall budget");
         Fx { _tmp: tmp, root, manifest: manifest.display().to_string(), native, wall,
              claude: j(r#"{"name": "sonnet", "provider": "claude_code", "backend": "anthropic", "model": "sonnet"}"#),
              codex: j(r#"{"name": "codex-gpt-6.1-sol", "provider": "codex_cli", "backend": "openai", "model": "gpt-6.1-sol"}"#) }
@@ -83,7 +83,7 @@ impl Fx {
     fn opts(&self, provider: &str, edit: impl FnOnce(&mut rd::BuildOpts)) -> rd::BuildOpts {
         let runner = if provider == "codex_cli" { &self.codex } else { &self.claude };
         let mut o = rd::BuildOpts { context_id: Some("switch".into()), attempt: 1, model: pv::st(g(runner, "model")), campaign_id: None,
-            control_variables: V::None, backend: pv::st(g(runner, "backend")), delegated_node: None, provider: provider.into(),
+            control_variables: V::Null.into(), backend: pv::st(g(runner, "backend")), delegated_node: None, provider: provider.into(),
             sandbox_mode: None, permission_profile: None, reasoning_effort: None, capture_native_events: false,
             allowed_commands: vec![] };
         edit(&mut o);
@@ -91,7 +91,7 @@ impl Fx {
     }
     fn try_request(&self, provider: &str, edit: impl FnOnce(&mut rd::BuildOpts)) -> Result<V, crate::sysexit::Exit> {
         let bud = if provider == "codex_cli" { &self.wall } else { &self.native };
-        rd::build_request(&self.repo(), "multi", &self.manifest, "inspect provided evidence", bud, &self.opts(provider, edit))
+        rd::build_request(&self.repo(), "multi", &self.manifest, "inspect provided evidence", bud, &self.opts(provider, edit)).map(|request| (*request).clone())
     }
     fn request(&self, provider: &str, edit: impl FnOnce(&mut rd::BuildOpts)) -> V {
         self.try_request(provider, edit).unwrap_or_else(|e| panic!("request: {e:?}"))
@@ -130,7 +130,7 @@ fn lifecycle_echo(c: &mut Checks) {
     let base_errors = violations(&report);
     c.ck("base report is schema-valid", base_errors.is_empty(), || format!("{base_errors:?}"));
     set(&mut report, "campaign_control_echo", echo.clone());
-    c.ck("close echo valid · converged", violations(&report) == base_errors && rc::campaign_control_echo_ok(&report, "campaign", "close", &V::None).0,
+    c.ck("close echo valid · converged", violations(&report) == base_errors && rc::campaign_control_echo_ok(&report, "campaign", "close", &V::Null).0,
          String::new);
     let normal = &items(g(g(g(&schema, "properties"), "campaign_control_echo"), "oneOf"))[0];
     let mut enum_: Vec<String> = strs(g(g(g(normal, "properties"), "control"), "enum"));
@@ -168,7 +168,7 @@ fn lifecycle_echo(c: &mut Checks) {
     c.ck("rev=true → violation", violations(&bad).iter().any(|x| x.contains("campaign_control_echo")), String::new);
     set(&mut bad, "campaign_control_echo", with(&echo, r#"{"campaign_id": "wrong"}"#));
     c.ck("wrong campaign id: schema-valid but not converged",
-         violations(&bad) == base_errors && !rc::campaign_control_echo_ok(&bad, "campaign", "close", &V::None).0, String::new);
+         violations(&bad) == base_errors && !rc::campaign_control_echo_ok(&bad, "campaign", "close", &V::Null).0, String::new);
 }
 
 fn efforts(c: &mut Checks) {
@@ -202,7 +202,7 @@ fn efforts(c: &mut Checks) {
         .args(["--topology", "multi", "--manifest", &fx.manifest, "--provider", "codex_cli", "--backend", "openai", "--model", "gpt-6.1-terra",
                "--reasoning-effort", "low", "--timeout-seconds", "90", "--max-dispatches", "3", "--budget-source", "offline fixture"])
         .stdin(std::process::Stdio::null()).output().expect("bootstrap_canary.sh");
-    let req = pv::loads(&String::from_utf8_lossy(&out.stdout)).unwrap_or(V::None);
+    let req = pv::loads(&String::from_utf8_lossy(&out.stdout)).unwrap_or(V::Null);
     c.ck("canary request: model gpt-6.1-terra · effort low · schema-valid", out.status.success()
          && py_str(g(&req, "model")) == "gpt-6.1-terra" && py_str(g(&req, "reasoning_effort")) == "low" && request_schema_violations(&req).is_empty(),
          || String::from_utf8_lossy(&out.stderr).into_owned());
@@ -274,17 +274,17 @@ fn effort_run<'a>(calls: &'a RefCell<Vec<(Vec<String>, Option<f64>)>>, status_te
         let words = tokens(argv);
         let probe = words.iter().any(|a| a == "/effort status");
         let session = words.iter().position(|a| a == "--resume").map(|i| words[i + 1].clone());
-        let sid = session.map(|x| s(&x)).unwrap_or(V::None);
+        let sid = session.map(|x| s(&x)).unwrap_or(V::Null);
         let stdout = if probe {
             let mut terminal = pv::obj(vec![("type", s("result")), ("subtype", s("success")), ("is_error", V::Bool(false)), ("result", s(status_text)),
-                ("session_id", sid), ("num_turns", V::int(1)), ("permission_denials", V::List(vec![])), ("modelUsage", pv::empty())]);
+                ("session_id", sid), ("num_turns", V::from(1)), ("permission_denials", V::Array(vec![])), ("modelUsage", pv::empty())]);
             if local {
                 set(&mut terminal, "local_command", s("effort"));
             }
             dumps(&terminal)
         } else {
             dumps(&pv::obj(vec![("type", s("result")), ("subtype", s("success")), ("is_error", V::Bool(false)), ("result", s("work result")),
-                ("session_id", sid), ("num_turns", V::int(1)), ("permission_denials", V::List(vec![])), ("modelUsage", pv::empty())]))
+                ("session_id", sid), ("num_turns", V::from(1)), ("permission_denials", V::Array(vec![])), ("modelUsage", pv::empty())]))
         };
         Ok(Completed { returncode: 0, stdout: stdout.into_bytes(), stderr: vec![] })
     }
@@ -336,7 +336,7 @@ fn native_effort(c: &mut Checks) {
     let result = crate::provider_claude_code::invoke_with(&capture, &run);
     let schema = load_schema(&result_schema_path()).expect("result schema");
     c.ck("captured probe with no native stream → raw_events [] · schema-valid",
-         pv::eq(g(&result, "raw_events"), &V::List(vec![])) && schema_violations(&result, &schema, "$").is_empty(), || dumps(&result));
+         pv::eq(g(&result, "raw_events"), &V::Array(vec![])) && schema_violations(&result, &schema, "$").is_empty(), || dumps(&result));
 }
 
 fn relay_cli(c: &mut Checks) {
@@ -352,7 +352,7 @@ fn relay_cli(c: &mut Checks) {
     let mut doc = rc::load_ledger(&path).expect("ledger");
     let result = j(r#"{"status": "completed", "provider": "codex_cli", "session_id": "native", "execution_started": true,
         "reason_codes": [], "budget_outcome": "within_budget"}"#);
-    let bud = rc::declare(V::None, V::int(3600), "fixture", "wall_time").expect("budget");
+    let bud = rc::declare(V::Null, V::from(3600), "fixture", "wall_time").expect("budget");
     let mut m = meta(&fx.codex);
     m.started_utc = s("2026-10-28T21:23:51Z");
     m.ended_utc = s("2026-10-28T22:14:00Z");
@@ -373,7 +373,7 @@ fn relay_cli(c: &mut Checks) {
          || format!("{code} {preview} {err}"));
     let requests = Path::new(&rc::relay_root(&repo).unwrap_or_default()).join("switch.requests");
     c.ck("preview wrote nothing", std::fs::read(&path).unwrap_or_default() == before && !requests.exists(), String::new);
-    let wall1800 = rc::declare(V::None, V::int(1800), "fixture", "wall_time").expect("budget");
+    let wall1800 = rc::declare(V::Null, V::from(1800), "fixture", "wall_time").expect("budget");
     let req = rd::build_request(&repo, "multi", &fx.manifest, "task", &wall1800, &fx.opts("codex_cli", |o| {
         o.context_id = None;
         o.sandbox_mode = Some("read-only".into());
@@ -398,7 +398,7 @@ fn relay_cli(c: &mut Checks) {
     let mut emit = mixed_argv.clone();
     emit.extend(["--apply", "--emit-only", "--resume", "new", "--budget-source", "fixture", "--sandbox-mode", "read-only"]);
     let (code, blob, err) = fx.relay(&emit);
-    let mixed_request = blob.find("{\n").and_then(|i| pv::loads(&blob[i..]).ok()).unwrap_or(V::None);
+    let mixed_request = blob.find("{\n").and_then(|i| pv::loads(&blob[i..]).ok()).unwrap_or(V::Null);
     c.ck("emit-only request: codex · max_turns None · 1800", code == 0 && py_str(g(&mixed_request, "provider")) == "codex_cli"
          && pv::is_none(g(&mixed_request, "max_turns")) && pv::int(g(&mixed_request, "timeout_seconds")) == Some(1800), || format!("{blob} {err}"));
     let no_turns: Vec<&str> = emit.iter().copied().filter(|x| *x != "--max-turns" && *x != "24").collect();
@@ -430,8 +430,8 @@ fn builders(c: &mut Checks) {
     }
     c.ck("historical max_dispatches=3 stays readable", request_schema_violations(&with(&request, r#"{"max_dispatches": 3}"#)).is_empty(), String::new);
     c.ck("wall budget with turns rejected · wall declaration has no max_dispatches",
-         rejected(rc::declare(V::int(1), V::int(90), "declared", "wall_time"), "")
-             && !pv::has(&rc::declare(V::None, V::int(90), "declared", "wall_time").unwrap_or(V::None), "max_dispatches"), String::new);
+         rejected(rc::declare(V::from(1), V::from(90), "declared", "wall_time"), "")
+             && !pv::has(&rc::declare(V::Null, V::from(90), "declared", "wall_time").unwrap_or(V::Null), "max_dispatches"), String::new);
 
     c.group("the real runner registry preserves the default and provider identity");
     let repo = super::repo_root().display().to_string();
@@ -446,9 +446,9 @@ fn builders(c: &mut Checks) {
     c.group("native resume never crosses a provider or permission boundary");
     let claude_request = fx.request("claude_code", |_| {});
     let codex_request = fx.request("codex_cli", |o| o.sandbox_mode = Some("read-only".into()));
-    let mut doc = pv::obj(vec![("attempts", V::List(vec![pv::obj(vec![("session_id", s("native-claude")), ("runner", fx.claude.clone()),
+    let mut doc = pv::obj(vec![("attempts", V::Array(vec![pv::obj(vec![("session_id", s("native-claude")), ("runner", fx.claude.clone()),
         ("session_binding", rc::permission_binding(&claude_request))])]))]);
-    let new_ = |r: Result<(String, V), crate::sysexit::Exit>| matches!(r, Ok((x, V::None)) if x == "new");
+    let new_ = |r: Result<(String, V), crate::sysexit::Exit>| matches!(r, Ok((x, V::Null)) if x == "new");
     c.ck("claude session not resumed by codex", new_(rd::bound_resume(&doc, "native-claude", &codex_request)), String::new);
     let binding = rc::permission_binding(&codex_request);
     pv::append(pv::get_mut(&mut doc, "attempts").expect("attempts"), pv::obj(vec![("session_id", s("native-codex")), ("runner", fx.codex.clone()),
@@ -473,7 +473,7 @@ fn builders(c: &mut Checks) {
     }
     c.ck("unrecorded session refused · legacy ledger passes through",
          rejected(rd::bound_resume(&doc, "unrecorded", &codex_request), "")
-             && matches!(rd::bound_resume(&j(r#"{"attempts": []}"#), "legacy", &claude_request), Ok((x, V::None)) if x == "legacy"), String::new);
+             && matches!(rd::bound_resume(&j(r#"{"attempts": []}"#), "legacy", &claude_request), Ok((x, V::Null)) if x == "legacy"), String::new);
 }
 
 fn supervision(c: &mut Checks) {
@@ -481,22 +481,22 @@ fn supervision(c: &mut Checks) {
     c.group("a rejected rotation is not reopened by the supervisor");
     let mut doc = j(r#"{"attempts": []}"#);
     rc::record_attempt(&mut doc, "switch", &fx.native, &j(&format!(r#"{{"status": "execution_failed", "reason_codes": ["{}"],
-        "execution_started": false, "failure_evidence": {{"rotate": false, "signal": "unknown"}}}}"#, rc::RUNNER_UNAVAILABLE)), &V::None, &meta(&fx.claude));
+        "execution_started": false, "failure_evidence": {{"rotate": false, "signal": "unknown"}}}}"#, rc::RUNNER_UNAVAILABLE)), &V::Null, &meta(&fx.claude));
     let ladder = vec![fx.claude.clone(), fx.codex.clone()];
-    c.ck("rotate=false → popup", py_str(g(&rc::supervise_decide(&doc, &V::None, &ladder, None), "action")) == "popup", String::new);
-    if let Some(V::List(l)) = pv::get_mut(&mut doc, "attempts") {
+    c.ck("rotate=false → popup", py_str(g(&rc::supervise_decide(&doc, &V::Null, &ladder, None), "action")) == "popup", String::new);
+    if let Some(V::Array(l)) = pv::get_mut(&mut doc, "attempts") {
         if let Some(ev) = l.last_mut().and_then(|a| pv::get_mut(a, "runner_evidence")) {
             set(ev, "rotate", V::Bool(true));
         }
     }
-    c.ck("rotate=true → rotate_runner", py_str(g(&rc::supervise_decide(&doc, &V::None, &ladder, None), "action")) == "rotate_runner", || dumps(&doc));
+    c.ck("rotate=true → rotate_runner", py_str(g(&rc::supervise_decide(&doc, &V::Null, &ladder, None), "action")) == "rotate_runner", || dumps(&doc));
 
     c.group("late execution consumes cost and cannot rotate");
     let mut doc = j(r#"{"attempts": []}"#);
     let att = rc::record_attempt(&mut doc, "switch", &fx.wall, &j(&format!(r#"{{"status": "execution_failed", "reason_codes": ["{}"],
-        "execution_started": true, "raw_exit_code": 1, "failure_evidence": {{"rotate": true}}}}"#, rc::RUNNER_UNAVAILABLE)), &V::None, &meta(&fx.codex));
+        "execution_started": true, "raw_exit_code": 1, "failure_evidence": {{"rotate": true}}}}"#, rc::RUNNER_UNAVAILABLE)), &V::Null, &meta(&fx.codex));
     let ladder = vec![fx.codex.clone(), fx.claude.clone()];
-    let d = rc::supervise_decide(&doc, &V::None, &ladder, None);
+    let d = rc::supervise_decide(&doc, &V::Null, &ladder, None);
     c.ck("reached the sub · popup · no count cap text", rc::reached_sub(&att) && py_str(g(&d, "action")) == "popup" && !py_str(g(&d, "reason")).contains("1/1"),
          || dumps(&d));
 
@@ -510,7 +510,7 @@ fn supervision(c: &mut Checks) {
     rc::save_ledger(&path, &mut winner).expect("save");
     pv::append(pv::get_mut(&mut stale, "attempts").expect("attempts"), j(r#"{"attempt": 99}"#));
     let refused = rejected(rc::save_ledger(&path, &mut stale), "stale ledger");
-    c.ck("stale save refused · winner kept", refused && pv::eq(&rc::load_ledger(&path).unwrap_or(V::None), &winner), String::new);
+    c.ck("stale save refused · winner kept", refused && pv::eq(&rc::load_ledger(&path).unwrap_or_default(), &winner), String::new);
 
     c.group("capacity is a strict structured failure and keeps the recovery gate");
     let request = fx.request("codex_cli", |_| {});
@@ -520,7 +520,7 @@ fn supervision(c: &mut Checks) {
                         pv::obj(vec![("type", s("turn.failed")), ("error", pv::obj(vec![("message", s(msg))]))])];
     let cat = |a: &[V], b: &[V]| a.iter().chain(b.iter()).cloned().collect::<Vec<V>>();
     let result = codex_parse(&request, &cat(&base, &failures), 1, false, false);
-    let att = rc::record_attempt(&mut j(r#"{"attempts": []}"#), "switch", &fx.wall, &result, &V::None, &meta(&fx.codex));
+    let att = rc::record_attempt(&mut j(r#"{"attempts": []}"#), "switch", &fx.wall, &result, &V::Null, &meta(&fx.codex));
     c.ck("capacity signal · not completed · recovery required", py_str(g(g(&result, "failure_evidence"), "signal")) == "provider_capacity"
          && py_str(g(&result, "status")) != "completed" && rc::codex_recovery_requirement(&att).is_some(), || dumps(&result));
     let agent = pv::obj(vec![("type", s("item.completed")), ("item", pv::obj(vec![("type", s("agent_message")), ("text", s(msg))]))]);
@@ -554,7 +554,7 @@ fn supervision(c: &mut Checks) {
         "sub_reported": true, "next_steps": ["remaining"], "provider": "codex_cli", "timeout_seconds_allocated": 600,
         "budget_recommended": {"timeout_seconds": 120}}"#);
     set(&mut last, "runner", fx.codex.clone());
-    let budget = |a: &Args, attempts: Vec<V>| rd::select_supervised_budget(a, &pv::obj(vec![("attempts", V::List(attempts))]));
+    let budget = |a: &Args, attempts: Vec<V>| rd::select_supervised_budget(a, &pv::obj(vec![("attempts", V::Array(attempts))]));
     let t = |b: &Result<V, crate::sysexit::Exit>| b.as_ref().ok().and_then(|b| pv::int(g(b, "timeout_seconds")));
     let b = budget(&args, vec![old.clone(), last.clone()]);
     c.ck("typed recommendation 120 · no turns · source says recommendation", t(&b) == Some(120)
@@ -570,7 +570,7 @@ fn supervision(c: &mut Checks) {
     c.ck("explicit timeout wins → 77", t(&budget(&args, vec![old.clone(), same.clone(), last.clone()])) == Some(77), String::new);
     args.timeout_seconds = None;
     let cap_t = rc::schema_cap("timeout_seconds").unwrap_or(0);
-    set(&mut last, "timeout_seconds_allocated", V::int(cap_t));
+    set(&mut last, "timeout_seconds_allocated", V::from(cap_t));
     let capped = budget(&args, vec![old.clone(), same.clone(), last.clone()]);
     c.ck("at the schema cap: cap kept · checkpoint continues", t(&capped) == Some(cap_t)
          && capped.as_ref().is_ok_and(|b| py_str(g(b, "source")).contains("checkpoint continues")), || format!("{capped:?}"));
@@ -622,7 +622,7 @@ fn supervision(c: &mut Checks) {
     c.group("historical count caps do not stop supervision or enter new budgets");
     let mut args = args_with(vec![fx.claude.clone()]);
     args.max_turns = Some(10);
-    let b = rd::declared_budget(&args, Some(30), "explicit inherited context cap").unwrap_or(V::None);
+    let b = rd::declared_budget(&args, Some(30), "explicit inherited context cap").unwrap_or(V::Null);
     c.ck("declared budget has no max_dispatches", !pv::has(&b, "max_dispatches"), || dumps(&b));
     for runner in [fx.claude.clone(), fx.codex.clone()] {
         for count in [6, 101] {
@@ -632,8 +632,8 @@ fn supervision(c: &mut Checks) {
                 set(&mut a, "runner", runner.clone());
                 a
             }).collect();
-            let doc = pv::obj(vec![("max_dispatches", V::int(6)), ("attempts", V::List(attempts))]);
-            let d = rc::supervise_decide(&doc, &V::None, &[], Some("progress"));
+            let doc = pv::obj(vec![("max_dispatches", V::from(6)), ("attempts", V::Array(attempts))]);
+            let d = rc::supervise_decide(&doc, &V::Null, &[], Some("progress"));
             c.ck(&format!("{} × {count}: resume · attempts kept", py_str(g(&runner, "name"))),
                  py_str(g(&d, "action")) == "resume" && items(g(&doc, "attempts")).len() == count as usize, || dumps(&d));
         }
@@ -685,21 +685,21 @@ fn instruction_fixture(fx: &Fx, legacy: bool) -> V {
     let path = fx.root.join(rel);
     std::fs::create_dir_all(path.parent().expect("parent")).expect("requests dir");
     std::fs::write(&path, dumps(&request)).expect("request file");
-    let mut att = pv::obj(vec![("attempt", V::int(1)), ("provider", s("codex_cli")), ("session_binding", rc::permission_binding(&request)),
+    let mut att = pv::obj(vec![("attempt", V::from(1)), ("provider", s("codex_cli")), ("session_binding", rc::permission_binding(&request)),
         ("request_path", s(rel)), ("dispatch_id", s("fixture-dispatch-1")), ("status", s("input-required")), ("phase", s("inspect")),
-        ("session_id", s("fixture-session")), ("running_services", V::List(vec![])), ("budget_outcome", s("within_budget")),
-        ("max_turns_allocated", V::None)]);
+        ("session_id", s("fixture-session")), ("running_services", V::Array(vec![])), ("budget_outcome", s("within_budget")),
+        ("max_turns_allocated", V::Null)]);
     if legacy {
         let orel = "campaigns/_bootstrap/relay/switch.outcomes/fixture-dispatch-1.json";
         let outcome = fx.root.join(orel);
         std::fs::create_dir_all(outcome.parent().expect("parent")).expect("outcomes dir");
-        std::fs::write(&outcome, dumps(&pv::obj(vec![("schema_version", V::int(1)), ("dispatch_id", s("fixture-dispatch-1")),
-            ("request", request.clone()), ("result", pv::empty())]))).expect("outcome");
+        std::fs::write(&outcome, dumps(&pv::obj(vec![("schema_version", V::from(1)), ("dispatch_id", s("fixture-dispatch-1")),
+            ("request", (*request).clone()), ("result", pv::empty())]))).expect("outcome");
         set(&mut att, "outcome_path", s(orel));
     } else {
         set(&mut att, "request_digest", s(&pv::sha256_hex(&std::fs::read(&path).unwrap_or_default())));
         let task = py_str(g(&state, "task"));
-        set(&mut att, "task_instruction", pv::obj(vec![("schema_version", V::int(1)), ("kind", s("explicit")), ("source_attempt", V::int(1)),
+        set(&mut att, "task_instruction", pv::obj(vec![("schema_version", V::from(1)), ("kind", s("explicit")), ("source_attempt", V::from(1)),
             ("scope", rc::instruction_scope(&state)), ("body", s(&task)), ("body_digest", s(&pv::sha256_hex(task.as_bytes())))]));
     }
     pv::append(pv::get_mut(&mut state, "attempts").expect("attempts"), att);
@@ -708,7 +708,7 @@ fn instruction_fixture(fx: &Fx, legacy: bool) -> V {
 
 fn first_attempt_mut(v: &mut V) -> &mut V {
     match pv::get_mut(v, "attempts") {
-        Some(V::List(l)) => &mut l[0],
+        Some(V::Array(l)) => &mut l[0],
         _ => panic!("attempts"),
     }
 }
@@ -718,17 +718,17 @@ fn instructions(c: &mut Checks) {
     let repo = fx.repo();
     c.group("instruction corruption never falls back to the initial task");
     let state = instruction_fixture(&fx, false);
-    let unresolved = |st: &V| rejected(rc::continuation_instruction(&repo, st), "TASK_INSTRUCTION_SOURCE_UNRESOLVED");
+    let unresolved = |st: &V| rejected(rc::continuation_instruction(&repo, &st.clone().into()), "TASK_INSTRUCTION_SOURCE_UNRESOLVED");
     c.ck("intact instruction resolves to the task body",
-         rc::continuation_instruction(&repo, &state).is_ok_and(|r| py_str(g(&r, "body")) == py_str(g(&state, "task"))), String::new);
-    for (field, value) in [("source_attempt", V::int(99)), ("kind", s("continuation")), ("body", s("changed")), ("body_digest", s("bad")), ("scope", pv::empty())] {
+         rc::continuation_instruction(&repo, &state.clone().into()).is_ok_and(|r| py_str(g(&r, "body")) == py_str(g(&state, "task"))), String::new);
+    for (field, value) in [("source_attempt", V::from(99)), ("kind", s("continuation")), ("body", s("changed")), ("body_digest", s("bad")), ("scope", pv::empty())] {
         let mut bad = state.clone();
         if let Some(ti) = pv::get_mut(first_attempt_mut(&mut bad), "task_instruction") {
             set(ti, field, value);
         }
         c.ck(&format!("task_instruction.{field} corrupted → unresolved"), unresolved(&bad), String::new);
     }
-    for (field, value) in [("request_digest", V::None), ("request_path", s("campaigns/other/relay/switch.requests/attempt-01.json")),
+    for (field, value) in [("request_digest", V::Null), ("request_path", s("campaigns/other/relay/switch.requests/attempt-01.json")),
                            ("provider", s("claude_code")), ("session_binding", pv::empty()), ("task_instruction", s("broken"))] {
         let mut bad = state.clone();
         set(first_attempt_mut(&mut bad), field, value);
@@ -753,20 +753,20 @@ fn instructions(c: &mut Checks) {
     let fx = Fx::new();
     let repo = fx.repo();
     let state = instruction_fixture(&fx, true);
-    let resolved = rc::continuation_instruction(&repo, &state);
+    let resolved = rc::continuation_instruction(&repo, &state.clone().into());
     c.ck("legacy resolves · body = task", resolved.as_ref().is_ok_and(|r| pv::truthy(g(r, "legacy")) && py_str(g(r, "body")) == py_str(g(&state, "task"))),
          || format!("{resolved:?}"));
     let mut bad = state.clone();
     set(&mut bad, "task", s("unissued replacement"));
-    c.ck("unissued replacement → does not match", rejected(rc::continuation_instruction(&repo, &bad), "does not match"), String::new);
+    c.ck("unissued replacement → does not match", rejected(rc::continuation_instruction(&repo, &bad.clone().into()), "does not match"), String::new);
     let mut bad = state.clone();
     let second = with(&items(g(&state, "attempts"))[0], r#"{"attempt": 2}"#);
     pv::append(pv::get_mut(&mut bad, "attempts").expect("attempts"), second);
-    c.ck("legacy multiple attempts refused", rejected(rc::continuation_instruction(&repo, &bad), "legacy multiple attempts"), String::new);
+    c.ck("legacy multiple attempts refused", rejected(rc::continuation_instruction(&repo, &bad.clone().into()), "legacy multiple attempts"), String::new);
     c.ck("technical handoff is not a human recovery question",
          rc::pending_for(&repo, &s("switch")).is_ok_and(|p| p.is_empty()) && !pv::has(&items(g(&state, "attempts"))[0], "recovery_required"), String::new);
     let _ = std::fs::remove_file(fx.root.join(py_str(g(&items(g(&state, "attempts"))[0], "outcome_path"))));
-    c.ck("missing legacy outcome refused", rejected(rc::continuation_instruction(&repo, &state), "legacy instruction outcome"), String::new);
+    c.ck("missing legacy outcome refused", rejected(rc::continuation_instruction(&repo, &state.clone().into()), "legacy instruction outcome"), String::new);
 }
 
 pub fn run() -> i32 {

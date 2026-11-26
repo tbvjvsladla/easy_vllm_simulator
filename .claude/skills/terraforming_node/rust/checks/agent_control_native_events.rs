@@ -114,7 +114,7 @@ impl Case {
                 .env("HOME", self.s.0.join("home"))
                 .current_dir(&self.s.0),
         );
-        let result = pv::loads(&text(&out.stdout)).unwrap_or(V::None);
+        let result = pv::loads(&text(&out.stdout)).unwrap_or(V::Null);
         (out, result)
     }
 
@@ -222,7 +222,7 @@ fn claude_delegate_capture_narrows_bash_and_returns_the_raw_events() {
     let (out, result) = denied.invoke(&claude_request(&denied.work(), ""));
     assert_eq!(out.status.code(), Some(4), "stdout={} stderr={}", text(&out.stdout), text(&out.stderr));
     assert_eq!(reason_codes(&result), ["PERMISSION_DENIED"], "{}", text(&out.stdout));
-    let last = items(g(&result, "raw_events")).last().cloned().unwrap_or(V::None);
+    let last = items(g(&result, "raw_events")).last().cloned().unwrap_or(V::Null);
     assert_eq!(py_str(g(&last, "type")), "result");
     let denials = items(g(&last, "permission_denials"));
     assert!(
@@ -313,14 +313,14 @@ fn relay_carries_capture_and_allowed_commands_into_the_delegation_request() {
 
     let out = emit(&["--capture-native-events", "--allow-command", "git status:*", "--allow-command=git log:*"]);
     assert_eq!(out.status.code(), Some(0), "stderr={}", text(&out.stderr));
-    let req = pv::loads(&text(&out.stdout)).unwrap_or(V::None);
+    let req = pv::loads(&text(&out.stdout)).unwrap_or(V::Null);
     assert_eq!(py_str(g(&req, "intent")), "delegate");
     assert!(matches!(g(&req, "capture_native_events"), V::Bool(true)), "{}", text(&out.stdout));
     assert_eq!(items(g(&req, "allowed_commands")).iter().map(py_str).collect::<Vec<_>>(), ["git status:*", "git log:*"], "{}", text(&out.stdout));
 
     let plain = emit(&[]);
     assert_eq!(plain.status.code(), Some(0), "stderr={}", text(&plain.stderr));
-    let req = pv::loads(&text(&plain.stdout)).unwrap_or(V::None);
+    let req = pv::loads(&text(&plain.stdout)).unwrap_or(V::Null);
     assert!(!pv::has(&req, "capture_native_events") && !pv::has(&req, "allowed_commands"), "{}", text(&plain.stdout));
 
     for extra in [

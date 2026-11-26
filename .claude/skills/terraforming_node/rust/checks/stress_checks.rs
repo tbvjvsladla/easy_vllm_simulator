@@ -40,6 +40,6 @@ fn payload_matches_original() {
     };
     assert_eq!(
         data("stress_payload.json").trim_end(),
-        stress::payload(&p, 3).dumps_ascii().unwrap()
+        terraforming_runtime::agent_control::pyhelp::dumps_ascii(&stress::payload(&p, 3))
     );
 }

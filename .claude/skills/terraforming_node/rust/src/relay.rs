@@ -10,6 +10,7 @@ pub mod core;
 pub mod dispatch;
 pub mod pv;
 pub mod selftest;
+pub mod stored;
 
 pub fn main(argv: &[String]) -> i32 {
     crate::sysexit::run(cli::main(argv))

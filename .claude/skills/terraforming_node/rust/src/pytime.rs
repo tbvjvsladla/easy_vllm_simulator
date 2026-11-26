@@ -2,8 +2,6 @@
 //! CPython's `_strptime` regular expressions (Unicode `\d`, IGNORECASE literals, whole-string match, backtracking over
 //! the directive alternatives), and the proleptic Gregorian arithmetic of `date`.
 
-use agent_runtime_support::pystr::decimal_digit_value;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DateTime {
     pub year: i64,
@@ -15,7 +13,7 @@ pub struct DateTime {
 }
 
 fn dec(c: char) -> Option<u32> {
-    decimal_digit_value(c as u32)
+    crate::bb::decimal_digit(c)
 }
 fn ascii(c: char, lo: char, hi: char) -> bool {
     c >= lo && c <= hi
@@ -199,7 +197,7 @@ pub fn strptime(text: &str, fmt: &str) -> Option<DateTime> {
 pub fn strptime_checked(text: &str, fmt: &str) -> Result<DateTime, String> {
     let s: Vec<char> = text.chars().collect();
     let mut vals = vec![];
-    let repr = |t: &str| agent_runtime_support::pystr::PyStr::new(t).repr();
+    let repr = crate::bb::repr;
     let Some(end) = walk(&tokens(fmt), &s, 0, &mut vals) else {
         return Err(format!(
             "time data {} does not match format {}",

@@ -5,11 +5,14 @@
 //! Exit codes: 0 OK · 2 usage · 5 contract violation (1 = an uncaught Python exception of the original).
 
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
+use crate::bb::{self, JsonRef, OpenJson};
 use crate::py;
 use agent_runtime_support::pydyn::dict_key;
 use agent_runtime_support::pyjson;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{DictKey, PyDict, PyValue};
+use agent_runtime_support::serde_json::{self, Value};
+use std::borrow::Cow;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
@@ -68,48 +71,55 @@ pub const EXPECTED_SKILL_IDS: [&str; 6] =
 
 pub use crate::raise::Raised;
 
-fn dict(v: Option<&PyValue>) -> Option<&PyDict> {
-    match v.map(|x| x.peel()) {
-        Some(PyValue::Dict(d)) => Some(d),
-        _ => None,
-    }
-}
-fn as_str(v: Option<&PyValue>) -> Option<&PyStr> {
-    match v.map(|x| x.peel()) {
-        Some(PyValue::Str(s)) => Some(s),
-        _ => None,
-    }
-}
-fn is_bool(v: &PyValue) -> bool {
-    matches!(v.peel(), PyValue::Bool(_))
+fn as_str(value: Option<JsonRef<'_>>) -> Option<Cow<'_, str>> {
+    value.and_then(JsonRef::text)
 }
 
-/// Python `repr(sorted(keys))` for a list of str keys.
-fn keys_repr(keys: &[PyStr]) -> String {
-    let mut k: Vec<&PyStr> = keys.iter().collect();
-    k.sort_by(|a, b| a.code_points().cmp(b.code_points()));
-    format!(
-        "[{}]",
-        k.iter().map(|x| x.repr()).collect::<Vec<_>>().join(", ")
-    )
-}
-
-fn unknown_keys(d: &PyDict, allowed: &[&str]) -> Vec<PyStr> {
-    d.iter()
-        .filter(|(k, _)| !allowed.iter().any(|a| k.equals(a)))
-        .map(|(k, _)| k.clone())
-        .collect()
+fn unknown_keys(record: JsonRef<'_>, allowed: &[&str]) -> Option<String> {
+    if let JsonRef::Historical(PyValue::Dict(fields)) = record {
+        let mut keys: Vec<_> = fields
+            .iter()
+            .filter(|(key, _)| !allowed.iter().any(|name| key.equals(name)))
+            .map(|(key, _)| key)
+            .collect();
+        keys.sort_by(|a, b| a.code_points().cmp(b.code_points()));
+        return (!keys.is_empty()).then(|| {
+            format!(
+                "[{}]",
+                keys.iter()
+                    .map(|key| key.repr())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        });
+    }
+    let mut keys: Vec<_> = record
+        .fields()
+        .into_iter()
+        .map(|(key, _)| key)
+        .filter(|key| !allowed.contains(&key.as_ref()))
+        .collect();
+    keys.sort();
+    (!keys.is_empty()).then(|| {
+        format!(
+            "[{}]",
+            keys.iter()
+                .map(|key| bb::repr(key))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
 }
 
 /// `urllib.parse.urlparse(value)` reduced to the original's question: `scheme and (netloc or path)`.
-pub fn is_uri(value: Option<&PyValue>) -> Result<bool, Raised> {
+fn is_uri(value: Option<JsonRef<'_>>) -> Result<bool, Raised> {
     let Some(s) = as_str(value) else {
         return Ok(false);
     };
     if s.is_empty() {
         return Ok(false);
     }
-    let mut url: Vec<char> = py::text(s)
+    let mut url: Vec<char> = s
         .chars()
         .filter(|c| !matches!(c, '\t' | '\r' | '\n'))
         .collect();
@@ -205,26 +215,28 @@ fn check_bracketed_netloc(netloc: &str) -> Result<(), Raised> {
     if bare.parse::<std::net::Ipv6Addr>().is_err() {
         return Err(Raised(format!(
             "ValueError: {} does not appear to be an IPv4 or IPv6 address",
-            PyStr::new(&host).repr()
+            bb::repr(&host)
         )));
     }
     Ok(())
 }
 
-fn no_floats(v: &PyValue, path: &str) -> Option<String> {
-    match v.peel() {
-        PyValue::Float(_) => Some(format!(
+fn no_floats(value: JsonRef<'_>, path: &str) -> Option<String> {
+    if value.type_name() == "float" {
+        return Some(format!(
             "{path}: float 금지(결정론 metadata는 정수/문자열로 표현)"
-        )),
-        PyValue::Dict(d) => d
-            .iter()
-            .find_map(|(k, c)| no_floats(c, &format!("{path}.{}", py::text(k)))),
-        PyValue::List(l) => l
-            .iter()
-            .enumerate()
-            .find_map(|(i, c)| no_floats(c, &format!("{path}[{i}]"))),
-        _ => None,
+        ));
     }
+    if let Some(items) = value.items() {
+        return items
+            .into_iter()
+            .enumerate()
+            .find_map(|(index, item)| no_floats(item, &format!("{path}[{index}]")));
+    }
+    value
+        .fields()
+        .into_iter()
+        .find_map(|(key, item)| no_floats(item, &format!("{path}.{key}")))
 }
 
 fn hash_all(values: &[PyValue]) -> Result<Vec<DictKey>, Raised> {
@@ -248,12 +260,12 @@ fn distinct(keys: &[DictKey]) -> usize {
 }
 
 /// `validate_card(card)`.
-pub fn validate_card(card: &PyValue) -> Result<Vec<String>, Raised> {
+pub(crate) fn validate_card(card: JsonRef<'_>) -> Result<Vec<String>, Raised> {
     let mut v: Vec<String> = vec![];
-    let PyValue::Dict(card) = card.peel() else {
+    if !card.is_object() {
         return Ok(vec!["카드가 JSON 객체가 아니다".into()]);
-    };
-    if let Some(m) = no_floats(&PyValue::Dict(card.clone()), "$") {
+    }
+    if let Some(m) = no_floats(card, "$") {
         v.push(m);
     }
     let all: Vec<&str> = CARD_REQUIRED
@@ -261,61 +273,50 @@ pub fn validate_card(card: &PyValue) -> Result<Vec<String>, Raised> {
         .chain(CARD_OPTIONAL.iter())
         .copied()
         .collect();
-    let unknown = unknown_keys(card, &all);
-    if !unknown.is_empty() {
+    if let Some(unknown) = unknown_keys(card, &all) {
         v.push(format!(
-            "표준 밖 최상위 키 {} — 고유 항목은 capabilities.extensions[] 에만 둔다",
-            keys_repr(&unknown)
+            "표준 밖 최상위 키 {unknown} — 고유 항목은 capabilities.extensions[] 에만 둔다"
         ));
     }
     for k in CARD_REQUIRED {
-        if !card.contains_key(k) {
+        if card.get(k).is_none() {
             v.push(format!("필수 필드 누락: {k}"));
         }
     }
     for k in ["name", "description", "version"] {
         if let Some(x) = card.get(k) {
-            let bad = match x.peel() {
-                PyValue::Str(s) => k != "description" && s.strip().is_empty(),
-                _ => true,
-            };
+            let bad = as_str(Some(x))
+                .is_none_or(|text| k != "description" && py::strip(&text).is_empty());
             if bad {
                 v.push(format!("{k}: 비어 있지 않은 문자열이어야 한다"));
             }
         }
     }
-    if let Some(interfaces) = card
-        .get("supportedInterfaces")
-        .filter(|x| !matches!(x.peel(), PyValue::None))
-    {
-        match interfaces.peel() {
-            PyValue::List(l) if !l.is_empty() => {
-                for (i, iface) in l.iter().enumerate() {
-                    let PyValue::Dict(iface) = iface.peel() else {
+    if let Some(interfaces) = card.get("supportedInterfaces").filter(|x| !x.is_null()) {
+        match interfaces.items() {
+            Some(l) if !l.is_empty() => {
+                for (i, iface) in l.into_iter().enumerate() {
+                    if !iface.is_object() {
                         v.push(format!("supportedInterfaces[{i}]: 객체가 아니다"));
                         continue;
-                    };
+                    }
                     for k in INTERFACE_REQUIRED {
                         let ok = as_str(iface.get(k)).is_some_and(|s| !s.is_empty());
                         if !ok {
                             v.push(format!("supportedInterfaces[{i}].{k}: 필수 문자열"));
                         }
                     }
-                    let bad = unknown_keys(
+                    if let Some(bad) = unknown_keys(
                         iface,
                         &["url", "protocolBinding", "protocolVersion", "tenant"],
-                    );
-                    if !bad.is_empty() {
-                        v.push(format!(
-                            "supportedInterfaces[{i}]: 표준 밖 키 {}",
-                            keys_repr(&bad)
-                        ));
+                    ) {
+                        v.push(format!("supportedInterfaces[{i}]: 표준 밖 키 {bad}"));
                     }
                     if let Some(b) = as_str(iface.get("protocolBinding")) {
-                        if !STANDARD_BINDINGS.iter().any(|s| b.equals(s))
+                        if !STANDARD_BINDINGS.contains(&b.as_ref())
                             && !is_uri(iface.get("protocolBinding"))?
                         {
-                            v.push(format!("supportedInterfaces[{i}].protocolBinding={}: 표준 binding 또는 URI여야 한다", b.repr()));
+                            v.push(format!("supportedInterfaces[{i}].protocolBinding={}: 표준 binding 또는 URI여야 한다", iface.get("protocolBinding").unwrap().repr()));
                         }
                     }
                 }
@@ -324,43 +325,36 @@ pub fn validate_card(card: &PyValue) -> Result<Vec<String>, Raised> {
         }
     }
     for k in ["defaultInputModes", "defaultOutputModes"] {
-        if let Some(x) = card.get(k).filter(|x| !matches!(x.peel(), PyValue::None)) {
-            let ok = match x.peel() {
-                PyValue::List(l) => {
-                    !l.is_empty()
-                        && l.iter()
-                            .all(|i| matches!(i.peel(), PyValue::Str(s) if !s.is_empty()))
-                }
-                _ => false,
-            };
+        if let Some(x) = card.get(k).filter(|x| !x.is_null()) {
+            let ok = x.items().is_some_and(|items| {
+                !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|item| item.text().is_some_and(|text| !text.is_empty()))
+            });
             if !ok {
                 v.push(format!("{k}: 비어 있지 않은 문자열 배열"));
             }
         }
     }
-    if let Some(caps) = card
-        .get("capabilities")
-        .filter(|x| !matches!(x.peel(), PyValue::None))
-    {
-        match caps.peel() {
-            PyValue::Dict(caps) => validate_capabilities(caps, &mut v)?,
-            _ => v.push("capabilities: 객체여야 한다".into()),
+    if let Some(caps) = card.get("capabilities").filter(|x| !x.is_null()) {
+        if caps.is_object() {
+            validate_capabilities(caps, &mut v)?;
+        } else {
+            v.push("capabilities: 객체여야 한다".into());
         }
     }
-    if let Some(skills) = card
-        .get("skills")
-        .filter(|x| !matches!(x.peel(), PyValue::None))
-    {
-        match skills.peel() {
-            PyValue::List(l) if !l.is_empty() => {
+    if let Some(skills) = card.get("skills").filter(|x| !x.is_null()) {
+        match skills.items() {
+            Some(l) if !l.is_empty() => {
                 let mut ids = vec![];
-                for (i, skill) in l.iter().enumerate() {
-                    let PyValue::Dict(skill) = skill.peel() else {
+                for (i, skill) in l.into_iter().enumerate() {
+                    if !skill.is_object() {
                         v.push(format!("skills[{i}]: 객체가 아니다"));
                         continue;
-                    };
+                    }
                     for k in SKILL_REQUIRED {
-                        if !skill.contains_key(k) {
+                        if skill.get(k).is_none() {
                             v.push(format!("skills[{i}].{k}: 필수"));
                         }
                     }
@@ -369,33 +363,25 @@ pub fn validate_card(card: &PyValue) -> Result<Vec<String>, Raised> {
                         .chain(SKILL_EXTRA.iter())
                         .copied()
                         .collect();
-                    let bad = unknown_keys(skill, &allowed);
-                    if !bad.is_empty() {
-                        v.push(format!("skills[{i}]: 표준 밖 키 {}", keys_repr(&bad)));
+                    if let Some(bad) = unknown_keys(skill, &allowed) {
+                        v.push(format!("skills[{i}]: 표준 밖 키 {bad}"));
                     }
                     if let Some(t) = skill.get("tags") {
-                        if !matches!(t.peel(), PyValue::List(l) if !l.is_empty()) {
+                        if t.items().is_none_or(|items| items.is_empty()) {
                             v.push(format!("skills[{i}].tags: 비어 있지 않은 배열"));
                         }
                     }
-                    ids.push(skill.get("id").cloned().unwrap_or(PyValue::None));
+                    ids.push(skill_id(skill));
                 }
-                let keys = hash_all(&ids)?;
-                if distinct(&keys) != ids.len() {
+                if has_duplicate_ids(&ids)? {
                     v.push("skills[].id 중복".into());
                 }
             }
             _ => v.push("skills: 비어 있지 않은 배열".into()),
         }
     }
-    if let Some(p) = card
-        .get("provider")
-        .filter(|x| !matches!(x.peel(), PyValue::None))
-    {
-        let ok = match p.peel() {
-            PyValue::Dict(d) => PROVIDER_REQUIRED.iter().all(|k| as_str(d.get(k)).is_some()),
-            _ => false,
-        };
+    if let Some(p) = card.get("provider").filter(|x| !x.is_null()) {
+        let ok = p.is_object() && PROVIDER_REQUIRED.iter().all(|k| as_str(p.get(k)).is_some());
         if !ok {
             v.push("provider: {url, organization} 둘 다 필수 문자열".into());
         }
@@ -403,56 +389,47 @@ pub fn validate_card(card: &PyValue) -> Result<Vec<String>, Raised> {
     Ok(v)
 }
 
-fn validate_capabilities(caps: &PyDict, v: &mut Vec<String>) -> Result<(), Raised> {
-    let bad = unknown_keys(caps, &CAPABILITY_FIELDS);
-    if !bad.is_empty() {
-        v.push(format!("capabilities: 표준 밖 키 {}", keys_repr(&bad)));
+fn validate_capabilities(caps: JsonRef<'_>, v: &mut Vec<String>) -> Result<(), Raised> {
+    if let Some(bad) = unknown_keys(caps, &CAPABILITY_FIELDS) {
+        v.push(format!("capabilities: 표준 밖 키 {bad}"));
     }
     for k in ["streaming", "pushNotifications", "extendedAgentCard"] {
         if let Some(x) = caps.get(k) {
-            if !is_bool(x) {
+            if x.type_name() != "bool" {
                 v.push(format!("capabilities.{k}: bool"));
             }
         }
     }
-    let empty = vec![];
-    let extensions: &Vec<PyValue> = match caps.get("extensions") {
-        None => &empty,
-        Some(x) => match x.peel() {
-            PyValue::List(l) => l,
-            _ => {
-                v.push("capabilities.extensions: 배열".into());
-                &empty
-            }
-        },
+    let extensions = match caps.get("extensions") {
+        None => Vec::new(),
+        Some(value) => value.items().unwrap_or_else(|| {
+            v.push("capabilities.extensions: 배열".into());
+            Vec::new()
+        }),
     };
-    let mut role: Vec<&PyDict> = vec![];
-    for (i, ext) in extensions.iter().enumerate() {
-        let PyValue::Dict(ext) = ext.peel() else {
+    let mut role = Vec::new();
+    for (i, ext) in extensions.into_iter().enumerate() {
+        if !ext.is_object() {
             v.push(format!("capabilities.extensions[{i}]: 객체가 아니다"));
             continue;
-        };
-        let bad = unknown_keys(ext, &EXTENSION_FIELDS);
-        if !bad.is_empty() {
-            v.push(format!(
-                "capabilities.extensions[{i}]: 표준 밖 키 {}",
-                keys_repr(&bad)
-            ));
+        }
+        if let Some(bad) = unknown_keys(ext, &EXTENSION_FIELDS) {
+            v.push(format!("capabilities.extensions[{i}]: 표준 밖 키 {bad}"));
         }
         if !is_uri(ext.get("uri"))? {
             v.push(format!("capabilities.extensions[{i}].uri: URI여야 한다"));
         }
         if let Some(r) = ext.get("required") {
-            if !is_bool(r) {
+            if r.type_name() != "bool" {
                 v.push(format!("capabilities.extensions[{i}].required: bool"));
             }
         }
         if let Some(p) = ext.get("params") {
-            if dict(Some(p)).is_none() {
+            if !p.is_object() {
                 v.push(format!("capabilities.extensions[{i}].params: 객체"));
             }
         }
-        if as_str(ext.get("uri")).is_some_and(|u| u.equals(NODE_ROLE_EXT_URI)) {
+        if as_str(ext.get("uri")).as_deref() == Some(NODE_ROLE_EXT_URI) {
             role.push(ext);
         }
     }
@@ -464,27 +441,26 @@ fn validate_capabilities(caps: &PyDict, v: &mut Vec<String>) -> Result<(), Raise
         return Ok(());
     }
     let ext = role[0];
-    let empty_params = PyDict::new();
-    // `extension.get("params") or {}`: a falsy value is an empty mapping; a truthy non-dict is used like the original.
-    let pv = ext.get("params");
-    let params: &PyDict = match pv.map(|x| x.peel()) {
-        Some(PyValue::Dict(d)) => d,
-        Some(x) if x.is_truthy() => {
-            not_mapping(x, v)?;
-            if !matches!(
-                ext.get("required").map(|x| x.peel()),
-                Some(PyValue::Bool(true))
-            ) {
-                v.push("node-role 확장은 required: true".into());
-            }
-            return Ok(());
+    let required = ext
+        .get("required")
+        .is_some_and(|value| value.type_name() == "bool" && value.truthy());
+    let empty_params = Value::Object(serde_json::Map::new());
+    let params = ext
+        .get("params")
+        .filter(|value| value.truthy())
+        .unwrap_or(JsonRef::Native(&empty_params));
+    if !params.is_object() {
+        // Ill-typed params retain the original membership and indexing diagnostics.
+        not_mapping(&params.to_owned().into_legacy(), v)?;
+        if !required {
+            v.push("node-role 확장은 required: true".into());
         }
-        _ => &empty_params,
-    };
+        return Ok(());
+    }
     let missing: Vec<String> = NODE_ROLE_PARAMS
         .iter()
-        .filter(|k| !params.contains_key(k))
-        .map(|k| PyStr::new(k).repr())
+        .filter(|k| params.get(k).is_none())
+        .map(|k| bb::repr(k))
         .collect();
     let extra = unknown_keys(params, &NODE_ROLE_PARAMS);
     if !missing.is_empty() {
@@ -493,19 +469,18 @@ fn validate_capabilities(caps: &PyDict, v: &mut Vec<String>) -> Result<(), Raise
             missing.join(", ")
         ));
     }
-    if !extra.is_empty() {
-        v.push(format!(
-            "node-role 확장 params 표준 밖 키: {}",
-            keys_repr(&extra)
-        ));
+    if let Some(extra) = extra {
+        v.push(format!("node-role 확장 params 표준 밖 키: {extra}"));
     }
     if let Some(r) = params.get("rank") {
-        if !matches!(r.peel(), PyValue::None | PyValue::Int(_) | PyValue::Bool(_)) {
+        if !matches!(r.type_name(), "NoneType" | "int" | "bool") {
             v.push("node-role.rank: 정수 또는 null(single)".into());
         }
     }
     if let Some(t) = params.get("tool_plane") {
-        let ok = matches!(t.peel(), PyValue::List(l) if l.iter().all(|i| matches!(i.peel(), PyValue::Str(_))));
+        let ok = t
+            .items()
+            .is_some_and(|items| items.iter().all(|item| item.type_name() == "str"));
         if !ok {
             v.push("node-role.tool_plane: 문자열 배열".into());
         }
@@ -520,15 +495,12 @@ fn validate_capabilities(caps: &PyDict, v: &mut Vec<String>) -> Result<(), Raise
         "tool_plane_source",
     ] {
         if let Some(x) = params.get(k) {
-            if !matches!(x.peel(), PyValue::Str(s) if !s.is_empty()) {
+            if x.text().is_none_or(|text| text.is_empty()) {
                 v.push(format!("node-role.{k}: 비어 있지 않은 문자열"));
             }
         }
     }
-    if !matches!(
-        ext.get("required").map(|x| x.peel()),
-        Some(PyValue::Bool(true))
-    ) {
+    if !required {
         v.push("node-role 확장은 required: true".into());
     }
     Ok(())
@@ -576,7 +548,7 @@ fn not_mapping(x: &PyValue, v: &mut Vec<String>) -> Result<(), Raised> {
     let missing: Vec<String> = NODE_ROLE_PARAMS
         .iter()
         .filter(|k| !members(k))
-        .map(|k| PyStr::new(k).repr())
+        .map(|k| bb::repr(k))
         .collect();
     let extra: Vec<PyStr> = items
         .into_iter()
@@ -589,10 +561,14 @@ fn not_mapping(x: &PyValue, v: &mut Vec<String>) -> Result<(), Raised> {
         ));
     }
     if !extra.is_empty() {
-        v.push(format!(
-            "node-role 확장 params 표준 밖 키: {}",
-            keys_repr(&extra)
-        ));
+        v.push(format!("node-role 확장 params 표준 밖 키: {}", {
+            let mut keys = extra;
+            keys.sort_by(|a, b| a.code_points().cmp(b.code_points()));
+            format!(
+                "[{}]",
+                keys.iter().map(PyStr::repr).collect::<Vec<_>>().join(", ")
+            )
+        }));
     }
     let subscript = match x {
         PyValue::Str(_) => "TypeError: string indices must be integers, not 'str'",
@@ -616,47 +592,67 @@ fn not_mapping(x: &PyValue, v: &mut Vec<String>) -> Result<(), Raised> {
     Ok(())
 }
 
-/// `require_skills(card)`.
-pub fn require_skills(card: &PyValue) -> Result<Vec<String>, Raised> {
-    let PyValue::Dict(card) = card.peel() else {
+fn skill_id(skill: JsonRef<'_>) -> JsonRef<'_> {
+    // The historical decoder shares the NaN object used by Python hashing.
+    if let JsonRef::Historical(PyValue::Dict(fields)) = skill {
+        return JsonRef::Historical(fields.get("id").unwrap_or(&PyValue::None));
+    }
+    skill.get("id").unwrap_or(JsonRef::Native(&Value::Null))
+}
+
+fn legacy_skill_ids(ids: &[JsonRef<'_>]) -> Result<Vec<DictKey>, Raised> {
+    let exact: Vec<_> = ids
+        .iter()
+        .map(|id| match id {
+            JsonRef::Native(value) => PyValue::from(*value),
+            JsonRef::Historical(value) => (*value).clone(),
+        })
+        .collect();
+    hash_all(&exact)
+}
+
+fn has_duplicate_ids(ids: &[JsonRef<'_>]) -> Result<bool, Raised> {
+    if ids
+        .iter()
+        .all(|id| matches!(id, JsonRef::Native(Value::String(_))))
+    {
+        let mut seen = std::collections::HashSet::new();
+        return Ok(ids.iter().any(|id| !seen.insert(id.text().unwrap())));
+    }
+    Ok(distinct(&legacy_skill_ids(ids)?) != ids.len())
+}
+
+pub(crate) fn require_skills(card: JsonRef<'_>) -> Result<Vec<String>, Raised> {
+    if !card.is_object() {
         return Err(Raised(format!(
             "AttributeError: '{}' object has no attribute 'get'",
             card.type_name()
         )));
-    };
-    let skills = card.get("skills").cloned().unwrap_or(PyValue::None);
-    let items: Vec<PyValue> = if !skills.is_truthy() {
-        vec![]
-    } else {
-        match skills.peel() {
-            PyValue::List(l) => l.clone(),
-            PyValue::Dict(d) => d.iter().map(|(k, _)| PyValue::Str(k.clone())).collect(),
-            PyValue::Str(s) => s
-                .code_points()
-                .iter()
-                .map(|&p| PyValue::Str(PyStr::from_code_points(vec![p])))
-                .collect(),
-            other => {
-                return Err(Raised(format!(
-                    "TypeError: '{}' object is not iterable",
-                    other.type_name()
-                )))
-            }
-        }
-    };
-    let ids: Vec<PyValue> = items
-        .iter()
-        .filter_map(|s| dict(Some(s)).map(|d| d.get("id").cloned().unwrap_or(PyValue::None)))
-        .collect();
-    let have = hash_all(&ids)?;
-    let mut out = vec![];
-    for k in EXPECTED_SKILL_IDS {
-        let key = dict_key(&PyValue::str(k), 0).expect("str is hashable");
-        if !have.iter().any(|h| same_key(h, &key)) {
-            out.push(format!("skill 누락: {k}"));
+    }
+    let mut ids = Vec::new();
+    if let Some(skills) = card.get("skills").filter(|value| value.truthy()) {
+        if let Some(items) = skills.items() {
+            ids.extend(
+                items
+                    .into_iter()
+                    .filter(|item| item.is_object())
+                    .map(skill_id),
+            );
+        } else if !skills.is_object() && skills.type_name() != "str" {
+            return Err(Raised(format!(
+                "TypeError: '{}' object is not iterable",
+                skills.type_name()
+            )));
         }
     }
-    Ok(out)
+    if ids.iter().any(|id| id.type_name() != "str") {
+        legacy_skill_ids(&ids)?;
+    }
+    Ok(EXPECTED_SKILL_IDS
+        .into_iter()
+        .filter(|key| !ids.iter().any(|id| id.text().as_deref() == Some(key)))
+        .map(|key| format!("skill 누락: {key}"))
+        .collect())
 }
 
 pub fn fixture_card() -> PyValue {
@@ -692,12 +688,16 @@ fn self_test() -> i32 {
         println!("  [{}] {}", if cond { "PASS" } else { "FAIL" }, name);
         ok &= cond;
     };
-    let vc = |c: &PyValue| validate_card(c).unwrap_or_default();
+    let vc = |c: &PyValue| {
+        validate_card(JsonRef::Native(&Value::try_from(c).unwrap())).unwrap_or_default()
+    };
     let any = |c: &PyValue, needle: &str| vc(c).iter().any(|m| m.contains(needle));
     let card = fixture_card();
     check(
         "metadata card contract",
-        vc(&card).is_empty() && require_skills(&card).is_ok_and(|r| r.is_empty()),
+        vc(&card).is_empty()
+            && require_skills(JsonRef::Native(&Value::try_from(&card).unwrap()))
+                .is_ok_and(|r| r.is_empty()),
     );
     let bad = with(&card, |d| {
         d.set(
@@ -724,7 +724,7 @@ fn self_test() -> i32 {
     });
     check(
         "missing skills reported",
-        require_skills(&bad).unwrap_or_default()
+        require_skills(JsonRef::Native(&Value::try_from(&bad).unwrap())).unwrap_or_default()
             == vec![
                 "skill 누락: bench".to_string(),
                 "skill 누락: publish".to_string(),
@@ -766,14 +766,19 @@ pub static SPEC: Spec = Spec {
 };
 
 /// `json.load(open(path, encoding="utf-8"))`; `Err` = the traceback's last line.
-pub fn load_card(path: &str) -> Result<PyValue, Raised> {
-    let bytes = std::fs::read(path).map_err(|e| Raised(crate::pathfmt::os_error(&e, path)))?;
-    let text =
-        pyjson::decode_file_text(&bytes).map_err(|e| Raised(format!("UnicodeDecodeError: {e}")))?;
-    pyjson::loads_text_objects(&text).map_err(|e| match e {
+pub(crate) fn load_card(path: &str) -> Result<OpenJson, Raised> {
+    let text = bb::read_json_text(path)?;
+    if let Some(value) = bb::native_json(&text) {
+        return Ok(OpenJson::Native(value));
+    }
+    let exact = pyjson::loads_objects(&text).map_err(|e| match e {
         pyjson::LoadError::Decode { .. } => Raised(format!("json.decoder.JSONDecodeError: {e}")),
         pyjson::LoadError::TooDeep { .. } => Raised(format!("RecursionError: {e}")),
         _ => Raised(format!("ValueError: {e}")),
+    })?;
+    Ok(match Value::try_from(&exact) {
+        Ok(value) => OpenJson::Native(value),
+        Err(_) => OpenJson::Historical(exact),
     })
 }
 
@@ -792,22 +797,20 @@ pub fn main(args: &[String]) -> i32 {
     let path = sub.text(1).unwrap_or("");
     let run = || -> Result<i32, Raised> {
         let card = load_card(path)?;
-        let mut violations = validate_card(&card)?;
-        violations.extend(require_skills(&card)?);
+        let mut violations = validate_card(card.as_ref())?;
+        violations.extend(require_skills(card.as_ref())?);
         if !violations.is_empty() {
             eprintln!("[agent-card] 계약 위반:\n  - {}", violations.join("\n  - "));
             return Ok(EXIT_CONTRACT);
         }
-        let PyValue::Dict(d) = card.peel() else {
-            unreachable!()
-        };
-        let skills = match d.get("skills").map(|x| x.peel()) {
-            Some(PyValue::List(l)) => l.len(),
-            _ => 0,
-        };
+        let card = card.as_ref();
+        let skills = card
+            .get("skills")
+            .and_then(JsonRef::items)
+            .map_or(0, |items| items.len());
         println!(
             "[agent-card] OK: metadata fields {} · skills {} · unsigned",
-            d.len(),
+            card.fields().len(),
             skills
         );
         Ok(EXIT_OK)

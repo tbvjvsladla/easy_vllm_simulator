@@ -2,7 +2,7 @@
 
 use crate::agent_control::pyhelp::{dumps_unicode, get, get_text, s, sha256_hex};
 use crate::render_sub_env::{evaluate_contract_manifest, map_str, parse_manifest, toml::{self, Toml}};
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::Value;
 use std::path::{Path, PathBuf};
 
 pub const MAIN: &str = "c22-b-main";
@@ -135,7 +135,7 @@ pub struct SubPolicy {
 }
 
 /// Build the exact role render from the declared target. The SSH watchdog checks installed bytes.
-pub fn sub_policy(request: &PyValue, repo: &Path) -> Result<SubPolicy, String> {
+pub fn sub_policy(request: &Value, repo: &Path) -> Result<SubPolicy, String> {
     let branch = std::process::Command::new("git").arg("-C").arg(repo)
         .args(["symbolic-ref", "--quiet", "--short", "HEAD"]).output()
         .map_err(|_| "c22 B cannot resolve the checked-out branch")?;
@@ -195,7 +195,7 @@ fn installed(path: &Path, name: &str, expected: &str) -> bool {
         && config.get("permissions").and_then(|p| p.get(if name == MAIN { SUB } else { MAIN })).is_none()
 }
 
-pub fn validate(request: &PyValue, repo: &Path, name: &str) -> Result<Option<SubPolicy>, String> {
+pub fn validate(request: &Value, repo: &Path, name: &str) -> Result<Option<SubPolicy>, String> {
     let target = get(request, "target").ok_or("c22 B requires a target")?;
     let role = get_text(target, "role");
     let transport = get_text(target, "transport");

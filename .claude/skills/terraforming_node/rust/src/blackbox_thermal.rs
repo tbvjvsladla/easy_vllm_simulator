@@ -14,9 +14,7 @@ use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
 use crate::bb::{self, fr, repr, R};
 use crate::py;
 use crate::raise::Raised;
-use agent_runtime_support::pynumber;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Map, Value};
 use std::io::Write;
 
 pub const SCHEMA_VERSION: i64 = 1;
@@ -167,15 +165,15 @@ pub struct Verdict {
     pub gpu_stale: bool,
 }
 impl Verdict {
-    fn to_py(self) -> PyValue {
-        py::dict(vec![
-            ("trip", PyValue::Bool(self.trip)),
-            ("rule", py::s(self.rule)),
-            ("gpu_bucket", PyValue::int(self.gpu_bucket)),
-            ("soc_bucket", PyValue::int(self.soc_bucket)),
-            ("soc_hard_streak", PyValue::int(self.soc_hard_streak)),
-            ("gpu_stale", PyValue::Bool(self.gpu_stale)),
-        ])
+    fn to_json(self) -> Value {
+        json!({
+            "trip": self.trip,
+            "rule": self.rule,
+            "gpu_bucket": self.gpu_bucket,
+            "soc_bucket": self.soc_bucket,
+            "soc_hard_streak": self.soc_hard_streak,
+            "gpu_stale": self.gpu_stale,
+        })
     }
 }
 
@@ -364,7 +362,7 @@ fn is_value_error(r: &Raised) -> bool {
 }
 
 fn round2(x: f64) -> f64 {
-    pynumber::round_to_places(x, 2)
+    bb::round_decimal(x, 2)
 }
 
 /// The original's `replay_samples` result.
@@ -384,35 +382,23 @@ pub struct Replay {
 }
 
 impl Replay {
-    fn to_py(&self) -> PyValue {
-        let fk = match &self.first_kill {
-            None => PyValue::None,
-            Some((ts, rule, w, c)) => py::dict(vec![
-                ("ts", PyValue::int(*ts)),
-                ("rule", py::s(rule)),
-                ("gpu_pwr_w", w.map_or(PyValue::None, PyValue::Float)),
-                ("soc_temp_c", c.map_or(PyValue::None, PyValue::int)),
-            ]),
-        };
-        py::dict(vec![
-            ("path", py::s(&self.path)),
-            ("rows", PyValue::int(self.rows)),
-            ("kills", PyValue::int(self.kills)),
-            ("first_kill", fk),
-            ("peak_gpu_bucket", PyValue::int(self.peak_gpu_bucket)),
-            ("peak_soc_bucket", PyValue::int(self.peak_soc_bucket)),
-            ("gpu_sustain_s", PyValue::int(self.gpu_sustain_s)),
-            ("soc_sustain_s", PyValue::int(self.soc_sustain_s)),
-            (
-                "max_gpu_pwr_w",
-                self.max_gpu_pwr_w.map_or(PyValue::None, PyValue::Float),
-            ),
-            (
-                "max_soc_temp_c",
-                self.max_soc_temp_c.map_or(PyValue::None, PyValue::int),
-            ),
-            ("soc_axis_evaluated", PyValue::Bool(self.soc_axis_evaluated)),
-        ])
+    fn to_json(&self) -> Value {
+        let first_kill = self.first_kill.map(|(ts, rule, gpu_pwr_w, soc_temp_c)| {
+            json!({"ts": ts, "rule": rule, "gpu_pwr_w": gpu_pwr_w, "soc_temp_c": soc_temp_c})
+        });
+        json!({
+            "path": self.path,
+            "rows": self.rows,
+            "kills": self.kills,
+            "first_kill": first_kill,
+            "peak_gpu_bucket": self.peak_gpu_bucket,
+            "peak_soc_bucket": self.peak_soc_bucket,
+            "gpu_sustain_s": self.gpu_sustain_s,
+            "soc_sustain_s": self.soc_sustain_s,
+            "max_gpu_pwr_w": self.max_gpu_pwr_w,
+            "max_soc_temp_c": self.max_soc_temp_c,
+            "soc_axis_evaluated": self.soc_axis_evaluated,
+        })
     }
 }
 
@@ -421,7 +407,7 @@ impl Replay {
 fn isdigit(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
-            .all(|c| agent_runtime_support::pystr::is_decimal_digit(c as u32))
+            .all(|c| bb::decimal_digit(c).is_some())
 }
 
 /// `replay_samples(path, params)`: the hot loop's state machine over a samples CSV (header may change mid-file).
@@ -466,7 +452,7 @@ pub fn replay_samples(path: &str, p: &P) -> Result<Option<Replay>, Raised> {
         };
         let pwr_dw = match cell("gpu_pwr") {
             None => ABSENT,
-            Some(w) => match pynumber::float_from_str(&PyStr::new(&w)) {
+            Some(w) => match bb::parse_float(&w) {
                 Err(_) => ABSENT,
                 Ok(x) => match round_int(x * 10.0) {
                     Ok(n) => n,
@@ -477,7 +463,7 @@ pub fn replay_samples(path: &str, p: &P) -> Result<Option<Replay>, Raised> {
         };
         let soc_c = match cell("soc_temp") {
             None => ABSENT,
-            Some(s) => match pynumber::float_from_str(&PyStr::new(&s)) {
+            Some(s) => match bb::parse_float(&s) {
                 Err(_) => ABSENT,
                 Ok(x) => match trunc_int(x) {
                     Ok(n) => n,
@@ -901,22 +887,18 @@ fn sorted_keys() -> String {
     v.join(", ")
 }
 
-fn pdict(p: &P) -> PyValue {
-    let mut d = PyDict::new();
-    for (k, v) in &p.0 {
-        d.set(
-            k,
-            match v {
-                Pv::I(n) => PyValue::int(*n),
-                Pv::F(x) => PyValue::Float(*x),
-            },
-        );
-    }
-    PyValue::Dict(d)
-}
-
-fn uncal_py() -> PyValue {
-    PyValue::List(uncalibrated().iter().map(|k| py::s(k)).collect())
+fn parameter_values(p: &P) -> Value {
+    Value::Object(
+        p.0.iter()
+            .map(|&(key, value)| {
+                let value = match value {
+                    Pv::I(n) => json!(n),
+                    Pv::F(x) => json!(x),
+                };
+                (key.to_owned(), value)
+            })
+            .collect(),
+    )
 }
 
 fn axes_summary(p: &P) -> String {
@@ -950,8 +932,7 @@ fn run(a: &argp::Parsed) -> R<i32> {
                 &format!("알 수 없는 파라미터 {} (가능: {})", repr(k), sorted_keys()),
             ));
         };
-        let x = pynumber::float_from_str(&PyStr::new(v))
-            .map_err(|e| Raised::new(e.class, &e.message))?;
+        let x = bb::parse_float(v)?;
         let n = trunc_int(x)?;
         match params.iter_mut().find(|(n0, _)| *n0 == key) {
             Some(slot) => slot.1 = Pv::I(n),
@@ -982,51 +963,36 @@ fn run(a: &argp::Parsed) -> R<i32> {
             polls += 1;
         }
         let trip = res.is_some_and(|r| r.trip);
-        let verdict = match res {
-            Some(r) => r.to_py(),
-            None => py::dict(vec![("trip", PyValue::Bool(false)), ("rule", py::s("none"))]),
-        };
-        let mut prov = PyDict::new();
-        for (k, v) in PARAM_PROVENANCE {
-            prov.set(k, py::s(v));
-        }
-        let doc = py::dict(vec![
-            (
-                "input",
-                py::dict(vec![
-                    ("gpu_pwr_w", PyValue::Float(w)),
-                    ("soc_temp_c", PyValue::Float(c)),
-                ]),
-            ),
-            ("params", pdict(&p)),
-            ("provenance", PyValue::Dict(prov)),
-            ("uncalibrated", uncal_py()),
-            ("verdict", verdict),
-            (
-                "polls_to_trip",
-                if trip { PyValue::int(polls) } else { PyValue::None },
-            ),
-            (
-                "note",
-                py::s(&if trip {
-                    format!("이 입력이 유지되면 {polls} 초 뒤 TRIP")
-                } else {
-                    format!("이 입력이 유지돼도 TRIP 하지 않는다({limit} 폴까지 확인)")
-                }),
-            ),
-        ]);
-        println!("{}", py::dumps_pretty(&doc));
+        let verdict = res.map_or_else(|| json!({"trip": false, "rule": "none"}), Verdict::to_json);
+        let provenance: Map<_, _> = PARAM_PROVENANCE
+            .iter()
+            .map(|&(key, value)| (key.to_owned(), json!(value)))
+            .collect();
+        let doc = json!({
+            "input": {"gpu_pwr_w": w, "soc_temp_c": c},
+            "params": parameter_values(&p),
+            "provenance": provenance,
+            "uncalibrated": uncalibrated(),
+            "verdict": verdict,
+            "polls_to_trip": trip.then_some(polls),
+            "note": if trip {
+                format!("이 입력이 유지되면 {polls} 초 뒤 TRIP")
+            } else {
+                format!("이 입력이 유지돼도 TRIP 하지 않는다({limit} 폴까지 확인)")
+            },
+        });
+        println!("{}", crate::agent_control::pyhelp::dumps_pretty(&doc));
         return Ok(0);
     }
 
     let replay = a.many(A_REPLAY);
     if !replay.is_empty() {
-        let mut out: Vec<PyValue> = vec![];
+        let mut out = vec![];
         let mut total = 0i64;
         for path in replay {
             let Some(r) = replay_samples(path, &p)? else {
                 eprintln!("[thermal] ⚠ 재생 불가(판독 실패): {path}");
-                out.push(py::dict(vec![("path", py::s(path)), ("error", py::s("unreadable"))]));
+                out.push(json!({"path": path, "error": "unreadable"}));
                 continue;
             };
             total += r.kills;
@@ -1055,16 +1021,16 @@ fn run(a: &argp::Parsed) -> R<i32> {
                     "  [SoC 축 미평가]"
                 }
             );
-            out.push(r.to_py());
+            out.push(r.to_json());
         }
         println!("[thermal] 합계 kill={} ({})", total, axes_summary(&p));
-        let doc = py::dict(vec![
-            ("files", PyValue::List(out)),
-            ("total_kills", PyValue::int(total)),
-            ("params", pdict(&p)),
-            ("uncalibrated", uncal_py()),
-        ]);
-        println!("{}", py::dumps_pretty(&doc));
+        let doc = json!({
+            "files": out,
+            "total_kills": total,
+            "params": parameter_values(&p),
+            "uncalibrated": uncalibrated(),
+        });
+        println!("{}", crate::agent_control::pyhelp::dumps_pretty(&doc));
         return Ok(0);
     }
 

@@ -13,13 +13,12 @@
 //! 2 = self-test failed or argparse usage error.
 
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
-use crate::bb::{self, pct, repr, Fail, R};
+use crate::bb::{JsonRef, OpenJson, self, repr, Fail, R};
 use crate::blackbox_eta;
 use crate::py;
 use crate::pyre::Regex;
 use crate::raise::Raised;
-use agent_runtime_support::pynumber;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Value};
 use std::io::Write;
 
 pub const NORMAL: &str = "NORMAL";
@@ -156,88 +155,69 @@ pub struct Env {
     pub source: String,
 }
 
-fn exc(e: pynumber::PyException) -> Raised {
-    Raised::new(e.class, &e.message)
-}
-
-/// `x.get(key)` on a JSON value (`AttributeError` on a non-dict, as Python raises).
-fn get(v: &PyValue, key: &str) -> Result<Option<PyValue>, Raised> {
-    match v.peel() {
-        PyValue::Dict(d) => Ok(d.get(key).cloned()),
-        other => Err(Raised::new(
+fn get<'a>(record: JsonRef<'a>, key: &str) -> Result<Option<JsonRef<'a>>, Raised> {
+    if record.is_object() {
+        Ok(record.get(key))
+    } else {
+        Err(Raised::new(
             "AttributeError",
-            &format!("'{}' object has no attribute 'get'", other.type_name()),
-        )),
+            &format!("'{}' object has no attribute 'get'", record.type_name()),
+        ))
     }
 }
 
-/// `x or {}`.
-fn or_empty(v: Option<PyValue>) -> PyValue {
-    match v {
-        Some(x) if x.is_truthy() => x,
-        _ => PyValue::Dict(PyDict::new()),
-    }
-}
-
-fn not_none(v: Option<PyValue>) -> Option<PyValue> {
-    v.filter(|x| !matches!(x.peel(), PyValue::None))
+fn or_empty<'a>(value: Option<JsonRef<'a>>, empty: &'a Value) -> JsonRef<'a> {
+    value.filter(|value| value.truthy()).unwrap_or(JsonRef::Native(empty))
 }
 
 /// `load_envelope(node_dir)`: the contract values (fail-safe literal defaults), the source banner and the WARN when an
 /// envelope exists but lacks contract keys.
 pub fn load_envelope(node_dir: &str, err: &mut dyn Write) -> Result<Env, Raised> {
     let path = bb::join(node_dir, "envelope.json");
-    let env = match std::fs::read(&path) {
-        Err(_) => PyValue::Dict(PyDict::new()),
-        Ok(bytes) => match agent_runtime_support::pyjson::decode_file_text(&bytes) {
-            Err(_) => PyValue::Dict(PyDict::new()),
-            Ok(text) => match agent_runtime_support::pyjson::loads_text(&text) {
-                Ok(v) => or_empty(Some(v)),
-                Err(_) => PyValue::Dict(PyDict::new()),
-            },
-        },
-    };
-    let has_env = env.is_truthy();
-    let ep = or_empty(get(&env, "eta_params")?);
-    let k = or_empty(get(&env, "kill")?);
-    let derived = or_empty(get(&env, "derived")?);
+    let empty = json!({});
+    let env = OpenJson::read(&path).ok();
+    let env = or_empty(env.as_ref().map(OpenJson::as_ref), &empty);
+    let has_env = env.truthy();
+    let ep = or_empty(get(env, "eta_params")?, &empty);
+    let k = or_empty(get(env, "kill")?, &empty);
+    let derived = or_empty(get(env, "derived")?, &empty);
     let mut src: Vec<(&'static str, String)> = vec![];
     let mut missing: Vec<&'static str> = vec![];
-    let mut pick = |value: Option<PyValue>, default: PyValue, name: &'static str, origin: String| -> PyValue {
-        match not_none(value) {
+    let mut pick = |value: Option<JsonRef<'_>>, default: i64, name: &'static str, origin: String| -> OpenJson {
+        match value.filter(|value| !value.is_null()) {
             None => {
                 if has_env {
                     missing.push(name);
                 }
                 src.push((name, LITERAL.into()));
-                default
+                native(default)
             }
             Some(v) => {
                 src.push((name, origin));
-                v
+                v.to_owned()
             }
         }
     };
-    let lat = get(&or_empty(get(&k, "latency_s")?), "max")?;
-    let notify = pick(get(&ep, "agent_notify_s")?, PyValue::int(900), "agent_notify_s", "envelope:eta_params".into());
-    let notify = blackbox_eta::fl(&notify)?;
-    let act = pick(get(&ep, "agent_act_s")?, PyValue::int(300), "agent_act_s", "envelope:eta_params".into());
-    let act = blackbox_eta::fl(&act)?;
+    let lat = get(or_empty(get(k, "latency_s")?, &empty), "max")?;
+    let notify = pick(get(ep, "agent_notify_s")?, 900, "agent_notify_s", "envelope:eta_params".into());
+    let notify = blackbox_eta::as_float(notify.as_ref())?;
+    let act = pick(get(ep, "agent_act_s")?, 300, "agent_act_s", "envelope:eta_params".into());
+    let act = blackbox_eta::as_float(act.as_ref())?;
     let dk = pick(
-        get(&ep, "kill_latency_s")?,
-        PyValue::int(6),
+        get(ep, "kill_latency_s")?,
+        6,
         "daemon_kill_s",
         "envelope:eta_params.kill_latency_s".into(),
     );
-    let dk = blackbox_eta::fl(&dk)?;
-    let band_src = match get(&derived, "abs_band_source")? {
-        Some(x) if x.is_truthy() => bb::s(&x),
+    let dk = blackbox_eta::as_float(dk.as_ref())?;
+    let band_src = match get(derived, "abs_band_source")? {
+        Some(x) if x.truthy() => x.display(),
         _ => "envelope:derived.abs_band_mib".into(),
     };
-    let kt = pick(get(&derived, "abs_band_mib")?, PyValue::int(10240), "kill_threshold_mib", band_src);
-    let kt = i64::try_from(pynumber::int_call(kt.peel()).map_err(exc)?).unwrap_or(i64::MAX);
-    let lm = pick(lat, PyValue::int(14), "kill_latency_max_s", "envelope:kill.latency_s.max".into());
-    let lm = blackbox_eta::fl(&lm)?;
+    let kt = pick(get(derived, "abs_band_mib")?, 10240, "kill_threshold_mib", band_src);
+    let kt = kt.as_ref().integer_text()?.parse::<i64>().unwrap_or(i64::MAX);
+    let lm = pick(lat, 14, "kill_latency_max_s", "envelope:kill.latency_s.max".into());
+    let lm = blackbox_eta::as_float(lm.as_ref())?;
     let source = if has_env && !missing.is_empty() {
         let mut m = missing.clone();
         m.sort();
@@ -364,12 +344,12 @@ pub fn promote_one_step(current: &str, target: &'static str) -> &'static str {
 }
 
 /// `append_event(node_dir, rec)`: never stops the loop, never fails silently.
-fn append_event(node_dir: &str, rec: &PyValue, err: &mut dyn Write) {
-    let ts = py::get_str(rec, "ts").unwrap_or_default();
+fn append_event(node_dir: &str, rec: &OpenJson, err: &mut dyn Write) {
+    let ts = rec.as_ref().get("ts").and_then(JsonRef::text).unwrap_or_default();
     let month: String = ts.chars().take(7).collect();
     let d = bb::join(node_dir, "events");
     let r = bb::makedirs(&d, 0o777)
-        .and_then(|_| bb::append(&bb::join(&d, &format!("{month}.jsonl")), &(bb::dumps_sorted(rec) + "\n")));
+        .and_then(|_| bb::append(&bb::join(&d, &format!("{month}.jsonl")), &(rec.sorted_spaced() + "\n")));
     if let Err(e) = r {
         let msg = e.0.split_once(": ").map_or(e.0.clone(), |x| x.1.to_string());
         let _ = writeln!(err, "[agent-guard] WARN: 이벤트 기록 실패({msg}) — 판정은 계속한다");
@@ -434,8 +414,12 @@ fn stamp(anchor: i64, elapsed: f64) -> String {
     crate::pytime::DateTime::from_epoch(anchor + us.div_euclid(1_000_000)).iso_z()
 }
 
-fn opt_round(x: Option<f64>, places: u32) -> PyValue {
-    x.map_or(PyValue::None, |v| PyValue::Float(pynumber::round_to_places(v, places)))
+fn opt_round(x: Option<f64>, places: usize) -> OpenJson {
+    x.map_or(OpenJson::Native(Value::Null), |v| OpenJson::float(bb::round_decimal(v, places)))
+}
+
+fn native(value: impl Into<Value>) -> OpenJson {
+    OpenJson::Native(value.into())
 }
 
 /// The parsed command line.
@@ -455,14 +439,14 @@ pub struct Opts {
     pub dry_run: bool,
 }
 
-fn act_rec(a: &Act, extra: Vec<(&str, PyValue)>) -> PyValue {
+fn act_rec(a: &Act, extra: Vec<(&str, OpenJson)>) -> OpenJson {
     let mut v = vec![
-        ("action", py::s(a.action)),
-        ("ok", PyValue::Bool(a.ok)),
-        ("detail", py::s(&a.detail)),
+        ("action", native(a.action)),
+        ("ok", native(a.ok)),
+        ("detail", native(a.detail.as_str())),
     ];
     v.extend(extra);
-    py::dict(v)
+    OpenJson::object(v)
 }
 
 fn tf(b: bool) -> &'static str {
@@ -489,11 +473,11 @@ pub fn run_loop(a: &Opts, h: &mut Hooks) -> R<Option<i32>> {
     let _ = writeln!(
         h.out,
         "[agent-guard] 계약 로드: notify={}s act={}s daemon_kill={}s kill_thresh={}MiB kill_lat_max={}s  src={}",
-        pct("%.0f", env.agent_notify_s),
-        pct("%.0f", env.agent_act_s),
-        pct("%.0f", env.daemon_kill_s),
+        bb::fixed(env.agent_notify_s, 0),
+        bb::fixed(env.agent_act_s, 0),
+        bb::fixed(env.daemon_kill_s, 0),
         env.kill_threshold_mib,
-        pct("%.0f", env.kill_latency_max_s),
+        bb::fixed(env.kill_latency_max_s, 0),
         env.source
     );
     let mut samples: Vec<(f64, i64)> = vec![];
@@ -526,7 +510,7 @@ pub fn run_loop(a: &Opts, h: &mut Hooks) -> R<Option<i32>> {
         let eta = compute_eta_s(mem, rate, env.kill_threshold_mib);
         let arm_ceiling = read_declared_ceiling_mib(&node_dir, None, &mut *h.wall);
         let raw = classify(eta, &env, Some(mem), Some(arm_ceiling));
-        let eta_txt = eta.map_or("inf".to_string(), |e| format!("{}s", pct("%.1f", e)));
+        let eta_txt = eta.map_or("inf".to_string(), |e| format!("{}s", bb::fixed(e, 1)));
         let level: &'static str;
         if level_index(raw) > level_index(level_prev) {
             streak = if Some(raw) == streak_level { streak + 1 } else { 1 };
@@ -546,21 +530,21 @@ pub fn run_loop(a: &Opts, h: &mut Hooks) -> R<Option<i32>> {
         let nonzero = rate.filter(|r| *r != 0.0);
         if level != level_prev {
             let ts = stamp(anchor, elapsed(h));
-            let rec = py::dict(vec![
-                ("ts", py::s(&ts)),
-                ("kind", py::s("agent_level")),
-                ("source", py::s("agent_guard")),
-                ("level", py::s(level)),
-                ("prev", py::s(level_prev)),
-                ("mem_avail_mib", PyValue::int(mem)),
+            let rec = OpenJson::object([
+                ("ts", native(ts.as_str())),
+                ("kind", native("agent_level")),
+                ("source", native("agent_guard")),
+                ("level", native(level)),
+                ("prev", native(level_prev)),
+                ("mem_avail_mib", native(mem)),
                 (
                     "rate_mib_s",
-                    PyValue::Float(nonzero.map_or(0.0, |r| pynumber::round_to_places(r, 2))),
+                    OpenJson::float(nonzero.map_or(0.0, |r| bb::round_decimal(r, 2))),
                 ),
                 ("eta_s", opt_round(eta, 1)),
                 (
                     "arm_ceiling_mib",
-                    if arm_ceiling >= INF { PyValue::None } else { PyValue::int(arm_ceiling) },
+                    if arm_ceiling >= INF { OpenJson::Native(Value::Null) } else { native(arm_ceiling) },
                 ),
             ]);
             append_event(&node_dir, &rec, &mut *h.err);
@@ -571,7 +555,7 @@ pub fn run_loop(a: &Opts, h: &mut Hooks) -> R<Option<i32>> {
                 level_prev,
                 level,
                 mem,
-                nonzero.map_or("0.0".to_string(), |r| pct("%.1f", r)),
+                nonzero.map_or("0.0".to_string(), |r| bb::fixed(r, 1)),
                 eta_txt,
                 ts2
             );
@@ -595,11 +579,11 @@ pub fn run_loop(a: &Opts, h: &mut Hooks) -> R<Option<i32>> {
                 let rec = act_rec(
                     &res,
                     vec![
-                        ("ts", py::s(&ts)),
-                        ("kind", py::s("agent_action")),
-                        ("source", py::s("agent_guard")),
-                        ("level", py::s(level)),
-                        ("mem_avail_mib", PyValue::int(mem)),
+                        ("ts", native(ts.as_str())),
+                        ("kind", native("agent_action")),
+                        ("source", native("agent_guard")),
+                        ("level", native(level)),
+                        ("mem_avail_mib", native(mem)),
                     ],
                 );
                 append_event(&node_dir, &rec, &mut *h.err);
@@ -613,10 +597,10 @@ pub fn run_loop(a: &Opts, h: &mut Hooks) -> R<Option<i32>> {
             let rec = act_rec(
                 &res,
                 vec![
-                    ("ts", py::s(&ts)),
-                    ("kind", py::s("agent_last_resort")),
-                    ("source", py::s("agent_guard")),
-                    ("mem_avail_mib", PyValue::int(mem)),
+                    ("ts", native(ts.as_str())),
+                    ("kind", native("agent_last_resort")),
+                    ("source", native("agent_guard")),
+                    ("mem_avail_mib", native(mem)),
                     ("eta_s", opt_round(eta, 1)),
                 ],
             );

@@ -14,7 +14,7 @@ pub mod claude_native_events;
 pub mod harness_switch;
 pub mod sub_hint_write_scopes;
 
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// The verdict collector: `ck(label, cond)` prints one line and remembers failures.
@@ -105,13 +105,13 @@ pub fn read(path: &Path) -> String {
 }
 
 /// `json.loads` of a fixture literal (a bad literal is a bug of the suite).
-pub fn j(text: &str) -> PyValue {
-    agent_runtime_support::pyjson::loads(text).unwrap_or_else(|e| panic!("fixture JSON: {e}: {text}"))
+pub fn j(text: &str) -> Value {
+    crate::relay::pv::loads(text).unwrap_or_else(|e| panic!("fixture JSON: {e}: {text}"))
 }
 
 /// `json.dumps(v)` (ASCII, Python separators).
-pub fn dumps(v: &PyValue) -> String {
-    v.dumps_ascii().expect("JSON-safe")
+pub fn dumps(v: &Value) -> String {
+    crate::agent_control::pyhelp::dumps_ascii(v)
 }
 
 /// `PATH` with `dir` first.

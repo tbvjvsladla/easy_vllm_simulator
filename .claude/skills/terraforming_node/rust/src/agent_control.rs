@@ -22,8 +22,7 @@ mod selftest;
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use crate::raise::Raised;
 use crate::sysexit::{Exit, Res};
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::Value;
 use pyhelp::{dict, get, has, int, py_eq, py_in, repr, s, set, str_of};
 use std::path::{Path, PathBuf};
 
@@ -115,61 +114,55 @@ pub fn provisioned_permission_profile(role: &str) -> Option<String> {
 }
 
 /// `_load_schema(path)`; `Err` = the exception line the original lets escape.
-pub fn load_schema(path: &Path) -> Result<PyValue, String> {
+pub fn load_schema(path: &Path) -> Result<Value, String> {
     let shown = path.display().to_string();
     let bytes = std::fs::read(path).map_err(|e| crate::pathfmt::os_error(&e, &shown))?;
     let text = String::from_utf8(bytes).map_err(|_| "UnicodeDecodeError: 'utf-8' codec can't decode".to_string())?;
-    pyjson::loads(&text).map_err(|e| format!("json.decoder.JSONDecodeError: {e}"))
+    pyhelp::load_wire(&text).map_err(|e| format!("json.decoder.JSONDecodeError: {e}"))
 }
 
-fn schema_or_raise(path: &Path) -> Res<PyValue> {
+fn schema_or_raise(path: &Path) -> Res<Value> {
     load_schema(path).map_err(|m| Exit::Code(crate::raise::exit(&Raised(m))))
 }
 
-fn type_matches(instance: &PyValue, t: &str) -> bool {
-    match (instance.peel(), t) {
-        (PyValue::Dict(_), "object") => true,
-        (PyValue::List(_), "array") => true,
-        (PyValue::Str(_), "string") => true,
-        (PyValue::Int(_), "integer") => true,
-        (PyValue::Int(_) | PyValue::Float(_), "number") => true,
-        (PyValue::Bool(_), "boolean") => true,
-        (PyValue::None, "null") => true,
+fn type_matches(instance: &Value, t: &str) -> bool {
+    match (instance, t) {
+        (Value::Object(_), "object") => true,
+        (Value::Array(_), "array") => true,
+        (Value::String(_), "string") => true,
+        (_, "integer") => pyhelp::is_plain_int(Some(instance)),
+        (_, "number") => instance.is_number(),
+        (Value::Bool(_), "boolean") => true,
+        (Value::Null, "null") => true,
         _ => false,
     }
 }
 
-fn is_number(v: &PyValue) -> bool {
-    matches!(v.peel(), PyValue::Int(_) | PyValue::Float(_))
-}
-
-fn lt(a: &PyValue, b: &PyValue) -> bool {
-    agent_runtime_support::pyops::compare(agent_runtime_support::pyops::Compare::Less, a, b).unwrap_or(false)
-}
+use pyhelp::number_lt as lt;
 
 /// `_schema_violations(instance, schema, path)`: the Draft-07 subset validator of the original.
-pub fn schema_violations(instance: &PyValue, schema: &PyValue, path: &str) -> Vec<String> {
+pub fn schema_violations(instance: &Value, schema: &Value, path: &str) -> Vec<String> {
     let mut out = vec![];
-    if let Some(PyValue::List(branches)) = get(schema, "oneOf") {
+    if let Some(Value::Array(branches)) = get(schema, "oneOf") {
         let matches = branches.iter().filter(|b| schema_violations(instance, b, path).is_empty()).count();
         if matches != 1 {
             out.push(format!("{path}: expected exactly one oneOf branch, matched {matches}"));
         }
     }
     if let Some(t) = get(schema, "type") {
-        let allowed: Vec<PyValue> = match t {
-            PyValue::List(l) => l.clone(),
+        let allowed: Vec<Value> = match t {
+            Value::Array(l) => l.clone(),
             other => vec![other.clone()],
         };
-        if !allowed.iter().any(|a| matches!(a, PyValue::Str(x) if type_matches(instance, &crate::py::text(x)))) {
-            out.push(format!("{path}: expected type {}, got {} ({})", repr(&PyValue::List(allowed)),
-                             instance.type_name(), repr(instance)));
+        if !allowed.iter().any(|a| matches!(a, Value::String(x) if type_matches(instance, &x.to_string()))) {
+            out.push(format!("{path}: expected type {}, got {} ({})", repr(&Value::Array(allowed)),
+                             pyhelp::type_name(instance), repr(instance)));
             return out;
         }
     }
-    if let Some(PyValue::List(e)) = get(schema, "enum") {
+    if let Some(Value::Array(e)) = get(schema, "enum") {
         if !py_in(instance, e) {
-            out.push(format!("{path}: {} not in enum {}", repr(instance), repr(&PyValue::List(e.clone()))));
+            out.push(format!("{path}: {} not in enum {}", repr(instance), repr(&Value::Array(e.clone()))));
         }
     }
     if let Some(c) = get(schema, "const") {
@@ -177,12 +170,12 @@ pub fn schema_violations(instance: &PyValue, schema: &PyValue, path: &str) -> Ve
             out.push(format!("{path}: expected const {}, got {}", repr(c), repr(instance)));
         }
     }
-    if let (PyValue::Str(t), Some(m)) = (instance.peel(), get(schema, "minLength")) {
+    if let (Value::String(t), Some(m)) = (instance, get(schema, "minLength")) {
         if lt(&int(t.len() as i64), m) {
             out.push(format!("{path}: length {} below minLength {}", t.len(), str_of(m)));
         }
     }
-    if is_number(instance) {
+    if instance.is_number() {
         if let Some(m) = get(schema, "minimum") {
             if lt(instance, m) {
                 out.push(format!("{path}: {} below minimum {}", repr(instance), str_of(m)));
@@ -194,7 +187,7 @@ pub fn schema_violations(instance: &PyValue, schema: &PyValue, path: &str) -> Ve
             }
         }
     }
-    if let PyValue::List(items) = instance.peel() {
+    if let Value::Array(items) = instance {
         if let Some(sub) = get(schema, "items") {
             for (i, item) in items.iter().enumerate() {
                 out.extend(schema_violations(item, sub, &format!("{path}[{i}]")));
@@ -210,19 +203,19 @@ pub fn schema_violations(instance: &PyValue, schema: &PyValue, path: &str) -> Ve
                 out.push(format!("{path}: {} items above maxItems {}", items.len(), str_of(m)));
             }
         }
-        if matches!(get(schema, "uniqueItems"), Some(PyValue::Bool(true))) {
+        if matches!(get(schema, "uniqueItems"), Some(Value::Bool(true))) {
             let mut seen = std::collections::HashSet::new();
             for it in items {
-                seen.insert(pyhelp::sort_keys(it).dumps_ascii().unwrap_or_default());
+                seen.insert(pyhelp::dumps_sorted_ascii(it));
             }
             if seen.len() != items.len() {
                 out.push(format!("{path}: duplicate items forbidden"));
             }
         }
     }
-    if let PyValue::Dict(inst) = instance.peel() {
+    if let Value::Object(inst) = instance {
         let props = get(schema, "properties").cloned().unwrap_or_else(|| dict(vec![]));
-        if let Some(PyValue::List(req)) = get(schema, "required") {
+        if let Some(Value::Array(req)) = get(schema, "required") {
             for k in req {
                 let k = str_of(k);
                 if !inst.contains_key(&k) {
@@ -230,17 +223,17 @@ pub fn schema_violations(instance: &PyValue, schema: &PyValue, path: &str) -> Ve
                 }
             }
         }
-        if matches!(get(schema, "additionalProperties"), Some(PyValue::Bool(false))) {
+        if matches!(get(schema, "additionalProperties"), Some(Value::Bool(false))) {
             for (k, _) in inst.iter() {
-                let k = crate::py::text(k);
+                let k = k.to_string();
                 if !has(&props, &k) {
                     out.push(format!("{path}.{k}: unknown property (additionalProperties: false)"));
                 }
             }
         }
-        if let PyValue::Dict(p) = props.peel() {
+        if let Value::Object(p) = props {
             for (k, sub) in p.iter() {
-                let k = crate::py::text(k);
+                let k = k.to_string();
                 if let Some(v) = inst.get(&k) {
                     out.extend(schema_violations(v, sub, &format!("{path}.{k}")));
                 }
@@ -250,21 +243,21 @@ pub fn schema_violations(instance: &PyValue, schema: &PyValue, path: &str) -> Ve
     out
 }
 
-fn text_at(v: &PyValue, key: &str) -> Option<String> {
+fn text_at(v: &Value, key: &str) -> Option<String> {
     match get(v, key) {
-        Some(PyValue::Str(t)) if !t.is_empty() => Some(crate::py::text(t)),
+        Some(Value::String(t)) if !t.is_empty() => Some(t.to_string()),
         _ => None,
     }
 }
 
 /// `_request_contract_violations(request)`: the provider-neutral cross-field target contract.
-fn request_contract_violations(request: &PyValue) -> Vec<String> {
-    let target = get(request, "target").cloned().unwrap_or(PyValue::None);
+fn request_contract_violations(request: &Value) -> Vec<String> {
+    let target = get(request, "target").cloned().unwrap_or(Value::Null);
     let role = get(&target, "role").map(str_of).unwrap_or_default();
     let transport = get(&target, "transport").map(str_of).unwrap_or_default();
     let mut out = vec![];
-    if let Some(PyValue::List(patterns)) = get(request, "allowed_commands") {
-        let execute = matches!(get(request, "capabilities"), Some(PyValue::List(c)) if c.iter().any(|x| str_of(x) == "execute"));
+    if let Some(Value::Array(patterns)) = get(request, "allowed_commands") {
+        let execute = matches!(get(request, "capabilities"), Some(Value::Array(c)) if c.iter().any(|x| str_of(x) == "execute"));
         if !execute {
             out.push("$.allowed_commands: requires execute in capabilities".into());
         }
@@ -289,7 +282,7 @@ fn request_contract_violations(request: &PyValue) -> Vec<String> {
         out.push("$.target.ssh_user: required for ssh (계정 미지정 위임은 권한 평면을 바꾼다)".into());
     }
     if let Some(live) = get(request, "c22_live_evidence") {
-        if !matches!(live, PyValue::Bool(true)) {
+        if !matches!(live, Value::Bool(true)) {
             out.push("$.c22_live_evidence: must be true when present".into());
         }
         if !matches!(get(request, "schema_version"), Some(v) if type_matches(v, "integer") && py_eq(v, &int(2)))
@@ -300,19 +293,19 @@ fn request_contract_violations(request: &PyValue) -> Vec<String> {
         {
             out.push("$.c22_live_evidence: requires a v2 codex_cli probe with c22-b-sub on sub/ssh".into());
         }
-        if !matches!(get(request, "resume_session_id"), None | Some(PyValue::None)) {
+        if !matches!(get(request, "resume_session_id"), None | Some(Value::Null)) {
             out.push("$.resume_session_id: c22_live_evidence requires a fresh session".into());
         }
     }
     if get(request, "schema_version").is_some_and(|v| py_eq(v, &int(2))) {
-        let abs = matches!(get(&target, "work_dir"), Some(PyValue::Str(w)) if crate::py::text(w).starts_with('/'));
+        let abs = matches!(get(&target, "work_dir"), Some(Value::String(w)) if w.to_string().starts_with('/'));
         if !abs {
             out.push("$.target.work_dir: v2 requires an absolute workspace path".into());
         }
         let resume = get(request, "resume_session_id").cloned();
         let binding = get(request, "resume_binding").cloned();
         let mut expected = dict(vec![
-            ("provider", get(request, "provider").cloned().unwrap_or(PyValue::None)),
+            ("provider", get(request, "provider").cloned().unwrap_or(Value::Null)),
             ("target", target.clone()),
         ]);
         for k in ["sandbox_mode", "permission_profile", "permission_policy_sha256"] {
@@ -321,14 +314,14 @@ fn request_contract_violations(request: &PyValue) -> Vec<String> {
             }
         }
         match resume {
-            Some(r) if !matches!(r, PyValue::None) => {
-                let blank = matches!(&r, PyValue::Str(t) if t.strip().is_empty());
+            Some(r) if !matches!(r, Value::Null) => {
+                let blank = matches!(&r, Value::String(t) if crate::py::strip(t).is_empty());
                 if blank || !binding.as_ref().is_some_and(|b| py_eq(b, &expected)) {
                     out.push("$.resume_binding: native resume requires the exact provider, target and permission selection".into());
                 }
             }
             _ => {
-                if binding.is_some_and(|b| !matches!(b, PyValue::None)) {
+                if binding.is_some_and(|b| !matches!(b, Value::Null)) {
                     out.push("$.resume_binding: forbidden without resume_session_id".into());
                 }
             }
@@ -346,7 +339,7 @@ fn request_contract_violations(request: &PyValue) -> Vec<String> {
                 }
             }
         }
-        if role == "sub" && matches!(get(request, "sandbox_mode"), Some(PyValue::Str(m)) if m.equals("workspace-write")) {
+        if role == "sub" && matches!(get(request, "sandbox_mode"), Some(Value::String(m)) if m.eq("workspace-write")) {
             out.push("$.sandbox_mode: sub writes require :danger-full-access via permission_profile; do not use a legacy override".into());
         }
     }
@@ -359,7 +352,7 @@ fn request_contract_violations(request: &PyValue) -> Vec<String> {
 }
 
 /// `getattr(_load_provider(name), "reasoning_violations", None)(request)`: `None` when the provider has no such function.
-pub fn provider_reasoning_violations(provider: &str, request: &PyValue) -> Res<Option<Vec<String>>> {
+pub fn provider_reasoning_violations(provider: &str, request: &Value) -> Res<Option<Vec<String>>> {
     match provider {
         "claude_code" => Ok(Some(crate::provider_claude_code::reasoning_violations(request))),
         "codex_cli" => Ok(None),
@@ -371,7 +364,7 @@ pub fn provider_reasoning_violations(provider: &str, request: &PyValue) -> Res<O
 }
 
 /// `request_schema_violations(request)`: the public transport gate (structural + cross-field + provider effort).
-pub fn request_schema_violations(request: &PyValue) -> Vec<String> {
+pub fn request_schema_violations(request: &Value) -> Vec<String> {
     let schema = match load_schema(&request_schema_path()) {
         Ok(s) => s,
         Err(m) => {
@@ -392,29 +385,29 @@ pub fn request_schema_violations(request: &PyValue) -> Vec<String> {
     v
 }
 
-fn versioned(mut result: PyValue) -> PyValue {
+fn versioned(mut result: Value) -> Value {
     if get(&result, "schema_version").is_some_and(|v| py_eq(v, &int(2))) {
         for k in ["raw_exit_code", "execution_started", "usage", "failure_evidence"] {
-            set(&mut result, k, PyValue::None);
+            set(&mut result, k, Value::Null);
         }
-        set(&mut result, "raw_events", PyValue::List(vec![]));
+        set(&mut result, "raw_events", Value::Array(vec![]));
     }
     result
 }
 
 /// `_invalid_request_result(request)` (request `None` when it was not even a dict).
-pub fn invalid_request_result(request: Option<&PyValue>) -> PyValue {
+pub fn invalid_request_result(request: Option<&Value>) -> Value {
     let pick = |key: &str, known: &[&str]| -> String {
         let v = request.and_then(|r| get(r, key));
         match v {
-            Some(PyValue::Str(t)) if known.iter().any(|k| t.equals(k)) => crate::py::text(t),
+            Some(Value::String(t)) if known.iter().any(|k| t.eq(k)) => t.to_string(),
             _ => known[0].to_string(),
         }
     };
     let provider = pick("provider", KNOWN_PROVIDERS);
     let intent = pick("intent", KNOWN_INTENTS);
     let model = match request.and_then(|r| get(r, "model")) {
-        Some(m @ PyValue::Str(_)) => m.clone(),
+        Some(m @ Value::String(_)) => m.clone(),
         _ => s(""),
     };
     let version = if provider == "codex_cli" { 2 } else { SCHEMA_VERSION_DEFAULT };
@@ -425,20 +418,20 @@ pub fn invalid_request_result(request: Option<&PyValue>) -> PyValue {
         ("status", s("invalid_request")),
         ("exit_code", int(EXIT_INVALID_REQUEST)),
         ("model_requested", model),
-        ("model_used", PyValue::List(vec![])),
-        ("reason_codes", PyValue::List(vec![s("REQUEST_SCHEMA_INVALID")])),
-        ("output", PyValue::None),
-        ("session_id", PyValue::None),
-        ("num_turns", PyValue::None),
-        ("budget_outcome", PyValue::None),
-        ("duration_ms", PyValue::None),
-        ("duration_api_ms", PyValue::None),
+        ("model_used", Value::Array(vec![])),
+        ("reason_codes", Value::Array(vec![s("REQUEST_SCHEMA_INVALID")])),
+        ("output", Value::Null),
+        ("session_id", Value::Null),
+        ("num_turns", Value::Null),
+        ("budget_outcome", Value::Null),
+        ("duration_ms", Value::Null),
+        ("duration_api_ms", Value::Null),
     ]))
 }
 
 /// `_invalid_provider_result(request)`.
-pub fn invalid_provider_result(request: &PyValue) -> PyValue {
-    let g = |k: &str| get(request, k).cloned().unwrap_or(PyValue::None);
+pub fn invalid_provider_result(request: &Value) -> Value {
+    let g = |k: &str| get(request, k).cloned().unwrap_or(Value::Null);
     let mut r = versioned(dict(vec![
         ("schema_version", g("schema_version")),
         ("provider", g("provider")),
@@ -446,62 +439,70 @@ pub fn invalid_provider_result(request: &PyValue) -> PyValue {
         ("status", s("malformed_output")),
         ("exit_code", int(5)),
         ("model_requested", g("model")),
-        ("model_used", PyValue::List(vec![])),
-        ("reason_codes", PyValue::List(vec![s("PROVIDER_RESULT_INVALID")])),
-        ("output", PyValue::None),
-        ("session_id", PyValue::None),
-        ("num_turns", PyValue::None),
-        ("budget_outcome", PyValue::None),
-        ("duration_ms", PyValue::None),
-        ("duration_api_ms", PyValue::None),
+        ("model_used", Value::Array(vec![])),
+        ("reason_codes", Value::Array(vec![s("PROVIDER_RESULT_INVALID")])),
+        ("output", Value::Null),
+        ("session_id", Value::Null),
+        ("num_turns", Value::Null),
+        ("budget_outcome", Value::Null),
+        ("duration_ms", Value::Null),
+        ("duration_api_ms", Value::Null),
     ]));
-    if matches!(get(request, "capture_native_events"), Some(PyValue::Bool(true))) {
-        set(&mut r, "raw_events", PyValue::List(vec![]));
+    if matches!(get(request, "capture_native_events"), Some(Value::Bool(true))) {
+        set(&mut r, "raw_events", Value::Array(vec![]));
     }
     r
 }
 
 /// `_result_contract_violations(result, request)`.
-pub fn result_contract_violations(result: &PyValue, request: &PyValue) -> Vec<String> {
+pub fn result_contract_violations(result: &Value, request: &Value) -> Vec<String> {
+    result_contract_violations_with_digest(result, request, || crate::provider_codex_cli::request_digest(request))
+}
+
+pub(crate) fn result_contract_violations_with_digest(
+    result: &Value,
+    request: &Value,
+    digest: impl FnOnce() -> String,
+) -> Vec<String> {
     let mut out = vec![];
     for (key, want) in [("schema_version", "schema_version"), ("provider", "provider"), ("intent", "intent"),
                         ("model_requested", "model")] {
-        let have = get(result, key).cloned().unwrap_or(PyValue::None);
-        let expected = get(request, want).cloned().unwrap_or(PyValue::None);
+        let have = get(result, key).cloned().unwrap_or(Value::Null);
+        let expected = get(request, want).cloned().unwrap_or(Value::Null);
         if !py_eq(&have, &expected) {
             out.push(format!("$.{key}: provider result does not match the dispatched request"));
         }
     }
-    if matches!(get(request, "provider"), Some(PyValue::Str(p)) if p.equals("claude_code")) {
-        let capture = matches!(get(request, "capture_native_events"), Some(PyValue::Bool(true)));
+    if matches!(get(request, "provider"), Some(Value::String(p)) if p.eq("claude_code")) {
+        let capture = matches!(get(request, "capture_native_events"), Some(Value::Bool(true)));
         if capture && !has(result, "raw_events") {
             out.push("$.raw_events: requested native event evidence is absent".into());
         } else if !capture && has(result, "raw_events") {
             out.push("$.raw_events: unsolicited native event evidence".into());
         }
     }
-    if let Some(sel) = get(result, "reasoning_selection").filter(|v| !matches!(v, PyValue::None)) {
-        let req = get(sel, "requested").cloned().unwrap_or(PyValue::None);
-        let want = get(request, "reasoning_effort").cloned().unwrap_or(PyValue::None);
+    if let Some(sel) = get(result, "reasoning_selection").filter(|v| !matches!(v, Value::Null)) {
+        let req = get(sel, "requested").cloned().unwrap_or(Value::Null);
+        let want = get(request, "reasoning_effort").cloned().unwrap_or(Value::Null);
         if !py_eq(&req, &want) {
             out.push("$.reasoning_selection: does not match the requested effort".into());
         }
     }
-    if !crate::provider_codex_cli::valid_c22_artifact(result, request) {
+    if !crate::provider_codex_cli::valid_c22_artifact_with_digest(result, request, digest) {
         out.push("$.cli_last_message: missing or inconsistent c22 B sub dispatch evidence".into());
     }
     out
 }
 
 /// Route to the provider adapter (`_load_provider(name).invoke(request)`).
-pub fn provider_invoke(provider: &str, request: &PyValue) -> PyValue {
+pub fn provider_invoke(provider: &str, request: &Value) -> Value {
     match provider {
         "codex_cli" => crate::provider_codex_cli::invoke(request),
         _ => crate::provider_claude_code::invoke(request),
     }
 }
 
-fn emit(result: &PyValue) -> i32 {
+fn emit(result: &Value) -> i32 {
     use std::io::Write;
     println!("{}", pyhelp::dumps_sorted_pretty(result));
     let _ = std::io::stdout().flush();
@@ -509,7 +510,17 @@ fn emit(result: &PyValue) -> i32 {
 }
 
 /// `persist_outcome(path, dispatch_id=, request=, result=)`: unique, fully flushed outcome (link, never overwrite).
-pub fn persist_outcome(path: &str, dispatch_id: &str, request: &PyValue, result: &PyValue) -> Result<(), Raised> {
+pub fn persist_outcome(path: &str, dispatch_id: &str, request: &Value, result: &Value) -> Result<(), Raised> {
+    persist_outcome_with_controls(path, dispatch_id, request, result, None)
+}
+
+fn persist_outcome_with_controls(
+    path: &str,
+    dispatch_id: &str,
+    request: &Value,
+    result: &Value,
+    exact_request: Option<&crate::relay::stored::StoredJson>,
+) -> Result<(), Raised> {
     use std::io::Write;
     let dest = Path::new(path);
     let parent = match dest.parent() {
@@ -534,7 +545,11 @@ pub fn persist_outcome(path: &str, dispatch_id: &str, request: &PyValue, result:
         ("request", request.clone()),
         ("result", result.clone()),
     ]);
-    let body = format!("{}\n", pyhelp::dumps_sorted_unicode(&doc));
+    let mut doc = crate::relay::stored::StoredJson::from(doc);
+    if let Some(exact_request) = exact_request {
+        doc.copy_exact("/request/control_variables", exact_request, "/control_variables");
+    }
+    let body = format!("{}\n", doc.sorted_spaced());
     let r = (|| {
         f.write_all(body.as_bytes()).map_err(|e| Raised::os(&e, &tmp.display().to_string()))?;
         f.sync_all().map_err(|e| Raised::os(&e, &tmp.display().to_string()))?;
@@ -574,7 +589,7 @@ fn c22_dispatch_reserved(request_path: &Path, outcome_path: &Path, id: &str, req
     if ledger.canonicalize().ok().as_ref() != Some(&ledger) {
         return false;
     }
-    let Some(row) = std::fs::read_to_string(ledger).ok().and_then(|t| pyjson::loads(&t).ok()) else { return false };
+    let Ok(row) = crate::relay::core::load_ledger(&ledger.to_string_lossy()) else { return false };
     let Some(inflight) = get(&row, "inflight") else { return false };
     text_at(&row, "context_id").as_deref() == Some(context)
         && text_at(inflight, "dispatch_id").as_deref() == Some(id)
@@ -593,7 +608,7 @@ fn cmd_invoke(p: &argp::Parsed) -> Res<i32> {
     let Some(request_text) = std::fs::read_to_string(request_path).ok() else {
         return Ok(emit(&invalid_request_result(None)));
     };
-    let request = match pyjson::loads(&request_text.replace("\r\n", "\n").replace('\r', "\n")) {
+    let request = match crate::relay::stored::StoredJson::read_request(&pyhelp::file_text(&request_text)) {
         Ok(v) => v,
         Err(_) => return Ok(emit(&invalid_request_result(None))),
     };
@@ -614,25 +629,33 @@ fn cmd_invoke(p: &argp::Parsed) -> Res<i32> {
         for v in &violations {
             eprintln!("[agent-control] REQUEST_SCHEMA_INVALID: {v}");
         }
-        let r = if matches!(request.peel(), PyValue::Dict(_)) { Some(&request) } else { None };
+        let r = if request.is_object() { Some(&*request) } else { None };
         return Ok(emit(&invalid_request_result(r)));
     }
     let provider = get(&request, "provider").map(str_of).unwrap_or_default();
-    let mut result = provider_invoke(&provider, &request);
+    let canonical_digest = std::cell::OnceCell::new();
+    let digest = || canonical_digest.get_or_init(|| request.request_digest()).as_str();
+    let mut result = if provider == "codex_cli" {
+        crate::provider_codex_cli::invoke_with_digest(
+            &request, &crate::provider_codex_cli::Config::default(), digest,
+        )
+    } else {
+        provider_invoke(&provider, &request)
+    };
     if has(&request, "reasoning_effort") {
-        let effort = get(&request, "reasoning_effort").cloned().unwrap_or(PyValue::None);
-        let is_default = matches!(&effort, PyValue::Str(e) if e.equals("default"));
+        let effort = get(&request, "reasoning_effort").cloned().unwrap_or(Value::Null);
+        let is_default = matches!(&effort, Value::String(e) if e.eq("default"));
         if !has(&result, "reasoning_selection") {
             set(&mut result, "reasoning_selection", dict(vec![
                 ("requested", effort.clone()),
-                ("resolved", if is_default { PyValue::None } else { effort.clone() }),
+                ("resolved", if is_default { Value::Null } else { effort.clone() }),
                 ("source", s(if is_default { "target-native-policy" } else { "request" })),
                 ("mode", s(if is_default { "native-default" } else { "explicit" })),
-                ("upstream_observed", PyValue::None),
+                ("upstream_observed", Value::Null),
             ]));
         }
         let source = get(&request, "reasoning_effort_source").cloned().unwrap_or_else(|| s("caller"));
-        if let PyValue::Dict(d) = &mut result {
+        if let Value::Object(d) = &mut result {
             if let Some(sel) = d.get_mut("reasoning_selection") {
                 set(sel, "selection_source", source);
             }
@@ -641,13 +664,13 @@ fn cmd_invoke(p: &argp::Parsed) -> Res<i32> {
     let result_schema = schema_or_raise(&result_schema_path())?;
     let mut rv = schema_violations(&result, &result_schema, "$");
     if rv.is_empty() {
-        rv.extend(result_contract_violations(&result, &request));
+        rv.extend(result_contract_violations_with_digest(&result, &request, || digest().to_owned()));
     }
     if !rv.is_empty() {
         result = invalid_provider_result(&request);
     }
     if let (Some(f), Some(d)) = (result_file, dispatch_id) {
-        if let Err(r) = persist_outcome(f, d, &request, &result) {
+        if let Err(r) = persist_outcome_with_controls(f, d, &request, &result, Some(&request)) {
             return Err(Exit::Code(crate::raise::exit(&r)));
         }
     }
@@ -655,7 +678,7 @@ fn cmd_invoke(p: &argp::Parsed) -> Res<i32> {
 }
 
 /// `SUPPORTS` / `RUNNER_ALIASES` of a provider adapter.
-pub fn provider_tables(provider: &str) -> (PyValue, &'static [(&'static str, (&'static str, &'static str))]) {
+pub fn provider_tables(provider: &str) -> (Value, &'static [(&'static str, (&'static str, &'static str))]) {
     match provider {
         "codex_cli" => (crate::provider_codex_cli::supports(), crate::provider_codex_cli::RUNNER_ALIASES),
         _ => (crate::provider_claude_code::supports(), crate::provider_claude_code::RUNNER_ALIASES),
@@ -678,8 +701,8 @@ fn cmd_runners(provider: &str) -> Res<i32> {
                                    ("model", s(model))]));
         }
     }
-    let sup = if provider == "all" { supports } else { get(&supports, provider).cloned().unwrap_or(PyValue::None) };
-    let out = dict(vec![("provider", s(provider)), ("supports", sup), ("runners", PyValue::List(runners))]);
+    let sup = if provider == "all" { supports } else { get(&supports, provider).cloned().unwrap_or(Value::Null) };
+    let out = dict(vec![("provider", s(provider)), ("supports", sup), ("runners", Value::Array(runners))]);
     println!("{}", pyhelp::dumps_sorted_pretty(&out));
     Ok(0)
 }

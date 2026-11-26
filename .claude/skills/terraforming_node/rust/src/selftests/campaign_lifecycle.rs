@@ -149,7 +149,7 @@ impl Fx {
     }
 
     fn event(kind: &str, extra: &[(&str, V)]) -> V {
-        let mut e = pv::obj(vec![("utc", s(UTC)), ("kind", s(kind)), ("lifecycle_v", V::int(1)), ("source", s("campaign_init"))]);
+        let mut e = pv::obj(vec![("utc", s(UTC)), ("kind", s(kind)), ("lifecycle_v", V::from(1)), ("source", s("campaign_init"))]);
         for (k, v) in extra {
             set(&mut e, k, v.clone());
         }
@@ -171,11 +171,11 @@ impl Fx {
         if sub {
             nodes.push(pv::obj(vec![("node_id", s("sub1")), ("role", s("sub")), ("topology", s(topology))]));
         }
-        let decl = pv::obj(vec![("schema_version", V::int(1)), ("id", s(cid)), ("plan_ref", s("docs/plan/p.md")), ("nodes", V::List(nodes)),
+        let decl = pv::obj(vec![("schema_version", V::from(1)), ("id", s(cid)), ("plan_ref", s("docs/plan/p.md")), ("nodes", V::Array(nodes)),
             ("assignments", j(r#"{"main": [{"cell": "c1"}]}"#)),
             ("control_variables", pv::obj(vec![("model", s("m")), ("vllm_version", s("0.31.0")), ("topology", s(topology))]))]);
         std::fs::write(base.join("campaign.yaml"), dumps(&decl)).expect("decl");
-        std::fs::write(base.join("evidence_pointers.json"), dumps(&pv::obj(vec![("campaign_id", s(cid)), ("pointers", V::List(vec![]))]))).expect("ep");
+        std::fs::write(base.join("evidence_pointers.json"), dumps(&pv::obj(vec![("campaign_id", s(cid)), ("pointers", V::Array(vec![]))]))).expect("ep");
         if opened {
             Fx::append(&base, &Fx::event("campaign_opened", &[("topology", s(topology)), ("approved_by", s("fixture"))]));
         }
@@ -212,9 +212,9 @@ impl Fx {
     fn fold_in(&self, root: &Path, cid: &str) -> V {
         let (rc, out) = self.run_in(root, &["--lifecycle", cid]);
         if rc != 0 {
-            return V::None;
+            return V::Null;
         }
-        pv::loads(&out).unwrap_or(V::None)
+        pv::loads(&out).unwrap_or(V::Null)
     }
     fn fold(&self, cid: &str) -> V {
         self.fold_in(&self.root, cid)
@@ -224,7 +224,7 @@ impl Fx {
     }
     fn line(&self) -> String {
         let (_, out) = self.run(&["--lifecycle"]);
-        py_str(g(&pv::loads(&out).unwrap_or(V::None), "line"))
+        py_str(g(&pv::loads(&out).unwrap_or(V::Null), "line"))
     }
     fn purge_reasons(&self, cid: &str) -> Vec<String> {
         let (_, out) = self.run(&["--verify-purge-gate", cid]);
@@ -235,13 +235,13 @@ impl Fx {
         out.lines().next().unwrap_or("").to_string()
     }
     fn decl_in(campaigns: &Path, cid: &str) -> V {
-        pv::loads(&read(&campaigns.join(cid).join("campaign.yaml"))).unwrap_or(V::None)
+        pv::loads(&read(&campaigns.join(cid).join("campaign.yaml"))).unwrap_or(V::Null)
     }
     fn decl(&self, cid: &str) -> V {
         Fx::decl_in(&self.campaigns(), cid)
     }
     fn json(path: &Path) -> V {
-        pv::loads(&read(path)).unwrap_or(V::None)
+        pv::loads(&read(path)).unwrap_or(V::Null)
     }
 }
 
@@ -263,10 +263,10 @@ fn g_state(c: &mut Checks) {
     c.ck("no events + ACTIVE does not name it → orphan", fx.state("L-active") == "orphan", String::new);
     c.ck("the purge gate guides orphan to abandon", fx.purge_reasons("L-active").iter().any(|r| r.contains("--abandon")), || format!("{:?}", fx.purge_reasons("L-active")));
     let u = fx.camp("U1", false, true, false);
-    Fx::append(&u, &pv::obj(vec![("utc", s(UTC)), ("kind", s("campaign_teleported")), ("lifecycle_v", V::int(1))]));
+    Fx::append(&u, &pv::obj(vec![("utc", s(UTC)), ("kind", s("campaign_teleported")), ("lifecycle_v", V::from(1))]));
     c.ck("unknown campaign_* event → unknown", fx.state("U1") == "unknown", String::new);
     let u2 = fx.camp("U2", false, true, false);
-    Fx::append(&u2, &pv::obj(vec![("utc", s(UTC)), ("kind", s("campaign_suspended")), ("lifecycle_v", V::int(99))]));
+    Fx::append(&u2, &pv::obj(vec![("utc", s(UTC)), ("kind", s("campaign_suspended")), ("lifecycle_v", V::from(99))]));
     c.ck("future lifecycle_v → unknown (version gap · D15)", fx.state("U2") == "unknown", String::new);
     let tl = fx.testlog("testlog_26101711_포기요약.md");
     let (rc, msg) = fx.run(&["--campaign-id", "U1", "--evidence-add", "--kind", "testlog", "--path", &tl]);
@@ -363,7 +363,7 @@ fn g_transition(c: &mut Checks) {
     fx.topology("single", false);
     let (rc, msg) = fx.run(&["--resume-campaign", "X", "--approved-by", "fixture", "--utc", UTC, "--apply"]);
     let fxx = fx.fold("X");
-    let hp = items(g(&fxx, "handoff_pointers")).first().cloned().unwrap_or(V::None);
+    let hp = items(g(&fxx, "handoff_pointers")).first().cloned().unwrap_or(V::Null);
     c.ck("back on single X resumes · the handoff pointer carries M's close reason",
          rc == 0 && fx.active() == "X" && py_str(g(&fxx, "state")) == "active" && py_str(g(&hp, "child")) == "M"
              && py_str(g(&hp, "child_reason")) == "abandoned", || format!("{msg} {}", dumps(&fxx)));
@@ -468,7 +468,7 @@ fn g_guard(c: &mut Checks) {
     let mut d = fx.decl("GS");
     set(&mut d, "self_role", s("sub"));
     let subs: Vec<V> = items(g(&d, "nodes")).iter().filter(|n| py_str(g(n, "role")) == "sub").cloned().collect();
-    set(&mut d, "nodes", V::List(subs));
+    set(&mut d, "nodes", V::Array(subs));
     std::fs::write(sb.join("campaign.yaml"), dumps(&d)).expect("decl");
     fx.run(&["--suspend", "GS", "--release", "none", "--approved-by", "main-a2a", "--utc", UTC, "--apply"]);
     // 2026-10-17 live E7: abandoning a two-node campaign attributes the summary evidence to the main node.
@@ -532,11 +532,11 @@ fn echo(fields: &str) -> V {
 fn g_relay(c: &mut Checks) {
     let fx = Fx::new();
     c.group("guard(relay) — supervisor hold · A2A control instructions · echo judge");
-    let none = V::None;
-    let t = relay::campaign_control_task("SA", "suspend", false, None, &none).unwrap_or_default();
+    let none = V::Null;
+    let t = relay::campaign_control_task("SA", "suspend", false, None, None).unwrap_or_default();
     c.ck("suspend instruction: --suspend · --release · echo shape · no opening (--init)",
          t.contains("--suspend SA") && t.contains("--release") && t.contains("campaign_control_echo") && !t.contains("--init"), || t.clone());
-    let r = relay::campaign_control_task("SA", "resume", false, None, &none).unwrap_or_default();
+    let r = relay::campaign_control_task("SA", "resume", false, None, None).unwrap_or_default();
     c.ck("resume instruction: --resume-campaign · no drift bypass", r.contains("--resume-campaign SA") && r.contains("우회하지 말고"), || r.clone());
     let (ok, _) = relay::campaign_control_echo_ok(&echo(r#"{"campaign_id": "SA", "control": "suspend", "state": "suspended"}"#), "SA", "suspend", &none);
     let (bad, why) = relay::campaign_control_echo_ok(&echo(r#"{"campaign_id": "SA", "control": "suspend", "state": "active"}"#), "SA", "suspend", &none);
@@ -607,12 +607,12 @@ fn g_propagate(c: &mut Checks) {
     let old = fx.camp("PD", false, false, true);
     let tlpd = fx.testlog("t_PD.md");
     std::fs::write(old.join("journey.jsonl"), format!("{}\n", dumps(&pv::obj(vec![("utc", s(UTC)), ("kind", s("campaign_closed")),
-        ("reason", s("abandoned")), ("lifecycle_v", V::int(1)), ("summary_testlog", s(&tlpd))])))).expect("journey");
+        ("reason", s("abandoned")), ("lifecycle_v", V::from(1)), ("summary_testlog", s(&tlpd))])))).expect("journey");
     c.ck("an old close (no sub_nodes) is exempt from the propagation condition — no retroactive block",
          pv::is_none(g(&fx.fold("PD"), "sub_convergence")) && !fx.purge_reasons("PD").iter().any(|r| r.contains("서브 종결")), String::new);
-    let none = V::None;
-    let tc = relay::campaign_control_task("PA", "close", false, None, &none).unwrap_or_default();
-    let ta = relay::campaign_control_task("PA", "abandon", false, Some("모드3 탐색으로 전환"), &none).unwrap_or_default();
+    let none = V::Null;
+    let tc = relay::campaign_control_task("PA", "close", false, None, None).unwrap_or_default();
+    let ta = relay::campaign_control_task("PA", "abandon", false, Some("모드3 탐색으로 전환"), None).unwrap_or_default();
     c.ck("relay instruction: close=--close · abandon=--abandon+reason+summary testlog · close_reason in the echo",
          tc.contains("--close PA") && ta.contains("--abandon PA") && ta.contains("모드3 탐색으로 전환") && ta.contains("--summary-testlog")
              && ta.contains("close_reason") && !ta.contains("--init"), || ta.clone());
@@ -684,14 +684,14 @@ fn g_assign(c: &mut Checks) {
          rc == 0 && !pv::is_none(&pending) && fx.line().contains("재배정 미수렴 AS@sub1") && msg.contains("--campaign-control reslice"),
          || format!("{msg} | {}", dumps(&f)));
     let (_, sl_text) = fx.run(&["--emit-slice", "sub1", "--campaign-id", "AS", "--utc", UTC]);
-    let sl = pv::loads(&sl_text).unwrap_or(V::None);
+    let sl = pv::loads(&sl_text).unwrap_or(V::Null);
     c.ck("the derived declaration carries the reassignment meta", pv::eq(g(g(&sl, "_assignment_revision"), "rev"), &pending), || sl_text.clone());
     let (rc, _) = fx.run(&["--sub-echo", "AS", "--node", "sub1", "--control", "reslice", "--utc", UTC, "--apply"]);
     c.ck("★negative control: a reslice echo without rev is refused", rc != 0, String::new);
     Fx::append(&base, &Fx::event("sub_control_echo", &[("node", s("sub1")), ("control", s("reslice")), ("rev", pending.clone())]));
     c.ck("reslice echo (rev matches) → reslice unconverged cleared",
          !pv::truthy(g(&fx.fold("AS"), "reslice_pending")) && !fx.line().contains("AS@"), || dumps(&fx.fold("AS")));
-    let t = relay::campaign_control_task("AS", "reslice", false, None, &sl).unwrap_or_default();
+    let t = relay::campaign_control_task("AS", "reslice", false, None, Some(&sl.clone().into())).unwrap_or_default();
     let rev = g(g(&sl, "_assignment_revision"), "rev").clone();
     let mk = |cells: &str| {
         let mut e = j(&format!(r#"{{"campaign_id": "AS", "control": "reslice", "state": "active", "assigned_cells": {cells}}}"#));
@@ -710,10 +710,10 @@ fn g_assign(c: &mut Checks) {
     let sub_campaigns = sub_root.join("campaigns");
     let sbase = sub_campaigns.join("AS");
     std::fs::create_dir_all(sbase.join("cells")).expect("sub cells");
-    let mut own = V::Dict(Default::default());
+    let mut own = V::Object(Default::default());
     for (k, v) in pv::entries(&sl) {
         if !k.starts_with('_') {
-            set(&mut own, &k, v.clone());
+            set(&mut own, k, v.clone());
         }
     }
     set(&mut own, "assignments", j(r#"{"sub1": [{"cell": "s1"}]}"#));
@@ -739,7 +739,7 @@ fn g_assign(c: &mut Checks) {
                              "--revise-evidence", "fixture release", "--revise-approved-by", "user: latest", "--utc", UTC]);
     c.ck("fixture: main control revision recorded", rc == 0, || msg.clone());
     let (_, rv_text) = fx.run(&["--emit-slice", "sub1", "--campaign-id", "AS", "--utc", UTC]);
-    let revised = pv::loads(&rv_text).unwrap_or(V::None);
+    let revised = pv::loads(&rv_text).unwrap_or(V::Null);
     std::fs::write(&sp, dumps(&revised)).expect("slice");
     let old_bytes = std::fs::read(sbase.join("campaign.yaml")).unwrap_or_default();
     let old_journey = std::fs::read(sbase.join("journey.jsonl")).unwrap_or_default();
@@ -759,12 +759,12 @@ fn g_assign(c: &mut Checks) {
     c.ck("control revision reimport is idempotent", rc == 0 && std::fs::read(sbase.join("campaign.yaml")).unwrap_or_default() == applied, || msg.clone());
     type Mutate = fn(&mut V);
     let mutations: [(&str, Mutate); 6] = [
-        ("downgrade", |d| set(d, "revisions", V::List(vec![]))),
-        ("conflicting prefix", |d| { if let Some(V::List(l)) = pv::get_mut(d, "revisions") { set(&mut l[1], "values", j(r#"{"vllm_version": "bad"}"#)); } }),
-        ("missing approval", |d| { if let Some(V::List(l)) = pv::get_mut(d, "revisions") { set(&mut l[1], "approved_by", s("")); } }),
+        ("downgrade", |d| set(d, "revisions", V::Array(vec![]))),
+        ("conflicting prefix", |d| { if let Some(V::Array(l)) = pv::get_mut(d, "revisions") { set(&mut l[1], "values", j(r#"{"vllm_version": "bad"}"#)); } }),
+        ("missing approval", |d| { if let Some(V::Array(l)) = pv::get_mut(d, "revisions") { set(&mut l[1], "approved_by", s("")); } }),
         ("wrong main", |d| set(d, "derived_from", s("other"))),
         ("changed t0", |d| { if let Some(cv) = pv::get_mut(d, "control_variables") { set(cv, "vllm_version", s("bad")); } }),
-        ("wrong node role", |d| { if let Some(V::List(l)) = pv::get_mut(d, "nodes") { set(&mut l[0], "role", s("main")); } }),
+        ("wrong node role", |d| { if let Some(V::Array(l)) = pv::get_mut(d, "nodes") { set(&mut l[0], "role", s("main")); } }),
     ];
     for (label, mutate) in mutations {
         let mut bad = revised.clone();

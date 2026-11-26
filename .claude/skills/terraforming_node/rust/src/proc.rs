@@ -1,7 +1,6 @@
 //! `subprocess.run(..., capture_output=True, text=True[, input=..., timeout=...])` and `shutil.which` as the originals use them.
 
 use crate::raise::Raised;
-use agent_runtime_support::pystr::PyStr;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -17,7 +16,7 @@ fn list_repr(argv: &[String]) -> String {
     format!(
         "[{}]",
         argv.iter()
-            .map(|a| PyStr::new(a).repr())
+            .map(|a| crate::bb::repr(a))
             .collect::<Vec<_>>()
             .join(", ")
     )

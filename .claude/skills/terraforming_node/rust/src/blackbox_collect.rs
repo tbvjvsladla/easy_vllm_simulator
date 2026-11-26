@@ -10,11 +10,9 @@
 //! Exit codes: 0 = normal · 1 = precondition failed · 2 = self-test failed (argparse usage errors are 2 as well).
 
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
-use crate::bb::{self, pct, Fail, R};
+use crate::bb::{self, Fail, R};
 use crate::py;
 use crate::raise::Raised;
-use agent_runtime_support::pynumber;
-use agent_runtime_support::pystr::PyStr;
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,7 +72,7 @@ pub fn read_mem_avail_mib(path: &str) -> Option<i64> {
 pub fn read_load1(path: &str) -> Option<f64> {
     let text = read_text_lossy(path)?;
     let f = py::split_ws(&text);
-    pynumber::float_from_str(&PyStr::new(f.first()?)).ok()
+    bb::parse_float(f.first()?).ok()
 }
 
 /// `parse_gpu_line(line)`: gpu_temp, gpu_pwr, gpu_sm, gpu_util, gpu_mem; None for `{}`.
@@ -89,7 +87,7 @@ pub fn parse_gpu_line(line: &str) -> Option<[V; 5]> {
     let mut out = [V::N; 5];
     for (i, v) in parts.iter().take(5).enumerate() {
         out[i] = if v.contains('.') {
-            pynumber::float_from_str(&PyStr::new(v)).map_or(V::N, V::F)
+            bb::parse_float(v).map_or(V::N, V::F)
         } else {
             bb::py_int_text(v).map_or(V::N, V::I)
         };
@@ -174,7 +172,7 @@ pub fn compute_rate(prev: Option<i64>, cur: Option<i64>, dt: Option<f64>) -> Opt
     if d == 0.0 || d <= 0.0 {
         return None;
     }
-    Some(pynumber::round_to_places((p - c) as f64 / d, 2))
+    Some(bb::round_decimal((p - c) as f64 / d, 2))
 }
 
 /// One sample (keys absent from the original's dict are `V::N`).
@@ -210,7 +208,7 @@ fn fv(v: V, absent: &str) -> String {
     match v {
         V::N => absent.to_string(),
         V::I(n) => n.to_string(),
-        V::F(x) => pct("%g", x),
+        V::F(x) => bb::significant(x),
     }
 }
 
@@ -377,7 +375,7 @@ impl GpuStream {
                 let age = t - lt;
                 eprintln!(
                     "[collect] 경고: GPU 스트림 {}s 무출력 — 자식을 재기동한다(낡은 값을 신선한 것처럼 싣지 않는다)",
-                    pct("%.0f", age)
+                    bb::fixed(age, 0)
                 );
                 self.last.clear();
                 self.respawn();
@@ -600,8 +598,8 @@ pub fn run(node_dir: &str, c: &RunCfg) -> Result<i64, Raised> {
             if c.interval > 0.0 && elapsed > c.interval * 5.0 {
                 eprintln!(
                     "[collect] 경고: 한 샘플 주기가 {}s 걸렸다(간격 {}s) — 외부 호출 지연 의심",
-                    pct("%.1f", elapsed),
-                    pct("%.1f", c.interval)
+                    bb::fixed(elapsed, 1),
+                    bb::fixed(c.interval, 1)
                 );
             }
             prev_mem = mem;
@@ -693,7 +691,7 @@ fn self_test() -> i32 {
     c(
         "하강 -> 양수",
         compute_rate(Some(40104), Some(11419), Some(15.0))
-            == Some(pynumber::round_to_places(28685.0 / 15.0, 2)),
+            == Some(bb::round_decimal(28685.0 / 15.0, 2)),
     );
     c(
         "상승 -> 음수",

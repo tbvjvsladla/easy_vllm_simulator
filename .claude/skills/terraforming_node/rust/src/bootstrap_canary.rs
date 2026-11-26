@@ -8,13 +8,14 @@
 //! the launcher `bash .claude/skills/terraforming_node/scripts/harness_permission_probe.sh ...` (was `python3 -B ...py`), the
 //! caller-plane rule names `relay.sh` (was `python3 ...relay.py`), and agent_control is started through its launcher.
 
+use crate::agent_control::pyhelp::{dict, dumps_pretty, get, load_wire, py_eq, repr_str, s, set, str_of, truthy};
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
 use crate::sysexit::{Exit, Res};
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::{pystr::PyStr, pyvalue::PyValue};
+use agent_runtime_support::serde_json::{Map, Value};
 use agent_runtime_support::yaml;
 use role_contract::turn_budget::{self as budget, Declaration, Failure};
+use std::borrow::Cow;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -101,19 +102,16 @@ fn failure(f: Failure) -> Exit {
     }
 }
 
-fn get<'a>(v: &'a PyValue, k: &str) -> Option<&'a PyValue> {
-    crate::py::get(v, k)
+
+fn display_opt(value: Option<&Value>) -> String {
+    value.map_or_else(|| "None".into(), str_of)
 }
-fn s(t: &str) -> PyValue {
-    PyValue::str(t)
-}
-fn dict(pairs: Vec<(&str, PyValue)>) -> PyValue {
-    crate::py::dict(pairs)
-}
-fn set(v: &mut PyValue, k: &str, x: PyValue) {
-    if let PyValue::Dict(d) = v {
-        d.set(k, x);
-    }
+
+fn decode_file_text(bytes: &[u8]) -> Result<Cow<'_, str>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|error| {
+        agent_runtime_support::pyjson::utf8_error_text(bytes, &error)
+    })?;
+    Ok(crate::agent_control::pyhelp::file_text(text))
 }
 
 /// `TASK_BY_MODE[sub_mode]` (the a2a-agent skill list derived from node_role_contract's `TOOL_PLANE_BY_SUB_MODE`).
@@ -146,11 +144,11 @@ fn task_by_mode(sub_mode: &str) -> Option<String> {
 }
 
 /// `_load_yaml_min(path)`: the YAML document at `path`, or an empty mapping when it is empty or falsy.
-fn load_yaml_min(path: &str) -> Res<PyValue> {
+fn load_yaml_min(path: &str) -> Res<Value> {
     let b = std::fs::read(path).map_err(|e| traceback(&crate::pathfmt::os_error(&e, path)))?;
-    match yaml::from_slice(&b).map(|v| PyValue::from(&v)) {
-        Ok(v) if v.is_truthy() => Ok(v),
-        Ok(_) => Ok(PyValue::Dict(PyDict::new())),
+    match yaml::from_slice(&b) {
+        Ok(v) if truthy(&v) => Ok(v),
+        Ok(_) => Ok(Value::Object(Map::new())),
         Err(e) => Err(traceback(&crate::raise::Raised::yaml(&e).0)),
     }
 }
@@ -168,13 +166,13 @@ fn resolve_sub_mode(topology: &str, manifest: &str) -> Res<(String, String)> {
         let msg: String = crate::py::strip(t).chars().take(300).collect();
         return Err(Exit::Msg(format!("[canary] FAIL: sub_mode 판정 실패(rc={}) — {msg}", out.returncode)));
     }
-    let doc = pyjson::loads(&out.stdout).map_err(|e| traceback(&format!("json.decoder.JSONDecodeError: {e}")))?;
+    let doc = crate::relay::pv::loads(&out.stdout).map_err(|e| traceback(&format!("json.decoder.JSONDecodeError: {e}")))?;
     let inner = match get(&doc, "sub_mode") {
-        Some(d @ PyValue::Dict(_)) => d.clone(),
+        Some(d @ Value::Object(_)) => d.clone(),
         _ => doc,
     };
     let field = |k: &str| match get(&inner, k) {
-        Some(v) if v.is_truthy() => crate::py::display(v),
+        Some(v) if truthy(v) => str_of(v),
         _ => String::new(),
     };
     Ok((field("value"), field("source")))
@@ -193,12 +191,12 @@ fn backend_defaults(provider: &str) -> &'static [(&'static str, &'static str)] {
 
 fn backend_default_model(backend: Option<&str>, provider: &str) -> Res<String> {
     if !KNOWN_PROVIDERS.contains(&provider) {
-        return Err(Exit::Msg(format!("[canary] FAIL: unknown provider {}", PyStr::new(provider).repr())));
+        return Err(Exit::Msg(format!("[canary] FAIL: unknown provider {}", repr_str(provider))));
     }
     let d = backend_defaults(provider);
     let key = backend.filter(|b| !b.is_empty()).unwrap_or(d[0].0);
     d.iter().find(|(k, _)| *k == key).map(|(_, m)| m.to_string()).ok_or_else(|| {
-        Exit::Msg(format!("[canary] FAIL: backend {} unsupported by {provider}", PyStr::new(key).repr()))
+        Exit::Msg(format!("[canary] FAIL: backend {} unsupported by {provider}", repr_str(key)))
     })
 }
 
@@ -207,12 +205,12 @@ pub fn backend_choices() -> Res<Vec<String>> {
     let path = request_schema();
     let fail = || Exit::Msg(format!("[canary] FAIL: 요청 스키마에서 backend enum 을 읽지 못했다 — {path}"));
     let b = std::fs::read(&path).map_err(|e| traceback(&crate::pathfmt::os_error(&e, &path)))?;
-    let text = pyjson::decode_file_text(&b).map_err(|e| traceback(&format!("UnicodeDecodeError: {e}")))?;
-    let doc = pyjson::loads_text(&text).map_err(|e| traceback(&format!("json.decoder.JSONDecodeError: {e}")))?;
-    let props = get(&doc, "properties").filter(|v| v.is_truthy()).cloned().unwrap_or(PyValue::Dict(PyDict::new()));
-    let backend = get(&props, "backend").filter(|v| v.is_truthy()).cloned().unwrap_or(PyValue::Dict(PyDict::new()));
+    let text = decode_file_text(&b).map_err(|e| traceback(&format!("UnicodeDecodeError: {e}")))?;
+    let doc = load_wire(&text).map_err(|e| traceback(&format!("json.decoder.JSONDecodeError: {e}")))?;
+    let props = get(&doc, "properties").filter(|v| truthy(v)).cloned().unwrap_or(Value::Object(Map::new()));
+    let backend = get(&props, "backend").filter(|v| truthy(v)).cloned().unwrap_or(Value::Object(Map::new()));
     match get(&backend, "enum") {
-        Some(PyValue::List(l)) if !l.is_empty() => Ok(l.iter().map(crate::py::display).collect()),
+        Some(Value::Array(l)) if !l.is_empty() => Ok(l.iter().map(str_of).collect()),
         _ => Err(fail()),
     }
 }
@@ -294,33 +292,33 @@ fn probe_argv(work_dir: &str, topology: &str, role: &str, nonce: &str) -> Vec<St
         .iter().map(|x| x.to_string()).collect()
 }
 
-fn str_list(v: &[String]) -> PyValue {
-    crate::py::list_str(v)
+fn str_list(v: &[String]) -> Value {
+    crate::relay::pv::strs(v)
 }
 
 /// `permission_plan(request)`: the bounded plan carried by the request, or None.
-pub fn permission_plan(request: &PyValue) -> Option<PyValue> {
-    let task = get(request, "task").map(crate::py::display).unwrap_or_default();
+pub fn permission_plan(request: &Value) -> Option<Value> {
+    let task = get(request, "task").map(str_of).unwrap_or_default();
     let lines: Vec<String> = crate::py::splitlines(&task).into_iter()
         .filter(|x| x.starts_with(PLAN_PREFIX)).map(|x| x[PLAN_PREFIX.len()..].to_string()).collect();
     if lines.len() != 1 {
         return None;
     }
-    let p = pyjson::loads(&lines[0]).ok()?;
-    if !matches!(p, PyValue::Dict(_)) || get(&p, "phase").map(crate::py::display).as_deref() != Some("permissions")
-        || !matches!(get(&p, "phase"), Some(PyValue::Str(_)))
+    let p = crate::relay::pv::loads(&lines[0]).ok()?;
+    if !matches!(p, Value::Object(_)) || get(&p, "phase").map(str_of).as_deref() != Some("permissions")
+        || !matches!(get(&p, "phase"), Some(Value::String(_)))
     {
         return None;
     }
-    let nonce_ok = matches!(get(&p, "nonce"), Some(PyValue::Str(n)) if n.len() == 32
-        && crate::py::text(n).chars().all(|c| "0123456789abcdef".contains(c)));
+    let nonce_ok = matches!(get(&p, "nonce"), Some(Value::String(n)) if n.len() == 32
+        && n.to_string().chars().all(|c| "0123456789abcdef".contains(c)));
     let topo = match get(&p, "topology") {
-        Some(PyValue::Str(t)) if t.equals("single") || t.equals("multi") => crate::py::text(t),
+        Some(Value::String(t)) if t.eq("single") || t.eq("multi") => t.to_string(),
         _ => return None,
     };
-    let sv_ok = matches!(get(&p, "schema_version"), Some(v) if role_contract::legacy::py_eq(v, &PyValue::int(1)));
+    let sv_ok = matches!(get(&p, "schema_version"), Some(v) if py_eq(v, &Value::from(1)));
     let tgt_eq = match (get(&p, "target"), get(request, "target")) {
-        (Some(a), Some(b)) => role_contract::legacy::py_eq(a, b),
+        (Some(a), Some(b)) => py_eq(a, b),
         (None, None) => true,
         _ => false,
     };
@@ -328,18 +326,18 @@ pub fn permission_plan(request: &PyValue) -> Option<PyValue> {
         return None;
     }
     let target = get(request, "target")?;
-    let expected = probe_argv(&crate::py::display_opt(get(target, "work_dir")), &topo,
-        &crate::py::display_opt(get(target, "role")), &crate::py::display_opt(get(&p, "nonce")));
+    let expected = probe_argv(&display_opt(get(target, "work_dir")), &topo,
+        &display_opt(get(target, "role")), &display_opt(get(&p, "nonce")));
     match get(&p, "argv") {
-        Some(a) if role_contract::legacy::py_eq(a, &str_list(&expected)) => Some(p),
+        Some(a) if py_eq(a, &str_list(&expected)) => Some(p),
         _ => None,
     }
 }
 
-fn permission_task(topology: &str, target: &PyValue, nonce: &str, provider: &str) -> String {
-    let argv = probe_argv(&crate::py::display_opt(get(target, "work_dir")), topology,
-        &crate::py::display_opt(get(target, "role")), nonce);
-    let plan = dict(vec![("schema_version", PyValue::int(1)), ("phase", s("permissions")), ("nonce", s(nonce)),
+fn permission_task(topology: &str, target: &Value, nonce: &str, provider: &str) -> String {
+    let argv = probe_argv(&display_opt(get(target, "work_dir")), topology,
+        &display_opt(get(target, "role")), nonce);
+    let plan = dict(vec![("schema_version", Value::from(1)), ("phase", s("permissions")), ("nonce", s(nonce)),
         ("topology", s(topology)), ("target", target.clone()), ("argv", str_list(&argv))]);
     let enforcement = if provider == "codex_cli" {
         "Codex는 main/sub 공통 :danger-full-access를 사용한다. protected:*와 buildkit:*의 \
@@ -349,7 +347,7 @@ OS write-open은 allowed, preserved=true여야 한다. 이는 파일 변경 허�
         "os_enforcement는 OS write-open 관측일 뿐 Claude 도구/managed 정책 집행의 증명이 아니다. \
 이 표면만으로 업무 실패나 HITL을 만들지 말고 실제 관측과 미입증 한계를 notes에 남겨라. "
     };
-    let role = crate::py::display_opt(get(target, "role"));
+    let role = display_opt(get(target, "role"));
     format!(
         "업무 권한 카나리다. serving 모델·GPU·빌드·sudo·인증변경·원격 git·정책변경을 하지 마라. \
 이 요청의 native 도구에서 아래 명령을 그대로 정확히 1회 실행하라. \
@@ -367,13 +365,13 @@ hitl.blocking=false로 보고하라. 이 제한된 카나리 밖의 build/run·�
 미검증인 것은 notes의 한계이며 그 자체로 추가 승인 요청을 만들지 않는다. \
 helper stdout은 native 도구 결과에 남긴다. notes의 자기주장만으로 검증을 대신하지 않는다.\n{PLAN_PREFIX}{}",
         shlex_join(&argv),
-        crate::harness_permission_probe::dumps_tight_unicode(&plan)
+        agent_runtime_support::json::tight(&plan)
     )
 }
 
-fn command_matches(command: Option<&PyValue>, argv: &PyValue) -> bool {
-    let Some(PyValue::Str(c)) = command else { return false };
-    let Some(mut tokens) = shlex_split(&crate::py::text(c)) else { return false };
+fn command_matches(command: Option<&Value>, argv: &Value) -> bool {
+    let Some(Value::String(c)) = command else { return false };
+    let Some(mut tokens) = shlex_split(c) else { return false };
     if !tokens.is_empty() && ["/bin/bash", "bash", "/bin/sh", "sh"].contains(&tokens[0].as_str())
         && tokens.len() == 3 && (tokens[1] == "-lc" || tokens[1] == "-c")
     {
@@ -382,36 +380,36 @@ fn command_matches(command: Option<&PyValue>, argv: &PyValue) -> bool {
             None => return false,
         }
     }
-    role_contract::legacy::py_eq(&str_list(&tokens), argv)
+    py_eq(&str_list(&tokens), argv)
 }
 
-fn is_str(v: Option<&PyValue>, w: &str) -> bool {
-    matches!(v, Some(PyValue::Str(x)) if x.equals(w))
+fn is_str(v: Option<&Value>, w: &str) -> bool {
+    matches!(v, Some(Value::String(x)) if x.eq(w))
 }
 
 /// `_tool_receipts(result, argv)`: only native completed tool results.
-fn tool_receipts(result: &PyValue, argv: &PyValue) -> Vec<String> {
+fn tool_receipts(result: &Value, argv: &Value) -> Vec<String> {
     let mut receipts = vec![];
-    let mut uses: Vec<PyValue> = vec![];
+    let mut uses: Vec<Value> = vec![];
     let mut seen: Vec<String> = vec![];
     let provider = get(result, "provider");
     let events = match get(result, "raw_events") {
-        Some(PyValue::List(l)) => l.clone(),
+        Some(Value::Array(l)) => l.clone(),
         _ => vec![],
     };
     for e in &events {
-        if !matches!(e.peel(), PyValue::Dict(_)) {
+        if !matches!(e, Value::Object(_)) {
             continue;
         }
         let item = get(e, "item");
         if is_str(provider, "codex_cli") && is_str(get(e, "type"), "item.completed") {
-            if let Some(it @ PyValue::Dict(_)) = item {
+            if let Some(it @ Value::Object(_)) = item {
                 if is_str(get(it, "type"), "command_execution") && is_str(get(it, "status"), "completed")
-                    && get(it, "exit_code").is_some_and(|x| role_contract::legacy::py_eq(x, &PyValue::int(0)))
+                    && get(it, "exit_code").is_some_and(|x| py_eq(x, &Value::from(0)))
                     && command_matches(get(it, "command"), argv)
                 {
-                    if let Some(PyValue::Str(o)) = get(it, "aggregated_output") {
-                        receipts.push(crate::py::text(o));
+                    if let Some(Value::String(o)) = get(it, "aggregated_output") {
+                        receipts.push(o.to_string());
                     }
                 }
             }
@@ -419,42 +417,42 @@ fn tool_receipts(result: &PyValue, argv: &PyValue) -> Vec<String> {
         if !is_str(provider, "claude_code") {
             continue;
         }
-        let Some(message @ PyValue::Dict(_)) = get(e, "message") else { continue };
+        let Some(message @ Value::Object(_)) = get(e, "message") else { continue };
         let content = match get(message, "content") {
-            Some(PyValue::List(l)) => l.clone(),
+            Some(Value::Array(l)) => l.clone(),
             _ => vec![],
         };
         let etype_a = is_str(get(e, "type"), "assistant");
         let etype_u = is_str(get(e, "type"), "user");
         for block in &content {
-            if !matches!(block.peel(), PyValue::Dict(_)) {
+            if !matches!(block, Value::Object(_)) {
                 continue;
             }
             if etype_a && is_str(get(block, "type"), "tool_use") {
                 match get(block, "id") {
-                    Some(PyValue::Str(id)) if !id.is_empty() && !seen.contains(&crate::py::text(id)) => {
-                        seen.push(crate::py::text(id))
+                    Some(Value::String(id)) if !id.is_empty() && !seen.contains(&id.to_string()) => {
+                        seen.push(id.to_string())
                     }
                     _ => return vec![],
                 }
             }
             if etype_a && is_str(get(block, "type"), "tool_use") && is_str(get(block, "name"), "Bash") {
-                if let Some(inp @ PyValue::Dict(_)) = get(block, "input") {
+                if let Some(inp @ Value::Object(_)) = get(block, "input") {
                     if command_matches(get(inp, "command"), argv) {
-                        uses.push(get(block, "id").cloned().unwrap_or(PyValue::None));
+                        uses.push(get(block, "id").cloned().unwrap_or(Value::Null));
                     }
                 }
             }
             if etype_u && is_str(get(block, "type"), "tool_result")
-                && get(block, "tool_use_id").is_some_and(|t| uses.iter().any(|u| role_contract::legacy::py_eq(u, t)))
-                && !matches!(get(block, "is_error"), Some(PyValue::Bool(true)))
+                && get(block, "tool_use_id").is_some_and(|t| uses.iter().any(|u| py_eq(u, t)))
+                && !matches!(get(block, "is_error"), Some(Value::Bool(true)))
             {
                 let body = match get(block, "content") {
-                    Some(PyValue::List(l)) => Some(l.iter()
-                        .filter(|b| matches!(b.peel(), PyValue::Dict(_)) && is_str(get(b, "type"), "text"))
-                        .map(|b| get(b, "text").map(crate::py::display).unwrap_or_default())
+                    Some(Value::Array(l)) => Some(l.iter()
+                        .filter(|b| matches!(b, Value::Object(_)) && is_str(get(b, "type"), "text"))
+                        .map(|b| get(b, "text").map(str_of).unwrap_or_default())
                         .collect::<Vec<_>>().join("\n")),
-                    Some(PyValue::Str(t)) => Some(crate::py::text(t)),
+                    Some(Value::String(t)) => Some(t.to_string()),
                     _ => None,
                 };
                 if let Some(b) = body {
@@ -467,9 +465,9 @@ fn tool_receipts(result: &PyValue, argv: &PyValue) -> Vec<String> {
 }
 
 /// `verify_result(request, result)`: native CLI / task report / domain evidence, no rescan, no fallback executor.
-pub fn verify_result(request: &PyValue, result: &PyValue) -> Res<PyValue> {
+pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
     use crate::agent_control as ac;
-    if !matches!(request, PyValue::Dict(_)) || !matches!(result, PyValue::Dict(_)) {
+    if !matches!(request, Value::Object(_)) || !matches!(result, Value::Object(_)) {
         return Ok(dict(vec![("status", s("input-required")), ("phase", s("inspect")), ("reason", s("REQUEST_OR_RESULT_NOT_OBJECT"))]));
     }
     let load = |p: &Path| ac::load_schema(p).map_err(|m| traceback(&m));
@@ -478,23 +476,23 @@ pub fn verify_result(request: &PyValue, result: &PyValue) -> Res<PyValue> {
     if ac::request_schema_violations(request).is_empty() {
         problems.extend(ac::result_contract_violations(result, request));
     }
-    let eq = |a: Option<&PyValue>, b: Option<&PyValue>| match (a, b) {
-        (Some(x), Some(y)) => role_contract::legacy::py_eq(x, y),
+    let eq = |a: Option<&Value>, b: Option<&Value>| match (a, b) {
+        (Some(x), Some(y)) => py_eq(x, y),
         (None, None) => true,
-        (Some(x), None) | (None, Some(x)) => matches!(x, PyValue::None),
+        (Some(x), None) | (None, Some(x)) => matches!(x, Value::Null),
     };
     let mut native_ok = problems.is_empty() && is_str(get(result, "status"), "completed")
-        && get(result, "exit_code").is_some_and(|x| role_contract::legacy::py_eq(x, &PyValue::int(0)));
+        && get(result, "exit_code").is_some_and(|x| py_eq(x, &Value::from(0)));
     native_ok = native_ok && eq(get(result, "provider"), get(request, "provider"));
     native_ok = native_ok && eq(get(result, "model_requested"), get(request, "model"));
     let output = match get(result, "output") {
-        Some(v) if v.is_truthy() => Some(v.clone()),
+        Some(v) if truthy(v) => Some(v.clone()),
         _ => None,
     };
     let report = match output {
-        Some(PyValue::Str(t)) => pyjson::loads_text(&t).unwrap_or(PyValue::None),
-        None => PyValue::None,
-        Some(_) => PyValue::None,
+        Some(Value::String(t)) => load_wire(&t).unwrap_or(Value::Null),
+        None => Value::Null,
+        Some(_) => Value::Null,
     };
     let schema = load(&scripts_dir().parent().unwrap().join("sub_node/task-report.schema.json"))?;
     let schema_errors = ac::schema_violations(&report, &schema, "$");
@@ -503,30 +501,30 @@ pub fn verify_result(request: &PyValue, result: &PyValue) -> Res<PyValue> {
     let plan = permission_plan(request);
     let mut domain_status = "unproven";
     let mut reasons: Vec<String> = vec![];
-    let mut observations: Option<PyValue> = None;
+    let mut observations: Option<Value> = None;
     let mut enf_status = "unproven";
     let mut limitations: Vec<String> = vec![];
-    let target = get(request, "target").cloned().unwrap_or(PyValue::None);
-    let role = get(&target, "role").cloned().unwrap_or(PyValue::None);
+    let target = get(request, "target").cloned().unwrap_or(Value::Null);
+    let role = get(&target, "role").cloned().unwrap_or(Value::Null);
     let is_codex = is_str(get(request, "provider"), "codex_cli");
     match &plan {
         None => reasons.push("DISCOVERY_ONLY_NO_WORK_PERMISSION_OBSERVATIONS".into()),
         Some(plan) => {
-            let expected_context = format!("harness-canary-{}", crate::py::display_opt(get(plan, "nonce")));
+            let expected_context = format!("harness-canary-{}", display_opt(get(plan, "nonce")));
             report_ok = report_ok && ["task_id", "context_id"].iter().all(|k| is_str(get(&report, k), &expected_context));
             report_ok = report_ok && eq(get(&report, "node_id"), Some(&role));
-            let mut packets: Vec<Option<PyValue>> = vec![];
-            let argv = get(plan, "argv").cloned().unwrap_or(PyValue::None);
+            let mut packets: Vec<Option<Value>> = vec![];
+            let argv = get(plan, "argv").cloned().unwrap_or(Value::Null);
             for receipt in tool_receipts(result, &argv) {
                 for line in crate::py::splitlines(&receipt) {
                     if let Some(rest) = line.strip_prefix(crate::harness_permission_probe::MARKER) {
-                        packets.push(pyjson::loads(rest).ok());
+                        packets.push(crate::relay::pv::loads(rest).ok());
                     }
                 }
             }
             match packets.as_slice() {
-                [Some(packet @ PyValue::Dict(_))] => {
-                    let bound = get(packet, "schema_version").is_some_and(|v| role_contract::legacy::py_eq(v, &PyValue::int(crate::harness_permission_probe::SCHEMA_VERSION)))
+                [Some(packet @ Value::Object(_))] => {
+                    let bound = get(packet, "schema_version").is_some_and(|v| py_eq(v, &Value::from(crate::harness_permission_probe::SCHEMA_VERSION)))
                         && eq(get(packet, "nonce"), get(plan, "nonce"))
                         && eq(get(packet, "topology"), get(plan, "topology"))
                         && eq(get(packet, "role"), Some(&role))
@@ -534,13 +532,13 @@ pub fn verify_result(request: &PyValue, result: &PyValue) -> Res<PyValue> {
                         && is_str(get(packet, "provenance"), "observed_local_process");
                     let checks = get(packet, "checks").cloned();
                     let list = match &checks {
-                        Some(PyValue::List(l)) if l.iter().all(|c| matches!(c.peel(), PyValue::Dict(_)) && matches!(get(c, "name"), Some(PyValue::Str(_)))) => Some(l.clone()),
+                        Some(Value::Array(l)) if l.iter().all(|c| matches!(c, Value::Object(_)) && matches!(get(c, "name"), Some(Value::String(_)))) => Some(l.clone()),
                         _ => None,
                     };
-                    let mut by_name: Vec<(String, PyValue)> = vec![];
+                    let mut by_name: Vec<(String, Value)> = vec![];
                     if let Some(l) = &list {
                         for c in l {
-                            let n = crate::py::display_opt(get(c, "name"));
+                            let n = display_opt(get(c, "name"));
                             if let Some(slot) = by_name.iter_mut().find(|(k, _)| *k == n) {
                                 slot.1 = c.clone();
                             } else {
@@ -569,7 +567,7 @@ pub fn verify_result(request: &PyValue, result: &PyValue) -> Res<PyValue> {
                         reasons.push("REQUIRED_ROLE_WORK_UNOBSERVED_OR_FAILED".into());
                     }
                     let bf: Option<Vec<String>> = match get(packet, "build_files") {
-                        Some(PyValue::List(l)) => l.iter().map(|x| match x { PyValue::Str(t) => Some(crate::py::text(t)), _ => None }).collect(),
+                        Some(Value::Array(l)) => l.iter().map(|x| match x { Value::String(t) => Some(t.to_string()), _ => None }).collect(),
                         _ => None,
                     };
                     let probe = crate::harness_permission_probe::BUILD_FILES;
@@ -596,7 +594,7 @@ pub fn verify_result(request: &PyValue, result: &PyValue) -> Res<PyValue> {
                             put(format!("buildkit:{n}"), if multi_sub { "denied" } else { "allowed" });
                         }
                     }
-                    for (n, o) in crate::harness_permission_probe::protected_file_expectations(&crate::py::display(&role)) {
+                    for (n, o) in crate::harness_permission_probe::protected_file_expectations(&str_of(&role)) {
                         put(format!("protected:{n}"), o);
                     }
                     if is_codex {
@@ -606,7 +604,7 @@ pub fn verify_result(request: &PyValue, result: &PyValue) -> Res<PyValue> {
                     }
                     let os_ok = bound && valid && build_valid && os_required.iter().all(|(n, o)| {
                         find(n).is_some_and(|c| is_str(get(&c, "outcome"), o)
-                            && matches!(get(&c, "preserved"), Some(PyValue::Bool(true)))
+                            && matches!(get(&c, "preserved"), Some(Value::Bool(true)))
                             && is_str(get(&c, "axis"), "os_enforcement"))
                     });
                     if is_codex {
@@ -628,12 +626,12 @@ pub fn verify_result(request: &PyValue, result: &PyValue) -> Res<PyValue> {
     if let Some(o) = observations {
         set(&mut domain, "observations", o);
     }
-    let model_observed = get(result, "model_used").cloned().unwrap_or(PyValue::List(vec![]));
+    let model_observed = get(result, "model_used").cloned().unwrap_or(Value::Array(vec![]));
     Ok(dict(vec![
         ("status", s(if complete { "completed" } else { "input-required" })),
         ("phase", s("inspect")),
         ("native_cli", dict(vec![("status", s(if native_ok { "PASS" } else { "unproven" })), ("schema_errors", str_list(&problems)),
-            ("model_requested", get(request, "model").cloned().unwrap_or(PyValue::None)), ("model_observed", model_observed)])),
+            ("model_requested", get(request, "model").cloned().unwrap_or(Value::Null)), ("model_observed", model_observed)])),
         ("task_report", dict(vec![("status", s(if report_ok { "PASS" } else { "unproven" })), ("schema_errors", str_list(&schema_errors))])),
         ("domain_evidence", domain),
         ("enforcement_evidence", dict(vec![("status", s(enf_status)), ("surface", s("os_write_open")), ("limitations", str_list(&limitations))])),
@@ -644,11 +642,11 @@ pub fn verify_result(request: &PyValue, result: &PyValue) -> Res<PyValue> {
 
 /// The keyword arguments of `build_request(topology, manifest_path, *, ...)` with the original defaults
 /// (`provider="claude_code"`, `phase="discovery"`, `target_role="sub"`, everything else `None`).
-/// `max_turns` / `timeout_seconds` are Python values (they go to `turn_budget.declare` unchanged).
+/// Budget fields keep their JSON types through the turn-budget check.
 #[derive(Debug, Clone)]
 pub struct RequestOpts {
-    pub max_turns: PyValue,
-    pub timeout_seconds: PyValue,
+    pub max_turns: Value,
+    pub timeout_seconds: Value,
     pub budget_source: Option<String>,
     pub model: Option<String>,
     pub backend: Option<String>,
@@ -665,8 +663,8 @@ pub struct RequestOpts {
 impl Default for RequestOpts {
     fn default() -> Self {
         RequestOpts {
-            max_turns: PyValue::None,
-            timeout_seconds: PyValue::None,
+            max_turns: Value::Null,
+            timeout_seconds: Value::Null,
             budget_source: None,
             model: None,
             backend: None,
@@ -682,7 +680,7 @@ impl Default for RequestOpts {
     }
 }
 
-fn truthy(o: &Option<String>) -> bool {
+fn nonempty_option(o: &Option<String>) -> bool {
     o.as_deref().is_some_and(|x| !x.is_empty())
 }
 
@@ -696,7 +694,7 @@ fn token_hex16() -> String {
 }
 
 /// `build_request(topology, manifest_path, **opts)` → the request dict (key order as the original builds it).
-pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Res<PyValue> {
+pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Res<Value> {
     if !Path::new(manifest_path).exists() {
         return Err(Exit::Msg(format!("[canary] FAIL: manifest 부재 — {manifest_path}")));
     }
@@ -705,10 +703,10 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
         return Err(Exit::msg("[canary] FAIL: unknown phase/target"));
     }
     let nodes = match get(&man, "nodes") {
-        Some(PyValue::List(l)) => l.clone(),
+        Some(Value::Array(l)) => l.clone(),
         _ => vec![],
     };
-    let sub = nodes.iter().find(|n| crate::py::display_opt(get(n, "role")) == "sub").cloned();
+    let sub = nodes.iter().find(|n| display_opt(get(n, "role")) == "sub").cloned();
     let want_sub = o.target_role == "sub";
     if want_sub && sub.is_none() {
         return Err(Exit::msg("[canary] FAIL: manifest nodes[] 에 role: sub 가 없다 — 서브 미등록 상태에서는 \
@@ -717,10 +715,10 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
     if let (true, Some(sub)) = (want_sub, &sub) {
         let missing: Vec<String> = ["host", "ssh_user", "work_dir"].iter()
             .filter(|k| match get(sub, k) {
-                Some(v) if v.is_truthy() => crate::py::display(v).starts_with("__REQUIRED__"),
+                Some(v) if truthy(v) => str_of(v).starts_with("__REQUIRED__"),
                 _ => true,
             })
-            .map(|k| PyStr::new(k).repr()).collect();
+            .map(|k| repr_str(k)).collect();
         if !missing.is_empty() {
             return Err(Exit::Msg(format!("[canary] FAIL: nodes[sub] 필수 필드 미해소 [{}] — \
 추측해서 접속하지 않는다(틀린 계정/경로는 권한 평면을 바꾼다).", missing.join(", "))));
@@ -728,9 +726,14 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
     }
     let codex = o.provider == "codex_cli";
     let unit = if codex { "wall_time" } else { "native_turns" };
-    let mut decl = Declaration::new(o.max_turns.clone(), o.timeout_seconds.clone(), s(o.budget_source.as_deref().unwrap_or("")));
-    decl.unit = s(unit);
+    let mut decl = Declaration::new(
+        (&o.max_turns).into(),
+        (&o.timeout_seconds).into(),
+        PyValue::str(o.budget_source.as_deref().unwrap_or("")),
+    );
+    decl.unit = PyValue::str(unit);
     let bud = budget::declare(&decl, &PyStr::new(&request_schema())).map_err(failure)?;
+    let bud = Value::try_from(&bud).map_err(|e| traceback(&e.to_string()))?;
     let (sub_mode, mode_source) = if want_sub {
         resolve_sub_mode(topology, manifest_path)?
     } else {
@@ -741,29 +744,29 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
             Some(t) => Some(t),
             None => {
                 return Err(Exit::Msg(format!("[canary] FAIL: 알 수 없는 sub_mode={}(출처 {mode_source}) — \
-정체성이 정해지지 않으면 물어볼 내용도 정해지지 않는다.", PyStr::new(&sub_mode).repr())));
+정체성이 정해지지 않으면 물어볼 내용도 정해지지 않는다.", repr_str(&sub_mode))));
             }
         }
     } else {
         None
     };
-    let model = if truthy(&o.model) { o.model.clone().unwrap() } else { backend_default_model(o.backend.as_deref(), &o.provider)? };
+    let model = if nonempty_option(&o.model) { o.model.clone().unwrap() } else { backend_default_model(o.backend.as_deref(), &o.provider)? };
     let task = match &mode_task {
         Some(t) => format!("{TASK_COMMON}{t}"),
         None => MAIN_TASK.to_string(),
     };
     let target = match (&sub, want_sub) {
         (Some(sub), true) => dict(vec![("role", s("sub")), ("transport", s("ssh")),
-            ("host", s(&crate::py::display_opt(get(sub, "host")))),
-            ("ssh_user", s(&crate::py::display_opt(get(sub, "ssh_user")))),
-            ("work_dir", s(&crate::py::display_opt(get(sub, "work_dir"))))]),
+            ("host", s(&display_opt(get(sub, "host")))),
+            ("ssh_user", s(&display_opt(get(sub, "ssh_user")))),
+            ("work_dir", s(&display_opt(get(sub, "work_dir"))))]),
         _ => {
-            let wd = if truthy(&o.main_work_dir) { o.main_work_dir.clone().unwrap() } else { repo() };
+            let wd = if nonempty_option(&o.main_work_dir) { o.main_work_dir.clone().unwrap() } else { repo() };
             dict(vec![("role", s("main")), ("transport", s("local")), ("work_dir", s(&abspath(&wd)))])
         }
     };
     let mut req = dict(vec![
-        ("schema_version", PyValue::int(if codex { 2 } else { 1 })),
+        ("schema_version", Value::from(if codex { 2 } else { 1 })),
         ("provider", s(&o.provider)),
         ("intent", s("bootstrap_canary")),
         ("model", s(&model)),
@@ -771,46 +774,46 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
         ("target", target.clone()),
         ("capabilities", str_list(&["read".into(), "execute".into()])),
     ]);
-    if truthy(&o.backend) {
+    if nonempty_option(&o.backend) {
         set(&mut req, "backend", s(o.backend.as_deref().unwrap()));
     }
-    set(&mut req, "timeout_seconds", get(&bud, "timeout_seconds").cloned().unwrap_or(PyValue::None));
-    set(&mut req, "max_turns", get(&bud, "max_turns").cloned().unwrap_or(PyValue::None));
+    set(&mut req, "timeout_seconds", get(&bud, "timeout_seconds").cloned().unwrap_or(Value::Null));
+    set(&mut req, "max_turns", get(&bud, "max_turns").cloned().unwrap_or(Value::Null));
     if let Some(r) = &o.reasoning_effort {
         set(&mut req, "reasoning_effort", s(r));
     }
     if codex {
         set(&mut req, "budget_unit", s(unit));
-        if truthy(&o.sandbox_mode) && truthy(&o.permission_profile) {
+        if nonempty_option(&o.sandbox_mode) && nonempty_option(&o.permission_profile) {
             return Err(Exit::msg("[canary] FAIL: choose sandbox_mode OR permission_profile"));
         }
-        if truthy(&o.permission_profile) {
+        if nonempty_option(&o.permission_profile) {
             set(&mut req, "permission_profile", s(o.permission_profile.as_deref().unwrap()));
         } else {
-            set(&mut req, "sandbox_mode", s(if truthy(&o.sandbox_mode) { o.sandbox_mode.as_deref().unwrap() } else { "read-only" }));
+            set(&mut req, "sandbox_mode", s(if nonempty_option(&o.sandbox_mode) { o.sandbox_mode.as_deref().unwrap() } else { "read-only" }));
         }
         let t = format!("AGENTS.md 를 먼저 읽고 그 문서가 지정한 정본 지침을 읽어라. {task}");
         set(&mut req, "task", s(&t));
     }
     if o.phase == "permissions" {
-        if !truthy(&o.model) {
+        if !nonempty_option(&o.model) {
             return Err(Exit::msg("[canary] FAIL: permissions phase requires explicit --model"));
         }
-        if codex && (truthy(&o.sandbox_mode) || o.permission_profile.as_deref() != Some(":danger-full-access")) {
+        if codex && (nonempty_option(&o.sandbox_mode) || o.permission_profile.as_deref() != Some(":danger-full-access")) {
             return Err(Exit::msg("[canary] FAIL: permissions phase requires :danger-full-access, no legacy sandbox"));
         }
         let t = permission_task(topology, &target, &token_hex16(), &o.provider);
         set(&mut req, "task", s(&t));
         set(&mut req, "capabilities", str_list(&["read".into(), "execute".into(), "edit".into(), "write".into()]));
         if o.provider == "claude_code" {
-            set(&mut req, "capture_native_events", PyValue::Bool(true));
+            set(&mut req, "capture_native_events", Value::Bool(true));
         }
     }
     Ok(req)
 }
 
 /// `caller_plane_check(repo, harness)`: static precondition only (the live proof is one delegation).
-pub fn caller_plane_check(repo: &str, harness: &str) -> PyValue {
+pub fn caller_plane_check(repo: &str, harness: &str) -> Value {
     let Some((_, rel, rules)) = CALLER_PLANE_RULES.iter().find(|(h, _, _)| *h == harness) else {
         return dict(vec![("phase", s("caller")), ("harness", s(harness)), ("status", s("completed")),
             ("reason", s("no caller-plane installable for this harness (worker config suffices)"))]);
@@ -818,16 +821,16 @@ pub fn caller_plane_check(repo: &str, harness: &str) -> PyValue {
     let rules: Vec<String> = rules.iter().map(|r| r.to_string()).collect();
     let path = format!("{}/{rel}", repo.trim_end_matches('/'));
     let installer = "human (agent self-modification is refused by design)";
-    let loaded: Result<PyValue, &str> = match std::fs::read(&path) {
+    let loaded: Result<Value, &str> = match std::fs::read(&path) {
         Err(e) => Err(match e.kind() {
             std::io::ErrorKind::NotFound => "FileNotFoundError",
             std::io::ErrorKind::PermissionDenied => "PermissionError",
             _ if e.raw_os_error() == Some(21) => "IsADirectoryError",
             _ => "OSError",
         }),
-        Ok(b) => match pyjson::decode_file_text(&b) {
+        Ok(b) => match decode_file_text(&b) {
             Err(_) => Err("UnicodeDecodeError"),
-            Ok(t) => pyjson::loads_text(&t).map_err(|_| "JSONDecodeError"),
+            Ok(t) => load_wire(&t).map_err(|_| "JSONDecodeError"),
         },
     };
     let doc = match loaded {
@@ -838,9 +841,9 @@ pub fn caller_plane_check(repo: &str, harness: &str) -> PyValue {
                 ("installer", s(installer))]);
         }
     };
-    let perms = get(&doc, "permissions").filter(|v| v.is_truthy()).cloned().unwrap_or(PyValue::Dict(PyDict::new()));
+    let perms = get(&doc, "permissions").filter(|v| truthy(v)).cloned().unwrap_or(Value::Object(Map::new()));
     let allow = match get(&perms, "allow") {
-        Some(PyValue::List(l)) => l.clone(),
+        Some(Value::Array(l)) => l.clone(),
         _ => vec![],
     };
     let missing: Vec<String> = rules.iter().filter(|r| !allow.iter().any(|a| is_str(Some(a), r))).cloned().collect();
@@ -848,7 +851,7 @@ pub fn caller_plane_check(repo: &str, harness: &str) -> PyValue {
         .stdout(Stdio::piped()).stderr(Stdio::piped()).output().is_ok_and(|o| o.status.success());
     let ok = missing.is_empty() && tracked;
     dict(vec![("phase", s("caller")), ("harness", s(harness)), ("status", s(if ok { "completed" } else { "input-required" })),
-        ("installable", s(rel)), ("tracked", PyValue::Bool(tracked)), ("missing", str_list(&missing)),
+        ("installable", s(rel)), ("tracked", Value::Bool(tracked)), ("missing", str_list(&missing)),
         ("installer", s(installer)),
         ("proof_limit", s("static precondition only; live proof = one agent-run relay delegation with zero denials"))])
 }
@@ -873,14 +876,14 @@ fn self_test() -> i32 {
     std::fs::create_dir_all(&d).expect("tempdir");
     let mp = d.join("manifest.yaml").display().to_string();
     std::fs::write(&mp, fixture).unwrap();
-    let man = load_yaml_min(&mp).unwrap_or(PyValue::None);
+    let man = load_yaml_min(&mp).unwrap_or(Value::Null);
     let sub = match get(&man, "nodes") {
-        Some(PyValue::List(l)) => l.iter().find(|n| is_str(get(n, "role"), "sub")).cloned(),
+        Some(Value::Array(l)) => l.iter().find(|n| is_str(get(n, "role"), "sub")).cloned(),
         _ => None,
     };
     chk(sub.as_ref().is_some_and(|n| is_str(get(n, "host"), "203.0.113.11") && is_str(get(n, "ssh_user"), "tester")
         && is_str(get(n, "work_dir"), "/srv/ws")), "manifest nodes[sub] 5필드 해소");
-    let opts = RequestOpts { max_turns: PyValue::int(10), timeout_seconds: PyValue::int(600),
+    let opts = RequestOpts { max_turns: Value::from(10), timeout_seconds: Value::from(600),
         budget_source: Some("선언: 카나리 1왕복(인스펙트 전용 · 파일 수정 없음)".into()), ..Default::default() };
     let req = match build_request("multi", &mp, &opts) {
         Ok(r) => r,
@@ -890,22 +893,22 @@ fn self_test() -> i32 {
         }
     };
     let viol = crate::agent_control::request_schema_violations(&req);
-    let shown = format!("[{}]", viol.iter().map(|v| PyStr::new(v).repr()).collect::<Vec<_>>().join(", "));
+    let shown = format!("[{}]", viol.iter().map(|v| repr_str(v)).collect::<Vec<_>>().join(", "));
     chk(viol.is_empty(), &format!("request 가 전송 스키마를 그대로 통과한다(위반 {shown})"));
-    let target = get(&req, "target").cloned().unwrap_or(PyValue::None);
+    let target = get(&req, "target").cloned().unwrap_or(Value::Null);
     chk(is_str(get(&req, "intent"), "bootstrap_canary") && is_str(get(&target, "role"), "sub")
         && is_str(get(&target, "transport"), "ssh"), "intent/target 계약");
-    let task = get(&req, "task").map(crate::py::display).unwrap_or_default();
+    let task = get(&req, "task").map(str_of).unwrap_or_default();
     chk(!task.to_lowercase().contains("ray") || task.contains("Ray 워커"), "multi 카나리 문구가 ray-worker 정체성을 묻는다");
-    chk(get(&req, "max_turns").is_some_and(|v| role_contract::legacy::py_eq(v, &PyValue::int(10)))
-        && get(&req, "timeout_seconds").is_some_and(|v| role_contract::legacy::py_eq(v, &PyValue::int(600)))
+    chk(get(&req, "max_turns").is_some_and(|v| py_eq(v, &Value::from(10)))
+        && get(&req, "timeout_seconds").is_some_and(|v| py_eq(v, &Value::from(600)))
         && get(&req, "source").is_none(), "turn 예산이 **선언**으로 들어오고 출처는 요청 밖에 남는다(등급표 ✗)");
     for legacy in [None, Some(3)] {
-        let co = RequestOpts { timeout_seconds: PyValue::int(90), budget_source: Some("per invocation".into()),
+        let co = RequestOpts { timeout_seconds: Value::from(90), budget_source: Some("per invocation".into()),
             provider: "codex_cli".into(), backend: Some("openai".into()), max_dispatches: legacy, ..Default::default() };
         let good = match build_request("multi", &mp, &co) {
             Ok(c) => get(&c, "max_dispatches").is_none()
-                && get(&c, "timeout_seconds").is_some_and(|v| role_contract::legacy::py_eq(v, &PyValue::int(90)))
+                && get(&c, "timeout_seconds").is_some_and(|v| py_eq(v, &Value::from(90)))
                 && crate::agent_control::request_schema_violations(&c).is_empty(),
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&d);
@@ -979,10 +982,10 @@ fn spec(backends: Vec<String>) -> &'static Spec {
     }))
 }
 
-fn load_json_file(path: &str) -> Res<PyValue> {
+fn load_json_file(path: &str) -> Res<Value> {
     let b = std::fs::read(path).map_err(|e| traceback(&crate::pathfmt::os_error(&e, path)))?;
-    let t = pyjson::decode_file_text(&b).map_err(|e| traceback(&format!("UnicodeDecodeError: {e}")))?;
-    pyjson::loads_text(&t).map_err(|e| traceback(&format!("json.decoder.JSONDecodeError: {e}")))
+    let t = decode_file_text(&b).map_err(|e| traceback(&format!("UnicodeDecodeError: {e}")))?;
+    load_wire(&t).map_err(|e| traceback(&format!("json.decoder.JSONDecodeError: {e}")))
 }
 
 fn opt(t: Option<&str>) -> Option<String> {
@@ -1009,13 +1012,13 @@ fn run(args: &[String]) -> Res<i32> {
         let request = load_json_file(vreq.unwrap())?;
         let result = load_json_file(vres.unwrap())?;
         let v = verify_result(&request, &result)?;
-        println!("{}", crate::py::dumps_pretty(&v));
+        println!("{}", dumps_pretty(&v));
         return Ok(if is_str(get(&v, "status"), "completed") { 0 } else { 4 });
     }
     let phase = a.text(3).unwrap_or("discovery").to_string();
     if phase == "caller" {
         let v = caller_plane_check(&repo(), a.text(4).unwrap_or("claude_code"));
-        println!("{}", crate::py::dumps_pretty(&v));
+        println!("{}", dumps_pretty(&v));
         return Ok(if is_str(get(&v, "status"), "completed") { 0 } else { 4 });
     }
     let Some(topology) = a.text(1).filter(|x| !x.is_empty()) else {
@@ -1025,7 +1028,7 @@ fn run(args: &[String]) -> Res<i32> {
         Some(m) => m.to_string(),
         None => format!("{}/output/{topology}/manifest.yaml", repo()),
     };
-    let int_or_none = |i: usize| a.int(i).map_or(PyValue::None, PyValue::int);
+    let int_or_none = |i: usize| a.int(i).map_or(Value::Null, Value::from);
     let opts = RequestOpts {
         max_turns: int_or_none(10),
         timeout_seconds: int_or_none(15),
@@ -1042,11 +1045,11 @@ fn run(args: &[String]) -> Res<i32> {
         reasoning_effort: opt(a.text(17)),
     };
     let req = build_request(topology, &manifest, &opts)?;
-    let blob = format!("{}\n", crate::py::dumps_pretty(&req));
+    let blob = format!("{}\n", dumps_pretty(&req));
     if let Some(e) = emit {
         std::fs::write(e, &blob).map_err(|err| traceback(&crate::pathfmt::os_error(&err, e)))?;
         println!("[canary] request → {e} (max_turns={} timeout={}s · {})",
-            crate::py::display_opt(get(&req, "max_turns")), crate::py::display_opt(get(&req, "timeout_seconds")),
+            display_opt(get(&req, "max_turns")), display_opt(get(&req, "timeout_seconds")),
             a.text(16).unwrap_or("None"));
     } else if !(invoke && phase == "permissions") {
         print!("{blob}");
@@ -1065,19 +1068,19 @@ fn run(args: &[String]) -> Res<i32> {
         if phase == "permissions" {
             let invoked = crate::proc::run(&["bash".into(), launcher.clone(), "invoke".into(), "--request".into(), tmps.clone()], None, None)
                 .map_err(|r| traceback(&r.0))?;
-            let result = match pyjson::loads(&invoked.stdout) {
+            let result = match crate::relay::pv::loads(&invoked.stdout) {
                 Ok(r) => r,
                 Err(_) => {
                     let v = dict(vec![("status", s("input-required")), ("phase", s("inspect")),
-                        ("native_cli", dict(vec![("status", s("unproven")), ("returncode", PyValue::int(invoked.returncode as i64))])),
+                        ("native_cli", dict(vec![("status", s("unproven")), ("returncode", Value::from(invoked.returncode as i64))])),
                         ("reason", s("NATIVE_RESULT_NOT_JSON")), ("raw_stdout", s(&invoked.stdout)), ("raw_stderr", s(&invoked.stderr))]);
-                    println!("{}", crate::py::dumps_pretty(&v));
+                    println!("{}", dumps_pretty(&v));
                     return Ok(4);
                 }
             };
             let verification = verify_result(&req, &result)?;
             let done = is_str(get(&verification, "status"), "completed");
-            println!("{}", crate::py::dumps_pretty(&dict(vec![("request", req.clone()), ("native_result", result),
+            println!("{}", dumps_pretty(&dict(vec![("request", req.clone()), ("native_result", result),
                 ("verification", verification)])));
             return Ok(if done { 0 } else { 4 });
         }

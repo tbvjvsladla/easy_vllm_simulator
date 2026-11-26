@@ -4,13 +4,13 @@
 //! README.json}`, `events/<YYYY-MM>.jsonl`, `envelope.json`. Time comes from `--generated-utc` only.
 //! Exit: 0 success · 1 input/argument error · 2 gate failure (retention, expected trips) or self-test failure.
 
+use crate::agent_control::pyhelp::{dict, dumps_sorted_pretty, dumps_sorted_unicode, s, str_of};
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
-use crate::logs_lifecycle::sort_keys;
-use crate::py::{self, s};
+use crate::bb;
+use crate::py;
 use crate::pyre::Regex;
 use crate::pytime::{strptime_checked, DateTime};
-use agent_runtime_support::pynumber::{format_fixed, round_to_places};
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::{json, Value};
 use std::path::Path;
 
 pub const SCHEMA_VERSION: i64 = 1;
@@ -61,9 +61,8 @@ fn res() -> Res {
 /// Python `int(text)` of a `\d+` capture (Unicode decimal digits).
 fn int_of(t: &str) -> i64 {
     t.chars().fold(0i64, |a, c| {
-        a.saturating_mul(10).saturating_add(
-            agent_runtime_support::pystr::decimal_digit_value(c as u32).unwrap_or(0) as i64,
-        )
+        a.saturating_mul(10)
+            .saturating_add(crate::bb::decimal_digit(c).unwrap_or(0) as i64)
     })
 }
 
@@ -148,18 +147,14 @@ pub struct Sample {
 #[derive(Clone)]
 pub struct Event {
     pub ts: i64,
-    pub fields: Vec<(&'static str, PyValue)>,
+    pub fields: Vec<(&'static str, Value)>,
 }
 
 impl Event {
-    fn kind(&self) -> String {
-        self.fields
-            .iter()
-            .find(|(k, _)| *k == "kind")
-            .map(|(_, v)| py::display(v))
-            .unwrap_or_default()
+    fn kind(&self) -> &str {
+        self.get("kind").and_then(Value::as_str).unwrap_or_default()
     }
-    fn get(&self, k: &str) -> Option<&PyValue> {
+    fn get(&self, k: &str) -> Option<&Value> {
         self.fields.iter().find(|(n, _)| *n == k).map(|(_, v)| v)
     }
 }
@@ -185,12 +180,12 @@ impl Counters {
     pub fn get(&self, k: &str) -> i64 {
         self.0[COUNTERS.iter().position(|x| *x == k).unwrap()]
     }
-    fn value(&self) -> PyValue {
-        py::dict(
+    fn value(&self) -> Value {
+        dict(
             COUNTERS
                 .iter()
                 .zip(self.0.iter())
-                .map(|(k, v)| (*k, PyValue::int(*v)))
+                .map(|(k, v)| (*k, Value::from(*v)))
                 .collect(),
         )
     }
@@ -225,7 +220,7 @@ pub fn parse_journal(lines: &[String]) -> Result<(Vec<Sample>, Vec<Event>, Count
                     fields: vec![
                         ("kind", s("boot_marker")),
                         ("boot_id", s(&id)),
-                        ("ts_approx", PyValue::Bool(true)),
+                        ("ts_approx", Value::Bool(true)),
                         ("source", s(SRC)),
                     ],
                 });
@@ -287,11 +282,11 @@ pub fn parse_journal(lines: &[String]) -> Result<(Vec<Sample>, Vec<Event>, Count
                     ("kind", s("watchdog_trip")),
                     (
                         "mem_avail_mib",
-                        PyValue::int(int_of(m.group(1).unwrap_or(""))),
+                        Value::from(int_of(m.group(1).unwrap_or(""))),
                     ),
                     (
                         "threshold_mib",
-                        PyValue::int(int_of(m.group(2).unwrap_or(""))),
+                        Value::from(int_of(m.group(2).unwrap_or(""))),
                     ),
                     ("target", s(m.group(3).unwrap_or(""))),
                     ("action", s("docker_kill")),
@@ -308,11 +303,11 @@ pub fn parse_journal(lines: &[String]) -> Result<(Vec<Sample>, Vec<Event>, Count
                     ("kind", s("watchdog_trip_nomatch")),
                     (
                         "mem_avail_mib",
-                        PyValue::int(int_of(m.group(1).unwrap_or(""))),
+                        Value::from(int_of(m.group(1).unwrap_or(""))),
                     ),
                     (
                         "threshold_mib",
-                        PyValue::int(int_of(m.group(2).unwrap_or(""))),
+                        Value::from(int_of(m.group(2).unwrap_or(""))),
                     ),
                     ("action", s("none")),
                     ("source", s(SRC)),
@@ -328,10 +323,10 @@ pub fn parse_journal(lines: &[String]) -> Result<(Vec<Sample>, Vec<Event>, Count
                 fields: vec![
                     ("kind", s("watchdog_start")),
                     ("filter", s(m.group(1).unwrap_or(""))),
-                    ("threshold_mib", PyValue::int(g(2))),
-                    ("interval_s", PyValue::int(g(3))),
-                    ("heartbeat_s", PyValue::int(g(4))),
-                    ("pid", PyValue::int(g(5))),
+                    ("threshold_mib", Value::from(g(2))),
+                    ("interval_s", Value::from(g(3))),
+                    ("heartbeat_s", Value::from(g(4))),
+                    ("pid", Value::from(g(5))),
                     ("source", s(SRC)),
                 ],
             });
@@ -375,7 +370,7 @@ pub fn compute_rates(samples: &mut [Sample]) {
             samples[i].mem_rate = None;
         } else {
             samples[i].dt_s = Some(dt);
-            samples[i].mem_rate = Some(round_to_places(
+            samples[i].mem_rate = Some(crate::bb::round_decimal(
                 (samples[i].mem_avail - prev_mem) as f64 / dt,
                 2,
             ));
@@ -393,20 +388,20 @@ fn pct<T: Copy>(sorted: &[T], q: f64) -> Option<T> {
 
 pub struct Latency {
     trip_utc: String,
-    target: PyValue,
+    target: Value,
     trip_mem_mib: i64,
     recovered_mem_mib: i64,
     latency: f64,
 }
 
 impl Latency {
-    fn value(&self) -> PyValue {
-        py::dict(vec![
+    fn value(&self) -> Value {
+        dict(vec![
             ("trip_utc", s(&self.trip_utc)),
             ("target", self.target.clone()),
-            ("trip_mem_mib", PyValue::int(self.trip_mem_mib)),
-            ("recovered_mem_mib", PyValue::int(self.recovered_mem_mib)),
-            ("latency_upper_bound_s", PyValue::Float(self.latency)),
+            ("trip_mem_mib", Value::from(self.trip_mem_mib)),
+            ("recovered_mem_mib", Value::from(self.recovered_mem_mib)),
+            ("latency_upper_bound_s", Value::from(self.latency)),
         ])
     }
 }
@@ -421,10 +416,7 @@ pub fn kill_latency_bounds(
         if ev.kind() != "watchdog_trip" {
             continue;
         }
-        let base = match ev.get("mem_avail_mib") {
-            Some(PyValue::Int(n)) => i64::try_from(n.clone()).unwrap_or(0),
-            _ => 0,
-        };
+        let base = ev.get("mem_avail_mib").and_then(Value::as_i64).unwrap_or(0);
         for smp in samples {
             if smp.ts <= ev.ts {
                 continue;
@@ -435,7 +427,7 @@ pub fn kill_latency_bounds(
             if smp.mem_avail - base >= recovery_mib {
                 out.push(Latency {
                     trip_utc: fmt_z(ev.ts),
-                    target: ev.get("target").cloned().unwrap_or(PyValue::None),
+                    target: ev.get("target").cloned().unwrap_or(Value::Null),
                     trip_mem_mib: base,
                     recovered_mem_mib: smp.mem_avail,
                     latency: (smp.ts - ev.ts) as f64,
@@ -447,10 +439,6 @@ pub fn kill_latency_bounds(
     out
 }
 
-fn of<T: Copy>(v: Option<T>, f: impl Fn(T) -> PyValue) -> PyValue {
-    v.map_or(PyValue::None, f)
-}
-
 pub fn build_envelope(
     node_id: &str,
     generated: &str,
@@ -458,7 +446,7 @@ pub fn build_envelope(
     events: &[Event],
     c: &Counters,
     lat: &[Latency],
-) -> PyValue {
+) -> Value {
     let mut falling: Vec<f64> = samples
         .iter()
         .filter_map(|x| x.mem_rate.filter(|r| *r < 0.0).map(|r| -r))
@@ -471,114 +459,77 @@ pub fn build_envelope(
         .iter()
         .filter(|e| e.kind() == "watchdog_trip")
         .collect();
-    let fl = |q: f64| of(pct(&falling, q), PyValue::Float);
-    let mm = |q: f64| of(pct(&mem, q), PyValue::int);
+    let fl = |q: f64| json!(pct(&falling, q));
+    let mm = |q: f64| json!(pct(&mem, q));
     let rated = falling.len()
         + samples
             .iter()
             .filter(|x| x.mem_rate.is_some_and(|r| r >= 0.0))
             .count();
-    py::dict(vec![
-        ("schema_version", PyValue::int(SCHEMA_VERSION)),
+    dict(vec![
+        ("schema_version", Value::from(SCHEMA_VERSION)),
         ("node_id", s(node_id)),
         ("generated_utc", s(generated)),
         ("state", s("seed")),
         (
             "provenance",
-            py::dict(vec![
+            dict(vec![
                 ("source", s("mem_watchdog systemd journal (legacy)")),
-                ("resolution_s", PyValue::int(15)),
-                ("absent_fields", PyValue::List(ABSENT.iter().map(|x| s(x)).collect())),
+                ("resolution_s", Value::from(15)),
+                ("absent_fields", Value::Array(ABSENT.iter().map(|x| s(x)).collect())),
                 ("caveat", s("15s 해상도 재구성 -- 순간 최대 하강률은 과소평가되고 kill 지연은 과대평가된다. 1초 실샘플로 대체될 때까지 보수적으로만 사용한다.")),
             ]),
         ),
         (
             "samples",
-            py::dict(vec![
-                ("count", PyValue::int(samples.len() as i64)),
-                ("first_utc", samples.first().map_or(PyValue::None, |x| s(&fmt_z(x.ts)))),
-                ("last_utc", samples.last().map_or(PyValue::None, |x| s(&fmt_z(x.ts)))),
-                ("rated", PyValue::int(rated as i64)),
+            dict(vec![
+                ("count", Value::from(samples.len() as i64)),
+                ("first_utc", samples.first().map_or(Value::Null, |x| s(&fmt_z(x.ts)))),
+                ("last_utc", samples.last().map_or(Value::Null, |x| s(&fmt_z(x.ts)))),
+                ("rated", Value::from(rated as i64)),
             ]),
         ),
         (
             "descent_rate_mib_s",
-            py::dict(vec![
-                ("falling_samples", PyValue::int(falling.len() as i64)),
+            dict(vec![
+                ("falling_samples", Value::from(falling.len() as i64)),
                 ("p50", fl(0.50)),
                 ("p90", fl(0.90)),
                 ("p99", fl(0.99)),
-                ("max", of(falling.last().copied(), PyValue::Float)),
+                ("max", json!(falling.last().copied())),
             ]),
         ),
         (
             "mem_avail_mib",
-            py::dict(vec![("min", of(mem.first().copied(), PyValue::int)), ("p01", mm(0.01)), ("p50", mm(0.50)), ("max", of(mem.last().copied(), PyValue::int))]),
+            dict(vec![("min", json!(mem.first().copied())), ("p01", mm(0.01)), ("p50", mm(0.50)), ("max", json!(mem.last().copied()))]),
         ),
         (
             "kill",
-            py::dict(vec![
-                ("trips", PyValue::int(trips.len() as i64)),
-                ("threshold_mib", trips.first().and_then(|t| t.get("threshold_mib").cloned()).unwrap_or(PyValue::None)),
-                ("trip_mem_mib", PyValue::List(trips.iter().map(|t| t.get("mem_avail_mib").cloned().unwrap_or(PyValue::None)).collect())),
+            dict(vec![
+                ("trips", Value::from(trips.len() as i64)),
+                ("threshold_mib", trips.first().and_then(|t| t.get("threshold_mib").cloned()).unwrap_or(Value::Null)),
+                ("trip_mem_mib", Value::Array(trips.iter().map(|t| t.get("mem_avail_mib").cloned().unwrap_or(Value::Null)).collect())),
                 (
                     "latency_upper_bound_s",
-                    py::dict(vec![
-                        ("observed", PyValue::List(l.iter().map(|x| PyValue::Float(*x)).collect())),
-                        ("max", of(l.iter().copied().reduce(|a, b| if b > a { b } else { a }), PyValue::Float)),
+                    dict(vec![
+                        ("observed", Value::Array(l.iter().map(|x| Value::from(*x)).collect())),
+                        ("max", json!(l.iter().copied().reduce(|a, b| if b > a { b } else { a }))),
                     ]),
                 ),
             ]),
         ),
         (
             "eta_params",
-            py::dict(vec![
-                ("daemon_kill_s", PyValue::int(6)),
-                ("agent_act_s", PyValue::int(300)),
-                ("agent_notify_s", PyValue::int(900)),
-                ("eta_floor_s", PyValue::Float(6.0)),
+            dict(vec![
+                ("daemon_kill_s", Value::from(6)),
+                ("agent_act_s", Value::from(300)),
+                ("agent_notify_s", Value::from(900)),
+                ("eta_floor_s", Value::from(6.0)),
                 ("provenance", s("plan_26073109 §2.2 초기 임의값 -- Plan B 캠페인에서 실측 근거로 교체")),
             ]),
         ),
         ("counters", c.value()),
     ])
-}
-
-/// Python `"%g" % x`.
-pub fn fmt_g(x: f64) -> String {
-    if x.is_nan() {
-        return "nan".into();
-    }
-    if x.is_infinite() {
-        return if x > 0.0 { "inf".into() } else { "-inf".into() };
-    }
-    if x == 0.0 {
-        return if x.is_sign_negative() {
-            "-0".into()
-        } else {
-            "0".into()
-        };
-    }
-    let e = format!("{:.5e}", x);
-    let (mant, exp) = e.split_once('e').unwrap();
-    let exp: i32 = exp.parse().unwrap();
-    let strip = |t: &str| {
-        if t.contains('.') {
-            t.trim_end_matches('0').trim_end_matches('.').to_string()
-        } else {
-            t.to_string()
-        }
-    };
-    if (-4..6).contains(&exp) {
-        strip(&format!("{:.*}", (5 - exp) as usize, x))
-    } else {
-        format!(
-            "{}e{}{:02}",
-            strip(mant),
-            if exp < 0 { '-' } else { '+' },
-            exp.abs()
-        )
-    }
 }
 
 fn io_raise(e: std::io::Error, p: &Path) -> Raised {
@@ -601,8 +552,8 @@ pub fn write_outputs(
     journal: &str,
     samples: &[Sample],
     events: &[Event],
-    envelope: &PyValue,
-    readme: &PyValue,
+    envelope: &Value,
+    readme: &Value,
 ) -> Result<String, Raised> {
     let node_dir = join(root, node_id);
     let nd = Path::new(&node_dir);
@@ -619,8 +570,8 @@ pub fn write_outputs(
             fmt_z(x.ts),
             x.mem_avail,
             x.mem_min.map_or(String::new(), |v| v.to_string()),
-            x.dt_s.map_or(String::new(), fmt_g),
-            x.mem_rate.map_or(String::new(), fmt_g)
+            x.dt_s.map_or(String::new(), bb::significant),
+            x.mem_rate.map_or(String::new(), bb::significant)
         ));
     }
     w(seed.join("samples_15s.csv"), &csv)?;
@@ -640,7 +591,7 @@ pub fn write_outputs(
         for e in evs {
             let mut f = vec![("ts", s(&fmt_z(e.ts)))];
             f.extend(e.fields.iter().cloned());
-            text.push_str(&py::dumps_unicode(&sort_keys(&py::dict(f))));
+            text.push_str(&dumps_sorted_unicode(&dict(f)));
             text.push('\n');
         }
         use std::io::Write;
@@ -653,17 +604,13 @@ pub fn write_outputs(
     }
     w(
         seed.join("README.json"),
-        &format!("{}\n", py::dumps_pretty(&sort_keys(readme))),
+        &format!("{}\n", dumps_sorted_pretty(readme)),
     )?;
     w(
         nd.join("envelope.json"),
-        &format!("{}\n", py::dumps_pretty(&sort_keys(envelope))),
+        &format!("{}\n", dumps_sorted_pretty(envelope)),
     )?;
     Ok(node_dir)
-}
-
-fn show(v: &PyValue) -> String {
-    py::display(v)
 }
 
 fn self_test() -> i32 {
@@ -701,7 +648,7 @@ fn self_test() -> i32 {
         (
             "boot 시각=직후 라인, 근사표기",
             boots.first().is_some_and(|b| {
-                matches!(b.get("ts_approx"), Some(PyValue::Bool(true)))
+                matches!(b.get("ts_approx"), Some(Value::Bool(true)))
                     && fmt_z(b.ts).ends_with("T08:50:00Z")
             }),
         ),
@@ -716,7 +663,7 @@ fn self_test() -> i32 {
         ),
         (
             "하강률 = (11419-40104)/15",
-            rate1 == Some(round_to_places((11419.0 - 40104.0) / 15.0, 2)),
+            rate1 == Some(crate::bb::round_decimal((11419.0 - 40104.0) / 15.0, 2)),
         ),
         (
             "kill 지연 상한 12s",
@@ -825,17 +772,17 @@ fn run(p: &argp::Parsed, node_id: &str, generated: &str) -> Result<i32, Raised> 
     } else {
         0.0
     };
-    let readme = py::dict(vec![
-        ("schema_version", PyValue::int(SCHEMA_VERSION)),
+    let readme = dict(vec![
+        ("schema_version", Value::from(SCHEMA_VERSION)),
         ("node_id", s(node_id)),
         ("generated_utc", s(generated)),
         ("purpose", s("plan_26073109 Phase 0 -- 안전체계 제거 전 포락선 초기 데이터 보존")),
         ("source", s("journalctl -u easy-vllm-memwatch --no-pager -o short-iso")),
-        ("resolution_s", PyValue::int(15)),
-        ("absent_fields", PyValue::List(ABSENT.iter().map(|x| s(x)).collect())),
+        ("resolution_s", Value::from(15)),
+        ("absent_fields", Value::Array(ABSENT.iter().map(|x| s(x)).collect())),
         ("counters", c.value()),
-        ("retention", PyValue::Float(round_to_places(retention, 6))),
-        ("kill_latency_upper_bounds", PyValue::List(lat.iter().map(Latency::value).collect())),
+        ("retention", Value::from(crate::bb::round_decimal(retention, 6))),
+        ("kill_latency_upper_bounds", Value::Array(lat.iter().map(Latency::value).collect())),
         ("note", s("samples_15s.csv 는 canonical samples/ 가 아니다 -- 1초 실샘플과 혼동 금지. events/ 는 canonical 로 적재된다(실제 발생 이벤트이므로).")),
     ]);
     let root = p.text(3).unwrap_or("docs/logs");
@@ -849,7 +796,7 @@ fn run(p: &argp::Parsed, node_id: &str, generated: &str) -> Result<i32, Raised> 
         total,
         recognized,
         c.get("unmatched"),
-        format_fixed(retention, 4)
+        crate::bb::fixed(retention, 4)
     );
     println!(
         "[seed] HB {} · TRIP {} · kill_ack {} · boot {} · start {} · unit {} · TRIP-nomatch {} · 알려진무시 {}",
@@ -862,10 +809,8 @@ fn run(p: &argp::Parsed, node_id: &str, generated: &str) -> Result<i32, Raised> 
         c.get("trip_nomatch"),
         c.get("ignored_known")
     );
-    let d = py::get(&envelope, "descent_rate_mib_s")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    let g = |k: &str| py::get(&d, k).map_or("None".to_string(), show);
+    let d = &envelope["descent_rate_mib_s"];
+    let g = |k: &str| str_of(&d[k]);
     println!(
         "[seed] 하강률 MiB/s: p50={} p90={} p99={} max={} (falling {})",
         g("p50"),
@@ -874,19 +819,15 @@ fn run(p: &argp::Parsed, node_id: &str, generated: &str) -> Result<i32, Raised> 
         g("max"),
         g("falling_samples")
     );
-    let observed = py::get(&envelope, "kill")
-        .and_then(|k| py::get(k, "latency_upper_bound_s"))
-        .and_then(|l| py::get(l, "observed"))
-        .cloned()
-        .unwrap_or(PyValue::None);
-    println!("[seed] kill 지연 상한(s): {}", observed.repr());
+    let observed = &envelope["kill"]["latency_upper_bound_s"]["observed"];
+    println!("[seed] kill 지연 상한(s): {}", str_of(observed));
     let min_ret = p.float(5).unwrap_or(0.99);
     let mut failed = vec![];
     if retention < min_ret {
         failed.push(format!(
             "보존율 {} < {}",
-            format_fixed(retention, 4),
-            format_fixed(min_ret, 4)
+            crate::bb::fixed(retention, 4),
+            crate::bb::fixed(min_ret, 4)
         ));
     }
     if let Some(e) = p.int(6) {

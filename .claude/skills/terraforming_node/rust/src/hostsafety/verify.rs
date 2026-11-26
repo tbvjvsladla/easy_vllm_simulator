@@ -16,8 +16,8 @@ use super::common::{self, Assets};
 use super::host::{invoking_user, Host};
 use super::units;
 use super::clock;
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::bb::{JsonRef, OpenJson};
+use agent_runtime_support::serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -88,33 +88,28 @@ impl Tally {
 /// The carried-forward `capture_proven` of a previous `capture_verified.json` as one JSON line, or `null`. A schema-1
 /// record (no `capture_proven`, `mode == "post"` with a `verified_utc`) is converted; any read or parse failure is `null`.
 pub fn carried_proof(path: &Path) -> String {
-    fn proven(path: &Path) -> Option<PyValue> {
-        let bytes = std::fs::read(path).ok()?;
-        let text = pyjson::decode_file_text(&bytes).ok()?;
-        let PyValue::Dict(d) = pyjson::loads_text(&text).ok()? else { return None };
-        let g = |k: &str| d.get(k).map(PyValue::peel).cloned();
-        let p = match g("capture_proven") {
-            Some(v @ PyValue::Dict(_)) => Some(v),
-            _ => {
-                let post = matches!(g("mode"), Some(PyValue::Str(s)) if s.to_utf8().as_deref() == Some("post"));
-                let verified = g("verified_utc").is_some_and(|v| v.is_truthy());
-                if post && verified {
-                    let mut out = PyDict::new();
-                    for (to, from) in [("proven_utc", "verified_utc"), ("pass", "pass"), ("fail", "fail"), ("pending", "pending")] {
-                        out.set(to, g(from).unwrap_or(PyValue::None));
-                    }
-                    Some(PyValue::Dict(out))
-                } else {
-                    None
-                }
-            }
-        };
-        p.filter(PyValue::is_truthy)
+    fn proof(path: &Path) -> Option<OpenJson> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let record = OpenJson::parse(&text).ok()?;
+        let record = record.as_ref();
+        if let Some(proof) = record.get("capture_proven").filter(|value| value.is_object()) {
+            return proof.truthy().then(|| proof.to_owned());
+        }
+        let verified = record.get("verified_utc").is_some_and(JsonRef::truthy);
+        if record.get("mode").and_then(JsonRef::text).as_deref() != Some("post") || !verified {
+            return None;
+        }
+        Some(OpenJson::object([
+            ("proven_utc", "verified_utc"), ("pass", "pass"), ("fail", "fail"), ("pending", "pending"),
+        ].into_iter().map(|(to, from)| {
+            (to, record.get(from).map_or(OpenJson::Native(Value::Null), JsonRef::to_owned))
+        })))
     }
-    proven(path)
-        .and_then(|p| p.dumps_unicode().ok())
-        .and_then(|s| s.to_utf8())
-        .unwrap_or_else(|| "null".to_string())
+    match proof(path) {
+        Some(OpenJson::Native(proof)) => crate::agent_control::pyhelp::dumps_unicode(&proof),
+        Some(OpenJson::Historical(proof)) => proof.dumps_unicode().ok().and_then(|s| s.to_utf8()).unwrap_or_else(|| "null".into()),
+        None => "null".into(),
+    }
 }
 
 fn hostname() -> String {

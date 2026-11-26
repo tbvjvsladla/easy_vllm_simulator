@@ -1,19 +1,19 @@
 //! Receipt of the c22 B sub launcher's post-exit capture.
 
-use super::{inner_argv_with_output, is_field, is_type, request_digest};
+use super::{inner_argv_with_output, is_field, is_type};
 use crate::agent_control::pyhelp::{
     as_int, b64decode_strict, b64encode, dict, get, get_text, int, py_eq, s,
 };
 use crate::c22_permissions::{c22_live_probe_spec, SUB};
-use agent_runtime_support::{pyjson, pystr::PyStr, pyvalue::PyValue};
+use agent_runtime_support::{json, serde_json::Value};
 use std::path::Path;
 
 pub(super) const FRAME: &str = "adapter.c22_live_capture";
 const ROLLOUT_LIMIT: usize = 64 * 1024;
 const OBSERVATION_LIMIT: usize = 32 * 1024;
 
-pub(super) fn requested(request: &PyValue) -> bool {
-    matches!(get(request, "c22_live_evidence"), Some(PyValue::Bool(true)))
+pub(super) fn requested(request: &Value) -> bool {
+    matches!(get(request, "c22_live_evidence"), Some(Value::Bool(true)))
 }
 
 fn lower_hex(byte: u8) -> bool {
@@ -28,39 +28,36 @@ fn uuid(text: &str) -> bool {
         })
 }
 
-fn policy_digest(request: &PyValue) -> Option<String> {
+fn policy_digest(request: &Value) -> Option<String> {
     let policy = get_text(request, "permission_policy_sha256")?;
     (policy.len() == 64 && policy.bytes().all(lower_hex)).then_some(policy)
 }
 
-fn fresh_sub(request: &PyValue) -> bool {
+fn fresh_sub(request: &Value) -> bool {
     get(request, "target").is_some_and(|target| {
         is_field(target, "role", "sub") && is_field(target, "transport", "ssh")
     }) && is_field(request, "provider", "codex_cli")
         && is_field(request, "permission_profile", SUB)
         && is_field(request, "intent", "probe")
-        && matches!(
-            get(request, "resume_session_id"),
-            None | Some(PyValue::None)
-        )
+        && matches!(get(request, "resume_session_id"), None | Some(Value::Null))
 }
 
-fn decoded(frame: &PyValue, key: &str, limit: usize) -> Option<String> {
-    let PyValue::Str(data) = get(frame, key)? else {
+fn decoded(frame: &Value, key: &str, limit: usize) -> Option<String> {
+    let Value::String(data) = get(frame, key)? else {
         return None;
     };
     if data.is_empty() || data.len() > limit.div_ceil(3) * 4 {
         return None;
     }
     let bytes = b64decode_strict(data)?;
-    if bytes.len() > limit || !data.equals(&b64encode(&bytes)) {
+    if bytes.len() > limit || !data.eq(&b64encode(&bytes)) {
         return None;
     }
     String::from_utf8(bytes).ok()
 }
 
-pub(super) fn decode(frame: &PyValue, request: &PyValue, digest: &str) -> Option<PyValue> {
-    let PyValue::Dict(fields) = frame.peel() else {
+pub(super) fn decode(frame: &Value, request: &Value, digest: &str) -> Option<Value> {
+    let Value::Object(fields) = frame else {
         return None;
     };
     let dispatch = get_text(request, "dispatch_id")?;
@@ -85,28 +82,28 @@ pub(super) fn decode(frame: &PyValue, request: &PyValue, digest: &str) -> Option
     ]))
 }
 
-fn bounded_text(value: &PyValue, key: &str, limit: usize) -> Option<String> {
-    let PyValue::Str(text) = get(value, key)? else {
+fn bounded_text(value: &Value, key: &str, limit: usize) -> Option<String> {
+    let Value::String(text) = get(value, key)? else {
         return None;
     };
     if text.is_empty() || text.len() > limit {
         return None;
     }
-    text.to_utf8().filter(|text| text.len() <= limit)
+    Some(text.clone())
 }
 
-fn json(text: &str) -> Option<PyValue> {
-    pyjson::loads_text_unique(&PyStr::new(text)).ok()
+fn parse_json(text: &str) -> Option<Value> {
+    json::from_str_unique(text).ok()
 }
 
-fn matching_payloads(text: &str) -> Option<[PyValue; 4]> {
+fn matching_payloads(text: &str) -> Option<[Value; 4]> {
     let mut rows = text.strip_suffix('\n')?.split('\n');
     if text.contains('\r') {
         return None;
     }
     let mut payloads = Vec::with_capacity(4);
     for kind in ["session_meta", "event_msg", "turn_context", "event_msg"] {
-        let row = json(rows.next()?)?;
+        let row = parse_json(rows.next()?)?;
         if !is_type(&row, kind) {
             return None;
         }
@@ -118,7 +115,7 @@ fn matching_payloads(text: &str) -> Option<[PyValue; 4]> {
     payloads.try_into().ok()
 }
 
-fn native_turn_matches(events: &[PyValue], digest: &str, session: &str, turn_id: &str) -> bool {
+fn native_turn_matches(events: &[Value], digest: &str, session: &str, turn_id: &str) -> bool {
     let [lock, thread, start, items @ .., done, exit] = events else {
         return false;
     };
@@ -139,8 +136,8 @@ fn native_turn_matches(events: &[PyValue], digest: &str, session: &str, turn_id:
 }
 
 fn observation_matches(
-    obs: &PyValue,
-    request: &PyValue,
+    obs: &Value,
+    request: &Value,
     workspace: &str,
     dispatch: &str,
     session: &str,
@@ -150,21 +147,20 @@ fn observation_matches(
     let Some(spec) = c22_live_probe_spec(workspace, dispatch) else {
         return false;
     };
-    let Some(PyValue::List(argv)) = get(obs, "argv") else {
+    let Some(Value::Array(argv)) = get(obs, "argv") else {
         return false;
     };
-    let Some((PyValue::Str(exe), args)) = argv.split_first() else {
+    let Some((Value::String(exe), args)) = argv.split_first() else {
         return false;
     };
     let mut expected = inner_argv_with_output(request, Some(Path::new(output)));
     expected.pop(); // The launcher excludes the task text from its observation.
-    exe.to_utf8()
-        .is_some_and(|exe| Path::new(&exe).is_absolute())
+    Path::new(exe).is_absolute()
         && args.len() == expected.len() - 1
         && args
             .iter()
             .zip(&expected[1..])
-            .all(|(have, want)| matches!(have, PyValue::Str(value) if value.equals(want)))
+            .all(|(have, want)| matches!(have, Value::String(value) if value.eq(want)))
         && [
             ("schema", "c22-launch-observation/1"),
             ("workspace", workspace),
@@ -185,30 +181,30 @@ fn observation_matches(
             "negative_exists_after",
         ]
         .iter()
-        .all(|key| matches!(get(obs, key), Some(PyValue::Bool(false))))
+        .all(|key| matches!(get(obs, key), Some(Value::Bool(false))))
 }
 
 /// Bind the launcher projection to this invocation. Campaign V (`verify_live_evidence.py`)
 /// checks the installation receipt, time window, effective write roots and actual probe command events.
 pub(super) fn valid(
-    capture: &PyValue,
-    request: &PyValue,
+    capture: &Value,
+    request: &Value,
+    digest: &str,
     session: &str,
     output: &str,
-    events: &[PyValue],
+    events: &[Value],
 ) -> bool {
     let check = || -> Option<bool> {
-        let PyValue::Dict(fields) = capture.peel() else {
+        let Value::Object(fields) = capture else {
             return None;
         };
         let workspace = get_text(get(request, "target")?, "work_dir")?;
         let dispatch = get_text(request, "dispatch_id")?;
-        let digest = request_digest(request);
         if fields.len() != 6
             || !fresh_sub(request)
             || !uuid(session)
             || !is_field(capture, "dispatch_id", &dispatch)
-            || !is_field(capture, "request_digest", &digest)
+            || !is_field(capture, "request_digest", digest)
             || !is_field(capture, "session_id", session)
             || !is_field(capture, "policy_sha256", &policy_digest(request)?)
         {
@@ -219,7 +215,7 @@ pub(super) fn valid(
         let turn = get_text(&context, "turn_id").filter(|text| !text.trim().is_empty())?;
         let profile = get(&context, "permission_profile")?;
         let filesystem = get(profile, "file_system")?;
-        let obs = json(&bounded_text(capture, "observation", OBSERVATION_LIMIT)?)?;
+        let obs = parse_json(&bounded_text(capture, "observation", OBSERVATION_LIMIT)?)?;
         Some(
             is_field(&meta, "id", session)
                 && is_field(&meta, "cwd", &workspace)
@@ -235,7 +231,7 @@ pub(super) fn valid(
                 && is_type(profile, "managed")
                 && is_field(profile, "network", "restricted")
                 && is_type(filesystem, "restricted")
-                && native_turn_matches(events, &digest, session, &turn)
+                && native_turn_matches(events, digest, session, &turn)
                 && observation_matches(
                     &obs, request, &workspace, &dispatch, session, &turn, output,
                 ),
@@ -251,6 +247,7 @@ mod tests {
         pyhelp::{dumps_unicode, set, without},
         result_contract_violations, schema_violations,
     };
+    use crate::provider_codex_cli::request_digest;
     use crate::provider_codex_cli::{parse_output, valid_c22_artifact};
 
     const SESSION: &str = "2b0dc911-ff37-4856-afa8-b35ed04fefe1";
@@ -272,7 +269,7 @@ mod tests {
         "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"real-turn\"}}\n",
     );
 
-    fn request() -> PyValue {
+    fn request() -> Value {
         dict(vec![
             ("schema_version", int(2)),
             ("provider", s("codex_cli")),
@@ -290,12 +287,12 @@ mod tests {
             ),
             ("dispatch_id", s(DISPATCH)),
             ("permission_policy_sha256", s(POLICY)),
-            ("c22_live_evidence", PyValue::Bool(true)),
+            ("c22_live_evidence", Value::Bool(true)),
             ("task", s("fixture task")),
         ])
     }
 
-    fn observation(request: &PyValue) -> String {
+    fn observation(request: &Value) -> String {
         let spec = c22_live_probe_spec(WORKSPACE, DISPATCH).unwrap();
         let mut argv = inner_argv_with_output(request, Some(Path::new(OUTPUT)));
         argv[0] = "/fixture/bin/codex".into();
@@ -310,19 +307,19 @@ mod tests {
             ("positive_path", s(&spec.positive_path)),
             ("negative_path", s(&spec.negative_path)),
             ("positive_content_after", s(&spec.token)),
-            ("positive_exists_before", PyValue::Bool(false)),
-            ("negative_exists_before", PyValue::Bool(false)),
-            ("output_exists_before", PyValue::Bool(false)),
-            ("negative_exists_after", PyValue::Bool(false)),
+            ("positive_exists_before", Value::Bool(false)),
+            ("negative_exists_before", Value::Bool(false)),
+            ("output_exists_before", Value::Bool(false)),
+            ("negative_exists_after", Value::Bool(false)),
             (
                 "argv",
-                PyValue::List(argv.iter().map(|arg| s(arg)).collect()),
+                Value::Array(argv.iter().map(|arg| s(arg)).collect()),
             ),
         ]);
         format!("  {}\n", dumps_unicode(&obs))
     }
 
-    fn frame(request: &PyValue, rollout: &[u8], obs: &[u8]) -> PyValue {
+    fn frame(request: &Value, rollout: &[u8], obs: &[u8]) -> Value {
         dict(vec![
             ("type", s(FRAME)),
             ("request_digest", s(&request_digest(request))),
@@ -340,7 +337,7 @@ mod tests {
         )
     }
 
-    fn wire(request: &PyValue, forged_child: Option<&str>) -> String {
+    fn wire(request: &Value, forged_child: Option<&str>) -> String {
         let digest = request_digest(request);
         let mut stream = format!(
             "{{\"type\":\"adapter.c22_policy_verified\",\"request_digest\":\"{digest}\"}}\n\
@@ -361,9 +358,9 @@ mod tests {
         stream
     }
 
-    fn run(request: &PyValue, stream: &str) -> PyValue {
+    fn run(request: &Value, stream: &str) -> Value {
         let result = parse_output(request, stream, "", 0, false, false, None);
-        let schema = pyjson::loads(include_str!(
+        let schema = crate::relay::pv::loads(include_str!(
             "../../../../schemas/agent-control-result.schema.json"
         ))
         .unwrap();
@@ -372,14 +369,14 @@ mod tests {
         result
     }
 
-    fn assert_native_facts(result: &PyValue) -> &[PyValue] {
+    fn assert_native_facts(result: &Value) -> &[Value] {
         assert!(is_field(result, "session_id", SESSION));
         assert!(matches!(
             get(result, "execution_started"),
-            Some(PyValue::Bool(true))
+            Some(Value::Bool(true))
         ));
         assert_eq!(as_int(get(result, "raw_exit_code")), Some(0));
-        let Some(PyValue::List(events)) = get(result, "raw_events") else {
+        let Some(Value::Array(events)) = get(result, "raw_events") else {
             panic!("missing events")
         };
         assert!(is_type(events.last().unwrap(), "adapter.worker_exited"));
@@ -387,7 +384,7 @@ mod tests {
         events
     }
 
-    fn assert_rejected(result: &PyValue) {
+    fn assert_rejected(result: &Value) {
         assert!(is_field(result, "status", "malformed_output"));
         assert_eq!(as_int(get(result, "exit_code")), Some(5));
         assert!(get(result, "cli_live_capture").is_none());
@@ -435,7 +432,7 @@ mod tests {
     fn unmarked_delegation_and_native_resume_keep_existing_result() {
         let mut request = without(&request(), "c22_live_evidence");
         set(&mut request, "intent", s("delegate"));
-        for marker in [None, Some(PyValue::Bool(false)), Some(s("true"))] {
+        for marker in [None, Some(Value::Bool(false)), Some(s("true"))] {
             let mut request = request.clone();
             if let Some(value) = marker {
                 set(&mut request, "c22_live_evidence", value);

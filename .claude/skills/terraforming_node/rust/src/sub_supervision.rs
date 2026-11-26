@@ -11,7 +11,6 @@
 use crate::agent_control::{load_schema, schema_violations};
 use crate::relay::core::task_report_schema;
 use agent_runtime_support::json;
-use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::{self, Map, Value};
 use agent_runtime_support::yaml;
 use role_contract::load::load_yaml_path;
@@ -124,7 +123,7 @@ pub fn verify_main(argv: &[String]) -> i32 {
             return 2;
         }
     };
-    let violations = schema_violations(&PyValue::from(report), &schema, "$");
+    let violations = schema_violations(report, &schema, "$");
     if !violations.is_empty() {
         for line in &violations {
             eprintln!("[verify-sub-assembly] 리포트가 task-report 스키마에 맞지 않는다 — {line}");

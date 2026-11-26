@@ -229,7 +229,7 @@ fn renew_or_end(cfg: &Cfg, label: Option<&str>, env: &mut dyn Env) -> Option<i32
 /// A missing or unreadable declaration pins nothing (the loop then renews without an expectation).
 fn pin_label(node_dir: &str) -> Option<String> {
     let cur = blackbox_session::read_budget(node_dir).ok().flatten()?;
-    cur.get("label").map(crate::bb::s).filter(|l| !l.is_empty())
+    cur.get("label")?.as_str().filter(|label| !label.is_empty()).map(str::to_owned)
 }
 
 /// The loop proper. Returns the exit code.

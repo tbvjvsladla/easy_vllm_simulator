@@ -144,7 +144,7 @@ pub fn run() -> i32 {
         let (result, call) = fx.invoke(&mut c, "opt-in", &events, 0, None, Capture::Value(true), None);
         let fmt = call.argv.iter().position(|a| a == "--output-format").map(|i| call.argv[i + 1].clone());
         c.ck("opt-in: raw_events exact · output = terminal result · completed",
-             pv::eq(g(&result, "raw_events"), &V::List(events.clone()))
+             pv::eq(g(&result, "raw_events"), &V::Array(events.clone()))
                  && py_str(g(&result, "output")) == py_str(g(&final_, "result"))
                  && py_str(g(&result, "status")) == "completed",
              || dumps(&result));
@@ -167,11 +167,11 @@ pub fn run() -> i32 {
             pv::update(&mut terminal, &j(changes));
             let (result, _) = fx.invoke(&mut c, changes, &[use_.clone(), receipt.clone(), terminal.clone()], rc, None,
                                         Capture::Value(true), None);
-            let last = pv::items(g(&result, "raw_events")).last().cloned().unwrap_or(V::None);
+            let last = pv::items(g(&result, "raw_events")).last().cloned().unwrap_or(V::Null);
             c.ck(&format!("{changes}: execution_failed · {reason} · budget {budget:?} · session kept · last event"),
                  py_str(g(&result, "status")) == "execution_failed"
                      && reasons(&result).iter().any(|r| r == reason)
-                     && pv::eq(g(&result, "budget_outcome"), &budget.map_or(V::None, s))
+                     && pv::eq(g(&result, "budget_outcome"), &budget.map_or(V::Null, s))
                      && py_str(g(&result, "session_id")) == "fixture-session"
                      && pv::eq(&last, &terminal),
                  || dumps(&result));
@@ -190,7 +190,7 @@ pub fn run() -> i32 {
             format!("[]\n{good}"),
             format!("{{}}\n{good}"),
             String::new(),
-            dumps(&V::List(vec![use_.clone(), receipt.clone(), final_.clone()])),
+            dumps(&V::Array(vec![use_.clone(), receipt.clone(), final_.clone()])),
         ];
         for raw in &variants {
             let label: String = raw.chars().take(60).collect::<String>().replace('\n', "\\n");
@@ -210,7 +210,7 @@ pub fn run() -> i32 {
         c.ck("timeout: status · external_interruption · partial events · output None",
              py_str(g(&result, "status")) == "timeout"
                  && py_str(g(&result, "budget_outcome")) == "external_interruption"
-                 && pv::eq(g(&result, "raw_events"), &V::List(vec![use_.clone(), receipt.clone()]))
+                 && pv::eq(g(&result, "raw_events"), &V::Array(vec![use_.clone(), receipt.clone()]))
                  && pv::is_none(g(&result, "output")),
              || dumps(&result));
     }
@@ -283,11 +283,11 @@ pub fn run() -> i32 {
             .output()
             .expect("agent_control.sh");
         let stdout = String::from_utf8_lossy(&done.stdout).into_owned();
-        let result = pv::loads(&stdout).unwrap_or(V::None);
-        let durable = pv::load_file(&outcome).unwrap_or(V::None);
+        let result = pv::loads(&stdout).unwrap_or(V::Null);
+        let durable = pv::load_file(&outcome).unwrap_or(V::Null);
         c.ck("agent_control.sh invoke rc 0 · raw_events exact · durable outcome = result · dispatch id",
              done.status.code() == Some(0)
-                 && pv::eq(g(&result, "raw_events"), &V::List(events))
+                 && pv::eq(g(&result, "raw_events"), &V::Array(events))
                  && py_str(g(&durable, "dispatch_id")) == "fixture-dispatch"
                  && pv::eq(g(&durable, "result"), &result),
              || format!("rc={:?} stderr={}", done.status.code(), String::from_utf8_lossy(&done.stderr)));

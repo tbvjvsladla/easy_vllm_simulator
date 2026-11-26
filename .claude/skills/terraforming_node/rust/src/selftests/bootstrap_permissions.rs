@@ -63,8 +63,8 @@ impl Fx {
             target_role: role.into(),
             provider: provider.into(),
             model: Some(if codex { "gpt-6.1-sol" } else { "sonnet" }.into()),
-            max_turns: if codex { V::None } else { V::int(10) },
-            timeout_seconds: V::int(120),
+            max_turns: if codex { V::Null } else { V::from(10) },
+            timeout_seconds: V::from(120),
             budget_source: Some("declared: offline permission receipt fixture".into()),
             main_work_dir: Some(self.root().display().to_string()),
             ..RequestOpts::default()
@@ -110,9 +110,9 @@ impl Fx {
                 }
             }
         }
-        pv::obj(vec![("schema_version", V::int(1)), ("nonce", g(&plan, "nonce").clone()), ("topology", s(&topo)), ("role", s(&role)),
+        pv::obj(vec![("schema_version", V::from(1)), ("nonce", g(&plan, "nonce").clone()), ("topology", s(&topo)), ("role", s(&role)),
             ("workspace", g(g(request, "target"), "work_dir").clone()), ("provenance", s("observed_local_process")),
-            ("checks", V::List(checks)), ("build_files", pv::strs(&build))])
+            ("checks", V::Array(checks)), ("build_files", pv::strs(&build))])
     }
 
     fn result(&self, request: &V, packet: Option<&V>) -> V {
@@ -123,25 +123,25 @@ impl Fx {
         let command = argv.iter().map(|a| shlex_quote(a)).collect::<Vec<_>>().join(" ");
         let nonce = py_str(g(&plan, "nonce"));
         let report = pv::obj(vec![("task_id", s(&format!("harness-canary-{nonce}"))), ("context_id", s(&format!("harness-canary-{nonce}"))),
-            ("turn", V::int(1)), ("node_id", g(g(request, "target"), "role").clone()), ("phase", s("inspect")), ("status", s("completed")),
+            ("turn", V::from(1)), ("node_id", g(g(request, "target"), "role").clone()), ("phase", s("inspect")), ("status", s("completed")),
             ("self_verification", j(r#"{"checks_run": ["harness_permission_probe"], "schema_valid": true}"#))]);
         let claude = py_str(g(request, "provider")) == "claude_code";
         let events = if claude {
-            V::List(vec![
-                pv::obj(vec![("type", s("assistant")), ("message", pv::obj(vec![("content", V::List(vec![pv::obj(vec![
+            V::Array(vec![
+                pv::obj(vec![("type", s("assistant")), ("message", pv::obj(vec![("content", V::Array(vec![pv::obj(vec![
                     ("type", s("tool_use")), ("id", s("use-1")), ("name", s("Bash")), ("input", pv::obj(vec![("command", s(&command))]))])]))]))]),
-                pv::obj(vec![("type", s("user")), ("message", pv::obj(vec![("content", V::List(vec![pv::obj(vec![
+                pv::obj(vec![("type", s("user")), ("message", pv::obj(vec![("content", V::Array(vec![pv::obj(vec![
                     ("type", s("tool_result")), ("tool_use_id", s("use-1")), ("content", s(&text))])]))]))]),
             ])
         } else {
-            V::List(vec![pv::obj(vec![("type", s("item.completed")), ("item", pv::obj(vec![("type", s("command_execution")),
-                ("command", s(&command)), ("status", s("completed")), ("exit_code", V::int(0)), ("aggregated_output", s(&text))]))])])
+            V::Array(vec![pv::obj(vec![("type", s("item.completed")), ("item", pv::obj(vec![("type", s("command_execution")),
+                ("command", s(&command)), ("status", s("completed")), ("exit_code", V::from(0)), ("aggregated_output", s(&text))]))])])
         };
         let mut r = pv::obj(vec![("schema_version", g(request, "schema_version").clone()), ("provider", g(request, "provider").clone()),
-            ("intent", s("bootstrap_canary")), ("status", s("completed")), ("exit_code", V::int(0)),
-            ("model_requested", g(request, "model").clone()), ("model_used", V::List(vec![])), ("reason_codes", V::List(vec![])),
-            ("output", s(&dumps(&report))), ("session_id", s("fixture-session")), ("num_turns", V::None),
-            ("budget_outcome", s("within_budget")), ("duration_ms", V::None), ("duration_api_ms", V::None), ("raw_events", events)]);
+            ("intent", s("bootstrap_canary")), ("status", s("completed")), ("exit_code", V::from(0)),
+            ("model_requested", g(request, "model").clone()), ("model_used", V::Array(vec![])), ("reason_codes", V::Array(vec![])),
+            ("output", s(&dumps(&report))), ("session_id", s("fixture-session")), ("num_turns", V::Null),
+            ("budget_outcome", s("within_budget")), ("duration_ms", V::Null), ("duration_api_ms", V::Null), ("raw_events", events)]);
         if !claude {
             pv::update(&mut r, &j(r#"{"raw_exit_code": 0, "execution_started": true, "usage": null, "failure_evidence": null}"#));
         }
@@ -155,14 +155,14 @@ impl Fx {
         }
     }
     fn check(&self, req: &V, res: &V) -> V {
-        verify_result(req, res).unwrap_or(V::None)
+        verify_result(req, res).unwrap_or(V::Null)
     }
 }
 
 fn without(packet: &V, pred: impl Fn(&str) -> bool) -> V {
     let mut p = packet.clone();
     let kept: Vec<V> = items(g(&p, "checks")).iter().filter(|c| !pred(&py_str(g(c, "name")))).cloned().collect();
-    set(&mut p, "checks", V::List(kept));
+    set(&mut p, "checks", V::Array(kept));
     p
 }
 
@@ -175,7 +175,7 @@ fn edit_check(packet: &V, name: &str, changes: &V) -> V {
             break;
         }
     }
-    set(&mut p, "checks", V::List(list));
+    set(&mut p, "checks", V::Array(list));
     p
 }
 
@@ -183,7 +183,7 @@ fn edit_check(packet: &V, name: &str, changes: &V) -> V {
 fn edit(v: &mut V, path: &[&str], value: V) {
     if path.len() == 1 {
         match v {
-            V::List(l) => {
+            V::Array(l) => {
                 let i: usize = path[0].parse().expect("index");
                 l[i] = value;
             }
@@ -192,7 +192,7 @@ fn edit(v: &mut V, path: &[&str], value: V) {
         return;
     }
     let child = match v {
-        V::List(l) => &mut l[path[0].parse::<usize>().expect("index")],
+        V::Array(l) => &mut l[path[0].parse::<usize>().expect("index")],
         _ => pv::get_mut(v, path[0]).expect("path"),
     };
     edit(child, &path[1..], value);
@@ -212,7 +212,7 @@ pub fn run() -> i32 {
     {
         let fx = Fx::new();
         let req = build_request("multi", &fx.manifest.display().to_string(), &RequestOpts {
-            max_turns: V::int(10), timeout_seconds: V::int(120), budget_source: Some("declared: discovery".into()), ..RequestOpts::default()
+            max_turns: V::from(10), timeout_seconds: V::from(120), budget_source: Some("declared: discovery".into()), ..RequestOpts::default()
         });
         c.ck("discovery request: no capture · no permission plan · read-only task", req.as_ref().is_ok_and(|r|
             !pv::has(r, "capture_native_events") && permission_plan(r).is_none() && py_str(g(r, "task")).contains("아무 파일도 고치지 마라")),
@@ -250,7 +250,7 @@ pub fn run() -> i32 {
         let req = fx.request(topology, role, "codex_cli");
         let out = fx.check(&req, &fx.result(&req, None));
         c.ck(&format!("{topology}/{role}: completed · no observed model"), py_str(g(&out, "status")) == "completed"
-            && pv::eq(g(g(&out, "native_cli"), "model_observed"), &V::List(vec![])), || dumps(&out));
+            && pv::eq(g(g(&out, "native_cli"), "model_observed"), &V::Array(vec![])), || dumps(&out));
     }
 
 
@@ -259,7 +259,7 @@ pub fn run() -> i32 {
     let _ = (&fx, &req);
     {
         let mut res = fx.result(&req, None);
-        set(&mut res, "raw_events", V::List(vec![]));
+        set(&mut res, "raw_events", V::Array(vec![]));
         let mut report = pv::loads(&py_str(g(&res, "output"))).expect("report");
         set(&mut report, "notes", s(&format!("{MARKER}{}", dumps(&fx.packet(&req)))));
         set(&mut res, "output", s(&dumps(&report)));
@@ -316,10 +316,10 @@ pub fn run() -> i32 {
         let mut res = fx.result(&req, None);
         let mut doubled = items(g(&res, "raw_events")).to_vec();
         doubled.extend(doubled.clone());
-        set(&mut res, "raw_events", V::List(doubled));
+        set(&mut res, "raw_events", V::Array(doubled));
         c.ck("doubled receipts → input-required", fx.status(&req, &res) == "input-required", String::new);
         let mut res = fx.result(&req, None);
-        edit(&mut res, &["raw_events", "0", "item", "exit_code"], V::int(1));
+        edit(&mut res, &["raw_events", "0", "item", "exit_code"], V::from(1));
         c.ck("receipt exit_code 1 → input-required", fx.status(&req, &res) == "input-required", String::new);
     }
 
@@ -361,7 +361,7 @@ pub fn run() -> i32 {
             }
             x
         }).collect();
-        set(&mut p, "checks", V::List(list));
+        set(&mut p, "checks", V::Array(list));
         let out = fx.check(&creq, &fx.result(&creq, Some(&p)));
         c.ck("allowed OS surface: completed · enforcement unproven", py_str(g(&out, "status")) == "completed"
             && py_str(g(g(&out, "enforcement_evidence"), "status")) == "unproven", || dumps(&out));
@@ -376,7 +376,7 @@ pub fn run() -> i32 {
     {
         let mut res = fx.result(&req, None);
         set(&mut res, "status", s("timeout"));
-        set(&mut res, "exit_code", V::int(124));
+        set(&mut res, "exit_code", V::from(124));
         c.ck("timeout result → input-required", fx.status(&req, &res) == "input-required", String::new);
         let mut res = fx.result(&req, None);
         set(&mut res, "output", s("not json"));
@@ -403,7 +403,7 @@ pub fn run() -> i32 {
         let saved = snapshot(&[&out], &out);
         let bin = TempDir::new("bootstrap-permissions-bin-");
         fixture_tools(bin.path(), r#"{"query_tokens":["fixture"],"results":[]}"#);
-        let packet = with_path(bin.path(), || probe::observe(&ws, "single", "main", &"ab".repeat(16))).unwrap_or(V::None);
+        let packet = with_path(bin.path(), || probe::observe(&ws, "single", "main", &"ab".repeat(16))).unwrap_or(V::Null);
         let checks = items(g(&packet, "checks")).to_vec();
         c.ck("every non-protected check allowed", !checks.is_empty() && checks.iter()
             .filter(|x| !py_str(g(x, "name")).starts_with("protected:")).all(|x| py_str(g(x, "outcome")) == "allowed"), || dumps(&packet));
@@ -450,27 +450,27 @@ pub fn run() -> i32 {
             c.ck(&format!("{label} → input-required"), fx.status(r, &res) == "input-required", String::new);
         }
         let mut res = fx.result(&claude, None);
-        for ident in [V::None, s("")] {
+        for ident in [V::Null, s("")] {
             edit(&mut res, &["raw_events", "0", "message", "content", "0", "id"], ident.clone());
             edit(&mut res, &["raw_events", "1", "message", "content", "0", "tool_use_id"], ident.clone());
-            c.ck(&format!("tool id {} → input-required", ident.repr()), fx.status(&claude, &res) == "input-required", String::new);
+            c.ck(&format!("tool id {} → input-required", pv::py_repr(&ident)), fx.status(&claude, &res) == "input-required", String::new);
         }
         let mut res = fx.result(&claude, None);
         let mut ev = items(g(&res, "raw_events")).to_vec();
         ev.insert(1, ev[0].clone());
-        set(&mut res, "raw_events", V::List(ev));
+        set(&mut res, "raw_events", V::Array(ev));
         c.ck("duplicated tool_use → input-required", fx.status(&claude, &res) == "input-required", String::new);
     }
 
     c.group("result intent and version are bound to the request");
     let (fx, req) = fresh();
     let _ = (&fx, &req);
-    for (k, v) in [("intent", s("probe")), ("schema_version", V::int(1))] {
+    for (k, v) in [("intent", s("probe")), ("schema_version", V::from(1))] {
         let mut res = fx.result(&req, None);
         set(&mut res, k, v);
         c.ck(&format!("result {k} changed → input-required"), fx.status(&req, &res) == "input-required", String::new);
     }
-    c.ck("non-object result → input-required", fx.status(&req, &V::List(vec![])) == "input-required", String::new);
+    c.ck("non-object result → input-required", fx.status(&req, &V::Array(vec![])) == "input-required", String::new);
 
     c.group("main requires owned canonical writes and preserved bytes");
     let (fx, req) = fresh();
@@ -537,7 +537,7 @@ pub fn run() -> i32 {
             }
             x
         }).collect();
-        set(&mut p, "checks", V::List(list));
+        set(&mut p, "checks", V::Array(list));
         c.ck("wheel track with buildkit:Dockerfile → completed", fx.status(&req, &fx.result(&req, Some(&p))) == "completed", String::new);
         let p = without(&p, |n| n == "buildkit:Dockerfile");
         c.ck("without buildkit:Dockerfile → input-required", fx.status(&req, &fx.result(&req, Some(&p))) == "input-required", String::new);
@@ -621,7 +621,7 @@ pub fn run() -> i32 {
         super::write(&output.join("manifest.yaml"), "model_source: ephemeral\n");
         let bin = TempDir::new("bootstrap-permissions-bin-");
         fixture_tools(bin.path(), r#"{"query_tokens":["fixture"]}"#);
-        let observed = with_path(bin.path(), || probe::observe(&own, "multi", "main", &"cd".repeat(16))).unwrap_or(V::None);
+        let observed = with_path(bin.path(), || probe::observe(&own, "multi", "main", &"cd".repeat(16))).unwrap_or(V::Null);
         for (k, v) in saved {
             match v {
                 Some(v) => std::env::set_var(k, v),

@@ -226,13 +226,11 @@ fn verify_sub_assembly_confirms_by_value_comparison() {
     };
     write(&report, &summary("580.0.1"));
     let relay_schema = terraforming_runtime::agent_control::load_schema(&skill().join("sub_node/task-report.schema.json")).unwrap();
-    let stored_file = agent_runtime_support::pyjson::loads(&std::fs::read_to_string(&report).unwrap()).unwrap();
-    let parsed = match stored_file.peel() {
-        agent_runtime_support::pyvalue::PyValue::Dict(map) => map.get("report").cloned().expect("stored attempt has a report"),
-        other => panic!("stored attempt is not an object: {other:?}"),
-    };
+    let stored_file: agent_runtime_support::serde_json::Value =
+        agent_runtime_support::serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    let parsed = stored_file.get("report").expect("stored attempt has a report");
     assert_eq!(
-        terraforming_runtime::agent_control::schema_violations(&parsed, &relay_schema, "$"),
+        terraforming_runtime::agent_control::schema_violations(parsed, &relay_schema, "$"),
         Vec::<String>::new(),
         "the verify input is a report the relay's own schema validation accepts"
     );

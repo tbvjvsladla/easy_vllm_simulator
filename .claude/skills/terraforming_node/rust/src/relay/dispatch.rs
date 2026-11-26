@@ -3,6 +3,7 @@
 use super::cli::Args;
 use super::core::*;
 use super::pv::{self, eq, g, has, is, is_any, items, ne, obj, py_str, s, set, truthy, V};
+use super::stored::{StoredJson, CONTROLS, ECHO, INFLIGHT_SCOPE, REPORT_ECHO, REQUEST_CONTROLS};
 use crate::sysexit::{Exit, Res};
 use std::path::Path;
 
@@ -30,8 +31,8 @@ pub fn restore_runner_efforts(a: &mut Args, doc: &mut V) -> Res<()> {
     if a.runners.as_deref().is_some_and(|r| !r.is_empty()) {
         let mut kept = pv::empty();
         for (k, v) in pv::entries(&values) {
-            if names.contains(&k) {
-                set(&mut kept, &k, v.clone());
+            if names.contains(k) {
+                set(&mut kept, k, v.clone());
             }
         }
         values = kept;
@@ -60,7 +61,8 @@ pub fn restore_runner_efforts(a: &mut Args, doc: &mut V) -> Res<()> {
     Ok(())
 }
 
-pub fn build_request(a_repo: &str, topology: &str, manifest: &str, task: &str, bud: &V, o: &BuildOpts) -> Res<V> {
+pub fn build_request(a_repo: &str, topology: &str, manifest: &str, task: &str, bud: &V, o: &BuildOpts) -> Res<StoredJson> {
+    o.control_variables.require_fresh_controls()?;
     let opts = crate::bootstrap_canary::RequestOpts {
         max_turns: g(bud, "max_turns").clone(),
         timeout_seconds: g(bud, "timeout_seconds").clone(),
@@ -73,10 +75,10 @@ pub fn build_request(a_repo: &str, topology: &str, manifest: &str, task: &str, b
         reasoning_effort: o.reasoning_effort.clone(),
         ..Default::default()
     };
-    let mut base = crate::bootstrap_canary::build_request(topology, manifest, &opts)?;
+    let mut base = StoredJson::from(crate::bootstrap_canary::build_request(topology, manifest, &opts)?);
     let allocated = g(bud, "max_turns").clone();
     set(&mut base, "intent", s("delegate"));
-    let camp_block = campaign_control_block(o.campaign_id.as_deref(), &o.control_variables);
+    let camp_block = campaign_control_block_exact(o.campaign_id.as_deref(), &o.control_variables);
     let slice_block = campaign_slice_block(a_repo, topology, o.campaign_id.as_deref(), o.delegated_node.as_deref())?;
     let body = match o.context_id.as_deref().filter(|c| !c.is_empty()) {
         Some(ctx) => {
@@ -88,8 +90,8 @@ pub fn build_request(a_repo: &str, topology: &str, manifest: &str, task: &str, b
     if let Some(c) = o.campaign_id.as_deref().filter(|c| !c.is_empty()) {
         set(&mut base, "campaign_id", s(c));
     }
-    if truthy(&o.control_variables) {
-        set(&mut base, "control_variables", o.control_variables.clone());
+    if o.control_variables.truthy() {
+        base.set_controls(&o.control_variables);
     }
     set(&mut base, "capabilities", pv::strs(&DEFAULT_CAPABILITIES.iter().map(|x| x.to_string()).collect::<Vec<_>>()));
     // decision 27b: an evidence delegation carries these to the request as given; agent_control validates them
@@ -120,7 +122,7 @@ pub struct BuildOpts {
     pub attempt: i64,
     pub model: Option<String>,
     pub campaign_id: Option<String>,
-    pub control_variables: V,
+    pub control_variables: StoredJson,
     pub backend: Option<String>,
     pub delegated_node: Option<String>,
     pub provider: String,
@@ -131,68 +133,59 @@ pub struct BuildOpts {
     pub allowed_commands: Vec<String>,
 }
 
-pub fn resolve_campaign_axis(a: &Args) -> Res<(Option<String>, V)> {
+pub fn resolve_campaign_axis(a: &Args) -> Res<(Option<String>, StoredJson)> {
     if let Some(h) = super::selftest::hook_campaign_axis() {
-        return Ok(h);
+        return Ok((h.0, h.1.into()));
     }
     if a.no_campaign {
-        return Ok((None, V::None));
+        return Ok((None, StoredJson::default()));
     }
     let camp = match a.campaign_id.clone().filter(|c| !c.is_empty()) {
         Some(c) => c,
         None => match active_campaign_id(&a.repo_root) {
             Ok(c) => c,
-            Err(_) => return Ok((None, V::None)),
+            Err(_) => return Ok((None, StoredJson::default())),
         },
     };
     if camp.is_empty() || camp == "_bootstrap" {
-        return Ok((None, V::None));
+        return Ok((None, StoredJson::default()));
     }
     let decl_path = Path::new(&a.repo_root).join("campaigns").join(&camp).join("campaign.yaml");
-    if !decl_path.is_file() {
-        return Ok((Some(camp), V::None));
-    }
-    let Ok(decl) = pv::load_file(&decl_path) else { return Ok((Some(camp), V::None)) };
-    let revs = g(&decl, "revisions");
-    let mut cur = if pv::is_list(revs) && !items(revs).is_empty() { g(items(revs).last().unwrap(), "values").clone() } else { V::None };
-    if !truthy(&cur) {
-        cur = g(&decl, "control_variables").clone();
-    }
-    let mut control = pv::empty();
-    for (k, v) in pv::entries(&cur) {
-        if !k.starts_with('_') && !pv::is_dict(v) && !pv::is_list(v) {
-            set(&mut control, &k, v.clone());
+    let Ok(text) = pv::load_text(&decl_path) else { return Ok((Some(camp), StoredJson::default())) };
+    let declaration = match StoredJson::read_campaign(&text, true) {
+        Ok(declaration) => declaration,
+        Err(crate::agent_control::pyhelp::WireReadError::Syntax(_)) => {
+            return Ok((Some(camp), StoredJson::default()));
         }
-    }
-    Ok((Some(camp), if truthy(&control) { control } else { V::None }))
+        Err(error) => return Err(Exit::msg(format!("[relay] STOP: campaign declaration cannot retain exact controls: {error}"))),
+    };
+    let revisions = items(g(&declaration, "revisions"));
+    let current = revisions.len().checked_sub(1)
+        .map(|index| declaration.subtree(&format!("/revisions/{index}/values")))
+        .filter(StoredJson::truthy)
+        .unwrap_or_else(|| declaration.subtree(CONTROLS));
+    Ok((Some(camp), current.campaign_axis()))
 }
 
-pub fn require_official_axis_revision(repo_root: &str, campaign_id: &str, old_axis: &V, new_axis: &V) -> Res<()> {
+pub fn require_official_axis_revision(repo_root: &str, campaign_id: &str, old_axis: &StoredJson, new_axis: &StoredJson) -> Res<()> {
     let ok = (|| -> Option<()> {
         let path = Path::new(repo_root).join("campaigns").join(campaign_id).join("campaign.yaml");
-        let declaration = pv::loads(&std::fs::read_to_string(path).ok()?).ok()?;
+        let declaration = StoredJson::read_campaign(&std::fs::read_to_string(path).ok()?, true).ok()?;
         let revisions = g(&declaration, "revisions");
+        let values = |index| declaration.subtree(&format!("/revisions/{index}/values"));
         if !is(g(&declaration, "id"), campaign_id)
             || !pv::is_dict(old_axis)
-            || !truthy(old_axis)
+            || !old_axis.truthy()
             || !pv::is_list(revisions)
             || items(revisions).len() < 2
             || !pv::is_dict(g(&declaration, "control_variables"))
-            || ne(g(&items(revisions)[0], "values"), g(&declaration, "control_variables"))
+            || !values(0).equals(&declaration.subtree(CONTROLS))
         {
             return None;
         }
-        let axis = |values: &V| -> Option<V> {
-            if !pv::is_dict(values) {
-                return None;
-            }
-            let mut d = pv::empty();
-            for (k, v) in pv::entries(values) {
-                if !k.starts_with('_') && !pv::is_dict(v) && !pv::is_list(v) {
-                    set(&mut d, &k, v.clone());
-                }
-            }
-            Some(d)
+        let axis = |index| -> Option<StoredJson> {
+            let values = values(index);
+            pv::is_dict(&values).then(|| values.campaign_axis())
         };
         for (i, revision) in items(revisions).iter().enumerate() {
             if !pv::is_dict(revision) || !pv::is_int(g(revision, "rev")) || !eq(g(revision, "rev"), &pv::i(i as i64)) {
@@ -207,12 +200,12 @@ pub fn require_official_axis_revision(repo_root: &str, campaign_id: &str, old_ax
             }
         }
         let revs = items(revisions);
-        if ne(&axis(g(revs.last().unwrap(), "values"))?, new_axis) {
+        if !axis(revs.len() - 1)?.equals(new_axis) {
             return None;
         }
         let mut found = false;
-        for r in &revs[..revs.len() - 1] {
-            if eq(&axis(g(r, "values"))?, old_axis) {
+        for index in 0..revs.len() - 1 {
+            if axis(index)?.equals(old_axis) {
                 found = true;
                 break;
             }
@@ -225,7 +218,7 @@ pub fn require_official_axis_revision(repo_root: &str, campaign_id: &str, old_ax
     ok.ok_or_else(|| Exit::msg("[relay] STOP: control axis change lacks an approved campaign revision"))
 }
 
-pub fn require_dispatch_recovery(a: &Args, doc: &V, resume_declared: &str) -> Res<()> {
+pub fn require_dispatch_recovery(a: &Args, doc: &StoredJson, resume_declared: &str) -> Res<()> {
     let pending = ensure_recovery_pending(&a.repo_root, doc)?;
     if !resume_blockers(&pending).is_empty() {
         return Err(Exit::msg("[relay] STOP: unanswered blocking HITL request; record the human answer before dispatch"));
@@ -248,7 +241,7 @@ pub fn require_dispatch_recovery(a: &Args, doc: &V, resume_declared: &str) -> Re
     Ok(())
 }
 
-pub fn reuse_completed_handoff(a: &Args, doc: &mut V, lp: &str) -> Res<bool> {
+pub fn reuse_completed_handoff(a: &Args, doc: &mut StoredJson, lp: &str) -> Res<bool> {
     if a.campaign_control.is_some() || attempts(doc).is_empty() {
         return Ok(false);
     }
@@ -263,8 +256,8 @@ pub fn reuse_completed_handoff(a: &Args, doc: &mut V, lp: &str) -> Res<bool> {
     if a.handoff_issue.is_some() {
         return Ok(false);
     }
-    let prior_axis = g(&last, "control_variables_echo");
-    if !pv::is_none(prior_axis) && ne(g(doc, "control_variables"), prior_axis) {
+    let prior_axis = doc.subtree(&format!("/attempts/{}{ECHO}", attempts(doc).len() - 1));
+    if !pv::is_none(&prior_axis) && !doc.subtree(CONTROLS).equals(&prior_axis) {
         return Ok(false);
     }
     if let Some(t) = a.topology.as_deref().filter(|t| !t.is_empty()) {
@@ -286,7 +279,7 @@ pub fn reuse_completed_handoff(a: &Args, doc: &mut V, lp: &str) -> Res<bool> {
         return Err(Exit::msg(format!("[relay] HANDOFF_RESULT_UNAVAILABLE: {}", blockers.join("; "))));
     }
     let ctx = a.context_id.clone().unwrap_or_default();
-    let checked = (|| -> Result<V, String> {
+    let checked = (|| -> Result<StoredJson, String> {
         let lpr = std::fs::canonicalize(Path::new(lp).parent().unwrap_or(Path::new("."))).unwrap_or_default().join(Path::new(lp).file_name().unwrap_or_default());
         let stem = lpr.with_extension("reports");
         let n = pv::int(g(&last, "attempt")).ok_or("KeyError")?;
@@ -304,11 +297,12 @@ pub fn reuse_completed_handoff(a: &Args, doc: &mut V, lp: &str) -> Res<bool> {
             Exit::Msg(m) => m,
             Exit::Code(c) => c.to_string(),
         })?;
-        let stored = pv::loads(&std::fs::read_to_string(&p).map_err(|e| e.to_string())?).map_err(|e| e)?;
+        let stored = StoredJson::read(&std::fs::read_to_string(&p).map_err(|e| e.to_string())?, &[REPORT_ECHO])
+            .map_err(|e| e.to_string())?;
         if !has(&stored, "report") {
             return Err("'report'".into());
         }
-        let report = g(&stored, "report").clone();
+        let report = stored.subtree("/report");
         let schema = crate::agent_control::load_schema(&task_report_schema())?;
         if !crate::agent_control::schema_violations(&report, &schema, "$").is_empty()
             || !is(g(&report, "status"), "completed")
@@ -334,9 +328,10 @@ pub fn reuse_completed_handoff(a: &Args, doc: &mut V, lp: &str) -> Res<bool> {
         set(doc, "handoff_reuse", decision.clone());
         save_ledger(lp, doc)?;
     }
-    let mut out = decision.clone();
-    set(&mut out, "report", report);
-    say(&pv::dumps_u(&out));
+    let mut out = StoredJson::from(decision);
+    set(&mut out, "report", (*report).clone());
+    out.copy_exact(REPORT_ECHO, &report, ECHO);
+    say(&out.spaced());
     Ok(true)
 }
 
@@ -394,7 +389,7 @@ pub fn supervise_step(a0: &Args) -> Res<i32> {
         };
         if is_any(g(&decision, "action"), &["resume", "rotate_runner"]) {
             let deferred = g(&doc, "capacity_deferred").clone();
-            let last = last_attempt(&doc).cloned().unwrap_or(V::None);
+            let last = last_attempt(&doc).cloned().unwrap_or(V::Null);
             let allow = eq(g(&deferred, "dispatch_id"), g(&last, "dispatch_id"))
                 && is(g(g(&last, "failure_evidence"), "signal"), "provider_capacity");
             let reasons = continuation_stop_reasons(&doc, allow, None);
@@ -469,7 +464,7 @@ pub fn select_supervised_budget(a: &Args, doc: &V) -> Res<V> {
     let progress = truthy(g(&last, "sub_reported"))
         && ((previous.as_ref().is_some_and(|p| truthy(&phase) && truthy(g(p, "phase")) && ne(g(p, "phase"), &phase)))
             || ledger_progress(&last, previous.as_ref()).is_some());
-    let rec = if truthy(g(&last, "sub_reported")) { g(&last, "budget_recommended").clone() } else { V::None };
+    let rec = if truthy(g(&last, "sub_reported")) { g(&last, "budget_recommended").clone() } else { V::Null };
     let rec = if pv::is_dict(&rec) { rec } else { pv::empty() };
     let providers: std::collections::BTreeSet<String> = a.ladder.iter().map(provider_of).collect();
     let selected_runner = a.ladder[next_runner_index(doc, &a.ladder)].clone();
@@ -595,7 +590,7 @@ pub fn select_supervised_budget(a: &Args, doc: &V) -> Res<V> {
     declare(pv::opt_i(turns), pv::i(secs), &source, "native_turns")
 }
 
-pub fn supervise_resume(a0: &Args, lp: &str, doc: &mut V, _secs: Option<i64>, _why: &str) -> Res<i32> {
+pub fn supervise_resume(a0: &Args, lp: &str, doc: &mut StoredJson, _secs: Option<i64>, _why: &str) -> Res<i32> {
     let mut a = a0.clone();
     let last = last_attempt(doc).cloned().filter(truthy).unwrap_or_else(pv::empty);
     let deferred = g(doc, "capacity_deferred").clone();
@@ -620,7 +615,6 @@ pub fn supervise_resume(a0: &Args, lp: &str, doc: &mut V, _secs: Option<i64>, _w
     };
     a.context_id = pv::st(g(doc, "context_id"));
     a.campaign_id = pv::st(g(doc, "campaign_id"));
-    a.control_variables = Some(g(doc, "control_variables").clone());
     a.node = pv::st(g(doc, "campaign_node"));
     a.context_kind = pv::st(g(doc, "campaign_context_kind"));
     a.cell = pv::st(g(doc, "campaign_cell"));
@@ -645,7 +639,7 @@ pub fn supervise_resume(a0: &Args, lp: &str, doc: &mut V, _secs: Option<i64>, _w
     if allow_capacity {
         let previous = items(g(doc, "capacity_bursts")).iter().rev().find(|b| eq(g(b, "burst_id"), g(&deferred, "burst_id"))).cloned();
         let prev = previous.clone().unwrap_or_else(pv::empty);
-        let rec = codex_recovery_requirement(&last).unwrap_or(V::None);
+        let rec = codex_recovery_requirement(&last).unwrap_or(V::Null);
         let answered = pend.iter().any(|e| {
             eq(g(e, "recovery_required"), &rec) && eq(g(e, "answer"), g(&prev, "authorization")) && eq(g(e, "answer_source"), g(&prev, "source"))
         });
@@ -765,23 +759,23 @@ fn now_f() -> f64 {
 
 pub fn bound_resume(doc: &V, declared: &str, request: &V) -> Res<(String, V)> {
     if declared == "new" {
-        return Ok(("new".into(), V::None));
+        return Ok(("new".into(), V::Null));
     }
     let prior = attempts(doc).iter().rev().find(|x| is(g(x, "session_id"), declared)).cloned();
     let provider = py_str(g(request, "provider"));
     let Some(prior) = prior else {
         if provider == "claude_code" {
-            return Ok((declared.into(), V::None));
+            return Ok((declared.into(), V::Null));
         }
         return Err(Exit::msg("[relay] STOP: Codex resume has no recorded session binding"));
     };
     let previous_provider = provider_of(&if truthy(g(&prior, "runner")) { g(&prior, "runner").clone() } else { pv::empty() });
     if previous_provider != provider {
-        return Ok(("new".into(), V::None));
+        return Ok(("new".into(), V::Null));
     }
     let binding = g(&prior, "session_binding").clone();
     if pv::is_none(&binding) && provider == "claude_code" {
-        return Ok((declared.into(), V::None));
+        return Ok((declared.into(), V::Null));
     }
     if ne(&binding, &permission_binding(request)) {
         return Err(Exit::msg("[relay] STOP: resume target or permission binding changed"));
@@ -795,12 +789,12 @@ pub fn declared_budget(a: &Args, timeout_seconds: Option<i64>, source: &str) -> 
     declare(pv::opt_i(a.max_turns), pv::opt_i(timeout_seconds), source, unit)
 }
 
-fn read_json_text(p: &Path) -> Result<V, String> {
-    let t = std::fs::read_to_string(p).map_err(|e| format!("{e}"))?;
-    pv::loads(&t)
+fn read_outcome(p: &Path) -> Result<StoredJson, String> {
+    let t = std::fs::read_to_string(p).map_err(|e| e.to_string())?;
+    StoredJson::read(&t, &[REQUEST_CONTROLS]).map_err(|e| e.to_string())
 }
 
-pub fn load_dispatch_outcome(repo_root: &str, doc: &V, selected_path: Option<&str>) -> Res<(V, V)> {
+pub fn load_dispatch_outcome(repo_root: &str, doc: &V, selected_path: Option<&str>) -> Res<(StoredJson, V)> {
     let reservation = g(doc, "inflight").clone();
     let relative = g(&reservation, "outcome_path");
     if !truthy(relative) {
@@ -821,8 +815,10 @@ pub fn load_dispatch_outcome(repo_root: &str, doc: &V, selected_path: Option<&st
     if !is(g(&reservation, "request_digest"), &pv::sha256_hex(&rb)) {
         return Err(Exit::msg("[relay] STOP: reserved request bytes changed; model/permissions/budget/resume cannot be rewritten"));
     }
-    let (wrapper, request) = match (read_json_text(&path), read_json_text(&request_path)) {
-        (Ok(w), Ok(r)) => (w, r),
+    // Recover from the same request bytes that matched the reservation.
+    let request = std::str::from_utf8(&rb).ok().and_then(|text| StoredJson::read(text, &[CONTROLS]).ok());
+    let (wrapper, request) = match (read_outcome(&path), request) {
+        (Ok(w), Some(r)) => (w, r),
         _ => return Err(Exit::msg("[relay] STOP: unreadable recovery evidence: JSONDecodeError")),
     };
     let mut wk = pv::keys(&wrapper);
@@ -831,7 +827,7 @@ pub fn load_dispatch_outcome(repo_root: &str, doc: &V, selected_path: Option<&st
         || wk != ["dispatch_id", "request", "result", "schema_version"]
         || !eq(g(&wrapper, "schema_version"), &pv::i(1))
         || ne(g(&wrapper, "dispatch_id"), g(&reservation, "dispatch_id"))
-        || ne(g(&wrapper, "request"), &request)
+        || !wrapper.subtree("/request").equals(&request)
         || (has(&request, "dispatch_id") && ne(g(&request, "dispatch_id"), g(&reservation, "dispatch_id")))
     {
         return Err(Exit::msg("[relay] STOP: stale or mismatched dispatch outcome"));
@@ -841,7 +837,9 @@ pub fn load_dispatch_outcome(repo_root: &str, doc: &V, selected_path: Option<&st
     let rschema = crate::agent_control::load_schema(&crate::agent_control::result_schema_path()).map_err(|m| tb(&m))?;
     violations.extend(crate::agent_control::schema_violations(&result, &rschema, "$"));
     if violations.is_empty() {
-        violations.extend(crate::agent_control::result_contract_violations(&result, &request));
+        violations.extend(crate::agent_control::result_contract_violations_with_digest(
+            &result, &request, || request.request_digest(),
+        ));
     }
     if !violations.is_empty() || ne(g(&request, "target"), g(&reservation, "target")) || ne(g(&request, "provider"), g(&reservation, "provider")) {
         return Err(Exit::msg("[relay] STOP: recovered request/result violates the reserved execution contract"));
@@ -849,25 +847,28 @@ pub fn load_dispatch_outcome(repo_root: &str, doc: &V, selected_path: Option<&st
     Ok((request, result))
 }
 
-pub fn commit_dispatch_outcome(a: &Args, doc: &mut V, lp: &str, request: &V, result: &V, ended: &str, control_stderr: &str, reconciled: bool) -> Res<(V, V)> {
+pub fn commit_dispatch_outcome(a: &Args, doc: &mut StoredJson, lp: &str, request: &V, result: &V, ended: &str, control_stderr: &str, reconciled: bool) -> Res<(StoredJson, StoredJson)> {
     let reservation = g(doc, "inflight").clone();
     let dispatch_id = g(&reservation, "dispatch_id").clone();
     let latest = load_ledger(lp)?;
     if ne(g(g(&latest, "inflight"), "dispatch_id"), &dispatch_id) {
         return Err(Exit::msg("[relay] STOP: stale dispatch result; owner generation changed"));
     }
-    if !eq(g(&reservation, "attempt"), &pv::i(attempts(doc).len() as i64 + 1)) {
+    let index = attempts(doc).len();
+    if !eq(g(&reservation, "attempt"), &pv::i(index as i64 + 1))
+        || (has(doc, "attempts") && !pv::is_list(g(doc, "attempts")))
+    {
         return Err(Exit::msg("[relay] STOP: recovery attempt sequence changed"));
     }
     let mut report = if pv::contains_str(g(result, "reason_codes"), RUNNER_UNAVAILABLE) {
-        V::None
+        StoredJson::default()
     } else {
-        parse_report(&if truthy(g(result, "output")) { g(result, "output").clone() } else { s("") })
+        parse_stored_report(g(result, "output"), reconciled)
     };
     if reconciled && !pv::is_none(&report) {
         let schema = crate::agent_control::load_schema(&task_report_schema()).map_err(|m| tb(&m))?;
         if !crate::agent_control::schema_violations(&report, &schema, "$").is_empty() {
-            report = V::None;
+            report = StoredJson::default();
         }
     }
     let meta = AttemptMeta {
@@ -880,7 +881,7 @@ pub fn commit_dispatch_outcome(a: &Args, doc: &mut V, lp: &str, request: &V, res
         dispatch_id: dispatch_id.clone(),
     };
     let ctx = py_str(g(doc, "context_id"));
-    let mut att = record_attempt(doc, &ctx, g(&reservation, "budget"), result, &report, &meta);
+    let att = record_attempt(doc, &ctx, g(&reservation, "budget"), result, &report, &meta);
     let n = pv::int(g(&att, "attempt")).unwrap_or(0);
     let mut extra: Vec<(&str, V)> = vec![];
     if truthy(g(&reservation, "permission_source")) {
@@ -897,19 +898,18 @@ pub fn commit_dispatch_outcome(a: &Args, doc: &mut V, lp: &str, request: &V, res
         set(&mut control, k, g(result, k).clone());
     }
     let tail4k = tail(control_stderr, 4000);
-    atomic_json(
-        &path,
-        &obj(vec![
-            ("attempt", pv::i(n)),
-            ("report", report.clone()),
-            (
-                "raw_output",
-                if truthy(&report) { V::None } else { s(&pv::st(g(result, "output")).filter(|x| !x.is_empty()).unwrap_or_default()) },
-            ),
-            ("control_stderr_tail", if tail4k.is_empty() { V::None } else { s(&tail4k) }),
-            ("control", control),
-        ]),
-    )?;
+    let mut report_file = StoredJson::from(obj(vec![
+        ("attempt", pv::i(n)),
+        ("report", (*report).clone()),
+        (
+            "raw_output",
+            if truthy(&report) { V::Null } else { s(&pv::st(g(result, "output")).filter(|x| !x.is_empty()).unwrap_or_default()) },
+        ),
+        ("control_stderr_tail", if tail4k.is_empty() { V::Null } else { s(&tail4k) }),
+        ("control", control),
+    ]));
+    report_file.copy_exact(REPORT_ECHO, &report, ECHO);
+    atomic_stored_json(&path, &report_file)?;
     extra.push(("report_path", s(&relpath(&path, &a.repo_root))));
     extra.push(("outcome_path", g(&reservation, "outcome_path").clone()));
     extra.push(("request_digest", g(&reservation, "request_digest").clone()));
@@ -927,23 +927,22 @@ pub fn commit_dispatch_outcome(a: &Args, doc: &mut V, lp: &str, request: &V, res
             ]),
         ));
     }
-    for (k, v) in &extra {
-        set(&mut att, k, v.clone());
-    }
-    // the attempt appended by record_attempt is the same object in Python: mirror the late fields into the ledger copy
-    if let Some(V::List(l)) = pv::get_mut(doc, "attempts") {
+    if let Some(V::Array(l)) = pv::get_mut(doc, "attempts") {
         if let Some(lastv) = l.last_mut() {
-            for (k, v) in &extra {
-                set(lastv, k, v.clone());
+            for (k, v) in extra {
+                set(lastv, k, v);
             }
         }
     }
+    let attempt_path = format!("/attempts/{index}");
+    doc.copy_exact(&format!("{attempt_path}{ECHO}"), &report, ECHO);
+    doc.move_exact(INFLIGHT_SCOPE, format!("{attempt_path}/task_instruction/scope{CONTROLS}"));
     pv::pop(doc, "inflight");
     save_ledger(lp, doc)?;
-    Ok((att, report))
+    Ok((doc.subtree(&attempt_path), report))
 }
 
-pub fn reconcile_inflight(a: &Args, doc: &mut V, lp: &str) -> Res<i32> {
+pub fn reconcile_inflight(a: &Args, doc: &mut StoredJson, lp: &str) -> Res<i32> {
     if !truthy(g(doc, "inflight")) {
         return Err(Exit::msg("[relay] STOP: no unresolved in-flight dispatch exists"));
     }
@@ -960,7 +959,7 @@ pub fn reconcile_inflight(a: &Args, doc: &mut V, lp: &str) -> Res<i32> {
     }
     let (att, report) = commit_dispatch_outcome(a, doc, lp, &request, &result, &utcnow(), "", true)?;
     let crash = dispatch_crash(&att, &report);
-    let rep = if truthy(&report) { report.clone() } else { pv::empty() };
+    let rep = if truthy(&report) { (*report).clone() } else { pv::empty() };
     surface_requests(&a.repo_root, &py_str(g(doc, "context_id")), &rep, pv::int(g(&att, "attempt")).unwrap_or(0), &crash)?;
     say(&format!(
         "[relay] reconciled attempt {}: {}; dispatch counted, native observations retained",
@@ -1040,7 +1039,7 @@ mod tests {
     }
 }
 
-pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &V, resume_declared: &str, runner: &V) -> Res<i32> {
+pub fn run_attempt_once(a: &mut Args, doc: &mut StoredJson, lp: &str, task: &str, bud0: &V, resume_declared: &str, runner: &V) -> Res<i32> {
     let attempt_no = attempts(doc).len() as i64 + 1;
     if truthy(g(doc, "inflight")) {
         return Err(Exit::msg("[relay] STOP: unresolved dispatch remains; reconcile remote outcome before replay"));
@@ -1049,7 +1048,7 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &
     let dispatch_id = pv::uuid4_hex();
     let mut bud = bud0.clone();
     if provider == "codex_cli" {
-        set(&mut bud, "max_turns", V::None);
+        set(&mut bud, "max_turns", V::Null);
         set(&mut bud, "budget_unit", s("wall_time"));
     } else {
         pv::pop(&mut bud, "budget_unit");
@@ -1061,7 +1060,7 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &
         return Err(Exit::msg("[relay] STOP: a c22 B profile requires the Codex runner"));
     }
     let sandbox = a.sandbox_mode.clone().filter(|x| !x.is_empty());
-    let mut permission_source = if profile.is_some() || sandbox.is_some() { s("caller") } else { V::None };
+    let mut permission_source = if profile.is_some() || sandbox.is_some() { s("caller") } else { V::Null };
     if provider == "codex_cli" && profile.is_none() && sandbox.is_none() {
         profile = crate::agent_control::provisioned_permission_profile("sub");
         if profile.is_none() {
@@ -1091,7 +1090,7 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &
             sandbox_mode: sandbox.clone(),
             reasoning_effort: Some(effort.clone()),
             campaign_id: a.campaign_id.clone(),
-            control_variables: a.cv(),
+            control_variables: doc.subtree(CONTROLS),
             delegated_node: if a.campaign_control.is_some() { None } else { a.node.clone() },
             capture_native_events: a.capture_native_events,
             allowed_commands: a.allow_command.clone(),
@@ -1153,7 +1152,7 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &
         }
     }
     if a.emit_only {
-        say(&pv::dumps_pretty(&req));
+        say(&req.pretty());
         return Ok(0);
     }
     let branch = if a.c22_live_evidence {
@@ -1187,7 +1186,8 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &
     let qdir = join(&rroot, &format!("{ctx}.requests"));
     let _ = std::fs::create_dir_all(&qdir);
     let qp = join(&qdir, &format!("attempt-{attempt_no:02}.json"));
-    std::fs::write(&qp, pv::dumps_sorted_pretty(&req) + "\n").map_err(|e| tb(&crate::pathfmt::os_error(&e, &qp)))?;
+    let request_file = req.sorted_pretty() + "\n";
+    std::fs::write(&qp, request_file.as_bytes()).map_err(|e| tb(&crate::pathfmt::os_error(&e, &qp)))?;
     let started = utcnow();
     let outcome_dir = join(&rroot, &format!("{ctx}.outcomes"));
     let _ = std::fs::create_dir_all(&outcome_dir);
@@ -1204,14 +1204,13 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &
             pv::append(bursts, p.clone());
         }
     }
-    let qbytes = std::fs::read(&qp).unwrap_or_default();
     let mut inflight = obj(vec![
         ("dispatch_id", s(&dispatch_id)),
         ("attempt", pv::i(attempt_no)),
         ("target", g(&req, "target").clone()),
         ("provider", s(&provider)),
         ("request_path", s(&relpath(&qp, &a.repo_root))),
-        ("request_digest", s(&pv::sha256_hex(&qbytes))),
+        ("request_digest", s(&pv::sha256_hex(request_file.as_bytes()))),
         ("task_instruction", task_instruction),
         ("outcome_path", s(&relpath(&outcome_path, &a.repo_root))),
         ("budget", bud.clone()),
@@ -1238,10 +1237,12 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &
         set(&mut inflight, "permission_source", permission_source);
     }
     set(doc, "inflight", inflight);
+    doc.copy_exact(INFLIGHT_SCOPE, &req, CONTROLS);
     save_ledger(lp, doc)?;
     if let Some(p) = &policy {
         if !capacity_deadline_fits(p, &bud) {
             pv::pop(doc, "inflight");
+            doc.remove_exact(INFLIGHT_SCOPE);
             save_ledger(lp, doc)?;
             return Err(Exit::msg("[relay] STOP: capacity deadline cannot fit the full attempt before launch"));
         }
@@ -1274,11 +1275,11 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &
     }
     let (att, report) = commit_dispatch_outcome(a, doc, lp, &req, &result, &ended, &control_stderr, false)?;
     let crash = dispatch_crash(&att, &report);
-    let rep = if truthy(&report) { report.clone() } else { pv::empty() };
+    let rep = if truthy(&report) { (*report).clone() } else { pv::empty() };
     let hp = surface_requests(&a.repo_root, &ctx, &rep, pv::int(g(&att, "attempt")).unwrap_or(0), &crash)?;
     say(&format!("[relay] 원장 → {lp}"));
-    let stall = match (g(&att, "duration_ms").peel(), g(&att, "duration_api_ms").peel()) {
-        (V::Int(_), V::Int(_)) => Some(pv::int(g(&att, "duration_ms")).unwrap_or(0) - pv::int(g(&att, "duration_api_ms")).unwrap_or(0)),
+    let stall = match (g(&att, "duration_ms"), g(&att, "duration_api_ms")) {
+        (left, right) if pv::is_int(left) && pv::is_int(right) => Some(pv::int(g(&att, "duration_ms")).unwrap_or(0) - pv::int(g(&att, "duration_api_ms")).unwrap_or(0)),
         _ => None,
     };
     say(&format!(
@@ -1314,7 +1315,7 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &
             Some(c) => s(&c),
             None => g(doc, "campaign_id").clone(),
         };
-        for r in echo_stop_reasons(&att, &s(&ctx), &camp, g(doc, "control_variables")) {
+        for r in ledger_echo_stop_reasons(doc, attempt_no as usize - 1, &s(&ctx), &camp, None) {
             say(&format!("[relay] ⚠ 정체성 echo: {r} — `--continue` 는 이 상태에서 진행하지 않는다."));
         }
     }
@@ -1323,7 +1324,7 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &
         let (ok, why) = if a.orphan_sweep {
             orphan_sweep_echo_ok(&report, &a.sweep_ids)
         } else {
-            campaign_control_echo_ok(&report, &camp, &control, a.control_slice.as_ref().unwrap_or(&V::None))
+            campaign_control_echo_ok(&report, &camp, &control, a.control_slice.as_deref().unwrap_or(&V::Null))
         };
         let node = a.node.clone().unwrap_or_default();
         if ok && a.orphan_sweep {
@@ -1458,7 +1459,7 @@ pub fn capacity_policy(a: &Args, doc: &V, bud: &V) -> Res<Option<V>> {
     ak.sort();
     if !pv::is_dict(&approval)
         || ak != ["authorization", "source"]
-        || pv::entries(&approval).iter().any(|(_, v)| pv::st(v).map_or(true, |t| t.trim().is_empty()))
+        || pv::entries(&approval).any(|(_, v)| pv::st(v).map_or(true, |t| t.trim().is_empty()))
     {
         return Err(Exit::msg("[relay] STOP: capacity approval needs verbatim authorization and source"));
     }
@@ -1516,7 +1517,7 @@ fn reservation_of(last: &V, req: &V) -> Option<V> {
     )]))
 }
 
-pub fn capacity_handoff_reentry(a: &Args, doc: &V, runner: &V, resume_declared: &str) -> bool {
+pub fn capacity_handoff_reentry(a: &Args, doc: &StoredJson, runner: &V, resume_declared: &str) -> bool {
     let atts = attempts(doc);
     if truthy(g(doc, "inflight")) || !a.continue_ || !a.apply || a.task_file.as_deref().map_or(true, str::is_empty) || atts.is_empty() {
         return false;
@@ -1545,27 +1546,27 @@ pub fn capacity_handoff_reentry(a: &Args, doc: &V, runner: &V, resume_declared: 
     (|| -> Option<bool> {
         let mut hist = doc.clone();
         if let Some(h) = &a.historical {
-            set(&mut hist, "control_variables", h.clone());
+            hist.set_controls(h);
         }
         let req = instruction_request(&a.repo_root, &hist, last).ok()?;
         let binding = if truthy(g(last, "session_binding")) { g(last, "session_binding").clone() } else { pv::empty() };
         let (issued, result) = load_dispatch_outcome(&a.repo_root, &reservation_of(last, &req)?, None).ok()?;
         let camp = if truthy(g(doc, "campaign_id")) { py_str(g(doc, "campaign_id")) } else { "_bootstrap".into() };
         let expected = format!("campaigns/{camp}/relay/{}.reports/attempt-{:02}.json", py_str(g(doc, "context_id")), pv::int(g(last, "attempt"))?);
-        if !is(g(last, "report_path"), &expected) || ne(&issued, &req) {
+        if !is(g(last, "report_path"), &expected) || !issued.equals(&req) {
             return Some(false);
         }
-        let wrapped = pv::loads(&std::fs::read_to_string(owned_artifact(&a.repo_root, &expected).ok()?).ok()?).ok()?;
+        let wrapped = StoredJson::read(&std::fs::read_to_string(owned_artifact(&a.repo_root, &expected).ok()?).ok()?, &[REPORT_ECHO]).ok()?;
         if !pv::is_dict(&wrapped) {
             return Some(false);
         }
-        let report = g(&wrapped, "report").clone();
+        let report = wrapped.subtree("/report");
         let rs = crate::agent_control::load_schema(&task_report_schema()).ok()?;
         let out = if truthy(g(&result, "output")) { g(&result, "output").clone() } else { s("") };
         if ne(g(&wrapped, "attempt"), g(last, "attempt"))
             || !pv::is_dict(&report)
             || !crate::agent_control::schema_violations(&report, &rs, "$").is_empty()
-            || ne(&parse_report(&out), &report)
+            || !parse_stored_report(&out, true).equals(&report)
             || !is(g(&result, "status"), "completed")
             || ne(g(&result, "session_id"), session)
             || ne(g(&result, "raw_exit_code"), g(last, "raw_exit_code"))
@@ -1576,11 +1577,11 @@ pub fn capacity_handoff_reentry(a: &Args, doc: &V, runner: &V, resume_declared: 
                 ("phase", "phase"),
                 ("context_id_reported", "context_id"),
                 ("campaign_id_reported", "campaign_id"),
-                ("control_variables_echo", "control_variables_echo"),
                 ("running_services", "running_services"),
             ]
             .iter()
             .any(|(lk, rk)| ne(g(last, lk), g(&report, rk)))
+            || !doc.subtree(&format!("/attempts/{}{ECHO}", atts.len() - 1)).equals(&report.subtree(ECHO))
         {
             return Some(false);
         }
@@ -1596,7 +1597,7 @@ pub fn capacity_handoff_reentry(a: &Args, doc: &V, runner: &V, resume_declared: 
     .unwrap_or(false)
 }
 
-pub fn native_budget_exhaustion_ready(repo_root: &str, doc: &V) -> bool {
+pub fn native_budget_exhaustion_ready(repo_root: &str, doc: &StoredJson) -> bool {
     let last = last_attempt(doc).cloned().filter(truthy).unwrap_or_else(pv::empty);
     if !is(g(&last, "provider"), "claude_code")
         || !is(g(&last, "end_reason"), "budget_exhausted")
@@ -1611,7 +1612,7 @@ pub fn native_budget_exhaustion_ready(repo_root: &str, doc: &V) -> bool {
         let req = instruction_request(repo_root, doc, &last).ok()?;
         let (issued, result) = load_dispatch_outcome(repo_root, &reservation_of(&last, &req)?, None).ok()?;
         Some(
-            eq(&issued, &req)
+            issued.equals(&req)
                 && is(g(&req, "provider"), "claude_code")
                 && eq(&permission_binding(&req), g(&last, "session_binding"))
                 && eq(g(&result, "session_id"), g(&last, "session_id"))
@@ -1648,7 +1649,7 @@ fn command_events_ok(result: &V) -> Option<bool> {
     Some(open.is_empty())
 }
 
-pub fn controlled_deadline_ready(repo_root: &str, doc: &V) -> bool {
+pub fn controlled_deadline_ready(repo_root: &str, doc: &StoredJson) -> bool {
     let last = last_attempt(doc).cloned().filter(truthy).unwrap_or_else(pv::empty);
     let binding = if truthy(g(&last, "session_binding")) { g(&last, "session_binding").clone() } else { pv::empty() };
     if !truthy(g(&last, "session_id"))
@@ -1662,7 +1663,7 @@ pub fn controlled_deadline_ready(repo_root: &str, doc: &V) -> bool {
         let (issued, result) = load_dispatch_outcome(repo_root, &reservation_of(&last, &req)?, None).ok()?;
         let signal = g(g(&result, "failure_evidence"), "signal").clone();
         let transport = g(g(&req, "target"), "transport");
-        if ne(&issued, &req)
+        if !issued.equals(&req)
             || ne(&permission_binding(&req), &binding)
             || !is(g(&result, "status"), "timeout")
             || ne(g(&result, "session_id"), g(&last, "session_id"))
@@ -1674,7 +1675,8 @@ pub fn controlled_deadline_ready(repo_root: &str, doc: &V) -> bool {
         }
         if is(&signal, "controlled_remote_deadline") {
             let events = items(g(&result, "raw_events"));
-            let want = obj(vec![("type", s("adapter.deadline_reaped")), ("request_digest", s(&crate::provider_codex_cli::request_digest(&req)))]);
+            let digest = req.request_digest();
+            let want = obj(vec![("type", s("adapter.deadline_reaped")), ("request_digest", s(&digest))]);
             if events.is_empty() || ne(events.last().unwrap(), &want) {
                 return Some(false);
             }
@@ -1689,7 +1691,7 @@ pub fn controlled_deadline_ready(repo_root: &str, doc: &V) -> bool {
     .unwrap_or(false)
 }
 
-pub fn capacity_retry_ready(a: &Args, doc: &V, bud: &V, runner: &V, policy: Option<&V>, check_deadline: bool) -> bool {
+pub fn capacity_retry_ready(a: &Args, doc: &StoredJson, bud: &V, runner: &V, policy: Option<&V>, check_deadline: bool) -> bool {
     let Some(policy) = policy else { return false };
     if truthy(g(doc, "inflight")) {
         return false;
@@ -1712,15 +1714,15 @@ pub fn capacity_retry_ready(a: &Args, doc: &V, bud: &V, runner: &V, policy: Opti
     }
     (|| -> Option<bool> {
         let path = owned_artifact(&a.repo_root, &pv::st(g(&last, "outcome_path"))?).ok()?;
-        let wrapper = read_json_text(&path).ok()?;
+        let wrapper = read_outcome(&path).ok()?;
         if !has(&wrapper, "request") || !has(&wrapper, "result") {
             return None;
         }
-        let (req, result) = (g(&wrapper, "request").clone(), g(&wrapper, "result").clone());
+        let (req, result) = (wrapper.subtree("/request"), g(&wrapper, "result").clone());
         let rp = owned_artifact(&a.repo_root, &pv::st(g(&last, "request_path"))?).ok()?;
         let rb = std::fs::read(&rp).ok()?;
         if !is(g(&last, "request_digest"), &pv::sha256_hex(&rb))
-            || ne(&pv::loads(&String::from_utf8(rb).ok()?).ok()?, &req)
+            || !StoredJson::read(std::str::from_utf8(&rb).ok()?, &[CONTROLS]).ok()?.equals(&req)
             || ne(g(&result, "session_id"), g(&last, "session_id"))
             || !is(g(g(&result, "failure_evidence"), "signal"), "provider_capacity")
         {
@@ -1733,7 +1735,9 @@ pub fn capacity_retry_ready(a: &Args, doc: &V, bud: &V, runner: &V, policy: Opti
             || wk != ["dispatch_id", "request", "result", "schema_version"]
             || !crate::agent_control::request_schema_violations(&req).is_empty()
             || !crate::agent_control::schema_violations(&result, &rs, "$").is_empty()
-            || !crate::agent_control::result_contract_violations(&result, &req).is_empty()
+            || !crate::agent_control::result_contract_violations_with_digest(
+                &result, &req, || req.request_digest(),
+            ).is_empty()
             || ne(g(&result, "provider"), g(&req, "provider"))
             || ne(g(&result, "model_requested"), g(&req, "model"))
             || !is(g(&result, "status"), "execution_failed")
@@ -1770,7 +1774,7 @@ pub fn capacity_answer(repo_root: &str, context_id: &str, last: &V, policy: &V) 
     let path = join(&relay_root(repo_root)?, PENDING_HITL);
     let _l = state_lock(&path, true)?;
     let mut doc = load_json_or_raise(&path)?;
-    let rec = codex_recovery_requirement(last).unwrap_or(V::None);
+    let rec = codex_recovery_requirement(last).unwrap_or(V::Null);
     let idx: Vec<usize> = items(g(&doc, "pending"))
         .iter()
         .enumerate()
@@ -1780,21 +1784,22 @@ pub fn capacity_answer(repo_root: &str, context_id: &str, last: &V, policy: &V) 
     if idx.len() != 1 || truthy(g(&items(g(&doc, "pending"))[idx[0]], "answer")) {
         return Err(Exit::msg("[relay] STOP: capacity recovery pending does not match"));
     }
-    if let Some(V::List(l)) = pv::get_mut(&mut doc, "pending") {
+    if let Some(V::Array(l)) = pv::get_mut(&mut doc, "pending") {
         set(&mut l[idx[0]], "answer", g(policy, "authorization").clone());
         set(&mut l[idx[0]], "answer_source", g(policy, "source").clone());
     }
     atomic_json(&path, &doc)
 }
 
-fn reconcile_first(a: &Args, doc: &V) -> Res<String> {
+fn reconcile_first(a: &Args, doc: &StoredJson) -> Res<String> {
     Ok(format!(
         "먼저 기존 실행 중 서비스와 명령 및 산출물을 확인하고 부분 파일을 보존하라. 이미 실행된 벤치를 다시 시작하거나 부분 파일을 덮어쓰지 마라.\n{}",
         assemble_continuation(&a.repo_root, doc, &pending_for(&a.repo_root, &pv::opt_s(a.context_id.as_deref()))?)?
     ))
 }
 
-pub fn run_attempt(a: &mut Args, doc: &mut V, lp: &str, task0: &str, bud: &V, resume_declared: &str) -> Res<i32> {
+pub fn run_attempt(a: &mut Args, doc: &mut StoredJson, lp: &str, task0: &str, bud: &V, resume_declared: &str) -> Res<i32> {
+    doc.subtree(CONTROLS).require_fresh_controls()?;
     if let Some(r) = super::selftest::hook_run_attempt(task0) {
         return r;
     }
@@ -1868,7 +1873,7 @@ pub fn run_attempt(a: &mut Args, doc: &mut V, lp: &str, task0: &str, bud: &V, re
                 return Err(Exit::msg("[relay] STOP: capacity continuation deadline or evidence changed"));
             }
             let pending = pending_for(&a.repo_root, &pv::opt_s(a.context_id.as_deref()))?;
-            let rec = codex_recovery_requirement(&last).unwrap_or(V::None);
+            let rec = codex_recovery_requirement(&last).unwrap_or(V::Null);
             if pending.iter().any(|e| eq(g(e, "recovery_required"), &rec) && !truthy(g(e, "answer"))) {
                 capacity_answer(&a.repo_root, &a.context_id.clone().unwrap_or_default(), &last, policy.as_ref().unwrap())?;
             }
@@ -1909,7 +1914,7 @@ pub fn run_attempt(a: &mut Args, doc: &mut V, lp: &str, task0: &str, bud: &V, re
                 set(&mut probe, "allocated_slots", pv::i(attempts(doc).len() as i64 - pv::int(g(p, "start_attempt")).unwrap_or(0) + 1));
                 if capacity_retry_ready(a, doc, bud, &runner, Some(&probe), false) {
                     let pending = pending_for(&a.repo_root, &pv::opt_s(a.context_id.as_deref()))?;
-                    let rec = codex_recovery_requirement(&last).unwrap_or(V::None);
+                    let rec = codex_recovery_requirement(&last).unwrap_or(V::Null);
                     if pending.iter().any(|e| eq(g(e, "recovery_required"), &rec) && !truthy(g(e, "answer"))) {
                         capacity_answer(&a.repo_root, &a.context_id.clone().unwrap_or_default(), &last, p)?;
                     }

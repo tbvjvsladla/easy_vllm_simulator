@@ -185,7 +185,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
         "  [{}] mtu 폴백 9000 유지 · gpu_model 누락은 fail-loud(missing 에 GPU_MODEL) → got mtu={} gpu={} missing={}",
         pf(c2),
         g(&ph2, "INTERCONNECT_MTU"),
-        PyStr::new(&g(&ph2, "GPU_MODEL")).repr(),
+        crate::bb::repr(&g(&ph2, "GPU_MODEL")),
         list_repr(&missing2)
     );
     ok &= c2;
@@ -834,8 +834,8 @@ fn body(ctx: &Ctx) -> Res<bool> {
 
     // (7b) Agent_Card metadata + sub manifest delivery
     let card_full = load_json(&pj(&out7s, "Agent_Card.json"))?;
-    let mut v7b = crate::agent_card::validate_card(&card_full)?;
-    v7b.extend(crate::agent_card::require_skills(&card_full)?);
+    let mut v7b = crate::agent_card::validate_card(crate::bb::JsonRef::Historical(&card_full))?;
+    v7b.extend(crate::agent_card::require_skills(crate::bb::JsonRef::Historical(&card_full))?);
     let std_ok = v7b.is_empty() && !has_key(&card_full, "node_identity") && !has_key(&card_full, "topology_contract");
     let sub_man_path = pj(&tmp, "sub_manifest.yaml");
     let sub_text = "self_role: sub\ntopology: single\ncpu_arch: aarch64\ngpus_per_node: 1\ngpu_model: SUB-GPU\nmodel_source: managed\nnas_model_path: /srv/test-models\nterraforming:\n  complete: true\n  branch_verified: true\n  issued_by: sub\n  confirmed_by: main\n  confirmed_at: '2026-11-22T13:40:00Z'\nnodes:\n  - role: main\n    host: 203.0.113.10\n  - role: sub\n    host: 203.0.113.11\n";
@@ -885,7 +885,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
         "  [{}] 계약 위반 → fail-loud(missing={}, violations={})",
         pf(c8),
         list_repr(&m8[..m8.len().min(3)]),
-        PyStr::new(&viol).repr()
+        crate::bb::repr(&viol)
     );
     ok &= c8;
 

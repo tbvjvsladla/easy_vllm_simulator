@@ -7,12 +7,12 @@
 //! Exit codes: 0 = success · 1 = argument/input refused · 2 = self-test failed (argparse usage errors are 2 as well).
 
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
-use crate::bb::{self, fr, pct, repr, Fail, R};
+use crate::bb::{self, fr, repr, JsonRef, OpenJson, R};
 use crate::py;
 use crate::raise::Raised;
-use agent_runtime_support::pynumber;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io::Write;
 
 pub const SCHEMA_VERSION: i64 = 1;
@@ -46,10 +46,17 @@ pub fn is_default_key(k: &str) -> bool {
     DEFAULTS.iter().any(|(n, _)| *n == k)
 }
 
-fn dv(d: D) -> PyValue {
-    match d {
-        D::F(x) => PyValue::Float(x),
-        D::I(n) => PyValue::int(n),
+fn dv(value: D) -> OpenJson {
+    match value {
+        D::F(value) => OpenJson::float(value),
+        D::I(value) => int(value),
+    }
+}
+
+pub(crate) fn default_float(key: &str) -> f64 {
+    match DEFAULTS.iter().find(|(name, _)| *name == key).unwrap().1 {
+        D::F(value) => value,
+        D::I(value) => value as f64,
     }
 }
 
@@ -62,36 +69,78 @@ pub fn default_int(k: &str) -> i64 {
     }
 }
 
-/// `dict(DEFAULTS)`.
-pub fn defaults() -> PyDict {
-    let mut d = PyDict::new();
-    for (k, v) in DEFAULTS {
-        d.set(k, dv(v));
+#[derive(Default)]
+pub struct Params(BTreeMap<String, OpenJson>);
+
+impl Params {
+    pub(crate) fn set(&mut self, key: &str, value: OpenJson) {
+        self.0.insert(key.to_owned(), value);
     }
-    d
+
+    pub(crate) fn get(&self, key: &str) -> Option<JsonRef<'_>> {
+        self.0.get(key).map(OpenJson::as_ref)
+    }
 }
 
-/// `p = dict(DEFAULTS); p.update({k: v for k, v in params.items() if k in DEFAULTS})`.
-pub fn merged(params: Option<&PyDict>) -> PyDict {
-    let mut p = defaults();
+pub fn defaults() -> Params {
+    Params(
+        DEFAULTS
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), dv(value)))
+            .collect(),
+    )
+}
+
+fn merged(params: Option<&Params>) -> Params {
+    let mut effective = defaults();
     if let Some(params) = params {
-        for (k, v) in params.iter() {
-            let key = py::text(k);
-            if is_default_key(&key) {
-                p.set(&key, v.clone());
+        for (key, value) in &params.0 {
+            if is_default_key(key) {
+                effective.set(key, value.clone());
             }
         }
     }
-    p
+    effective
 }
 
-fn exc(e: pynumber::PyException) -> Raised {
-    Raised::new(e.class, &e.message)
-}
-
-/// `float(v)`.
+/// Convert a historical configuration value to a float for ETA arithmetic.
 pub fn fl(v: &PyValue) -> Result<f64, Raised> {
-    pynumber::float_call(v.peel()).map_err(exc)
+    match v.peel() {
+        PyValue::Float(x) => Ok(*x),
+        PyValue::Bool(b) => Ok(f64::from(u8::from(*b))),
+        PyValue::Int(n) => n
+            .to_string()
+            .parse::<f64>()
+            .ok()
+            .filter(|x| x.is_finite())
+            .ok_or_else(|| Raised::new("OverflowError", "int too large to convert to float")),
+        PyValue::Str(s) => match s.to_utf8() {
+            Some(text) => bb::parse_float(&text),
+            None => Err(Raised::new(
+                "ValueError",
+                &format!("could not convert string to float: {}", s.repr()),
+            )),
+        },
+        PyValue::Bytes(bytes) => {
+            let text: String = bytes.iter().copied().map(char::from).collect();
+            bb::parse_float(&text).map_err(|_| {
+                Raised::new(
+                    "ValueError",
+                    &format!(
+                        "could not convert string to float: {}",
+                        agent_runtime_support::pyvalue::bytes_repr(bytes)
+                    ),
+                )
+            })
+        }
+        other => Err(Raised::new(
+            "TypeError",
+            &format!(
+                "float() argument must be a string or a real number, not '{}'",
+                other.type_name()
+            ),
+        )),
+    }
 }
 
 /// A number used directly in a comparison or arithmetic (int, float or bool).
@@ -108,15 +157,45 @@ pub fn num(v: &PyValue) -> Result<f64, Raised> {
     }
 }
 
-fn g<'a>(p: &'a PyDict, k: &str) -> &'a PyValue {
-    p.get(k).expect("merged params hold every default")
+pub(crate) fn as_float(value: JsonRef<'_>) -> Result<f64, Raised> {
+    match value {
+        JsonRef::Native(Value::Number(n)) => Ok(n.as_f64().expect("finite JSON number")),
+        JsonRef::Native(Value::Bool(flag)) => Ok(f64::from(u8::from(*flag))),
+        JsonRef::Native(Value::String(text)) => bb::parse_float(text),
+        JsonRef::Historical(exact) => fl(exact),
+        _ => Err(Raised::new(
+            "TypeError",
+            &format!(
+                "float() argument must be a string or a real number, not '{}'",
+                value.type_name()
+            ),
+        )),
+    }
 }
 
-/// `runway_s(p)`: kill latency + detect margin + the (N-1) polls the debounce delays the kill.
-pub fn runway_s(p: &PyDict) -> Result<f64, Raised> {
-    Ok(fl(g(p, "kill_latency_s"))?
-        + fl(g(p, "detect_margin_s"))?
-        + (fl(g(p, "debounce_polls"))? - 1.0) * fl(g(p, "poll_interval_s"))?)
+pub(crate) fn numeric_value(value: JsonRef<'_>) -> Result<f64, Raised> {
+    if matches!(value.type_name(), "int" | "float" | "bool") {
+        as_float(value)
+    } else {
+        Err(Raised::new(
+            "TypeError",
+            &format!(
+                "'<=' not supported between instances of 'float' and '{}'",
+                value.type_name()
+            ),
+        ))
+    }
+}
+
+fn g<'a>(params: &'a Params, key: &str) -> JsonRef<'a> {
+    params.get(key).expect("merged params hold every default")
+}
+
+/// Kill latency + detect margin + the (N-1) polls the debounce delays the kill.
+pub fn runway_s(params: &Params) -> Result<f64, Raised> {
+    Ok(as_float(g(params, "kill_latency_s"))?
+        + as_float(g(params, "detect_margin_s"))?
+        + (as_float(g(params, "debounce_polls"))? - 1.0) * as_float(g(params, "poll_interval_s"))?)
 }
 
 /// Python `a // b` for floats.
@@ -139,7 +218,10 @@ pub fn floordiv(a: f64, b: f64) -> f64 {
 }
 
 /// `max_rate_mib_s(mem_total_mib, params)`: the dual-rule switch rate `int(mem_total // runway)`; None when unknown.
-pub fn max_rate_mib_s(mem_total_mib: Option<i64>, params: Option<&PyDict>) -> Result<Option<i64>, Raised> {
+pub fn max_rate_mib_s(
+    mem_total_mib: Option<i64>,
+    params: Option<&Params>,
+) -> Result<Option<i64>, Raised> {
     let Some(mt) = mem_total_mib.filter(|m| *m > 0) else {
         return Ok(None);
     };
@@ -147,21 +229,35 @@ pub fn max_rate_mib_s(mem_total_mib: Option<i64>, params: Option<&PyDict>) -> Re
     Ok(Some(floordiv(mt as f64, runway_s(&p)?) as i64))
 }
 
-fn opt_int(v: Option<i64>) -> PyValue {
-    v.map_or(PyValue::None, PyValue::int)
+fn int(value: i64) -> OpenJson {
+    OpenJson::Native(json!(value))
 }
-fn opt_f(v: Option<f64>) -> PyValue {
-    v.map_or(PyValue::None, PyValue::Float)
+
+fn text(value: &str) -> OpenJson {
+    OpenJson::Native(json!(value))
 }
+
+fn null() -> OpenJson {
+    OpenJson::Native(Value::Null)
+}
+
+fn opt_int(value: Option<i64>) -> OpenJson {
+    value.map_or_else(null, int)
+}
+
+fn opt_f(value: Option<f64>) -> OpenJson {
+    value.map_or_else(null, OpenJson::float)
+}
+
 pub fn round3(x: f64) -> f64 {
-    pynumber::round_to_places(x, 3)
+    bb::round_decimal(x, 3)
 }
 
 /// The verdict of `compute_eta`.
 #[derive(Clone, Debug)]
 pub struct Eta {
     pub max_rate_mib_s: Option<i64>,
-    pub abs_band_mib: PyValue,
+    abs_band_mib: OpenJson,
     pub eta_zero_s: Option<f64>,
     pub eta_actionable_s: Option<f64>,
     pub band: &'static str,
@@ -171,16 +267,16 @@ pub struct Eta {
 }
 
 impl Eta {
-    pub fn to_py(&self) -> PyValue {
-        py::dict(vec![
+    fn to_json(&self) -> OpenJson {
+        OpenJson::object([
             ("max_rate_mib_s", opt_int(self.max_rate_mib_s)),
             ("abs_band_mib", self.abs_band_mib.clone()),
             ("eta_zero_s", opt_f(self.eta_zero_s)),
             ("eta_actionable_s", opt_f(self.eta_actionable_s)),
-            ("band", py::s(self.band)),
-            ("trip", PyValue::Bool(self.trip)),
-            ("reason", py::s(self.reason)),
-            ("rule", py::s(self.rule)),
+            ("band", text(self.band)),
+            ("trip", OpenJson::Native(json!(self.trip))),
+            ("reason", text(self.reason)),
+            ("rule", text(self.rule)),
         ])
     }
 }
@@ -189,7 +285,7 @@ impl Eta {
 pub fn compute_eta(
     mem: f64,
     rate: Option<f64>,
-    params: Option<&PyDict>,
+    params: Option<&Params>,
     mem_total_mib: Option<i64>,
 ) -> Result<Eta, Raised> {
     let p = merged(params);
@@ -197,7 +293,7 @@ pub fn compute_eta(
         return Err(Raised::new("ValueError", "mem_avail_mib must be >= 0"));
     }
     let ceiling = max_rate_mib_s(mem_total_mib, Some(&p))?;
-    let band_v = g(&p, "abs_band_mib").clone();
+    let band_v = g(&p, "abs_band_mib").to_owned();
     let mk = |eta_zero_s, eta_actionable_s, band, trip, reason, rule| Eta {
         max_rate_mib_s: ceiling,
         abs_band_mib: band_v.clone(),
@@ -208,8 +304,8 @@ pub fn compute_eta(
         reason,
         rule,
     };
-    let min_rate = num(g(&p, "min_rate_mib_s"))?;
-    if mem <= num(g(&p, "hard_floor_mib"))? {
+    let min_rate = numeric_value(g(&p, "min_rate_mib_s"))?;
+    if mem <= numeric_value(g(&p, "hard_floor_mib"))? {
         let ez = match rate {
             Some(r) if r != 0.0 && r >= min_rate => Some(round3(mem / r)),
             _ => None,
@@ -225,7 +321,7 @@ pub fn compute_eta(
     let eta_zero = mem / r;
     if let Some(c) = ceiling {
         if r >= c as f64 {
-            let trip = mem <= num(g(&p, "abs_band_mib"))?;
+            let trip = mem <= numeric_value(g(&p, "abs_band_mib"))?;
             return Ok(mk(
                 Some(round3(eta_zero)),
                 None,
@@ -236,14 +332,14 @@ pub fn compute_eta(
             ));
         }
     }
-    let dm = num(g(&p, "detect_margin_s"))?;
+    let dm = numeric_value(g(&p, "detect_margin_s"))?;
     let eta_act = eta_zero - (runway_s(&p)? - dm);
     let trip = eta_act <= dm;
     let band = if trip {
         "trip"
-    } else if eta_act <= num(g(&p, "agent_act_s"))? {
+    } else if eta_act <= numeric_value(g(&p, "agent_act_s"))? {
         "red"
-    } else if eta_act <= num(g(&p, "agent_notify_s"))? {
+    } else if eta_act <= numeric_value(g(&p, "agent_notify_s"))? {
         "amber"
     } else {
         "green"
@@ -261,39 +357,39 @@ pub fn compute_eta(
 /// `trip_threshold_mib(rate, params, mem_total_mib)`: the MemAvailable at which this rate trips.
 pub fn trip_threshold_mib(
     rate: Option<f64>,
-    params: Option<&PyDict>,
+    params: Option<&Params>,
     mem_total_mib: Option<i64>,
 ) -> Result<Option<f64>, Raised> {
     let p = merged(params);
     let Some(r) = rate else {
         return Ok(None);
     };
-    if r < num(g(&p, "min_rate_mib_s"))? {
+    if r < numeric_value(g(&p, "min_rate_mib_s"))? {
         return Ok(None);
     }
     let ceiling = max_rate_mib_s(mem_total_mib, Some(&p))?;
     if let Some(c) = ceiling {
         if r >= c as f64 {
-            return Ok(Some(fl(g(&p, "abs_band_mib"))?));
+            return Ok(Some(as_float(g(&p, "abs_band_mib"))?));
         }
     }
-    Ok(Some(pynumber::round_to_places(r * runway_s(&p)?, 1)))
+    Ok(Some(bb::round_decimal(r * runway_s(&p)?, 1)))
 }
 
-fn raw_get(params: &PyDict, k: &str) -> PyValue {
+fn raw_get(params: &Params, k: &str) -> OpenJson {
     params
         .get(k)
-        .cloned()
+        .map(JsonRef::to_owned)
         .unwrap_or_else(|| dv(DEFAULTS.iter().find(|(n, _)| *n == k).unwrap().1))
 }
 
 /// `validate_params(params)`: the floor guards. `(ok, reasons)`; never corrects a value silently.
-pub fn validate_params(params: &PyDict) -> Result<(bool, Vec<String>), Raised> {
+pub fn validate_params(params: &Params) -> Result<(bool, Vec<String>), Raised> {
     let mut errs: Vec<String> = vec![];
     let p = merged(Some(params));
-    let kl = fl(g(&p, "kill_latency_s"))?;
-    let dm = fl(g(&p, "detect_margin_s"))?;
-    let db = fl(g(&p, "debounce_polls"))?;
+    let kl = as_float(g(&p, "kill_latency_s"))?;
+    let dm = as_float(g(&p, "detect_margin_s"))?;
+    let db = as_float(g(&p, "debounce_polls"))?;
     let floor = kl * ETA_FLOOR_MULTIPLIER;
     let runway = runway_s(&p)?;
     if kl <= 0.0 {
@@ -305,9 +401,7 @@ pub fn validate_params(params: &PyDict) -> Result<(bool, Vec<String>), Raised> {
     let bad_db = if db < 1.0 {
         true
     } else {
-        let t = pynumber::int_from_float(db).map_err(exc)?;
-        let back = pynumber::float_from_int(&t).map_err(exc)?;
-        db != back
+        db != bb::trunc_float(db)?
     };
     if bad_db {
         errs.push(format!(
@@ -315,43 +409,45 @@ pub fn validate_params(params: &PyDict) -> Result<(bool, Vec<String>), Raised> {
             fr(db)
         ));
     }
-    if fl(g(&p, "poll_interval_s"))? <= 0.0 {
+    if as_float(g(&p, "poll_interval_s"))? <= 0.0 {
         errs.push("poll_interval_s must be > 0".into());
     }
     if runway < floor {
         errs.push(format!(
             "runway(kill_latency+detect_margin)={}s < floor(kill_latency*{})={}s",
-            pct("%.2f", runway),
-            pct("%.1f", ETA_FLOOR_MULTIPLIER),
-            pct("%.2f", floor)
+            bb::fixed(runway, 2),
+            bb::fixed(ETA_FLOOR_MULTIPLIER, 1),
+            bb::fixed(floor, 2)
         ));
     }
-    if fl(g(&p, "decl_margin_mib"))? < 0.0 {
+    if as_float(g(&p, "decl_margin_mib"))? < 0.0 {
         errs.push("decl_margin_mib must be >= 0".into());
     }
-    if fl(g(&p, "decl_min_ceiling_mib"))? <= fl(g(&p, "hard_floor_mib"))? {
+    if as_float(g(&p, "decl_min_ceiling_mib"))? <= as_float(g(&p, "hard_floor_mib"))? {
         errs.push(format!(
             "decl_min_ceiling_mib({}) must exceed hard_floor_mib({}) — 최소상한이 절대바닥 이하면 어떤 선언도 거부되지 않아 가드가 무력해진다",
-            bb::s(g(&p, "decl_min_ceiling_mib")),
-            bb::s(g(&p, "hard_floor_mib"))
+            g(&p, "decl_min_ceiling_mib").display(),
+            g(&p, "hard_floor_mib").display()
         ));
     }
-    if fl(g(&p, "abs_band_mib"))? <= fl(g(&p, "hard_floor_mib"))? {
+    if as_float(g(&p, "abs_band_mib"))? <= as_float(g(&p, "hard_floor_mib"))? {
         errs.push(format!(
             "abs_band_mib({}) must exceed hard_floor_mib({}) — 밴드가 절대바닥 이하면 이중규칙이 상한 위 구간을 조용히 무장해제한다",
-            bb::s(g(&p, "abs_band_mib")),
-            bb::s(g(&p, "hard_floor_mib"))
+            g(&p, "abs_band_mib").display(),
+            g(&p, "hard_floor_mib").display()
         ));
     }
     for k in ["agent_act_s", "agent_notify_s"] {
-        if fl(&raw_get(params, k))? <= runway {
+        if as_float(raw_get(params, k).as_ref())? <= runway {
             errs.push(format!(
                 "{k} must exceed runway {}s (에이전트 구간이 데몬 구간보다 안쪽일 수 없음)",
-                pct("%.2f", runway)
+                bb::fixed(runway, 2)
             ));
         }
     }
-    if fl(&raw_get(params, "agent_notify_s"))? <= fl(&raw_get(params, "agent_act_s"))? {
+    if as_float(raw_get(params, "agent_notify_s").as_ref())?
+        <= as_float(raw_get(params, "agent_act_s").as_ref())?
+    {
         errs.push("agent_notify_s must exceed agent_act_s".into());
     }
     Ok((errs.is_empty(), errs))
@@ -374,7 +470,7 @@ fn round_int(x: f64) -> i64 {
 
 /// `emit_shell_params(params, path, mem_total_mib, mem_total_source)`: the constants the 1 s hot loop sources.
 pub fn emit_shell_params(
-    params: Option<&PyDict>,
+    params: Option<&Params>,
     path: &str,
     mem_total_mib: Option<i64>,
     mem_total_source: Option<&str>,
@@ -388,22 +484,27 @@ pub fn emit_shell_params(
     ];
     let runway_ms = round_int(runway_s(&p)? * 1000.0);
     let max_rate = max_rate_mib_s(mem_total_mib, Some(&p))?;
-    let mut items: Vec<(String, PyValue)> =
-        p.iter().map(|(k, v)| (py::text(k), v.clone())).collect();
-    items.sort_by(|a, b| a.0.cmp(&b.0));
-    for (k, v) in &items {
-        lines.push(format!("BB_{}={}", k.to_uppercase(), bb::s(v)));
+    for (key, value) in &p.0 {
+        lines.push(format!(
+            "BB_{}={}",
+            key.to_uppercase(),
+            value.as_ref().display()
+        ));
     }
     lines.push(format!("BB_RUNWAY_MS={runway_ms}"));
-    let deb = pynumber::int_call(g(&p, "debounce_polls").peel()).map_err(exc)?;
+    let deb = g(&p, "debounce_polls").integer_text()?;
     lines.push(format!("BB_DEBOUNCE_N={deb}"));
     lines.push(format!(
         "# mem_total 출처: {}",
-        mem_total_source.filter(|s| !s.is_empty()).unwrap_or("unknown")
+        mem_total_source
+            .filter(|s| !s.is_empty())
+            .unwrap_or("unknown")
     ));
     lines.push(format!("BB_MEM_TOTAL_MIB={}", mem_total_mib.unwrap_or(0)));
     if max_rate.is_none() {
-        lines.push("# ⚠ mem_total 미상 → 이중규칙 OFF. 상한 위 구간은 옛 규칙(무조건 트립)이다.".into());
+        lines.push(
+            "# ⚠ mem_total 미상 → 이중규칙 OFF. 상한 위 구간은 옛 규칙(무조건 트립)이다.".into(),
+        );
     }
     lines.push(format!(
         "BB_MAX_RATE_MIB_S={}",
@@ -414,15 +515,14 @@ pub fn emit_shell_params(
 }
 
 /// `load_envelope(node_dir)`: `{}` when absent.
-pub fn load_envelope(node_dir: &str) -> Result<PyValue, Raised> {
+fn load_envelope(node_dir: &str) -> Result<OpenJson, Raised> {
     let path = bb::join(node_dir, "envelope.json");
-    if std::fs::metadata(&path).is_err() {
-        return Ok(PyValue::Dict(PyDict::new()));
+    if !bb::is_file(&path) {
+        return Ok(OpenJson::Native(json!({})));
     }
-    bb::load_json(&path)
+    OpenJson::read(&path)
 }
 
-/// `read_mem_total_mib()`: /proc/meminfo MemTotal in MiB; None on failure.
 pub fn read_mem_total_mib() -> Option<i64> {
     read_mem_total_from("/proc/meminfo")
 }
@@ -473,7 +573,10 @@ pub fn read_csv_lines(path: &str) -> Option<Vec<String>> {
 }
 
 /// `resolve_mem_total(node_dir, explicit)`: (MiB, source) — explicit > /proc/meminfo > envelope.derived.
-pub fn resolve_mem_total(node_dir: Option<&str>, explicit: Option<i64>) -> Result<(Option<i64>, String), Raised> {
+pub fn resolve_mem_total(
+    node_dir: Option<&str>,
+    explicit: Option<i64>,
+) -> Result<(Option<i64>, String), Raised> {
     resolve_mem_total_with(node_dir, explicit, read_mem_total_mib())
 }
 
@@ -490,31 +593,23 @@ pub fn resolve_mem_total_with(
     }
     if let Some(nd) = node_dir.filter(|n| !n.is_empty()) {
         let env = load_envelope(nd)?;
-        let d = match env.peel() {
-            PyValue::Dict(_) => py::get(&env, "derived").cloned(),
-            PyValue::List(l) if l.is_empty() => None,
-            other if !other.is_truthy() => None,
-            other => {
-                return Err(Raised::new(
-                    "AttributeError",
-                    &format!("'{}' object has no attribute 'get'", other.type_name()),
-                ))
+        let env = env.as_ref();
+        if !env.is_object() && env.truthy() {
+            return Err(no_attribute(env, "get"));
+        }
+        if let Some(derived) = env.get("derived").filter(|value| value.truthy()) {
+            if !derived.is_object() {
+                return Err(no_attribute(derived, "get"));
             }
-        };
-        if let Some(d) = d.filter(|d| d.is_truthy()) {
-            if let PyValue::Dict(_) = d.peel() {
-                if let Some(mt) = py::get(&d, "mem_total_mib").filter(|v| v.is_truthy()) {
-                    let n = pynumber::int_call(mt).map_err(exc)?;
-                    let src = py::get(&d, "mem_total_source")
-                        .filter(|v| v.is_truthy())
-                        .map(bb::s)
-                        .unwrap_or_else(|| "derived".into());
-                    return Ok((Some(i64::try_from(n).unwrap_or(0)), format!("envelope:{src}")));
-                }
-            } else {
-                return Err(Raised::new(
-                    "AttributeError",
-                    &format!("'{}' object has no attribute 'get'", d.type_name()),
+            if let Some(total) = derived.get("mem_total_mib").filter(|value| value.truthy()) {
+                let number = total.integer_text()?;
+                let source = derived
+                    .get("mem_total_source")
+                    .filter(|value| value.truthy())
+                    .map_or_else(|| "derived".into(), JsonRef::display);
+                return Ok((
+                    Some(number.parse().unwrap_or(0)),
+                    format!("envelope:{source}"),
                 ));
             }
         }
@@ -535,12 +630,12 @@ struct RuleState {
 }
 
 /// `replay_samples(path, params, mem_total_mib, arm_ceiling_mib)` as the original's result dict; None when unreadable.
-pub fn replay_samples(
+fn replay_samples(
     path: &str,
-    params: Option<&PyDict>,
+    params: Option<&Params>,
     mem_total_mib: Option<i64>,
     arm_ceiling_mib: Option<i64>,
-) -> Result<Option<PyValue>, Raised> {
+) -> Result<Option<OpenJson>, Raised> {
     let Some(lines) = read_csv_lines(path) else {
         return Ok(None);
     };
@@ -556,7 +651,9 @@ pub fn replay_samples(
         return Ok(None);
     }
     let p = merged(params);
-    let debounce = i64::try_from(pynumber::int_call(g(&p, "debounce_polls").peel()).map_err(exc)?)
+    let debounce = g(&p, "debounce_polls")
+        .integer_text()?
+        .parse::<i64>()
         .unwrap_or(i64::MAX);
     let ceil_arm = match arm_ceiling_mib.filter(|a| *a != 0) {
         Some(a) => a as f64,
@@ -567,16 +664,16 @@ pub fn replay_samples(
     let mut rows = 0i64;
     let mut max_rate = 0.0f64;
     let mut min_mem: Option<f64> = None;
-    let hard = num(g(&p, "hard_floor_mib"))?;
+    let hard = numeric_value(g(&p, "hard_floor_mib"))?;
     for line in &lines[1..] {
         let parts: Vec<&str> = line.split(',').collect();
         if parts.len() < header.len() {
             continue;
         }
-        let Ok(mem) = pynumber::float_from_str(&PyStr::new(parts[idx["mem_avail"]])) else {
+        let Ok(mem) = bb::parse_float(parts[idx["mem_avail"]]) else {
             continue;
         };
-        let rate = pynumber::float_from_str(&PyStr::new(parts[idx["mem_rate"]])).unwrap_or(0.0);
+        let rate = bb::parse_float(parts[idx["mem_rate"]]).unwrap_or(0.0);
         rows += 1;
         if rate > max_rate {
             max_rate = rate;
@@ -591,7 +688,10 @@ pub fn replay_samples(
                 }
             }
         });
-        let ts = idx.get("ts").map(|i| parts[*i].to_string()).unwrap_or_default();
+        let ts = idx
+            .get("ts")
+            .map(|i| parts[*i].to_string())
+            .unwrap_or_default();
         for (k, (_, mt)) in rules.iter().enumerate() {
             let st = &mut state[k];
             let r = if st.skip_rate { 0.0 } else { rate };
@@ -615,77 +715,81 @@ pub fn replay_samples(
             }
         }
     }
-    let mut out = PyDict::new();
-    out.set("path", py::s(path));
-    out.set("rows", PyValue::int(rows));
-    out.set("max_rate_mib_s", PyValue::Float(max_rate));
+    let mut out = OpenJson::Native(json!({}));
+    out.set("path", text(path));
+    out.set("rows", int(rows));
+    out.set("max_rate_mib_s", OpenJson::float(max_rate));
     out.set("min_mem_avail_mib", opt_f(min_mem));
     out.set(
         "max_rate_ceiling_mib_s",
         opt_int(max_rate_mib_s(mem_total_mib, Some(&p))?),
     );
-    out.set("abs_band_mib", g(&p, "abs_band_mib").clone());
-    out.set("runway_s", PyValue::Float(runway_s(&p)?));
+    out.set("abs_band_mib", g(&p, "abs_band_mib").to_owned());
+    out.set("runway_s", OpenJson::float(runway_s(&p)?));
     out.set(
         "arm_ceiling_mib",
         if ceil_arm.is_infinite() && ceil_arm > 0.0 {
-            PyValue::None
+            null()
         } else {
-            PyValue::Float(ceil_arm)
+            OpenJson::float(ceil_arm)
         },
     );
     for (k, (name, _)) in rules.iter().enumerate() {
         let st = &state[k];
-        let fk = st.kills.first().map_or(PyValue::None, |(ts, m, r)| {
-            py::dict(vec![
-                ("ts", py::s(ts)),
-                ("mem_avail_mib", PyValue::Float(*m)),
-                ("rate_mib_s", PyValue::Float(*r)),
+        let fk = st.kills.first().map_or(null(), |(ts, m, r)| {
+            OpenJson::object([
+                ("ts", text(ts)),
+                ("mem_avail_mib", OpenJson::float(*m)),
+                ("rate_mib_s", OpenJson::float(*r)),
             ])
         });
         out.set(
             name,
-            py::dict(vec![
-                ("kills", PyValue::int(st.kills.len() as i64)),
+            OpenJson::object([
+                ("kills", int(st.kills.len() as i64)),
                 ("first_kill", fk),
-                ("trip_polls", PyValue::int(st.trip_polls)),
-                ("max_streak", PyValue::int(st.max_streak)),
-                ("debounce_polls", PyValue::int(debounce)),
+                ("trip_polls", int(st.trip_polls)),
+                ("max_streak", int(st.max_streak)),
+                ("debounce_polls", int(debounce)),
             ]),
         );
     }
-    Ok(Some(PyValue::Dict(out)))
+    Ok(Some(out))
 }
 
 /// `unknown_envelope_keys(envelope)`: eta_params keys outside DEFAULTS (silently dropped keys), sorted.
-pub fn unknown_envelope_keys(envelope: Option<&PyValue>) -> Vec<String> {
-    let Some(env) = envelope.filter(|e| e.is_truthy()) else {
+fn unknown_envelope_keys(envelope: JsonRef<'_>) -> Vec<String> {
+    let Some(params) = envelope.get("eta_params") else {
         return vec![];
     };
-    let Some(params) = py::get(env, "eta_params").filter(|v| v.is_truthy()) else {
-        return vec![];
-    };
-    let PyValue::Dict(d) = params.peel() else {
-        return vec![];
-    };
-    let mut v: Vec<String> = d
-        .iter()
-        .map(|(k, _)| py::text(k))
-        .filter(|k| !is_default_key(k) && !ENVELOPE_META_KEYS.contains(&k.as_str()))
+    let mut keys: Vec<_> = params
+        .fields()
+        .into_iter()
+        .map(|(key, _)| key.into_owned())
+        .filter(|key| !is_default_key(key) && !ENVELOPE_META_KEYS.contains(&key.as_str()))
         .collect();
-    v.sort();
-    v
+    keys.sort();
+    keys
 }
 
-fn pd(pairs: &[(&str, PyValue)]) -> PyDict {
-    let mut d = PyDict::new();
-    for (k, v) in pairs {
-        d.set(k, v.clone());
-    }
-    d
+fn no_attribute(value: JsonRef<'_>, name: &str) -> Raised {
+    Raised::new(
+        "AttributeError",
+        &format!("'{}' object has no attribute '{name}'", value.type_name()),
+    )
 }
-fn pf(x: f64) -> PyValue {
-    PyValue::Float(x)
+
+fn pd(pairs: &[(&str, OpenJson)]) -> Params {
+    Params(
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).into(), value.clone()))
+            .collect(),
+    )
+}
+
+fn pf(value: f64) -> OpenJson {
+    OpenJson::float(value)
 }
 
 fn ce(mem: f64, rate: f64) -> Eta {
@@ -694,7 +798,7 @@ fn ce(mem: f64, rate: f64) -> Eta {
 fn cem(mem: f64, rate: f64, mt: i64) -> Eta {
     compute_eta(mem, Some(rate), None, Some(mt)).expect("compute_eta")
 }
-fn vp(pairs: &[(&str, PyValue)]) -> (bool, Vec<String>) {
+fn vp(pairs: &[(&str, OpenJson)]) -> (bool, Vec<String>) {
     validate_params(&pd(pairs)).expect("validate_params")
 }
 
@@ -707,11 +811,21 @@ fn self_test() -> i32 {
         "정지 -> ETA None·green·무트립",
         r.eta_zero_s.is_none() && r.band == "green" && !r.trip,
     );
-    let th = trip_threshold_mib(Some(6241.07), None, None).unwrap().unwrap();
-    c("6.1GiB/s 트립 지점 ~49.9GiB(디바운스 포함)", (th - 49928.6).abs() < 1.0);
+    let th = trip_threshold_mib(Some(6241.07), None, None)
+        .unwrap()
+        .unwrap();
+    c(
+        "6.1GiB/s 트립 지점 ~49.9GiB(디바운스 포함)",
+        (th - 49928.6).abs() < 1.0,
+    );
     let p1 = pd(&[("debounce_polls", pf(1.0))]);
-    let th1 = trip_threshold_mib(Some(6241.07), Some(&p1), None).unwrap().unwrap();
-    c("디바운스 1폴 -> 활주로 6s -> ~37.4GiB", (th1 - 37446.4).abs() < 1.0);
+    let th1 = trip_threshold_mib(Some(6241.07), Some(&p1), None)
+        .unwrap()
+        .unwrap();
+    c(
+        "디바운스 1폴 -> 활주로 6s -> ~37.4GiB",
+        (th1 - 37446.4).abs() < 1.0,
+    );
     c("디바운스↑ -> 트립 지점↑(지연분 보상)", th > th1);
     let r = ce(10186.0, 44.0);
     c("44MiB/s·10.2GiB -> 무트립(오발 제거)", !r.trip);
@@ -719,12 +833,20 @@ fn self_test() -> i32 {
         "같은 지점 eta_zero ~231s",
         (r.eta_zero_s.unwrap() - 10186.0 / 44.0).abs() < 0.01,
     );
-    let slow = trip_threshold_mib(Some(1000.0), Some(&pd(&[("kill_latency_s", pf(4.0))])), None)
-        .unwrap()
-        .unwrap();
-    let fast = trip_threshold_mib(Some(1000.0), Some(&pd(&[("kill_latency_s", pf(10.0))])), None)
-        .unwrap()
-        .unwrap();
+    let slow = trip_threshold_mib(
+        Some(1000.0),
+        Some(&pd(&[("kill_latency_s", pf(4.0))])),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let fast = trip_threshold_mib(
+        Some(1000.0),
+        Some(&pd(&[("kill_latency_s", pf(10.0))])),
+        None,
+    )
+    .unwrap()
+    .unwrap();
     c("kill 지연↑ -> 트립 지점↑(보수)", fast > slow);
     let r = ce(5000.0, 2000.0);
     c("2GiB/s·5GiB -> TRIP", r.trip && r.band == "trip");
@@ -757,16 +879,22 @@ fn self_test() -> i32 {
         !ok6 && errs6.iter().any(|e| e.contains("debounce")),
     );
     let r = ce(4000.0, 0.2);
-    c("느린 누수라도 바닥 밑이면 TRIP", r.trip && r.reason == "hard_floor");
+    c(
+        "느린 누수라도 바닥 밑이면 TRIP",
+        r.trip && r.reason == "hard_floor",
+    );
     let r = ce(6000.0, 0.2);
-    c("바닥 위 느린 하강은 무트립", !r.trip && r.reason == "rate_below_min");
+    c(
+        "바닥 위 느린 하강은 무트립",
+        !r.trip && r.reason == "rate_below_min",
+    );
     c("7/22 오발 지점(10,186)은 바닥 밖", !ce(10186.0, 44.0).trip);
     let r = ce(5120.0, 0.0);
     c("바닥 경계값 포함", r.trip && r.reason == "hard_floor");
 
     let td = bb::TempDir::new();
     let p = bb::join(td.path(), "eta_params.env");
-    let runway_ms = emit_shell_params(Some(&PyDict::new()), &p, None, None).unwrap();
+    let runway_ms = emit_shell_params(Some(&Params::default()), &p, None, None).unwrap();
     let txt = std::fs::read_to_string(&p).unwrap_or_default();
     let floor = 5120.0;
     let mut agree = true;
@@ -807,8 +935,13 @@ fn self_test() -> i32 {
     );
     let mt = 124610i64;
     let emit2 = bb::join(td.path(), "eta_params_dual.env");
-    let runway_ms2 =
-        emit_shell_params(Some(&PyDict::new()), &emit2, Some(mt), Some("explicit:self-test")).unwrap();
+    let runway_ms2 = emit_shell_params(
+        Some(&Params::default()),
+        &emit2,
+        Some(mt),
+        Some("explicit:self-test"),
+    )
+    .unwrap();
     let txt2 = std::fs::read_to_string(&emit2).unwrap_or_default();
     let sh_max = max_rate_mib_s(Some(mt), None).unwrap().unwrap();
     let band = 10240.0;
@@ -876,7 +1009,13 @@ fn self_test() -> i32 {
         agree2,
     );
     let emit3 = bb::join(td.path(), "eta_params_nomt.env");
-    emit_shell_params(Some(&PyDict::new()), &emit3, None, Some("unknown:self-test")).unwrap();
+    emit_shell_params(
+        Some(&Params::default()),
+        &emit3,
+        None,
+        Some("unknown:self-test"),
+    )
+    .unwrap();
     let txt3 = std::fs::read_to_string(&emit3).unwrap_or_default();
     c(
         "mem_total 미상 → BB_MAX_RATE_MIB_S=0(이중규칙 OFF)",
@@ -884,11 +1023,19 @@ fn self_test() -> i32 {
     );
     c(
         "mem_total 미상 → 판정이 옛 규칙과 동일(더 죽이는 쪽)",
-        compute_eta(50772.0, Some(21943.0), None, None).unwrap().trip,
+        compute_eta(50772.0, Some(21943.0), None, None)
+            .unwrap()
+            .trip,
     );
-    c("emit 파일에 RUNWAY_MS=8000", txt.contains("BB_RUNWAY_MS=8000"));
+    c(
+        "emit 파일에 RUNWAY_MS=8000",
+        txt.contains("BB_RUNWAY_MS=8000"),
+    );
     c("emit 파일에 DEBOUNCE_N=3", txt.contains("BB_DEBOUNCE_N=3"));
-    let (dm, dc) = (default_int("decl_margin_mib"), default_int("decl_min_ceiling_mib"));
+    let (dm, dc) = (
+        default_int("decl_margin_mib"),
+        default_int("decl_min_ceiling_mib"),
+    );
     c(
         "emit 에 DECL_MARGIN_MIB=정본",
         txt.contains(&format!("BB_DECL_MARGIN_MIB={dm}\n")),
@@ -902,44 +1049,52 @@ fn self_test() -> i32 {
         !txt.contains(&format!("BB_DECL_MARGIN_MIB={dm}.0"))
             && !txt.contains(&format!("BB_DECL_MIN_CEILING_MIB={dc}.0")),
     );
-    let (bad, _) = vp(&[("decl_min_ceiling_mib", PyValue::int(5120))]);
+    let (bad, _) = vp(&[("decl_min_ceiling_mib", int(5120))]);
     c("최소상한 <= 절대바닥 거부", !bad);
-    let (bad2, _) = vp(&[("decl_margin_mib", PyValue::int(-1))]);
+    let (bad2, _) = vp(&[("decl_margin_mib", int(-1))]);
     c("음수 여유 거부", !bad2);
     drop(td);
 
-    let seed_env = py::dict(vec![(
+    let seed_env = OpenJson::object([(
         "eta_params",
-        py::dict(vec![
-            ("agent_act_s", PyValue::int(300)),
-            ("agent_notify_s", PyValue::int(900)),
-            ("daemon_kill_s", PyValue::int(6)),
+        OpenJson::object([
+            ("agent_act_s", int(300)),
+            ("agent_notify_s", int(900)),
+            ("daemon_kill_s", int(6)),
             ("eta_floor_s", pf(6.0)),
-            ("provenance", py::s("plan_26073109 §2.2 초기 임의값")),
+            ("provenance", text("plan_26073109 §2.2 초기 임의값")),
         ]),
     )]);
     c(
         "★ seed envelope 미지 키 = daemon_kill_s·eta_floor_s 2건",
-        unknown_envelope_keys(Some(&seed_env)) == vec!["daemon_kill_s", "eta_floor_s"],
+        unknown_envelope_keys(seed_env.as_ref()) == vec!["daemon_kill_s", "eta_floor_s"],
     );
     c(
         "eta_params.provenance 는 미지 키로 세지 않는다(메타)",
-        !unknown_envelope_keys(Some(&seed_env)).contains(&"provenance".to_string()),
+        !unknown_envelope_keys(seed_env.as_ref()).contains(&"provenance".to_string()),
     );
     c(
         "정본 키만 있으면 미지 키 0",
-        unknown_envelope_keys(Some(&py::dict(vec![(
-            "eta_params",
-            py::dict(vec![("kill_latency_s", pf(6.0))]),
-        )])))
+        unknown_envelope_keys(
+            OpenJson::object([(
+                "eta_params",
+                OpenJson::object([("kill_latency_s", pf(6.0))]),
+            )])
+            .as_ref(),
+        )
         .is_empty(),
     );
     c(
         "envelope 부재/빈 dict 도 안전",
-        unknown_envelope_keys(Some(&PyValue::Dict(PyDict::new()))).is_empty()
-            && unknown_envelope_keys(None).is_empty(),
+        unknown_envelope_keys(JsonRef::Native(&json!({}))).is_empty()
+            && unknown_envelope_keys(JsonRef::Native(&Value::Null)).is_empty(),
     );
-    let seed_keys = ["agent_act_s", "agent_notify_s", "daemon_kill_s", "eta_floor_s"];
+    let seed_keys = [
+        "agent_act_s",
+        "agent_notify_s",
+        "daemon_kill_s",
+        "eta_floor_s",
+    ];
     let mut inter: Vec<&str> = seed_keys
         .iter()
         .copied()
@@ -965,22 +1120,27 @@ fn self_test() -> i32 {
 
     let mt = 124610i64;
     let ceil = max_rate_mib_s(Some(mt), None).unwrap();
-    c("상한이 mem_total/runway 에서 파생(15,576)", ceil == Some(15576));
+    c(
+        "상한이 mem_total/runway 에서 파생(15,576)",
+        ceil == Some(15576),
+    );
     c(
         "상한이 mem_total 변경을 따라간다(하드코딩 아님)",
         max_rate_mib_s(Some(mt / 2), None).unwrap() == Some(7788),
     );
     c(
         "kill 지연이 늘면 상한이 내려간다(runway 종속)",
-        max_rate_mib_s(Some(mt), Some(&pd(&[("kill_latency_s", pf(6.0))]))).unwrap()
-            == Some(12461),
+        max_rate_mib_s(Some(mt), Some(&pd(&[("kill_latency_s", pf(6.0))]))).unwrap() == Some(12461),
     );
     c(
         "mem_total 미상 → 상한 None(이중규칙 OFF)",
         max_rate_mib_s(None, None).unwrap().is_none()
             && max_rate_mib_s(Some(0), None).unwrap().is_none(),
     );
-    for (mem, rate, tag) in [(50772.0, 21943.0, "R0 시도①"), (35158.0, 22799.0, "R0 시도②")] {
+    for (mem, rate, tag) in [
+        (50772.0, 21943.0, "R0 시도①"),
+        (35158.0, 22799.0, "R0 시도②"),
+    ] {
         let r = cem(mem, rate, mt);
         c(
             &format!(
@@ -989,7 +1149,10 @@ fn self_test() -> i32 {
             ),
             !r.trip && r.rule == "abs_band",
         );
-        c("  같은 점이 옛 규칙에서는 발동했다(대조)", ce(mem, rate).trip);
+        c(
+            "  같은 점이 옛 규칙에서는 발동했다(대조)",
+            ce(mem, rate).trip,
+        );
     }
     c(
         "★ R0 시도③ 반사실 지점(46,641@23,313) → 이중규칙 미발동",
@@ -1017,7 +1180,7 @@ fn self_test() -> i32 {
             &format!(
                 "상한 아래 회귀({}@{}) — 옛 판정과 동일",
                 mem as i64,
-                pct("%g", rate)
+                bb::significant(rate)
             ),
             cem(mem, rate, mt).trip == ce(mem, rate).trip,
         );
@@ -1043,15 +1206,12 @@ fn self_test() -> i32 {
         "상한 아래 역산 = rate x runway(기존)",
         trip_threshold_mib(Some(1000.0), None, Some(mt)).unwrap() == Some(8000.0),
     );
-    let (bad_band, errs_b) = vp(&[("abs_band_mib", PyValue::int(5120))]);
+    let (bad_band, errs_b) = vp(&[("abs_band_mib", int(5120))]);
     c(
         "밴드 <= 절대바닥 거부(조용한 무장해제 방지)",
         !bad_band && errs_b.iter().any(|e| e.contains("abs_band_mib")),
     );
-    c(
-        "정상 밴드 통과",
-        vp(&[("abs_band_mib", PyValue::int(10240))]).0,
-    );
+    c("정상 밴드 통과", vp(&[("abs_band_mib", int(10240))]).0);
 
     // the absolute-threshold watchdog (`mem_watchdog`) and this engine's band are two views of one number
     c(
@@ -1068,19 +1228,20 @@ fn self_test() -> i32 {
             body.push_str(&format!(
                 "{},{},{},50,10,1,0,,0.5,1\n",
                 1000 + i,
-                pct("%g", *m),
-                pct("%g", *r)
+                bb::significant(*m),
+                bb::significant(*r)
             ));
         }
         std::fs::write(&p, body).unwrap();
         p
     };
-    let kills = |r: &PyValue, rule: &str| -> i64 {
-        py::get(py::get(r, rule).unwrap(), "kills")
-            .and_then(|v| match v {
-                PyValue::Int(n) => i64::try_from(n.clone()).ok(),
-                _ => None,
-            })
+    let kills = |record: &OpenJson, rule: &str| {
+        record
+            .as_ref()
+            .get(rule)
+            .and_then(|value| value.get("kills"))
+            .and_then(|value| value.integer_text().ok())
+            .and_then(|value| value.parse::<i64>().ok())
             .unwrap_or(-1)
     };
     let load = write(
@@ -1095,15 +1256,20 @@ fn self_test() -> i32 {
             (24100.0, 0.0),
         ],
     );
-    let r = replay_samples(&load, None, Some(mt), None).unwrap().unwrap();
+    let r = replay_samples(&load, None, Some(mt), None)
+        .unwrap()
+        .unwrap();
     c(
         "★ 재생: 대형 로드 — 옛 규칙 kill>=1 · 이중규칙 kill=0",
         kills(&r, "eta_only") >= 1 && kills(&r, "dual") == 0,
     );
     c(
         "  재생 요약이 상한·밴드를 함께 보고(출처 표시)",
-        py::get(&r, "max_rate_ceiling_mib_s") == Some(&opt_int(ceil))
-            && py::get(&r, "abs_band_mib") == Some(&PyValue::int(10240)),
+        r.as_ref()
+            .get("max_rate_ceiling_mib_s")
+            .map(JsonRef::to_owned)
+            == Some(opt_int(ceil))
+            && r.as_ref().get("abs_band_mib").map(JsonRef::to_owned) == Some(int(10240)),
     );
     let thru = write(
         "through.csv",
@@ -1115,8 +1281,13 @@ fn self_test() -> i32 {
             (8000.0, 20000.0),
         ],
     );
-    let r2 = replay_samples(&thru, None, Some(mt), None).unwrap().unwrap();
-    c("재생: 밴드 관통 → 이중규칙도 kill>=1", kills(&r2, "dual") >= 1);
+    let r2 = replay_samples(&thru, None, Some(mt), None)
+        .unwrap()
+        .unwrap();
+    c(
+        "재생: 밴드 관통 → 이중규칙도 kill>=1",
+        kills(&r2, "dual") >= 1,
+    );
     let idle = write(
         "idle.csv",
         &[
@@ -1126,7 +1297,9 @@ fn self_test() -> i32 {
             (99970.0, 10.0),
         ],
     );
-    let r3 = replay_samples(&idle, None, Some(mt), None).unwrap().unwrap();
+    let r3 = replay_samples(&idle, None, Some(mt), None)
+        .unwrap()
+        .unwrap();
     c(
         "재생: 유휴 궤적 — 두 규칙 모두 kill=0",
         kills(&r3, "eta_only") == 0 && kills(&r3, "dual") == 0,
@@ -1145,7 +1318,9 @@ fn self_test() -> i32 {
         "재생: 2폴만 지속 → 미발동(디바운스 보존)",
         kills(&r4, "eta_only") == 0 && kills(&r4, "dual") == 0,
     );
-    let r5 = replay_samples(&load, None, Some(mt), Some(32768)).unwrap().unwrap();
+    let r5 = replay_samples(&load, None, Some(mt), Some(32768))
+        .unwrap()
+        .unwrap();
     c(
         "재생: arm 상한 적용 시 옛 규칙도 kill=0(선언 효과 재현)",
         kills(&r5, "eta_only") == 0,
@@ -1256,11 +1431,11 @@ fn run(a: &argp::Parsed) -> R<i32> {
     if a.flag(A_SELF) {
         return Ok(self_test());
     }
-    let mut params = PyDict::new();
+    let mut params = Params::default();
     let node_dir = a.text(A_NODE).filter(|s| !s.is_empty());
     if let Some(nd) = node_dir {
         let env = load_envelope(nd)?;
-        let unknown = unknown_envelope_keys(Some(&env));
+        let unknown = unknown_envelope_keys(env.as_ref());
         if !unknown.is_empty() && !a.flag(A_ALLOW) {
             let mut e = std::io::stderr().lock();
             let all: Vec<&str> = {
@@ -1284,52 +1459,38 @@ fn run(a: &argp::Parsed) -> R<i32> {
                 unknown.join(", ")
             );
         }
-        let ep = match env.peel() {
-            PyValue::Dict(_) => py::get(&env, "eta_params").cloned(),
-            other => {
-                return Err(Fail::Raise(Raised::new(
-                    "AttributeError",
-                    &format!("'{}' object has no attribute 'get'", other.type_name()),
-                )))
+        let env = env.as_ref();
+        if !env.is_object() {
+            return Err(no_attribute(env, "get").into());
+        }
+        if let Some(fields) = env.get("eta_params").filter(|value| value.truthy()) {
+            if !fields.is_object() {
+                return Err(no_attribute(fields, "items").into());
             }
-        };
-        if let Some(ep) = ep.filter(|v| v.is_truthy()) {
-            match ep.peel() {
-                PyValue::Dict(d) => {
-                    for (k, v) in d.iter() {
-                        let key = py::text(k);
-                        if is_default_key(&key) {
-                            params.set(&key, v.clone());
-                        }
-                    }
-                }
-                other => {
-                    return Err(Fail::Raise(Raised::new(
-                        "AttributeError",
-                        &format!("'{}' object has no attribute 'items'", other.type_name()),
-                    )))
+            for (key, value) in fields.fields() {
+                if is_default_key(&key) {
+                    params.set(&key, value.to_owned());
                 }
             }
         }
     }
     for kv in a.many(A_SET) {
         let Some((k, v)) = kv.split_once('=') else {
-            return Err(bb::ap_error(&SPEC, &format!("--set 는 K=V 형식: {}", repr(kv))));
+            return Err(bb::ap_error(
+                &SPEC,
+                &format!("--set 는 K=V 형식: {}", repr(kv)),
+            ));
         };
         if !is_default_key(k) {
             let mut all: Vec<&str> = DEFAULTS.iter().map(|x| x.0).collect();
             all.sort();
             return Err(bb::ap_error(
                 &SPEC,
-                &format!(
-                    "알 수 없는 파라미터 {} (가능: {})",
-                    repr(k),
-                    all.join(", ")
-                ),
+                &format!("알 수 없는 파라미터 {} (가능: {})", repr(k), all.join(", ")),
             ));
         }
-        let x = pynumber::float_from_str(&PyStr::new(v)).map_err(exc)?;
-        params.set(k, PyValue::Float(x));
+        let x = bb::parse_float(v)?;
+        params.set(k, OpenJson::float(x));
     }
     let (ok, errs) = validate_params(&params)?;
     if !ok {
@@ -1345,19 +1506,21 @@ fn run(a: &argp::Parsed) -> R<i32> {
     if let Some(ex) = a.floats(A_EXPLAIN) {
         let (mem, rate) = (ex[0], ex[1]);
         let r = compute_eta(mem, Some(rate), Some(&params), mem_total)?;
-        let mut eff = defaults();
-        for (k, v) in params.iter() {
-            eff.set(&py::text(k), v.clone());
-        }
-        let doc = py::dict(vec![
+        let eff = merged(Some(&params));
+        let display_params = OpenJson::object(
+            DEFAULTS
+                .into_iter()
+                .map(|(key, _)| (key, g(&eff, key).to_owned())),
+        );
+        let doc = OpenJson::object([
             (
                 "input",
-                py::dict(vec![("mem_avail_mib", pf(mem)), ("rate_mib_s", pf(rate))]),
+                OpenJson::object([("mem_avail_mib", pf(mem)), ("rate_mib_s", pf(rate))]),
             ),
-            ("params", PyValue::Dict(eff)),
-            ("result", r.to_py()),
+            ("params", display_params),
+            ("result", r.to_json()),
             ("mem_total_mib", opt_int(mem_total)),
-            ("mem_total_source", py::s(&mt_src)),
+            ("mem_total_source", text(&mt_src)),
             (
                 "max_rate_mib_s",
                 opt_int(max_rate_mib_s(mem_total, Some(&params))?),
@@ -1367,58 +1530,64 @@ fn run(a: &argp::Parsed) -> R<i32> {
                 opt_f(trip_threshold_mib(Some(rate), Some(&params), mem_total)?),
             ),
         ]);
-        println!("{}", py::dumps_pretty(&doc));
+        println!("{}", doc.pretty());
         return Ok(0);
     }
 
     let replay = a.many(A_REPLAY);
     if !replay.is_empty() {
-        let mut out: Vec<PyValue> = vec![];
-        let geti = |v: Option<&PyValue>| -> i64 {
-            match v.map(|x| x.peel()) {
-                Some(PyValue::Int(n)) => i64::try_from(n.clone()).unwrap_or(0),
-                _ => 0,
-            }
+        let mut out: Vec<OpenJson> = vec![];
+        let geti = |value: Option<JsonRef<'_>>| -> i64 {
+            value
+                .filter(|value| value.type_name() == "int")
+                .and_then(|value| value.integer_text().ok())
+                .and_then(|text| text.parse().ok())
+                .unwrap_or(0)
         };
         for path in replay {
             let r = replay_samples(path, Some(&params), mem_total, a.int(A_ARM))?;
             let Some(r) = r else {
                 eprintln!("[eta] ⚠ 재생 불가(판독 실패 또는 컬럼 부재): {path}");
-                out.push(py::dict(vec![("path", py::s(path)), ("error", py::s("unreadable"))]));
+                out.push(OpenJson::object([
+                    ("path", text(path)),
+                    ("error", text("unreadable")),
+                ]));
                 continue;
             };
-            let dual = py::get(&r, "dual").unwrap().clone();
-            let fk = py::get(&dual, "first_kill").cloned().unwrap_or(PyValue::None);
-            let maxr = fl(py::get(&r, "max_rate_mib_s").unwrap())?;
-            let minm = match py::get(&r, "min_mem_avail_mib") {
-                Some(PyValue::Float(x)) if *x != 0.0 => *x,
-                _ => 0.0,
+            let record = r.as_ref();
+            let dual = record.get("dual").unwrap();
+            let first_kill = dual.get("first_kill").filter(|value| !value.is_null());
+            let maxr = as_float(record.get("max_rate_mib_s").unwrap())?;
+            let minm = match record
+                .get("min_mem_avail_mib")
+                .filter(|value| value.truthy())
+            {
+                Some(value) => as_float(value)?,
+                None => 0.0,
             };
-            let tail = if matches!(fk, PyValue::None) {
-                String::new()
-            } else {
+            let tail = first_kill.map_or_else(String::new, |kill| {
                 format!(
                     "  ← 최초 {} mem={} rate={}",
-                    bb::s(py::get(&fk, "ts").unwrap()),
-                    bb::s(py::get(&fk, "mem_avail_mib").unwrap()),
-                    bb::s(py::get(&fk, "rate_mib_s").unwrap())
+                    kill.get("ts").unwrap().display(),
+                    kill.get("mem_avail_mib").unwrap().display(),
+                    kill.get("rate_mib_s").unwrap().display(),
                 )
-            };
+            });
             println!(
                 "[eta] {} rows={} maxrate={} minmem={} | ETA전용 kill={} · 이중규칙 kill={}{}",
                 bb::basename(path),
-                geti(py::get(&r, "rows")),
-                pct("%.0f", maxr),
-                pct("%.0f", minm),
-                geti(py::get(py::get(&r, "eta_only").unwrap(), "kills")),
-                geti(py::get(&dual, "kills")),
+                geti(record.get("rows")),
+                bb::fixed(maxr, 0),
+                bb::fixed(minm, 0),
+                geti(record.get("eta_only").unwrap().get("kills")),
+                geti(dual.get("kills")),
                 tail
             );
             out.push(r);
         }
         let tot = |rule: &str| -> i64 {
             out.iter()
-                .map(|x| py::get(x, rule).map_or(0, |d| geti(py::get(d, "kills"))))
+                .map(|x| x.as_ref().get(rule).map_or(0, |d| geti(d.get("kills"))))
                 .sum()
         };
         let (tot_e, tot_d) = (tot("eta_only"), tot("dual"));
@@ -1431,15 +1600,15 @@ fn run(a: &argp::Parsed) -> R<i32> {
             mr.map_or("None".into(), |m| m.to_string()),
             mt_src
         );
-        let doc = py::dict(vec![
-            ("files", PyValue::List(out)),
-            ("total_eta_only_kills", PyValue::int(tot_e)),
-            ("total_dual_kills", PyValue::int(tot_d)),
+        let doc = OpenJson::object([
+            ("files", OpenJson::array(out)),
+            ("total_eta_only_kills", int(tot_e)),
+            ("total_dual_kills", int(tot_d)),
             ("mem_total_mib", opt_int(mem_total)),
-            ("mem_total_source", py::s(&mt_src)),
+            ("mem_total_source", text(&mt_src)),
             ("max_rate_mib_s", opt_int(mr)),
         ]);
-        println!("{}", py::dumps_pretty(&doc));
+        println!("{}", doc.pretty());
         return Ok(0);
     }
 
@@ -1458,7 +1627,9 @@ fn run(a: &argp::Parsed) -> R<i32> {
             }
         );
         if mr.is_none() {
-            eprintln!("[eta] ⚠ mem_total 미상 → 이중규칙 OFF. 상한 위 구간은 옛 규칙(무조건 트립)이다.");
+            eprintln!(
+                "[eta] ⚠ mem_total 미상 → 이중규칙 OFF. 상한 위 구간은 옛 규칙(무조건 트립)이다."
+            );
         }
         return Ok(0);
     }

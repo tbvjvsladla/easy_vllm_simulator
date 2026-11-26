@@ -10,7 +10,6 @@
 //! `COLUMNS` unset = 80 columns) and kept in `help/`. A different terminal width re-wraps argparse's text; that layout is
 //! not reproduced (documented residual).
 
-use agent_runtime_support::pystr::PyStr;
 use std::io::Write;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -187,7 +186,7 @@ pub enum Outcome {
 }
 
 pub fn repr(s: &str) -> String {
-    PyStr::new(s).repr()
+    crate::bb::repr(s)
 }
 
 /// `parser.error(message)`: usage + `PROG: error: MESSAGE` on standard error, status 2.
@@ -437,7 +436,7 @@ fn parse_known(
                         let converted = if a.float {
                             let mut fs = vec![];
                             for v in &vals {
-                                match agent_runtime_support::pynumber::float_from_str(&PyStr::new(v)) {
+                                match crate::bb::parse_float(v) {
                                     Ok(x) => fs.push(x),
                                     Err(_) => {
                                         return Err((
@@ -501,7 +500,7 @@ fn parse_known(
                             }
                         }
                     } else if a.float {
-                        match agent_runtime_support::pynumber::float_from_str(&PyStr::new(v)) {
+                        match crate::bb::parse_float(v) {
                             Ok(x) => converted = Some(Val::Float(x)),
                             Err(_) => {
                                 return Err((

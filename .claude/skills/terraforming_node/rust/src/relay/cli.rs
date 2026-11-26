@@ -3,6 +3,7 @@
 use super::core::*;
 use super::dispatch::*;
 use super::pv::{self, g, has, is, items, py_str, s, set, truthy, V};
+use super::stored::{StoredJson, CONTROLS as CONTROL_VALUES};
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
 use crate::sysexit::{Exit, Res};
 use std::path::Path;
@@ -61,13 +62,12 @@ pub struct Args {
     pub ladder: Vec<V>,
     pub runner_efforts: Option<V>,
     pub manifest_path: String,
-    pub control_variables: Option<V>,
-    pub historical: Option<V>,
+    pub historical: Option<StoredJson>,
     pub continuation_source_attempt: Option<i64>,
     pub capacity_resume_policy: Option<V>,
     pub prepared_capacity_policy: Option<V>,
     pub sweep_ids: Vec<String>,
-    pub control_slice: Option<V>,
+    pub control_slice: Option<StoredJson>,
 }
 
 const EFFORTS: &[&str] = &["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -279,27 +279,26 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
     }
     let (camp, cv) = resolve_campaign_axis(&a)?;
     a.campaign_id = camp;
-    a.control_variables = Some(cv);
-    let old_axis = g(&doc, "control_variables").clone();
-    if a.continue_ && !attempts(&doc).is_empty() && truthy(&a.cv()) && pv::ne(&old_axis, &a.cv()) {
+    let old_axis = doc.subtree(CONTROL_VALUES);
+    if a.continue_ && !attempts(&doc).is_empty() && cv.truthy() && !old_axis.equals(&cv) {
         if !nonempty(&a.task_file) {
             return Err(Exit::msg("[relay] STOP: revised campaign controls require a complete explicit --task-file"));
         }
-        require_official_axis_revision(&a.repo_root, a.campaign_id.as_deref().unwrap_or(""), &old_axis, &a.cv())?;
+        require_official_axis_revision(&a.repo_root, a.campaign_id.as_deref().unwrap_or(""), &old_axis, &cv)?;
         let Some(previous) = last_reached(&doc) else {
             return Err(Exit::msg("[relay] STOP: revised controls have no prior reached checkpoint"));
         };
         let issued = instruction_request(&a.repo_root, &doc, &previous)?;
-        if pv::ne(g(&issued, "control_variables"), &old_axis) || pv::ne(g(&issued, "campaign_id"), &pv::opt_s(a.campaign_id.as_deref())) {
+        if !issued.subtree(CONTROL_VALUES).equals(&old_axis) || pv::ne(g(&issued, "campaign_id"), &pv::opt_s(a.campaign_id.as_deref())) {
             return Err(Exit::msg("[relay] STOP: prior checkpoint request does not bind its historical campaign axis"));
         }
-        a.historical = Some(if truthy(&old_axis) { old_axis.clone() } else { pv::empty() });
+        a.historical = Some(old_axis);
     }
     if let Some(c) = a.campaign_id.clone().filter(|c| !c.is_empty()) {
         set(&mut doc, "campaign_id", s(&c));
     }
-    if truthy(&a.cv()) {
-        set(&mut doc, "control_variables", a.cv());
+    if cv.truthy() {
+        doc.set_controls(&cv);
     }
     if (a.continue_ || nonempty(&a.task) || nonempty(&a.task_file)) && reuse_completed_handoff(&a, &mut doc, &lp)? {
         return Ok(0);
@@ -333,13 +332,14 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
             None => join(&repo(), &format!("output/{}/manifest.yaml", a.topology.clone().unwrap_or_default())),
         };
         let stalled = stalled_attempts(&doc);
-        let last = attempts(&doc).iter().rev().find(|x| reached_sub(x)).cloned();
+        let last_index = attempts(&doc).iter().rposition(reached_sub);
+        let last = last_index.map(|index| attempts(&doc)[index].clone());
         if let Some(l) = &last {
-            if is(g(l, "status"), "completed") && codex_recovery_requirement(l).is_none() && a.handoff_issue.is_none() && !a.historical.as_ref().is_some_and(truthy) {
+            if is(g(l, "status"), "completed") && codex_recovery_requirement(l).is_none() && a.handoff_issue.is_none() && !a.historical.as_ref().is_some_and(StoredJson::truthy) {
                 return Err(Exit::msg("[relay] STOP: 직전 attempt 가 completed 다 — 이을 중단점이 없다.\n  → 새 과업이면 새 --context-id 로 `--task` 를 연다."));
             }
         }
-        if let Some(l) = &last {
+        if let (Some(l), Some(index)) = (&last, last_index) {
             let svcs = g(l, "running_services");
             if pv::is_list(svcs) && !items(svcs).is_empty() {
                 let names: Vec<String> = items(svcs).iter().filter(|x| pv::is_dict(x)).map(|x| py_str(g(x, "name"))).collect();
@@ -355,11 +355,7 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
                 Some(c) => s(&c),
                 None => g(&doc, "campaign_id").clone(),
             };
-            let cv = match &a.historical {
-                Some(h) => h.clone(),
-                None => g(&doc, "control_variables").clone(),
-            };
-            let stop = echo_stop_reasons(l, &s(&ctx), &camp, &cv);
+            let stop = ledger_echo_stop_reasons(&doc, index, &s(&ctx), &camp, a.historical.as_ref());
             if !stop.is_empty() {
                 let lines: String = stop.iter().map(|r| format!("  - {r}\n")).collect();
                 return Err(Exit::msg(format!(
@@ -391,7 +387,7 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
         if let Some(h) = &a.handoff_issue {
             task = format!("[실제 인계 문제의 정정·설명 요청] {h}\n{task}");
         }
-        let last_out = last.as_ref().map(|l| g(l, "budget_outcome").clone()).unwrap_or(V::None);
+        let last_out = last.as_ref().map(|l| g(l, "budget_outcome").clone()).unwrap_or(V::Null);
         if !a.apply {
             say(&format!("[relay] --continue DRY-RUN · context={ctx}"));
             let slot = a.ladder[next_runner_index(&doc, &a.ladder)].clone();
@@ -501,15 +497,15 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
         task = if a.orphan_sweep {
             orphan_sweep_task(&a.sweep_ids, reason.as_deref().unwrap_or(""))
         } else {
-            campaign_control_task(&camp, &control, truthy(g(&life, "interrupted_cells")), reason.as_deref(), slice.as_ref().unwrap_or(&V::None))?
+            campaign_control_task(&camp, &control, truthy(g(&life, "interrupted_cells")), reason.as_deref(), slice.as_ref())?
         };
         set_relay_campaign(if a.orphan_sweep { None } else { Some(camp.clone()) });
         lp = ledger_path(&a.repo_root, &ctx)?;
         doc = load_ledger(&lp)?;
         bind_campaign_context(&mut doc, a.node.as_deref(), a.context_kind.as_deref(), a.cell.as_deref())?;
         set(&mut doc, "campaign_id", s(&camp));
-        if truthy(&a.cv()) {
-            set(&mut doc, "control_variables", a.cv());
+        if cv.truthy() {
+            doc.set_controls(&cv);
         }
         if nonempty(&a.runners) {
             let names: Vec<String> = a.ladder.iter().map(|r| py_str(g(r, "name"))).collect();
@@ -571,11 +567,4 @@ pub fn main(argv: &[String]) -> Res<i32> {
     let abs = if repo_root.starts_with('/') { norm_path(&repo_root) } else { norm_path(&join(&std::env::current_dir().unwrap_or_default().display().to_string(), &repo_root)) };
     let _lock = state_lock(&format!("{abs}/output/.relay-dispatch"), false)?;
     real_main(argv)
-}
-
-impl Args {
-    /// `a.control_variables` (None when unset).
-    pub fn cv(&self) -> V {
-        self.control_variables.clone().unwrap_or(V::None)
-    }
 }

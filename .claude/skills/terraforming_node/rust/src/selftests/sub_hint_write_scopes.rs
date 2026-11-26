@@ -11,12 +11,14 @@
 //! The original wrapped `subprocess.run` to see each git environment; here a `git` wrapper first on `PATH` records the
 //! environment of every call and then runs the real git.
 
-use super::{git, j, path_with, read, snapshot, stub, Checks, TempDir};
-use crate::check_sub_hint_equip::check_clone_value;
-use crate::relay::pv::{self, g, py_str, s, set, V};
+use super::{git, path_with, read, snapshot, stub, Checks, TempDir};
+use crate::check_sub_hint_equip::check_clone_record;
+use crate::relay::pv::{self, g, py_str, V};
+use agent_runtime_support::json;
+use agent_runtime_support::serde_json::{self, Value};
 use crate::render_sub_env::{
     apply_mode_blocks, build_placeholders, load_hint_write_scopes, map_set, parse_manifest_text, render_text,
-    render_tree, validate_hint_write_scopes, Ctx, MVal, Ph,
+    render_tree, validate_hint_write_scopes, Ctx, HintScopeDeclaration, MVal, Ph,
 };
 use crate::render_sub_env::toml::{self, Toml};
 use std::path::Path;
@@ -56,24 +58,24 @@ fn placeholders(ctx: &Ctx, topology: &str) -> Ph {
     ph
 }
 
-fn declaration(ph: &Ph) -> V {
-    let q = |k: &str| s(ph.get(k).map(String::as_str).unwrap_or(""));
-    let mut d = j(r#"{"schema_version": 1, "topology": "single", "target": {},
+fn declaration(ph: &Ph) -> Value {
+    let q = |k: &str| ph.get(k).map(String::as_str).unwrap_or_default();
+    let mut d: Value = serde_json::from_str(r#"{"schema_version": 1, "topology": "single", "target": {},
         "observed_home_dir": "/Users/tester", "hint_clone_dir": "/srv/hint checkout",
         "git_dir": "/srv/hint checkout/.git", "git_common_dir": "/srv/hint checkout/.git",
         "observation_source": "operator terminal report fixture", "observed_utc": "2026-10-27T04:00:00Z",
         "approved_by": "existing user scope decision fixture", "approved_utc": "2026-10-27T03:00:00Z",
-        "evidence": "existing approved task fixture"}"#);
-    let target = pv::obj(vec![("host", q("SUB_HOST")), ("ssh_user", q("SSH_USER")), ("work_dir", q("WORKSPACE_PATH"))]);
-    set(&mut d, "target", target);
+        "evidence": "existing approved task fixture"}"#).unwrap();
+    d["target"] = serde_json::json!({"host": q("SUB_HOST"), "ssh_user": q("SSH_USER"), "work_dir": q("WORKSPACE_PATH")});
     d
 }
 
 /// `profile(ph, scopes)`: the rendered Codex profile as `(key, value-text)` pairs, after the scope validation.
-fn profile(ctx: &Ctx, ph: &Ph, scopes: Option<&V>) -> Result<Vec<(String, String)>, String> {
+fn profile(ctx: &Ctx, ph: &Ph, scopes: Option<&Value>) -> Result<Vec<(String, String)>, String> {
     let txt = read(&Path::new(&ctx.subnode_dir()).join("codex.config.template.toml"));
     let txt = apply_mode_blocks(&txt, ph.get("SUB_MODE").map(String::as_str).unwrap_or("")).map_err(|e| e.text())?;
-    validate_hint_write_scopes(ph, scopes).map_err(|e| e.text())?;
+    let scopes = scopes.cloned().map(HintScopeDeclaration::Native);
+    validate_hint_write_scopes(ph, scopes.as_ref()).map_err(|e| e.text())?;
     flat(&toml::loads(&render_text(&txt, ph)).map_err(|e| format!("{e:?}"))?)
 }
 
@@ -92,17 +94,19 @@ fn builtin() -> Vec<(String, String)> {
     vec![("default_permissions".into(), ":danger-full-access".into()), ("approval_policy".into(), "never".into())]
 }
 
-fn rejected(ph: &Ph, value: Option<&V>) -> bool {
-    matches!(validate_hint_write_scopes(ph, value), Err(e) if e.text().contains("HINT_WRITE_SCOPES_INVALID"))
+fn rejected(ph: &Ph, value: Option<&Value>) -> bool {
+    let declaration = value.cloned().map(HintScopeDeclaration::Native);
+    matches!(validate_hint_write_scopes(ph, declaration.as_ref()), Err(e) if e.text().contains("HINT_WRITE_SCOPES_INVALID"))
 }
 
-fn paths(ph: &Ph, d: &V) -> Option<Vec<String>> {
-    validate_hint_write_scopes(ph, Some(d)).ok().map(|x| x.write_paths)
+fn paths(ph: &Ph, d: &Value) -> Option<Vec<String>> {
+    let declaration = HintScopeDeclaration::Native(d.clone());
+    validate_hint_write_scopes(ph, Some(&declaration)).ok().map(|x| x.write_paths)
 }
 
-fn with(d: &V, k: &str, v: V) -> V {
+fn with(d: &Value, k: &str, v: impl Into<Value>) -> Value {
     let mut x = d.clone();
-    set(&mut x, k, v);
+    x[k] = v.into();
     x
 }
 
@@ -112,7 +116,7 @@ pub fn run() -> i32 {
     let ph = placeholders(&ctx, "single");
     let multi = placeholders(&ctx, "multi");
     let decl = declaration(&ph);
-    let st = |k: &str| py_str(g(&decl, k));
+    let st = |k: &str| decl[k].as_str().unwrap().to_owned();
 
     c.group("common builtin permissions preserve scope records");
     for (name, p, scopes) in [("single/none", &ph, None), ("single/declared", &ph, Some(&decl)), ("multi/none", &multi, None)] {
@@ -124,10 +128,10 @@ pub fn run() -> i32 {
 
     c.group("linked worktree metadata is explicit, not inferred");
     {
-        let d = with(&with(&decl, "git_dir", s("/srv/hint-meta.git/worktrees/publish")), "git_common_dir", s("/srv/hint-meta.git"));
+        let d = with(&with(&decl, "git_dir", "/srv/hint-meta.git/worktrees/publish"), "git_common_dir", "/srv/hint-meta.git");
         c.ck("linked worktree: three write paths", paths(&ph, &d) == Some(vec![st("hint_clone_dir"),
              "/srv/hint-meta.git/worktrees/publish".into(), "/srv/hint-meta.git".into()]), || format!("{:?}", paths(&ph, &d)));
-        c.ck("unrelated git dir rejected", rejected(&ph, Some(&with(&d, "git_dir", s("/srv/unrelated.git")))), String::new);
+        c.ck("unrelated git dir rejected", rejected(&ph, Some(&with(&d, "git_dir", "/srv/unrelated.git"))), String::new);
     }
 
     c.group("multi rejects a single hint scope");
@@ -136,19 +140,16 @@ pub fn run() -> i32 {
     c.group("target identity is exact");
     for key in ["host", "ssh_user", "work_dir"] {
         let mut d = decl.clone();
-        let mut t = g(&d, "target").clone();
-        let changed = s(&format!("{}-other", py_str(g(&t, key))));
-        set(&mut t, key, changed);
-        set(&mut d, "target", t);
+        d["target"][key] = V::from(format!("{}-other", decl["target"][key].as_str().unwrap()));
         c.ck(&format!("target.{key} changed → rejected"), rejected(&ph, Some(&d)), String::new);
     }
 
     c.group("observation and approval are both required");
     for key in ["observation_source", "observed_utc", "approved_by", "approved_utc", "evidence"] {
-        c.ck(&format!("{key}=pending rejected"), rejected(&ph, Some(&with(&decl, key, s("pending")))), String::new);
+        c.ck(&format!("{key}=pending rejected"), rejected(&ph, Some(&with(&decl, key, "pending"))), String::new);
     }
-    c.ck("unexpected key rejected", rejected(&ph, Some(&with(&decl, "unexpected_permission", V::Bool(true)))), String::new);
-    c.ck("schema_version=True rejected", rejected(&ph, Some(&with(&decl, "schema_version", V::Bool(true)))), String::new);
+    c.ck("unexpected key rejected", rejected(&ph, Some(&with(&decl, "unexpected_permission", true))), String::new);
+    c.ck("schema_version=True rejected", rejected(&ph, Some(&with(&decl, "schema_version", true))), String::new);
 
     c.group("roots, home, workspace, NAS and private config are rejected");
     {
@@ -160,21 +161,21 @@ pub fn run() -> i32 {
         list.extend([ws.clone(), format!("{ws}/nested"), parent, nas]);
         list.extend(["/Users/tester/.ssh/clone", "/Users/tester/.codex/clone", "/Users/tester/.config/clone"].iter().map(|x| x.to_string()));
         for path in list {
-            c.ck(&format!("hint_clone_dir {path:?} rejected"), rejected(&ph, Some(&with(&decl, "hint_clone_dir", s(&path)))), String::new);
+            c.ck(&format!("hint_clone_dir {path:?} rejected"), rejected(&ph, Some(&with(&decl, "hint_clone_dir", path.as_str()))), String::new);
         }
     }
 
     c.group("ambiguous path syntax fails closed");
     for path in ["relative/repo", "~/repo", "//srv/repo", "/srv/../hint", "/srv/./hint", "/srv/hint/", "/srv/*", "/srv/a?",
                  "/srv/[ab]", "/srv/{ab}", "/srv/a\\b", "/srv/a\nb"] {
-        c.ck(&format!("hint_clone_dir {path:?} rejected"), rejected(&ph, Some(&with(&decl, "hint_clone_dir", s(path)))), String::new);
+        c.ck(&format!("hint_clone_dir {path:?} rejected"), rejected(&ph, Some(&with(&decl, "hint_clone_dir", path))), String::new);
     }
 
     c.group("scope paths do not become permission profiles");
     {
         let clone = "/srv/hint \"출판\" # key = \"deny\"";
-        let d = with(&with(&with(&decl, "hint_clone_dir", s(clone)), "git_dir", s(&format!("{clone}/.git"))),
-                     "git_common_dir", s(&format!("{clone}/.git")));
+        let d = with(&with(&with(&decl, "hint_clone_dir", clone), "git_dir", format!("{clone}/.git")),
+                     "git_common_dir", format!("{clone}/.git"));
         c.ck("quoted clone path validates verbatim", paths(&ph, &d) == Some(vec![clone.into(), format!("{clone}/.git")]),
              || format!("{:?}", paths(&ph, &d)));
         let prof = profile(&ctx, &ph, Some(&d));
@@ -187,14 +188,16 @@ pub fn run() -> i32 {
         let td = TempDir::new("hint-scopes-");
         let marker = td.path().join("keep");
         std::fs::write(&marker, "existing staging").expect("marker");
-        let out = render_tree(&ctx, &ph, &td.path().display().to_string(), false, None, None, Some(&j("{}")));
+        let empty = HintScopeDeclaration::Native(serde_json::json!({}));
+        let out = render_tree(&ctx, &ph, &td.path().display().to_string(), false, None, None, Some(&empty));
         c.ck("render_tree with {} fails · staging kept", out.is_err() && read(&marker) == "existing staging", String::new);
     }
 
     c.group("the real renderer wires scopes and both-role probe delivery");
     {
         let td = TempDir::new("hint-scopes-render-");
-        let single = render_tree(&ctx, &ph, &td.path().join("single").display().to_string(), false, None, None, Some(&decl));
+        let declaration = HintScopeDeclaration::Native(decl.clone());
+        let single = render_tree(&ctx, &ph, &td.path().join("single").display().to_string(), false, None, None, Some(&declaration));
         let multi_out = render_tree(&ctx, &multi, &td.path().join("multi").display().to_string(), false, None, None, None);
         match (single, multi_out) {
             (Ok(single), Ok(multi_out)) => {
@@ -230,9 +233,9 @@ pub fn run() -> i32 {
             let r = load_hint_write_scopes(Some(&ps));
             c.ck(&format!("{text} → HINT_WRITE_SCOPES_INVALID"), matches!(&r, Err(e) if e.text().contains("HINT_WRITE_SCOPES_INVALID")), String::new);
         }
-        std::fs::write(&path, super::dumps(&decl)).expect("scopes");
+        std::fs::write(&path, json::python_default(&decl)).expect("scopes");
         let r = load_hint_write_scopes(Some(&ps));
-        c.ck("declaration round-trips", matches!(&r, Ok(Some(v)) if pv::eq(v, &decl)), String::new);
+        c.ck("declaration round-trips", matches!(&r, Ok(Some(HintScopeDeclaration::Native(v))) if v == &decl), String::new);
     }
 
     c.group("real local git observation does not invent approval");
@@ -248,7 +251,7 @@ pub fn run() -> i32 {
         git(&clone, &["config", "remote.origin.pushurl", "https://example.invalid/project"]);
         git(&clone, &["worktree", "add", "-qb", "fixture", &worktree.display().to_string()]);
         std::fs::write(ws.join("envs/.env"), format!("HINT_CLONE_DIR={}\nGITHUB_TOKEN=fixture_not_a_secret\n", worktree.display())).expect("env");
-        let obs = check_clone_value(&ws).unwrap_or(V::None);
+        let obs = check_clone_record(&ws).unwrap_or(V::Null);
         c.ck("linked worktree observed: ok · clone · common dir · git dir · no approval · no secret",
              py_str(g(&obs, "status")) == "ok"
                  && py_str(g(&obs, "hint_clone_dir")) == worktree.display().to_string()
@@ -302,7 +305,7 @@ pub fn run() -> i32 {
         for (k, v) in &poison {
             std::env::set_var(k, v);
         }
-        let result = check_clone_value(&ws).unwrap_or(V::None);
+        let result = check_clone_record(&ws).unwrap_or(V::Null);
         for (k, v) in saved {
             match v {
                 Some(v) => std::env::set_var(k, v),

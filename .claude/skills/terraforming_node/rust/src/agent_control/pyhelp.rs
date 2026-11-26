@@ -1,112 +1,269 @@
-//! Python behaviour the agent-control plane (orchestrator + providers) relies on: `==`/`in` over JSON values, the
-//! `json.dumps` variants it calls, `shlex.quote`/`shlex.split`, strict `base64`, `hashlib.sha256().hexdigest()`.
-//! Public so relay (which uses the same idioms) can share them.
+//! Native values and the existing agent-control JSON and diagnostic dialects.
 
-use agent_runtime_support::pyops::{compare, Compare};
+use agent_runtime_support::pyjson;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{float_repr, PyDict, PyValue};
+use agent_runtime_support::pyvalue::float_repr;
+use agent_runtime_support::serde_json::{Number, Value};
+use std::borrow::Cow;
+use std::cmp::Ordering;
+use std::fmt::{self, Write};
 
-pub use crate::logs_lifecycle::sort_keys;
+#[derive(Debug)]
+pub enum WireReadError {
+    Syntax(pyjson::LoadError),
+    Value(agent_runtime_support::value_bridge::BridgeError),
+}
 
-/// Python `a == b` for JSON-shaped values: numbers compare across bool/int/float, dicts ignore order.
-pub fn py_eq(a: &PyValue, b: &PyValue) -> bool {
-    let (a, b) = (a.peel(), b.peel());
-    let num = |v: &PyValue| matches!(v, PyValue::Bool(_) | PyValue::Int(_) | PyValue::Float(_));
-    if num(a) && num(b) {
-        return compare(Compare::LessEqual, a, b).unwrap_or(false)
-            && compare(Compare::GreaterEqual, a, b).unwrap_or(false);
-    }
-    match (a, b) {
-        (PyValue::None, PyValue::None) => true,
-        (PyValue::Str(x), PyValue::Str(y)) => x == y,
-        (PyValue::List(x), PyValue::List(y)) | (PyValue::Tuple(x), PyValue::Tuple(y)) => {
-            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| py_eq(p, q))
+impl fmt::Display for WireReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Syntax(error) => error.fmt(f),
+            Self::Value(error) => error.fmt(f),
         }
-        (PyValue::Dict(x), PyValue::Dict(y)) => {
-            x.len() == y.len()
-                && x.iter().all(|(k, v)| {
-                    y.iter().any(|(k2, v2)| k == k2 && py_eq(v, v2))
-                })
+    }
+}
+
+/// Read ordinary wire JSON directly. For spellings whose native parse would
+/// change the value or its diagnostics, retain the exact ingress conversion.
+pub fn load_wire(text: &str) -> Result<Value, WireReadError> {
+    if let Some(value) = crate::bb::native_json(text) {
+        return Ok(value);
+    }
+    let decoded = pyjson::loads(text).map_err(WireReadError::Syntax)?;
+    Value::try_from(&decoded).map_err(WireReadError::Value)
+}
+
+/// A framed native event remains part of the result value. Preserve its
+/// original decimal rounding while enforcing the existing unique-key rule.
+pub(crate) fn load_wire_event(text: &str) -> Option<Value> {
+    if crate::bb::native_json_numbers(text) {
+        if let Ok(value) = agent_runtime_support::json::from_str_unique(text) {
+            return Some(value);
+        }
+    }
+    let decoded = pyjson::loads_text_unique(&PyStr::new(text)).ok()?;
+    Value::try_from(&decoded).ok()
+}
+
+pub(crate) fn file_text(text: &str) -> Cow<'_, str> {
+    if text.contains('\r') {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+pub use crate::bb::repr as repr_str;
+
+pub fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(items) => !items.is_empty(),
+    }
+}
+
+fn integer(n: &Number) -> Option<i128> {
+    n.as_i64()
+        .map(i128::from)
+        .or_else(|| n.as_u64().map(i128::from))
+}
+
+fn integer_float_cmp(integer: i128, float: f64) -> Ordering {
+    // All native integers fit in i128 with room to spare. Saturating at the
+    // i128 limits for an outlying float still gives the correct comparison.
+    integer.cmp(&(float as i128)).then_with(|| {
+        0.0_f64
+            .partial_cmp(&float.fract())
+            .expect("finite JSON number")
+    })
+}
+
+fn number_cmp(a: &Number, b: &Number) -> Ordering {
+    match (integer(a), integer(b)) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        (Some(a), None) => integer_float_cmp(a, b.as_f64().unwrap()),
+        (None, Some(b)) => integer_float_cmp(b, a.as_f64().unwrap()).reverse(),
+        (None, None) => a.as_f64().partial_cmp(&b.as_f64()).unwrap(),
+    }
+}
+
+/// Numeric schema bounds only accept JSON numbers.
+pub fn number_lt(a: &Value, b: &Value) -> bool {
+    match (a.as_number(), b.as_number()) {
+        (Some(a), Some(b)) => number_cmp(a, b).is_lt(),
+        _ => false,
+    }
+}
+
+/// Value equality for legacy membership and echo comparisons, including bool/int equality.
+pub fn py_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| py_eq(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, a)| b.get(key).is_some_and(|b| py_eq(a, b)))
+        }
+        (Value::Number(a), Value::Number(b)) => number_cmp(a, b).is_eq(),
+        (Value::Number(n), Value::Bool(b)) | (Value::Bool(b), Value::Number(n)) => {
+            number_cmp(n, &Number::from(u8::from(*b))).is_eq()
         }
         _ => a == b,
     }
 }
 
-/// Python `value in items`.
-pub fn py_in(value: &PyValue, items: &[PyValue]) -> bool {
-    items.iter().any(|x| py_eq(value, x))
+pub fn py_in(value: &Value, items: &[Value]) -> bool {
+    items.iter().any(|item| py_eq(value, item))
 }
 
-/// `json.dumps(v, ensure_ascii=False, sort_keys=True, indent=2)`.
-pub fn dumps_sorted_pretty(v: &PyValue) -> String {
-    crate::py::dumps_pretty(&sort_keys(v))
+#[derive(Clone, Copy)]
+enum Layout {
+    Tight,
+    Spaced,
+    Pretty,
 }
 
-/// `json.dumps(v, ensure_ascii=False, sort_keys=True)`.
-pub fn dumps_sorted_unicode(v: &PyValue) -> String {
-    crate::py::dumps_unicode(&sort_keys(v))
-}
-
-/// `json.dumps(v, ensure_ascii=False)`.
-pub fn dumps_unicode(v: &PyValue) -> String {
-    crate::py::dumps_unicode(v)
-}
-
-/// `json.dumps(v)` (ASCII, default separators).
-pub fn dumps_ascii(v: &PyValue) -> String {
-    v.dumps_ascii().expect("serialisable value")
-}
-
-/// `json.dumps(v, separators=(",", ":"))` (ASCII).
-pub fn dumps_ascii_tight(v: &PyValue) -> String {
-    v.dumps_ascii_tight().expect("serialisable value")
-}
-
-fn write_tight(v: &PyValue, out: &mut PyStr) {
-    match v.peel() {
-        PyValue::None => out.push_str("null"),
-        PyValue::Bool(true) => out.push_str("true"),
-        PyValue::Bool(false) => out.push_str("false"),
-        PyValue::Int(n) => out.push_str(&n.to_string()),
-        PyValue::Float(f) => out.push_str(&if f.is_nan() {
-            "NaN".to_string()
-        } else if f.is_infinite() {
-            if *f > 0.0 { "Infinity".into() } else { "-Infinity".into() }
-        } else {
-            float_repr(*f)
-        }),
-        PyValue::Str(s) => s.write_json(out, false),
-        PyValue::List(items) | PyValue::Tuple(items) => {
-            out.push_str("[");
-            for (i, x) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(",");
-                }
-                write_tight(x, out);
-            }
-            out.push_str("]");
-        }
-        PyValue::Dict(d) => {
-            out.push_str("{");
-            for (i, (k, x)) in d.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(",");
-                }
-                k.write_json(out, false);
-                out.push_str(":");
-                write_tight(x, out);
-            }
-            out.push_str("}");
-        }
-        other => out.push_str(&other.repr()),
+fn write_number(out: &mut String, number: &Number) {
+    if number.is_f64() {
+        out.push_str(&float_repr(number.as_f64().expect("finite JSON float")));
+    } else {
+        write!(out, "{number}").unwrap();
     }
 }
 
-/// `json.dumps(v, sort_keys=True, ensure_ascii=False, separators=(",", ":"))`.
-pub fn dumps_sorted_tight_unicode(v: &PyValue) -> String {
-    let mut out = PyStr::default();
-    write_tight(&sort_keys(v), &mut out);
-    crate::py::text(&out)
+fn quote_json(out: &mut String, text: &str, ascii: bool) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c < '\x20' || (ascii && c >= '\x7f') => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    write!(out, "\\u{unit:04x}").unwrap();
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn write_json(
+    out: &mut String,
+    value: &Value,
+    layout: Layout,
+    sorted: bool,
+    ascii: bool,
+    depth: usize,
+) {
+    let separator = |out: &mut String, i: usize| {
+        if i > 0 {
+            out.push(',');
+        }
+        match layout {
+            Layout::Pretty => {
+                out.push('\n');
+                out.extend(std::iter::repeat_n(' ', (depth + 1) * 2));
+            }
+            Layout::Spaced if i > 0 => out.push(' '),
+            _ => {}
+        }
+    };
+    let close = |out: &mut String, has_items: bool, end: char| {
+        if has_items && matches!(layout, Layout::Pretty) {
+            out.push('\n');
+            out.extend(std::iter::repeat_n(' ', depth * 2));
+        }
+        out.push(end);
+    };
+    match value {
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                separator(out, i);
+                write_json(out, item, layout, sorted, ascii, depth + 1);
+            }
+            close(out, !items.is_empty(), ']');
+        }
+        Value::Object(items) => {
+            out.push('{');
+            let mut write_entry = |(i, (key, item)): (usize, (&String, &Value))| {
+                separator(out, i);
+                quote_json(out, key, ascii);
+                out.push(':');
+                if !matches!(layout, Layout::Tight) {
+                    out.push(' ');
+                }
+                write_json(out, item, layout, sorted, ascii, depth + 1);
+            };
+            if sorted {
+                let mut entries: Vec<_> = items.iter().collect();
+                entries.sort_unstable_by_key(|(key, _)| *key);
+                entries.into_iter().enumerate().for_each(&mut write_entry);
+            } else {
+                items.iter().enumerate().for_each(write_entry);
+            }
+            close(out, !items.is_empty(), '}');
+        }
+        Value::String(text) => quote_json(out, text, ascii),
+        Value::Number(number) => write_number(out, number),
+        Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
+        Value::Null => out.push_str("null"),
+    }
+}
+
+fn dumps(value: &Value, layout: Layout, sorted: bool, ascii: bool) -> String {
+    let mut output = String::new();
+    write_json(&mut output, value, layout, sorted, ascii, 0);
+    output
+}
+
+pub fn dumps_pretty(v: &Value) -> String {
+    dumps(v, Layout::Pretty, false, false)
+}
+
+pub fn dumps_sorted_pretty(v: &Value) -> String {
+    dumps(v, Layout::Pretty, true, false)
+}
+
+pub fn dumps_sorted_unicode(v: &Value) -> String {
+    dumps(v, Layout::Spaced, true, false)
+}
+
+pub fn dumps_unicode(v: &Value) -> String {
+    dumps(v, Layout::Spaced, false, false)
+}
+
+pub fn dumps_ascii(v: &Value) -> String {
+    dumps(v, Layout::Spaced, false, true)
+}
+
+pub fn dumps_sorted_ascii(v: &Value) -> String {
+    dumps(v, Layout::Spaced, true, true)
+}
+
+pub fn dumps_ascii_tight(v: &Value) -> String {
+    dumps(v, Layout::Tight, false, true)
+}
+
+pub(crate) fn dumps_tight_unicode(v: &Value) -> String {
+    dumps(v, Layout::Tight, false, false)
+}
+
+/// Existing provider digest preimage, with exact decimal spelling and UTF-8.
+pub fn dumps_sorted_tight_unicode(v: &Value) -> String {
+    dumps(v, Layout::Tight, true, false)
 }
 
 /// `hashlib.sha256(text.encode("utf-8")).hexdigest()`.
@@ -194,30 +351,39 @@ const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 pub fn b64encode(data: &[u8]) -> String {
     let mut o = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
         o.push(B64[(n >> 18) as usize & 63] as char);
         o.push(B64[(n >> 12) as usize & 63] as char);
-        o.push(if chunk.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
-        o.push(if chunk.len() > 2 { B64[n as usize & 63] as char } else { '=' });
+        o.push(if chunk.len() > 1 {
+            B64[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        o.push(if chunk.len() > 2 {
+            B64[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     o
 }
 
 /// `base64.b64decode(text, validate=True)` (strict: alphabet only, correct padding at the end); `None` = binascii.Error.
-pub fn b64decode_strict(text: &PyStr) -> Option<Vec<u8>> {
-    let pts = text.code_points();
-    if pts.len() % 4 != 0 {
+pub fn b64decode_strict(text: &str) -> Option<Vec<u8>> {
+    let pts = text.as_bytes();
+    if !pts.len().is_multiple_of(4) {
         return None;
     }
-    let val = |p: u32| -> Option<u32> {
-        let c = char::from_u32(p)?;
-        B64.iter().position(|&b| b as char == c).map(|x| x as u32)
-    };
+    let val = |p: u8| -> Option<u32> { B64.iter().position(|&b| b == p).map(|x| x as u32) };
     let mut out = vec![];
     for (ci, chunk) in pts.chunks(4).enumerate() {
         let last = ci + 1 == pts.len() / 4;
-        let pad = chunk.iter().rev().take_while(|&&p| p == u32::from('=')).count();
+        let pad = chunk.iter().rev().take_while(|&&p| p == b'=').count();
         if pad > 2 || (pad > 0 && !last) {
             return None;
         }
@@ -237,92 +403,91 @@ pub fn b64decode_strict(text: &PyStr) -> Option<Vec<u8>> {
     Some(out)
 }
 
-pub fn s(t: &str) -> PyValue {
-    PyValue::str(t)
+pub fn s(t: &str) -> Value {
+    Value::from(t)
 }
 
-pub fn int(n: i64) -> PyValue {
-    PyValue::int(n)
+pub fn int(n: i64) -> Value {
+    Value::from(n)
 }
 
-/// A dict literal in insertion order.
-pub fn dict(pairs: Vec<(&str, PyValue)>) -> PyValue {
-    let mut d = PyDict::new();
-    for (k, v) in pairs {
-        d.set(k, v);
-    }
-    PyValue::Dict(d)
+pub fn dict(pairs: Vec<(&str, Value)>) -> Value {
+    Value::Object(pairs.into_iter().map(|(k, v)| (k.into(), v)).collect())
 }
 
-/// `v.get(key)` on a dict (no peel of the result's carrier); `None` for a non-dict or a missing key.
-pub fn get<'a>(v: &'a PyValue, key: &str) -> Option<&'a PyValue> {
-    match v.peel() {
-        PyValue::Dict(d) => d.get(key).map(|x| x.peel()),
-        _ => None,
-    }
+pub fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    v.get(key)
 }
 
-/// `key in v` for a dict.
-pub fn has(v: &PyValue, key: &str) -> bool {
-    matches!(v.peel(), PyValue::Dict(d) if d.contains_key(key))
+pub fn has(v: &Value, key: &str) -> bool {
+    get(v, key).is_some()
 }
 
-/// `v.get(key)` as text when it is a str.
-pub fn get_text(v: &PyValue, key: &str) -> Option<String> {
-    match get(v, key) {
-        Some(PyValue::Str(t)) => Some(crate::py::text(t)),
-        _ => None,
+pub fn get_text(v: &Value, key: &str) -> Option<String> {
+    get(v, key)?.as_str().map(str::to_owned)
+}
+
+pub fn set(v: &mut Value, key: &str, value: Value) {
+    if let Some(object) = v.as_object_mut() {
+        object.insert(key.into(), value);
     }
 }
 
-/// `d[key] = value` on a dict value (no-op on a non-dict).
-pub fn set(v: &mut PyValue, key: &str, value: PyValue) {
-    if let PyValue::Dict(d) = v {
-        d.set(key, value);
+pub fn without(v: &Value, key: &str) -> Value {
+    let mut out = v.clone();
+    if let Some(object) = out.as_object_mut() {
+        object.shift_remove(key);
+    }
+    out
+}
+
+pub fn as_int(v: Option<&Value>) -> Option<i64> {
+    v?.as_i64()
+}
+
+pub fn is_plain_int(v: Option<&Value>) -> bool {
+    v.is_some_and(|v| v.is_i64() || v.is_u64())
+}
+
+pub fn str_of(v: &Value) -> String {
+    v.as_str().map_or_else(|| repr(v), str::to_owned)
+}
+
+pub fn type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
     }
 }
 
-/// `dict(v)` without `key`.
-pub fn without(v: &PyValue, key: &str) -> PyValue {
-    match v.peel() {
-        PyValue::Dict(d) => {
-            let mut o = PyDict::new();
-            for (k, x) in d.iter() {
-                if !k.equals(key) {
-                    o.insert(k.clone(), x.clone());
-                }
-            }
-            PyValue::Dict(o)
+pub fn repr(v: &Value) -> String {
+    match v {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Number(n) => {
+            let mut out = String::new();
+            write_number(&mut out, n);
+            out
         }
-        other => other.clone(),
+        Value::String(s) => repr_str(s),
+        Value::Array(items) => {
+            let items: Vec<_> = items.iter().map(repr).collect();
+            format!("[{}]", items.join(", "))
+        }
+        Value::Object(items) => {
+            let entries: Vec<_> = items
+                .iter()
+                .map(|(k, v)| format!("{}: {}", repr_str(k), repr(v)))
+                .collect();
+            format!("{{{}}}", entries.join(", "))
+        }
     }
-}
-
-/// `isinstance(v, int) and not isinstance(v, bool)` and the value fits i64.
-pub fn as_int(v: Option<&PyValue>) -> Option<i64> {
-    match v.map(|x| x.peel()) {
-        Some(PyValue::Int(n)) => i64::try_from(n.clone()).ok(),
-        _ => None,
-    }
-}
-
-pub fn is_plain_int(v: Option<&PyValue>) -> bool {
-    matches!(v.map(|x| x.peel()), Some(PyValue::Int(_)))
-}
-
-/// `str(v)` (text).
-pub fn str_of(v: &PyValue) -> String {
-    crate::py::display(v)
-}
-
-/// `repr(v)`.
-pub fn repr(v: &PyValue) -> String {
-    v.repr()
-}
-
-/// `repr(text)` of a Rust string.
-pub fn repr_str(t: &str) -> String {
-    PyStr::new(t).repr()
 }
 
 /// The `[-n:]` / `[:n]` code-point slices of a text.

@@ -5,13 +5,14 @@
 //! `BACKEND_DEFAULT_MODEL`). The model is the caller's declaration; the model that ran is RECORDED (`model_used`).
 //! Same argv, result envelopes (key order), stderr diagnostics and classification as the original.
 
+use crate::agent_control::pyhelp::{number_lt, truthy, type_name, WireReadError};
 use crate::agent_control::process::{subprocess_run, Completed, RunError, RunFn};
 use crate::agent_control::pyhelp::{
     as_int, dict, dumps_sorted_unicode, dumps_unicode, get, has, head_chars, int, is_plain_int, py_in, repr,
     repr_str, s, shlex_quote, str_of, tail_chars,
 };
 use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::Value;
 use std::time::Instant;
 
 pub const STATUS_COMPLETED: &str = "completed";
@@ -26,11 +27,11 @@ pub const PROVIDER_NAME: &str = "claude_code";
 pub const REASON_RUNNER_UNAVAILABLE: &str = "RUNNER_UNAVAILABLE";
 
 /// `SUPPORTS`.
-pub fn supports() -> PyValue {
+pub fn supports() -> Value {
     dict(vec![
-        ("schema_versions", PyValue::List(vec![int(1)])),
-        ("budget_units", PyValue::List(vec![s("native_turns")])),
-        ("native_turn_limit", PyValue::Bool(true)),
+        ("schema_versions", Value::Array(vec![int(1)])),
+        ("budget_units", Value::Array(vec![s("native_turns")])),
+        ("native_turn_limit", Value::Bool(true)),
         ("resume", s("explicit_native_id")),
         ("structured_output", s("json")),
         ("capabilities_mode", s("automatic_approval_list")),
@@ -86,11 +87,11 @@ pub fn backend_default_model(backend: &str) -> Option<&'static str> {
 }
 
 /// `reasoning_violations(request)`.
-pub fn reasoning_violations(request: &PyValue) -> Vec<String> {
+pub fn reasoning_violations(request: &Value) -> Vec<String> {
     match get(request, "reasoning_effort") {
-        None | Some(PyValue::None) => vec![],
+        None | Some(Value::Null) => vec![],
         Some(e) => {
-            let mut ok: Vec<PyValue> = EFFORT_LEVELS.iter().map(|x| s(x)).collect();
+            let mut ok: Vec<Value> = EFFORT_LEVELS.iter().map(|x| s(x)).collect();
             ok.push(s("default"));
             if py_in(e, &ok) {
                 vec![]
@@ -107,7 +108,7 @@ pub const RC_MISSING_BINARY: i32 = 127;
 pub const RC_SSH_TRANSPORT: i32 = 255;
 
 /// `classify_runner_failure(payload, returncode, transport)`: evidence dict for a runner-plane failure, else `None`.
-pub fn classify_runner_failure(payload: Option<&PyValue>, returncode: i32, transport: &str) -> Option<PyValue> {
+pub fn classify_runner_failure(payload: Option<&Value>, returncode: i32, transport: &str) -> Option<Value> {
     if transport == "ssh" && returncode == RC_SSH_TRANSPORT {
         return None;
     }
@@ -116,24 +117,24 @@ pub fn classify_runner_failure(payload: Option<&PyValue>, returncode: i32, trans
             ("signal", s("missing_binary")),
             ("returncode", int(returncode.into())),
             ("provenance", s("measured")),
-            ("rotate", PyValue::Bool(true)),
+            ("rotate", Value::Bool(true)),
             ("detail", s("러너 바이너리를 실행할 수 없다(원격 PATH 부재)")),
         ]));
     }
-    let payload = match payload.map(|p| p.peel()) {
-        Some(p @ PyValue::Dict(_)) => p,
+    let payload = match payload {
+        Some(p @ Value::Object(_)) => p,
         _ => return None,
     };
-    if !matches!(get(payload, "terminal_reason"), Some(PyValue::Str(t)) if t.equals(TERMINAL_REASON_API_ERROR)) {
+    if !matches!(get(payload, "terminal_reason"), Some(Value::String(t)) if t.eq(TERMINAL_REASON_API_ERROR)) {
         return None;
     }
-    let status = get(payload, "api_error_status").cloned().unwrap_or(PyValue::None);
+    let status = get(payload, "api_error_status").cloned().unwrap_or(Value::Null);
     let rc = int(returncode.into());
-    if !has(payload, "api_error_status") || !(matches!(status, PyValue::None) || matches!(status, PyValue::Int(_))) {
+    if !has(payload, "api_error_status") || !(status.is_null() || is_plain_int(Some(&status))) {
         return Some(dict(vec![
             ("signal", s("unclassified_api_error")),
             ("api_error_status", status),
-            ("rotate", PyValue::Bool(false)),
+            ("rotate", Value::Bool(false)),
             ("provenance", s("measured")),
             ("returncode", rc),
             ("detail", s("API error status is missing or has an unsupported type")),
@@ -141,32 +142,32 @@ pub fn classify_runner_failure(payload: Option<&PyValue>, returncode: i32, trans
     }
     let code = as_int(Some(&status));
     let rotating = match &status {
-        PyValue::None => true,
+        Value::Null => true,
         _ => code.is_some_and(|c| ROTATE_ON_STATUS.contains(&c)),
     };
     if !rotating {
         return Some(dict(vec![
             ("signal", s("api_error")),
             ("api_error_status", status),
-            ("rotate", PyValue::Bool(false)),
+            ("rotate", Value::Bool(false)),
             ("provenance", s("doc")),
             ("returncode", rc),
             ("detail", s("요청 거절 또는 미등록 상태 — 회전 근거가 없다")),
         ]));
     }
-    let measured = matches!(status, PyValue::None) || code == Some(401);
+    let measured = matches!(status, Value::Null) || code == Some(401);
     let detail = match &status {
-        PyValue::None => "백엔드에 도달하지 못했다(HTTP 응답 없음)".to_string(),
+        Value::Null => "백엔드에 도달하지 못했다(HTTP 응답 없음)".to_string(),
         other => format!("백엔드가 HTTP {} 로 거절했다", str_of(other)),
     };
     let message = match get(payload, "result") {
-        Some(r @ PyValue::Str(_)) => r.clone(),
-        _ => PyValue::None,
+        Some(r @ Value::String(_)) => r.clone(),
+        _ => Value::Null,
     };
     Some(dict(vec![
         ("signal", s("api_error")),
         ("api_error_status", status),
-        ("rotate", PyValue::Bool(true)),
+        ("rotate", Value::Bool(true)),
         ("provenance", s(if measured { "measured" } else { "doc" })),
         ("returncode", rc),
         ("detail", s(&detail)),
@@ -186,23 +187,23 @@ fn capability_tools(name: &str) -> &'static [&'static str] {
     }
 }
 
-fn text_of(v: Option<&PyValue>) -> String {
+fn text_of(v: Option<&Value>) -> String {
     v.map(str_of).unwrap_or_default()
 }
 
-fn capture(request: &PyValue) -> bool {
-    matches!(get(request, "capture_native_events"), Some(PyValue::Bool(true)))
+fn capture(request: &Value) -> bool {
+    matches!(get(request, "capture_native_events"), Some(Value::Bool(true)))
 }
 
 /// `_inner_argv(request)`.
-pub fn inner_argv(request: &PyValue) -> Vec<String> {
+pub fn inner_argv(request: &Value) -> Vec<String> {
     let caps: Vec<String> = match get(request, "capabilities") {
-        Some(PyValue::List(l)) => l.iter().map(str_of).collect(),
+        Some(Value::Array(l)) => l.iter().map(str_of).collect(),
         _ => vec![],
     };
     // `allowed_commands` narrows `execute` from the whole Bash tool to one `Bash(<pattern>)` rule per entry
     let commands: Option<Vec<String>> = match get(request, "allowed_commands") {
-        Some(PyValue::List(l)) => Some(l.iter().map(|p| format!("Bash({})", str_of(p))).collect()),
+        Some(Value::Array(l)) => Some(l.iter().map(|p| format!("Bash({})", str_of(p))).collect()),
         _ => None,
     };
     let allowed: Vec<String> = caps
@@ -213,7 +214,7 @@ pub fn inner_argv(request: &PyValue) -> Vec<String> {
         })
         .collect();
     let backend = match get(request, "backend") {
-        Some(b) if b.is_truthy() => str_of(b),
+        Some(b) if truthy(b) => str_of(b),
         _ => "anthropic".into(),
     };
     let runner = backend_binary(&backend).unwrap_or("claude").to_string();
@@ -233,15 +234,15 @@ pub fn inner_argv(request: &PyValue) -> Vec<String> {
         args.push("--verbose".into());
     }
     match get(request, "reasoning_effort") {
-        None | Some(PyValue::None) => {}
-        Some(PyValue::Str(e)) if e.equals("default") => {}
+        None | Some(Value::Null) => {}
+        Some(Value::String(e)) if e.eq("default") => {}
         Some(e) => {
             args.push("--effort".into());
             args.push(str_of(e));
         }
     }
-    if let Some(PyValue::Str(r)) = get(request, "resume_session_id") {
-        let r = crate::py::text(&r.strip());
+    if let Some(Value::String(r)) = get(request, "resume_session_id") {
+        let r = crate::py::strip(r).to_owned();
         if !r.is_empty() {
             args.push("--resume".into());
             args.push(r);
@@ -257,10 +258,10 @@ pub fn inner_argv(request: &PyValue) -> Vec<String> {
     v
 }
 
-fn ssh_destination(target: &PyValue) -> String {
+fn ssh_destination(target: &Value) -> String {
     let host = text_of(get(target, "host"));
     match get(target, "ssh_user") {
-        Some(u) if u.is_truthy() => format!("{}@{host}", str_of(u)),
+        Some(u) if truthy(u) => format!("{}@{host}", str_of(u)),
         _ => host,
     }
 }
@@ -272,8 +273,8 @@ pub const SSH_HARDENING: &[&str] = &[
 pub const REMOTE_ENV: &[&str] = &["CLAUDE_CODE_RETRY_WATCHDOG=1"];
 
 /// `build_argv(request)`; `Err` = the original's `ValueError` for an unsupported transport.
-pub fn build_argv(request: &PyValue) -> Result<Vec<String>, String> {
-    let target = get(request, "target").cloned().unwrap_or(PyValue::None);
+pub fn build_argv(request: &Value) -> Result<Vec<String>, String> {
+    let target = get(request, "target").cloned().unwrap_or(Value::Null);
     let inner = inner_argv(request);
     let transport = text_of(get(&target, "transport"));
     if transport == "local" {
@@ -281,28 +282,16 @@ pub fn build_argv(request: &PyValue) -> Result<Vec<String>, String> {
     }
     if transport == "ssh" {
         let mut remote_inner = inner.iter().map(|t| shlex_quote(t)).collect::<Vec<_>>().join(" ");
-        let positive = match get(request, "timeout_seconds") {
-            Some(PyValue::Int(_)) | Some(PyValue::Float(_)) => {
-                let t = get(request, "timeout_seconds").unwrap();
-                agent_runtime_support::pyops::compare(
-                    agent_runtime_support::pyops::Compare::Greater,
-                    t,
-                    &int(0),
-                )
-                .unwrap_or(false)
-            }
-            _ => false,
-        };
-        if positive {
-            let t = match get(request, "timeout_seconds").unwrap() {
-                PyValue::Float(f) => format!("{}", f.trunc() as i64),
-                other => str_of(other),
+        if let Some(timeout) = get(request, "timeout_seconds").filter(|v| number_lt(&int(0), v)) {
+            let seconds = match timeout.as_f64().filter(|_| timeout.is_f64()) {
+                Some(f) => (f.trunc() as i64).to_string(),
+                None => str_of(timeout),
             };
-            remote_inner = format!("timeout {t} {remote_inner}");
+            remote_inner = format!("timeout {seconds} {remote_inner}");
         }
         remote_inner = format!("{} {remote_inner}", REMOTE_ENV.join(" "));
         let script = match get(&target, "work_dir") {
-            Some(w) if w.is_truthy() => format!("cd {} && {remote_inner}", shlex_quote(&str_of(w))),
+            Some(w) if truthy(w) => format!("cd {} && {remote_inner}", shlex_quote(&str_of(w))),
             _ => remote_inner,
         };
         let mut v: Vec<String> = vec!["ssh".into()];
@@ -316,8 +305,8 @@ pub fn build_argv(request: &PyValue) -> Result<Vec<String>, String> {
 }
 
 /// `_diag`: one diagnosis line (+ provider tails) on standard error; never fails.
-pub fn diag(request: &PyValue, code: &str, message: &str, stderr: Option<&str>, stdout: Option<&str>) {
-    let target = get(request, "target").cloned().unwrap_or(PyValue::None);
+pub fn diag(request: &Value, code: &str, message: &str, stderr: Option<&str>, stdout: Option<&str>) {
+    let target = get(request, "target").cloned().unwrap_or(Value::Null);
     let role = get(&target, "role").map(str_of).unwrap_or_else(|| "None".into());
     let transport = get(&target, "transport").map(str_of).unwrap_or_else(|| "None".into());
     eprintln!("[agent-control] {code}: {message} (target={role}/{transport})");
@@ -329,47 +318,46 @@ pub fn diag(request: &PyValue, code: &str, message: &str, stderr: Option<&str>, 
     }
 }
 
-fn nonneg_int(v: Option<&PyValue>) -> PyValue {
-    match v.map(|x| x.peel()) {
-        Some(n @ PyValue::Int(_)) if !agent_runtime_support::pyops::compare(
-            agent_runtime_support::pyops::Compare::Less, n, &int(0)).unwrap_or(true) => n.clone(),
-        _ => PyValue::None,
+fn nonneg_int(v: Option<&Value>) -> Value {
+    match v {
+        Some(n) if n.is_u64() => n.clone(),
+        _ => Value::Null,
     }
 }
 
 /// `_durations(payload)`.
-fn durations(payload: Option<&PyValue>) -> (PyValue, PyValue) {
-    match payload.map(|p| p.peel()) {
-        Some(p @ PyValue::Dict(_)) => (nonneg_int(get(p, "duration_ms")), nonneg_int(get(p, "duration_api_ms"))),
-        _ => (PyValue::None, PyValue::None),
+fn durations(payload: Option<&Value>) -> (Value, Value) {
+    match payload {
+        Some(p @ Value::Object(_)) => (nonneg_int(get(p, "duration_ms")), nonneg_int(get(p, "duration_api_ms"))),
+        _ => (Value::Null, Value::Null),
     }
 }
 
 pub struct Res {
     pub model_used: Vec<String>,
     pub output: Option<String>,
-    pub session_id: PyValue,
-    pub num_turns: PyValue,
+    pub session_id: Value,
+    pub num_turns: Value,
     pub budget_outcome: Option<&'static str>,
-    pub duration_ms: PyValue,
-    pub duration_api_ms: PyValue,
+    pub duration_ms: Value,
+    pub duration_api_ms: Value,
 }
 
 /// `_result(request, status=..., exit_code=..., reason_codes=..., ...)`.
-pub fn result(request: &PyValue, status: &str, exit_code: i64, reasons: &[&str], r: Res) -> PyValue {
+pub fn result(request: &Value, status: &str, exit_code: i64, reasons: &[&str], r: Res) -> Value {
     dict(vec![
         ("schema_version", get(request, "schema_version").cloned().unwrap_or(int(1))),
         ("provider", s(PROVIDER_NAME)),
-        ("intent", get(request, "intent").cloned().unwrap_or(PyValue::None)),
+        ("intent", get(request, "intent").cloned().unwrap_or(Value::Null)),
         ("status", s(status)),
         ("exit_code", int(exit_code)),
-        ("model_requested", get(request, "model").cloned().unwrap_or(PyValue::None)),
-        ("model_used", PyValue::List(r.model_used.iter().map(|m| s(m)).collect())),
-        ("reason_codes", PyValue::List(reasons.iter().map(|x| s(x)).collect())),
-        ("output", r.output.map_or(PyValue::None, |o| s(&o))),
+        ("model_requested", get(request, "model").cloned().unwrap_or(Value::Null)),
+        ("model_used", Value::Array(r.model_used.iter().map(|m| s(m)).collect())),
+        ("reason_codes", Value::Array(reasons.iter().map(|x| s(x)).collect())),
+        ("output", r.output.map_or(Value::Null, |o| s(&o))),
         ("session_id", r.session_id),
         ("num_turns", r.num_turns),
-        ("budget_outcome", r.budget_outcome.map_or(PyValue::None, s)),
+        ("budget_outcome", r.budget_outcome.map_or(Value::Null, s)),
         ("duration_ms", r.duration_ms),
         ("duration_api_ms", r.duration_api_ms),
     ])
@@ -379,36 +367,36 @@ fn res0() -> Res {
     Res {
         model_used: vec![],
         output: None,
-        session_id: PyValue::None,
-        num_turns: PyValue::None,
+        session_id: Value::Null,
+        num_turns: Value::Null,
         budget_outcome: None,
-        duration_ms: PyValue::None,
-        duration_api_ms: PyValue::None,
+        duration_ms: Value::Null,
+        duration_api_ms: Value::Null,
     }
 }
 
-fn sess_turns(p: &PyValue) -> (PyValue, PyValue) {
+fn sess_turns(p: &Value) -> (Value, Value) {
     let sess = match get(p, "session_id") {
-        Some(v @ PyValue::Str(_)) => v.clone(),
-        _ => PyValue::None,
+        Some(v @ Value::String(_)) => v.clone(),
+        _ => Value::Null,
     };
     // `isinstance(x, int)` includes bool here (the original does not exclude it).
     let turns = match get(p, "num_turns") {
-        Some(v @ (PyValue::Int(_) | PyValue::Bool(_))) => v.clone(),
-        _ => PyValue::None,
+        Some(v) if is_plain_int(Some(v)) || v.is_boolean() => v.clone(),
+        _ => Value::Null,
     };
     (sess, turns)
 }
 
-fn runner_unavailable(request: &PyValue, evidence: &PyValue, payload: Option<&PyValue>, stderr: Option<&str>) -> PyValue {
-    let p = match payload.map(|x| x.peel()) {
-        Some(x @ PyValue::Dict(_)) => x.clone(),
+fn runner_unavailable(request: &Value, evidence: &Value, payload: Option<&Value>, stderr: Option<&str>) -> Value {
+    let p = match payload {
+        Some(x @ Value::Object(_)) => x.clone(),
         _ => dict(vec![]),
     };
     let (sess, turns) = sess_turns(&p);
     let (d, da) = durations(Some(&p));
     let backend = match get(request, "backend") {
-        Some(b) if b.is_truthy() => str_of(b),
+        Some(b) if truthy(b) => str_of(b),
         _ => "anthropic".into(),
     };
     let model = get(request, "model").map(str_of).unwrap_or_else(|| "None".into());
@@ -432,20 +420,20 @@ fn runner_unavailable(request: &PyValue, evidence: &PyValue, payload: Option<&Py
 }
 
 /// `_native_stream(stdout)` -> (terminal result, events, malformed).
-fn native_stream(stdout: &str) -> (Option<PyValue>, Vec<PyValue>, bool) {
+fn native_stream(stdout: &str) -> (Option<Value>, Vec<Value>, bool) {
     let mut events = vec![];
     let mut malformed = false;
     for line in crate::py::splitlines(stdout) {
         if crate::py::strip(&line).is_empty() {
             continue;
         }
-        match pyjson::loads(&line) {
-            Ok(ev @ PyValue::Dict(_)) if matches!(get(&ev, "type"), Some(PyValue::Str(_))) => events.push(ev),
+        match crate::agent_control::pyhelp::load_wire(&line) {
+            Ok(ev @ Value::Object(_)) if matches!(get(&ev, "type"), Some(Value::String(_))) => events.push(ev),
             _ => malformed = true,
         }
     }
-    let is_result = |e: &PyValue| matches!(get(e, "type"), Some(PyValue::Str(t)) if t.equals("result"));
-    let results: Vec<&PyValue> = events.iter().filter(|e| is_result(e)).collect();
+    let is_result = |e: &Value| matches!(get(e, "type"), Some(Value::String(t)) if t.eq("result"));
+    let results: Vec<&Value> = events.iter().filter(|e| is_result(e)).collect();
     if results.len() != 1 || events.is_empty() || !is_result(events.last().unwrap()) {
         malformed = true;
     }
@@ -460,45 +448,45 @@ fn text_mode(b: &[u8]) -> Option<String> {
 }
 
 /// `invoke(request)` with the real process.
-pub fn invoke(request: &PyValue) -> PyValue {
+pub fn invoke(request: &Value) -> Value {
     invoke_with(request, &subprocess_run)
 }
 
 /// `invoke(request)` with an injectable `subprocess.run`.
-pub fn invoke_with(request: &PyValue, run: RunFn) -> PyValue {
+pub fn invoke_with(request: &Value, run: RunFn) -> Value {
     let mut request = request.clone();
     let mut selection = None;
-    let with_events = |mut result: PyValue, events: &[PyValue], req: &PyValue| {
+    let with_events = |mut result: Value, events: &[Value], req: &Value| {
         if capture(req) {
-            crate::agent_control::pyhelp::set(&mut result, "raw_events", PyValue::List(events.to_vec()));
+            crate::agent_control::pyhelp::set(&mut result, "raw_events", Value::Array(events.to_vec()));
         }
         result
     };
-    if matches!(get(&request, "reasoning_effort"), Some(PyValue::Str(e)) if e.equals("default")) {
+    if matches!(get(&request, "reasoning_effort"), Some(Value::String(e)) if e.eq("default")) {
         let started = Instant::now();
         let mut probe = request.clone();
         crate::agent_control::pyhelp::set(&mut probe, "task", s("/effort status"));
-        crate::agent_control::pyhelp::set(&mut probe, "capture_native_events", PyValue::Bool(true));
+        crate::agent_control::pyhelp::set(&mut probe, "capture_native_events", Value::Bool(true));
         let probe = crate::agent_control::pyhelp::without(&probe, "reasoning_effort");
         let mut events = vec![];
         let policy = invoke_inner(&probe, Some(&mut events), run);
         let terminal = events
             .iter()
             .rev()
-            .find(|e| matches!(get(e, "type"), Some(PyValue::Str(t)) if t.equals("result")))
+            .find(|e| matches!(get(e, "type"), Some(Value::String(t)) if t.eq("result")))
             .cloned()
             .unwrap_or_else(|| dict(vec![]));
         let status = match get(&policy, "output") {
-            Some(o) if o.is_truthy() => str_of(o),
+            Some(o) if truthy(o) => str_of(o),
             _ => String::new(),
         };
         let m = effort_match(crate::py::strip(&status));
         let resume = get(&request, "resume_session_id").cloned();
-        let completed = matches!(get(&policy, "status"), Some(PyValue::Str(t)) if t.equals(STATUS_COMPLETED));
-        let local_effort = matches!(get(&terminal, "local_command"), Some(PyValue::Str(t)) if t.equals("effort"));
+        let completed = matches!(get(&policy, "status"), Some(Value::String(t)) if t.eq(STATUS_COMPLETED));
+        let local_effort = matches!(get(&terminal, "local_command"), Some(Value::String(t)) if t.eq("effort"));
         let resume_bad = match &resume {
-            Some(r) if r.is_truthy() => !crate::agent_control::pyhelp::py_eq(
-                get(&policy, "session_id").unwrap_or(&PyValue::None),
+            Some(r) if truthy(r) => !crate::agent_control::pyhelp::py_eq(
+                get(&policy, "session_id").unwrap_or(&Value::Null),
                 r,
             ),
             _ => false,
@@ -516,9 +504,9 @@ pub fn invoke_with(request: &PyValue, run: RunFn) -> PyValue {
         }
         let (mode, current) = m.unwrap();
         let displayed = match current {
-            Some(c) => PyValue::str(&c),
-            None if mode == "auto" => PyValue::None,
-            None => PyValue::str(&mode),
+            Some(c) => Value::from(c.as_str()),
+            None if mode == "auto" => Value::Null,
+            None => Value::from(mode.as_str()),
         };
         selection = Some(dict(vec![
             ("requested", s("default")),
@@ -526,13 +514,9 @@ pub fn invoke_with(request: &PyValue, run: RunFn) -> PyValue {
             ("source", s("target-native:/effort status")),
             ("native_status", s(&status)),
             ("mode", s("native-default")),
-            ("upstream_observed", PyValue::None),
+            ("upstream_observed", Value::Null),
         ]));
-        let timeout = get(&request, "timeout_seconds").and_then(|t| match t {
-            PyValue::Int(_) => as_int(Some(t)).map(|x| x as f64),
-            PyValue::Float(f) => Some(*f),
-            _ => None,
-        });
+        let timeout = get(&request, "timeout_seconds").and_then(crate::relay::pv::num);
         let remaining = timeout.unwrap_or(0.0) - started.elapsed().as_secs_f64();
         if remaining < 1.0 {
             return with_events(
@@ -551,7 +535,7 @@ pub fn invoke_with(request: &PyValue, run: RunFn) -> PyValue {
         crate::agent_control::pyhelp::set(&mut res, "reasoning_selection", sel);
     }
     if cap {
-        crate::agent_control::pyhelp::set(&mut res, "raw_events", PyValue::List(events));
+        crate::agent_control::pyhelp::set(&mut res, "raw_events", Value::Array(events));
     }
     res
 }
@@ -575,36 +559,32 @@ fn effort_match(text: &str) -> Option<(String, Option<String>)> {
     None
 }
 
-fn is_type(v: &PyValue, t: &str) -> bool {
-    matches!(get(v, "type"), Some(PyValue::Str(x)) if x.equals(t))
+fn is_type(v: &Value, t: &str) -> bool {
+    matches!(get(v, "type"), Some(Value::String(x)) if x.eq(t))
 }
 
-fn subtype_is(v: &PyValue, t: &str) -> bool {
-    matches!(get(v, "subtype"), Some(PyValue::Str(x)) if x.equals(t))
+fn subtype_is(v: &Value, t: &str) -> bool {
+    matches!(get(v, "subtype"), Some(Value::String(x)) if x.eq(t))
 }
 
-fn opt_repr(v: Option<&PyValue>) -> String {
+fn opt_repr(v: Option<&Value>) -> String {
     v.map(repr).unwrap_or_else(|| "None".into())
 }
 
 /// `_invoke(request, observation)`: runs the provider binary; fail-closed (never raises).
-fn invoke_inner(request: &PyValue, observation: Option<&mut Vec<PyValue>>, run: RunFn) -> PyValue {
+fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunFn) -> Value {
     let argv = match build_argv(request) {
         Ok(a) => a,
         Err(_) => vec![],
     };
-    let target = get(request, "target").cloned().unwrap_or(PyValue::None);
+    let target = get(request, "target").cloned().unwrap_or(Value::Null);
     let transport = text_of(get(&target, "transport"));
     let cwd = if transport == "local" {
-        get(&target, "work_dir").filter(|w| !matches!(w, PyValue::None)).map(str_of)
+        get(&target, "work_dir").filter(|w| !matches!(w, Value::Null)).map(str_of)
     } else {
         None
     };
-    let timeout = get(request, "timeout_seconds").and_then(|t| match t {
-        PyValue::Int(_) => as_int(Some(t)).map(|x| x as f64),
-        PyValue::Float(f) => Some(*f),
-        _ => None,
-    });
+    let timeout = get(request, "timeout_seconds").and_then(crate::relay::pv::num);
     let completed: Completed = match run(&argv, cwd.as_deref(), timeout) {
         Ok(c) => c,
         Err(RunError::Timeout { stdout }) => {
@@ -628,7 +608,7 @@ fn invoke_inner(request: &PyValue, observation: Option<&mut Vec<PyValue>>, run: 
                 }
                 let ev = dict(vec![
                     ("signal", s("missing_binary")),
-                    ("rotate", PyValue::Bool(true)),
+                    ("rotate", Value::Bool(true)),
                     ("provenance", s("measured")),
                     ("binary", s(&argv0)),
                     ("detail", s(&format!("{} 를 실행할 수 없다(PATH 부재)", repr_str(&argv0)))),
@@ -656,11 +636,11 @@ fn invoke_inner(request: &PyValue, observation: Option<&mut Vec<PyValue>>, run: 
             diag(request, "MALFORMED_JSON", "native event stream is incomplete or malformed", None, None);
             return result(request, STATUS_MALFORMED_OUTPUT, EXIT_MALFORMED_OUTPUT, &["MALFORMED_JSON"], res0());
         }
-        stdout = dumps_unicode(&terminal.unwrap_or(PyValue::None));
+        stdout = dumps_unicode(&terminal.unwrap_or(Value::Null));
     }
     if rc != 0 {
-        let payload = match pyjson::loads(&stdout) {
-            Ok(c @ PyValue::Dict(_)) if is_type(&c, "result") => Some(c),
+        let payload = match crate::agent_control::pyhelp::load_wire(&stdout) {
+            Ok(c @ Value::Object(_)) if is_type(&c, "result") => Some(c),
             _ => None,
         };
         if let Some(ev) = classify_runner_failure(payload.as_ref(), rc, &transport) {
@@ -705,16 +685,16 @@ fn invoke_inner(request: &PyValue, observation: Option<&mut Vec<PyValue>>, run: 
                       Res { budget_outcome: if rc == 124 || rc == 143 { Some("external_interruption") } else { None },
                             ..res0() });
     }
-    let payload = match pyjson::loads(&stdout) {
+    let payload = match crate::agent_control::pyhelp::load_wire(&stdout) {
         Ok(p) => p,
         Err(e) => {
             let class = match e {
-                pyjson::LoadError::Decode { .. } => "JSONDecodeError",
-                pyjson::LoadError::TooDeep { .. } => "RecursionError",
+                WireReadError::Syntax(pyjson::LoadError::Decode { .. }) => "JSONDecodeError",
+                WireReadError::Syntax(pyjson::LoadError::TooDeep { .. }) => "RecursionError",
                 _ => "ValueError",
             };
             let msg = match &e {
-                pyjson::LoadError::TooDeep { .. } => e.to_string().trim_start_matches("RecursionError: ").to_string(),
+                WireReadError::Syntax(pyjson::LoadError::TooDeep { .. }) => e.to_string().trim_start_matches("RecursionError: ").to_string(),
                 _ => e.to_string(),
             };
             diag(request, "MALFORMED_JSON", &format!("provider stdout 을 JSON 으로 읽지 못했다: {class}: {msg}"),
@@ -722,18 +702,15 @@ fn invoke_inner(request: &PyValue, observation: Option<&mut Vec<PyValue>>, run: 
             return result(request, STATUS_MALFORMED_OUTPUT, EXIT_MALFORMED_OUTPUT, &["MALFORMED_JSON"], res0());
         }
     };
-    if !matches!(payload.peel(), PyValue::Dict(_)) {
-        diag(request, "MALFORMED_JSON", &format!("provider stdout 이 JSON 객체가 아니다(type={})", payload.type_name()),
+    if !matches!(payload, Value::Object(_)) {
+        diag(request, "MALFORMED_JSON", &format!("provider stdout 이 JSON 객체가 아니다(type={})", type_name(&payload)),
              Some(&stderr), Some(&stdout));
         return result(request, STATUS_MALFORMED_OUTPUT, EXIT_MALFORMED_OUTPUT, &["MALFORMED_JSON"], res0());
     }
     if !is_type(&payload, "result") {
-        let mut keys: Vec<agent_runtime_support::pystr::PyStr> = match payload.peel() {
-            PyValue::Dict(d) => d.iter().map(|(k, _)| k.clone()).collect(),
-            _ => vec![],
-        };
-        keys.sort_by(|a, b| a.code_points().cmp(b.code_points()));
-        let keys: Vec<String> = keys.iter().take(12).map(|k| k.repr()).collect();
+        let mut keys: Vec<_> = payload.as_object().unwrap().keys().collect();
+        keys.sort_unstable();
+        let keys: Vec<_> = keys.into_iter().take(12).map(|key| repr_str(key)).collect();
         diag(request, "PROVIDER_RESULT_INVALID",
              &format!("봉투가 result 가 아니다 — type={} subtype={} keys=[{}]", opt_repr(get(&payload, "type")),
                       opt_repr(get(&payload, "subtype")), keys.join(", ")),
@@ -743,20 +720,20 @@ fn invoke_inner(request: &PyValue, observation: Option<&mut Vec<PyValue>>, run: 
     let (sess, turns) = sess_turns(&payload);
     let (dur, dur_api) = durations(Some(&payload));
     if has(&payload, "permission_denials") {
-        let denials = get(&payload, "permission_denials").cloned().unwrap_or(PyValue::None);
-        let PyValue::List(list) = denials.peel() else {
+        let denials = get(&payload, "permission_denials").cloned().unwrap_or(Value::Null);
+        let Value::Array(list) = denials else {
             return result(request, STATUS_MALFORMED_OUTPUT, EXIT_MALFORMED_OUTPUT, &["PROVIDER_RESULT_INVALID"], res0());
         };
         if !list.is_empty() {
             let mut det = vec![];
             for d in list.iter().take(10) {
-                if matches!(d.peel(), PyValue::Dict(_)) {
+                if matches!(d, Value::Object(_)) {
                     let name = match get(d, "tool_name") {
-                        Some(n) if n.is_truthy() => str_of(n),
+                        Some(n) if truthy(n) => str_of(n),
                         _ => "?".into(),
                     };
                     let input = match get(d, "tool_input") {
-                        Some(i) if i.is_truthy() => i.clone(),
+                        Some(i) if truthy(i) => i.clone(),
                         _ => dict(vec![]),
                     };
                     det.push(format!("{name} {}", head_chars(&dumps_unicode(&input), 240)));
@@ -765,10 +742,10 @@ fn invoke_inner(request: &PyValue, observation: Option<&mut Vec<PyValue>>, run: 
                 }
             }
             let mut note = format!("[permission_denials] {}건 — 거부된 도구 호출:\n  - {}", list.len(), det.join("\n  - "));
-            if let Some(PyValue::Str(said)) = get(&payload, "result") {
+            if let Some(Value::String(said)) = get(&payload, "result") {
                 if !said.is_empty() {
                     note.push_str("\n\n[서브가 남긴 말]\n");
-                    note.push_str(&crate::py::text(said));
+                    note.push_str(&said.to_string());
                 }
             }
             return result(request, STATUS_EXECUTION_FAILED, EXIT_EXECUTION_FAILED, &["PERMISSION_DENIED"],
@@ -776,7 +753,7 @@ fn invoke_inner(request: &PyValue, observation: Option<&mut Vec<PyValue>>, run: 
                                 duration_api_ms: dur_api, ..res0() });
         }
     }
-    if matches!(get(&payload, "is_error"), Some(PyValue::Bool(true))) {
+    if matches!(get(&payload, "is_error"), Some(Value::Bool(true))) {
         if let Some(ev) = classify_runner_failure(Some(&payload), rc, &transport) {
             return runner_unavailable(request, &ev, Some(&payload), Some(&stderr));
         }
@@ -799,13 +776,13 @@ fn invoke_inner(request: &PyValue, observation: Option<&mut Vec<PyValue>>, run: 
                             duration_api_ms: dur_api, ..res0() });
     }
     let result_text = match get(&payload, "result") {
-        Some(PyValue::Str(t)) if !t.is_empty() => Some(crate::py::text(t)),
+        Some(Value::String(t)) if !t.is_empty() => Some(t.to_string()),
         _ => None,
     };
-    if !matches!(get(&payload, "is_error"), Some(PyValue::Bool(false))) || !subtype_is(&payload, "success")
+    if !matches!(get(&payload, "is_error"), Some(Value::Bool(false))) || !subtype_is(&payload, "success")
         || result_text.is_none()
     {
-        let rtype = get(&payload, "result").map(|r| r.type_name()).unwrap_or("NoneType");
+        let rtype = get(&payload, "result").map(type_name).unwrap_or("NoneType");
         diag(request, "PROVIDER_RESULT_INVALID",
              &format!("result 봉투가 성공 형태가 아니다 — is_error={} subtype={} result_type={rtype} session={} turns={}",
                       opt_repr(get(&payload, "is_error")), opt_repr(get(&payload, "subtype")), str_of(&sess),
@@ -817,15 +794,15 @@ fn invoke_inner(request: &PyValue, observation: Option<&mut Vec<PyValue>>, run: 
     }
     let mut model_ids = vec![];
     match get(&payload, "modelUsage") {
-        Some(PyValue::Dict(mu)) if !mu.is_empty() => {
+        Some(Value::Object(mu)) if !mu.is_empty() => {
             // keys of a JSON object are always strings
-            model_ids = mu.iter().map(|(k, _)| crate::py::text(k)).collect();
+            model_ids = mu.iter().map(|(k, _)| k.to_string()).collect();
         }
         _ => diag(request, "MODEL_METADATA_ABSENT",
                   "provider 가 modelUsage 를 주지 않았다 — 어느 모델이 돌았는지 기록할 수 없다(차단하지 않는다 · model_used=[]).",
                   None, None),
     }
-    let budget = if is_plain_int(get(&payload, "num_turns")) || matches!(get(&payload, "num_turns"), Some(PyValue::Bool(_))) {
+    let budget = if is_plain_int(get(&payload, "num_turns")) || matches!(get(&payload, "num_turns"), Some(Value::Bool(_))) {
         "within_budget"
     } else {
         "unknown"
@@ -835,6 +812,6 @@ fn invoke_inner(request: &PyValue, observation: Option<&mut Vec<PyValue>>, run: 
                  budget_outcome: Some(budget), duration_ms: dur, duration_api_ms: dur_api })
 }
 
-fn text_or_none(v: Option<&PyValue>) -> String {
+fn text_or_none(v: Option<&Value>) -> String {
     v.map(str_of).unwrap_or_else(|| "None".into())
 }

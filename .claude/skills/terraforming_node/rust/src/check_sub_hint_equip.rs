@@ -16,7 +16,9 @@
 //!   (`role_contract::env_file_mode`, shared with the main's `scan_node --narrow-env-mode`).
 
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::agent_control::pyhelp::{dict as obj, dumps_pretty, dumps_unicode, s, str_of};
+use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::{json, Map, Value};
 use role_contract::env_file_mode::{self, NarrowAction};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -249,28 +251,18 @@ fn clone_verdict(fetch: &str, push: &str, pinned: bool, hint_ref_present: bool) 
     ("ok", None)
 }
 
-type D = Vec<(&'static str, PyValue)>;
+type D = Vec<(&'static str, Value)>;
 
-fn s(t: &str) -> PyValue {
-    PyValue::str(t)
-}
-fn obj(d: D) -> PyValue {
-    let mut x = PyDict::new();
-    for (k, v) in d {
-        x.set(k, v);
-    }
-    PyValue::Dict(x)
-}
 fn status_of(d: &D) -> String {
-    d.iter().find(|(k, _)| *k == "status").map(|(_, v)| crate::py::display(v)).unwrap_or_default()
+    d.iter().find(|(k, _)| *k == "status").map(|(_, v)| str_of(v)).unwrap_or_default()
 }
-fn field<'a>(d: &'a D, k: &str) -> Option<&'a PyValue> {
+fn field<'a>(d: &'a D, k: &str) -> Option<&'a Value> {
     d.iter().find(|(x, _)| *x == k).map(|(_, v)| v)
 }
 
 fn check_clone(ws: &Path) -> Result<D, Fail> {
     let raw = read_env_key(ws, CLONE_DIR_KEY)?;
-    let mut out: D = vec![("path_source", s(&format!("{ENV_FILE_REL}:{CLONE_DIR_KEY}"))), ("declared", PyValue::Bool(raw.is_some()))];
+    let mut out: D = vec![("path_source", s(&format!("{ENV_FILE_REL}:{CLONE_DIR_KEY}"))), ("declared", Value::Bool(raw.is_some()))];
     let st = |mut out: D, status: &str, reason: &str| {
         out.push(("status", s(status)));
         out.push(("reason", s(reason)));
@@ -320,10 +312,10 @@ fn check_clone(ws: &Path) -> Result<D, Fail> {
     let hint_ref = if r.code == 0 { "present" } else { "absent" };
     let (status, reason) = clone_verdict(fetch_scheme, push_sch, urls.pinned, hint_ref == "present");
     out.push(("status", s(status)));
-    out.push(("reason", reason.map_or(PyValue::None, s)));
+    out.push(("reason", reason.map_or(Value::Null, s)));
     out.push(("origin_scheme", s(fetch_scheme)));
     out.push(("push_scheme", s(push_sch)));
-    out.push(("pushurl_pinned", PyValue::Bool(urls.pinned)));
+    out.push(("pushurl_pinned", Value::Bool(urls.pinned)));
     out.push(("hint_ref", s(hint_ref)));
     out.push(("hint_clone_dir", s(&disp(&resolve(&p)))));
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
@@ -334,7 +326,7 @@ fn check_clone(ws: &Path) -> Result<D, Fail> {
     ] {
         let o = git(&p, args);
         let v = crate::py::strip(&o.stdout).to_string();
-        out.push((key, if o.code == 0 && Path::new(&v).is_absolute() { s(&disp(&resolve(Path::new(&v)))) } else { PyValue::None }));
+        out.push((key, if o.code == 0 && Path::new(&v).is_absolute() { s(&disp(&resolve(Path::new(&v)))) } else { Value::Null }));
     }
     Ok(out)
 }
@@ -348,6 +340,11 @@ fn fail_text(fail: Fail) -> String {
 
 /// `check_clone(ws)` as a JSON object (insertion order) for the Rust self-test suites; `Err` = the failure text.
 pub fn check_clone_value(ws: &Path) -> Result<PyValue, String> {
+    // The in-process hint policy consumer still takes PyValue.
+    check_clone_record(ws).map(PyValue::from)
+}
+
+pub(crate) fn check_clone_record(ws: &Path) -> Result<Value, String> {
     check_clone(ws).map(obj).map_err(fail_text)
 }
 
@@ -359,12 +356,15 @@ pub fn equip_clone_value(ws: &Path, remote_url: &str) -> Result<&'static str, St
 
 /// `--push-transport` (M1-②) as its four-key answer and exit status, for the same callers.
 pub fn push_transport_value(ws: &Path) -> (PyValue, i32) {
-    push_transport(ws)
+    let (record, code) = push_transport(ws);
+    (PyValue::from(record), code)
 }
 
 /// `--narrow-env-mode [--sub-workspace-shared V]` (#2 · #2b) as its correction record and whether it acted, for the same callers.
 pub fn narrow_env_value(ws: &Path, workspace_shared: Option<&str>) -> (PyValue, bool) {
-    narrow_env_record(ws, workspace_shared)
+    // HOST_SAFETY policy claims still consume PyValue in-process.
+    let (record, acted) = narrow_env_record(ws, workspace_shared);
+    (PyValue::from(record), acted)
 }
 
 fn ignored(ws: &Path, rel: &str) -> Option<bool> {
@@ -378,19 +378,19 @@ fn ignored(ws: &Path, rel: &str) -> Option<bool> {
 fn check_push_authority(ws: &Path) -> D {
     let ign = ignored(ws, PUSH_FLAG_REL);
     let tracked = git(ws, &["ls-files", "--error-unmatch", "--", PUSH_FLAG_REL]).code == 0;
-    let ign_v = ign.map_or(PyValue::None, PyValue::Bool);
+    let ign_v = ign.map_or(Value::Null, Value::Bool);
     if tracked || ign == Some(false) {
-        return vec![("status", s("tracked_risk")), ("ignored", ign_v), ("tracked", PyValue::Bool(tracked)),
+        return vec![("status", s("tracked_risk")), ("ignored", ign_v), ("tracked", Value::Bool(tracked)),
             ("reason", s("역할 선언이 추적 대상이다 — 커밋되면 배포·복사된다(.gitignore 에 hints/.push_authority)"))];
     }
     if ign.is_none() {
-        return vec![("status", s("invalid")), ("ignored", PyValue::None),
+        return vec![("status", s("invalid")), ("ignored", Value::Null),
             ("reason", s("git check-ignore 판독 불가 — 워크스페이스 git 을 확인한다"))];
     }
     if !ws.join(PUSH_FLAG_REL).is_file() {
-        return vec![("status", s("missing")), ("ignored", PyValue::Bool(true)), ("reason", s("--write-push-authority 로 장착한다"))];
+        return vec![("status", s("missing")), ("ignored", Value::Bool(true)), ("reason", s("--write-push-authority 로 장착한다"))];
     }
-    vec![("status", s("ok")), ("ignored", PyValue::Bool(true))]
+    vec![("status", s("ok")), ("ignored", Value::Bool(true))]
 }
 
 /// `environ`: `None` = the process environment.
@@ -412,15 +412,15 @@ fn check_token(ws: &Path, origin_scheme: Option<&str>, environ: Option<&[(&str, 
     // #7: only a local-path origin (the self-test's isolated fixture, which never reaches GitHub) needs no token; an ssh origin is a
     // clone violation, not a reason to skip the token. `not_required` never makes a verdict ready (ready needs an https clone).
     if origin_scheme == Some("local") {
-        return Ok(vec![("status", s("not_required")), ("source", PyValue::None),
+        return Ok(vec![("status", s("not_required")), ("source", Value::Null),
             ("reason", s("origin 이 로컬 경로다(자체검사 격리) — GitHub 에 닿지 않아 토큰이 필요 없다 · ready 는 https 클론이 필요하다"))]);
     }
-    Ok(vec![("status", s("absent")), ("source", PyValue::None),
+    Ok(vec![("status", s("absent")), ("source", Value::Null),
         ("reason", s(&format!("{TOKEN_KEY} 가 환경변수에도 {ENV_FILE_REL} 에도 없다 — 사람이 그 노드에 둔다(배달 ✗)")))])
 }
 
 /// The verdict as a JSON-ready value plus `ready`.
-fn evaluate(ws: &Path, environ: Option<&[(&str, &str)]>) -> Result<(PyValue, bool), Fail> {
+fn evaluate(ws: &Path, environ: Option<&[(&str, &str)]>) -> Result<(Value, bool), Fail> {
     let ws = resolve(ws);
     let clone = check_clone(&ws)?;
     let remotes = git(&ws, &["remote"]);
@@ -428,7 +428,7 @@ fn evaluate(ws: &Path, environ: Option<&[(&str, &str)]>) -> Result<(PyValue, boo
         vec![("status", s("invalid")), ("reason", s("워크스페이스 git 판독 불가"))]
     } else {
         let n = remotes.stdout.split_whitespace().count();
-        vec![("status", s(if n == 0 { "ok" } else { "violation" })), ("remotes", PyValue::int(n as i64))]
+        vec![("status", s(if n == 0 { "ok" } else { "violation" })), ("remotes", Value::from(n as i64))]
     };
     let push = check_push_authority(&ws);
     let central: D = if ws.join(CENTRAL_FLAG_REL).exists() {
@@ -436,7 +436,7 @@ fn evaluate(ws: &Path, environ: Option<&[(&str, &str)]>) -> Result<(PyValue, boo
     } else {
         vec![("status", s("absent"))]
     };
-    let origin = field(&clone, "origin_scheme").map(crate::py::display);
+    let origin = field(&clone, "origin_scheme").map(str_of);
     let token = check_token(&ws, origin.as_deref(), environ)?;
     let pii: D = vec![("status", s(if ws.join(PII_TERMS_REL).is_file() { "present" } else { "absent" }))];
     let env_mode = env_file_mode::observe(&ws);
@@ -480,7 +480,7 @@ fn evaluate(ws: &Path, environ: Option<&[(&str, &str)]>) -> Result<(PyValue, boo
         if pii_abs {
             what.push(s(PII_TERMS_REL));
         }
-        actions.push(obj(vec![("actor", s("human")), ("step", s("place_secrets")), ("what", PyValue::List(what)),
+        actions.push(obj(vec![("actor", s("human")), ("step", s("place_secrets")), ("what", Value::Array(what)),
             ("request_template", s(REQUEST_TEMPLATE_REL)),
             ("how", s("testlog 로 보고만 한다 — 메인이 docs/request/ 수행지시서를 발행하고 사람이 둔다"))]));
     }
@@ -492,13 +492,13 @@ fn evaluate(ws: &Path, environ: Option<&[(&str, &str)]>) -> Result<(PyValue, boo
         actions.push(obj(vec![("actor", s("main")), ("step", s("escalate_env_mode")),
             ("how", s("envs/.env 가 일반 파일이 아니거나 stat 판독 불가 — 600 으로 간주하지 않고 고치지 않는다 · 보고하고 메인 HITL"))]));
     }
-    let mut cd = PyDict::new();
+    let mut cd = Map::new();
     for (k, d) in checks {
-        cd.set(k, obj(d));
+        cd.insert(k.to_owned(), obj(d));
     }
     Ok((
-        obj(vec![("schema_version", PyValue::int(1)), ("tool", s("check_sub_hint_equip")), ("provenance", s("measured")),
-            ("checks", PyValue::Dict(cd)), ("ready", PyValue::Bool(ready)), ("next_actions", PyValue::List(actions))]),
+        obj(vec![("schema_version", Value::from(1)), ("tool", s("check_sub_hint_equip")), ("provenance", s("measured")),
+            ("checks", Value::Object(cd)), ("ready", Value::Bool(ready)), ("next_actions", Value::Array(actions))]),
         ready,
     ))
 }
@@ -555,7 +555,7 @@ fn equip_clone(ws: &Path, remote_url: &str) -> Result<&'static str, Fail> {
 /// An equipped clone the reinstall may pin: an https fetch -- `ok`, `pushurl_unpinned`, or a `violation` that comes from the push URL
 /// alone (an ssh push address beside an https fetch, which the pin replaces). Anything else stays a human's to clear.
 fn repinnable(clone: &D) -> bool {
-    let fetch_https = field(clone, "origin_scheme").map(crate::py::display).as_deref() == Some("https");
+    let fetch_https = field(clone, "origin_scheme").map(str_of).as_deref() == Some("https");
     match status_of(clone).as_str() {
         "ok" | "pushurl_unpinned" => true,
         "violation" => fetch_https,
@@ -589,29 +589,29 @@ fn declared_clone_dir(ws: &Path) -> Result<Option<String>, ()> {
 /// `--push-transport` (M1-②): the four keys and the exit code. Only an absent `envs/.env` or one without the line is not applicable
 /// (exit 0). A read that fails (an `envs/.env` that is there but no readable regular file, a declared path that is no git root, an
 /// unreadable origin) is a block, never a usage error.
-fn push_transport(ws: &Path) -> (PyValue, i32) {
-    let answer = |declared: PyValue, fetch: PyValue, push: PyValue, pinned: PyValue| {
+fn push_transport(ws: &Path) -> (Value, i32) {
+    let answer = |declared: Value, fetch: Value, push: Value, pinned: Value| {
         obj(vec![("hint_clone_declared", declared), ("fetch_scheme", fetch), ("push_scheme", push), ("pushurl_pinned", pinned)])
     };
-    let unreadable = |declared: PyValue| (answer(declared, PyValue::None, PyValue::None, PyValue::None), EXIT_PUSH_TRANSPORT_BLOCKED);
+    let unreadable = |declared: Value| (answer(declared, Value::Null, Value::Null, Value::Null), EXIT_PUSH_TRANSPORT_BLOCKED);
     let raw = match declared_clone_dir(ws) {
         Ok(Some(raw)) => raw,
-        Ok(None) => return (answer(PyValue::Bool(false), PyValue::None, PyValue::None, PyValue::None), EXIT_READY),
-        Err(()) => return unreadable(PyValue::None),
+        Ok(None) => return (answer(Value::Bool(false), Value::Null, Value::Null, Value::Null), EXIT_READY),
+        Err(()) => return unreadable(Value::Null),
     };
     let p = PathBuf::from(&raw);
     if !p.is_absolute() || !p.is_dir() {
-        return unreadable(PyValue::Bool(true));
+        return unreadable(Value::Bool(true));
     }
     let top = git(&p, &["rev-parse", "--show-toplevel"]);
     if top.code != 0 || resolve(Path::new(crate::py::strip(&top.stdout))) != resolve(&p) {
-        return unreadable(PyValue::Bool(true));
+        return unreadable(Value::Bool(true));
     }
-    let Ok(urls) = origin_urls(&p) else { return unreadable(PyValue::Bool(true)) };
+    let Ok(urls) = origin_urls(&p) else { return unreadable(Value::Bool(true)) };
     let (fetch, push) = (scheme(&urls.fetch), push_scheme(&urls.push));
     let ok = fetch == "https" && push == "https" && urls.pinned;
     (
-        answer(PyValue::Bool(true), s(fetch), s(push), PyValue::Bool(urls.pinned)),
+        answer(Value::Bool(true), s(fetch), s(push), Value::Bool(urls.pinned)),
         if ok { EXIT_READY } else { EXIT_PUSH_TRANSPORT_BLOCKED },
     )
 }
@@ -619,19 +619,19 @@ fn push_transport(ws: &Path) -> (PyValue, i32) {
 /// `--narrow-env-mode [--sub-workspace-shared V]`: the correction record and whether it acted (`unknown` = not corrected, exit 4).
 /// `covers_topologies` says which topologies' sub file this one correction is (#2b): both when the main's manifest-pair verdict
 /// relayed by the reinstall instruction is `shared`, the single sub's own file otherwise; `covers_source` names that relay.
-fn narrow_env_record(ws: &Path, workspace_shared: Option<&str>) -> (PyValue, bool) {
+fn narrow_env_record(ws: &Path, workspace_shared: Option<&str>) -> (Value, bool) {
     let narrowing = env_file_mode::narrow(ws);
-    let mut record = match PyValue::from(env_file_mode::narrowing_value(&narrowing)) {
-        PyValue::Dict(d) => d,
-        _ => PyDict::new(),
+    let mut record = env_file_mode::narrowing_value(&narrowing);
+    record["covers_topologies"] = if workspace_shared == Some("shared") {
+        json!(["single", "multi"])
+    } else {
+        json!(["single"])
     };
-    let covers: Vec<PyValue> = if workspace_shared == Some("shared") { vec![s("single"), s("multi")] } else { vec![s("single")] };
-    record.set("covers_topologies", PyValue::List(covers));
-    record.set(
-        "covers_source",
-        s(&workspace_shared.map_or("not-relayed".to_string(), |v| format!("relayed:sub_workspace_shared={v}"))),
-    );
-    (PyValue::Dict(record), narrowing.action != NarrowAction::Unknown)
+    record["covers_source"] = json!(workspace_shared.map_or_else(
+        || "not-relayed".to_string(),
+        |v| format!("relayed:sub_workspace_shared={v}"),
+    ));
+    (record, narrowing.action != NarrowAction::Unknown)
 }
 
 fn equip_push_authority(ws: &Path, utc: Option<&str>) -> Result<&'static str, Fail> {
@@ -640,7 +640,7 @@ fn equip_push_authority(ws: &Path, utc: Option<&str>) -> Result<&'static str, Fa
         "ok" => return Ok("already"),
         "missing" => {}
         _ => {
-            let reason = field(&st, "reason").map_or("None".to_string(), crate::py::display);
+            let reason = field(&st, "reason").map_or("None".to_string(), str_of);
             return Err(Fail::Usage(format!("push 역할 선언을 쓰지 않는다 — {reason}")));
         }
     }
@@ -714,31 +714,31 @@ fn self_test() -> i32 {
     let secret = "ghp_SELFTEST_SECRET_VALUE_9f2c";
     let empty: &[(&str, &str)] = &[];
     let ev = |ws: &Path, env: &[(&str, &str)]| evaluate(ws, Some(env)).ok().map(|x| x.0);
-    let at = |v: &Option<PyValue>, path: &[&str]| -> String {
+    let at = |v: &Option<Value>, path: &[&str]| -> String {
         let mut cur = match v { Some(x) => x, None => return "<err>".into() };
         for k in path {
-            match crate::py::get(cur, k) {
+            match cur.get(k) {
                 Some(x) => cur = x,
                 None => return "<absent>".into(),
             }
         }
-        crate::py::display(cur)
+        str_of(cur)
     };
-    let ready = |v: &Option<PyValue>| v.as_ref().is_some_and(|x| crate::py::truthy(crate::py::get(x, "ready")));
-    let actors = |v: &Option<PyValue>| -> Vec<(String, String)> {
-        match v.as_ref().and_then(|x| crate::py::get(x, "next_actions")) {
-            Some(PyValue::List(l)) => l.iter().map(|a| (crate::py::display_opt(crate::py::get(a, "actor")),
-                crate::py::display_opt(crate::py::get(a, "request_template")))).collect(),
+    let ready = |v: &Option<Value>| v.as_ref().is_some_and(|x| x["ready"].as_bool() == Some(true));
+    let actors = |v: &Option<Value>| -> Vec<(String, String)> {
+        match v.as_ref().and_then(|x| x.get("next_actions")) {
+            Some(Value::Array(l)) => l.iter().map(|a| (str_of(&a["actor"]),
+                str_of(&a["request_template"]))).collect(),
             _ => vec![],
         }
     };
-    let steps = |v: &Option<PyValue>| -> Vec<String> {
-        match v.as_ref().and_then(|x| crate::py::get(x, "next_actions")) {
-            Some(PyValue::List(l)) => l.iter().map(|a| crate::py::display_opt(crate::py::get(a, "step"))).collect(),
+    let steps = |v: &Option<Value>| -> Vec<String> {
+        match v.as_ref().and_then(|x| x.get("next_actions")) {
+            Some(Value::Array(l)) => l.iter().map(|a| str_of(&a["step"])).collect(),
             _ => vec![],
         }
     };
-    let dump = |v: &Option<PyValue>| v.as_ref().map_or(String::new(), crate::py::dumps_unicode);
+    let dump = |v: &Option<Value>| v.as_ref().map_or(String::new(), dumps_unicode);
     let td = tempdir("hint-equip-");
     let td = resolve(&td);
     let origin = td.join("origin.git");
@@ -769,32 +769,32 @@ fn self_test() -> i32 {
         actors(&r0).iter().any(|(a, t)| a == "human" && t == REQUEST_TEMPLATE_REL), "");
     let (pt0, pt0_code) = push_transport(&ws);
     ck("--push-transport 미선언 → exit 0(not_applicable) · hint_clone_declared=False",
-        pt0_code == EXIT_READY && at(&Some(pt0.clone()), &["hint_clone_declared"]) == "False", &crate::py::dumps_unicode(&pt0));
+        pt0_code == EXIT_READY && at(&Some(pt0.clone()), &["hint_clone_declared"]) == "False", &dumps_unicode(&pt0));
     // review r1-c83-B2: only an absent envs/.env (or a readable one without the line) is "not declared"; a path that is there but no
     // readable regular file is a read failure (exit 3, the four values null).
     let env_path = ws.join(ENV_FILE_REL);
-    let all_null = |v: &PyValue| {
+    let all_null = |v: &Value| {
         ["hint_clone_declared", "fetch_scheme", "push_scheme", "pushurl_pinned"].iter().all(|k| at(&Some(v.clone()), &[*k]) == "None")
     };
     std::fs::write(&env_path, "# 선언 줄 없음\n").unwrap();
     let (pt_plain, pt_plain_code) = push_transport(&ws);
     ck("--push-transport envs/.env 일반 파일 · 선언 줄 없음 → exit 0(not_applicable) · hint_clone_declared=False",
-        pt_plain_code == EXIT_READY && at(&Some(pt_plain.clone()), &["hint_clone_declared"]) == "False", &crate::py::dumps_unicode(&pt_plain));
+        pt_plain_code == EXIT_READY && at(&Some(pt_plain.clone()), &["hint_clone_declared"]) == "False", &dumps_unicode(&pt_plain));
     let plain_target = td.join("plain.env");
     std::fs::rename(&env_path, &plain_target).unwrap();
     std::os::unix::fs::symlink(&plain_target, &env_path).unwrap();
     let (pt_link, pt_link_code) = push_transport(&ws);
     ck("--push-transport envs/.env 가 일반 파일을 가리키는 링크 → 판정 독자처럼 대상을 읽는다 · 선언 줄 없음 → exit 0",
-        pt_link_code == EXIT_READY && at(&Some(pt_link.clone()), &["hint_clone_declared"]) == "False", &crate::py::dumps_unicode(&pt_link));
+        pt_link_code == EXIT_READY && at(&Some(pt_link.clone()), &["hint_clone_declared"]) == "False", &dumps_unicode(&pt_link));
     std::fs::remove_file(&plain_target).unwrap();
     let (pt_broken, pt_broken_code) = push_transport(&ws);
     ck("★--push-transport envs/.env 끊긴 링크 → exit 3(판독 실패 · 미선언으로 접지 않는다) · 네 값 null",
-        pt_broken_code == EXIT_PUSH_TRANSPORT_BLOCKED && all_null(&pt_broken), &crate::py::dumps_unicode(&pt_broken));
+        pt_broken_code == EXIT_PUSH_TRANSPORT_BLOCKED && all_null(&pt_broken), &dumps_unicode(&pt_broken));
     std::fs::remove_file(&env_path).unwrap();
     std::fs::create_dir(&env_path).unwrap();
     let (pt_dir, pt_dir_code) = push_transport(&ws);
     ck("★--push-transport envs/.env 디렉터리 → exit 3(판독 실패 · 미선언으로 접지 않는다) · 네 값 null",
-        pt_dir_code == EXIT_PUSH_TRANSPORT_BLOCKED && all_null(&pt_dir), &crate::py::dumps_unicode(&pt_dir));
+        pt_dir_code == EXIT_PUSH_TRANSPORT_BLOCKED && all_null(&pt_dir), &dumps_unicode(&pt_dir));
     std::fs::remove_dir(&env_path).unwrap();
     ck("미선언 --clone 거부", matches!(equip_clone(&ws, https), Err(Fail::Usage(_))), "통과했다");
     std::fs::write(ws.join("envs/.env"), format!("{CLONE_DIR_KEY}={}\n", disp(&ws.join("inner")))).unwrap();
@@ -825,7 +825,7 @@ fn self_test() -> i32 {
         write!(fh, "# 주석\n{TOKEN_KEY}='{secret}'\n").unwrap();
     }
     let r3 = ev(&ws, empty);
-    let tok = r3.as_ref().and_then(|x| crate::py::get(x, "checks")).and_then(|x| crate::py::get(x, "token")).map(crate::py::dumps_unicode);
+    let tok = r3.as_ref().and_then(|x| x.get("checks")).and_then(|x| x.get("token")).map(dumps_unicode);
     ck("토큰 present(envs/.env) · ready",
         ready(&r3) && tok.as_deref() == Some("{\"status\": \"present\", \"source\": \"envs/.env\"}"), &dump(&r3));
     ck("★토큰 값은 출력 어디에도 없다", !dump(&r3).contains(secret), "");
@@ -842,8 +842,10 @@ fn self_test() -> i32 {
     ck("hintlib.tag 와 토큰 키·파일·판독 규칙 일치(교차검증)",
         tag_ok && read_env_key(&ws, TOKEN_KEY).ok().flatten().as_deref() == Some(secret), "hintlib 적재 실패 또는 규칙 불일치");
     let (pt1, pt1_code) = push_transport(&ws);
-    let pt1_text = crate::py::dumps_unicode(&pt1);
-    let keys = |v: &PyValue| match v { PyValue::Dict(d) => d.iter().map(|(k, _)| k.to_utf8().unwrap_or_default()).collect::<Vec<_>>(), _ => vec![] };
+    let pt1_text = dumps_unicode(&pt1);
+    let keys = |v: &Value| {
+        v.as_object().map_or(vec![], |m| m.keys().cloned().collect::<Vec<_>>())
+    };
     ck("★--push-transport https+고정 → exit 0 · 네 키뿐 · URL·경로·토큰 0",
         pt1_code == EXIT_READY
             && keys(&pt1) == ["hint_clone_declared", "fetch_scheme", "push_scheme", "pushurl_pinned"]
@@ -858,7 +860,7 @@ fn self_test() -> i32 {
     let (pt2, pt2_code) = push_transport(&ws);
     ck("--push-transport 미고정 → exit 3(차단, usage 2 아님)",
         pt2_code == EXIT_PUSH_TRANSPORT_BLOCKED && pt2_code != EXIT_USAGE && at(&Some(pt2.clone()), &["pushurl_pinned"]) == "False",
-        &crate::py::dumps_unicode(&pt2));
+        &dumps_unicode(&pt2));
     ck("★재장착(already 경로)이 push 주소를 다시 고정 → ok",
         matches!(equip_clone(&ws, https), Ok("already")) && pushurl(&clone_dir) == https
             && check_clone(&ws).ok().is_some_and(|d| status_of(&d) == "ok"), &pushurl(&clone_dir));
@@ -870,7 +872,7 @@ fn self_test() -> i32 {
             && at(&r_ssh_push, &["checks", "hint_clone", "push_scheme"]) == "ssh"
             && actors(&r_ssh_push).iter().any(|(a, _)| a == "main")
             && pt3_code == EXIT_PUSH_TRANSPORT_BLOCKED && at(&Some(pt3.clone()), &["push_scheme"]) == "ssh"
-            && !crate::py::dumps_unicode(&pt3).contains("example.invalid"), &dump(&r_ssh_push));
+            && !dumps_unicode(&pt3).contains("example.invalid"), &dump(&r_ssh_push));
     ck("재장착이 ssh push 주소를 https 로 바꾼다(fetch 가 https 일 때)",
         matches!(equip_clone(&ws, https), Ok("already")) && pushurl(&clone_dir) == https, &pushurl(&clone_dir));
     g(&clone_dir, &["remote", "set-url", "origin", scp]);
@@ -907,7 +909,7 @@ fn self_test() -> i32 {
     let _ = std::fs::remove_file(ws.join(CENTRAL_FLAG_REL));
     g(&ws, &["remote", "add", "origin", &o]);
     let r6 = ev(&ws, empty);
-    let lo = r6.as_ref().and_then(|x| crate::py::get(x, "checks")).and_then(|x| crate::py::get(x, "workspace_git_local_only")).map(crate::py::dumps_unicode);
+    let lo = r6.as_ref().and_then(|x| x.get("checks")).and_then(|x| x.get("workspace_git_local_only")).map(dumps_unicode);
     ck("워크스페이스 원격 → violation(SUB_GIT_LOCAL_ONLY)",
         !ready(&r6) && lo.as_deref() == Some("{\"status\": \"violation\", \"remotes\": 1}"), "");
     g(&ws, &["remote", "remove", "origin"]);
@@ -932,7 +934,7 @@ fn self_test() -> i32 {
         std::fs::symlink_metadata(&env_file).map(|m| m.permissions().mode() & 0o7777).ok()
     };
     let record = |shared: Option<&str>| narrow_env_record(&mode_ws, shared);
-    let field_of = |v: &PyValue, k: &str| crate::py::display_opt(crate::py::get(v, k));
+    let field_of = |v: &Value, k: &str| str_of(&v[k]);
     set_mode(0o664);
     let r_wide = ev(&mode_ws, empty);
     ck("판정 env_file_mode 664 → wide · 다음 행동 sub-agent --narrow-env-mode · 판정은 고치지 않는다",
@@ -943,17 +945,17 @@ fn self_test() -> i32 {
                                (0o600, 0o600, "unchanged"), (0o400, 0o400, "unchanged")] {
         set_mode(from);
         let (rec, acted) = record(None);
-        outputs.push_str(&crate::py::dumps_unicode(&rec));
+        outputs.push_str(&dumps_unicode(&rec));
         ck(&format!("--narrow-env-mode {from:o} → {to:o} {action}"),
             acted && field_of(&rec, "action") == action && field_of(&rec, "before") == format!("{from:o}")
                 && field_of(&rec, "after") == format!("{to:o}") && mode_of() == Some(to)
                 && field_of(&rec, "provenance") == "measured" && field_of(&rec, "path_rel") == ENV_FILE_REL,
-            &crate::py::dumps_unicode(&rec));
+            &dumps_unicode(&rec));
     }
     std::fs::remove_file(&env_file).unwrap();
     let (rec_absent, acted_absent) = record(None);
     ck("--narrow-env-mode 부재 → absent", acted_absent && field_of(&rec_absent, "action") == "absent"
-        && field_of(&rec_absent, "before") == "None", &crate::py::dumps_unicode(&rec_absent));
+        && field_of(&rec_absent, "before") == "None", &dumps_unicode(&rec_absent));
     let target = mode_ws.join("real.env");
     std::fs::write(&target, format!("{env_secret}\n")).unwrap();
     {
@@ -968,20 +970,20 @@ fn self_test() -> i32 {
     };
     ck("--narrow-env-mode 심볼릭 링크 → unknown · 따라가지 않는다(대상 664 그대로) · 교정 ✗",
         !acted_link && field_of(&rec_link, "action") == "unknown" && target_mode == Some(0o664)
-            && at(&ev(&mode_ws, empty), &["checks", "env_file_mode", "status"]) == "unknown", &crate::py::dumps_unicode(&rec_link));
-    outputs.push_str(&crate::py::dumps_unicode(&rec_absent));
-    outputs.push_str(&crate::py::dumps_unicode(&rec_link));
+            && at(&ev(&mode_ws, empty), &["checks", "env_file_mode", "status"]) == "unknown", &dumps_unicode(&rec_link));
+    outputs.push_str(&dumps_unicode(&rec_absent));
+    outputs.push_str(&dumps_unicode(&rec_link));
     std::fs::remove_file(&env_file).unwrap();
     set_mode(0o664);
     let (rec_shared, _) = record(Some("shared"));
     let (rec_single, _) = record(Some("distinct"));
-    outputs.push_str(&crate::py::dumps_unicode(&rec_shared));
+    outputs.push_str(&dumps_unicode(&rec_shared));
     outputs.push_str(&dump(&r_wide));
     ck("covers_topologies: 메인 판정 shared → [single, multi] · 그 밖 → [single] · 출처 relayed",
-        crate::py::display_opt(crate::py::get(&rec_shared, "covers_topologies")) == "['single', 'multi']"
+        str_of(&rec_shared["covers_topologies"]) == "['single', 'multi']"
             && field_of(&rec_shared, "covers_source") == "relayed:sub_workspace_shared=shared"
-            && crate::py::display_opt(crate::py::get(&rec_single, "covers_topologies")) == "['single']"
-            && field_of(&record(None).0, "covers_source") == "not-relayed", &crate::py::dumps_unicode(&rec_shared));
+            && str_of(&rec_single["covers_topologies"]) == "['single']"
+            && field_of(&record(None).0, "covers_source") == "not-relayed", &dumps_unicode(&rec_shared));
     ck("★envs/.env 내용(키 이름·값) 0바이트 출력 · 경로 값 0",
         !outputs.contains("HF_TOKEN") && !outputs.contains("hf_SELFTEST") && !outputs.contains(&disp(&td)), &outputs);
     drop(_net);
@@ -1034,7 +1036,7 @@ pub fn main(args: &[String]) -> i32 {
         }
         if push_transport_mode {
             let (answer, code) = push_transport(&ws);
-            println!("{}", crate::py::dumps_unicode(&answer));
+            println!("{}", dumps_unicode(&answer));
             return Ok(code);
         }
         if a.flag(2) {
@@ -1048,14 +1050,14 @@ pub fn main(args: &[String]) -> i32 {
         let mut corrected = true;
         if narrow_mode {
             let (record, acted) = narrow_env_record(&ws, a.text(9));
-            println!("{}", crate::py::dumps_unicode(&record));
+            println!("{}", agent_runtime_support::json::python_default(&record));
             corrected = acted;
         }
         if a.flag(2) || a.flag(4) || narrow_mode {
             return Ok(if corrected { EXIT_READY } else { EXIT_EQUIP_FAILED });
         }
         let (res, ready) = evaluate(&ws, None)?;
-        println!("{}", crate::py::dumps_pretty(&res));
+        println!("{}", dumps_pretty(&res));
         Ok(if ready { EXIT_READY } else { EXIT_NOT_READY })
     };
     match run() {

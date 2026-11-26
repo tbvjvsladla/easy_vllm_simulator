@@ -1,9 +1,9 @@
 //! The c22 SSH executor owns policy verification, the last-message file and live capture.
 
-use super::{locked_transport, request_digest, shlex_quote, text_of, REMOTE_WATCHDOG};
+use super::{locked_transport, shlex_quote, text_of, REMOTE_WATCHDOG};
 use crate::agent_control::pyhelp::{get, get_text};
 use crate::c22_permissions::{c22_live_probe_spec, SubPolicy, MAX_LAST_MESSAGE_BYTES, SUB};
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::Value;
 
 pub(super) const BLOCKED_EXIT: i32 = 78;
 pub(super) const VERIFIED: &str = "adapter.c22_policy_verified";
@@ -131,18 +131,17 @@ fi
 exit 0
 "#;
 
-pub(super) fn command(request: &PyValue, policy: &SubPolicy, inner: &[String]) -> String {
-    let target = get(request, "target").unwrap_or(&PyValue::None);
+pub(super) fn command(request: &Value, policy: &SubPolicy, inner: &[String], digest: &str) -> String {
+    let target = get(request, "target").unwrap_or(&Value::Null);
     let workspace = get_text(target, "work_dir").unwrap_or_default();
-    let digest = request_digest(request);
     let blocked = BLOCKED_EXIT.to_string();
     let dispatch = text_of(get(request, "dispatch_id"));
-    let live = matches!(get(request, "c22_live_evidence"), Some(PyValue::Bool(true)));
+    let live = matches!(get(request, "c22_live_evidence"), Some(Value::Bool(true)));
     let mut payload = vec![
         "/bin/bash".into(), "-c".into(),
         if live { format!("{LIVE_CAPTURE}\n{EXECUTE}") } else { EXECUTE.into() },
         "c22-executor".into(),
-        text_of(get(request, "timeout_seconds")), digest.clone(), workspace.clone(),
+        text_of(get(request, "timeout_seconds")), digest.into(), workspace.clone(),
         // sync_to_sub --c22-b requires the installed branch to equal the topology.
         policy.topology.into(), SUB.into(), policy.config.clone(),
         MAX_LAST_MESSAGE_BYTES.to_string(), blocked.clone(), CHECK_SCOPE.into(), REMOTE_WATCHDOG.into(),
@@ -152,7 +151,7 @@ pub(super) fn command(request: &PyValue, policy: &SubPolicy, inner: &[String]) -
     payload.extend(policy.roots.iter().map(|root| format!("{workspace}/{root}")));
     if live {
         let fresh_probe = get_text(request, "intent").as_deref() == Some("probe")
-            && matches!(get(request, "resume_session_id"), None | Some(PyValue::None));
+            && matches!(get(request, "resume_session_id"), None | Some(Value::Null));
         match c22_live_probe_spec(&workspace, &dispatch).filter(|_| fresh_probe) {
             Some(spec) => payload.extend([
                 "c22-live".into(), spec.positive_path, spec.negative_path, spec.token, spec.testlog_relative,
@@ -161,7 +160,7 @@ pub(super) fn command(request: &PyValue, policy: &SubPolicy, inner: &[String]) -
         }
     }
     payload.extend_from_slice(inner);
-    let mut command = vec!["/bin/bash".into(), "-c".into(), OUTER.into(), "c22-workspace".into(), workspace.clone(), digest, blocked];
+    let mut command = vec!["/bin/bash".into(), "-c".into(), OUTER.into(), "c22-workspace".into(), workspace.clone(), digest.into(), blocked];
     // Use the same workspace exclusion as the legacy worker, held through artifact collection.
     command.extend(locked_transport(&workspace, &payload));
     command.iter().map(|arg| shlex_quote(arg)).collect::<Vec<_>>().join(" ")
@@ -170,8 +169,8 @@ pub(super) fn command(request: &PyValue, policy: &SubPolicy, inner: &[String]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::request_digest;
     use crate::agent_control::pyhelp::{as_int, b64decode_strict, b64encode, dict, s, set};
-    use agent_runtime_support::pyjson;
     use std::{fs, os::unix::fs::{symlink, PermissionsExt}, path::Path, process::Command};
 
     const DISPATCH: &str = "149256ab892bbca21d38efb9cf213557";
@@ -193,8 +192,8 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
-    fn decoded(frame: &PyValue, field: &str) -> String {
-        let Some(PyValue::Str(data)) = get(frame, field) else { panic!("missing {field}") };
+    fn decoded(frame: &Value, field: &str) -> String {
+        let Some(Value::String(data)) = get(frame, field) else { panic!("missing {field}") };
         String::from_utf8(b64decode_strict(data).unwrap()).unwrap()
     }
 
@@ -286,11 +285,11 @@ printf '%s\n' "$FAKE_PROJECTION"
             ("permission_profile", s(SUB)),
             ("permission_policy_sha256", s(&policy.sha256)),
             ("task", s(task)),
-            ("c22_live_evidence", PyValue::Bool(true)),
+            ("c22_live_evidence", Value::Bool(true)),
         ]);
-        let run = |request: &PyValue, mode: &str, branch: &str| {
+        let run = |request: &Value, mode: &str, branch: &str| {
             let inner = super::super::inner_argv(request);
-            let output = Command::new("/bin/bash").args(["-c", &command(request, &policy, &inner)])
+            let output = Command::new("/bin/bash").args(["-c", &command(request, &policy, &inner, &request_digest(request))])
                 .env_clear()
                 .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
                 .env("CODEX_HOME", temp.join("global codex"))
@@ -305,12 +304,12 @@ printf '%s\n' "$FAKE_PROJECTION"
                 .env("FAKE_BRANCH", branch)
                 .output().unwrap();
             let frames: Vec<_> = String::from_utf8(output.stdout).unwrap().lines()
-                .map(|line| pyjson::loads(line).unwrap()).collect();
+                .map(|line| crate::relay::pv::loads(line).unwrap()).collect();
             (output.status.code().unwrap(), frames, output.stderr)
         };
         let (rc, frames, stderr) = run(&request, "success", "single");
         assert_eq!(rc, 0);
-        let kind = |v: &PyValue| get_text(v, "type").unwrap();
+        let kind = |v: &Value| get_text(v, "type").unwrap();
         let n = frames.len();
         assert_eq!(
             frames[n - 3..].iter().map(kind).collect::<Vec<_>>(),
@@ -328,12 +327,12 @@ printf '%s\n' "$FAKE_PROJECTION"
         let json = decoded(frame, "observation_b64");
         let received = super::super::c22_capture_result::decode(frame, &request, &request_digest(&request)).unwrap();
         assert_eq!(get_text(&received, "observation").as_deref(), Some(json.as_str()));
-        let observation = pyjson::loads(&json).unwrap();
+        let observation = crate::relay::pv::loads(&json).unwrap();
         assert!(!json.contains("secret prompt"));
         assert_eq!(get_text(&observation, "workspace").as_deref(), Some(workspace));
         assert_eq!(get_text(&observation, "positive_content_after"), Some(spec.token.clone()));
         assert_eq!(get_text(&observation, "turn_id").as_deref(), Some("real-turn"));
-        let Some(PyValue::List(argv)) = get(&observation, "argv") else { panic!("missing argv") };
+        let Some(Value::Array(argv)) = get(&observation, "argv") else { panic!("missing argv") };
         let mut expected = super::super::inner_argv(&request);
         expected[0] = codex.to_str().unwrap().into();
         expected.pop();
@@ -341,7 +340,7 @@ printf '%s\n' "$FAKE_PROJECTION"
         expected.splice(expected.len() - 1..expected.len() - 1, ["-o".into(), out.to_str().unwrap().into()]);
         assert_eq!(argv.iter().map(|v| text_of(Some(v))).collect::<Vec<_>>(), expected);
         let negative = get(&observation, "negative_probe").unwrap();
-        let Some(PyValue::List(argv)) = get(negative, "argv") else { panic!("missing sandbox argv") };
+        let Some(Value::Array(argv)) = get(negative, "argv") else { panic!("missing sandbox argv") };
         assert_eq!(
             argv.iter().map(|v| text_of(Some(v))).collect::<Vec<_>>(),
             [codex.to_str().unwrap(), "sandbox", "--include-managed-config", "--permission-profile", SUB,
@@ -352,7 +351,7 @@ printf '%s\n' "$FAKE_PROJECTION"
             "c22-negative: line 3: {}: Read-only file system\n", spec.negative_path
         )));
         for key in ["absent_before", "absent_after"] {
-            assert!(matches!(get(negative, key), Some(PyValue::Bool(true))));
+            assert!(matches!(get(negative, key), Some(Value::Bool(true))));
         }
         assert!(!Path::new(&spec.negative_path).exists());
         let testlog = work.join(&spec.testlog_relative);
@@ -437,7 +436,7 @@ printf '%s\n' "$FAKE_PROJECTION"
 
     #[test]
     fn c22_sub_retains_native_lines_and_launcher_output() {
-        let request = pyjson::loads(r#"{
+        let request = crate::relay::pv::loads(r#"{
           "intent":"delegate", "model":"gpt-6.2-sol", "permission_profile":"c22-b-sub",
           "target":{"work_dir":"/sub"},
           "dispatch_id":"149256ab892bbca21d38efb9cf213557",
