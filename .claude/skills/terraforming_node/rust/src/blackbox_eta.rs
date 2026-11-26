@@ -629,27 +629,78 @@ struct RuleState {
     max_streak: i64,
 }
 
-/// `replay_samples(path, params, mem_total_mib, arm_ceiling_mib)` as the original's result dict; None when unreadable.
+impl RuleState {
+    fn kill_count(&self) -> i64 {
+        self.kills.len() as i64
+    }
+
+    fn to_json(&self, debounce: i64) -> OpenJson {
+        let first_kill = self.kills.first().map_or_else(null, |(ts, mem, rate)| {
+            OpenJson::object([
+                ("ts", text(ts)),
+                ("mem_avail_mib", OpenJson::float(*mem)),
+                ("rate_mib_s", OpenJson::float(*rate)),
+            ])
+        });
+        OpenJson::object([
+            ("kills", int(self.kill_count())),
+            ("first_kill", first_kill),
+            ("trip_polls", int(self.trip_polls)),
+            ("max_streak", int(self.max_streak)),
+            ("debounce_polls", int(debounce)),
+        ])
+    }
+}
+
+struct Replay {
+    rows: i64,
+    max_rate: f64,
+    min_mem: Option<f64>,
+    max_rate_ceiling: Option<i64>,
+    abs_band: OpenJson,
+    runway: f64,
+    arm_ceiling: Option<f64>,
+    debounce: i64,
+    eta_only: RuleState,
+    dual: RuleState,
+}
+
+impl Replay {
+    fn into_json(self, path: &str) -> OpenJson {
+        OpenJson::object([
+            ("path", text(path)),
+            ("rows", int(self.rows)),
+            ("max_rate_mib_s", OpenJson::float(self.max_rate)),
+            ("min_mem_avail_mib", opt_f(self.min_mem)),
+            ("max_rate_ceiling_mib_s", opt_int(self.max_rate_ceiling)),
+            ("abs_band_mib", self.abs_band),
+            ("runway_s", OpenJson::float(self.runway)),
+            ("arm_ceiling_mib", opt_f(self.arm_ceiling)),
+            ("eta_only", self.eta_only.to_json(self.debounce)),
+            ("dual", self.dual.to_json(self.debounce)),
+        ])
+    }
+}
+
+/// Replay CSV samples against both rules. Returns None when unreadable.
 fn replay_samples(
     path: &str,
     params: Option<&Params>,
     mem_total_mib: Option<i64>,
     arm_ceiling_mib: Option<i64>,
-) -> Result<Option<OpenJson>, Raised> {
+) -> Result<Option<Replay>, Raised> {
     let Some(lines) = read_csv_lines(path) else {
         return Ok(None);
     };
-    if lines.is_empty() {
+    let Some((header, lines)) = lines.split_first() else {
         return Ok(None);
-    }
-    let header: Vec<&str> = lines[0].split(',').collect();
-    let mut idx: std::collections::HashMap<&str, usize> = Default::default();
-    for (i, k) in header.iter().enumerate() {
-        idx.insert(k, i);
-    }
-    if !idx.contains_key("mem_avail") || !idx.contains_key("mem_rate") {
+    };
+    let header: Vec<&str> = header.split(',').collect();
+    let [Some(mem_column), Some(rate_column), ts_column] =
+        ["mem_avail", "mem_rate", "ts"].map(|name| header.iter().rposition(|&key| key == name))
+    else {
         return Ok(None);
-    }
+    };
     let p = merged(params);
     let debounce = g(&p, "debounce_polls")
         .integer_text()?
@@ -659,21 +710,21 @@ fn replay_samples(
         Some(a) => a as f64,
         None => f64::INFINITY,
     };
-    let rules: [(&str, Option<i64>); 2] = [("eta_only", None), ("dual", mem_total_mib)];
+    let rules = [None, mem_total_mib];
     let mut state = [RuleState::default(), RuleState::default()];
     let mut rows = 0i64;
     let mut max_rate = 0.0f64;
     let mut min_mem: Option<f64> = None;
     let hard = numeric_value(g(&p, "hard_floor_mib"))?;
-    for line in &lines[1..] {
+    for line in lines {
         let parts: Vec<&str> = line.split(',').collect();
         if parts.len() < header.len() {
             continue;
         }
-        let Ok(mem) = bb::parse_float(parts[idx["mem_avail"]]) else {
+        let Ok(mem) = bb::parse_float(parts[mem_column]) else {
             continue;
         };
-        let rate = bb::parse_float(parts[idx["mem_rate"]]).unwrap_or(0.0);
+        let rate = bb::parse_float(parts[rate_column]).unwrap_or(0.0);
         rows += 1;
         if rate > max_rate {
             max_rate = rate;
@@ -688,25 +739,21 @@ fn replay_samples(
                 }
             }
         });
-        let ts = idx
-            .get("ts")
-            .map(|i| parts[*i].to_string())
-            .unwrap_or_default();
-        for (k, (_, mt)) in rules.iter().enumerate() {
-            let st = &mut state[k];
+        let ts = ts_column.map(|i| parts[i]).unwrap_or_default();
+        for (st, mt) in state.iter_mut().zip(rules) {
             let r = if st.skip_rate { 0.0 } else { rate };
             st.skip_rate = false;
             let trip = if mem > hard && mem > ceil_arm {
                 false
             } else {
-                compute_eta(mem, Some(r), Some(&p), *mt)?.trip
+                compute_eta(mem, Some(r), Some(&p), mt)?.trip
             };
             if trip {
                 st.streak += 1;
                 st.trip_polls += 1;
                 st.max_streak = st.max_streak.max(st.streak);
                 if st.streak >= debounce {
-                    st.kills.push((ts.clone(), mem, rate));
+                    st.kills.push((ts.to_owned(), mem, rate));
                     st.streak = 0;
                     st.skip_rate = true;
                 }
@@ -715,46 +762,19 @@ fn replay_samples(
             }
         }
     }
-    let mut out = OpenJson::Native(json!({}));
-    out.set("path", text(path));
-    out.set("rows", int(rows));
-    out.set("max_rate_mib_s", OpenJson::float(max_rate));
-    out.set("min_mem_avail_mib", opt_f(min_mem));
-    out.set(
-        "max_rate_ceiling_mib_s",
-        opt_int(max_rate_mib_s(mem_total_mib, Some(&p))?),
-    );
-    out.set("abs_band_mib", g(&p, "abs_band_mib").to_owned());
-    out.set("runway_s", OpenJson::float(runway_s(&p)?));
-    out.set(
-        "arm_ceiling_mib",
-        if ceil_arm.is_infinite() && ceil_arm > 0.0 {
-            null()
-        } else {
-            OpenJson::float(ceil_arm)
-        },
-    );
-    for (k, (name, _)) in rules.iter().enumerate() {
-        let st = &state[k];
-        let fk = st.kills.first().map_or(null(), |(ts, m, r)| {
-            OpenJson::object([
-                ("ts", text(ts)),
-                ("mem_avail_mib", OpenJson::float(*m)),
-                ("rate_mib_s", OpenJson::float(*r)),
-            ])
-        });
-        out.set(
-            name,
-            OpenJson::object([
-                ("kills", int(st.kills.len() as i64)),
-                ("first_kill", fk),
-                ("trip_polls", int(st.trip_polls)),
-                ("max_streak", int(st.max_streak)),
-                ("debounce_polls", int(debounce)),
-            ]),
-        );
-    }
-    Ok(Some(out))
+    let [eta_only, dual] = state;
+    Ok(Some(Replay {
+        rows,
+        max_rate,
+        min_mem,
+        max_rate_ceiling: max_rate_mib_s(mem_total_mib, Some(&p))?,
+        abs_band: g(&p, "abs_band_mib").to_owned(),
+        runway: runway_s(&p)?,
+        arm_ceiling: (!(ceil_arm.is_infinite() && ceil_arm > 0.0)).then_some(ceil_arm),
+        debounce,
+        eta_only,
+        dual,
+    }))
 }
 
 /// `unknown_envelope_keys(envelope)`: eta_params keys outside DEFAULTS (silently dropped keys), sorted.
@@ -1235,15 +1255,6 @@ fn self_test() -> i32 {
         std::fs::write(&p, body).unwrap();
         p
     };
-    let kills = |record: &OpenJson, rule: &str| {
-        record
-            .as_ref()
-            .get(rule)
-            .and_then(|value| value.get("kills"))
-            .and_then(|value| value.integer_text().ok())
-            .and_then(|value| value.parse::<i64>().ok())
-            .unwrap_or(-1)
-    };
     let load = write(
         "load.csv",
         &[
@@ -1261,8 +1272,9 @@ fn self_test() -> i32 {
         .unwrap();
     c(
         "★ 재생: 대형 로드 — 옛 규칙 kill>=1 · 이중규칙 kill=0",
-        kills(&r, "eta_only") >= 1 && kills(&r, "dual") == 0,
+        r.eta_only.kill_count() >= 1 && r.dual.kill_count() == 0,
     );
+    let r = r.into_json(&load);
     c(
         "  재생 요약이 상한·밴드를 함께 보고(출처 표시)",
         r.as_ref()
@@ -1286,7 +1298,7 @@ fn self_test() -> i32 {
         .unwrap();
     c(
         "재생: 밴드 관통 → 이중규칙도 kill>=1",
-        kills(&r2, "dual") >= 1,
+        r2.dual.kill_count() >= 1,
     );
     let idle = write(
         "idle.csv",
@@ -1302,7 +1314,7 @@ fn self_test() -> i32 {
         .unwrap();
     c(
         "재생: 유휴 궤적 — 두 규칙 모두 kill=0",
-        kills(&r3, "eta_only") == 0 && kills(&r3, "dual") == 0,
+        r3.eta_only.kill_count() == 0 && r3.dual.kill_count() == 0,
     );
     let two = write(
         "two.csv",
@@ -1316,14 +1328,14 @@ fn self_test() -> i32 {
     let r4 = replay_samples(&two, None, Some(mt), None).unwrap().unwrap();
     c(
         "재생: 2폴만 지속 → 미발동(디바운스 보존)",
-        kills(&r4, "eta_only") == 0 && kills(&r4, "dual") == 0,
+        r4.eta_only.kill_count() == 0 && r4.dual.kill_count() == 0,
     );
     let r5 = replay_samples(&load, None, Some(mt), Some(32768))
         .unwrap()
         .unwrap();
     c(
         "재생: arm 상한 적용 시 옛 규칙도 kill=0(선언 효과 재현)",
-        kills(&r5, "eta_only") == 0,
+        r5.eta_only.kill_count() == 0,
     );
 
     {
@@ -1537,13 +1549,7 @@ fn run(a: &argp::Parsed) -> R<i32> {
     let replay = a.many(A_REPLAY);
     if !replay.is_empty() {
         let mut out: Vec<OpenJson> = vec![];
-        let geti = |value: Option<JsonRef<'_>>| -> i64 {
-            value
-                .filter(|value| value.type_name() == "int")
-                .and_then(|value| value.integer_text().ok())
-                .and_then(|text| text.parse().ok())
-                .unwrap_or(0)
-        };
+        let (mut tot_e, mut tot_d) = (0, 0);
         for path in replay {
             let r = replay_samples(path, Some(&params), mem_total, a.int(A_ARM))?;
             let Some(r) = r else {
@@ -1554,43 +1560,29 @@ fn run(a: &argp::Parsed) -> R<i32> {
                 ]));
                 continue;
             };
-            let record = r.as_ref();
-            let dual = record.get("dual").unwrap();
-            let first_kill = dual.get("first_kill").filter(|value| !value.is_null());
-            let maxr = as_float(record.get("max_rate_mib_s").unwrap())?;
-            let minm = match record
-                .get("min_mem_avail_mib")
-                .filter(|value| value.truthy())
-            {
-                Some(value) => as_float(value)?,
-                None => 0.0,
-            };
-            let tail = first_kill.map_or_else(String::new, |kill| {
-                format!(
-                    "  ← 최초 {} mem={} rate={}",
-                    kill.get("ts").unwrap().display(),
-                    kill.get("mem_avail_mib").unwrap().display(),
-                    kill.get("rate_mib_s").unwrap().display(),
-                )
-            });
+            let (eta_kills, dual_kills) = (r.eta_only.kill_count(), r.dual.kill_count());
+            let minm = r.min_mem.filter(|&mem| mem != 0.0).unwrap_or(0.0);
+            let tail = r
+                .dual
+                .kills
+                .first()
+                .map_or_else(String::new, |(ts, mem, rate)| {
+                    format!("  ← 최초 {ts} mem={} rate={}", fr(*mem), fr(*rate))
+                });
             println!(
                 "[eta] {} rows={} maxrate={} minmem={} | ETA전용 kill={} · 이중규칙 kill={}{}",
                 bb::basename(path),
-                geti(record.get("rows")),
-                bb::fixed(maxr, 0),
+                r.rows,
+                bb::fixed(r.max_rate, 0),
                 bb::fixed(minm, 0),
-                geti(record.get("eta_only").unwrap().get("kills")),
-                geti(dual.get("kills")),
+                eta_kills,
+                dual_kills,
                 tail
             );
-            out.push(r);
+            tot_e += eta_kills;
+            tot_d += dual_kills;
+            out.push(r.into_json(path));
         }
-        let tot = |rule: &str| -> i64 {
-            out.iter()
-                .map(|x| x.as_ref().get(rule).map_or(0, |d| geti(d.get("kills"))))
-                .sum()
-        };
-        let (tot_e, tot_d) = (tot("eta_only"), tot("dual"));
         let mr = max_rate_mib_s(mem_total, Some(&params))?;
         println!(
             "[eta] 합계: ETA전용 kill={} · 이중규칙 kill={} (mem_total={} · 상한={} MiB/s · {})",
