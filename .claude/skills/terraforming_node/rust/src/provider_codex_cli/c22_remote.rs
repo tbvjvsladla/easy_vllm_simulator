@@ -142,7 +142,8 @@ pub(super) fn command(request: &PyValue, policy: &SubPolicy, inner: &[String]) -
         if live { format!("{LIVE_CAPTURE}\n{EXECUTE}") } else { EXECUTE.into() },
         "c22-executor".into(),
         text_of(get(request, "timeout_seconds")), digest.clone(), workspace.clone(),
-        format!("{}-node", policy.topology), SUB.into(), policy.config.clone(),
+        // sync_to_sub --c22-b requires the installed branch to equal the topology.
+        policy.topology.into(), SUB.into(), policy.config.clone(),
         MAX_LAST_MESSAGE_BYTES.to_string(), blocked.clone(), CHECK_SCOPE.into(), REMOTE_WATCHDOG.into(),
         dispatch.clone(),
         policy.roots.len().to_string(),
@@ -218,7 +219,7 @@ mod tests {
         fs::write(work.join(".codex/config.toml"), config).unwrap();
         executable(&bin.join("git"), r#"
 case "$*" in
-  'symbolic-ref --quiet HEAD') echo refs/heads/single-node ;;
+  'symbolic-ref --quiet HEAD') printf 'refs/heads/%s\n' "$FAKE_BRANCH" ;;
   'rev-parse --verify HEAD') echo 0123456789012345678901234567890123456789 ;;
   *) exit 88 ;;
 esac
@@ -267,7 +268,7 @@ printf '%s\n' "$FAKE_PROJECTION"
             ("task", s(task)),
             ("c22_live_evidence", PyValue::Bool(true)),
         ]);
-        let run = |request: &PyValue, mode: &str| {
+        let run = |request: &PyValue, mode: &str, branch: &str| {
             let inner = super::super::inner_argv(request);
             let output = Command::new("/bin/bash").args(["-c", &command(request, &policy, &inner)])
                 .env_clear()
@@ -280,12 +281,13 @@ printf '%s\n' "$FAKE_PROJECTION"
                 .env("FAKE_PROJECTION", PROJECTION)
                 .env("FAKE_TASK", task)
                 .env("FAKE_MODE", mode)
+                .env("FAKE_BRANCH", branch)
                 .output().unwrap();
             let frames: Vec<_> = String::from_utf8(output.stdout).unwrap().lines()
                 .map(|line| pyjson::loads(line).unwrap()).collect();
             (output.status.code().unwrap(), frames, output.stderr)
         };
-        let (rc, frames, stderr) = run(&request, "success");
+        let (rc, frames, stderr) = run(&request, "success", "single");
         assert_eq!(rc, 0);
         let kind = |v: &PyValue| get_text(v, "type").unwrap();
         let n = frames.len();
@@ -334,7 +336,7 @@ printf '%s\n' "$FAKE_PROJECTION"
             ("broken-negative", 0, ARTIFACT),
         ] {
             fs::remove_file(&spec.positive_path).unwrap();
-            let (rc, frames, _) = run(&request, mode);
+            let (rc, frames, _) = run(&request, mode, "single");
             assert_eq!(rc, expected_rc);
             assert_eq!(kind(frames.last().unwrap()), last);
             assert!(!testlog.exists());
@@ -343,18 +345,27 @@ printf '%s\n' "$FAKE_PROJECTION"
         fs::remove_dir(Path::new(&spec.negative_path).parent().unwrap()).unwrap();
         fs::remove_file(&spec.positive_path).unwrap();
         symlink("missing", &spec.positive_path).unwrap();
-        let (rc, frames, _) = run(&request, "success");
+        let (rc, frames, _) = run(&request, "success", "single");
         assert_eq!(rc, BLOCKED_EXIT);
         assert_eq!(frames.len(), 1);
         assert_eq!(get_text(&frames[0], "stage").as_deref(), Some("live_prestate"));
         fs::remove_file(&spec.positive_path).unwrap();
 
+        for wrong_branch in ["single-node", "multi"] {
+            let (rc, frames, _) = run(&request, "success", wrong_branch);
+            assert_eq!(rc, BLOCKED_EXIT, "{wrong_branch}");
+            assert_eq!(frames.len(), 1);
+            assert_eq!(kind(&frames[0]), BLOCKED);
+            assert_eq!(get_text(&frames[0], "stage").as_deref(), Some("branch"));
+            assert_eq!(get_text(&frames[0], "request_digest"), Some(request_digest(&request)));
+        }
+
         set(&mut request, "intent", s("delegate"));
-        let (rc, frames, _) = run(&request, "success");
+        let (rc, frames, _) = run(&request, "success", "single");
         assert_eq!(rc, BLOCKED_EXIT);
         assert_eq!(get_text(&frames[0], "stage").as_deref(), Some("live_request"));
         set(&mut request, "c22_live_evidence", s("true"));
-        let (rc, frames, _) = run(&request, "success");
+        let (rc, frames, _) = run(&request, "success", "single");
         assert_eq!(rc, 0);
         assert_eq!(kind(frames.last().unwrap()), ARTIFACT);
     }
