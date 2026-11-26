@@ -119,7 +119,7 @@ fn the_self_test_fails_every_negative_case() {
     ] {
         assert!(stdout.contains(&format!("× {tag})")), "{tag} missing from\n{stdout}");
     }
-    assert_eq!(stdout.lines().filter(|l| l.starts_with("CASE ")).count(), 30, "{stdout}");
+    assert_eq!(stdout.lines().filter(|l| l.starts_with("CASE ")).count(), 32, "{stdout}");
 }
 
 #[test]

@@ -87,6 +87,30 @@ pub fn argv_reads(program: &str, args: &[Option<&str>], output: Output) -> Vec<S
     reads_in(&line, output)
 }
 
+/// Visit the arguments of real commands on a shell line, including recognized wrappers.
+pub fn command_matches(line: &str, name: &str, arguments_match: &impl Fn(&str) -> bool) -> bool {
+    if !line.contains(name) {
+        return false;
+    }
+    let code = strip_trailing_comment(line);
+    let substitutions = substitution_bodies(code);
+    if substitutions.iter().any(|body| command_matches(&code[body.clone()], name, arguments_match)) {
+        return true;
+    }
+    let code = blank(code, &substitutions);
+    let wrapped = wrapped_commands(&code, Output::Shown);
+    if wrapped.iter().any(|cmd| !is_quoted_at(&code, cmd.span.start)
+        && command_matches(&cmd.text, name, arguments_match))
+    {
+        return true;
+    }
+    let matched = word_spans(&code, name).any(|(start, end)| {
+        !is_quoted_at(&code, start) && positioned_command_start(&code, start).is_some()
+            && arguments_match(&code[end..])
+    });
+    matched
+}
+
 fn continues_on_next_line(line: &str) -> bool {
     if line.trim_start().starts_with('#') || strip_trailing_comment(line).len() != line.len() {
         return false;

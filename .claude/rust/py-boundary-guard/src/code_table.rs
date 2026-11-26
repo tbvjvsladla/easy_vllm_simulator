@@ -507,16 +507,9 @@ fn retired_in_patterns(text: &str, value: &str) -> Vec<usize> {
         }
         let pattern = line.split_once(')').filter(|(head, _)| !head.contains('(') && !head.contains(' ') || head.contains('|')).map(|(head, _)| head);
         let in_case = pattern.is_some_and(|head| head.split('|').any(|alt| alt.trim().trim_matches(|c| c == '"' || c == '\'') == value));
-        let mut remaining = line;
-        let mut in_grep = false;
-        while let Some((_, rest)) = remaining.split_once("grep ") {
-            let args = grep_arguments(rest);
-            if word(args) {
-                in_grep = true;
-                break;
-            }
-            remaining = &rest[args.len()..];
-        }
+        let in_grep = py_boundary_guard::verdict_clock::shell_reads::command_matches(
+            line, "grep", &|rest| word(grep_arguments(rest)),
+        );
         if in_case || in_grep {
             hits.push(no + 1);
         }

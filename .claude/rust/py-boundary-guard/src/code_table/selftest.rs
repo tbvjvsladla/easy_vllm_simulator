@@ -40,6 +40,8 @@ const UNMAPPED: &str = fixture!("unmapped.rs");
 const MAIN: &str = fixture!("main.rs");
 const NO_CONSUMERS: &str = "bin\tconsumer\treads\n";
 const GREP_PIPELINE: &str = "grep -F status f | grep -F pass\n";
+const GREP_PRINTED: &str = "grep -F status f && printf '%s' 'usage: grep -F pass'\n";
+const GREP_SSH: &str = "ssh h \"grep -F status f | grep -F pass\"\n";
 const GREP_QUOTED_OR_ESCAPED: &str = r#"grep -q 'x|pass' f
 grep -q "x;pass" f
 grep -q x\&pass f
@@ -175,6 +177,8 @@ fn cases() -> Vec<Case> {
     t.table = set_cell(&t.table, &["fx\tstatus\tstatus\tpass"], status_col, "retired");
     for (name, source, count) in [
         ("a retired spelling in the second grep of a pipeline", GREP_PIPELINE, 1),
+        ("usage text mentioning grep is not a command", GREP_PRINTED, 0),
+        ("a retired spelling in a quoted remote grep command", GREP_SSH, 1),
         ("retired grep words after quoted or escaped separators", GREP_QUOTED_OR_ESCAPED, 3),
         ("grep segments followed by assignments using the retired word", GREP_THEN_ASSIGNMENT, 0),
     ] {

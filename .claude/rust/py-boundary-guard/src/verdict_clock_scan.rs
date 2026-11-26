@@ -16,7 +16,7 @@
 //! or `.ts` source to scan. A tracked file deleted from the work tree is skipped, named on a `DELETED-FROM-WORK-TREE`
 //! line and counted; gitlinks and symlinks are not files to read.
 
-mod verdict_clock;
+use py_boundary_guard::verdict_clock;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};

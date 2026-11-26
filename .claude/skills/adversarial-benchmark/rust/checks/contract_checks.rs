@@ -2549,8 +2549,8 @@ fn lite_report_and_certificate() {
     let cert = ok(&stdout_publication, "publish --lite-raw-json --stdout");
     assert!(stdout_publication.stderr.is_empty());
     let c = flat_certificate(&cert);
+    assert_eq!(flat(&c, "benchmark_mode"), "lite");
     for (key, value) in [
-        ("benchmark_mode", "lite"),
         ("lite_verdict", "PASS"),
         ("record_type", "benchmark_certificate"),
         ("lite_verdict_source", "fixture"),
@@ -2629,25 +2629,26 @@ fn lite_report_and_certificate() {
     assert!(std::fs::read_dir(&bootstrap).unwrap().next().is_none());
 
     let raw_text = std::fs::read_to_string(&raw).unwrap();
-    for (tag, stored, reason) in [
-        ("null", "null", "None"),
-        ("false", "false", "False"),
+    for (tag, fragment, reason) in [
+        ("null", r#""lite_verdict": null"#, "None"),
+        ("false", r#""lite_verdict": false"#, "False"),
         (
             "measurement-failed",
-            "\"measurement_path_failed\"",
+            r#""lite_verdict": "measurement_path_failed""#,
             "'measurement_path_failed'",
         ),
-        ("server-failed", "\"server_failed\"", "'server_failed'"),
-        ("retired", "\"pass\"", "'pass'"),
+        (
+            "server-failed",
+            r#""lite_verdict": "server_failed""#,
+            "'server_failed'",
+        ),
+        ("retired", r#""lite_verdict": "pass""#, "'pass'"),
     ] {
         let failed = s.0.join(tag);
         let fraw = failed.join("raw.json");
         write(
             &fraw,
-            &raw_text.replace(
-                "\"lite_verdict\": \"PASS\"",
-                &format!("\"lite_verdict\": {stored}"),
-            ),
+            &raw_text.replace(r#""lite_verdict": "PASS""#, fragment),
         );
         let fout = failed.join("out");
         for flags in [&["--out-dir", ps(&fout)][..], &["--stdout"][..]] {
@@ -2923,10 +2924,11 @@ fn bench_reporting_api_build_lite_yaml() {
             assert_eq!(rec.at("id").str(), Some(id.as_str()));
             assert_eq!(rec.at("kind").str(), Some("value"), "{id}: {rec:?}");
             let cert = flat_certificate(rec.at("value").str().unwrap());
+            assert_eq!(flat(&cert, "verdict"), "not_applicable", "{id}");
+            assert_eq!(flat(&cert, "benchmark_mode"), "lite", "{id}");
             for (key, expected) in [
                 ("schema_version", "1"),
                 ("record_type", "benchmark_certificate"),
-                ("verdict", "not_applicable"),
                 ("model", "original-model"),
                 ("gpu_model", "original-gpu"),
                 ("vllm_version", "0.0.0"),
@@ -2937,7 +2939,6 @@ fn bench_reporting_api_build_lite_yaml() {
                 ("model_source", "model-fixture"),
                 ("quantization_source", "quantization-fixture"),
                 ("bench_tool", "vllm-bench-serve"),
-                ("benchmark_mode", "lite"),
                 ("lite_verdict", "PASS"),
                 ("lite_verdict_source", "original-fixture"),
                 ("entry_path", entry),
