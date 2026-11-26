@@ -1,15 +1,13 @@
 //! The Draft-07 subset validator of [`crate::schema`], over `serde_json::Value` instead of `PyValue` (`contract/types.md` 6절, c32).
 //!
-//! Same keywords, same violation order, same `(reason_code, message)` text and the same [`SchemaError`] as the `PyValue` version;
-//! `checks/value_layer_cases.rs` runs both on one set of cases and compares. The messages quote values the way Python's `repr` does
-//! (`['string', 'null']`, `True`, `1.0`); that text comes from the py layer's `PyStr::repr` and `float_repr`, so this module
-//! stays tied to them until the messages are re-specified natively (a retirement decision for the cell that deletes the py layer).
+//! Same keywords, same violation order, same `(reason_code, message)` text and the same [`SchemaError`] as the `PyValue` version.
+//! `checks/value_layer_cases.rs` runs both on one set of cases and compares. The diagnostic renderer preserves
+//! Python's quoting, Unicode printability and float spelling.
 //!
 //! One difference by construction: a `Value` cannot hold an integer outside `i64`/`u64` or a non-finite float, so the cases where
 //! the `PyValue` version compares such numbers do not exist here.
 
-use crate::pystr::PyStr;
-use crate::pyvalue::float_repr;
+use crate::repr_text::exact::{float_repr, repr_str};
 pub use crate::schema::{SchemaError, Violation};
 use serde_json::{Map, Value};
 
@@ -17,10 +15,6 @@ type Out = Result<Vec<Violation>, SchemaError>;
 
 fn text(value: &Value) -> Option<&str> {
     value.as_str()
-}
-
-fn py_repr_str(text: &str) -> String {
-    PyStr::new(text).repr()
 }
 
 /// Python `repr(value)` of a JSON value.
@@ -34,10 +28,10 @@ fn repr(value: &Value) -> String {
             (None, Some(n)) => n.to_string(),
             _ => float_repr(number.as_f64().unwrap_or(f64::NAN)),
         },
-        Value::String(s) => py_repr_str(s),
+        Value::String(s) => repr_str(s),
         Value::Array(items) => format!("[{}]", items.iter().map(repr).collect::<Vec<_>>().join(", ")),
         Value::Object(map) => {
-            format!("{{{}}}", map.iter().map(|(k, v)| format!("{}: {}", py_repr_str(k), repr(v))).collect::<Vec<_>>().join(", "))
+            format!("{{{}}}", map.iter().map(|(k, v)| format!("{}: {}", repr_str(k), repr(v))).collect::<Vec<_>>().join(", "))
         }
     }
 }
@@ -115,7 +109,7 @@ fn type_matches(value: &Value, json_type: &str) -> Result<bool, SchemaError> {
         other => {
             return Err(SchemaError {
                 class: "ValueError",
-                message: format!("completion_gate: schema uses unsupported type keyword {}", py_repr_str(other)),
+                message: format!("completion_gate: schema uses unsupported type keyword {}", repr_str(other)),
             })
         }
     })
@@ -133,14 +127,14 @@ fn resolve_ref<'a>(reference: &str, root: &'a Value) -> Result<&'a Value, Schema
     if !reference.starts_with("#/") {
         return Err(SchemaError {
             class: "ValueError",
-            message: format!("completion_gate: only local $ref is supported, got {}", py_repr_str(reference)),
+            message: format!("completion_gate: only local $ref is supported, got {}", repr_str(reference)),
         });
     }
     let mut node = root;
     for part in reference[2..].split('/') {
         match node.as_object().and_then(|d| d.get(part)) {
             Some(next) => node = next,
-            None => return Err(SchemaError { class: "KeyError", message: py_repr_str(part) }),
+            None => return Err(SchemaError { class: "KeyError", message: repr_str(part) }),
         }
     }
     Ok(node)

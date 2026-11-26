@@ -29,3 +29,18 @@ pub mod yaml;
 mod unicode_alnum_table;
 mod unicode_lower_table;
 mod unicode_tables;
+
+#[inline]
+fn in_ranges(table: &[(u32, u32)], code_point: u32) -> bool {
+    table
+        .binary_search_by(|&(first, last)| {
+            if code_point < first {
+                std::cmp::Ordering::Greater
+            } else if code_point > last {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}

@@ -16,6 +16,7 @@ use crate::pystr::{is_decimal_digit, is_python_space, lit, PyStr};
 use crate::pyvalue::{DumpError, PyValue};
 use crate::repeat_api_cli::load_failure;
 use crate::unicode_digit_tables::DIGIT_ONLY;
+use agent_runtime_support::repr_text::exact;
 use agent_runtime_support::serde_json::Value;
 
 pub type Res<T> = Result<T, Failure>;
@@ -64,11 +65,10 @@ fn format_json_text(
     max_depth: Option<usize>,
 ) -> Result<PyStr, DumpError> {
     fn write_string(value: &str, text: &mut PyStr, style: JsonText) {
-        let value = py(value);
         if style == JsonText::Display {
-            text.push_str(&value.repr());
+            text.push_str(&exact::repr_str(value));
         } else {
-            value.write_json(
+            py(value).write_json(
                 text,
                 matches!(
                     style,
@@ -134,7 +134,7 @@ fn format_json_text(
             Value::Number(number) => {
                 let spelling = if number.is_f64() {
                     // Reports display historical exponents such as `1e-05` and `1e+16`.
-                    crate::pyvalue::float_repr(number.as_f64().expect("finite JSON number"))
+                    exact::float_repr(number.as_f64().expect("finite JSON number"))
                 } else {
                     number.to_string()
                 };

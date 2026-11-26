@@ -654,16 +654,14 @@ fn validate_schema(
         .collect())
 }
 
-fn retired_hint_key_reasons(doc: &PyDict) -> Vec<String> {
+fn retired_hint_key_reasons(targets: CampaignField<'_>) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(items) = doc.get("hint_targets").and_then(list_of) {
-        for (i, t) in items.iter().enumerate() {
-            if dict_of(t).map(|d| d.contains_key("arch")).unwrap_or(false) {
-                // plan_26111708 B L8: the remedy names the live `campaign_init.sh` launcher.
-                out.push(format!(
-                    "hint_targets[{i}].arch 는 폐기된 키다 — 태그 이름은 발행 도구가 전량 파생한다(2026-09-21 D8) — 손으로 적은 arch 는 '파생 가능한데 손으로 적은 값'이다. 키를 지우고 승인은 `campaign_init.sh --hint-approve` 로 적는다"
-                ));
-            }
+    for (i, target) in targets.items().enumerate() {
+        if target.get("arch").is_some() {
+            // plan_26111708 B L8: the remedy names the live `campaign_init.sh` launcher.
+            out.push(format!(
+                "hint_targets[{i}].arch 는 폐기된 키다 — 태그 이름은 발행 도구가 전량 파생한다(2026-09-21 D8) — 손으로 적은 arch 는 '파생 가능한데 손으로 적은 값'이다. 키를 지우고 승인은 `campaign_init.sh --hint-approve` 로 적는다"
+            ));
         }
     }
     out
@@ -793,7 +791,9 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
         Err(error) => return die(format!("campaign schema 파손({}): {error}", schema_path.display())),
     };
     problems.extend(validate_schema(ctx, &doc_value, &schema, &name)?);
-    problems.extend(retired_hint_key_reasons(&doc));
+    if let Some(targets) = doc_value.value().get("hint_targets") {
+        problems.extend(retired_hint_key_reasons(targets));
+    }
     if !problems.is_empty() {
         return Ok(problems);
     }
@@ -823,12 +823,9 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
     if unique.len() != nodes.len() {
         problems.push("nodes[].node_id 가 중복이다 — 노드 정체성이 갈리지 않는다".to_string());
     }
-    let budgets = doc.get("budgets").and_then(dict_of).cloned().unwrap_or_default();
+    let budgets = doc_value.value().get("budgets").unwrap_or(CampaignField::NULL);
     for key in ["smoke_budget_overhead_mib", "ready_max_seconds"] {
-        let ok = match budgets.get(key).map(PyValue::peel) {
-            Some(PyValue::Int(n)) => *n > 0.into(),
-            _ => false,
-        };
+        let ok = budgets.get(key).and_then(CampaignField::plain_integer).is_some_and(|n| n > 0.into());
         if !ok {
             problems.push(format!("budgets.{key} 가 선언되지 않았다(0/기본값 금지 — 선언 없으면 무방비)"));
         }
@@ -1328,14 +1325,7 @@ fn hint_target_field_reasons<'a>(
         problems.push("hint_targets 가 목록이 아니다".to_string());
         return problems;
     }
-    for (i, target) in targets.items().enumerate() {
-        if target.get("arch").is_some() {
-            // plan_26111708 B L8: the remedy names the live `campaign_init.sh` launcher.
-            problems.push(format!(
-                "hint_targets[{i}].arch 는 폐기된 키다 — 태그 이름은 발행 도구가 전량 파생한다(2026-09-21 D8) — 손으로 적은 arch 는 '파생 가능한데 손으로 적은 값'이다. 키를 지우고 승인은 `campaign_init.sh --hint-approve` 로 적는다"
-            ));
-        }
-    }
+    problems.extend(retired_hint_key_reasons(targets));
     let nodes: Vec<_> = field("nodes")
         .into_iter()
         .flat_map(CampaignField::items)

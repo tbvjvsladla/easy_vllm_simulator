@@ -1,8 +1,8 @@
-//! Python-spelled `repr` of a string and of a float, std only. Several owner packages put Python-quoted values into
-//! reason messages that frozen goldens compare byte for byte (policy-gate, policy-publisher, hint-publisher,
-//! policy-distribution); this is the one place that spelling lives. Messages only (L3) — nothing here is parsed back.
-//! Not the retired `pystr::PyStr::repr`: the input is a Rust `str` (no lone surrogates), printability is decided with
-//! std (`char::is_control`/`is_whitespace`/`escape_debug`), and the float exponent spelling is Rust's (`1e-5`).
+//! Shared spelling for diagnostics. The std-only helpers serve policy-gate, policy-publisher, hint-publisher and
+//! policy-distribution. They use Rust string printability and float exponent spelling (`1e-5`).
+//! Use [`exact`] when the caller's diagnostic contract requires Python's Unicode table and numeric spelling.
+
+pub mod exact;
 
 /// `repr(s)` of a `str`.
 pub fn repr_str(s: &str) -> String {

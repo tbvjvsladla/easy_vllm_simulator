@@ -4,7 +4,8 @@
 //! stdin bytes into `U+DC80..U+DCFF` (`surrogateescape`). Rust `String` cannot hold such values, so text stays a
 //! code-point vector until it is encoded for a stream.
 
-use crate::unicode_tables::{DECIMAL_DIGITS, NON_PRINTABLE, PYTHON_WHITESPACE};
+use crate::in_ranges;
+use crate::unicode_tables::{DECIMAL_DIGITS, PYTHON_WHITESPACE};
 use std::fmt;
 
 /// Text built by the program is `Owned` (and grows in place); text fixed in the source is `Static`: converted once
@@ -45,21 +46,6 @@ macro_rules! lit {
     }};
 }
 pub use crate::lit;
-
-#[inline]
-fn in_ranges(table: &[(u32, u32)], code_point: u32) -> bool {
-    table
-        .binary_search_by(|&(first, last)| {
-            if code_point < first {
-                std::cmp::Ordering::Greater
-            } else if code_point > last {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-        .is_ok()
-}
 
 fn is_surrogate(code_point: u32) -> bool {
     (0xD800..=0xDFFF).contains(&code_point)
@@ -240,29 +226,7 @@ impl PyStr {
 
     /// Python `repr(str)`.
     pub fn repr(&self) -> String {
-        let has_single = self.points().contains(&('\'' as u32));
-        let has_double = self.points().contains(&('"' as u32));
-        let quote = if has_single && !has_double { '"' } else { '\'' };
-        let mut out = String::with_capacity(self.points().len() + 2);
-        out.push(quote);
-        for &point in self.points() {
-            match point {
-                0x5C => out.push_str("\\\\"),
-                0x09 => out.push_str("\\t"),
-                0x0A => out.push_str("\\n"),
-                0x0D => out.push_str("\\r"),
-                p if p == quote as u32 => {
-                    out.push('\\');
-                    out.push(quote);
-                }
-                p if p < 0x20 || p == 0x7F => out.push_str(&format!("\\x{p:02x}")),
-                p if p < 0x7F => out.push(char::from(p as u8)),
-                p if in_ranges(NON_PRINTABLE, p) => out.push_str(&escape_non_printable(p)),
-                p => out.push(char::from_u32(p).expect("printable code points are scalar values")),
-            }
-        }
-        out.push(quote);
-        out
+        crate::repr_text::exact::repr_code_points(self.points().iter().copied(), self.points().len())
     }
 
     /// Appends this string as a JSON string literal, as `json.dumps` writes it.
@@ -353,16 +317,6 @@ fn push_ascii_escape(out: &mut PyStr, point: u32) {
         ));
     } else {
         out.push_str(&format!("\\u{point:04x}"));
-    }
-}
-
-fn escape_non_printable(point: u32) -> String {
-    if point < 0x100 {
-        format!("\\x{point:02x}")
-    } else if point < 0x10000 {
-        format!("\\u{point:04x}")
-    } else {
-        format!("\\U{point:08x}")
     }
 }
 

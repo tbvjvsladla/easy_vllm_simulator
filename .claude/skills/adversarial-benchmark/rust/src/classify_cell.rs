@@ -5,7 +5,7 @@
 //! The original is a module of plain Python functions that other programs `import`, so every public function takes and
 //! returns Python values ([`PyValue`]) and fails with the exception (class and message) Python raises on a wrong-typed
 //! argument; the classification rules themselves are ported once and not re-derived. Timestamps are typed
-//! ([`UtcInstant`]) and a tolerance is a `timedelta` built with CPython's construction rules ([`pydyn`]).
+//! ([`UtcInstant`]) and a tolerance is a `timedelta` built with CPython's construction rules ([`agent_runtime_support::pydyn`]).
 //!
 //! Reused, not copied: the repeat condition and summary come from [`crate::repeat_axis`], the lite verdict vocabulary
 //! from [`crate::lite_metrics`], the full-bench tool token from [`crate::guidellm`]. The two owners that are not ported

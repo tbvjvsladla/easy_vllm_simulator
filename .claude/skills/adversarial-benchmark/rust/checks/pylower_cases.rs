@@ -3,10 +3,10 @@
 //! neighbours, the one-to-many U+0130, scalars Unicode 15 does not know but newer Unicode does). The data was produced
 //! once by the interpreter itself, not by this crate, so it is an oracle and not an echo of the table.
 
+use agent_runtime_support::pylower::python_lower;
 use ring::digest::{Context, SHA256};
 use std::path::Path;
 use sweep_stop::pyjson::loads;
-use sweep_stop::pylower::python_lower;
 use sweep_stop::pyvalue::PyValue;
 
 fn oracle() -> PyValue {

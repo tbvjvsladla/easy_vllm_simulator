@@ -7,9 +7,9 @@
 //! The identity is the object itself (an `Arc` carried as `PyValue::Shared`), not a number inside the float, so these
 //! checks need no count of loads or nodes: separate objects are separate allocations whatever their number.
 
+use agent_runtime_support::pysort::{py_eq, same_or_eq};
 use agent_runtime_support::yaml;
 use sweep_stop::pyjson::{loads, loads_objects};
-use sweep_stop::pysort::{py_eq, same_or_eq};
 use sweep_stop::pyvalue::{nan_object, same_nan_object, PyValue};
 
 fn items(value: &PyValue) -> Vec<PyValue> {

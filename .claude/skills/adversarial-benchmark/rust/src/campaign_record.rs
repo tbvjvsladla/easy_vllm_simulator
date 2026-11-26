@@ -8,6 +8,7 @@ use crate::pynumber::{
 use crate::pystr::PyStr;
 use crate::pyvalue::{DumpError, PyDict, PyValue};
 use crate::report_support::{json_text, JsonText, ReportValue};
+use agent_runtime_support::repr_text::exact;
 use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 use std::borrow::Cow;
@@ -240,7 +241,7 @@ impl<'a> CampaignField<'a> {
 
     pub(crate) fn repr(self) -> String {
         match self {
-            Self::Native(Value::String(text)) => PyStr::new(text).repr(),
+            Self::Native(Value::String(text)) => exact::repr_str(text),
             Self::Native(value) => crate::report_support::display_json(value)
                 .to_utf8()
                 .expect("native JSON contains Unicode text"),

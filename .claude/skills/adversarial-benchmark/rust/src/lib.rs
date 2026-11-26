@@ -4,7 +4,7 @@
 //! [`evaluate`] is the pure decision; [`cli::run`] is the program's command line. State files follow Python's
 //! JSON and `datetime.fromisoformat` rules (see [`pyjson`] and [`utc`]): the Python tools that wrote them are retired, and
 //! the rules stay only as the contract the frozen goldens pin (plan_26111708 roadmap stage 3 replaces them). The `py*`
-//! modules are the shared ones of `agent-runtime-support`, re-exported under their old paths (plan_26111708 A2).
+//! modules come from `agent-runtime-support`. The CLI and wire-facing callers still use the public JSON, string and value aliases.
 
 pub mod argv;
 pub mod assemble_sweep_meta;
@@ -98,16 +98,11 @@ pub mod ospath;
 pub mod owner_bridge;
 pub mod parse_bench;
 pub mod publish_record;
-pub use agent_runtime_support::pydyn;
-pub use agent_runtime_support::pyformat;
 pub mod pyfs;
 pub use agent_runtime_support::pyjson;
-pub use agent_runtime_support::pylower;
-pub use agent_runtime_support::pynumber;
-pub use agent_runtime_support::pyops;
-pub use agent_runtime_support::pysort;
 pub use agent_runtime_support::pystr;
 pub use agent_runtime_support::pyvalue;
+use agent_runtime_support::{pydyn, pyformat, pylower, pynumber, pyops, pysort};
 pub mod render_max_report;
 pub mod render_report;
 pub mod render_sweep_map;

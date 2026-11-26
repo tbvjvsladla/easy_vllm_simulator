@@ -9,8 +9,8 @@ tables they need, and `failure::Failure` (class name plus message).
 
 It contains no skill, node, topology, serving or orchestration rule, starts no process, opens no connection and reads no file or
 credential (the YAML reader takes the bytes its caller read). Owner packages depend on it by path
-(`../../../rust/runtime-support` from `.claude/skills/<skill>/rust`) and use the modules by these paths; the benchmark owner
-re-exports them under its old paths (`sweep_stop::py*`, plan_26111708 A2), so a type keeps one nominal identity. Dependencies are
+(`../../../rust/runtime-support` from `.claude/skills/<skill>/rust`) and use the modules by these paths. The benchmark owner
+keeps `sweep_stop::pyjson`, `sweep_stop::pystr` and `sweep_stop::pyvalue` for its CLI, wire and Rust callers. Dependencies are
 `num-bigint`, `num-traits` and, for the native layer below, `serde_json` (feature `preserve_order`; `arbitrary_precision` stays off) and `serde`.
 Third-party notices (PSF, Unicode License V3, and the retired PyYAML MIT port) are in `notices/`.
 
@@ -27,7 +27,8 @@ Native layer (campaign evs-rust-261122, cell c13), beside the `py*` modules that
 (`agent_runtime_support::serde_json::{Value, Map, Number}`) so every consumer shares one feature set; `json` has the duplicate-key-refusing
 reader (`from_str_unique`) and the output shapes (`pretty`, `pretty_indent`, `tight`, `python_default`); `value_bridge` converts
 `Value -> PyValue` (total `From`) and `&PyValue -> Value` (`TryFrom`, refusing what JSON cannot carry); `schema_value` is the Draft-07
-subset validator over `Value`, checked against `schema` (the `PyValue` one) in `checks/value_layer_cases.rs`.
+subset validator over `Value`, checked against the `PyValue` validator in `checks/value_layer_cases.rs`. Both expose the
+same `schema::SchemaError` and `schema::Violation` types and use the exact diagnostic spelling in `repr_text::exact`.
 
 Checks: `cargo test --release --lib` (47 unit tests, moved with their modules); the behavioural checks of every consumer
 run in the consumer's own `checks/`.

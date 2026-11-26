@@ -10,10 +10,10 @@
 //! * `repeat_axis/sort_boundary_api.jsonl` - the 8 original `summarize` observations root froze for lengths 63..128
 //!   with NaN levels, fed to `evaluate-jsonl` and compared as whole ordered records.
 
+use agent_runtime_support::pysort::comparison_schedule;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use sweep_stop::pyjson::loads;
-use sweep_stop::pysort::comparison_schedule;
 use sweep_stop::pyvalue::{PyDict, PyValue};
 
 fn data(name: &str) -> String {
