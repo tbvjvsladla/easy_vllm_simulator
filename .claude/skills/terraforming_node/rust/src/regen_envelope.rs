@@ -239,19 +239,29 @@ fn measure_kill_latency(events: &[OpenJson], since: Option<&str>) -> Result<Vec<
     Ok(obs)
 }
 
-/// Python `max(values, default=None)` / `min(...)` over numbers, keeping the first extreme (its own int/float type).
-fn extreme<'a>(
-    values: impl IntoIterator<Item = JsonRef<'a>>,
+/// Select the first rollup extreme before comparing it with the raw sample.
+/// This preserves the order of comparisons with NaN and the winner's number type.
+fn merge_extreme<'a>(
+    sample: Option<f64>,
+    rollups: impl IntoIterator<Item = JsonRef<'a>>,
     want_max: bool,
 ) -> Result<Option<OpenJson>, Raised> {
+    let better = |number: f64, old: f64| if want_max { number > old } else { number < old };
     let mut best: Option<(f64, JsonRef<'_>)> = None;
-    for value in values {
+    for value in rollups {
         let number = eta::numeric_value(value)?;
-        if best.is_none_or(|(old, _)| if want_max { number > old } else { number < old }) {
+        if best.is_none_or(|(old, _)| better(number, old)) {
             best = Some((number, value));
         }
     }
-    Ok(best.map(|(_, value)| value.to_owned()))
+    let rollup = best.map(|(_, value)| value.to_owned());
+    match (sample, rollup) {
+        (None, rollup) => Ok(rollup),
+        (Some(sample), Some(rollup)) if better(eta::numeric_value(rollup.as_ref())?, sample) => {
+            Ok(Some(rollup))
+        }
+        (Some(sample), _) => Ok(Some(OpenJson::float(sample))),
+    }
 }
 
 fn sub_get<'a>(
@@ -372,35 +382,15 @@ fn build_envelope(
     for s in &rollup_only {
         let v = rget(s.as_ref(), "samples")?.filter(|v| v.truthy());
         if let Some(v) = v {
-            n_samples += v.integer_text()?.parse::<i64>().unwrap_or(0);
+            n_samples += match v {
+                JsonRef::Native(Value::Number(n)) if !n.is_f64() => n.as_i64().unwrap_or(0),
+                _ => v.integer_text()?.parse::<i64>().unwrap_or(0),
+            };
         }
     }
-    let mut cand: Vec<_> = falling_all
-        .last()
-        .copied()
-        .map(OpenJson::float)
-        .into_iter()
-        .collect();
-    if let Some(x) = extreme(r_desc_max, true)? {
-        cand.push(x);
-    }
-    let desc_max = extreme(cand.iter().map(OpenJson::as_ref), true)?;
-    let mut cand = vec![];
-    if let Some(x) = mem_all.first() {
-        cand.push(OpenJson::float(*x));
-    }
-    if let Some(x) = extreme(r_mem_min, false)? {
-        cand.push(x);
-    }
-    let mem_min = extreme(cand.iter().map(OpenJson::as_ref), false)?;
-    let mut cand = vec![];
-    if let Some(x) = mem_all.last() {
-        cand.push(OpenJson::float(*x));
-    }
-    if let Some(x) = extreme(r_mem_max, true)? {
-        cand.push(x);
-    }
-    let mem_max = extreme(cand.iter().map(OpenJson::as_ref), true)?;
+    let desc_max = merge_extreme(falling_all.last().copied(), r_desc_max, true)?;
+    let mem_min = merge_extreme(mem_all.first().copied(), r_mem_min, false)?;
+    let mem_max = merge_extreme(mem_all.last().copied(), r_mem_max, true)?;
     let percentiles_exact = from_rollup.is_empty();
 
     let events = load_events(node_dir)?;
