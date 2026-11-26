@@ -689,6 +689,8 @@ impl MergeState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pynumber::int_from_str;
+    use crate::pystr::PyStr;
 
     fn ints(values: &[i64]) -> Vec<PyValue> {
         values.iter().map(|&v| PyValue::int(v)).collect()
@@ -719,6 +721,93 @@ mod tests {
         assert!(py_lt(&a, &b).unwrap());
         assert!(py_eq(&PyValue::Bool(true), &PyValue::Float(1.0)));
         assert!(!py_eq(&PyValue::Float(f64::NAN), &PyValue::Float(f64::NAN)));
+    }
+
+    fn big(digits: &str) -> PyValue {
+        PyValue::int(int_from_str(&PyStr::new(digits)).expect("decimal digits"))
+    }
+
+    #[test]
+    fn numeric_equality_is_exact_for_large_integers_and_integer_float_pairs() {
+        // 2**53 = 9007199254740992: the first integer a double cannot tell from its successor. Expectations are the mathematical integers.
+        let (a, b) = (
+            PyValue::int(9_007_199_254_740_992i64),
+            PyValue::int(9_007_199_254_740_993i64),
+        );
+        assert!(py_eq(&a, &a.clone()));
+        assert!(
+            !py_eq(&a, &b),
+            "adjacent integers above 2**53 are different numbers"
+        );
+        assert!(
+            py_eq(&a, &PyValue::Float(9_007_199_254_740_992.0)),
+            "2**53 is exactly a double"
+        );
+        assert!(
+            !py_eq(&b, &PyValue::Float(9_007_199_254_740_992.0)),
+            "2**53 + 1 is not that double"
+        );
+        assert!(
+            !py_eq(&b, &PyValue::Float(9_007_199_254_740_994.0)),
+            "nor the next double"
+        );
+        // far beyond i64: 2**100 is exactly a double, 2**100 + 1 is not equal to it; two distinct 400-digit integers differ
+        let two_100 = PyValue::int(1u128 << 100);
+        assert!(py_eq(&two_100, &PyValue::Float(2f64.powi(100))));
+        assert!(!py_eq(
+            &PyValue::int((1u128 << 100) + 1),
+            &PyValue::Float(2f64.powi(100))
+        ));
+        assert!(!py_eq(
+            &big(&format!("1{}", "0".repeat(400))),
+            &big(&format!("1{}1", "0".repeat(399)))
+        ));
+        assert!(py_eq(
+            &big(&format!("1{}", "0".repeat(400))),
+            &big(&format!("1{}", "0".repeat(400)))
+        ));
+        // 10**30 is not the double 1e30 (which is 1000000000000000019884624838656)
+        assert!(!py_eq(
+            &big(&format!("1{}", "0".repeat(30))),
+            &PyValue::Float(1e30)
+        ));
+        // an integer too large for any double equals neither a finite double nor infinity
+        let huge = big(&format!("1{}", "0".repeat(400)));
+        assert!(!py_eq(&huge, &PyValue::Float(f64::MAX)));
+        assert!(!py_eq(&huge, &PyValue::Float(f64::INFINITY)));
+    }
+
+    #[test]
+    fn bool_zero_one_nan_and_infinity_follow_the_python_numbers() {
+        assert!(py_eq(&PyValue::Bool(false), &PyValue::int(0)));
+        assert!(py_eq(&PyValue::Bool(true), &PyValue::int(1)));
+        assert!(py_eq(&PyValue::Bool(false), &PyValue::Float(-0.0)));
+        assert!(!py_eq(&PyValue::Bool(true), &PyValue::int(2)));
+        assert!(!py_eq(&PyValue::Bool(false), &PyValue::Float(f64::NAN)));
+        // a NaN is equal to nothing, itself included
+        assert!(!py_eq(&PyValue::Float(f64::NAN), &PyValue::int(0)));
+        assert!(py_eq(
+            &PyValue::Float(f64::INFINITY),
+            &PyValue::Float(f64::INFINITY)
+        ));
+        assert!(!py_eq(
+            &PyValue::Float(f64::INFINITY),
+            &PyValue::Float(f64::NEG_INFINITY)
+        ));
+        assert!(!py_eq(
+            &PyValue::Float(f64::INFINITY),
+            &PyValue::int(i64::MAX)
+        ));
+        // containers keep the same exact rule inside, and a number never equals text
+        assert!(!py_eq(
+            &PyValue::List(vec![PyValue::int(9_007_199_254_740_992i64)]),
+            &PyValue::List(vec![PyValue::int(9_007_199_254_740_993i64)])
+        ));
+        assert!(py_eq(
+            &PyValue::List(vec![PyValue::Bool(true)]),
+            &PyValue::List(vec![PyValue::Float(1.0)])
+        ));
+        assert!(!py_eq(&PyValue::int(1), &PyValue::str("1")));
     }
 
     #[test]

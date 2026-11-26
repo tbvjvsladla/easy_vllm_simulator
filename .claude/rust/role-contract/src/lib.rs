@@ -8,7 +8,6 @@ pub mod campaign;
 pub mod env_file_mode;
 pub mod env_secret;
 pub mod identity;
-pub mod legacy;
 pub mod load;
 pub mod manifest_gate;
 pub mod manifest_gate_cli;
