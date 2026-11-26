@@ -2272,11 +2272,10 @@ umask 077
 mode=$1 workspace=$2 branch=$3 arch=$4 legacy=$5 name=$6 email=$7
 paths=("$8" "$9"); sums=("${10}" "${11}"); modes=(644 755)
 stop() { printf '[sync] STOP(C22_SUB_%s): %s\n' "$1" "$2" >&2; exit "${3:-9}"; }
-fingerprint() {
-    local path=$1 hash perms
+file_state() {
+    local path=$1
     [[ -f $path && $(realpath -e -- "$path") == "$workspace/$path" ]] || return 1
-    perms=$(stat -c '%a' -- "$path") && hash=$(sha256sum <"$path") || return 1
-    printf '%s %s\n' "$perms" "${hash%% *}"
+    stat -c '%a %d:%i:%s:%y:%z' -- "$path"
 }
 [[ $(pwd -P) == "$workspace" && -d .git && ! -L .git ]] || stop PRESTATE 'expected the canonical existing Git worktree'
 lock=output/.a2a-worker.lock
@@ -2287,10 +2286,14 @@ flock -n 9 || stop LOCK "A2A workspace lock is busy or unavailable: $lock" 75
 [[ $(uname -m) == "$arch" ]] || stop RELEASE 'W and sub architectures differ'
 head=$(git rev-parse --verify HEAD)
 
-before=(); expected=(); changes=(); tracked=0
+before=(); original_state=(); expected=(); changes=(); tracked=0
 for i in 0 1; do
     p=${paths[i]}
-    before[i]=$(fingerprint "$p") || stop PRESTATE "expected an existing, readable, canonical regular file at $p"
+    original_state[i]=$(file_state "$p") || stop PRESTATE "expected an existing, readable, canonical regular file at $p"
+    # Check the installed sub bytes against the W reference before receiving any payload.
+    hash=$(sha256sum <"$p") || stop PRESTATE "could not read $p"
+    [[ $(file_state "$p") == "${original_state[i]}" ]] || stop PRESTATE "$p changed during inspection" 8
+    before[i]="${original_state[i]%% *} ${hash%% *}"
     expected[i]="${modes[i]} ${sums[i]}"
     index_entry=$(git ls-files -v --stage -- "$p")
     head_entry=$(git ls-tree --full-tree "$head" -- "$p")
@@ -2343,13 +2346,14 @@ finish() {
     if (( rc != 0 && ! committed )); then
         for i in "${touched[@]}"; do
             p=${paths[i]}
-            current=$(fingerprint "$p") || current=unknown
-            [[ $current != "${before[i]}" ]] || continue
+            current=$(file_state "$p") || current=unknown
+            [[ $current != "${original_state[i]}" ]] || continue
             if [[ $(realpath -e -- "$p") != "$workspace/$p" || $(stat -c '%d:%i' -- "$p") != "${staged_inode[i]}" \
                 || $(git rev-parse --verify HEAD) != "$head" ]] \
                 || ! cp -p -- "$tx/old.$i" "${pending[i]}" \
                 || ! mv -fT -- "${pending[i]}" "$p" \
-                || [[ $(fingerprint "$p") != "${before[i]}" ]]; then
+                || [[ $(stat -c '%a' -- "$p") != "${original_state[i]%% *}" ]] \
+                || ! cmp -s -- "$tx/old.$i" "$p"; then
                 echo "[sync] C22 rollback needs review for $p; backup retained in $tx" >&2
                 failed=1
             fi
@@ -2371,19 +2375,26 @@ for i in 0 1; do
 done
 for i in "${changes[@]}"; do
     p=${paths[i]}
-    [[ $(fingerprint "$p") == "${before[i]}" ]] || stop PRESTATE "$p changed during delivery" 8
+    [[ $(file_state "$p") == "${original_state[i]}" ]] || stop PRESTATE "$p changed during delivery" 8
     cp -p -- "$p" "$tx/old.$i"
     pending[i]=$(mktemp -- "${p%/*}/.c22-install.XXXXXX")
     install -m "${modes[i]}" -- "$tx/$p" "${pending[i]}"
     staged_inode[i]=$(stat -c '%d:%i' -- "${pending[i]}")
 done
 for i in "${changes[@]}"; do
-    [[ $(fingerprint "${paths[i]}") == "${before[i]}" ]] || stop PRESTATE "${paths[i]} changed before replacement" 8
+    [[ $(file_state "${paths[i]}") == "${original_state[i]}" ]] || stop PRESTATE "${paths[i]} changed before replacement" 8
     touched+=("$i")
     mv -fT -- "${pending[i]}" "${paths[i]}"
 done
 for i in 0 1; do
-    [[ $(fingerprint "${paths[i]}") == "${expected[i]}" ]] || stop INTEGRITY "installed SHA-256 or mode mismatch for ${paths[i]}"
+    p=${paths[i]}
+    final_state=$(file_state "$p") || stop INTEGRITY "could not inspect installed $p"
+    if [[ ${before[i]} == "${expected[i]}" ]]; then
+        [[ $final_state == "${original_state[i]}" ]] || stop INTEGRITY "unchanged file was modified during delivery: $p"
+    else
+        [[ ${final_state%% *} == "${modes[i]}" ]] && cmp -s -- "$tx/$p" "$p" \
+            || stop INTEGRITY "installed bytes or mode mismatch for $p"
+    fi
 done
 if (( tracked )) && [[ ${before[0]} != "${expected[0]}" ]]; then
     [[ $(git rev-parse --verify HEAD) == "$head" ]] || stop PRESTATE 'Git HEAD changed during delivery' 8
