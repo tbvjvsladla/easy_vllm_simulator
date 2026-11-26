@@ -237,7 +237,17 @@ fn cmd_propagation_fields() -> i32 {
             }
         };
         let planes = join_strs(get(pa, "planes")??, ",")?;
-        Some([field("status")?, field("topology")?, field("node_id")?, field("ssh_host")?, field("work_dir")?, planes].join("\t"))
+        let mut fields = vec![field("status")?, field("topology")?, field("node_id")?, field("ssh_host")?, field("work_dir")?, planes];
+        if get(pa, "c22_b_source_commit")?.is_some() {
+            let commit = field("c22_b_source_commit")?;
+            if !matches!(commit.len(), 40 | 64)
+                || !commit.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            {
+                return None;
+            }
+            fields.push(commit);
+        }
+        Some(fields.join("\t"))
     })();
     if let Some(l) = line {
         emit(&format!("{l}\n"));

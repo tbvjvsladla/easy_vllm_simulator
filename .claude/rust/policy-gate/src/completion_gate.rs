@@ -1200,8 +1200,11 @@ fn propagation_scope_error(scope: &Value) -> Option<(&'static str, &'static str)
     {
         return Some(("PROPAGATION_AUTHORIZATION_WORK_DIR_INVALID", "work_dir must be a normalized non-root absolute safe path"));
     }
-    let expected: Value =
-        if eq_str(get(scope, "topology"), "single") { list_s(&["overlay"]) } else { list_s(&["band2", "overlay"]) };
+    let expected: Value = if get(scope, "c22_b_source_commit").is_some() || eq_str(get(scope, "topology"), "single") {
+        list_s(&["overlay"])
+    } else {
+        list_s(&["band2", "overlay"])
+    };
     if !get(scope, "planes").is_some_and(|p| py_eq(p, &expected)) {
         return Some(("PROPAGATION_AUTHORIZATION_PLANES_INVALID", "planes must be canonical for topology"));
     }
@@ -1214,13 +1217,17 @@ fn propagation_scope_atoms(scope: &Value) -> Vec<String> {
         Some(Value::Array(items)) => items.iter().map(display).collect(),
         _ => vec![],
     };
-    vec![
+    let mut atoms = vec![
         format!("propagation_topology: {}", f("topology")),
         format!("propagation_node_id: {}", f("node_id")),
         format!("propagation_ssh_host: {}", f("ssh_host")),
         format!("propagation_work_dir: {}", f("work_dir")),
         format!("propagation_planes: {}", planes.join(",")),
-    ]
+    ];
+    if get(scope, "c22_b_source_commit").is_some() {
+        atoms.push(format!("propagation_c22_b_source_commit: {}", f("c22_b_source_commit")));
+    }
+    atoms
 }
 
 /// `_execution_approval_section_atoms`.

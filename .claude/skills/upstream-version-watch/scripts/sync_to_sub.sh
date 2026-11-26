@@ -56,7 +56,7 @@ usage() {
   --overlay-only  update an existing sub's rendered agent environment without buildkit,
                source-port or runtime-patch delivery; topology/authorization guards still apply
   --provision  allow missing remote work directory creation with --apply
-  --c22-b      install the c22 B Codex profile for the approved A2A sub
+  --c22-b      apply the c22 B Codex profile within an approved existing-sub overlay and source commit
   --hint-write-scopes  explicit observed/approved single-sub hint scope JSON for the renderer;
                relative paths use the caller's original CWD; never inferred from the main HOME
   --retire-residue  retire main-only residue the canonical render does NOT deliver for this
@@ -421,12 +421,13 @@ fi
 # may silently redirect an established authorization.
 PROPAGATION_SCOPE=0
 PA_TOPOLOGY=""; PA_NODE_ID=""; PA_SSH_HOST=""; PA_WORK_DIR=""; PA_PLANES=""
+C22_APPROVED_SOURCE=""
 if [ -n "$RESOLVED_MANIFEST" ]; then
     # Gate owns scope validation and returns the scope from the exact manifest bytes it read.
     # Do not reread the caller path here: that would permit an authorization/transport TOCTOU.
     pa_fields="$(printf '%s' "$gate_stdout" | "$IJ" propagation-fields)"
     if [ -n "$pa_fields" ]; then
-        IFS=$'\t' read -r PA_STATUS PA_TOPOLOGY PA_NODE_ID PA_SSH_HOST PA_WORK_DIR PA_PLANES <<< "$pa_fields"
+        IFS=$'\t' read -r PA_STATUS PA_TOPOLOGY PA_NODE_ID PA_SSH_HOST PA_WORK_DIR PA_PLANES C22_APPROVED_SOURCE <<< "$pa_fields"
         [ "$PA_STATUS" = "approved" ] || { echo "[sync] STOP(PROPAGATION_SCOPE_STATUS): status must be approved" >&2; exit 4; }
         [ "$PA_TOPOLOGY" = "$BRANCH" ] || { echo "[sync] STOP(PROPAGATION_SCOPE_TOPOLOGY): approved topology=$PA_TOPOLOGY differs from --branch $BRANCH" >&2; exit 4; }
         [ "$PA_SSH_HOST" = "$SUB_HOST" ] || { echo "[sync] STOP(PROPAGATION_SCOPE_HOST): approved ssh_host differs from resolved destination" >&2; exit 4; }
@@ -436,11 +437,27 @@ if [ -n "$RESOLVED_MANIFEST" ]; then
         [ -z "$CALLER_SUB_HOST" ] || [ "$CALLER_SUB_HOST" = "$PA_SSH_HOST" ] || { echo "[sync] STOP(PROPAGATION_SCOPE_HOST_OVERRIDE): SUB_HOST does not match approved ssh_host" >&2; exit 4; }
         [ -z "$CALLER_SUB_WORK_DIR" ] || [ "$CALLER_SUB_WORK_DIR" = "$PA_WORK_DIR" ] || { echo "[sync] STOP(PROPAGATION_SCOPE_WORK_DIR_OVERRIDE): SUB_WORK_DIR does not match approved work_dir" >&2; exit 4; }
         [ "$PROVISION" = "0" ] || { echo "[sync] STOP(PROPAGATION_SCOPE_PROVISION): established propagation cannot provision" >&2; exit 5; }
-        [ "$C22_B" = "0" ] || { echo "[sync] STOP(C22_SUB_APPROVAL): c22 profile installation requires explicit delivery approval" >&2; exit 5; }
         [ "$RETIRE_RESIDUE" = "0" ] || { echo "[sync] STOP(PROPAGATION_SCOPE_RETIRE): established propagation cannot retire residue" >&2; exit 5; }
         PROPAGATION_SCOPE=1
         echo "[sync] propagation authorization: approved node=$PA_NODE_ID topology=$PA_TOPOLOGY planes=$PA_PLANES (same-scope non-destructive only)" >&2
     fi
+fi
+if [ "$C22_B" = "1" ]; then
+    if [ "$GATE_MODE" != "experimental" ] || [ "$OVERLAY_ONLY" != "1" ] || [ "$PROVISION" != "0" ] \
+        || [ "$RETIRE_RESIDUE" != "0" ] || [ "$PROPAGATION_SCOPE" != "1" ] \
+        || [ "$PA_PLANES" != "overlay" ] || [ -z "$C22_APPROVED_SOURCE" ]; then
+        echo "[sync] STOP(C22_SUB_APPROVAL): c22 requires an explicit existing-sub overlay and source commit in the approved plan" >&2
+        exit 5
+    fi
+    c22_source=$(realpath -e -- "$SRC") || exit 5
+    if [ "$c22_source" != "$REPO_ROOT" ] || [ "$(git -C "$c22_source" rev-parse --verify HEAD)" != "$C22_APPROVED_SOURCE" ] \
+        || ! git -C "$c22_source" diff --quiet HEAD --; then
+        echo "[sync] STOP(C22_SUB_APPROVAL): the current clean tracked source must match the approved c22 commit" >&2
+        exit 5
+    fi
+elif [ -n "$C22_APPROVED_SOURCE" ]; then
+    echo "[sync] STOP(C22_SUB_APPROVAL): this approval requires --c22-b" >&2
+    exit 5
 fi
 
 # ── S4 Band2 빌드킷 keying(전파 = output/<t>/ 의 Band2 만 · plan_26062417 rev3 R1) ──

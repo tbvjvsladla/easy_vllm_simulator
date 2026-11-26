@@ -419,6 +419,10 @@
         "planes": {
           "type": "array", "minItems": 1, "items": { "type": "string", "enum": ["overlay", "band2"] }
         },
+        "c22_b_source_commit": {
+          "type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+          "description": "Explicit c22 B profile overlay of the exact source commit to the approved existing target. The plan approval atoms must include the same commit."
+        },
         "approved_utc": { "type": "string", "minLength": 1 },
         "approval_atoms": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
       }

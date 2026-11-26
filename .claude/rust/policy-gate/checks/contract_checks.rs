@@ -421,6 +421,51 @@ fn authorize_allowed_exit_and_reason_codes() {
     );
 }
 
+#[test]
+fn authorize_c22_source_commit_is_bound_to_the_approved_plan() {
+    use agent_runtime_support::serde_json::{self as native_json, Value};
+    use sha2::{Digest, Sha256};
+
+    let s = fixtures("c22-source");
+    let fixture = s.0.join("fx");
+    let mut manifest: Value = native_json::from_slice(&std::fs::read(fixture.join("a_prop_ok.mf")).unwrap()).unwrap();
+    let plan_path = fixture.join(manifest["execution_approval"]["plan_path"].as_str().unwrap());
+    let source = "a".repeat(40);
+    let source_atom = format!("propagation_c22_b_source_commit: {source}");
+    let mut plan = std::fs::read_to_string(&plan_path).unwrap();
+    plan.push_str(&format!("\n{source_atom}\n"));
+    std::fs::write(plan_path, &plan).unwrap();
+    manifest["execution_approval"]["plan_sha256"] = format!("{:x}", Sha256::digest(plan.as_bytes())).into();
+    manifest["propagation_authorization"]["c22_b_source_commit"] = source.clone().into();
+    for block in ["execution_approval", "propagation_authorization"] {
+        manifest[block]["approval_atoms"].as_array_mut().unwrap().push(source_atom.clone().into());
+    }
+    let authorize = |manifest: &Value| {
+        std::fs::write(fixture.join("c22.mf"), native_json::to_vec(manifest).unwrap()).unwrap();
+        let out = gate(&s.0, &["authorize", "--manifest", "fx/c22.mf", "--mode", "experimental",
+                             "--action", "sync_to_sub", "--repo-root", "fx"]);
+        (out.status.code().unwrap(), gate_json(&out))
+    };
+    let (rc, result) = authorize(&manifest);
+    assert_eq!(rc, 0);
+    assert_eq!(result.at("propagation_scope").at("c22_b_source_commit").str(), Some(source.as_str()));
+
+    let mut malformed = manifest.clone();
+    malformed["propagation_authorization"]["c22_b_source_commit"] = "not-a-commit".into();
+    let (rc, _) = authorize(&malformed);
+    assert_eq!(rc, 2);
+
+    let other = "b".repeat(40);
+    manifest["propagation_authorization"]["c22_b_source_commit"] = other.clone().into();
+    for block in ["execution_approval", "propagation_authorization"] {
+        *manifest[block]["approval_atoms"].as_array_mut().unwrap().last_mut().unwrap() =
+            format!("propagation_c22_b_source_commit: {other}").into();
+    }
+    let (rc, result) = authorize(&manifest);
+    assert_eq!(rc, 2);
+    assert_eq!(result.at("reason_codes").strs(), ["EXECUTION_APPROVAL_PLAN_ATOMS_MISSING"]);
+}
+
 /// Usage errors are exit 2 with the gate-shaped JSON on stdout (`CLI_USAGE_ERROR`), never an empty stdout; every
 /// action name the consumers pass and both modes are accepted.
 #[test]
