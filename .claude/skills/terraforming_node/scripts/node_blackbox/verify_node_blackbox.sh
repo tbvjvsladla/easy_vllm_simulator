@@ -5,7 +5,8 @@
 #                  --confirm=CRASH-<hostname>)
 #   --post-crash   after the reboot: efi_pstore landing confirmed → capture_proven in capture_verified.json
 #   Run by a human with sudo:  sudo bash verify_node_blackbox.sh --check
-#   Exit codes: 0 = every check passed · 2 = a check failed · 3 = crash test refused · 1 = argument/precondition error.
+#   Exit codes: 0 = no failed checks or help · 1 = precondition or check failure · 2 = invalid arguments ·
+#   3 = crash test refused.
 # A missing or non-ELF executable is an explicit error (status 2 + build guidance) before anything else happens.
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"

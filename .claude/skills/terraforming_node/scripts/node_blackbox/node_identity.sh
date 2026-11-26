@@ -2,7 +2,8 @@
 # node_identity.sh — the launcher of `bb_host identity` (terraforming_node/rust, src/hostsafety/identity.rs): the single
 # node_id resolver (SKILL.md §2.7.6). node_id ::= manifest nodes[].role slug, scheme ^[a-z][a-z0-9-]{0,31}$.
 #   bash node_identity.sh --resolve [--repo <path>] [--node-id <slug>]
-#   stdout = one slug line · exit 0 = resolved · 1 = fail-loud (reason on stderr). There is no hostname fallback.
+#   Exit codes: 0 = resolved (one slug line on stdout), self-test passed or help ·
+#   1 = resolution or self-test failure · 2 = invalid arguments. There is no hostname fallback.
 # Priority, highest first: explicit --node-id · manifest self_role (a Sub) · the only `role: main` (the main node).
 # This file is run, not sourced. A missing or non-ELF executable is an explicit error (status 2 + build guidance).
 set -euo pipefail

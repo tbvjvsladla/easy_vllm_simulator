@@ -6,8 +6,8 @@
 #     sudo bash install_node_blackbox.sh --apply --level L1
 #     sudo bash install_node_blackbox.sh --apply --level=L3
 #     sudo bash install_node_blackbox.sh --suggest-ramoops
-#   Exit codes: 0 = installed (or dry-run) · 1 = precondition failed · 2 = install or verification failed. `--help` lists
-#   every flag (including `--root DIR`, staging under a directory instead of `/`).
+#   Exit codes: 0 = success (including dry-run) or help · 1 = precondition, install or verification failure ·
+#   2 = invalid arguments. `--help` lists every flag (including `--root DIR`, staging under a directory instead of `/`).
 # A missing or non-ELF executable is an explicit error (status 2 + build guidance) before anything else happens.
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"

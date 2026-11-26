@@ -8,7 +8,8 @@
 #     sudo bash purge_host_safety.sh --apply [--purge-packages] [--seed-dir=<path>]
 #   Before rebooting, check with sudo (an unreadable grub.cfg is not a clean one):
 #     sudo grep -c 'crashkernel=\|reserve_mem=\|ramoops\.' /boot/grub/grub.cfg   # 0 is clean
-#   Exit codes: 0 = purged (or dry-run) · 1 = precondition failed · 2 = removal or verification failed.
+#   Exit codes: 0 = success (including dry-run) or help · 1 = precondition, removal or verification failure ·
+#   2 = invalid arguments.
 # A missing or non-ELF executable is an explicit error (status 2 + build guidance) before anything else happens.
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
