@@ -7,9 +7,9 @@
 //! read the protocol. `evaluate-jsonl` without it reads standard input to its end (the helper then inherits that spent stream);
 //! `gate-session` requires it, since a session's standard input must stay out of the protocol.
 
-use recipe_runtime::memory_api::{constants, evaluate_jsonl, render};
-use recipe_runtime::memory_session::serve;
-use recipe_runtime::memory_system::{adopt_input_fd, input_fd_option, System};
+use recipe_runtime::memory_api::{constants, evaluate_system_jsonl, render};
+use recipe_runtime::memory_session::serve_system;
+use recipe_runtime::memory_system::{adopt_input_fd, input_fd_option};
 use recipe_runtime::stdio::os_failure;
 use std::io::{Read, Write};
 use std::process::ExitCode;
@@ -75,7 +75,7 @@ fn main() -> ExitCode {
                 let line = os_failure(&error).line().to_utf8().unwrap_or_default();
                 return failed(&format!("cannot read the requests: {line}"));
             }
-            match evaluate_jsonl(&bytes, &mut System::new()) {
+            match evaluate_system_jsonl(&bytes) {
                 Ok(out) => deliver(&out),
                 Err(failure) => failed(&failure.line().to_utf8().unwrap_or_default()),
             }
@@ -94,7 +94,7 @@ fn main() -> ExitCode {
             };
             let mut input = std::io::BufReader::new(file);
             let mut output = std::io::stdout().lock();
-            match serve(&mut System::new(), &mut input, &mut output) {
+            match serve_system(&mut input, &mut output) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     let line = os_failure(&error).line().to_utf8().unwrap_or_default();

@@ -14,7 +14,7 @@ use crate::escalation::Raised;
 use crate::memory_api::{parse_request, Request};
 use crate::model_api::encode;
 use crate::rope_translate::{translate, Profile, MODULE as ROPE_MODULE};
-use crate::vllm_log::{parse_log, GIB, MODULE as LOG_MODULE, NUM};
+use crate::vllm_log::{parse_log_legacy, GIB, MODULE as LOG_MODULE, NUM};
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pycall::{optional, required, Param, Signature};
 use agent_runtime_support::pystr::PyStr;
@@ -96,7 +96,7 @@ pub fn call(
                 rest: false,
             };
             let bound = signature.bind(args, kwargs).map_err(Raised::from)?;
-            parse_log(&bound[0]).map_err(Raised::from)
+            parse_log_legacy(&bound[0]).map_err(Raised::from)
         }
     }
 }

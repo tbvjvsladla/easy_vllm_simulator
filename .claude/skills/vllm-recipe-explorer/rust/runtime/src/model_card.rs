@@ -1,17 +1,20 @@
 //! `crosscheck_model_card.py`: the cross-check of a model directory's bundled README (the HF model card), `config.json`,
 //! `inference/requirements.txt` and the safetensors headers, plus the external parameter-total check against the public
-//! Hugging Face API. Ported function by function from the original source, with its dynamic typing, its known quirks and its
-//! messages. The regular expressions of the original are hand-written matchers over code points that reuse the common
+//! Hugging Face API. Open report fields retain their original exact values and messages.
+//! The regular expressions of the original are hand-written matchers over code points that reuse the common
 //! Python-compatible word/space tables and the Unicode 15 lower-casing of the support package.
 
-use crate::model_config::{count_mxfp4_params, fixed};
+use crate::model_config::{
+    count_mxfp4_at, fixed, indexed_shard_paths, is_expert_tensor, Mxfp4Count, INDEX_NAME,
+};
 use crate::model_dyn::{
     compare_text, contains, dict_from_pairs, ends_with, float_of, int_of, int_over_float,
-    int_over_int, is_os_error, is_value_error, rstrip_slashes, s, starts_with, KeyMap, Message,
+    int_over_int, is_os_error, is_value_error, rstrip_slashes, s, KeyMap, Message,
 };
 use crate::model_files::{
-    basename, entries_ending_with, exists, fspath, is_dir, is_file, join, join_values, load_json_file,
-    loads_bytes, lower, open_binary, read_text_replacing, read_up_to,
+    basename, entries_ending_with, exists, fspath, is_dir, is_file, join, lower,
+    model_json_from_utf8, read_model_json, read_text_replacing, read_unbounded_header, ModelJson,
+    ModelObject, ModelValue,
 };
 use crate::pyexpr::Res;
 use crate::quant_table;
@@ -19,7 +22,6 @@ use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pydyn::{as_get_target, ensure_hashable};
 use agent_runtime_support::pynumber::round_to_places;
 use agent_runtime_support::pyops::Compare;
-use agent_runtime_support::pysort::py_eq;
 use agent_runtime_support::pystr::{is_python_space, is_python_word, PyStr};
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use num_bigint::BigInt;
@@ -332,21 +334,7 @@ fn caught_in_reader(failure: &Failure) -> bool {
 
 /// `_read_st_header(path)`: the header JSON of a safetensors file, read without any bound or handler.
 pub fn read_st_header(path: &PyValue) -> Res<PyValue> {
-    let path = fspath(path, false)?;
-    let mut file = open_binary(path)?;
-    let length = read_up_to(&mut file, 8)?;
-    if length.len() != 8 {
-        return Err(Failure::new("error", "unpack requires a buffer of 8 bytes"));
-    }
-    let n = u64::from_le_bytes(length.as_slice().try_into().expect("8 bytes"));
-    if n > i64::MAX as u64 {
-        return Err(Failure::new(
-            "OverflowError",
-            "cannot fit 'int' into an index-sized integer",
-        ));
-    }
-    let bytes = read_up_to(&mut file, n)?;
-    loads_bytes(&bytes)
+    read_unbounded_header(fspath(path, false)?).map(ModelJson::into_legacy)
 }
 
 fn sorted_texts(mut items: Vec<PyStr>) -> Vec<PyStr> {
@@ -356,47 +344,75 @@ fn sorted_texts(mut items: Vec<PyStr>) -> Vec<PyStr> {
 
 /// `_canonical_shards(model_dir)`: the shards the loader reads (the index's, when all exist), else every `*.safetensors`.
 pub fn canonical_shards(model_dir: &PyValue) -> Res<Vec<PyStr>> {
-    let index_path = join_values(model_dir, &PyValue::str("model.safetensors.index.json"))?;
-    let dir = fspath(model_dir, true)?.clone();
+    canonical_shards_at(fspath(model_dir, true)?)
+}
+
+fn canonical_shards_at(dir: &PyStr) -> Res<Vec<PyStr>> {
+    let index_path = join(dir, &s(INDEX_NAME));
     if is_file(&index_path) {
-        let attempt = (|| -> Res<Option<Vec<PyStr>>> {
-            let index = load_json_file(&index_path)?;
-            let weight_map = as_get_target(&index)?
-                .get("weight_map")
-                .cloned()
-                .unwrap_or(PyValue::None);
-            match weight_map.peel() {
-                PyValue::Dict(map) if !map.is_empty() => {
-                    let mut set: Vec<PyStr> = Vec::new();
-                    for (_, value) in map.iter() {
-                        let path = join_values(&PyValue::Str(dir.clone()), value)?;
-                        if !set.contains(&path) {
-                            set.push(path);
-                        }
-                    }
-                    let reference = sorted_texts(set);
-                    Ok(reference.iter().all(is_file).then_some(reference))
-                }
-                _ => Ok(None),
-            }
-        })();
-        match attempt {
-            Ok(Some(reference)) => return Ok(reference),
-            Ok(None) => {}
+        match indexed_shard_paths(dir, &index_path) {
+            Ok(Some(reference)) if reference.iter().all(is_file) => return Ok(reference),
+            Ok(_) => {}
             Err(failure) if caught_in_reader(&failure) => {}
             Err(failure) => return Err(failure),
         }
     }
-    Ok(sorted_texts(entries_ending_with(&dir, ".safetensors")))
+    Ok(sorted_texts(entries_ending_with(dir, ".safetensors")))
 }
 
-fn number_add(left: &PyValue, right: &PyValue) -> Res<PyValue> {
-    match (left.peel(), right.peel()) {
-        (PyValue::Int(a), PyValue::Int(b)) => Ok(PyValue::Int(a + b)),
-        _ => {
-            let a = float_of(left)?;
-            let b = float_of(right)?;
-            Ok(PyValue::Float(a + b))
+enum OffsetBytes {
+    Integer(BigInt),
+    Float(f64),
+}
+
+impl OffsetBytes {
+    fn zero() -> Self {
+        Self::Integer(BigInt::ZERO)
+    }
+
+    fn add(&mut self, other: &Self) -> Res<()> {
+        if let (Self::Integer(left), Self::Integer(right)) = (&mut *self, other) {
+            *left += right;
+        } else {
+            *self = Self::Float(self.as_float()? + other.as_float()?);
+        }
+        Ok(())
+    }
+
+    fn as_float(&self) -> Res<f64> {
+        match self {
+            Self::Integer(bytes) => agent_runtime_support::pynumber::float_from_int(bytes)
+                .map_err(crate::pyexpr::exception),
+            Self::Float(bytes) => Ok(*bytes),
+        }
+    }
+
+    fn in_gib(&self) -> Res<f64> {
+        match self {
+            Self::Integer(bytes) => int_over_int(bytes, &BigInt::from(1u64 << 30)),
+            Self::Float(bytes) => Ok(bytes / f64::from(1u32 << 30)),
+        }
+    }
+
+    fn is_zero(&self) -> bool {
+        match self {
+            Self::Integer(bytes) => bytes == &BigInt::ZERO,
+            Self::Float(bytes) => *bytes == 0.0,
+        }
+    }
+
+    fn between(stop: ModelValue<'_>, start: ModelValue<'_>) -> Res<Self> {
+        match (stop.integer(), start.integer()) {
+            (Some(stop), Some(start)) => Ok(Self::Integer(stop - start)),
+            _ => Self::from_legacy_offsets(stop.to_legacy(), start.to_legacy()),
+        }
+    }
+
+    fn from_legacy_offsets(stop: PyValue, start: PyValue) -> Res<Self> {
+        match crate::model_dyn::sub(&stop, &start)? {
+            PyValue::Int(bytes) => Ok(Self::Integer(bytes)),
+            PyValue::Float(bytes) => Ok(Self::Float(bytes)),
+            _ => unreachable!("subtracting JSON numbers returns an integer or float"),
         }
     }
 }
@@ -429,189 +445,256 @@ fn index_of(value: &PyValue, at: usize) -> Res<PyValue> {
     }
 }
 
-/// `value / 2**30` for a number (an `int` divides exactly, a `float` as a float).
-fn over_gib(value: &PyValue) -> Res<f64> {
-    match value.peel() {
-        PyValue::Float(number) => Ok(number / f64::from(1u32 << 30)),
-        other => {
-            let integer = int_of(other)?;
-            int_over_int(&integer, &BigInt::from(1u64 << 30))
+fn counter_dict(map: &KeyMap<usize>) -> Res<PyValue> {
+    let pairs: Vec<(PyValue, PyValue)> = map
+        .iter()
+        .map(|(key, value)| (key.clone(), PyValue::int(BigInt::from(*value))))
+        .collect();
+    Ok(PyValue::Dict(dict_from_pairs(pairs)?))
+}
+
+fn offset_bytes(offsets: Option<ModelValue<'_>>) -> Res<OffsetBytes> {
+    let Some(offsets) = offsets else {
+        return Ok(OffsetBytes::zero());
+    };
+    if let Some(mut pair) = offsets.array() {
+        if pair.len() != 2 {
+            return Ok(OffsetBytes::zero());
         }
+        let start = pair.next().expect("first offset");
+        let stop = pair.next().expect("second offset");
+        return OffsetBytes::between(stop, start);
+    }
+    let offsets = offsets.to_legacy();
+    if length_of(&offsets)? == 2 {
+        OffsetBytes::from_legacy_offsets(index_of(&offsets, 1)?, index_of(&offsets, 0)?)
+    } else {
+        Ok(OffsetBytes::zero())
     }
 }
 
-fn counter_dict(map: &KeyMap<PyValue>) -> Res<PyValue> {
-    let pairs: Vec<(PyValue, PyValue)> = map
-        .iter()
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    Ok(PyValue::Dict(dict_from_pairs(pairs)?))
+struct DtypeScan {
+    num_shards: usize,
+    counts: PyValue,
+    byte_gib: PyDict,
+    total_gib: f64,
+    expert_dtypes: PyValue,
+    nonexpert_dtypes: PyValue,
+    precision_classes: Vec<&'static str>,
+    fourbit_experts: bool,
+}
+
+impl DtypeScan {
+    fn is_mixed(&self) -> bool {
+        self.precision_classes.len() >= 2
+    }
+
+    fn classes_value(&self) -> PyValue {
+        PyValue::List(
+            self.precision_classes
+                .iter()
+                .map(|&class| PyValue::str(class))
+                .collect(),
+        )
+    }
+}
+
+fn dtype_scan_value(scan: Option<DtypeScan>, mxfp4: Option<PyValue>) -> PyDict {
+    let mut out = PyDict::new();
+    out.set("present", PyValue::Bool(scan.is_some()));
+    if let Some(scan) = scan {
+        let classes = scan.classes_value();
+        let mixed = scan.is_mixed();
+        out.set("num_shards", PyValue::int(BigInt::from(scan.num_shards)));
+        out.set("tensor_counts", scan.counts);
+        out.set("byte_gib", PyValue::Dict(scan.byte_gib));
+        out.set("total_gib", PyValue::Float(scan.total_gib));
+        out.set("expert_dtypes", scan.expert_dtypes);
+        out.set("nonexpert_dtypes", scan.nonexpert_dtypes);
+        out.set("precision_classes", classes);
+        out.set("is_mixed_precision", PyValue::Bool(mixed));
+        out.set("fourbit_experts", PyValue::Bool(scan.fourbit_experts));
+        if let Some(layout) = mxfp4 {
+            out.set("mxfp4_layout", layout);
+        }
+    }
+    out
+}
+
+enum LayoutEvidence<'a> {
+    Verified(&'a Mxfp4Count),
+    Caller(&'a PyValue),
+}
+
+impl LayoutEvidence<'_> {
+    fn has_experts(&self) -> Res<bool> {
+        match self {
+            Self::Verified(layout) => Ok(layout.has_experts()),
+            Self::Caller(layout) => Ok(item_of(layout, "packed_expert_tensor_count")?.is_truthy()),
+        }
+    }
 }
 
 /// `scan_dtypes(model_dir, mxfp4=None)`: dtype statistics of the canonical shards' headers, the expert/non-expert split and
 /// the precision signature.
 pub fn scan_dtypes(model_dir: &PyValue, mxfp4: &PyValue) -> Res<PyDict> {
-    let shards = canonical_shards(model_dir)?;
-    let mut out = PyDict::new();
+    let mxfp4 = (!matches!(mxfp4.peel(), PyValue::None)).then_some(mxfp4);
+    let scan = scan_dtypes_at(fspath(model_dir, true)?, mxfp4.map(LayoutEvidence::Caller))?;
+    Ok(dtype_scan_value(scan, mxfp4.cloned()))
+}
+
+fn scan_dtypes_at(dir: &PyStr, mxfp4: Option<LayoutEvidence<'_>>) -> Res<Option<DtypeScan>> {
+    let shards = canonical_shards_at(dir)?;
     if shards.is_empty() {
-        out.set("present", PyValue::Bool(false));
-        return Ok(out);
+        return Ok(None);
     }
-    let one = PyValue::int(1);
-    let mut counts: KeyMap<PyValue> = KeyMap::new();
-    let mut nbytes: KeyMap<PyValue> = KeyMap::new();
-    let mut expert_dt: KeyMap<PyValue> = KeyMap::new();
-    let mut other_dt: KeyMap<PyValue> = KeyMap::new();
+    let mut counts = KeyMap::new();
+    let mut nbytes = KeyMap::new();
+    let mut expert_dt = KeyMap::new();
+    let mut other_dt = KeyMap::new();
     for shard in &shards {
-        let header = match read_st_header(&PyValue::Str(shard.clone())) {
+        let header = match read_unbounded_header(shard) {
             Ok(header) => header,
-            // `except Exception: continue`
+            // An unreadable shard contributes no evidence. Errors after
+            // header decoding are significant to the caller.
             Err(_) => continue,
         };
-        let PyValue::Dict(items) = header.peel() else {
-            return Err(attribute_error(&header, "items"));
-        };
-        for (key, meta) in items.iter() {
-            let PyValue::Dict(meta) = meta.peel() else {
+        for (key, meta) in header.value().mapping("items")?.iter() {
+            let Some(meta) = meta.object() else {
                 continue;
             };
             if key.equals("__metadata__") {
                 continue;
             }
-            let dtype = meta.get("dtype").cloned().unwrap_or(PyValue::None);
-            let offsets = meta
-                .get("data_offsets")
-                .cloned()
-                .unwrap_or_else(|| PyValue::List(vec![PyValue::int(0), PyValue::int(0)]));
-            let nb = if length_of(&offsets)? == 2 {
-                crate::model_dyn::sub(&index_of(&offsets, 1)?, &index_of(&offsets, 0)?)?
-            } else {
-                PyValue::int(0)
-            };
-            let bump = |slot: &mut PyValue, by: &PyValue| -> Res<()> {
-                *slot = number_add(slot, by)?;
-                Ok(())
-            };
-            bump(counts.entry(&dtype, || PyValue::int(0))?, &one)?;
-            bump(nbytes.entry(&dtype, || PyValue::int(0))?, &nb)?;
-            let lowered = lower(key);
-            let is_expert = contains(&lowered, "expert") && !contains(&lowered, "shared");
+            let dtype = meta.get("dtype").unwrap_or(ModelValue::NULL).to_legacy();
+            let bytes = offset_bytes(meta.get("data_offsets"))?;
+            *counts.entry(&dtype, || 0)? += 1;
+            nbytes.entry(&dtype, OffsetBytes::zero)?.add(&bytes)?;
+            let is_expert = is_expert_tensor(key);
             let target = if is_expert {
                 &mut expert_dt
             } else {
                 &mut other_dt
             };
-            bump(target.entry(&dtype, || PyValue::int(0))?, &one)?;
+            *target.entry(&dtype, || 0)? += 1;
         }
     }
-    let mut sum = PyValue::int(0);
-    for (_, value) in nbytes.iter() {
-        sum = number_add(&sum, value)?;
+    let mut sum = OffsetBytes::zero();
+    for (_, bytes) in nbytes.iter() {
+        sum.add(bytes)?;
     }
-    let total = if sum.is_truthy() {
-        sum
-    } else {
-        PyValue::int(1)
-    };
+    if sum.is_zero() {
+        sum = OffsetBytes::Integer(BigInt::from(1));
+    }
     let has_intpack = counts
         .iter()
         .any(|(dtype, _)| in_set(dtype, &INTPACK_DTYPES));
     let has_scale = counts.iter().any(|(dtype, _)| in_set(dtype, &SCALE_DTYPES));
     let has_fp8 = counts.iter().any(|(dtype, _)| in_set(dtype, &FP8_DTYPES));
     let has_high = counts.iter().any(|(dtype, _)| in_set(dtype, &HIGH_DTYPES));
-    let mxfp4_given = !matches!(mxfp4.peel(), PyValue::None);
-    let fourbit = (has_intpack && has_scale) || mxfp4_given;
-    let mut classes: Vec<PyValue> = Vec::new();
+    let fourbit = (has_intpack && has_scale) || mxfp4.is_some();
+    let mut precision_classes = Vec::new();
     if fourbit {
-        classes.push(PyValue::str("4bit(MXFP4-pack: int8+microscale)"));
+        precision_classes.push("4bit(MXFP4-pack: int8+microscale)");
     }
     if has_fp8 {
-        classes.push(PyValue::str("fp8"));
+        precision_classes.push("fp8");
     }
     if has_high {
-        classes.push(PyValue::str("bf16/fp16"));
+        precision_classes.push("bf16/fp16");
     }
-    out.set("present", PyValue::Bool(true));
-    out.set("num_shards", PyValue::int(BigInt::from(shards.len())));
-    out.set("tensor_counts", counter_dict(&counts)?);
+    let counts = counter_dict(&counts)?;
     let mut gib: Vec<(PyValue, PyValue)> = Vec::new();
     for (key, bytes) in nbytes.iter() {
         gib.push((
             key.clone(),
-            PyValue::Float(round_to_places(over_gib(bytes)?, 2)),
+            PyValue::Float(round_to_places(bytes.in_gib()?, 2)),
         ));
     }
-    out.set("byte_gib", PyValue::Dict(dict_from_pairs(gib)?));
-    out.set(
-        "total_gib",
-        PyValue::Float(round_to_places(over_gib(&total)?, 2)),
-    );
-    out.set("expert_dtypes", counter_dict(&expert_dt)?);
-    out.set("nonexpert_dtypes", counter_dict(&other_dt)?);
-    let mixed = classes.len() >= 2;
-    out.set("precision_classes", PyValue::List(classes));
-    out.set("is_mixed_precision", PyValue::Bool(mixed));
-    let fourbit_experts = if mxfp4_given {
-        item_of(mxfp4, "packed_expert_tensor_count")?.is_truthy()
-    } else {
-        fourbit
-            && !expert_dt.is_empty()
-            && expert_dt
-                .iter()
-                .any(|(dtype, _)| in_set(dtype, &INTPACK_DTYPES))
+    let byte_gib = dict_from_pairs(gib)?;
+    let total_gib = round_to_places(sum.in_gib()?, 2);
+    let expert_dtypes = counter_dict(&expert_dt)?;
+    let nonexpert_dtypes = counter_dict(&other_dt)?;
+    let fourbit_experts = match mxfp4 {
+        Some(layout) => layout.has_experts()?,
+        None => {
+            fourbit
+                && expert_dt
+                    .iter()
+                    .any(|(dtype, _)| in_set(dtype, &INTPACK_DTYPES))
+        }
     };
-    out.set("fourbit_experts", PyValue::Bool(fourbit_experts));
-    if mxfp4_given {
-        out.set("mxfp4_layout", mxfp4.clone());
-    }
-    Ok(out)
+    Ok(Some(DtypeScan {
+        num_shards: shards.len(),
+        counts,
+        byte_gib,
+        total_gib,
+        expert_dtypes,
+        nonexpert_dtypes,
+        precision_classes,
+        fourbit_experts,
+    }))
 }
 
 /// `config_precision(cfg)`: the config's declared precision as text.
 pub fn config_precision(cfg: &PyValue) -> Res<PyStr> {
-    let map = as_get_target(cfg)?;
-    let qc = map
-        .get("quantization_config")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    if let PyValue::Dict(quant) = qc.peel() {
-        let pick = |key: &str| quant.get(key).cloned().unwrap_or(PyValue::None);
-        let (method, algo) = (pick("quant_method"), pick("quant_algo"));
-        let question = PyValue::str("?");
-        let qm = crate::model_dyn::or_chain(&[&method, &algo, &question]).clone();
-        let (format, weight_dtype) = (pick("fmt"), pick("weight_dtype"));
-        let empty = PyValue::str("");
-        let fmt = crate::model_dyn::or_chain(&[&format, &weight_dtype, &empty]).clone();
-        let mut text = qm.display_text();
-        if fmt.is_truthy() {
-            let PyValue::Str(suffix) = fmt.peel() else {
-                return Err(Failure::new(
-                    "TypeError",
-                    &format!(
-                        "can only concatenate str (not \"{}\") to str",
-                        fmt.type_name()
-                    ),
-                ));
-            };
-            text.push_str("/");
-            text.push_py(suffix);
-        }
-        return Ok(text);
+    let map = ModelValue::Legacy(cfg).mapping("get")?;
+    let quant = map.get("quantization_config").and_then(ModelValue::object);
+    config_precision_of(map, quant)
+}
+
+fn config_precision_of(map: ModelObject<'_>, quant: Option<ModelObject<'_>>) -> Res<PyStr> {
+    let display = |value: ModelValue<'_>| {
+        value
+            .text()
+            .map_or_else(|| value.to_legacy().display_text(), |text| text.to_pystr())
+    };
+    let Some(quant) = quant else {
+        return Ok(map.get("torch_dtype").map_or_else(|| s("?"), display));
+    };
+    let pick = |key| quant.get(key).filter(|value| value.is_truthy());
+    let mut text = pick("quant_method")
+        .or_else(|| pick("quant_algo"))
+        .map_or_else(|| s("?"), display);
+    if let Some(format) = pick("fmt").or_else(|| pick("weight_dtype")) {
+        let Some(suffix) = format.text() else {
+            return Err(Failure::new(
+                "TypeError",
+                &format!(
+                    "can only concatenate str (not \"{}\") to str",
+                    format.type_name()
+                ),
+            ));
+        };
+        text.push_str("/");
+        text.push_py(&suffix.to_pystr());
     }
-    Ok(map
-        .get("torch_dtype")
-        .cloned()
-        .unwrap_or_else(|| PyValue::str("?"))
-        .display_text())
+    Ok(text)
 }
 
 /// `card_precision(card, model_name)`: the precision cell of the model's table row (an exact name cell wins) and the
 /// precision keywords of the card, with the FP4+FP8 definition sentence when there is one.
 pub fn card_precision(card: &PyValue, model_name: &PyValue) -> Res<PyDict> {
-    let mut out = PyDict::new();
-    out.set("table_row", PyValue::None);
-    out.set("keywords", PyValue::List(Vec::new()));
     let name = text_arg(model_name, "split")?;
+    let card = text_arg(card, "splitlines")?;
+    let evidence = card_precision_of(card, name);
+    let mut out = PyDict::new();
+    out.set("table_row", optional_text(evidence.table_row));
+    out.set("keywords", text_list(evidence.keywords));
+    if let Some(note) = evidence.mixed_note {
+        out.set("mixed_note", PyValue::Str(note));
+    }
+    Ok(out)
+}
+
+#[derive(Default)]
+struct CardPrecision {
+    table_row: Option<PyStr>,
+    keywords: Vec<PyStr>,
+    mixed_note: Option<PyStr>,
+}
+
+fn card_precision_of(card: &PyStr, name: &PyStr) -> CardPrecision {
     let base = {
         let slash = code('/');
         let points = name.code_points();
@@ -622,7 +705,6 @@ pub fn card_precision(card: &PyValue, model_name: &PyValue) -> Res<PyDict> {
         PyStr::from_code_points(points[start..].to_vec())
     };
     let nbase = lower(&remove_non_word(&base));
-    let card = text_arg(card, "splitlines")?;
     let base_lower = lower(&base);
     let mut candidates: Vec<(u8, PyStr)> = Vec::new();
     for line in crate::model_files::splitlines(card) {
@@ -647,30 +729,25 @@ pub fn card_precision(card: &PyValue, model_name: &PyValue) -> Res<PyDict> {
             .any(|cell| lower(&remove_non_word(cell)) == nbase);
         candidates.push((if exact { 0 } else { 1 }, (*first).clone()));
     }
-    if !candidates.is_empty() {
-        candidates.sort_by_key(|(rank, _)| *rank);
-        out.set("table_row", PyValue::Str(candidates[0].1.clone()));
-    }
+    let table_row = candidates
+        .into_iter()
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, row)| row);
     let mut keywords: Vec<PyStr> = Vec::new();
     for keyword in precision_keywords(card) {
         if !keywords.contains(&keyword) {
             keywords.push(keyword);
         }
     }
-    out.set(
-        "keywords",
-        PyValue::List(
-            sorted_texts(keywords)
-                .into_iter()
-                .map(PyValue::Str)
-                .collect(),
-        ),
-    );
-    if let Some(note) = mixed_note_match(card) {
+    let mixed_note = mixed_note_match(card).map(|note| {
         let points: Vec<u32> = note.code_points().iter().copied().take(200).collect();
-        out.set("mixed_note", PyValue::Str(PyStr::from_code_points(points)));
+        PyStr::from_code_points(points)
+    });
+    CardPrecision {
+        table_row,
+        keywords: sorted_texts(keywords),
+        mixed_note,
     }
-    Ok(out)
 }
 
 /// `text.strip("|")`.
@@ -690,10 +767,32 @@ fn strip_bars(text: &PyStr) -> PyStr {
 
 /// `read_inference_deps(model_dir)`: the non-comment lines of `inference/requirements.txt` and `requirements.txt` with the
 /// package name each one starts with.
+const INFERENCE_REQUIREMENTS: &str = "inference/requirements.txt";
+
+struct InferenceDependency {
+    source: &'static str,
+    spec: PyStr,
+    package: PyStr,
+}
+
 pub fn read_inference_deps(model_dir: &PyValue) -> Res<Vec<PyValue>> {
+    let dependencies = read_inference_deps_at(fspath(model_dir, true)?)?;
+    Ok(dependencies
+        .into_iter()
+        .map(|dep| {
+            check(vec![
+                ("src", PyValue::str(dep.source)),
+                ("spec", PyValue::Str(dep.spec)),
+                ("pkg", PyValue::Str(dep.package)),
+            ])
+        })
+        .collect())
+}
+
+fn read_inference_deps_at(dir: &PyStr) -> Res<Vec<InferenceDependency>> {
     let mut deps = Vec::new();
-    for relative in ["inference/requirements.txt", "requirements.txt"] {
-        let path = join_values(model_dir, &PyValue::str(relative))?;
+    for source in [INFERENCE_REQUIREMENTS, "requirements.txt"] {
+        let path = join(dir, &s(source));
         if !is_file(&path) {
             continue;
         }
@@ -721,21 +820,14 @@ pub fn read_inference_deps(model_dir: &PyValue) -> Res<Vec<PyValue>> {
                 .position(|&c| delimiter(c))
                 .unwrap_or(line.len());
             let package = lower(&PyStr::from_code_points(line.code_points()[..end].to_vec()));
-            let mut entry = PyDict::new();
-            entry.set("src", PyValue::str(relative));
-            entry.set("spec", PyValue::Str(line));
-            entry.set("pkg", PyValue::Str(package));
-            deps.push(PyValue::Dict(entry));
+            deps.push(InferenceDependency {
+                source,
+                spec: line,
+                package,
+            });
         }
     }
     Ok(deps)
-}
-
-fn unavailable(reason: &str) -> PyValue {
-    let mut dict = PyDict::new();
-    dict.set("ok", PyValue::Bool(false));
-    dict.set("reason", PyValue::str(reason));
-    PyValue::Dict(dict)
 }
 
 /// What the fetch of the external parameter total needs from the network layer, so that one call can be pointed at one base
@@ -753,27 +845,53 @@ pub fn fetch_hf_safetensors_total(
     origin: &Origin<'_>,
 ) -> Res<PyValue> {
     if !repo_id.is_truthy() {
-        return Ok(unavailable("repo_id 미지정"));
+        return Ok(HfLookup::Unavailable(s("repo_id 미지정")).wire());
     }
+    fetch_hf_total(&repo_id.display_text(), timeout, origin).map(HfLookup::wire)
+}
+
+pub(crate) enum HfLookup {
+    Unavailable(PyStr),
+    Total { total: BigInt, parameters: PyValue },
+}
+
+impl HfLookup {
+    pub(crate) fn wire(self) -> PyValue {
+        match self {
+            Self::Unavailable(reason) => check([
+                ("ok", PyValue::Bool(false)),
+                ("reason", PyValue::Str(reason)),
+            ]),
+            Self::Total { total, parameters } => check([
+                ("ok", PyValue::Bool(true)),
+                ("total", PyValue::Int(total)),
+                ("parameters", parameters),
+            ]),
+        }
+    }
+}
+
+pub(crate) fn fetch_hf_total(
+    repo_id: &PyStr,
+    timeout: &PyValue,
+    origin: &Origin<'_>,
+) -> Res<HfLookup> {
     let mut url = PyStr::new(origin.api_base);
     url.push_str("/");
-    url.push_py(&repo_id.display_text());
+    url.push_py(repo_id);
     let body = match crate::hf_http::get_json_bytes(&url, timeout) {
         Ok(body) => body,
         Err(crate::hf_http::HttpFailure::Raised(failure)) => return Err(failure),
         Err(crate::hf_http::HttpFailure::Value(message)) => {
             let mut reason = s("응답 파싱 실패: ");
             reason.push_py(&message);
-            let mut dict = PyDict::new();
-            dict.set("ok", PyValue::Bool(false));
-            dict.set("reason", PyValue::Str(reason));
-            return Ok(PyValue::Dict(dict));
+            return Ok(HfLookup::Unavailable(reason));
         }
         Err(crate::hf_http::HttpFailure::Status(code)) => {
-            return Ok(unavailable(&format!(
+            return Ok(HfLookup::Unavailable(s(&format!(
                 "HTTP {code}({})",
                 url.to_utf8().unwrap_or_default()
-            )));
+            ))));
         }
         Err(crate::hf_http::HttpFailure::Network(message)) => {
             let mut reason = s("네트워크 오류: ");
@@ -781,52 +899,35 @@ pub fn fetch_hf_safetensors_total(
             reason.push_str("(");
             reason.push_py(&url);
             reason.push_str(")");
-            let mut dict = PyDict::new();
-            dict.set("ok", PyValue::Bool(false));
-            dict.set("reason", PyValue::Str(reason));
-            return Ok(PyValue::Dict(dict));
+            return Ok(HfLookup::Unavailable(reason));
         }
     };
-    let parsed = crate::model_files::decode_utf8(&body)
-        .and_then(|text| crate::model_files::loads_str(&text));
+    hf_lookup_from_bytes(&body)
+}
+
+pub(crate) fn hf_lookup_from_bytes(body: &[u8]) -> Res<HfLookup> {
+    let parsed = model_json_from_utf8(body);
     let data = match parsed {
         Ok(data) => data,
         Err(failure) if is_value_error(failure.class) => {
             let mut reason = s("응답 파싱 실패: ");
             reason.push_py(&failure.message);
-            let mut dict = PyDict::new();
-            dict.set("ok", PyValue::Bool(false));
-            dict.set("reason", PyValue::Str(reason));
-            return Ok(PyValue::Dict(dict));
+            return Ok(HfLookup::Unavailable(reason));
         }
         Err(failure) => return Err(failure),
     };
-    let st = as_get_target(&data)?
-        .get("safetensors")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    let PyValue::Dict(st_map) = st.peel() else {
-        return Ok(unavailable(
+    let st = data.value().get("safetensors")?.object();
+    let Some((st_map, total)) = st.and_then(|map| Some((map, map.get("total")?))) else {
+        return Ok(HfLookup::Unavailable(s(
             "응답에 safetensors.total 필드 없음(비공개/게이트/구형 포맷 가능)",
-        ));
+        )));
     };
-    let Some(total) = st_map.get("total") else {
-        return Ok(unavailable(
-            "응답에 safetensors.total 필드 없음(비공개/게이트/구형 포맷 가능)",
-        ));
-    };
-    let total = int_of(total)?;
-    let parameters = st_map.get("parameters").cloned().unwrap_or(PyValue::None);
-    let parameters = if parameters.is_truthy() {
-        parameters
-    } else {
-        PyValue::Dict(PyDict::new())
-    };
-    let mut dict = PyDict::new();
-    dict.set("ok", PyValue::Bool(true));
-    dict.set("total", PyValue::Int(total));
-    dict.set("parameters", parameters);
-    Ok(PyValue::Dict(dict))
+    let total = total.int()?;
+    let parameters = st_map
+        .get("parameters")
+        .filter(|value| value.is_truthy())
+        .map_or_else(|| PyValue::Dict(PyDict::new()), ModelValue::to_legacy);
+    Ok(HfLookup::Total { total, parameters })
 }
 
 /// `f"{value:,}"` for a number.
@@ -883,6 +984,203 @@ fn dict_get_value(dict: &PyValue, key: &str) -> Res<PyValue> {
         .unwrap_or(PyValue::None))
 }
 
+fn number_add(left: &PyValue, right: &PyValue) -> Res<PyValue> {
+    match (left.peel(), right.peel()) {
+        (PyValue::Int(a), PyValue::Int(b)) => Ok(PyValue::Int(a + b)),
+        _ => Ok(PyValue::Float(float_of(left)? + float_of(right)?)),
+    }
+}
+
+fn over_gib(value: &PyValue) -> Res<f64> {
+    match value.peel() {
+        PyValue::Float(number) => Ok(number / f64::from(1u32 << 30)),
+        other => int_over_int(&int_of(other)?, &BigInt::from(1u64 << 30)),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    Info,
+    Ok,
+    Warn,
+    Mismatch,
+    Unavailable,
+}
+
+impl Verdict {
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            Self::Info => "INFO",
+            Self::Ok => "OK",
+            Self::Warn => "WARN",
+            Self::Mismatch => "MISMATCH",
+            Self::Unavailable => "UNAVAILABLE",
+        }
+    }
+
+    fn wire(self) -> PyValue {
+        PyValue::str(self.text())
+    }
+
+    fn mark(self) -> &'static str {
+        match self {
+            Self::Ok => "✅",
+            Self::Mismatch => "🔴",
+            Self::Warn => "⚠\u{fe0f}",
+            Self::Info | Self::Unavailable => "·",
+        }
+    }
+}
+
+pub(crate) enum ExternalReport {
+    Unavailable {
+        reason: PyValue,
+        local: PyValue,
+    },
+    Ephemeral {
+        total: PyValue,
+        estimated_bytes: PyValue,
+        estimated_gib: Option<f64>,
+    },
+    Managed {
+        verdict: Verdict,
+        local: PyValue,
+        total: PyValue,
+        relative_diff: f64,
+        note: PyStr,
+    },
+}
+
+impl ExternalReport {
+    pub(crate) fn verdict(&self) -> Verdict {
+        match self {
+            Self::Unavailable { .. } => Verdict::Unavailable,
+            Self::Ephemeral { .. } => Verdict::Ok,
+            Self::Managed { verdict, .. } => *verdict,
+        }
+    }
+
+    pub(crate) fn wire(&self, repo: PyValue) -> PyDict {
+        use PyValue::{Float, None, Str};
+        match self {
+            Self::Unavailable { reason, local } => ordered_dict([
+                ("verdict", self.verdict().wire()),
+                ("reason", reason.clone()),
+                ("repo_id", repo),
+                ("local_num_params", local.clone()),
+                ("external_total", None),
+            ]),
+            Self::Ephemeral {
+                total,
+                estimated_bytes,
+                estimated_gib,
+            } => ordered_dict([
+                ("verdict", self.verdict().wire()),
+                ("mode", PyValue::str("ephemeral-estimate")),
+                ("repo_id", repo),
+                ("external_total", total.clone()),
+                ("external_native_weight_bytes_est", estimated_bytes.clone()),
+                (
+                    "external_native_weight_gib_est",
+                    estimated_gib.map_or(None, Float),
+                ),
+            ]),
+            Self::Managed {
+                verdict,
+                local,
+                total,
+                relative_diff,
+                note,
+            } => ordered_dict([
+                ("verdict", verdict.wire()),
+                ("mode", PyValue::str("managed-doublecheck")),
+                ("repo_id", repo),
+                ("local_num_params", local.clone()),
+                ("external_total", total.clone()),
+                ("relative_diff", Float(*relative_diff)),
+                ("note", Str(note.clone())),
+            ]),
+        }
+    }
+}
+
+fn managed_report(
+    local: PyValue,
+    total: PyValue,
+    relative_diff: f64,
+    mismatch: bool,
+) -> Res<ExternalReport> {
+    let note = Message::new()
+        .lit("로컬 실측(")
+        .text(&with_commas(&local)?)
+        .lit(") vs 외부(")
+        .text(&with_commas(&total)?)
+        .lit(") 오차 ")
+        .text(&fixed(relative_diff * 100.0, 1))
+        .lit("% ")
+        .lit(if mismatch {
+            "허용범위 초과 — 로컬 파일 재확인 필요"
+        } else {
+            "(허용범위 내)"
+        })
+        .done();
+    Ok(ExternalReport::Managed {
+        verdict: if mismatch {
+            Verdict::Mismatch
+        } else {
+            Verdict::Ok
+        },
+        local,
+        total,
+        relative_diff: round_to_places(relative_diff, 4),
+        note,
+    })
+}
+
+pub(crate) fn compare_hf_total(lookup: HfLookup, local: Option<&BigInt>) -> Res<ExternalReport> {
+    let (total, parameters) = match lookup {
+        HfLookup::Total { total, parameters } => (total, parameters),
+        HfLookup::Unavailable(reason) => {
+            return Ok(ExternalReport::Unavailable {
+                reason: PyValue::Str(reason),
+                local: local.map_or(PyValue::None, |count| PyValue::Int(count.clone())),
+            });
+        }
+    };
+    if let Some(local) = local {
+        let rel = if total.is_zero() {
+            1.0
+        } else {
+            int_over_int(&num_traits::Signed::abs(&(local - &total)), &total)?
+        };
+        return managed_report(
+            PyValue::Int(local.clone()),
+            PyValue::Int(total),
+            rel,
+            rel > 0.05,
+        );
+    }
+
+    let parameters = ModelValue::Legacy(&parameters);
+    let estimated_bytes = if parameters.is_truthy() {
+        let mut sum = 0.0;
+        for (dtype, count) in parameters.mapping("items")?.iter() {
+            let (bpw, _) = quant_table::dtype_bpw_parts(&PyValue::Str(dtype.to_pystr()))?;
+            sum += crate::pyexpr::float_of_int(&count.int()?)? * bpw;
+        }
+        Some(sum)
+    } else {
+        None
+    };
+    Ok(ExternalReport::Ephemeral {
+        total: PyValue::Int(total),
+        estimated_bytes: estimated_bytes.map_or(PyValue::None, PyValue::Float),
+        estimated_gib: estimated_bytes
+            .filter(|bytes| *bytes != 0.0)
+            .map(|bytes| round_to_places(bytes / f64::from(1u32 << 30), 2)),
+    })
+}
+
 /// `crosscheck_external_vram(local_num_params, local_native_weight_bytes, repo_id, tolerance=0.05)`: the local parameter
 /// count against the external total; beyond `tolerance` it is a MISMATCH, an unreachable lookup is UNAVAILABLE.
 pub fn crosscheck_external_vram(
@@ -891,19 +1189,27 @@ pub fn crosscheck_external_vram(
     tolerance: &PyValue,
     fetch: Fetch<'_>,
 ) -> Res<PyDict> {
-    let ext = if repo_id.is_truthy() {
-        fetch(repo_id)?
-    } else {
-        unavailable("repo_id 미지정")
-    };
-    let mut out = PyDict::new();
+    Ok(external_report(local_num_params, repo_id, tolerance, fetch)?.wire(repo_id.clone()))
+}
+
+pub(crate) fn external_report(
+    local_num_params: &PyValue,
+    repo_id: &PyValue,
+    tolerance: &PyValue,
+    fetch: Fetch<'_>,
+) -> Res<ExternalReport> {
+    if !repo_id.is_truthy() {
+        return Ok(ExternalReport::Unavailable {
+            reason: PyValue::str("repo_id 미지정"),
+            local: local_num_params.clone(),
+        });
+    }
+    let ext = fetch(repo_id)?;
     if !dict_get_value(&ext, "ok")?.is_truthy() {
-        out.set("verdict", PyValue::str("UNAVAILABLE"));
-        out.set("reason", dict_get_value(&ext, "reason")?);
-        out.set("repo_id", repo_id.clone());
-        out.set("local_num_params", local_num_params.clone());
-        out.set("external_total", PyValue::None);
-        return Ok(out);
+        return Ok(ExternalReport::Unavailable {
+            reason: dict_get_value(&ext, "reason")?,
+            local: local_num_params.clone(),
+        });
     }
     let ext_total_value = item_of(&ext, "total")?;
     if matches!(local_num_params.peel(), PyValue::None) {
@@ -915,27 +1221,22 @@ pub fn crosscheck_external_vram(
                 return Err(attribute_error(&parameters, "items"));
             };
             for (dtype, count) in parameters.iter() {
-                let bpw = match quant_table::dtype_bpw(&PyValue::Str(dtype.clone()))? {
-                    PyValue::Tuple(parts) => parts[0].clone(),
-                    other => other,
-                };
-                let product = crate::model_dyn::mul(&PyValue::Int(int_of(count)?), &bpw)?;
+                let (bpw, _) = quant_table::dtype_bpw_parts(&PyValue::Str(dtype.clone()))?;
+                let product =
+                    crate::model_dyn::mul(&PyValue::Int(int_of(count)?), &PyValue::Float(bpw))?;
                 sum = number_add(&sum, &product)?;
             }
             est_bytes = sum;
         }
-        out.set("verdict", PyValue::str("OK"));
-        out.set("mode", PyValue::str("ephemeral-estimate"));
-        out.set("repo_id", repo_id.clone());
-        out.set("external_total", ext_total_value);
-        out.set("external_native_weight_bytes_est", est_bytes.clone());
-        let gib = if est_bytes.is_truthy() {
-            PyValue::Float(round_to_places(over_gib(&est_bytes)?, 2))
-        } else {
-            PyValue::None
-        };
-        out.set("external_native_weight_gib_est", gib);
-        return Ok(out);
+        let estimated_gib = est_bytes
+            .is_truthy()
+            .then(|| over_gib(&est_bytes))
+            .transpose()?;
+        return Ok(ExternalReport::Ephemeral {
+            total: ext_total_value,
+            estimated_bytes: est_bytes,
+            estimated_gib: estimated_gib.map(|gib| round_to_places(gib, 2)),
+        });
     }
     let difference = crate::model_dyn::sub(local_num_params, &ext_total_value)?;
     let diff = match difference.peel() {
@@ -955,48 +1256,30 @@ pub fn crosscheck_external_vram(
         1.0
     };
     let mismatch = crate::model_dyn::compare(Compare::Greater, &PyValue::Float(rel), tolerance)?;
-    let verdict = if mismatch { "MISMATCH" } else { "OK" };
-    out.set("verdict", PyValue::str(verdict));
-    out.set("mode", PyValue::str("managed-doublecheck"));
-    out.set("repo_id", repo_id.clone());
-    out.set("local_num_params", local_num_params.clone());
-    out.set("external_total", ext_total_value.clone());
-    out.set("relative_diff", PyValue::Float(round_to_places(rel, 4)));
-    out.set(
-        "note",
-        PyValue::Str(
-            Message::new()
-                .lit("로컬 실측(")
-                .text(&with_commas(local_num_params)?)
-                .lit(") vs 외부(")
-                .text(&with_commas(&ext_total_value)?)
-                .lit(") 오차 ")
-                .text(&fixed(rel * 100.0, 1))
-                .lit("% ")
-                .lit(if verdict == "MISMATCH" {
-                    "허용범위 초과 — 로컬 파일 재확인 필요"
-                } else {
-                    "(허용범위 내)"
-                })
-                .done(),
-        ),
-    );
-    Ok(out)
+    managed_report(local_num_params.clone(), ext_total_value, rel, mismatch)
 }
 
-fn flag(value: bool) -> PyValue {
-    PyValue::Bool(value)
-}
-
-fn check(entries: Vec<(&str, PyValue)>) -> PyValue {
-    let mut dict = PyDict::new();
+fn ordered_dict(entries: impl IntoIterator<Item = (&'static str, PyValue)>) -> PyDict {
+    let mut out = PyDict::new();
     for (key, value) in entries {
-        dict.set(key, value);
+        out.set(key, value);
     }
-    PyValue::Dict(dict)
+    out
 }
 
-/// `crosscheck(model_dir, hf_repo_id=None, local_num_params=None, local_parse_error=None)`: the whole report.
+fn check(entries: impl IntoIterator<Item = (&'static str, PyValue)>) -> PyValue {
+    PyValue::Dict(ordered_dict(entries))
+}
+
+fn text_list(items: Vec<PyStr>) -> PyValue {
+    PyValue::List(items.into_iter().map(PyValue::Str).collect())
+}
+
+fn optional_text(text: Option<PyStr>) -> PyValue {
+    text.map_or(PyValue::None, PyValue::Str)
+}
+
+/// The managed report from the public model-card API.
 pub fn crosscheck(
     model_dir: &PyValue,
     hf_repo_id: &PyValue,
@@ -1004,17 +1287,376 @@ pub fn crosscheck(
     local_parse_error: &PyValue,
     fetch: Fetch<'_>,
 ) -> Res<PyDict> {
-    let dir = stat_path(model_dir)?.clone();
-    if !is_dir(&dir) {
+    let report = crosscheck_at(stat_path(model_dir)?, || {
+        if !hf_repo_id.is_truthy() {
+            Ok(ExternalCheck::Skipped)
+        } else if !matches!(local_parse_error.peel(), PyValue::None) {
+            Ok(ExternalCheck::LocalParseFailed {
+                repo: hf_repo_id.clone(),
+                note: local_parse_error.clone(),
+            })
+        } else {
+            Ok(ExternalCheck::Compared {
+                repo: hf_repo_id.clone(),
+                report: external_report(
+                    local_num_params,
+                    hf_repo_id,
+                    &PyValue::Float(0.05),
+                    fetch,
+                )?,
+            })
+        }
+    })?;
+    Ok(report.wire(model_dir.clone()))
+}
+
+const EXTERNAL_SKIPPED: &str = "hf_repo_id 미지정 — 외부 이중검증 스킵";
+
+pub(crate) enum ExternalCheck {
+    Skipped,
+    LocalParseFailed {
+        repo: PyValue,
+        note: PyValue,
+    },
+    Compared {
+        repo: PyValue,
+        report: ExternalReport,
+    },
+}
+
+impl ExternalCheck {
+    fn verdict(&self) -> Verdict {
+        match self {
+            Self::Skipped => Verdict::Info,
+            Self::LocalParseFailed { .. } => Verdict::Mismatch,
+            Self::Compared { report, .. } => report.verdict(),
+        }
+    }
+
+    fn recommendation(&self) -> Option<PyStr> {
+        match self {
+            Self::LocalParseFailed { .. } => Some(s(
+                "로컬 파라미터 관측 실패를 먼저 해소한다(외부 사전추정으로 대체하지 않음).",
+            )),
+            Self::Compared {
+                report: ExternalReport::Unavailable { reason, .. },
+                ..
+            } if matches!(reason.peel(), PyValue::Str(text) if text.equals("local_parse_failed")) => {
+                Some(s(
+                    "로컬 파라미터 관측 실패를 먼저 해소한다(외부 사전추정으로 대체하지 않음).",
+                ))
+            }
+            Self::Compared {
+                report:
+                    ExternalReport::Managed {
+                        verdict: Verdict::Mismatch,
+                        note,
+                        ..
+                    },
+                ..
+            } => Some(
+                Message::new()
+                    .lit("외부(HF API) 파라미터 총계와 로컬 실측 불일치(")
+                    .text(note)
+                    .lit(") — 로컬 safetensors 파일이 손상/변형됐을 가능성. 재검증 필요.")
+                    .done(),
+            ),
+            _ => None,
+        }
+    }
+
+    fn wire(&self) -> PyValue {
+        let fields = match self {
+            Self::Skipped => ordered_dict([
+                ("verdict", Verdict::Info.wire()),
+                ("reason", PyValue::str(EXTERNAL_SKIPPED)),
+            ]),
+            Self::LocalParseFailed { repo, note } => ordered_dict([
+                ("verdict", Verdict::Mismatch.wire()),
+                ("mode", PyValue::str("managed-doublecheck")),
+                ("repo_id", repo.clone()),
+                ("local_num_params", PyValue::None),
+                ("external_total", PyValue::None),
+                ("reason", PyValue::str("local_parse_failed")),
+                ("note", note.clone()),
+            ]),
+            Self::Compared { repo, report } => report.wire(repo.clone()),
+        };
+        let mut entry = ordered_dict([("name", PyValue::str("external_vram"))]);
+        for (key, value) in fields.iter() {
+            entry.insert(key.clone(), value.clone());
+        }
+        PyValue::Dict(entry)
+    }
+}
+
+struct PrecisionCheck {
+    config: PyStr,
+    card: CardPrecision,
+    verdict: Verdict,
+    note: PyStr,
+}
+
+impl PrecisionCheck {
+    fn card_value(&self) -> PyValue {
+        match &self.card.table_row {
+            Some(row) => PyValue::Str(row.clone()),
+            None => text_list(self.card.keywords.clone()),
+        }
+    }
+}
+
+struct FlaggedDependency {
+    dependency: InferenceDependency,
+    why: &'static str,
+}
+
+pub(crate) struct CrosscheckReport {
+    model: PyStr,
+    config: ModelJson,
+    readme: bool,
+    inference_requirements: bool,
+    dtype_scan: Option<DtypeScan>,
+    mxfp4: Option<Mxfp4Count>,
+    layout_error: Option<PyStr>,
+    precision: PrecisionCheck,
+    flagged: Vec<FlaggedDependency>,
+    million_context: bool,
+    arch_keywords: Vec<PyStr>,
+    reasoning: bool,
+    external: ExternalCheck,
+    recommendations: Vec<PyStr>,
+}
+
+impl CrosscheckReport {
+    fn sources(&self) -> [(&'static str, bool); 4] {
+        [
+            ("config.json", true),
+            ("README.md", self.readme),
+            ("inference_requirements", self.inference_requirements),
+            ("safetensors_headers", self.dtype_scan.is_some()),
+        ]
+    }
+
+    fn dtype_classes(&self) -> PyValue {
+        self.dtype_scan
+            .as_ref()
+            .map_or_else(|| PyValue::List(Vec::new()), DtypeScan::classes_value)
+    }
+
+    fn config_field(&self, key: &str) -> ModelValue<'_> {
+        self.config
+            .value()
+            .object()
+            .expect("checked config object")
+            .get(key)
+            .unwrap_or(ModelValue::NULL)
+    }
+
+    fn card_context(&self) -> Option<&'static str> {
+        self.million_context.then_some("1M")
+    }
+
+    fn n_mismatch(&self) -> usize {
+        usize::from(self.layout_error.is_some())
+            + usize::from(self.precision.verdict == Verdict::Mismatch)
+            + usize::from(self.external.verdict() == Verdict::Mismatch)
+    }
+
+    pub(crate) fn verdict(&self) -> Verdict {
+        if self.n_mismatch() > 0 {
+            Verdict::Mismatch
+        } else if !self.flagged.is_empty() {
+            Verdict::Warn
+        } else {
+            Verdict::Ok
+        }
+    }
+
+    pub(crate) fn wire(self, dir: PyValue) -> PyDict {
+        use PyValue::{Bool, Dict, List, None, Str};
+        let mut checks = Vec::new();
+        if let Some(reason) = &self.layout_error {
+            checks.push(check([
+                ("name", PyValue::str("mxfp4_layout")),
+                ("verdict", Verdict::Mismatch.wire()),
+                ("reason", Str(reason.clone())),
+            ]));
+        }
+        checks.push(check([
+            ("name", PyValue::str("precision")),
+            ("config", Str(self.precision.config.clone())),
+            ("dtype_evidence", self.dtype_classes()),
+            ("card", self.precision.card_value()),
+            ("verdict", self.precision.verdict.wire()),
+            ("note", Str(self.precision.note.clone())),
+        ]));
+        let deps_verdict = if self.flagged.is_empty() {
+            Verdict::Info
+        } else {
+            Verdict::Warn
+        };
+        checks.push(check([
+            ("name", PyValue::str("special_deps")),
+            ("verdict", deps_verdict.wire()),
+            (
+                "flagged",
+                List(
+                    self.flagged
+                        .iter()
+                        .map(|flagged| {
+                            let dep = &flagged.dependency;
+                            check([
+                                ("pkg", Str(dep.package.clone())),
+                                ("spec", Str(dep.spec.clone())),
+                                ("src", PyValue::str(dep.source)),
+                                ("why", PyValue::str(flagged.why)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+        ]));
+        checks.push(check([
+            ("name", PyValue::str("context")),
+            (
+                "config_max_position_embeddings",
+                self.config_field("max_position_embeddings").to_legacy(),
+            ),
+            ("card", self.card_context().map_or(None, PyValue::str)),
+            ("verdict", Verdict::Info.wire()),
+        ]));
+        checks.push(check([
+            ("name", PyValue::str("arch")),
+            ("config", self.config_field("architectures").to_legacy()),
+            ("model_type", self.config_field("model_type").to_legacy()),
+            ("card_keywords", text_list(self.arch_keywords.clone())),
+            ("verdict", Verdict::Info.wire()),
+        ]));
+        checks.push(check([
+            ("name", PyValue::str("reasoning")),
+            ("verdict", Verdict::Info.wire()),
+            ("is_reasoning", Bool(self.reasoning)),
+        ]));
+        checks.push(self.external.wire());
+
+        let sources = check(self.sources().map(|(source, read)| (source, Bool(read))));
+        let verdict = self.verdict();
+        let n_mismatch = self.n_mismatch();
+        let layout = self.mxfp4.map(|counts| Dict(counts.into_legacy()));
+        ordered_dict([
+            ("model", Str(self.model)),
+            ("model_dir", dir),
+            ("sources_read", sources),
+            (
+                "dtype_scan",
+                Dict(dtype_scan_value(self.dtype_scan, layout)),
+            ),
+            ("checks", List(checks)),
+            ("recommendations", text_list(self.recommendations)),
+            ("verdict", verdict.wire()),
+            ("n_mismatch", PyValue::int(BigInt::from(n_mismatch))),
+        ])
+    }
+
+    pub(crate) fn human(&self) -> PyStr {
+        let mut lines = vec![
+            human_heading(&self.model, &s(self.verdict().text())),
+            s(&format!(
+                "  sources: {}",
+                self.sources()
+                    .into_iter()
+                    .filter_map(|(source, read)| read.then_some(source))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        ];
+        if let Some(reason) = &self.layout_error {
+            lines.push(
+                human_check(Verdict::Mismatch.mark(), "mxfp4_layout: ")
+                    .text(reason)
+                    .done(),
+            );
+        }
+        lines.push(
+            human_check(self.precision.verdict.mark(), "precision: config=")
+                .text(&self.precision.config)
+                .lit(" | 실측=")
+                .val(&self.dtype_classes())
+                .lit(" | 카드=")
+                .val(&self.precision.card_value())
+                .done(),
+        );
+        if !self.precision.note.is_empty() {
+            lines.push(
+                Message::new()
+                    .lit("       ")
+                    .text(&self.precision.note)
+                    .done(),
+            );
+        }
+        if self.flagged.is_empty() {
+            lines.push(s("  · special-deps: 없음"));
+        }
+        for flagged in &self.flagged {
+            let dep = &flagged.dependency;
+            lines.push(human_dependency(
+                &dep.package,
+                &dep.spec,
+                &s(dep.source),
+                &s(flagged.why),
+            ));
+        }
+        lines.push(
+            human_check(Verdict::Info.mark(), "context: config=")
+                .field(self.config_field("max_position_embeddings"))
+                .lit(" | 카드=")
+                .lit(self.card_context().unwrap_or("None"))
+                .done(),
+        );
+        lines.push(
+            human_check(Verdict::Info.mark(), "arch: ")
+                .field(self.config_field("architectures"))
+                .lit(" / ")
+                .field(self.config_field("model_type"))
+                .lit(" | 카드=")
+                .val(&text_list(self.arch_keywords.clone()))
+                .done(),
+        );
+        lines.push(
+            human_check(Verdict::Info.mark(), "reasoning: ")
+                .lit(if self.reasoning { "True" } else { "False" })
+                .done(),
+        );
+        let external = human_check(self.external.verdict().mark(), "external_vram: ");
+        lines.push(match &self.external {
+            ExternalCheck::Skipped => external.lit(EXTERNAL_SKIPPED).done(),
+            ExternalCheck::LocalParseFailed { note, .. } => external.val(note).done(),
+            ExternalCheck::Compared {
+                report: ExternalReport::Managed { note, .. },
+                ..
+            } => external.text(note).done(),
+            ExternalCheck::Compared { .. } => external.val(&self.external.wire()).done(),
+        });
+        append_recommendations(&mut lines, self.recommendations.iter().cloned());
+        join_human_lines(lines)
+    }
+}
+
+pub(crate) fn crosscheck_at(
+    dir: &PyStr,
+    external_check: impl FnOnce() -> Res<ExternalCheck>,
+) -> Res<CrosscheckReport> {
+    if !is_dir(dir) {
         return Err(Failure::with_message(
             "FileNotFoundError",
             Message::new()
                 .lit("모델 디렉토리 부재(다운로드 금지): ")
-                .val(model_dir)
+                .text(dir)
                 .done(),
         ));
     }
-    let cfg_path = join(&dir, &s("config.json"));
+    let cfg_path = join(dir, &s("config.json"));
     if !is_file(&cfg_path) {
         return Err(Failure::with_message(
             "FileNotFoundError",
@@ -1024,353 +1666,260 @@ pub fn crosscheck(
                 .done(),
         ));
     }
-    let cfg = load_json_file(&cfg_path)?;
+    let config = read_model_json(&cfg_path)?;
     let card_path = ["README.md", "readme.md", "MODEL_CARD.md"]
         .iter()
-        .map(|name| join(&dir, &s(name)))
+        .map(|name| join(dir, &s(name)))
         .find(is_file);
     let card = match &card_path {
         Some(path) => read_text_replacing(path)?,
         None => PyStr::default(),
     };
-    let cprec = config_precision(&cfg)?;
-    let cfg_map = as_get_target(&cfg)?;
+    let cfg_map = config.value().mapping("get")?;
     let quant = cfg_map
         .get("quantization_config")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    let quant_dict = matches!(quant.peel(), PyValue::Dict(_));
-    let mut mxfp4 = PyValue::None;
-    let mut layout_error: Option<PyStr> = None;
-    if quant_dict
-        && py_eq(
-            &dict_get_value(&quant, "quant_method")?,
-            &PyValue::str("mxfp4"),
-        )
+        .and_then(ModelValue::object);
+    let precision = config_precision_of(cfg_map, quant)?;
+    let mut mxfp4 = None;
+    let mut layout_error = None;
+    if quant
+        .and_then(|quant| quant.get("quant_method"))
+        .and_then(ModelValue::text)
+        .is_some_and(|method| method.equals("mxfp4"))
     {
-        match count_mxfp4_params(model_dir) {
-            Ok(counts) => mxfp4 = PyValue::Dict(counts),
+        match count_mxfp4_at(dir) {
+            Ok(counts) => mxfp4 = Some(counts),
             Err(failure) if is_value_error(failure.class) => layout_error = Some(failure.message),
             Err(failure) => return Err(failure),
         }
     }
-    let dt: PyValue = if layout_error.is_none() {
-        PyValue::Dict(scan_dtypes(model_dir, &mxfp4)?)
+    let dtype_scan = if layout_error.is_none() {
+        scan_dtypes_at(dir, mxfp4.as_ref().map(LayoutEvidence::Verified))?
     } else {
-        let mut absent = PyDict::new();
-        absent.set("present", PyValue::Bool(false));
-        PyValue::Dict(absent)
+        None
     };
-    let deps = read_inference_deps(model_dir)?;
-    let name = basename(&rstrip_slashes(&dir));
-
-    let mut checks: Vec<PyValue> = Vec::new();
-    let mut recs: Vec<PyValue> = Vec::new();
-    if let Some(reason) = &layout_error {
-        checks.push(check(vec![
-            ("name", PyValue::str("mxfp4_layout")),
-            ("verdict", PyValue::str("MISMATCH")),
-            ("reason", PyValue::Str(reason.clone())),
-        ]));
-    }
-    let dt_get = |key: &str| -> PyValue { dict_get_value(&dt, key).unwrap_or(PyValue::None) };
-    let present = dt_get("present").is_truthy();
-
-    // 1. precision
-    let cardp = if card.is_empty() {
-        let mut empty = PyDict::new();
-        empty.set("table_row", PyValue::None);
-        empty.set("keywords", PyValue::List(Vec::new()));
-        empty
+    let deps = read_inference_deps_at(dir)?;
+    let model = basename(&rstrip_slashes(dir));
+    let card_precision = if card.is_empty() {
+        CardPrecision::default()
     } else {
-        card_precision(&PyValue::Str(card.clone()), &PyValue::Str(name.clone()))?
+        card_precision_of(&card, &model)
     };
-    let cp = |key: &str| cardp.get(key).cloned().unwrap_or(PyValue::None);
-    let sig = if present {
-        dt_get("precision_classes")
-    } else {
-        PyValue::List(Vec::new())
-    };
-    let mut verdict = "INFO";
-    let mut note = PyStr::default();
-    let table_row = cp("table_row");
-    let card_says_mixed = cp("mixed_note").is_truthy()
-        || (table_row.is_truthy()
-            && matches!(table_row.peel(), PyValue::Str(text) if contains(text, "+")));
-    if present {
-        let coarse_single = (!contains(&cprec, "/") && {
-            let lowered = lower(&cprec);
-            ["fp8", "fp16", "bf16"]
-                .iter()
-                .any(|name| lowered.equals(name))
-        }) || (quant_dict && !contains(&cprec, "+"));
-        if dt_get("is_mixed_precision").is_truthy()
-            && coarse_single
-            && matches!(mxfp4.peel(), PyValue::None)
-        {
-            verdict = "MISMATCH";
-            let shown = crate::model_dyn::or_chain(&[&table_row, &cp("mixed_note")]).clone();
-            let mut message = Message::new()
-                .lit("config quant='")
-                .text(&cprec)
-                .lit("'(coarse) 가 실제 혼합정밀도를 과소표기. 실측 dtype classes=")
-                .text(&PyStr::new(&sig.repr()));
-            if dt_get("fourbit_experts").is_truthy() {
-                message = message.lit("; experts=4bit");
-            }
-            if table_row.is_truthy() || cp("mixed_note").is_truthy() {
-                message = message.lit("; 카드='").val(&shown).lit("'");
-            }
-            note = message.done();
-            recs.push(PyValue::str(
-                "정밀도 = 실측 dtype·카드 기준으로 확정(config coarse 라벨 신뢰 금지). 메모리/적합성 재산정.",
-            ));
-        } else if card_says_mixed && !dt_get("is_mixed_precision").is_truthy() {
-            verdict = "MISMATCH";
-            note = Message::new()
-                .lit("카드는 혼합정밀도('")
-                .val(&table_row)
-                .lit("') 인데 실측 dtype 단일(")
-                .text(&PyStr::new(&sig.repr()))
-                .lit(") — 다운로드본 변형 의심.")
-                .done();
-        } else {
-            let shown = crate::model_dyn::or_chain(&[&table_row, &cp("keywords")]).clone();
-            let mut message = Message::new()
-                .lit("config='")
-                .text(&cprec)
-                .lit("' · 실측=")
-                .text(&PyStr::new(&sig.repr()))
-                .lit(" · 카드='")
-                .val(&shown)
-                .lit("'");
-            if !matches!(mxfp4.peel(), PyValue::None) {
-                message = message.lit(
-                    "; 검증된 MXFP4 packed weights + 비패킹 부동소수 텐서(설명 가능한 혼합 저장)",
-                );
-            }
-            note = message.done();
-        }
+    let precision = check_precision(
+        precision,
+        card_precision,
+        dtype_scan.as_ref(),
+        quant.is_some(),
+        mxfp4.is_some(),
+    );
+    let mut recommendations = Vec::new();
+    if precision.verdict == Verdict::Mismatch
+        && dtype_scan.as_ref().is_some_and(DtypeScan::is_mixed)
+    {
+        recommendations.push(s(
+            "정밀도 = 실측 dtype·카드 기준으로 확정(config coarse 라벨 신뢰 금지). 메모리/적합성 재산정.",
+        ));
     }
-    let card_value = crate::model_dyn::or_chain(&[&table_row, &cp("keywords")]).clone();
-    checks.push(check(vec![
-        ("name", PyValue::str("precision")),
-        ("config", PyValue::Str(cprec.clone())),
-        ("dtype_evidence", sig.clone()),
-        ("card", card_value),
-        ("verdict", PyValue::str(verdict)),
-        ("note", PyValue::Str(note)),
-    ]));
 
-    // 2. special dependencies
-    let mut flagged: Vec<PyValue> = Vec::new();
-    let known = |pkg: &PyStr| KNOWN_SPECIAL_DEPS.iter().find(|(name, _)| pkg.equals(name));
-    for dep in &deps {
-        let pkg = dict_get_value(dep, "pkg")?;
-        if let PyValue::Str(pkg_text) = pkg.peel() {
-            if let Some(&(_, why)) = known(pkg_text) {
-                flagged.push(check(vec![
-                    ("pkg", pkg.clone()),
-                    ("spec", dict_get_value(dep, "spec")?),
-                    ("src", dict_get_value(dep, "src")?),
-                    ("why", PyValue::str(why)),
-                ]));
-            }
-        }
-    }
-    for (keyword, why) in KNOWN_SPECIAL_DEPS {
-        let already = flagged
-            .iter()
-            .any(|entry| matches!(dict_get_value(entry, "pkg"), Ok(PyValue::Str(pkg)) if pkg.equals(keyword)));
-        if !card.is_empty() && mentions_word(&card, keyword) && !already {
-            flagged.push(check(vec![
-                ("pkg", PyValue::str(keyword)),
-                ("spec", PyValue::str("(README 언급)")),
-                ("src", PyValue::str("README.md")),
-                ("why", PyValue::str(why)),
-            ]));
-        }
-    }
-    let any_flagged = !flagged.is_empty();
-    if any_flagged {
-        recs.push(PyValue::str(
+    let inference_requirements = deps.iter().any(|dep| dep.source == INFERENCE_REQUIREMENTS);
+    let flagged = flag_dependencies(deps, &card);
+    if !flagged.is_empty() {
+        recommendations.push(s(
             "novel-arch special-dep 발견 → serving 전 **vLLM dry-init(모델 클래스 import) + 해당 op 가용성** 확인(예: DSA SparseAttnIndexer→DeepGEMM). 분류(3+1+1 따름정리): **native lib/커널 = 빌드-바깥** → upstream-version-watch `build_patches/`(patch.py ✗ — 몽키패치로 native 설치 불가) · **Python 코드불일치 = `<model>_patch.py`**. 빌드-바깥은 recipe-explorer 발견·핸드오프만.",
         ));
     }
-    checks.push(check(vec![
-        ("name", PyValue::str("special_deps")),
-        (
-            "verdict",
-            PyValue::str(if any_flagged { "WARN" } else { "INFO" }),
-        ),
-        ("flagged", PyValue::List(flagged)),
-    ]));
 
-    // 3-5. context, architecture, reasoning
-    let mpe = cfg_map
-        .get("max_position_embeddings")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    let card_ctx = if mentions_one_million(&card) {
-        PyValue::str("1M")
-    } else {
-        PyValue::None
-    };
-    checks.push(check(vec![
-        ("name", PyValue::str("context")),
-        ("config_max_position_embeddings", mpe),
-        ("card", card_ctx),
-        ("verdict", PyValue::str("INFO")),
-    ]));
+    let million_context = mentions_one_million(&card);
     let card_lower = lower(&card);
-    let mut card_keywords: Vec<PyStr> = Vec::new();
-    for keyword in [
-        "MoE",
-        "Mixture-of-Experts",
-        "Sparse Attention",
-        "Multi-head Latent",
-        "MTP",
-        "Multi-Token",
-    ] {
-        if !card.is_empty() && contains_text(&card_lower, &lower(&s(keyword))) {
-            card_keywords.push(s(keyword));
-        }
+    let arch_keywords = sorted_texts(
+        [
+            "MoE",
+            "Mixture-of-Experts",
+            "Sparse Attention",
+            "Multi-head Latent",
+            "MTP",
+            "Multi-Token",
+        ]
+        .into_iter()
+        .filter(|keyword| !card.is_empty() && contains_text(&card_lower, &lower(&s(keyword))))
+        .map(s)
+        .collect(),
+    );
+    let reasoning = !card.is_empty() && mentions_reasoning(&card);
+    if reasoning {
+        recommendations.push(s("reasoning 모델 — 스모크 max_tokens 충분히(finish_reason=stop) · reasoning-parser 검토."));
     }
-    checks.push(check(vec![
-        ("name", PyValue::str("arch")),
-        (
-            "config",
-            cfg_map
-                .get("architectures")
-                .cloned()
-                .unwrap_or(PyValue::None),
-        ),
-        (
-            "model_type",
-            cfg_map.get("model_type").cloned().unwrap_or(PyValue::None),
-        ),
-        (
-            "card_keywords",
-            PyValue::List(
-                sorted_texts(card_keywords)
-                    .into_iter()
-                    .map(PyValue::Str)
-                    .collect(),
-            ),
-        ),
-        ("verdict", PyValue::str("INFO")),
-    ]));
-    let is_reasoning = !card.is_empty() && mentions_reasoning(&card);
-    if is_reasoning {
-        recs.push(PyValue::str("reasoning 모델 — 스모크 max_tokens 충분히(finish_reason=stop) · reasoning-parser 검토."));
-    }
-    checks.push(check(vec![
-        ("name", PyValue::str("reasoning")),
-        ("verdict", PyValue::str("INFO")),
-        ("is_reasoning", flag(is_reasoning)),
-    ]));
+    let external = external_check()?;
+    recommendations.extend(external.recommendation());
 
-    // 6. external VRAM double check
-    if hf_repo_id.is_truthy() {
-        let extv: PyDict = if !matches!(local_parse_error.peel(), PyValue::None) {
-            let mut dict = PyDict::new();
-            dict.set("verdict", PyValue::str("MISMATCH"));
-            dict.set("mode", PyValue::str("managed-doublecheck"));
-            dict.set("repo_id", hf_repo_id.clone());
-            dict.set("local_num_params", PyValue::None);
-            dict.set("external_total", PyValue::None);
-            dict.set("reason", PyValue::str("local_parse_failed"));
-            dict.set("note", local_parse_error.clone());
-            dict
-        } else {
-            crosscheck_external_vram(local_num_params, hf_repo_id, &PyValue::Float(0.05), fetch)?
-        };
-        // `{"name": ..., "verdict": ev_verdict, **extv}`: extv's own keys, `verdict` included, replace the earlier ones.
-        let mut merged = PyDict::new();
-        merged.set("name", PyValue::str("external_vram"));
-        merged.set("verdict", PyValue::None);
-        for (key, value) in extv.iter() {
-            merged.insert(key.clone(), value.clone());
+    Ok(CrosscheckReport {
+        model,
+        config,
+        readme: card_path.is_some(),
+        inference_requirements,
+        dtype_scan,
+        mxfp4,
+        layout_error,
+        precision,
+        flagged,
+        million_context,
+        arch_keywords,
+        reasoning,
+        external,
+        recommendations,
+    })
+}
+
+fn check_precision(
+    config: PyStr,
+    card: CardPrecision,
+    scan: Option<&DtypeScan>,
+    has_quant: bool,
+    has_mxfp4: bool,
+) -> PrecisionCheck {
+    let mut result = PrecisionCheck {
+        config,
+        card,
+        verdict: Verdict::Info,
+        note: PyStr::default(),
+    };
+    let Some(scan) = scan else { return result };
+    let row = result.card.table_row.as_ref();
+    let mixed_note = result.card.mixed_note.as_ref();
+    let card_says_mixed = mixed_note.is_some() || row.is_some_and(|text| contains(text, "+"));
+    let config = &result.config;
+    let coarse_single = (!contains(config, "/") && {
+        let lowered = lower(config);
+        ["fp8", "fp16", "bf16"]
+            .iter()
+            .any(|name| lowered.equals(name))
+    }) || (has_quant && !contains(config, "+"));
+    let classes = PyStr::new(&scan.classes_value().repr());
+    result.note = if scan.is_mixed() && coarse_single && !has_mxfp4 {
+        result.verdict = Verdict::Mismatch;
+        let mut message = Message::new()
+            .lit("config quant='")
+            .text(config)
+            .lit("'(coarse) 가 실제 혼합정밀도를 과소표기. 실측 dtype classes=")
+            .text(&classes);
+        if scan.fourbit_experts {
+            message = message.lit("; experts=4bit");
         }
-        let extv_value = PyValue::Dict(extv.clone());
-        checks.push(PyValue::Dict(merged));
-        if py_eq(
-            &dict_get_value(&extv_value, "reason")?,
-            &PyValue::str("local_parse_failed"),
-        ) {
-            recs.push(PyValue::str(
-                "로컬 파라미터 관측 실패를 먼저 해소한다(외부 사전추정으로 대체하지 않음).",
-            ));
-        } else if py_eq(&item_of(&extv_value, "verdict")?, &PyValue::str("MISMATCH")) {
-            recs.push(PyValue::Str(
-                Message::new()
-                    .lit("외부(HF API) 파라미터 총계와 로컬 실측 불일치(")
-                    .val(&dict_get_value(&extv_value, "note")?)
-                    .lit(") — 로컬 safetensors 파일이 손상/변형됐을 가능성. 재검증 필요.")
-                    .done(),
-            ));
+        if let Some(shown) = row.or(mixed_note) {
+            message = message.lit("; 카드='").text(shown).lit("'");
         }
+        message.done()
+    } else if card_says_mixed && !scan.is_mixed() {
+        result.verdict = Verdict::Mismatch;
+        Message::new()
+            .lit("카드는 혼합정밀도('")
+            .text(&row.cloned().unwrap_or_else(|| s("None")))
+            .lit("') 인데 실측 dtype 단일(")
+            .text(&classes)
+            .lit(") — 다운로드본 변형 의심.")
+            .done()
     } else {
-        checks.push(check(vec![
-            ("name", PyValue::str("external_vram")),
-            ("verdict", PyValue::str("INFO")),
-            (
-                "reason",
-                PyValue::str("hf_repo_id 미지정 — 외부 이중검증 스킵"),
-            ),
-        ]));
-    }
+        let mut message = Message::new()
+            .lit("config='")
+            .text(config)
+            .lit("' · 실측=")
+            .text(&classes)
+            .lit(" · 카드='")
+            .val(&result.card_value())
+            .lit("'");
+        if has_mxfp4 {
+            message = message
+                .lit("; 검증된 MXFP4 packed weights + 비패킹 부동소수 텐서(설명 가능한 혼합 저장)");
+        }
+        message.done()
+    };
+    result
+}
 
-    let verdict_of = |entry: &PyValue| dict_get_value(entry, "verdict").unwrap_or(PyValue::None);
-    let mismatches = checks
+fn flag_dependencies(deps: Vec<InferenceDependency>, card: &PyStr) -> Vec<FlaggedDependency> {
+    let mentioned: Vec<_> = KNOWN_SPECIAL_DEPS
         .iter()
-        .filter(|entry| matches!(verdict_of(entry).peel(), PyValue::Str(text) if text.equals("MISMATCH")))
-        .count();
-    let warned = checks
-        .iter()
-        .any(|entry| matches!(verdict_of(entry).peel(), PyValue::Str(text) if text.equals("WARN")));
-    let mut sources = PyDict::new();
-    sources.set("config.json", PyValue::Bool(true));
-    sources.set("README.md", flag(card_path.is_some()));
-    sources.set(
-        "inference_requirements",
-        flag(deps.iter().any(|dep| {
-            matches!(dict_get_value(dep, "src"), Ok(PyValue::Str(src)) if starts_with(&src, &s("inference")))
-        })),
+        .copied()
+        .filter(|(keyword, _)| {
+            !card.is_empty()
+                && mentions_word(card, keyword)
+                && !deps.iter().any(|dep| dep.package.equals(keyword))
+        })
+        .collect();
+    let mut flagged: Vec<_> = deps
+        .into_iter()
+        .filter_map(|dependency| {
+            let &(_, why) = KNOWN_SPECIAL_DEPS
+                .iter()
+                .find(|(name, _)| dependency.package.equals(name))?;
+            Some(FlaggedDependency { dependency, why })
+        })
+        .collect();
+    flagged.extend(
+        mentioned
+            .into_iter()
+            .map(|(keyword, why)| FlaggedDependency {
+                dependency: InferenceDependency {
+                    package: s(keyword),
+                    spec: s("(README 언급)"),
+                    source: "README.md",
+                },
+                why,
+            }),
     );
-    sources.set("safetensors_headers", flag(present));
-    let mut out = PyDict::new();
-    out.set("model", PyValue::Str(name));
-    out.set("model_dir", model_dir.clone());
-    out.set("sources_read", PyValue::Dict(sources));
-    out.set("dtype_scan", dt);
-    out.set("checks", PyValue::List(checks));
-    out.set("recommendations", PyValue::List(recs));
-    out.set(
-        "verdict",
-        PyValue::str(if mismatches > 0 {
-            "MISMATCH"
-        } else if warned {
-            "WARN"
-        } else {
-            "OK"
-        }),
-    );
-    out.set("n_mismatch", PyValue::int(BigInt::from(mismatches)));
-    Ok(out)
+    flagged
+}
+
+fn human_heading(model: &PyStr, verdict: &PyStr) -> PyStr {
+    Message::new()
+        .lit("# 모델카드 교차검증: ")
+        .text(model)
+        .lit("  → ")
+        .text(verdict)
+        .done()
+}
+
+fn human_check(mark: &str, label: &str) -> Message {
+    Message::new().lit("  ").lit(mark).lit(" ").lit(label)
+}
+
+fn human_dependency(package: &PyStr, spec: &PyStr, source: &PyStr, why: &PyStr) -> PyStr {
+    human_check(Verdict::Warn.mark(), "special-dep: ")
+        .text(package)
+        .lit(" (")
+        .text(spec)
+        .lit(", ")
+        .text(source)
+        .lit(") — ")
+        .text(why)
+        .done()
+}
+
+fn append_recommendations(lines: &mut Vec<PyStr>, recommendations: impl Iterator<Item = PyStr>) {
+    let mut recommendations = recommendations.peekable();
+    if recommendations.peek().is_some() {
+        lines.push(s("  권고:"));
+    }
+    lines.extend(recommendations.map(|note| Message::new().lit("   → ").text(&note).done()));
+}
+
+fn join_human_lines(lines: Vec<PyStr>) -> PyStr {
+    let mut out = PyStr::default();
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            out.push_str("\n");
+        }
+        out.push_py(line);
+    }
+    out
 }
 
 /// `_human(r)`: the report as text.
 pub fn human(report: &PyValue) -> Res<PyStr> {
-    let mut lines: Vec<PyStr> = Vec::new();
-    lines.push(
-        Message::new()
-            .lit("# 모델카드 교차검증: ")
-            .val(&item_of(report, "model")?)
-            .lit("  → ")
-            .val(&item_of(report, "verdict")?)
-            .done(),
-    );
+    let mut lines = vec![human_heading(
+        &item_of(report, "model")?.display_text(),
+        &item_of(report, "verdict")?.display_text(),
+    )];
     let sources = item_of(report, "sources_read")?;
     let PyValue::Dict(sources) = sources.peel() else {
         return Err(attribute_error(&sources, "items"));
@@ -1394,19 +1943,17 @@ pub fn human(report: &PyValue) -> Res<PyStr> {
         let verdict = dict_get_value(&entry, "verdict")?;
         ensure_hashable(&verdict)?;
         let mark = match verdict.peel() {
-            PyValue::Str(text) if text.equals("OK") => "✅",
-            PyValue::Str(text) if text.equals("MISMATCH") => "🔴",
-            PyValue::Str(text) if text.equals("WARN") => "⚠\u{fe0f}",
-            _ => "·",
-        };
+            PyValue::Str(text) if text.equals("OK") => Verdict::Ok,
+            PyValue::Str(text) if text.equals("MISMATCH") => Verdict::Mismatch,
+            PyValue::Str(text) if text.equals("WARN") => Verdict::Warn,
+            _ => Verdict::Info,
+        }
+        .mark();
         let name = item_of(&entry, "name")?;
         let name_is = |text: &str| matches!(name.peel(), PyValue::Str(own) if own.equals(text));
         if name_is("precision") {
             lines.push(
-                Message::new()
-                    .lit("  ")
-                    .lit(mark)
-                    .lit(" precision: config=")
+                human_check(mark, "precision: config=")
                     .val(&item_of(&entry, "config")?)
                     .lit(" | 실측=")
                     .val(&item_of(&entry, "dtype_evidence")?)
@@ -1424,10 +1971,7 @@ pub fn human(report: &PyValue) -> Res<PyStr> {
             }
         } else if name_is("mxfp4_layout") {
             lines.push(
-                Message::new()
-                    .lit("  ")
-                    .lit(mark)
-                    .lit(" mxfp4_layout: ")
+                human_check(mark, "mxfp4_layout: ")
                     .val(&item_of(&entry, "reason")?)
                     .done(),
             );
@@ -1435,18 +1979,12 @@ pub fn human(report: &PyValue) -> Res<PyStr> {
             let flagged = item_of(&entry, "flagged")?;
             if flagged.is_truthy() {
                 for dep in crate::pyexpr::items_of(&flagged)? {
-                    lines.push(
-                        Message::new()
-                            .lit("  ⚠\u{fe0f} special-dep: ")
-                            .val(&item_of(&dep, "pkg")?)
-                            .lit(" (")
-                            .val(&item_of(&dep, "spec")?)
-                            .lit(", ")
-                            .val(&item_of(&dep, "src")?)
-                            .lit(") — ")
-                            .val(&item_of(&dep, "why")?)
-                            .done(),
-                    );
+                    lines.push(human_dependency(
+                        &item_of(&dep, "pkg")?.display_text(),
+                        &item_of(&dep, "spec")?.display_text(),
+                        &item_of(&dep, "src")?.display_text(),
+                        &item_of(&dep, "why")?.display_text(),
+                    ));
                 }
             } else {
                 lines.push(s("  · special-deps: 없음"));
@@ -1501,14 +2039,7 @@ pub fn human(report: &PyValue) -> Res<PyStr> {
                     Some(note) => note.clone(),
                     None => entry.clone(),
                 };
-                lines.push(
-                    Message::new()
-                        .lit("  ")
-                        .lit(mark)
-                        .lit(" external_vram: ")
-                        .val(&shown)
-                        .done(),
-                );
+                lines.push(human_check(mark, "external_vram: ").val(&shown).done());
             }
         }
     }
@@ -1519,14 +2050,7 @@ pub fn human(report: &PyValue) -> Res<PyStr> {
             lines.push(Message::new().lit("   → ").val(&recommendation).done());
         }
     }
-    let mut out = PyStr::default();
-    for (index, line) in lines.iter().enumerate() {
-        if index > 0 {
-            out.push_str("\n");
-        }
-        out.push_py(line);
-    }
-    Ok(out)
+    Ok(join_human_lines(lines))
 }
 
 /// `str.endswith` convenience for callers outside this module.

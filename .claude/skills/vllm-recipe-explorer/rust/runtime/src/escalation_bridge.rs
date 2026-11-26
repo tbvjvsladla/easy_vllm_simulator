@@ -91,6 +91,34 @@ struct Finished {
     stderr: PyStr,
 }
 
+enum ClassifierRequest<'a> {
+    Constants,
+    Evaluate { operation: &'a str, line: &'a str },
+}
+
+impl ClassifierRequest<'_> {
+    fn command(&self) -> &'static str {
+        match self {
+            Self::Constants => "constants",
+            Self::Evaluate { .. } => "evaluate-jsonl",
+        }
+    }
+
+    fn operation(&self) -> &str {
+        match self {
+            Self::Constants => self.command(),
+            Self::Evaluate { operation, .. } => operation,
+        }
+    }
+
+    fn input(&self) -> Option<&str> {
+        match self {
+            Self::Constants => None,
+            Self::Evaluate { line, .. } => Some(line),
+        }
+    }
+}
+
 /// The canonical classifier, reached through its launcher.
 pub struct Bridge {
     asset: PyStr,
@@ -177,38 +205,29 @@ impl Bridge {
         }
     }
 
-    /// `bash <launcher> <argv>` with the payload as standard input (standard input is inherited without one).
+    /// `bash <launcher> <command>`, with a request line on stdin for evaluate-jsonl.
     fn run(
         &mut self,
         launcher: &PyStr,
-        argv: &[&str],
-        payload: Option<&str>,
+        request: ClassifierRequest<'_>,
     ) -> Result<Finished, Raised> {
-        let operation = payload
-            .and_then(|text| loads_str(&PyStr::new(text.lines().next().unwrap_or(""))).ok())
-            .and_then(|request| match request {
-                PyValue::Dict(map) => map.get("operation").cloned(),
-                _ => None,
-            })
-            .and_then(|value| match value {
-                PyValue::Str(text) => text.to_utf8(),
-                _ => None,
-            })
-            .unwrap_or_else(|| argv.first().copied().unwrap_or("").to_string());
+        let operation = request.operation();
+        let subcommand = request.command();
+        let payload = request.input();
         let index = usize::try_from(self.runs).unwrap_or(usize::MAX);
         self.runs += 1;
         self.note(
             "rpc",
             vec![
                 ("index", PyValue::int(index)),
-                ("operation", PyValue::str(&operation)),
+                ("operation", PyValue::str(operation)),
             ],
         );
         let launcher_bytes = launcher.to_surrogateescape_bytes().unwrap_or_default();
         let mut command = Command::new("bash");
         command
             .arg(std::ffi::OsStr::from_bytes(&launcher_bytes))
-            .args(argv)
+            .arg(subcommand)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         command.stdin(if payload.is_some() {
@@ -245,12 +264,15 @@ impl Bridge {
         };
         let (stdout, stderr) = (decode(&output.stdout)?, decode(&output.stderr)?);
         if self.recording {
-            let mut argv_row = vec![PyValue::str("bash"), PyValue::Str(launcher.clone())];
-            argv_row.extend(argv.iter().map(|part| PyValue::str(part)));
+            let argv_row = vec![
+                PyValue::str("bash"),
+                PyValue::Str(launcher.clone()),
+                PyValue::str(subcommand),
+            ];
             let mut row = PyDict::new();
             row.set("index", PyValue::int(index));
             row.set("argv", PyValue::List(argv_row));
-            row.set("operation", PyValue::str(&operation));
+            row.set("operation", PyValue::str(operation));
             row.set("input", payload.map_or(PyValue::None, PyValue::str));
             row.set("exit_code", PyValue::int(code));
             row.set("stdout", PyValue::Str(stdout.clone()));
@@ -278,10 +300,9 @@ impl Bridge {
     fn transport(
         &mut self,
         launcher: &PyStr,
-        argv: &[&str],
-        payload: Option<&str>,
+        request: ClassifierRequest<'_>,
     ) -> Result<PyStr, Raised> {
-        let finished = self.run(launcher, argv, payload)?;
+        let finished = self.run(launcher, request)?;
         if finished.code != 0 || !finished.stderr.is_empty() {
             let mut message = PyStr::new(&format!(
                 "classifier native transport failed ({}): ",
@@ -321,7 +342,13 @@ impl Bridge {
             .map_err(|error| Raised::from(Failure::new(error.python_type(), &error.to_string())))?
             + "\n";
         let launcher = launcher_of(&self.asset);
-        let stdout = self.transport(&launcher, &["evaluate-jsonl"], Some(&payload))?;
+        let stdout = self.transport(
+            &launcher,
+            ClassifierRequest::Evaluate {
+                operation,
+                line: &payload,
+            },
+        )?;
         let lines = splitlines(&stdout);
         if lines.len() != 1 {
             return Err(Raised::plain(
@@ -478,7 +505,7 @@ impl Bridge {
         let wrapped = |cause: Raised| {
             Raised::new("ImportError", "builtins", cause.message.clone()).from_cause(cause)
         };
-        let stdout = match self.transport(&launcher, &["constants"], None) {
+        let stdout = match self.transport(&launcher, ClassifierRequest::Constants) {
             Ok(stdout) => stdout,
             // `except (RuntimeError, ValueError, KeyError, TypeError)`: the import fails with the cause kept.
             Err(raised)

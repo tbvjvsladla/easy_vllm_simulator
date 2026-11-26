@@ -14,7 +14,9 @@ use crate::cli::{emit, Run};
 use crate::cliparse::{
     format_usage, parse as parse_arguments, terminal_width, Kind, Opt, Outcome, Spec, Value,
 };
-use crate::escalation::{judge, Dependency, Raised, Vocabulary};
+use crate::escalation::{
+    judge, judge_legacy, judge_names, Dependency, Judgment, Raised, Vocabulary,
+};
 use crate::escalation_bridge::Bridge;
 use crate::memory::open_text_file;
 use crate::memory_cli::{print_to_stream, split_usage, write_real_stderr};
@@ -176,6 +178,15 @@ pub fn execute(
     args: &[PyStr],
     columns: Option<&str>,
 ) -> Result<Exit, Raised> {
+    execute_with(host, Some(vocabulary), args, columns)
+}
+
+fn execute_with(
+    host: &mut dyn CliHost,
+    vocabulary: Option<&Vocabulary>,
+    args: &[PyStr],
+    columns: Option<&str>,
+) -> Result<Exit, Raised> {
     let parser = spec();
     let values = match parse_arguments(&parser, args, columns) {
         Outcome::Values(values) => values,
@@ -201,14 +212,13 @@ pub fn execute(
         context: None,
     };
     if values.contains_key("self_test") {
-        return self_test(host, vocabulary).map(done);
+        return match vocabulary {
+            Some(vocabulary) => self_test(host, vocabulary),
+            None => self_test(host, &Vocabulary::canonical()),
+        }
+        .map(done);
     }
-    let symptoms = PyValue::List(
-        texts(&values, "symptom")
-            .into_iter()
-            .map(PyValue::Str)
-            .collect(),
-    );
+    let symptoms = texts(&values, "symptom");
     let events = texts(&values, "events");
     let (started, ended) = (text(&values, "started_utc"), text(&values, "ended_utc"));
     let tolerance = match values.get("tolerance_s") {
@@ -216,7 +226,7 @@ pub fn execute(
         _ => BigInt::from(0),
     };
     let mut hits = PyValue::List(Vec::new());
-    let mut scanned = PyValue::str("none");
+    let mut scanned = PyStr::new("none");
     if !events.is_empty() {
         if started.is_empty() || ended.is_empty() {
             host.print_stderr(&failure(
@@ -264,12 +274,33 @@ pub fn execute(
             }
             names.push_py(path);
         }
-        scanned = PyValue::Str(names);
+        scanned = names;
     }
-    let out = judge(host, vocabulary, &symptoms, &hits, &scanned)?;
-    let holds = matches!(out.get("predicate_1"), Some(PyValue::Bool(true)));
-    if values.contains_key("json") {
-        let shown = PyValue::Dict(out)
+    let json = values.contains_key("json");
+    let status = match vocabulary {
+        Some(vocabulary) => {
+            let symptoms = PyValue::List(symptoms.into_iter().map(PyValue::Str).collect());
+            let report = judge_legacy(host, vocabulary, &symptoms, &hits)?;
+            present(host, report, scanned, |value| value, json)?
+        }
+        None => {
+            let report = judge_names(host, symptoms, hits)?;
+            present(host, report, scanned, PyValue::Str, json)?
+        }
+    };
+    Ok(done(status))
+}
+
+fn present<Symptom>(
+    host: &mut dyn CliHost,
+    report: Judgment<Symptom>,
+    source: PyStr,
+    encode: impl Fn(Symptom) -> PyValue,
+    json: bool,
+) -> Result<i32, Raised> {
+    let holds = report.holds();
+    if json {
+        let shown = PyValue::Dict(report.into_wire(PyValue::Str(source), encode))
             .dumps_pretty()
             .map_err(|error| Raised::from(Failure::new(error.python_type(), &error.to_string())))?;
         host.print_stdout(&shown);
@@ -278,15 +309,13 @@ pub fn execute(
             "[escalation] 술어 ① = {}",
             if holds { "충족" } else { "미충족" }
         )));
-        if let Some(PyValue::List(reasons)) = out.get("reasons") {
-            for reason in reasons {
-                let mut line = PyStr::new("  - ");
-                line.push_py(&reason.display_text());
-                host.print_stdout(&line);
-            }
+        for reason in report.reasons {
+            let mut line = PyStr::new("  - ");
+            line.push_py(&reason);
+            host.print_stdout(&line);
         }
     }
-    Ok(done(i32::from(!holds)))
+    Ok(i32::from(!holds))
 }
 
 fn is_os_error(class: &str) -> bool {
@@ -476,7 +505,16 @@ pub fn run(
     args: &[PyStr],
     columns: Option<&str>,
 ) -> i32 {
-    match execute(host, vocabulary, args, columns) {
+    run_with(host, Some(vocabulary), args, columns)
+}
+
+fn run_with(
+    host: &mut dyn CliHost,
+    vocabulary: Option<&Vocabulary>,
+    args: &[PyStr],
+    columns: Option<&str>,
+) -> i32 {
+    match execute_with(host, vocabulary, args, columns) {
         Ok(exit) => exit.status,
         Err(raised) => {
             let report = if raised.class == "SystemExit" {
@@ -591,7 +629,7 @@ impl CliHost for ProcessHost {
 /// standard output that cannot be written changes it, as it does in Python).
 pub fn run_process(skill_root: &PyStr, args: &[PyStr], columns: Option<&str>) -> i32 {
     let mut host = ProcessHost::new(Bridge::installed(skill_root));
-    let status = run(&mut host, &Vocabulary::canonical(), args, columns);
+    let status = run_with(&mut host, None, args, columns);
     let run: Run = host.streams.finish(status);
     emit(&run)
 }

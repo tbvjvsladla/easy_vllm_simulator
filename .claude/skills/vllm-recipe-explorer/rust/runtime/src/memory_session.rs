@@ -27,14 +27,16 @@
 //! further machine operation, and the service ends with the `aborted` record (`reason`: `abort`, `eof`, `malformed_ack`, or
 //! `write` when the event could not be delivered). The service ends after the final record in every case.
 
-use crate::memory::{DropSystem, Host, LogChoice, MeminfoSource, Provider};
-use crate::memory_api::{parse_request, record, Environment, Machine};
+use crate::memory::{gate, gate_for_system, DropSystem, Host, LogChoice, MeminfoSource, Provider};
+use crate::memory_api::{parse_request, record, Environment, GateCall, Machine};
+use crate::memory_system::System;
 use crate::model_api::encode;
 use crate::pyexpr::Res;
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pyjson::loads_text;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use num_bigint::BigInt;
 use std::io::{BufRead, Write};
 
 /// The failure class that carries a stop request through the gate; it is never a Python exception.
@@ -73,8 +75,8 @@ impl<M: Machine> Session<'_, M> {
             Ok(_) => {}
         }
         match acknowledgement(&PyStr::from_surrogateescape(&reply), sequence) {
-            Some(true) => Ok(()),
-            Some(false) => Err(aborted("abort")),
+            Some(Acknowledgement::Continue) => Ok(()),
+            Some(Acknowledgement::Abort) => Err(aborted("abort")),
             None => Err(aborted("malformed_ack")),
         }
     }
@@ -86,9 +88,13 @@ impl<M: Machine> Session<'_, M> {
     }
 }
 
-/// `Some(true)` for `continue`, `Some(false)` for `abort`, `None` for anything that is not exactly the acknowledgement of
-/// event `sequence`.
-fn acknowledgement(line: &PyStr, sequence: u64) -> Option<bool> {
+enum Acknowledgement {
+    Continue,
+    Abort,
+}
+
+/// Only accepts an acknowledgement for the emitted sequence.
+fn acknowledgement(line: &PyStr, sequence: u64) -> Option<Acknowledgement> {
     let PyValue::Dict(members) = loads_text(line).ok()? else {
         return None;
     };
@@ -98,8 +104,12 @@ fn acknowledgement(line: &PyStr, sequence: u64) -> Option<bool> {
     let numbered =
         matches!(members.get("ack"), Some(PyValue::Int(number)) if *number == sequence.into());
     match members.get("action") {
-        Some(PyValue::Str(action)) if numbered && action.equals("continue") => Some(true),
-        Some(PyValue::Str(action)) if numbered && action.equals("abort") => Some(false),
+        Some(PyValue::Str(action)) if numbered && action.equals("continue") => {
+            Some(Acknowledgement::Continue)
+        }
+        Some(PyValue::Str(action)) if numbered && action.equals("abort") => {
+            Some(Acknowledgement::Abort)
+        }
         _ => None,
     }
 }
@@ -111,6 +121,10 @@ impl<M: Machine> Provider for Session<'_, M> {
 
     fn try_drop_caches(&mut self) -> Res<bool> {
         self.machine.try_drop_caches()
+    }
+
+    fn available_mib(&mut self) -> Res<Option<BigInt>> {
+        self.machine.available_mib()
     }
 }
 
@@ -171,6 +185,20 @@ pub fn serve<M: Machine>(
     input: &mut dyn BufRead,
     output: &mut dyn Write,
 ) -> std::io::Result<()> {
+    serve_with(machine, input, output, gate)
+}
+
+/// Serves the installed gate session using the system memory provider.
+pub fn serve_system(input: &mut dyn BufRead, output: &mut dyn Write) -> std::io::Result<()> {
+    serve_with(&mut System::new(), input, output, gate_for_system)
+}
+
+fn serve_with<M: Machine>(
+    machine: &mut M,
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
+    run_gate: GateCall,
+) -> std::io::Result<()> {
     let mut first = Vec::new();
     let request = match input.read_until(b'\n', &mut first)? {
         0 => Err(record(
@@ -199,7 +227,13 @@ pub fn serve<M: Machine>(
                 "the session serves preload_ram_gate.gate only",
             ));
         }
-        function.call(&mut request.args, &mut request.kwargs, &mut session, log)
+        function.call_with(
+            &mut request.args,
+            &mut request.kwargs,
+            &mut session,
+            log,
+            run_gate,
+        )
     });
     let sequence = session.sequence;
     let row = match outcome {

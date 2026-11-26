@@ -9,6 +9,7 @@
 //! Time comes from a [`Clock`]: the process's local clock in production (`datetime.now().isoformat()`), or one fixed text a
 //! caller supplies for one call (the functional fixture of the API; nothing global is changed).
 
+use crate::model_dyn::{json_text, json_truthy};
 use crate::model_files::{fspath, os_failure};
 use crate::pyexpr::Res;
 use crate::recipe_set::{makedirs, split_path, write_text};
@@ -16,6 +17,7 @@ use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pydyn::{dict_key, iterate};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{Map, Value};
 use std::os::unix::ffi::OsStrExt;
 
 /// The fields the generation step estimates (`ESTIMATED_FIELDS`).
@@ -217,7 +219,10 @@ pub fn dict_of(record: &PyValue) -> Res<PyDict> {
 /// `_normalize(record)`: a copy with the timestamps filled in when empty and the reserved fields present. The clock is read
 /// once, after the record was copied, whether or not it is needed.
 pub fn normalize(record: &PyValue, clock: &Clock) -> Res<PyDict> {
-    let mut out = dict_of(record)?;
+    Ok(normalize_dict(dict_of(record)?, clock))
+}
+
+fn normalize_dict(mut out: PyDict, clock: &Clock) -> PyDict {
     let now = PyValue::Str(clock.now_iso());
     if !out.get("timestamp").is_some_and(PyValue::is_truthy) {
         out.set("timestamp", now);
@@ -237,7 +242,7 @@ pub fn normalize(record: &PyValue, clock: &Clock) -> Res<PyDict> {
             out.set(key, PyValue::None);
         }
     }
-    Ok(out)
+    out
 }
 
 /// `os.getcwd()`.
@@ -288,7 +293,10 @@ pub fn normpath(path: &PyStr) -> PyStr {
 
 /// `os.path.abspath(path)` for a path of any type (a non-path is the `TypeError` of `os.fspath`).
 pub fn abspath(path: &PyValue) -> Res<PyStr> {
-    let text = fspath(path, false)?;
+    absolute_text(fspath(path, false)?)
+}
+
+pub(crate) fn absolute_text(text: &PyStr) -> Res<PyStr> {
     if text.code_points().first() == Some(&u32::from('/')) {
         return Ok(normpath(text));
     }
@@ -313,11 +321,56 @@ pub fn dirname(path: &PyStr) -> PyStr {
 /// UTF-8). The result is the `path` that was given.
 pub fn append(record: &PyValue, path: &PyValue, clock: &Clock) -> Res<PyValue> {
     let normalized = normalize(record, clock)?;
-    let log_dir = dirname(&abspath(path)?);
+    append_line(fspath(path, false)?, || PyValue::Dict(normalized))?;
+    Ok(path.clone())
+}
+
+pub(crate) fn append_input(record: PyValue, path: &PyStr, clock: &Clock) -> Res<()> {
+    let was_dict = matches!(record.peel(), PyValue::Dict(_));
+    let fields = match record {
+        PyValue::Dict(fields) => fields,
+        other => dict_of(&other)?,
+    };
+    let record = PyValue::Dict(fields);
+    // Dict pairs also accept non-string keys and exact values beyond native
+    // JSON. Keep their original writer when the conversion is lossy.
+    if was_dict || !matches!(clock, Clock::Fixed(text) if text.to_utf8().is_none()) {
+        if let Ok(Value::Object(fields)) = Value::try_from(&record) {
+            return append_record(fields, path, clock);
+        }
+    }
+    let PyValue::Dict(fields) = record else {
+        unreachable!("dict_of returns a dictionary");
+    };
+    append_exact(fields, path, clock)
+}
+
+pub(crate) fn append_exact(fields: PyDict, path: &PyStr, clock: &Clock) -> Res<()> {
+    let normalized = normalize_dict(fields, clock);
+    append_line(path, || PyValue::Dict(normalized))
+}
+
+/// Normalize a production record and append it in the established JSONL layout.
+pub fn append_record(mut record: Map<String, Value>, path: &PyStr, clock: &Clock) -> Res<()> {
+    let now = clock.now_iso();
+    if !record.get("timestamp").is_some_and(json_truthy) {
+        record.insert("timestamp".into(), Value::String(json_text(&now)?));
+    }
+    if !record.get("selection_timestamp").is_some_and(json_truthy) {
+        record.insert("selection_timestamp".into(), record["timestamp"].clone());
+    }
+    for key in NULLABLE_FIELDS {
+        record.entry(key).or_insert(Value::Null);
+    }
+    append_line(path, || PyValue::from(Value::Object(record)))
+}
+
+fn append_line(path: &PyStr, wire_value: impl FnOnce() -> PyValue) -> Res<()> {
+    let log_dir = dirname(&absolute_text(path)?);
     if !log_dir.is_empty() {
         makedirs(&log_dir)?;
     }
-    let mut line = PyValue::Dict(normalized).dumps_unicode().map_err(|error| {
+    let mut line = wire_value().dumps_unicode().map_err(|error| {
         let text = error.to_string();
         let prefix = format!("{}: ", error.python_type());
         Failure::new(
@@ -326,8 +379,6 @@ pub fn append(record: &PyValue, path: &PyValue, clock: &Clock) -> Res<PyValue> {
         )
     })?;
     line.push_str("\n");
-    // `open(path, "a")` takes the path as given (a `str`; any other type is refused above by `abspath`).
-    let target = fspath(path, false)?;
-    write_text(target, &line, true)?;
-    Ok(path.clone())
+    // The absolute path is used for mkdir. The append opens the original path.
+    write_text(path, &line, true)
 }

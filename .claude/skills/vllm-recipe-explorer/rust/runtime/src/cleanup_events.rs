@@ -17,7 +17,29 @@ use crate::transform_cli::Console;
 use agent_runtime_support::pyjson::loads_text_objects;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{self, Value};
 use std::io::{BufRead, Write};
+
+#[derive(Clone, Copy)]
+enum Stream {
+    Stdout,
+    Stderr,
+}
+
+impl Stream {
+    fn write_event(self, sequence: i64, text: &PyStr) -> PyStr {
+        let stream = match self {
+            Self::Stdout => "stdout",
+            Self::Stderr => "stderr",
+        };
+        let mut line = PyStr::new(&format!(
+            "{{\"event\": \"write\", \"sequence\": {sequence}, \"stream\": \"{stream}\", \"text\": "
+        ));
+        text.write_json(&mut line, true);
+        line.push_str("}");
+        line
+    }
+}
 
 /// The console of an event run.
 pub struct EventConsole<'a> {
@@ -49,21 +71,12 @@ impl<'a> EventConsole<'a> {
     }
 
     /// Announces one write and waits for its acknowledgement: `Ok` when the caller's stream took it, the exception it reported otherwise.
-    fn write(&mut self, stream: &str, text: &PyStr) -> Done<()> {
+    fn write(&mut self, stream: Stream, text: &PyStr) -> Done<()> {
         if let Some(why) = self.fatal.clone() {
             return Err(Thrown::plain(Raised::plain("ProtocolError", &why)));
         }
-        let mut event = PyDict::new();
-        event.set("event", PyValue::str("write"));
-        event.set("sequence", PyValue::int(self.sequence));
-        event.set("stream", PyValue::str(stream));
-        event.set("text", PyValue::Str(text.clone()));
-        let line = match PyValue::Dict(event).dumps_ascii() {
-            Ok(line) => line,
-            Err(error) => {
-                return Err(self.abandon(&format!("cannot encode a write event: {error}")))
-            }
-        };
+        let line = stream.write_event(self.sequence, text);
+        let line = line.to_utf8().expect("ASCII write event");
         if let Err(error) = writeln!(self.events, "{line}").and_then(|()| self.events.flush()) {
             return Err(self.abandon(&format!("cannot send a write event: {error}")));
         }
@@ -156,6 +169,17 @@ fn constructor_of(value: &PyValue) -> Result<Ctor, String> {
 /// One acknowledgement line: `Ok(None)` for success, `Ok(Some(error))` for the exception it reports, `Err` for an acknowledgement that
 /// is not valid (the run is abandoned).
 fn parse_ack(raw: &[u8], sequence: i64) -> Result<Option<Box<Thrown>>, String> {
+    if let Ok(Value::Object(ack)) = serde_json::from_slice(raw) {
+        if ack.len() == 3
+            && ack.get("event").and_then(Value::as_str) == Some("write_ack")
+            && ack.get("sequence").and_then(Value::as_i64) == Some(sequence)
+            && ack.get("kind").and_then(Value::as_str) == Some("ok")
+        {
+            return Ok(None);
+        }
+    }
+    // The wire also accepts integer -0 and exception messages or objects with lone surrogates.
+    // Diagnose all other acknowledgements in the original validation order.
     let invalid = |why: &str| format!("invalid acknowledgement: {why}");
     let line = PyStr::from_surrogateescape(raw);
     let PyValue::Dict(ack) = loads_text_objects(&line).map_err(|_| invalid("not JSON"))? else {
@@ -296,11 +320,11 @@ fn bases_of(value: Option<&PyValue>) -> Result<Vec<String>, String> {
 
 impl CleanupConsole for EventConsole<'_> {
     fn out(&mut self, text: &PyStr) -> Done<()> {
-        self.write("stdout", text)
+        self.write(Stream::Stdout, text)
     }
 
     fn err(&mut self, text: &PyStr) -> Done<()> {
-        self.write("stderr", text)
+        self.write(Stream::Stderr, text)
     }
 
     fn take_parser_failure(&mut self) -> Option<Box<Thrown>> {
@@ -310,19 +334,19 @@ impl CleanupConsole for EventConsole<'_> {
 
 impl Console for EventConsole<'_> {
     fn print_stderr(&mut self, text: &PyStr) -> Res<()> {
-        let _ = self.write("stderr", text);
+        let _ = self.write(Stream::Stderr, text);
         Ok(())
     }
 
     fn write_stdout(&mut self, text: &PyStr) {
-        let _ = self.write("stdout", text);
+        let _ = self.write(Stream::Stdout, text);
     }
 
     /// argparse's usage and error writes (`_print_message`): announced one after the other; an `AttributeError` or `OSError` of the caller's
     /// stream is swallowed and the next write follows, any other exception stops the parser at that write.
     fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
         for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
-            let outcome = self.write("stderr", text);
+            let outcome = self.write(Stream::Stderr, text);
             if let Some(failure) = parser_write_failure(outcome) {
                 self.parser_failure = Some(failure);
                 return;
@@ -331,7 +355,7 @@ impl Console for EventConsole<'_> {
     }
 
     fn parser_help(&mut self, help: &PyStr) {
-        let outcome = self.write("stdout", help);
+        let outcome = self.write(Stream::Stdout, help);
         if let Some(failure) = parser_write_failure(outcome) {
             self.parser_failure = Some(failure);
         }

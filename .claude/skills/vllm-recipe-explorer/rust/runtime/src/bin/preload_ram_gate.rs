@@ -1,7 +1,6 @@
 use agent_runtime_support::pystr::PyStr;
 use recipe_runtime::anchor::process_skill_root;
-use recipe_runtime::memory_cli::run_process;
-use recipe_runtime::memory_system::System;
+use recipe_runtime::memory_cli::run_system_process;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
@@ -24,6 +23,6 @@ fn main() -> ExitCode {
     };
     let columns =
         recipe_runtime::cliparse::effective_columns(std::env::var("COLUMNS").ok().as_deref());
-    let status = run_process(&mut System::new(), &skill_root, &args, Some(&columns));
+    let status = run_system_process(&skill_root, &args, Some(&columns));
     ExitCode::from(u8::try_from(status).unwrap_or(1))
 }

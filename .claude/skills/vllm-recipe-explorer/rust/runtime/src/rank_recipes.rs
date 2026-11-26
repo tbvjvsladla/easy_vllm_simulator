@@ -2,107 +2,176 @@
 //! table. Values are the dynamic JSON values the original handled; ordering is a stable sort of the passing results by
 //! (headroom, max_model_len) descending, so equal keys keep their candidate order.
 
-use crate::estimate_vram::estimate;
+use crate::estimate_vram::{
+    estimate_candidate, Candidate, Estimate, EstimateBudget, EstimateLimits, EstimateModel,
+    OFFLINE_QUANT_WARNING,
+};
+use crate::model_files::ModelValue;
 use crate::pyexpr::{big, float_of, get, get_or, int_of, is_none, items_of, mul, object, Res};
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pynumber::format_fixed;
 use agent_runtime_support::pysort::sorted_by_key;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 
-/// `auto_candidates(parsed, tp)`: the deterministic grid (quant set x context lengths x utilizations), ids `r1..rN`.
-/// `tp` is accepted and not used, as in the original.
+/// The deterministic grid. The numeric API accepts an unused TP argument.
 pub fn auto_candidates(parsed: &PyValue, _tp: &PyValue) -> Res<PyValue> {
-    let quant_set: Vec<PyValue> = if get(parsed, "prequantized")?.is_truthy() {
-        vec![get(parsed, "quant_method_native")?]
+    let model = EstimateModel::Report(ModelValue::Legacy(parsed));
+    Ok(PyValue::List(
+        auto_candidates_for(model)?
+            .into_iter()
+            .map(|candidate| PyValue::Dict(candidate.into_record()))
+            .collect(),
+    ))
+}
+
+pub(crate) fn auto_candidates_for(model: EstimateModel<'_>) -> Res<Vec<Candidate>> {
+    let quantizations = if model.prequantized()? {
+        vec![model.native_quant()?]
     } else {
         vec![PyValue::str("none"), PyValue::str("fp8")]
     };
-    let max_position = get(parsed, "max_position_embeddings")?;
-    let max_lens: Vec<BigInt> = if max_position.is_truthy() {
-        let cap = int_of(&max_position)?.min(big(131072));
-        let mut lens = Vec::new();
+    let lengths = if let Some(cap) = model.context_cap()? {
+        let cap = cap.min(big(131072));
+        let mut lengths = Vec::new();
         let mut length = big(4096);
         while length <= cap {
-            lens.push(length.clone());
+            lengths.push(length.clone());
             length *= 2;
         }
-        if lens.is_empty() {
-            lens.push(cap);
+        if lengths.is_empty() {
+            lengths.push(cap);
         }
-        lens
+        lengths
     } else {
         [4096, 8192, 16384, 32768].into_iter().map(big).collect()
     };
     let mut candidates = Vec::new();
-    for quant in &quant_set {
-        for length in &max_lens {
+    for quantization in quantizations {
+        for length in &lengths {
             for gmu in [0.85, 0.90, 0.95] {
                 let number = candidates.len() + 1;
-                candidates.push(PyValue::Dict(object(vec![
-                    ("id", PyValue::str(&format!("r{number}"))),
-                    ("quantization", quant.clone()),
-                    ("max_model_len", PyValue::Int(length.clone())),
-                    ("gpu_memory_utilization", PyValue::Float(gmu)),
-                ])));
+                candidates.push(Candidate {
+                    id: PyValue::str(&format!("r{number}")),
+                    quantization: quantization.clone(),
+                    max_model_len: length.clone(),
+                    gmu,
+                });
             }
         }
     }
-    Ok(PyValue::List(candidates))
+    Ok(candidates)
 }
 
-/// The sort key of a passing result: the tuple `(headroom_gib, max_model_len)` with the original's defaults.
-fn rank_key(result: &PyValue) -> Res<PyValue> {
-    Ok(PyValue::Tuple(vec![
-        get_or(result, "headroom_gib", PyValue::Float(f64::NEG_INFINITY))?,
-        get_or(result, "max_model_len", PyValue::int(0))?,
-    ]))
-}
-
-/// `rank(parsed, candidates, tp, budget_gib, margin, kv_bytes=2)`: estimate every candidate, split by the gate, and
-/// order the passing ones by (headroom desc, max_model_len desc). Result `{ranked, failed, all}`; ids are kept.
+/// Estimate candidates, preserving their order for equal ranking keys.
 pub fn rank(
     parsed: &PyValue,
     candidates: &PyValue,
     tp: &PyValue,
     budget_gib: &PyValue,
     margin: &PyValue,
-    kv_bytes: &PyValue,
+    kv_dtype_bytes: &PyValue,
 ) -> Res<PyValue> {
-    let mut all_results = Vec::new();
-    for candidate in items_of(candidates)? {
-        let result = estimate(parsed, &candidate, tp, budget_gib, margin, kv_bytes)?;
-        all_results.push(result);
+    let candidates = items_of(candidates)?;
+    let model = EstimateModel::Report(ModelValue::Legacy(parsed));
+    let budget = EstimateBudget::NumericApi {
+        tp,
+        budget_gib,
+        margin,
+        kv_dtype_bytes,
+    };
+    let inputs = candidates
+        .iter()
+        .map(|item| Candidate::from_input(ModelValue::Legacy(item)));
+    Ok(PyValue::Dict(
+        rank_candidates(model, inputs, budget)?.to_record(),
+    ))
+}
+
+pub(crate) struct Ranking {
+    all: Vec<Estimate>,
+    passing: Vec<usize>,
+    failed: Vec<usize>,
+}
+
+impl Ranking {
+    pub(crate) fn to_record(&self) -> PyDict {
+        let members = |indices: &[usize]| {
+            PyValue::List(
+                indices
+                    .iter()
+                    .map(|&index| PyValue::Dict(self.all[index].to_record()))
+                    .collect(),
+            )
+        };
+        object(vec![
+            ("ranked", members(&self.passing)),
+            ("failed", members(&self.failed)),
+            (
+                "all",
+                PyValue::List(
+                    self.all
+                        .iter()
+                        .map(|estimate| PyValue::Dict(estimate.to_record()))
+                        .collect(),
+                ),
+            ),
+        ])
     }
-    let passed = |result: &PyValue| get(result, "gate_pass").map(|flag| flag.is_truthy());
-    let mut ranked = Vec::new();
+}
+
+pub(crate) fn rank_candidates(
+    model: EstimateModel<'_>,
+    candidates: impl IntoIterator<Item = Res<Candidate>>,
+    budget: EstimateBudget<'_>,
+) -> Res<Ranking> {
+    let mut all = Vec::new();
+    let mut passing = Vec::new();
     let mut failed = Vec::new();
-    for result in &all_results {
-        if passed(result)? {
-            ranked.push(result.clone());
+    for candidate in candidates {
+        let estimate = estimate_candidate(model, candidate?, budget)?;
+        match &estimate.outcome {
+            Ok(usage) if usage.gate_pass => {
+                passing.push((usage.headroom_gib, all.len()));
+            }
+            _ => failed.push(all.len()),
         }
+        all.push(estimate);
     }
-    for result in &all_results {
-        if !passed(result)? {
-            failed.push(result.clone());
-        }
+    if passing.iter().any(|(headroom, _)| headroom.is_nan()) {
+        // Nonfinite inputs can produce a passing NaN headroom. Preserve
+        // Python's comparison schedule for those heterogeneous numeric inputs.
+        passing.reverse();
+        let keys = passing
+            .iter()
+            .map(|(headroom, index)| {
+                PyValue::Tuple(vec![
+                    PyValue::Float(*headroom),
+                    PyValue::Int(all[*index].candidate.max_model_len.clone()),
+                ])
+            })
+            .collect::<Vec<_>>();
+        passing = sorted_by_key(passing, &keys)?;
+        passing.reverse();
+    } else {
+        passing.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .expect("rank keys cannot be NaN here")
+                .then_with(|| {
+                    all[b.1]
+                        .candidate
+                        .max_model_len
+                        .cmp(&all[a.1].candidate.max_model_len)
+                })
+        });
     }
-    // `list.sort(key=..., reverse=True)`: reverse the list, run the ascending stable sort on the tuple keys with Python's own
-    // `<` (a NaN is incomparable, so the result is whatever CPython's comparison schedule makes of it), reverse again.
-    ranked.reverse();
-    let mut keys = Vec::with_capacity(ranked.len());
-    for result in &ranked {
-        keys.push(rank_key(result)?);
-    }
-    let mut ranked = sorted_by_key(ranked, &keys)?;
-    ranked.reverse();
-    Ok(PyValue::Dict(object(vec![
-        ("ranked", PyValue::List(ranked)),
-        ("failed", PyValue::List(failed)),
-        ("all", PyValue::List(all_results)),
-    ])))
+    Ok(Ranking {
+        all,
+        passing: passing.into_iter().map(|(_, index)| index).collect(),
+        failed,
+    })
 }
 
 /// `_fmt_num(value, ndigits=2)`: `-` for `None`, the fixed-point number for anything `float()` accepts, otherwise the
@@ -139,6 +208,10 @@ pub fn fmt_num(value: &PyValue, ndigits: &PyValue) -> Res<PyStr> {
 
 fn fmt2(value: &PyValue) -> Res<PyStr> {
     fmt_num(value, &PyValue::int(2))
+}
+
+fn fixed2(number: f64) -> PyStr {
+    PyStr::new(&format_fixed(number, 2))
 }
 
 /// `"{:,}".format(number)`.
@@ -284,28 +357,51 @@ pub fn render_report(
     margin: &PyValue,
     tp: &PyValue,
 ) -> Res<PyStr> {
+    let model = EstimateModel::Report(ModelValue::Legacy(parsed));
+    let mut lines = report_header(model, || {
+        Ok(ReportNumbers {
+            budget: fmt2(budget_gib)?,
+            margin: fmt2(margin)?,
+            ceiling: fmt2(&mul(budget_gib, margin)?)?,
+            tp: percent_d(tp)?,
+        })
+    })?;
+    render_legacy_rows(result, &mut lines)?;
+    Ok(finish_report(lines))
+}
+
+struct ReportNumbers {
+    budget: PyStr,
+    margin: PyStr,
+    ceiling: PyStr,
+    tp: String,
+}
+
+fn report_header(
+    model: EstimateModel<'_>,
+    numbers: impl FnOnce() -> Res<ReportNumbers>,
+) -> Res<Vec<PyStr>> {
     let mut lines: Vec<PyStr> = Vec::new();
     lines.push(rule("=", 72));
-    let model_id = get_or(parsed, "model_id", PyValue::str("?"))?.display_text();
+    let model_id = match model {
+        EstimateModel::Parsed(model) => model.model_id.clone(),
+        EstimateModel::Report(report) => report
+            .mapping("get")?
+            .get("model_id")
+            .map_or_else(|| PyStr::new("?"), ModelValue::display_text),
+    };
     lines.push(line(&[&model_id], &["vLLM Recipe Ranking — "]));
     lines.push(rule("=", 72));
 
-    let num_params = get(parsed, "num_params")?;
-    let params = if is_none(&num_params) {
-        "unknown".to_string()
-    } else {
-        with_thousands(&int_of(&num_params)?)
-    };
-    lines.push(line(
-        &[&get_or(parsed, "model_id", PyValue::str("?"))?.display_text()],
-        &["model_id     : "],
-    ));
+    let params = model
+        .parameters()?
+        .as_ref()
+        .map_or_else(|| "unknown".to_string(), with_thousands);
+    lines.push(line(&[&model_id], &["model_id     : "]));
     lines.push(PyStr::new(&format!("num_params   : {params}")));
-    let budget_text = fmt2(budget_gib)?;
-    let margin_text = fmt2(margin)?;
-    let gate_text = fmt2(&mul(budget_gib, margin)?)?;
+    let numbers = numbers()?;
     lines.push(line(
-        &[&budget_text, &margin_text, &gate_text],
+        &[&numbers.budget, &numbers.margin, &numbers.ceiling],
         &[
             "budget (GiB) : ",
             "   safety_margin: ",
@@ -313,13 +409,21 @@ pub fn render_report(
             " GiB",
         ],
     ));
-    lines.push(PyStr::new(&format!(
-        "tensor_parallel_size: {}",
-        percent_d(tp)?
-    )));
+    lines.push(PyStr::new(&format!("tensor_parallel_size: {}", numbers.tp)));
 
-    let warnings = get(parsed, "warnings")?;
-    if warnings.is_truthy() {
+    let warnings = match model {
+        EstimateModel::Parsed(model) => {
+            if !model.warnings.is_empty() {
+                lines.push(PyStr::new("warnings:"));
+                for warning in &model.warnings {
+                    lines.push(line(&[warning], &["  - "]));
+                }
+            }
+            None
+        }
+        EstimateModel::Report(report) => Some(report.get("warnings")?.to_legacy()),
+    };
+    if let Some(warnings) = warnings.filter(PyValue::is_truthy) {
         lines.push(PyStr::new("warnings:"));
         for warning in items_of(&warnings)? {
             lines.push(line(&[&warning.display_text()], &["  - "]));
@@ -339,7 +443,10 @@ pub fn render_report(
     .map(PyStr::new);
     lines.push(row(header));
     lines.push(row(WIDTHS.map(|width| rule("-", width))));
+    Ok(lines)
+}
 
+fn render_legacy_rows(result: &PyValue, lines: &mut Vec<PyStr>) -> Res<()> {
     let ranked = get_or(result, "ranked", PyValue::List(Vec::new()))?;
     let failed = get_or(result, "failed", PyValue::List(Vec::new()))?;
     for item in items_of(&ranked)? {
@@ -347,7 +454,7 @@ pub fn render_report(
     }
     if failed.is_truthy() {
         if ranked.is_truthy() {
-            lines.push(PyStr::new(&format!("  {}", "-".repeat(68))));
+            lines.push(result_separator());
         }
         for item in items_of(&failed)? {
             lines.push(result_row(&item)?);
@@ -374,16 +481,14 @@ pub fn render_report(
         }
         let mut offline = false;
         for item in &warned {
-            if matches!(get(item, "warning")?.peel(), PyValue::Str(own) if own.equals("offline_quant_on_non_prequantized_checkpoint"))
+            if matches!(get(item, "warning")?.peel(), PyValue::Str(own) if own.equals(OFFLINE_QUANT_WARNING))
             {
                 offline = true;
                 break;
             }
         }
         if offline {
-            lines.push(PyStr::new(
-                "    (awq/gptq 류는 사전양자화 체크포인트 필수 — 이 비prequantized 모델에 지정 시 `vllm serve` 실패 가능. fp8·bitsandbytes 는 온라인 가능.)",
-            ));
+            lines.push(offline_quant_explanation());
         }
     }
 
@@ -400,24 +505,43 @@ pub fn render_report(
         let max_len = get(&top, "max_model_len")?.display_text();
         let gmu = fmt2(&get(&top, "gpu_memory_utilization")?)?;
         let headroom = fmt2(&get(&top, "headroom_gib")?)?;
-        lines.push(line(
-            &[&id, &quantization, &max_len, &gmu, &headroom],
-            &[
-                "top recipe: ",
-                " (quant=",
-                ", max_len=",
-                ", gmu=",
-                ", headroom=",
-                " GiB)",
-            ],
-        ));
+        lines.push(top_recipe(&id, &quantization, &max_len, &gmu, &headroom));
     } else {
-        lines.push(PyStr::new(
-            "top recipe: (none passed the hard-gate — relax budget/margin or quantize)",
-        ));
+        lines.push(no_top_recipe());
     }
-    lines.push(rule("=", 72));
+    Ok(())
+}
 
+fn result_separator() -> PyStr {
+    PyStr::new(&format!("  {}", "-".repeat(68)))
+}
+
+fn offline_quant_explanation() -> PyStr {
+    PyStr::new(
+        "    (awq/gptq 류는 사전양자화 체크포인트 필수 — 이 비prequantized 모델에 지정 시 `vllm serve` 실패 가능. fp8·bitsandbytes 는 온라인 가능.)",
+    )
+}
+
+fn top_recipe(id: &PyStr, quant: &PyStr, max_len: &PyStr, gmu: &PyStr, headroom: &PyStr) -> PyStr {
+    line(
+        &[id, quant, max_len, gmu, headroom],
+        &[
+            "top recipe: ",
+            " (quant=",
+            ", max_len=",
+            ", gmu=",
+            ", headroom=",
+            " GiB)",
+        ],
+    )
+}
+
+fn no_top_recipe() -> PyStr {
+    PyStr::new("top recipe: (none passed the hard-gate — relax budget/margin or quantize)")
+}
+
+fn finish_report(mut lines: Vec<PyStr>) -> PyStr {
+    lines.push(rule("=", 72));
     let mut report = PyStr::default();
     for (index, text) in lines.iter().enumerate() {
         if index > 0 {
@@ -425,5 +549,95 @@ pub fn render_report(
         }
         report.push_py(text);
     }
-    Ok(report)
+    report
+}
+
+pub(crate) fn render_ranking(
+    ranking: &Ranking,
+    model: EstimateModel<'_>,
+    limits: &EstimateLimits,
+) -> Res<PyStr> {
+    let mut lines = report_header(model, || {
+        Ok(ReportNumbers {
+            budget: fixed2(limits.budget_gib),
+            margin: fixed2(limits.margin),
+            ceiling: fixed2(limits.budget_gib * limits.margin),
+            tp: limits.tp.to_string(),
+        })
+    })?;
+    for (section, indices) in [&ranking.passing, &ranking.failed].into_iter().enumerate() {
+        if section == 1 && !ranking.passing.is_empty() && !indices.is_empty() {
+            lines.push(result_separator());
+        }
+        for &index in indices {
+            let estimate = &ranking.all[index];
+            let candidate = &estimate.candidate;
+            let (passed, total, headroom) = match &estimate.outcome {
+                Ok(usage) => (
+                    usage.gate_pass,
+                    fixed2(usage.total_gib),
+                    fixed2(usage.headroom_gib),
+                ),
+                Err(_) => (false, PyStr::new("ERR"), PyStr::new("-")),
+            };
+            let mut verdict = PyStr::new(if passed { "PASS" } else { "FAIL" });
+            if estimate.offline_quant_warning {
+                verdict.push_str("(!)");
+            }
+            lines.push(row([
+                candidate.id.display_text(),
+                candidate.quantization.display_text(),
+                PyStr::new(&candidate.max_model_len.to_string()),
+                fixed2(candidate.gmu),
+                total,
+                headroom,
+                verdict,
+            ]));
+        }
+    }
+    let mut warned = ranking
+        .all
+        .iter()
+        .filter(|estimate| estimate.offline_quant_warning)
+        .peekable();
+    if warned.peek().is_some() {
+        lines.push(rule("-", 72));
+        lines.push(PyStr::new("recipe warnings (결정론 계층):"));
+        for estimate in warned {
+            lines.push(line(
+                &[
+                    &estimate.candidate.id.display_text(),
+                    &estimate.candidate.quantization.display_text(),
+                    &PyStr::new(OFFLINE_QUANT_WARNING),
+                ],
+                &["  ! ", " quant=", ": "],
+            ));
+        }
+        lines.push(offline_quant_explanation());
+    }
+    lines.push(rule("-", 72));
+    lines.push(PyStr::new(&format!(
+        "PASS: {} / {} candidates",
+        ranking.passing.len(),
+        ranking.all.len()
+    )));
+    if let Some(&index) = ranking.passing.first() {
+        let estimate = &ranking.all[index];
+        let usage = estimate
+            .outcome
+            .as_ref()
+            .ok()
+            .expect("passing estimate has usage");
+        let candidate = &estimate.candidate;
+        lines.push(top_recipe(
+            &candidate.id.display_text(),
+            &candidate.quantization.display_text(),
+            &PyStr::new(&candidate.max_model_len.to_string()),
+            &fixed2(candidate.gmu),
+            &fixed2(usage.headroom_gib),
+        ));
+    } else {
+        lines.push(no_top_recipe());
+    }
+    Ok(finish_report(lines))
 }

@@ -5,11 +5,15 @@
 
 use crate::pyexpr::Res;
 use agent_runtime_support::failure::Failure;
+use agent_runtime_support::json;
 use agent_runtime_support::pyjson::{
-    decode_file_text, loads_text_objects, loads_text_unique, LoadError, UniqueError,
+    decode_file_text, loads_text_objects, loads_text_unique, utf8_error_text, LoadError,
+    UniqueError,
 };
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{self, Map, Value};
+use num_bigint::BigInt;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -212,8 +216,478 @@ pub fn load_json_file(path: &PyStr) -> Res<PyValue> {
     loads_text_objects(&text).map_err(load_failure)
 }
 
-/// The exception a repeated key raises in the model scripts' `unique_keys` hook.
-pub const DUPLICATE_KEY_PREFIX: &str = "MXFP4_HEADER_LAYOUT_UNSUPPORTED: JSON 중복 키: ";
+/// Locksets accept the original ordered JSON values, with nonfinite tokens
+/// refused before the trial can create files.
+pub(crate) fn load_lockset_json(path: &PyStr) -> Res<ModelJson> {
+    let bytes = read_bytes(path)?;
+    let text = utf8_text(&bytes)?;
+    let native = serde_json::from_str(text);
+    if native.is_ok() && native_numbers_are_exact(text) {
+        return native.map(ModelJson::Native).map_err(json_syntax_failure);
+    }
+
+    let exact = loads_str(&decode_file_text(&bytes).map_err(load_failure)?)?;
+    // Inspect tokens as well as the settled object. A duplicate can overwrite
+    // a forbidden value, and serde may stop at an earlier surrogate escape.
+    if json_value_tokens(text).any(is_nonfinite_token) {
+        return Err(native.err().map_or_else(
+            || Failure::new("JSONDecodeError", "nonfinite number in candidate"),
+            json_syntax_failure,
+        ));
+    }
+    Ok(ModelJson::from_exact(exact))
+}
+
+pub(crate) fn json_syntax_failure(error: serde_json::Error) -> Failure {
+    Failure::new("JSONDecodeError", &error.to_string())
+}
+
+/// Model documents use ordered native JSON where it represents the
+/// original values exactly. Some old checkpoint/config inputs require the
+/// model protocol's numbers, code points or decoder diagnostics.
+#[derive(Clone)]
+pub(crate) enum ModelJson {
+    Native(Value),
+    Legacy(PyValue),
+}
+
+impl ModelJson {
+    pub(crate) fn from_exact(value: PyValue) -> Self {
+        match Value::try_from(&value) {
+            Ok(native) => Self::Native(native),
+            Err(_) => Self::Legacy(value),
+        }
+    }
+
+    pub(crate) fn value(&self) -> ModelValue<'_> {
+        match self {
+            Self::Native(value) => ModelValue::Native(value),
+            Self::Legacy(value) => ModelValue::Legacy(value),
+        }
+    }
+
+    pub(crate) fn set_field(&mut self, key: &str, value: Value) {
+        match self {
+            Self::Native(Value::Object(fields)) => {
+                fields.insert(key.into(), value);
+            }
+            Self::Legacy(PyValue::Dict(fields)) => fields.set(key, PyValue::from(value)),
+            _ => unreachable!("field updates require a JSON object"),
+        }
+    }
+
+    pub(crate) fn into_legacy(self) -> PyValue {
+        match self {
+            Self::Native(value) => PyValue::from(value),
+            Self::Legacy(value) => value,
+        }
+    }
+}
+
+fn is_nonfinite_token(token: &str) -> bool {
+    match token {
+        "NaN" | "Infinity" | "-Infinity" => true,
+        _ => {
+            is_number_token(token)
+                && token.contains(['.', 'e', 'E'])
+                && token.parse::<f64>().is_ok_and(|number| !number.is_finite())
+        }
+    }
+}
+
+fn is_number_token(token: &str) -> bool {
+    matches!(token.as_bytes().first(), Some(b'-' | b'0'..=b'9'))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ModelValue<'a> {
+    Native(&'a Value),
+    Legacy(&'a PyValue),
+}
+
+impl<'a> ModelValue<'a> {
+    pub(crate) const NULL: Self = Self::Native(&Value::Null);
+
+    pub(crate) fn get(self, key: &str) -> Res<Self> {
+        Ok(self.mapping("get")?.get(key).unwrap_or(Self::NULL))
+    }
+
+    pub(crate) fn object(self) -> Option<ModelObject<'a>> {
+        match self {
+            Self::Native(value) => value.as_object().map(ModelObject::Native),
+            Self::Legacy(value) => match value.peel() {
+                PyValue::Dict(map) => Some(ModelObject::Legacy(map)),
+                _ => None,
+            },
+        }
+    }
+
+    pub(crate) fn mapping(self, method: &str) -> Res<ModelObject<'a>> {
+        self.object().ok_or_else(|| {
+            Failure::new(
+                "AttributeError",
+                &format!("'{}' object has no attribute '{method}'", self.type_name()),
+            )
+        })
+    }
+
+    pub(crate) fn array(self) -> Option<impl ExactSizeIterator<Item = Self> + 'a> {
+        let (native, legacy): (&[Value], &[PyValue]) = match self {
+            Self::Native(Value::Array(items)) => (items, &[]),
+            Self::Legacy(value) => match value.peel() {
+                PyValue::List(items) => (&[], items),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        // Only one of the slices has elements.
+        Some(
+            (0..native.len() + legacy.len()).map(move |index| match native.get(index) {
+                Some(item) => Self::Native(item),
+                None => Self::Legacy(&legacy[index]),
+            }),
+        )
+    }
+
+    pub(crate) fn is_null(self) -> bool {
+        match self {
+            Self::Native(value) => value.is_null(),
+            Self::Legacy(value) => matches!(value.peel(), PyValue::None),
+        }
+    }
+
+    pub(crate) fn is_truthy(self) -> bool {
+        match self {
+            Self::Native(value) => crate::model_dyn::json_truthy(value),
+            Self::Legacy(value) => value.is_truthy(),
+        }
+    }
+
+    pub(crate) fn type_name(self) -> &'static str {
+        match self {
+            Self::Native(value) => crate::model_dyn::json_type_name(value),
+            Self::Legacy(value) => value.peel().type_name(),
+        }
+    }
+
+    pub(crate) fn text(self) -> Option<ModelText<'a>> {
+        match self {
+            Self::Native(value) => value.as_str().map(ModelText::Native),
+            Self::Legacy(value) => match value.peel() {
+                PyValue::Str(text) => Some(ModelText::Legacy(text)),
+                _ => None,
+            },
+        }
+    }
+
+    pub(crate) fn integer(self) -> Option<BigInt> {
+        match self {
+            Self::Native(Value::Bool(flag)) => Some(BigInt::from(u8::from(*flag))),
+            Self::Native(value) => crate::model_dyn::json_integer(value),
+            Self::Legacy(value) => crate::model_dyn::as_integer(value),
+        }
+    }
+
+    pub(crate) fn strict_integer(self) -> Option<BigInt> {
+        match self {
+            Self::Native(value) => crate::model_dyn::json_integer(value),
+            Self::Legacy(value) => match value.peel() {
+                PyValue::Int(number) => Some(number.clone()),
+                _ => None,
+            },
+        }
+    }
+
+    pub(crate) fn int(self) -> Res<BigInt> {
+        match self {
+            Self::Native(value) => match value {
+                Value::String(text) => {
+                    agent_runtime_support::pynumber::int_from_str(&PyStr::new(text))
+                        .map_err(crate::pyexpr::exception)
+                }
+                Value::Number(number) if number.is_f64() => {
+                    agent_runtime_support::pynumber::int_from_float(number.as_f64().unwrap())
+                        .map_err(crate::pyexpr::exception)
+                }
+                _ => self
+                    .integer()
+                    .map_or_else(|| crate::model_dyn::int_of(&PyValue::from(value)), Ok),
+            },
+            Self::Legacy(value) => crate::model_dyn::int_of(value),
+        }
+    }
+
+    pub(crate) fn float(self) -> Res<f64> {
+        match self {
+            Self::Native(value) => crate::model_dyn::json_to_float(value),
+            Self::Legacy(value) => crate::pyexpr::float_of(value),
+        }
+    }
+
+    pub(crate) fn display_text(self) -> PyStr {
+        match self {
+            Self::Native(Value::Null) => PyStr::new("None"),
+            Self::Native(Value::Bool(flag)) => PyStr::new(if *flag { "True" } else { "False" }),
+            Self::Native(Value::Number(number)) => PyStr::new(&if number.is_f64() {
+                agent_runtime_support::pyvalue::float_repr(number.as_f64().unwrap())
+            } else {
+                number.to_string()
+            }),
+            Self::Native(Value::String(text)) => PyStr::new(text),
+            // Open fields can be containers. Their Python repr is part of the output.
+            Self::Native(value) => PyValue::from(value).display_text(),
+            Self::Legacy(value) => value.display_text(),
+        }
+    }
+
+    pub(crate) fn to_legacy(self) -> PyValue {
+        match self {
+            Self::Native(value) => PyValue::from(value),
+            Self::Legacy(value) => value.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ModelText<'a> {
+    Native(&'a str),
+    Legacy(&'a PyStr),
+}
+
+impl ModelText<'_> {
+    pub(crate) fn equals(self, expected: &str) -> bool {
+        match self {
+            Self::Native(text) => text == expected,
+            Self::Legacy(text) => text.equals(expected),
+        }
+    }
+
+    pub(crate) fn to_pystr(self) -> PyStr {
+        match self {
+            Self::Native(text) => PyStr::new(text),
+            Self::Legacy(text) => text.clone(),
+        }
+    }
+
+    pub(crate) fn contains_lower(self, needle: &str) -> bool {
+        match self {
+            Self::Native(text) if text.is_ascii() => text.to_ascii_lowercase().contains(needle),
+            _ => crate::model_dyn::contains(&lower(&self.to_pystr()), needle),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ModelObject<'a> {
+    Native(&'a Map<String, Value>),
+    Legacy(&'a PyDict),
+}
+
+impl<'a> ModelObject<'a> {
+    pub(crate) fn field(self, key: &str) -> ModelValue<'a> {
+        self.get(key).unwrap_or(ModelValue::NULL)
+    }
+
+    pub(crate) fn get(self, key: &str) -> Option<ModelValue<'a>> {
+        match self {
+            Self::Native(map) => map.get(key).map(ModelValue::Native),
+            Self::Legacy(map) => map.get(key).map(ModelValue::Legacy),
+        }
+    }
+
+    pub(crate) fn get_text(self, key: &PyStr) -> Option<ModelValue<'a>> {
+        match self {
+            Self::Native(map) => map.get(&key.to_utf8()?).map(ModelValue::Native),
+            Self::Legacy(map) => map
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| ModelValue::Legacy(value)),
+        }
+    }
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Self::Native(map) => map.len(),
+            Self::Legacy(map) => map.len(),
+        }
+    }
+
+    pub(crate) fn iter(self) -> impl Iterator<Item = (ModelText<'a>, ModelValue<'a>)> {
+        let (native, legacy) = match self {
+            Self::Native(map) => (Some(map), None),
+            Self::Legacy(map) => (None, Some(map)),
+        };
+        native
+            .into_iter()
+            .flat_map(Map::iter)
+            .map(|(key, value)| (ModelText::Native(key), ModelValue::Native(value)))
+            .chain(
+                legacy
+                    .into_iter()
+                    .flat_map(PyDict::iter)
+                    .map(|(key, value)| (ModelText::Legacy(key), ModelValue::Legacy(value))),
+            )
+    }
+}
+
+/// Check native JSON numbers against the original decoder. A quoted number has no effect
+/// here. The ordinary serde number parser can round a float differently,
+/// widen an integer to a float, or read integer -0 as a signed float.
+fn native_numbers_are_exact(text: &str) -> bool {
+    json_value_tokens(text)
+        .filter(|token| is_number_token(token))
+        .all(|token| {
+            if token.contains(['.', 'e', 'E']) {
+                match (token.parse::<f64>(), serde_json::from_str::<f64>(token)) {
+                    (Ok(exact), Ok(native)) => exact.to_bits() == native.to_bits(),
+                    _ => false,
+                }
+            } else if token.starts_with('-') {
+                token != "-0" && token.parse::<i64>().is_ok()
+            } else {
+                token.parse::<u64>().is_ok()
+            }
+        })
+}
+
+// The caller has parsed the document. Skip quoted strings (including escaped
+// quotes) and yield the raw scalar tokens, even those hidden by duplicate keys.
+fn json_value_tokens(text: &str) -> impl Iterator<Item = &str> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    let separator = |byte: u8| byte.is_ascii_whitespace() || b"{}[]:,".contains(&byte);
+    std::iter::from_fn(move || {
+        while let Some(&byte) = bytes.get(at) {
+            match byte {
+                b'"' => {
+                    at += 1;
+                    while at < bytes.len() {
+                        match bytes[at] {
+                            b'"' => break,
+                            b'\\' => at += 2,
+                            _ => at += 1,
+                        }
+                    }
+                    at += 1;
+                }
+                byte if separator(byte) => at += 1,
+                _ => {
+                    let start = at;
+                    while at < bytes.len() && !separator(bytes[at]) {
+                        at += 1;
+                    }
+                    return Some(&text[start..at]);
+                }
+            }
+        }
+        None
+    })
+}
+
+#[derive(Clone, Copy)]
+enum ModelJsonKind {
+    Open,
+    Unique,
+}
+
+impl ModelJsonKind {
+    fn native(self, text: &str) -> Option<ModelJson> {
+        let value = match self {
+            Self::Open => serde_json::from_str(text).ok()?,
+            Self::Unique => json::from_str_unique(text).ok()?,
+        };
+        native_numbers_are_exact(text).then_some(ModelJson::Native(value))
+    }
+
+    fn legacy(self, text: &PyStr) -> Res<ModelJson> {
+        match self {
+            Self::Open => loads_str(text),
+            // The layout error records the completed object's duplicate,
+            // including its precedence over errors in surrounding objects.
+            Self::Unique => loads_text_unique(text).map_err(unique_failure),
+        }
+        .map(ModelJson::Legacy)
+    }
+}
+
+pub(crate) fn read_model_json(path: &PyStr) -> Res<ModelJson> {
+    read_model_json_file(path, ModelJsonKind::Open)
+}
+
+pub(crate) fn read_unique_model_json(path: &PyStr) -> Res<ModelJson> {
+    read_model_json_file(path, ModelJsonKind::Unique)
+}
+
+fn read_model_json_file(path: &PyStr, kind: ModelJsonKind) -> Res<ModelJson> {
+    let bytes = read_bytes(path)?;
+    if let Some(value) = kind.native(utf8_text(&bytes)?) {
+        return Ok(value);
+    }
+    let text = decode_file_text(&bytes).map_err(load_failure)?;
+    kind.legacy(&text)
+}
+
+pub(crate) fn model_json_from_utf8(bytes: &[u8]) -> Res<ModelJson> {
+    let text = utf8_text(bytes)?;
+    let kind = ModelJsonKind::Open;
+    kind.native(text)
+        .map_or_else(|| kind.legacy(&PyStr::new(text)), Ok)
+}
+
+/// Decode text already read by the caller, preserving its I/O and error ordering.
+pub(crate) fn model_json_from_text(text: &PyStr) -> Res<ModelJson> {
+    let kind = ModelJsonKind::Open;
+    text.to_utf8()
+        .and_then(|text| kind.native(&text))
+        .map_or_else(|| kind.legacy(text), Ok)
+}
+
+fn model_json_from_header(bytes: &[u8], kind: ModelJsonKind) -> Res<ModelJson> {
+    let encoding = detect_encoding(bytes);
+    let utf8 = match encoding {
+        "utf-8" => Some(bytes),
+        "utf-8-sig" => Some(&bytes[3..]),
+        _ => None,
+    };
+    if let Some(bytes) = utf8 {
+        if let Some(value) = std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| kind.native(text))
+        {
+            return Ok(value);
+        }
+    }
+    let text = decode_surrogatepass(bytes, encoding)
+        .map_err(|message| Failure::new("UnicodeDecodeError", &message))?;
+    if utf8.is_none() {
+        if let Some(value) = text.to_utf8().and_then(|text| kind.native(&text)) {
+            return Ok(value);
+        }
+    }
+    kind.legacy(&text)
+}
+
+/// The card and mmap readers accept the original unbounded header format.
+/// The config shape reader separately checks the length against the file.
+pub(crate) fn read_unbounded_header(path: &PyStr) -> Res<ModelJson> {
+    let mut file = open_binary(path)?;
+    let length = read_up_to(&mut file, 8)?;
+    if length.len() != 8 {
+        return Err(Failure::new("error", "unpack requires a buffer of 8 bytes"));
+    }
+    let length = u64::from_le_bytes(length.as_slice().try_into().expect("8 bytes"));
+    if length > i64::MAX as u64 {
+        return Err(Failure::new(
+            "OverflowError",
+            "cannot fit 'int' into an index-sized integer",
+        ));
+    }
+    model_json_from_header(&read_up_to(&mut file, length)?, ModelJsonKind::Open)
+}
 
 fn unique_failure(error: UniqueError) -> Failure {
     match error {
@@ -226,11 +700,8 @@ fn unique_failure(error: UniqueError) -> Failure {
     }
 }
 
-/// `json.load(open(path, encoding="utf-8"), object_pairs_hook=unique_keys)`.
-pub fn load_json_file_unique(path: &PyStr) -> Res<PyValue> {
-    let text = read_text(path)?;
-    loads_text_unique(&text).map_err(unique_failure)
-}
+/// The exception a repeated key raises in the model scripts' `unique_keys` hook.
+pub const DUPLICATE_KEY_PREFIX: &str = "MXFP4_HEADER_LAYOUT_UNSUPPORTED: JSON 중복 키: ";
 
 /// The text `bytes.decode(encoding, "surrogatepass")` gives, or the `UnicodeDecodeError` message.
 fn decode_surrogatepass(bytes: &[u8], encoding: &str) -> Result<PyStr, String> {
@@ -415,11 +886,15 @@ pub fn loads_bytes(bytes: &[u8]) -> Res<PyValue> {
     loads_text_objects(&text).map_err(load_failure)
 }
 
-/// `json.loads(bytes, object_pairs_hook=unique_keys)`.
-pub fn loads_bytes_unique(bytes: &[u8]) -> Res<PyValue> {
-    let text = decode_surrogatepass(bytes, detect_encoding(bytes))
-        .map_err(|message| Failure::new("UnicodeDecodeError", &message))?;
-    loads_text_unique(&text).map_err(unique_failure)
+/// Closed safetensors metadata. Keep the header's existing BOM and UTF-16/32
+/// handling at the byte boundary before the native JSON parser.
+pub(crate) fn loads_header_unique(bytes: &[u8]) -> Res<ModelJson> {
+    model_json_from_header(bytes, ModelJsonKind::Unique)
+}
+
+pub(crate) fn utf8_text(bytes: &[u8]) -> Res<&str> {
+    std::str::from_utf8(bytes)
+        .map_err(|error| Failure::new("UnicodeDecodeError", &utf8_error_text(bytes, &error)))
 }
 
 /// `bytes.decode("utf-8")`: strict, no `surrogatepass`.

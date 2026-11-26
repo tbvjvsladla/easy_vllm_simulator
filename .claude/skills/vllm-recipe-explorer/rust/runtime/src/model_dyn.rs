@@ -9,8 +9,93 @@ use agent_runtime_support::pynumber::{float_from_int, int_from_float};
 use agent_runtime_support::pysort::same_or_eq;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{DictKey, PyDict, PyValue};
+use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
+
+pub(crate) fn json_integer(value: &Value) -> Option<BigInt> {
+    value
+        .as_u64()
+        .map(BigInt::from)
+        .or_else(|| value.as_i64().map(BigInt::from))
+}
+
+pub(crate) fn json_int(number: &BigInt) -> Res<Value> {
+    if let Ok(signed) = i64::try_from(number) {
+        return Ok(Value::from(signed));
+    }
+    if let Ok(unsigned) = u64::try_from(number) {
+        return Ok(Value::from(unsigned));
+    }
+    Err(Failure::new(
+        "OverflowError",
+        "integer outside native JSON range",
+    ))
+}
+
+pub(crate) fn json_float(number: f64) -> Res<Value> {
+    agent_runtime_support::serde_json::Number::from_f64(number)
+        .map(Value::Number)
+        .ok_or_else(|| Failure::new("ValueError", "nonfinite JSON number"))
+}
+
+pub(crate) fn json_member<'a>(value: &'a Value, key: &str) -> Res<&'a Value> {
+    Ok(json_mapping(value)?.get(key).unwrap_or(&Value::Null))
+}
+
+pub(crate) fn json_to_float(value: &Value) -> Res<f64> {
+    match value {
+        Value::Number(number) => Ok(number.as_f64().expect("a JSON number")),
+        Value::Bool(flag) => Ok(f64::from(u8::from(*flag))),
+        Value::String(text) => {
+            agent_runtime_support::pynumber::float_from_str(&PyStr::new(text)).map_err(exception)
+        }
+        other => Err(Failure::new(
+            "TypeError",
+            &format!(
+                "float() argument must be a string or a real number, not '{}'",
+                json_type_name(other),
+            ),
+        )),
+    }
+}
+
+pub(crate) fn json_text(text: &PyStr) -> Res<String> {
+    text.to_utf8()
+        .ok_or_else(|| Failure::new("UnicodeEncodeError", "JSON text contains a lone surrogate"))
+}
+
+pub(crate) fn json_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+pub(crate) fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(number) if number.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
+    }
+}
+
+pub(crate) fn json_mapping(value: &Value) -> Res<&Map<String, Value>> {
+    value.as_object().ok_or_else(|| {
+        Failure::new(
+            "AttributeError",
+            &format!("'{}' object has no attribute 'get'", json_type_name(value)),
+        )
+    })
+}
 
 /// `PyStr` from text.
 pub fn s(text: &str) -> PyStr {
@@ -34,6 +119,10 @@ impl Message {
     pub fn val(mut self, value: &PyValue) -> Self {
         self.0.push_py(&value.display_text());
         self
+    }
+
+    pub(crate) fn field(self, value: crate::model_files::ModelValue<'_>) -> Self {
+        self.text(&value.display_text())
     }
 
     pub fn text(mut self, text: &PyStr) -> Self {
@@ -148,7 +237,7 @@ fn unsupported_floor_div(left: &PyValue, right: &PyValue) -> Failure {
     )
 }
 
-fn as_integer(value: &PyValue) -> Option<BigInt> {
+pub(crate) fn as_integer(value: &PyValue) -> Option<BigInt> {
     match value.peel() {
         PyValue::Int(number) => Some(number.clone()),
         PyValue::Bool(flag) => Some(BigInt::from(u8::from(*flag))),

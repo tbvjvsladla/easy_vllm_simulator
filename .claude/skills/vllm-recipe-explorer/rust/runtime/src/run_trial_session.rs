@@ -11,16 +11,18 @@
 //! unprotected entry (a stderr line: with no node directory there is nowhere to record it, as in the original).
 //! Progress lines go to stderr live, as in the original.
 
-use crate::functional_smoke::{smoke, Constants, Plain};
-use crate::pyexpr::{get, is_none};
+use crate::functional_smoke::{smoke_model, Plain};
+use crate::model_dyn::{json_float, json_text};
+use crate::model_files::{ModelJson, ModelObject, ModelValue};
 use crate::run_trial::{
-    audit_emitted, build_docker_cmd, container_state, host_floor_gmu_cap, poll_health, require_image, DockerOptions,
+    audit_fields, container_state, docker_cmd_for, host_floor_gmu_cap, poll_health, require_image, DockerOptions,
     CONTAINER_MODELS, DEFAULT_PORT, DEFAULT_TIMEOUT, HEALTH_POLL_INTERVAL, HOST_FLOOR_HEADROOM_MIB,
     HOST_FLOOR_MIB, NAS_MOUNT, PROVENANCE_MEASURED,
 };
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::{float_repr, PyDict, PyValue};
+use agent_runtime_support::serde_json::{Map, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -223,11 +225,11 @@ fn drop_caches_best_effort() {
         .status();
 }
 
-fn error_excerpt(text: &str) -> PyValue {
+fn error_excerpt(text: &str) -> Value {
     // The last 2000 code points; an empty text is the empty string (the original returns "").
     let chars: Vec<char> = text.chars().collect();
     let start = chars.len().saturating_sub(2000);
-    PyValue::str(&chars[start..].iter().collect::<String>())
+    Value::String(chars[start..].iter().collect())
 }
 
 /// The campaign writer's launcher (its Rust `campaign_init` owns `--grounding-check`).
@@ -455,8 +457,8 @@ fn checkpoint_bytes(opts: &SessionOpts) -> Result<Option<i64>, &'static str> {
     let Some(host) = opts.model_host_path.clone().filter(|h| h.to_utf8().is_some_and(|p| Path::new(&p).is_dir())) else {
         return Err("model_host_path_absent");
     };
-    match crate::memory::checkpoint_bytes_for(&PyValue::Str(host), None) {
-        Ok(v) => Ok(crate::pyexpr::int_of(&v).ok().and_then(|n| i64::try_from(n).ok())),
+    match crate::memory::checkpoint_at(&host, &mut Vec::new()) {
+        Ok(bytes) => Ok(bytes.and_then(|n| i64::try_from(n).ok())),
         Err(_) => Err("checkpoint_size_unavailable"),
     }
 }
@@ -471,7 +473,7 @@ fn budget_skip(root: &Path, node_dir: Option<&str>, reason: &str, label: &str) {
 
 /// The declaration step of `run_trial()` (after the narrow watchdog starts, before the load): `Ok(Some(node_dir))` when a
 /// declaration stands and must be cleared after teardown.
-fn budget_declare_step(root: &Path, opts: &SessionOpts, candidate: &PyValue, label: &str, timeout: f64) -> Result<Option<String>, SessionError> {
+fn budget_declare_step(root: &Path, opts: &SessionOpts, candidate: ModelObject<'_>, label: &str, timeout: f64) -> Result<Option<String>, SessionError> {
     if opts.no_budget {
         budget_skip(root, None, "no_budget_flag", label);
         return Ok(None);
@@ -481,8 +483,11 @@ fn budget_declare_step(root: &Path, opts: &SessionOpts, candidate: &PyValue, lab
         budget_skip(root, None, "node_dir_unresolved", label);
         return Ok(None);
     };
-    let kv = get(candidate, "kv_cache_memory_bytes")?;
-    let kv_bytes = if kv.is_truthy() { crate::pyexpr::float_of(&kv).ok().map(|f| f as i64) } else { None };
+    let kv_bytes = candidate
+        .get("kv_cache_memory_bytes")
+        .filter(|kv| kv.is_truthy())
+        .and_then(|kv| kv.float().ok())
+        .map(|bytes| bytes as i64);
     let inputs = if kv_bytes.is_none() {
         Ok(Err("kv_clamp_absent"))
     } else {
@@ -547,11 +552,26 @@ fn budget_clear(root: &Path, node_dir: &str) {
 
 /// `run_trial(...)` for the real docker path. `candidate` is the loaded candidate; the result is the measured record.
 pub fn run_session(
-    candidate: &PyValue,
+    candidate: Value,
     simlog_dir: &PyStr,
     trial_number: i64,
     opts: &SessionOpts,
-) -> Result<PyValue, SessionError> {
+) -> Result<Map<String, Value>, SessionError> {
+    let trial = match run_session_with_candidate(ModelJson::Native(candidate), simlog_dir, trial_number, opts)? {
+        ModelJson::Native(trial) => trial,
+        ModelJson::Legacy(trial) => Value::try_from(&trial)
+            .map_err(|error| Failure::new("ValueError", &error.to_string()))?,
+    };
+    let Value::Object(trial) = trial else { unreachable!("session returns a trial record") };
+    Ok(trial)
+}
+
+pub(crate) fn run_session_with_candidate(
+    mut candidate: ModelJson,
+    simlog_dir: &PyStr,
+    trial_number: i64,
+    opts: &SessionOpts,
+) -> Result<ModelJson, SessionError> {
     let root = repo_root();
     // plan_26111708 B L1: no default image — a missing one stops the session before docker is touched.
     let image = require_image(opts.image.as_ref())
@@ -573,33 +593,39 @@ pub fn run_session(
     };
 
     // served_model_name: opts → candidate.served_model_name → model_id → model_path_container → model_path → /app/models.
-    let mut served = opts.served_model_name.clone().filter(|s| !s.is_empty()).map(PyValue::Str);
-    for key in ["served_model_name", "model_id", "model_path_container", "model_path"] {
-        if served.is_some() {
-            break;
+    let served_model_name = if let Some(name) = opts.served_model_name.as_ref().filter(|s| !s.is_empty()) {
+        match candidate {
+            ModelJson::Native(_) => ModelJson::Native(Value::String(json_text(name)?)),
+            ModelJson::Legacy(_) => ModelJson::Legacy(PyValue::Str(name.clone())),
         }
-        let v = get(candidate, key)?;
-        if v.is_truthy() {
-            served = Some(v);
+    } else {
+        let fields = candidate.value().mapping("get")?;
+        let name = ["served_model_name", "model_id", "model_path_container", "model_path"]
+            .into_iter()
+            .filter_map(|key| fields.get(key))
+            .find(|value| value.is_truthy());
+        match name {
+            Some(ModelValue::Legacy(value)) => ModelJson::Legacy(value.clone()),
+            Some(ModelValue::Native(value)) => ModelJson::Native(value.clone()),
+            None => ModelJson::Native(Value::from(CONTAINER_MODELS)),
         }
-    }
-    let served_model_name = served.unwrap_or_else(|| PyValue::str(CONTAINER_MODELS));
+    };
 
     docker_teardown(&container);
 
     let nas_mount = opts.nas_mount.clone().unwrap_or_else(|| PyStr::new(NAS_MOUNT));
     let memwatch_thresh = opts.memwatch_thresh_mib.unwrap_or(HOST_FLOOR_MIB);
 
-    let mut candidate = candidate.clone();
-    let mut gmu_cap_info = PyValue::None;
-    let mut effective_gmu = get(&candidate, "gpu_memory_utilization")?;
-    if is_none(&get(&candidate, "kv_cache_memory_bytes")?) && opts.unified_memory == Some(true) {
+    let mut gmu_cap_info = Value::Null;
+    let fields = candidate.value().mapping("get")?;
+    let requested_gmu = fields.field("gpu_memory_utilization");
+    if fields.field("kv_cache_memory_bytes").is_null() && opts.unified_memory == Some(true) {
         let tp = opts.tp.filter(|t| *t != 0).unwrap_or(1);
         let weights = opts.checkpoint_bytes.map(|ck| -(-ck / tp / (1024 * 1024)));
-        let requested = if is_none(&effective_gmu) {
+        let requested = if requested_gmu.is_null() {
             None
         } else {
-            Some(crate::pyexpr::float_of(&effective_gmu)?)
+            Some(requested_gmu.float()?)
         };
         let overhead = require_overhead_mib(opts.overhead_mib, std::env::var(BUDGET_OVERHEAD_ENV).ok().as_deref())
             .map_err(|m| SessionError::Stop { status: 1, text: format!("{}\n", m) })?;
@@ -615,32 +641,28 @@ pub fn run_session(
         if info.applied {
             err(&format!(
                 "[trial] gmu 캡 적용: {} → {} (호스트 바닥 {}MiB + 여유 {}MiB 준수, MemAvailable={}MiB/MemTotal={}MiB). 측정 트라이얼의 구조적 사살 회피 — 바닥을 낮춘 것이 아니라 요구를 깎았다.\n",
-                PyValue::Float(info.requested.unwrap_or(0.0)).display_text().to_utf8().unwrap_or_default(),
-                PyValue::Float(info.gmu.unwrap_or(0.0)).display_text().to_utf8().unwrap_or_default(),
+                float_repr(info.requested.unwrap_or(0.0)),
+                float_repr(info.gmu.unwrap_or(0.0)),
                 memwatch_thresh,
                 HOST_FLOOR_HEADROOM_MIB,
                 show(info.mem_available_mib),
                 show(info.mem_total_mib),
             ));
-            if let PyValue::Dict(d) = &candidate {
-                let mut d: PyDict = d.clone();
-                d.set("gpu_memory_utilization", PyValue::Float(info.gmu.unwrap_or(0.0)));
-                candidate = PyValue::Dict(d);
-            }
-            effective_gmu = PyValue::Float(info.gmu.unwrap_or(0.0));
+            candidate.set_field("gpu_memory_utilization", json_float(info.gmu.unwrap_or(0.0))?);
         } else {
             err(&format!(
                 "[trial] gmu 캡 미적용({}) — 요청값 {} 그대로 진입. 침묵 금지: 이 사유가 trial 산출물 gmu_cap.reason 에 남는다.\n",
                 info.reason,
-                info.requested.map_or("None".to_string(), |r| PyValue::Float(r).display_text().to_utf8().unwrap_or_default()),
+                info.requested.map_or_else(|| "None".to_owned(), float_repr),
             ));
         }
-        gmu_cap_info = info.to_value();
+        gmu_cap_info = info.to_value()?;
     }
 
+    let fields = candidate.value().mapping("get")?;
     let mut warnings: Vec<PyStr> = Vec::new();
-    let docker_cmd = build_docker_cmd(
-        &candidate,
+    let docker_cmd = docker_cmd_for(
+        fields,
         &DockerOptions {
             image: &image,
             container_name: &container_name,
@@ -656,15 +678,15 @@ pub fn run_session(
     for w in &warnings {
         err(&w.to_utf8().unwrap_or_default());
     }
-    audit_emitted(&candidate, &docker_cmd)?;
+    audit_fields(fields, &docker_cmd)?;
 
     let simlog_path = PathBuf::from(&sim_dir_text);
     let watchdog = start_memwatch(&root, &container, &simlog_path, trial_number, memwatch_thresh);
 
     // Serving budget declaration — right after the narrow watchdog, before the load (declare → honored → up, as the multi smoke).
-    let served_text = served_model_name.display_text().to_utf8().unwrap_or_default();
+    let served_text = served_model_name.value().display_text().to_utf8().unwrap_or_default();
     let budget_label = format!("trial{:02}-{}", trial_number, served_text.rsplit('/').next().unwrap_or(""));
-    let budget = match budget_declare_step(&root, opts, &candidate, &budget_label, timeout) {
+    let budget = match budget_declare_step(&root, opts, fields, &budget_label, timeout) {
         Ok(b) => b,
         Err(stop) => {
             // the declaration's fail-loud stop happens before the load; the watchdog started above does not outlive it
@@ -673,7 +695,7 @@ pub fn run_session(
         }
     };
     let outcome = session_body(
-        &candidate, &docker_cmd, &container, port, timeout, smoke_timeout, &served_model_name, &log_path,
+        candidate.value(), &docker_cmd, &container, port, timeout, smoke_timeout, served_model_name.value(), &log_path,
     );
 
     // Always: container teardown, watchdog stop (PID based), page-cache drop, then the budget clear (after teardown: the
@@ -686,27 +708,48 @@ pub fn run_session(
     }
 
     let body = outcome?;
-    let mut d = PyDict::new();
-    d.set("trial_number", PyValue::int(trial_number));
-    d.set("candidate", candidate.clone());
-    d.set("load_ok", PyValue::Bool(body.load_ok));
-    d.set("vllm_profile", body.vllm_profile);
-    d.set("functional", body.functional);
-    d.set("log_path", PyValue::str(&log_path));
-    d.set("error_excerpt", body.error_excerpt);
-    d.set("provenance", PyValue::str(PROVENANCE_MEASURED));
-    d.set("health_wait", body.health_wait);
-    d.set("effective_gmu", effective_gmu);
-    d.set("gmu_cap", gmu_cap_info);
-    Ok(PyValue::Dict(d))
+    let effective_gmu = match fields.field("gpu_memory_utilization") {
+        ModelValue::Native(value) => ModelJson::Native(value.clone()),
+        ModelValue::Legacy(value) => ModelJson::Legacy(value.clone()),
+    };
+    let exact = matches!(candidate, ModelJson::Legacy(_)) || matches!(body.functional, ModelJson::Legacy(_));
+    let fields = [
+        ("trial_number", ModelJson::Native(Value::from(trial_number))),
+        ("candidate", candidate),
+        ("load_ok", ModelJson::Native(Value::Bool(body.load_ok))),
+        ("vllm_profile", ModelJson::Native(body.vllm_profile)),
+        ("functional", body.functional),
+        ("log_path", ModelJson::Native(Value::String(log_path))),
+        ("error_excerpt", ModelJson::Native(body.error_excerpt)),
+        ("provenance", ModelJson::Native(Value::from(PROVENANCE_MEASURED))),
+        ("health_wait", ModelJson::Native(body.health_wait)),
+        ("effective_gmu", effective_gmu),
+        ("gmu_cap", ModelJson::Native(gmu_cap_info)),
+    ];
+    if exact {
+        let mut trial = PyDict::new();
+        for (key, value) in fields {
+            trial.set(key, value.into_legacy());
+        }
+        Ok(ModelJson::Legacy(PyValue::Dict(trial)))
+    } else {
+        let mut trial = Map::new();
+        for (key, value) in fields {
+            let ModelJson::Native(value) = value else {
+                unreachable!("a native candidate produces native trial fields");
+            };
+            trial.insert(key.into(), value);
+        }
+        Ok(ModelJson::Native(Value::Object(trial)))
+    }
 }
 
 struct Body {
     load_ok: bool,
-    vllm_profile: PyValue,
-    functional: PyValue,
-    error_excerpt: PyValue,
-    health_wait: PyValue,
+    vllm_profile: Value,
+    functional: ModelJson,
+    error_excerpt: Value,
+    health_wait: Value,
 }
 
 fn write_log(path: &str, text: &str) -> Result<(), Failure> {
@@ -715,13 +758,13 @@ fn write_log(path: &str, text: &str) -> Result<(), Failure> {
 
 #[allow(clippy::too_many_arguments)]
 fn session_body(
-    candidate: &PyValue,
+    candidate: ModelValue<'_>,
     docker_cmd: &[PyStr],
     container: &str,
     port: i64,
     timeout: f64,
     smoke_timeout: f64,
-    served_model_name: &PyValue,
+    served_model_name: ModelValue<'_>,
     log_path: &str,
 ) -> Result<Body, Failure> {
     let argv: Vec<std::ffi::OsString> = docker_cmd
@@ -748,36 +791,29 @@ fn session_body(
         write_log(log_path, &stderr_text)?;
         return Ok(Body {
             load_ok: false,
-            vllm_profile: PyValue::None,
-            functional: PyValue::None,
+            vllm_profile: Value::Null,
+            functional: ModelJson::Native(Value::Null),
             error_excerpt: error_excerpt(&stderr_text),
-            health_wait: PyValue::None,
+            health_wait: Value::Null,
         });
     }
     let mut sink = |line: &str| err(line);
     let wait = poll_health(port, timeout, Some(container), &mut container_state, HEALTH_POLL_INTERVAL, &mut sink);
     let healthy = wait.healthy;
-    let mut functional = PyValue::None;
+    let mut functional = ModelJson::Native(Value::Null);
     if healthy {
-        let base_url = PyValue::str(&format!("http://127.0.0.1:{}", port));
-        functional = smoke(
-            &mut Plain,
-            &Constants::canonical(),
-            &base_url,
-            served_model_name,
-            candidate,
-            &PyValue::Float(smoke_timeout),
-            &PyValue::None,
-        )
-        .map_err(|r| Failure::new("RuntimeError", &r.message.to_utf8().unwrap_or_default()))?;
+        let base_url = PyStr::new(&format!("http://127.0.0.1:{}", port));
+        functional = smoke_model(
+            &mut Plain, &base_url, served_model_name, candidate, ModelValue::NULL, smoke_timeout,
+        ).map_err(|r| Failure::new("RuntimeError", &r.message.to_utf8().unwrap_or_default()))?;
     }
     let log_text = docker_logs(container);
     write_log(log_path, &log_text)?;
-    let profile = crate::vllm_log::parse_log(&PyValue::str(&log_text))?;
-    let excerpt = if healthy { PyValue::None } else { error_excerpt(&log_text) };
+    let profile = crate::vllm_log::parse_log(&PyStr::new(&log_text))?;
+    let excerpt = if healthy { Value::Null } else { error_excerpt(&log_text) };
     Ok(Body {
         load_ok: healthy,
-        vllm_profile: PyValue::Dict(profile),
+        vllm_profile: Value::Object(profile),
         functional,
         error_excerpt: excerpt,
         health_wait: wait.to_value(),

@@ -3,13 +3,16 @@
 //! name in usage and help is the original `.py` name; an exception nothing handles ends the run with the complete final
 //! `Class: message` block on standard error, status 1.
 
-use crate::classifier::classify;
-use crate::cli::Run;
+use crate::classifier::{classify, classify_legacy};
+use crate::cli::{dumps, Run};
 use crate::cliparse::{parse as parse_arguments, Kind, Opt, Outcome, Spec, Value};
 use crate::model_cli::{uncaught, Streams};
-use crate::model_files::load_json_file;
+use crate::model_dyn::json_int;
+use crate::model_files::{read_model_json, ModelJson};
+use crate::pyexpr::Res;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::Value as Json;
 
 fn opt(
     flags: &'static [&'static str],
@@ -84,38 +87,54 @@ pub fn sim_classify_main(args: &[PyStr], columns: Option<&str>) -> Run {
     let Some(Value::Text(trial_path)) = values.get("trial") else {
         unreachable!("--trial is required")
     };
-    let number = |dest: &str| match values.get(dest) {
-        Some(Value::Float(number)) => PyValue::Float(*number),
-        Some(Value::Int(number)) => PyValue::Int(number.clone()),
-        _ => PyValue::None,
+    let float_arg = |dest: &str| match values.get(dest) {
+        Some(Value::Float(number)) => *number,
+        _ => unreachable!("required float argument"),
     };
-    let trial = match load_json_file(trial_path) {
+    let trial = match read_model_json(trial_path) {
         Ok(trial) => trial,
         Err(failure) => return uncaught(streams, &failure),
     };
-    let result = match classify(
-        &trial,
-        &number("budget"),
-        &number("margin"),
-        &number("typical_request_tokens"),
-    ) {
-        Ok(result) => PyValue::Dict(result),
+    let typical = match values.get("typical_request_tokens") {
+        Some(Value::Int(number)) => Some(number),
+        _ => None,
+    };
+    let text = match classify_file(trial, float_arg("budget"), float_arg("margin"), typical)
+        .and_then(|value| dumps(&value))
+    {
+        Ok(text) => text,
         Err(failure) => return uncaught(streams, &failure),
     };
     let mut streams = streams;
-    match result.dumps_pretty() {
-        Ok(text) => streams.print(&text),
-        Err(error) => {
-            let message = error.to_string();
-            let prefix = format!("{}: ", error.python_type());
-            return uncaught(
-                streams,
-                &agent_runtime_support::failure::Failure::new(
-                    error.python_type(),
-                    message.strip_prefix(&prefix).unwrap_or(&message),
-                ),
-            );
+    streams.print(&text);
+    streams.finish(0)
+}
+
+fn classify_file(
+    trial: ModelJson,
+    budget: f64,
+    margin: f64,
+    typical: Option<&num_bigint::BigInt>,
+) -> Res<PyValue> {
+    if let (ModelJson::Native(trial), Ok(length)) =
+        (&trial, typical.map_or(Ok(Json::Null), json_int))
+    {
+        match classify(trial, budget, margin, &length) {
+            Ok(result) => return Ok(PyValue::from(Json::Object(result))),
+            // KV-fit can be an exact integer outside native JSON, even when
+            // its input was a string in an otherwise native trial document.
+            Err(failure)
+                if failure.class == "OverflowError"
+                    && failure.message.equals("integer outside native JSON range") => {}
+            Err(failure) => return Err(failure),
         }
     }
-    streams.finish(0)
+    let length = typical.cloned().map_or(PyValue::None, PyValue::Int);
+    classify_legacy(
+        &trial.into_legacy(),
+        &PyValue::Float(budget),
+        &PyValue::Float(margin),
+        &length,
+    )
+    .map(PyValue::Dict)
 }

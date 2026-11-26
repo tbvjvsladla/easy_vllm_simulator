@@ -23,10 +23,11 @@ use crate::memory_system::{startup_stdin_open, startup_stdio, StdioAtStart};
 use crate::model_cli::Streams;
 use crate::model_files::{join, load_failure, os_failure};
 use crate::pyexpr::Res;
-use crate::rope_translate::{translate, Profile};
-use crate::vllm_log::parse_log;
+use crate::rope_translate::{translate_config, Profile, Translation};
+use crate::vllm_log::log_cli_report;
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pyjson::{decode_file_text, loads_text, loads_text_objects};
+use agent_runtime_support::pyops::Num;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use num_bigint::BigInt;
@@ -338,38 +339,32 @@ pub fn rope_execute(
         Err(raised) => return Err(raised),
     };
     let factor = match values.get("factor") {
-        Some(Value::Float(number)) => PyValue::Float(*number),
-        _ => PyValue::None,
+        Some(Value::Float(number)) => Some(*number),
+        _ => None,
     };
-    let out = translate(profile, &config, &PyValue::Int(target), &factor)?;
-    let get = |key: &str| out.get(key).cloned().unwrap_or(PyValue::None);
+    let out = translate_config(profile, &config, target, factor)?;
+    let failed = out.needed == Some(true) && out.overrides.is_none();
     if values.contains_key("json") {
-        console.print_stdout(&json_text(&PyValue::Dict(out.clone()), true)?);
+        console.print_stdout(&json_text(&PyValue::Dict(out.into_wire()), true)?);
     } else {
-        if let PyValue::List(reasons) = get("reasons") {
-            for reason in &reasons {
-                let mut line = PyStr::new("[rope-translate] ");
-                line.push_py(&reason.display_text());
-                console.print_stdout(&line);
-            }
+        for reason in &out.reasons {
+            let mut line = PyStr::new("[rope-translate] ");
+            line.push_py(reason);
+            console.print_stdout(&line);
         }
-        if let PyValue::List(unknowns) = get("unknowns") {
-            for unknown in &unknowns {
-                let mut line = PyStr::new("[rope-translate] ⚠ 미검증: ");
-                line.push_py(&unknown.display_text());
-                console.print_stdout(&line);
-            }
+        for unknown in &out.unknowns {
+            let mut line = PyStr::new("[rope-translate] ⚠ 미검증: ");
+            line.push_py(unknown);
+            console.print_stdout(&line);
         }
-        let overrides = get("hf_overrides");
-        if overrides.is_truthy() {
+        if let Some(overrides) = out.overrides {
             console.print_stdout(&PyStr::new("[rope-translate] serve 트리플렛에 넣을 줄:"));
             let mut line = PyStr::new("hf-overrides: '");
-            line.push_py(&json_text(&overrides, false)?);
+            line.push_py(&json_text(&PyValue::Dict(overrides), false)?);
             line.push_str("'");
             console.print_stdout(&line);
         }
     }
-    let failed = get("needed").is_truthy() && !get("hf_overrides").is_truthy();
     Ok(done(if failed { 3 } else { 0 }))
 }
 
@@ -426,10 +421,9 @@ fn is_text(value: &PyValue, expected: &str) -> bool {
     matches!(value, PyValue::Str(text) if text.equals(expected))
 }
 
-fn any_contains(list: &PyValue, needle: &str) -> bool {
-    matches!(list, PyValue::List(items) if items.iter().any(|entry| {
-        matches!(entry, PyValue::Str(text) if text.to_utf8().is_some_and(|text| text.contains(needle)))
-    }))
+fn any_contains(list: &[PyStr], needle: &str) -> bool {
+    list.iter()
+        .any(|entry| entry.to_utf8().is_some_and(|text| text.contains(needle)))
 }
 
 struct Checks<'a> {
@@ -458,52 +452,33 @@ fn rope_self_test(console: &mut dyn Console, profile: &Profile) -> Result<i32, R
     let cfg = config(
         r#"{"text_config": {"max_position_embeddings": 262144, "rope_parameters": {"rope_type": "default", "rope_theta": 10000000, "mrope_interleaved": true, "mrope_section": [11, 11, 10], "partial_rotary_factor": 0.25}}}"#,
     );
-    let (none, two) = (PyValue::None, PyValue::int(2));
-    let run = |cfg: &PyValue, target: i64, factor: &PyValue| -> Res<PyValue> {
-        translate(profile, cfg, &PyValue::int(target), factor).map(PyValue::Dict)
+    let run = |cfg: &PyValue, target: i64, factor| {
+        translate_config(profile, cfg, BigInt::from(target), factor)
     };
-    let rope_of = |result: &PyValue| -> Res<PyValue> {
-        item(
-            &item(
-                &item(&field_of(result, "hf_overrides")?, "text_config")?,
-                "rope_parameters",
-            )?,
-            "rope_parameters",
-        )
-        .or_else(|_| {
-            item(
-                &item(
-                    &item(&field_of(result, "hf_overrides")?, "text_config")?,
-                    "rope_parameters",
-                )?,
-                "rope_type",
-            )
-            .map(|_| PyValue::None)
-        })
+    let overrides = |result: &Translation| {
+        result
+            .overrides
+            .clone()
+            .map_or(PyValue::None, PyValue::Dict)
     };
-    let _ = rope_of;
-    let rope_parameters = |result: &PyValue| -> Res<PyValue> {
-        item(
-            &item(&field_of(result, "hf_overrides")?, "text_config")?,
-            "rope_parameters",
-        )
+    let rope_parameters = |result: &Translation| -> Res<PyValue> {
+        item(&item(&overrides(result), "text_config")?, "rope_parameters")
     };
     let mut checks = Checks {
         console,
         failures: 0,
     };
 
-    let r = run(&cfg, 262144, &none)?;
+    let r = run(&cfg, 262144, None)?;
     checks.check(
         "Y1 목표가 네이티브 이하면 확장하지 않는다(불필요한 인자를 넣지 않는다)",
-        matches!(field(&r, "needed"), PyValue::Bool(false))
-            && matches!(field(&r, "hf_overrides"), PyValue::None),
+        r.needed == Some(false) && r.overrides.is_none(),
     );
-    let r = run(&cfg, 524288, &two)?;
+    let r = run(&cfg, 524288, Some(2.0))?;
     let rp = rope_parameters(&r)?;
     checks.check(
         "Y2 factor 2 로 512k 를 연다",
-        field(&r, "needed").is_truthy()
+        r.needed == Some(true)
             && is_text(&field(&rp, "rope_type"), "yarn")
             && is_int(&field(&rp, "factor"), 2)
             && is_int(&field(&rp, "original_max_position_embeddings"), 262144),
@@ -515,57 +490,49 @@ fn rope_self_test(console: &mut dyn Console, profile: &Profile) -> Result<i32, R
             && matches!(field(&rp, "partial_rotary_factor"), PyValue::Float(number) if number == 0.25)
             && is_int(&field(&rp, "rope_theta"), 10_000_000),
     );
-    let unknowns = field(&r, "unknowns");
     checks.check(
         "★Y4 미검증 상호작용을 산출물이 스스로 밝힌다(가린 채 통과 ✗)",
-        matches!(&unknowns, PyValue::List(items) if items.len() == 2)
-            && any_contains(&unknowns, "mrope")
-            && any_contains(&unknowns, "partial_rotary_factor"),
+        r.unknowns.len() == 2
+            && any_contains(&r.unknowns, "mrope")
+            && any_contains(&r.unknowns, "partial_rotary_factor"),
     );
-    let r = run(&cfg, 1048576, &none)?;
+    let r = run(&cfg, 1048576, None)?;
     checks.check(
         "Y5 factor 미지정이면 목표에서 올림으로 파생한다",
-        is_int(&field(&r, "factor"), 4),
+        matches!(r.factor, Some(Num::Int(n)) if n == BigInt::from(4)),
     );
-    let r = run(&cfg, 1048576, &two)?;
+    let r = run(&cfg, 1048576, Some(2.0))?;
     checks.check(
         "★Y6 factor 가 목표에 못 미치면 거부한다(조용히 모자란 확장 ✗)",
-        matches!(field(&r, "hf_overrides"), PyValue::None)
-            && any_contains(&field(&r, "reasons"), "닿지 않는다"),
+        r.overrides.is_none() && any_contains(&r.reasons, "닿지 않는다"),
     );
     let already = config(
         r#"{"text_config": {"max_position_embeddings": 262144, "rope_parameters": {"rope_type": "yarn", "factor": 2}}}"#,
     );
-    let r = run(&already, 524288, &none)?;
+    let r = run(&already, 524288, None)?;
     checks.check(
         "★Y7 이미 확장된 모델에 다시 얹지 않는다(이중 적용 방지)",
-        matches!(field(&r, "hf_overrides"), PyValue::None)
-            && any_contains(&field(&r, "reasons"), "이중 적용"),
+        r.overrides.is_none() && any_contains(&r.reasons, "이중 적용"),
     );
     let bare = config(r#"{"text_config": {"max_position_embeddings": 262144}}"#);
-    let r = run(&bare, 524288, &none)?;
+    let r = run(&bare, 524288, None)?;
     checks.check(
         "★Y8 rope 딕셔너리를 못 찾으면 override 를 지어내지 않는다(조용히 무시될 인자 금지)",
-        matches!(field(&r, "hf_overrides"), PyValue::None)
-            && any_contains(&field(&r, "reasons"), "찾지 못했다"),
+        r.overrides.is_none() && any_contains(&r.reasons, "찾지 못했다"),
     );
-    let r = run(&config("{}"), 524288, &none)?;
-    checks.check(
-        "Y9 네이티브를 모르면 판정하지 않는다",
-        matches!(field(&r, "needed"), PyValue::None),
-    );
+    let r = run(&config("{}"), 524288, None)?;
+    checks.check("Y9 네이티브를 모르면 판정하지 않는다", r.needed.is_none());
     let legacy =
         config(r#"{"rope_scaling": {"rope_type": "default"}, "max_position_embeddings": 8192}"#);
-    let r = run(&legacy, 16384, &two)?;
-    let legacy_type = item(
-        &item(&field_of(&r, "hf_overrides")?, "rope_scaling")?,
-        "rope_type",
-    )?;
+    let r = run(&legacy, 16384, Some(2.0))?;
+    let legacy_type = item(&item(&overrides(&r), "rope_scaling")?, "rope_type")?;
     checks.check(
         "Y10 구 레이아웃(최상위 rope_scaling)도 같은 규칙으로 번역한다",
-        is_text(&legacy_type, "yarn") && is_text(&field(&r, "container_path"), "rope_scaling"),
+        is_text(&legacy_type, "yarn")
+            && r.container_path
+                .is_some_and(|path| path.equals("rope_scaling")),
     );
-    let merged = rope_parameters(&run(&cfg, 524288, &two)?)?;
+    let merged = rope_parameters(&run(&cfg, 524288, Some(2.0))?)?;
     let naive = ["rope_type", "factor", "original_max_position_embeddings"];
     let all_in_merged = naive
         .iter()
@@ -586,11 +553,6 @@ fn rope_self_test(console: &mut dyn Console, profile: &Profile) -> Result<i32, R
     Ok(i32::from(checks.failures != 0))
 }
 
-/// `result["name"]` of a value that must be a dictionary holding it.
-fn field_of(value: &PyValue, key: &str) -> Res<PyValue> {
-    item(value, key)
-}
-
 // ── parse_vllm_log ───────────────────────────────────────────────────────────────────────────────
 
 /// `parse_vllm_log._main(argv)`.
@@ -598,6 +560,26 @@ pub fn log_execute(
     console: &mut dyn Console,
     args: &[PyStr],
     columns: Option<&str>,
+) -> Result<Exit, Raised> {
+    log_execute_with(console, args, columns, log_cli_report)
+}
+
+#[cfg(feature = "fixture")]
+pub(crate) fn log_execute_fixture(
+    console: &mut dyn Console,
+    args: &[PyStr],
+    columns: Option<&str>,
+) -> Result<Exit, Raised> {
+    log_execute_with(console, args, columns, |text| {
+        crate::vllm_log::parse_log_legacy(&PyValue::Str(text.clone())).map(PyValue::Dict)
+    })
+}
+
+fn log_execute_with(
+    console: &mut dyn Console,
+    args: &[PyStr],
+    columns: Option<&str>,
+    parse_report: impl FnOnce(&PyStr) -> Res<PyValue>,
 ) -> Result<Exit, Raised> {
     let values = match parse_command(console, &log_spec(), args, columns) {
         Ok(values) => values,
@@ -634,8 +616,8 @@ pub fn log_execute(
             }
         }
     };
-    let result = parse_log(&PyValue::Str(text))?;
-    console.print_stdout(&json_text(&PyValue::Dict(result), true)?);
+    let result = parse_report(&text)?;
+    console.print_stdout(&json_text(&result, true)?);
     Ok(done(0))
 }
 

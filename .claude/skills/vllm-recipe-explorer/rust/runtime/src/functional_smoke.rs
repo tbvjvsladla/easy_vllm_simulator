@@ -14,12 +14,15 @@
 
 use crate::escalation::Raised;
 use crate::functional_http::{open, parse_url, OpenError};
-use crate::pyexpr::{get, get_or};
+use crate::model_dyn::{json_text, json_truthy};
+use crate::model_files::{load_failure, model_json_from_text, ModelJson, ModelValue};
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pycall::{optional, required, Param, Signature};
+use agent_runtime_support::pydyn::as_get_target;
 use agent_runtime_support::pyjson::{decode_utf8_strict, loads_text};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pystr::{is_python_space, PyStr};
 use agent_runtime_support::pyvalue::{DumpError, PyDict, PyValue};
+use agent_runtime_support::serde_json::{self, Value};
 
 pub const MODULE: &str = "functional_smoke";
 
@@ -46,26 +49,16 @@ fn note(observer: &mut dyn Observe, name: &str, fields: Vec<(&str, PyValue)>) {
 
 /// The four module constants of the original, replaceable as values for one call.
 #[derive(Clone, Debug)]
-pub struct Constants {
-    pub completion_prompt: PyValue,
-    pub reasoning_prompt: PyValue,
-    pub tool_prompt: PyValue,
-    pub weather_tool: PyValue,
+pub struct Constants<V = PyValue> {
+    pub completion_prompt: V,
+    pub reasoning_prompt: V,
+    pub tool_prompt: V,
+    pub weather_tool: V,
 }
 
 impl Constants {
     pub fn canonical() -> Constants {
-        let weather = r#"{"type": "function", "function": {"name": "get_weather", "description": "Get the current weather for a given city.", "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name."}}, "required": ["city"]}}}"#;
-        Constants {
-            completion_prompt: PyValue::str("Say hello in one short sentence."),
-            reasoning_prompt: PyValue::str(
-                "What is 17 plus 26? Think step by step, then give the answer.",
-            ),
-            tool_prompt: PyValue::str(
-                "What is the weather in Seoul right now? Use the available tool.",
-            ),
-            weather_tool: loads_text(&PyStr::new(weather)).expect("a fixed JSON text"),
-        }
+        Self::with_weather(loads_text(&PyStr::new(WEATHER_TOOL)).expect("a fixed JSON text"))
     }
 
     /// The constants as the module holds them, in the source's order.
@@ -96,6 +89,30 @@ impl Constants {
     }
 }
 
+const WEATHER_TOOL: &str = r#"{"type": "function", "function": {"name": "get_weather", "description": "Get the current weather for a given city.", "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name."}}, "required": ["city"]}}}"#;
+
+impl Constants<Value> {
+    pub fn native() -> Self {
+        Self::with_weather(serde_json::from_str(WEATHER_TOOL).expect("a fixed JSON text"))
+    }
+}
+
+impl<V> Constants<V> {
+    fn with_weather(weather_tool: V) -> Self
+    where
+        V: SmokeValue,
+    {
+        Self {
+            completion_prompt: V::text("Say hello in one short sentence."),
+            reasoning_prompt: V::text(
+                "What is 17 plus 26? Think step by step, then give the answer.",
+            ),
+            tool_prompt: V::text("What is the weather in Seoul right now? Use the available tool."),
+            weather_tool,
+        }
+    }
+}
+
 // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
 
 fn failure(error: Failure) -> Raised {
@@ -122,10 +139,6 @@ fn dict_of(pairs: Vec<(&str, PyValue)>) -> PyValue {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn error_value(text: &str) -> PyValue {
-    dict_of(vec![("_error", PyValue::str(text))])
 }
 
 /// `f"{type(e).__name__}: {e}"` of an exception.
@@ -181,13 +194,26 @@ pub fn post_chat(
             ),
         ));
     };
+    exchange(observer, base, payload, timeout)
+}
+
+fn exchange<V: SmokeValue, R: SmokeValue>(
+    observer: &mut dyn Observe,
+    base: &PyStr,
+    payload: &V,
+    timeout: &PyValue,
+) -> Result<R, Raised> {
     let mut points = base.code_points().to_vec();
     while points.last() == Some(&u32::from('/')) {
         points.pop();
     }
     let mut url = PyStr::from_code_points(points);
     url.push_str("/v1/chat/completions");
-    let data = payload.dumps_ascii().map_err(dump_error)?.into_bytes();
+    let data = payload
+        .wire_payload()
+        .dumps_ascii()
+        .map_err(dump_error)?
+        .into_bytes();
     note(
         observer,
         "request_new",
@@ -237,15 +263,10 @@ pub fn post_chat(
                     .map_err(|error| failure(crate::model_files::load_failure(error)))
             });
             note(observer, "http_close", Vec::new());
-            let text = match decoded {
-                Ok(text) => text,
-                Err(raised) => return Ok(error_value(&format!("exception: {}", shown(&raised)))),
-            };
-            match loads_text(&text) {
+            match decoded.and_then(|text| R::decode_reply(&text)) {
                 Ok(value) => Ok(value),
-                Err(error) => {
-                    let raised = failure(crate::model_files::load_failure(error));
-                    Ok(error_value(&format!("exception: {}", shown(&raised))))
+                Err(raised) => {
+                    error_value::<R>(PyStr::new(&format!("exception: {}", shown(&raised))))
                 }
             }
         }
@@ -264,7 +285,7 @@ pub fn post_chat(
             );
             let mut text = PyStr::new("urlerror: ");
             text.push_py(&reason);
-            Ok(dict_of(vec![("_error", PyValue::Str(text))]))
+            error_value::<R>(text)
         }
         Err(OpenError::Status(mut reply)) => {
             let code = reply.status;
@@ -291,7 +312,7 @@ pub fn post_chat(
             text.push_py(&PyStr::from_code_points(
                 detail.code_points().iter().copied().take(300).collect(),
             ));
-            Ok(dict_of(vec![("_error", PyValue::Str(text))]))
+            error_value::<R>(text)
         }
         Err(OpenError::Other(raised)) => {
             note(
@@ -303,106 +324,387 @@ pub fn post_chat(
                     ("message", PyValue::Str(raised.message.clone())),
                 ],
             );
-            Ok(error_value(&format!("exception: {}", shown(&raised))))
+            error_value::<R>(PyStr::new(&format!("exception: {}", shown(&raised))))
         }
     }
 }
 
 // ── the checks ───────────────────────────────────────────────────────────────────────────────────
 
-fn is_dict(value: &PyValue) -> bool {
-    matches!(value.peel(), PyValue::Dict(_))
+// The JSONL v1 oracle can override prompts and use values outside JSON's
+// native range. Both paths share the order of requests and the verdict rules.
+trait SmokeValue: Clone {
+    fn object(pairs: Vec<(&str, Self)>) -> Self;
+    fn array(items: Vec<Self>) -> Self;
+    fn null() -> Self;
+    fn boolean(flag: bool) -> Self;
+    fn integer(n: i64) -> Self;
+    fn zero_float() -> Self;
+    fn text(text: &str) -> Self;
+    fn report_text(text: PyStr) -> Result<Self, Raised>;
+    fn is_null(&self) -> bool;
+    fn truthy(&self) -> bool;
+    fn is_object(&self) -> bool;
+    fn items(&self) -> Option<&[Self]>;
+    fn lookup(&self, key: &str) -> Option<&Self>;
+    fn member(&self, key: &str) -> Result<Option<&Self>, Raised>;
+    fn non_blank(&self) -> bool;
+    fn is_text(&self, literal: &str) -> bool;
+    fn wire_payload(&self) -> PyValue;
+    fn decode_reply(text: &PyStr) -> Result<Self, Raised>;
+}
+
+impl SmokeValue for PyValue {
+    fn object(pairs: Vec<(&str, Self)>) -> Self {
+        dict_of(pairs)
+    }
+    fn array(items: Vec<Self>) -> Self {
+        Self::List(items)
+    }
+    fn null() -> Self {
+        Self::None
+    }
+    fn boolean(flag: bool) -> Self {
+        Self::Bool(flag)
+    }
+    fn integer(n: i64) -> Self {
+        Self::int(n)
+    }
+    fn zero_float() -> Self {
+        Self::Float(0.0)
+    }
+    fn text(text: &str) -> Self {
+        Self::str(text)
+    }
+    fn report_text(text: PyStr) -> Result<Self, Raised> {
+        Ok(Self::Str(text))
+    }
+    fn is_null(&self) -> bool {
+        matches!(self.peel(), Self::None)
+    }
+    fn truthy(&self) -> bool {
+        self.is_truthy()
+    }
+    fn is_object(&self) -> bool {
+        matches!(self.peel(), Self::Dict(_))
+    }
+    fn items(&self) -> Option<&[Self]> {
+        match self.peel() {
+            Self::List(items) => Some(items),
+            _ => None,
+        }
+    }
+    fn lookup(&self, key: &str) -> Option<&Self> {
+        match self.peel() {
+            Self::Dict(map) => map.get(key),
+            _ => None,
+        }
+    }
+    fn member(&self, key: &str) -> Result<Option<&Self>, Raised> {
+        Ok(as_get_target(self).map_err(failure)?.get(key))
+    }
+    fn non_blank(&self) -> bool {
+        matches!(self.peel(), Self::Str(text) if !text.strip().is_empty())
+    }
+    fn is_text(&self, literal: &str) -> bool {
+        matches!(self.peel(), Self::Str(text) if text.equals(literal))
+    }
+    fn wire_payload(&self) -> PyValue {
+        self.clone()
+    }
+    fn decode_reply(text: &PyStr) -> Result<Self, Raised> {
+        loads_text(text).map_err(|error| failure(load_failure(error)))
+    }
+}
+
+impl SmokeValue for Value {
+    fn object(pairs: Vec<(&str, Self)>) -> Self {
+        Self::Object(
+            pairs
+                .into_iter()
+                .map(|(key, value)| (key.into(), value))
+                .collect(),
+        )
+    }
+    fn array(items: Vec<Self>) -> Self {
+        Self::Array(items)
+    }
+    fn null() -> Self {
+        Self::Null
+    }
+    fn boolean(flag: bool) -> Self {
+        Self::Bool(flag)
+    }
+    fn integer(n: i64) -> Self {
+        Self::from(n)
+    }
+    fn zero_float() -> Self {
+        Self::from(0.0)
+    }
+    fn text(text: &str) -> Self {
+        Self::from(text)
+    }
+    fn report_text(text: PyStr) -> Result<Self, Raised> {
+        json_text(&text).map(Self::String).map_err(failure)
+    }
+    fn is_null(&self) -> bool {
+        self.is_null()
+    }
+    fn truthy(&self) -> bool {
+        json_truthy(self)
+    }
+    fn is_object(&self) -> bool {
+        self.is_object()
+    }
+    fn items(&self) -> Option<&[Self]> {
+        self.as_array().map(Vec::as_slice)
+    }
+    fn lookup(&self, key: &str) -> Option<&Self> {
+        self.get(key)
+    }
+    fn member(&self, key: &str) -> Result<Option<&Self>, Raised> {
+        Ok(crate::model_dyn::json_mapping(self)
+            .map_err(failure)?
+            .get(key))
+    }
+    fn non_blank(&self) -> bool {
+        self.as_str()
+            .is_some_and(|text| text.chars().any(|c| !is_python_space(u32::from(c))))
+    }
+    fn is_text(&self, literal: &str) -> bool {
+        self.as_str() == Some(literal)
+    }
+    fn wire_payload(&self) -> PyValue {
+        PyValue::from(self)
+    }
+    fn decode_reply(text: &PyStr) -> Result<Self, Raised> {
+        match model_json_from_text(text).map_err(failure)? {
+            ModelJson::Native(value) => Ok(value),
+            ModelJson::Legacy(value) => Value::try_from(&value)
+                .map_err(|error| failure(Failure::new("ValueError", &error.to_string()))),
+        }
+    }
+}
+
+fn error_value<V: SmokeValue>(text: PyStr) -> Result<V, Raised> {
+    Ok(V::object(vec![("_error", V::report_text(text)?)]))
+}
+
+fn first_choice_of<V: SmokeValue>(response: &V) -> Option<&V> {
+    response
+        .lookup("choices")?
+        .items()?
+        .first()
+        .filter(|choice| choice.is_object())
 }
 
 /// `_first_choice(resp)`.
 pub fn first_choice(resp: &PyValue) -> PyValue {
-    let empty = || PyValue::Dict(PyDict::new());
-    let PyValue::Dict(map) = resp.peel() else {
-        return empty();
-    };
-    let Some(choices) = map.get("choices") else {
-        return empty();
-    };
-    let PyValue::List(items) = choices.peel() else {
-        return empty();
-    };
-    match items.first() {
-        Some(first) if is_dict(first) => first.clone(),
-        _ => empty(),
-    }
-}
-
-/// `msg = choice.get("message") if isinstance(choice, dict) else None`, as a dictionary or nothing.
-fn message_of(choice: &PyValue) -> Option<PyValue> {
-    let PyValue::Dict(map) = choice.peel() else {
-        return None;
-    };
-    let message = map.get("message")?;
-    is_dict(message).then(|| message.clone())
-}
-
-fn non_blank_text(value: &PyValue) -> bool {
-    matches!(value.peel(), PyValue::Str(text) if !text.strip().is_empty())
-}
-
-fn member(map: &PyValue, key: &str) -> PyValue {
-    match map.peel() {
-        PyValue::Dict(entries) => entries.get(key).cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    }
+    first_choice_of(resp)
+        .cloned()
+        .unwrap_or_else(|| PyValue::object(Vec::new()))
 }
 
 /// `_check_completion(choice)`.
 pub fn check_completion(choice: &PyValue) -> bool {
-    message_of(choice).is_some_and(|message| non_blank_text(&member(&message, "content")))
+    Check::Completion.passes(Some(choice))
 }
 
-/// `_check_reasoning(choice)`: `reasoning_content`, else (when it is falsy) `reasoning`; the value that was picked must be non-blank text.
+/// `_check_reasoning(choice)`.
 pub fn check_reasoning(choice: &PyValue) -> bool {
-    let Some(message) = message_of(choice) else {
-        return false;
-    };
-    let old = member(&message, "reasoning_content");
-    let picked = if old.is_truthy() {
-        old
-    } else {
-        member(&message, "reasoning")
-    };
-    non_blank_text(&picked)
+    Check::Reasoning.passes(Some(choice))
 }
 
 /// `_check_tool_call(choice)`.
 pub fn check_tool_call(choice: &PyValue) -> bool {
-    if !is_dict(choice) {
-        return false;
-    }
-    if matches!(member(choice, "finish_reason").peel(), PyValue::Str(text) if text.equals("tool_calls"))
-    {
-        return true;
-    }
-    if let Some(message) = choice_message(choice) {
-        if let PyValue::List(items) = member(&message, "tool_calls").peel() {
-            return !items.is_empty();
+    Check::ToolCall.passes(Some(choice))
+}
+
+#[derive(Clone, Copy)]
+enum Check {
+    Completion,
+    Reasoning,
+    ToolCall,
+}
+
+impl Check {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Completion => "completion",
+            Self::Reasoning => "reasoning",
+            Self::ToolCall => "tool_call",
         }
     }
-    false
+
+    fn passes<V: SmokeValue>(self, choice: Option<&V>) -> bool {
+        let Some(choice) = choice else {
+            return false;
+        };
+        let message = |key| {
+            choice
+                .lookup("message")
+                .and_then(|message| message.lookup(key))
+        };
+        match self {
+            Self::Completion => message("content").is_some_and(V::non_blank),
+            Self::Reasoning => message("reasoning_content")
+                .filter(|value| value.truthy())
+                .or_else(|| message("reasoning"))
+                .is_some_and(V::non_blank),
+            Self::ToolCall => {
+                choice
+                    .lookup("finish_reason")
+                    .is_some_and(|reason| reason.is_text("tool_calls"))
+                    || message("tool_calls")
+                        .and_then(V::items)
+                        .is_some_and(|items| !items.is_empty())
+            }
+        }
+    }
+
+    fn payload<V: SmokeValue>(
+        self,
+        constants: &Constants<V>,
+        model: &V,
+        want_reasoning: bool,
+    ) -> V {
+        let (prompt, max_tokens) = match self {
+            Self::Completion => (
+                &constants.completion_prompt,
+                if want_reasoning { 4096 } else { 256 },
+            ),
+            Self::Reasoning => (&constants.reasoning_prompt, 1024),
+            Self::ToolCall => (&constants.tool_prompt, 256),
+        };
+        let messages = V::array(vec![V::object(vec![
+            ("role", V::text("user")),
+            ("content", prompt.clone()),
+        ])]);
+        let mut fields = vec![("model", model.clone()), ("messages", messages)];
+        if let Self::ToolCall = self {
+            fields.push(("tools", V::array(vec![constants.weather_tool.clone()])));
+            fields.push(("tool_choice", V::text("auto")));
+        }
+        fields.push(("max_tokens", V::integer(max_tokens)));
+        fields.push(("temperature", V::zero_float()));
+        if let Self::Reasoning = self {
+            fields.push((
+                "chat_template_kwargs",
+                V::object(vec![("enable_thinking", V::boolean(true))]),
+            ));
+        }
+        V::object(fields)
+    }
 }
 
-fn choice_message(choice: &PyValue) -> Option<PyValue> {
-    message_of(choice)
+fn run_smoke<V: SmokeValue, R: SmokeValue>(
+    constants: &Constants<V>,
+    model: &V,
+    candidate: &V,
+    mocks: &R,
+    mut post: impl FnMut(&V) -> Result<R, Raised>,
+) -> Result<R, Raised> {
+    let caps = candidate
+        .member("model_capabilities")?
+        .filter(|value| value.truthy());
+    let wants = |key| -> Result<bool, Raised> {
+        match caps {
+            Some(caps) => Ok(caps.member(key)?.is_some_and(V::truthy)),
+            None => Ok(false),
+        }
+    };
+    let want_tool = wants("tool_call")?;
+    let want_reasoning = wants("reasoning")?;
+    let mut evidence = Vec::new();
+    let mut check = |kind: Check| {
+        let response = if mocks.is_null() {
+            post(&kind.payload(constants, model, want_reasoning))?
+        } else {
+            mocks
+                .member(kind.key())?
+                .cloned()
+                .unwrap_or_else(|| R::object(Vec::new()))
+        };
+        let passed = kind.passes(first_choice_of(&response));
+        evidence.push((kind.key(), response));
+        Ok::<_, Raised>(passed)
+    };
+
+    let completion_ok = check(Check::Completion)?;
+    let reasoning_ok = want_reasoning
+        .then(|| check(Check::Reasoning))
+        .transpose()?;
+    let tool_call_ok = want_tool.then(|| check(Check::ToolCall)).transpose()?;
+    let passed = completion_ok && tool_call_ok != Some(false) && reasoning_ok != Some(false);
+    let flag = |value: Option<bool>| value.map_or_else(R::null, R::boolean);
+    Ok(R::object(vec![
+        ("completion_ok", R::boolean(completion_ok)),
+        ("tool_call_ok", flag(tool_call_ok)),
+        ("reasoning_ok", flag(reasoning_ok)),
+        ("passed", R::boolean(passed)),
+        ("evidence", R::object(evidence)),
+    ]))
 }
 
-// ── smoke ────────────────────────────────────────────────────────────────────────────────────────
-
-fn messages(prompt: &PyValue) -> PyValue {
-    PyValue::List(vec![dict_of(vec![
-        ("role", PyValue::str("user")),
-        ("content", prompt.clone()),
-    ])])
-}
-
-/// `smoke(base_url, served_model_name, candidate, timeout, mock_responses)`.
+/// Run the selected smoke checks in completion, reasoning and tool-call order.
+/// A null mock response selects HTTP, while an object supplies local responses.
 pub fn smoke(
+    observer: &mut dyn Observe,
+    base_url: &PyStr,
+    served_model_name: &Value,
+    candidate: &Value,
+    timeout: f64,
+    mock_responses: &Value,
+) -> Result<Value, Raised> {
+    run_smoke(
+        &Constants::native(),
+        served_model_name,
+        candidate,
+        mock_responses,
+        |payload| exchange(observer, base_url, payload, &PyValue::Float(timeout)),
+    )
+}
+
+pub(crate) fn smoke_model(
+    observer: &mut dyn Observe,
+    base: &PyStr,
+    model: ModelValue<'_>,
+    candidate: ModelValue<'_>,
+    mocks: ModelValue<'_>,
+    timeout: f64,
+) -> Result<ModelJson, Raised> {
+    let timeout = PyValue::Float(timeout);
+    match (model, candidate, mocks) {
+        (ModelValue::Native(model), ModelValue::Native(candidate), ModelValue::Native(mocks)) => {
+            if mocks.is_null() {
+                // HTTP evidence can contain values outside native JSON, even with native inputs.
+                run_smoke(
+                    &Constants::native(),
+                    model,
+                    candidate,
+                    &PyValue::None,
+                    |payload| exchange(observer, base, payload, &timeout),
+                )
+                .map(ModelJson::from_exact)
+            } else {
+                run_smoke(&Constants::native(), model, candidate, mocks, |payload| {
+                    exchange(observer, base, payload, &timeout)
+                })
+                .map(ModelJson::Native)
+            }
+        }
+        _ => run_smoke(
+            &Constants::canonical(),
+            &model.to_legacy(),
+            &candidate.to_legacy(),
+            &mocks.to_legacy(),
+            |payload| exchange(observer, base, payload, &timeout),
+        )
+        .map(ModelJson::Legacy),
+    }
+}
+
+pub(crate) fn smoke_legacy(
     observer: &mut dyn Observe,
     constants: &Constants,
     base_url: &PyValue,
@@ -411,100 +713,13 @@ pub fn smoke(
     timeout: &PyValue,
     mock_responses: &PyValue,
 ) -> Result<PyValue, Raised> {
-    let found = get(candidate, "model_capabilities").map_err(failure)?;
-    let caps = if found.is_truthy() {
-        found
-    } else {
-        PyValue::Dict(PyDict::new())
-    };
-    let want_tool = get(&caps, "tool_call").map_err(failure)?.is_truthy();
-    let want_reasoning = get(&caps, "reasoning").map_err(failure)?.is_truthy();
-    let live = matches!(mock_responses.peel(), PyValue::None);
-    let empty = || PyValue::Dict(PyDict::new());
-    let mut evidence = PyDict::new();
-
-    let completion = if live {
-        post_chat(
-            observer,
-            base_url,
-            &dict_of(vec![
-                ("model", served_model_name.clone()),
-                ("messages", messages(&constants.completion_prompt)),
-                (
-                    "max_tokens",
-                    PyValue::int(if want_reasoning { 4096 } else { 256 }),
-                ),
-                ("temperature", PyValue::Float(0.0)),
-            ]),
-            timeout,
-        )?
-    } else {
-        get_or(mock_responses, "completion", empty()).map_err(failure)?
-    };
-    let completion_ok = check_completion(&first_choice(&completion));
-    evidence.set("completion", completion);
-
-    let reasoning_ok = if want_reasoning {
-        let response = if live {
-            post_chat(
-                observer,
-                base_url,
-                &dict_of(vec![
-                    ("model", served_model_name.clone()),
-                    ("messages", messages(&constants.reasoning_prompt)),
-                    ("max_tokens", PyValue::int(1024)),
-                    ("temperature", PyValue::Float(0.0)),
-                    (
-                        "chat_template_kwargs",
-                        dict_of(vec![("enable_thinking", PyValue::Bool(true))]),
-                    ),
-                ]),
-                timeout,
-            )?
-        } else {
-            get_or(mock_responses, "reasoning", empty()).map_err(failure)?
-        };
-        let verdict = check_reasoning(&first_choice(&response));
-        evidence.set("reasoning", response);
-        Some(verdict)
-    } else {
-        None
-    };
-
-    let tool_call_ok = if want_tool {
-        let response = if live {
-            post_chat(
-                observer,
-                base_url,
-                &dict_of(vec![
-                    ("model", served_model_name.clone()),
-                    ("messages", messages(&constants.tool_prompt)),
-                    ("tools", PyValue::List(vec![constants.weather_tool.clone()])),
-                    ("tool_choice", PyValue::str("auto")),
-                    ("max_tokens", PyValue::int(256)),
-                    ("temperature", PyValue::Float(0.0)),
-                ]),
-                timeout,
-            )?
-        } else {
-            get_or(mock_responses, "tool_call", empty()).map_err(failure)?
-        };
-        let verdict = check_tool_call(&first_choice(&response));
-        evidence.set("tool_call", response);
-        Some(verdict)
-    } else {
-        None
-    };
-
-    let passed = completion_ok && tool_call_ok != Some(false) && reasoning_ok != Some(false);
-    let flag = |value: Option<bool>| value.map_or(PyValue::None, PyValue::Bool);
-    Ok(dict_of(vec![
-        ("completion_ok", PyValue::Bool(completion_ok)),
-        ("tool_call_ok", flag(tool_call_ok)),
-        ("reasoning_ok", flag(reasoning_ok)),
-        ("passed", PyValue::Bool(passed)),
-        ("evidence", PyValue::Dict(evidence)),
-    ]))
+    run_smoke(
+        constants,
+        served_model_name,
+        candidate,
+        mock_responses,
+        |payload| post_chat(observer, base_url, payload, timeout),
+    )
 }
 
 // ── binding ──────────────────────────────────────────────────────────────────────────────────────
@@ -589,7 +804,7 @@ pub fn call(
         Function::CheckCompletion => Ok(PyValue::Bool(check_completion(&bound[0]))),
         Function::CheckReasoning => Ok(PyValue::Bool(check_reasoning(&bound[0]))),
         Function::CheckToolCall => Ok(PyValue::Bool(check_tool_call(&bound[0]))),
-        Function::Smoke => smoke(
+        Function::Smoke => smoke_legacy(
             observer, constants, &bound[0], &bound[1], &bound[2], &bound[3], &bound[4],
         ),
     }

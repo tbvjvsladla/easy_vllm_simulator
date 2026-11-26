@@ -19,6 +19,7 @@ use crate::recipe_cmd::lockset_vocabulary;
 use agent_runtime_support::pyjson::loads_text;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::{Map, Value};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -954,20 +955,17 @@ struct FakeEngine {
     log_dir: PathBuf,
 }
 
-fn dict_get(d: &agent_runtime_support::pyvalue::PyDict, k: &str) -> PyValue {
-    d.get(k).cloned().unwrap_or(PyValue::None)
-}
-
 impl crate::recipe_cmd::TrialEngine for FakeEngine {
-    fn run_trial(&mut self, cand: &agent_runtime_support::pyvalue::PyDict, trial_number: i64) -> agent_runtime_support::pyvalue::PyDict {
-        use agent_runtime_support::pyvalue::PyDict;
+    fn run_trial(&mut self, cand: &Map<String, Value>, trial_number: i64) -> Map<String, Value> {
+        use agent_runtime_support::serde_json::json;
         let e = &self.eng;
-        let clamp = int(&dict_get(cand, "kv_cache_memory_bytes"));
+        let field = |name| cand.get(name).map_or(PyValue::None, PyValue::from);
+        let clamp = int(&field("kv_cache_memory_bytes"));
         let tp = e.tp as f64;
         let (kv_bytes, per_tok) = match clamp {
             // unclamped: the engine takes KV up to the trial gmu ceiling (per GPU)
             None => {
-                let gmu = num(&dict_get(cand, "gpu_memory_utilization")).unwrap_or(0.0);
+                let gmu = num(&field("gpu_memory_utilization")).unwrap_or(0.0);
                 (
                     (e.per_card_gib * gmu * GIB) as i64 - (e.weights_gib / tp * GIB) as i64 - (e.overhead_gib / tp * GIB) as i64,
                     e.per_token_bytes,
@@ -977,10 +975,10 @@ impl crate::recipe_cmd::TrialEngine for FakeEngine {
             Some(c) => (c, (e.per_token_bytes as f64 * e.clamped_per_token_scale) as i64),
         };
         let tokens = kv_bytes.div_euclid(per_tok * e.block) * e.block;
-        let max_len = num(&dict_get(cand, "max_model_len")).unwrap_or(1.0);
+        let max_len = num(&field("max_model_len")).unwrap_or(1.0);
         // plan_26111708 B L2 · L3: the engine's own refusals, in vLLM 0.32.0's words (config/compilation.py:1519-1523 ·
         // v1/core/kv_cache_utils.py:1030-1040), written to the trial log the loop reads.
-        let batch = int(&dict_get(cand, "batch"));
+        let batch = int(&field("batch"));
         let mut refusal: Option<String> = None;
         if let Some(blocks) = e.mamba_blocks {
             let seqs = batch.unwrap_or(256);
@@ -1001,35 +999,31 @@ impl crate::recipe_cmd::TrialEngine for FakeEngine {
         });
         let load_ok = !e.oom_trials.contains(&trial_number) && refusal.is_none();
         let unobserved = clamp.is_some() && e.clamped_tokens_unobserved;
-        let mut prof = PyDict::new();
-        prof.set("weights_gib", PyValue::Float(e.weights_gib));
-        prof.set("non_kv_overhead_gib", PyValue::Float(e.overhead_gib));
-        prof.set("kv_cache_gib", PyValue::Float(kv_bytes as f64 / GIB));
-        prof.set("kv_cache_tokens", if unobserved { PyValue::None } else { PyValue::int(tokens) });
-        prof.set("max_concurrency", if unobserved { PyValue::None } else { PyValue::Float(tokens as f64 / max_len) });
-        self.calls.push(Call { clamp, batch: int(&dict_get(cand, "batch")), tokens, load_ok });
+        let profile = json!({
+            "weights_gib": e.weights_gib,
+            "non_kv_overhead_gib": e.overhead_gib,
+            "kv_cache_gib": kv_bytes as f64 / GIB,
+            "kv_cache_tokens": (!unobserved).then_some(tokens),
+            "max_concurrency": (!unobserved).then_some(tokens as f64 / max_len),
+        });
+        self.calls.push(Call { clamp, batch: int(&field("batch")), tokens, load_ok });
         // OOM injection = the host watchdog SIGKILL shape (KV taken, then a silent end → the classifier's vram_oom)
-        let mut functional = PyDict::new();
-        functional.set("passed", PyValue::Bool(true));
-        let mut out = PyDict::new();
-        out.set("trial_number", PyValue::int(trial_number));
-        out.set("candidate", PyValue::Dict(cand.clone()));
-        out.set("load_ok", PyValue::Bool(load_ok));
-        out.set("vllm_profile", PyValue::Dict(prof));
-        out.set("functional", if load_ok { PyValue::Dict(functional) } else { PyValue::None });
-        out.set(
-            "log_path",
-            log_path.map_or(PyValue::None, |p| PyValue::Str(PyStr::from_surrogateescape(p.as_os_str().as_bytes()))),
-        );
-        out.set("error_excerpt", PyValue::str(refusal.as_deref().unwrap_or("")));
-        out.set("provenance", PyValue::str("mock"));
-        out.set("health_wait", PyValue::None);
-        out.set("effective_gmu", dict_get(cand, "gpu_memory_utilization"));
-        out
+        [
+            ("trial_number", Value::from(trial_number)),
+            ("candidate", Value::Object(cand.clone())),
+            ("load_ok", Value::Bool(load_ok)),
+            ("vllm_profile", profile),
+            ("functional", if load_ok { json!({"passed": true}) } else { Value::Null }),
+            ("log_path", Value::from(log_path.as_ref().and_then(|path| path.to_str()))),
+            ("error_excerpt", Value::from(refusal.as_deref().unwrap_or(""))),
+            ("provenance", Value::from("mock")),
+            ("health_wait", Value::Null),
+            ("effective_gmu", cand.get("gpu_memory_utilization").cloned().unwrap_or(Value::Null)),
+        ].into_iter().map(|(key, value)| (key.into(), value)).collect()
     }
 
-    fn feedback(&mut self, record: &PyValue) {
-        self.feedback.push(record.clone());
+    fn feedback(&mut self, record: &Map<String, Value>) {
+        self.feedback.push(PyValue::from(Value::Object(record.clone())));
     }
 }
 

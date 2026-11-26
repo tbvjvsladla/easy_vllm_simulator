@@ -9,14 +9,15 @@
 use crate::anchor::{default_log_path, trial_source_paths};
 use crate::cli::Run;
 use crate::cliparse::{parse as parse_arguments, Kind, Opt, Outcome, Spec, Value};
-use crate::feedback::{self, Clock, Estimate};
+use crate::feedback::{self, Clock, ESTIMATED_FIELDS};
 use crate::model_cli::{uncaught, Streams};
-use crate::model_dyn::Message;
-use crate::model_files::{loads_str, read_text};
+use crate::model_dyn::{json_float, json_int, Message};
+use crate::model_files::{loads_str, read_model_json, read_text};
 use crate::pyexpr::Res;
-use crate::recipe_set::{self, is_os_failure, Request};
+use crate::recipe_set::{self, is_os_failure, Environment, Image, ServingModel};
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{Map, Value as JsonValue};
 use std::collections::BTreeMap;
 
 fn opt(
@@ -66,20 +67,8 @@ fn text_value(values: &BTreeMap<&'static str, Value>, dest: &str) -> Option<PySt
     }
 }
 
-fn number_value(values: &BTreeMap<&'static str, Value>, dest: &str) -> PyValue {
-    match values.get(dest) {
-        Some(Value::Int(number)) => PyValue::Int(number.clone()),
-        Some(Value::Float(number)) => PyValue::Float(*number),
-        _ => PyValue::None,
-    }
-}
-
 fn flag(values: &BTreeMap<&'static str, Value>, dest: &str) -> bool {
     matches!(values.get(dest), Some(Value::Flag))
-}
-
-fn or_none(text: Option<PyStr>) -> PyValue {
-    text.map_or(PyValue::None, PyValue::Str)
 }
 
 // ── gen_recipe_set ──────────────────────────────────────────────────────────────────────────────
@@ -227,42 +216,48 @@ pub fn generator_main(args: &[PyStr], columns: Option<&str>, skill_root: &PyStr)
     };
     let mut streams = Streams::default();
     let text = |dest: &str| text_value(&values, dest).expect("a required option is present");
-    let parsed = match recipe_set::load_json(&PyValue::Str(text("parsed"))) {
+    let parsed = match read_model_json(&text("parsed")) {
         Ok(parsed) => parsed,
         Err(failure) => return uncaught(streams, &failure),
     };
-    let recipe = match recipe_set::load_json(&PyValue::Str(text("recipe"))) {
+    let recipe = match read_model_json(&text("recipe")) {
         Ok(recipe) => recipe,
         Err(failure) => return uncaught(streams, &failure),
     };
-    let name = PyValue::Str(text("name"));
-    let repo = PyValue::Str(text("repo"));
-    let port = number_value(&values, "port");
-    let served = PyValue::Str(text("served_model_name"));
-    let force = PyValue::Bool(flag(&values, "force"));
-    let topology =
-        PyValue::Str(text_value(&values, "topology").unwrap_or_else(|| PyStr::new("single")));
-    let vllm_version = or_none(text_value(&values, "vllm_version"));
-    let build_dockerfile = or_none(text_value(&values, "build_dockerfile"));
-    let image = or_none(text_value(&values, "image"));
-    let request = Request {
-        parsed: &parsed,
-        recipe: &recipe,
+    let name = text("name");
+    let repo = text("repo");
+    let Some(Value::Int(port)) = values.get("port") else {
+        unreachable!("--port is a required integer");
+    };
+    let port = PyStr::new(&port.to_string());
+    let served = text("served_model_name");
+    let multi = text_value(&values, "topology").is_some_and(|text| text.equals("multi"));
+    let vllm_version = text_value(&values, "vllm_version").filter(|text| !text.is_empty());
+    let build_dockerfile = text_value(&values, "build_dockerfile").filter(|text| !text.is_empty());
+    let image = text_value(&values, "image")
+        .as_ref()
+        .and_then(Image::from_text);
+    let env = Environment {
         name: &name,
-        repo_root: &repo,
-        port: &port,
+        host_port: &port,
         served_model_name: &served,
-        force: &force,
-        topology: &topology,
-        vllm_version: &vllm_version,
-        build_dockerfile: &build_dockerfile,
-        image: &image,
+        multi,
+        vllm_version: vllm_version.as_ref(),
+        build_dockerfile: build_dockerfile.as_ref(),
+        image: image.as_ref(),
         // The original command line has no `--vllm-ref` (its help and argument errors are kept); a stock image tag still fills
         // the multi build coordinates (plan_26111708 B L10).
-        vllm_ref: &PyValue::None,
+        vllm_ref: None,
     };
     let mut warnings = PyStr::default();
-    let outcome = recipe_set::generate(&request, &mut warnings);
+    let outcome = recipe_set::generate_triplet(
+        ServingModel::Report(parsed.value()),
+        recipe_set::Recipe::new(recipe.value()),
+        &env,
+        &repo,
+        flag(&values, "force"),
+        &mut warnings,
+    );
     streams.stderr.push_py(&warnings);
     match outcome {
         Ok(paths) => {
@@ -372,48 +367,60 @@ pub fn feedback_main(
     };
     let mut streams = Streams::default();
     let path = text_value(&values, "path").unwrap_or_else(|| default_log_path(skill_root));
-    let record: Res<PyValue> = match text_value(&values, "record") {
-        Some(given) => loads_str(&given),
-        None => {
-            let text = |dest: &str| or_none(text_value(&values, dest));
-            let model_id = text("model_id");
-            let quantization = text("quantization");
-            let max_model_len = number_value(&values, "max_model_len");
-            let gpu_memory_utilization = number_value(&values, "gpu_memory_utilization");
-            let vram_budget_gb = number_value(&values, "vram_budget_gb");
-            let estimated_vram_gb = number_value(&values, "estimated_vram_gb");
-            let tensor_parallel_size = number_value(&values, "tensor_parallel_size");
-            let safety_margin_threshold = number_value(&values, "safety_margin_threshold");
-            let selection_timestamp = text("selection_timestamp");
-            Ok(PyValue::Dict(feedback::build_record(
-                &Estimate {
-                    model_id: &model_id,
-                    quantization: &quantization,
-                    max_model_len: &max_model_len,
-                    gpu_memory_utilization: &gpu_memory_utilization,
-                    vram_budget_gb: &vram_budget_gb,
-                    estimated_vram_gb: &estimated_vram_gb,
-                    tensor_parallel_size: &tensor_parallel_size,
-                    safety_margin_threshold: &safety_margin_threshold,
-                    selection_timestamp: &selection_timestamp,
-                },
-                clock,
-            )))
+    let appended = match text_value(&values, "record") {
+        Some(given) => {
+            loads_str(&given).and_then(|record| feedback::append_input(record, &path, clock))
         }
+        None => append_feedback_arguments(&values, &path, clock),
     };
-    let record = match record {
-        Ok(record) => record,
-        Err(failure) => return uncaught(streams, &failure),
-    };
-    let written = match feedback::append(&record, &PyValue::Str(path), clock) {
-        Ok(written) => written,
-        Err(failure) => return uncaught(streams, &failure),
-    };
+    if let Err(failure) = appended {
+        return uncaught(streams, &failure);
+    }
     streams.eprint(
         &Message::new()
             .lit("appended 1 record -> ")
-            .val(&written)
+            .text(&path)
             .done(),
     );
     streams.finish(0)
+}
+
+fn append_feedback_arguments(
+    values: &BTreeMap<&'static str, Value>,
+    path: &PyStr,
+    clock: &Clock,
+) -> Res<()> {
+    let timestamp = Value::Text(clock.now_iso());
+    let fields = ESTIMATED_FIELDS.into_iter().map(|key| {
+        let value = match key {
+            "timestamp" => &timestamp,
+            "selection_timestamp" => values.get(key).unwrap_or(&timestamp),
+            _ => &values[key],
+        };
+        (key, value)
+    });
+    let native = fields.clone().map(|(key, value)| {
+        let value = match value {
+            Value::Text(text) => text.to_utf8().map(JsonValue::String),
+            Value::Int(number) => json_int(number).ok(),
+            Value::Float(number) => json_float(*number).ok(),
+            Value::Flag | Value::Texts(_) => unreachable!("estimated fields take scalar values"),
+        }?;
+        Some((key.to_owned(), value))
+    });
+    if let Some(record) = native.collect::<Option<Map<_, _>>>() {
+        return feedback::append_record(record, path, clock);
+    }
+
+    let mut record = PyDict::new();
+    for (key, value) in fields {
+        let value = match value {
+            Value::Text(text) => PyValue::Str(text.clone()),
+            Value::Int(number) => PyValue::Int(number.clone()),
+            Value::Float(number) => PyValue::Float(*number),
+            Value::Flag | Value::Texts(_) => unreachable!("estimated fields take scalar values"),
+        };
+        record.set(key, value);
+    }
+    feedback::append_exact(record, path, clock)
 }

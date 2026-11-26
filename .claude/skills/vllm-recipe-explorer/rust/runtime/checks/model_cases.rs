@@ -210,14 +210,29 @@ fn informational_model_card_checks_emit_info_and_keep_the_skip_reason() {
     let PyValue::List(checks) = member(&report, "checks") else {
         panic!("expected a list of checks");
     };
-    let names = ["precision", "special_deps", "context", "arch", "reasoning", "external_vram"];
+    let names = [
+        "precision",
+        "special_deps",
+        "context",
+        "arch",
+        "reasoning",
+        "external_vram",
+    ];
     assert_eq!(checks.len(), names.len());
     for (check, name) in checks.iter().zip(names) {
         assert_eq!(member(check, "name"), &text(name));
         assert_eq!(member(check, "verdict"), &text("INFO"), "{name}");
     }
-    let rendered = recipe_runtime::model_card::human(&report).unwrap().to_utf8().unwrap();
-    assert!(rendered.lines().any(|line| line.trim() == "· external_vram: hf_repo_id 미지정 — 외부 이중검증 스킵"), "{rendered}");
+    let rendered = recipe_runtime::model_card::human(&report)
+        .unwrap()
+        .to_utf8()
+        .unwrap();
+    assert!(
+        rendered
+            .lines()
+            .any(|line| line.trim() == "· external_vram: hf_repo_id 미지정 — 외부 이중검증 스킵"),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -348,6 +363,84 @@ fn a_repeated_key_is_refused_at_every_nesting_level_and_only_inside_one_object()
         message(r#"{"weight_map": {"w": "a.safetensors"}, "one": {"x": 1}, "two": {"x": 2}}"#),
         "MXFP4_HEADER_LAYOUT_UNSUPPORTED: index가 선언한 텐서 누락"
     );
+}
+
+#[test]
+fn open_model_documents_keep_exact_values_and_shape_counts() {
+    let dir = Dir::new("exact-values");
+    dir.write(
+        "config.json",
+        br#"{"hidden_size": 1, "num_attention_heads": 2, "hidden_size": 18446744073709551618,
+        "architectures": [{"second": "\ud800", "first": 0.12345678901234567}], "vocab_size": -0,
+        "full_attention_interval": Infinity}"#,
+    );
+    dir.write(
+        "model.safetensors",
+        &safetensors_with(
+            br#"{"__metadata__": {"ignored": NaN}, "weight": {"dtype": "F32", "dtype": "BF16",
+            "shape": [18446744073709551617, 2], "data_offsets": [18446744073709551617, 18446744074783293441]}}"#,
+        ),
+    );
+    let parsed = value_of(&ask(
+        "parse_model_config.parse",
+        vec![dir.path()],
+        vec![],
+        None,
+    ));
+    assert_eq!(
+        member(&parsed, "hidden_size").repr(),
+        "18446744073709551618"
+    );
+    assert_eq!(member(&parsed, "head_dim").repr(), "9223372036854775809");
+    assert_eq!(member(&parsed, "num_params").repr(), "36893488147419103234");
+    assert_eq!(member(&parsed, "disk_dtype"), &text("BF16"));
+    assert_eq!(member(&parsed, "vocab_size"), &int(0));
+    let rendered = recipe_runtime::api::render(&parsed).expect("model report");
+    assert!(rendered
+        .contains(r#""architectures": [{"second": "\ud800", "first": 0.12345678901234566}]"#));
+    assert!(rendered.contains(r#""full_attention_interval": Infinity"#));
+
+    let scan = value_of(&ask(
+        "crosscheck_model_card.scan_dtypes",
+        vec![dir.path()],
+        vec![],
+        None,
+    ));
+    assert_eq!(
+        member(&scan, "tensor_counts"),
+        &object(vec![("BF16", int(1))])
+    );
+    assert_eq!(member(&scan, "total_gib"), &PyValue::Float(1.0));
+}
+
+#[test]
+fn packed_layout_checks_keep_legacy_header_values_and_duplicate_error_order() {
+    let dir = Dir::new("closed-values");
+    let mut file = safetensors_with(
+        br#"{"__metadata__": {"opaque": NaN, "name": "\ud800"},
+        "expert_blocks": {"dtype": "U8", "shape": [1, 16], "data_offsets": [-0, 16]},
+        "expert_scales": {"dtype": "U8", "shape": [1], "data_offsets": [16, 17]}}"#,
+    );
+    file.extend([0; 17]);
+    dir.write("model.safetensors", &file);
+    let count = || {
+        ask(
+            "parse_model_config.count_mxfp4_params",
+            vec![dir.path()],
+            vec![],
+            None,
+        )
+    };
+    let counted = value_of(&count());
+    assert_eq!(member(&counted, "logical_params"), &int(32));
+    assert_eq!(member(&counted, "packed_expert_tensor_count"), &int(1));
+
+    dir.write(
+        "model.safetensors.index.json",
+        br#"{"metadata": {"x": 1, "x": {"nested": 1, "nested": 2}}, "weight_map": {}}"#,
+    );
+    assert_eq!(exception_of(&count()).1,
+        "MXFP4_HEADER_LAYOUT_UNSUPPORTED: index 읽기 실패: MXFP4_HEADER_LAYOUT_UNSUPPORTED: JSON 중복 키: nested");
 }
 
 // ── HTTP ───────────────────────────────────────────────────────────────────────────────────────

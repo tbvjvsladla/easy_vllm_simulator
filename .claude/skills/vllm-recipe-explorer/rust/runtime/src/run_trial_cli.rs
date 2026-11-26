@@ -2,16 +2,16 @@
 //! are ported; the real docker session lives in `run_trial_session` (its two Python-owned neighbours stop it with status 2).
 //! Program name in usage and help is the original `.py` name.
 
-use crate::cli::{dumps, load_json, println_text, Run};
+use crate::cli::{dumps, println_text, Run};
+use crate::model_files::{read_model_json, ModelJson};
 use crate::cliparse::{exit_with, parse, terminal_width, Kind, Opt, Outcome, Spec, Value};
-use crate::pyexpr::{get, is_none};
 use crate::run_trial::{
-    mock_result, self_test, DEFAULT_PORT, DEFAULT_TIMEOUT, NAS_MOUNT,
+    mock_trial_record, self_test, DEFAULT_PORT, DEFAULT_TIMEOUT, NAS_MOUNT,
     PROVENANCE_DRY_RUN, PROVENANCE_MOCK,
 };
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::Value as Json;
 
 fn opt(flags: &'static [&'static str], dest: &'static str, kind: Kind, help: Option<&'static str>) -> Opt {
     Opt { flags, dest, kind, help, required: false, group: None }
@@ -120,7 +120,7 @@ fn mock_main(
     simlog_dir: &PyStr,
     mock_path: Option<PyStr>,
 ) -> Result<Run, Failure> {
-    let candidate = load_json(candidate_path)?;
+    let candidate = read_model_json(candidate_path)?;
     if let Ok(bytes) = simlog_dir.to_surrogateescape_bytes() {
         use std::os::unix::ffi::OsStringExt;
         let _ = std::fs::create_dir_all(std::ffi::OsString::from_vec(bytes));
@@ -140,21 +140,10 @@ fn mock_main(
             log_path = PyStr::new(&format!("{}trial{:02}_vllm.log", trimmed, trial_number));
         }
     }
-    let (mut profile, mut functional) = (PyValue::None, PyValue::None);
-    if let Some(path) = &mock_path {
-        let blob = load_json(path)?;
-        let wrapped = matches!(blob.peel(), PyValue::Dict(d) if d.contains_key("vllm_profile") || d.contains_key("functional"));
-        if wrapped {
-            profile = get(&blob, "vllm_profile")?;
-            functional = get(&blob, "functional")?;
-        } else {
-            profile = blob;
-        }
-    }
+    let mock = mock_path.as_ref().map(read_model_json).transpose()?.unwrap_or(ModelJson::Native(Json::Null));
     let provenance = if mock_path.is_some() { PROVENANCE_MOCK } else { PROVENANCE_DRY_RUN };
-    let _ = is_none(&profile);
-    let result = mock_result(&candidate, trial_number, profile, functional, &log_path, provenance)?;
-    let text = println_text(dumps(&result)?);
+    let result = mock_trial_record(candidate, trial_number, mock, &log_path, provenance)?;
+    let text = println_text(dumps(&result.into_legacy())?);
     Ok(single(0, text, PyStr::default()))
 }
 
@@ -179,7 +168,7 @@ fn real_main(
     candidate_path: &PyStr,
     simlog_dir: &PyStr,
 ) -> Run {
-    use crate::run_trial_session::{pre_session_gates, repo_root, run_session, SessionError, SessionOpts};
+    use crate::run_trial_session::{pre_session_gates, repo_root, run_session_with_candidate, SessionError, SessionOpts};
     let opts = SessionOpts {
         image: text_of(values, "image"),
         timeout: float_opt(values, "timeout"),
@@ -204,14 +193,14 @@ fn real_main(
         };
     }
     let outcome = (|| -> Result<Run, SessionError> {
-        let candidate = load_json(candidate_path)?;
+        let candidate = read_model_json(candidate_path)?;
         if let Ok(bytes) = simlog_dir.to_surrogateescape_bytes() {
             use std::os::unix::ffi::OsStringExt;
             let _ = std::fs::create_dir_all(std::ffi::OsString::from_vec(bytes));
         }
         let trial_number = int_opt(values, "trial_number").unwrap_or(1);
-        let result = run_session(&candidate, simlog_dir, trial_number, &opts)?;
-        Ok(single(0, println_text(dumps(&result)?), PyStr::default()))
+        let result = run_session_with_candidate(candidate, simlog_dir, trial_number, &opts)?;
+        Ok(single(0, println_text(dumps(&result.into_legacy())?), PyStr::default()))
     })();
     match outcome {
         Ok(run) => run,

@@ -12,9 +12,11 @@
 //! answered by a `RequestError` record, never executed.
 
 use crate::memory::{
-    checkpoint_bytes_for, gate, offloadable_bytes_for, try_drop_caches, DropSystem, GateArguments,
-    Host, LogChoice, MeminfoSource, Provider, DEFAULT_FLOOR_MIB, DROP_HELPER, MIB,
+    checkpoint_bytes_for, gate, gate_for_system, offloadable_bytes_for, try_drop_caches,
+    DropSystem, GateArguments, Host, LogChoice, MeminfoSource, Provider, DEFAULT_FLOOR_MIB,
+    DROP_HELPER, MIB,
 };
+use crate::memory_system::System;
 use crate::model_api::encode;
 use crate::pyexpr::Res;
 use agent_runtime_support::failure::Failure;
@@ -22,6 +24,7 @@ use agent_runtime_support::pycall::{optional, required, Param, Signature};
 use agent_runtime_support::pyjson::loads_text_objects;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use num_bigint::BigInt;
 
 /// The module `preload_ram_gate`.
 pub const MODULE: &str = "preload_ram_gate";
@@ -139,6 +142,8 @@ enum Slot {
     Absent,
 }
 
+pub(crate) type GateCall = fn(&mut dyn Host, &GateArguments<'_>) -> Res<PyDict>;
+
 impl Function {
     /// Binds the arguments and runs the function against `env`. `log` is the gate's log when the caller knows better than the
     /// data (a callable the transport holds); it needs a `log` argument to be supplied, and only the gate has one.
@@ -148,6 +153,17 @@ impl Function {
         kwargs: &mut PyDict,
         env: &mut dyn Environment,
         log: Option<LogChoice>,
+    ) -> Res<PyValue> {
+        self.call_with(args, kwargs, env, log, gate)
+    }
+
+    pub(crate) fn call_with(
+        &self,
+        args: &mut [PyValue],
+        kwargs: &mut PyDict,
+        env: &mut dyn Environment,
+        log: Option<LogChoice>,
+        run_gate: GateCall,
     ) -> Res<PyValue> {
         let signature = Signature {
             name: self.name,
@@ -168,7 +184,7 @@ impl Function {
             Operation::TryDrop => Ok(PyValue::Bool(try_drop_caches(env.drops()))),
             Operation::Gate => {
                 let choice = log.unwrap_or_else(|| LogChoice::of_data(&bound[GATE_LOG]));
-                let row = gate(
+                let row = run_gate(
                     env,
                     &GateArguments {
                         checkpoint_bytes: &bound[0],
@@ -344,6 +360,10 @@ impl<M: Machine> Provider for Captured<'_, M> {
     fn try_drop_caches(&mut self) -> Res<bool> {
         self.machine.try_drop_caches()
     }
+
+    fn available_mib(&mut self) -> Res<Option<BigInt>> {
+        self.machine.available_mib()
+    }
 }
 
 impl<M: Machine> Host for Captured<'_, M> {
@@ -372,6 +392,10 @@ impl<M: Machine> Environment for Captured<'_, M> {
 
 /// Answers one request line against `machine`.
 pub fn answer<M: Machine>(line: &PyStr, machine: &mut M) -> PyValue {
+    answer_with(line, machine, gate)
+}
+
+fn answer_with<M: Machine>(line: &PyStr, machine: &mut M, run_gate: GateCall) -> PyValue {
     let mut request = match parse_request(line, &[]) {
         Ok(request) => request,
         Err(row) => return row,
@@ -380,9 +404,15 @@ pub fn answer<M: Machine>(line: &PyStr, machine: &mut M) -> PyValue {
         machine,
         stderr: PyStr::default(),
     };
-    let outcome = request
-        .function()
-        .and_then(|function| function.call(&mut request.args, &mut request.kwargs, &mut env, None));
+    let outcome = request.function().and_then(|function| {
+        function.call_with(
+            &mut request.args,
+            &mut request.kwargs,
+            &mut env,
+            None,
+            run_gate,
+        )
+    });
     record(
         request.id,
         outcome,
@@ -402,6 +432,19 @@ pub fn render(row: &PyValue) -> Result<String, Failure> {
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each. `Err` is a record that could not be
 /// written as JSON (nothing is returned in that case).
 pub fn evaluate_jsonl<M: Machine>(input: &[u8], machine: &mut M) -> Result<Vec<u8>, Failure> {
+    evaluate_with(input, machine, gate)
+}
+
+/// Answers the installed service's requests using the system memory provider.
+pub fn evaluate_system_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
+    evaluate_with(input, &mut System::new(), gate_for_system)
+}
+
+fn evaluate_with<M: Machine>(
+    input: &[u8],
+    machine: &mut M,
+    run_gate: GateCall,
+) -> Result<Vec<u8>, Failure> {
     let text = PyStr::from_surrogateescape(input);
     let newline = u32::from('\n');
     let mut out = Vec::new();
@@ -410,7 +453,7 @@ pub fn evaluate_jsonl<M: Machine>(input: &[u8], machine: &mut M) -> Result<Vec<u
         if line.strip().is_empty() {
             continue;
         }
-        out.extend_from_slice(render(&answer(&line, machine))?.as_bytes());
+        out.extend_from_slice(render(&answer_with(&line, machine, run_gate))?.as_bytes());
         out.push(b'\n');
     }
     Ok(out)

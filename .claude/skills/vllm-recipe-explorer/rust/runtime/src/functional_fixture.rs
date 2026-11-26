@@ -8,7 +8,7 @@
 
 use crate::cli::{emit, Run};
 use crate::escalation::Raised;
-use crate::functional_cli::execute;
+use crate::functional_cli::execute_fixture as execute;
 use crate::functional_smoke::{call, Constants, Function, Observe, MODULE};
 use crate::memory_cli::{print_to_stream, write_real_stderr};
 use crate::memory_system::{startup_stdio, StdioAtStart};

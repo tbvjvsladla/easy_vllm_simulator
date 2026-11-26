@@ -152,13 +152,29 @@ pub fn resolve(operation: &str) -> Result<Function, Raised> {
     })
 }
 
-fn event(name: &str, fields: Vec<(&str, PyValue)>) -> PyValue {
+pub(crate) fn trace_event(name: &str, fields: Vec<(&str, PyValue)>) -> PyValue {
     let mut row = PyDict::new();
     row.set("event", PyValue::str(name));
     for (key, value) in fields {
         row.set(key, value);
     }
     PyValue::Dict(row)
+}
+
+pub(crate) fn trace_stderr(pending: &mut PyStr, trace: &mut Vec<PyValue>, text: &PyStr) {
+    pending.push_py(text);
+    let points = pending.code_points();
+    let mut start = 0;
+    for (at, &point) in points.iter().enumerate() {
+        if point == u32::from('\n') {
+            let line = PyStr::from_code_points(points[start..=at].to_vec());
+            trace.push(trace_event("stderr", vec![("text", PyValue::Str(line))]));
+            start = at + 1;
+        }
+    }
+    if start != 0 {
+        *pending = PyStr::from_code_points(points[start..].to_vec());
+    }
 }
 
 /// What an API call printed (and, in a check, the ordered record of its file and process steps).
@@ -181,22 +197,8 @@ impl Capture {
 
     fn write_stderr(&mut self, text: &PyStr) {
         self.stderr.push_py(text);
-        if !self.tracing {
-            return;
-        }
-        self.pending.push_py(text);
-        let newline = u32::from('\n');
-        while let Some(at) = self
-            .pending
-            .code_points()
-            .iter()
-            .position(|&point| point == newline)
-        {
-            let points = self.pending.code_points().to_vec();
-            let line = PyStr::from_code_points(points[..=at].to_vec());
-            self.pending = PyStr::from_code_points(points[at + 1..].to_vec());
-            self.trace
-                .push(event("stderr", vec![("text", PyValue::Str(line))]));
+        if self.tracing {
+            trace_stderr(&mut self.pending, &mut self.trace, text);
         }
     }
 }
@@ -237,7 +239,7 @@ impl Console for Capture {
 
     fn observe(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
         if self.tracing {
-            self.trace.push(event(name, fields));
+            self.trace.push(trace_event(name, fields));
         }
     }
 

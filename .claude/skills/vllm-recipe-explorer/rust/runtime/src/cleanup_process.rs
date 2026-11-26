@@ -75,18 +75,45 @@ fn optional_hex(bytes: &Option<Vec<u8>>) -> PyValue {
         .map_or(PyValue::None, |bytes| PyValue::str(&hex(bytes)))
 }
 
-fn note(observer: &mut dyn Observe, name: &str, fields: Vec<(&str, PyValue)>) {
-    if observer.enabled() {
-        observer.record(name, fields);
+enum CommandLine<'a> {
+    Text(&'a [PyStr]),
+    External(&'a PyValue),
+}
+
+impl CommandLine<'_> {
+    fn display(&self) -> PyStr {
+        match self {
+            Self::Text(args) => PyStr::new(&format!(
+                "[{}]",
+                args.iter().map(PyStr::repr).collect::<Vec<_>>().join(", ")
+            )),
+            Self::External(cmd) => cmd.display_text(),
+        }
+    }
+}
+
+fn trace_args(args: &[PyStr]) -> PyValue {
+    PyValue::List(args.iter().cloned().map(PyValue::Str).collect())
+}
+
+enum Timeout<'a> {
+    Seconds(u64),
+    External(&'a PyValue),
+}
+
+impl Timeout<'_> {
+    fn display(&self) -> PyStr {
+        match self {
+            Self::Seconds(seconds) => PyStr::new(&seconds.to_string()),
+            Self::External(timeout) => timeout.display_text(),
+        }
     }
 }
 
 /// `os.fsencode(value)`: a `str` (lone surrogates that are escaped bytes become those bytes), else the `TypeError` of a non-path.
 fn fsencode(value: &PyValue) -> Result<Vec<u8>, RunFailure> {
     match value.peel() {
-        PyValue::Str(text) => text
-            .to_surrogateescape_bytes()
-            .map_err(|encode| plain("UnicodeEncodeError", &encode.message())),
+        PyValue::Str(text) => encode_arg(text),
         other => Err(plain(
             "TypeError",
             &format!(
@@ -95,6 +122,11 @@ fn fsencode(value: &PyValue) -> Result<Vec<u8>, RunFailure> {
             ),
         )),
     }
+}
+
+fn encode_arg(text: &PyStr) -> Result<Vec<u8>, RunFailure> {
+    text.to_surrogateescape_bytes()
+        .map_err(|encode| plain("UnicodeEncodeError", &encode.message()))
 }
 
 /// `list(args)` of `_execute_child`.
@@ -185,15 +217,15 @@ impl<R: Read + AsRawFd> Pipe<R> {
 }
 
 fn expired(
-    cmd: &PyValue,
-    timeout: &PyValue,
+    cmd: &CommandLine<'_>,
+    timeout: &PyStr,
     stdout: Option<Vec<u8>>,
     stderr: Option<Vec<u8>>,
 ) -> RunFailure {
     let mut message = PyStr::new("Command '");
-    message.push_py(&cmd.display_text());
+    message.push_py(&cmd.display());
     message.push_str("' timed out after ");
-    message.push_py(&timeout.display_text());
+    message.push_py(timeout);
     message.push_str(" seconds");
     RunFailure {
         raised: Box::new(Raised::new("TimeoutExpired", "subprocess", message)),
@@ -202,7 +234,11 @@ fn expired(
 }
 
 /// The timeout as the number `time + timeout` makes of it (`None` is no deadline).
-fn deadline_of(timeout: &PyValue) -> Result<Option<f64>, RunFailure> {
+fn deadline_of(timeout: &Timeout<'_>) -> Result<Option<f64>, RunFailure> {
+    let timeout = match timeout {
+        Timeout::Seconds(seconds) => return Ok(Some(*seconds as f64)),
+        Timeout::External(timeout) => timeout,
+    };
     match timeout.peel() {
         PyValue::None => Ok(None),
         PyValue::Bool(flag) => Ok(Some(f64::from(u8::from(*flag)))),
@@ -227,8 +263,8 @@ fn io_failure(error: &std::io::Error) -> RunFailure {
 /// `subprocess.run` after the child exists: drain, wait, and kill and reap on any failure.
 fn communicate(
     mut child: Child,
-    cmd: &PyValue,
-    timeout: &PyValue,
+    cmd: &CommandLine<'_>,
+    timeout: &Timeout<'_>,
 ) -> Result<Completed, RunFailure> {
     let outcome = communicate_inner(&mut child, cmd, timeout);
     if outcome.is_err() {
@@ -241,8 +277,8 @@ fn communicate(
 
 fn communicate_inner(
     child: &mut Child,
-    cmd: &PyValue,
-    timeout: &PyValue,
+    cmd: &CommandLine<'_>,
+    timeout: &Timeout<'_>,
 ) -> Result<Completed, RunFailure> {
     let deadline = deadline_of(timeout)?;
     let started = Instant::now();
@@ -259,7 +295,7 @@ fn communicate_inner(
     while out.reader.is_some() || err.reader.is_some() {
         let left = remaining(deadline);
         if left.is_some_and(|seconds| seconds < 0.0) {
-            return Err(expired(cmd, timeout, out.bytes(), err.bytes()));
+            return Err(expired(cmd, &timeout.display(), out.bytes(), err.bytes()));
         }
         let wait_ms = match left {
             None => -1,
@@ -312,7 +348,7 @@ fn communicate_inner(
         }
         if let Some(limit) = deadline {
             if started.elapsed().as_secs_f64() > limit {
-                return Err(expired(cmd, timeout, out.bytes(), err.bytes()));
+                return Err(expired(cmd, &timeout.display(), out.bytes(), err.bytes()));
             }
         }
         for (entry, is_out) in fds.iter().zip(&which) {
@@ -357,9 +393,8 @@ fn communicate_inner(
                 }
                 let now_left = end - started.elapsed().as_secs_f64();
                 if now_left <= 0.0 {
-                    let mut failed = expired(cmd, &PyValue::Float(left), None, None);
-                    failed.output = Some(Box::new((None, None)));
-                    return Err(failed);
+                    let shown = agent_runtime_support::pyvalue::float_repr(left);
+                    return Err(expired(cmd, &PyStr::new(&shown), None, None));
                 }
                 delay = (delay * 2.0).min(now_left).min(0.05);
                 std::thread::sleep(Duration::from_secs_f64(delay));
@@ -378,68 +413,87 @@ fn communicate_inner(
     })
 }
 
-fn run_inner(
-    observer: &mut dyn Observe,
-    cmd: &PyValue,
-    timeout: &PyValue,
-) -> Result<Completed, RunFailure> {
-    let args = normalise(cmd)?;
-    let Some(executable) = args.first().cloned() else {
-        return Err(plain("IndexError", "list index out of range"));
-    };
-    note(
-        observer,
+fn note_popen(observer: &mut dyn Observe, executable: PyValue, args: PyValue) {
+    observer.record(
         "process_popen",
         vec![
-            ("executable", executable.clone()),
-            ("args", PyValue::List(args.clone())),
+            ("executable", executable),
+            ("args", args),
             ("cwd", PyValue::None),
             ("env", PyValue::None),
         ],
     );
-    let program = fsencode(&executable)?;
-    let mut converted = Vec::with_capacity(args.len());
-    for argument in &args {
-        converted.push(fsencode(argument)?);
-    }
-    if program.contains(&0) || converted.iter().any(|argument| argument.contains(&0)) {
-        return Err(plain("ValueError", "embedded null byte"));
-    }
-    let list = candidates(&program);
-    let child = spawn(&list, &converted).map_err(|errno| {
-        let filename = match executable.peel() {
-            PyValue::Str(text) => text.clone(),
-            _ => PyStr::default(),
-        };
-        failure(Raised::from(crate::model_files::os_failure(
-            &std::io::Error::from_raw_os_error(errno),
-            Some(&filename),
-        )))
-    })?;
-    communicate(child, cmd, timeout)
 }
 
-/// `subprocess.run(cmd, stdout=PIPE, stderr=PIPE, timeout=timeout)`, told to `observer` (`process_run`, `process_popen`, then
-/// `process_return` or `process_error`).
-pub fn run(
+fn launch(filename: &PyStr, arguments: &[Vec<u8>]) -> Result<Child, RunFailure> {
+    if arguments.iter().any(|argument| argument.contains(&0)) {
+        return Err(plain("ValueError", "embedded null byte"));
+    }
+    let list = candidates(&arguments[0]);
+    spawn(&list, arguments).map_err(|errno| {
+        failure(Raised::from(crate::model_files::os_failure(
+            &std::io::Error::from_raw_os_error(errno),
+            Some(filename),
+        )))
+    })
+}
+
+fn start(observer: &mut dyn Observe, cmd: &CommandLine<'_>) -> Result<Child, RunFailure> {
+    let empty = || plain("IndexError", "list index out of range");
+    match cmd {
+        CommandLine::Text(args) => {
+            let executable = args.first().ok_or_else(empty)?;
+            if observer.enabled() {
+                note_popen(observer, PyValue::Str(executable.clone()), trace_args(args));
+            }
+            let arguments = args.iter().map(encode_arg).collect::<Result<Vec<_>, _>>()?;
+            launch(executable, &arguments)
+        }
+        CommandLine::External(cmd) => {
+            let args = normalise(cmd)?;
+            let executable = args.first().ok_or_else(empty)?;
+            if observer.enabled() {
+                note_popen(observer, executable.clone(), PyValue::List(args.clone()));
+            }
+            let arguments = args.iter().map(fsencode).collect::<Result<Vec<_>, _>>()?;
+            let PyValue::Str(filename) = executable.peel() else {
+                unreachable!("the executable passed fsencode")
+            };
+            launch(filename, &arguments)
+        }
+    }
+}
+
+fn run_command_line(
     observer: &mut dyn Observe,
-    cmd: &PyValue,
-    timeout: &PyValue,
+    cmd: CommandLine<'_>,
+    timeout: Timeout<'_>,
 ) -> Result<Completed, RunFailure> {
-    note(
-        observer,
-        "process_run",
-        vec![
-            ("cmd", cmd.clone()),
-            ("timeout", timeout.clone()),
-            ("stdout", PyValue::str("PIPE")),
-            ("stderr", PyValue::str("PIPE")),
-        ],
-    );
-    let outcome = run_inner(observer, cmd, timeout);
+    if observer.enabled() {
+        let command = match &cmd {
+            CommandLine::Text(args) => trace_args(args),
+            CommandLine::External(value) => (*value).clone(),
+        };
+        let limit = match &timeout {
+            Timeout::Seconds(seconds) => PyValue::int(*seconds),
+            Timeout::External(value) => (*value).clone(),
+        };
+        observer.record(
+            "process_run",
+            vec![
+                ("cmd", command),
+                ("timeout", limit),
+                ("stdout", PyValue::str("PIPE")),
+                ("stderr", PyValue::str("PIPE")),
+            ],
+        );
+    }
+    let outcome = start(observer, &cmd).and_then(|child| communicate(child, &cmd, &timeout));
+    if !observer.enabled() {
+        return outcome;
+    }
     match &outcome {
-        Ok(done) => note(
-            observer,
+        Ok(done) => observer.record(
             "process_return",
             vec![
                 ("returncode", PyValue::int(done.returncode)),
@@ -458,15 +512,59 @@ pub fn run(
                 fields.push(("stdout_hex", optional_hex(stdout)));
                 fields.push(("stderr_hex", optional_hex(stderr)));
             }
-            note(observer, "process_error", fields);
+            observer.record("process_error", fields);
         }
     }
     outcome
 }
 
+/// Runs an external command request, retaining its argument and timeout forms in the observer and errors.
+pub fn run(
+    observer: &mut dyn Observe,
+    cmd: &PyValue,
+    timeout: &PyValue,
+) -> Result<Completed, RunFailure> {
+    let args = match cmd {
+        PyValue::List(items) => items
+            .iter()
+            .map(|item| match item {
+                PyValue::Str(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    let cmd = args
+        .as_deref()
+        .map_or(CommandLine::External(cmd), CommandLine::Text);
+    let timeout = match timeout {
+        PyValue::Int(seconds) => {
+            u64::try_from(seconds).map_or(Timeout::External(timeout), Timeout::Seconds)
+        }
+        _ => Timeout::External(timeout),
+    };
+    run_command_line(observer, cmd, timeout)
+}
+
+pub(crate) fn run_command(
+    observer: &mut dyn Observe,
+    args: &[PyStr],
+    timeout_seconds: u64,
+) -> (i64, PyStr) {
+    subprocess_text(run_command_line(
+        observer,
+        CommandLine::Text(args),
+        Timeout::Seconds(timeout_seconds),
+    ))
+}
+
 /// The `_run` of the original: `(returncode, stdout decoded as UTF-8 with replacement)`, or `(1, str(error))` for any ordinary exception.
 pub fn run_text(observer: &mut dyn Observe, cmd: &PyValue, timeout: &PyValue) -> (i64, PyStr) {
-    match run(observer, cmd, timeout) {
+    subprocess_text(run(observer, cmd, timeout))
+}
+
+fn subprocess_text(result: Result<Completed, RunFailure>) -> (i64, PyStr) {
+    match result {
         Ok(done) => (
             done.returncode,
             PyStr::new(&String::from_utf8_lossy(&done.stdout)),

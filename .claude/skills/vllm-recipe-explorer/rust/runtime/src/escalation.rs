@@ -372,6 +372,187 @@ fn quoted(parts: &[&PyStr]) -> PyStr {
     text
 }
 
+pub(crate) struct Judgment<Symptom> {
+    collisions: Vec<PyStr>,
+    model_standing: Vec<Symptom>,
+    refuted: Vec<Symptom>,
+    host_used: Vec<Symptom>,
+    unknown: Vec<Symptom>,
+    executed: Vec<PyValue>,
+    pub reasons: Vec<PyStr>,
+}
+
+impl<Symptom> Judgment<Symptom> {
+    pub fn holds(&self) -> bool {
+        !self.model_standing.is_empty() && self.unknown.is_empty()
+    }
+
+    fn explain(
+        &mut self,
+        name: impl Fn(&Symptom) -> PyStr,
+        model_description: impl Fn(&Symptom) -> PyStr,
+        host_description: impl Fn(&Symptom) -> PyStr,
+    ) -> Res<()> {
+        for symptom in &self.host_used {
+            self.reasons.push(quoted(&[
+                &PyStr::new("호스트 평면 사인 '"),
+                &name(symptom),
+                &PyStr::new("'("),
+                &host_description(symptom),
+                &PyStr::new(
+                    ")은 술어 ① 을 만들지 못한다 — 그것은 '이 모델을 이 vLLM 이 못 받는다' 가 아니라 '이 호스트가 지금 이만큼의 상주를 감당하지 못한다' 는 진술이다. 처방은 예산·KV 클램프·PLE 모드이지 버전핀·포크가 아니다.",
+                ),
+            ]));
+        }
+        if !self.refuted.is_empty() {
+            let first = as_get_target(&self.executed[0])?;
+            let field = |key: &str| first.get(key).unwrap_or(&PyValue::None).display_text();
+            let (kind, stamp) = (field("kind"), field("ts"));
+            for symptom in &self.refuted {
+                self.reasons.push(quoted(&[
+                    &PyStr::new("'"),
+                    &name(symptom),
+                    &PyStr::new("' 은 구간 안에 집행된 사살("),
+                    &kind,
+                    &PyStr::new(" @ "),
+                    &stamp,
+                    &PyStr::new(")이 있어 **반증된다** — 그 죽음은 즉사가 아니라 사살이다."),
+                ]));
+            }
+        }
+        for symptom in &self.unknown {
+            self.reasons.push(quoted(&[
+                &PyStr::new("'"),
+                &name(symptom),
+                &PyStr::new(
+                    "' 은 닫힌 목록 어디에도 없다 — 증상 어휘를 늘리려면 MODEL_PLANE_SYMPTOMS 를 고쳐라(조용히 통과시키지 않는다).",
+                ),
+            ]));
+        }
+        for symptom in &self.model_standing {
+            self.reasons.push(quoted(&[
+                &PyStr::new("모델 평면 증상 '"),
+                &name(symptom),
+                &PyStr::new("'("),
+                &model_description(symptom),
+                &PyStr::new(") 성립."),
+            ]));
+        }
+        for collision in &self.collisions {
+            self.reasons.push(quoted(&[
+                &PyStr::new("배선 오류: '"),
+                collision,
+                &PyStr::new(
+                    "' 이 MODEL_PLANE_SYMPTOMS 와 HOST_PLANE_SIGNS 양쪽에 있다 — 판정에서는 호스트 평면이 이긴다(가드는 목록 위생에 의존하지 않는다). 두 목록 중 한쪽에서 지워라.",
+                ),
+            ]));
+        }
+        if !self.holds() && self.reasons.is_empty() {
+            self.reasons.push(PyStr::new(
+                "증상이 하나도 제시되지 않았다 — ① 은 부재로 미충족이다(추측 ✗).",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn into_wire(self, source: PyValue, symptom: impl Fn(Symptom) -> PyValue) -> PyDict {
+        let mut result = PyDict::new();
+        result.set("predicate_1", PyValue::Bool(self.holds()));
+        let texts =
+            |values: Vec<PyStr>| PyValue::List(values.into_iter().map(PyValue::Str).collect());
+        let symptoms =
+            |values: Vec<Symptom>| PyValue::List(values.into_iter().map(&symptom).collect());
+        result.set("vocabulary_collisions", texts(self.collisions));
+        result.set("model_plane_standing", symptoms(self.model_standing));
+        result.set("model_plane_refuted", symptoms(self.refuted));
+        result.set("host_plane_ignored", symptoms(self.host_used));
+        result.set("unknown_symptoms", symptoms(self.unknown));
+        result.set("kill_events_executed", PyValue::List(self.executed));
+        result.set("evidence_source", source);
+        result.set("reasons", texts(self.reasons));
+        result.set(
+            "note",
+            PyValue::str(
+                "술어 ① 만 판정한다. escalation 발동은 ① ∧ ② 이며 ② 는 외부 교차검증이다(§5.5).",
+            ),
+        );
+        result
+    }
+}
+
+fn executed_hits(
+    dependency: &mut dyn Dependency,
+    hits: Vec<PyValue>,
+) -> Result<Vec<PyValue>, Raised> {
+    let loaded = dependency.load()?;
+    let mut executed = Vec::new();
+    for hit in hits {
+        let kind = as_get_target(&hit)?.get("kind").unwrap_or(&PyValue::None);
+        let kinds = loaded
+            .kill_event_kinds
+            .as_ref()
+            .ok_or_else(attribute_error)?;
+        if in_values(kinds, kind) {
+            executed.push(hit);
+        }
+    }
+    Ok(executed)
+}
+
+fn description<'a>(table: &'a [(&str, &str)], name: &PyStr) -> Option<&'a str> {
+    table
+        .iter()
+        .find_map(|(key, meaning)| name.equals(key).then_some(*meaning))
+}
+
+/// Judges CLI symptom names against the declared vocabulary. The classifier owns
+/// the hit payload, including arbitrary JSON evidence fields carried into the report.
+pub(crate) fn judge_names(
+    dependency: &mut dyn Dependency,
+    symptoms: Vec<PyStr>,
+    hits: PyValue,
+) -> Result<Judgment<PyStr>, Raised> {
+    let hits = match hits {
+        PyValue::List(hits) => hits,
+        other => listed(&other)?,
+    };
+    let executed = executed_hits(dependency, hits)?;
+    let mut collisions: Vec<_> = MODEL_PLANE_SYMPTOMS
+        .iter()
+        .filter(|(kind, _)| HOST_PLANE_SIGNS.iter().any(|(host, _)| host == kind))
+        .map(|(kind, _)| PyStr::new(kind))
+        .collect();
+    collisions.sort_by(|a, b| a.code_points().cmp(b.code_points()));
+    let mut report = Judgment {
+        collisions,
+        model_standing: Vec::new(),
+        refuted: Vec::new(),
+        host_used: Vec::new(),
+        unknown: Vec::new(),
+        executed,
+        reasons: Vec::new(),
+    };
+    for symptom in symptoms {
+        if description(&HOST_PLANE_SIGNS, &symptom).is_some() {
+            report.host_used.push(symptom);
+        } else if description(&MODEL_PLANE_SYMPTOMS, &symptom).is_none() {
+            report.unknown.push(symptom);
+        } else if !report.executed.is_empty()
+            && REFUTED_BY_KILL.iter().any(|kind| symptom.equals(kind))
+        {
+            report.refuted.push(symptom);
+        } else {
+            report.model_standing.push(symptom);
+        }
+    }
+    report.explain(
+        PyStr::clone,
+        |name| PyStr::new(description(&MODEL_PLANE_SYMPTOMS, name).unwrap_or_default()),
+        |name| PyStr::new(description(&HOST_PLANE_SIGNS, name).unwrap_or_default()),
+    )?;
+    Ok(report)
+}
+
 /// `judge(symptoms, kill_hits, events_scanned="none")`: the verdict dictionary (`predicate_1` and the evidence behind it).
 pub fn judge(
     dependency: &mut dyn Dependency,
@@ -380,23 +561,19 @@ pub fn judge(
     kill_hits: &PyValue,
     events_scanned: &PyValue,
 ) -> Result<PyDict, Raised> {
+    let report = judge_legacy(dependency, vocabulary, symptoms, kill_hits)?;
+    Ok(report.into_wire(events_scanned.clone(), |value| value))
+}
+
+pub(crate) fn judge_legacy(
+    dependency: &mut dyn Dependency,
+    vocabulary: &Vocabulary,
+    symptoms: &PyValue,
+    kill_hits: &PyValue,
+) -> Result<Judgment<PyValue>, Raised> {
     let symptoms = listed(symptoms)?;
     let kill_hits = listed(kill_hits)?;
-    let loaded = dependency.load()?;
-    let mut executed: Vec<PyValue> = Vec::new();
-    for hit in &kill_hits {
-        let kind = as_get_target(hit)?
-            .get("kind")
-            .cloned()
-            .unwrap_or(PyValue::None);
-        let kinds = loaded
-            .kill_event_kinds
-            .as_ref()
-            .ok_or_else(attribute_error)?;
-        if in_values(kinds, &kind) {
-            executed.push(hit.clone());
-        }
-    }
+    let executed = executed_hits(dependency, kill_hits)?;
     let (model, host) = (&vocabulary.model, &vocabulary.host);
     let mut collisions: Vec<PyStr> = model
         .iter()
@@ -440,84 +617,19 @@ pub fn judge(
         .cloned()
         .collect();
 
-    let mut reasons: Vec<PyValue> = Vec::new();
-    for symptom in &host_used {
-        let name = symptom.display_text();
-        let why = describe(host, symptom);
-        reasons.push(PyValue::Str(quoted(&[
-            &PyStr::new("호스트 평면 사인 '"),
-            &name,
-            &PyStr::new("'("),
-            &why,
-            &PyStr::new(
-                ")은 술어 ① 을 만들지 못한다 — 그것은 '이 모델을 이 vLLM 이 못 받는다' 가 아니라 '이 호스트가 지금 이만큼의 상주를 감당하지 못한다' 는 진술이다. 처방은 예산·KV 클램프·PLE 모드이지 버전핀·포크가 아니다.",
-            ),
-        ])));
-    }
-    for symptom in &refuted {
-        let first = as_get_target(&executed[0])?;
-        let field = |name: &str| first.get(name).cloned().unwrap_or(PyValue::None);
-        reasons.push(PyValue::Str(quoted(&[
-            &PyStr::new("'"),
-            &symptom.display_text(),
-            &PyStr::new("' 은 구간 안에 집행된 사살("),
-            &field("kind").display_text(),
-            &PyStr::new(" @ "),
-            &field("ts").display_text(),
-            &PyStr::new(")이 있어 **반증된다** — 그 죽음은 즉사가 아니라 사살이다."),
-        ])));
-    }
-    for symptom in &unknown {
-        reasons.push(PyValue::Str(quoted(&[
-            &PyStr::new("'"),
-            &symptom.display_text(),
-            &PyStr::new(
-                "' 은 닫힌 목록 어디에도 없다 — 증상 어휘를 늘리려면 MODEL_PLANE_SYMPTOMS 를 고쳐라(조용히 통과시키지 않는다).",
-            ),
-        ])));
-    }
-    for symptom in &model_standing {
-        reasons.push(PyValue::Str(quoted(&[
-            &PyStr::new("모델 평면 증상 '"),
-            &symptom.display_text(),
-            &PyStr::new("'("),
-            &describe(model, symptom),
-            &PyStr::new(") 성립."),
-        ])));
-    }
-    for name in &collisions {
-        reasons.push(PyValue::Str(quoted(&[
-            &PyStr::new("배선 오류: '"),
-            name,
-            &PyStr::new(
-                "' 이 MODEL_PLANE_SYMPTOMS 와 HOST_PLANE_SIGNS 양쪽에 있다 — 판정에서는 호스트 평면이 이긴다(가드는 목록 위생에 의존하지 않는다). 두 목록 중 한쪽에서 지워라.",
-            ),
-        ])));
-    }
-    let ok = !model_standing.is_empty() && unknown.is_empty();
-    if !ok && reasons.is_empty() {
-        reasons.push(PyValue::str(
-            "증상이 하나도 제시되지 않았다 — ① 은 부재로 미충족이다(추측 ✗).",
-        ));
-    }
-    let mut result = PyDict::new();
-    result.set("predicate_1", PyValue::Bool(ok));
-    result.set(
-        "vocabulary_collisions",
-        PyValue::List(collisions.into_iter().map(PyValue::Str).collect()),
-    );
-    result.set("model_plane_standing", PyValue::List(model_standing));
-    result.set("model_plane_refuted", PyValue::List(refuted));
-    result.set("host_plane_ignored", PyValue::List(host_used));
-    result.set("unknown_symptoms", PyValue::List(unknown));
-    result.set("kill_events_executed", PyValue::List(executed));
-    result.set("evidence_source", events_scanned.clone());
-    result.set("reasons", PyValue::List(reasons));
-    result.set(
-        "note",
-        PyValue::str(
-            "술어 ① 만 판정한다. escalation 발동은 ① ∧ ② 이며 ② 는 외부 교차검증이다(§5.5).",
-        ),
-    );
-    Ok(result)
+    let mut report = Judgment {
+        collisions,
+        model_standing,
+        refuted,
+        host_used,
+        unknown,
+        executed,
+        reasons: Vec::new(),
+    };
+    report.explain(
+        PyValue::display_text,
+        |key| describe(model, key),
+        |key| describe(host, key),
+    )?;
+    Ok(report)
 }

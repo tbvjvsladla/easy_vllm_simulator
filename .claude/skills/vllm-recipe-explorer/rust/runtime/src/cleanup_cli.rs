@@ -13,7 +13,7 @@ use crate::cleanup_docker::{
     encode_thrown, main, parser_write_failure, write_thrown, CleanupConsole, Done, Thrown, World,
 };
 use crate::escalation::Raised;
-use crate::feedback::abspath;
+use crate::feedback::absolute_text;
 use crate::memory_cli::write_real_stderr;
 use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::model_files::join;
@@ -33,7 +33,7 @@ pub fn default_repo() -> Res<PyStr> {
     for _ in 0..3 {
         path = join(&path, &PyStr::new(".."));
     }
-    abspath(&PyValue::Str(path))
+    absolute_text(&path)
 }
 
 /// The inherited standard streams as `sys.stdout` and `sys.stderr` are: standard output through the text layer and the byte layer of

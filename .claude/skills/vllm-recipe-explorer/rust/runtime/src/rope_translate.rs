@@ -16,10 +16,10 @@
 //! The two module globals the declared profile may change are values given to each call ([`Profile`]); an alias or identity of a
 //! caller's tuple is not modelled.
 
-use crate::pyexpr::{compare, exception, float_of, int_of, Res};
+use crate::pyexpr::{exception, float_of, int_of, Res};
 use agent_runtime_support::pyformat::percent_float;
 use agent_runtime_support::pynumber::{float_from_int, int_from_float, int_true_divide};
-use agent_runtime_support::pyops::{multiply, Compare};
+use agent_runtime_support::pyops::Num;
 use agent_runtime_support::pysort::same_or_eq;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
@@ -204,29 +204,90 @@ fn get(container: &PyDict, key: &str) -> PyValue {
 }
 
 /// `"%g" % f` of the factor (a float, or the derived int).
-fn percent_g(value: &PyValue) -> Res<String> {
-    let number = match value {
-        PyValue::Float(number) => *number,
-        PyValue::Int(number) => float_from_int(number).map_err(exception)?,
-        _ => unreachable!("the factor is a float or an int"),
-    };
+fn percent_g(value: &Num) -> Res<String> {
+    let number = value.to_f64().map_err(exception)?;
     let formatted = percent_float(&"%g".chars().map(u32::from).collect::<Vec<_>>(), number)?;
     Ok(PyStr::from_code_points(formatted).to_utf8().expect("ASCII"))
 }
 
-fn message(parts: &[&PyStr]) -> PyValue {
+fn message(parts: &[&PyStr]) -> PyStr {
     let mut text = PyStr::default();
     for part in parts {
         text.push_py(part);
     }
-    PyValue::Str(text)
+    text
 }
 
 fn plain(text: &str) -> PyStr {
     PyStr::new(text)
 }
 
-/// `translate(cfg, target_len, factor=None)`: the translation, with its reasons and unknowns.
+pub(crate) struct Translation {
+    target: BigInt,
+    native: Option<(BigInt, &'static str)>,
+    pub needed: Option<bool>,
+    pub overrides: Option<PyDict>,
+    pub container_path: Option<PyStr>,
+    pub factor: Option<Num>,
+    pub unknowns: Vec<PyStr>,
+    pub reasons: Vec<PyStr>,
+}
+
+impl Translation {
+    pub fn into_wire(self) -> PyDict {
+        let mut out = PyDict::new();
+        out.set("target_len", PyValue::Int(self.target));
+        let (native, source) = self
+            .native
+            .map_or((PyValue::None, PyValue::None), |(size, name)| {
+                (PyValue::Int(size), PyValue::str(name))
+            });
+        out.set("native_max_position_embeddings", native);
+        out.set("native_source", source);
+        out.set("needed", self.needed.map_or(PyValue::None, PyValue::Bool));
+        out.set(
+            "hf_overrides",
+            self.overrides.map_or(PyValue::None, PyValue::Dict),
+        );
+        out.set(
+            "container_path",
+            self.container_path.map_or(PyValue::None, PyValue::Str),
+        );
+        out.set("factor", self.factor.map_or(PyValue::None, Num::into_value));
+        out.set(
+            "unknowns",
+            PyValue::List(self.unknowns.into_iter().map(PyValue::Str).collect()),
+        );
+        out.set(
+            "reasons",
+            PyValue::List(self.reasons.into_iter().map(PyValue::Str).collect()),
+        );
+        out
+    }
+}
+
+/// Returns the reachable length, truncated for the error message, when the factor falls short.
+fn undershoot(native: &BigInt, factor: &Num, target: &BigInt) -> Res<Option<BigInt>> {
+    match factor {
+        Num::Int(factor) => {
+            let reach = native * factor;
+            Ok((reach < *target).then_some(reach))
+        }
+        Num::Float(factor) => {
+            let reach = float_from_int(native).map_err(exception)? * factor;
+            // NaN compares false, and positive infinity is above every integer.
+            // Negative infinity falls short but cannot be truncated for the diagnostic.
+            if reach.is_nan() || reach == f64::INFINITY {
+                return Ok(None);
+            }
+            let whole = int_from_float(reach).map_err(exception)?;
+            let below = whole < *target || (whole == *target && reach.fract() < 0.0);
+            Ok(below.then_some(whole))
+        }
+    }
+}
+
+/// `translate(cfg, target_len, factor=None)`: converts external arguments in their original order.
 pub fn translate(
     profile: &Profile,
     cfg: &PyValue,
@@ -235,54 +296,66 @@ pub fn translate(
 ) -> Res<PyDict> {
     let native = native_size(cfg)?;
     let target = int_of(target_len.peel())?;
-    let mut out = PyDict::new();
-    out.set("target_len", PyValue::Int(target.clone()));
-    out.set(
-        "native_max_position_embeddings",
-        native
-            .as_ref()
-            .map_or(PyValue::None, |(size, _)| PyValue::Int(size.clone())),
-    );
-    out.set(
-        "native_source",
-        native
-            .as_ref()
-            .map_or(PyValue::None, |(_, name)| PyValue::str(name)),
-    );
-    for key in ["needed", "hf_overrides", "container_path", "factor"] {
-        out.set(key, PyValue::None);
-    }
-    out.set("unknowns", PyValue::List(Vec::new()));
-    out.set("reasons", PyValue::List(Vec::new()));
-    let reason = |out: &mut PyDict, text: PyValue| {
-        if let Some(PyValue::List(items)) = out.get_mut("reasons") {
-            items.push(text);
+    decide(profile, cfg, native, target, || {
+        if factor.is_truthy() {
+            float_of(factor.peel()).map(Some)
+        } else {
+            Ok(None)
         }
+    })
+    .map(Translation::into_wire)
+}
+
+pub(crate) fn translate_config(
+    profile: &Profile,
+    cfg: &PyValue,
+    target: BigInt,
+    factor: Option<f64>,
+) -> Res<Translation> {
+    let native = native_size(cfg)?;
+    decide(profile, cfg, native, target, || {
+        Ok(factor.filter(|&f| f != 0.0))
+    })
+}
+
+fn decide(
+    profile: &Profile,
+    cfg: &PyValue,
+    native: Option<(BigInt, &'static str)>,
+    target: BigInt,
+    explicit_factor: impl FnOnce() -> Res<Option<f64>>,
+) -> Res<Translation> {
+    let mut out = Translation {
+        target,
+        native,
+        needed: None,
+        overrides: None,
+        container_path: None,
+        factor: None,
+        unknowns: Vec::new(),
+        reasons: Vec::new(),
     };
-    let Some((native, _)) = native else {
-        reason(
-            &mut out,
-            PyValue::str(
+    let Some((native, _)) = &out.native else {
+        out.reasons.push(
+            plain(
                 "모델 config 에서 max_position_embeddings 를 찾지 못했다 — 확장 필요 여부를 판정할 수 없다(추측하지 않는다).",
             ),
         );
         return Ok(out);
     };
+    let target = &out.target;
     if target <= native {
-        out.set("needed", PyValue::Bool(false));
-        reason(
-            &mut out,
-            message(&[
-                &plain("목표 "),
-                &plain(&target.to_string()),
-                &plain(" ≤ 네이티브 "),
-                &plain(&native.to_string()),
-                &plain(" — 확장이 필요 없다. rope 인자를 넣지 않는 것이 옳다."),
-            ]),
-        );
+        out.needed = Some(false);
+        out.reasons.push(message(&[
+            &plain("목표 "),
+            &plain(&target.to_string()),
+            &plain(" ≤ 네이티브 "),
+            &plain(&native.to_string()),
+            &plain(" — 확장이 필요 없다. rope 인자를 넣지 않는 것이 옳다."),
+        ]));
         return Ok(out);
     }
-    out.set("needed", PyValue::Bool(true));
+    out.needed = Some(true);
 
     let found = profile
         .containers
@@ -301,10 +374,10 @@ pub fn translate(
         text.push_str(
             " 어디에도 없다) — 어느 키에 얹어야 하는지 모른 채 override 를 만들면 조용히 무시된다.",
         );
-        reason(&mut out, PyValue::Str(text));
+        out.reasons.push(text);
         return Ok(out);
     };
-    out.set("container_path", PyValue::Str(dotted(path)));
+    out.container_path = Some(dotted(path));
 
     let rope_type = {
         let first = get(container, "rope_type");
@@ -319,64 +392,53 @@ pub fn translate(
         .iter()
         .any(|kind| same_or_eq(kind, &rope_type))
     {
-        reason(
-            &mut out,
-            message(&[
+        out.reasons.push(message(&[
                 &plain("이미 rope_type="),
                 &plain(&rope_type.repr()),
                 &plain(
                     " 로 선언돼 있다 — 그 위에 YaRN 을 얹으면 **이중 적용**이다. 모델이 이미 확장된 것인지 먼저 확인하라.",
                 ),
-            ]),
-        );
+        ]));
         return Ok(out);
     }
 
-    let f = if factor.is_truthy() {
-        PyValue::Float(float_of(factor.peel())?)
+    let factor = if let Some(factor) = explicit_factor()? {
+        Num::Float(factor)
     } else {
-        let quotient = int_true_divide(&target, &native).map_err(exception)?;
-        PyValue::Int(int_from_float(quotient.ceil()).map_err(exception)?)
+        let quotient = int_true_divide(target, native).map_err(exception)?;
+        Num::Int(int_from_float(quotient.ceil()).map_err(exception)?)
     };
-    let reach = multiply(&PyValue::Int(native.clone()), &f).map_err(exception)?;
-    if compare(Compare::Less, &reach, &PyValue::Int(target.clone()))? {
-        let reached = int_of(&reach)?;
-        let shown = percent_g(&f)?;
-        reason(
-            &mut out,
-            message(&[
-                &plain("factor "),
-                &plain(&shown),
-                &plain(" 로는 "),
-                &plain(&target.to_string()),
-                &plain(" 에 닿지 않는다("),
-                &plain(&native.to_string()),
-                &plain(" × "),
-                &plain(&shown),
-                &plain(" = "),
-                &plain(&reached.to_string()),
-                &plain("). 선언한 factor 가 목표와 어긋난다 — 둘 중 하나가 틀렸다."),
-            ]),
-        );
+    if let Some(reached) = undershoot(native, &factor, target)? {
+        let shown = percent_g(&factor)?;
+        out.reasons.push(message(&[
+            &plain("factor "),
+            &plain(&shown),
+            &plain(" 로는 "),
+            &plain(&target.to_string()),
+            &plain(" 에 닿지 않는다("),
+            &plain(&native.to_string()),
+            &plain(" × "),
+            &plain(&shown),
+            &plain(" = "),
+            &plain(&reached.to_string()),
+            &plain("). 선언한 factor 가 목표와 어긋난다 — 둘 중 하나가 틀렸다."),
+        ]));
         return Ok(out);
     }
-    out.set("factor", f.clone());
-
     // The merge: every existing key is carried; a replaced key keeps its place, a new one is appended.
     let mut merged = container.clone();
     merged.set("rope_type", PyValue::str("yarn"));
-    merged.set("factor", f.clone());
+    merged.set("factor", factor.clone().into_value());
     merged.set(
         "original_max_position_embeddings",
         PyValue::Int(native.clone()),
     );
-    let mut node = PyValue::Dict(merged);
     for key in path.iter().rev() {
         let mut wrapper = PyDict::new();
-        wrapper.insert(key.clone(), node);
-        node = PyValue::Dict(wrapper);
+        wrapper.insert(key.clone(), PyValue::Dict(merged));
+        merged = wrapper;
     }
-    out.set("hf_overrides", node);
+    out.overrides = Some(merged);
     let mut names: Vec<PyStr> = container.iter().map(|(name, _)| name.clone()).collect();
     names.sort_by(|a, b| a.code_points().cmp(b.code_points()));
     let mut listed = PyStr::default();
@@ -389,52 +451,39 @@ pub fn translate(
     if listed.is_empty() {
         listed = plain("없음");
     }
-    reason(
-        &mut out,
-        message(&[
+    out.reasons.push(message(&[
             &plain("네이티브 "),
             &plain(&native.to_string()),
             &plain(" → 목표 "),
             &plain(&target.to_string()),
             &plain(" 를 YaRN factor "),
-            &plain(&percent_g(&f)?),
+            &plain(&percent_g(&factor)?),
             &plain(" 로 연다. 기존 rope 키("),
             &listed,
             &plain(")를 **전부 실어** 보낸다 — 딕셔너리를 갈아끼우면 그 키들이 조용히 사라지고 위치 인코딩이 바뀐다."),
-        ]),
-    );
+    ]));
+    out.factor = Some(factor);
 
-    let unknown = |out: &mut PyDict, text: PyValue| {
-        if let Some(PyValue::List(items)) = out.get_mut("unknowns") {
-            items.push(text);
-        }
-    };
     let (interleaved, section) = (
         get(container, "mrope_interleaved"),
         get(container, "mrope_section"),
     );
     if interleaved.is_truthy() || section.is_truthy() {
-        unknown(
-            &mut out,
-            message(&[
+        out.unknowns.push(message(&[
                 &plain("mrope(interleaved="),
                 &plain(&interleaved.repr()),
                 &plain(" · section="),
                 &plain(&section.repr()),
                 &plain(") 위에서 YaRN 이 어떻게 합성되는지 이 하드웨어·이 vLLM 에서 검증된 바 없다. 스모크가 유일한 중재자다."),
-            ]),
-        );
+        ]));
     }
     let prf = get(container, "partial_rotary_factor");
     if !matches!(prf.peel(), PyValue::None) && float_of(prf.peel())? != 1.0 {
-        unknown(
-            &mut out,
-            message(&[
+        out.unknowns.push(message(&[
                 &plain("partial_rotary_factor="),
                 &prf.display_text(),
                 &plain(" — 회전 차원이 head_dim 의 일부다. YaRN 의 주파수 보간이 부분 회전 구간에만 적용되는지 전 차원에 걸리는지는 구현 의존이며 미검증이다."),
-            ]),
-        );
+        ]));
     }
     Ok(out)
 }

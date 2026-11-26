@@ -16,7 +16,7 @@ use crate::model_cli::Streams;
 use crate::pyexpr::Res;
 use crate::rope_translate::{Profile, MODULE as ROPE_MODULE};
 use crate::transform_api::{call, constants, Function};
-use crate::transform_cli::{finish, log_execute, rope_execute, Console, Exit};
+use crate::transform_cli::{finish, log_execute_fixture, rope_execute, Console, Exit};
 use crate::vllm_log::MODULE as LOG_MODULE;
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pyjson::loads_text_objects;
@@ -345,7 +345,7 @@ pub fn run_cli_case(
     let outcome = if case.is_rope() {
         rope_execute(&mut console, &profile, args, columns)
     } else {
-        log_execute(&mut console, args, columns)
+        log_execute_fixture(&mut console, args, columns)
     };
     let (status, kind, raised) = match outcome {
         Ok(Exit { status, context }) => {

@@ -50,7 +50,7 @@ pub const FUNCTIONS: &[Function] = &[
             required("safety_margin"),
             optional("typical_request_tokens", none),
         ],
-        body: |c| classifier::classify(&c[0], &c[1], &c[2], &c[3]).map(PyValue::Dict),
+        body: |c| classifier::classify_legacy(&c[0], &c[1], &c[2], &c[3]).map(PyValue::Dict),
     },
 ];
 

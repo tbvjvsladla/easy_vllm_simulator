@@ -14,7 +14,7 @@
 //! Every file and process step is told to an [`Observe`] when the caller asks (the checks' control record); production tells nothing. The
 //! module's `REPO` is a value given to each call, never read from the environment. Nothing here knows a case, a provider or an answer.
 
-use crate::cleanup_process::run_text;
+use crate::cleanup_process::{run_command, run_text};
 use crate::cliparse::{Kind, Opt, Spec, Value};
 use crate::escalation::Raised;
 use crate::functional_smoke::Observe;
@@ -250,13 +250,12 @@ fn print(world: &mut World<'_>, text: &PyStr) -> Done<()> {
 
 // ── paths and files ──────────────────────────────────────────────────────────────────────────────
 
-/// `os.path.join(repo, *parts)`: a `repo` that is not a path fails first (`os.fspath`).
-fn join_repo(repo: &PyValue, parts: &[&str]) -> Done<PyStr> {
-    let mut path = fspath(repo, false).map_err(from_failure)?.clone();
+fn join_repo(repo: &PyStr, parts: &[&str]) -> PyStr {
+    let mut path = repo.clone();
     for part in parts {
         path = join(&path, &PyStr::new(part));
     }
-    Ok(path)
+    path
 }
 
 fn native(path: &PyStr) -> Option<std::path::PathBuf> {
@@ -627,8 +626,7 @@ impl Keep {
 
     /// `keep.add(ref); why.setdefault(ref, reason)`.
     fn insert(&mut self, reference: PyStr, reason: &PyStr) {
-        self.set.insert(reference.code_points().to_vec());
-        if !self.why.iter().any(|(held, _)| *held == reference) {
+        if self.set.insert(reference.code_points().to_vec()) {
             self.why.push((reference, reason.clone()));
         }
     }
@@ -689,7 +687,7 @@ fn with(prefix: &str, middle: &PyStr, suffix: &str) -> PyStr {
 }
 
 /// The mandatory canonical production resolution: every track's base image, or the `ValueError` the original raises.
-fn read_resolution(world: &mut World<'_>, repo: &PyValue, keep: &mut Keep) -> Done<()> {
+fn read_resolution(world: &mut World<'_>, repo: &PyStr, keep: &mut Keep) -> Done<()> {
     let path = join_repo(
         repo,
         &[
@@ -699,7 +697,7 @@ fn read_resolution(world: &mut World<'_>, repo: &PyValue, keep: &mut Keep) -> Do
             "assets",
             "current-production-resolution.json",
         ],
-    )?;
+    );
     let inner = |world: &mut World<'_>, keep: &mut Keep| -> Done<()> {
         let body = read_file(world, &path, Errors::Default)?;
         let resolution = load_json(&body)?;
@@ -815,7 +813,14 @@ fn add_from(keep: &mut Keep, reference: &PyStr, reason: &str) {
 
 /// `preserve_set(canonical_only)`.
 pub fn preserve_set(world: &mut World<'_>, repo: &PyValue, canonical_only: &PyValue) -> Done<Keep> {
-    let canonical_only = canonical_only.is_truthy();
+    preserve_set_at(
+        world,
+        fspath(repo, false).map_err(from_failure)?,
+        canonical_only.is_truthy(),
+    )
+}
+
+fn preserve_set_at(world: &mut World<'_>, repo: &PyStr, canonical_only: bool) -> Done<Keep> {
     let mut keep = Keep::default();
     let topologies: &[&str] = if canonical_only {
         &[]
@@ -824,7 +829,7 @@ pub fn preserve_set(world: &mut World<'_>, repo: &PyValue, canonical_only: &PyVa
     };
     // ① the IMAGE_TAG lines of the delivered env files
     for topo in topologies {
-        let envdir = join_repo(repo, &["output", topo, "envs"])?;
+        let envdir = join_repo(repo, &["output", topo, "envs"]);
         if exists_as(world, "isdir", &envdir) {
             for name in list_dir(world, &envdir)? {
                 if !name.code_points().starts_with(&[0x2E, 0x65, 0x6E, 0x76]) {
@@ -855,9 +860,9 @@ pub fn preserve_set(world: &mut World<'_>, repo: &PyValue, canonical_only: &PyVa
         Vec::new()
     } else {
         vec![
-            join_repo(repo, &["resolved.json"])?,
-            join_repo(repo, &["output", "multi", "resolved.json"])?,
-            join_repo(repo, &["output", "single", "resolved.json"])?,
+            join_repo(repo, &["resolved.json"]),
+            join_repo(repo, &["output", "multi", "resolved.json"]),
+            join_repo(repo, &["output", "single", "resolved.json"]),
         ]
     };
     for path in &resolved {
@@ -877,7 +882,7 @@ pub fn preserve_set(world: &mut World<'_>, repo: &PyValue, canonical_only: &PyVa
     let templates = join_repo(
         repo,
         &[".claude", "skills", "upstream-version-watch", "templates"],
-    )?;
+    );
     read_resolution(world, repo, &mut keep)?;
     for (name, label) in [
         ("Dockerfile.template", "shared/Dockerfile.template"),
@@ -894,7 +899,7 @@ pub fn preserve_set(world: &mut World<'_>, repo: &PyValue, canonical_only: &PyVa
     for topo in topologies {
         for name in ["Dockerfile", "Dockerfile.source-build"] {
             dockerfiles.push((
-                join_repo(repo, &["output", topo, name])?,
+                join_repo(repo, &["output", topo, name]),
                 format!("{topo}/{name}"),
             ));
         }
@@ -909,15 +914,10 @@ pub fn preserve_set(world: &mut World<'_>, repo: &PyValue, canonical_only: &PyVa
         }
     }
     // ④ the images of the containers that exist
-    let (code, out) = run_text(
+    let (code, out) = run_command(
         world,
-        &PyValue::List(
-            ["docker", "ps", "-a", "--format", "{{.Image}}"]
-                .iter()
-                .map(|part| PyValue::str(part))
-                .collect(),
-        ),
-        &PyValue::int(60),
+        &["docker", "ps", "-a", "--format", "{{.Image}}"].map(text),
+        60,
     );
     if code == 0 {
         for line in splitlines(&out) {
@@ -927,16 +927,12 @@ pub fn preserve_set(world: &mut World<'_>, repo: &PyValue, canonical_only: &PyVa
     Ok(keep)
 }
 
-fn strings(parts: &[&str]) -> PyValue {
-    PyValue::List(parts.iter().map(|part| PyValue::str(part)).collect())
-}
-
 /// `list_images()`.
 pub fn list_images(world: &mut World<'_>) -> Done<Vec<PyValue>> {
-    let (code, out) = run_text(
+    let (code, out) = run_command(
         world,
-        &strings(&["docker", "image", "ls", "-a", "--format", "{{json .}}"]),
-        &PyValue::int(60),
+        &["docker", "image", "ls", "-a", "--format", "{{json .}}"].map(text),
+        60,
     );
     if code != 0 {
         let line = with("[cleanup] FAIL: docker image ls 실패 — ", &out.strip(), "");
@@ -1060,10 +1056,24 @@ fn last_line(out: &PyStr) -> PyStr {
 
 struct Candidate {
     reference: PyStr,
-    size: PyValue,
-    created: PyValue,
-    target: PyValue,
+    size: PyStr,
+    created: PyStr,
+    target: RemovalTarget,
     dangling: bool,
+}
+
+enum RemovalTarget {
+    Text(PyStr),
+    External(PyValue),
+}
+
+impl RemovalTarget {
+    fn display(&self) -> PyStr {
+        match self {
+            Self::Text(target) => target.clone(),
+            Self::External(target) => target.display_text(),
+        }
+    }
 }
 
 /// `main(canonical_only)` over `argv` (`sys.argv`, the program name first).
@@ -1159,18 +1169,24 @@ pub fn main(
             |value: &PyValue| matches!(value.peel(), PyValue::Str(s) if s.equals("<none>"));
         let dangling = is_none(&get(&image, "Repository").map_err(from_failure)?)
             || is_none(&get(&image, "Tag").map_err(from_failure)?);
-        let target = if dangling {
-            get(&image, "ID").map_err(from_failure)?
-        } else {
-            PyValue::Str(reference.clone())
-        };
         if !dangling && keep.contains(&reference) {
             continue;
         }
+        let target = if dangling {
+            let id = get(&image, "ID").map_err(from_failure)?;
+            match id {
+                PyValue::Str(text) => RemovalTarget::Text(text),
+                other => RemovalTarget::External(other),
+            }
+        } else {
+            RemovalTarget::Text(reference.clone())
+        };
         candidates.push(Candidate {
             reference,
-            size: get(&image, "Size").map_err(from_failure)?,
-            created: get(&image, "CreatedSince").map_err(from_failure)?,
+            size: get(&image, "Size").map_err(from_failure)?.display_text(),
+            created: get(&image, "CreatedSince")
+                .map_err(from_failure)?
+                .display_text(),
             target,
             dangling,
         });
@@ -1190,17 +1206,17 @@ pub fn main(
         let mut line = PyStr::new("  RM    ");
         line.push_py(&left(&candidate.reference, 60));
         line.push_str(" ");
-        line.push_py(&left(&candidate.size.display_text(), 10));
+        line.push_py(&left(&candidate.size, 10));
         line.push_str(" ");
-        line.push_py(&candidate.created.display_text());
+        line.push_py(&candidate.created);
         if candidate.dangling {
             line.push_str("  [dangling]");
         }
         print(world, &line)?;
     }
 
-    let df = strings(&["docker", "system", "df"]);
-    let (_, out) = run_text(world, &df, &PyValue::int(60));
+    let df = ["docker", "system", "df"].map(text);
+    let (_, out) = run_command(world, &df, 60);
     print(
         world,
         &with("\n[cleanup] 현 사용량:\n", &lines_of("  ", &out), ""),
@@ -1222,30 +1238,38 @@ pub fn main(
 
     let mut fails = 0;
     for candidate in &candidates {
-        let command = PyValue::List(vec![
-            PyValue::str("docker"),
-            PyValue::str("rmi"),
-            candidate.target.clone(),
-        ]);
-        let (code, out) = run_text(world, &command, &PyValue::int(120));
+        let (code, out) = match &candidate.target {
+            RemovalTarget::Text(target) => {
+                run_command(world, &[text("docker"), text("rmi"), target.clone()], 120)
+            }
+            RemovalTarget::External(target) => {
+                let command = PyValue::List(vec![
+                    PyValue::str("docker"),
+                    PyValue::str("rmi"),
+                    target.clone(),
+                ]);
+                run_text(world, &command, &PyValue::int(120))
+            }
+        };
         if code != 0 {
             fails += 1;
         }
         let mut line = PyStr::new("[cleanup] rmi ");
-        line.push_py(&left(&candidate.target.display_text(), 60));
+        line.push_py(&left(&candidate.target.display(), 60));
         line.push_str(if code == 0 { " OK " } else { " FAIL " });
         line.push_py(&last_line(&out));
         print(world, &line)?;
     }
-    let prune = PyValue::List(vec![
-        PyValue::str("docker"),
-        PyValue::str("builder"),
-        PyValue::str("prune"),
-        PyValue::str("-f"),
-        PyValue::str("--filter"),
-        PyValue::str(&format!("unused-for={hours}h")),
-    ]);
-    let (code, out) = run_text(world, &prune, &PyValue::int(600));
+    let prune = [
+        "docker",
+        "builder",
+        "prune",
+        "-f",
+        "--filter",
+        &format!("unused-for={hours}h"),
+    ]
+    .map(text);
+    let (code, out) = run_command(world, &prune, 600);
     print(
         world,
         &text(&format!(
@@ -1258,7 +1282,7 @@ pub fn main(
     for line in &tail[from..] {
         print(world, &with("  ", line, ""))?;
     }
-    let (_, out) = run_text(world, &df, &PyValue::int(60));
+    let (_, out) = run_command(world, &df, 60);
     print(
         world,
         &with("[cleanup] 정리 후 사용량:\n", &lines_of("  ", &out), ""),

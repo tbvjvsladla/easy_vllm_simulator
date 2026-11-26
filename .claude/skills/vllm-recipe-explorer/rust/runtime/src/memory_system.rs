@@ -134,6 +134,10 @@ impl Provider for System {
     fn try_drop_caches(&mut self) -> Res<bool> {
         Ok(try_drop_caches(self))
     }
+
+    fn available_mib(&mut self) -> Res<Option<num_bigint::BigInt>> {
+        crate::memory::read_available_mib(self)
+    }
 }
 
 // ── the protocol descriptor ──────────────────────────────────────────────────────────────────────

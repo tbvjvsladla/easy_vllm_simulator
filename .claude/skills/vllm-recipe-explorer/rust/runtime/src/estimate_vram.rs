@@ -3,14 +3,16 @@
 //! types and order (integers stay arbitrary-precision, floats are IEEE doubles, `int()` truncates), and every function
 //! accepts the dynamic values the original accepted and fails with the exception it raised.
 
+use crate::model_files::ModelValue;
 use crate::pyexpr::{
-    big, compare, div_by_4096, f, float_div, float_of, float_of_int, get, get_or,
+    big, compare, div_by_4096, exception, f, float_div, float_of, float_of_int, get, get_or,
     int_div_power_of_two, int_of, is_none, item, mul, object, sub, text, Res,
 };
 use crate::quant_table::{
-    is_offline_only_quant, vllm_quant_bpw, vllm_quant_bpw_or_none, FRAMEWORK_OVERHEAD_BYTES,
+    is_offline_only_quant, quant_bpw_or_warn, vllm_quant_bpw, FRAMEWORK_OVERHEAD_BYTES,
 };
 use agent_runtime_support::failure::Failure;
+use agent_runtime_support::pynumber::int_from_float;
 use agent_runtime_support::pyops::Compare;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use num_bigint::BigInt;
@@ -26,209 +28,477 @@ fn framework_overhead() -> BigInt {
     big(FRAMEWORK_OVERHEAD_BYTES)
 }
 
-/// `kv_bearing_layers(parsed)`: how many layers hold KV cache (the hybrid model's full-attention layers when the count
-/// is plausible, otherwise every layer); `None` when the total is unknown and no count applies.
-pub fn kv_bearing_layers(parsed: &PyValue) -> Res<Option<BigInt>> {
-    let total = get(parsed, "num_hidden_layers")?;
-    let n_full = get(parsed, "num_full_attention_layers")?;
-    let total_or_none = |total: &PyValue| -> Res<Option<BigInt>> {
-        if is_none(total) {
-            Ok(None)
-        } else {
-            int_of(total).map(Some)
-        }
-    };
-    if is_none(&n_full) {
-        return total_or_none(&total);
-    }
-    let n_full = match int_of(&n_full) {
-        Ok(number) => number,
-        Err(failure) if failure.class == "TypeError" || failure.class == "ValueError" => {
-            return total_or_none(&total);
-        }
-        Err(failure) => return Err(failure),
-    };
-    if is_none(&total) {
-        return Ok((n_full > BigInt::zero()).then_some(n_full));
-    }
-    let total = int_of(&total)?;
-    if !(BigInt::zero() < n_full && n_full <= total) {
-        return Ok(Some(total));
-    }
-    Ok(Some(n_full))
+/// The model parser owns typed weights and layer counts. A standalone
+/// report or numeric API caller can still supply heterogeneous fields.
+#[derive(Clone, Copy)]
+pub(crate) enum EstimateModel<'a> {
+    Parsed(&'a crate::model_config::ParsedModel),
+    Report(ModelValue<'a>),
 }
 
-/// `kv_layers_source(parsed)`: which axis `kv_bearing_layers` used.
+enum ParameterCount<'a> {
+    Parsed(&'a BigInt),
+    Report(ModelValue<'a>),
+}
+
+impl ParameterCount<'_> {
+    fn float(&self) -> Res<f64> {
+        match self {
+            Self::Parsed(count) => float_of_int(count),
+            Self::Report(value) => value.float(),
+        }
+    }
+
+    fn into_int(self) -> Res<BigInt> {
+        match self {
+            Self::Parsed(count) => Ok(count.clone()),
+            Self::Report(value) => value.int(),
+        }
+    }
+}
+
+impl<'a> EstimateModel<'a> {
+    pub(crate) fn prequantized(self) -> Res<bool> {
+        match self {
+            Self::Parsed(model) => Ok(model.prequantized),
+            Self::Report(report) => Ok(report.get("prequantized")?.is_truthy()),
+        }
+    }
+
+    pub(crate) fn native_quant(self) -> Res<PyValue> {
+        match self {
+            Self::Parsed(model) => Ok(model.quant_method.clone()),
+            Self::Report(report) => Ok(report.get("quant_method_native")?.to_legacy()),
+        }
+    }
+
+    pub(crate) fn context_cap(self) -> Res<Option<BigInt>> {
+        let value = match self {
+            Self::Parsed(model) => ModelValue::Legacy(&model.max_position_embeddings),
+            Self::Report(report) => report.get("max_position_embeddings")?,
+        };
+        value.is_truthy().then(|| value.int()).transpose()
+    }
+
+    pub(crate) fn parameters(self) -> Res<Option<BigInt>> {
+        self.parameter_count()?
+            .map(ParameterCount::into_int)
+            .transpose()
+    }
+
+    fn parameter_count(self) -> Res<Option<ParameterCount<'a>>> {
+        match self {
+            Self::Parsed(model) => Ok(model.num_params.as_ref().map(ParameterCount::Parsed)),
+            Self::Report(report) => {
+                let count = report.get("num_params")?;
+                Ok((!count.is_null()).then_some(ParameterCount::Report(count)))
+            }
+        }
+    }
+
+    fn total_layers(self) -> Res<ModelValue<'a>> {
+        match self {
+            Self::Parsed(model) => Ok(ModelValue::Legacy(&model.num_hidden_layers)),
+            Self::Report(report) => report.get("num_hidden_layers"),
+        }
+    }
+
+    fn kv_layers(self) -> Res<Option<BigInt>> {
+        let total = self.total_layers()?;
+        let full = match self {
+            Self::Parsed(model) => model.full_attention_layers().cloned(),
+            Self::Report(report) => match optional_int(report.get("num_full_attention_layers")?) {
+                Ok(full) => full,
+                Err(failure) if matches!(failure.class, "TypeError" | "ValueError") => None,
+                Err(failure) => return Err(failure),
+            },
+        };
+        let total = optional_int(total)?;
+        Ok(match full {
+            Some(full) if full.is_positive() && total.as_ref().is_none_or(|n| &full <= n) => {
+                Some(full)
+            }
+            _ => total,
+        })
+    }
+
+    fn kv_layer_source(self, kv_layers: &BigInt) -> Res<&'static str> {
+        Ok(
+            if optional_int(self.total_layers()?)?.as_ref() == Some(kv_layers) {
+                "num_hidden_layers"
+            } else {
+                "num_full_attention_layers"
+            },
+        )
+    }
+
+    fn kv_dimensions(self) -> Res<(ModelValue<'a>, ModelValue<'a>)> {
+        match self {
+            Self::Parsed(model) => Ok((
+                ModelValue::Legacy(&model.num_key_value_heads),
+                ModelValue::Legacy(&model.head_dim),
+            )),
+            Self::Report(report) => {
+                Ok((report.get("num_key_value_heads")?, report.get("head_dim")?))
+            }
+        }
+    }
+}
+
+fn optional_int(value: ModelValue<'_>) -> Res<Option<BigInt>> {
+    (!value.is_null()).then(|| value.int()).transpose()
+}
+
+/// The number of layers holding KV cache, with the hybrid count preferred when plausible.
+pub fn kv_bearing_layers(parsed: &PyValue) -> Res<Option<BigInt>> {
+    EstimateModel::Report(ModelValue::Legacy(parsed)).kv_layers()
+}
+
+/// Which axis the model used for the KV layer count.
 pub fn kv_layers_source(parsed: &PyValue) -> Res<&'static str> {
-    let total = get(parsed, "num_hidden_layers")?;
-    let total = if is_none(&total) {
-        None
-    } else {
-        Some(int_of(&total)?)
-    };
-    Ok(if kv_bearing_layers(parsed)? == total {
+    let model = EstimateModel::Report(ModelValue::Legacy(parsed));
+    let total = optional_int(model.total_layers()?)?;
+    Ok(if model.kv_layers()? == total {
         "num_hidden_layers"
     } else {
         "num_full_attention_layers"
     })
 }
 
-/// `_activation_bytes(eff_params, max_model_len)`: activation/scratch bytes (400 MB floor, 0.08 byte per parameter,
-/// 150 MB per 4K of context), each term truncated by `int()` as the original does.
-pub fn activation_bytes(eff_params: &PyValue, max_model_len: &PyValue) -> Res<BigInt> {
-    let base = big(400_000_000);
-    let param_term = int_of(&mul(eff_params, &f(0.08))?)?;
-    let context = div_by_4096(max_model_len)? * 150_000_000.0;
-    let ctx_term = int_of(&f(context))?;
-    Ok(base + param_term + ctx_term)
+const ACTIVATION_BYTES_PER_PARAM: f64 = 0.08;
+
+fn activation_total(param_term: BigInt, context_blocks: f64) -> Res<BigInt> {
+    let ctx_term = int_from_float(context_blocks * 150_000_000.0).map_err(exception)?;
+    Ok(big(400_000_000) + param_term + ctx_term)
 }
 
-/// The estimated overhead (activation plus framework) for `num_params` parameters at `max_model_len`.
-///
-/// The original converts `num_params` first and the context length second (`eff_params = int(num_params)`, then
-/// `_activation_bytes(eff_params, int(length))`), so the length is produced by a closure that runs after the first
-/// conversion: when both are bad, the first failure is the `num_params` one.
+/// Activation/scratch bytes (400 MB floor, 0.08 byte per parameter, 150 MB per 4K context).
+pub fn activation_bytes(eff_params: &PyValue, max_model_len: &PyValue) -> Res<BigInt> {
+    let param_term = int_of(&mul(eff_params, &f(ACTIVATION_BYTES_PER_PARAM))?)?;
+    activation_total(param_term, div_by_4096(max_model_len)?)
+}
+
+/// Convert parameters before evaluating the supplied context length.
 fn estimated_overhead(
     num_params: &PyValue,
     max_model_len: impl FnOnce() -> Res<PyValue>,
 ) -> Res<BigInt> {
-    let eff_params = if is_none(num_params) {
-        BigInt::zero()
-    } else {
-        int_of(num_params)?
-    };
+    let eff_params = optional_int(ModelValue::Legacy(num_params))?.unwrap_or_default();
     Ok(activation_bytes(&PyValue::Int(eff_params), &max_model_len()?)? + framework_overhead())
 }
 
-fn result_skeleton(
-    cand_id: PyValue,
-    quantization: PyValue,
-    max_model_len: &BigInt,
-    gmu: f64,
-) -> PyDict {
-    object(vec![
-        ("id", cand_id),
-        ("quantization", quantization),
-        ("max_model_len", PyValue::Int(max_model_len.clone())),
-        ("gpu_memory_utilization", f(gmu)),
-        ("weight_gib", PyValue::None),
-        ("kv_gib", PyValue::None),
-        ("overhead_gib", PyValue::None),
-        ("estimated_total_gib", PyValue::None),
-        ("headroom_gib", PyValue::None),
-        ("gate_pass", PyValue::Bool(false)),
-    ])
+pub(crate) struct Candidate {
+    // IDs and quantization are echoed as supplied, including null and nontext
+    // values. A prequantized checkpoint does not inspect the candidate quant.
+    pub(crate) id: PyValue,
+    pub(crate) quantization: PyValue,
+    pub(crate) max_model_len: BigInt,
+    pub(crate) gmu: f64,
 }
 
-fn failed(mut result: PyDict, error: &str) -> PyValue {
-    result.set("error", text(error));
-    result.set("gate_pass", PyValue::Bool(false));
-    PyValue::Dict(result)
+impl Candidate {
+    pub(crate) fn from_input(value: ModelValue<'_>) -> Res<Self> {
+        Self::from_rank_input(value, None)
+    }
+
+    pub(crate) fn from_rank_input(value: ModelValue<'_>, index: Option<usize>) -> Res<Self> {
+        let map = value.mapping("get")?;
+        let echoed = |key| map.get(key).unwrap_or(ModelValue::NULL).to_legacy();
+        let required = |key| map.get(key).ok_or_else(|| crate::pyexpr::missing_key(key));
+        Ok(Self {
+            id: map.get("id").map_or_else(
+                || index.map_or(PyValue::None, |index| PyValue::str(&format!("r{}", index + 1))),
+                ModelValue::to_legacy,
+            ),
+            quantization: echoed("quantization"),
+            max_model_len: required("max_model_len")?.int()?,
+            gmu: required("gpu_memory_utilization")?.float()?,
+        })
+    }
+
+    pub(crate) fn into_record(self) -> PyDict {
+        object(vec![
+            ("id", self.id),
+            ("quantization", self.quantization),
+            ("max_model_len", PyValue::Int(self.max_model_len)),
+            ("gpu_memory_utilization", f(self.gmu)),
+        ])
+    }
 }
 
-/// `estimate(parsed, candidate, tp, budget_gib, safety_margin, kv_cache_dtype_bytes=2)`: the VRAM estimate and hard
-/// gate of one candidate, `estimated_total = (weight_bytes/tp + KV + overhead) / gpu_memory_utilization`.
+pub(crate) struct EstimateLimits {
+    pub(crate) tp: BigInt,
+    pub(crate) budget_gib: f64,
+    pub(crate) margin: f64,
+    pub(crate) kv_dtype_bytes: BigInt,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum EstimateBudget<'a> {
+    Configured(&'a EstimateLimits),
+    NumericApi {
+        tp: &'a PyValue,
+        budget_gib: &'a PyValue,
+        margin: &'a PyValue,
+        kv_dtype_bytes: &'a PyValue,
+    },
+}
+
+impl EstimateBudget<'_> {
+    fn kv_dtype_bytes(self) -> Res<BigInt> {
+        match self {
+            Self::Configured(limits) => Ok(limits.kv_dtype_bytes.clone()),
+            Self::NumericApi { kv_dtype_bytes, .. } => int_of(kv_dtype_bytes),
+        }
+    }
+
+    fn weight_per_device(self, bytes: f64) -> Res<f64> {
+        match self {
+            Self::Configured(limits) => divide_by(bytes, float_of_int(&limits.tp)?),
+            Self::NumericApi { tp, .. } => float_div(bytes, tp),
+        }
+    }
+
+    fn gate(self, total_gib: f64) -> Res<(f64, bool)> {
+        match self {
+            Self::Configured(limits) => Ok((
+                limits.budget_gib - total_gib,
+                total_gib <= limits.budget_gib * limits.margin,
+            )),
+            Self::NumericApi {
+                budget_gib, margin, ..
+            } => {
+                let PyValue::Float(headroom) = sub(budget_gib, &f(total_gib))? else {
+                    unreachable!("subtraction with a float produces a float");
+                };
+                let ceiling = mul(budget_gib, margin)?;
+                Ok((
+                    headroom,
+                    compare(Compare::LessEqual, &f(total_gib), &ceiling)?,
+                ))
+            }
+        }
+    }
+}
+
+fn divide_by(numerator: f64, denominator: f64) -> Res<f64> {
+    if denominator == 0.0 {
+        Err(Failure::new("ZeroDivisionError", "float division by zero"))
+    } else {
+        Ok(numerator / denominator)
+    }
+}
+
+pub(crate) const OFFLINE_QUANT_WARNING: &str = "offline_quant_on_non_prequantized_checkpoint";
+
+pub(crate) struct Estimate {
+    pub(crate) candidate: Candidate,
+    pub(crate) offline_quant_warning: bool,
+    pub(crate) outcome: Result<EstimateUsage, EstimateError>,
+}
+
+pub(crate) struct EstimateUsage {
+    weight_gib: f64,
+    kv_gib: f64,
+    kv_layers: BigInt,
+    kv_layers_source: &'static str,
+    overhead_gib: f64,
+    pub(crate) total_gib: f64,
+    pub(crate) headroom_gib: f64,
+    pub(crate) gate_pass: bool,
+}
+
+pub(crate) enum EstimateError {
+    NativeWeightUnknown,
+    ParametersUnknown,
+    MixedPrecisionNeedsCheckpoint,
+    UnknownQuant,
+    KvDimensionsUnknown,
+}
+
+impl EstimateError {
+    fn details(&self) -> (&'static str, Option<&'static str>) {
+        match self {
+            Self::NativeWeightUnknown => ("native_weight_bytes_unknown", None),
+            Self::ParametersUnknown => ("num_params_unknown", None),
+            Self::MixedPrecisionNeedsCheckpoint => (
+                "mixed_precision_requires_prequantized_checkpoint",
+                Some("modelopt_mixed = 층별 혼합 정밀도(vLLM ModelOptMixedPrecisionConfig) — quantization_config.quantized_layers 를 가진 사전양자화 ModelOpt 체크포인트에서만 성립한다(온라인 양자화 불가 · 단일 bpw 없음)"),
+            ),
+            Self::UnknownQuant => (
+                "unknown_quant_method",
+                Some("quant 테이블 미등록 ≠ vLLM 미지원 — vLLM 소스/HF 카드로 외부 확인 필요(HITL surface)"),
+            ),
+            Self::KvDimensionsUnknown => ("kv_dims_unknown", None),
+        }
+    }
+}
+
+impl Estimate {
+    pub(crate) fn to_record(&self) -> PyDict {
+        let candidate = &self.candidate;
+        let usage = self.outcome.as_ref().ok();
+        let field =
+            |read: fn(&EstimateUsage) -> f64| usage.map_or(PyValue::None, |usage| f(read(usage)));
+        let mut record = object(vec![
+            ("id", candidate.id.clone()),
+            ("quantization", candidate.quantization.clone()),
+            (
+                "max_model_len",
+                PyValue::Int(candidate.max_model_len.clone()),
+            ),
+            ("gpu_memory_utilization", f(candidate.gmu)),
+            ("weight_gib", field(|usage| usage.weight_gib)),
+            ("kv_gib", field(|usage| usage.kv_gib)),
+            ("overhead_gib", field(|usage| usage.overhead_gib)),
+            ("estimated_total_gib", field(|usage| usage.total_gib)),
+            ("headroom_gib", field(|usage| usage.headroom_gib)),
+            (
+                "gate_pass",
+                PyValue::Bool(usage.is_some_and(|usage| usage.gate_pass)),
+            ),
+        ]);
+        if self.offline_quant_warning {
+            record.set("warning", text(OFFLINE_QUANT_WARNING));
+        }
+        match &self.outcome {
+            Ok(usage) => {
+                record.set("kv_layers", PyValue::Int(usage.kv_layers.clone()));
+                record.set("kv_layers_source", text(usage.kv_layers_source));
+            }
+            Err(error) => {
+                let (reason, note) = error.details();
+                record.set("error", text(reason));
+                if let Some(note) = note {
+                    record.set("note", text(note));
+                }
+            }
+        }
+        record
+    }
+}
+
+/// The VRAM estimate and hard gate of one candidate.
 pub fn estimate(
     parsed: &PyValue,
     candidate: &PyValue,
     tp: &PyValue,
     budget_gib: &PyValue,
-    safety_margin: &PyValue,
-    kv_cache_dtype_bytes: &PyValue,
+    margin: &PyValue,
+    kv_dtype_bytes: &PyValue,
 ) -> Res<PyValue> {
-    let cand_id = get(candidate, "id")?;
-    let quantization = get(candidate, "quantization")?;
-    let max_model_len = int_of(&item(candidate, "max_model_len")?)?;
-    let gmu = float_of(&item(candidate, "gpu_memory_utilization")?)?;
-    let mut result = result_skeleton(cand_id, quantization.clone(), &max_model_len, gmu);
-
-    let serve_bpw = get(parsed, "serve_bpw")?;
-    let num_params = get(parsed, "num_params")?;
-    let prequantized = get(parsed, "prequantized")?.is_truthy();
-
-    let weight_bytes: f64 = if prequantized {
-        let native = get(parsed, "native_weight_bytes")?;
-        if is_none(&native) {
-            return Ok(failed(result, "native_weight_bytes_unknown"));
-        }
-        float_of(&native)?
-    } else {
-        if is_none(&num_params) {
-            return Ok(failed(result, "num_params_unknown"));
-        }
-        if is_offline_only_quant(&quantization)? {
-            result.set(
-                "warning",
-                text("offline_quant_on_non_prequantized_checkpoint"),
-            );
-        }
-        if crate::quant_table::is_mixed_precision_quant(&quantization)? {
-            // plan_26111708 B L9: a named reason instead of the generic unknown-method error — vLLM's MIXED_PRECISION reads a
-            // per-layer recipe that only a pre-quantized ModelOpt checkpoint carries (quantization/modelopt.py:1653-1658).
-            result.set("error", text("mixed_precision_requires_prequantized_checkpoint"));
-            result.set(
-                "note",
-                text("modelopt_mixed = 층별 혼합 정밀도(vLLM ModelOptMixedPrecisionConfig) — quantization_config.quantized_layers 를 가진 사전양자화 ModelOpt 체크포인트에서만 성립한다(온라인 양자화 불가 · 단일 bpw 없음)"),
-            );
-            result.set("gate_pass", PyValue::Bool(false));
-            return Ok(PyValue::Dict(result));
-        }
-        let PyValue::Tuple(pair) = vllm_quant_bpw_or_none(&quantization, &serve_bpw)? else {
-            unreachable!("the resolver returns a pair")
-        };
-        if is_none(&pair[0]) {
-            result.set("error", text("unknown_quant_method"));
-            result.set(
-                "note",
-                text("quant 테이블 미등록 ≠ vLLM 미지원 — vLLM 소스/HF 카드로 외부 확인 필요(HITL surface)"),
-            );
-            result.set("gate_pass", PyValue::Bool(false));
-            return Ok(PyValue::Dict(result));
-        }
-        let scaled = mul(&f(float_of(&num_params)?), &pair[0])?;
-        float_of(&scaled)?
+    let model = EstimateModel::Report(ModelValue::Legacy(parsed));
+    let candidate = Candidate::from_input(ModelValue::Legacy(candidate))?;
+    let budget = EstimateBudget::NumericApi {
+        tp,
+        budget_gib,
+        margin,
+        kv_dtype_bytes,
     };
-
-    let kv_layers = kv_bearing_layers(parsed)?;
-    let num_key_value_heads = get(parsed, "num_key_value_heads")?;
-    let head_dim = get(parsed, "head_dim")?;
-    let Some(kv_layers) =
-        kv_layers.filter(|_| !is_none(&num_key_value_heads) && !is_none(&head_dim))
-    else {
-        return Ok(failed(result, "kv_dims_unknown"));
-    };
-    let kv_cache = BigInt::from(2)
-        * &kv_layers
-        * int_of(&num_key_value_heads)?
-        * int_of(&head_dim)?
-        * int_of(kv_cache_dtype_bytes)?
-        * &max_model_len;
-
-    let overhead = estimated_overhead(&num_params, || Ok(PyValue::Int(max_model_len.clone())))?;
-
-    // weight is divided by tp (tensor parallelism); KV and overhead are not, as the plan's formula states.
-    let per_device = float_div(weight_bytes, tp)? + float_of_int(&kv_cache)?;
-    let estimated_total = float_div_by_value(per_device + float_of_int(&overhead)?, gmu)?;
-
-    let estimated_total_gib = estimated_total / GIB as f64;
-    let headroom_gib = sub(budget_gib, &f(estimated_total_gib))?;
-    let ceiling = mul(budget_gib, safety_margin)?;
-    let gate_pass = compare(Compare::LessEqual, &f(estimated_total_gib), &ceiling)?;
-
-    result.set("weight_gib", f(weight_bytes / GIB as f64));
-    result.set("kv_gib", f(int_div_power_of_two(&kv_cache, 30)?));
-    result.set("kv_layers", PyValue::Int(kv_layers));
-    result.set("kv_layers_source", text(kv_layers_source(parsed)?));
-    result.set("overhead_gib", f(int_div_power_of_two(&overhead, 30)?));
-    result.set("estimated_total_gib", f(estimated_total_gib));
-    result.set("headroom_gib", headroom_gib);
-    result.set("gate_pass", PyValue::Bool(gate_pass));
-    Ok(PyValue::Dict(result))
+    Ok(PyValue::Dict(
+        estimate_candidate(model, candidate, budget)?.to_record(),
+    ))
 }
 
-/// `value / divisor` for two floats.
-fn float_div_by_value(value: f64, divisor: f64) -> Res<f64> {
-    float_div(value, &PyValue::Float(divisor))
+pub(crate) fn estimate_candidate(
+    model: EstimateModel<'_>,
+    candidate: Candidate,
+    budget: EstimateBudget<'_>,
+) -> Res<Estimate> {
+    let mut offline_quant_warning = false;
+    let outcome = estimate_usage(model, &candidate, budget, &mut offline_quant_warning)?;
+    Ok(Estimate {
+        candidate,
+        offline_quant_warning,
+        outcome,
+    })
+}
+
+fn estimate_usage(
+    model: EstimateModel<'_>,
+    candidate: &Candidate,
+    budget: EstimateBudget<'_>,
+    offline_quant_warning: &mut bool,
+) -> Res<Result<EstimateUsage, EstimateError>> {
+    let params = model.parameter_count()?;
+    let weight_bytes = if model.prequantized()? {
+        let weight = match model {
+            EstimateModel::Parsed(model) => model
+                .native_weight_bytes
+                .as_ref()
+                .map(float_of_int)
+                .transpose()?,
+            EstimateModel::Report(report) => {
+                let weight = report.get("native_weight_bytes")?;
+                (!weight.is_null()).then(|| weight.float()).transpose()?
+            }
+        };
+        let Some(weight) = weight else {
+            return Ok(Err(EstimateError::NativeWeightUnknown));
+        };
+        weight
+    } else {
+        let quant = &candidate.quantization;
+        let Some(params) = &params else {
+            return Ok(Err(EstimateError::ParametersUnknown));
+        };
+        *offline_quant_warning = is_offline_only_quant(quant)?;
+        if crate::quant_table::is_mixed_precision_quant(quant)? {
+            return Ok(Err(EstimateError::MixedPrecisionNeedsCheckpoint));
+        }
+        match model {
+            EstimateModel::Parsed(model) => {
+                let Some(bpw) = crate::quant_table::estimate_bpw(quant, model.serve_bpw)? else {
+                    return Ok(Err(EstimateError::UnknownQuant));
+                };
+                params.float()? * bpw
+            }
+            EstimateModel::Report(report) => {
+                let (bpw, _) = quant_bpw_or_warn(quant, &report.get("serve_bpw")?.to_legacy())?;
+                if is_none(&bpw) {
+                    return Ok(Err(EstimateError::UnknownQuant));
+                }
+                float_of(&mul(&f(params.float()?), &bpw)?)?
+            }
+        }
+    };
+
+    let layers = model.kv_layers()?;
+    let (heads, head_dim) = model.kv_dimensions()?;
+    let Some(kv_layers) = layers.filter(|_| !heads.is_null() && !head_dim.is_null()) else {
+        return Ok(Err(EstimateError::KvDimensionsUnknown));
+    };
+    let kv_cache = big(2)
+        * &kv_layers
+        * heads.int()?
+        * head_dim.int()?
+        * budget.kv_dtype_bytes()?
+        * &candidate.max_model_len;
+
+    let params = params
+        .map(ParameterCount::into_int)
+        .transpose()?
+        .unwrap_or_default();
+    // Truncate the parameter term before evaluating the context term, including overflow.
+    let param_term =
+        int_from_float(float_of_int(&params)? * ACTIVATION_BYTES_PER_PARAM).map_err(exception)?;
+    let overhead = activation_total(param_term, int_div_power_of_two(&candidate.max_model_len, 12)?)?
+        + framework_overhead();
+    let per_device = budget.weight_per_device(weight_bytes)? + float_of_int(&kv_cache)?;
+    let used = per_device + float_of_int(&overhead)?;
+    let total_gib = divide_by(used, candidate.gmu)? / GIB as f64;
+    let (headroom_gib, gate_pass) = budget.gate(total_gib)?;
+
+    Ok(Ok(EstimateUsage {
+        weight_gib: weight_bytes / GIB as f64,
+        kv_gib: int_div_power_of_two(&kv_cache, 30)?,
+        kv_layers_source: model.kv_layer_source(&kv_layers)?,
+        kv_layers,
+        overhead_gib: int_div_power_of_two(&overhead, 30)?,
+        total_gib,
+        headroom_gib,
+        gate_pass,
+    }))
 }
 
 /// `per_token_kv_bytes(parsed, kv_dtype_bytes)`: KV bytes of one token (K and V, GQA heads).
@@ -253,7 +523,23 @@ pub fn required_kv_bytes(
 ) -> Res<BigInt> {
     let per_token = per_token_kv_bytes(parsed, kv_dtype_bytes)?;
     let base = per_token * int_of(max_model_len)? * int_of(batch)?;
-    int_of(&f(float_of_int(&base)? * KV_BLOCK_ALIGN_BUFFER))
+    align_required_kv(&base)
+}
+
+pub(crate) fn required_kv_bytes_for_model(
+    model: &crate::model_config::ParsedModel,
+    tokens: i64,
+    kv_dtype_bytes: i64,
+) -> Res<BigInt> {
+    let input = EstimateModel::Parsed(model);
+    let layers = input.kv_layers()?.ok_or_else(|| crate::pyexpr::missing_key("num_hidden_layers"))?;
+    let (heads, head_dim) = input.kv_dimensions()?;
+    let per_token = big(2) * layers * heads.int()? * head_dim.int()? * kv_dtype_bytes;
+    align_required_kv(&(per_token * tokens))
+}
+
+fn align_required_kv(base: &BigInt) -> Res<BigInt> {
+    int_from_float(float_of_int(base)? * KV_BLOCK_ALIGN_BUFFER).map_err(exception)
 }
 
 /// `max_safe_kv_bytes(budget_gib, safety_margin, weights_bytes, overhead_bytes)`: the KV bytes that fit under the

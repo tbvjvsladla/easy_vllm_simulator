@@ -10,13 +10,14 @@
 
 use crate::cliparse::{Kind, Opt, Spec, Value};
 use crate::escalation::Raised;
-use crate::functional_smoke::{smoke, Constants, Observe};
+use crate::functional_smoke::{smoke_model, Observe};
 use crate::memory::open_text_file;
-use crate::model_files::{load_failure, os_failure};
+use crate::model_files::{load_failure, model_json_from_text, os_failure, ModelJson, ModelValue};
 use crate::transform_cli::{finish, parse_command, Console, Exit, ProcessConsole};
-use agent_runtime_support::pyjson::{decode_file_text, loads_text};
+use agent_runtime_support::pyjson::decode_file_text;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{Map, Value as Json};
 use std::io::Read;
 
 fn opt(
@@ -163,20 +164,17 @@ fn read_file(console: &mut dyn Console, path: &PyStr) -> Result<PyStr, Raised> {
 }
 
 /// `json.load(open(path, "r", encoding="utf-8"))`: a decoding failure is the exception of the load (`Expecting value` is raised `from None`).
-fn load_json(console: &mut dyn Console, path: &PyStr) -> Result<PyValue, Raised> {
-    let text = read_file(console, path)?;
-    loads_text(&text).map_err(|error| {
-        let mut raised = Raised::from(load_failure(error));
-        if raised.class == "JSONDecodeError"
-            && raised
-                .message
-                .to_utf8()
-                .is_some_and(|message| message.starts_with("Expecting value"))
-        {
-            raised.suppress_context = true;
-        }
-        raised
-    })
+fn json_error(failure: agent_runtime_support::failure::Failure) -> Raised {
+    let mut raised = Raised::from(failure);
+    if raised.class == "JSONDecodeError"
+        && raised
+            .message
+            .to_utf8()
+            .is_some_and(|message| message.starts_with("Expecting value"))
+    {
+        raised.suppress_context = true;
+    }
+    raised
 }
 
 fn text_option(values: &crate::transform_cli::Values, dest: &str) -> Option<PyStr> {
@@ -192,6 +190,78 @@ pub fn execute(
     args: &[PyStr],
     columns: Option<&str>,
 ) -> Result<Exit, Raised> {
+    let parse = |text: &PyStr| model_json_from_text(text).map_err(json_error);
+    execute_with(
+        console,
+        args,
+        columns,
+        parse,
+        |observer, base, model, timeout, candidate, mock| {
+            let candidate =
+                candidate.unwrap_or_else(|| ModelJson::Native(Json::Object(Map::new())));
+            let mock = mock.as_ref().map_or(ModelValue::NULL, ModelJson::value);
+            let model = match model.to_utf8() {
+                Some(text) => ModelJson::Native(Json::String(text)),
+                None => ModelJson::Legacy(PyValue::Str(model.clone())),
+            };
+            smoke_model(
+                observer,
+                base,
+                model.value(),
+                candidate.value(),
+                mock,
+                timeout,
+            )
+            .map(ModelJson::into_legacy)
+        },
+    )
+}
+
+#[cfg(feature = "fixture")]
+pub(crate) fn execute_fixture(
+    console: &mut dyn Console,
+    args: &[PyStr],
+    columns: Option<&str>,
+) -> Result<Exit, Raised> {
+    use crate::functional_smoke::{smoke_legacy, Constants};
+    use agent_runtime_support::pyjson::loads_text;
+
+    let parse = |text: &PyStr| loads_text(text).map_err(|error| json_error(load_failure(error)));
+    execute_with(
+        console,
+        args,
+        columns,
+        parse,
+        |observer, base, model, timeout, candidate, mock| {
+            let candidate = candidate.unwrap_or_else(|| PyValue::Dict(PyDict::new()));
+            let mock = mock.unwrap_or(PyValue::None);
+            smoke_legacy(
+                observer,
+                &Constants::canonical(),
+                &PyValue::Str(base.clone()),
+                &PyValue::Str(model.clone()),
+                &candidate,
+                &PyValue::Float(timeout),
+                &mock,
+            )
+        },
+    )
+}
+
+fn execute_with<V>(
+    console: &mut dyn Console,
+    args: &[PyStr],
+    columns: Option<&str>,
+    parse: impl Fn(&PyStr) -> Result<V, Raised>,
+    smoke_report: impl FnOnce(
+        &mut dyn Observe,
+        &PyStr,
+        &PyStr,
+        f64,
+        Option<V>,
+        Option<V>,
+    ) -> Result<PyValue, Raised>,
+) -> Result<Exit, Raised> {
     let values = match parse_command(console, &spec(), args, columns) {
         Ok(values) => values,
         Err(exit) => return Ok(exit),
@@ -203,24 +273,23 @@ pub fn execute(
         Some(Value::Float(seconds)) => *seconds,
         _ => 60.0,
     };
-    let candidate = match text_option(&values, "candidate").filter(|path| !path.is_empty()) {
-        Some(path) => load_json(console, &path)?,
-        None => PyValue::Dict(PyDict::new()),
+    let mut load = |key| {
+        text_option(&values, key)
+            .filter(|path| !path.is_empty())
+            .map(|path| read_file(console, &path).and_then(|text| parse(&text)))
+            .transpose()
     };
-    let mock = match text_option(&values, "mock").filter(|path| !path.is_empty()) {
-        Some(path) => load_json(console, &path)?,
-        None => PyValue::None,
-    };
-    let result = smoke(
+    let candidate = load("candidate")?;
+    let mock = load("mock")?;
+    let result = smoke_report(
         &mut ConsoleObserver {
             console: &mut *console,
         },
-        &Constants::canonical(),
-        &PyValue::Str(base_url),
-        &PyValue::Str(model),
-        &candidate,
-        &PyValue::Float(timeout),
-        &mock,
+        &base_url,
+        &model,
+        timeout,
+        candidate,
+        mock,
     )?;
     let shown = result.dumps_pretty().map_err(|error| {
         let class = error.python_type();

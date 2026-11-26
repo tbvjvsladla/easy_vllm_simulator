@@ -8,7 +8,7 @@
 //! import routing and does not exist here (the record has no `python_routing`). The file reads and the child processes are real: the
 //! caller runs the fixture with its own stand-in `docker` as `PATH`.
 
-use crate::cleanup_api::{call, resolve, Capture, Globals};
+use crate::cleanup_api::{call, resolve, trace_event, trace_stderr, Capture, Globals};
 use crate::cleanup_cli::{conclude, exit_status, run, End, LiveConsole};
 use crate::cleanup_docker::{dto, CleanupConsole, Done, Thrown, World, MODULE};
 use crate::escalation::Raised;
@@ -23,24 +23,25 @@ use agent_runtime_support::pyjson::loads_text_objects;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
+fn rebase_text(text: &PyStr, root: &PyStr) -> PyStr {
+    let marker: Vec<u32> = "@CASE@".chars().map(u32::from).collect();
+    let mut remaining = text.code_points();
+    let mut out = Vec::with_capacity(remaining.len());
+    while let Some((&point, tail)) = remaining.split_first() {
+        if let Some(rest) = remaining.strip_prefix(marker.as_slice()) {
+            out.extend_from_slice(root.code_points());
+            remaining = rest;
+        } else {
+            out.push(point);
+            remaining = tail;
+        }
+    }
+    PyStr::from_code_points(out)
+}
+
 fn rebase(value: &PyValue, root: &PyStr) -> PyValue {
     match value {
-        PyValue::Str(text) => {
-            let marker: Vec<u32> = "@CASE@".chars().map(u32::from).collect();
-            let points = text.code_points();
-            let mut out = Vec::with_capacity(points.len());
-            let mut at = 0;
-            while at < points.len() {
-                if points[at..].starts_with(&marker) {
-                    out.extend_from_slice(root.code_points());
-                    at += marker.len();
-                } else {
-                    out.push(points[at]);
-                    at += 1;
-                }
-            }
-            PyValue::Str(PyStr::from_code_points(out))
-        }
+        PyValue::Str(text) => PyValue::Str(rebase_text(text, root)),
         PyValue::List(items) => {
             PyValue::List(items.iter().map(|item| rebase(item, root)).collect())
         }
@@ -133,8 +134,8 @@ impl Case {
         }
         let mut argv = vec![script];
         for item in &self.argv {
-            match rebase(item, root) {
-                PyValue::Str(text) => argv.push(text),
+            match item {
+                PyValue::Str(text) => argv.push(rebase_text(text, root)),
                 _ => return Err(spec_error("context.argv holds text only")),
             }
         }
@@ -151,21 +152,12 @@ impl Case {
     pub fn cli_arguments(&self, root: &PyStr) -> Res<Vec<PyStr>> {
         self.args
             .iter()
-            .map(|argument| match rebase(argument, root) {
-                PyValue::Str(text) => Ok(text),
+            .map(|argument| match argument {
+                PyValue::Str(text) => Ok(rebase_text(text, root)),
                 _ => Err(spec_error("a command-line argument is not text")),
             })
             .collect()
     }
-}
-
-fn event(name: &str, fields: Vec<(&str, PyValue)>) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("event", PyValue::str(name));
-    for (key, value) in fields {
-        row.set(key, value);
-    }
-    PyValue::Dict(row)
 }
 
 fn thrown_fields(row: &mut PyDict, thrown: &Thrown) {
@@ -263,26 +255,9 @@ impl Controlled {
         }
     }
 
-    fn stderr_event(&mut self, text: &PyStr) {
-        self.pending.push_py(text);
-        let newline = u32::from('\n');
-        while let Some(at) = self
-            .pending
-            .code_points()
-            .iter()
-            .position(|&point| point == newline)
-        {
-            let points = self.pending.code_points().to_vec();
-            let line = PyStr::from_code_points(points[..=at].to_vec());
-            self.pending = PyStr::from_code_points(points[at + 1..].to_vec());
-            self.trace
-                .push(event("stderr", vec![("text", PyValue::Str(line))]));
-        }
-    }
-
     fn write_stderr(&mut self, text: &PyStr) -> Res<()> {
         write_real_stderr(text)?;
-        self.stderr_event(text);
+        trace_stderr(&mut self.pending, &mut self.trace, text);
         Ok(())
     }
 }
@@ -343,7 +318,7 @@ impl Console for Controlled {
     }
 
     fn observe(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
-        self.trace.push(event(name, fields));
+        self.trace.push(trace_event(name, fields));
     }
 
     fn read_stdin(&mut self) -> Result<PyStr, Raised> {

@@ -12,11 +12,14 @@
 //! (alphanumeric or `_`) and anything else, and `.` as any character but a line feed. Rust's own regular expressions are not assumed
 //! to agree with these (their Unicode version and word rules differ), and the common package provides the character predicates.
 
+use crate::model_dyn::{json_float, json_int, json_text};
 use crate::pyexpr::Res;
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pynumber::{float_from_str, int_from_str};
 use agent_runtime_support::pystr::{is_decimal_digit, is_python_space, is_python_word, PyStr};
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{Map, Value};
+use num_bigint::BigInt;
 
 /// The module name the original is known by.
 pub const MODULE: &str = "parse_vllm_log";
@@ -499,37 +502,57 @@ fn search_float(pattern: &[Item], points: &[u32]) -> Res<Option<f64>> {
         .transpose()
 }
 
-fn optional_float(value: Option<f64>) -> PyValue {
-    value.map_or(PyValue::None, PyValue::Float)
+enum Measurement {
+    Float(f64),
+    Integer(BigInt),
+    Text(PyStr),
 }
 
-/// `parse_log(text)`: the twelve fields and the evidence of what matched.
-pub fn parse_log(log: &PyValue) -> Res<PyDict> {
-    let points = searchable(log)?;
-    let mut weights = search_float(&weights_pattern(), &points)?;
+impl Measurement {
+    fn as_native(&self) -> Res<Value> {
+        match self {
+            Self::Float(number) => json_float(*number),
+            Self::Integer(number) => json_int(number),
+            Self::Text(text) => json_text(text).map(Value::String),
+        }
+    }
+
+    fn into_legacy(self) -> PyValue {
+        match self {
+            Self::Float(number) => PyValue::Float(number),
+            Self::Integer(number) => PyValue::Int(number),
+            Self::Text(text) => PyValue::Str(text),
+        }
+    }
+}
+
+type Fields = [(&'static str, Option<Measurement>); 11];
+
+fn measurements(points: &[u32]) -> Res<Fields> {
+    let mut weights = search_float(&weights_pattern(), points)?;
     if weights.is_none() {
-        weights = search_float(&loading_pattern(), &points)?;
+        weights = search_float(&loading_pattern(), points)?;
     }
-    let non_torch = search_float(&non_torch_pattern(), &points)?;
-    let activation = search_float(&activation_pattern(), &points)?;
-    let mut kv_gib = search_float(&kv_reserved_is_pattern(), &points)?;
+    let non_torch = search_float(&non_torch_pattern(), points)?;
+    let activation = search_float(&activation_pattern(), points)?;
+    let mut kv_gib = search_float(&kv_reserved_is_pattern(), points)?;
     if kv_gib.is_none() {
-        kv_gib = search_float(&kv_available_pattern(), &points)?;
+        kv_gib = search_float(&kv_available_pattern(), points)?;
     }
     if kv_gib.is_none() {
-        kv_gib = search_float(&kv_clamp_pattern(), &points)?;
+        kv_gib = search_float(&kv_clamp_pattern(), points)?;
     }
-    let total_pool = search_float(&total_pool_pattern(), &points)?;
-    let gmu = search_float(&gmu_pattern(), &points)?;
-    let cuda_graph = search_float(&graph_pattern(), &points)?;
-    let tokens = match search(&tokens_pattern(), &points) {
+    let total_pool = search_float(&total_pool_pattern(), points)?;
+    let gmu = search_float(&gmu_pattern(), points)?;
+    let cuda_graph = search_float(&graph_pattern(), points)?;
+    let tokens = match search(&tokens_pattern(), points) {
         Some(found) => {
             Some(int_from_str(&without_commas(&found)).map_err(crate::pyexpr::exception)?)
         }
         None => None,
     };
-    let concurrency = search_float(&concurrency_pattern(), &points)?;
-    let backend = search(&backend_pattern(), &points).map(|found| found.strip());
+    let concurrency = search_float(&concurrency_pattern(), points)?;
+    let backend = search(&backend_pattern(), points).map(|found| found.strip());
     let overhead = match (total_pool, weights, kv_gib) {
         (Some(total), Some(weights), Some(kv)) => {
             let rest = total - weights - kv;
@@ -537,41 +560,93 @@ pub fn parse_log(log: &PyValue) -> Res<PyDict> {
         }
         _ => None,
     };
-    let tokens_value = tokens.map_or(PyValue::None, PyValue::Int);
-    let backend_value = backend.map_or(PyValue::None, PyValue::Str);
+    let float = |value: Option<f64>| value.map(Measurement::Float);
+    Ok([
+        ("weights_gib", float(weights)),
+        ("kv_cache_gib", float(kv_gib)),
+        ("kv_cache_tokens", tokens.map(Measurement::Integer)),
+        ("max_concurrency", float(concurrency)),
+        ("non_torch_gib", float(non_torch)),
+        ("torch_activation_peak_gib", float(activation)),
+        ("total_pool_gib", float(total_pool)),
+        ("non_kv_overhead_gib", float(overhead)),
+        ("gmu_trial", float(gmu)),
+        ("cuda_graph_gib", float(cuda_graph)),
+        ("attention_backend_used", backend.map(Measurement::Text)),
+    ])
+}
 
+// Evidence has its own historical insertion order, and includes only matched fields.
+const RAW_MATCHED: [&str; 10] = [
+    "weights_gib",
+    "non_torch_gib",
+    "torch_activation_peak_gib",
+    "kv_cache_gib",
+    "total_pool_gib",
+    "kv_cache_tokens",
+    "max_concurrency",
+    "attention_backend_used",
+    "gmu_trial",
+    "cuda_graph_gib",
+];
+
+/// Extract the ordered profile from a vLLM log.
+pub fn parse_log(log: &PyStr) -> Res<Map<String, Value>> {
+    native_profile(&measurements(log.code_points())?)
+}
+
+fn native_profile(fields: &Fields) -> Res<Map<String, Value>> {
+    let mut profile = Map::new();
+    for (name, value) in fields {
+        let value = value
+            .as_ref()
+            .map(Measurement::as_native)
+            .transpose()?
+            .unwrap_or(Value::Null);
+        profile.insert((*name).into(), value);
+    }
+    let raw = RAW_MATCHED
+        .into_iter()
+        .filter_map(|name| {
+            let value = &profile[name];
+            (!value.is_null()).then(|| (name.into(), value.clone()))
+        })
+        .collect();
+    profile.insert("raw_matched".into(), Value::Object(raw));
+    Ok(profile)
+}
+
+/// JSONL v1 retains arbitrary integers, nonfinite floats and surrogate code points.
+pub(crate) fn parse_log_legacy(log: &PyValue) -> Res<PyDict> {
+    Ok(legacy_profile(measurements(&searchable(log)?)?))
+}
+
+pub(crate) fn log_cli_report(log: &PyStr) -> Res<PyValue> {
+    let fields = measurements(log.code_points())?;
+    // Stdin can contain surrogateescaped bytes, which the CLI writes back.
+    // Measurements outside JSON's finite numeric range also use that wire format.
+    Ok(match native_profile(&fields) {
+        Ok(profile) => PyValue::from(Value::Object(profile)),
+        Err(_) => PyValue::Dict(legacy_profile(fields)),
+    })
+}
+
+fn legacy_profile(fields: Fields) -> PyDict {
+    let mut profile = PyDict::new();
+    for (name, value) in fields {
+        profile.set(name, value.map_or(PyValue::None, Measurement::into_legacy));
+    }
     let mut raw = PyDict::new();
-    let evidence: [(&str, PyValue); 10] = [
-        ("weights_gib", optional_float(weights)),
-        ("non_torch_gib", optional_float(non_torch)),
-        ("torch_activation_peak_gib", optional_float(activation)),
-        ("kv_cache_gib", optional_float(kv_gib)),
-        ("total_pool_gib", optional_float(total_pool)),
-        ("kv_cache_tokens", tokens_value.clone()),
-        ("max_concurrency", optional_float(concurrency)),
-        ("attention_backend_used", backend_value.clone()),
-        ("gmu_trial", optional_float(gmu)),
-        ("cuda_graph_gib", optional_float(cuda_graph)),
-    ];
-    for (name, value) in evidence {
-        if !matches!(value, PyValue::None) {
-            raw.set(name, value);
+    for name in RAW_MATCHED {
+        if let Some(value) = profile
+            .get(name)
+            .filter(|value| !matches!(value, PyValue::None))
+        {
+            raw.set(name, value.clone());
         }
     }
-    let mut result = PyDict::new();
-    result.set("weights_gib", optional_float(weights));
-    result.set("kv_cache_gib", optional_float(kv_gib));
-    result.set("kv_cache_tokens", tokens_value);
-    result.set("max_concurrency", optional_float(concurrency));
-    result.set("non_torch_gib", optional_float(non_torch));
-    result.set("torch_activation_peak_gib", optional_float(activation));
-    result.set("total_pool_gib", optional_float(total_pool));
-    result.set("non_kv_overhead_gib", optional_float(overhead));
-    result.set("gmu_trial", optional_float(gmu));
-    result.set("cuda_graph_gib", optional_float(cuda_graph));
-    result.set("attention_backend_used", backend_value);
-    result.set("raw_matched", PyValue::Dict(raw));
-    Ok(result)
+    profile.set("raw_matched", PyValue::Dict(raw));
+    profile
 }
 
 // ── engine statements the trial loop acts on (plan_26111708 B L2 · L3) ─────────────────────────────────────────────
@@ -641,7 +716,12 @@ pub fn one_request_shortfall(log: &str) -> Option<OneRequestShortfall> {
         .find(ESTIMATED)
         .and_then(|e| leading_number(&line[e + ESTIMATED.len()..]))
         .and_then(|n| n.trim_end_matches('.').parse::<i64>().ok());
-    Some(OneRequestShortfall { max_model_len, needed_gib, available_gib, estimated_max_model_len })
+    Some(OneRequestShortfall {
+        max_model_len,
+        needed_gib,
+        available_gib,
+        estimated_max_model_len,
+    })
 }
 
 /// The engine's refusal of `max_num_seqs` above the Mamba cache blocks under full CUDA graphs: `max_num_seqs (N) exceeds
@@ -655,7 +735,9 @@ pub fn mamba_block_limit(log: &str) -> Option<(i64, i64)> {
             let head = &log[..at];
             let seqs_at = head.rfind(LEAD)? + LEAD.len();
             let seqs = leading_number(&head[seqs_at..])?.parse::<i64>().ok()?;
-            let blocks = leading_number(&log[at + BLOCKS.len()..])?.parse::<i64>().ok()?;
+            let blocks = leading_number(&log[at + BLOCKS.len()..])?
+                .parse::<i64>()
+                .ok()?;
             Some((seqs, blocks))
         })
         .last()
@@ -674,12 +756,22 @@ mod engine_statement_tests {
     fn the_engine_figures_are_read_and_their_absence_is_none() {
         assert_eq!(
             one_request_shortfall(SHORTFALL),
-            Some(OneRequestShortfall { max_model_len: 32768, needed_gib: 1.29, available_gib: 1.27, estimated_max_model_len: Some(31360) })
+            Some(OneRequestShortfall {
+                max_model_len: 32768,
+                needed_gib: 1.29,
+                available_gib: 1.27,
+                estimated_max_model_len: Some(31360)
+            })
         );
         assert_eq!(mamba_block_limit(MAMBA), Some((256, 83)));
         let block = "INFO [interface.py:1096] Setting attention block size to 1568 tokens to ensure that attention page size is >= mamba page size.\n";
         assert_eq!(attention_block_size(block), Some(1568));
-        for other in ["", "No available memory for the cache blocks.", "CUDA out of memory", "GPU KV cache size: 100,731 tokens"] {
+        for other in [
+            "",
+            "No available memory for the cache blocks.",
+            "CUDA out of memory",
+            "GPU KV cache size: 100,731 tokens",
+        ] {
             assert_eq!(one_request_shortfall(other), None);
             assert_eq!(mamba_block_limit(other), None);
             assert_eq!(attention_block_size(other), None);

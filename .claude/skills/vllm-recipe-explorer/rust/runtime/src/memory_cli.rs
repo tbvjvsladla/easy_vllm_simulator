@@ -10,7 +10,8 @@ use crate::cliparse::{
     format_usage, parse as parse_arguments, terminal_width, Kind, Opt, Outcome, Spec, Value,
 };
 use crate::memory::{
-    checkpoint_bytes_for, gate, GateArguments, Host, LogChoice, Provider, DEFAULT_FLOOR_MIB,
+    checkpoint_at, gate_integers, gate_legacy, GateArguments, Host, LogChoice, Provider,
+    DEFAULT_FLOOR_MIB,
 };
 use crate::memory_selftest::self_test;
 use crate::memory_system::{startup_stdio, StdioAtStart};
@@ -19,6 +20,7 @@ use crate::pyexpr::Res;
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
+use num_bigint::BigInt;
 use std::io::Write;
 
 /// The places the program writes: [`Host`]'s standard error and callable log, and standard output.
@@ -125,64 +127,71 @@ fn integer_or(
     values: &std::collections::BTreeMap<&'static str, Value>,
     dest: &str,
     default: i64,
-) -> PyValue {
+) -> BigInt {
     match values.get(dest) {
-        Some(Value::Int(number)) => PyValue::Int(number.clone()),
-        _ => PyValue::int(default),
+        Some(Value::Int(number)) => number.clone(),
+        _ => BigInt::from(default),
     }
+}
+
+#[derive(Clone, Copy)]
+enum GateMode {
+    Integer,
+    Legacy,
 }
 
 fn gate_command(
     host: &mut dyn CliHost,
     values: &std::collections::BTreeMap<&'static str, Value>,
+    mode: GateMode,
 ) -> Res<i32> {
     let mut checkpoint = match values.get("checkpoint_bytes") {
-        Some(Value::Int(number)) => PyValue::Int(number.clone()),
-        _ => PyValue::None,
+        Some(Value::Int(number)) => Some(number.clone()),
+        _ => None,
     };
     let model_path = match values.get("model_host_path") {
         Some(Value::Text(path)) if !path.is_empty() => Some(path),
         _ => None,
     };
     if let Some(path) = model_path {
-        let mut warnings = PyValue::List(Vec::new());
-        checkpoint = checkpoint_bytes_for(&PyValue::Str(path.clone()), Some(&mut warnings))?;
-        if let PyValue::List(items) = &warnings {
-            for item in items {
-                let mut line = PyStr::new("[preload-gate] ⚠ ");
-                line.push_py(&item.display_text());
-                line.push_str("\n");
-                host.write_stderr(&line)?;
-            }
+        let mut warnings = Vec::new();
+        checkpoint = checkpoint_at(path, &mut warnings)?;
+        for warning in warnings {
+            let mut line = PyStr::new("[preload-gate] ⚠ ");
+            line.push_py(&warning);
+            line.push_str("\n");
+            host.write_stderr(&line)?;
         }
     }
     let tp = integer_or(values, "tp", 1);
     let floor = integer_or(values, "floor_mib", DEFAULT_FLOOR_MIB);
-    let result = gate(
-        host,
-        &GateArguments {
-            checkpoint_bytes: &checkpoint,
-            tp: &tp,
-            floor_mib: &floor,
-            auto_drop: &PyValue::Bool(!values.contains_key("no_drop")),
-            log: LogChoice::Default,
-        },
-    )?;
-    let field = |name: &str| result.get(name).cloned().unwrap_or(PyValue::None);
-    let ok = field("ok").is_truthy();
-    let mut line = PyStr::new(if ok {
-        "[preload-gate] PASS required="
-    } else {
-        "[preload-gate] REFUSE required="
-    });
-    line.push_py(&field("required_mib").display_text());
-    line.push_str("MiB avail=");
-    line.push_py(&field("avail_before_mib").display_text());
-    line.push_str("→");
-    line.push_py(&field("avail_after_mib").display_text());
-    line.push_str("MiB dropped=");
-    line.push_py(&field("dropped").display_text());
-    line.push_str("\n");
+    let auto_drop = !values.contains_key("no_drop");
+    let (ok, line) = match mode {
+        GateMode::Integer => {
+            let report = gate_integers(
+                host,
+                checkpoint.as_ref(),
+                tp,
+                floor,
+                auto_drop,
+                &LogChoice::Default,
+            )?;
+            (report.ok, report.cli_line())
+        }
+        GateMode::Legacy => {
+            let report = gate_legacy(
+                host,
+                &GateArguments {
+                    checkpoint_bytes: &checkpoint.map_or(PyValue::None, PyValue::Int),
+                    tp: &PyValue::Int(tp),
+                    floor_mib: &PyValue::Int(floor),
+                    auto_drop: &PyValue::Bool(auto_drop),
+                    log: LogChoice::Default,
+                },
+            )?;
+            (report.ok, report.cli_line())
+        }
+    };
     host.write_stderr(&line)?;
     Ok(if ok { 0 } else { 7 })
 }
@@ -194,6 +203,16 @@ pub fn execute(
     skill_root: &PyStr,
     args: &[PyStr],
     columns: Option<&str>,
+) -> Res<i32> {
+    execute_with(host, skill_root, args, columns, GateMode::Legacy)
+}
+
+fn execute_with(
+    host: &mut dyn CliHost,
+    skill_root: &PyStr,
+    args: &[PyStr],
+    columns: Option<&str>,
+    mode: GateMode,
 ) -> Res<i32> {
     if args.iter().any(|arg| arg.equals("--self-test")) {
         return self_test(host, skill_root);
@@ -216,7 +235,7 @@ pub fn execute(
             }
             Ok(status)
         }
-        Outcome::Values(values) => gate_command(host, &values),
+        Outcome::Values(values) => gate_command(host, &values, mode),
     }
 }
 
@@ -245,7 +264,17 @@ pub fn run(
     args: &[PyStr],
     columns: Option<&str>,
 ) -> i32 {
-    match execute(host, skill_root, args, columns) {
+    run_with(host, skill_root, args, columns, GateMode::Legacy)
+}
+
+fn run_with(
+    host: &mut dyn CliHost,
+    skill_root: &PyStr,
+    args: &[PyStr],
+    columns: Option<&str>,
+    mode: GateMode,
+) -> i32 {
+    match execute_with(host, skill_root, args, columns, mode) {
         Ok(status) => status,
         Err(failure) => {
             host.write_uncaught(&uncaught_block(&failure));
@@ -297,6 +326,10 @@ impl<P: Provider> Provider for ProcessHost<'_, P> {
 
     fn try_drop_caches(&mut self) -> Res<bool> {
         self.provider.try_drop_caches()
+    }
+
+    fn available_mib(&mut self) -> Res<Option<BigInt>> {
+        self.provider.available_mib()
     }
 }
 
@@ -359,12 +392,33 @@ pub fn run_process<P: Provider>(
     args: &[PyStr],
     columns: Option<&str>,
 ) -> i32 {
+    run_process_with(provider, skill_root, args, columns, GateMode::Legacy)
+}
+
+/// Runs the installed CLI with the system's integer memory observations.
+pub fn run_system_process(skill_root: &PyStr, args: &[PyStr], columns: Option<&str>) -> i32 {
+    run_process_with(
+        &mut crate::memory_system::System::new(),
+        skill_root,
+        args,
+        columns,
+        GateMode::Integer,
+    )
+}
+
+fn run_process_with<P: Provider>(
+    provider: &mut P,
+    skill_root: &PyStr,
+    args: &[PyStr],
+    columns: Option<&str>,
+    mode: GateMode,
+) -> i32 {
     let mut host = ProcessHost {
         provider,
         streams: Streams::default(),
         start: startup_stdio(),
     };
-    let status = run(&mut host, skill_root, args, columns);
+    let status = run_with(&mut host, skill_root, args, columns, mode);
     let run: Run = host.streams.finish(status);
     emit(&run)
 }

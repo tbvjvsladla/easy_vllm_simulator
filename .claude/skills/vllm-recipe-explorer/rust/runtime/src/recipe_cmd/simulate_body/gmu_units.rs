@@ -18,10 +18,12 @@ use crate::classifier;
 use crate::estimate_vram::KV_BLOCK_ALIGN_BUFFER;
 use crate::gmu_roles_selftest::Report;
 use crate::model_cli::Streams;
+use crate::model_files::{ModelJson, ModelValue};
 use crate::simulate_math::{self as sm, Plan, Profile};
 use agent_runtime_support::pyjson::loads_text;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::{self, Value};
 use std::path::Path;
 
 const GIB: f64 = 1073741824.0;
@@ -35,6 +37,10 @@ const REFERENCES_REL: &str = ".claude/skills/wiki-desk/reference/references.md";
 
 fn j(text: &str) -> PyValue {
     loads_text(&PyStr::new(text)).expect("a fixture JSON text")
+}
+
+fn config(text: &str) -> Value {
+    serde_json::from_str(text).expect("a fixture config")
 }
 
 fn root_of(path: &Path) -> PyStr {
@@ -112,7 +118,7 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
     let (f, d) = (root_of(&froot), root_of(&droot));
     let roles = |cfg: &str, root: &PyStr| {
         let mut streams = Streams::default();
-        gpu_roles(&mut streams, &j(cfg), 1, root)
+        gpu_roles(&mut streams, &config(cfg), 1, root)
     };
     let cfg_target = format!(r#"{{"target_gpu": {TARGET}, "safety_margin": {SAFETY}}}"#);
 
@@ -261,7 +267,13 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
         ))
     };
     let classify = |t: &PyValue, typical: PyValue| {
-        classifier::classify(t, &PyValue::int(96), &PyValue::Float(SAFETY), &typical).map(PyValue::Dict)
+        use agent_runtime_support::serde_json::Value;
+        classifier::classify(
+            &Value::try_from(t).expect("finite trial fixture"),
+            96.0,
+            SAFETY,
+            &Value::try_from(&typical).expect("finite request length"),
+        ).map(|verdict| PyValue::from(Value::Object(verdict)))
     };
     let clamp20 = format!("{}", 20 * (GIB as i64));
     let over = trial(&format!(r#"{{"batch": 16, "kv_cache_memory_bytes": {clamp20}}}"#));
@@ -364,36 +376,36 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
             r.ck("U8 explorer 각인 값 어휘 밖 → exit 5(내부 결함)", matches!(&stamped, Err(e) if e.code == 5), || {
                 format!("died={} code={:?}", stamped.is_err(), stamped.as_ref().err().map(|e| e.code))
             });
-            let (val, why) = vocab.input_source("batch_source", &PyValue::str("bogus"));
+            let (val, why) = vocab.input_source("batch_source", ModelValue::Native(&Value::from("bogus")));
             r.ck(
                 "U8 음성대조: 입력 lockset 의 어휘 밖 출처는 멈추지 않고 사유로 돌려준다(P6 와 같은 등급 — 기재)",
                 val.is_none() && why.as_deref().is_some_and(|w| w.contains("어휘 밖")),
                 || format!("val={val:?} why={why:?}"),
             );
-            let (val, why) = vocab.input_source("kv_source", &PyValue::str("measured-clamp"));
+            let (val, why) = vocab.input_source("kv_source", ModelValue::Native(&Value::from("measured-clamp")));
             r.ck("U8 어휘 안 입력 출처는 그대로 읽힌다", val.as_deref() == Some("measured-clamp") && why.is_none(), || {
                 format!("val={val:?} why={why:?}")
             });
             let states: Vec<&str> = [r#""2""#, "2.0", r#""해당 없음""#, "0", "true"]
                 .iter()
-                .map(|v| declared_axis_tp(&j(&format!(r#"{{"declared_axes": {{"tp": {v}}}}}"#))).1)
+                .map(|v| declared_axis_tp(&config(&format!(r#"{{"declared_axes": {{"tp": {v}}}}}"#))).1)
                 .collect();
             r.ck(
                 "U8 declared_axes.tp 모양 결함(문자열·실수·0·bool)은 멈추지 않고 malformed 로 돌려준다(기재 항목)",
                 states == ["malformed"; 5],
                 || format!("{states:?}"),
             );
-            let strict = declared_axis(&j(r#"{"declared_axes": {"concurrency_requirement": "16"}}"#), "concurrency_requirement");
+            let strict = declared_axis(&config(r#"{"declared_axes": {"concurrency_requirement": "16"}}"#), "concurrency_requirement");
             r.ck(
                 "U8 음성대조: 산식 입력(concurrency_requirement='16')의 모양 결함은 exit 5(거짓 선언을 부재로 접지 않는다)",
                 matches!(&strict, Err(e) if e.code == 5),
                 || format!("died={} code={:?}", strict.is_err(), strict.as_ref().err().map(|e| e.code)),
             );
-            let mut cand = match j(r#"{"batch": "<<FILL>>", "max_model_len": 1024}"#).peel() {
-                PyValue::Dict(dd) => dd.clone(),
-                _ => PyDict::new(),
-            };
-            let planned = batch_plan(&mut cand, &j("{}"), &vocab);
+            let mut cand = ModelJson::Native(agent_runtime_support::serde_json::from_str(
+                r#"{"batch":"<<FILL>>","max_model_len":1024}"#,
+            )
+            .unwrap());
+            let planned = batch_plan(&mut cand, &config("{}"), &vocab);
             r.ck(
                 "U8 lockset batch='<<FILL>>' → traceback 이 아니라 exit 5 안내",
                 matches!(&planned, Err(e) if e.code == 5),

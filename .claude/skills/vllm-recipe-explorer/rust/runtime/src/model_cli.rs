@@ -7,7 +7,9 @@ use crate::cliparse::{
     exit_with, parse as parse_arguments, terminal_width, Kind, Opt, Outcome, Positional, Spec,
     Value,
 };
-use crate::model_card::{self, with_commas, Fetch, Origin, HF_API_BASE};
+use crate::model_card::{
+    self, with_commas, ExternalCheck, ExternalReport, Fetch, Origin, Verdict, HF_API_BASE,
+};
 use crate::model_config::{self, DEFAULT_NAS_HOST_ROOT};
 use crate::model_dyn::{is_os_error, is_value_error, Message};
 use crate::model_selftest;
@@ -193,11 +195,7 @@ pub fn parse_main(args: &[PyStr], columns: Option<&str>) -> Run {
     let mut streams = Streams::default();
     let nas_root =
         text_value(&values, "nas_root").unwrap_or_else(|| PyStr::new(DEFAULT_NAS_HOST_ROOT));
-    let result = model_config::parse(
-        &PyValue::Str(path),
-        &PyValue::Str(nas_root),
-        &PyValue::str("/app/models"),
-    );
+    let result = model_config::parse_at(&path, &nas_root, &PyStr::new("/app/models"));
     let result = match result {
         Ok(result) => result,
         Err(failure) if failure.class == "FileNotFoundError" => {
@@ -220,7 +218,7 @@ pub fn parse_main(args: &[PyStr], columns: Option<&str>) -> Run {
         }
         Err(failure) => return uncaught(streams, &failure),
     };
-    let report = PyValue::Dict(result);
+    let report = PyValue::Dict(result.into_legacy(PyValue::Str(path)));
     if flag(&values, "json") {
         match dumps(&report) {
             Ok(text) => streams.print(&text),
@@ -294,6 +292,27 @@ pub fn crosscheck_main(
     columns: Option<&str>,
     dependencies: &Dependencies<'_>,
 ) -> Run {
+    let local_count = |path: &PyStr| {
+        (dependencies.parse)(&PyValue::Str(path.clone()))
+            .map(|report| report.get("num_params").cloned().unwrap_or(PyValue::None))
+    };
+    let compare = |repo: &PyStr, local: Option<&PyValue>| {
+        model_card::external_report(
+            local.unwrap_or(&PyValue::None),
+            &PyValue::Str(repo.clone()),
+            &PyValue::Float(0.05),
+            dependencies.fetch,
+        )
+    };
+    crosscheck_with_count(args, columns, local_count, compare)
+}
+
+fn crosscheck_with_count<C>(
+    args: &[PyStr],
+    columns: Option<&str>,
+    local_count: impl FnOnce(&PyStr) -> Res<C>,
+    compare: impl FnOnce(&PyStr, Option<&C>) -> Res<ExternalReport>,
+) -> Run {
     let spec = crosscheck_spec();
     let values = match exited(parse_arguments(&spec, args, columns)) {
         Ok(values) => values,
@@ -301,104 +320,52 @@ pub fn crosscheck_main(
     };
     let mut streams = Streams::default();
     let as_json = flag(&values, "json");
-    let repo = text_value(&values, "hf_repo_id");
-    let repo_value = repo.clone().map_or(PyValue::None, PyValue::Str);
+    let repo = text_value(&values, "hf_repo_id").filter(|repo| !repo.is_empty());
     if flag(&values, "ephemeral_estimate") {
-        if !repo.as_ref().is_some_and(|repo| !repo.is_empty()) {
+        let Some(repo) = repo else {
             streams.eprint(&PyStr::new(
                 "[crosscheck] STOP: --ephemeral-estimate 는 --hf-repo-id 필수",
             ));
             return streams.finish(3);
-        }
-        let report = match model_card::crosscheck_external_vram(
-            &PyValue::None,
-            &repo_value,
-            &PyValue::Float(0.05),
-            dependencies.fetch,
-        ) {
+        };
+        let report = match compare(&repo, None) {
             Ok(report) => report,
             Err(failure) => return uncaught(streams, &failure),
         };
-        let verdict = report.get("verdict").cloned().unwrap_or(PyValue::None);
-        let verdict_is =
-            |text: &str| matches!(verdict.peel(), PyValue::Str(own) if own.equals(text));
-        if as_json {
-            match dumps(&PyValue::Dict(report.clone())) {
-                Ok(text) => streams.print(&text),
-                Err(failure) => return uncaught(streams, &failure),
-            }
-        } else {
-            streams.print(
-                &Message::new()
-                    .lit("# ephemeral 사전추정: ")
-                    .val(&repo_value)
-                    .lit(" → ")
-                    .val(&verdict)
-                    .done(),
-            );
-            if verdict_is("OK") {
-                let total =
-                    match with_commas(report.get("external_total").unwrap_or(&PyValue::None)) {
-                        Ok(total) => total,
-                        Err(failure) => return uncaught(streams, &failure),
-                    };
-                streams.print(
-                    &Message::new()
-                        .lit("  파라미터 총계: ")
-                        .text(&total)
-                        .lit(" · 예상 가중치: ")
-                        .val(
-                            report
-                                .get("external_native_weight_gib_est")
-                                .unwrap_or(&PyValue::None),
-                        )
-                        .lit(" GiB(dtype 혼합 시 근사)")
-                        .done(),
-                );
-            } else {
-                streams.print(
-                    &Message::new()
-                        .lit("  조회 실패: ")
-                        .val(report.get("reason").unwrap_or(&PyValue::None))
-                        .done(),
-                );
-            }
-        }
-        return streams.finish(if verdict_is("UNAVAILABLE") { 4 } else { 0 });
+        return print_ephemeral(streams, repo, &report, as_json);
     }
-    let path = text_value(&values, "path").filter(|path| !path.is_empty());
-    let Some(path) = path else {
+
+    let Some(path) = text_value(&values, "path").filter(|path| !path.is_empty()) else {
         streams.eprint(&PyStr::new(
             "[crosscheck] STOP: managed 모드는 모델 디렉토리 경로 필수(또는 --ephemeral-estimate)",
         ));
         return streams.finish(3);
     };
-    let path_value = PyValue::Str(path);
-    let (mut local_num_params, mut local_parse_error) = (PyValue::None, PyValue::None);
-    if repo.as_ref().is_some_and(|repo| !repo.is_empty()) {
-        match (dependencies.parse)(&path_value) {
-            Ok(parsed) => {
-                local_num_params = parsed.get("num_params").cloned().unwrap_or(PyValue::None)
-            }
-            Err(failure) => {
-                local_parse_error = PyValue::Str(failure.message.clone());
-                streams.eprint(
-                    &Message::new()
-                        .lit("[crosscheck] STOP: num_params 재측정 실패(")
-                        .text(&failure.message)
-                        .lit(") — managed 대조 불성립")
-                        .done(),
-                );
-            }
-        }
+    let count = repo.as_ref().map(|_| local_count(&path)).transpose();
+    if let Err(failure) = &count {
+        streams.eprint(
+            &Message::new()
+                .lit("[crosscheck] STOP: num_params 재측정 실패(")
+                .text(&failure.message)
+                .lit(") — managed 대조 불성립")
+                .done(),
+        );
     }
-    let report = match model_card::crosscheck(
-        &path_value,
-        &repo_value,
-        &local_num_params,
-        &local_parse_error,
-        dependencies.fetch,
-    ) {
+    let report = match model_card::crosscheck_at(&path, || {
+        let Some(repo) = repo else {
+            return Ok(ExternalCheck::Skipped);
+        };
+        match count {
+            Err(failure) => Ok(ExternalCheck::LocalParseFailed {
+                repo: PyValue::Str(repo),
+                note: PyValue::Str(failure.message),
+            }),
+            Ok(count) => Ok(ExternalCheck::Compared {
+                report: compare(&repo, count.as_ref())?,
+                repo: PyValue::Str(repo),
+            }),
+        }
+    }) {
         Ok(report) => report,
         Err(failure) if failure.class == "FileNotFoundError" => {
             streams.eprint(
@@ -411,54 +378,105 @@ pub fn crosscheck_main(
         }
         Err(failure) => return uncaught(streams, &failure),
     };
-    let report = PyValue::Dict(report);
+    let mismatch = report.verdict() == Verdict::Mismatch;
     let rendered = if as_json {
-        dumps(&report)
+        dumps(&PyValue::Dict(report.wire(PyValue::Str(path))))
     } else {
-        model_card::human(&report)
+        Ok(report.human())
     };
     match rendered {
         Ok(text) => streams.print(&text),
         Err(failure) => return uncaught(streams, &failure),
     }
-    let mismatch =
-        matches!(report_verdict(&report).peel(), PyValue::Str(own) if own.equals("MISMATCH"));
     streams.finish(if mismatch { 2 } else { 0 })
 }
 
-fn report_verdict(report: &PyValue) -> PyValue {
-    match report {
-        PyValue::Dict(map) => map.get("verdict").cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
+fn print_ephemeral(
+    mut streams: Streams,
+    repo: PyStr,
+    report: &ExternalReport,
+    as_json: bool,
+) -> Run {
+    let verdict = report.verdict();
+    if as_json {
+        match dumps(&PyValue::Dict(report.wire(PyValue::Str(repo)))) {
+            Ok(text) => streams.print(&text),
+            Err(failure) => return uncaught(streams, &failure),
+        }
+    } else {
+        streams.print(
+            &Message::new()
+                .lit("# ephemeral 사전추정: ")
+                .text(&repo)
+                .lit(" → ")
+                .lit(verdict.text())
+                .done(),
+        );
+        match report {
+            ExternalReport::Ephemeral {
+                total,
+                estimated_gib,
+                ..
+            } => {
+                let total = match with_commas(total) {
+                    Ok(total) => total,
+                    Err(failure) => return uncaught(streams, &failure),
+                };
+                streams.print(
+                    &Message::new()
+                        .lit("  파라미터 총계: ")
+                        .text(&total)
+                        .lit(" · 예상 가중치: ")
+                        .val(&estimated_gib.map_or(PyValue::None, PyValue::Float))
+                        .lit(" GiB(dtype 혼합 시 근사)")
+                        .done(),
+                );
+            }
+            ExternalReport::Unavailable { reason, .. } => {
+                streams.print(&Message::new().lit("  조회 실패: ").val(reason).done())
+            }
+            ExternalReport::Managed { .. } => {
+                unreachable!("ephemeral requests have no local count")
+            }
+        }
     }
+    streams.finish(if verdict == Verdict::Unavailable {
+        4
+    } else {
+        0
+    })
 }
 
-/// The real dependencies: `parse_model_config.parse(path)` with its defaults and the HF lookup at the default base.
+/// The real dependencies: the parsed model's exact count and the HF lookup at the default base.
 pub fn crosscheck_main_real(args: &[PyStr], columns: Option<&str>) -> Run {
-    let parse = |path: &PyValue| {
-        model_config::parse(
-            path,
-            &PyValue::str(DEFAULT_NAS_HOST_ROOT),
-            &PyValue::str("/app/models"),
-        )
-    };
-    let fetch = |repo: &PyValue| {
-        model_card::fetch_hf_safetensors_total(
+    crosscheck_with_hf(args, columns, |repo| {
+        model_card::fetch_hf_total(
             repo,
             &PyValue::Float(8.0),
             &Origin {
                 api_base: HF_API_BASE,
             },
         )
+    })
+}
+
+fn crosscheck_with_hf(
+    args: &[PyStr],
+    columns: Option<&str>,
+    fetch: impl FnOnce(&PyStr) -> Res<model_card::HfLookup>,
+) -> Run {
+    let local_count = |path: &PyStr| {
+        model_config::parse_at(
+            path,
+            &PyStr::new(DEFAULT_NAS_HOST_ROOT),
+            &PyStr::new("/app/models"),
+        )
+        .map(|report| report.num_params)
     };
-    crosscheck_main(
-        args,
-        columns,
-        &Dependencies {
-            parse: &parse,
-            fetch: &fetch,
-        },
-    )
+    let compare = |repo: &PyStr, local: Option<&Option<_>>| {
+        model_card::compare_hf_total(fetch(repo)?, local.and_then(Option::as_ref))
+    };
+    crosscheck_with_count(args, columns, local_count, compare)
 }
 
 /// An operating-system or value failure the model scripts catch by class.
@@ -469,6 +487,81 @@ pub fn is_caught_class(class: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_hf_reports_match_the_fixture_wire_and_keep_the_local_count_authority() {
+        use crate::model_card::hf_lookup_from_bytes;
+        use crate::model_files::PrivateDirectory;
+
+        let fixture = PrivateDirectory::create("card-report-").unwrap();
+        let path = fixture.path();
+        std::fs::write(
+            path.join("config.json"),
+            br#"{"torch_dtype":"bfloat16","architectures":["Example"],"max_position_embeddings":1000000}"#,
+        )
+        .unwrap();
+        let header =
+            br#"{"weight":{"dtype":"BF16","shape":[18446744073709551617],"data_offsets":[0,4]}}"#;
+        let mut shard = (header.len() as u64).to_le_bytes().to_vec();
+        shard.extend(header);
+        std::fs::write(path.join("weights.safetensors"), shard).unwrap();
+
+        let expected_count = PyValue::Int("18446744073709551617".parse().unwrap());
+        let parse = |_: &PyValue| {
+            let mut report = PyDict::new();
+            report.set("num_params", expected_count.clone());
+            Ok(report)
+        };
+        let model = path.to_str().unwrap();
+        for body in [
+            br#"{"safetensors":{"total":"18446744073709551617","parameters":{"BF16":"10","U8":2,"F32":0}}}"#.as_slice(),
+            br#"{"safetensors":{"total":0,"parameters":{}}}"#,
+            br#"{"safetensors":{"total":2,"parameters":{"BF16":0}}}"#,
+            br#"{"safetensors":{"total":100,"parameters":"not a mapping"}}"#,
+            br#"{"safetensors":{"total":100,"parameters":{"BF16":"bad count"}}}"#,
+            br#"{"safetensors":{}}"#,
+            br#"{"safetensors":{"total":[]}}"#,
+            br#"{"safetensors":{"total":1e400}}"#,
+            br#"[1]"#,
+            b"\xff",
+        ] {
+            let fetch = |_: &PyValue| hf_lookup_from_bytes(body).map(model_card::HfLookup::wire);
+            let dependencies = Dependencies { parse: &parse, fetch: &fetch };
+            for (mode, format) in [
+                (model, "--json"),
+                (model, ""),
+                ("--ephemeral-estimate", "--json"),
+                ("--ephemeral-estimate", ""),
+            ] {
+                let args = [mode, "--hf-repo-id", "fixture/model", format]
+                    .into_iter()
+                    .filter(|arg| !arg.is_empty())
+                    .map(PyStr::new)
+                    .collect::<Vec<_>>();
+                let expected = crosscheck_main(&args, Some("80"), &dependencies);
+                let actual = crosscheck_with_hf(&args, Some("80"), |_| hf_lookup_from_bytes(body));
+                assert_eq!(actual.status, expected.status, "{mode} {format} {body:?}");
+                assert_eq!(actual.stdout, expected.stdout, "{mode} {format} {body:?}");
+                assert_eq!(actual.stderr, expected.stderr, "{mode} {format} {body:?}");
+                assert_eq!(actual.writes, expected.writes, "{mode} {format} {body:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn hf_response_preserves_wide_parameter_counts() {
+        use crate::model_card::hf_lookup_from_bytes;
+
+        let lookup = hf_lookup_from_bytes(
+            br#"{"safetensors":{"total":184467440737095516170,
+                 "parameters":{"BF16":184467440737095516169,"U8":1}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            lookup.wire().dumps_ascii().unwrap(),
+            r#"{"ok": true, "total": 184467440737095516170, "parameters": {"BF16": 184467440737095516169, "U8": 1}}"#,
+        );
+    }
 
     fn report(class: &'static str, message: &str) -> (i32, String, String) {
         let run = uncaught(Streams::default(), &Failure::new(class, message));

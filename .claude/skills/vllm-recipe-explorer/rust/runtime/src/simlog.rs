@@ -20,7 +20,7 @@
 //! passes one that is not interested. Nothing here selects a provider or looks anything up.
 
 use crate::escalation::Raised;
-use crate::model_files::{exists, fspath, is_dir, join, os_failure};
+use crate::model_files::{exists, fspath, is_dir, join, os_failure, ModelValue};
 use crate::pyexpr::int_of;
 use crate::recipe_set::split_path;
 use agent_runtime_support::failure::Failure;
@@ -223,10 +223,9 @@ fn makedirs(host: &mut dyn Host, path: &PyValue) -> Done<()> {
     outcome
 }
 
-/// `os.path.join(a, b)` for the run directory (a `str` by then: `makedirs` accepted it) and a file name.
-fn join_name(run_dir: &PyValue, name: &PyStr) -> PyStr {
+fn directory_text(run_dir: &PyValue) -> &PyStr {
     match run_dir.peel() {
-        PyValue::Str(dir) => join(dir, name),
+        PyValue::Str(dir) => dir,
         _ => unreachable!("a run directory that is not text failed in makedirs"),
     }
 }
@@ -671,9 +670,13 @@ fn join_run(repo_root: &PyValue, run_id: &PyValue) -> Done<PyStr> {
             return Err(thrown(failure));
         }
     };
+    Ok(run_path(root, id))
+}
+
+fn run_path(root: &PyStr, id: &PyStr) -> PyStr {
     let docs = join(root, &PyStr::new("docs"));
     let simlog = join(&docs, &PyStr::new("simlog"));
-    Ok(join(&simlog, id))
+    join(&simlog, id)
 }
 
 pub fn new_run_dir(host: &mut dyn Host, repo_root: &PyValue, run_id: &PyValue) -> Done<PyValue> {
@@ -710,44 +713,78 @@ pub fn write_trial(
     let [run_dir, trial_number, log_text, profile, candidate, smoke] = arguments;
     makedirs(host, run_dir)?;
     let prefix = trial_prefix(trial_number)?;
+    write_trial_files(
+        host,
+        directory_text(run_dir),
+        &prefix,
+        |host, file| {
+            if matches!(log_text.peel(), PyValue::None) {
+                file.write_text(host, &PyStr::default())
+            } else {
+                file.write_value(host, log_text)
+            }
+        },
+        |host, file| dump_json(host, file, profile),
+        |host, file| {
+            if yaml_enabled {
+                dump_candidate_yaml(host, file, ModelValue::Legacy(candidate))
+            } else {
+                dump_json(host, file, candidate)
+            }
+        },
+        |host, file| dump_json(host, file, smoke),
+    )
+    .map(|()| PyValue::Str(prefix))
+}
+
+fn dump_candidate_yaml(
+    host: &mut dyn Host,
+    file: &mut TextFile,
+    candidate: ModelValue<'_>,
+) -> Done<()> {
+    let native;
+    let value = match candidate {
+        ModelValue::Native(value) => value,
+        ModelValue::Legacy(value) => {
+            native = Value::try_from(value).map_err(|error| {
+                thrown(Raised::new(
+                    "RepresenterError",
+                    "yaml.representer",
+                    PyStr::new(&error.to_string()),
+                ))
+            })?;
+            &native
+        }
+    };
+    file.write_text(host, &PyStr::new(&yaml::to_block_text(value)))
+}
+
+fn write_trial_files(
+    host: &mut dyn Host,
+    run_dir: &PyStr,
+    prefix: &PyStr,
+    write_log: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<()>,
+    write_profile: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<()>,
+    write_candidate: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<()>,
+    write_smoke: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<()>,
+) -> Done<()> {
     let named = |suffix: &str| {
         let mut name = prefix.clone();
         name.push_str(suffix);
-        join_name(run_dir, &name)
+        join(run_dir, &name)
     };
 
     let log_path = named("_vllm.log");
-    with_text(host, &log_path, false, |host, file| {
-        if matches!(log_text.peel(), PyValue::None) {
-            file.write_text(host, &PyStr::default())
-        } else {
-            file.write_value(host, log_text)
-        }
-    })?;
+    with_text(host, &log_path, false, write_log)?;
 
     let profile_path = named("_profile.json");
-    with_text(host, &profile_path, false, |host, file| {
-        dump_json(host, file, profile)
-    })?;
+    with_text(host, &profile_path, false, write_profile)?;
 
     let candidate_path = named("_candidate.yaml");
-    with_text(host, &candidate_path, false, |host, file| {
-        if yaml_enabled {
-            let value = Value::try_from(candidate).map_err(|error| {
-                thrown(Raised::new("RepresenterError", "yaml.representer", PyStr::new(&error.to_string())))
-            })?;
-            file.write_text(host, &PyStr::new(&yaml::to_block_text(&value)))
-        } else {
-            dump_json(host, file, candidate)
-        }
-    })?;
+    with_text(host, &candidate_path, false, write_candidate)?;
 
     let smoke_path = named("_smoke.json");
-    with_text(host, &smoke_path, false, |host, file| {
-        dump_json(host, file, smoke)
-    })?;
-
-    Ok(PyValue::Str(prefix))
+    with_text(host, &smoke_path, false, write_smoke)
 }
 
 pub fn append_correction(
@@ -756,22 +793,98 @@ pub fn append_correction(
     record: &PyValue,
 ) -> Done<PyValue> {
     makedirs(host, run_dir)?;
-    let path = join_name(run_dir, &PyStr::new("correction_history.jsonl"));
+    append_correction_at(host, directory_text(run_dir), record).map(PyValue::Str)
+}
+
+fn append_correction_at(host: &mut dyn Host, run_dir: &PyStr, record: &PyValue) -> Done<PyStr> {
+    let path = join(run_dir, &PyStr::new("correction_history.jsonl"));
     let mut line = record.dumps_unicode().map_err(dump_error)?;
     with_text(host, &path, true, |host, file| {
         line.push_str("\n");
         file.write_text(host, &line)
     })?;
-    Ok(PyValue::Str(path))
+    Ok(path)
 }
 
 pub fn write_summary(host: &mut dyn Host, run_dir: &PyValue, summary: &PyValue) -> Done<PyValue> {
     makedirs(host, run_dir)?;
-    let path = join_name(run_dir, &PyStr::new("run_summary.json"));
+    write_summary_at(host, directory_text(run_dir), summary).map(PyValue::Str)
+}
+
+fn write_summary_at(host: &mut dyn Host, run_dir: &PyStr, summary: &PyValue) -> Done<PyStr> {
+    let path = join(run_dir, &PyStr::new("run_summary.json"));
     with_text(host, &path, false, |host, file| {
         dump_json(host, file, summary)
     })?;
-    Ok(PyValue::Str(path))
+    Ok(path)
+}
+
+pub(crate) struct RunLog {
+    directory: PyStr,
+}
+
+impl RunLog {
+    pub(crate) fn create(root: &PyStr, run_id: &PyStr) -> Done<Self> {
+        let directory = run_path(root, run_id);
+        makedirs_text(&directory)?;
+        Ok(Self { directory })
+    }
+
+    pub(crate) fn path(&self) -> &PyStr {
+        &self.directory
+    }
+
+    pub(crate) fn write_trial(
+        &self,
+        trial_number: i64,
+        log_text: &str,
+        profile: ModelValue<'_>,
+        candidate: ModelValue<'_>,
+        smoke: ModelValue<'_>,
+    ) -> Done<()> {
+        makedirs_text(&self.directory)?;
+        let prefix = PyStr::new(&format!("trial{trial_number:02}"));
+        write_trial_files(
+            &mut Plain,
+            &self.directory,
+            &prefix,
+            |host, file| file.write_text(host, &PyStr::new(log_text)),
+            |host, file| dump_json(host, file, &profile.to_legacy()),
+            |host, file| dump_candidate_yaml(host, file, candidate),
+            |host, file| dump_json(host, file, &smoke.to_legacy()),
+        )
+    }
+
+    pub(crate) fn append_correction(&self, record: &Value) -> Done<()> {
+        makedirs_text(&self.directory)?;
+        append_correction_at(&mut Plain, &self.directory, &PyValue::from(record)).map(|_| ())
+    }
+
+    pub(crate) fn write_summary(&self, summary: &PyValue) -> Done<()> {
+        makedirs_text(&self.directory)?;
+        // Keep the Python float spelling and the existing streamed write boundaries.
+        write_summary_at(&mut Plain, &self.directory, summary).map(|_| ())
+    }
+
+    /// Writes the refusal report with the gate's exact integer measurements.
+    pub(crate) fn write_ram_gate_summary(
+        &self,
+        fields: impl IntoIterator<Item = (&'static str, PyValue)>,
+        gate: crate::memory::GateReport<Option<num_bigint::BigInt>>,
+        history: &[Value],
+    ) -> Done<()> {
+        let mut summary = PyDict::new();
+        for (name, value) in fields {
+            summary.set(name, value);
+        }
+        summary.set("ram_gate", PyValue::Dict(gate.into_wire_integers()));
+        summary.set(
+            "correction_history",
+            PyValue::List(history.iter().map(PyValue::from).collect()),
+        );
+        makedirs_text(&self.directory)?;
+        write_summary_at(&mut Plain, &self.directory, &PyValue::Dict(summary)).map(|_| ())
+    }
 }
 
 // ── binding ──────────────────────────────────────────────────────────────────────────────────────

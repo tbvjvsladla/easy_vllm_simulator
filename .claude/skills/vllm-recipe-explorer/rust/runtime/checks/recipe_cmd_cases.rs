@@ -2,6 +2,7 @@
 //! sub-commands stop with status 2 and a named message, and an empty command line is a usage error.
 
 use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::serde_json::{self, Value};
 use recipe_runtime::recipe_cmd::recipe_main;
 
 fn args(items: &[&str]) -> Vec<PyStr> {
@@ -121,6 +122,181 @@ fn simulate_without_an_image_fails_loudly_and_only_for_a_real_trial() {
     let _ = std::fs::remove_dir_all(&tree.base);
 }
 
+#[test]
+fn simulate_rejects_invalid_candidate_json_before_opening_simlog() {
+    let tree = candidate_tree("candidate-json");
+    let input = tree.base.join("candidate.json");
+    for candidate in [
+        r#"{"metadata":{"bad":NaN}}"#,
+        r#"{"metadata":{"bad":Infinity}}"#,
+        r#"{"metadata":{"bad":-Infinity}}"#,
+        r#"{"metadata":{"bad":1e400}}"#,
+        r#"{"metadata":{"first":"\ud800","bad":NaN,"bad":1}}"#,
+        r#"{"metadata":{"first":"\ud800","bad":-1e400,"bad":1}}"#,
+    ] {
+        std::fs::write(&input, candidate).unwrap();
+        let run = simulate_dry_run(&tree, &input, "invalid-candidate");
+        let err = run.stderr.to_utf8().unwrap();
+        assert_eq!(run.status, 1, "{candidate}: {err}");
+        assert!(err.contains("--candidate 파싱 실패"), "{candidate}: {err}");
+        assert!(!tree.base.join("docs/simlog").exists(), "{candidate}");
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), candidate);
+    }
+}
+
+#[test]
+fn simulate_preserves_exact_candidate_until_the_yaml_write() {
+    let tree = candidate_tree("candidate-yaml");
+    let input = tree.base.join("candidate.json");
+    for (name, candidate) in [
+        ("wide", r#"{"max_model_len":4096,"metadata":{"value":184467440737095516170}}"#),
+        ("nested", r#"{"max_model_len":4096,"metadata":[{"value":-9223372036854775809}]}"#),
+        ("surrogate", r#"{"max_model_len":4096,"metadata":{"value":"\ud800"}}"#),
+    ] {
+        std::fs::write(&input, candidate).unwrap();
+        let exact = recipe_runtime::model_files::load_json_file(&PyStr::new(input.to_str().unwrap())).unwrap();
+        let error = Value::try_from(&exact).unwrap_err();
+        let raised = recipe_runtime::escalation::Raised::new(
+            "RepresenterError", "yaml.representer", PyStr::new(&error.to_string()),
+        );
+
+        let run = simulate_dry_run(&tree, &input, name);
+        let stderr = run.stderr.to_utf8().unwrap();
+        assert_eq!(run.status, 1, "{name}: {stderr}");
+        assert!(run.stdout.is_empty(), "{name}");
+        assert!(stderr.ends_with(&format!("simlog 기록 실패: {raised:?}\n")), "{name}: {stderr}");
+        let dir = tree.base.join("docs/simlog").join(name);
+        let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap()
+            .map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["trial01_candidate.yaml", "trial01_profile.json", "trial01_vllm.log"]);
+        assert_eq!(std::fs::read(dir.join("trial01_profile.json")).unwrap(), b"null");
+        for file in ["trial01_candidate.yaml", "trial01_vllm.log"] {
+            assert_eq!(std::fs::metadata(dir.join(file)).unwrap().len(), 0, "{name}: {file}");
+        }
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), candidate);
+    }
+}
+
+#[test]
+fn simulate_keeps_last_finite_candidate_value_at_the_first_key_position() {
+    let tree = candidate_tree("candidate-duplicate");
+    let input = tree.base.join("candidate.json");
+    std::fs::write(&input, r#"{"max_model_len":4096,"batch":1,"metadata":{"z":184467440737095516170,"a":-0,"z":3},"batch":2}"#).unwrap();
+    // Baseline simulate loaded this open record with the ordinary legacy reader.
+    let baseline = recipe_runtime::model_files::load_json_file(&PyStr::new(input.to_str().unwrap())).unwrap();
+    let baseline = Value::try_from(&baseline).unwrap();
+    let run = simulate_dry_run(&tree, &input, "duplicate-candidate");
+    assert_eq!(run.status, 3, "{}", run.stderr.to_utf8().unwrap());
+    let dir = tree.base.join("docs/simlog/duplicate-candidate");
+    let yaml = std::fs::read_to_string(dir.join("trial01_candidate.yaml")).unwrap();
+    let rendered = agent_runtime_support::yaml::from_str(&yaml).unwrap();
+    let rendered = rendered.as_object().unwrap();
+    let baseline = baseline.as_object().unwrap();
+    assert!(rendered.iter().take(baseline.len()).eq(baseline.iter()));
+    assert_eq!(rendered.get("batch"), Some(&Value::from(2)));
+    assert!(rendered["metadata"].as_object().unwrap().keys().map(String::as_str).eq(["z", "a"]));
+    assert_eq!(rendered["metadata"]["z"], 3);
+    assert_eq!(rendered["metadata"]["a"].as_i64(), Some(0));
+    for name in ["trial01_vllm.log", "trial01_profile.json", "trial01_smoke.json", "run_summary.json"] {
+        assert!(dir.join(name).is_file(), "{name}");
+    }
+}
+
+#[test]
+fn simulate_matches_soft_candidates_at_the_original_decimal_precision() {
+    let tree = candidate_tree("soft-precision");
+    let input = tree.base.join("candidate.json");
+    let mock = tree.base.join("mock.json");
+    std::fs::write(
+        &input,
+        r#"{"max_model_len":4096,"attention_backend":0.12345678901234567,
+             "attention_backend_candidates":[0.12345678901234566,"right",0.12345678901234568,"wrong"]}"#,
+    ).unwrap();
+    std::fs::write(
+        &mock,
+        r#"{"vllm_profile":{"weights_gib":8,"non_kv_overhead_gib":2},
+             "functional":{"passed":false,"completion_ok":false}}"#,
+    ).unwrap();
+    let run = recipe_main(
+        &args(&[
+            "simulate", "--config", &tree.config, "--candidate", input.to_str().unwrap(),
+            "--mock-profile", mock.to_str().unwrap(), "--run-id", "soft-precision", "--cap", "1",
+        ]),
+        Some("80"),
+        &tree.skill,
+    );
+    assert_eq!(run.status, 3, "{}", run.stderr.to_utf8().unwrap());
+    let history = std::fs::read_to_string(tree.base.join("docs/simlog/soft-precision/correction_history.jsonl")).unwrap();
+    assert!(history.contains(r#""attention_backend": 0.12345678901234566"#), "{history}");
+    assert!(history.contains(r#""after": {"attention_backend": "right"}"#), "{history}");
+}
+
+#[test]
+fn simulate_preserves_exact_mock_profile_and_smoke_values() {
+    let tree = candidate_tree("exact-profile");
+    let candidate = tree.base.join("candidate.json");
+    let mock = tree.base.join("mock.json");
+    std::fs::write(&candidate, r#"{"max_model_len":4096}"#).unwrap();
+    std::fs::write(
+        &mock,
+        r#"{"vllm_profile":{"weights_gib":30,"non_kv_overhead_gib":5,
+             "metadata":{"values":[184467440737095516170,NaN,-0,0.12345678901234567]}},
+             "functional":{"passed":false,"completion_ok":false,"metadata":-9223372036854775809}}"#,
+    ).unwrap();
+
+    let run = recipe_main(
+        &args(&[
+            "simulate", "--config", &tree.config, "--candidate", candidate.to_str().unwrap(),
+            "--mock-profile", mock.to_str().unwrap(), "--run-id", "exact-profile", "--cap", "1",
+        ]),
+        Some("80"),
+        &tree.skill,
+    );
+    assert_eq!(run.status, 3, "{}", run.stderr.to_utf8().unwrap());
+    let dir = tree.base.join("docs/simlog/exact-profile");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("trial01_profile.json")).unwrap(),
+        concat!(
+            "{\n  \"weights_gib\": 30,\n  \"non_kv_overhead_gib\": 5,\n",
+            "  \"metadata\": {\n    \"values\": [\n      184467440737095516170,\n",
+            "      NaN,\n      0,\n      0.12345678901234566\n    ]\n  }\n}"
+        ),
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("trial01_smoke.json")).unwrap(),
+        "{\n  \"passed\": false,\n  \"completion_ok\": false,\n  \"metadata\": -9223372036854775809\n}",
+    );
+}
+
+fn simulate_dry_run(tree: &GenerateTree, candidate: &std::path::Path, run_id: &str) -> recipe_runtime::cli::Run {
+    recipe_main(
+        &args(&[
+            "simulate", "--config", &tree.config, "--candidate", candidate.to_str().unwrap(),
+            "--dry-run", "--run-id", run_id,
+        ]),
+        Some("80"),
+        &tree.skill,
+    )
+}
+
+fn candidate_tree(label: &str) -> GenerateTree {
+    let tree = GenerateTree::new(label, "single", 0);
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&tree.config).unwrap()).unwrap();
+    config["test_device_total_gib"] = Value::from(96);
+    config["safety_margin"] = Value::from(0.9);
+    std::fs::write(&tree.config, config.to_string()).unwrap();
+    let vocab = ".claude/skills/adversarial-benchmark/rust/src/campaign_validator.rs";
+    let owner = tree.base.join(vocab);
+    std::fs::create_dir_all(owner.parent().unwrap()).unwrap();
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../..").join(vocab),
+        owner,
+    )
+    .unwrap();
+    tree
+}
+
 /// A terraformed tree for `recipe generate`: the manifest (in the channel `topology_of` picks off-git: `output/single`), a model
 /// directory, a config and the estimate snapshot with one ranked candidate.
 struct GenerateTree {
@@ -205,6 +381,26 @@ fn generate_on_a_single_manifest_listens_on_the_container_port() {
     assert!(!yaml.contains("tensor-parallel-size") && !yaml.contains("distributed-executor-backend"), "{yaml}");
     assert!(env.lines().any(|l| l == "SERVING_PORT=18080") && env.lines().any(|l| l == "CONTAINER_NAME=cell-serving-container"), "{env}");
     assert!(!env.contains("MASTER_CONTAINER_NAME") && !env.contains("TIKTOKEN_ENABLED"), "{env}");
+}
+
+#[test]
+fn generate_preserves_an_exact_ranking_record() {
+    let tree = GenerateTree::new("exact-ranking", "single", 0);
+    let feedback = tree.base.join("x/y/z/feedback");
+    let snapshot = feedback.join(".last_ranking.json");
+    let ranking = r#"{"tp":2,"vram_budget_gb":-0,"result":{"ranked":[
+        {"id":"r1","max_model_len":4096,"gpu_memory_utilization":0.9,
+         "estimated_total_gib":184467440737095516170,"warning":NaN}
+    ],"failed":{"invalid_bucket":true}}}"#;
+    std::fs::write(&snapshot, ranking).unwrap();
+
+    let run = tree.generate();
+    assert_eq!(run.status, 0, "{}", run.stderr.to_utf8().unwrap());
+    assert!(!tree.read("configs/cell.yaml").is_empty());
+    let record = std::fs::read_to_string(feedback.join("recipe_feedback.jsonl")).unwrap();
+    assert!(record.contains(r#""vram_budget_gb": 0, "estimated_vram_gb": 184467440737095516170,"#));
+    assert!(record.contains(r#""error_type": NaN,"#));
+    assert_eq!(std::fs::read_to_string(snapshot).unwrap(), ranking);
 }
 
 /// L10 (multi): the manifest's topology (not the branch) gives TP/Ray, the host-network port and the multi env keys.
