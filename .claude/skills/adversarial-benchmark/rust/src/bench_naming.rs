@@ -15,11 +15,12 @@
 //! The two naming exceptions are plain [`Failure`]s whose `class` is the exception name, which is the identity a
 //! bridge re-exports.
 
+use crate::campaign_record::CampaignField;
 use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pydyn::ensure_hashable;
 use crate::pyfs;
-use crate::pystr::{is_decimal_digit, lit, PyStr};
+use crate::pystr::{decimal_digit_value, is_decimal_digit, lit, PyStr};
 use crate::pyvalue::{PyDict, PyValue};
 use crate::report_support::{
     display, lossy_text_ignoring_errors, native_inputs, py, stat_path_argument, ReportValue,
@@ -45,48 +46,36 @@ fn cp(text: &str) -> Vec<u32> {
 // ── kst_tokens ─────────────────────────────────────────────────────────────────
 
 /// The `NA` placeholder triple the original returns for anything that is not a real UTC second.
-fn sentinel_tokens() -> (PyStr, PyStr, PyStr) {
-    (lit!("NA"), lit!("00"), lit!("00"))
+fn sentinel_tokens() -> [String; 3] {
+    ["NA", "00", "00"].map(str::to_owned)
 }
 
-fn digits_to_number(points: &[u32]) -> i64 {
-    points.iter().fold(0i64, |acc, &p| {
-        acc * 10 + i64::from(crate::pystr::decimal_digit_value(p).expect("checked decimal digit"))
-    })
-}
+const STAMP_SHAPE: [(usize, Option<char>); 6] = [
+    (4, Some('-')),
+    (2, Some('-')),
+    (2, Some('T')),
+    (2, Some(':')),
+    (2, Some(':')),
+    (2, None),
+];
 
 /// The six fields of `^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z$` (`\d` is any Unicode decimal digit and
 /// `$` also matches before one final newline).
-fn utc_fields(text: &[u32]) -> Option<[i64; 6]> {
-    let body = match text.last() {
-        Some(&10) => &text[..text.len() - 1],
-        _ => text,
-    };
-    let shape: [(usize, Option<char>); 6] = [
-        (4, Some('-')),
-        (2, Some('-')),
-        (2, Some('T')),
-        (2, Some(':')),
-        (2, Some(':')),
-        (2, None),
-    ];
-    let mut at = 0;
+fn utc_fields(text: &str) -> Option<[i64; 6]> {
+    let mut chars = text.strip_suffix('\n').unwrap_or(text).chars();
     let mut fields = [0i64; 6];
-    for (slot, (width, separator)) in shape.iter().enumerate() {
-        let chunk = body.get(at..at + width)?;
-        if !chunk.iter().all(|&p| is_decimal_digit(p)) {
-            return None;
+    for (field, (width, separator)) in fields.iter_mut().zip(STAMP_SHAPE) {
+        for _ in 0..width {
+            let digit = decimal_digit_value(u32::from(chars.next()?))?;
+            *field = *field * 10 + i64::from(digit);
         }
-        fields[slot] = digits_to_number(chunk);
-        at += width;
         if let Some(separator) = separator {
-            if body.get(at) != Some(&u32::from(*separator)) {
+            if chars.next() != Some(separator) {
                 return None;
             }
-            at += 1;
         }
     }
-    (body.get(at) == Some(&u32::from('Z')) && at + 1 == body.len()).then_some(fields)
+    (chars.next() == Some('Z') && chars.next().is_none()).then_some(fields)
 }
 
 fn days_in_month(year: i64, month: i64) -> i64 {
@@ -106,13 +95,15 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 /// UTC `'YYYY-MM-DDTHH:MM:SSZ'` -> `(YYMMDDHH, MM, SS)` in KST. `None`, a malformed text or a date the calendar does
 /// not have all give `("NA", "00", "00")`; nothing raises.
 pub fn kst_tokens(generated_utc: &PyValue) -> (PyStr, PyStr, PyStr) {
-    kst_tokens_text(generated_utc.as_text().as_ref())
+    // The anchored UTC shape admits only decimal digits and fixed ASCII characters.
+    // An isolated surrogate therefore has the same result as other malformed input.
+    let text = CampaignField::Wire(generated_utc).text();
+    let [token, minute, second] = kst_token_strings(text.as_deref()).map(|token| py(&token));
+    (token, minute, second)
 }
 
-fn kst_tokens_text(text: Option<&PyStr>) -> (PyStr, PyStr, PyStr) {
-    let Some([year, month, day, hour, minute, second]) =
-        text.and_then(|text| utc_fields(text.code_points()))
-    else {
+fn kst_token_strings(text: Option<&str>) -> [String; 3] {
+    let Some([year, month, day, hour, minute, second]) = text.and_then(utc_fields) else {
         return sentinel_tokens();
     };
     let valid = (1..=9999).contains(&year)
@@ -140,14 +131,11 @@ fn kst_tokens_text(text: Option<&PyStr>) -> (PyStr, PyStr, PyStr) {
     if year > 9999 {
         return sentinel_tokens();
     }
-    (
-        py(&format!(
-            "{:02}{month:02}{day:02}{hour:02}",
-            year.rem_euclid(100)
-        )),
-        py(&format!("{minute:02}")),
-        py(&format!("{second:02}")),
-    )
+    [
+        format!("{:02}{month:02}{day:02}{hour:02}", year.rem_euclid(100)),
+        format!("{minute:02}"),
+        format!("{second:02}"),
+    ]
 }
 
 // ── gpu_key / measurement_ts ──────────────────────────────────────────────────
@@ -195,14 +183,6 @@ static MEASUREMENT_KEYWORD_POINTS: LazyLock<Vec<Vec<u32>>> = LazyLock::new(|| {
         .map(|keyword| cp(keyword))
         .collect()
 });
-const STAMP_SHAPE: [(usize, Option<char>); 6] = [
-    (4, Some('-')),
-    (2, Some('-')),
-    (2, Some('T')),
-    (2, Some(':')),
-    (2, Some(':')),
-    (2, None),
-];
 
 /// The 20 code points of `\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z` at `at`, if they are there.
 fn stamp_at(text: &[u32], at: usize) -> Option<&[u32]> {
@@ -624,7 +604,8 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
     } else {
         V::empty_object()
     };
-    let (token, minute, second) = kst_tokens_text(generated_utc.as_text().as_ref());
+    let utc = generated_utc.as_record_field().text();
+    let [token, minute, second] = kst_token_strings(utc.as_deref()).map(|token| py(&token));
     let part = |key: &str| {
         meta.checked_field(key)
             .map(|value| value.map_or_else(|| lit!("NA"), V::display))
