@@ -633,18 +633,15 @@ fn schema_violations(doc: &CampaignRecord, schema: &CampaignRecord) -> V<Vec<sch
         (CampaignRecord::Native(doc), CampaignRecord::Native(schema)) => {
             schema_value::validate_against_schema(doc, schema)
         }
-        _ => {
-            // The declaration reader still accepts wide integers, nonfinite values and lone surrogates.
-            // Keep the old wire round trip for documents that cannot cross the lossless C13 bridge.
-            let wire_value = |record: &CampaignRecord| {
-                let text = record
-                    .value()
-                    .to_wire()
-                    .dumps_ascii()
-                    .map_err(|_| Failure::Owner)?;
-                pyjson::loads(&text).map_err(|_| Failure::Owner)
-            };
-            schema::validate_against_schema(&wire_value(doc)?, &wire_value(schema)?)
+        // The file readers already settle numbers, string escapes and duplicate keys.
+        (CampaignRecord::Wire(doc), CampaignRecord::Wire(schema)) => {
+            schema::validate_against_schema(doc, schema)
+        }
+        (CampaignRecord::Wire(doc), CampaignRecord::Native(schema)) => {
+            schema::validate_against_schema(doc, &PyValue::from(schema))
+        }
+        (CampaignRecord::Native(doc), CampaignRecord::Wire(schema)) => {
+            schema::validate_against_schema(&PyValue::from(doc), schema)
         }
     };
     violations.map_err(|_| Failure::Owner)
