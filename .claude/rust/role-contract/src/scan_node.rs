@@ -18,7 +18,7 @@ use agent_runtime_support::failure::Failure as TextFailure;
 use agent_runtime_support::pydyn::Text;
 use agent_runtime_support::pynumber::{int_from_str, PyException};
 use agent_runtime_support::pyops::{compare, num_of, Compare};
-use agent_runtime_support::pysort::{py_eq, sorted_by_key};
+use agent_runtime_support::pysort::py_eq;
 use agent_runtime_support::pystr::{decimal_digit_value, is_decimal_digit, PyStr};
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
@@ -1576,10 +1576,4 @@ pub fn emission_blockers(result: &PyValue) -> Res<PyValue> {
 
 fn strings_value(items: Vec<String>) -> PyValue {
     PyValue::List(items.iter().map(|item| text(item)).collect())
-}
-
-/// `sorted(items)` of arbitrary values with CPython's comparison schedule (`TypeError` on an unorderable pair).
-pub(crate) fn sorted_values(items: Vec<PyValue>) -> Res<Vec<PyValue>> {
-    let keys = items.clone();
-    Ok(sorted_by_key(items, &keys)?)
 }

@@ -5,15 +5,16 @@
 //! are here.
 
 use crate::scan_node::{
-    dict_of, none_if_absent, raise, sorted_values, subscript, text, unsupported, Failure, Raised,
-    Res, NCCL_KEYS,
+    dict_of, raise, subscript, text, unsupported, Failure, Raised, Res, NCCL_KEYS,
 };
 use crate::scan_node_probe::Interconnect;
 use agent_runtime_support::pydyn::iterate;
-use agent_runtime_support::pysort::py_eq;
+use agent_runtime_support::pysort::{py_eq, sorted_by_key};
 use agent_runtime_support::pystr::{is_python_space, PyStr};
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{json, Map, Value};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 /// The decoder's chunk: CPython's text layer decodes 8192 bytes at a time, so a decode error's `object`/positions are relative to that
@@ -195,7 +196,8 @@ fn os_error(fault: &FileFault, filename: &PyStr) -> Raised {
 
 type NcclFields = Vec<(&'static str, String)>;
 
-fn read_nccl(files: &dyn Files, path: &[u8], sep: Option<&str>) -> Res<NcclFields> {
+fn read_nccl(files: &dyn Files, path: &Path, sep: Option<&str>) -> Res<NcclFields> {
+    let path = path.as_os_str().as_bytes();
     if path.contains(&0) {
         return Err(raise("ValueError", "embedded null byte"));
     }
@@ -234,15 +236,12 @@ fn read_nccl(files: &dyn Files, path: &[u8], sep: Option<&str>) -> Res<NcclField
     Ok(fields)
 }
 
-fn parse_nccl_path(files: &dyn Files, path: &PyStr, sep: &PyStr) -> Res<PyDict> {
+fn read_nccl_path(files: &dyn Files, path: &PyStr, sep: Option<&str>) -> Res<NcclFields> {
     if has_nul(path) {
         return Err(raise("ValueError", "embedded null byte"));
     }
-    let mut parsed = PyDict::new();
-    for (key, value) in read_nccl(files, &fs_bytes(path)?, sep.to_utf8().as_deref())? {
-        parsed.set(key, text(&value));
-    }
-    Ok(parsed)
+    let bytes = fs_bytes(path)?;
+    read_nccl(files, Path::new(OsStr::from_bytes(&bytes)), sep)
 }
 
 /// Read the fixture's dynamic path and separator.
@@ -252,7 +251,11 @@ pub fn parse_nccl_lines(files: &dyn Files, path: &PyValue, sep: &PyValue) -> Res
             "`key + sep` with a non-string separator is not modelled",
         ));
     };
-    parse_nccl_path(files, &path_text(path, true)?, sep)
+    let mut parsed = PyDict::new();
+    for (key, value) in read_nccl_path(files, &path_text(path, true)?, sep.to_utf8().as_deref())? {
+        parsed.set(key, text(&value));
+    }
+    Ok(parsed)
 }
 
 struct DeployedNccl(Vec<(&'static str, String, &'static str)>);
@@ -334,10 +337,7 @@ pub fn validate_nccl(
     env: Option<&Path>,
     files: &dyn Files,
 ) -> Res<NcclValidation> {
-    let compose = compose.as_os_str().as_encoded_bytes();
-    let env = env
-        .map(|path| path.as_os_str().as_encoded_bytes())
-        .filter(|bytes| !bytes.is_empty());
+    let env = env.filter(|path| !path.as_os_str().is_empty());
     let compose_fields = read_nccl(files, compose, Some(":"))?;
     let env_fields = env
         .map(|path| read_nccl(files, path, Some("=")))
@@ -345,9 +345,9 @@ pub fn validate_nccl(
         .unwrap_or_default();
     let merged = DeployedNccl::merge(env_fields, compose_fields);
     if merged.0.is_empty() {
-        let env = env.map(PyStr::from_surrogateescape);
+        let env = env.map(|path| PyStr::from_surrogateescape(path.as_os_str().as_bytes()));
         return Ok(NcclValidation::Missing(absent_reason(
-            &PyStr::from_surrogateescape(compose),
+            &PyStr::from_surrogateescape(compose.as_os_str().as_bytes()),
             env.as_ref(),
         )));
     }
@@ -395,19 +395,6 @@ pub fn validate_nccl(
     })))
 }
 
-fn lstrip_equals(value: &PyStr) -> PyStr {
-    let points = value.code_points();
-    let start = points
-        .iter()
-        .position(|&p| p != u32::from(b'='))
-        .unwrap_or(points.len());
-    PyStr::from_code_points(points[start..].to_vec())
-}
-
-fn str_value(value: &PyValue) -> PyStr {
-    value.display_text()
-}
-
 /// `cross_validate(ic, compose_path, env_interconnect_path)`: the scanned interconnect against the deployed NCCL values of the two sources.
 pub fn cross_validate(
     ic: &PyValue,
@@ -416,97 +403,67 @@ pub fn cross_validate(
     files: &dyn Files,
 ) -> Res<PyValue> {
     let compose = path_text(compose_path, true)?;
-    let nccl = parse_nccl_path(files, &compose, &PyStr::new(":"))?;
+    let compose_fields = read_nccl_path(files, &compose, Some(":"))?;
     let env = env_interconnect_path
         .is_truthy()
         .then(|| path_text(env_interconnect_path, true))
         .transpose()?;
-    let env_nccl = env
+    let env_fields = env
         .as_ref()
-        .map(|path| parse_nccl_path(files, path, &PyStr::new("=")))
+        .map(|path| read_nccl_path(files, path, Some("=")))
         .transpose()?
         .unwrap_or_default();
-    let mut merged = PyDict::new();
-    let mut sources = PyDict::new();
-    for (key, value) in env_nccl.iter() {
-        merged.insert(key.clone(), value.clone());
-        sources.insert(key.clone(), text("env.interconnect"));
+    let merged = DeployedNccl::merge(env_fields, compose_fields);
+    if merged.0.is_empty() {
+        return Ok(NcclValidation::Missing(absent_reason(&compose, env.as_ref())).into_report());
     }
-    for (key, value) in nccl.iter() {
-        merged.insert(key.clone(), value.clone());
-        sources.insert(key.clone(), text("compose"));
-    }
-    if merged.is_empty() {
-        let reason = absent_reason(&compose, env.as_ref());
-        return Ok(dict_of(vec![
-            ("checked", PyValue::Bool(false)),
-            ("reason", PyValue::Str(reason)),
-        ]));
-    }
-    let merged_get = |key: &str| -> PyValue { none_if_absent(merged.get(key)) };
-    let source_of = |key: &str| -> PyValue { none_if_absent(sources.get(key)) };
     let mut checks: Vec<PyValue> = Vec::new();
     let mut matches: Vec<bool> = Vec::new();
-    if merged.contains_key("NCCL_IB_HCA") {
-        let raw = match merged_get("NCCL_IB_HCA").peel() {
-            PyValue::Str(own) => lstrip_equals(own),
-            _ => unreachable!("a parsed NCCL value is a string"),
-        };
-        let mut deployed: Vec<PyValue> = raw
-            .code_points()
-            .split(|&p| p == u32::from(b','))
-            .filter(|piece| !piece.is_empty())
-            .map(|piece| PyValue::Str(PyStr::from_code_points(piece.to_vec())))
-            .collect();
-        deployed = sorted_values(deployed)?;
+    if let Some((raw, source)) = merged.get("NCCL_IB_HCA") {
+        let deployed = PyValue::List(deployed_hcas(raw).into_iter().map(text).collect());
         let hcas = subscript(ic, "hca_devices")?;
-        let scanned_sorted = sorted_values(iterate(&subscript(ic, "hca_devices")?)?)?;
-        let matched = py_eq(
-            &PyValue::List(scanned_sorted),
-            &PyValue::List(deployed.clone()),
-        );
+        let scanned = iterate(&hcas)?;
+        let scanned_sorted = sorted_by_key(scanned.clone(), &scanned)?;
+        let matched = py_eq(&PyValue::List(scanned_sorted), &deployed);
         matches.push(matched);
         checks.push(dict_of(vec![
             ("field", text("hca_devices")),
             ("scanned", hcas),
-            ("deployed", PyValue::List(deployed)),
-            ("source", source_of("NCCL_IB_HCA")),
+            ("deployed", deployed),
+            ("source", text(source)),
             ("match", PyValue::Bool(matched)),
         ]));
     }
-    if merged.contains_key("NCCL_IB_GID_INDEX") {
-        let deployed = merged_get("NCCL_IB_GID_INDEX");
-        let scanned = PyValue::Str(str_value(&subscript(ic, "gid_index")?));
-        let matched = py_eq(
-            &PyValue::Str(str_value(&subscript(ic, "gid_index")?)),
-            &deployed,
-        );
+    if let Some((deployed, source)) = merged.get("NCCL_IB_GID_INDEX") {
+        let scanned = PyValue::Str(subscript(ic, "gid_index")?.display_text());
+        let deployed = text(deployed);
+        let matched = py_eq(&scanned, &deployed);
         matches.push(matched);
         checks.push(dict_of(vec![
             ("field", text("gid_index")),
             ("scanned", scanned),
             ("deployed", deployed),
-            ("source", source_of("NCCL_IB_GID_INDEX")),
+            ("source", text(source)),
             ("match", PyValue::Bool(matched)),
         ]));
     }
-    if merged.contains_key("NCCL_SOCKET_IFNAME") {
+    if let Some((deployed, source)) = merged.get("NCCL_SOCKET_IFNAME") {
         let scanned = subscript(ic, "socket_iface")?;
-        let deployed = merged_get("NCCL_SOCKET_IFNAME");
-        let matched = py_eq(&subscript(ic, "socket_iface")?, &deployed);
+        let deployed = text(deployed);
+        let matched = py_eq(&scanned, &deployed);
         matches.push(matched);
         checks.push(dict_of(vec![
             ("field", text("socket_iface")),
             ("scanned", scanned),
             ("deployed", deployed),
-            ("source", source_of("NCCL_SOCKET_IFNAME")),
+            ("source", text(source)),
             ("match", PyValue::Bool(matched)),
         ]));
     }
     Ok(dict_of(vec![
         ("checked", PyValue::Bool(true)),
         ("all_match", PyValue::Bool(matches.iter().all(|m| *m))),
-        ("sources", PyValue::Dict(sources.clone())),
+        ("sources", PyValue::from(Value::Object(merged.sources()))),
         ("checks", PyValue::List(checks)),
     ]))
 }
