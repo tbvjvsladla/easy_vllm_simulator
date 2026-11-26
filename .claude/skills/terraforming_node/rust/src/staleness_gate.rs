@@ -8,7 +8,6 @@ use agent_runtime_support::pyjson;
 use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::{json, Value};
 use agent_runtime_support::yaml;
-use role_contract::legacy::py_eq;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
@@ -330,28 +329,11 @@ fn invalid_result(reason: &str, mut fields: Vec<String>, path: &str) -> Out {
     }
 }
 
-enum Canon<'a> {
+#[derive(PartialEq, Eq)]
+enum Canon {
     S(String),
     L(Vec<String>),
-    T(Vec<JsonRef<'a>>),
-}
-
-impl PartialEq for Canon<'_> {
-    fn eq(&self, o: &Self) -> bool {
-        match (self, o) {
-            (Canon::S(a), Canon::S(b)) => a == b,
-            (Canon::L(a), Canon::L(b)) => a == b,
-            (Canon::T(a), Canon::T(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| {
-                match (*x, *y) {
-                    (JsonRef::Native(x), JsonRef::Native(y)) => crate::agent_control::pyhelp::py_eq(x, y),
-                    (JsonRef::Historical(x), JsonRef::Historical(y)) => py_eq(x, y),
-                    (JsonRef::Native(x), JsonRef::Historical(y)) |
-                    (JsonRef::Historical(y), JsonRef::Native(x)) => py_eq(&PyValue::from(x), y),
-                }
-            }),
-            _ => false,
-        }
-    }
+    GidSequence(Vec<String>),
 }
 
 fn scalar(v: Option<JsonRef<'_>>) -> String {
@@ -363,20 +345,20 @@ fn scalar(v: Option<JsonRef<'_>>) -> String {
     }
 }
 
-struct Facts<'a> {
+struct Facts {
     top: Vec<(String, String)>,
-    ic: Vec<(&'static str, Canon<'a>)>,
+    ic: Vec<(&'static str, Canon)>,
     nodes_present: bool,
     nodes: Vec<Vec<String>>,
 }
 
-impl Facts<'_> {
+impl Facts {
     fn get(&self, f: &str) -> &str {
         &self.top.iter().find(|(k, _)| k == f).unwrap().1
     }
 }
 
-fn hw_facts(doc: JsonRef<'_>) -> Facts<'_> {
+fn hw_facts(doc: JsonRef<'_>) -> Facts {
     let mut top = vec![];
     for f in HW_FIELDS {
         let mut v = doc.get(f);
@@ -394,8 +376,14 @@ fn hw_facts(doc: JsonRef<'_>) -> Facts<'_> {
                 .map(|x| scalar(Some(x))).collect();
             items.sort();
             Canon::L(items)
-        } else if let (true, Some(l)) = (f == "gid_index", v.and_then(JsonRef::items)) {
-            Canon::T(l)
+        } else if let (true, Some(items)) = (f == "gid_index", v.and_then(JsonRef::items)) {
+            // Validation admits only plain integers here. Their decimal text keeps the full range.
+            Canon::GidSequence(
+                items
+                    .into_iter()
+                    .map(|item| item.integer_text().expect("validated GID integer"))
+                    .collect(),
+            )
         } else {
             Canon::S(scalar(v))
         };
@@ -408,11 +396,11 @@ fn hw_facts(doc: JsonRef<'_>) -> Facts<'_> {
     Facts { top, ic, nodes_present: nodes.is_some(), nodes: roster }
 }
 
-fn interconnect_compared(a: &Facts<'_>, o: &Facts<'_>) -> bool {
+fn interconnect_compared(a: &Facts, o: &Facts) -> bool {
     !(a.get("topology") == "single" && o.get("topology") == "single")
 }
 
-fn diff_fields(a: &Facts<'_>, o: &Facts<'_>) -> Vec<String> {
+fn diff_fields(a: &Facts, o: &Facts) -> Vec<String> {
     let mut out = vec![];
     for f in HW_FIELDS {
         if a.get(f) != o.get(f) {
