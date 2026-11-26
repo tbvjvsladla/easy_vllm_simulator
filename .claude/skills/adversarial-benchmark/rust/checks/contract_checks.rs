@@ -2406,38 +2406,49 @@ fn lite_metrics_judge_records_the_verdict() {
     assert_eq!(exits.at("server_failed"), &Json::Num("7".into()));
 }
 
-/// A lite raw whose verdict is `pass` (the shape policy-selftest `hint_suite.rs` builds).
-fn lite_pass_raw(d: &Path) -> PathBuf {
-    write(&d.join("serve.yaml"), "model: /app/quant_models/Org/Fixture-Model-NVFP4\ntensor-parallel-size: 2\nmax-model-len: 2048\n");
+/// A PASS raw with the measured inputs exercised by reporting CLI case 004.
+fn lite_pass_raw(d: &Path, topology: &str, tp: u32) -> PathBuf {
+    write(
+        &d.join("serve.yaml"),
+        &format!("model: /app/quant_models/Org/Fixture-Model-NVFP4\ntensor-parallel-size: {tp}\nmax-model-len: 2048\n"),
+    );
     write(
         &d.join("envx"),
         "CONFIG_FILE=cellx\nIMAGE_TAG=fixture:0.9.0-source\n",
     );
-    write(&d.join("manifest.yaml"), "gpu_model: \"NVIDIA GB10\"\n");
+    write(
+        &d.join("manifest.yaml"),
+        &format!("gpu_model: NVIDIA GB10\nself_role: main\ntopology: {topology}\ngpus_per_node: 1\n"),
+    );
     write(
         &d.join("bl/w.json"),
-        "{\"completed\": 3, \"failed\": 0, \"median_tpot_ms\": 81.3, \"output_throughput\": 12.3}",
+        r#"{"completed": 4, "failed": 0, "total_output_tokens": 64, "median_tpot_ms": 25.0, "spec_decode_acceptance_length": 1.75}"#,
     );
     write(
         &d.join("bl/c.json"),
-        "{\"completed\": 1, \"failed\": 0, \"median_ttft_ms\": 140.0}",
+        r#"{"completed": 1, "failed": 0, "total_output_tokens": 16, "median_ttft_ms": 123.5}"#,
     );
-    write(&d.join("bl/e.log"), "INFO Starting vLLM API server v0.9.0\nINFO GPU KV cache size: 54,192 tokens\nINFO Available KV cache memory: 8.5 GiB\n");
+    write(&d.join("bl/e.log"), "INFO Starting vLLM API server v0.9.0\n");
+    write(
+        &d.join("bl/head.log"),
+        "INFO Available KV cache memory: 20.5 GiB\nINFO Model weights take 12.5 GiB\n",
+    );
     let p = |n: &str| Json::Str(ps(&d.join(n)).to_string()).dump();
     let raw = d.join("lite_raw_cellx.json");
     write(
         &raw,
         &format!(
-            "{{\"topology\": \"multi\", \"burst_n\": 3, \"config_name\": \"cellx\", \"measured_utc\": \"2026-09-04T09:00:00Z\", \"backend\": \"openai\", \
+            "{{\"topology\": \"{topology}\", \"burst_n\": 4, \"config_name\": \"cellx\", \"measured_utc\": \"2026-09-04T09:00:00Z\", \"backend\": \"openai\", \
              \"endpoint\": \"/v1/completions\", \"config_yaml\": {}, \"env_file\": {}, \"manifest\": {}, \"bench_warm_json\": {}, \"bench_cold_json\": {}, \
-             \"engine_log\": {}, \"lite_verdict\": \"PASS\", \"lite_exit\": 0, \"lite_verdict_source\": \"fixture\", \"nodes\": [{{\"role\": \"main\", \
-             \"gpu_smi_used_mib\": null, \"gpu_smi_total_mib\": null, \"ram_total_kib\": 128000000, \"ram_avail_kib\": 64000000}}]}}",
+             \"engine_log\": {}, \"engine_log_head\": {}, \"lite_verdict\": \"PASS\", \"lite_verdict_source\": \"fixture\", \"nodes\": [{{\"role\": \"main\", \
+             \"gpu_smi_used_mib\": 8192, \"gpu_smi_total_mib\": 16384, \"ram_total_kib\": 33554432, \"ram_avail_kib\": 16777216}}]}}",
             p("serve.yaml"),
             p("envx"),
             p("manifest.yaml"),
             p("bl/w.json"),
             p("bl/c.json"),
-            p("bl/e.log")
+            p("bl/e.log"),
+            p("bl/head.log")
         ),
     );
     raw
@@ -2474,12 +2485,12 @@ fn flat(cert: &[(String, String)], key: &str) -> String {
 /// lite_bench.sh and policy-selftest `hint_suite.rs`: `render_report --lite-only --lite-raw-json R` prints the written
 /// report path (`--stdout` prints the report: `mode: lite`, `| bench_mode | lite |`, `생성일 <measured_utc>`, `## lite
 /// 지표`, `## 측정 구성 — bench_mode · 도구 · 반복`); `publish_benchmark_record --lite-raw-json R` prints the written
-/// certificate path (`--stdout`: the flat certificate with `benchmark_mode: lite`); a raw whose verdict is not `pass`
-/// gets no certificate (non-zero, nothing written).
+/// certificate path (`--stdout`: the flat certificate with `benchmark_mode: lite`). Rejected stored verdicts
+/// report the value, return 3 and produce no certificate.
 #[test]
 fn lite_report_and_certificate() {
     let s = scratch("lite-report");
-    let raw = lite_pass_raw(&s.0);
+    let raw = lite_pass_raw(&s.0.join("multi"), "multi", 2);
     let md = ok(
         &run(
             &s.0,
@@ -2529,62 +2540,134 @@ fn lite_report_and_certificate() {
             .starts_with("bench_report_"),
         "{path}"
     );
-    let cert = ok(
-        &run(
-            &s.0,
-            "publish_benchmark_record.sh",
-            &["--lite-raw-json", ps(&raw), "--stdout"],
-        ),
-        "publish --lite-raw-json --stdout",
+    let raw = lite_pass_raw(&s.0, "single", 1);
+    let stdout_publication = run(
+        &s.0,
+        "publish_benchmark_record.sh",
+        &["--lite-raw-json", ps(&raw), "--stdout"],
     );
+    let cert = ok(&stdout_publication, "publish --lite-raw-json --stdout");
+    assert!(stdout_publication.stderr.is_empty());
     let c = flat_certificate(&cert);
-    assert_eq!(flat(&c, "benchmark_mode"), "lite");
-    assert_eq!(flat(&c, "lite_verdict"), "PASS");
-    assert_eq!(flat(&c, "record_type"), "benchmark_certificate");
-    let printed = ok(
-        &run(
-            &s.0,
-            "publish_benchmark_record.sh",
-            &["--lite-raw-json", ps(&raw), "--out-dir", ps(&out_dir)],
-        ),
-        "publish --out-dir",
-    );
-    let path = printed.lines().last().unwrap().trim();
+    for (key, value) in [
+        ("benchmark_mode", "lite"),
+        ("lite_verdict", "PASS"),
+        ("record_type", "benchmark_certificate"),
+        ("lite_verdict_source", "fixture"),
+        ("entry_path", "beta_lite_only_cell"),
+        ("lite_included", "true"),
+        ("lite_gen_tps_warm", "40.0"),
+        ("lite_gen_src", "median_tpot"),
+        ("lite_cold_ttft_ms", "123.5"),
+        ("lite_kv_gib", "20.5"),
+        ("lite_gpu_occupancy", "\"8.0 GiB (50%)\""),
+        ("lite_ram_occupancy", "\"16.0 GiB (50%)\""),
+        ("lite_accept_len", "1.75"),
+        ("lite_accept_len_src", "warm.spec_decode_acceptance_length"),
+        ("measured_utc", "\"2026-09-04T09:00:00Z\""),
+        ("measured_node", "main"),
+        ("measured_node_source", "derived(manifest.self_role=main)"),
+    ] {
+        assert_eq!(flat(&c, key), value, "{key}");
+    }
+
+    // CLI case 007: the certificate is written even when the campaign owner has no active instance.
+    let writer = install_campaign_writer(&s.0);
+    std::fs::create_dir(s.0.join(".git")).unwrap();
+    let active = s.0.join("campaigns/ACTIVE");
+    let bootstrap = s.0.join("campaigns/_bootstrap");
+    write(&active, "_bootstrap\n");
+    std::fs::create_dir(&bootstrap).unwrap();
+    let cert_dir = s.0.join("docs/benchmark");
+    let publication = Run::new(
+        &s.0,
+        "publish_benchmark_record.sh",
+        &["--lite-raw-json", ps(&raw), "--out-dir", ps(&cert_dir)],
+    )
+    .env("CAMPAIGN_READ_BIN", env!("CARGO_BIN_EXE_campaign_init"))
+    .env("CAMPAIGN_READ_COMPAT_OWNER", &writer)
+    .env("CAMPAIGN_READ_VALIDATE_ONLY", "0")
+    .out();
+    let printed = ok(&publication, "publish with the _bootstrap campaign");
+    let path = Path::new(printed.strip_suffix('\n').unwrap());
+    let relative = path.strip_prefix(&s.0).unwrap();
     assert!(
-        Path::new(path).is_file() && Path::new(path).starts_with(&out_dir),
+        path.is_file() && path.parent() == Some(cert_dir.as_path()),
         "stdout names the certificate: {printed:?}"
     );
     assert!(
-        Path::new(path)
-            .file_name()
+        path.file_name()
             .unwrap()
             .to_str()
             .unwrap()
             .starts_with("benchmark_"),
-        "{path}"
+        "{path:?}"
     );
-    // not PASS (a failed verdict, or the retired spelling of an old raw): no certificate
-    for (tag, stored) in [("failed", "\"lite_verdict\": \"server_failed\""), ("retired", "\"lite_verdict\": \"pass\"")] {
-        let failed = s.0.join(tag);
-        std::fs::create_dir_all(&failed).unwrap();
-        let fraw = failed.join("raw.json");
-        std::fs::write(
-            &fraw,
-            std::fs::read_to_string(&raw).unwrap().replace("\"lite_verdict\": \"PASS\"", stored),
-        )
+    assert_eq!(std::fs::read_to_string(path).unwrap(), cert);
+    assert_eq!(
+        text(&publication.stderr),
+        format!("[publish_record] lite 등급 인증서 발행(β): {}\n", ps(path))
+    );
+    assert_eq!(std::fs::read_dir(&cert_dir).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(s.0.join("campaigns")).unwrap().count(), 2);
+    assert!(std::fs::read_dir(&bootstrap).unwrap().next().is_none());
+
+    // The publisher can short-circuit this no-op. Exercise the real owner's command as well.
+    let evidence = Command::new("bash")
+        .arg(writer)
+        .args(["--evidence-add", "--kind", "certificate", "--path", ps(relative)])
+        .current_dir(&s.0)
+        .env("CAMPAIGN_READ_BIN", env!("CARGO_BIN_EXE_campaign_init"))
+        .env_remove("CAMPAIGN_READ_COMPAT_OWNER")
+        .env_remove("CAMPAIGN_READ_VALIDATE_ONLY")
+        .output()
         .unwrap();
-        let fout = failed.join("out");
-        let out = run(
-            &s.0,
-            "publish_benchmark_record.sh",
-            &["--lite-raw-json", ps(&fraw), "--out-dir", ps(&fout)],
+    assert_eq!(ok(&evidence, "_bootstrap evidence owner"), "");
+    assert!(text(&evidence.stderr).contains("no-op — ACTIVE=_bootstrap"));
+    assert_eq!(std::fs::read_to_string(&active).unwrap(), "_bootstrap\n");
+    assert_eq!(std::fs::read_dir(s.0.join("campaigns")).unwrap().count(), 2);
+    assert!(std::fs::read_dir(&bootstrap).unwrap().next().is_none());
+
+    let raw_text = std::fs::read_to_string(&raw).unwrap();
+    for (tag, stored, reason) in [
+        ("null", "null", "None"),
+        ("false", "false", "False"),
+        (
+            "measurement-failed",
+            "\"measurement_path_failed\"",
+            "'measurement_path_failed'",
+        ),
+        ("server-failed", "\"server_failed\"", "'server_failed'"),
+        ("retired", "\"pass\"", "'pass'"),
+    ] {
+        let failed = s.0.join(tag);
+        let fraw = failed.join("raw.json");
+        write(
+            &fraw,
+            &raw_text.replace(
+                "\"lite_verdict\": \"PASS\"",
+                &format!("\"lite_verdict\": {stored}"),
+            ),
         );
-        assert_ne!(out.status.code(), Some(0), "{tag}");
+        let fout = failed.join("out");
+        for flags in [&["--out-dir", ps(&fout)][..], &["--stdout"][..]] {
+            let mut args = vec!["--lite-raw-json", ps(&fraw)];
+            args.extend_from_slice(flags);
+            let out = run(&s.0, "publish_benchmark_record.sh", &args);
+            let stderr = text(&out.stderr);
+            assert_eq!(out.status.code(), Some(3), "{tag} {flags:?}: {stderr}");
+            assert!(out.stdout.is_empty(), "{tag} {flags:?}: unexpected stdout");
+            assert!(
+                stderr.contains(&format!("lite_verdict={reason} ≠ PASS → lite 인증서 미발행")),
+                "{tag} {flags:?}: {stderr}"
+            );
+        }
         assert!(
             !fout.exists() || std::fs::read_dir(&fout).unwrap().next().is_none(),
             "{tag}: nothing written"
         );
     }
+    assert_eq!(std::fs::read_dir(&cert_dir).unwrap().count(), 1);
 }
 
 /// The full report (render_report `--sweep-index --verdict-json`) carries what hint-publisher `render_bench_section.rs`,
@@ -2733,22 +2816,24 @@ fn full_report_sections_and_certificate() {
     );
 }
 
+fn reporting_api_call(cwd: &Path, line: &str) -> Json {
+    let out = Run::new(cwd, "bench_reporting_api.sh", &["evaluate-jsonl"])
+        .stdin(&format!("{line}\n"))
+        .out();
+    let so = ok(&out, "bench_reporting_api evaluate-jsonl");
+    assert_eq!(text(&out.stderr), "");
+    let lines: Vec<&str> = so.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 1, "{so}");
+    parse(lines[0], "record")
+}
+
 /// policy-selftest `suite.rs` and policy-gate `doc_naming.rs`: `bench_reporting_api evaluate-jsonl` answers a request
 /// with one line `{id, kind: value|exception, value | type, message}` and nothing on stderr: `render_report.build_md`
 /// returns the report text with the verdict table; `doc_naming.kst_tokens` a triple; an exception is a record.
 #[test]
 fn bench_reporting_api_transport() {
     let s = scratch("reporting-api");
-    let call = |line: &str| -> Json {
-        let out = Run::new(&s.0, "bench_reporting_api.sh", &["evaluate-jsonl"])
-            .stdin(&format!("{line}\n"))
-            .out();
-        let so = ok(&out, "bench_reporting_api evaluate-jsonl");
-        assert_eq!(text(&out.stderr), "");
-        let lines: Vec<&str> = so.lines().filter(|l| !l.trim().is_empty()).collect();
-        assert_eq!(lines.len(), 1, "{so}");
-        parse(lines[0], "record")
-    };
+    let call = |line: &str| reporting_api_call(&s.0, line);
     let rec = call(
         "{\"id\": \"writer-contract\", \"operation\": \"render_report.build_md\", \"arguments\": {\"index\": {\"meta\": {}, \"levels\": []}, \
          \"verdict\": {\"verdict\": \"PASS\", \"rubric\": {\"authority\": \"explore\"}}, \"roofline\": null}}",
@@ -2772,6 +2857,116 @@ fn bench_reporting_api_transport() {
     assert_eq!(rec.at("kind").str(), Some("exception"));
     assert_eq!(rec.at("type").kind(), "string");
     assert_eq!(rec.at("message").kind(), "string");
+}
+
+/// The affected reporting API extra rows exercise both entry paths with populated, missing,
+/// null and empty capacity data, and with a nonfinite throughput value.
+#[test]
+fn bench_reporting_api_build_lite_yaml() {
+    let s = scratch("reporting-api-lite");
+    let meta = r#"{
+        "model": "original-model", "gpu_model": "original-gpu", "vllm_version": "0.0.0",
+        "quantization": "none", "topology": "single", "tensor_parallel_size": 1,
+        "serving_config": "original-serving", "model_source": "model-fixture",
+        "quantization_source": "quantization-fixture"
+    }"#;
+    let metric_keys = [
+        "lite_gen_tps_warm",
+        "lite_gen_src",
+        "lite_cold_ttft_ms",
+        "lite_kv_gib",
+        "lite_gpu_occupancy",
+        "lite_ram_occupancy",
+        "lite_accept_len",
+        "lite_accept_len_src",
+    ];
+    let missing = ["N/A"; 8];
+    // Pass bare NaN through the JSONL transport, as extra-0120 and extra-0121 do.
+    let cases = [
+        ("empty", "{}", missing),
+        (
+            "metrics",
+            r#"{"gen_tps": 40.0, "gen_src": "throughput-fixture", "cold_ttft_ms": 1.5,
+                "kv_gib": 3.25, "capacity": {"main": {"gpu": 0.5, "ram": 0.25}},
+                "accept_len": 1.75, "accept_len_src": "acceptance-fixture"}"#,
+            [
+                "40.0",
+                "throughput-fixture",
+                "1.5",
+                "3.25",
+                "0.5",
+                "0.25",
+                "1.75",
+                "acceptance-fixture",
+            ],
+        ),
+        ("null-capacity", r#"{"capacity": null}"#, missing),
+        ("empty-capacity-list", r#"{"capacity": []}"#, missing),
+        ("null-main", r#"{"capacity": {"main": null}}"#, missing),
+        (
+            "nan",
+            r#"{"gen_tps": NaN}"#,
+            ["nan", "N/A", "N/A", "N/A", "N/A", "N/A", "N/A", "N/A"],
+        ),
+    ];
+    for entry in ["lite-only", "downgraded-lite"] {
+        for (case, lite, metrics) in cases {
+            let id = format!("{case}-{entry}");
+            let request = format!(
+                r#"{{"id": "{id}", "operation": "publish_benchmark_record.build_lite_yaml",
+                    "arguments": {{"meta": {meta}, "lite": {lite}, "measured_utc": "2026-09-04T11:22:33Z",
+                                  "entry_path": "{entry}", "verdict_source": "original-fixture"}}}}"#
+            );
+            // The API takes a single JSONL record per line.
+            let request = request.replace('\n', "");
+            let rec = reporting_api_call(&s.0, &request);
+            assert_eq!(rec.at("id").str(), Some(id.as_str()));
+            assert_eq!(rec.at("kind").str(), Some("value"), "{id}: {rec:?}");
+            let cert = flat_certificate(rec.at("value").str().unwrap());
+            for (key, expected) in [
+                ("schema_version", "1"),
+                ("record_type", "benchmark_certificate"),
+                ("verdict", "not_applicable"),
+                ("model", "original-model"),
+                ("gpu_model", "original-gpu"),
+                ("vllm_version", "0.0.0"),
+                ("quantization", "none"),
+                ("topology", "single"),
+                ("tensor_parallel_size", "1"),
+                ("serving_config", "original-serving"),
+                ("model_source", "model-fixture"),
+                ("quantization_source", "quantization-fixture"),
+                ("bench_tool", "vllm-bench-serve"),
+                ("benchmark_mode", "lite"),
+                ("lite_verdict", "PASS"),
+                ("lite_verdict_source", "original-fixture"),
+                ("entry_path", entry),
+                ("lite_included", "true"),
+                ("measured_utc", "\"2026-09-04T11:22:33Z\""),
+                ("measured_node", "N/A"),
+                ("measured_node_source", "N/A"),
+            ]
+            .into_iter()
+            .chain(metric_keys.into_iter().zip(metrics))
+            {
+                assert_eq!(flat(&cert, key), expected, "{id}: {key}");
+            }
+            for key in [
+                "image_tag",
+                "image_digest",
+                "max_model_len",
+                "max_num_seqs",
+                "kv_cache_memory_bytes",
+                "kv_cache_dtype",
+                "gpu_memory_utilization",
+                "moe_backend",
+                "attention_backend",
+                "ple_mode",
+            ] {
+                assert_eq!(flat(&cert, key), "N/A", "{id}: {key}");
+            }
+        }
+    }
 }
 
 /// max_envelope.sh names `render_max_report --max-index <max_index.json>`: it prints the written report path (exit 0);
@@ -3336,13 +3531,19 @@ fn us_get<'a>(lines: &'a [(String, String)], key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("{key} missing in {lines:?}"))
 }
 
-/// A scratch repository with the campaign writer's launcher (`CAMPAIGN_READ_BIN` = this build) and one campaign `cX`
-/// declaring `budgets.repeats` = 5: what bench_preset and repeat_axis read for `--campaign-id`.
-fn campaign_repo(at: &Path) -> std::ffi::OsString {
+/// Install the real campaign writer launcher under a scratch repository.
+fn install_campaign_writer(at: &Path) -> PathBuf {
     let launcher = ".claude/skills/terraforming_node/scripts/campaign_init.sh";
     let real = skill().join("../../..").join(launcher);
-    std::fs::create_dir_all(at.join(launcher).parent().unwrap()).unwrap();
-    std::fs::copy(real, at.join(launcher)).unwrap();
+    let installed = at.join(launcher);
+    std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    std::fs::copy(real, &installed).unwrap();
+    installed
+}
+
+/// A scratch repository with one campaign `cX` declaring `budgets.repeats` = 5.
+fn campaign_repo(at: &Path) -> std::ffi::OsString {
+    install_campaign_writer(at);
     write(
         &at.join("campaigns/cX/campaign.yaml"),
         "{\"id\": \"cX\", \"budgets\": {\"repeats\": 5}}\n",
