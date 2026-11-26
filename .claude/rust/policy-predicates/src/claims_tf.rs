@@ -806,15 +806,13 @@ pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C4() -> R {
     req(body.contains("\"sync\".to_string(), \"--apply\".to_string()") && body.contains("WIKI_CLI"), "publish 위상의 입고가 사서의 입고(sync --apply) 계약을 부르지 않는다")?;
     // incremental intake, proven by execution (wiki-desk's real CLI).
     let cli = ps(&repo_root().join(".claude/skills/wiki-desk/src/cli.ts"));
-    let mut contract = json_loads(&read(".claude/skills/wiki-desk/assets/project-contract.example.json")?)?;
-    if let PyValue::Dict(d) = &mut contract {
-        d.set("source_roots", PyValue::List(vec![PyValue::str("docs")]));
-        d.set("excluded_roots", PyValue::List(Vec::new()));
-    }
+    let contract = wiki_probe_contract(
+        &repo_root().join(".claude/skills/wiki-desk/assets/project-contract.example.json"),
+    )?;
     let tmp = TempDir::new("pp-lg-c4-")?;
     let repo = tmp.path();
     write(&repo.join("docs/plan_26100101_a.md"), "# a\n")?;
-    write(&repo.join("contract.json"), &contract.dumps_ascii().map_err(|e| Fail::new("TypeError", format!("{e:?}")))?)?;
+    write(&repo.join("contract.json"), &contract)?;
     let r = ps(repo);
     let wiki = |a: &[&str]| -> R<Proc> {
         let mut argv = vec!["node", cli.as_str()];
@@ -826,8 +824,15 @@ pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C4() -> R {
     req(wiki(&["init", "--contract", &c, "--apply"])?.code == 0, "init 실패")?;
     let (first, second) = (wiki(&["sync", "--apply"])?, wiki(&["sync", "--apply"])?);
     req(first.code == 0 && second.code == 0, format!("입고 실패: {}{}", first.stderr, second.stderr))?;
-    let created = jget(&json_loads(&first.stdout)?, "created").map_or(false, PyValue::is_truthy);
-    let writes = jget(&json_loads(&second.stdout)?, "writes").map_or(false, PyValue::is_truthy);
+    let reported = |output: &str, field: &str| -> R<bool> {
+        Ok(wiki_probe_report(output)?
+            .root()
+            .member(field)
+            .flatten()
+            .is_some_and(upstream_runtime::shell_json::Field::truthy))
+    };
+    let created = reported(&first.stdout, "created")?;
+    let writes = reported(&second.stdout, "writes")?;
     req(created && !writes, "입고가 증분이 아니다(같은 원문 재입고가 다시 쓴다)")
 }
 

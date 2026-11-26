@@ -425,6 +425,48 @@ pub fn json_loads(text: &str) -> R<PyValue> {
     pyjson::loads(text).map_err(|e| Fail::new("JSONDecodeError", format!("{e:?}")))
 }
 
+pub(crate) fn wiki_probe_contract(path: &Path) -> R<String> {
+    use terraforming_runtime::agent_control::pyhelp::{dumps_ascii, load_wire, WireReadError};
+
+    let text = read_path(path)?;
+    let mut contract = match load_wire(&text) {
+        Ok(contract) => contract,
+        Err(WireReadError::Syntax(error)) => {
+            return Err(Fail::new("JSONDecodeError", format!("{error:?}")));
+        }
+        // Wiki Desk installs the supplied bytes verbatim. Native JSON cannot
+        // carry every extension value the owner accepts (e.g. lone surrogates).
+        Err(WireReadError::Value(_)) => {
+            let mut contract = json_loads(&text)?;
+            if let PyValue::Dict(fields) = &mut contract {
+                fields.set("source_roots", PyValue::List(vec![PyValue::str("docs")]));
+                fields.set("excluded_roots", PyValue::List(Vec::new()));
+            }
+            return contract
+                .dumps_ascii()
+                .map_err(|error| Fail::new("TypeError", format!("{error:?}")));
+        }
+    };
+    if let Some(fields) = contract.as_object_mut() {
+        fields.insert(
+            "source_roots".into(),
+            Value::Array(vec![Value::String("docs".into())]),
+        );
+        fields.insert("excluded_roots".into(), Value::Array(Vec::new()));
+    }
+    Ok(dumps_ascii(&contract))
+}
+
+pub(crate) fn wiki_probe_report(output: &str) -> R<upstream_runtime::shell_json::ShellJson> {
+    use upstream_runtime::shell_json::ShellJson;
+
+    match agent_runtime_support::serde_json::from_slice(output.as_bytes()) {
+        Ok(report) => Ok(ShellJson::Native(report)),
+        // JSON.stringify can escape lone surrogates in paths from the contract.
+        Err(_) => json_loads(output).map(ShellJson::Historical),
+    }
+}
+
 /// Parse a JSON literal authored in a predicate. File and subprocess inputs keep their wire decoder.
 pub(crate) fn fixture_json(text: &str) -> R<Value> {
     agent_runtime_support::serde_json::from_str(text)

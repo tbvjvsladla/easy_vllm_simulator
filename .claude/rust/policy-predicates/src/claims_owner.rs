@@ -2,7 +2,6 @@
 //! module's Rust owner: scan_node / manifest_contract (`role_contract` library), render_dockerfile and slave_forward
 //! (their Rust command lines behind the launchers). Same checks, same order, same messages.
 use crate::support::*;
-use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -68,12 +67,8 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C4() -> R {
         }
     }
     let cli = wiki_dir.join("src/cli.ts").to_string_lossy().into_owned();
-    let mut contract = json_loads(&read_path(&wiki_dir.join("assets/project-contract.example.json"))?)?;
-    if let PyValue::Dict(d) = &mut contract {
-        d.set("source_roots", PyValue::List(vec![PyValue::str("docs")]));
-        d.set("excluded_roots", PyValue::List(Vec::new()));
-    }
-    let contract_text = contract.dumps_ascii().map_err(|e| Fail::new("TypeError", format!("{e:?}")))?;
+    let contract_text =
+        wiki_probe_contract(&wiki_dir.join("assets/project-contract.example.json"))?;
     let run_query = |repo: &Path| -> R<(i32, String)> {
         write(&repo.join("docs/devlog/devlog_26072508_x.md"), "# flag gate probe\n\nflag gate probe body\n")?;
         write(&repo.join("contract.json"), &contract_text)?;
@@ -105,7 +100,19 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C4() -> R {
     let (rc_present, out_present) = run_query(&present)?;
     req(rc_absent == 0 && rc_present == 0, format!("wiki-desk's real CLI must succeed identically regardless of Flag state, got exit {rc_absent} (Flag-absent) vs {rc_present} (Flag-present): {}", if rc_absent != 0 { &out_absent } else { &out_present }))?;
     let hits = |o: &str| -> R<Vec<String>> {
-        Ok(jlist(jget(&json_loads(o)?, "results")?).iter().filter_map(|r| jget(r, "path").ok().and_then(jstr)).collect())
+        let report = wiki_probe_report(o)?;
+        let results = report
+            .root()
+            .member("results")
+            .ok_or_else(|| Fail::new("TypeError", "not a dict while looking up 'results'"))?
+            .ok_or_else(|| Fail::new("KeyError", "'results'"))?;
+        Ok(results
+            .array()
+            .into_iter()
+            .flatten()
+            .filter_map(|hit| hit.member("path").flatten()?.string())
+            .map(std::borrow::Cow::into_owned)
+            .collect())
     };
     let (a, b) = (hits(&out_absent)?, hits(&out_present)?);
     req(a == b && a == ["docs/devlog/devlog_26072508_x.md"], format!("both runs must find the same probe document, not merely exit 0: [{}, {}]", repr_list(&a), repr_list(&b)))
