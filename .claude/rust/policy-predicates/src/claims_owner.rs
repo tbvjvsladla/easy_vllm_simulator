@@ -3,6 +3,7 @@
 //! (their Rust command lines behind the launchers). Same checks, same order, same messages.
 use crate::support::*;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -15,9 +16,11 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C1() -> R {
     let rust_modes = re("(?m)^pub const VALID_MODES: \\[&str; (\\d+)\\] = \\[([^\\]]*)\\];").captures(&gate).ok().flatten();
     req(rust_modes.is_some(), "manifest_gate.rs must declare VALID_MODES")?;
     req(findall("\"([^\"]*)\"", rust_modes.unwrap().get(2).unwrap().as_str()) == role_contract::manifest_gate::VALID_MODES, "Rust VALID_MODES source differs from the compiled tuple")?;
-    req(gate.contains("VALID_MODES.iter().any(|mode| text.equals(mode))"), "the mode check must read VALID_MODES (no second mode list)")?;
+    req(gate.contains("value.as_str().is_some_and(|text| VALID_MODES.contains(&text))"), "the mode check must read VALID_MODES (no second mode list)")?;
     let ems = |node: &str, top: &str| -> R<Option<String>> {
-        Ok(jstr(&role_contract::manifest_gate::effective_model_source(&json_loads(node)?, &json_loads(top)?)))
+        let node = manifest_json(node)?;
+        let top = manifest_json(top)?;
+        Ok(role_contract::manifest_gate::effective_model_source(&node, &top).as_str().map(str::to_owned))
     };
     req(ems("{\"model_source\": \"ephemeral\"}", "\"managed\"")?.as_deref() == Some("ephemeral"), "predicate requirement failed at original line 1070")?;
     req(ems("{}", "\"managed\"")?.as_deref() == Some("managed"), "predicate requirement failed at original line 1071")?;
@@ -153,15 +156,20 @@ impl role_contract::scan_node_manifest::Clock for FixedClock {
 
 /// `manifest_contract.evaluate_contract(man, topology)` (Rust owner `role_contract::manifest_gate`).
 pub fn evaluate(man: &str, topology: &str) -> R<PyDict> {
-    let man = json_loads(man)?;
-    role_contract::manifest_gate::evaluate_contract(&man, topology).map(|e| e.res).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))
+    let man = manifest_json(man)?;
+    role_contract::manifest_gate::evaluate_manifest_value(&man, &Value::from(topology)).map(|e| e.res).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))
+}
+
+fn manifest_json(text: &str) -> R<Value> {
+    let value = json_loads(text)?;
+    Value::try_from(&value).map_err(|e| Fail::new("RuntimeError", e.to_string()))
 }
 
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C3() -> R {
     let scan_src = read(".claude/rust/role-contract/src/scan_node_manifest.rs")?;
     let result = json_loads("{\"topology_declared\": \"single\", \"cpu_arch\": \"aarch64\", \"cuda_version\": \"132\", \"gpus_per_node\": 1, \"interconnect\": {\"type\": \"generic-ethernet\", \"hca_devices\": [], \"gid_index\": null, \"socket_iface\": null, \"bandwidth_gbps\": null, \"platform_preset\": null}}")?;
     let block = role_contract::scan_node_manifest::emit_manifest_block(&result, &FixedClock).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))?;
-    let block = jstr(&block).unwrap_or_default();
+    let block = block.to_utf8().unwrap_or_default();
     req(block.contains("terraforming:") && block.contains("complete: true"), "predicate requirement failed at original line 282")?;
     req(!block.contains("host_safety:"), "predicate requirement failed at original line 283")?;
     req(scan_src.contains("host_safety.installed") && scan_src.contains("Flag 와 독립"), "predicate requirement failed at original line 284")?;

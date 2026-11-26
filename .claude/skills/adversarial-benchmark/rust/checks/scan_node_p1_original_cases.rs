@@ -1,12 +1,10 @@
 //! The 107 P1 rows of `scan_node.py` against the saved raw of the accepted Original run: every row's arguments (as the original
 //! actually received them), the value or exception it actually produced, and the local hour of each clock row's own recorded bracket.
-//! The golden (`data/scan_node/p1_golden.json`) is derived from that saved raw by a pure format conversion (no original call, no new
-//! capture); the checks here run (through `scan_node_selfcheck`, the same function the program's `--p1-self-check` runs) each row through the private bridge exactly as the Python adapter does (`serve`) over fixtures laid
-//! out from the bytes the control declared. A clock row's hour is a literal taken from its bracket, never the current time.
+//! The golden (`data/scan_node/p1_golden.json`) is derived from that saved raw by a pure format conversion. Both the test and
+//! `--p1-self-check` call the native functions with the saved fixtures and the recorded hour for each clock row.
 //!
-//! Identity is part of the contract: the importer numbers the caller's containers and NaN floats, the bridge hands back the *same*
-//! shared objects, and the answer plan names them (`argref`). The golden's expected plan comes from the raw graph refs of the saved
-//! run (the six `cross_validate` rows return `ic["hca_devices"]` itself); the two rows with only an argument NaN return no alias.
+//! The golden records return identity by fixture path. Six `cross_validate` rows return the original `ic["hca_devices"]` list.
+//! The two rows with a NaN argument return no alias.
 //!
 //! Not checked here, stated plainly: traceback frames of raised exceptions; the fresh adapter capture (owned by the parent Root after
 //! the source freeze).

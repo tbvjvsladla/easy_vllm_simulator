@@ -189,7 +189,7 @@ impl NativeSession {
 impl OwnerSession for NativeSession {
     fn active_campaign_id(&mut self) -> Result<PyValue, Failure> {
         campaign_read::active_campaign_id(None, &self.site.root, &self.site.file)
-            .map(|id| PyValue::Str(text_of(&id)))
+            .map(|id| PyValue::str(&id))
             .map_err(|crash| failure_of(&crash))
     }
 

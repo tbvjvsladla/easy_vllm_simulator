@@ -24,8 +24,11 @@ use crate::pystr::PyStr;
 use crate::pyvalue::{DictKey, Opaque, PyDict, PyValue};
 use agent_runtime_support::pystr::PyStr as QStr;
 use agent_runtime_support::pyvalue::PyValue as QValue;
+use agent_runtime_support::serde_json::Value;
 use role_contract::load::LoadFailure;
+use std::ffi::OsStr;
 use std::fmt::Debug;
+use std::os::unix::ffi::OsStrExt;
 use std::sync::Arc;
 
 /// Exception class reported when the role bridge cannot answer: a situation outside the library's profile, a query on
@@ -73,40 +76,35 @@ fn errno_class(errno: i32) -> &'static str {
     }
 }
 
-fn failure_of(failure: LoadFailure) -> RoleFailure {
+fn failure_of(failure: LoadFailure, path: &PyStr) -> RoleFailure {
     match failure {
-        LoadFailure::NotPathLike(name) => RoleFailure::new(
-            "TypeError",
-            &format!("expected str, bytes or os.PathLike object, not {name}"),
-        ),
         LoadFailure::EmbeddedNull => RoleFailure::new("ValueError", "embedded null byte"),
-        LoadFailure::Os { error, filename } => RoleFailure {
+        LoadFailure::Os { error, .. } => RoleFailure {
             class: errno_class(error.raw_os_error().unwrap_or(0)),
-            message: PyStr::new(&crate::cli::os_error_text(
-                &error,
-                &PyStr::from_code_points(filename.code_points().to_vec()),
-            )),
+            message: PyStr::new(&crate::cli::os_error_text(&error, path)),
         },
         LoadFailure::Yaml(error) => RoleFailure::new("YAMLError", &error.to_string()),
-        LoadFailure::Unsupported { boundary, detail } => bridge(&format!(
-            "outside the role-contract profile ({boundary}): {detail}"
-        )),
     }
 }
 
 impl RoleSource for FixedRoleContract {
     fn load_yaml(&self, path: &PyStr) -> Result<QValue, RoleFailure> {
-        let path = QValue::Str(QStr::from_code_points(path.code_points().to_vec()));
-        role_contract::load::load_yaml(&path).map_err(failure_of)
+        let bytes = path.to_surrogateescape_bytes().map_err(|_| {
+            bridge("outside the role-contract profile (path_encoding): the path cannot be encoded for the file system")
+        })?;
+        role_contract::load::load_yaml_path(OsStr::from_bytes(&bytes))
+            .map(QValue::from)
+            .map_err(|failure| failure_of(failure, path))
     }
 
     fn evaluate_manifest(&self, document: &QValue, topology: &str) -> Result<QValue, RoleFailure> {
-        Ok(role_contract::evaluate_manifest(
-            document,
-            &QValue::str(topology),
-            &QValue::str(role_contract::SUB_ROLE),
+        let document = Value::try_from(document).map_err(|error| bridge(&error.to_string()))?;
+        Ok(QValue::from(role_contract::evaluate_manifest(
+            &document,
+            &Value::from(topology),
+            &Value::from(role_contract::SUB_ROLE),
         )
-        .to_value())
+        .to_value()))
     }
 }
 

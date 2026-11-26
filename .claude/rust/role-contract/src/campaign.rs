@@ -12,8 +12,8 @@
 //! ([`PyValue`], big integers exact); paths are byte strings joined with `pathlib`'s normalization rules.
 
 use crate::topology::{Crash, Detail, Frame, Where};
-use agent_runtime_support::pyjson::{decode_utf8_strict, loads_text, utf8_error_text, LoadError};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pyjson::{decode_utf8_strict, loads, utf8_error_text, LoadError};
+use agent_runtime_support::pystr::{is_python_space, PyStr};
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -29,7 +29,7 @@ pub const LAUNCHER_REL: &str = ".claude/skills/terraforming_node/scripts/campaig
 
 /// `PurgeGateRefusal`: the exception `derive_path` raises (its text is the message).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PurgeGateRefusal(pub PyStr);
+pub struct PurgeGateRefusal(pub String);
 
 /// `str(PurePosixPath(text))` over any code unit (bytes of an OS path, or the code points of a Python `str`): repeated slashes
 /// collapse (exactly two leading slashes stay), `.` components go, `..` stays. One rule for both so that path *text* can keep
@@ -126,14 +126,19 @@ fn stat_kind(path: &[u8]) -> Result<Option<bool>, std::io::Error> {
 
 /// `strerror(errno)` as Python's `OSError` text: `[Errno N] message: 'path'`.
 pub fn os_error_text(error: &std::io::Error, path: &[u8]) -> PyStr {
+    PyStr::new(&os_error_message(error, path))
+}
+
+pub(crate) fn os_error_message(error: &std::io::Error, path: &[u8]) -> String {
     let number = error.raw_os_error().unwrap_or(0);
     let full = error.to_string();
     let message = full
         .strip_suffix(&format!(" (os error {number})"))
         .unwrap_or(&full);
-    let mut text = PyStr::new(&format!("[Errno {number}] {message}: "));
-    text.push_str(&crate::pyprofile::fs_decode(path).repr());
-    text
+    format!(
+        "[Errno {number}] {message}: {}",
+        crate::pyprofile::fs_decode(path).repr()
+    )
 }
 
 /// `Path.read_text(encoding="utf-8")`: `Err(Ok(error))` is an `OSError` (what `open` raises), `Err(Err(message))` the
@@ -167,7 +172,7 @@ pub fn os_detail(error: &std::io::Error, path: &[u8]) -> Detail {
     }
 }
 
-pub fn read_text(path: &[u8]) -> Result<PyStr, ReadFailure> {
+pub fn read_text(path: &[u8]) -> Result<String, ReadFailure> {
     let mut file = std::fs::File::open(os_path(path)).map_err(ReadFailure::Os)?;
     if file.metadata().map(|m| m.is_dir()).unwrap_or(false) {
         return Err(ReadFailure::Os(std::io::Error::from_raw_os_error(21)));
@@ -175,7 +180,7 @@ pub fn read_text(path: &[u8]) -> Result<PyStr, ReadFailure> {
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut file, &mut bytes).map_err(ReadFailure::Os)?;
     match std::str::from_utf8(&bytes) {
-        Ok(text) => Ok(PyStr::new(&text.replace("\r\n", "\n").replace('\r', "\n"))),
+        Ok(text) => Ok(text.replace("\r\n", "\n").replace('\r', "\n")),
         Err(error) => {
             let (start, end, reason) =
                 agent_runtime_support::pyjson::utf8_error_parts(&bytes, &error);
@@ -196,7 +201,7 @@ pub fn read_json(path: &[u8]) -> Result<Option<PyValue>, Crash> {
     let Ok(text) = read_text(path) else {
         return Ok(None);
     };
-    match loads_text(&text) {
+    match loads(&text) {
         Ok(value) => Ok(Some(value)),
         Err(error @ LoadError::TooDeep { .. }) => Err(Crash::new(
             "RecursionError",
@@ -230,7 +235,7 @@ pub fn active_campaign_id(
     repo_root: Option<&[u8]>,
     module_root: &[u8],
     module_file: &[u8],
-) -> Result<PyStr, Crash> {
+) -> Result<String, Crash> {
     let base = campaigns_dir(repo_root, module_root);
     let pointer = join(&base, b"ACTIVE");
     let site = |frames: Vec<Frame>, class: &'static str, message: PyStr, detail: Detail| {
@@ -279,26 +284,27 @@ pub fn active_campaign_id(
                 ));
             }
         };
-        let name = text.strip();
-        if !name.code_points().is_empty() {
-            let bytes = match crate::pyprofile::fs_encode(&name) {
+        let name = text.trim_matches(|c: char| is_python_space(c.into()));
+        if !name.is_empty() {
+            let bytes = match crate::pyprofile::fs_encode(&PyStr::new(name)) {
                 Ok(bytes) => bytes,
-                Err(_) => return Ok(PyStr::new(BOOTSTRAP)),
+                Err(_) => return Ok(BOOTSTRAP.to_owned()),
             };
-            let directory = is_dir(&join(&base, &bytes)).map_err(|error| {
+            let path = join(&base, &bytes);
+            let directory = is_dir(&path).map_err(|error| {
                 site(
                     Vec::new(),
                     os_class(&error),
-                    os_error_text(&error, &join(&base, &bytes)),
-                    os_detail(&error, &join(&base, &bytes)),
+                    os_error_text(&error, &path),
+                    os_detail(&error, &path),
                 )
             })?;
             if directory {
-                return Ok(name);
+                return Ok(name.to_owned());
             }
         }
     }
-    Ok(PyStr::new(BOOTSTRAP))
+    Ok(BOOTSTRAP.to_owned())
 }
 
 /// The `OSError` subclass Python raises for the errno.
@@ -340,12 +346,12 @@ pub fn derive_path(
     let (module_root, module_file) = (site.root, site.file);
     let camp = match camp_id.filter(|id| !id.code_points().is_empty()) {
         Some(id) => id.clone(),
-        None => active_campaign_id(repo_root, module_root, module_file)?,
+        None => PyStr::new(&active_campaign_id(repo_root, module_root, module_file)?),
     };
     let camp_bytes = crate::pyprofile::fs_encode(&camp)
         .map_err(|failure| crate::topology::encode_crash(&camp, &failure))?;
     let base = join(&campaigns_dir(repo_root, module_root), &camp_bytes);
-    let refuse = |text: String| Derived::Refusal(PurgeGateRefusal(PyStr::new(&text)));
+    let refuse = |text: String| Derived::Refusal(PurgeGateRefusal(text));
     Ok(match kind {
         "root" => Derived::Path(base),
         "config" | "lockset" | "cell-status" => match cell.filter(|c| !c.is_empty()) {
@@ -458,7 +464,7 @@ pub fn derive_root_path(camp_id: &PyValue, site: ModuleSite<'_>) -> Result<PyStr
     let camp = if camp_id.is_truthy() {
         camp_id.clone()
     } else {
-        PyValue::Str(active_campaign_id(None, site.root, site.file)?)
+        PyValue::str(&active_campaign_id(None, site.root, site.file)?)
     };
     let PyValue::Str(name) = camp.peel() else {
         return Err(Crash::new(

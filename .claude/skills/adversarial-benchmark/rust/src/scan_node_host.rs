@@ -25,15 +25,14 @@ use std::time::{Duration, Instant};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::Agent;
 
-/// The plumbing variables the adapter/launcher add, hide or remove, with the carrier that holds the CALLER's value of each.
-const PLUMBING: [(&str, &str); 3] = [
-    ("SCAN_NODE_BRIDGE", "SCAN_NODE_CALLER_BRIDGE"),
+/// The plumbing variables the launcher adds or removes, with the carrier that holds the CALLER's value of each.
+const PLUMBING: [(&str, &str); 2] = [
     ("SCAN_NODE_OWNER_PATH", "SCAN_NODE_CALLER_OWNER_PATH"),
     ("SCAN_NODE_VALIDATE_ONLY", "SCAN_NODE_CALLER_VALIDATE_ONLY"),
 ];
 const CALLER_FLAG: &str = "SCAN_NODE_CALLER_ENV";
 
-/// A command the native probes start sees the environment of the CALLER of the program (what the original's child saw): when a launcher/adapter
+/// A command the native probes start sees the environment of the CALLER of the program (what the original's child saw): when a launcher
 /// start recorded the caller's values (`SCAN_NODE_CALLER_ENV`), each plumbing variable is first removed from the child and then restored from its
 /// carrier if the caller had it (an empty or explicit user value included), and the carriers never reach the child. A start without a
 /// transport (the executable run directly) has nothing to undo: the environment is inherited untouched.

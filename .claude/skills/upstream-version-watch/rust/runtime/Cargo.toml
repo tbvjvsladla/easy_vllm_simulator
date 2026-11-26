@@ -1,4 +1,5 @@
 [package]
+autobins = false
 name = "upstream-runtime"
 version = "0.1.0"
 edition = "2021"
@@ -193,10 +194,6 @@ path = "src/bin/inline_json.rs"
 [[bin]]
 name = "sub_runner"
 path = "src/bin/sub_runner.rs"
-
-[[bin]]
-name = "upstream_role_api"
-path = "src/bin/upstream_role_api.rs"
 
 # The two entry points that run the same library over an owned root and record the original collector's control record: checks only,
 # built with `--features fixture`.

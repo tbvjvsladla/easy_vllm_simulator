@@ -19,9 +19,12 @@ use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,
 };
-use role_contract::load::{load_yaml, LoadFailure};
+use agent_runtime_support::serde_json::Value as JsonValue;
+use role_contract::load::{load_yaml_path, LoadFailure};
 use role_contract::{evaluate_manifest, manifest_path_for, EVALUATE_FIELDS, SUB_WORKSPACE_SHARED, TOPOLOGIES};
-use std::os::unix::ffi::OsStringExt;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 pub const PROGRAM: &str = "node_role_contract.sh";
 
@@ -113,18 +116,23 @@ fn sorted_keys(value: &PyValue) -> PyValue {
     }
 }
 
-fn is_file(path: &PyStr) -> bool {
-    let Ok(bytes) = path.to_surrogateescape_bytes() else {
-        return false;
-    };
-    if bytes.contains(&0) {
-        return false;
+fn path_bytes(path: &PyStr) -> Result<Vec<u8>, Refusal> {
+    path.to_surrogateescape_bytes()
+        .map_err(|_| refusal("path_encoding", "the path cannot be encoded for the file system"))
+}
+
+fn load_doc(bytes: &[u8]) -> Result<Option<JsonValue>, LoadFailure> {
+    let path = OsStr::from_bytes(bytes);
+    if !Path::new(path).is_file() {
+        return Ok(None);
     }
-    std::fs::metadata(std::path::PathBuf::from(std::ffi::OsString::from_vec(
-        bytes,
-    )))
-    .map(|m| m.is_file())
-    .unwrap_or(false)
+    load_yaml_path(path).map(Some)
+}
+
+fn manifest_path(repo: &PyStr, topology: &OsStr) -> Result<PyStr, Refusal> {
+    let bytes = path_bytes(repo)?;
+    let path = manifest_path_for(Path::new(OsStr::from_bytes(&bytes)), topology);
+    Ok(PyStr::from_surrogateescape(path.as_os_str().as_bytes()))
 }
 
 /// `str(exc)` of a failure of `load_yaml`.
@@ -193,29 +201,22 @@ struct Evaluate {
 
 fn violation_line(host: &mut dyn Sink, violation: &role_contract::ContractViolation) {
     let mut text = PyStr::new(&format!("[node-role] VIOLATION {}: ", violation.code));
-    text.push_py(&violation.message);
+    text.push_str(&violation.message);
     eprint(host, &text);
 }
 
-fn field_value(result: &role_contract::Evaluation, field: &str) -> PyValue {
+fn field_value<'a>(result: &'a role_contract::Evaluation, field: &str) -> &'a JsonValue {
     if field == "topology" {
-        return result.topology().clone();
+        return result.topology();
     }
     let verdict = match field {
-        "sub_mode" => result.sub_mode().map(|v| v.to_value()),
-        "rank" => result.rank().map(|v| v.to_value()),
-        "identity_authority" => result.identity_authority().map(|v| v.to_value()),
-        "delivery_plane" => Some(result.delivery_plane().to_value()),
-        _ => Some(result.tool_plane().to_value()),
+        "sub_mode" => result.sub_mode(),
+        "rank" => result.rank(),
+        "identity_authority" => result.identity_authority(),
+        "delivery_plane" => Some(result.delivery_plane()),
+        _ => Some(result.tool_plane()),
     };
-    match verdict {
-        None => PyValue::str(""),
-        Some(PyValue::Dict(dict)) => match dict.get("value") {
-            None | Some(PyValue::None) => PyValue::str(""),
-            Some(value) => value.clone(),
-        },
-        Some(other) => other,
-    }
+    verdict.map(|v| &v.value).unwrap_or(&JsonValue::Null)
 }
 
 /// `evaluate --field sub_workspace_shared`: the manifest pair of the repo, value or `{"sub_workspace_shared": {"source", "value"}}`.
@@ -227,19 +228,16 @@ fn cmd_sub_workspace_shared(world: &mut RoleWorld<'_>, args: &Evaluate) -> Resul
         );
         return Ok(2);
     }
-    let mut docs: Vec<Option<PyValue>> = Vec::new();
-    for topology in TOPOLOGIES {
-        let path = manifest_path_for(&PyValue::Str(args.repo.clone()), &PyValue::str(topology))
-            .map_err(|e| refusal("manifest_path", e.message()))?;
-        docs.push(if is_file(&path) { load_yaml(&PyValue::Str(path)).ok() } else { None });
-    }
+    let docs = TOPOLOGIES.map(|topology| manifest_path(&args.repo, OsStr::new(topology))
+        .and_then(|path| path_bytes(&path))
+        .ok().and_then(|bytes| load_doc(&bytes).ok().flatten()));
     let verdict = role_contract::sub_workspace_shared(docs[0].as_ref(), docs[1].as_ref());
     if args.format.equals("value") {
-        print_to(world.host, &verdict.value.display_text());
+        print_to(world.host, &PyStr::new(verdict.value_text().unwrap_or_default()));
         return Ok(0);
     }
     let mut single = PyDict::new();
-    single.set(SUB_WORKSPACE_SHARED, verdict.to_value());
+    single.set(SUB_WORKSPACE_SHARED, PyValue::from(verdict.to_value()));
     let text = sorted_keys(&PyValue::Dict(single)).dumps_unicode().map_err(|error| {
         refusal("json_dump", format!("json.dumps would raise ({error:?}); its traceback was not captured"))
     })?;
@@ -263,18 +261,18 @@ fn cmd_evaluate(world: &mut RoleWorld<'_>, args: Evaluate) -> Result<i32, Refusa
                 );
                 return Ok(2);
             };
-            manifest_path_for(&PyValue::Str(args.repo.clone()), &PyValue::Str(topology))
-                .map_err(|e| refusal("manifest_path", e.message()))?
+            let topology = path_bytes(&topology)?;
+            manifest_path(&args.repo, OsStr::from_bytes(&topology))?
         }
     };
-    if !is_file(&path) {
-        let mut text = PyStr::new("[node-role] FAIL: manifest 부재: ");
-        text.push_py(&path);
-        eprint(world.host, &text);
-        return Ok(2);
-    }
-    let doc = match load_yaml(&PyValue::Str(path.clone())) {
-        Ok(doc) => doc,
+    let doc = match load_doc(&path_bytes(&path)?) {
+        Ok(Some(doc)) => doc,
+        Ok(None) => {
+            let mut text = PyStr::new("[node-role] FAIL: manifest 부재: ");
+            text.push_py(&path);
+            eprint(world.host, &text);
+            return Ok(2);
+        }
         Err(failure) => {
             let message = failure_text(failure)?;
             let mut text = PyStr::new("[node-role] FAIL: manifest 파싱 실패(");
@@ -285,9 +283,14 @@ fn cmd_evaluate(world: &mut RoleWorld<'_>, args: Evaluate) -> Result<i32, Refusa
             return Ok(2);
         }
     };
-    let topology = args.topology.clone().map_or(PyValue::None, PyValue::Str);
-    let result = evaluate_manifest(&doc, &topology, &PyValue::Str(args.role.clone()));
-    let mut dict = match result.to_value() {
+    let topology = JsonValue::from(args.topology.as_ref().and_then(PyStr::to_utf8));
+    let Some(role) = args.role.to_utf8() else {
+        eprint(world.host, &PyStr::new("[node-role] FAIL: --role 인자가 UTF-8 이 아니다."));
+        return Ok(2);
+    };
+    let result = evaluate_manifest(&doc, &topology, &JsonValue::from(role));
+    // Keep the established CLI JSON spelling and filesystem bytes at the stream boundary.
+    let mut dict = match PyValue::from(result.to_value()) {
         PyValue::Dict(dict) => dict,
         other => return Err(refusal("evaluation_shape", format!("{other:?}"))),
     };
@@ -310,7 +313,13 @@ fn cmd_evaluate(world: &mut RoleWorld<'_>, args: Evaluate) -> Result<i32, Refusa
                 violation_line(world.host, violation);
             }
         } else if args.format.equals("value") {
-            print_to(world.host, &field_value(&result, &name).display_text());
+            let value = field_value(&result, &name);
+            let text = if name != "topology" && value.is_null() {
+                PyStr::default()
+            } else {
+                PyValue::from(value).display_text()
+            };
+            print_to(world.host, &text);
         } else {
             let mut single = PyDict::new();
             let node = match full.peel() {
@@ -326,7 +335,7 @@ fn cmd_evaluate(world: &mut RoleWorld<'_>, args: Evaluate) -> Result<i32, Refusa
     }
     for note in result.notes() {
         let mut text = PyStr::new("[node-role] note: ");
-        text.push_py(note);
+        text.push_str(note);
         eprint(world.host, &text);
     }
     if !result.violations().is_empty() {

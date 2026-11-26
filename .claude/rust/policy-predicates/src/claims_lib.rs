@@ -82,7 +82,7 @@ pub fn predicate_BRANCH_CONSTITUTION_LAYERING_C2() -> R {
     let good = root.join("a.topology.md");
     write(&good, "# t\n\n**topology: multi** · layer\n")?;
     let (topo, why) = tp::read_layer_header(good.as_os_str().as_bytes());
-    req(topo == Some("multi") && why.equals("ok"), "정상 헤더를 읽지 못했다")?;
+    req(topo == Some("multi") && why == "ok", "정상 헤더를 읽지 못했다")?;
     let late = format!("{}**topology: multi**\n", "\n".repeat(tp::HEADER_WINDOW + 2));
     let cases: [(&str, &str, &str); 6] = [
         ("none", "# t\n선언 없음\n", "선언 부재"),

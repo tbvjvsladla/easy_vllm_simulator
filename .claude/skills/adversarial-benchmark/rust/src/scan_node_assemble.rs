@@ -12,12 +12,12 @@
 
 use crate::pystr::PyStr as BStr;
 use crate::scan_node_cli::World;
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::{json, serde_json::{self, json, Value}};
+use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::yaml::to_block_text;
-use role_contract::load::load_yaml_objects;
-use role_contract::manifest_gate::{evaluate_contract_value, EXIT_NO_FLAG};
+use role_contract::load::load_yaml_path;
+use role_contract::manifest_gate::{evaluate_manifest_value, EXIT_NO_FLAG};
+use std::ffi::OsStr;
 use role_contract::scan_node_probe as probe;
 use role_contract::sub_assembly::{apply_confirmation, assemble_sub_manifest, assembly_summary};
 
@@ -78,28 +78,16 @@ fn fail(io: &mut crate::cli::Streams<'_>, code: i32, message: &str) -> i32 {
     io.finish(code)
 }
 
-fn field(value: &PyValue, key: &str) -> PyValue {
-    match value.peel() {
-        PyValue::Dict(map) => map.get(key).cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    }
-}
-
-fn text_of(value: &PyValue) -> String {
-    value.display_text().to_utf8().unwrap_or_default()
-}
-
-fn write_manifest(path: &str, manifest: &PyValue) -> Result<(), String> {
-    let value = agent_runtime_support::serde_json::Value::try_from(manifest).map_err(|error| format!("manifest 를 YAML 로 쓸 수 없다: {error}"))?;
-    let body = to_block_text(&value);
+fn write_manifest(path: &str, manifest: &Value) -> Result<(), String> {
+    let body = to_block_text(manifest);
     if let Some(parent) = std::path::Path::new(path).parent() {
         std::fs::create_dir_all(parent).map_err(|error| format!("{path} 의 디렉터리를 만들 수 없다: {error}"))?;
     }
     std::fs::write(path, body).map_err(|error| format!("{path} 를 쓸 수 없다: {error}"))
 }
 
-fn load(path: &str) -> Result<PyValue, String> {
-    load_yaml_objects(&PyValue::str(path)).map_err(|_| format!("{path} 를 읽을 수 없다(YAML)"))
+fn load(path: &str) -> Result<Value, String> {
+    load_yaml_path(OsStr::new(path)).map_err(|_| format!("{path} 를 읽을 수 없다(YAML)"))
 }
 
 /// Runs one of the two modes; the caller has checked [`selects`].
@@ -115,27 +103,19 @@ pub fn run(arguments: &[BStr], io: &mut crate::cli::Streams<'_>, world: &World<'
     }
 }
 
-fn gate(manifest: &PyValue, topology: &PyValue) -> Result<(bool, i32, String), String> {
-    let verdict = evaluate_contract_value(manifest, topology).map_err(|_| "Flag 계약을 평가할 수 없다".to_string())?;
-    let reason = verdict.res.get("reason").map(text_of).unwrap_or_default();
+fn gate(manifest: &Value, topology: &str) -> Result<(bool, i32, String), String> {
+    let verdict = evaluate_manifest_value(manifest, &Value::from(topology)).map_err(|_| "Flag 계약을 평가할 수 없다".to_string())?;
+    let reason = verdict.reason().to_utf8().unwrap_or_default();
     Ok((verdict.flag(), verdict.exit_code(), reason))
 }
 
 /// A copy of the assembled manifest with `terraforming.confirmed_by: main` and a non-empty `confirmed_at`, used only to evaluate the
 /// rest of the Flag contract; the copy is never written.
-fn with_stand_in_confirmation(manifest: &PyValue) -> PyValue {
-    let mut out = match manifest.peel() {
-        PyValue::Dict(map) => map.clone(),
-        _ => PyDict::new(),
-    };
-    let mut terra = match field(manifest, "terraforming").peel() {
-        PyValue::Dict(map) => map.clone(),
-        _ => PyDict::new(),
-    };
-    terra.set("confirmed_by", PyValue::str("main"));
-    terra.set("confirmed_at", PyValue::str("stand-in"));
-    out.set("terraforming", PyValue::Dict(terra));
-    PyValue::Dict(out)
+fn with_stand_in_confirmation(manifest: &Value) -> Value {
+    let mut out = manifest.clone();
+    out["terraforming"]["confirmed_by"] = Value::from("main");
+    out["terraforming"]["confirmed_at"] = Value::from("stand-in");
+    out
 }
 
 fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'_>) -> i32 {
@@ -143,32 +123,28 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
         Ok(values) => values,
         Err(message) => return fail(io, EXIT_USAGE, &message),
     };
-    let topology_name = options.topology.clone().unwrap_or_else(|| text_of(&field(&values, "topology")));
+    let topology_name = options.topology.clone().unwrap_or_else(|| values["topology"].as_str().unwrap_or_default().to_owned());
     if topology_name != "single" && topology_name != "multi" {
         return fail(io, EXIT_USAGE, "값 파일에도 --topology 에도 single|multi 가 없다");
     }
-    let mut hw = match probe::collect_local_hw(world.host) {
-        PyValue::Dict(map) => map,
-        _ => PyDict::new(),
-    };
+    let mut hw = probe::collect_local_hw(world.host).report();
     match probe::scan_gpu_memory(world.host) {
-        Ok(PyValue::Dict(memory)) => {
-            for (key, value) in memory.iter() {
-                hw.insert(key.clone(), value.clone());
-            }
-        }
-        Ok(_) => {}
+        Ok(memory) => memory.add_to_report(&mut hw),
         Err(_) => return fail(io, EXIT_NOT_VALID, "GPU 메모리 측정 실패 — 서브 manifest 를 쓰지 않는다"),
     }
     let mut values = values;
-    if let PyValue::Dict(map) = &mut values {
-        map.set("topology", PyValue::str(&topology_name));
+    if let Some(map) = values.as_object_mut() {
+        map.insert("topology".into(), Value::from(topology_name.as_str()));
     }
-    let manifest = match assemble_sub_manifest(&values, &PyValue::Dict(hw), world.clock) {
+    let hw = match Value::try_from(&PyValue::Dict(hw)) {
+        Ok(hw) => hw,
+        Err(error) => return fail(io, EXIT_NOT_VALID, &format!("manifest 를 YAML 로 쓸 수 없다: {error}")),
+    };
+    let manifest = match assemble_sub_manifest(&values, &hw, world.clock) {
         Ok(manifest) => manifest,
         Err(_) => return fail(io, EXIT_NOT_VALID, "서브 manifest 조립 실패 — 값 파일 형식을 확인하라"),
     };
-    let (flag, code, reason) = match gate(&manifest, &PyValue::str(&topology_name)) {
+    let (flag, code, reason) = match gate(&manifest, &topology_name) {
         Ok(verdict) => verdict,
         Err(message) => return fail(io, EXIT_NOT_VALID, &message),
     };
@@ -178,7 +154,7 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
     }
     // The gate stops at the first missing confirmation, so it cannot see a missing field or a GPU-less manifest behind it. Run it on a
     // copy that carries a stand-in confirmation: that copy must be a ready Flag, or nothing is written over the existing manifest.
-    let (stand_in_flag, stand_in_code, stand_in_reason) = match gate(&with_stand_in_confirmation(&manifest), &PyValue::str(&topology_name)) {
+    let (stand_in_flag, stand_in_code, stand_in_reason) = match gate(&with_stand_in_confirmation(&manifest), &topology_name) {
         Ok(verdict) => verdict,
         Err(message) => return fail(io, EXIT_NOT_VALID, &message),
     };
@@ -189,12 +165,12 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
     if let Err(message) = write_manifest(&target, &manifest) {
         return fail(io, EXIT_REFUSED, &message);
     }
-    let mut report = PyDict::new();
-    report.set("assembly_summary", assembly_summary(&manifest));
-    report.set("written", PyValue::str(&target));
-    report.set("readiness", PyValue::Bool(false));
-    report.set("pending", PyValue::str("메인 감독 대조 확인(confirmed_by: main) 대기 — 확인 기록 적용 전에는 readiness 가 아니다"));
-    emit(io, &PyValue::Dict(report))
+    emit(io, &json!({
+        "assembly_summary": assembly_summary(&manifest),
+        "written": target,
+        "readiness": false,
+        "pending": "메인 감독 대조 확인(confirmed_by: main) 대기 — 확인 기록 적용 전에는 readiness 가 아니다",
+    }))
 }
 
 fn confirm(options: &Options, io: &mut crate::cli::Streams<'_>) -> i32 {
@@ -202,11 +178,11 @@ fn confirm(options: &Options, io: &mut crate::cli::Streams<'_>) -> i32 {
         Ok(raw) => raw,
         Err(error) => return fail(io, EXIT_USAGE, &format!("{} 를 읽을 수 없다: {error}", options.input)),
     };
-    let record = match pyjson::loads(&raw) {
+    let record = match serde_json::from_str::<Value>(&raw) {
         Ok(record) => record,
         Err(_) => return fail(io, EXIT_USAGE, "확인 기록이 JSON 이 아니다"),
     };
-    let topology_name = options.topology.clone().unwrap_or_else(|| text_of(&field(&record, "topology")));
+    let topology_name = options.topology.clone().unwrap_or_else(|| record["topology"].as_str().unwrap_or_default().to_owned());
     if topology_name != "single" && topology_name != "multi" {
         return fail(io, EXIT_USAGE, "확인 기록에도 --topology 에도 single|multi 가 없다");
     }
@@ -219,7 +195,7 @@ fn confirm(options: &Options, io: &mut crate::cli::Streams<'_>) -> i32 {
         Ok(confirmed) => confirmed,
         Err(mismatches) => return fail(io, EXIT_REFUSED, &format!("확인 기록을 적지 않는다 — {}", mismatches.join(" | "))),
     };
-    match gate(&confirmed, &PyValue::str(&topology_name)) {
+    match gate(&confirmed, &topology_name) {
         Ok((true, _, _)) => {}
         Ok((false, code, reason)) => return fail(io, EXIT_NOT_VALID, &format!("확인 뒤에도 Flag 계약을 통과하지 못한다 — exit {code}: {reason} — 아무것도 쓰지 않았다")),
         Err(message) => return fail(io, EXIT_NOT_VALID, &message),
@@ -227,20 +203,17 @@ fn confirm(options: &Options, io: &mut crate::cli::Streams<'_>) -> i32 {
     if let Err(message) = write_manifest(&target, &confirmed) {
         return fail(io, EXIT_REFUSED, &message);
     }
-    let mut report = PyDict::new();
-    report.set("assembly_summary", assembly_summary(&confirmed));
-    report.set("written", PyValue::str(&target));
-    report.set("readiness", PyValue::Bool(true));
-    emit(io, &PyValue::Dict(report))
+    emit(io, &json!({
+        "assembly_summary": assembly_summary(&confirmed),
+        "written": target,
+        "readiness": true,
+    }))
 }
 
-fn emit(io: &mut crate::cli::Streams<'_>, report: &PyValue) -> i32 {
-    let Ok(rendered) = report.dumps_pretty() else {
-        return fail(io, EXIT_NOT_VALID, "보고를 JSON 으로 쓸 수 없다");
-    };
-    let mut line: PyStr = rendered;
-    line.push_str("\n");
-    if let Err(failure) = io.write_plain(&BStr::new(&line.to_utf8().unwrap_or_default())) {
+fn emit(io: &mut crate::cli::Streams<'_>, report: &Value) -> i32 {
+    let mut rendered = json::pretty(report);
+    rendered.push('\n');
+    if let Err(failure) = io.write_plain(&BStr::new(&rendered)) {
         return crate::cli::print_failed(io, &failure, "");
     }
     io.finish(EXIT_OK)

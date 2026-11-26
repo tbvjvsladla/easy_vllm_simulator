@@ -5,13 +5,16 @@
 //! are here.
 
 use crate::scan_node::{
-    dict_of, none_if_absent, raise, shown, sorted_values, subscript, text, unsupported, Failure,
-    Raised, Res, NCCL_KEYS,
+    dict_of, none_if_absent, raise, sorted_values, subscript, text, unsupported, Failure, Raised,
+    Res, NCCL_KEYS,
 };
-use agent_runtime_support::pydyn::{iterate, Text};
+use crate::scan_node_probe::Interconnect;
+use agent_runtime_support::pydyn::iterate;
 use agent_runtime_support::pysort::py_eq;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pystr::{is_python_space, PyStr};
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Map, Value};
+use std::path::Path;
 
 /// The decoder's chunk: CPython's text layer decodes 8192 bytes at a time, so a decode error's `object`/positions are relative to that
 /// chunk. Files longer than one chunk with invalid text are reported as not modelled.
@@ -65,18 +68,9 @@ fn has_nul(path: &PyStr) -> bool {
     path.code_points().contains(&0)
 }
 
-/// `os.path.exists(path)`.
-fn path_exists(files: &dyn Files, path: &PyValue) -> Res<bool> {
-    let own = path_text(path, false)?;
-    if has_nul(&own) {
-        return Ok(false);
-    }
-    Ok(files.exists(&fs_bytes(&own)?))
-}
-
 /// The lines of a decoded text file (universal newlines) and the decode error that is raised only if the reader gets to the end.
 struct Lines {
-    lines: Vec<PyStr>,
+    lines: Vec<String>,
     deferred: Option<Raised>,
 }
 
@@ -107,24 +101,24 @@ fn unicode_decode_error(object: &[u8], start: usize, end: usize, reason: &str) -
     }
 }
 
-fn split_lines(valid: &str) -> Vec<PyStr> {
+fn split_lines(valid: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let mut current = String::new();
     let mut chars = valid.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\n' => lines.push(PyStr::new(&std::mem::take(&mut current))),
+            '\n' => lines.push(std::mem::take(&mut current)),
             '\r' => {
                 if chars.peek() == Some(&'\n') {
                     chars.next();
                 }
-                lines.push(PyStr::new(&std::mem::take(&mut current)));
+                lines.push(std::mem::take(&mut current));
             }
             other => current.push(other),
         }
     }
     if !current.is_empty() {
-        lines.push(PyStr::new(&current));
+        lines.push(current);
     }
     lines
 }
@@ -178,45 +172,6 @@ fn decode_lines(bytes: &[u8]) -> Res<Lines> {
     }
 }
 
-fn strip_quotes(value: &PyStr) -> PyStr {
-    let points = value.code_points();
-    let quote = u32::from(b'"');
-    let start = points
-        .iter()
-        .position(|&p| p != quote)
-        .unwrap_or(points.len());
-    let end = points
-        .iter()
-        .rposition(|&p| p != quote)
-        .map_or(start, |i| i + 1);
-    PyStr::from_code_points(points[start..end.max(start)].to_vec())
-}
-
-fn starts_with(text: &PyStr, prefix: &PyStr) -> bool {
-    text.code_points().starts_with(prefix.code_points())
-}
-
-/// `text.split(sep, 1)` as `(head, tail)` for a non-empty separator (`None` when the separator is absent).
-fn split_once_str(text: &PyStr, sep: &[u32]) -> Option<(PyStr, PyStr)> {
-    let points = text.code_points();
-    if sep.is_empty() || points.len() < sep.len() {
-        return None;
-    }
-    let at = (0..=points.len() - sep.len()).find(|&at| points[at..at + sep.len()] == *sep)?;
-    Some((
-        PyStr::from_code_points(points[..at].to_vec()),
-        PyStr::from_code_points(points[at + sep.len()..].to_vec()),
-    ))
-}
-
-fn split_once_at(text: &PyStr, sep: char) -> Option<(PyStr, PyStr)> {
-    split_once_str(text, &[u32::from(sep)])
-}
-
-fn head_before(text: &PyStr, sep: char) -> PyStr {
-    split_once_at(text, sep).map_or_else(|| text.clone(), |(head, _)| head)
-}
-
 /// The error text of `OSError(errno, strerror, filename)`: `[Errno N] strerror: 'filename'`.
 fn os_error(fault: &FileFault, filename: &PyStr) -> Raised {
     let message = format!(
@@ -238,55 +193,208 @@ fn os_error(fault: &FileFault, filename: &PyStr) -> Raised {
     }
 }
 
-/// `_parse_nccl_lines(path, sep)`: the three NCCL keys of a flat file (an unopenable file is an empty answer, as the original's `except OSError`).
-pub fn parse_nccl_lines(files: &dyn Files, path: &PyValue, sep: &PyValue) -> Res<PyDict> {
-    let Some(sep) = crate::scan_node::as_str(sep) else {
-        return Err(unsupported(
-            "`key + sep` with a non-string separator is not modelled",
-        ));
-    };
-    let own = path_text(path, true)?;
-    if has_nul(&own) {
+type NcclFields = Vec<(&'static str, String)>;
+
+fn read_nccl(files: &dyn Files, path: &[u8], sep: Option<&str>) -> Res<NcclFields> {
+    if path.contains(&0) {
         return Err(raise("ValueError", "embedded null byte"));
     }
-    let mut found = PyDict::new();
-    let bytes = match files.read(&fs_bytes(&own)?) {
-        Ok(bytes) => bytes,
-        Err(_) => return Ok(found),
+    let mut fields: NcclFields = Vec::new();
+    let Ok(bytes) = files.read(path) else {
+        return Ok(fields);
     };
     let decoded = decode_lines(&bytes)?;
-    for line in &decoded.lines {
-        let stripped = line.strip();
-        for key in NCCL_KEYS {
-            let mut prefix = PyStr::new(key);
-            prefix.push_py(sep);
-            if starts_with(&stripped, &prefix) {
-                let Some((_, rest)) = split_once_str(&stripped, sep.code_points()) else {
-                    continue;
-                };
-                let value = strip_quotes(&rest.strip()).strip();
-                let value = strip_quotes(&head_before(&value, '#').strip());
-                found.insert(PyStr::new(key), PyValue::Str(value));
+    if let Some(sep) = sep.filter(|sep| !sep.is_empty()) {
+        let prefixes = NCCL_KEYS.map(|key| (key, format!("{key}{sep}")));
+        let space = |ch: char| is_python_space(u32::from(ch));
+        for line in &decoded.lines {
+            let line = line.trim_matches(space);
+            for (key, prefix) in &prefixes {
+                if line.starts_with(prefix) {
+                    // Fixture separators can also occur inside the key.
+                    let (_, tail) = line.split_once(sep).expect("matched prefix");
+                    let value = tail
+                        .trim_matches(space)
+                        .trim_matches('"')
+                        .trim_matches(space);
+                    let value = value.split_once('#').map_or(value, |(head, _)| head);
+                    let value = value.trim_matches(space).trim_matches('"').to_owned();
+                    if let Some((_, previous)) = fields.iter_mut().find(|(name, _)| name == key) {
+                        *previous = value;
+                    } else {
+                        fields.push((key, value));
+                    }
+                }
             }
         }
     }
     if let Some(error) = decoded.deferred {
         return Err(Failure::Raised(error));
     }
-    Ok(found)
+    Ok(fields)
 }
 
-/// `_parse_compose_nccl(path)`: the NCCL keys of a compose file (`KEY: value`).
-pub fn parse_compose_nccl(files: &dyn Files, path: &PyValue) -> Res<PyDict> {
-    parse_nccl_lines(files, path, &text(":"))
+fn parse_nccl_path(files: &dyn Files, path: &PyStr, sep: &PyStr) -> Res<PyDict> {
+    if has_nul(path) {
+        return Err(raise("ValueError", "embedded null byte"));
+    }
+    let mut parsed = PyDict::new();
+    for (key, value) in read_nccl(files, &fs_bytes(path)?, sep.to_utf8().as_deref())? {
+        parsed.set(key, text(&value));
+    }
+    Ok(parsed)
 }
 
-/// `_parse_env_file_nccl(path)`: the NCCL keys of an env file (`KEY=value`).
-pub fn parse_env_file_nccl(files: &dyn Files, path: &PyValue) -> Res<PyDict> {
-    parse_nccl_lines(files, path, &text("="))
+/// Read the fixture's dynamic path and separator.
+pub fn parse_nccl_lines(files: &dyn Files, path: &PyValue, sep: &PyValue) -> Res<PyDict> {
+    let Some(sep) = crate::scan_node::as_str(sep) else {
+        return Err(unsupported(
+            "`key + sep` with a non-string separator is not modelled",
+        ));
+    };
+    parse_nccl_path(files, &path_text(path, true)?, sep)
 }
 
-/// `lstrip("=")`.
+struct DeployedNccl(Vec<(&'static str, String, &'static str)>);
+
+impl DeployedNccl {
+    fn merge(env: NcclFields, compose: NcclFields) -> Self {
+        let mut fields: Vec<_> = env
+            .into_iter()
+            .map(|(key, value)| (key, value, "env.interconnect"))
+            .collect();
+        for (key, value) in compose {
+            if let Some(entry) = fields.iter_mut().find(|entry| entry.0 == key) {
+                *entry = (key, value, "compose");
+            } else {
+                fields.push((key, value, "compose"));
+            }
+        }
+        Self(fields)
+    }
+
+    fn get(&self, key: &str) -> Option<(&str, &'static str)> {
+        self.0
+            .iter()
+            .find(|entry| entry.0 == key)
+            .map(|(_, value, source)| (value.as_str(), *source))
+    }
+
+    fn sources(&self) -> Map<String, Value> {
+        self.0
+            .iter()
+            .map(|&(key, _, source)| (key.to_owned(), Value::from(source)))
+            .collect()
+    }
+}
+
+fn deployed_hcas(raw: &str) -> Vec<&str> {
+    let mut hcas: Vec<_> = raw
+        .trim_start_matches('=')
+        .split(',')
+        .filter(|hca| !hca.is_empty())
+        .collect();
+    hcas.sort_unstable();
+    hcas
+}
+
+fn absent_reason(compose: &PyStr, env: Option<&PyStr>) -> PyStr {
+    let mut reason = PyStr::new("NCCL env 부재(compose+env.interconnect 둘 다): compose=");
+    reason.push_py(compose);
+    reason.push_str(" env=");
+    match env {
+        Some(path) => reason.push_py(path),
+        None => reason.push_str("(미지정)"),
+    }
+    reason
+}
+
+/// The missing reason can contain a surrogate-escaped filesystem name.
+pub enum NcclValidation {
+    Missing(PyStr),
+    Compared(Value),
+}
+
+impl NcclValidation {
+    pub fn into_report(self) -> PyValue {
+        match self {
+            Self::Missing(reason) => dict_of(vec![
+                ("checked", PyValue::Bool(false)),
+                ("reason", PyValue::Str(reason)),
+            ]),
+            Self::Compared(result) => PyValue::from(result),
+        }
+    }
+}
+
+/// NCCL comparison from observed interconnect facts and raw paths. Compose overrides env per key.
+pub fn validate_nccl(
+    ic: &Interconnect,
+    compose: &Path,
+    env: Option<&Path>,
+    files: &dyn Files,
+) -> Res<NcclValidation> {
+    let compose = compose.as_os_str().as_encoded_bytes();
+    let env = env
+        .map(|path| path.as_os_str().as_encoded_bytes())
+        .filter(|bytes| !bytes.is_empty());
+    let compose_fields = read_nccl(files, compose, Some(":"))?;
+    let env_fields = env
+        .map(|path| read_nccl(files, path, Some("=")))
+        .transpose()?
+        .unwrap_or_default();
+    let merged = DeployedNccl::merge(env_fields, compose_fields);
+    if merged.0.is_empty() {
+        let env = env.map(PyStr::from_surrogateescape);
+        return Ok(NcclValidation::Missing(absent_reason(
+            &PyStr::from_surrogateescape(compose),
+            env.as_ref(),
+        )));
+    }
+
+    let mut checks = Vec::new();
+    let mut all_match = true;
+    let mut check = |field: &str, scanned: Value, deployed: Value, source: &str, matched| {
+        all_match &= matched;
+        checks.push(json!({"field": field, "scanned": scanned, "deployed": deployed, "source": source, "match": matched}));
+    };
+    if let Some((raw, source)) = merged.get("NCCL_IB_HCA") {
+        let deployed = deployed_hcas(raw);
+        let mut scanned: Vec<_> = ic.hcas.iter().map(String::as_str).collect();
+        scanned.sort_unstable();
+        check(
+            "hca_devices",
+            json!(ic.hcas),
+            json!(deployed),
+            source,
+            scanned == deployed,
+        );
+    }
+    if let Some((deployed, source)) = merged.get("NCCL_IB_GID_INDEX") {
+        let scanned = ic.deployed_gid_text();
+        check(
+            "gid_index",
+            json!(scanned),
+            json!(deployed),
+            source,
+            scanned == deployed,
+        );
+    }
+    if let Some((deployed, source)) = merged.get("NCCL_SOCKET_IFNAME") {
+        let scanned = ic.socket_iface();
+        check(
+            "socket_iface",
+            json!(scanned),
+            json!(deployed),
+            source,
+            scanned == Some(deployed),
+        );
+    }
+    Ok(NcclValidation::Compared(json!({
+        "checked": true, "all_match": all_match, "sources": merged.sources(), "checks": checks,
+    })))
+}
+
 fn lstrip_equals(value: &PyStr) -> PyStr {
     let points = value.code_points();
     let start = points
@@ -307,12 +415,17 @@ pub fn cross_validate(
     env_interconnect_path: &PyValue,
     files: &dyn Files,
 ) -> Res<PyValue> {
-    let nccl = parse_compose_nccl(files, compose_path)?;
-    let env_nccl = if env_interconnect_path.is_truthy() {
-        parse_env_file_nccl(files, env_interconnect_path)?
-    } else {
-        PyDict::new()
-    };
+    let compose = path_text(compose_path, true)?;
+    let nccl = parse_nccl_path(files, &compose, &PyStr::new(":"))?;
+    let env = env_interconnect_path
+        .is_truthy()
+        .then(|| path_text(env_interconnect_path, true))
+        .transpose()?;
+    let env_nccl = env
+        .as_ref()
+        .map(|path| parse_nccl_path(files, path, &PyStr::new("=")))
+        .transpose()?
+        .unwrap_or_default();
     let mut merged = PyDict::new();
     let mut sources = PyDict::new();
     for (key, value) in env_nccl.iter() {
@@ -324,17 +437,7 @@ pub fn cross_validate(
         sources.insert(key.clone(), text("compose"));
     }
     if merged.is_empty() {
-        let env_shown = if env_interconnect_path.is_truthy() {
-            shown(env_interconnect_path)
-        } else {
-            PyStr::new("(미지정)")
-        };
-        let reason = Text::new()
-            .lit("NCCL env 부재(compose+env.interconnect 둘 다): compose=")
-            .val(compose_path)
-            .lit(" env=")
-            .str(&env_shown)
-            .done();
+        let reason = absent_reason(&compose, env.as_ref());
         return Ok(dict_of(vec![
             ("checked", PyValue::Bool(false)),
             ("reason", PyValue::Str(reason)),
@@ -416,22 +519,26 @@ pub fn read_manifest_line_of(files: &dyn Files, path: &PyValue, prefix: &PyValue
             "`line.startswith(prefix)` with a non-string prefix is not modelled",
         ));
     };
-    read_manifest_line(files, path, prefix)
+    read_manifest_value(files, path, prefix)
 }
 
-fn read_manifest_line(files: &dyn Files, path: &PyValue, prefix: &PyStr) -> Res<PyValue> {
-    if !path_exists(files, path)? {
-        return Ok(PyValue::None);
+fn read_manifest_line(
+    files: &dyn Files,
+    path: &PyStr,
+    prefix: Option<&str>,
+) -> Res<Option<String>> {
+    if has_nul(path) {
+        return Ok(None);
     }
-    let own = path_text(path, true)?;
-    if has_nul(&own) {
-        return Err(raise("ValueError", "embedded null byte"));
+    let path_bytes = fs_bytes(path)?;
+    if !files.exists(&path_bytes) {
+        return Ok(None);
     }
-    let bytes = match files.read(&fs_bytes(&own)?) {
+    let bytes = match files.read(&path_bytes) {
         Ok(bytes) => bytes,
         Err(fault) => {
-            let cause = os_error(&fault, &own);
-            let mut message = own.clone();
+            let cause = os_error(&fault, path);
+            let mut message = path.clone();
             message.push_str(": ");
             message.push_py(&cause.message);
             return Err(Failure::Raised(Raised {
@@ -444,24 +551,41 @@ fn read_manifest_line(files: &dyn Files, path: &PyValue, prefix: &PyStr) -> Res<
         }
     };
     let decoded = decode_lines(&bytes)?;
+    let space = |ch: char| is_python_space(u32::from(ch));
     for line in &decoded.lines {
-        let stripped = line.strip();
-        if starts_with(&stripped, prefix) {
-            let Some((_, after)) = split_once_at(&stripped, ':') else {
+        let stripped = line.trim_matches(space);
+        if prefix.is_some_and(|prefix| stripped.starts_with(prefix)) {
+            let Some((_, after)) = stripped.split_once(':') else {
                 continue;
             };
-            let value = strip_quotes(&head_before(&after, '#').strip());
-            return Ok(PyValue::Str(value));
+            let value = after.split_once('#').map_or(after, |(head, _)| head);
+            return Ok(Some(value.trim_matches(space).trim_matches('"').to_owned()));
         }
     }
     if let Some(error) = decoded.deferred {
         return Err(Failure::Raised(error));
     }
-    Ok(PyValue::None)
+    Ok(None)
 }
 
-/// `read_manifest_field(path, key)`: the top-level `key: value` of the manifest.
-pub fn read_manifest_field(files: &dyn Files, path: &PyValue, key: &PyValue) -> Res<PyValue> {
+/// Read the first matching top-level `key: value`. Paths retain their filesystem bytes.
+pub fn read_manifest_field(files: &dyn Files, path: &PyStr, key: &str) -> Res<Option<String>> {
+    read_manifest_line(files, path, Some(&format!("{key}:")))
+}
+
+/// Read the manifest's `topology:` value.
+pub fn read_manifest_topology(files: &dyn Files, path: &PyStr) -> Res<Option<String>> {
+    read_manifest_line(files, path, Some("topology:"))
+}
+
+fn read_manifest_value(files: &dyn Files, path: &PyValue, prefix: &PyStr) -> Res<PyValue> {
+    // A prefix containing a surrogate cannot match decoded UTF-8, but file errors still apply.
+    let found = read_manifest_line(files, &path_text(path, false)?, prefix.to_utf8().as_deref())?;
+    Ok(found.as_deref().map_or(PyValue::None, text))
+}
+
+/// Replay the typed fixture's key and path validation before reading the manifest.
+pub fn read_manifest_field_value(files: &dyn Files, path: &PyValue, key: &PyValue) -> Res<PyValue> {
     let prefix = match key.peel() {
         PyValue::Str(own) => {
             let mut joined = own.clone();
@@ -487,10 +611,11 @@ pub fn read_manifest_field(files: &dyn Files, path: &PyValue, key: &PyValue) -> 
             ))
         }
     };
-    read_manifest_line(files, path, &prefix)
+    read_manifest_value(files, path, &prefix)
 }
 
-/// `read_manifest_topology(path)`: the manifest's `topology:` value.
-pub fn read_manifest_topology(files: &dyn Files, path: &PyValue) -> Res<PyValue> {
-    read_manifest_line(files, path, &PyStr::new("topology:"))
+/// Replay the typed fixture's path validation before reading the topology.
+pub fn read_manifest_topology_value(files: &dyn Files, path: &PyValue) -> Res<PyValue> {
+    let found = read_manifest_topology(files, &path_text(path, false)?)?;
+    Ok(found.as_deref().map_or(PyValue::None, text))
 }

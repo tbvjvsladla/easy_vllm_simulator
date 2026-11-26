@@ -10,12 +10,13 @@
 
 use crate::agent_control::{load_schema, schema_violations};
 use crate::relay::core::task_report_schema;
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use agent_runtime_support::serde_json::Value;
+use agent_runtime_support::json;
+use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::{self, Map, Value};
 use agent_runtime_support::yaml;
-use role_contract::load::load_yaml_objects;
+use role_contract::load::load_yaml_path;
 use role_contract::sub_assembly::verify_report;
+use std::ffi::OsStr;
 
 pub const VERIFY_FLAG: &str = "--verify-sub-assembly";
 /// The values file name inside `output/<topology>/` of the sub.
@@ -33,27 +34,26 @@ const VALUE_KEYS: [&str; 10] = [
     "nodes",
 ];
 
-fn load_manifest(path: &str) -> Result<PyValue, String> {
-    load_yaml_objects(&PyValue::str(path)).map_err(|_| format!("{path} 를 읽을 수 없다(YAML)"))
+fn load_manifest(path: &str) -> Result<Value, String> {
+    load_yaml_path(OsStr::new(path)).map_err(|_| format!("{path} 를 읽을 수 없다(YAML)"))
 }
 
 /// The values file text for `topology` from the main manifest at `manifest_path`.
 pub fn values_file_text(manifest_path: &str, topology: &str) -> Result<String, String> {
     let main = load_manifest(manifest_path)?;
-    let PyValue::Dict(map) = main.peel() else {
+    let Some(map) = main.as_object() else {
         return Err(format!("{manifest_path} 가 매핑이 아니다"));
     };
-    let mut out = PyDict::new();
+    let mut out = Map::new();
     for key in VALUE_KEYS {
         if let Some(value) = map.get(key) {
-            out.set(key, value.clone());
+            out.insert(key.into(), value.clone());
         }
     }
-    out.set("topology", PyValue::str(topology));
-    let value = Value::try_from(&PyValue::Dict(out)).map_err(|error| format!("값 파일을 YAML 로 쓸 수 없다: {error}"))?;
+    out.insert("topology".into(), Value::from(topology));
     Ok(format!(
         "# 메인이 설치 때 배달하는 메인 값 파일 — 서브가 자기 manifest 를 조립할 때 읽는다(scan_node --assemble-sub-manifest). 비밀값 없음.\n{}",
-        yaml::to_block_text(&value)
+        yaml::to_block_text(&Value::Object(out))
     ))
 }
 
@@ -62,16 +62,9 @@ pub fn selects(argv: &[String]) -> bool {
     argv.first().is_some_and(|word| word == VERIFY_FLAG)
 }
 
-fn read_json(path: &str) -> Result<PyValue, String> {
+fn read_json(path: &str) -> Result<Value, String> {
     let raw = std::fs::read_to_string(path).map_err(|error| format!("{path} 를 읽을 수 없다: {error}"))?;
-    pyjson::loads(&raw).map_err(|_| format!("{path} 가 JSON 이 아니다"))
-}
-
-fn field(value: &PyValue, key: &str) -> PyValue {
-    match value.peel() {
-        PyValue::Dict(map) => map.get(key).cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    }
+    serde_json::from_str(&raw).map_err(|_| format!("{path} 가 JSON 이 아니다"))
 }
 
 const USAGE: &str = "usage: render_sub_env.sh --verify-sub-assembly <relay attempt file as stored: campaigns/<camp-id>/relay/<context_id>.reports/attempt-NN.json (its `report` follows task-report.schema.json with a top-level assembly_summary)> --manifest <main manifest.yaml> --peer-facts <scan_node peer envelope.json> --confirmed-at <UTC text> [--out <record.json>]";
@@ -109,7 +102,7 @@ pub fn verify_main(argv: &[String]) -> i32 {
         eprintln!("[verify-sub-assembly] --manifest·--peer-facts·--confirmed-at 가 필요하다 — {USAGE}");
         return 2;
     };
-    let inputs = (|| -> Result<(PyValue, PyValue, PyValue), String> {
+    let inputs = (|| -> Result<(Value, Value, Value), String> {
         Ok((read_json(&report_path)?, load_manifest(&manifest)?, read_json(&peer)?))
     })();
     let (report, main_manifest, peer_facts) = match inputs {
@@ -119,9 +112,8 @@ pub fn verify_main(argv: &[String]) -> i32 {
             return 2;
         }
     };
-    let stored = report;
-    let report = field(&stored, "report");
-    if !matches!(report.peel(), PyValue::Dict(_)) {
+    let report = &report["report"];
+    if !report.is_object() {
         eprintln!("[verify-sub-assembly] 입력에 'report' 객체가 없다 — relay 가 저장한 attempt 파일(campaigns/<camp-id>/relay/<context_id>.reports/attempt-NN.json)을 그대로 넣어라. 확인하지 않는다");
         return 3;
     }
@@ -132,7 +124,7 @@ pub fn verify_main(argv: &[String]) -> i32 {
             return 2;
         }
     };
-    let violations = schema_violations(&report, &schema, "$");
+    let violations = schema_violations(&PyValue::from(report), &schema, "$");
     if !violations.is_empty() {
         for line in &violations {
             eprintln!("[verify-sub-assembly] 리포트가 task-report 스키마에 맞지 않는다 — {line}");
@@ -140,18 +132,14 @@ pub fn verify_main(argv: &[String]) -> i32 {
         eprintln!("[verify-sub-assembly] 확인하지 않는다 — relay 리포트 그대로를 넣어라(손으로 뽑은 파일 ✗)");
         return 3;
     }
-    let summary = field(&report, "assembly_summary");
-    if !matches!(summary.peel(), PyValue::Dict(_)) {
+    let summary = &report["assembly_summary"];
+    if !summary.is_object() {
         eprintln!("[verify-sub-assembly] 리포트에 assembly_summary 가 없다 — 서브 자기조립 위임의 리포트가 아니다. 확인하지 않는다");
         return 3;
     }
-    match verify_report(&summary, &main_manifest, &peer_facts, &at) {
+    match verify_report(summary, &main_manifest, &peer_facts, &at) {
         Ok(record) => {
-            let Ok(text) = record.dumps_pretty() else {
-                eprintln!("[verify-sub-assembly] 확인 기록을 JSON 으로 쓸 수 없다");
-                return 3;
-            };
-            let text = format!("{}\n", text.to_utf8().unwrap_or_default());
+            let text = format!("{}\n", json::pretty(&record));
             match out {
                 Some(path) => {
                     if let Err(error) = std::fs::write(&path, &text) {

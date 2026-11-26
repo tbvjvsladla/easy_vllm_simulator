@@ -1,4 +1,5 @@
 [package]
+autobins = false
 name = "sweep-stop"
 version = "0.1.0"
 edition = "2021"
@@ -184,10 +185,6 @@ name = "topology_parity"
 path = "src/bin/topology_parity.rs"
 
 [[bin]]
-name = "topology_parity_api"
-path = "src/bin/topology_parity_api.rs"
-
-[[bin]]
 name = "resolve_topology"
 path = "src/bin/resolve_topology.rs"
 
@@ -287,10 +284,6 @@ path = "checks/scan_node_boundary_cases.rs"
 [[test]]
 name = "scan_node_assemble_cases"
 path = "checks/scan_node_assemble_cases.rs"
-
-[[test]]
-name = "scan_node_identity_cases"
-path = "checks/scan_node_identity_cases.rs"
 
 [[test]]
 name = "oracle_cases"
@@ -655,10 +648,6 @@ name = "topology_parity_native"
 path = "checks/topology_parity_native.rs"
 
 [[test]]
-name = "topology_parity_api_native"
-path = "checks/topology_parity_api_native.rs"
-
-[[test]]
 name = "bench_shell_original_cases"
 path = "checks/bench_shell_original_cases.rs"
 
@@ -677,10 +666,6 @@ path = "checks/campaign_validator_cases.rs"
 [[test]]
 name = "manifest_contract_cli"
 path = "checks/manifest_contract_cli.rs"
-
-[[test]]
-name = "manifest_contract_api_cases"
-path = "checks/manifest_contract_api_cases.rs"
 
 [[test]]
 name = "manifest_contract_shell"

@@ -47,13 +47,10 @@ fn the_active_pointer_names_an_existing_directory_else_bootstrap() {
     let root = scratch("active");
     let module = b"/m/campaign_init.py".as_slice();
     let id = |repo: &Path| {
-        active_campaign_id(Some(&bytes(repo)), &bytes(repo), module)
-            .expect("active")
-            .to_utf8()
-            .expect("text")
+        active_campaign_id(Some(&bytes(repo)), &bytes(repo), module).expect("active")
     };
     assert_eq!(id(&root), BOOTSTRAP);
-    put(&root, "campaigns/ACTIVE", b"camp-x\r\n");
+    put(&root, "campaigns/ACTIVE", "\u{1c}\u{85}camp-x\r\n".as_bytes());
     assert_eq!(id(&root), BOOTSTRAP, "named directory is missing");
     std::fs::create_dir_all(root.join("campaigns/camp-x")).expect("dir");
     assert_eq!(
@@ -100,6 +97,10 @@ fn the_declaration_is_json_and_only_an_object_counts() {
     );
     let decl = read_declaration(&base).expect("declaration");
     assert!(decl.get("control_variables").is_some());
+    assert_eq!(
+        decl.get("n").expect("integer").repr(),
+        "123456789012345678901234567890"
+    );
     for body in [
         &b"[1,2]"[..],
         b"topology: multi\n",
@@ -114,6 +115,31 @@ fn the_declaration_is_json_and_only_an_object_counts() {
     }
     std::fs::remove_file(root.join("campaign.yaml")).expect("remove");
     assert!(read_declaration(&base).expect("declaration").is_empty());
+}
+
+#[test]
+fn the_native_report_preserves_json_and_names_the_exact_legacy_value_it_cannot_carry() {
+    use agent_runtime_support::serde_json::Value;
+    use role_contract::topology::Predicate;
+
+    let root = scratch("report_value");
+    let repo = bytes(&root);
+    put(&root, role_contract::campaign::LAUNCHER_REL, b"");
+    put(&root, "campaigns/ACTIVE", b"camp-x\n");
+    let declaration = "campaigns/camp-x/campaign.yaml";
+    put(&root, declaration, br#"{"control_variables":{"topology":"single"}}"#);
+    let report = Predicate.report(&repo, Some("single")).unwrap().into_value().unwrap();
+    let legacy = evaluate(&repo, Some("single")).unwrap();
+    assert_eq!(report, Value::try_from(&legacy).unwrap());
+
+    let number = "123456789012345678901234567890";
+    let body = format!(r#"{{"control_variables":{{"topology":"single"}},"nodes":[{{"node_id":{number}}}]}}"#);
+    put(&root, declaration, body.as_bytes());
+    let legacy = evaluate(&repo, Some("single")).unwrap();
+    assert!(legacy.repr().contains(number));
+    let error = Predicate.report(&repo, Some("single")).unwrap().into_value().unwrap_err();
+    assert_eq!(error.path, "$.legs.campaign.nodes[0][0]");
+    assert_eq!(error, Value::try_from(&legacy).unwrap_err());
 }
 
 #[test]
@@ -177,14 +203,14 @@ fn derive_path_follows_the_original_kinds_and_refusals() {
         panic!("refusal")
     };
     assert_eq!(
-        refusal.0.to_utf8().expect("text"),
+        refusal.0,
         "--derive config 는 --cell 이 필요하다(셀 없는 셀 입력은 없다)"
     );
     let Derived::Refusal(refusal) = path("bogus", None, None, None) else {
         panic!("refusal")
     };
     assert_eq!(
-        refusal.0.to_utf8().expect("text"),
+        refusal.0,
         "알 수 없는 파생 종류: 'bogus'"
     );
 }
@@ -194,8 +220,7 @@ fn the_header_window_the_closed_form_and_the_decoding_chunk() {
     let root = scratch("header");
     let read = |body: &[u8]| {
         let path = put(&root, "x.topology.md", body);
-        let (value, why) = read_layer_header(&path);
-        (value, why.to_utf8().expect("text"))
+        read_layer_header(&path)
     };
     assert_eq!(
         read(b"# t\n\n**topology: multi** \xc2\xb7 layer\n").0,
@@ -249,7 +274,7 @@ fn a_missing_file_and_a_directory_are_read_failures_with_the_oserror_text() {
     let (value, why) = read_layer_header(&missing);
     assert_eq!(value, None);
     assert_eq!(
-        why.to_utf8().expect("text"),
+        why,
         format!(
             "읽기 실패: [Errno 2] No such file or directory: '{}'",
             root.join("nope.topology.md").display()
@@ -257,10 +282,7 @@ fn a_missing_file_and_a_directory_are_read_failures_with_the_oserror_text() {
     );
     std::fs::create_dir_all(root.join("dir.topology.md")).expect("dir");
     let (_, why) = read_layer_header(&bytes(&root.join("dir.topology.md")));
-    assert!(why
-        .to_utf8()
-        .expect("text")
-        .contains("[Errno 21] Is a directory"));
+    assert!(why.contains("[Errno 21] Is a directory"));
 }
 
 // ---- text profile, git decode, realpath (H2 repair) ---------------------------------------------------------------

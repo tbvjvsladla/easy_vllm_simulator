@@ -5,19 +5,14 @@
 //! * Command-line rows run as native **processes** of the built `turn_budget` (stdout, stderr and the first exit status compared
 //!   byte for byte). Covered stream shapes: separate pipes and stdout on `/dev/full` (status 120). Not set up here (golden bytes
 //!   are carried for the later gate): merged pipe (C16), pseudo-terminal (C17), closed descriptor 1 (C38).
-//! * API rows run through the private bridge of the same binary (`TURN_BUDGET_BRIDGE`), so the typed transport (hexadecimal
-//!   integers, bool before int, path-likes) is part of what is checked; the answer's class, `str()` and value are compared. The
-//!   three rows whose answer is Python's own signature binding (`TypeError` for a missing/extra argument) are not business and are
-//!   counted as such. The exception `args`/attributes are rebuilt by the Python adapter and are not asserted here.
 //!
 //! Source-written; compile and run are part of the later build window.
 
 #[path = "common.rs"]
 mod common;
 
-use common::{data_path, dict, hex_decode, list, load_json_file, same, text_of};
+use common::{data_path, dict, hex_decode, list, load_json_file, text_of};
 use std::fs;
-use std::io::Write;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -104,10 +99,6 @@ fn golden() -> PyDict {
         PyValue::Dict(data) => data,
         other => panic!("the golden file is not an object: {}", other.repr()),
     }
-}
-
-fn is_root() -> bool {
-    rustix::process::geteuid().is_root()
 }
 
 #[test]
@@ -259,146 +250,6 @@ fn dev_full_available() -> bool {
 }
 
 /// `cwd`: the process working directory of the row when it is not the layout root (R49S38 reads a relative path from the fixtures root).
-fn bridge(world: &World, layout: &str, request: &str, cwd: Option<&Path>) -> PyValue {
-    let root = world.layouts.join(layout);
-    let mut child = Command::new(BIN)
-        .env_clear()
-        .env("LC_ALL", "C.UTF-8")
-        .env("LANG", "C.UTF-8")
-        .env("TURN_BUDGET_BRIDGE", "1")
-        .env("TURN_BUDGET_OWNER_PATH", root.join(OWNER_REL))
-        .current_dir(cwd.unwrap_or(&root))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn bridge");
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(request.as_bytes())
-        .expect("request");
-    let output = child.wait_with_output().expect("wait");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "bridge failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    sweep_stop::pyjson::loads_text(&sweep_stop::pystr::PyStr::from_surrogateescape(
-        output.stdout.trim_ascii(),
-    ))
-    .expect("the answer is JSON")
-}
-
-#[test]
-fn api_rows_match_the_saved_original_answers_through_the_bridge() {
-    let data = golden();
-    let world = materialize(&data, "api");
-    let rows = list(data.get("api").expect("api rows").clone());
-    assert_eq!(rows.len(), 100, "the capture has 100 API rows");
-    let (mut compared, mut signature_rows, mut skipped, mut failures) =
-        (0usize, 0usize, Vec::new(), Vec::new());
-    let fix = world.fix.to_str().expect("utf-8 temp path").to_string();
-    let fix_hex: String = fix.bytes().map(|b| format!("{b:02x}")).collect();
-    for row in &rows {
-        let row = dict(row);
-        let id = text_of(row.get("id"));
-        if matches!(row.get("python_signature"), Some(PyValue::Bool(true))) {
-            signature_rows += 1;
-            continue;
-        }
-        if id == "R49S33" && is_root() {
-            skipped.push(format!("{id} (mode 000 is readable by root)"));
-            continue;
-        }
-        let layout = text_of(row.get("layout"));
-        let root = world.layouts.join(&layout);
-        let default_schema = root.join(SCHEMA_REL).to_str().expect("utf-8").to_string();
-        let mut request = match row.get("request").expect("request").clone() {
-            PyValue::Dict(request) => request,
-            other => panic!("{id}: request is not an object: {}", other.repr()),
-        };
-        let path_word = |text: &str| {
-            let mut word = PyDict::new();
-            word.set("t", PyValue::str("str"));
-            word.set("v", PyValue::str(text));
-            PyValue::Dict(word)
-        };
-        if matches!(request.get("path"), Some(PyValue::None)) {
-            request.set("path", path_word(&default_schema));
-        }
-        if text_of(request.get("op")) == "declare" {
-            request.set("default_schema", path_word(&default_schema));
-        }
-        request.set("protocol", PyValue::str("turn-budget-bridge/1"));
-        let text = PyValue::Dict(request)
-            .dumps_ascii()
-            .expect("the request is JSON")
-            .replace("$R49_FIXTURES", &fix)
-            .replace("@FIXHEX@", &fix_hex);
-        let answer = bridge(
-            &world,
-            &layout,
-            &text,
-            (id == "R49S38").then_some(world.fix.as_path()),
-        );
-        let answer = dict(&answer);
-        let expect = dict(row.get("expect").expect("expect"));
-        match text_of(expect.get("status")).as_str() {
-            "returned" => {
-                let ok = text_of(answer.get("status")) == "returned"
-                    && same(
-                        answer.get("value").expect("value"),
-                        expect.get("value").expect("value"),
-                    );
-                if !ok {
-                    failures.push(format!(
-                        "{id}: wanted the value {}, got {}",
-                        expect.get("value").expect("v").repr(),
-                        PyValue::Dict(answer.clone()).repr()
-                    ));
-                }
-            }
-            _ => {
-                let exc = answer.get("exc").map(dict);
-                let want_message = String::from_utf8_lossy(&untoken(
-                    text_of(expect.get("message")).as_bytes(),
-                    &root,
-                    &world.fix,
-                ))
-                .into_owned();
-                let ok = text_of(answer.get("status")) == "raised"
-                    && exc.is_some_and(|e| {
-                        text_of(e.get("cls")) == text_of(expect.get("cls"))
-                            && text_of(e.get("message")) == want_message
-                    });
-                if !ok {
-                    failures.push(format!(
-                        "{id}: wanted {}: {want_message}, got {}",
-                        text_of(expect.get("cls")),
-                        PyValue::Dict(answer.clone()).repr()
-                    ));
-                }
-            }
-        }
-        compared += 1;
-    }
-    let _ = fs::remove_dir_all(world.layouts.parent().expect("base"));
-    assert!(
-        failures.is_empty(),
-        "{} of {compared} rows differ:\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
-    assert_eq!(compared + signature_rows + skipped.len(), 100);
-    assert_eq!(
-        signature_rows, 3,
-        "three rows are Python's own signature errors"
-    );
-}
-
 #[test]
 fn a_run_without_its_owner_identity_fails_visibly_and_runs_nothing_else() {
     let output = Command::new(BIN)
@@ -551,33 +402,5 @@ fn contract_fixes_codec_module_facts_and_route_events() {
         text_of(start.get("owner_path")),
         root.join(OWNER_REL).to_str().expect("utf-8")
     );
-    // the private bridge records its calls the same way; a raised answer travels with transport exit 0
-    let observer = world.layouts.parent().expect("base").join("bridge.jsonl");
-    let mut child = Command::new(BIN)
-        .env_clear()
-        .env("LC_ALL", "C.UTF-8")
-        .env("TURN_BUDGET_BRIDGE", "1")
-        .env("TURN_BUDGET_ROUTE_OBSERVER", &observer)
-        .env("TURN_BUDGET_OWNER_PATH", root.join(OWNER_REL))
-        .current_dir(&root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn bridge");
-    let request = r#"{"protocol":"turn-budget-bridge/1","op":"declare","max_turns":{"t":"none"},"timeout_seconds":{"t":"none"},"source":{"t":"str","v":"s"},"caps":{"t":"dict","v":[[{"t":"str","v":"max_turns"},{"t":"int","hex":"+64"}],[{"t":"str","v":"timeout_seconds"},{"t":"int","hex":"+e10"}]]},"unit":{"t":"str","v":"native_turns"},"default_schema":{"t":"str","v":"/nonexistent"}}"#;
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(request.as_bytes())
-        .expect("request");
-    let output = child.wait_with_output().expect("wait");
-    assert_eq!(output.status.code(), Some(0));
-    let events = fs::read_to_string(&observer).expect("bridge observer");
-    let ends: Vec<&str> = events.lines().collect();
-    assert_eq!(ends.len(), 2);
-    assert!(ends[0].contains("\"event\": \"start\"") || ends[0].contains("\"event\":\"start\""));
-    assert!(ends[1].contains("raised:SystemExit"), "{}", ends[1]);
     let _ = fs::remove_dir_all(world.layouts.parent().expect("base"));
 }

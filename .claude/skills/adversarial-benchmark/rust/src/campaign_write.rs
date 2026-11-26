@@ -3237,11 +3237,11 @@ fn op_emit_slice(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                 topology.repr()
             ));
         }
-        use agent_runtime_support::pyvalue::PyValue as ContractValue;
+        use agent_runtime_support::serde_json::Value as ContractValue;
         let topology_name = text_of(&topology).unwrap_or_default();
-        let verdict = role_contract::sub_self_publishes(&ContractValue::str(&topology_name), &ContractValue::None)
+        let verdict = role_contract::sub_self_publishes(&ContractValue::from(topology_name), &ContractValue::Null)
             .map_err(|_| Stop::Fallback)?;
-        if matches!(verdict.value.peel(), ContractValue::Bool(true)) {
+        if verdict.value.as_bool() == Some(true) {
             carried = own_targets.clone();
         }
     }

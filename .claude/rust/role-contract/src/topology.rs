@@ -10,10 +10,12 @@
 //! function, source line and caret range of each frame). Native code runs no Python and has no Python stack: the frames
 //! are source metadata, and a site whose frames were not observed says so ([`Where::Opaque`]).
 
-use crate::campaign::{self, is_file, os_class, os_error_text, ReadFailure};
+use crate::campaign::{self, is_file, os_class, os_error_message, os_error_text, ReadFailure};
 use agent_runtime_support::pyjson::utf8_error_text;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pystr::{is_python_space, PyStr};
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Map, Value};
+use agent_runtime_support::value_bridge::BridgeError;
 use agent_runtime_support::yaml;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -548,9 +550,13 @@ fn git(
     call_line: u32,
     call_code: &'static str,
     call_expr: &'static str,
-) -> Result<Option<PyStr>, Crash> {
+) -> Result<Option<String>, Crash> {
     match git_run(repo, args) {
-        GitRun::Ok(bytes) => Ok(Some(PyStr::new(&translate_newlines(&bytes)).strip())),
+        GitRun::Ok(bytes) => Ok(Some(
+            translate_newlines(&bytes)
+                .trim_matches(|c: char| is_python_space(c.into()))
+                .to_owned(),
+        )),
         GitRun::None => Ok(None),
         GitRun::Undecodable {
             failure,
@@ -733,27 +739,26 @@ fn declared_topology(line: &str) -> Option<&'static str> {
 }
 
 /// `read_layer_header(path)`: `(topology or None, reason)`.
-pub fn read_layer_header(path: &[u8]) -> (Option<&'static str>, PyStr) {
-    let failure = |text: PyStr| {
-        let mut why = PyStr::new("읽기 실패: ");
-        why.push_py(&text);
-        (None, why)
-    };
+pub fn read_layer_header(path: &[u8]) -> (Option<&'static str>, String) {
+    let failure = |text: String| (None, format!("읽기 실패: {text}"));
     let file = match std::fs::File::open(Path::new(std::ffi::OsStr::from_bytes(path))) {
         Ok(file) => {
             if file.metadata().map(|m| m.is_dir()).unwrap_or(false) {
-                return failure(os_error_text(&std::io::Error::from_raw_os_error(21), path));
+                return failure(os_error_message(
+                    &std::io::Error::from_raw_os_error(21),
+                    path,
+                ));
             }
             file
         }
-        Err(error) => return failure(os_error_text(&error, path)),
+        Err(error) => return failure(os_error_message(&error, path)),
     };
     // the window is read lazily: no more than the chunks the first ten lines need are read
     let mut reader = LineReader::new(Box::new(file));
     let mut hits: Vec<&'static str> = Vec::new();
     for _ in 0..HEADER_WINDOW {
         match reader.readline() {
-            Err(message) => return failure(PyStr::new(&message)),
+            Err(message) => return failure(message),
             Ok(line) if line.is_empty() => break,
             Ok(line) => {
                 if let Some(topology) = declared_topology(&line) {
@@ -763,11 +768,11 @@ pub fn read_layer_header(path: &[u8]) -> (Option<&'static str>, PyStr) {
         }
     }
     match hits.len() {
-        0 => (None, PyStr::new(&format!("머리 {HEADER_WINDOW}줄 안에 자기선언 헤더가 없다 (`**topology: single|multi**` 로 시작하는 줄이 있어야 한다)"))),
-        1 => (Some(hits[0]), PyStr::new("ok")),
+        0 => (None, format!("머리 {HEADER_WINDOW}줄 안에 자기선언 헤더가 없다 (`**topology: single|multi**` 로 시작하는 줄이 있어야 한다)")),
+        1 => (Some(hits[0]), "ok".to_owned()),
         n => {
             let list: Vec<String> = hits.iter().map(|h| format!("'{h}'")).collect();
-            (None, PyStr::new(&format!("자기선언 헤더가 {n}개다 -- 어느 것이 선언인지 모른다: [{}]", list.join(", "))))
+            (None, format!("자기선언 헤더가 {n}개다 -- 어느 것이 선언인지 모른다: [{}]", list.join(", ")))
         }
     }
 }
@@ -812,34 +817,19 @@ fn truthy_or(value: Option<&PyValue>, default: PyValue) -> PyValue {
     }
 }
 
-fn reason(reasons: &mut Vec<PyStr>, text: String) {
-    reasons.push(PyStr::new(&text));
-}
-
 fn repr_of(value: &PyValue) -> String {
     value.repr()
 }
 
-fn repr_opt(text: &Option<PyStr>) -> String {
-    text.as_ref().map_or("None".to_string(), |t| t.repr())
-}
-
-fn dict_get(value: &PyValue, key: &str) -> Option<PyValue> {
-    match value.peel() {
-        PyValue::Dict(dict) => dict.get(key).cloned(),
-        _ => None,
-    }
-}
-
 fn manifest_leg(
     root: &[u8],
-    mtopo: Option<&PyStr>,
-    leg3: &mut PyDict,
-    reasons: &mut Vec<PyStr>,
+    mtopo: &str,
+    leg3: &mut Value,
+    reasons: &mut Vec<String>,
 ) -> Result<(), Crash> {
-    let Some(mtopo) = mtopo else { return Ok(()) };
+    let text = PyStr::new(mtopo);
     let topo_bytes =
-        crate::pyprofile::fs_encode(mtopo).map_err(|failure| encode_crash(mtopo, &failure))?;
+        crate::pyprofile::fs_encode(&text).map_err(|failure| encode_crash(&text, &failure))?;
     let mpath = campaign::join(
         &campaign::join(&campaign::join(root, b"output"), &topo_bytes),
         b"manifest.yaml",
@@ -853,86 +843,74 @@ fn manifest_leg(
         .with_detail(campaign::os_detail(&error, &mpath))
     })?;
     if !present {
-        put(leg3, "status", s("absent"));
-        put(leg3, "detail", s("manifest 가 없다 -- 비추적 산출물이라 미테라포밍 클론·워크트리에는 없는 것이 정상이다. **존재**는 policy:TERRAFORM_FLAG_GATE 가 요구하고, 이 술어는 **일치**만 본다"));
+        leg3["status"] = json!("absent");
+        leg3["detail"] = json!("manifest 가 없다 -- 비추적 산출물이라 미테라포밍 클론·워크트리에는 없는 것이 정상이다. **존재**는 policy:TERRAFORM_FLAG_GATE 가 요구하고, 이 술어는 **일치**만 본다");
         return Ok(());
     }
-    let loaded: Result<PyValue, PyStr> =
+    let loaded: Result<Value, String> =
         match std::fs::File::open(Path::new(std::ffi::OsStr::from_bytes(&mpath))) {
-            Err(error) => Err(os_error_text(&error, &mpath)),
+            Err(error) => Err(os_error_message(&error, &mpath)),
             Ok(file) => {
                 if file.metadata().map(|m| m.is_dir()).unwrap_or(false) {
-                    Err(os_error_text(
+                    Err(os_error_message(
                         &std::io::Error::from_raw_os_error(21),
                         &mpath,
                     ))
                 } else {
                     let mut bytes = Vec::new();
                     match std::io::Read::read_to_end(&mut &file, &mut bytes) {
-                        Err(error) => Err(os_error_text(&error, &mpath)),
-                        Ok(_) => {
-                            yaml::from_slice(&bytes)
-                                .map(|value| PyValue::from(&value))
-                                .map_err(|e| PyStr::new(&e.to_string()))
-                        }
+                        Err(error) => Err(os_error_message(&error, &mpath)),
+                        Ok(_) => yaml::from_slice(&bytes).map_err(|error| error.to_string()),
                     }
                 }
             }
         };
-    let man = match loaded {
+    let manifest = match loaded {
         Err(message) => {
-            put(leg3, "status", s("red"));
-            let mut text = PyStr::new(&format!(
-                "MANIFEST_UNREADABLE: output/{}/manifest.yaml 파싱 실패: ",
-                mtopo.to_utf8().unwrap_or_default()
+            leg3["status"] = json!("red");
+            reasons.push(format!(
+                "MANIFEST_UNREADABLE: output/{mtopo}/manifest.yaml 파싱 실패: {message}"
             ));
-            text.push_py(&message);
-            reasons.push(text);
-            None
+            return Ok(());
         }
-        // `yaml.safe_load(fh) or {}`
-        Ok(value) => Some(if value.is_truthy() {
-            value
-        } else {
-            PyValue::Dict(PyDict::new())
-        }),
+        Ok(value) if crate::truthy(&value) => value,
+        Ok(_) => Value::Object(Map::new()),
     };
-    if let Some(man) = man {
-        if let PyValue::Dict(dict) = man.peel() {
-            let value = dict.get("topology").cloned().unwrap_or(PyValue::None);
-            let terra = truthy_or(dict.get("terraforming"), PyValue::Dict(PyDict::new()));
-            let PyValue::Dict(terra_dict) = terra.peel() else {
+    if let Value::Object(mut manifest) = manifest {
+        let value = manifest.shift_remove("topology").unwrap_or(Value::Null);
+        let terra = manifest
+            .get("terraforming")
+            .filter(|value| crate::truthy(value));
+        let terra = match terra {
+            Some(Value::Object(fields)) => Some(fields),
+            Some(other) => {
                 return Err(attribute_error(
-                    &terra,
+                    &PyValue::from(other),
                     245,
                     "leg3[\"terraforming_complete\"] = bool(terra.get(\"complete\"))",
                     "terra.get",
-                ));
-            };
-            put(leg3, "value", value.clone());
-            put(
-                leg3,
-                "terraforming_complete",
-                PyValue::Bool(terra_dict.get("complete").is_some_and(PyValue::is_truthy)),
-            );
-            put(
-                leg3,
-                "branch_verified",
-                PyValue::Bool(
-                    terra_dict
-                        .get("branch_verified")
-                        .is_some_and(PyValue::is_truthy),
-                ),
-            );
-            let same = matches!(value.peel(), PyValue::Str(text) if text == mtopo);
-            if !same {
-                put(leg3, "status", s("red"));
-                reason(reasons, format!(
-                    "MANIFEST_MISMATCH: output/{0}/manifest.yaml#topology={1} 인데 통로는 {2} 다 -- manifest 가 권위이므로 통로 선택이 틀렸거나 manifest 가 오염됐다",
-                    mtopo.to_utf8().unwrap_or_default(), repr_of(&value), mtopo.repr()
-                ));
+                ))
             }
+            None => None,
+        };
+        for (key, field) in [
+            ("terraforming_complete", "complete"),
+            ("branch_verified", "branch_verified"),
+        ] {
+            leg3[key] = Value::Bool(
+                terra
+                    .and_then(|fields| fields.get(field))
+                    .is_some_and(crate::truthy),
+            );
         }
+        if value.as_str() != Some(mtopo) {
+            leg3["status"] = json!("red");
+            reasons.push(format!(
+                "MANIFEST_MISMATCH: output/{mtopo}/manifest.yaml#topology={} 인데 통로는 {} 다 -- manifest 가 권위이므로 통로 선택이 틀렸거나 manifest 가 오염됐다",
+                PyValue::from(&value).repr(), text.repr()
+            ));
+        }
+        leg3["value"] = value;
     }
     Ok(())
 }
@@ -964,7 +942,7 @@ fn campaign_leg(
     topology: Option<&str>,
     expect: Option<&str>,
     leg4: &mut PyDict,
-    reasons: &mut Vec<PyStr>,
+    reasons: &mut Vec<String>,
 ) -> Result<(), Crash> {
     let module = campaign::join(root, campaign::MODULE_REL.as_bytes());
     // The campaign component is present when its program is: the original `campaign_init.py` (whose bytes must be the
@@ -998,28 +976,19 @@ fn campaign_leg(
         put(leg4, "detail", s("campaign_init.py 를 적재하지 못했다 -- ACTIVE 해소 규약의 단일 권위가 없으면 이 다리는 판정하지 않는다"));
         return Ok(());
     }
-    let camp_id =
-        campaign::active_campaign_id(Some(root), root, &module).map_err(|mut crash| {
-            crash.site = match crash.site {
-                Where::Campaign { module, frames } => Where::Campaign { module, frames },
-                other => other,
-            };
-            crash
-        })?;
-    put(leg4, "campaign_id", PyValue::Str(camp_id.clone()));
-    if camp_id.equals(campaign::BOOTSTRAP) {
+    let camp_id = campaign::active_campaign_id(Some(root), root, &module)?;
+    put(leg4, "campaign_id", s(&camp_id));
+    if camp_id == campaign::BOOTSTRAP {
         put(leg4, "status", s("not-applicable"));
         put(leg4, "detail", s("활성 캠페인이 없다(ACTIVE=_bootstrap) -- 캠페인 밖 평시 작업에서는 정상이다. 이번 판정은 이 다리를 빼고 이뤄졌다"));
         return Ok(());
     }
-    let camp_bytes = crate::pyprofile::fs_encode(&camp_id)
-        .map_err(|failure| encode_crash(&camp_id, &failure))?;
+    let camp_text = PyStr::new(&camp_id);
+    let camp_bytes = crate::pyprofile::fs_encode(&camp_text)
+        .map_err(|failure| encode_crash(&camp_text, &failure))?;
     let base = campaign::join(&campaign::join(root, b"campaigns"), &camp_bytes);
-    let decl = PyValue::Dict(campaign::read_declaration(&base)?);
-    let cvs = truthy_or(
-        dict_get(&decl, "control_variables").as_ref(),
-        PyValue::Dict(PyDict::new()),
-    );
+    let decl = campaign::read_declaration(&base)?;
+    let cvs = truthy_or(decl.get("control_variables"), PyValue::Dict(PyDict::new()));
     let PyValue::Dict(cv_dict) = cvs.peel() else {
         return Err(attribute_error(
             &cvs,
@@ -1029,7 +998,7 @@ fn campaign_leg(
         ));
     };
     let cv = cv_dict.get("topology").cloned().unwrap_or(PyValue::None);
-    let nodes_value = truthy_or(dict_get(&decl, "nodes").as_ref(), PyValue::List(Vec::new()));
+    let nodes_value = truthy_or(decl.get("nodes"), PyValue::List(Vec::new()));
     let items = iterate(&nodes_value).map_err(|bad| {
         crash_eval("TypeError", format!("'{}' object is not iterable", bad.type_name()), 271,
             "nodes = [[n.get(\"node_id\"), n.get(\"topology\")] for n in (decl.get(\"nodes\") or [])]", "(decl.get(\"nodes\") or [])")
@@ -1058,14 +1027,14 @@ fn campaign_leg(
     let target = topology.or(expect);
     let cv_is_topology =
         matches!(cv.peel(), PyValue::Str(text) if TOPOLOGIES.iter().any(|t| text.equals(t)));
-    let camp_text = camp_id.to_utf8().unwrap_or_default();
+    let camp_text = &camp_id;
     if !cv_is_topology {
         put(leg4, "status", s("red"));
-        reason(reasons, format!("CAMPAIGN_TOPOLOGY_UNDECLARED: {camp_text} 의 control_variables.topology={} -- 선언이 비면 실행자가 저장소 기본값으로 되돌아간다", repr_of(&cv)));
+        reasons.push(format!("CAMPAIGN_TOPOLOGY_UNDECLARED: {camp_text} 의 control_variables.topology={} -- 선언이 비면 실행자가 저장소 기본값으로 되돌아간다", repr_of(&cv)));
     } else if let Some(target) = target {
         if !matches!(cv.peel(), PyValue::Str(text) if text.equals(target)) {
             put(leg4, "status", s("red"));
-            reason(reasons, format!("CAMPAIGN_MISMATCH: 활성 캠페인 {camp_text} 는 topology={} 로 선언됐는데 체크아웃은 {} 통로다 -- 이 조합이 2026-09-11 사고의 형태다", repr_of(&cv), PyStr::new(target).repr()));
+            reasons.push(format!("CAMPAIGN_MISMATCH: 활성 캠페인 {camp_text} 는 topology={} 로 선언됐는데 체크아웃은 {} 통로다 -- 이 조합이 2026-09-11 사고의 형태다", repr_of(&cv), PyStr::new(target).repr()));
         }
     }
     let bad: Vec<&(PyValue, PyValue)> = nodes
@@ -1078,13 +1047,10 @@ fn campaign_leg(
             .iter()
             .map(|(a, b)| format!("[{}, {}]", repr_of(a), repr_of(b)))
             .collect();
-        reason(
-            reasons,
-            format!(
-                "CAMPAIGN_NODE_MISMATCH: 노드 선언이 캠페인 통제변인과 어긋난다: [{}]",
-                shown.join(", ")
-            ),
-        );
+        reasons.push(format!(
+            "CAMPAIGN_NODE_MISMATCH: 노드 선언이 캠페인 통제변인과 어긋난다: [{}]",
+            shown.join(", ")
+        ));
     }
     Ok(())
 }
@@ -1094,18 +1060,48 @@ fn campaign_leg(
 #[derive(Default)]
 pub struct Predicate;
 
-/// `evaluate(repo, expect=)`: the verdict document (read only).
+/// The verdict envelope, with the exact campaign declaration values used by the CLI.
+pub struct Report {
+    document: Value,
+    campaign: PyValue,
+}
+
+impl Report {
+    pub fn into_value(mut self) -> Result<Value, BridgeError> {
+        self.document["legs"]["campaign"] =
+            Value::try_from(&self.campaign).map_err(|mut error| {
+                error.path.insert_str(1, ".legs.campaign");
+                error
+            })?;
+        Ok(self.document)
+    }
+
+    fn into_cli_value(self) -> PyValue {
+        let PyValue::Dict(mut report) = PyValue::from(self.document) else {
+            unreachable!("the report is an object");
+        };
+        let Some(PyValue::Dict(legs)) = report.get_mut("legs") else {
+            unreachable!("the report contains a legs object");
+        };
+        legs.set("campaign", self.campaign);
+        PyValue::Dict(report)
+    }
+}
+
+/// `evaluate(repo, expect=)`: the lossless CLI verdict document (read only).
 pub fn evaluate(repo: &[u8], expect: Option<&str>) -> Result<PyValue, Crash> {
     Predicate.evaluate(repo, expect)
 }
 
 impl Predicate {
     pub fn evaluate(&self, repo: &[u8], expect: Option<&str>) -> Result<PyValue, Crash> {
-        let root = resolve_checked(repo)?;
-        let mut legs = PyDict::new();
-        let mut reasons: Vec<PyStr> = Vec::new();
+        self.report(repo, expect).map(Report::into_cli_value)
+    }
 
-        // leg 1: branch
+    pub fn report(&self, repo: &[u8], expect: Option<&str>) -> Result<Report, Crash> {
+        let root = resolve_checked(repo)?;
+        let mut reasons = Vec::new();
+
         let first = git(
             &root,
             &["symbolic-ref", "--quiet", "--short", "HEAD"],
@@ -1113,8 +1109,8 @@ impl Predicate {
             "branch = (_git(root, \"symbolic-ref\", \"--quiet\", \"--short\", \"HEAD\")",
             "_git(root, \"symbolic-ref\", \"--quiet\", \"--short\", \"HEAD\")",
         )?;
-        let branch = match first.filter(|b| !b.code_points().is_empty()) {
-            Some(b) => Some(b),
+        let branch = match first.filter(|name| !name.is_empty()) {
+            Some(name) => Some(name),
             None => git(
                 &root,
                 &["rev-parse", "--abbrev-ref", "HEAD"],
@@ -1123,228 +1119,145 @@ impl Predicate {
                 "_git(root, \"rev-parse\", \"--abbrev-ref\", \"HEAD\")",
             )?,
         };
-        let branch = branch.filter(|b| !b.code_points().is_empty()).or(None);
-        let topology: Option<&'static str> = branch.as_ref().and_then(|b| {
-            if b.equals("single-node") {
-                Some("single")
-            } else if b.equals("multi-node") {
-                Some("multi")
-            } else {
-                None
-            }
+        let branch = branch.as_deref().filter(|name| !name.is_empty());
+        let topology = match branch {
+            Some("single-node") => Some("single"),
+            Some("multi-node") => Some("multi"),
+            _ => None,
+        };
+        let branch_leg = json!({
+            "value": topology,
+            "raw": branch,
+            "source": "git symbolic-ref --short HEAD (fallback: rev-parse --abbrev-ref)",
+            "status": if topology.is_some() { "ok" } else { "red" },
         });
-        let mut leg1 = PyDict::new();
-        put(&mut leg1, "value", topology.map_or(PyValue::None, s));
-        put(
-            &mut leg1,
-            "raw",
-            branch.clone().map_or(PyValue::None, PyValue::Str),
-        );
-        put(
-            &mut leg1,
-            "source",
-            s("git symbolic-ref --short HEAD (fallback: rev-parse --abbrev-ref)"),
-        );
-        put(
-            &mut leg1,
-            "status",
-            s(if topology.is_some() { "ok" } else { "red" }),
-        );
-        put(&mut legs, "branch", PyValue::Dict(leg1));
         if topology.is_none() {
-            reason(&mut reasons, format!("BRANCH_UNKNOWN: 브랜치 {} 에서 토폴로지 통로를 고를 수 없다 -- `single-node`/`multi-node` 중 하나를 체크아웃하거나 호출부가 --expect 를 명시해야 한다 (unknown 을 single 로 삼던 침묵 기본값은 폐지됐다)", repr_opt(&branch)));
+            let shown = branch.map_or_else(|| "None".to_owned(), |name| PyStr::new(name).repr());
+            reasons.push(format!("BRANCH_UNKNOWN: 브랜치 {shown} 에서 토폴로지 통로를 고를 수 없다 -- `single-node`/`multi-node` 중 하나를 체크아웃하거나 호출부가 --expect 를 명시해야 한다 (unknown 을 single 로 삼던 침묵 기본값은 폐지됐다)"));
         }
 
-        // leg 2: layer headers
         let found = layer_files(&root)?;
-        let mut headers: Vec<(String, Option<&'static str>, PyStr)> = Vec::new();
-        for path in &found {
-            let (value, why) = read_layer_header(path);
-            let rel = String::from_utf8_lossy(&path[root.len().min(path.len())..])
-                .trim_start_matches('/')
-                .to_string();
-            headers.push((rel, value, why));
-        }
-        let mut declared: Vec<&'static str> = headers.iter().filter_map(|(_, v, _)| *v).collect();
-        declared.sort_unstable();
-        declared.dedup();
+        let mut declared = Vec::new();
+        let mut files = Vec::new();
         let mut layer_status = "ok";
-        let mut layer = PyDict::new();
-        put(
-            &mut layer,
-            "value",
-            if declared.len() == 1 {
-                s(declared[0])
-            } else {
-                PyValue::None
-            },
-        );
-        put(
-            &mut layer,
-            "files",
-            PyValue::List(
-                headers
-                    .iter()
-                    .map(|(path, value, why)| {
-                        let mut d = PyDict::new();
-                        put(&mut d, "path", s(path));
-                        put(&mut d, "topology", value.map_or(PyValue::None, s));
-                        put(&mut d, "detail", PyValue::Str(why.clone()));
-                        PyValue::Dict(d)
-                    })
-                    .collect(),
-            ),
-        );
-        put(&mut layer, "count", PyValue::int(found.len() as i64));
-        put(
-            &mut layer,
-            "source",
-            s(&format!("git ls-files -- {LAYER_PATHSPEC} (본문 자기선언)")),
-        );
         if found.is_empty() {
             layer_status = "red";
-            reason(&mut reasons, format!("LAYER_ABSENT: 특화헌법 파일이 0개다 -- 추적 트리에 `{LAYER_PATHSPEC}` 가 하나도 없으면 이 체크아웃은 어느 토폴로지의 헌법을 읽고 있는지 스스로 말하지 못한다"));
-        } else {
-            for (path, value, why) in &headers {
-                match value {
-                    None => {
+            reasons.push(format!("LAYER_ABSENT: 특화헌법 파일이 0개다 -- 추적 트리에 `{LAYER_PATHSPEC}` 가 하나도 없으면 이 체크아웃은 어느 토폴로지의 헌법을 읽고 있는지 스스로 말하지 못한다"));
+        }
+        for path in &found {
+            let (value, why) = read_layer_header(path);
+            let rel = String::from_utf8_lossy(&path[root.len().min(path.len())..]);
+            let rel = rel.trim_start_matches('/');
+            match value {
+                None => {
+                    layer_status = "red";
+                    reasons.push(format!("LAYER_HEADER_MALFORMED: {rel} -- {why}"));
+                }
+                Some(declared_topology) => {
+                    declared.push(declared_topology);
+                    if let Some(branch_topology) = topology.filter(|t| *t != declared_topology) {
                         layer_status = "red";
-                        let mut text = PyStr::new(&format!("LAYER_HEADER_MALFORMED: {path} -- "));
-                        text.push_py(why);
-                        reasons.push(text);
-                    }
-                    Some(declared_topology) => {
-                        if let Some(branch_topology) = topology {
-                            if *declared_topology != branch_topology {
-                                layer_status = "red";
-                                reason(&mut reasons, format!("LAYER_HEADER_MISMATCH: {path} 는 topology={declared_topology} 를 선언하는데 체크아웃 브랜치는 {}({branch_topology}) 다 -- 반대 브랜치의 특화 파일이 흘러들어왔다", branch.as_ref().map(|b| b.to_utf8().unwrap_or_default()).unwrap_or_default()));
-                            }
-                        }
+                        let branch = branch.unwrap_or_default();
+                        reasons.push(format!("LAYER_HEADER_MISMATCH: {rel} 는 topology={declared_topology} 를 선언하는데 체크아웃 브랜치는 {branch}({branch_topology}) 다 -- 반대 브랜치의 특화 파일이 흘러들어왔다"));
                     }
                 }
             }
-            if declared.len() > 1 {
-                layer_status = "red";
-                let list: Vec<String> = declared.iter().map(|d| format!("'{d}'")).collect();
-                reason(&mut reasons, format!("LAYER_HEADER_SPLIT: 한 체크아웃에 서로 다른 topology 선언이 섞여 있다: [{}]", list.join(", ")));
-            }
+            files.push(json!({"path": rel, "topology": value, "detail": why}));
         }
-        put(&mut layer, "status", s(layer_status));
-        put(&mut legs, "layer", PyValue::Dict(layer));
+        declared.sort_unstable();
+        declared.dedup();
+        if declared.len() > 1 {
+            layer_status = "red";
+            let list: Vec<String> = declared.iter().map(|name| format!("'{name}'")).collect();
+            reasons.push(format!(
+                "LAYER_HEADER_SPLIT: 한 체크아웃에 서로 다른 topology 선언이 섞여 있다: [{}]",
+                list.join(", ")
+            ));
+        }
+        let layer_leg = json!({
+            "value": match declared.as_slice() { [only] => Some(*only), _ => None },
+            "files": files,
+            "count": found.len(),
+            "source": format!("git ls-files -- {LAYER_PATHSPEC} (본문 자기선언)"),
+            "status": layer_status,
+        });
 
-        // leg 3: manifest
-        let mtopo: Option<PyStr> = topology.map(PyStr::new).or_else(|| expect.map(PyStr::new));
-        let mut leg3 = PyDict::new();
-        put(&mut leg3, "source", s("output/<t>/manifest.yaml"));
-        put(&mut leg3, "status", s("ok"));
-        put(&mut leg3, "value", PyValue::None);
-        put(
-            &mut leg3,
-            "path",
-            mtopo.as_ref().map_or(PyValue::None, |m| {
-                s(&format!(
-                    "output/{}/manifest.yaml",
-                    m.to_utf8().unwrap_or_default()
-                ))
-            }),
-        );
-        if mtopo.is_none() {
-            put(&mut leg3, "status", s("skipped"));
-            put(
-                &mut leg3,
-                "detail",
-                s("통로가 정해지지 않아 읽을 manifest 가 없다(다리 1 RED 에 종속)"),
-            );
+        let manifest_topology = topology.or(expect);
+        let mut manifest = json!({
+            "source": "output/<t>/manifest.yaml",
+            "status": "ok",
+            "value": null,
+            "path": manifest_topology.map(|name| format!("output/{name}/manifest.yaml")),
+        });
+        if let Some(name) = manifest_topology {
+            manifest_leg(&root, name, &mut manifest, &mut reasons)?;
         } else {
-            manifest_leg(&root, mtopo.as_ref(), &mut leg3, &mut reasons)?;
+            manifest["status"] = json!("skipped");
+            manifest["detail"] =
+                json!("통로가 정해지지 않아 읽을 manifest 가 없다(다리 1 RED 에 종속)");
         }
-        put(&mut legs, "manifest", PyValue::Dict(leg3));
 
-        // leg 4: campaign
-        let mut leg4 = PyDict::new();
-        put(&mut leg4, "source", s("campaigns/<ACTIVE>/campaign.yaml"));
-        put(&mut leg4, "status", s("ok"));
-        put(&mut leg4, "value", PyValue::None);
-        campaign_leg(&root, topology, expect, &mut leg4, &mut reasons)?;
-        put(&mut legs, "campaign", PyValue::Dict(leg4));
+        let mut campaign = PyDict::new();
+        put(
+            &mut campaign,
+            "source",
+            s("campaigns/<ACTIVE>/campaign.yaml"),
+        );
+        put(&mut campaign, "status", s("ok"));
+        put(&mut campaign, "value", PyValue::None);
+        campaign_leg(&root, topology, expect, &mut campaign, &mut reasons)?;
 
-        // caller expectation
         if let Some(expect) = expect {
             if !TOPOLOGIES.contains(&expect) {
-                reason(
-                    &mut reasons,
-                    format!(
-                        "EXPECT_INVALID: --expect {} 는 single|multi 가 아니다",
-                        PyStr::new(expect).repr()
-                    ),
-                );
-            } else if let Some(t) = topology {
-                if expect != t {
-                    reason(
-                        &mut reasons,
-                        format!(
-                            "EXPECT_MISMATCH: 호출부는 {} 를 기대하는데 체크아웃 통로는 {} 다",
-                            PyStr::new(expect).repr(),
-                            PyStr::new(t).repr()
-                        ),
-                    );
-                }
+                reasons.push(format!(
+                    "EXPECT_INVALID: --expect {} 는 single|multi 가 아니다",
+                    PyStr::new(expect).repr()
+                ));
+            } else if let Some(actual) = topology.filter(|actual| *actual != expect) {
+                reasons.push(format!(
+                    "EXPECT_MISMATCH: 호출부는 {} 를 기대하는데 체크아웃 통로는 {} 다",
+                    PyStr::new(expect).repr(),
+                    PyStr::new(actual).repr()
+                ));
             }
         }
 
-        let mut judged: Vec<String> = Vec::new();
-        if let Some(entries) = Some(&legs) {
-            for (name, leg) in entries.iter() {
-                let status = dict_get(leg, "status");
-                let skip = matches!(status.as_ref().map(PyValue::peel), Some(PyValue::Str(t)) if t.equals("skipped") || t.equals("absent") || t.equals("not-applicable"));
-                if !skip {
-                    judged.push(name.to_utf8().unwrap_or_default());
-                }
-            }
-        }
-        judged.sort();
-        let verdict = if reasons.is_empty() { "PASS" } else { "FAIL" };
-        let mut out = PyDict::new();
-        put(&mut out, "schema_version", PyValue::int(1));
-        put(&mut out, "predicate", s("topology_parity"));
-        put(&mut out, "policy", s("BRANCH_CONSTITUTION_LAYERING.C5"));
-        put(&mut out, "verdict", s(verdict));
-        put(&mut out, "topology", topology.map_or(PyValue::None, s));
-        put(&mut out, "legs_checked", PyValue::int(judged.len() as i64));
-        put(
-            &mut out,
-            "legs_judged",
-            PyValue::List(judged.iter().map(|j| s(j)).collect()),
-        );
-        put(&mut out, "legs", PyValue::Dict(legs));
-        put(
-            &mut out,
-            "reason_codes",
-            PyValue::List(
-                reasons
-                    .iter()
-                    .map(|r| {
-                        let text = r.to_utf8().unwrap_or_default();
-                        s(text.split(':').next().unwrap_or(""))
-                    })
-                    .collect(),
-            ),
-        );
-        put(
-            &mut out,
-            "reasons",
-            PyValue::List(reasons.iter().map(|r| PyValue::Str(r.clone())).collect()),
-        );
-        put(
-            &mut out,
-            "remediation",
-            if reasons.is_empty() {
-                PyValue::None
-            } else {
-                s("자동 교정하지 않는다 -- 체크아웃 전환인지 선언 수정인지는 사람이 정한다. 고친 뒤 이 술어를 다시 돌려라.")
-            },
-        );
-        Ok(PyValue::Dict(out))
+        let campaign_status = campaign.get("status").and_then(|value| match value {
+            PyValue::Str(status) => status.to_utf8(),
+            _ => None,
+        });
+        let judged: Vec<&str> = [
+            ("branch", branch_leg["status"].as_str()),
+            ("campaign", campaign_status.as_deref()),
+            ("layer", layer_leg["status"].as_str()),
+            ("manifest", manifest["status"].as_str()),
+        ]
+        .into_iter()
+        .filter(|(_, status)| !matches!(status, Some("skipped" | "absent" | "not-applicable")))
+        .map(|(name, _)| name)
+        .collect();
+        let reason_codes: Vec<&str> = reasons
+            .iter()
+            .map(|reason| reason.split(':').next().unwrap_or(""))
+            .collect();
+        let passed = reasons.is_empty();
+        let document = json!({
+            "schema_version": 1,
+            "predicate": "topology_parity",
+            "policy": "BRANCH_CONSTITUTION_LAYERING.C5",
+            "verdict": if passed { "PASS" } else { "FAIL" },
+            "topology": topology,
+            "legs_checked": judged.len(),
+            "legs_judged": judged,
+            "legs": {"branch": branch_leg, "layer": layer_leg, "manifest": manifest, "campaign": null},
+            "reason_codes": reason_codes,
+            "reasons": reasons,
+            "remediation": (!passed).then_some("자동 교정하지 않는다 -- 체크아웃 전환인지 선언 수정인지는 사람이 정한다. 고친 뒤 이 술어를 다시 돌려라."),
+        });
+        Ok(Report {
+            document,
+            campaign: PyValue::Dict(campaign),
+        })
     }
 }
 

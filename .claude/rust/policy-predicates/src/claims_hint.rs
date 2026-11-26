@@ -1163,13 +1163,17 @@ pub fn predicate_HINT_TAG_ACTIVATION_GATE_C4() -> R {
 
     // (2) tool plane -- derived from the identity contract, both directions.
     let tp = |topo: &str, mode: &str| -> R<Vec<String>> {
-        role_contract::tool_plane(&PyValue::str(topo), &PyValue::str(mode))
-            .map(|v| pv_str_list(&v.value))
+        use agent_runtime_support::serde_json::Value;
+        role_contract::tool_plane(&Value::from(topo), &Value::from(mode))
+            .map(|v| v.value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect())
             .map_err(|_| Fail::new("ValueError", format!("tool_plane({topo}, {mode}) refused")))
     };
     req(tp("single", "a2a-agent")?.iter().any(|x| x == "hint-publisher"), "the single-node (a2a-agent) sub must receive hint-publisher")?;
     req(!tp("multi", "ray-worker")?.iter().any(|x| x == "hint-publisher"), "a multi-node (ray-worker) sub must never receive hint-publisher")?;
-    let ssp = |topo: &str| role_contract::sub_self_publishes(&PyValue::str(topo), &PyValue::None).ok().map(|v| matches!(v.value.peel(), PyValue::Bool(true)));
+    let ssp = |topo: &str| {
+        use agent_runtime_support::serde_json::Value;
+        role_contract::sub_self_publishes(&Value::from(topo), &Value::Null).ok().map(|v| v.value.as_bool() == Some(true))
+    };
     req(ssp("single") == Some(true) && ssp("multi") == Some(false), "sub_self_publishes must be the tool-plane derivation (single yes, multi no)")?;
 
     // (3) the real renderer: engine + contract/vocab for single only; catalog and role markers never.
@@ -1773,7 +1777,7 @@ pub fn predicate_ENV_SECRET_KEY_LEDGER_C1() -> R {
         write(&env, secret)?;
         set_mode(&env, mode)?;
         let narrowing = efm::narrow(&ws);
-        let record = efm::narrowing_value(&narrowing).repr();
+        let record = agent_runtime_support::pyvalue::PyValue::from(efm::narrowing_value(&narrowing)).repr();
         req(
             narrowing.before == EnvFileState::Regular(mode)
                 && narrowing.after == EnvFileState::Regular(after)
@@ -1839,12 +1843,12 @@ pub fn predicate_ENV_SECRET_KEY_LEDGER_C1() -> R {
         "a sub correction covers the multi topology only when the main's verdict sub_workspace_shared = shared is relayed",
     )?;
     let manifest = |work_dir: &str| {
-        json_loads(&format!(
+        agent_runtime_support::serde_json::from_str(&format!(
             "{{\"nodes\": [{{\"node_id\": \"main-1\", \"role\": \"main\", \"work_dir\": \"/m\"}}, {{\"node_id\": \"sub-1\", \"role\": \"sub\", \"work_dir\": \"{work_dir}\"}}]}}"
-        ))
+        )).map_err(|error| Fail::new("ValueError", error.to_string()))
     };
     let (single, multi_same, multi_other) = (manifest("/w/sub")?, manifest("/w/sub")?, manifest("/w/other")?);
-    let verdict = |a: Option<&PyValue>, b: Option<&PyValue>| role_contract::sub_workspace_shared(a, b).value.display_text().to_utf8().unwrap_or_default();
+    let verdict = |a, b| role_contract::sub_workspace_shared(a, b).value;
     req(
         verdict(Some(&single), Some(&multi_same)) == "shared"
             && verdict(Some(&single), Some(&multi_other)) == "distinct"

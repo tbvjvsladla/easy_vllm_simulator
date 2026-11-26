@@ -3,6 +3,7 @@
 
 use super::pv::{self, eq, g, has, is, is_any, items, ne, obj, py_str, s, set, truthy, V};
 use crate::sysexit::{Exit, Res};
+use agent_runtime_support::pystr::PyStr;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
@@ -105,7 +106,6 @@ pub fn tb(line: &str) -> Exit {
 pub fn active_campaign_id(repo_root: &str) -> Res<String> {
     let site = format!("{}/campaign_init.py", here().display());
     role_contract::campaign::active_campaign_id(Some(repo_root.as_bytes()), repo().as_bytes(), site.as_bytes())
-        .map(|p| pv::text(&p))
         .map_err(|c| tb(&format!("{c:?}")))
 }
 
@@ -464,8 +464,8 @@ pub fn fmt_g(x: f64) -> String {
 }
 
 pub fn schema_cap(field: &str) -> Res<i64> {
-    let path = role_contract::turn_budget::PathValue::Value(s(&request_schema()));
-    match role_contract::turn_budget::schema_cap(&s(field), &path) {
+    let path = PyStr::new(&request_schema());
+    match role_contract::turn_budget::schema_cap(field, &path) {
         Ok(v) => Ok(pv::int(&v).unwrap_or(0)),
         Err(f) => Err(budget_failure(f)),
     }
@@ -480,7 +480,6 @@ pub fn budget_failure(f: role_contract::turn_budget::Failure) -> Exit {
                 tb(&format!("{}: {}", r.class, pv::text(&r.message)))
             }
         }
-        role_contract::turn_budget::Failure::Unsupported(m) => tb(&format!("RuntimeError: {m}")),
     }
 }
 
@@ -488,7 +487,7 @@ pub fn budget_failure(f: role_contract::turn_budget::Failure) -> Exit {
 pub fn declare(max_turns: V, timeout_seconds: V, source: &str, unit: &str) -> Res<V> {
     let mut d = role_contract::turn_budget::Declaration::new(max_turns, timeout_seconds, s(source));
     d.unit = s(unit);
-    let path = role_contract::turn_budget::PathValue::Value(s(&request_schema()));
+    let path = PyStr::new(&request_schema());
     role_contract::turn_budget::declare(&d, &path).map_err(budget_failure)
 }
 

@@ -4,7 +4,7 @@
 //! checks (own fake commands, own loopback listener). Expected values follow the original's source text and the closed P23 rows.
 
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use role_contract::scan_node::Failure;
 use role_contract::scan_node_probe::{self as probe, Capture, Host};
 use std::cell::RefCell;
@@ -123,10 +123,18 @@ fn roce_host(table: &'static str) -> Scripted {
     host
 }
 
+fn interconnect_report(host: &dyn Host) -> role_contract::scan_node::Res<PyValue> {
+    let (mut public, detail) = probe::detect_interconnect(host)?.report(None);
+    for (key, value) in detail.iter() {
+        public.insert(key.clone(), value.clone());
+    }
+    Ok(PyValue::Dict(public))
+}
+
 #[test]
 fn interconnect_orders_by_lowest_ipv4_dedups_hcas_and_reads_the_bootstrap_interface_mtu() {
     let host = roce_host(GIDS);
-    let found = probe::detect_interconnect(&host).expect("detect");
+    let found = interconnect_report(&host).expect("detect");
     assert_eq!(
         shown(&found),
         r#"{"type": "RoCE v2", "hca_devices": ["rocep1s0f1", "roceP2p1s0f1"], "gid_index": 3, "socket_iface": "enp1s0f1np1", "mtu": 9000, "bandwidth_gbps": null, "platform_preset": null, "_sysfs_hcas": ["roceP2p1s0f0", "rocep1s0f0", "rocep1s0f1"], "_roce_v2_gids": [{"hca": "roceP2p1s0f1", "port": "1", "gid_index": 3, "ipv4": "203.0.113.20", "iface": "enP2p1s0f1np1"}, {"hca": "rocep1s0f1", "port": "1", "gid_index": 3, "ipv4": "203.0.113.10", "iface": "enp1s0f1np1"}]}"#
@@ -137,7 +145,7 @@ fn interconnect_orders_by_lowest_ipv4_dedups_hcas_and_reads_the_bootstrap_interf
 fn interconnect_gid_index_is_single_sorted_list_or_invalid_and_without_v2_rows_it_is_generic_ethernet(
 ) {
     let mixed = "a 1 5 g 203.0.113.10 v2 e1\nb 1 3 g 203.0.113.20 v2 e2\n";
-    let found = probe::detect_interconnect(&roce_host(mixed)).expect("detect");
+    let found = interconnect_report(&roce_host(mixed)).expect("detect");
     assert!(
         shown(&found).contains(r#""gid_index": [3, 5]"#),
         "{}",
@@ -145,13 +153,13 @@ fn interconnect_gid_index_is_single_sorted_list_or_invalid_and_without_v2_rows_i
     );
     let bad = "a 1 x g 203.0.113.10 v2 e1\nb 1 3 g 203.0.113.20 v2 e2\n";
     assert!(
-        shown(&probe::detect_interconnect(&roce_host(bad)).expect("detect"))
+        shown(&interconnect_report(&roce_host(bad)).expect("detect"))
             .contains(r#""gid_index": "invalid""#)
     );
     let none =
         roce_host("DEV PORT INDEX GID IPv4 VER DEV\nrocep1s0f1 1 0 fe80::1 v1 enp1s0f1np1\n");
     assert_eq!(
-        shown(&probe::detect_interconnect(&none).expect("detect")),
+        shown(&interconnect_report(&none).expect("detect")),
         r#"{"type": "generic-ethernet", "hca_devices": [], "gid_index": null, "socket_iface": null, "mtu": null, "bandwidth_gbps": null, "platform_preset": null, "_sysfs_hcas": ["roceP2p1s0f0", "rocep1s0f0", "rocep1s0f1"], "_roce_v2_gids": []}"#
     );
 }
@@ -173,7 +181,7 @@ fn mtu_is_none_when_unreadable_undecodable_or_not_a_number() {
                 .sys
                 .remove(b"/sys/class/net/enp1s0f1np1/mtu".as_slice()),
         };
-        let found = probe::detect_interconnect(&host).expect("detect");
+        let found = interconnect_report(&host).expect("detect");
         assert!(
             shown(&found).contains(&format!(r#""mtu": {expected}"#)),
             "{expected}: {}",
@@ -207,7 +215,7 @@ fn local_hw_runs_nvcc_first_then_the_dictionary_in_key_order_with_the_originals_
     let host = gpu_host();
     let hw = probe::collect_local_hw(&host);
     assert_eq!(
-        shown(&hw),
+        shown(&PyValue::Dict(hw.report())),
         r#"{"cpu_arch": "aarch64", "gpu_model": "NVIDIA GB10", "gpus_per_node": 1, "cuda": "13.2", "driver": "580.95.05"}"#
     );
     let order: Vec<String> = host
@@ -230,9 +238,11 @@ fn local_hw_runs_nvcc_first_then_the_dictionary_in_key_order_with_the_originals_
             "nvidia-smi --query-gpu=driver_version"
         ]
     );
-    assert_eq!(shown(&probe::scan_cuda_version(&host)), r#""132""#);
+    assert_eq!(probe::scan_cuda_version(&host).as_deref(), Some("132"));
+    let mut report = PyDict::new();
+    probe::scan_gpu_memory(&host).expect("memory").add_to_report(&mut report);
     assert_eq!(
-        shown(&probe::scan_gpu_memory(&host).expect("memory")),
+        shown(&PyValue::Dict(report)),
         r#"{"gpu_memory_model": "unified", "gpu_vram_mib": null, "compute_capability": "12.1"}"#
     );
 }
@@ -240,9 +250,9 @@ fn local_hw_runs_nvcc_first_then_the_dictionary_in_key_order_with_the_originals_
 #[test]
 fn missing_failing_or_undecodable_tools_fold_to_none_like_the_original() {
     let none = Scripted::default();
-    assert_eq!(shown(&probe::scan_cuda_version(&none)), "null");
-    assert_eq!(shown(&probe::scan_gpus_per_node(&none)), "null");
-    assert_eq!(shown(&probe::scan_gpu_model(&none)), "null");
+    assert_eq!(probe::scan_cuda_version(&none), None);
+    assert_eq!(probe::scan_gpus_per_node(&none), None);
+    assert_eq!(probe::scan_gpu_model(&none), None);
     let broken = Scripted::default()
         .command("nvidia-smi", |_, _| out(9, "GPU 0: x\n"))
         .command("nvcc", |_, _| Capture::Exited {
@@ -251,21 +261,21 @@ fn missing_failing_or_undecodable_tools_fold_to_none_like_the_original() {
             stderr: vec![],
         });
     assert_eq!(
-        shown(&probe::scan_gpus_per_node(&broken)),
-        "null",
+        probe::scan_gpus_per_node(&broken),
+        None,
         "non-zero exit folds to empty"
     );
     assert_eq!(
-        shown(&probe::scan_cuda_version(&broken)),
-        "null",
+        probe::scan_cuda_version(&broken),
+        None,
         "undecodable output folds to empty"
     );
     let two = Scripted::default().command("nvidia-smi", |_, _| {
         out(0, "  GPU 0: a\nnoise\n\tGPU 1: b\nGPU2: no space\n")
     });
     assert_eq!(
-        shown(&probe::scan_gpus_per_node(&two)),
-        "2",
+        probe::scan_gpus_per_node(&two),
+        Some(2),
         "lines are stripped, `GPU ` with the space"
     );
 }
@@ -276,8 +286,8 @@ fn cuda_regex_is_unicode_and_leftmost() {
         out(0, "release x\nrelease\u{2003}١٣.٢ then release 9.9\n")
     });
     assert_eq!(
-        shown(&probe::scan_cuda_version(&host)),
-        "\"١٣٢\"",
+        probe::scan_cuda_version(&host).as_deref(),
+        Some("١٣٢"),
         "\\s and \\d are Unicode and the digits keep their characters"
     );
 }
@@ -434,7 +444,7 @@ fn peer_egress_and_model_env_follow_the_originals_probe_text_and_folding() {
     )
     .expect("egress");
     assert_eq!(
-        shown(&egress),
+        shown(&PyValue::from(egress)),
         r#"{"egress": "online", "hf_reachable": true, "gateway_reachable": true}"#
     );
     for (reply, expected) in [
@@ -457,7 +467,7 @@ fn peer_egress_and_model_env_follow_the_originals_probe_text_and_folding() {
         )
         .expect("egress");
         assert_eq!(
-            shown(&found).contains(r#""egress": "online""#),
+            found["egress"] == "online",
             expected,
             "{reply:?}"
         );
@@ -475,7 +485,7 @@ fn peer_egress_and_model_env_follow_the_originals_probe_text_and_folding() {
     )
     .expect("env");
     assert_eq!(
-        shown(&found),
+        shown(&PyValue::from(found)),
         r#"{"nas_reachable": false, "hf_token_present": true, "probed": true, "source": "measured:peer-ssh"}"#
     );
     let nothing = probe::collect_peer_model_env(
@@ -487,7 +497,7 @@ fn peer_egress_and_model_env_follow_the_originals_probe_text_and_folding() {
     )
     .expect("env");
     assert_eq!(
-        shown(&nothing),
+        shown(&PyValue::from(nothing)),
         r#"{"nas_reachable": null, "hf_token_present": null, "probed": false}"#
     );
 }
@@ -574,12 +584,13 @@ fn the_sub_hf_token_probe_run_by_a_shell_answers_as_the_main_rule_over_the_same_
             });
             let found = probe::collect_peer_model_env(&ssh, &s("u@h"), &PyValue::None, &s(&work_dir.display().to_string()), &PyValue::None)
                 .expect("env");
+            let rendered = shown(&PyValue::from(found));
             assert_eq!(
-                shown(&found),
+                rendered,
                 format!(r#"{{"nas_reachable": null, "hf_token_present": {main}, "probed": true, "source": "measured:peer-ssh"}}"#),
                 "the composed sub probe in {locale_name} against the main rule, {case}"
             );
-            assert!(!shown(&found).contains(VALUE) && ssh.errors.borrow().is_empty() && ssh.stderr.borrow().is_empty(), "{locale_name}, {case}");
+            assert!(!rendered.contains(VALUE) && ssh.errors.borrow().is_empty() && ssh.stderr.borrow().is_empty(), "{locale_name}, {case}");
         }
     }
     let _ = std::fs::remove_dir_all(&root);
@@ -633,25 +644,25 @@ fn loopback_resolution_takes_the_first_loopback_address_in_resolver_order() {
         vec!["203.0.113.1".into(), "::ffff:127.0.0.1".into()],
     );
     assert_eq!(
-        shown(&probe::resolves_to_loopback(&host, &s("name")).expect("r")),
-        r#""127.0.1.1""#
+        probe::resolves_to_loopback(&host, &s("name")).expect("r").as_deref(),
+        Some("127.0.1.1")
     );
     assert_eq!(
-        shown(&probe::resolves_to_loopback(&host, &s("v6")).expect("r")),
-        r#""::1""#
+        probe::resolves_to_loopback(&host, &s("v6")).expect("r").as_deref(),
+        Some("::1")
     );
     assert_eq!(
-        shown(&probe::resolves_to_loopback(&host, &s("far")).expect("r")),
-        "null"
+        probe::resolves_to_loopback(&host, &s("far")).expect("r"),
+        None
     );
     assert_eq!(
-        shown(&probe::resolves_to_loopback(&host, &s("unknown")).expect("r")),
-        "null",
+        probe::resolves_to_loopback(&host, &s("unknown")).expect("r"),
+        None,
         "resolver failure is folded"
     );
     assert_eq!(
-        shown(&probe::resolves_to_loopback(&host, &s("")).expect("r")),
-        "null"
+        probe::resolves_to_loopback(&host, &s("")).expect("r"),
+        None
     );
     assert!(matches!(
         probe::resolves_to_loopback(&host, &s("bad\0host")),
@@ -662,8 +673,8 @@ fn loopback_resolution_takes_the_first_loopback_address_in_resolver_order() {
 #[test]
 fn git_branch_and_the_run_helper_follow_the_originals_empty_string_contract() {
     let host = Scripted::default().command("git", |_, _| out(0, "  single-node \n"));
-    assert_eq!(shown(&probe::git_branch(&host)), r#""single-node""#);
-    assert_eq!(shown(&probe::git_branch(&Scripted::default())), "null");
+    assert_eq!(probe::git_branch(&host).as_deref(), Some("single-node"));
+    assert_eq!(probe::git_branch(&Scripted::default()), None);
     let empty = probe::run(&Scripted::default(), &s("nvcc"), &PyValue::int(10)).expect("run");
     assert_eq!(shown(&empty), r#""""#, "a str command is looked up by its FIRST CHARACTER (cmd[0]) exactly as the closed rows S50K01-05 measured");
 }

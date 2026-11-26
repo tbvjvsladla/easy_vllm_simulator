@@ -386,7 +386,7 @@ fn self_test(env: &Environment) -> Result<(), String> {
         let dup_res = topology::read_layer_header(&dup);
         check(
             "음성: 선언 2개는 모호하므로 거부",
-            dup_res.0.is_none() && dup_res.1.to_utf8().unwrap_or_default().contains("2개"),
+            dup_res.0.is_none() && dup_res.1.contains("2개"),
         )?;
         let late = file(
             "late.topology.md",

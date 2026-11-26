@@ -19,11 +19,11 @@
 //! environment's `PATH`, stdout stripped, every failure `None`).
 
 use crate::campaign::{join, os_error_text};
-use crate::load::{load_yaml_objects, LoadFailure};
+use crate::load::{load_yaml_path, LoadFailure};
 use crate::manifest_gate::{
-    branch_topology_conflict, evaluate_contract, py_str, resolve_topology, BranchProbe,
-    GateFailure, OwnerFrame, Raised, EXIT_NO_MANIFEST, EXIT_TOPOLOGY_MISMATCH, EXIT_USAGE,
-    REDIRECT_TEMPLATE,
+    branch_topology_conflict, evaluate_manifest_value, manifest_or_empty, resolve_topology,
+    BranchProbe, GateFailure, OwnerFrame, Raised, EXIT_NO_MANIFEST, EXIT_TOPOLOGY_MISMATCH,
+    EXIT_USAGE, REDIRECT_TEMPLATE,
 };
 use crate::pyprofile::fs_decode;
 use crate::topology::{abspath, Frame};
@@ -32,6 +32,7 @@ use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{
     json_key, key_is_float, DumpError, NonStringKey, PyDict, PyValue,
 };
+use agent_runtime_support::serde_json::Value;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::process::{Command, Stdio};
@@ -513,9 +514,7 @@ pub const CALLER_ENV_MARKER: &str = "MANIFEST_CONTRACT_CALLER_ENV";
 /// The plumbing variables the launcher / adapter add, rewrite or drop around this program. `MANIFEST_CONTRACT_CALLER_<suffix>` carries the
 /// caller's value of `MANIFEST_CONTRACT_<suffix>`; a missing carrier means the caller had the variable unset. Nothing else is recorded:
 /// no other variable of the caller (credentials included) is read, copied or serialised.
-pub const PLUMBING_SUFFIXES: [&str; 6] = [
-    "BRIDGE",
-    "BRIDGE_REQUEST",
+pub const PLUMBING_SUFFIXES: [&str; 4] = [
     "COMPAT_OWNER",
     "PUBLIC_ARGV0",
     "PYTHON",
@@ -868,7 +867,7 @@ fn display(res: &PyDict, key: &str) -> Result<PyStr, Unsupported> {
             detail: format!("'{key}' is an integer beyond the 4300-digit limit; only the gpus_per_node position of the plain line was captured"),
         });
     }
-    Ok(py_str(value))
+    Ok(value.display_text())
 }
 
 /// The traceback of the plain line when `gpus_per_node` is an integer beyond the digit limit: the `%` formatting of the
@@ -1008,13 +1007,12 @@ pub fn execute(
         });
     }
 
-    let loaded = match load_yaml_objects(&PyValue::Str(manifest_text.clone())) {
-        Ok(value) if value.is_truthy() => value,
-        Ok(_) => PyValue::Dict(PyDict::new()),
+    let loaded = match load_yaml_path(OsStr::from_bytes(&manifest)) {
+        Ok(value) => manifest_or_empty(value),
         Err(failure) => return parse_failure(failure),
     };
 
-    let evaluation = match evaluate_contract(&loaded, &topology) {
+    let evaluation = match evaluate_manifest_value(&loaded, &Value::String(topology)) {
         Ok(evaluation) => evaluation,
         Err(GateFailure::Raised(raised)) => return Ok(crash_of_gate(owner, &raised)),
         Err(GateFailure::Unsupported { boundary, detail }) => {
@@ -1082,15 +1080,12 @@ fn parse_failure(failure: LoadFailure) -> Result<Answer, Unsupported> {
             &filename.to_surrogateescape_bytes().unwrap_or_default(),
         ),
         LoadFailure::Yaml(error) => PyStr::new(&error.to_string()),
-        LoadFailure::NotPathLike(_) | LoadFailure::EmbeddedNull => {
+        LoadFailure::EmbeddedNull => {
             return Err(Unsupported {
                 boundary: "manifest_path_not_openable_text",
                 detail: "an argument-derived path cannot be a non-path or contain a NUL"
                     .to_string(),
             })
-        }
-        LoadFailure::Unsupported { boundary, detail } => {
-            return Err(Unsupported { boundary, detail })
         }
     };
     let mut message = PyStr::new("manifest 파싱 실패: ");

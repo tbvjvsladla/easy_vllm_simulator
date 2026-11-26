@@ -1,16 +1,18 @@
-//! The native P1 self-check of `scan_node`: the 107 saved-raw rows of the accepted Original107 run (embedded golden, derived from the saved
-//! raw by a pure format conversion) run through the private bridge exactly as the Python adapter calls it, over fixtures laid out in a
-//! private temporary directory. It checks the native P1 only: it is **not** the legacy `scan_node.py --self-test` (that runs the original
-//! Python), says nothing about P2/P3/CLI, and a clock row's hour is a literal from that row's recorded bracket, never the current time.
-//! `scan_node --p1-self-check` runs it; the cargo check `scan_node_p1_original_cases` runs the same function.
+//! The native P1 self-check replays the 107 embedded saved rows against the role-contract functions.
+//! File and clock inputs come from the frozen fixtures, including the recorded hour for clock rows.
+//! The fixture format also records return identity and exception constructors.
 
 use crate::scan_node_boundary::{FixedClock, StdFiles};
-use crate::scan_node_bridge::{serve, Environment, PROTOCOL};
 use agent_runtime_support::pyjson::loads_text;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use num_bigint::{BigInt, Sign};
+use role_contract::scan_node::{self as scan, Failure, GateArgs, Raised, Res};
+use role_contract::scan_node_files as files;
+use role_contract::scan_node_manifest::{self as manifest, Clock};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const GOLDEN: &str = include_str!("../checks/data/scan_node/p1_golden.json");
 pub const TOKEN: &str = "$R50_FIXTURES";
@@ -92,151 +94,274 @@ fn errno_class(errno: &str) -> String {
     }
 }
 
-/// The expected exception of a row against the answer's `exc` (class, constructor and cause; frames are not carried).
-fn compare_raised(expected: &PyValue, answer: &PyValue, problems: &mut Vec<String>, id: &str) {
-    let exc = get(answer, "exc");
-    let expected_cls = text_of(get(expected, "cls"));
-    if text_of(get(exc, "cls")) != expected_cls {
-        problems.push(format!(
-            "{id}: class {} != {expected_cls}",
-            text_of(get(exc, "cls"))
-        ));
+/// The frozen fixture path of each input container and NaN whose identity may be returned.
+type FixtureObjects = Vec<(Arc<PyValue>, Vec<PyValue>)>;
+
+fn fixture_input(
+    value: &PyValue,
+    path: &mut Vec<PyValue>,
+    objects: &mut FixtureObjects,
+) -> PyValue {
+    let tag = text_of(get(value, "t"));
+    let parsed = match tag.as_str() {
+        "none" => PyValue::None,
+        "bool" | "str" => get(value, "v").clone(),
+        "int" => {
+            let word = text_of(get(value, "hex"));
+            let digits = &word[1..];
+            let number = BigInt::parse_bytes(digits.as_bytes(), 16).expect("fixture int");
+            PyValue::Int(if word.starts_with('-') {
+                -number
+            } else {
+                number
+            })
+        }
+        "float" => PyValue::Float(text_of(get(value, "repr")).parse().expect("fixture float")),
+        "list" | "tuple" => {
+            let entries = items(get(value, "v"))
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| {
+                    path.push(PyValue::int(index));
+                    let entry = fixture_input(entry, path, objects);
+                    path.pop();
+                    entry
+                })
+                .collect();
+            if tag == "list" {
+                PyValue::List(entries)
+            } else {
+                PyValue::Tuple(entries)
+            }
+        }
+        "dict" => {
+            let mut map = PyDict::new();
+            for pair in items(get(value, "v")) {
+                let pair = items(pair);
+                let key = get(&pair[0], "v").clone();
+                path.push(key.clone());
+                let entry = fixture_input(&pair[1], path, objects);
+                path.pop();
+                map.set(&text_of(&key), entry);
+            }
+            PyValue::Dict(map)
+        }
+        _ => panic!("unknown P1 fixture value {tag:?}"),
+    };
+    if matches!(
+        &parsed,
+        PyValue::List(_) | PyValue::Tuple(_) | PyValue::Dict(_)
+    ) || matches!(&parsed, PyValue::Float(n) if n.is_nan())
+    {
+        let shared = Arc::new(parsed);
+        objects.push((Arc::clone(&shared), path.clone()));
+        PyValue::Shared(shared)
+    } else {
+        parsed
     }
-    if canon(get(exc, "ctor")) != canon(get(expected, "ctor")) {
+}
+
+fn fixture_result(value: &PyValue, objects: &FixtureObjects) -> PyValue {
+    if let PyValue::Shared(value) = value {
+        if let Some((_, path)) = objects.iter().find(|(input, _)| Arc::ptr_eq(input, value)) {
+            let mut out = crate::typed_wire::tagged("argref");
+            out.set("path", PyValue::List(path.clone()));
+            return PyValue::Dict(out);
+        }
+    }
+    let tag = if matches!(value.peel(), PyValue::None) {
+        "none"
+    } else {
+        value.type_name()
+    };
+    let mut out = crate::typed_wire::tagged(tag);
+    match value.peel() {
+        PyValue::None => {}
+        PyValue::Bool(_) | PyValue::Str(_) => out.set("v", value.peel().clone()),
+        PyValue::Int(number) => {
+            let sign = if number.sign() == Sign::Minus {
+                "-"
+            } else {
+                "+"
+            };
+            out.set(
+                "hex",
+                PyValue::str(&format!("{sign}{:x}", number.magnitude())),
+            );
+        }
+        PyValue::Float(_) => out.set("repr", PyValue::str(&value.repr())),
+        PyValue::List(entries) | PyValue::Tuple(entries) => {
+            out.set(
+                "v",
+                PyValue::List(
+                    entries
+                        .iter()
+                        .map(|entry| fixture_result(entry, objects))
+                        .collect(),
+                ),
+            );
+        }
+        PyValue::Dict(map) => {
+            let pairs = map.iter().map(|(key, entry)| {
+                PyValue::List(vec![
+                    fixture_result(&PyValue::Str(key.clone()), objects),
+                    fixture_result(entry, objects),
+                ])
+            });
+            out.set("v", PyValue::List(pairs.collect()));
+        }
+        other => panic!("unknown P1 result type {}", other.type_name()),
+    }
+    PyValue::Dict(out)
+}
+
+fn replay(operation: &str, args: &PyDict, clock: &dyn Clock) -> Res<PyValue> {
+    let arg = |name| {
+        args.get(name)
+            .unwrap_or_else(|| panic!("missing fixture argument {name}"))
+    };
+    match operation {
+        "valid_host" => Ok(PyValue::Bool(scan::valid_host(arg("value")))),
+        "_ver_tuple" => scan::ver_tuple(arg("s")),
+        "_yaml_str" => Ok(PyValue::Str(scan::yaml_str(arg("value")))),
+        "parse_gpu_memory_line" => scan::parse_gpu_memory_line(arg("line")),
+        "check_model_env" => {
+            let word = |name| match arg(name).peel() {
+                PyValue::Str(value) => value.to_utf8().unwrap_or_default(),
+                _ => String::new(),
+            };
+            let measured = |name| match arg(name).peel() {
+                PyValue::Bool(flag) => Some(*flag),
+                _ => None,
+            };
+            let reason = scan::model_env_blocker(
+                &word("model_source"),
+                &word("egress"),
+                measured("nas_reachable"),
+                measured("hf_token_present"),
+            );
+            let mut answer = PyDict::new();
+            answer.set("ok", PyValue::Bool(reason.is_none()));
+            answer.set("reason", reason.as_deref().map_or(PyValue::None, PyValue::str));
+            Ok(PyValue::Dict(answer))
+        }
+        "derive_platform_preset" => scan::derive_platform_preset(arg("gpu_model")),
+        "assert_homogeneity" => scan::assert_homogeneity(arg("local"), arg("peer")),
+        "default_env_interconnect_path" => match arg("compose_path").peel() {
+            PyValue::Str(path) => Ok(PyValue::Str(scan::default_env_interconnect_path(path))),
+            other => Err(scan::raise(
+                "TypeError",
+                &format!(
+                    "expected str, bytes or os.PathLike object, not {}",
+                    other.type_name()
+                ),
+            )),
+        },
+        "emit_gate" => Ok(PyValue::int(scan::emit_gate(
+            arg("emit_manifest").is_truthy(),
+            match arg("topology").peel() {
+                PyValue::Str(text) => text.to_utf8(),
+                _ => None,
+            }.as_deref(),
+        ))),
+        "evaluate_gate" => scan::evaluate_gate(&GateArgs {
+            declared: arg("declared").clone(),
+            ic_present: arg("ic_present").clone(),
+            peer_given: arg("peer_given").clone(),
+            peer_reachable: arg("peer_reachable").clone(),
+            bandwidth: arg("bandwidth").clone(),
+            bw_floor: arg("bw_floor").clone(),
+            per_port_gbps: arg("per_port_gbps").clone(),
+            per_port_floor: arg("per_port_floor").clone(),
+            branch: arg("branch").clone(),
+            branch_topo: arg("branch_topo").clone(),
+            mani_topo: arg("mani_topo").clone(),
+            mani_path: arg("mani_path").clone(),
+            peer_ip: arg("peer_ip").clone(),
+            egress_self: arg("egress_self").clone(),
+            egress_peer: arg("egress_peer").clone(),
+            model_env_ok: arg("model_env_ok").clone(),
+            model_env_reason: arg("model_env_reason").clone(),
+            manifest_read_error: arg("manifest_read_error").clone(),
+        })
+        .map(|out| {
+            PyValue::Tuple(vec![
+                PyValue::Dict(out.assertion),
+                PyValue::Dict(out.gate),
+                PyValue::int(out.exit_code),
+            ])
+        }),
+        "emission_blockers" => scan::emission_blockers(arg("result")),
+        "build_sub_manifest" => manifest::build_sub_manifest(
+            arg("result"),
+            arg("peer_hw"),
+            arg("main_manifest"),
+            arg("scanned_at"),
+            arg("egress_peer"),
+            clock,
+        ),
+        "emit_manifest_block" => {
+            manifest::emit_manifest_block(arg("result"), clock).map(PyValue::Str)
+        }
+        "cross_validate" => files::cross_validate(
+            arg("ic"),
+            arg("compose_path"),
+            arg("env_interconnect_path"),
+            &StdFiles,
+        ),
+        "read_manifest_field" => {
+            files::read_manifest_field_value(&StdFiles, arg("path"), arg("key"))
+        }
+        "read_manifest_topology" => files::read_manifest_topology_value(&StdFiles, arg("path")),
+        other => panic!("unknown P1 fixture operation {other:?}"),
+    }
+}
+
+fn compare_raised(
+    expected: &PyValue,
+    actual: &Raised,
+    objects: &FixtureObjects,
+    problems: &mut Vec<String>,
+    id: &str,
+) {
+    let expected_cls = text_of(get(expected, "cls"));
+    if actual.class != expected_cls {
+        problems.push(format!("{id}: class {} != {expected_cls}", actual.class));
+    }
+    let ctor: Vec<_> = actual
+        .ctor
+        .iter()
+        .map(|item| fixture_result(item, objects))
+        .collect();
+    if canon(&PyValue::List(ctor)) != canon(get(expected, "ctor")) {
         problems.push(format!("{id}: constructor arguments differ"));
     }
-    match (get(expected, "cause").peel(), get(exc, "cause").peel()) {
-        (PyValue::None, PyValue::None) => {}
-        (PyValue::Dict(want), PyValue::Dict(have)) => {
-            let want = PyValue::Dict(want.clone());
-            let have = PyValue::Dict(have.clone());
-            // the original's OSError carries `args == (errno, strerror)` and `filename` as an attribute; the importer rebuilds
-            // `OSError(errno, strerror, filename)`, which Python maps to the same subclass
-            let want_ctor = items(get(&want, "ctor"));
-            let have_ctor = items(get(&have, "ctor"));
-            let attrs = get(&want, "attrs");
-            let rebuilt = [&want_ctor[0], &want_ctor[1], get(attrs, "filename")];
-            let have_all: Vec<&PyValue> = have_ctor.iter().collect();
-            if rebuilt.len() != have_all.len()
+    match (get(expected, "cause").peel(), &actual.cause) {
+        (PyValue::None, None) => {}
+        (want @ PyValue::Dict(_), Some(have)) => {
+            // The saved OSError gives its filename separately, but native construction takes it as the third argument.
+            let want_ctor = items(get(want, "ctor"));
+            let filename = get(get(want, "attrs"), "filename");
+            let rebuilt = [&want_ctor[0], &want_ctor[1], filename];
+            if rebuilt.len() != have.ctor.len()
                 || rebuilt
                     .iter()
-                    .zip(&have_all)
-                    .any(|(a, b)| canon(a) != canon(b))
+                    .zip(&have.ctor)
+                    .any(|(a, b)| canon(a) != canon(&fixture_result(b, objects)))
             {
                 problems.push(format!("{id}: cause constructor differs"));
             }
             let errno = text_of(get(&want_ctor[0], "hex"));
-            if errno_class(&errno) != text_of(get(&want, "cls")) {
+            if errno_class(&errno) != text_of(get(want, "cls")) {
                 problems.push(format!(
                     "{id}: errno {errno} does not map to the original cause class"
                 ));
             }
-            if text_of(get(&have, "cls")) != "OSError" {
+            if have.class != "OSError" {
                 problems.push(format!("{id}: the cause is not carried as OSError"));
             }
         }
         _ => problems.push(format!("{id}: cause presence differs")),
-    }
-}
-
-/// The importer's numbering of the caller's objects (pre-order, parameters in order): containers and NaN floats get an `"id"`.
-/// Returns the wire with ids and, per id, the path of the caller object (parameter name, then list index or dict key).
-fn number_ids(params: &PyValue) -> (PyValue, Vec<(u64, PyValue)>) {
-    fn walk(
-        value: &PyValue,
-        path: &mut Vec<PyValue>,
-        next: &mut u64,
-        paths: &mut Vec<(u64, PyValue)>,
-    ) -> PyValue {
-        let PyValue::Dict(wire) = value.peel() else {
-            panic!("a wire value is an object")
-        };
-        let tag = text_of(wire.get("t").expect("tag"));
-        let is_nan = tag == "float" && text_of(wire.get("repr").expect("repr")) == "nan";
-        if !(is_nan || matches!(tag.as_str(), "list" | "tuple" | "dict")) {
-            return value.clone();
-        }
-        let id = *next;
-        *next += 1;
-        paths.push((id, PyValue::List(path.clone())));
-        let mut out = PyDict::new();
-        for (key, member) in wire.iter() {
-            let key_text = key.to_utf8().expect("key");
-            let rebuilt = match (tag.as_str(), key_text.as_str()) {
-                ("list" | "tuple", "v") => PyValue::List(
-                    items(member)
-                        .iter()
-                        .enumerate()
-                        .map(|(index, item)| {
-                            path.push(PyValue::int(index));
-                            let done = walk(item, path, next, paths);
-                            path.pop();
-                            done
-                        })
-                        .collect(),
-                ),
-                ("dict", "v") => PyValue::List(
-                    items(member)
-                        .iter()
-                        .map(|pair| {
-                            let pair = items(pair);
-                            path.push(PyValue::Str(PyStr::new(&text_of(get(&pair[0], "v")))));
-                            let done = walk(&pair[1], path, next, paths);
-                            path.pop();
-                            PyValue::List(vec![pair[0].clone(), done])
-                        })
-                        .collect(),
-                ),
-                _ => member.clone(),
-            };
-            out.set(&key_text, rebuilt);
-            if key_text == "t" {
-                out.set("id", PyValue::int(id));
-            }
-        }
-        PyValue::Dict(out)
-    }
-    let mut numbered = PyDict::new();
-    let mut paths = Vec::new();
-    let mut next = 0;
-    let PyValue::Dict(params) = params.peel() else {
-        panic!("params is an object")
-    };
-    for (name, wire) in params.iter() {
-        let mut path = vec![PyValue::Str(name.clone())];
-        numbered.insert(name.clone(), walk(wire, &mut path, &mut next, &mut paths));
-    }
-    (PyValue::Dict(numbered), paths)
-}
-
-/// The answer value with every `argref` id replaced by the path of the caller object it names (the form the golden records).
-fn argrefs_by_path(value: &PyValue, paths: &[(u64, PyValue)]) -> PyValue {
-    match value.peel() {
-        PyValue::Dict(map) => {
-            if map.get("t").is_some_and(|t| text_of(t) == "argref") {
-                let id = match map.get("id").expect("id").peel() {
-                    PyValue::Int(n) => u64::try_from(n.clone()).expect("id"),
-                    _ => panic!("argref id"),
-                };
-                let path = paths
-                    .iter()
-                    .find(|(known, _)| *known == id)
-                    .expect("argref names a numbered object");
-                let mut out = PyDict::new();
-                out.set("t", PyValue::str("argref"));
-                out.set("path", path.1.clone());
-                return PyValue::Dict(out);
-            }
-            let mut out = PyDict::new();
-            for (key, member) in map.iter() {
-                out.insert(key.clone(), argrefs_by_path(member, paths));
-            }
-            PyValue::Dict(out)
-        }
-        PyValue::List(entries) => {
-            PyValue::List(entries.iter().map(|e| argrefs_by_path(e, paths)).collect())
-        }
-        other => other.clone(),
     }
 }
 
@@ -279,12 +404,15 @@ pub fn run_golden(source: &str) -> Outcome {
     for row in items(get(&golden, "rows")) {
         let id = text_of(get(row, "id"));
         lay_out(&root, row);
-        let mut request = PyDict::new();
-        request.set("protocol", PyValue::str(PROTOCOL));
-        request.set("op", get(row, "operation").clone());
-        let (numbered, paths) = number_ids(get(row, "params"));
-        request.set("params", numbered);
-        let request = PyValue::Dict(request).dumps_ascii().expect("request");
+        let PyValue::Dict(params) = get(row, "params").peel() else {
+            panic!("fixture params must be a mapping");
+        };
+        let mut objects = FixtureObjects::new();
+        let mut args = PyDict::new();
+        for (name, value) in params.iter() {
+            let mut path = vec![PyValue::Str(name.clone())];
+            args.insert(name.clone(), fixture_input(value, &mut path, &mut objects));
+        }
         // only the clock rows carry a bracket; for every other row the hour is never read (and would fail loudly if it were)
         let hour = match row.peel() {
             PyValue::Dict(map) => map.get("clock").map_or_else(
@@ -297,31 +425,23 @@ pub fn run_golden(source: &str) -> Outcome {
             hour,
             provenance: "the local hour of the row's own recorded before/after bracket",
         };
-        let environment = Environment::default();
-        let answer = match serve(request.as_bytes(), &environment, &StdFiles, &clock) {
-            Ok(text) => parse(&text),
-            Err(message) => {
-                outcome
-                    .problems
-                    .push(format!("{id}: the bridge refused: {message}"));
-                continue;
-            }
+        let operation = text_of(get(row, "operation"));
+        let result = replay(&operation, &args, &clock);
+        let status = match &result {
+            Ok(_) => "returned",
+            Err(Failure::Raised(_)) => "raised",
+            Err(Failure::Unsupported(_)) => "unsupported",
         };
         outcome.executed += 1;
         *outcome
             .by_plane
             .entry(text_of(get(row, "plane")))
             .or_default() += 1;
-        let status = text_of(get(&answer, "status"));
         match text_of(get(row, "status")).as_str() {
             "RETURNED" => {
                 outcome.returned += 1;
-                if status != "returned" {
-                    outcome
-                        .problems
-                        .push(format!("{id}: answered {status}, the original returned"));
-                } else {
-                    let planned = argrefs_by_path(get(&answer, "value"), &paths);
+                if let Ok(value) = result {
+                    let planned = fixture_result(&value, &objects);
                     if contains_argref(&planned) {
                         outcome.argref_rows += 1;
                     }
@@ -332,16 +452,26 @@ pub fn run_golden(source: &str) -> Outcome {
                             canon(get(row, "returned"))
                         ));
                     }
+                } else {
+                    outcome
+                        .problems
+                        .push(format!("{id}: answered {status}, the original returned"));
                 }
             }
             "RAISED" => {
                 outcome.raised += 1;
-                if status != "raised" {
+                if let Err(Failure::Raised(raised)) = result {
+                    compare_raised(
+                        get(row, "raised"),
+                        &raised,
+                        &objects,
+                        &mut outcome.problems,
+                        &id,
+                    );
+                } else {
                     outcome
                         .problems
                         .push(format!("{id}: answered {status}, the original raised"));
-                } else {
-                    compare_raised(get(row, "raised"), &answer, &mut outcome.problems, &id);
                 }
             }
             other => outcome

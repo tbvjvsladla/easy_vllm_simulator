@@ -1,27 +1,14 @@
-//! `node_role_contract.py` as one pure policy library: the topology-axis node contract of the constitution (invariant A). The source's constants, its
-//! `ContractViolation` and its ten functions over Python-compatible values ([`PyValue`]): the topology and role arguments may be of any type, exactly
-//! as the original accepts them, and every verdict says where it came from (`value`, `source`).
-//!
-//! **Layering.** This crate depends only on the common `agent-runtime-support` package (typed values, text, YAML, argument binding); it holds the role
-//! policy exactly once and no shell code (no argument parser, no console, no JSON-lines protocol, no network): the command line and the typed service
-//! live in the `upstream-runtime` package and call this library.
-//!
-//! **Python behaviour reproduced** (not "fixed"): truthiness of `topology or doc.get("topology")`, `in` over the closed tuples by Python equality
-//! (so `False == 0` finds a `role` of `0`), `isinstance(x, list/dict/str)` on the caller's values, `%r` of arbitrary values, the helper quirks of
-//! `evaluate_manifest` (the delivery and tool planes are taken from the sub node alone and are not re-validated as a full topology), the early
-//! returns and the fail-closed defaults. Source bugs are not corrected and the policy is not widened.
-//!
-//! **Seams for a later native caller.** [`evaluate_manifest`] takes the manifest as a borrowed [`PyValue`] (the loaded structure is never serialised
-//! first, so an unused 617-digit key or an unused recursive alias costs nothing) and returns a typed [`Evaluation`] whose accessors
-//! ([`Evaluation::sub_mode`], [`Evaluation::delivery_plane`], ...) can be read without building the dictionary; [`Evaluation::to_value`] builds it in
-//! the source's key order.
+//! Shared native policy for the topology-axis node contract. Verdicts keep the
+//! original decision codes, provenance and field order.
 
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Number, Value};
+use std::path::{Path, PathBuf};
+
 pub mod campaign;
 pub mod env_file_mode;
 pub mod env_secret;
 pub mod identity;
+pub mod legacy;
 pub mod load;
 pub mod manifest_gate;
 pub mod manifest_gate_cli;
@@ -94,102 +81,36 @@ fn tool_plane_by_sub_mode(sub_mode: &str) -> &'static [&'static str] {
     }
 }
 
-/// The module's constants as the Python values the original holds, in the order of its globals (`TUPLE`s are tuples, the maps are dicts).
-pub fn globals() -> Vec<(&'static str, PyValue)> {
-    let text = |value: &str| PyValue::str(value);
-    let texts = |items: &[&str]| PyValue::Tuple(items.iter().map(|item| text(item)).collect());
-    let map = |pairs: Vec<(&str, PyValue)>| {
-        let mut dict = PyDict::new();
-        for (key, value) in pairs {
-            dict.set(key, value);
-        }
-        PyValue::Dict(dict)
-    };
-    vec![
-        ("EXIT_OK", PyValue::int(EXIT_OK)),
-        ("EXIT_USAGE", PyValue::int(EXIT_USAGE)),
-        (
-            "EXIT_CONTRACT_VIOLATION",
-            PyValue::int(EXIT_CONTRACT_VIOLATION),
-        ),
-        ("TOPOLOGIES", texts(&TOPOLOGIES)),
-        (
-            "SUB_MODE_BY_TOPOLOGY",
-            map(TOPOLOGIES
-                .iter()
-                .map(|t| (*t, text(sub_mode_by_topology(t))))
-                .collect()),
-        ),
-        ("SUB_MODES", texts(&SUB_MODES)),
-        (
-            "IDENTITY_AUTHORITY_BY_TOPOLOGY",
-            map(TOPOLOGIES
-                .iter()
-                .map(|t| (*t, text(identity_authority_by_topology(t))))
-                .collect()),
-        ),
-        ("DELIVERY_PLANE_SUB_MODES", texts(&DELIVERY_PLANE_SUB_MODES)),
-        ("MAIN_ROLE", text(MAIN_ROLE)),
-        ("SUB_ROLE", text(SUB_ROLE)),
-        ("HINT_PUBLISHER_SKILL", text(HINT_PUBLISHER_SKILL)),
-        ("WIKI_DESK_SKILL", text(WIKI_DESK_SKILL)),
-        (
-            "TOOL_PLANE_BY_SUB_MODE",
-            map(SUB_MODES
-                .iter()
-                .map(|m| (*m, texts(tool_plane_by_sub_mode(m))))
-                .collect()),
-        ),
-        ("FIELDS", texts(&FIELDS)),
-    ]
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------------
-// Python-compatible helpers over the caller's values
-
-/// Python `a == b` for the value kinds a manifest and a caller can hold. Two numbers (`bool`, `int`, `float`) are compared EXACTLY by the common
-/// package's comparison (`pydyn::equals`, an exact big-integer/float ordering: adjacent integers above 2**53 are different, an integer equals a
-/// float only when they are the same mathematical number, a NaN equals nothing); containers compare element by element with this same rule;
-/// everything else by the common equality.
-pub fn py_eq(left: &PyValue, right: &PyValue) -> bool {
-    let (left, right) = (left.peel(), right.peel());
-    let numeric = |value: &PyValue| {
-        matches!(
-            value,
-            PyValue::Bool(_) | PyValue::Int(_) | PyValue::Float(_)
-        )
-    };
-    if numeric(left) && numeric(right) {
-        return agent_runtime_support::pydyn::equals(left, right);
-    }
-    match (left, right) {
-        (PyValue::List(a), PyValue::List(b)) | (PyValue::Tuple(a), PyValue::Tuple(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| py_eq(x, y))
-        }
-        _ => left == right,
+// Match the established truthiness of manifest fields and overrides.
+pub(crate) fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
     }
 }
 
-fn is_str_in(value: &PyValue, vocabulary: &[&str]) -> bool {
-    matches!(value.peel(), PyValue::Str(text) if vocabulary.iter().any(|known| text.equals(known)))
+fn is_str_in(value: &Value, vocabulary: &[&str]) -> bool {
+    value.as_str().is_some_and(|text| vocabulary.contains(&text))
 }
 
-fn str_of(value: &PyValue) -> Option<&PyStr> {
-    match value.peel() {
-        PyValue::Str(text) => Some(text),
-        _ => None,
-    }
+// Preserve the spelling of values in the original diagnostics.
+fn repr(value: &Value) -> String {
+    agent_runtime_support::pyvalue::PyValue::from(value).repr()
 }
 
 fn list_repr(items: &[&str]) -> String {
-    PyValue::List(items.iter().map(|i| PyValue::str(i)).collect()).repr()
+    repr(&json!(items))
 }
 
 /// A `ContractViolation(code, message, field)`; `args == (message,)`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContractViolation {
     pub code: &'static str,
-    pub message: PyStr,
+    pub message: String,
     pub field: Option<&'static str>,
     /// The owner's own call chain to the `raise`, outermost first: each entry is a function of `node_role_contract.py` and the line it was
     /// executing (the call to the next entry, or the `raise` for the last). Source-mapping data of the original, not a native stack.
@@ -245,7 +166,7 @@ impl ContractViolation {
     ) -> ContractViolation {
         ContractViolation {
             code,
-            message: PyStr::new(&message),
+            message,
             field,
             trace: vec![raised_at],
         }
@@ -263,58 +184,48 @@ impl ContractViolation {
     }
 
     /// `as_dict()`: `{"code", "message", "field"}`.
-    pub fn as_dict(&self) -> PyValue {
-        let mut dict = PyDict::new();
-        dict.set("code", PyValue::str(self.code));
-        dict.set("message", PyValue::Str(self.message.clone()));
-        dict.set("field", self.field.map_or(PyValue::None, PyValue::str));
-        PyValue::Dict(dict)
+    pub fn as_dict(&self) -> Value {
+        json!({"code": self.code, "message": self.message, "field": self.field})
     }
 }
 
 /// A `{"value": ..., "source": ...}` verdict.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Verdict {
-    pub value: PyValue,
-    pub source: PyStr,
+    pub value: Value,
+    pub source: String,
 }
 
 impl Verdict {
     fn text(value: &str, source: &str) -> Verdict {
         Verdict {
-            value: PyValue::str(value),
-            source: PyStr::new(source),
+            value: Value::from(value),
+            source: source.into(),
         }
     }
 
-    pub fn to_value(&self) -> PyValue {
-        let mut dict = PyDict::new();
-        dict.set("value", self.value.clone());
-        dict.set("source", PyValue::Str(self.source.clone()));
-        PyValue::Dict(dict)
+    pub fn to_value(&self) -> Value {
+        json!({"value": self.value, "source": self.source})
     }
 
     /// The text of `value` when it is a string.
-    pub fn value_text(&self) -> Option<String> {
-        str_of(&self.value).and_then(PyStr::to_utf8)
+    pub fn value_text(&self) -> Option<&str> {
+        self.value.as_str()
     }
 }
 
 type Outcome<T> = Result<T, ContractViolation>;
 
-fn topology_text(topology: &PyValue) -> &'static str {
+fn topology_text(topology: &Value) -> &'static str {
     // only called after `assert_topology` accepted the value, so it is one of the two vocabulary words
-    match str_of(topology) {
-        Some(text) if text.equals("single") => "single",
-        _ => "multi",
-    }
+    if topology.as_str() == Some("single") { "single" } else { "multi" }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // the ten functions
 
 /// `assert_topology(topology)`: the caller's own object comes back (the service names it as an alias of the argument).
-pub fn assert_topology(topology: &PyValue) -> Outcome<()> {
+pub fn assert_topology(topology: &Value) -> Outcome<()> {
     if is_str_in(topology, &TOPOLOGIES) {
         return Ok(());
     }
@@ -322,7 +233,7 @@ pub fn assert_topology(topology: &PyValue) -> Outcome<()> {
         "TOPOLOGY_UNKNOWN",
         format!(
             "topology={} 는 선언 어휘 {} 밖이다 — 토폴로지는 인터뷰로만 확정된다(브랜치 추론 ✗ · SKILL.md §0.5.3).",
-            topology.repr(),
+            repr(topology),
             list_repr(&TOPOLOGIES)
         ),
         Some("topology"),
@@ -334,23 +245,20 @@ pub fn assert_topology(topology: &PyValue) -> Outcome<()> {
 }
 
 /// `resolve_sub_mode(topology, declared=None)`.
-pub fn resolve_sub_mode(topology: &PyValue, declared: &PyValue) -> Outcome<Verdict> {
+pub fn resolve_sub_mode(topology: &Value, declared: &Value) -> Outcome<Verdict> {
     assert_topology(topology).map_err(|e| e.called_from("resolve_sub_mode", 128))?;
     let derived = sub_mode_by_topology(topology_text(topology));
-    let unset = match declared.peel() {
-        PyValue::None => true,
-        PyValue::Str(text) => text.strip().is_empty(),
-        _ => false,
-    };
+    let strip = |c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}');
+    let unset = declared.is_null() || declared.as_str().is_some_and(|text| text.trim_matches(strip).is_empty());
     if unset {
         return Ok(Verdict::text(derived, "derived-from-topology"));
     }
-    let Some(text) = str_of(declared) else {
+    let Some(text) = declared.as_str() else {
         return Err(ContractViolation::new(
             "SUB_MODE_UNKNOWN",
             format!(
                 "nodes[sub].sub_mode 는 문자열이어야 한다(got {}).",
-                declared.repr()
+                repr(declared)
             ),
             Some("nodes[sub].sub_mode"),
             Site {
@@ -359,13 +267,13 @@ pub fn resolve_sub_mode(topology: &PyValue, declared: &PyValue) -> Outcome<Verdi
             },
         ));
     };
-    let stripped = text.strip();
-    if !SUB_MODES.iter().any(|known| stripped.equals(known)) {
+    let stripped = text.trim_matches(strip);
+    if !SUB_MODES.contains(&stripped) {
         return Err(ContractViolation::new(
             "SUB_MODE_UNKNOWN",
             format!(
                 "nodes[sub].sub_mode={} 는 어휘 {} 밖이다.",
-                stripped.repr(),
+                agent_runtime_support::pystr::PyStr::new(stripped).repr(),
                 list_repr(&SUB_MODES)
             ),
             Some("nodes[sub].sub_mode"),
@@ -375,14 +283,14 @@ pub fn resolve_sub_mode(topology: &PyValue, declared: &PyValue) -> Outcome<Verdi
             },
         ));
     }
-    if !stripped.equals(derived) {
+    if stripped != derived {
         return Err(ContractViolation::new(
             "SUB_MODE_TOPOLOGY_CONFLICT",
             format!(
                 "topology={} 는 sub_mode={} 를 함의하는데 선언은 {} 이다 — 불변식 A 위반(한 스킴의 role:sub 로 두 정체성을 덮지 않는다).",
                 topology_text(topology),
                 derived,
-                stripped.repr()
+                agent_runtime_support::pystr::PyStr::new(stripped).repr()
             ),
             Some("nodes[sub].sub_mode"),
             Site {
@@ -392,44 +300,55 @@ pub fn resolve_sub_mode(topology: &PyValue, declared: &PyValue) -> Outcome<Verdi
         ));
     }
     Ok(Verdict {
-        value: PyValue::Str(stripped),
-        source: PyStr::new("declared-and-agrees"),
+        value: Value::from(stripped),
+        source: "declared-and-agrees".into(),
     })
 }
 
-fn as_list(value: &PyValue) -> Option<&Vec<PyValue>> {
-    match value.peel() {
-        PyValue::List(items) => Some(items),
-        _ => None,
+fn node_role(node: &Value) -> Option<&Value> {
+    node.as_object().map(|map| map.get("role").unwrap_or(&Value::Null))
+}
+
+// Rank compares numeric roles the way the original did, including bools and
+// integral floats. Convert the float to i128 only after checking it is integral.
+// All native integer roles fit in i128, so a saturated float can never match.
+fn role_eq(left: &Value, right: &Value) -> bool {
+    let integer = |n: &Number| n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from));
+    let int_float_eq = |i: i128, f: f64| f.fract() == 0.0 && f as i128 == i;
+    let bool_number_eq = |b: bool, n: &Number| {
+        let b = i128::from(b);
+        integer(n).map_or_else(|| n.as_f64().is_some_and(|f| int_float_eq(b, f)), |i| i == b)
+    };
+    match (left, right) {
+        (Value::Bool(b), Value::Number(n)) | (Value::Number(n), Value::Bool(b)) => bool_number_eq(*b, n),
+        (Value::Number(a), Value::Number(b)) => match (integer(a), integer(b)) {
+            (Some(a), Some(b)) => a == b,
+            (Some(i), None) => b.as_f64().is_some_and(|f| int_float_eq(i, f)),
+            (None, Some(i)) => a.as_f64().is_some_and(|f| int_float_eq(i, f)),
+            (None, None) => a == b,
+        },
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| role_eq(x, y)),
+        _ => left == right,
     }
 }
 
-fn node_role(node: &PyValue) -> Option<PyValue> {
-    match node.peel() {
-        PyValue::Dict(dict) => Some(dict.get("role").cloned().unwrap_or(PyValue::None)),
-        _ => None,
-    }
-}
-
-fn indexes_with_role(nodes: &[PyValue], role: &PyValue) -> Vec<usize> {
-    nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, node)| node_role(node).is_some_and(|r| py_eq(&r, role)))
+fn indexes_with_role(nodes: &[Value], role: &Value) -> Vec<usize> {
+    nodes.iter().enumerate()
+        .filter(|(_, node)| node_role(node).is_some_and(|r| role_eq(r, role)))
         .map(|(index, _)| index)
         .collect()
 }
 
 /// `resolve_rank(topology, nodes, role)`: the index of the one node with that role (multi only).
-pub fn resolve_rank(topology: &PyValue, nodes: &PyValue, role: &PyValue) -> Outcome<Verdict> {
+pub fn resolve_rank(topology: &Value, nodes: &Value, role: &Value) -> Outcome<Verdict> {
     assert_topology(topology).map_err(|e| e.called_from("resolve_rank", 162))?;
     if topology_text(topology) == "single" {
         return Ok(Verdict {
-            value: PyValue::None,
-            source: PyStr::new("not-applicable:single-a2a-agent"),
+            value: Value::Null,
+            source: "not-applicable:single-a2a-agent".into(),
         });
     }
-    let Some(items) = as_list(nodes).filter(|items| !items.is_empty()) else {
+    let Some(items) = nodes.as_array().filter(|items| !items.is_empty()) else {
         return Err(ContractViolation::new(
             "RANK_UNRESOLVED",
             "topology=multi 인데 nodes[] 가 비었다 — rank 를 해소할 수 없다.".to_string(),
@@ -446,7 +365,7 @@ pub fn resolve_rank(topology: &PyValue, nodes: &PyValue, role: &PyValue) -> Outc
             "RANK_UNRESOLVED",
             format!(
                 "nodes[] 에 role={} 항목이 없다 — rank 를 해소할 수 없다.",
-                role.repr()
+                repr(role)
             ),
             Some("nodes"),
             Site {
@@ -460,7 +379,7 @@ pub fn resolve_rank(topology: &PyValue, nodes: &PyValue, role: &PyValue) -> Outc
             "RANK_AMBIGUOUS_ROLE",
             format!(
                 "nodes[] 에 role={} 이 {}개다 — rank·node_id 가 겹친다. N>2 는 유일 슬러그가 필요하며 어휘 확장은 node_role_contract·scan_node·node_identity 세 곳이 함께 바뀐다.",
-                role.repr(),
+                repr(role),
                 hits.len()
             ),
             Some("nodes"),
@@ -471,13 +390,13 @@ pub fn resolve_rank(topology: &PyValue, nodes: &PyValue, role: &PyValue) -> Outc
         ));
     }
     Ok(Verdict {
-        value: PyValue::int(hits[0]),
-        source: PyStr::new("manifest-nodes-index"),
+        value: Value::from(hits[0]),
+        source: "manifest-nodes-index".into(),
     })
 }
 
 /// `identity_authority(topology)`.
-pub fn identity_authority(topology: &PyValue) -> Outcome<Verdict> {
+pub fn identity_authority(topology: &Value) -> Outcome<Verdict> {
     assert_topology(topology).map_err(|e| e.called_from("identity_authority", 196))?;
     Ok(Verdict::text(
         identity_authority_by_topology(topology_text(topology)),
@@ -485,12 +404,12 @@ pub fn identity_authority(topology: &PyValue) -> Outcome<Verdict> {
     ))
 }
 
-fn unknown_sub_mode(sub_mode: &PyValue, raised_at: Site) -> ContractViolation {
+fn unknown_sub_mode(sub_mode: &Value, raised_at: Site) -> ContractViolation {
     ContractViolation::new(
         "SUB_MODE_UNKNOWN",
         format!(
             "sub_mode={} 는 어휘 {} 밖이다.",
-            sub_mode.repr(),
+            repr(sub_mode),
             list_repr(&SUB_MODES)
         ),
         Some("nodes[sub].sub_mode"),
@@ -499,7 +418,7 @@ fn unknown_sub_mode(sub_mode: &PyValue, raised_at: Site) -> ContractViolation {
 }
 
 /// `delivery_plane(topology, sub_mode)`.
-pub fn delivery_plane(topology: &PyValue, sub_mode: &PyValue) -> Outcome<Verdict> {
+pub fn delivery_plane(topology: &Value, sub_mode: &Value) -> Outcome<Verdict> {
     assert_topology(topology).map_err(|e| e.called_from("delivery_plane", 208))?;
     if !is_str_in(sub_mode, &SUB_MODES) {
         return Err(unknown_sub_mode(
@@ -510,10 +429,8 @@ pub fn delivery_plane(topology: &PyValue, sub_mode: &PyValue) -> Outcome<Verdict
             },
         ));
     }
-    let mode = str_of(sub_mode)
-        .and_then(PyStr::to_utf8)
-        .unwrap_or_default();
-    let active = DELIVERY_PLANE_SUB_MODES.contains(&mode.as_str());
+    let mode = sub_mode.as_str().unwrap_or_default();
+    let active = DELIVERY_PLANE_SUB_MODES.contains(&mode);
     Ok(Verdict::text(
         if active { "active" } else { "dormant" },
         &format!("sub-mode:{mode}"),
@@ -521,7 +438,7 @@ pub fn delivery_plane(topology: &PyValue, sub_mode: &PyValue) -> Outcome<Verdict
 }
 
 /// `tool_plane(topology, sub_mode)`: the runtime skills the sub receives.
-pub fn tool_plane(topology: &PyValue, sub_mode: &PyValue) -> Outcome<Verdict> {
+pub fn tool_plane(topology: &Value, sub_mode: &Value) -> Outcome<Verdict> {
     assert_topology(topology).map_err(|e| e.called_from("tool_plane", 251))?;
     if !is_str_in(sub_mode, &SUB_MODES) {
         return Err(unknown_sub_mode(
@@ -532,17 +449,15 @@ pub fn tool_plane(topology: &PyValue, sub_mode: &PyValue) -> Outcome<Verdict> {
             },
         ));
     }
-    let mode = str_of(sub_mode)
-        .and_then(PyStr::to_utf8)
-        .unwrap_or_default();
+    let mode = sub_mode.as_str().unwrap_or_default();
     Ok(Verdict {
-        value: PyValue::List(
-            tool_plane_by_sub_mode(&mode)
+        value: Value::Array(
+            tool_plane_by_sub_mode(mode)
                 .iter()
-                .map(|skill| PyValue::str(skill))
+                .map(|skill| Value::from(*skill))
                 .collect(),
         ),
-        source: PyStr::new(&format!("sub-mode:{mode}")),
+        source: format!("sub-mode:{mode}"),
     })
 }
 
@@ -551,19 +466,14 @@ pub fn tool_plane(topology: &PyValue, sub_mode: &PyValue) -> Outcome<Verdict> {
 /// one `envs/.env` for both topologies), `distinct` when either differs, `unknown` when a manifest is missing or its sub, `node_id`
 /// or `work_dir` is missing, empty, not a string or not one. The host is not compared (single reaches the sub by its management
 /// hostname, multi by its RoCE address). The verdict carries no value of the manifests (no path, no name).
-pub fn sub_workspace_shared(single: Option<&PyValue>, multi: Option<&PyValue>) -> Verdict {
-    fn sub_identity(doc: Option<&PyValue>) -> Option<(Vec<u32>, Vec<u32>)> {
-        let nodes = as_list(dict_get(doc?, "nodes")?)?;
-        let mut subs = nodes.iter().filter(|node| {
-            node_role(node).is_some_and(|r| matches!(r.peel(), PyValue::Str(s) if s.equals(SUB_ROLE)))
-        });
+pub fn sub_workspace_shared(single: Option<&Value>, multi: Option<&Value>) -> Verdict {
+    fn sub_identity(doc: Option<&Value>) -> Option<(&str, &str)> {
+        let nodes = doc?.get("nodes")?.as_array()?;
+        let mut subs = nodes.iter().filter(|node| node_role(node).and_then(Value::as_str) == Some(SUB_ROLE));
         let (Some(sub), None) = (subs.next(), subs.next()) else {
             return None;
         };
-        let text = |key: &str| match dict_get(sub, key).map(|v| v.peel()) {
-            Some(PyValue::Str(text)) if !text.is_empty() => Some(text.code_points().to_vec()),
-            _ => None,
-        };
+        let text = |key| sub.get(key)?.as_str().filter(|value| !value.is_empty());
         Some((text("node_id")?, text("work_dir")?))
     }
     let value = match (sub_identity(single), sub_identity(multi)) {
@@ -575,44 +485,43 @@ pub fn sub_workspace_shared(single: Option<&PyValue>, multi: Option<&PyValue>) -
 }
 
 /// `sub_self_publishes(topology, sub_mode=None)`: `hint-publisher` is in the tool plane.
-pub fn sub_self_publishes(topology: &PyValue, sub_mode: &PyValue) -> Outcome<Verdict> {
+pub fn sub_self_publishes(topology: &Value, sub_mode: &Value) -> Outcome<Verdict> {
     assert_topology(topology).map_err(|e| e.called_from("sub_self_publishes", 267))?;
     let derived;
-    let mode = if matches!(sub_mode.peel(), PyValue::None) {
-        derived = PyValue::str(sub_mode_by_topology(topology_text(topology)));
+    let mode = if sub_mode.is_null() {
+        derived = Value::from(sub_mode_by_topology(topology_text(topology)));
         &derived
     } else {
         sub_mode
     };
     let plane = tool_plane(topology, mode).map_err(|e| e.called_from("sub_self_publishes", 269))?;
-    let publishes = matches!(plane.value.peel(), PyValue::List(items)
-        if items.iter().any(|item| matches!(item.peel(), PyValue::Str(s) if s.equals(HINT_PUBLISHER_SKILL))));
+    let publishes = plane.value.as_array().is_some_and(|items| items.iter().any(|item| item.as_str() == Some(HINT_PUBLISHER_SKILL)));
     Ok(Verdict {
-        value: PyValue::Bool(publishes),
-        source: PyStr::new(&format!(
+        value: Value::Bool(publishes),
+        source: format!(
             "derived:tool_plane({},{})",
             topology_text(topology),
-            str_of(mode).and_then(PyStr::to_utf8).unwrap_or_default()
-        )),
+            mode.as_str().unwrap_or_default()
+        ),
     })
 }
 
 /// The verdicts of [`evaluate_manifest`]; every field is the one the source's result dictionary holds.
 #[derive(Clone, Debug)]
 pub struct Evaluation {
-    topology: PyValue,
+    topology: Value,
     sub_present: bool,
     sub_mode: Option<Verdict>,
     rank: Option<Verdict>,
     identity_authority: Option<Verdict>,
     delivery_plane: Verdict,
     tool_plane: Verdict,
-    notes: Vec<PyStr>,
+    notes: Vec<String>,
     violations: Vec<ContractViolation>,
 }
 
 impl Evaluation {
-    pub fn topology(&self) -> &PyValue {
+    pub fn topology(&self) -> &Value {
         &self.topology
     }
     pub fn sub_present(&self) -> bool {
@@ -633,7 +542,7 @@ impl Evaluation {
     pub fn tool_plane(&self) -> &Verdict {
         &self.tool_plane
     }
-    pub fn notes(&self) -> &[PyStr] {
+    pub fn notes(&self) -> &[String] {
         &self.notes
     }
     pub fn violations(&self) -> &[ContractViolation] {
@@ -641,54 +550,27 @@ impl Evaluation {
     }
 
     /// The result dictionary in the source's key order.
-    pub fn to_value(&self) -> PyValue {
-        let opt =
-            |verdict: &Option<Verdict>| verdict.as_ref().map_or(PyValue::None, Verdict::to_value);
-        let mut out = PyDict::new();
-        out.set("topology", self.topology.clone());
-        out.set("sub_present", PyValue::Bool(self.sub_present));
-        out.set("sub_mode", opt(&self.sub_mode));
-        out.set("rank", opt(&self.rank));
-        out.set("identity_authority", opt(&self.identity_authority));
-        out.set("delivery_plane", self.delivery_plane.to_value());
-        out.set("tool_plane", self.tool_plane.to_value());
-        out.set(
-            "notes",
-            PyValue::List(self.notes.iter().cloned().map(PyValue::Str).collect()),
-        );
-        out.set(
-            "violations",
-            PyValue::List(
-                self.violations
-                    .iter()
-                    .map(ContractViolation::as_dict)
-                    .collect(),
-            ),
-        );
-        PyValue::Dict(out)
-    }
-}
-
-fn dict_get<'a>(doc: &'a PyValue, key: &str) -> Option<&'a PyValue> {
-    match doc.peel() {
-        PyValue::Dict(dict) => dict.get(key),
-        _ => None,
+    pub fn to_value(&self) -> Value {
+        json!({
+            "topology": self.topology,
+            "sub_present": self.sub_present,
+            "sub_mode": self.sub_mode.as_ref().map(Verdict::to_value),
+            "rank": self.rank.as_ref().map(Verdict::to_value),
+            "identity_authority": self.identity_authority.as_ref().map(Verdict::to_value),
+            "delivery_plane": self.delivery_plane.to_value(),
+            "tool_plane": self.tool_plane.to_value(),
+            "notes": self.notes,
+            "violations": self.violations.iter().map(ContractViolation::as_dict).collect::<Vec<_>>(),
+        })
     }
 }
 
 /// `evaluate_manifest(doc, topology=None, role="sub")`: never raises; violations are collected.
-pub fn evaluate_manifest(doc: &PyValue, topology: &PyValue, role: &PyValue) -> Evaluation {
-    let manifest = if matches!(doc.peel(), PyValue::Dict(_)) {
-        doc
-    } else {
-        &PyValue::None
-    };
-    let topo = if topology.is_truthy() {
+pub fn evaluate_manifest(doc: &Value, topology: &Value, role: &Value) -> Evaluation {
+    let topo = if truthy(topology) {
         topology.clone()
     } else {
-        dict_get(manifest, "topology")
-            .cloned()
-            .unwrap_or(PyValue::None)
+        doc.get("topology").cloned().unwrap_or(Value::Null)
     };
     let mut out = Evaluation {
         topology: topo.clone(),
@@ -698,8 +580,8 @@ pub fn evaluate_manifest(doc: &PyValue, topology: &PyValue, role: &PyValue) -> E
         identity_authority: None,
         delivery_plane: Verdict::text("dormant", "fail-closed:unevaluated"),
         tool_plane: Verdict {
-            value: PyValue::List(Vec::new()),
-            source: PyStr::new("fail-closed:unevaluated"),
+            value: Value::Array(Vec::new()),
+            source: "fail-closed:unevaluated".into(),
         },
         notes: Vec::new(),
         violations: Vec::new(),
@@ -709,37 +591,32 @@ pub fn evaluate_manifest(doc: &PyValue, topology: &PyValue, role: &PyValue) -> E
         return out;
     }
     out.identity_authority = identity_authority(&topo).ok();
-    let nodes: Vec<PyValue> = dict_get(manifest, "nodes")
-        .and_then(as_list)
-        .cloned()
-        .unwrap_or_default();
-    let sub = nodes.iter().find(|node| {
-        node_role(node).is_some_and(|r| matches!(r.peel(), PyValue::Str(s) if s.equals(SUB_ROLE)))
-    });
+    let nodes = doc.get("nodes").and_then(Value::as_array);
+    let sub = nodes.and_then(|items| items.iter().find(|node| node_role(node).and_then(Value::as_str) == Some(SUB_ROLE)));
     out.sub_present = sub.is_some();
-    if !nodes.is_empty() {
-        let main_hits = indexes_with_role(&nodes, &PyValue::str(MAIN_ROLE));
+    if let Some(nodes) = nodes {
+        let main_hits = indexes_with_role(nodes, &Value::from(MAIN_ROLE));
         if main_hits.len() == 1 && main_hits[0] != 0 && topology_text(&topo) == "multi" {
-            out.notes.push(PyStr::new(&format!(
+            out.notes.push(format!(
                 "nodes[] 의 role:main 이 인덱스 {} 다(관례상 head=rank 0). rank 는 인덱스 그대로 부여된다.",
                 main_hits[0]
-            )));
+            ));
         }
     }
     let Some(sub) = sub else {
         out.delivery_plane = Verdict::text("dormant", "no-sub-registered");
         out.tool_plane = Verdict {
-            value: PyValue::List(Vec::new()),
-            source: PyStr::new("no-sub-registered"),
+            value: Value::Array(Vec::new()),
+            source: "no-sub-registered".into(),
         };
         out.rank = Some(Verdict {
-            value: PyValue::None,
-            source: PyStr::new("not-applicable:no-sub-registered"),
+            value: Value::Null,
+            source: "not-applicable:no-sub-registered".into(),
         });
         return out;
     };
-    let declared = dict_get(sub, "sub_mode").cloned().unwrap_or(PyValue::None);
-    match resolve_sub_mode(&topo, &declared) {
+    let declared = sub.get("sub_mode").unwrap_or(&Value::Null);
+    match resolve_sub_mode(&topo, declared) {
         Ok(verdict) => out.sub_mode = Some(verdict),
         Err(violation) => {
             out.violations.push(violation);
@@ -750,8 +627,8 @@ pub fn evaluate_manifest(doc: &PyValue, topology: &PyValue, role: &PyValue) -> E
         .sub_mode
         .as_ref()
         .map(|v| v.value.clone())
-        .unwrap_or(PyValue::None);
-    match resolve_rank(&topo, &PyValue::List(nodes.clone()), role) {
+        .unwrap_or(Value::Null);
+    match resolve_rank(&topo, doc.get("nodes").unwrap_or(&Value::Null), role) {
         Ok(verdict) => out.rank = Some(verdict),
         Err(violation) => out.violations.push(violation),
     }
@@ -766,85 +643,7 @@ pub fn evaluate_manifest(doc: &PyValue, topology: &PyValue, role: &PyValue) -> E
     out
 }
 
-/// `manifest_path_for(repo, topology)` = `os.path.join(repo, "output", topology, "manifest.yaml")` for the argument types `os.path.join` decides.
-pub fn manifest_path_for(repo: &PyValue, topology: &PyValue) -> Result<PyStr, PathJoinError> {
-    let parts: [PyValue; 4] = [
-        repo.clone(),
-        PyValue::str("output"),
-        topology.clone(),
-        PyValue::str("manifest.yaml"),
-    ];
-    for part in &parts {
-        if !matches!(part.peel(), PyValue::Str(_) | PyValue::Bytes(_)) {
-            return Err(PathJoinError::NotPathLike(part.peel().type_name()));
-        }
-    }
-    if parts.iter().any(|p| matches!(p.peel(), PyValue::Bytes(_))) {
-        return Err(PathJoinError::MixedStrAndBytes);
-    }
-    let mut path = PyStr::default();
-    for (index, part) in parts.iter().enumerate() {
-        let Some(piece) = str_of(part) else { continue };
-        // the first part starts the path and an absolute part restarts it
-        if index == 0 || piece.code_points().first() == Some(&u32::from('/')) {
-            path = piece.clone();
-        } else if path.is_empty() || path.ends_with_code_point(u32::from('/')) {
-            path.push_py(piece);
-        } else {
-            path.push_str("/");
-            path.push_py(piece);
-        }
-    }
-    Ok(path)
-}
-
-/// Why `os.path.join` refused its arguments (`TypeError`, with the context of the failed `os.fspath` suppressed by `from None`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PathJoinError {
-    /// `join() argument must be str, bytes, or os.PathLike object, not 'T'`.
-    NotPathLike(&'static str),
-    /// `Can't mix strings and bytes in path components`.
-    MixedStrAndBytes,
-}
-
-impl PathJoinError {
-    /// The logical traceback: the owner's `manifest_path_for` (line 110) calling `posixpath.join` (line 90 of the frozen module), whose
-    /// `genericpath._check_arg_types` raises (line 164 for an argument that is not a path, 167 for the str/bytes mix) `from None`.
-    pub fn frames(&self) -> Vec<SourceFrame> {
-        let raise = match self {
-            PathJoinError::NotPathLike(_) => 164,
-            PathJoinError::MixedStrAndBytes => 167,
-        };
-        vec![
-            SourceFrame {
-                root: FrameRoot::Owner,
-                file: OWNER_FILE,
-                line: 110,
-                function: "manifest_path_for",
-            },
-            SourceFrame {
-                root: FrameRoot::Frozen,
-                file: "<frozen posixpath>",
-                line: 90,
-                function: "join",
-            },
-            SourceFrame {
-                root: FrameRoot::Frozen,
-                file: "<frozen genericpath>",
-                line: raise,
-                function: "_check_arg_types",
-            },
-        ]
-    }
-
-    pub fn message(&self) -> String {
-        match self {
-            PathJoinError::NotPathLike(name) => {
-                format!("join() argument must be str, bytes, or os.PathLike object, not '{name}'")
-            }
-            PathJoinError::MixedStrAndBytes => {
-                "Can't mix strings and bytes in path components".to_string()
-            }
-        }
-    }
+/// The lexical manifest path under the requested topology.
+pub fn manifest_path_for(repo: &Path, topology: impl AsRef<Path>) -> PathBuf {
+    repo.join("output").join(topology).join("manifest.yaml")
 }

@@ -10,7 +10,7 @@
 //! One implementation for the sub's equip tool (`check_sub_hint_equip --narrow-env-mode`, terraforming_node) and the main's scan
 //! (`scan_node --narrow-env-mode`, adversarial-benchmark); both executables already depend on this crate.
 
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -52,10 +52,6 @@ impl EnvFileState {
             EnvFileState::Regular(mode) => Some(format!("{mode:03o}")),
             _ => None,
         }
-    }
-
-    fn mode_value(self) -> PyValue {
-        self.mode_text().map_or(PyValue::None, |text| PyValue::str(&text))
     }
 }
 
@@ -116,21 +112,13 @@ pub fn narrow(workspace: &Path) -> Narrowing {
     Narrowing { before, after, action }
 }
 
-fn object(entries: Vec<(&str, PyValue)>) -> PyValue {
-    let mut out = PyDict::new();
-    for (key, value) in entries {
-        out.set(key, value);
-    }
-    PyValue::Dict(out)
-}
-
 /// The record of one correction: `{path_rel, before, after, action, provenance: measured}` (before/after = octal digits or null).
-pub fn narrowing_value(narrowing: &Narrowing) -> PyValue {
-    object(vec![
-        ("path_rel", PyValue::str(ENV_FILE_REL)),
-        ("before", narrowing.before.mode_value()),
-        ("after", narrowing.after.mode_value()),
-        ("action", PyValue::str(narrowing.action.as_str())),
-        ("provenance", PyValue::str("measured")),
-    ])
+pub fn narrowing_value(narrowing: &Narrowing) -> Value {
+    json!({
+        "path_rel": ENV_FILE_REL,
+        "before": narrowing.before.mode_text(),
+        "after": narrowing.after.mode_text(),
+        "action": narrowing.action.as_str(),
+        "provenance": "measured",
+    })
 }

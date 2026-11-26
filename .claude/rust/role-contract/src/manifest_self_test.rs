@@ -3,54 +3,40 @@
 //! `PASS|FAIL <name> — <reason>`; the reasons are the native gate's own output, never a recorded answer.
 
 use crate::manifest_gate::{
-    evaluate_contract, manifest_tp_value, py_str, EXIT_MISSING_FIELD, EXIT_NO_FLAG, EXIT_OK,
+    evaluate_manifest_value, manifest_tp_value, EXIT_MISSING_FIELD, EXIT_NO_FLAG, EXIT_OK,
 };
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{Map, Value};
 
-fn d(pairs: Vec<(&str, PyValue)>) -> PyValue {
-    let mut dict = PyDict::new();
-    for (key, value) in pairs {
-        dict.set(key, value);
-    }
-    PyValue::Dict(dict)
+fn d(pairs: Vec<(&str, Value)>) -> Value {
+    Value::Object(pairs.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
 }
 
-fn s(text: &str) -> PyValue {
-    PyValue::str(text)
+fn s(text: &str) -> Value {
+    Value::from(text)
 }
 
-fn i(number: i64) -> PyValue {
-    PyValue::int(number)
+fn i(number: i64) -> Value {
+    Value::from(number)
 }
 
-fn with(base: &PyValue, pairs: Vec<(&str, PyValue)>) -> PyValue {
-    let mut dict = match base {
-        PyValue::Dict(dict) => dict.clone(),
-        _ => PyDict::new(),
-    };
-    for (key, value) in pairs {
-        dict.set(key, value);
-    }
-    PyValue::Dict(dict)
+fn with(base: &Value, pairs: Vec<(&str, Value)>) -> Value {
+    let mut dict = base.as_object().cloned().unwrap_or_default();
+    dict.extend(pairs.into_iter().map(|(key, value)| (key.to_owned(), value)));
+    Value::Object(dict)
 }
 
-fn without(base: &PyValue, drop: &str) -> PyValue {
-    let mut dict = PyDict::new();
-    if let PyValue::Dict(source) = base {
-        for (key, value) in source.iter() {
-            if !key.equals(drop) {
-                dict.insert(key.clone(), value.clone());
-            }
-        }
-    }
-    PyValue::Dict(dict)
+fn without(base: &Value, drop: &str) -> Value {
+    let mut dict = base.as_object().cloned().unwrap_or_else(Map::new);
+    dict.shift_remove(drop);
+    Value::Object(dict)
 }
 
-fn terra(pairs: Vec<(&str, PyValue)>) -> PyValue {
+fn terra(pairs: Vec<(&str, Value)>) -> Value {
     d(pairs)
 }
 
-fn node(role: &str) -> PyValue {
+fn node(role: &str) -> Value {
     d(vec![("role", s(role))])
 }
 
@@ -63,15 +49,15 @@ impl Cases {
         self.rows.push((name.to_string(), ok, reason));
     }
 
-    fn chk(&mut self, name: &str, man: &PyValue, topology: &str, flag: bool, exit: i32) {
-        match evaluate_contract(man, topology) {
+    fn chk(&mut self, name: &str, man: &Value, topology: &str, flag: bool, exit: i32) {
+        match evaluate_manifest_value(man, &Value::from(topology)) {
             Ok(r) => self.push(name, r.flag() == flag && r.exit_code() == exit, text(&r.reason())),
             Err(failure) => self.push(name, false, format!("{failure:?}")),
         }
     }
 
-    fn eval_with(&mut self, name: &str, man: &PyValue, topology: &str, ok: impl Fn(&PyDict) -> bool) {
-        match evaluate_contract(man, topology) {
+    fn eval_with(&mut self, name: &str, man: &Value, topology: &str, ok: impl Fn(&PyDict) -> bool) {
+        match evaluate_manifest_value(man, &Value::from(topology)) {
             Ok(r) => {
                 let reason = text(&r.reason());
                 self.push(name, ok(&r.res), reason)
@@ -87,7 +73,7 @@ fn text(value: &agent_runtime_support::pystr::PyStr) -> String {
 
 fn warnings_mention(res: &PyDict, needle: &str) -> bool {
     match res.get("node_warnings").map(PyValue::peel) {
-        Some(PyValue::List(items)) => items.iter().any(|w| text(&py_str(w)).contains(needle)),
+        Some(PyValue::List(items)) => items.iter().any(|w| text(&w.display_text()).contains(needle)),
         _ => false,
     }
 }
@@ -101,7 +87,7 @@ fn warning_count(res: &PyDict) -> usize {
 
 fn source_of(res: &PyDict, role: &str) -> Option<String> {
     match res.get("effective_model_source").map(PyValue::peel) {
-        Some(PyValue::Dict(map)) => map.get(role).map(|v| text(&py_str(v))),
+        Some(PyValue::Dict(map)) => map.get(role).map(|v| text(&v.display_text())),
         _ => None,
     }
 }
@@ -114,8 +100,8 @@ pub fn run() -> (String, i32) {
         ("gpus_per_node", i(1)),
         ("model_source", s("managed")),
         ("nas_model_path", s("/mnt/models")),
-        ("nodes", PyValue::List(vec![])),
-        ("terraforming", terra(vec![("complete", PyValue::Bool(true)), ("branch_verified", PyValue::Bool(true))])),
+        ("nodes", Value::Array(vec![])),
+        ("terraforming", terra(vec![("complete", Value::Bool(true)), ("branch_verified", Value::Bool(true))])),
     ]);
     c.chk("valid-single", &base_ok, "single", true, EXIT_OK);
     let sub_ok = with(
@@ -125,8 +111,8 @@ pub fn run() -> (String, i32) {
             (
                 "terraforming",
                 terra(vec![
-                    ("complete", PyValue::Bool(true)),
-                    ("branch_verified", PyValue::Bool(true)),
+                    ("complete", Value::Bool(true)),
+                    ("branch_verified", Value::Bool(true)),
                     ("issued_by", s("sub")),
                     ("confirmed_by", s("main")),
                     ("confirmed_at", s("2026-11-22T13:40:00Z")),
@@ -143,7 +129,7 @@ pub fn run() -> (String, i32) {
         ("sub-confirmed-by-sub", Some("sub"), Some("sub"), true),
         ("sub-confirmed-without-time", Some("sub"), Some("main"), false),
     ] {
-        let mut t = vec![("complete", PyValue::Bool(true)), ("branch_verified", PyValue::Bool(true))];
+        let mut t = vec![("complete", Value::Bool(true)), ("branch_verified", Value::Bool(true))];
         if let Some(by) = issued {
             t.push(("issued_by", s(by)));
         }
@@ -160,13 +146,13 @@ pub fn run() -> (String, i32) {
         ("topology", s("multi")),
         ("gpus_per_node", i(1)),
         ("model_source", s("ephemeral")),
-        ("nodes", PyValue::List(vec![node("main"), node("sub")])),
-        ("terraforming", terra(vec![("complete", PyValue::Bool(true)), ("branch_verified", PyValue::Bool(true))])),
+        ("nodes", Value::Array(vec![node("main"), node("sub")])),
+        ("terraforming", terra(vec![("complete", Value::Bool(true)), ("branch_verified", Value::Bool(true))])),
     ]);
     c.chk("valid-multi", &multi_ok, "multi", true, EXIT_OK);
     c.chk(
         "no-flag-complete-false",
-        &with(&base_ok, vec![("terraforming", terra(vec![("complete", PyValue::Bool(false)), ("branch_verified", PyValue::Bool(true))]))]),
+        &with(&base_ok, vec![("terraforming", terra(vec![("complete", Value::Bool(false)), ("branch_verified", Value::Bool(true))]))]),
         "single",
         false,
         EXIT_NO_FLAG,
@@ -174,23 +160,23 @@ pub fn run() -> (String, i32) {
     c.chk("no-flag-missing-block", &without(&base_ok, "terraforming"), "single", false, EXIT_NO_FLAG);
     c.chk(
         "no-flag-branch-unverified",
-        &with(&base_ok, vec![("terraforming", terra(vec![("complete", PyValue::Bool(true)), ("branch_verified", PyValue::Bool(false))]))]),
+        &with(&base_ok, vec![("terraforming", terra(vec![("complete", Value::Bool(true)), ("branch_verified", Value::Bool(false))]))]),
         "single",
         false,
         EXIT_NO_FLAG,
     );
-    c.chk("flag-but-missing-gpus", &with(&base_ok, vec![("gpus_per_node", PyValue::None)]), "single", false, EXIT_MISSING_FIELD);
+    c.chk("flag-but-missing-gpus", &with(&base_ok, vec![("gpus_per_node", Value::Null)]), "single", false, EXIT_MISSING_FIELD);
     c.chk("flag-but-bad-model-source", &with(&base_ok, vec![("model_source", s("nas"))]), "single", false, EXIT_MISSING_FIELD);
     c.chk("flag-but-gpus-not-int(B4)", &with(&base_ok, vec![("gpus_per_node", s("abc"))]), "single", false, EXIT_MISSING_FIELD);
     c.chk("flag-but-gpus-zero(B4)", &with(&base_ok, vec![("gpus_per_node", i(0))]), "single", false, EXIT_MISSING_FIELD);
 
-    let flag_terra = || terra(vec![("complete", PyValue::Bool(true)), ("branch_verified", PyValue::Bool(true))]);
+    let flag_terra = || terra(vec![("complete", Value::Bool(true)), ("branch_verified", Value::Bool(true))]);
     let single_sub_control = d(vec![
         ("topology", s("single")),
         ("gpus_per_node", i(1)),
         ("model_source", s("managed")),
         ("nas_model_path", s("/mnt/models")),
-        ("nodes", PyValue::List(vec![node("main"), d(vec![("role", s("sub")), ("model_source", s("ephemeral"))])])),
+        ("nodes", Value::Array(vec![node("main"), d(vec![("role", s("sub")), ("model_source", s("ephemeral"))])])),
         ("terraforming", flag_terra()),
     ]);
     c.eval_with("valid-override(single sub-control)", &single_sub_control, "single", |r| {
@@ -203,10 +189,10 @@ pub fn run() -> (String, i32) {
         ("gpus_per_node", i(1)),
         ("model_source", s("managed")),
         ("nas_model_path", s("/mnt/models")),
-        ("nodes", PyValue::List(vec![node("main"), d(vec![("role", s("sub")), ("model_source", s("nas-bogus"))])])),
+        ("nodes", Value::Array(vec![node("main"), d(vec![("role", s("sub")), ("model_source", s("nas-bogus"))])])),
         ("terraforming", flag_terra()),
     ]);
-    match evaluate_contract(&bad_override, "single") {
+    match evaluate_manifest_value(&bad_override, &Value::from("single")) {
         Ok(r) => {
             let ok = !r.flag() && r.exit_code() == EXIT_MISSING_FIELD;
             c.push("bad-override(invalid per-node model_source)", ok, text(&r.reason()))
@@ -221,46 +207,44 @@ pub fn run() -> (String, i32) {
         ("nas_model_path", s("/mnt/models")),
         ("gpus_per_node", i(1)),
         ("tiktoken_host_path", s("/home/u/proj/tiktoken_cache")),
-        ("nodes", PyValue::List(vec![work("main"), work("sub")])),
+        ("nodes", Value::Array(vec![work("main"), work("sub")])),
         ("terraforming", flag_terra()),
     ]);
     c.eval_with("사전적재 자산 노드-로컬 → WARN", &tik_local, "single", |r| warnings_mention(r, "tiktoken_host_path"));
     let tik_shared = with(&tik_local, vec![("tiktoken_host_path", s("/mnt/models/OpenAI/harmony_tokenizer"))]);
     c.eval_with("공유 스토리지 → 무경고(대조군)", &tik_shared, "single", |r| !warnings_mention(r, "tiktoken_host_path"));
-    let tik_solo = with(&tik_local, vec![("nodes", PyValue::List(vec![work("main")]))]);
+    let tik_solo = with(&tik_local, vec![("nodes", Value::Array(vec![work("main")]))]);
     c.eval_with("서브 없는 단일노드 → 무경고(로컬이 정상)", &tik_solo, "single", |r| !warnings_mention(r, "tiktoken_host_path"));
     let multi_override_warn = d(vec![
         ("topology", s("multi")),
         ("gpus_per_node", i(1)),
         ("model_source", s("ephemeral")),
-        ("nodes", PyValue::List(vec![node("main"), d(vec![("role", s("sub")), ("model_source", s("managed"))])])),
+        ("nodes", Value::Array(vec![node("main"), d(vec![("role", s("sub")), ("model_source", s("managed"))])])),
         ("terraforming", flag_terra()),
     ]);
     c.eval_with("multi-override(WARN, 무시 대상)", &multi_override_warn, "multi", |r| {
         matches!(r.get("flag").map(PyValue::peel), Some(PyValue::Bool(true))) && warning_count(r) >= 1
     });
 
-    let tp_cases: Vec<(&str, PyValue, &str, PyValue)> = vec![
-        ("tp-single-empty", d(vec![("gpus_per_node", i(4)), ("nodes", PyValue::List(vec![]))]), "single", i(4)),
-        ("tp-single-with-sub(δ1-1)", d(vec![("gpus_per_node", i(1)), ("nodes", PyValue::List(vec![node("main"), node("sub")]))]), "single", i(1)),
-        ("tp-single-with-sub-4gpu", d(vec![("gpus_per_node", i(4)), ("nodes", PyValue::List(vec![node("main"), node("sub")]))]), "single", i(4)),
-        ("tp-multi-2x1", d(vec![("gpus_per_node", i(1)), ("nodes", PyValue::List(vec![i(1), i(2)]))]), "multi", i(2)),
-        ("tp-multi-2x2", d(vec![("gpus_per_node", i(2)), ("nodes", PyValue::List(vec![i(1), i(2)]))]), "multi", i(4)),
-        ("tp-empty-multi-none", d(vec![("gpus_per_node", i(1)), ("nodes", PyValue::List(vec![]))]), "multi", PyValue::None),
+    let tp_cases: Vec<(&str, Value, &str, Value)> = vec![
+        ("tp-single-empty", d(vec![("gpus_per_node", i(4)), ("nodes", Value::Array(vec![]))]), "single", i(4)),
+        ("tp-single-with-sub(δ1-1)", d(vec![("gpus_per_node", i(1)), ("nodes", Value::Array(vec![node("main"), node("sub")]))]), "single", i(1)),
+        ("tp-single-with-sub-4gpu", d(vec![("gpus_per_node", i(4)), ("nodes", Value::Array(vec![node("main"), node("sub")]))]), "single", i(4)),
+        ("tp-multi-2x1", d(vec![("gpus_per_node", i(1)), ("nodes", Value::Array(vec![i(1), i(2)]))]), "multi", i(2)),
+        ("tp-multi-2x2", d(vec![("gpus_per_node", i(2)), ("nodes", Value::Array(vec![i(1), i(2)]))]), "multi", i(4)),
+        ("tp-empty-multi-none", d(vec![("gpus_per_node", i(1)), ("nodes", Value::Array(vec![]))]), "multi", Value::Null),
     ];
     for (name, man, topology, expect) in tp_cases {
-        let PyValue::Dict(man) = man else { unreachable!() };
         match manifest_tp_value(&man, topology) {
-            Ok(Ok(got)) => c.push(name, got == expect, format!("tp={} (기대 {})", got.repr(), expect.repr())),
+            Ok(Ok(got)) => c.push(name, got == PyValue::from(&expect), format!("tp={} (기대 {})", got.repr(), crate::repr(&expect))),
             Ok(Err(why)) => c.push(name, false, format!("ValueError: {why}")),
             Err(f) => c.push(name, false, format!("{f:?}")),
         }
     }
     for (name, man) in [
-        ("tp-missing-gpus-raises(B4)", d(vec![("nodes", PyValue::List(vec![]))])),
-        ("tp-str-gpus-raises(B4)", d(vec![("gpus_per_node", s("two")), ("nodes", PyValue::List(vec![]))])),
+        ("tp-missing-gpus-raises(B4)", d(vec![("nodes", Value::Array(vec![]))])),
+        ("tp-str-gpus-raises(B4)", d(vec![("gpus_per_node", s("two")), ("nodes", Value::Array(vec![]))])),
     ] {
-        let PyValue::Dict(man) = man else { unreachable!() };
         match manifest_tp_value(&man, "single") {
             Ok(Ok(got)) => c.push(name, false, format!("예외 없이 tp={} 반환(침묵 폴백 생존)", got.repr())),
             Ok(Err(why)) => c.push(name, true, format!("ValueError: {why}")),

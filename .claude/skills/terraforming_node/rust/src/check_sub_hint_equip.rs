@@ -621,7 +621,7 @@ fn push_transport(ws: &Path) -> (PyValue, i32) {
 /// relayed by the reinstall instruction is `shared`, the single sub's own file otherwise; `covers_source` names that relay.
 fn narrow_env_record(ws: &Path, workspace_shared: Option<&str>) -> (PyValue, bool) {
     let narrowing = env_file_mode::narrow(ws);
-    let mut record = match env_file_mode::narrowing_value(&narrowing) {
+    let mut record = match PyValue::from(env_file_mode::narrowing_value(&narrowing)) {
         PyValue::Dict(d) => d,
         _ => PyDict::new(),
     };

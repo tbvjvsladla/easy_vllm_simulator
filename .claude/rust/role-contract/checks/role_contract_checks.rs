@@ -2,49 +2,45 @@
 //! frozen cases do not all reach, and the loader over a real file.
 
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use role_contract::load::{load_yaml, LoadFailure};
+use agent_runtime_support::serde_json::Value;
+use agent_runtime_support::pyvalue::PyValue;
+use role_contract::legacy::py_eq;
+use role_contract::load::{load_yaml_path, LoadFailure};
+use std::path::Path;
 use role_contract::*;
 
-fn s(text: &str) -> PyValue {
-    PyValue::str(text)
+fn s(text: &str) -> Value {
+    Value::from(text)
 }
-fn dict(pairs: Vec<(&str, PyValue)>) -> PyValue {
-    let mut d = PyDict::new();
-    for (k, v) in pairs {
-        d.set(k, v);
-    }
-    PyValue::Dict(d)
+fn dict(pairs: Vec<(&str, Value)>) -> Value {
+    Value::Object(pairs.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
 }
-fn value_of(result: Result<Verdict, ContractViolation>) -> PyValue {
+fn value_of(result: Result<Verdict, ContractViolation>) -> Value {
     result.expect("a verdict").value
 }
 
 #[test]
 fn equality_follows_python_across_the_numeric_tower_and_a_none_role_matches_nodes_without_one() {
-    assert!(py_eq(&PyValue::Bool(false), &PyValue::int(0)));
-    assert!(py_eq(&PyValue::int(1), &PyValue::Float(1.0)));
-    assert!(!py_eq(&PyValue::str("0"), &PyValue::int(0)));
     // `False == 0`: a node whose role is False is the one asked for with role 0
-    let nodes = PyValue::List(vec![
-        dict(vec![("role", PyValue::Bool(false))]),
+    let nodes = Value::Array(vec![
+        dict(vec![("role", Value::Bool(false))]),
         dict(vec![("role", s("sub"))]),
     ]);
     assert_eq!(
-        value_of(resolve_rank(&s("multi"), &nodes, &PyValue::int(0))),
-        PyValue::int(0)
+        value_of(resolve_rank(&s("multi"), &nodes, &Value::from(0))),
+        Value::from(0)
     );
     // `None == None`: with role None a node WITHOUT the key matches
-    let nodes = PyValue::List(vec![
+    let nodes = Value::Array(vec![
         dict(vec![("host", s("h"))]),
         dict(vec![("role", s("sub"))]),
     ]);
     assert_eq!(
-        value_of(resolve_rank(&s("multi"), &nodes, &PyValue::None)),
-        PyValue::int(0)
+        value_of(resolve_rank(&s("multi"), &nodes, &Value::Null)),
+        Value::from(0)
     );
     // a non-dict element never matches; a non-list nodes is "nodes[] is empty"
-    let odd = PyValue::List(vec![s("main"), PyValue::int(3)]);
+    let odd = Value::Array(vec![s("main"), Value::from(3)]);
     assert_eq!(
         resolve_rank(&s("multi"), &odd, &s("main"))
             .unwrap_err()
@@ -64,43 +60,39 @@ fn topology_truthiness_and_the_closed_vocabulary_are_python_not_string_tests() {
     // a falsy override falls back to the manifest; a truthy invalid one is itself the unknown topology
     let doc = dict(vec![
         ("topology", s("single")),
-        ("nodes", PyValue::List(vec![])),
+        ("nodes", Value::Array(vec![])),
     ]);
     assert_eq!(
-        evaluate_manifest(&doc, &PyValue::str(""), &s("sub")).topology(),
+        evaluate_manifest(&doc, &Value::from(""), &s("sub")).topology(),
         &s("single")
     );
     assert_eq!(
-        evaluate_manifest(&doc, &PyValue::int(0), &s("sub")).topology(),
+        evaluate_manifest(&doc, &Value::from(0), &s("sub")).topology(),
         &s("single")
     );
-    let invalid = evaluate_manifest(&doc, &PyValue::Bool(true), &s("sub"));
+    let invalid = evaluate_manifest(&doc, &Value::Bool(true), &s("sub"));
     assert_eq!(invalid.violations()[0].code, "TOPOLOGY_UNKNOWN");
     assert_eq!(
         invalid.delivery_plane().source,
-        PyStr::new("fail-closed:unevaluated")
+        "fail-closed:unevaluated"
     );
     // a non-dict document is an empty one
-    let e = evaluate_manifest(&PyValue::int(7), &PyValue::None, &s("sub"));
+    let e = evaluate_manifest(&Value::from(7), &Value::Null, &s("sub"));
     assert_eq!(e.violations()[0].code, "TOPOLOGY_UNKNOWN");
     // the message names the caller's value with its Python repr
-    let violation = assert_topology(&PyValue::List(vec![s("single")])).unwrap_err();
+    let violation = assert_topology(&Value::Array(vec![s("single")])).unwrap_err();
     assert!(violation
         .message
-        .to_utf8()
-        .unwrap()
         .starts_with("topology=['single'] 는 선언 어휘 ['single', 'multi'] 밖이다"));
     assert_eq!(violation.field, Some("topology"));
 }
 
 #[test]
 fn declared_sub_mode_types_and_whitespace_follow_the_source() {
-    let non_string = resolve_sub_mode(&s("single"), &PyValue::Bool(false)).unwrap_err();
+    let non_string = resolve_sub_mode(&s("single"), &Value::Bool(false)).unwrap_err();
     assert_eq!(non_string.code, "SUB_MODE_UNKNOWN");
     assert!(non_string
         .message
-        .to_utf8()
-        .unwrap()
         .contains("(got False)"));
     // surrounding whitespace is stripped before the vocabulary test
     assert_eq!(
@@ -114,7 +106,7 @@ fn declared_sub_mode_types_and_whitespace_follow_the_source() {
     );
     assert_eq!(
         value_of(tool_plane(&s("multi"), &s("a2a-agent"))),
-        PyValue::List(
+        Value::Array(
             [
                 "vllm-recipe-explorer",
                 "adversarial-benchmark",
@@ -129,41 +121,21 @@ fn declared_sub_mode_types_and_whitespace_follow_the_source() {
     );
     assert_eq!(
         value_of(sub_self_publishes(&s("multi"), &s("a2a-agent"))),
-        PyValue::Bool(true)
+        Value::Bool(true)
     );
 }
 
 #[test]
-fn path_join_follows_posixpath_for_absolute_parts_empty_repo_and_bad_types() {
-    let join = |repo: PyValue, topology: PyValue| {
-        manifest_path_for(&repo, &topology).map(|p| p.to_utf8().unwrap())
-    };
-    assert_eq!(
-        join(s("/r"), s("single")).unwrap(),
-        "/r/output/single/manifest.yaml"
-    );
-    assert_eq!(
-        join(s("/r/"), s("multi")).unwrap(),
-        "/r/output/multi/manifest.yaml"
-    );
-    assert_eq!(
-        join(s(""), s("single")).unwrap(),
-        "output/single/manifest.yaml"
-    );
-    // an absolute component restarts the path
-    assert_eq!(join(s("/r"), s("/abs")).unwrap(), "/abs/manifest.yaml");
-    assert_eq!(
-        join(PyValue::None, s("single")).unwrap_err(),
-        PathJoinError::NotPathLike("NoneType")
-    );
-    assert_eq!(
-        join(s("/r"), PyValue::Bool(false)).unwrap_err().message(),
-        "join() argument must be str, bytes, or os.PathLike object, not 'bool'"
-    );
-    assert_eq!(
-        join(PyValue::Bytes(b"/r".to_vec()), s("single")).unwrap_err(),
-        PathJoinError::MixedStrAndBytes
-    );
+fn path_join_is_lexical_and_retains_non_utf8_paths() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let join = |repo: &str, topology: &str| manifest_path_for(Path::new(repo), topology);
+    assert_eq!(join("/r", "single"), Path::new("/r/output/single/manifest.yaml"));
+    assert_eq!(join("/r/", "multi"), Path::new("/r/output/multi/manifest.yaml"));
+    assert_eq!(join("", "single"), Path::new("output/single/manifest.yaml"));
+    assert_eq!(join("/r", "/abs"), Path::new("/abs/manifest.yaml"));
+    let raw = Path::new(OsStr::from_bytes(b"/r\xff"));
+    assert_eq!(manifest_path_for(raw, "multi").as_os_str().as_bytes(), b"/r\xff/output/multi/manifest.yaml");
 }
 
 #[test]
@@ -172,8 +144,8 @@ fn the_loader_reads_the_file_like_a_text_file_and_reports_marked_errors_as_data(
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("m.yaml");
     std::fs::write(&path, "topology: multi\nnodes: [\n").unwrap();
-    let name = PyValue::str(&path.to_string_lossy());
-    match load_yaml(&name) {
+    let name = path.as_os_str();
+    match load_yaml_path(name) {
         Err(LoadFailure::Yaml(error)) => {
             assert!(!error.message.is_empty());
             assert!(error.line.is_some() && error.column.is_some());
@@ -185,18 +157,14 @@ fn the_loader_reads_the_file_like_a_text_file_and_reports_marked_errors_as_data(
     let big = "9".repeat(617);
     let tail = "topology: single\nnodes:\n  - role: main\n  - role: sub\n";
     std::fs::write(&path, format!("{big}: 1\n{tail}")).unwrap();
-    assert!(matches!(load_yaml(&name), Err(LoadFailure::Yaml(_))));
+    assert!(matches!(load_yaml_path(name), Err(LoadFailure::Yaml(_))));
     std::fs::write(&path, format!("'{big}': 1\n{tail}")).unwrap();
-    let doc = load_yaml(&name).expect("the unused big key loads");
-    let evaluation = evaluate_manifest(&doc, &PyValue::None, &s("sub"));
+    let doc = load_yaml_path(name).expect("the unused big key loads");
+    let evaluation = evaluate_manifest(&doc, &Value::Null, &s("sub"));
     assert!(evaluation.violations().is_empty());
     assert_eq!(evaluation.delivery_plane().value, s("dormant"));
     assert!(matches!(
-        load_yaml(&PyValue::None),
-        Err(LoadFailure::NotPathLike("NoneType"))
-    ));
-    assert!(matches!(
-        load_yaml(&PyValue::str(&dir.to_string_lossy())),
+        load_yaml_path(dir.as_os_str()),
         Err(LoadFailure::Os { .. })
     ));
     std::fs::remove_dir_all(dir).unwrap();
@@ -215,19 +183,19 @@ fn a_violation_keeps_the_helper_calls_it_passed_through_in_source_order() {
     let file = OWNER_FILE;
     // the raise itself
     assert_eq!(
-        trace(&assert_topology(&PyValue::Bool(false)).unwrap_err()),
+        trace(&assert_topology(&Value::Bool(false)).unwrap_err()),
         vec![(file, 118, "assert_topology")]
     );
     // a function that validates the topology first: its call line, then the raise inside `assert_topology`
     assert_eq!(
-        trace(&resolve_sub_mode(&s("auto"), &PyValue::None).unwrap_err()),
+        trace(&resolve_sub_mode(&s("auto"), &Value::Null).unwrap_err()),
         vec![
             (file, 128, "resolve_sub_mode"),
             (file, 118, "assert_topology")
         ]
     );
     assert_eq!(
-        trace(&resolve_rank(&s("auto"), &PyValue::None, &s("sub")).unwrap_err())[0],
+        trace(&resolve_rank(&s("auto"), &Value::Null, &s("sub")).unwrap_err())[0],
         (file, 162, "resolve_rank")
     );
     assert_eq!(
@@ -253,7 +221,7 @@ fn a_violation_keeps_the_helper_calls_it_passed_through_in_source_order() {
         vec![(file, 269, "sub_self_publishes"), (file, 253, "tool_plane")]
     );
     assert_eq!(
-        trace(&sub_self_publishes(&s("auto"), &PyValue::None).unwrap_err()),
+        trace(&sub_self_publishes(&s("auto"), &Value::Null).unwrap_err()),
         vec![
             (file, 267, "sub_self_publishes"),
             (file, 118, "assert_topology")
@@ -262,37 +230,135 @@ fn a_violation_keeps_the_helper_calls_it_passed_through_in_source_order() {
 }
 
 #[test]
-fn path_join_and_loader_failures_carry_the_frozen_and_owner_frames() {
-    let join = manifest_path_for(&s("/r"), &PyValue::Bool(false)).unwrap_err();
-    let frames: Vec<_> = join
-        .frames()
-        .iter()
-        .map(|f| (f.file, f.line, f.function))
-        .collect();
-    assert_eq!(
-        frames,
-        vec![
-            (OWNER_FILE, 110, "manifest_path_for"),
-            ("<frozen posixpath>", 90, "join"),
-            ("<frozen genericpath>", 164, "_check_arg_types")
-        ]
-    );
-    let mixed = manifest_path_for(&PyValue::Bytes(b"/r".to_vec()), &s("single")).unwrap_err();
-    assert_eq!(mixed.frames()[2].line, 167);
-    assert!(
-        matches!(load_yaml(&PyValue::None), Err(failure) if failure.frames().unwrap()[0].line == 105)
-    );
+fn loader_failures_keep_the_owner_frame() {
     let dir = std::env::temp_dir().join(format!("role-contract-frames-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("m.yaml");
     // a YAML error claims no traceback chain: the loader says so instead of guessing
     for text in ["a: @\n", "nodes: [\n"] {
         std::fs::write(&path, text).unwrap();
-        let failure = load_yaml(&PyValue::str(&path.to_string_lossy())).unwrap_err();
+        let failure = load_yaml_path(path.as_os_str()).unwrap_err();
         assert!(matches!(failure, LoadFailure::Yaml(_)));
         assert!(failure.frames().is_none());
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn distinct_large_numeric_roles_are_not_the_same_role_in_the_rank_search() {
+    let node = |role: Value| dict(vec![("role", role)]);
+    let first = Value::from(9_007_199_254_740_992i64);
+    let second = Value::from(9_007_199_254_740_993i64);
+    let nodes = Value::Array(vec![node(first.clone()), node(second.clone())]);
+    // exactly one node has role 2**53 + 1: its index, not an ambiguity between two nodes a double would merge
+    assert_eq!(
+        value_of(resolve_rank(&s("multi"), &nodes, &second)),
+        Value::from(1)
+    );
+    assert_eq!(
+        value_of(resolve_rank(&s("multi"), &nodes, &first)),
+        Value::from(0)
+    );
+    // the float 2**53 is exactly the first role only
+    assert_eq!(
+        value_of(resolve_rank(
+            &s("multi"),
+            &nodes,
+            &Value::from(9_007_199_254_740_992.0)
+        )),
+        Value::from(0)
+    );
+    // a role equal to neither is not found
+    let missing =
+        resolve_rank(&s("multi"), &nodes, &Value::from(9_007_199_254_740_994i64)).unwrap_err();
+    assert_eq!(missing.code, "RANK_UNRESOLVED");
+    // False == 0 stays: the frozen api-039 relation (role 0 finds a node whose role is False)
+    let nodes = Value::Array(vec![node(Value::Bool(false)), node(s("sub"))]);
+    assert_eq!(
+        value_of(resolve_rank(&s("multi"), &nodes, &Value::from(0))),
+        Value::from(0)
+    );
+}
+
+/// plan_26112012 #2: `envs/.env` is seen by lstat only and narrowed to `mode & 0o600`, never widened; a link, a directory or a failed
+/// lstat is `unknown` and never corrected; the record carries the fixed relative path and octal modes, never the content.
+#[test]
+fn the_env_file_is_narrowed_to_owner_read_write_by_its_mode_alone() {
+    use role_contract::env_file_mode::{narrow, narrowing_value, observe, EnvFileState, NarrowAction, ENV_FILE_REL};
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("rc-env-mode-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("envs")).unwrap();
+    let file = root.join(ENV_FILE_REL);
+    let content = "HF_TOKEN=hf_CHECK_VALUE_31\nGITHUB_TOKEN=ghp_CHECK_VALUE_31\n";
+    let place = |mode: u32| {
+        std::fs::write(&file, content).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mode_now = || std::fs::symlink_metadata(&file).unwrap().permissions().mode() & 0o7777;
+    for (from, to, action) in [
+        (0o664, 0o600, NarrowAction::Narrowed),
+        (0o640, 0o600, NarrowAction::Narrowed),
+        (0o700, 0o600, NarrowAction::Narrowed),
+        (0o644, 0o600, NarrowAction::Narrowed),
+        (0o600, 0o600, NarrowAction::Unchanged),
+        (0o400, 0o400, NarrowAction::Unchanged),
+    ] {
+        place(from);
+        assert_eq!(observe(&root).is_wide(), from & !0o600 != 0, "{from:o}");
+        let n = narrow(&root);
+        assert_eq!((n.before, n.after, n.action), (EnvFileState::Regular(from), EnvFileState::Regular(to), action), "{from:o}");
+        assert_eq!(mode_now(), to, "{from:o}");
+        let record = narrowing_value(&n);
+        assert_eq!(record["before"], format!("{from:o}"));
+        assert_eq!(record["after"], format!("{to:o}"));
+        let text = record.to_string();
+        assert!(!text.contains("HF_TOKEN") && !text.contains("CHECK_VALUE") && !text.contains(&root.display().to_string()), "{text}");
+    }
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(observe(&root), EnvFileState::Absent);
+    let absent = narrow(&root);
+    assert_eq!(absent.action, NarrowAction::Absent);
+    assert_eq!(
+        agent_runtime_support::json::python_default(&narrowing_value(&absent)),
+        r#"{"path_rel": "envs/.env", "before": null, "after": null, "action": "absent", "provenance": "measured"}"#,
+    );
+    let target = root.join("target.env");
+    std::fs::write(&target, content).unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o664)).unwrap();
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+    assert_eq!(observe(&root), EnvFileState::Unknown);
+    let n = narrow(&root);
+    assert_eq!(n.action, NarrowAction::Unknown);
+    assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777, 0o664, "a link is never followed");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert_eq!((observe(&root).status(), narrow(&root).action), ("unknown", NarrowAction::Unknown));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// plan_26112012 #2b: the manifest-pair verdict over loaded manifests (no file read here): one sub each, both fields equal.
+#[test]
+fn the_sub_workspace_is_shared_only_when_one_sub_has_the_same_node_id_and_work_dir_in_both_manifests() {
+    let doc = |subs: Vec<(&str, &str)>| {
+        let mut nodes = vec![dict(vec![("role", s("main"))])];
+        for (id, dir) in subs {
+            nodes.push(dict(vec![("role", s("sub")), ("node_id", s(id)), ("work_dir", s(dir)), ("host", s(id))]));
+        }
+        dict(vec![("nodes", Value::Array(nodes))])
+    };
+    let value = |a: &Value, b: &Value| sub_workspace_shared(Some(a), Some(b)).value;
+    let one = doc(vec![("n1", "/w")]);
+    assert_eq!(value(&one, &one), s("shared"));
+    assert_eq!(value(&one, &doc(vec![("n2", "/w")])), s("distinct"));
+    assert_eq!(value(&one, &doc(vec![("n1", "/w2")])), s("distinct"));
+    assert_eq!(value(&one, &doc(vec![("n1", "/w"), ("n3", "/w3")])), s("unknown"), "two subs: not one workspace");
+    assert_eq!(value(&one, &doc(vec![])), s("unknown"));
+    assert_eq!(value(&one, &s("not a mapping")), s("unknown"));
+    assert_eq!(sub_workspace_shared(None, Some(&one)).value, s("unknown"));
+    let verdict = sub_workspace_shared(Some(&one), Some(&one));
+    assert_eq!(verdict.source, SUB_WORKSPACE_SHARED_SOURCE);
+    assert!(!verdict.to_value().to_string().contains("/w"));
 }
 
 fn big(digits: &str) -> PyValue {
@@ -384,114 +450,4 @@ fn bool_zero_one_nan_and_infinity_follow_the_python_numbers() {
         &PyValue::List(vec![PyValue::Float(1.0)])
     ));
     assert!(!py_eq(&PyValue::int(1), &PyValue::str("1")));
-}
-
-#[test]
-fn distinct_large_numeric_roles_are_not_the_same_role_in_the_rank_search() {
-    let node = |role: PyValue| dict(vec![("role", role)]);
-    let first = PyValue::int(9_007_199_254_740_992i64);
-    let second = PyValue::int(9_007_199_254_740_993i64);
-    let nodes = PyValue::List(vec![node(first.clone()), node(second.clone())]);
-    // exactly one node has role 2**53 + 1: its index, not an ambiguity between two nodes a double would merge
-    assert_eq!(
-        value_of(resolve_rank(&s("multi"), &nodes, &second)),
-        PyValue::int(1)
-    );
-    assert_eq!(
-        value_of(resolve_rank(&s("multi"), &nodes, &first)),
-        PyValue::int(0)
-    );
-    // the float 2**53 is exactly the first role only
-    assert_eq!(
-        value_of(resolve_rank(
-            &s("multi"),
-            &nodes,
-            &PyValue::Float(9_007_199_254_740_992.0)
-        )),
-        PyValue::int(0)
-    );
-    // a role equal to neither is not found
-    let missing =
-        resolve_rank(&s("multi"), &nodes, &PyValue::int(9_007_199_254_740_994i64)).unwrap_err();
-    assert_eq!(missing.code, "RANK_UNRESOLVED");
-    // False == 0 stays: the frozen api-039 relation (role 0 finds a node whose role is False)
-    let nodes = PyValue::List(vec![node(PyValue::Bool(false)), node(s("sub"))]);
-    assert_eq!(
-        value_of(resolve_rank(&s("multi"), &nodes, &PyValue::int(0))),
-        PyValue::int(0)
-    );
-}
-
-/// plan_26112012 #2: `envs/.env` is seen by lstat only and narrowed to `mode & 0o600`, never widened; a link, a directory or a failed
-/// lstat is `unknown` and never corrected; the record carries the fixed relative path and octal modes, never the content.
-#[test]
-fn the_env_file_is_narrowed_to_owner_read_write_by_its_mode_alone() {
-    use role_contract::env_file_mode::{narrow, narrowing_value, observe, EnvFileState, NarrowAction, ENV_FILE_REL};
-    use std::os::unix::fs::PermissionsExt;
-    let root = std::env::temp_dir().join(format!("rc-env-mode-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("envs")).unwrap();
-    let file = root.join(ENV_FILE_REL);
-    let content = "HF_TOKEN=hf_CHECK_VALUE_31\nGITHUB_TOKEN=ghp_CHECK_VALUE_31\n";
-    let place = |mode: u32| {
-        std::fs::write(&file, content).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
-    };
-    let mode_now = || std::fs::symlink_metadata(&file).unwrap().permissions().mode() & 0o7777;
-    for (from, to, action) in [
-        (0o664, 0o600, NarrowAction::Narrowed),
-        (0o640, 0o600, NarrowAction::Narrowed),
-        (0o700, 0o600, NarrowAction::Narrowed),
-        (0o644, 0o600, NarrowAction::Narrowed),
-        (0o600, 0o600, NarrowAction::Unchanged),
-        (0o400, 0o400, NarrowAction::Unchanged),
-    ] {
-        place(from);
-        assert_eq!(observe(&root).is_wide(), from & !0o600 != 0, "{from:o}");
-        let n = narrow(&root);
-        assert_eq!((n.before, n.after, n.action), (EnvFileState::Regular(from), EnvFileState::Regular(to), action), "{from:o}");
-        assert_eq!(mode_now(), to, "{from:o}");
-        let text = narrowing_value(&n).repr();
-        assert!(text.contains(&format!("'before': '{from:o}'")) && text.contains(&format!("'after': '{to:o}'")), "{text}");
-        assert!(!text.contains("HF_TOKEN") && !text.contains("CHECK_VALUE") && !text.contains(&root.display().to_string()), "{text}");
-    }
-    std::fs::remove_file(&file).unwrap();
-    assert_eq!(observe(&root), EnvFileState::Absent);
-    assert_eq!(narrow(&root).action, NarrowAction::Absent);
-    let target = root.join("target.env");
-    std::fs::write(&target, content).unwrap();
-    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o664)).unwrap();
-    std::os::unix::fs::symlink(&target, &file).unwrap();
-    assert_eq!(observe(&root), EnvFileState::Unknown);
-    let n = narrow(&root);
-    assert_eq!(n.action, NarrowAction::Unknown);
-    assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777, 0o664, "a link is never followed");
-    std::fs::remove_file(&file).unwrap();
-    std::fs::create_dir(&file).unwrap();
-    assert_eq!((observe(&root).status(), narrow(&root).action), ("unknown", NarrowAction::Unknown));
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-/// plan_26112012 #2b: the manifest-pair verdict over loaded manifests (no file read here): one sub each, both fields equal.
-#[test]
-fn the_sub_workspace_is_shared_only_when_one_sub_has_the_same_node_id_and_work_dir_in_both_manifests() {
-    let doc = |subs: Vec<(&str, &str)>| {
-        let mut nodes = vec![dict(vec![("role", s("main"))])];
-        for (id, dir) in subs {
-            nodes.push(dict(vec![("role", s("sub")), ("node_id", s(id)), ("work_dir", s(dir)), ("host", s(id))]));
-        }
-        dict(vec![("nodes", PyValue::List(nodes))])
-    };
-    let value = |a: &PyValue, b: &PyValue| sub_workspace_shared(Some(a), Some(b)).value;
-    let one = doc(vec![("n1", "/w")]);
-    assert_eq!(value(&one, &one), s("shared"));
-    assert_eq!(value(&one, &doc(vec![("n2", "/w")])), s("distinct"));
-    assert_eq!(value(&one, &doc(vec![("n1", "/w2")])), s("distinct"));
-    assert_eq!(value(&one, &doc(vec![("n1", "/w"), ("n3", "/w3")])), s("unknown"), "two subs: not one workspace");
-    assert_eq!(value(&one, &doc(vec![])), s("unknown"));
-    assert_eq!(value(&one, &s("not a mapping")), s("unknown"));
-    assert_eq!(sub_workspace_shared(None, Some(&one)).value, s("unknown"));
-    let verdict = sub_workspace_shared(Some(&one), Some(&one));
-    assert!(verdict.source.equals(SUB_WORKSPACE_SHARED_SOURCE));
-    assert!(!verdict.to_value().repr().contains("/w"));
 }

@@ -7,7 +7,7 @@ use agent_runtime_support::pyjson;
 use agent_runtime_support::pystr::{decimal_digit_value, PyStr};
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::yaml;
-use role_contract::py_eq;
+use role_contract::legacy::py_eq;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;

@@ -151,8 +151,8 @@ pub fn sub_policy(request: &PyValue, repo: &Path) -> Result<SubPolicy, String> {
     let manifest = parse_manifest(path_text(&path)?)
         .map_err(|_| "c22 B could not read the canonical sub manifest")?;
     let contract = evaluate_contract_manifest(&manifest, Some(topology));
-    let mode = get(&contract, "sub_mode").and_then(|m| get_text(m, "value"));
-    if manifest.s("topology") != topology || mode.as_deref() != Some("a2a-agent") {
+    let mode = contract["sub_mode"]["value"].as_str();
+    if manifest.s("topology") != topology || mode != Some("a2a-agent") {
         return Err("c22 B requires the checked-out topology's A2A sub role".into());
     }
     let mut nodes = manifest.nodes().into_iter().filter(|n| map_str(n, "role") == "sub");

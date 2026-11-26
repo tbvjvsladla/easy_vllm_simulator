@@ -415,7 +415,8 @@ fn business(command: &Command, owner: &[u8], profile: &TextProfile) -> Result<Na
         }
     };
     let answered: Result<Text, Crash> = match command {
-        Command::Active => campaign::active_campaign_id(None, &site.root, &site.file),
+        Command::Active => campaign::active_campaign_id(None, &site.root, &site.file)
+            .map(|id| Text::new(&id)),
         Command::Derive(request) => {
             let camp = request.campaign_id.as_deref().map(Text::new);
             match campaign::derive_path(
@@ -428,7 +429,7 @@ fn business(command: &Command, owner: &[u8], profile: &TextProfile) -> Result<Na
                 site.as_site(),
             ) {
                 Ok(Derived::Path(bytes)) => Ok(pyprofile::fs_decode(&bytes)),
-                Ok(Derived::Refusal(refusal)) => return Ok(Native::Refusal(refusal.0)),
+                Ok(Derived::Refusal(refusal)) => return Ok(Native::Refusal(Text::new(&refusal.0))),
                 Err(crash) => Err(crash),
             }
         }

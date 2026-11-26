@@ -18,9 +18,8 @@
 //!   `--outcome`), and the writers keep the keys they do not know (types.md 4절);
 //! - policy-distribution `checks.rs`: the self-tests (`--selftest`, `--self-test`, `--p1-self-check`) need exit 0;
 //! - run_bench.sh·lite_bench.sh, policy-predicates `claims_owner.rs`·`claims_tf.rs`: the Flag gate `--topology --repo
-//!   --require-flag|--json`, exit 0 = Flag, 3 = no manifest, 4 = Flag not issued; native_health_probes.sh: the private
-//!   bridge (`"protocol": "manifest-contract-bridge/1"`, the typed wire `{"t": "int", "sign": "+", "hex": "1"}`) and the
-//!   `turn_budget --self-test` `[PASS]` lines;
+//!   --require-flag|--json, exit 0 = Flag, 3 = no manifest, 4 = Flag not issued. The native health probes check the public
+//!   manifest-contract JSON for TP and missing GPUs and the turn-budget self-test for PASS lines.
 //! - closing_sequence.sh·sync_to_sub.sh (the launcher run directly, without `bash`): `topology_parity evaluate --repo
 //!   --expect --format json|value`, JSON `verdict`·`topology`·`reason_codes`·`legs_judged`·`legs_checked`·`reasons`,
 //!   exit 0 / 2 / 5.
@@ -374,8 +373,7 @@ fn launchers_overrides_validate_only_and_absent_executable() {
 /// The launchers hand the arguments through unchanged and export what the programs read: `CAMPAIGN_READ_COMPAT_OWNER`,
 /// `CAMPAIGN_VALIDATOR_COMPAT_OWNER`, `TURN_BUDGET_OWNER_PATH`, `SCAN_NODE_OWNER_PATH` (= the launcher's own path unless
 /// the caller set it), `MANIFEST_CONTRACT_CALLER_ENV=1` with the `MANIFEST_CONTRACT_CALLER_<suffix>` carriers and
-/// `MANIFEST_CONTRACT_COMPAT_OWNER`, `SCAN_NODE_CALLER_ENV=1`; a validate-only value other than 1 is not handed on; the
-/// manifest bridge (`MANIFEST_CONTRACT_BRIDGE`) reaches the program untouched, an inherited validate-only included.
+/// `MANIFEST_CONTRACT_COMPAT_OWNER`, `SCAN_NODE_CALLER_ENV=1`; a validate-only value other than 1 is not handed on.
 #[test]
 fn launchers_export_owner_paths_and_pass_arguments() {
     let s = scratch("exports");
@@ -458,25 +456,6 @@ fn launchers_export_owner_paths_and_pass_arguments() {
                 None,
                 "carrier absent = caller had it unset"
             );
-            let dump = run(
-                launcher,
-                &[
-                    (var, stub.as_os_str()),
-                    ("MANIFEST_CONTRACT_BRIDGE", OsStr::new("1")),
-                    (vo, OsStr::new("1")),
-                ],
-            );
-            assert_eq!(
-                env_value(&dump, "MANIFEST_CONTRACT_BRIDGE"),
-                Some("1"),
-                "the bridge reaches the program"
-            );
-            assert_eq!(
-                env_value(&dump, vo),
-                Some("1"),
-                "the bridge keeps an inherited {vo}"
-            );
-            assert_eq!(env_value(&dump, "MANIFEST_CONTRACT_CALLER_ENV"), None);
         }
     }
     // scan_node.sh starts only an ELF: a copy of `env` stands for the program.
@@ -615,79 +594,10 @@ fn manifest_contract_flag_gate_exit_codes_and_json() {
     }
 }
 
-/// native_health_probes.sh: the private bridge (`MANIFEST_CONTRACT_BRIDGE=1`, `MANIFEST_CONTRACT_BRIDGE_REQUEST=<0600
-/// file>`, stdin closed) answers `manifest_tp` with the typed wire the probe matches by regex — `"protocol":
-/// "manifest-contract-bridge/1"`, `"status": "raised"` + `"cls": "ValueError"` for `{}`, `"status": "returned"` +
-/// `"value": {"t": "int", "sign": "+", "hex": "1"}` (spacing included) for `{gpus_per_node: 1}` on `single`; an
-/// unreadable request is exit 2; the probe script itself passes against this build.
+/// Run the build's public startup probe against binaries from this test build.
 #[test]
-fn manifest_contract_private_bridge_and_health_probe() {
-    let s = scratch("bridge");
-    let single = r#"{"t":"str","utf8_surrogatepass_hex":"73696e676c65","codepoints":6}"#;
-    let gpus =
-        r#"{"t":"str","utf8_surrogatepass_hex":"677075735f7065725f6e6f6465","codepoints":13}"#;
-    let one = r#"{"t":"int","sign":"+","hex":"1"}"#;
-    let ask = |request: &str, extra: &[(&str, &OsStr)]| {
-        let req = s.0.join("request");
-        std::fs::write(&req, request).unwrap();
-        std::fs::set_permissions(&req, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let mut env = vec![
-            ("MANIFEST_CONTRACT_BRIDGE", OsStr::new("1")),
-            ("MANIFEST_CONTRACT_BRIDGE_REQUEST", req.as_os_str()),
-            (
-                "MANIFEST_CONTRACT_BIN",
-                OsStr::new(env!("CARGO_BIN_EXE_manifest_contract")),
-            ),
-        ];
-        env.extend_from_slice(extra);
-        bash(
-            &root().join(TS).join("manifest_contract.sh"),
-            &[],
-            &s.0,
-            &env,
-        )
-    };
-    let out = ask(
-        &format!(
-            r#"{{"v":1,"op":"manifest_tp","args":[{{"t":"dict","id":1,"pairs":[]}},{single}]}}"#
-        ),
-        &[],
-    );
-    assert_rc(&out, 0, "bridge manifest_tp({})");
-    let raw = text(&out.stdout);
-    for needle in [
-        r#""protocol": "manifest-contract-bridge/1""#,
-        r#""status": "raised""#,
-        r#""cls": "ValueError""#,
-    ] {
-        assert!(raw.contains(needle), "{needle} in {raw}");
-    }
-    let doc = stdout_json(&out);
-    assert_eq!(doc.at("protocol").str(), Some("manifest-contract-bridge/1"));
-    assert_eq!(doc.at("answer").at("status").str(), Some("raised"));
-
-    let request = format!(
-        r#"{{"v":1,"op":"manifest_tp","args":[{{"t":"dict","id":1,"pairs":[[{gpus},{one}]]}},{single}]}}"#
-    );
-    let out = ask(
-        &request,
-        &[("MANIFEST_CONTRACT_VALIDATE_ONLY", OsStr::new("1"))],
-    );
-    assert_rc(&out, 0, "bridge manifest_tp({gpus_per_node: 1}, single)");
-    let raw = text(&out.stdout);
-    assert!(raw.contains(r#""status": "returned""#), "{raw}");
-    assert!(
-        raw.contains(r#""value": {"t": "int", "sign": "+", "hex": "1"}"#),
-        "typed int wire: {raw}"
-    );
-    let doc = stdout_json(&out);
-    assert_eq!(doc.at("answer").at("value").at("hex").str(), Some("1"));
-
-    let out = ask("not json", &[]);
-    assert_rc(&out, 2, "unreadable bridge request");
-    assert!(out.stdout.is_empty());
-
-    // The probe script as build_rust.sh runs it, pointed at this build (`<crate>/target/release/<bin>`).
+fn public_native_health_probe() {
+    let s = scratch("native-probe");
     let crate_dir = s.0.join("crate");
     let release = crate_dir.join("target/release");
     std::fs::create_dir_all(&release).unwrap();
@@ -702,10 +612,14 @@ fn manifest_contract_private_bridge_and_health_probe() {
     )
     .unwrap();
     let probe = root().join(".claude/skills/adversarial-benchmark/scripts/native_health_probes.sh");
-    let mut cmd = Command::new("bash");
-    cmd.arg(&probe).arg(&crate_dir).current_dir(&s.0);
+    let mut cmd = Command::new("/bin/bash");
+    cmd.arg(&probe).arg(&crate_dir).current_dir(&s.0).env("TMPDIR", &s.0);
     let out = clean(cmd).output().unwrap();
     assert_rc(&out, 0, "native_health_probes.sh");
+    assert!(text(&out.stdout).contains("manifest_contract(public --json TP and missing-GPU)"));
+    assert!(text(&out.stdout).contains("turn_budget(--self-test)"));
+    assert!(out.stderr.is_empty());
+    assert_eq!(std::fs::read_dir(&s.0).unwrap().count(), 1, "private fixture was removed");
 }
 
 fn turn_budget(cwd: &Path, args: &[&str]) -> Output {

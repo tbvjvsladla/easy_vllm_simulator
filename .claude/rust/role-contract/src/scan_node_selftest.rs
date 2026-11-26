@@ -2,9 +2,10 @@
 //! this crate. Same cases, same check order, same stdout lines; no interpreter. Host facts (a loopback name, an unreadable interface) come
 //! through [`Host`], the files of the cross-validate cases through [`Files`], the clock through [`Clock`].
 
-use crate::manifest_gate::evaluate_contract;
+use crate::manifest_gate::evaluate_manifest_value;
+use agent_runtime_support::serde_json::Value;
 use crate::scan_node::{
-    assert_homogeneity, check_model_env, emit_gate, evaluate_gate, parse_gpu_memory_line, GateArgs,
+    assert_homogeneity, emit_gate, evaluate_gate, model_env_blocker, parse_gpu_memory_line, GateArgs,
 };
 use crate::scan_node_files::{cross_validate, Files};
 use crate::scan_node_manifest::{build_sub_manifest, build_sub_manifest_as, emit_manifest_block, Clock};
@@ -87,18 +88,10 @@ fn gate_args(kwargs: &str) -> GateArgs {
 /// `(gate, exit code, consistent)` of one `evaluate_gate` call, `None` when the function raised.
 fn run_gate(kwargs: &str) -> Option<(String, i64, bool)> {
     let verdict = evaluate_gate(&gate_args(kwargs)).ok()?;
-    let items = match verdict.peel() {
-        PyValue::Tuple(items) | PyValue::List(items) => items.clone(),
-        _ => return None,
-    };
-    let code = match items.get(2)?.peel() {
-        PyValue::Int(number) => number.to_string().parse::<i64>().ok()?,
-        _ => return None,
-    };
     Some((
-        shown(&g(items.get(1)?, "branch")),
-        code,
-        g(items.first()?, "consistent").is_truthy(),
+        shown(verdict.gate.get("branch")?),
+        i64::from(verdict.exit_code),
+        verdict.assertion.get("consistent")?.is_truthy(),
     ))
 }
 
@@ -184,7 +177,7 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
         ("emit+multi → 통과", true, "multi", 0),
         ("no-emit+auto → 통과(보고만)", false, "auto", 0),
     ] {
-        let got = emit_gate(&PyValue::Bool(emit), &PyValue::str(topo));
+        let got = emit_gate(emit, Some(topo));
         let ok = got == expect;
         let tail = if ok { String::new() } else { format!("  ← 기대 {expect}") };
         t.line(ok, &format!("{name}: emit_gate={got}{tail}"));
@@ -197,7 +190,8 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
     ];
     for (name, result, roles) in emit_cases {
         let blk = emit_manifest_block(&j(result), clock)
-            .map(|v| shown(&v))
+            .ok()
+            .and_then(|v| v.to_utf8())
             .unwrap_or_default();
         let no_none = !blk.contains("None");
         let nodes_ok = blk.contains("nodes:") && roles.iter().all(|r| blk.contains(&format!("role: {r}")));
@@ -260,18 +254,17 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
     }
 
     let s = |x: &str| PyValue::str(x);
-    let cme: Vec<(&str, [PyValue; 4], bool)> = vec![
-        ("managed+NAS도달 → ok", [s("managed"), s("online"), PyValue::Bool(true), PyValue::None], true),
-        ("managed+NAS미도달 → block", [s("managed"), s("online"), PyValue::Bool(false), PyValue::None], false),
-        ("managed+NAS미측정(None) → ok(정보부족≠실패)", [s("managed"), s("online"), PyValue::None, PyValue::None], true),
-        ("ephemeral+egress-restricted+토큰부재 → block", [s("ephemeral"), s("restricted"), PyValue::None, PyValue::Bool(false)], false),
-        ("ephemeral+egress-restricted+토큰존재 → ok", [s("ephemeral"), s("restricted"), PyValue::None, PyValue::Bool(true)], true),
-        ("ephemeral+egress-online+토큰부재 → ok(온라인이라 무관)", [s("ephemeral"), s("online"), PyValue::None, PyValue::Bool(false)], true),
-        ("custom+egress-restricted+토큰부재 → block", [s("custom"), s("restricted"), PyValue::None, PyValue::Bool(false)], false),
+    let cme = [
+        ("managed+NAS도달 → ok", "managed", "online", Some(true), None, true),
+        ("managed+NAS미도달 → block", "managed", "online", Some(false), None, false),
+        ("managed+NAS미측정(None) → ok(정보부족≠실패)", "managed", "online", None, None, true),
+        ("ephemeral+egress-restricted+토큰부재 → block", "ephemeral", "restricted", None, Some(false), false),
+        ("ephemeral+egress-restricted+토큰존재 → ok", "ephemeral", "restricted", None, Some(true), true),
+        ("ephemeral+egress-online+토큰부재 → ok(온라인이라 무관)", "ephemeral", "online", None, Some(false), true),
+        ("custom+egress-restricted+토큰부재 → block", "custom", "restricted", None, Some(false), false),
     ];
-    for (name, a, want) in cme {
-        let r = check_model_env(&a[0], &a[1], &a[2], &a[3]);
-        let got = g(&r, "ok").is_truthy();
+    for (name, source, egress, nas, token, want) in cme {
+        let got = model_env_blocker(source, egress, nas, token).is_none();
         let ok = got == want;
         let tail = if ok { String::new() } else { format!("  ← 기대 {}", py(want)) };
         t.line(ok, &format!("model_env:{name}: ok={}{tail}", py(got)));
@@ -318,14 +311,13 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
     }
 
     let none_of = |r: crate::scan_node::Res<PyValue>| matches!(r.map(|v| v.peel().clone()), Ok(PyValue::None));
-    let loop_name = resolves_to_loopback(host, &s("localhost")).unwrap_or(PyValue::None);
-    let loop_text = if loop_name.is_truthy() { shown(&loop_name) } else { String::new() };
+    let loop_name = resolves_to_loopback(host, &s("localhost")).ok().flatten();
     for (name, ok) in [
         ("iface 미지정 → None", none_of(iface_ipv4(host, &PyValue::None))),
         ("없는 iface → None(예외 ✗)", none_of(iface_ipv4(host, &s("nonexistent-iface-xyz0")))),
-        ("localhost → 루프백 탐지", loop_text.starts_with("127.")),
-        ("빈 이름 → None", none_of(resolves_to_loopback(host, &s("")))),
-        ("해소 불가 이름 → None(예외 ✗)", none_of(resolves_to_loopback(host, &s("no-such-host.invalid")))),
+        ("localhost → 루프백 탐지", loop_name.is_some_and(|name| name.starts_with("127."))),
+        ("빈 이름 → None", matches!(resolves_to_loopback(host, &s("")), Ok(None))),
+        ("해소 불가 이름 → None(예외 ✗)", matches!(resolves_to_loopback(host, &s("no-such-host.invalid")), Ok(None))),
     ] {
         t.line(ok, name);
     }
@@ -355,8 +347,7 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
     let flag_of = |sub: crate::scan_node::Res<PyValue>| {
         sub.ok()
             .map(confirmed_by_hand)
-            .and_then(|m| evaluate_contract(&m, "single").ok())
-            .is_some_and(|e| e.flag())
+            .and_then(|m| sm_flag(&m))
     };
     let build = |r: &PyValue, p: &PyValue, scanned: PyValue, egress: PyValue| {
         build_sub_manifest_as("sub", r, p, &j(fx_main), &scanned, &egress, clock)
@@ -366,7 +357,7 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
     let main_issued = build_sub_manifest(&j(fx_result), &j(fx_peer), &j(fx_main), &s("2026090516"), &s("online"), clock)
         .map(confirmed_by_hand)
         .unwrap_or(PyValue::None);
-    let flag = sm_flag(&sm);
+    let flag = sm_flag(&sm) == Some(true);
     let roles: Vec<String> = match g(&sm, "nodes").peel() {
         PyValue::List(items) => items.iter().map(|n| shown(&g(n, "role"))).collect(),
         _ => Vec::new(),
@@ -374,14 +365,14 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
     let net = g(&sm, "network");
     let sc: Vec<(&str, bool)> = vec![
         ("sub-manifest: Flag 계약 통과(issued_by=sub + 메인 확인)", flag && eqs(&g(&g(&sm, "terraforming"), "issued_by"), "sub")),
-        ("sub-manifest: 메인 확인 전에는 readiness 아님", !sm_flag(&sm_unconfirmed)),
-        ("sub-manifest 음성대조: 메인 발급(issued_by=main)은 확인돼도 무효", !sm_flag(&main_issued)),
+        ("sub-manifest: 메인 확인 전에는 readiness 아님", sm_flag(&sm_unconfirmed) == Some(false)),
+        ("sub-manifest 음성대조: 메인 발급(issued_by=main)은 확인돼도 무효", sm_flag(&main_issued) == Some(false)),
         ("sub-manifest: self_role=sub · topology=single", eqs(&g(&sm, "self_role"), "sub") && eqs(&g(&sm, "topology"), "single")),
         ("sub-manifest: cuda 13.2→'132' · gpus int · driver 실측", eqs(&g(&sm, "cuda_version"), "132") && eqi(&g(&sm, "gpus_per_node"), 1) && eqs(&g(&sm, "driver_version"), "580.0.1")),
         ("sub-manifest: 경로는 공유 NAS(메인 manifest) · egress 는 서브 실측 출처", eqs(&g(&sm, "quant_model_path"), "/srv/quant") && len_of(&net) == 2 && eqs(&g(&net, "egress"), "online") && eqs(&g(&net, "egress_source"), "measured:peer-probe")),
         ("sub-manifest: 로스터 = 메인과 동일(main+sub)", roles == ["main", "sub"]),
-        ("sub-manifest 음성대조: model_source 없음 → Flag 무효", !flag_of(build(&patched(fx_result, "model_source", PyValue::None), &j(fx_peer), PyValue::None, PyValue::None))),
-        ("sub-manifest 음성대조: 서브 GPU 미관측 → Flag 무효(gpus 결손)", !flag_of(build(&j(fx_result), &patched(fx_peer, "gpus_per_node", PyValue::None), PyValue::None, PyValue::None))),
+        ("sub-manifest 음성대조: model_source 없음 → Flag 무효", flag_of(build(&patched(fx_result, "model_source", PyValue::None), &j(fx_peer), PyValue::None, PyValue::None)) == Some(false)),
+        ("sub-manifest 음성대조: 서브 GPU 미관측 → Flag 무효(gpus 결손)", flag_of(build(&j(fx_result), &patched(fx_peer, "gpus_per_node", PyValue::None), PyValue::None, PyValue::None)) == Some(false)),
     ];
     for (name, ok) in sc {
         t.line(ok, name);
@@ -413,6 +404,7 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
     (t.out, if all { 0 } else { 1 })
 }
 
-fn sm_flag(sm: &PyValue) -> bool {
-    evaluate_contract(sm, "single").is_ok_and(|e| e.flag())
+fn sm_flag(sm: &PyValue) -> Option<bool> {
+    let manifest = Value::try_from(sm).ok()?;
+    evaluate_manifest_value(&manifest, &Value::from("single")).ok().map(|e| e.flag())
 }

@@ -8,9 +8,10 @@
 use crate::gate_cli::{self, Values};
 use crate::render_dockerfile::{json_string, key_error, os_error, py_repr_str, type_name, value_error, Raised, V};
 use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
 use agent_runtime_support::pyjson;
-use role_contract::manifest_gate::{evaluate_contract_value, GateFailure};
+use role_contract::manifest_gate::{evaluate_manifest_value, manifest_or_empty, GateFailure};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -597,10 +598,10 @@ fn render_shared(skill_root: &Path, kind: &str, topology: &str, manifest: &V, al
 
 // ── Flag gate · COPY context dirs ──────────────────────────────────────────────────────────────────
 
-fn load_manifest_py(path: &str) -> Result<PyValue, Raised> {
+fn load_manifest(path: &str) -> Result<Value, Raised> {
     let bytes = std::fs::read(path).map_err(|e| os_error("open", &e, Path::new(path)))?;
     match yaml::from_slice(&bytes) {
-        Ok(v) => Ok(PyValue::from(&v)),
+        Ok(v) => Ok(v),
         Err(error) => Err(Raised { class: "YAMLError", message: error.to_string() }),
     }
 }
@@ -615,16 +616,16 @@ fn require_terraform_flag(manifest_path: &str) -> Result<Option<i32>, Raised> {
         gate_cli::write_err(&format!("[render] FAIL: manifest readiness 판정 불가(fail-closed): {message}\n"));
         Ok(Some(4))
     };
-    let man = match load_manifest_py(manifest_path) {
-        Ok(v) => if v.is_truthy() { v } else { PyValue::Dict(Default::default()) },
+    let man = match load_manifest(manifest_path) {
+        Ok(v) => manifest_or_empty(v),
         Err(e) if matches!(e.class, "OSError" | "FileNotFoundError" | "PermissionError" | "ValueError") => return fail_closed(e.message),
         Err(e) => return Err(e),
     };
-    let topology = match man.peel() {
-        PyValue::Dict(d) => d.get("topology").cloned().unwrap_or(PyValue::None),
-        _ => return attr_error(&V::from_py(&man)),
+    let topology = match man.as_object() {
+        Some(fields) => fields.get("topology").unwrap_or(&Value::Null),
+        None => return attr_error(&V::from_py(&PyValue::from(&man))),
     };
-    match evaluate_contract_value(&man, &topology) {
+    match evaluate_manifest_value(&man, topology) {
         Ok(ev) => {
             if ev.flag() {
                 return Ok(None);
@@ -747,8 +748,8 @@ pub fn run_render(values: &Values, scripts: &Path, manifest_path: &str, allow_un
         return Ok(Some(status));
     }
     let skill_root = scripts.parent().map(Path::to_path_buf).unwrap_or_else(|| scripts.to_path_buf());
-    let load_manifest = || -> Result<V, Raised> {
-        let v = V::from_py(&load_manifest_py(manifest_path)?);
+    let load_render_manifest = || -> Result<V, Raised> {
+        let v = V::from_py(&PyValue::from(load_manifest(manifest_path)?));
         Ok(if v.truthy() { v } else { V::Dict(Vec::new()) })
     };
     let out = if let Some(kind) = kind {
@@ -757,9 +758,9 @@ pub fn run_render(values: &Values, scripts: &Path, manifest_path: &str, allow_un
             gate_cli::write_err("[render] FAIL: --canonical-kind requires --topology and forbids --template/--resolved\n");
             return Ok(Some(2));
         }
-        render_shared(&skill_root, &kind, &topology.unwrap_or_default(), &load_manifest()?, allow_unvalidated)?
+        render_shared(&skill_root, &kind, &topology.unwrap_or_default(), &load_render_manifest()?, allow_unvalidated)?
     } else {
-        let manifest = load_manifest()?;
+        let manifest = load_render_manifest()?;
         let resolved = load_json(&non_empty(values, "resolved").unwrap_or_else(|| "resolved.json".into()))?;
         render(&template.unwrap_or_default(), &manifest, &resolved, allow_unvalidated)?
     };

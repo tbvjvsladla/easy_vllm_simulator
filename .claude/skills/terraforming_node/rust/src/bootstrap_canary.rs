@@ -14,7 +14,7 @@ use agent_runtime_support::pyjson;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::yaml;
-use role_contract::turn_budget::{self as budget, Declaration, Failure, PathValue};
+use role_contract::turn_budget::{self as budget, Declaration, Failure};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -98,7 +98,6 @@ fn failure(f: Failure) -> Exit {
     match f {
         Failure::Raised(r) if r.class == "SystemExit" => Exit::Msg(crate::py::text(&r.message)),
         Failure::Raised(r) => traceback(&format!("{}: {}", r.class, crate::py::text(&r.message))),
-        Failure::Unsupported(m) => traceback(&format!("RuntimeError: {m}")),
     }
 }
 
@@ -119,17 +118,14 @@ fn set(v: &mut PyValue, k: &str, x: PyValue) {
 
 /// `TASK_BY_MODE[sub_mode]` (the a2a-agent skill list derived from node_role_contract's `TOOL_PLANE_BY_SUB_MODE`).
 fn task_by_mode(sub_mode: &str) -> Option<String> {
-    let globals = role_contract::globals();
-    let plane = globals.iter().find(|(k, _)| *k == "TOOL_PLANE_BY_SUB_MODE").map(|(_, v)| v.clone())?;
-    let skills = |m: &str| -> Vec<String> {
-        match get(&plane, m) {
-            Some(PyValue::Tuple(t)) | Some(PyValue::List(t)) => t.iter().map(crate::py::display).collect(),
-            _ => vec![],
-        }
+    use agent_runtime_support::serde_json::Value;
+    let skills = |topology: &str| -> Option<Vec<String>> {
+        let plane = role_contract::tool_plane(&Value::from(topology), &Value::from(sub_mode)).ok()?;
+        Some(plane.value.as_array()?.iter().filter_map(Value::as_str).map(str::to_owned).collect())
     };
     match sub_mode {
         "a2a-agent" => {
-            let k = skills("a2a-agent");
+            let k = skills("single")?;
             Some(format!(
                 "너는 A2A 원격 에이전트다(Ray 워커가 아니다). rank 는 없어야 하고, 런타임 스킬 {}종({})이 \
 실제로 존재하는지 경로로 확인해 보고하라. 추가로 이 정도 과업에 필요하다고 보는 턴 수(budget_recommendation)와 needs_hitl 을 notes 에 담아라.",
@@ -138,7 +134,7 @@ fn task_by_mode(sub_mode: &str) -> Option<String> {
             ))
         }
         "ray-worker" => {
-            let k = skills("ray-worker");
+            let k = skills("multi")?;
             Some(format!(
                 "너는 멀티노드 Ray 워커다. 허용된 스킬 {}종({})의 실제 경로를 확인하고 그 목록을 skills_loaded 에 보고하라. rank 값을 함께 보고하라.",
                 k.len(),
@@ -322,9 +318,9 @@ pub fn permission_plan(request: &PyValue) -> Option<PyValue> {
         Some(PyValue::Str(t)) if t.equals("single") || t.equals("multi") => crate::py::text(t),
         _ => return None,
     };
-    let sv_ok = matches!(get(&p, "schema_version"), Some(v) if role_contract::py_eq(v, &PyValue::int(1)));
+    let sv_ok = matches!(get(&p, "schema_version"), Some(v) if role_contract::legacy::py_eq(v, &PyValue::int(1)));
     let tgt_eq = match (get(&p, "target"), get(request, "target")) {
-        (Some(a), Some(b)) => role_contract::py_eq(a, b),
+        (Some(a), Some(b)) => role_contract::legacy::py_eq(a, b),
         (None, None) => true,
         _ => false,
     };
@@ -335,7 +331,7 @@ pub fn permission_plan(request: &PyValue) -> Option<PyValue> {
     let expected = probe_argv(&crate::py::display_opt(get(target, "work_dir")), &topo,
         &crate::py::display_opt(get(target, "role")), &crate::py::display_opt(get(&p, "nonce")));
     match get(&p, "argv") {
-        Some(a) if role_contract::py_eq(a, &str_list(&expected)) => Some(p),
+        Some(a) if role_contract::legacy::py_eq(a, &str_list(&expected)) => Some(p),
         _ => None,
     }
 }
@@ -386,7 +382,7 @@ fn command_matches(command: Option<&PyValue>, argv: &PyValue) -> bool {
             None => return false,
         }
     }
-    role_contract::py_eq(&str_list(&tokens), argv)
+    role_contract::legacy::py_eq(&str_list(&tokens), argv)
 }
 
 fn is_str(v: Option<&PyValue>, w: &str) -> bool {
@@ -411,7 +407,7 @@ fn tool_receipts(result: &PyValue, argv: &PyValue) -> Vec<String> {
         if is_str(provider, "codex_cli") && is_str(get(e, "type"), "item.completed") {
             if let Some(it @ PyValue::Dict(_)) = item {
                 if is_str(get(it, "type"), "command_execution") && is_str(get(it, "status"), "completed")
-                    && get(it, "exit_code").is_some_and(|x| role_contract::py_eq(x, &PyValue::int(0)))
+                    && get(it, "exit_code").is_some_and(|x| role_contract::legacy::py_eq(x, &PyValue::int(0)))
                     && command_matches(get(it, "command"), argv)
                 {
                     if let Some(PyValue::Str(o)) = get(it, "aggregated_output") {
@@ -450,7 +446,7 @@ fn tool_receipts(result: &PyValue, argv: &PyValue) -> Vec<String> {
                 }
             }
             if etype_u && is_str(get(block, "type"), "tool_result")
-                && get(block, "tool_use_id").is_some_and(|t| uses.iter().any(|u| role_contract::py_eq(u, t)))
+                && get(block, "tool_use_id").is_some_and(|t| uses.iter().any(|u| role_contract::legacy::py_eq(u, t)))
                 && !matches!(get(block, "is_error"), Some(PyValue::Bool(true)))
             {
                 let body = match get(block, "content") {
@@ -483,12 +479,12 @@ pub fn verify_result(request: &PyValue, result: &PyValue) -> Res<PyValue> {
         problems.extend(ac::result_contract_violations(result, request));
     }
     let eq = |a: Option<&PyValue>, b: Option<&PyValue>| match (a, b) {
-        (Some(x), Some(y)) => role_contract::py_eq(x, y),
+        (Some(x), Some(y)) => role_contract::legacy::py_eq(x, y),
         (None, None) => true,
         (Some(x), None) | (None, Some(x)) => matches!(x, PyValue::None),
     };
     let mut native_ok = problems.is_empty() && is_str(get(result, "status"), "completed")
-        && get(result, "exit_code").is_some_and(|x| role_contract::py_eq(x, &PyValue::int(0)));
+        && get(result, "exit_code").is_some_and(|x| role_contract::legacy::py_eq(x, &PyValue::int(0)));
     native_ok = native_ok && eq(get(result, "provider"), get(request, "provider"));
     native_ok = native_ok && eq(get(result, "model_requested"), get(request, "model"));
     let output = match get(result, "output") {
@@ -530,7 +526,7 @@ pub fn verify_result(request: &PyValue, result: &PyValue) -> Res<PyValue> {
             }
             match packets.as_slice() {
                 [Some(packet @ PyValue::Dict(_))] => {
-                    let bound = get(packet, "schema_version").is_some_and(|v| role_contract::py_eq(v, &PyValue::int(crate::harness_permission_probe::SCHEMA_VERSION)))
+                    let bound = get(packet, "schema_version").is_some_and(|v| role_contract::legacy::py_eq(v, &PyValue::int(crate::harness_permission_probe::SCHEMA_VERSION)))
                         && eq(get(packet, "nonce"), get(plan, "nonce"))
                         && eq(get(packet, "topology"), get(plan, "topology"))
                         && eq(get(packet, "role"), Some(&role))
@@ -734,7 +730,7 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
     let unit = if codex { "wall_time" } else { "native_turns" };
     let mut decl = Declaration::new(o.max_turns.clone(), o.timeout_seconds.clone(), s(o.budget_source.as_deref().unwrap_or("")));
     decl.unit = s(unit);
-    let bud = budget::declare(&decl, &PathValue::text_of(&PyStr::new(&request_schema()))).map_err(failure)?;
+    let bud = budget::declare(&decl, &PyStr::new(&request_schema())).map_err(failure)?;
     let (sub_mode, mode_source) = if want_sub {
         resolve_sub_mode(topology, manifest_path)?
     } else {
@@ -901,15 +897,15 @@ fn self_test() -> i32 {
         && is_str(get(&target, "transport"), "ssh"), "intent/target 계약");
     let task = get(&req, "task").map(crate::py::display).unwrap_or_default();
     chk(!task.to_lowercase().contains("ray") || task.contains("Ray 워커"), "multi 카나리 문구가 ray-worker 정체성을 묻는다");
-    chk(get(&req, "max_turns").is_some_and(|v| role_contract::py_eq(v, &PyValue::int(10)))
-        && get(&req, "timeout_seconds").is_some_and(|v| role_contract::py_eq(v, &PyValue::int(600)))
+    chk(get(&req, "max_turns").is_some_and(|v| role_contract::legacy::py_eq(v, &PyValue::int(10)))
+        && get(&req, "timeout_seconds").is_some_and(|v| role_contract::legacy::py_eq(v, &PyValue::int(600)))
         && get(&req, "source").is_none(), "turn 예산이 **선언**으로 들어오고 출처는 요청 밖에 남는다(등급표 ✗)");
     for legacy in [None, Some(3)] {
         let co = RequestOpts { timeout_seconds: PyValue::int(90), budget_source: Some("per invocation".into()),
             provider: "codex_cli".into(), backend: Some("openai".into()), max_dispatches: legacy, ..Default::default() };
         let good = match build_request("multi", &mp, &co) {
             Ok(c) => get(&c, "max_dispatches").is_none()
-                && get(&c, "timeout_seconds").is_some_and(|v| role_contract::py_eq(v, &PyValue::int(90)))
+                && get(&c, "timeout_seconds").is_some_and(|v| role_contract::legacy::py_eq(v, &PyValue::int(90)))
                 && crate::agent_control::request_schema_violations(&c).is_empty(),
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&d);

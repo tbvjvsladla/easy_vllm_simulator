@@ -319,17 +319,8 @@ fn gate(c: &GateCase) -> R<(String, String, i64)> {
         manifest_read_error: PyValue::None,
     };
     let out = evaluate_gate(&args).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))?;
-    let items = match out.peel() {
-        PyValue::Tuple(t) | PyValue::List(t) if t.len() == 3 => t.clone(),
-        other => return Err(Fail::new("TypeError", format!("evaluate_gate returned {}", other.type_name()))),
-    };
-    let g = &items[1];
-    let field = |k: &str| jget(g, k).ok().and_then(jstr).unwrap_or_default();
-    let code = match items[2].peel() {
-        PyValue::Int(i) => i.to_string().parse::<i64>().unwrap_or(-1),
-        _ => -1,
-    };
-    Ok((field("branch"), field("status"), code))
+    let field = |k: &str| out.gate.get(k).and_then(jstr).unwrap_or_default();
+    Ok((field("branch"), field("status"), i64::from(out.exit_code)))
 }
 
 fn contract(man: &str) -> R<(bool, i32)> {
@@ -361,8 +352,8 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C1() -> R {
     let (b, s, _) = single("auto", "single", "single")?;
     req(b == "auto" && s == "report-only", "an unconfirmed topology declaration must never produce an 'ok' gate")?;
     use role_contract::scan_node::emit_gate;
-    req(emit_gate(&PyValue::Bool(true), &PyValue::str("auto")) != 0, "emit_gate must fail-closed on --emit-manifest while topology is still speculative")?;
-    req(emit_gate(&PyValue::Bool(true), &PyValue::str("single")) == 0 && emit_gate(&PyValue::Bool(true), &PyValue::str("multi")) == 0, "control: emit_gate must NOT block once topology is genuinely confirmed")?;
+    req(emit_gate(true, Some("auto")) != 0, "emit_gate must fail-closed on --emit-manifest while topology is still speculative")?;
+    req(emit_gate(true, Some("single")) == 0 && emit_gate(true, Some("multi")) == 0, "control: emit_gate must NOT block once topology is genuinely confirmed")?;
     let (b, s, e) = single("single", "multi", "multi")?;
     req(b == "alpha" && s == "blocked" && e == 2, "declared topology disagreeing with the git branch must block, alone")?;
     let (b, s, e) = single("single", "single", "multi")?;
@@ -696,7 +687,7 @@ pub fn predicate_ROOT_SURFACE_REGISTRY_C3() -> R {
         let got = derive_path(kind, cell, sweep, None, Some(&boot), Some(&root_b), site).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))?;
         let derived = match got {
             Derived::Path(p) => String::from_utf8_lossy(&p).into_owned(),
-            Derived::Refusal(r) => return Err(Fail::new("PurgeGateRefusal", r.0.to_utf8().unwrap_or_default())),
+            Derived::Refusal(r) => return Err(Fail::new("PurgeGateRefusal", r.0)),
         };
         req(derived.contains("/campaigns/"), format!("파생 경로가 campaigns 밖이다({kind}): {derived}"))?;
         req(!derived.trim_end_matches('/').ends_with("/tasks"), format!("폐지된 루트 원장 자리가 살아 있다({kind}): {derived}"))?;

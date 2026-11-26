@@ -1,5 +1,5 @@
-//! The first scan-node migration phase (P1): the pure and file-reading business of `scan_node.py`, over Python-compatible values
-//! ([`PyValue`]) exactly as the original's callers hand them in. P1 is sixteen public names and their reachable helpers: `valid_host`,
+//! The first scan-node migration phase (P1) covers the pure and file-reading logic of `scan_node.py`.
+//! Some inputs retain Python-compatible values ([`PyValue`]) for the saved fixtures. The operations include `valid_host`,
 //! `_ver_tuple`, `_yaml_str`, `parse_gpu_memory_line`, `check_model_env`, `derive_platform_preset`, `assert_homogeneity`,
 //! `default_env_interconnect_path`, `emit_gate`, `evaluate_gate`, `emission_blockers` (this file), `build_sub_manifest` and
 //! `emit_manifest_block` ([`crate::scan_node_manifest`]), `cross_validate`, `read_manifest_field` and `read_manifest_topology`
@@ -208,11 +208,15 @@ fn int_at_least(value: &PyValue, bound: i64) -> bool {
 }
 
 pub(crate) fn dict_of(entries: Vec<(&str, PyValue)>) -> PyValue {
+    PyValue::Dict(object_of(entries))
+}
+
+fn object_of(entries: Vec<(&str, PyValue)>) -> PyDict {
     let mut dict = PyDict::new();
     for (key, value) in entries {
         dict.set(key, value);
     }
-    PyValue::Dict(dict)
+    dict
 }
 
 pub(crate) fn list_of_texts(items: &[PyStr]) -> PyValue {
@@ -292,6 +296,10 @@ pub fn valid_host(value: &PyValue) -> bool {
     let Some(host) = as_str(value) else {
         return false;
     };
+    valid_host_text(host)
+}
+
+fn valid_host_text(host: &PyStr) -> bool {
     if host.is_empty() || host.len() > 253 {
         return false;
     }
@@ -314,6 +322,15 @@ pub fn ver_tuple(value: &PyValue) -> Res<PyValue> {
         return Ok(PyValue::None);
     }
     let shown_text = shown(value);
+    let numbers = version_numbers(&shown_text)?;
+    Ok(if numbers.is_empty() {
+        PyValue::None
+    } else {
+        PyValue::Tuple(numbers.iter().map(ExactInteger::report_value).collect())
+    })
+}
+
+fn version_numbers(shown_text: &PyStr) -> Res<Vec<ExactInteger>> {
     let points = shown_text.code_points();
     let mut runs: Vec<PyStr> = Vec::new();
     let mut index = 0;
@@ -328,19 +345,16 @@ pub fn ver_tuple(value: &PyValue) -> Res<PyValue> {
             index += 1;
         }
     }
-    if runs.is_empty() {
-        return Ok(PyValue::None);
-    }
-    let mut numbers = Vec::new();
-    for run in &runs {
-        numbers.push(PyValue::Int(int_from_str(run)?));
-    }
-    Ok(PyValue::Tuple(numbers))
+    runs.iter().map(ExactInteger::parse).collect()
 }
 
 /// `_yaml_str(value)`: `json.dumps(value, ensure_ascii=False)` of a non-blank string, otherwise `null`.
 pub fn yaml_str(value: &PyValue) -> PyStr {
-    match as_str(value) {
+    yaml_text(as_str(value))
+}
+
+pub(crate) fn yaml_text(value: Option<&PyStr>) -> PyStr {
+    match value {
         Some(own) if !own.strip().is_empty() => {
             let mut out = PyStr::default();
             own.write_json(&mut out, false);
@@ -386,105 +400,135 @@ fn lower_text(value: &PyStr) -> Res<String> {
         .ok_or_else(|| unsupported("str.lower() of a lone surrogate is not modelled"))
 }
 
-/// `parse_gpu_memory_line(line)`: `memory.total,compute_cap` of one `nvidia-smi` csv line as the three facts (`None` when unreadable).
-pub fn parse_gpu_memory_line(line: &PyValue) -> Res<PyValue> {
-    let source = if line.is_truthy() {
-        line.clone()
-    } else {
-        text("")
-    };
-    let Some(whole) = as_str(&source) else {
-        return Err(attribute_error(&source, "split"));
-    };
-    let parts: Vec<PyStr> = whole
-        .code_points()
-        .split(|&point| point == u32::from(b','))
-        .map(|piece| PyStr::from_code_points(piece.to_vec()).strip())
-        .collect();
-    let empty = || {
-        dict_of(vec![
-            ("gpu_memory_model", PyValue::None),
-            ("gpu_vram_mib", PyValue::None),
-            ("compute_capability", PyValue::None),
-        ])
-    };
-    if parts.len() < 2 {
-        return Ok(empty());
+/// Arbitrary-size integer measurements stored as canonical decimal.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExactInteger(String);
+
+impl ExactInteger {
+    pub(crate) fn parse(text: &PyStr) -> Res<Self> {
+        Ok(Self(int_from_str(text)?.to_string()))
     }
-    let (mem, cc) = (&parts[0], &parts[1]);
-    let lowered = lower_text(mem)?;
-    let (model, vram) = if NVSMI_ABSENT.contains(&lowered.as_str()) {
-        (text("unified"), PyValue::None)
-    } else if digits_only(mem)? {
-        (text("discrete"), PyValue::Int(int_from_str(mem)?))
-    } else {
-        (PyValue::None, PyValue::None)
-    };
-    let compute = if is_dotted_digits(cc) {
-        PyValue::Str(cc.clone())
-    } else {
-        PyValue::None
-    };
-    Ok(dict_of(vec![
-        ("gpu_memory_model", model),
-        ("gpu_vram_mib", vram),
-        ("compute_capability", compute),
-    ]))
+
+    pub(crate) fn from_count(count: usize) -> Self {
+        Self(count.to_string())
+    }
+
+    pub fn is_positive(&self) -> bool {
+        self.0 != "0" && !self.0.starts_with('-')
+    }
+
+    pub fn as_decimal(&self) -> &str {
+        &self.0
+    }
+
+    pub fn report_value(&self) -> PyValue {
+        PyValue::Int(self.0.parse().expect("canonical decimal integer"))
+    }
 }
 
-/// `check_model_env(model_source, egress, nas_reachable, hf_token_present)`: the blocking model-environment verdict.
-pub fn check_model_env(
-    model_source: &PyValue,
-    egress: &PyValue,
-    nas_reachable: &PyValue,
-    hf_token_present: &PyValue,
-) -> PyValue {
-    let ok = || dict_of(vec![("ok", PyValue::Bool(true)), ("reason", PyValue::None)]);
-    if equals_text(model_source, "managed") {
-        if is_false(nas_reachable) {
-            return dict_of(vec![
-                ("ok", PyValue::Bool(false)),
-                (
-                    "reason",
-                    text("managed: 서브 모델 NAS 경로 도달 불가(fail-closed)"),
-                ),
-            ]);
-        }
-        return ok();
+#[derive(Default)]
+pub struct GpuMemory {
+    pub(crate) model: Option<&'static str>,
+    pub(crate) vram_mib: Option<ExactInteger>,
+    pub(crate) compute_capability: Option<String>,
+}
+
+impl GpuMemory {
+    pub fn add_to_report(&self, report: &mut PyDict) {
+        report.set("gpu_memory_model", self.model.map_or(PyValue::None, text));
+        report.set(
+            "gpu_vram_mib",
+            self.vram_mib
+                .as_ref()
+                .map_or(PyValue::None, ExactInteger::report_value),
+        );
+        report.set(
+            "compute_capability",
+            self.compute_capability
+                .as_deref()
+                .map_or(PyValue::None, text),
+        );
     }
-    if in_texts(model_source, &["ephemeral", "custom"]) {
-        if equals_text(egress, "restricted") && is_false(hf_token_present) {
-            let reason = Text::new()
-                .val(model_source)
-                .lit(": HF_TOKEN 부재 ∧ egress-restricted → 다운로드 물리 불가(fail-closed)")
-                .done();
-            return dict_of(vec![
-                ("ok", PyValue::Bool(false)),
-                ("reason", PyValue::Str(reason)),
-            ]);
-        }
-        return ok();
+}
+
+/// Decode the first two CSV fields of a GPU memory probe, preserving integer precision.
+pub(crate) fn parse_gpu_memory(whole: &PyStr) -> Res<GpuMemory> {
+    let mut parts = whole.code_points().split(|&point| point == u32::from(b','));
+    let (Some(memory), Some(compute)) = (parts.next(), parts.next()) else {
+        return Ok(GpuMemory::default());
+    };
+    let memory = PyStr::from_code_points(memory.to_vec()).strip();
+    let compute = PyStr::from_code_points(compute.to_vec()).strip();
+    let lowered = lower_text(&memory)?;
+    let (model, vram_mib) = if NVSMI_ABSENT.contains(&lowered.as_str()) {
+        (Some("unified"), None)
+    } else if digits_only(&memory)? {
+        (Some("discrete"), Some(ExactInteger::parse(&memory)?))
+    } else {
+        (None, None)
+    };
+    let compute_capability = if is_dotted_digits(&compute) {
+        compute.to_utf8()
+    } else {
+        None
+    };
+    Ok(GpuMemory {
+        model,
+        vram_mib,
+        compute_capability,
+    })
+}
+
+/// Adapt the frozen fixture's dynamically typed CSV input.
+pub fn parse_gpu_memory_line(line: &PyValue) -> Res<PyValue> {
+    let empty = PyStr::default();
+    let whole = if line.is_truthy() {
+        as_str(line).ok_or_else(|| attribute_error(line, "split"))?
+    } else {
+        &empty
+    };
+    let mut report = PyDict::new();
+    parse_gpu_memory(whole)?.add_to_report(&mut report);
+    Ok(PyValue::Dict(report))
+}
+
+/// Returns the blocking reason, if any. An unmeasured NAS or token is represented by `None`.
+pub fn model_env_blocker(
+    model_source: &str,
+    egress: &str,
+    nas_reachable: Option<bool>,
+    hf_token_present: Option<bool>,
+) -> Option<String> {
+    if model_source == "managed" && nas_reachable == Some(false) {
+        return Some("managed: 서브 모델 NAS 경로 도달 불가(fail-closed)".into());
     }
-    ok()
+    if matches!(model_source, "ephemeral" | "custom")
+        && egress == "restricted"
+        && hf_token_present == Some(false)
+    {
+        return Some(format!(
+            "{model_source}: HF_TOKEN 부재 ∧ egress-restricted → 다운로드 물리 불가(fail-closed)"
+        ));
+    }
+    None
 }
 
 /// `derive_platform_preset(gpu_model)`: `(preset, source)` from the closed GPU table (`generic` is the default; there is no failure).
 pub fn derive_platform_preset(gpu_model: &PyValue) -> Res<PyValue> {
-    if let Some(model) = as_str(gpu_model) {
+    let (preset, source) = platform_preset(as_str(gpu_model))?;
+    Ok(PyValue::Tuple(vec![text(preset), text(&source)]))
+}
+
+pub(crate) fn platform_preset(gpu_model: Option<&PyStr>) -> Res<(&'static str, String)> {
+    if let Some(model) = gpu_model {
         let lowered = lower_text(model)?;
         for (needle, preset) in PLATFORM_PRESET_BY_GPU {
             if lowered.contains(&agent_runtime_support::pylower::python_lower(needle)) {
-                return Ok(PyValue::Tuple(vec![
-                    text(preset),
-                    text(&format!("derived:gpu_model~{needle}")),
-                ]));
+                return Ok((preset, format!("derived:gpu_model~{needle}")));
             }
         }
     }
-    Ok(PyValue::Tuple(vec![
-        text(PLATFORM_PRESET_DEFAULT),
-        text("default:no-gpu-model-match"),
-    ]))
+    Ok((PLATFORM_PRESET_DEFAULT, "default:no-gpu-model-match".into()))
 }
 
 /// `assert_homogeneity(local, peer)`: the five-fact main/sub comparison (three exact, two by version) as `{verified, blocks, warns, detail}`.
@@ -611,18 +655,195 @@ fn heads_equal(left: &Option<PyValue>, right: &Option<PyValue>) -> bool {
     }
 }
 
-/// `os.path.join(os.path.dirname(compose_path), "envs", ".env.interconnect")` for a `str` (POSIX rules).
-pub fn default_env_interconnect_path(compose_path: &PyValue) -> Res<PyValue> {
-    let Some(path) = as_str(compose_path) else {
-        return Err(raise(
-            "TypeError",
-            &format!(
-                "expected str, bytes or os.PathLike object, not {}",
-                compose_path.type_name()
-            ),
-        ));
+enum HardwareFact<'a> {
+    Text(Option<&'a str>),
+    Count(Option<&'a ExactInteger>),
+}
+
+impl HardwareFact<'_> {
+    fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::Text(value) => *value,
+            Self::Count(value) => value.map(ExactInteger::as_decimal),
+        }
+    }
+
+    fn report_value(&self) -> PyValue {
+        match self {
+            Self::Text(value) => value.map_or(PyValue::None, text),
+            Self::Count(value) => value.map_or(PyValue::None, ExactInteger::report_value),
+        }
+    }
+}
+
+struct HardwareCheck<'a> {
+    field: &'static str,
+    local: HardwareFact<'a>,
+    peer: HardwareFact<'a>,
+    version: bool,
+    matches: bool,
+}
+
+pub struct HardwareVerdict<'a> {
+    pub blocks: Vec<String>,
+    pub warnings: Vec<String>,
+    details: Vec<HardwareCheck<'a>>,
+    single: bool,
+    peer_measured: bool,
+}
+
+impl HardwareVerdict<'_> {
+    /// Preserve the report's original key placement, including the missing-peer case.
+    pub fn into_report(self) -> PyDict {
+        let mut detail = PyDict::new();
+        for check in self.details {
+            let comparison = if check.version {
+                "major_match"
+            } else {
+                "match"
+            };
+            detail.set(
+                check.field,
+                dict_of(vec![
+                    ("main", check.local.report_value()),
+                    ("sub", check.peer.report_value()),
+                    (comparison, PyValue::Bool(check.matches)),
+                ]),
+            );
+        }
+        let mut report = PyDict::new();
+        report.set("verified", PyValue::Bool(self.blocks.is_empty()));
+        if self.peer_measured || self.single {
+            report.set("blocks", strings_value(self.blocks));
+            report.set("warns", strings_value(self.warnings));
+            report.set("detail", PyValue::Dict(detail));
+        } else {
+            report.set("warns", strings_value(self.warnings));
+            report.set("detail", PyValue::Dict(detail));
+            report.set("blocks", strings_value(self.blocks));
+        }
+        report.set(
+            "verified_rule",
+            text(if self.single {
+                "single:peer-observed(gpus>=1)"
+            } else {
+                "multi:homogeneity-hard"
+            }),
+        );
+        report
+    }
+}
+
+/// Judge the local and peer measurements. A single-node sub requires its own observed GPU.
+pub fn compare_hardware<'a>(
+    local: &'a crate::scan_node_probe::Hardware,
+    peer: Option<&'a crate::scan_node_probe::Hardware>,
+    single: bool,
+) -> Res<HardwareVerdict<'a>> {
+    use HardwareFact::{Count, Text as FieldText};
+
+    let mut verdict = HardwareVerdict {
+        blocks: Vec::new(),
+        warnings: Vec::new(),
+        details: Vec::new(),
+        single,
+        peer_measured: peer.is_some(),
     };
-    let points = path.code_points();
+    if let Some(peer) = peer {
+        for (field, local, peer) in [
+            (
+                "cpu_arch",
+                FieldText(local.cpu_arch.as_deref()),
+                FieldText(peer.cpu_arch.as_deref()),
+            ),
+            (
+                "gpu_model",
+                FieldText(local.gpu_model.as_deref()),
+                FieldText(peer.gpu_model.as_deref()),
+            ),
+            (
+                "gpus_per_node",
+                Count(local.gpus_per_node.as_ref()),
+                Count(peer.gpus_per_node.as_ref()),
+            ),
+        ] {
+            let values = (local.as_text(), peer.as_text());
+            let (main, sub) = (values.0.unwrap_or("None"), values.1.unwrap_or("None"));
+            let matches = values.0.is_some() && values.0 == values.1;
+            if values.0.is_none() || values.1.is_none() {
+                verdict.blocks.push(format!("{field} 미상(하드): main={main} sub={sub} — 수집 실패(None==None 은 동질 아님)"));
+            } else if !matches {
+                verdict
+                    .blocks
+                    .push(format!("{field} 불일치(하드): main={main} ≠ sub={sub}"));
+            }
+            verdict.details.push(HardwareCheck {
+                field,
+                local,
+                peer,
+                version: false,
+                matches,
+            });
+        }
+        for (field, local, peer) in [
+            ("cuda", local.cuda.as_deref(), peer.cuda.as_deref()),
+            ("driver", local.driver.as_deref(), peer.driver.as_deref()),
+        ] {
+            let (main, sub) = (local.unwrap_or("None"), peer.unwrap_or("None"));
+            let versions = |value: Option<&str>| {
+                value.map_or_else(|| Ok(Vec::new()), |text| version_numbers(&PyStr::new(text)))
+            };
+            let (main_ver, sub_ver) = (versions(local)?, versions(peer)?);
+            let matches = !main_ver.is_empty() && main_ver.first() == sub_ver.first();
+            if main_ver.is_empty() || sub_ver.is_empty() {
+                verdict.blocks.push(format!(
+                    "{field} 버전 미상(main={main} sub={sub}) — 검증 불가(하드)"
+                ));
+            } else if !matches {
+                verdict.blocks.push(format!(
+                    "{field} major 불일치(하드): main={main} ≠ sub={sub}"
+                ));
+            } else if main_ver != sub_ver {
+                verdict.warnings.push(format!(
+                    "{field} minor/patch drift(허용·경고): main={main} ≠ sub={sub}"
+                ));
+            }
+            verdict.details.push(HardwareCheck {
+                field,
+                local: FieldText(local),
+                peer: FieldText(peer),
+                version: true,
+                matches,
+            });
+        }
+    } else {
+        verdict
+            .blocks
+            .push("서브 HW 수집 실패(SSH/nvidia-smi 미도달) — 동질성 미검증(fail-closed)".into());
+    }
+    if single {
+        verdict.warnings.extend(
+            verdict
+                .blocks
+                .drain(..)
+                .map(|block| format!("single 동질성 정보(블록 아님): {block}")),
+        );
+        if !peer
+            .and_then(|peer| peer.gpus_per_node.as_ref())
+            .is_some_and(ExactInteger::is_positive)
+        {
+            verdict.blocks.push(
+                "서브 HW 수집 실패 또는 GPU 0 — 관측되지 않은 노드에 위임하지 않는다(fail-closed)"
+                    .into(),
+            );
+        }
+    }
+    Ok(verdict)
+}
+
+/// Apply POSIX dirname/join rules while preserving surrogate-escaped path bytes.
+pub fn default_env_interconnect_path(compose_path: &PyStr) -> PyStr {
+    let points = compose_path.code_points();
     let slash = u32::from(b'/');
     let cut = points
         .iter()
@@ -641,12 +862,12 @@ pub fn default_env_interconnect_path(compose_path: &PyValue) -> Res<PyValue> {
         }
         out.extend(part.chars().map(u32::from));
     }
-    Ok(PyValue::Str(PyStr::from_code_points(out)))
+    PyStr::from_code_points(out)
 }
 
 /// `emit_gate(emit_manifest, topology)`: `3` when `--emit-manifest` is asked while the topology is still `auto`, otherwise `0`.
-pub fn emit_gate(emit_manifest: &PyValue, topology: &PyValue) -> i64 {
-    if emit_manifest.is_truthy() && equals_text(topology, "auto") {
+pub fn emit_gate(emit_manifest: bool, topology: Option<&str>) -> i64 {
+    if emit_manifest && topology == Some("auto") {
         3
     } else {
         0
@@ -672,164 +893,330 @@ pub(crate) fn invalid_number(value: &PyValue) -> Res<bool> {
 
 /// The arguments of `evaluate_gate` (keyword-only in the original), each of any type.
 #[derive(Clone, Debug)]
-pub struct GateArgs {
-    pub declared: PyValue,
-    pub ic_present: PyValue,
-    pub peer_given: PyValue,
-    pub peer_reachable: PyValue,
-    pub bandwidth: PyValue,
-    pub bw_floor: PyValue,
-    pub per_port_gbps: PyValue,
-    pub per_port_floor: PyValue,
-    pub branch: PyValue,
-    pub branch_topo: PyValue,
-    pub mani_topo: PyValue,
-    pub mani_path: PyValue,
-    pub peer_ip: PyValue,
-    pub egress_self: PyValue,
-    pub egress_peer: PyValue,
-    pub model_env_ok: PyValue,
-    pub model_env_reason: PyValue,
-    pub manifest_read_error: PyValue,
+pub struct GateArgs<V = PyValue> {
+    pub declared: V,
+    pub ic_present: V,
+    pub peer_given: V,
+    pub peer_reachable: V,
+    pub bandwidth: V,
+    pub bw_floor: V,
+    pub per_port_gbps: V,
+    pub per_port_floor: V,
+    pub branch: V,
+    pub branch_topo: V,
+    pub mani_topo: V,
+    pub mani_path: V,
+    pub peer_ip: V,
+    pub egress_self: V,
+    pub egress_peer: V,
+    pub model_env_ok: V,
+    pub model_env_reason: V,
+    pub manifest_read_error: V,
 }
 
-fn gate_note_perf_pending(per_port_floor: &PyValue, bw_floor: &PyValue) -> PyStr {
+/// Inputs observed by the scanner. Floats retain nonfinite CLI measurements for the report.
+pub struct ObservedGate<'a> {
+    pub declared: &'a PyStr,
+    pub ic_present: bool,
+    pub peer_given: bool,
+    pub peer_reachable: bool,
+    pub bandwidth: Option<f64>,
+    pub bw_floor: f64,
+    pub per_port_gbps: Option<f64>,
+    pub per_port_floor: f64,
+    pub branch: Option<&'a str>,
+    pub branch_topo: Option<&'a str>,
+    pub mani_topo: Option<&'a str>,
+    pub mani_path: &'a PyStr,
+    pub peer_ip: Option<&'a PyStr>,
+    pub egress_self: Option<&'a str>,
+    pub egress_peer: Option<&'a str>,
+    pub model_env_blocker: Option<&'a str>,
+    pub manifest_read_error: Option<&'a PyStr>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Observation<'a> {
+    Absent,
+    Flag(bool),
+    Scalar(&'a str),
+    Lossless(&'a PyStr),
+    Number(f64),
+}
+
+trait GateFact {
+    fn present(&self) -> bool;
+    fn truthy(&self) -> bool;
+    fn is_text(&self, target: &str) -> bool;
+    fn is_false(&self) -> bool;
+    fn equal(&self, other: &Self) -> bool;
+    fn invalid_number(&self) -> Res<bool>;
+    fn less_than(&self, other: &Self) -> Res<bool>;
+    fn display(&self) -> PyStr;
+    fn report(&self) -> PyValue;
+}
+
+impl GateFact for PyValue {
+    fn present(&self) -> bool {
+        !is_none(self)
+    }
+    fn truthy(&self) -> bool {
+        self.is_truthy()
+    }
+    fn is_text(&self, target: &str) -> bool {
+        equals_text(self, target)
+    }
+    fn is_false(&self) -> bool {
+        is_false(self)
+    }
+    fn equal(&self, other: &Self) -> bool {
+        py_eq(self, other)
+    }
+    fn invalid_number(&self) -> Res<bool> {
+        invalid_number(self)
+    }
+    fn less_than(&self, other: &Self) -> Res<bool> {
+        Ok(compare(Compare::Less, self.peel(), other.peel())?)
+    }
+    fn display(&self) -> PyStr {
+        shown(self)
+    }
+    fn report(&self) -> PyValue {
+        self.clone()
+    }
+}
+
+impl GateFact for Observation<'_> {
+    fn present(&self) -> bool {
+        *self != Self::Absent
+    }
+    fn truthy(&self) -> bool {
+        match self {
+            Self::Absent => false,
+            Self::Flag(value) => *value,
+            Self::Number(value) => *value != 0.0,
+            Self::Scalar(value) => !value.is_empty(),
+            Self::Lossless(value) => !value.is_empty(),
+        }
+    }
+    fn is_text(&self, target: &str) -> bool {
+        match self {
+            Self::Scalar(value) => *value == target,
+            Self::Lossless(value) => value.equals(target),
+            _ => false,
+        }
+    }
+    fn is_false(&self) -> bool {
+        *self == Self::Flag(false)
+    }
+    fn equal(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Scalar(value), Self::Lossless(lossless))
+            | (Self::Lossless(lossless), Self::Scalar(value)) => lossless.equals(value),
+            _ => self == other,
+        }
+    }
+    fn invalid_number(&self) -> Res<bool> {
+        Ok(!matches!(self, Self::Number(value) if value.is_finite() && *value >= 0.0))
+    }
+    fn less_than(&self, other: &Self) -> Res<bool> {
+        match (self, other) {
+            (Self::Number(left), Self::Number(right)) => Ok(left < right),
+            _ => unreachable!("the scanner supplies numeric measurements and floors"),
+        }
+    }
+    fn display(&self) -> PyStr {
+        match self {
+            Self::Absent => PyStr::new("None"),
+            Self::Flag(flag) => PyStr::new(if *flag { "True" } else { "False" }),
+            Self::Scalar(value) => PyStr::new(value),
+            Self::Lossless(value) => (*value).clone(),
+            Self::Number(value) => PyStr::new(&agent_runtime_support::pyvalue::float_repr(*value)),
+        }
+    }
+    fn report(&self) -> PyValue {
+        match self {
+            Self::Absent => PyValue::None,
+            Self::Flag(value) => PyValue::Bool(*value),
+            Self::Scalar(value) => text(value),
+            Self::Lossless(value) => PyValue::Str((*value).clone()),
+            Self::Number(value) => PyValue::Float(*value),
+        }
+    }
+}
+
+/// Evaluate measured scanner data without passing through the fixture's dynamic values.
+pub fn evaluate_observed_gate(args: &ObservedGate<'_>) -> Res<GateEvaluation> {
+    use Observation::{Absent, Flag, Lossless, Number, Scalar};
+    core_gate(&GateArgs {
+        declared: Lossless(args.declared),
+        ic_present: Flag(args.ic_present),
+        peer_given: Flag(args.peer_given),
+        peer_reachable: Flag(args.peer_reachable),
+        bandwidth: args.bandwidth.map_or(Absent, Number),
+        bw_floor: Number(args.bw_floor),
+        per_port_gbps: args.per_port_gbps.map_or(Absent, Number),
+        per_port_floor: Number(args.per_port_floor),
+        branch: args.branch.map_or(Absent, Scalar),
+        branch_topo: args.branch_topo.map_or(Absent, Scalar),
+        mani_topo: args.mani_topo.map_or(Absent, Scalar),
+        mani_path: Lossless(args.mani_path),
+        peer_ip: args.peer_ip.map_or(Absent, Lossless),
+        egress_self: args.egress_self.map_or(Absent, Scalar),
+        egress_peer: args.egress_peer.map_or(Absent, Scalar),
+        model_env_ok: Flag(args.model_env_blocker.is_none()),
+        model_env_reason: args.model_env_blocker.map_or(Absent, Scalar),
+        manifest_read_error: args.manifest_read_error.map_or(Absent, Lossless),
+    })
+}
+
+fn gate_note_perf_pending(per_port_floor: &impl GateFact, bw_floor: &impl GateFact) -> PyStr {
     Text::new()
         .lit("구조 충족·성능 미측정(fail-closed). ib_write_bw 로 포트당 ≥")
-        .val(per_port_floor)
+        .str(&per_port_floor.display())
         .lit("Gb/s 및 합산 ≥")
-        .val(bw_floor)
+        .str(&bw_floor.display())
         .lit("Gb/s 를 측정해 --bandwidth-gbps(및 --per-port-gbps)로 주입하라.")
         .done()
 }
 
-/// `evaluate_gate(...)`: the deterministic gate verdict `(assertion, gate, exit_code)`, one pure function.
-pub fn evaluate_gate(args: &GateArgs) -> Res<PyValue> {
+pub struct GateEvaluation {
+    pub assertion: PyDict,
+    pub gate: PyDict,
+    pub exit_code: i32,
+}
+
+/// Evaluates the gate while preserving the original values carried in its report fields.
+pub fn evaluate_gate(args: &GateArgs) -> Res<GateEvaluation> {
+    core_gate(args)
+}
+
+fn core_gate<V: GateFact>(args: &GateArgs<V>) -> Res<GateEvaluation> {
     let mut mism: Vec<PyStr> = Vec::new();
     let mut warns: Vec<PyStr> = Vec::new();
     let declared = &args.declared;
-    if in_texts(declared, &["single", "multi"]) {
-        if args.branch_topo.is_truthy() && !py_eq(&args.branch_topo, declared) {
+    if declared.is_text("single") || declared.is_text("multi") {
+        if args.branch_topo.truthy() && !args.branch_topo.equal(declared) {
             mism.push(
                 Text::new()
                     .lit("declared=")
-                    .val(declared)
+                    .str(&declared.display())
                     .lit(" ≠ git branch(")
-                    .val(&args.branch)
+                    .str(&args.branch.display())
                     .lit(")⇒")
-                    .val(&args.branch_topo)
+                    .str(&args.branch_topo.display())
                     .done(),
             );
-        } else if !args.branch_topo.is_truthy() {
+        } else if !args.branch_topo.truthy() {
             mism.push(
                 Text::new()
                     .lit("git branch(")
-                    .val(&args.branch)
+                    .str(&args.branch.display())
                     .lit(") 로 토폴로지를 해소하지 못했다 — 3자-일치(branch↔manifest↔scan)를 판정할 수 없다(fail-closed)")
                     .done(),
             );
         }
-        if equals_text(declared, "multi") && !args.ic_present.is_truthy() {
+        if declared.is_text("multi") && !args.ic_present.truthy() {
             mism.push(PyStr::new("declared=multi 인데 스캔: RoCE v2 미탐지"));
         }
-        if equals_text(declared, "single") && args.ic_present.is_truthy() {
+        if declared.is_text("single") && args.ic_present.truthy() {
             warns.push(PyStr::new(
                 "single 선언 + RoCE 하드웨어 존재 — 멀티 가능 머신의 단일노드 운용(정상·정보)",
             ));
         }
-        if args.mani_topo.is_truthy() && !py_eq(&args.mani_topo, declared) {
+        if args.mani_topo.truthy() && !args.mani_topo.equal(declared) {
             mism.push(
                 Text::new()
                     .lit("manifest(")
-                    .val(&args.mani_path)
+                    .str(&args.mani_path.display())
                     .lit(") topology=")
-                    .val(&args.mani_topo)
+                    .str(&args.mani_topo.display())
                     .lit(" ≠ declared=")
-                    .val(declared)
+                    .str(&declared.display())
                     .done(),
             );
         }
-        if args.mani_topo.is_truthy()
-            && args.branch_topo.is_truthy()
-            && !py_eq(&args.mani_topo, &args.branch_topo)
+        if args.mani_topo.truthy()
+            && args.branch_topo.truthy()
+            && !args.mani_topo.equal(&args.branch_topo)
         {
             mism.push(
                 Text::new()
                     .lit("manifest(")
-                    .val(&args.mani_path)
+                    .str(&args.mani_path.display())
                     .lit(") topology=")
-                    .val(&args.mani_topo)
+                    .str(&args.mani_topo.display())
                     .lit(" ≠ branch⇒")
-                    .val(&args.branch_topo)
+                    .str(&args.branch_topo.display())
                     .done(),
             );
         }
     }
-    if args.egress_self.is_truthy()
-        && args.egress_peer.is_truthy()
-        && !py_eq(&args.egress_self, &args.egress_peer)
+    if args.egress_self.truthy()
+        && args.egress_peer.truthy()
+        && !args.egress_self.equal(&args.egress_peer)
     {
         warns.push(
             Text::new()
                 .lit("egress 능력차(정보·fail-open): main=")
-                .val(&args.egress_self)
+                .str(&args.egress_self.display())
                 .lit(" sub=")
-                .val(&args.egress_peer)
+                .str(&args.egress_peer.display())
                 .lit(" — 서브는 자동 격하(루프라인-only)")
                 .done(),
         );
     }
-    let model_block: Option<PyValue> = if is_false(&args.model_env_ok) {
-        Some(or(args.model_env_reason.clone(), || {
-            Ok(text("모델 제반환경 불충족(fail-closed)"))
-        })?)
-    } else {
-        None
-    };
-    if args.manifest_read_error.is_truthy() {
+    let model_block = args.model_env_ok.is_false().then(|| {
+        if args.model_env_reason.truthy() {
+            args.model_env_reason.report()
+        } else {
+            text("모델 제반환경 불충족(fail-closed)")
+        }
+    });
+    if args.manifest_read_error.truthy() {
         mism.push(
             Text::new()
                 .lit("manifest 판독 불가(부재 아님): ")
-                .val(&args.manifest_read_error)
+                .str(&args.manifest_read_error.display())
                 .done(),
         );
     }
-    let assertion = dict_of(vec![
-        ("git_branch", args.branch.clone()),
-        ("branch_implies", args.branch_topo.clone()),
-        ("manifest_path", args.mani_path.clone()),
-        ("manifest_topology", args.mani_topo.clone()),
-        ("declared", declared.clone()),
-        ("scan_interconnect_present", args.ic_present.clone()),
-        ("egress_self", args.egress_self.clone()),
-        ("egress_peer", args.egress_peer.clone()),
+    let assertion = object_of(vec![
+        ("git_branch", args.branch.report()),
+        ("branch_implies", args.branch_topo.report()),
+        ("manifest_path", args.mani_path.report()),
+        ("manifest_topology", args.mani_topo.report()),
+        ("declared", declared.report()),
+        ("scan_interconnect_present", args.ic_present.report()),
+        ("egress_self", args.egress_self.report()),
+        ("egress_peer", args.egress_peer.report()),
         ("consistent", PyValue::Bool(mism.is_empty())),
         ("mismatches", list_of_texts(&mism)),
         ("warnings", list_of_texts(&warns)),
         (
             "per_port_evaluated",
-            PyValue::Bool(!is_none(&args.per_port_gbps) && !is_none(&args.per_port_floor)),
+            PyValue::Bool(args.per_port_gbps.present() && args.per_port_floor.present()),
         ),
-        ("per_port_gbps", args.per_port_gbps.clone()),
-        ("per_port_floor", args.per_port_floor.clone()),
+        ("per_port_gbps", args.per_port_gbps.report()),
+        ("per_port_floor", args.per_port_floor.report()),
         (
             "bandwidth_source",
-            text(if is_none(&args.bandwidth) {
+            text(if !args.bandwidth.present() {
                 "unmeasured"
             } else {
                 "injected:--bandwidth-gbps"
             }),
         ),
     ]);
-    let mut exit_code: i64 = 0;
+    let mut exit_code = 0;
     let gate;
-    if equals_text(declared, "single") {
+    if declared.is_text("single") {
         let mut blockers: Vec<PyValue> = mism.iter().cloned().map(PyValue::Str).collect();
         if let Some(block) = &model_block {
             blockers.push(block.clone());
         }
         let blocked = !blockers.is_empty();
-        gate = dict_of(vec![
+        gate = object_of(vec![
             ("branch", text("alpha")),
             ("status", text(if blocked { "blocked" } else { "ok" })),
             ("mismatches", PyValue::List(blockers)),
@@ -845,18 +1232,18 @@ pub fn evaluate_gate(args: &GateArgs) -> Res<PyValue> {
         if blocked {
             exit_code = 2;
         }
-    } else if equals_text(declared, "multi") {
+    } else if declared.is_text("multi") {
         let mut struct_block: Vec<PyValue> = Vec::new();
-        if !args.ic_present.is_truthy() {
+        if !args.ic_present.truthy() {
             struct_block.push(text("RoCE v2 미탐지"));
         }
-        if !args.peer_given.is_truthy() {
+        if !args.peer_given.truthy() {
             struct_block.push(text("peer-ip 미지정(도달성 미검증)"));
-        } else if !args.peer_reachable.is_truthy() {
+        } else if !args.peer_reachable.truthy() {
             struct_block.push(PyValue::Str(
                 Text::new()
                     .lit("peer ")
-                    .val(&args.peer_ip)
+                    .str(&args.peer_ip.display())
                     .lit(" 미도달")
                     .done(),
             ));
@@ -864,15 +1251,15 @@ pub fn evaluate_gate(args: &GateArgs) -> Res<PyValue> {
         if let Some(block) = &model_block {
             struct_block.push(block.clone());
         }
-        if invalid_number(&args.bw_floor)? {
+        if args.bw_floor.invalid_number()? {
             struct_block.push(text("대역폭 합격선이 finite non-negative number가 아님"));
         }
-        if !is_none(&args.bandwidth) && invalid_number(&args.bandwidth)? {
+        if args.bandwidth.present() && args.bandwidth.invalid_number()? {
             struct_block.push(text("대역폭 측정값이 finite non-negative number가 아님"));
         }
         struct_block.extend(mism.iter().cloned().map(PyValue::Str));
         if !struct_block.is_empty() {
-            gate = dict_of(vec![
+            gate = object_of(vec![
                 ("branch", text("gamma")),
                 ("status", text("blocked")),
                 ("reasons", PyValue::List(struct_block)),
@@ -882,8 +1269,8 @@ pub fn evaluate_gate(args: &GateArgs) -> Res<PyValue> {
                 ),
             ]);
             exit_code = 2;
-        } else if is_none(&args.bandwidth) {
-            gate = dict_of(vec![
+        } else if !args.bandwidth.present() {
+            gate = object_of(vec![
                 ("branch", text("multi-ready-candidate")),
                 ("status", text("pending-perf")),
                 ("pending", PyValue::List(vec![text("bandwidth_gbps")])),
@@ -894,47 +1281,41 @@ pub fn evaluate_gate(args: &GateArgs) -> Res<PyValue> {
             ]);
             exit_code = 2;
         } else {
-            let per_port_present = !is_none(&args.per_port_gbps) && !is_none(&args.per_port_floor);
-            let per_port_less = |args: &GateArgs| {
-                compare(
-                    Compare::Less,
-                    args.per_port_gbps.peel(),
-                    args.per_port_floor.peel(),
-                )
-            };
+            let per_port_present = args.per_port_gbps.present() && args.per_port_floor.present();
+            let per_port_less = || args.per_port_gbps.less_than(&args.per_port_floor);
             // `bandwidth < bw_floor or (per_port_gbps is not None and per_port_floor is not None and per_port_gbps < per_port_floor)`
-            let short = compare(Compare::Less, args.bandwidth.peel(), args.bw_floor.peel())?
-                || (per_port_present && per_port_less(args)?);
+            let short =
+                args.bandwidth.less_than(&args.bw_floor)? || (per_port_present && per_port_less()?);
             if short {
                 let mut reasons: Vec<PyValue> = Vec::new();
-                if compare(Compare::Less, args.bandwidth.peel(), args.bw_floor.peel())? {
+                if args.bandwidth.less_than(&args.bw_floor)? {
                     reasons.push(PyValue::Str(
                         Text::new()
                             .lit("합산 대역폭 ")
-                            .val(&args.bandwidth)
+                            .str(&args.bandwidth.display())
                             .lit("Gb/s < 합격선 ")
-                            .val(&args.bw_floor)
+                            .str(&args.bw_floor.display())
                             .lit("Gb/s")
                             .done(),
                     ));
                 }
-                if per_port_present && per_port_less(args)? {
+                if per_port_present && per_port_less()? {
                     reasons.push(PyValue::Str(
                         Text::new()
                             .lit("포트당 대역폭 ")
-                            .val(&args.per_port_gbps)
+                            .str(&args.per_port_gbps.display())
                             .lit("Gb/s < 합격선 ")
-                            .val(&args.per_port_floor)
+                            .str(&args.per_port_floor.display())
                             .lit("Gb/s")
                             .done(),
                     ));
                 }
                 let note = Text::new()
                     .lit("성능 미달 → 멀티-ready 거부(fail-closed). 오설정 점검(케이블 수/GID/MTU/GDR). 합격선 ")
-                    .val(&args.bw_floor)
+                    .str(&args.bw_floor.display())
                     .lit("은 200Gbps 플랫폼 파생 기본값 — 저속-그러나-정상 링크(예 100GbE)면 불가가 아니라 `--bw-floor <합산 line-rate×0.9>` 재설정 대상(HITL·시도-우선, SKILL §1.4).")
                     .done();
-                gate = dict_of(vec![
+                gate = object_of(vec![
                     ("branch", text("gamma")),
                     ("status", text("blocked")),
                     ("reasons", PyValue::List(reasons)),
@@ -944,21 +1325,21 @@ pub fn evaluate_gate(args: &GateArgs) -> Res<PyValue> {
             } else {
                 let note = Text::new()
                     .lit("구조+성능 통과(대역폭 ")
-                    .val(&args.bandwidth)
+                    .str(&args.bandwidth.display())
                     .lit(" ≥ ")
-                    .val(&args.bw_floor)
+                    .str(&args.bw_floor.display())
                     .lit("Gb/s). 멀티-ready.")
                     .done();
-                gate = dict_of(vec![
+                gate = object_of(vec![
                     ("branch", text("multi-ready")),
                     ("status", text("ok")),
-                    ("bandwidth_gbps", args.bandwidth.clone()),
+                    ("bandwidth_gbps", args.bandwidth.report()),
                     ("note", PyValue::Str(note)),
                 ]);
             }
         }
     } else {
-        gate = dict_of(vec![
+        gate = object_of(vec![
             ("branch", text("auto")),
             ("status", text("report-only")),
             (
@@ -967,11 +1348,11 @@ pub fn evaluate_gate(args: &GateArgs) -> Res<PyValue> {
             ),
         ]);
     }
-    Ok(PyValue::Tuple(vec![
+    Ok(GateEvaluation {
         assertion,
         gate,
-        PyValue::int(exit_code),
-    ]))
+        exit_code,
+    })
 }
 
 fn sorted_texts(mut items: Vec<String>) -> Vec<String> {
@@ -984,6 +1365,78 @@ fn count_equal(roles: &[PyValue], literal: &str) -> usize {
         .iter()
         .filter(|role| equals_text(role, literal))
         .count()
+}
+
+/// Block manifest emission when observed hardware or roster facts are incomplete.
+pub fn observed_emission_blockers(
+    scan: &crate::scan_node_manifest::ManifestScan<'_>,
+) -> Vec<String> {
+    let mut blockers = Vec::new();
+    let hw = scan.hardware;
+    if !matches!(hw.cpu_arch.as_deref(), Some("aarch64" | "x86_64" | "amd64")) {
+        blockers.push("cpu_arch".into());
+    }
+    if hw
+        .cuda
+        .as_deref()
+        .is_none_or(|version| !cuda_matches(&PyStr::new(version)))
+    {
+        blockers.push("cuda_version".into());
+    }
+    if hw
+        .gpu_model
+        .as_deref()
+        .is_none_or(|model| PyStr::new(model).strip().is_empty())
+    {
+        blockers.push("gpu_model".into());
+    }
+    if !hw
+        .gpus_per_node
+        .as_ref()
+        .is_some_and(ExactInteger::is_positive)
+    {
+        blockers.push("gpus_per_node".into());
+    }
+    if !scan.topology.equals("single") && !scan.topology.equals("multi") {
+        blockers.push("topology_declared".into());
+    }
+    if scan
+        .bandwidth
+        .is_some_and(|value| !value.is_finite() || value < 0.0)
+    {
+        blockers.push("interconnect.bandwidth_gbps".into());
+    }
+    let ic = scan.interconnect;
+    if (ic.present() && ic.hcas.is_empty())
+        || ic.hcas.iter().any(|name| !token_matches(&PyStr::new(name)))
+    {
+        blockers.push("interconnect.hca_devices".into());
+    }
+    if ic.present() && !ic.gid_is_valid() {
+        blockers.push("interconnect.gid_index".into());
+    }
+    if ic
+        .socket_iface()
+        .is_some_and(|iface| !token_matches(&PyStr::new(iface)))
+    {
+        blockers.push("interconnect.socket_iface".into());
+    }
+    if scan.topology.equals("multi") {
+        let main = scan.nodes.iter().filter(|node| node.role == "main").count();
+        let sub = scan.nodes.iter().any(|node| node.role == "sub");
+        if main != 1 || !sub {
+            blockers.push("nodes.roster".into());
+        }
+        for (index, node) in scan.nodes.iter().enumerate() {
+            if !matches!(node.role, "main" | "sub") {
+                blockers.push(format!("nodes[{index}].role"));
+            }
+            if !valid_host_text(&node.host) {
+                blockers.push(format!("nodes[{index}].host"));
+            }
+        }
+    }
+    sorted_texts(blockers)
 }
 
 /// `emission_blockers(result)`: the canonical scan facts that forbid a `complete: true` manifest emission, sorted.

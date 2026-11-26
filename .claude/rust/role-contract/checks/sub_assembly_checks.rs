@@ -1,9 +1,8 @@
 //! Contract checks of the sub self-assembly flow (evs-rust-261122 b0a-sub-manifest-fix; Flag approval ref `evs-rust-261122:h1`).
 
-use agent_runtime_support::pyjson;
+use agent_runtime_support::serde_json::{self, Value};
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
-use role_contract::manifest_gate::evaluate_contract_value;
+use role_contract::manifest_gate::evaluate_manifest_value;
 use role_contract::scan_node_manifest::Clock;
 use role_contract::sub_assembly::{apply_confirmation, assemble_sub_manifest, assembly_summary, verify_report};
 
@@ -14,15 +13,12 @@ impl Clock for Hour {
     }
 }
 
-fn j(text: &str) -> PyValue {
-    pyjson::loads(text).expect("fixture json")
+fn j(text: &str) -> Value {
+    serde_json::from_str(text).expect("fixture json")
 }
 
-fn field(value: &PyValue, key: &str) -> PyValue {
-    match value.peel() {
-        PyValue::Dict(map) => map.get(key).cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    }
+fn field(value: &Value, key: &str) -> Value {
+    value.get(key).cloned().unwrap_or(Value::Null)
 }
 
 const VALUES: &str = r#"{"topology":"single","model_source":"managed","nas_model_path":"/srv/models","custom_model_paths":{},
@@ -32,23 +28,23 @@ const VALUES: &str = r#"{"topology":"single","model_source":"managed","nas_model
 const HW: &str = r#"{"cpu_arch":"aarch64","gpu_model":"NVIDIA TEST","gpus_per_node":1,"cuda":"13.2","driver":"580.0.1"}"#;
 const PEER: &str = r#"{"homogeneity":{"peer":{"cpu_arch":"aarch64","gpu_model":"NVIDIA TEST","gpus_per_node":1,"cuda":"13.2","driver":"580.0.1"}}}"#;
 
-fn assembled() -> PyValue {
+fn assembled() -> Value {
     assemble_sub_manifest(&j(VALUES), &j(HW), &Hour).expect("assembly")
 }
 
-fn flag(manifest: &PyValue) -> bool {
-    evaluate_contract_value(manifest, &PyValue::str("single")).expect("evaluation").flag()
+fn flag(manifest: &Value) -> bool {
+    evaluate_manifest_value(manifest, &Value::from("single")).expect("evaluation").flag()
 }
 
 #[test]
 fn assembly_is_issued_by_the_sub_and_is_not_readiness_before_confirmation() {
     let manifest = assembled();
     let terra = field(&manifest, "terraforming");
-    assert_eq!(field(&manifest, "self_role"), PyValue::str("sub"));
-    assert_eq!(field(&terra, "issued_by"), PyValue::str("sub"));
-    assert_eq!(field(&terra, "confirmed_by"), PyValue::None);
+    assert_eq!(field(&manifest, "self_role"), Value::from("sub"));
+    assert_eq!(field(&terra, "issued_by"), Value::from("sub"));
+    assert_eq!(field(&terra, "confirmed_by"), Value::Null);
     assert!(!flag(&manifest));
-    let verdict = evaluate_contract_value(&manifest, &PyValue::str("single")).expect("evaluation");
+    let verdict = evaluate_manifest_value(&manifest, &Value::from("single")).expect("evaluation");
     assert_eq!(verdict.exit_code(), 4);
 }
 
@@ -56,10 +52,10 @@ fn assembly_is_issued_by_the_sub_and_is_not_readiness_before_confirmation() {
 fn the_main_confirms_a_matching_report_and_the_sub_writes_it() {
     let manifest = assembled();
     let record = verify_report(&assembly_summary(&manifest), &j(VALUES), &j(PEER), "2026-11-22T13:40:00Z").expect("confirmed");
-    assert_eq!(field(&record, "confirmed_by"), PyValue::str("main"));
+    assert_eq!(field(&record, "confirmed_by"), Value::from("main"));
     let confirmed = apply_confirmation(&manifest, &record).expect("applied");
     assert!(flag(&confirmed));
-    assert_eq!(field(&field(&confirmed, "terraforming"), "confirmed_at"), PyValue::str("2026-11-22T13:40:00Z"));
+    assert_eq!(field(&field(&confirmed, "terraforming"), "confirmed_at"), Value::from("2026-11-22T13:40:00Z"));
 }
 
 #[test]
@@ -79,9 +75,9 @@ fn a_mismatching_report_is_not_confirmed_and_names_the_field() {
 #[test]
 fn a_report_that_is_not_the_subs_own_issuance_is_not_confirmed() {
     let mut summary = assembly_summary(&assembled());
-    if let PyValue::Dict(map) = &mut summary {
-        if let Some(PyValue::Dict(terra)) = map.get_mut("terraforming") {
-            terra.set("issued_by", PyValue::str("main"));
+    if let Value::Object(map) = &mut summary {
+        if let Some(Value::Object(terra)) = map.get_mut("terraforming") {
+            terra.insert("issued_by".into(), Value::from("main"));
         }
     }
     let bad = verify_report(&summary, &j(VALUES), &j(PEER), "2026-11-22T13:40:00Z").expect_err("main issuance");
@@ -93,19 +89,19 @@ fn the_sub_refuses_a_record_that_differs_from_its_own_manifest_or_is_not_the_mai
     let manifest = assembled();
     let good = verify_report(&assembly_summary(&manifest), &j(VALUES), &j(PEER), "2026-11-22T13:40:00Z").expect("confirmed");
     let mut forged = good.clone();
-    if let PyValue::Dict(map) = &mut forged {
-        map.set("gpu_model", PyValue::str("NVIDIA OTHER"));
+    if let Value::Object(map) = &mut forged {
+        map.insert("gpu_model".into(), Value::from("NVIDIA OTHER"));
     }
     let bad = apply_confirmation(&manifest, &forged).expect_err("value differs");
     assert!(bad.iter().any(|line| line.starts_with("gpu_model")), "{bad:?}");
     let mut by_sub = good.clone();
-    if let PyValue::Dict(map) = &mut by_sub {
-        map.set("confirmed_by", PyValue::str("sub"));
+    if let Value::Object(map) = &mut by_sub {
+        map.insert("confirmed_by".into(), Value::from("sub"));
     }
     assert!(apply_confirmation(&manifest, &by_sub).is_err(), "only the main confirms");
     let mut no_time = good;
-    if let PyValue::Dict(map) = &mut no_time {
-        map.set("confirmed_at", PyValue::str(""));
+    if let Value::Object(map) = &mut no_time {
+        map.insert("confirmed_at".into(), Value::from(""));
     }
     assert!(apply_confirmation(&manifest, &no_time).is_err());
 }
@@ -115,13 +111,13 @@ fn no_gpu_observed_gives_no_readiness_even_when_confirmed_by_hand() {
     let hw = j(&HW.replace("\"gpus_per_node\":1", "\"gpus_per_node\":0"));
     let manifest = assemble_sub_manifest(&j(VALUES), &hw, &Hour).expect("assembly");
     let mut confirmed = manifest.clone();
-    if let PyValue::Dict(map) = &mut confirmed {
-        if let Some(PyValue::Dict(terra)) = map.get_mut("terraforming") {
-            terra.set("confirmed_by", PyValue::str("main"));
-            terra.set("confirmed_at", PyValue::str("2026-11-22T13:40:00Z"));
+    if let Value::Object(map) = &mut confirmed {
+        if let Some(Value::Object(terra)) = map.get_mut("terraforming") {
+            terra.insert("confirmed_by".into(), Value::from("main"));
+            terra.insert("confirmed_at".into(), Value::from("2026-11-22T13:40:00Z"));
         }
     }
-    let verdict = evaluate_contract_value(&confirmed, &PyValue::str("single")).expect("evaluation");
+    let verdict = evaluate_manifest_value(&confirmed, &Value::from("single")).expect("evaluation");
     assert!(!verdict.flag(), "the GPU defect alone must refuse readiness");
     assert_eq!(verdict.exit_code(), 5, "missing hardware field (EXIT_MISSING_FIELD), not the unconfirmed state (4)");
 }

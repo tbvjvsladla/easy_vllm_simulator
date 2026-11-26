@@ -7,7 +7,6 @@ use crate::pjson::{self, JV};
 use crate::pytext::{self, py_repr_list, py_repr_str, py_splitlines, py_strip, repr_value, str_value, take_chars, truthy};
 use agent_runtime_support::json;
 use agent_runtime_support::serde_json::{self, Map, Value};
-use agent_runtime_support::value_bridge::BridgeError;
 use fancy_regex::Regex;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -949,10 +948,9 @@ pub fn vocabulary_offenders(root: &Path) -> Vec<String> {
 /// The four-way parity verdict document of the owner library (`topology_parity.evaluate(root)`).
 pub fn parity_evaluate(root: &Path) -> R<(String, Vec<String>, Vec<String>, Value)> {
     use std::os::unix::ffi::OsStrExt;
-    let py = role_contract::topology::evaluate(root.as_os_str().as_bytes(), None)
+    let report = role_contract::topology::Predicate.report(root.as_os_str().as_bytes(), None)
         .map_err(|c| Fail::Crash(format!("{}: {}", c.class, c.message.to_utf8().unwrap_or_default())))?;
-    // role-contract (S2) still returns its PyValue; the verdict document crosses to a Value here and nowhere else.
-    let res = Value::try_from(&py).map_err(|e: BridgeError| Fail::Crash(format!("parity verdict is not JSON-shaped: {e}")))?;
+    let res = report.into_value().map_err(|e| Fail::Crash(format!("parity verdict is not JSON-shaped: {e}")))?;
     let Value::Object(d) = &res else { return Err(Fail::Crash("TypeError: parity".into())) };
     let verdict = d.get("verdict").map(str_of).unwrap_or_default();
     let codes = match d.get("reason_codes") {

@@ -622,8 +622,8 @@ fn body(ctx: &Ctx) -> Res<bool> {
     derived.sort();
     derived.dedup();
     let node_local = [".claude/pii_terms.txt", "docs/_evidence", "docs/logs", "sync_staging/sub_docs/logs"];
-    let tp = role_contract::tool_plane(&PyValue::str("single"), &PyValue::str("a2a-agent"))
-        .map(|v| pv_strs(Some(&v.value)))
+    let tp: Vec<String> = role_contract::tool_plane(&Value::from("single"), &Value::from("a2a-agent"))
+        .map(|v| v.value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect())
         .unwrap_or_default();
     let single_rb: Vec<String> = tp.iter().map(|n| format!(".claude/skills/{n}")).collect();
     let ex: Vec<String> = UPSTREAM_EXCLUDES.iter().map(|x| format!(".claude/skills/upstream-version-watch/{x}")).collect();
@@ -814,7 +814,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
         && matches!(gv(&card_s, "rank").peel(), PyValue::None)
         && is_s(&card_s, "rank_source", "not-applicable:single-a2a-agent");
     let owner_s = evaluate_contract_manifest(&data7s, Some("single"));
-    let og = |sec: &str, k: &str| crate::py::get(&owner_s, sec).and_then(|x| crate::py::get(x, k)).cloned().unwrap_or(PyValue::None);
+    let og = |sec: &str, k: &str| PyValue::from(&owner_s[sec][k]);
     let owner_ok = gv(&card_s, "sub_mode") == og("sub_mode", "value")
         && gv(&card_s, "sub_mode_source") == og("sub_mode", "source")
         && gv(&card_s, "rank") == og("rank", "value")

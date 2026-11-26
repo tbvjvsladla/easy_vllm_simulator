@@ -24,10 +24,13 @@ pub mod toml;
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use crate::raise::Raised;
 use crate::sysexit::Exit;
-use agent_runtime_support::pyjson;
+use agent_runtime_support::{json, pyjson};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::Value;
+use role_contract::manifest_gate::{evaluate_manifest_value, manifest_or_empty, GateFailure};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub const DOC_TYPES: [&str; 5] = ["plan", "devlog", "testlog", "simlog", "benchmark"];
@@ -515,22 +518,18 @@ impl Man {
             _ => None,
         }
     }
-    pub fn to_py(&self) -> PyValue {
-        fn conv(v: &MVal) -> PyValue {
+    pub fn to_value(&self) -> Value {
+        fn conv(v: &MVal) -> Value {
             match v {
-                MVal::Str(s) => PyValue::str(s),
-                MVal::Map(m) => map_py(m),
-                MVal::List(l) => PyValue::List(l.iter().map(|n| map_py(n)).collect()),
+                MVal::Str(s) => Value::from(s.as_str()),
+                MVal::Map(m) => map_value(m),
+                MVal::List(l) => Value::Array(l.iter().map(|n| map_value(n)).collect()),
             }
         }
-        fn map_py(m: &[(String, MVal)]) -> PyValue {
-            let mut d = PyDict::new();
-            for (k, v) in m {
-                d.set(k, conv(v));
-            }
-            PyValue::Dict(d)
+        fn map_value(m: &[(String, MVal)]) -> Value {
+            Value::Object(m.iter().map(|(k, v)| (k.clone(), conv(v))).collect())
         }
-        map_py(&self.0)
+        map_value(&self.0)
     }
 }
 
@@ -701,13 +700,6 @@ pub fn build_placeholders(ctx: &Ctx, data: &Man, sub_manifest: Option<&Man>) -> 
     Ok((ph, missing))
 }
 
-fn pv_text(v: Option<&PyValue>) -> String {
-    match v.map(PyValue::peel) {
-        Some(x) if x.is_truthy() => crate::py::text(&x.display_text()),
-        _ => String::new(),
-    }
-}
-
 fn pv_strs(v: Option<&PyValue>) -> Vec<String> {
     match v.map(PyValue::peel) {
         Some(PyValue::List(l)) => l.iter().map(|x| crate::py::text(&x.display_text())).collect(),
@@ -716,56 +708,32 @@ fn pv_strs(v: Option<&PyValue>) -> Vec<String> {
 }
 
 /// `node_role_contract.evaluate_manifest(data, topology=data.get("topology") or None, role="sub")` as a dict.
-pub fn evaluate_contract_manifest(data: &Man, topology: Option<&str>) -> PyValue {
-    let topo = match topology {
-        Some(t) if !t.is_empty() => PyValue::str(t),
-        _ => PyValue::None,
-    };
-    role_contract::evaluate_manifest(&data.to_py(), &topo, &PyValue::str("sub")).to_value()
+pub fn evaluate_contract_manifest(data: &Man, topology: Option<&str>) -> Value {
+    role_contract::evaluate_manifest(&data.to_value(), &Value::from(topology), &Value::from("sub")).to_value()
 }
 
 /// `_contract_placeholders(data)`.
 pub fn contract_placeholders(ctx: &Ctx, data: &Man) -> Res<Vec<(String, String)>> {
     let topo = data.s("topology");
     let res = evaluate_contract_manifest(data, Some(&topo));
-    let sec = |k: &str| crate::py::get(&res, k).cloned().unwrap_or(PyValue::None);
-    let sub_mode = sec("sub_mode");
-    let rank = sec("rank");
-    let tp = sec("tool_plane");
-    let ia = sec("identity_authority");
-    let dp = sec("delivery_plane");
-    let tp_value = pv_strs(crate::py::get(&tp, "value"));
-    let rank_value = crate::py::get(&rank, "value").cloned().unwrap_or(PyValue::None);
-    let rank_text = match rank_value.peel() {
-        PyValue::None => "null".to_string(),
-        PyValue::Int(n) => n.to_string(),
-        PyValue::Bool(b) => (if *b { "1" } else { "0" }).to_string(),
-        PyValue::Float(f) => format!("{}", f.trunc() as i64),
-        other => crate::py::text(&other.display_text()),
-    };
-    let tp_json = PyValue::List(tp_value.iter().map(|s| PyValue::str(s)).collect());
+    let text = |section: &str, key: &str| res[section][key].as_str().unwrap_or_default().to_owned();
+    let tp_value: Vec<String> = res["tool_plane"]["value"]
+        .as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+    let rank_text = res["rank"]["value"].to_string();
     let support = support_delivery(ctx, &tp_value)?;
-    let support_json = PyValue::List(support.iter().map(|s| PyValue::str(s)).collect());
-    let viol = match crate::py::get(&res, "violations").map(PyValue::peel) {
-        Some(PyValue::List(l)) => l
-            .iter()
-            .map(|v| crate::py::get_str(v, "code").unwrap_or_else(|| "?".into()))
-            .collect::<Vec<_>>()
-            .join(","),
-        _ => String::new(),
-    };
-    let dumps = |v: &PyValue| crate::py::text(&v.dumps_unicode().expect("list of str"));
+    let viol = res["violations"].as_array().into_iter().flatten()
+        .map(|v| v["code"].as_str().unwrap_or("?")).collect::<Vec<_>>().join(",");
     Ok(vec![
-        ("SUB_MODE".into(), pv_text(crate::py::get(&sub_mode, "value"))),
-        ("SUB_MODE_SOURCE".into(), pv_text(crate::py::get(&sub_mode, "source"))),
-        ("IDENTITY_AUTHORITY".into(), pv_text(crate::py::get(&ia, "value"))),
-        ("DELIVERY_PLANE".into(), pv_text(crate::py::get(&dp, "value"))),
-        ("TOOL_PLANE_JSON".into(), dumps(&tp_json)),
+        ("SUB_MODE".into(), text("sub_mode", "value")),
+        ("SUB_MODE_SOURCE".into(), text("sub_mode", "source")),
+        ("IDENTITY_AUTHORITY".into(), text("identity_authority", "value")),
+        ("DELIVERY_PLANE".into(), text("delivery_plane", "value")),
+        ("TOOL_PLANE_JSON".into(), json::python_default(&res["tool_plane"]["value"])),
         ("TOOL_PLANE".into(), tp_value.join(",")),
-        ("TOOL_PLANE_SOURCE".into(), pv_text(crate::py::get(&tp, "source"))),
+        ("TOOL_PLANE_SOURCE".into(), text("tool_plane", "source")),
         ("SUB_RANK".into(), rank_text),
-        ("SUB_RANK_SOURCE".into(), pv_text(crate::py::get(&rank, "source"))),
-        ("SUPPORT_DELIVERY_JSON".into(), dumps(&support_json)),
+        ("SUB_RANK_SOURCE".into(), text("rank", "source")),
+        ("SUPPORT_DELIVERY_JSON".into(), json::python_default(&Value::from(support))),
         ("SUB_CONTRACT_VIOLATIONS".into(), viol),
     ])
 }
@@ -1182,7 +1150,7 @@ pub fn topology_rules_mismatch(ctx: &Ctx, topology: &str, rules_path: Option<&st
     }
     let (declared, why) = role_contract::topology::read_layer_header(path.as_bytes());
     match declared {
-        None => Some(format!("특화헌법 자기선언을 읽지 못했다({path}): {}", crate::py::text(&why))),
+        None => Some(format!("특화헌법 자기선언을 읽지 못했다({path}): {why}")),
         Some(d) if d != topology => Some(format!(
             "특화헌법({path})은 topology={d} 를 선언하는데 렌더 통로는 --topology {topology} 다 — \
              이 트리의 특화층을 서브 '{topology}' 브랜치로 보내면 반대 토폴로지 헌법이 배달된다"
@@ -1346,8 +1314,6 @@ fn load_failure(e: role_contract::load::LoadFailure) -> Fail {
         L::Os { error, filename } => Raised::os(&error, &crate::py::text(&filename)),
         L::Yaml(y) => Raised::yaml(&y),
         L::EmbeddedNull => Raised::new("ValueError", "embedded null byte"),
-        L::NotPathLike(t) => Raised::new("TypeError", &format!("expected str, bytes or os.PathLike object, not {t}")),
-        L::Unsupported { boundary, detail } => Raised::new("RuntimeError", &format!("unsupported {boundary}: {detail}")),
     })
 }
 
@@ -1435,34 +1401,32 @@ pub fn render_tree(
     // 1.6) sub manifest → output/<topology>/manifest.yaml
     if let Some(smp) = sub_manifest_path {
         // `_load_manifest(path)`: the common YAML reader over the file, `or {}` when the document is empty
-        let sub_man = role_contract::load::load_yaml_objects(&PyValue::str(smp)).map_err(load_failure)?;
-        let sub_man = if sub_man.is_truthy() { sub_man } else { PyValue::Dict(PyDict::new()) };
-        let get = |k: &str| match sub_man.peel() {
-            PyValue::Dict(d) => Ok(d.get(k).cloned().unwrap_or(PyValue::None)),
-            other => Err(Fail::Raise(Raised::new(
+        let sub_man = role_contract::load::load_yaml_path(OsStr::new(smp))
+            .map(manifest_or_empty)
+            .map_err(load_failure)?;
+        let Some(fields) = sub_man.as_object() else {
+            return Err(Fail::Raise(Raised::new(
                 "AttributeError",
-                &format!("'{}' object has no attribute 'get'", other.type_name()),
-            ))),
+                &format!("'{}' object has no attribute 'get'", PyValue::from(&sub_man).type_name()),
+            )));
         };
-        let self_role = get("self_role")?;
-        if !matches!(self_role.peel(), PyValue::Str(s) if s.equals("sub")) {
+        let self_role = fields.get("self_role").unwrap_or(&Value::Null);
+        if self_role.as_str() != Some("sub") {
             return Err(sys(format!(
                 "[render] FAIL: 서브 manifest 의 self_role 이 'sub' 가 아니다({}) — {smp}",
-                self_role.repr()
+                PyValue::from(self_role).repr()
             )));
         }
-        let t = get("topology")?;
-        let topo = if t.is_truthy() {
-            t
-        } else {
-            PyValue::str(ph.get("TOPOLOGY").map(String::as_str).unwrap_or(""))
-        };
-        let res = role_contract::manifest_gate::evaluate_contract_value(&sub_man, &topo).map_err(|e| {
+        let fallback_topo = Value::String(ph.get("TOPOLOGY").cloned().unwrap_or_default());
+        let topo = fields.get("topology")
+            .filter(|value| PyValue::from(*value).is_truthy())
+            .unwrap_or(&fallback_topo);
+        let res = evaluate_manifest_value(&sub_man, topo).map_err(|e| {
             Fail::Raise(match e {
-                role_contract::manifest_gate::GateFailure::Raised(r) => {
+                GateFailure::Raised(r) => {
                     Raised::new(r.class, &crate::py::text(&r.message))
                 }
-                role_contract::manifest_gate::GateFailure::Unsupported { boundary, detail } => {
+                GateFailure::Unsupported { boundary, detail } => {
                     Raised::new("RuntimeError", &format!("unsupported {boundary}: {detail}"))
                 }
             })
@@ -1474,16 +1438,13 @@ pub fn render_tree(
             };
             return Err(sys(format!("[render] FAIL: 서브 manifest 가 테라포밍 계약을 통과하지 못한다 — {reason} ({smp})")));
         }
-        let topo_text = match topo.peel() {
-            PyValue::Str(s) => crate::py::text(s),
-            other => {
-                return Err(Fail::Raise(Raised::new(
-                    "TypeError",
-                    &format!("join() argument must be str, bytes, or os.PathLike object, not '{}'", other.type_name()),
-                )))
-            }
+        let Some(topo_text) = topo.as_str() else {
+            return Err(Fail::Raise(Raised::new(
+                "TypeError",
+                &format!("join() argument must be str, bytes, or os.PathLike object, not '{}'", PyValue::from(topo).type_name()),
+            )));
         };
-        let dest_rel = pj(&pj("output", &topo_text), "manifest.yaml");
+        let dest_rel = pj(&pj("output", topo_text), "manifest.yaml");
         let dest = pj(out_dir, &dest_rel);
         makedirs(&dirname(&dest))?;
         copyfile(smp, &dest)?;

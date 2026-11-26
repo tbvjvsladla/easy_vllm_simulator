@@ -24,7 +24,7 @@ use role_contract::pyprofile::{self, encode_stream, EncodeFailure, Errors, TextP
 use role_contract::topology::Frame;
 use role_contract::topology_cli::push_frame;
 use role_contract::turn_budget::{
-    self as budget, Declaration, Failure, PathValue, PrintSite, Raised, SelfTestStop,
+    self as budget, Declaration, Failure, PrintSite, Raised, SelfTestStop,
 };
 use std::ffi::OsString;
 use std::io::Write;
@@ -513,7 +513,7 @@ fn native(
         return control_failure(io, &message);
     }
     let repo = budget::repo_of(owner);
-    let schema = PathValue::text_of(&pyprofile::fs_decode(&budget::request_schema_of(&repo)));
+    let schema = pyprofile::fs_decode(&budget::request_schema_of(&repo));
     match shape {
         "self-test" => run_self_test(owner, env, &schema, profile, io),
         "caps" => run_caps(owner, &schema, profile, io),
@@ -549,11 +549,6 @@ fn die(
         profile,
     );
     1
-}
-
-/// A shape this program does not carry (never reached by this command line; kept visible).
-fn unsupported(io: &mut Streams<'_>, why: &str) -> i32 {
-    control_failure(io, &format!("unsupported shape: {why}"))
 }
 
 /// `json.dump` ended without a write failure: the value could not be spelled. Not reachable from this command line's real shapes:
@@ -609,11 +604,10 @@ fn write_newline(
     }
 }
 
-fn run_caps(owner: &[u8], schema: &PathValue, profile: &TextProfile, io: &mut Streams<'_>) -> i32 {
+fn run_caps(owner: &[u8], schema: &Text, profile: &TextProfile, io: &mut Streams<'_>) -> i32 {
     let document = match budget::caps_document(schema) {
         Ok(document) => document,
         Err(Failure::Raised(raised)) => return die(io, owner, profile, vec![], &raised),
-        Err(Failure::Unsupported(why)) => return unsupported(io, &why),
     };
     if let Err(stop) = dump(io, &document, profile) {
         return dump_failed(
@@ -630,7 +624,7 @@ fn run_caps(owner: &[u8], schema: &PathValue, profile: &TextProfile, io: &mut St
 fn run_declare(
     owner: &[u8],
     matches: &argv::Matches,
-    schema: &PathValue,
+    schema: &Text,
     profile: &TextProfile,
     io: &mut Streams<'_>,
 ) -> i32 {
@@ -648,7 +642,6 @@ fn run_declare(
         Err(Failure::Raised(raised)) => {
             return die(io, owner, profile, vec![declare_call()], &raised)
         }
-        Err(Failure::Unsupported(why)) => return unsupported(io, &why),
     };
     if let Err(stop) = dump(io, &declared, profile) {
         return dump_failed(
@@ -665,7 +658,7 @@ fn run_declare(
 fn run_self_test(
     owner: &[u8],
     env: &Environment,
-    schema: &PathValue,
+    schema: &Text,
     profile: &TextProfile,
     io: &mut Streams<'_>,
 ) -> i32 {
@@ -681,7 +674,6 @@ fn run_self_test(
         Err(SelfTestStop::Raised(raised)) => {
             die(io, owner, profile, vec![self_test_call()], &raised)
         }
-        Err(SelfTestStop::Unsupported(why)) => unsupported(io, &why),
         Err(SelfTestStop::Print(stop, site)) => {
             let (class, message) = stop.line();
             let mut frames = vec![

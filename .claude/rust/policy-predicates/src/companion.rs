@@ -79,11 +79,11 @@ fn test_sync_branches_never_tags_or_hard_resets() -> R {
 
 fn test_manifest_contract_enforces_ternary_model_source() -> R {
     // The single enforcing owner of the three modes is the Rust gate (`manifest_gate.rs` VALID_MODES, the const
-    // `mode_valid` reads). The Python adapter/compat tuples it used to be cross-checked with are reference originals
+    // `valid_mode` reads). The Python adapter/compat tuples it used to be cross-checked with are reference originals
     // pending deletion (plan_26111615 P6) -- no longer an authority, so no longer read.
     let gate = read(".claude/rust/role-contract/src/manifest_gate.rs")?;
-    req(gate.contains("VALID_MODES.iter().any(|mode| text.equals(mode))"),
-        "'VALID_MODES.iter().any(|mode| text.equals(mode))' not found : the mode check must read VALID_MODES (no second list)")?;
+    req(gate.contains("value.as_str().is_some_and(|text| VALID_MODES.contains(&text))"),
+        "the mode check must read VALID_MODES (no second list)")?;
     let rust = re("(?m)^pub const VALID_MODES: \\[&str; (\\d+)\\] = \\[([^\\]]*)\\];").captures(&gate).ok().flatten();
     req(rust.is_some(), "unexpectedly None : manifest_gate.rs must declare `pub const VALID_MODES: [&str; N] = [...]`")?;
     let rust = rust.unwrap();

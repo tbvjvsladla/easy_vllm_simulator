@@ -133,15 +133,6 @@ fn frame_props_get() -> Frame {
     )
 }
 
-fn frame_field_hash() -> Frame {
-    owner(
-        41,
-        "schema_cap",
-        "node = (doc.get(\"properties\") or {}).get(field) or {}",
-        "(doc.get(\"properties\") or {}).get(field)",
-    )
-}
-
 /// `schema_cap` line 42: `cap = node.get("maximum")` (observed).
 fn frame_node_get() -> Frame {
     owner(42, "schema_cap", "cap = node.get(\"maximum\")", "node.get")
@@ -274,9 +265,6 @@ impl Raised {
 pub enum Failure {
     /// The original raises this.
     Raised(Box<Raised>),
-    /// An argument shape this port does not carry (the original's behaviour is a file descriptor, a callable...): reported before
-    /// any business, never answered with a guess.
-    Unsupported(String),
 }
 
 impl From<Raised> for Failure {
@@ -306,36 +294,6 @@ fn text(value: &str) -> PyStr {
 }
 
 // ── paths ──────────────────────────────────────────────────────────────
-
-/// The argument `path` of `schema_cap`: any Python object `open()` takes or refuses.
-#[derive(Clone, Debug, PartialEq)]
-pub enum PathValue {
-    /// A plain object (`str`, `bytes`, `None`, ...).
-    Value(PyValue),
-    /// An `os.PathLike`: its `os.fspath()` (a `str` or `bytes` value) and its `str()` (what `f"{path}"` prints).
-    Like { fspath: PyValue, text: PyStr },
-}
-
-impl PathValue {
-    pub fn text_of(path: &PyStr) -> PathValue {
-        PathValue::Value(PyValue::Str(path.clone()))
-    }
-
-    /// `f"{path}"`.
-    fn display(&self) -> PyStr {
-        match self {
-            PathValue::Value(value) => value.display_text(),
-            PathValue::Like { text, .. } => text.clone(),
-        }
-    }
-
-    fn operand(&self) -> &PyValue {
-        match self {
-            PathValue::Value(value) => value,
-            PathValue::Like { fspath, .. } => fspath,
-        }
-    }
-}
 
 /// `REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", ".."))`: lexical, no
 /// symbolic link is resolved.
@@ -374,7 +332,7 @@ fn os_class(errno: i32) -> &'static str {
     }
 }
 
-fn os_raised(error: &std::io::Error, filename: Option<&PyValue>, frames: Vec<Frame>) -> Raised {
+fn os_raised(error: &std::io::Error, filename: Option<&PyStr>, frames: Vec<Frame>) -> Raised {
     let errno = error.raw_os_error().unwrap_or(0);
     let shown = error.to_string();
     let strerror = shown
@@ -387,7 +345,7 @@ fn os_raised(error: &std::io::Error, filename: Option<&PyValue>, frames: Vec<Fra
     if let Some(name) = filename {
         message.push_str(": ");
         message.push_str(&name.repr());
-        ctor.push(name.clone());
+        ctor.push(PyValue::Str(name.clone()));
     }
     Raised {
         class: os_class(errno),
@@ -400,48 +358,22 @@ fn os_raised(error: &std::io::Error, filename: Option<&PyValue>, frames: Vec<Fra
     }
 }
 
-/// The operating-system path `open(path)` uses, or the exception `open` raises for an object that is not a path.
-fn os_path(path: &PathValue) -> Result<Vec<u8>, Failure> {
-    let operand = path.operand();
-    let bytes = match operand.peel() {
-        PyValue::Str(name) => match fs_encode(name) {
-            Ok(bytes) => bytes,
-            Err(failure) => {
-                let mut raised = Raised::new(
-                    "UnicodeEncodeError",
-                    PyStr::new(&failure.message),
-                    vec![frame_open()],
-                );
-                raised.ctor = vec![
-                    PyValue::str(failure.encoding),
-                    PyValue::Str(name.clone()),
-                    PyValue::int(failure.start),
-                    PyValue::int(failure.end),
-                    PyValue::str(&failure.reason),
-                ];
-                return Err(raised.into());
-            }
-        },
-        PyValue::Bytes(bytes) => bytes.clone(),
-        // `open(int)` opens a file descriptor: a different operation, not carried.
-        PyValue::Int(_) | PyValue::Bool(_) => {
-            return Err(Failure::Unsupported(format!(
-                "path of type {} is a file descriptor for open()",
-                operand.type_name()
-            )))
-        }
-        other => {
-            return Err(Raised::new(
-                "TypeError",
-                text(&format!(
-                    "expected str, bytes or os.PathLike object, not {}",
-                    other.type_name()
-                )),
-                vec![frame_open()],
-            )
-            .into())
-        }
-    };
+fn os_path(path: &PyStr) -> Result<Vec<u8>, Failure> {
+    let bytes = fs_encode(path).map_err(|failure| {
+        let mut raised = Raised::new(
+            "UnicodeEncodeError",
+            PyStr::new(&failure.message),
+            vec![frame_open()],
+        );
+        raised.ctor = vec![
+            PyValue::str(failure.encoding),
+            PyValue::Str(path.clone()),
+            PyValue::int(failure.start),
+            PyValue::int(failure.end),
+            PyValue::str(&failure.reason),
+        ];
+        raised
+    })?;
     if bytes.contains(&0) {
         return Err(
             Raised::new("ValueError", text("embedded null byte"), vec![frame_open()]).into(),
@@ -451,16 +383,15 @@ fn os_path(path: &PathValue) -> Result<Vec<u8>, Failure> {
 }
 
 /// `open(path, encoding="utf-8")` then `json.load`: the decoded document.
-fn load_document(path: &PathValue) -> Result<PyValue, Failure> {
+fn load_document(path: &PyStr) -> Result<PyValue, Failure> {
     let os = os_path(path)?;
-    let filename = path.operand().clone();
     let mut file = std::fs::File::open(std::ffi::OsStr::from_bytes(&os))
-        .map_err(|error| os_raised(&error, Some(&filename), vec![frame_open()]))?;
+        .map_err(|error| os_raised(&error, Some(path), vec![frame_open()]))?;
     let mut bytes = Vec::new();
     if let Err(error) = file.read_to_end(&mut bytes) {
         // `open` of a directory fails in `open` itself with the file name; any other read failure has none.
         let named = if error.raw_os_error() == Some(21) {
-            Some(&filename)
+            Some(path)
         } else {
             None
         };
@@ -565,27 +496,11 @@ fn attribute_error(owner_value: &PyValue, frame: Frame) -> Raised {
     raised
 }
 
-fn lookup<'a>(dict: &'a PyDict, key: &PyStr) -> Option<&'a PyValue> {
-    dict.iter()
-        .find(|(name, _)| name.code_points() == key.code_points())
-        .map(|(_, value)| value)
-}
-
-/// `obj.get(key)` where `obj` is whatever the document held: a dict answers, anything else has no `get`.
-fn get_of(obj: &PyValue, key: &PyValue, frame: Frame) -> Result<Option<PyValue>, Raised> {
+fn get_of(obj: &PyValue, key: &str, frame: Frame) -> Result<Option<PyValue>, Raised> {
     let PyValue::Dict(dict) = obj.peel() else {
         return Err(attribute_error(obj, frame));
     };
-    match key.peel() {
-        PyValue::Str(name) => Ok(lookup(dict, name).cloned()),
-        PyValue::List(_) | PyValue::Dict(_) => Err(Raised::new(
-            "TypeError",
-            text(&format!("unhashable type: '{}'", key.type_name())),
-            vec![frame_field_hash()],
-        )),
-        // A JSON object has only string keys: any other hashable key is absent.
-        _ => Ok(None),
-    }
+    Ok(dict.get(key).cloned())
 }
 
 /// `repr(value)`, with the `ValueError` an integer beyond the digit limit raises.
@@ -633,9 +548,9 @@ fn check_digits(value: &PyValue, frames: &[Frame]) -> Result<(), Raised> {
 ///
 /// The result is an `int` (a `bool` counts: `true` is a cap of 1) that is at least 1; anything else is the original's
 /// fail-loud `SystemExit`.
-pub fn schema_cap(field: &PyValue, path: &PathValue) -> Result<PyValue, Failure> {
+pub fn schema_cap(field: &str, path: &PyStr) -> Result<PyValue, Failure> {
     let document = load_document(path)?;
-    let properties = get_of(&document, &PyValue::str("properties"), frame_doc_get())?;
+    let properties = get_of(&document, "properties", frame_doc_get())?;
     let properties = match properties {
         Some(value) if value.is_truthy() => value,
         _ => PyValue::Dict(PyDict::new()),
@@ -645,7 +560,7 @@ pub fn schema_cap(field: &PyValue, path: &PathValue) -> Result<PyValue, Failure>
         Some(value) if value.is_truthy() => value,
         _ => PyValue::Dict(PyDict::new()),
     };
-    let cap = get_of(&node, &PyValue::str("maximum"), frame_node_get())?;
+    let cap = get_of(&node, "maximum", frame_node_get())?;
     if let Some(cap) = cap {
         let is_int = matches!(cap.peel(), PyValue::Int(_) | PyValue::Bool(_));
         if is_int {
@@ -658,9 +573,9 @@ pub fn schema_cap(field: &PyValue, path: &PathValue) -> Result<PyValue, Failure>
     }
     let message = join(&[
         &text(&format!("{FAIL_PREFIX}요청 스키마에서 ")),
-        &field.display_text(),
+        &text(field),
         &text(" 상한을 읽지 못했다 — "),
-        &path.display(),
+        path,
     ]);
     let frame = owner(
         44,
@@ -704,11 +619,16 @@ fn declare_frame(line: u32, code: &'static str, expr: &'static str) -> Frame {
 fn subscript(caps: &PyValue, key: &str) -> Result<PyValue, Raised> {
     let frames = vec![declare_frame(78, "if v > caps[k]:", "caps[k]")];
     match caps.peel() {
-        PyValue::Dict(dict) => lookup(dict, &PyStr::new(key)).cloned().ok_or_else(|| {
-            let mut raised = Raised::new("KeyError", PyStr::new(&PyStr::new(key).repr()), frames);
-            raised.ctor = vec![PyValue::str(key)];
-            raised
-        }),
+        PyValue::Dict(dict) => dict
+            .iter()
+            .find(|(name, _)| name.equals(key))
+            .map(|(_, value)| value.clone())
+            .ok_or_else(|| {
+                let mut raised =
+                    Raised::new("KeyError", PyStr::new(&PyStr::new(key).repr()), frames);
+                raised.ctor = vec![PyValue::str(key)];
+                raised
+            }),
         PyValue::List(_) | PyValue::Tuple(_) | PyValue::Bytes(_) => Err(Raised::new(
             "TypeError",
             text(&format!(
@@ -737,32 +657,30 @@ fn subscript(caps: &PyValue, key: &str) -> Result<PyValue, Raised> {
 }
 
 /// `declare(...)`: the declared budget, validated and returned as the original's dict.
-pub fn declare(declaration: &Declaration, default_schema: &PathValue) -> Result<PyValue, Failure> {
+pub fn declare(declaration: &Declaration, default_schema: &PyStr) -> Result<PyValue, Failure> {
     let caps = if declaration.caps.is_truthy() {
         declaration.caps.clone()
     } else {
-        let max_turns =
-            schema_cap(&PyValue::str("max_turns"), default_schema).map_err(|failure| {
-                under_failure(
-                    failure,
-                    declare_frame(
-                        60,
-                        "caps = caps or {\"max_turns\": schema_cap(\"max_turns\"),",
-                        "schema_cap(\"max_turns\")",
-                    ),
-                )
-            })?;
-        let timeout =
-            schema_cap(&PyValue::str("timeout_seconds"), default_schema).map_err(|failure| {
-                under_failure(
-                    failure,
-                    declare_frame(
-                        61,
-                        "\"timeout_seconds\": schema_cap(\"timeout_seconds\")}",
-                        "schema_cap(\"timeout_seconds\")",
-                    ),
-                )
-            })?;
+        let max_turns = schema_cap("max_turns", default_schema).map_err(|failure| {
+            under_failure(
+                failure,
+                declare_frame(
+                    60,
+                    "caps = caps or {\"max_turns\": schema_cap(\"max_turns\"),",
+                    "schema_cap(\"max_turns\")",
+                ),
+            )
+        })?;
+        let timeout = schema_cap("timeout_seconds", default_schema).map_err(|failure| {
+            under_failure(
+                failure,
+                declare_frame(
+                    61,
+                    "\"timeout_seconds\": schema_cap(\"timeout_seconds\")}",
+                    "schema_cap(\"timeout_seconds\")",
+                ),
+            )
+        })?;
         let mut dict = PyDict::new();
         dict.set("max_turns", max_turns);
         dict.set("timeout_seconds", timeout);
@@ -877,16 +795,15 @@ pub fn declare(declaration: &Declaration, default_schema: &PathValue) -> Result<
 fn under_failure(failure: Failure, caller: Frame) -> Failure {
     match failure {
         Failure::Raised(raised) => Failure::Raised(Box::new(raised.under(vec![caller]))),
-        other => other,
     }
 }
 
 // ── --caps ───────────────────────────────────────────────────────────
 
 /// The document `--caps` dumps: both caps read from the schema now and the source line naming the schema.
-pub fn caps_document(default_schema: &PathValue) -> Result<PyValue, Failure> {
+pub fn caps_document(default_schema: &PyStr) -> Result<PyValue, Failure> {
     let call = |line: u32, code: &'static str, field: &'static str, expr: &'static str| {
-        schema_cap(&PyValue::str(field), default_schema)
+        schema_cap(field, default_schema)
             .map_err(|failure| under_failure(failure, owner(line, "main", code, expr)))
     };
     let max_turns = call(
@@ -924,7 +841,6 @@ pub struct PrintSite {
 pub enum SelfTestStop<E> {
     /// An exception of the owner that no `except SystemExit` caught (the failing frame below `_self_test` included).
     Raised(Raised),
-    Unsupported(String),
     /// The sink (a `print`) failed, at this site.
     Print(E, PrintSite),
 }
@@ -935,7 +851,7 @@ const fn site(line: u32, code: &'static str) -> PrintSite {
 
 /// `_self_test()`: `emit(text, site)` is one `print`; the return value is the exit status (0 or 2).
 pub fn self_test<E>(
-    default_schema: &PathValue,
+    default_schema: &PyStr,
     module_names: Option<&[PyStr]>,
     emit: &mut dyn FnMut(&PyStr, PrintSite) -> Result<(), E>,
 ) -> Result<i32, SelfTestStop<E>> {
@@ -951,7 +867,6 @@ pub fn self_test<E>(
         Failure::Raised(raised) => {
             SelfTestStop::Raised(raised.under(vec![owner(line, "_self_test", code, expr)]))
         }
-        Failure::Unsupported(why) => SelfTestStop::Unsupported(why),
     };
 
     // tripwire: the module namespace never holds the revived grade-table names (the importer's own names when it marshals them)
@@ -979,9 +894,9 @@ pub fn self_test<E>(
     )?;
 
     const CAPS_LINE: &str = "caps = {\"max_turns\": schema_cap(\"max_turns\"), \"timeout_seconds\": schema_cap(\"timeout_seconds\")}";
-    let max_turns_cap = schema_cap(&PyValue::str("max_turns"), default_schema)
+    let max_turns_cap = schema_cap("max_turns", default_schema)
         .map_err(|f| wrap(f, 107, CAPS_LINE, "schema_cap(\"max_turns\")"))?;
-    let timeout_cap = schema_cap(&PyValue::str("timeout_seconds"), default_schema)
+    let timeout_cap = schema_cap("timeout_seconds", default_schema)
         .map_err(|f| wrap(f, 107, CAPS_LINE, "schema_cap(\"timeout_seconds\")"))?;
     let mut caps = PyDict::new();
     caps.set("max_turns", max_turns_cap.clone());

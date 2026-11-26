@@ -4,21 +4,19 @@
 
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
 use role_contract::manifest_gate::{
-    branch_topology_conflict, evaluate_contract, manifest_tp_value, resolve_topology, BranchProbe,
-    Evaluation, GateFailure, CALL_MANIFEST_TP, ENUMERATE_NODES, GENEXPR_RSTRIP_ATTR, MAN_GET,
-    NEXT_CALL, TP_INT, TP_LEN,
+    branch_topology_conflict, evaluate_manifest_value, manifest_or_empty,
+    manifest_tp_value, resolve_topology, BranchProbe, Evaluation, GateFailure, CALL_MANIFEST_TP,
+    ENUMERATE_NODES, GENEXPR_RSTRIP_ATTR, MAN_GET, NEXT_CALL, TP_LEN,
 };
 
 const OK: &str = "terraforming: {complete: true, branch_verified: true}\ntopology: single\ngpus_per_node: 1\nmodel_source: managed\nnodes: []\n";
 
-fn load(yaml: &str) -> PyValue {
-    PyValue::from(&yaml::from_str(yaml).expect("fixture YAML"))
-}
-
 fn eval(yaml: &str, topology: &str) -> Result<Evaluation, GateFailure> {
-    evaluate_contract(&load(yaml), topology)
+    let manifest = yaml::from_str(yaml).expect("fixture YAML");
+    evaluate_manifest_value(&manifest, &Value::from(topology))
 }
 
 fn answered(yaml: &str, topology: &str) -> Evaluation {
@@ -150,26 +148,6 @@ fn gpus_per_node_coercion_follows_int_with_only_type_and_value_errors_caught() {
             Some(tp)
         );
     }
-    // The YAML reader refuses `.inf` and `.nan`; the gate's own float handling is checked on values set directly.
-    let with_gpus = |value: f64| {
-        let mut man = load(OK);
-        if let PyValue::Dict(map) = &mut man {
-            map.set("gpus_per_node", PyValue::Float(value));
-        }
-        evaluate_contract(&man, "single")
-    };
-    match with_gpus(f64::INFINITY) {
-        Err(GateFailure::Raised(failure)) => {
-            assert_eq!(failure.class, "OverflowError");
-            assert_eq!(
-                failure.message.to_utf8().unwrap(),
-                "cannot convert float infinity to integer"
-            );
-            assert_eq!(failure.frames, vec![CALL_MANIFEST_TP, TP_INT]);
-        }
-        other => panic!("an OverflowError, got {other:?}"),
-    }
-    assert_eq!(with_gpus(f64::NAN).expect("an answer").exit_code(), 5);
     for text in [".inf", ".nan"] {
         assert!(yaml::from_str(&OK.replace("gpus_per_node: 1", &format!("gpus_per_node: {text}"))).is_err());
     }
@@ -212,16 +190,44 @@ fn tp_multiplies_the_node_count_only_outside_single() {
         "object of type 'int' has no len()"
     );
     assert_eq!(failure.frames, vec![CALL_MANIFEST_TP, TP_LEN]);
-    let man = match load(OK).peel() {
-        PyValue::Dict(map) => map.clone(),
-        _ => unreachable!(),
-    };
+    let man = yaml::from_str(OK).unwrap();
     assert!(matches!(manifest_tp_value(&man, "single"), Ok(Ok(_))));
 }
 
 #[test]
+fn tp_keeps_exact_integers_beyond_the_json_number_range() {
+    for (raw, tp) in [
+        ("18446744073709551615", "36893488147419103230"),
+        ("\"18_446_744_073_709_551_616\"", "36893488147419103232"),
+        ("18446744073709551616.0", "36893488147419103232"),
+    ] {
+        let yaml = OK.replace("topology: single", "topology: multi")
+            .replace("nodes: []", "nodes: [{role: main}, {role: sub}]")
+            .replace("gpus_per_node: 1", &format!("gpus_per_node: {raw}"));
+        let evaluation = answered(&yaml, "multi");
+        assert!(evaluation.flag());
+        assert_eq!(evaluation.res.get("manifest_tp").unwrap().repr(), tp);
+    }
+}
+
+#[test]
+fn native_yaml_keeps_missing_null_and_false_distinctions() {
+    for input in ["", "null", "false", "0", "[]", "{}", "\"\""] {
+        let manifest = manifest_or_empty(yaml::from_str(input).unwrap());
+        let evaluation = evaluate_manifest_value(&manifest, &Value::String("single".into())).unwrap();
+        assert_eq!(evaluation.exit_code(), 4, "{input}");
+        assert_eq!(reason(&evaluation), "terraforming.complete != true (Flag 미발급 — info-only)");
+    }
+    for (node, status) in [("{role: sub}", 0), ("{role: sub, model_source: null}", 0),
+        ("{role: sub, model_source: false}", 5)] {
+        let yaml = OK.replace("nodes: []", &format!("nodes: [{node}]"));
+        assert_eq!(answered(&yaml, "single").exit_code(), status, "{node}");
+    }
+}
+
+#[test]
 fn values_that_are_not_mappings_end_in_the_owners_attribute_errors() {
-    let failure = match evaluate_contract(&load("[a, b]"), "single") {
+    let failure = match eval("[a, b]", "single") {
         Err(GateFailure::Raised(raised)) => raised,
         other => panic!("{other:?}"),
     };
@@ -452,7 +458,6 @@ fn a_merge_key_in_a_node_reaches_the_gate_as_plain_keys() {
         "nodes: []",
         "nodes: [{role: main, model_source: custom}, {<<: {role: sub}}]",
     );
-    let man = load(&yaml);
-    let evaluation = evaluate_contract(&man, "single").expect("an answer");
+    let evaluation = answered(&yaml, "single");
     assert!(evaluation.res.get("effective_model_source").is_some());
 }

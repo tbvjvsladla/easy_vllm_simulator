@@ -23,18 +23,23 @@ use crate::pystr::PyStr as BStr;
 use crate::terminal;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use role_contract::scan_node::{self as scan, Failure, GateArgs, Res};
+use role_contract::scan_node::{self as scan, Failure, ObservedGate, Res};
 use role_contract::scan_node_files::{self as files, Files};
-use role_contract::scan_node_manifest::{self as manifest, Clock};
+use role_contract::scan_node_manifest::{self as manifest, Clock, ManifestScan, ScannedNode};
 use role_contract::scan_node_probe::{self as probe, Host};
 use std::cell::RefCell;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
-/// Exit status of a boundary the port does not carry (the same status the bridge uses for a control failure).
+/// Exit status of a boundary the port does not carry.
 pub const EXIT_BOUNDARY: i32 = 3;
 
 /// `scan_node.sh --narrow-env-mode` (plan_26112012 #2, the main side; a correction, run only at its approved step). It is decided
 /// before the argparse interface (like `--p1-self-check`), so the original's usage and help stay as they were.
 pub const NARROW_ENV_MODE_FLAG: &str = "--narrow-env-mode";
+/// The lexical launcher path used to locate the workspace.
+pub const OWNER_ENV: &str = "SCAN_NODE_OWNER_PATH";
+
 /// Where the launcher sits under the workspace root that its owner path (`SCAN_NODE_OWNER_PATH`) names.
 const OWNER_DIR_REL: &str = ".claude/skills/terraforming_node/scripts";
 /// `--narrow-env-mode`: no workspace root follows from the owner path.
@@ -70,11 +75,7 @@ pub fn narrow_env_mode(owner: Option<&std::path::Path>) -> (Result<String, Strin
         );
     };
     let narrowing = narrow(&root);
-    let line = narrowing_value(&narrowing)
-        .dumps_unicode()
-        .ok()
-        .and_then(|text| text.to_utf8())
-        .unwrap_or_default();
+    let line = agent_runtime_support::json::python_default(&narrowing_value(&narrowing));
     let status = if narrowing.action == NarrowAction::Unknown { EXIT_NOT_NARROWED } else { 0 };
     (Ok(line), status)
 }
@@ -280,7 +281,7 @@ impl Local for StdLocal {
     }
 
     fn hf_token_present(&self) -> Option<bool> {
-        let owner = std::env::var_os(crate::scan_node_bridge::OWNER_ENV).map(std::path::PathBuf::from);
+        let owner = std::env::var_os(OWNER_ENV).map(std::path::PathBuf::from);
         workspace_of_owner(owner.as_deref()).map(|root| role_contract::env_secret::hf_token_present(&root))
     }
 }
@@ -512,14 +513,6 @@ impl Parsed {
     }
 }
 
-fn float_value(value: f64) -> PyValue {
-    PyValue::Float(value)
-}
-
-fn opt_float(value: Option<f64>) -> PyValue {
-    value.map_or(PyValue::None, float_value)
-}
-
 fn process(
     a: &Parsed,
     host: &(dyn Host + Sync),
@@ -560,24 +553,19 @@ fn scan_flow(
 ) -> Res<i32> {
     let topology = PyValue::Str(a.topology.clone());
     // fail-closed interview gate before any probe
-    let gate_code = scan::emit_gate(&PyValue::Bool(a.emit_manifest), &topology);
+    let gate_code = scan::emit_gate(a.emit_manifest, a.topology.to_utf8().as_deref());
     if gate_code != 0 {
         say(stderr, "[scan] FAIL: --emit-manifest 에는 --topology single|multi 명시 필요 — 토폴로지는 terraforming_node 진입의 인터뷰로 선언한다(브랜치/스캔 추론으로 manifest 기입 금지).\n");
         return Ok(i32::try_from(gate_code).unwrap_or(1));
     }
 
-    let mut ic = probe::detect_interconnect(host)?;
-    if let Some(bandwidth) = a.bandwidth {
-        if let PyValue::Dict(map) = &mut ic {
-            map.set("bandwidth_gbps", float_value(bandwidth));
-        }
-    }
-    let compose = PyValue::Str(a.compose.clone());
-    let env_path = match a.env_interconnect.as_ref().filter(|path| !path.is_empty()) {
-        Some(path) => PyValue::Str(path.clone()),
-        None => scan::default_env_interconnect_path(&compose)?,
-    };
-    let result = build_local_scan_result(&ic, &compose, &topology, &env_path, host, files)?;
+    let ic = probe::detect_interconnect(host)?;
+    let socket_iface = ic.socket_iface().map(str::to_owned);
+    let interconnect_present = ic.present();
+    let env_path = a.env_interconnect.as_ref().filter(|path| !path.is_empty())
+        .cloned().unwrap_or_else(|| scan::default_env_interconnect_path(&a.compose));
+    let (hardware, memory) = probe::collect_scan_hardware(host)?;
+    let result = build_local_scan_result(&ic, a, &topology, &env_path, &hardware, &memory, files)?;
 
     let node = local.node();
     let main_node_host = if node.is_empty() {
@@ -602,31 +590,26 @@ fn scan_flow(
     ]);
     let is_multi = a.topology.equals("multi");
     if is_multi {
-        let socket_iface = get(&ic, "socket_iface");
-        let main_ip = if socket_iface.is_truthy() {
-            probe::iface_ipv4(host, &socket_iface)?
-        } else {
-            PyValue::None
+        let main_ip = match &socket_iface {
+            Some(iface) => probe::read_iface_ipv4(host, iface.as_bytes().to_vec())?,
+            None => None,
         };
-        if main_ip.is_truthy() {
-            main_node.set("host", main_ip);
+        if let Some(address) = main_ip {
+            main_node.set("host", text(&address));
             main_node.set(
                 "host_source",
-                PyValue::Str(PyStr::new(&format!(
-                    "interconnect-iface:{}",
-                    socket_iface.display_text().to_utf8().unwrap_or_default()
-                ))),
+                text(&format!("interconnect-iface:{}", socket_iface.as_deref().unwrap_or_default())),
             );
         } else {
-            let resolved =
-                probe::resolves_to_loopback(host, &PyValue::Str(main_node_host.clone()))?;
-            if resolved.is_truthy() {
+            if let Some(resolved) =
+                probe::resolves_to_loopback(host, &PyValue::Str(main_node_host.clone()))?
+            {
                 let mut message = PyStr::new("[scan] FAIL: multi 인데 main.host=");
                 message.push_str(&main_node_host.repr());
                 message.push_str(" 가 루프백(");
-                message.push_py(&resolved.display_text());
+                message.push_str(&resolved);
                 message.push_str(")으로 해소되고 인터커넥트 iface(");
-                message.push_py(&socket_iface.display_text());
+                message.push_str(socket_iface.as_deref().unwrap_or("None"));
                 message.push_str(") IPv4 도 얻지 못했다 — 이 값이 Ray head 주소가 되면 서브가 붙을 수 없다(분산 서빙 구조적 불가). manifest.nodes[main].host 에 서브가 도달 가능한 IP 를 직접 지정하라.\n");
                 stderr.borrow_mut().push_py(&message);
                 return Ok(2);
@@ -709,8 +692,9 @@ fn scan_flow(
         }
         result_map.set("nodes", PyValue::List(nodes));
     }
+    let mut peer_reachable = false;
     if let Some(peer_ip) = a.peer_ip_set() {
-        let reachable = probe::peer_reachable(
+        peer_reachable = probe::peer_reachable(
             host,
             &PyValue::Str(peer_ip.clone()),
             &a.peer_port,
@@ -721,57 +705,48 @@ fn scan_flow(
             PyValue::Dict(dict(vec![
                 ("ip", PyValue::Str(peer_ip.clone())),
                 ("port", a.peer_port.clone()),
-                ("reachable", reachable),
+                ("reachable", PyValue::Bool(peer_reachable)),
             ])),
         );
     }
 
     // ── three-way assertion + alpha/gamma gate inputs ──
     let branch = probe::git_branch(host);
-    let branch_topo = match branch.peel() {
-        PyValue::Str(name) if name.equals("single-node") => text("single"),
-        PyValue::Str(name) if name.equals("multi-node") => text("multi"),
-        _ => PyValue::None,
+    let branch_topo = match branch.as_deref() {
+        Some("single-node") => Some("single"),
+        Some("multi-node") => Some("multi"),
+        _ => None,
     };
     let mani_path = match a.manifest.as_ref().filter(|path| !path.is_empty()) {
-        Some(path) => PyValue::Str(path.clone()),
-        None if branch_topo.is_truthy() => PyValue::Str(PyStr::new(&format!(
-            "output/{}/manifest.yaml",
-            branch_topo.display_text().to_utf8().unwrap_or_default()
-        ))),
-        None => text("manifest.yaml"),
+        Some(path) => path.clone(),
+        None => branch_topo.map_or_else(|| PyStr::new("manifest.yaml"), |topology| PyStr::new(&format!("output/{topology}/manifest.yaml"))),
     };
-    let mut manifest_read_error = PyValue::None;
+    let mut manifest_read_error = None;
     let mani_topo = match files::read_manifest_topology(files, &mani_path) {
         Ok(found) => found,
         Err(Failure::Raised(raised)) if raised.class == "ManifestUnreadable" => {
-            manifest_read_error = PyValue::Str(raised.message);
-            PyValue::None
+            manifest_read_error = Some(raised.message);
+            None
         }
         Err(other) => return Err(other),
     };
-    let peer_reach = get(
-        &get(&PyValue::Dict(result_map.clone()), "peer_check"),
-        "reachable",
-    );
 
-    let (mut egress_self, mut egress_peer, mut model_env_result) =
-        (PyValue::None, PyValue::None, PyValue::None);
+    let (mut egress_self, mut egress_peer, mut model_env_reason) = (None, None, None);
     if let Some(source) = &a.model_source {
         if !result_map.contains_key("model_source") {
             result_map.set("model_source", PyValue::Str(source.clone()));
         }
     }
-    let nas = match files::read_manifest_field(files, &mani_path, &text("nas_model_path")) {
+    let nas = match files::read_manifest_field(files, &mani_path, "nas_model_path") {
         Ok(found) => found,
         Err(Failure::Raised(raised)) if raised.class == "ManifestUnreadable" => {
-            manifest_read_error = PyValue::Str(raised.message);
-            PyValue::None
+            manifest_read_error = Some(raised.message);
+            None
         }
         Err(other) => return Err(other),
     };
-    if nas.is_truthy() && !result_map.contains_key("nas_model_path") {
-        result_map.set("nas_model_path", nas);
+    if let Some(nas) = nas.filter(|path| !path.is_empty() && !result_map.contains_key("nas_model_path")) {
+        result_map.set("nas_model_path", text(&nas));
     }
     let peer_ssh_given = a.peer_ssh_set().is_some() && a.topology.equals("single")
         || a.peer_ssh_set().is_some() && a.topology.equals("multi");
@@ -785,8 +760,8 @@ fn scan_flow(
             &PyValue::int(443),
             &default_timeout,
         )?;
-        egress_self = get(&egress, "egress");
-        let mut block = dict(vec![("self", egress)]);
+        egress_self = egress["egress"].as_str().map(str::to_owned);
+        let mut block = dict(vec![("self", PyValue::from(egress))]);
         if peer_ssh_given {
             let peer = probe::collect_peer_egress(
                 host,
@@ -797,16 +772,16 @@ fn scan_flow(
                 &default_timeout,
                 &PyValue::None,
             )?;
-            egress_peer = get(&peer, "egress");
-            block.set("peer", peer);
+            egress_peer = peer["egress"].as_str().map(str::to_owned);
+            block.set("peer", PyValue::from(peer));
         }
         result_map.set("egress", PyValue::Dict(block));
         let model_source = match &a.model_source {
             Some(source) if !source.is_empty() => PyValue::Str(source.clone()),
-            _ => match files::read_manifest_field(files, &mani_path, &text("model_source")) {
-                Ok(found) => found,
+            _ => match files::read_manifest_field(files, &mani_path, "model_source") {
+                Ok(found) => found.as_deref().map_or(PyValue::None, text),
                 Err(Failure::Raised(raised)) if raised.class == "ManifestUnreadable" => {
-                    manifest_read_error = PyValue::Str(raised.message);
+                    manifest_read_error = Some(raised.message);
                     opt_text(a.model_source.as_ref())
                 }
                 Err(other) => return Err(other),
@@ -818,9 +793,12 @@ fn scan_flow(
             if nas_path.is_truthy() {
                 result_map.set("nas_model_path", nas_path.clone());
             }
-            let managed =
-                matches!(model_source.peel(), PyValue::Str(word) if word.equals("managed"));
-            let free_form = matches!(model_source.peel(), PyValue::Str(word) if word.equals("ephemeral") || word.equals("custom"));
+            let source = match model_source.peel() {
+                PyValue::Str(word) => word.to_utf8().unwrap_or_default(),
+                _ => String::new(),
+            };
+            let managed = source == "managed";
+            let free_form = matches!(source.as_str(), "ephemeral" | "custom");
             let mut nas_reachable = match (managed, nas_path.peel()) {
                 (true, PyValue::Str(path)) if !path.is_empty() => PyValue::Bool(local.is_dir(path)),
                 _ => PyValue::None,
@@ -831,9 +809,9 @@ fn scan_flow(
             let retired_pointer = match files::read_manifest_field(
                 files,
                 &mani_path,
-                &text(role_contract::env_secret::RETIRED_TOKEN_POINTER_FIELD),
+                role_contract::env_secret::RETIRED_TOKEN_POINTER_FIELD,
             ) {
-                Ok(found) => !matches!(found.peel(), PyValue::None),
+                Ok(found) => found.is_some(),
                 Err(Failure::Raised(raised)) if raised.class == "ManifestUnreadable" => false,
                 Err(other) => return Err(other),
             };
@@ -860,186 +838,112 @@ fn scan_flow(
                     &opt_text(a.sub_work_dir_set()),
                     &PyValue::None,
                 )?;
-                result_map.set("model_env_peer", peer_env.clone());
-                if get(&peer_env, "probed").is_truthy() {
-                    if managed && !matches!(get(&peer_env, "nas_reachable").peel(), PyValue::None) {
-                        nas_reachable = get(&peer_env, "nas_reachable");
+                if peer_env["probed"].as_bool() == Some(true) {
+                    if let Some(reachable) = peer_env["nas_reachable"].as_bool().filter(|_| managed) {
+                        nas_reachable = PyValue::Bool(reachable);
                         nas_source = "measured:peer-ssh";
                     }
-                    if free_form
-                        && !matches!(get(&peer_env, "hf_token_present").peel(), PyValue::None)
+                    if let Some(present) = peer_env["hf_token_present"].as_bool().filter(|_| free_form)
                     {
-                        token_present = get(&peer_env, "hf_token_present");
+                        token_present = PyValue::Bool(present);
                         token_source = "measured:peer-ssh";
                     }
                 }
-                if egress_peer.is_truthy() {
-                    egress_peer.clone()
-                } else {
-                    egress_self.clone()
-                }
+                result_map.set("model_env_peer", PyValue::from(peer_env));
+                egress_peer.as_deref().or(egress_self.as_deref()).unwrap_or_default()
             } else {
-                egress_self.clone()
+                egress_self.as_deref().unwrap_or_default()
             };
-            let mut env_result = match scan::check_model_env(
-                &model_source,
-                &egress_for_model,
-                &nas_reachable,
-                &token_present,
-            ) {
-                PyValue::Dict(map) => map,
-                other => {
-                    return Err(scan::unsupported(&format!(
-                        "a model-env verdict of type {}",
-                        other.type_name()
-                    )))
-                }
+            let measured = |value: &PyValue| match value.peel() {
+                PyValue::Bool(flag) => Some(*flag),
+                _ => None,
             };
+            let reason = scan::model_env_blocker(
+                &source,
+                egress_for_model,
+                measured(&nas_reachable),
+                measured(&token_present),
+            );
+            let mut env_result = dict(vec![
+                ("ok", PyValue::Bool(reason.is_none())),
+                ("reason", reason.as_deref().map_or(PyValue::None, text)),
+            ]);
             env_result.set("nas_source", text(nas_source));
             env_result.set("hf_token_source", text(token_source));
             env_result.set(
                 "egress_source",
-                text(if peer_ssh_given && egress_peer.is_truthy() {
+                text(if peer_ssh_given && egress_peer.is_some() {
                     "peer"
                 } else {
                     "self"
                 }),
             );
-            let env_value = PyValue::Dict(env_result);
-            result_map.set("model_env", env_value.clone());
-            model_env_result = env_value;
+            result_map.set("model_env", PyValue::Dict(env_result));
+            model_env_reason = reason;
         }
     }
 
-    if manifest_read_error.is_truthy() {
+    if let Some(error) = manifest_read_error.as_ref().filter(|message| !message.is_empty()) {
         stderr
             .borrow_mut()
             .push_str("[scan] FAIL(F10): manifest 가 존재하나 판독 불가 — ");
         stderr
             .borrow_mut()
-            .push_py(&manifest_read_error.display_text());
+            .push_py(error);
         say(stderr, "\n");
         say(stderr, "[scan]        판독 불가를 '부재' 로 접으면 3자일치 게이트가 통째로 skip 된다(무증거 통과).\n");
     }
-    let interconnect_present = get(&PyValue::Dict(result_map.clone()), "interconnect_present");
-    let gate_args = GateArgs {
-        declared: topology.clone(),
+    let gate_args = ObservedGate {
+        declared: &a.topology,
         ic_present: interconnect_present,
-        peer_given: PyValue::Bool(a.peer_ip_set().is_some()),
-        peer_reachable: peer_reach,
-        bandwidth: get(&ic, "bandwidth_gbps"),
-        bw_floor: float_value(a.bw_floor),
-        per_port_gbps: opt_float(a.per_port_gbps),
-        per_port_floor: float_value(a.per_port_floor),
-        branch: branch.clone(),
+        peer_given: a.peer_ip_set().is_some(),
+        peer_reachable,
+        bandwidth: a.bandwidth,
+        bw_floor: a.bw_floor,
+        per_port_gbps: a.per_port_gbps,
+        per_port_floor: a.per_port_floor,
+        branch: branch.as_deref(),
         branch_topo,
-        mani_topo,
-        mani_path: mani_path.clone(),
-        peer_ip: opt_text(a.peer_ip.as_ref()),
-        egress_self,
-        egress_peer: egress_peer.clone(),
-        model_env_ok: if model_env_result.is_truthy() {
-            get(&model_env_result, "ok")
-        } else {
-            PyValue::None
-        },
-        model_env_reason: if model_env_result.is_truthy() {
-            get(&model_env_result, "reason")
-        } else {
-            PyValue::None
-        },
-        manifest_read_error: manifest_read_error.clone(),
+        mani_topo: mani_topo.as_deref(),
+        mani_path: &mani_path,
+        peer_ip: a.peer_ip.as_ref(),
+        egress_self: egress_self.as_deref(),
+        egress_peer: egress_peer.as_deref(),
+        model_env_blocker: model_env_reason.as_deref(),
+        manifest_read_error: manifest_read_error.as_ref(),
     };
-    let evaluated = scan::evaluate_gate(&gate_args)?;
-    let PyValue::Tuple(parts) = evaluated.peel() else {
-        return Err(scan::unsupported(
-            "an evaluate_gate answer that is not a tuple",
-        ));
-    };
-    let (assertion, gate, mut exit_code) = (
-        parts[0].clone(),
-        parts[1].clone(),
-        parts[2]
-            .as_plain_int()
-            .and_then(|n| i32::try_from(n.clone()).ok())
-            .unwrap_or(1),
-    );
-    result_map.set("consistency_assertion", assertion);
-    let mut gate_map = match gate {
-        PyValue::Dict(map) => map,
-        other => {
-            return Err(scan::unsupported(&format!(
-                "a gate of type {}",
-                other.type_name()
-            )))
-        }
-    };
+    let scan::GateEvaluation {
+        assertion,
+        gate: mut gate_map,
+        mut exit_code,
+    } = scan::evaluate_observed_gate(&gate_args)?;
+    result_map.set("consistency_assertion", PyValue::Dict(assertion));
     // `result["gate"] = gate` is assigned HERE in the original (before the homogeneity key exists); the dictionary is mutated afterwards,
     // so the key keeps this position in the envelope and the later `set` replaces the value in place
     result_map.set("gate", PyValue::Dict(gate_map.clone()));
 
     // ── sub-host homogeneity ──
-    if peer_ssh_given {
+    let mut verified_peer = None;
+    if let Some(target) = a.peer_ssh_set().filter(|_| peer_ssh_given) {
         let local_hw = probe::collect_local_hw(host);
-        let peer_hw = probe::collect_peer_hw(host, &peer_ssh_value, &PyValue::None)?;
-        let mut homo = match scan::assert_homogeneity(&local_hw, &peer_hw)? {
-            PyValue::Dict(map) => map,
-            other => {
-                return Err(scan::unsupported(&format!(
-                    "a homogeneity verdict of type {}",
-                    other.type_name()
-                )))
-            }
-        };
-        if a.topology.equals("single") {
-            let gpus = get(&peer_hw, "gpus_per_node");
-            let observed = peer_hw.is_truthy()
-                && matches!(gpus.peel(), PyValue::Int(_))
-                && agent_runtime_support::pyops::compare(
-                    agent_runtime_support::pyops::Compare::GreaterEqual,
-                    gpus.peel(),
-                    &PyValue::int(1),
-                )
-                .unwrap_or(false);
-            let blocks = get(&PyValue::Dict(homo.clone()), "blocks");
-            let mut warns = list_items(&get(&PyValue::Dict(homo.clone()), "warns"));
-            for block in list_items(&blocks) {
-                let mut line = PyStr::new("single 동질성 정보(블록 아님): ");
-                line.push_py(&block.display_text());
-                warns.push(PyValue::Str(line));
-            }
-            let detail = get(&PyValue::Dict(homo.clone()), "detail");
-            homo = dict(vec![
-                ("verified", PyValue::Bool(observed)),
-                (
-                    "blocks",
-                    PyValue::List(if observed {
-                        Vec::new()
-                    } else {
-                        vec![text("서브 HW 수집 실패 또는 GPU 0 — 관측되지 않은 노드에 위임하지 않는다(fail-closed)")]
-                    }),
-                ),
-                ("warns", PyValue::List(warns)),
-                (
-                    "detail",
-                    if detail.is_truthy() {
-                        detail
-                    } else {
-                        PyValue::Dict(PyDict::new())
-                    },
-                ),
-                ("verified_rule", text("single:peer-observed(gpus>=1)")),
-            ]);
-        } else {
-            homo.set("verified_rule", text("multi:homogeneity-hard"));
-        }
-        let mut envelope = dict(vec![("local", local_hw), ("peer", peer_hw.clone())]);
-        for (key, value) in homo.iter() {
+        let peer_hw = probe::scan_peer_hardware(host, target)?;
+        let verdict = scan::compare_hardware(
+            &local_hw,
+            peer_hw.as_ref().map(|(facts, _)| facts),
+            a.topology.equals("single"),
+        )?;
+        let blocks: Vec<_> = verdict.blocks.iter().map(|reason| text(reason)).collect();
+        let mut envelope = dict(vec![
+            ("local", PyValue::Dict(local_hw.report())),
+            ("peer", probe::peer_hardware_report(peer_hw.as_ref())),
+        ]);
+        for (key, value) in verdict.into_report().iter() {
             envelope.insert(key.clone(), value.clone());
         }
         result_map.set("homogeneity", PyValue::Dict(envelope));
-        let blocks = list_items(&get(&PyValue::Dict(homo.clone()), "blocks"));
-        if !blocks.is_empty() {
+        if blocks.is_empty() {
+            verified_peer = peer_hw.map(|(facts, _)| facts);
+        } else {
             gate_map.set("status", text("blocked"));
             let mut reasons = list_items(&get(&PyValue::Dict(gate_map.clone()), "reasons"));
             reasons.extend(blocks.clone());
@@ -1104,21 +1008,31 @@ fn scan_flow(
         return Ok(EXIT_BOUNDARY);
     }
 
+    let nodes = manifest_nodes(&result_map);
+    let model_source = report_text(&result_map, "model_source");
+    let nas_model_path = report_text(&result_map, "nas_model_path");
+    let manifest_scan = ManifestScan {
+        topology: &a.topology,
+        hardware: &hardware,
+        memory: &memory,
+        interconnect: &ic,
+        bandwidth: a.bandwidth,
+        nodes: &nodes,
+        model_source: model_source.as_ref(),
+        nas_model_path: nas_model_path.as_ref(),
+        egress: egress_self.as_deref(),
+        verified_peer: verified_peer.as_ref(),
+    };
     if a.emit_manifest
         && matches!(get(&PyValue::Dict(gate_map.clone()), "status").peel(), PyValue::Str(word) if word.equals("ok"))
     {
-        let incomplete = scan::emission_blockers(&PyValue::Dict(result_map.clone()))?;
-        let missing = list_items(&incomplete);
+        let missing = scan::observed_emission_blockers(&manifest_scan);
         if !missing.is_empty() {
             gate_map.set("status", text("blocked"));
             let mut reasons = list_items(&get(&PyValue::Dict(gate_map.clone()), "reasons"));
-            let joined: Vec<String> = missing
-                .iter()
-                .map(|item| item.display_text().to_utf8().unwrap_or_default())
-                .collect();
             reasons.push(text(&format!(
                 "완수 manifest 발행 금지: scan facts 불완전({})",
-                joined.join(",")
+                missing.join(",")
             )));
             gate_map.set("reasons", PyValue::List(reasons));
             result_map.set("gate", PyValue::Dict(gate_map.clone()));
@@ -1137,8 +1051,7 @@ fn scan_flow(
         stdout.push(PyStr::new(
             "\n# ===== manifest 기입 블록 (검증 통과 — 사람 확인 후 manifest.yaml 반영) =====\n",
         ));
-        let block = manifest::emit_manifest_block(&envelope, clock)?;
-        stdout.push(block.display_text());
+        stdout.push(manifest::emit_observed_manifest(&manifest_scan, clock)?);
     }
     Ok(exit_code)
 }
@@ -1162,49 +1075,73 @@ fn list_items(value: &PyValue) -> Vec<PyValue> {
     }
 }
 
+fn report_text(map: &PyDict, key: &str) -> Option<PyStr> {
+    match map.get(key)?.peel() {
+        PyValue::Str(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn manifest_nodes(report: &PyDict) -> Vec<ScannedNode> {
+    let Some(PyValue::List(nodes)) = report.get("nodes") else {
+        return Vec::new();
+    };
+    nodes.iter().filter_map(|node| {
+        let PyValue::Dict(node) = node else { return None; };
+        let role = match report_text(node, "role")? {
+            role if role.equals("main") => "main",
+            role if role.equals("sub") => "sub",
+            _ => return None,
+        };
+        Some(ScannedNode {
+            role,
+            host: report_text(node, "host")?,
+            node_id: report_text(node, "node_id"),
+            hostname: report_text(node, "hostname"),
+            ssh_user: report_text(node, "ssh_user"),
+            work_dir: report_text(node, "work_dir"),
+        })
+    }).collect()
+}
+
 /// `build_local_scan_result(ic, compose, topology, env_interconnect)`: the local scan envelope, calling the probes in the original's order.
 fn build_local_scan_result(
-    ic: &PyValue,
-    compose: &PyValue,
+    ic: &probe::Interconnect,
+    args: &Parsed,
     topology: &PyValue,
-    env_interconnect: &PyValue,
-    host: &dyn Host,
+    env_interconnect: &PyStr,
+    hardware: &probe::Hardware,
+    memory: &scan::GpuMemory,
     files: &dyn Files,
 ) -> Res<PyValue> {
     let mut out = PyDict::new();
-    out.set("cpu_arch", probe::scan_cpu_arch(host));
-    out.set("cuda_version", probe::scan_cuda_version(host));
-    out.set("gpus_per_node", probe::scan_gpus_per_node(host));
-    out.set("gpu_model", probe::scan_gpu_model(host));
-    out.set("driver_version", probe::scan_driver_version(host));
-    if let PyValue::Dict(memory) = probe::scan_gpu_memory(host)? {
-        for (key, value) in memory.iter() {
-            out.insert(key.clone(), value.clone());
-        }
+    let facts = hardware.report();
+    for (report_key, fact_key) in [
+        ("cpu_arch", "cpu_arch"),
+        ("cuda_version", "cuda"),
+        ("gpus_per_node", "gpus_per_node"),
+        ("gpu_model", "gpu_model"),
+        ("driver_version", "driver"),
+    ] {
+        out.set(report_key, facts.get(fact_key).cloned().unwrap_or(PyValue::None));
     }
-    let (mut public, mut detail) = (PyDict::new(), PyDict::new());
-    if let PyValue::Dict(map) = ic.peel() {
-        for (key, value) in map.iter() {
-            if key.code_points().first() == Some(&u32::from(b'_')) {
-                detail.insert(key.clone(), value.clone());
-            } else {
-                public.insert(key.clone(), value.clone());
-            }
-        }
-    }
+    memory.add_to_report(&mut out);
+    let path_bytes = |path: &PyStr| path.to_surrogateescape_bytes()
+        .map_err(|error| scan::raise("UnicodeEncodeError", &error.message()));
+    let compose = path_bytes(&args.compose)?;
+    let env = path_bytes(env_interconnect)?;
+    let validation = files::validate_nccl(
+        ic,
+        Path::new(std::ffi::OsStr::from_bytes(&compose)),
+        Some(Path::new(std::ffi::OsStr::from_bytes(&env))),
+        files,
+    )?;
+    let interconnect_present = ic.present();
+    let (public, detail) = ic.report(args.bandwidth);
     out.set("interconnect", PyValue::Dict(public));
     out.set("scan_detail", PyValue::Dict(detail));
-    out.set(
-        "cross_validation",
-        files::cross_validate(ic, compose, env_interconnect, files)?,
-    );
+    out.set("cross_validation", validation.into_report());
     out.set("topology_declared", topology.clone());
-    let kind = get(ic, "type");
-    out.set(
-        "interconnect_present",
-        PyValue::Bool(
-            !matches!(kind.peel(), PyValue::Str(word) if word.equals("generic-ethernet")),
-        ),
-    );
+    out.set("interconnect_present", PyValue::Bool(interconnect_present));
     Ok(PyValue::Dict(out))
 }
