@@ -448,22 +448,24 @@ fn key_error(name: &str) -> Failure {
     Failure::with_message("KeyError", PyStr::new(&PyStr::new(name).repr()))
 }
 
-/// The arguments of one operation row, as the Python function would receive them. Nothing is checked here: a
-/// value of any JSON type reaches the library, which uses it, stores it or fails at the operation that needs it
-/// (and an absent one is the original signature's default).
-struct Arguments(PyDict);
+/// Arguments retain their open JSON values and are validated by the operation that uses them.
+#[derive(Default)]
+struct Arguments {
+    values: PyDict,
+    boxed_build_document: Option<JsonRecord>,
+}
 
 impl Arguments {
     fn required(&self, name: &str) -> Result<&PyValue, Failure> {
-        self.0.get(name).ok_or_else(|| key_error(name))
+        self.values.get(name).ok_or_else(|| key_error(name))
     }
 
     fn optional(&self, name: &str, default: PyValue) -> PyValue {
-        self.0.get(name).cloned().unwrap_or(default)
+        self.values.get(name).cloned().unwrap_or(default)
     }
 }
 
-fn evaluate_operation(operation: &str, arguments: &Arguments) -> Result<PyValue, Failure> {
+fn evaluate_operation(operation: &str, arguments: Arguments) -> Result<PyValue, Failure> {
     let defaults = BuildRequest::default();
     match operation {
         "build" => {
@@ -477,7 +479,10 @@ fn evaluate_operation(operation: &str, arguments: &Arguments) -> Result<PyValue,
                     defaults.server_alive_at_bench_end,
                 ),
             };
-            let document = JsonRecord::from_wire(arguments.required("doc")?.clone());
+            let document = match arguments.boxed_build_document {
+                Some(document) => document,
+                None => JsonRecord::from_wire(arguments.required("doc")?.clone()),
+            };
             build_record(document.value(), &request).map(JsonRecord::into_wire)
         }
         "inherit_accept_len" => {
@@ -508,18 +513,21 @@ fn evaluate_operation(operation: &str, arguments: &Arguments) -> Result<PyValue,
 /// The arguments of a row: `arguments` (nested JSON, the standard form) or `arguments_json` (each argument a raw
 /// JSON text decoded on its own, so a document near the nesting limit is not nested one level deeper by the
 /// request around it). The two are mutually exclusive.
-fn row_arguments(row: &PyDict) -> Result<Arguments, Failure> {
+fn row_arguments(row: &PyDict, operation: &str) -> Result<Arguments, Failure> {
     match (row.get("arguments"), row.get("arguments_json")) {
         (Some(_), Some(_)) => Err(transport_error(
             "arguments and arguments_json are mutually exclusive",
         )),
-        (Some(PyValue::Dict(arguments)), None) => Ok(Arguments(arguments.clone())),
+        (Some(PyValue::Dict(arguments)), None) => Ok(Arguments {
+            values: arguments.clone(),
+            ..Arguments::default()
+        }),
         (Some(other), None) => Err(transport_error(&format!(
             "arguments must be an object, got {}",
             other.type_name()
         ))),
         (None, Some(PyValue::Dict(texts))) => {
-            let mut decoded = PyDict::new();
+            let mut decoded = Arguments::default();
             for (name, text) in texts.iter() {
                 let PyValue::Str(text) = text else {
                     return Err(transport_error(&format!(
@@ -527,10 +535,20 @@ fn row_arguments(row: &PyDict) -> Result<Arguments, Failure> {
                         text.type_name()
                     )));
                 };
-                let value = loads_text(text).map_err(|error| load_failure(&error))?;
-                decoded.insert(name.clone(), value);
+                if operation == "build" && name.equals("doc") {
+                    // Decode in argument order and keep the exact wire reader for extended JSON.
+                    let document = match text.to_utf8() {
+                        Some(text) => JsonRecord::parse(&text),
+                        None => loads_text(text).map(JsonRecord::Wire),
+                    }
+                    .map_err(|error| load_failure(&error))?;
+                    decoded.boxed_build_document = Some(document.into_native_if_lossless());
+                } else {
+                    let value = loads_text(text).map_err(|error| load_failure(&error))?;
+                    decoded.values.insert(name.clone(), value);
+                }
             }
-            Ok(Arguments(decoded))
+            Ok(decoded)
         }
         (None, Some(other)) => Err(transport_error(&format!(
             "arguments_json must be an object, got {}",
@@ -559,7 +577,7 @@ fn evaluate_row(row: &PyValue) -> PyValue {
             Some(other) => other.repr(),
             None => return Err(key_error("operation")),
         };
-        evaluate_operation(&operation, &row_arguments(map)?)
+        evaluate_operation(&operation, row_arguments(map, &operation)?)
     })();
     match outcome {
         Ok(value) => value_record(id, value, wire),
