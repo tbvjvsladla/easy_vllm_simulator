@@ -4,11 +4,14 @@
 //!
 //! Every case runs on a staging root (`--root <scratch>/root`) with a `PATH` holding only stub programs that log their
 //! argv and answer from files; no real `systemctl`, `sudo`, `visudo`, `docker` or kernel interface is reached, nothing
-//! needs the network, a GPU or sudo, and no case reads the clock (times are given with `--now`). Scratch names are the
-//! process id and a counter.
-use std::os::unix::fs::PermissionsExt;
+//! needs the network, a GPU or sudo. Installer and verifier times are given with `--now`. Scratch names are the process
+//! id and a counter.
+use agent_runtime_support::serde_json;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use terraforming_runtime::hostsafety::daemon::emit_event;
+use terraforming_runtime::hostsafety::host::{chown, chown_tree, Host};
 
 #[path = "exec_gate.rs"]
 mod exec_gate;
@@ -323,6 +326,126 @@ fn install_l1_apply_places_copies_units_and_one_sudoers_line() {
     assert!(earlyoom.contains("--avoid '(systemd|sshd|dockerd|containerd|journald|earlyoom|easy-vllm)'"), "{earlyoom}");
     assert!(!calls.iter().any(|c| c.contains("reboot")), "{calls:?}");
     assert!(!calls.iter().any(|c| c.starts_with("docker ")), "an installer never runs docker: {calls:?}");
+}
+
+// Linux clears setgid on an executable regular file on chown, even when an unprivileged owner keeps the same ids.
+fn ownership_probe(path: &Path) {
+    write(path, "scratch canary\n");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o2750)).unwrap();
+    assert!(has_setgid(path));
+}
+
+fn has_setgid(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).unwrap().permissions().mode() & 0o2000 != 0
+}
+
+#[test]
+fn install_l1_changes_ownership_of_links_without_following_them() {
+    let f = fx("l1-links");
+    healthy(&f);
+    let outside = f._s.0.join("outside");
+    let target = outside.join("canary");
+    ownership_probe(&target);
+    let samples = f.node_dir().join("samples");
+    let sibling = samples.join("ordinary");
+    ownership_probe(&sibling);
+    symlink(&target, samples.join("file-link")).unwrap();
+    symlink(&outside, samples.join("dir-link")).unwrap();
+    symlink(outside.join("absent"), samples.join("dangling")).unwrap();
+
+    let o = f.run(NB, "install", &["--apply", "--level", "L1", "--node-id", NODE, "--now", NOW]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    assert!(!has_setgid(&sibling), "an ordinary sibling must still be processed");
+    assert!(has_setgid(&target), "ownership changed on the link target");
+    assert!(!outside.join("absent").exists());
+}
+
+#[test]
+fn ownership_walk_reports_alias_errors_and_continues_with_siblings() {
+    let f = fx("chown-tree");
+    healthy(&f);
+    let tree = f.node_dir().join("samples/tree");
+    for name in ["a", "b", "c"] {
+        ownership_probe(&tree.join(name));
+    }
+    let entries: Vec<_> = std::fs::read_dir(&tree).unwrap().map(|e| e.unwrap().path()).collect();
+    for (index, entry) in entries[..2].iter().enumerate() {
+        std::fs::hard_link(entry, f._s.0.join(format!("outside-{index}"))).unwrap();
+    }
+
+    let o = f.run(NB, "install", &["--apply", "--level", "L1", "--node-id", NODE, "--now", NOW]);
+    let err = both(&o);
+    assert_eq!(code(&o), 2, "{err}");
+    for entry in &entries[..2] {
+        assert!(err.contains(entry.to_str().unwrap()), "{err}");
+        assert!(has_setgid(entry), "ownership changed through a hard link");
+    }
+    assert!(!has_setgid(&entries[2]), "the walk skipped a sibling after an error");
+}
+
+#[test]
+fn owned_directory_setup_and_chown_refuse_symlinked_parents() {
+    let s = scratch("chown-parents");
+    let outside = s.0.join("outside");
+    let target = outside.join("canary");
+    ownership_probe(&target);
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let alias = s.0.join("alias");
+    symlink(&outside, &alias).unwrap();
+    let owner = user();
+    let host = Host::new(&s.0);
+
+    assert!(host.mkdir("/alias", 0o775, Some(&owner)).is_err());
+    assert!(host.mkdir("/alias/new", 0o775, Some(&owner)).is_err());
+    assert!(chown(&alias.join("canary"), &owner).is_err());
+    assert!(chown_tree(&alias.join("canary"), &owner).is_err());
+    assert_eq!(std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o700);
+    assert!(!outside.join("new").exists());
+    assert!(has_setgid(&target));
+}
+
+#[test]
+fn event_append_refuses_aliases_and_preserves_ordinary_appends() {
+    let s = scratch("event-append");
+    let events = s.0.join("events");
+    std::fs::create_dir(&events).unwrap();
+    let outside = s.0.join("outside");
+    let canary = outside.join("canary");
+    write(&canary, "scratch canary\n");
+    symlink(&canary, events.join("file-link")).unwrap();
+    symlink(outside.join("absent"), events.join("dangling")).unwrap();
+    symlink(&outside, events.join("dir-link")).unwrap();
+    std::fs::hard_link(&canary, events.join("hard-link")).unwrap();
+    for alias in ["file-link", "dangling", "dir-link/canary", "dir-link/absent", "hard-link"] {
+        emit_event(events.join(alias).to_str().unwrap(), "fixture", "test", "ignored", "");
+    }
+    assert_eq!(std::fs::read_to_string(&canary).unwrap(), "scratch canary\n");
+    assert!(!outside.join("absent").exists());
+
+    let path = events.join("ordinary");
+    let path = path.to_str().unwrap();
+    let ready = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for kind in ["one", "two", "three", "four"] {
+            let ready = &ready;
+            scope.spawn(move || {
+                ready.wait();
+                emit_event(path, "fixture", "test", kind, "");
+            });
+        }
+    });
+    emit_event(path, "fixture", "test", "last", "");
+    let text = std::fs::read_to_string(path).unwrap();
+    let kinds: Vec<_> = text
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["kind"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kinds.last().unwrap(), "last");
+    assert_eq!(text.lines().count(), 5);
+    assert_eq!(
+        kinds.into_iter().collect::<std::collections::BTreeSet<_>>(),
+        ["one", "two", "three", "four", "last"].into_iter().map(str::to_owned).collect()
+    );
 }
 
 #[test]

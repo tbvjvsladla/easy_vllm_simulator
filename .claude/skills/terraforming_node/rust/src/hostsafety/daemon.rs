@@ -4,8 +4,10 @@
 //! The only wall-clock read of the watchdogs is `clock::epoch_secs()`; it feeds log time stamps, the heartbeat period,
 //! the budget-declaration expiry and the name and freshness of the collector's sample file (runtime facts and records).
 use super::clock;
-use std::io::Write;
+use super::host::dirfd;
+use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -80,7 +82,6 @@ pub fn emit_event(path: &str, source: &str, mode: &str, kind: &str, fragment: &s
     if path.is_empty() {
         return;
     }
-    let existed = std::path::Path::new(path).exists();
     let line = format!(
         "{{\"ts\":\"{}\",\"kind\":\"{}\",\"source\":\"{}\",\"mode\":\"{}\"{}}}\n",
         ts(),
@@ -89,20 +90,33 @@ pub fn emit_event(path: &str, source: &str, mode: &str, kind: &str, fragment: &s
         mode,
         if fragment.is_empty() { String::new() } else { format!(",{fragment}") }
     );
-    let wrote = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
-    if wrote.is_err() {
-        return;
+    let _ = append_event(Path::new(path), &line);
+}
+
+fn append_event(path: &Path, line: &str) -> io::Result<()> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    };
+    let dir = dirfd::open_dir(parent, false)?;
+    // A non-regular entry must not block the watchdog or become its controlling terminal on open.
+    let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_NONBLOCK | libc::O_NOCTTY;
+    let (mut file, created) = match dirfd::open_at(&dir, name, flags | libc::O_CREAT | libc::O_EXCL, 0o666) {
+        Ok(file) => (file, true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (dirfd::open_at(&dir, name, flags, 0)?, false),
+        Err(e) => return Err(e),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
     }
+    file.write_all(line.as_bytes())?;
+
     // SAFETY: geteuid has no preconditions.
-    let root = unsafe { libc::geteuid() } == 0;
-    if !existed && root {
-        if let Some(dir) = std::path::Path::new(path).parent().and_then(|d| std::fs::metadata(d).ok()) {
-            if let Ok(c) = std::ffi::CString::new(path) {
-                // SAFETY: `c` is a valid NUL-terminated path; the ids come from the directory's metadata.
-                unsafe { libc::chown(c.as_ptr(), dir.uid(), dir.gid()) };
-            }
-        }
+    if created && unsafe { libc::geteuid() } == 0 && file.metadata()?.nlink() == 1 {
+        let owner = dir.metadata()?;
+        std::os::unix::fs::fchown(&file, Some(owner.uid()), Some(owner.gid()))?;
     }
+    Ok(())
 }
 
 /// The `KEY=VALUE` lines of a settings file the `blackbox_eta`/`blackbox_thermal` `--emit-params` commands write, with a

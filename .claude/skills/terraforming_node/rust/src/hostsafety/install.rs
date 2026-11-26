@@ -322,7 +322,7 @@ fn align_ancestors(ctx: &mut Ctx, node_dir: &str, user: &str) {
     }
     for x in &chain {
         let p = ctx.host.p(x);
-        if p.is_dir() && owner_name(&p).as_deref() != Some(user) {
+        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) && owner_name(&p).as_deref() != Some(user) {
             ctx.say(format!("   소유권 정렬: {x} ({}) → {user}", owner_name(&p).unwrap_or_default()));
             ctx.step(&format!("chown {user}:{user} {x}"), |_| super::host::chown(&p, user).map_err(|e| e.to_string()));
         }

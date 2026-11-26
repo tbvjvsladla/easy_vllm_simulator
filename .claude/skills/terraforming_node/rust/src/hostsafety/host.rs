@@ -9,11 +9,16 @@
 //!   found, with standard input closed. On a staging root the caller decides what is on `PATH`.
 //! * Waits (`sleep` of the original scripts while a unit starts) happen on the live host only.
 use std::ffi::CString;
-use std::io::{Read, Write};
+use std::fs::{File, Metadata, Permissions};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+#[path = "dirfd.rs"]
+pub(super) mod dirfd;
 
 /// What an external program returned. `code` is -1 when it could not be started or was ended by a signal.
 pub struct Out {
@@ -163,12 +168,14 @@ impl Host {
     /// `install -d -m MODE [-o USER -g USER] DIR`.
     pub fn mkdir(&self, abs: &str, mode: u32, owner: Option<&str>) -> std::io::Result<()> {
         let d = self.p(abs);
-        std::fs::create_dir_all(&d)?;
-        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(mode))?;
         if let Some(user) = owner {
-            chown(&d, user)?;
+            let dir = dirfd::readable_dir(&dirfd::open_dir(&d, true)?)?;
+            dir.set_permissions(Permissions::from_mode(mode))?;
+            let (uid, gid) = ownership_ids(user)?;
+            return std::os::unix::fs::fchown(&dir, Some(uid), Some(gid));
         }
-        Ok(())
+        std::fs::create_dir_all(&d)?;
+        std::fs::set_permissions(&d, Permissions::from_mode(mode))
     }
 
     pub fn remove(&self, abs: &str) -> std::io::Result<()> {
@@ -198,9 +205,9 @@ pub fn user_ids(user: &str) -> Option<(u32, u32)> {
     }
 }
 
-/// The user name owning `path` (`stat -c %U`).
+/// The user name owning the entry itself (`stat -c %U`).
 pub fn owner_name(path: &Path) -> Option<String> {
-    let uid = std::fs::metadata(path).ok()?.uid();
+    let uid = dirfd::open_entry(path).ok()?.metadata().ok()?.uid();
     // SAFETY: getpwuid reads a static entry; the name is copied out at once.
     unsafe {
         let pw = libc::getpwuid(uid);
@@ -212,22 +219,64 @@ pub fn owner_name(path: &Path) -> Option<String> {
     }
 }
 
-/// `chown USER:USER PATH` (the user's own group).
-pub fn chown(path: &Path, user: &str) -> std::io::Result<()> {
-    let (uid, gid) = user_ids(user)
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("unknown user {user}")))?;
-    std::os::unix::fs::chown(path, Some(uid), Some(gid))
+fn ownership_ids(user: &str) -> io::Result<(u32, u32)> {
+    user_ids(user).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("unknown user {user}")))
 }
 
-/// `chown -R USER:USER DIR`.
-pub fn chown_tree(path: &Path, user: &str) -> std::io::Result<()> {
-    chown(path, user)?;
-    if path.is_dir() && !path.is_symlink() {
-        for entry in std::fs::read_dir(path)? {
-            chown_tree(&entry?.path(), user)?;
-        }
+fn chown_entry(entry: &File, metadata: &Metadata, (uid, gid): (u32, u32)) -> io::Result<()> {
+    if !metadata.is_dir() && metadata.nlink() > 1 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "refusing ownership change on a multiply linked entry"));
+    }
+    // SAFETY: AT_EMPTY_PATH operates on the live descriptor. O_PATH and O_NOFOLLOW pin a symlink itself.
+    let rc = unsafe {
+        libc::fchownat(entry.as_raw_fd(), c"".as_ptr(), uid, gid, libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW)
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// `chown -h USER:USER PATH` (the user's own group).
+pub fn chown(path: &Path, user: &str) -> io::Result<()> {
+    let ids = ownership_ids(user)?;
+    let entry = dirfd::open_entry(path)?;
+    chown_entry(&entry, &entry.metadata()?, ids)
+}
+
+/// `chown -R -P USER:USER DIR`. Each lookup, ownership change and descent uses pinned descriptors.
+pub fn chown_tree(path: &Path, user: &str) -> io::Result<()> {
+    let ids = ownership_ids(user)?;
+    let mut errors = Vec::new();
+    chown_subtree(dirfd::open_entry(path), path, ids, &mut errors);
+    if let Some((_, first)) = errors.first() {
+        let details = errors.iter().map(|(path, e)| format!("{}: {e}", path.display())).collect::<Vec<_>>();
+        return Err(io::Error::new(first.kind(), details.join("; ")));
+    }
+    Ok(())
+}
+
+fn chown_subtree(
+    entry: io::Result<File>, path: &Path, ids: (u32, u32), errors: &mut Vec<(PathBuf, io::Error)>,
+) {
+    let result = (|| {
+        let entry = entry?;
+        let metadata = entry.metadata()?;
+        if let Err(e) = chown_entry(&entry, &metadata, ids) {
+            errors.push((path.to_path_buf(), e));
+        }
+        if metadata.is_dir() {
+            let mut children = dirfd::DirEntries::open(&entry)?;
+            while let Some(name) = children.next()? {
+                let child = dirfd::open_at(&entry, &name, libc::O_PATH, 0);
+                chown_subtree(child, &path.join(name), ids, errors);
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        errors.push((path.to_path_buf(), e));
+    }
 }
 
 /// `${SUDO_USER:-$(id -un)}`.
