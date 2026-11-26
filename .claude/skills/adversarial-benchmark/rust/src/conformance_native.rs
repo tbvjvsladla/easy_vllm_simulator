@@ -19,6 +19,8 @@ use crate::guidellm::Failure;
 use crate::pyjson::{decode_file_text, loads_text};
 use crate::pystr::PyStr;
 use crate::pyvalue::{DumpError, PyDict, PyValue};
+use agent_runtime_support::json::python_default;
+use agent_runtime_support::serde_json::{json, Value};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -28,6 +30,7 @@ const CHILD_TIMEOUT_SECONDS: u64 = 120;
 
 /// How many characters of the child's standard error the failure message of `native_value` carries.
 const STDERR_TAIL_CHARACTERS: usize = 600;
+const REPORTING_REQUEST_ID: &str = "conformance";
 
 /// The stream decoding of `subprocess.run(..., text=True)`: strict UTF-8, universal newlines.
 struct TextRun {
@@ -141,12 +144,30 @@ pub fn native_value(
     arguments: &PyValue,
 ) -> Result<PyStr, Raised> {
     let mut row = PyDict::new();
-    row.set("id", PyValue::str("conformance"));
+    row.set("id", PyValue::str(REPORTING_REQUEST_ID));
     row.set("operation", operation.clone());
     row.set("arguments", arguments.clone());
     let request = PyValue::Dict(row)
         .dumps_ascii()
         .map_err(|error| dump_failure(&error))?;
+    reporting_value(context, &request)
+}
+
+/// The built-in report and certificate fixtures use only ASCII text and native JSON values.
+pub(crate) fn native_fixture_value(
+    context: &Context,
+    operation: &str,
+    arguments: &Value,
+) -> Result<PyStr, Raised> {
+    let request = json!({
+        "id": REPORTING_REQUEST_ID,
+        "operation": operation,
+        "arguments": arguments,
+    });
+    reporting_value(context, &python_default(&request))
+}
+
+fn reporting_value(context: &Context, request: &str) -> Result<PyStr, Raised> {
     let command = bash_command(
         context,
         "bench_reporting_api.sh",
@@ -169,7 +190,7 @@ pub fn native_value(
     let id = dict_get(&result, "id")?;
     let kind = dict_get(&result, "kind")?;
     let value = dict_get(&result, "value")?;
-    let is_answer = crate::conformance::equals_text(&id, "conformance")
+    let is_answer = crate::conformance::equals_text(&id, REPORTING_REQUEST_ID)
         && crate::conformance::equals_text(&kind, "value")
         && matches!(value, PyValue::Str(_));
     match value {

@@ -15,13 +15,14 @@ use crate::conformance::{
     read, read_file_bytes, read_optional_strict, subscript, Context, Raised, CERT_LITE_FIELDS,
     LITE_METRIC_KEYS,
 };
-use crate::conformance_native::{native_lite_certificate_gates, native_value, LiteMetrics};
+use crate::conformance_native::{native_fixture_value, native_lite_certificate_gates, LiteMetrics};
 use crate::dataset_prep::Console;
 use crate::pyjson::{decode_file_text, loads_text};
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::sweep_meta_deployed::{caller_binding, DeployedProducer, ProducerRun};
 use crate::verify_fixture::TemporaryDirectory;
+use agent_runtime_support::serde_json::json;
 
 /// The rows of the report: `(name, ok, detail)`, in check order.
 #[derive(Default)]
@@ -59,10 +60,6 @@ fn object<const N: usize>(items: [(&str, PyValue); N]) -> PyValue {
 
 fn empty_object() -> PyValue {
     PyValue::Dict(PyDict::new())
-}
-
-fn verdict_pass() -> PyValue {
-    object([("verdict", PyValue::str("PASS"))])
 }
 
 /// The texts the native output checks produced; empty until their step has run (a step that failed leaves the
@@ -320,39 +317,25 @@ fn native_output_checks(
     rendered: &mut Rendered,
 ) -> Result<(), Raised> {
     let gates_hold = native_lite_certificate_gates(context)?;
-    let sample = object([
-        ("meta", empty_object()),
-        ("levels", PyValue::List(Vec::new())),
-        (
-            "lite",
-            object([("table", PyValue::str("native-conformance-lite-table"))]),
-        ),
-    ]);
-    let mut call = object([
-        ("index", sample.clone()),
-        ("verdict", verdict_pass()),
-        ("roofline", PyValue::None),
-    ]);
-    let build_report = PyValue::str("render_report.build_md");
-    rendered.lite = native_value(context, &build_report, &call)?
+    let sample = json!({
+        "meta": {},
+        "levels": [],
+        "lite": {"table": "native-conformance-lite-table"},
+    });
+    let verdict = json!({"verdict": "PASS"});
+    let mut call = json!({"index": sample, "verdict": verdict, "roofline": null});
+    let build_report = "render_report.build_md";
+    rendered.lite = native_fixture_value(context, build_report, &call)?
         .to_utf8()
         .unwrap_or_default();
-    if let PyValue::Dict(map) = &mut call {
-        map.set(
-            "index",
-            object([
-                ("meta", empty_object()),
-                ("levels", PyValue::List(Vec::new())),
-            ]),
-        );
-    }
-    rendered.missing = native_value(context, &build_report, &call)?
+    call["index"] = json!({"meta": {}, "levels": []});
+    rendered.missing = native_fixture_value(context, build_report, &call)?
         .to_utf8()
         .unwrap_or_default();
-    let certificate_call = object([("index", sample), ("verdict", verdict_pass())]);
-    rendered.certificate = native_value(
+    let certificate_call = json!({"index": sample, "verdict": verdict});
+    rendered.certificate = native_fixture_value(
         context,
-        &PyValue::str("publish_benchmark_record.build_yaml"),
+        "publish_benchmark_record.build_yaml",
         &certificate_call,
     )?
     .to_utf8()
