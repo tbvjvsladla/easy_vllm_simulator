@@ -444,7 +444,7 @@ pub fn load_campaign_budgets(
     owner: &dyn CampaignOwner,
 ) -> Result<CampaignBudgets, Failure> {
     Ok(
-        match read_budget_declaration(campaign_id, repo_root, owner)? {
+        match read_budget_declaration(CampaignField::Wire(campaign_id), repo_root, owner)? {
             BudgetDeclaration::Absent(absence) => CampaignBudgets {
                 campaign: None,
                 budgets: None,
@@ -460,7 +460,7 @@ pub fn load_campaign_budgets(
 }
 
 pub(crate) fn read_budget_declaration(
-    campaign_id: &PyValue,
+    campaign_id: CampaignField<'_>,
     repo_root: &RepoRoot,
     owner: &dyn CampaignOwner,
 ) -> Result<BudgetDeclaration, Failure> {
@@ -471,8 +471,8 @@ pub(crate) fn read_budget_declaration(
             " — 선언을 읽지 못했다"
         )));
     };
-    let camp = if campaign_id.is_truthy() {
-        campaign_id.clone()
+    let camp = if campaign_id.truthy() {
+        campaign_id.to_wire()
     } else {
         session.active_campaign_id()?
     };
@@ -500,8 +500,7 @@ pub(crate) fn read_budget_declaration(
             " 인스턴스가 없다 — 반복 수를 물을 선언이 없다"
         )));
     }
-    let document = pyfs::load_json_or_none(&declaration)?
-        .map(CampaignRecord::from_wire)
+    let document = CampaignRecord::load_optional(&declaration)?
         .filter(|record| record.value().is_object())
         .ok_or_else(|| {
             repeat_axis_error(cat!(
@@ -555,6 +554,14 @@ impl Default for ResolveRequest {
     }
 }
 
+pub(crate) struct RepeatInputs<'a> {
+    pub argv_value: CampaignField<'a>,
+    pub argv_source: CampaignField<'a>,
+    pub campaign_id: CampaignField<'a>,
+    pub preset_default: CampaignField<'a>,
+    pub preset_source: CampaignField<'a>,
+}
+
 /// A repeat count and where it came from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedRepeats {
@@ -584,13 +591,27 @@ pub fn resolve_repeats(
     repo_root: &RepoRoot,
     owner: &dyn CampaignOwner,
 ) -> Result<ResolvedRepeats, Failure> {
-    if !matches!(request.argv_value.peel(), PyValue::None)
-        && !request.argv_value.display_text().strip().is_empty()
-    {
-        let count = parse_repeat_count(CampaignField::Wire(&request.argv_value), || {
-            PyStr::new("--repeats")
-        })?;
-        let suffix = if request.argv_source.is_truthy() {
+    resolve_repeat_inputs(
+        RepeatInputs {
+            argv_value: CampaignField::Wire(&request.argv_value),
+            argv_source: CampaignField::Wire(&request.argv_source),
+            campaign_id: CampaignField::Wire(&request.campaign_id),
+            preset_default: CampaignField::Wire(&request.preset_default),
+            preset_source: CampaignField::Wire(&request.preset_source),
+        },
+        repo_root,
+        owner,
+    )
+}
+
+pub(crate) fn resolve_repeat_inputs(
+    request: RepeatInputs<'_>,
+    repo_root: &RepoRoot,
+    owner: &dyn CampaignOwner,
+) -> Result<ResolvedRepeats, Failure> {
+    if !request.argv_value.is_null() && !request.argv_value.display_text().strip().is_empty() {
+        let count = parse_repeat_count(request.argv_value, || PyStr::new("--repeats"))?;
+        let suffix = if request.argv_source.truthy() {
             cat!(" · ", request.argv_source.display_text())
         } else {
             PyStr::default()
@@ -600,16 +621,14 @@ pub fn resolve_repeats(
             source: cat!("declared(argv --repeats", suffix, ")"),
         });
     }
-    if request.argv_source.is_truthy() {
+    if request.argv_source.truthy() {
         return Err(repeat_axis_error(cat!(
             "--repeats-source 는 --repeats 와 함께만 쓴다(값 없는 출처는 거짓 표시다)"
         )));
     }
 
     let defaulted = |why: PyStr| -> Result<ResolvedRepeats, Failure> {
-        if matches!(request.preset_default.peel(), PyValue::None)
-            || !request.preset_source.is_truthy()
-        {
+        if request.preset_default.is_null() || !request.preset_source.truthy() {
             return Err(repeat_axis_error(cat!(
                 "반복 수 선언이 없고(",
                 why,
@@ -617,7 +636,7 @@ pub fn resolve_repeats(
             )));
         }
         let preset = request.preset_source.display_text();
-        let count = parse_repeat_count(CampaignField::Wire(&request.preset_default), || {
+        let count = parse_repeat_count(request.preset_default, || {
             cat!("preset ", preset, " knobs.repeats.default")
         })?;
         let source = cat!(
@@ -632,7 +651,7 @@ pub fn resolve_repeats(
         Ok(ResolvedRepeats { count, source })
     };
 
-    let (campaign, budgets) = match read_budget_declaration(&request.campaign_id, repo_root, owner)?
+    let (campaign, budgets) = match read_budget_declaration(request.campaign_id, repo_root, owner)?
     {
         BudgetDeclaration::Absent(reason) => return defaulted(reason),
         BudgetDeclaration::Read { campaign, budgets } => (campaign, budgets),

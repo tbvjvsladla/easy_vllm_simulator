@@ -24,8 +24,8 @@ use crate::pystr::{is_python_space, PyStr};
 use crate::pyvalue::{DumpError, NonStringKey, Opaque, PyDict, PyValue, Typed};
 use crate::repeat_axis::REPEAT_KIND_WARM;
 use crate::repeat_owner::{
-    read_budget_declaration, resolve_repeats, BudgetDeclaration, CampaignOwner, RepoRoot,
-    ResolveRequest,
+    read_budget_declaration, resolve_repeat_inputs, BudgetDeclaration, CampaignOwner, RepeatInputs,
+    RepoRoot,
 };
 use crate::repeat_text::cat;
 use crate::report_support::{json_text, JsonText};
@@ -2360,16 +2360,17 @@ pub fn campaign_pins(
     repo_root: &RepoRoot,
     owner: &dyn CampaignOwner,
 ) -> Result<CampaignPins, Failure> {
-    let (campaign, budgets) = match read_budget_declaration(campaign_id, repo_root, owner)? {
-        BudgetDeclaration::Absent(note) => {
-            return Ok(CampaignPins {
-                campaign: None,
-                pins: PyDict::new(),
-                note,
-            })
-        }
-        BudgetDeclaration::Read { campaign, budgets } => (campaign, budgets),
-    };
+    let (campaign, budgets) =
+        match read_budget_declaration(JsonField::Wire(campaign_id), repo_root, owner)? {
+            BudgetDeclaration::Absent(note) => {
+                return Ok(CampaignPins {
+                    campaign: None,
+                    pins: PyDict::new(),
+                    note,
+                })
+            }
+            BudgetDeclaration::Read { campaign, budgets } => (campaign, budgets),
+        };
     let pins = match budgets.value().get("bench_pins") {
         None => PyDict::new(),
         Some(value) => match value.to_record().into_wire_object() {
@@ -2624,13 +2625,13 @@ impl<'a> ResolutionReads<'a> {
 
     fn repeats(
         &mut self,
-        request: &ResolveRequest,
+        request: RepeatInputs<'_>,
         root: &RepoRoot,
     ) -> Result<crate::repeat_owner::ResolvedRepeats, Failure> {
         if let Some(found) = &self.repeats {
             return Ok(found.clone());
         }
-        let found = resolve_repeats(request, root, self.owner)?;
+        let found = resolve_repeat_inputs(request, root, self.owner)?;
         self.repeats = Some(found.clone());
         Ok(found)
     }
@@ -2687,7 +2688,7 @@ fn resolve_object_or_empty<V: ResolveValue>(value: &V) -> Result<V, Failure> {
     }
 }
 
-pub(crate) trait ResolveValue: Clone {
+pub(crate) trait ResolveValue: Clone + ResolveInput {
     fn null() -> Self;
     fn boolean(value: bool) -> Self;
     fn int(value: i64) -> Self;
@@ -3282,14 +3283,15 @@ fn resolve_with<V: ResolveValue>(
             } else {
                 V::null()
             };
-            let request = ResolveRequest {
-                argv_value: repeats_value.to_legacy(),
-                argv_source: source_text.to_legacy(),
-                campaign_id: campaign_id.to_legacy(),
-                preset_default: required(spec, "default")?.to_legacy(),
-                preset_source: preset_name.to_legacy(),
+            let preset_default = required(spec, "default")?;
+            let request = RepeatInputs {
+                argv_value: repeats_value.as_json_field(),
+                argv_source: source_text.as_json_field(),
+                campaign_id: campaign_id.as_json_field(),
+                preset_default: preset_default.as_json_field(),
+                preset_source: preset_name.as_json_field(),
             };
-            let resolved = match reads.repeats(&request, repo_root) {
+            let resolved = match reads.repeats(request, repo_root) {
                 Ok(resolved) => resolved,
                 Err(failure) if failure.class == "RepeatAxisError" => {
                     return Err(preset_error(cat!("반복 수: ", failure.message)).into());
