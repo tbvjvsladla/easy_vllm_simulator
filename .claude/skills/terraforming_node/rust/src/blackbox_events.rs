@@ -57,7 +57,8 @@ fn strip_g(m: &Match, i: usize) -> OpenJson {
     text(py::strip(m.group(i).unwrap_or("")))
 }
 
-type Build = fn(&Match) -> Vec<(&'static str, OpenJson)>;
+type EventFields = Vec<(&'static str, OpenJson)>;
+type Build = fn(&Match) -> EventFields;
 
 fn parsers() -> &'static Vec<(Regex, Build)> {
     static P: OnceLock<Vec<(Regex, Build)>> = OnceLock::new();
@@ -253,30 +254,30 @@ fn re(pat: &'static str, cell: &'static OnceLock<Regex>) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pat))
 }
 
-/// `parse_message(msg)`: a journald MESSAGE body -> normalized event, or None.
-fn parse_message(msg: &str) -> Option<OpenJson> {
+/// Event fields recognized in a journald MESSAGE body.
+fn message_fields(msg: &str) -> Option<EventFields> {
     if msg.is_empty() {
         return None;
     }
     for (rx, build) in parsers() {
         if let Some(m) = rx.search(msg) {
-            return Some(OpenJson::object(build(&m)));
+            return Some(build(&m));
         }
     }
     static ACK: OnceLock<Regex> = OnceLock::new();
     static TP_ACK: OnceLock<Regex> = OnceLock::new();
     let stripped = py::strip(msg);
     if let Some(m) = re(r"^\[(?:mem|bb)-watchdog\]\s+([0-9a-f]{8,})\s*$", &ACK).match_(stripped) {
-        return Some(OpenJson::object(vec![
+        return Some(vec![
             ("kind", text("watchdog_kill_ack")),
             ("target", s_g(&m, 1)),
-        ]));
+        ]);
     }
     if let Some(m) = re(r"^\[tp-watchdog\]\s+([0-9a-f]{8,})\s*$", &TP_ACK).match_(stripped) {
-        return Some(OpenJson::object(vec![
+        return Some(vec![
             ("kind", text("thermal_kill_ack")),
             ("target", s_g(&m, 1)),
-        ]));
+        ]);
     }
     None
 }
@@ -312,8 +313,20 @@ fn iso_from_seconds(x: f64) -> Option<String> {
     Some(crate::pytime::DateTime::from_epoch(t as i64).iso_z())
 }
 
-fn int_value(value: JsonRef<'_>) -> Option<i64> {
-    value.integer_text().ok()?.parse().ok()
+fn int_value(value: JsonRef<'_>) -> Result<Option<i64>, Raised> {
+    match value {
+        JsonRef::Native(Value::Number(number)) if !number.is_f64() => return Ok(number.as_i64()),
+        JsonRef::Native(Value::Bool(value)) => return Ok(Some(i64::from(*value))),
+        // A signed i64 fits in 20 ASCII bytes. Longer or alternate spellings
+        // use the existing Unicode, whitespace, and digit-limit rules.
+        JsonRef::Native(Value::String(text)) if text.len() <= 20 => {
+            if let Ok(integer) = text.parse() {
+                return Ok(Some(integer));
+            }
+        }
+        _ => {}
+    }
+    Ok(value.integer_text()?.parse().ok())
 }
 
 /// Convert a journald time in microseconds, keeping historical string timestamps.
@@ -323,6 +336,8 @@ fn us_to_iso(value: Option<JsonRef<'_>>) -> OpenJson {
         return value.to_owned();
     }
     int_value(value)
+        .ok()
+        .flatten()
         .and_then(|us| iso_from_seconds(us as f64 / 1e6))
         .map_or_else(null, text)
 }
@@ -334,35 +349,39 @@ fn ts_from_record(record: JsonRef<'_>) -> Result<Option<String>, Raised> {
     else {
         return Ok(None);
     };
-    match us.integer_text() {
-        Ok(n) => Ok(n
-            .parse::<i64>()
-            .ok()
-            .and_then(|n| iso_from_seconds(n as f64 / 1e6))),
+    match int_value(us) {
+        Ok(n) => Ok(n.and_then(|n| iso_from_seconds(n as f64 / 1e6))),
         Err(e) if e.0.starts_with("TypeError:") => Err(e),
         Err(_) => Ok(None),
     }
 }
 
+fn decode_message_bytes<'a>(items: impl IntoIterator<Item = JsonRef<'a>>) -> String {
+    let bytes: Option<Vec<_>> = items
+        .into_iter()
+        .map(|item| match item {
+            JsonRef::Native(Value::Number(n)) => u8::try_from(n.as_u64()?).ok(),
+            JsonRef::Native(Value::Bool(b)) => Some(u8::from(*b)),
+            JsonRef::Historical(PyValue::Int(_) | PyValue::Bool(_)) => {
+                item.integer_text().ok()?.parse::<u8>().ok()
+            }
+            _ => None,
+        })
+        .collect();
+    bytes.map_or_else(String::new, |bytes| py::decode_replace(&bytes))
+}
+
 /// Normalize the journal message and add the shared event metadata.
 fn normalize(record: JsonRef<'_>, source: &str) -> Result<Option<OpenJson>, Raised> {
     let msg = match record.get("MESSAGE") {
-        Some(value) if value.type_name() == "list" => {
-            let bytes: Option<Vec<_>> = value
-                .items()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|item| {
-                    if matches!(item.type_name(), "int" | "bool") {
-                        int_value(item).and_then(|n| u8::try_from(n).ok())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            Cow::Owned(bytes.map_or_else(String::new, |bytes| py::decode_replace(&bytes)))
+        Some(JsonRef::Native(Value::Array(items))) => {
+            Cow::Owned(decode_message_bytes(items.iter().map(JsonRef::Native)))
         }
-        Some(value) if value.type_name() == "str" => value.text().unwrap_or_default(),
+        Some(JsonRef::Historical(PyValue::List(items))) => Cow::Owned(decode_message_bytes(
+            items.iter().map(|item| JsonRef::Historical(item.peel())),
+        )),
+        Some(JsonRef::Native(Value::String(message))) => Cow::Borrowed(message.as_str()),
+        Some(value @ JsonRef::Historical(PyValue::Str(_))) => value.text().unwrap_or_default(),
         Some(value) if value.truthy() => {
             return Err(Raised::new(
                 "TypeError",
@@ -374,15 +393,15 @@ fn normalize(record: JsonRef<'_>, source: &str) -> Result<Option<OpenJson>, Rais
         }
         _ => Cow::Borrowed(""),
     };
-    let Some(mut event) = parse_message(&msg) else {
+    let Some(mut fields) = message_fields(&msg) else {
         return Ok(None);
     };
-    event.set("ts", ts_from_record(record)?.map_or_else(null, text));
-    event.set("source", text(source));
+    fields.push(("ts", ts_from_record(record)?.map_or_else(null, text)));
+    fields.push(("source", text(source)));
     if let Some(boot) = record.get("_BOOT_ID").filter(|value| value.truthy()) {
-        event.set("boot_id", boot.to_owned());
+        fields.push(("boot_id", boot.to_owned()));
     }
-    Ok(Some(event))
+    Ok(Some(OpenJson::object(fields)))
 }
 
 struct Boot {
@@ -682,13 +701,14 @@ fn boot(id: &str, cur: bool, first: PyValue, last: PyValue, tail: &[&str]) -> Bo
 fn self_test() -> i32 {
     let mut checks: Vec<(String, bool)> = vec![];
     let mut c = |n: &str, b: bool| checks.push((n.to_string(), b));
+    let parse_message = |message: &str| message_fields(message).map(OpenJson::object);
     let gs = |e: &Option<OpenJson>, k: &str| -> Option<String> {
         e.as_ref()?.as_ref().get(k)?.text().map(Cow::into_owned)
     };
     let gi = |e: &Option<OpenJson>, k: &str| -> Option<i64> {
         let value = e.as_ref()?.as_ref().get(k)?;
         (value.type_name() == "int")
-            .then(|| int_value(value))
+            .then(|| int_value(value).ok().flatten())
             .flatten()
     };
     let kind_of = |m: &str| gs(&parse_message(m), "kind");
