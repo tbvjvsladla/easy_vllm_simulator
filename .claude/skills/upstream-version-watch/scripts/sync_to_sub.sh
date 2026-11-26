@@ -56,6 +56,7 @@ usage() {
   --overlay-only  update an existing sub's rendered agent environment without buildkit,
                source-port or runtime-patch delivery; topology/authorization guards still apply
   --provision  allow missing remote work directory creation with --apply
+  --c22-b      install the c22 B Codex profile for the approved A2A sub
   --hint-write-scopes  explicit observed/approved single-sub hint scope JSON for the renderer;
                relative paths use the caller's original CWD; never inferred from the main HOME
   --retire-residue  retire main-only residue the canonical render does NOT deliver for this
@@ -75,7 +76,7 @@ EOF
 ORIGINAL_CWD="$(pwd)"
 GATE_MODE=""; HAVE_MODE=0
 MANIFEST_ARG=""; HAVE_MANIFEST=0
-MODE="dryrun"; PROVISION=0; BRANCH="multi"; OVERLAY_ONLY=0
+MODE="dryrun"; PROVISION=0; BRANCH="multi"; OVERLAY_ONLY=0; C22_B=0
 HINT_WRITE_SCOPES=""
 # 토폴로지-aware 은퇴(2026-09-11). **기본 미집행** — 잔재 삭제는 배달의 부수효과가 아니라
 #   사람이 숫자로 승인하는 별도 행위다(D5: 안내문이 분류를 잘못 말하면 가드가 있어도 사고가 난다).
@@ -92,6 +93,7 @@ while [ $# -gt 0 ]; do
         --apply) MODE="apply"; shift ;;
         --overlay-only) OVERLAY_ONLY=1; shift ;;
         --provision) PROVISION=1; shift ;;
+        --c22-b) C22_B=1; shift ;;
         --hint-write-scopes)
             [ $# -ge 2 ] || { echo "[sync] FAIL: --hint-write-scopes requires a path" >&2; exit 2; }
             [ -n "$2" ] || { echo "[sync] FAIL: empty hint scope path" >&2; exit 2; }
@@ -405,6 +407,14 @@ if [ -z "${SUB_HOST:-}" ]; then
     exit 4
 fi
 DEST="${SUB_WORK_DIR}/"
+if [ "$C22_B" = "1" ]; then
+    expected_host="$(_resolve_sub_host_from_manifest "$BRANCH" || true)"
+    expected_work_dir="$(_resolve_sub_work_dir_from_manifest "$BRANCH" || true)"
+    if [ "$SUB_HOST" != "$expected_host" ] || [ "$SUB_WORK_DIR" != "$expected_work_dir" ]; then
+        echo "[sync] STOP(C22_SUB_DESTINATION): the c22 profile requires the declared sub host and work directory" >&2
+        exit 4
+    fi
+fi
 
 # An approved propagation scope is exact, not an ambient permission.  Caller overrides are
 # allowed only when they repeat the registered destination verbatim; neither host nor work_dir
@@ -426,6 +436,7 @@ if [ -n "$RESOLVED_MANIFEST" ]; then
         [ -z "$CALLER_SUB_HOST" ] || [ "$CALLER_SUB_HOST" = "$PA_SSH_HOST" ] || { echo "[sync] STOP(PROPAGATION_SCOPE_HOST_OVERRIDE): SUB_HOST does not match approved ssh_host" >&2; exit 4; }
         [ -z "$CALLER_SUB_WORK_DIR" ] || [ "$CALLER_SUB_WORK_DIR" = "$PA_WORK_DIR" ] || { echo "[sync] STOP(PROPAGATION_SCOPE_WORK_DIR_OVERRIDE): SUB_WORK_DIR does not match approved work_dir" >&2; exit 4; }
         [ "$PROVISION" = "0" ] || { echo "[sync] STOP(PROPAGATION_SCOPE_PROVISION): established propagation cannot provision" >&2; exit 5; }
+        [ "$C22_B" = "0" ] || { echo "[sync] STOP(C22_SUB_APPROVAL): c22 profile installation requires explicit delivery approval" >&2; exit 5; }
         [ "$RETIRE_RESIDUE" = "0" ] || { echo "[sync] STOP(PROPAGATION_SCOPE_RETIRE): established propagation cannot retire residue" >&2; exit 5; }
         PROPAGATION_SCOPE=1
         echo "[sync] propagation authorization: approved node=$PA_NODE_ID topology=$PA_TOPOLOGY planes=$PA_PLANES (same-scope non-destructive only)" >&2
@@ -999,9 +1010,12 @@ render_topology() {
     _tracked_list="$(mktemp)"
     git -C "$REPO_ROOT" ls-files -z > "$_tracked_list" || {
         rm -f "$_tracked_list"; echo "[sync] FAIL: tracked 목록 생성 실패 — 런타임블럭 배달 중단" >&2; return 9; }
-    local hint_scope_args=()
+    local role_args=()
     if [ -n "$HINT_WRITE_SCOPES" ]; then
-        hint_scope_args=(--hint-write-scopes "$HINT_WRITE_SCOPES")
+        role_args+=(--hint-write-scopes "$HINT_WRITE_SCOPES")
+    fi
+    if [ "$C22_B" = "1" ]; then
+        role_args+=(--c22-b)
     fi
     # 소스-온리 스냅샷은 의도적으로 빌드 산출물(무시되는 ELF·cargo 캐시)을 담지 않는다 — 복사도 빌드도 하지 않는다. 그런데 스테이징된
     #   (옛 render_sub_env.py 는 manifest_contract.py(얇은 import 어댑터)를 import 했고 — Rust render_sub_env 는 계약 리더를 in-process 로 든다 · 바인딩은 무해하게 남는다 — 그 어댑터는 **자기 트리의**
@@ -1018,7 +1032,7 @@ render_topology() {
         mc_root="$(CDPATH='' cd "$CANONICAL_SRC" && pwd)" || { rm -f "$_tracked_list"; return 9; }
         mc_env=("MANIFEST_CONTRACT_BIN=$mc_root/.claude/skills/adversarial-benchmark/rust/target/release/manifest_contract")
     fi
-    env "${mc_env[@]}" bash "$RENDER" --topology "$1" --tracked-list "$_tracked_list" "${hint_scope_args[@]}" >/dev/null || {
+    env "${mc_env[@]}" bash "$RENDER" --topology "$1" --tracked-list "$_tracked_list" "${role_args[@]}" >/dev/null || {
         rm -f "$_tracked_list"; return 9; }
     rm -f "$_tracked_list"
     if [ "$1" != "multi" ] && [ -d "$output_dir/envs" ] \
@@ -2189,6 +2203,20 @@ case "$_hg_rc" in
     *) echo "[sync] STOP(F6): 서브 .git 존재 여부 판독 불가(rc=$_hg_rc) — 모르는 상태에서 B0 를 발동하지 않는다." >&2
        echo "       확인: ssh_run '$SUB_HOST' \"ls -d '$SUB_WORK_DIR/.git'\"" >&2; exit 3 ;;
 esac
+if [ "$HAS_GIT" = "1" ] && [ "$C22_B" = "0" ]; then
+    c22_state="$(sub_run 'if [ ! -e .codex/config.toml ] && [ ! -L .codex/config.toml ]; then
+        printf absent
+    elif [ -f .codex/config.toml ] && [ -r .codex/config.toml ]; then
+        grep -Eq "^\[permissions\.c22-b-sub\." .codex/config.toml
+        case $? in 0) printf installed ;; 1) printf absent ;; *) exit 3 ;; esac
+    else
+        exit 3
+    fi')" || { echo "[sync] STOP(C22_SUB_CONFIG_UNREADABLE): the existing Codex profile could not be checked" >&2; exit 3; }
+    if [ "$c22_state" != "absent" ]; then
+        echo "[sync] STOP(C22_SUB_CONFIG_REPLACEMENT): an installed c22 profile requires explicit --c22-b delivery" >&2
+        exit 5
+    fi
+fi
 if [ "$OVERLAY_ONLY" = "1" ] && [ "$HAS_GIT" = "0" ]; then
     echo "[sync] STOP(OVERLAY_ONLY_B0): --overlay-only requires an existing sub git; use the normal bootstrap path for a new sub." >&2
     exit 5

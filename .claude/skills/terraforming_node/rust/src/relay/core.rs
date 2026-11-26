@@ -1605,7 +1605,7 @@ pub fn owned_artifact(repo_root: &str, relative: &str) -> Res<PathBuf> {
 /// `permission_binding(request)`.
 pub fn permission_binding(request: &V) -> V {
     let mut d = obj(vec![("provider", g(request, "provider").clone()), ("target", g(request, "target").clone())]);
-    for k in ["sandbox_mode", "permission_profile"] {
+    for k in ["sandbox_mode", "permission_profile", "permission_policy_sha256"] {
         if has(request, k) {
             set(&mut d, k, g(request, k).clone());
         }

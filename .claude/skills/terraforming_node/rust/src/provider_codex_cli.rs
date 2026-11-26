@@ -10,16 +10,25 @@
 
 use crate::agent_control::process::{returncode, spawn, OsErr};
 use crate::agent_control::pyhelp::{
-    b64decode_strict, b64encode, dict, dumps_ascii, dumps_ascii_tight, dumps_sorted_tight_unicode, dumps_unicode, get,
-    get_text, int, py_eq, s, set, sha256_hex, shlex_quote, str_of,
+    as_int, b64decode_strict, b64encode, dict, dumps_ascii, dumps_ascii_tight, dumps_sorted_tight_unicode, dumps_unicode, get,
+    get_text, int, py_eq, s, set, sha256_hex, shlex_quote, str_of, without,
 };
 use agent_runtime_support::pyjson;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
-use std::io::Read;
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+mod c22_remote;
+#[path = "c22_capture_result.rs"]
+mod c22_capture_result;
+
+const C22_STDOUT_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 pub const PROVIDER_NAME: &str = "codex_cli";
 pub const BACKEND_DEFAULT_MODEL: &[(&str, &str)] = &[("openai", "gpt-6.1-sol")];
@@ -39,7 +48,7 @@ pub fn supports() -> PyValue {
         ("structured_output", s("jsonl")),
         ("capabilities_mode", s("intent_only")),
         ("sandbox_modes", l(&["read-only", "workspace-write"])),
-        ("permission_profiles", l(&[":danger-full-access"])),
+        ("permission_profiles", l(&[":danger-full-access", crate::c22_permissions::MAIN, crate::c22_permissions::SUB])),
         ("permission_profile_verification", s("deployment_and_native_work_canary_required")),
         ("cancellation", s("local_process_group_and_remote_deadline")),
         ("workspace_exclusion", s("nonblocking_flock_in_output")),
@@ -58,6 +67,12 @@ fn text_of(v: Option<&PyValue>) -> String {
 pub fn locked_argv(inner: &[String], work_dir: &str) -> Vec<String> {
     let marker = r#"{"type":"adapter.lock_acquired"}"#;
     let script = format!("printf '%s\\n' {}; exec \"$@\"", shlex_quote(marker));
+    let mut worker = vec!["bash".into(), "-c".into(), script, "a2a-worker".into()];
+    worker.extend_from_slice(inner);
+    locked_transport(work_dir, &worker)
+}
+
+fn locked_transport(work_dir: &str, payload: &[String]) -> Vec<String> {
     let lock = if work_dir.ends_with('/') {
         format!("{work_dir}output/.a2a-worker.lock")
     } else {
@@ -66,13 +81,16 @@ pub fn locked_argv(inner: &[String], work_dir: &str) -> Vec<String> {
     let mut v: Vec<String> = ["flock", "--nonblock", "--conflict-exit-code"].iter().map(|x| x.to_string()).collect();
     v.push(LOCK_CONFLICT_EXIT.to_string());
     v.push(lock);
-    v.extend(["bash".to_string(), "-c".into(), script, "a2a-worker".into()]);
-    v.extend(inner.iter().cloned());
+    v.extend_from_slice(payload);
     v
 }
 
 /// `_inner_argv(request)`.
 pub fn inner_argv(request: &PyValue) -> Vec<String> {
+    inner_argv_with_output(request, None)
+}
+
+fn inner_argv_with_output(request: &PyValue, last_message: Option<&Path>) -> Vec<String> {
     let target = get(request, "target").cloned().unwrap_or(PyValue::None);
     let mut argv: Vec<String> = vec!["codex".into(), "exec".into(), "--cd".into(), text_of(get(&target, "work_dir"))];
     let resume = get(request, "resume_session_id").filter(|r| r.is_truthy()).map(str_of);
@@ -98,6 +116,9 @@ pub fn inner_argv(request: &PyValue) -> Vec<String> {
     } else {
         argv.push("--sandbox".into());
         argv.push(text_of(get(request, "sandbox_mode")));
+    }
+    if let Some(path) = last_message {
+        argv.extend(["-o".into(), path.to_str().expect("validated UTF-8 workspace").into()]);
     }
     argv.push("--".into());
     if let Some(r) = resume {
@@ -194,11 +215,15 @@ pub fn build_argv_with(request: &PyValue, inner: &[String]) -> Vec<String> {
         shlex_quote(marker),
         tokens.iter().map(|t| shlex_quote(t)).collect::<Vec<_>>().join(" ")
     );
+    ssh_argv(&target, &script)
+}
+
+fn ssh_argv(target: &PyValue, script: &str) -> Vec<String> {
     let mut v: Vec<String> = vec!["ssh".into()];
     v.extend(SSH_HARDENING.iter().map(|x| x.to_string()));
     v.push("--".into());
-    v.push(format!("{}@{}", text_of(get(&target, "ssh_user")), text_of(get(&target, "host"))));
-    v.push(format!("bash -lc {}", shlex_quote(&script)));
+    v.push(format!("{}@{}", text_of(get(target, "ssh_user")), text_of(get(target, "host"))));
+    v.push(format!("bash -lc {}", shlex_quote(script)));
     v
 }
 
@@ -260,6 +285,67 @@ fn type_text(v: &PyValue) -> String {
     get_text(v, "type").unwrap_or_default()
 }
 
+fn last_message_matches(text: &str, output: &str) -> bool {
+    text == output || text.strip_suffix('\n') == Some(output)
+}
+
+fn c22_artifact(request: &PyValue, session: &str, path: &str, text: &str) -> PyValue {
+    dict(vec![
+        ("dispatch_id", get(request, "dispatch_id").cloned().unwrap_or(PyValue::None)),
+        ("request_digest", s(&request_digest(request))),
+        ("policy_sha256", get(request, "permission_policy_sha256").cloned().unwrap_or(PyValue::None)),
+        ("session_id", s(session)),
+        ("path", s(path)),
+        ("size_bytes", int(text.len() as i64)),
+        ("text", s(text)),
+    ])
+}
+
+pub(super) fn valid_c22_artifact(result: &PyValue, request: &PyValue) -> bool {
+    let artifact = get(result, "cli_last_message");
+    let live_capture = get(result, "cli_live_capture");
+    if get_text(request, "permission_profile").as_deref() != Some(crate::c22_permissions::SUB)
+        || !is_field(result, "status", "completed")
+    {
+        return artifact.is_none() && live_capture.is_none();
+    }
+    let Some(artifact) = artifact else { return false };
+    let (Some(text), Some(path), Some(session), Some(output)) = (
+        get_text(artifact, "text"), get_text(artifact, "path"), get_text(result, "session_id"), get_text(result, "output"),
+    ) else { return false };
+    !session.trim().is_empty() && !output.trim().is_empty()
+        && get_text(result, "cli_native_stdout").is_some_and(|text| !text.is_empty() && text.len() <= C22_STDOUT_MAX_BYTES)
+        && get_text(request, "resume_session_id").is_none_or(|id| id == session)
+        && text.len() <= crate::c22_permissions::MAX_LAST_MESSAGE_BYTES
+        && valid_c22_output_path(request, &path)
+        && last_message_matches(&text, &output)
+        && py_eq(artifact, &c22_artifact(request, &session, &path, &text))
+        && match (c22_capture_result::requested(request), live_capture) {
+            (false, None) => true,
+            (true, Some(capture)) => matches!(get(result, "raw_events"), Some(PyValue::List(events))
+                if c22_capture_result::valid(capture, request, &session, &path, events))
+                && matches!(get(result, "execution_started"), Some(PyValue::Bool(true)))
+                && as_int(get(result, "raw_exit_code")) == Some(0),
+            _ => false,
+        }
+}
+
+fn valid_c22_output_path(request: &PyValue, path: &str) -> bool {
+    let Some(workspace) = get(request, "target").and_then(|target| get_text(target, "work_dir")) else {
+        return false;
+    };
+    let Some(dispatch) = get_text(request, "dispatch_id") else { return false };
+    let Some(nonce) = dispatch.get(..12).filter(|_| dispatch.len() == 32
+        && dispatch.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) else {
+        return false;
+    };
+    path == format!("{workspace}/output/.c22-last-message-{nonce}/final.txt")
+}
+
+fn is_field(v: &PyValue, key: &str, want: &str) -> bool {
+    matches!(get(v, key), Some(PyValue::Str(x)) if x.equals(want))
+}
+
 /// `parse_output(request, stdout, stderr, returncode, timed_out=, cancelled=, cancellation_signal=)`.
 pub fn parse_output(request: &PyValue, stdout: &str, stderr: &str, rc: i32, timed_out: bool, cancelled: bool,
                     cancellation_signal: Option<i32>) -> PyValue {
@@ -269,15 +355,30 @@ pub fn parse_output(request: &PyValue, stdout: &str, stderr: &str, rc: i32, time
     let mut framed = false;
     let mut terminal_count = 0;
     let mut terminal_seen = false;
+    let mut zero_exit_verified = false;
     let mut child_count = 0;
     let framing = dict(vec![("type", s("adapter.framing_started")), ("request_digest", s(&digest))]);
+    let c22 = get_text(request, "permission_profile").as_deref().is_some_and(crate::c22_permissions::selected);
+    let c22_sub = is_field(request, "permission_profile", crate::c22_permissions::SUB);
+    let live_requested = c22_capture_result::requested(request);
+    let mut policy_verified = false;
+    let mut policy_blocked = None;
+    let mut artifact_seen = false;
+    let mut artifact_text = None;
+    let mut live_seen = false;
+    let mut live_capture = None;
+    let mut native_stdout = String::new();
     for line in crate::py::splitlines(stdout) {
         if crate::py::strip(&line).is_empty() {
             continue;
         }
-        let obj = match pyjson::loads(&line) {
-            Ok(o) => o,
-            Err(_) => {
+        let obj = match if live_requested {
+            pyjson::loads_text_unique(&PyStr::new(&line)).ok()
+        } else {
+            pyjson::loads(&line).ok()
+        } {
+            Some(o) => o,
+            None => {
                 malformed = true;
                 continue;
             }
@@ -286,8 +387,68 @@ pub fn parse_output(request: &PyValue, stdout: &str, stderr: &str, rc: i32, time
             malformed = true;
             continue;
         }
+        if c22_sub && policy_blocked.is_some() {
+            malformed = true;
+            continue;
+        }
+        if c22_sub && is_type(&obj, c22_remote::BLOCKED) {
+            let stage = get_text(&obj, "stage").unwrap_or_default();
+            let want = dict(vec![("type", s(c22_remote::BLOCKED)), ("request_digest", s(&digest)), ("stage", s(&stage))]);
+            if !policy_verified && !framed && events.is_empty() && rc == c22_remote::BLOCKED_EXIT
+                && c22_remote::BLOCK_REASONS.contains(&stage.as_str()) && py_eq(&obj, &want)
+            {
+                policy_blocked = Some(stage);
+            } else {
+                malformed = true;
+            }
+            continue;
+        }
+        if c22_sub && is_type(&obj, c22_remote::VERIFIED) {
+            let want = dict(vec![("type", s(c22_remote::VERIFIED)), ("request_digest", s(&digest))]);
+            if !policy_verified && !framed && events.is_empty() && py_eq(&obj, &want) {
+                policy_verified = true;
+            } else {
+                malformed = true;
+            }
+            continue;
+        }
+        if c22 && is_type(&obj, c22_remote::ARTIFACT) {
+            let limit = crate::c22_permissions::MAX_LAST_MESSAGE_BYTES;
+            artifact_text = (|| {
+                if !c22_sub || !policy_verified || !framed || !terminal_seen || artifact_seen || rc != 0 {
+                    return None;
+                }
+                let PyValue::Dict(fields) = obj.peel() else { return None };
+                let PyValue::Str(data) = get(&obj, "data")? else { return None };
+                let PyValue::Str(path_data) = get(&obj, "path_b64")? else { return None };
+                if fields.len() != 4 || !is_field(&obj, "request_digest", &digest) || data.len() > limit.div_ceil(3) * 4
+                    || path_data.len() > 8192
+                {
+                    return None;
+                }
+                let raw = b64decode_strict(data)?;
+                if raw.len() > limit { return None; }
+                let path = String::from_utf8(b64decode_strict(path_data)?).ok()?;
+                if !valid_c22_output_path(request, &path) { return None; }
+                Some((path, String::from_utf8(raw).ok()?))
+            })();
+            artifact_seen = true;
+            malformed |= artifact_text.is_none();
+            continue;
+        }
+        if live_requested && is_type(&obj, c22_capture_result::FRAME) {
+            live_capture = if c22_sub && policy_verified && framed && zero_exit_verified
+                && artifact_text.is_some() && !live_seen && !malformed
+            {
+                c22_capture_result::decode(&obj, request, &digest)
+            } else {
+                None
+            };
+            live_seen = true;
+            continue;
+        }
         if is_type(&obj, "adapter.framing_started") {
-            if framed || !events.is_empty() || !py_eq(&obj, &framing) {
+            if framed || !events.is_empty() || !py_eq(&obj, &framing) || (c22_sub && !policy_verified) {
                 malformed = true;
             } else {
                 framed = true;
@@ -298,28 +459,39 @@ pub fn parse_output(request: &PyValue, stdout: &str, stderr: &str, rc: i32, time
             if terminal_seen {
                 malformed = true;
             }
-            let decoded: Option<PyValue> = (|| {
+            let decoded: Option<(PyValue, String)> = (|| {
                 let PyValue::Dict(d) = obj.peel() else { return None };
                 if d.len() != 2 || !d.contains_key("type") || !d.contains_key("data") {
                     return None;
                 }
                 let PyValue::Str(data) = get(&obj, "data")? else { return None };
-                let raw = b64decode_strict(data)?;
-                let text = std::str::from_utf8(&raw).ok()?;
-                let child = pyjson::loads(text).ok()?;
+                let text = String::from_utf8(b64decode_strict(data)?).ok()?;
+                let child = if live_requested {
+                    pyjson::loads_text_unique(&PyStr::new(&text)).ok()?
+                } else {
+                    pyjson::loads(&text).ok()?
+                };
                 if !matches!(child.peel(), PyValue::Dict(_)) || !matches!(get(&child, "type"), Some(PyValue::Str(_))) {
                     return None;
                 }
-                Some(child)
+                Some((child, text))
             })();
             match decoded {
-                Some(child) => {
+                Some((child, text)) => {
                     let lock = dict(vec![("type", s("adapter.lock_acquired"))]);
                     if type_text(&child).starts_with("adapter.") && !(child_count == 0 && py_eq(&child, &lock)) {
                         events.push(dict(vec![("type", s("adapter.quarantined_child")),
                                               ("data", get(&obj, "data").cloned().unwrap_or(PyValue::None))]));
                         malformed = true;
                     } else {
+                        if c22_sub && !py_eq(&child, &lock) {
+                            if text.len() >= C22_STDOUT_MAX_BYTES - native_stdout.len() {
+                                malformed = true;
+                            } else {
+                                native_stdout.push_str(&text);
+                                native_stdout.push('\n');
+                            }
+                        }
                         events.push(child);
                     }
                     child_count += 1;
@@ -348,13 +520,21 @@ pub fn parse_output(request: &PyValue, stdout: &str, stderr: &str, rc: i32, time
                                      ("exit_code", int(rc.into()))]);
                 if !py_eq(&obj, &want) {
                     malformed = true;
+                } else if rc == 0 && as_int(get(&obj, "exit_code")) == Some(0) {
+                    zero_exit_verified = true;
                 }
             }
+        } else if c22_sub {
+            malformed = true;
+            continue;
         }
         events.push(obj);
     }
     if framed && terminal_count != 1 {
         malformed = true;
+    }
+    if let Some(stage) = policy_blocked.filter(|_| !malformed && !timed_out && !cancelled) {
+        return c22_blocked(request, &format!("remote verification failed at {stage}"));
     }
     let (mut session, mut usage, mut message): (Option<String>, PyValue, Option<String>) = (None, PyValue::None, None);
     let (mut started, mut completed, mut failed, mut denial, mut runner_missing) = (false, false, false, false, false);
@@ -548,9 +728,12 @@ pub fn parse_output(request: &PyValue, stdout: &str, stderr: &str, rc: i32, time
     }
     if malformed || protocol_bad {
         sig(&mut evidence, if malformed { "malformed_jsonl" } else { "invalid_event_sequence" });
-        return result(request, common(R { status: Some("malformed_output"), exit_code: Some(5),
-                                          reasons: vec![if malformed { "MALFORMED_JSON" } else { "PROVIDER_RESULT_INVALID" }],
-                                          evidence, ..base() }));
+        let mut failure = result(request, common(R { status: Some("malformed_output"), exit_code: Some(5),
+            reasons: vec![if malformed { "MALFORMED_JSON" } else { "PROVIDER_RESULT_INVALID" }], evidence, ..base() }));
+        if live_requested && !native_stdout.is_empty() {
+            set(&mut failure, "cli_native_stdout", s(&native_stdout));
+        }
+        return failure;
     }
     if rc != 0 {
         sig(&mut evidence, if transport == "ssh" && rc == 255 { "ssh_transport" } else { "process_failure" });
@@ -569,8 +752,40 @@ pub fn parse_output(request: &PyValue, stdout: &str, stderr: &str, rc: i32, time
                                               reasons: vec!["PROVIDER_RESULT_INVALID"], evidence, ..base() }));
         }
     }
-    result(request, common(R { status: Some("completed"), exit_code: Some(0), output: message,
-                               budget_outcome: Some("within_budget"), ..base() }))
+    let mut artifact = None;
+    let mut verified_capture = None;
+    if c22_sub {
+        match (artifact_text, &session, &message) {
+            (Some((path, text)), Some(session), Some(output)) if lock_acquired && last_message_matches(&text, output) => {
+                artifact = Some(c22_artifact(request, session, &path, &text));
+                verified_capture = live_capture.filter(|capture| c22_capture_result::valid(capture, request, session, &path, &events));
+            }
+            _ => {
+                sig(&mut evidence, "cli_last_message_unverified");
+                return result(request, common(R { status: Some("malformed_output"), exit_code: Some(5),
+                                                  reasons: vec!["PROVIDER_RESULT_INVALID"], evidence, ..base() }));
+            }
+        }
+    }
+    if live_requested && verified_capture.is_none() {
+        sig(&mut evidence, "cli_live_capture_unverified");
+        let mut failure = result(request, common(R { status: Some("malformed_output"), exit_code: Some(5),
+            reasons: vec!["PROVIDER_RESULT_INVALID"], evidence, ..base() }));
+        if !native_stdout.is_empty() {
+            set(&mut failure, "cli_native_stdout", s(&native_stdout));
+        }
+        return failure;
+    }
+    let mut completed = result(request, common(R { status: Some("completed"), exit_code: Some(0), output: message,
+                                                   budget_outcome: Some("within_budget"), ..base() }));
+    if let Some(artifact) = artifact {
+        set(&mut completed, "cli_last_message", artifact);
+        set(&mut completed, "cli_native_stdout", s(&native_stdout));
+    }
+    if let Some(capture) = verified_capture {
+        set(&mut completed, "cli_live_capture", capture);
+    }
+    completed
 }
 
 use libc::{SIGINT, SIGKILL, SIGTERM};
@@ -706,18 +921,120 @@ fn launch_failure(request: &PyValue, e: &OsErr, local: bool, cwd: Option<&str>) 
     })
 }
 
+fn c22_blocked(request: &PyValue, detail: &str) -> PyValue {
+    result(request, R {
+        reasons: vec!["NONZERO_EXIT"],
+        execution_started: PyValue::Bool(false),
+        evidence: dict(vec![
+            ("signal", s("c22_provisioning_blocked")),
+            ("rotate", PyValue::Bool(false)),
+            ("detail", s(detail)),
+        ]),
+        ..base()
+    })
+}
+
+/// The CLI owns one file in a private attempt directory outside the profile's write roots.
+struct LastMessage(PathBuf);
+
+impl LastMessage {
+    fn new(output_dir: &Path) -> io::Result<Self> {
+        if output_dir.canonicalize()? != output_dir {
+            return Err(io::Error::other("c22 output directory must be canonical"));
+        }
+        let mut nonce = [0u8; 16];
+        File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+        let nonce: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let dir = output_dir.join(format!(".c22-last-message-{nonce}"));
+        DirBuilder::new().mode(0o700).create(&dir)?;
+        Ok(Self(dir))
+    }
+
+    fn path(&self) -> PathBuf {
+        self.0.join("final.txt")
+    }
+
+    fn read(&self) -> io::Result<String> {
+        const MAX_BYTES: u64 = crate::c22_permissions::MAX_LAST_MESSAGE_BYTES as u64;
+        let file = OpenOptions::new().read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(self.path())?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(io::Error::other("c22 last message is not a private regular file"));
+        }
+        let mut text = String::new();
+        file.take(MAX_BYTES + 1).read_to_string(&mut text)?;
+        if text.len() as u64 > MAX_BYTES {
+            return Err(io::Error::other("c22 last message exceeds the evidence size limit"));
+        }
+        Ok(text)
+    }
+
+    fn record(&self, request: &PyValue, result: &mut PyValue, profile: &str) {
+        if get_text(result, "status").as_deref() != Some("completed") {
+            return;
+        }
+        let mut record = || -> io::Result<()> {
+            let text = self.read()?;
+            let message = get_text(result, "output").unwrap_or_default();
+            if !last_message_matches(&text, &message) {
+                return Err(io::Error::other("c22 last message differs from the native JSONL final message"));
+            }
+            let session = get(result, "session_id").cloned().unwrap_or(PyValue::None);
+            if let PyValue::Dict(fields) = result {
+                if let Some(PyValue::List(events)) = fields.get_mut("raw_events") {
+                    events.push(dict(vec![
+                        ("type", s("adapter.cli_last_message")),
+                        ("request_digest", s(&request_digest(request))),
+                        ("session_id", session),
+                        ("permission_profile", s(profile)),
+                        ("path", s(self.path().to_str().expect("validated UTF-8 workspace"))),
+                        ("sha256", s(&sha256_hex(text.as_bytes()))),
+                        ("text", s(&text)),
+                    ]));
+                    return Ok(());
+                }
+            }
+            Err(io::Error::other("c22 result lacks the native evidence stream"))
+        };
+        if let Err(error) = record() {
+            set(result, "status", s("malformed_output"));
+            set(result, "exit_code", int(5));
+            set(result, "reason_codes", PyValue::List(vec![s("PROVIDER_RESULT_INVALID")]));
+            set(result, "output", PyValue::None);
+            set(result, "budget_outcome", PyValue::None);
+            set(result, "failure_evidence", dict(vec![
+                ("signal", s("cli_last_message_unverified")),
+                ("rotate", PyValue::Bool(false)),
+                ("detail", s(&error.to_string())),
+            ]));
+        }
+    }
+}
+
+impl Drop for LastMessage {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// `invoke(request)` with replaceable knobs.
 pub fn invoke_with(request: &PyValue, cfg: &Config) -> PyValue {
-    let inner = match cfg.inner {
-        Some(f) => f(request),
-        None => inner_argv(request),
-    };
-    let argv = build_argv_with(request, &inner);
     let target = get(request, "target").cloned().unwrap_or(PyValue::None);
     let local = text_of(get(&target, "transport")) == "local";
     let cwd = if local { Some(text_of(get(&target, "work_dir"))) } else { None };
+    let profile = get_text(request, "permission_profile").filter(|p| crate::c22_permissions::selected(p));
+    let sub_policy = match &profile {
+        Some(p) => match crate::c22_permissions::validate(request, &crate::agent_control::repo_root(), p) {
+            Ok(policy) => policy,
+            Err(detail) => return c22_blocked(request, &detail),
+        },
+        None => None,
+    };
     let secs = crate::agent_control::pyhelp::as_int(get(request, "timeout_seconds")).unwrap_or(0) as f64;
     let timeout = secs + if local { 0.0 } else { 8.0 + cfg.grace };
+    let mut last_message = None;
     if let Some(c) = &cwd {
         let out_dir = if c.ends_with('/') { format!("{c}output") } else { format!("{c}/output") };
         if let Err(e) = std::fs::create_dir(&out_dir) {
@@ -725,6 +1042,23 @@ pub fn invoke_with(request: &PyValue, cfg: &Config) -> PyValue {
                 return launch_failure(request, &OsErr::new(e.raw_os_error().unwrap_or(2), &out_dir), local, cwd.as_deref());
             }
         }
+        if profile.is_some() {
+            match LastMessage::new(Path::new(&out_dir)) {
+                Ok(capture) => last_message = Some(capture),
+                Err(error) => return c22_blocked(request, &format!("c22 B cannot reserve CLI output: {error}")),
+            }
+        }
+    }
+    let output_path = last_message.as_ref().map(LastMessage::path);
+    let inner = match (cfg.inner, &profile) {
+        (Some(f), None) => f(request),
+        _ => inner_argv_with_output(request, output_path.as_deref()),
+    };
+    let argv = match &sub_policy {
+        Some(policy) => ssh_argv(&target, &c22_remote::command(request, policy, &inner)),
+        None => build_argv_with(request, &inner),
+    };
+    if local {
         let exe = &inner[0];
         if crate::agent_control::process::resolve(exe, None).is_err() {
             let e = OsErr { class: "FileNotFoundError", errno: 2, strerror: "runner executable not found".into(),
@@ -768,6 +1102,9 @@ pub fn invoke_with(request: &PyValue, cfg: &Config) -> PyValue {
     };
     let mut res = parse_output(request, &text, &diagnostics, rc, timed_out, cancelled, cancellation_signal);
     if invalid {
+        if c22_capture_result::requested(request) {
+            res = without(&without(&res, "cli_live_capture"), "cli_last_message");
+        }
         let mut evidence = match get(&res, "failure_evidence") {
             Some(e @ PyValue::Dict(_)) => e.clone(),
             _ => dict(vec![("signal", s("invalid_utf8")), ("rotate", PyValue::Bool(false))]),
@@ -782,6 +1119,9 @@ pub fn invoke_with(request: &PyValue, cfg: &Config) -> PyValue {
             set(&mut res, "output", PyValue::None);
             set(&mut res, "budget_outcome", PyValue::None);
         }
+    }
+    if let (Some(capture), Some(profile)) = (last_message, profile) {
+        capture.record(request, &mut res, &profile);
     }
     let _ = (dumps_ascii_tight, PyStr::default);
     res

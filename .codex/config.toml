@@ -3,3 +3,19 @@
 # Do not add legacy sandbox_mode / sandbox_workspace_write overrides.
 default_permissions = ":danger-full-access"
 approval_policy = "never"
+
+[permissions.c22-b-main.filesystem]
+":root" = "read"
+"/home/cona/ws_docker/easy_vllm_simulator/.claude/rules" = "write"
+"/home/cona/ws_docker/easy_vllm_simulator/.claude/rust" = "write"
+"/home/cona/ws_docker/easy_vllm_simulator/.claude/schemas" = "write"
+"/home/cona/ws_docker/easy_vllm_simulator/.claude/skills" = "write"
+"/home/cona/ws_docker/easy_vllm_simulator/.claude/policies" = "write"
+"/home/cona/ws_docker/easy_vllm_simulator/.claude/runtime" = "write"
+"/home/cona/ws_docker/easy_vllm_simulator/.git" = "write"
+"/home/cona/ws_docker/easy_vllm_simulator/.git/config" = "read"
+"/home/cona/ws_docker/easy_vllm_simulator/.git/config.worktree" = "read"
+"/home/cona/ws_docker/easy_vllm_simulator/.git/hooks" = "read"
+
+[permissions.c22-b-main.network]
+enabled = false

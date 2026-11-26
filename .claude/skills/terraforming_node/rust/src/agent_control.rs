@@ -288,6 +288,22 @@ fn request_contract_violations(request: &PyValue) -> Vec<String> {
     if transport == "ssh" && text_at(&target, "ssh_user").is_none() {
         out.push("$.target.ssh_user: required for ssh (계정 미지정 위임은 권한 평면을 바꾼다)".into());
     }
+    if let Some(live) = get(request, "c22_live_evidence") {
+        if !matches!(live, PyValue::Bool(true)) {
+            out.push("$.c22_live_evidence: must be true when present".into());
+        }
+        if !matches!(get(request, "schema_version"), Some(v) if type_matches(v, "integer") && py_eq(v, &int(2)))
+            || text_at(request, "provider").as_deref() != Some("codex_cli")
+            || text_at(request, "intent").as_deref() != Some("probe")
+            || (role.as_str(), transport.as_str()) != ("sub", "ssh")
+            || text_at(request, "permission_profile").as_deref() != Some(crate::c22_permissions::SUB)
+        {
+            out.push("$.c22_live_evidence: requires a v2 codex_cli probe with c22-b-sub on sub/ssh".into());
+        }
+        if !matches!(get(request, "resume_session_id"), None | Some(PyValue::None)) {
+            out.push("$.resume_session_id: c22_live_evidence requires a fresh session".into());
+        }
+    }
     if get(request, "schema_version").is_some_and(|v| py_eq(v, &int(2))) {
         let abs = matches!(get(&target, "work_dir"), Some(PyValue::Str(w)) if crate::py::text(w).starts_with('/'));
         if !abs {
@@ -299,7 +315,7 @@ fn request_contract_violations(request: &PyValue) -> Vec<String> {
             ("provider", get(request, "provider").cloned().unwrap_or(PyValue::None)),
             ("target", target.clone()),
         ]);
-        for k in ["sandbox_mode", "permission_profile"] {
+        for k in ["sandbox_mode", "permission_profile", "permission_policy_sha256"] {
             if let Some(v) = get(request, k) {
                 set(&mut expected, k, v.clone());
             }
@@ -317,18 +333,27 @@ fn request_contract_violations(request: &PyValue) -> Vec<String> {
                 }
             }
         }
-        let profile = get(request, "permission_profile").cloned();
-        let provisioned = provisioned_permission_profile(if role == "main" || role == "sub" { &role } else { "main" });
-        if let Some(p) = profile.filter(|p| p.is_truthy()) {
-            let same = matches!((&p, &provisioned), (PyValue::Str(a), Some(b)) if crate::py::text(a) == *b);
-            if !same {
-                let shown = provisioned.as_deref().map_or("None".to_string(), pyhelp::repr_str);
-                out.push(format!("$.permission_profile: must equal the provisioned Codex default_permissions ({shown})"));
+        if let Some(profile) = text_at(request, "permission_profile") {
+            if crate::c22_permissions::selected(&profile) {
+                if let Err(reason) = crate::c22_permissions::validate(request, &repo_root(), &profile) {
+                    out.push(format!("$.permission_profile: {reason}"));
+                }
+            } else {
+                let provisioned = provisioned_permission_profile(if role == "sub" { "sub" } else { "main" });
+                if provisioned.as_deref() != Some(&profile) {
+                    let shown = provisioned.as_deref().map_or("None".to_string(), pyhelp::repr_str);
+                    out.push(format!("$.permission_profile: must equal the provisioned Codex default_permissions ({shown})"));
+                }
             }
         }
         if role == "sub" && matches!(get(request, "sandbox_mode"), Some(PyValue::Str(m)) if m.equals("workspace-write")) {
             out.push("$.sandbox_mode: sub writes require :danger-full-access via permission_profile; do not use a legacy override".into());
         }
+    }
+    if text_at(request, "permission_profile").as_deref() != Some(crate::c22_permissions::SUB)
+        && ["permission_policy_sha256", "dispatch_id"].iter().any(|k| has(request, k))
+    {
+        out.push("$.permission_policy_sha256 and $.dispatch_id are reserved for c22 B sub".into());
     }
     out
 }
@@ -462,6 +487,9 @@ pub fn result_contract_violations(result: &PyValue, request: &PyValue) -> Vec<St
             out.push("$.reasoning_selection: does not match the requested effort".into());
         }
     }
+    if !crate::provider_codex_cli::valid_c22_artifact(result, request) {
+        out.push("$.cli_last_message: missing or inconsistent c22 B sub dispatch evidence".into());
+    }
     out
 }
 
@@ -522,6 +550,39 @@ pub fn persist_outcome(path: &str, dispatch_id: &str, request: &PyValue, result:
     r
 }
 
+fn c22_dispatch_reserved(request_path: &Path, outcome_path: &Path, id: &str, request_bytes: &[u8]) -> bool {
+    use crate::relay::core::{owned_artifact, relay_root};
+
+    let repo = repo_root();
+    let Some(repo_text) = repo.to_str() else { return false };
+    let Ok(root) = relay_root(repo_text) else { return false };
+    let root = Path::new(&root);
+    let Some(parent) = request_path.parent() else { return false };
+    let Some(context) = parent.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_suffix(".requests")) else {
+        return false;
+    };
+    if context.is_empty() || parent.parent() != Some(root) || request_path.canonicalize().ok().as_deref() != Some(request_path) {
+        return false;
+    }
+    let expected = root.join(format!("{context}.outcomes")).join(format!("{id}.json"));
+    if outcome_path != expected || outcome_path.parent().and_then(|p| p.canonicalize().ok()).as_deref() != outcome_path.parent()
+        || std::fs::symlink_metadata(outcome_path).is_ok()
+    {
+        return false;
+    }
+    let ledger = root.join(format!("{context}.json"));
+    if ledger.canonicalize().ok().as_ref() != Some(&ledger) {
+        return false;
+    }
+    let Some(row) = std::fs::read_to_string(ledger).ok().and_then(|t| pyjson::loads(&t).ok()) else { return false };
+    let Some(inflight) = get(&row, "inflight") else { return false };
+    text_at(&row, "context_id").as_deref() == Some(context)
+        && text_at(inflight, "dispatch_id").as_deref() == Some(id)
+        && text_at(inflight, "request_digest").as_deref() == Some(&pyhelp::sha256_hex(request_bytes))
+        && text_at(inflight, "request_path").and_then(|p| owned_artifact(repo_text, &p).ok()).as_deref() == Some(request_path)
+        && text_at(inflight, "outcome_path").as_deref().map(Path::new) == outcome_path.strip_prefix(&repo).ok()
+}
+
 fn cmd_invoke(p: &argp::Parsed) -> Res<i32> {
     let request_path = p.text(1).unwrap_or("");
     let result_file = p.text(2).filter(|x| !x.is_empty());
@@ -529,14 +590,26 @@ fn cmd_invoke(p: &argp::Parsed) -> Res<i32> {
     if result_file.is_some() != dispatch_id.is_some() {
         return Err(Exit::msg("--result-file and --dispatch-id must be supplied together"));
     }
-    let request = match std::fs::read(request_path).ok().and_then(|b| String::from_utf8(b).ok()) {
-        Some(t) => match pyjson::loads(&t.replace("\r\n", "\n").replace('\r', "\n")) {
-            Ok(v) => v,
-            Err(pyjson::LoadError::TooDeep { .. }) | Err(_) => return Ok(emit(&invalid_request_result(None))),
-        },
-        None => return Ok(emit(&invalid_request_result(None))),
+    let Some(request_text) = std::fs::read_to_string(request_path).ok() else {
+        return Ok(emit(&invalid_request_result(None)));
     };
-    let violations = request_schema_violations(&request);
+    let request = match pyjson::loads(&request_text.replace("\r\n", "\n").replace('\r', "\n")) {
+        Ok(v) => v,
+        Err(_) => return Ok(emit(&invalid_request_result(None))),
+    };
+    let mut violations = request_schema_violations(&request);
+    if has(&request, "dispatch_id") && dispatch_id.is_some()
+        && text_at(&request, "dispatch_id").as_deref() != dispatch_id
+    {
+        violations.push("$.dispatch_id: must match --dispatch-id".into());
+    }
+    if violations.is_empty() && text_at(&request, "permission_profile").as_deref() == Some(crate::c22_permissions::SUB)
+        && !dispatch_id.zip(result_file).is_some_and(|(id, path)| {
+            c22_dispatch_reserved(Path::new(request_path), Path::new(path), id, request_text.as_bytes())
+        })
+    {
+        violations.push("$.dispatch_id: c22 B sub requires the active relay request and outcome reservation".into());
+    }
     if !violations.is_empty() {
         for v in &violations {
             eprintln!("[agent-control] REQUEST_SCHEMA_INVALID: {v}");

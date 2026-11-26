@@ -8,6 +8,9 @@ use agent_runtime_support::pyvalue::PyValue;
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
+#[path = "inline_json/c22_rollout.rs"]
+mod c22_rollout;
+
 fn out_bytes(s: &PyStr) -> Vec<u8> {
     match s.to_utf8() {
         Some(t) => t.into_bytes(),
@@ -513,7 +516,14 @@ fn cmd_inventory() -> i32 {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Ok(args) = std::env::args_os()
+        .skip(1)
+        .map(std::ffi::OsString::into_string)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        eprintln!("inline_json: expected UTF-8 arguments");
+        return ExitCode::from(2);
+    };
     let rest = args.get(1..).unwrap_or(&[]);
     let code = match args.first().map(String::as_str) {
         Some("allowed") => cmd_allowed(),
@@ -530,8 +540,10 @@ fn main() -> ExitCode {
         Some("inventory") => cmd_inventory(),
         Some("attestation-write") => upstream_runtime::mn_attest::attestation_write(rest),
         Some("serve-proof") => upstream_runtime::mn_attest::serve_proof(rest),
+        Some("c22-rollout") => c22_rollout::run(rest),
+        Some("c22-fresh-rollout") => c22_rollout::run_fresh(rest),
         _ => {
-            eprintln!("usage: inline_json {{allowed|gate-unreadable-branches|gate-unreadable-sub|divergence-summary|parity-summary|delivery-source|propagation-fields|chat-verdict|completions-len|campaign-budget|open-sessions|inventory|attestation-write|serve-proof}} ...");
+            eprintln!("usage: inline_json {{allowed|gate-unreadable-branches|gate-unreadable-sub|divergence-summary|parity-summary|delivery-source|propagation-fields|chat-verdict|completions-len|campaign-budget|open-sessions|inventory|attestation-write|serve-proof|c22-rollout|c22-fresh-rollout}} ...");
             2
         }
     };

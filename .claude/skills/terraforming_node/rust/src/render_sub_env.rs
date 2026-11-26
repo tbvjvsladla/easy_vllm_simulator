@@ -1792,6 +1792,8 @@ pub static SPEC: Spec = Spec {
         store(&["--sub-manifest"]),
         store(&["--hint-write-scopes"]),
         flag(&["--self-test"]),
+        flag(&["--c22-b"]),
+        flag(&["--c22-b-main-profile"]),
     ],
     subs: None,
 };
@@ -1821,6 +1823,14 @@ pub fn run_with(ctx: &Ctx, argv: &[String]) -> i32 {
 }
 
 fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
+    if a.flag(10) {
+        if a.flag(9) {
+            return Err(sys("[render] choose either --c22-b or --c22-b-main-profile"));
+        }
+        let text = crate::c22_permissions::main_profile(Path::new(&ctx.repo)).map_err(sys)?;
+        print!("{text}");
+        return Ok(0);
+    }
     let topology = a.text(1).unwrap_or("multi").to_string();
     let mut mismatch = topology_rules_mismatch(ctx, &topology, None);
     if mismatch.is_none() && read_text(&ctx.topology_rules())?.contains("handoff_exception.topology.md") {
@@ -1875,6 +1885,14 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         None => None,
     };
     let scopes = load_hint_write_scopes(a.text(7))?;
+    let c22_profile = if a.flag(9) {
+        if ph.get("SUB_MODE").map(String::as_str) != Some("a2a-agent") {
+            return Err(sys("[render] c22 B requires the A2A sub role"));
+        }
+        Some(crate::c22_permissions::sub_profile(Path::new(&ph["WORKSPACE_PATH"]), &topology).map_err(sys)?)
+    } else {
+        None
+    };
     let res = render_tree(
         ctx,
         &ph,
@@ -1884,6 +1902,12 @@ fn run(ctx: &Ctx, a: &argp::Parsed) -> Res<i32> {
         sub_manifest.as_deref(),
         scopes.as_ref(),
     )?;
+    if let Some(profile) = c22_profile {
+        let path = pj(&out_dir, ".codex/config.toml");
+        let text = read_text(&path)? + &profile;
+        toml::loads(&text).map_err(|e| sys(format!("[render] c22 B Codex config: {e}")))?;
+        write_text(&path, &text)?;
+    }
     let mut produced = res.produced.clone();
     if sub_manifest.is_none() && topology == "single" {
         let rel = pj(&pj("output", &topology), crate::sub_supervision::VALUES_FILE);

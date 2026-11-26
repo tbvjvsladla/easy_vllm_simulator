@@ -56,6 +56,7 @@ pub struct Args {
     pub capture_native_events: bool,
     /// `--allow-command` (repeated): the request's `allowed_commands`, the only Bash calls the worker may run.
     pub allow_command: Vec<String>,
+    pub c22_live_evidence: bool,
     // ── attributes set while running
     pub ladder: Vec<V>,
     pub runner_efforts: Option<V>,
@@ -119,6 +120,7 @@ fn spec(backends: &'static [&'static str]) -> &'static Spec {
         flag(&["--self-test"]),
         flag(&["--capture-native-events"]),
         store(&["--allow-command"]).append(),
+        flag(&["--c22-live-evidence"]),
     ];
     Box::leak(Box::new(Spec {
         prog: "relay.sh",
@@ -183,6 +185,7 @@ fn parse(argv: &[String]) -> Res<Result<(Args, &'static Spec), i32>> {
         self_test: p.flag(42),
         capture_native_events: p.flag(43),
         allow_command: p.many(44).to_vec(),
+        c22_live_evidence: p.flag(45),
         ..Default::default()
     };
     Ok(Ok((a, sp)))
@@ -208,6 +211,17 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
         Ok(x) => x,
         Err(c) => return Ok(c),
     };
+    if a.c22_live_evidence {
+        if a.emit_only || a.continue_ || a.reconcile_inflight || a.reconcile_result.is_some()
+            || a.supervise_step.is_some() || a.campaign_control.is_some() || a.orphan_sweep
+            || a.self_test || a.handoff_issue.is_some()
+        {
+            return Ok(argp::error(sp, "--c22-live-evidence requires a fresh task dispatch"));
+        }
+        if a.resume.as_deref() != Some("new") || a.permission_profile.as_deref() != Some(crate::c22_permissions::SUB) {
+            return Ok(argp::error(sp, "--c22-live-evidence requires --resume new and --permission-profile c22-b-sub"));
+        }
+    }
     if a.self_test {
         return super::selftest::self_test();
     }
@@ -249,6 +263,9 @@ pub fn real_main(argv: &[String]) -> Res<i32> {
     }
     let mut lp = ledger_path(&a.repo_root, &ctx)?;
     let mut doc = load_ledger(&lp)?;
+    if a.c22_live_evidence && (!attempts(&doc).is_empty() || truthy(g(&doc, "inflight"))) {
+        return Err(Exit::msg("[relay] STOP: --c22-live-evidence requires an unused context ID"));
+    }
     if a.reconcile_inflight {
         return reconcile_inflight(&a, &mut doc, &lp);
     }

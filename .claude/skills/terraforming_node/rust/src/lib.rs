@@ -31,6 +31,7 @@ pub mod stress;
 // A2A control plane (relay, agent_control and its providers, sub-env rendering, canary, probes, gates).
 pub mod agent_control;
 pub mod bootstrap_canary;
+mod c22_permissions;
 pub mod check_sub_hint_equip;
 pub mod harness_permission_probe;
 pub mod provider_claude_code;

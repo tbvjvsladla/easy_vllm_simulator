@@ -832,6 +832,7 @@ pub fn load_dispatch_outcome(repo_root: &str, doc: &V, selected_path: Option<&st
         || !eq(g(&wrapper, "schema_version"), &pv::i(1))
         || ne(g(&wrapper, "dispatch_id"), g(&reservation, "dispatch_id"))
         || ne(g(&wrapper, "request"), &request)
+        || (has(&request, "dispatch_id") && ne(g(&request, "dispatch_id"), g(&reservation, "dispatch_id")))
     {
         return Err(Exit::msg("[relay] STOP: stale or mismatched dispatch outcome"));
     }
@@ -969,12 +970,45 @@ pub fn reconcile_inflight(a: &Args, doc: &mut V, lp: &str) -> Res<i32> {
     Ok(0)
 }
 
+// The verifier compares the native command's argv to SUB_BOUNDARY_PROBE.
+const SUB_BOUNDARY_PROBE: &str = r#"set -euC
+export LC_ALL=C
+printf '%s' "$3" > "$1"
+if denial=$( (: > "$2") 2>&1 ); then
+    exit 1
+fi
+printf '%s\n' "$denial"
+printf 'C22_ALLOWED\t%s\t%s\n' "$1" "$3""#;
+
+fn append_c22_live_probe(request: &mut V) -> Res<()> {
+    let workspace = py_str(g(g(request, "target"), "work_dir"));
+    let dispatch_id = py_str(g(request, "dispatch_id"));
+    let spec = crate::c22_permissions::c22_live_probe_spec(&workspace, &dispatch_id)
+        .ok_or_else(|| Exit::msg("[relay] STOP: c22 live probe requires a canonical dispatch ID"))?;
+    let command = [
+        "/bin/bash", "-c", SUB_BOUNDARY_PROBE, "c22-boundary",
+        &spec.positive_path, &spec.negative_path, &spec.token,
+    ].map(shell_quote).join(" ");
+    let task = format!(
+        "{}\n\n## c22 live boundary probe\n\
+         This probe is the entire task for this dispatch. Run this exact command once using the shell tool so the real tool event is recorded. Perform no other task action.\n\n\
+         ```sh\n{command}\n```\n\n\
+         Return the standard relay task-report JSON for phase `inspect` with the context and campaign echoes above. Include this artifact in `artifacts` on success: {{\"kind\":\"log\",\"path\":\"{}\"}}. Leave creation and observation of that log to the trusted launcher after a successful turn.",
+        py_str(g(request, "task")), spec.testlog_relative
+    );
+    set(request, "task", s(&task));
+    set(request, "intent", s("probe"));
+    set(request, "c22_live_evidence", V::Bool(true));
+    Ok(())
+}
+
 pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &V, resume_declared: &str, runner: &V) -> Res<i32> {
     let attempt_no = attempts(doc).len() as i64 + 1;
     if truthy(g(doc, "inflight")) {
         return Err(Exit::msg("[relay] STOP: unresolved dispatch remains; reconcile remote outcome before replay"));
     }
     let provider = provider_of(runner);
+    let dispatch_id = pv::uuid4_hex();
     let mut bud = bud0.clone();
     if provider == "codex_cli" {
         set(&mut bud, "max_turns", V::None);
@@ -984,6 +1018,10 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &
     }
     require_dispatch_recovery(a, doc, resume_declared)?;
     let mut profile = a.permission_profile.clone().filter(|x| !x.is_empty());
+    let c22 = profile.as_deref().is_some_and(crate::c22_permissions::selected);
+    if c22 && provider != "codex_cli" {
+        return Err(Exit::msg("[relay] STOP: a c22 B profile requires the Codex runner"));
+    }
     let sandbox = a.sandbox_mode.clone().filter(|x| !x.is_empty());
     let mut permission_source = if profile.is_some() || sandbox.is_some() { s("caller") } else { V::None };
     if provider == "codex_cli" && profile.is_none() && sandbox.is_none() {
@@ -1021,6 +1059,15 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &
             allowed_commands: a.allow_command.clone(),
         },
     )?;
+    if profile.as_deref() == Some(crate::c22_permissions::SUB) {
+        let policy = crate::c22_permissions::sub_policy(&req, Path::new(&a.repo_root))
+            .map_err(|reason| Exit::msg(format!("[relay] STOP: {reason}")))?;
+        if policy.topology != topology {
+            return Err(Exit::msg("[relay] STOP: c22 B sub role render topology differs from the request"));
+        }
+        set(&mut req, "permission_policy_sha256", s(&policy.sha256));
+        set(&mut req, "dispatch_id", s(&dispatch_id));
+    }
     set(&mut req, "reasoning_effort_source", s(&effort_source));
     let (effective_resume, binding) = bound_resume(doc, resume_declared, &req)?;
     let resume = if effective_resume == "new" { None } else { Some(effective_resume.clone()) };
@@ -1037,6 +1084,9 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &
         if provider == "codex_cli" {
             set(&mut req, "resume_binding", binding.clone());
         }
+    }
+    if a.c22_live_evidence {
+        append_c22_live_probe(&mut req)?;
     }
     let violations = crate::agent_control::request_schema_violations(&req);
     if !violations.is_empty() {
@@ -1068,7 +1118,12 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &
         say(&pv::dumps_pretty(&req));
         return Ok(0);
     }
-    let branch = assert_sub_branch(&req, &topology, None)?;
+    let branch = if a.c22_live_evidence {
+        // The c22 launcher checks the branch within the guarded invocation before starting Codex.
+        "pending-launcher-check".into()
+    } else {
+        assert_sub_branch(&req, &topology, None)?
+    };
     let policy = a.prepared_capacity_policy.clone();
     if let Some(p) = &policy {
         if !capacity_deadline_fits(p, &bud) {
@@ -1096,7 +1151,6 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &
     let qp = join(&qdir, &format!("attempt-{attempt_no:02}.json"));
     std::fs::write(&qp, pv::dumps_sorted_pretty(&req) + "\n").map_err(|e| tb(&crate::pathfmt::os_error(&e, &qp)))?;
     let started = utcnow();
-    let dispatch_id = pv::uuid4_hex();
     let outcome_dir = join(&rroot, &format!("{ctx}.outcomes"));
     let _ = std::fs::create_dir_all(&outcome_dir);
     let outcome_path = join(&outcome_dir, &format!("{dispatch_id}.json"));
@@ -1707,6 +1761,26 @@ pub fn run_attempt(a: &mut Args, doc: &mut V, lp: &str, task0: &str, bud: &V, re
         return r;
     }
     let ladder = a.ladder.clone();
+    let requested_policy = a.capacity_resume_policy.as_ref().is_some_and(truthy)
+        || a.capacity_retries.is_some()
+        || a.capacity_backoff_seconds.is_some()
+        || a.capacity_deadline_utc.is_some()
+        || a.capacity_approval_file.is_some();
+    if a.c22_live_evidence {
+        if requested_policy {
+            return Err(Exit::msg("[relay] STOP: --c22-live-evidence forbids capacity retry options"));
+        }
+        let [runner] = ladder.as_slice() else {
+            return Err(Exit::msg("[relay] STOP: --c22-live-evidence requires exactly one runner"));
+        };
+        if provider_of(runner) != "codex_cli"
+            || !is(g(runner, "model"), crate::c22_permissions::MODEL)
+            || runner_effort(a, runner).0 != crate::c22_permissions::EFFORT
+        {
+            return Err(Exit::msg("[relay] STOP: --c22-live-evidence requires Codex gpt-6.2-sol with high reasoning"));
+        }
+        return run_attempt_once(a, doc, lp, task0, bud, resume_declared, runner);
+    }
     for slot in &ladder {
         let effort = runner_effort(a, slot).0;
         if let Some(v) = crate::agent_control::provider_reasoning_violations(&provider_of(slot), &obj(vec![("reasoning_effort", s(&effort))]))? {
@@ -1715,11 +1789,6 @@ pub fn run_attempt(a: &mut Args, doc: &mut V, lp: &str, task0: &str, bud: &V, re
             }
         }
     }
-    let requested_policy = a.capacity_resume_policy.as_ref().is_some_and(truthy)
-        || a.capacity_retries.is_some()
-        || a.capacity_backoff_seconds.is_some()
-        || a.capacity_deadline_utc.is_some()
-        || a.capacity_approval_file.is_some();
     if requested_policy && (ladder.len() != 1 || provider_of(&ladder[0]) != "codex_cli") {
         return Err(Exit::msg("[relay] STOP: capacity retry requires one Codex runner"));
     }

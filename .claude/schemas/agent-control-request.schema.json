@@ -182,9 +182,24 @@
     "permission_profile": {
       "type": "string",
       "enum": [
-        ":danger-full-access"
+        ":danger-full-access",
+        "c22-b-main",
+        "c22-b-sub"
       ],
-      "description": "Built-in permission profile shared by main and sub. No legacy sandbox override or policy fallback."
+      "description": "Explicit Codex permission selection. The c22 B profiles require matching role provisioning and gpt-6.2-sol with high reasoning effort."
+    },
+    "permission_policy_sha256": {
+      "type": "string",
+      "description": "c22 B sub only. SHA-256 identifier of the exact local role render for native resume binding. The SSH target verifies installed config bytes against that render."
+    },
+    "dispatch_id": {
+      "type": "string",
+      "description": "c22 B sub only. Unique executor dispatch identifier included in the trusted framing request digest."
+    },
+    "c22_live_evidence": {
+      "type": "boolean",
+      "const": true,
+      "description": "Opt in to trusted live capture for a fresh v2 Codex CLI probe on the checked sub/ssh target using c22-b-sub, gpt-6.2-sol and high reasoning effort."
     },
     "resume_binding": {
       "type": "object",
@@ -243,9 +258,15 @@
         "permission_profile": {
           "type": "string",
           "enum": [
-            ":danger-full-access"
+            ":danger-full-access",
+            "c22-b-main",
+            "c22-b-sub"
           ],
-          "description": "Built-in permission profile shared by main and sub. No legacy sandbox override or policy fallback."
+          "description": "Exact previously selected profile for this provider and target."
+        },
+        "permission_policy_sha256": {
+          "type": "string",
+          "description": "Exact previously selected c22 B sub role policy."
         }
       },
       "description": "Must equal the resumed provider, exact target and permission selection; checked by agent_control."
@@ -296,6 +317,9 @@
         },
         "resume_binding": {
           "enum": []
+        },
+        "c22_live_evidence": {
+          "enum": []
         }
       }
     },
@@ -324,6 +348,9 @@
           "const": "openai"
         },
         "permission_profile": {
+          "enum": []
+        },
+        "c22_live_evidence": {
           "enum": []
         }
       }
