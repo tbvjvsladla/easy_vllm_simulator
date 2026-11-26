@@ -22,6 +22,7 @@ use crate::pyops::{compare, num_of, Compare, Num};
 use crate::pystr::{is_decimal_digit, PyStr};
 use crate::pyvalue::{PyDict, PyValue};
 use crate::report_support::ReportValue;
+use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, ToPrimitive, Zero};
@@ -806,9 +807,9 @@ pub fn total_bytes_dense(host_dir: &PyStr, stderr: &mut String) -> Result<BigInt
             let measured_gib = true_divide(&total, &BigInt::from(GIB))?;
             stderr.push_str(&format!(
                 "[roofline] ⚠ index metadata.total_size={} GiB 가 실제 텐서 합 {} GiB 의 {}배 — 발행자 오기재. 실측 헤더 합을 채택한다.\n",
-                crate::pynumber::format_fixed(declared_gib, 2),
-                crate::pynumber::format_fixed(measured_gib, 2),
-                crate::pynumber::format_fixed(ratio, 2)
+                format_fixed_decimal(declared_gib, 2),
+                format_fixed_decimal(measured_gib, 2),
+                format_fixed_decimal(ratio, 2)
             ));
         }
     }
@@ -1114,10 +1115,10 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord,
         let moe = measure_moe_bytes(&host_dir, num_experts.value(), experts_per_token.value())?;
         notes.push(format!(
             "MoE active = dense {}GiB + ({}/{})×routed {}GiB",
-            crate::pynumber::format_fixed(true_divide(&moe.dense, &BigInt::from(GIB))?, 2),
+            format_fixed_decimal(true_divide(&moe.dense, &BigInt::from(GIB))?, 2),
             moe.experts_per_token,
             moe.experts,
-            crate::pynumber::format_fixed(true_divide(&moe.routed, &BigInt::from(GIB))?, 2)
+            format_fixed_decimal(true_divide(&moe.routed, &BigInt::from(GIB))?, 2)
         ));
         active_bytes = moe.active;
         lookup_bytes = moe.lookup;
@@ -1133,9 +1134,9 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord,
         kinds.sort_unstable();
         notes.push(format!(
             "sparse lookup 테이블 {}GiB 는 active 제외(행 gather; 종류={}) — 전체 테이블을 합산하면 active 가 {}GiB 로 과대계산된다",
-            crate::pynumber::format_fixed(true_divide(&lookup_bytes, &BigInt::from(GIB))?, 2),
+            format_fixed_decimal(true_divide(&lookup_bytes, &BigInt::from(GIB))?, 2),
             kinds.join(","),
-            crate::pynumber::format_fixed(true_divide(&(&active_bytes + &lookup_bytes), &BigInt::from(GIB))?, 2)
+            format_fixed_decimal(true_divide(&(&active_bytes + &lookup_bytes), &BigInt::from(GIB))?, 2)
         ));
     }
     let kind_bytes = |kind: &str| {

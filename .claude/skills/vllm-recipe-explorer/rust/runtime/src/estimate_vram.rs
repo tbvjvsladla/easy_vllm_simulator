@@ -940,13 +940,13 @@ pub fn self_test() -> SelfTest {
     ) {
         failures.borrow_mut().push(format!(
             "E6.hybrid_vs_measured: 오차 {} > 0.05 (공식이 실측과 어긋난다)",
-            agent_runtime_support::pynumber::format_fixed(err_h, 3)
+            agent_runtime_support::repr_text::format_fixed_decimal(err_h, 3)
         ));
     }
     if !matches!(err_d.partial_cmp(&1.0), Some(std::cmp::Ordering::Greater)) {
         failures.borrow_mut().push(format!(
             "E6.dense_vs_measured: 전층 공식 오차 {} — 결함 A 전제가 무너졌다",
-            agent_runtime_support::pynumber::format_fixed(err_d, 3)
+            agent_runtime_support::repr_text::format_fixed_decimal(err_d, 3)
         ));
     }
 

@@ -388,7 +388,7 @@ fn fixed(value: &PyValue, places: u32) -> Res<String> {
     percent_fixed(value.peel(), places).map_err(exception)
 }
 fn fixed_float(number: f64, places: u32) -> String {
-    agent_runtime_support::pynumber::format_fixed(number, places)
+    agent_runtime_support::repr_text::format_fixed_decimal(number, places)
 }
 
 fn waited_seconds(waited: ModelValue<'_>) -> Res<String> {

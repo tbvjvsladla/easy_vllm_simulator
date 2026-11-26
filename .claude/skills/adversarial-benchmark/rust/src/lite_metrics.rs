@@ -14,12 +14,11 @@ use crate::lite_engine_log::{
     decode_log_text, first_kv_memory_group, kv_tokens_group, nontorch_group, weights_group,
 };
 use crate::pyfs::{self, FsFailure};
-use crate::pynumber::{
-    float_from_str, format_fixed, int_from_str, round_to_places, round_to_two_places,
-};
+use crate::pynumber::{float_from_str, int_from_str, round_to_places, round_to_two_places};
 use crate::pyops::{compare, num_of, Compare, Num};
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::serde_json::{Map, Number, Value};
 use num_bigint::{BigInt, Sign};
 use num_traits::{ToPrimitive, Zero};
@@ -212,7 +211,7 @@ impl<'a> LiteInput<'a> {
 
     fn format_places(self, places: u32) -> Result<String, Failure> {
         match self.number() {
-            Some(number) => Ok(format_fixed(number.to_f64()?, places)),
+            Some(number) => Ok(format_fixed_decimal(number.to_f64()?, places)),
             None if self.type_name() == "str" => Err(failure(
                 "ValueError",
                 "Unknown format code 'f' for object of type 'str'",
@@ -787,8 +786,8 @@ fn capacity_for(
     let gpu = if let Some((used, total)) = measured {
         format!(
             "{} GiB ({}%)",
-            format_fixed(used / 1024.0, 1),
-            format_fixed(100.0 * used / total, 0)
+            format_fixed_decimal(used / 1024.0, 1),
+            format_fixed_decimal(100.0 * used / total, 0)
         )
     } else if let Some(reserved) = reserved_gib()? {
         format!("~{reserved} GiB (serve-log 분해; nvidia-smi N/A)")
@@ -805,8 +804,8 @@ fn capacity_for(
             let used = total - available;
             format!(
                 "{} GiB ({}%)",
-                format_fixed(used / 1024.0 / 1024.0, 1),
-                format_fixed(100.0 * used / total, 0)
+                format_fixed_decimal(used / 1024.0 / 1024.0, 1),
+                format_fixed_decimal(100.0 * used / total, 0)
             )
         }
         None => "N/A".to_string(),
@@ -883,7 +882,7 @@ fn single_table(
     )?;
     if !kv_gib.is_null() && gpu_total_gib.is_truthy() {
         let share = kv_share(kv_gib, gpu_total_gib)?;
-        kv.push_str(&format!(" ({}%)", format_fixed(share, 0)));
+        kv.push_str(&format!(" ({}%)", format_fixed_decimal(share, 0)));
     }
     let gen_cell = figure_text(gen, 2, " t/s", "N/A")?;
     let ttft_cell = figure_text(ttft, 0, " ms", "N/A")?;
@@ -1186,7 +1185,7 @@ fn build_input(raw: LiteInput<'_>) -> Result<LiteMetrics, Failure> {
     let reserved = || {
         Ok(engine
             .reserved_total_gib
-            .map(|value| format_fixed(value, 1)))
+            .map(|value| format_fixed_decimal(value, 1)))
     };
     let mut capacity = Vec::new();
     let table = match topology {

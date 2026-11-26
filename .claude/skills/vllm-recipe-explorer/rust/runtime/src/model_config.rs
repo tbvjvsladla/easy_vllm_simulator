@@ -781,7 +781,7 @@ pub(crate) fn native_weight_bytes_at(
 
 /// `'%.{places}f' % number`.
 pub fn fixed(number: f64, places: u32) -> PyStr {
-    PyStr::new(&agent_runtime_support::pynumber::format_fixed(
+    PyStr::new(&agent_runtime_support::repr_text::format_fixed_decimal(
         number, places,
     ))
 }

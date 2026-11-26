@@ -51,6 +51,23 @@ pub fn repr_float(x: f64) -> String {
     }
 }
 
+/// Formats a float to exactly `places` decimal places with ties rounded to even.
+/// Nonfinite values use `inf`, `-inf`, or `nan` regardless of precision.
+///
+/// # Panics
+///
+/// For finite values, panics if `places` exceeds Rust formatting's `u16::MAX` limit.
+pub fn format_fixed_decimal(number: f64, places: u32) -> String {
+    if number.is_nan() {
+        "nan".to_owned()
+    } else if number.is_infinite() {
+        number.to_string()
+    } else {
+        let precision = places as usize;
+        format!("{number:.precision$}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -63,6 +80,23 @@ mod tests {
         assert_eq!(repr_str("a\\b\nc\t"), "'a\\\\b\\nc\\t'");
         assert_eq!(repr_str("\u{1}\u{7f}"), "'\\x01\\x7f'");
         assert_eq!(repr_str("한글"), "'한글'");
+    }
+
+    #[test]
+    fn fixed_decimal_limits_and_nonfinite_spelling() {
+        let limit = u32::from(u16::MAX);
+        let text = format_fixed_decimal(-0.125, limit);
+        assert_eq!(text.len(), limit as usize + 3);
+        assert!(text.starts_with("-0.125"));
+        assert!(text[6..].bytes().all(|digit| digit == b'0'));
+        assert_eq!(format_fixed_decimal(f64::NEG_INFINITY, limit + 1), "-inf");
+        assert_eq!(format_fixed_decimal(-f64::NAN, limit + 1), "nan");
+    }
+
+    #[test]
+    #[should_panic(expected = "Formatting argument out of range")]
+    fn finite_fixed_decimal_panics_past_the_formatting_limit() {
+        format_fixed_decimal(1.0, u32::from(u16::MAX) + 1);
     }
 
     #[test]

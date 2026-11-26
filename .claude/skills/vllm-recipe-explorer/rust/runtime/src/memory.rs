@@ -592,7 +592,7 @@ pub fn gate_integers(
     let required = required_mib(checkpoint.clone(), &tp, floor_mib.clone())?;
     enforce_gate::<Option<BigInt>>(host, choice, required, auto_drop, |available, required| {
         let size = int_div_power_of_two(checkpoint, 30)?;
-        let gibibytes = agent_runtime_support::pynumber::format_fixed(size, 2);
+        let gibibytes = agent_runtime_support::repr_text::format_fixed_decimal(size, 2);
         Ok(refusal_message(
             &available.display(),
             required,
@@ -646,7 +646,7 @@ pub(crate) fn gate_legacy(
         arguments.auto_drop.is_truthy(),
         |available, required| {
             let size = gibibytes(checkpoint)?;
-            let gibibytes = agent_runtime_support::pynumber::format_fixed(size, 2);
+            let gibibytes = agent_runtime_support::repr_text::format_fixed_decimal(size, 2);
             Ok(refusal_message(
                 &available.display(),
                 required,

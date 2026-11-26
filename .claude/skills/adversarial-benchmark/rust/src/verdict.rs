@@ -14,6 +14,7 @@ use crate::pynumber::{float_call, float_from_str, round_to_places, PyException};
 use crate::pyops::{compare, multiply, num_of, trunc_to_int, Compare, Num};
 use crate::pystr::{lit, PyStr};
 use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::serde_json::{Map, Number, Value};
 use num_bigint::BigInt;
 use std::borrow::Cow;
@@ -822,7 +823,7 @@ fn format_percent<V: VerdictValue>(value: &V, places: u32) -> Result<String, PyE
             format!("must be real number, not {}", value.type_name()),
         )
     })?;
-    Ok(crate::pynumber::format_fixed(number.to_f64()?, places))
+    Ok(format_fixed_decimal(number.to_f64()?, places))
 }
 
 fn wire(document: &VerdictDocument) -> Cow<'_, PyValue> {
@@ -1388,7 +1389,7 @@ fn evaluate_verdict<V: VerdictValue>(
     }
 
     let tolerance_text = format_percent(tolerance, 2)?;
-    let floor_text = crate::pynumber::format_fixed(floor, 2);
+    let floor_text = format_fixed_decimal(floor, 2);
     let mut verdict = "PASS";
     let mut structural: Option<&str> = None;
     if passed {
@@ -1583,7 +1584,7 @@ fn apply_balance<V: VerdictValue>(
         out.set_field(lit!("verdict"), V::text(lit!("REFUTE")));
         out.set_field(lit!("failure_axis"), V::text(lit!("balance")));
         let percent = trunc_to_int(&multiply_values(balance_tol, &V::integer(100))?.to_wire())?;
-        let dev4 = crate::pynumber::format_fixed(deviation, 4);
+        let dev4 = format_fixed_decimal(deviation, 4);
         let tolerance2 = format_percent(balance_tol, 2)?;
         let (max2, min2) = (format_percent(&maximum, 2)?, format_percent(&minimum, 2)?);
         let claim = PyStr::new(&format!(
@@ -1602,7 +1603,7 @@ fn apply_balance<V: VerdictValue>(
         );
         out.push_field_list( "diagnosis_hint", V::text(lit!("노드간 VRAM 편차 초과 → recipe-explorer 재탐색(per-GPU 클램프 재산정 — plan_26070809_47_07 §4.8).")));
     } else if !pass {
-        let dev4 = crate::pynumber::format_fixed(deviation, 4);
+        let dev4 = format_fixed_decimal(deviation, 4);
         let tolerance2 = format_percent(balance_tol, 2)?;
         let (max2, min2) = (format_percent(&maximum, 2)?, format_percent(&minimum, 2)?);
         out.push_field_list( "diagnosis_hint", V::text(PyStr::new(&format!(

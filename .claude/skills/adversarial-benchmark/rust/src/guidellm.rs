@@ -13,9 +13,10 @@
 //! line decides which of those are `ValueError`s (exit 2) and which end the program (exit 1).
 
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
-use crate::pynumber::{float_from_int, format_fixed, round_to_two_places};
+use crate::pynumber::{float_from_int, round_to_two_places};
 use crate::pystr::{lit, PyStr};
 use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
@@ -1052,7 +1053,7 @@ pub(crate) fn prefix_cache_record(
     let warning = rate.map(|rate| {
         PyStr::new(&format!(
             "[parse_guidellm] WARN prefix cache 실행 적중률 {} — 같은 프롬프트 반복 또는 다른 트래픽 혼입 의심(requests_delta={}). TTFT 가 cache 도움을 받았을 수 있다.\n",
-            format_fixed(rate, 2),
+            format_fixed_decimal(rate, 2),
             observation.get("requests_delta").map_or_else(|| "None".to_string(), |value| value.to_wire().repr()),
         ))
     });

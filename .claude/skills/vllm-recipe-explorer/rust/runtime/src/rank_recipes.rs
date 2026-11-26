@@ -9,10 +9,10 @@ use crate::estimate_vram::{
 use crate::model_files::ModelValue;
 use crate::pyexpr::{big, float_of, get, get_or, int_of, is_none, items_of, mul, object, Res};
 use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pynumber::format_fixed;
 use agent_runtime_support::pysort::sorted_by_key;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::repr_text::format_fixed_decimal;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 
@@ -203,7 +203,7 @@ pub fn fmt_num(value: &PyValue, ndigits: &PyValue) -> Res<PyStr> {
             ));
         }
     };
-    Ok(PyStr::new(&format_fixed(number, places)))
+    Ok(PyStr::new(&format_fixed_decimal(number, places)))
 }
 
 fn fmt2(value: &PyValue) -> Res<PyStr> {
@@ -211,7 +211,7 @@ fn fmt2(value: &PyValue) -> Res<PyStr> {
 }
 
 fn fixed2(number: f64) -> PyStr {
-    PyStr::new(&format_fixed(number, 2))
+    PyStr::new(&format_fixed_decimal(number, 2))
 }
 
 /// `"{:,}".format(number)`.

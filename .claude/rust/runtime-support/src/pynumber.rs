@@ -13,6 +13,9 @@ use num_bigint::BigInt;
 use num_traits::{FromPrimitive, ToPrimitive};
 use std::fmt;
 
+/// Compatibility spelling used by the dynamic number formatter.
+pub use crate::repr_text::format_fixed_decimal as format_fixed;
+
 /// `sys.get_int_max_str_digits()` default.
 const MAX_INT_DIGITS: usize = 4300;
 
@@ -393,7 +396,7 @@ pub fn round_to_two_places(number: f64) -> f64 {
 ///
 /// Python does not scale and round; it rounds the exact decimal expansion of the double (so `round(2.675, 2)` is
 /// `2.67` because the double is below the tie, and `round(0.125, 2)` is `0.12` because it is exactly a tie), then
-/// converts the decimal string back with correct rounding. This does the same with exact integer arithmetic.
+/// converts the decimal string back with correct rounding. The common case uses exact integer arithmetic.
 pub fn round_to_places(number: f64, places: u32) -> f64 {
     if !number.is_finite() {
         return number;
@@ -407,7 +410,7 @@ pub fn round_to_places(number: f64, places: u32) -> f64 {
             return if negative { -value } else { value };
         }
     }
-    fixed_text(number, places)
+    crate::repr_text::format_fixed_decimal(number, places)
         .parse()
         .expect("a decimal literal parses")
 }
@@ -430,7 +433,7 @@ fn decompose(number: f64) -> (bool, u64, i64) {
 }
 
 /// `round-half-even(mantissa × 2^exponent × 10^places)` and `10^places` in 128-bit arithmetic, or `None` when the
-/// scaled value needs more than 128 bits (the caller then uses big integers).
+/// fixed-decimal scaling does not fit in 128 bits.
 fn scaled_units(mantissa: u64, exponent: i64, places: u32) -> Option<(u128, u128)> {
     if places > 22 {
         return None;
@@ -460,72 +463,6 @@ fn scaled_units(mantissa: u64, exponent: i64, places: u32) -> Option<(u128, u128
     Some((units, unit))
 }
 
-/// Python `'%.{places}f' % number`: exact decimal expansion rounded half-to-even; `nan`, `inf`, `-inf` spelled
-/// like Python.
-pub fn format_fixed(number: f64, places: u32) -> String {
-    if number.is_nan() {
-        "nan".to_string()
-    } else if number.is_infinite() {
-        if number > 0.0 { "inf" } else { "-inf" }.to_string()
-    } else {
-        fixed_text(number, places)
-    }
-}
-
-/// The decimal text of a finite double rounded to `places` decimals (see [`round_to_places`]).
-fn fixed_text(number: f64, places: u32) -> String {
-    let (negative, mantissa, exponent) = decompose(number);
-    if let Some((units, unit)) = scaled_units(mantissa, exponent, places) {
-        if places == 0 {
-            // `'%.0f'` has no decimal point.
-            return format!("{}{units}", if negative { "-" } else { "" });
-        }
-        return format!(
-            "{}{}.{:0>width$}",
-            if negative { "-" } else { "" },
-            units / unit,
-            units % unit,
-            width = places as usize
-        );
-    }
-    fixed_text_big(number, places)
-}
-
-/// [`fixed_text`] with big integers, for any magnitude and number of places.
-fn fixed_text_big(number: f64, places: u32) -> String {
-    let (negative, mantissa, exponent) = decompose(number);
-    let unit = BigInt::from(10u8).pow(places);
-    let scaled = BigInt::from(mantissa) * &unit;
-    let units = if exponent >= 0 {
-        scaled << exponent as usize
-    } else {
-        let shift = (-exponent) as usize;
-        let quotient: BigInt = &scaled >> shift;
-        let remainder = &scaled - (&quotient << shift);
-        let twice: BigInt = remainder << 1usize;
-        let divisor = BigInt::from(1) << shift;
-        let round_up = match twice.cmp(&divisor) {
-            std::cmp::Ordering::Greater => true,
-            std::cmp::Ordering::Equal => quotient.bit(0),
-            std::cmp::Ordering::Less => false,
-        };
-        if round_up {
-            quotient + 1
-        } else {
-            quotient
-        }
-    };
-    if places == 0 {
-        return format!("{}{units}", if negative { "-" } else { "" });
-    }
-    let (whole, fractional): (BigInt, BigInt) = (&units / &unit, &units % &unit);
-    format!(
-        "{}{whole}.{fractional:0>width$}",
-        if negative { "-" } else { "" },
-        width = places as usize
-    )
-}
-
 /// The bytes as a string of code points 0..=255; `float()` and `int()` of `bytes` accept only ASCII, and every
 /// other byte makes the literal invalid either way.
 fn latin1(bytes: &[u8]) -> PyStr {
@@ -545,7 +482,7 @@ mod tests {
     }
 
     #[test]
-    fn the_128_bit_path_equals_the_big_integer_path() {
+    fn decimal_rounding_matches_fixed_decimal_text() {
         // a deterministic spread: random bit patterns, decimal-looking values, ties and subnormals
         let mut state = 0x9E37_79B9_7F4A_7C15u64;
         let mut next = move || {
@@ -582,8 +519,7 @@ mod tests {
         }
         for number in numbers {
             for places in [0u32, 1, 2, 3, 5, 9, 22, 23, 30] {
-                let exact = fixed_text_big(number, places);
-                assert_eq!(fixed_text(number, places), exact, "{number:e} at {places}");
+                let exact = crate::repr_text::format_fixed_decimal(number, places);
                 let reference: f64 = exact.parse().unwrap();
                 let rounded = round_to_places(number, places);
                 assert_eq!(
