@@ -6,10 +6,11 @@
 //! result; `snapshot-resolutions` classifies every file the other way round and re-issues the resolutions spec and patch. Git and `diff` are
 //! external programs, called as the original did. The spec JSON is written the way Python's `json.dump(ensure_ascii=False, indent=1)` does.
 
-use crate::regen_patches_src::{as_dict, as_text, dict_get, fail, log, sha256_bytes, verify, walk, Fail, Opts, Provenance};
+use crate::regen_patches_src::{
+    fail, log, provenance_text, sha256_bytes, verify, walk, Fail, Opts, Provenance,
+};
 use crate::shell_json::{Field, ShellJson};
 use agent_runtime_support::pyjson::decode_file_utf8;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::{
     json,
     serde_json::{json, Map, Value},
@@ -72,11 +73,11 @@ fn chmod(path: &Path, mode: u32) -> Result<(), Fail> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| Fail(format!("{}: {e}", path.display())))
 }
 
-fn text_field(d: &PyDict, key: &str) -> Result<String, Fail> {
-    match dict_get(d, key) {
-        Some(v) => Ok(as_text(v).unwrap_or_else(|| v.display_text().to_utf8().unwrap_or_default())),
-        None => fail(format!("PROVENANCE.source.{key} 부재")),
-    }
+fn text_field(record: Field<'_>, key: &str) -> Result<String, Fail> {
+    record
+        .get(key)
+        .map(provenance_text)
+        .ok_or_else(|| Fail(format!("PROVENANCE.source.{key} 부재")))
 }
 
 struct Source {
@@ -87,14 +88,22 @@ struct Source {
     fork_pr: Option<String>,
 }
 
-fn source_of(man: &PyDict) -> Result<Source, Fail> {
-    let Some(src) = dict_get(man, "source").and_then(as_dict) else { return fail("PROVENANCE.source 부재") };
+fn source_of(man: Field<'_>) -> Result<Source, Fail> {
+    let Some(src) = man
+        .get("source")
+        .filter(|field| field.object_len().is_some())
+    else {
+        return fail("PROVENANCE.source 부재");
+    };
     Ok(Source {
         upstream_repo: text_field(src, "upstream_repo")?,
         upstream_base_sha: text_field(src, "upstream_base_sha")?,
         pr_base_sha: text_field(src, "pr_base_sha")?,
         fork_head_sha: text_field(src, "fork_head_sha")?,
-        fork_pr: dict_get(src, "fork_pr").filter(|v| !matches!(v, PyValue::None)).map(|v| v.display_text().to_utf8().unwrap_or_default()),
+        fork_pr: src
+            .get("fork_pr")
+            .filter(|field| !field.is_null())
+            .map(provenance_text),
     })
 }
 
@@ -310,8 +319,15 @@ fn cmd_unbundle(o: &Opts, prov: &Provenance, path: &str) -> Result<i32, Fail> {
 
 // ── re-derivation ──
 
-fn resolutions_paths(man: &PyDict, repo: &str, must_exist: bool) -> Result<(String, String), Fail> {
-    let Some(res) = dict_get(man, "resolutions").filter(|v| !matches!(v, PyValue::None)).and_then(as_dict) else {
+fn resolutions_paths(
+    man: Field<'_>,
+    repo: &str,
+    must_exist: bool,
+) -> Result<(String, String), Fail> {
+    let Some(res) = man
+        .get("resolutions")
+        .filter(|field| field.object_len().is_some())
+    else {
         return fail("PROVENANCE.json 에 resolutions 포인터가 없다 — 잔차 자산 없이는 재파생이 결정론이 아니다");
     };
     let spec = format!("{repo}/{}", text_field(res, "spec")?);
@@ -355,19 +371,20 @@ fn ensure_source_clone(work: &str, src: &Source) -> Result<String, Fail> {
     Ok(repo_dir)
 }
 
-fn measurement(man: &PyDict, path: &[&str]) -> Option<PyValue> {
-    let mut cur = dict_get(man, path[0])?.clone();
-    for key in &path[1..] {
-        cur = dict_get(as_dict(&cur)?, key)?.clone();
-    }
-    if matches!(cur, PyValue::None) {
-        None
-    } else {
-        Some(cur)
-    }
+fn measurement<'a>(man: Field<'a>, path: &[&str]) -> Option<Field<'a>> {
+    path.iter()
+        .try_fold(man.get("measurements")?, |field, key| field.get(key))
+        .filter(|field| !field.is_null())
 }
 
-fn mechanical_tree(work: &str, repo_dir: &str, man: &PyDict, files: &[(String, String)], src: &Source, tree_name: &str) -> Result<(String, Vec<String>), Fail> {
+fn mechanical_tree(
+    work: &str,
+    repo_dir: &str,
+    man: Field<'_>,
+    files: &[(String, String)],
+    src: &Source,
+    tree_name: &str,
+) -> Result<(String, Vec<String>), Fail> {
     let tree = format!("{work}/{tree_name}");
     if Path::new(&tree).exists() {
         run(&["git", "worktree", "remove", "--force", &tree], Some(repo_dir), false, true)?;
@@ -376,19 +393,26 @@ fn mechanical_tree(work: &str, repo_dir: &str, man: &PyDict, files: &[(String, S
     run(&["git", "worktree", "prune"], Some(repo_dir), false, true)?;
     run(&["git", "worktree", "add", "--detach", "--quiet", &tree, &src.upstream_base_sha], Some(repo_dir), true, true)?;
 
-    let additions: BTreeSet<String> = dict_get(man, "scope_additions_beyond_pr_delta")
-        .and_then(as_dict)
-        .map(|d| d.iter().map(|(k, _)| k.to_utf8().unwrap_or_default()).collect())
-        .unwrap_or_default();
-    let scope: Vec<String> = files.iter().map(|(r, _)| r.clone()).filter(|r| !additions.contains(r)).collect();
-    if let Some(declared) = measurement(man, &["measurements", "port_scope", "files"]) {
-        if !declared.equals_int(&scope.len().into()) {
-            return fail(format!(
-                "스코프 자기모순: measurements.port_scope.files={} 인데 유도값은 {}",
-                declared.display_text().to_utf8().unwrap_or_default(),
-                scope.len()
-            ));
-        }
+    let additions: BTreeSet<_> = man
+        .get("scope_additions_beyond_pr_delta")
+        .and_then(Field::object)
+        .into_iter()
+        .flatten()
+        .map(|(path, _)| path)
+        .collect();
+    let scope: Vec<String> = files
+        .iter()
+        .filter(|(path, _)| !additions.contains(path.as_str()))
+        .map(|(path, _)| path.clone())
+        .collect();
+    if let Some(declared) =
+        measurement(man, &["port_scope", "files"]).filter(|field| !field.equals_count(scope.len()))
+    {
+        return fail(format!(
+            "스코프 자기모순: measurements.port_scope.files={} 인데 유도값은 {}",
+            provenance_text(declared),
+            scope.len()
+        ));
     }
     log(&format!("PR 스코프 {}파일 = files({}) − 폐포/드리프트추출({})", scope.len(), files.len(), additions.len()));
 
@@ -411,10 +435,10 @@ fn mechanical_tree(work: &str, repo_dir: &str, man: &PyDict, files: &[(String, S
     if apply.code != 0 && conflicts.is_empty() {
         return fail(format!("3-way 적용이 충돌이 아닌 이유로 실패했다:\n    {}", apply.err_text().trim()));
     }
-    match measurement(man, &["measurements", "conflict_files"]) {
-        Some(declared) if !declared.equals_int(&conflicts.len().into()) => log(&format!(
+    match measurement(man, &["conflict_files"]) {
+        Some(declared) if !declared.equals_count(conflicts.len()) => log(&format!(
             "⚠ 충돌 파일 수 불일치: PROVENANCE={} 실측={} (잔차 패치 적용이 실패할 수 있다)",
-            declared.display_text().to_utf8().unwrap_or_default(),
+            provenance_text(declared),
             conflicts.len()
         )),
         _ => log(&format!("3-way 적용 완료 — 충돌 {}파일(예상대로)", conflicts.len())),
@@ -470,32 +494,13 @@ impl<'a> ResolutionPlan<'a> {
         let mut plan = Self {
             fork_verbatim: Vec::new(),
             residual_files: 0,
-            derived_with_git: root
-                .member("derived_with_git")
-                .flatten()
-                .and_then(Field::string),
+            derived_with_git: root.get("derived_with_git").and_then(Field::string),
         };
-        let files = root.member("files").flatten();
-        let (native, historical) = match files {
-            Some(Field::Native(Value::Object(files))) => (Some(files), None),
-            Some(Field::Historical(PyValue::Dict(files))) => (None, Some(files)),
-            _ => return fail("resolutions 스펙에 files 가 없다"),
+        let Some(entries) = root.get("files").and_then(Field::object) else {
+            return fail("resolutions 스펙에 files 가 없다");
         };
-        let entries = native
-            .into_iter()
-            .flatten()
-            .map(|(path, entry)| (Cow::Borrowed(path.as_str()), Field::Native(entry)))
-            .chain(historical.into_iter().flat_map(|files| {
-                files.iter().map(|(path, entry)| {
-                    // The original uses an empty subprocess path for a lone surrogate.
-                    (
-                        Cow::Owned(path.to_utf8().unwrap_or_default()),
-                        Field::Historical(entry),
-                    )
-                })
-            }));
         for (path, entry) in entries {
-            let strategy = entry.member("strategy").flatten().and_then(Field::string);
+            let strategy = entry.get("strategy").and_then(Field::string);
             match strategy.as_deref() {
                 Some(label) if label == ResolutionStrategy::ForkVerbatim.label() => {
                     plan.fork_verbatim.push(path.into_owned());
@@ -581,7 +586,7 @@ fn load_spec(spec_path: &str) -> Result<ShellJson, Fail> {
 
 fn cmd_derive(o: &Opts, prov: &Provenance, path: &str) -> Result<i32, Fail> {
     let files = require_files_map(prov, "derive")?;
-    let man = prov.dict();
+    let man = prov.record();
     let files_root = o.files_root.clone().unwrap_or_else(|| format!("{}/files", o.root));
     let repo = repo_root(o);
     let (spec_path, patch_path) = resolutions_paths(man, &repo, true)?;
@@ -634,7 +639,7 @@ fn repo_root(o: &Opts) -> String {
 
 fn cmd_snapshot_resolutions(o: &Opts, prov: &Provenance) -> Result<i32, Fail> {
     let files = require_files_map(prov, "snapshot-resolutions")?;
-    let man = prov.dict();
+    let man = prov.record();
     let files_root = o.files_root.clone().unwrap_or_else(|| format!("{}/files", o.root));
     if verify(&files_root, files, true) != 0 {
         return fail("현재 payload 가 PROVENANCE 와 불일치 — 잔차를 뜰 기준이 없다");
@@ -666,11 +671,11 @@ fn cmd_snapshot_resolutions(o: &Opts, prov: &Provenance) -> Result<i32, Fail> {
         residual_rels.push(rel.clone());
     }
     let mechanical = files.len() - fork_rels.len() - residual_rels.len();
-    let variant = dict_get(man, "resolutions")
-        .and_then(as_dict)
-        .and_then(|r| dict_get(r, "variant_id"))
-        .and_then(as_text)
-        .unwrap_or_else(|| "unknown".to_string());
+    let variant = man
+        .get("resolutions")
+        .and_then(|resolutions| resolutions.get("variant_id"))
+        .and_then(Field::string)
+        .unwrap_or(Cow::Borrowed("unknown"));
     let spec = json!({
         "schema_version": 1,
         "variant_id": variant,

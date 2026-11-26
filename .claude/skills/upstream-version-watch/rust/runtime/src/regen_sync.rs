@@ -8,11 +8,10 @@
 //! `[sync] FAIL(...)` line on stderr and exit 1, `[sync] info:` lines on stdout.
 
 use crate::regen_patches_src::{
-    as_dict, dict_get, payload_kind, script_module_inventory, source_payload,
-    verify_script_modules, Fail, Opts, PayloadKind,
+    module_entries, parse_provenance, payload_kind, script_module_inventory, verify_script_modules,
+    Fail, Opts, PayloadKind,
 };
-use agent_runtime_support::pyjson::{decode_file_text, loads_text};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::shell_json::{Field, ShellJson};
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -37,19 +36,14 @@ fn io_exit<T>(what: &str, err: std::io::Error) -> Step<T> {
     exit(format!("{what}: {err}"))
 }
 
-fn load_json_file(path: &str) -> Step<PyValue> {
+fn load_json_file(path: &str) -> Step<ShellJson> {
     let bytes = std::fs::read(path).map_err(|e| Stop::Exit(format!("{path}: {e}")))?;
-    parse_json(&bytes, path)
-}
-
-fn parse_json(bytes: &[u8], what: &str) -> Step<PyValue> {
-    let text = decode_file_text(bytes).map_err(|e| Stop::Exit(format!("{what}: {e:?}")))?;
-    loads_text(&text).map_err(|e| Stop::Exit(format!("{what}: {e}")))
+    parse_provenance(&bytes, path).map_err(|Fail(message)| Stop::Exit(message))
 }
 
 fn modules_kind(o: &Opts) -> Step<()> {
     let value = load_json_file(o.manifest.as_deref().unwrap_or_default())?;
-    if matches!(payload_kind(&value), PayloadKind::ScriptModules) {
+    if matches!(payload_kind(value.root()), PayloadKind::ScriptModules) {
         Err(Stop::Done)
     } else {
         Err(Stop::Exit(String::new()))
@@ -58,11 +52,10 @@ fn modules_kind(o: &Opts) -> Step<()> {
 
 fn modules_files(o: &Opts) -> Step<()> {
     let value = load_json_file(o.manifest.as_deref().unwrap_or_default())?;
-    let names: BTreeSet<String> = source_payload(&value)
-        .and_then(|p| dict_get(p, "modules_sha256"))
-        .and_then(as_dict)
-        .map(|d| d.iter().map(|(k, _)| k.to_utf8().unwrap_or_default()).collect())
+    let entries = module_entries(value.root())
+        .and_then(Field::object)
         .ok_or_else(|| Stop::Exit("modules_sha256 missing".to_string()))?;
+    let names: BTreeSet<_> = entries.map(|(name, _)| name).collect();
     let mut out = String::new();
     for name in names {
         out.push_str(&name);
@@ -156,14 +149,10 @@ fn fail_text(Fail(msg): Fail) -> Stop {
     Stop::Exit(format!("{} FAIL: {msg}", crate::regen_patches_src::TAG))
 }
 
-fn verify_modules_dir(
-    path: &Path,
-    authority: &PyValue,
-    man: &PyDict,
-) -> Step<Vec<(String, String)>> {
+fn verify_modules_dir(path: &Path, authority: Field<'_>) -> Step<Vec<(String, String)>> {
     // Verified through the descriptor of the symlink-free walk, so the checked directory is the one that was opened.
     let dir = open_dir_chain(path).map_err(|e| Stop::Exit(format!("{}: {e}", path.display())))?;
-    let modules = script_module_inventory(man).map_err(fail_text)?;
+    let modules = script_module_inventory(authority).map_err(fail_text)?;
     let root = format!("/proc/self/fd/{}", dir.as_raw_fd());
     verify_script_modules(&root, authority, &modules, false).map_err(fail_text)?;
     Ok(modules)
@@ -192,11 +181,15 @@ fn snapshot_modules(o: &Opts) -> Step<()> {
     }
     let mut bytes = Vec::new();
     prov_file.read_to_end(&mut bytes).map_err(|e| Stop::Exit(e.to_string()))?;
-    let value = parse_json(&bytes, "PROVENANCE.json")?;
-    let Some(man) = as_dict(&value) else { return exit("PROVENANCE.json must be a JSON object") };
-    match payload_kind(&value) {
+    let value =
+        parse_provenance(&bytes, "PROVENANCE.json").map_err(|Fail(message)| Stop::Exit(message))?;
+    let man = value.root();
+    let Some(source) = man.member("source") else {
+        return exit("PROVENANCE.json must be a JSON object");
+    };
+    match payload_kind(man) {
         PayloadKind::FilesMap => {
-            if !man.contains_key("files") {
+            if man.get("files").is_none() {
                 return exit("[sync] FAIL(PRE modules): authored modules require an explicit script-modules discriminator");
             }
             return Err(Stop::Done);
@@ -206,10 +199,10 @@ fn snapshot_modules(o: &Opts) -> Step<()> {
             return exit("[sync] FAIL(PRE modules): unknown source payload kind")
         }
     }
-    if !man.contains_key("source") || man.contains_key("files") {
+    if source.is_none() || man.get("files").is_some() {
         return exit("[sync] FAIL(PRE modules): ambiguous/invalid provenance schema");
     }
-    let modules = verify_modules_dir(&root, &value, man)?;
+    let modules = verify_modules_dir(&root, man)?;
     if any_tracked_beyond_gitkeep(&tracked_files(canonical, &relative)?, &relative) {
         return exit("[sync] FAIL(PRE modules): authored modules must remain untracked");
     }
@@ -226,7 +219,7 @@ fn snapshot_modules(o: &Opts) -> Step<()> {
         copy_new(&mut input, &dest.join(name))?;
         chmod(&dest.join(name), st.mode())?;
     }
-    verify_modules_dir(&dest, &value, man)?;
+    verify_modules_dir(&dest, man)?;
     println!("[sync] script-modules snapshot: {relative}; no files/ derivation or bundle");
     Ok(())
 }
