@@ -60,12 +60,15 @@ fn text(b: &[u8]) -> String {
 }
 
 /// The stub every faked program is: logs `name argv…` to `$BB_STUB_LOG`, prints the first existing
-/// `$BB_STUB_DIR/<name>[.<a1>[.<a2>]].out` and exits with the matching `.rc` (default 0). Builtins only — `PATH` holds
-/// nothing but stubs.
+/// `$BB_STUB_DIR/<name>[.<a1>[.<a2>]].out` and exits with the matching `.rc` (default 0). The visudo stub also
+/// records the modes of the candidate and its directory. `PATH` holds only fixture commands.
 const STUB: &str = r#"#!/bin/sh
 n=${0##*/}
 printf '%s %s\n' "$n" "$*" >> "$BB_STUB_LOG"
 d="$BB_STUB_DIR"
+case "$n:$2" in
+  "visudo:$TMPDIR/"*) /usr/bin/stat -c '%a' -- "${2%/*}" "$2" > "$d/visudo.candidate-modes" || exit 1 ;;
+esac
 for k in "$n.$1.$2" "$n.$1" "$n"; do
   if [ -f "$d/$k.out" ]; then while IFS= read -r l || [ -n "$l" ]; do printf '%s\n' "$l"; done < "$d/$k.out"; break; fi
 done
@@ -101,7 +104,7 @@ fn fx(tag: &str) -> Fx {
     let root = s.0.join("root");
     let bin = s.0.join("bin");
     let answers = s.0.join("answers");
-    for d in [repo.join(".claude"), repo.join("docs/logs"), root.join("run/systemd/system"), answers.clone()] {
+    for d in [repo.join(".claude"), repo.join("docs/logs"), root.join("run/systemd/system"), answers.clone(), s.0.join("tmp")] {
         std::fs::create_dir_all(d).unwrap();
     }
     let hs = repo.join("scripts/host_safety");
@@ -144,6 +147,10 @@ impl Fx {
         self.at(&format!("{}/docs/logs/{NODE}", self.repo.display()))
     }
 
+    fn tmp(&self) -> PathBuf {
+        self._s.0.join("tmp")
+    }
+
     /// `bb_host <sub> --root <root> <args…>` as the launcher in `dir` starts it.
     fn run(&self, launcher: &str, sub: &str, args: &[&str]) -> Output {
         exec_gate::output(
@@ -154,7 +161,7 @@ impl Fx {
                 .args(args)
                 .env_clear()
                 .env("PATH", &self.bin)
-                .env("TMPDIR", std::env::temp_dir())
+                .env("TMPDIR", self.tmp())
                 .env("BB_STUB_LOG", &self.log)
                 .env("BB_STUB_DIR", &self.answers)
                 .env("TERRAFORMING_OWNER_PATH", self.repo.join("scripts").join(launcher))
@@ -268,6 +275,11 @@ fn apply_refuses_when_pid1_is_not_systemd() {
 
 // ── C6: one fixed NOPASSWD line, placed 0440 and re-verified ─────────────────────────────────────────────────────────
 
+fn sudoers_candidate_cleaned(f: &Fx) {
+    assert_eq!(std::fs::read_to_string(f.answers.join("visudo.candidate-modes")).unwrap(), "700\n600\n");
+    assert_eq!(std::fs::read_dir(f.tmp()).unwrap().count(), 0);
+}
+
 fn sudoers_placed(f: &Fx) {
     let frag = f.at("/etc/sudoers.d/easy-vllm-host-safety");
     let body = std::fs::read_to_string(&frag).unwrap();
@@ -276,6 +288,7 @@ fn sudoers_placed(f: &Fx) {
     let visudo: Vec<String> = f.calls().into_iter().filter(|c| c.starts_with("visudo ")).collect();
     assert_eq!(visudo.len(), 2, "the candidate and the placed fragment: {visudo:?}");
     assert!(visudo[1].ends_with(&frag.display().to_string()), "{visudo:?}");
+    sudoers_candidate_cleaned(f);
 }
 
 #[test]
@@ -324,6 +337,7 @@ fn a_failing_visudo_leaves_no_fragment_and_exits_2() {
         assert!(!out.contains("✓ sudoers"), "{sub}: {out}");
         assert!(out.contains("visudo 검증 실패"), "{sub}: {out}");
         assert!(!f.at("/etc/sudoers.d/easy-vllm-host-safety").exists(), "{sub}");
+        sudoers_candidate_cleaned(&f);
     }
 }
 
@@ -569,6 +583,43 @@ fn record(f: &Fx) -> String {
 }
 
 #[test]
+fn term_contract_uses_absolute_bash_and_a_private_docker_stub() {
+    let f = fx("term");
+    // PATH-based bash remains available for the other verifier checks.
+    std::fs::remove_file(f.bin.join("bash")).unwrap();
+    write_exec(&f.bin.join("bash"), STUB);
+    let unrelated = f.tmp().join("unrelated");
+    write(&unrelated, "keep\n");
+    let probe = r#"#!/bin/bash
+[[ $BB_DRY_RUN == 1 ]] || exit 1
+stub=$(command -v docker) || exit 1
+printf '%s\n' "$stub" >> "$BB_STUB_DIR/term"
+/usr/bin/stat -c '%a' -- "${stub%/*}" "$stub" >> "$BB_STUB_DIR/term" || exit 1
+docker || exit 1
+exec /bin/sleep 20
+"#;
+    for script in ["node_blackbox/mem_watchdog_eta.sh", "host_safety/mem_watchdog.sh"] {
+        write_exec(&f.repo.join("scripts").join(script), probe);
+    }
+
+    let o = f.run(VB, "verify", &["--check", "--node-id", NODE, "--now", NOW]);
+    assert_eq!(text(&o.stdout).matches("SIGTERM 정지 계약(2.5s 내)").count(), 2, "{}", both(&o));
+    let evidence = std::fs::read_to_string(f.answers.join("term")).unwrap();
+    let lines: Vec<_> = evidence.lines().collect();
+    assert_eq!(lines.len(), 6, "{evidence}");
+    assert_ne!(lines[0], lines[3], "each probe needs a fresh stub");
+    for entry in lines.chunks_exact(3) {
+        let docker = Path::new(entry[0]);
+        let directory = docker.parent().unwrap();
+        assert_eq!(directory.parent(), Some(f.tmp().as_path()), "{docker:?}");
+        assert_eq!(&entry[1..], &["700", "700"]);
+        assert!(!directory.exists(), "{directory:?}");
+    }
+    assert_eq!(std::fs::read_to_string(unrelated).unwrap(), "keep\n");
+    assert_eq!(std::fs::read_dir(f.tmp()).unwrap().count(), 1);
+}
+
+#[test]
 fn check_carries_a_previous_proof_and_never_creates_one() {
     let f = fx("record");
     std::fs::create_dir_all(f.node_dir()).unwrap();
@@ -806,6 +857,27 @@ fn a_stale_backup_with_a_failed_copy_never_regenerates_grub() {
     assert!(text(&o.stdout).contains("백업 미확보") && text(&o.stdout).contains("GRUB 재생성 건너뜀"), "{}", both(&o));
     assert!(!f.calls().iter().any(|c| c.starts_with("update-grub") || c.starts_with("grub-mkconfig")), "{:?}", f.calls());
     assert_eq!(std::fs::read_to_string(&bak).unwrap(), "an older grub.cfg\n", "the stale backup is kept for a human restore");
+}
+
+#[test]
+fn a_symlink_at_the_grub_backup_destination_is_refused() {
+    let f = fx("pbackup-link");
+    purgeable(&f);
+    let grub = f.at("/boot/grub/grub.cfg");
+    std::fs::set_permissions(&grub, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let target = f._s.0.join("harmless");
+    write(&target, "keep these bytes\n");
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let bak = f.at("/boot/grub/grub.cfg.easy-vllm-purge-backup");
+    std::os::unix::fs::symlink(&target, &bak).unwrap();
+
+    let o = f.run(PG, "purge", &["--apply", "--node-id", NODE, "--no-require-seed"]);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep these bytes\n");
+    assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read_link(&bak).unwrap(), target);
+    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert!(text(&o.stdout).contains("GRUB 재생성 건너뜀"), "{}", both(&o));
+    assert!(!f.calls().iter().any(|c| c.starts_with("update-grub") || c.starts_with("grub-mkconfig")), "{:?}", f.calls());
 }
 
 #[test]

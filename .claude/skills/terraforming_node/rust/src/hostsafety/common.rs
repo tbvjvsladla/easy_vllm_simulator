@@ -3,8 +3,54 @@
 use super::host::{find_repo, Host};
 use super::units;
 use role_contract::identity::{self, Profile};
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::{CString, OsString};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+
+/// One exclusively created file in its own 0700 temporary directory.
+pub(super) struct PrivateTempFile {
+    directory: PathBuf,
+    path: PathBuf,
+    created: bool,
+}
+
+impl PrivateTempFile {
+    pub(super) fn write(prefix: &str, name: &str, body: &[u8], mode: u32) -> io::Result<Self> {
+        let template = std::env::temp_dir().join(format!("{prefix}-XXXXXX"));
+        let mut template = CString::new(template.as_os_str().as_bytes())?.into_bytes_with_nul();
+        // SAFETY: the buffer is writable and NUL-terminated, with six trailing Xs for mkdtemp.
+        if unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) }.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        template.pop();
+        let directory = PathBuf::from(OsString::from_vec(template));
+        let mut temp = Self { path: directory.join(name), directory, created: false };
+        let mut file = OpenOptions::new().write(true).create_new(true).mode(mode).open(&temp.path)?;
+        temp.created = true;
+        file.write_all(body)?;
+        Ok(temp)
+    }
+
+    pub(super) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for PrivateTempFile {
+    fn drop(&mut self) {
+        if self.created {
+            let _ = fs::remove_file(&self.path);
+        }
+        let _ = fs::remove_dir(&self.directory);
+    }
+}
 
 /// One run of a subcommand. `fail` is the single verdict: assigned, never counted (exit codes stay 0/1/2).
 pub struct Ctx {
@@ -132,10 +178,9 @@ pub fn place_sudoers(ctx: &mut Ctx, user: &str, indent: &str) {
         println!("            (dry-run) sudoers {frag} ← {}", line.trim_end());
         return;
     }
-    let cand = std::env::temp_dir().join(format!("bb-host-sudoers-{}", std::process::id()));
-    let written = std::fs::write(&cand, &line);
-    let cand_s = cand.display().to_string();
-    let cand_ok = written.is_ok() && ctx.host.run(&["visudo", "-cf", &cand_s]).ok();
+    let cand_ok = PrivateTempFile::write("bb-host-sudoers", "candidate", line.as_bytes(), 0o600).is_ok_and(|cand| {
+        cand.path().to_str().is_some_and(|path| ctx.host.run(&["visudo", "-cf", path]).ok())
+    });
     if cand_ok {
         let placed = ctx.host.write(frag, &line, 0o440);
         let placed_s = ctx.host.p(frag).display().to_string();
@@ -157,7 +202,6 @@ pub fn place_sudoers(ctx: &mut Ctx, user: &str, indent: &str) {
         ctx.say(format!("{indent}✗ sudoers 후보 visudo 검증 실패 — 미설치"));
         ctx.fail = true;
     }
-    let _ = std::fs::remove_file(&cand);
 }
 
 /// earlyoom as the process-level last line: installed from a staged `.deb` when one is given (dpkg, then apt as the

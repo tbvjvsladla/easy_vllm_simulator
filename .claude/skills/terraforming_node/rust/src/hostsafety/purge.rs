@@ -237,8 +237,9 @@ pub fn run(a: Args) -> i32 {
                 ctx.say(format!("   ✗ 실패({e}): cp -a {GRUB_CFG} {GRUB_BAK}"));
                 ctx.fail = true;
             }
-            let bak = std::fs::read(ctx.host.p(GRUB_BAK)).ok();
-            let verified = bak.as_ref().is_some_and(|b| !b.is_empty()) && cur.ok() == bak;
+            let verified = cur.is_ok_and(|bytes| {
+                !bytes.is_empty() && std::fs::read(ctx.host.p(GRUB_BAK)).is_ok_and(|bak| bak == bytes)
+            });
             if verified {
                 let size = std::fs::metadata(ctx.host.p(GRUB_BAK)).map(|m| m.len()).unwrap_or(0);
                 ctx.say(format!("   ✓ 백업: {GRUB_BAK} ({size} bytes · 이번 실행 사본 확인)"));

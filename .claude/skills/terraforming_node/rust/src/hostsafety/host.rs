@@ -120,7 +120,7 @@ impl Host {
         self.place(&self.p(abs), &bytes, mode)
     }
 
-    /// Retains the source mode and returns its bytes for callers that verify the backup.
+    /// Retains the source mode, refuses a destination symlink and returns the bytes for backup verification.
     pub(super) fn backup_file(&self, src: &str, dst: &str) -> std::io::Result<Vec<u8>> {
         let mut source = std::fs::File::open(self.p(src))?;
         let permissions = source.metadata()?.permissions();
@@ -133,6 +133,7 @@ impl Host {
             .create(true)
             .truncate(false)
             .mode(permissions.mode())
+            .custom_flags(libc::O_NOFOLLOW)
             .open(self.p(dst))?;
         backup.set_permissions(permissions)?;
         backup.write_all(&bytes)?;

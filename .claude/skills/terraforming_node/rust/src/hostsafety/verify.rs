@@ -324,45 +324,40 @@ fn engines(host: &Host, assets: &Assets, t: &mut Tally) {
 pub const DEPLOYED_EXEC: [&str; 5] =
     ["easy-vllm-bb-eta", "easy-vllm-bb-collect", "easy-vllm-bb-events", "easy-vllm-bb-lifecycle", "easy-vllm-bb-regen-envelope"];
 
-/// Starts `bash <script>` with a `docker` that answers nothing and `BB_DRY_RUN=1`, waits 2 s, sends SIGTERM and gives it
+/// Starts `/bin/bash <script>` with a `docker` that answers nothing and `BB_DRY_RUN=1`, waits 2 s, sends SIGTERM and gives it
 /// 2.5 s to end.
 fn term_contract(script: &Path) -> bool {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = std::env::temp_dir().join(format!("bb-host-term-{}-{n}", std::process::id()));
-    if std::fs::create_dir_all(&tmp).is_err() {
+    let Ok(stub) = common::PrivateTempFile::write("bb-host-term", "docker", b"#!/bin/sh\nexit 0\n", 0o700) else {
         return false;
-    }
-    let docker = tmp.join("docker");
-    let ok_stub = std::fs::write(&docker, "#!/bin/sh\nexit 0\n").is_ok()
-        && std::fs::set_permissions(&docker, std::os::unix::fs::PermissionsExt::from_mode(0o755)).is_ok();
-    let path = format!("{}:{}", tmp.display(), std::env::var("PATH").unwrap_or_default());
-    let child = ok_stub.then(|| {
-        Command::new("bash").arg(script).env("PATH", &path).env("BB_DRY_RUN", "1").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()
-    });
-    let result = match child.flatten() {
-        None => false,
-        Some(mut c) => {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            // SAFETY: kill on the child's own pid.
-            unsafe { libc::kill(c.id() as i32, libc::SIGTERM) };
-            let mut gone = false;
-            for _ in 0..25 {
-                if matches!(c.try_wait(), Ok(Some(_))) {
-                    gone = true;
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            if !gone {
-                let _ = c.kill();
-                let _ = c.wait();
-            }
-            gone
-        }
     };
-    let _ = std::fs::remove_dir_all(&tmp);
-    result
+    let inherited = std::env::var_os("PATH");
+    let search = std::iter::once(stub.directory().to_path_buf()).chain(inherited.iter().flat_map(std::env::split_paths));
+    let Ok(path) = std::env::join_paths(search) else {
+        return false;
+    };
+    let Ok(mut child) = Command::new("/bin/bash")
+        .arg(script)
+        .env("PATH", path)
+        .env("BB_DRY_RUN", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    // SAFETY: kill on the child's own pid.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    for _ in 0..25 {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
 }
 
 /// B. The L1 runtime: units, timers, earlyoom, the constants passing their floor guards, the hardware watchdog, a
