@@ -13,8 +13,8 @@ mod common;
 use common::{load_jsonl, same};
 use std::io::Write;
 use std::process::{Command, Stdio};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 const VERDICT_RULE: &str = env!("CARGO_BIN_EXE_verdict_rule");
 

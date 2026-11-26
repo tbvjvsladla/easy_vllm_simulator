@@ -9,8 +9,8 @@ use common::*;
 use sweep_stop::bench_tool_api::evaluate_operation;
 use sweep_stop::bench_tool_pin::accepted_digests;
 use sweep_stop::dataset_prep::Recorder;
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 fn load(row_json: &str) -> Result<String, (String, String)> {
     let scratch = Scratch::new("row");

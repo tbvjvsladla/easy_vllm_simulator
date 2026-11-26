@@ -13,7 +13,7 @@ use common::{command, load_jsonl, run_on_pty, text_of, Attach};
 use std::process::Stdio;
 
 const BIN: &str = env!("CARGO_BIN_EXE_sweep_stop");
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 struct Golden {
     env: Option<String>,

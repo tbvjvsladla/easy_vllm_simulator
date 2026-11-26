@@ -2,7 +2,7 @@ use std::io::{stderr, stdin, stdout, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 use sweep_stop::cli::Streams;
-use sweep_stop::pystr::PyStr;
+use agent_runtime_support::pystr::PyStr;
 use sweep_stop::scan_node_boundary::{LocalClock, StdFiles};
 use sweep_stop::scan_node_cli::{
     narrow_env_mode, run as run_cli, StdLocal, World, NARROW_ENV_MODE_FLAG, OWNER_ENV,

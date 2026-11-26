@@ -13,8 +13,8 @@
 use agent_runtime_support::pysort::comparison_schedule;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 fn data(name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -2,7 +2,7 @@ use std::io::{stderr, stdin, stdout};
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 use sweep_stop::cli::{run, Streams};
-use sweep_stop::pystr::PyStr;
+use agent_runtime_support::pystr::PyStr;
 use sweep_stop::stdout::StdoutProfile;
 
 fn main() -> ExitCode {

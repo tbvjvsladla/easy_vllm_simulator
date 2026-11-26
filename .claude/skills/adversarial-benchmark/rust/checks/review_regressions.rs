@@ -12,9 +12,9 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
 use std::process::{Command, Stdio};
-use sweep_stop::pyjson::loads_text;
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyjson::loads_text;
+use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pyvalue::PyValue;
 
 /// Two independent 64-bit checksums of very large stdout goldens (stored instead of the bytes).
 fn fnv1a(data: &[u8]) -> u64 {

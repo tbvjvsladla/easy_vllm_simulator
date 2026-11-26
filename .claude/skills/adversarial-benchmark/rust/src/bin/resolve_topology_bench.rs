@@ -25,8 +25,8 @@
 use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::Instant;
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use sweep_stop::resolve_topology::ResolveContext;
 use sweep_stop::resolve_topology_api::evaluate_operation;
 

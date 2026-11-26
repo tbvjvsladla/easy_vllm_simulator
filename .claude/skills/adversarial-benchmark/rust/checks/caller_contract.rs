@@ -9,8 +9,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::PyValue;
 
 const TS: &str = ".claude/skills/terraforming_node/scripts";
 const TOPOLOGY_PARITY_SH: &str = ".claude/policies/runtime/topology_parity.sh";

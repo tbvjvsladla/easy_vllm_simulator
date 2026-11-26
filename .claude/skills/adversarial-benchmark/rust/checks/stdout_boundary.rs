@@ -19,7 +19,7 @@ use common::{command, load_json_file, load_jsonl, open_pty, text_of};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 const PARSE_BENCH: &str = env!("CARGO_BIN_EXE_parse_bench");
 const SWEEP_STOP: &str = env!("CARGO_BIN_EXE_sweep_stop");

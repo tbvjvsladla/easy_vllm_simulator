@@ -22,8 +22,8 @@ use std::time::Instant;
 use sweep_stop::bench_preset::{check_dataset_runtime, parse_cli_value, validate_preset};
 use sweep_stop::bench_preset_api_cli::evaluate_operation;
 use sweep_stop::bench_preset_cli::Runtime;
-use sweep_stop::pyjson::{decode_file_text, loads, loads_text};
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::{decode_file_text, loads, loads_text};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 // the campaign owner is its native launcher (the retired campaign_init.py may be absent)
 const OWNER_REL: &str = ".claude/skills/terraforming_node/scripts/campaign_init.sh";

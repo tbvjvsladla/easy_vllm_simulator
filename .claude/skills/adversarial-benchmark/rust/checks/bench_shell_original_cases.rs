@@ -17,7 +17,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 const TRACEBACK: &str = "Traceback (most recent call last):";
 

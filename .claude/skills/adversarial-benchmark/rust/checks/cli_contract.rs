@@ -9,7 +9,7 @@ use common::{dict, list, load_json_file, oracle_dir, text_of};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyvalue::PyValue;
 
 const NOW: &str = "2026-09-04T09:30:00Z";
 
@@ -277,7 +277,7 @@ fn jsonl_transport_answers_every_line() {
         lines[0].starts_with("{\"id\": 1, \"kind\": \"value\", \"value\": {\"schema_version\": 1")
     );
     assert!(lines[0].ends_with("\"exit_code\": 0}"));
-    let second = sweep_stop::pyjson::loads(lines[1]).expect("answers are JSON");
+    let second = agent_runtime_support::pyjson::loads(lines[1]).expect("answers are JSON");
     let second = dict(&second);
     assert_eq!(text_of(second.get("id")), "bad-now");
     assert_eq!(text_of(second.get("kind")), "exception");

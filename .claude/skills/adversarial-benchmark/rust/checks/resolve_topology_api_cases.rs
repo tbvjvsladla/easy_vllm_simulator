@@ -13,8 +13,8 @@ mod common;
 use common::*;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 const API: &str = env!("CARGO_BIN_EXE_resolve_topology_api");
 

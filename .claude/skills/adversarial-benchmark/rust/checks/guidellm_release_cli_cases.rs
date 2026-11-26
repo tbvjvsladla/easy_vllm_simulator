@@ -16,7 +16,7 @@ mod common;
 
 use common::*;
 use std::process::{Command, Output};
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 const RECORD_ENV: &str = "GUIDELLM_RECORD_PATH";
 const BINARY: &str = env!("CARGO_BIN_EXE_resolve_guidellm");

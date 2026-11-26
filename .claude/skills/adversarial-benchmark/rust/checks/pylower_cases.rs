@@ -6,8 +6,8 @@
 use agent_runtime_support::pylower::python_lower;
 use ring::digest::{Context, SHA256};
 use std::path::Path;
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::PyValue;
 
 fn oracle() -> PyValue {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/lowercase/oracle.json");

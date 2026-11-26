@@ -16,8 +16,8 @@
 
 use std::hint::black_box;
 use std::time::Instant;
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use sweep_stop::repeat_axis::{
     band_pct, parse_repeats, repetition_established, summarize_compat, SummarizeRequest,
 };

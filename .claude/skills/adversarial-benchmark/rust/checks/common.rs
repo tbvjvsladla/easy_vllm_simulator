@@ -9,8 +9,8 @@ use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use sweep_stop::pyjson::{decode_file_text, loads_text};
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::{decode_file_text, loads_text};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 /// Directory holding the externally captured reference (`cases.json`, `expected.json`, `cli-reference.json`).
 /// A missing directory fails the check: an absent oracle must never read as a pass.
@@ -47,7 +47,7 @@ pub fn load_jsonl(name: &str) -> Vec<PyDict> {
     let records: Vec<PyDict> = text
         .lines()
         .map(
-            |line| match sweep_stop::pyjson::loads(line).expect("data line is JSON") {
+            |line| match agent_runtime_support::pyjson::loads(line).expect("data line is JSON") {
                 PyValue::Dict(record) => record,
                 other => panic!("data line is not an object: {}", other.repr()),
             },

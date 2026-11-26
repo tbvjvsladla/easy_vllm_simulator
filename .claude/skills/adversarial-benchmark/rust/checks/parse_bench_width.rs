@@ -7,7 +7,7 @@ mod common;
 
 use common::{command, load_jsonl, run_on_pty, text_of, Attach};
 use std::process::Stdio;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 const BIN: &str = env!("CARGO_BIN_EXE_parse_bench");
 

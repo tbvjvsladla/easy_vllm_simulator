@@ -15,9 +15,9 @@ mod common;
 use common::{command, data_path, load_json_file, same};
 use std::path::{Path, PathBuf};
 use sweep_stop::lite_metrics_api_cli::evaluate_operation;
-use sweep_stop::pyjson::{loads, loads_text};
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::{loads, loads_text};
+use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 fn inputs_dir() -> String {
     data_path("lite_metrics/inputs")

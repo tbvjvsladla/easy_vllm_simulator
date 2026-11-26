@@ -8,9 +8,9 @@ use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use sweep_stop::pyfs::os_string;
-use sweep_stop::pyjson::{decode_file_text, loads_text};
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::{decode_file_text, loads_text};
+use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 pub fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -30,7 +30,7 @@ pub fn read_jsonl(name: &str) -> Vec<PyDict> {
         std::fs::read_to_string(data(name)).unwrap_or_else(|e| panic!("NOT_RUN: {name}: {e}"));
     text.lines()
         .map(
-            |line| match sweep_stop::pyjson::loads(line).expect("JSON line") {
+            |line| match agent_runtime_support::pyjson::loads(line).expect("JSON line") {
                 PyValue::Dict(row) => row,
                 other => panic!("not an object: {}", other.repr()),
             },

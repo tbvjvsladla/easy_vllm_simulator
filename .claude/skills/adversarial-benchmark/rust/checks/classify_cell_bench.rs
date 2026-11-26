@@ -13,8 +13,8 @@
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::PyValue;
 
 fn scratch(label: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))

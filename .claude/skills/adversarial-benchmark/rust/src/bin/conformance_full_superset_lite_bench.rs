@@ -32,8 +32,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 use sweep_stop::conformance::Context;
 use sweep_stop::conformance_api::{compact_json, evaluate_operation};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 fn fail(message: &str) -> ExitCode {
     eprintln!("[conformance_full_superset_lite_bench] ERROR {message}");

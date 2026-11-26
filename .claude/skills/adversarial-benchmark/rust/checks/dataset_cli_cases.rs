@@ -11,7 +11,7 @@ mod common;
 
 use common::*;
 use std::process::{Command, Output};
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 fn run(scratch: &Scratch, argv: &[PyValue], mode: &str) -> Output {
     let path = std::env::var_os("PATH").unwrap_or_default();

@@ -8,9 +8,9 @@
 mod common;
 
 use common::{load_jsonl, text_of};
-use sweep_stop::pyjson::{loads, LoadError};
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyjson::{loads, LoadError};
+use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pyvalue::PyValue;
 use sweep_stop::{parse_utc, SweepError};
 
 #[test]

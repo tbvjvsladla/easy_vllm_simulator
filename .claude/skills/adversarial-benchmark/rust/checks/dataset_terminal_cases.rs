@@ -10,7 +10,7 @@ mod dataset;
 use common::{drain, open_pty};
 use dataset::*;
 use std::process::{Command, Stdio};
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyvalue::PyValue;
 
 #[test]
 fn on_a_terminal_the_banner_precedes_the_child_output() {

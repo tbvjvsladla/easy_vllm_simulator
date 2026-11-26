@@ -7,7 +7,7 @@
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyvalue::PyValue;
 
 const HELPER: &str = env!("CARGO_BIN_EXE_topology_parity");
 
@@ -102,7 +102,7 @@ struct Replay {
 fn replay(reference: &Path, id: &str) -> Option<Replay> {
     let dir = reference.join("cases").join(id);
     let execution = std::fs::read_to_string(dir.join("execution.json")).ok()?;
-    let value = sweep_stop::pyjson::loads(&execution).expect("JSON");
+    let value = agent_runtime_support::pyjson::loads(&execution).expect("JSON");
     let argv: Vec<Vec<u8>> = strings(&dict_get(&value, "argv_fsencode_hex"))
         .iter()
         .map(|h| hex(h))

@@ -13,7 +13,7 @@ use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyvalue::PyValue;
 
 struct Ran {
     status: Option<i32>,
@@ -287,7 +287,7 @@ fn a_nul_in_the_path_is_the_loaders_error_for_both_operations_at_library_level()
     // The operating system cannot hand a NUL in argv, so this is a library context, not a fabricated CLI call.
     use sweep_stop::assemble_sweep_meta::MapEnv;
     use sweep_stop::bench_shell::{execute, Console, Context, Ending, Operation};
-    use sweep_stop::pystr::PyStr;
+    use agent_runtime_support::pystr::PyStr;
     let args = [PyStr::new("a\0b")];
     let env = MapEnv::new();
     let ended = |operation| {
@@ -367,7 +367,7 @@ fn prefix_record_computes_the_rate_with_exact_integer_division() {
         );
         assert_eq!(ran.status, Some(0), "{before} -> {after}");
         let written = std::fs::read_to_string(&out).expect("record");
-        let parsed = sweep_stop::pyjson::loads(&written).expect("record is JSON");
+        let parsed = agent_runtime_support::pyjson::loads(&written).expect("record is JSON");
         let rate = dict(&parsed)
             .get("hit_rate_run")
             .cloned()

@@ -8,8 +8,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use sweep_stop::classify_cell_owner::{Owners, CONFIGURATION_ERROR};
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pyvalue::PyValue;
 
 const HELPER: &str = env!("CARGO_BIN_EXE_node_identity_resolve");
 
@@ -207,7 +207,7 @@ fn the_helper_reproduces_every_saved_observation_of_the_original() {
     for dir in dirs {
         let execution =
             std::fs::read_to_string(dir.join("execution.json")).expect("execution.json");
-        let value = sweep_stop::pyjson::loads(&execution).expect("JSON");
+        let value = agent_runtime_support::pyjson::loads(&execution).expect("JSON");
         let get = |key: &str| -> PyValue { dict_get(&value, key) };
         let exit_code = match get("exit_code") {
             PyValue::Int(code) => code.to_string(),
@@ -295,7 +295,7 @@ fn the_helper_reproduces_the_two_targeted_observations() {
         let dir = PathBuf::from(&reference).join(case);
         let execution =
             std::fs::read_to_string(dir.join("execution.json")).expect("execution.json");
-        let value = sweep_stop::pyjson::loads(&execution).expect("JSON");
+        let value = agent_runtime_support::pyjson::loads(&execution).expect("JSON");
         let argv = list_of_strings(&dict_get(&value, "argv"));
         let cwd = match dict_get(&value, "cwd") {
             PyValue::Str(text) => text.to_utf8().expect("cwd"),

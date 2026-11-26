@@ -16,7 +16,7 @@ mod common;
 
 use common::{command, load_jsonl, roofline_inputs, text_of};
 use std::process::Stdio;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 const TRACEBACK: &str = "Traceback (most recent call last):\n";
 

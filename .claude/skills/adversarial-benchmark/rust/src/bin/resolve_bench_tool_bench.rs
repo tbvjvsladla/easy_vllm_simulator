@@ -27,8 +27,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 use sweep_stop::bench_tool_api::evaluate_operation;
 use sweep_stop::dataset_prep::Recorder;
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 fn fail(message: &str) -> ExitCode {
     eprintln!("[resolve_bench_tool_bench] ERROR {message}");

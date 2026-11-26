@@ -7,7 +7,7 @@ mod common;
 
 use common::*;
 use sweep_stop::bench_reporting_api::evaluate_operation;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use sweep_stop::report_support::Diagnostics;
 
 fn run_rows(name: &str, expected_rows: usize) {

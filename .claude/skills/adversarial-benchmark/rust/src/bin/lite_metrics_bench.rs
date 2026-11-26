@@ -16,8 +16,8 @@ use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::Instant;
 use sweep_stop::lite_metrics_api_cli::evaluate_operation;
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 fn fail(message: &str) -> ExitCode {
     eprintln!("[lite_metrics_bench] ERROR {message}");

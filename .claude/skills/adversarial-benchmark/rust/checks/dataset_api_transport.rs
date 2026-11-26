@@ -7,8 +7,8 @@ mod common;
 use common::*;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::PyValue;
 
 fn evaluate(rows: &[String]) -> Vec<PyValue> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_dataset_prep_api"))
@@ -37,7 +37,7 @@ fn the_recorded_pure_calls_answer_the_same_through_the_binary() {
     let rows: Vec<String> = recorded
         .iter()
         .map(|row| {
-            let mut request = sweep_stop::pyvalue::PyDict::new();
+            let mut request = agent_runtime_support::pyvalue::PyDict::new();
             request.set("id", field(row, "id").clone());
             request.set("operation", field(row, "operation").clone());
             request.set("arguments", field(row, "arguments").clone());
@@ -144,7 +144,7 @@ fn non_finite_input_lengths_and_many_distinct_counts_answer_through_the_wire_lik
     let rows: Vec<String> = recorded
         .iter()
         .map(|row| {
-            let mut request = sweep_stop::pyvalue::PyDict::new();
+            let mut request = agent_runtime_support::pyvalue::PyDict::new();
             request.set("id", field(row, "id").clone());
             request.set("operation", field(row, "operation").clone());
             request.set("arguments", field(row, "arguments").clone());

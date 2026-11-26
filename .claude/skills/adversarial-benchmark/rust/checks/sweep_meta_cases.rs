@@ -10,9 +10,9 @@
 //!   the original's status and diagnostics, and its launcher and start-up check behave as installed.
 use std::path::{Path, PathBuf};
 use sweep_stop::assemble_sweep_meta::{assemble, Ending, EnvSource, MapEnv, Produced};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pyvalue::PyValue;
 
 pub const PRODUCER: &str = env!("CARGO_BIN_EXE_assemble_sweep_meta");
 pub const SKILL: &str = ".claude/skills/adversarial-benchmark";

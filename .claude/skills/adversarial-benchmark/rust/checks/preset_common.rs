@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use sweep_stop::pyjson::{decode_file_text, loads_text};
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyjson::{decode_file_text, loads_text};
+use agent_runtime_support::pyvalue::PyValue;
 
 /// The campaign owner is its native launcher (the retired campaign_init.py may be absent).
 pub const OWNER_REL: &str = ".claude/skills/terraforming_node/scripts/campaign_init.sh";

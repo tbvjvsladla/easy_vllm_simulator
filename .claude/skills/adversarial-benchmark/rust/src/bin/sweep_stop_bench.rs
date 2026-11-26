@@ -15,8 +15,8 @@ use std::hint::black_box;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::Instant;
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::PyValue;
 use sweep_stop::{evaluate, parse_utc};
 
 const NOW: &str = "2026-09-04T09:30:00Z";

@@ -7,8 +7,8 @@ mod common;
 
 use common::*;
 use std::process::{Command, Output};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::PyValue;
 
 const BENCH: &str = env!("CARGO_BIN_EXE_conformance_full_superset_lite_bench");
 

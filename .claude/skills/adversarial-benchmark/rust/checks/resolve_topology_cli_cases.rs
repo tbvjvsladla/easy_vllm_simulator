@@ -14,7 +14,7 @@ mod common;
 
 use common::*;
 use std::process::{Command, Output};
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 const CLI: &str = env!("CARGO_BIN_EXE_resolve_topology");
 const API: &str = env!("CARGO_BIN_EXE_resolve_topology_api");

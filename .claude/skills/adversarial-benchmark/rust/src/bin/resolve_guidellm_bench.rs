@@ -27,8 +27,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 use sweep_stop::dataset_prep::Recorder;
 use sweep_stop::guidellm_release_api::{evaluate_operation, RefusedTransport};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 fn fail(message: &str) -> ExitCode {
     eprintln!("[resolve_guidellm_bench] ERROR {message}");

@@ -2,8 +2,7 @@
 //! packages need, as plain typed data and functions. Nothing here knows a skill, a node, a topology or a serving rule,
 //! starts a process, opens a network connection or reads a credential; the YAML reader takes the bytes its caller read.
 //!
-//! Owner packages use these modules by their paths here; the benchmark owner (`sweep-stop`) re-exports them under its old paths
-//! (`sweep_stop::pystr`, `sweep_stop::pyvalue`, ...; plan_26111708 A2), so every type stays one nominal type.
+//! Owner packages use these shared module paths directly, so their callers share the same nominal types.
 
 /// The one `serde_json` (feature `preserve_order`) every consumer shares: `agent_runtime_support::serde_json::{Value, Map, Number}`.
 /// A consumer that names `serde_json` itself must turn on the same feature, or the lock and the feature union diverge.

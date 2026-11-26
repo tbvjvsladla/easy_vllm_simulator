@@ -18,8 +18,8 @@ use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pyvalue::PyValue;
 
 fn record(args: &[OsString]) {
     let line = PyValue::List(

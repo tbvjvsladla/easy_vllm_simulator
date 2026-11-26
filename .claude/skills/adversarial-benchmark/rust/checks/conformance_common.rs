@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use sweep_stop::conformance::Context;
-use sweep_stop::pyjson::{decode_file_text, loads_text};
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::{decode_file_text, loads_text};
+use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 pub fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

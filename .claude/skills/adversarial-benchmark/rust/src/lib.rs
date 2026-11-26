@@ -2,9 +2,9 @@
 //! `.claude/skills/adversarial-benchmark/scripts/sweep_stop.py`.
 //!
 //! [`evaluate`] is the pure decision; [`cli::run`] is the program's command line. State files follow Python's
-//! JSON and `datetime.fromisoformat` rules (see [`pyjson`] and [`utc`]): the Python tools that wrote them are retired, and
-//! the rules stay only as the contract the frozen goldens pin (plan_26111708 roadmap stage 3 replaces them). The `py*`
-//! modules come from `agent-runtime-support`. The CLI and wire-facing callers still use the public JSON, string and value aliases.
+//! JSON (see [`agent_runtime_support::pyjson`]) and [`datetime.fromisoformat`](utc) rules. The Python tools
+//! that wrote them are retired. The frozen goldens pin their contract (plan_26111708 roadmap stage 3 replaces it).
+//! The CLI and wire-facing callers use the shared JSON, string and value modules from `agent-runtime-support`.
 
 pub mod argv;
 pub mod assemble_sweep_meta;
@@ -99,10 +99,8 @@ pub mod owner_bridge;
 pub mod parse_bench;
 pub mod publish_record;
 pub mod pyfs;
-pub use agent_runtime_support::pyjson;
-pub use agent_runtime_support::pystr;
-pub use agent_runtime_support::pyvalue;
 use agent_runtime_support::{pydyn, pyformat, pylower, pynumber, pyops, pysort};
+use agent_runtime_support::{pyjson, pystr, pyvalue};
 pub mod render_max_report;
 pub mod render_report;
 pub mod render_sweep_map;

@@ -17,7 +17,7 @@ use sweep_stop::dataset_prep::Recorder;
 use sweep_stop::guidellm::Failure;
 use sweep_stop::guidellm_release::{fetch_latest, ReleaseRequest, ReleaseTransport};
 use sweep_stop::guidellm_release_api::{evaluate_operation, parse_fixture};
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyvalue::PyValue;
 
 #[test]
 fn every_recorded_fetch_matches_the_original_value_exception_and_request() {

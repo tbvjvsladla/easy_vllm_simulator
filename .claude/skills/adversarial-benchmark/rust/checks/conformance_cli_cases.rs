@@ -11,8 +11,8 @@ use common::*;
 use std::path::Path;
 use std::process::{Command, Output};
 use sweep_stop::conformance::find_position;
-use sweep_stop::pyjson::{decode_file_text, loads_text};
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyjson::{decode_file_text, loads_text};
+use agent_runtime_support::pyvalue::PyValue;
 
 const CLI: &str = env!("CARGO_BIN_EXE_conformance_full_superset_lite");
 

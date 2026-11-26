@@ -8,8 +8,8 @@ mod common;
 
 use common::{dict, list, load_json_file, load_jsonl, oracle_dir, text_of};
 use sweep_stop::jsonl::evaluate_lines;
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use sweep_stop::{evaluate, parse_utc};
 
 fn reference() -> (Vec<PyValue>, Vec<PyValue>) {

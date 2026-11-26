@@ -13,8 +13,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use sweep_stop::conformance::Context;
 use sweep_stop::conformance_native::LiteMetrics;
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 const API: &str = env!("CARGO_BIN_EXE_conformance_full_superset_lite_api");
 const CLI: &str = env!("CARGO_BIN_EXE_conformance_full_superset_lite");

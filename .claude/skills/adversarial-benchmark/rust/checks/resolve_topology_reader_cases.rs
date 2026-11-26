@@ -13,8 +13,8 @@ mod common;
 use common::*;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::PyValue;
 
 fn ask(scratch: &Scratch, operation: &str, argument: &str, value: &str) -> (String, String) {
     let row = format!(

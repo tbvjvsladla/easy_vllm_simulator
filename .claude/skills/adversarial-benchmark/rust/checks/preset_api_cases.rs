@@ -6,7 +6,7 @@
 mod preset_common;
 
 use preset_common::{command, data_path, real_repo, run};
-use sweep_stop::pyjson::loads;
+use agent_runtime_support::pyjson::loads;
 
 const API: &str = env!("CARGO_BIN_EXE_bench_preset_api");
 
@@ -34,16 +34,17 @@ fn replay(file: &str, count: usize) {
     let mut expected = Vec::new();
     for line in &rows {
         let row = loads(line).expect("row is JSON");
-        let sweep_stop::pyvalue::PyValue::Dict(map) = &row else {
+        let agent_runtime_support::pyvalue::PyValue::Dict(map) = &row else {
             panic!("row object")
         };
-        let mut request = sweep_stop::pyvalue::PyDict::new();
-        let mut record = sweep_stop::pyvalue::PyDict::new();
+        let mut request = agent_runtime_support::pyvalue::PyDict::new();
+        let mut record = agent_runtime_support::pyvalue::PyDict::new();
         for key in ["id", "operation", "arguments"] {
             request.set(key, map.get(key).expect("field").clone());
         }
         record.set("id", map.get("id").expect("id").clone());
-        let sweep_stop::pyvalue::PyValue::Dict(want) = map.get("expected").expect("expected")
+        let agent_runtime_support::pyvalue::PyValue::Dict(want) =
+            map.get("expected").expect("expected")
         else {
             panic!("expected object")
         };
@@ -51,13 +52,13 @@ fn replay(file: &str, count: usize) {
             record.insert(name.clone(), value.clone());
         }
         payload.push_str(
-            &sweep_stop::pyvalue::PyValue::Dict(request)
+            &agent_runtime_support::pyvalue::PyValue::Dict(request)
                 .dumps_ascii()
                 .expect("dump request"),
         );
         payload.push('\n');
         expected.push(
-            sweep_stop::pyvalue::PyValue::Dict(record)
+            agent_runtime_support::pyvalue::PyValue::Dict(record)
                 .dumps_ascii()
                 .expect("dump expected"),
         );
@@ -101,7 +102,10 @@ fn constants_and_native_help_are_reachable() {
     assert!(out.status.success());
     let constants = loads(String::from_utf8(out.stdout).expect("ASCII").trim()).expect("JSON");
     let floor = preset_common::field(&constants, "FULL_REPEATS_MIN");
-    assert!(matches!(floor.peel(), sweep_stop::pyvalue::PyValue::Int(_)));
+    assert!(matches!(
+        floor.peel(),
+        agent_runtime_support::pyvalue::PyValue::Int(_)
+    ));
     let mut cmd = command(API, &real_repo());
     cmd.arg("native-help");
     assert!(String::from_utf8_lossy(&run(cmd, b"").stdout).contains("evaluate-jsonl"));

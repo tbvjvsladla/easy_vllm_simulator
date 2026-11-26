@@ -16,8 +16,8 @@ use common::{command, hex_decode, load_jsonl, text_of};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pyvalue::PyValue;
 
 const BIN: &str = env!("CARGO_BIN_EXE_parse_bench");
 const TRACEBACK: &str = "Traceback (most recent call last):\n";

@@ -7,7 +7,7 @@ mod common;
 
 use common::*;
 use sweep_stop::bench_reporting_api::evaluate_operation;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyvalue::PyValue;
 use sweep_stop::report_support::Diagnostics;
 
 #[test]

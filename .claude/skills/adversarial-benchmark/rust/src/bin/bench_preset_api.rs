@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use sweep_stop::bench_preset_api_cli::run;
 use sweep_stop::bench_preset_cli::Runtime;
 use sweep_stop::cli::Streams;
-use sweep_stop::pystr::PyStr;
+use agent_runtime_support::pystr::PyStr;
 use sweep_stop::stdout::StdoutProfile;
 
 fn main() -> ExitCode {

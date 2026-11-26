@@ -8,7 +8,7 @@ mod common;
 use common::*;
 use sweep_stop::dataset_prep::Recorder;
 use sweep_stop::guidellm_release_api::{evaluate_operation, RefusedTransport};
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyvalue::PyValue;
 
 #[test]
 fn every_recorded_pure_call_returns_or_raises_what_the_original_did() {

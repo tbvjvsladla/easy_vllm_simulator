@@ -7,8 +7,8 @@ mod common;
 
 use common::*;
 use sweep_stop::dataset_random::PythonRandom;
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pyvalue::PyValue;
 
 #[test]
 fn seeded_draws_equal_the_standard_library() {

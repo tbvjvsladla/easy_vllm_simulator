@@ -1,6 +1,6 @@
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
-use sweep_stop::pystr::PyStr;
+use agent_runtime_support::pystr::PyStr;
 
 fn main() -> ExitCode {
     let args: Vec<PyStr> = std::env::args_os()

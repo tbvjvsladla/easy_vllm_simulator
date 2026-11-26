@@ -33,7 +33,7 @@ use sweep_stop::guidellm_release_http::{
     TrustSources,
 };
 use sweep_stop::openssl_ca_directory::subject_name_hash;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyvalue::PyValue;
 
 fn environment(
     file: Option<&str>,

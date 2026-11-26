@@ -27,8 +27,8 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 const API: &str = env!("CARGO_BIN_EXE_repeat_axis_api");
 const CLI: &str = env!("CARGO_BIN_EXE_repeat_axis");
@@ -658,8 +658,8 @@ mod r44_routes {
     use super::{command, data_path, owner_root, Scratch, CLI, OWNER_REL};
     use std::path::Path;
     use std::process::Command;
-    use sweep_stop::pystr::PyStr;
-    use sweep_stop::pyvalue::{PyDict, PyValue};
+    use agent_runtime_support::pystr::PyStr;
+    use agent_runtime_support::pyvalue::{PyDict, PyValue};
     use sweep_stop::repeat_owner::{CampaignOwner, ConfiguredCampaignOwner};
 
     fn argv() -> Vec<String> {

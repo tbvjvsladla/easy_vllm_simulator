@@ -7,7 +7,7 @@ mod common;
 
 use common::{command, load_jsonl, text_of};
 use std::process::Stdio;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyvalue::PyValue;
 
 fn bin(tool: &str) -> &'static str {
     match tool {

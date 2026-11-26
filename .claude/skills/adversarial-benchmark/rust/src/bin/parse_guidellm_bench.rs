@@ -12,8 +12,8 @@
 use std::hint::black_box;
 use std::time::Instant;
 use sweep_stop::guidellm::{build, BuildRequest};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pyvalue::PyValue;
 
 struct Prepared {
     doc: PyValue,

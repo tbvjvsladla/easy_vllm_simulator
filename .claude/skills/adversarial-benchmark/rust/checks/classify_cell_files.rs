@@ -21,9 +21,9 @@ use sweep_stop::classify_cell::{
     write_bench_mode_record, Diagnostics,
 };
 use sweep_stop::classify_cell_owner::{Owners, BRIDGE_ERROR, CONFIGURATION_ERROR};
-use sweep_stop::pyjson::loads;
-use sweep_stop::pystr::PyStr;
-use sweep_stop::pyvalue::PyValue;
+use agent_runtime_support::pyjson::loads;
+use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pyvalue::PyValue;
 use sweep_stop::role_bridge::{RoleFailure, RoleSource};
 
 fn scratch(label: &str) -> PathBuf {
@@ -548,7 +548,7 @@ impl std::fmt::Debug for StandIn {
 }
 
 impl RoleSource for StandIn {
-    fn load_yaml(&self, _path: &sweep_stop::pystr::PyStr) -> Result<Q, RoleFailure> {
+    fn load_yaml(&self, _path: &agent_runtime_support::pystr::PyStr) -> Result<Q, RoleFailure> {
         self.load.clone()
     }
 
@@ -730,7 +730,7 @@ fn the_role_contract_operation_answers_whether_the_owner_file_exists() {
         let mut diagnostics = Diagnostics::default();
         sweep_stop::classify_cell_api_cli::evaluate_operation(
             "_node_role_contract",
-            &sweep_stop::pyvalue::PyDict::new(),
+            &agent_runtime_support::pyvalue::PyDict::new(),
             owners,
             &mut diagnostics,
         )

@@ -13,7 +13,7 @@ mod common;
 
 use common::*;
 use std::process::{Command, Output};
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 const PIN_ENV: &str = "BENCH_TOOL_PIN_PATH";
 

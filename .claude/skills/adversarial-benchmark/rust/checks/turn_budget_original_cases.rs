@@ -16,7 +16,7 @@ use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use sweep_stop::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 const BIN: &str = env!("CARGO_BIN_EXE_turn_budget");
 const OWNER_REL: &str = ".claude/skills/terraforming_node/scripts/turn_budget.py";
@@ -381,7 +381,7 @@ fn contract_fixes_codec_module_facts_and_route_events() {
     let lines: Vec<PyValue> = fs::read_to_string(&observer)
         .expect("observer file")
         .lines()
-        .map(|line| sweep_stop::pyjson::loads(line).expect("event is JSON"))
+        .map(|line| agent_runtime_support::pyjson::loads(line).expect("event is JSON"))
         .collect();
     assert_eq!(lines.len(), 2);
     let (start, end) = (dict(&lines[0]), dict(&lines[1]));

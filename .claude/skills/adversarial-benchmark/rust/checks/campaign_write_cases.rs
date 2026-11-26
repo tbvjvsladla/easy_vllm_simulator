@@ -516,9 +516,9 @@ fn a_refused_library_query_reports_the_cause_line_and_the_whole_stderr() {
 
 /// `export.resolution.{status,reason}` and `attestation.grounding_gap.reason` of a written grounding document.
 fn grounding_resolution(root: &Path, rel: &str) -> (String, String, String) {
-    use sweep_stop::pyvalue::PyValue;
+    use agent_runtime_support::pyvalue::PyValue;
     let text = std::fs::read_to_string(root.join(rel)).unwrap();
-    let doc = sweep_stop::pyjson::loads(&text).unwrap_or_else(|_| panic!("grounding is not JSON: {text}"));
+    let doc = agent_runtime_support::pyjson::loads(&text).unwrap_or_else(|_| panic!("grounding is not JSON: {text}"));
     let field = |value: &PyValue, key: &str| match value.peel() {
         PyValue::Dict(d) => d.get(key).cloned().unwrap_or_else(|| panic!("no {key} in {text}")),
         _ => panic!("{key}: parent is not an object in {text}"),
@@ -741,8 +741,8 @@ fn l8_sub_reslice_guidance_names_relay_sh_and_sub_cells_need_no_local_config() {
 
 #[test]
 fn l8_hint_arch_remedy_names_the_campaign_init_launcher() {
-    let doc = match sweep_stop::pyjson::loads("{\"hint_targets\": [{\"arch\": \"x\"}]}").ok().map(|v| v.peel().clone()) {
-        Some(sweep_stop::pyvalue::PyValue::Dict(d)) => d,
+    let doc = match agent_runtime_support::pyjson::loads("{\"hint_targets\": [{\"arch\": \"x\"}]}").ok().map(|v| v.peel().clone()) {
+        Some(agent_runtime_support::pyvalue::PyValue::Dict(d)) => d,
         _ => panic!("fixture is an object"),
     };
     let reasons = sweep_stop::campaign_validator::hint_target_reasons(&doc);

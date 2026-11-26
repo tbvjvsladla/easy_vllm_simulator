@@ -62,7 +62,7 @@ fn merges_match_the_original_with_whole_trees() {
 /// document a failing dump leaves, and the document of a successful merge.
 #[test]
 fn the_record_is_rewritten_in_place_so_a_hard_link_follows_it() {
-    use sweep_stop::pyvalue::PyValue;
+    use agent_runtime_support::pyvalue::PyValue;
     let cases = list(read_json("io_cases.json"));
     let base = cases
         .iter()
