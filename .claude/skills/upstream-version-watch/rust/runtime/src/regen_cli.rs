@@ -14,6 +14,7 @@ use crate::regen_main::{main, script_file, BaseChoice, RegenWorld, Stop, PROGRAM
 use crate::runtime_patch::StdioProfile;
 use crate::torch_main::{Refusal, REFUSAL_STATUS};
 use agent_runtime_support::pystr::PyStr;
+use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 
 /// The named report of an outcome this port does not decide.
@@ -65,8 +66,8 @@ pub fn run(
     console.shutdown(status)
 }
 
-/// The program as a process. `script` is the caller's `argv[0]`; `args` are the arguments after it.
-pub fn run_process(script: Option<&PyStr>, args: &[PyStr], columns: Option<&str>) -> i32 {
+/// The program as a process. The first element of `argv` is the caller's `argv[0]`.
+pub fn run_process(argv: impl IntoIterator<Item = OsString>, columns: Option<&str>) -> i32 {
     let mut console = LiveConsole::for_streams();
     let setting = std::env::var_os("PYTHONIOENCODING");
     let profile = match StdioProfile::from_setting(setting.as_deref().map(|value| value.as_bytes()))
@@ -77,7 +78,11 @@ pub fn run_process(script: Option<&PyStr>, args: &[PyStr], columns: Option<&str>
             return console.shutdown(REFUSAL_STATUS);
         }
     };
-    let mut argv = vec![script_file(script)];
-    argv.extend(args.iter().cloned());
+    // The parser and traceback use surrogateescape for undecodable argument bytes.
+    let mut args = argv
+        .into_iter()
+        .map(|arg| PyStr::from_surrogateescape(arg.as_bytes()));
+    let first = script_file(args.next().as_ref());
+    let argv: Vec<_> = std::iter::once(first).chain(args).collect();
     run(&mut console, &argv, columns, profile)
 }

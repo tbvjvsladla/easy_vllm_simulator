@@ -12,7 +12,7 @@
 use crate::http_direct::PyException;
 use crate::py_errors::{attribute_error, builtin, not_a_container, not_iterable};
 use agent_runtime_support::pylower::python_lower;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pystr::{is_python_space, PyStr};
 use agent_runtime_support::pyvalue::{PyValue, Typed};
 
 /// `BASE_PROVIDED`: packages the base image provides; a requirement of one of them is dropped.
@@ -39,23 +39,32 @@ pub const IDENTITY_FAILURE: &str = "vLLM METADATA Name/Version missing, malforme
 
 /// The two lists `parse_requires` returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Parsed {
+pub struct Parsed<Text = PyStr> {
     /// `sorted(set(out))`: the requirement lines.
-    pub lines: Vec<PyStr>,
+    pub lines: Vec<Text>,
     /// `sorted(set(applied))`: the ceilings that were appended, as `name + ceiling`.
-    pub applied: Vec<PyStr>,
+    pub applied: Vec<Text>,
 }
 
 pub(crate) struct Metadata {
-    pub(crate) requirements: Vec<PyStr>,
-    pub(crate) version: PyStr,
+    pub(crate) requirements: Vec<String>,
+    pub(crate) version: String,
 }
 
 impl Metadata {
     pub(crate) fn into_pair(self) -> (Vec<PyStr>, PyStr) {
-        (self.requirements, self.version)
+        (
+            self.requirements
+                .into_iter()
+                .map(|line| PyStr::new(&line))
+                .collect(),
+            PyStr::new(&self.version),
+        )
     }
 }
+
+const NAME_END: &str = "<>=![ ";
+const CONSTRAINT: &str = "<>=!~";
 
 fn point(ch: char) -> u32 {
     u32::from(ch)
@@ -89,11 +98,96 @@ fn lower(text: &PyStr) -> PyStr {
     PyStr::from_code_points(out)
 }
 
-/// The cut-and-ceiling rule of one requirement text; `None` when the line is dropped (extra marker, empty name, base-provided name).
-fn filter_one(
+enum RequirementPolicy {
+    Drop,
+    Keep,
+    Ceiling {
+        name: &'static str,
+        constraint: &'static str,
+    },
+}
+
+fn requirement_policy(name: &str, exempt_transformers: bool) -> RequirementPolicy {
+    if name.is_empty() || BASE_PROVIDED.contains(&name) {
+        return RequirementPolicy::Drop;
+    }
+    if name == "transformers" && exempt_transformers {
+        return RequirementPolicy::Keep;
+    }
+    match KNOWN_INCOMPAT.iter().find(|(known, _)| *known == name) {
+        Some(&(name, constraint)) => RequirementPolicy::Ceiling { name, constraint },
+        None => RequirementPolicy::Keep,
+    }
+}
+
+fn trim(text: &str) -> &str {
+    text.trim_matches(|ch| is_python_space(u32::from(ch)))
+}
+
+fn requirement_name(text: &str) -> &str {
+    trim(
+        text.split_once(|ch| NAME_END.contains(ch))
+            .map_or(text, |(name, _)| name),
+    )
+}
+
+fn filter_utf8(
+    requirement: &str,
+    exempt_transformers: bool,
+    applied: &mut Vec<String>,
+) -> Option<String> {
+    let base = match requirement.split_once(';') {
+        Some((_, marker)) if marker.contains("extra") => return None,
+        Some((base, _)) => base,
+        None => requirement,
+    };
+    let base = trim(base);
+    match requirement_policy(&python_lower(requirement_name(base)), exempt_transformers) {
+        RequirementPolicy::Drop => None,
+        RequirementPolicy::Keep => Some(base.to_owned()),
+        RequirementPolicy::Ceiling { name, constraint } => {
+            let separator = if base.contains(|ch| CONSTRAINT.contains(ch)) {
+                ","
+            } else {
+                ""
+            };
+            applied.push(format!("{name}{constraint}"));
+            Some(format!("{base}{separator}{constraint}"))
+        }
+    }
+}
+
+fn sorted_utf8(mut items: Vec<String>) -> Vec<String> {
+    items.sort_unstable();
+    items.dedup();
+    items
+}
+
+pub(crate) fn parse_utf8_requirements(requirements: &[String], version: &str) -> Parsed<String> {
+    let mut applied = Vec::new();
+    let lines = requirements
+        .iter()
+        .filter_map(|line| filter_utf8(line, version == EXEMPT_VERSION, &mut applied))
+        .collect();
+    Parsed {
+        lines: sorted_utf8(lines),
+        applied: sorted_utf8(applied),
+    }
+}
+
+pub(crate) fn mentions_transformers(requirements: &[String]) -> bool {
+    requirements.iter().any(|line| {
+        python_lower(requirement_name(
+            line.split_once(';').map_or(line, |(name, _)| name),
+        )) == "transformers"
+    })
+}
+
+/// Filter a DTO string that contains a lone surrogate.
+fn filter_code_points(
     requirement: &PyStr,
     exempt_transformers: bool,
-    applied: &mut Vec<PyStr>,
+    applied: &mut Vec<String>,
 ) -> Option<PyStr> {
     let points = requirement.code_points();
     let semicolon = points.iter().position(|&code| code == point(';'));
@@ -107,32 +201,30 @@ fn filter_one(
     let base_points = base.code_points();
     let name_end = base_points
         .iter()
-        .position(|&code| "<>=![ ".chars().any(|ch| point(ch) == code))
+        .position(|&code| NAME_END.chars().any(|ch| point(ch) == code))
         .unwrap_or(base_points.len());
-    let name = lower(&PyStr::from_code_points(base_points[..name_end].to_vec()).strip());
-    if name.is_empty() || BASE_PROVIDED.iter().any(|known| name.equals(known)) {
-        return None;
-    }
-    let ceiling = KNOWN_INCOMPAT
-        .iter()
-        .find(|(known, _)| name.equals(known))
-        .map(|(_, ceiling)| *ceiling);
-    let mut result = base.clone();
-    if let Some(ceiling) = ceiling {
-        if !(name.equals("transformers") && exempt_transformers) {
-            if base_points
+    let name = PyStr::from_code_points(base_points[..name_end].to_vec()).strip();
+    // A name with a lone surrogate can neither match a base package nor receive a ceiling.
+    let policy = match name.to_utf8() {
+        Some(name) => requirement_policy(&python_lower(&name), exempt_transformers),
+        None => RequirementPolicy::Keep,
+    };
+    match policy {
+        RequirementPolicy::Drop => None,
+        RequirementPolicy::Keep => Some(base),
+        RequirementPolicy::Ceiling { name, constraint } => {
+            let comma = base_points
                 .iter()
-                .any(|&code| "<>=!~".chars().any(|ch| point(ch) == code))
-            {
-                result.push_str(",");
+                .any(|&code| CONSTRAINT.chars().any(|ch| point(ch) == code));
+            let mut line = base;
+            if comma {
+                line.push_str(",");
             }
-            result.push_str(ceiling);
-            let mut note = name;
-            note.push_str(ceiling);
-            applied.push(note);
+            line.push_str(constraint);
+            applied.push(format!("{name}{constraint}"));
+            Some(line)
         }
     }
-    Some(result)
 }
 
 fn sorted_unique(mut items: Vec<PyStr>) -> Vec<PyStr> {
@@ -146,11 +238,19 @@ pub fn parse_requirement_texts(requirements: &[PyStr], exempt_transformers: bool
     let mut applied = Vec::new();
     let lines = requirements
         .iter()
-        .filter_map(|requirement| filter_one(requirement, exempt_transformers, &mut applied))
+        .filter_map(|requirement| match requirement.to_utf8() {
+            Some(text) => {
+                filter_utf8(&text, exempt_transformers, &mut applied).map(|line| PyStr::new(&line))
+            }
+            None => filter_code_points(requirement, exempt_transformers, &mut applied),
+        })
         .collect();
     Parsed {
         lines: sorted_unique(lines),
-        applied: sorted_unique(applied),
+        applied: sorted_utf8(applied)
+            .into_iter()
+            .map(|note| PyStr::new(&note))
+            .collect(),
     }
 }
 
@@ -232,7 +332,7 @@ pub fn metadata_fields(
     versions: &[PyStr],
     requires: Vec<PyStr>,
 ) -> Result<(Vec<PyStr>, PyStr), Box<PyException>> {
-    read_metadata_fields(names, versions, requires).map(Metadata::into_pair)
+    distribution_version(names, versions).map(|version| (requires, PyStr::new(&version)))
 }
 
 pub(crate) fn read_metadata_fields(
@@ -240,13 +340,23 @@ pub(crate) fn read_metadata_fields(
     versions: &[PyStr],
     requirements: Vec<PyStr>,
 ) -> Result<Metadata, Box<PyException>> {
+    let version = distribution_version(names, versions)?;
+    // Wheel and installed header values are sliced from strictly decoded UTF-8 text.
+    let requirements = requirements
+        .into_iter()
+        .map(|line| line.to_utf8().expect("headers preserve UTF-8"))
+        .collect();
+    Ok(Metadata {
+        requirements,
+        version,
+    })
+}
+
+fn distribution_version(names: &[PyStr], versions: &[PyStr]) -> Result<String, Box<PyException>> {
     if let ([name], [version]) = (names, versions) {
         let version = version.strip();
         if lower(&name.strip()).equals("vllm") && is_version_text(&version) {
-            return Ok(Metadata {
-                requirements,
-                version,
-            });
+            return Ok(version.to_utf8().expect("validated ASCII version"));
         }
     }
     Err(Box::new(builtin("RuntimeError", IDENTITY_FAILURE)))

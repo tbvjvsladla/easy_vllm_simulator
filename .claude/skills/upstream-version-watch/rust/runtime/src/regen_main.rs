@@ -23,10 +23,13 @@ use crate::installed_dist::InstalledProfile;
 use crate::main_cmd::{argument_error, basename, intern, split_usage};
 use crate::py_errors::{builtin, os_error_with_filename};
 use crate::regen_flow::{
-    identity_of, read_installed_metadata, read_wheel_metadata, wheel_metadata_via, FlowError, Stage,
+    identity_of, read_installed_metadata, read_wheel_metadata_text, wheel_metadata_via, FlowError,
+    Stage,
 };
 use crate::regen_traceback::{report, PrintSite, Scheme, Site};
-use crate::requirements_rules::{parse_requirement_texts, Metadata, Parsed};
+use crate::requirements_rules::{
+    mentions_transformers, parse_utf8_requirements, Metadata, Parsed, EXEMPT_VERSION,
+};
 use crate::runtime_patch::StdioProfile;
 use crate::tempdir::{with_temporary_directory, Provenance, TempBase};
 use crate::thrown::Done;
@@ -34,7 +37,6 @@ use crate::torch_main::Refusal;
 use crate::wheel_main::ascii_encode_error;
 use crate::zip_archive::write_stored_archive;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,
 };
@@ -352,22 +354,7 @@ fn print_line(
     written.map_err(|failure| Stop::Rendered(print_report(site, &failure.raised.report(), script)))
 }
 
-/// Whether any requirement text starts (up to `< > = ! [`, a space or `;`) with the package `transformers`, after `strip().lower()`.
-fn mentions_transformers(requirements: &[PyStr]) -> bool {
-    requirements.iter().any(|requirement| {
-        let points = requirement.code_points();
-        let end = points
-            .iter()
-            .position(|&code| "<>=![ ;".chars().any(|ch| u32::from(ch) == code))
-            .unwrap_or(points.len());
-        let name = PyStr::from_code_points(points[..end].to_vec()).strip();
-        name.to_utf8().is_some_and(|name| {
-            agent_runtime_support::pylower::python_lower(&name) == "transformers"
-        })
-    })
-}
-
-/// The header text and the report lines of a finished read.
+/// The header text and report lines of a finished read.
 struct Report {
     header: PyStr,
     exemption_printed: bool,
@@ -375,25 +362,25 @@ struct Report {
 
 fn build_header(
     source: &PyStr,
-    version: &PyStr,
-    requirements: &[PyStr],
-    parsed: &Parsed,
+    version: &str,
+    requirements: &[String],
+    parsed: &Parsed<String>,
 ) -> Report {
     let mut header = PyStr::new(
         "# vLLM 런타임 의존성 — wheel 의 Requires-Dist(METADATA) 기준(권위 소스).\n# source: ",
     );
     header.push_py(source);
     header.push_str("\n# distribution METADATA Version: ");
-    header.push_py(version);
+    header.push_str(version);
     header.push_str(
         "\n# base 제공분(torch/torchvision/torchaudio/setuptools)은 제외(--no-deps 보호).\n# extra(fastapi[standard] 등)는 그대로 — pip 가 빌드 시 transitive(uvicorn→uvloop) 해소.\n",
     );
     if !parsed.applied.is_empty() {
         header.push_str("# ⚠ KNOWN_INCOMPAT 천장 적용(시간드리프트 회귀 차단; upstream 수정 시 regen_requirements.sh KNOWN_INCOMPAT 에서 제거): ");
-        header.push_str(&joined(&parsed.applied, "; "));
+        header.push_str(&parsed.applied.join("; "));
         header.push_str("\n");
     }
-    let exact_version = version.equals(crate::requirements_rules::EXEMPT_VERSION);
+    let exact_version = version == EXEMPT_VERSION;
     if exact_version && mentions_transformers(requirements) {
         header.push_str(&format!("# {EXEMPTION_NOTE}\n"));
     }
@@ -412,14 +399,6 @@ fn contains_text(text: &PyStr, needle: &str) -> bool {
     text.code_points()
         .windows(needle.len())
         .any(|window| window == needle)
-}
-
-fn joined(items: &[PyStr], separator: &str) -> String {
-    items
-        .iter()
-        .map(|item| item.to_utf8().unwrap_or_default())
-        .collect::<Vec<_>>()
-        .join(separator)
 }
 
 /// `open(a.out, "w", encoding="utf-8")` and the one write of `text`: the file is created or truncated in place (links followed).
@@ -477,45 +456,33 @@ fn self_test(world: &mut RegenWorld<'_>) -> Flow<()> {
     }
     let texts =
         |items: &[&str]| -> Vec<PyStr> { items.iter().map(|item| PyStr::new(item)).collect() };
-    let requirements = texts(&["transformers>=5.16.1,<5.20.0", "fastapi>=0.133.0"]);
-    for version in [
-        PyValue::None,
-        PyValue::str("0.31.0"),
-        PyValue::str("0.32.1"),
-        PyValue::str("0.32.0+local"),
-    ] {
-        let parsed = parse_requirement_texts(
-            &requirements,
-            crate::requirements_rules::is_exempt_version(&version),
-        );
-        let guarded = parsed
-            .lines
-            .iter()
-            .any(|line| line.to_utf8().is_some_and(|line| line.contains("<5.15.0")));
+    let inputs = ["transformers>=5.16.1,<5.20.0", "fastapi>=0.133.0"];
+    let requirements = inputs.map(str::to_owned);
+    for version in [None, Some("0.31.0"), Some("0.32.1"), Some("0.32.0+local")] {
+        let parsed = parse_utf8_requirements(&requirements, version.unwrap_or_default());
+        let guarded = parsed.lines.iter().any(|line| line.contains("<5.15.0"));
         check(
             guarded
                 && parsed
                     .applied
                     .iter()
-                    .any(|note| note.equals("transformers<5.15.0")),
-            &format!(
-                "older/unknown guard: {}",
-                version.display_text().to_utf8().unwrap_or_default()
-            ),
+                    .any(|note| note == "transformers<5.15.0"),
+            &format!("older/unknown guard: {}", version.unwrap_or("None")),
         )?;
     }
-    let parsed = parse_requirement_texts(&requirements, true);
+    let parsed = parse_utf8_requirements(&requirements, EXEMPT_VERSION);
     check(
-        joined(&parsed.lines, "|") == "fastapi>=0.133.0,<0.137.0|transformers>=5.16.1,<5.20.0",
+        parsed.lines.join("|") == "fastapi>=0.133.0,<0.137.0|transformers>=5.16.1,<5.20.0",
         "exact-version requirements",
     )?;
     check(
-        joined(&parsed.applied, "|") == "fastapi<0.137.0",
+        parsed.applied.join("|") == "fastapi<0.137.0",
         "fastapi ceiling",
     )?;
     let metadata = PyStr::new(
         "Metadata-Version: 2.3\nName: vllm\nVersion: 0.32.0\nRequires-Dist: transformers>=5.16.1,<5.20.0\nRequires-Dist: fastapi>=0.133.0\n\n",
     );
+    let requirements = texts(&inputs);
     let installed_ok = matches!(identity_of(&metadata), Ok((requires, version)) if requires == requirements && version.equals("0.32.0"))
         && matches!(identity_of(&metadata), Ok((requires, _)) if requires == requirements);
     check(installed_ok, "installed metadata")?;
@@ -588,8 +555,8 @@ pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
         Mode::Wheel(url) => {
             let scheme = scheme_of(&url);
             let base = world.temp_base()?;
-            let metadata = read_wheel_metadata(
-                &PyValue::Str(url.clone()),
+            let metadata = read_wheel_metadata_text(
+                &url,
                 world.environment,
                 world.dialer,
                 &base,
@@ -603,15 +570,12 @@ pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
         requirements,
         version,
     } = metadata;
-    let parsed = parse_requirement_texts(
-        &requirements,
-        version.equals(crate::requirements_rules::EXEMPT_VERSION),
-    );
+    let parsed = parse_utf8_requirements(&requirements, &version);
     let Report {
         header: mut body,
         exemption_printed,
     } = build_header(&source, &version, &requirements, &parsed);
-    body.push_str(&joined(&parsed.lines, "\n"));
+    body.push_str(&parsed.lines.join("\n"));
     body.push_str("\n");
     write_output(&arguments.out, &body)?;
     let mut written = PyStr::new("[regen] ");
@@ -621,7 +585,7 @@ pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
     written.push_str(")");
     print_line(world, &written, PrintSite::Written, &script)?;
     let mut shown_version = PyStr::new("[regen] distribution METADATA Version: ");
-    shown_version.push_py(&version);
+    shown_version.push_str(&version);
     print_line(world, &shown_version, PrintSite::Version, &script)?;
     if exemption_printed {
         print_line(
@@ -632,7 +596,7 @@ pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
         )?;
     }
     if !parsed.applied.is_empty() {
-        let text = format!("[regen] ⚠ KNOWN_INCOMPAT 천장 적용: {} — S1 게이트서 재평가/만료 확인(KNOWN_INCOMPAT).", joined(&parsed.applied, ", "));
+        let text = format!("[regen] ⚠ KNOWN_INCOMPAT 천장 적용: {} — S1 게이트서 재평가/만료 확인(KNOWN_INCOMPAT).", parsed.applied.join(", "));
         print_line(world, &PyStr::new(&text), PrintSite::Ceilings, &script)?;
     }
     Ok(())
@@ -642,16 +606,11 @@ pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
 mod header_tests {
     use super::*;
 
-    fn texts(items: &[&str]) -> Vec<PyStr> {
-        items.iter().map(|item| PyStr::new(item)).collect()
-    }
-
     /// The header of a finished read and whether the exemption line is printed, for a source text, a METADATA version and requirement lines.
     fn render(source: &str, version: &str, requirements: &[&str]) -> (String, bool) {
-        let requirements = texts(requirements);
-        let version = PyStr::new(version);
-        let parsed = parse_requirement_texts(&requirements, version.equals("0.32.0"));
-        let report = build_header(&PyStr::new(source), &version, &requirements, &parsed);
+        let requirements: Vec<_> = requirements.iter().map(|item| (*item).to_owned()).collect();
+        let parsed = parse_utf8_requirements(&requirements, version);
+        let report = build_header(&PyStr::new(source), version, &requirements, &parsed);
         (report.header.to_utf8().unwrap(), report.exemption_printed)
     }
 

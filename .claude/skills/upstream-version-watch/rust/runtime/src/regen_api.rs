@@ -317,11 +317,8 @@ fn run(
     provenance: &mut Provenance,
 ) -> Ended {
     let project = |result: Result<Metadata, FlowError>, include_version| {
-        let Metadata {
-            requirements,
-            version,
-        } = match result {
-            Ok(metadata) => metadata,
+        let (requirements, version) = match result {
+            Ok(metadata) => metadata.into_pair(),
             Err(error) => return error.into(),
         };
         let requirements = texts(requirements);

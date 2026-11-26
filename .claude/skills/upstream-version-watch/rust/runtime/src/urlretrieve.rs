@@ -16,7 +16,7 @@ use crate::http_direct::response::HttpResponse;
 use crate::http_direct::url::RequestUrl;
 use crate::http_direct::{Dial, PyException};
 use crate::py_errors::{builtin, os_error_with_filename, os_error_without_filename};
-use crate::wheel_fetch::{open_url, FetchError, Origin};
+use crate::wheel_fetch::{open_url_text, FetchError, Origin};
 use agent_runtime_support::pynumber::int_from_str;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
@@ -42,9 +42,9 @@ fn refusal(boundary: &'static str, detail: &str) -> FetchError {
 }
 
 /// `_splittype(url)`: a regular expression matched against the URL, so only text is accepted.
-fn url_text(url: &PyValue) -> Result<PyStr, FetchError> {
+fn url_text(url: &PyValue) -> Result<&PyStr, FetchError> {
     match url.peel() {
-        PyValue::Str(text) => Ok(text.clone()),
+        PyValue::Str(text) => Ok(text),
         PyValue::Bytes(_) => Err(raised(builtin(
             "TypeError",
             "cannot use a string pattern on a bytes-like object",
@@ -115,7 +115,15 @@ pub fn urlretrieve(
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
 ) -> Result<(), FetchError> {
-    let text = url_text(url)?;
+    urlretrieve_text(url_text(url)?, destination, environment, dialer)
+}
+
+pub(crate) fn urlretrieve_text(
+    text: &PyStr,
+    destination: &Path,
+    environment: &FetchEnvironment,
+    dialer: &dyn Dial,
+) -> Result<(), FetchError> {
     let Some((carried, carrier)) = SurrogateCarrier::carry(text.code_points()) else {
         return Err(refusal(
             "url_text",
@@ -147,7 +155,7 @@ pub fn urlretrieve(
         )?,
         _ => {
             // `file:` and the schemes the shared opener refuses or rejects: the whole content is known at once
-            let bytes = open_url(&PyValue::Str(text), &headers, environment, dialer)?;
+            let bytes = open_url_text(text, &headers, environment, dialer)?;
             create_destination(destination)?
                 .write_all(&bytes)
                 .map_err(|error| write_failed(&error))?;

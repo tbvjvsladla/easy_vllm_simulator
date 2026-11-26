@@ -246,6 +246,15 @@ pub fn open_url(
     dialer: &dyn Dial,
 ) -> Result<Vec<u8>, FetchError> {
     let text = url_text(url);
+    open_url_text(&text, headers, environment, dialer)
+}
+
+pub(crate) fn open_url_text(
+    text: &PyStr,
+    headers: &RequestHeaders,
+    environment: &FetchEnvironment,
+    dialer: &dyn Dial,
+) -> Result<Vec<u8>, FetchError> {
     let Some((carried, carrier)) = SurrogateCarrier::carry(text.code_points()) else {
         return Err(FetchError::OutOfScope(refusal(
             "url_text",

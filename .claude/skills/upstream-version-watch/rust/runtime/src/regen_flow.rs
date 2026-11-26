@@ -16,9 +16,9 @@ use crate::installed_dist::{
 };
 use crate::mail_headers::parse_header_section;
 use crate::py_errors::{builtin, os_error_with_filename};
-use crate::requirements_rules::{read_metadata_fields, Metadata};
+use crate::requirements_rules::{metadata_fields, read_metadata_fields, Metadata};
 use crate::tempdir::{with_temporary_directory, Provenance, TempBase};
-use crate::urlretrieve::urlretrieve;
+use crate::urlretrieve::{urlretrieve, urlretrieve_text};
 use crate::wheel_fetch::FetchError;
 use crate::zip_archive::{ZipArchive, ZipError};
 use agent_runtime_support::pystr::PyStr;
@@ -112,12 +112,8 @@ fn from_zip(error: ZipError, stage: Stage) -> FlowError {
 
 /// The three header lists of a METADATA text and the identity check, as `_metadata_fields(Parser().parsestr(text))` does.
 pub fn identity_of(text: &PyStr) -> Result<(Vec<PyStr>, PyStr), Box<PyException>> {
-    read_identity(text).map(Metadata::into_pair)
-}
-
-fn read_identity(text: &PyStr) -> Result<Metadata, Box<PyException>> {
     let section = parse_header_section(text);
-    read_metadata_fields(
+    metadata_fields(
         &section.get_all("Name"),
         &section.get_all("Version"),
         section.get_all("Requires-Dist"),
@@ -144,6 +140,18 @@ pub(crate) fn read_wheel_metadata(
 ) -> Result<Metadata, FlowError> {
     read_wheel_via(base, provenance, |wheel| {
         urlretrieve(url, wheel, environment, dialer).map_err(from_fetch)
+    })
+}
+
+pub(crate) fn read_wheel_metadata_text(
+    url: &PyStr,
+    environment: &FetchEnvironment,
+    dialer: &dyn Dial,
+    base: &TempBase,
+    provenance: &mut Provenance,
+) -> Result<Metadata, FlowError> {
+    read_wheel_via(base, provenance, |wheel| {
+        urlretrieve_text(url, wheel, environment, dialer).map_err(from_fetch)
     })
 }
 
@@ -194,10 +202,16 @@ fn read_wheel_via(
             .read_entry(member)
             .map_err(|error| from_zip(error, Stage::ZipMember))?;
         let text = match std::str::from_utf8(&raw) {
-            Ok(text) => PyStr::new(text),
+            Ok(text) => text,
             Err(error) => return Err(raised(utf8_decode_error(&raw, &error), Stage::ZipMember)),
         };
-        read_identity(&text).map_err(|error| raised(*error, Stage::WheelIdentity))
+        let section = parse_header_section(&PyStr::new(text));
+        read_metadata_fields(
+            &section.get_all("Name"),
+            &section.get_all("Version"),
+            section.get_all("Requires-Dist"),
+        )
+        .map_err(|error| raised(*error, Stage::WheelIdentity))
     })
 }
 
@@ -209,8 +223,7 @@ pub fn from_wheel_url(
     base: &TempBase,
     provenance: &mut Provenance,
 ) -> Result<Vec<PyStr>, FlowError> {
-    read_wheel_metadata(url, environment, dialer, base, provenance)
-        .map(|metadata| metadata.requirements)
+    wheel_metadata(url, environment, dialer, base, provenance).map(|(requirements, _)| requirements)
 }
 
 /// `installed_metadata()`: `(Requires-Dist values, METADATA Version)` of the installed `vllm` on the declared profile.
@@ -248,7 +261,7 @@ pub fn from_installed(
     profile: &InstalledProfile,
     provenance: &mut Provenance,
 ) -> Result<Vec<PyStr>, FlowError> {
-    read_installed_metadata(profile, provenance).map(|metadata| metadata.requirements)
+    installed_metadata(profile, provenance).map(|(requirements, _)| requirements)
 }
 
 #[cfg(test)]
