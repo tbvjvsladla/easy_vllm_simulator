@@ -345,7 +345,7 @@ fi
 GATE_SCRIPT="$REPO_ROOT/.claude/policies/runtime/completion_gate.sh"
 if [ ! -f "$GATE_SCRIPT" ]; then
     echo "[sync-branches] FAIL: completion_gate 런처가 없어 authorize 를 실행할 수 없습니다: $GATE_SCRIPT" >&2
-    exit 2
+    exit 127
 fi
 # 게이트 ELF 는 비추적 빌드 산출물이다 — 종료 시퀀스가 만든 반대 브랜치 임시 워크트리에는 target/ 가 없다.
 #   layer_ledger·inline_json 과 같은 규칙으로 찾는다: 호출자의 COMPLETION_GATE_BIN → 이 체크아웃의 빌드 →

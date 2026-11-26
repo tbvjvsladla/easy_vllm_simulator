@@ -129,46 +129,45 @@ fn exception_value(error: &PyException) -> PyValue {
     PyValue::Dict(row)
 }
 
-/// The record fields every kind shares.
-fn finish(mut row: PyDict, scope: &str, args: &[PyValue], kwargs: &PyDict) -> PyValue {
-    row.set("scope", PyValue::str(scope));
-    row.set("stdout", PyValue::str(""));
-    row.set("stderr", PyValue::str(""));
-    row.set("args_after", dto(&PyValue::List(args.to_vec())));
-    row.set("kwargs_after", dto(&PyValue::Dict(kwargs.clone())));
-    PyValue::Dict(row)
+struct FetchReport {
+    request: Request,
+    scope: &'static str,
+    outcome: Result<String, FetchFailure>,
 }
 
-fn record_of(
-    id: PyValue,
-    outcome: Result<String, FetchFailure>,
-    scope: &str,
-    args: &[PyValue],
-    kwargs: &PyDict,
-) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("id", id);
-    match outcome {
-        Ok(text) => {
-            row.set("kind", PyValue::str("value"));
-            row.set("value", dto(&PyValue::Str(PyStr::new(&text))));
+impl FetchReport {
+    /// Project the typed outcome at the JSONL compatibility boundary. IDs, argument
+    /// DTOs and exception leaves use the existing codec for Python-shaped values.
+    fn into_record(self) -> PyValue {
+        let mut row = PyDict::new();
+        row.set("id", self.request.id);
+        match self.outcome {
+            Ok(text) => {
+                row.set("kind", PyValue::str("value"));
+                row.set("value", dto(&PyValue::Str(PyStr::new(&text))));
+            }
+            Err(FetchFailure::Raised(error)) => {
+                row.set("kind", PyValue::str("exception"));
+                row.set("exception", exception_value(&error));
+            }
+            Err(FetchFailure::OutOfScope(refusal)) => {
+                row.set("kind", PyValue::str("out_of_scope"));
+                row.set("boundary", PyValue::str(refusal.boundary));
+                row.set("detail", PyValue::str(&refusal.detail));
+            }
+            Err(FetchFailure::Transport(failure)) => {
+                row.set("kind", PyValue::str("transport_failure"));
+                row.set("phase", PyValue::str(failure.phase));
+                row.set("detail", PyValue::str(&failure.detail));
+            }
         }
-        Err(FetchFailure::Raised(error)) => {
-            row.set("kind", PyValue::str("exception"));
-            row.set("exception", exception_value(&error));
-        }
-        Err(FetchFailure::OutOfScope(refusal)) => {
-            row.set("kind", PyValue::str("out_of_scope"));
-            row.set("boundary", PyValue::str(refusal.boundary));
-            row.set("detail", PyValue::str(&refusal.detail));
-        }
-        Err(FetchFailure::Transport(failure)) => {
-            row.set("kind", PyValue::str("transport_failure"));
-            row.set("phase", PyValue::str(failure.phase));
-            row.set("detail", PyValue::str(&failure.detail));
-        }
+        row.set("scope", PyValue::str(self.scope));
+        row.set("stdout", PyValue::str(""));
+        row.set("stderr", PyValue::str(""));
+        row.set("args_after", dto(&PyValue::List(self.request.args)));
+        row.set("kwargs_after", dto(&PyValue::Dict(self.request.kwargs)));
+        PyValue::Dict(row)
     }
-    finish(row, scope, args, kwargs)
 }
 
 /// The `url` of a request: one positional or one keyword argument, nothing else.
@@ -212,14 +211,23 @@ pub(crate) fn answer_request(
         Ok(url) => url,
         Err(message) => return refuse(&message),
     };
-    let outcome = match url {
-        PyValue::Str(text) => match text.to_utf8() {
-            Some(url) => fetch(&url),
-            None => Err(super::failure::out_of_scope(
+    let outcome = plain_url(url).and_then(|url| fetch(&url));
+    FetchReport {
+        request,
+        scope: service.scope,
+        outcome,
+    }
+    .into_record()
+}
+
+fn plain_url(argument: &PyValue) -> Result<String, FetchFailure> {
+    match argument {
+        PyValue::Str(text) => text.to_utf8().ok_or_else(|| {
+            super::failure::out_of_scope(
                 "non_str_url",
                 "a str with lone surrogates cannot be sent as a URL by this component",
-            )),
-        },
+            )
+        }),
         other => Err(super::failure::out_of_scope(
             "non_str_url",
             format!(
@@ -227,14 +235,7 @@ pub(crate) fn answer_request(
                 other.repr()
             ),
         )),
-    };
-    record_of(
-        request.id,
-        outcome,
-        service.scope,
-        &request.args,
-        &request.kwargs,
-    )
+    }
 }
 
 /// Answers one request line with the proxy environment and dialer given.
@@ -250,23 +251,7 @@ pub fn answer(line: &PyStr) -> PyValue {
 }
 
 /// Every non-blank line of `input` answered in order by `answer`, one JSON line each.
-pub(crate) fn evaluate_lines(
-    input: &[u8],
-    answer: &dyn Fn(&PyStr) -> PyValue,
-) -> Result<Vec<u8>, Failure> {
-    let text = PyStr::from_surrogateescape(input);
-    let newline = u32::from('\n');
-    let mut out = Vec::new();
-    for piece in text.code_points().split(|&point| point == newline) {
-        let line = PyStr::from_code_points(piece.to_vec());
-        if line.strip().is_empty() {
-            continue;
-        }
-        out.extend_from_slice(crate::api::render(&answer(&line))?.as_bytes());
-        out.push(b'\n');
-    }
-    Ok(out)
-}
+pub(crate) use crate::jsonl_program::evaluate_lines;
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
 pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {

@@ -17,7 +17,7 @@ use crate::http_direct::failure::{utf8_decode_error, ErrorValue};
 use crate::http_direct::{Link, PyException};
 use crate::mail_headers::{parse_header_section, redent};
 use crate::py_errors::os_error_with_filename;
-use crate::requirements_rules::metadata_fields;
+use crate::requirements_rules::{read_metadata_fields, Metadata};
 use crate::tempdir::Provenance;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
@@ -249,6 +249,13 @@ pub fn installed_metadata(
     profile: &InstalledProfile,
     provenance: &mut Provenance,
 ) -> Result<(Vec<PyStr>, PyStr), InstalledError> {
+    read_installed_metadata(profile, provenance).map(Metadata::into_pair)
+}
+
+pub(crate) fn read_installed_metadata(
+    profile: &InstalledProfile,
+    provenance: &mut Provenance,
+) -> Result<Metadata, InstalledError> {
     let Some(distribution) = find_distribution(profile, "vllm")? else {
         return Err(package_not_found("vllm").into());
     };
@@ -269,7 +276,7 @@ pub fn installed_metadata(
     let section = text
         .map(|text| parse_header_section(&text).map_values(redent))
         .unwrap_or_default();
-    metadata_fields(
+    read_metadata_fields(
         &section.get_all("Name"),
         &section.get_all("Version"),
         section.get_all("Requires-Dist"),

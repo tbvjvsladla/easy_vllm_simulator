@@ -10,6 +10,7 @@
 use crate::gate_cli::{self, Values};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
 use recipe_runtime::cliparse::{Kind, Opt, Spec};
 use std::collections::{BTreeMap, BTreeSet};
@@ -97,17 +98,42 @@ pub enum V {
 }
 
 impl V {
-    pub(crate) fn from_py(value: &PyValue) -> V {
+    pub(crate) fn from_json(value: Value) -> V {
+        match value {
+            Value::Null => V::None,
+            Value::Bool(flag) => V::Bool(flag),
+            Value::Number(number) if number.is_f64() => {
+                V::Float(number.as_f64().expect("a JSON float"))
+            }
+            Value::Number(number) => V::Int(number.to_string()),
+            Value::String(text) => V::Str(text),
+            Value::Array(items) => V::List(items.into_iter().map(V::from_json).collect()),
+            Value::Object(fields) => V::Dict(
+                fields
+                    .into_iter()
+                    .map(|(key, value)| (key, V::from_json(value)))
+                    .collect(),
+            ),
+        }
+    }
+
+    // Historical resolved JSON can contain integers outside serde_json's integer
+    // range, nonfinite numbers and lone surrogates with observable render text.
+    pub(crate) fn from_historical(value: &PyValue) -> V {
         match value.peel() {
             PyValue::None => V::None,
             PyValue::Bool(b) => V::Bool(*b),
             PyValue::Int(n) => V::Int(n.to_string()),
             PyValue::Float(f) => V::Float(*f),
-            PyValue::Str(s) => V::Str(s.to_utf8().unwrap_or_else(|| String::from_utf8_lossy(&s.to_backslashreplace_bytes()).into_owned())),
-            PyValue::List(items) | PyValue::Tuple(items) => V::List(items.iter().map(V::from_py).collect()),
+            PyValue::Str(s) => V::Str(s.to_utf8().unwrap_or_else(|| {
+                String::from_utf8_lossy(&s.to_backslashreplace_bytes()).into_owned()
+            })),
+            PyValue::List(items) | PyValue::Tuple(items) => {
+                V::List(items.iter().map(V::from_historical).collect())
+            }
             PyValue::Dict(dict) => V::Dict(
                 dict.iter()
-                    .map(|(k, v)| (k.to_utf8().unwrap_or_default(), V::from_py(v)))
+                    .map(|(k, v)| (k.to_utf8().unwrap_or_default(), V::from_historical(v)))
                     .collect(),
             ),
             other => V::Str(other.repr()),
@@ -214,14 +240,13 @@ fn load_manifest(path: &str) -> Result<V, Raised> {
         },
     })?;
     match yaml::from_slice(&bytes) {
-        Ok(value) => {
-            let v = V::from_py(&PyValue::from(&value));
-            if !v.truthy() {
-                return Ok(V::Dict(Vec::new()));
-            }
-            Ok(v)
-        }
-        Err(error) => Err(Raised { class: "YAMLError", message: error.to_string() }),
+        Ok(value) => Ok(V::from_json(
+            role_contract::manifest_gate::manifest_or_empty(value),
+        )),
+        Err(error) => Err(Raised {
+            class: "YAMLError",
+            message: error.to_string(),
+        }),
     }
 }
 

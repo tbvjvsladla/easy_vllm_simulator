@@ -12,11 +12,11 @@ use crate::fetch_https::FetchEnvironment;
 use crate::http_direct::failure::{utf8_decode_error, TransportFailure};
 use crate::http_direct::{Dial, PyException};
 use crate::installed_dist::{
-    installed_metadata as installed_lookup, InstalledError, InstalledProfile,
+    read_installed_metadata as installed_lookup, InstalledError, InstalledProfile,
 };
 use crate::mail_headers::parse_header_section;
 use crate::py_errors::{builtin, os_error_with_filename};
-use crate::requirements_rules::metadata_fields;
+use crate::requirements_rules::{read_metadata_fields, Metadata};
 use crate::tempdir::{with_temporary_directory, Provenance, TempBase};
 use crate::urlretrieve::urlretrieve;
 use crate::wheel_fetch::FetchError;
@@ -112,8 +112,12 @@ fn from_zip(error: ZipError, stage: Stage) -> FlowError {
 
 /// The three header lists of a METADATA text and the identity check, as `_metadata_fields(Parser().parsestr(text))` does.
 pub fn identity_of(text: &PyStr) -> Result<(Vec<PyStr>, PyStr), Box<PyException>> {
+    read_identity(text).map(Metadata::into_pair)
+}
+
+fn read_identity(text: &PyStr) -> Result<Metadata, Box<PyException>> {
     let section = parse_header_section(text);
-    metadata_fields(
+    read_metadata_fields(
         &section.get_all("Name"),
         &section.get_all("Version"),
         section.get_all("Requires-Dist"),
@@ -128,7 +132,17 @@ pub fn wheel_metadata(
     base: &TempBase,
     provenance: &mut Provenance,
 ) -> Result<(Vec<PyStr>, PyStr), FlowError> {
-    wheel_metadata_via(base, provenance, |wheel| {
+    read_wheel_metadata(url, environment, dialer, base, provenance).map(Metadata::into_pair)
+}
+
+pub(crate) fn read_wheel_metadata(
+    url: &PyValue,
+    environment: &FetchEnvironment,
+    dialer: &dyn Dial,
+    base: &TempBase,
+    provenance: &mut Provenance,
+) -> Result<Metadata, FlowError> {
+    read_wheel_via(base, provenance, |wheel| {
         urlretrieve(url, wheel, environment, dialer).map_err(from_fetch)
     })
 }
@@ -140,6 +154,14 @@ pub fn wheel_metadata_via(
     provenance: &mut Provenance,
     retrieve: impl FnOnce(&Path) -> Result<(), FlowError>,
 ) -> Result<(Vec<PyStr>, PyStr), FlowError> {
+    read_wheel_via(base, provenance, retrieve).map(Metadata::into_pair)
+}
+
+fn read_wheel_via(
+    base: &TempBase,
+    provenance: &mut Provenance,
+    retrieve: impl FnOnce(&Path) -> Result<(), FlowError>,
+) -> Result<Metadata, FlowError> {
     with_temporary_directory(base, provenance, |directory, _| {
         let wheel = directory.join("pkg.whl");
         retrieve(&wheel)?;
@@ -175,7 +197,7 @@ pub fn wheel_metadata_via(
             Ok(text) => PyStr::new(text),
             Err(error) => return Err(raised(utf8_decode_error(&raw, &error), Stage::ZipMember)),
         };
-        identity_of(&text).map_err(|error| raised(*error, Stage::WheelIdentity))
+        read_identity(&text).map_err(|error| raised(*error, Stage::WheelIdentity))
     })
 }
 
@@ -187,7 +209,8 @@ pub fn from_wheel_url(
     base: &TempBase,
     provenance: &mut Provenance,
 ) -> Result<Vec<PyStr>, FlowError> {
-    wheel_metadata(url, environment, dialer, base, provenance).map(|(requires, _)| requires)
+    read_wheel_metadata(url, environment, dialer, base, provenance)
+        .map(|metadata| metadata.requirements)
 }
 
 /// `installed_metadata()`: `(Requires-Dist values, METADATA Version)` of the installed `vllm` on the declared profile.
@@ -195,6 +218,13 @@ pub fn installed_metadata(
     profile: &InstalledProfile,
     provenance: &mut Provenance,
 ) -> Result<(Vec<PyStr>, PyStr), FlowError> {
+    read_installed_metadata(profile, provenance).map(Metadata::into_pair)
+}
+
+pub(crate) fn read_installed_metadata(
+    profile: &InstalledProfile,
+    provenance: &mut Provenance,
+) -> Result<Metadata, FlowError> {
     installed_lookup(profile, provenance).map_err(|error| match error {
         InstalledError::Raised(error) => {
             let stage = if error.message.to_utf8().as_deref()
@@ -218,7 +248,7 @@ pub fn from_installed(
     profile: &InstalledProfile,
     provenance: &mut Provenance,
 ) -> Result<Vec<PyStr>, FlowError> {
-    installed_metadata(profile, provenance).map(|(requires, _)| requires)
+    read_installed_metadata(profile, provenance).map(|metadata| metadata.requirements)
 }
 
 #[cfg(test)]

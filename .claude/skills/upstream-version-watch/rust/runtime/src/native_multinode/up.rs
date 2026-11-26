@@ -4,7 +4,9 @@
 //! Python that remains by decision: `blackbox_session.py` (node session tool, the blackbox plane is out of this campaign's scope).
 //! The launch record is sanitised by `pii` (the ported part of `hintlib.pii`); a failed substitution or scan still surfaces as `native_launch_error`.
 
+use super::state::{self, IdentityKind, LaunchRecord, LaunchState, RecordedIdentity};
 use super::*;
+
 use std::net::{TcpStream, ToSocketAddrs};
 
 pub const BUDGET_EVENT_WAIT_S: f64 = 40.0;
@@ -191,33 +193,36 @@ pub struct Obs {
     pub inf_http: i64,
 }
 impl Obs {
-    fn health_v(&self) -> PyValue {
-        dict(vec![
-            ("ok", PyValue::Bool(self.health_ok)),
-            ("http_status", vi(self.health_http)),
-            ("ready_after_s", self.ready_after_s.map_or(PyValue::None, vi)),
-            ("window_s", vi(self.window_s)),
-        ])
+    fn health_frame(&self) -> Value {
+        json!({
+            "ok": self.health_ok,
+            "http_status": self.health_http,
+            "ready_after_s": self.ready_after_s,
+            "window_s": self.window_s,
+        })
     }
-    fn inference_v(&self) -> PyValue {
+
+    fn inference_frame(&self) -> Value {
         if !self.inf_attempted {
-            return dict(vec![("ok", PyValue::Bool(false)), ("verdict", vs("not_attempted"))]);
+            return json!({"ok": false, "verdict": "not_attempted"});
         }
-        dict(vec![
-            ("chat_content_len", vi(self.chat_len)),
-            ("reasoning_len", vi(self.reasoning_len)),
-            ("finish_reason", self.finish_reason.as_deref().map_or(PyValue::None, vs)),
-            ("ok", PyValue::Bool(self.inf_ok)),
-            ("evidence", self.inf_evidence.map_or(PyValue::None, vs)),
-            ("completion_text_len", vi(self.inf_len)),
-        ])
+        json!({
+            "chat_content_len": self.chat_len,
+            "reasoning_len": self.reasoning_len,
+            "finish_reason": self.finish_reason,
+            "ok": self.inf_ok,
+            "evidence": self.inf_evidence,
+            "completion_text_len": self.inf_len,
+        })
     }
-    fn endpoints_v(&self) -> PyValue {
-        let mut items = vec![("health", dict(vec![("path", vs("/health")), ("http_status", vi(self.health_http))]))];
+
+    fn endpoints_frame(&self) -> Value {
+        let mut endpoints = json!({"health": {"path": "/health", "http_status": self.health_http}});
         if self.inf_attempted {
-            items.push(("inference", dict(vec![("path", vs(self.inf_path.unwrap_or(""))), ("http_status", vi(self.inf_http))])));
+            endpoints["inference"] =
+                json!({"path": self.inf_path.unwrap_or(""), "http_status": self.inf_http});
         }
-        dict(items)
+        endpoints
     }
 }
 
@@ -232,85 +237,44 @@ pub struct NativeServe<'a> {
     pub http: HttpFn<'a>,
     pub clock: &'a dyn Clock,
     pub log: &'a dyn Fn(&str),
-    pub state: PyValue,
+    state: Option<LaunchState>,
     pub budget_declared: [bool; 2],
     pub launch: Launch,
     /// Test seam: directory holding the helper launchers (`check_smoke_model.sh`, `budget_preflight.sh`).
     pub here: PathBuf,
 }
 
-fn state_set(state: &mut PyValue, key: &str, v: PyValue) {
-    if let PyValue::Dict(d) = state {
-        d.set(key, v);
-    }
-}
-fn state_get<'a>(state: &'a PyValue, key: &str) -> Option<&'a PyValue> {
-    dget(state, key)
-}
-fn state_remove(state: &mut PyValue, key: &str) {
-    if let PyValue::Dict(d) = state {
-        if d.contains_key(key) {
-            let mut out = PyDict::new();
-            for (k, v) in d.iter() {
-                if k.to_utf8().as_deref() != Some(key) {
-                    out.insert(k.clone(), v.clone());
-                }
-            }
-            *d = out;
-        }
-    }
-}
-/// `state.setdefault(key, {})[sub] = v`
-fn state_sub_set(state: &mut PyValue, key: &str, sub: &str, v: PyValue) {
-    if let PyValue::Dict(d) = state {
-        if !d.contains_key(key) {
-            d.set(key, PyValue::Dict(PyDict::new()));
-        }
-        if let Some(PyValue::Dict(inner)) = d.get_mut(key) {
-            inner.set(sub, v);
-        }
-    }
-}
-
 impl<'a> NativeServe<'a> {
     pub fn new(c: &'a Ctx, r: &'a Runners, rs: &'a Runners, http: HttpFn<'a>, clock: &'a dyn Clock, log: &'a dyn Fn(&str), here: PathBuf) -> Self {
-        NativeServe { c, r, rs, http, clock, log, state: PyValue::None, budget_declared: [false, false], launch: Launch::default(), here }
+        NativeServe { c, r, rs, http, clock, log, state: None, budget_declared: [false, false], launch: Launch::default(), here }
     }
-    fn has_state(&self) -> bool {
-        matches!(self.state.peel(), PyValue::Dict(_))
-    }
-
     fn state_write(&self) -> R<()> {
-        if !self.has_state() {
+        let Some(state) = &self.state else {
             return Ok(());
-        }
+        };
         let path = Path::new(&self.c.main.root).join("state.json");
         if !path.parent().is_some_and(Path::is_dir) {
             return Ok(());
         }
-        write_atomic(&path, &dumps_pretty(&self.state)).map_err(|e| Err::Serve(e.to_string()))
+        state::atomic_write(&path, state::pretty(state.frame(self.c)))
+            .map_err(|e| Err::Serve(e.to_string()))
     }
-    fn add_ident(&mut self, ident: &Identity, kind: &str, target: Option<&str>) -> R<()> {
-        let mut row = ident.row();
-        if let PyValue::Dict(d) = &mut row {
-            d.set("kind", vs(kind));
-            if let Some(t) = target {
-                d.set("target_role", vs(t));
-            }
-        }
-        if let PyValue::Dict(d) = &mut self.state {
-            if !d.contains_key("identities") {
-                d.set("identities", PyValue::List(Vec::new()));
-            }
-            if let Some(PyValue::List(l)) = d.get_mut("identities") {
-                l.push(row);
-            }
+
+    fn add_ident(&mut self, ident: &Identity, kind: IdentityKind, target: Option<&str>) -> R<()> {
+        if let Some(state) = &mut self.state {
+            state.identities.push(RecordedIdentity {
+                identity: ident.clone(),
+                kind,
+                target_role: target.map(String::from),
+            });
         }
         self.state_write()
     }
+
     fn preserve(&self, rel: &str, data: &[u8], overwrite: bool) -> R<String> {
-        let prel = as_str(state_get(&self.state, "preserve_rel")).ok_or_else(|| Err::Serve("preserve_rel".into()))?;
-        let pdir = self.c.repo.join(&prel);
+        let state = self.state.as_ref().ok_or_else(|| Err::Serve("preserve_rel".into()))?;
+        let pdir = self.c.repo.join(&state.preserve_rel);
+
         let dst = beneath(&pdir, &pdir.join(rel))?;
         if let Some(p) = dst.parent() {
             std::fs::create_dir_all(p).map_err(|e| Err::Serve(e.to_string()))?;
@@ -319,21 +283,19 @@ impl<'a> NativeServe<'a> {
             return serve(format!("preserve target is symlink: {rel}"));
         }
         if overwrite {
-            let tmp = dst.with_file_name(format!("{}.tmp", dst.file_name().and_then(|n| n.to_str()).unwrap_or("x")));
-            std::fs::write(&tmp, data).map_err(|e| Err::Serve(e.to_string()))?;
-            std::fs::rename(&tmp, &dst).map_err(|e| Err::Serve(e.to_string()))?;
+            state::atomic_write(&dst, data).map_err(|e| Err::Serve(e.to_string()))?;
         } else {
             let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&dst).map_err(|e| Err::Serve(e.to_string()))?;
             f.write_all(data).map_err(|e| Err::Serve(e.to_string()))?;
         }
         Ok(dst.strip_prefix(&self.c.repo).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| dst.to_string_lossy().into_owned()))
     }
-    fn write_repo_json(&self, rel: &str, doc: &PyValue) -> R<()> {
+    fn write_repo_json(&self, rel: &str, doc: Value) -> R<()> {
         let p = self.c.repo.join(rel);
         if let Some(par) = p.parent() {
             std::fs::create_dir_all(par).map_err(|e| Err::Serve(e.to_string()))?;
         }
-        write_atomic(&p, &dumps_pretty(doc)).map_err(|e| Err::Serve(e.to_string()))
+        state::atomic_write(&p, state::pretty(doc)).map_err(|e| Err::Serve(e.to_string()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -362,7 +324,7 @@ impl<'a> NativeServe<'a> {
     }
 
     fn write_launch(&mut self, status: &str, obs: &Obs, stage: &str, reason: &str) {
-        if as_str(state_get(&self.state, "preserve_rel")).is_none() || self.launch.steps.is_empty() {
+        if self.state.is_none() || self.launch.steps.is_empty() {
             return;
         }
         let now = self.clock.mono();
@@ -378,20 +340,19 @@ impl<'a> NativeServe<'a> {
             }
             self.preserve(NATIVE_LAUNCH_FILE, text.as_bytes(), true)
         })();
-        match res {
-            Ok(rel) => {
-                state_set(&mut self.state, "native_launch_rel", vs(&rel));
-                state_remove(&mut self.state, "native_launch_error");
-            }
+        let record = match res {
+            Ok(rel) => LaunchRecord::Written(rel),
             Err(e) => {
-                state_remove(&mut self.state, "native_launch_rel");
-                let msg = format!("ServeError: {}", e.msg());
-                let msg = tail_chars(&msg, 400);
+                let msg = tail_chars(&format!("ServeError: {}", e.msg()), 400);
                 (self.log)(&format!("[native] ⚠ 기동 기록 미작성: {msg}"));
-                state_set(&mut self.state, "native_launch_error", vs(&msg));
+                LaunchRecord::Failed(msg)
             }
+        };
+        if let Some(state) = &mut self.state {
+            state.launch_record = Some(record);
         }
         let _ = self.state_write();
+
     }
 
     // ---- budget ----
@@ -612,36 +573,14 @@ impl<'a> NativeServe<'a> {
             Err(_) => Vec::new(),
         };
         let preserve_rel = format!("docs/simlog/{}", self.simlog_dirname(generated_utc, &c.simlog_topic, &existing)?);
-        self.state = dict(vec![
-            ("schema_version", vi(1)),
-            ("kind", vs("native_multinode_state")),
-            ("run_id", vs(&c.run_id)),
-            ("cell", vs(&c.cell)),
-            ("campaign_id", vs(&c.campaign_id)),
-            ("created_utc", vs(generated_utc)),
-            ("sub_host", vs(&c.sub_host)),
-            ("nodes", dict(vec![("main", c.main.row()), ("sub", c.sub.row())])),
-            ("ports", dict(vec![("serve", vi(c.serve_port)), ("ray", vi(c.ray_port))])),
-            ("preserve_rel", vs(&preserve_rel)),
-            ("proof_rel", vs(&c.proof_rel)),
-            ("attestation_rel", vs(&format!("{preserve_rel}/cleanup_attestation.json"))),
-            ("budget_declared", self.budget_v()),
-            ("roots_created", PyValue::Dict(PyDict::new())),
-            ("identities", PyValue::List(Vec::new())),
-        ]);
+        self.state = Some(LaunchState::new(generated_utc, preserve_rel.clone(), self.budget_declared));
         for name in ["main", "sub"] {
             for (kind, runner) in [("run", self.r.get(name)), ("short", self.rs.get(name))] {
                 runner.init_root(true)?;
-                if let PyValue::Dict(d) = &mut self.state {
-                    if let Some(PyValue::Dict(rc)) = d.get_mut("roots_created") {
-                        if !rc.contains_key(name) {
-                            rc.set(name, PyValue::List(Vec::new()));
-                        }
-                        if let Some(PyValue::List(l)) = rc.get_mut(name) {
-                            l.push(vs(kind));
-                        }
-                    }
+                if let Some(state) = &mut self.state {
+                    state.roots_created.entry(name.into()).or_default().push(kind);
                 }
+
                 if name == "main" && kind == "run" {
                     self.state_write()?;
                 }
@@ -658,10 +597,6 @@ impl<'a> NativeServe<'a> {
         }
         Ok(())
     }
-    fn budget_v(&self) -> PyValue {
-        dict(vec![("main", PyValue::Bool(self.budget_declared[0])), ("sub", PyValue::Bool(self.budget_declared[1]))])
-    }
-
     fn du_guard(&mut self, name: &str, stage: &str) -> R<()> {
         let out = self.r.get(name).run(&sv(&["du", "-sxb", &self.c.node(name).root]), 600, true)?.out;
         let first = out.split_whitespace().next().unwrap_or("");
@@ -672,19 +607,10 @@ impl<'a> NativeServe<'a> {
         if used as u64 > self.c.max_bytes {
             return serve(format!("{name}: run root {:.1}GiB > 상한 {:.0}GiB ({stage})", used as f64 / (1u64 << 30) as f64, self.c.max_bytes as f64 / (1u64 << 30) as f64));
         }
-        if let PyValue::Dict(d) = &mut self.state {
-            if !d.contains_key("root_bytes") {
-                d.set("root_bytes", PyValue::Dict(PyDict::new()));
-            }
-            if let Some(PyValue::Dict(rb)) = d.get_mut("root_bytes") {
-                if !rb.contains_key(name) {
-                    rb.set(name, PyValue::Dict(PyDict::new()));
-                }
-                if let Some(PyValue::Dict(n)) = rb.get_mut(name) {
-                    n.set(stage, vi(used));
-                }
-            }
+        if let Some(state) = &mut self.state {
+            state.root_bytes.entry(name.into()).or_default().insert(stage.into(), used);
         }
+
         Ok(())
     }
 
@@ -693,11 +619,17 @@ impl<'a> NativeServe<'a> {
         let tool_bytes = std::fs::read(wheel_elf_path(&c.repo)).map_err(|e| Err::Serve(e.to_string()))?;
         let tool_sha = sha_hex(&tool_bytes);
         self.r.sub.put(SUB_WHEEL_TOOL, &tool_bytes, 0o700)?;
-        state_set(&mut self.state, "wheel_tool_sha256", vs(&tool_sha));
+        if let Some(state) = &mut self.state {
+            state.install.wheel_tool_sha256 = Some(tool_sha.clone());
+        }
+
         let accept_bytes = std::fs::read(c.repo.join(&c.wheel_accept_rel)).map_err(|e| Err::Serve(e.to_string()))?;
         let accept_sha = sha_hex(&accept_bytes);
         self.r.sub.put("tools/native_wheelhouse_accept.json", &accept_bytes, 0o600)?;
-        state_set(&mut self.state, "wheel_accept_sha256", vs(&accept_sha));
+        if let Some(state) = &mut self.state {
+            state.install.wheel_accept_sha256 = Some(accept_sha.clone());
+        }
+
         let mut lds: BTreeMap<String, Env> = BTreeMap::new();
         for name in ["main", "sub"] {
             let spec = c.node(name);
@@ -719,22 +651,21 @@ impl<'a> NativeServe<'a> {
             lds.insert(name.to_string(), venv_env);
             let freeze = r.run(&pip_freeze_argv(&spec.root), 120, true)?.out;
             let rel = self.preserve(&format!("pip-freeze-{name}.txt"), freeze.as_bytes(), false)?;
-            state_sub_set(&mut self.state, "pip_freeze_rel", name, vs(&rel));
+            if let Some(state) = &mut self.state {
+                state.install.pip_freeze_rel.insert(name.into(), rel);
+            }
+
         }
         let script = native_install_script(c, &tool_sha, generated_utc, &accept_sha);
         let rel = self.preserve("native-install.sh", script.as_bytes(), false)?;
-        state_set(&mut self.state, "native_install_rel", vs(&rel));
-        let mut recipe = PyDict::new();
-        for (n, e) in &lds {
-            let mut d = PyDict::new();
-            for (k, v) in e {
-                d.set(k, vs(v));
-            }
-            recipe.set(n, PyValue::Dict(d));
+        if let Some(state) = &mut self.state {
+            state.install.script_rel = Some(rel);
+            state.install.runtime_env_recipe = Some(lds.clone());
         }
-        state_set(&mut self.state, "runtime_env_recipe", PyValue::Dict(recipe));
         self.r.main.put(CLIENT_REL, client_wrapper_text(&runtime_env(c, &c.main, &lds["main"]), &c.main).as_bytes(), 0o755)?;
-        state_set(&mut self.state, "client_vllm", vs(&format!("{}/{CLIENT_REL}", c.main.root)));
+        if let Some(state) = &mut self.state {
+            state.install.client_vllm = Some(format!("{}/{CLIENT_REL}", c.main.root));
+        }
         (self.log)(&format!("[native] 벤치 클라이언트 래퍼 → {}/{CLIENT_REL} (--client-vllm 로 넘긴다)", c.main.root));
         self.state_write()?;
         Ok(lds)
@@ -745,7 +676,7 @@ impl<'a> NativeServe<'a> {
         let argv = watchdog_argv(spec, &target.pgid.to_string(), &target.starttime);
         let t = self.clock.mono();
         let wd = self.r.get(name).start(&argv, &format!("logs/watchdog-{}.log", target.role), &format!("watchdog-{}", target.role))?;
-        self.add_ident(&wd, "watchdog", Some(&target.role))?;
+        self.add_ident(&wd, IdentityKind::Watchdog, Some(&target.role))?;
         self.launch_step(
             name,
             &format!("watchdog({})", target.role),
@@ -766,14 +697,14 @@ impl<'a> NativeServe<'a> {
         let mut t = self.clock.mono();
         let argv = env_argv(&env_m, &cmd);
         let head = self.r.main.start(&argv, "logs/ray-head.log", "ray-head")?;
-        self.add_ident(&head, "serve", None)?;
+        self.add_ident(&head, IdentityKind::Serve, None)?;
         self.launch_step("main", "ray-head", Some("main"), Some(&env_m), &cmd, &argv, t, Step { log_rel: Some(head.log_rel.clone()), ..Step::default() })?;
         self.arm_watchdog("main", &head)?;
         let cmd = ray_worker_argv(c, s);
         t = self.clock.mono();
         let argv = env_argv(&env_s, &cmd);
         let worker = self.r.sub.start(&argv, "logs/ray-worker.log", "ray-worker")?;
-        self.add_ident(&worker, "serve", None)?;
+        self.add_ident(&worker, IdentityKind::Serve, None)?;
         self.launch_step("sub", "ray-worker(join)", Some("sub"), Some(&env_s), &cmd, &argv, t, Step { log_rel: Some(worker.log_rel.clone()), ..Step::default() })?;
         self.arm_watchdog("sub", &worker)?;
         let cmd = ray_status_argv(c, m);
@@ -821,7 +752,7 @@ impl<'a> NativeServe<'a> {
         t = self.clock.mono();
         let argv = env_argv(&env, &cmd);
         let serve_id = self.r.main.start(&argv, "logs/vllm-serve.log", "vllm-serve")?;
-        self.add_ident(&serve_id, "serve", None)?;
+        self.add_ident(&serve_id, IdentityKind::Serve, None)?;
         self.launch_step(
             "main",
             "vllm-serve",
@@ -926,69 +857,69 @@ impl<'a> NativeServe<'a> {
     }
 
     fn write_proof(&mut self, status: &str, obs: &Obs, stage: &str, reason: &str) -> R<()> {
-        let st = &self.state;
-        let opt_s = |k: &str| as_str(state_get(st, k)).map_or(PyValue::None, |s| vs(&s));
-        let mut doc = dict(vec![
-            ("schema_version", vi(1)),
-            ("kind", vs("native_multinode_serve_proof")),
-            ("plane", vs("native")),
-            ("topology", vs(TOPOLOGY)),
-            ("status", vs(status)),
-            ("cell", vs(&self.c.cell)),
-            ("config", vs(&self.c.cell)),
-            ("run_id", vs(&self.c.run_id)),
-            ("source_cell", vs(&self.c.source_cell)),
-            ("campaign_id", vs(&self.c.campaign_id)),
-            ("health", obs.health_v()),
-            ("inference", obs.inference_v()),
-            ("endpoints", obs.endpoints_v()),
-            ("native_install_path", opt_s("native_install_rel")),
-            ("pip_freeze_paths", state_get(st, "pip_freeze_rel").cloned().unwrap_or(PyValue::None)),
-            ("cleanup_attestation_path", opt_s("attestation_rel")),
-            ("evidence_dir", opt_s("preserve_rel")),
-            ("native_launch_path", opt_s("native_launch_rel")),
-            (
-                "wheelhouse",
-                dict(vec![
-                    ("source_image_tag", vs(&self.c.image)),
-                    ("tool_sha256", opt_s("wheel_tool_sha256")),
-                    ("accept_sha256", opt_s("wheel_accept_sha256")),
-                    ("note", vs("각 노드가 자기 로컬 이미지에서 재포장(이미지 전송 ✗)")),
-                ]),
-            ),
-            ("provenance", vs("measured(native_multinode_serve.sh up · health GET + 추론 POST 관측)")),
-        ]);
-        if let PyValue::Dict(d) = &mut doc {
-            if !obs.present {
-                d.set("health", dict(vec![("ok", PyValue::Bool(false))]));
-                d.set("inference", dict(vec![("ok", PyValue::Bool(false))]));
-                d.set("endpoints", PyValue::Dict(PyDict::new()));
-            }
-            if truthy(state_get(st, "native_launch_error")) {
-                d.set("native_launch_error", state_get(st, "native_launch_error").cloned().unwrap_or(PyValue::None));
-            }
-            if status != "PASS" {
-                d.set("failed_stage", vs(stage));
-                d.set("reason", vs(&tail_chars(reason, 600)));
-            }
+        let state = self.state.as_ref();
+        let install = state.map(|state| &state.install);
+        let launch = state.and_then(|state| state.launch_record.as_ref());
+        let launch_path = match launch {
+            Some(LaunchRecord::Written(rel)) => Some(rel),
+            _ => None,
+        };
+        let (health, inference, endpoints) = if obs.present {
+            (obs.health_frame(), obs.inference_frame(), obs.endpoints_frame())
+        } else {
+            (json!({"ok": false}), json!({"ok": false}), json!({}))
+        };
+        let mut doc = json!({
+            "schema_version": 1,
+            "kind": "native_multinode_serve_proof",
+            "plane": "native",
+            "topology": TOPOLOGY,
+            "status": status,
+            "cell": self.c.cell,
+            "config": self.c.cell,
+            "run_id": self.c.run_id,
+            "source_cell": self.c.source_cell,
+            "campaign_id": self.c.campaign_id,
+            "health": health,
+            "inference": inference,
+            "endpoints": endpoints,
+            "native_install_path": install.and_then(|install| install.script_rel.as_ref()),
+            "pip_freeze_paths": install.map(|install| &install.pip_freeze_rel).filter(|paths| !paths.is_empty()),
+            "cleanup_attestation_path": state.map(|state| &state.attestation_rel),
+            "evidence_dir": state.map(|state| &state.preserve_rel),
+            "native_launch_path": launch_path,
+            "wheelhouse": {
+                "source_image_tag": self.c.image,
+                "tool_sha256": install.and_then(|install| install.wheel_tool_sha256.as_ref()),
+                "accept_sha256": install.and_then(|install| install.wheel_accept_sha256.as_ref()),
+                "note": "각 노드가 자기 로컬 이미지에서 재포장(이미지 전송 ✗)",
+            },
+            "provenance": "measured(native_multinode_serve.sh up · health GET + 추론 POST 관측)",
+        });
+        if let Some(LaunchRecord::Failed(error)) = launch {
+            doc["native_launch_error"] = json!(error);
         }
-        let proof = self.c.proof_rel.clone();
-        self.write_repo_json(&proof, &doc)
+        if status != "PASS" {
+            doc["failed_stage"] = json!(stage);
+            doc["reason"] = json!(tail_chars(reason, 600));
+        }
+        self.write_repo_json(&self.c.proof_rel, doc)
     }
 
     fn arm_renew(&mut self, serve_main: &Identity, ttl: i64) -> R<()> {
-        let rows: Vec<PyValue> = list_items(state_get(&self.state, "identities")).into_iter().filter(|r| as_str(dget(r, "kind")).as_deref() == Some("serve")).cloned().collect();
-        let mut worker: Option<Identity> = None;
-        for row in &rows {
-            if as_str(dget(row, "role")).as_deref() == Some("ray-worker") {
-                worker = Some(Identity::from_row(row)?);
-            }
-        }
-        let worker = worker.ok_or_else(|| Err::Serve("ray-worker identity".into()))?;
+        let worker = self
+            .state
+            .as_ref()
+            .and_then(|state| state.identities.iter().rfind(|row| {
+                row.kind == IdentityKind::Serve && row.identity.role == "ray-worker"
+            }))
+            .map(|row| row.identity.clone())
+            .ok_or_else(|| Err::Serve("ray-worker identity".into()))?;
+
         for (name, target) in [("main", serve_main), ("sub", &worker)] {
             let argv = renew_argv(self.c.node(name), &target.pgid.to_string(), &target.starttime, ttl);
             let rn = self.r.get(name).start(&argv, &format!("logs/budget-renew-{name}.log"), &format!("budget-renew-{name}"))?;
-            self.add_ident(&rn, "renew", Some(&target.role))?;
+            self.add_ident(&rn, IdentityKind::Renew, Some(&target.role))?;
         }
         Ok(())
     }
@@ -1006,10 +937,12 @@ impl<'a> NativeServe<'a> {
             let (_, _, ttl, _) = self.gates_and_budget()?;
             stage = "run-roots";
             self.make_roots(generated_utc)?;
-            let bd = self.budget_v();
-            state_set(&mut self.state, "budget_declared", bd);
-            state_set(&mut self.state, "budget_ttl_s", vi(ttl));
+            if let Some(state) = &mut self.state {
+                state.budget_declared = self.budget_declared;
+                state.budget_ttl_s = Some(ttl);
+            }
             self.state_write()?;
+
             stage = "install";
             let lds = self.install(generated_utc)?;
             stage = "start";
@@ -1020,7 +953,7 @@ impl<'a> NativeServe<'a> {
                 return serve(format!("health 200 미도달({}s 창 · 마지막 http={})", c.ready_max_s, obs.health_http));
             }
             if !obs.inf_ok {
-                return serve(format!("추론 1회 관측 실패: {}", py_str(Some(&obs.inference_v()))));
+                return serve(format!("추론 1회 관측 실패: {}", Field::Native(&obs.inference_frame()).display()));
             }
             self.launch.serve_exec = Some(self.observe_serve_exec(&serve_id));
             let o = obs.clone();
@@ -1028,7 +961,10 @@ impl<'a> NativeServe<'a> {
             self.write_proof("PASS", &o, "", "")?;
             stage = "renew";
             self.arm_renew(&serve_id, ttl)?;
-            state_set(&mut self.state, "up_completed_utc", vs(&utc(self.clock.now())));
+            let completed_utc = utc(self.clock.now());
+            if let Some(state) = &mut self.state {
+                state.up_completed_utc = Some(completed_utc);
+            }
             self.state_write()?;
             (self.log)(&format!("[native] serve proof → {} (PASS) · 서빙 유지 — 회수: native_multinode_serve.sh down --cell {} --run-id {} --apply", c.proof_rel, c.cell, c.run_id));
             Ok(())
@@ -1041,10 +977,10 @@ impl<'a> NativeServe<'a> {
                 let o = obs.clone();
                 self.write_launch("FAIL", &o, stage, &reason);
                 let _ = self.write_proof("FAIL", &o, stage, &reason);
-                if truthy(state_get(&self.state, "roots_created")) && matches!(dget(&self.state, "roots_created").map(PyValue::peel), Some(PyValue::Dict(d)) if !d.is_empty()) {
+                if let Some(state) = self.state.as_ref().filter(|state| !state.roots_created.is_empty()) {
                     (self.log)("[native] run root 가 있다 — 자동 down(AC-N5)");
-                    let st = self.state.clone();
-                    let att = down_from_state(&st, &c.repo, self.r, self.rs, self.clock, self.log);
+                    let frame = state.frame(c);
+                    let att = down_from_record(Field::Native(&frame), &c.repo, self.r, self.rs, self.clock, self.log);
                     return if as_str(dget(&att, "status")).as_deref() == Some("PASS") { EXIT_FAIL } else { EXIT_UNKNOWN };
                 }
                 let errs: Vec<String> = ["main", "sub"].iter().filter(|n| self.budget_declared[node_rel(n)]).filter_map(|n| self.clear_budget(n)).collect();

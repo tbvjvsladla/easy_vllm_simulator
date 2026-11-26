@@ -32,7 +32,7 @@ fn first(v: &PyValue, key: &str) -> PyValue {
     }
 }
 
-fn files_of(paths: &[&str]) -> Vec<PyValue> {
+fn files_of(paths: &[&str]) -> Vec<ClassifiedFile> {
     let raw: Vec<PyValue> = paths.iter().map(|p| dict(vec![("path", pstr(p))])).collect();
     classify_files(&raw).unwrap_or_default()
 }
@@ -42,7 +42,17 @@ fn reader(rec: &PyValue) -> BlobReader<'_> {
 }
 
 fn b_axis(paths: &[&str], prov: Option<&PyValue>, rec: &PyValue) -> (PyValue, Vec<String>) {
-    axis_b(&files_of(paths), prov, None, &reader(rec), "F", "T", None, None)
+    let (axis, unknown) = axis_b(
+        &files_of(paths),
+        prov,
+        None,
+        &reader(rec),
+        "F",
+        "T",
+        None,
+        None,
+    );
+    (axis.report(), unknown)
 }
 
 fn pipeline(files: PyValue, source: Option<&str>) -> PyValue {
@@ -71,7 +81,9 @@ fn pipeline_raw(rp: PyValue) -> PyValue {
         scope_origin: None,
         scope_path: None,
     };
-    run_pipeline(&i).unwrap_or(PyValue::None)
+    run_pipeline(&i)
+        .map(|decision| decision.report)
+        .unwrap_or(PyValue::None)
 }
 
 fn doc_files(n: usize) -> PyValue {
@@ -112,9 +124,29 @@ pub fn run_selftest() -> i32 {
     check("열거 밖 → UNKNOWN_PLANE", classify_plane("newplane/thing.toml").0 == UNKNOWN_PLANE, "");
 
     say("[axis_a]");
-    check("빌드입력 없음 → NO_IMPACT", gs(&axis_a(&files_of(&["docker/Dockerfile", ".buildkite/x.yaml"])).0, "verdict") == "NO_IMPACT", "");
-    check("csrc 변경 → IMPACT", gs(&axis_a(&files_of(&["csrc/x.cu"])).0, "verdict") == "IMPACT", "");
-    check("UNKNOWN_PLANE → UNDETERMINED", gs(&axis_a(&files_of(&["newplane/thing.toml"])).0, "verdict") == "UNDETERMINED", "");
+    check(
+        "빌드입력 없음 → NO_IMPACT",
+        gs(
+            &axis_a(&files_of(&["docker/Dockerfile", ".buildkite/x.yaml"]))
+                .0
+                .report(),
+            "verdict",
+        ) == "NO_IMPACT",
+        "",
+    );
+    check(
+        "csrc 변경 → IMPACT",
+        gs(&axis_a(&files_of(&["csrc/x.cu"])).0.report(), "verdict") == "IMPACT",
+        "",
+    );
+    check(
+        "UNKNOWN_PLANE → UNDETERMINED",
+        gs(
+            &axis_a(&files_of(&["newplane/thing.toml"])).0.report(),
+            "verdict",
+        ) == "UNDETERMINED",
+        "",
+    );
 
     say("[compare completeness]");
     for (source, count, expected) in [
@@ -162,21 +194,61 @@ pub fn run_selftest() -> i32 {
     check("PROVENANCE 없음 → applicable=False·NO_IMPACT", gs(&b, "verdict") == "NO_IMPACT" && gbool(&b, "applicable") == Some(false), "");
 
     say("[worst-wins]");
-    let v = |x: &str| dict(vec![("verdict", pstr(x))]);
-    let o = synthesize(PyDict::new(), vec![], v("NO_IMPACT"), v("IMPACT"), vec![], None);
+    let v = |verdict| Axis {
+        verdict,
+        evidence: vec![],
+    };
+    let o = synthesize(
+        PyDict::new(),
+        vec![],
+        v(Verdict::NoImpact),
+        v(Verdict::Impact),
+        vec![],
+        None,
+    )
+    .report;
     check("A=NO,B=IMPACT → IMPACT", gs(&o, "verdict") == "IMPACT", "");
-    let o = synthesize(PyDict::new(), vec![], v("NO_IMPACT"), v("NO_IMPACT"), vec!["x".into()], None);
-    check("unknown 있으면 UNDETERMINED", gs(&o, "verdict") == "UNDETERMINED", "");
-    let o = synthesize(PyDict::new(), vec![], v("NO_IMPACT"), v("NO_IMPACT"), vec![], None);
+    let o = synthesize(
+        PyDict::new(),
+        vec![],
+        v(Verdict::NoImpact),
+        v(Verdict::NoImpact),
+        vec!["x".into()],
+        None,
+    )
+    .report;
+    check(
+        "unknown 있으면 UNDETERMINED",
+        gs(&o, "verdict") == "UNDETERMINED",
+        "",
+    );
+    let o = synthesize(
+        PyDict::new(),
+        vec![],
+        v(Verdict::NoImpact),
+        v(Verdict::NoImpact),
+        vec![],
+        None,
+    )
+    .report;
     check("전부 NO → NO_IMPACT", gs(&o, "verdict") == "NO_IMPACT", "");
     let axes_ok = matches!(dget(&o, "axes_in_global"), Some(PyValue::List(l)) if l.len() == 2 && sval(&l[0]).as_deref() == Some("axis_A_build_input") && sval(&l[1]).as_deref() == Some("axis_B_port_scope"));
     check("C축은 전역에서 제외", axes_ok && dget(&o, "axis_C_model_path").is_some_and(|c| gs(c, "verdict") == "NOT_IMPLEMENTED"), "");
 
     say("[손저작 감사]");
-    let res = jv(r#"{"upstream_delta_a_to_b": {"files": 1, "detail": [{"file": "docker/Dockerfile", "delta": "+6/-2"}]}}"#);
-    let raw = vec![jv(r#"{"path": "docker/Dockerfile", "additions": 5, "deletions": 1}"#)];
-    let au = audit_manual_block(Some(&res), &raw).ok().flatten();
-    let ok = au.as_ref().is_some_and(|a| gbool(a, "match") == Some(false) && gs(&first(a, "discrepancies"), "measured") == "+5/-1");
+    let res = jv(
+        r#"{"upstream_delta_a_to_b": {"files": 1, "detail": [{"file": "docker/Dockerfile", "delta": "+6/-2"}]}}"#,
+    );
+    let raw = vec![jv(
+        r#"{"path": "docker/Dockerfile", "additions": 5, "deletions": 1}"#,
+    )];
+    let au = classify_files(&raw)
+        .and_then(|files| audit_manual_block(Some(&res), &files))
+        .ok()
+        .flatten();
+    let ok = au.as_ref().is_some_and(|a| {
+        gbool(a, "match") == Some(false) && gs(&first(a, "discrepancies"), "measured") == "+5/-1"
+    });
     check("+6/-2 vs +5/-1 불일치 검출", ok, "");
 
     say("[D0 git-local (합성 리포)]");

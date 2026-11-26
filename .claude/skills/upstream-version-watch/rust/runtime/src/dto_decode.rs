@@ -5,6 +5,7 @@
 //! writes them) plus the order a `for x in the_set` loop yields them, which is an input fact of the caller's live set (the iteration order of a
 //! Python `set` depends on hashes this program does not compute). `order` is a permutation of the member indexes or the string `"sorted"`.
 
+use crate::dto::decode_hex;
 use agent_runtime_support::pydyn::{dict_key, ensure_hashable};
 use agent_runtime_support::pyvalue::{DictKey, Opaque, PyDict, PyValue, Typed};
 use num_bigint::BigInt;
@@ -32,15 +33,6 @@ fn float_of(text: &str) -> Result<f64, String> {
         }
         _ => Err(bad("a float is its Python repr")),
     }
-}
-
-fn bytes_of(hex: &str) -> Result<Vec<u8>, String> {
-    if !hex.len().is_multiple_of(2) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(bad("bytes are an even number of hex digits"));
-    }
-    (0..hex.len() / 2)
-        .map(|at| u8::from_str_radix(&hex[2 * at..2 * at + 2], 16).map_err(|_| bad("hex digits")))
-        .collect()
 }
 
 fn members(data: &PyValue) -> Result<&[PyValue], String> {
@@ -182,9 +174,9 @@ pub fn decode(dto: &PyValue) -> Result<PyValue, String> {
             float_of(&text.to_utf8().unwrap_or_default()).map(PyValue::Float)
         }
         ("str", PyValue::Str(text)) => Ok(PyValue::Str(text.clone())),
-        ("bytes", PyValue::Str(hex)) => {
-            bytes_of(&hex.to_utf8().unwrap_or_default()).map(PyValue::Bytes)
-        }
+        ("bytes", PyValue::Str(hex)) => decode_hex(&hex.to_utf8().unwrap_or_default())
+            .map(PyValue::Bytes)
+            .ok_or_else(|| bad("bytes are an even number of hex digits")),
         ("list", data) => members(data)?
             .iter()
             .map(decode)
@@ -235,6 +227,23 @@ pub fn decode_kwargs(dto: &PyValue) -> Result<PyDict, String> {
         PyValue::Dict(map) => Ok(map),
         _ => Err(bad("kwargs_dto is a dict DTO")),
     }
+}
+
+/// Reads positional arguments before keywords. An absent member stands for an empty collection.
+pub(crate) fn decode_optional_call(members: &PyDict) -> Result<(Vec<PyValue>, PyDict), String> {
+    let args = members
+        .get("args_dto")
+        .map(decode_args)
+        .transpose()
+        .map_err(|problem| format!("args_dto: {problem}"))?
+        .unwrap_or_default();
+    let kwargs = members
+        .get("kwargs_dto")
+        .map(decode_kwargs)
+        .transpose()
+        .map_err(|problem| format!("kwargs_dto: {problem}"))?
+        .unwrap_or_default();
+    Ok((args, kwargs))
 }
 
 #[cfg(test)]

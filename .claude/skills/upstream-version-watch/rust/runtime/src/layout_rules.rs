@@ -4,11 +4,12 @@
 //! Nothing here reads a file or prints. Python's `re` semantics that matter: `\s` is `str.isspace`, `\d` is `str.isdecimal` (Unicode `Nd`), `.`
 //! is every character but `\n`, and `$` matches at the end or just before a final `\n`.
 
-use crate::pytext::is_decimal;
+use crate::pytext::{is_decimal, py_str};
 use crate::thrown::{Done, Thrown};
 use agent_runtime_support::pystr::{is_python_space, PyStr};
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::pyvalue::{float_repr, PyValue};
 use num_bigint::BigInt;
+use std::borrow::Cow;
 
 /// `DSPARK_ONLY_MARKERS`: the parts only a DSpark speculator holds (a closed tripwire list; the source gives the reason).
 pub const DSPARK_ONLY_MARKERS: [&str; 9] = [
@@ -210,31 +211,139 @@ pub fn is_plain_component(component: &[u32]) -> bool {
         .any(|plain| points_of(plain) == component)
 }
 
+pub(crate) enum Method {
+    Absent,
+    Text(PyStr),
+    Other(PyValue),
+}
+
+impl Method {
+    pub(crate) fn from_value(value: PyValue) -> Self {
+        match value {
+            PyValue::None => Self::Absent,
+            PyValue::Str(text) => Self::Text(text),
+            other => Self::Other(other),
+        }
+    }
+
+    pub(crate) fn into_value(self) -> PyValue {
+        match self {
+            Self::Absent => PyValue::None,
+            Self::Text(text) => PyValue::Str(text),
+            Self::Other(value) => value,
+        }
+    }
+
+    pub(crate) fn is_truthy(&self) -> bool {
+        match self {
+            Self::Absent => false,
+            Self::Text(text) => !text.is_empty(),
+            Self::Other(value) => value.is_truthy(),
+        }
+    }
+
+    pub(crate) fn display(&self) -> PyStr {
+        match self {
+            Self::Absent => PyStr::new("None"),
+            Self::Text(text) => text.clone(),
+            Self::Other(value) => py_str(value),
+        }
+    }
+
+    pub(crate) fn is(&self, name: &str) -> bool {
+        matches!(self, Self::Text(text) if text.equals(name))
+    }
+}
+
+pub(crate) enum Nextn<'a> {
+    Absent,
+    Integer(Cow<'a, BigInt>),
+    Boolean(bool),
+    Float(f64),
+    Other(Cow<'a, PyValue>),
+}
+
+impl Nextn<'static> {
+    pub(crate) fn from_value(value: PyValue) -> Self {
+        match value {
+            PyValue::None => Self::Absent,
+            PyValue::Int(number) => Self::Integer(Cow::Owned(number)),
+            PyValue::Bool(flag) => Self::Boolean(flag),
+            PyValue::Float(number) => Self::Float(number),
+            other => Self::Other(Cow::Owned(other)),
+        }
+    }
+
+    pub(crate) fn into_value(self) -> PyValue {
+        match self {
+            Self::Absent => PyValue::None,
+            Self::Integer(number) => PyValue::Int(number.into_owned()),
+            Self::Boolean(flag) => PyValue::Bool(flag),
+            Self::Float(number) => PyValue::Float(number),
+            Self::Other(value) => value.into_owned(),
+        }
+    }
+}
+
+impl<'a> Nextn<'a> {
+    fn borrowed(value: &'a PyValue) -> Self {
+        match value.peel() {
+            PyValue::None => Self::Absent,
+            PyValue::Int(number) => Self::Integer(Cow::Borrowed(number)),
+            PyValue::Bool(flag) => Self::Boolean(*flag),
+            PyValue::Float(number) => Self::Float(*number),
+            other => Self::Other(Cow::Borrowed(other)),
+        }
+    }
+
+    pub(crate) fn display(&self) -> PyStr {
+        PyStr::new(&match self {
+            Self::Absent => "None".into(),
+            Self::Integer(number) => number.to_string(),
+            Self::Boolean(true) => "True".into(),
+            Self::Boolean(false) => "False".into(),
+            Self::Float(number) => float_repr(*number),
+            Self::Other(value) => return py_str(value),
+        })
+    }
+
+    pub(crate) fn is_one_or_none(&self) -> bool {
+        match self {
+            Self::Absent => true,
+            Self::Integer(number) => **number == BigInt::from(1),
+            Self::Boolean(flag) => *flag,
+            Self::Float(number) => *number == 1.0,
+            Self::Other(_) => false,
+        }
+    }
+
+    pub(crate) fn minus_one(&self) -> Done<Nextn<'static>> {
+        let non_numeric_type = match self {
+            Self::Integer(number) => return Ok(Nextn::Integer(Cow::Owned(number.as_ref() - 1))),
+            Self::Boolean(flag) => {
+                return Ok(Nextn::Integer(Cow::Owned(BigInt::from(
+                    i64::from(*flag) - 1,
+                ))))
+            }
+            Self::Float(number) => return Ok(Nextn::Float(number - 1.0)),
+            Self::Other(other) => other.type_name(),
+            Self::Absent => "NoneType",
+        };
+        Err(Thrown::builtin(
+            "TypeError",
+            &format!("unsupported operand type(s) for -: '{non_numeric_type}' and 'int'"),
+        ))
+    }
+}
+
 /// `nextn in (1, None)`: tuple membership uses `==`, so `True` and `1.0` are `1`.
 pub fn is_one_or_none(nextn: &PyValue) -> bool {
-    match nextn.peel() {
-        PyValue::None => true,
-        PyValue::Int(number) => *number == BigInt::from(1),
-        PyValue::Bool(flag) => *flag,
-        PyValue::Float(number) => *number == 1.0,
-        _ => false,
-    }
+    Nextn::borrowed(nextn).is_one_or_none()
 }
 
 /// `nextn - 1` for the value a JSON document holds: an `int`, a `float` or a `bool` subtract; any other type is the `TypeError` Python raises.
 pub fn minus_one(nextn: &PyValue) -> Done<PyValue> {
-    match nextn.peel() {
-        PyValue::Int(number) => Ok(PyValue::Int(number - 1)),
-        PyValue::Bool(flag) => Ok(PyValue::int(i64::from(*flag) - 1)),
-        PyValue::Float(number) => Ok(PyValue::Float(number - 1.0)),
-        other => Err(Thrown::builtin(
-            "TypeError",
-            &format!(
-                "unsupported operand type(s) for -: '{}' and 'int'",
-                other.type_name()
-            ),
-        )),
-    }
+    Nextn::borrowed(nextn).minus_one().map(Nextn::into_value)
 }
 
 #[cfg(test)]

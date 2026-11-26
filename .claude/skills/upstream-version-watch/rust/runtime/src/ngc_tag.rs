@@ -377,14 +377,9 @@ fn two_digits(number: &BigInt) -> Call<String> {
     ))
 }
 
-/// `start.split(".")`.
-fn split_start(start: &PyValue) -> Call<Vec<PyStr>> {
+fn start_text(start: &PyValue) -> Call<&PyStr> {
     match start.peel() {
-        PyValue::Str(text) => Ok(text
-            .code_points()
-            .split(|&point| point == u32::from('.'))
-            .map(|piece| PyStr::from_code_points(piece.to_vec()))
-            .collect()),
+        PyValue::Str(text) => Ok(text),
         PyValue::Bytes(_) => Err(Raised::builtin(
             "TypeError",
             "a bytes-like object is required, not 'str'",
@@ -395,11 +390,12 @@ fn split_start(start: &PyValue) -> Call<Vec<PyStr>> {
 }
 
 /// `yy, mm = (int(x) for x in start.split("."))`.
-fn year_and_month(start: &PyValue) -> Call<(BigInt, BigInt)> {
-    let parts = split_start(start)?;
+fn year_and_month(start: &PyStr) -> Call<(BigInt, BigInt)> {
+    let parts = start.code_points().split(|&point| point == u32::from('.'));
     let mut numbers = Vec::with_capacity(2);
-    for (at, part) in parts.iter().enumerate() {
-        let number = int_from_str(part).map_err(|error| conversion_error(error, Where::GenInt))?;
+    for (at, part) in parts.enumerate() {
+        let part = PyStr::from_code_points(part.to_vec());
+        let number = int_from_str(&part).map_err(|error| conversion_error(error, Where::GenInt))?;
         if at == 2 {
             return Err(Raised::builtin(
                 "ValueError",
@@ -424,20 +420,21 @@ fn year_and_month(start: &PyValue) -> Call<(BigInt, BigInt)> {
 
 /// `range(months)` for the count (only an `int` or `bool` is an index).
 fn range_length(months: &PyValue) -> Call<u64> {
-    let count = match months.peel() {
-        PyValue::Int(number) => number.clone(),
-        PyValue::Bool(flag) => BigInt::from(u8::from(*flag)),
-        other => {
-            return Err(Raised::builtin(
-                "TypeError",
-                &format!(
-                    "'{}' object cannot be interpreted as an integer",
-                    other.type_name()
-                ),
-                Where::GenRange,
-            ))
-        }
-    };
+    match months.peel() {
+        PyValue::Int(number) => bounded_months(number),
+        PyValue::Bool(flag) => Ok(u64::from(*flag)),
+        other => Err(Raised::builtin(
+            "TypeError",
+            &format!(
+                "'{}' object cannot be interpreted as an integer",
+                other.type_name()
+            ),
+            Where::GenRange,
+        )),
+    }
+}
+
+fn bounded_months(count: &BigInt) -> Call<u64> {
     if !count.is_positive() {
         return Ok(0);
     }
@@ -451,8 +448,16 @@ fn range_length(months: &PyValue) -> Call<u64> {
 
 /// `gen_candidates(start, months)` over a text start (the command line's case) or any value (the API's).
 pub fn candidates_of(start: &PyValue, months: &PyValue) -> Call<Vec<PyStr>> {
-    let (mut year, mut month) = year_and_month(start)?;
-    let length = range_length(months)?;
+    let (year, month) = year_and_month(start_text(start)?)?;
+    month_tags(year, month, range_length(months)?)
+}
+
+pub(crate) fn candidates_from_text(start: &PyStr, months: &BigInt) -> Call<Vec<PyStr>> {
+    let (year, month) = year_and_month(start)?;
+    month_tags(year, month, bounded_months(months)?)
+}
+
+fn month_tags(mut year: BigInt, mut month: BigInt, length: u64) -> Call<Vec<PyStr>> {
     let mut tags = Vec::new();
     for _ in 0..length {
         tags.push(PyStr::new(&format!(
@@ -488,9 +493,9 @@ pub fn gen_candidates(args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
 
 /// `["docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .Image}}"]` as the bytes the child receives (`None`: the argument
 /// cannot be encoded or holds a NUL, which `subprocess` refuses before it starts anything).
-fn docker_argv(tag: &PyValue) -> Option<Vec<Vec<u8>>> {
+fn docker_argv(tag: &PyStr) -> Option<Vec<Vec<u8>>> {
     let mut reference = PyStr::new(&format!("{IMAGE}:"));
-    reference.push_py(&tag.display_text());
+    reference.push_py(tag);
     let mut argv = Vec::new();
     for word in [
         PyStr::new("docker"),
@@ -528,7 +533,34 @@ fn or_value(candidate: Option<&PyValue>, fallback: PyValue) -> PyValue {
 }
 
 /// The environment variables of the image: everything after the successful JSON parse (unprotected in the original).
-fn environment_of(image: &PyValue, arch: &PyValue) -> Call<PyDict> {
+#[derive(Default)]
+pub(crate) struct ImageEnvironment(Vec<(PyStr, PyStr)>);
+
+impl ImageEnvironment {
+    fn insert(&mut self, key: PyStr, value: PyStr) {
+        match self.0.iter_mut().find(|(existing, _)| *existing == key) {
+            Some((_, existing)) => *existing = value,
+            None => self.0.push((key, value)),
+        }
+    }
+
+    pub(crate) fn get(&self, key: &str) -> Option<&PyStr> {
+        self.0
+            .iter()
+            .find(|(name, _)| name.equals(key))
+            .map(|(_, value)| value)
+    }
+
+    fn into_dict(self) -> PyDict {
+        let mut dict = PyDict::with_capacity(self.0.len());
+        for (key, value) in self.0 {
+            dict.insert(key, PyValue::Str(value));
+        }
+        dict
+    }
+}
+
+fn environment_of(image: &PyValue, append_arch: impl FnOnce(&mut PyStr)) -> Call<ImageEnvironment> {
     let PyValue::Dict(root) = image.peel() else {
         return Err(Raised::missing_attribute(
             image.peel(),
@@ -537,7 +569,7 @@ fn environment_of(image: &PyValue, arch: &PyValue) -> Call<PyDict> {
         ));
     };
     let mut selector = PyStr::new("linux/");
-    selector.push_py(&arch.display_text());
+    append_arch(&mut selector);
     let config_holder = or_value(entry(root, &selector), image.clone());
     let holder = or_value(Some(&config_holder), PyValue::Dict(PyDict::new()));
     let PyValue::Dict(holder_map) = holder.peel() else {
@@ -582,7 +614,7 @@ fn environment_of(image: &PyValue, arch: &PyValue) -> Call<PyDict> {
         }
     };
     let equals = u32::from('=');
-    let mut variables = PyDict::new();
+    let mut variables = ImageEnvironment::default();
     for member in &members {
         match member.peel() {
             PyValue::Str(text) => {
@@ -590,7 +622,7 @@ fn environment_of(image: &PyValue, arch: &PyValue) -> Call<PyDict> {
                     let (key, value) = text.code_points().split_at(split);
                     variables.insert(
                         PyStr::from_code_points(key.to_vec()),
-                        PyValue::Str(PyStr::from_code_points(value[1..].to_vec())),
+                        PyStr::from_code_points(value[1..].to_vec()),
                     );
                 }
             }
@@ -621,6 +653,25 @@ fn environment_of(image: &PyValue, arch: &PyValue) -> Call<PyDict> {
 
 /// `inspect_env(tag, arch)`: `Ok(None)` is the original's `None` (the run or the JSON failed inside its `try`).
 pub fn inspect(docker: &dyn Docker, tag: &PyValue, arch: &PyValue) -> Call<Option<PyDict>> {
+    inspect_for(docker, &tag.display_text(), |selector| {
+        selector.push_py(&arch.display_text())
+    })
+    .map(|environment| environment.map(ImageEnvironment::into_dict))
+}
+
+pub(crate) fn inspect_tag(
+    docker: &dyn Docker,
+    tag: &PyStr,
+    arch: &PyStr,
+) -> Call<Option<ImageEnvironment>> {
+    inspect_for(docker, tag, |selector| selector.push_py(arch))
+}
+
+fn inspect_for(
+    docker: &dyn Docker,
+    tag: &PyStr,
+    append_arch: impl FnOnce(&mut PyStr),
+) -> Call<Option<ImageEnvironment>> {
     let Some(argv) = docker_argv(tag) else {
         return Ok(None);
     };
@@ -636,7 +687,7 @@ pub fn inspect(docker: &dyn Docker, tag: &PyValue, arch: &PyValue) -> Call<Optio
     let Ok(image) = loads_text(&out) else {
         return Ok(None);
     };
-    environment_of(&image, arch).map(Some)
+    environment_of(&image, append_arch).map(Some)
 }
 
 /// `inspect_env(tag, arch)` as a called function.

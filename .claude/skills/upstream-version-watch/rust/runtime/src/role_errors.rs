@@ -1,6 +1,5 @@
-//! The Python exceptions of the node-role owner as the shared exception graph ([`PyException`]) holds them: `ContractViolation(code, message, field)`,
-//! the `yaml.*` marked errors with their typed six-field marks, `UnicodeDecodeError`, `OSError` subclasses and the `TypeError`/`ValueError` of the
-//! argument types. Built from the library's data ([`role_contract`]); nothing is recovered from message text.
+//! Stream diagnostics for the C14 role loader. Preserve OS filenames and exception
+//! text at this boundary. YAML diagnostics come from the shared native reader.
 
 use crate::http_direct::PyException;
 use crate::py_errors::{builtin, os_error_with_filename};

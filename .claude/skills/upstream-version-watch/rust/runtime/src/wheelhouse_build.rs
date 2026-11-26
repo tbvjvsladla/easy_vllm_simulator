@@ -165,6 +165,16 @@ pub struct AcceptMeta {
     pub image_tag: Option<String>,
     pub image_ids: Vec<String>,
 }
+impl AcceptMeta {
+    pub(crate) fn approved_image_ids(&self) -> &[String] {
+        if self.image_ids.is_empty() {
+            std::slice::from_ref(&self.image_id)
+        } else {
+            &self.image_ids
+        }
+    }
+}
+
 pub type Accept = BTreeMap<String, (String, String)>;
 
 pub fn is_utc(s: &str) -> bool {
@@ -601,7 +611,7 @@ pub fn build(
 ) -> Result<J, Err> {
     let t0 = std::time::Instant::now();
     if let Some(am) = accept_meta {
-        let ids: Vec<String> = if am.image_ids.is_empty() { vec![am.image_id.clone()] } else { am.image_ids.clone() };
+        let ids = am.approved_image_ids();
         if !ids.contains(&src.meta.id) {
             return wh(format!("승인 파일의 이미지 {ids:?} ∌ 재포장 대상 {} — 다른 이미지의 승인은 쓰지 않는다", src.meta.id));
         }
@@ -1293,16 +1303,7 @@ pub fn build(
         ("status", s_of(status)),
         ("failures", J::Arr(failures.clone())),
         ("warnings", J::Arr(warnings)),
-        (
-            "image",
-            obj(vec![
-                ("tag", J::opt(&meta.tag)),
-                ("id", J::s(&meta.id)),
-                ("repo_digests", J::strs(&meta.repo_digests)),
-                ("architecture", J::opt(&meta.architecture)),
-                ("os", J::opt(&meta.os)),
-            ]),
-        ),
+        ("image", meta.closure_image()),
         ("image_env", J::strs(&meta.env)),
         ("site_packages", J::Arr(sites_note)),
         ("python_tag", J::s(&py_tag)),

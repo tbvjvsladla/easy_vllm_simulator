@@ -15,10 +15,11 @@
 use crate::host::Sink;
 use crate::http_direct::PyException;
 use crate::main_cmd::{argument_error, basename, intern, split_usage};
+use crate::resolver_json::Report;
 use crate::runtime_patch::StdioProfile;
 use crate::thrown::Done;
 use crate::torch_main::Refusal;
-use crate::wheel_asset::{candidate_values, select, RaiseSite, Raised, Selection};
+use crate::wheel_asset::{select, Candidate, RaiseSite, Raised, Selection};
 use crate::wheel_fetch::{FetchError, Origin};
 use crate::wheel_traceback::{
     fetch_report, print_report, script_report, Frame, HIGHEST_KEY, MAIN_GET, MAIN_HIGHEST,
@@ -26,7 +27,7 @@ use crate::wheel_traceback::{
     MAIN_PRINT_RESULT, MAIN_REQUESTED_MAJOR, MAIN_REQUESTED_MINOR, NEAREST_GENERATOR,
 };
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::PyValue;
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
 };
@@ -348,9 +349,9 @@ fn raise_frames(site: RaiseSite) -> Vec<Frame> {
     }
 }
 
-fn dumps(report: &PyValue) -> Flow<PyStr> {
+fn dumps(report: Report) -> Flow<PyStr> {
     report
-        .dumps_pretty()
+        .pretty()
         .map_err(|failure| refusal("json_dumps", format!("{failure:?}")))
 }
 
@@ -393,16 +394,8 @@ fn print_error(world: &mut WheelWorld<'_>, text: &PyStr, frame: Frame, script: &
         .map_err(|failure| Stop::Rendered(print_report(frame, &failure.raised.report(), script)))
 }
 
-fn dict_of(members: Vec<(&str, PyValue)>) -> PyValue {
-    let mut dict = PyDict::new();
-    for (key, value) in members {
-        dict.set(key, value);
-    }
-    PyValue::Dict(dict)
-}
-
-fn texts(values: &[PyStr]) -> PyValue {
-    PyValue::List(values.iter().cloned().map(PyValue::Str).collect())
+fn candidates_report(candidates: &[Candidate]) -> Report {
+    Report::Array(candidates.iter().map(Candidate::report).collect())
 }
 
 fn script_failure(error: Raised) -> Stop {
@@ -447,12 +440,15 @@ pub fn main(world: &mut WheelWorld<'_>) -> Flow<()> {
     .map_err(script_failure)?;
     match selection {
         Selection::NoWheelAssets { assets } => {
-            let report = dict_of(vec![
-                ("error", PyValue::str(NO_WHEEL_ASSETS)),
-                ("arch", PyValue::Str(arguments.arch.clone())),
-                ("assets", texts(&assets)),
+            let report = Report::Object(vec![
+                ("error", Report::text(NO_WHEEL_ASSETS)),
+                ("arch", Report::Text(arguments.arch)),
+                (
+                    "assets",
+                    Report::Array(assets.into_iter().map(Report::Text).collect()),
+                ),
             ]);
-            let text = dumps(&report)?;
+            let text = dumps(report)?;
             print_error(world, &text, MAIN_PRINT_NO_ASSETS, &script)?;
             Err(Stop::Exit(4))
         }
@@ -465,19 +461,19 @@ pub fn main(world: &mut WheelWorld<'_>) -> Flow<()> {
             let mut error = PyStr::new("cu");
             error.push_py(&requested);
             error.push_str(" 정확일치 자산 없음");
-            let report = dict_of(vec![
-                ("error", PyValue::Str(error)),
-                ("available", candidate_values(&available)),
-                ("default_variants", candidate_values(&default_variants)),
+            let report = Report::Object(vec![
+                ("error", Report::Text(error)),
+                ("available", candidates_report(&available)),
+                ("default_variants", candidates_report(&default_variants)),
                 (
                     "forward_compat_hint",
-                    dict_of(vec![
-                        ("nearest_cu_candidates", candidate_values(&nearest)),
-                        ("note", PyValue::str(FORWARD_COMPAT_NOTE)),
+                    Report::Object(vec![
+                        ("nearest_cu_candidates", candidates_report(&nearest)),
+                        ("note", Report::text(FORWARD_COMPAT_NOTE)),
                     ]),
                 ),
             ]);
-            let text = dumps(&report)?;
+            let text = dumps(report)?;
             print_error(world, &text, MAIN_PRINT_NO_CUDA, &script)?;
             Err(Stop::Exit(5))
         }
@@ -490,20 +486,17 @@ pub fn main(world: &mut WheelWorld<'_>) -> Flow<()> {
             wheel_url.push_py(&arguments.vllm_version);
             wheel_url.push_str("/");
             wheel_url.push_py(&chosen.name);
-            let report = dict_of(vec![
-                ("vllm_version", PyValue::Str(arguments.vllm_version.clone())),
-                ("arch", PyValue::Str(arguments.arch.clone())),
-                (
-                    "cuda_version",
-                    chosen.cuda.clone().map_or(PyValue::None, PyValue::Str),
-                ),
-                ("manylinux", PyValue::Str(chosen.manylinux.clone())),
-                ("asset_name", PyValue::Str(chosen.name.clone())),
-                ("wheel_url", PyValue::Str(wheel_url)),
-                ("all_arch_assets", candidate_values(&candidates)),
-                ("default_variants", candidate_values(&default_variants)),
+            let report = Report::Object(vec![
+                ("vllm_version", Report::Text(arguments.vllm_version)),
+                ("arch", Report::Text(arguments.arch)),
+                ("cuda_version", Report::optional(chosen.cuda)),
+                ("manylinux", Report::Text(chosen.manylinux)),
+                ("asset_name", Report::Text(chosen.name)),
+                ("wheel_url", Report::Text(wheel_url)),
+                ("all_arch_assets", candidates_report(&candidates)),
+                ("default_variants", candidates_report(&default_variants)),
             ]);
-            let text = dumps(&report)?;
+            let text = dumps(report)?;
             print_result(world, &text, &script)
         }
     }

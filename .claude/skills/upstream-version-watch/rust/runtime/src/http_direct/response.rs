@@ -33,6 +33,39 @@ enum ChunkLeft {
     Remaining(BigInt),
 }
 
+enum BodyFraming {
+    UntilEof,
+    ContentLength(BigInt),
+    Chunked(ChunkLeft),
+}
+
+impl BodyFraming {
+    fn from_headers(status: u16, headers: &HeaderBlock) -> Self {
+        if headers
+            .get("transfer-encoding")
+            .is_some_and(|value| value.eq_ignore_ascii_case("chunked"))
+        {
+            return Self::Chunked(ChunkLeft::Unset);
+        }
+        let length = headers
+            .get("content-length")
+            .filter(|value| !value.is_empty())
+            .and_then(|value| parse_int(IntOperand::Text(value), 10).ok())
+            .filter(|value| !value.is_negative());
+        if status == NO_CONTENT || status == NOT_MODIFIED || (100..200).contains(&status) {
+            return Self::ContentLength(BigInt::zero());
+        }
+        length.map_or(Self::UntilEof, Self::ContentLength)
+    }
+}
+
+/// The status line before HTTPResponse.begin validates the protocol and strips the reason.
+pub(crate) struct StatusLine {
+    pub(crate) version: String,
+    pub(crate) code: u16,
+    pub(crate) reason: String,
+}
+
 /// A response whose status line and headers were read.
 pub struct HttpResponse {
     reader: BufferedReader,
@@ -40,10 +73,7 @@ pub struct HttpResponse {
     /// `HTTPResponse.reason` (stripped); `msg` of urllib is the same text.
     pub reason: String,
     pub headers: HeaderBlock,
-    chunked: bool,
-    chunk_left: ChunkLeft,
-    /// Bytes left of a `Content-Length` body; `None` when the body ends with the connection.
-    length: Option<BigInt>,
+    framing: BodyFraming,
     /// `fp is not None`.
     open: bool,
 }
@@ -51,10 +81,14 @@ pub struct HttpResponse {
 impl HttpResponse {
     /// `HTTPResponse(sock).begin()` over the reader of an already sent request.
     pub fn begin(mut reader: BufferedReader) -> Fetched<HttpResponse> {
-        let (version, status, reason) = loop {
-            let (version, status, reason) = read_status(&mut reader)?;
-            if status != CONTINUE {
-                break (version, status, reason);
+        let StatusLine {
+            version,
+            code,
+            reason,
+        } = loop {
+            let status = read_status(&mut reader)?;
+            if status.code != CONTINUE {
+                break status;
             }
             read_headers(&mut reader)?;
         };
@@ -62,34 +96,13 @@ impl HttpResponse {
             return Err(unknown_protocol(&version).into());
         }
         let headers = parse_header_lines(&read_headers(&mut reader)?);
-        let chunked = headers
-            .get("transfer-encoding")
-            .is_some_and(|value| !value.is_empty() && value.eq_ignore_ascii_case("chunked"));
-        let mut length = None;
-        if let Some(text) = headers.get("content-length") {
-            if !text.is_empty() && !chunked {
-                if let Ok(number) = parse_int(IntOperand::Text(text), 10) {
-                    if !number.is_negative() {
-                        length = Some(number);
-                    }
-                }
-            }
-        }
-        if status == NO_CONTENT || status == NOT_MODIFIED || (100..200).contains(&status) {
-            length = Some(BigInt::zero());
-        }
+        let framing = BodyFraming::from_headers(code, &headers);
         Ok(HttpResponse {
             reader,
-            status,
+            status: code,
             reason: strip(&reason).to_string(),
             headers,
-            chunked,
-            chunk_left: if chunked {
-                ChunkLeft::Unset
-            } else {
-                ChunkLeft::Remaining(BigInt::zero())
-            },
-            length,
+            framing,
             open: true,
         })
     }
@@ -99,23 +112,22 @@ impl HttpResponse {
         if !self.open {
             return Ok(Vec::new());
         }
-        if self.chunked {
-            return self.read_chunked();
-        }
-        match self.length.clone() {
-            None => {
+        match &self.framing {
+            BodyFraming::Chunked(_) => self.read_chunked(),
+            BodyFraming::UntilEof => {
                 let body = self.reader.read(-1)?;
                 self.open = false;
                 Ok(body)
             }
-            Some(length) => {
+            BodyFraming::ContentLength(length) => {
+                let length = length.clone();
                 let body = self.safe_read(&length);
                 if matches!(&body, Err(FetchFailure::Raised(error)) if error.is_class("IncompleteRead"))
                 {
                     self.open = false;
                 }
                 let body = body?;
-                self.length = Some(BigInt::zero());
+                self.framing = BodyFraming::ContentLength(BigInt::zero());
                 self.open = false;
                 Ok(body)
             }
@@ -130,18 +142,19 @@ impl HttpResponse {
             return Ok(Vec::new());
         }
         let mut wanted = BigInt::from(amount);
-        if self.chunked {
-            return self.read_chunked_amount(wanted);
-        }
-        if let Some(length) = &self.length {
-            if wanted > *length {
-                wanted = length.clone();
+        match &self.framing {
+            BodyFraming::Chunked(_) => return self.read_chunked_amount(wanted),
+            BodyFraming::ContentLength(length) => {
+                if wanted > *length {
+                    wanted = length.clone();
+                }
             }
+            BodyFraming::UntilEof => {}
         }
         let data = self.reader.read(read_size(&wanted)?)?;
         if data.is_empty() && !wanted.is_zero() {
             self.open = false;
-        } else if let Some(length) = self.length.as_mut() {
+        } else if let BodyFraming::ContentLength(length) = &mut self.framing {
             *length -= BigInt::from(data.len());
             if length.is_zero() {
                 self.open = false;
@@ -177,11 +190,11 @@ impl HttpResponse {
                 Err(other) => return Err(other),
             }
             if wanted <= left {
-                self.chunk_left = ChunkLeft::Remaining(left - wanted);
+                self.framing = BodyFraming::Chunked(ChunkLeft::Remaining(left - wanted));
                 return Ok(value);
             }
             wanted -= left;
-            self.chunk_left = ChunkLeft::Remaining(BigInt::zero());
+            self.framing = BodyFraming::Chunked(ChunkLeft::Remaining(BigInt::zero()));
         }
     }
 
@@ -227,7 +240,7 @@ impl HttpResponse {
                 Ok(None) => return Ok(value),
                 Ok(Some(part)) => {
                     value.extend(part);
-                    self.chunk_left = ChunkLeft::Remaining(BigInt::zero());
+                    self.framing = BodyFraming::Chunked(ChunkLeft::Remaining(BigInt::zero()));
                 }
                 Err(FetchFailure::Raised(error)) if error.is_class("IncompleteRead") => {
                     return Err(incomplete_read(value, None).caused_by(*error).into());
@@ -240,17 +253,13 @@ impl HttpResponse {
     /// `HTTPResponse._get_chunk_left()`: the bytes left in the current chunk, reading the next chunk header when one ended; `None` after the
     /// last chunk.
     fn get_chunk_left(&mut self) -> Fetched<Option<BigInt>> {
-        let at_boundary = match &self.chunk_left {
-            ChunkLeft::Unset => true,
-            ChunkLeft::Remaining(size) => size.is_zero(),
+        let BodyFraming::Chunked(left) = &self.framing else {
+            unreachable!("chunk reader requires chunked framing");
         };
-        if !at_boundary {
-            return Ok(match &self.chunk_left {
-                ChunkLeft::Remaining(size) => Some(size.clone()),
-                ChunkLeft::Unset => None,
-            });
-        }
-        if matches!(self.chunk_left, ChunkLeft::Remaining(_)) {
+        if let ChunkLeft::Remaining(size) = left {
+            if !size.is_zero() {
+                return Ok(Some(size.clone()));
+            }
             self.safe_read(&BigInt::from(2))?;
         }
         let size = match self.read_next_chunk_size() {
@@ -263,10 +272,10 @@ impl HttpResponse {
         if size.is_zero() {
             self.read_and_discard_trailer()?;
             self.open = false;
-            self.chunk_left = ChunkLeft::Unset;
+            self.framing = BodyFraming::Chunked(ChunkLeft::Unset);
             return Ok(None);
         }
-        self.chunk_left = ChunkLeft::Remaining(size.clone());
+        self.framing = BodyFraming::Chunked(ChunkLeft::Remaining(size.clone()));
         Ok(Some(size))
     }
 
@@ -310,8 +319,8 @@ fn read_size(size: &BigInt) -> Fetched<i64> {
     })
 }
 
-/// `HTTPResponse._read_status()`: `(version, status, reason)` of the next status line.
-pub(crate) fn read_status(reader: &mut BufferedReader) -> Fetched<(String, u16, String)> {
+/// `HTTPResponse._read_status()`: the next status line.
+pub(crate) fn read_status(reader: &mut BufferedReader) -> Fetched<StatusLine> {
     let raw = reader.read_line(MAX_LINE + 1)?;
     let line = latin1(&raw);
     if line.chars().count() > MAX_LINE {
@@ -342,7 +351,11 @@ pub(crate) fn read_status(reader: &mut BufferedReader) -> Fetched<(String, u16, 
             return Err(bad_status_line(&line).during(value_error(&message)).into());
         }
     };
-    Ok((version, status, reason))
+    Ok(StatusLine {
+        version,
+        code: status,
+        reason,
+    })
 }
 
 /// `http.client._read_headers(fp)`: the raw header lines up to and including the blank line.
@@ -443,6 +456,40 @@ mod tests {
             truncated.message.to_utf8().unwrap(),
             "IncompleteRead(3 bytes read, 7 more expected)"
         );
+    }
+
+    #[test]
+    fn bounded_reads_preserve_framing_state() {
+        let mut fixed = response(&[
+            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 9\r\n\r\nabc",
+            b"extra",
+        ])
+        .unwrap();
+        assert_eq!(fixed.read_amount(0).unwrap(), b"");
+        assert_eq!(fixed.read_amount(2).unwrap(), b"ab");
+        assert_eq!(fixed.read_body().unwrap(), b"c");
+        assert_eq!(fixed.read_amount(10).unwrap(), b"");
+
+        let mut truncated =
+            response(&[b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc"]).unwrap();
+        assert_eq!(truncated.read_amount(2).unwrap(), b"ab");
+        let error = raised(truncated.read_body());
+        assert_eq!(
+            error.message.to_utf8().unwrap(),
+            "IncompleteRead(1 bytes read, 1 more expected)"
+        );
+        assert_eq!(truncated.read_amount(10).unwrap(), b"");
+
+        let mut chunked = response(&[
+            b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n",
+            b"2\r\nab\r\n3\r\ncde\r\n0\r\nX-Trailer: yes\r\n\r\n",
+            b"extra",
+        ])
+        .unwrap();
+        assert_eq!(chunked.read_amount(0).unwrap(), b"");
+        assert_eq!(chunked.read_amount(3).unwrap(), b"abc");
+        assert_eq!(chunked.read_body().unwrap(), b"de");
+        assert_eq!(chunked.read_body().unwrap(), b"");
     }
 
     #[test]

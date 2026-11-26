@@ -6,12 +6,16 @@
 //! `--self-test` is ported (`layer_ledger_selftest.rs`). Usage and error lines keep argparse's shape; `-h` prints, on stderr, the
 //! usage generated from the subcommand table `SUBCOMMANDS` that the parser reads.
 
+use crate::shell_json::{Field, ShellJson};
+use agent_runtime_support::json;
 use agent_runtime_support::pyjson::{self, LoadError};
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Value};
 use fancy_regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 
 const LEDGER_REL: &str = ".claude/policies/branch_layer_ledger.json";
 const SYNC_SCRIPT_REL: &str = ".claude/skills/upstream-version-watch/scripts/sync_branches.sh";
@@ -46,6 +50,20 @@ fn os_exc(err: &std::io::Error, path: &str) -> Exc {
         _ => "OSError",
     };
     Exc::new(kind, format!("[Errno {code}] {desc}: '{path}'"))
+}
+
+fn read_text(path: &Path) -> Result<String, Exc> {
+    let bytes = std::fs::read(path).map_err(|error| os_exc(&error, &path.to_string_lossy()))?;
+    let text = String::from_utf8(bytes).map_err(|error| {
+        Exc::new(
+            "UnicodeDecodeError",
+            pyjson::utf8_error_text(error.as_bytes(), &error.utf8_error()),
+        )
+    })?;
+    if text.contains('\r') {
+        return Ok(text.replace("\r\n", "\n").replace('\r', "\n"));
+    }
+    Ok(text)
 }
 
 fn load_exc(err: &LoadError) -> Exc {
@@ -94,10 +112,6 @@ fn dstr(v: &PyValue, key: &str) -> Option<String> {
     }
 }
 
-fn truthy(v: Option<&PyValue>) -> bool {
-    v.map(|x| x.is_truthy()).unwrap_or(false)
-}
-
 fn text_of(v: &PyValue) -> String {
     v.display_text().to_utf8().unwrap_or_default()
 }
@@ -126,14 +140,6 @@ fn dumps(v: &PyValue) -> String {
         Ok(t) => t.to_utf8().unwrap_or_default(),
         Err(e) => format!("{e:?}"),
     }
-}
-
-fn sort_key(e: &PyValue) -> (String, String) {
-    let part = |k: &str| match dget(e, k) {
-        Some(v) if v.is_truthy() => text_of(v),
-        _ => String::new(),
-    };
-    (part("utc"), part("entry_id"))
 }
 
 fn is_zero_sha(t: &str) -> bool {
@@ -273,9 +279,7 @@ struct CommonLayer {
 }
 
 fn common_layer_data(repo: &Path) -> Result<CommonLayer, Exc> {
-    let path = repo.join(SYNC_SCRIPT_REL);
-    let bytes = std::fs::read(&path).map_err(|e| os_exc(&e, &path.to_string_lossy()))?;
-    let src = pyjson::decode_file_text(&bytes).map_err(|e| load_exc(&e))?.to_utf8().unwrap_or_default();
+    let src = read_text(&repo.join(SYNC_SCRIPT_REL))?;
     let include = shell_array(&src, "ALLOWLIST");
     let arms = docs_case_arms(&src);
     let pick = |f: &dyn Fn(&str) -> bool| -> Vec<String> {
@@ -314,111 +318,142 @@ fn common_layer_data(repo: &Path) -> Result<CommonLayer, Exc> {
     Ok(CommonLayer { include, include_docs, union_docs, copy_only_docs, exclude, pathspec, reach_pathspec: reach })
 }
 
-fn common_layer(repo: &Path) -> Result<PyValue, Exc> {
+fn common_layer(repo: &Path) -> Result<ShellJson, Exc> {
     let c = common_layer_data(repo)?;
-    Ok(obj(vec![
-        ("include", str_list(&c.include)),
-        ("include_docs", str_list(&c.include_docs)),
-        ("union_docs", str_list(&c.union_docs)),
-        ("copy_only_docs", str_list(&c.copy_only_docs)),
-        ("exclude", str_list(&c.exclude)),
-        ("pathspec", str_list(&c.pathspec)),
-        ("reach_pathspec", str_list(&c.reach_pathspec)),
-        ("source", s(SYNC_SCRIPT_REL)),
-    ]))
+    Ok(ShellJson::Native(json!({
+        "include": c.include,
+        "include_docs": c.include_docs,
+        "union_docs": c.union_docs,
+        "copy_only_docs": c.copy_only_docs,
+        "exclude": c.exclude,
+        "pathspec": c.pathspec,
+        "reach_pathspec": c.reach_pathspec,
+        "source": SYNC_SCRIPT_REL,
+    })))
 }
 
 // ---------------------------------------------------------------- ledger read
 
-fn parse_ledger_text(text: &str) -> Result<PyValue, String> {
-    let doc = match pyjson::loads(text) {
-        Ok(d) => d,
-        Err(e) => return Err(format!("JSON 파싱 실패: {e}")),
-    };
-    let ok_shape = match doc.peel() {
-        PyValue::Dict(d) => match d.get("entries") {
-            None => true,
-            Some(v) => matches!(v.peel(), PyValue::List(_)),
-        },
-        _ => false,
-    };
-    if !ok_shape {
-        return Err("최상위가 {entries: [...]} 모양이 아니다".to_string());
+fn parse_ledger_text(text: &str) -> Result<ShellJson, String> {
+    ShellJson::text(text)
+        .map_err(|error| format!("JSON 파싱 실패: {error}"))
+        .and_then(open_records::validate_shape)
+}
+
+fn history_id(field: Option<Field<'_>>) -> ShellJson {
+    match field {
+        Some(Field::Native(value)) => ShellJson::Native(value.clone()),
+        Some(Field::Historical(value)) => ShellJson::Historical(value.clone()),
+        None => ShellJson::Native(Value::Null),
     }
-    if let Some(PyValue::List(items)) = dget(&doc, "entries").map(|v| v.peel()) {
-        if items.iter().any(|e| !matches!(e.peel(), PyValue::Dict(_))) {
-            return Err("entries 에 객체가 아닌 항목이 있다".to_string());
+}
+
+fn report_array(items: Vec<ShellJson>) -> ShellJson {
+    if items
+        .iter()
+        .all(|item| matches!(item, ShellJson::Native(_)))
+    {
+        ShellJson::Native(Value::Array(
+            items
+                .into_iter()
+                .map(|item| match item {
+                    ShellJson::Native(value) => value,
+                    ShellJson::Historical(_) => unreachable!("native report items"),
+                })
+                .collect(),
+        ))
+    } else {
+        ShellJson::Historical(PyValue::List(
+            items.into_iter().map(ShellJson::into_historical).collect(),
+        ))
+    }
+}
+
+// Fixed report fields use native JSON. An open ledger ID can still require the
+// historical writer, including its float spelling and lone-surrogate behavior.
+fn report_with(
+    mut report: Value,
+    fields: impl IntoIterator<Item = (&'static str, ShellJson)>,
+) -> ShellJson {
+    let mut historical = Vec::new();
+    for (key, field) in fields {
+        match field {
+            ShellJson::Native(value) => report[key] = value,
+            ShellJson::Historical(value) => historical.push((key, value)),
         }
     }
-    Ok(doc)
-}
-
-fn entries_of(doc: &PyValue) -> Vec<PyValue> {
-    match dget(doc, "entries").map(|v| v.peel()) {
-        Some(PyValue::List(items)) => items.clone(),
-        _ => Vec::new(),
+    if historical.is_empty() {
+        return ShellJson::Native(report);
     }
+    let PyValue::Dict(mut report) = PyValue::from(report) else {
+        unreachable!("report fields belong to an object");
+    };
+    for (key, value) in historical {
+        report.set(key, value);
+    }
+    ShellJson::Historical(PyValue::Dict(report))
 }
 
-struct Ledgers {
-    entries: Vec<PyValue>,
-    sources: Vec<PyValue>,
-    conflicts: Vec<PyValue>,
+fn field<'a>(doc: &'a ShellJson, name: &str) -> Option<Field<'a>> {
+    doc.root().member(name).flatten()
 }
 
 #[derive(Default)]
-struct Take {
-    sources: Vec<PyValue>,
-    merged: Vec<(PyValue, PyValue)>,
-    conflicts: Vec<PyValue>,
+struct Ledgers {
+    sources: Vec<Value>,
+    entries: Vec<ShellJson>,
+    conflicts: Vec<ShellJson>,
 }
 
-fn take(st: &mut Take, label: &str, text: Option<String>, status_if_none: &str, detail: &str) {
+fn take(st: &mut Ledgers, label: &str, text: Option<&str>, status_if_none: &str, detail: &str) {
+    use open_records::{entry_id, rows, same};
+
     let Some(text) = text else {
-        let mut items = vec![("source", s(label)), ("status", s(status_if_none)), ("entries", n(0))];
+        let mut row = json!({"source": label, "status": status_if_none, "entries": 0});
         if !detail.is_empty() {
-            items.push(("detail", s(detail)));
+            row["detail"] = json!(detail);
         }
-        st.sources.push(obj(items));
+        st.sources.push(row);
         return;
     };
-    match parse_ledger_text(&text) {
-        Err(why) => st.sources.push(obj(vec![("source", s(label)), ("status", s("unreadable")), ("detail", s(&why))])),
+    match parse_ledger_text(text) {
+        Err(why) => st
+            .sources
+            .push(json!({"source": label, "status": "unreadable", "detail": why})),
         Ok(doc) => {
-            let ents = entries_of(&doc);
-            st.sources.push(obj(vec![("source", s(label)), ("status", s("ok")), ("entries", n(ents.len()))]));
-            for e in ents {
-                let eid = dget(&e, "entry_id").cloned().unwrap_or(PyValue::None);
-                if let Some((_, prior)) = st.merged.iter().find(|(k, _)| jeq(k, &eid)) {
-                    if !jeq(prior, &e) && !st.conflicts.iter().any(|c| jeq(c, &eid)) {
-                        st.conflicts.push(eid);
+            let entries = rows(&doc);
+            st.sources
+                .push(json!({"source": label, "status": "ok", "entries": entries.len()}));
+            for entry in entries {
+                let id = entry_id(&entry);
+                if let Some(prior) = st.entries.iter().find(|prior| same(entry_id(prior), id)) {
+                    if !same(Some(prior.root()), Some(entry.root()))
+                        && !st
+                            .conflicts
+                            .iter()
+                            .any(|other| same(Some(other.root()), id))
+                    {
+                        st.conflicts.push(history_id(id));
                     }
                     continue;
                 }
-                st.merged.push((eid, e));
+                st.entries.push(entry);
             }
         }
     }
 }
 
 fn read_ledgers(repo: &Path, refs: &[String]) -> Ledgers {
-    let mut st = Take::default();
+    let mut st = Ledgers::default();
     let path = repo.join(LEDGER_REL);
     if path.is_file() {
-        match std::fs::read(&path) {
-            Err(e) => st.sources.push(obj(vec![
-                ("source", s("worktree")),
-                ("status", s("unreadable")),
-                ("detail", s(&os_exc(&e, &path.to_string_lossy()).msg)),
-            ])),
-            Ok(bytes) => match pyjson::decode_file_text(&bytes) {
-                Err(e) => st.sources.push(obj(vec![
-                    ("source", s("worktree")),
-                    ("status", s("unreadable")),
-                    ("detail", s(&e.to_string())),
-                ])),
-                Ok(t) => take(&mut st, "worktree", Some(t.to_utf8().unwrap_or_default()), "absent", ""),
-            },
+        match read_text(&path) {
+            Err(error) => st.sources.push(json!({
+                "source": "worktree",
+                "status": "unreadable",
+                "detail": error.msg,
+            })),
+            Ok(text) => take(&mut st, "worktree", Some(&text), "absent", ""),
         }
     } else {
         take(&mut st, "worktree", None, "absent", "");
@@ -430,11 +465,11 @@ fn read_ledgers(repo: &Path, refs: &[String]) -> Ledgers {
             continue;
         }
         let out = git(repo, &["show", &format!("{r}:{LEDGER_REL}")]);
-        take(&mut st, &label, if out.code == 0 { Some(out.text()) } else { None }, "absent", "");
+        let text = (out.code == 0).then(|| out.text());
+        take(&mut st, &label, text.as_deref(), "absent", "");
     }
-    let mut entries: Vec<PyValue> = st.merged.into_iter().map(|(_, e)| e).collect();
-    entries.sort_by_key(sort_key);
-    Ledgers { entries, sources: st.sources, conflicts: st.conflicts }
+    st.entries.sort_by_cached_key(open_records::ordered_key);
+    st
 }
 
 // ---------------------------------------------------------------- sync point
@@ -448,28 +483,30 @@ fn empty_tree(repo: &Path) -> String {
     }
 }
 
-struct FpCache {
+#[derive(Default)]
+struct TreeChanges {
     empty: Option<String>,
-    map: HashMap<String, Option<String>>,
+    by_commit: HashMap<String, Option<Rc<[u8]>>>,
 }
 
-fn fingerprint(repo: &Path, commit: &str, spec: &[String], cache: &mut FpCache) -> Option<String> {
-    if let Some(v) = cache.map.get(commit) {
-        return v.clone();
+impl TreeChanges {
+    fn for_commit(&mut self, repo: &Path, commit: &str, spec: &[String]) -> Option<Rc<[u8]>> {
+        if let Some(changes) = self.by_commit.get(commit) {
+            return changes.clone();
+        }
+        let empty = self.empty.get_or_insert_with(|| empty_tree(repo));
+        let out = git(
+            repo,
+            &with_spec(
+                &["diff", "--raw", "-z", "--no-abbrev", "--no-renames"],
+                &[empty, commit],
+                spec,
+            ),
+        );
+        let changes: Option<Rc<[u8]>> = (out.code == 0).then(|| out.stdout.into());
+        self.by_commit.insert(commit.to_owned(), changes.clone());
+        changes
     }
-    if cache.empty.is_none() {
-        cache.empty = Some(empty_tree(repo));
-    }
-    let empty = cache.empty.clone().unwrap();
-    let out = git(repo, &with_spec(&["diff", "--raw", "-z", "--no-abbrev", "--no-renames"], &[&empty, commit], spec));
-    let fp = if out.code == 0 {
-        let d = ring::digest::digest(&ring::digest::SHA256, &out.stdout);
-        Some(d.as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>())
-    } else {
-        None
-    };
-    cache.map.insert(commit.to_string(), fp.clone());
-    fp
 }
 
 fn find_landing(
@@ -478,7 +515,7 @@ fn find_landing(
     departure: &str,
     dep_commit: &str,
     target: &str,
-    cache: &mut FpCache,
+    changes: &mut TreeChanges,
 ) -> Option<(String, String)> {
     if git(repo, &["rev-parse", "--verify", "--quiet", &format!("{dep_commit}^{{commit}}")]).code != 0 {
         return None;
@@ -488,19 +525,23 @@ fn find_landing(
         .map(|x| x.to_string())
         .collect();
     line.push(git(repo, &["rev-parse", &format!("{dep_commit}^{{commit}}")]).text().trim().to_string());
-    let mut by_fp: HashMap<String, (usize, String)> = HashMap::new();
+    let mut departure_rank = BTreeMap::new();
     for (rank, sha) in line.iter().enumerate() {
-        if let Some(fp) = fingerprint(repo, sha, spec, cache) {
-            by_fp.entry(fp).or_insert((rank, sha.clone()));
+        if let Some(raw) = changes.for_commit(repo, sha, spec) {
+            departure_rank.entry(raw).or_insert((rank, sha));
         }
     }
     let mut best: Option<(usize, String, String)> = None;
     let listing = git(repo, &["rev-list", &format!("--max-count={MAX_LANDING_SCAN}"), target]).text();
     for sha in py_split_ws(&listing) {
-        let Some(fp) = fingerprint(repo, sha, spec, cache) else { continue };
-        let Some((rank, dep_sha)) = by_fp.get(&fp) else { continue };
+        let Some(raw) = changes.for_commit(repo, sha, spec) else {
+            continue;
+        };
+        let Some((rank, dep_sha)) = departure_rank.get(&raw) else {
+            continue;
+        };
         if best.as_ref().map(|b| *rank < b.0).unwrap_or(true) {
-            best = Some((*rank, dep_sha.clone(), sha.to_string()));
+            best = Some((*rank, (*dep_sha).clone(), sha.to_string()));
             if *rank == 0 {
                 break;
             }
@@ -509,118 +550,148 @@ fn find_landing(
     best.map(|b| (b.1, b.2))
 }
 
-fn sync_point(repo: &Path, branch: &str, counterpart: Option<&str>, refs: &[String]) -> Result<PyValue, Exc> {
+fn sync_point(
+    repo: &Path,
+    branch: &str,
+    counterpart: Option<&str>,
+    refs: &[String],
+) -> Result<ShellJson, Exc> {
     let led = read_ledgers(repo, refs);
-    let base = |extra: Vec<(&str, PyValue)>| -> PyValue {
-        let mut items = vec![("sources", PyValue::List(led.sources.clone()))];
-        items.extend(extra);
-        obj(items)
+    let base = |extra: Value| {
+        let Value::Object(extra) = extra else {
+            unreachable!("sync point report is an object");
+        };
+        let mut report = json!({"sources": led.sources});
+        report.as_object_mut().expect("report object").extend(extra);
+        report
     };
     if !led.conflicts.is_empty() {
-        return Ok(base(vec![
-            ("status", s("ledger-conflict")),
-            ("commit", PyValue::None),
-            ("conflicts", PyValue::List(led.conflicts.clone())),
-            ("detail", s("같은 entry_id 가 원장 출처마다 다른 내용이다 -- append-only 가 깨졌다. 어느 쪽도 고르지 않는다")),
-        ]));
+        return Ok(report_with(
+            base(json!({
+                "status": "ledger-conflict",
+                "commit": null,
+                "conflicts": null,
+                "detail": "같은 entry_id 가 원장 출처마다 다른 내용이다 -- append-only 가 깨졌다. 어느 쪽도 고르지 않는다",
+            })),
+            [("conflicts", report_array(led.conflicts))],
+        ));
     }
     let bad: Vec<String> = led
         .sources
         .iter()
-        .filter(|row| matches!(dstr(row, "status").as_deref(), Some("unreadable") | Some("ref-unresolved")))
+        .filter(|row| {
+            matches!(
+                row["status"].as_str(),
+                Some("unreadable" | "ref-unresolved")
+            )
+        })
         .map(|row| {
             format!(
                 "{}={}({})",
-                dstr(row, "source").unwrap_or_default(),
-                dstr(row, "status").unwrap_or_default(),
-                dstr(row, "detail").unwrap_or_default()
+                row["source"].as_str().unwrap_or_default(),
+                row["status"].as_str().unwrap_or_default(),
+                row["detail"].as_str().unwrap_or_default()
             )
         })
         .collect();
     if !bad.is_empty() {
-        return Ok(base(vec![
-            ("status", s("ledger-unreadable")),
-            ("commit", PyValue::None),
-            ("detail", s(&format!("원장을 읽지 못했다 -- 빈 원장으로 접지 않는다: {}", bad.join("; ")))),
-        ]));
+        return Ok(ShellJson::Native(base(json!({
+            "status": "ledger-unreadable",
+            "commit": null,
+            "detail": format!("원장을 읽지 못했다 -- 빈 원장으로 접지 않는다: {}", bad.join("; ")),
+        }))));
     }
     if led.entries.is_empty() {
-        return Ok(base(vec![
-            ("status", s("empty-ledger")),
-            ("commit", PyValue::None),
-            ("detail", s("원장에 항목이 없다 -- 첫 동기화(부트스트랩)다")),
-        ]));
+        return Ok(ShellJson::Native(base(json!({
+            "status": "empty-ledger",
+            "commit": null,
+            "detail": "원장에 항목이 없다 -- 첫 동기화(부트스트랩)다",
+        }))));
     }
     let spec = common_layer_data(repo)?.pathspec;
-    let mut cache = FpCache { empty: None, map: HashMap::new() };
-    let mut searched: Vec<PyValue> = Vec::new();
+    let mut changes = TreeChanges::default();
+    let mut searched = Vec::new();
     for entry in led.entries.iter().rev() {
-        let eid = dget(entry, "entry_id").cloned().unwrap_or(PyValue::None);
-        let dep_v = dget(entry, "departure");
-        let dc_v = dget(entry, "departure_commit");
-        if !truthy(dep_v) || !truthy(dc_v) {
-            searched.push(obj(vec![("entry_id", eid), ("result", s("출발 필드 결손 -- 건너뜀"))]));
+        let id = || history_id(open_records::entry_id(entry));
+        let search_row = |result: &str| {
+            report_with(
+                json!({"entry_id": null, "result": result}),
+                [("entry_id", id())],
+            )
+        };
+        let dep = field(entry, "departure").filter(|value| value.truthy());
+        let commit = field(entry, "departure_commit").filter(|value| value.truthy());
+        let (Some(dep), Some(commit)) = (dep, commit) else {
+            searched.push(search_row("출발 필드 결손 -- 건너뜀"));
             continue;
-        }
-        let dep = text_of(dep_v.unwrap());
-        let dc = text_of(dc_v.unwrap());
+        };
+        let dep = open_records::display(dep);
+        let dc = open_records::display(commit);
         if branch != dep && counterpart.is_some() && Some(dep.as_str()) != counterpart {
-            searched.push(obj(vec![("entry_id", eid), ("result", s(&format!("다른 브랜치 쌍({dep}) -- 건너뜀")))]));
+            searched.push(search_row(&format!("다른 브랜치 쌍({dep}) -- 건너뜀")));
             continue;
         }
         if branch == dep && counterpart.is_none() {
-            return Ok(base(vec![
-                ("status", s("departure")),
-                ("commit", s(&dc)),
-                ("entry_id", eid),
-                ("landing_verified", PyValue::Bool(false)),
-                ("detail", s("출발 브랜치이고 --counterpart 가 없어 착지를 확인하지 않았다 -- 기록된 출발 커밋이다")),
-            ]));
-        }
-        let target = if branch == dep { counterpart.unwrap().to_string() } else { branch.to_string() };
-        let Some((landed_dep, landed_target)) = find_landing(repo, &spec, &dep, &dc, &target, &mut cache) else {
-            searched.push(obj(vec![
-                ("entry_id", eid),
-                ("result", s(&format!("{target} 에 착지 흔적(공통층 트리 동치) 없음"))),
-            ]));
-            continue;
-        };
-        let drift = fingerprint(repo, &dc, &spec, &mut cache) != fingerprint(repo, &landed_dep, &spec, &mut cache);
-        let cp_commit = if branch == dep { landed_target.clone() } else { landed_dep.clone() };
-        let mut items = vec![
-            ("entry_id", eid),
-            ("recorded_departure_commit", s(&dc)),
-            ("landed_departure_commit", s(&landed_dep)),
-            ("landing_commit", s(&landed_target)),
-            ("counterpart_commit", s(&cp_commit)),
-            ("departure_drift", PyValue::Bool(drift)),
-            ("landing_verified", PyValue::Bool(true)),
-            ("skipped", PyValue::List(searched.clone())),
-        ];
-        if drift {
-            items.push((
-                "drift_note",
-                s("원장 기록 커밋과 실제로 내려앉은 출발 트리가 다르다 -- 같은 분류표로 재실행한 회차다(과거 항목은 고치지 않는다 · append-only)"),
+            return Ok(report_with(
+                base(json!({
+                    "status": "departure",
+                    "commit": dc,
+                    "entry_id": null,
+                    "landing_verified": false,
+                    "detail": "출발 브랜치이고 --counterpart 가 없어 착지를 확인하지 않았다 -- 기록된 출발 커밋이다",
+                })),
+                [("entry_id", id())],
             ));
         }
-        if branch == dep {
-            items.push(("status", s("departure-landed")));
-            items.push(("commit", s(&landed_dep)));
+        let target = if branch == dep {
+            counterpart.unwrap()
         } else {
-            items.push(("status", s("converged")));
-            items.push(("commit", s(&landed_target)));
+            branch
+        };
+        let Some((landed_dep, landed_target)) =
+            find_landing(repo, &spec, &dep, &dc, target, &mut changes)
+        else {
+            searched.push(search_row(&format!(
+                "{target} 에 착지 흔적(공통층 트리 동치) 없음"
+            )));
+            continue;
+        };
+        let drift =
+            changes.for_commit(repo, &dc, &spec) != changes.for_commit(repo, &landed_dep, &spec);
+        let (status, commit, cp_commit) = if branch == dep {
+            ("departure-landed", &landed_dep, &landed_target)
+        } else {
+            ("converged", &landed_target, &landed_dep)
+        };
+        let mut report = base(json!({
+            "entry_id": null,
+            "recorded_departure_commit": dc,
+            "landed_departure_commit": landed_dep,
+            "landing_commit": landed_target,
+            "counterpart_commit": cp_commit,
+            "departure_drift": drift,
+            "landing_verified": true,
+            "skipped": null,
+        }));
+        if drift {
+            report["drift_note"] = json!("원장 기록 커밋과 실제로 내려앉은 출발 트리가 다르다 -- 같은 분류표로 재실행한 회차다(과거 항목은 고치지 않는다 · append-only)");
         }
-        return Ok(base(items));
+        report["status"] = json!(status);
+        report["commit"] = json!(commit);
+        return Ok(report_with(
+            report,
+            [("entry_id", id()), ("skipped", report_array(searched))],
+        ));
     }
-    Ok(base(vec![
-        ("status", s("unresolved")),
-        ("commit", PyValue::None),
-        ("searched", PyValue::List(searched)),
-        (
-            "detail",
-            s("원장 항목 중 어느 것도 이 브랜치 쌍에 내려앉은 흔적(공통층 트리 동치)을 찾지 못했다 -- 모든 회차가 중단됐거나 이력이 다시 쓰였다"),
-        ),
-    ]))
+    Ok(report_with(
+        base(json!({
+            "status": "unresolved",
+            "commit": null,
+            "searched": null,
+            "detail": "원장 항목 중 어느 것도 이 브랜치 쌍에 내려앉은 흔적(공통층 트리 동치)을 찾지 못했다 -- 모든 회차가 중단됐거나 이력이 다시 쓰였다",
+        })),
+        [("searched", report_array(searched))],
+    ))
 }
 
 // ---------------------------------------------------------------- divergence
@@ -706,20 +777,29 @@ fn pending(repo: &Path, counterpart: &str, branch: &str, spec: &[String]) -> Opt
     Some(parse_raw_z(&out.text()).into_iter().map(|(_o, new, path)| (path, new)).collect())
 }
 
-fn unjudged(basis: &str, sp: &PyValue, detail: &str) -> PyValue {
-    obj(vec![
-        ("status", s("UNDETERMINED")),
-        ("diverged", PyValue::None),
-        ("basis", s(basis)),
-        ("base", PyValue::None),
-        ("files", PyValue::List(vec![])),
-        ("commits", PyValue::List(vec![])),
-        ("sync_point", sp.clone()),
-        ("detail", s(detail)),
-    ])
+fn unjudged(basis: &str, sp: ShellJson, detail: &str) -> ShellJson {
+    report_with(
+        json!({
+            "status": "UNDETERMINED",
+            "diverged": null,
+            "basis": basis,
+            "base": null,
+            "files": [],
+            "commits": [],
+            "sync_point": null,
+            "detail": detail,
+        }),
+        [("sync_point", sp)],
+    )
 }
 
-fn blob_ancestry(repo: &Path, branch: &str, counterpart: &str, spec: &[String], sp: &PyValue) -> PyValue {
+fn blob_ancestry(
+    repo: &Path,
+    branch: &str,
+    counterpart: &str,
+    spec: &[String],
+    sp: ShellJson,
+) -> ShellJson {
     let Some(pend) = pending(repo, counterpart, branch, spec) else {
         return unjudged("blob-ancestry", sp, &format!("git diff {counterpart} {branch} 실패"));
     };
@@ -767,110 +847,124 @@ fn blob_ancestry(repo: &Path, branch: &str, counterpart: &str, spec: &[String], 
         }
     }
     let diverged = !target_only.is_empty();
-    let sp_status = match dstr(sp, "status") {
-        Some(t) => t,
-        None => "None".to_string(),
-    };
-    let mut rmap = PyDict::new();
-    for (k, v) in &reasons {
-        rmap.set(k, s(v));
-    }
-    let mut items = vec![
-        ("status", s(if diverged { "diverged" } else { "clean" })),
-        ("diverged", PyValue::Bool(diverged)),
-        ("basis", s("blob-ancestry")),
-        ("base", PyValue::None),
-        ("files", str_list(&target_only)),
-        ("commits", PyValue::List(vec![])),
-        ("sync_point", sp.clone()),
-        ("file_reasons", PyValue::Dict(rmap)),
-        (
-            "detail",
-            s(&format!(
-                "동기 지점이 없어({sp_status}) blob 조상으로 판정했다 -- {branch} 의 공통층 중 {counterpart} 과 다른 {}건 · 동기 지점이 없어 '언제부터' 를 모르는 약한 판정이다",
-                paths.len()
-            )),
+    let sp_status = field(&sp, "status").and_then(Field::string);
+    let sp_status = sp_status.as_deref().unwrap_or("None");
+    let file_reasons: agent_runtime_support::serde_json::Map<_, _> = reasons
+        .into_iter()
+        .map(|(path, reason)| (path, json!(reason)))
+        .collect();
+    let mut report = json!({
+        "status": if diverged { "diverged" } else { "clean" },
+        "diverged": diverged,
+        "basis": "blob-ancestry",
+        "base": null,
+        "files": target_only,
+        "commits": [],
+        "sync_point": null,
+        "file_reasons": file_reasons,
+        "detail": format!(
+            "동기 지점이 없어({sp_status}) blob 조상으로 판정했다 -- {branch} 의 공통층 중 {counterpart} 과 다른 {}건 · 동기 지점이 없어 '언제부터' 를 모르는 약한 판정이다",
+            paths.len()
         ),
-    ];
+    });
     if diverged {
-        items.push((
-            "remediation",
-            s(&format!(
-                "{branch} 의 위 파일 변경은 {counterpart} 가 받지 않았다 -- 덮으면 사라진다. 보존할 변경이면 {counterpart} 로 먼저 옮기고(cherry-pick), 버릴 변경이면 사람이 {branch} 에서 되돌린 뒤 다시 동기화하라."
-            )),
+        report["remediation"] = json!(format!(
+            "{branch} 의 위 파일 변경은 {counterpart} 가 받지 않았다 -- 덮으면 사라진다. 보존할 변경이면 {counterpart} 로 먼저 옮기고(cherry-pick), 버릴 변경이면 사람이 {branch} 에서 되돌린 뒤 다시 동기화하라."
         ));
     }
-    obj(items)
+    report_with(report, [("sync_point", sp)])
 }
 
-fn divergence(repo: &Path, branch: &str, since: Option<&str>, counterpart: Option<&str>, refs: &[String]) -> Result<PyValue, Exc> {
-    let mut sp = PyValue::None;
+fn divergence(
+    repo: &Path,
+    branch: &str,
+    since: Option<&str>,
+    counterpart: Option<&str>,
+    refs: &[String],
+) -> Result<ShellJson, Exc> {
+    let mut sp = ShellJson::Native(Value::Null);
     let mut base: Option<String> = since.map(|x| x.to_string()).filter(|x| !x.is_empty());
     let basis = if base.is_some() { "since" } else { "ledger-sync-point" };
     if base.is_none() {
         sp = sync_point(repo, branch, counterpart, refs)?;
-        let st = dstr(&sp, "status").unwrap_or_default();
-        if st == "ledger-conflict" || st == "ledger-unreadable" {
-            return Ok(unjudged(
-                "ledger-integrity",
-                &sp,
-                &format!(
-                    "원장 무결성 결함({st}) -- 동기 지점을 정할 수 없어 판정하지 않는다. 원장을 고친 뒤(append-only 복원 · ref 확인) 다시 판정하라"
-                ),
-            ));
+        let status = field(&sp, "status").and_then(Field::string);
+        if let Some(st @ ("ledger-conflict" | "ledger-unreadable")) = status.as_deref() {
+            let detail = format!(
+                "원장 무결성 결함({st}) -- 동기 지점을 정할 수 없어 판정하지 않는다. 원장을 고친 뒤(append-only 복원 · ref 확인) 다시 판정하라"
+            );
+            return Ok(unjudged("ledger-integrity", sp, &detail));
         }
-        base = dstr(&sp, "commit").filter(|x| !x.is_empty());
+        base = field(&sp, "commit")
+            .and_then(Field::string)
+            .filter(|x| !x.is_empty())
+            .map(|x| x.into_owned());
     }
     let spec = common_layer_data(repo)?.pathspec;
     let Some(base) = base else {
         let Some(cp) = counterpart else {
-            return Ok(obj(vec![
-                ("status", s("no-sync-point")),
-                ("diverged", PyValue::None),
-                ("sync_point", sp),
-                ("detail", s("동기 지점이 없고 --counterpart 가 없어 blob 조상 판정도 할 수 없다 (첫 실행이거나 중단된 동기화)")),
-            ]));
+            return Ok(report_with(
+                json!({
+                    "status": "no-sync-point",
+                    "diverged": null,
+                    "sync_point": null,
+                    "detail": "동기 지점이 없고 --counterpart 가 없어 blob 조상 판정도 할 수 없다 (첫 실행이거나 중단된 동기화)",
+                }),
+                [("sync_point", sp)],
+            ));
         };
-        return Ok(blob_ancestry(repo, branch, cp, &spec, &sp));
+        return Ok(blob_ancestry(repo, branch, cp, &spec, sp));
     };
-    let clean = |base: &str, absorbed: Vec<PyValue>, sp: &PyValue| {
-        obj(vec![
-            ("status", s("clean")),
-            ("diverged", PyValue::Bool(false)),
-            ("basis", s(basis)),
-            ("base", s(base)),
-            ("files", PyValue::List(vec![])),
-            ("commits", PyValue::List(vec![])),
-            ("absorbed", PyValue::List(absorbed)),
-            ("sync_point", sp.clone()),
-        ])
+    let clean = |absorbed: Vec<Value>, sp: ShellJson| {
+        report_with(
+            json!({
+                "status": "clean",
+                "diverged": false,
+                "basis": basis,
+                "base": base,
+                "files": [],
+                "commits": [],
+                "absorbed": absorbed,
+                "sync_point": null,
+            }),
+            [("sync_point", sp)],
+        )
     };
     let quiet = git(repo, &with_spec(&["diff", "--quiet"], &[&base, branch], &spec));
     if quiet.code != 0 && quiet.code != 1 {
         let e = quiet.err_text();
-        return Ok(unjudged(basis, &sp, &format!("git diff {base} {branch} 실패: {}", short(&e, 300))));
+        return Ok(unjudged(
+            basis,
+            sp,
+            &format!("git diff {base} {branch} 실패: {}", short(&e, 300)),
+        ));
     }
     if quiet.code == 0 {
-        return Ok(clean(&base, vec![], &sp));
+        return Ok(clean(vec![], sp));
     }
     let names = git(repo, &with_spec(&["diff", "--name-only", "-z"], &[&base, branch], &spec)).text();
     let changed: Vec<String> = names.split('\0').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect();
-    let mut absorbed: Vec<PyValue> = Vec::new();
+    let mut absorbed = Vec::new();
     let files: Vec<String>;
     match counterpart {
         None => files = changed,
         Some(cp) => {
             let Some(pend) = pending(repo, cp, branch, &spec) else {
-                return Ok(unjudged(basis, &sp, &format!("git diff {cp} {branch} 실패")));
+                return Ok(unjudged(basis, sp, &format!("git diff {cp} {branch} 실패")));
             };
-            let cp_base = dstr(&sp, "counterpart_commit").filter(|x| !x.is_empty());
-            let cand: Vec<(&String, &String)> = changed.iter().filter_map(|p| pend.get(p).map(|b| (p, b))).collect();
+            let cp_base = field(&sp, "counterpart_commit")
+                .and_then(Field::string)
+                .filter(|x| !x.is_empty());
+            let cand: Vec<(&String, &String)> = changed
+                .iter()
+                .filter_map(|p| pend.get(p).map(|b| (p, b)))
+                .collect();
             let mut carried: HashSet<String> = HashSet::new();
             if let (false, Some(cb)) = (cand.is_empty(), cp_base.as_ref()) {
                 let mut sorted: Vec<String> = cand.iter().map(|(p, _)| (*p).clone()).collect();
                 sorted.sort();
                 let Some(hist) = history(repo, &format!("{cb}..{cp}"), &sorted) else {
-                    return Ok(unjudged(basis, &sp, &format!("git log {cb}..{cp} 실패")));
+                    let detail = format!("git log {cb}..{cp} 실패");
+                    return Ok(unjudged(basis, sp, &detail));
                 };
                 for (p, blob) in &cand {
                     if let Some(h) = hist.get(*p) {
@@ -888,275 +982,344 @@ fn divergence(repo: &Path, branch: &str, since: Option<&str>, counterpart: Optio
                 } else {
                     "동기 지점 이후 상대 계보에 같은 바이트가 들어왔다(옮겨졌다)"
                 };
-                absorbed.push(obj(vec![("file", s(p)), ("why", s(why))]));
+                absorbed.push(json!({"file": p, "why": why}));
             }
         }
     }
     if files.is_empty() {
-        return Ok(clean(&base, absorbed, &sp));
+        return Ok(clean(absorbed, sp));
     }
     let lit: Vec<String> = files.iter().map(|f| format!(":(literal){f}")).collect();
-    let log = git(repo, &with_spec(&["log", "--oneline"], &[&format!("{base}..{branch}")], &lit)).text();
-    let commits: Vec<String> = splitlines(&log);
-    Ok(obj(vec![
-        ("status", s("diverged")),
-        ("diverged", PyValue::Bool(true)),
-        ("basis", s(basis)),
-        ("base", s(&base)),
-        ("files", str_list(&files)),
-        ("commits", str_list(&commits)),
-        ("absorbed", PyValue::List(absorbed)),
-        ("sync_point", sp),
-        (
-            "remediation",
-            s("대상 브랜치의 공통층이 출발 브랜치가 받지 않은 변경을 들고 있다. 덮어쓰면 사라진다 -- 보존할 변경이면 위 커밋을 출발 브랜치로 먼저 옮기고(cherry-pick · 옮기면 이 판정이 흡수로 인식한다), 버릴 변경이면 사람이 대상 브랜치에서 되돌린 뒤 다시 동기화하라."),
-        ),
-    ]))
+    let log = git(
+        repo,
+        &with_spec(&["log", "--oneline"], &[&format!("{base}..{branch}")], &lit),
+    )
+    .text();
+    Ok(report_with(
+        json!({
+            "status": "diverged",
+            "diverged": true,
+            "basis": basis,
+            "base": base,
+            "files": files,
+            "commits": splitlines(&log),
+            "absorbed": absorbed,
+            "sync_point": null,
+            "remediation": "대상 브랜치의 공통층이 출발 브랜치가 받지 않은 변경을 들고 있다. 덮어쓰면 사라진다 -- 보존할 변경이면 위 커밋을 출발 브랜치로 먼저 옮기고(cherry-pick · 옮기면 이 판정이 흡수로 인식한다), 버릴 변경이면 사람이 대상 브랜치에서 되돌린 뒤 다시 동기화하라.",
+        }),
+        [("sync_point", sp)],
+    ))
 }
 
 // ---------------------------------------------------------------- ledger write
 
-fn load(repo: &Path) -> Result<PyValue, String> {
-    let path = repo.join(LEDGER_REL);
-    if !path.is_file() {
-        return Ok(obj(vec![("schema_version", PyValue::int(1)), ("entries", PyValue::List(vec![]))]));
-    }
-    let bytes = std::fs::read(&path).map_err(|e| format!("{LEDGER_REL}: {}", os_exc(&e, &path.to_string_lossy()).msg))?;
-    let text = pyjson::decode_file_text(&bytes).map_err(|e| format!("{LEDGER_REL}: {e}"))?;
-    parse_ledger_text(&text.to_utf8().unwrap_or_default()).map_err(|why| format!("{LEDGER_REL}: {why}"))
-}
-
-fn save(repo: &Path, doc: &PyValue) -> Result<(), Exc> {
-    let path = repo.join(LEDGER_REL);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| os_exc(&e, &parent.to_string_lossy()))?;
-    }
-    let mut text = dumps(doc);
-    text.push('\n');
-    std::fs::write(&path, text).map_err(|e| os_exc(&e, &path.to_string_lossy()))
-}
+#[path = "layer_ledger/open_records.rs"]
+mod open_records;
 
 fn fill_re() -> Regex {
-    re(&format!(r"(?<!<){}(?::[^<>]*)?>(?!>)", fancy_regex::escape(FILL_MARK)))
+    re(&format!(
+        r"(?<!<){}(?::[^<>]*)?>(?!>)",
+        fancy_regex::escape(FILL_MARK)
+    ))
 }
 
-fn placeholder_paths(re: &Regex, v: &PyValue, where_: &str, out: &mut Vec<String>) {
-    match v.peel() {
-        PyValue::Str(t) => {
-            let text = t.to_utf8().unwrap_or_default();
-            if matches!(re.is_match(&text), Ok(true)) {
-                out.push(if where_.is_empty() { "<root>".to_string() } else { where_.to_string() });
+fn placeholder_paths(re: &Regex, value: Field<'_>, path: &str, out: &mut Vec<String>) {
+    if let Some(text) = value.string() {
+        if matches!(re.is_match(text.as_ref()), Ok(true)) {
+            out.push(if path.is_empty() {
+                "<root>".to_owned()
+            } else {
+                path.to_owned()
+            });
+        }
+        return;
+    }
+    let child_path = |key: &str| {
+        if path.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{path}.{key}")
+        }
+    };
+    match value {
+        Field::Native(Value::Object(fields)) => {
+            for (key, value) in fields {
+                placeholder_paths(re, Field::Native(value), &child_path(key), out);
             }
         }
-        PyValue::Dict(d) => {
-            for (k, val) in d.iter() {
-                let key = k.to_utf8().unwrap_or_default();
-                let w = if where_.is_empty() { key } else { format!("{where_}.{key}") };
-                placeholder_paths(re, val, &w, out);
+        Field::Historical(PyValue::Dict(fields)) => {
+            for (key, value) in fields.iter() {
+                placeholder_paths(
+                    re,
+                    Field::Historical(value),
+                    &child_path(&key.to_utf8().unwrap_or_default()),
+                    out,
+                );
             }
         }
-        PyValue::List(items) => {
-            for (i, val) in items.iter().enumerate() {
-                placeholder_paths(re, val, &format!("{where_}[{i}]"), out);
+        _ => {
+            if let Some(items) = value.array() {
+                for (i, item) in items.enumerate() {
+                    placeholder_paths(re, item, &format!("{path}[{i}]"), out);
+                }
             }
         }
-        _ => {}
     }
 }
 
-fn validate_entry(entry: &PyValue) -> Vec<String> {
-    let PyValue::Dict(_) = entry.peel() else {
-        return vec![format!("항목이 객체가 아니다: {}", entry.type_name())];
-    };
+fn validate_entry(entry: Field<'_>) -> Vec<String> {
+    if entry.member("entry_id").is_none() {
+        return vec![format!(
+            "항목이 객체가 아니다: {}",
+            open_records::output_value(Some(entry)).type_name()
+        )];
+    }
     let mut problems = Vec::new();
-    for key in ["entry_id", "utc", "departure", "departure_commit", "approved_by", "approved_utc", "classification"] {
-        if !truthy(dget(entry, key)) {
+    for key in [
+        "entry_id",
+        "utc",
+        "departure",
+        "departure_commit",
+        "approved_by",
+        "approved_utc",
+        "classification",
+    ] {
+        if !entry.member(key).flatten().is_some_and(Field::truthy) {
             problems.push(format!("필수 필드 없음: {key}"));
         }
     }
     let mut holes = Vec::new();
     placeholder_paths(&fill_re(), entry, "", &mut holes);
-    for w in holes {
-        problems.push(format!("자리표시자가 남아 있다({FILL_MARK}…>): {w} -- ③ 승인 전에 채워야 한다"));
+    for path in holes {
+        problems.push(format!(
+            "자리표시자가 남아 있다({FILL_MARK}…>): {path} -- ③ 승인 전에 채워야 한다"
+        ));
     }
-    let rows: Vec<PyValue> = match dget(entry, "classification").map(|v| v.peel()) {
-        Some(PyValue::List(items)) => items.clone(),
-        Some(PyValue::Str(t)) => t.code_points().iter().map(|c| s(&char::from_u32(*c).unwrap_or('?').to_string())).collect(),
-        Some(PyValue::Dict(d)) => d.iter().map(|(k, _)| PyValue::Str(k.clone())).collect(),
-        _ => Vec::new(),
-    };
-    for row in &rows {
-        let PyValue::Dict(_) = row.peel() else {
-            problems.push(format!("분류 행이 객체가 아니다: {}", row.repr()));
-            continue;
-        };
-        if !truthy(dget(row, "file")) {
-            problems.push("분류 행에 file 이 없다".to_string());
-        }
-        let verdict = dget(row, "verdict");
-        let ok_verdict = matches!(verdict.map(|v| v.peel()), Some(PyValue::Str(t)) if t.equals("common_promote") || t.equals("branch_only"));
-        if !ok_verdict {
-            let repr = verdict.map(|v| v.repr()).unwrap_or_else(|| "None".to_string());
-            problems.push(format!("판정은 {VERDICTS_REPR} 중 하나여야 한다: {repr}"));
-        }
-        if !truthy(dget(row, "reason")) {
-            let repr = dget(row, "file").map(|v| v.repr()).unwrap_or_else(|| "None".to_string());
-            problems.push(format!("분류 행에 근거가 없다: {repr} -- 근거 없는 판정은 사람이 검토할 수 없다"));
-        }
-        let prov_ok = matches!(dget(row, "provenance").map(|v| v.peel()), Some(PyValue::Str(t)) if t.equals("agent-judged"));
-        if !prov_ok {
-            let repr = dget(row, "provenance").map(|v| v.repr()).unwrap_or_else(|| "None".to_string());
-            problems.push(format!("provenance 는 'agent-judged' 여야 한다: {repr}"));
+    if let Some(rows) = entry.member("classification").flatten() {
+        if let Some(items) = rows.array() {
+            for row in items {
+                validate_classification_row(row, &mut problems);
+            }
+        } else {
+            // A malformed string or object was iterated by the original validator.
+            let mut invalid_row = |field: PyValue| {
+                problems.push(format!("분류 행이 객체가 아니다: {}", field.repr()))
+            };
+            match rows {
+                Field::Native(Value::String(text)) => {
+                    text.chars().for_each(|c| invalid_row(s(&c.to_string())))
+                }
+                Field::Historical(PyValue::Str(text)) => text
+                    .code_points()
+                    .iter()
+                    .for_each(|c| invalid_row(s(&char::from_u32(*c).unwrap_or('?').to_string()))),
+                Field::Native(Value::Object(fields)) => {
+                    fields.keys().for_each(|key| invalid_row(s(key)))
+                }
+                Field::Historical(PyValue::Dict(fields)) => fields
+                    .iter()
+                    .for_each(|(key, _)| invalid_row(PyValue::Str(key.clone()))),
+                _ => {}
+            }
         }
     }
     problems
 }
 
-fn set_key(doc: &mut PyValue, key: &str, val: PyValue) {
-    if let PyValue::Dict(d) = doc {
-        d.set(key, val);
+fn validate_classification_row(row: Field<'_>, problems: &mut Vec<String>) {
+    let Some(file) = row.member("file") else {
+        problems.push(format!(
+            "분류 행이 객체가 아니다: {}",
+            open_records::output_value(Some(row)).repr()
+        ));
+        return;
+    };
+    if !file.is_some_and(Field::truthy) {
+        problems.push("분류 행에 file 이 없다".to_owned());
+    }
+    let verdict = row.member("verdict").flatten();
+    if !matches!(
+        verdict.and_then(Field::string).as_deref(),
+        Some("common_promote" | "branch_only")
+    ) {
+        let repr = open_records::output_value(verdict).repr();
+        problems.push(format!("판정은 {VERDICTS_REPR} 중 하나여야 한다: {repr}"));
+    }
+    if !row.member("reason").flatten().is_some_and(Field::truthy) {
+        let repr = open_records::output_value(file).repr();
+        problems.push(format!(
+            "분류 행에 근거가 없다: {repr} -- 근거 없는 판정은 사람이 검토할 수 없다"
+        ));
+    }
+    let provenance = row.member("provenance").flatten();
+    if provenance.and_then(Field::string).as_deref() != Some("agent-judged") {
+        let repr = open_records::output_value(provenance).repr();
+        problems.push(format!("provenance 는 'agent-judged' 여야 한다: {repr}"));
     }
 }
 
-fn append(repo: &Path, entry: &PyValue) -> Result<PyValue, Exc> {
-    let problems = validate_entry(entry);
+fn append(repo: &Path, entry: ShellJson) -> Result<PyValue, Exc> {
+    use open_records::{entry_id, output_value, same};
+
+    let problems = validate_entry(entry.root());
     if !problems.is_empty() {
-        return Ok(obj(vec![("status", s("rejected")), ("problems", str_list(&problems))]));
+        return Ok(obj(vec![
+            ("status", s("rejected")),
+            ("problems", str_list(&problems)),
+        ]));
     }
-    let mut doc = match load(repo) {
-        Ok(d) => d,
-        Err(e) => {
+    let doc = match open_records::load(repo) {
+        Ok(doc) => doc,
+        Err(error) => {
             return Ok(obj(vec![
                 ("status", s("rejected")),
-                ("problems", str_list(&[format!("기존 원장을 읽을 수 없어 쓰지 않는다(덮어쓰기 방지): {e}")])),
+                (
+                    "problems",
+                    str_list(&[format!(
+                        "기존 원장을 읽을 수 없어 쓰지 않는다(덮어쓰기 방지): {error}"
+                    )]),
+                ),
             ]))
         }
     };
-    let mut entries = entries_of(&doc);
-    let eid = dget(entry, "entry_id").cloned().unwrap_or(PyValue::None);
+    let mut entries = open_records::rows(&doc);
+    let id = entry_id(&entry);
     for prior in &entries {
-        let pid = dget(prior, "entry_id").cloned().unwrap_or(PyValue::None);
-        if !jeq(&pid, &eid) {
+        if !same(entry_id(prior), id) {
             continue;
         }
-        if jeq(prior, entry) {
+        if same(Some(prior.root()), Some(entry.root())) {
             return Ok(obj(vec![
                 ("status", s("already-recorded")),
-                ("entry_id", eid),
+                ("entry_id", output_value(id)),
                 ("total", n(entries.len())),
                 ("path", s(LEDGER_REL)),
             ]));
         }
+        let id_text = id.map_or_else(|| "None".to_owned(), open_records::display);
         return Ok(obj(vec![
             ("status", s("rejected")),
-            (
-                "problems",
-                str_list(&[format!(
-                    "entry_id 중복이고 내용이 다르다: {} -- 원장은 append-only 다(재실행이면 같은 바이트여야 한다)",
-                    text_of(&eid)
-                )]),
-            ),
+            ("problems", str_list(&[format!(
+                "entry_id 중복이고 내용이 다르다: {id_text} -- 원장은 append-only 다(재실행이면 같은 바이트여야 한다)"
+            )])),
         ]));
     }
-    entries.push(entry.clone());
+    let id = output_value(id);
+    entries.push(entry);
     let total = entries.len();
-    set_key(&mut doc, "entries", PyValue::List(entries));
-    set_key(&mut doc, "schema_version", PyValue::int(1));
-    save(repo, &doc)?;
-    Ok(obj(vec![("status", s("appended")), ("entry_id", eid), ("total", n(total)), ("path", s(LEDGER_REL))]))
+    open_records::save(repo, doc, entries)?;
+    Ok(obj(vec![
+        ("status", s("appended")),
+        ("entry_id", id),
+        ("total", n(total)),
+        ("path", s(LEDGER_REL)),
+    ]))
 }
 
 fn merge(repo: &Path, from_ref: &str) -> Result<PyValue, Exc> {
+    use open_records::{entry_id, output_value, same};
+
     let out = git(repo, &["show", &format!("{from_ref}:{LEDGER_REL}")]);
     if out.code != 0 {
-        return Ok(obj(vec![("status", s("absent")), ("detail", s(&format!("{from_ref} 에 원장이 없다"))), ("added", n(0))]));
+        return Ok(obj(vec![
+            ("status", s("absent")),
+            ("detail", s(&format!("{from_ref} 에 원장이 없다"))),
+            ("added", n(0)),
+        ]));
     }
-    let other = match parse_ledger_text(&out.text()) {
-        Ok(d) => d,
-        Err(why) => return Ok(obj(vec![("status", s("unreadable")), ("detail", s(&why)), ("added", n(0))])),
-    };
-    let mut doc = match load(repo) {
-        Ok(d) => d,
-        Err(e) => {
+    let other = ShellJson::text(&out.text())
+        .map_err(|error| format!("JSON 파싱 실패: {error}"))
+        .and_then(open_records::validate_shape);
+    let other = match other {
+        Ok(doc) => doc,
+        Err(why) => {
             return Ok(obj(vec![
                 ("status", s("unreadable")),
-                ("detail", s(&format!("기존 원장을 읽을 수 없어 쓰지 않는다: {e}"))),
+                ("detail", s(&why)),
                 ("added", n(0)),
             ]))
         }
     };
-    let mut entries = entries_of(&doc);
-    let have: Vec<PyValue> = entries.iter().map(|e| dget(e, "entry_id").cloned().unwrap_or(PyValue::None)).collect();
-    let added: Vec<PyValue> = entries_of(&other)
-        .into_iter()
-        .filter(|e| {
-            let id = dget(e, "entry_id").cloned().unwrap_or(PyValue::None);
-            !have.iter().any(|h| jeq(h, &id))
-        })
+    let doc = match open_records::load(repo) {
+        Ok(doc) => doc,
+        Err(error) => {
+            return Ok(obj(vec![
+                ("status", s("unreadable")),
+                (
+                    "detail",
+                    s(&format!("기존 원장을 읽을 수 없어 쓰지 않는다: {error}")),
+                ),
+                ("added", n(0)),
+            ]))
+        }
+    };
+    let mut entries = open_records::rows(&doc);
+    let mut added = open_records::rows(&other);
+    added.retain(|row| {
+        !entries
+            .iter()
+            .any(|prior| same(entry_id(prior), entry_id(row)))
+    });
+    let ids: Vec<_> = added
+        .iter()
+        .map(|row| output_value(entry_id(row)))
         .collect();
-    if !added.is_empty() {
-        entries.extend(added.iter().cloned());
-        entries.sort_by_key(sort_key);
-        set_key(&mut doc, "entries", PyValue::List(entries.clone()));
-        set_key(&mut doc, "schema_version", PyValue::int(1));
-        save(repo, &doc)?;
+    let count = ids.len();
+    let total = entries.len() + count;
+    if count > 0 {
+        entries.append(&mut added);
+        entries.sort_by_key(open_records::ordered_key);
+        open_records::save(repo, doc, entries)?;
     }
-    let ids: Vec<PyValue> = added.iter().map(|e| dget(e, "entry_id").cloned().unwrap_or(PyValue::None)).collect();
     Ok(obj(vec![
         ("status", s("merged")),
-        ("added", n(added.len())),
+        ("added", n(count)),
         ("added_ids", PyValue::List(ids)),
-        ("total", n(entries.len())),
+        ("total", n(total)),
     ]))
 }
 
 // ---------------------------------------------------------------- closing_sequence.sh replacements
 
-fn read_json_file(path: &str) -> Result<PyValue, Exc> {
-    let bytes = std::fs::read(path).map_err(|e| os_exc(&e, path))?;
-    let text = pyjson::decode_file_text(&bytes).map_err(|e| load_exc(&e))?;
-    pyjson::loads_text(&text).map_err(|e| load_exc(&e))
-}
-
-fn emit_skeleton(repo: &Path, cur: &str, other: &str) -> Result<PyValue, Exc> {
+fn emit_skeleton(repo: &Path, cur: &str, other: &str) -> Result<ShellJson, Exc> {
     let sp = sync_point(repo, cur, Some(other), &[other.to_string()])?;
-    let base = dstr(&sp, "commit").filter(|x| !x.is_empty());
+    let base = field(&sp, "commit")
+        .and_then(Field::string)
+        .filter(|x| !x.is_empty());
     let spec = common_layer_data(repo)?;
     let names = {
         let out = git(repo, &with_spec(&["diff", "--name-only", "-z"], &[other, "HEAD"], &spec.reach_pathspec));
         if out.code == 0 { out.text() } else { String::new() }
     };
     let files: Vec<String> = names.split('\0').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect();
-    let status = dstr(&sp, "status").unwrap_or_else(|| "None".to_string());
+    let status = field(&sp, "status").and_then(Field::string);
+    let status = status.as_deref().unwrap_or("None");
     let reach = match &base {
         Some(b) => format!("{other} vs HEAD 트리차이 · 동기 지점 {}({status})", short(b, 12)),
         None => format!("{other} vs HEAD 트리차이 (동기 지점 없음 — {status})"),
     };
     let f = FILL_MARK;
-    let rows: Vec<PyValue> = files
+    let rows: Vec<Value> = files
         .iter()
         .map(|file| {
-            obj(vec![
-                ("file", s(file)),
-                ("verdict", s("<common_promote|branch_only>")),
-                ("reason", s(&format!("{f}>"))),
-                ("provenance", s("agent-judged")),
-            ])
+            json!({
+                "file": file,
+                "verdict": "<common_promote|branch_only>",
+                "reason": format!("{f}>"),
+                "provenance": "agent-judged",
+            })
         })
         .collect();
-    Ok(obj(vec![
-        ("entry_id", s(&format!("{f}: 예 sync-YYYYMMDDHHMM>"))),
-        ("utc", s(&format!("{f}: 시각은 주입만 받는다>"))),
-        ("departure", s(cur)),
-        (
-            "departure_commit",
-            s(&format!("{f}: 분류한 시점의 출발 브랜치 HEAD — 원장 파일은 동기화 제외라 ④ 커밋과 공통층이 같다>")),
-        ),
-        ("approved_by", s(&format!("{f}: 사람>"))),
-        ("approved_utc", s(&format!("{f}>"))),
-        ("_reach", s(&reach)),
-        ("classification", PyValue::List(rows)),
-    ]))
+    Ok(ShellJson::Native(json!({
+        "entry_id": format!("{f}: 예 sync-YYYYMMDDHHMM>"),
+        "utc": format!("{f}: 시각은 주입만 받는다>"),
+        "departure": cur,
+        "departure_commit": format!("{f}: 분류한 시점의 출발 브랜치 HEAD — 원장 파일은 동기화 제외라 ④ 커밋과 공통층이 같다>"),
+        "approved_by": format!("{f}: 사람>"),
+        "approved_utc": format!("{f}>"),
+        "_reach": reach,
+        "classification": rows,
+    })))
 }
 
 fn realpath(p: &Path) -> PathBuf {
@@ -1222,14 +1385,19 @@ fn evidence_rels(repo: &str, cwd: &str, arg: &str) -> Result<Vec<String>, String
         Ok(rel)
     };
     let mut out = vec![rel_under(&man, "work-manifest")?];
-    let doc = read_json_file(&man.to_string_lossy()).map_err(|e| format!("{}: {}", e.kind, e.msg))?;
-    let approval = dget(&doc, "execution_approval").filter(|v| v.is_truthy());
-    let plan = approval.and_then(|a| dget(a, "plan_path")).filter(|v| v.is_truthy());
+    let doc = open_records::read_entry(&man.to_string_lossy()).map_err(|e| format!("{}: {}", e.kind, e.msg))?;
+    let plan = doc
+        .root()
+        .member("execution_approval")
+        .flatten()
+        .and_then(|approval| approval.member("plan_path").flatten())
+        .filter(|plan| plan.truthy());
     if let Some(p) = plan {
-        let PyValue::Str(t) = p.peel() else {
+        if !p.is_string() {
             return Err("TypeError: plan_path is not a string".to_string());
-        };
-        let joined = man.parent().unwrap_or(Path::new("/")).join(t.to_utf8().unwrap_or_default());
+        }
+        let plan_path = p.string().unwrap_or_default();
+        let joined = man.parent().unwrap_or(Path::new("/")).join(plan_path.as_ref());
         out.push(rel_under(&realpath(&joined), "plan")?);
     }
     Ok(out)
@@ -1410,8 +1578,11 @@ fn resolve(p: &str) -> PathBuf {
     realpath(Path::new(p))
 }
 
-fn print_json(v: &PyValue) {
-    println!("{}", dumps(v));
+fn print_json(report: &ShellJson) {
+    match report {
+        ShellJson::Native(value) => println!("{}", json::pretty(value)),
+        ShellJson::Historical(value) => println!("{}", dumps(value)),
+    }
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -1482,10 +1653,10 @@ pub fn run(args: &[String]) -> i32 {
     // The three shell replacements keep their original, plain behaviour: stdout text, exit 1 on failure.
     match cmd.as_str() {
         "entry-id" => {
-            return match read_json_file(&get("--entry-file").unwrap()) {
-                Ok(doc) => match dget(&doc, "entry_id") {
+            return match open_records::read_entry(&get("--entry-file").unwrap()) {
+                Ok(doc) => match open_records::entry_id(&doc) {
                     Some(v) => {
-                        println!("{}", text_of(v));
+                        println!("{}", open_records::display(v));
                         0
                     }
                     None => {
@@ -1500,9 +1671,9 @@ pub fn run(args: &[String]) -> i32 {
             };
         }
         "utc-to-kst" => {
-            return match read_json_file(&get("--entry-file").unwrap()) {
-                Ok(doc) => match dget(&doc, "utc").map(|v| v.peel()) {
-                    Some(PyValue::Str(t)) => match utc_to_kst(&t.to_utf8().unwrap_or_default()) {
+            return match open_records::read_entry(&get("--entry-file").unwrap()) {
+                Ok(doc) => match doc.root().member("utc").flatten() {
+                    Some(v) if v.is_string() => match utc_to_kst(&v.string().unwrap_or_default()) {
                         Ok(k) => {
                             println!("{k}");
                             0
@@ -1544,35 +1715,53 @@ pub fn run(args: &[String]) -> i32 {
         _ => {}
     }
 
-    let result: Result<PyValue, Exc> = (|| {
-        match cmd.as_str() {
-            "validate" => {
-                let entry = read_json_file(&get("--entry-file").unwrap())?;
-                let problems = validate_entry(&entry);
-                Ok(obj(vec![
-                    ("status", s(if problems.is_empty() { "valid" } else { "rejected" })),
-                    ("problems", str_list(&problems)),
-                ]))
-            }
-            "common-layer" => common_layer(&resolve(&repo_arg)),
-            "sync-point" => {
-                let b = get("--branch").unwrap();
-                sync_point(&resolve(&repo_arg), &b, get("--counterpart").as_deref(), &ledger_refs)
-            }
-            "divergence" => {
-                let b = get("--branch").unwrap();
-                divergence(&resolve(&repo_arg), &b, get("--since").as_deref(), get("--counterpart").as_deref(), &ledger_refs)
-            }
-            "append" => {
-                let entry = read_json_file(&get("--entry-file").unwrap())?;
-                append(&resolve(&repo_arg), &entry)
-            }
-            "merge" => merge(&resolve(&repo_arg), &get("--from-ref").unwrap()),
-            _ => {
-                let b = get("--branch").unwrap();
-                let other = get("--counterpart").unwrap_or_default();
-                emit_skeleton(&resolve(&repo_arg), &b, &other)
-            }
+    let result: Result<ShellJson, Exc> = (|| match cmd.as_str() {
+        "validate" => {
+            let entry = open_records::read_entry(&get("--entry-file").unwrap())?;
+            let problems = validate_entry(entry.root());
+            Ok(ShellJson::Historical(obj(vec![
+                (
+                    "status",
+                    s(if problems.is_empty() {
+                        "valid"
+                    } else {
+                        "rejected"
+                    }),
+                ),
+                ("problems", str_list(&problems)),
+            ])))
+        }
+        "common-layer" => common_layer(&resolve(&repo_arg)),
+        "sync-point" => {
+            let b = get("--branch").unwrap();
+            sync_point(
+                &resolve(&repo_arg),
+                &b,
+                get("--counterpart").as_deref(),
+                &ledger_refs,
+            )
+        }
+        "divergence" => {
+            let b = get("--branch").unwrap();
+            divergence(
+                &resolve(&repo_arg),
+                &b,
+                get("--since").as_deref(),
+                get("--counterpart").as_deref(),
+                &ledger_refs,
+            )
+        }
+        "append" => {
+            let entry = open_records::read_entry(&get("--entry-file").unwrap())?;
+            append(&resolve(&repo_arg), entry).map(ShellJson::Historical)
+        }
+        "merge" => {
+            merge(&resolve(&repo_arg), &get("--from-ref").unwrap()).map(ShellJson::Historical)
+        }
+        _ => {
+            let b = get("--branch").unwrap();
+            let other = get("--counterpart").unwrap_or_default();
+            emit_skeleton(&resolve(&repo_arg), &b, &other)
         }
     })();
     match result {
@@ -1586,8 +1775,11 @@ pub fn run(args: &[String]) -> i32 {
         }
         Ok(res) => {
             print_json(&res);
-            let st = dstr(&res, "status");
-            let truthy_div = matches!(dget(&res, "diverged").map(|v| v.peel()), Some(PyValue::Bool(true)));
+            let st = field(&res, "status").and_then(Field::string);
+            let truthy_div = matches!(
+                field(&res, "diverged"),
+                Some(Field::Native(Value::Bool(true)) | Field::Historical(PyValue::Bool(true)))
+            );
             if cmd == "divergence" && truthy_div {
                 5
             } else if (cmd == "append" || cmd == "validate") && st.as_deref() == Some("rejected") {

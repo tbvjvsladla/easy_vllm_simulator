@@ -4,7 +4,7 @@
 //! streams (always empty: the functions print nothing) and the arguments after the call (never modified).
 
 use crate::dto::encode;
-use crate::dto_decode::{decode_args, decode_kwargs};
+use crate::dto_decode::decode_optional_call;
 use crate::torch_pin::{norm_prefix, pick_bound, Raised, Returned, MODULE};
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pyjson::loads_text_objects;
@@ -99,16 +99,8 @@ pub fn parse_request(line: &PyStr) -> Result<Request, PyValue> {
     let Some(PyValue::Str(operation)) = members.get("operation") else {
         return Err(refused(id, "operation must be a string 'module.function'"));
     };
-    let args = match members.get("args_dto") {
-        None => Vec::new(),
-        Some(dto) => decode_args(dto)
-            .map_err(|problem| refused(id.clone(), &format!("args_dto: {problem}")))?,
-    };
-    let kwargs = match members.get("kwargs_dto") {
-        None => PyDict::new(),
-        Some(dto) => decode_kwargs(dto)
-            .map_err(|problem| refused(id.clone(), &format!("kwargs_dto: {problem}")))?,
-    };
+    let (args, kwargs) =
+        decode_optional_call(&members).map_err(|problem| refused(id.clone(), &problem))?;
     Ok(Request {
         id,
         operation: operation.to_utf8().unwrap_or_default(),
@@ -213,16 +205,5 @@ pub fn answer(line: &PyStr) -> PyValue {
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
 pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
-    let text = PyStr::from_surrogateescape(input);
-    let newline = u32::from('\n');
-    let mut out = Vec::new();
-    for piece in text.code_points().split(|&point| point == newline) {
-        let line = PyStr::from_code_points(piece.to_vec());
-        if line.strip().is_empty() {
-            continue;
-        }
-        out.extend_from_slice(crate::api::render(&answer(&line))?.as_bytes());
-        out.push(b'\n');
-    }
-    Ok(out)
+    crate::http_direct::jsonl::evaluate_lines(input, &answer)
 }

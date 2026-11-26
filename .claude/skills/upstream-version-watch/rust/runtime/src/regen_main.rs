@@ -23,10 +23,10 @@ use crate::installed_dist::InstalledProfile;
 use crate::main_cmd::{argument_error, basename, intern, split_usage};
 use crate::py_errors::{builtin, os_error_with_filename};
 use crate::regen_flow::{
-    identity_of, installed_metadata, wheel_metadata, wheel_metadata_via, FlowError, Stage,
+    identity_of, read_installed_metadata, read_wheel_metadata, wheel_metadata_via, FlowError, Stage,
 };
 use crate::regen_traceback::{report, PrintSite, Scheme, Site};
-use crate::requirements_rules::{parse_requirement_texts, Parsed};
+use crate::requirements_rules::{parse_requirement_texts, Metadata, Parsed};
 use crate::runtime_patch::StdioProfile;
 use crate::tempdir::{with_temporary_directory, Provenance, TempBase};
 use crate::thrown::Done;
@@ -198,10 +198,14 @@ pub fn spec(prog: &str) -> Spec {
 
 /// The parsed command line.
 struct Arguments {
-    from_wheel_url: Option<PyStr>,
-    use_installed: bool,
-    self_test: bool,
+    mode: Mode,
     out: PyStr,
+}
+
+enum Mode {
+    Wheel(PyStr),
+    Installed,
+    SelfTest,
 }
 
 fn arguments_of(values: &BTreeMap<&'static str, Value>) -> Arguments {
@@ -209,10 +213,15 @@ fn arguments_of(values: &BTreeMap<&'static str, Value>) -> Arguments {
         Some(Value::Text(text)) => Some(text.clone()),
         _ => None,
     };
+    let mode = if values.contains_key("self_test") {
+        Mode::SelfTest
+    } else if values.contains_key("use_installed") {
+        Mode::Installed
+    } else {
+        Mode::Wheel(text("from_wheel_url").expect("the mode group is required"))
+    };
     Arguments {
-        from_wheel_url: text("from_wheel_url"),
-        use_installed: values.contains_key("use_installed"),
-        self_test: values.contains_key("self_test"),
+        mode,
         out: text("out").unwrap_or_else(|| PyStr::new("requirements.txt")),
     }
 }
@@ -567,40 +576,41 @@ fn self_test(world: &mut RegenWorld<'_>) -> Flow<()> {
 pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
     let script = script_file(world.argv.first());
     let arguments = parse_arguments(world)?;
-    if arguments.self_test {
-        return self_test(world);
-    }
-    let (requirements, version, source) = if arguments.use_installed {
-        let profile = InstalledProfile::from_pythonpath(world.pythonpath.as_deref())
-            .map_err(|failure| refusal("installed_profile", format!("{failure:?}")))?;
-        let (requires, version) = installed_metadata(&profile, &mut world.provenance)
-            .map_err(|error| flow_failure(error, |stage| Site::Installed { stage }))?;
-        (requires, version, PyStr::new(INSTALLED_SOURCE))
-    } else {
-        let url = arguments
-            .from_wheel_url
-            .clone()
-            .expect("the mode group is required: a wheel URL or another mode");
-        let scheme = scheme_of(&url);
-        let base = world.temp_base()?;
-        let environment = world.environment;
-        let dialer = world.dialer;
-        let (requires, version) = wheel_metadata(
-            &PyValue::Str(url.clone()),
-            environment,
-            dialer,
-            &base,
-            &mut world.provenance,
-        )
-        .map_err(|error| flow_failure(error, |stage| Site::Wheel { stage, scheme }))?;
-        (requires, version, url)
+    let (metadata, source) = match arguments.mode {
+        Mode::SelfTest => return self_test(world),
+        Mode::Installed => {
+            let profile = InstalledProfile::from_pythonpath(world.pythonpath.as_deref())
+                .map_err(|failure| refusal("installed_profile", format!("{failure:?}")))?;
+            let metadata = read_installed_metadata(&profile, &mut world.provenance)
+                .map_err(|error| flow_failure(error, |stage| Site::Installed { stage }))?;
+            (metadata, PyStr::new(INSTALLED_SOURCE))
+        }
+        Mode::Wheel(url) => {
+            let scheme = scheme_of(&url);
+            let base = world.temp_base()?;
+            let metadata = read_wheel_metadata(
+                &PyValue::Str(url.clone()),
+                world.environment,
+                world.dialer,
+                &base,
+                &mut world.provenance,
+            )
+            .map_err(|error| flow_failure(error, |stage| Site::Wheel { stage, scheme }))?;
+            (metadata, url)
+        }
     };
+    let Metadata {
+        requirements,
+        version,
+    } = metadata;
     let parsed = parse_requirement_texts(
         &requirements,
         version.equals(crate::requirements_rules::EXEMPT_VERSION),
     );
-    let report = build_header(&source, &version, &requirements, &parsed);
-    let mut body = report.header.clone();
+    let Report {
+        header: mut body,
+        exemption_printed,
+    } = build_header(&source, &version, &requirements, &parsed);
     body.push_str(&joined(&parsed.lines, "\n"));
     body.push_str("\n");
     write_output(&arguments.out, &body)?;
@@ -613,7 +623,7 @@ pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
     let mut shown_version = PyStr::new("[regen] distribution METADATA Version: ");
     shown_version.push_py(&version);
     print_line(world, &shown_version, PrintSite::Version, &script)?;
-    if report.exemption_printed {
+    if exemption_printed {
         print_line(
             world,
             &PyStr::new(EXEMPTION_PRINT),

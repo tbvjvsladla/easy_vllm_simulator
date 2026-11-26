@@ -7,8 +7,18 @@ fn tag(name: &str, data: PyValue) -> PyValue {
     PyValue::List(vec![PyValue::str(name), data])
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn encode_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub(crate) fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|offset| u8::from_str_radix(&hex[offset..offset + 2], 16).ok())
+        .collect()
 }
 
 /// The refusal of a value outside the profile (a program's refusal, never a business value).
@@ -24,7 +34,7 @@ pub fn encode(value: &PyValue) -> Result<PyValue, String> {
         PyValue::Int(number) => tag("int", PyValue::str(&number.to_string())),
         PyValue::Float(number) => tag("float", PyValue::str(&float_repr(*number))),
         PyValue::Str(text) => tag("str", PyValue::Str(text.clone())),
-        PyValue::Bytes(bytes) => tag("bytes", PyValue::str(&hex(bytes))),
+        PyValue::Bytes(bytes) => tag("bytes", PyValue::str(&encode_hex(bytes))),
         PyValue::List(items) => tag("list", members(items)?),
         PyValue::Tuple(items) => tag("tuple", members(items)?),
         PyValue::Dict(map) => {

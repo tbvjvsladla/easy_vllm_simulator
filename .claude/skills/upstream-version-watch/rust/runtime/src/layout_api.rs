@@ -6,15 +6,15 @@
 //!   one record per request, the resolver's (`id`, `kind`, `value` | exception members, `stdout`, `stderr`, `args_after`, `kwargs_after`).
 
 use crate::api::{record, Capture};
-use crate::dto::{dict_of, encode, encode_owned};
-use crate::dto_decode::{decode_args, decode_kwargs};
+use crate::dto::{dict_of, encode};
+use crate::dto_decode::decode_optional_call;
 use crate::host::{Sink, YamlProfile};
 use crate::layout_files::{load_index_keys, read_method_from_config, read_num_nextn, LayoutWorld};
 use crate::layout_main::{analyze, main, PROGRAM};
 use crate::layout_rules::{
     DSPARK_ONLY_MARKERS, PLAIN_MTP_COMPONENTS, SPEC_KEY_FLAGS, SPEC_KEY_PATTERN,
 };
-use crate::thrown::{Done, Thrown};
+use crate::thrown::{from_failure, Done, Thrown};
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pycall::{required, Param, Signature};
 use agent_runtime_support::pyjson::loads_text_objects;
@@ -183,9 +183,7 @@ pub fn call(
     kwargs: &PyDict,
 ) -> Done<PyValue> {
     let signature = function.signature();
-    let bound = signature
-        .bind(args, kwargs)
-        .map_err(|failure: Failure| Thrown::plain(Raised::from(failure)))?;
+    let bound = signature.bind(args, kwargs).map_err(from_failure)?;
     match function {
         Function::ReadMethodFromConfig => read_method_from_config(world, &bound[0]),
         Function::LoadIndexKeys => load_index_keys(world, &bound[0]),
@@ -202,48 +200,6 @@ pub struct Request {
     pub args: Vec<PyValue>,
     pub kwargs: PyDict,
     pub globals: Option<PyValue>,
-}
-
-/// The answer of a call (`crate::api::record`, member for member: `id`, `kind`, the value or the exception, the streams and the arguments after the call),
-/// except that the call's RETURNED value, which the call owns and nothing reads afterwards, is turned into its DTO by [`encode_owned`]: fresh text, lists
-/// and tuples are moved into the DTO instead of copied. The record, its member order, the refusal-as-`TypeError` and the exception chain are the same as
-/// `record`'s; the arguments after the call are still encoded by the borrowed encoder.
-fn record_returned(
-    id: PyValue,
-    outcome: Done<PyValue>,
-    stdout: &PyStr,
-    stderr: &PyStr,
-    args: Vec<PyValue>,
-    kwargs: PyDict,
-) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("id", id);
-    let shown = outcome.and_then(|value| {
-        encode_owned(value).map_err(|refusal| Thrown::builtin("TypeError", &refusal))
-    });
-    match shown {
-        Ok(value) => {
-            row.set("kind", PyValue::str("value"));
-            row.set("value", value);
-        }
-        Err(thrown) => {
-            row.set("kind", PyValue::str("exception"));
-            row.set("type", PyValue::str(&thrown.raised.class));
-            row.set("message", PyValue::Str(thrown.raised.message.clone()));
-            row.set("exception_chain", thrown.chain());
-        }
-    }
-    row.set("stdout", PyValue::Str(stdout.clone()));
-    row.set("stderr", PyValue::Str(stderr.clone()));
-    row.set(
-        "args_after",
-        encode(&PyValue::List(args)).unwrap_or(PyValue::None),
-    );
-    row.set(
-        "kwargs_after",
-        encode(&PyValue::Dict(kwargs)).unwrap_or(PyValue::None),
-    );
-    PyValue::Dict(row)
 }
 
 fn invalid(id: PyValue, message: &str) -> PyValue {
@@ -289,16 +245,8 @@ pub fn parse_request(line: &PyStr) -> Result<Request, PyValue> {
     let Some(PyValue::Str(operation)) = members.get("operation") else {
         return Err(invalid(id, "operation must be a string 'module.function'"));
     };
-    let args = match members.get("args_dto") {
-        None => Vec::new(),
-        Some(dto) => decode_args(dto)
-            .map_err(|problem| invalid(id.clone(), &format!("args_dto: {problem}")))?,
-    };
-    let kwargs = match members.get("kwargs_dto") {
-        None => PyDict::new(),
-        Some(dto) => decode_kwargs(dto)
-            .map_err(|problem| invalid(id.clone(), &format!("kwargs_dto: {problem}")))?,
-    };
+    let (args, kwargs) =
+        decode_optional_call(&members).map_err(|problem| invalid(id.clone(), &problem))?;
     Ok(Request {
         id,
         operation: operation.to_utf8().unwrap_or_default(),
@@ -335,7 +283,7 @@ pub fn answer_on(line: &PyStr, defaults: &Defaults, host: &mut dyn Sink) -> PyVa
             &request.kwargs,
         ),
     };
-    record_returned(
+    record(
         request.id,
         outcome,
         &PyStr::default(),
@@ -361,16 +309,5 @@ pub fn answer(line: &PyStr, defaults: &Defaults) -> PyValue {
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
 pub fn evaluate_jsonl(input: &[u8], defaults: &Defaults) -> Result<Vec<u8>, Failure> {
-    let text = PyStr::from_surrogateescape(input);
-    let newline = u32::from('\n');
-    let mut out = Vec::new();
-    for piece in text.code_points().split(|&point| point == newline) {
-        let line = PyStr::from_code_points(piece.to_vec());
-        if line.strip().is_empty() {
-            continue;
-        }
-        out.extend_from_slice(crate::api::render(&answer(&line, defaults))?.as_bytes());
-        out.push(b'\n');
-    }
-    Ok(out)
+    crate::jsonl_program::evaluate_lines(input, &|line| answer(line, defaults))
 }

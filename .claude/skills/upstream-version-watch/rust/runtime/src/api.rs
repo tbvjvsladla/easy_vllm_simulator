@@ -10,11 +10,11 @@ use crate::business::{
     manifest_sm_keys, map_torch_cuda_arch, norm_release, propose_track, require, resolve,
     sm_from_manifest, source_build_min, strip_inline_comment,
 };
-use crate::dto::{dict_of, encode};
+use crate::dto::{dict_of, encode, encode_owned};
 use crate::host::{Host, Sink, YamlProfile};
 use crate::main_cmd::{main, self_test, PROGRAM};
 use crate::manifest::{load_manifest, load_yaml_flat, World};
-use crate::thrown::{Done, Thrown};
+use crate::thrown::{from_failure, Done, Thrown};
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pycall::{required, Param, Signature};
 use agent_runtime_support::pystr::PyStr;
@@ -256,9 +256,7 @@ pub fn call(
     kwargs: &PyDict,
 ) -> Done<PyValue> {
     let signature = function.signature();
-    let bound = signature
-        .bind(args, kwargs)
-        .map_err(|failure: Failure| Thrown::plain(Raised::from(failure)))?;
+    let bound = signature.bind(args, kwargs).map_err(from_failure)?;
     match function {
         Function::NormRelease => norm_release(&bound[0]),
         Function::ProposeTrack => propose_track(&bound[0]),
@@ -285,8 +283,9 @@ pub fn record(
 ) -> PyValue {
     let mut row = PyDict::new();
     row.set("id", id);
-    let shown = outcome
-        .and_then(|value| encode(&value).map_err(|refusal| Thrown::builtin("TypeError", &refusal)));
+    let shown = outcome.and_then(|value| {
+        encode_owned(value).map_err(|refusal| Thrown::builtin("TypeError", &refusal))
+    });
     match shown {
         Ok(value) => {
             row.set("kind", PyValue::str("value"));
@@ -303,7 +302,7 @@ pub fn record(
     row.set("stderr", PyValue::Str(stderr.clone()));
     row.set(
         "args_after",
-        encode(&PyValue::List(args)).unwrap_or(PyValue::None),
+        encode_owned(PyValue::List(args)).unwrap_or(PyValue::None),
     );
     row.set(
         "kwargs_after",
@@ -395,16 +394,5 @@ pub fn render(row: &PyValue) -> Result<String, Failure> {
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
 pub fn evaluate_jsonl(input: &[u8], defaults: &Defaults) -> Result<Vec<u8>, Failure> {
-    let text = PyStr::from_surrogateescape(input);
-    let newline = u32::from('\n');
-    let mut out = Vec::new();
-    for piece in text.code_points().split(|&point| point == newline) {
-        let line = PyStr::from_code_points(piece.to_vec());
-        if line.strip().is_empty() {
-            continue;
-        }
-        out.extend_from_slice(render(&answer(&line, defaults))?.as_bytes());
-        out.push(b'\n');
-    }
-    Ok(out)
+    crate::jsonl_program::evaluate_lines(input, &|line| answer(line, defaults))
 }

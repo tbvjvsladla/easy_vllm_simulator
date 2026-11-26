@@ -1,5 +1,7 @@
 //! An exception of a call with the constructor fields of each row of its chain, and the ancestry the caller reported for it.
 
+use crate::dto::encode_hex;
+use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::escalation::Raised;
@@ -47,8 +49,8 @@ pub struct Thrown {
 
 pub type Done<T> = Result<T, Box<Thrown>>;
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+pub(crate) fn from_failure(failure: Failure) -> Box<Thrown> {
+    Thrown::plain(Raised::from(failure))
 }
 
 impl Thrown {
@@ -95,7 +97,7 @@ impl Thrown {
                         reason,
                     } => {
                         fields.set("encoding", PyValue::str(encoding));
-                        fields.set("object_hex", PyValue::str(&hex(object)));
+                        fields.set("object_hex", PyValue::str(&encode_hex(object)));
                         fields.set("start", PyValue::int(*start));
                         fields.set("end", PyValue::int(*end));
                         fields.set("reason", PyValue::str(reason));
@@ -152,7 +154,7 @@ impl Thrown {
     }
 }
 
-fn is_os_error_name(class: &str) -> bool {
+pub(crate) fn is_os_error_name(class: &str) -> bool {
     matches!(
         class,
         "OSError"
@@ -195,5 +197,5 @@ pub fn encode_thrown(
 
 /// The exception of a failed write to a real stream (`BrokenPipeError`, `OSError`, ...).
 pub fn write_thrown(error: &std::io::Error) -> Box<Thrown> {
-    Thrown::plain(Raised::from(recipe_runtime::stdio::os_failure(error)))
+    from_failure(recipe_runtime::stdio::os_failure(error))
 }

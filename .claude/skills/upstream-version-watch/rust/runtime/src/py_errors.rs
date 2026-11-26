@@ -7,20 +7,37 @@
 
 use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::{Link, PyException};
+use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 
 /// An exception of `module` raised with only a message: `args == (message,)`, no captured attributes.
 pub fn with_message(class: &'static str, module: &'static str, message: &str) -> PyException {
+    message_exception(class, module, PyStr::new(message))
+}
+
+fn message_exception(class: &'static str, module: &'static str, message: PyStr) -> PyException {
     PyException {
         class,
         module,
-        message: PyStr::new(message),
-        args: vec![ErrorValue::Plain(PyValue::str(message))],
+        message: message.clone(),
+        args: vec![ErrorValue::Plain(PyValue::Str(message))],
         attributes: Vec::new(),
         http_headers: None,
         link: None,
     }
+}
+
+pub(crate) fn builtin_failure(failure: Failure) -> PyException {
+    message_exception(failure.class, "builtins", failure.message)
+}
+
+/// The requirements and classifier wires historically project binding messages through UTF-8.
+pub(crate) fn utf8_binding_error(failure: Failure) -> PyException {
+    builtin(
+        failure.class,
+        &failure.message.to_utf8().unwrap_or_default(),
+    )
 }
 
 /// A builtin exception raised with only a message.

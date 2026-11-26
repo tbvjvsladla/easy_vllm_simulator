@@ -219,6 +219,71 @@ fn key_error(k: &str) -> Err {
     Err::Crash(format!("KeyError: '{k}'"))
 }
 
+struct RuntimeCandidate {
+    label: &'static str,
+    with_compat: bool,
+    ld_library_path: String,
+    env: Env,
+    ldd_ok: bool,
+    ldd_files: usize,
+    ldd_not_found: Vec<(String, Vec<String>)>,
+    import_ok: bool,
+    import_rc: i64,
+    import_probe: Option<J>,
+    imported_from_venv: bool,
+    import_stderr_tail: String,
+}
+
+impl RuntimeCandidate {
+    fn passed(&self) -> bool {
+        self.ldd_ok && self.import_ok
+    }
+
+    fn env_record(&self) -> J {
+        J::Obj(
+            self.env
+                .iter()
+                .map(|(key, value)| (key.clone(), J::s(value)))
+                .collect(),
+        )
+    }
+
+    fn record(&self) -> J {
+        obj(vec![
+            ("label", J::s(self.label)),
+            ("with_compat", jb(self.with_compat)),
+            ("ld_library_path", J::s(&self.ld_library_path)),
+            ("env", self.env_record()),
+            (
+                "ldd",
+                obj(vec![
+                    ("result", pass(self.ldd_ok)),
+                    ("files", J::Int(self.ldd_files as i64)),
+                    (
+                        "not_found",
+                        J::Obj(
+                            self.ldd_not_found
+                                .iter()
+                                .map(|(file, libs)| (file.clone(), J::strs(libs)))
+                                .collect(),
+                        ),
+                    ),
+                ]),
+            ),
+            (
+                "import_cuda",
+                obj(vec![
+                    ("result", pass(self.import_ok)),
+                    ("rc", J::Int(self.import_rc)),
+                    ("probe", self.import_probe.clone().unwrap_or(J::Null)),
+                    ("imported_from_venv", jb(self.imported_from_venv)),
+                    ("stderr_tail", J::s(&self.import_stderr_tail)),
+                ]),
+            ),
+        ])
+    }
+}
+
 pub fn verify(whdir: &Path, venv: &Path, generated_utc: &str, diagnostic: bool, accept_path: Option<&Path>) -> Result<J, Err> {
     let closure = loads(&std::fs::read(whdir.join("closure.json"))?).map_err(|_| Err::Crash("json.decoder.JSONDecodeError: closure.json".into()))?;
     let mut declared: Vec<String> = Vec::new();
@@ -227,9 +292,9 @@ pub fn verify(whdir: &Path, venv: &Path, generated_utc: &str, diagnostic: bool, 
         let (_, meta) = load_accept_file(ap)?;
         let doc = loads(&std::fs::read(ap)?).map_err(|_| Err::Crash("JSONDecodeError".into()))?;
         let cid = closure.get("image").filter(|x| x.truthy()).and_then(|i| i.get("id")).and_then(|x| x.str()).map(String::from);
-        let ids = if meta.image_ids.is_empty() { vec![meta.image_id.clone()] } else { meta.image_ids.clone() };
+        let ids = meta.approved_image_ids();
         if !cid.as_ref().map_or(false, |c| ids.contains(c)) {
-            return wh(format!("승인 파일 이미지 {} ∌ closure 이미지 {}", py_list_repr(&ids), cid.unwrap_or_else(|| "None".into())));
+            return wh(format!("승인 파일 이미지 {} ∌ closure 이미지 {}", py_list_repr(ids), cid.unwrap_or_else(|| "None".into())));
         }
         declared = doc.get("image_inherent_conflicts").map(|a| a.arr()).unwrap_or(&[]).iter().map(|e| e.get("pip_check_line").and_then(|x| x.str()).unwrap_or("").trim().to_string()).collect();
         ameta = Some(meta);
@@ -406,7 +471,7 @@ pub fn verify(whdir: &Path, venv: &Path, generated_utc: &str, diagnostic: bool, 
         sofiles.sort();
     }
     let cuda_tree = rt.get("cuda_tree").ok_or_else(|| key_error("cuda_tree"))?;
-    let mut cands: Vec<J> = Vec::new();
+    let mut candidates = Vec::new();
     for (label, wc) in [("compat-first(이미지 env 순서)", true), ("host-driver(compat 제외)", false)] {
         if wc && !cuda_tree.get("compat_dir").map_or(false, |x| x.truthy()) {
             continue;
@@ -454,45 +519,41 @@ pub fn verify(whdir: &Path, venv: &Path, generated_utc: &str, diagnostic: bool, 
         });
         let cuda_av = probe.as_ref().and_then(|p| p.get("cuda_available")).map_or(false, |x| x.truthy());
         let imp_ok = ir.rc == 0 && probe.as_ref().map_or(false, |p| probe_truthy(p)) && cuda_av && in_venv;
-        let not_found: Vec<(String, J)> = ldd.iter().filter(|(_, rc, nf)| !nf.is_empty() || *rc != 0).map(|(f, _, nf)| (f.clone(), J::strs(nf))).collect();
-        cands.push(obj(vec![
-            ("label", J::s(label)),
-            ("with_compat", jb(wc)),
-            ("ld_library_path", J::s(&ld)),
-            ("env", J::Obj(extra.iter().map(|(k, v)| (k.clone(), J::s(v))).collect())),
-            (
-                "ldd",
-                obj(vec![("result", pass(ldd_ok)), ("files", J::Int(ldd.len() as i64)), ("not_found", J::Obj(not_found))]),
-            ),
-            (
-                "import_cuda",
-                obj(vec![
-                    ("result", pass(imp_ok)),
-                    ("rc", J::Int(ir.rc)),
-                    ("probe", probe.clone().unwrap_or(J::Null)),
-                    ("imported_from_venv", jb(in_venv)),
-                    ("stderr_tail", J::s(&tail(&ir.stderr, 2500)))
-                ]),
-            ),
-        ]));
+        let ldd_files = ldd.len();
+        let not_found = ldd.into_iter()
+            .filter(|(_, rc, missing)| !missing.is_empty() || *rc != 0)
+            .map(|(file, _, missing)| (file, missing))
+            .collect();
+        candidates.push(RuntimeCandidate {
+            label,
+            with_compat: wc,
+            ld_library_path: ld,
+            env: extra,
+            ldd_ok,
+            ldd_files,
+            ldd_not_found: not_found,
+            import_ok: imp_ok,
+            import_rc: ir.rc,
+            import_probe: probe,
+            imported_from_venv: in_venv,
+            import_stderr_tail: tail(&ir.stderr, 2500),
+        });
     }
-    let both = |c: &J| c.get("ldd").and_then(|x| x.get("result")).and_then(|x| x.str()) == Some("PASS") && c.get("import_cuda").and_then(|x| x.get("result")).and_then(|x| x.str()) == Some("PASS");
-    let sel: Option<J> = cands.iter().find(|c| both(c)).cloned();
-    let pick = sel.clone().or_else(|| cands.first().cloned());
-    let ldd_result = pick.as_ref().and_then(|c| c.get("ldd")).and_then(|x| x.get("result")).cloned().unwrap_or_else(|| J::s("FAIL"));
-    let pick_label = pick.as_ref().and_then(|c| c.get("label")).cloned().unwrap_or(J::Null);
-    gate!("runtime_candidates", J::Arr(cands.clone()));
-    gate!("ldd", obj(vec![("result", ldd_result), ("for", pick_label)]));
-    gate!("import_cuda", obj(vec![("result", pass(sel.is_some())), ("for", sel.as_ref().and_then(|c| c.get("label")).cloned().unwrap_or(J::Null))]));
-    set(&mut res, "selected", sel.as_ref().and_then(|c| c.get("label")).cloned().unwrap_or(J::Null));
-    set(&mut res, "ld_library_path", sel.as_ref().and_then(|c| c.get("ld_library_path")).cloned().unwrap_or(J::Null));
-    set(&mut res, "env", sel.as_ref().and_then(|c| c.get("env")).cloned().unwrap_or(J::Null));
+    let selected = candidates.iter().find(|candidate| candidate.passed());
+    let observed = selected.or_else(|| candidates.first());
+    let label = |candidate: Option<&RuntimeCandidate>| candidate.map_or(J::Null, |c| J::s(c.label));
+    gate!("runtime_candidates", J::Arr(candidates.iter().map(RuntimeCandidate::record).collect()));
+    gate!("ldd", obj(vec![("result", pass(observed.is_some_and(|c| c.ldd_ok))), ("for", label(observed))]));
+    gate!("import_cuda", obj(vec![("result", pass(selected.is_some())), ("for", label(selected))]));
+    set(&mut res, "selected", label(selected));
+    set(&mut res, "ld_library_path", selected.map_or(J::Null, |c| J::s(&c.ld_library_path)));
+    set(&mut res, "env", selected.map_or(J::Null, RuntimeCandidate::env_record));
     let base_gates: Vec<&str> = if parity { vec!["venv_create", "pip_install", "installed_set", "pip_check"] } else { vec!["venv_create", "pip_install", "pip_check"] };
     let base_ok = base_gates.iter().all(|g| result_of(res.get("gates").unwrap(), g).as_deref() == Some("PASS"));
     let mut vg: Vec<&str> = base_gates.clone();
     vg.extend(["ldd", "import_cuda"]);
     set(&mut res, "verdict_gates", J::strs(&vg));
-    set(&mut res, "verdict", pass(base_ok && sel.is_some() && status_pass));
+    set(&mut res, "verdict", pass(base_ok && selected.is_some() && status_pass));
     set(&mut res, "sizes", obj(vec![("venv_bytes", J::Int(du(venv))), ("wheelhouse_dir_bytes_total", J::Int(du(whdir)))]));
     Ok(res)
 }
@@ -523,5 +584,5 @@ pub fn run_verify(a: &VerifyArgs) -> Result<i32, Err> {
     let target = a.out_json.as_ref().map(PathBuf::from).unwrap_or_else(|| wd.join("verify.json"));
     std::fs::write(target, format!("{txt}\n"))?;
     println!("{txt}");
-    Ok(if res.get("verdict").and_then(|v| v.str()) == Some("PASS") { 0 } else { 3 })
+    Ok(if res.get("verdict").and_then(|v| v.str()) == Some("PASS") { 0 } else { 1 })
 }

@@ -15,16 +15,17 @@ use crate::host::Sink;
 use crate::http_direct::FetchFailure;
 use crate::main_cmd::{argument_error, basename, intern, split_usage};
 use crate::pyhash::HashSecret;
-use crate::requirement::projection::{project_requirement, AcceptedRequirement, Projection};
+use crate::requirement::projection::{project_text, AcceptedRequirement, Projection};
+use crate::resolver_json::Report;
 use crate::thrown::{Done, Thrown};
 use crate::tomllib::{loads, LoadsFailure, Table, TomlValue};
-use crate::torch_pin::{norm_prefix, pick_bound, Raised as PinRaised};
+use crate::torch_pin::{bound_text, prefix_text, Raised as PinRaised};
 use crate::torch_traceback::{
     json_default_frames, json_encoder_frames, Site, MAIN_BUILD_SYSTEM_GET, MAIN_REQUIRES_LOOP,
     MODULE_ENTRY,
 };
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{float_repr, PyDict, PyValue};
+use agent_runtime_support::pyvalue::float_repr;
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
 };
@@ -271,7 +272,7 @@ fn refusal(boundary: &'static str, detail: impl Into<String>) -> Stop {
 fn fetch_pyproject(
     world: &mut TorchWorld<'_>,
     version: &PyStr,
-) -> Flow<Result<(TomlValue, PyStr), LastError>> {
+) -> Flow<Result<(Table, PyStr), LastError>> {
     let mut last = None;
     for template in REFS {
         let url = candidate_url(template, version);
@@ -283,7 +284,7 @@ fn fetch_pyproject(
             Ok(text) => {
                 let points: Vec<u32> = text.chars().map(u32::from).collect();
                 match loads(&points) {
-                    Ok(data) => return Ok(Ok((TomlValue::Table(data), url))),
+                    Ok(table) => return Ok(Ok((table, url))),
                     Err(LoadsFailure::Raised(raised)) => {
                         last = Some(failed(PyStr::new(&raised.message), &url));
                     }
@@ -338,12 +339,10 @@ fn key(name: &str) -> Vec<u32> {
 }
 
 /// `data.get("build-system", {}).get("requires", [])`: unprotected, so a `build-system` that is not a table is the original's `AttributeError`.
-fn requires_of(world: &mut TorchWorld<'_>, data: &TomlValue) -> Flow<TomlValue> {
-    let TomlValue::Table(table) = data else {
-        unreachable!("tomllib.loads returns a dict")
+fn requires_of<'a>(world: &mut TorchWorld<'_>, table: &'a Table) -> Flow<Option<&'a TomlValue>> {
+    let Some(build_system) = table.get(&key("build-system")) else {
+        return Ok(None);
     };
-    let empty = TomlValue::Table(Table::new());
-    let build_system = table.get(&key("build-system")).unwrap_or(&empty);
     let TomlValue::Table(build_system) = build_system else {
         return Err(uncaught(
             world,
@@ -355,21 +354,29 @@ fn requires_of(world: &mut TorchWorld<'_>, data: &TomlValue) -> Flow<TomlValue> 
             ),
         ));
     };
-    Ok(build_system
-        .get(&key("requires"))
-        .cloned()
-        .unwrap_or(TomlValue::Array(Vec::new())))
+    Ok(build_system.get(&key("requires")))
 }
 
 /// `for r in requires`: a list yields its items, a table its keys, a string its characters; anything else is the original's `TypeError`.
-fn iterate(world: &mut TorchWorld<'_>, requires: &TomlValue) -> Flow<Vec<TomlValue>> {
+fn first_torch_requirement(
+    world: &mut TorchWorld<'_>,
+    requires: &TomlValue,
+) -> Flow<Option<AcceptedRequirement>> {
     match requires {
-        TomlValue::Array(items) => Ok(items.clone()),
-        TomlValue::Table(table) => Ok(table
-            .iter()
-            .map(|(name, _)| TomlValue::Str(name.clone()))
-            .collect()),
-        TomlValue::Str(points) => Ok(points.iter().map(|ch| TomlValue::Str(vec![*ch])).collect()),
+        TomlValue::Array(items) => first_text_requirement(
+            world,
+            items.iter().filter_map(|item| match item {
+                TomlValue::Str(points) => Some(points.as_slice()),
+                // The original skips the silent TypeError for non-text values.
+                _ => None,
+            }),
+        ),
+        TomlValue::Table(table) => {
+            first_text_requirement(world, table.iter().map(|(name, _)| name.as_slice()))
+        }
+        TomlValue::Str(points) => {
+            first_text_requirement(world, points.iter().map(std::slice::from_ref))
+        }
         other => Err(uncaught(
             world,
             &[MAIN_REQUIRES_LOOP, MODULE_ENTRY],
@@ -380,17 +387,12 @@ fn iterate(world: &mut TorchWorld<'_>, requires: &TomlValue) -> Flow<Vec<TomlVal
 }
 
 /// The first accepted requirement named `torch` (compared lower-cased); a rejected one is skipped after its warnings were written.
-fn first_torch_requirement(
+fn first_text_requirement<'a>(
     world: &mut TorchWorld<'_>,
-    items: &[TomlValue],
+    items: impl Iterator<Item = &'a [u32]>,
 ) -> Flow<Option<AcceptedRequirement>> {
-    for item in items {
-        // a value that is not a str makes the constructor raise `TypeError`, an `Exception` the original skips
-        let argument = match item {
-            TomlValue::Str(points) => PyValue::Str(PyStr::from_code_points(points.clone())),
-            _ => PyValue::None,
-        };
-        let observation = project_requirement(&argument, world.secret)
+    for points in items {
+        let observation = project_text(points, world.secret)
             .map_err(|domain| refusal("requirement", domain.detail()))?;
         if !observation.stderr.is_empty() {
             world.host.err(&PyStr::new(&observation.stderr))?;
@@ -525,40 +527,6 @@ fn no_torch_report(world: &mut TorchWorld<'_>, requires: &TomlValue) -> Flow<PyS
     }
 }
 
-/// The output object, in the original's key order, written with `indent=2`.
-enum Json {
-    Null,
-    Text(PyStr),
-    Object(Vec<(&'static str, Json)>),
-}
-
-impl Json {
-    fn optional(text: Option<PyStr>) -> Json {
-        text.map_or(Json::Null, Json::Text)
-    }
-
-    fn write(&self, depth: usize, out: &mut PyStr) {
-        match self {
-            Json::Null => out.push_str("null"),
-            Json::Text(text) => json_string(text, out),
-            Json::Object(fields) => {
-                out.push_str("{");
-                let inner = "  ".repeat(depth + 1);
-                for (position, (name, value)) in fields.iter().enumerate() {
-                    out.push_str(if position == 0 { "\n" } else { ",\n" });
-                    out.push_str(&inner);
-                    json_string(&PyStr::new(name), out);
-                    out.push_str(": ");
-                    value.write(depth + 1, out);
-                }
-                out.push_str("\n");
-                out.push_str(&"  ".repeat(depth));
-                out.push_str("}");
-            }
-        }
-    }
-}
-
 fn thrown_from_pin(raised: PinRaised) -> Stop {
     let row = raised
         .rows
@@ -571,30 +539,8 @@ fn thrown_from_pin(raised: PinRaised) -> Stop {
     Stop::Uncaught(Thrown::plain(error))
 }
 
-fn text_of(value: PyValue) -> Option<PyStr> {
-    match value {
-        PyValue::Str(text) => Some(text),
-        _ => None,
-    }
-}
-
-/// The version list of `pick_bound` as the original passes it.
-fn bound(versions: &[PyStr], newest: bool) -> Flow<Option<PyStr>> {
-    let mut keywords = PyDict::new();
-    keywords.set("newest", PyValue::Bool(newest));
-    let list = PyValue::List(versions.iter().cloned().map(PyValue::Str).collect());
-    pick_bound(&[list], &keywords)
-        .map(|returned| text_of(returned.value))
-        .map_err(thrown_from_pin)
-}
-
 /// `torch_prefix`/`range_bounds` and the rest of the output for the chosen requirement.
-fn output_of(
-    world: &mut TorchWorld<'_>,
-    version: &PyStr,
-    used_url: PyStr,
-    requirement: &AcceptedRequirement,
-) -> Flow<Json> {
+fn output_of(version: &PyStr, used_url: PyStr, requirement: &AcceptedRequirement) -> Flow<Report> {
     let mut pin: Option<&PyStr> = None;
     for (operator, specifier_version) in &requirement.specifiers {
         if operator.to_utf8().as_deref() == Some("==")
@@ -603,22 +549,20 @@ fn output_of(
             pin = Some(specifier_version);
         }
     }
-    let _ = world;
     // `norm_prefix(pin) if pin else None`: an empty pin is falsy but not `None`
     let prefix = match pin.filter(|pin| !pin.is_empty()) {
-        Some(pin) => {
-            let returned = norm_prefix(&[PyValue::Str(pin.clone())], &PyDict::new())
-                .map_err(thrown_from_pin)?;
-            text_of(returned.value)
-        }
+        Some(pin) => Some(prefix_text(pin).map_err(thrown_from_pin)?),
         None => None,
     };
     let mut fields = vec![
-        ("vllm_version", Json::Text(version.clone())),
-        ("torch_spec", Json::Text(requirement.specifier_text.clone())),
-        ("torch_pin", Json::optional(pin.cloned())),
-        ("torch_prefix", Json::optional(prefix)),
-        ("source_url", Json::Text(used_url)),
+        ("vllm_version", Report::Text(version.clone())),
+        (
+            "torch_spec",
+            Report::Text(requirement.specifier_text.clone()),
+        ),
+        ("torch_pin", Report::optional(pin.cloned())),
+        ("torch_prefix", Report::optional(prefix)),
+        ("source_url", Report::Text(used_url)),
     ];
     if pin.is_none() {
         let versions_with = |operators: &[&str]| -> Vec<PyStr> {
@@ -637,25 +581,25 @@ fn output_of(
         let uppers = versions_with(&["<=", "<"]);
         fields.push((
             "torch_specifier",
-            Json::Text(requirement.specifier_text.clone()),
+            Report::Text(requirement.specifier_text.clone()),
         ));
-        let lower = bound(&lowers, true)?;
-        let upper = bound(&uppers, false)?;
+        let lower = bound_text(&lowers, true).map_err(thrown_from_pin)?;
+        let upper = bound_text(&uppers, false).map_err(thrown_from_pin)?;
         fields.push((
             "range_bounds",
-            Json::Object(vec![
-                ("lower", Json::optional(lower)),
-                ("upper", Json::optional(upper)),
+            Report::Object(vec![
+                ("lower", Report::optional(lower.cloned())),
+                ("upper", Report::optional(upper.cloned())),
             ]),
         ));
         fields.push((
             "warning",
-            Json::Text(PyStr::new(
+            Report::Text(PyStr::new(
                 "범위 스펙 감지 — 정확 핀 부재. 하한/상한을 NGC 매칭 후보로 제시(범위 교차), null 전파 아님",
             )),
         ));
     }
-    Ok(Json::Object(fields))
+    Ok(Report::Object(fields))
 }
 
 /// `main()` over `sys.argv`.
@@ -668,16 +612,17 @@ pub fn main(world: &mut TorchWorld<'_>) -> Flow<()> {
             return Err(Stop::Exit(2));
         }
     };
-    let requires = requires_of(world, &data)?;
-    let items = iterate(world, &requires)?;
-    let Some(requirement) = first_torch_requirement(world, &items)? else {
-        let report = no_torch_report(world, &requires)?;
+    let empty = TomlValue::Array(Vec::new());
+    let requires = requires_of(world, &data)?.unwrap_or(&empty);
+    let Some(requirement) = first_torch_requirement(world, requires)? else {
+        let report = no_torch_report(world, requires)?;
         print_error(world, &report)?;
         return Err(Stop::Exit(3));
     };
-    let output = output_of(world, &version, used_url, &requirement)?;
-    let mut text = PyStr::default();
-    output.write(0, &mut text);
+    let output = output_of(&version, used_url, &requirement)?;
+    let text = output
+        .pretty()
+        .expect("the fixed Torch report has only text, null and shallow objects");
     print(world, &text)?;
     Ok(())
 }

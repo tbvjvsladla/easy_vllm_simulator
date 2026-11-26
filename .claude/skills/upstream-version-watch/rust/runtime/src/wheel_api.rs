@@ -16,7 +16,7 @@
 //! list of an `HTTPError`. `frames` is always empty: interpreter stack frames inside the original's collector are auxiliary, not business values.
 
 use crate::dto::{dict_of, encode};
-use crate::dto_decode::{decode_args, decode_kwargs};
+use crate::dto_decode::decode_optional_call;
 use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::{Link, PyException};
 use crate::ngc_cli::machine_name;
@@ -282,18 +282,6 @@ fn system_exit(code: i32) -> PyException {
         message: PyStr::new(&code.to_string()),
         args: vec![PyValue::int(code).into()],
         attributes: vec![("code", PyValue::int(code).into())],
-        http_headers: None,
-        link: None,
-    }
-}
-
-fn binding_error(failure: Failure) -> PyException {
-    PyException {
-        class: failure.class,
-        module: "builtins",
-        message: failure.message.clone(),
-        args: vec![PyValue::Str(failure.message).into()],
-        attributes: Vec::new(),
         http_headers: None,
         link: None,
     }
@@ -572,16 +560,8 @@ fn parse_line(line: &PyStr) -> Result<Request, PyValue> {
             ),
         ));
     }
-    let args = match members.get("args_dto") {
-        None => Vec::new(),
-        Some(dto) => decode_args(dto)
-            .map_err(|problem| request_error(id.clone(), &format!("args_dto: {problem}")))?,
-    };
-    let kwargs = match members.get("kwargs_dto") {
-        None => PyDict::new(),
-        Some(dto) => decode_kwargs(dto)
-            .map_err(|problem| request_error(id.clone(), &format!("kwargs_dto: {problem}")))?,
-    };
+    let (args, kwargs) =
+        decode_optional_call(&members).map_err(|problem| request_error(id.clone(), &problem))?;
     Ok(Request {
         id,
         members,
@@ -616,7 +596,7 @@ pub fn answer_with(line: &PyStr, columns: Option<&str>, fetch: ReleaseFetcher<'_
     let (ended, streams) = match signature.bind(&request.args, &request.kwargs) {
         Err(failure) => (
             Ended::Exception {
-                error: Box::new(binding_error(failure)),
+                error: Box::new(crate::py_errors::builtin_failure(failure)),
                 from_none: false,
             },
             Streams {
@@ -662,18 +642,7 @@ pub fn evaluate_with(
     columns: Option<&str>,
     fetch: ReleaseFetcher<'_>,
 ) -> Result<Vec<u8>, Failure> {
-    let text = PyStr::from_surrogateescape(input);
-    let newline = u32::from('\n');
-    let mut out = Vec::new();
-    for piece in text.code_points().split(|&point| point == newline) {
-        let line = PyStr::from_code_points(piece.to_vec());
-        if line.strip().is_empty() {
-            continue;
-        }
-        out.extend_from_slice(crate::api::render(&answer_with(&line, columns, fetch))?.as_bytes());
-        out.push(b'\n');
-    }
-    Ok(out)
+    crate::http_direct::jsonl::evaluate_lines(input, &|line| answer_with(line, columns, fetch))
 }
 
 #[cfg(test)]

@@ -28,12 +28,13 @@ use crate::runtime_patch_path::{
 use crate::runtime_patch_traceback::{symlink_loop_report, Action, ResolveCall};
 use crate::thrown::{Ctor, Done, Thrown};
 use crate::torch_main::Refusal;
-use agent_runtime_support::pydyn::equals;
 use agent_runtime_support::pyjson::{decode_file_text, loads_text, LoadError};
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::{json, serde_json::json};
 use recipe_runtime::escalation::Raised;
 use ring::digest::{digest, SHA256};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -240,7 +241,58 @@ fn sha(path: &[u8]) -> Result<String, Failure> {
 /// What `_context` returns that the actions use: the sidecar's lexical path and the record.
 struct Context {
     sidecar: PathBytes,
-    record: PyValue,
+    record: Binding,
+}
+
+struct Binding {
+    canonical_resolution_sha256: String,
+    model_inputs_sha256: BTreeMap<String, String>,
+    model_stem: String,
+    patch_sha256: String,
+    topology: String,
+}
+
+impl Binding {
+    fn sidecar_bytes(&self) -> Vec<u8> {
+        let record = json!({
+            "canonical_resolution_sha256": self.canonical_resolution_sha256,
+            "model_inputs_sha256": self.model_inputs_sha256,
+            "model_stem": self.model_stem,
+            "patch_sha256": self.patch_sha256,
+            "schema_version": SCHEMA_VERSION,
+            "topology": self.topology,
+        });
+        let mut bytes = json::pretty(&record).into_bytes();
+        bytes.push(b'\n');
+        bytes
+    }
+
+    fn matches_sidecar(&self, value: &PyValue) -> bool {
+        let PyValue::Dict(record) = value else {
+            return false;
+        };
+        let text_matches = |field, expected: &str| matches!(record.get(field), Some(PyValue::Str(text)) if text.equals(expected));
+        let inputs_match = matches!(
+            record.get("model_inputs_sha256"),
+            Some(PyValue::Dict(inputs)) if inputs.len() == self.model_inputs_sha256.len()
+                && self.model_inputs_sha256.iter().all(|(key, expected)| {
+                    matches!(inputs.get(key), Some(PyValue::Str(text)) if text.equals(expected))
+                })
+        );
+        // Historical sidecars compare schema_version using Python numeric equality.
+        record.len() == 6
+            && text_matches(
+                "canonical_resolution_sha256",
+                &self.canonical_resolution_sha256,
+            )
+            && inputs_match
+            && text_matches("model_stem", &self.model_stem)
+            && text_matches("patch_sha256", &self.patch_sha256)
+            && record
+                .get("schema_version")
+                .is_some_and(|v| v.equals_int(&SCHEMA_VERSION.into()))
+            && text_matches("topology", &self.topology)
+    }
 }
 
 fn model_input_name(stem: &[u8], suffix: &str) -> PathBytes {
@@ -279,15 +331,15 @@ fn context(arguments: &Arguments) -> Result<Context, Failure> {
         return Err(caught("invalid model stem"));
     }
     let env_dir = path_text(&bytes_of(&arguments.env_dir)?);
-    let mut inputs: Vec<(String, String)> = Vec::new();
+    let mut inputs = BTreeMap::new();
     for suffix in [".sh", ".yaml"] {
         let file = model_input_name(stem, suffix);
         let candidate = child_text(&config_dir, &file);
         if is_file(&candidate)? {
-            inputs.push((
+            inputs.insert(
                 String::from_utf8_lossy(&file).into_owned(),
                 sha(&candidate)?,
-            ));
+            );
         }
     }
     if inputs.is_empty() {
@@ -298,10 +350,10 @@ fn context(arguments: &Arguments) -> Result<Context, Failure> {
     let env_name = [b".env.".as_slice(), stem].concat();
     let env = child_text(&env_dir, &env_name);
     if is_file(&env)? {
-        inputs.push((
+        inputs.insert(
             format!("envs/{}", String::from_utf8_lossy(&env_name)),
             sha(&env)?,
-        ));
+        );
     }
     let resolution = path_text(&bytes_of(&arguments.resolution)?);
     if !is_file(&resolution)? {
@@ -317,27 +369,20 @@ fn context(arguments: &Arguments) -> Result<Context, Failure> {
         &config_dir,
         &model_input_name(stem, "_patch.provenance.json"),
     );
-    let patch_sha = sha(&patch)?;
-    let resolution_sha = sha(&resolution)?;
-    inputs.sort();
-    let mut bound = PyDict::new();
-    for (key, hash) in &inputs {
-        bound.set(key, PyValue::str(hash));
-    }
-    // keys in sorted order: `json.dump(..., sort_keys=True)`
-    let mut record = PyDict::new();
-    record.set("canonical_resolution_sha256", PyValue::str(&resolution_sha));
-    record.set("model_inputs_sha256", PyValue::Dict(bound));
-    record.set(
-        "model_stem",
-        PyValue::Str(PyStr::from_surrogateescape(stem)),
-    );
-    record.set("patch_sha256", PyValue::str(&patch_sha));
-    record.set("schema_version", PyValue::int(SCHEMA_VERSION));
-    record.set("topology", PyValue::Str(arguments.topology.clone()));
+    let patch_sha256 = sha(&patch)?;
+    let canonical_resolution_sha256 = sha(&resolution)?;
     Ok(Context {
         sidecar,
-        record: PyValue::Dict(record),
+        record: Binding {
+            canonical_resolution_sha256,
+            model_inputs_sha256: inputs,
+            model_stem: String::from_utf8_lossy(stem).into_owned(),
+            patch_sha256,
+            topology: arguments
+                .topology
+                .to_utf8()
+                .expect("checked topology choice"),
+        },
     })
 }
 
@@ -403,20 +448,6 @@ fn make_temporary(prefix: &[u8], directory: &[u8]) -> Result<(std::fs::File, Pat
     })
 }
 
-/// The sidecar text: `json.dump(record, fh, ensure_ascii=False, sort_keys=True, indent=2)` and a newline.
-fn sidecar_bytes(record: &PyValue) -> Result<Vec<u8>, Failure> {
-    let mut text = record
-        .dumps_pretty()
-        .map_err(|_| refusal("json_dump", "the record could not be rendered"))?;
-    text.push_str("\n");
-    text.to_surrogateescape_bytes().map_err(|_| {
-        refusal(
-            "json_dump",
-            "the record holds a surrogate that is not an escaped byte",
-        )
-    })
-}
-
 fn write_and_replace(
     temporary: std::fs::File,
     tmp: &[u8],
@@ -442,8 +473,7 @@ fn stamp(world: &mut World<'_>, arguments: &Arguments) -> Result<(), Failure> {
         &[name_of(&sidecar).as_slice(), b"."].concat(),
         &parent_text(&sidecar),
     )?;
-    let written = sidecar_bytes(&record)
-        .and_then(|bytes| write_and_replace(temporary, &tmp, &sidecar, &bytes));
+    let written = write_and_replace(temporary, &tmp, &sidecar, &record.sidecar_bytes());
     // `finally: if os.path.exists(tmp): os.unlink(tmp)`; its own failure replaces the pending one
     if exists(&tmp) {
         std::fs::remove_file(std::ffi::OsStr::from_bytes(&tmp))
@@ -463,7 +493,7 @@ fn verify(world: &mut World<'_>, arguments: &Arguments) -> Result<(), Failure> {
         return Err(Failure::Caught(message));
     }
     let actual = parse_resolution(&sidecar)?;
-    if !equals(&actual, &record) {
+    if !record.matches_sidecar(&actual) {
         return Err(caught(
             "runtime patch provenance is stale or does not bind current topology/model inputs",
         ));

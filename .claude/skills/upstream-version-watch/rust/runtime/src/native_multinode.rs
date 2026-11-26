@@ -8,8 +8,10 @@
 //! `native_wheelhouse` (main: its launcher · sub: the main node's ELF put on the run root) — no `native_wheelhouse.py` on either node.
 
 use crate::gate_cli::{self, Values};
+use crate::shell_json::{Field, ShellJson};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Map, Value};
 use recipe_runtime::cliparse::{Kind, Opt, Spec};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
@@ -23,12 +25,13 @@ pub mod pii;
 pub mod up;
 mod self_test;
 mod remote;
+mod state;
 /// The `native_remote` executable (the fixed runner the `Ssh` runner executes on the Sub).
 pub use remote::main as remote_main;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
-pub const EXIT_FAIL: i32 = 3;
+pub const EXIT_FAIL: i32 = 1;
 pub const EXIT_UNKNOWN: i32 = 4;
 pub const MARKER: &str = ".native-multinode-owned.json";
 pub const CREATED_BY: &str = "native_multinode_serve.py/v1";
@@ -51,7 +54,7 @@ pub const WHEEL_ELF_REL: &str = ".claude/skills/upstream-version-watch/rust/runt
 pub const SUB_WHEEL_TOOL: &str = "tools/native_wheelhouse";
 const RAY_SESSION_SOCKET_TAIL: &str = "/session_2026-09-23_12-30-45_123456_1234567/sockets/plasma_store";
 
-/// `ServeError` (status 3) and its subclass `UnknownState` (status 4).
+/// `ServeError` (status 1) and its subclass `UnknownState` (status 4).
 #[derive(Debug, Clone)]
 pub enum Err {
     Serve(String),
@@ -190,10 +193,9 @@ fn list_items(v: Option<&PyValue>) -> Vec<&PyValue> {
         _ => Vec::new(),
     }
 }
-fn load_yaml(path: &Path) -> R<PyValue> {
+fn load_yaml(path: &Path) -> R<Value> {
     let bytes = std::fs::read(path).map_err(|e| Err::Serve(format!("{}: {e}", path.display())))?;
     agent_runtime_support::yaml::from_slice(&bytes)
-        .map(|value| PyValue::from(&value))
         .map_err(|_| Err::Serve(format!("yaml 해석 실패: {}", path.display())))
 }
 pub fn utc(t: f64) -> String {
@@ -276,8 +278,7 @@ pub fn validate_remote_root(root: &str, run_id: &str) -> R<String> {
     Ok(root.to_string())
 }
 pub fn marker_bytes(run_id: &str) -> Vec<u8> {
-    let d = dict(vec![("run_id", vs(run_id)), ("created_by", vs(CREATED_BY))]);
-    (dumps_tight(&d) + "\n").into_bytes()
+    remote::marker(run_id, CREATED_BY)
 }
 fn ismount(p: &Path) -> bool {
     let (Ok(a), Ok(b)) = (std::fs::symlink_metadata(p), std::fs::symlink_metadata(p.join(".."))) else { return false };
@@ -356,7 +357,10 @@ pub struct ProcRow {
 }
 impl ProcRow {
     fn value(&self) -> PyValue {
-        dict(vec![("pid", vi(self.pid)), ("ppid", vi(self.ppid)), ("pgid", vi(self.pgid)), ("starttime", vs(&self.starttime)), ("argv", vs(&self.argv))])
+        self.frame().into()
+    }
+    fn frame(&self) -> Value {
+        json!({"pid": self.pid, "ppid": self.ppid, "pgid": self.pgid, "starttime": self.starttime, "argv": self.argv})
     }
 }
 fn stat_tail(pid: &str) -> Option<Vec<String>> {
@@ -550,20 +554,33 @@ pub struct Identity {
 }
 impl Identity {
     pub fn row(&self) -> PyValue {
-        dict(vec![
-            ("node", vs(&self.node)),
-            ("role", vs(&self.role)),
-            ("pid", vi(self.pid)),
-            ("pgid", vi(self.pgid)),
-            ("starttime", vs(&self.starttime)),
-            ("log_rel", vs(&self.log_rel)),
-        ])
+        self.frame().into()
     }
-    fn from_row(row: &PyValue) -> R<Identity> {
-        let g = |k: &str| dget(row, k);
-        match (as_str(g("node")), as_str(g("role")), as_i64(g("pid")), as_i64(g("pgid")), g("starttime"), as_str(g("log_rel"))) {
+    fn frame(&self) -> Value {
+        json!({
+            "node": self.node, "role": self.role, "pid": self.pid, "pgid": self.pgid,
+            "starttime": self.starttime, "log_rel": self.log_rel,
+        })
+    }
+    fn from_frame(row: Field<'_>) -> R<Identity> {
+        let g = |k: &str| remote::member(row, k);
+        match (
+            remote::string(g("node")),
+            remote::string(g("role")),
+            remote::integer(g("pid")),
+            remote::integer(g("pgid")),
+            g("starttime"),
+            remote::string(g("log_rel")),
+        ) {
             (Some(node), Some(role), Some(pid), Some(pgid), Some(st), Some(log_rel)) => {
-                Ok(Identity { node, role, pid, pgid, starttime: py_str(Some(st)), log_rel })
+                Ok(Identity {
+                    node,
+                    role,
+                    pid,
+                    pgid,
+                    starttime: remote::display(Some(st)),
+                    log_rel,
+                })
             }
             _ => serve("state identity row is incomplete"),
         }
@@ -734,36 +751,101 @@ impl Ssh {
         if !sub_work_dir.starts_with('/') {
             return serve("manifest nodes[sub].work_dir 가 절대경로가 아니다");
         }
-        let transport = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host].map(String::from).to_vec();
+        let transport = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host]
+            .map(String::from)
+            .to_vec();
         let remote = format!("{}/{SUB_REMOTE_REL}", sub_work_dir.trim_end_matches('/'));
-        Ok(Ssh { root: root.into(), node: node.into(), transport, remote })
+        Ok(Ssh {
+            root: root.into(),
+            node: node.into(),
+            transport,
+            remote,
+        })
     }
-    fn call(&self, op: &str, bound_s: u64, extra: Vec<(&str, PyValue)>) -> R<PyValue> {
-        const ALLOWED: [&str; 11] = ["init", "put", "run", "start", "stop", "text", "tree", "gpu", "ports", "exists", "remove_owned_tree"];
+    fn call(
+        &self,
+        op: &str,
+        bound_s: u64,
+        extra: impl IntoIterator<Item = (&'static str, Value)>,
+    ) -> R<ShellJson> {
+        const ALLOWED: [&str; 11] = [
+            "init",
+            "put",
+            "run",
+            "start",
+            "stop",
+            "text",
+            "tree",
+            "gpu",
+            "ports",
+            "exists",
+            "remove_owned_tree",
+        ];
         if !ALLOWED.contains(&op) {
-            return serve(format!("sub fixed runner operation outside allowlist: {op}"));
+            return serve(format!(
+                "sub fixed runner operation outside allowlist: {op}"
+            ));
         }
-        let run_id = Path::new(&self.root).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-        let mut items = extra;
-        items.extend([("op", vs(op)), ("root", vs(&self.root)), ("run_id", vs(&run_id)), ("marker", vs(MARKER)), ("created_by", vs(CREATED_BY))]);
-        let payload = b64(dumps_tight(&dict(items)).as_bytes());
+        let run_id = Path::new(&self.root)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        let mut fields: Map<_, _> = extra
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect();
+        for (key, value) in [
+            ("op", op),
+            ("root", &self.root),
+            ("run_id", &run_id),
+            ("marker", MARKER),
+            ("created_by", CREATED_BY),
+        ] {
+            fields.insert(key.to_owned(), Value::from(value));
+        }
+        let payload = remote::request_payload(Value::Object(fields));
         let inner: Vec<String> = vec![self.remote.clone(), "-".into()];
         let mut argv = self.transport.clone();
         argv.push(shlex_join(&inner));
         match run_cmd(&argv, bound_s + 13, Some(&payload)) {
-            Cmd::Timeout => unknown(format!("{}: fixed runner bounded timeout ({op})", self.node)),
-            Cmd::NotFound | Cmd::Other(_) => unknown(format!("{}: fixed runner rejected {op}: transport unavailable", self.node)),
+            Cmd::Timeout => unknown(format!(
+                "{}: fixed runner bounded timeout ({op})",
+                self.node
+            )),
+            Cmd::NotFound | Cmd::Other(_) => unknown(format!(
+                "{}: fixed runner rejected {op}: transport unavailable",
+                self.node
+            )),
             Cmd::Done(rc, out, err) => {
                 if rc != 0 {
-                    return unknown(format!("{}: fixed runner rejected {op}: {}", self.node, tail_chars(err.trim(), 500)));
+                    return unknown(format!(
+                        "{}: fixed runner rejected {op}: {}",
+                        self.node,
+                        tail_chars(err.trim(), 500)
+                    ));
                 }
-                agent_runtime_support::pyjson::loads(&out).map_err(|_| Err::Unknown(format!("{}: fixed runner non-JSON result ({op})", self.node)))
+                remote::read_frame(&out).map_err(|_| {
+                    Err::Unknown(format!(
+                        "{}: fixed runner non-JSON result ({op})",
+                        self.node
+                    ))
+                })
             }
         }
     }
-    fn ok(&self, op: &str, bound: u64, extra: Vec<(&str, PyValue)>, what: &str) -> R<()> {
+    fn ok(
+        &self,
+        op: &str,
+        bound: u64,
+        extra: impl IntoIterator<Item = (&'static str, Value)>,
+        what: &str,
+    ) -> R<()> {
         let r = self.call(op, bound, extra)?;
-        if matches!(dget(&r, "ok"), Some(PyValue::Bool(true))) {
+        if matches!(
+            remote::member(r.root(), "ok"),
+            Some(Field::Native(Value::Bool(true)) | Field::Historical(PyValue::Bool(true)))
+        ) {
             Ok(())
         } else {
             unknown(format!("{}: {what}", self.node))
@@ -778,16 +860,41 @@ impl Runner for Ssh {
         &self.root
     }
     fn init_root(&self, ensure_parent: bool) -> R<()> {
-        self.ok("init", 30, vec![("ensure_parent", PyValue::Bool(ensure_parent))], "init non-pass")
+        self.ok(
+            "init",
+            30,
+            [("ensure_parent", json!(ensure_parent))],
+            "init non-pass",
+        )
     }
     fn put(&self, rel: &str, data: &[u8], mode: u32) -> R<()> {
-        self.ok("put", 60, vec![("rel", vs(rel)), ("data", vs(&b64(data))), ("mode", vi(i64::from(mode)))], "put non-pass")
+        self.ok(
+            "put",
+            60,
+            [
+                ("rel", json!(rel)),
+                ("data", json!(b64(data))),
+                ("mode", json!(mode)),
+            ],
+            "put non-pass",
+        )
     }
     fn run(&self, argv: &[String], timeout: u64, check: bool) -> R<CmdResult> {
         check_argv(argv)?;
-        let r = self.call("run", timeout, vec![("argv", PyValue::List(argv.iter().map(|a| vs(a)).collect())), ("timeout", vi(timeout as i64))])?;
-        let rc = as_i64(dget(&r, "rc")).ok_or_else(|| Err::Unknown(format!("{}: fixed runner non-JSON result (run)", self.node)))? as i32;
-        let res = CmdResult { rc, out: as_str(dget(&r, "out")).unwrap_or_default(), err: as_str(dget(&r, "err")).unwrap_or_default() };
+        let r = self.call(
+            "run",
+            timeout,
+            [("argv", json!(argv)), ("timeout", json!(timeout as i64))],
+        )?;
+        let get = |key| remote::member(r.root(), key);
+        let rc = remote::integer(get("rc")).ok_or_else(|| {
+            Err::Unknown(format!("{}: fixed runner non-JSON result (run)", self.node))
+        })? as i32;
+        let res = CmdResult {
+            rc,
+            out: remote::string(get("out")).unwrap_or_default(),
+            err: remote::string(get("err")).unwrap_or_default(),
+        };
         finish(&self.node, argv, res, check)
     }
     fn start(&self, argv: &[String], log_rel: &str, role: &str) -> R<Identity> {
@@ -795,49 +902,72 @@ impl Runner for Ssh {
         let r = self.call(
             "start",
             30,
-            vec![("argv", PyValue::List(argv.iter().map(|a| vs(a)).collect())), ("log_rel", vs(log_rel)), ("role", vs(role)), ("node", vs(&self.node))],
+            [
+                ("argv", json!(argv)),
+                ("log_rel", json!(log_rel)),
+                ("role", json!(role)),
+                ("node", json!(self.node)),
+            ],
         )?;
-        Identity::from_row(&r)
+        Identity::from_frame(r.root())
     }
     fn stop(&self, i: &Identity, wait: u64, pid_only: bool) -> R<PyValue> {
-        self.call("stop", wait + 15, vec![("identity", i.row()), ("wait", vi(wait as i64)), ("pid_only", PyValue::Bool(pid_only))])
+        self.call(
+            "stop",
+            wait + 15,
+            [
+                ("identity", i.frame()),
+                ("wait", json!(wait as i64)),
+                ("pid_only", json!(pid_only)),
+            ],
+        )
+        .map(ShellJson::into_historical)
     }
     fn text(&self, rel: &str) -> R<String> {
-        let r = self.call("text", 30, vec![("rel", vs(rel))])?;
-        as_str(dget(&r, "text")).ok_or_else(|| Err::Unknown(format!("{}: fixed runner non-JSON result (text)", self.node)))
+        let r = self.call("text", 30, [("rel", json!(rel))])?;
+        remote::string(remote::member(r.root(), "text")).ok_or_else(|| {
+            Err::Unknown(format!(
+                "{}: fixed runner non-JSON result (text)",
+                self.node
+            ))
+        })
     }
     fn tree(&self, pids: &[i64], pgids: &[i64]) -> R<Vec<ProcRow>> {
-        let r = self.call("tree", 30, vec![("pids", PyValue::List(pids.iter().map(|p| vi(*p)).collect())), ("pgids", PyValue::List(pgids.iter().map(|p| vi(*p)).collect()))])?;
-        Ok(list_items(dget(&r, "processes"))
-            .into_iter()
+        let r = self.call("tree", 30, [("pids", json!(pids)), ("pgids", json!(pgids))])?;
+        Ok(remote::items(remote::member(r.root(), "processes"))
             .filter_map(|row| {
+                let get = |key| remote::member(row, key);
                 Some(ProcRow {
-                    pid: as_i64(dget(row, "pid"))?,
-                    ppid: as_i64(dget(row, "ppid"))?,
-                    pgid: as_i64(dget(row, "pgid"))?,
-                    starttime: py_str(dget(row, "starttime")),
-                    argv: as_str(dget(row, "argv")).unwrap_or_default(),
+                    pid: remote::integer(get("pid"))?,
+                    ppid: remote::integer(get("ppid"))?,
+                    pgid: remote::integer(get("pgid"))?,
+                    starttime: remote::display(get("starttime")),
+                    argv: remote::string(get("argv")).unwrap_or_default(),
                 })
             })
             .collect())
     }
     fn gpu(&self) -> R<Vec<String>> {
-        let r = self.call("gpu", 25, vec![])?;
-        Ok(list_items(dget(&r, "processes")).into_iter().filter_map(|v| as_str(Some(v))).collect())
+        let r = self.call("gpu", 25, [])?;
+        Ok(remote::items(remote::member(r.root(), "processes"))
+            .filter_map(|v| remote::string(Some(v)))
+            .collect())
     }
     fn ports(&self) -> R<Vec<i64>> {
-        let r = self.call("ports", 25, vec![])?;
-        Ok(list_items(dget(&r, "ports")).into_iter().filter_map(|v| as_i64(Some(v))).collect())
+        let r = self.call("ports", 25, [])?;
+        Ok(remote::items(remote::member(r.root(), "ports"))
+            .filter_map(|v| remote::integer(Some(v)))
+            .collect())
     }
     fn exists(&self) -> R<bool> {
-        let r = self.call("exists", 20, vec![])?;
-        Ok(truthy(dget(&r, "exists")))
+        let r = self.call("exists", 20, [])?;
+        Ok(remote::member(r.root(), "exists").is_some_and(Field::truthy))
     }
     fn remove_owned_tree(&self, run_id: &str) -> R<()> {
         if Path::new(&self.root).file_name().and_then(|n| n.to_str()) != Some(run_id) {
             return serve("owned-tree basename/run-id mismatch");
         }
-        self.ok("remove_owned_tree", 120, vec![], "owned-tree removal non-pass")
+        self.ok("remove_owned_tree", 120, [], "owned-tree removal non-pass")
     }
 }
 
@@ -859,20 +989,24 @@ pub struct NodeSpec {
 }
 impl NodeSpec {
     pub fn row(&self) -> PyValue {
-        dict(vec![
-            ("name", vs(&self.name)),
-            ("node_id", vs(&self.name)),
-            ("host_ip", vs(&self.host_ip)),
-            ("work_dir", vs(&self.work_dir)),
-            ("root", vs(&self.root)),
-            ("short", vs(&self.short)),
-            ("session_py", vs(&self.session_py)),
-            ("renew_sh", vs(&self.renew_sh)),
-            ("watchdog_sh", vs(&self.watchdog_sh)),
-            ("node_dir", vs(&self.node_dir)),
-            ("wheel_tool", vs(&self.wheel_tool)),
-            ("wheel_accept", vs(&self.wheel_accept)),
-        ])
+        self.frame().into()
+    }
+
+    fn frame(&self) -> Value {
+        json!({
+            "name": self.name,
+            "node_id": self.name,
+            "host_ip": self.host_ip,
+            "work_dir": self.work_dir,
+            "root": self.root,
+            "short": self.short,
+            "session_py": self.session_py,
+            "renew_sh": self.renew_sh,
+            "watchdog_sh": self.watchdog_sh,
+            "node_dir": self.node_dir,
+            "wheel_tool": self.wheel_tool,
+            "wheel_accept": self.wheel_accept,
+        })
     }
 }
 
@@ -923,6 +1057,15 @@ fn read_env(path: &Path) -> R<Env> {
     Ok(crate::native_triplet::read_env_first(path))
 }
 
+fn yaml_integer(value: Option<&Value>) -> Option<i64> {
+    match value? {
+        Value::Number(number) if number.is_f64() => number.as_f64().map(|value| value as i64),
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
 pub fn load_ctx(repo: &Path, cell: &str, run_id: &str, source_cell: Option<&str>, ready_max_s: Option<i64>, simlog_topic: &str) -> R<Ctx> {
     let repo = resolve_nonstrict(repo, 0);
     if !is_run_id(run_id) {
@@ -934,26 +1077,21 @@ pub fn load_ctx(repo: &Path, cell: &str, run_id: &str, source_cell: Option<&str>
         return serve("활성 캠페인이 없다(campaigns/ACTIVE) — native 선언을 읽을 곳이 없다");
     }
     let camp = load_yaml(&repo.join("campaigns").join(&active).join("campaign.yaml"))?;
-    let sec = dpath(&camp, &["topology_sections", TOPOLOGY]);
-    let native_cells: Vec<String> = list_items(sec.and_then(|s| dget(s, "native_cells"))).into_iter().filter_map(|v| as_str(Some(v))).collect();
-    if !native_cells.iter().any(|c| c == cell) {
+    let sec = camp.get("topology_sections").and_then(|sections| sections.get(TOPOLOGY));
+    let g = |key: &str| sec.and_then(|section| section.get(key));
+    let native_cells = g("native_cells").and_then(Value::as_array);
+    if !native_cells.is_some_and(|cells| cells.iter().any(|name| name.as_str() == Some(cell))) {
         return serve(format!("{cell} 는 캠페인 {active} 의 native_cells 가 아니다"));
     }
-    let g = |k: &str| sec.and_then(|s| dget(s, k));
-    let base = as_str(g("native_run_root_base")).filter(|b| b.starts_with('/'));
-    let max_gib = match g("native_run_root_max_gib_per_node") {
-        Some(PyValue::Int(n)) => num_traits::ToPrimitive::to_f64(n),
-        Some(PyValue::Float(f)) => Some(*f),
-        _ => None,
-    }
-    .filter(|m| *m > 0.0);
-    let sub_host = as_str(g("native_sub_host"));
+    let base = g("native_run_root_base").and_then(Value::as_str).filter(|base| base.starts_with('/'));
+    let max_gib = g("native_run_root_max_gib_per_node").and_then(Value::as_f64).filter(|size| *size > 0.0);
+    let sub_host = g("native_sub_host").and_then(Value::as_str);
     let (Some(base), Some(max_gib), Some(sub_host)) = (base, max_gib, sub_host) else {
         return serve("캠페인 topology_sections.multi 의 native_run_root_base/_max_gib_per_node/native_sub_host 선언이 불완전하다");
     };
-    let budgets = dget(&camp, "budgets");
-    let rmax = ready_max_s.unwrap_or_else(|| as_i64(budgets.and_then(|b| dget(b, "ready_max_seconds"))).unwrap_or(0));
-    let overhead = as_i64(budgets.and_then(|b| dget(b, "smoke_budget_overhead_mib"))).unwrap_or(0);
+    let budget = |key: &str| yaml_integer(camp.get("budgets").and_then(|values| values.get(key))).unwrap_or(0);
+    let rmax = ready_max_s.unwrap_or_else(|| budget("ready_max_seconds"));
+    let overhead = budget("smoke_budget_overhead_mib");
     if rmax <= 0 || overhead <= 0 {
         return serve("budgets.ready_max_seconds·smoke_budget_overhead_mib 선언이 없다(기본값 ✗)");
     }
@@ -987,22 +1125,29 @@ pub fn load_ctx(repo: &Path, cell: &str, run_id: &str, source_cell: Option<&str>
         return serve("원본 셀 env 에 IMAGE_TAG 가 없다 — wheelhouse 의 원천 이미지를 알 수 없다");
     }
     let man = load_yaml(&out.join("manifest.yaml"))?;
-    let mut nodes_m: BTreeMap<String, &PyValue> = BTreeMap::new();
-    for n in list_items(dget(&man, "nodes")) {
-        if matches!(n, PyValue::Dict(_)) {
-            nodes_m.insert(py_str(dget(n, "role")), n);
-        }
-    }
-    let (Some(msub), Some(mmain)) = (nodes_m.get("sub").copied(), nodes_m.get("main").copied()) else {
+    let node = |role: &str| {
+        man.get("nodes")
+            .and_then(Value::as_array)?
+            .iter()
+            .rfind(|node| node.get("role").and_then(Value::as_str) == Some(role))
+    };
+    let (Some(msub), Some(mmain)) = (node("sub"), node("main")) else {
         return serve("manifest nodes[] 에 main·sub 가 없다");
     };
-    if format!("{}@{}", py_str(dget(msub, "ssh_user")), py_str(dget(msub, "host"))) != sub_host {
+    let display = |node: &Value, key: &str| remote::display(node.get(key).map(Field::Native));
+    if format!("{}@{}", display(msub, "ssh_user"), display(msub, "host")) != sub_host {
         return serve("캠페인 native_sub_host 가 manifest nodes[sub] 와 다르다");
     }
-    if !is_host(&sub_host) {
+    if !is_host(sub_host) {
         return serve("unsafe sub host");
     }
-    let sv = |n: &PyValue, k: &str| if truthy(dget(n, k)) { py_str(dget(n, k)) } else { String::new() };
+    let sv = |node: &Value, key: &str| {
+        node.get(key)
+            .map(Field::Native)
+            .filter(|field| field.truthy())
+            .map(Field::display)
+            .unwrap_or_default()
+    };
     let (main_ip, sub_ip) = (sv(mmain, "host"), sv(msub, "host"));
     if cluster_env.get("MASTER_HOST_IP").is_some_and(|v| *v != main_ip) || cluster_env.get("SLAVE_HOST_IP").is_some_and(|v| *v != sub_ip) {
         return serve(".env.cluster 의 MASTER/SLAVE_HOST_IP 가 manifest nodes[] 와 다르다");
@@ -1052,7 +1197,7 @@ pub fn load_ctx(repo: &Path, cell: &str, run_id: &str, source_cell: Option<&str>
         }
     };
     let port = envn(&cell_env, "SERVING_PORT", 0)?;
-    let yport = if truthy(dget(&y, "port")) { as_i64(dget(&y, "port")).unwrap_or(0) } else { 0 };
+    let yport = yaml_integer(y.get("port")).unwrap_or(0);
     if port <= 0 || yport != port {
         return serve("셀 SERVING_PORT 와 yaml port 가 다르다");
     }
@@ -1067,9 +1212,9 @@ pub fn load_ctx(repo: &Path, cell: &str, run_id: &str, source_cell: Option<&str>
         source_cell: source,
         run_id: run_id.into(),
         campaign_id: active,
-        base,
+        base: base.into(),
         max_bytes: (max_gib * f64::from(1u32 << 30)) as u64,
-        sub_host,
+        sub_host: sub_host.into(),
         ready_max_s: rmax,
         overhead_mib: overhead,
         serve_port: port,
@@ -1331,11 +1476,6 @@ impl Runners {
         }
     }
 }
-fn write_atomic(p: &Path, text: &str) -> std::io::Result<()> {
-    let tmp = p.with_file_name(format!("{}.tmp", p.file_name().and_then(|n| n.to_str()).unwrap_or("x")));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, p)
-}
 fn str_list(v: &[String]) -> PyValue {
     PyValue::List(v.iter().map(|s| vs(s)).collect())
 }
@@ -1349,14 +1489,18 @@ struct NodeOut {
 }
 
 pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, clock: &dyn Clock, log: &dyn Fn(&str)) -> PyValue {
-    let run_id = as_str(dget(state, "run_id")).unwrap_or_default();
-    let cell = as_str(dget(state, "cell")).unwrap_or_default();
+    down_from_record(Field::Historical(state), repo, r, rs, clock, log)
+}
+
+fn down_from_record(state: Field<'_>, repo: &Path, r: &Runners, rs: &Runners, clock: &dyn Clock, log: &dyn Fn(&str)) -> PyValue {
+    let run_id = remote::string(remote::member(state, "run_id")).unwrap_or_default();
+    let cell = remote::string(remote::member(state, "cell")).unwrap_or_default();
     let mut errors: Vec<String> = Vec::new();
     let mut nodes: BTreeMap<&str, NodeOut> = [("main", NodeOut::default()), ("sub", NodeOut::default())].into();
     let mut idents: Vec<(String, Identity)> = Vec::new();
-    for row in list_items(dget(state, "identities")) {
-        match Identity::from_row(row) {
-            Ok(i) => idents.push((as_str(dget(row, "kind")).unwrap_or_default(), i)),
+    for row in state::items(remote::member(state, "identities")) {
+        match Identity::from_frame(row) {
+            Ok(i) => idents.push((remote::string(remote::member(row, "kind")).unwrap_or_default(), i)),
             Err(e) => errors.push(e.msg().into()),
         }
     }
@@ -1428,7 +1572,7 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
     }
     // ⑤ preserve evidence before deleting
     let mut preserved = true;
-    let preserve_rel = as_str(dget(state, "preserve_rel")).unwrap_or_default();
+    let preserve_rel = remote::string(remote::member(state, "preserve_rel")).unwrap_or_default();
     let pdir = repo.join(&preserve_rel);
     let pres = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(&pdir)?;
@@ -1438,7 +1582,7 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
             k += 1;
         }
         std::fs::create_dir(pdir.join(&sub))?;
-        std::fs::write(pdir.join(&sub).join("state.json"), dumps_pretty(state))?;
+        std::fs::write(pdir.join(&sub).join("state.json"), state::preserved_text(state))?;
         for (_, i) in &idents {
             match r.get(&i.node).text(&i.log_rel) {
                 Ok(text) => {
@@ -1451,10 +1595,8 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
                 }
             }
         }
-        let mut rels: Vec<String> = ["native_install_rel", "native_launch_rel"].iter().filter_map(|k| as_str(dget(state, k))).collect();
-        if let Some(PyValue::Dict(d)) = dget(state, "pip_freeze_rel") {
-            rels.extend(d.iter().filter_map(|(_, v)| as_str(Some(v))));
-        }
+        let mut rels: Vec<String> = ["native_install_rel", "native_launch_rel"].iter().filter_map(|k| remote::string(remote::member(state, k))).collect();
+        rels.extend(state::freeze_paths(state));
         for rel in rels {
             if !rel.is_empty() && !repo.join(&rel).is_file() {
                 preserved = false;
@@ -1510,7 +1652,7 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
             match r.get(n).ports() {
                 Ok(listening) => {
                     for label in ["serve", "ray"] {
-                        if let Some(p) = as_i64(dpath(state, &["ports", label])) {
+                        if let Some(p) = remote::integer(state::path(state, &["ports", label])) {
                             if listening.contains(&p) {
                                 nodes.get_mut(n).unwrap().unknown.push(format!("포트 {p}({label}) 가 아직 listen"));
                             }
@@ -1534,7 +1676,7 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
             errors.push(format!("{n}: 잔재·미확정·증거 미보존 — 소유 루트를 남긴다(재시도: down)"));
             continue;
         }
-        let created: Vec<String> = list_items(dpath(state, &["roots_created", n])).into_iter().filter_map(|v| as_str(Some(v))).collect();
+        let created: Vec<String> = state::items(state::path(state, &["roots_created", n])).filter_map(|v| remote::string(Some(v))).collect();
         let res = (|| -> R<()> {
             for (kind, runner) in [("short", rs.get(n)), ("run", r.get(n))] {
                 if created.iter().any(|c| c == kind) && runner.exists()? {
@@ -1555,9 +1697,9 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
     }
     // ⑧ budget declaration and page cache
     for n in ["main", "sub"] {
-        if truthy(dpath(state, &["budget_declared", n])) {
-            let sp = as_str(dpath(state, &["nodes", n, "session_py"])).unwrap_or_default();
-            let nd = as_str(dpath(state, &["nodes", n, "node_dir"])).unwrap_or_default();
+        if state::path(state, &["budget_declared", n]).is_some_and(Field::truthy) {
+            let sp = remote::string(state::path(state, &["nodes", n, "session_py"])).unwrap_or_default();
+            let nd = remote::string(state::path(state, &["nodes", n, "node_dir"])).unwrap_or_default();
             if let Err(e) = r.get(n).run(&[session_interpreter(&sp).into(), session_launcher(&sp), "--node-dir".into(), nd, "clear-budget".into(), "--now".into(), utc(clock.now())], 30, true) {
                 errors.push(format!("{n}: clear-budget 실패: {}", e.msg()));
             }
@@ -1598,12 +1740,12 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
         ("attested_utc", vs(&utc(clock.now()))),
         ("provenance", vs("measured(PID+starttime 정지 · 신선한 tree/GPU/port 조회 · 루트 부재 조회)")),
     ]);
-    let att_rel = as_str(dget(state, "attestation_rel")).unwrap_or_default();
+    let att_rel = remote::string(remote::member(state, "attestation_rel")).unwrap_or_default();
     let p = repo.join(&att_rel);
     if let Some(par) = p.parent() {
         let _ = std::fs::create_dir_all(par);
     }
-    if let Err(e) = write_atomic(&p, &dumps_pretty(&att)) {
+    if let Err(e) = state::atomic_write(&p, dumps_pretty(&att)) {
         errors.push(format!("attestation 쓰기 실패: {e}"));
     }
     log(&format!("[native] cleanup attestation → {att_rel} ({status}{})", if errors.is_empty() { String::new() } else { format!(" · errors={}", errors.len()) }));
@@ -1611,7 +1753,11 @@ pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, 
 }
 
 pub fn runners_for(state: &PyValue, sub_host: &str) -> R<(Runners, Runners)> {
-    let root = |n: &str, k: &str| as_str(dpath(state, &["nodes", n, k])).ok_or_else(|| Err::Serve(format!("state.nodes.{n}.{k} 가 없다")));
+    runners_for_record(Field::Historical(state), sub_host)
+}
+
+fn runners_for_record(state: Field<'_>, sub_host: &str) -> R<(Runners, Runners)> {
+    let root = |n: &str, k: &str| remote::string(state::path(state, &["nodes", n, k])).ok_or_else(|| Err::Serve(format!("state.nodes.{n}.{k} 가 없다")));
     let (mr, ms, sr, ss) = (root("main", "root")?, root("main", "short")?, root("sub", "root")?, root("sub", "short")?);
     let sub_wd = root("sub", "work_dir")?;
     Ok((
@@ -1638,7 +1784,12 @@ pub fn down_cli(repo: &Path, cell: &str, run_id: &str, apply: bool, base: Option
             let res = (|| -> R<Option<String>> {
                 let active = String::from_utf8_lossy(&std::fs::read(repo.join("campaigns/ACTIVE")).map_err(|e| Err::Serve(e.to_string()))?).trim().to_string();
                 let camp = load_yaml(&repo.join("campaigns").join(&active).join("campaign.yaml"))?;
-                Ok(as_str(dpath(&camp, &["topology_sections", TOPOLOGY, "native_run_root_base"])))
+                Ok(camp.get("topology_sections")
+                    .and_then(|sections| sections.get(TOPOLOGY))
+                    .and_then(|section| section.get("native_run_root_base"))
+                    .and_then(Value::as_str)
+                    .map(String::from))
+
             })();
             match res {
                 Ok(Some(b)) => b,
@@ -1661,10 +1812,13 @@ pub fn down_cli(repo: &Path, cell: &str, run_id: &str, apply: bool, base: Option
     if !state_path.is_file() {
         let proof = repo.join(format!("output/{TOPOLOGY}/benchlog/serve_proof_{cell}.json"));
         let done = (|| -> Option<bool> {
-            let doc = agent_runtime_support::pyjson::loads(&String::from_utf8_lossy(&std::fs::read(&proof).ok()?)).ok()?;
-            let att_rel = as_str(dget(&doc, "cleanup_attestation_path"))?;
-            let att = agent_runtime_support::pyjson::loads(&String::from_utf8_lossy(&std::fs::read(repo.join(att_rel)).ok()?)).ok()?;
-            Some(as_str(dget(&doc, "run_id")).as_deref() == Some(run_id) && as_str(dget(&att, "run_id")).as_deref() == Some(run_id) && as_str(dget(&att, "status")).as_deref() == Some("PASS"))
+            let doc = state::read(&std::fs::read(&proof).ok()?).ok()?;
+            let att_rel = remote::string(remote::member(doc.root(), "cleanup_attestation_path"))?;
+            let att = state::read(&std::fs::read(repo.join(att_rel)).ok()?).ok()?;
+            let string = |doc: &ShellJson, key| remote::string(remote::member(doc.root(), key));
+            Some(string(&doc, "run_id").as_deref() == Some(run_id)
+                && string(&att, "run_id").as_deref() == Some(run_id)
+                && string(&att, "status").as_deref() == Some("PASS"))
         })();
         if done == Some(true) {
             say(&format!("[native] down: run {run_id} 은 이미 정리됐다(attestation PASS) — no-op"));
@@ -1673,48 +1827,49 @@ pub fn down_cli(repo: &Path, cell: &str, run_id: &str, apply: bool, base: Option
         say_err(&format!("FAIL_CLOSED_UNKNOWN: {} 없음 — 소유 정체를 모르면 아무것도 정지·삭제하지 않는다", state_path.display()));
         return EXIT_UNKNOWN;
     }
-    let state = match std::fs::read(&state_path).ok().and_then(|b| agent_runtime_support::pyjson::loads(&String::from_utf8_lossy(&b)).ok()) {
+    let state = match std::fs::read(&state_path).ok().and_then(|b| state::read(&b).ok()) {
         Some(s) => s,
         None => {
             say_err("FAIL: state.json 을 읽을 수 없다");
             return EXIT_FAIL;
         }
     };
-    if as_str(dget(&state, "run_id")).as_deref() != Some(run_id) || as_str(dget(&state, "cell")).as_deref() != Some(cell) {
+    let state = state.root();
+    if remote::string(remote::member(state, "run_id")).as_deref() != Some(run_id) || remote::string(remote::member(state, "cell")).as_deref() != Some(cell) {
         say_err("FAIL: state.json 의 run_id/cell 이 인자와 다르다");
         return EXIT_FAIL;
     }
     if !apply {
         say(&format!("[native] down 계획(dry-run) run={run_id} cell={cell}"));
-        for row in list_items(dget(&state, "identities")) {
+        for row in state::items(remote::member(state, "identities")) {
             say(&format!(
                 "[{}] stop pid={} pgid={} starttime={} role={} kind={}",
-                py_str(dget(row, "node")),
-                py_str(dget(row, "pid")),
-                py_str(dget(row, "pgid")),
-                py_str(dget(row, "starttime")),
-                py_str(dget(row, "role")),
-                py_str(dget(row, "kind"))
+                remote::display(remote::member(row, "node")),
+                remote::display(remote::member(row, "pid")),
+                remote::display(remote::member(row, "pgid")),
+                remote::display(remote::member(row, "starttime")),
+                remote::display(remote::member(row, "role")),
+                remote::display(remote::member(row, "kind"))
             ));
         }
         say(&format!(
             "[*] 보존 → {}/logs · 잔재 조회 → 루트 삭제 {} · {} (양 노드) · 예산 회수 · attestation → {}",
-            py_str(dget(&state, "preserve_rel")),
-            py_str(dpath(&state, &["nodes", "main", "root"])),
-            py_str(dpath(&state, &["nodes", "main", "short"])),
-            py_str(dget(&state, "attestation_rel"))
+            remote::display(remote::member(state, "preserve_rel")),
+            remote::display(state::path(state, &["nodes", "main", "root"])),
+            remote::display(state::path(state, &["nodes", "main", "short"])),
+            remote::display(remote::member(state, "attestation_rel"))
         ));
         return EXIT_OK;
     }
-    let sub_host = as_str(dget(&state, "sub_host")).unwrap_or_default();
-    let (r, rs) = match runners_for(&state, &sub_host) {
+    let sub_host = remote::string(remote::member(state, "sub_host")).unwrap_or_default();
+    let (r, rs) = match runners_for_record(state, &sub_host) {
         Ok(x) => x,
         Err(e) => {
             say_err(&format!("FAIL: {}", e.msg()));
             return EXIT_FAIL;
         }
     };
-    let att = down_from_state(&state, repo, &r, &rs, &RealClock, &|m| say(m));
+    let att = down_from_record(state, repo, &r, &rs, &RealClock, &|m| say(m));
     if as_str(dget(&att, "status")).as_deref() == Some("PASS") {
         EXIT_OK
     } else {
@@ -1790,12 +1945,8 @@ pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
         if op == "client" {
             let ctx = load_ctx(&repo, &cell, &run_id, gate_cli::text(&values, "source_cell").as_deref(), None, "native_N1")?;
             let st_text = std::fs::read(Path::new(&ctx.main.root).join("state.json")).map_err(|e| Err::Serve(e.to_string()))?;
-            let st = agent_runtime_support::pyjson::loads(&String::from_utf8_lossy(&st_text)).map_err(|_| Err::Serve("state.json 을 읽을 수 없다".into()))?;
-            let lds = dpath(&st, &["runtime_env_recipe", "main"]);
-            let recipe: Env = match lds.map(PyValue::peel) {
-                Some(PyValue::Dict(d)) => d.iter().map(|(k, v)| (k.to_utf8().unwrap_or_default(), py_str(Some(v)))).collect(),
-                _ => Env::new(),
-            };
+            let record = state::read(&st_text).map_err(|_| Err::Serve("state.json 을 읽을 수 없다".into()))?;
+            let recipe = state::client_recipe(record.root());
             if !recipe.get("LD_LIBRARY_PATH").is_some_and(|v| !v.is_empty()) {
                 return serve("state.json 에 main 런타임 레시피가 없다");
             }

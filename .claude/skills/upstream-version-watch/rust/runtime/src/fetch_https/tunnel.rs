@@ -32,12 +32,13 @@ pub fn establish(wire: Box<dyn Wire>, host: &str, port: u16) -> Fetched<Box<dyn 
     let request = connect_request_bytes(host, port)?;
     let mut reader = BufferedReader::new(wire);
     reader.send_all(&request)?;
-    let (_version, status, reason) = read_status(&mut reader)?;
+    let status = read_status(&mut reader)?;
     read_headers(&mut reader)?;
-    if status != 200 {
+    if status.code != 200 {
         return Err(os_error(&format!(
-            "Tunnel connection failed: {status} {}",
-            strip(&reason)
+            "Tunnel connection failed: {} {}",
+            status.code,
+            strip(&status.reason)
         ))
         .into());
     }

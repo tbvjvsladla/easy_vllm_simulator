@@ -571,7 +571,7 @@ if [ "$WATCHDOG" = "1" ]; then
   [ -n "$WFILTER_SUB" ]  || { echo "[mn] FAIL: 슬레이브 워치독 필터가 비었다(SLAVE_CONTAINER_NAME 미설정) — 서브 협역층이 매칭 0 으로 무장한다. env 를 고쳐라."; exit 2; }
   MAIN_WATCHDOG="$REPO/.claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh"
   SUB_WATCHDOG_REL=".claude/runtime/host_safety/mem_watchdog.sh"
-  [ -f "$MAIN_WATCHDOG" ] || { echo "[mn] FAIL: canonical host-safety watchdog absent: $MAIN_WATCHDOG"; exit 2; }
+  [ -f "$MAIN_WATCHDOG" ] || { echo "[mn] FAIL: canonical host-safety watchdog absent: $MAIN_WATCHDOG"; exit 127; }
   reap_stale_watchdogs master
   bash "$MAIN_WATCHDOG" "$WFILTER_MAIN" "${WATCHDOG_THRESH_MIB:-10240}" 2 >/tmp/mn_watchdog_master.log 2>&1 & WD_MAIN_PID=$!
   echo "$WD_MAIN_PID" > /tmp/mn_watchdog_master.pid

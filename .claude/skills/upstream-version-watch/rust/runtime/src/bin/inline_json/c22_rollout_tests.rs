@@ -51,6 +51,50 @@ fn projects_only_the_selected_gate_fields() {
 }
 
 #[test]
+fn projection_counts_ascii_escaped_bytes_for_unicode_roots() {
+    let workspace = "/work/한🦀";
+    let input = FIXTURE.replace(WORKSPACE, workspace);
+    let expected = EXPECTED.replace(WORKSPACE, r"/work/\ud55c\ud83e\udd80");
+    assert_eq!(
+        project(input.as_bytes(), SESSION, workspace, Some(TURN)).unwrap(),
+        expected
+    );
+
+    let root = format!(
+        r#"{{"access":"write","path":{{"type":"path","path":"/work/c22/{}"}}}}"#,
+        "한".repeat(1000)
+    );
+    let input = FIXTURE.replace(
+        r#"{"access":"read","path":{"type":"path","path":"/private-read-root"}}"#,
+        &vec![root; 11].join(","),
+    );
+    assert!(input.len() < MAX_OUTPUT);
+    assert_eq!(
+        project_fixture(&input),
+        Err("rollout projection exceeds output byte limit")
+    );
+}
+
+#[test]
+fn older_ignored_fields_keep_the_projection_and_validate_the_whole_row() {
+    let extra = r#"{"timestamp":"2026-11-26T00:02:04Z","type":"event_msg","payload":{"type":"message","unused":"\ud800","number":1e400}}"#;
+    assert_eq!(
+        project_fixture(&format!("{FIXTURE}{extra}\n")).unwrap(),
+        EXPECTED
+    );
+    let duplicate = extra.replace(r#""number":1e400"#, r#""number":1e400,"\u006eumber":0"#);
+    assert_eq!(
+        project_fixture(&format!("{FIXTURE}{duplicate}\n")),
+        Err("invalid rollout JSON")
+    );
+    let invalid_cwd = FIXTURE.replace(WORKSPACE, r"/work/\ud800");
+    assert_eq!(
+        project_fixture(&invalid_cwd),
+        Err("missing or invalid rollout string")
+    );
+}
+
+#[test]
 fn rejects_wrong_or_ambiguous_bindings() {
     let bytes = FIXTURE.as_bytes();
     assert!(project(

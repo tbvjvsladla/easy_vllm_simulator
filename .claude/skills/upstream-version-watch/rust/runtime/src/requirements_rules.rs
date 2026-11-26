@@ -46,6 +46,17 @@ pub struct Parsed {
     pub applied: Vec<PyStr>,
 }
 
+pub(crate) struct Metadata {
+    pub(crate) requirements: Vec<PyStr>,
+    pub(crate) version: PyStr,
+}
+
+impl Metadata {
+    pub(crate) fn into_pair(self) -> (Vec<PyStr>, PyStr) {
+        (self.requirements, self.version)
+    }
+}
+
 fn point(ch: char) -> u32 {
     u32::from(ch)
 }
@@ -221,14 +232,24 @@ pub fn metadata_fields(
     versions: &[PyStr],
     requires: Vec<PyStr>,
 ) -> Result<(Vec<PyStr>, PyStr), Box<PyException>> {
-    let usable = names.len() == 1
-        && lower(&names[0].strip()).equals("vllm")
-        && versions.len() == 1
-        && is_version_text(&versions[0].strip());
-    if !usable {
-        return Err(Box::new(builtin("RuntimeError", IDENTITY_FAILURE)));
+    read_metadata_fields(names, versions, requires).map(Metadata::into_pair)
+}
+
+pub(crate) fn read_metadata_fields(
+    names: &[PyStr],
+    versions: &[PyStr],
+    requirements: Vec<PyStr>,
+) -> Result<Metadata, Box<PyException>> {
+    if let ([name], [version]) = (names, versions) {
+        let version = version.strip();
+        if lower(&name.strip()).equals("vllm") && is_version_text(&version) {
+            return Ok(Metadata {
+                requirements,
+                version,
+            });
+        }
     }
-    Ok((requires, versions[0].strip()))
+    Err(Box::new(builtin("RuntimeError", IDENTITY_FAILURE)))
 }
 
 #[cfg(test)]

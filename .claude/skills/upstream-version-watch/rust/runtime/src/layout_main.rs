@@ -2,15 +2,13 @@
 //! method, and the command line around it. Exit status 0 (OK or SKIP), 8 (STOP), 3 (the model directory is missing), 2 (argparse).
 
 use crate::layout_files::{
-    isdir, load_index_keys, read_method_from_config, read_num_nextn, LayoutWorld,
+    isdir, read_index_keys, read_method, read_nextn, IndexKeys, LayoutWorld,
 };
 use crate::layout_rules::{
-    first_component, holds_dspark_marker, is_one_or_none, is_plain_component, match_spec_key,
-    minus_one, text_of,
+    first_component, holds_dspark_marker, is_plain_component, match_spec_key, text_of, Method,
 };
 use crate::layout_sites::SiteId;
 use crate::main_cmd::{argument_error, basename, exit_with, intern, split_usage};
-use crate::pytext::py_str;
 use crate::thrown::{Done, Thrown};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{Opaque, PyDict, PyValue, Typed};
@@ -169,12 +167,32 @@ fn text_option(values: &BTreeMap<&'static str, Value>, key: &str) -> Option<PySt
 }
 
 /// The names of the tensors that belong to the speculative decoder: per index the parts it has, in the order they first appear.
+#[derive(Default)]
 pub struct Layout {
     pub per_index: Vec<(Vec<u32>, Vec<Vec<u32>>)>,
     pub total: usize,
 }
 
 impl Layout {
+    fn record_key(&mut self, text: &PyStr) {
+        let Some(found) = match_spec_key(text.code_points()) else {
+            return;
+        };
+        self.total += 1;
+        let index = found
+            .index
+            .unwrap_or_else(|| "block".chars().map(u32::from).collect());
+        let component = first_component(&found.rest);
+        match self.per_index.iter_mut().find(|(own, _)| *own == index) {
+            Some((_, parts)) => {
+                if !parts.contains(&component) {
+                    parts.push(component);
+                }
+            }
+            None => self.per_index.push((index, vec![component])),
+        }
+    }
+
     /// The indexes sorted as `sorted(per_index)` sorts the strings (by code point, lexically: `"10"` before `"2"`).
     pub fn sorted_indexes(&self) -> Vec<Vec<u32>> {
         let mut indexes: Vec<Vec<u32>> = self
@@ -241,13 +259,10 @@ fn iterate_keys(keys: &PyValue) -> Done<Vec<PyValue>> {
 
 /// `analyze(keys)`: the spec-decoder keys of `keys`, per index, and how many keys matched (a duplicate counts every time).
 pub fn analyze_keys(keys: &PyValue) -> Done<Layout> {
-    let mut layout = Layout {
-        per_index: Vec::new(),
-        total: 0,
-    };
+    let mut layout = Layout::default();
     for key in iterate_keys(keys)? {
-        let points = match key.peel() {
-            PyValue::Str(text) => text.code_points().to_vec(),
+        let text = match key.peel() {
+            PyValue::Str(text) => text,
             PyValue::Bytes(_) => {
                 return Err(Thrown::builtin(
                     "TypeError",
@@ -264,22 +279,7 @@ pub fn analyze_keys(keys: &PyValue) -> Done<Layout> {
                 ))
             }
         };
-        let Some(found) = match_spec_key(&points) else {
-            continue;
-        };
-        layout.total += 1;
-        let index = found
-            .index
-            .unwrap_or_else(|| "block".chars().map(u32::from).collect());
-        let component = first_component(&found.rest);
-        match layout.per_index.iter_mut().find(|(own, _)| *own == index) {
-            Some((_, parts)) => {
-                if !parts.contains(&component) {
-                    parts.push(component);
-                }
-            }
-            None => layout.per_index.push((index, vec![component])),
-        }
+        layout.record_key(text);
     }
     Ok(layout)
 }
@@ -319,40 +319,41 @@ pub fn analyze(keys: &PyValue) -> Done<PyValue> {
 }
 
 fn list_text(points: &[Vec<u32>]) -> PyStr {
-    PyValue::List(
-        points
-            .iter()
-            .map(|each| PyValue::Str(text_of(each)))
-            .collect(),
-    )
-    .display_text()
+    let values: Vec<String> = points.iter().map(|item| text_of(item).repr()).collect();
+    PyStr::new(&format!("[{}]", values.join(", ")))
 }
 
-fn exit(code: i64) -> Done<PyValue> {
-    Err(exit_with(code))
+enum LayoutExit {
+    Accepted = 0,
+    ModelMissing = 3,
+    Mismatch = 8,
 }
 
 /// `main()`: every path ends in `sys.exit`, so the outcome is always the `SystemExit` (or the exception that stopped the command).
 pub fn main(world: &mut LayoutWorld<'_>) -> Done<PyValue> {
+    Err(exit_with(check_layout(world)? as i64))
+}
+
+fn check_layout(world: &mut LayoutWorld<'_>) -> Done<LayoutExit> {
     let values = parse_arguments(world)?;
     let model_dir = text_option(&values, "model_dir").unwrap_or_default();
     let method_argument = text_option(&values, "method").filter(|text| !text.is_empty());
     let config_argument = text_option(&values, "config").filter(|text| !text.is_empty());
     // `a.method or (read_method_from_config(a.config) if a.config else None)`
     let method = match (method_argument, config_argument) {
-        (Some(method), _) => PyValue::Str(method),
+        (Some(method), _) => Method::Text(method),
         (None, Some(config)) => {
-            let outcome = read_method_from_config(world, &PyValue::Str(config));
+            let outcome = read_method(world, &config);
             world.through(SiteId::MainReadMethod, outcome)?
         }
-        (None, None) => PyValue::None,
+        (None, None) => Method::Absent,
     };
     if !method.is_truthy() {
         print(
             world,
             &literal("[spec-layout] SKIP: speculative method 없음 — 검사 비대상"),
         )?;
-        return exit(0);
+        return Ok(LayoutExit::Accepted);
     }
 
     if !isdir(world, &model_dir) {
@@ -361,22 +362,23 @@ pub fn main(world: &mut LayoutWorld<'_>) -> Done<PyValue> {
             &model_dir,
         ]);
         print_error(world, &message)?;
-        return exit(3);
+        return Ok(LayoutExit::ModelMissing);
     }
 
-    let outcome = load_index_keys(world, &PyValue::Str(model_dir.clone()));
-    let loaded = world.through(SiteId::MainLoadIndex, outcome)?;
-    let PyValue::Tuple(pair) = &loaded else {
-        unreachable!("load_index_keys returns a pair")
+    let outcome = read_index_keys(world, &model_dir);
+    let (keys, source) = match world.through(SiteId::MainLoadIndex, outcome)? {
+        IndexKeys::Loaded { keys, filename } => (keys, literal(filename)),
+        IndexKeys::Unavailable(reason) => {
+            print(world, &line(&[&literal("[spec-layout] SKIP: "), &reason]))?;
+            return Ok(LayoutExit::Accepted);
+        }
     };
-    let (keys, source) = (&pair[0], py_str(&pair[1]));
-    if matches!(keys, PyValue::None) {
-        print(world, &line(&[&literal("[spec-layout] SKIP: "), &source]))?;
-        return exit(0);
-    }
 
-    let layout = analyze_keys(keys)?;
-    let method_text = py_str(&method);
+    let mut layout = Layout::default();
+    for key in &keys {
+        layout.record_key(key);
+    }
+    let method_text = method.display();
     if layout.per_index.is_empty() {
         print(
             world,
@@ -386,7 +388,7 @@ pub fn main(world: &mut LayoutWorld<'_>) -> Done<PyValue> {
                 &literal(") — 드래프트 가중치를 별도 경로에서 받는 구성일 수 있다. 검사 생략"),
             ]),
         )?;
-        return exit(0);
+        return Ok(LayoutExit::Accepted);
     }
 
     let components = layout.sorted_components();
@@ -395,13 +397,10 @@ pub fn main(world: &mut LayoutWorld<'_>) -> Done<PyValue> {
         .filter(|component| holds_dspark_marker(component))
         .cloned()
         .collect();
-    let outcome = read_num_nextn(world, &PyValue::Str(model_dir.clone()));
+    let outcome = read_nextn(world, &model_dir);
     let nextn = world.through(SiteId::MainReadNextn, outcome)?;
-    let nextn_text = py_str(&nextn);
-    let key_count = match keys {
-        PyValue::List(items) => items.len(),
-        _ => 0,
-    };
+    let nextn_text = nextn.display();
+    let key_count = keys.len();
 
     print(
         world,
@@ -422,16 +421,14 @@ pub fn main(world: &mut LayoutWorld<'_>) -> Done<PyValue> {
         &line(&[&literal("[spec-layout] 부품집합="), &list_text(&components)]),
     )?;
 
-    let is_method = |name: &str| matches!(method.peel(), PyValue::Str(text) if text.equals(name));
-
-    if is_method("mtp") && !dspark_hits.is_empty() {
-        let visible = if is_one_or_none(&nextn) {
+    if method.is("mtp") && !dspark_hits.is_empty() {
+        let visible = if nextn.is_one_or_none() {
             literal("mtp.0")
         } else {
-            let minus = minus_one(&nextn).inspect_err(|_| {
+            let minus = nextn.minus_one().inspect_err(|_| {
                 world.frames = vec![SiteId::MainNextnMinusOne];
             })?;
-            line(&[&literal("mtp.0.."), &py_str(&minus)])
+            line(&[&literal("mtp.0.."), &minus.display()])
         };
         let message = line(&[
             &literal("[spec-layout] STOP: 체크포인트의 spec 가중치가 **plain MTP 구조가 아니다**.\n  DSpark 전용 부품 검출: "),
@@ -445,17 +442,17 @@ pub fn main(world: &mut LayoutWorld<'_>) -> Done<PyValue> {
             ),
         ]);
         print_error(world, &message)?;
-        return exit(8);
+        return Ok(LayoutExit::Mismatch);
     }
 
-    if is_method("dspark") && dspark_hits.is_empty() {
+    if method.is("dspark") && dspark_hits.is_empty() {
         let message = line(&[
             &literal("[spec-layout] STOP: `method: dspark` 인데 체크포인트에 DSpark 부품이 없다.\n  검출된 부품="),
             &list_text(&components),
             &literal("\n  → 드래프터가 자기 가중치를 못 찾는다. method 또는 체크포인트를 재확인하라."),
         ]);
         print_error(world, &message)?;
-        return exit(8);
+        return Ok(LayoutExit::Mismatch);
     }
 
     let unknown: Vec<Vec<u32>> = components
@@ -479,5 +476,5 @@ pub fn main(world: &mut LayoutWorld<'_>) -> Done<PyValue> {
             &literal(" ↔ 체크포인트 구조 정합(조기 차단 사유 없음). ⚠ 서빙 성공을 뜻하지 않는다 — 커널·디스패치 층은 스모크가 판정한다."),
         ]),
     )?;
-    exit(0)
+    Ok(LayoutExit::Accepted)
 }

@@ -1,10 +1,14 @@
 //! `main()` and `_self_test()` of `resolve_build_track.py`.
 
-use crate::business::{map_torch_cuda_arch, require, resolve, sm_from_manifest};
-use crate::manifest::{is_file, load_manifest, World};
+use crate::business::{
+    map_torch_cuda_arch, native_manifest_arch, require, resolve, resolve_text, TrackProposal,
+};
+use crate::manifest::{is_file, load_manifest_value, World};
 use crate::thrown::{Done, Thrown};
+use agent_runtime_support::json;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::json;
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,
 };
@@ -121,10 +125,13 @@ pub(crate) fn argument_error(message: &PyStr) -> Option<Raised> {
         .then(|| Raised::new("ArgumentError", "argparse", PyStr::new(detail)))
 }
 
-fn text_value(values: &std::collections::BTreeMap<&'static str, Value>, key: &str) -> PyValue {
+fn text_value<'a>(
+    values: &'a std::collections::BTreeMap<&'static str, Value>,
+    key: &str,
+) -> Option<&'a PyStr> {
     match values.get(key) {
-        Some(Value::Text(text)) => PyValue::Str(text.clone()),
-        _ => PyValue::None,
+        Some(Value::Text(text)) => Some(text),
+        _ => None,
     }
 }
 
@@ -269,68 +276,98 @@ pub fn main(world: &mut World<'_>) -> Done<PyValue> {
         self_test(world)?;
         return Ok(PyValue::None);
     }
-    let torch_pin = text_value(&values, "torch_pin");
-    if !torch_pin.is_truthy() {
+    let Some(torch_pin) = text_value(&values, "torch_pin").filter(|pin| !pin.is_empty()) else {
         let line =
             PyStr::new("{\"error\": \"--torch-pin 필요 (resolve_torch_pin.sh 의 torch_pin)\"}");
         world.host.err(&line)?;
         world.host.err(&PyStr::new("\n"))?;
         return Err(exit_with(2));
-    }
-    let mut sm_arch = text_value(&values, "sm_arch");
-    let mut sm_source = PyValue::str("--sm-arch");
-    if !sm_arch.is_truthy() {
-        let manifest_option = text_value(&values, "manifest");
-        let mpath = if manifest_option.is_truthy() {
-            manifest_option
-        } else if let Some(Value::Text(topology)) = values.get("topology") {
-            let mut path = PyStr::new("output/");
-            path.push_py(topology);
-            path.push_str("/manifest.yaml");
-            PyValue::Str(path)
+    };
+    let (sm_arch, sm_source) =
+        if let Some(arch) = text_value(&values, "sm_arch").filter(|arch| !arch.is_empty()) {
+            (Some(arch.clone()), Some("--sm-arch".to_owned()))
         } else {
-            PyValue::str("manifest.yaml")
-        };
-        let PyValue::Str(path_text) = &mpath else {
-            unreachable!("a manifest path is text")
-        };
-        let manifest = if is_file(world, path_text) {
-            load_manifest(world, &mpath)?
-        } else {
-            PyValue::Dict(PyDict::new())
-        };
-        let PyValue::Tuple(pair) = sm_from_manifest(&manifest)? else {
-            unreachable!("sm_from_manifest returns a pair")
-        };
-        sm_arch = pair[0].clone();
-        sm_source = match &pair[1] {
-            PyValue::Str(key) => {
-                let mut source = PyStr::new("manifest[");
-                source.push_py(key);
-                source.push_str("]");
-                PyValue::Str(source)
+            let mpath = if let Some(manifest) =
+                text_value(&values, "manifest").filter(|manifest| !manifest.is_empty())
+            {
+                manifest.clone()
+            } else if let Some(Value::Text(topology)) = values.get("topology") {
+                let mut path = PyStr::new("output/");
+                path.push_py(topology);
+                path.push_str("/manifest.yaml");
+                path
+            } else {
+                PyStr::new("manifest.yaml")
+            };
+            let manifest = if is_file(world, &mpath) {
+                load_manifest_value(world, &PyValue::Str(mpath))?
+            } else {
+                json!({})
+            };
+            match native_manifest_arch(&manifest)? {
+                Some((arch, key)) => (Some(arch), Some(format!("manifest[{key}]"))),
+                None => (None, None),
             }
-            _ => PyValue::None,
         };
-    }
-    let PyValue::Dict(mut out) = resolve(&torch_pin, &sm_arch)? else {
-        unreachable!("resolve returns a dict")
-    };
-    let Some(PyValue::Dict(mut source_build)) = out.get("source_build").cloned() else {
-        unreachable!("a source_build")
-    };
-    source_build.set("sm_arch_input", sm_arch);
-    source_build.set("sm_arch_source", sm_source);
-    if matches!(source_build.get("torch_cuda_arch"), Some(PyValue::None)) {
-        source_build.set(
-            "note",
-            PyValue::str("torch_cuda_arch 미해소 — --sm-arch 또는 manifest compute_capability 필요 (source-build 트랙이면 TORCH_CUDA_ARCH_LIST 빈값 → 렌더 fail-loud)"),
-        );
-    }
-    out.set("source_build", PyValue::Dict(source_build));
-    let shown = PyValue::Dict(out)
-        .dumps_pretty()
-        .map_err(|error| Thrown::builtin(error.python_type(), &error.to_string()))?;
+    let (track, arch) = resolve_text(torch_pin, sm_arch.as_ref())?;
+    let shown = format_proposal(track, arch, sm_arch, sm_source)?;
     print(world, &shown)?;
     Ok(PyValue::None)
+}
+
+fn format_proposal(
+    track: TrackProposal,
+    arch: Option<PyStr>,
+    input: Option<PyStr>,
+    source: Option<String>,
+) -> Done<PyStr> {
+    let mut report = json!({
+        "build_track": {"decision": track.decision, "rationale": null, "arbiter": "smoke"},
+        "source_build": {"torch_cuda_arch": null, "sm_arch_input": null, "sm_arch_source": source},
+    });
+    if arch.is_none() {
+        report["source_build"]["note"] = json!("torch_cuda_arch 미해소 — --sm-arch 또는 manifest compute_capability 필요 (source-build 트랙이면 TORCH_CUDA_ARCH_LIST 빈값 → 렌더 fail-loud)");
+    }
+    fn utf8(value: &Option<PyStr>) -> Option<Option<String>> {
+        match value {
+            Some(text) => text.to_utf8().map(Some),
+            None => Some(None),
+        }
+    }
+    if let (Some(rationale), Some(arch), Some(input)) =
+        (track.rationale.to_utf8(), utf8(&arch), utf8(&input))
+    {
+        report["build_track"]["rationale"] = json!(rationale);
+        report["source_build"]["torch_cuda_arch"] = json!(arch);
+        report["source_build"]["sm_arch_input"] = json!(input);
+        return Ok(PyStr::new(&json::pretty(&report)));
+    }
+    // Unix arguments can carry lone surrogates. Preserve them through to the
+    // existing stdout encoder, which decides their byte and error behavior.
+    let PyValue::Dict(mut report) = PyValue::from(report) else {
+        unreachable!("build-track report is an object")
+    };
+    let mut fill = |section: &str, fields: Vec<(&str, PyValue)>| {
+        let Some(PyValue::Dict(mut object)) = report.get(section).cloned() else {
+            unreachable!("build-track report section")
+        };
+        for (key, value) in fields {
+            object.set(key, value);
+        }
+        report.set(section, PyValue::Dict(object));
+    };
+    fill(
+        "build_track",
+        vec![("rationale", PyValue::Str(track.rationale))],
+    );
+    fill(
+        "source_build",
+        vec![
+            ("torch_cuda_arch", arch.map_or(PyValue::None, PyValue::Str)),
+            ("sm_arch_input", input.map_or(PyValue::None, PyValue::Str)),
+        ],
+    );
+    PyValue::Dict(report)
+        .dumps_pretty()
+        .map_err(|error| Thrown::builtin(error.python_type(), &error.to_string()))
 }

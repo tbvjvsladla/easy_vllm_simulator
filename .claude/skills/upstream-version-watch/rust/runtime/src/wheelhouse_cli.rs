@@ -1,6 +1,7 @@
-//! Command line of `native_wheelhouse.py` (the `build` and `verify` parts). `--self-test` stays in the Python original and ends here with
-//! status 2. `build-dir` is the same build over a local directory standing in for an image root (`DirSource` of the original's self-test);
-//! it is the entry the parity checks use and takes the image facts from a JSON file.
+//! Wheelhouse build, verification and local fixture entry points.
+//!
+//! `build-dir` reads image metadata from a file and repacks a directory
+//! standing in for the image root.
 
 use crate::wheelhouse_build::*;
 use crate::wheelhouse_source::*;
@@ -143,7 +144,7 @@ fn finish(c: &J) -> i32 {
     if c.get("status").and_then(|s| s.str()) == Some("PASS") {
         0
     } else {
-        3
+        1
     }
 }
 
@@ -175,9 +176,6 @@ fn run_build(a: &BuildArgs, dir_mode: bool) -> Result<i32, Err> {
         let mut ameta = None;
         if let Some(f) = &a.accept_file {
             let (fa, m) = load_accept_file(Path::new(f))?;
-            for (k, v) in acc.iter() {
-                let _ = (k, v);
-            }
             let mut merged = fa;
             merged.extend(acc);
             acc = merged;

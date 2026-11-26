@@ -417,7 +417,8 @@ pub fn self_test(here: &Path) -> i32 {
     );
     {
         use super::pii::{scan_deploy, substitute, substitution_table};
-        let tbl = substitution_table(&sc.repo, Some(&load_yaml(&sc.repo.join("output/multi/manifest.yaml")).ok().expect("manifest"))).ok().expect("table");
+        let manifest = load_yaml(&sc.repo.join("output/multi/manifest.yaml")).expect("manifest");
+        let tbl = substitution_table(&sc.repo, Some(&manifest.into())).expect("table");
         let n = "10.1.2.3 and 10.1.2 §10.1.2 ok";
         let m = format!("a@b.example /home/zz/q spark-abc1f 198.51.100.1:80 198.51.100.12 {n}");
         let out = substitute(&m, &tbl).ok().expect("substitute");

@@ -72,7 +72,7 @@ fn verify_stops_at_a_failed_closure_without_installing() {
         .iter()
         .map(|s| s.to_string())
         .collect();
-    assert_eq!(upstream_runtime::wheelhouse_cli::run(&args), 3);
+    assert_eq!(upstream_runtime::wheelhouse_cli::run(&args), 1);
     let res = loads(&std::fs::read(td.join("verify.json")).unwrap()).unwrap();
     assert_eq!(res.get("verdict").and_then(|v| v.str()), Some("FAIL"));
     assert_eq!(res.get("gates").and_then(|g| g.get("closure")).and_then(|c| c.get("result")).and_then(|r| r.str()), Some("FAIL"));

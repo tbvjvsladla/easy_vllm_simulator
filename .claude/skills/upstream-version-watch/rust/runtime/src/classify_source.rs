@@ -16,6 +16,7 @@
 
 use crate::http_direct::PyException;
 use crate::py_errors::{builtin, os_error_with_filename};
+use crate::shell_json::strip;
 use crate::textfile::{StreamFailure, TextStream};
 use crate::unicode_escape::{decode, EscapeFailure, InvalidEscape};
 use agent_runtime_support::pystr::PyStr;
@@ -124,13 +125,38 @@ fn line_forms() -> &'static LineForms {
 }
 
 /// The text of group 1 when the line has the form.
-fn form_group(form: &Regex, line: &str) -> Result<Option<PyStr>, SourceFailure> {
+fn form_group<'a>(form: &Regex, line: &'a str) -> Result<Option<&'a str>, SourceFailure> {
     let captures = form
         .captures(line)
         .map_err(|error| out_of_scope("line_form_failure", error.to_string()))?;
     Ok(captures
         .and_then(|found| found.get(1))
-        .map(|group| PyStr::new(group.as_str())))
+        .map(|group| group.as_str()))
+}
+
+#[derive(Debug)]
+pub struct PatternRecord {
+    // unicode_escape can yield lone surrogates that the typed API must echo.
+    pub signature: PyStr,
+    pub class: Option<String>,
+    pub note: Option<String>,
+    note_before_class: bool,
+}
+
+impl PatternRecord {
+    pub(crate) fn optional_fields(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        // The API observation preserves the first insertion order on repeated assignments.
+        let mut fields = [
+            ("class", self.class.as_deref()),
+            ("note", self.note.as_deref()),
+        ];
+        if self.note_before_class {
+            fields.swap(0, 1);
+        }
+        fields
+            .into_iter()
+            .filter_map(|(key, value)| value.map(|value| (key, value)))
+    }
 }
 
 /// Result of a registry read.
@@ -142,10 +168,15 @@ pub struct Loaded {
     pub first_invalid_escape: Option<InvalidEscape>,
 }
 
+pub(crate) struct Registry {
+    pub patterns: Vec<PatternRecord>,
+    pub first_invalid_escape: Option<InvalidEscape>,
+}
+
 /// The path argument of `open`: a `str` here; the other types are told by their `TypeError` or named as outside the profile.
-fn open_path(path: &PyValue) -> Result<PyStr, SourceFailure> {
+fn open_path(path: &PyValue) -> Result<&PyStr, SourceFailure> {
     match path.peel() {
-        PyValue::Str(text) => Ok(text.clone()),
+        PyValue::Str(text) => Ok(text),
         PyValue::Bool(_) | PyValue::Int(_) => Err(out_of_scope(
             "open_file_descriptor",
             "an integer path is a file descriptor for open(); not modelled",
@@ -190,12 +221,31 @@ fn open_registry(name: &PyStr) -> Result<std::fs::File, SourceFailure> {
 
 /// `load_patterns(path)`.
 pub fn load_patterns(path: &PyValue) -> Result<Loaded, SourceFailure> {
-    let name = open_path(path)?;
-    let file = open_registry(&name)?;
+    let registry = load_registry(open_path(path)?)?;
+    let patterns = registry
+        .patterns
+        .iter()
+        .map(|pattern| {
+            let mut record = PyDict::new();
+            record.set("signature", PyValue::Str(pattern.signature.clone()));
+            for (key, value) in pattern.optional_fields() {
+                record.set(key, PyValue::str(value));
+            }
+            record
+        })
+        .collect();
+    Ok(Loaded {
+        patterns,
+        first_invalid_escape: registry.first_invalid_escape,
+    })
+}
+
+pub(crate) fn load_registry(name: &PyStr) -> Result<Registry, SourceFailure> {
+    let file = open_registry(name)?;
     let mut stream = TextStream::from_reader(file);
     let forms = line_forms();
-    let mut patterns: Vec<PyDict> = Vec::new();
-    let mut current: Option<PyDict> = None;
+    let mut patterns = Vec::new();
+    let mut current: Option<PatternRecord> = None;
     let mut first_invalid_escape = None;
     loop {
         let line = match stream.next_line_checked() {
@@ -211,7 +261,7 @@ pub fn load_patterns(path: &PyValue) -> Result<Loaded, SourceFailure> {
                 )));
             }
             Err(StreamFailure::Read(error)) => {
-                return Err(match os_error_with_filename(&error, &name) {
+                return Err(match os_error_with_filename(&error, name) {
                     Some(exception) => raised(exception),
                     None => out_of_scope("read_failure", error.to_string()),
                 });
@@ -221,18 +271,12 @@ pub fn load_patterns(path: &PyValue) -> Result<Loaded, SourceFailure> {
             if let Some(done) = current.take() {
                 patterns.push(done);
             }
-            let encoded = signature.to_utf8().ok_or_else(|| {
-                out_of_scope(
-                    "surrogate_signature",
-                    "a signature with a lone surrogate cannot be encoded",
-                )
-            })?;
-            let decoded = match decode(encoded.as_bytes()) {
+            let decoded = match decode(signature.as_bytes()) {
                 Ok(decoded) => decoded,
                 Err(EscapeFailure::Error { start, end, reason }) => {
                     return Err(raised(unicode_decode_exception(
                         "unicodeescape",
-                        encoded.as_bytes(),
+                        signature.as_bytes(),
                         start,
                         end,
                         reason,
@@ -248,27 +292,30 @@ pub fn load_patterns(path: &PyValue) -> Result<Loaded, SourceFailure> {
             if first_invalid_escape.is_none() {
                 first_invalid_escape = decoded.first_invalid_escape;
             }
-            let mut record = PyDict::new();
-            record.set("signature", PyValue::Str(decoded.text));
-            current = Some(record);
+            current = Some(PatternRecord {
+                signature: decoded.text,
+                class: None,
+                note: None,
+                note_before_class: false,
+            });
             continue;
         }
-        if let Some(record) = current.as_mut() {
-            if let Some(class) = form_group(&forms.class, &line)? {
-                record.set("class", PyValue::Str(class));
-                continue;
+        let Some(record) = current.as_mut() else {
+            continue;
+        };
+        if let Some(class) = form_group(&forms.class, &line)? {
+            record.class = Some(class.to_owned());
+        } else if let Some(note) = form_group(&forms.note, &line)? {
+            if record.note.is_none() {
+                record.note_before_class = record.class.is_none();
             }
-        }
-        if let Some(record) = current.as_mut() {
-            if let Some(note) = form_group(&forms.note, &line)? {
-                record.set("note", PyValue::Str(note));
-            }
+            record.note = Some(note.to_owned());
         }
     }
     if let Some(done) = current.take() {
         patterns.push(done);
     }
-    Ok(Loaded {
+    Ok(Registry {
         patterns,
         first_invalid_escape,
     })
@@ -288,8 +335,11 @@ pub enum Origin {
     Singleton,
 }
 
-fn singleton_like(points: &[u32]) -> bool {
-    points.is_empty() || (points.len() == 1 && points[0] < 256)
+fn singleton_like(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .is_none_or(|ch| u32::from(ch) < 256 && chars.next().is_none())
 }
 
 #[derive(Debug)]
@@ -297,6 +347,9 @@ pub struct MatchedLines {
     pub value: PyValue,
     pub origin: Origin,
 }
+
+pub(crate) const DEFAULT_MAX_LINES: usize = 5;
+pub(crate) const DEFAULT_MAX_CHARS: usize = 1000;
 
 /// `len(lines) >= max_lines` with the types Python compares.
 fn at_least(count: usize, limit: &PyValue) -> Result<bool, SourceFailure> {
@@ -412,62 +465,81 @@ pub fn matched_lines(
             "a text with a lone surrogate cannot be searched",
         )
     })?;
-    let mut lines: Vec<(PyStr, Origin)> = Vec::new();
-    let mut seen: HashSet<Vec<u32>> = HashSet::new();
-    for found in regex.find_iter(&whole) {
-        let found =
-            found.map_err(|error| out_of_scope("search_failure", error.to_string()))?;
+    let (text, origin) = collect_matches(
+        &regex,
+        &whole,
+        |count| at_least(count, max_lines),
+        |length| slice_stop(max_chars, length),
+    )?;
+    Ok(MatchedLines {
+        value: PyValue::str(&text),
+        origin,
+    })
+}
+
+pub(crate) fn evidence_lines(regex: &Regex, text: &str) -> Result<String, SourceFailure> {
+    collect_matches(
+        regex,
+        text,
+        |count| Ok(count >= DEFAULT_MAX_LINES),
+        |length| Ok(length.min(DEFAULT_MAX_CHARS)),
+    )
+    .map(|(text, _)| text)
+}
+
+fn collect_matches(
+    regex: &Regex,
+    whole: &str,
+    enough_lines: impl Fn(usize) -> Result<bool, SourceFailure>,
+    character_limit: impl FnOnce(usize) -> Result<usize, SourceFailure>,
+) -> Result<(String, Origin), SourceFailure> {
+    let mut lines = Vec::new();
+    let mut seen = HashSet::new();
+    for found in regex.find_iter(whole) {
+        let found = found.map_err(|error| out_of_scope("search_failure", error.to_string()))?;
         let start = whole[..found.start()].rfind('\n').map_or(0, |i| i + 1);
         let end = whole[found.end()..]
             .find('\n')
             .map_or(whole.len(), |i| found.end() + i);
-        let slice = PyStr::new(&whole[start..end]);
-        let line = slice.strip();
+        let slice = &whole[start..end];
+        let line = strip(slice);
         let same_object = start == 0 && end == whole.len() && line.len() == slice.len();
-        if !line.is_empty() && seen.insert(line.code_points().to_vec()) {
+        if !line.is_empty() && seen.insert(line) {
             let origin = if same_object {
                 Origin::Text
-            } else if singleton_like(line.code_points()) {
+            } else if singleton_like(line) {
                 Origin::Singleton
             } else {
                 Origin::Fresh
             };
             lines.push((line, origin));
         }
-        if at_least(lines.len(), max_lines)? {
+        if enough_lines(lines.len())? {
             break;
         }
     }
-    let (joined, joined_origin) = match lines.len() {
-        0 => (PyStr::new(""), Origin::Singleton),
-        1 => (lines[0].0.clone(), lines[0].1),
-        _ => {
-            let mut points: Vec<u32> = Vec::new();
-            for (index, (line, _)) in lines.iter().enumerate() {
-                if index > 0 {
-                    points.push(10);
-                }
-                points.extend_from_slice(line.code_points());
-            }
-            (PyStr::from_code_points(points), Origin::Fresh)
-        }
+    let (mut text, mut origin) = match lines.as_slice() {
+        [] => (String::new(), Origin::Singleton),
+        [(line, origin)] => ((*line).to_owned(), *origin),
+        _ => (
+            lines
+                .iter()
+                .map(|(line, _)| *line)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Origin::Fresh,
+        ),
     };
-    let stop = slice_stop(max_chars, joined.len())?;
-    let (value, origin) = if stop == joined.len() {
-        (joined, joined_origin)
-    } else {
-        let cut = PyStr::from_code_points(joined.code_points()[..stop].to_vec());
-        let origin = if singleton_like(cut.code_points()) {
+    let stop = character_limit(text.chars().count())?;
+    if let Some((byte_offset, _)) = text.char_indices().nth(stop) {
+        text.truncate(byte_offset);
+        origin = if singleton_like(&text) {
             Origin::Singleton
         } else {
             Origin::Fresh
         };
-        (cut, origin)
-    };
-    Ok(MatchedLines {
-        value: PyValue::Str(value),
-        origin,
-    })
+    }
+    Ok((text, origin))
 }
 
 #[cfg(test)]
@@ -481,10 +553,10 @@ mod tests {
         matched_lines(&s(text), &s(pattern), &PyValue::int(5), &PyValue::int(1000)).unwrap()
     }
     fn value(result: &MatchedLines) -> String {
-        match &result.value {
-            PyValue::Str(text) => text.to_utf8().unwrap(),
-            other => panic!("{other:?}"),
-        }
+        let PyValue::Str(text) = result.value.peel() else {
+            panic!("matcher should return a string");
+        };
+        text.to_utf8().expect("matched source is UTF-8")
     }
 
     #[test]
@@ -570,11 +642,17 @@ mod tests {
             "cannot use a bytes pattern on a string-like object"
         );
         for (text, pattern, boundary) in [
-            (PyValue::Bytes(b"x\n".to_vec()), PyValue::Bytes(b"x".to_vec()), "bytes_pattern"),
+            (
+                PyValue::Bytes(b"x\n".to_vec()),
+                PyValue::Bytes(b"x".to_vec()),
+                "bytes_pattern",
+            ),
             (s("text"), s("["), "pattern_compile"),
         ] {
             match matched_lines(&text, &pattern, &PyValue::int(5), &PyValue::int(1000)) {
-                Err(SourceFailure::OutOfScope { boundary: named, .. }) => {
+                Err(SourceFailure::OutOfScope {
+                    boundary: named, ..
+                }) => {
                     assert_eq!(named, boundary)
                 }
                 other => panic!("{other:?}"),

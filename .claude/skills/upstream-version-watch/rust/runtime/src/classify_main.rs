@@ -10,18 +10,20 @@
 //! The default registry path is the source's `os.path.join(os.path.dirname(__file__), "..", "failure_patterns.yaml")` computed from this process's
 //! `argv[0]` (the script path the legacy entry hands over), so the `scripts/..` segment stays literal.
 
-use crate::classify_source::{load_patterns, matched_lines, SourceFailure};
+use crate::classify_source::{evidence_lines, load_registry, SourceFailure};
 use crate::classify_traceback::{block_report, report, Site};
 use crate::host::Sink;
-use crate::http_direct::PyException;
 use crate::main_cmd::{argument_error, basename, intern, split_usage};
 use crate::py_errors::{builtin, os_error_with_filename};
 use crate::runtime_patch::StdioProfile;
+use crate::shell_json::strip;
 use crate::thrown::Done;
 use crate::torch_main::Refusal;
 use crate::wheel_main::ascii_encode_error;
+use agent_runtime_support::json;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::{Map, Value as JsonValue};
 use fancy_regex::Regex;
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,
@@ -297,15 +299,9 @@ fn refused_by_source(failure: SourceFailure, site: Site, script_path: &PyStr) ->
     }
 }
 
-fn json_text(text: &PyStr) -> PyStr {
-    let mut out = PyStr::default();
-    text.write_json(&mut out, false);
-    out
-}
-
-fn is_line_break(point: u32) -> bool {
+fn is_line_break(ch: char) -> bool {
     matches!(
-        point,
+        u32::from(ch),
         0x0A | 0x0B | 0x0C | 0x0D | 0x1C | 0x1D | 0x1E | 0x85 | 0x2028 | 0x2029
     )
 }
@@ -331,19 +327,12 @@ fn print_report(
     })
 }
 
-fn object_text(entries: &[(&str, &PyStr)]) -> PyStr {
-    let mut out = PyStr::new("{\n");
-    for (index, (key, value)) in entries.iter().enumerate() {
-        out.push_str(&format!("  \"{key}\": "));
-        out.push_py(&json_text(value));
-        out.push_str(if index + 1 < entries.len() {
-            ",\n"
-        } else {
-            "\n"
-        });
-    }
-    out.push_str("}");
-    out
+fn object_text<const N: usize>(fields: [(&str, &str); N]) -> PyStr {
+    let fields: Map<_, _> = fields
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), JsonValue::String(value.to_owned())))
+        .collect();
+    PyStr::new(&json::pretty(&JsonValue::Object(fields)))
 }
 
 pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
@@ -354,7 +343,7 @@ pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
         Some(log) => read_log(log, &script_path)?,
         None => read_stdin(world)?,
     };
-    let loaded = load_patterns(&PyValue::Str(arguments.patterns.clone())).map_err(|failure| {
+    let loaded = load_registry(&arguments.patterns).map_err(|failure| {
         let site = match &failure {
             SourceFailure::Raised(error) if error.class == "UnicodeDecodeError" => {
                 Site::EscapeDecode
@@ -378,10 +367,8 @@ pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
         )
     })?;
     for record in &loaded.patterns {
-        let Some(PyValue::Str(signature)) = record.get("signature") else {
-            continue;
-        };
-        let pattern = signature
+        let pattern = record
+            .signature
             .to_utf8()
             .ok_or_else(|| refusal("surrogate_signature", "a signature holds a lone surrogate"))?;
         let compiled = Regex::new(&pattern)
@@ -390,22 +377,13 @@ pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
             .find(&subject)
             .map_err(|error| refusal("search_failure", format!("{pattern:?}: {error}")))?;
         let Some(found) = first else { continue };
-        let Some(PyValue::Str(class)) = record.get("class") else {
+        let Some(class) = record.class.as_deref() else {
             let mut error = builtin("KeyError", "'class'");
             error.args = vec![PyValue::str("class").into()];
             return Err(Stop::Rendered(report(&error, Site::ClassKey, &script_path)));
         };
-        let note = match record.get("note") {
-            Some(PyValue::Str(note)) => note.clone(),
-            _ => PyStr::new(""),
-        };
-        let evidence = matched_lines(
-            &PyValue::Str(text.clone()),
-            &PyValue::Str(signature.clone()),
-            &PyValue::int(5),
-            &PyValue::int(1000),
-        )
-        .map_err(|failure| match failure {
+        let note = record.note.as_deref().unwrap_or_default();
+        let evidence = evidence_lines(&compiled, &subject).map_err(|failure| match failure {
             SourceFailure::OutOfScope { boundary, detail } => refusal(boundary, detail),
             SourceFailure::Raised(error) => refusal(
                 "matched_lines_failure",
@@ -416,42 +394,36 @@ pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
                 ),
             ),
         })?;
-        let evidence = match evidence.value {
-            PyValue::Str(lines) if !lines.is_empty() => lines,
-            _ => PyStr::new(&found.as_str().chars().take(200).collect::<String>()),
+        let evidence = if evidence.is_empty() {
+            found.as_str().chars().take(200).collect()
+        } else {
+            evidence
         };
-        let signature_text = signature.clone();
-        let out = object_text(&[
+        let out = object_text([
             ("class", class),
-            ("matched_signature", &signature_text),
-            ("note", &note),
+            ("matched_signature", &pattern),
+            ("note", note),
             ("evidence", &evidence),
         ]);
         print_report(world, &out, Site::PrintMatched, &script_path)?;
-        return Err(Stop::Exit(if class.equals("requirements-fixable") {
+        return Err(Stop::Exit(if class == "requirements-fixable" {
             0
         } else {
             1
         }));
     }
-    let evidence = if text.strip().is_empty() {
-        PyStr::new("")
-    } else {
-        let stripped = text.strip();
-        let points = stripped.code_points();
-        let from = points
-            .iter()
-            .rposition(|&c| is_line_break(c))
-            .map_or(0, |at| at + 1);
-        let last = &points[from..];
-        PyStr::from_code_points(last[..last.len().min(200)].to_vec())
-    };
-    let class = PyStr::new("unknown");
-    let note = PyStr::new(UNKNOWN_NOTE);
-    let out = object_text(&[("class", &class), ("note", &note), ("evidence", &evidence)]);
+    let evidence: String = strip(&subject)
+        .rsplit(is_line_break)
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(200)
+        .collect();
+    let out = object_text([
+        ("class", "unknown"),
+        ("note", UNKNOWN_NOTE),
+        ("evidence", &evidence),
+    ]);
     print_report(world, &out, Site::PrintUnknown, &script_path)?;
     Err(Stop::Exit(2))
 }
-
-#[allow(dead_code)]
-fn unused(_: PyException) {}

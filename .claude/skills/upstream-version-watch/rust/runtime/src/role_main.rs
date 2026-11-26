@@ -14,12 +14,13 @@
 use crate::host::Sink;
 use crate::main_cmd::{argument_error, split_usage};
 use crate::torch_main::Refusal;
+use agent_runtime_support::json;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Value as JsonValue};
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,
 };
-use agent_runtime_support::serde_json::Value as JsonValue;
 use role_contract::load::{load_yaml_path, LoadFailure};
 use role_contract::{evaluate_manifest, manifest_path_for, EVALUATE_FIELDS, SUB_WORKSPACE_SHARED, TOPOLOGIES};
 use std::ffi::OsStr;
@@ -99,21 +100,9 @@ fn eprint(host: &mut dyn Sink, text: &PyStr) {
     let _ = host.err(&PyStr::new("\n"));
 }
 
-fn sorted_keys(value: &PyValue) -> PyValue {
-    match value.peel() {
-        PyValue::Dict(dict) => {
-            let mut entries: Vec<&(PyStr, PyValue)> = dict.iter().collect();
-            entries.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
-            let mut sorted = PyDict::new();
-            for (key, item) in entries {
-                sorted.insert(key.clone(), sorted_keys(item));
-            }
-            PyValue::Dict(sorted)
-        }
-        PyValue::List(items) => PyValue::List(items.iter().map(sorted_keys).collect()),
-        PyValue::Tuple(items) => PyValue::Tuple(items.iter().map(sorted_keys).collect()),
-        other => other.clone(),
-    }
+fn print_json(host: &mut dyn Sink, mut value: JsonValue) {
+    value.sort_all_objects();
+    print_to(host, &PyStr::new(&json::python_default(&value)));
 }
 
 fn path_bytes(path: &PyStr) -> Result<Vec<u8>, Refusal> {
@@ -236,13 +225,44 @@ fn cmd_sub_workspace_shared(world: &mut RoleWorld<'_>, args: &Evaluate) -> Resul
         print_to(world.host, &PyStr::new(verdict.value_text().unwrap_or_default()));
         return Ok(0);
     }
-    let mut single = PyDict::new();
-    single.set(SUB_WORKSPACE_SHARED, PyValue::from(verdict.to_value()));
-    let text = sorted_keys(&PyValue::Dict(single)).dumps_unicode().map_err(|error| {
-        refusal("json_dump", format!("json.dumps would raise ({error:?}); its traceback was not captured"))
-    })?;
-    print_to(world.host, &text);
+    print_json(
+        world.host,
+        json!({(SUB_WORKSPACE_SHARED): verdict.to_value()}),
+    );
     Ok(0)
+}
+
+fn print_evaluation(
+    host: &mut dyn Sink,
+    mut value: JsonValue,
+    path: &PyStr,
+) -> Result<(), Refusal> {
+    // An invalid topology can be arbitrary YAML, including nested floats whose
+    // historical formatting differs from serde_json. A path may hold raw Unix bytes.
+    if let Some(path) = path
+        .to_utf8()
+        .filter(|_| value["topology"].is_string() || value["topology"].is_null())
+    {
+        value["manifest_path"] = JsonValue::String(path);
+        value.sort_all_objects();
+        print_to(host, &PyStr::new(&json::pretty(&value)));
+        return Ok(());
+    }
+    value["manifest_path"] = JsonValue::Null;
+    value.sort_all_objects();
+    let mut fields: PyDict = match PyValue::from(value) {
+        PyValue::Dict(fields) => fields,
+        _ => unreachable!("evaluation is an object"),
+    };
+    fields.set("manifest_path", PyValue::Str(path.clone()));
+    let text = PyValue::Dict(fields).dumps_indented(2).map_err(|error| {
+        refusal(
+            "json_dump",
+            format!("json.dumps would raise ({error:?}); its traceback was not captured"),
+        )
+    })?;
+    print_to(host, &text);
+    Ok(())
 }
 
 fn cmd_evaluate(world: &mut RoleWorld<'_>, args: Evaluate) -> Result<i32, Refusal> {
@@ -289,23 +309,9 @@ fn cmd_evaluate(world: &mut RoleWorld<'_>, args: Evaluate) -> Result<i32, Refusa
         return Ok(2);
     };
     let result = evaluate_manifest(&doc, &topology, &JsonValue::from(role));
-    // Keep the established CLI JSON spelling and filesystem bytes at the stream boundary.
-    let mut dict = match PyValue::from(result.to_value()) {
-        PyValue::Dict(dict) => dict,
-        other => return Err(refusal("evaluation_shape", format!("{other:?}"))),
-    };
-    dict.set("manifest_path", PyValue::Str(path.clone()));
-    let full = PyValue::Dict(dict);
     let json_whole = args.format.equals("json") && args.field.is_none();
-    let dump_failed = |error: agent_runtime_support::pyvalue::DumpError| {
-        refusal(
-            "json_dump",
-            format!("json.dumps would raise ({error:?}); its traceback was not captured"),
-        )
-    };
     if json_whole {
-        let text = sorted_keys(&full).dumps_indented(2).map_err(dump_failed)?;
-        print_to(world.host, &text);
+        print_evaluation(world.host, result.to_value(), &path)?;
     } else if let Some(field) = &args.field {
         let name = field.to_utf8().unwrap_or_default();
         if !result.violations().is_empty() {
@@ -314,23 +320,15 @@ fn cmd_evaluate(world: &mut RoleWorld<'_>, args: Evaluate) -> Result<i32, Refusa
             }
         } else if args.format.equals("value") {
             let value = field_value(&result, &name);
-            let text = if name != "topology" && value.is_null() {
-                PyStr::default()
-            } else {
-                PyValue::from(value).display_text()
+            let text = match value {
+                JsonValue::Null if name != "topology" => PyStr::default(),
+                JsonValue::String(text) => PyStr::new(text),
+                JsonValue::Number(number) if !number.is_f64() => PyStr::new(&number.to_string()),
+                other => PyValue::from(other).display_text(),
             };
             print_to(world.host, &text);
         } else {
-            let mut single = PyDict::new();
-            let node = match full.peel() {
-                PyValue::Dict(d) => d.get(&name).cloned().unwrap_or(PyValue::None),
-                _ => PyValue::None,
-            };
-            single.set(&name, node);
-            let text = sorted_keys(&PyValue::Dict(single))
-                .dumps_unicode()
-                .map_err(dump_failed)?;
-            print_to(world.host, &text);
+            print_json(world.host, json!({(&name): result.to_value()[&name]}));
         }
     }
     for note in result.notes() {

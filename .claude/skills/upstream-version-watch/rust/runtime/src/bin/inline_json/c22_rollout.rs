@@ -1,11 +1,13 @@
 //! Local projection for V's c22 B rollout check. The caller binds the session
 //! and workspace and supplies either a snapshot and turn or fresh session dates.
 use agent_runtime_support::{
-    pyjson,
+    json, pyjson,
     pystr::PyStr,
-    pyvalue::{PyDict, PyValue},
+    pyvalue::PyValue,
+    serde_json::{json, Map, Value},
 };
 use std::ffi::OsStr;
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
@@ -210,8 +212,7 @@ fn recover_file(file: File, session: &str, workspace: &str, turn: Option<&str>) 
     Ok(output)
 }
 
-// pyjson supports Python's non-JSON constants and a much larger recursion limit.
-// Check these two properties before passing the line to the shared parser.
+// Keep C22's depth limit and reject literal non-JSON constants before either decoder.
 fn bounded_json(line: &str) -> bool {
     let mut depth = 0usize;
     let mut quoted = false;
@@ -298,40 +299,61 @@ fn timestamp(text: &str) -> bool {
     }
 }
 
-fn dict(value: Option<&PyValue>) -> Result<&PyDict> {
-    match value {
-        Some(PyValue::Dict(value)) => Ok(value),
-        _ => Err("expected rollout object"),
-    }
-}
-
-fn string(value: &PyDict, key: &str) -> Result<String> {
-    if let Some(PyValue::Str(text)) = value.get(key) {
-        if let Some(text) = text.to_utf8() {
-            if !text.is_empty() && text.len() <= MAX_TEXT && !text.chars().any(char::is_control) {
-                return Ok(text);
-            }
+fn parse_row(line: &str) -> Result<Value> {
+    match json::from_str_unique(line) {
+        Ok(value) => Ok(value),
+        Err(json::JsonError::DuplicateKey(_)) => Err("invalid rollout JSON"),
+        Err(json::JsonError::Syntax(_)) => {
+            // An ignored field in an older rollout can contain an escaped lone
+            // surrogate or a number outside f64. Validate the whole row, including
+            // duplicate keys, before adapting its types for projection.
+            let value =
+                pyjson::loads_text_unique(&PyStr::new(line)).map_err(|_| "invalid rollout JSON")?;
+            Ok(legacy_row_shape(&value))
         }
     }
-    Err("missing or invalid rollout string")
 }
 
-fn atom(value: &PyDict, key: &str) -> Result<String> {
+fn legacy_row_shape(value: &PyValue) -> Value {
+    // Projection only reads objects, arrays, and strings. A non-Unicode key
+    // cannot name a projected field, and invalid scalars fail the type checks.
+    match value {
+        PyValue::Dict(fields) => Value::Object(
+            fields
+                .iter()
+                .filter_map(|(key, value)| Some((key.to_utf8()?, legacy_row_shape(value))))
+                .collect(),
+        ),
+        PyValue::List(items) => Value::Array(items.iter().map(legacy_row_shape).collect()),
+        PyValue::Str(text) => text.to_utf8().map_or(Value::Null, Value::String),
+        _ => Value::Null,
+    }
+}
+
+fn dict(value: Option<&Value>) -> Result<&Map<String, Value>> {
+    value
+        .and_then(Value::as_object)
+        .ok_or("expected rollout object")
+}
+
+fn string<'a>(value: &'a Map<String, Value>, key: &str) -> Result<&'a str> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|text| {
+            !text.is_empty() && text.len() <= MAX_TEXT && !text.chars().any(char::is_control)
+        })
+        .ok_or("missing or invalid rollout string")
+}
+
+fn atom<'a>(value: &'a Map<String, Value>, key: &str) -> Result<&'a str> {
     let text = string(value, key)?;
-    token(&text)
+    token(text)
         .then_some(text)
         .ok_or("invalid rollout identifier")
 }
 
-fn object<const N: usize>(fields: [(&str, PyValue); N]) -> PyValue {
-    let mut result = PyDict::new();
-    for (key, value) in fields {
-        result.set(key, value);
-    }
-    PyValue::Dict(result)
-}
-
-fn session_meta(meta: &PyDict, session: &str, workspace: &str) -> Result<PyValue> {
+fn session_meta(meta: &Map<String, Value>, session: &str, workspace: &str) -> Result<Value> {
     let id = string(meta, "id")?;
     let cwd = string(meta, "cwd")?;
     let source = string(meta, "source")?;
@@ -347,24 +369,18 @@ fn session_meta(meta: &PyDict, session: &str, workspace: &str) -> Result<PyValue
     {
         return Err("invalid rollout Git identity");
     }
-    Ok(object([
-        ("id", PyValue::str(&id)),
-        ("cwd", PyValue::str(&cwd)),
-        ("source", PyValue::str(&source)),
-        ("cli_version", PyValue::str(&atom(meta, "cli_version")?)),
-        (
-            "git",
-            object([
-                ("branch", PyValue::str(&branch)),
-                ("commit_hash", PyValue::str(&commit)),
-            ]),
-        ),
-    ]))
+    Ok(json!({
+        "id": id,
+        "cwd": cwd,
+        "source": source,
+        "cli_version": atom(meta, "cli_version")?,
+        "git": { "branch": branch, "commit_hash": commit },
+    }))
 }
 
-fn permission_profile(profile: &PyDict) -> Result<PyValue> {
+fn permission_profile(profile: &Map<String, Value>) -> Result<Value> {
     let filesystem = dict(profile.get("file_system"))?;
-    let Some(PyValue::List(entries)) = filesystem.get("entries") else {
+    let Some(Value::Array(entries)) = filesystem.get("entries") else {
         return Err("expected rollout filesystem entries");
     };
     let mut writes = Vec::new();
@@ -377,52 +393,49 @@ fn permission_profile(profile: &PyDict) -> Result<PyValue> {
         let path = dict(entry.get("path"))?;
         let kind = atom(path, "type")?;
         let value = string(path, "path")?;
-        if kind != "path" || !absolute(&value) {
+        if kind != "path" || !absolute(value) {
             return Err("expected a literal absolute rollout write root");
         }
-        writes.push(object([
-            ("access", PyValue::str(&access)),
-            (
-                "path",
-                object([
-                    ("type", PyValue::str(&kind)),
-                    ("path", PyValue::str(&value)),
-                ]),
-            ),
-        ]));
+        writes.push(json!({ "access": access, "path": { "type": kind, "path": value } }));
     }
-    Ok(object([
-        ("type", PyValue::str(&atom(profile, "type")?)),
-        ("network", PyValue::str(&atom(profile, "network")?)),
-        (
-            "file_system",
-            object([
-                ("type", PyValue::str(&atom(filesystem, "type")?)),
-                ("entries", PyValue::List(writes)),
-            ]),
-        ),
-    ]))
+    Ok(json!({
+        "type": atom(profile, "type")?,
+        "network": atom(profile, "network")?,
+        "file_system": { "type": atom(filesystem, "type")?, "entries": writes },
+    }))
 }
 
-fn turn_context(context: &PyDict, turn: &str, workspace: &str) -> Result<PyValue> {
+fn turn_context(context: &Map<String, Value>, turn: &str, workspace: &str) -> Result<Value> {
     let cwd = string(context, "cwd")?;
     if cwd != workspace {
         return Err("rollout turn workspace does not match");
     }
-    Ok(object([
-        ("turn_id", PyValue::str(turn)),
-        ("cwd", PyValue::str(&cwd)),
-        ("model", PyValue::str(&atom(context, "model")?)),
-        ("effort", PyValue::str(&atom(context, "effort")?)),
-        (
-            "approval_policy",
-            PyValue::str(&atom(context, "approval_policy")?),
-        ),
-        (
-            "permission_profile",
-            permission_profile(dict(context.get("permission_profile"))?)?,
-        ),
-    ]))
+    Ok(json!({
+        "turn_id": turn,
+        "cwd": cwd,
+        "model": atom(context, "model")?,
+        "effort": atom(context, "effort")?,
+        "approval_policy": atom(context, "approval_policy")?,
+        "permission_profile": permission_profile(dict(context.get("permission_profile"))?)?,
+    }))
+}
+
+fn ascii_tight(row: &Value) -> String {
+    let compact = json::tight(row);
+    if compact.bytes().all(|byte| byte < 0x7f) {
+        return compact;
+    }
+    // The capture transports these bytes verbatim. Keep the original ASCII
+    // escapes and count the escaped line against MAX_OUTPUT.
+    let mut output = String::with_capacity(compact.len());
+    for unit in compact.encode_utf16() {
+        if unit < 0x7f {
+            output.push(char::from(unit as u8));
+        } else {
+            write!(output, "\\u{unit:04x}").expect("writing to String");
+        }
+    }
+    output
 }
 
 fn project(
@@ -457,11 +470,10 @@ fn project(
         if !bounded_json(line) {
             return Err("rollout has invalid or over-depth JSON");
         }
-        let parsed =
-            pyjson::loads_text_unique(&PyStr::new(line)).map_err(|_| "invalid rollout JSON")?;
+        let parsed = parse_row(line)?;
         let row = dict(Some(&parsed))?;
         let stamp = string(row, "timestamp")?;
-        if !timestamp(&stamp) {
+        if !timestamp(stamp) {
             return Err("invalid rollout timestamp");
         }
         let kind = atom(row, "type")?;
@@ -469,10 +481,10 @@ fn project(
         if seen.is_empty() && kind != "session_meta" {
             return Err("rollout does not start with session_meta");
         }
-        let record = match kind.as_str() {
+        let record = match kind {
             "session_meta" => "session_meta",
             "turn_context" => "turn_context",
-            "event_msg" => match atom(payload, "type")?.as_str() {
+            "event_msg" => match atom(payload, "type")? {
                 "task_started" => "task_started",
                 "task_complete" => "task_complete",
                 "turn_aborted" | "thread_rolled_back" if explicit_turn.is_none() => {
@@ -489,7 +501,7 @@ fn project(
             match explicit_turn.or(fresh_turn.as_deref()) {
                 Some(expected) if expected == turn => {}
                 Some(_) if explicit_turn.is_some() => continue,
-                None if record == "task_started" => fresh_turn = Some(turn.clone()),
+                None if record == "task_started" => fresh_turn = Some(turn.to_owned()),
                 _ => return Err("fresh rollout contains another or out-of-order turn"),
             }
             if record == "task_complete" {
@@ -501,25 +513,16 @@ fn project(
                 }
             }
             if record == "turn_context" {
-                turn_context(payload, &turn, workspace)?
+                turn_context(payload, turn, workspace)?
             } else {
-                object([
-                    ("type", PyValue::str(record)),
-                    ("turn_id", PyValue::str(&turn)),
-                ])
+                json!({ "type": record, "turn_id": turn })
             }
         };
         if seen.contains(&record) {
             return Err("duplicate rollout session or turn record");
         }
         seen.push(record);
-        let line = object([
-            ("timestamp", PyValue::str(&stamp)),
-            ("type", PyValue::str(&kind)),
-            ("payload", projected),
-        ])
-        .dumps_ascii_tight()
-        .map_err(|_| "could not serialize rollout projection")?;
+        let line = ascii_tight(&json!({ "timestamp": stamp, "type": kind, "payload": projected }));
         if output.len() + line.len() + 1 > MAX_OUTPUT {
             return Err("rollout projection exceeds output byte limit");
         }

@@ -13,14 +13,17 @@
 use crate::host::Sink;
 use crate::main_cmd::{argument_error, basename, intern, split_usage};
 use crate::ngc_inspect::Docker;
-use crate::ngc_tag::{inspect, norm_text, release_of_text, Raised, IMAGE};
+use crate::ngc_tag::{
+    candidates_from_text, inspect_tag, norm_text, release_of_text, Raised, IMAGE,
+};
 use crate::ngc_traceback::{frames, print_match, Entry};
+use crate::resolver_json::Report;
 use crate::runtime_patch::StdioProfile;
 use crate::thrown::Done;
 use crate::torch_main::Refusal;
 use crate::torch_traceback::Site;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::{json, serde_json};
 use num_bigint::BigInt;
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
@@ -348,14 +351,6 @@ fn tuple_is_prefix(a: Option<&[BigInt]>, b: Option<&[BigInt]>) -> bool {
     short.len() < long.len() && long[..short.len()] == *short
 }
 
-fn dict_of(members: Vec<(&str, PyValue)>) -> PyValue {
-    let mut dict = PyDict::new();
-    for (key, value) in members {
-        dict.set(key, value);
-    }
-    PyValue::Dict(dict)
-}
-
 pub fn main(world: &mut NgcWorld<'_>) -> Flow<()> {
     let arguments = parse_arguments(world)?;
     let architecture = match &arguments.arch {
@@ -377,96 +372,85 @@ pub fn main(world: &mut NgcWorld<'_>) -> Flow<()> {
             .map(|piece| PyStr::from_code_points(piece.to_vec()).strip())
             .filter(|tag| !tag.is_empty())
             .collect(),
-        // `candidates_of` validates `start` (line 68 of the original) before it sizes `range(months)` (line 70) and only then names the month cap, so
+        // The candidate generator validates `start` (line 68 of the original) before it sizes `range(months)` (line 70) and only then names the month cap, so
         // a malformed start ends in the original's immediate `ValueError` however large `--months` is.
-        (_, Some(start)) if !start.is_empty() => crate::ngc_tag::candidates_of(
-            &PyValue::Str(start.clone()),
-            &PyValue::Int(arguments.months.clone()),
-        )
-        .map_err(|error| exception_report(error, Entry::Candidates, world))?,
+        (_, Some(start)) if !start.is_empty() => candidates_from_text(start, &arguments.months)
+            .map_err(|error| exception_report(error, Entry::Candidates, world))?,
         _ => {
-            let report = dict_of(vec![("error", PyValue::str(NO_CANDIDATES))]);
-            let text = report.dumps_unicode().map_err(|_| Stop::Exit(1))?;
-            print_error(world, &text)?;
+            let report = serde_json::json!({ "error": NO_CANDIDATES });
+            print_error(world, &PyStr::new(&json::python_default(&report)))?;
             return Err(Stop::Exit(2));
         }
     };
     let target_tuple = release_of_text(&arguments.torch_pin).ok().flatten();
-    let mut probed: Vec<PyValue> = Vec::new();
-    let mut prefix_candidates: Vec<PyValue> = Vec::new();
+    let mut probed = Vec::new();
+    let mut prefix_candidates = Vec::new();
     for tag in candidates {
-        let probe = inspect(
-            world.docker,
-            &PyValue::Str(tag.clone()),
-            &PyValue::Str(architecture.clone()),
-        )
-        .map_err(|error| exception_report(error, Entry::Probe, world))?;
+        let probe = inspect_tag(world.docker, &tag, &architecture)
+            .map_err(|error| exception_report(error, Entry::Probe, world))?;
         let Some(env) = probe else {
-            probed.push(dict_of(vec![
-                ("tag", PyValue::Str(tag)),
-                ("status", PyValue::str("UNAVAILABLE")),
+            probed.push(Report::Object(vec![
+                ("tag", Report::Text(tag)),
+                ("status", Report::text("UNAVAILABLE")),
             ]));
             continue;
         };
-        let build_version = match env.get("PYTORCH_BUILD_VERSION") {
-            Some(value) if value.is_truthy() => Some(value.clone()),
-            _ => env.get("PYTORCH_VERSION").cloned(),
-        };
-        let build_text = build_version
-            .as_ref()
-            .filter(|value| value.is_truthy())
-            .map(PyValue::display_text);
-        let prefix = match &build_text {
+        let build_version = env
+            .get("PYTORCH_BUILD_VERSION")
+            .filter(|value| !value.is_empty())
+            .or_else(|| env.get("PYTORCH_VERSION"));
+        let build_text = build_version.filter(|value| !value.is_empty());
+        let prefix = match build_text {
             Some(text) => Some(
                 norm_text(text).map_err(|error| exception_report(error, Entry::Prefix, world))?,
             ),
             None => None,
         };
-        let shown_build = build_version.clone().unwrap_or(PyValue::None);
-        probed.push(dict_of(vec![
-            ("tag", PyValue::Str(tag.clone())),
-            ("build_version", shown_build.clone()),
-            ("prefix", prefix.clone().map_or(PyValue::None, PyValue::Str)),
+        let shown_build = || Report::optional(build_version.cloned());
+        probed.push(Report::Object(vec![
+            ("tag", Report::Text(tag.clone())),
+            ("build_version", shown_build()),
+            ("prefix", Report::optional(prefix.clone())),
         ]));
         if prefix.as_ref() == Some(&target) {
             let mut image = PyStr::new(&format!("{IMAGE}:"));
             image.push_py(&tag);
-            let report = dict_of(vec![
-                ("torch_pin", PyValue::Str(arguments.torch_pin.clone())),
-                ("torch_prefix", PyValue::Str(target.clone())),
-                ("matched_tag", PyValue::Str(tag)),
-                ("build_version", shown_build),
+            let report = Report::Object(vec![
+                ("torch_pin", Report::Text(arguments.torch_pin)),
+                ("torch_prefix", Report::Text(target)),
+                ("matched_tag", Report::Text(tag)),
+                ("build_version", shown_build()),
                 (
                     "cuda_version",
-                    env.get("CUDA_VERSION").cloned().unwrap_or(PyValue::None),
+                    Report::optional(env.get("CUDA_VERSION").cloned()),
                 ),
-                ("image", PyValue::Str(image)),
-                ("arch", PyValue::Str(architecture)),
-                ("probed", PyValue::List(probed)),
-                ("prefix_candidates", PyValue::List(prefix_candidates)),
+                ("image", Report::Text(image)),
+                ("arch", Report::Text(architecture)),
+                ("probed", Report::Array(probed)),
+                ("prefix_candidates", Report::Array(prefix_candidates)),
             ]);
-            let text = report.dumps_pretty().map_err(|_| Stop::Exit(1))?;
+            let text = report.pretty().map_err(|_| Stop::Exit(1))?;
             return print(world, &text);
         }
-        let build_release = match &build_text {
+        let build_release = match build_text {
             Some(text) => release_of_text(text).ok().flatten(),
             None => None,
         };
         if tuple_is_prefix(target_tuple.as_deref(), build_release.as_deref()) {
-            prefix_candidates.push(dict_of(vec![
-                ("tag", PyValue::Str(tag)),
-                ("build_version", shown_build),
-                ("note", PyValue::str(PREFIX_NOTE)),
+            prefix_candidates.push(Report::Object(vec![
+                ("tag", Report::Text(tag)),
+                ("build_version", shown_build()),
+                ("note", Report::text(PREFIX_NOTE)),
             ]));
         }
     }
-    let report = dict_of(vec![
-        ("error", PyValue::str(NO_MATCH)),
-        ("torch_prefix", PyValue::Str(target)),
-        ("prefix_candidates", PyValue::List(prefix_candidates)),
-        ("probed", PyValue::List(probed)),
+    let report = Report::Object(vec![
+        ("error", Report::text(NO_MATCH)),
+        ("torch_prefix", Report::Text(target)),
+        ("prefix_candidates", Report::Array(prefix_candidates)),
+        ("probed", Report::Array(probed)),
     ]);
-    let text = report.dumps_pretty().map_err(|_| Stop::Exit(1))?;
+    let text = report.pretty().map_err(|_| Stop::Exit(1))?;
     print_error(world, &text)?;
     Err(Stop::Exit(4))
 }

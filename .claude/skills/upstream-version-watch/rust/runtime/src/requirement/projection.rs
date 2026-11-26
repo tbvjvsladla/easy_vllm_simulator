@@ -58,7 +58,14 @@ pub fn project_requirement(
             stderr: String::new(),
         });
     };
-    let points = source.code_points();
+    project_text(source.code_points(), secret)
+}
+
+/// Projects a requirement from the code points of a TOML or DTO string.
+pub(crate) fn project_text(
+    points: &[u32],
+    secret: &HashSecret,
+) -> Result<Observation, UnsupportedDomain> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(CONSTRUCTION_STACK_BYTES)

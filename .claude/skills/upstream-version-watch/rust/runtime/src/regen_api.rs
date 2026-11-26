@@ -17,18 +17,16 @@
 //! `metadata_read_attempts` the metadata files it really tried to read.
 
 use crate::dto::encode;
-use crate::dto_decode::{decode_args, decode_kwargs};
+use crate::dto_decode::decode_optional_call;
 use crate::fetch_https::FetchEnvironment;
 use crate::http_direct::{Dial, PyException, UreqDialer};
 use crate::installed_dist::{InstalledError, InstalledProfile};
-use crate::regen_flow::{
-    from_installed, from_wheel_url, installed_metadata, wheel_metadata, FlowError,
-};
-use crate::requirements_rules::{parse_requires, BASE_PROVIDED, KNOWN_INCOMPAT};
+use crate::regen_flow::{read_installed_metadata, read_wheel_metadata, FlowError};
+use crate::requirements_rules::{parse_requires, Metadata, BASE_PROVIDED, KNOWN_INCOMPAT};
 use crate::tempdir::{Provenance, TempBase};
 use crate::wheel_api::exception_row;
 use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pycall::{required, Param, Signature};
+use agent_runtime_support::pycall::{required, Bound, Param, Signature};
 use agent_runtime_support::pyjson::loads_text_objects;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{Opaque, PyDict, PyValue, Typed};
@@ -265,16 +263,8 @@ fn parse_line(line: &PyStr) -> Result<Request, PyValue> {
             return Err(request_error(id, "globals must equal the source's BASE_PROVIDED set and KNOWN_INCOMPAT dict (output DTO form): the constants are never replaced"));
         }
     }
-    let args = match members.get("args_dto") {
-        None => Vec::new(),
-        Some(dto) => decode_args(dto)
-            .map_err(|problem| request_error(id.clone(), &format!("args_dto: {problem}")))?,
-    };
-    let kwargs = match members.get("kwargs_dto") {
-        None => PyDict::new(),
-        Some(dto) => decode_kwargs(dto)
-            .map_err(|problem| request_error(id.clone(), &format!("kwargs_dto: {problem}")))?,
-    };
+    let (args, kwargs) =
+        decode_optional_call(&members).map_err(|problem| request_error(id.clone(), &problem))?;
     Ok(Request {
         id,
         operation,
@@ -304,13 +294,6 @@ impl From<FlowError> for Ended {
     }
 }
 
-fn binding_error(failure: Failure) -> PyException {
-    crate::py_errors::builtin(
-        failure.class,
-        &failure.message.to_utf8().unwrap_or_default(),
-    )
-}
-
 fn texts(items: Vec<PyStr>) -> PyValue {
     PyValue::List(items.into_iter().map(PyValue::Str).collect())
 }
@@ -329,13 +312,25 @@ fn installed_profile(environment: &ApiEnvironment<'_>) -> Result<InstalledProfil
 
 fn run(
     operation: Operation,
-    bound: &[PyValue],
+    bound: &Bound<'_>,
     environment: &ApiEnvironment<'_>,
     provenance: &mut Provenance,
 ) -> Ended {
-    let flow = |result: Result<Vec<PyStr>, FlowError>| match result {
-        Ok(requires) => Ended::Value(texts(requires)),
-        Err(error) => error.into(),
+    let project = |result: Result<Metadata, FlowError>, include_version| {
+        let Metadata {
+            requirements,
+            version,
+        } = match result {
+            Ok(metadata) => metadata,
+            Err(error) => return error.into(),
+        };
+        let requirements = texts(requirements);
+        let value = if include_version {
+            PyValue::Tuple(vec![requirements, PyValue::Str(version)])
+        } else {
+            requirements
+        };
+        Ended::Value(value)
     };
     match operation {
         Operation::ParseRequires => match parse_requires(&bound[0], &bound[1]) {
@@ -350,44 +345,26 @@ fn run(
                 Ok(base) => base,
                 Err(error) => return Ended::Exception(error),
             };
-            if operation == Operation::WheelMetadata {
-                match wheel_metadata(
+            project(
+                read_wheel_metadata(
                     &bound[0],
                     environment.fetch,
                     environment.dialer,
                     &base,
                     provenance,
-                ) {
-                    Ok((requires, version)) => {
-                        Ended::Value(PyValue::Tuple(vec![texts(requires), PyValue::Str(version)]))
-                    }
-                    Err(error) => error.into(),
-                }
-            } else {
-                flow(from_wheel_url(
-                    &bound[0],
-                    environment.fetch,
-                    environment.dialer,
-                    &base,
-                    provenance,
-                ))
-            }
+                ),
+                operation == Operation::WheelMetadata,
+            )
         }
         Operation::InstalledMetadata | Operation::FromInstalled => {
             let profile = match installed_profile(environment) {
                 Ok(profile) => profile,
                 Err(ended) => return ended,
             };
-            if operation == Operation::InstalledMetadata {
-                match installed_metadata(&profile, provenance) {
-                    Ok((requires, version)) => {
-                        Ended::Value(PyValue::Tuple(vec![texts(requires), PyValue::Str(version)]))
-                    }
-                    Err(error) => error.into(),
-                }
-            } else {
-                flow(from_installed(&profile, provenance))
-            }
+            project(
+                read_installed_metadata(&profile, provenance),
+                operation == Operation::InstalledMetadata,
+            )
         }
     }
 }
@@ -438,13 +415,8 @@ pub fn answer_with(line: &PyStr, environment: &ApiEnvironment<'_>) -> PyValue {
     let mut provenance = Provenance::default();
     let signature = request.operation.signature();
     let ended = match signature.bind(&request.args, &request.kwargs) {
-        Err(failure) => Ended::Exception(Box::new(binding_error(failure))),
-        Ok(bound) => {
-            let values: Vec<PyValue> = (0..signature.params.len())
-                .map(|index| bound[index].clone())
-                .collect();
-            run(request.operation, &values, environment, &mut provenance)
-        }
+        Err(failure) => Ended::Exception(Box::new(crate::py_errors::utf8_binding_error(failure))),
+        Ok(bound) => run(request.operation, &bound, environment, &mut provenance),
     };
     record(&request, ended, &provenance)
 }
@@ -459,18 +431,7 @@ pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
 
 /// [`evaluate_jsonl`] on an explicit environment (the checks' owned one).
 pub fn evaluate_with(input: &[u8], environment: &ApiEnvironment<'_>) -> Result<Vec<u8>, Failure> {
-    let text = PyStr::from_surrogateescape(input);
-    let newline = u32::from('\n');
-    let mut out = Vec::new();
-    for piece in text.code_points().split(|&point| point == newline) {
-        let line = PyStr::from_code_points(piece.to_vec());
-        if line.strip().is_empty() {
-            continue;
-        }
-        out.extend_from_slice(crate::api::render(&answer_with(&line, environment))?.as_bytes());
-        out.push(b'\n');
-    }
-    Ok(out)
+    crate::http_direct::jsonl::evaluate_lines(input, &|line| answer_with(line, environment))
 }
 
 #[cfg(test)]

@@ -15,27 +15,14 @@
 use super::projection::{project_requirement, secret_for_seed, SCOPE};
 use crate::dto::encode;
 use crate::dto_decode::decode;
+use crate::parser_service::Request;
 use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::loads_text_objects;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::PyValue;
 use num_traits::ToPrimitive;
 
 /// The one operation of this service.
 pub const OPERATION: &str = "packaging24.requirement_main_projection";
-
-const MEMBERS: [&str; 4] = ["id", "operation", "input_dto", "hash_seed"];
-
-fn refusal(id: PyValue, kind: &str, detail: &str) -> PyValue {
-    let mut why = PyDict::new();
-    why.set("kind", PyValue::str(kind));
-    why.set("detail", PyValue::str(detail));
-    let mut row = PyDict::new();
-    row.set("id", id);
-    row.set("scope", PyValue::str(SCOPE));
-    row.set("refusal", PyValue::Dict(why));
-    PyValue::Dict(row)
-}
 
 /// `dto` with every two-part set (`["set", members]`) widened to the three-part form the shared decoder reads, through lists, tuples, sets and dicts.
 fn with_two_part_sets_widened(dto: &PyValue) -> PyValue {
@@ -81,103 +68,51 @@ fn seed_of(value: &PyValue) -> Option<u32> {
 
 /// Answers one request line.
 pub fn answer(line: &PyStr) -> PyValue {
-    let request = match loads_text_objects(line) {
+    let request = match Request::read(line, SCOPE, OPERATION, &["hash_seed"]) {
         Ok(request) => request,
-        Err(error) => {
-            return refusal(
-                PyValue::None,
-                "malformed_request",
-                &format!("not JSON: {error}"),
-            )
-        }
+        Err(refusal) => return refusal,
     };
-    let PyValue::Dict(members) = request else {
-        return refusal(
-            PyValue::None,
-            "malformed_request",
-            "the request is not an object",
-        );
-    };
-    let Some(id) = members.get("id").cloned() else {
-        return refusal(PyValue::None, "malformed_request", "the request has no id");
-    };
-    if let Some((key, _)) = members
-        .iter()
-        .find(|(key, _)| !MEMBERS.iter().any(|name| key.equals(name)))
-    {
-        return refusal(
-            id,
-            "malformed_request",
-            &format!(
-                "the request has a member this service does not take: {}",
-                key.repr()
-            ),
-        );
-    }
-    match members.get("operation") {
-        Some(PyValue::Str(operation)) if operation.equals(OPERATION) => {}
-        Some(PyValue::Str(operation)) => {
-            return refusal(
-                id,
-                "unsupported_operation",
-                &format!("operation must be '{OPERATION}', not {}", operation.repr()),
-            )
-        }
-        _ => return refusal(id, "malformed_request", "operation must be a string"),
-    }
-    let Some(seed_value) = members.get("hash_seed") else {
-        return refusal(id, "malformed_request", "the request has no hash_seed");
+    let Some(seed_value) = request.member("hash_seed") else {
+        return request.refuse("malformed_request", "the request has no hash_seed");
     };
     let Some(secret) = seed_of(seed_value).and_then(secret_for_seed) else {
-        return refusal(
-            id,
+        return request.refuse(
             "unsupported_hash_seed",
             "hash_seed must be the integer 0 or 17: the only two explicit hash profiles this component supports",
         );
     };
-    let Some(dto) = members.get("input_dto") else {
-        return refusal(id, "malformed_request", "the request has no input_dto");
+    let Some(dto) = request.member("input_dto") else {
+        return request.refuse("malformed_request", "the request has no input_dto");
     };
     let input = match decode(&with_two_part_sets_widened(dto)) {
         Ok(input) => input,
         Err(problem) => {
-            return refusal(id, "malformed_input_dto", &format!("input_dto: {problem}"))
+            return request.refuse("malformed_input_dto", &format!("input_dto: {problem}"))
         }
     };
     let Ok(input_before) = encode(&input) else {
-        return refusal(
-            id,
+        return request.refuse(
             "malformed_input_dto",
             "input_dto is outside the typed profile",
         );
     };
     let observation = match project_requirement(&input, &secret) {
         Ok(observation) => observation,
-        Err(domain) => return refusal(id, domain.name(), domain.detail()),
+        Err(domain) => return request.refuse(domain.name(), domain.detail()),
     };
     let Ok(input_after) = encode(&input) else {
-        return refusal(
-            id,
+        return request.refuse(
             "malformed_input_dto",
             "input is outside the typed profile after the call",
         );
     };
     let Ok(projection) = encode(&observation.projection.to_value()) else {
-        return refusal(
-            id,
+        return request.refuse(
             "malformed_request",
             "the projection is outside the typed profile",
         );
     };
-    let mut row = PyDict::new();
-    row.set("id", id);
-    row.set("scope", PyValue::str(SCOPE));
-    row.set("projection", projection);
-    row.set("input_before", input_before);
-    row.set("input_after", input_after);
-    row.set("stdout", PyValue::str(""));
-    row.set("stderr", PyValue::str(&observation.stderr));
-    PyValue::Dict(row)
+    request.observed(projection, input_before, input_after, &observation.stderr)
 }
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.

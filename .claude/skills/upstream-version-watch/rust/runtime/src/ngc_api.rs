@@ -155,16 +155,5 @@ pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
 
 /// [`evaluate_jsonl`] on any Docker boundary (the checks' stand-in).
 pub fn evaluate_with(input: &[u8], docker: &dyn Docker) -> Result<Vec<u8>, Failure> {
-    let text = PyStr::from_surrogateescape(input);
-    let newline = u32::from('\n');
-    let mut out = Vec::new();
-    for piece in text.code_points().split(|&point| point == newline) {
-        let line = PyStr::from_code_points(piece.to_vec());
-        if line.strip().is_empty() {
-            continue;
-        }
-        out.extend_from_slice(crate::api::render(&answer_with(&line, docker))?.as_bytes());
-        out.push(b'\n');
-    }
-    Ok(out)
+    crate::http_direct::jsonl::evaluate_lines(input, &|line| answer_with(line, docker))
 }

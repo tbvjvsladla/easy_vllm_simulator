@@ -15,7 +15,9 @@
 //! or `[{"kind":"kwargs"},{"kind":"dict_value","index":N}]`), computed from the string operations of the source ([`crate::classify_source::Origin`]).
 //! The shared empty-string and one-character-Latin-1 objects of the interpreter are NOT claimed as aliases of an equal argument: such a value is `null`.
 
-use crate::classify_source::{load_patterns, matched_lines, Origin, SourceFailure};
+use crate::classify_source::{
+    load_patterns, matched_lines, Origin, SourceFailure, DEFAULT_MAX_CHARS, DEFAULT_MAX_LINES,
+};
 use crate::dto::encode;
 use crate::dto_decode::{decode_args, decode_kwargs};
 use crate::http_direct::PyException;
@@ -44,10 +46,10 @@ pub enum Operation {
 }
 
 fn default_max_lines() -> PyValue {
-    PyValue::int(5)
+    PyValue::int(DEFAULT_MAX_LINES)
 }
 fn default_max_chars() -> PyValue {
-    PyValue::int(1000)
+    PyValue::int(DEFAULT_MAX_CHARS)
 }
 
 impl Operation {
@@ -204,13 +206,6 @@ enum Ended {
     OutOfScope { boundary: String, detail: String },
 }
 
-fn binding_error(failure: Failure) -> PyException {
-    crate::py_errors::builtin(
-        failure.class,
-        &failure.message.to_utf8().unwrap_or_default(),
-    )
-}
-
 fn path_item(kind: &str, index: Option<usize>) -> PyValue {
     let mut item = PyDict::new();
     item.set("kind", string(kind));
@@ -316,7 +311,7 @@ pub fn answer(line: &PyStr) -> PyValue {
     };
     let signature = request.operation.signature();
     let ended = match signature.bind(&request.args, &request.kwargs) {
-        Err(failure) => Ended::Exception(Box::new(binding_error(failure))),
+        Err(failure) => Ended::Exception(Box::new(crate::py_errors::utf8_binding_error(failure))),
         Ok(bound) => {
             let values: Vec<PyValue> = (0..signature.params.len())
                 .map(|i| bound[i].clone())
@@ -329,18 +324,7 @@ pub fn answer(line: &PyStr) -> PyValue {
 
 /// `evaluate-jsonl`: every non-blank line answered in order, one JSON line each.
 pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
-    let text = PyStr::from_surrogateescape(input);
-    let newline = u32::from('\n');
-    let mut out = Vec::new();
-    for piece in text.code_points().split(|&point| point == newline) {
-        let line = PyStr::from_code_points(piece.to_vec());
-        if line.strip().is_empty() {
-            continue;
-        }
-        out.extend_from_slice(crate::api::render(&answer(&line))?.as_bytes());
-        out.push(b'\n');
-    }
-    Ok(out)
+    crate::jsonl_program::evaluate_lines(input, &answer)
 }
 
 #[cfg(test)]

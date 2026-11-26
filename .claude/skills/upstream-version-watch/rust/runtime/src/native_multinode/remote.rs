@@ -7,17 +7,89 @@
 //! mutating operation, and every path is resolved beneath the run root.
 
 use super::*;
+use crate::shell_json::{Field, ShellJson};
+use agent_runtime_support::json;
+use agent_runtime_support::pyjson::LoadError;
+use agent_runtime_support::serde_json::{json, Value};
+use std::fmt::Write as _;
 
 fn die(m: impl std::fmt::Display) -> ! {
     let _ = writeln!(std::io::stderr(), "{m}");
     std::process::exit(3)
 }
 
-fn emit(v: &PyValue) {
-    let text = sorted(v).dumps_ascii().unwrap_or_else(|_| die("unencodable result"));
+fn emit(value: Value) {
+    let text = frame_text(value, json::python_default);
     let mut o = std::io::stdout();
     let _ = writeln!(o, "{text}");
     let _ = o.flush();
+}
+
+fn frame_text(mut value: Value, layout: fn(&Value) -> String) -> String {
+    value.sort_all_objects();
+    let text = layout(&value);
+    // Both sides of the wire use ensure_ascii, including DEL and UTF-16 pairs.
+    let mut ascii = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch < '\u{7f}' {
+            ascii.push(ch);
+        } else {
+            for unit in ch.encode_utf16(&mut [0; 2]) {
+                write!(ascii, "\\u{unit:04x}").expect("writing to a String");
+            }
+        }
+    }
+    ascii
+}
+
+pub(super) fn request_payload(fields: Value) -> String {
+    b64(frame_text(fields, json::tight).as_bytes())
+}
+
+pub(super) fn marker(run_id: &str, created_by: &str) -> Vec<u8> {
+    let mut bytes = frame_text(
+        json!({"run_id": run_id, "created_by": created_by}),
+        json::tight,
+    )
+    .into_bytes();
+    bytes.push(b'\n');
+    bytes
+}
+
+pub(super) fn read_frame(text: &str) -> Result<ShellJson, LoadError> {
+    ShellJson::text(text)
+}
+
+pub(super) fn member<'a>(row: Field<'a>, key: &str) -> Option<Field<'a>> {
+    match row {
+        Field::Native(value) => value.get(key).map(Field::Native),
+        Field::Historical(value) => dget(value, key).map(Field::Historical),
+    }
+}
+
+pub(super) fn string(field: Option<Field<'_>>) -> Option<String> {
+    field?.string().map(std::borrow::Cow::into_owned)
+}
+
+pub(super) fn integer(field: Option<Field<'_>>) -> Option<i64> {
+    match field? {
+        Field::Native(Value::Number(number)) => number.as_i64(),
+        Field::Native(Value::String(text)) => text.trim().parse().ok(),
+        Field::Historical(value) => as_i64(Some(value)),
+        _ => None,
+    }
+}
+
+pub(super) fn display(field: Option<Field<'_>>) -> String {
+    match field {
+        Some(Field::Historical(value)) => py_str(Some(value)),
+        Some(field) => field.display(),
+        None => "None".into(),
+    }
+}
+
+pub(super) fn items(field: Option<Field<'_>>) -> impl Iterator<Item = Field<'_>> {
+    field.and_then(Field::array).into_iter().flatten()
 }
 
 fn b64_decode(s: &str) -> Option<Vec<u8>> {
@@ -57,25 +129,25 @@ fn b64_decode(s: &str) -> Option<Vec<u8>> {
 }
 
 struct Req {
-    r: PyValue,
+    fields: ShellJson,
     root: String,
     rid: String,
     marker: String,
     created: String,
 }
 impl Req {
+    fn get(&self, key: &str) -> Option<Field<'_>> {
+        member(self.fields.root(), key)
+    }
+
     fn s(&self, k: &str) -> String {
-        as_str(dget(&self.r, k)).unwrap_or_else(|| die(format!("KeyError: '{k}'")))
+        string(self.get(k)).unwrap_or_else(|| die(format!("KeyError: '{k}'")))
     }
     fn want(&self) -> Vec<u8> {
-        let d = dict(vec![("run_id", vs(&self.rid)), ("created_by", vs(&self.created))]);
-        (dumps_tight(&d) + "\n").into_bytes()
+        marker(&self.rid, &self.created)
     }
-    fn under_rel(&self, rel: Option<&PyValue>) -> PathBuf {
-        let rel = match rel.map(PyValue::peel) {
-            Some(PyValue::Str(s)) => s.to_utf8().unwrap_or_default(),
-            _ => die("bad-relative-path"),
-        };
+    fn under_rel(&self, rel: Option<Field<'_>>) -> PathBuf {
+        let rel = string(rel).unwrap_or_else(|| die("bad-relative-path"));
         if rel.is_empty() || rel.starts_with('/') {
             die("bad-relative-path");
         }
@@ -97,15 +169,17 @@ impl Req {
     }
 }
 
-fn ints(v: Option<&PyValue>) -> Vec<i64> {
-    list_items(v).into_iter().filter_map(|x| as_i64(Some(x))).collect()
+fn ints(field: Option<Field<'_>>) -> Vec<i64> {
+    items(field)
+        .filter_map(|item| integer(Some(item)))
+        .collect()
 }
 
-fn ok() -> PyValue {
-    dict(vec![("ok", PyValue::Bool(true))])
+fn ok() -> Value {
+    json!({"ok": true})
 }
 
-fn serve_op(q: &Req) -> PyValue {
+fn serve_op(q: &Req) -> Value {
     let root = Path::new(&q.root);
     match q.s("op").as_str() {
         "init" => {
@@ -113,7 +187,7 @@ fn serve_op(q: &Req) -> PyValue {
                 die("root-exists");
             }
             let parent = root.parent().unwrap_or(Path::new("/"));
-            if truthy(dget(&q.r, "ensure_parent")) {
+            if q.get("ensure_parent").is_some_and(Field::truthy) {
                 let _ = mkdir_mode(parent, 0o700, true);
             }
             if !parent.is_dir() || is_symlink(parent) {
@@ -125,15 +199,16 @@ fn serve_op(q: &Req) -> PyValue {
         }
         "put" => {
             q.owned_root();
-            let p = q.under_rel(dget(&q.r, "rel"));
+            let p = q.under_rel(q.get("rel"));
             if lexists(&p) {
                 die("put-exists");
             }
             if let Some(par) = p.parent() {
                 mkdir_mode(par, 0o700, true).unwrap_or_else(|e| die(e));
             }
-            let data = b64_decode(&q.s("data")).unwrap_or_else(|| die("binascii.Error: invalid base64"));
-            let mode = as_i64(dget(&q.r, "mode")).unwrap_or_else(|| die("KeyError: 'mode'")) as u32;
+            let data =
+                b64_decode(&q.s("data")).unwrap_or_else(|| die("binascii.Error: invalid base64"));
+            let mode = integer(q.get("mode")).unwrap_or_else(|| die("KeyError: 'mode'")) as u32;
             let mut f = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -145,13 +220,15 @@ fn serve_op(q: &Req) -> PyValue {
             ok()
         }
         "run" => {
-            let argv: Vec<String> = list_items(dget(&q.r, "argv")).into_iter().filter_map(|x| as_str(Some(x))).collect();
+            let argv: Vec<String> = items(q.get("argv"))
+                .filter_map(|item| string(Some(item)))
+                .collect();
             if argv.is_empty() {
                 die("empty argv");
             }
-            let timeout = as_i64(dget(&q.r, "timeout")).unwrap_or(30).max(0) as u64;
+            let timeout = integer(q.get("timeout")).unwrap_or(30).max(0) as u64;
             match run_cmd(&argv, timeout, None) {
-                Cmd::Done(rc, out, err) => dict(vec![("rc", vi(i64::from(rc))), ("out", vs(&out)), ("err", vs(&err))]),
+                Cmd::Done(rc, out, err) => json!({"rc": rc, "out": out, "err": err}),
                 Cmd::Timeout => die("bounded-timeout"),
                 Cmd::NotFound => die(format!("FileNotFoundError: {}", argv[0])),
                 Cmd::Other(e) => die(e),
@@ -160,46 +237,64 @@ fn serve_op(q: &Req) -> PyValue {
         "start" => {
             q.owned_root();
             let log_rel = q.s("log_rel");
-            let _ = q.under_rel(dget(&q.r, "log_rel"));
-            let argv: Vec<String> = list_items(dget(&q.r, "argv")).into_iter().filter_map(|x| as_str(Some(x))).collect();
+            let _ = q.under_rel(q.get("log_rel"));
+            let argv: Vec<String> = items(q.get("argv"))
+                .filter_map(|item| string(Some(item)))
+                .collect();
             let node = q.s("node");
             let role = q.s("role");
             match Local::new(&q.root, &node).start(&argv, &log_rel, &role) {
-                Ok(i) => i.row(),
+                Ok(i) => i.frame(),
                 Err(e) => die(format!("starttime(process exited at start): {}", e.msg())),
             }
         }
         "stop" => {
-            let i = dget(&q.r, "identity").cloned().unwrap_or_else(|| die("KeyError: 'identity'"));
-            let (pid, pgid) = (as_i64(dget(&i, "pid")).unwrap_or_else(|| die("bad pid")), as_i64(dget(&i, "pgid")).unwrap_or_else(|| die("bad pgid")));
-            let start = py_str(dget(&i, "starttime"));
-            let wait = as_i64(dget(&q.r, "wait")).unwrap_or(0).max(0) as u64;
-            match stop_process(pid, pgid, &start, wait, truthy(dget(&q.r, "pid_only"))) {
-                Ok(status) => dict(vec![
-                    ("node", vs(&py_str(dget(&i, "node")))),
-                    ("role", vs(&py_str(dget(&i, "role")))),
-                    ("pid", vi(pid)),
-                    ("term_status", vs(status)),
-                    ("starttime_match", PyValue::Bool(true)),
-                ]),
+            let identity = q
+                .get("identity")
+                .unwrap_or_else(|| die("KeyError: 'identity'"));
+            let get = |key| member(identity, key);
+            let pid = integer(get("pid")).unwrap_or_else(|| die("bad pid"));
+            let pgid = integer(get("pgid")).unwrap_or_else(|| die("bad pgid"));
+            let start = display(get("starttime"));
+            let wait = integer(q.get("wait")).unwrap_or(0).max(0) as u64;
+            match stop_process(
+                pid,
+                pgid,
+                &start,
+                wait,
+                q.get("pid_only").is_some_and(Field::truthy),
+            ) {
+                Ok(status) => json!({
+                    "node": display(get("node")),
+                    "role": display(get("role")),
+                    "pid": pid,
+                    "term_status": status,
+                    "starttime_match": true,
+                }),
                 Err(e) => die(e),
             }
         }
         "text" => {
-            let p = q.under_rel(dget(&q.r, "rel"));
+            let p = q.under_rel(q.get("rel"));
             let b = std::fs::read(&p).unwrap_or_else(|e| die(e));
-            dict(vec![("text", vs(&String::from_utf8_lossy(&b)))])
+            json!({"text": String::from_utf8_lossy(&b)})
         }
-        "tree" => dict(vec![("processes", PyValue::List(tree(&ints(dget(&q.r, "pids")), &ints(dget(&q.r, "pgids"))).iter().map(ProcRow::value).collect()))]),
+        "tree" => {
+            let rows: Vec<_> = tree(&ints(q.get("pids")), &ints(q.get("pgids")))
+                .iter()
+                .map(ProcRow::frame)
+                .collect();
+            json!({"processes": rows})
+        }
         "gpu" => match gpu_query() {
-            Ok(v) => dict(vec![("processes", PyValue::List(v.iter().map(|x| vs(x)).collect()))]),
+            Ok(processes) => json!({"processes": processes}),
             Err(e) => die(e),
         },
         "ports" => match ports_query() {
-            Ok(v) => dict(vec![("ports", PyValue::List(v.into_iter().map(vi).collect()))]),
+            Ok(ports) => json!({"ports": ports}),
             Err(e) => die(e),
         },
-        "exists" => dict(vec![("exists", PyValue::Bool(lexists(root)))]),
+        "exists" => json!({"exists": lexists(root)}),
         "remove_owned_tree" => {
             q.owned_root();
             if let Err(e) = safe_remove_owned_tree(root, &q.rid) {
@@ -225,12 +320,20 @@ pub fn main(args: &[String]) -> i32 {
         Some(x) => x.to_string(),
         None => die("usage: native_remote -|<base64 request>"),
     };
-    let bytes = b64_decode(raw.trim()).unwrap_or_else(|| die("binascii.Error: invalid base64 request"));
+    let bytes =
+        b64_decode(raw.trim()).unwrap_or_else(|| die("binascii.Error: invalid base64 request"));
     let text = String::from_utf8(bytes).unwrap_or_else(|_| die("request is not UTF-8"));
-    let r = agent_runtime_support::pyjson::loads(&text).unwrap_or_else(|_| die("request is not JSON"));
-    let s = |k: &str| as_str(dget(&r, k)).unwrap_or_else(|| die(format!("KeyError: '{k}'")));
-    let q = Req { root: s("root"), rid: s("run_id"), marker: s("marker"), created: s("created_by"), r: r.clone() };
-    let out = serve_op(&q);
-    emit(&out);
+    let fields = read_frame(&text).unwrap_or_else(|_| die("request is not JSON"));
+    let s = |k: &str| {
+        string(member(fields.root(), k)).unwrap_or_else(|| die(format!("KeyError: '{k}'")))
+    };
+    let q = Req {
+        root: s("root"),
+        rid: s("run_id"),
+        marker: s("marker"),
+        created: s("created_by"),
+        fields,
+    };
+    emit(serve_op(&q));
     0
 }

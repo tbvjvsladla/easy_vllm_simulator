@@ -79,9 +79,37 @@ pub(crate) fn as_text(value: &PyValue) -> Option<String> {
     }
 }
 
+pub(crate) enum PayloadKind<'a> {
+    FilesMap,
+    ScriptModules,
+    Unknown(&'a PyValue),
+}
+
+pub(crate) fn source_payload(value: &PyValue) -> Option<&PyDict> {
+    as_dict(value)
+        .and_then(|man| dict_get(man, "source_payload"))
+        .and_then(as_dict)
+}
+
+pub(crate) fn payload_kind(value: &PyValue) -> PayloadKind<'_> {
+    match source_payload(value).and_then(|payload| dict_get(payload, "kind")) {
+        None | Some(PyValue::None) => PayloadKind::FilesMap,
+        Some(kind) => match as_text(kind).as_deref() {
+            Some("files-map") => PayloadKind::FilesMap,
+            Some("script-modules") => PayloadKind::ScriptModules,
+            _ => PayloadKind::Unknown(kind),
+        },
+    }
+}
+
+enum Payload {
+    FilesMap(Vec<(String, String)>),
+    ScriptModules(Vec<(String, String)>),
+}
+
 pub(crate) struct Provenance {
-    pub(crate) value: PyValue,
-    pub(crate) script_modules: bool,
+    value: PyValue,
+    payload: Payload,
 }
 
 impl Provenance {
@@ -89,17 +117,11 @@ impl Provenance {
         as_dict(&self.value).expect("checked object")
     }
 
-    pub(crate) fn files(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = dict_get(self.dict(), "files")
-            .and_then(as_dict)
-            .map(|d| {
-                d.iter()
-                    .map(|(k, v)| (k.to_utf8().unwrap_or_default(), as_text(v).unwrap_or_default()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        out.sort();
-        out
+    pub(crate) fn files(&self) -> Option<&[(String, String)]> {
+        match &self.payload {
+            Payload::FilesMap(files) => Some(files),
+            Payload::ScriptModules(_) => None,
+        }
     }
 }
 
@@ -114,20 +136,22 @@ pub(crate) fn load_provenance(root: &str, override_path: &Option<String>) -> Res
     let Some(man) = as_dict(&value) else {
         return fail("PROVENANCE.json must be a JSON object");
     };
-    let kind = dict_get(man, "source_payload")
-        .and_then(as_dict)
-        .and_then(|p| dict_get(p, "kind").cloned());
-    match kind {
-        Some(ref k) if as_text(k).as_deref() == Some("script-modules") => {
+    match payload_kind(&value) {
+        PayloadKind::ScriptModules => {
             if !man.contains_key("source") || man.contains_key("files") {
                 return fail("script-modules requires source and forbids a files-map (including empty files)");
             }
-            script_module_inventory(man)?;
-            Ok((Provenance { value: value.clone(), script_modules: true }, path))
+            let modules = script_module_inventory(man)?;
+            Ok((
+                Provenance {
+                    value,
+                    payload: Payload::ScriptModules(modules),
+                },
+                path,
+            ))
         }
-        None | Some(PyValue::None) => files_map(value, path),
-        Some(ref k) if as_text(k).as_deref() == Some("files-map") => files_map(value, path),
-        Some(k) => fail(format!("unknown source_payload.kind: {}", k.repr())),
+        PayloadKind::FilesMap => files_map(value, path),
+        PayloadKind::Unknown(k) => fail(format!("unknown source_payload.kind: {}", k.repr())),
     }
 }
 
@@ -138,7 +162,8 @@ fn files_map(value: PyValue, path: String) -> Result<(Provenance, String), Fail>
             return fail(format!("PROVENANCE.json 스키마 위반: '{key}' 부재 ({path})"));
         }
     }
-    let nfiles = dict_get(man, "files").and_then(as_dict).map(|d| d.len()).unwrap_or(0);
+    let files = dict_get(man, "files").and_then(as_dict);
+    let nfiles = files.map_or(0, PyDict::len);
     let declared = dict_get(man, "counts").and_then(as_dict).and_then(|c| dict_get(c, "files").cloned());
     if let Some(d) = declared {
         if !matches!(d.peel(), PyValue::None) && !d.equals_int(&nfiles.into()) {
@@ -148,7 +173,24 @@ fn files_map(value: PyValue, path: String) -> Result<(Provenance, String), Fail>
             ));
         }
     }
-    Ok((Provenance { value, script_modules: false }, path))
+    let mut files: Vec<_> = files
+        .into_iter()
+        .flat_map(|files| files.iter())
+        .map(|(path, checksum)| {
+            (
+                path.to_utf8().unwrap_or_default(),
+                as_text(checksum).unwrap_or_default(),
+            )
+        })
+        .collect();
+    files.sort();
+    Ok((
+        Provenance {
+            value,
+            payload: Payload::FilesMap(files),
+        },
+        path,
+    ))
 }
 
 fn is_sh_module(name: &str) -> bool {
@@ -208,8 +250,12 @@ pub(crate) fn script_module_inventory(man: &PyDict) -> Result<Vec<(String, Strin
     Ok(out)
 }
 
-pub(crate) fn verify_script_modules(root: &str, prov: &Provenance, quiet: bool) -> Result<i32, Fail> {
-    let modules = script_module_inventory(prov.dict())?;
+pub(crate) fn verify_script_modules(
+    root: &str,
+    authority: &PyValue,
+    modules: &[(String, String)],
+    quiet: bool,
+) -> Result<(), Fail> {
     let mut actual: BTreeSet<String> = BTreeSet::new();
     let rd = std::fs::read_dir(root).map_err(|e| Fail(format!("{root}: {e}")))?;
     for entry in rd {
@@ -240,7 +286,10 @@ pub(crate) fn verify_script_modules(root: &str, prov: &Provenance, quiet: bool) 
             }
         }
         if name == "PROVENANCE.json" {
-            let same = decode_file_text(&data).ok().and_then(|t| loads_text(&t).ok()).map_or(false, |v| v == prov.value);
+            let same = decode_file_text(&data)
+                .ok()
+                .and_then(|t| loads_text(&t).ok())
+                .map_or(false, |v| &v == authority);
             if !same {
                 return fail("script-modules provenance differs from selected authority");
             }
@@ -252,7 +301,7 @@ pub(crate) fn verify_script_modules(root: &str, prov: &Provenance, quiet: bool) 
     if !quiet {
         log(&format!("script-modules verified: {} authored modules; files-map derive/bundle not applicable", modules.len()));
     }
-    Ok(0)
+    Ok(())
 }
 
 pub(crate) fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -472,7 +521,7 @@ fn execute(cmd: &str, o: &Opts) -> Result<i32, Fail> {
     if matches!(cmd, "unbundle" | "derive" | "snapshot-resolutions") {
         return crate::regen_derive::run_cmd(cmd, o, &prov, &path);
     }
-    if prov.script_modules {
+    if let Payload::ScriptModules(modules) = &prov.payload {
         if cmd == "bundle" {
             return fail("bundle is not applicable to script-modules: authored modules are verified and delivered directly; no files/ derivation or bundle");
         }
@@ -480,15 +529,15 @@ fn execute(cmd: &str, o: &Opts) -> Result<i32, Fail> {
             return fail("script-modules verify does not accept --files-root");
         }
         log(&format!("authority={path}"));
-        return verify_script_modules(&o.root, &prov, o.quiet);
+        return verify_script_modules(&o.root, &prov.value, modules, o.quiet).map(|()| 0);
     }
     let files_root = o.files_root.clone().unwrap_or_else(|| format!("{}/files", o.root));
-    let files = prov.files();
+    let files = prov.files().expect("files-map payload");
     if cmd == "verify" {
         log(&format!("authority={path}"));
-        return Ok(verify(&files_root, &files, o.quiet));
+        return Ok(verify(&files_root, files, o.quiet));
     }
-    if verify(&files_root, &files, true) != 0 {
+    if verify(&files_root, files, true) != 0 {
         return fail("payload 무결성 실패 — 번들을 만들지 않는다(검증되지 않은 바이트는 배달하지 않는다)");
     }
     let out = o.out.clone().expect("checked");
@@ -496,7 +545,7 @@ fn execute(cmd: &str, o: &Opts) -> Result<i32, Fail> {
     if let Some(dir) = out_abs.parent() {
         std::fs::create_dir_all(dir).map_err(|e| Fail(format!("{}: {e}", dir.display())))?;
     }
-    let bytes = gzip(&build_tar(&files_root, &files)?);
+    let bytes = gzip(&build_tar(&files_root, files)?);
     let tmp = PathBuf::from(format!("{out}.partial"));
     std::fs::File::create(&tmp).and_then(|mut f| f.write_all(&bytes)).map_err(|e| Fail(format!("{}: {e}", tmp.display())))?;
     std::fs::rename(&tmp, &out).map_err(|e| Fail(format!("{out}: {e}")))?;

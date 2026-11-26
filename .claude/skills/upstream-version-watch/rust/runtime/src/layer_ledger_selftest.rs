@@ -136,7 +136,19 @@ pub fn self_test() -> i32 {
     }
 }
 
+fn set_key(doc: &mut PyValue, key: &str, value: PyValue) {
+    if let PyValue::Dict(fields) = doc {
+        fields.set(key, value);
+    }
+}
+
+fn append(repo: &Path, entry: &PyValue) -> Result<PyValue, Exc> {
+    let value = Value::try_from(entry).expect("self-test rows fit native JSON");
+    super::append(repo, ShellJson::Native(value))
+}
+
 fn body(td: &Path) -> R {
+    let validate_entry = |row: &PyValue| super::validate_entry(Field::Historical(row));
     let good = good_entry();
     let vp = validate_entry(&good);
     ck("양성: 완전한 항목", vp.is_empty(), &str_list(&vp))?;
@@ -185,7 +197,7 @@ fn body(td: &Path) -> R {
         let drifted = with(&good, "departure_commit", s("cafef00"));
         let r = append(&root, &drifted).map_err(ex)?;
         ck("내용 다른 중복 = 거부", st(&r, "status") == "rejected", &r)?;
-        let n_entries = |root: &Path| entries_of(&load(root).unwrap_or(PyValue::None)).len();
+        let n_entries = |root: &Path| open_records::rows(&open_records::load(root).unwrap()).len();
         ckb("적재", n_entries(&root) == 1)?;
         let r = append(&root, &skeleton).map_err(ex)?;
         ckb("★S4 음성: 자리표시자 항목은 원장에 들어가지 않는다", st(&r, "status") == "rejected" && n_entries(&root) == 1)?;
@@ -202,8 +214,14 @@ fn body(td: &Path) -> R {
         let dst = root.join(SYNC_SCRIPT_REL);
         std::fs::create_dir_all(dst.parent().unwrap()).map_err(|e| e.to_string())?;
         std::fs::copy(&real_sync, &dst).map_err(|e| e.to_string())?;
-        let spec = common_layer(&root).map_err(ex)?;
-        ck("★S3 docs 판정 대상 = 복사∩미러(docs/*/example.md)", strs(&spec, "include_docs") == ["docs/*/example.md"], &spec)?;
+        let spec = common_layer(&root)
+            .map(ShellJson::into_historical)
+            .map_err(ex)?;
+        ck(
+            "★S3 docs 판정 대상 = 복사∩미러(docs/*/example.md)",
+            strs(&spec, "include_docs") == ["docs/*/example.md"],
+            &spec,
+        )?;
         let ps = strs(&spec, "pathspec");
         ck("★S3 합집합 수렴(report·인증서)은 판정에서 뺀다", strs(&spec, "union_docs").iter().any(|x| x == "docs/report/*") && ps.iter().any(|x| x == ":(exclude)docs/report/*"), &spec)?;
         ck("★S3 pathspec 에 docs/*/example.md 가 실린다", ps.iter().any(|x| x == "docs/*/example.md"), &spec)?;
@@ -273,8 +291,16 @@ fn fixtures(td: &Path, real_sync: &Path) -> R {
     let differs = Command::new("git").args(&dargs).status().map(|s| s.code() != Some(0)).unwrap_or(false);
     ckb("픽스처가 사고의 형태다: 기록된 출발 커밋 B 와 착지 트리가 다르다", differs)?;
 
-    let sp_ = |p: &Path, br: &str, cp: Option<&str>, refs: Vec<String>| sync_point(p, br, cp, &refs).map_err(ex);
-    let dv_ = |p: &Path, br: &str, cp: Option<&str>, refs: Vec<String>| divergence(p, br, None, cp, &refs).map_err(ex);
+    let sp_ = |p: &Path, br: &str, cp: Option<&str>, refs: Vec<String>| {
+        sync_point(p, br, cp, &refs)
+            .map(ShellJson::into_historical)
+            .map_err(ex)
+    };
+    let dv_ = |p: &Path, br: &str, cp: Option<&str>, refs: Vec<String>| {
+        divergence(p, br, None, cp, &refs)
+            .map(ShellJson::into_historical)
+            .map_err(ex)
+    };
 
     let no_ref = dv_(&wt, "single-node", None, vec![])?;
     ck("★S1 음성대조: 대상 워크트리 원장만 보면 no-sync-point(empty-ledger)", st(&no_ref, "status") == "no-sync-point" && dget(&no_ref, "sync_point").map(|x| st(x, "status")) == Some("empty-ledger".into()), &no_ref)?;

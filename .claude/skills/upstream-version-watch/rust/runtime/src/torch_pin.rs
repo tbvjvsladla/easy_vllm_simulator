@@ -143,16 +143,20 @@ fn parameter_origin(args: &[PyValue], kwargs: &PyDict, index: usize, name: &str)
 
 /// `Version(value)` for any Python value.
 /// `None` is `InvalidVersion`.
+fn version_text(text: &PyStr) -> Result<Option<Version>, Raised> {
+    match Version::parse(text.code_points()) {
+        Ok(version) => Ok(Some(version)),
+        Err(Refusal::Invalid) => Ok(None),
+        Err(Refusal::Thrown(thrown)) => Err(Raised::builtin(
+            &thrown.raised.class,
+            &thrown.raised.message.to_utf8().unwrap_or_default(),
+        )),
+    }
+}
+
 fn version_of(value: &PyValue) -> Result<Option<Version>, Raised> {
     match value.peel() {
-        PyValue::Str(text) => match Version::parse(text.code_points()) {
-            Ok(version) => Ok(Some(version)),
-            Err(Refusal::Invalid) => Ok(None),
-            Err(Refusal::Thrown(thrown)) => Err(Raised::builtin(
-                &thrown.raised.class,
-                &thrown.raised.message.to_utf8().unwrap_or_default(),
-            )),
-        },
+        PyValue::Str(text) => version_text(text),
         PyValue::Bytes(_) => Err(Raised::builtin(
             "TypeError",
             "cannot use a string pattern on a bytes-like object",
@@ -165,6 +169,14 @@ fn version_of(value: &PyValue) -> Result<Option<Version>, Raised> {
             ),
         )),
     }
+}
+
+/// The normalized release for the CLI's string input, or the original invalid string.
+pub(crate) fn prefix_text(text: &PyStr) -> Result<PyStr, Raised> {
+    Ok(match version_text(text)? {
+        Some(version) => PyStr::new(&version.release_text()),
+        None => text.clone(),
+    })
 }
 
 /// `norm_prefix(v)`.
@@ -319,8 +331,7 @@ pub fn pick_bound(args: &[PyValue], kwargs: &PyDict) -> Result<Returned, Raised>
             None => return first_of(versions, &base, &item.value),
         }
     }
-    let mut order: Vec<usize> = (0..keys.len()).collect();
-    order.sort_by(|&a, &b| keys[a].order(&keys[b]));
+    let order = sort_indices(&keys);
     let picked = if bound[1].is_truthy() {
         order[order.len() - 1]
     } else {
@@ -331,4 +342,24 @@ pub fn pick_bound(args: &[PyValue], kwargs: &PyDict) -> Result<Returned, Raised>
         value: element.value.as_ref().clone(),
         origin: element.step.map(|(kind, at)| base.with(kind, at)),
     })
+}
+
+/// Picks from the CLI's string list. An invalid version returns the first input immediately.
+pub(crate) fn bound_text(versions: &[PyStr], newest: bool) -> Result<Option<&PyStr>, Raised> {
+    let mut keys = Vec::with_capacity(versions.len());
+    for text in versions {
+        match version_text(text)? {
+            Some(version) => keys.push(version),
+            None => return Ok(versions.first()),
+        }
+    }
+    let order = sort_indices(&keys);
+    let index = if newest { order.last() } else { order.first() };
+    Ok(index.map(|&index| &versions[index]))
+}
+
+fn sort_indices(keys: &[Version]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by(|&a, &b| keys[a].order(&keys[b]));
+    order
 }

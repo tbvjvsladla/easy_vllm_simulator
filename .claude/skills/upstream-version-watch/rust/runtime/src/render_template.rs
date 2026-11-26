@@ -6,11 +6,13 @@
 //! (`render_ledger_body.txt`) with its two `__EASY_VLLM_LEDGER_*__` tokens replaced by `json.dumps` text.
 
 use crate::gate_cli::{self, Values};
-use crate::render_dockerfile::{json_string, key_error, os_error, py_repr_str, type_name, value_error, Raised, V};
-use agent_runtime_support::pyvalue::PyValue;
+use crate::render_dockerfile::{
+    json_string, key_error, os_error, py_repr_str, type_name, value_error, Raised, V,
+};
+use crate::shell_json::ShellJson;
+use agent_runtime_support::pyjson;
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
-use agent_runtime_support::pyjson;
 use role_contract::manifest_gate::{evaluate_manifest_value, manifest_or_empty, GateFailure};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -503,14 +505,23 @@ fn json_load_error(e: &pyjson::LoadError) -> Raised {
 
 fn read_text(path: &str) -> Result<String, Raised> {
     let bytes = std::fs::read(path).map_err(|e| os_error("open", &e, Path::new(path)))?;
-    let text = pyjson::decode_file_text(&bytes).map_err(|e| json_load_error(&e))?;
-    Ok(text.to_utf8().unwrap_or_else(|| String::from_utf8_lossy(&text.to_backslashreplace_bytes()).into_owned()))
+    let text = String::from_utf8(bytes).map_err(|error| Raised {
+        class: "UnicodeDecodeError",
+        message: pyjson::utf8_error_text(error.as_bytes(), &error.utf8_error()),
+    })?;
+    if text.contains('\r') {
+        return Ok(text.replace("\r\n", "\n").replace('\r', "\n"));
+    }
+    Ok(text)
 }
 
 fn load_json(path: &str) -> Result<V, Raised> {
     let text = read_text(path)?;
-    let value = pyjson::loads(&text).map_err(|e| json_load_error(&e))?;
-    Ok(V::from_py(&value))
+    let value = ShellJson::text(&text).map_err(|e| json_load_error(&e))?;
+    Ok(match value {
+        ShellJson::Native(value) => V::from_json(value),
+        ShellJson::Historical(value) => V::from_historical(&value),
+    })
 }
 
 fn render(template_path: &str, manifest: &V, resolution: &V, allow_unvalidated: bool) -> Result<String, Raised> {
@@ -623,7 +634,7 @@ fn require_terraform_flag(manifest_path: &str) -> Result<Option<i32>, Raised> {
     };
     let topology = match man.as_object() {
         Some(fields) => fields.get("topology").unwrap_or(&Value::Null),
-        None => return attr_error(&V::from_py(&PyValue::from(&man))),
+        None => return attr_error(&V::from_json(man)),
     };
     match evaluate_manifest_value(&man, topology) {
         Ok(ev) => {
@@ -749,8 +760,8 @@ pub fn run_render(values: &Values, scripts: &Path, manifest_path: &str, allow_un
     }
     let skill_root = scripts.parent().map(Path::to_path_buf).unwrap_or_else(|| scripts.to_path_buf());
     let load_render_manifest = || -> Result<V, Raised> {
-        let v = V::from_py(&PyValue::from(load_manifest(manifest_path)?));
-        Ok(if v.truthy() { v } else { V::Dict(Vec::new()) })
+        let value = load_manifest(manifest_path)?;
+        Ok(V::from_json(manifest_or_empty(value)))
     };
     let out = if let Some(kind) = kind {
         let topology = non_empty(values, "topology");

@@ -6,6 +6,7 @@
 //! and no later effect. Descriptor 0 is never touched.
 
 use crate::api::{answer_on, Defaults};
+use crate::dto::decode_hex;
 use crate::host::{parser_write_failure, Host, Sink};
 use crate::thrown::{Ctor, Done, Thrown};
 use agent_runtime_support::pyjson::loads_text_objects;
@@ -13,6 +14,63 @@ use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::escalation::Raised;
 use std::io::{BufRead, Write};
+
+enum Stream {
+    Stdout,
+    Stderr,
+}
+
+enum Event<'a> {
+    Write(Stream, &'a PyStr),
+    ImportYaml,
+}
+
+enum Acknowledgement {
+    Accepted,
+    Exception(Box<Thrown>),
+}
+
+impl Acknowledgement {
+    fn outcome(self) -> Done<()> {
+        match self {
+            Self::Accepted => Ok(()),
+            Self::Exception(error) => Err(error),
+        }
+    }
+}
+
+impl Event<'_> {
+    fn encode(&self, sequence: i64) -> String {
+        match self {
+            Self::Write(stream, text) => {
+                let stream = match stream {
+                    Stream::Stdout => "stdout",
+                    Stream::Stderr => "stderr",
+                };
+                let mut quoted = PyStr::default();
+                text.write_json(&mut quoted, true);
+                let quoted = quoted.to_utf8().expect("ASCII JSON string");
+                format!(
+                    r#"{{"event": "write", "sequence": {sequence}, "stream": "{stream}", "text": {quoted}}}"#
+                )
+            }
+            Self::ImportYaml => {
+                format!(r#"{{"event": "yaml_import", "sequence": {sequence}, "module": "yaml"}}"#)
+            }
+        }
+    }
+
+    fn acknowledge(&self, ack: &PyDict) -> Result<Acknowledgement, String> {
+        match self {
+            Self::Write(..) => parse_write_ack(ack),
+            Self::ImportYaml => parse_import_ack(ack),
+        }
+    }
+}
+
+fn send_line(events: &mut dyn Write, line: &str) -> std::io::Result<()> {
+    writeln!(events, "{line}").and_then(|()| events.flush())
+}
 
 /// The console and the importer of an event run.
 pub struct EventHost<'a> {
@@ -42,22 +100,13 @@ impl<'a> EventHost<'a> {
         Thrown::builtin("ProtocolError", why)
     }
 
-    /// Sends one event of the shared sequence and reads its acknowledgement: the object it is and the sequence it answers.
-    fn exchange(&mut self, name: &str, fields: Vec<(&str, PyValue)>) -> Done<PyDict> {
+    /// Sends one event, then validates the reply before returning its outcome to the caller.
+    fn exchange(&mut self, event: Event<'_>) -> Done<()> {
         if let Some(why) = self.fatal.clone() {
             return Err(Thrown::builtin("ProtocolError", &why));
         }
-        let mut event = PyDict::new();
-        event.set("event", PyValue::str(name));
-        event.set("sequence", PyValue::int(self.sequence));
-        for (key, value) in fields {
-            event.set(key, value);
-        }
-        let line = match PyValue::Dict(event).dumps_ascii() {
-            Ok(line) => line,
-            Err(error) => return Err(self.abandon(&format!("cannot encode an event: {error}"))),
-        };
-        if let Err(error) = writeln!(self.events, "{line}").and_then(|()| self.events.flush()) {
+        let line = event.encode(self.sequence);
+        if let Err(error) = send_line(self.events, &line) {
             return Err(self.abandon(&format!("cannot send an event: {error}")));
         }
         let mut raw = Vec::new();
@@ -71,27 +120,27 @@ impl<'a> EventHost<'a> {
         let sequence = self.sequence;
         self.sequence += 1;
         let line = PyStr::from_surrogateescape(&raw);
-        match loads_text_objects(&line) {
-            Ok(PyValue::Dict(ack)) if int_member(&ack, "sequence") == Some(sequence) => Ok(ack),
-            Ok(PyValue::Dict(_)) => Err(self.abandon("invalid acknowledgement: out of sequence")),
-            _ => Err(self.abandon("invalid acknowledgement: not a JSON object")),
+        let Ok(PyValue::Dict(ack)) = loads_text_objects(&line) else {
+            return Err(self.abandon("invalid acknowledgement: not a JSON object"));
+        };
+        if int_member(&ack, "sequence") != Some(sequence) {
+            return Err(self.abandon("invalid acknowledgement: out of sequence"));
         }
+        event
+            .acknowledge(&ack)
+            .map_err(|why| self.abandon(&why))?
+            .outcome()
     }
 
-    /// Announces one write and waits for its acknowledgement.
-    fn write(&mut self, stream: &str, text: &PyStr) -> Done<()> {
-        let ack = self.exchange(
-            "write",
-            vec![
-                ("stream", PyValue::str(stream)),
-                ("text", PyValue::Str(text.clone())),
-            ],
-        )?;
-        match parse_write_ack(&ack) {
-            Ok(None) => Ok(()),
-            Ok(Some(thrown)) => Err(thrown),
-            Err(why) => Err(self.abandon(&why)),
+    pub(crate) fn finish(self, record: PyValue) -> Result<(), String> {
+        if let Some(why) = self.fatal {
+            return Err(why);
         }
+        let record = record
+            .dumps_ascii()
+            .map_err(|error| format!("cannot encode the result: {error}"))?;
+        let line = format!(r#"{{"event": "result", "record": {record}}}"#);
+        send_line(self.events, &line).map_err(|error| format!("cannot send the result: {error}"))
     }
 }
 
@@ -102,9 +151,9 @@ fn int_member(map: &PyDict, key: &str) -> Option<i64> {
     }
 }
 
-fn text_member(map: &PyDict, key: &str) -> Option<PyStr> {
+fn text_member<'a>(map: &'a PyDict, key: &str) -> Option<&'a PyStr> {
     match map.get(key) {
-        Some(PyValue::Str(text)) => Some(text.clone()),
+        Some(PyValue::Str(text)) => Some(text),
         _ => None,
     }
 }
@@ -139,7 +188,7 @@ fn constructor_of(value: &PyValue) -> Result<Ctor, String> {
                 &["kind", "encoding", "object", "start", "end", "reason"],
             ) =>
         {
-            let object = text_member(map, "object").ok_or_else(bad)?;
+            let object = text_member(map, "object").ok_or_else(bad)?.clone();
             Ok(Ctor::Encode {
                 encoding,
                 object,
@@ -154,13 +203,9 @@ fn constructor_of(value: &PyValue) -> Result<Ctor, String> {
                 &["kind", "encoding", "object_hex", "start", "end", "reason"],
             ) =>
         {
-            let hex = utf8("object_hex").ok_or_else(bad)?;
-            if hex.len() % 2 != 0 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return Err(bad());
-            }
-            let object = (0..hex.len() / 2)
-                .map(|at| u8::from_str_radix(&hex[2 * at..2 * at + 2], 16).map_err(|_| bad()))
-                .collect::<Result<Vec<u8>, String>>()?;
+            let object = utf8("object_hex")
+                .and_then(|hex| decode_hex(&hex))
+                .ok_or_else(bad)?;
             Ok(Ctor::Decode {
                 encoding,
                 object,
@@ -208,24 +253,11 @@ fn bases_of(value: Option<&PyValue>) -> Result<Vec<String>, String> {
         return Err(bad("does not end with BaseException"));
     }
     let has = |name: &str| bases.iter().any(|base| base == name);
-    const OS_FAMILY: [&str; 15] = [
-        "FileNotFoundError",
-        "PermissionError",
-        "IsADirectoryError",
-        "NotADirectoryError",
-        "FileExistsError",
-        "InterruptedError",
-        "ChildProcessError",
-        "ProcessLookupError",
-        "BrokenPipeError",
-        "BlockingIOError",
-        "ConnectionError",
-        "ConnectionAbortedError",
-        "ConnectionResetError",
-        "ConnectionRefusedError",
-        "TimeoutError",
-    ];
-    if OS_FAMILY.iter().any(|name| has(name)) && !has("OSError") {
+    if !has("OSError")
+        && bases
+            .iter()
+            .any(|name| crate::thrown::is_os_error_name(name))
+    {
         return Err(bad("names an OSError-family class without OSError"));
     }
     if (has("UnicodeEncodeError") || has("UnicodeDecodeError"))
@@ -239,9 +271,7 @@ fn bases_of(value: Option<&PyValue>) -> Result<Vec<String>, String> {
     Ok(bases)
 }
 
-/// One write acknowledgement: `Ok(None)` for success, `Ok(Some(error))` for the exception it reports, `Err` for an acknowledgement that is not
-/// valid (the run is abandoned).
-fn parse_write_ack(ack: &PyDict) -> Result<Option<Box<Thrown>>, String> {
+fn parse_write_ack(ack: &PyDict) -> Result<Acknowledgement, String> {
     let invalid = |why: &str| format!("invalid acknowledgement: {why}");
     if text_member(ack, "event").is_none_or(|event| !event.equals("write_ack")) {
         return Err(invalid("not a write_ack"));
@@ -251,7 +281,7 @@ fn parse_write_ack(ack: &PyDict) -> Result<Option<Box<Thrown>>, String> {
     };
     if kind.equals("ok") {
         return if has_exactly(ack, &["event", "sequence", "kind"]) {
-            Ok(None)
+            Ok(Acknowledgement::Accepted)
         } else {
             Err(invalid("members of an ok acknowledgement"))
         };
@@ -260,7 +290,7 @@ fn parse_write_ack(ack: &PyDict) -> Result<Option<Box<Thrown>>, String> {
         return Err(invalid("unknown kind"));
     }
     let with_constructor = ack.contains_key("constructor");
-    let mut expected = vec![
+    let expected = [
         "event",
         "sequence",
         "kind",
@@ -268,11 +298,10 @@ fn parse_write_ack(ack: &PyDict) -> Result<Option<Box<Thrown>>, String> {
         "module",
         "message",
         "builtin_bases",
+        "constructor",
     ];
-    if with_constructor {
-        expected.push("constructor");
-    }
-    if !has_exactly(ack, &expected) {
+    let field_count = expected.len() - usize::from(!with_constructor);
+    if !has_exactly(ack, &expected[..field_count]) {
         return Err(invalid("members of an exception acknowledgement"));
     }
     let (Some(class), Some(module), Some(message)) = (
@@ -299,15 +328,14 @@ fn parse_write_ack(ack: &PyDict) -> Result<Option<Box<Thrown>>, String> {
             return Err(invalid("the constructor does not belong to the class"));
         }
     }
-    Ok(Some(Box::new(Thrown {
-        raised: Raised::new(&class, &module, message),
+    Ok(Acknowledgement::Exception(Box::new(Thrown {
+        raised: Raised::new(&class, &module, message.clone()),
         ctors: vec![ctor],
         bases: Some(bases),
     })))
 }
 
-/// The acknowledgement of `import yaml`: `Ok(())` for an available PyYAML 6.0.3, the reported exception chain otherwise.
-fn parse_import_ack(ack: &PyDict) -> Result<Done<()>, String> {
+fn parse_import_ack(ack: &PyDict) -> Result<Acknowledgement, String> {
     let invalid = |why: &str| format!("invalid acknowledgement: {why}");
     if text_member(ack, "event").is_none_or(|event| !event.equals("yaml_import_ack")) {
         return Err(invalid("not a yaml_import_ack"));
@@ -320,7 +348,7 @@ fn parse_import_ack(ack: &PyDict) -> Result<Done<()>, String> {
             return Err(invalid("members of an available acknowledgement"));
         }
         return match text_member(ack, "version") {
-            Some(version) if version.equals("6.0.3") => Ok(Ok(())),
+            Some(version) if version.equals("6.0.3") => Ok(Acknowledgement::Accepted),
             _ => Err(invalid("only PyYAML 6.0.3 is modelled")),
         };
     }
@@ -350,7 +378,7 @@ fn parse_import_ack(ack: &PyDict) -> Result<Done<()>, String> {
     let Some(raised) = Raised::from_chain(&PyValue::List(rows)) else {
         return Err(invalid("exception_chain is not a valid chain"));
     };
-    Ok(Err(Box::new(Thrown {
+    Ok(Acknowledgement::Exception(Box::new(Thrown {
         raised,
         ctors: Vec::new(),
         bases: Some(bases),
@@ -359,18 +387,18 @@ fn parse_import_ack(ack: &PyDict) -> Result<Done<()>, String> {
 
 impl Sink for EventHost<'_> {
     fn out(&mut self, text: &PyStr) -> Done<()> {
-        self.write("stdout", text)
+        self.exchange(Event::Write(Stream::Stdout, text))
     }
 
     fn err(&mut self, text: &PyStr) -> Done<()> {
-        self.write("stderr", text)
+        self.exchange(Event::Write(Stream::Stderr, text))
     }
 
     /// argparse's usage and error writes (`_print_message`): announced one after the other; an `AttributeError` or `OSError` (by the
     /// acknowledged ancestry) is swallowed and the next write follows, any other exception stops the parser at that write.
     fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
         for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
-            let outcome = self.write("stderr", text);
+            let outcome = self.err(text);
             if let Some(failure) = parser_write_failure(outcome) {
                 self.parser_failure = Some(failure);
                 return;
@@ -379,7 +407,7 @@ impl Sink for EventHost<'_> {
     }
 
     fn parser_help(&mut self, help: &PyStr) {
-        let outcome = self.write("stdout", help);
+        let outcome = self.out(help);
         if let Some(failure) = parser_write_failure(outcome) {
             self.parser_failure = Some(failure);
         }
@@ -392,11 +420,7 @@ impl Sink for EventHost<'_> {
 
 impl Host for EventHost<'_> {
     fn import_yaml(&mut self) -> Done<()> {
-        let ack = self.exchange("yaml_import", vec![("module", PyValue::str("yaml"))])?;
-        match parse_import_ack(&ack) {
-            Ok(outcome) => outcome,
-            Err(why) => Err(self.abandon(&why)),
-        }
+        self.exchange(Event::ImportYaml)
     }
 }
 
@@ -420,16 +444,5 @@ pub fn run_events(
 ) -> Result<(), String> {
     let mut host = EventHost::new(&mut *events, &mut *acks);
     let record = answer_on(request, defaults, &mut host);
-    if let Some(why) = host.fatal.take() {
-        return Err(why);
-    }
-    let mut result = PyDict::new();
-    result.set("event", PyValue::str("result"));
-    result.set("record", record);
-    let line = PyValue::Dict(result)
-        .dumps_ascii()
-        .map_err(|error| format!("cannot encode the result: {error}"))?;
-    writeln!(events, "{line}")
-        .and_then(|()| events.flush())
-        .map_err(|error| format!("cannot send the result: {error}"))
+    host.finish(record)
 }

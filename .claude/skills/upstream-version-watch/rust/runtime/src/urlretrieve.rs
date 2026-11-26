@@ -12,6 +12,7 @@ use crate::fetch_https::{exchange_with, FetchEnvironment};
 use crate::http_direct::failure::{ErrorValue, ScopeRefusal};
 use crate::http_direct::opener::{open_response, PlainHttp};
 use crate::http_direct::request::{RequestHeaders, SurrogateCarrier};
+use crate::http_direct::response::HttpResponse;
 use crate::http_direct::url::RequestUrl;
 use crate::http_direct::{Dial, PyException};
 use crate::py_errors::{builtin, os_error_with_filename, os_error_without_filename};
@@ -153,22 +154,19 @@ pub fn urlretrieve(
             return Ok(());
         }
     };
-    let mut response = response;
-    let received_headers: Vec<(String, String)> = response.headers.raw_items().to_vec();
+    copy_http_response(response, destination)
+}
+
+fn copy_http_response(mut response: HttpResponse, destination: &Path) -> Result<(), FetchError> {
     let mut file = create_destination(destination)?;
-    let declared = if response.headers.contains("content-length") {
-        let value = response
-            .headers
-            .get("content-length")
-            .unwrap_or_default()
-            .to_string();
-        Some(
-            int_from_str(&PyStr::new(&value))
-                .map_err(|failure| raised(builtin("ValueError", &failure.message)))?,
-        )
-    } else {
-        None
-    };
+    // urlretrieve checks the raw header after creating the destination, independently of the framing
+    // selected by HTTPResponse. This includes invalid or negative values and chunked responses.
+    let declared = response
+        .headers
+        .get("content-length")
+        .map(|value| int_from_str(&PyStr::new(value)))
+        .transpose()
+        .map_err(|failure| raised(builtin("ValueError", &failure.message)))?;
     let mut read = 0usize;
     loop {
         let block = response.read_amount(BLOCK_BYTES)?;
@@ -182,7 +180,7 @@ pub fn urlretrieve(
     drop(file);
     match declared {
         Some(size) if size >= BigInt::from(0) && BigInt::from(read) < size => Err(raised(
-            content_too_short(read, &size, destination, &received_headers),
+            content_too_short(read, &size, destination, response.headers.raw_items()),
         )),
         _ => Ok(()),
     }

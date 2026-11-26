@@ -1,12 +1,13 @@
 //! `load_manifest(path)` and `_load_yaml_flat(path)`: the manifest as the common YAML reader reads it, or, where the original's `import yaml` raises
 //! `ImportError`, as the flat mini parser reads it. The import is asked of the host at the very point the original makes it.
 
-use crate::business::strip_inline_comment;
+use crate::business::text_comment_index;
 use crate::host::Host;
 use crate::textfile::TextStream;
 use crate::thrown::{encode_thrown, Ctor, Done, Thrown};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Map, Value};
 use agent_runtime_support::yaml::{self, YamlError};
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::memory::open_text_file;
@@ -106,7 +107,7 @@ fn yaml_thrown(error: YamlError) -> Box<Thrown> {
 }
 
 /// `with open(path, encoding="utf-8") as f: return yaml.safe_load(f) or {}`.
-fn yaml_branch(world: &mut World<'_>, path: &PyValue) -> Done<PyValue> {
+fn yaml_branch(world: &mut World<'_>, path: &PyValue) -> Done<Value> {
     let (name, bytes) = open_file(world, path)?;
     // the file is read once, whole
     world.event(
@@ -117,37 +118,45 @@ fn yaml_branch(world: &mut World<'_>, path: &PyValue) -> Done<PyValue> {
             ("kwargs", PyValue::Dict(PyDict::new())),
         ],
     );
-    let result = yaml::from_slice(&bytes).map(|value| PyValue::from(&value));
+    let result = yaml::from_slice(&bytes);
     world.event("file_close", &name, Vec::new());
     let value = result.map_err(yaml_thrown)?;
-    Ok(if value.is_truthy() {
+    Ok(if crate::shell_json::Field::Native(&value).truthy() {
         value
     } else {
-        PyValue::Dict(PyDict::new())
+        json!({})
     })
 }
 
 /// `load_manifest(path)`: PyYAML when `import yaml` succeeds, the flat parser when it raises `ImportError` (an exception raised there has the
 /// import error as its context), `{}` for a missing file; every other exception is the original's.
 pub fn load_manifest(world: &mut World<'_>, path: &PyValue) -> Done<PyValue> {
+    load_manifest_value(world, path).map(PyValue::from)
+}
+
+pub(crate) fn load_manifest_value(world: &mut World<'_>, path: &PyValue) -> Done<Value> {
     match world.host.import_yaml() {
         Ok(()) => match yaml_branch(world, path) {
-            Err(thrown) if thrown.is_a("FileNotFoundError") => Ok(PyValue::Dict(PyDict::new())),
+            Err(thrown) if thrown.is_a("FileNotFoundError") => Ok(json!({})),
             other => other,
         },
         Err(imported) if imported.is_a("ImportError") => {
-            load_yaml_flat(world, path).map_err(|thrown| thrown.with_context(&imported))
+            load_flat_value(world, path).map_err(|thrown| thrown.with_context(&imported))
         }
-        Err(imported) if imported.is_a("FileNotFoundError") => Ok(PyValue::Dict(PyDict::new())),
+        Err(imported) if imported.is_a("FileNotFoundError") => Ok(json!({})),
         Err(imported) => Err(imported),
     }
 }
 
 /// `_load_yaml_flat(path)`: the first colon of each top-level line splits key and value; indented, `-` and comment lines are skipped.
 pub fn load_yaml_flat(world: &mut World<'_>, path: &PyValue) -> Done<PyValue> {
+    load_flat_value(world, path).map(PyValue::from)
+}
+
+fn load_flat_value(world: &mut World<'_>, path: &PyValue) -> Done<Value> {
     let (name, bytes) = match open_file(world, path) {
         Ok(opened) => opened,
-        Err(thrown) if thrown.is_a("FileNotFoundError") => return Ok(PyValue::Dict(PyDict::new())),
+        Err(thrown) if thrown.is_a("FileNotFoundError") => return Ok(json!({})),
         Err(thrown) => return Err(thrown),
     };
     let outcome = flat_lines(world, &name, bytes);
@@ -155,15 +164,15 @@ pub fn load_yaml_flat(world: &mut World<'_>, path: &PyValue) -> Done<PyValue> {
     outcome
 }
 
-fn flat_lines(world: &mut World<'_>, name: &PyStr, bytes: Vec<u8>) -> Done<PyValue> {
-    let mut out = PyDict::new();
+fn flat_lines(world: &mut World<'_>, name: &PyStr, bytes: Vec<u8>) -> Done<Value> {
+    let mut out = Map::new();
     let mut stream = TextStream::new(bytes);
     loop {
         let line = match stream.next_line() {
             Ok(Some(line)) => line,
             Ok(None) => {
                 world.event("file_iter_end", name, Vec::new());
-                return Ok(PyValue::Dict(out));
+                return Ok(Value::Object(out));
             }
             Err(failure) => {
                 let message = failure.message();
@@ -189,15 +198,15 @@ fn flat_lines(world: &mut World<'_>, name: &PyStr, bytes: Vec<u8>) -> Done<PyVal
             }
         };
         world.event("file_iter_line", name, vec![("text", PyValue::str(&line))]);
-        flat_line(&mut out, &line)?;
+        flat_line(&mut out, &line);
     }
 }
 
 /// One iteration of the flat parser's loop body.
-fn flat_line(out: &mut PyDict, line: &str) -> Done<()> {
+fn flat_line(out: &mut Map<String, Value>, line: &str) {
     let s = PyStr::new(line.trim_end_matches('\n'));
     if s.strip().is_empty() {
-        return Ok(());
+        return;
     }
     let points = s.code_points();
     let leading = points
@@ -206,28 +215,29 @@ fn flat_line(out: &mut PyDict, line: &str) -> Done<()> {
         .unwrap_or(points.len());
     // `s.lstrip().startswith("#")`
     if points.get(leading) == Some(&u32::from('#')) {
-        return Ok(());
+        return;
     }
     // `s[0] in (" ", "\t", "-")`
     if matches!(points[0], 0x20 | 0x09 | 0x2D) {
-        return Ok(());
+        return;
     }
     let Some(colon) = points.iter().position(|&c| c == u32::from(':')) else {
-        return Ok(());
+        return;
     };
-    let key = PyStr::from_code_points(points[..colon].to_vec()).strip();
-    let rest = PyValue::Str(PyStr::from_code_points(points[colon + 1..].to_vec()));
-    let PyValue::Str(value) = strip_inline_comment(&rest)? else {
-        unreachable!("a str stays a str")
-    };
-    let value = value.strip();
+    let key = PyStr::from_code_points(points[..colon].to_vec())
+        .strip()
+        .to_utf8()
+        .expect("the flat parser reads UTF-8 lines");
+    let rest = &points[colon + 1..];
+    let end = text_comment_index(rest).unwrap_or(rest.len());
+    let value = PyStr::from_code_points(rest[..end].to_vec()).strip();
     if value.equals("[]") {
-        out.insert(key, PyValue::List(Vec::new()));
-        return Ok(());
+        out.insert(key, json!([]));
+        return;
     }
     if value.is_empty() {
-        out.insert(key, PyValue::str(""));
-        return Ok(());
+        out.insert(key, json!(""));
+        return;
     }
     let chars = value.code_points();
     let (first, last) = (chars[0], chars[chars.len() - 1]);
@@ -237,6 +247,8 @@ fn flat_line(out: &mut PyDict, line: &str) -> Done<()> {
     } else {
         value
     };
-    out.insert(key, PyValue::Str(value));
-    Ok(())
+    out.insert(
+        key,
+        Value::String(value.to_utf8().expect("the flat parser reads UTF-8 lines")),
+    );
 }
