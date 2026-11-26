@@ -2,7 +2,7 @@
 //! passes on the real tree, and every clause turns RED with its exact failure when the guard it drives is replaced
 //! by a mutant (a tripwire that never fires / always fires, a scanner that is blind / over-eager, a parity predicate
 //! that edits its input) or when the tracked registry it reads loses a material atom. No Python runs.
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::Value;
 use policy_predicates::claims_selftest as st;
 use policy_predicates::support::Fail;
 use policy_selftest::tripwires as tw;
@@ -32,7 +32,7 @@ fn eager(_: &Path) -> Vec<String> {
     vec!["x".into()]
 }
 /// A parity predicate that "auto-corrects": it answers truthfully, then touches the specialised constitution.
-fn editing(root: &Path) -> Result<PyValue, Fail> {
+fn editing(root: &Path) -> Result<Value, Fail> {
     let res = st::parity_evaluate(root)?;
     let spec = root.join(".claude/rules/strategy.topology.md");
     if let Ok(t) = std::fs::read_to_string(&spec) {

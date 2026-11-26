@@ -20,7 +20,7 @@ use crate::shell_json::strip;
 use crate::textfile::{StreamFailure, TextStream};
 use crate::unicode_escape::{decode, EscapeFailure, InvalidEscape};
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::PyValue;
 use fancy_regex::Regex;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
@@ -137,13 +137,18 @@ fn form_group<'a>(form: &Regex, line: &'a str) -> Result<Option<&'a str>, Source
 #[derive(Debug)]
 pub struct PatternRecord {
     // unicode_escape can yield lone surrogates that the typed API must echo.
-    pub signature: PyStr,
+    pub(crate) signature: PyStr,
     pub class: Option<String>,
     pub note: Option<String>,
     note_before_class: bool,
 }
 
 impl PatternRecord {
+    /// Return the classifier's evidence lines using the normal CLI limits.
+    pub fn evidence(&self, text: &str) -> Result<String, SourceFailure> {
+        evidence_lines(&compile_text_pattern(&self.signature)?, text)
+    }
+
     pub(crate) fn optional_fields(&self) -> impl Iterator<Item = (&'static str, &str)> {
         // The API observation preserves the first insertion order on repeated assignments.
         let mut fields = [
@@ -159,17 +164,15 @@ impl PatternRecord {
     }
 }
 
-/// Result of a registry read.
-#[derive(Debug)]
-pub struct Loaded {
-    pub patterns: Vec<PyDict>,
-    /// The first escape the interpreter warns about while decoding a signature (a `DeprecationWarning`; hidden for an imported module, shown for
-    /// the script run as `__main__`).
-    pub first_invalid_escape: Option<InvalidEscape>,
+/// Read the ordered records used by the classifier and the policy predicates.
+pub fn load_pattern_records(path: &str) -> Result<Vec<PatternRecord>, SourceFailure> {
+    Ok(load_registry(&PyStr::new(path))?.patterns)
 }
 
+#[derive(Debug)]
 pub(crate) struct Registry {
     pub patterns: Vec<PatternRecord>,
+    /// The first invalid escape whose warning is visible only when run as `__main__`.
     pub first_invalid_escape: Option<InvalidEscape>,
 }
 
@@ -220,24 +223,8 @@ fn open_registry(name: &PyStr) -> Result<std::fs::File, SourceFailure> {
 }
 
 /// `load_patterns(path)`.
-pub fn load_patterns(path: &PyValue) -> Result<Loaded, SourceFailure> {
-    let registry = load_registry(open_path(path)?)?;
-    let patterns = registry
-        .patterns
-        .iter()
-        .map(|pattern| {
-            let mut record = PyDict::new();
-            record.set("signature", PyValue::Str(pattern.signature.clone()));
-            for (key, value) in pattern.optional_fields() {
-                record.set(key, PyValue::str(value));
-            }
-            record
-        })
-        .collect();
-    Ok(Loaded {
-        patterns,
-        first_invalid_escape: registry.first_invalid_escape,
-    })
+pub(crate) fn load_patterns(path: &PyValue) -> Result<Registry, SourceFailure> {
+    load_registry(open_path(path)?)
 }
 
 pub(crate) fn load_registry(name: &PyStr) -> Result<Registry, SourceFailure> {
@@ -343,8 +330,8 @@ fn singleton_like(text: &str) -> bool {
 }
 
 #[derive(Debug)]
-pub struct MatchedLines {
-    pub value: PyValue,
+pub(crate) struct MatchedLines {
+    pub text: String,
     pub origin: Origin,
 }
 
@@ -391,16 +378,17 @@ enum Pattern {
     Bytes,
 }
 
+fn compile_text_pattern(pattern: &PyStr) -> Result<Regex, SourceFailure> {
+    let source = pattern
+        .to_utf8()
+        .ok_or_else(|| out_of_scope("surrogate_pattern", "a pattern with a lone surrogate"))?;
+    Regex::new(&source)
+        .map_err(|error| out_of_scope("pattern_compile", format!("{source:?}: {error}")))
+}
+
 fn compiled_pattern(pattern: &PyValue) -> Result<Pattern, SourceFailure> {
     match pattern.peel() {
-        PyValue::Str(text) => {
-            let source = text.to_utf8().ok_or_else(|| {
-                out_of_scope("surrogate_pattern", "a pattern with a lone surrogate")
-            })?;
-            Regex::new(&source)
-                .map(Pattern::Text)
-                .map_err(|error| out_of_scope("pattern_compile", format!("{source:?}: {error}")))
-        }
+        PyValue::Str(text) => compile_text_pattern(text).map(Pattern::Text),
         PyValue::Bytes(_) => Ok(Pattern::Bytes),
         PyValue::List(_) | PyValue::Dict(_) => Err(type_error(&format!(
             "unhashable type: '{}'",
@@ -427,7 +415,7 @@ fn compiled_pattern(pattern: &PyValue) -> Result<Pattern, SourceFailure> {
 }
 
 /// `matched_lines(text, pattern, max_lines, max_chars)`.
-pub fn matched_lines(
+pub(crate) fn matched_lines(
     text: &PyValue,
     pattern: &PyValue,
     max_lines: &PyValue,
@@ -471,10 +459,7 @@ pub fn matched_lines(
         |count| at_least(count, max_lines),
         |length| slice_stop(max_chars, length),
     )?;
-    Ok(MatchedLines {
-        value: PyValue::str(&text),
-        origin,
-    })
+    Ok(MatchedLines { text, origin })
 }
 
 pub(crate) fn evidence_lines(regex: &Regex, text: &str) -> Result<String, SourceFailure> {
@@ -552,11 +537,8 @@ mod tests {
     fn lines(text: &str, pattern: &str) -> MatchedLines {
         matched_lines(&s(text), &s(pattern), &PyValue::int(5), &PyValue::int(1000)).unwrap()
     }
-    fn value(result: &MatchedLines) -> String {
-        let PyValue::Str(text) = result.value.peel() else {
-            panic!("matcher should return a string");
-        };
-        text.to_utf8().expect("matched source is UTF-8")
+    fn value(result: &MatchedLines) -> &str {
+        &result.text
     }
 
     #[test]
@@ -676,23 +658,13 @@ mod tests {
         (dir, name)
     }
 
-    fn dict_texts(loaded: &Loaded) -> Vec<Vec<(String, String)>> {
+    fn ordered_fields(loaded: &Registry) -> Vec<Vec<(&'static str, String)>> {
         loaded
             .patterns
             .iter()
             .map(|record| {
-                record
-                    .iter()
-                    .map(|(k, v)| match v {
-                        PyValue::Str(t) => (
-                            k.to_utf8().unwrap(),
-                            t.code_points()
-                                .iter()
-                                .map(|&c| char::from_u32(c).unwrap_or('?'))
-                                .collect(),
-                        ),
-                        other => panic!("{other:?}"),
-                    })
+                std::iter::once(("signature", record.signature.to_utf8().unwrap()))
+                    .chain(record.optional_fields().map(|(key, value)| (key, value.to_owned())))
                     .collect()
             })
             .collect()
@@ -702,16 +674,16 @@ mod tests {
     fn registry_blocks_follow_the_three_line_forms_and_last_assignment_wins() {
         let (dir, path) = registry(b"- signature: \"A\"\nclass: first\nclass: second\nnote: \"one\"\nnote: \"two\"\n- signature: \"B\"\nclass: x trailing\nnote: \"left \\\"inner\\\" right\"\n");
         let loaded = load_patterns(&path).unwrap();
-        let rows = dict_texts(&loaded);
+        let rows = ordered_fields(&loaded);
         assert_eq!(
             rows[0],
             vec![
-                ("signature".to_string(), "A".to_string()),
-                ("class".into(), "second".into()),
-                ("note".into(), "two".into())
+                ("signature", "A".to_string()),
+                ("class", "second".into()),
+                ("note", "two".into())
             ]
         );
-        assert_eq!(rows[1][1], ("class".to_string(), "x".to_string()));
+        assert_eq!(rows[1][1], ("class", "x".to_string()));
         assert_eq!(rows[1][2].1, "left \\\"inner\\\" right");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -725,7 +697,7 @@ mod tests {
         let (dir2, path2) = registry(b"\xef\xbb\xbf- signature: \"A\"\nclass: arbitrary\n");
         assert_eq!(load_patterns(&path2).unwrap().patterns.len(), 0);
         let (dir3, path3) = registry(b"- signature: \"\\u0041\\nB\"\nclass: arbitrary\n");
-        assert_eq!(dict_texts(&load_patterns(&path3).unwrap())[0][0].1, "A\nB");
+        assert_eq!(ordered_fields(&load_patterns(&path3).unwrap())[0][0].1, "A\nB");
         let (dir4, path4) = registry(b"- signature: \"\\x0\"\nclass: arbitrary\n");
         match load_patterns(&path4) {
             Err(SourceFailure::Raised(error)) => assert_eq!(

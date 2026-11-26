@@ -5,7 +5,7 @@
 //! Here the same owner functions are linked in-process from their Rust owners:
 //!   * `upstream_runtime::render_template::{build_context, patch_guard, VALIDATED_SOURCE_BUILD_KEYS}` and
 //!     `upstream_runtime::render_dockerfile::RUNNER_SCRIPTS` (render_dockerfile);
-//!   * `upstream_runtime::classify_source::{load_patterns, matched_lines}` (classify_failure);
+//!   * `upstream_runtime::classify_source::{load_pattern_records, PatternRecord}` (classify_failure);
 //!   * `policy_audit::arch::arch_variant_contract_violations` (policy_registry).
 //!
 //! Re-targeted atoms (the original inspected Python objects that have no Rust equivalent):
@@ -21,6 +21,7 @@ use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use upstream_runtime::classify_source::{load_pattern_records, PatternRecord};
 use upstream_runtime::render_dockerfile::V;
 use upstream_runtime::render_template as rt;
 
@@ -315,30 +316,22 @@ fn replace_in(path: &Path, old: &str, new: &str) -> R {
     write(path, &text.replace(old, new))
 }
 
-/// `classify(text)` over the owner's `load_patterns` + Python-`re` matching (`classify_failure.matched_lines`).
-fn classify(patterns: &[PyDict], text: &str) -> R<String> {
+/// The first registry record with nonempty matching evidence supplies the class.
+fn classify<'a>(patterns: &'a [PatternRecord], text: &str) -> R<&'a str> {
     for p in patterns {
-        let sig = p.get("signature").cloned().unwrap_or(PyValue::None);
-        let m = upstream_runtime::classify_source::matched_lines(&ps(text), &sig, &PyValue::int(5), &PyValue::int(1000))
+        let evidence = p.evidence(text)
             .map_err(|e| Fail::new("re.error", format!("{e:?}")))?;
-        // `matched_lines` returns the matched log lines joined by "\n" -- non-empty iff `re.search` found the signature
-        // on a non-blank line (every registry signature matches visible text).
-        let hit = match m.value.peel() {
-            PyValue::Str(s) => !s.is_empty(),
-            _ => return Err(Fail::new("TypeError", "matched_lines must return a str")),
-        };
-        if hit {
-            return Ok(p.get("class").and_then(jstr).unwrap_or_default());
+        if !evidence.is_empty() {
+            return Ok(p.class.as_deref().unwrap_or_default());
         }
     }
-    Ok("unknown".into())
+    Ok("unknown")
 }
 
 pub fn predicate_ARCH_WALL_VARIANT_LADDER_C1() -> R {
     let path = repo_root().join(FAILURE_PATTERNS);
-    let loaded = upstream_runtime::classify_source::load_patterns(&ps(&path.to_string_lossy()))
+    let patterns = load_pattern_records(&path.to_string_lossy())
         .map_err(|e| Fail::new("OSError", format!("load_patterns failed: {e:?}")))?;
-    let patterns = loaded.patterns;
     req(classify(&patterns, "ModuleNotFoundError: No module named 'uvloop'")? == "requirements-fixable", "predicate requirement failed at original line 2753")?;
     req(classify(&patterns, "No module named 'torch._opaque_base'")? == "source-build-class", "predicate requirement failed at original line 2754")?;
     let tmp = TempDir::new("arch-c1-")?;

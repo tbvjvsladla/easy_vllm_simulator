@@ -7,7 +7,7 @@
 //! uncaught exception does.
 use crate::claims_lib::{canonical_fixture_repo, fixture_git, layer_fixture};
 use crate::support::*;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::Value;
 use policy_selftest::tripwires as tw;
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -17,6 +17,14 @@ fn crash(f: tw::Fail) -> Fail {
         tw::Fail::Selftest(m) => Fail::new("RuntimeSelftestFailure", m),
         tw::Fail::Crash(m) => Fail::new("Exception", m),
     }
+}
+
+fn record_items(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn record_strings(value: &Value) -> Vec<String> {
+    record_items(value).iter().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
 /// `_tripwire_raises(fn, root)`: true when the production tripwire fails closed on `root`.
@@ -155,18 +163,21 @@ pub fn git_single_authority_c2_cycle(f: Tw) -> R {
 
 pub fn predicate_ROOT_SURFACE_REGISTRY_C1() -> R {
     req(tw::ROOT_REGISTRY_REL == ".claude/policies/root_registry.json", format!("등록부 경로가 옮겨졌다: {}", tw::ROOT_REGISTRY_REL))?;
-    // c13 bridge: policy-selftest returns a serde_json Value; these predicates read a PyValue until the predicates cell (S6).
-    let doc = PyValue::from(&tw::load_root_registry(&repo_root()).map_err(crash)?);
-    let mut names: Vec<String> = jlist(jget(&doc, "entries")?).iter().filter_map(|e| jget(e, "name").ok().and_then(jstr)).collect();
+    let doc = tw::load_root_registry(&repo_root()).map_err(crash)?;
+    let mut names: Vec<String> = record_items(record_field(&doc, "entries")?)
+        .iter()
+        .filter_map(|entry| record_field(entry, "name").ok().and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
     names.sort();
     names.dedup();
     req(
         ["campaigns", ".claude", "CLAUDE.md"].iter().all(|n| names.iter().any(|x| x == n)),
         format!("등록부가 비정상: {}", repr_list(&names[..names.len().min(8)])),
     )?;
-    let tombstones = jget(&doc, "tombstones").map(jlist).unwrap_or_default();
+    let tombstones = record_field(&doc, "tombstones").map(record_items).unwrap_or_default();
     req(
-        tombstones.iter().any(|t| jget(t, "name").ok().and_then(jstr).as_deref() == Some("tasks")),
+        tombstones.iter().any(|t| record_field(t, "name").ok().and_then(Value::as_str) == Some("tasks")),
         "폐지된 `tasks/` 가 tombstone 으로 남아 있어야 한다",
     )?;
 
@@ -251,22 +262,21 @@ pub fn layering_c4_cycle(offenders: fn(&Path) -> Vec<String>, term: &str) -> R {
     req(offenders(root).is_empty(), "특화층이 공통층 스캔에 들어왔다 -- 거기 있는 것이 정상이다")
 }
 
-fn field<'a>(v: &'a PyValue, path: &[&str]) -> R<&'a PyValue> {
+fn field<'a>(v: &'a Value, path: &[&str]) -> R<&'a Value> {
     let mut cur = v;
     for k in path {
-        cur = jget(cur, k)?;
+        cur = record_field(cur, k)?;
     }
     Ok(cur)
 }
 
 /// `topology_parity.evaluate(root)` (the owner library `role_contract::topology`).
-pub fn parity_evaluate(root: &Path) -> R<PyValue> {
-    // c13 bridge (see predicate_ROOT_SURFACE_REGISTRY_C1): the verdict document crosses to PyValue here.
-    Ok(PyValue::from(&tw::parity_evaluate(root).map_err(crash)?.3))
+pub fn parity_evaluate(root: &Path) -> R<Value> {
+    Ok(tw::parity_evaluate(root).map_err(crash)?.3)
 }
 
-fn codes(res: &PyValue) -> R<Vec<String>> {
-    Ok(jstrs(jget(res, "reason_codes")?))
+fn codes(res: &Value) -> R<Vec<String>> {
+    Ok(record_strings(record_field(res, "reason_codes")?))
 }
 
 pub fn predicate_BRANCH_CONSTITUTION_LAYERING_C5() -> R {
@@ -279,22 +289,22 @@ pub fn predicate_BRANCH_CONSTITUTION_LAYERING_C5() -> R {
 }
 
 /// The match / mismatch fixtures of BRANCH_CONSTITUTION_LAYERING.C5 against the parity `evaluate` and its tripwire `f`.
-pub fn layering_c5_cycle(evaluate: fn(&Path) -> R<PyValue>, f: Tw) -> R {
+pub fn layering_c5_cycle(evaluate: fn(&Path) -> R<Value>, f: Tw) -> R {
     {
         let tmp = TempDir::new("tmp")?;
         let root = layer_fixture(tmp.path(), "single", "single-node")?;
         let res = evaluate(&root)?;
         req(
-            jstr(jget(&res, "verdict")?).as_deref() == Some("PASS"),
-            format!("일치 상태가 PASS 가 아니다: {}", repr_list(&jstrs(jget(&res, "reasons")?))),
+            record_field(&res, "verdict")?.as_str() == Some("PASS"),
+            format!("일치 상태가 PASS 가 아니다: {}", repr_list(&record_strings(record_field(&res, "reasons")?))),
         )?;
         req(
-            jstr(field(&res, &["legs", "manifest", "status"])?).as_deref() == Some("absent")
-                && jstr(field(&res, &["legs", "campaign", "status"])?).as_deref() == Some("absent"),
+            field(&res, &["legs", "manifest", "status"])?.as_str() == Some("absent")
+                && field(&res, &["legs", "campaign", "status"])?.as_str() == Some("absent"),
             "비추적 다리의 부재는 absent 여야 한다(위반이 아니다)",
         )?;
-        let checked = jget(&res, "legs_checked")?;
-        req(*checked == PyValue::int(2), format!("2자 판정을 4자처럼 보고하면 안 된다: {}", checked.repr()))?;
+        let checked = record_field(&res, "legs_checked")?;
+        req(checked.as_i64() == Some(2), format!("2자 판정을 4자처럼 보고하면 안 된다: {}", policy_audit::value::repr(checked)))?;
     }
     {
         let tmp = TempDir::new("tmp")?;
@@ -302,8 +312,8 @@ pub fn layering_c5_cycle(evaluate: fn(&Path) -> R<PyValue>, f: Tw) -> R {
         let res = evaluate(&root)?;
         let c = codes(&res)?;
         req(c.iter().any(|x| x == "LAYER_HEADER_MISMATCH"), format!("2026-09-11 사고의 형태가 발화하지 않았다: {}", repr_list(&c)))?;
-        let remediation = jstr(jget(&res, "remediation")?).unwrap_or_default();
-        req(jstr(jget(&res, "verdict")?).as_deref() == Some("FAIL") && !remediation.is_empty(), "불일치에 해소 안내가 없다")?;
+        let remediation = record_field(&res, "remediation")?.as_str().unwrap_or_default();
+        req(record_field(&res, "verdict")?.as_str() == Some("FAIL") && !remediation.is_empty(), "불일치에 해소 안내가 없다")?;
         req(remediation.contains("자동 교정하지 않는다"), "자동 교정 금지가 출력에서 사라졌다")?;
         req(tripwire_raises(f, &root)?, "tripwire 가 불일치에서 fail-closed 하지 않았다")?;
         let spec = root.join(".claude/rules/strategy.topology.md");

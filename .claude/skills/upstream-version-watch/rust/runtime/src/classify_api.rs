@@ -16,7 +16,8 @@
 //! The shared empty-string and one-character-Latin-1 objects of the interpreter are NOT claimed as aliases of an equal argument: such a value is `null`.
 
 use crate::classify_source::{
-    load_patterns, matched_lines, Origin, SourceFailure, DEFAULT_MAX_CHARS, DEFAULT_MAX_LINES,
+    load_patterns, matched_lines, Origin, PatternRecord, SourceFailure, DEFAULT_MAX_CHARS,
+    DEFAULT_MAX_LINES,
 };
 use crate::dto::encode;
 use crate::dto_decode::{decode_args, decode_kwargs};
@@ -234,11 +235,20 @@ fn text_path(request: &Request) -> PyValue {
     ])
 }
 
+fn pattern_value(pattern: &PatternRecord) -> PyValue {
+    let mut record = PyDict::new();
+    record.set("signature", PyValue::Str(pattern.signature.clone()));
+    for (key, value) in pattern.optional_fields() {
+        record.set(key, string(value));
+    }
+    PyValue::Dict(record)
+}
+
 fn run(request: &Request, bound: &[PyValue]) -> Ended {
     match request.operation {
         Operation::LoadPatterns => match load_patterns(&bound[0]) {
             Ok(loaded) => Ended::Value {
-                value: PyValue::List(loaded.patterns.into_iter().map(PyValue::Dict).collect()),
+                value: PyValue::List(loaded.patterns.iter().map(pattern_value).collect()),
                 input_ref: PyValue::None,
             },
             Err(failure) => failed(failure),
@@ -246,7 +256,7 @@ fn run(request: &Request, bound: &[PyValue]) -> Ended {
         Operation::MatchedLines => {
             match matched_lines(&bound[0], &bound[1], &bound[2], &bound[3]) {
                 Ok(result) => Ended::Value {
-                    value: result.value,
+                    value: string(&result.text),
                     input_ref: if result.origin == Origin::Text {
                         text_path(request)
                     } else {

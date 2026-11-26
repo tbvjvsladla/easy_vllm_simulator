@@ -3,6 +3,7 @@
 //! temporary directory, subprocess runs with a timeout, git, the render CLI for `_rendered`, and a JSON reader.
 use agent_runtime_support::pyjson;
 use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::Value;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -429,6 +430,15 @@ pub fn jget<'a>(v: &'a PyValue, key: &str) -> R<&'a PyValue> {
         PyValue::Dict(d) => d.get(key).map(PyValue::peel).ok_or_else(|| Fail::new("KeyError", repr(key))),
         _ => Err(Fail::new("TypeError", format!("not a dict while looking up {}", repr(key)))),
     }
+}
+
+pub(crate) fn record_field<'a>(value: &'a Value, key: &str) -> R<&'a Value> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| Fail::new("TypeError", format!("not a dict while looking up {}", repr(key))))?;
+    object
+        .get(key)
+        .ok_or_else(|| Fail::new("KeyError", repr(key)))
 }
 
 pub fn jstr(v: &PyValue) -> Option<String> {
