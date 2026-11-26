@@ -266,6 +266,18 @@ impl ModelJson {
         }
     }
 
+    pub(crate) fn into_field(self, key: &str) -> Option<Self> {
+        match self {
+            Self::Native(mut value) => value
+                .get_mut(key)
+                .map(|field| Self::Native(std::mem::take(field))),
+            Self::Legacy(PyValue::Dict(mut fields)) => fields
+                .get_mut(key)
+                .map(|field| Self::Legacy(std::mem::replace(field, PyValue::None))),
+            Self::Legacy(_) => None,
+        }
+    }
+
     pub(crate) fn set_field(&mut self, key: &str, value: Value) {
         match self {
             Self::Native(Value::Object(fields)) => {

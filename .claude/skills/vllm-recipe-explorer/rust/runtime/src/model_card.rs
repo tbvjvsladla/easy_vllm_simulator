@@ -869,7 +869,10 @@ pub fn fetch_hf_safetensors_total(
 
 pub(crate) enum HfLookup {
     Unavailable(PyStr),
-    Total { total: BigInt, parameters: PyValue },
+    Total {
+        total: BigInt,
+        parameters: Option<ModelJson>,
+    },
 }
 
 impl HfLookup {
@@ -882,7 +885,10 @@ impl HfLookup {
             Self::Total { total, parameters } => check([
                 ("ok", PyValue::Bool(true)),
                 ("total", PyValue::Int(total)),
-                ("parameters", parameters),
+                (
+                    "parameters",
+                    parameters.map_or_else(|| PyValue::Dict(PyDict::new()), ModelJson::into_legacy),
+                ),
             ]),
         }
     }
@@ -934,16 +940,16 @@ pub(crate) fn hf_lookup_from_bytes(body: &[u8]) -> Res<HfLookup> {
         Err(failure) => return Err(failure),
     };
     let st = data.value().get("safetensors")?.object();
-    let Some((st_map, total)) = st.and_then(|map| Some((map, map.get("total")?))) else {
+    let Some(total) = st.and_then(|st| st.get("total")) else {
         return Ok(HfLookup::Unavailable(s(
             "응답에 safetensors.total 필드 없음(비공개/게이트/구형 포맷 가능)",
         )));
     };
     let total = total.int()?;
-    let parameters = st_map
-        .get("parameters")
-        .filter(|value| value.is_truthy())
-        .map_or_else(|| PyValue::Dict(PyDict::new()), ModelValue::to_legacy);
+    let parameters = data
+        .into_field("safetensors")
+        .and_then(|st| st.into_field("parameters"))
+        .filter(|value| value.value().is_truthy());
     Ok(HfLookup::Total { total, parameters })
 }
 
@@ -1178,10 +1184,9 @@ pub(crate) fn compare_hf_total(lookup: HfLookup, local: Option<&BigInt>) -> Res<
         );
     }
 
-    let parameters = ModelValue::Legacy(&parameters);
-    let estimated_bytes = if parameters.is_truthy() {
+    let estimated_bytes = if let Some(parameters) = parameters {
         let mut sum = 0.0;
-        for (dtype, count) in parameters.mapping("items")?.iter() {
+        for (dtype, count) in parameters.value().mapping("items")?.iter() {
             let (bpw, _) = quant_table::dtype_bpw_parts(&PyValue::Str(dtype.to_pystr()))?;
             sum += crate::pyexpr::float_of_int(&count.int()?)? * bpw;
         }
