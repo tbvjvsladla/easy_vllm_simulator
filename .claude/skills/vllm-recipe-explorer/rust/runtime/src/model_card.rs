@@ -14,7 +14,7 @@ use crate::model_dyn::{
 use crate::model_files::{
     basename, entries_ending_with, exists, fspath, is_dir, is_file, join, lower,
     model_json_from_utf8, read_model_json, read_text_replacing, read_unbounded_header, ModelJson,
-    ModelObject, ModelValue,
+    ModelObject, ModelText, ModelValue,
 };
 use crate::pyexpr::Res;
 use crate::quant_table;
@@ -403,46 +403,31 @@ impl OffsetBytes {
     }
 
     fn between(stop: ModelValue<'_>, start: ModelValue<'_>) -> Res<Self> {
-        match (stop.integer(), start.integer()) {
-            (Some(stop), Some(start)) => Ok(Self::Integer(stop - start)),
-            _ => Self::from_legacy_offsets(stop.to_legacy(), start.to_legacy()),
+        // Both operands must be numeric before either integer is coerced to f64.
+        match (Self::from_scalar(stop), Self::from_scalar(start)) {
+            (Some(Self::Integer(stop)), Some(Self::Integer(start))) => {
+                Ok(Self::Integer(stop - start))
+            }
+            (Some(stop), Some(start)) => Ok(Self::Float(stop.as_float()? - start.as_float()?)),
+            _ => Err(Self::unsupported_subtraction(
+                stop.type_name(),
+                start.type_name(),
+            )),
         }
     }
 
-    fn from_legacy_offsets(stop: PyValue, start: PyValue) -> Res<Self> {
-        match crate::model_dyn::sub(&stop, &start)? {
-            PyValue::Int(bytes) => Ok(Self::Integer(bytes)),
-            PyValue::Float(bytes) => Ok(Self::Float(bytes)),
-            _ => unreachable!("subtracting JSON numbers returns an integer or float"),
-        }
+    fn from_scalar(value: ModelValue<'_>) -> Option<Self> {
+        value
+            .integer()
+            .map(Self::Integer)
+            .or_else(|| value.floating().map(Self::Float))
     }
-}
 
-fn length_of(value: &PyValue) -> Res<usize> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items.len()),
-        PyValue::Str(text) => Ok(text.len()),
-        PyValue::Dict(map) => Ok(map.len()),
-        PyValue::Bytes(bytes) => Ok(bytes.len()),
-        other => Err(Failure::new(
+    fn unsupported_subtraction(stop_type: &str, start_type: &str) -> Failure {
+        Failure::new(
             "TypeError",
-            &format!("object of type '{}' has no len()", other.type_name()),
-        )),
-    }
-}
-
-fn index_of(value: &PyValue, at: usize) -> Res<PyValue> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items[at].clone()),
-        PyValue::Str(text) => Ok(PyValue::Str(PyStr::from_code_points(vec![
-            text.code_points()[at],
-        ]))),
-        PyValue::Bytes(bytes) => Ok(PyValue::int(BigInt::from(bytes[at]))),
-        PyValue::Dict(_) => Err(Failure::new("KeyError", &at.to_string())),
-        other => Err(Failure::new(
-            "TypeError",
-            &format!("'{}' object is not subscriptable", other.type_name()),
-        )),
+            &format!("unsupported operand type(s) for -: '{stop_type}' and '{start_type}'"),
+        )
     }
 }
 
@@ -466,12 +451,27 @@ fn offset_bytes(offsets: Option<ModelValue<'_>>) -> Res<OffsetBytes> {
         let stop = pair.next().expect("second offset");
         return OffsetBytes::between(stop, start);
     }
-    let offsets = offsets.to_legacy();
-    if length_of(&offsets)? == 2 {
-        OffsetBytes::from_legacy_offsets(index_of(&offsets, 1)?, index_of(&offsets, 0)?)
-    } else {
-        Ok(OffsetBytes::zero())
+    if let Some(fields) = offsets.object() {
+        if fields.len() == 2 {
+            // The stop lookup uses integer key 1. JSON object keys are strings.
+            return Err(Failure::new("KeyError", "1"));
+        }
+        return Ok(OffsetBytes::zero());
     }
+    let length = match offsets.text() {
+        Some(ModelText::Native(text)) => text.chars().count(),
+        Some(ModelText::Legacy(text)) => text.len(),
+        None => {
+            return Err(Failure::new(
+                "TypeError",
+                &format!("object of type '{}' has no len()", offsets.type_name()),
+            ));
+        }
+    };
+    if length == 2 {
+        return Err(OffsetBytes::unsupported_subtraction("str", "str"));
+    }
+    Ok(OffsetBytes::zero())
 }
 
 struct DtypeScan {
