@@ -128,7 +128,8 @@ pub fn parse(argv: &[String]) -> Result<Option<Cfg>, i32> {
         if !i.is_empty() && (!digits(&i) || i.starts_with('0')) {
             return Err(usage_fail(&format!("interval_sec 는 양의 정수여야 한다(got=[{i}])")));
         }
-        (get("filter").unwrap_or_else(|| target::DEFAULT_FILTER.to_string()), Kind::Container, t, i)
+        let filter = get("filter").filter(|s| !s.is_empty()).unwrap_or_else(|| target::DEFAULT_FILTER.to_string());
+        (filter, Kind::Container, t, i)
     };
     Ok(Some(Cfg {
         filter,

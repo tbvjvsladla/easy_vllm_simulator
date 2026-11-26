@@ -500,6 +500,49 @@ fn mem_watchdog_defaults_come_from_the_predicate_module() {
     assert_eq!((c.filter.as_str(), c.thresh_mib), ("pgid:12345", 10240));
 }
 
+#[test]
+fn mem_watchdog_normalizes_empty_positional_filter() {
+    for (args, expected) in [
+        (&[][..], target::DEFAULT_FILTER),
+        (&[""][..], target::DEFAULT_FILTER),
+        (&["", "2048", "3"][..], target::DEFAULT_FILTER),
+        (&["serve-custom", "2048", "3"][..], "serve-custom"),
+    ] {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let cfg = mw::parse(&argv).unwrap().unwrap();
+        assert_eq!(cfg.kind, mw::Kind::Container, "{args:?}");
+        assert_eq!(cfg.filter, expected, "{args:?}");
+    }
+}
+
+#[test]
+fn eta_watchdog_normalizes_empty_positional_filter() {
+    for (args, expected) in [
+        (&[][..], target::DEFAULT_FILTER),
+        (&[""][..], target::DEFAULT_FILTER),
+        (&["--dry-run", "", "3"][..], target::DEFAULT_FILTER),
+        (&["serve-custom", "3"][..], "serve-custom"),
+    ] {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let cfg = eta::config(&argv, &|_| None).unwrap();
+        assert_eq!(cfg.filter, expected, "{args:?}");
+    }
+}
+
+#[test]
+fn thermal_watchdog_normalizes_empty_positional_filter() {
+    for (args, expected) in [
+        (&[][..], target::DEFAULT_FILTER),
+        (&[""][..], target::DEFAULT_FILTER),
+        (&["--dry-run", "", "3"][..], target::DEFAULT_FILTER),
+        (&["serve-custom", "3"][..], "serve-custom"),
+    ] {
+        let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let cfg = tw::config(&argv, &|_| None, 0).unwrap();
+        assert_eq!(cfg.filter, expected, "{args:?}");
+    }
+}
+
 // ── mem_watchdog and the other daemons as processes ─────────────────────────
 
 /// A fake `docker` on the front of PATH: it logs its arguments, answers `ps`, and `kill` exits `kill_rc`.

@@ -378,7 +378,7 @@ pub fn config(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<C
         dry = true;
         rest.remove(0);
     }
-    let filter = rest.first().map_or_else(|| target::DEFAULT_FILTER.to_string(), |s| s.to_string());
+    let filter = rest.first().map(|s| s.as_str()).filter(|s| !s.is_empty()).unwrap_or(target::DEFAULT_FILTER).to_string();
     let interval_s = match rest.get(1) {
         None => 1,
         Some(s) => s.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| format!("interval_sec 는 양의 정수여야 한다(got=[{s}])"))?,
