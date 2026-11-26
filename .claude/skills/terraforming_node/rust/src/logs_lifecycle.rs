@@ -11,7 +11,7 @@ use crate::bb;
 use crate::py;
 use crate::pytime::{strptime, DateTime};
 use agent_runtime_support::json::python_default;
-use agent_runtime_support::serde_json::{json, Value};
+use agent_runtime_support::serde_json::{json, Number, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -258,14 +258,7 @@ enum Statistic {
 type Section = (&'static str, BTreeMap<&'static str, Statistic>);
 
 fn encode_rollup(day: &str, count: usize, sections: &[Section]) -> String {
-    if sections.iter().any(|(_, stats)| {
-        stats
-            .values()
-            .any(|s| matches!(s, Statistic::Reading(Some(x)) if !x.is_finite()))
-    }) {
-        return encode_nonfinite_rollup(day, count, sections);
-    }
-
+    let mut nonfinite = false;
     let mut record = json!({"day": day, "samples": count, "schema_version": SCHEMA_VERSION});
     for (name, stats) in sections {
         record[*name] = Value::Object(
@@ -273,10 +266,19 @@ fn encode_rollup(day: &str, count: usize, sections: &[Section]) -> String {
                 .iter()
                 .map(|(&key, &stat)| {
                     let value = match stat {
-                        Statistic::Reading(Some(x)) => Value::Number(
-                            agent_runtime_support::serde_json::Number::from_f64(x)
-                                .expect("finite rollup reading"),
-                        ),
+                        Statistic::Reading(Some(x)) => {
+                            Number::from_f64(x).map(Value::Number).unwrap_or_else(|| {
+                                nonfinite = true;
+                                let token = if x.is_nan() {
+                                    "NaN"
+                                } else if x.is_sign_negative() {
+                                    "-Infinity"
+                                } else {
+                                    "Infinity"
+                                };
+                                Value::from(token)
+                            })
+                        }
                         Statistic::Reading(None) => Value::Null,
                         Statistic::Count(n) => json!(n),
                         Statistic::Flag(flag) => json!(flag),
@@ -286,31 +288,16 @@ fn encode_rollup(day: &str, count: usize, sections: &[Section]) -> String {
                 .collect(),
         );
     }
-    crate::agent_control::pyhelp::dumps_sorted_pretty(&record)
-}
-
-/// The installed producer historically writes NaN and signed infinity tokens.
-/// Build this record directly from the readings so missing values stay distinct.
-fn encode_nonfinite_rollup(day: &str, count: usize, sections: &[Section]) -> String {
-    use agent_runtime_support::pyvalue::{PyDict, PyValue};
-
-    let mut record = PyDict::new();
-    record.set("day", py::s(day));
-    record.set("samples", PyValue::int(count));
-    record.set("schema_version", PyValue::int(SCHEMA_VERSION));
-    for (name, stats) in sections {
-        let mut values = PyDict::new();
-        for (&key, &stat) in stats {
-            let value = match stat {
-                Statistic::Reading(x) => x.map_or(PyValue::None, PyValue::Float),
-                Statistic::Count(n) => PyValue::int(n),
-                Statistic::Flag(flag) => PyValue::Bool(flag),
-            };
-            values.set(key, value);
-        }
-        record.set(name, PyValue::Dict(values));
+    let text = crate::agent_control::pyhelp::dumps_sorted_pretty(&record);
+    if nonfinite {
+        // The validated day is the only string field. The statistic strings
+        // above mark the unquoted tokens accepted by historical readers.
+        text.replace(": \"NaN\"", ": NaN")
+            .replace(": \"-Infinity\"", ": -Infinity")
+            .replace(": \"Infinity\"", ": Infinity")
+    } else {
+        text
     }
-    bb::dumps_sorted_pretty(&PyValue::Dict(record))
 }
 
 fn io(e: std::io::Error, p: &Path) -> String {
