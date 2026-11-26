@@ -18,11 +18,13 @@
 //! `getpass.getuser()`, `os.getcwd()`, `os.path.isdir/isfile`) come from [`Local`], so an own check can hand in fixed values.
 
 use crate::argv::{parse_with, ActionDef, Conversion, Kind, Outcome, Spec};
+use crate::campaign_record::{CampaignField as ReportField, CampaignRecord as ScanReport};
 use crate::cli::{on_large_stack, write_stderr, Streams, TRACEBACK_HEADER};
 use crate::pystr::PyStr as BStr;
 use crate::terminal;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::Value;
 use role_contract::scan_node::{self as scan, Failure, ObservedGate, Res};
 use role_contract::scan_node_files::{self as files, Files};
 use role_contract::scan_node_manifest::{self as manifest, Clock, ManifestScan, ScannedNode};
@@ -362,19 +364,22 @@ fn opt_text(value: Option<&PyStr>) -> PyValue {
     value.map_or(PyValue::None, |own| PyValue::Str(own.clone()))
 }
 
-fn dict(entries: Vec<(&str, PyValue)>) -> PyDict {
-    let mut out = PyDict::new();
+fn report(entries: impl IntoIterator<Item = (&'static str, ScanReport)>) -> ScanReport {
+    let mut out = ScanReport::object();
     for (key, value) in entries {
-        out.set(key, value);
+        out.set_record(key, value);
     }
     out
 }
 
-fn get(value: &PyValue, key: &str) -> PyValue {
-    match value.peel() {
-        PyValue::Dict(map) => map.get(key).cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    }
+fn report_text(value: Option<&PyStr>) -> ScanReport {
+    value
+        .cloned()
+        .map_or(ScanReport::NULL, ScanReport::from_text)
+}
+
+fn report_member<'a>(record: ReportField<'a>, key: &str) -> ReportField<'a> {
+    record.get(key).unwrap_or(ReportField::NULL)
 }
 
 /// How the program ends on a `Failure`: the original's traceback ending, or the named boundary.
@@ -551,7 +556,6 @@ fn scan_flow(
     stderr: &RefCell<PyStr>,
     stdout: &mut Vec<PyStr>,
 ) -> Res<i32> {
-    let topology = PyValue::Str(a.topology.clone());
     // fail-closed interview gate before any probe
     let gate_code = scan::emit_gate(a.emit_manifest, a.topology.to_utf8().as_deref());
     if gate_code != 0 {
@@ -562,10 +566,14 @@ fn scan_flow(
     let ic = probe::detect_interconnect(host)?;
     let socket_iface = ic.socket_iface().map(str::to_owned);
     let interconnect_present = ic.present();
-    let env_path = a.env_interconnect.as_ref().filter(|path| !path.is_empty())
-        .cloned().unwrap_or_else(|| scan::default_env_interconnect_path(&a.compose));
+    let env_path = a
+        .env_interconnect
+        .as_ref()
+        .filter(|path| !path.is_empty())
+        .cloned()
+        .unwrap_or_else(|| scan::default_env_interconnect_path(&a.compose));
     let (hardware, memory) = probe::collect_scan_hardware(host)?;
-    let result = build_local_scan_result(&ic, a, &topology, &env_path, &hardware, &memory, files)?;
+    let mut result = build_local_scan_result(&ic, a, &env_path, &hardware, &memory, files)?;
 
     let node = local.node();
     let main_node_host = if node.is_empty() {
@@ -573,20 +581,13 @@ fn scan_flow(
     } else {
         node.clone()
     };
-    let mut main_node = dict(vec![
-        ("role", text("main")),
-        ("node_id", text("main")),
-        ("host", PyValue::Str(main_node_host.clone())),
-        (
-            "hostname",
-            if node.is_empty() {
-                PyValue::None
-            } else {
-                PyValue::Str(node.clone())
-            },
-        ),
-        ("ssh_user", PyValue::Str(local.user()?)),
-        ("work_dir", PyValue::Str(local.cwd()?)),
+    let mut main_node = report([
+        ("role", ScanReport::Native("main".into())),
+        ("node_id", ScanReport::Native("main".into())),
+        ("host", ScanReport::from_text(main_node_host.clone())),
+        ("hostname", report_text((!node.is_empty()).then_some(&node))),
+        ("ssh_user", ScanReport::from_text(local.user()?)),
+        ("work_dir", ScanReport::from_text(local.cwd()?)),
     ]);
     let is_multi = a.topology.equals("multi");
     if is_multi {
@@ -595,10 +596,14 @@ fn scan_flow(
             None => None,
         };
         if let Some(address) = main_ip {
-            main_node.set("host", text(&address));
+            main_node.set("host", address.into());
             main_node.set(
                 "host_source",
-                text(&format!("interconnect-iface:{}", socket_iface.as_deref().unwrap_or_default())),
+                format!(
+                    "interconnect-iface:{}",
+                    socket_iface.as_deref().unwrap_or_default()
+                )
+                .into(),
             );
         } else {
             if let Some(resolved) =
@@ -616,46 +621,33 @@ fn scan_flow(
             }
             main_node.set(
                 "host_source",
-                text("hostname(루프백 아님 — iface IP 미해소)"),
+                "hostname(루프백 아님 — iface IP 미해소)".into(),
             );
         }
     }
-    let main_node = PyValue::Dict(main_node);
-    let mut result_map = match result {
-        PyValue::Dict(map) => map,
-        other => {
-            return Err(scan::unsupported(&format!(
-                "a scan envelope of type {}",
-                other.type_name()
-            )))
-        }
-    };
     if is_multi && a.peer_ip_set().is_some() {
         let peer_ip = a.peer_ip_set().cloned().unwrap_or_default();
-        let mut sub = dict(vec![
-            ("role", text("sub")),
-            ("node_id", text("sub")),
-            ("host", PyValue::Str(peer_ip)),
+        let mut sub = report([
+            ("role", ScanReport::Native("sub".into())),
+            ("node_id", ScanReport::Native("sub".into())),
+            ("host", ScanReport::from_text(peer_ip)),
         ]);
         if let Some(ssh) = a.peer_ssh_set() {
             let (user, host_part) = split_once_at(ssh);
             match host_part {
                 Some(rest) => {
-                    sub.set("ssh_user", PyValue::Str(user));
-                    sub.set("hostname", PyValue::Str(rest));
+                    sub.set_record("ssh_user", ScanReport::from_text(user));
+                    sub.set_record("hostname", ScanReport::from_text(rest));
                 }
-                None => sub.set("hostname", PyValue::Str(ssh.clone())),
+                None => sub.set_record("hostname", ScanReport::from_text(ssh.clone())),
             }
         }
         if let Some(work_dir) = a.sub_work_dir_set() {
-            sub.set("work_dir", PyValue::Str(work_dir.clone()));
+            sub.set_record("work_dir", ScanReport::from_text(work_dir.clone()));
         }
-        result_map.set(
-            "nodes",
-            PyValue::List(vec![main_node.clone(), PyValue::Dict(sub)]),
-        );
+        result.set_record("nodes", ScanReport::array(vec![main_node, sub]));
     } else if a.topology.equals("single") {
-        let mut nodes = vec![main_node.clone()];
+        let mut nodes = vec![main_node];
         if let Some(ssh) = a.peer_ssh_set() {
             let (user, host_part) = split_once_at(ssh);
             let hostname = host_part.unwrap_or_default();
@@ -664,33 +656,22 @@ fn scan_flow(
                 None if !hostname.is_empty() => hostname.clone(),
                 None => ssh.clone(),
             };
-            let mut sub = dict(vec![
-                ("role", text("sub")),
-                ("node_id", text("sub")),
-                ("host", PyValue::Str(sub_host)),
+            let mut sub = report([
+                ("role", ScanReport::Native("sub".into())),
+                ("node_id", ScanReport::Native("sub".into())),
+                ("host", ScanReport::from_text(sub_host)),
                 (
                     "hostname",
-                    if hostname.is_empty() {
-                        PyValue::None
-                    } else {
-                        PyValue::Str(hostname)
-                    },
+                    report_text((!hostname.is_empty()).then_some(&hostname)),
                 ),
-                (
-                    "ssh_user",
-                    if user.is_empty() {
-                        PyValue::None
-                    } else {
-                        PyValue::Str(user)
-                    },
-                ),
+                ("ssh_user", report_text((!user.is_empty()).then_some(&user))),
             ]);
             if let Some(work_dir) = a.sub_work_dir_set() {
-                sub.set("work_dir", PyValue::Str(work_dir.clone()));
+                sub.set_record("work_dir", ScanReport::from_text(work_dir.clone()));
             }
-            nodes.push(PyValue::Dict(sub));
+            nodes.push(sub);
         }
-        result_map.set("nodes", PyValue::List(nodes));
+        result.set_record("nodes", ScanReport::array(nodes));
     }
     let mut peer_reachable = false;
     if let Some(peer_ip) = a.peer_ip_set() {
@@ -700,13 +681,13 @@ fn scan_flow(
             &a.peer_port,
             &PyValue::int(5),
         )?;
-        result_map.set(
+        result.set_record(
             "peer_check",
-            PyValue::Dict(dict(vec![
-                ("ip", PyValue::Str(peer_ip.clone())),
-                ("port", a.peer_port.clone()),
-                ("reachable", PyValue::Bool(peer_reachable)),
-            ])),
+            report([
+                ("ip", ScanReport::from_text(peer_ip.clone())),
+                ("port", ScanReport::from_wire(a.peer_port.clone())),
+                ("reachable", ScanReport::Native(peer_reachable.into())),
+            ]),
         );
     }
 
@@ -719,7 +700,10 @@ fn scan_flow(
     };
     let mani_path = match a.manifest.as_ref().filter(|path| !path.is_empty()) {
         Some(path) => path.clone(),
-        None => branch_topo.map_or_else(|| PyStr::new("manifest.yaml"), |topology| PyStr::new(&format!("output/{topology}/manifest.yaml"))),
+        None => branch_topo.map_or_else(
+            || PyStr::new("manifest.yaml"),
+            |topology| PyStr::new(&format!("output/{topology}/manifest.yaml")),
+        ),
     };
     let mut manifest_read_error = None;
     let mani_topo = match files::read_manifest_topology(files, &mani_path) {
@@ -733,9 +717,7 @@ fn scan_flow(
 
     let (mut egress_self, mut egress_peer, mut model_env_reason) = (None, None, None);
     if let Some(source) = &a.model_source {
-        if !result_map.contains_key("model_source") {
-            result_map.set("model_source", PyValue::Str(source.clone()));
-        }
+        result.set_record("model_source", ScanReport::from_text(source.clone()));
     }
     let nas = match files::read_manifest_field(files, &mani_path, "nas_model_path") {
         Ok(found) => found,
@@ -745,8 +727,8 @@ fn scan_flow(
         }
         Err(other) => return Err(other),
     };
-    if let Some(nas) = nas.filter(|path| !path.is_empty() && !result_map.contains_key("nas_model_path")) {
-        result_map.set("nas_model_path", text(&nas));
+    if let Some(nas) = nas.filter(|path| !path.is_empty()) {
+        result.set("nas_model_path", nas.into());
     }
     let peer_ssh_given = a.peer_ssh_set().is_some() && a.topology.equals("single")
         || a.peer_ssh_set().is_some() && a.topology.equals("multi");
@@ -761,7 +743,8 @@ fn scan_flow(
             &default_timeout,
         )?;
         egress_self = egress["egress"].as_str().map(str::to_owned);
-        let mut block = dict(vec![("self", PyValue::from(egress))]);
+        let mut block = ScanReport::object();
+        block.set("self", egress);
         if peer_ssh_given {
             let peer = probe::collect_peer_egress(
                 host,
@@ -773,36 +756,33 @@ fn scan_flow(
                 &PyValue::None,
             )?;
             egress_peer = peer["egress"].as_str().map(str::to_owned);
-            block.set("peer", PyValue::from(peer));
+            block.set("peer", peer);
         }
-        result_map.set("egress", PyValue::Dict(block));
+        result.set_record("egress", block);
         let model_source = match &a.model_source {
-            Some(source) if !source.is_empty() => PyValue::Str(source.clone()),
+            Some(source) if !source.is_empty() => Some(source.clone()),
             _ => match files::read_manifest_field(files, &mani_path, "model_source") {
-                Ok(found) => found.as_deref().map_or(PyValue::None, text),
+                Ok(found) => found.as_deref().map(PyStr::new),
                 Err(Failure::Raised(raised)) if raised.class == "ManifestUnreadable" => {
                     manifest_read_error = Some(raised.message);
-                    opt_text(a.model_source.as_ref())
+                    a.model_source.clone()
                 }
                 Err(other) => return Err(other),
             },
         };
-        if model_source.is_truthy() {
-            result_map.set("model_source", model_source.clone());
-            let nas_path = get(&PyValue::Dict(result_map.clone()), "nas_model_path");
-            if nas_path.is_truthy() {
-                result_map.set("nas_model_path", nas_path.clone());
-            }
-            let source = match model_source.peel() {
-                PyValue::Str(word) => word.to_utf8().unwrap_or_default(),
-                _ => String::new(),
-            };
+        if let Some(model_source) = model_source.filter(|source| !source.is_empty()) {
+            let source = model_source.to_utf8().unwrap_or_default();
+            result.set_record("model_source", ScanReport::from_text(model_source));
+            let nas_path = result
+                .value()
+                .get("nas_model_path")
+                .and_then(ReportField::text_points);
             let managed = source == "managed";
             let free_form = matches!(source.as_str(), "ephemeral" | "custom");
-            let mut nas_reachable = match (managed, nas_path.peel()) {
-                (true, PyValue::Str(path)) if !path.is_empty() => PyValue::Bool(local.is_dir(path)),
-                _ => PyValue::None,
-            };
+            let mut nas_reachable = nas_path
+                .as_ref()
+                .filter(|_| managed)
+                .map(|path| local.is_dir(path));
             let mut nas_source = "measured:main-fs";
             // plan_26112012 #11 (h57 · h58 D3 (가-1)): HF_TOKEN is the key of the workspace file envs/.env at a fixed path; the
             // manifest carries no pointer. A pointer field left in an earlier manifest is never read for the verdict: one warning.
@@ -820,76 +800,74 @@ fn scan_flow(
             }
             let mut token_present = if free_form {
                 match local.hf_token_present() {
-                    Some(present) => PyValue::Bool(present),
+                    Some(present) => Some(present),
                     None => {
                         say(stderr, "[scan] WARN: 워크스페이스 루트를 정할 수 없다(SCAN_NODE_OWNER_PATH) — 메인 HF_TOKEN 을 판정하지 않는다.\n");
-                        PyValue::None
+                        None
                     }
                 }
             } else {
-                PyValue::None
+                None
             };
             let mut token_source = "measured:main-fs";
             let egress_for_model = if peer_ssh_given {
                 let peer_env = probe::collect_peer_model_env(
                     host,
                     &peer_ssh_value,
-                    &nas_path,
+                    &opt_text(nas_path.as_ref()),
                     &opt_text(a.sub_work_dir_set()),
                     &PyValue::None,
                 )?;
                 if peer_env["probed"].as_bool() == Some(true) {
-                    if let Some(reachable) = peer_env["nas_reachable"].as_bool().filter(|_| managed) {
-                        nas_reachable = PyValue::Bool(reachable);
+                    if let Some(reachable) = peer_env["nas_reachable"].as_bool().filter(|_| managed)
+                    {
+                        nas_reachable = Some(reachable);
                         nas_source = "measured:peer-ssh";
                     }
-                    if let Some(present) = peer_env["hf_token_present"].as_bool().filter(|_| free_form)
+                    if let Some(present) =
+                        peer_env["hf_token_present"].as_bool().filter(|_| free_form)
                     {
-                        token_present = PyValue::Bool(present);
+                        token_present = Some(present);
                         token_source = "measured:peer-ssh";
                     }
                 }
-                result_map.set("model_env_peer", PyValue::from(peer_env));
-                egress_peer.as_deref().or(egress_self.as_deref()).unwrap_or_default()
+                result.set("model_env_peer", peer_env);
+                egress_peer
+                    .as_deref()
+                    .or(egress_self.as_deref())
+                    .unwrap_or_default()
             } else {
                 egress_self.as_deref().unwrap_or_default()
             };
-            let measured = |value: &PyValue| match value.peel() {
-                PyValue::Bool(flag) => Some(*flag),
-                _ => None,
-            };
-            let reason = scan::model_env_blocker(
-                &source,
-                egress_for_model,
-                measured(&nas_reachable),
-                measured(&token_present),
-            );
-            let mut env_result = dict(vec![
-                ("ok", PyValue::Bool(reason.is_none())),
-                ("reason", reason.as_deref().map_or(PyValue::None, text)),
-            ]);
-            env_result.set("nas_source", text(nas_source));
-            env_result.set("hf_token_source", text(token_source));
+            let reason =
+                scan::model_env_blocker(&source, egress_for_model, nas_reachable, token_present);
+            let mut env_result = ScanReport::object();
+            env_result.set("ok", reason.is_none().into());
+            env_result.set("reason", reason.as_deref().map_or(Value::Null, Value::from));
+            env_result.set("nas_source", nas_source.into());
+            env_result.set("hf_token_source", token_source.into());
             env_result.set(
                 "egress_source",
-                text(if peer_ssh_given && egress_peer.is_some() {
+                (if peer_ssh_given && egress_peer.is_some() {
                     "peer"
                 } else {
                     "self"
-                }),
+                })
+                .into(),
             );
-            result_map.set("model_env", PyValue::Dict(env_result));
+            result.set_record("model_env", env_result);
             model_env_reason = reason;
         }
     }
 
-    if let Some(error) = manifest_read_error.as_ref().filter(|message| !message.is_empty()) {
+    if let Some(error) = manifest_read_error
+        .as_ref()
+        .filter(|message| !message.is_empty())
+    {
         stderr
             .borrow_mut()
             .push_str("[scan] FAIL(F10): manifest 가 존재하나 판독 불가 — ");
-        stderr
-            .borrow_mut()
-            .push_py(error);
+        stderr.borrow_mut().push_py(error);
         say(stderr, "\n");
         say(stderr, "[scan]        판독 불가를 '부재' 로 접으면 3자일치 게이트가 통째로 skip 된다(무증거 통과).\n");
     }
@@ -914,16 +892,18 @@ fn scan_flow(
     };
     let scan::GateEvaluation {
         assertion,
-        gate: mut gate_map,
+        gate,
         mut exit_code,
     } = scan::evaluate_observed_gate(&gate_args)?;
-    result_map.set("consistency_assertion", PyValue::Dict(assertion));
-    // `result["gate"] = gate` is assigned HERE in the original (before the homogeneity key exists); the dictionary is mutated afterwards,
-    // so the key keeps this position in the envelope and the later `set` replaces the value in place
-    result_map.set("gate", PyValue::Dict(gate_map.clone()));
+    result.set_record(
+        "consistency_assertion",
+        ScanReport::from_wire(PyValue::Dict(assertion)),
+    );
+    let mut gate = ScanReport::from_wire(PyValue::Dict(gate));
 
     // ── sub-host homogeneity ──
     let mut verified_peer = None;
+    let mut homogeneity = None;
     if let Some(target) = a.peer_ssh_set().filter(|_| peer_ssh_given) {
         let local_hw = probe::collect_local_hw(host);
         let peer_hw = probe::scan_peer_hardware(host, target)?;
@@ -932,70 +912,75 @@ fn scan_flow(
             peer_hw.as_ref().map(|(facts, _)| facts),
             a.topology.equals("single"),
         )?;
-        let blocks: Vec<_> = verdict.blocks.iter().map(|reason| text(reason)).collect();
-        let mut envelope = dict(vec![
-            ("local", PyValue::Dict(local_hw.report())),
-            ("peer", probe::peer_hardware_report(peer_hw.as_ref())),
+        let mut envelope = report([
+            (
+                "local",
+                ScanReport::from_wire(PyValue::Dict(local_hw.report())),
+            ),
+            (
+                "peer",
+                ScanReport::from_wire(probe::peer_hardware_report(peer_hw.as_ref())),
+            ),
         ]);
         for (key, value) in verdict.into_report().iter() {
-            envelope.insert(key.clone(), value.clone());
+            envelope.set_text_key(key.clone(), ScanReport::from_wire(value.clone()));
         }
-        result_map.set("homogeneity", PyValue::Dict(envelope));
-        if blocks.is_empty() {
+        let blocks = report_member(envelope.value(), "blocks");
+        if !blocks.truthy() {
             verified_peer = peer_hw.map(|(facts, _)| facts);
         } else {
-            gate_map.set("status", text("blocked"));
-            let mut reasons = list_items(&get(&PyValue::Dict(gate_map.clone()), "reasons"));
-            reasons.extend(blocks.clone());
-            gate_map.set("reasons", PyValue::List(reasons));
+            let reasons = report_member(gate.value(), "reasons")
+                .items()
+                .chain(blocks.items())
+                .map(ReportField::to_record)
+                .collect();
+            gate.set("status", "blocked".into());
+            gate.set_record("reasons", ScanReport::array(reasons));
             let mut note = PyStr::new("서브 HW 동질성 미충족(fail-closed) — 표기 드리프트(동일 GPU 다른 문자열) 등 오탐 판단 시 HITL 우회 = manifest nodes[sub].hw_verified 수동 기입이 권위(plan_26063021_14_37 D3) — ");
-            let previous = get(&PyValue::Dict(gate_map.clone()), "note");
-            if !matches!(previous.peel(), PyValue::None) {
+            let previous = report_member(gate.value(), "note");
+            if !previous.is_null() {
                 note.push_py(&previous.display_text());
             }
-            gate_map.set("note", PyValue::Str(note));
+            gate.set_record("note", ScanReport::from_text(note));
             exit_code = 2;
         }
+        homogeneity = Some(envelope);
     }
-    result_map.set("gate", PyValue::Dict(gate_map.clone()));
 
     // ── sub manifest (needs PyYAML + the contract: the tail is a visible boundary) ──
     if let Some(path) = a.emit_sub_manifest_set() {
-        let homo = get(&PyValue::Dict(result_map.clone()), "homogeneity");
         if !(a.topology.equals("single") || a.topology.equals("multi"))
             || a.peer_ssh_set().is_none()
         {
             say(stderr, "[scan] FAIL: --emit-sub-manifest 는 명시 topology와 --peer-ssh가 함께 있어야 한다(서브 실측이 전제).\n");
             return Ok(2);
         }
-        let gate_status = get(&PyValue::Dict(gate_map.clone()), "status");
-        let status_ok = matches!(gate_status.peel(), PyValue::Str(word) if word.equals("ok"));
-        if !status_ok || !get(&homo, "verified").is_truthy() {
-            let reasons = {
-                let blocks = list_items(&get(&homo, "blocks"));
-                if blocks.is_empty() {
-                    list_items(&get(&PyValue::Dict(gate_map.clone()), "reasons"))
-                } else {
-                    blocks
-                }
+        let gate_status = report_member(gate.value(), "status");
+        let observed = homogeneity
+            .as_ref()
+            .map_or(ReportField::NULL, ScanReport::value);
+        let verified = report_member(observed, "verified");
+        if !gate_status.text_is("ok") || !verified.truthy() {
+            let blocks = report_member(observed, "blocks");
+            let reasons = if blocks.truthy() {
+                blocks
+            } else {
+                report_member(gate.value(), "reasons")
             };
-            let joined: Vec<String> = reasons
-                .iter()
-                .map(|reason| reason.display_text().to_utf8().unwrap_or_default())
-                .collect();
+            let reasons: Vec<_> = reasons.items().map(ReportField::display).collect();
             stderr.borrow_mut().push_str(&format!(
                 "[scan] FAIL: 서브 manifest 발행 금지 — gate={} · 서브 관측={} ({})\n",
-                gate_status.display_text().to_utf8().unwrap_or_default(),
-                get(&homo, "verified")
-                    .display_text()
-                    .to_utf8()
-                    .unwrap_or_default(),
-                joined.join("; ")
+                gate_status.display(),
+                verified.display(),
+                reasons.join("; ")
             ));
             return Ok(2);
         }
-        let model_source = get(&PyValue::Dict(result_map.clone()), "model_source");
-        let known = matches!(model_source.peel(), PyValue::Str(word) if word.equals("managed") || word.equals("ephemeral") || word.equals("custom"));
+        let model_source = report_member(result.value(), "model_source");
+        let known = matches!(
+            model_source.text().as_deref(),
+            Some("managed" | "ephemeral" | "custom")
+        );
         if !known {
             say(stderr, "[scan] FAIL: 서브 manifest 에 model_source 가 필요하다 — --model-source <managed|ephemeral|custom>(인터뷰 확정값).\n");
             return Ok(2);
@@ -1008,9 +993,9 @@ fn scan_flow(
         return Ok(EXIT_BOUNDARY);
     }
 
-    let nodes = manifest_nodes(&result_map);
-    let model_source = report_text(&result_map, "model_source");
-    let nas_model_path = report_text(&result_map, "nas_model_path");
+    let nodes = manifest_nodes(result.value());
+    let model_source = report_member(result.value(), "model_source").text_points();
+    let nas_model_path = report_member(result.value(), "nas_model_path").text_points();
     let manifest_scan = ManifestScan {
         topology: &a.topology,
         hardware: &hardware,
@@ -1023,30 +1008,37 @@ fn scan_flow(
         egress: egress_self.as_deref(),
         verified_peer: verified_peer.as_ref(),
     };
-    if a.emit_manifest
-        && matches!(get(&PyValue::Dict(gate_map.clone()), "status").peel(), PyValue::Str(word) if word.equals("ok"))
-    {
+    let mut gate_ok = report_member(gate.value(), "status").text_is("ok");
+    if a.emit_manifest && gate_ok {
         let missing = scan::observed_emission_blockers(&manifest_scan);
         if !missing.is_empty() {
-            gate_map.set("status", text("blocked"));
-            let mut reasons = list_items(&get(&PyValue::Dict(gate_map.clone()), "reasons"));
-            reasons.push(text(&format!(
-                "완수 manifest 발행 금지: scan facts 불완전({})",
-                missing.join(",")
-            )));
-            gate_map.set("reasons", PyValue::List(reasons));
-            result_map.set("gate", PyValue::Dict(gate_map.clone()));
+            let mut reasons: Vec<_> = report_member(gate.value(), "reasons")
+                .items()
+                .map(ReportField::to_record)
+                .collect();
+            reasons.push(ScanReport::Native(
+                format!(
+                    "완수 manifest 발행 금지: scan facts 불완전({})",
+                    missing.join(",")
+                )
+                .into(),
+            ));
+            gate.set("status", "blocked".into());
+            gate.set_record("reasons", ScanReport::array(reasons));
+            gate_ok = false;
             exit_code = 2;
         }
     }
 
-    let envelope = PyValue::Dict(result_map);
-    let rendered = envelope
-        .dumps_pretty()
+    result.set_record("gate", gate);
+    if let Some(homogeneity) = homogeneity {
+        result.set_record("homogeneity", homogeneity);
+    }
+    let rendered = result
+        .dumps_cli_pretty()
         .map_err(|error| scan::raise("ValueError", &error.to_string()))?;
     stdout.push(rendered);
     stdout.push(PyStr::new("\n"));
-    let gate_ok = matches!(get(&get(&envelope, "gate"), "status").peel(), PyValue::Str(word) if word.equals("ok"));
     if a.emit_manifest && gate_ok && (a.topology.equals("single") || a.topology.equals("multi")) {
         stdout.push(PyStr::new(
             "\n# ===== manifest 기입 블록 (검증 통과 — 사람 확인 후 manifest.yaml 반영) =====\n",
@@ -1068,53 +1060,37 @@ fn split_once_at(text: &PyStr) -> (PyStr, Option<PyStr>) {
     }
 }
 
-fn list_items(value: &PyValue) -> Vec<PyValue> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => items.clone(),
-        _ => Vec::new(),
-    }
-}
-
-fn report_text(map: &PyDict, key: &str) -> Option<PyStr> {
-    match map.get(key)?.peel() {
-        PyValue::Str(text) => Some(text.clone()),
-        _ => None,
-    }
-}
-
-fn manifest_nodes(report: &PyDict) -> Vec<ScannedNode> {
-    let Some(PyValue::List(nodes)) = report.get("nodes") else {
-        return Vec::new();
-    };
-    nodes.iter().filter_map(|node| {
-        let PyValue::Dict(node) = node else { return None; };
-        let role = match report_text(node, "role")? {
-            role if role.equals("main") => "main",
-            role if role.equals("sub") => "sub",
-            _ => return None,
-        };
-        Some(ScannedNode {
-            role,
-            host: report_text(node, "host")?,
-            node_id: report_text(node, "node_id"),
-            hostname: report_text(node, "hostname"),
-            ssh_user: report_text(node, "ssh_user"),
-            work_dir: report_text(node, "work_dir"),
+fn manifest_nodes(report: ReportField<'_>) -> Vec<ScannedNode> {
+    report_member(report, "nodes")
+        .items()
+        .filter_map(|node| {
+            let role = match node.get("role")?.text()?.as_ref() {
+                "main" => "main",
+                "sub" => "sub",
+                _ => return None,
+            };
+            Some(ScannedNode {
+                role,
+                host: node.get("host")?.text_points()?,
+                node_id: node.get("node_id").and_then(ReportField::text_points),
+                hostname: node.get("hostname").and_then(ReportField::text_points),
+                ssh_user: node.get("ssh_user").and_then(ReportField::text_points),
+                work_dir: node.get("work_dir").and_then(ReportField::text_points),
+            })
         })
-    }).collect()
+        .collect()
 }
 
 /// `build_local_scan_result(ic, compose, topology, env_interconnect)`: the local scan envelope, calling the probes in the original's order.
 fn build_local_scan_result(
     ic: &probe::Interconnect,
     args: &Parsed,
-    topology: &PyValue,
     env_interconnect: &PyStr,
     hardware: &probe::Hardware,
     memory: &scan::GpuMemory,
     files: &dyn Files,
-) -> Res<PyValue> {
-    let mut out = PyDict::new();
+) -> Res<ScanReport> {
+    let mut out = ScanReport::object();
     let facts = hardware.report();
     for (report_key, fact_key) in [
         ("cpu_arch", "cpu_arch"),
@@ -1123,11 +1099,18 @@ fn build_local_scan_result(
         ("gpu_model", "gpu_model"),
         ("driver_version", "driver"),
     ] {
-        out.set(report_key, facts.get(fact_key).cloned().unwrap_or(PyValue::None));
+        let value = facts.get(fact_key).cloned().unwrap_or(PyValue::None);
+        out.set_record(report_key, ScanReport::from_wire(value));
     }
-    memory.add_to_report(&mut out);
-    let path_bytes = |path: &PyStr| path.to_surrogateescape_bytes()
-        .map_err(|error| scan::raise("UnicodeEncodeError", &error.message()));
+    let mut observed_memory = PyDict::new();
+    memory.add_to_report(&mut observed_memory);
+    for (key, value) in observed_memory.iter() {
+        out.set_text_key(key.clone(), ScanReport::from_wire(value.clone()));
+    }
+    let path_bytes = |path: &PyStr| {
+        path.to_surrogateescape_bytes()
+            .map_err(|error| scan::raise("UnicodeEncodeError", &error.message()))
+    };
     let compose = path_bytes(&args.compose)?;
     let env = path_bytes(env_interconnect)?;
     let validation = files::validate_nccl(
@@ -1138,10 +1121,17 @@ fn build_local_scan_result(
     )?;
     let interconnect_present = ic.present();
     let (public, detail) = ic.report(args.bandwidth);
-    out.set("interconnect", PyValue::Dict(public));
-    out.set("scan_detail", PyValue::Dict(detail));
-    out.set("cross_validation", validation.into_report());
-    out.set("topology_declared", topology.clone());
-    out.set("interconnect_present", PyValue::Bool(interconnect_present));
-    Ok(PyValue::Dict(out))
+    out.set_record("interconnect", ScanReport::from_wire(PyValue::Dict(public)));
+    out.set_record("scan_detail", ScanReport::from_wire(PyValue::Dict(detail)));
+    let cross_validation = match validation {
+        files::NcclValidation::Compared(compared) => ScanReport::Native(compared),
+        missing => ScanReport::from_wire(missing.into_report()),
+    };
+    out.set_record("cross_validation", cross_validation);
+    out.set_record(
+        "topology_declared",
+        ScanReport::from_text(args.topology.clone()),
+    );
+    out.set("interconnect_present", interconnect_present.into());
+    Ok(out)
 }

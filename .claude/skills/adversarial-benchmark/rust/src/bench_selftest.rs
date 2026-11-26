@@ -5,10 +5,10 @@
 //! mistaken for (or substituted by) measured serving evidence.
 
 use crate::argv::{self, Outcome as Parse, BENCH_JSON, ENGINE_LOG, PARSE_BENCH};
-use crate::parse_bench::{measure, Measurement};
+use crate::campaign_record::CampaignRecord;
+use crate::parse_bench::{measure_record, Measurement};
 use crate::pyjson::loads;
 use crate::pystr::PyStr;
-use crate::pyvalue::PyValue;
 use crate::selftest::SelfTestReport;
 use num_bigint::BigInt;
 
@@ -32,23 +32,23 @@ impl Recorder {
     }
 }
 
-fn document(json: &str) -> PyValue {
-    loads(json).expect("fixture JSON is valid")
+fn document(json: &str) -> CampaignRecord {
+    CampaignRecord::from_wire(loads(json).expect("fixture JSON is valid"))
 }
 
-fn measured(json: &str, log: Option<&'static [u8]>) -> Option<Measurement> {
+fn measured(json: &str, log: Option<&'static [u8]>) -> Option<Measurement<CampaignRecord>> {
     let document = document(json);
     match log {
-        None => measure(&document, None).result.ok(),
+        None => measure_record(document.value(), None).result.ok(),
         Some(bytes) => {
             let source = move || Ok(bytes.to_vec());
-            measure(&document, Some(&source)).result.ok()
+            measure_record(document.value(), Some(&source)).result.ok()
         }
     }
 }
 
 fn error_text(json: &str) -> String {
-    match measure(&document(json), None).result {
+    match measure_record(document(json).value(), None).result {
         Ok(_) => "no error".to_string(),
         Err(error) => error.to_string(),
     }
@@ -133,8 +133,8 @@ pub fn run_self_test() -> SelfTestReport {
         )
         .is_some_and(|m| m.engine_gen_throughput_max == Some(1200.12)),
     );
-    let failing = measure(
-        &document(base),
+    let failing = measure_record(
+        document(base).value(),
         Some(&|| Ok(b"generation throughput: , tokens/s\n".to_vec())),
     );
     rec.check(
@@ -147,8 +147,8 @@ pub fn run_self_test() -> SelfTestReport {
     );
     let ordered = normal
         .map(|m| {
-            m.to_value()
-                .dumps_pretty()
+            m.into_record()
+                .dumps_cli_pretty()
                 .map(|text| text.to_utf8().unwrap_or_default())
         })
         .and_then(Result::ok)

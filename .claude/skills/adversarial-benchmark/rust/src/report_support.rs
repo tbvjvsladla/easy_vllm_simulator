@@ -13,9 +13,10 @@ use crate::pyfs;
 use crate::pynumber::float_call;
 use crate::pyops::num_of;
 use crate::pystr::{is_decimal_digit, is_python_space, lit, PyStr};
-use crate::pyvalue::PyValue;
+use crate::pyvalue::{DumpError, PyValue};
 use crate::repeat_api_cli::load_failure;
 use crate::unicode_digit_tables::DIGIT_ONLY;
+use agent_runtime_support::serde_json::Value;
 
 pub type Res<T> = Result<T, Failure>;
 
@@ -26,6 +27,168 @@ pub fn py(text: &str) -> PyStr {
 /// `str(value)`.
 pub fn display(value: &PyValue) -> PyStr {
     value.display_text()
+}
+
+/// Text used by the existing reports for S1 JSON values. Only nested strings are quoted.
+pub(crate) fn display_json(value: &Value) -> PyStr {
+    json_text(value, JsonText::Display)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JsonText {
+    Display,
+    Wire,
+    AsciiWire,
+    AsciiTight,
+    AsciiSorted,
+    Pretty,
+}
+
+/// Preserve the established JSON spelling while walking native ordered values.
+pub(crate) fn json_text(value: &Value, style: JsonText) -> PyStr {
+    format_json_text(value, style, None).expect("unbounded JSON layout")
+}
+
+/// The CLI pretty encoder has the same generator and float-call limits as the wire encoder.
+pub(crate) fn cli_pretty_json(value: &Value) -> Result<PyStr, DumpError> {
+    format_json_text(
+        value,
+        JsonText::Pretty,
+        Some(crate::json_stream::PYTHON_RECURSION_LIMIT - 5),
+    )
+}
+
+fn format_json_text(
+    value: &Value,
+    style: JsonText,
+    max_depth: Option<usize>,
+) -> Result<PyStr, DumpError> {
+    fn write_string(value: &str, text: &mut PyStr, style: JsonText) {
+        let value = py(value);
+        if style == JsonText::Display {
+            text.push_str(&value.repr());
+        } else {
+            value.write_json(
+                text,
+                matches!(
+                    style,
+                    JsonText::AsciiWire | JsonText::AsciiTight | JsonText::AsciiSorted
+                ),
+            );
+        }
+    }
+
+    fn newline(text: &mut PyStr, depth: usize) {
+        text.push_str("\n");
+        for _ in 0..depth {
+            text.push_str("  ");
+        }
+    }
+
+    fn separator(text: &mut PyStr, position: usize, depth: usize, style: JsonText) {
+        if position != 0 {
+            text.push_str(
+                if matches!(style, JsonText::Pretty | JsonText::AsciiTight) {
+                    ","
+                } else {
+                    ", "
+                },
+            );
+        }
+        if style == JsonText::Pretty {
+            newline(text, depth);
+        }
+    }
+
+    fn write(
+        value: &Value,
+        text: &mut PyStr,
+        depth: usize,
+        style: JsonText,
+        max_depth: Option<usize>,
+    ) -> Result<(), DumpError> {
+        if max_depth.is_some_and(|limit| {
+            depth >= limit
+                && (value.is_array()
+                    || value.is_object()
+                    || value.as_number().is_some_and(|number| number.is_f64()))
+        }) {
+            return Err(DumpError::TooDeep);
+        }
+        match value {
+            Value::Null => text.push_str(if style == JsonText::Display {
+                "None"
+            } else {
+                "null"
+            }),
+            Value::Bool(true) => text.push_str(if style == JsonText::Display {
+                "True"
+            } else {
+                "true"
+            }),
+            Value::Bool(false) => text.push_str(if style == JsonText::Display {
+                "False"
+            } else {
+                "false"
+            }),
+            Value::Number(number) => {
+                let spelling = if number.is_f64() {
+                    // Reports display historical exponents such as `1e-05` and `1e+16`.
+                    crate::pyvalue::float_repr(number.as_f64().expect("finite JSON number"))
+                } else {
+                    number.to_string()
+                };
+                text.push_str(&spelling);
+            }
+            Value::String(value) if depth != 0 || style != JsonText::Display => {
+                write_string(value, text, style);
+            }
+            Value::String(value) => text.push_str(value),
+            Value::Array(items) => {
+                text.push_str("[");
+                for (position, item) in items.iter().enumerate() {
+                    separator(text, position, depth + 1, style);
+                    write(item, text, depth + 1, style, max_depth)?;
+                }
+                if style == JsonText::Pretty && !items.is_empty() {
+                    newline(text, depth);
+                }
+                text.push_str("]");
+            }
+            Value::Object(fields) => {
+                text.push_str("{");
+                let mut write_member = |position, key: &str, value| {
+                    separator(text, position, depth + 1, style);
+                    write_string(key, text, style);
+                    text.push_str(if style == JsonText::AsciiTight {
+                        ":"
+                    } else {
+                        ": "
+                    });
+                    write(value, text, depth + 1, style, max_depth)
+                };
+                if style == JsonText::AsciiSorted {
+                    let mut ordered: Vec<_> = fields.iter().collect();
+                    ordered.sort_unstable_by_key(|(key, _)| *key);
+                    for (position, (key, value)) in ordered.into_iter().enumerate() {
+                        write_member(position, key, value)?;
+                    }
+                } else {
+                    for (position, (key, value)) in fields.iter().enumerate() {
+                        write_member(position, key, value)?;
+                    }
+                }
+                if style == JsonText::Pretty && !fields.is_empty() {
+                    newline(text, depth);
+                }
+                text.push_str("}");
+            }
+        }
+        Ok(())
+    }
+    let mut text = PyStr::default();
+    write(value, &mut text, 0, style, max_depth)?;
+    Ok(text)
 }
 
 /// `SystemExit(code)` as the failure the API transport reports (`type` `SystemExit`, `message` the code).
@@ -133,12 +296,25 @@ pub fn na(value: &PyValue) -> PyStr {
     }
 }
 
+pub(crate) fn na_json(value: &Value) -> PyStr {
+    let missing = value.is_null()
+        || value.as_str().is_some_and(|text| {
+            let text = text.trim_matches(|ch: char| is_python_space(u32::from(ch)));
+            text.is_empty() || text.eq_ignore_ascii_case("NA") || text.eq_ignore_ascii_case("N/A")
+        });
+    if missing {
+        lit!("N/A")
+    } else {
+        display_json(value)
+    }
+}
+
 /// `_cell(v)`: `N/A` or the text with whitespace runs collapsed and `|` escaped, so a table row cannot break.
 pub fn table_cell(value: &PyValue) -> PyStr {
-    if is_missing(value) {
-        return lit!("N/A");
-    }
-    let shown = display(value);
+    collapse_cell(na(value))
+}
+
+fn collapse_cell(shown: PyStr) -> PyStr {
     let mut out: Vec<u32> = Vec::with_capacity(shown.len());
     let mut first = true;
     for word in shown
@@ -219,7 +395,10 @@ pub fn yaml_scalar(value: &PyValue) -> PyStr {
         PyValue::Bool(flag) => return py(if *flag { "true" } else { "false" }),
         _ => {}
     }
-    let text = display(value);
+    yaml_scalar_text(display(value))
+}
+
+fn yaml_scalar_text(text: PyStr) -> PyStr {
     if stripped_upper_is(&text, &["", "NA"]) {
         return lit!("N/A");
     }
@@ -583,4 +762,509 @@ fn label_match_at(text: &[u32], start: usize) -> Option<(&[u32], &[u32], usize)>
     }
     let end = at + 1 + run;
     Some((name, &text[at..end], end))
+}
+
+// The report layouts also accept the historical wire domain. Both implementations
+// below keep the same field access order and render the same layout.
+pub(crate) trait ReportValue: Clone + 'static {
+    fn null() -> &'static Self;
+    fn empty_object() -> &'static Self;
+    fn empty_array() -> &'static Self;
+    fn string(text: &str) -> Self;
+    fn from_text(text: PyStr) -> Self;
+    fn int(number: i64) -> Self;
+    fn flag(value: bool) -> Self;
+    fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Self)>) -> Self;
+    fn array(values: Vec<Self>) -> Self;
+
+    fn field(&self, key: &str) -> Option<&Self>;
+    fn visit_fields(&self, visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()>;
+    fn is_object(&self) -> bool;
+    fn as_array(&self) -> Option<&[Self]>;
+    fn as_text(&self) -> Option<PyStr>;
+    fn is_null(&self) -> bool;
+    fn truthy(&self) -> bool;
+    fn type_name(&self) -> &'static str;
+    fn items(&self) -> Res<std::borrow::Cow<'_, [Self]>>;
+    fn length(&self) -> Option<usize>;
+    fn display(&self) -> PyStr;
+    fn na(&self) -> PyStr;
+    fn format_number(&self) -> Res<PyStr>;
+    fn decimal(&self) -> Res<PyStr>;
+    fn dumps(&self) -> Res<PyStr>;
+    fn same_value(&self, other: &Self) -> bool;
+    fn bench_mode_kind(&self) -> &'static str;
+    fn to_legacy(&self) -> std::borrow::Cow<'_, PyValue>;
+    fn as_record_field(&self) -> crate::campaign_record::CampaignField<'_>;
+
+    fn checked_field(&self, key: &str) -> Res<Option<&Self>> {
+        if self.is_object() {
+            Ok(self.field(key))
+        } else {
+            Err(Failure::new(
+                "AttributeError",
+                &format!("'{}' object has no attribute 'get'", self.type_name()),
+            ))
+        }
+    }
+
+    fn required(&self, key: &str) -> Res<&Self> {
+        match self.type_name() {
+            "dict" => self.field(key).ok_or_else(|| crate::pydyn::key_error(key)),
+            "list" => Err(Failure::new(
+                "TypeError",
+                "list indices must be integers or slices, not str",
+            )),
+            "str" => Err(Failure::new(
+                "TypeError",
+                "string indices must be integers, not 'str'",
+            )),
+            kind => Err(Failure::new(
+                "TypeError",
+                &format!("'{kind}' object is not subscriptable"),
+            )),
+        }
+    }
+
+    fn get_or_null(&self, key: &str) -> Res<&Self> {
+        Ok(self.checked_field(key)?.unwrap_or_else(|| Self::null()))
+    }
+
+    fn text_is(&self, expected: &str) -> bool {
+        self.as_text().is_some_and(|text| text.equals(expected))
+    }
+
+    fn table_cell(&self) -> PyStr {
+        collapse_cell(self.na())
+    }
+
+    fn na_with_suffix(&self, suffix: &str) -> PyStr {
+        if self.is_missing() {
+            return lit!("N/A");
+        }
+        let mut text = self.display();
+        text.push_str(suffix);
+        text
+    }
+
+    fn is_missing(&self) -> bool {
+        self.is_null()
+            || self
+                .as_text()
+                .is_some_and(|text| stripped_upper_is(&text, &["", "NA", "N/A"]))
+    }
+
+    fn yaml_scalar(&self) -> PyStr {
+        match self.type_name() {
+            "NoneType" => lit!("N/A"),
+            "bool" if self.truthy() => lit!("true"),
+            "bool" => lit!("false"),
+            _ => yaml_scalar_text(self.display()),
+        }
+    }
+}
+
+impl ReportValue for Value {
+    fn null() -> &'static Self {
+        &Value::Null
+    }
+
+    fn empty_object() -> &'static Self {
+        static EMPTY: std::sync::LazyLock<Value> =
+            std::sync::LazyLock::new(|| Value::Object(Default::default()));
+        &EMPTY
+    }
+
+    fn empty_array() -> &'static Self {
+        static EMPTY: Value = Value::Array(Vec::new());
+        &EMPTY
+    }
+
+    fn string(text: &str) -> Self {
+        Value::String(text.to_owned())
+    }
+
+    fn from_text(text: PyStr) -> Self {
+        Value::String(text.to_utf8().expect("report text came from Unicode input"))
+    }
+
+    fn int(number: i64) -> Self {
+        number.into()
+    }
+
+    fn flag(value: bool) -> Self {
+        Value::Bool(value)
+    }
+
+    fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Self)>) -> Self {
+        Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+        )
+    }
+
+    fn array(values: Vec<Self>) -> Self {
+        Value::Array(values)
+    }
+
+    fn field(&self, key: &str) -> Option<&Self> {
+        self.as_object()?.get(key)
+    }
+
+    fn visit_fields(&self, mut visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()> {
+        self.as_object()
+            .expect("an object")
+            .iter()
+            .try_for_each(|(key, value)| visit(Some(key), value))
+    }
+
+    fn is_object(&self) -> bool {
+        Value::is_object(self)
+    }
+
+    fn as_array(&self) -> Option<&[Self]> {
+        Value::as_array(self).map(Vec::as_slice)
+    }
+
+    fn as_text(&self) -> Option<PyStr> {
+        self.as_str().map(py)
+    }
+
+    fn text_is(&self, expected: &str) -> bool {
+        self.as_str() == Some(expected)
+    }
+
+    fn is_null(&self) -> bool {
+        Value::is_null(self)
+    }
+
+    fn truthy(&self) -> bool {
+        policy_gate::completion_gate::truthy(Some(self))
+    }
+
+    fn type_name(&self) -> &'static str {
+        policy_publisher::json::type_name(self)
+    }
+
+    fn items(&self) -> Res<std::borrow::Cow<'_, [Self]>> {
+        use std::borrow::Cow;
+        match self {
+            Value::Array(items) => Ok(Cow::Borrowed(items)),
+            Value::Object(fields) => Ok(Cow::Owned(
+                fields.keys().map(|key| Self::string(key)).collect(),
+            )),
+            Value::String(text) => Ok(Cow::Owned(
+                text.chars()
+                    .map(|ch| Value::String(ch.to_string()))
+                    .collect(),
+            )),
+            _ => Err(Failure::new(
+                "TypeError",
+                &format!("'{}' object is not iterable", self.type_name()),
+            )),
+        }
+    }
+
+    fn length(&self) -> Option<usize> {
+        match self {
+            Value::Array(items) => Some(items.len()),
+            Value::Object(fields) => Some(fields.len()),
+            Value::String(text) => Some(text.chars().count()),
+            _ => None,
+        }
+    }
+
+    fn display(&self) -> PyStr {
+        display_json(self)
+    }
+
+    fn na(&self) -> PyStr {
+        na_json(self)
+    }
+
+    fn format_number(&self) -> Res<PyStr> {
+        let number = match self {
+            Value::Number(number) => number.as_f64().expect("finite JSON number"),
+            Value::Bool(flag) => f64::from(u8::from(*flag)),
+            Value::String(text) => match crate::pynumber::float_from_str(&py(text)) {
+                Ok(number) => number,
+                Err(error) if error.is_type_or_value_error() => return Ok(lit!("N/A")),
+                Err(error) => return Err(error.into()),
+            },
+            _ => return Ok(lit!("N/A")),
+        };
+        percent_float(lit!("%.2f").code_points(), number).map(PyStr::from_code_points)
+    }
+
+    fn decimal(&self) -> Res<PyStr> {
+        match self {
+            Value::Bool(flag) => Ok(py(if *flag { "1" } else { "0" })),
+            Value::Number(number) if number.is_f64() => {
+                decimal_float(number.as_f64().expect("finite JSON number"))
+            }
+            Value::Number(number) => Ok(py(&number.to_string())),
+            _ => Err(decimal_type_error(self.type_name())),
+        }
+    }
+
+    fn dumps(&self) -> Res<PyStr> {
+        // Markdown embeds the original JSON spelling, including Python float exponents.
+        Ok(json_text(self, JsonText::Wire))
+    }
+
+    fn same_value(&self, other: &Self) -> bool {
+        // A verdict point can historically be a boolean or a float, including in
+        // nested arrays and objects. Compare with the original numeric equality.
+        match (self, other) {
+            (Value::Array(left), Value::Array(right)) => {
+                left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(right)
+                        .all(|(left, right)| left.same_value(right))
+            }
+            (Value::Object(left), Value::Object(right)) => {
+                left.len() == right.len()
+                    && left.iter().all(|(key, value)| {
+                        right.get(key).is_some_and(|other| value.same_value(other))
+                    })
+            }
+            (Value::Number(_) | Value::Bool(_), Value::Number(_) | Value::Bool(_)) => {
+                self == other || crate::pydyn::equals(&PyValue::from(self), &PyValue::from(other))
+            }
+            _ => self == other,
+        }
+    }
+
+    fn to_legacy(&self) -> std::borrow::Cow<'_, PyValue> {
+        std::borrow::Cow::Owned(PyValue::from(self))
+    }
+
+    fn as_record_field(&self) -> crate::campaign_record::CampaignField<'_> {
+        crate::campaign_record::CampaignField::Native(self)
+    }
+
+    fn bench_mode_kind(&self) -> &'static str {
+        crate::classify_cell::bench_mode_kind_value(self)
+    }
+}
+
+impl ReportValue for PyValue {
+    fn null() -> &'static Self {
+        static NULL: PyValue = PyValue::None;
+        &NULL
+    }
+
+    fn empty_object() -> &'static Self {
+        static EMPTY: std::sync::LazyLock<PyValue> =
+            std::sync::LazyLock::new(|| PyValue::Dict(Default::default()));
+        &EMPTY
+    }
+
+    fn empty_array() -> &'static Self {
+        static EMPTY: PyValue = PyValue::List(Vec::new());
+        &EMPTY
+    }
+
+    fn string(text: &str) -> Self {
+        PyValue::str(text)
+    }
+
+    fn from_text(text: PyStr) -> Self {
+        PyValue::Str(text)
+    }
+
+    fn int(number: i64) -> Self {
+        PyValue::int(number)
+    }
+
+    fn flag(value: bool) -> Self {
+        PyValue::Bool(value)
+    }
+
+    fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Self)>) -> Self {
+        let mut map = crate::pyvalue::PyDict::new();
+        for (key, value) in fields {
+            map.set(key, value);
+        }
+        PyValue::Dict(map)
+    }
+
+    fn array(values: Vec<Self>) -> Self {
+        PyValue::List(values)
+    }
+
+    fn field(&self, key: &str) -> Option<&Self> {
+        crate::pydyn::as_get_target(self).ok()?.get(key)
+    }
+
+    fn visit_fields(&self, mut visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()> {
+        crate::pydyn::as_get_target(self)?
+            .iter()
+            .try_for_each(|(key, value)| visit(key.to_utf8().as_deref(), value))
+    }
+
+    fn is_object(&self) -> bool {
+        matches!(self.peel(), PyValue::Dict(_))
+    }
+
+    fn as_array(&self) -> Option<&[Self]> {
+        match self.peel() {
+            PyValue::List(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    fn as_text(&self) -> Option<PyStr> {
+        match self.peel() {
+            PyValue::Str(text) => Some(text.clone()),
+            _ => None,
+        }
+    }
+
+    fn is_null(&self) -> bool {
+        matches!(self.peel(), PyValue::None)
+    }
+
+    fn truthy(&self) -> bool {
+        self.is_truthy()
+    }
+
+    fn type_name(&self) -> &'static str {
+        PyValue::type_name(self)
+    }
+
+    fn required(&self, key: &str) -> Res<&Self> {
+        crate::pydyn::subscript(self, key)
+    }
+
+    fn items(&self) -> Res<std::borrow::Cow<'_, [Self]>> {
+        use crate::pydyn::Items;
+        use std::borrow::Cow;
+        match crate::pydyn::iterate_borrowed(self)? {
+            Items::Borrowed(items) => Ok(Cow::Borrowed(items)),
+            Items::Built(items) => Ok(Cow::Owned(items)),
+        }
+    }
+
+    fn length(&self) -> Option<usize> {
+        match self.peel() {
+            PyValue::List(items) | PyValue::Tuple(items) => Some(items.len()),
+            PyValue::Dict(fields) => Some(fields.len()),
+            PyValue::Str(text) => Some(text.len()),
+            PyValue::Bytes(bytes) => Some(bytes.len()),
+            _ => None,
+        }
+    }
+
+    fn display(&self) -> PyStr {
+        display(self)
+    }
+
+    fn na(&self) -> PyStr {
+        na(self)
+    }
+
+    fn format_number(&self) -> Res<PyStr> {
+        fnum_default(self)
+    }
+
+    fn decimal(&self) -> Res<PyStr> {
+        match self.peel() {
+            PyValue::Int(number) => Ok(py(&number.to_string())),
+            PyValue::Bool(flag) => Ok(py(if *flag { "1" } else { "0" })),
+            PyValue::Float(number) => decimal_float(*number),
+            _ => Err(decimal_type_error(self.type_name())),
+        }
+    }
+
+    fn dumps(&self) -> Res<PyStr> {
+        self.dumps_unicode().map_err(|error| {
+            let text = error.to_string();
+            Failure::new(
+                error.python_type(),
+                text.strip_prefix(&format!("{}: ", error.python_type()))
+                    .unwrap_or(&text),
+            )
+        })
+    }
+
+    fn same_value(&self, other: &Self) -> bool {
+        crate::pydyn::equals(self, other)
+    }
+
+    fn to_legacy(&self) -> std::borrow::Cow<'_, PyValue> {
+        std::borrow::Cow::Borrowed(self)
+    }
+
+    fn as_record_field(&self) -> crate::campaign_record::CampaignField<'_> {
+        crate::campaign_record::CampaignField::Wire(self)
+    }
+
+    fn bench_mode_kind(&self) -> &'static str {
+        crate::classify_cell::bench_mode_kind(self)
+    }
+}
+
+fn decimal_type_error(kind: &str) -> Failure {
+    Failure::new(
+        "TypeError",
+        &format!("%d format: a real number is required, not {kind}"),
+    )
+}
+
+fn decimal_float(number: f64) -> Res<PyStr> {
+    if number.is_nan() {
+        return Err(Failure::new(
+            "ValueError",
+            "cannot convert float NaN to integer",
+        ));
+    }
+    if number.is_infinite() {
+        return Err(Failure::new(
+            "OverflowError",
+            "cannot convert float infinity to integer",
+        ));
+    }
+    let integer = crate::pynumber::int_from_float(number).map_err(Failure::from)?;
+    Ok(py(&integer.to_string()))
+}
+
+pub(crate) fn join_text(separator: &str, lines: impl IntoIterator<Item = PyStr>) -> PyStr {
+    let mut text = PyStr::default();
+    for (index, line) in lines.into_iter().enumerate() {
+        if index != 0 {
+            text.push_str(separator);
+        }
+        text.push_py(&line);
+    }
+    text
+}
+
+pub(crate) fn join_report_items<V: ReportValue>(separator: &str, value: &V) -> Res<PyStr> {
+    let items = value
+        .items()
+        .map_err(|_| Failure::new("TypeError", "can only join an iterable"))?;
+    let strings = items.iter().enumerate().map(|(index, item)| {
+        item.as_text().ok_or_else(|| {
+            Failure::new(
+                "TypeError",
+                &format!(
+                    "sequence item {index}: expected str instance, {} found",
+                    item.type_name()
+                ),
+            )
+        })
+    });
+    Ok(join_text(separator, strings.collect::<Res<Vec<_>>>()?))
+}
+
+pub(crate) fn native_inputs<const N: usize>(inputs: [&PyValue; N]) -> Option<[Value; N]> {
+    let mut native = [const { Value::Null }; N];
+    for (output, input) in native.iter_mut().zip(inputs) {
+        *output = Value::try_from(input).ok()?;
+    }
+    Some(native)
 }

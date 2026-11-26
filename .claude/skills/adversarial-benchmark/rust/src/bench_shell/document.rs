@@ -1,13 +1,13 @@
 //! The reading and writing of JSON documents as the originals did it (`json.load(open(path))`, `json.loads(text)`,
 //! `json.dump(value, open(path, "w"), ...)`), and the few Python expressions every operation shares.
 
+use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
-use crate::pydyn::{as_get_target, or_none};
 use crate::pyfs::os_error_class;
 use crate::pyjson::{decode_file_text, loads_text, LoadError};
 use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::pyvalue::PyValue;
 use std::io::Write;
 
 /// The exception a failed `json.load`/`json.loads` raises.
@@ -38,30 +38,6 @@ pub(crate) fn load_file(path: &PyStr) -> Result<PyValue, Failure> {
     load_text(&text)
 }
 
-/// `value.get(key)`: the member, `None` when absent; a value that is not an object has no `get`.
-pub(crate) fn get(value: &PyValue, key: &str) -> Result<PyValue, Failure> {
-    Ok(or_none(as_get_target(value)?.get(key)))
-}
-
-/// `value.get(key) or {}`.
-pub(crate) fn get_or_empty_object(value: &PyValue, key: &str) -> Result<PyValue, Failure> {
-    let found = get(value, key)?;
-    Ok(if found.is_truthy() {
-        found
-    } else {
-        PyValue::Dict(PyDict::new())
-    })
-}
-
-/// `print(value or "")`'s text: a falsy value prints nothing, any other its `str()`.
-pub(crate) fn or_empty(value: &PyValue) -> PyStr {
-    if value.is_truthy() {
-        value.display_text()
-    } else {
-        PyStr::default()
-    }
-}
-
 /// `text.startswith(prefix)`.
 pub(crate) fn starts_with(text: &PyStr, prefix: &str) -> bool {
     let wanted: Vec<u32> = prefix.chars().map(u32::from).collect();
@@ -69,8 +45,7 @@ pub(crate) fn starts_with(text: &PyStr, prefix: &str) -> bool {
 }
 
 /// `"%-<width>s" % value`: the `str()` of the value, padded on the right to `width` characters.
-pub(crate) fn left_justified(value: &PyValue, width: usize) -> PyStr {
-    let mut text = value.display_text();
+pub(crate) fn left_justified(mut text: PyStr, width: usize) -> PyStr {
     for _ in text.len()..width {
         text.push_str(" ");
     }
@@ -78,24 +53,26 @@ pub(crate) fn left_justified(value: &PyValue, width: usize) -> PyStr {
 }
 
 /// `value["key"] = item` on a value that should be an object.
-pub(crate) fn set_member(value: &mut PyValue, key: &str, item: PyValue) -> Result<(), Failure> {
-    match value {
-        PyValue::Dict(map) => {
-            map.set(key, item);
-            Ok(())
-        }
-        PyValue::List(_) => Err(Failure::new(
+pub(crate) fn set_member(
+    record: &mut CampaignRecord,
+    key: &str,
+    item: CampaignRecord,
+) -> Result<(), Failure> {
+    let document = record.value();
+    if document.is_object() {
+        record.set_record(key, item);
+        return Ok(());
+    }
+    Err(match document.type_name() {
+        "list" => Failure::new(
             "TypeError",
             "list indices must be integers or slices, not str",
-        )),
-        other => Err(Failure::new(
+        ),
+        type_name => Failure::new(
             "TypeError",
-            &format!(
-                "'{}' object does not support item assignment",
-                other.type_name()
-            ),
-        )),
-    }
+            &format!("'{type_name}' object does not support item assignment"),
+        ),
+    })
 }
 
 fn write_failure(error: &std::io::Error, path: &PyStr) -> Failure {
@@ -106,10 +83,30 @@ fn write_failure(error: &std::io::Error, path: &PyStr) -> Failure {
 /// `f.write("\n")` after a dump that completed.
 pub(crate) fn write_pretty(
     path: &PyStr,
-    value: &PyValue,
+    value: &CampaignRecord,
     final_newline: bool,
 ) -> Result<(), Failure> {
     crate::assemble_sweep_meta::write_pretty_document(path, value, final_newline)
+}
+
+pub(crate) fn write_pretty_record(
+    path: &PyStr,
+    record: &CampaignRecord,
+    final_newline: bool,
+) -> Result<(), Failure> {
+    if matches!(record, CampaignRecord::Wire(_)) {
+        return write_pretty(path, record, final_newline);
+    }
+    let mut file = crate::json_stream::open_for_writing(path)?;
+    let text = record
+        .dumps_pretty()
+        .map_err(crate::dataset_prep::dump_failure)?;
+    let mut bytes = crate::pyfs::strict_utf8(&text).expect("native JSON is Unicode");
+    if final_newline {
+        bytes.push(b'\n');
+    }
+    file.write_all(&bytes)
+        .map_err(|error| write_failure(&error, path))
 }
 
 /// `json.dump(value, open(path, "w", encoding="utf-8"), ensure_ascii=False)`: the default separators, no newline.
@@ -118,8 +115,20 @@ pub(crate) fn write_pretty(
 /// chunk holding a lone surrogate cannot be encoded: what came before it is in the file, the chunk and what follows
 /// are not, and the error names the position inside that chunk. A string that is a list item shares its chunk with
 /// the separator in front of it (`[` or `, `); a key or a member value is a chunk of its own.
-pub(crate) fn write_compact(path: &PyStr, value: &PyValue) -> Result<(), Failure> {
+pub(crate) fn write_compact(path: &PyStr, value: CampaignField<'_>) -> Result<(), Failure> {
     let mut file = crate::json_stream::open_for_writing(path)?;
+    let value = match value {
+        CampaignField::Native(value) => {
+            use crate::report_support::{json_text, JsonText};
+            let dumped = json_text(value, JsonText::Wire);
+            let bytes =
+                crate::pyfs::strict_utf8(&dumped).expect("native JSON has no lone surrogates");
+            return file
+                .write_all(&bytes)
+                .map_err(|error| write_failure(&error, path));
+        }
+        CampaignField::Wire(value) => value,
+    };
     let dumped = value
         .dumps_unicode()
         .map_err(crate::dataset_prep::dump_failure)?;

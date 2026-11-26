@@ -8,12 +8,11 @@
 //! the original reported `node_identity.sh --resolve --repo REPO`'s. No Bash, Python, grep or sed runs. The participation contract is
 //! the single native definition of the policy, the `role-contract` library (see [`crate::role_bridge`]): the owner
 //! FILE is only looked up (`isfile`), never read or executed, and [`Owners::open_role_contract`] returns a
-//! [`NativeRole`] whose `load_yaml` and `evaluate_manifest` are that library's. The documents stay in the library's own
-//! (Q) values; the classifier reads them lazily through [`Descriptor`]s - a scalar comes across as a typed value, a
+//! [`NativeRole`] whose `load_yaml` and `evaluate_manifest` are that library's. The documents stay in the library's
+//! native values. The classifier reads them lazily through [`Descriptor`]s - a scalar comes across as a typed value, a
 //! list/tuple/dict as a handle into the shared document with its type and length - and asks only for what the original's
 //! code touches (`doc.get("nodes")`, each node's `role`, `result["violations"]`, each violation's `code`). So
-//! metadata the classifier never reads (a huge integer key, a self-referencing anchor) cannot change a plan, exactly as
-//! in the original. No Python runs and nothing falls back to a Python classifier.
+//! the YAML reader's diagnostics apply even if the classifier reads only a few fields.
 //!
 //! A check can install a stand-in role source ([`Owners::with_role_source`]), a stand-in resolver command
 //! ([`Owners::with_stand_in_resolver_for_checks`]) or a helper path ([`Owners::with_identity_helper`]); production code
@@ -34,7 +33,6 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::role_bridge::FixedRoleContract;
 pub use crate::role_bridge::{NativeRole, Node, RoleFailure, RoleSource, BRIDGE_ERROR};
 
 /// Environment variable naming the installed `adversarial-benchmark/scripts` directory (the original's
@@ -308,11 +306,11 @@ impl Owners {
         if !ospath::isfile(&path) {
             return Ok(None);
         }
-        let source: Arc<dyn RoleSource> = match &self.role_source {
-            Some(source) => source.clone(),
-            None => Arc::new(FixedRoleContract),
+        let role = match &self.role_source {
+            Some(source) => NativeRole::new(source.clone()),
+            None => NativeRole::fixed(),
         };
-        Ok(Some(NativeRole::new(source)))
+        Ok(Some(role))
     }
 }
 

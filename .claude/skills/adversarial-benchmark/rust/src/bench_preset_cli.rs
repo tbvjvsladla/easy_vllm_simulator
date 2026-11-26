@@ -17,11 +17,12 @@ use crate::argv::{
     BENCH_PRESET_RESOLVE, BENCH_PRESET_VALIDATE,
 };
 use crate::bench_preset::{
-    self, load_preset, parse_knob_reasons, parse_pins, preset_error, repo_root_from_environment,
-    resolve, serving_caps, shell_text, ResolveArguments, SkillDir, BINDINGS_REL,
-    DEFAULT_PRESET, FULL_BENCH, KNOB_SPECS, REPEAT_KIND,
+    self, load_native_preset, parse_knob_reasons, parse_pins, preset_error, read_serving_caps,
+    repo_root_from_environment, resolve_transport, Resolution, ResolveArguments, ResolveValue,
+    SkillDir, BINDINGS_REL, DEFAULT_PRESET, FULL_BENCH, KNOB_SPECS, REPEAT_KIND,
 };
 use crate::bench_preset_selftest::run_self_test;
+use crate::campaign_record::CampaignRecord as JsonRecord;
 use crate::cli::{on_large_stack, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
 use crate::pyfs;
@@ -30,6 +31,7 @@ use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_owner::{ConfiguredCampaignOwner, RepoRoot};
 use crate::repeat_text::cat;
 use crate::terminal;
+use agent_runtime_support::serde_json::Value;
 
 /// What a run is configured with besides its arguments.
 #[derive(Clone, Debug)]
@@ -363,7 +365,7 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<Vec<PyStr>, Failure> 
     match command {
         Command::Validate(matches) => {
             let preset = text_value(matches, arg::validate::PRESET);
-            let loaded = load_preset(&preset, &runtime.skill_dir)?;
+            let loaded = load_native_preset(&preset, &runtime.skill_dir)?;
             Ok(vec![cat!("[bench_preset] OK — ", loaded.path)])
         }
         Command::Default(matches) => default_line(matches, runtime),
@@ -373,25 +375,18 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<Vec<PyStr>, Failure> 
 
 fn default_line(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Failure> {
     let preset = text_value(matches, arg::default::PRESET);
-    let loaded = load_preset(&preset, &runtime.skill_dir)?;
+    let loaded = load_native_preset(&preset, &runtime.skill_dir)?;
     let knob = matches
         .value(arg::default::KNOB)
         .cloned()
         .unwrap_or_default();
-    let knobs = match &loaded.document {
-        PyValue::Dict(map) => map.get("knobs").cloned().unwrap_or(PyValue::None),
-        other => other.clone(),
-    };
-    let PyValue::Dict(knob_map) = knobs.peel() else {
-        unreachable!("a validated preset has a knobs object")
-    };
+    let knob_map = loaded.document["knobs"]
+        .as_object()
+        .expect("validated knobs");
     let Some(knob_doc) = knob.to_utf8().and_then(|name| knob_map.get(&name)) else {
-        let mut names: Vec<PyValue> = knob_map
-            .iter()
-            .map(|(name, _)| PyValue::Str(name.clone()))
-            .collect();
-        let keys = names.clone();
-        names = crate::pysort::sorted_by_key(names, &keys)?;
+        let mut names: Vec<_> = knob_map.keys().collect();
+        names.sort_unstable();
+        let names = names.into_iter().map(|name| PyValue::str(name)).collect();
         return Err(preset_error(cat!(
             "knob ",
             knob.repr(),
@@ -400,30 +395,15 @@ fn default_line(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Fail
             ")"
         )));
     };
-    let PyValue::Dict(knob_doc) = knob_doc.peel() else {
-        unreachable!("a validated knob is an object")
-    };
-    let default = knob_doc.get("default").cloned().unwrap_or(PyValue::None);
-    if matches!(default.peel(), PyValue::None) {
+    let default = &knob_doc["default"];
+    if default.is_null() {
         return Err(preset_error(cat!(
             "knob ",
             knob.repr(),
             " 는 기본값이 없다(기본값 없음 결정)"
         )));
     }
-    let shown = match default.peel() {
-        PyValue::List(items) => {
-            let mut text = PyStr::default();
-            for (index, entry) in items.iter().enumerate() {
-                if index > 0 {
-                    text.push_str(",");
-                }
-                text.push_py(&entry.display_text());
-            }
-            text
-        }
-        other => other.display_text(),
-    };
+    let shown = default.shell_text();
     let name = if preset.is_truthy() {
         preset.display_text()
     } else {
@@ -464,7 +444,7 @@ fn resolve_lines(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Fai
         )));
     }
     let preset = text_value(matches, option::PRESET);
-    let loaded = load_preset(&preset, &runtime.skill_dir)?;
+    let loaded = load_native_preset(&preset, &runtime.skill_dir)?;
     let name = if preset.is_truthy() {
         preset.clone()
     } else {
@@ -488,8 +468,10 @@ fn resolve_lines(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Fai
             action.map_or(PyValue::None, |action| text_value(matches, action)),
         );
     }
-    let dry_run = PyValue::Bool(matches.flag(option::DRY_RUN));
-    let serving = serving_caps(&text_value(matches, option::SERVING_YAML), &dry_run)?;
+    let dry_run = matches.flag(option::DRY_RUN);
+    let serving =
+        read_serving_caps(&text_value(matches, option::SERVING_YAML), dry_run)?.into_record();
+    let dry_run = PyValue::Bool(dry_run);
     let pins = parse_pins(&texts_value(matches, option::PIN))?;
     let reasons = parse_knob_reasons(&texts_value(matches, option::KNOB_REASON))?;
     let cli = PyValue::Dict(cli);
@@ -499,7 +481,7 @@ fn resolve_lines(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Fai
         text_value(matches, option::CAMPAIGN_ID),
         text_value(matches, option::REPEATS_SOURCE),
     );
-    let resolution = resolve(
+    resolve_transport(
         &ResolveArguments {
             preset_doc: &loaded.document,
             preset_name: &name,
@@ -516,20 +498,28 @@ fn resolve_lines(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Fai
             dry_run: &dry_run,
         },
         &runtime.owner,
-    )?;
-    let mut block = resolution.block;
+        |resolution| write_resolution(matches, runtime, &loaded, resolution),
+        |resolution| write_resolution(matches, runtime, &loaded, resolution),
+    )
+}
+
+fn write_resolution<V: ResolveValue>(
+    matches: &Matches,
+    runtime: &Runtime,
+    loaded: &bench_preset::LoadedPreset<Value>,
+    resolution: Resolution<V>,
+) -> Result<Vec<PyStr>, Failure> {
+    use arg::resolve as option;
+    let mut output_record = resolution.block.clone().into_record();
     let relative = relative_to(&loaded.path, runtime.repo_root.get()?);
     let shown_path = relative.unwrap_or_else(|| loaded.path.clone());
-    block.set("preset_path", PyValue::Str(shown_path.clone()));
-    let bound = match &loaded.bindings {
-        PyValue::Dict(map) => map
-            .get(FULL_BENCH)
-            .map_or(PyStr::new("None"), PyValue::display_text),
-        _ => PyStr::new("None"),
-    };
-    block.set(
+    output_record.set_record("preset_path", JsonRecord::from_text(shown_path.clone()));
+    let bound = loaded.bindings[FULL_BENCH]
+        .as_str()
+        .expect("validated binding");
+    output_record.set_record(
         "binding",
-        PyValue::Str(cat!(
+        JsonRecord::from_text(cat!(
             FULL_BENCH,
             " → config/",
             bound,
@@ -545,7 +535,7 @@ fn resolve_lines(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Fai
             .unwrap_or_default(),
     );
     pyfs::mkdir_parents_exist_ok(&pyfs::parent(&record_out))?;
-    let mut text = PyValue::Dict(block.clone())
+    let mut text = output_record
         .dumps_pretty()
         .map_err(|error| Failure::new(error.python_type(), &error.to_string()))?;
     text.push_str("\n");
@@ -555,23 +545,17 @@ fn resolve_lines(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Fai
         if let Some(shell_key) = spec.shell_key {
             let value = resolution
                 .values
-                .get(spec.name)
-                .cloned()
-                .unwrap_or(PyValue::None);
-            lines.push(cat!(shell_key, "\u{1f}", shell_text(&value)));
+                .field(spec.name)
+                .map_or_else(PyStr::default, ResolveValue::shell_text);
+            lines.push(cat!(shell_key, "\u{1f}", value));
         }
     }
-    let repeats_source_text = block
-        .get("knobs")
-        .and_then(|knobs| match knobs {
-            PyValue::Dict(map) => map.get("repeats").cloned(),
-            _ => None,
-        })
-        .and_then(|record| match record {
-            PyValue::Dict(map) => map.get("repeats_source").cloned(),
-            _ => None,
-        })
-        .map_or(PyStr::default(), |value| value.display_text());
+    let repeats_source_text = resolution
+        .block
+        .field("knobs")
+        .and_then(|knobs| knobs.field("repeats"))
+        .and_then(|record| record.field("repeats_source"))
+        .map_or_else(PyStr::default, ResolveValue::display_text);
     let cleaned: Vec<u32> = repeats_source_text
         .code_points()
         .iter()
@@ -587,8 +571,8 @@ fn resolve_lines(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Fai
         "DATASET_KIND\u{1f}",
         resolution
             .values
-            .get("dataset_kind")
-            .map_or(PyStr::new("None"), PyValue::display_text)
+            .field("dataset_kind")
+            .map_or(PyStr::new("None"), ResolveValue::display_text)
     ));
     Ok(lines)
 }

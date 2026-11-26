@@ -6,10 +6,8 @@
 //! * [`summarize`] - the per-level repeat summary and the place where a sweep stopped;
 //! * [`repetition_established`] - whether the repeat condition of the full definition stands at the judgment point.
 //!
-//! The Python functions accept any JSON value, so the arguments here are [`PyValue`]s and the errors are
-//! [`Failure`]s carrying the exception class and message the original raises. Python semantics that show: `bool`
-//! is an `int` for `isinstance` but is excluded where the original excludes it, `sum` of floats is CPython 3.12's
-//! compensated summation, `sorted` compares keys in CPython's order, and dict keys are Python keys.
+//! Sweep summaries use ordered JSON values. The older JSON-values transport can also carry values such as
+//! nonfinite numbers and lone surrogates. Its adapter preserves those values and the original diagnostics.
 //!
 //! The file operations live in [`crate::repeat_fs`], the campaign declaration in [`crate::repeat_owner`].
 
@@ -21,7 +19,9 @@ use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_text::cat;
 use crate::FULL_REPEATS_MIN;
+use agent_runtime_support::serde_json::{Map, Number, Value};
 use num_bigint::BigInt;
+use std::cmp::Ordering;
 
 // ── constants of the original module ────────────────────────────────────────────
 
@@ -96,20 +96,12 @@ fn truthy(value: Option<&PyValue>) -> bool {
     value.is_some_and(PyValue::is_truthy)
 }
 
-fn or_none(value: Option<&PyValue>) -> PyValue {
-    value.cloned().unwrap_or(PyValue::None)
-}
-
 fn show(value: Option<&PyValue>) -> PyStr {
     value.map_or_else(|| PyStr::new("None"), PyValue::display_text)
 }
 
 fn is_text(value: Option<&PyValue>, text: &str) -> bool {
     matches!(value.map(PyValue::peel), Some(PyValue::Str(own)) if own.equals(text))
-}
-
-fn is_true(value: Option<&PyValue>) -> bool {
-    matches!(value.map(PyValue::peel), Some(PyValue::Bool(true)))
 }
 
 /// `isinstance(value, int) and not isinstance(value, bool)`.
@@ -158,25 +150,40 @@ fn elements_of(value: &PyValue) -> Result<Vec<PyValue>, Failure> {
 /// count would mix "the repeat did not hold" (a machine event) with "fewer runs were asked for" (a declaration).
 /// `where_` names the source in the message.
 pub fn parse_repeats(raw: &PyValue, where_: &PyValue) -> Result<BigInt, Failure> {
-    let value = match raw.peel() {
-        PyValue::Str(text) => {
-            let trimmed = text.strip();
-            let ascii_digits = !trimmed.is_empty()
-                && trimmed
-                    .code_points()
-                    .iter()
-                    .all(|point| (u32::from('0')..=u32::from('9')).contains(point));
-            if !ascii_digits {
-                return Err(not_an_integer(raw, where_));
-            }
-            int_from_str(&trimmed)?
-        }
-        PyValue::Int(number) => number.clone(),
-        _ => return Err(not_an_integer(raw, where_)),
+    parse_repeat_count(crate::campaign_record::CampaignField::Wire(raw), || {
+        where_.display_text()
+    })
+}
+
+pub(crate) fn parse_repeat_count(
+    raw: crate::campaign_record::CampaignField<'_>,
+    source: impl FnOnce() -> PyStr,
+) -> Result<BigInt, Failure> {
+    use crate::campaign_record::CampaignField;
+    let parsed = match raw {
+        CampaignField::Native(Value::String(text)) => parse_repeat_digits(&PyStr::new(text))?,
+        CampaignField::Native(Value::Number(number)) => number
+            .as_u64()
+            .map(BigInt::from)
+            .or_else(|| number.as_i64().map(BigInt::from)),
+        CampaignField::Wire(value) => match value.peel() {
+            PyValue::Str(text) => parse_repeat_digits(text)?,
+            PyValue::Int(number) => Some(number.clone()),
+            _ => None,
+        },
+        CampaignField::Native(_) => None,
+    };
+    let Some(value) = parsed else {
+        return Err(repeat_axis_error(cat!(
+            source(),
+            "=",
+            raw.to_wire().repr(),
+            " 는 정수가 아니다"
+        )));
     };
     if value < floor_value() {
         return Err(repeat_axis_error(cat!(
-            where_.display_text(),
+            source(),
             "=",
             value.to_string(),
             format!(
@@ -187,13 +194,17 @@ pub fn parse_repeats(raw: &PyValue, where_: &PyValue) -> Result<BigInt, Failure>
     Ok(value)
 }
 
-fn not_an_integer(raw: &PyValue, where_: &PyValue) -> Failure {
-    repeat_axis_error(cat!(
-        where_.display_text(),
-        "=",
-        raw.repr(),
-        " 는 정수가 아니다"
-    ))
+fn parse_repeat_digits(text: &PyStr) -> Result<Option<BigInt>, Failure> {
+    let trimmed = text.strip();
+    let digits = trimmed.code_points();
+    if digits.is_empty()
+        || !digits
+            .iter()
+            .all(|point| (u32::from('0')..=u32::from('9')).contains(point))
+    {
+        return Ok(None);
+    }
+    Ok(Some(int_from_str(&trimmed)?))
 }
 
 // ── band_pct ────────────────────────────────────────────────────────────────────
@@ -324,43 +335,25 @@ impl StopKind {
 
 /// The immediate signal of the place a sweep stopped. Which cause broke the run is the classifier's to decide.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Stop {
+pub struct Stop<V = Value> {
     pub kind: StopKind,
-    pub level: PyValue,
-    pub run: PyValue,
+    pub level: V,
+    pub run: V,
     pub detail: PyStr,
-    pub window_start_utc: PyValue,
-    pub window_end_utc: PyValue,
+    pub window_start_utc: V,
+    pub window_end_utc: V,
     pub window_rule: &'static str,
-}
-
-impl Stop {
-    pub fn to_value(&self) -> PyValue {
-        PyValue::Dict(PyDict::from_distinct_entries([
-            (PyStr::new("kind"), PyValue::str(self.kind.as_str())),
-            (PyStr::new("level"), self.level.clone()),
-            (PyStr::new("run"), self.run.clone()),
-            (PyStr::new("signal"), PyValue::str(SIGNAL_RUN_FAILED)),
-            (PyStr::new("detail"), PyValue::Str(self.detail.clone())),
-            (
-                PyStr::new("window_start_utc"),
-                self.window_start_utc.clone(),
-            ),
-            (PyStr::new("window_end_utc"), self.window_end_utc.clone()),
-            (PyStr::new("window_rule"), PyValue::str(self.window_rule)),
-        ]))
-    }
 }
 
 /// Everything [`summarize`] reads: the sweep index's `levels[]` and the caller's repeat request, kept as given.
 #[derive(Clone, Copy, Debug)]
-pub struct SummarizeRequest<'a> {
-    pub levels: &'a PyValue,
-    pub requested: &'a PyValue,
-    pub requested_source: &'a PyValue,
-    pub kind: &'a PyValue,
+pub struct SummarizeRequest<'a, V = Value> {
+    pub levels: &'a V,
+    pub requested: &'a V,
+    pub requested_source: &'a V,
+    pub kind: &'a V,
     /// The boundary fact of a level whose first run broke (the sweep driver reads it from that run's metadata).
-    pub clamp_run: &'a PyValue,
+    pub clamp_run: &'a V,
 }
 
 /// A dict keyed by `str(level)` that keeps the position of a key assigned twice.
@@ -378,23 +371,23 @@ impl<V> KeyedByLevel<V> {
 
 /// The repeat summary of a sweep. Field order is the key order of the original's dict.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Summary {
-    pub requested: PyValue,
-    pub requested_source: PyValue,
-    pub kind: PyValue,
+pub struct Summary<V = Value> {
+    pub requested: V,
+    pub requested_source: V,
+    pub kind: V,
     /// `str(level)` -> completed runs.
     completed_by_level: KeyedByLevel<usize>,
     pub short_levels: Vec<BigInt>,
     pub runs_attempted: usize,
     /// `str(level)` -> the level's recorded band (whatever the measurement file held).
-    band_pct_by_level: KeyedByLevel<PyValue>,
-    pub stop: Option<Stop>,
+    band_pct_by_level: KeyedByLevel<V>,
+    pub stop: Option<Stop<V>>,
     /// The caller's clamp fact, passed through when it is an object.
-    pub clamp_run: Option<PyValue>,
-    pub unrecorded_levels: Vec<PyValue>,
+    pub clamp_run: Option<V>,
+    pub unrecorded_levels: Vec<V>,
 }
 
-impl Summary {
+impl<V> Summary<V> {
     pub fn completed_min(&self) -> Option<usize> {
         self.completed_by_level
             .0
@@ -409,188 +402,423 @@ impl Summary {
             .iter()
             .map(|(level, count)| (level, *count))
     }
+}
 
-    pub fn to_value(&self) -> PyValue {
-        let mut by_level = PyDict::with_capacity(self.completed_by_level.0.len());
-        for (level, count) in &self.completed_by_level.0 {
-            by_level.insert(level.clone(), PyValue::int(*count));
+impl Summary<Value> {
+    /// The ordered summary document. A level label can parse as an integer outside the JSON number range.
+    pub fn to_value(&self) -> Result<Value, Failure> {
+        use num_traits::ToPrimitive;
+        let short_levels = self
+            .short_levels
+            .iter()
+            .map(|level| {
+                level
+                    .to_i64()
+                    .map(Number::from)
+                    .or_else(|| level.to_u64().map(Number::from))
+                    .map(Value::Number)
+                    .ok_or_else(|| {
+                        repeat_axis_error(cat!(format!(
+                            "short level {level} is outside the native JSON integer range"
+                        )))
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(render_summary(self, short_levels))
+    }
+}
+
+// The summary rules are shared with the legacy transport because some old records cannot cross the Value bridge.
+trait SummaryValue: Clone {
+    fn field(&self, key: &str) -> Option<&Self>;
+    fn is_object(&self) -> bool;
+    fn array(&self) -> Option<&[Self]>;
+    fn level_entries(&self) -> Result<&[Self], Failure>;
+    fn truthy(&self) -> bool;
+    fn is_true(&self) -> bool;
+    fn display(&self) -> PyStr;
+    fn type_name(&self) -> &'static str;
+    fn integer_or_bool(&self) -> Option<BigInt>;
+    fn same_level(&self, other: &Self) -> bool;
+    fn run_below_two(&self) -> Result<bool, Failure>;
+    fn sort<'a>(entries: Vec<&'a Self>, field: &str) -> Result<Vec<&'a Self>, Failure>;
+    fn null() -> Self;
+    fn count(count: usize) -> Self;
+    fn text(text: PyStr) -> Self;
+    fn list(items: Vec<Self>) -> Self;
+    fn object(entries: impl IntoIterator<Item = (PyStr, Self)>) -> Self;
+}
+
+fn integer(value: &Value) -> Option<i128> {
+    match value {
+        Value::Bool(flag) => Some(i128::from(*flag)),
+        Value::Number(number) => number
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| number.as_u64().map(i128::from)),
+        _ => None,
+    }
+}
+
+fn int_float_order(integer: i128, float: f64) -> Ordering {
+    // JSON integers fit i64/u64. Saturating at i128's limits keeps larger finite floats ordered.
+    integer.cmp(&(float as i128)).then_with(|| {
+        0.0_f64
+            .partial_cmp(&float.fract())
+            .expect("finite JSON float")
+    })
+}
+
+fn numeric_order(left: &Value, right: &Value) -> Option<Ordering> {
+    match (integer(left), integer(right)) {
+        (Some(a), Some(b)) => Some(a.cmp(&b)),
+        (Some(a), None) => Some(int_float_order(a, right.as_f64()?)),
+        (None, Some(b)) => Some(int_float_order(b, left.as_f64()?).reverse()),
+        (None, None) => left.as_f64()?.partial_cmp(&right.as_f64()?),
+    }
+}
+
+fn key_or_zero<'a, V: SummaryValue>(value: &'a V, key: &str, zero: &'a V) -> &'a V {
+    value
+        .field(key)
+        .filter(|value| value.truthy())
+        .unwrap_or(zero)
+}
+
+impl SummaryValue for Value {
+    fn field(&self, key: &str) -> Option<&Self> {
+        self.get(key)
+    }
+    fn is_object(&self) -> bool {
+        self.is_object()
+    }
+    fn array(&self) -> Option<&[Self]> {
+        self.as_array().map(Vec::as_slice)
+    }
+    fn level_entries(&self) -> Result<&[Self], Failure> {
+        match self {
+            Value::Array(items) => Ok(items),
+            Value::Object(_) | Value::String(_) => Ok(&[]),
+            _ if !self.truthy() => Ok(&[]),
+            _ => Err(Failure::new(
+                "TypeError",
+                &format!("'{}' object is not iterable", self.type_name()),
+            )),
         }
-        let mut bands = PyDict::with_capacity(self.band_pct_by_level.0.len());
-        for (level, band) in &self.band_pct_by_level.0 {
-            bands.insert(level.clone(), band.clone());
+    }
+    fn truthy(&self) -> bool {
+        policy_gate::completion_gate::truthy(Some(self))
+    }
+    fn is_true(&self) -> bool {
+        self.as_bool() == Some(true)
+    }
+    fn display(&self) -> PyStr {
+        match self {
+            Value::String(text) => PyStr::new(text),
+            Value::Number(number) if !number.is_f64() => PyStr::new(&number.to_string()),
+            Value::Null => PyStr::new("None"),
+            Value::Bool(true) => PyStr::new("True"),
+            Value::Bool(false) => PyStr::new("False"),
+            Value::Number(number) => PyStr::new(&crate::pyvalue::float_repr(
+                number.as_f64().expect("finite JSON float"),
+            )),
+            // Compound diagnostics retain the frozen spelling of nested strings and numbers.
+            Value::Array(_) | Value::Object(_) => PyValue::from(self).display_text(),
         }
-        let mut out = PyDict::with_capacity(15);
-        out.set("requested", self.requested.clone());
-        out.set("requested_source", self.requested_source.clone());
-        out.set("kind", self.kind.clone());
-        out.set("full_min", PyValue::int(FULL_REPEATS_MIN));
-        out.set("completed_by_level", PyValue::Dict(by_level));
-        out.set(
+    }
+    fn type_name(&self) -> &'static str {
+        policy_publisher::json::type_name(self)
+    }
+    fn integer_or_bool(&self) -> Option<BigInt> {
+        integer(self).map(BigInt::from)
+    }
+    fn same_level(&self, other: &Self) -> bool {
+        numeric_order(self, other).map_or_else(|| self == other, Ordering::is_eq)
+    }
+    fn run_below_two(&self) -> Result<bool, Failure> {
+        numeric_order(self, &Value::from(2))
+            .map(Ordering::is_lt)
+            .ok_or_else(|| {
+                Failure::new(
+                    "TypeError",
+                    &format!(
+                        "'<' not supported between instances of '{}' and 'int'",
+                        self.type_name()
+                    ),
+                )
+            })
+    }
+    fn sort<'a>(mut entries: Vec<&'a Self>, field: &str) -> Result<Vec<&'a Self>, Failure> {
+        let zero = Value::from(0);
+        let key = |entry| key_or_zero(entry, field, &zero);
+        if entries
+            .iter()
+            .all(|&entry| key(entry).is_number() || key(entry).is_boolean())
+        {
+            entries.sort_by(|&left, &right| {
+                numeric_order(key(left), key(right)).expect("numeric keys")
+            });
+        } else if entries.iter().all(|&entry| key(entry).is_string()) {
+            entries.sort_by(|&left, &right| key(left).as_str().cmp(&key(right).as_str()));
+        } else {
+            // Mixed and composite keys can fail. Preserve the comparison schedule that selects the first error.
+            let keys: Vec<_> = entries
+                .iter()
+                .map(|&entry| PyValue::from(key(entry)))
+                .collect();
+            return sorted_by_key(entries, &keys);
+        }
+        Ok(entries)
+    }
+    fn null() -> Self {
+        Value::Null
+    }
+    fn count(count: usize) -> Self {
+        Value::from(count)
+    }
+    fn text(text: PyStr) -> Self {
+        Value::String(text.to_utf8().expect("native text is UTF-8"))
+    }
+    fn list(items: Vec<Self>) -> Self {
+        Value::Array(items)
+    }
+    fn object(entries: impl IntoIterator<Item = (PyStr, Self)>) -> Self {
+        Value::Object(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key.to_utf8().expect("native level label is UTF-8"), value))
+                .collect::<Map<_, _>>(),
+        )
+    }
+}
+
+impl SummaryValue for PyValue {
+    fn field(&self, key: &str) -> Option<&Self> {
+        dict_of(self).and_then(|map| map.get(key))
+    }
+    fn is_object(&self) -> bool {
+        dict_of(self).is_some()
+    }
+    fn array(&self) -> Option<&[Self]> {
+        match self.peel() {
+            PyValue::List(items) => Some(items),
+            _ => None,
+        }
+    }
+    fn level_entries(&self) -> Result<&[Self], Failure> {
+        if !self.is_truthy() {
+            return Ok(&[]);
+        }
+        match self.peel() {
+            PyValue::List(items) | PyValue::Tuple(items) => Ok(items),
+            PyValue::Dict(_) | PyValue::Str(_) | PyValue::Bytes(_) => Ok(&[]),
+            other => Err(not_iterable(other)),
+        }
+    }
+    fn truthy(&self) -> bool {
+        self.is_truthy()
+    }
+    fn is_true(&self) -> bool {
+        matches!(self.peel(), PyValue::Bool(true))
+    }
+    fn display(&self) -> PyStr {
+        self.display_text()
+    }
+    fn type_name(&self) -> &'static str {
+        self.type_name()
+    }
+    fn integer_or_bool(&self) -> Option<BigInt> {
+        int_or_bool(self)
+    }
+    fn same_level(&self, other: &Self) -> bool {
+        py_eq(self, other)
+    }
+    fn run_below_two(&self) -> Result<bool, Failure> {
+        Ok(compare(Compare::Less, self, &PyValue::int(2))?)
+    }
+    fn sort<'a>(entries: Vec<&'a Self>, field: &str) -> Result<Vec<&'a Self>, Failure> {
+        let zero = PyValue::int(0);
+        let keys: Vec<_> = entries
+            .iter()
+            .map(|&entry| key_or_zero(entry, field, &zero).clone())
+            .collect();
+        sorted_by_key(entries, &keys)
+    }
+    fn null() -> Self {
+        PyValue::None
+    }
+    fn count(count: usize) -> Self {
+        PyValue::int(count)
+    }
+    fn text(text: PyStr) -> Self {
+        PyValue::Str(text)
+    }
+    fn list(items: Vec<Self>) -> Self {
+        PyValue::List(items)
+    }
+    fn object(entries: impl IntoIterator<Item = (PyStr, Self)>) -> Self {
+        let entries = entries.into_iter();
+        let mut object = PyDict::with_capacity(entries.size_hint().0);
+        for (key, value) in entries {
+            object.insert(key, value);
+        }
+        PyValue::Dict(object)
+    }
+}
+
+fn object<V: SummaryValue>(entries: impl IntoIterator<Item = (&'static str, V)>) -> V {
+    V::object(
+        entries
+            .into_iter()
+            .map(|(key, value)| (PyStr::new(key), value)),
+    )
+}
+
+fn text<V: SummaryValue>(text: &str) -> V {
+    V::text(PyStr::new(text))
+}
+
+fn value_or_null<V: SummaryValue>(value: Option<&V>) -> V {
+    value.cloned().unwrap_or_else(V::null)
+}
+
+fn shown<V: SummaryValue>(value: Option<&V>) -> PyStr {
+    value.map_or_else(|| PyStr::new("None"), V::display)
+}
+
+fn render_stop<V: SummaryValue>(stop: &Stop<V>) -> V {
+    object([
+        ("kind", text(stop.kind.as_str())),
+        ("level", stop.level.clone()),
+        ("run", stop.run.clone()),
+        ("signal", text(SIGNAL_RUN_FAILED)),
+        ("detail", V::text(stop.detail.clone())),
+        ("window_start_utc", stop.window_start_utc.clone()),
+        ("window_end_utc", stop.window_end_utc.clone()),
+        ("window_rule", text(stop.window_rule)),
+    ])
+}
+
+fn render_summary<V: SummaryValue>(summary: &Summary<V>, short_levels: Vec<V>) -> V {
+    let by_level = V::object(
+        summary
+            .completed_by_level()
+            .map(|(level, count)| (level.clone(), V::count(count))),
+    );
+    let bands = V::object(summary.band_pct_by_level.0.iter().cloned());
+    object([
+        ("requested", summary.requested.clone()),
+        ("requested_source", summary.requested_source.clone()),
+        ("kind", summary.kind.clone()),
+        ("full_min", V::count(FULL_REPEATS_MIN as usize)),
+        ("completed_by_level", by_level),
+        (
             "completed_min",
-            self.completed_min().map_or(PyValue::None, PyValue::int),
-        );
-        out.set(
-            "short_levels",
-            PyValue::List(
-                self.short_levels
-                    .iter()
-                    .cloned()
-                    .map(PyValue::Int)
-                    .collect(),
-            ),
-        );
-        out.set("runs_attempted", PyValue::int(self.runs_attempted));
-        out.set("band_pct_by_level", PyValue::Dict(bands));
-        out.set("band_metric", PyValue::str(BAND_METRIC));
-        out.set("band_formula", PyValue::str(BAND_FORMULA));
-        out.set(
+            summary.completed_min().map_or_else(V::null, V::count),
+        ),
+        ("short_levels", V::list(short_levels)),
+        ("runs_attempted", V::count(summary.runs_attempted)),
+        ("band_pct_by_level", bands),
+        ("band_metric", text(BAND_METRIC)),
+        ("band_formula", text(BAND_FORMULA)),
+        (
             "stop",
-            self.stop.as_ref().map_or(PyValue::None, Stop::to_value),
-        );
-        out.set("clamp_run", self.clamp_run.clone().unwrap_or(PyValue::None));
-        out.set(
+            summary.stop.as_ref().map_or_else(V::null, render_stop),
+        ),
+        ("clamp_run", value_or_null(summary.clamp_run.as_ref())),
+        (
             "unrecorded_levels",
-            PyValue::List(self.unrecorded_levels.clone()),
-        );
-        out.set("_note", PyValue::str(SUMMARY_NOTE));
-        PyValue::Dict(out)
-    }
-}
-
-/// `x.get(key) or 0` as a sort key.
-fn key_or_zero(map: &PyDict, key: &str) -> PyValue {
-    match map.get(key) {
-        Some(value) if value.is_truthy() => value.clone(),
-        _ => PyValue::int(0),
-    }
-}
-
-/// The dict members of `levels or []`: `levels` is iterated only when it is truthy.
-fn dict_members(members: &PyValue) -> Result<Vec<&PyDict>, Failure> {
-    if !members.is_truthy() {
-        return Ok(Vec::new());
-    }
-    match members.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => {
-            Ok(items.iter().filter_map(dict_of).collect())
-        }
-        // Keys of a dict, characters of a string and the bytes of a byte string are never dicts.
-        PyValue::Dict(_) | PyValue::Str(_) | PyValue::Bytes(_) => Ok(Vec::new()),
-        other => Err(not_iterable(other)),
-    }
-}
-
-/// `sorted(members, key=lambda x: x.get(sort_key) or 0)`.
-fn sorted_by_member_key<'a>(
-    members: Vec<&'a PyDict>,
-    sort_key: &str,
-) -> Result<Vec<&'a PyDict>, Failure> {
-    let keys: Vec<PyValue> = members
-        .iter()
-        .map(|member| key_or_zero(member, sort_key))
-        .collect();
-    sorted_by_key(members, &keys)
+            V::list(summary.unrecorded_levels.clone()),
+        ),
+        ("_note", text(SUMMARY_NOTE)),
+    ])
 }
 
 /// Python dict keys: hashable values equal by `==`; a list or dict key is a `TypeError`.
-struct LastRunByLevel<'a>(Vec<(PyValue, &'a PyDict)>);
+struct LastRunByLevel<'a, V>(Vec<(V, &'a V)>);
 
-impl<'a> LastRunByLevel<'a> {
-    fn assign(&mut self, level: &PyValue, run: &'a PyDict) -> Result<(), Failure> {
-        if matches!(level.peel(), PyValue::List(_) | PyValue::Dict(_)) {
+impl<'a, V: SummaryValue> LastRunByLevel<'a, V> {
+    fn assign(&mut self, level: &V, run: &'a V) -> Result<(), Failure> {
+        if level.array().is_some() || level.is_object() {
             return Err(Failure::new(
                 "TypeError",
                 &format!("unhashable type: '{}'", level.type_name()),
             ));
         }
-        match self.0.iter_mut().find(|(key, _)| py_eq(key, level)) {
+        match self.0.iter_mut().find(|(key, _)| key.same_level(level)) {
             Some(slot) => slot.1 = run,
             None => self.0.push((level.clone(), run)),
         }
         Ok(())
     }
 
-    fn get(&self, level: &PyValue) -> Option<&'a PyDict> {
+    fn get(&self, level: &V) -> Option<&'a V> {
         self.0
             .iter()
-            .find(|(key, _)| py_eq(key, level))
+            .find(|(key, _)| key.same_level(level))
             .map(|(_, run)| *run)
     }
 }
 
-/// `(run or 0) < 2`.
-fn run_number_below_two(run: &PyDict) -> Result<bool, Failure> {
-    let number = key_or_zero(run, "run");
-    Ok(compare(Compare::Less, &number, &PyValue::int(2))?)
-}
-
-fn repeat_break_at(level: &PyValue, ordered: &[&PyDict], index: usize) -> Stop {
+fn repeat_break_at<V: SummaryValue>(level: &V, ordered: &[&V], index: usize) -> Stop<V> {
     let run = ordered[index];
     let previous = if index > 0 { ordered[index - 1] } else { run };
     Stop {
         kind: StopKind::RepeatBreak,
         level: level.clone(),
-        run: or_none(run.get("run")),
+        run: value_or_null(run.field("run")),
         detail: cat!(
             "run_bench rc=",
-            show(run.get("run_bench_rc")),
+            shown(run.field("run_bench_rc")),
             " · parse rc=",
-            show(run.get("parse_rc")),
+            shown(run.field("parse_rc")),
             " · measurement_ok=false"
         ),
-        window_start_utc: or_none(previous.get("started_utc")),
-        window_end_utc: or_none(run.get("ended_utc")),
+        window_start_utc: value_or_null(previous.field("started_utc")),
+        window_end_utc: value_or_null(run.field("ended_utc")),
         window_rule: REPEAT_BREAK_WINDOW_RULE,
     }
 }
 
-fn clamp_stop(clamp_run: &PyDict, last_runs: &LastRunByLevel<'_>) -> Stop {
-    let level = or_none(clamp_run.get("level"));
-    let below: Vec<(BigInt, &PyValue)> = last_runs
-        .0
-        .iter()
-        .filter_map(|(key, _)| {
-            let own = int_or_bool(key)?;
-            let boundary = int_or_bool(&level)?;
-            (own < boundary).then_some((own, key))
-        })
-        .collect();
+fn clamp_stop<V: SummaryValue>(clamp_run: &V, last_runs: &LastRunByLevel<'_, V>) -> Stop<V> {
+    let level = value_or_null(clamp_run.field("level"));
+    let boundary = level.integer_or_bool();
+    let below = last_runs.0.iter().filter_map(|(key, _)| {
+        let own = key.integer_or_bool()?;
+        (&own < boundary.as_ref()?).then_some((own, key))
+    });
     // `max(below)` keeps the first of equal maxima.
-    let highest = below
-        .iter()
-        .fold(None::<&(BigInt, &PyValue)>, |best, candidate| match best {
-            Some(current) if candidate.0 <= current.0 => Some(current),
-            _ => Some(candidate),
-        });
+    let highest = below.fold(None::<(BigInt, &V)>, |best, candidate| match best {
+        Some(current) if candidate.0 <= current.0 => Some(current),
+        _ => Some(candidate),
+    });
     let previous = highest
         .and_then(|(_, key)| last_runs.get(key))
         .unwrap_or(clamp_run);
-    let unreadable = clamp_run
-        .get("unreadable")
-        .filter(|value| value.is_truthy());
+    let unreadable = clamp_run.field("unreadable").filter(|value| value.truthy());
     Stop {
         kind: StopKind::Clamp,
         level,
-        run: or_none(clamp_run.get("run")),
+        run: value_or_null(clamp_run.field("run")),
         detail: match unreadable {
-            Some(reason) => cat!("경계 사실 판독 불가: ", reason.display_text()),
+            Some(reason) => cat!("경계 사실 판독 불가: ", reason.display()),
             None => cat!(
                 "run_bench rc=",
-                show(clamp_run.get("run_bench_rc")),
+                shown(clamp_run.field("run_bench_rc")),
                 " · parse rc=",
-                show(clamp_run.get("parse_rc")),
+                shown(clamp_run.field("parse_rc")),
                 " · measurement_ok=false(레벨 첫 run — 적응 상한 클램프)"
             ),
         },
         window_start_utc: if unreadable.is_some() {
-            PyValue::None
+            V::null()
         } else {
-            or_none(previous.get("started_utc"))
+            value_or_null(previous.field("started_utc"))
         },
         window_end_utc: if unreadable.is_some() {
-            PyValue::None
+            V::null()
         } else {
-            or_none(clamp_run.get("ended_utc"))
+            value_or_null(clamp_run.field("ended_utc"))
         },
         window_rule: CLAMP_WINDOW_RULE,
     }
@@ -606,37 +834,84 @@ fn clamp_stop(clamp_run: &PyDict, last_runs: &LastRunByLevel<'_>) -> Stop {
 /// before the next run starts) can break the next run, while a window over the whole sweep would pin an unrelated
 /// earlier kill on it. `runs_attempted` is the sum of level run attempts (the lite leg is not a level run).
 pub fn summarize(request: &SummarizeRequest<'_>) -> Result<Summary, Failure> {
+    summarize_entries(request)
+}
+
+/// Adapts legacy callers and preserves inputs or short-level labels outside the native JSON domain.
+pub fn summarize_compat(request: &SummarizeRequest<'_, PyValue>) -> Result<PyValue, Failure> {
+    if let [Ok(levels), Ok(requested), Ok(requested_source), Ok(kind), Ok(clamp_run)] = [
+        Value::try_from(request.levels),
+        Value::try_from(request.requested),
+        Value::try_from(request.requested_source),
+        Value::try_from(request.kind),
+        Value::try_from(request.clamp_run),
+    ] {
+        let summary = summarize(&SummarizeRequest {
+            levels: &levels,
+            requested: &requested,
+            requested_source: &requested_source,
+            kind: &kind,
+            clamp_run: &clamp_run,
+        })?;
+        if let Ok(output) = summary.to_value() {
+            return Ok(PyValue::from(output));
+        }
+    }
+    summarize_legacy(request)
+}
+
+pub(crate) fn summarize_legacy(
+    request: &SummarizeRequest<'_, PyValue>,
+) -> Result<PyValue, Failure> {
+    let summary = summarize_entries(request)?;
+    let short_levels = summary
+        .short_levels
+        .iter()
+        .cloned()
+        .map(PyValue::Int)
+        .collect();
+    Ok(render_summary(&summary, short_levels))
+}
+
+fn summarize_entries<V: SummaryValue>(
+    request: &SummarizeRequest<'_, V>,
+) -> Result<Summary<V>, Failure> {
     let mut completed_by_level = KeyedByLevel(Vec::new());
     let mut band_pct_by_level = KeyedByLevel(Vec::new());
     let mut unrecorded_levels = Vec::new();
     let mut runs_attempted = 0usize;
-    let mut stop: Option<Stop> = None;
+    let mut stop = None;
     let mut last_runs = LastRunByLevel(Vec::new());
 
-    for level_entry in sorted_by_member_key(dict_members(request.levels)?, "level")? {
-        let level = or_none(level_entry.get("level"));
-        let measured = level_entry.get("measured").and_then(dict_of);
+    let levels = request
+        .levels
+        .level_entries()?
+        .iter()
+        .filter(|entry| entry.is_object())
+        .collect();
+    let zero = V::count(0);
+    for level_entry in V::sort(levels, "level")? {
+        let level = value_or_null(level_entry.field("level"));
+        let measured = level_entry
+            .field("measured")
+            .filter(|value| value.is_object());
         let runs = measured
-            .and_then(|map| map.get("runs"))
-            .map(PyValue::peel)
-            .and_then(|value| match value {
-                PyValue::List(items) => Some(items),
-                _ => None,
-            });
+            .and_then(|record| record.field("runs"))
+            .and_then(V::array);
         let Some(runs) = runs else {
             unrecorded_levels.push(level);
             continue;
         };
-        let ordered = sorted_by_member_key(runs.iter().filter_map(dict_of).collect(), "run")?;
-        let label = level.display_text();
+        let ordered = V::sort(runs.iter().filter(|run| run.is_object()).collect(), "run")?;
+        let label = level.display();
         let completed = ordered
             .iter()
-            .filter(|run| is_true(run.get("measurement_ok")))
+            .filter(|run| run.field("measurement_ok").is_some_and(V::is_true))
             .count();
         completed_by_level.assign(label.clone(), completed);
         band_pct_by_level.assign(
             label,
-            or_none(measured.and_then(|map| map.get("repro_band_pct"))),
+            value_or_null(measured.and_then(|record| record.field("repro_band_pct"))),
         );
         runs_attempted += ordered.len();
         if let Some(&last) = ordered.last() {
@@ -646,7 +921,9 @@ pub fn summarize(request: &SummarizeRequest<'_>) -> Result<Summary, Failure> {
             continue;
         }
         for (index, run) in ordered.iter().enumerate() {
-            if is_true(run.get("measurement_ok")) || run_number_below_two(run)? {
+            if run.field("measurement_ok").is_some_and(V::is_true)
+                || key_or_zero(*run, "run", &zero).run_below_two()?
+            {
                 continue;
             }
             stop = Some(repeat_break_at(&level, &ordered, index));
@@ -654,7 +931,7 @@ pub fn summarize(request: &SummarizeRequest<'_>) -> Result<Summary, Failure> {
         }
     }
 
-    let clamp_run = dict_of(request.clamp_run);
+    let clamp_run = request.clamp_run.is_object().then_some(request.clamp_run);
     if let Some(clamp_run) = clamp_run {
         runs_attempted += 1;
         if stop.is_none() {
@@ -679,7 +956,7 @@ pub fn summarize(request: &SummarizeRequest<'_>) -> Result<Summary, Failure> {
         runs_attempted,
         band_pct_by_level,
         stop,
-        clamp_run: clamp_run.map(|map| PyValue::Dict(map.clone())),
+        clamp_run: clamp_run.cloned(),
         unrecorded_levels,
     })
 }
@@ -898,5 +1175,43 @@ mod tests {
         );
         assert!(parse_repeats(&PyValue::Bool(true), &where_).is_err());
         assert!(parse_repeats(&PyValue::int(2), &where_).is_err());
+    }
+
+    #[test]
+    fn summary_orders_large_integer_levels_and_keeps_equal_run_order() {
+        use agent_runtime_support::serde_json::json;
+
+        let levels = json!([
+            {"level": 9_007_199_254_740_993_u64, "measured": {"runs": [
+                {"run": 1, "measurement_ok": true},
+                {"run": 3.0, "measurement_ok": true, "started_utc": "first tie"},
+                {"run": 3, "measurement_ok": true, "started_utc": "last tie"}
+            ]}},
+            {"level": 9_007_199_254_740_992.0, "measured": {"runs": [
+                {"run": 1, "measurement_ok": true}, {"run": 2, "measurement_ok": true},
+                {"run": 3, "measurement_ok": true}
+            ]}},
+            {"level": 9_007_199_254_740_992_u64, "measured": {"runs": [
+                {"run": 1, "measurement_ok": true}, {"run": 2, "measurement_ok": true},
+                {"run": 3, "measurement_ok": true, "started_utc": "lower level"}
+            ]}}
+        ]);
+        let clamp_run = json!({"run": 1, "level": 9_007_199_254_740_994_u64});
+        let summary = summarize(&SummarizeRequest {
+            levels: &levels,
+            requested: &Value::from(3),
+            requested_source: &Value::Null,
+            kind: &Value::from(REPEAT_KIND_WARM),
+            clamp_run: &clamp_run,
+        })
+        .unwrap()
+        .to_value()
+        .unwrap();
+        let counts = summary["completed_by_level"].as_object().unwrap();
+        assert_eq!(
+            counts.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["9007199254740992.0", "9007199254740992", "9007199254740993"]
+        );
+        assert_eq!(summary["stop"]["window_start_utc"], "last tie");
     }
 }

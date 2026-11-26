@@ -73,7 +73,11 @@ fn exception_class(name: &str) -> &'static str {
 /// The `Raised` of a reader failure. `module` is the name the original verifier imported the reader under: a traceback
 /// prints a non-builtin class as `module.Class`.
 fn raised_of(error: &HintError, module: &str) -> Raised {
-    let class = error.code.strip_prefix("py:").unwrap_or(&error.code).to_string();
+    let class = error
+        .code
+        .strip_prefix("py:")
+        .unwrap_or(&error.code)
+        .to_string();
     let failure = Failure {
         class: exception_class(&class),
         message: PyStr::new(&error.message),
@@ -161,7 +165,9 @@ impl OwnerBridge {
         match &parsed {
             J::Dict(map) => match map.get("levels") {
                 Some(J::List(levels)) => Ok(PyValue::int(levels.len() as i64)),
-                _ => Err(bridge_error("the reader's parsed report has no `levels` list")),
+                _ => Err(bridge_error(
+                    "the reader's parsed report has no `levels` list",
+                )),
             },
             _ => Err(bridge_error("the reader's parsed report is not a record")),
         }
@@ -192,7 +198,11 @@ impl OwnerBridge {
                     })
                     .collect(),
             ),
-            _ => return Err(bridge_error("the reader's parsed report has no `levels` list")),
+            _ => {
+                return Err(bridge_error(
+                    "the reader's parsed report has no `levels` list",
+                ))
+            }
         };
         Ok(Ok(SweepReportParse {
             levels,
@@ -211,13 +221,19 @@ impl OwnerBridge {
         match name {
             "MEASUREMENT_CONFIG_TITLE" => Ok(PyValue::str(rbs::MEASUREMENT_CONFIG_TITLE)),
             "MEASUREMENT_CONFIG_KEYS" => Ok(PyValue::Tuple(
-                rbs::MEASUREMENT_CONFIG_KEYS.iter().map(|key| PyValue::str(key)).collect(),
+                rbs::MEASUREMENT_CONFIG_KEYS
+                    .iter()
+                    .map(|key| PyValue::str(key))
+                    .collect(),
             )),
             "LITE_SECTION_TITLE" => Ok(PyValue::str(rbs::LITE_SECTION_TITLE)),
             "REPORT_HEADER" => Ok(PyValue::str(rbs::REPORT_HEADER)),
             other => Err(Raised::new(
                 "ValueError",
-                &format!("not an owner constant of the reader: {}", PyStr::new(other).repr()),
+                &format!(
+                    "not an owner constant of the reader: {}",
+                    PyStr::new(other).repr()
+                ),
             )),
         }
     }
@@ -232,18 +248,12 @@ impl OwnerBridge {
         Ok(policy_publisher::bench_src_name_matches(kind, name))
     }
 
-    /// `ep.report_measurement_config(text)[0]` — the Rust evidence publisher library. The table (str / int / None cells)
-    /// crosses the two value models through its JSON text.
+    /// Returns the measurement configuration table parsed by the evidence publisher.
     pub fn publisher_measurement_config(
-        &mut self,
-        _console: &mut dyn Console,
+        &self,
         text: &str,
-    ) -> Result<PyValue, Raised> {
-        match policy_publisher::report_measurement_config(text).0 {
-            None => Ok(PyValue::None),
-            // c13: the publisher's table is a `serde_json::Value` now; cross to this package's PyValue by the bridge.
-            Some(table) => Ok(PyValue::from(&table)),
-        }
+    ) -> Option<agent_runtime_support::serde_json::Value> {
+        policy_publisher::report_measurement_config(text).0
     }
 
     /// A contract constant of the publisher (`LITE_BENCH_MODE`) — the Rust library.
@@ -254,7 +264,9 @@ impl OwnerBridge {
     ) -> Result<PyValue, Raised> {
         match name {
             "LITE_BENCH_MODE" => Ok(PyValue::str(policy_publisher::LITE_BENCH_MODE)),
-            other => Err(bridge_error(&format!("unknown publisher constant `{other}`"))),
+            other => Err(bridge_error(&format!(
+                "unknown publisher constant `{other}`"
+            ))),
         }
     }
 
@@ -282,7 +294,8 @@ impl OwnerBridge {
         if let PyValue::Dict(dict) = fields.peel() {
             for (key, value) in dict.iter() {
                 if !matches!(value.peel(), PyValue::None) {
-                    flat.0.push((py_text_of(&PyValue::Str(key.clone())), py_text_of(value)));
+                    flat.0
+                        .push((py_text_of(&PyValue::Str(key.clone())), py_text_of(value)));
                 }
             }
         }

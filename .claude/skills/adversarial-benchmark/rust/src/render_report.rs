@@ -13,20 +13,18 @@
 //!
 //! Every renderer reads dynamically typed JSON: a missing or `null` field is `N/A`, and a field of an unexpected
 //! type fails with the exception Python would raise (usually `AttributeError` from a `.get` on a non-dict), so
-//! the functions take and return [`PyValue`]s.
+//! the renderers take ordered JSON and use the same layout for historical wire values.
 
-use crate::bench_naming::gpu_key;
-use crate::classify_cell::{bench_mode_kind, declared_lite_record, events_scan_summary};
+use crate::bench_naming::gpu_key_text;
+use crate::classify_cell::{bench_mode_kind, declared_lite_record, summarize_events_scan};
 use crate::guidellm::Failure;
-use crate::pydyn::{as_get_target, equals, iterate, join_values, subscript};
 use crate::pynumber::int_from_str;
 use crate::pystr::{lit, PyStr};
-use crate::pyvalue::{PyDict, PyValue};
+use crate::pyvalue::PyValue;
 use crate::report_support::{
-    display, fnum_default, grep_env, grep_yaml, na, na_with_suffix, py, read_text_or_empty,
-    table_cell, Res,
+    grep_env, grep_yaml, join_text, native_inputs, py, read_text_or_empty, ReportValue, Res,
 };
-use std::sync::LazyLock;
+use agent_runtime_support::serde_json::Value;
 
 pub const LITE_ONLY_ERROR_CLASS: &str = "LiteIdentityError";
 
@@ -77,27 +75,39 @@ pub const LITE_REPEATS_SOURCE: &str =
     "lite(cold 1회 + warm burst 1회 · 반복 축 없음 — full 정의 밖)";
 const ABSENT_RECORD_STATUS: &str = "absent(판정 기록을 넘기지 않았다)";
 
-/// The document being assembled: its lines are values because the original appends whatever a field held (a
-/// non-string table makes the final join fail like Python's).
+/// Delay a non-string table error until the final join, after the other fields
+/// have been read in report order.
 #[derive(Default)]
-struct Lines(Vec<PyValue>);
+struct Lines(Vec<Result<PyStr, &'static str>>);
 
 impl Lines {
     fn add(&mut self, line: PyStr) {
-        self.0.push(PyValue::Str(line));
+        self.0.push(Ok(line));
     }
 
-    fn raw(&mut self, value: PyValue) {
-        self.0.push(value);
+    fn raw(&mut self, value: &impl ReportValue) {
+        self.0
+            .push(value.as_text().ok_or_else(|| value.type_name()));
     }
 
     fn extend(&mut self, other: Vec<PyStr>) {
-        self.0.extend(other.into_iter().map(PyValue::Str));
+        self.0.extend(other.into_iter().map(Ok));
     }
 
-    /// `"\n".join(lines) + "\n"`.
     fn into_document(self) -> Res<PyStr> {
-        let mut text = join_values("\n", &self.0)?;
+        let mut text = PyStr::default();
+        for (index, line) in self.0.into_iter().enumerate() {
+            let line = line.map_err(|kind| {
+                Failure::new(
+                    "TypeError",
+                    &format!("sequence item {index}: expected str instance, {kind} found"),
+                )
+            })?;
+            if index > 0 {
+                text.push_str("\n");
+            }
+            text.push_py(&line);
+        }
         text.push_str("\n");
         Ok(text)
     }
@@ -124,12 +134,8 @@ impl Row {
         self
     }
 
-    fn val(mut self, value: &PyValue) -> Row {
-        match value.peel() {
-            PyValue::Str(text) => self.0.push_py(text),
-            PyValue::Int(number) => self.0.push_str(&number.to_string()),
-            other => self.0.push_py(&other.display_text()),
-        }
+    fn val(mut self, value: &impl ReportValue) -> Row {
+        self.0.push_py(&value.display());
         self
     }
 
@@ -143,97 +149,72 @@ impl Row {
     }
 }
 
-static NONE: PyValue = PyValue::None;
-static EMPTY_DICT: LazyLock<PyValue> = LazyLock::new(|| PyValue::Dict(PyDict::new()));
-static EMPTY_LIST: LazyLock<PyValue> = LazyLock::new(|| PyValue::List(Vec::new()));
-static WORD_NA: LazyLock<PyValue> = LazyLock::new(|| PyValue::str("NA"));
-static WORD_N_SLASH_A: LazyLock<PyValue> = LazyLock::new(|| PyValue::str("N/A"));
-static WORD_EMPTY: LazyLock<PyValue> = LazyLock::new(|| PyValue::str(""));
-static WORD_REASON_NA: LazyLock<PyValue> = LazyLock::new(|| PyValue::str("사유 N/A"));
-
-fn empty_dict() -> &'static PyValue {
-    &EMPTY_DICT
+fn get<'a, V: ReportValue>(source: &'a V, key: &str) -> Res<&'a V> {
+    source.get_or_null(key)
 }
 
-fn empty_list() -> &'static PyValue {
-    &EMPTY_LIST
+fn get_or<'a, V: ReportValue>(source: &'a V, key: &str, default: &'a V) -> Res<&'a V> {
+    Ok(source.checked_field(key)?.unwrap_or(default))
 }
 
-/// `source.get(key)`: the value or `None`; `source` must be a dict. Borrowed: reading never copies the document.
-fn get<'a>(source: &'a PyValue, key: &str) -> Res<&'a PyValue> {
-    Ok(as_get_target(source)?.get(key).unwrap_or(&NONE))
-}
-
-/// `source.get(key, default)`.
-fn get_or<'a>(source: &'a PyValue, key: &str, default: &'a PyValue) -> Res<&'a PyValue> {
-    Ok(as_get_target(source)?.get(key).unwrap_or(default))
-}
-
-/// `source.get(key) or fallback`.
-fn get_or_else<'a>(source: &'a PyValue, key: &str, fallback: &'a PyValue) -> Res<&'a PyValue> {
+fn get_or_else<'a, V: ReportValue>(source: &'a V, key: &str, fallback: &'a V) -> Res<&'a V> {
     let value = get(source, key)?;
-    Ok(if value.is_truthy() { value } else { fallback })
+    Ok(if value.truthy() { value } else { fallback })
 }
 
-fn is_dict(value: &PyValue) -> bool {
-    matches!(value.peel(), PyValue::Dict(_))
+fn list_of<'a, V: ReportValue>(value: &'a V, key: &str) -> Res<std::borrow::Cow<'a, [V]>> {
+    get_or(value, key, V::empty_array())?.items()
 }
 
-fn list_of(value: &PyValue, key: &str) -> Res<Vec<PyValue>> {
-    iterate(get_or(value, key, empty_list())?)
+fn na(value: &impl ReportValue) -> PyStr {
+    value.na()
+}
+
+fn na_with_suffix(value: &impl ReportValue, suffix: &str) -> PyStr {
+    value.na_with_suffix(suffix)
 }
 
 // ── bench_mode view and the repetition section ────────────────────────────────
 
 /// `_bench_mode_view`: one line about the bench-mode decision record, saying so (and why) when it is missing,
 /// unreadable or belongs to another measurement.
-pub fn bench_mode_view(record: &PyValue, record_status: &PyValue) -> Res<PyStr> {
-    if !is_dict(record) {
+pub(crate) fn bench_mode_view<V: ReportValue>(record: &V, record_status: &V) -> Res<PyStr> {
+    if !record.is_object() {
         return Ok(Row::of(lit!("미확정 — ")).val(record_status).done());
     }
     let mode = get(record, "bench_mode")?;
     let reason = get(record, "downgrade_reason")?;
-    if matches!(mode.peel(), PyValue::None) {
-        let source = get_or_else(record, "bench_mode_source", &WORD_REASON_NA)?;
-        return Ok(Row::of(lit!("미확정 — ")).val(source).done());
+    if mode.is_null() {
+        let source = get_or_else(record, "bench_mode_source", &V::string("사유 N/A"))?.clone();
+        return Ok(Row::of(lit!("미확정 — ")).val(&source).done());
     }
     let correlation = get(record, "downgrade_correlation")?;
-    let scope = events_scan_summary(get(record, "events_scan")?)?;
-    let unseen = if matches!(correlation.peel(), PyValue::Str(text) if text.equals("not_scanned") || text.equals("unavailable"))
-    {
+    let scope = summarize_events_scan(get(record, "events_scan")?.as_record_field())?;
+    let unseen = if correlation.text_is("not_scanned") || correlation.text_is("unavailable") {
         " · ⚠ **대조 불가**(보지 못했음 — 사살 없음이 아니다 · 강등 트리거 아님 · 기재)"
     } else {
         ""
     };
-    let source = if reason.is_truthy() {
+    let source = if reason.truthy() {
         get(record, "downgrade_reason_source")?
     } else {
         get(record, "bench_mode_source")?
     };
-    let source_text = if source.is_truthy() {
-        display(source)
+    let source_text = if source.truthy() {
+        source.display()
     } else {
         PyStr::default()
     };
-    let tail = if scope.is_truthy() {
-        let PyValue::Str(scope_text) = scope.peel() else {
-            return Err(Failure::new(
-                "TypeError",
-                &format!(
-                    "'in <string>' requires string as left operand, not {}",
-                    scope.type_name()
-                ),
-            ));
-        };
+    let tail = if let Some(scope_text) = scope {
         if contains(source_text.code_points(), scope_text.code_points()) {
             PyStr::default()
         } else {
-            Row::of(lit!(" · ")).text(scope_text).done()
+            Row::of(lit!(" · ")).text(&scope_text).done()
         }
     } else {
         PyStr::default()
     };
-    Ok(if reason.is_truthy() {
+    Ok(if reason.truthy() {
         Row::of(lit!("**"))
             .val(mode)
             .fixed(lit!("** — 반복 불성립(기계 이벤트)으로 **강등** · 사유 `"))
@@ -271,15 +252,15 @@ fn contains(haystack: &[u32], needle: &[u32]) -> bool {
 
 /// `_repetition_section`: the repetition-axis and reproducibility-band section, a table of its own (the sweep table
 /// is parsed by the hint publisher and must keep its shape).
-pub fn repetition_section(
-    index: &PyValue,
-    bench_mode_record: &PyValue,
-    bench_mode_status: &PyValue,
+pub(crate) fn repetition_section<V: ReportValue>(
+    index: &V,
+    bench_mode_record: &V,
+    bench_mode_status: &V,
 ) -> Res<Vec<PyStr>> {
     let mut out: Vec<PyStr> = Vec::new();
     let mut add = |line: PyStr| out.push(line);
     let repetition = get(index, "repetition")?;
-    let rep = if is_dict(repetition) {
+    let rep = if repetition.is_object() {
         Some(repetition)
     } else {
         None
@@ -309,9 +290,9 @@ pub fn repetition_section(
         .text(&na(get(rep, "completed_min")?))
         .done());
     let stop = get(rep, "stop")?;
-    if is_dict(stop) {
+    if stop.is_object() {
         let kind = get(stop, "kind")?;
-        let what = if matches!(kind.peel(), PyValue::Str(text) if text.equals("repeat-break")) {
+        let what = if kind.text_is("repeat-break") {
             "반복 중단"
         } else {
             "적응 상한 클램프(레벨 첫 run 실패)"
@@ -330,7 +311,7 @@ pub fn repetition_section(
             .done());
     }
     let unrecorded = get(rep, "unrecorded_levels")?;
-    if unrecorded.is_truthy() {
+    if unrecorded.truthy() {
         add(Row::of(lit!("- ⚠ runs[] 가 없는 레벨: "))
             .val(unrecorded)
             .fixed(lit!(
@@ -343,28 +324,28 @@ pub fn repetition_section(
         "| 동시성 | 완주/요청 | decode t/s (run 순) | 재현 밴드 % | 밴드 출처 |",
     ));
     add(lit!("|---|---|---|---|---|"));
-    for level in list_of(index, "levels")? {
-        let measured = get_or_else(&level, "measured", empty_dict())?;
+    for level in list_of(index, "levels")?.iter() {
+        let measured = get_or_else(level, "measured", V::empty_object())?;
         let runs_value = get(measured, "runs")?;
-        let level_name = get(&level, "level")?;
-        let PyValue::List(runs) = runs_value.peel() else {
+        let level_name = get(level, "level")?;
+        let Some(runs) = runs_value.as_array() else {
             add(Row::of(lit!("| "))
                 .val(level_name)
                 .fixed(lit!(" | N/A | N/A | N/A | runs[] 없음 |"))
                 .done());
             continue;
         };
-        let mut sequence: Vec<PyValue> = Vec::with_capacity(runs.len());
+        let mut sequence: Vec<PyStr> = Vec::with_capacity(runs.len());
         for run in runs {
-            let shown = if get(run, "measurement_ok")?.is_truthy() {
-                fnum_default(get(run, "decode_tps")?)?
+            let shown = if get(run, "measurement_ok")?.truthy() {
+                get(run, "decode_tps")?.format_number()?
             } else {
                 Row::of(lit!("✗(run "))
                     .val(get(run, "run")?)
                     .fixed(lit!(")"))
                     .done()
             };
-            sequence.push(PyValue::Str(shown));
+            sequence.push(shown);
         }
         add(Row::of(lit!("| "))
             .val(level_name)
@@ -373,9 +354,9 @@ pub fn repetition_section(
             .fixed(lit!("/"))
             .text(&na(get(measured, "repeats_requested")?))
             .fixed(lit!(" | "))
-            .text(&join_values(" / ", &sequence)?)
+            .text(&join_text(" / ", sequence))
             .fixed(lit!(" | "))
-            .text(&fnum_default(get(measured, "repro_band_pct")?)?)
+            .text(&get(measured, "repro_band_pct")?.format_number()?)
             .fixed(lit!(" | "))
             .text(&na(get(measured, "repro_band_source")?))
             .fixed(lit!(" |"))
@@ -383,9 +364,9 @@ pub fn repetition_section(
     }
     add(PyStr::default());
     add(Row::of(lit!("_밴드 = "))
-        .val(get_or_else(rep, "band_formula", &WORD_N_SLASH_A)?)
+        .val(get_or_else(rep, "band_formula", &V::string("N/A"))?)
         .fixed(lit!(" · 지표 "))
-        .val(get_or_else(rep, "band_metric", &WORD_N_SLASH_A)?)
+        .val(get_or_else(rep, "band_metric", &V::string("N/A"))?)
         .fixed(lit!(
             " · 완주 run 만 · 2회 미만이면 정의되지 않는다(N/A) · 레벨 run 시도 합 "
         ))
@@ -399,7 +380,7 @@ pub fn repetition_section(
 // ── measurement configuration table ───────────────────────────────────────────
 
 /// `measurement_config_section(values)`: the table lines for a dict of configuration values (key order fixed).
-pub fn measurement_config_section(values: &PyValue) -> Res<Vec<PyStr>> {
+pub(crate) fn measurement_config_section<V: ReportValue>(values: &V) -> Res<Vec<PyStr>> {
     let mut out = vec![
         py(MEASUREMENT_CONFIG_TITLE),
         PyStr::default(),
@@ -413,7 +394,7 @@ pub fn measurement_config_section(values: &PyValue) -> Res<Vec<PyStr>> {
             Row::of(lit!("| "))
                 .lit(key)
                 .fixed(lit!(" | "))
-                .text(&table_cell(get(values, key)?))
+                .text(&get(values, key)?.table_cell())
                 .fixed(lit!(" |"))
                 .done(),
         );
@@ -422,123 +403,106 @@ pub fn measurement_config_section(values: &PyValue) -> Res<Vec<PyStr>> {
     Ok(out)
 }
 
-fn put(map: &mut PyDict, key: &str, value: PyValue) {
-    map.set(key, value);
-}
-
 /// `full_measurement_config`: the configuration values of a full sweep. The bench mode itself is the
 /// classification owner's decision record; nothing is decided here.
-pub fn full_measurement_config(
-    index: &PyValue,
-    bench_mode_record: &PyValue,
-    bench_mode_status: &PyValue,
-) -> Res<PyValue> {
-    let meta = get_or_else(index, "meta", empty_dict())?;
+pub(crate) fn full_measurement_config<V: ReportValue>(
+    index: &V,
+    bench_mode_record: &V,
+    bench_mode_status: &V,
+) -> Res<V> {
+    let meta = get_or_else(index, "meta", V::empty_object())?;
     let repetition_value = get(index, "repetition")?;
-    let rep = if is_dict(repetition_value) {
+    let rep = if repetition_value.is_object() {
         repetition_value
     } else {
-        empty_dict()
+        V::empty_object()
     };
-    let record = if is_dict(bench_mode_record) {
+    let record = if bench_mode_record.is_object() {
         Some(bench_mode_record)
     } else {
         None
     };
-    let has_record = record.is_some_and(PyValue::is_truthy);
-    let has_rep = rep.is_truthy();
-    let record_get = |key: &str| -> Res<PyValue> {
+    let has_record = record.is_some_and(V::truthy);
+    let has_rep = rep.truthy();
+    let record_get = |key: &str| -> Res<V> {
         match record {
             Some(record) if has_record => get(record, key).cloned(),
-            _ => Ok(PyValue::None),
+            _ => Ok(V::null().clone()),
         }
     };
     let verdict_point = get(index, "verdict_point_level")?;
     let completed = if has_rep {
-        let by_level = get_or_else(rep, "completed_by_level", empty_dict())?;
-        let level_key = PyValue::Str(display(verdict_point));
-        match level_key.peel() {
-            PyValue::Str(name) => get(by_level, &name.to_utf8().unwrap_or_default())?.clone(),
-            _ => PyValue::None,
-        }
+        let by_level = get_or_else(rep, "completed_by_level", V::empty_object())?;
+        let level_key = verdict_point.display();
+        get(by_level, &level_key.to_utf8().unwrap_or_default())?.clone()
     } else {
-        PyValue::None
+        V::null().clone()
     };
-    let mut values = PyDict::new();
-    put(&mut values, "bench_mode", record_get("bench_mode")?.clone());
-    put(
-        &mut values,
-        "bench_mode_kind",
-        PyValue::str(bench_mode_kind(record.unwrap_or(&PyValue::None))),
-    );
-    put(
-        &mut values,
-        "bench_mode_source",
-        if has_record {
-            record_get("bench_mode_source")?
-        } else {
-            PyValue::Str(Row::of(lit!("미확정 — ")).val(bench_mode_status).done())
-        },
-    );
-    put(
-        &mut values,
-        "downgrade_reason",
-        record_get("downgrade_reason")?,
-    );
-    put(
-        &mut values,
-        "downgrade_reason_source",
-        record_get("downgrade_reason_source")?,
-    );
-    put(&mut values, "bench_tool", get(meta, "bench_tool")?.clone());
-    put(
-        &mut values,
-        "bench_tool_version",
-        get(meta, "bench_tool_version")?.clone(),
-    );
-    put(
-        &mut values,
-        "bench_tool_version_source",
-        get(meta, "bench_tool_version_source")?.clone(),
-    );
-    put(
-        &mut values,
-        "repeats",
-        if has_rep {
-            get(rep, "requested")?.clone()
-        } else {
-            PyValue::None
-        },
-    );
-    put(
-        &mut values,
-        "repeats_source",
-        if has_rep {
-            get(rep, "requested_source")?.clone()
-        } else {
-            PyValue::str("absent(반복 축 기록 없음 — 신설 전 산출물)")
-        },
-    );
-    put(&mut values, "repeats_completed", completed);
+    let mut values = vec![
+        ("bench_mode", record_get("bench_mode")?),
+        (
+            "bench_mode_kind",
+            V::string(record.unwrap_or_else(|| V::null()).bench_mode_kind()),
+        ),
+        (
+            "bench_mode_source",
+            if has_record {
+                record_get("bench_mode_source")?
+            } else {
+                V::from_text(Row::of(lit!("미확정 — ")).val(bench_mode_status).done())
+            },
+        ),
+        ("downgrade_reason", record_get("downgrade_reason")?),
+        (
+            "downgrade_reason_source",
+            record_get("downgrade_reason_source")?,
+        ),
+        ("bench_tool", get(meta, "bench_tool")?.clone()),
+        (
+            "bench_tool_version",
+            get(meta, "bench_tool_version")?.clone(),
+        ),
+        (
+            "bench_tool_version_source",
+            get(meta, "bench_tool_version_source")?.clone(),
+        ),
+        (
+            "repeats",
+            if has_rep {
+                get(rep, "requested")?.clone()
+            } else {
+                V::null().clone()
+            },
+        ),
+        (
+            "repeats_source",
+            if has_rep {
+                get(rep, "requested_source")?.clone()
+            } else {
+                V::string("absent(반복 축 기록 없음 — 신설 전 산출물)")
+            },
+        ),
+        ("repeats_completed", completed),
+    ];
     for key in DATASET_KEYS {
-        put(&mut values, key, get(meta, key)?.clone());
+        values.push((key, get(meta, key)?.clone()));
     }
-    Ok(PyValue::Dict(values))
+    Ok(V::object(values))
 }
 
 // ── manifest path labels ──────────────────────────────────────────────────────
 
 /// `_label_path(value, labels)`: a host path starting with a manifest path prefix is shown as the manifest field
 /// that holds it (the report shows no operator path). Only the display changes.
-fn label_path(value: &PyValue, labels: &PyValue) -> Res<PyValue> {
-    let PyValue::Str(text) = value.peel() else {
+fn label_path<V: ReportValue>(value: &V, labels: &V) -> Res<V> {
+    let Some(text) = value.as_text() else {
         return Ok(value.clone());
     };
-    if !labels.is_truthy() {
+    if !labels.truthy() {
         return Ok(value.clone());
     }
-    for pair in iterate(labels)? {
-        let parts = match iterate(&pair) {
+    for pair in labels.items()?.iter() {
+        let parts = match pair.items() {
             Ok(parts) => parts,
             Err(_) => {
                 return Err(Failure::new(
@@ -547,7 +511,7 @@ fn label_path(value: &PyValue, labels: &PyValue) -> Res<PyValue> {
                 ))
             }
         };
-        let [prefix, label] = parts.as_slice() else {
+        let [prefix, label] = parts.as_ref() else {
             let got = parts.len();
             return Err(Failure::new(
                 "ValueError",
@@ -558,35 +522,34 @@ fn label_path(value: &PyValue, labels: &PyValue) -> Res<PyValue> {
                 },
             ));
         };
-        if equals(value, prefix) {
-            return concatenate(label, text.code_points().len(), text, prefix);
+        if value.same_value(prefix) {
+            return concatenate(label, text.len(), &text);
         }
-        let PyValue::Str(prefix_text) = prefix.peel() else {
-            return Err(crate::bench_naming::concat_failure(prefix));
+        let Some(prefix_text) = prefix.as_text() else {
+            return Err(crate::bench_naming::concat_failure(
+                prefix.to_legacy().as_ref(),
+            ));
         };
         let mut with_slash = prefix_text.clone();
         with_slash.push_str("/");
         if text.code_points().starts_with(with_slash.code_points()) {
-            return concatenate(label, prefix_text.len(), text, prefix);
+            return concatenate(label, prefix_text.len(), &text);
         }
     }
     Ok(value.clone())
 }
 
 /// `label + value[len(prefix):]`.
-fn concatenate(label: &PyValue, skip: usize, value: &PyStr, prefix: &PyValue) -> Res<PyValue> {
-    let skip = match prefix.peel() {
-        PyValue::Str(text) => text.len(),
-        _ => skip.min(value.len()),
+fn concatenate<V: ReportValue>(label: &V, skip: usize, value: &PyStr) -> Res<V> {
+    let Some(mut text) = label.as_text() else {
+        return Err(crate::bench_naming::concat_failure(
+            label.to_legacy().as_ref(),
+        ));
     };
-    let PyValue::Str(head) = label.peel() else {
-        return Err(crate::bench_naming::concat_failure(label));
-    };
-    let mut text = head.clone();
     text.push_py(&PyStr::from_code_points(
-        value.code_points()[skip.min(value.len())..].to_vec(),
+        value.code_points()[skip..].to_vec(),
     ));
-    Ok(PyValue::Str(text))
+    Ok(V::from_text(text))
 }
 
 // ── the full report ───────────────────────────────────────────────────────────
@@ -616,9 +579,9 @@ const SNAPSHOT_KEYS: [&str; 21] = [
 ];
 
 /// `a.get(key) or b.get(key)`: the second lookup happens only when the first value is falsy.
-fn first_truthy<'a>(rubric: &'a PyValue, roofline: &'a PyValue, key: &str) -> Res<&'a PyValue> {
+fn first_truthy<'a, V: ReportValue>(rubric: &'a V, roofline: &'a V, key: &str) -> Res<&'a V> {
     let first = get(rubric, key)?;
-    if first.is_truthy() {
+    if first.truthy() {
         Ok(first)
     } else {
         get(roofline, key)
@@ -630,18 +593,19 @@ fn first_truthy<'a>(rubric: &'a PyValue, roofline: &'a PyValue, key: &str) -> Re
 /// `index` is the sweep index, `verdict` the verdict-point judgement (displayed, never decided here), `roofline`
 /// an optional supplement, `bench_mode_record`/`bench_mode_status` the bench-mode decision record and how it was
 /// read, and `path_labels` the manifest path labels (`None` for none). The result always ends with a newline.
-pub fn build_md(
-    index: &PyValue,
-    verdict: &PyValue,
-    roofline: &PyValue,
-    bench_mode_record: &PyValue,
-    bench_mode_status: &PyValue,
-    path_labels: &PyValue,
+pub(crate) fn build_md<V: ReportValue>(
+    index: &V,
+    verdict: &V,
+    roofline: &V,
+    bench_mode_record: &V,
+    bench_mode_status: &V,
+    path_labels: &V,
 ) -> Res<PyStr> {
-    let meta = get_or(index, "meta", empty_dict())?;
-    let model = get_or(meta, "model", &WORD_NA)?;
-    let gpu = get_or(meta, "gpu_model", &WORD_NA)?;
-    let vllm = get_or(meta, "vllm_version", &WORD_NA)?;
+    let meta = get_or(index, "meta", V::empty_object())?;
+    let missing = V::string("NA");
+    let model = get_or(meta, "model", &missing)?;
+    let gpu = get_or(meta, "gpu_model", &missing)?;
+    let vllm = get_or(meta, "vllm_version", &missing)?;
     let mut lines = Lines::default();
     lines.add(
         Row::of(lit!("# 성능 보고서 — `"))
@@ -655,7 +619,7 @@ pub fn build_md(
     lines.add(lit!(""));
     lines.add(
         Row::of(lit!("> ⚠ **CARRY-FORWARD 재검증**: 이 보고서는 아래 '측정 환경' 한정 계측이다(그때-그 HW/config). 다른 세션·하드웨어·드라이버·이미지에서 이 수치를 그대로 신뢰하지 말 것 — 소비 전 재측정. 이 문서는 **inform-only**(판정 권한 없음 · verdict_rule 독점). 생성일 "))
-            .val(get_or(index, "generated_utc", &WORD_N_SLASH_A)?)
+            .val(get_or(index, "generated_utc", &V::string("N/A"))?)
             .fixed(lit!("."))
             .done(),
     );
@@ -666,8 +630,9 @@ pub fn build_md(
         bench_mode_status,
     )?)?);
 
-    let verdict_name = get_or(verdict, "verdict", &WORD_N_SLASH_A)?;
-    let rubric = get_or_else(verdict, "rubric", empty_dict())?;
+    let missing_verdict = V::string("N/A");
+    let verdict_name = get_or(verdict, "verdict", &missing_verdict)?;
+    let rubric = get_or_else(verdict, "rubric", V::empty_object())?;
     lines.add(lit!("## 판정 (표시만 — verdict_rule.sh 결과)"));
     lines.add(lit!(""));
     lines.add(lit!("| 항목 | 값 |"));
@@ -682,7 +647,7 @@ pub fn build_md(
         Row::of(lit!("| 측정 decode t/s (동시성1) | "))
             .text(&na_with_suffix(
                 get(verdict, "measured_decode_tps")?,
-                &PyValue::str(" t/s"),
+                " t/s",
             ))
             .fixed(lit!(" |"))
             .done(),
@@ -695,10 +660,7 @@ pub fn build_md(
     );
     lines.add(
         Row::of(lit!("| 루브릭 primary | "))
-            .text(&na_with_suffix(
-                get(rubric, "primary")?,
-                &PyValue::str(" t/s"),
-            ))
+            .text(&na_with_suffix(get(rubric, "primary")?, " t/s"))
             .fixed(lit!(" ("))
             .text(&na(get(rubric, "source")?))
             .fixed(lit!(") |"))
@@ -706,10 +668,7 @@ pub fn build_md(
     );
     lines.add(
         Row::of(lit!("| floor (primary×(1−tol)) | "))
-            .text(&na_with_suffix(
-                get(rubric, "floor")?,
-                &PyValue::str(" t/s"),
-            ))
+            .text(&na_with_suffix(get(rubric, "floor")?, " t/s"))
             .fixed(lit!(" |"))
             .done(),
     );
@@ -732,7 +691,7 @@ pub fn build_md(
             .done(),
     );
     let warning = get(verdict, "warning")?;
-    if warning.is_truthy() {
+    if warning.truthy() {
         lines.add(
             Row::of(lit!("| ⚠ warning | "))
                 .val(warning)
@@ -741,9 +700,9 @@ pub fn build_md(
         );
     }
     let balance = get(verdict, "balance")?;
-    if balance.is_truthy() {
-        let gates = get(balance, "gates_verdict")?.is_truthy();
-        let state = match (get(balance, "pass")?.is_truthy(), gates) {
+    if balance.truthy() {
+        let gates = get(balance, "gates_verdict")?.truthy();
+        let state = match (get(balance, "pass")?.truthy(), gates) {
             (true, true) => "PASS",
             (true, false) => "정상(서술)",
             (false, true) => "REFUTE",
@@ -761,20 +720,23 @@ pub fn build_md(
         );
     }
     lines.add(lit!(""));
-    let is_refute = matches!(verdict_name.peel(), PyValue::Str(text) if text.equals("REFUTE"));
-    if is_refute && get(verdict, "refuted_claims")?.is_truthy() {
+    let is_refute = verdict_name.text_is("REFUTE");
+    if is_refute && get(verdict, "refuted_claims")?.truthy() {
         lines.add(lit!("**기각 사유(사람 참고):**"));
-        for claim in iterate(&subscript(verdict, "refuted_claims")?.clone())? {
+        for claim in verdict.required("refuted_claims")?.items()?.iter() {
             lines.add(
                 Row::of(lit!("- "))
-                    .val(get_or(&claim, "claim", &WORD_EMPTY)?)
+                    .val(get_or(claim, "claim", &V::string(""))?)
                     .fixed(lit!(" — "))
-                    .val(get_or(&claim, "reason", &WORD_EMPTY)?)
+                    .val(get_or(claim, "reason", &V::string(""))?)
                     .done(),
             );
         }
-        for hint in iterate(get_or(verdict, "diagnosis_hint", empty_list())?)? {
-            lines.add(Row::of(lit!("  - 진단 힌트: ")).val(&hint).done());
+        for hint in get_or(verdict, "diagnosis_hint", V::empty_array())?
+            .items()?
+            .iter()
+        {
+            lines.add(Row::of(lit!("  - 진단 힌트: ")).val(hint).done());
         }
         lines.add(lit!(""));
     }
@@ -782,14 +744,14 @@ pub fn build_md(
     let lite = get(index, "lite")?;
     lines.add(lit!("## lite 지표 (full ⊇ lite — 열 집합 중첩 보장)"));
     lines.add(lit!(""));
-    if is_dict(lite) && get(lite, "table")?.is_truthy() {
+    if lite.is_object() && get(lite, "table")?.truthy() {
         lines.add(lit!("> full 런이 lite 를 **포함해서 실행**한 결과다(별도 재측정 아님). cold-start TTFT 는 warmup 0 단일요청 측정이라 스윕(warmup 有)이 잴 수 없는 축이다."));
         lines.add(lit!(""));
-        lines.raw(subscript(lite, "table")?.clone());
-    } else if is_dict(lite) && get(lite, "error")?.is_truthy() {
+        lines.raw(lite.required("table")?);
+    } else if lite.is_object() && get(lite, "error")?.truthy() {
         lines.add(
             Row::of(lit!("> ⚠ lite 산정 실패: "))
-                .val(subscript(lite, "error")?)
+                .val(lite.required("error")?)
                 .fixed(lit!(" — 이 report 는 lite 열이 **결손**이다."))
                 .done(),
         );
@@ -807,10 +769,10 @@ pub fn build_md(
     ));
     lines.add(lit!("|---|---|---|---|---|---|---|"));
     let verdict_point = get(index, "verdict_point_level")?;
-    for level in list_of(index, "levels")? {
-        let measured = get_or_else(&level, "measured", empty_dict())?;
-        let level_name = get(&level, "level")?;
-        let marker = if equals(get(&level, "level")?, verdict_point) {
+    for level in list_of(index, "levels")?.iter() {
+        let measured = get_or_else(level, "measured", V::empty_object())?;
+        let level_name = get(level, "level")?;
+        let marker = if level_name.same_value(verdict_point) {
             " ★판정점"
         } else {
             ""
@@ -838,13 +800,13 @@ pub fn build_md(
         );
     }
     lines.add(lit!(""));
-    let truncated = get_or(index, "truncated", empty_list())?;
-    if truncated.is_truthy() {
+    let truncated = get_or(index, "truncated", V::empty_array())?;
+    if truncated.truthy() {
         lines.add(lit!(
             "**⚠ 절삭된 부하 레벨(적응 상한 클램프 — 조용히 자르지 않음):**"
         ));
-        for item in iterate(truncated)? {
-            lines.add(Row::of(lit!("- ")).val(&item).done());
+        for item in truncated.items()?.iter() {
+            lines.add(Row::of(lit!("- ")).val(item).done());
         }
         lines.add(lit!(""));
     } else {
@@ -862,19 +824,19 @@ pub fn build_md(
         "## 루프라인 컨텍스트 (결정론 상한 — 의심 임계, SLA 아님)"
     ));
     lines.add(lit!(""));
-    let roofline_map = if roofline.is_truthy() {
+    let roofline_map = if roofline.truthy() {
         roofline
     } else {
-        empty_dict()
+        V::empty_object()
     };
     lines.add(lit!("| 지표 | 값 |"));
     lines.add(lit!("|---|---|"));
-    let tps = PyValue::str(" t/s");
+    let tps = " t/s";
     lines.add(
         Row::of(lit!("| R_fp (forward-pass/s 상한, 100% MBU) | "))
             .text(&na_with_suffix(
                 first_truthy(rubric, roofline_map, "R_fp")?,
-                &tps,
+                tps,
             ))
             .fixed(lit!(" |"))
             .done(),
@@ -883,7 +845,7 @@ pub fn build_md(
         Row::of(lit!("| R_token (spec, accept_len×R_fp) | "))
             .text(&na_with_suffix(
                 first_truthy(rubric, roofline_map, "R_token")?,
-                &tps,
+                tps,
             ))
             .fixed(lit!(" |"))
             .done(),
@@ -892,7 +854,7 @@ pub fn build_md(
         Row::of(lit!("| expected_achievable (루프라인×MBU) | "))
             .text(&na_with_suffix(
                 first_truthy(rubric, roofline_map, "expected_achievable")?,
-                &tps,
+                tps,
             ))
             .fixed(lit!(" |"))
             .done(),
@@ -945,63 +907,44 @@ pub fn build_md(
 
 /// `lite_measurement_config()`: the configuration values of a cell declared lite-only (the record's shape is the
 /// classification owner's).
-pub fn lite_measurement_config() -> Res<PyValue> {
+pub(crate) fn lite_measurement_config<V: ReportValue>() -> Res<V> {
     let record = declared_lite_record(&PyValue::str(LITE_DECLARED_DETAIL))?;
-    let mut values = PyDict::new();
-    put(
-        &mut values,
-        "bench_mode",
-        subscript(&record, "bench_mode")?.clone(),
-    );
-    put(
-        &mut values,
-        "bench_mode_kind",
-        PyValue::str(bench_mode_kind(&record)),
-    );
-    put(
-        &mut values,
-        "bench_mode_source",
-        subscript(&record, "bench_mode_source")?.clone(),
-    );
-    put(
-        &mut values,
-        "downgrade_reason",
-        subscript(&record, "downgrade_reason")?.clone(),
-    );
-    put(
-        &mut values,
-        "downgrade_reason_source",
-        subscript(&record, "downgrade_reason_source")?.clone(),
-    );
-    put(&mut values, "bench_tool", PyValue::str(LITE_BENCH_TOOL));
-    put(&mut values, "bench_tool_version", PyValue::None);
-    put(
-        &mut values,
-        "bench_tool_version_source",
-        PyValue::str(LITE_BENCH_TOOL_VERSION_SOURCE),
-    );
-    put(&mut values, "repeats", PyValue::int(1));
-    put(
-        &mut values,
-        "repeats_source",
-        PyValue::str(LITE_REPEATS_SOURCE),
-    );
-    put(&mut values, "repeats_completed", PyValue::int(1));
-    put(&mut values, "dataset_kind", PyValue::str("synthetic"));
-    Ok(PyValue::Dict(values))
+    Ok(V::object([
+        (
+            "bench_mode",
+            V::from_text(record.required("bench_mode")?.display()),
+        ),
+        ("bench_mode_kind", V::string(bench_mode_kind(&record))),
+        (
+            "bench_mode_source",
+            V::from_text(record.required("bench_mode_source")?.display()),
+        ),
+        ("downgrade_reason", V::null().clone()),
+        ("downgrade_reason_source", V::null().clone()),
+        ("bench_tool", V::string(LITE_BENCH_TOOL)),
+        ("bench_tool_version", V::null().clone()),
+        (
+            "bench_tool_version_source",
+            V::string(LITE_BENCH_TOOL_VERSION_SOURCE),
+        ),
+        ("repeats", V::int(1)),
+        ("repeats_source", V::string(LITE_REPEATS_SOURCE)),
+        ("repeats_completed", V::int(1)),
+        ("dataset_kind", V::string("synthetic")),
+    ]))
 }
 
 /// The lite report: the judgement the raw reading carries (moved, not re-decided), the configuration table, the
 /// metrics table exactly as the lite owner rendered it, and the environment snapshot of the naming identity.
-pub fn build_lite_md(raw: &PyValue, lite: &PyValue, identity: &PyValue) -> Res<PyStr> {
+pub(crate) fn build_lite_md<V: ReportValue>(raw: &V, lite: &V, identity: &V) -> Res<PyStr> {
     let mut lines = Lines::default();
     lines.add(
         Row::of(lit!("# 경량 성능 보고서(lite) — `"))
-            .val(subscript(identity, "model")?)
+            .val(identity.required("model")?)
             .fixed(lit!("` @ "))
-            .val(subscript(identity, "gpu_model")?)
+            .val(identity.required("gpu_model")?)
             .fixed(lit!(" · vLLM "))
-            .val(subscript(identity, "vllm_version")?)
+            .val(identity.required("vllm_version")?)
             .done(),
     );
     lines.add(lit!(""));
@@ -1024,16 +967,19 @@ pub fn build_lite_md(raw: &PyValue, lite: &PyValue, identity: &PyValue) -> Res<P
             .fixed(lit!(" |"))
             .done(),
     );
-    for reason in iterate(get_or_else(raw, "lite_verdict_reasons", empty_list())?)? {
+    for reason in get_or_else(raw, "lite_verdict_reasons", V::empty_array())?
+        .items()?
+        .iter()
+    {
         lines.add(
             Row::of(lit!("| 사유 | "))
-                .text(&replace_text(&display(&reason), '|', "/"))
+                .text(&replace_text(&reason.display(), '|', "/"))
                 .fixed(lit!(" |"))
                 .done(),
         );
     }
     lines.add(lit!(""));
-    lines.extend(measurement_config_section(&lite_measurement_config()?)?);
+    lines.extend(measurement_config_section(&lite_measurement_config::<V>()?)?);
     lines.add(lit!("## lite 지표 (서빙 성공 직후 스냅샷 · inform-only)"));
     lines.add(lit!(""));
     lines.add(
@@ -1044,8 +990,8 @@ pub fn build_lite_md(raw: &PyValue, lite: &PyValue, identity: &PyValue) -> Res<P
     );
     lines.add(lit!(""));
     let table = get(lite, "table")?;
-    if table.is_truthy() {
-        lines.raw(table.clone());
+    if table.truthy() {
+        lines.raw(table);
     } else {
         lines.add(lit!(
             "> ⚠ lite 표 산정 실패 — 이 리포트는 lite 지표가 **결손**이다."
@@ -1073,7 +1019,7 @@ pub fn build_lite_md(raw: &PyValue, lite: &PyValue, identity: &PyValue) -> Res<P
             Row::of(lit!("| "))
                 .lit(key)
                 .fixed(lit!(" | "))
-                .text(&table_cell(get(identity, key)?))
+                .text(&get(identity, key)?.table_cell())
                 .fixed(lit!(" |"))
                 .done(),
         );
@@ -1084,20 +1030,20 @@ pub fn build_lite_md(raw: &PyValue, lite: &PyValue, identity: &PyValue) -> Res<P
             Row::of(lit!("| "))
                 .lit(key)
                 .fixed(lit!(" | "))
-                .text(&table_cell(get(source, key)?))
+                .text(&get(source, key)?.table_cell())
                 .fixed(lit!(" |"))
                 .done(),
         );
     }
     lines.add(
         Row::of(lit!("| lite_accept_len | "))
-            .text(&table_cell(get(lite, "accept_len")?))
+            .text(&get(lite, "accept_len")?.table_cell())
             .fixed(lit!(" |"))
             .done(),
     );
     lines.add(
         Row::of(lit!("| lite_accept_len_src | "))
-            .text(&table_cell(get(lite, "accept_len_src")?))
+            .text(&get(lite, "accept_len_src")?.table_cell())
             .fixed(lit!(" |"))
             .done(),
     );
@@ -1300,8 +1246,8 @@ fn lower(text: &PyStr) -> PyStr {
     }
 }
 
-fn or_text(value: Option<PyStr>, fallback: &str) -> PyValue {
-    PyValue::Str(
+fn or_text<V: ReportValue>(value: Option<PyStr>, fallback: &str) -> V {
+    V::from_text(
         value
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| py(fallback)),
@@ -1309,19 +1255,18 @@ fn or_text(value: Option<PyStr>, fallback: &str) -> PyValue {
 }
 
 /// Where `lite_identity` finds environment variables: the process, or an injected mapping.
-pub enum Environment<'a> {
-    Process,
-    Mapping(&'a PyValue),
+pub(crate) enum Environment<'a, V> {
+    ProcessVersion(Option<PyStr>),
+    Mapping(&'a V),
 }
 
-impl Environment<'_> {
-    fn get(&self, name: &str) -> Res<PyValue> {
+impl<V: ReportValue> Environment<'_, V> {
+    fn version(&self) -> Res<V> {
         match self {
-            Environment::Process => Ok(std::env::var_os(name).map_or(PyValue::None, |value| {
-                use std::os::unix::ffi::OsStrExt;
-                PyValue::Str(PyStr::from_surrogateescape(value.as_bytes()))
-            })),
-            Environment::Mapping(map) => get(map, name).cloned(),
+            Self::ProcessVersion(version) => Ok(version
+                .clone()
+                .map_or_else(|| V::null().clone(), V::from_text)),
+            Self::Mapping(map) => get(*map, "EASY_VLLM_VERSION").cloned(),
         }
     }
 }
@@ -1331,24 +1276,27 @@ impl Environment<'_> {
 /// engine log, config comment — first that has one), quantization, tensor parallelism and measuring node. Each
 /// value carries a `*_source` saying where it came from. A run whose manifest has no GPU, or that has no model
 /// input at all, is refused with `LiteIdentityError` instead of being named `NA`.
-pub fn lite_identity(raw: &PyValue, environment: &Environment<'_>) -> Res<PyValue> {
+pub(crate) fn lite_identity<V: ReportValue>(raw: &V, environment: &Environment<'_, V>) -> Res<V> {
     let config_name = {
         let value = get(raw, "config_name")?;
-        if value.is_truthy() {
-            display(value).strip()
+        if value.truthy() {
+            value.display().strip()
         } else {
             PyStr::default()
         }
     };
-    let config_text = read_text_or_empty(get(raw, "config_yaml")?)?;
-    let env_text = read_text_or_empty(get(raw, "env_file")?)?;
-    let manifest_text = read_text_or_empty(get(raw, "manifest")?)?;
-    let engine_text = read_text_or_empty(get(raw, "engine_log")?)?;
+    let config_text = read_text_or_empty(get(raw, "config_yaml")?.to_legacy().as_ref())?;
+    let env_text = read_text_or_empty(get(raw, "env_file")?.to_legacy().as_ref())?;
+    let manifest_text = read_text_or_empty(get(raw, "manifest")?.to_legacy().as_ref())?;
+    let engine_text = read_text_or_empty(get(raw, "engine_log")?.to_legacy().as_ref())?;
     let Some(gpu_model) = grep_yaml(&manifest_text, &lit!("gpu_model")).filter(|g| !g.is_empty())
     else {
         return Err(identity_failure(&format!(
             "manifest({}) 에 gpu_model 이 없다 — 리포트 이름의 gpu 축을 NA 로 짓지 않는다",
-            display(get(raw, "manifest")?).to_utf8().unwrap_or_default()
+            get(raw, "manifest")?
+                .display()
+                .to_utf8()
+                .unwrap_or_default()
         )));
     };
     let model_path = grep_yaml(&config_text, &lit!("model")).unwrap_or_default();
@@ -1373,10 +1321,10 @@ pub fn lite_identity(raw: &PyValue, environment: &Environment<'_>) -> Res<PyValu
         ));
     };
     let vllm_build = engine_build(engine_text.code_points());
-    let declared_version = environment.get("EASY_VLLM_VERSION")?;
+    let declared_version = environment.version()?;
     let image_tag = grep_env(&env_text, &lit!("IMAGE_TAG"));
-    let mut version: Option<(PyValue, PyStr)> = None;
-    if declared_version.is_truthy() {
+    let mut version: Option<(V, PyStr)> = None;
+    if declared_version.truthy() {
         version = Some((declared_version, lit!("declared(env EASY_VLLM_VERSION)")));
     }
     if version.is_none() {
@@ -1384,14 +1332,14 @@ pub fn lite_identity(raw: &PyValue, environment: &Environment<'_>) -> Res<PyValu
             .as_ref()
             .and_then(|tag| image_tag_version(tag.code_points()))
         {
-            version = Some((PyValue::Str(found), lit!("derived(envfile IMAGE_TAG)")));
+            version = Some((V::from_text(found), lit!("derived(envfile IMAGE_TAG)")));
         }
     }
     if version.is_none() {
         if let Some(build) = &vllm_build {
             if let Some(end) = dotted_triple(build.code_points(), 0) {
                 version = Some((
-                    PyValue::Str(PyStr::from_code_points(build.code_points()[..end].to_vec())),
+                    V::from_text(PyStr::from_code_points(build.code_points()[..end].to_vec())),
                     lit!("measured(engine log 자기보고)"),
                 ));
             }
@@ -1400,9 +1348,9 @@ pub fn lite_identity(raw: &PyValue, environment: &Environment<'_>) -> Res<PyValu
     let (vllm, vllm_source) = match version {
         Some(found) => found,
         None => match config_comment_version(config_text.code_points()) {
-            Some(found) => (PyValue::Str(found), lit!("declared(config yaml comment)")),
+            Some(found) => (V::from_text(found), lit!("declared(config yaml comment)")),
             None => (
-                PyValue::str("NA"),
+                V::string("NA"),
                 lit!("absent(env·envfile·엔진 로그·config 모두)"),
             ),
         },
@@ -1428,7 +1376,7 @@ pub fn lite_identity(raw: &PyValue, environment: &Environment<'_>) -> Res<PyValu
         None => infer_tensor_parallel(&manifest_text, topology)?,
     };
     let self_role = grep_yaml(&manifest_text, &lit!("self_role"));
-    let (node, node_source) = if matches!(topology.peel(), PyValue::Str(t) if t.equals("multi")) {
+    let (node, node_source) = if topology.text_is("multi") {
         (
             lit!("cluster"),
             lit!("derived(topology=multi — 쌍이 하나의 측정 정체성)"),
@@ -1446,75 +1394,49 @@ pub fn lite_identity(raw: &PyValue, environment: &Environment<'_>) -> Res<PyValu
     } else {
         (lit!("main"), lit!("defaulted(self_role absent)"))
     };
-    let mut identity = PyDict::new();
-    put(&mut identity, "model", PyValue::Str(model));
-    put(&mut identity, "model_source", PyValue::Str(model_source));
-    put(
-        &mut identity,
+    let mut identity = Vec::new();
+    identity.push(("model", V::from_text(model)));
+    identity.push(("model_source", V::from_text(model_source)));
+    identity.push((
         "serving_config",
-        PyValue::Str(
+        V::from_text(
             serving_name
                 .filter(|s| !s.is_empty())
                 .or_else(|| (!config_name.is_empty()).then(|| config_name.clone()))
                 .unwrap_or_else(|| lit!("NA")),
         ),
-    );
-    put(&mut identity, "gpu_model", PyValue::Str(gpu_model.clone()));
-    put(
-        &mut identity,
-        "gpu_key",
-        PyValue::Str(gpu_key(&PyValue::Str(gpu_model))),
-    );
-    put(&mut identity, "vllm_version", vllm);
-    put(
-        &mut identity,
-        "vllm_version_source",
-        PyValue::Str(vllm_source),
-    );
-    put(&mut identity, "vllm_build", or_text(vllm_build, "NA"));
-    put(&mut identity, "topology", topology.clone());
-    put(&mut identity, "quantization", PyValue::Str(quant));
-    put(
-        &mut identity,
-        "quantization_source",
-        PyValue::Str(quant_source),
-    );
-    put(
-        &mut identity,
-        "tensor_parallel_size",
-        PyValue::Str(tensor_parallel),
-    );
-    put(&mut identity, "measured_node", PyValue::Str(node));
-    put(
-        &mut identity,
-        "measured_node_source",
-        PyValue::Str(node_source),
-    );
-    put(&mut identity, "image_tag", or_text(image_tag, "NA"));
+    ));
+    identity.push(("gpu_model", V::from_text(gpu_model.clone())));
+    identity.push(("gpu_key", V::from_text(gpu_key_text(&gpu_model))));
+    identity.push(("vllm_version", vllm));
+    identity.push(("vllm_version_source", V::from_text(vllm_source)));
+    identity.push(("vllm_build", or_text(vllm_build, "NA")));
+    identity.push(("topology", topology.clone()));
+    identity.push(("quantization", V::from_text(quant)));
+    identity.push(("quantization_source", V::from_text(quant_source)));
+    identity.push(("tensor_parallel_size", V::from_text(tensor_parallel)));
+    identity.push(("measured_node", V::from_text(node)));
+    identity.push(("measured_node_source", V::from_text(node_source)));
+    identity.push(("image_tag", or_text(image_tag, "NA")));
     for (key, source) in [
         ("max_model_len", "max-model-len"),
         ("max_num_seqs", "max-num-seqs"),
         ("kv_cache_memory_bytes", "kv-cache-memory-bytes"),
         ("gpu_memory_utilization", "gpu-memory-utilization"),
     ] {
-        put(
-            &mut identity,
-            key,
-            or_text(grep_yaml(&config_text, &py(source)), "NA"),
-        );
+        identity.push((key, or_text(grep_yaml(&config_text, &py(source)), "NA")));
     }
-    Ok(PyValue::Dict(identity))
+    Ok(V::object(identity))
 }
 
 /// Tensor parallelism when the config does not state it: one node's GPUs on a single-node topology, the node
 /// list times the GPUs per node otherwise; `1` whenever the manifest cannot say.
-fn infer_tensor_parallel(manifest_text: &PyStr, raw_topology: &PyValue) -> Res<PyStr> {
+fn infer_tensor_parallel(manifest_text: &PyStr, raw_topology: &impl ReportValue) -> Res<PyStr> {
     let gpus_per_node = grep_yaml(manifest_text, &lit!("gpus_per_node")).filter(|g| !g.is_empty());
-    let topology = match grep_yaml(manifest_text, &lit!("topology")).filter(|t| !t.is_empty()) {
-        Some(declared) => PyValue::Str(declared),
-        None => raw_topology.clone(),
-    };
-    let shown = display(&topology).strip();
+    let shown = grep_yaml(manifest_text, &lit!("topology"))
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| raw_topology.display())
+        .strip();
     let shown = {
         let points = shown.code_points();
         let start = points
@@ -1568,6 +1490,47 @@ pub fn manifest_path_labels_value(manifest_path: &PyValue) -> Res<PyValue> {
 }
 
 /// `_label_path(value, labels)`.
-pub fn label_path_value(value: &PyValue, labels: &PyValue) -> Res<PyValue> {
+pub(crate) fn label_path_value<V: ReportValue>(value: &V, labels: &V) -> Res<V> {
     label_path(value, labels)
+}
+
+pub(crate) enum LiteIdentity {
+    Json(Value),
+    Historical(PyValue),
+}
+
+impl LiteIdentity {
+    pub(crate) fn into_legacy(self) -> PyValue {
+        match self {
+            Self::Json(identity) => PyValue::from(identity),
+            Self::Historical(identity) => identity,
+        }
+    }
+}
+
+pub(crate) fn resolve_lite_identity(raw: &PyValue, environ: Option<&PyValue>) -> Res<LiteIdentity> {
+    if let Some(environ) = environ {
+        return match native_inputs([raw, environ]) {
+            Some([raw, environ]) => {
+                lite_identity(&raw, &Environment::Mapping(&environ)).map(LiteIdentity::Json)
+            }
+            None => {
+                lite_identity(raw, &Environment::Mapping(environ)).map(LiteIdentity::Historical)
+            }
+        };
+    }
+    use std::os::unix::ffi::OsStrExt;
+    let version = std::env::var_os("EASY_VLLM_VERSION")
+        .map(|value| PyStr::from_surrogateescape(value.as_bytes()));
+    if version.as_ref().is_none_or(|text| text.to_utf8().is_some()) {
+        if let Some([raw]) = native_inputs([raw]) {
+            return lite_identity(&raw, &Environment::ProcessVersion(version))
+                .map(LiteIdentity::Json);
+        }
+    }
+    lite_identity(raw, &Environment::ProcessVersion(version)).map(LiteIdentity::Historical)
+}
+
+pub(crate) fn lite_identity_compat(raw: &PyValue, environ: Option<&PyValue>) -> Res<PyValue> {
+    resolve_lite_identity(raw, environ).map(LiteIdentity::into_legacy)
 }

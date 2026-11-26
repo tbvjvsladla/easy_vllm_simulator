@@ -19,9 +19,9 @@ use crate::pysort::py_eq;
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_axis::{
-    band_pct, parse_repeats, repetition_established, summarize, SummarizeRequest,
-    REPEAT_KIND_COLD, REPEAT_KIND_WARM, SCHEMA_REL, SIGNAL_RUN_FAILED,
-    STOP_KIND_CLAMP, STOP_KIND_REPEAT_BREAK,
+    band_pct, parse_repeats, repetition_established, summarize_compat, SummarizeRequest,
+    REPEAT_KIND_COLD, REPEAT_KIND_WARM, SCHEMA_REL, SIGNAL_RUN_FAILED, STOP_KIND_CLAMP,
+    STOP_KIND_REPEAT_BREAK,
 };
 use crate::repeat_fs::{aggregate_level, record_run, AggregateRequest, RunBoundary};
 use crate::repeat_owner::{resolve_repeats, CampaignOwner, RepoRoot, ResolveRequest};
@@ -482,14 +482,13 @@ fn summary_value(
     source: &PyValue,
     kind: &PyValue,
 ) -> Result<PyValue, Failure> {
-    Ok(summarize(&SummarizeRequest {
+    summarize_compat(&SummarizeRequest {
         levels,
         requested,
         requested_source: source,
         kind,
         clamp_run: &PyValue::None,
-    })?
-    .to_value())
+    })
 }
 
 fn aggregation_and_summary(rec: &mut Recorder, temp: &TempRoot) -> Result<(), Failure> {
@@ -695,14 +694,13 @@ fn level_with(level: i64, runs: &str) -> String {
 
 fn summary_of(levels: &[String], clamp_run: Option<&PyValue>) -> Result<PyValue, Failure> {
     let levels = json(&format!("[{}]", levels.join(", ")));
-    Ok(summarize(&SummarizeRequest {
+    summarize_compat(&SummarizeRequest {
         levels: &levels,
         requested: &PyValue::None,
         requested_source: &PyValue::None,
         kind: &PyValue::None,
         clamp_run: clamp_run.unwrap_or(&PyValue::None),
-    })?
-    .to_value())
+    })
 }
 
 fn stop_and_repetition_condition(rec: &mut Recorder) -> Result<(), Failure> {

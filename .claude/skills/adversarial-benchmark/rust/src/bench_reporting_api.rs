@@ -28,8 +28,8 @@ use crate::pyvalue::{PyDict, PyValue};
 use crate::render_max_report;
 use crate::render_report::{
     bench_mode_view, build_lite_md, build_md, full_measurement_config, label_path_value,
-    lite_identity, lite_measurement_config, manifest_path_labels_value, measurement_config_section,
-    repetition_section, Environment, DEFAULT_RECORD_STATUS, LITE_BENCH_TOOL,
+    lite_identity_compat, lite_measurement_config, manifest_path_labels_value,
+    measurement_config_section, repetition_section, DEFAULT_RECORD_STATUS, LITE_BENCH_TOOL,
     LITE_BENCH_TOOL_VERSION_SOURCE, LITE_DECLARED_DETAIL, LITE_REPEATS_SOURCE,
     MEASUREMENT_CONFIG_KEYS, MEASUREMENT_CONFIG_TITLE,
 };
@@ -41,8 +41,8 @@ use crate::repeat_api_cli::{
     Bound, Signature, Wire,
 };
 use crate::report_support::{
-    fnum, grep_env, grep_yaml, load_json_or_exit, na, na_with_suffix, read_text_or_empty,
-    repo_root, table_cell, yaml_scalar, Diagnostics,
+    fnum, grep_env, grep_yaml, load_json_or_exit, na_with_suffix, native_inputs,
+    read_text_or_empty, repo_root, table_cell, yaml_scalar, Diagnostics,
 };
 
 const NATIVE_HELP: &str = "bench_reporting_api Rust-only commands:\n  bench_reporting_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  bench_reporting_api constants        the module constants as one JSON object\n  bench_reporting_api native-help      this text\n";
@@ -151,6 +151,28 @@ fn lines_value(lines: Vec<PyStr>) -> PyValue {
 
 /// One operation of one owner, with the arguments as a Python call gives them. Whatever the call wrote to
 /// standard error is appended to `diagnostics`.
+// Bind the historical signature before attempting S1 conversion. A row outside
+// S1 keeps its original values through the same owner implementation.
+macro_rules! reporting_call {
+    ($function:path, $convert:expr; $($name:ident = $value:expr),+ $(,)?) => {{
+        let ($($name,)+) = ($($value,)+);
+        match native_inputs([$($name),+]) {
+            Some([$($name),+]) => $function($(&$name),+).map($convert),
+            None => $function($($name),+).map($convert),
+        }
+    }};
+}
+
+macro_rules! reporting_value {
+    ($function:path; $($name:ident = $value:expr),+ $(,)?) => {{
+        let ($($name,)+) = ($($value,)+);
+        match native_inputs([$($name),+]) {
+            Some([$($name),+]) => $function($(&$name),+).map(PyValue::from),
+            None => $function($($name),+),
+        }
+    }};
+}
+
 pub fn evaluate_operation(
     operation: &str,
     arguments: &PyDict,
@@ -178,7 +200,7 @@ pub fn evaluate_operation(
         }
         ("render_max_report", "na") => {
             let call = signature("na", &["v"]).bind(arguments)?;
-            Ok(str_result(na(call.get_ref("v"))))
+            Ok(str_result(render_max_report::na_compat(call.get_ref("v"))))
         }
         ("render_sweep_map", "_na") => {
             let call = signature("_na", &["v"]).bind(arguments)?;
@@ -252,15 +274,18 @@ pub fn evaluate_operation(
         }
         ("render_report", "_label_path") => {
             let call = signature("_label_path", &["value", "labels"]).bind(arguments)?;
-            label_path_value(call.get_ref("value"), call.get_ref("labels"))
+            reporting_value!(label_path_value;
+                value = call.get_ref("value"),
+                labels = call.get_ref("labels"),
+            )
         }
         ("render_report", "_bench_mode_view") => {
             let call = signature("_bench_mode_view", &["index", "record", "record_status"])
                 .bind(arguments)?;
-            Ok(str_result(bench_mode_view(
-                call.get_ref("record"),
-                call.get_ref("record_status"),
-            )?))
+            reporting_call!(bench_mode_view, str_result;
+                record = call.get_ref("record"),
+                status = call.get_ref("record_status"),
+            )
         }
         ("render_report", "_repetition_section") => {
             let call = signature(
@@ -268,17 +293,15 @@ pub fn evaluate_operation(
                 &["index", "bench_mode_record", "bench_mode_status"],
             )
             .bind(arguments)?;
-            Ok(lines_value(repetition_section(
-                call.get_ref("index"),
-                call.get_ref("bench_mode_record"),
-                call.get_ref("bench_mode_status"),
-            )?))
+            reporting_call!(repetition_section, lines_value;
+                index = call.get_ref("index"),
+                record = call.get_ref("bench_mode_record"),
+                status = call.get_ref("bench_mode_status"),
+            )
         }
         ("render_report", "measurement_config_section") => {
             let call = signature("measurement_config_section", &["values"]).bind(arguments)?;
-            Ok(lines_value(measurement_config_section(
-                call.get_ref("values"),
-            )?))
+            reporting_call!(measurement_config_section, lines_value; values = call.get_ref("values"))
         }
         ("render_report", "full_measurement_config") => {
             let call = signature(
@@ -286,15 +309,15 @@ pub fn evaluate_operation(
                 &["index", "bench_mode_record", "bench_mode_status"],
             )
             .bind(arguments)?;
-            full_measurement_config(
-                call.get_ref("index"),
-                call.get_ref("bench_mode_record"),
-                call.get_ref("bench_mode_status"),
+            reporting_value!(full_measurement_config;
+                index = call.get_ref("index"),
+                record = call.get_ref("bench_mode_record"),
+                status = call.get_ref("bench_mode_status"),
             )
         }
         ("render_report", "lite_measurement_config") => {
             signature("lite_measurement_config", &[]).bind(arguments)?;
-            lite_measurement_config()
+            lite_measurement_config::<agent_runtime_support::serde_json::Value>().map(PyValue::from)
         }
         ("render_report", "build_md") => {
             let call = with_defaults(
@@ -318,32 +341,29 @@ pub fn evaluate_operation(
                 text(DEFAULT_RECORD_STATUS),
             );
             let labels = given(&call, arguments, "path_labels", PyValue::None);
-            Ok(str_result(build_md(
-                call.get_ref("index"),
-                call.get_ref("verdict"),
-                call.get_ref("roofline"),
-                &record,
-                &status,
-                &labels,
-            )?))
+            reporting_call!(build_md, str_result;
+                index = call.get_ref("index"),
+                verdict = call.get_ref("verdict"),
+                roofline = call.get_ref("roofline"),
+                record = &record,
+                status = &status,
+                labels = &labels,
+            )
         }
         ("render_report", "lite_identity") => {
             let call = with_defaults("lite_identity", &["raw", "environ"], &["environ"])
                 .bind(arguments)?;
             let environ = given(&call, arguments, "environ", PyValue::None);
-            if matches!(environ.peel(), PyValue::None) {
-                lite_identity(call.get_ref("raw"), &Environment::Process)
-            } else {
-                lite_identity(call.get_ref("raw"), &Environment::Mapping(&environ))
-            }
+            let environ = (!matches!(environ.peel(), PyValue::None)).then_some(&environ);
+            lite_identity_compat(call.get_ref("raw"), environ)
         }
         ("render_report", "build_lite_md") => {
             let call = signature("build_lite_md", &["raw", "lite", "identity"]).bind(arguments)?;
-            Ok(str_result(build_lite_md(
-                call.get_ref("raw"),
-                call.get_ref("lite"),
-                call.get_ref("identity"),
-            )?))
+            reporting_call!(build_lite_md, str_result;
+                raw = call.get_ref("raw"),
+                lite = call.get_ref("lite"),
+                identity = call.get_ref("identity"),
+            )
         }
         ("render_sweep_map", "assert_no_ranking") => {
             let call = with_defaults("assert_no_ranking", &["payload", "path"], &["path"])
@@ -352,29 +372,37 @@ pub fn evaluate_operation(
             let PyValue::Str(path) = path.peel() else {
                 return Err(Failure::new("TypeError", "path must be a string"));
             };
-            assert_no_ranking(call.get_ref("payload"), &path.to_utf8().unwrap_or_default())?;
+            let path = path.to_utf8().unwrap_or_default();
+            let payload = call.get_ref("payload");
+            match native_inputs([payload]) {
+                Some([payload]) => assert_no_ranking(&payload, &path)?,
+                None => assert_no_ranking(payload, &path)?,
+            }
             Ok(PyValue::None)
         }
         ("render_sweep_map", "build") => {
             let call = signature("build", &["state", "stop"]).bind(arguments)?;
-            build(call.get_ref("state"), call.get_ref("stop"))
+            reporting_value!(build;
+                state = call.get_ref("state"),
+                stop = call.get_ref("stop"),
+            )
         }
         ("render_sweep_map", "render_markdown") => {
             let call = signature("render_markdown", &["doc"]).bind(arguments)?;
-            Ok(str_result(render_markdown(call.get_ref("doc"))?))
+            reporting_call!(render_markdown, str_result; doc = call.get_ref("doc"))
         }
         ("render_max_report", "build_md") => {
             let call = signature("build_md", &["idx"]).bind(arguments)?;
-            Ok(str_result(render_max_report::build_md(
+            Ok(str_result(render_max_report::build_md_compat(
                 call.get_ref("idx"),
             )?))
         }
         ("publish_benchmark_record", "build_yaml") => {
             let call = signature("build_yaml", &["index", "verdict"]).bind(arguments)?;
-            Ok(str_result(crate::publish_record::build_yaml(
-                call.get_ref("index"),
-                call.get_ref("verdict"),
-            )?))
+            reporting_call!(crate::publish_record::build_yaml, str_result;
+                index = call.get_ref("index"),
+                verdict = call.get_ref("verdict"),
+            )
         }
         ("publish_benchmark_record", "build_lite_yaml") => {
             let call = signature(
@@ -388,13 +416,13 @@ pub fn evaluate_operation(
                 ],
             )
             .bind(arguments)?;
-            Ok(str_result(crate::publish_record::build_lite_yaml(
-                call.get_ref("meta"),
-                call.get_ref("lite"),
-                call.get_ref("measured_utc"),
-                call.get_ref("entry_path"),
-                call.get_ref("verdict_source"),
-            )?))
+            reporting_call!(crate::publish_record::build_lite_yaml, str_result;
+                meta = call.get_ref("meta"),
+                lite = call.get_ref("lite"),
+                measured = call.get_ref("measured_utc"),
+                entry = call.get_ref("entry_path"),
+                source = call.get_ref("verdict_source"),
+            )
         }
         ("doc_naming", "kst_tokens") => {
             let call = signature("kst_tokens", &["generated_utc"]).bind(arguments)?;

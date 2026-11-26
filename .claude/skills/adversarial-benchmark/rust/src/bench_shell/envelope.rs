@@ -2,15 +2,16 @@
 
 use super::document::write_pretty;
 use super::{Console, Context, Done};
+use crate::campaign_record::CampaignRecord as JsonRecord;
 use crate::dataset_prep::dump_failure;
 use crate::guidellm::Failure;
 use crate::lite_engine_log::decode_log_text;
 use crate::ospath;
 use crate::pynumber::int_from_str;
 use crate::pystr::{is_python_space, PyStr};
-use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_text::cat;
 use crate::sweep_meta_scan as scan;
+use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 
 fn int_of(text: &PyStr) -> Result<BigInt, Failure> {
@@ -22,13 +23,17 @@ pub(super) fn max_level(context: &Context<'_>, console: &mut Console) -> Done {
     let length = int_of(&context.required("ML")?)?;
     let exit_status = int_of(&context.required("SE")?)?;
     let status = context.required("ST")?;
-    let mut result = PyDict::new();
-    result.set("max_model_len", PyValue::int(length));
-    result.set("serve_smoke_exit", PyValue::int(exit_status));
-    result.set("status", PyValue::Str(status));
-    let shown = PyValue::Dict(result)
-        .dumps_unicode()
-        .map_err(dump_failure)?;
+    let mut result = JsonRecord::object();
+    result.set_record("max_model_len", JsonRecord::from_integer(length));
+    result.set_record("serve_smoke_exit", JsonRecord::from_integer(exit_status));
+    result.set_record("status", JsonRecord::from_text(status));
+    let shown = match result {
+        JsonRecord::Native(value) => {
+            use crate::report_support::{json_text, JsonText};
+            json_text(&value, JsonText::Wire)
+        }
+        JsonRecord::Wire(value) => value.dumps_unicode().map_err(dump_failure)?,
+    };
     console.print(shown);
     Ok(())
 }
@@ -62,27 +67,27 @@ fn or_text(value: Option<PyStr>, default: &str) -> PyStr {
 }
 
 /// One level's recorded result, or the `safe` default when the level directory has no readable result.
-fn level_result(max_dir: &PyStr, level: &BigInt) -> Result<PyValue, Failure> {
+fn level_result(max_dir: &PyStr, level: &BigInt) -> Result<JsonRecord, Failure> {
     let path = ospath::join_all(
         &ospath::join_all(max_dir, &[&format!("level_{level}")]),
         &["result.json"],
     );
     match crate::pyfs::load_json_or_none(&path)? {
-        Some(result) => Ok(result),
+        Some(result) => Ok(JsonRecord::from_wire(result)),
         None => {
-            let mut standard = PyDict::new();
-            standard.set("max_model_len", PyValue::int(level.clone()));
-            standard.set("status", PyValue::str("safe"));
-            Ok(PyValue::Dict(standard))
+            let mut standard = JsonRecord::object();
+            standard.set_record("max_model_len", JsonRecord::from_integer(level.clone()));
+            standard.set("status", "safe".into());
+            Ok(standard)
         }
     }
 }
 
 /// `int(os.environ[name]) if os.environ.get(name) else None`.
-fn optional_count(context: &Context<'_>, name: &str) -> Result<PyValue, Failure> {
+fn optional_count(context: &Context<'_>, name: &str) -> Result<JsonRecord, Failure> {
     match context.non_empty(name) {
-        Some(text) => Ok(PyValue::int(int_of(&text)?)),
-        None => Ok(PyValue::None),
+        Some(text) => Ok(JsonRecord::from_integer(int_of(&text)?)),
+        None => Ok(JsonRecord::NULL),
     }
 }
 
@@ -96,7 +101,7 @@ pub(super) fn max_index(context: &Context<'_>, console: &mut Console) -> Done {
     let manifest = read_text(&context.required("MANIFEST")?);
     let serve_config = read_text(&context.required("CFGYAML")?);
     let gpu = or_text(declared(&manifest, "gpu_model"), "NA");
-    let gpu_key = crate::bench_naming::gpu_key(&PyValue::Str(gpu.clone()));
+    let gpu_key = crate::bench_naming::gpu_key_text(&gpu);
     let vllm = match context.non_empty("EASY_VLLM_VERSION") {
         Some(version) => version,
         None => or_text(
@@ -115,7 +120,7 @@ pub(super) fn max_index(context: &Context<'_>, console: &mut Console) -> Done {
         safe_levels.push(level_result(&max_dir, level)?);
     }
     let truncation = read_text(&ospath::join_all(&max_dir, &["truncation.log"]));
-    let truncated: Vec<PyValue> = scan::split_lines(&truncation)
+    let truncated: Vec<_> = scan::split_lines(&truncation)
         .iter()
         .map(|line| scan::to_string(line))
         .map(|line| {
@@ -123,49 +128,54 @@ pub(super) fn max_index(context: &Context<'_>, console: &mut Console) -> Done {
                 .to_string()
         })
         .filter(|line| line.contains("unsafe") || line.contains("skip") || line.contains("미구현"))
-        .map(|line| PyValue::str(&line))
+        .map(Value::String)
         .collect();
     let generated = (context.clock)();
-    let mut meta = PyDict::new();
-    meta.set("model", PyValue::Str(config.clone()));
-    meta.set("gpu_model", PyValue::Str(gpu));
-    meta.set("gpu_key", PyValue::Str(gpu_key));
-    meta.set("vllm_version", PyValue::Str(vllm));
-    meta.set("topology", PyValue::Str(topology.clone()));
-    meta.set("tensor_parallel_size", PyValue::Str(tensor_parallel));
-    meta.set(
-        "driver_version",
-        PyValue::Str(or_text(declared(&manifest, "driver_version"), "NA")),
-    );
-    meta.set(
-        "quantization",
-        PyValue::Str(or_text(declared(&serve_config, "quantization"), "NA")),
-    );
-    meta.set(
-        "moe_backend",
-        PyValue::Str(or_text(declared(&serve_config, "moe-backend"), "NA")),
-    );
-    meta.set("image_tag", PyValue::str("NA"));
+    let mut meta = JsonRecord::object();
+    for (key, text) in [
+        ("model", config.clone()),
+        ("gpu_model", gpu),
+        ("gpu_key", gpu_key),
+        ("vllm_version", vllm),
+        ("topology", topology.clone()),
+        ("tensor_parallel_size", tensor_parallel),
+        (
+            "driver_version",
+            or_text(declared(&manifest, "driver_version"), "NA"),
+        ),
+        (
+            "quantization",
+            or_text(declared(&serve_config, "quantization"), "NA"),
+        ),
+        (
+            "moe_backend",
+            or_text(declared(&serve_config, "moe-backend"), "NA"),
+        ),
+    ] {
+        meta.set_record(key, JsonRecord::from_text(text));
+    }
+    meta.set("image_tag", "NA".into());
     let ceiling = optional_count(context, "SAFE_CEIL")?;
     let original = optional_count(context, "ORIG_LEN")?;
     let (level_count, truncated_count) = (safe_levels.len(), truncated.len());
-    let mut index = PyDict::new();
-    index.set("config", PyValue::Str(config));
-    index.set("topology", PyValue::Str(topology));
-    index.set("axis", PyValue::str("max-model-len"));
-    index.set("generated_utc", PyValue::str(&generated));
-    index.set("safe_ceiling_max_model_len", ceiling.clone());
-    index.set("original_max_model_len", original);
-    index.set("meta", PyValue::Dict(meta));
-    index.set("safe_levels", PyValue::List(safe_levels));
-    index.set("truncated", PyValue::List(truncated));
+    let ceiling_text = ceiling.value().display_text();
+    let mut index = JsonRecord::object();
+    index.set_record("config", JsonRecord::from_text(config));
+    index.set_record("topology", JsonRecord::from_text(topology));
+    index.set("axis", "max-model-len".into());
+    index.set("generated_utc", generated.into());
+    index.set_record("safe_ceiling_max_model_len", ceiling);
+    index.set_record("original_max_model_len", original);
+    index.set_record("meta", meta);
+    index.set_record("safe_levels", JsonRecord::array(safe_levels));
+    index.set("truncated", Value::Array(truncated));
     let output = ospath::join_all(&max_dir, &["max_index.json"]);
-    write_pretty(&output, &PyValue::Dict(index), false)?;
+    write_pretty(&output, &index, false)?;
     console.print(cat!(
         "[max_envelope] max_index.json → ",
         output,
         " (안전상한 max-model-len=",
-        ceiling.display_text(),
+        ceiling_text,
         " · 안전레벨 ",
         level_count.to_string(),
         " · 절삭 ",

@@ -21,10 +21,10 @@ use crate::pyjson::{decode_file_text, loads, loads_text, loads_text_objects, Loa
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_axis::{
-    band_pct, parse_repeats, repetition_established, summarize, SummarizeRequest, AGGREGATE_KEYS,
-    BAND_FORMULA, BAND_METRIC, CAMPAIGN_INIT_REL, IMPLEMENTED_REPEAT_KINDS, REPEAT_KINDS,
-    REPEAT_KIND_COLD, REPEAT_KIND_WARM, RUN_DIR_PATTERN, RUN_META_NAME, RUN_METRIC_KEYS,
-    SCHEMA_REL, SIGNAL_RUN_FAILED, STOP_KIND_CLAMP, STOP_KIND_REPEAT_BREAK,
+    band_pct, parse_repeats, repetition_established, summarize_compat, SummarizeRequest,
+    AGGREGATE_KEYS, BAND_FORMULA, BAND_METRIC, CAMPAIGN_INIT_REL, IMPLEMENTED_REPEAT_KINDS,
+    REPEAT_KINDS, REPEAT_KIND_COLD, REPEAT_KIND_WARM, RUN_DIR_PATTERN, RUN_META_NAME,
+    RUN_METRIC_KEYS, SCHEMA_REL, SIGNAL_RUN_FAILED, STOP_KIND_CLAMP, STOP_KIND_REPEAT_BREAK,
 };
 use crate::repeat_cli::Runtime;
 use crate::repeat_fs::{aggregate_level, record_run, AggregateRequest, RunBoundary};
@@ -318,14 +318,13 @@ fn evaluate_operation(
                 call.get("kind"),
                 call.get("clamp_run"),
             );
-            let summary = summarize(&SummarizeRequest {
+            summarize_compat(&SummarizeRequest {
                 levels: &levels,
                 requested: &requested,
                 requested_source: &source,
                 kind: &kind,
                 clamp_run: &clamp_run,
-            })?;
-            Ok(summary.to_value())
+            })
         }
         "repetition_established" => {
             let call = REPETITION_ESTABLISHED.bind(arguments)?;

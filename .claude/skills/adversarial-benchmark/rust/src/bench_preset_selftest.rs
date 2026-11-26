@@ -8,7 +8,7 @@
 //! failure of the suite, not a skipped check.
 
 use crate::bench_preset::{
-    self, dumps_sorted, load_bindings, load_preset, resolve, resolve_text, serving_caps,
+    self, dumps_sorted, load_bindings, load_preset, resolve_text, resolve_transport, serving_caps,
     validate_preset, ResolveArguments, SkillDir, BINDINGS_REL, DATASET_KNOBS, KNOB_KEYS,
     KNOB_SPECS, OPTION_KEYS, TOP_KEYS,
 };
@@ -363,6 +363,13 @@ struct Resolved {
     block: PyValue,
 }
 
+fn resolved_for_self_test(values: PyValue, block: PyValue) -> Result<Resolved, Failure> {
+    let PyValue::Dict(values) = values else {
+        unreachable!("preset resolution builds an object")
+    };
+    Ok(Resolved { values, block })
+}
+
 impl Resolved {
     fn value(&self, name: &str) -> PyValue {
         self.values.get(name).cloned().unwrap_or(PyValue::None)
@@ -632,7 +639,10 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     let owner_copy = root_path.join(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL);
     std::fs::create_dir_all(owner_copy.parent().expect("owner path has a parent"))
         .map_err(|error| Failure::new("OSError", &error.to_string()))?;
-    let installed_owner = pyfs::join_text(runtime.repo_root.get()?, &PyStr::new(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL));
+    let installed_owner = pyfs::join_text(
+        runtime.repo_root.get()?,
+        &PyStr::new(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL),
+    );
     std::fs::copy(to_path(&installed_owner), &owner_copy).map_err(|error| {
         Failure::new("OSError", &format!("{}: {error}", installed_owner.repr()))
     })?;
@@ -701,7 +711,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         let serving = call.serving.cloned().unwrap_or_else(|| serv.clone());
         let no_campaign = PyValue::None;
         let dry = PyValue::Bool(dry_run);
-        let outcome = resolve(
+        resolve_transport(
             &ResolveArguments {
                 preset_doc: doc,
                 preset_name: &preset_name,
@@ -718,11 +728,14 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
                 dry_run: &dry,
             },
             owner,
-        )?;
-        Ok(Resolved {
-            values: outcome.values,
-            block: PyValue::Dict(outcome.block),
-        })
+            |resolution| {
+                resolved_for_self_test(
+                    PyValue::from(resolution.values),
+                    PyValue::from(resolution.block),
+                )
+            },
+            |resolution| resolved_for_self_test(resolution.values, resolution.block),
+        )
     };
     let need: &[(&str, &str)] = &[("backend", "openai")];
     let rs: &[(&str, &str)] = &[("backend", "harmony_completion")];

@@ -31,6 +31,7 @@ pub mod campaign_args;
 pub mod campaign_init_help;
 pub mod campaign_main;
 pub mod campaign_read;
+mod campaign_record;
 pub mod campaign_validator;
 pub mod campaign_write;
 mod campaign_write_selftest;

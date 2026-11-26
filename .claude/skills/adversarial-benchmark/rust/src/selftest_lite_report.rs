@@ -28,7 +28,8 @@ use crate::bench_verify_support::{
 };
 use crate::captured_process::ChildSettings;
 use crate::classify_cell::{
-    bench_mode_kind, BENCH_MODE_LITE, BENCH_MODE_RECORD_NAME, BENCH_MODE_SOURCE_DECLARED_PREFIX,
+    bench_mode_kind_value, BENCH_MODE_LITE, BENCH_MODE_RECORD_NAME,
+    BENCH_MODE_SOURCE_DECLARED_PREFIX,
 };
 use crate::conformance::{py_equals, splitlines, Raised};
 use crate::dataset_prep::Console;
@@ -36,11 +37,11 @@ use crate::owner_bridge::OwnerBridge;
 use crate::pystr::{is_decimal_digit, PyStr};
 use crate::pyvalue::{PyDict, PyValue};
 use crate::render_report::{
-    lite_identity, Environment, LITE_BENCH_TOOL, MEASUREMENT_CONFIG_KEYS, MEASUREMENT_CONFIG_TITLE,
+    lite_identity_compat, LITE_BENCH_TOOL, MEASUREMENT_CONFIG_KEYS, MEASUREMENT_CONFIG_TITLE,
 };
 use crate::selftest_sweep_meta::{engine_log_line, BuildMeta, SweepMeta};
 use crate::verify_fixture::{
-    chmod, contains, copy2, dumps, get, is_file, or_default, read_text, repo_root_unknown_message,
+    chmod, contains, copy2, dumps, get, is_file, read_text, repo_root_unknown_message,
     run_checked_inherited, run_text_within, tail, unlink_if_present, which, words, write_str,
     write_text, TemporaryDirectory, TextRun, BENCHMARK_SCRIPTS,
 };
@@ -415,11 +416,8 @@ fn is_dict(value: &PyValue) -> bool {
 }
 
 /// `(value or {}).get("bench_mode")`.
-fn mode_of(config: &PyValue) -> Result<PyValue, Raised> {
-    get(
-        &or_default(config.clone(), PyValue::Dict(PyDict::new())),
-        "bench_mode",
-    )
+fn published_mode(config: Option<&agent_runtime_support::serde_json::Value>) -> Option<&str> {
+    config?.get("bench_mode")?.as_str()
 }
 
 /// `raw.get(key, default)`: the default only for an absent key (an explicit null stays `None`).
@@ -559,8 +557,7 @@ fn run_sandbox_cases(
     )?;
     let empty_environment = PyValue::Dict(PyDict::new());
     let identity = if raw.is_truthy() {
-        lite_identity(&raw, &Environment::Mapping(&empty_environment))
-            .map_err(Raised::from_failure)?
+        lite_identity_compat(&raw, Some(&empty_environment)).map_err(Raised::from_failure)?
     } else {
         dict_of(vec![])
     };
@@ -641,10 +638,8 @@ fn run_sandbox_cases(
     let accepted = if report_text.is_empty() {
         false
     } else {
-        let config = bridge.publisher_measurement_config(checks.console(), &report_text)?;
-        let mode = mode_of(&config)?;
-        let lite_mode = bridge.publisher_constant(checks.console(), "LITE_BENCH_MODE")?;
-        py_equals(&mode, &lite_mode)
+        let config = bridge.publisher_measurement_config(&report_text);
+        published_mode(config.as_ref()) == Some(policy_publisher::LITE_BENCH_MODE)
     };
     checks.check(
         "L2 publish-lite-report 수용 술어가 참이다(발행기가 표를 파싱해 lite 리포트만 바인딩한다)",
@@ -863,8 +858,7 @@ fn run_remaining_cases(
                 ("engine_log", st(&path_str(&base.join("engine.log")))),
                 ("topology", st("single")),
             ]);
-            lite_identity(&raw, &Environment::Mapping(&empty_environment))
-                .map_err(Raised::from_failure)
+            lite_identity_compat(&raw, Some(&empty_environment)).map_err(Raised::from_failure)
         })();
         directory.close()?;
         let identity = identity?;
@@ -1046,15 +1040,11 @@ fn full_report_cases(
         cond,
         || tuple_text(vec![st(&run.stderr), down.clone()]),
     )?;
-    let lite_token = |bridge: &mut OwnerBridge, checks: &mut BracketChecks<'_>| {
-        bridge.publisher_constant(checks.console(), "LITE_BENCH_MODE")
-    };
-    let first = bridge.publisher_measurement_config(checks.console(), &run.stdout)?;
-    let cond = py_equals(&mode_of(&first)?, &lite_token(bridge, checks)?)
-        && {
-            let second = bridge.publisher_measurement_config(checks.console(), &run.stdout)?;
-            bench_mode_kind(&second) == "downgraded-lite"
-        }
+    let config = bridge.publisher_measurement_config(&run.stdout);
+    let cond = published_mode(config.as_ref()) == Some(policy_publisher::LITE_BENCH_MODE)
+        && config
+            .as_ref()
+            .is_some_and(|config| bench_mode_kind_value(config) == "downgraded-lite")
         && py_equals(
             &bridge.parse_report_level_count(checks.console(), &run.stdout)?,
             &int(1),
@@ -1077,9 +1067,8 @@ fn full_report_cases(
         && get_eq_text(&full_config, "bench_mode", "full")?
         && get_eq_text(&full_config, "bench_mode_kind", "full")?
         && {
-            let config = bridge.publisher_measurement_config(checks.console(), &run.stdout)?;
-            let lite = lite_token(bridge, checks)?;
-            !py_equals(&mode_of(&config)?, &lite)
+            let config = bridge.publisher_measurement_config(&run.stdout);
+            published_mode(config.as_ref()) != Some(policy_publisher::LITE_BENCH_MODE)
         };
     checks.check(
         "★L9 음성대조 full 기록 → bench_mode=full · 발행기 표 판독도 lite 가 아니다(full 리포트를 lite 로 바인딩할 수 없다)",

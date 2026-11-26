@@ -5,9 +5,10 @@
 //! `native-help`.
 
 use crate::argv::{self, roofline_args as arg, Outcome, ROOFLINE};
+use crate::campaign_record::CampaignRecord as JsonRecord;
 use crate::cli::{on_large_stack, print_failed, raise, write_stderr, Streams};
 use crate::pystr::PyStr;
-use crate::roofline::{run as compute, RooflineOptions, Stop};
+use crate::roofline::{measure_moe_bytes, run_record, RooflineOptions, Stop};
 use crate::terminal;
 use num_bigint::BigInt;
 
@@ -88,11 +89,8 @@ fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     options.realistic_fraction = matches.float(arg::REALISTIC_FRACTION).unwrap_or(0.35);
 
     let finished = on_large_stack(move || {
-        let run = compute(&options);
-        let rendered = run
-            .result
-            .map(|result| crate::pyvalue::PyValue::Dict(result).dumps_pretty());
-        (run.stderr, rendered)
+        let (stderr, result) = run_record(&options);
+        (stderr, result.map(|result| result.dumps_cli_pretty()))
     });
     let (stderr, rendered) = finished;
     write_stderr(io, &PyStr::new(&stderr));
@@ -163,35 +161,32 @@ fn run_aggregate(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
         return 2;
     };
     let computed = on_large_stack(move || {
-        crate::roofline::active_bytes_moe(
-            &dir,
-            &crate::pyvalue::PyValue::Int(experts),
-            &crate::pyvalue::PyValue::Int(per_token),
-        )
-        .map(|moe| {
-            let mut kinds = crate::pyvalue::PyDict::new();
-            for (kind, bytes) in &moe.lookup_by_kind {
-                kinds.set(kind, crate::pyvalue::PyValue::Int(bytes.clone()));
+        let experts = JsonRecord::from_integer(experts);
+        let per_token = JsonRecord::from_integer(per_token);
+        measure_moe_bytes(&dir, experts.value(), per_token.value()).map(|moe| {
+            let mut kinds = JsonRecord::object();
+            for (kind, bytes) in moe.lookup_by_kind {
+                kinds.set_record(kind, JsonRecord::from_integer(bytes));
             }
-            let mut out = crate::pyvalue::PyDict::new();
-            out.set(
+            let mut out = JsonRecord::object();
+            out.set_record(
                 "result",
-                crate::pyvalue::PyValue::List(
+                JsonRecord::array(
                     [
-                        &moe.active,
-                        &moe.dense,
-                        &moe.routed,
-                        &moe.experts_per_token,
-                        &moe.experts,
-                        &moe.lookup,
+                        moe.active,
+                        moe.dense,
+                        moe.routed,
+                        moe.experts_per_token,
+                        moe.experts,
+                        moe.lookup,
                     ]
                     .into_iter()
-                    .map(|n| crate::pyvalue::PyValue::Int(n.clone()))
+                    .map(JsonRecord::from_integer)
                     .collect(),
                 ),
             );
-            out.set("kinds", crate::pyvalue::PyValue::Dict(kinds));
-            crate::pyvalue::PyValue::Dict(out).dumps_pretty()
+            out.set_record("kinds", kinds);
+            out.dumps_cli_pretty()
         })
     });
     match computed {

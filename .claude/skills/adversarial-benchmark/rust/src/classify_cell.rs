@@ -13,13 +13,14 @@
 //!
 //! Names follow the original wire (`generated_by="classify_cell.py"`, the Korean notes, key order).
 
+use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::classify_cell_owner::{Descriptor, Owners};
 use crate::guidellm::{Failure, BENCH_TOOL};
-use crate::lite_metrics::{open_target, read_descriptor, read_lite_verdict, OpenTarget};
+use crate::lite_metrics::{open_target, read_descriptor, read_lite_verdict_record, OpenTarget};
 use crate::ospath;
 use crate::pydyn::{
     as_get_target, dict_of, ensure_hashable, equals, equals_zero, is_text, iterate,
-    iterate_borrowed, join, join_values, key_error, or_none, subscript, timedelta_seconds_micros,
+    iterate_borrowed, join_values, key_error, or_none, subscript, timedelta_seconds_micros,
     type_error, Text,
 };
 use crate::pyfs::{os_error_class, os_string};
@@ -27,7 +28,7 @@ use crate::pyjson::{decode_file_text, loads_text, LoadError};
 use crate::pystr::lit;
 use crate::pystr::PyStr;
 use crate::pyvalue::{DumpError, PyDict, PyValue};
-use crate::repeat_axis::{repetition_established, summarize, SummarizeRequest};
+use crate::repeat_axis::{repetition_established, summarize_compat, SummarizeRequest};
 use crate::utc::{parse_instant, InstantFailure, UtcInstant};
 
 pub const OUTCOME_SERVE_FAILED: &str = "serve_failed";
@@ -205,11 +206,69 @@ fn iso(instant: Option<UtcInstant>) -> PyValue {
 
 // ── event windows ───────────────────────────────────────────────────────────────
 
-fn compare_text(left: &PyValue, right: &PyValue) -> std::cmp::Ordering {
-    match (left.peel(), right.peel()) {
-        (PyValue::Str(a), PyValue::Str(b)) => a.code_points().cmp(b.code_points()),
-        _ => std::cmp::Ordering::Equal,
+#[derive(Clone, Copy)]
+enum EventKind {
+    Kill(&'static str),
+    Trip(&'static str),
+}
+
+impl EventKind {
+    fn from_wire(value: &PyValue) -> Option<Self> {
+        KILL_EVENT_KINDS
+            .into_iter()
+            .find(|name| is_text(value, name))
+            .map(Self::Kill)
+            .or_else(|| {
+                TRIP_EVENT_KINDS
+                    .into_iter()
+                    .find(|name| is_text(value, name))
+                    .map(Self::Trip)
+            })
     }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Kill(name) | Self::Trip(name) => name,
+        }
+    }
+
+    fn executed(self) -> bool {
+        matches!(self, Self::Kill(_))
+    }
+}
+
+struct WindowEvent {
+    timestamp: PyStr,
+    kind: EventKind,
+    source: PyValue,
+    mode: PyValue,
+    targets: PyValue,
+    node: Option<PyValue>,
+}
+
+impl WindowEvent {
+    fn into_wire(self) -> PyValue {
+        let mut row = PyDict::from_distinct_entries([
+            (lit!("ts"), PyValue::Str(self.timestamp)),
+            (lit!("kind"), PyValue::str(self.kind.name())),
+            (lit!("source"), self.source),
+            (lit!("mode"), self.mode),
+            (lit!("targets"), self.targets),
+        ]);
+        if let Some(node) = self.node {
+            row.set("node", node);
+        }
+        PyValue::Dict(row)
+    }
+}
+
+fn order_events(events: &mut [WindowEvent]) {
+    // The evidence is ordered by the original timestamp spelling. Stable ties keep scan and line order.
+    events.sort_by(|left, right| {
+        left.timestamp
+            .code_points()
+            .cmp(right.timestamp.code_points())
+    });
 }
 
 /// `str.strip()` of a value that must be a string.
@@ -261,9 +320,23 @@ pub fn kill_events_in_window(
     ended: Moment,
     tolerance_s: &PyValue,
 ) -> Result<PyValue, Failure> {
+    Ok(PyValue::List(
+        events_in_window(event_lines, started, ended, tolerance_s)?
+            .into_iter()
+            .map(WindowEvent::into_wire)
+            .collect(),
+    ))
+}
+
+fn events_in_window(
+    event_lines: &PyValue,
+    started: Moment,
+    ended: Moment,
+    tolerance_s: &PyValue,
+) -> Result<Vec<WindowEvent>, Failure> {
     let lo = started.shifted(-timedelta_seconds_micros(tolerance_s)?, "-")?;
     let hi = ended.shifted(timedelta_seconds_micros(tolerance_s)?, "+")?;
-    let mut hits: Vec<PyValue> = Vec::new();
+    let mut hits = Vec::new();
     for line in iterate(event_lines)? {
         let line = strip_text(&line)?;
         if line.is_empty() {
@@ -275,40 +348,37 @@ pub fn kill_events_in_window(
         let Some(event) = dict_of(&event) else {
             continue;
         };
-        let kind = or_none(event.get("kind"));
-        let is_kill = KILL_EVENT_KINDS.iter().any(|name| is_text(&kind, name));
-        let is_trip = TRIP_EVENT_KINDS.iter().any(|name| is_text(&kind, name));
-        if !is_kill && !is_trip {
+        let Some(kind) = event.get("kind").and_then(EventKind::from_wire) else {
             continue;
-        }
+        };
         if event
             .get("mode")
             .is_some_and(|mode| is_text(mode, "dry-run"))
         {
             continue;
         }
-        let ts = match parse_utc(&or_none(event.get("ts")), "event.ts") {
+        let timestamp = or_none(event.get("ts"));
+        let ts = match parse_utc(&timestamp, "event.ts") {
             Ok(ts) => ts,
             Err(error) if is_classify_error(&error) => continue,
             Err(error) => return Err(error),
         };
         if lo <= ts && ts <= hi {
-            hits.push(dict_from(vec![
-                ("ts", or_none(event.get("ts"))),
-                ("kind", kind),
-                ("source", or_none(event.get("source"))),
-                ("mode", or_none(event.get("mode"))),
-                ("targets", or_none(event.get("targets"))),
-            ]));
+            let PyValue::Str(timestamp) = timestamp.peel() else {
+                unreachable!("parse_utc accepted a timestamp")
+            };
+            hits.push(WindowEvent {
+                timestamp: timestamp.clone(),
+                kind,
+                source: or_none(event.get("source")),
+                mode: or_none(event.get("mode")),
+                targets: or_none(event.get("targets")),
+                node: None,
+            });
         }
     }
-    hits.sort_by(|a, b| {
-        compare_text(
-            &or_none(dict_of(a).and_then(|map| map.get("ts"))),
-            &or_none(dict_of(b).and_then(|map| map.get("ts"))),
-        )
-    });
-    Ok(PyValue::List(hits))
+    order_events(&mut hits);
+    Ok(hits)
 }
 
 /// `_newest_event_ts(lines)`: the latest event time among the readable lines, or `None`.
@@ -350,8 +420,31 @@ pub fn correlate_nodes(
     cross_node_tolerance_s: &PyValue,
     cross_node_tolerance_source: &PyValue,
 ) -> Result<(Vec<PyValue>, &'static str, Vec<PyValue>), Failure> {
+    let (hits, correlation, per_node) = correlate_node_events(
+        node_scans,
+        lo,
+        hi,
+        tolerance_s,
+        cross_node_tolerance_s,
+        cross_node_tolerance_source,
+    )?;
+    Ok((
+        hits.into_iter().map(WindowEvent::into_wire).collect(),
+        correlation,
+        per_node,
+    ))
+}
+
+fn correlate_node_events(
+    node_scans: &PyValue,
+    lo: Moment,
+    hi: Moment,
+    tolerance_s: &PyValue,
+    cross_node_tolerance_s: &PyValue,
+    cross_node_tolerance_source: &PyValue,
+) -> Result<(Vec<WindowEvent>, &'static str, Vec<PyValue>), Failure> {
     let declared = !matches!(cross_node_tolerance_s.peel(), PyValue::None);
-    let mut hits: Vec<PyValue> = Vec::new();
+    let mut hits = Vec::new();
     let mut per_node: Vec<PyValue> = Vec::new();
     for scan_value in iterate(node_scans)? {
         let scan = as_get_target(&scan_value)?;
@@ -433,24 +526,13 @@ pub fn correlate_nodes(
                     PyValue::List(Vec::new())
                 }
             };
-            let node_hits = match kill_events_in_window(&lines, lo, hi, &tol)? {
-                PyValue::List(items) => items,
-                _ => Vec::new(),
-            };
-            let mut stamped: Vec<PyValue> = Vec::with_capacity(node_hits.len());
-            for hit in node_hits {
-                let PyValue::Dict(mut map) = hit else {
-                    continue;
-                };
-                map.set("node", or_none(scan.get("node")));
-                stamped.push(PyValue::Dict(map));
+            let mut node_hits = events_in_window(&lines, lo, hi, &tol)?;
+            let any_executed = node_hits.iter().any(|event| event.kind.executed());
+            let node = or_none(scan.get("node"));
+            for event in &mut node_hits {
+                event.node = Some(node.clone());
             }
-            let any_executed = stamped.iter().any(|hit| {
-                dict_of(hit)
-                    .and_then(|map| map.get("kind"))
-                    .is_some_and(|kind| KILL_EVENT_KINDS.iter().any(|name| is_text(kind, name)))
-            });
-            hits.extend(stamped);
+            hits.extend(node_hits);
             if any_executed {
                 entry.set("status", PyValue::str(NODE_SCAN_MATCHED));
                 if remote {
@@ -502,12 +584,7 @@ pub fn correlate_nodes(
         }
         per_node.push(PyValue::Dict(entry));
     }
-    hits.sort_by(|a, b| {
-        compare_text(
-            &or_none(dict_of(a).and_then(|map| map.get("ts"))),
-            &or_none(dict_of(b).and_then(|map| map.get("ts"))),
-        )
-    });
+    order_events(&mut hits);
     let statuses: Vec<&PyValue> = per_node
         .iter()
         .filter_map(|entry| dict_of(entry).and_then(|map| map.get("status")))
@@ -527,70 +604,67 @@ pub fn correlate_nodes(
 
 /// `events_scan_summary(scan_doc)`: one line describing a record's `events_scan` (`None` when there is nothing to say).
 pub fn events_scan_summary(scan_doc: &PyValue) -> Result<PyValue, Failure> {
-    let Some(doc) = dict_of(scan_doc) else {
-        return Ok(PyValue::None);
-    };
-    let plan_value = or_none(doc.get("plan"));
-    let empty = PyDict::new();
-    let plan = dict_of(&plan_value).unwrap_or(&empty);
-    let head = match plan.get("undeterminable") {
-        Some(reason) if reason.is_truthy() => Some(
+    summarize_events_scan(CampaignField::Wire(scan_doc))
+        .map(|summary| summary.map_or(PyValue::None, PyValue::Str))
+}
+
+pub(crate) fn summarize_events_scan(scan: CampaignField<'_>) -> Result<Option<PyStr>, Failure> {
+    let plan = scan.get("plan").unwrap_or(CampaignField::NULL);
+    let head = plan
+        .get("undeterminable")
+        .filter(|reason| reason.truthy())
+        .map(|reason| {
             Text::new()
                 .lit("대조 노드 미정(")
-                .val(reason)
+                .str(&reason.display_text())
                 .lit(")")
-                .done(),
-        ),
-        _ => None,
-    };
-    let nodes_value = or_none(doc.get("nodes"));
-    let PyValue::List(entries) = nodes_value.peel() else {
-        if let Some(head) = head {
-            return Ok(text_value(head));
+                .done()
+        });
+    let nodes = scan.get("nodes").unwrap_or(CampaignField::NULL);
+    if !nodes.is_array() {
+        if head.is_some() {
+            return Ok(head);
         }
-        return match plan.get("nodes") {
-            Some(nodes) if nodes.is_truthy() => Ok(text_value(
+        return match plan.get("nodes").filter(|nodes| nodes.truthy()) {
+            Some(nodes) => Ok(Some(
                 Text::new()
                     .lit("대조 노드 계획[")
-                    .str(&join(",", nodes)?)
+                    .str(&nodes.join_text(",")?)
                     .lit("] · 대조할 창 없음")
                     .done(),
             )),
-            _ => Ok(PyValue::None),
+            None => Ok(None),
         };
-    };
-    let mut parts: Vec<PyValue> = Vec::new();
-    for entry in entries {
-        let Some(map) = dict_of(entry) else {
-            continue;
-        };
-        let mut text = Text::new()
-            .val(&or_none(map.get("node")))
-            .lit(if truthy(map.get("remote")) {
-                "(원격)"
-            } else {
-                ""
-            })
-            .lit("=")
-            .val(&or_none(map.get("status")));
-        let status_is_miss = map
-            .get("status")
-            .is_some_and(|s| is_text(s, NODE_SCAN_MISS));
-        if !status_is_miss && truthy(map.get("detail")) {
-            text = text.lit("(").val(&or_none(map.get("detail"))).lit(")");
-        }
-        parts.push(text_value(text.done()));
     }
-    let body = if parts.is_empty() {
+
+    let mut entries = nodes.items().filter(|entry| entry.is_object()).peekable();
+    let body = if entries.peek().is_none() {
         PyStr::new("대조 노드 0")
     } else {
-        Text::new()
-            .lit("대조 노드[")
-            .str(&join_values(" · ", &parts)?)
-            .lit("]")
-            .done()
+        let mut body = PyStr::new("대조 노드[");
+        for (index, entry) in entries.enumerate() {
+            let field = |key| entry.get(key).unwrap_or(CampaignField::NULL);
+            let status = field("status");
+            if index > 0 {
+                body.push_str(" · ");
+            }
+            body.push_py(&field("node").display_text());
+            if field("remote").truthy() {
+                body.push_str("(원격)");
+            }
+            body.push_str("=");
+            body.push_py(&status.display_text());
+            let detail = field("detail");
+            if !status.text_is(NODE_SCAN_MISS) && detail.truthy() {
+                body.push_str("(");
+                body.push_py(&detail.display_text());
+                body.push_str(")");
+            }
+        }
+        body.push_str("]");
+        body
     };
-    Ok(text_value(match head {
+    Ok(Some(match head {
         Some(head) => Text::new().str(&head).lit(" · ").str(&body).done(),
         None => body,
     }))
@@ -624,6 +698,17 @@ pub fn read_bench_mode_record(
     sweep_index_path: &PyValue,
     index_doc: &PyValue,
     record_path: &PyValue,
+) -> Result<PyValue, Failure> {
+    read_bench_mode_record_for(sweep_index_path, record_path, || match dict_of(index_doc) {
+        Some(index) => or_none(index.get("generated_utc")),
+        None => PyValue::None,
+    })
+}
+
+pub(crate) fn read_bench_mode_record_for(
+    sweep_index_path: &PyValue,
+    record_path: &PyValue,
+    index_utc: impl FnOnce() -> PyValue,
 ) -> Result<PyValue, Failure> {
     let path = if record_path.is_truthy() {
         ospath::fspath(record_path)?
@@ -693,10 +778,7 @@ pub fn read_bench_mode_record(
                 .done(),
         ));
     };
-    let index_utc = match dict_of(index_doc) {
-        Some(index) => or_none(index.get("generated_utc")),
-        None => PyValue::None,
-    };
+    let index_utc = index_utc();
     let recorded = or_none(map.get("sweep_index_generated_utc"));
     if !equals(&recorded, &index_utc) {
         return Ok(pair(
@@ -928,33 +1010,65 @@ pub fn bench_mode_kind(record: &PyValue) -> &'static str {
     let Some(map) = dict_of(record) else {
         return "undetermined";
     };
-    let mode = or_none(map.get("bench_mode"));
-    let reason = or_none(map.get("downgrade_reason"));
-    let source = match map.get("bench_mode_source") {
-        Some(value) if value.is_truthy() => value.clone(),
-        _ => PyValue::str(""),
+    let text = |key| match map.get(key).map(PyValue::peel) {
+        Some(PyValue::Str(value)) => value.to_utf8(),
+        _ => None,
     };
-    let reason_is_none = matches!(reason.peel(), PyValue::None);
-    if is_text(&mode, BENCH_MODE_FULL) && reason_is_none {
-        return "full";
-    }
-    if is_text(&mode, BENCH_MODE_LITE)
-        && DOWNGRADE_REASONS.iter().any(|name| is_text(&reason, name))
-    {
-        return "downgraded-lite";
-    }
-    if is_text(&mode, BENCH_MODE_LITE) && reason_is_none {
-        if let PyValue::Str(text) = source.peel() {
-            let prefix: Vec<u32> = BENCH_MODE_SOURCE_DECLARED_PREFIX
+    let declared = || match map.get("bench_mode_source").map(PyValue::peel) {
+        Some(PyValue::Str(text)) => {
+            let prefix: Vec<_> = BENCH_MODE_SOURCE_DECLARED_PREFIX
                 .chars()
                 .map(u32::from)
                 .collect();
-            if text.code_points().starts_with(&prefix) {
-                return "declared-lite";
-            }
+            text.code_points().starts_with(&prefix)
         }
+        _ => false,
+    };
+    bench_mode_kind_of(
+        text("bench_mode").as_deref(),
+        text("downgrade_reason").as_deref(),
+        matches!(
+            map.get("downgrade_reason").map(PyValue::peel),
+            None | Some(PyValue::None)
+        ),
+        declared,
+    )
+}
+
+pub(crate) fn bench_mode_kind_value(
+    record: &agent_runtime_support::serde_json::Value,
+) -> &'static str {
+    use agent_runtime_support::serde_json::Value;
+    let reason = record.get("downgrade_reason");
+    bench_mode_kind_of(
+        record.get("bench_mode").and_then(Value::as_str),
+        reason.and_then(Value::as_str),
+        reason.is_none_or(Value::is_null),
+        || {
+            record
+                .get("bench_mode_source")
+                .and_then(Value::as_str)
+                .is_some_and(|source| source.starts_with(BENCH_MODE_SOURCE_DECLARED_PREFIX))
+        },
+    )
+}
+
+fn bench_mode_kind_of(
+    mode: Option<&str>,
+    reason: Option<&str>,
+    reason_is_null: bool,
+    declared: impl FnOnce() -> bool,
+) -> &'static str {
+    match mode {
+        Some(BENCH_MODE_FULL) if reason_is_null => "full",
+        Some(BENCH_MODE_LITE)
+            if reason.is_some_and(|reason| DOWNGRADE_REASONS.contains(&reason)) =>
+        {
+            "downgraded-lite"
+        }
+        Some(BENCH_MODE_LITE) if reason_is_null && declared() => "declared-lite",
+        _ => "undetermined",
     }
-    "undetermined"
 }
 
 /// The fields of one `bench_mode` record (`_bench_mode_record`'s arguments); [`BenchModeFields::new`] gives the original's
@@ -1130,7 +1244,14 @@ pub fn read_cell_lite(raw_path: &PyValue, started: Option<Moment>) -> Result<PyV
         }
         Err(_) => return Ok(unreadable()),
     };
-    let measured_value = dict_of(&raw).map(|map| or_none(map.get("measured_utc")));
+    let raw = CampaignRecord::from_wire(raw);
+    let reading = raw.value();
+    let measured_value = reading.is_object().then(|| {
+        reading
+            .get("measured_utc")
+            .unwrap_or(CampaignField::NULL)
+            .to_wire()
+    });
     let measured = match &measured_value {
         Some(value) => match parse_utc(value, "lite raw measured_utc") {
             Ok(instant) => Some(instant),
@@ -1173,7 +1294,8 @@ pub fn read_cell_lite(raw_path: &PyValue, started: Option<Moment>) -> Result<PyV
     Ok(dict_from(vec![
         (
             "lite_verdict",
-            read_lite_verdict(&raw).map_or(PyValue::None, |verdict| PyValue::str(verdict.label())),
+            read_lite_verdict_record(reading)
+                .map_or(PyValue::None, |verdict| PyValue::str(verdict.label())),
         ),
         ("lite_raw_status", PyValue::str("fresh")),
         (
@@ -1908,14 +2030,13 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<PyValue, Fa
         Some(declared) => declared,
         None => &NO_DECLARATION,
     };
-    let summary = summarize(&SummarizeRequest {
+    let summary = summarize_compat(&SummarizeRequest {
         levels,
         requested: or_none_ref(declared.get("requested")),
         requested_source: or_none_ref(declared.get("requested_source")),
         kind: or_none_ref(declared.get("kind")),
         clamp_run: or_none_ref(declared.get("clamp_run")),
-    })?
-    .to_value();
+    })?;
     let verdict = repetition_established(&summary, or_none_ref(map.get("verdict_point_level")))?;
     let why = verdict.reason.clone();
     let Some(established) = verdict.established else {
@@ -1992,7 +2113,7 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<PyValue, Fa
     ]);
 
     let stop = or_none_ref(dict_of(&summary).and_then(|map| map.get("stop")));
-    let mut hits: Vec<PyValue> = Vec::new();
+    let mut hits = Vec::new();
     let mut correlation = CORRELATION_NOT_APPLICABLE;
     let mut window: Option<PyStr> = None;
     let mut signal: Option<PyStr> = None;
@@ -2037,7 +2158,7 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<PyValue, Fa
             }
             Err(error) => return Err(error),
             Ok((lo, hi)) => {
-                let (found, aggregate, per_node) = correlate_nodes(
+                let (found, aggregate, per_node) = correlate_node_events(
                     &node_scans,
                     Moment::At(lo),
                     Moment::At(hi),
@@ -2053,10 +2174,11 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<PyValue, Fa
     }
     let scan_doc = PyValue::Dict(scan_doc);
     let scope: Option<PyStr> = if plan_is_dict {
-        match events_scan_summary(&scan_doc)? {
-            PyValue::Str(text) => Some(text),
-            _ => None,
-        }
+        let native = agent_runtime_support::serde_json::Value::try_from(&scan_doc).ok();
+        let scan = native
+            .as_ref()
+            .map_or(CampaignField::Wire(&scan_doc), CampaignField::Native);
+        summarize_events_scan(scan)?
     } else {
         None
     };
@@ -2068,18 +2190,13 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<PyValue, Fa
     };
     let window_text = window.unwrap_or_else(|| lit!("None"));
     let signal_text = signal.unwrap_or_else(|| lit!("None"));
-    let first_executed = hits.iter().find(|hit| {
-        dict_of(hit)
-            .and_then(|map| map.get("kind"))
-            .is_some_and(|kind| KILL_EVENT_KINDS.iter().any(|name| is_text(kind, name)))
-    });
+    let first_executed = hits.iter().find(|event| event.kind.executed());
     // The text that names the first carried-out kill, built while the hit is still borrowed from `hits`.
     let kill_source: Option<PyStr> = first_executed.map(|first| {
-        let first_map = dict_of(first).expect("hits are dicts");
         let node_part = if plan_is_dict {
             Text::new()
                 .fixed(&lit!(" · node="))
-                .val(or_none_ref(first_map.get("node")))
+                .val(or_none_ref(first.node.as_ref()))
                 .done()
         } else {
             PyStr::default()
@@ -2088,9 +2205,9 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<PyValue, Fa
             .fixed(&lit!("events("))
             .val(&scanned_txt)
             .fixed(&lit!(") · "))
-            .val(or_none_ref(first_map.get("kind")))
+            .lit(first.kind.name())
             .fixed(&lit!(" @ "))
-            .val(or_none_ref(first_map.get("ts")))
+            .str(&first.timestamp)
             .str(&node_part)
             .fixed(&lit!(" ∈ "))
             .str(&window_text)
@@ -2100,7 +2217,7 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<PyValue, Fa
             .done()
     });
     let trips = hits.len();
-    let hits_value = PyValue::List(hits);
+    let hits_value = PyValue::List(hits.into_iter().map(WindowEvent::into_wire).collect());
     if let Some(reason_source) = kill_source {
         return Ok(BenchModeFields {
             reason: PyValue::Str(lit!(DOWNGRADE_BLACKBOX_KILL)),

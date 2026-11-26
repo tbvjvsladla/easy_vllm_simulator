@@ -8,17 +8,21 @@
 //! (class and message) CPython raises. Paths are `pathlib` paths: their text is normalised and an `OSError` names the
 //! normalised text.
 
+use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
 use crate::pyfs;
 use crate::pyjson::{decode_file_text, loads_text_objects, LoadError};
 use crate::pyops::{compare, subtract, Compare};
 use crate::pysort::py_eq;
 use crate::pystr::PyStr;
-use crate::pyvalue::{DumpError, PyDict, PyValue};
+use crate::pyvalue::{DumpError, PyValue};
 use crate::repeat_api_cli::load_failure;
+use crate::report_support::{json_text, JsonText};
+use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 use ring::digest::{Context, SHA256};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// The prepared dataset and its key record inside a cache folder.
@@ -135,7 +139,7 @@ pub(crate) fn dump_failure(error: DumpError) -> Failure {
 }
 
 /// `json.dumps(value, ensure_ascii=False, indent=2) + "\n"`.
-pub(crate) fn pretty_document(value: &PyValue) -> Result<PyStr, Failure> {
+pub(crate) fn pretty_document(value: &JsonRecord) -> Result<PyStr, Failure> {
     let mut text = value.dumps_pretty().map_err(dump_failure)?;
     text.push_str("\n");
     Ok(text)
@@ -148,9 +152,11 @@ pub(crate) fn read_text(path: &PyStr) -> Result<PyStr, Failure> {
 }
 
 /// `json.loads(path.read_text(encoding="utf-8"))`; the literal `NaN` is the decoder's shared object.
-pub(crate) fn read_json(path: &PyStr) -> Result<PyValue, Failure> {
+pub(crate) fn read_json(path: &PyStr) -> Result<JsonRecord, Failure> {
     let text = read_text(path)?;
-    loads_text_objects(&text).map_err(|error: LoadError| load_failure(&error))
+    loads_text_objects(&text)
+        .map(JsonRecord::from_wire)
+        .map_err(|error: LoadError| load_failure(&error))
 }
 
 /// `except (OSError, ValueError)`: the exception classes that clause catches (`UnicodeError` and `JSONDecodeError`
@@ -196,6 +202,13 @@ pub(crate) fn dict_get(value: &PyValue, key: &str) -> Result<PyValue, Failure> {
 /// `_load_spec(path)`: the dataset resolution document, which must be an object that has `dataset_kind`. An unreadable
 /// or undecodable file and a document without the key end the program with `SystemExit(2)` and a message.
 pub fn load_spec(path: &PyValue, console: &mut dyn Console) -> Result<PyValue, Failure> {
+    load_spec_record(path, console).map(JsonRecord::into_wire)
+}
+
+pub(crate) fn load_spec_record(
+    path: &PyValue,
+    console: &mut dyn Console,
+) -> Result<JsonRecord, Failure> {
     let normalised = path_text(path)?;
     let spec = match read_json(&normalised) {
         Ok(spec) => spec,
@@ -210,8 +223,7 @@ pub fn load_spec(path: &PyValue, console: &mut dyn Console) -> Result<PyValue, F
         }
         Err(failure) => return Err(failure),
     };
-    let has_kind = matches!(spec.peel(), PyValue::Dict(map) if map.contains_key("dataset_kind"));
-    if !has_kind {
+    if spec.value().get("dataset_kind").is_none() {
         let message = crate::pydyn::Text::new()
             .lit("데이터셋 해소값에 dataset_kind 가 없다: ")
             .val(path)
@@ -262,105 +274,213 @@ pub fn dir_digest(folder: &PyValue) -> Result<String, Failure> {
 // ── argument builders ───────────────────────────────────────────────────────────
 
 /// `json.dumps(value, separators=(",", ":"))` (ASCII output).
-fn tight_dumps(value: PyValue) -> Result<PyStr, Failure> {
-    value
-        .dumps_ascii_tight()
-        .map(|text| PyStr::new(&text))
-        .map_err(dump_failure)
+fn tight_dumps(value: JsonRecord) -> Result<PyStr, Failure> {
+    match value {
+        JsonRecord::Native(value) => Ok(json_text(&value, JsonText::AsciiTight)),
+        JsonRecord::Wire(value) => value
+            .dumps_ascii_tight()
+            .map(|text| PyStr::new(&text))
+            .map_err(dump_failure),
+    }
 }
 
 /// `column_mapper_arg(spec, with_counts)`: the GuideLLM column mapper as one JSON object. Giving
 /// `column_mappings` replaces GuideLLM's whole default mapping, so the measuring form names all three columns.
 pub fn column_mapper_arg(spec: &PyValue, with_counts: &PyValue) -> Result<PyStr, Failure> {
-    let column_map = crate::pydyn::subscript(spec, "column_map")?;
-    let text_column = crate::pydyn::subscript(column_map, "text_column")?;
-    let mut mappings = PyDict::new();
-    mappings.set("text_column", text_column.clone());
-    if with_counts.is_truthy() {
-        mappings.set("prompt_tokens_count_column", PyValue::str(PROMPT_COUNT_COL));
-        mappings.set("output_tokens_count_column", PyValue::str(OUTPUT_COUNT_COL));
+    column_mapper(JsonField::Wire(spec), with_counts.is_truthy())
+}
+
+pub(crate) fn column_mapper(spec: JsonField<'_>, with_counts: bool) -> Result<PyStr, Failure> {
+    let text_column = spec.required("column_map")?.required("text_column")?;
+    let mut mappings = JsonRecord::object();
+    mappings.set_record("text_column", text_column.to_record());
+    if with_counts {
+        mappings.set("prompt_tokens_count_column", PROMPT_COUNT_COL.into());
+        mappings.set("output_tokens_count_column", OUTPUT_COUNT_COL.into());
     }
-    let mut mapper = PyDict::new();
-    mapper.set("kind", PyValue::str("generative_column_mapper"));
-    mapper.set("column_mappings", PyValue::Dict(mappings));
-    tight_dumps(PyValue::Dict(mapper))
+    let mut mapper = JsonRecord::object();
+    mapper.set("kind", "generative_column_mapper".into());
+    mapper.set_record("column_mappings", mappings);
+    tight_dumps(mapper)
 }
 
 /// `data_arg(kind, path)`: the `--data` argument as one JSON object; a single file is read as a `Dataset`
 /// (`split=train`).
 pub fn data_arg(kind: &PyValue, path: &PyValue) -> Result<PyStr, Failure> {
-    let mut split = PyDict::new();
-    split.set("split", PyValue::str("train"));
-    let mut data = PyDict::new();
-    data.set("kind", kind.clone());
-    data.set("path", path.clone());
-    data.set("load_kwargs", PyValue::Dict(split));
-    tight_dumps(PyValue::Dict(data))
+    dataset_argument(JsonField::Wire(kind), JsonField::Wire(path))
+}
+
+pub(crate) fn dataset_argument(kind: JsonField<'_>, path: JsonField<'_>) -> Result<PyStr, Failure> {
+    let mut split = JsonRecord::object();
+    split.set("split", "train".into());
+    let mut data = JsonRecord::object();
+    data.set_record("kind", kind.to_record());
+    data.set_record("path", path.to_record());
+    data.set_record("load_kwargs", split);
+    tight_dumps(data)
 }
 
 // ── target_rows ─────────────────────────────────────────────────────────────────
 
-/// `(target, pool)`: the target length (the most frequent integer count, or `None`) and the lines of that length.
+/// The most frequent integer count and its matching payloads in input order.
 #[derive(Clone, Debug)]
 pub struct TargetRows {
-    pub target: PyValue,
-    pub pool: Vec<PyValue>,
+    pub target: Value,
+    pub pool: Vec<Value>,
 }
 
 impl TargetRows {
-    /// The Python tuple `(target, pool)`.
-    pub fn to_value(&self) -> PyValue {
-        PyValue::Tuple(vec![self.target.clone(), PyValue::List(self.pool.clone())])
+    /// The wire return value `[target, pool]`. With no integer count, the target is null.
+    pub fn into_value(self) -> Value {
+        Value::Array(vec![self.target, Value::Array(self.pool)])
     }
 }
 
-/// A value that is either borrowed from the caller's rows or built while unpacking (a string or dictionary row).
-enum Item<'a> {
-    Borrowed(&'a PyValue),
-    Owned(PyValue),
-}
-
-impl Item<'_> {
-    fn get(&self) -> &PyValue {
-        match self {
-            Item::Borrowed(value) => value,
-            Item::Owned(value) => value,
-        }
+fn json_integer(value: &Value) -> Option<i128> {
+    match value {
+        Value::Bool(flag) => Some(i128::from(*flag)),
+        Value::Number(number) => number
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| number.as_u64().map(i128::from)),
+        _ => None,
     }
 }
 
-/// `for c, ln in rows`: the two items of one row, unpacked the way Python unpacks any iterable. A two-item list or
-/// tuple (the only shape the callers produce) is borrowed, not copied.
-fn unpack_pair(row: &PyValue) -> Result<(Item<'_>, Item<'_>), Failure> {
-    if let PyValue::List(items) | PyValue::Tuple(items) = row.peel() {
-        if let [first, second] = items.as_slice() {
-            return Ok((Item::Borrowed(first), Item::Borrowed(second)));
-        }
+fn json_items(value: &Value) -> Option<Cow<'_, [Value]>> {
+    match value {
+        Value::Array(items) => Some(Cow::Borrowed(items)),
+        Value::Object(map) => Some(Cow::Owned(map.keys().cloned().map(Value::String).collect())),
+        Value::String(text) => Some(Cow::Owned(
+            text.chars()
+                .map(|ch| Value::String(ch.to_string()))
+                .collect(),
+        )),
+        _ => None,
     }
-    let items: Vec<PyValue> = match row.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => items.clone(),
-        PyValue::Dict(_) | PyValue::Str(_) | PyValue::Bytes(_) => crate::pydyn::iterate(row)?,
-        other => {
-            return Err(Failure::new(
-                "TypeError",
-                &format!("cannot unpack non-iterable {} object", other.type_name()),
-            ))
-        }
+}
+
+fn unpack_error(len: usize) -> Failure {
+    let message = if len < 2 {
+        format!("not enough values to unpack (expected 2, got {len})")
+    } else {
+        "too many values to unpack (expected 2)".to_string()
     };
-    match <[PyValue; 2]>::try_from(items) {
-        Ok([first, second]) => Ok((Item::Owned(first), Item::Owned(second))),
-        Err(items) if items.len() < 2 => Err(Failure::new(
-            "ValueError",
-            &format!(
-                "not enough values to unpack (expected 2, got {})",
-                items.len()
-            ),
-        )),
-        Err(_) => Err(Failure::new(
-            "ValueError",
-            "too many values to unpack (expected 2)",
-        )),
+    Failure::new("ValueError", &message)
+}
+
+fn non_iterable_row(type_name: &str) -> Failure {
+    Failure::new(
+        "TypeError",
+        &format!("cannot unpack non-iterable {type_name} object"),
+    )
+}
+
+fn unpack_pair<T: Clone>(items: Cow<'_, [T]>) -> Result<[Cow<'_, T>; 2], Failure> {
+    match items {
+        Cow::Borrowed([count, payload]) => Ok([Cow::Borrowed(count), Cow::Borrowed(payload)]),
+        Cow::Borrowed(items) => Err(unpack_error(items.len())),
+        Cow::Owned(items) => match <[_; 2]>::try_from(items) {
+            Ok([count, payload]) => Ok([Cow::Owned(count), Cow::Owned(payload)]),
+            Err(items) => Err(unpack_error(items.len())),
+        },
     }
+}
+
+/// Selects the most frequent integer count, with the smallest count winning a tie.
+/// The pool is empty when the chosen count is more than eight tokens from the requested length.
+pub fn target_rows(rows: &Value, input_len: &Value) -> Result<TargetRows, Failure> {
+    let items = json_items(rows).ok_or_else(|| {
+        Failure::new(
+            "TypeError",
+            &format!(
+                "'{}' object is not iterable",
+                policy_publisher::json::type_name(rows)
+            ),
+        )
+    })?;
+    let pairs = items
+        .iter()
+        .map(|row| {
+            let items = json_items(row)
+                .ok_or_else(|| non_iterable_row(policy_publisher::json::type_name(row)))?;
+            unpack_pair(items)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let selected = select_native_counts(pairs.iter().map(|[count, _]| count.as_ref()), input_len)?;
+    Ok(TargetRows {
+        target: selected.target,
+        pool: selected
+            .indices
+            .into_iter()
+            .map(|index| pairs[index][1].as_ref().clone())
+            .collect(),
+    })
+}
+
+/// The selected rows refer to the original input so a prepared line can be emitted byte for byte.
+pub(crate) struct RowSelection<T> {
+    pub(crate) target: T,
+    pub(crate) indices: Vec<usize>,
+}
+
+fn select_native_counts<'a>(
+    counts: impl Iterator<Item = &'a Value> + Clone,
+    input_len: &Value,
+) -> Result<RowSelection<Value>, Failure> {
+    let Some((index, count)) = modal_count(
+        counts
+            .clone()
+            .enumerate()
+            .filter_map(|(index, count)| json_integer(count).map(|count| (index, count))),
+    ) else {
+        return Ok(RowSelection {
+            target: Value::Null,
+            indices: Vec::new(),
+        });
+    };
+    let target = counts
+        .clone()
+        .nth(index)
+        .expect("the mode refers to an input row");
+    let outside_tolerance = match json_integer(input_len) {
+        Some(length) => count.abs_diff(length) > TARGET_TOLERANCE as u128,
+        None => match input_len.as_f64() {
+            Some(length) => (count as f64 - length).abs() > TARGET_TOLERANCE as f64,
+            None => {
+                return Err(Failure::new(
+                    "TypeError",
+                    &format!(
+                        "unsupported operand type(s) for -: '{}' and '{}'",
+                        policy_publisher::json::type_name(target),
+                        policy_publisher::json::type_name(input_len)
+                    ),
+                ))
+            }
+        },
+    };
+    let indices = if outside_tolerance {
+        Vec::new()
+    } else {
+        counts
+            .enumerate()
+            .filter_map(|(index, candidate)| {
+                let matches = match json_integer(candidate) {
+                    Some(candidate) => candidate == count,
+                    None => candidate.as_f64().is_some_and(|candidate| {
+                        // The target fits i64/u64. Casting a whole float to i128 keeps the
+                        // comparison exact even when the target would round as f64.
+                        candidate.fract() == 0.0 && candidate as i128 == count
+                    }),
+                };
+                matches.then_some(index)
+            })
+            .collect()
+    };
+    Ok(RowSelection {
+        target: target.clone(),
+        indices,
+    })
 }
 
 /// The key of `counts[c]` for an `int` or `bool` count: equal values are one key (`True` is `1`).
@@ -383,13 +503,6 @@ impl CountKey {
         }
     }
 
-    fn order(&self, other: &CountKey) -> std::cmp::Ordering {
-        match (self, other) {
-            (CountKey::Small(left), CountKey::Small(right)) => left.cmp(right),
-            _ => self.big().cmp(&other.big()),
-        }
-    }
-
     fn big(&self) -> BigInt {
         match self {
             CountKey::Small(number) => BigInt::from(*number),
@@ -398,33 +511,31 @@ impl CountKey {
     }
 }
 
+impl Ord for CountKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Small(left), Self::Small(right)) => left.cmp(right),
+            _ => self.big().cmp(&other.big()),
+        }
+    }
+}
+
+impl PartialOrd for CountKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 /// How many distinct counts a row list may show before the lookup switches from a scan to a hash table.
 const SCAN_LIMIT: usize = 8;
 
-/// `target_rows(rows, input_len)`: `rows` holds `(prompt_tokens_count, line)` pairs. The target is the most frequent
-/// integer count (the smallest one on a tie), because the preprocessing makes nearly every row that length and
-/// tokenizers that count a special token shift it; a target more than 8 from `input_len` means the preprocessing
-/// missed the length, so the pool is empty and the caller fails closed.
-pub fn target_rows(rows: &PyValue, input_len: &PyValue) -> Result<TargetRows, Failure> {
-    let owned: Vec<PyValue>;
-    let list: &[PyValue] = match rows.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => items,
-        _ => {
-            owned = crate::pydyn::iterate(rows)?;
-            &owned
-        }
-    };
-    let pairs: Vec<(Item<'_>, Item<'_>)> =
-        list.iter().map(unpack_pair).collect::<Result<_, _>>()?;
-    // `counts[c] = counts.get(c, 0) + 1` for every `int` (a `bool` is one): equal keys are one entry and the
-    // first spelling stays (`True` and `1`).
-    let mut counts: Vec<(CountKey, &PyValue, usize)> = Vec::new();
-    let mut position: Option<HashMap<CountKey, usize>> = None;
-    for (count, _) in &pairs {
-        let count = count.get();
-        let Some(key) = CountKey::of(count) else {
-            continue;
-        };
+/// Keep the index of the first spelling of each count (for example, `true` and `1`).
+fn modal_count<K: Clone + Ord + std::hash::Hash>(
+    keys: impl Iterator<Item = (usize, K)>,
+) -> Option<(usize, K)> {
+    let mut counts: Vec<(K, usize, usize)> = Vec::new();
+    let mut position: Option<HashMap<K, usize>> = None;
+    for (row_index, key) in keys {
         let found = match &position {
             Some(table) => table.get(&key).copied(),
             None => counts.iter().position(|entry| entry.0 == key),
@@ -436,7 +547,7 @@ pub fn target_rows(rows: &PyValue, input_len: &PyValue) -> Result<TargetRows, Fa
                 if let Some(table) = position.as_mut() {
                     table.insert(key.clone(), at);
                 }
-                counts.push((key, count, 1));
+                counts.push((key, row_index, 1));
                 if position.is_none() && counts.len() > SCAN_LIMIT {
                     position = Some(
                         counts
@@ -449,38 +560,105 @@ pub fn target_rows(rows: &PyValue, input_len: &PyValue) -> Result<TargetRows, Fa
             }
         }
     }
-    if counts.is_empty() {
-        return Ok(TargetRows {
-            target: PyValue::None,
-            pool: Vec::new(),
+    counts
+        .into_iter()
+        .max_by(|left, right| left.2.cmp(&right.2).then_with(|| right.0.cmp(&left.0)))
+        .map(|(key, row_index, _)| (row_index, key))
+}
+
+/// Preserve the JSON-values codec's nonfinite numbers, wide integers, and lone surrogates.
+pub(crate) fn target_rows_compat(rows: &PyValue, input_len: &PyValue) -> Result<PyValue, Failure> {
+    if let (Ok(rows), Ok(input_len)) = (Value::try_from(rows), Value::try_from(input_len)) {
+        let selected = target_rows(&rows, &input_len)?;
+        return Ok(PyValue::Tuple(vec![
+            PyValue::from(selected.target),
+            PyValue::List(selected.pool.into_iter().map(PyValue::from).collect()),
+        ]));
+    }
+    legacy_target_rows(rows, input_len)
+}
+
+/// Select the original prepared lines by index. Only their dynamic counts cross the value boundary.
+pub(crate) fn select_prepared_rows(
+    counts: &[PyValue],
+    input_len: &PyValue,
+) -> Result<RowSelection<PyValue>, Failure> {
+    let native_counts = counts
+        .iter()
+        .map(Value::try_from)
+        .collect::<Result<Vec<_>, _>>();
+    if let (Ok(counts), Ok(input_len)) = (native_counts, Value::try_from(input_len)) {
+        let selected = select_native_counts(counts.iter(), &input_len)?;
+        return Ok(RowSelection {
+            target: PyValue::from(selected.target),
+            indices: selected.indices,
         });
     }
-    // `max(sorted(counts), key=counts.get)`: the first of the largest counts in ascending key order.
-    counts.sort_by(|left, right| left.0.order(&right.0));
-    let mut best = 0;
-    for (index, entry) in counts.iter().enumerate() {
-        if entry.2 > counts[best].2 {
-            best = index;
-        }
-    }
-    let target = counts[best].1.peel().clone();
-    let distance = match subtract(&target, input_len.peel())? {
+    select_legacy_counts(counts.iter(), input_len)
+}
+
+fn legacy_target_rows(rows: &PyValue, input_len: &PyValue) -> Result<PyValue, Failure> {
+    use crate::pydyn::{iterate_borrowed, Items};
+
+    let items = iterate_borrowed(rows)?;
+    let pairs = items
+        .as_slice()
+        .iter()
+        .map(|row| {
+            let items =
+                match iterate_borrowed(row).map_err(|_| non_iterable_row(row.type_name()))? {
+                    Items::Borrowed(items) => Cow::Borrowed(items),
+                    Items::Built(items) => Cow::Owned(items),
+                };
+            unpack_pair(items)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let selected = select_legacy_counts(pairs.iter().map(|[count, _]| count.as_ref()), input_len)?;
+    let pool = selected
+        .indices
+        .into_iter()
+        .map(|index| pairs[index][1].as_ref().clone())
+        .collect();
+    Ok(PyValue::Tuple(vec![selected.target, PyValue::List(pool)]))
+}
+
+fn select_legacy_counts<'a>(
+    counts: impl Iterator<Item = &'a PyValue> + Clone,
+    input_len: &PyValue,
+) -> Result<RowSelection<PyValue>, Failure> {
+    let Some((index, _)) = modal_count(
+        counts
+            .clone()
+            .enumerate()
+            .filter_map(|(index, count)| CountKey::of(count).map(|count| (index, count))),
+    ) else {
+        return Ok(RowSelection {
+            target: PyValue::None,
+            indices: Vec::new(),
+        });
+    };
+    let target = counts
+        .clone()
+        .nth(index)
+        .expect("the mode refers to an input row")
+        .peel();
+    let distance = match subtract(target, input_len.peel())? {
         PyValue::Int(number) => PyValue::Int(num_traits::Signed::abs(&number)),
         PyValue::Float(number) => PyValue::Float(number.abs()),
         other => other,
     };
-    if compare(Compare::Greater, &distance, &PyValue::int(TARGET_TOLERANCE))? {
-        return Ok(TargetRows {
-            target,
-            pool: Vec::new(),
-        });
-    }
-    let pool = pairs
-        .iter()
-        .filter(|(count, _)| py_eq(count.get(), &target))
-        .map(|(_, line)| line.get().clone())
-        .collect();
-    Ok(TargetRows { target, pool })
+    let indices = if compare(Compare::Greater, &distance, &PyValue::int(TARGET_TOLERANCE))? {
+        Vec::new()
+    } else {
+        counts
+            .enumerate()
+            .filter_map(|(index, count)| py_eq(count, target).then_some(index))
+            .collect()
+    };
+    Ok(RowSelection {
+        target: target.clone(),
+        indices,
+    })
 }
 
 // ── line reading ────────────────────────────────────────────────────────────────

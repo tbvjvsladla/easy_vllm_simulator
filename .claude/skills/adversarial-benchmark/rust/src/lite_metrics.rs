@@ -1,35 +1,27 @@
 //! `lite_metrics.py`: the deterministic parser, renderer and verdict of the lite benchmark's five metrics.
 //!
-//! The Python original reads JSON documents written by `lite_bench.sh`, so every input here is a [`PyValue`] and
-//! every operation keeps Python's behaviour on the value it is actually given: truthiness (`not bench`), the
-//! `AttributeError` of `.get` on a non-dict, `bool` counting as `int`, `float(v)` accepting numeric text, `NaN` and
-//! `inf` flowing through `round` and `format`, and the exception a wrong type raises *at the operation that
-//! raises it*. A failure is returned as a [`Failure`] (class and message); `SystemExit` is its own class.
+//! Ordered S1 JSON carries the raw reading and its two benchmark legs. The
+//! historical JSON decoder still owns file and wire syntax, including wide
+//! integers, nonfinite numbers and lone surrogates. A document with one of
+//! those values uses the same metric and judgement rules through the legacy
+//! input adapter. Each file or inherited descriptor is read once per operation.
 //!
-//! Results are typed where the original returns a fixed shape ([`GenTps`], [`AcceptLength`], [`EngineLog`],
-//! [`NodeCapacity`], [`LiteMetrics`], [`Judgement`]); each has a `to_value` for the JSON the original prints.
-//!
-//! Readers: every JSON file is read with [`pyfs::load_json_or_none`]'s decoder (`json.load`: strict UTF-8, `NaN`
-//! accepted). The `NaN` identity decoders (`pyjson::loads_objects`) are not used: no rule here asks whether two
-//! `NaN`s are the same object, so plain floats are exact. An engine log is decoded with replacement and universal
-//! newlines ([`crate::lite_engine_log`]).
-//!
-//! Known original behaviours kept on purpose (the original's callers rely on them or they have not been judged a
-//! defect): a `NaN` GPU figure formats as `nan GiB (nan%)` and counts as a measured value in the verdict; `bool`
-//! request counts pass `_requests_ok`; `build` and `--judge` read the files they name at the moment they run.
+//! Metric values remain typed through table rendering and judgement. The
+//! command line and JSONL adapter own the historical output spelling.
 
+use crate::campaign_record::CampaignField;
 use crate::guidellm::Failure;
 use crate::lite_engine_log::{
     decode_log_text, first_kv_memory_group, kv_tokens_group, nontorch_group, weights_group,
 };
 use crate::pyfs::{self, FsFailure};
 use crate::pynumber::{
-    float_call, float_from_int, float_from_str, format_fixed, int_from_str, round_to_places,
-    round_to_two_places,
+    float_call, float_from_str, format_fixed, int_from_str, round_to_places, round_to_two_places,
 };
-use crate::pyops::{compare, is_positive_number, multiply, num_of, Compare, Num};
+use crate::pyops::{compare, num_of, Compare, Num};
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{Map, Number, Value};
 use num_bigint::{BigInt, Sign};
 use num_traits::{ToPrimitive, Zero};
 
@@ -74,170 +66,303 @@ pub const VERDICT_SOURCE: &str = "lite_metrics.judge_lite(raw)";
 const NO_GPU_FIGURE: &str = "N/A (통합메모리 nvidia-smi 미보고 · serve-log 분해 없음)";
 const PROBE_FAILED: &str = "— (SSH probe 실패)";
 
-static NONE: PyValue = PyValue::None;
-
-// ── Python semantics of the operations the original applies to raw values ────────────────
-
 fn failure(class: &'static str, message: impl AsRef<str>) -> Failure {
     Failure::new(class, message.as_ref())
 }
 
-fn is_none(value: &PyValue) -> bool {
-    matches!(value.peel(), PyValue::None)
+pub(crate) enum LiteDocument {
+    Json(Value),
+    Historical(PyValue),
 }
 
-/// `receiver.get(key)`: a dict answers, anything else has no `get`. An absent key is `None`.
-fn dict_get<'a>(receiver: &'a PyValue, key: &str) -> Result<&'a PyValue, Failure> {
-    match receiver.peel() {
-        PyValue::Dict(map) => Ok(map.get(key).unwrap_or(&NONE)),
-        other => Err(no_get(other)),
-    }
-}
-
-/// `receiver.get(key, default)`.
-fn dict_get_or<'a>(
-    receiver: &'a PyValue,
-    key: &str,
-    default: &'a PyValue,
-) -> Result<&'a PyValue, Failure> {
-    match receiver.peel() {
-        PyValue::Dict(map) => Ok(map.get(key).unwrap_or(default)),
-        other => Err(no_get(other)),
-    }
-}
-
-fn no_get(receiver: &PyValue) -> Failure {
-    failure(
-        "AttributeError",
-        format!("'{}' object has no attribute 'get'", receiver.type_name()),
-    )
-}
-
-/// `receiver["key"]` for a string key.
-fn subscript<'a>(receiver: &'a PyValue, key: &str) -> Result<&'a PyValue, Failure> {
-    match receiver.peel() {
-        PyValue::Dict(map) => map
-            .get(key)
-            .ok_or_else(|| Failure::with_message("KeyError", PyStr::new(&PyStr::new(key).repr()))),
-        PyValue::List(_) => Err(failure(
-            "TypeError",
-            "list indices must be integers or slices, not str",
-        )),
-        PyValue::Tuple(_) => Err(failure(
-            "TypeError",
-            "tuple indices must be integers or slices, not str",
-        )),
-        PyValue::Str(_) => Err(failure(
-            "TypeError",
-            "string indices must be integers, not 'str'",
-        )),
-        PyValue::Bytes(_) => Err(failure(
-            "TypeError",
-            "byte indices must be integers or slices, not str",
-        )),
-        other => Err(failure(
-            "TypeError",
-            format!("'{}' object is not subscriptable", other.type_name()),
-        )),
-    }
-}
-
-/// `for item in value`: the items a loop sees.
-fn iterate(value: &PyValue) -> Result<Vec<PyValue>, Failure> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items.clone()),
-        PyValue::Dict(map) => Ok(map
-            .iter()
-            .map(|(key, _)| PyValue::Str(key.clone()))
-            .collect()),
-        PyValue::Str(text) => Ok(text
-            .code_points()
-            .iter()
-            .map(|&point| PyValue::Str(PyStr::from_code_points(vec![point])))
-            .collect()),
-        PyValue::Bytes(bytes) => Ok(bytes.iter().map(|&byte| PyValue::int(byte)).collect()),
-        other => Err(failure(
-            "TypeError",
-            format!("'{}' object is not iterable", other.type_name()),
-        )),
-    }
-}
-
-fn is_text(value: &PyValue, expected: &str) -> bool {
-    matches!(value.peel(), PyValue::Str(text) if text.equals(expected))
-}
-
-fn text_of(value: &PyValue) -> PyStr {
-    value.display_text()
-}
-
-/// `format(value, ".<places>f")` for a value of any type.
-fn format_places(value: &PyValue, places: u32) -> Result<String, Failure> {
-    match value.peel() {
-        PyValue::Float(number) => Ok(format_fixed(*number, places)),
-        PyValue::Bool(flag) => Ok(format_fixed(f64::from(u8::from(*flag)), places)),
-        PyValue::Int(number) => Ok(format_fixed(float_from_int(number)?, places)),
-        PyValue::Str(_) => Err(failure(
-            "ValueError",
-            "Unknown format code 'f' for object of type 'str'",
-        )),
-        other => Err(failure(
-            "TypeError",
-            format!(
-                "unsupported format string passed to {}.__format__",
-                other.type_name()
-            ),
-        )),
-    }
-}
-
-/// `"%d" % value`.
-fn percent_d(value: &PyValue) -> Result<String, Failure> {
-    match value.peel() {
-        PyValue::Int(number) => Ok(number.to_string()),
-        PyValue::Bool(flag) => Ok(u8::from(*flag).to_string()),
-        PyValue::Float(number) if number.is_nan() => {
-            Err(failure("ValueError", "cannot convert float NaN to integer"))
+impl LiteDocument {
+    pub(crate) fn from_wire(value: PyValue) -> Self {
+        match Value::try_from(&value) {
+            Ok(value) => Self::Json(value),
+            Err(_) => Self::Historical(value),
         }
-        PyValue::Float(number) if number.is_infinite() => Err(failure(
-            "OverflowError",
-            "cannot convert float infinity to integer",
-        )),
-        PyValue::Float(number) => Ok(crate::pynumber::int_from_float(*number)?.to_string()),
-        other => Err(failure(
-            "TypeError",
-            format!(
-                "%d format: a real number is required, not {}",
-                other.type_name()
-            ),
-        )),
+    }
+
+    pub(crate) fn input(&self) -> LiteInput<'_> {
+        match self {
+            Self::Json(value) => LiteInput::Json(value),
+            Self::Historical(value) => LiteInput::Historical(value),
+        }
+    }
+
+    pub(crate) fn verdict(&self) -> Option<LiteVerdict> {
+        let raw = match self {
+            Self::Json(value) => CampaignField::Native(value),
+            Self::Historical(value) => CampaignField::Wire(value),
+        };
+        read_lite_verdict_record(raw)
+    }
+
+    pub(crate) fn into_wire(self) -> PyValue {
+        match self {
+            Self::Json(value) => PyValue::from(value),
+            Self::Historical(value) => value,
+        }
     }
 }
 
-/// `a == b` for two real numbers (`bool`, `int`, `float`); a non-number is never equal to a number.
-fn numbers_equal(left: &PyValue, right: &PyValue) -> bool {
-    matches!(
-        (
-            compare(Compare::LessEqual, left, right),
-            compare(Compare::GreaterEqual, left, right)
-        ),
-        (Ok(true), Ok(true))
-    )
+#[derive(Clone, Copy)]
+pub(crate) enum LiteInput<'a> {
+    Json(&'a Value),
+    Historical(&'a PyValue),
+    Float(f64),
+    Null,
 }
 
-/// `left / right` as Python divides two operands: `int / int` is exact, anything with a float is IEEE.
-fn true_divide(left: &PyValue, right: &PyValue) -> Result<f64, Failure> {
-    let (Some(a), Some(b)) = (num_of(left.peel()), num_of(right.peel())) else {
-        return Err(failure(
+fn with_input<T>(wire: &PyValue, operation: impl FnOnce(LiteInput<'_>) -> T) -> T {
+    match Value::try_from(wire) {
+        Ok(value) => operation(LiteInput::Json(&value)),
+        Err(_) => operation(LiteInput::Historical(wire)),
+    }
+}
+
+impl<'a> LiteInput<'a> {
+    fn optional_float(value: Option<f64>) -> Self {
+        value.map_or(Self::Null, Self::Float)
+    }
+
+    fn field(self, key: &str) -> Option<Self> {
+        match self {
+            Self::Json(value) => value.get(key).map(Self::Json),
+            Self::Historical(value) => match value.peel() {
+                PyValue::Dict(object) => object.get(key).map(Self::Historical),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn is_object(self) -> bool {
+        match self {
+            Self::Json(value) => value.is_object(),
+            Self::Historical(value) => matches!(value.peel(), PyValue::Dict(_)),
+            _ => false,
+        }
+    }
+
+    fn get(self, key: &str) -> Result<Self, Failure> {
+        self.get_or(key, Self::Null)
+    }
+
+    fn get_or(self, key: &str, default: Self) -> Result<Self, Failure> {
+        if self.is_object() {
+            Ok(self.field(key).unwrap_or(default))
+        } else {
+            Err(failure(
+                "AttributeError",
+                format!("'{}' object has no attribute 'get'", self.type_name()),
+            ))
+        }
+    }
+
+    fn required(self, key: &str) -> Result<Self, Failure> {
+        let error = match self.type_name() {
+            "dict" => {
+                return self.field(key).ok_or_else(|| {
+                    Failure::with_message("KeyError", PyStr::new(&PyStr::new(key).repr()))
+                })
+            }
+            "list" => "list indices must be integers or slices, not str".into(),
+            "tuple" => "tuple indices must be integers or slices, not str".into(),
+            "str" => "string indices must be integers, not 'str'".into(),
+            "bytes" => "byte indices must be integers or slices, not str".into(),
+            other => format!("'{other}' object is not subscriptable"),
+        };
+        Err(failure("TypeError", error))
+    }
+
+    fn type_name(self) -> &'static str {
+        match self {
+            Self::Json(value) => policy_publisher::json::type_name(value),
+            Self::Historical(value) => value.type_name(),
+            Self::Float(_) => "float",
+            Self::Null => "NoneType",
+        }
+    }
+
+    fn is_null(self) -> bool {
+        self.type_name() == "NoneType"
+    }
+
+    fn is_text(self, text: &str) -> bool {
+        match self {
+            Self::Json(value) => value.as_str() == Some(text),
+            Self::Historical(value) => {
+                matches!(value.peel(), PyValue::Str(own) if own.equals(text))
+            }
+            _ => false,
+        }
+    }
+
+    fn is_false(self) -> bool {
+        match self {
+            Self::Json(value) => value.as_bool() == Some(false),
+            Self::Historical(value) => matches!(value.peel(), PyValue::Bool(false)),
+            _ => false,
+        }
+    }
+
+    fn is_truthy(self) -> bool {
+        match self {
+            Self::Json(value) => policy_gate::completion_gate::truthy(Some(value)),
+            Self::Historical(value) => value.is_truthy(),
+            Self::Float(value) => value != 0.0,
+            Self::Null => false,
+        }
+    }
+
+    fn repr(self) -> String {
+        self.to_wire().repr()
+    }
+
+    fn display(self) -> PyStr {
+        match self {
+            Self::Json(value) => crate::report_support::display_json(value),
+            _ => self.to_wire().display_text(),
+        }
+    }
+
+    fn number(self) -> Option<Num> {
+        match self {
+            Self::Json(Value::Number(value)) => {
+                if let Some(value) = value.as_i64() {
+                    Some(Num::Int(value.into()))
+                } else if let Some(value) = value.as_u64() {
+                    Some(Num::Int(value.into()))
+                } else {
+                    value.as_f64().map(Num::Float)
+                }
+            }
+            Self::Json(Value::Bool(value)) => Some(Num::Int(u8::from(*value).into())),
+            Self::Historical(value) => num_of(value.peel()),
+            Self::Float(value) => Some(Num::Float(value)),
+            _ => None,
+        }
+    }
+
+    fn positive(self) -> Option<Num> {
+        self.number().filter(|number| match number {
+            Num::Int(value) => value.sign() == Sign::Plus,
+            Num::Float(value) => *value > 0.0,
+        })
+    }
+
+    fn to_float(self) -> Result<f64, crate::pynumber::PyException> {
+        if let Some(number) = self.number() {
+            return number.to_f64();
+        }
+        if let Self::Json(Value::String(text)) = self {
+            return float_from_str(&PyStr::new(text));
+        }
+        float_call(self.to_wire().peel())
+    }
+
+    fn optional_number(self) -> Result<Option<f64>, Failure> {
+        match self.to_float() {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.is_type_or_value_error() => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn format_places(self, places: u32) -> Result<String, Failure> {
+        match self.number() {
+            Some(number) => Ok(format_fixed(number.to_f64()?, places)),
+            None if self.type_name() == "str" => Err(failure(
+                "ValueError",
+                "Unknown format code 'f' for object of type 'str'",
+            )),
+            None => Err(failure(
+                "TypeError",
+                format!(
+                    "unsupported format string passed to {}.__format__",
+                    self.type_name()
+                ),
+            )),
+        }
+    }
+
+    fn decimal_text(self) -> Result<String, Failure> {
+        match self.number() {
+            Some(Num::Int(number)) => Ok(number.to_string()),
+            Some(Num::Float(number)) => Ok(crate::pynumber::int_from_float(number)?.to_string()),
+            None => Err(failure(
+                "TypeError",
+                format!(
+                    "%d format: a real number is required, not {}",
+                    self.type_name()
+                ),
+            )),
+        }
+    }
+
+    fn list_first(self) -> Option<Self> {
+        match self {
+            Self::Json(Value::Array(items)) => items.first().map(Self::Json),
+            Self::Historical(value) => match value.peel() {
+                PyValue::List(items) => items.first().map(Self::Historical),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn to_wire(self) -> PyValue {
+        match self {
+            Self::Json(value) => PyValue::from(value),
+            Self::Historical(value) => value.clone(),
+            Self::Float(value) => PyValue::Float(value),
+            Self::Null => PyValue::None,
+        }
+    }
+}
+
+fn numbers_equal(left: LiteInput<'_>, right: LiteInput<'_>) -> bool {
+    match (left.number(), right.number()) {
+        (Some(Num::Int(a)), Some(Num::Int(b))) => a == b,
+        (Some(Num::Float(a)), Some(Num::Float(b))) => a == b,
+        (Some(a), Some(b)) => {
+            let (a, b) = (a.into_value(), b.into_value());
+            matches!(
+                (
+                    compare(Compare::LessEqual, &a, &b),
+                    compare(Compare::GreaterEqual, &a, &b)
+                ),
+                (Ok(true), Ok(true))
+            )
+        }
+        _ => false,
+    }
+}
+
+fn kv_share(kv: LiteInput<'_>, total: LiteInput<'_>) -> Result<f64, Failure> {
+    let error = |operator: &str, left: &str, right: &str| {
+        failure(
             "TypeError",
-            format!(
-                "unsupported operand type(s) for /: '{}' and '{}'",
-                left.type_name(),
-                right.type_name()
-            ),
-        ));
+            format!("unsupported operand type(s) for {operator}: '{left}' and '{right}'"),
+        )
     };
-    match (a, b) {
+    let kv = match kv.number() {
+        Some(Num::Int(number)) => Num::Int(number * 100),
+        Some(Num::Float(number)) => Num::Float(100.0 * number),
+        None => return Err(error("*", "int", kv.type_name())),
+    };
+    let divisor = total.number().ok_or_else(|| {
+        error(
+            "/",
+            match kv {
+                Num::Int(_) => "int",
+                Num::Float(_) => "float",
+            },
+            total.type_name(),
+        )
+    })?;
+    match (kv, divisor) {
         (Num::Int(a), Num::Int(b)) => integer_ratio(&a, &b),
         (a, b) => {
             let (a, b) = (a.to_f64()?, b.to_f64()?);
@@ -399,10 +524,25 @@ pub(crate) fn read_descriptor(descriptor: i32) -> std::io::Result<Vec<u8>> {
 /// the text is not JSON. A path of a type `open` rejects raises, and so does a document nested beyond the
 /// recursion limit.
 pub fn load_json(path: &PyValue) -> Result<Option<PyValue>, Failure> {
+    load_reading(LiteInput::Historical(path))
+}
+
+pub(crate) fn load_lite_document(path: LiteInput<'_>) -> Result<Option<LiteDocument>, Failure> {
+    Ok(load_reading(path)?.map(LiteDocument::from_wire))
+}
+
+fn open_input(path: LiteInput<'_>) -> Result<OpenTarget, Failure> {
+    match path {
+        LiteInput::Json(Value::String(path)) => Ok(OpenTarget::Path(PyStr::new(path))),
+        _ => open_target(&path.to_wire()),
+    }
+}
+
+fn load_reading(path: LiteInput<'_>) -> Result<Option<PyValue>, Failure> {
     if !path.is_truthy() {
         return Ok(None);
     }
-    match open_target(path) {
+    match open_input(path) {
         Ok(OpenTarget::Path(text)) => pyfs::load_json_or_none(&text),
         Ok(OpenTarget::Descriptor(descriptor)) => match read_descriptor(descriptor) {
             Ok(bytes) => decode_document(&bytes),
@@ -456,22 +596,22 @@ pub struct GenTps {
 
 /// `gen_tps_from_bench(bench)`: `1000 / median_tpot_ms`, else `output_throughput`, else nothing.
 pub fn gen_tps_from_bench(bench: &PyValue) -> Result<Option<GenTps>, Failure> {
+    with_input(bench, gen_tps)
+}
+
+fn gen_tps(bench: LiteInput<'_>) -> Result<Option<GenTps>, Failure> {
     if !bench.is_truthy() {
         return Ok(None);
     }
-    let tpot = dict_get(bench, "median_tpot_ms")?;
-    if is_positive_number(tpot)? {
-        let divisor = num_of(tpot.peel()).expect("a positive number").to_f64()?;
+    if let Some(tpot) = bench.get("median_tpot_ms")?.positive() {
+        let divisor = tpot.to_f64()?;
         return Ok(Some(GenTps {
             tokens_per_second: round_to_two_places(1000.0 / divisor),
             source: GenTpsSource::MedianTpot,
         }));
     }
-    let throughput = dict_get(bench, "output_throughput")?;
-    if is_positive_number(throughput)? {
-        let value = num_of(throughput.peel())
-            .expect("a positive number")
-            .to_f64()?;
+    if let Some(throughput) = bench.get("output_throughput")?.positive() {
+        let value = throughput.to_f64()?;
         return Ok(Some(GenTps {
             tokens_per_second: round_to_two_places(value),
             source: GenTpsSource::OutputThroughput,
@@ -484,9 +624,24 @@ pub fn gen_tps_from_bench(bench: &PyValue) -> Result<Option<GenTps>, Failure> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AcceptLength {
     /// A JSON number (`int` or `float`, never `bool`), unrounded.
-    pub value: PyValue,
+    value: AcceptanceValue,
     /// `<leg>.spec_decode_acceptance_length`.
     pub source: PyStr,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum AcceptanceValue {
+    Native(Number),
+    Historical(PyValue),
+}
+
+impl AcceptLength {
+    pub fn value(&self) -> PyValue {
+        match &self.value {
+            AcceptanceValue::Native(number) => PyValue::from(&Value::Number(number.clone())),
+            AcceptanceValue::Historical(value) => value.clone(),
+        }
+    }
 }
 
 /// `accept_len_from_bench(bench, leg)`.
@@ -494,42 +649,54 @@ pub fn accept_len_from_bench(
     bench: &PyValue,
     leg: &PyValue,
 ) -> Result<Option<AcceptLength>, Failure> {
+    with_input(bench, |bench| {
+        with_input(leg, |leg| accept_length(bench, leg))
+    })
+}
+
+fn accept_length(
+    bench: LiteInput<'_>,
+    leg: LiteInput<'_>,
+) -> Result<Option<AcceptLength>, Failure> {
     if !bench.is_truthy() {
         return Ok(None);
     }
-    let value = dict_get(bench, "spec_decode_acceptance_length")?;
-    match value.peel() {
-        PyValue::Int(_) | PyValue::Float(_) => {
-            let mut source = text_of(leg);
-            source.push_str(".spec_decode_acceptance_length");
-            Ok(Some(AcceptLength {
-                value: value.clone(),
-                source,
-            }))
+    let input = bench.get("spec_decode_acceptance_length")?;
+    let value = match input {
+        LiteInput::Json(Value::Number(value)) => AcceptanceValue::Native(value.clone()),
+        LiteInput::Historical(value)
+            if matches!(value.peel(), PyValue::Int(_) | PyValue::Float(_)) =>
+        {
+            AcceptanceValue::Historical(value.clone())
         }
-        _ => Ok(None),
-    }
+        _ => return Ok(None),
+    };
+    let mut source = leg.display();
+    source.push_str(".spec_decode_acceptance_length");
+    Ok(Some(AcceptLength { value, source }))
 }
 
 /// `cold_ttft_ms(bench_cold)`: `median_ttft_ms` (else `mean_ttft_ms`) when positive, else the first of `ttfts`.
 pub fn cold_ttft_ms(bench_cold: &PyValue) -> Result<Option<f64>, Failure> {
+    with_input(bench_cold, cold_ttft)
+}
+
+fn cold_ttft(bench_cold: LiteInput<'_>) -> Result<Option<f64>, Failure> {
     if !bench_cold.is_truthy() {
         return Ok(None);
     }
-    let median = dict_get(bench_cold, "median_ttft_ms")?;
+    let median = bench_cold.get("median_ttft_ms")?;
     let figure = if median.is_truthy() {
         median
     } else {
-        dict_get(bench_cold, "mean_ttft_ms")?
+        bench_cold.get("mean_ttft_ms")?
     };
-    if is_positive_number(figure)? {
-        let value = num_of(figure.peel()).expect("a positive number").to_f64()?;
+    if let Some(figure) = figure.positive() {
+        let value = figure.to_f64()?;
         return Ok(Some(round_to_places(value, 1)));
     }
-    if let PyValue::List(items) = dict_get(bench_cold, "ttfts")?.peel() {
-        if let Some(first) = items.first() {
-            return Ok(Some(round_to_places(float_call(first.peel())?, 1)));
-        }
+    if let Some(first) = bench_cold.get("ttfts")?.list_first() {
+        return Ok(Some(round_to_places(first.to_float()?, 1)));
     }
     Ok(None)
 }
@@ -589,11 +756,15 @@ fn rounded_group(group: Option<String>) -> Option<f64> {
 /// `parse_engine_log(path)`: KV cache size, weights and non-torch figures of a serve log. A missing path, an
 /// unreadable file or a missing line is `None` for the figures concerned.
 pub fn parse_engine_log(path: &PyValue) -> Result<EngineLog, Failure> {
+    with_input(path, engine_log)
+}
+
+fn engine_log(path: LiteInput<'_>) -> Result<EngineLog, Failure> {
     let mut engine = EngineLog::default();
     if !path.is_truthy() {
         return Ok(engine);
     }
-    let bytes = match open_target(path)? {
+    let bytes = match open_input(path)? {
         OpenTarget::Path(text) => {
             let os = pyfs::os_string(&text).map_err(FsFailure::into_failure)?;
             std::fs::read(os)
@@ -633,11 +804,7 @@ pub fn parse_engine_log(path: &PyValue) -> Result<EngineLog, Failure> {
 /// `_num(v)`: `float(v)`, or `None` for what `float` refuses as `TypeError`/`ValueError`. An `int` too large for a
 /// double is an `OverflowError` and escapes.
 pub fn number_or_none(value: &PyValue) -> Result<Option<f64>, Failure> {
-    match float_call(value.peel()) {
-        Ok(number) => Ok(Some(number)),
-        Err(error) if error.is_type_or_value_error() => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    with_input(value, |input| input.optional_number())
 }
 
 /// The two displayed capacity strings of one node.
@@ -670,8 +837,28 @@ pub fn node_capacity(
     engine: &PyValue,
     is_master: &PyValue,
 ) -> Result<NodeCapacity, Failure> {
-    let used = number_or_none(dict_get(node, "gpu_smi_used_mib")?)?;
-    let total = number_or_none(dict_get(node, "gpu_smi_total_mib")?)?;
+    with_input(node, |node| {
+        with_input(engine, |engine| {
+            with_input(is_master, |master| {
+                capacity_for(node, || {
+                    if master.is_truthy() && !engine.get("reserved_total_gib")?.is_null() {
+                        return Ok(Some(
+                            engine.required("reserved_total_gib")?.format_places(1)?,
+                        ));
+                    }
+                    Ok(None)
+                })
+            })
+        })
+    })
+}
+
+fn capacity_for(
+    node: LiteInput<'_>,
+    reserved_gib: impl FnOnce() -> Result<Option<String>, Failure>,
+) -> Result<NodeCapacity, Failure> {
+    let used = node.get("gpu_smi_used_mib")?.optional_number()?;
+    let total = node.get("gpu_smi_total_mib")?.optional_number()?;
     let measured = used.zip(total).filter(|&(_, total)| total > 0.0);
     let gpu = if let Some((used, total)) = measured {
         format!(
@@ -679,16 +866,13 @@ pub fn node_capacity(
             format_fixed(used / 1024.0, 1),
             format_fixed(100.0 * used / total, 0)
         )
-    } else if is_master.is_truthy() && !is_none(dict_get(engine, "reserved_total_gib")?) {
-        format!(
-            "~{} GiB (serve-log 분해; nvidia-smi N/A)",
-            format_places(subscript(engine, "reserved_total_gib")?, 1)?
-        )
+    } else if let Some(reserved) = reserved_gib()? {
+        format!("~{reserved} GiB (serve-log 분해; nvidia-smi N/A)")
     } else {
         NO_GPU_FIGURE.to_string()
     };
-    let ram_total = number_or_none(dict_get(node, "ram_total_kib")?)?;
-    let ram_available = number_or_none(dict_get(node, "ram_avail_kib")?)?;
+    let ram_total = node.get("ram_total_kib")?.optional_number()?;
+    let ram_available = node.get("ram_avail_kib")?.optional_number()?;
     let ram = match ram_total
         .zip(ram_available)
         .filter(|&(total, _)| total > 0.0)
@@ -718,13 +902,18 @@ fn markdown_row(table: &mut PyStr, cells: &[&PyStr]) {
 }
 
 /// `f"{value:.<places>f}{unit}"` when there is a value, else `absent`.
-fn figure_text(value: &PyValue, places: u32, unit: &str, absent: &str) -> Result<PyStr, Failure> {
-    if is_none(value) {
+fn figure_text(
+    value: LiteInput<'_>,
+    places: u32,
+    unit: &str,
+    absent: &str,
+) -> Result<PyStr, Failure> {
+    if value.is_null() {
         Ok(PyStr::new(absent))
     } else {
         Ok(PyStr::new(&format!(
             "{}{unit}",
-            format_places(value, places)?
+            value.format_places(places)?
         )))
     }
 }
@@ -737,20 +926,44 @@ pub fn render_single(
     kv_gib: &PyValue,
     gpu_total_gib: &PyValue,
 ) -> Result<PyStr, Failure> {
+    with_input(gen, |gen| {
+        with_input(cap, |cap| {
+            with_input(ttft, |ttft| {
+                with_input(kv_gib, |kv| {
+                    with_input(gpu_total_gib, |total| {
+                        single_table(gen, ttft, kv, total, || {
+                            Ok((
+                                cap.required("gpu")?.display(),
+                                cap.required("ram")?.display(),
+                            ))
+                        })
+                    })
+                })
+            })
+        })
+    })
+}
+
+fn single_table(
+    gen: LiteInput<'_>,
+    ttft: LiteInput<'_>,
+    kv_gib: LiteInput<'_>,
+    gpu_total_gib: LiteInput<'_>,
+    capacity: impl FnOnce() -> Result<(PyStr, PyStr), Failure>,
+) -> Result<PyStr, Failure> {
     let mut kv = figure_text(
         kv_gib,
         1,
         " GiB",
         "N/A (serve 로그 KV 라인 부재 — fail-soft)",
     )?;
-    if !is_none(kv_gib) && gpu_total_gib.is_truthy() {
-        let share = true_divide(&multiply(&PyValue::int(100), kv_gib.peel())?, gpu_total_gib)?;
+    if !kv_gib.is_null() && gpu_total_gib.is_truthy() {
+        let share = kv_share(kv_gib, gpu_total_gib)?;
         kv.push_str(&format!(" ({}%)", format_fixed(share, 0)));
     }
     let gen_cell = figure_text(gen, 2, " t/s", "N/A")?;
     let ttft_cell = figure_text(ttft, 0, " ms", "N/A")?;
-    let gpu_cell = text_of(subscript(cap, "gpu")?);
-    let ram_cell = text_of(subscript(cap, "ram")?);
+    let (gpu_cell, ram_cell) = capacity()?;
     let mut table = PyStr::new("| 메트릭 | 값 |\n|---|---|");
     markdown_row(
         &mut table,
@@ -770,24 +983,45 @@ pub fn render_multi(
     caps: &PyValue,
     kv_gib: &PyValue,
 ) -> Result<PyStr, Failure> {
-    let empty = PyValue::Dict(PyDict::new());
-    let main = dict_get_or(caps, "main", &empty)?;
-    let sub = dict_get(caps, "sub")?;
+    with_input(gen, |gen| {
+        with_input(ttft, |ttft| {
+            with_input(caps, |caps| {
+                with_input(kv_gib, |kv| {
+                    let empty = Value::Object(Map::new());
+                    let main = caps.get_or("main", LiteInput::Json(&empty))?;
+                    let sub = caps.get("sub")?;
+                    let absent = Value::String("N/A".into());
+                    let sub_column = |key: &str| -> Result<PyStr, Failure> {
+                        if sub.is_truthy() {
+                            Ok(sub.get(key)?.display())
+                        } else {
+                            Ok(PyStr::new("— (probe 실패)"))
+                        }
+                    };
+                    multi_table(gen, ttft, kv, || {
+                        Ok((
+                            main.get_or("gpu", LiteInput::Json(&absent))?.display(),
+                            sub_column("gpu")?,
+                            main.get_or("ram", LiteInput::Json(&absent))?.display(),
+                            sub_column("ram")?,
+                        ))
+                    })
+                })
+            })
+        })
+    })
+}
+
+fn multi_table(
+    gen: LiteInput<'_>,
+    ttft: LiteInput<'_>,
+    kv_gib: LiteInput<'_>,
+    capacities: impl FnOnce() -> Result<(PyStr, PyStr, PyStr, PyStr), Failure>,
+) -> Result<PyStr, Failure> {
     let kv_main = figure_text(kv_gib, 1, " GiB/GPU (main 로그)", "N/A (fail-soft)")?;
     let gen_cell = figure_text(gen, 2, " t/s", "N/A")?;
     let ttft_cell = figure_text(ttft, 0, " ms", "N/A")?;
-    let sub_column = |key: &str| -> Result<PyStr, Failure> {
-        if sub.is_truthy() {
-            Ok(text_of(dict_get(sub, key)?))
-        } else {
-            Ok(PyStr::new("— (probe 실패)"))
-        }
-    };
-    let na = PyValue::str("N/A");
-    let main_gpu = text_of(dict_get_or(main, "gpu", &na)?);
-    let sub_gpu = sub_column("gpu")?;
-    let main_ram = text_of(dict_get_or(main, "ram", &na)?);
-    let sub_ram = sub_column("ram")?;
+    let (main_gpu, sub_gpu, main_ram, sub_ram) = capacities()?;
     let dash = PyStr::new("—");
     let mut table = PyStr::new("| 메트릭 | Main | Sub |\n|---|---|---|");
     markdown_row(
@@ -892,7 +1126,7 @@ impl LiteMetrics {
             "accept_len",
             self.accept_len
                 .as_ref()
-                .map_or(PyValue::None, |accept| accept.value.clone()),
+                .map_or(PyValue::None, |accept| accept.value()),
         );
         map.set(
             "accept_len_src",
@@ -910,11 +1144,11 @@ fn system_exit(message: String) -> Failure {
     Failure::with_message("SystemExit", PyStr::new(&message))
 }
 
-fn declared_topology(raw: &PyValue) -> Result<Topology, Failure> {
-    let declared = dict_get(raw, "topology")?;
-    if is_text(declared, "single") {
+fn declared_topology(raw: LiteInput<'_>) -> Result<Topology, Failure> {
+    let declared = raw.get("topology")?;
+    if declared.is_text("single") {
         Ok(Topology::Single)
-    } else if is_text(declared, "multi") {
+    } else if declared.is_text("multi") {
         Ok(Topology::Multi)
     } else {
         Err(system_exit(format!(
@@ -924,11 +1158,11 @@ fn declared_topology(raw: &PyValue) -> Result<Topology, Failure> {
     }
 }
 
-fn node_role(node: &PyValue) -> Result<NodeRole, Failure> {
-    let declared = dict_get(node, "role")?;
-    if is_text(declared, "main") {
+fn node_role(node: LiteInput<'_>) -> Result<NodeRole, Failure> {
+    let declared = node.get("role")?;
+    if declared.is_text("main") {
         Ok(NodeRole::Main)
-    } else if is_text(declared, "sub") {
+    } else if declared.is_text("sub") {
         Ok(NodeRole::Sub)
     } else {
         Err(system_exit(format!(
@@ -939,77 +1173,145 @@ fn node_role(node: &PyValue) -> Result<NodeRole, Failure> {
 }
 
 /// The GPU memory of a node in GiB for the KV share, `None` when the node reports no positive total.
-fn gpu_total_gib(node: &PyValue) -> Result<Option<f64>, Failure> {
-    Ok(number_or_none(dict_get(node, "gpu_smi_total_mib")?)?
+fn gpu_total_gib(node: LiteInput<'_>) -> Result<Option<f64>, Failure> {
+    Ok(node
+        .get("gpu_smi_total_mib")?
+        .optional_number()?
         .filter(|&total| total != 0.0)
         .map(|total| total / 1024.0))
+}
+
+fn nodes_of(value: LiteInput<'_>) -> Result<Vec<LiteInput<'_>>, Failure> {
+    match value {
+        LiteInput::Json(Value::Array(items)) => {
+            return Ok(items.iter().map(LiteInput::Json).collect())
+        }
+        LiteInput::Historical(value) => match value.peel() {
+            PyValue::List(items) | PyValue::Tuple(items) => {
+                return Ok(items.iter().map(LiteInput::Historical).collect())
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    // Objects, strings and bytes are iterable in historical raw documents.
+    // Every element they yield fails the node-role lookup.
+    let wire = value.to_wire();
+    let first = match wire.peel() {
+        PyValue::Dict(map) => map.iter().next().map(|(key, _)| PyValue::Str(key.clone())),
+        PyValue::Str(text) => text
+            .code_points()
+            .first()
+            .map(|&point| PyValue::Str(PyStr::from_code_points(vec![point]))),
+        PyValue::Bytes(bytes) => bytes.first().map(|&byte| PyValue::int(byte)),
+        _ => {
+            return Err(failure(
+                "TypeError",
+                format!("'{}' object is not iterable", value.type_name()),
+            ))
+        }
+    };
+    if let Some(first) = &first {
+        node_role(LiteInput::Historical(first))?;
+    }
+    Ok(Vec::new())
 }
 
 /// `build(raw)`: the five metrics and their table from one raw reading. The topology and every node's role must be
 /// declared; there is no default for either.
 pub fn build(raw: &PyValue) -> Result<LiteMetrics, Failure> {
+    with_input(raw, build_reading)
+}
+
+pub(crate) fn build_reading(raw: LiteInput<'_>) -> Result<LiteMetrics, Failure> {
     let topology = declared_topology(raw)?;
-    let warm = load_json(dict_get(raw, "bench_warm_json")?)?.unwrap_or(PyValue::None);
-    let cold = load_json(dict_get(raw, "bench_cold_json")?)?.unwrap_or(PyValue::None);
-    // The start-up lines print once, so a long-running server's tail has lost them: the head capture comes first
-    // and the tail fills what the head did not have.
-    let head = parse_engine_log(dict_get(raw, "engine_log_head")?)?;
-    let tail = parse_engine_log(dict_get(raw, "engine_log")?)?;
+    let warm_document = load_lite_document(raw.get("bench_warm_json")?)?;
+    let cold_document = load_lite_document(raw.get("bench_cold_json")?)?;
+    let warm = warm_document
+        .as_ref()
+        .map_or(LiteInput::Null, LiteDocument::input);
+    let cold = cold_document
+        .as_ref()
+        .map_or(LiteInput::Null, LiteDocument::input);
+    // Startup figures appear in the head. The tail fills missing figures.
+    let head = engine_log(raw.get("engine_log_head")?)?;
+    let tail = engine_log(raw.get("engine_log")?)?;
     let engine = head.or_from_tail(tail);
-    let gen_tps = gen_tps_from_bench(&warm)?;
-    let cold_ttft = cold_ttft_ms(&cold)?;
-    let empty_nodes = PyValue::List(Vec::new());
-    let nodes = iterate(dict_get_or(raw, "nodes", &empty_nodes)?)?;
-    let mut main_node: Option<&PyValue> = None;
-    let mut sub_node: Option<&PyValue> = None;
-    for node in &nodes {
+    let gen_tps = gen_tps(warm)?;
+    let cold_ttft = cold_ttft(cold)?;
+    let empty_nodes = Value::Array(Vec::new());
+    let nodes = nodes_of(raw.get_or("nodes", LiteInput::Json(&empty_nodes))?)?;
+    let mut main_node = None;
+    let mut sub_node = None;
+    for &node in &nodes {
         match node_role(node)? {
             NodeRole::Main => main_node = Some(node),
             NodeRole::Sub => sub_node = Some(node),
         }
     }
-    let leg = PyValue::str("warm");
-    let mut accept_len = accept_len_from_bench(&warm, &leg)?;
+    let mut accept_len = accept_length(warm, LiteInput::Json(&Value::String("warm".into())))?;
     if accept_len.is_none() {
-        accept_len = accept_len_from_bench(&cold, &PyValue::str("cold"))?;
+        accept_len = accept_length(cold, LiteInput::Json(&Value::String("cold".into())))?;
     }
-    let engine_value = engine.to_value();
-    let gen_value = float_or_null(gen_tps.map(|gen| gen.tokens_per_second));
-    let ttft_value = float_or_null(cold_ttft);
-    let kv_value = float_or_null(engine.kv_gib);
+    let gen = LiteInput::optional_float(gen_tps.map(|value| value.tokens_per_second));
+    let ttft = LiteInput::optional_float(cold_ttft);
+    let kv = LiteInput::optional_float(engine.kv_gib);
+    let reserved = || {
+        Ok(engine
+            .reserved_total_gib
+            .map(|value| format_fixed(value, 1)))
+    };
     let mut capacity = Vec::new();
-    let table;
-    match topology {
+    let table = match topology {
         Topology::Multi => {
             for (role, node) in [(NodeRole::Main, main_node), (NodeRole::Sub, sub_node)] {
                 let Some(node) = node else { continue };
-                // A failed SSH probe is a different cause from a unified-memory N/A and is marked as such.
-                let probe_failed = role == NodeRole::Sub
-                    && matches!(dict_get(node, "probe_ok")?.peel(), PyValue::Bool(false));
-                capacity.push((
-                    role,
-                    if probe_failed {
+                let cap = match role {
+                    NodeRole::Sub if node.get("probe_ok")?.is_false() => {
                         NodeCapacity::of_text(PROBE_FAILED, PROBE_FAILED)
-                    } else {
-                        node_capacity(node, &engine_value, &PyValue::Bool(role == NodeRole::Main))?
-                    },
-                ));
+                    }
+                    NodeRole::Sub => capacity_for(node, || Ok(None))?,
+                    NodeRole::Main => capacity_for(node, reserved)?,
+                };
+                capacity.push((role, cap));
             }
-            let mut caps = PyDict::new();
-            for (role, node) in &capacity {
-                caps.set(role.label(), node.to_value());
-            }
-            table = render_multi(&gen_value, &ttft_value, &PyValue::Dict(caps), &kv_value)?;
+            let cells = |role, gpu| {
+                capacity
+                    .iter()
+                    .find(|(present, _)| *present == role)
+                    .map(|(_, node)| if gpu { &node.gpu } else { &node.ram })
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        PyStr::new(if role == NodeRole::Main {
+                            "N/A"
+                        } else {
+                            "— (probe 실패)"
+                        })
+                    })
+            };
+            multi_table(gen, ttft, kv, || {
+                Ok((
+                    cells(NodeRole::Main, true),
+                    cells(NodeRole::Sub, true),
+                    cells(NodeRole::Main, false),
+                    cells(NodeRole::Sub, false),
+                ))
+            })?
         }
         Topology::Single => {
-            let empty_node = PyValue::Dict(PyDict::new());
-            let node = main_node.or(nodes.first()).unwrap_or(&empty_node);
-            let cap = node_capacity(node, &engine_value, &PyValue::Bool(true))?;
-            let total = float_or_null(gpu_total_gib(node)?);
-            table = render_single(&gen_value, &cap.to_value(), &ttft_value, &kv_value, &total)?;
+            let empty_node = Value::Object(Map::new());
+            let node = main_node
+                .or_else(|| nodes.first().copied())
+                .unwrap_or(LiteInput::Json(&empty_node));
+            let cap = capacity_for(node, reserved)?;
+            let total = LiteInput::optional_float(gpu_total_gib(node)?);
+            let table = single_table(gen, ttft, kv, total, || {
+                Ok((cap.gpu.clone(), cap.ram.clone()))
+            })?;
             capacity.push((NodeRole::Main, cap));
+            table
         }
-    }
+    };
     Ok(LiteMetrics {
         topology,
         gen_tps,
@@ -1143,31 +1445,33 @@ impl RequestsCheck {
     }
 }
 
-fn is_integer_value(value: &PyValue) -> bool {
-    matches!(value.peel(), PyValue::Int(_) | PyValue::Bool(_))
-}
-
 /// `_requests_ok(bench, expected)`.
 pub fn requests_ok(bench: &PyValue, expected: &PyValue) -> Result<RequestsCheck, Failure> {
+    with_input(bench, |bench| {
+        with_input(expected, |expected| check_requests(bench, expected))
+    })
+}
+
+fn check_requests(bench: LiteInput<'_>, expected: LiteInput<'_>) -> Result<RequestsCheck, Failure> {
     let reject = |text: String| Ok(RequestsCheck::Rejected(PyStr::new(&text)));
-    if !matches!(bench.peel(), PyValue::Dict(_)) {
+    if !bench.is_object() {
         return reject("결과 파일 없음".to_string());
     }
-    let completed = dict_get(bench, "completed")?;
-    let failed = dict_get(bench, "failed")?;
-    let output_tokens = dict_get(bench, "total_output_tokens")?;
-    if !is_integer_value(completed) || !numbers_equal(completed, expected) {
+    let completed = bench.get("completed")?;
+    let failed = bench.get("failed")?;
+    let output_tokens = bench.get("total_output_tokens")?;
+    if !matches!(completed.type_name(), "int" | "bool") || !numbers_equal(completed, expected) {
         return reject(format!(
             "completed={} ≠ 요청 {}",
             completed.repr(),
-            percent_d(expected)?
+            expected.decimal_text()?
         ));
     }
-    let failed_is_zero_or_none = is_none(failed) || numbers_equal(failed, &PyValue::int(0));
+    let failed_is_zero_or_none = failed.is_null() || numbers_equal(failed, LiteInput::Float(0.0));
     if !failed_is_zero_or_none {
         return reject(format!("failed={}", failed.repr()));
     }
-    if !is_positive_number(output_tokens)? {
+    if output_tokens.positive().is_none() {
         return reject(format!(
             "total_output_tokens={}(생성 없음)",
             output_tokens.repr()
@@ -1203,10 +1507,10 @@ fn contains_text(haystack: &PyStr, needle: &str) -> bool {
 }
 
 /// `str(raw.get(key) or default)`.
-fn text_or(raw: &PyValue, key: &str, default: &str) -> Result<PyStr, Failure> {
-    let value = dict_get(raw, key)?;
+fn text_or(raw: LiteInput<'_>, key: &str, default: &str) -> Result<PyStr, Failure> {
+    let value = raw.get(key)?;
     Ok(if value.is_truthy() {
-        text_of(value)
+        value.display()
     } else {
         PyStr::new(default)
     })
@@ -1219,9 +1523,85 @@ fn reason(text: String) -> PyStr {
 /// `judge_lite(raw, built)`: whether the run was established. `raw` carries the inputs the shell script recorded;
 /// anything missing is a measurement-path failure, never a pass.
 pub fn judge_lite(raw: &PyValue, built: &PyValue) -> Result<Judgement, Failure> {
-    let mut reasons: Vec<PyStr> = Vec::new();
-    let burst_n = dict_get(raw, "burst_n")?;
-    let burst_ok = is_integer_value(burst_n) && !compare(Compare::Less, burst_n, &PyValue::int(1))?;
+    with_input(raw, |raw| {
+        with_input(built, |built| {
+            judge_reading(raw, || missing_from_record(built))
+        })
+    })
+}
+
+fn is_missing_capacity(text: &PyStr) -> bool {
+    let points = text.code_points();
+    points.starts_with(&[u32::from('N'), u32::from('/'), u32::from('A')])
+        || points.starts_with(&[u32::from('—')])
+}
+
+fn missing_from_record(built: LiteInput<'_>) -> Result<Vec<&'static str>, Failure> {
+    let empty_value = Value::Object(Map::new());
+    let empty = LiteInput::Json(&empty_value);
+    let capacity = built.get("capacity")?;
+    let capacity = if capacity.is_truthy() {
+        capacity
+    } else {
+        empty
+    };
+    let main = capacity.get("main")?;
+    let main = if main.is_truthy() { main } else { empty };
+    let mut missing = Vec::new();
+    for key in ["gen_tps", "cold_ttft_ms", "kv_gib"] {
+        if built.get(key)?.is_null() {
+            missing.push(key);
+        }
+    }
+    for key in ["gpu", "ram"] {
+        let shown = main.get(key)?;
+        if !shown.is_truthy() || is_missing_capacity(&shown.display()) {
+            missing.push(key);
+        }
+    }
+    Ok(missing)
+}
+
+pub(crate) fn judge_measurement(
+    raw: LiteInput<'_>,
+    metrics: &LiteMetrics,
+) -> Result<Judgement, Failure> {
+    judge_reading(raw, || {
+        let mut missing = Vec::new();
+        for (key, present) in [
+            ("gen_tps", metrics.gen_tps.is_some()),
+            ("cold_ttft_ms", metrics.cold_ttft_ms.is_some()),
+            ("kv_gib", metrics.engine.kv_gib.is_some()),
+        ] {
+            if !present {
+                missing.push(key);
+            }
+        }
+        let main = metrics
+            .capacity
+            .iter()
+            .find(|(role, _)| *role == NodeRole::Main)
+            .map(|(_, capacity)| capacity);
+        for (key, figure) in [
+            ("gpu", main.map(|node| &node.gpu)),
+            ("ram", main.map(|node| &node.ram)),
+        ] {
+            if figure.is_none_or(|text| text.is_empty() || is_missing_capacity(text)) {
+                missing.push(key);
+            }
+        }
+        Ok(missing)
+    })
+}
+
+fn judge_reading(
+    raw: LiteInput<'_>,
+    missing_metrics: impl FnOnce() -> Result<Vec<&'static str>, Failure>,
+) -> Result<Judgement, Failure> {
+    let mut reasons = Vec::new();
+    let burst_n = raw.get("burst_n")?;
+    let burst_ok =
+        matches!(burst_n.number(), Some(Num::Int(number)) if number.sign() == Sign::Plus);
     if !burst_ok {
         reasons.push(reason(format!(
             "판정 입력 burst_n 부재·무효({})",
@@ -1229,42 +1609,18 @@ pub fn judge_lite(raw: &PyValue, built: &PyValue) -> Result<Judgement, Failure> 
         )));
         return Ok(Judgement::new(LiteVerdict::MeasurementPathFailed, reasons));
     }
-    let cold = load_json(dict_get(raw, "bench_cold_json")?)?.unwrap_or(PyValue::None);
-    let warm = load_json(dict_get(raw, "bench_warm_json")?)?.unwrap_or(PyValue::None);
-    let cold_check = requests_ok(&cold, &PyValue::int(1))?;
-    let warm_check = requests_ok(&warm, burst_n)?;
+    let cold_document = load_lite_document(raw.get("bench_cold_json")?)?;
+    let warm_document = load_lite_document(raw.get("bench_warm_json")?)?;
+    let cold = cold_document
+        .as_ref()
+        .map_or(LiteInput::Null, LiteDocument::input);
+    let warm = warm_document
+        .as_ref()
+        .map_or(LiteInput::Null, LiteDocument::input);
+    let cold_check = check_requests(cold, LiteInput::Float(1.0))?;
+    let warm_check = check_requests(warm, burst_n)?;
     if cold_check == RequestsCheck::AllSucceeded && warm_check == RequestsCheck::AllSucceeded {
-        let empty = PyValue::Dict(PyDict::new());
-        let capacity = dict_get(built, "capacity")?;
-        let capacity = if capacity.is_truthy() {
-            capacity
-        } else {
-            &empty
-        };
-        let main = dict_get(capacity, "main")?;
-        let main = if main.is_truthy() { main } else { &empty };
-        let mut missing: Vec<&str> = Vec::new();
-        for key in ["gen_tps", "cold_ttft_ms", "kv_gib"] {
-            if is_none(dict_get(built, key)?) {
-                missing.push(key);
-            }
-        }
-        for key in ["gpu", "ram"] {
-            let shown = dict_get(main, key)?;
-            let text = if shown.is_truthy() {
-                text_of(shown)
-            } else {
-                PyStr::new("N/A")
-            };
-            let points = text.code_points();
-            let starts = |prefix: &str| {
-                let prefix: Vec<u32> = prefix.chars().map(u32::from).collect();
-                points.starts_with(&prefix)
-            };
-            if starts("N/A") || starts("—") {
-                missing.push(key);
-            }
-        }
+        let missing = missing_metrics()?;
         if !missing.is_empty() {
             reasons.push(reason(format!(
                 "요청은 전부 성공했지만 메인 지표 N/A: {} — 측정기가 값을 못 냈다",
@@ -1272,7 +1628,7 @@ pub fn judge_lite(raw: &PyValue, built: &PyValue) -> Result<Judgement, Failure> 
             )));
             return Ok(Judgement::new(LiteVerdict::MeasurementPathFailed, reasons));
         }
-        let count = percent_d(burst_n)?;
+        let count = burst_n.decimal_text()?;
         reasons.push(reason(format!(
             "cold 1/1 · warm {count}/{count} 성공 · 토큰 생성 · 메인 5지표 실측"
         )));
@@ -1313,8 +1669,7 @@ pub fn judge_lite(raw: &PyValue, built: &PyValue) -> Result<Judgement, Failure> 
         return Ok(Judgement::new(LiteVerdict::MeasurementPathFailed, reasons));
     }
     let tail = text_or(raw, "bench_stderr_tail", "")?;
-    let have_result =
-        matches!(cold.peel(), PyValue::Dict(_)) || matches!(warm.peel(), PyValue::Dict(_));
+    let have_result = cold.is_object() || warm.is_object();
     // `vllm bench serve` exits 0 and writes a result file (completed 0, failed N) even when the connection is
     // refused: a failure that is a connection error never reached the server.
     if mentions_connect_error(&tail) {
@@ -1344,17 +1699,16 @@ pub fn judge_lite(raw: &PyValue, built: &PyValue) -> Result<Judgement, Failure> 
 /// `read_lite_verdict(raw)`: the one rule callers use to read a stored verdict. Not a dict, or a verdict outside
 /// the vocabulary, is `None`; callers read `None` as "not passed".
 pub fn read_lite_verdict(raw: &PyValue) -> Option<LiteVerdict> {
-    let PyValue::Dict(map) = raw.peel() else {
-        return None;
-    };
-    let PyValue::Str(text) = map.get("lite_verdict")?.peel() else {
-        return None;
-    };
+    read_lite_verdict_record(CampaignField::Wire(raw))
+}
+
+pub(crate) fn read_lite_verdict_record(raw: CampaignField<'_>) -> Option<LiteVerdict> {
+    let value = raw.get("lite_verdict")?;
     [
         LiteVerdict::Pass,
         LiteVerdict::MeasurementPathFailed,
         LiteVerdict::ServerFailed,
     ]
     .into_iter()
-    .find(|verdict| text.equals(verdict.label()))
+    .find(|verdict| value.text_is(verdict.label()))
 }

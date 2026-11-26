@@ -16,20 +16,23 @@
 //! * `native-help`.
 
 use crate::argv::{self, verdict_args as arg, Outcome, VERDICT_RULE};
+use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::cli::{on_large_stack, print_failed, raise, read_path, write_stderr, Streams};
 use crate::pyjson::{decode_file_text, loads_text, LoadError};
 use crate::pynumber::PyException;
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::roofline::{
-    accept_len_state, AcceptLenState, ACCEPT_LEN_ABSENT, ACCEPT_LEN_DECLARED,
+    json_field, json_record, AcceptanceLength, ACCEPT_LEN_ABSENT, ACCEPT_LEN_DECLARED,
     ACCEPT_LEN_DECLARED_ABSENT, ACCEPT_LEN_MEASURED,
 };
 use crate::terminal;
 use crate::verdict::{
-    build_verdict, get, rubric_candidate, validate_cli, CliArguments, SPEC_DECLARED,
+    build_verdict, compute_verdict, get, rubric_candidate, validate_cli_record, Authority,
+    CliArguments, AUTHORITIES, SPEC_DECLARED,
 };
 use crate::verdict_selftest::run_self_test;
+use agent_runtime_support::serde_json::Value;
 
 const NATIVE_HELP: &str = "verdict_rule Rust-only commands (the legacy options are unchanged; see -h):\n  verdict_rule evaluate-jsonl      JSON lines on stdin: {id, operation, ...} (API differential transport)\n  verdict_rule spec-row --index PATH --measured PATH --human-value TEXT --level-rel TEXT\n                                   the SPEC_ROW of judge_bench.sh (Unit Separator joined fields)\n  verdict_rule authority-check --state PATH\n                                   the rubric_authority check of broad_search.sh\n  verdict_rule native-help         this text\n";
 
@@ -61,10 +64,12 @@ fn load_error_text(error: &LoadError) -> String {
 }
 
 /// `_load(path, label)`: open + `json.load`, every failure becomes the message printed with exit 2.
-fn load(path: &PyStr) -> Result<PyValue, String> {
+fn load(path: &PyStr) -> Result<JsonRecord, String> {
     let bytes = read_path(path)?;
     let text = decode_file_text(&bytes).map_err(|error| load_error_text(&error))?;
-    loads_text(&text).map_err(|error| load_error_text(&error))
+    loads_text(&text)
+        .map(JsonRecord::from_wire)
+        .map_err(|error| load_error_text(&error))
 }
 
 fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
@@ -127,7 +132,7 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
         balance_tol: PyValue::Float(matches.float(arg::BALANCE_TOL).unwrap_or(0.10)),
         spec_declared: text(arg::SPEC_DECLARED, "unknown"),
     };
-    let (mut opts, errors) = match validate_cli(&arguments) {
+    let (mut opts, errors) = match validate_cli_record(&arguments) {
         Ok(result) => result,
         Err(error) => return raise(io, "", &error),
     };
@@ -143,9 +148,15 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     }
     opts.set(
         "spec_supported",
-        PyValue::Bool(matches.flag(arg::SPEC_SUPPORTED)),
+        Value::Bool(matches.flag(arg::SPEC_SUPPORTED)),
     );
-    opts.set("e_search", text(arg::E_SEARCH, "no"));
+    opts.set_record(
+        "e_search",
+        matches
+            .value(arg::E_SEARCH)
+            .cloned()
+            .map_or_else(|| JsonRecord::Native("no".into()), JsonRecord::from_text),
+    );
 
     let (measured_path, roofline_path) = (measured_path.clone(), roofline_path.clone());
     let finished = on_large_stack(
@@ -153,8 +164,8 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
             let measured = load(&measured_path).map_err(|message| ("measured", message))?;
             let roofline = load(&roofline_path).map_err(|message| ("roofline", message))?;
             Ok(
-                build_verdict(&measured, &roofline, &PyValue::Dict(opts)).and_then(|verdict| {
-                    verdict.dumps_pretty().map_err(|error| {
+                compute_verdict(&measured, &roofline, &opts).and_then(|verdict| {
+                    verdict.dumps_cli_pretty().map_err(|error| {
                         let text = error.to_string();
                         let (class, message) =
                             text.split_once(": ").unwrap_or(("ValueError", &text));
@@ -239,11 +250,11 @@ fn validate_facade(arguments: &PyValue) -> Result<PyValue, PyException> {
             }
         }
     }
-    let (mut opts, errors) = validate_cli(&cli)?;
-    opts.set("spec_supported", spec_supported);
-    opts.set("e_search", e_search);
+    let (mut opts, errors) = validate_cli_record(&cli)?;
+    opts.set_record("spec_supported", JsonRecord::from_wire(spec_supported));
+    opts.set_record("e_search", JsonRecord::from_wire(e_search));
     Ok(PyValue::List(vec![
-        PyValue::Dict(opts),
+        opts.into_wire(),
         PyValue::List(errors.into_iter().map(PyValue::Str).collect()),
     ]))
 }
@@ -372,12 +383,6 @@ fn run_spec_row(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     }
 }
 
-/// `json.load(open(path, encoding="utf-8"))`: the same I/O, decoding and parsing semantics as every other reader of
-/// the roofline module (exception class by errno, strict UTF-8, universal newlines).
-fn json_document(path: &PyStr) -> Result<PyValue, PyException> {
-    crate::roofline::json_file(path)
-}
-
 /// The `SPEC_ROW` of `judge_bench.sh`: `(declared, accept_len value, source, evidence)` joined by `\x1f`.
 fn spec_row(
     index: &PyStr,
@@ -385,34 +390,27 @@ fn spec_row(
     human: &PyStr,
     level_rel: &PyStr,
 ) -> Result<PyStr, PyException> {
-    let document = json_document(index)?;
-    let meta = get(&document, "meta")?;
-    let meta = if meta.is_truthy() {
-        meta.clone()
+    let document = json_record(index)?;
+    let meta = json_field(document.value(), "meta")?;
+    let empty = JsonRecord::object();
+    let meta = if meta.truthy() { meta } else { empty.value() };
+    let declared_raw = json_field(meta, "spec_declared")?;
+    let declared = SPEC_DECLARED
+        .into_iter()
+        .find(|name| declared_raw.text_is(name))
+        .unwrap_or("unknown");
+    let md = json_record(measured)?;
+    let md = md.value();
+    let raw = if md.is_object() {
+        json_field(md, "accept_len")?
     } else {
-        PyValue::Dict(PyDict::new())
+        JsonField::Native(&Value::Null)
     };
-    let declared_raw = get(&meta, "spec_declared")?.clone();
-    let declared = if SPEC_DECLARED
-        .iter()
-        .any(|name| matches!(&declared_raw, PyValue::Str(s) if s.equals(name)))
-    {
-        declared_raw.display_text()
+    let state = AcceptanceLength::read(raw)?;
+    let axis_source = if md.is_object() {
+        json_field(md, "spec_axis_source")?
     } else {
-        PyStr::new("unknown")
-    };
-    let md = json_document(measured)?;
-    let md_dict = matches!(md, PyValue::Dict(_));
-    let raw = if md_dict {
-        get(&md, "accept_len")?.clone()
-    } else {
-        PyValue::None
-    };
-    let state = accept_len_state(&raw)?;
-    let axis_source = if md_dict {
-        get(&md, "spec_axis_source")?.clone()
-    } else {
-        PyValue::None
+        JsonField::Native(&Value::Null)
     };
     let join = |parts: &[&PyStr]| {
         let mut out = PyStr::default();
@@ -422,7 +420,7 @@ fn spec_row(
         out
     };
     let t = PyStr::new;
-    let axis_note = if axis_source.is_truthy() {
+    let axis_note = if axis_source.truthy() {
         join(&[
             &t(" · measured.spec_axis_source="),
             &axis_source.display_text(),
@@ -430,45 +428,45 @@ fn spec_row(
     } else {
         PyStr::default()
     };
-    let repr = |value: &PyValue| PyStr::new(&value.repr());
+    let float_text = |value| t(&crate::pyvalue::float_repr(value));
     let (value_text, source, evidence): (PyStr, &str, PyStr) = if !human.is_empty() {
         let mut evidence = t("argv(--accept-len)");
-        if let AcceptLenState::Valid(valid) = &state {
+        if let AcceptanceLength::Valid(valid) = state {
             evidence = join(&[
                 &evidence,
                 &t(" · shadowed measured="),
-                &repr(&PyValue::Float(*valid)),
+                &float_text(valid),
                 &t("("),
                 level_rel,
                 &t(")"),
             ]);
         }
         (human.clone(), ACCEPT_LEN_DECLARED, evidence)
-    } else if let AcceptLenState::Valid(valid) = &state {
+    } else if let AcceptanceLength::Valid(valid) = state {
         (
-            repr(&PyValue::Float(*valid)),
+            float_text(valid),
             ACCEPT_LEN_MEASURED,
             join(&[level_rel, &axis_note]),
         )
-    } else if declared.equals("off") {
+    } else if declared == "off" {
         let evidence = join(&[
             &t("sweep_index.meta.spec_declared=off("),
-            &get(&meta, "spec_declared_source")?.display_text(),
+            &json_field(meta, "spec_declared_source")?.display_text(),
             &t(") · "),
             level_rel,
             &t(" accept_len="),
-            &repr(&raw),
+            &t(&raw.repr()),
         ]);
         (t("-"), ACCEPT_LEN_DECLARED_ABSENT, evidence)
     } else {
         let state_name = match state {
-            AcceptLenState::Unset => "unset",
+            AcceptanceLength::Unset => "unset",
             _ => "invalid",
         };
         let evidence = join(&[
             level_rel,
             &t(" accept_len="),
-            &repr(&raw),
+            &t(&raw.repr()),
             &t("("),
             &t(state_name),
             &t(")"),
@@ -478,7 +476,7 @@ fn spec_row(
     };
     let unit_separator = u32::from('\u{1f}');
     let mut out = PyStr::default();
-    for (position, field) in [declared, value_text, PyStr::new(source), evidence]
+    for (position, field) in [t(declared), value_text, t(source), evidence]
         .iter()
         .enumerate()
     {
@@ -515,24 +513,22 @@ fn run_authority_check(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
         return 2;
     }
     let path = path.clone();
-    let checked = on_large_stack(move || -> Result<Result<PyValue, PyStr>, PyException> {
-        let document = json_document(&path)?;
-        let document = if document.is_truthy() {
-            document
+    let checked = on_large_stack(move || -> Result<Result<Authority, PyStr>, PyException> {
+        let document = json_record(&path)?;
+        let empty = JsonRecord::object();
+        let document = if document.value().truthy() {
+            document.value()
         } else {
-            PyValue::Dict(PyDict::new())
+            empty.value()
         };
-        let authority = get(&document, "rubric_authority")?.clone();
-        if crate::verdict::AUTHORITIES
-            .iter()
-            .any(|name| matches!(&authority, PyValue::Str(s) if s.equals(name)))
-        {
-            return Ok(Ok(authority));
+        let authority = json_field(document, "rubric_authority")?;
+        if let Some(selected) = Authority::read(|name| authority.text_is(name)) {
+            return Ok(Ok(selected));
         }
         let mut message = PyStr::new("[broad_search] ERROR 상태 파일의 rubric_authority=");
         message.push_str(&authority.repr());
         message.push_str(" 가 없거나 값역 ");
-        message.push_str(&crate::verdict::AUTHORITIES.join("|"));
+        message.push_str(&AUTHORITIES.join("|"));
         message.push_str(" 밖이다 — 권한 없이 판정하지 않는다(기본값을 넣지 않는다)\n");
         Ok(Err(message))
     });
@@ -542,7 +538,7 @@ fn run_authority_check(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
             write_stderr(io, &message);
             2
         }
-        Ok(Ok(authority)) => match io.print(&authority.display_text()) {
+        Ok(Ok(authority)) => match io.print(&PyStr::new(authority.as_str())) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },

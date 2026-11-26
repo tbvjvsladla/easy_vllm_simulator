@@ -11,11 +11,18 @@
 //! `accept_len` provenance (the closed vocabulary below) is owned here because this module emits the field; the
 //! verdict module and the judge launcher import it.
 
+use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
+use crate::guidellm::Failure;
 use crate::pyjson::{decode_file_text, decode_utf8_strict, loads_text, LoadError};
-use crate::pynumber::{float_call, float_from_int, int_call, round_to_places, PyException};
-use crate::pyops::{compare, num_of, Compare};
+use crate::pynumber::{
+    float_call, float_from_int, float_from_str, int_call, int_from_float, int_from_str,
+    round_to_places, PyException,
+};
+use crate::pyops::{compare, num_of, Compare, Num};
 use crate::pystr::{is_decimal_digit, PyStr};
 use crate::pyvalue::{PyDict, PyValue};
+use crate::report_support::ReportValue;
+use agent_runtime_support::serde_json::Value;
 use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, ToPrimitive, Zero};
 use std::path::PathBuf;
@@ -92,23 +99,53 @@ pub enum AcceptLenState {
 
 /// `accept_len_state(raw)`: the single predicate. A `bool` is not a number here; `OverflowError` escapes.
 pub fn accept_len_state(raw: &PyValue) -> Result<AcceptLenState, PyException> {
-    if matches!(raw, PyValue::None) {
-        return Ok(AcceptLenState::Unset);
+    // Direct library callers can supply non-JSON values, including an unpeeled Shared.
+    acceptance_length(
+        matches!(raw, PyValue::None),
+        matches!(raw, PyValue::Bool(_)),
+        || float_call(raw),
+    )
+    .map(|state| match state {
+        AcceptanceLength::Unset => AcceptLenState::Unset,
+        AcceptanceLength::Invalid => AcceptLenState::Invalid(raw.clone()),
+        AcceptanceLength::Valid(number) => AcceptLenState::Valid(number),
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum AcceptanceLength {
+    Unset,
+    Invalid,
+    Valid(f64),
+}
+
+impl AcceptanceLength {
+    pub(crate) fn read(raw: JsonField<'_>) -> Result<Self, PyException> {
+        acceptance_length(raw.is_null(), raw.boolean().is_some(), || float_field(raw))
     }
-    if matches!(raw, PyValue::Bool(_)) {
-        return Ok(AcceptLenState::Invalid(raw.clone()));
+}
+
+fn acceptance_length(
+    is_null: bool,
+    is_bool: bool,
+    to_float: impl FnOnce() -> Result<f64, PyException>,
+) -> Result<AcceptanceLength, PyException> {
+    if is_null {
+        return Ok(AcceptanceLength::Unset);
     }
-    let value = match float_call(raw) {
+    if is_bool {
+        return Ok(AcceptanceLength::Invalid);
+    }
+    let value = match to_float() {
         Ok(value) => value,
-        Err(error) if error.is_type_or_value_error() => {
-            return Ok(AcceptLenState::Invalid(raw.clone()))
-        }
+        Err(error) if error.is_type_or_value_error() => return Ok(AcceptanceLength::Invalid),
         Err(error) => return Err(error),
     };
-    if value.is_nan() || value.is_infinite() || value < 1.0 {
-        return Ok(AcceptLenState::Invalid(raw.clone()));
-    }
-    Ok(AcceptLenState::Valid(value))
+    Ok(if value.is_finite() && value >= 1.0 {
+        AcceptanceLength::Valid(value)
+    } else {
+        AcceptanceLength::Invalid
+    })
 }
 
 /// `resolve_accept_len(value, source)`: the combination contract of the two options. A contradiction is a
@@ -119,14 +156,14 @@ pub fn resolve_accept_len(value: Option<f64>, source: Option<&str>) -> Result<(f
         if !ACCEPT_LEN_VALUE_SOURCES.contains(&source) {
             return Err(die(lit(&format!(
                 "--accept-len {} 과 --accept-len-source {source} 는 모순이다 — {source} 는 값이 없다는 뜻이다",
-                PyValue::Float(value).repr()
+                crate::pyvalue::float_repr(value)
             ))));
         }
-        return match accept_len_state(&PyValue::Float(value))? {
-            AcceptLenState::Valid(valid) => Ok((valid, source.to_string())),
+        return match acceptance_length(false, false, || Ok(value))? {
+            AcceptanceLength::Valid(valid) => Ok((valid, source.to_string())),
             _ => Err(die(lit(&format!(
                 "--accept-len={} 는 유효한 평균 수용길이가 아니다(유한 ∧ ≥1) — 조용히 1.0 으로 눕히지 않는다(accept_len 은 R_token 과 expected_achievable 양쪽에 곱해진다)",
-                PyValue::Float(value).repr()
+                crate::pyvalue::float_repr(value)
             )))),
         };
     }
@@ -266,16 +303,77 @@ fn load_error(error: LoadError) -> PyException {
 }
 
 /// `json.load(open(path, encoding="utf-8"))`.
-pub(crate) fn json_file(path: &PyStr) -> Result<PyValue, PyException> {
+fn json_file(path: &PyStr) -> Result<PyValue, PyException> {
     let bytes = read_file(path)?;
     let text = decode_file_text(&bytes).map_err(load_error)?;
     loads_text(&text).map_err(load_error)
 }
 
+pub(crate) fn json_record(path: &PyStr) -> Result<JsonRecord, PyException> {
+    json_file(path).map(JsonRecord::from_wire)
+}
+
+const NULL_FIELD: JsonField<'static> = JsonField::Native(&Value::Null);
+
+pub(crate) fn json_field<'a>(
+    document: JsonField<'a>,
+    key: &str,
+) -> Result<JsonField<'a>, PyException> {
+    Ok(object_field(document, key)?.unwrap_or(NULL_FIELD))
+}
+
+fn object_field<'a>(
+    document: JsonField<'a>,
+    key: &str,
+) -> Result<Option<JsonField<'a>>, PyException> {
+    document
+        .checked_get(key)
+        .map_err(|Failure { class, message }| {
+            PyException::new(class, message.to_utf8().expect("field type diagnostic"))
+        })
+}
+
+fn float_field(value: JsonField<'_>) -> Result<f64, PyException> {
+    match value {
+        JsonField::Wire(value) => float_call(value),
+        JsonField::Native(Value::String(text)) => float_from_str(&lit(text)),
+        JsonField::Native(_) => value
+            .number()
+            .ok_or_else(|| {
+                PyException::new(
+                    "TypeError",
+                    format!(
+                        "float() argument must be a string or a real number, not '{}'",
+                        value.type_name()
+                    ),
+                )
+            })?
+            .to_f64(),
+    }
+}
+
+fn int_field(value: JsonField<'_>) -> Result<BigInt, PyException> {
+    match value {
+        JsonField::Wire(value) => int_call(value),
+        JsonField::Native(Value::String(text)) => int_from_str(&lit(text)),
+        JsonField::Native(_) => match value.number() {
+            Some(Num::Int(number)) => Ok(number),
+            Some(Num::Float(number)) => int_from_float(number),
+            None => Err(PyException::new(
+                "TypeError",
+                format!(
+                "int() argument must be a string, a bytes-like object or a real number, not '{}'",
+                value.type_name()
+            ),
+            )),
+        },
+    }
+}
+
 // ── model files ─────────────────────────────────────────────────────────────────
 
 /// A safetensors header: `{name: {data_offsets: [start, end]}}` read from the first bytes only.
-fn safetensors_header(path: &PyStr) -> Result<PyValue, PyException> {
+fn safetensors_header(path: &PyStr) -> Result<JsonRecord, PyException> {
     use std::io::Read;
     // Only the header is read - weight shards run to many gigabytes.
     let mut file = std::fs::File::open(fs_path(path)?).map_err(|error| open_error(&error, path))?;
@@ -302,7 +400,9 @@ fn safetensors_header(path: &PyStr) -> Result<PyValue, PyException> {
         .read_to_end(&mut header)
         .map_err(|error| open_error(&error, path))?;
     let text = decode_utf8_strict(&header).map_err(load_error)?;
-    loads_text(&text).map_err(load_error)
+    loads_text(&text)
+        .map(JsonRecord::from_wire)
+        .map_err(load_error)
 }
 
 /// The checks `f.read(n)` makes before reading: `n` must fit a C `ssize_t`, and `n` bytes must be allocatable
@@ -383,33 +483,39 @@ fn lookup_kind(name: &[u32]) -> Option<&'static str> {
 }
 
 /// `int(off[1]) - int(off[0])` for a header entry with a truthy `data_offsets` of length 2.
-fn tensor_bytes(offsets: &PyValue) -> Result<Option<BigInt>, PyException> {
-    let length = match offsets {
-        PyValue::List(items) => items.len(),
-        PyValue::Str(text) => text.len(),
-        PyValue::Dict(map) => map.len(),
-        other => {
-            return Err(PyException::new(
-                "TypeError",
-                format!("object of type '{}' has no len()", other.type_name()),
-            ))
-        }
-    };
-    if length != 2 {
+fn tensor_bytes(offsets: JsonField<'_>) -> Result<Option<BigInt>, PyException> {
+    if json_length(offsets)? != 2 {
         return Ok(None);
     }
-    let element = |index: usize| -> Result<PyValue, PyException> {
-        match offsets {
-            PyValue::List(items) => Ok(items[index].clone()),
-            PyValue::Str(text) => Ok(PyValue::Str(PyStr::from_code_points(vec![
-                text.code_points()[index],
-            ]))),
-            _ => Err(PyException::new("KeyError", index.to_string())),
+    let element = |index| match offsets {
+        JsonField::Native(Value::Array(items)) => int_field(JsonField::Native(&items[index])),
+        JsonField::Wire(PyValue::List(items)) => int_field(JsonField::Wire(&items[index])),
+        JsonField::Native(Value::String(text)) => int_from_str(&lit(&text
+            .chars()
+            .nth(index)
+            .expect("two characters")
+            .to_string())),
+        JsonField::Wire(PyValue::Str(text)) => {
+            int_from_str(&PyStr::from_code_points(vec![text.code_points()[index]]))
         }
+        _ => Err(PyException::new("KeyError", index.to_string())),
     };
-    let end = int_call(&element(1)?)?;
-    let start = int_call(&element(0)?)?;
+    let end = element(1)?;
+    let start = element(0)?;
     Ok(Some(end - start))
+}
+
+fn json_length(value: JsonField<'_>) -> Result<usize, PyException> {
+    let length = match value {
+        JsonField::Native(value) => value.length(),
+        JsonField::Wire(value) => value.length(),
+    };
+    length.ok_or_else(|| {
+        PyException::new(
+            "TypeError",
+            format!("object of type '{}' has no len()", value.type_name()),
+        )
+    })
 }
 
 fn dict_items<'a>(value: &'a PyValue, method: &str) -> Result<&'a PyDict, PyException> {
@@ -422,18 +528,44 @@ fn dict_items<'a>(value: &'a PyValue, method: &str) -> Result<&'a PyDict, PyExce
     }
 }
 
+fn object_entries<'a>(
+    value: JsonField<'a>,
+    method: &str,
+) -> Result<impl Iterator<Item = (PyStr, JsonField<'a>)>, PyException> {
+    let (native, wire) = match value {
+        JsonField::Native(Value::Object(fields)) => (Some(fields), None),
+        JsonField::Wire(PyValue::Dict(fields)) => (None, Some(fields)),
+        other => {
+            return Err(PyException::new(
+                "AttributeError",
+                format!("'{}' object has no attribute '{method}'", other.type_name()),
+            ))
+        }
+    };
+    Ok(native
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| (lit(key), JsonField::Native(value)))
+        .chain(wire.into_iter().flat_map(|fields| {
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), JsonField::Wire(value)))
+        })))
+}
+
 /// `sorted(set(weight_map.values()))` as shard file names.
-fn shard_names(weight_map: &PyDict) -> Result<Vec<PyStr>, PyException> {
+fn shard_names(weight_map: JsonField<'_>) -> Result<Vec<PyStr>, PyException> {
     let mut names: Vec<PyStr> = Vec::new();
-    let mut others: Vec<&PyValue> = Vec::new();
-    for (_, value) in weight_map.iter() {
-        match value {
-            PyValue::Str(name) => {
-                if !names.contains(name) {
-                    names.push(name.clone());
+    let mut others: Vec<&str> = Vec::new();
+    for (_, value) in object_entries(weight_map, "values")? {
+        match value.type_name() {
+            "str" => {
+                let name = value.display_text();
+                if !names.contains(&name) {
+                    names.push(name);
                 }
             }
-            PyValue::List(_) | PyValue::Dict(_) => {
+            "list" | "dict" => {
                 return Err(PyException::new(
                     "TypeError",
                     format!("unhashable type: '{}'", value.type_name()),
@@ -444,23 +576,15 @@ fn shard_names(weight_map: &PyDict) -> Result<Vec<PyStr>, PyException> {
     }
     if let Some(first) = others.first() {
         if !names.is_empty() || others.len() > 1 {
-            let other_type = names
-                .first()
-                .map_or_else(|| others[1].type_name(), |_| "str");
+            let other_type = names.first().map_or_else(|| others[1], |_| "str");
             return Err(PyException::new(
                 "TypeError",
-                format!(
-                    "'<' not supported between instances of '{other_type}' and '{}'",
-                    first.type_name()
-                ),
+                format!("'<' not supported between instances of '{other_type}' and '{first}'"),
             ));
         }
         return Err(PyException::new(
             "TypeError",
-            format!(
-                "join() argument must be str, bytes, or os.PathLike object, not '{}'",
-                first.type_name()
-            ),
+            format!("join() argument must be str, bytes, or os.PathLike object, not '{first}'"),
         ));
     }
     names.sort_by(|a, b| a.code_points().cmp(b.code_points()));
@@ -491,18 +615,26 @@ pub fn active_bytes_moe(
     num_experts: &PyValue,
     experts_per_token: &PyValue,
 ) -> Result<MoeBytes, Stop> {
+    measure_moe_bytes(
+        host_dir,
+        JsonField::Wire(num_experts),
+        JsonField::Wire(experts_per_token),
+    )
+}
+
+pub(crate) fn measure_moe_bytes(
+    host_dir: &PyStr,
+    num_experts: JsonField<'_>,
+    experts_per_token: JsonField<'_>,
+) -> Result<MoeBytes, Stop> {
     let index_path = path_join(host_dir, &lit("model.safetensors.index.json"));
     let shards: Vec<PyStr> = if is_file(&index_path) {
-        let blob = json_file(&index_path)?;
+        let blob = json_record(&index_path)?;
         // `.get("weight_map", {})`: only an absent key falls back to {}; an explicit null stays None.
-        let weight_map = match &blob {
-            PyValue::Dict(map) => map
-                .get("weight_map")
-                .cloned()
-                .unwrap_or_else(|| PyValue::Dict(PyDict::new())),
-            other => crate::verdict::get(other, "weight_map")?.clone(),
-        };
-        shard_names(dict_items(&weight_map, "values")?)?
+        match object_field(blob.value(), "weight_map")? {
+            Some(weight_map) => shard_names(weight_map)?,
+            None => Vec::new(),
+        }
     } else {
         let single = path_join(host_dir, &lit("model.safetensors"));
         if is_file(&single) {
@@ -519,17 +651,15 @@ pub fn active_bytes_moe(
     let mut kinds: Vec<(&'static str, BigInt)> = Vec::new();
     for shard in &shards {
         let header = safetensors_header(&path_join(host_dir, shard))?;
-        for (name, meta) in dict_items(&header, "items")?.iter() {
+        for (name, meta) in object_entries(header.value(), "items")? {
             let name_points = name.code_points();
             if name.equals("__metadata__") {
                 continue;
             }
-            let PyValue::Dict(meta) = meta else { continue };
-            let offsets = meta.get("data_offsets").cloned().unwrap_or(PyValue::None);
-            if !offsets.is_truthy() {
+            let Some(offsets) = meta.get("data_offsets").filter(|value| value.truthy()) else {
                 continue;
-            }
-            let Some(bytes) = tensor_bytes(&offsets)? else {
+            };
+            let Some(bytes) = tensor_bytes(offsets)? else {
                 continue;
             };
             if is_mtp(name_points) {
@@ -553,15 +683,29 @@ pub fn active_bytes_moe(
             }
         }
     }
-    if !num_experts.is_truthy() || compare(Compare::LessEqual, num_experts, &PyValue::int(0))? {
+    let nonpositive = |value| match value {
+        JsonField::Wire(value) => compare(Compare::LessEqual, value, &PyValue::int(0)),
+        JsonField::Native(_) => match value.number() {
+            Some(Num::Int(number)) => Ok(!number.is_positive()),
+            Some(Num::Float(number)) => Ok(number <= 0.0),
+            None => Err(PyException::new(
+                "TypeError",
+                format!(
+                    "'<=' not supported between instances of '{}' and 'int'",
+                    value.type_name()
+                ),
+            )),
+        },
+    };
+    if !num_experts.truthy() || nonpositive(num_experts)? {
         return Err(die(lit("MoE 인데 num_experts 불명 — config 확인")));
     }
-    let k = int_call(&if experts_per_token.is_truthy() {
-        experts_per_token.clone()
+    let k = if experts_per_token.truthy() {
+        int_field(experts_per_token)?
     } else {
-        PyValue::int(0)
-    })?;
-    let n = int_call(num_experts)?;
+        BigInt::zero()
+    };
+    let n = int_field(num_experts)?;
     if !k.is_positive() {
         return Err(die(lit("MoE 인데 top-k(num_experts_per_tok 류) 불명 — config 키를 확인하고 roofline.sh 의 pick 목록에 등재하라")));
     }
@@ -584,29 +728,24 @@ pub fn active_bytes_moe(
 pub fn total_bytes_dense(host_dir: &PyStr, stderr: &mut String) -> Result<BigInt, Stop> {
     let index_path = path_join(host_dir, &lit("model.safetensors.index.json"));
     let mut shard_list: Option<Vec<PyStr>> = None;
-    let mut total_size = PyValue::None;
-    if is_file(&index_path) {
-        let blob = json_file(&index_path)?;
-        let weight_map = crate::verdict::get(&blob, "weight_map")?;
-        if let PyValue::Dict(map) = weight_map {
-            if !map.is_empty() {
-                let candidates = shard_names(map)?;
-                if candidates
-                    .iter()
-                    .all(|name| is_file(&path_join(host_dir, name)))
-                {
-                    shard_list = Some(candidates);
-                }
+    let index = is_file(&index_path)
+        .then(|| json_record(&index_path))
+        .transpose()?;
+    let mut total_size = NULL_FIELD;
+    if let Some(index) = &index {
+        let weight_map = json_field(index.value(), "weight_map")?;
+        if weight_map.is_object() && weight_map.truthy() {
+            let candidates = shard_names(weight_map)?;
+            if candidates
+                .iter()
+                .all(|name| is_file(&path_join(host_dir, name)))
+            {
+                shard_list = Some(candidates);
             }
         }
-        let metadata = match &blob {
-            PyValue::Dict(map) => map
-                .get("metadata")
-                .cloned()
-                .unwrap_or_else(|| PyValue::Dict(PyDict::new())),
-            other => other.clone(),
-        };
-        total_size = crate::verdict::get(&metadata, "total_size")?.clone();
+        if let Some(metadata) = index.value().get("metadata") {
+            total_size = json_field(metadata, "total_size")?;
+        }
     }
     let names: Vec<PyStr> = match shard_list {
         Some(list) => list,
@@ -629,16 +768,14 @@ pub fn total_bytes_dense(host_dir: &PyStr, stderr: &mut String) -> Result<BigInt
             continue;
         }
         let header = safetensors_header(&path_join(host_dir, &name))?;
-        for (key, meta) in dict_items(&header, "items")?.iter() {
+        for (key, meta) in object_entries(header.value(), "items")? {
             if key.equals("__metadata__") {
                 continue;
             }
-            let PyValue::Dict(meta) = meta else { continue };
-            let offsets = meta.get("data_offsets").cloned().unwrap_or(PyValue::None);
-            if !offsets.is_truthy() {
+            let Some(offsets) = meta.get("data_offsets").filter(|value| value.truthy()) else {
                 continue;
-            }
-            if let Some(bytes) = tensor_bytes(&offsets)? {
+            };
+            if let Some(bytes) = tensor_bytes(offsets)? {
                 total += bytes;
             }
         }
@@ -646,13 +783,26 @@ pub fn total_bytes_dense(host_dir: &PyStr, stderr: &mut String) -> Result<BigInt
     if !total.is_positive() {
         return Err(die(cat(&[&lit("가중치 바이트 산출 실패: "), host_dir])));
     }
-    if total_size.is_truthy() {
-        let declared = float_call(&total_size)?;
+    if total_size.truthy() {
+        let declared = float_field(total_size)?;
         let measured = float_from_int(&total)?;
         let ratio = declared / measured;
         if !(0.9..=1.1).contains(&ratio) {
-            let gib = PyValue::int(GIB);
-            let declared_gib = crate::pyops::divide(&total_size, &gib)?;
+            // The ratio coerces strings through float(), while the warning's division requires a number.
+            let declared_gib = match total_size {
+                JsonField::Wire(value) => crate::pyops::divide(value, &PyValue::int(GIB))?,
+                JsonField::Native(_) if total_size.number().is_some() => declared / GIB as f64,
+                _ => {
+                    return Err(PyException::new(
+                        "TypeError",
+                        format!(
+                            "unsupported operand type(s) for /: '{}' and 'int'",
+                            total_size.type_name()
+                        ),
+                    )
+                    .into())
+                }
+            };
             let measured_gib = true_divide(&total, &BigInt::from(GIB))?;
             stderr.push_str(&format!(
                 "[roofline] ⚠ index metadata.total_size={} GiB 가 실제 텐서 합 {} GiB 의 {}배 — 발행자 오기재. 실측 헤더 합을 채택한다.\n",
@@ -762,41 +912,44 @@ pub struct RooflineRun {
 
 /// Runs the whole computation (the original's `main` after argument parsing).
 pub fn run(options: &RooflineOptions) -> RooflineRun {
-    let mut stderr = String::new();
-    let result = compute(options, &mut stderr);
+    let (stderr, result) = run_record(options);
+    let result = result.map(|record| record.into_wire_object().expect("roofline result object"));
     RooflineRun { stderr, result }
 }
 
+pub(crate) fn run_record(options: &RooflineOptions) -> (String, Result<JsonRecord, Stop>) {
+    let mut stderr = String::new();
+    let result = compute(options, &mut stderr);
+    (stderr, result)
+}
+
 /// `yaml.safe_load(open(path, encoding="utf-8")) or {}`.
-fn load_manifest(path: &PyStr) -> Result<PyValue, PyException> {
+fn load_manifest(path: &PyStr) -> Result<Value, PyException> {
     let bytes = read_file(path)?;
     let document = agent_runtime_support::yaml::from_slice(&bytes)
-        .map(|value| PyValue::from(&value))
         .map_err(|error| PyException::new("YAMLError", error.to_string()))?;
-    Ok(if document.is_truthy() {
+    Ok(if document.truthy() {
         document
     } else {
-        PyValue::Dict(PyDict::new())
+        Value::Object(Default::default())
     })
 }
 
-fn config_pick(tc: &PyDict, cfg: &PyDict, keys: &[&str]) -> PyValue {
+fn config_pick(tc: Option<&PyDict>, cfg: &PyDict, keys: &[&str]) -> JsonRecord {
     for key in keys {
-        if let Some(value) = tc.get(key) {
-            if !matches!(value, PyValue::None) {
-                return value.clone();
-            }
-        }
-        if let Some(value) = cfg.get(key) {
-            if !matches!(value, PyValue::None) {
-                return value.clone();
-            }
+        if let Some(value) = tc
+            .and_then(|nested| nested.get(key))
+            .into_iter()
+            .chain(cfg.get(key))
+            .find(|value| !matches!(value, PyValue::None))
+        {
+            return JsonRecord::from_wire(value.clone());
         }
     }
-    PyValue::None
+    JsonRecord::Native(Value::Null)
 }
 
-fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<PyDict, Stop> {
+fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord, Stop> {
     let (accept, accept_source) =
         resolve_accept_len(options.accept_len, options.accept_len_source.as_deref())?;
 
@@ -823,13 +976,17 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<PyDict, Sto
     }
     let cfg_value = json_file(&config_path)?;
     let cfg = dict_items(&cfg_value, "get")?;
-    let empty = PyDict::new();
     // The nested language-model config through the config owner's one resolver (plan_26111708 B L9): `text_config` alone
     // missed an omni/VL config that nests it as `llm_config` (MoE undetected → full weights counted as active bytes). An
     // ambiguous config (two candidates) stops here instead of silently reading one.
     let tc = match recipe_runtime::model_config::text_config_of(cfg) {
-        Ok(found) => found.nested.unwrap_or(&empty),
-        Err(failure) => return Err(die(cat(&[&lit("config.json 텍스트 config 해소 불가: "), &failure.line()]))),
+        Ok(found) => found.nested,
+        Err(failure) => {
+            return Err(die(cat(&[
+                &lit("config.json 텍스트 config 해소 불가: "),
+                &failure.line(),
+            ])))
+        }
     };
     let hidden = config_pick(tc, cfg, &["hidden_size"]);
     let n_layers = config_pick(tc, cfg, &["num_hidden_layers"]);
@@ -849,31 +1006,36 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<PyDict, Sto
             "experts_top_k",
         ],
     );
-    let is_moe = num_experts.is_truthy();
-    let mut notes: Vec<PyValue> = Vec::new();
+    let is_moe = num_experts.value().truthy();
+    let mut notes = Vec::new();
 
     // --- hardware (manifest) ---
-    let mut gpu_model = PyValue::None;
+    let mut gpu_model = NULL_FIELD;
     let mut gpus_per_node = BigInt::from(1);
-    let mut manifest_interconnect = PyValue::None;
-    let mut manifest_topology = PyValue::None;
+    let mut manifest_interconnect = NULL_FIELD;
+    let mut manifest_topology = NULL_FIELD;
     let manifest_given = options.manifest.as_ref().filter(|path| !path.is_empty());
     let manifest_present = manifest_given.filter(|path| is_file(path));
-    if let Some(manifest) = manifest_present {
-        let man = load_manifest(manifest).map_err(|error| {
-            die(cat(&[
-                &lit("manifest 파싱 실패("),
-                manifest,
-                &lit("): "),
-                &lit(error.class),
-                &lit(": "),
-                &lit(&error.message),
-                &lit(" — 기대치 산출의 HW 입력이 없다(fail-loud · audit_26090515 B4)"),
-            ]))
-        })?;
-        gpu_model = crate::verdict::get(&man, "gpu_model")?.clone();
-        let raw_gpus = crate::verdict::get(&man, "gpus_per_node")?.clone();
-        let parsed = match int_call(&raw_gpus) {
+    let manifest_data = manifest_present
+        .map(|manifest| {
+            load_manifest(manifest).map_err(|error| {
+                die(cat(&[
+                    &lit("manifest 파싱 실패("),
+                    manifest,
+                    &lit("): "),
+                    &lit(error.class),
+                    &lit(": "),
+                    &lit(&error.message),
+                    &lit(" — 기대치 산출의 HW 입력이 없다(fail-loud · audit_26090515 B4)"),
+                ]))
+            })
+        })
+        .transpose()?;
+    if let (Some(manifest), Some(man)) = (manifest_present, &manifest_data) {
+        let man = JsonField::Native(man);
+        gpu_model = json_field(man, "gpu_model")?;
+        let raw_gpus = json_field(man, "gpus_per_node")?;
+        let parsed = match int_field(raw_gpus) {
             Ok(number) => Some(number),
             Err(error) if error.is_type_or_value_error() => None,
             Err(error) => return Err(error.into()),
@@ -890,14 +1052,11 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<PyDict, Sto
                 ])))
             }
         }
-        manifest_topology = crate::verdict::get(&man, "topology")?.clone();
-        let interconnect = crate::verdict::get(&man, "interconnect")?.clone();
-        let interconnect = if interconnect.is_truthy() {
-            interconnect
-        } else {
-            PyValue::Dict(PyDict::new())
-        };
-        manifest_interconnect = crate::verdict::get(&interconnect, "bandwidth_gbps")?.clone();
+        manifest_topology = json_field(man, "topology")?;
+        let interconnect = json_field(man, "interconnect")?;
+        if interconnect.truthy() {
+            manifest_interconnect = json_field(interconnect, "bandwidth_gbps")?;
+        }
     }
 
     // --- tensor parallel size and where it came from ---
@@ -905,17 +1064,17 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<PyDict, Sto
     let mut tp_source: Option<String> = options.tp.as_ref().map(|_| "explicit(--tp)".to_string());
     if tp.is_none() {
         if let Some(manifest) = manifest_present {
-            match derive_tp(manifest, &manifest_topology, &gpus_per_node) {
+            match derive_tp(manifest, manifest_topology, &gpus_per_node) {
                 Ok((derived, source)) => {
                     tp = derived;
                     tp_source = source;
                 }
                 Err(error) => {
                     tp = None;
-                    notes.push(PyValue::Str(lit(&format!(
+                    notes.push(format!(
                         "tp manifest 파싱 실패({}: {}) → tp 도출 불가",
                         error.class, error.message
-                    ))));
+                    ));
                     tp_source = Some("fallback(manifest 파싱 실패)".to_string());
                 }
             }
@@ -932,17 +1091,17 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<PyDict, Sto
                 }
             });
             tp_source = Some(source.clone());
-            notes.push(PyValue::Str(lit(&format!(
+            notes.push(format!(
                 "tp 미지정 → 1 가정 [{source}] — TP 과소평가는 기대치를 낮춰 느린 서빙을 통과시킬 수 있다"
-            ))));
+            ));
             BigInt::from(1)
         }
     };
 
-    let (bandwidth_gbps, bandwidth_source) = bandwidth(&gpu_model, options.bandwidth_gbps)?;
-    let interconnect_gbps: PyValue = match options.interconnect_gbps {
-        Some(value) if value != 0.0 => PyValue::Float(value),
-        _ => manifest_interconnect,
+    let (bandwidth_gbps, bandwidth_source) = bandwidth(gpu_model, options.bandwidth_gbps)?;
+    let interconnect_gbps = match options.interconnect_gbps {
+        Some(value) if value != 0.0 => JsonRecord::from_float(value),
+        _ => manifest_interconnect.to_record(),
     };
 
     // --- active bytes per forward pass ---
@@ -952,32 +1111,32 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<PyDict, Sto
         Vec<(&'static str, BigInt)>,
     );
     if is_moe {
-        let moe = active_bytes_moe(&host_dir, &num_experts, &experts_per_token)?;
-        notes.push(PyValue::Str(lit(&format!(
+        let moe = measure_moe_bytes(&host_dir, num_experts.value(), experts_per_token.value())?;
+        notes.push(format!(
             "MoE active = dense {}GiB + ({}/{})×routed {}GiB",
             crate::pynumber::format_fixed(true_divide(&moe.dense, &BigInt::from(GIB))?, 2),
             moe.experts_per_token,
             moe.experts,
             crate::pynumber::format_fixed(true_divide(&moe.routed, &BigInt::from(GIB))?, 2)
-        ))));
+        ));
         active_bytes = moe.active;
         lookup_bytes = moe.lookup;
         lookup_by_kind = moe.lookup_by_kind;
     } else {
         active_bytes = total_bytes_dense(&host_dir, stderr)?;
-        notes.push(PyValue::Str(lit("dense 모델 — active = 전 가중치")));
+        notes.push("dense 모델 — active = 전 가중치".to_owned());
         lookup_bytes = BigInt::zero();
         lookup_by_kind = Vec::new();
     }
     if lookup_bytes.is_positive() {
         let mut kinds: Vec<&str> = lookup_by_kind.iter().map(|(kind, _)| *kind).collect();
         kinds.sort_unstable();
-        notes.push(PyValue::Str(lit(&format!(
+        notes.push(format!(
             "sparse lookup 테이블 {}GiB 는 active 제외(행 gather; 종류={}) — 전체 테이블을 합산하면 active 가 {}GiB 로 과대계산된다",
             crate::pynumber::format_fixed(true_divide(&lookup_bytes, &BigInt::from(GIB))?, 2),
             kinds.join(","),
             crate::pynumber::format_fixed(true_divide(&(&active_bytes + &lookup_bytes), &BigInt::from(GIB))?, 2)
-        ))));
+        ));
     }
     let kind_bytes = |kind: &str| {
         lookup_by_kind
@@ -995,29 +1154,27 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<PyDict, Sto
     // --- communication (multi-node tensor parallelism) ---
     let (t_comm, _comm_bytes);
     if tp > BigInt::from(1)
-        && hidden.is_truthy()
-        && n_layers.is_truthy()
-        && interconnect_gbps.is_truthy()
+        && hidden.value().truthy()
+        && n_layers.value().truthy()
+        && interconnect_gbps.value().truthy()
     {
         let tp_f = float_from_int(&tp)?;
         let tp_minus_one = float_from_int(&(&tp - 1))?;
         let mut comm = 2.0 * tp_minus_one;
         comm = float_division(comm, tp_f)?;
-        comm *= float_call(&hidden)?;
+        comm *= float_field(hidden.value())?;
         comm *= float_from_int(&options.act_dtype_bytes)?;
-        let layers = float_call(&n_layers)?;
+        let layers = float_field(n_layers.value())?;
         comm *= layers;
-        let ic_bytes = float_call(&interconnect_gbps)? * 1e9 / 8.0;
+        let ic_bytes = float_field(interconnect_gbps.value())? * 1e9 / 8.0;
         t_comm =
             float_division(comm, ic_bytes)? + options.comm_latency_us_per_layer * layers * 1e-6;
         _comm_bytes = comm;
     } else {
         _comm_bytes = 0.0;
         t_comm = 0.0;
-        if tp > BigInt::from(1) && !interconnect_gbps.is_truthy() {
-            notes.push(PyValue::Str(lit(
-                "tp>1 인데 interconnect 대역폭 불명 → comm 무시(과소추정 주의)",
-            )));
+        if tp > BigInt::from(1) && !interconnect_gbps.value().truthy() {
+            notes.push("tp>1 인데 interconnect 대역폭 불명 → comm 무시(과소추정 주의)".to_owned());
         }
     }
 
@@ -1030,77 +1187,55 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<PyDict, Sto
     let expected = options.realistic_fraction * r_token;
     let comm_bound = t_comm > t_weight;
 
-    let float = PyValue::Float;
-    let mut out = PyDict::new();
-    out.set("model_path", PyValue::Str(options.model_path.clone()));
-    out.set("is_moe", PyValue::Bool(is_moe));
-    out.set("tp", PyValue::Int(tp.clone()));
-    out.set(
-        "tp_source",
-        PyValue::Str(lit(&tp_source.unwrap_or_default())),
-    );
-    out.set("gpu_model", gpu_model);
-    out.set("bandwidth_gbps", float(bandwidth_gbps));
-    out.set("bandwidth_source", PyValue::Str(lit(&bandwidth_source)));
-    out.set("interconnect_gbps", interconnect_gbps);
-    out.set("active_bytes", PyValue::Int(active_bytes.clone()));
-    out.set(
-        "active_gib",
-        float(round_to_places(
-            true_divide(&active_bytes, &BigInt::from(GIB))?,
+    let float = JsonRecord::from_float;
+    let integer = JsonRecord::from_integer;
+    let rounded_gib = |bytes: &BigInt| -> Result<JsonRecord, PyException> {
+        Ok(float(round_to_places(
+            true_divide(bytes, &BigInt::from(GIB))?,
             3,
-        )),
-    );
-    out.set("ple_excluded_bytes", PyValue::Int(ple_bytes.clone()));
-    out.set(
-        "ple_excluded_gib",
-        float(round_to_places(
-            true_divide(&ple_bytes, &BigInt::from(GIB))?,
-            3,
-        )),
-    );
-    out.set("engram_excluded_bytes", PyValue::Int(engram_bytes.clone()));
-    out.set(
-        "engram_excluded_gib",
-        float(round_to_places(
-            true_divide(&engram_bytes, &BigInt::from(GIB))?,
-            3,
-        )),
-    );
-    out.set("sparse_lookup_excluded_bytes", PyValue::Int(lookup_bytes));
-    out.set(
-        "sparse_lookup_excluded_source",
-        PyValue::Str(lit(if is_moe {
+        )))
+    };
+    let mut out = JsonRecord::object();
+    for (key, value) in [
+        ("model_path", JsonRecord::from_text(options.model_path.clone())),
+        ("is_moe", JsonRecord::Native(is_moe.into())),
+        ("tp", integer(tp)),
+        ("tp_source", JsonRecord::Native(tp_source.unwrap_or_default().into())),
+        ("gpu_model", gpu_model.to_record()),
+        ("bandwidth_gbps", float(bandwidth_gbps)),
+        ("bandwidth_source", JsonRecord::Native(bandwidth_source.into())),
+        ("interconnect_gbps", interconnect_gbps),
+        ("active_bytes", integer(active_bytes.clone())),
+        ("active_gib", rounded_gib(&active_bytes)?),
+        ("ple_excluded_bytes", integer(ple_bytes.clone())),
+        ("ple_excluded_gib", rounded_gib(&ple_bytes)?),
+        ("engram_excluded_bytes", integer(engram_bytes.clone())),
+        ("engram_excluded_gib", rounded_gib(&engram_bytes)?),
+        ("sparse_lookup_excluded_bytes", integer(lookup_bytes)),
+        ("sparse_lookup_excluded_source", JsonRecord::Native(Value::from(if is_moe {
             "measured:safetensors header data_offsets; row-lookup tensor name classification"
         } else {
             "not-applicable:dense total-weight accounting"
-        })),
-    );
-    out.set(
-        "per_node_read_gib",
-        float(round_to_places(per_node_read / GIB as f64, 3)),
-    );
-    out.set("t_weight_ms", float(round_to_places(t_weight * 1e3, 4)));
-    out.set("t_comm_ms", float(round_to_places(t_comm * 1e3, 4)));
-    out.set("comm_bound", PyValue::Bool(comm_bound));
-    out.set("accept_len", float(accept));
-    out.set("accept_len_source", PyValue::Str(lit(&accept_source)));
-    out.set(
-        "accept_len_evidence",
-        options
-            .accept_len_evidence
-            .clone()
-            .map_or(PyValue::None, PyValue::Str),
-    );
-    out.set("R_fp", float(round_to_places(r_fp, 2)));
-    out.set("R_token", float(round_to_places(r_token, 2)));
-    out.set("realistic_fraction", float(options.realistic_fraction));
-    out.set("expected_achievable", float(round_to_places(expected, 2)));
-    out.set("notes", PyValue::List(notes));
-    out.set(
-        "caveat",
-        PyValue::Str(lit("R 은 의심 임계(낙관적 천장). 측정 M·외부 레퍼런스 E 가 진실. spec on 이면 R_token 과, off 면 R_fp 와 비교.")),
-    );
+        }))),
+        ("per_node_read_gib", float(round_to_places(per_node_read / GIB as f64, 3))),
+        ("t_weight_ms", float(round_to_places(t_weight * 1e3, 4))),
+        ("t_comm_ms", float(round_to_places(t_comm * 1e3, 4))),
+        ("comm_bound", JsonRecord::Native(comm_bound.into())),
+        ("accept_len", float(accept)),
+        ("accept_len_source", JsonRecord::Native(accept_source.into())),
+        ("accept_len_evidence", options.accept_len_evidence.clone()
+            .map_or(JsonRecord::Native(Value::Null), JsonRecord::from_text)),
+        ("R_fp", float(round_to_places(r_fp, 2))),
+        ("R_token", float(round_to_places(r_token, 2))),
+        ("realistic_fraction", float(options.realistic_fraction)),
+        ("expected_achievable", float(round_to_places(expected, 2))),
+        ("notes", JsonRecord::Native(Value::from(notes))),
+        ("caveat", JsonRecord::Native(Value::from(
+            "R 은 의심 임계(낙관적 천장). 측정 M·외부 레퍼런스 E 가 진실. spec on 이면 R_token 과, off 면 R_fp 와 비교.",
+        ))),
+    ] {
+        out.set_record(key, value);
+    }
     Ok(out)
 }
 
@@ -1119,19 +1254,19 @@ fn float_division(numerator: f64, denominator: f64) -> Result<f64, PyException> 
 /// The manifest-derived tensor-parallel size: single-topology manifests count only their own node.
 fn derive_tp(
     manifest: &PyStr,
-    topology: &PyValue,
+    topology: JsonField<'_>,
     gpus_per_node: &BigInt,
 ) -> Result<(Option<BigInt>, Option<String>), PyException> {
     let man = load_manifest(manifest)?;
-    let single = match topology {
-        PyValue::Str(text) => text.code_points().starts_with(&points("single")),
-        other if !other.is_truthy() => false,
-        other => {
+    let single = match topology.text() {
+        Some(text) => text.starts_with("single"),
+        None if !topology.truthy() => false,
+        None => {
             return Err(PyException::new(
                 "AttributeError",
                 format!(
                     "'{}' object has no attribute 'startswith'",
-                    other.type_name()
+                    topology.type_name()
                 ),
             ))
         }
@@ -1144,21 +1279,11 @@ fn derive_tp(
             Some("manifest(single: gpus_per_node)".to_string()),
         ));
     }
-    let nodes = crate::verdict::get(&man, "nodes")?;
-    if !nodes.is_truthy() {
+    let nodes = json_field(JsonField::Native(&man), "nodes")?;
+    if !nodes.truthy() {
         return Ok((None, None));
     }
-    let count = match nodes {
-        PyValue::List(items) => items.len(),
-        PyValue::Str(text) => text.len(),
-        PyValue::Dict(map) => map.len(),
-        other => {
-            return Err(PyException::new(
-                "TypeError",
-                format!("object of type '{}' has no len()", other.type_name()),
-            ))
-        }
-    };
+    let count = json_length(nodes)?;
     let nodes = std::cmp::max(one, BigInt::from(count));
     Ok((
         Some(nodes * per_node),
@@ -1167,17 +1292,20 @@ fn derive_tp(
 }
 
 /// `_bandwidth_gbps(gpu_model, override)`.
-fn bandwidth(gpu_model: &PyValue, override_value: Option<f64>) -> Result<(f64, String), Stop> {
+fn bandwidth(gpu_model: JsonField<'_>, override_value: Option<f64>) -> Result<(f64, String), Stop> {
     if let Some(value) = override_value.filter(|value| *value != 0.0) {
         return Ok((value, "override".to_string()));
     }
-    let model = if gpu_model.is_truthy() {
-        match gpu_model {
-            PyValue::Str(text) => lowercase(text),
-            other => {
+    let model = if gpu_model.truthy() {
+        match gpu_model.text() {
+            Some(text) => text.to_lowercase(),
+            None => {
                 return Err(PyException::new(
                     "AttributeError",
-                    format!("'{}' object has no attribute 'lower'", other.type_name()),
+                    format!(
+                        "'{}' object has no attribute 'lower'",
+                        gpu_model.type_name()
+                    ),
                 )
                 .into())
             }
@@ -1194,16 +1322,6 @@ fn bandwidth(gpu_model: &PyValue, override_value: Option<f64>) -> Result<(f64, S
         "gpu_model '{}' 대역폭 미상 — --bandwidth-gbps 로 명시(추측 금지)",
         gpu_model.display_text().to_utf8().unwrap_or_default()
     ))))
-}
-
-/// `str.lower()` for the characters that matter to the substring lookup (ASCII keys): Unicode simple lowering
-/// is applied so that e.g. a Kelvin sign (K) lowers to `k` exactly as in Python.
-fn lowercase(text: &PyStr) -> String {
-    text.code_points()
-        .iter()
-        .filter_map(|&point| char::from_u32(point))
-        .flat_map(char::to_lowercase)
-        .collect()
 }
 
 /// Whether `value` is a number that Python would accept where the original calls `float()` on a count

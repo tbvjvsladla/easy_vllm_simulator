@@ -17,11 +17,13 @@
 
 use crate::guidellm::Failure;
 use crate::ospath;
-use crate::pydyn::{as_get_target, ensure_hashable};
+use crate::pydyn::ensure_hashable;
 use crate::pyfs;
 use crate::pystr::{is_decimal_digit, lit, PyStr};
 use crate::pyvalue::{PyDict, PyValue};
-use crate::report_support::{display, lossy_text_ignoring_errors, py, stat_path_argument};
+use crate::report_support::{
+    display, lossy_text_ignoring_errors, native_inputs, py, stat_path_argument, ReportValue,
+};
 use std::sync::LazyLock;
 
 pub const NAMING_COLLISION_EXHAUSTED: &str = "NamingCollisionExhausted";
@@ -104,14 +106,13 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 /// UTC `'YYYY-MM-DDTHH:MM:SSZ'` -> `(YYMMDDHH, MM, SS)` in KST. `None`, a malformed text or a date the calendar does
 /// not have all give `("NA", "00", "00")`; nothing raises.
 pub fn kst_tokens(generated_utc: &PyValue) -> (PyStr, PyStr, PyStr) {
-    if !generated_utc.is_truthy() {
-        return sentinel_tokens();
-    }
-    let PyValue::Str(text) = generated_utc.peel() else {
-        // `str()` of a non-string never has the shape of a UTC second.
-        return sentinel_tokens();
-    };
-    let Some([year, month, day, hour, minute, second]) = utc_fields(text.code_points()) else {
+    kst_tokens_text(generated_utc.as_text().as_ref())
+}
+
+fn kst_tokens_text(text: Option<&PyStr>) -> (PyStr, PyStr, PyStr) {
+    let Some([year, month, day, hour, minute, second]) =
+        text.and_then(|text| utc_fields(text.code_points()))
+    else {
         return sentinel_tokens();
     };
     let valid = (1..=9999).contains(&year)
@@ -156,8 +157,11 @@ pub fn gpu_key(gpu_model: &PyValue) -> PyStr {
     if !gpu_model.is_truthy() {
         return lit!("NA");
     }
-    let shown = display(gpu_model).code_points().to_vec();
-    let without_vendor = replace_all(&shown, &cp("NVIDIA"), &[]);
+    gpu_key_text(&display(gpu_model))
+}
+
+pub(crate) fn gpu_key_text(text: &PyStr) -> PyStr {
+    let without_vendor = replace_all(text.code_points(), &cp("NVIDIA"), &[]);
     let kept: Vec<u32> = without_vendor
         .into_iter()
         .filter(|&p| char::from_u32(p).is_some_and(|c| c.is_ascii_alphanumeric()))
@@ -599,22 +603,40 @@ pub fn bench_filename(
     } else {
         py(default_extension)
     };
-    let empty = PyDict::new();
-    let meta_map = if meta.is_truthy() {
-        as_get_target(meta)?
+    match native_inputs([meta, generated_utc]) {
+        Some([meta, generated_utc]) => {
+            filename_for_measurement(&kind_text, &meta, &generated_utc, existing, &extension)
+        }
+        None => filename_for_measurement(&kind_text, meta, generated_utc, existing, &extension),
+    }
+}
+
+/// Names a report or certificate with an already selected kind and extension.
+pub(crate) fn filename_for_measurement<V: ReportValue>(
+    kind: &str,
+    meta: &V,
+    generated_utc: &V,
+    existing: &PyValue,
+    extension: &PyStr,
+) -> Res<PyStr> {
+    let meta = if meta.truthy() {
+        meta
     } else {
-        &empty
+        V::empty_object()
     };
-    let (token, minute, second) = kst_tokens(generated_utc);
-    let part = |key: &str| meta_map.get(key).map_or_else(|| lit!("NA"), display);
-    let mut combination = part("model");
+    let (token, minute, second) = kst_tokens_text(generated_utc.as_text().as_ref());
+    let part = |key: &str| {
+        meta.checked_field(key)
+            .map(|value| value.map_or_else(|| lit!("NA"), V::display))
+    };
+    let mut combination = part("model")?;
     combination.push_str("_");
-    combination.push_py(&part("gpu_key"));
+    combination.push_py(&part("gpu_key")?);
     combination.push_str("_");
-    combination.push_py(&part("vllm_version"));
-    let generated = display(generated_utc);
+    combination.push_py(&part("vllm_version")?);
+    let generated = generated_utc.display();
     let name_of = |suffix: Option<(&PyStr, &PyStr)>| -> PyStr {
-        let mut name = py(&kind_text);
+        let mut name = py(kind);
         name.push_str("_");
         name.push_py(&token);
         if let Some((m, s)) = suffix {
@@ -626,7 +648,7 @@ pub fn bench_filename(
         name.push_str("_");
         name.push_py(&combination);
         name.push_str(".");
-        name.push_py(&extension);
+        name.push_py(extension);
         name
     };
     let base = name_of(None);

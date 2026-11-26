@@ -13,9 +13,10 @@
 //! come before whatever follows them, as in the original.
 
 use crate::argv::{self, classify_args as arg, Outcome, CLASSIFY_CELL};
+use crate::campaign_record::CampaignRecord;
 use crate::classify_cell::{
     bench_mode_record_path, classify, classify_bench_mode, correlate_nodes, events_node_plan,
-    events_scan_summary, parse_utc, path_segment, read_cell_lite, read_events, scan_node_events,
+    parse_utc, path_segment, read_cell_lite, read_events, scan_node_events, summarize_events_scan,
     write_bench_mode_record, BenchModeRequest, Diagnostics, Moment, GENERATED_BY,
 };
 use crate::classify_cell_owner::Owners;
@@ -574,13 +575,13 @@ fn program(
     scan_doc.set("nodes", PyValue::List(per_node));
     scan_doc.set("cross_node_tolerance_s", cross_s.clone());
     scan_doc.set("cross_node_tolerance_source", cross_source.clone());
-    let scan_doc = PyValue::Dict(scan_doc);
+    let scan_doc = CampaignRecord::from_wire(PyValue::Dict(scan_doc));
     let mut scanned_text = scanned_text;
     if !matches!(plan.peel(), PyValue::None) {
         scanned_text = Text::new()
             .str(&scanned_text)
             .lit(" · ")
-            .val(&events_scan_summary(&scan_doc)?)
+            .str(&summarize_events_scan(scan_doc.value())?.unwrap_or_else(|| PyStr::new("None")))
             .done();
     }
     let lite = read_cell_lite(&text_or_none(&args.lite_raw), Some(Moment::At(started)))?;
@@ -603,7 +604,7 @@ fn program(
     out.set("events_scanned", PyValue::List(files));
     out.set("tolerance_s", tolerance);
     out.set("downgrade_correlation", PyValue::str(correlation));
-    out.set("events_scan", scan_doc);
+    out.set("events_scan", scan_doc.into_wire());
     Ok((vec![json_print(&PyValue::Dict(out))?], 0))
 }
 

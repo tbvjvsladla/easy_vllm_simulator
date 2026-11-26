@@ -7,6 +7,7 @@
 //! `json.dumps(doc, ensure_ascii=False, indent=2) + "\n"`; `aggregate_level` is idempotent because it drops the
 //! keys it owns before it adds them again (at the end of the document, in a fixed order).
 
+use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::guidellm::Failure;
 use crate::pyfs;
 use crate::pystr::PyStr;
@@ -16,6 +17,7 @@ use crate::repeat_axis::{
     IMPLEMENTED_REPEAT_KINDS, REPEAT_KINDS, RUN_META_NAME, RUN_METRIC_KEYS,
 };
 use crate::repeat_text::cat;
+use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 
 const MEASURED_NAME: &str = "measured.json";
@@ -67,17 +69,25 @@ pub struct RunBoundary {
 }
 
 impl RunBoundary {
+    fn fields(&self) -> [(&'static str, &PyValue); 6] {
+        [
+            ("level", &self.level),
+            ("run", &self.run),
+            ("started_utc", &self.started_utc),
+            ("ended_utc", &self.ended_utc),
+            ("run_bench_rc", &self.run_bench_rc),
+            ("parse_rc", &self.parse_rc),
+        ]
+    }
+
     fn to_document(&self) -> PyValue {
-        PyValue::Dict(PyDict::from_distinct_entries([
-            (PyStr::new("schema_version"), PyValue::int(1)),
-            (PyStr::new("level"), self.level.clone()),
-            (PyStr::new("run"), self.run.clone()),
-            (PyStr::new("started_utc"), self.started_utc.clone()),
-            (PyStr::new("ended_utc"), self.ended_utc.clone()),
-            (PyStr::new("run_bench_rc"), self.run_bench_rc.clone()),
-            (PyStr::new("parse_rc"), self.parse_rc.clone()),
-            (PyStr::new("provenance"), PyValue::str(RUN_PROVENANCE)),
-        ]))
+        let mut fields = PyDict::with_capacity(8);
+        fields.set("schema_version", PyValue::int(1));
+        for (key, field) in self.fields() {
+            fields.set(key, field.clone());
+        }
+        fields.set("provenance", PyValue::str(RUN_PROVENANCE));
+        PyValue::Dict(fields)
     }
 }
 
@@ -86,10 +96,34 @@ impl RunBoundary {
 /// Failure state: a directory that could not be made leaves what was made; a file that could not be written leaves
 /// the directory (and, for text that cannot be encoded, an empty file).
 pub fn record_run(run_dir: &PyValue, boundary: &RunBoundary) -> Result<PyStr, Failure> {
-    let run_dir = path_from_value(run_dir)?;
-    pyfs::mkdir_parents_exist_ok(&run_dir)?;
-    let text = document_text(boundary.to_document())?;
-    let out = pyfs::join(&run_dir, RUN_META_NAME);
+    write_run_boundary(&path_from_value(run_dir)?, || boundary.to_document())
+}
+
+pub(crate) fn record_run_from_cli(
+    run_dir: &PyStr,
+    boundary: &RunBoundary,
+) -> Result<PyStr, Failure> {
+    write_run_boundary(&pyfs::normalize(run_dir), || {
+        let mut fields = Map::new();
+        fields.insert("schema_version".to_owned(), Value::from(1));
+        for (key, field) in boundary.fields() {
+            let Ok(value) = Value::try_from(field) else {
+                return boundary.to_document();
+            };
+            fields.insert(key.to_owned(), value);
+        }
+        fields.insert("provenance".to_owned(), Value::from(RUN_PROVENANCE));
+        PyValue::from(Value::Object(fields))
+    })
+}
+
+fn write_run_boundary(
+    run_dir: &PyStr,
+    document: impl FnOnce() -> PyValue,
+) -> Result<PyStr, Failure> {
+    pyfs::mkdir_parents_exist_ok(run_dir)?;
+    let text = document_text(document())?;
+    let out = pyfs::join(run_dir, RUN_META_NAME);
     pyfs::write_text(&out, &text)?;
     Ok(out)
 }
@@ -150,8 +184,27 @@ fn run_directories(level_dir: &PyStr) -> Result<Vec<RunDirectory>, Failure> {
 }
 
 /// `value == 0` for a JSON value (`0`, `0.0` and `False` are equal to it).
-fn is_zero(value: Option<&PyValue>) -> bool {
-    value.is_some_and(|value| value.equals_int(&BigInt::from(0)))
+fn is_zero(value: Option<CampaignField<'_>>) -> bool {
+    match value {
+        Some(CampaignField::Native(value)) => {
+            value.as_f64() == Some(0.0) || value.as_bool() == Some(false)
+        }
+        Some(CampaignField::Wire(value)) => value.equals_int(&BigInt::from(0)),
+        None => false,
+    }
+}
+
+fn load_run_record(path: &PyStr) -> Result<Option<CampaignRecord>, Failure> {
+    Ok(match pyfs::load_json_or_none(path)? {
+        Some(value @ PyValue::Dict(_)) => Some(CampaignRecord::from_wire(value)),
+        _ => None,
+    })
+}
+
+fn field_or_null(record: Option<CampaignField<'_>>, key: &str) -> PyValue {
+    record
+        .and_then(|record| record.get(key))
+        .map_or(PyValue::None, CampaignField::to_wire)
 }
 
 fn index_error() -> Failure {
@@ -203,12 +256,14 @@ pub fn aggregate_level(
         )));
     }
     let measured_path = pyfs::join(&level_dir, MEASURED_NAME);
-    let representative = match pyfs::load_json_or_none(&measured_path)? {
-        Some(PyValue::Dict(document))
-            if matches!(document.get("measurement_ok"), Some(PyValue::Bool(true))) =>
-        {
-            document
-        }
+    let measurement_ok = |record: CampaignField<'_>| {
+        record
+            .get("measurement_ok")
+            .and_then(CampaignField::boolean)
+            == Some(true)
+    };
+    let representative = match load_run_record(&measured_path)? {
+        Some(document) if measurement_ok(document.value()) => document,
         _ => {
             return Err(repeat_axis_error(cat!(
                 measured_path,
@@ -221,8 +276,8 @@ pub fn aggregate_level(
     let mut completed: Vec<usize> = Vec::new();
     for directory in run_directories(&level_dir)? {
         let meta_path = pyfs::join(&directory.path, RUN_META_NAME);
-        let meta = match pyfs::load_json_or_none(&meta_path)? {
-            Some(PyValue::Dict(meta)) => meta,
+        let meta = match load_run_record(&meta_path)? {
+            Some(meta) => meta,
             _ => {
                 return Err(repeat_axis_error(cat!(
                     meta_path,
@@ -230,35 +285,26 @@ pub fn aggregate_level(
                 )))
             }
         };
+        let meta = meta.value();
         let loaded;
-        let measured: Option<&PyDict> = if directory.is_level_dir {
-            Some(&representative)
+        let measured = if directory.is_level_dir {
+            Some(representative.value())
         } else {
-            loaded = pyfs::load_json_or_none(&pyfs::join(&directory.path, MEASURED_NAME))?;
-            match &loaded {
-                Some(PyValue::Dict(map)) => Some(map),
-                _ => None,
-            }
+            loaded = load_run_record(&pyfs::join(&directory.path, MEASURED_NAME))?;
+            loaded.as_ref().map(CampaignRecord::value)
         };
         let ok = is_zero(meta.get("run_bench_rc"))
             && is_zero(meta.get("parse_rc"))
-            && measured
-                .is_some_and(|map| matches!(map.get("measurement_ok"), Some(PyValue::Bool(true))));
+            && measured.is_some_and(measurement_ok);
         let mut entry = PyDict::with_capacity(7 + RUN_METRIC_KEYS.len());
         entry.set("run", PyValue::Int(directory.number.clone()));
         entry.set("dir", PyValue::Str(directory.label.clone()));
         for key in ["started_utc", "ended_utc", "run_bench_rc", "parse_rc"] {
-            entry.set(key, meta.get(key).cloned().unwrap_or(PyValue::None));
+            entry.set(key, field_or_null(Some(meta), key));
         }
         entry.set("measurement_ok", PyValue::Bool(ok));
         for key in RUN_METRIC_KEYS {
-            entry.set(
-                key,
-                measured
-                    .and_then(|map| map.get(key))
-                    .cloned()
-                    .unwrap_or(PyValue::None),
-            );
+            entry.set(key, field_or_null(measured, key));
         }
         if ok {
             completed.push(runs.len());
@@ -273,6 +319,9 @@ pub fn aggregate_level(
     let band = band_pct(&PyValue::List(metric_values))?;
     let first_completed = completed.first().ok_or_else(index_error)?;
 
+    let PyValue::Dict(representative) = representative.into_wire() else {
+        unreachable!("the representative run is an object")
+    };
     let mut document = PyDict::with_capacity(representative.len() + AGGREGATE_KEYS.len());
     for (key, value) in representative.iter() {
         if !AGGREGATE_KEYS.iter().any(|owned| key.equals(owned)) {

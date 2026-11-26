@@ -159,7 +159,7 @@ fn core_checks(rec: &mut Recorder) {
         "accept length is the bench's own number: no rounding, a bool is not a number",
         matches!(
             accept_len_from_bench(&document(r#"{"spec_decode_acceptance_length": 1.2345}"#), &PyValue::str("warm")),
-            Ok(Some(accept)) if accept.value == PyValue::Float(1.2345)
+            Ok(Some(accept)) if accept.value() == PyValue::Float(1.2345)
                 && accept.source.equals("warm.spec_decode_acceptance_length")
         ) && matches!(
             accept_len_from_bench(&document(r#"{"spec_decode_acceptance_length": true}"#), &PyValue::str("warm")),

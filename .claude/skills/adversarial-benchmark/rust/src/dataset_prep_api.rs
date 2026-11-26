@@ -19,7 +19,7 @@
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::dataset_commands::{cmd_prepare, cmd_slice, cmd_synthetic_sidecar, Namespace};
 use crate::dataset_prep::{
-    column_mapper_arg, data_arg, die, dir_digest, load_spec, target_rows, Console, Recorder,
+    column_mapper_arg, data_arg, die, dir_digest, load_spec, target_rows_compat, Console, Recorder,
     OUTPUT_COUNT_COL, PREP_META, PREP_NAME, PROMPT_COUNT_COL,
 };
 use crate::dataset_prep_cli::main_with;
@@ -207,7 +207,7 @@ pub fn evaluate_operation(
         }
         "target_rows" => {
             let call = TARGET_ROWS.bind(arguments)?;
-            Ok(target_rows(call.get_ref("rows"), call.get_ref("input_len"))?.to_value())
+            target_rows_compat(call.get_ref("rows"), call.get_ref("input_len"))
         }
         "cmd_prepare" => {
             let call = COMMAND_PREPARE.bind(arguments)?;

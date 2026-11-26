@@ -11,14 +11,11 @@ use crate::pyjson::loads;
 use crate::pysort::py_eq;
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Value};
 use std::path::PathBuf;
 
-fn pair(count: i64, line: &str) -> PyValue {
-    PyValue::Tuple(vec![PyValue::int(count), PyValue::str(line)])
-}
-
-fn repeated(count: i64, line: &str, times: usize) -> Vec<PyValue> {
-    (0..times).map(|_| pair(count, line)).collect()
+fn repeated(count: i64, line: &str, times: usize) -> Vec<Value> {
+    vec![json!([count, line]); times]
 }
 
 fn dict(entries: &[(&str, PyValue)]) -> PyValue {
@@ -80,30 +77,26 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
             }
             Ok(())
         };
-    let length = |value: i64| PyValue::int(value);
+    let length = Value::from(1024);
 
     let mut rows = repeated(1025, "a", 5);
     rows.extend(repeated(1024, "b", 2));
     rows.extend(repeated(300, "c", 1));
-    let found = target_rows(&PyValue::List(rows), &length(1024))?;
+    let found = target_rows(&Value::Array(rows), &length)?;
     check(
         "T1 BOS 를 세는 토크나이저(1025 최빈) → 목표 1025 · 5 행",
-        py_eq(&found.target, &length(1025)) && found.pool.len() == 5,
+        found.target == 1025 && found.pool.len() == 5,
         console,
     )?;
     let mut rows = repeated(1024, "a", 4);
     rows.extend(repeated(1022, "z", 1));
-    let found = target_rows(&PyValue::List(rows), &length(1024))?;
+    let found = target_rows(&Value::Array(rows), &length)?;
     check(
         "T2 최빈 1024 → 꼬리 조각(1022) 제외",
-        py_eq(&found.target, &length(1024))
-            && py_eq(
-                &PyValue::List(found.pool),
-                &PyValue::List(vec![PyValue::str("a"); 4]),
-            ),
+        found.into_value() == json!([1024, ["a", "a", "a", "a"]]),
         console,
     )?;
-    let found = target_rows(&PyValue::List(repeated(512, "a", 4)), &length(1024))?;
+    let found = target_rows(&Value::Array(repeated(512, "a", 4)), &length)?;
     check(
         "T3 목표가 input_len 에서 크게 벗어나면 빈 목록(호출부 fail-closed)",
         found.pool.is_empty(),

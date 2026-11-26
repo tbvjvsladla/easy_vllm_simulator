@@ -12,9 +12,8 @@ use crate::dataset_prep::Console;
 use crate::dataset_prep_cli::{exit_status, StreamsConsole};
 use crate::guidellm::Failure;
 use crate::pystr::PyStr;
-use crate::pyvalue::PyValue;
 use crate::resolve_topology::{
-    resolve, ResolveContext, EXIT_OK, EXIT_UNTERRAFORMED, EXIT_USAGE, TAG,
+    resolve_repository, ResolveContext, EXIT_OK, EXIT_UNTERRAFORMED, EXIT_USAGE, TAG,
 };
 use crate::resolve_topology_selftest::{self_test, SelfTestSources};
 use crate::terminal;
@@ -100,15 +99,16 @@ pub fn main_with(
             return Ok(EXIT_USAGE);
         }
     };
-    let outcome = resolve(&PyValue::Str(repo), &PyValue::None, &runtime.resolve)?;
+    let outcome = resolve_repository(&runtime.resolve, || Ok(repo))?;
     if outcome.code == EXIT_OK {
+        let topology = outcome.topology.value().display_text();
         let mut origin = PyStr::new(&format!("{TAG} topology="));
-        origin.push_py(&outcome.topology.display_text());
+        origin.push_py(&topology);
         origin.push_str(" ← ");
         origin.push_py(&outcome.why);
         origin.push_str("\n");
         console.error(&origin);
-        console.print(&outcome.topology.display_text())?;
+        console.print(&topology)?;
     } else {
         let label = if outcome.code == EXIT_UNTERRAFORMED {
             "미테라포밍"

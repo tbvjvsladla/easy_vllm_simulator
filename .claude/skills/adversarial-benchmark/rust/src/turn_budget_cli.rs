@@ -14,12 +14,15 @@
 //! has started nothing is retried.
 
 use crate::argv::{self, turn_budget_args as arg, Outcome, TURN_BUDGET};
+use crate::campaign_record::CampaignRecord;
 use crate::cli::{PrintFailure, Streams};
 use crate::pystr::PyStr as CallerText;
+use crate::report_support::{json_text, JsonText};
 use crate::stdout::OutputFailure;
 use crate::terminal;
 use agent_runtime_support::pystr::PyStr as Text;
-use agent_runtime_support::pyvalue::{DumpError, PyDict, PyValue, StreamError};
+use agent_runtime_support::pyvalue::{DumpError, PyValue, StreamError};
+use agent_runtime_support::serde_json::Value;
 use role_contract::pyprofile::{self, encode_stream, EncodeFailure, Errors, TextProfile};
 use role_contract::topology::Frame;
 use role_contract::topology_cli::push_frame;
@@ -307,6 +310,28 @@ fn print_line(io: &mut Streams<'_>, out: &Text, profile: &TextProfile) -> Result
 /// `json.dump(value, sys.stdout, ensure_ascii=False, indent=2)`: chunk by chunk, so a failing chunk leaves the chunks before it.
 fn dump(io: &mut Streams<'_>, value: &PyValue, profile: &TextProfile) -> Result<(), DumpStop> {
     let mut sink = |chunk: &Text| write_text(io, chunk, profile);
+    let native = Value::try_from(value).ok().filter(|value| {
+        value.as_object().is_some_and(|fields| {
+            !fields.is_empty()
+                && fields
+                    .values()
+                    .all(|field| !field.is_array() && !field.is_object())
+        })
+    });
+    if let Some(Value::Object(fields)) = native {
+        // The owner returns a flat, ordered object. Keep writes on scalar
+        // boundaries because each chunk is encoded and buffered separately.
+        sink(&Text::new("{")).map_err(DumpStop::Stream)?;
+        for (index, (key, value)) in fields.into_iter().enumerate() {
+            sink(&Text::new(if index == 0 { "\n  " } else { ",\n  " }))
+                .map_err(DumpStop::Stream)?;
+            sink(&json_text(&Value::String(key), JsonText::Wire)).map_err(DumpStop::Stream)?;
+            sink(&Text::new(": ")).map_err(DumpStop::Stream)?;
+            sink(&json_text(&value, JsonText::Wire)).map_err(DumpStop::Stream)?;
+        }
+        sink(&Text::new("\n")).map_err(DumpStop::Stream)?;
+        return sink(&Text::new("}")).map_err(DumpStop::Stream);
+    }
     value
         .json_dump_chunks(2, &mut sink)
         .map_err(|error| match error {
@@ -349,23 +374,26 @@ pub fn observe_event(
     let Some(path) = &env.observer else {
         return Ok(());
     };
-    let mut line = PyDict::new();
-    line.set("event", PyValue::str(event));
-    line.set("route", PyValue::str(route));
-    line.set("reason", reason.map_or(PyValue::None, PyValue::str));
-    line.set("pid", PyValue::int(std::process::id()));
-    line.set("ppid", PyValue::int(std::os::unix::process::parent_id()));
-    line.set(
+    let mut line = CampaignRecord::object();
+    line.set("event", event.into());
+    line.set("route", route.into());
+    line.set("reason", reason.into());
+    line.set("pid", std::process::id().into());
+    line.set("ppid", std::os::unix::process::parent_id().into());
+    line.set_record(
         "owner_path",
-        owner.map_or(PyValue::None, |bytes| {
-            PyValue::Str(Text::from_surrogateescape(bytes))
+        owner.map_or(CampaignRecord::Native(Value::Null), |bytes| {
+            CampaignRecord::from_text(Text::from_surrogateescape(bytes))
         }),
     );
-    line.set("shape", shape.map_or(PyValue::None, PyValue::str));
-    line.set("outcome", outcome.map_or(PyValue::None, PyValue::str));
-    let rendered = PyValue::Dict(line)
-        .dumps_ascii()
-        .map_err(|error| error.to_string())?;
+    line.set("shape", shape.into());
+    line.set("outcome", outcome.into());
+    let rendered = match line {
+        CampaignRecord::Native(value) => json_text(&value, JsonText::AsciiWire)
+            .to_utf8()
+            .expect("ASCII JSON"),
+        CampaignRecord::Wire(value) => value.dumps_ascii().map_err(|error| error.to_string())?,
+    };
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)

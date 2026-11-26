@@ -1,19 +1,16 @@
-//! Native `campaign_init.py` writer side: the operations that create or change a campaign instance
-//! (`--init`, `--close`, `--phase-set`, `--cell-set`, `--write-brief`) and the assignment query (`--assigned-cells`).
-//!
-//! The owner program stays the reference (`campaign_init.py`, not edited). This module answers the argument shapes it
-//! models natively - same stdout, stderr, exit status and bytes written - and reports [`Outcome::Fallback`] for every
-//! shape it does not model *before any side effect*, so the caller (`bin/campaign_init.rs`) can hand the unchanged
-//! argument vector to the owner. Nothing is retried once a write has started.
+//! Campaign state and lifecycle operations behind `campaign_init.sh`. Its
+//! `--active` and `--derive` dispatch results are answered by `campaign_read`.
 //!
 //! Text rules kept from the owner: state files are JSON (`campaign.yaml` too) written with `ensure_ascii=False`,
 //! `sort_keys=True`, `indent=1` (writer files) or insertion order, `indent=2` (declaration, pointers); journey lines are
 //! compact, key-sorted JSON. A refusal prints `[campaign_init] FAIL <message>` and exits with status 1.
 
-use crate::lite_metrics::read_lite_verdict;
+use crate::campaign_record::{CampaignField, CampaignRecord};
+use crate::lite_metrics::read_lite_verdict_record;
 use crate::pyjson;
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -516,6 +513,12 @@ pub fn read_declaration(base: &Path) -> PyDict {
     }
 }
 
+pub(crate) fn read_declaration_record(base: &Path) -> CampaignRecord {
+    read_json(&base.join("campaign.yaml"))
+        .map(CampaignRecord::from_wire)
+        .unwrap_or(CampaignRecord::Native(Value::Null))
+}
+
 fn dump(value: &PyValue, indent: usize) -> R<String> {
     let text = value
         .dumps_indented(indent)
@@ -604,20 +607,22 @@ pub(crate) fn assignments_of(doc: &PyDict) -> Vec<(String, PyValue)> {
 
 /// `assigned_cells(doc, node)`: cells in declaration order, de-duplicated, placeholders skipped.
 pub fn assigned_cells(doc: &PyDict, node: Option<&str>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for (nid, items) in assignments_of(doc) {
-        if let Some(wanted) = node {
-            if nid != wanted {
-                continue;
-            }
-        }
-        if let Some(items) = list_of(&items) {
-            for item in items {
-                if let Some(cell) = dict_of(item).and_then(|d| get_text(d, "cell")) {
-                    if !cell.is_empty() && !cell.contains(FILL) && !out.contains(&cell) {
-                        out.push(cell);
-                    }
-                }
+    assigned_cells_in(doc.get("assignments").map(CampaignField::Wire), node)
+}
+
+fn assigned_cells_in(assignments: Option<CampaignField<'_>>, node: Option<&str>) -> Vec<String> {
+    let mut out = Vec::new();
+    for (_, items) in assignments
+        .into_iter()
+        .flat_map(CampaignField::members)
+        .filter(|(id, _)| node.is_none_or(|wanted| *id == wanted))
+    {
+        for cell in items.items().filter_map(|item| item.get("cell")?.text()) {
+            if !cell.is_empty()
+                && !cell.contains(FILL)
+                && !out.iter().any(|id| *id == cell.as_ref())
+            {
+                out.push(cell.into_owned());
             }
         }
     }
@@ -646,13 +651,16 @@ fn cell_mode(doc: &PyDict, node: &str, cell: &str) -> String {
 
 /// `node_of_cell(base, cell)`.
 fn node_of_cell(base: &Path, cell: &str) -> Option<String> {
-    let doc = read_declaration(base);
-    for (node, _) in assignments_of(&doc) {
-        if assigned_cells(&doc, Some(&node)).iter().any(|c| c == cell) {
-            return Some(node);
-        }
-    }
-    None
+    let doc = read_declaration_record(base);
+    let assignments = doc.value().get("assignments")?;
+    let mut nodes = assignments.members();
+    nodes
+        .find(|(node, _)| {
+            assigned_cells_in(Some(assignments), Some(node))
+                .iter()
+                .any(|c| c == cell)
+        })
+        .map(|(node, _)| node.into_owned())
 }
 
 /// `lockset_observable(decl, node)`.
@@ -744,30 +752,29 @@ pub struct Fold {
 }
 
 fn is_lifecycle(entry: &PyValue) -> bool {
-    let Some(dict) = dict_of(entry) else {
-        return false;
-    };
-    let kind = match dict.get("kind") {
-        Some(v) if v.is_truthy() => v.display_text().to_utf8().unwrap_or_default(),
-        _ => String::new(),
-    };
-    LIFECYCLE_KINDS.contains(&kind.as_str()) || kind.starts_with("campaign_") || dict.contains_key("lifecycle_v")
+    let entry = CampaignField::Wire(entry);
+    entry
+        .get("kind")
+        .and_then(CampaignField::text)
+        .is_some_and(|kind| {
+            LIFECYCLE_KINDS.contains(&kind.as_ref()) || kind.starts_with("campaign_")
+        })
+        || entry.get("lifecycle_v").is_some()
 }
 
 /// `_declared_topology(base)`.
 fn declared_topology(base: &Path) -> Option<String> {
-    let doc = read_declaration(base);
-    let current = list_of(doc.get("revisions").unwrap_or(&PyValue::None))
-        .and_then(|revs| revs.last())
-        .and_then(dict_of)
-        .and_then(|rev| rev.get("values"))
-        .filter(|v| v.is_truthy())
-        .cloned()
-        .or_else(|| doc.get("control_variables").filter(|v| v.is_truthy()).cloned())
-        .unwrap_or(PyValue::None);
-    let topology = dict_of(&current).and_then(|d| get_text(d, "topology"));
-    match topology.as_deref() {
-        Some("single" | "multi") => topology,
+    let record = read_declaration_record(base);
+    let doc = record.value();
+    let current = doc
+        .get("revisions")
+        .and_then(|revisions| revisions.items().next_back())
+        .and_then(|revision| revision.get("values"))
+        .filter(|values| values.truthy())
+        .or_else(|| doc.get("control_variables"))?;
+    let topology = current.get("topology")?.text()?;
+    match topology.as_ref() {
+        "single" | "multi" => Some(topology.into_owned()),
         _ => None,
     }
 }
@@ -777,33 +784,67 @@ pub(crate) fn sub_nodes_of(ctx: &Ctx, base: &Path) -> Vec<PyValue> {
     if declared_topology(base).as_deref() != Some("single") {
         return Vec::new();
     }
-    let decl = read_declaration(base);
-    if get_text(&decl, "self_role").as_deref() == Some("sub") || ctx.checkout_is_sub() {
+    let record = read_declaration_record(base);
+    let decl = record.value();
+    if decl
+        .get("self_role")
+        .and_then(CampaignField::text)
+        .as_deref()
+        == Some("sub")
+        || ctx.checkout_is_sub()
+    {
         return Vec::new();
     }
-    list_of(decl.get("nodes").unwrap_or(&PyValue::None))
+    decl.get("nodes")
         .into_iter()
-        .flatten()
-        .filter_map(dict_of)
-        .filter(|n| get_text(n, "role").as_deref() == Some("sub"))
-        .filter_map(|n| get_text(n, "node_id"))
+        .flat_map(CampaignField::items)
+        .filter(|node| node.get("role").and_then(CampaignField::text).as_deref() == Some("sub"))
+        .filter_map(|node| node.get("node_id")?.text())
         .filter(|id| !id.contains(FILL))
         .map(|id| py(&id))
         .collect()
 }
 
-fn lifecycle_dict(index: usize, kind: &str, utc: Option<&PyValue>) -> PyValue {
+fn lifecycle_dict(index: usize, kind: &str, utc: PyValue) -> PyValue {
     let mut d = PyDict::new();
     d.set("ref", py(&format!("{index}:{kind}")));
     d.set("index", PyValue::int(index as i64));
     d.set("kind", py(kind));
-    d.set("utc", utc.cloned().unwrap_or(PyValue::None));
+    d.set("utc", utc);
     PyValue::Dict(d)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LifecycleState {
+    Active,
+    Suspended,
+    ResumePending,
+    Closed,
+    Orphan,
+    Unknown,
+}
+
+impl LifecycleState {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Suspended => "suspended",
+            Self::ResumePending => "resume_pending",
+            Self::Closed => "closed",
+            Self::Orphan => "orphan",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 pub fn fold_lifecycle(ctx: &Ctx, base: &Path, active: Option<&str>) -> Fold {
-    let camp = base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let active = active.map(str::to_string).unwrap_or_else(|| ctx.active_id());
+    let camp = base
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let active = active
+        .map(str::to_string)
+        .unwrap_or_else(|| ctx.active_id());
     let mut out = Fold {
         campaign_id: camp.clone(),
         state: String::new(),
@@ -826,44 +867,56 @@ pub fn fold_lifecycle(ctx: &Ctx, base: &Path, active: Option<&str>) -> Fold {
         reslice_pending: Vec::new(),
         unknown_events: Vec::new(),
     };
-    let mut state: Option<String> = None;
-    let mut control: Option<String> = None;
+    let mut state = None;
+    let mut control = None;
     let mut echoed: Vec<String> = Vec::new();
-    for (i, entry) in read_journey(base).iter().enumerate() {
-        if !is_lifecycle(entry) {
+    for (i, entry) in read_journey(base).into_iter().enumerate() {
+        if !is_lifecycle(&entry) {
             continue;
         }
-        let e = dict_of(entry).expect("lifecycle entries are objects");
-        let kind_value = e.get("kind").cloned().unwrap_or(PyValue::None);
-        let kind = text_of(&kind_value);
+        let entry = CampaignRecord::from_wire(entry);
+        let e = entry.value();
+        let text = |key| e.get(key).and_then(CampaignField::text);
+        let payload = |key| e.get(key).map_or(PyValue::None, CampaignField::to_wire);
+        let array = |key| {
+            e.get(key)
+                .into_iter()
+                .flat_map(CampaignField::items)
+                .map(CampaignField::to_wire)
+                .collect()
+        };
+        let truthy = |key| e.get(key).is_some_and(CampaignField::truthy);
+        let kind = text("kind");
         let version = match e.get("lifecycle_v") {
-            Some(v) if v.is_truthy() => int_of(Some(v)).unwrap_or(LIFECYCLE_V + 1),
+            Some(v) if v.truthy() => v.integer_or_bool().unwrap_or(LIFECYCLE_V + 1),
             _ => 1,
         };
-        let known = kind.as_deref().map(|k| LIFECYCLE_KINDS.contains(&k)).unwrap_or(false);
+        let known = kind
+            .as_deref()
+            .is_some_and(|k| LIFECYCLE_KINDS.contains(&k));
         if !known || version > LIFECYCLE_V {
             let mut d = PyDict::new();
             d.set("index", PyValue::int(i as i64));
-            d.set("kind", kind_value.clone());
-            d.set("lifecycle_v", e.get("lifecycle_v").cloned().unwrap_or(PyValue::None));
+            d.set("kind", payload("kind"));
+            d.set("lifecycle_v", payload("lifecycle_v"));
             out.unknown_events.push(PyValue::Dict(d));
             continue;
         }
         let kind = kind.expect("known kind is text");
-        let node = get_text(e, "node");
-        match kind.as_str() {
+        let node = text("node");
+        match kind.as_ref() {
             "cell_interrupted" => {
-                if let Some(cell) = get_text(e, "cell_id").filter(|c| !c.is_empty()) {
-                    if !out.interrupted_cells.contains(&cell) {
-                        out.interrupted_cells.push(cell);
+                if let Some(cell) = text("cell_id").filter(|c| !c.is_empty()) {
+                    if !out.interrupted_cells.iter().any(|id| *id == cell.as_ref()) {
+                        out.interrupted_cells.push(cell.into_owned());
                     }
                 }
                 continue;
             }
             "campaign_assignments_revised" => {
-                if truthy(e.get("sub_target")) && truthy(e.get("node")) {
-                    let node = node.clone().unwrap_or_default();
-                    let rev = e.get("rev").cloned().unwrap_or(PyValue::None);
+                if truthy("sub_target") && truthy("node") {
+                    let node = node.unwrap_or_default().into_owned();
+                    let rev = payload("rev");
                     match out.reslice_pending.iter_mut().find(|(n, _)| *n == node) {
                         Some(slot) => slot.1 = rev,
                         None => out.reslice_pending.push((node, rev)),
@@ -871,11 +924,21 @@ pub fn fold_lifecycle(ctx: &Ctx, base: &Path, active: Option<&str>) -> Fold {
                 }
                 continue;
             }
-            "sub_control_echo" if get_text(e, "control").as_deref() == Some("reslice") => {
-                if let Some(node) = node.clone() {
-                    if let Some(at) = out.reslice_pending.iter().position(|(n, _)| *n == node) {
-                        let have = int_of(e.get("rev")).filter(|n| *n != 0).unwrap_or(-1);
-                        let want = int_of(Some(&out.reslice_pending[at].1)).filter(|n| *n != 0).unwrap_or(0);
+            "sub_control_echo" if text("control").as_deref() == Some("reslice") => {
+                if let Some(node) = node {
+                    if let Some(at) = out
+                        .reslice_pending
+                        .iter()
+                        .position(|(n, _)| *n == node.as_ref())
+                    {
+                        let have = e
+                            .get("rev")
+                            .and_then(CampaignField::integer_or_bool)
+                            .filter(|n| *n != 0)
+                            .unwrap_or(-1);
+                        let want = int_of(Some(&out.reslice_pending[at].1))
+                            .filter(|n| *n != 0)
+                            .unwrap_or(0);
                         if have >= want {
                             out.reslice_pending.remove(at);
                         }
@@ -884,8 +947,8 @@ pub fn fold_lifecycle(ctx: &Ctx, base: &Path, active: Option<&str>) -> Fold {
                 continue;
             }
             "sub_control_echo" | "sub_control_accepted" => {
-                if get_text(e, "control") == control && truthy(e.get("node")) {
-                    let node = node.unwrap_or_default();
+                if text("control").as_deref() == control && truthy("node") {
+                    let node = node.unwrap_or_default().into_owned();
                     if !echoed.contains(&node) {
                         echoed.push(node.clone());
                     }
@@ -900,96 +963,107 @@ pub fn fold_lifecycle(ctx: &Ctx, base: &Path, active: Option<&str>) -> Fold {
                     .last_transition_event
                     .as_ref()
                     .and_then(dict_of)
-                    .and_then(|d| d.get("ref").cloned());
-                if e.get("answers").cloned().unwrap_or(PyValue::None) == last_ref.unwrap_or(PyValue::None) {
+                    .and_then(|d| get_text(d, "ref"));
+                let answers = e.get("answers");
+                let matches = match last_ref.as_deref() {
+                    Some(reference) => {
+                        answers.and_then(CampaignField::text).as_deref() == Some(reference)
+                    }
+                    None => answers.is_none_or(CampaignField::is_null),
+                };
+                if matches {
                     out.answered = true;
-                    if state.as_deref() == Some("resume_pending")
-                        && get_text(e, "decision").as_deref() == Some("keep")
+                    if state == Some(LifecycleState::ResumePending)
+                        && text("decision").as_deref() == Some("keep")
                     {
-                        state = Some("suspended".to_string());
+                        state = Some(LifecycleState::Suspended);
                         out.pending_query = PyValue::None;
                     }
                 }
                 continue;
             }
             "campaign_opened" => {
-                state = Some("active".to_string());
-                out.parent = e.get("parent").cloned().unwrap_or(PyValue::None);
+                state = Some(LifecycleState::Active);
+                out.parent = payload("parent");
             }
             "campaign_suspended" => {
-                state = Some("suspended".to_string());
-                out.suspended_pins = e.get("pins").cloned().unwrap_or(PyValue::None);
-                out.released_resources = list_or_empty(e.get("released"));
-                out.parked_devlog = e.get("parked_devlog").cloned().unwrap_or(PyValue::None);
-                out.open_pending = e.get("next").cloned().unwrap_or(PyValue::None);
-                out.sub_nodes = list_or_empty(e.get("sub_nodes"));
-                control = Some("suspend".to_string());
+                state = Some(LifecycleState::Suspended);
+                out.suspended_pins = payload("pins");
+                out.released_resources = array("released");
+                out.parked_devlog = payload("parked_devlog");
+                out.open_pending = payload("next");
+                out.sub_nodes = array("sub_nodes");
+                control = Some("suspend");
                 echoed.clear();
             }
             "campaign_resume_pending" => {
-                state = Some("resume_pending".to_string());
+                state = Some(LifecycleState::ResumePending);
                 let mut q = PyDict::new();
-                q.set("trigger", e.get("trigger").cloned().unwrap_or(PyValue::None));
-                q.set("child", e.get("child").cloned().unwrap_or(PyValue::None));
-                q.set("child_reason", e.get("child_reason").cloned().unwrap_or(PyValue::None));
-                q.set("pointers", PyValue::List(list_or_empty(e.get("pointers"))));
-                q.set("utc", e.get("utc").cloned().unwrap_or(PyValue::None));
+                q.set("trigger", payload("trigger"));
+                q.set("child", payload("child"));
+                q.set("child_reason", payload("child_reason"));
+                q.set("pointers", PyValue::List(array("pointers")));
+                q.set("utc", payload("utc"));
                 out.pending_query = PyValue::Dict(q);
             }
             "campaign_resumed" => {
-                state = Some("active".to_string());
+                state = Some(LifecycleState::Active);
                 out.interrupted_cells.clear();
-                out.handoff_pointers = list_or_empty(e.get("handoff_pointers"));
+                out.handoff_pointers = array("handoff_pointers");
                 out.open_pending = PyValue::None;
                 out.pending_query = PyValue::None;
-                out.sub_nodes = list_or_empty(e.get("sub_nodes"));
-                control = Some("resume".to_string());
+                out.sub_nodes = array("sub_nodes");
+                control = Some("resume");
                 echoed.clear();
             }
             "campaign_closed" => {
-                state = Some("closed".to_string());
+                state = Some(LifecycleState::Closed);
                 let reason = match e.get("reason") {
-                    Some(v) if v.is_truthy() => v.display_text().to_utf8().unwrap_or_default(),
+                    Some(v) if v.truthy() => v.display(),
                     _ => "completed".to_string(),
                 };
                 out.open_pending = PyValue::None;
                 out.pending_query = PyValue::None;
-                out.sub_nodes = list_or_empty(e.get("sub_nodes"));
+                out.sub_nodes = array("sub_nodes");
                 out.sub_accepted.clear();
-                control = Some(if reason == "abandoned" { "abandon" } else { "close" }.to_string());
+                control = Some(if reason == "abandoned" {
+                    "abandon"
+                } else {
+                    "close"
+                });
                 out.close_reason = Some(reason);
                 echoed.clear();
             }
             _ => unreachable!("kinds are filtered above"),
         }
-        out.last_transition_event = Some(lifecycle_dict(i, &kind, e.get("utc")));
+        out.last_transition_event = Some(lifecycle_dict(i, &kind, payload("utc")));
         out.answered = false;
     }
-    out.state = match state {
-        None => {
-            if active == camp {
-                "active".to_string()
-            } else {
-                "orphan".to_string()
-            }
-        }
-        Some(s) if s == "active" && active != camp => "orphan".to_string(),
-        Some(s) => s,
+    let state = match state {
+        _ if !out.unknown_events.is_empty() => LifecycleState::Unknown,
+        None | Some(LifecycleState::Active) if active != camp => LifecycleState::Orphan,
+        None => LifecycleState::Active,
+        Some(state) => state,
     };
-    if !out.unknown_events.is_empty() {
-        out.state = "unknown".to_string();
-    }
+    out.state = state.name().to_string();
     if ctx.checkout_is_sub() {
         out.sub_nodes.clear();
         out.reslice_pending.clear();
     }
-    if !out.sub_nodes.is_empty() && ["active", "suspended", "resume_pending", "closed"].contains(&out.state.as_str()) {
+    if !out.sub_nodes.is_empty()
+        && !matches!(state, LifecycleState::Orphan | LifecycleState::Unknown)
+    {
         let mut sorted = echoed.clone();
         sorted.sort();
         out.sub_echoed = sorted;
         let wanted: Vec<String> = out.sub_nodes.iter().filter_map(text_of).collect();
         out.sub_convergence = Some(
-            if wanted.iter().all(|n| echoed.contains(n)) { "converged" } else { "unconverged" }.to_string(),
+            if wanted.iter().all(|n| echoed.contains(n)) {
+                "converged"
+            } else {
+                "unconverged"
+            }
+            .to_string(),
         );
     }
     out
@@ -1089,7 +1163,8 @@ fn op_assigned_cells(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         return refuse("활성 캠페인이 없다(_bootstrap) — 배정을 물을 선언이 없다");
     };
     need_validator(ctx)?;
-    let cells = assigned_cells(&read_declaration(&base), Some(node));
+    let record = read_declaration_record(&base);
+    let cells = assigned_cells_in(record.value().get("assignments"), Some(node));
     if cells.is_empty() {
         return refuse(format!("assignments[{}] 가 비었다 — 이 노드에 배정된 셀이 없다", py_repr(node)));
     }
@@ -1139,16 +1214,26 @@ fn write_phase(
 ) -> R<PathBuf> {
     let _ = ctx;
     if !PHASE_NAMES.contains(&phase) {
-        return refuse(format!("phase 는 {} 중 하나여야 한다: {}", tuple_repr(&PHASE_NAMES), py_repr(phase)));
+        return refuse(format!(
+            "phase 는 {} 중 하나여야 한다: {}",
+            tuple_repr(&PHASE_NAMES),
+            py_repr(phase)
+        ));
     }
     if !PHASE_STATES.contains(&state) {
-        return refuse(format!("state 는 {} 중 하나여야 한다: {}", tuple_repr(&PHASE_STATES), py_repr(state)));
+        return refuse(format!(
+            "state 는 {} 중 하나여야 한다: {}",
+            tuple_repr(&PHASE_STATES),
+            py_repr(state)
+        ));
     }
     let ok = args.has("--proof-ok");
     let source = args.get("--proof-source").filter(|s| !s.is_empty());
     let predicate = args.get("--proof-predicate").filter(|s| !s.is_empty());
     if ok && source.is_none() {
-        return refuse("proof.ok=true 에는 --proof-source 가 필수다 (proof 는 선언이 아니라 관측이다)");
+        return refuse(
+            "proof.ok=true 에는 --proof-source 가 필수다 (proof 는 선언이 아니라 관측이다)",
+        );
     }
     no_fill(&[
         ("node", node),
@@ -1156,47 +1241,59 @@ fn write_phase(
         ("predicate", predicate.unwrap_or("")),
         ("source", source.unwrap_or("")),
     ])?;
-    let path = base.join("phases").join(node).join(format!("{phase}.status.json"));
-    let existing = if path.is_file() { read_json(&path) } else { None };
-    let mut doc = match existing.as_ref().and_then(dict_of) {
-        Some(d) => d.clone(),
-        None => {
-            let mut d = PyDict::new();
-            d.set("schema_version", PyValue::int(1));
-            d
-        }
+    let path = base
+        .join("phases")
+        .join(node)
+        .join(format!("{phase}.status.json"));
+    let existing = if path.is_file() {
+        read_json(&path)
+    } else {
+        None
     };
-    doc.set("schema_version", PyValue::int(1));
-    doc.set("node_id", py(node));
-    doc.set("phase", py(phase));
-    doc.set("state", py(state));
-    doc.set("_state_enum", str_list(PHASE_STATES.iter().map(|s| s.to_string()).collect()));
-    let mut proof = PyDict::new();
-    proof.set("predicate", predicate.map(py).unwrap_or(PyValue::None));
-    proof.set("ok", PyValue::Bool(ok));
-    proof.set("source", source.map(py).unwrap_or(PyValue::None));
-    doc.set("proof", PyValue::Dict(proof));
+    let mut doc = existing
+        .map(CampaignRecord::from_wire)
+        .filter(|record| record.value().is_object())
+        .unwrap_or_else(|| CampaignRecord::Native(json!({})));
+    doc.set("schema_version", json!(1));
+    doc.set("node_id", json!(node));
+    doc.set("phase", json!(phase));
+    doc.set("state", json!(state));
+    doc.set("_state_enum", json!(PHASE_STATES));
+    doc.set(
+        "proof",
+        json!({"predicate": predicate, "ok": ok, "source": source}),
+    );
     if let Some(cell) = args.get("--cell") {
-        doc.set("cell_id", py(cell));
+        doc.set("cell_id", json!(cell));
     }
     if let Some(started) = args.get("--started-utc").filter(|s| !s.is_empty()) {
-        doc.set("started_utc", py(started));
-        if !truthy(doc.get("first_started_utc")) {
-            doc.set("first_started_utc", py(started));
+        doc.set("started_utc", json!(started));
+        if !doc
+            .value()
+            .get("first_started_utc")
+            .is_some_and(CampaignField::truthy)
+        {
+            doc.set("first_started_utc", json!(started));
         }
     }
     if let Some(ended) = args.get("--ended-utc").filter(|s| !s.is_empty()) {
-        doc.set("ended_utc", py(ended));
+        doc.set("ended_utc", json!(ended));
     }
     if let Some(author) = args.get("--authored-by").filter(|s| !s.is_empty()) {
-        doc.set("authored_by", py(author));
+        doc.set("authored_by", json!(author));
     }
-    for key in ["authored_by", "first_started_utc", "started_utc", "ended_utc", "cell_id"] {
-        if !doc.contains_key(key) {
-            doc.set(key, PyValue::None);
+    for key in [
+        "authored_by",
+        "first_started_utc",
+        "started_utc",
+        "ended_utc",
+        "cell_id",
+    ] {
+        if doc.value().get(key).is_none() {
+            doc.set(key, Value::Null);
         }
     }
-    write_json(&path, &PyValue::Dict(doc))?;
+    write_json(&path, &doc.into_wire())?;
     Ok(path)
 }
 
@@ -1340,9 +1437,14 @@ pub fn write_cell(
         for key in ["sweep_dir", "sweep_generated_utc", "sweep_config", "sweep_source"] {
             remove_key(&mut meas, key);
         }
-        if let Some(output) = &sweep_output {
-            for (k, v) in output.iter() {
-                meas.insert(k.clone(), v.clone());
+        if let Some(output) = sweep_output {
+            for (key, value) in [
+                ("sweep_dir", output.directory),
+                ("sweep_generated_utc", output.generated_utc),
+                ("sweep_config", output.config),
+                ("sweep_source", output.source),
+            ] {
+                meas.set(key, py(&value));
             }
         }
     }
@@ -1585,40 +1687,62 @@ fn as_number(value: &PyValue) -> Option<f64> {
             n.to_f64()
         }
         PyValue::Float(f) => Some(*f),
-        PyValue::Str(text) => {
-            let text = text.to_utf8()?;
-            let trimmed = text.trim();
-            if trimmed.contains('_') {
-                return None;
-            }
-            trimmed.parse::<f64>().ok()
-        }
+        PyValue::Str(text) => parse_sweep_number(&text.to_utf8()?),
         _ => None,
     }
 }
 
+fn parse_sweep_number(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    if trimmed.contains('_') {
+        return None;
+    }
+    trimmed.parse().ok()
+}
+
+fn sweep_number(value: CampaignField<'_>) -> Option<f64> {
+    match value {
+        CampaignField::Native(Value::Number(number)) => number.as_f64(),
+        CampaignField::Native(Value::String(text)) => parse_sweep_number(text),
+        CampaignField::Native(_) => None,
+        CampaignField::Wire(value) => as_number(value),
+    }
+}
+
+fn read_sweep_state(sweep: &Path) -> Option<CampaignRecord> {
+    read_json(sweep)
+        .map(CampaignRecord::from_wire)
+        .filter(|state| state.value().is_object())
+}
+
+fn sweep_cell_records<'a>(
+    state: &'a CampaignRecord,
+    cell: &'a str,
+) -> impl Iterator<Item = CampaignField<'a>> {
+    state
+        .value()
+        .get("cells")
+        .into_iter()
+        .flat_map(CampaignField::items)
+        .filter(move |record| record.get("cell_key").is_some_and(|key| key.text_is(cell)))
+}
+
 /// `_sweep_coordinate(sweep_path, cell, key, block)`: `(value, source or the reason it is absent)`.
-fn sweep_coordinate(ctx: &Ctx, sweep: &Path, cell: &str, key: &str, block: &str) -> (Option<PyValue>, String) {
-    let Some(doc) = read_json(sweep) else {
+fn sweep_coordinate(
+    ctx: &Ctx,
+    sweep: &Path,
+    cell: &str,
+    key: &str,
+    block: &str,
+) -> (Option<CampaignRecord>, String) {
+    let Some(state) = read_sweep_state(sweep) else {
         return (None, format!("sweep 기록을 읽지 못했다: {}", ctx.rel(sweep)));
     };
-    let Some(doc) = dict_of(&doc) else {
-        return (None, format!("sweep 기록을 읽지 못했다: {}", ctx.rel(sweep)));
-    };
-    for rec in list_or_empty(doc.get("cells")).iter().filter_map(dict_of) {
-        if get_text(rec, "cell_key").as_deref() != Some(cell) {
-            continue;
-        }
-        let coord = get_dict(rec, block).cloned().unwrap_or_default();
-        let absent = match coord.get(key) {
-            None => true,
-            Some(v) => match v.peel() {
-                PyValue::None => true,
-                PyValue::Str(t) => t.equals("") || t.equals("NA"),
-                _ => false,
-            },
-        };
-        if absent {
+    if let Some(record) = sweep_cell_records(&state, cell).next() {
+        let value = record.get(block).and_then(|coord| coord.get(key));
+        let Some(value) =
+            value.filter(|value| !value.is_null() && !value.text_is("") && !value.text_is("NA"))
+        else {
             return (
                 None,
                 format!(
@@ -1626,9 +1750,9 @@ fn sweep_coordinate(ctx: &Ctx, sweep: &Path, cell: &str, key: &str, block: &str)
                     ctx.rel(sweep)
                 ),
             );
-        }
+        };
         return (
-            coord.get(key).cloned(),
+            Some(value.to_record()),
             format!("sweep:{}#cells[cell_key={cell}].{block}.{key}", ctx.rel(sweep)),
         );
     }
@@ -1682,13 +1806,15 @@ fn compare_with_sweep(
     let lockset_source = text_of(&prov_text(&prov, "lockset_source"));
     let (declared, dsrc) = declared_target_gmu(ctx, &base.join("cells").join(cell).join("config.yaml"))?;
     let (observed_raw, osrc) = sweep_coordinate(ctx, sweep, cell, "gpu_memory_utilization", "coordinates");
-    let observed = observed_raw.as_ref().and_then(as_number);
+    let observed = observed_raw
+        .as_ref()
+        .and_then(|record| sweep_number(record.value()));
     if declared.is_none() {
         gaps.push(format!("gpu_memory_utilization 대조 불가 — {dsrc} (직전 기재 유지)"));
     } else if observed.is_none() {
         let why = match &observed_raw {
             None => osrc.clone(),
-            Some(v) => format!("서빙 gmu 가 수가 아니다: {} ({osrc})", v.repr()),
+            Some(v) => format!("서빙 gmu 가 수가 아니다: {} ({osrc})", v.value().repr()),
         };
         gaps.push(format!("gpu_memory_utilization 대조 불가 — {why} (직전 기재 유지)"));
     } else {
@@ -1711,11 +1837,13 @@ fn compare_with_sweep(
     ] {
         let declared_k = ldoc.get(lkey).and_then(as_number);
         let (observed_raw_k, osrc_k) = sweep_coordinate(ctx, sweep, cell, skey, block);
-        let observed_k = observed_raw_k.as_ref().and_then(as_number);
+        let observed_k = observed_raw_k
+            .as_ref()
+            .and_then(|record| sweep_number(record.value()));
         let Some(observed_k) = observed_k else {
             let why = match &observed_raw_k {
                 None => osrc_k.clone(),
-                Some(v) => format!("서빙 값이 수가 아니다: {} ({osrc_k})", v.repr()),
+                Some(v) => format!("서빙 값이 수가 아니다: {} ({osrc_k})", v.value().repr()),
             };
             let tail = if declared_k.is_some() {
                 String::new()
@@ -1812,19 +1940,15 @@ fn compare_with_sweep(
 
 /// `_sweep_measurement(sweep_path, cell)`.
 fn sweep_measurement(ctx: &Ctx, sweep: &Path, cell: &str) -> (Option<f64>, String) {
-    let doc = read_json(sweep);
-    let Some(doc) = doc.as_ref().and_then(dict_of) else {
+    let Some(state) = read_sweep_state(sweep) else {
         return (None, format!("sweep 기록을 읽지 못했다: {}", ctx.rel(sweep)));
     };
-    for rec in list_or_empty(doc.get("cells")).iter().filter_map(dict_of) {
-        if get_text(rec, "cell_key").as_deref() != Some(cell) {
-            continue;
-        }
-        let value = get_dict(rec, "concurrency_vector").and_then(|v| v.get("1"));
-        let number = match value.map(PyValue::peel) {
-            Some(PyValue::Int(_)) | Some(PyValue::Float(_)) => value.and_then(as_number),
-            _ => None,
-        };
+    if let Some(record) = sweep_cell_records(&state, cell).next() {
+        let number = record
+            .get("concurrency_vector")
+            .and_then(|vector| vector.get("1"))
+            .filter(|value| matches!(value.type_name(), "int" | "float"))
+            .and_then(sweep_number);
         if let Some(number) = number {
             return (
                 Some(number),
@@ -1838,16 +1962,14 @@ fn sweep_measurement(ctx: &Ctx, sweep: &Path, cell: &str) -> (Option<f64>, Strin
 
 /// `_sweep_image(sweep_path, cell)`.
 fn sweep_image(ctx: &Ctx, sweep: &Path, cell: &str) -> (Option<PyDict>, String) {
-    let doc = read_json(sweep);
-    let Some(doc) = doc.as_ref().and_then(dict_of) else {
+    let Some(state) = read_sweep_state(sweep) else {
         return (None, format!("sweep 기록을 읽지 못했다: {}", ctx.rel(sweep)));
     };
-    for rec in list_or_empty(doc.get("cells")).iter().filter_map(dict_of) {
-        if get_text(rec, "cell_key").as_deref() != Some(cell) {
-            continue;
-        }
-        let coord = get_dict(rec, "coordinates").cloned().unwrap_or_default();
-        let digest = coord.get("image_digest").filter(|v| v.is_truthy());
+    if let Some(record) = sweep_cell_records(&state, cell).next() {
+        let coordinates = record.get("coordinates");
+        let digest = coordinates
+            .and_then(|coord| coord.get("image_digest"))
+            .filter(|v| v.truthy());
         let Some(digest) = digest else {
             return (
                 None,
@@ -1857,7 +1979,9 @@ fn sweep_image(ctx: &Ctx, sweep: &Path, cell: &str) -> (Option<PyDict>, String) 
                 ),
             );
         };
-        let tag = coord.get("image_tag").filter(|v| v.is_truthy());
+        let tag = coordinates
+            .and_then(|coord| coord.get("image_tag"))
+            .filter(|v| v.truthy());
         let mut out = PyDict::new();
         out.set("digest", py(&digest.display_text().to_utf8().unwrap_or_default()));
         out.set(
@@ -1873,48 +1997,78 @@ fn sweep_image(ctx: &Ctx, sweep: &Path, cell: &str) -> (Option<PyDict>, String) 
     (None, format!("sweep 기록에 셀 {} 이 없다: {}", py_repr(cell), ctx.rel(sweep)))
 }
 
+struct BoundSweepOutput {
+    directory: String,
+    generated_utc: String,
+    config: String,
+    source: String,
+}
+
 /// `_sweep_output(base, sweep_path, cell, node)`: the measured output path the producer carried.
-fn sweep_output(ctx: &Ctx, base: &Path, sweep: &Path, cell: &str, node: Option<&str>) -> R<Option<PyDict>> {
-    let state = read_json(sweep);
-    let records = state.as_ref().and_then(dict_of).map(|d| list_or_empty(d.get("cells"))).unwrap_or_default();
-    let hits: Vec<&PyDict> = records
-        .iter()
-        .filter_map(dict_of)
-        .filter(|r| get_text(r, "cell_key").as_deref() == Some(cell))
+fn sweep_output(
+    ctx: &Ctx,
+    base: &Path,
+    sweep: &Path,
+    cell: &str,
+    node: Option<&str>,
+) -> R<Option<BoundSweepOutput>> {
+    let state = read_sweep_state(sweep);
+    let hits: Vec<_> = state
+        .as_ref()
+        .into_iter()
+        .flat_map(|state| sweep_cell_records(state, cell))
         .collect();
-    if hits.is_empty() || hits.iter().all(|r| !r.contains_key("sweep_dir")) {
+    if hits.iter().all(|record| record.get("sweep_dir").is_none()) {
         return Ok(None);
     }
     if hits.len() != 1 {
         return refuse(format!("sweep 출력 경로의 셀 기록이 유일하지 않다: {cell}"));
     }
     let rec = hits[0];
-    let rel_value = rec.get("sweep_dir").filter(|v| !matches!(v.peel(), PyValue::None));
-    let stamp_value = rec.get("sweep_generated_utc").filter(|v| !matches!(v.peel(), PyValue::None));
+    let rel_value = rec.get("sweep_dir").filter(|value| !value.is_null());
+    let stamp_value = rec
+        .get("sweep_generated_utc")
+        .filter(|value| !value.is_null());
     if rel_value.is_none() && stamp_value.is_none() {
         return Ok(None);
     }
-    let rel = rel_value.and_then(text_of);
-    let stamp = stamp_value.and_then(text_of).filter(|s| !s.is_empty());
+    let rel = rel_value.and_then(CampaignField::text);
+    let stamp = stamp_value
+        .and_then(CampaignField::text)
+        .filter(|stamp| !stamp.is_empty());
     let (Some(rel), Some(stamp)) = (rel, stamp) else {
         return refuse("sweep 출력 경로는 measured 셀의 실제 경로·generated_utc 짝이어야 한다");
     };
-    if get_text(rec, "cell_outcome").as_deref() != Some("measured") {
+    if rec
+        .get("cell_outcome")
+        .and_then(CampaignField::text)
+        .as_deref()
+        != Some("measured")
+    {
         return refuse("sweep 출력 경로는 measured 셀의 실제 경로·generated_utc 짝이어야 한다");
     }
-    let decl = read_declaration(base);
-    let from_node = list_of(decl.get("nodes").unwrap_or(&PyValue::None))
+    let declaration = read_declaration_record(base);
+    let from_node = declaration
+        .value()
+        .get("nodes")
         .into_iter()
-        .flatten()
-        .filter_map(dict_of)
-        .find(|n| get_text(n, "node_id").as_deref() == node && node.is_some())
-        .and_then(|n| get_text(n, "topology"))
+        .flat_map(CampaignField::items)
+        .find(|row| {
+            node.is_some() && row.get("node_id").and_then(CampaignField::text).as_deref() == node
+        })
+        .and_then(|row| row.get("topology")?.text())
+        .map(std::borrow::Cow::into_owned)
         .filter(|t| !t.is_empty());
     let topology = from_node.or_else(|| declared_topology(base));
     let absolute = rel.starts_with('/');
-    let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    let parts: Vec<&str> = rel
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
     let name_ok = |name: &str| {
-        let Some(rest) = name.strip_prefix("sweep_") else { return false };
+        let Some(rest) = name.strip_prefix("sweep_") else {
+            return false;
+        };
         let mut chars = rest.chars();
         matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric())
             && chars.all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
@@ -1929,14 +2083,20 @@ fn sweep_output(ctx: &Ctx, base: &Path, sweep: &Path, cell: &str, node: Option<&
         || parts[2] != "benchlog"
         || !name_ok(parts[3])
     {
-        return refuse(format!("sweep 출력 경로는 이 topology의 benchlog 아래여야 한다: {}", py_repr(&rel)));
+        return refuse(format!(
+            "sweep 출력 경로는 이 topology의 benchlog 아래여야 한다: {}",
+            py_repr(&rel)
+        ));
     }
     let topology = topology.expect("checked");
-    let path = ctx.root.join(&rel);
+    let path = ctx.root.join(rel.as_ref());
     let bench_root = ctx.root.join("output").join(&topology).join("benchlog");
     let mut inside: Vec<&Path> = vec![path.as_path()];
     inside.extend(path.ancestors().skip(1));
-    if inside.iter().any(|p| *p != ctx.root && p.starts_with(&ctx.root) && p.is_symlink()) {
+    if inside
+        .iter()
+        .any(|p| *p != ctx.root && p.starts_with(&ctx.root) && p.is_symlink())
+    {
         return refuse(format!("sweep 출력 경로에 symlink가 있다: {rel}"));
     }
     let resolved = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
@@ -1948,36 +2108,39 @@ fn sweep_output(ctx: &Ctx, base: &Path, sweep: &Path, cell: &str, node: Option<&
     if index_path.is_symlink() || !index_path.is_file() {
         return refuse("sweep 출력 index는 실재 정규파일이어야 한다(symlink 불가)");
     }
-    let index = read_json(&index_path);
-    let index = index.as_ref().and_then(dict_of);
-    let meta = index.and_then(|i| get_dict(i, "meta")).cloned().unwrap_or_default();
-    let config = rec.get("config").and_then(text_of).filter(|c| !c.is_empty());
-    let consistent = match (index, &config) {
-        (Some(index), Some(config)) => {
-            let declared = meta
-                .get("config_name")
-                .filter(|v| v.is_truthy())
-                .cloned()
-                .or_else(|| index.get("config").cloned())
-                .unwrap_or(PyValue::None);
-            text_of(&declared).as_deref() == Some(config.as_str())
-                && get_text(index, "generated_utc").as_deref() == Some(stamp.as_str())
-                && match meta.get("topology") {
-                    None => true,
-                    Some(v) => matches!(v.peel(), PyValue::None) || text_of(v).as_deref() == Some(topology.as_str()),
-                }
-        }
-        _ => false,
-    };
-    if !consistent {
+    let index = read_json(&index_path).map(CampaignRecord::from_wire);
+    let index = index.as_ref().map(CampaignRecord::value);
+    let meta = index.and_then(|index| index.get("meta"));
+    let declared_config = meta
+        .and_then(|meta| meta.get("config_name"))
+        .filter(|value| value.truthy())
+        .or_else(|| index.and_then(|index| index.get("config")))
+        .and_then(CampaignField::text);
+    let config = rec
+        .get("config")
+        .and_then(CampaignField::text)
+        .filter(|config| {
+            !config.is_empty()
+                && declared_config.as_deref() == Some(config.as_ref())
+                && index
+                    .and_then(|index| index.get("generated_utc")?.text())
+                    .as_deref()
+                    == Some(stamp.as_ref())
+                && meta
+                    .and_then(|meta| meta.get("topology"))
+                    .is_none_or(|value| {
+                        value.is_null() || value.text().as_deref() == Some(topology.as_str())
+                    })
+        });
+    let Some(config) = config else {
         return refuse("sweep 출력 index의 config/UTC가 공식 셀 기록과 일치하지 않는다");
-    }
-    let mut out = PyDict::new();
-    out.set("sweep_dir", py(&rel));
-    out.set("sweep_generated_utc", py(&stamp));
-    out.set("sweep_config", py(&config.expect("checked")));
-    out.set("sweep_source", py(&format!("sweep:{}#cells[cell_key={cell}].sweep_dir", ctx.rel(sweep))));
-    Ok(Some(out))
+    };
+    Ok(Some(BoundSweepOutput {
+        directory: rel.into_owned(),
+        generated_utc: stamp.into_owned(),
+        config: config.into_owned(),
+        source: format!("sweep:{}#cells[cell_key={cell}].sweep_dir", ctx.rel(sweep)),
+    }))
 }
 
 const REENTRY_ROUTES: [(&str, &str); 2] = [
@@ -1987,13 +2150,24 @@ const REENTRY_ROUTES: [(&str, &str); 2] = [
 
 /// `_read_lite_raw(raw_path)`: `(verdict, measured_utc, source)`.
 fn read_lite_raw(ctx: &Ctx, raw_path: &str) -> R<(Option<String>, PyValue, String)> {
-    let raw = read_json(Path::new(raw_path));
-    let Some(raw_value) = raw.filter(|v| dict_of(v).is_some()) else {
-        return refuse(format!("--lite-raw 를 JSON 객체로 읽을 수 없다: {raw_path}"));
+    let raw = read_json(Path::new(raw_path)).map(CampaignRecord::from_wire);
+    let Some(reading) = raw
+        .as_ref()
+        .map(CampaignRecord::value)
+        .filter(|value| value.is_object())
+    else {
+        return refuse(format!(
+            "--lite-raw 를 JSON 객체로 읽을 수 없다: {raw_path}"
+        ));
     };
-    let measured = dict_of(&raw_value).and_then(|d| d.get("measured_utc").cloned()).unwrap_or(PyValue::None);
+    let measured = reading
+        .get("measured_utc")
+        .unwrap_or(CampaignField::NULL)
+        .to_wire();
     // The lite verdict owner is installed when its launcher is (the reading rule itself is native: read_lite_verdict).
-    let owner = ctx.root.join(".claude/skills/adversarial-benchmark/scripts/lite_metrics.sh");
+    let owner = ctx
+        .root
+        .join(".claude/skills/adversarial-benchmark/scripts/lite_metrics.sh");
     if !owner.is_file() {
         return Ok((
             None,
@@ -2002,11 +2176,14 @@ fn read_lite_raw(ctx: &Ctx, raw_path: &str) -> R<(Option<String>, PyValue, Strin
         ));
     }
     let resolved = std::fs::canonicalize(raw_path).unwrap_or_else(|_| PathBuf::from(raw_path));
-    let verdict = read_lite_verdict(&raw_value).map(|v| v.label().to_string());
+    let verdict = read_lite_verdict_record(reading).map(|v| v.label().to_string());
     Ok((
         verdict,
         measured,
-        format!("lite_raw({}) · lite_metrics.read_lite_verdict", ctx.rel(&resolved)),
+        format!(
+            "lite_raw({}) · lite_metrics.read_lite_verdict",
+            ctx.rel(&resolved)
+        ),
     ))
 }
 
@@ -2558,14 +2735,16 @@ fn op_freeze_evidence(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 }
 
 fn op_revise(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
-    let Some((base, camp)) = writer_prelude(ctx, args, io)? else { return Ok(0) };
-    let mut values = PyDict::new();
+    let Some((base, camp)) = writer_prelude(ctx, args, io)? else {
+        return Ok(0);
+    };
+    let mut values = Map::new();
     for kv in args.all("--revise-set") {
         let (k, v) = match kv.split_once('=') {
             Some((k, v)) if !k.is_empty() => (k, v),
             _ => return refuse(format!("--revise-set 은 K=V 형식이다: {}", py_repr(kv))),
         };
-        values.set(k.trim(), py(v.trim()));
+        values.insert(k.trim().to_owned(), Value::String(v.trim().to_owned()));
     }
     if values.is_empty() {
         return refuse("--revise 는 --revise-set K=V 가 하나 이상 필요하다");
@@ -2573,9 +2752,15 @@ fn op_revise(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let reason = args.get("--revise-reason").filter(|s| !s.is_empty());
     let evidence = args.get("--revise-evidence").filter(|s| !s.is_empty());
     let approved = args.get("--revise-approved-by").filter(|s| !s.is_empty());
-    for (need, val) in [("--revise-reason", reason), ("--revise-evidence", evidence), ("--revise-approved-by", approved)] {
+    for (need, val) in [
+        ("--revise-reason", reason),
+        ("--revise-evidence", evidence),
+        ("--revise-approved-by", approved),
+    ] {
         if val.is_none() {
-            return refuse(format!("{need} 는 필수다 — 사유·근거·승인자 없는 개정은 개정이 아니다"));
+            return refuse(format!(
+                "{need} 는 필수다 — 사유·근거·승인자 없는 개정은 개정이 아니다"
+            ));
         }
     }
     let path = base.join("campaign.yaml");
@@ -2591,31 +2776,43 @@ fn op_revise(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         };
         let mut r = PyDict::new();
         r.set("rev", PyValue::int(0));
-        r.set("declared_utc", doc.get("declared_utc").cloned().unwrap_or(PyValue::None));
+        r.set(
+            "declared_utc",
+            doc.get("declared_utc").cloned().unwrap_or(PyValue::None),
+        );
         r.set("values", base_vals);
         r.set("reason", py("t0 선언"));
-        r.set("evidence", doc.get("plan_ref").cloned().unwrap_or(PyValue::None));
+        r.set(
+            "evidence",
+            doc.get("plan_ref").cloned().unwrap_or(PyValue::None),
+        );
         r.set("approved_by", py("t0"));
         revs.push(PyValue::Dict(r));
     }
-    let mut merged = revs
+    let previous_values = revs
         .last()
         .and_then(dict_of)
         .and_then(|r| r.get("values").filter(|v| v.is_truthy()))
         .and_then(dict_of)
         .cloned()
         .unwrap_or_default();
-    for (k, v) in values.iter() {
-        merged.insert(k.clone(), v.clone());
+    let mut merged = CampaignRecord::from_wire(PyValue::Dict(previous_values));
+    for (key, value) in values {
+        merged.set(&key, value);
     }
-    let mut r = PyDict::new();
-    r.set("rev", PyValue::int(revs.len() as i64));
-    r.set("declared_utc", args.get("--utc").map(py).unwrap_or(PyValue::None));
-    r.set("values", PyValue::Dict(merged));
-    r.set("reason", py(reason.expect("checked")));
-    r.set("evidence", py(evidence.expect("checked")));
-    r.set("approved_by", py(approved.expect("checked")));
-    revs.push(PyValue::Dict(r));
+    let mut revision = PyValue::from(json!({
+        "rev": revs.len() as i64,
+        "declared_utc": args.get("--utc"),
+        "values": null,
+        "reason": reason,
+        "evidence": evidence,
+        "approved_by": approved,
+    }));
+    let PyValue::Dict(fields) = &mut revision else {
+        unreachable!("revision object")
+    };
+    fields.set("values", merged.into_wire());
+    revs.push(revision);
     doc.set("revisions", PyValue::List(revs));
     write_json(&path, &PyValue::Dict(doc))?;
     wrote_line(io, &camp, &[ctx.rel(&path)]);
@@ -3300,15 +3497,19 @@ fn op_emit_slice(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 // ── lifecycle reads and echoes ───────────────────────────────────────────────────────────────
 
 fn lifecycle_event(kind: &str, utc: &str, extra: Vec<(&str, PyValue)>) -> PyValue {
-    let mut e = PyDict::new();
-    e.set("utc", py(utc));
-    e.set("kind", py(kind));
-    e.set("lifecycle_v", PyValue::int(LIFECYCLE_V));
-    e.set("source", py("campaign_init"));
-    for (k, v) in extra {
-        e.set(k, v);
+    let mut event = PyValue::from(json!({
+        "utc": utc,
+        "kind": kind,
+        "lifecycle_v": LIFECYCLE_V,
+        "source": "campaign_init",
+    }));
+    let PyValue::Dict(fields) = &mut event else {
+        unreachable!("lifecycle event object")
+    };
+    for (key, value) in extra {
+        fields.set(key, value);
     }
-    PyValue::Dict(e)
+    event
 }
 
 fn transition_refuse<T>(text: impl Into<String>) -> R<T> {
@@ -4805,25 +5006,27 @@ fn op_slice_update(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 
 /// Predicate ① of the escalation: asked of the explorer's native `escalation_predicate` (an explicit path in
 /// `CAMPAIGN_ESCALATION_BIN` wins), never judged here.
-fn judge_escalation(ctx: &Ctx, symptoms: &[String], events: &[String], window: Option<(&str, &str)>) -> R<PyDict> {
+fn judge_escalation(
+    ctx: &Ctx,
+    symptoms: &[String],
+    events: &[String],
+    window: Option<(&str, &str)>,
+) -> R<CampaignRecord> {
     // Delivery evidence of the owner = its launcher (the retired escalation_predicate.py is not consulted).
     let owner = ctx.root.join(".claude/skills/vllm-recipe-explorer/scripts/escalation_predicate.sh");
     if !owner.is_file() {
-        let mut d = PyDict::new();
-        d.set("predicate_1", PyValue::None);
-        d.set("model_plane_standing", PyValue::List(Vec::new()));
-        d.set("model_plane_refuted", PyValue::List(Vec::new()));
-        d.set("host_plane_ignored", PyValue::List(Vec::new()));
-        d.set("unknown_symptoms", str_list(symptoms.to_vec()));
-        d.set("evidence_source", py("none"));
-        d.set(
-            "reasons",
-            str_list(vec![format!(
+        return Ok(CampaignRecord::Native(json!({
+            "predicate_1": null,
+            "model_plane_standing": [],
+            "model_plane_refuted": [],
+            "host_plane_ignored": [],
+            "unknown_symptoms": symptoms,
+            "evidence_source": "none",
+            "reasons": [format!(
                 "술어 ① 판정기가 없다({}) — 판정 불가를 false 로 적지 않는다. vllm-recipe-explorer 배달을 확인하라.",
                 owner.display()
-            )]),
-        );
-        return Ok(d);
+            )],
+        })));
     }
     let bin = std::env::var_os("CAMPAIGN_ESCALATION_BIN")
         .filter(|v| !v.is_empty())
@@ -4852,7 +5055,10 @@ fn judge_escalation(ctx: &Ctx, symptoms: &[String], events: &[String], window: O
     }
     let doc = pyjson::loads(&String::from_utf8_lossy(&output.stdout))
         .map_err(|e| Stop::Refuse(format!("술어 ① 판정기 출력을 읽지 못했다: {e}")))?;
-    dict_of(&doc).cloned().ok_or_else(|| Stop::Refuse("술어 ① 판정기 출력이 객체가 아니다".to_string()))
+    if dict_of(&doc).is_none() {
+        return refuse("술어 ① 판정기 출력이 객체가 아니다");
+    }
+    Ok(CampaignRecord::from_wire(doc))
 }
 
 fn op_escalation_add(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
@@ -4870,13 +5076,31 @@ fn op_escalation_add(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         _ => None,
     };
     let verdict = judge_escalation(ctx, &symptoms, &events, window)?;
-    let mut entry = PyDict::new();
-    entry.set("utc", py(utc));
-    entry.set("cell_id", py(cell));
-    entry.set("node_id", args.get("--node").map(py).unwrap_or(PyValue::None));
-    entry.set("symptoms", str_list(symptoms));
-    for key in ["predicate_1", "model_plane_standing", "model_plane_refuted", "host_plane_ignored", "unknown_symptoms", "evidence_source", "reasons"] {
-        entry.set(key, verdict.get(key).cloned().unwrap_or(PyValue::None));
+    let header = json!({
+        "utc": utc,
+        "cell_id": cell,
+        "node_id": args.get("--node"),
+        "symptoms": symptoms,
+    });
+    let PyValue::Dict(mut entry) = PyValue::from(header) else {
+        unreachable!("escalation row header is an object")
+    };
+    for key in [
+        "predicate_1",
+        "model_plane_standing",
+        "model_plane_refuted",
+        "host_plane_ignored",
+        "unknown_symptoms",
+        "evidence_source",
+        "reasons",
+    ] {
+        entry.set(
+            key,
+            verdict
+                .value()
+                .get(key)
+                .map_or(PyValue::None, CampaignField::to_wire),
+        );
     }
     entry.set("source", py("campaign_init --escalation-add"));
     let line = sorted_value(&PyValue::Dict(entry)).dumps_unicode().map_err(|e| Stop::Refuse(e.to_string()))?.to_utf8().unwrap_or_default();
@@ -5230,22 +5454,23 @@ pub fn purge_gate_reasons(ctx: &Ctx, previous_id: &str) -> R<Vec<String>> {
         ));
         return Ok(reasons);
     };
-    let pointers = dict_of(&doc).and_then(|d| d.get("pointers")).and_then(list_of).filter(|l| !l.is_empty());
-    let Some(pointers) = pointers else {
+    let record = CampaignRecord::from_wire(doc);
+    let mut pointers = record.value().get("pointers").into_iter().flat_map(CampaignField::items).peekable();
+    if pointers.peek().is_none() {
         reasons.push(format!(
             "{previous_id}: 증거 포인터가 0건이다 — 캠페인을 돌고 증거가 하나도 없다는 기록은 그 자체가 결손이다(빈 목록으로 게이트를 통과시키지 않는다)"
         ));
         return Ok(reasons);
-    };
+    }
     let mut kinds: Vec<String> = Vec::new();
-    for (i, ptr) in pointers.iter().enumerate() {
-        let Some(ptr) = dict_of(ptr) else {
+    for (i, ptr) in pointers.enumerate() {
+        if !ptr.is_object() {
             reasons.push(format!("{previous_id}: pointers[{i}] 형태 위반"));
             continue;
-        };
+        }
         let shown = |key: &str| {
             match ptr.get(key) {
-                Some(v) if v.is_truthy() => v.display_text().to_utf8().unwrap_or_default().trim().to_string(),
+                Some(v) if v.truthy() => v.display().trim().to_owned(),
                 _ => String::new(),
             }
         };
@@ -5327,28 +5552,36 @@ fn parent_on_close(ctx: &Ctx, base: &Path, reason: &str, utc: &str) -> R<Option<
     if fold_lifecycle(ctx, &pbase, Some(BOOTSTRAP)).state != "suspended" {
         return Ok(None);
     }
-    let ep = read_json(&base.join("evidence_pointers.json"));
-    let pointers: Vec<PyValue> = ep
+    let ep = read_json(&base.join("evidence_pointers.json")).map(CampaignRecord::from_wire);
+    let pointers = ep
         .as_ref()
-        .and_then(dict_of)
-        .and_then(|d| d.get("pointers"))
-        .and_then(list_of)
+        .and_then(|ep| ep.value().get("pointers"))
         .into_iter()
-        .flatten()
-        .filter_map(dict_of)
-        .filter(|p| matches!(get_text(p, "kind").as_deref(), Some("testlog" | "bench_report" | "sweep_map" | "relay_summary")))
-        .filter_map(|p| p.get("path").filter(|v| v.is_truthy()).cloned())
+        .flat_map(CampaignField::items)
+        .filter(|pointer| {
+            matches!(
+                pointer.get("kind").and_then(CampaignField::text).as_deref(),
+                Some("testlog" | "bench_report" | "sweep_map" | "relay_summary")
+            )
+        })
+        .filter_map(|pointer| pointer.get("path").filter(|path| path.truthy()))
+        .map(CampaignField::to_wire)
         .collect();
-    let mut event = PyDict::new();
-    event.set("utc", py(utc));
-    event.set("kind", py("campaign_resume_pending"));
-    event.set("lifecycle_v", PyValue::int(LIFECYCLE_V));
-    event.set("source", py("campaign_init"));
-    event.set("trigger", py("child_closed"));
-    event.set("child", py(&base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
-    event.set("child_reason", py(reason));
-    event.set("pointers", PyValue::List(pointers));
-    append_journey(&pbase, &PyValue::Dict(event))?;
+    let child = base
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
+    let event = lifecycle_event(
+        "campaign_resume_pending",
+        utc,
+        vec![
+            ("trigger", py("child_closed")),
+            ("child", py(&child)),
+            ("child_reason", py(reason)),
+            ("pointers", PyValue::List(pointers)),
+        ],
+    );
+    append_journey(&pbase, &event)?;
     Ok(Some(parent))
 }
 
@@ -5401,15 +5634,16 @@ fn op_close(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         return Ok(0);
     }
     let subs: Vec<String> = sub_nodes_of(ctx, &base).iter().filter_map(text_of).collect();
-    let mut event = PyDict::new();
-    event.set("utc", py(utc));
-    event.set("kind", py("campaign_closed"));
-    event.set("reason", py("completed"));
-    event.set("lifecycle_v", PyValue::int(LIFECYCLE_V));
-    event.set("source", py("campaign_init --close"));
-    event.set("sub_nodes", str_list(subs.clone()));
-    event.set("note", py("ACTIVE → _bootstrap (인스턴스 보존 · 다음 --init --purge-previous 가 지운다)"));
-    append_journey(&base, &PyValue::Dict(event))?;
+    let event = json!({
+        "utc": utc,
+        "kind": "campaign_closed",
+        "reason": "completed",
+        "lifecycle_v": LIFECYCLE_V,
+        "source": "campaign_init --close",
+        "sub_nodes": subs,
+        "note": "ACTIVE → _bootstrap (인스턴스 보존 · 다음 --init --purge-previous 가 지운다)",
+    });
+    append_journey(&base, &PyValue::from(event))?;
     write_text(&ctx.active_pointer(), &format!("{BOOTSTRAP}\n"))?;
     let tail = sub_close_hint(camp_id, &subs, "close");
     let message = match parent_on_close(ctx, &base, "completed", utc)? {
@@ -5490,10 +5724,12 @@ fn running_cells(base: &Path) -> Vec<(String, String, PyValue)> {
             continue;
         }
         for ph in PHASE_NAMES {
-            if let Some(st) = read_json(&ndir.join(format!("{ph}.status.json"))).as_ref().and_then(dict_of) {
-                if get_text(st, "state").as_deref() == Some("running") {
-                    out.push((name.clone(), ph.to_string(), st.get("cell_id").cloned().unwrap_or(PyValue::None)));
-                }
+            let Some(record) = read_json(&ndir.join(format!("{ph}.status.json")))
+                .map(CampaignRecord::from_wire) else { continue };
+            let status = record.value();
+            if status.get("state").and_then(CampaignField::text).as_deref() == Some("running") {
+                let cell = status.get("cell_id").map_or(PyValue::None, CampaignField::to_wire);
+                out.push((name.clone(), ph.to_string(), cell));
             }
         }
     }
@@ -6528,33 +6764,43 @@ fn op_escalation_summary(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         io.say(&line.to_utf8().unwrap_or_default());
         return Ok(0);
     };
-    let rows: Vec<PyValue> = match std::fs::read(base.join("escalation_candidates.jsonl")) {
+    let rows: Vec<CampaignRecord> = match std::fs::read(base.join("escalation_candidates.jsonl")) {
         Ok(bytes) => String::from_utf8_lossy(&bytes)
             .lines()
-            .filter_map(|l| pyjson::loads(l.trim()).ok().filter(|v| !l.trim().is_empty() && dict_of(v).is_some()))
+            .filter_map(|line| {
+                let row = pyjson::loads(line.trim()).ok()?;
+                dict_of(&row).is_some().then_some(row)
+            })
+            .map(CampaignRecord::from_wire)
             .collect(),
         Err(_) => Vec::new(),
     };
-    let flag = |r: &PyValue, key: &str, want: bool| {
-        dict_of(r).and_then(|d| d.get(key)).map(|v| matches!(v.peel(), PyValue::Bool(b) if *b == want)).unwrap_or(false)
+    let predicate = |entry: &CampaignRecord| {
+        entry
+            .value()
+            .get("predicate_1")
+            .and_then(CampaignField::boolean)
     };
-    let standing: Vec<&PyValue> = rows.iter().filter(|r| flag(r, "predicate_1", true)).collect();
-    let host: Vec<&PyValue> = rows
+    let standing: Vec<_> = rows
         .iter()
-        .filter(|r| {
-            flag(r, "predicate_1", false)
-                && dict_of(r)
-                    .map(|d| truthy(d.get("host_plane_ignored")) || truthy(d.get("model_plane_refuted")))
-                    .unwrap_or(false)
+        .filter(|row| predicate(row) == Some(true))
+        .collect();
+    let host: Vec<_> = rows
+        .iter()
+        .filter(|row| {
+            predicate(row) == Some(false)
+                && ["host_plane_ignored", "model_plane_refuted"]
+                    .iter()
+                    .any(|key| row.value().get(key).is_some_and(CampaignField::truthy))
         })
         .collect();
-    let cells = |items: &[&PyValue]| {
+    let cells = |items: &[&CampaignRecord]| {
         let mut out: Vec<String> = items
             .iter()
-            .map(|r| {
-                dict_of(r)
-                    .and_then(|d| d.get("cell_id"))
-                    .map(|v| v.display_text().to_utf8().unwrap_or_default())
+            .map(|row| {
+                row.value()
+                    .get("cell_id")
+                    .map(CampaignField::display)
                     .unwrap_or_else(|| "None".to_string())
             })
             .collect();
@@ -6570,7 +6816,10 @@ fn op_escalation_summary(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     d.set("cells_standing", str_list(cells(&standing)));
     d.set("cells_host_plane", str_list(cells(&host)));
     d.set("hitl_required", PyValue::Bool(!standing.is_empty()));
-    d.set("rows", PyValue::List(rows.clone()));
+    d.set(
+        "rows",
+        PyValue::List(rows.into_iter().map(CampaignRecord::into_wire).collect()),
+    );
     d.set(
         "_note",
         py("술어 ① 이 선 후보가 하나라도 있으면 캠페인 종결 시 사람에게 묻는다 — 빌드 평면 재전략(포크 핀·빌드 패치·이미지 재빌드)은 통제변인을 바꾸므로 캠페인 중간에 발동하지 않는다. ① 이 서지 않은 줄은 예산·호스트 평면의 일이며 그 처방은 R1~R3 의 게이트가 이미 갖고 있다."),

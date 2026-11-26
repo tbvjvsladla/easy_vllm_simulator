@@ -197,13 +197,18 @@ pub fn main(context: &Context, console: &mut dyn Console) -> Result<i32, Raised>
         &owner_sources,
         &["bench_shell", "broad.rs"],
     ))?;
+    let cell_carries_lite_verdict = cell_writer
+        .contains("cell.set(\"lite_verdict\", get(&classification, \"lite_verdict\")?)")
+        || cell_writer.contains(concat!(
+            "for key in [\"lite_verdict\", \"lite_verdict_source\", \"lite_raw_status\"] {\n",
+            "        cell.set_record(key, classification.get_or_null(key)?.to_record());",
+        ));
     report.check(
         "E② broad_search 가 lite raw 를 분류기·셀 기록·writer 에 넘긴다",
         broad_search.contains("_CLS_ARGS+=(--lite-raw \"$LITE_RAW_CELL\")")
             && broad_search.contains("_WARGS+=(--lite-raw \"$LITE_RAW_CELL\")")
             && broad_search.contains("bash \"$SDIR/bench_shell.sh\" broad-cell")
-            && cell_writer
-                .contains("cell.set(\"lite_verdict\", get(&classification, \"lite_verdict\")?)"),
+            && cell_carries_lite_verdict,
         "",
     );
     report.check(
@@ -268,10 +273,14 @@ pub fn main(context: &Context, console: &mut dyn Console) -> Result<i32, Raised>
             "lite_metrics 산출 키가 full 산출물에 전달되지 않으면 열 결손",
         );
     }
+    let reads_lite_metrics_from_owner = (producer_source.contains("crate::lite_metrics::build(")
+        && producer_source.contains("crate::lite_metrics::read_lite_verdict("))
+        || (producer_source.contains("crate::lite_metrics::LiteDocument::from_wire(")
+            && producer_source.contains("crate::lite_metrics::build_reading(document.input())")
+            && producer_source.contains(".verdict()"));
     report.check(
         "native index 생성부가 lite 산정을 재구현하지 않고 소유자 함수를 직접 호출하며 raw 판정을 그대로 옮긴다",
-        producer_source.contains("crate::lite_metrics::build(")
-            && producer_source.contains("crate::lite_metrics::read_lite_verdict(")
+        reads_lite_metrics_from_owner
             && !producer_source.contains("fn gen_tps_from_bench")
             && member_is_text(&produced_lite, "lite_verdict", PRODUCED_VERDICT),
         "산정식을 복제하면 두 벌이 되어 어긋난다(D4↔D6 계열)",

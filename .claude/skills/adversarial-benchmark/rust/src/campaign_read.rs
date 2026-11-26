@@ -14,8 +14,9 @@
 
 use crate::cli::{PrintFailure, Streams};
 use crate::pystr::PyStr as CallerText;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::pyvalue::PyValue;
 use agent_runtime_support::pystr::PyStr as Text;
+use agent_runtime_support::serde_json::json;
 use role_contract::campaign::{self, Derived, OwnedModuleSite};
 use role_contract::pyprofile::{self, encode_stream, Errors, TextProfile};
 use role_contract::topology::{Crash, Detail, Frame, Where};
@@ -483,34 +484,28 @@ fn observe(
     let Some(path) = &env.observer else {
         return Ok(());
     };
-    let mut line = PyDict::new();
-    line.set("route", PyValue::str(route.name()));
-    line.set(
-        "legacy_reason",
-        route.reason().map_or(PyValue::None, PyValue::str),
-    );
-    line.set(
-        "native_outcome",
-        native_outcome.map_or(PyValue::None, PyValue::str),
-    );
-    line.set("pid", PyValue::int(std::process::id()));
-    line.set(
-        "owner_path",
-        owner.map_or(PyValue::None, |bytes| {
-            PyValue::Str(CallerText::from_surrogateescape(bytes))
-        }),
-    );
-    line.set(
-        "shape",
-        match parse_exact(args) {
-            Some(Command::Active) => PyValue::str("active"),
-            Some(Command::Derive(request)) => PyValue::str(&format!("derive:{}", request.kind)),
-            None => PyValue::None,
-        },
-    );
-    let text = PyValue::Dict(line)
-        .dumps_ascii()
-        .map_err(|e| e.to_string())?;
+    let shape = match parse_exact(args) {
+        Some(Command::Active) => Some("active".to_owned()),
+        Some(Command::Derive(request)) => Some(format!("derive:{}", request.kind)),
+        None => None,
+    };
+    let owner_path = owner.and_then(|bytes| std::str::from_utf8(bytes).ok());
+    let mut line = PyValue::from(json!({
+        "route": route.name(),
+        "legacy_reason": route.reason(),
+        "native_outcome": native_outcome,
+        "pid": std::process::id(),
+        "owner_path": owner_path,
+        "shape": shape,
+    }));
+    if let (Some(bytes), None, PyValue::Dict(fields)) = (owner, owner_path, &mut line) {
+        // The observer carries a non-UTF-8 owner path via the historical ASCII surrogate escapes.
+        fields.set(
+            "owner_path",
+            PyValue::Str(CallerText::from_surrogateescape(bytes)),
+        );
+    }
+    let text = line.dumps_ascii().map_err(|e| e.to_string())?;
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)

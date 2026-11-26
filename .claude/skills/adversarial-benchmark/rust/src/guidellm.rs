@@ -1,7 +1,8 @@
 //! The GuideLLM report parser: a Rust port of `.claude/skills/adversarial-benchmark/scripts/parse_guidellm.py`.
 //!
-//! [`build`] turns a loaded `benchmarks.json` ([`PyValue`]) into the measurement object the verdict rule consumes
+//! [`build`] turns a loaded `benchmarks.json` into the measurement object the verdict rule consumes
 //! (the same keys as `parse_bench`, plus the tool fingerprint, the error split and the declared limits).
+//! The CLI borrows ordered native JSON when the decoded values can be represented there.
 //! [`classify_errors`] separates the tool's own stream-parser rejections from server failures, and
 //! [`inherit_accept_len`] takes the speculative-decoding axis from a `vllm bench serve` document.
 //!
@@ -11,9 +12,11 @@
 //! (`AttributeError` for `.get` on a non-mapping, `TypeError` for `len` of a number, and so on), and the command
 //! line decides which of those are `ValueError`s (exit 2) and which end the program (exit 1).
 
+use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::pynumber::{float_from_int, format_fixed, round_to_two_places};
 use crate::pystr::{lit, PyStr};
 use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
@@ -57,74 +60,136 @@ fn attribute_error_get(value: &PyValue) -> Failure {
     )
 }
 
+fn report_object(value: JsonField<'_>) -> bool {
+    matches!(
+        value,
+        JsonField::Native(Value::Object(_)) | JsonField::Wire(PyValue::Dict(_))
+    )
+}
+
+fn report_member<'a>(value: JsonField<'a>, key: &str) -> Option<JsonField<'a>> {
+    if report_object(value) {
+        value.get(key)
+    } else {
+        None
+    }
+}
+
+enum ReportList<'a> {
+    Native(&'a [Value]),
+    Wire(&'a [PyValue]),
+}
+
+impl<'a> ReportList<'a> {
+    fn of(value: JsonField<'a>) -> Option<Self> {
+        match value {
+            JsonField::Native(Value::Array(items)) => Some(Self::Native(items)),
+            JsonField::Wire(PyValue::List(items)) => Some(Self::Wire(items)),
+            _ => None,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Native(items) => items.len(),
+            Self::Wire(items) => items.len(),
+        }
+    }
+
+    fn get(&self, position: usize) -> Option<JsonField<'a>> {
+        match self {
+            Self::Native(items) => items.get(position).map(JsonField::Native),
+            Self::Wire(items) => items.get(position).map(JsonField::Wire),
+        }
+    }
+}
+
 /// `parent.get(key)` where `None` stands for the `{}` of an `x or {}` that was falsy. A real value that is not a
 /// mapping has no `get`.
-fn dict_get<'a>(parent: Option<&'a PyValue>, key: &str) -> Outcome<Option<&'a PyValue>> {
+fn dict_get<'a>(parent: Option<JsonField<'a>>, key: &str) -> Outcome<Option<JsonField<'a>>> {
     match parent {
         None => Ok(None),
-        Some(PyValue::Dict(map)) => Ok(map.get(key)),
-        Some(other) => Err(attribute_error_get(other)),
+        Some(object) if report_object(object) => Ok(object.get(key)),
+        Some(other) => Err(Failure::new(
+            "AttributeError",
+            &format!("'{}' object has no attribute 'get'", other.type_name()),
+        )),
     }
 }
 
 /// `parent.get(key) or {}`: the value when it is truthy, otherwise the empty mapping (`None`).
-fn dict_get_or_empty<'a>(parent: Option<&'a PyValue>, key: &str) -> Outcome<Option<&'a PyValue>> {
-    Ok(dict_get(parent, key)?.filter(|value| value.is_truthy()))
+fn dict_get_or_empty<'a>(
+    parent: Option<JsonField<'a>>,
+    key: &str,
+) -> Outcome<Option<JsonField<'a>>> {
+    Ok(dict_get(parent, key)?.filter(|value| value.truthy()))
 }
 
-fn truthy(value: Option<&PyValue>) -> bool {
-    value.is_some_and(PyValue::is_truthy)
+fn truthy(value: Option<JsonField<'_>>) -> bool {
+    value.is_some_and(JsonField::truthy)
 }
 
-fn optional_float(number: Option<f64>) -> PyValue {
-    number.map_or(PyValue::None, PyValue::Float)
+fn null_record() -> JsonRecord {
+    JsonRecord::Native(Value::Null)
+}
+
+fn optional_float(number: Option<f64>) -> JsonRecord {
+    number.map_or_else(null_record, JsonRecord::from_float)
 }
 
 /// `float(value)` for a value that is an `int` or `float` (never a `bool`): `None` for anything else.
-fn real_number(value: Option<&PyValue>) -> Outcome<Option<f64>> {
+fn real_number(value: Option<JsonField<'_>>) -> Outcome<Option<f64>> {
     match value {
-        Some(PyValue::Int(number)) => Ok(Some(float_from_int(number)?)),
-        Some(PyValue::Float(number)) => Ok(Some(*number)),
-        _ => Ok(None),
+        Some(JsonField::Native(Value::Number(number))) if number.is_f64() => Ok(number.as_f64()),
+        Some(JsonField::Wire(PyValue::Float(number))) => Ok(Some(*number)),
+        other => other
+            .and_then(report_integer)
+            .as_ref()
+            .map(float_from_int)
+            .transpose()
+            .map_err(Into::into),
+    }
+}
+
+fn report_integer(value: JsonField<'_>) -> Option<BigInt> {
+    match value {
+        JsonField::Native(Value::Number(number)) => number
+            .as_i64()
+            .map(BigInt::from)
+            .or_else(|| number.as_u64().map(BigInt::from)),
+        JsonField::Wire(PyValue::Int(number)) => Some(number.clone()),
+        _ => None,
     }
 }
 
 // ── metric readers ──────────────────────────────────────────────────────────────
 
 /// `_stat`: `metrics[path]["successful"][field]` as a float, `None` when absent or not a number.
-fn stat(metrics: &PyDict, path: &str, field: &str) -> Outcome<Option<f64>> {
-    let Some(PyValue::Dict(node)) = metrics.get(path) else {
-        return Ok(None);
-    };
-    let Some(PyValue::Dict(bucket)) = node.get(STAT_SET) else {
-        return Ok(None);
-    };
-    real_number(bucket.get(field))
+fn stat(metrics: JsonField<'_>, path: &str, field: &str) -> Outcome<Option<f64>> {
+    real_number(
+        metrics
+            .get(path)
+            .and_then(|node| report_member(node, STAT_SET))
+            .and_then(|bucket| report_member(bucket, field)),
+    )
 }
 
 /// `_pct`: `metrics[path]["successful"]["percentiles"]["p99"]` as a float, `None` when absent or not a number.
 pub(crate) fn p99(metrics: &PyDict, path: &str) -> Outcome<Option<f64>> {
-    let Some(PyValue::Dict(node)) = metrics.get(path) else {
-        return Ok(None);
-    };
-    let Some(PyValue::Dict(bucket)) = node.get(STAT_SET) else {
-        return Ok(None);
-    };
-    let Some(PyValue::Dict(percentiles)) = bucket.get("percentiles") else {
-        return Ok(None);
-    };
-    real_number(percentiles.get("p99"))
+    p99_at(metrics.get(path).map(JsonField::Wire))
+}
+
+fn p99_at(node: Option<JsonField<'_>>) -> Outcome<Option<f64>> {
+    real_number(
+        node.and_then(|node| report_member(node, STAT_SET))
+            .and_then(|bucket| report_member(bucket, "percentiles"))
+            .and_then(|percentiles| report_member(percentiles, "p99")),
+    )
 }
 
 /// `_count`: `metrics["request_totals"][key]` when it is an `int` (not a `bool`).
-fn count(metrics: &PyDict, key: &str) -> Option<BigInt> {
-    let Some(PyValue::Dict(totals)) = metrics.get("request_totals") else {
-        return None;
-    };
-    match totals.get(key) {
-        Some(PyValue::Int(number)) => Some(number.clone()),
-        _ => None,
-    }
+fn count(metrics: JsonField<'_>, key: &str) -> Option<BigInt> {
+    report_integer(report_member(metrics.get("request_totals")?, key)?)
 }
 
 /// `_inv`: `round(1000.0 / ms, 2)` for a positive time per token.
@@ -165,16 +230,20 @@ impl Liveness {
             _ => Liveness::Unobserved,
         }
     }
+
+    fn boundary_exemption(self) -> PyStr {
+        match self {
+            Self::Dead => lit!("disabled(server dead at bench end)"),
+            Self::Alive => lit!("enabled(server alive)"),
+            Self::Unobserved => lit!("enabled(liveness unobserved)"),
+        }
+    }
 }
 
 impl ErrorSplit {
     /// The `boundary_exemption` label: whether the tool-boundary exemption was allowed to apply.
     pub fn boundary_exemption(&self) -> PyStr {
-        match Liveness::of(&self.server_alive_at_bench_end) {
-            Liveness::Dead => lit!("disabled(server dead at bench end)"),
-            Liveness::Alive => lit!("enabled(server alive)"),
-            Liveness::Unobserved => lit!("enabled(liveness unobserved)"),
-        }
+        Liveness::of(&self.server_alive_at_bench_end).boundary_exemption()
     }
 
     pub fn to_value(&self) -> PyValue {
@@ -226,26 +295,29 @@ fn list_position(index: &PyValue, length: usize) -> Option<usize> {
 /// `run["benchmarks"][index]["requests"]["errored"]`, `None` where the original's `except (KeyError, IndexError,
 /// TypeError)` would answer `None`. `index` is the caller's value as it is: a list needs an integer, a mapping
 /// needs a (string) key.
-fn errored_records<'a>(run: &'a PyValue, index: &PyValue) -> Option<&'a PyValue> {
-    let PyValue::Dict(top) = run else { return None };
-    let selected = match top.get("benchmarks")? {
-        PyValue::List(runs) => &runs[list_position(index, runs.len())?],
-        PyValue::Dict(map) => {
-            let PyValue::Str(key) = index else {
-                return None;
-            };
-            &map.iter().find(|(name, _)| name == key)?.1
+fn errored_records<'a>(run: JsonField<'a>, index: &PyValue) -> Option<JsonField<'a>> {
+    let benchmarks = report_member(run, "benchmarks")?;
+    let selected = if let Some(runs) = ReportList::of(benchmarks) {
+        runs.get(list_position(index, runs.len())?)?
+    } else {
+        match benchmarks {
+            JsonField::Native(Value::Object(map)) => {
+                let PyValue::Str(key) = index else {
+                    return None;
+                };
+                JsonField::Native(map.get(&key.to_utf8()?)?)
+            }
+            JsonField::Wire(PyValue::Dict(map)) => {
+                let PyValue::Str(key) = index else {
+                    return None;
+                };
+                JsonField::Wire(&map.iter().find(|(name, _)| name == key)?.1)
+            }
+            // A string indexes to a string that cannot be subscripted again.
+            _ => return None,
         }
-        // A string indexes to a string that cannot be subscripted again.
-        _ => return None,
     };
-    let PyValue::Dict(run) = selected else {
-        return None;
-    };
-    let PyValue::Dict(requests) = run.get("requests")? else {
-        return None;
-    };
-    requests.get("errored")
+    report_member(report_member(selected, "requests")?, "errored")
 }
 
 /// Python `str.lower()` for the purpose of matching ASCII patterns: the characters whose lower-case form holds
@@ -280,25 +352,42 @@ pub fn classify_errors(
     benchmark_index: &PyValue,
     server_alive_at_bench_end: &PyValue,
 ) -> Outcome<Option<ErrorSplit>> {
+    let liveness = Liveness::of(server_alive_at_bench_end);
+    Ok(
+        split_errors(JsonField::Wire(run), benchmark_index, liveness)?.map(|split| ErrorSplit {
+            tool_boundary: split.tool_boundary,
+            server: split.server,
+            unclassified_samples: split.samples,
+            server_alive_at_bench_end: server_alive_at_bench_end.clone(),
+        }),
+    )
+}
+
+#[derive(Default)]
+struct ErrorCounts {
+    tool_boundary: usize,
+    server: usize,
+    samples: Vec<PyStr>,
+}
+
+fn split_errors(
+    run: JsonField<'_>,
+    benchmark_index: &PyValue,
+    liveness: Liveness,
+) -> Outcome<Option<ErrorCounts>> {
     let Some(errored) = errored_records(run, benchmark_index) else {
         return Ok(None);
     };
-    let exemption_allowed = Liveness::of(server_alive_at_bench_end) != Liveness::Dead;
-    let mut tool_boundary = 0;
-    let mut server = 0;
-    let mut samples = Vec::new();
-    let PyValue::List(records) = errored else {
-        return Ok(Some(ErrorSplit {
-            tool_boundary,
-            server,
-            unclassified_samples: samples,
-            server_alive_at_bench_end: server_alive_at_bench_end.clone(),
-        }));
+    let exemption_allowed = liveness != Liveness::Dead;
+    let mut counts = ErrorCounts::default();
+    let Some(records) = ReportList::of(errored) else {
+        return Ok(Some(counts));
     };
-    for record in records {
+    for position in 0..records.len() {
+        let record = records.get(position).expect("within errored records");
         let info = dict_get_or_empty(Some(record), "info")?;
         let message = match dict_get(info, "error")? {
-            Some(value) if value.is_truthy() => value.display_text(),
+            Some(value) if value.truthy() => value.display_text(),
             _ => PyStr::default(),
         };
         let produced = if truthy(dict_get(Some(record), "output_tokens")?) {
@@ -312,22 +401,17 @@ pub fn classify_errors(
             .iter()
             .any(|pattern| contains_pattern(&lowered, pattern));
         if hit && produced && exemption_allowed {
-            tool_boundary += 1;
+            counts.tool_boundary += 1;
         } else {
-            server += 1;
-            if !message.is_empty() && samples.len() < 3 {
-                samples.push(PyStr::from_code_points(
+            counts.server += 1;
+            if !message.is_empty() && counts.samples.len() < 3 {
+                counts.samples.push(PyStr::from_code_points(
                     message.code_points().iter().copied().take(200).collect(),
                 ));
             }
         }
     }
-    Ok(Some(ErrorSplit {
-        tool_boundary,
-        server,
-        unclassified_samples: samples,
-        server_alive_at_bench_end: server_alive_at_bench_end.clone(),
-    }))
+    Ok(Some(counts))
 }
 
 // ── speculative-decoding axis ───────────────────────────────────────────────────
@@ -446,28 +530,37 @@ fn spec_enabled(accept_len: &PyValue) -> Outcome<bool> {
 /// (for example a lite raw pointer document) is refused, because inheriting `None` from it silently was the root
 /// of every spec-declared sweep being recorded as missing.
 pub fn inherit_accept_len(src: &PyValue, path: &PyValue) -> Outcome<SpecAxis> {
+    inherit_result(JsonField::Wire(src), &path.display_text())
+}
+
+pub(crate) fn inherit_result(src: JsonField<'_>, path: &PyStr) -> Outcome<SpecAxis> {
     let with_path = |prefix: &str, suffix: &str| {
         let mut text = PyStr::new(prefix);
-        text.push_py(&path.display_text());
+        text.push_py(path);
         text.push_str(suffix);
         text
     };
-    let PyValue::Dict(document) = src else {
+    if !report_object(src) {
         return Err(Failure::with_message(
             "ValueError",
             with_path("--accept-len-src 는 JSON 객체여야 한다: ", ""),
         ));
-    };
-    let mut value = document.get("spec_decode_acceptance_length");
-    if matches!(value, None | Some(PyValue::None)) {
-        value = document.get("accept_len");
     }
-    let absent = matches!(value, None | Some(PyValue::None));
-    if absent && !document.contains_key("completed") {
-        let hint = match document.get("bench_warm_json") {
+    let present = |field| {
+        !matches!(
+            field,
+            JsonField::Native(Value::Null) | JsonField::Wire(PyValue::None)
+        )
+    };
+    let value = src
+        .get("spec_decode_acceptance_length")
+        .filter(|field| present(*field))
+        .or_else(|| src.get("accept_len").filter(|field| present(*field)));
+    if value.is_none() && src.get("completed").is_none() {
+        let hint = match src.get("bench_warm_json") {
             Some(pointer) => format!(
                 " — lite raw 포인터 문서로 보인다(bench_warm_json={}). 가리키는 warm JSON 을 넘겨라",
-                pointer.repr()
+                pointer.to_wire().repr()
             ),
             None => String::new(),
         };
@@ -479,16 +572,15 @@ pub fn inherit_accept_len(src: &PyValue, path: &PyValue) -> Outcome<SpecAxis> {
             ),
         ));
     }
-    let accept_len = match value {
-        None | Some(PyValue::None) => PyValue::None,
-        Some(PyValue::Int(number)) => PyValue::Float(float_from_int(number)?),
-        Some(PyValue::Float(number)) => PyValue::Float(*number),
-        Some(other) => {
+    let accept_len = match (value, real_number(value)?) {
+        (None, _) => PyValue::None,
+        (_, Some(number)) => PyValue::Float(number),
+        (Some(other), None) => {
             return Err(Failure::new(
                 "ValueError",
                 &format!(
                     "--accept-len-src 의 수용길이가 수가 아니다: {}",
-                    other.repr()
+                    other.to_wire().repr()
                 ),
             ))
         }
@@ -584,17 +676,20 @@ fn select_run(index: &PyValue, length: usize) -> Outcome<BigInt> {
 /// `streams[...]`: the declared concurrency of the selected run, where `streams` is whatever the document holds
 /// (truthy). A list yields its element, a string its character, a mapping fails with `KeyError`.
 fn declared_concurrency(
-    streams: Option<&PyValue>,
+    streams: Option<JsonField<'_>>,
     index: &BigInt,
     index_repr: &str,
-) -> Outcome<Option<PyValue>> {
+) -> Outcome<Option<JsonRecord>> {
     let Some(streams) = streams else {
         return Ok(None);
     };
     let length = match streams {
-        PyValue::List(items) => items.len(),
-        PyValue::Str(text) => text.len(),
-        PyValue::Dict(map) => map.len(),
+        JsonField::Native(Value::Array(items)) => items.len(),
+        JsonField::Native(Value::String(text)) => text.chars().count(),
+        JsonField::Native(Value::Object(map)) => map.len(),
+        JsonField::Wire(PyValue::List(items)) => items.len(),
+        JsonField::Wire(PyValue::Str(text)) => text.len(),
+        JsonField::Wire(PyValue::Dict(map)) => map.len(),
         other => {
             return Err(Failure::new(
                 "TypeError",
@@ -603,22 +698,34 @@ fn declared_concurrency(
         }
     };
     let (position, position_repr) = if *index < BigInt::from(length) {
-        (index.clone(), index_repr.to_string())
+        (
+            index.to_usize().expect("index below stream length"),
+            index_repr,
+        )
     } else {
-        (BigInt::zero(), "0".to_string())
+        (0, "0")
     };
+    if let Some(items) = ReportList::of(streams) {
+        return Ok(items
+            .get(position)
+            .filter(|item| {
+                !matches!(
+                    item,
+                    JsonField::Native(Value::Null) | JsonField::Wire(PyValue::None)
+                )
+            })
+            .map(JsonField::to_record));
+    }
     match streams {
-        PyValue::List(items) => Ok(items
-            .get(position.to_usize().unwrap_or(usize::MAX))
-            .cloned()),
-        PyValue::Str(text) => {
-            let at = position.to_usize().unwrap_or(usize::MAX);
-            Ok(text
-                .code_points()
-                .get(at)
-                .map(|&point| PyValue::Str(PyStr::from_code_points(vec![point]))))
-        }
-        _ => Err(Failure::new("KeyError", &position_repr)),
+        JsonField::Native(Value::String(text)) => Ok(text
+            .chars()
+            .nth(position)
+            .map(|ch| JsonRecord::Native(Value::String(ch.to_string())))),
+        JsonField::Wire(PyValue::Str(text)) => Ok(text
+            .code_points()
+            .get(position)
+            .map(|&point| JsonRecord::from_text(PyStr::from_code_points(vec![point])))),
+        _ => Err(Failure::new("KeyError", position_repr)),
     }
 }
 
@@ -629,14 +736,18 @@ fn quotient(numerator: &BigInt, denominator: &BigInt) -> Outcome<f64> {
 
 /// `build`: a GuideLLM report document to the measurement object, in the program's key order.
 pub fn build(doc: &PyValue, request: &BuildRequest) -> Outcome<PyValue> {
-    let PyValue::Dict(document) = doc else {
+    build_record(JsonField::Wire(doc), request).map(JsonRecord::into_wire)
+}
+
+pub(crate) fn build_record(doc: JsonField<'_>, request: &BuildRequest) -> Outcome<JsonRecord> {
+    if !report_object(doc) {
         return Err(Failure::new(
             "ValueError",
             "benchmarks.json 은 JSON 객체여야 한다",
         ));
-    };
-    let runs = match document.get("benchmarks") {
-        Some(PyValue::List(runs)) if !runs.is_empty() => runs,
+    }
+    let runs = match doc.get("benchmarks").and_then(ReportList::of) {
+        Some(runs) if runs.len() != 0 => runs,
         _ => {
             return Err(Failure::new(
                 "ValueError",
@@ -645,12 +756,11 @@ pub fn build(doc: &PyValue, request: &BuildRequest) -> Outcome<PyValue> {
         }
     };
     let index = select_run(&request.benchmark_index, runs.len())?;
-    let index = &index;
-    let run = &runs[index.to_usize().expect("index is within the run list")];
-    let PyValue::Dict(run_map) = run else {
-        return Err(attribute_error_get(run));
-    };
-    let Some(PyValue::Dict(metrics)) = run_map.get("metrics") else {
+    let run = runs
+        .get(index.to_usize().expect("index is within the run list"))
+        .expect("checked index");
+    let Some(metrics) = dict_get(Some(run), "metrics")?.filter(|value| report_object(*value))
+    else {
         return Err(Failure::new(
             "ValueError",
             &format!("benchmarks[{index}].metrics 가 없다"),
@@ -659,7 +769,7 @@ pub fn build(doc: &PyValue, request: &BuildRequest) -> Outcome<PyValue> {
 
     let tpot_median = stat(metrics, "time_per_output_token_ms", "median")?;
     let tpot_mean = stat(metrics, "time_per_output_token_ms", "mean")?;
-    let request_latency_p99_s = p99(metrics, "request_latency")?;
+    let request_latency_p99_s = p99_at(metrics.get("request_latency"))?;
     let decode_tps = inverse_rate(tpot_median);
 
     let successful = count(metrics, "successful");
@@ -675,12 +785,11 @@ pub fn build(doc: &PyValue, request: &BuildRequest) -> Outcome<PyValue> {
     let config = dict_get_or_empty(Some(run), "config")?;
     let profile = dict_get_or_empty(config, "profile")?;
     let streams = dict_get_or_empty(profile, "streams")?;
-    let mut max_concurrency =
-        declared_concurrency(streams, index, &request.benchmark_index.repr())?
-            .unwrap_or(PyValue::None);
-    if matches!(max_concurrency, PyValue::None) {
-        max_concurrency = optional_float(stat(metrics, "request_concurrency", "median")?);
-    }
+    let max_concurrency =
+        match declared_concurrency(streams, &index, &request.benchmark_index.repr())? {
+            Some(value) => value,
+            None => optional_float(stat(metrics, "request_concurrency", "median")?),
+        };
 
     // `if engine_max and decode_tps:` - the engine figure is whatever the caller gave (a number, a bool, or a
     // value that only fails when it is divided).
@@ -700,16 +809,19 @@ pub fn build(doc: &PyValue, request: &BuildRequest) -> Outcome<PyValue> {
                     ))
                 }
             };
-            let mut map = PyDict::with_capacity(3);
-            map.insert(lit!("engine_max"), request.engine_max.clone());
-            map.insert(lit!("client_decode_tps"), PyValue::Float(client));
-            map.insert(
-                lit!("ratio"),
-                PyValue::Float(round_to_two_places(engine / client)),
+            let mut map = JsonRecord::object();
+            map.set_record(
+                "engine_max",
+                JsonField::Wire(&request.engine_max).to_record(),
             );
-            PyValue::Dict(map)
+            map.set_record("client_decode_tps", JsonRecord::from_float(client));
+            map.set_record(
+                "ratio",
+                JsonRecord::from_float(round_to_two_places(engine / client)),
+            );
+            map
         }
-        _ => PyValue::None,
+        _ => null_record(),
     };
 
     let total_is_nonzero = total.as_ref().filter(|total| !total.is_zero());
@@ -718,11 +830,8 @@ pub fn build(doc: &PyValue, request: &BuildRequest) -> Outcome<PyValue> {
         _ => 0.0,
     };
     // A tool-boundary rejection is not a server fault: split them, but swallow neither.
-    let split = classify_errors(
-        doc,
-        &request.benchmark_index,
-        &request.server_alive_at_bench_end,
-    )?;
+    let liveness = Liveness::of(&request.server_alive_at_bench_end);
+    let split = split_errors(doc, &request.benchmark_index, liveness)?;
     let (server_failed, error_split_source) = match &split {
         None => (
             failed.clone(),
@@ -745,145 +854,153 @@ pub fn build(doc: &PyValue, request: &BuildRequest) -> Outcome<PyValue> {
 
     // `spec = spec or {}` and its `.get`s come after the error split and before anything of the output.
     let spec = SpecAxis::from_argument(&request.spec)?;
-    let tool_version = match document.get("metadata") {
-        Some(PyValue::Dict(metadata)) => metadata.get("guidellm_version").cloned(),
-        _ => None,
-    }
-    .unwrap_or(PyValue::None);
-    let version_known = tool_version.is_truthy();
+    let tool_version = doc
+        .get("metadata")
+        .and_then(|metadata| report_member(metadata, "guidellm_version"));
+    let version_known = truthy(tool_version);
+    let tool_version = tool_version.map_or_else(null_record, JsonField::to_record);
 
-    let int_or_none = |number: &Option<BigInt>| number.clone().map_or(PyValue::None, PyValue::Int);
-    let (tool_boundary_errors, server_errors, unclassified_samples) = match &split {
-        None => (PyValue::None, PyValue::None, PyValue::None),
-        Some(split) => (
-            PyValue::int(split.tool_boundary),
-            PyValue::int(split.server),
-            PyValue::List(
-                split
-                    .unclassified_samples
-                    .iter()
-                    .cloned()
-                    .map(PyValue::Str)
-                    .collect(),
+    let int_or_none =
+        |number: Option<BigInt>| number.map_or_else(null_record, JsonRecord::from_integer);
+    let (tool_boundary_errors, server_errors, unclassified_samples, server_alive, exemption) =
+        match split {
+            None => (
+                null_record(),
+                null_record(),
+                null_record(),
+                null_record(),
+                lit!("n/a(분류 불가)"),
             ),
-        ),
-    };
-    let (server_alive, exemption) = match &split {
-        None => (PyValue::None, lit!("n/a(분류 불가)")),
-        Some(split) => (
-            split.server_alive_at_bench_end.clone(),
-            split.boundary_exemption(),
-        ),
-    };
+            Some(split) => (
+                JsonRecord::Native(split.tool_boundary.into()),
+                JsonRecord::Native(split.server.into()),
+                JsonRecord::array(
+                    split
+                        .samples
+                        .into_iter()
+                        .map(JsonRecord::from_text)
+                        .collect(),
+                ),
+                JsonField::Wire(&request.server_alive_at_bench_end).to_record(),
+                liveness.boundary_exemption(),
+            ),
+        };
 
-    Ok(PyValue::Dict(PyDict::from_distinct_entries([
-        (lit!("decode_tps"), optional_float(decode_tps)),
+    let mut record = JsonRecord::object();
+    for (key, value) in [
+        ("decode_tps", optional_float(decode_tps)),
+        ("decode_tps_mean", optional_float(inverse_rate(tpot_mean))),
         (
-            lit!("decode_tps_mean"),
-            optional_float(inverse_rate(tpot_mean)),
-        ),
-        (
-            lit!("output_throughput"),
+            "output_throughput",
             optional_float(stat(metrics, "output_tokens_per_second", "mean")?),
         ),
         (
-            lit!("total_token_throughput"),
+            "total_token_throughput",
             optional_float(stat(metrics, "tokens_per_second", "mean")?),
         ),
         (
-            lit!("ttft_ms_median"),
+            "ttft_ms_median",
             optional_float(stat(metrics, "time_to_first_token_ms", "median")?),
         ),
         (
-            lit!("ttft_ms_mean"),
+            "ttft_ms_mean",
             optional_float(stat(metrics, "time_to_first_token_ms", "mean")?),
         ),
         (
-            lit!("itl_ms_median"),
+            "itl_ms_median",
             optional_float(stat(metrics, "inter_token_latency_ms", "median")?),
         ),
-        (lit!("tpot_ms_median"), optional_float(tpot_median)),
+        ("tpot_ms_median", optional_float(tpot_median)),
         (
-            lit!("ttft_ms_p99"),
-            optional_float(p99(metrics, "time_to_first_token_ms")?),
+            "ttft_ms_p99",
+            optional_float(p99_at(metrics.get("time_to_first_token_ms"))?),
         ),
         (
-            lit!("ttft_ms_std"),
+            "ttft_ms_std",
             optional_float(stat(metrics, "time_to_first_token_ms", "std_dev")?),
         ),
         (
-            lit!("itl_ms_p99"),
-            optional_float(p99(metrics, "inter_token_latency_ms")?),
+            "itl_ms_p99",
+            optional_float(p99_at(metrics.get("inter_token_latency_ms"))?),
         ),
         (
-            lit!("itl_ms_std"),
+            "itl_ms_std",
             optional_float(stat(metrics, "inter_token_latency_ms", "std_dev")?),
         ),
         (
-            lit!("tpot_ms_p99"),
-            optional_float(p99(metrics, "time_per_output_token_ms")?),
+            "tpot_ms_p99",
+            optional_float(p99_at(metrics.get("time_per_output_token_ms"))?),
         ),
         (
-            lit!("tpot_ms_std"),
+            "tpot_ms_std",
             optional_float(stat(metrics, "time_per_output_token_ms", "std_dev")?),
         ),
         // GuideLLM reports request latency in seconds; the output contract is milliseconds.
         (
-            lit!("request_latency_ms_p99"),
+            "request_latency_ms_p99",
             optional_float(request_latency_p99_s.map(|seconds| seconds * 1000.0)),
         ),
-        (lit!("accept_len"), spec.accept_len.clone()),
+        ("accept_len", JsonRecord::from_wire(spec.accept_len.clone())),
         (
-            lit!("spec_on"),
-            PyValue::Bool(spec_enabled(&spec.accept_len)?),
+            "spec_on",
+            JsonRecord::Native(spec_enabled(&spec.accept_len)?.into()),
         ),
-        (lit!("completed"), int_or_none(&successful)),
-        (lit!("failed"), int_or_none(&failed)),
-        (lit!("max_concurrency"), max_concurrency),
-        (lit!("num_prompts"), int_or_none(&total)),
+        ("completed", int_or_none(successful.clone())),
+        ("failed", int_or_none(failed)),
+        ("max_concurrency", max_concurrency),
+        ("num_prompts", int_or_none(total)),
         (
-            lit!("engine_gen_throughput_max"),
-            request.engine_max.clone(),
+            "engine_gen_throughput_max",
+            JsonField::Wire(&request.engine_max).to_record(),
         ),
-        (lit!("client_engine_agreement"), agreement),
-        (lit!("error_rate"), PyValue::Float(error_rate)),
-        (lit!("server_error_rate"), PyValue::Float(server_error_rate)),
-        (lit!("tool_boundary_errors"), tool_boundary_errors),
-        (lit!("server_errors"), server_errors),
-        (lit!("unclassified_error_samples"), unclassified_samples),
-        (lit!("error_split_source"), PyValue::Str(error_split_source)),
-        (lit!("server_alive_at_bench_end"), server_alive),
-        (lit!("boundary_exemption"), PyValue::Str(exemption)),
+        ("client_engine_agreement", agreement),
+        ("error_rate", JsonRecord::from_float(error_rate)),
         (
-            lit!("max_error_rate_declared"),
-            request.max_error_rate.clone(),
+            "server_error_rate",
+            JsonRecord::from_float(server_error_rate),
+        ),
+        ("tool_boundary_errors", tool_boundary_errors),
+        ("server_errors", server_errors),
+        ("unclassified_error_samples", unclassified_samples),
+        (
+            "error_split_source",
+            JsonRecord::from_text(error_split_source),
+        ),
+        ("server_alive_at_bench_end", server_alive),
+        ("boundary_exemption", JsonRecord::from_text(exemption)),
+        (
+            "max_error_rate_declared",
+            JsonField::Wire(&request.max_error_rate).to_record(),
         ),
         // `bool(successful and decode_tps is not None and server_error_rate <= max_error_rate)`: the ceiling is
         // compared only when the first two hold, so a ceiling that does not order fails only then.
         (
-            lit!("measurement_ok"),
-            PyValue::Bool(match &successful {
+            "measurement_ok",
+            JsonRecord::Native(Value::Bool(match &successful {
                 Some(successful) if !successful.is_zero() && decode_tps.is_some() => {
                     rate_within(server_error_rate, &request.max_error_rate)?
                 }
                 _ => false,
-            }),
+            })),
         ),
-        (lit!("bench_tool"), PyValue::Str(lit!("guidellm"))),
-        (lit!("bench_tool_version"), tool_version),
+        ("bench_tool", JsonRecord::Native(BENCH_TOOL.into())),
+        ("bench_tool_version", tool_version),
         (
-            lit!("bench_tool_version_source"),
-            PyValue::Str(if version_known {
-                lit!("measured(benchmarks.json metadata.guidellm_version)")
+            "bench_tool_version_source",
+            JsonRecord::Native(Value::from(if version_known {
+                "measured(benchmarks.json metadata.guidellm_version)"
             } else {
-                lit!("unavailable")
-            }),
+                "unavailable"
+            })),
         ),
-        (lit!("spec_axis_source"), spec.source.clone()),
-        (lit!("stat_set"), PyValue::Str(lit!("successful"))),
-        (lit!("errored"), int_or_none(&errored)),
-        (lit!("incomplete"), int_or_none(&incomplete)),
-    ])))
+        ("spec_axis_source", JsonRecord::from_wire(spec.source)),
+        ("stat_set", JsonRecord::Native(STAT_SET.into())),
+        ("errored", int_or_none(errored)),
+        ("incomplete", int_or_none(incomplete)),
+    ] {
+        record.set_record(key, value);
+    }
+    Ok(record)
 }
 
 // ── prefix-cache observation ────────────────────────────────────────────────────
@@ -899,33 +1016,45 @@ pub struct PrefixCacheCarry {
 /// (in that list's order); anything else yields `None`. A hit rate of at least 0.5 only warns (never blocks).
 /// `isinstance(rate, (int, float))` includes `bool`, as in Python.
 pub fn carry_prefix_cache(observation: &PyValue) -> Outcome<PrefixCacheCarry> {
-    let PyValue::Dict(source) = observation else {
-        return Ok(PrefixCacheCarry {
-            record: PyValue::None,
-            warning: None,
-        });
-    };
-    let mut record = PyDict::with_capacity(PREFIX_CACHE_KEYS.len());
+    let (record, warning) = prefix_cache_record(JsonField::Wire(observation))?;
+    Ok(PrefixCacheCarry {
+        record: record.into_wire(),
+        warning,
+    })
+}
+
+pub(crate) fn prefix_cache_record(
+    observation: JsonField<'_>,
+) -> Outcome<(JsonRecord, Option<PyStr>)> {
+    if !report_object(observation) {
+        return Ok((null_record(), None));
+    }
+    let mut record = JsonRecord::object();
     for key in PREFIX_CACHE_KEYS {
-        if let Some(value) = source.get(key) {
-            record.set(key, value.clone());
+        if let Some(value) = observation.get(key) {
+            record.set_record(key, value.to_record());
         }
     }
-    let rate = match record.get("hit_rate_run") {
-        Some(PyValue::Float(number)) if *number >= PREFIX_CACHE_WARN => Some(*number),
-        Some(PyValue::Int(number)) if *number >= BigInt::from(1) => Some(float_from_int(number)?),
-        Some(PyValue::Bool(true)) => Some(1.0),
-        _ => None,
+    let rate = match observation.get("hit_rate_run") {
+        Some(JsonField::Native(Value::Bool(true)) | JsonField::Wire(PyValue::Bool(true))) => {
+            Some(1.0)
+        }
+        Some(field) if field.type_name() == "float" => {
+            real_number(Some(field))?.filter(|rate| *rate >= PREFIX_CACHE_WARN)
+        }
+        field => field
+            .and_then(report_integer)
+            .filter(|number| *number >= BigInt::from(1))
+            .as_ref()
+            .map(float_from_int)
+            .transpose()?,
     };
     let warning = rate.map(|rate| {
         PyStr::new(&format!(
             "[parse_guidellm] WARN prefix cache 실행 적중률 {} — 같은 프롬프트 반복 또는 다른 트래픽 혼입 의심(requests_delta={}). TTFT 가 cache 도움을 받았을 수 있다.\n",
             format_fixed(rate, 2),
-            record.get("requests_delta").map_or_else(|| "None".to_string(), PyValue::repr),
+            observation.get("requests_delta").map_or_else(|| "None".to_string(), |value| value.to_wire().repr()),
         ))
     });
-    Ok(PrefixCacheCarry {
-        record: PyValue::Dict(record),
-        warning,
-    })
+    Ok((record, warning))
 }

@@ -18,7 +18,7 @@
 use crate::bench_preset::{
     campaign_pins, check_dataset_runtime, dataset_cross_problems, dataset_shape_problem,
     grep_yaml_int, load_bindings, load_preset, parse_cli_value, parse_knob_reasons, parse_pins,
-    preset_path, repo_root_from_environment, resolve, serving_caps, validate_preset,
+    preset_path, repo_root_from_environment, resolve_transport, serving_caps, validate_preset,
     ResolveArguments, SkillDir, BINDINGS_REL, CAP_INPUT_PLUS_OUTPUT, CAP_LE_MAX_NUM_SEQS, CAP_NONE,
     COLUMN_MAP_KEYS, DATASET_KINDS, DATASET_KNOBS, DATASET_SOURCES, DATASET_SYNTHETIC,
     DEFAULT_PRESET, DEFAULT_REASON, FULL_BENCH, GRADES, HUMAN_PIN_REASON, KNOB_KEYS, KNOB_SPECS,
@@ -328,7 +328,7 @@ pub fn evaluate_operation(
             );
             let dry_run = call.get_or("dry_run", PyValue::Bool(false));
             let repo_root = repo_root_of(arguments);
-            let resolution = resolve(
+            resolve_transport(
                 &ResolveArguments {
                     preset_doc: &preset_doc,
                     preset_name: &preset_name,
@@ -345,11 +345,14 @@ pub fn evaluate_operation(
                     dry_run: &dry_run,
                 },
                 &runtime.owner,
-            )?;
-            Ok(PyValue::Tuple(vec![
-                PyValue::Dict(resolution.values),
-                PyValue::Dict(resolution.block),
-            ]))
+                |resolution| {
+                    Ok(PyValue::Tuple(vec![
+                        PyValue::from(resolution.values),
+                        PyValue::from(resolution.block),
+                    ]))
+                },
+                |resolution| Ok(PyValue::Tuple(vec![resolution.values, resolution.block])),
+            )
         }
         "constants" => {
             CONSTANTS.bind(arguments)?;

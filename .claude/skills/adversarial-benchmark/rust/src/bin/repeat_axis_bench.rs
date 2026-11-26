@@ -19,7 +19,7 @@ use std::time::Instant;
 use sweep_stop::pyjson::loads;
 use sweep_stop::pyvalue::{PyDict, PyValue};
 use sweep_stop::repeat_axis::{
-    band_pct, parse_repeats, repetition_established, summarize, SummarizeRequest,
+    band_pct, parse_repeats, repetition_established, summarize_compat, SummarizeRequest,
 };
 
 /// One prepared case: the operation and its bound arguments.
@@ -61,14 +61,13 @@ fn call(prepared: &Prepared) -> Result<PyValue, sweep_stop::guidellm::Failure> {
             requested_source,
             kind,
             clamp_run,
-        } => Ok(summarize(&SummarizeRequest {
+        } => summarize_compat(&SummarizeRequest {
             levels,
             requested,
             requested_source,
             kind,
             clamp_run,
-        })?
-        .to_value()),
+        }),
         Prepared::RepetitionEstablished {
             summary,
             judgment_level,

@@ -168,7 +168,29 @@ pub fn run_captured_in(
     limit_text: &str,
     settings: &ChildSettings,
 ) -> Result<Captured, Failure> {
-    run_child(command, shown, Some((limit, limit_text)), settings)
+    run_captured_in_with_display(
+        command,
+        || PyValue::List(shown.to_vec()).repr(),
+        limit,
+        limit_text,
+        settings,
+    )
+}
+
+/// Formats the original command spelling only if the child reaches its deadline.
+pub(crate) fn run_captured_in_with_display(
+    command: &[OsString],
+    display_command: impl FnOnce() -> String,
+    limit: Duration,
+    limit_text: &str,
+    settings: &ChildSettings,
+) -> Result<Captured, Failure> {
+    run_child(
+        command,
+        display_command,
+        Some((limit, limit_text)),
+        settings,
+    )
 }
 
 /// `subprocess.run(command, capture_output=True)` with **no** time limit (`timeout=None`): the same single
@@ -180,13 +202,18 @@ pub fn run_captured_unbounded(
     shown: &[PyValue],
     settings: &ChildSettings,
 ) -> Result<Captured, Failure> {
-    run_child(command, shown, None, settings)
+    run_child(
+        command,
+        || PyValue::List(shown.to_vec()).repr(),
+        None,
+        settings,
+    )
 }
 
 /// The shared body: `limit` is the duration and the text of its `str()`, or `None` for no limit.
 fn run_child(
     command: &[OsString],
-    shown: &[PyValue],
+    display_command: impl FnOnce() -> String,
     limit: Option<(Duration, &str)>,
     settings: &ChildSettings,
 ) -> Result<Captured, Failure> {
@@ -238,7 +265,7 @@ fn run_child(
         Ok(None) => {
             kill(&mut child);
             let _ = child.wait();
-            let cause = PyValue::List(shown.to_vec()).repr();
+            let cause = display_command();
             let limit_text = limit.map_or("", |(_, text)| text);
             Err(Failure::new(
                 "TimeoutExpired",

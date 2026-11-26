@@ -136,7 +136,7 @@ pub fn evaluate_operation(operation: &str, arguments: &PyDict) -> Result<PyValue
             let call = ACCEPT_LEN.bind(arguments)?;
             Ok(
                 match accept_len_from_bench(&call.get("bench"), &call.get("leg"))? {
-                    Some(accept) => pair(accept.value, PyValue::Str(accept.source)),
+                    Some(accept) => pair(accept.value(), PyValue::Str(accept.source)),
                     None => pair(PyValue::None, PyValue::None),
                 },
             )

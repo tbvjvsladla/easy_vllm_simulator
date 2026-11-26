@@ -19,13 +19,15 @@ use crate::argv::{
     RENDER_MAX_REPORT, RENDER_REPORT, RENDER_SWEEP_MAP,
 };
 use crate::bench_naming::{
-    bench_filename, scan_bench_dir, NAMING_COLLISION_EXHAUSTED, NAMING_SOURCE_UNREADABLE,
+    bench_filename, filename_for_measurement, scan_bench_dir, NAMING_COLLISION_EXHAUSTED,
+    NAMING_SOURCE_UNREADABLE,
 };
-use crate::classify_cell::{bench_mode_kind, read_bench_mode_record};
+use crate::campaign_record::{CampaignField, CampaignRecord};
+use crate::classify_cell::{bench_mode_kind, read_bench_mode_record, read_bench_mode_record_for};
 use crate::cli::{on_large_stack, Streams};
 use crate::guidellm::Failure;
 use crate::json_stream::{dump_indented, open_for_writing, write_text_once, FileSink};
-use crate::lite_metrics::{build as build_lite_metrics, read_lite_verdict, LiteVerdict};
+use crate::lite_metrics::{build as build_lite_metrics, read_lite_verdict_record, LiteVerdict};
 use crate::ospath;
 use crate::pydyn::as_get_target;
 use crate::pyfs;
@@ -33,12 +35,14 @@ use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::render_max_report;
 use crate::render_report::{
-    build_lite_md, build_md, lite_identity, manifest_path_labels_value, Environment,
-    LITE_ONLY_ERROR_CLASS,
+    build_lite_md, build_md, resolve_lite_identity, LiteIdentity, LITE_ONLY_ERROR_CLASS,
 };
 use crate::render_sweep_map::{assert_no_ranking_at, build, render_markdown, RENDER_ERROR};
 use crate::report_cli::{finish, parse_or_finish, parser_error, Run};
-use crate::report_support::{display, load_json_or_exit, py, repo_root, Res};
+use crate::report_support::{
+    display, load_json_or_exit, manifest_path_labels, native_inputs, py, repo_root, ReportValue,
+    Res,
+};
 use crate::reporting_selftest::{run_naming_self_test, run_sweep_map_self_test};
 use std::process::{Command, Stdio};
 
@@ -162,74 +166,81 @@ fn render_report_body(matches: &Matches, run: &mut Run) -> Res<i32> {
         run.diagnostics.write(&message);
         return Ok(2);
     }
-    let meta_or_empty = {
-        let meta = as_get_target(&index)?
-            .get("meta")
-            .cloned()
-            .unwrap_or(PyValue::None);
-        if meta.is_truthy() {
-            meta
-        } else {
-            PyValue::Dict(PyDict::new())
-        }
+    let output = ReportOutput {
+        anchor: sweep_index,
+        out_dir: &out_dir,
+        to_stdout,
     };
-    let topology = as_get_target(&meta_or_empty)?
-        .get("topology")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    let topology_text = if topology.is_truthy() {
-        display(&topology)
+    match native_inputs([&index, &verdict, &roofline, bench_record, bench_status]) {
+        Some([index, verdict, roofline, record, status]) => {
+            publish_full_report(run, [&index, &verdict, &roofline, &record, &status], output)
+        }
+        None => publish_full_report(
+            run,
+            [&index, &verdict, &roofline, bench_record, bench_status],
+            output,
+        ),
+    }
+}
+
+struct ReportOutput<'a> {
+    anchor: &'a PyStr,
+    out_dir: &'a Option<PyStr>,
+    to_stdout: bool,
+}
+
+fn publish_full_report<V: ReportValue>(
+    run: &mut Run,
+    [index, verdict, roofline, record, status]: [&V; 5],
+    output: ReportOutput<'_>,
+) -> Res<i32> {
+    let meta = index.get_or_null("meta")?;
+    let meta = if meta.truthy() {
+        meta
+    } else {
+        V::empty_object()
+    };
+    let topology = meta.get_or_null("topology")?;
+    let topology_text = if topology.truthy() {
+        topology.display()
     } else {
         PyStr::default()
     };
-    let root = repo_root(&as_value(sweep_index))?;
+    let root = repo_root(&as_value(output.anchor))?;
     let manifest = ospath::join(
         &root,
         &[&py("output"), &topology_text, &py("manifest.yaml")],
     );
-    let labels = manifest_path_labels_value(&as_value(&manifest))?;
-    let markdown = build_md(
-        &index,
-        &verdict,
-        &roofline,
-        bench_record,
-        bench_status,
-        &labels,
+    let labels = V::array(
+        manifest_path_labels(&as_value(&manifest))?
+            .into_iter()
+            .map(|(prefix, label)| V::array(vec![V::from_text(prefix), V::from_text(label)]))
+            .collect(),
+    );
+    let markdown = build_md(index, verdict, roofline, record, status, &labels)?;
+    let meta = index
+        .checked_field("meta")?
+        .unwrap_or_else(|| V::empty_object());
+    let directory = output_directory(output.out_dir, output.anchor)?;
+    let generated = index.get_or_null("generated_utc")?;
+    let name = report_output_name(
+        &directory,
+        "bench_report",
+        "md",
+        meta,
+        generated,
+        output.to_stdout,
     )?;
-    let meta = as_get_target(&index)?
-        .get("meta")
-        .cloned()
-        .unwrap_or_else(|| PyValue::Dict(PyDict::new()));
-    let directory = output_directory(&out_dir, sweep_index)?;
-    let generated = as_get_target(&index)?
-        .get("generated_utc")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    let existing = if to_stdout {
-        PyValue::None
-    } else {
-        PyValue::Dict(scan_bench_dir(&as_value(&directory), &PyValue::None)?)
-    };
-    let name = bench_filename(
-        &PyValue::str("bench_report"),
-        &meta,
-        &generated,
-        &existing,
-        &PyValue::str("md"),
-    )?;
-    if to_stdout {
+    if output.to_stdout {
         run.write_plain(markdown);
         return Ok(0);
     }
     let path = write_document(&directory, &name, &markdown)?;
-    let verdict_name = as_get_target(&verdict)?
-        .get("verdict")
-        .cloned()
-        .unwrap_or(PyValue::None);
+    let verdict_name = verdict.get_or_null("verdict")?;
     let mut message = py("[render_report] 발행(항상): ");
     message.push_py(&path);
     message.push_str(" (verdict=");
-    message.push_py(&display(&verdict_name));
+    message.push_py(&verdict_name.display());
     message.push_str(")\n");
     run.diagnostics.write(&message);
     run.print(path);
@@ -252,6 +263,22 @@ fn is_utc_second_text(text: &PyStr) -> bool {
             19 => point == u32::from('Z'),
             _ => crate::pystr::is_decimal_digit(point),
         })
+}
+
+fn report_output_name<V: ReportValue>(
+    directory: &PyStr,
+    kind: &str,
+    extension: &str,
+    meta: &V,
+    measured: &V,
+    to_stdout: bool,
+) -> Res<PyStr> {
+    let existing = if to_stdout {
+        PyValue::None
+    } else {
+        PyValue::Dict(scan_bench_dir(&as_value(directory), &PyValue::None)?)
+    };
+    filename_for_measurement(kind, meta, measured, &existing, &py(extension))
 }
 
 fn render_lite_report(
@@ -278,9 +305,8 @@ fn render_lite_report(
         run.warn("[render_report] ERROR lite raw 에 measured_utc(UTC 초) 가 없다 — 측정시각을 날조하지 않는다\n");
         return Ok(2);
     }
-    let built = build_lite_metrics(&raw).and_then(|lite| {
-        lite_identity(&raw, &Environment::Process).map(|identity| (lite, identity))
-    });
+    let built = build_lite_metrics(&raw)
+        .and_then(|lite| resolve_lite_identity(&raw, None).map(|identity| (lite, identity)));
     let (lite, identity) = match built {
         Ok(pair) => pair,
         Err(failure) if failure.class == LITE_ONLY_ERROR_CLASS || failure.class == "SystemExit" => {
@@ -292,19 +318,37 @@ fn render_lite_report(
         }
         Err(failure) => return Err(failure),
     };
-    let markdown = build_lite_md(&raw, &lite.to_value(), &identity)?;
-    let directory = output_directory(out_dir, lite_raw)?;
-    let existing = if to_stdout {
-        PyValue::None
-    } else {
-        PyValue::Dict(scan_bench_dir(&as_value(&directory), &PyValue::None)?)
+    let lite = lite.to_value();
+    let output = ReportOutput {
+        anchor: lite_raw,
+        out_dir,
+        to_stdout,
     };
-    let name = match bench_filename(
-        &PyValue::str("bench_report"),
-        &identity,
-        &measured_utc,
-        &existing,
-        &PyValue::str("md"),
+    match (native_inputs([&raw, &lite]), identity) {
+        (Some([raw, lite]), LiteIdentity::Json(identity)) => {
+            publish_lite_report(run, &raw, &lite, &identity, output)
+        }
+        (_, identity) => publish_lite_report(run, &raw, &lite, &identity.into_legacy(), output),
+    }
+}
+
+fn publish_lite_report<V: ReportValue>(
+    run: &mut Run,
+    raw: &V,
+    lite: &V,
+    identity: &V,
+    output: ReportOutput<'_>,
+) -> Res<i32> {
+    let markdown = build_lite_md(raw, lite, identity)?;
+    let directory = output_directory(output.out_dir, output.anchor)?;
+    let measured = raw.get_or_null("measured_utc")?;
+    let name = match report_output_name(
+        &directory,
+        "bench_report",
+        "md",
+        identity,
+        measured,
+        output.to_stdout,
     ) {
         Ok(name) => name,
         Err(failure)
@@ -320,7 +364,7 @@ fn render_lite_report(
         }
         Err(failure) => return Err(failure),
     };
-    if to_stdout {
+    if output.to_stdout {
         run.write_plain(markdown);
         return Ok(0);
     }
@@ -404,25 +448,55 @@ fn sweep_map_body(matches: &Matches, run: &mut Run) -> Res<i32> {
         return Ok(2);
     };
     let json_path = option_text(matches, sweep_map_args::OUT_JSON);
-    let document = (|| {
-        let state = read_json_document(&state_path)?;
-        let stop = read_json_document(&stop_path)?;
-        build(&state, &stop)
+    let inputs = (|| {
+        Ok((
+            read_json_document(&state_path)?,
+            read_json_document(&stop_path)?,
+        ))
     })();
-    let document = match document {
-        Ok(document) => document,
-        Err(failure) if is_input_error(&failure) => {
-            let mut message = py("[render_sweep_map] ERROR ");
-            message.push_py(&failure.message);
-            message.push_str("\n");
-            run.diagnostics.write(&message);
-            return Ok(2);
-        }
-        Err(failure) => return Err(failure),
+    let (state, stop) = match inputs {
+        Ok(inputs) => inputs,
+        Err(failure) => return sweep_input_failure(run, failure),
     };
+    match native_inputs([&state, &stop]) {
+        Some([state, stop]) => build_sweep_map(&state, &stop, &md_path, json_path.as_ref(), run),
+        None => build_sweep_map(&state, &stop, &md_path, json_path.as_ref(), run),
+    }
+}
+
+fn sweep_input_failure(run: &mut Run, failure: Failure) -> Res<i32> {
+    if !is_input_error(&failure) {
+        return Err(failure);
+    }
+    let mut message = py("[render_sweep_map] ERROR ");
+    message.push_py(&failure.message);
+    message.push_str("\n");
+    run.diagnostics.write(&message);
+    Ok(2)
+}
+
+fn build_sweep_map<V: ReportValue>(
+    state: &V,
+    stop: &V,
+    md_path: &PyStr,
+    json_path: Option<&PyStr>,
+    run: &mut Run,
+) -> Res<i32> {
+    match build(state, stop) {
+        Ok(document) => write_sweep_map(&document, md_path, json_path, run),
+        Err(failure) => sweep_input_failure(run, failure),
+    }
+}
+
+fn write_sweep_map(
+    document: &impl ReportValue,
+    md_path: &PyStr,
+    json_path: Option<&PyStr>,
+    run: &mut Run,
+) -> Res<i32> {
     // From `main()`: module, `main` and `assert_no_ranking` are the first three interpreter frames. Only the ranking
     // refusal is a handled outcome (exit 3); a recursion failure ends the program like any uncaught exception.
-    match assert_no_ranking_at(&document, "$", 3) {
+    match assert_no_ranking_at(document, "$", 3) {
         Ok(()) => {}
         Err(failure) if failure.class == RENDER_ERROR => {
             let mut message = py("[render_sweep_map] ERROR ");
@@ -435,23 +509,23 @@ fn sweep_map_body(matches: &Matches, run: &mut Run) -> Res<i32> {
     }
     // `with open(out_md, "w") as handle: handle.write(render_markdown(doc))`: the file exists before the text is
     // rendered, and is closed before the JSON file is opened.
-    let mut markdown_file = open_for_writing(&md_path)?;
-    let markdown = render_markdown(&document)?;
+    let mut markdown_file = open_for_writing(md_path)?;
+    let markdown = render_markdown(document)?;
     write_text_once(&mut markdown_file, &markdown)?;
     drop(markdown_file);
-    if let Some(json_path) = &json_path {
+    if let Some(json_path) = json_path {
         // `json.dump(doc, handle, ensure_ascii=False, indent=2)`: chunk by chunk, the file closed (and what was
         // written kept) whether or not the dump failed. The outermost container is interpreter frame 5.
         let mut sink = FileSink::new(open_for_writing(json_path)?);
-        let dumped = dump_indented(&document, 2, 5, &mut sink);
+        let dumped = dump_indented(document.to_legacy().as_ref(), 2, 5, &mut sink);
         let closed = sink.close();
         // `with open(...)` closes while unwinding: a close (flush) failure replaces an earlier dump failure.
         closed?;
         dumped?;
     }
     let mut line = py("[render_sweep_map] MAP=");
-    line.push_py(&md_path);
-    if let Some(json_path) = &json_path {
+    line.push_py(md_path);
+    if let Some(json_path) = json_path {
         line.push_str(" JSON=");
         line.push_py(json_path);
     }
@@ -490,7 +564,7 @@ fn max_report_body(matches: &Matches, run: &mut Run) -> Res<i32> {
         &PyValue::str("max-index"),
         &mut run.diagnostics,
     )?;
-    let markdown = render_max_report::build_md(&index)?;
+    let markdown = render_max_report::build_md_compat(&index)?;
     let meta = as_get_target(&index)?
         .get("meta")
         .cloned()
@@ -606,85 +680,75 @@ fn publish_body(matches: &Matches, run: &mut Run) -> Res<i32> {
         &PyValue::str("verdict-json"),
         &mut run.diagnostics,
     )?;
-    if let Some(published) = publish_demoted_lite(run, &index, sweep_index, &options)? {
-        let _ = published;
+    match native_inputs([&index, &verdict]) {
+        Some([index, verdict]) => {
+            publish_full_certificate(run, &index, &verdict, sweep_index, &options)
+        }
+        None => publish_full_certificate(run, &index, &verdict, sweep_index, &options),
+    }
+}
+
+fn publish_full_certificate<V: ReportValue>(
+    run: &mut Run,
+    index: &V,
+    verdict: &V,
+    sweep_index: &PyStr,
+    options: &PublishOptions,
+) -> Res<i32> {
+    if publish_demoted_lite(run, index, sweep_index, options)?.is_some() {
         return Ok(0);
     }
-    let verdict_name = as_get_target(&verdict)?
-        .get("verdict")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    if !matches!(verdict_name.peel(), PyValue::Str(text) if text.equals("PASS")) {
+    let verdict_name = verdict.get_or_null("verdict")?;
+    if !verdict_name.text_is("PASS") {
         let mut message = py("[publish_record] verdict=");
-        message.push_py(&display(&verdict_name));
+        message.push_py(&verdict_name.display());
         message.push_str(" ≠ PASS → 인증서 미발행(report 는 render_report 가 항상 발행)\n");
         run.diagnostics.write(&message);
         return Ok(0);
     }
-    if let Some(unmet) = full_definition_unmet(&index, sweep_index)? {
+    if let Some(unmet) = full_definition_unmet(index, sweep_index)? {
         let mut message = py("[publish_record] ");
         message.push_py(&unmet);
         message.push_str(" → 인증서(benchmark_mode: full) 미발행 — bench_mode·강등 사유 확정은 classify_cell, 강등 셀의 발행 통로는 lite(plan_26091407 §4.5)\n");
         run.diagnostics.write(&message);
         return Ok(0);
     }
-    let yaml = crate::publish_record::build_yaml(&index, &verdict)?;
-    let meta = as_get_target(&index)?
-        .get("meta")
-        .cloned()
-        .unwrap_or_else(|| PyValue::Dict(PyDict::new()));
-    let directory = output_directory(&options.out_dir, sweep_index)?;
-    let generated = as_get_target(&index)?
-        .get("generated_utc")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    let existing = if options.to_stdout {
-        PyValue::None
-    } else {
-        PyValue::Dict(scan_bench_dir(&as_value(&directory), &PyValue::None)?)
-    };
-    let name = bench_filename(
-        &PyValue::str("benchmark"),
-        &meta,
-        &generated,
-        &existing,
-        &PyValue::str("yaml"),
-    )?;
-    if options.to_stdout {
-        run.write_plain(yaml);
-        return Ok(0);
+    let yaml = crate::publish_record::build_yaml(index, verdict)?;
+    let meta = index
+        .checked_field("meta")?
+        .unwrap_or_else(|| V::empty_object());
+    let generated = index.get_or_null("generated_utc")?;
+    if let Some(path) = write_certificate(run, &yaml, meta, generated, options, sweep_index)? {
+        let mut message = py("[publish_record] 인증서 발행(PASS): ");
+        message.push_py(&path);
+        message.push_str("\n");
+        run.diagnostics.write(&message);
+        register_campaign_evidence(run, sweep_index, &path, meta, None)?;
+        run.print(path);
     }
-    let path = write_document(&directory, &name, &yaml)?;
-    let mut message = py("[publish_record] 인증서 발행(PASS): ");
-    message.push_py(&path);
-    message.push_str("\n");
-    run.diagnostics.write(&message);
-    register_campaign_evidence(run, sweep_index, &path, &meta)?;
-    run.print(path);
     Ok(0)
 }
 
 /// β: a lite-only cell's raw reading becomes a lite certificate when its own verdict is `pass`.
 fn publish_lite_only(run: &mut Run, lite_raw: &PyStr, options: &PublishOptions) -> Res<i32> {
-    let raw = load_json_or_exit(
+    let raw = CampaignRecord::from_wire(load_json_or_exit(
         &as_value(lite_raw),
         TAG_PUBLISH,
         &PyValue::str("lite-raw-json"),
         &mut run.diagnostics,
-    )?;
-    let passed = read_lite_verdict(&raw) == Some(LiteVerdict::Pass);
+    )?);
+    let reading = raw.value();
+    let passed = read_lite_verdict_record(reading) == Some(LiteVerdict::Pass);
     if !passed {
-        let shown = match raw.peel() {
-            PyValue::Dict(map) => map.get("lite_verdict").cloned().unwrap_or(PyValue::None),
-            _ => PyValue::None,
-        };
+        let shown = reading.get("lite_verdict").unwrap_or(CampaignField::NULL);
         run.warn(&format!(
             "[publish_record] lite_verdict={} ≠ PASS → lite 인증서 미발행(lite 불통과·판정 부재는 인증서를 열지 않는다)\n",
             shown.repr()
         ));
         return Ok(3);
     }
-    let meta = match lite_identity(&raw, &Environment::Process) {
+    let raw = raw.into_wire();
+    let meta = match resolve_lite_identity(&raw, None) {
         Ok(meta) => meta,
         Err(failure) if failure.class == LITE_ONLY_ERROR_CLASS => {
             let mut message = py("[publish_record] ERROR lite 인증서 강한 키를 세우지 못했다: ");
@@ -704,58 +768,67 @@ fn publish_lite_only(run: &mut Run, lite_raw: &PyStr, options: &PublishOptions) 
         return Ok(2);
     }
     let lite = build_lite_metrics(&raw)?.to_value();
-    let source = as_get_target(&raw)?
-        .get("lite_verdict_source")
-        .cloned()
-        .unwrap_or(PyValue::None);
+    match (native_inputs([&raw, &lite]), meta) {
+        (Some([raw, lite]), LiteIdentity::Json(meta)) => {
+            publish_lite_only_certificate(run, &raw, &lite, &meta, options, lite_raw)
+        }
+        (_, meta) => {
+            publish_lite_only_certificate(run, &raw, &lite, &meta.into_legacy(), options, lite_raw)
+        }
+    }
+}
+
+fn publish_lite_only_certificate<V: ReportValue>(
+    run: &mut Run,
+    raw: &V,
+    lite: &V,
+    meta: &V,
+    options: &PublishOptions,
+    anchor: &PyStr,
+) -> Res<i32> {
+    let measured = raw.get_or_null("measured_utc")?;
+    let source = raw.get_or_null("lite_verdict_source")?;
     let yaml = crate::publish_record::build_lite_yaml(
-        &meta,
-        &lite,
-        &measured,
-        &PyValue::str(crate::publish_record::ENTRY_LITE_ONLY),
-        &source,
+        meta,
+        lite,
+        measured,
+        &V::string(crate::publish_record::ENTRY_LITE_ONLY),
+        source,
     )?;
-    let path = write_certificate(run, &yaml, &meta, &measured, options, lite_raw)?;
-    if let Some(path) = path {
+    if let Some(path) = write_certificate(run, &yaml, meta, measured, options, anchor)? {
         let mut message = py("[publish_record] lite 등급 인증서 발행(β): ");
         message.push_py(&path);
         message.push_str("\n");
         run.diagnostics.write(&message);
-        let mut with_config = as_get_target(&meta)?.clone();
-        with_config.set(
-            "config_name",
-            as_get_target(&raw)?
-                .get("config_name")
-                .cloned()
-                .unwrap_or(PyValue::None),
-        );
-        register_campaign_evidence(run, lite_raw, &path, &PyValue::Dict(with_config))?;
+        register_campaign_evidence(
+            run,
+            anchor,
+            &path,
+            meta,
+            Some(raw.get_or_null("config_name")?),
+        )?;
         run.print(path);
     }
     Ok(0)
 }
 
 /// `_write_certificate`: name by the naming owner, then write (or, with `--stdout`, print). `None` for stdout.
-fn write_certificate(
+fn write_certificate<V: ReportValue>(
     run: &mut Run,
     yaml: &PyStr,
-    meta: &PyValue,
-    measured: &PyValue,
+    meta: &V,
+    measured: &V,
     options: &PublishOptions,
     anchor: &PyStr,
 ) -> Res<Option<PyStr>> {
     let directory = output_directory(&options.out_dir, anchor)?;
-    let existing = if options.to_stdout {
-        PyValue::None
-    } else {
-        PyValue::Dict(scan_bench_dir(&as_value(&directory), &PyValue::None)?)
-    };
-    let name = bench_filename(
-        &PyValue::str("benchmark"),
+    let name = report_output_name(
+        &directory,
+        "benchmark",
+        "yaml",
         meta,
         measured,
-        &existing,
-        &PyValue::str("yaml"),
+        options.to_stdout,
     )?;
     if options.to_stdout {
         run.write_plain(yaml.clone());
@@ -766,117 +839,99 @@ fn write_certificate(
 
 /// γ: a demoted cell (bench-mode record says downgraded-lite) whose lite verdict is `pass` gets a lite certificate.
 /// `Some(path-or-"-")` when it applies (published or printed), `None` when it does not apply.
-fn publish_demoted_lite(
+fn publish_demoted_lite<V: ReportValue>(
     run: &mut Run,
-    index: &PyValue,
+    index: &V,
     sweep_index: &PyStr,
     options: &PublishOptions,
 ) -> Res<Option<PyStr>> {
-    let repetition = as_get_target(index)?
-        .get("repetition")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    let requested = match repetition.peel() {
-        PyValue::Dict(map) => map.get("requested").cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    };
-    if !matches!(requested.peel(), PyValue::Int(_)) {
+    let Some(_) = requested_repeats(index)? else {
         return Ok(None);
-    }
-    let pair = read_bench_mode_record(&as_value(sweep_index), index, &PyValue::None)?;
+    };
+    let pair = publisher_bench_mode(sweep_index, index)?;
     let PyValue::Tuple(pair) = &pair else {
         unreachable!("read_bench_mode_record returns a pair")
     };
     let record = &pair[0];
-    if matches!(record.peel(), PyValue::None) || bench_mode_kind(record) != "downgraded-lite" {
+    if bench_mode_kind(record) != "downgraded-lite" {
         return Ok(None);
     }
-    let lite_value = as_get_target(index)?
-        .get("lite")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    let lite = if matches!(lite_value.peel(), PyValue::Dict(_)) {
-        lite_value
+    let lite = index.get_or_null("lite")?;
+    let lite = if lite.is_object() {
+        lite
     } else {
-        PyValue::Dict(PyDict::new())
+        V::empty_object()
     };
-    let verdict = as_get_target(&lite)?
-        .get("lite_verdict")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    if !matches!(verdict.peel(), PyValue::Str(text) if text.equals(LiteVerdict::Pass.label())) {
+    let verdict = lite.get_or_null("lite_verdict")?;
+    if !verdict.text_is(LiteVerdict::Pass.label()) {
         run.warn(&format!(
             "[publish_record] 강등 셀이지만 lite 판정={} ≠ PASS → lite 인증서 미발행\n",
-            verdict.repr()
+            verdict.to_legacy().repr()
         ));
         return Ok(None);
     }
-    let meta = as_get_target(index)?
-        .get("meta")
-        .cloned()
-        .unwrap_or_else(|| PyValue::Dict(PyDict::new()));
-    let generated = as_get_target(index)?
-        .get("generated_utc")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    let raw_json = as_get_target(&lite)?
-        .get("raw_json")
-        .cloned()
-        .unwrap_or(PyValue::None);
+    let meta = index
+        .checked_field("meta")?
+        .unwrap_or_else(|| V::empty_object());
+    let generated = index.get_or_null("generated_utc")?;
     let mut source = py("sweep_index.lite.lite_verdict ← ");
-    source.push_py(&display(&raw_json));
+    source.push_py(&lite.get_or_null("raw_json")?.display());
     let yaml = crate::publish_record::build_lite_yaml(
-        &meta,
-        &lite,
-        &generated,
-        &PyValue::str(crate::publish_record::ENTRY_DEMOTED),
-        &PyValue::Str(source),
+        meta,
+        lite,
+        generated,
+        &V::string(crate::publish_record::ENTRY_DEMOTED),
+        &V::from_text(source),
     )?;
-    let written = write_certificate(run, &yaml, &meta, &generated, options, sweep_index)?;
+    let written = write_certificate(run, &yaml, meta, generated, options, sweep_index)?;
     match written {
         None => Ok(Some(py("-"))),
         Some(path) => {
-            let reason = as_get_target(record)?
-                .get("downgrade_reason")
-                .cloned()
-                .unwrap_or(PyValue::None);
+            let reason = record.get_or_null("downgrade_reason")?;
             let mut message =
                 py("[publish_record] lite 등급 인증서 발행(γ 강등 · downgrade_reason=");
-            message.push_py(&display(&reason));
+            message.push_py(&reason.display());
             message.push_str("): ");
             message.push_py(&path);
             message.push_str("\n");
             run.diagnostics.write(&message);
-            register_campaign_evidence(run, sweep_index, &path, &meta)?;
+            register_campaign_evidence(run, sweep_index, &path, meta, None)?;
             run.print(path.clone());
             Ok(Some(path))
         }
     }
 }
 
+fn requested_repeats<V: ReportValue>(index: &V) -> Res<Option<&V>> {
+    Ok(index
+        .get_or_null("repetition")?
+        .field("requested")
+        .filter(|count| count.type_name() == "int"))
+}
+
+fn publisher_bench_mode(sweep_index: &PyStr, index: &impl ReportValue) -> Res<PyValue> {
+    read_bench_mode_record_for(&as_value(sweep_index), &PyValue::None, || {
+        index
+            .field("generated_utc")
+            .map_or(PyValue::None, |value| value.to_legacy().into_owned())
+    })
+}
+
 /// The reason a full certificate cannot be claimed, or `None`: for a sweep with a repetition axis the bench-mode
 /// decision record must exist and say `full`. The decision is the classification owner's; it is only read.
-fn full_definition_unmet(index: &PyValue, sweep_index: &PyStr) -> Res<Option<PyStr>> {
-    let repetition = as_get_target(index)?
-        .get("repetition")
-        .cloned()
-        .unwrap_or(PyValue::None);
-    let requested = match repetition.peel() {
-        PyValue::Dict(map) => map.get("requested").cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    };
-    let PyValue::Int(requested_count) = requested.peel() else {
+fn full_definition_unmet(index: &impl ReportValue, sweep_index: &PyStr) -> Res<Option<PyStr>> {
+    let Some(requested_count) = requested_repeats(index)? else {
         return Ok(None);
     };
-    let pair = read_bench_mode_record(&as_value(sweep_index), index, &PyValue::None)?;
+    let pair = publisher_bench_mode(sweep_index, index)?;
     let PyValue::Tuple(pair) = &pair else {
         unreachable!("read_bench_mode_record returns a pair")
     };
     let (record, status) = (&pair[0], &pair[1]);
     if matches!(record.peel(), PyValue::None) {
-        let mut text = py(&format!(
-            "반복 축 산출물(요청 반복 {requested_count})인데 bench_mode 판정 기록을 쓸 수 없다 — "
-        ));
+        let mut text = py("반복 축 산출물(요청 반복 ");
+        text.push_py(&requested_count.display());
+        text.push_str(")인데 bench_mode 판정 기록을 쓸 수 없다 — ");
         text.push_py(&display(status));
         text.push_str(" · full 정의 충족을 확인하지 못했다");
         return Ok(Some(text));
@@ -904,9 +959,9 @@ fn full_definition_unmet(index: &PyValue, sweep_index: &PyStr) -> Res<Option<PyS
 }
 
 /// `str(value or "").strip()`.
-fn stripped_text(value: &PyValue) -> PyStr {
-    if value.is_truthy() {
-        display(value).strip()
+fn stripped_text(value: &impl ReportValue) -> PyStr {
+    if value.truthy() {
+        value.display().strip()
     } else {
         PyStr::default()
     }
@@ -916,11 +971,12 @@ fn stripped_text(value: &PyValue) -> PyStr {
 /// through its launcher (`bash campaign_init.sh --evidence-add ...`; this program starts no Python) with the
 /// certificate's repository-relative path. A missing launcher is reported, a failing one is a warning; neither changes
 /// the certificate that already exists.
-fn register_campaign_evidence(
+fn register_campaign_evidence<V: ReportValue>(
     run: &mut Run,
     anchor: &PyStr,
     certificate: &PyStr,
-    meta: &PyValue,
+    meta: &V,
+    config_name: Option<&V>,
 ) -> Res<()> {
     let root = repo_root(&as_value(anchor))?;
     let mut writer = ospath::join_all(&root, &CAMPAIGN_WRITER_REL);
@@ -940,9 +996,11 @@ fn register_campaign_evidence(
     let Ok(relative) = ospath::relpath(certificate, &root) else {
         return Ok(());
     };
-    let meta_map = as_get_target(meta)?;
-    let node = stripped_text(meta_map.get("measured_node").unwrap_or(&PyValue::None));
-    let cell = stripped_text(meta_map.get("config_name").unwrap_or(&PyValue::None));
+    let node = stripped_text(meta.get_or_null("measured_node")?);
+    let cell = stripped_text(match config_name {
+        Some(config_name) => config_name,
+        None => meta.get_or_null("config_name")?,
+    });
     let os_text = |text: &PyStr| -> std::ffi::OsString {
         use std::os::unix::ffi::OsStringExt;
         std::ffi::OsString::from_vec(text.to_surrogateescape_bytes().unwrap_or_default())

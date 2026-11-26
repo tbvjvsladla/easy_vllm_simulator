@@ -7,22 +7,23 @@
 //! the provenance text.
 //!
 //! The owner is reached only through [`CampaignOwner`]. [`ConfiguredCampaignOwner`] decides, per open, whether the
-//! campaign resolver is installed in the checkout (see [`Selection`]): it is when the owner `campaign_init.py` or its
-//! launcher `campaign_init.sh` is a regular file (absence of both alone means *no resolver*). An installed resolver is
-//! always answered natively in this process by the `role-contract` read side: no interpreter, no query adapter, no
-//! source compile, whatever the bytes of the owner file are. There is no Python route and nothing falls back
+//! campaign resolver is installed in the checkout (see [`Selection`]). The owner and launcher path constants
+//! both identify `campaign_init.sh`. The installed resolver answers natively through the `role-contract` read
+//! side, regardless of the bytes in the launcher
 //! (2026-11-16 · plan_26111615: the former `REPEAT_AXIS_CAMPAIGN_ADAPTER` / `REPEAT_AXIS_PYTHON` /
 //! `REPEAT_AXIS_COMPAT_ADAPTER` settings and the adapter `repeat_axis_owner_query.py` are no longer used).
 
+use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::guidellm::Failure;
 use crate::pyfs;
 use crate::pysort::py_eq;
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
-use crate::repeat_axis::{parse_repeats, repeat_axis_error, CAMPAIGN_INIT_REL};
+use crate::repeat_axis::{parse_repeat_count, repeat_axis_error, CAMPAIGN_INIT_REL};
 use crate::repeat_text::cat;
 use agent_runtime_support::pystr::PyStr as RuntimeStr;
 use agent_runtime_support::pyvalue::{PyDict as RuntimeDict, PyValue as RuntimeValue};
+use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use role_contract::campaign::{self as campaign_read, OwnedModuleSite};
 use role_contract::topology::Crash;
@@ -314,28 +315,29 @@ impl ConfiguredCampaignOwner {
             return Ok(());
         };
         let route = selection.route();
-        let mut line = PyDict::new();
-        line.set("route", PyValue::str(route.name()));
-        line.set("reason", PyValue::None);
-        line.set("pid", PyValue::int(std::process::id()));
-        line.set(
+        let mut line = CampaignRecord::object();
+        line.set("route", route.name().into());
+        line.set("reason", Value::Null);
+        line.set("pid", std::process::id().into());
+        line.set_record(
             "owner_path",
             match selection {
-                Selection::Absent => PyValue::None,
-                Selection::Native { owner_path } => PyValue::Str(owner_path.clone()),
+                Selection::Absent => CampaignRecord::Native(Value::Null),
+                Selection::Native { owner_path } => CampaignRecord::from_text(owner_path.clone()),
             },
         );
-        line.set("python_child", PyValue::Bool(false));
-        line.set("child_pid", PyValue::None);
-        line.set("opened", PyValue::Bool(matches!(outcome, Ok(Some(_)))));
-        line.set(
+        line.set("python_child", false.into());
+        line.set("child_pid", Value::Null);
+        line.set("opened", matches!(outcome, Ok(Some(_))).into());
+        line.set_record(
             "failure",
             match outcome {
-                Err(failure) => PyValue::Str(failure.line()),
-                Ok(_) => PyValue::None,
+                Err(failure) => CampaignRecord::from_text(failure.line()),
+                Ok(_) => CampaignRecord::Native(Value::Null),
             },
         );
-        let text = PyValue::Dict(line)
+        let text = line
+            .into_wire()
             .dumps_ascii()
             .map_err(|error| Failure::new(ROUTE_OBSERVER_ERROR, &error.to_string()))?;
         std::fs::OpenOptions::new()
@@ -374,14 +376,6 @@ pub struct CampaignBudgets {
 }
 
 impl CampaignBudgets {
-    fn absent(reason: PyStr) -> Self {
-        CampaignBudgets {
-            campaign: None,
-            budgets: None,
-            absence: reason,
-        }
-    }
-
     /// The Python return value `(campaign id | None, budgets | None, absence reason)`.
     pub fn to_value(&self) -> PyValue {
         PyValue::Tuple(vec![
@@ -390,6 +384,14 @@ impl CampaignBudgets {
             PyValue::Str(self.absence.clone()),
         ])
     }
+}
+
+pub(crate) enum BudgetDeclaration {
+    Absent(PyStr),
+    Read {
+        campaign: PyValue,
+        budgets: CampaignRecord,
+    },
 }
 
 /// Python `item in container` for the container types a JSON attribute can be: a sequence compares with `==`, a
@@ -441,8 +443,29 @@ pub fn load_campaign_budgets(
     repo_root: &RepoRoot,
     owner: &dyn CampaignOwner,
 ) -> Result<CampaignBudgets, Failure> {
+    Ok(
+        match read_budget_declaration(campaign_id, repo_root, owner)? {
+            BudgetDeclaration::Absent(absence) => CampaignBudgets {
+                campaign: None,
+                budgets: None,
+                absence,
+            },
+            BudgetDeclaration::Read { campaign, budgets } => CampaignBudgets {
+                campaign: Some(campaign),
+                budgets: budgets.into_wire_object(),
+                absence: PyStr::default(),
+            },
+        },
+    )
+}
+
+pub(crate) fn read_budget_declaration(
+    campaign_id: &PyValue,
+    repo_root: &RepoRoot,
+    owner: &dyn CampaignOwner,
+) -> Result<BudgetDeclaration, Failure> {
     let Some(mut session) = owner.open(repo_root.get()?)? else {
-        return Ok(CampaignBudgets::absent(cat!(
+        return Ok(BudgetDeclaration::Absent(cat!(
             "캠페인 해소자 부재: ",
             CAMPAIGN_INIT_REL,
             " — 선언을 읽지 못했다"
@@ -455,7 +478,7 @@ pub fn load_campaign_budgets(
     };
     let bootstrap = session.bootstrap_id()?;
     if py_eq(&camp, &bootstrap) {
-        return Ok(CampaignBudgets::absent(cat!(
+        return Ok(BudgetDeclaration::Absent(cat!(
             "활성 캠페인 없음(",
             bootstrap.display_text(),
             ")"
@@ -477,19 +500,19 @@ pub fn load_campaign_budgets(
             " 인스턴스가 없다 — 반복 수를 물을 선언이 없다"
         )));
     }
-    let document = match pyfs::load_json_or_none(&declaration)? {
-        Some(PyValue::Dict(document)) => document,
-        _ => {
-            return Err(repeat_axis_error(cat!(
+    let document = pyfs::load_json_or_none(&declaration)?
+        .map(CampaignRecord::from_wire)
+        .filter(|record| record.value().is_object())
+        .ok_or_else(|| {
+            repeat_axis_error(cat!(
             "campaigns/",
             camp.display_text(),
             "/campaign.yaml 을 읽지 못했다(부재·파손) — 읽지 못한 선언을 '미선언' 으로 접지 않는다"
-        )))
-        }
-    };
-    let budgets = match document.get("budgets") {
-        None => PyDict::new(),
-        Some(PyValue::Dict(budgets)) => budgets.clone(),
+        ))
+        })?;
+    let budgets = match document.value().get("budgets") {
+        None => CampaignRecord::object(),
+        Some(budgets) if budgets.is_object() => budgets.to_record(),
         Some(_) => {
             return Err(repeat_axis_error(cat!(
                 "campaigns/",
@@ -498,10 +521,9 @@ pub fn load_campaign_budgets(
             )))
         }
     };
-    Ok(CampaignBudgets {
-        campaign: Some(camp),
-        budgets: Some(budgets),
-        absence: PyStr::default(),
+    Ok(BudgetDeclaration::Read {
+        campaign: camp,
+        budgets,
     })
 }
 
@@ -552,7 +574,7 @@ impl ResolvedRepeats {
 
 /// The repeat count: argv, then the campaign declaration, then the preset default. The lowest source is the
 /// preset's alone (`config/<tool>/<preset>.yaml knobs.repeats.default`, passed in by `bench_preset.py`); a number
-/// is never invented here. The floor is the full definition and stays in [`parse_repeats`].
+/// is never invented here. The floor is the full definition and stays in the count parser.
 ///
 /// A declaration that cannot be read is a refusal. A missing owner is a loud substitution: the count is a
 /// measurement configuration, not a gate, and the preset default meets the definition, so measurement goes on
@@ -565,7 +587,9 @@ pub fn resolve_repeats(
     if !matches!(request.argv_value.peel(), PyValue::None)
         && !request.argv_value.display_text().strip().is_empty()
     {
-        let count = parse_repeats(&request.argv_value, &PyValue::str("--repeats"))?;
+        let count = parse_repeat_count(CampaignField::Wire(&request.argv_value), || {
+            PyStr::new("--repeats")
+        })?;
         let suffix = if request.argv_source.is_truthy() {
             cat!(" · ", request.argv_source.display_text())
         } else {
@@ -593,8 +617,9 @@ pub fn resolve_repeats(
             )));
         }
         let preset = request.preset_source.display_text();
-        let where_ = PyValue::Str(cat!("preset ", preset, " knobs.repeats.default"));
-        let count = parse_repeats(&request.preset_default, &where_)?;
+        let count = parse_repeat_count(CampaignField::Wire(&request.preset_default), || {
+            cat!("preset ", preset, " knobs.repeats.default")
+        })?;
         let source = cat!(
             "defaulted(preset ",
             preset,
@@ -607,24 +632,22 @@ pub fn resolve_repeats(
         Ok(ResolvedRepeats { count, source })
     };
 
-    let found = load_campaign_budgets(&request.campaign_id, repo_root, owner)?;
-    let Some(budgets) = &found.budgets else {
-        return defaulted(found.absence);
+    let (campaign, budgets) = match read_budget_declaration(&request.campaign_id, repo_root, owner)?
+    {
+        BudgetDeclaration::Absent(reason) => return defaulted(reason),
+        BudgetDeclaration::Read { campaign, budgets } => (campaign, budgets),
     };
-    let camp = found
-        .campaign
-        .as_ref()
-        .map(PyValue::display_text)
-        .unwrap_or_default();
-    let Some(declared) = budgets.get("repeats") else {
+    let camp = campaign.display_text();
+    let Some(declared) = budgets.value().get("repeats") else {
         return defaulted(cat!(
             "campaigns/",
             camp,
             "/campaign.yaml budgets.repeats 미선언"
         ));
     };
-    let where_ = PyValue::Str(cat!("campaigns/", camp, "/campaign.yaml budgets.repeats"));
-    let count = parse_repeats(declared, &where_)?;
+    let count = parse_repeat_count(declared, || {
+        cat!("campaigns/", camp, "/campaign.yaml budgets.repeats")
+    })?;
     Ok(ResolvedRepeats {
         count,
         source: cat!(

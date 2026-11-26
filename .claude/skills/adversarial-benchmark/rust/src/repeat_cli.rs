@@ -18,7 +18,7 @@ use crate::guidellm::Failure;
 use crate::pystr::{is_decimal_digit, PyStr};
 use crate::pyvalue::PyValue;
 use crate::repeat_axis::REPEAT_KIND_WARM;
-use crate::repeat_fs::{aggregate_level, record_run, AggregateRequest, RunBoundary};
+use crate::repeat_fs::{aggregate_level, record_run_from_cli, AggregateRequest, RunBoundary};
 use crate::repeat_owner::{resolve_repeats, ConfiguredCampaignOwner, RepoRoot, ResolveRequest};
 use crate::repeat_selftest::run_self_test;
 use crate::terminal;
@@ -374,7 +374,12 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<PyStr, Failure> {
                 run_bench_rc: int_value(matches, option::RUN_BENCH_RC),
                 parse_rc: int_value(matches, option::PARSE_RC),
             };
-            record_run(&text_value(matches, option::RUN_DIR), &boundary)
+            record_run_from_cli(
+                matches
+                    .value(option::RUN_DIR)
+                    .expect("required run directory"),
+                &boundary,
+            )
         }
         Command::AggregateLevel(matches) => {
             use arg::aggregate_level as option;

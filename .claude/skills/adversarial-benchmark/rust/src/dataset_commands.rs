@@ -2,14 +2,15 @@
 //! dynamically typed values. Every statement of the original is kept in its order, because the order decides which
 //! exception is raised, which files already changed and what was already printed.
 
+use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::dataset_prep::{
-    child_path, column_mapper_arg, data_arg, dict_get, die, dir_digest, ends_with_newline,
-    load_spec, path_name, path_text, pretty_document, read_json, target_rows, text_lines, Console,
-    TargetRows, PREP_META, PREP_NAME, PROMPT_COUNT_COL,
+    child_path, column_mapper, dataset_argument, dict_get, die, dir_digest, ends_with_newline,
+    load_spec_record, path_name, path_text, pretty_document, read_json, select_prepared_rows,
+    text_lines, Console, RowSelection, PREP_META, PREP_NAME, PROMPT_COUNT_COL,
 };
 use crate::dataset_random::PythonRandom;
 use crate::guidellm::Failure;
-use crate::pydyn::{subscript, Text};
+use crate::pydyn::Text;
 use crate::pyfs;
 use crate::pyjson::loads_text;
 use crate::pynumber::{float_from_int, int_call};
@@ -54,12 +55,10 @@ fn int_value(number: &BigInt) -> PyValue {
 }
 
 /// `str.join` of the lines of a selection.
-fn join_lines(lines: &[&PyValue]) -> PyStr {
+fn join_lines(lines: &[&PyStr]) -> PyStr {
     let mut text = PyStr::default();
     for line in lines {
-        if let PyValue::Str(line) = line {
-            text.push_py(line);
-        }
+        text.push_py(line);
     }
     text
 }
@@ -71,17 +70,20 @@ pub fn cmd_synthetic_sidecar(
     a: &Namespace<'_>,
     _console: &mut dyn Console,
 ) -> Result<i32, Failure> {
-    let mut side = PyDict::new();
-    side.set("dataset_kind", PyValue::str("synthetic"));
-    side.set("input_len", int_value(&a.int("input_len")?));
-    side.set("output_len", int_value(&a.int("output_len")?));
-    side.set("duplicate_sampling", PyValue::None);
+    let mut side = JsonRecord::object();
+    side.set("dataset_kind", "synthetic".into());
+    side.set_record("input_len", JsonRecord::from_integer(a.int("input_len")?));
+    side.set_record("output_len", JsonRecord::from_integer(a.int("output_len")?));
+    side.set(
+        "duplicate_sampling",
+        agent_runtime_support::serde_json::Value::Null,
+    );
     side.set(
         "provenance",
-        PyValue::str("declared(GuideLLM synthetic_text · 원본 없음)"),
+        "declared(GuideLLM synthetic_text · 원본 없음)".into(),
     );
     let sidecar = a.path("sidecar")?;
-    let document = pretty_document(&PyValue::Dict(side))?;
+    let document = pretty_document(&side)?;
     pyfs::write_text(&sidecar, &document)?;
     Ok(0)
 }
@@ -94,31 +96,32 @@ fn fixed(text: &str) -> PyStr {
 
 /// `cmd_slice(a)`: this run's rows from the prepared dataset, and the sidecar that records them.
 pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Failure> {
-    let spec = load_spec(a.attr("spec")?, console)?;
+    let spec = load_spec_record(a.attr("spec")?, console)?;
     let cache = a.path("cache")?;
     let meta = read_json(&child_path(&cache, &fixed(PREP_META)))?;
     // Only the target length's rows are used, and that length is the distribution's mode: a tokenizer that counts a
     // special token makes the strategy's rows one longer than requested.
     let prepared = text_lines(&child_path(&cache, &fixed(PREP_NAME)))?;
-    let mut rows: Vec<PyValue> = Vec::new();
-    for line in &prepared.lines {
+    let mut counts = Vec::new();
+    let mut lines = Vec::new();
+    for mut line in prepared.lines {
         if line.is_blank() {
             continue;
         }
         let count = dict_get(
-            &loads_text(line).map_err(|e| crate::repeat_api_cli::load_failure(&e))?,
+            &loads_text(&line).map_err(|e| crate::repeat_api_cli::load_failure(&e))?,
             PROMPT_COUNT_COL,
         )?;
-        let mut kept = line.clone();
-        if !ends_with_newline(&kept) {
-            kept.push_str("\n");
+        if !ends_with_newline(&line) {
+            line.push_str("\n");
         }
-        rows.push(PyValue::Tuple(vec![count, PyValue::Str(kept)]));
+        counts.push(count);
+        lines.push(line);
     }
     if let Some(failure) = prepared.failure {
         return Err(failure);
     }
-    let selected = target_rows(&PyValue::List(rows), &int_value(&a.int("input_len")?))?;
+    let selected = select_prepared_rows(&counts, &int_value(&a.int("input_len")?))?;
     let (count, run_index) = (a.int("count")?, a.int("run_index")?);
     if !count.is_positive() || run_index.is_negative() {
         return Err(die(
@@ -127,7 +130,7 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
             &fixed("--count 는 양수 · --run-index 는 0 이상이다"),
         ));
     }
-    if selected.pool.is_empty() {
+    if selected.indices.is_empty() {
         let message = Text::new()
             .lit("input_len=")
             .val(a.attr("input_len")?)
@@ -135,7 +138,8 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
             .done();
         return Err(die(console, 3, &message));
     }
-    let available = BigInt::from(selected.pool.len());
+    let pool_len = selected.indices.len();
+    let available = BigInt::from(pool_len);
     let start = &run_index * &count;
     // The sweep offset: a salt (the sweep's start time) moves the first row, so re-measuring a configuration does not
     // hit the prefix cache with the same prompts. The same salt gives the same rows; runs of one sweep still do not
@@ -161,14 +165,13 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
     } else {
         BigInt::zero()
     };
-    let (chosen, duplicate, how): (Vec<&PyValue>, bool, PyStr) = if &start + &count <= available {
+    let (chosen, duplicate, how): (Vec<&PyStr>, bool, PyStr) = if &start + &count <= available {
         let rows_used = count.to_usize().expect("a count within the pool fits");
         let first = (&base + &start)
             .to_usize()
             .expect("an offset within the pool fits");
-        let pool_len = selected.pool.len();
         let chosen = (0..rows_used)
-            .map(|offset| &selected.pool[(first + offset) % pool_len])
+            .map(|offset| &lines[selected.indices[(first + offset) % pool_len]])
             .collect();
         let last = &start + &count - 1;
         let how = if base.is_zero() {
@@ -186,30 +189,30 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
         };
         (chosen, false, how)
     } else {
-        let seed = subscript(&spec, "seed")?;
-        let label = Text::new().val(seed).lit(&format!(":{run_index}")).done();
+        let seed = spec.value().required("seed")?.display_text();
+        let label = Text::new().str(&seed).lit(&format!(":{run_index}")).done();
         let mut generator = PythonRandom::from_text(&label)
             .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.message()))?;
         let rows_used = count
             .to_usize()
             .ok_or_else(|| Failure::new("MemoryError", ""))?;
-        let pool_len = u64::try_from(selected.pool.len()).expect("a pool length fits 64 bits");
-        let mut chosen: Vec<&PyValue> = Vec::with_capacity(rows_used.min(1 << 20));
+        let pool_len = u64::try_from(pool_len).expect("a pool length fits 64 bits");
+        let mut chosen: Vec<&PyStr> = Vec::with_capacity(rows_used.min(1 << 20));
         for _ in 0..rows_used {
             let at = usize::try_from(generator.randbelow(pool_len)).expect("an index fits");
-            chosen.push(&selected.pool[at]);
+            chosen.push(&lines[selected.indices[at]]);
         }
         let needed = &start + &count;
         let how = Text::new()
             .lit("random_with_replacement(seed=")
-            .val(seed)
+            .str(&seed)
             .lit(&format!(":{run_index} · 행 {available} < 필요 {needed})"))
             .done();
         (chosen, true, how)
     };
     let run = SliceRun {
-        spec: &spec,
-        meta: &meta,
+        spec: spec.value(),
+        meta: meta.value(),
         selected: &selected,
         run_index: &run_index,
         count: &count,
@@ -220,9 +223,9 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
 
 /// What `cmd_slice` knows when it starts writing.
 struct SliceRun<'a> {
-    spec: &'a PyValue,
-    meta: &'a PyValue,
-    selected: &'a TargetRows,
+    spec: JsonField<'a>,
+    meta: JsonField<'a>,
+    selected: &'a RowSelection<PyValue>,
     run_index: &'a BigInt,
     count: &'a BigInt,
     base: &'a BigInt,
@@ -233,7 +236,7 @@ fn finish_slice(
     a: &Namespace<'_>,
     console: &mut dyn Console,
     run: &SliceRun<'_>,
-    chosen: &[&PyValue],
+    chosen: &[&PyStr],
     duplicate: bool,
     how: PyStr,
 ) -> Result<i32, Failure> {
@@ -247,51 +250,47 @@ fn finish_slice(
     } = *run;
     let out = a.path("out")?;
     pyfs::write_text(&out, &join_lines(chosen))?;
-    let mut side = PyDict::new();
-    for key in [
-        "dataset_kind",
-        "dataset_source",
-        "dataset_id",
-        "dataset_path",
-        "dataset_revision",
-        "source_sha256",
-        "column_map",
-        "preprocess_strategy",
-        "seed",
-    ] {
-        side.set(key, dict_get(spec, key)?);
+    let mut side = JsonRecord::object();
+    for key in crate::bench_preset::DATASET_KNOBS {
+        side.set_record(key, spec.get_or_null(key)?.to_record());
     }
     // The dictionary display of the original, evaluated in its order (a failure leaves `side` unused, as there).
-    side.set("input_len", int_value(&a.int("input_len")?));
-    side.set("output_len", int_value(&a.int("output_len")?));
-    side.set("run_index", int_value(run_index));
-    side.set("rows_used", int_value(count));
-    side.set("rows_available", PyValue::int(selected.pool.len()));
-    side.set("rows_prepared", dict_get(meta, "rows")?);
-    side.set("selection", PyValue::Str(how.clone()));
-    side.set("prompt_tokens_count_target", selected.target.clone());
-    let salt = a.attr("sweep_salt")?;
-    side.set(
-        "sweep_salt",
-        if salt.is_truthy() {
-            salt.clone()
-        } else {
-            PyValue::None
-        },
+    side.set_record("input_len", JsonRecord::from_integer(a.int("input_len")?));
+    side.set_record("output_len", JsonRecord::from_integer(a.int("output_len")?));
+    side.set_record("run_index", JsonRecord::from_integer(run_index.clone()));
+    side.set_record("rows_used", JsonRecord::from_integer(count.clone()));
+    side.set("rows_available", selected.indices.len().into());
+    side.set_record("rows_prepared", meta.get_or_null("rows")?.to_record());
+    side.set_record("selection", JsonRecord::from_text(how.clone()));
+    side.set_record(
+        "prompt_tokens_count_target",
+        JsonField::Wire(&selected.target).to_record(),
     );
-    side.set("sweep_offset", int_value(base));
-    side.set("duplicate_sampling", PyValue::Bool(duplicate));
-    side.set("tokenizer", a.attr("tokenizer_label")?.clone());
-    side.set(
+    let salt = a.attr("sweep_salt")?;
+    let salt = if salt.is_truthy() {
+        salt
+    } else {
+        &PyValue::None
+    };
+    side.set_record("sweep_salt", JsonField::Wire(salt).to_record());
+    side.set_record("sweep_offset", JsonRecord::from_integer(base.clone()));
+    side.set("duplicate_sampling", duplicate.into());
+    side.set_record(
+        "tokenizer",
+        JsonField::Wire(a.attr("tokenizer_label")?).to_record(),
+    );
+    side.set_record(
         "tokenizer_digest",
-        subscript(subscript(meta, "key")?, "tokenizer_digest")?.clone(),
+        meta.required("key")?
+            .required("tokenizer_digest")?
+            .to_record(),
     );
     side.set(
         "provenance",
-        PyValue::str("measured(run_bench 가 이 런에 넘긴 행 · dataset_prep slice)"),
+        "measured(run_bench 가 이 런에 넘긴 행 · dataset_prep slice)".into(),
     );
     let sidecar = a.path("sidecar")?;
-    let document = pretty_document(&PyValue::Dict(side))?;
+    let document = pretty_document(&side)?;
     pyfs::write_text(&sidecar, &document)?;
     let line = Text::new()
         .lit(&format!("[dataset_prep] 런 {run_index}: {count} 행 · "))
@@ -392,16 +391,17 @@ fn remove_container(name: &str) -> Result<(), Failure> {
 /// `cmd_prepare(a)`: runs `guidellm preprocess dataset` in an offline container unless the cache already holds the
 /// result for exactly this source, tokenizer, lengths, strategy, seed, columns and image.
 pub fn cmd_prepare(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Failure> {
-    let spec = load_spec(a.attr("spec")?, console)?;
-    let kind = subscript(&spec, "dataset_kind")?;
-    if py_eq(kind, &PyValue::str("synthetic")) {
+    let spec = load_spec_record(a.attr("spec")?, console)?;
+    let spec = spec.value();
+    let kind = spec.required("dataset_kind")?;
+    if kind.text_is("synthetic") {
         return Err(die(
             console,
             2,
             &fixed("synthetic 은 전처리가 없다(호출부 결함)"),
         ));
     }
-    let raw = path_text(subscript(&spec, "dataset_path")?)?;
+    let raw = path_text(&spec.required("dataset_path")?.to_wire())?;
     let tok = a.path("tokstage")?;
     let cache = a.path("cache")?;
     if !pyfs::is_file(&raw)? {
@@ -419,28 +419,25 @@ pub fn cmd_prepare(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, 
         return Err(die(console, 2, &message));
     }
     // The key holds every input of the result. The tokenizer folder is hashed file by file in full each time.
-    let mut key = PyDict::new();
-    key.set("source_sha256", subscript(&spec, "source_sha256")?.clone());
-    key.set("dataset_kind", kind.clone());
-    key.set("column_map", subscript(&spec, "column_map")?.clone());
-    key.set(
-        "preprocess_strategy",
-        subscript(&spec, "preprocess_strategy")?.clone(),
-    );
-    key.set("seed", subscript(&spec, "seed")?.clone());
-    key.set("input_len", int_value(&a.int("input_len")?));
-    key.set("output_len", int_value(&a.int("output_len")?));
+    let mut key = JsonRecord::object();
+    key.set_record("source_sha256", spec.required("source_sha256")?.to_record());
+    key.set_record("dataset_kind", kind.to_record());
+    for field in ["column_map", "preprocess_strategy", "seed"] {
+        key.set_record(field, spec.required(field)?.to_record());
+    }
+    key.set_record("input_len", JsonRecord::from_integer(a.int("input_len")?));
+    key.set_record("output_len", JsonRecord::from_integer(a.int("output_len")?));
     key.set(
         "tokenizer_digest",
-        PyValue::str(&dir_digest(&PyValue::Str(tok.clone()))?),
+        dir_digest(&PyValue::Str(tok.clone()))?.into(),
     );
-    key.set("image", a.attr("image")?.clone());
+    key.set_record("image", JsonField::Wire(a.attr("image")?).to_record());
     let meta_path = child_path(&cache, &fixed(PREP_META));
     let out_path = child_path(&cache, &fixed(PREP_NAME));
     if pyfs::is_file(&meta_path)? && pyfs::is_file(&out_path)? {
         match read_json(&meta_path) {
             Ok(meta) => {
-                if py_eq(&dict_get(&meta, "key")?, &PyValue::Dict(key.clone())) {
+                if meta.value().get_or_null("key")?.same_value(key.value()) {
                     let line = Text::new()
                         .lit("[dataset_prep] 캐시 재사용 — ")
                         .str(&out_path)
@@ -512,23 +509,21 @@ pub fn cmd_prepare(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, 
     command.push(PyValue::str("preprocess"));
     command.push(PyValue::str("dataset"));
     let data_path = Text::new().lit("/data/").str(&path_name(&raw)).done();
-    command.push(PyValue::Str(data_arg(kind, &PyValue::Str(data_path))?));
+    let data_path = JsonRecord::from_text(data_path);
+    command.push(PyValue::Str(dataset_argument(kind, data_path.value())?));
     command.push(PyValue::str(&format!("/out/{PREP_NAME}")));
     command.push(PyValue::str("--tokenizer"));
     command.push(PyValue::str("kind=huggingface_auto,model=/tok"));
     command.push(PyValue::str("--strategy"));
-    let strategy = subscript(&spec, "preprocess_strategy")?;
+    let strategy = spec.required("preprocess_strategy")?.display_text();
     let (input_len, output_len) = (a.int("input_len")?, a.int("output_len")?);
-    command.push(text(Text::new().lit("kind=").val(strategy).lit(&format!(
+    command.push(text(Text::new().lit("kind=").str(&strategy).lit(&format!(
         ",prompt_tokens={input_len},output_tokens={output_len}"
     ))));
     command.push(PyValue::str("--data-column-mapper"));
-    command.push(PyValue::Str(column_mapper_arg(
-        &spec,
-        &PyValue::Bool(false),
-    )?));
+    command.push(PyValue::Str(column_mapper(spec, false)?));
     command.push(PyValue::str("--seed"));
-    let seed = int_call(subscript(&spec, "seed")?.peel())?;
+    let seed = int_call(spec.required("seed")?.to_wire().peel())?;
     command.push(PyValue::str(&format!("kind=static,value={seed}")));
     let banner = Text::new()
         .lit("[dataset_prep] 전처리(오프라인 · ")
@@ -596,15 +591,15 @@ pub fn cmd_prepare(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, 
                 .done(),
         ));
     }
-    let mut meta = PyDict::new();
-    meta.set("key", PyValue::Dict(key));
-    meta.set("rows", PyValue::int(rows));
-    meta.set("rows_exact_input_len", PyValue::int(exact));
+    let mut meta = JsonRecord::object();
+    meta.set_record("key", key);
+    meta.set("rows", rows.into());
+    meta.set("rows_exact_input_len", exact.into());
     meta.set(
         "provenance",
-        PyValue::str("measured(guidellm preprocess dataset · 오프라인 컨테이너)"),
+        "measured(guidellm preprocess dataset · 오프라인 컨테이너)".into(),
     );
-    let document = pretty_document(&PyValue::Dict(meta))?;
+    let document = pretty_document(&meta)?;
     pyfs::write_text(&meta_path, &document)?;
     console.print(&PyStr::new(&format!(
         "[dataset_prep] 전처리 완료 — 행 {rows} (input_len 정확 {exact})"

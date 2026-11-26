@@ -3,11 +3,11 @@
 
 use super::document::write_pretty;
 use super::{Console, Context, Done, Stop};
+use crate::campaign_record::{CampaignField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
-use crate::pydyn::dict_of;
 use crate::pynumber::{float_from_str, int_from_float, int_from_str, round_to_places};
 use crate::pystr::{is_python_space, PyStr};
-use crate::pyvalue::{float_repr, PyDict, PyValue};
+use crate::pyvalue::float_repr;
 use crate::repeat_text::cat;
 use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, ToPrimitive, Zero};
@@ -247,15 +247,13 @@ pub(super) fn prefix_record(context: &Context<'_>, console: &mut Console) -> Don
         .into());
     }
     let [output, config, before, after, since] = [0, 1, 2, 3, 4].map(|i| context.args[i].clone());
-    let mut record = PyDict::new();
-    record.set("schema_version", PyValue::int(1));
-    record.set("config", PyValue::Str(config));
-    record.set("window_start_utc", PyValue::Str(since));
+    let mut record = JsonRecord::object();
+    record.set("schema_version", 1.into());
+    record.set_record("config", JsonRecord::from_text(config));
+    record.set_record("window_start_utc", JsonRecord::from_text(since));
     record.set(
         "source",
-        PyValue::str(
-            "vllm /metrics prefix_cache_queries_total·prefix_cache_hits_total·request_success_total 실행 전후 차분(서버 전체 카운터)",
-        ),
+        "vllm /metrics prefix_cache_queries_total·prefix_cache_hits_total·request_success_total 실행 전후 차분(서버 전체 카운터)".into(),
     );
     if !before.is_empty() && !after.is_empty() {
         let [queries_before, hits_before, requests_before] = three_counts(&before)?;
@@ -265,33 +263,32 @@ pub(super) fn prefix_record(context: &Context<'_>, console: &mut Console) -> Don
             hits_after - hits_before,
             requests_after - requests_before,
         );
-        record.set("provenance", PyValue::str("measured"));
-        record.set("queries_delta", PyValue::int(queries.clone()));
-        record.set("hits_delta", PyValue::int(hits.clone()));
-        record.set("requests_delta", PyValue::int(requests));
         let rate = if queries.sign() == Sign::Plus {
-            PyValue::Float(round_to_places(true_divide(&hits, &queries)?, 4))
+            JsonRecord::from_float(round_to_places(true_divide(&hits, &queries)?, 4))
         } else {
-            PyValue::None
+            JsonRecord::NULL
         };
-        record.set("hit_rate_run", rate);
+        record.set("provenance", "measured".into());
+        record.set_record("queries_delta", JsonRecord::from_integer(queries));
+        record.set_record("hits_delta", JsonRecord::from_integer(hits));
+        record.set_record("requests_delta", JsonRecord::from_integer(requests));
+        record.set_record("hit_rate_run", rate);
     } else {
-        record.set("provenance", PyValue::str("unobserved"));
+        record.set("provenance", "unobserved".into());
         record.set(
             "reason",
-            PyValue::str("/metrics 수집 실패(전 또는 후) — 값을 추정하지 않는다"),
+            "/metrics 수집 실패(전 또는 후) — 값을 추정하지 않는다".into(),
         );
     }
-    let record = PyValue::Dict(record);
     write_pretty(&output, &record, false)?;
-    let members = dict_of(&record).expect("the record is an object");
-    let mut shown = PyDict::new();
+    let mut shown = JsonRecord::object();
     for key in ["provenance", "hit_rate_run", "requests_delta"] {
-        shown.set(key, members.get(key).cloned().unwrap_or(PyValue::None));
+        let field = record.value().get(key).unwrap_or(CampaignField::NULL);
+        shown.set_record(key, field.to_record());
     }
     console.print(cat!(
         "[run_bench] prefix cache(실행 차분): ",
-        PyValue::Dict(shown).display_text()
+        shown.value().display_text()
     ));
     Ok(())
 }

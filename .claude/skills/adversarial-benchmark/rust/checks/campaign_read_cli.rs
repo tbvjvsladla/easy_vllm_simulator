@@ -10,7 +10,8 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{dict, hex_decode, list, load_json_file, text_of};
+use agent_runtime_support::{json::from_slice_unique, serde_json::Value};
+use common::hex_decode;
 use role_contract::campaign::module_site;
 use role_contract::topology::Frame;
 use std::collections::BTreeMap;
@@ -59,29 +60,32 @@ fn mode(text: &str) -> u32 {
     u32::from_str_radix(text, 8).expect("octal mode")
 }
 
-fn strings(value: &sweep_stop::pyvalue::PyValue) -> Vec<String> {
-    list(value.clone())
-        .iter()
-        .map(|v| text_of(Some(v)))
-        .collect()
+fn frozen_value(name: &str) -> Value {
+    let path = common::data_path(&format!("campaign_read/{name}"));
+    from_slice_unique(&fs::read(&path).expect("read frozen campaign fixture"))
+        .expect("parse frozen campaign fixture")
 }
 
-fn spec(d: &sweep_stop::pyvalue::PyDict) -> TreeSpec {
-    let dirs = list(d.get("dirs").expect("dirs").clone())
+fn text(value: &Value) -> &str {
+    value.as_str().expect("fixture string")
+}
+
+fn array(value: &Value) -> &[Value] {
+    value.as_array().expect("fixture array")
+}
+
+fn spec(d: &Value) -> TreeSpec {
+    let dirs = array(&d["dirs"])
         .iter()
-        .map(|row| {
-            let r = list(row.clone());
-            (text_of(r.first()), mode(&text_of(r.get(1))))
-        })
+        .map(|row| (text(&row[0]).to_owned(), mode(text(&row[1]))))
         .collect();
-    let files = list(d.get("files").expect("files").clone())
+    let files = array(&d["files"])
         .iter()
         .map(|row| {
-            let r = list(row.clone());
             (
-                text_of(r.first()),
-                hex_decode(&text_of(r.get(1))),
-                mode(&text_of(r.get(2))),
+                text(&row[0]).to_owned(),
+                hex_decode(text(&row[1])),
+                mode(text(&row[2])),
             )
         })
         .collect();
@@ -89,42 +93,37 @@ fn spec(d: &sweep_stop::pyvalue::PyDict) -> TreeSpec {
 }
 
 fn data() -> Data {
-    let doc = load_json_file(&common::data_path("campaign_read/original26.json"));
-    let root = dict(&doc);
-    let vectors = list(root.get("vectors").expect("vectors").clone())
+    let root = frozen_value("original26.json");
+    let vectors = array(&root["vectors"])
         .iter()
-        .map(|item| {
-            let d = dict(item);
+        .map(|d| {
             let TreeSpec { dirs, files } = spec(d);
-            let pairs = |key: &str| -> Vec<(String, String)> {
-                list(d.get(key).expect(key).clone())
-                    .iter()
-                    .map(|p| {
-                        let r = list(p.clone());
-                        (text_of(r.first()), text_of(r.get(1)))
-                    })
-                    .collect()
-            };
             Vector {
-                id: text_of(d.get("id")),
-                args: strings(d.get("args").expect("args")),
-                env: pairs("env"),
-                owner: text_of(d.get("owner")),
+                id: text(&d["id"]).to_owned(),
+                args: array(&d["args"])
+                    .iter()
+                    .map(|arg| text(arg).to_owned())
+                    .collect(),
+                env: array(&d["env"])
+                    .iter()
+                    .map(|row| (text(&row[0]).to_owned(), text(&row[1]).to_owned()))
+                    .collect(),
+                owner: text(&d["owner"]).to_owned(),
                 dirs,
                 files,
-                opaque: pairs("opaque")
-                    .into_iter()
-                    .map(|(p, m)| (p, mode(&m)))
+                opaque: array(&d["opaque"])
+                    .iter()
+                    .map(|row| (text(&row[0]).to_owned(), mode(text(&row[1]))))
                     .collect(),
-                exit: text_of(d.get("exit")).parse().expect("exit"),
-                stdout: hex_decode(&text_of(d.get("stdout_hex"))),
-                stderr: hex_decode(&text_of(d.get("stderr_hex"))),
+                exit: text(&d["exit"]).parse().expect("exit"),
+                stdout: hex_decode(text(&d["stdout_hex"])),
+                stderr: hex_decode(text(&d["stderr_hex"])),
             }
         })
         .collect();
     Data {
-        other: spec(dict(root.get("other_root").expect("other_root"))),
-        append: hex_decode(&text_of(root.get("p09_append_hex"))),
+        other: spec(&root["other_root"]),
+        append: hex_decode(text(&root["p09_append_hex"])),
         vectors,
     }
 }
@@ -601,20 +600,20 @@ fn a_failing_stdout_is_a_native_status_and_no_python_retry() {
 
 #[test]
 fn every_owner_frame_row_is_bound_to_the_frozen_original_lines() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/campaign_read/owner_frame_lines.json");
-    let frozen = load_json_file(&path);
-    let frozen = dict(&frozen);
-    assert!(frozen.get("line_count").is_some(), "the frozen data records the original's length");
-    let lines = dict(frozen.get("lines").expect("lines"));
+    let frozen = frozen_value("owner_frame_lines.json");
+    assert!(
+        frozen.get("line_count").is_some(),
+        "the frozen data records the original's length"
+    );
+    let lines = frozen["lines"].as_object().expect("lines");
     for frame in OWNER_FRAMES {
-        assert!(lines.get(&frame.line.to_string()).is_some(), "a frozen line for frame {}", frame.line);
-        let line = text_of(lines.get(&frame.line.to_string()));
-        assert_eq!(
-            line.trim(),
-            frame.code,
-            "line {}",
+        assert!(
+            lines.get(&frame.line.to_string()).is_some(),
+            "a frozen line for frame {}",
             frame.line
         );
+        let line = text(&lines[&frame.line.to_string()]);
+        assert_eq!(line.trim(), frame.code, "line {}", frame.line);
         assert!(
             frame.expr.is_empty() || frame.code.contains(frame.expr),
             "{}",

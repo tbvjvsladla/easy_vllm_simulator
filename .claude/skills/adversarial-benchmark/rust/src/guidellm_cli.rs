@@ -24,13 +24,14 @@
 //! already written stay. Engine-log read problems are warnings.
 
 use crate::argv::{self, guidellm_args as arg, Outcome, PARSE_GUIDELLM};
+use crate::campaign_record::CampaignRecord as JsonRecord;
 use crate::cli::{
     on_large_stack, os_error_text, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER,
 };
 use crate::engine_log::{decode_replacing, generation_throughputs};
 use crate::guidellm::{
-    build, carry_prefix_cache, classify_errors, inherit_accept_len, BuildRequest, Failure,
-    SpecAxis, BENCH_TOOL,
+    build_record, classify_errors, inherit_accept_len, inherit_result, prefix_cache_record,
+    BuildRequest, Failure, SpecAxis, BENCH_TOOL,
 };
 use crate::guidellm_selftest::run_self_test;
 use crate::pyjson::{decode_file_text, loads, loads_text, LoadError};
@@ -38,6 +39,7 @@ use crate::pynumber::{float_from_str, round_to_two_places};
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::terminal;
+use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 use std::os::unix::ffi::OsStringExt;
@@ -164,11 +166,11 @@ fn read_file(path: &PyStr) -> Result<Vec<u8>, (&'static str, String)> {
 }
 
 /// `_load`: the JSON document of a file, or the reason the original stops (status 2 with the label).
-fn load_json(path: &PyStr, label: &str) -> Result<PyValue, Termination> {
+fn load_json(path: &PyStr, label: &str) -> Result<JsonRecord, Termination> {
     let bytes = read_file(path)
         .map_err(|(_, message)| Termination::Handled(error_line(label, &PyStr::new(&message))))?;
     let parsed = decode_file_text(&bytes).and_then(|text| loads_text(&text));
-    parsed.map_err(|error| {
+    parsed.map(JsonRecord::from_wire).map_err(|error| {
         if error.is_value_error() {
             Termination::Handled(error_line(label, &PyStr::new(&error.to_string())))
         } else {
@@ -208,15 +210,19 @@ pub(crate) fn prefix_cache_run(
     path: Option<&PyStr>,
     stderr: &mut PyStr,
 ) -> Result<PyValue, Termination> {
+    load_prefix_cache(path, stderr).map(JsonRecord::into_wire)
+}
+
+fn load_prefix_cache(path: Option<&PyStr>, stderr: &mut PyStr) -> Result<JsonRecord, Termination> {
     let Some(path) = path.filter(|path| !path.is_empty()) else {
-        return Ok(PyValue::None);
+        return Ok(JsonRecord::Native(Value::Null));
     };
     let observation = load_json(path, "--prefix-cache-json")?;
-    let carry = carry_prefix_cache(&observation)?;
-    if let Some(warning) = carry.warning {
+    let (record, warning) = prefix_cache_record(observation.value())?;
+    if let Some(warning) = warning {
         stderr.push_py(&warning);
     }
-    Ok(carry.record)
+    Ok(record)
 }
 
 // ── legacy interface ────────────────────────────────────────────────────────────
@@ -342,7 +348,7 @@ fn produce(options: &Options, stderr: &mut PyStr) -> Result<PyStr, Termination> 
     let mut spec = SpecAxis::declared_absent();
     if let Some(path) = &options.accept_len_src {
         let source = load_json(path, "--accept-len-src")?;
-        spec = inherit_accept_len(&source, &PyValue::Str(path.clone())).map_err(diagnosed)?;
+        spec = inherit_result(source.value(), path).map_err(diagnosed)?;
     }
     let engine_max = match &options.engine_log {
         Some(path) => engine_max(path, stderr)?,
@@ -353,18 +359,13 @@ fn produce(options: &Options, stderr: &mut PyStr) -> Result<PyStr, Termination> 
     let mut server_alive_at_bench_end = None;
     if let Some(path) = &options.post_health_json {
         let health = load_json(path, "--post-health-json")?;
-        let value = match &health {
-            PyValue::Dict(map) => map.get("server_alive_at_bench_end"),
-            _ => None,
-        };
-        match value {
-            Some(PyValue::Bool(alive)) => server_alive_at_bench_end = Some(*alive),
-            other => {
-                let shown = other.map_or_else(|| "None".to_string(), PyValue::repr);
-                return Err(Termination::Handled(PyStr::new(&format!(
+        let value = health.value().get("server_alive_at_bench_end");
+        server_alive_at_bench_end = value.and_then(|value| value.boolean());
+        if server_alive_at_bench_end.is_none() {
+            let shown = value.map_or_else(|| "None".to_string(), |value| value.to_wire().repr());
+            return Err(Termination::Handled(PyStr::new(&format!(
                     "[parse_guidellm] ERROR --post-health-json 에 server_alive_at_bench_end(boolean) 가 없다: {shown}\n"
-                ))));
-            }
+            ))));
         }
     }
     let document = load_json(&options.benchmarks_json, "--benchmarks-json")?;
@@ -375,12 +376,10 @@ fn produce(options: &Options, stderr: &mut PyStr) -> Result<PyStr, Termination> 
         max_error_rate: PyValue::Float(options.max_error_rate),
         server_alive_at_bench_end: server_alive_at_bench_end.map_or(PyValue::None, PyValue::Bool),
     };
-    let PyValue::Dict(mut measurement) = build(&document, &request).map_err(diagnosed)? else {
-        unreachable!("build returns an object")
-    };
-    let prefix = prefix_cache_run(options.prefix_cache_json.as_ref(), stderr)?;
-    measurement.set("prefix_cache_run", prefix);
-    let mut json = PyValue::Dict(measurement)
+    let mut measurement = build_record(document.value(), &request).map_err(diagnosed)?;
+    let prefix = load_prefix_cache(options.prefix_cache_json.as_ref(), stderr)?;
+    measurement.set_record("prefix_cache_run", prefix);
+    let mut json = measurement
         .dumps_pretty()
         .map_err(|error| Failure::new(error.python_type(), &error.to_string()))?;
     json.push_str("\n");
@@ -478,7 +477,8 @@ fn evaluate_operation(operation: &str, arguments: &Arguments) -> Result<PyValue,
                     defaults.server_alive_at_bench_end,
                 ),
             };
-            build(arguments.required("doc")?, &request)
+            let document = JsonRecord::from_wire(arguments.required("doc")?.clone());
+            build_record(document.value(), &request).map(JsonRecord::into_wire)
         }
         "inherit_accept_len" => {
             let spec = inherit_accept_len(arguments.required("src")?, arguments.required("path")?)?;
@@ -728,10 +728,10 @@ fn read_descriptor(number: i32) -> Result<Vec<u8>, (&'static str, String)> {
 /// (status 1) or an exception the body does not handle.
 fn spec_source(raw: &PyStr) -> Result<PyValue, SpecSourceStop> {
     let document = read_json_file(raw)?;
-    let warm = match &document {
-        PyValue::Dict(map) => map.get("bench_warm_json").cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    };
+    let warm = document
+        .value()
+        .get("bench_warm_json")
+        .map_or(PyValue::None, |value| value.to_wire());
     if !warm.is_truthy() {
         return Err(SpecSourceStop::Exit(Failure::new(
             "ValueError",
@@ -748,7 +748,7 @@ fn spec_source(raw: &PyStr) -> Result<PyValue, SpecSourceStop> {
         )));
     }
     let source = read_json_bytes(target.read())?;
-    inherit_accept_len(&source, &warm).map_err(|failure| {
+    inherit_result(source.value(), &warm.display_text()).map_err(|failure| {
         if failure.is_value_error() {
             SpecSourceStop::Exit(failure)
         } else {
@@ -766,18 +766,19 @@ enum SpecSourceStop {
 }
 
 /// `json.load(open(path, encoding="utf-8"))` with the handler of the helper around it.
-fn read_json_file(path: &PyStr) -> Result<PyValue, SpecSourceStop> {
+fn read_json_file(path: &PyStr) -> Result<JsonRecord, SpecSourceStop> {
     read_json_bytes(read_file(path))
 }
 
 /// The decode and parse of what `open(...)` read, under the helper's `except (OSError, ValueError)`.
 fn read_json_bytes(
     read: Result<Vec<u8>, (&'static str, String)>,
-) -> Result<PyValue, SpecSourceStop> {
+) -> Result<JsonRecord, SpecSourceStop> {
     let bytes =
         read.map_err(|(class, message)| SpecSourceStop::Exit(Failure::new(class, &message)))?;
     decode_file_text(&bytes)
         .and_then(|text| loads_text(&text))
+        .map(JsonRecord::from_wire)
         .map_err(|error| {
             if error.is_value_error() {
                 SpecSourceStop::Exit(load_failure(&error))

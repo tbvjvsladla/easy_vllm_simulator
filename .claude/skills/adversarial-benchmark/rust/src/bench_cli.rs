@@ -14,10 +14,11 @@
 
 use crate::argv::{self, Outcome, BENCH_JSON, ENGINE_LOG, PARSE_BENCH};
 use crate::bench_selftest::run_self_test;
+use crate::campaign_record::CampaignRecord;
 use crate::cli::{
     on_large_stack, print_failed, read_path, write_stderr, Streams, TRACEBACK_HEADER,
 };
-use crate::parse_bench::measure;
+use crate::parse_bench::measure_record;
 use crate::pyjson::{decode_file_text, loads_text, LoadError};
 use crate::pystr::PyStr;
 use crate::terminal;
@@ -118,7 +119,7 @@ fn bench_json_error(message: &str) -> Finished {
 fn process(bytes: &[u8], engine_path: Option<PyStr>) -> Finished {
     let loaded = decode_file_text(bytes).and_then(|text| loads_text(&text));
     let document = match loaded {
-        Ok(document) => document,
+        Ok(document) => CampaignRecord::from_wire(document),
         // `except Exception` also catches the RecursionError of a too deeply nested document.
         Err(error @ LoadError::TooDeep { .. }) => {
             let text = error.to_string();
@@ -128,8 +129,8 @@ fn process(bytes: &[u8], engine_path: Option<PyStr>) -> Finished {
     };
     let source = engine_path.map(|path| move || read_path(&path));
     let outcome = match &source {
-        Some(read) => measure(&document, Some(read)),
-        None => measure(&document, None),
+        Some(read) => measure_record(document.value(), Some(read)),
+        None => measure_record(document.value(), None),
     };
     let mut stderr: String = outcome
         .warnings
@@ -150,7 +151,7 @@ fn process(bytes: &[u8], engine_path: Option<PyStr>) -> Finished {
         Ok(measurement) => measurement,
         Err(error) => return failure(&mut stderr, error.to_string()),
     };
-    match measurement.to_value().dumps_pretty() {
+    match measurement.into_record().dumps_cli_pretty() {
         Ok(mut json) => {
             json.push_str("\n");
             Finished {
