@@ -7,12 +7,14 @@
 //! external programs, called as the original did. The spec JSON is written the way Python's `json.dump(ensure_ascii=False, indent=1)` does.
 
 use crate::regen_patches_src::{as_dict, as_text, dict_get, fail, log, sha256_bytes, verify, walk, Fail, Opts, Provenance};
-use agent_runtime_support::pyjson::{decode_file_text, loads_text};
+use crate::shell_json::{Field, ShellJson};
+use agent_runtime_support::pyjson::decode_file_utf8;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::{
     json,
     serde_json::{json, Map, Value},
 };
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -456,24 +458,57 @@ impl ResolutionStrategy {
     }
 }
 
-fn spec_paths(spec: &PyValue, strategy: ResolutionStrategy) -> Result<Vec<String>, Fail> {
-    let Some(files) = as_dict(spec)
-        .and_then(|d| dict_get(d, "files"))
-        .and_then(as_dict)
-    else {
-        return fail("resolutions 스펙에 files 가 없다");
-    };
-    let mut paths = Vec::new();
-    for (rel, entry) in files.iter() {
-        let declared = as_dict(entry)
-            .and_then(|e| dict_get(e, "strategy"))
-            .and_then(as_text);
-        if declared.as_deref() == Some(strategy.label()) {
-            paths.push(rel.to_utf8().unwrap_or_default());
+struct ResolutionPlan<'a> {
+    fork_verbatim: Vec<String>,
+    residual_files: usize,
+    derived_with_git: Option<Cow<'a, str>>,
+}
+
+impl<'a> ResolutionPlan<'a> {
+    fn from_spec(spec: &'a ShellJson) -> Result<Self, Fail> {
+        let root = spec.root();
+        let mut plan = Self {
+            fork_verbatim: Vec::new(),
+            residual_files: 0,
+            derived_with_git: root
+                .member("derived_with_git")
+                .flatten()
+                .and_then(Field::string),
+        };
+        let files = root.member("files").flatten();
+        let (native, historical) = match files {
+            Some(Field::Native(Value::Object(files))) => (Some(files), None),
+            Some(Field::Historical(PyValue::Dict(files))) => (None, Some(files)),
+            _ => return fail("resolutions 스펙에 files 가 없다"),
+        };
+        let entries = native
+            .into_iter()
+            .flatten()
+            .map(|(path, entry)| (Cow::Borrowed(path.as_str()), Field::Native(entry)))
+            .chain(historical.into_iter().flat_map(|files| {
+                files.iter().map(|(path, entry)| {
+                    // The original uses an empty subprocess path for a lone surrogate.
+                    (
+                        Cow::Owned(path.to_utf8().unwrap_or_default()),
+                        Field::Historical(entry),
+                    )
+                })
+            }));
+        for (path, entry) in entries {
+            let strategy = entry.member("strategy").flatten().and_then(Field::string);
+            match strategy.as_deref() {
+                Some(label) if label == ResolutionStrategy::ForkVerbatim.label() => {
+                    plan.fork_verbatim.push(path.into_owned());
+                }
+                Some(label) if label == ResolutionStrategy::ResidualPatch.label() => {
+                    plan.residual_files += 1;
+                }
+                _ => {}
+            }
         }
+        plan.fork_verbatim.sort();
+        Ok(plan)
     }
-    paths.sort();
-    Ok(paths)
 }
 
 fn place_fork_blob(tree: &str, repo_dir: &str, fork: &str, rel: &str) -> Result<(), Fail> {
@@ -486,36 +521,35 @@ fn place_fork_blob(tree: &str, repo_dir: &str, fork: &str, rel: &str) -> Result<
     Ok(())
 }
 
-fn apply_fork_verbatim(tree: &str, repo_dir: &str, fork: &str, spec: &PyValue) -> Result<usize, Fail> {
-    let rels = spec_paths(spec, ResolutionStrategy::ForkVerbatim)?;
-    for rel in &rels {
+fn apply_fork_verbatim(tree: &str, repo_dir: &str, fork: &str, rels: &[String]) -> Result<(), Fail> {
+    for rel in rels {
         place_fork_blob(tree, repo_dir, fork, rel)?;
         let listing = run(&["git", "ls-tree", fork, "--", rel], Some(repo_dir), true, true)?.out_text();
         let mode = listing.split_whitespace().next().unwrap_or("");
         chmod(&Path::new(tree).join(rel), if mode == "100755" { EXEC_MODE } else { FILE_MODE })?;
     }
     log(&format!("fork-verbatim {}파일 배치(바이트 아닌 **결정**을 기록한다)", rels.len()));
-    Ok(rels.len())
+    Ok(())
 }
 
-fn apply_residual(tree: &str, patch_path: &str, spec: &PyValue) -> Result<(), Fail> {
-    let rels = spec_paths(spec, ResolutionStrategy::ResidualPatch)?;
-    if rels.is_empty() {
+fn apply_residual(tree: &str, patch_path: &str, plan: &ResolutionPlan<'_>) -> Result<(), Fail> {
+    let count = plan.residual_files;
+    if count == 0 {
         return Ok(());
     }
     if !Path::new(patch_path).is_file() {
-        return fail(format!("잔차 패치 부재: {patch_path} (스펙은 {}파일을 요구한다)", rels.len()));
+        return fail(format!("잔차 패치 부재: {patch_path} (스펙은 {count}파일을 요구한다)"));
     }
     let proc = run(&["git", "apply", "-p1", patch_path], Some(tree), false, true)?;
     if proc.code != 0 {
-        let recorded = as_dict(spec).and_then(|d| dict_get(d, "derived_with_git")).and_then(as_text).unwrap_or_else(|| "unknown".to_string());
+        let recorded = plan.derived_with_git.as_deref().unwrap_or("unknown");
         return fail(format!(
             "잔차 패치 적용 실패 — 대개 `git apply --3way` 의 충돌 마커가 달라진 경우다.\n    스펙 생성 git: {recorded} · 현재 git: {}\n    {}\n    → 같은 git 으로 재시도하거나 `snapshot-resolutions` 로 잔차를 재발행하라.",
             git_version()?,
             proc.err_text().trim()
         ));
     }
-    log(&format!("잔차 패치 적용 {}파일(사람 판단이 든 유일한 부분)", rels.len()));
+    log(&format!("잔차 패치 적용 {count}파일(사람 판단이 든 유일한 부분)"));
     Ok(())
 }
 
@@ -539,10 +573,10 @@ fn materialize(tree: &str, files_root: &str, files: &[(String, String)]) -> Resu
     Ok(())
 }
 
-fn load_spec(spec_path: &str) -> Result<PyValue, Fail> {
+fn load_spec(spec_path: &str) -> Result<ShellJson, Fail> {
     let bytes = std::fs::read(spec_path).or_else(|e| io_fail(spec_path, e))?;
-    let text = decode_file_text(&bytes).map_err(|e| Fail(format!("{spec_path}: {e:?}")))?;
-    loads_text(&text).map_err(|e| Fail(format!("{spec_path}: {e}")))
+    let text = decode_file_utf8(&bytes).map_err(|e| Fail(format!("{spec_path}: {e:?}")))?;
+    ShellJson::text(&text).map_err(|e| Fail(format!("{spec_path}: {e}")))
 }
 
 fn cmd_derive(o: &Opts, prov: &Provenance, path: &str) -> Result<i32, Fail> {
@@ -556,8 +590,9 @@ fn cmd_derive(o: &Opts, prov: &Provenance, path: &str) -> Result<i32, Fail> {
     let src = source_of(man)?;
     let repo_dir = ensure_source_clone(&work, &src)?;
     let (tree, _conflicts) = mechanical_tree(&work, &repo_dir, man, files, &src, "derive-tree")?;
-    apply_fork_verbatim(&tree, &repo_dir, &src.fork_head_sha, &spec)?;
-    apply_residual(&tree, &patch_path, &spec)?;
+    let plan = ResolutionPlan::from_spec(&spec)?;
+    apply_fork_verbatim(&tree, &repo_dir, &src.fork_head_sha, &plan.fork_verbatim)?;
+    apply_residual(&tree, &patch_path, &plan)?;
     materialize(&tree, &files_root, files)?;
     let rc = verify(&files_root, files, false);
     if rc == 0 {
