@@ -398,6 +398,17 @@ impl<'a> ModelValue<'a> {
         }
     }
 
+    pub(crate) fn floating(self) -> Option<f64> {
+        match self {
+            Self::Native(Value::Number(number)) if number.is_f64() => number.as_f64(),
+            Self::Legacy(value) => match value.peel() {
+                PyValue::Float(number) => Some(*number),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub(crate) fn int(self) -> Res<BigInt> {
         match self {
             Self::Native(value) => match value {

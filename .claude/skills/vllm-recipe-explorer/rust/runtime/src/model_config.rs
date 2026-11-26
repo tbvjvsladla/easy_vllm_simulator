@@ -4,7 +4,7 @@
 //! functions of [`crate::quant_table`]. Inputs are borrowed; warnings lists are written to in place.
 
 use crate::model_dyn::{
-    compare_text, contains, ends_with, float_of, floor_div, int_of, int_over_float,
+    compare_text, contains, ends_with, float_of, floor_div, int_over_float,
     is_os_value_or_struct_error, is_type_or_value_error, lstrip_slashes, round_to_int,
     rstrip_slashes, s, starts_with, tail_from, KeyMap, Message, Warnings,
 };
@@ -693,44 +693,35 @@ pub(crate) fn native_weight_bytes_at(
                     .unwrap_or(ModelValue::NULL),
                 None => ModelValue::NULL,
             };
-            let total = total.to_legacy();
-            let numeric = matches!(
-                total.peel(),
-                PyValue::Int(_) | PyValue::Float(_) | PyValue::Bool(_)
-            );
-            if numeric
-                && crate::model_dyn::compare(
-                    agent_runtime_support::pyops::Compare::Greater,
-                    &total,
-                    &PyValue::int(0),
-                )?
-                && real > BigInt::zero()
-            {
-                let total_float = float_of(&total)?;
-                let ratio = crate::model_dyn::int_over_float(&real, 1.0)
-                    .map(|real_float| total_float / real_float)?;
-                if !(0.9..=1.1).contains(&ratio) {
-                    let gib = BigInt::from(1u64 << 30);
-                    let total_gib = match total.peel() {
-                        PyValue::Float(number) => number / (1u64 << 30) as f64,
-                        other => {
-                            let integer = int_of(other)?;
-                            crate::model_dyn::int_over_int(&integer, &gib)?
-                        }
-                    };
-                    let real_gib = crate::model_dyn::int_over_int(&real, &gib)?;
-                    warn(
-                        Message::new()
-                            .lit("index metadata.total_size=")
-                            .text(&fixed(total_gib, 2))
-                            .lit(" GiB 가 실제 샤드 합 ")
-                            .text(&fixed(real_gib, 2))
-                            .lit(" GiB 의 ")
-                            .text(&fixed(ratio, 2))
-                            .lit("배 — 발행자가 다른 dtype 기준으로 적은 값이다. 실제 파일 크기를 채택한다.")
-                            .done(),
-                    )?;
+            if real.is_zero() {
+                return Ok(Some(real));
+            }
+            let (total_float, total_integer) = match (total.integer(), total.floating()) {
+                (Some(integer), _) if integer > BigInt::zero() => {
+                    (crate::pyexpr::float_of_int(&integer)?, Some(integer))
                 }
+                (_, Some(number)) if number > 0.0 => (number, None),
+                _ => return Ok(Some(real)),
+            };
+            let ratio = total_float / int_over_float(&real, 1.0)?;
+            if !(0.9..=1.1).contains(&ratio) {
+                let gib = BigInt::from(1u64 << 30);
+                let total_gib = match total_integer {
+                    Some(integer) => crate::model_dyn::int_over_int(&integer, &gib)?,
+                    None => total_float / (1u64 << 30) as f64,
+                };
+                let real_gib = crate::model_dyn::int_over_int(&real, &gib)?;
+                warn(
+                    Message::new()
+                        .lit("index metadata.total_size=")
+                        .text(&fixed(total_gib, 2))
+                        .lit(" GiB 가 실제 샤드 합 ")
+                        .text(&fixed(real_gib, 2))
+                        .lit(" GiB 의 ")
+                        .text(&fixed(ratio, 2))
+                        .lit("배 — 발행자가 다른 dtype 기준으로 적은 값이다. 실제 파일 크기를 채택한다.")
+                        .done(),
+                )?;
             }
             Ok(Some(real))
         })();
