@@ -19,6 +19,7 @@
 use crate::support::*;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use upstream_runtime::classify_source::{load_pattern_records, PatternRecord};
@@ -197,16 +198,8 @@ fn has(root: &Path, code: &str) -> R<bool> {
     Ok(arch_codes(root)?.contains(code))
 }
 
-fn load_json_path(path: &Path) -> R<PyValue> {
-    json_loads(&read_path(path)?)
-}
-
 fn dumps(v: &PyValue) -> R<String> {
     v.dumps_ascii().map_err(|e| Fail::new("TypeError", format!("{e:?}")))
-}
-
-fn dumps_sorted(v: &PyValue) -> R<String> {
-    dumps(&sort_keys(v))
 }
 
 fn sort_keys(v: &PyValue) -> PyValue {
@@ -225,43 +218,168 @@ fn sort_keys(v: &PyValue) -> PyValue {
     }
 }
 
-fn dict_mut(v: &mut PyValue) -> R<&mut PyDict> {
-    match v {
-        PyValue::Dict(d) => Ok(d),
-        _ => Err(Fail::new("TypeError", "not a dict")),
+/// The mutation fixtures accept historical JSON before choosing an in-memory
+/// representation. In particular, an overwritten nonfinite value must parse.
+#[derive(Clone)]
+enum ArchRecord {
+    Native(Value),
+    Wire(PyValue),
+}
+
+impl ArchRecord {
+    fn load(path: &Path) -> R<Self> {
+        let wire = json_loads(&read_path(path)?)?;
+        Ok(Value::try_from(&wire).map_or(Self::Wire(wire), Self::Native))
+    }
+
+    fn field(&self) -> ArchField<'_> {
+        match self {
+            Self::Native(value) => ArchField::Native(value),
+            Self::Wire(value) => ArchField::Wire(value),
+        }
+    }
+
+    fn object_mut(&mut self, message: &str) -> R<ArchObject<'_>> {
+        match self {
+            Self::Native(value) => value.as_object_mut().map(ArchObject::Native),
+            Self::Wire(PyValue::Dict(fields)) => Some(ArchObject::Wire(fields)),
+            Self::Wire(_) => None,
+        }.ok_or_else(|| Fail::new("TypeError", message))
+    }
+
+    fn into_wire(self) -> PyValue {
+        match self {
+            Self::Native(value) => PyValue::from(value),
+            Self::Wire(value) => value,
+        }
+    }
+
+    fn write(&self, path: &Path, sorted: bool) -> R {
+        // The auditor still observes the original ASCII bytes, spelling and
+        // numeric formatting, including for records represented natively.
+        let wire = match (self, sorted) {
+            (Self::Native(value), true) => {
+                let mut value = value.clone();
+                value.sort_all_objects();
+                PyValue::from(value)
+            }
+            (Self::Native(value), false) => PyValue::from(value),
+            (Self::Wire(value), true) => sort_keys(value),
+            (Self::Wire(value), false) => return write(path, &dumps(value)?),
+        };
+        write(path, &dumps(&wire)?)
     }
 }
 
-fn dget<'a>(v: &'a PyValue, k: &str) -> R<&'a PyValue> {
-    jget(v, k)
+enum ArchField<'a> {
+    Native(&'a Value),
+    Wire(&'a PyValue),
 }
 
-fn ps(s: &str) -> PyValue {
-    PyValue::str(s)
+impl<'a> ArchField<'a> {
+    fn get(self, key: &str) -> R<Self> {
+        match self {
+            Self::Native(value) => record_field(value, key).map(Self::Native),
+            Self::Wire(value) => jget(value, key).map(Self::Wire),
+        }
+    }
+
+    fn text(self) -> Option<String> {
+        match self {
+            Self::Native(value) => value.as_str().map(str::to_owned),
+            Self::Wire(value) => jstr(value),
+        }
+    }
+
+    fn to_owned(&self) -> ArchRecord {
+        match self {
+            Self::Native(value) => ArchRecord::Native((*value).clone()),
+            Self::Wire(value) => ArchRecord::Wire((*value).clone()),
+        }
+    }
+}
+
+enum ArchObject<'a> {
+    Native(&'a mut Map<String, Value>),
+    Wire(&'a mut PyDict),
+}
+
+impl<'a> ArchObject<'a> {
+    fn child(self, key: &str) -> R<Self> {
+        let not_object = || Fail::new("TypeError", "not a dict");
+        let missing = || Fail::new("KeyError", repr(key));
+        match self {
+            Self::Native(fields) => fields.get_mut(key).ok_or_else(missing)?
+                .as_object_mut().map(Self::Native).ok_or_else(not_object),
+            Self::Wire(fields) => match fields.get_mut(key).ok_or_else(missing)? {
+                PyValue::Dict(child) => Ok(Self::Wire(child)),
+                _ => Err(not_object()),
+            },
+        }
+    }
+
+    fn field(&self, key: &str) -> R<ArchField<'_>> {
+        match self {
+            Self::Native(fields) => fields.get(key).map(ArchField::Native),
+            Self::Wire(fields) => fields.get(key).map(ArchField::Wire),
+        }.ok_or_else(|| Fail::new("KeyError", repr(key)))
+    }
+
+    fn set(&mut self, key: &str, value: impl Into<Value>) {
+        let value = value.into();
+        match self {
+            Self::Native(fields) => { fields.insert(key.to_owned(), value); }
+            Self::Wire(fields) => fields.set(key, PyValue::from(value)),
+        }
+    }
+
+    fn set_record(&mut self, key: &str, record: ArchRecord) {
+        match (self, record) {
+            (Self::Native(fields), ArchRecord::Native(value)) => {
+                fields.insert(key.to_owned(), value);
+            }
+            (Self::Wire(fields), value) => fields.set(key, value.into_wire()),
+            // These records are copied within the same parsed document.
+            (Self::Native(_), ArchRecord::Wire(_)) => unreachable!("record came from this native document"),
+        }
+    }
+
+    fn remove(&mut self, key: &str) {
+        match self {
+            Self::Native(fields) => { fields.shift_remove(key); }
+            Self::Wire(fields) => *(*fields) = without(fields, key),
+        }
+    }
+
+    fn empty_record(&self) -> ArchRecord {
+        match self {
+            Self::Native(_) => ArchRecord::Native(Value::Object(Map::new())),
+            Self::Wire(_) => ArchRecord::Wire(PyValue::Dict(PyDict::new())),
+        }
+    }
 }
 
 /// The ledger document of the fixture and a handle on one variant entry.
 struct Ledger {
     root: PathBuf,
-    doc: PyValue,
+    doc: ArchRecord,
 }
 
 impl Ledger {
     fn load(root: &Path) -> R<Ledger> {
-        Ok(Ledger { root: root.to_path_buf(), doc: load_json_path(&root.join(LEDGER))? })
+        Ok(Ledger { root: root.to_path_buf(), doc: ArchRecord::load(&root.join(LEDGER))? })
     }
-    fn variants(&mut self) -> R<&mut PyDict> {
-        let d = dict_mut(&mut self.doc)?;
-        dict_mut(d.get_mut("source_build_variants").ok_or_else(|| Fail::new("KeyError", "'source_build_variants'"))?)
+    fn variants(&mut self) -> R<ArchObject<'_>> {
+        self.doc.object_mut("not a dict")?.child("source_build_variants")
     }
-    fn entry(&mut self, id: &str) -> R<&mut PyDict> {
-        dict_mut(self.variants()?.get_mut(id).ok_or_else(|| Fail::new("KeyError", repr(id)))?)
+    fn entry(&mut self, id: &str) -> R<ArchObject<'_>> {
+        self.variants()?.child(id)
     }
-    fn entry_value(&self, id: &str) -> R<PyValue> {
-        Ok(dget(dget(&self.doc, "source_build_variants")?, id)?.clone())
+    fn entry_value(&self, id: &str) -> R<ArchRecord> {
+        Ok(self.doc.field().get("source_build_variants")?.get(id)?.to_owned())
     }
     fn save(&self) -> R {
-        write(&self.root.join(LEDGER), &dumps(&self.doc)?)
+        self.doc.write(&self.root.join(LEDGER), false)
     }
 }
 
@@ -276,39 +394,32 @@ fn without(d: &PyDict, key: &str) -> PyDict {
     out
 }
 
-fn pop(d: &mut PyDict, key: &str) {
-    *d = without(d, key);
-}
-
-fn entry_str(e: &PyDict, k: &str) -> R<PyValue> {
-    e.get(k).cloned().ok_or_else(|| Fail::new("KeyError", repr(k)))
-}
-
 /// `_write_arch_regression_artifact(root, entry)`.
-fn write_arch_regression_artifact(root: &Path, entry: &mut PyDict) -> R {
+fn write_arch_regression_artifact(root: &Path, mut entry: ArchObject<'_>) -> R {
     let rel = ".claude/policies/arch_variant_evidence/test-regression.json";
-    let mut a = PyDict::new();
-    a.set("schema_version", PyValue::int(1));
-    a.set("kind", ps("arch_variant_regression"));
-    a.set("result", ps("PASS"));
-    for k in ["variant_id", "vllm_repo", "vllm_ref", "track", "architecture", "image_tag"] {
-        a.set(k, entry_str(entry, k)?);
+    let mut artifact = entry.empty_record();
+    {
+        let mut fields = artifact.object_mut("not a dict")?;
+        fields.set("schema_version", 1);
+        fields.set("kind", "arch_variant_regression");
+        fields.set("result", "PASS");
+        for k in ["variant_id", "vllm_repo", "vllm_ref", "track", "architecture", "image_tag"] {
+            fields.set_record(k, entry.field(k)?.to_owned());
+        }
+        fields.set("existing_models", json!(["fixture-existing-model"]));
     }
-    a.set("existing_models", PyValue::List(vec![ps("fixture-existing-model")]));
-    write(&root.join(rel), &dumps_sorted(&PyValue::Dict(a))?)?;
-    let mut ptr = PyDict::new();
-    ptr.set("path", ps(rel));
-    entry.set("regression_evidence", PyValue::Dict(ptr));
+    artifact.write(&root.join(rel), true)?;
+    entry.set("regression_evidence", json!({"path": rel}));
     Ok(())
 }
 
 /// `_mutate_arch_artifact(root, entry, field, mutate)`.
-fn mutate_arch_artifact(root: &Path, entry: &PyValue, field: &str, mutate: impl FnOnce(&mut PyDict)) -> R {
-    let rel = jstr(dget(dget(entry, field)?, "path")?).ok_or_else(|| Fail::new("TypeError", "pointer path"))?;
+fn mutate_arch_artifact(root: &Path, entry: &ArchRecord, field: &str, mutate: impl FnOnce(ArchObject<'_>)) -> R {
+    let rel = entry.field().get(field)?.get("path")?.text().ok_or_else(|| Fail::new("TypeError", "pointer path"))?;
     let path = root.join(rel);
-    let mut artifact = load_json_path(&path)?;
-    mutate(dict_mut(&mut artifact)?);
-    write(&path, &dumps_sorted(&artifact)?)
+    let mut artifact = ArchRecord::load(&path)?;
+    mutate(artifact.object_mut("not a dict")?);
+    artifact.write(&path, true)
 }
 
 fn replace_in(path: &Path, old: &str, new: &str) -> R {
@@ -360,19 +471,19 @@ pub fn predicate_ARCH_WALL_VARIANT_LADDER_C2() -> R {
     let tmp = TempDir::new("arch-c2-")?;
     let root = arch_contract_repo(tmp.path())?;
     let mut l = Ledger::load(&root)?;
-    l.entry(VARIANT)?.set("image_tag", ps("easy-vllm:deepseek-v4-flash-source-sm12x"));
+    l.entry(VARIANT)?.set("image_tag", "easy-vllm:deepseek-v4-flash-source-sm12x");
     l.save()?;
     req(has(&root, "ARCH_VARIANT_MODEL_KEYED_IMAGE")?, "predicate requirement failed at original line 2785")?;
     // `doc["source_build_variants"]["track-sm12x"] = doc[...].pop("deepseek-v4-flash-sm12x")`
     let moved = l.entry_value(VARIANT)?;
     {
-        let vars = l.variants()?;
-        pop(vars, VARIANT);
-        vars.set("track-sm12x", moved);
+        let mut vars = l.variants()?;
+        vars.remove(VARIANT);
+        vars.set_record("track-sm12x", moved);
     }
     l.save()?;
     req(has(&root, "ARCH_VARIANT_MODEL_KEYED_IMAGE")?, "renaming the attacker-controlled ledger key must not hide a model-keyed image")?;
-    l.entry("track-sm12x")?.set("image_tag", ps("easy-vllm:0.23.0-cu132-aarch64-source-wrong"));
+    l.entry("track-sm12x")?.set("image_tag", "easy-vllm:0.23.0-cu132-aarch64-source-wrong");
     l.save()?;
     req(has(&root, "ARCH_VARIANT_NOT_SUPERSET_TAG")?, "predicate requirement failed at original line 2794")?;
     Ok(())
@@ -384,19 +495,17 @@ pub fn predicate_ARCH_WALL_VARIANT_LADDER_C3() -> R {
         let root = arch_contract_repo(tmp.path())?;
         let mut l = Ledger::load(&root)?;
         {
-            let base = l.entry(VARIANT)?;
-            base.set("status", ps("VALIDATED"));
+            let mut base = l.entry(VARIANT)?;
+            base.set("status", "VALIDATED");
             write_arch_regression_artifact(&root, base)?;
         }
         l.save()?;
         req(!has(&root, "ARCH_VARIANT_MULTIPLE_ACTIVE_TRACKS")?, "predicate requirement failed at original line 2806")?;
-        let mut other = match l.entry_value(VARIANT)?.peel() {
-            PyValue::Dict(d) => d.clone(),
-            _ => return Err(Fail::new("TypeError", "entry")),
-        };
-        other.set("image_tag", ps("easy-vllm:0.23.0-cu132-aarch64-source-sm121a"));
-        other.set("track", ps("source-sm121a"));
-        l.variants()?.set("other-model-sm121a", PyValue::Dict(other));
+        let mut other = l.entry_value(VARIANT)?;
+        let mut fields = other.object_mut("entry")?;
+        fields.set("image_tag", "easy-vllm:0.23.0-cu132-aarch64-source-sm121a");
+        fields.set("track", "source-sm121a");
+        l.variants()?.set_record("other-model-sm121a", other);
         l.save()?;
         req(has(&root, "ARCH_VARIANT_MULTIPLE_ACTIVE_TRACKS")?, "predicate requirement failed at original line 2810")?;
     }
@@ -404,15 +513,13 @@ pub fn predicate_ARCH_WALL_VARIANT_LADDER_C3() -> R {
         let tmp = TempDir::new("arch-c3b-")?;
         let root = arch_contract_repo(tmp.path())?;
         let mut l = Ledger::load(&root)?;
-        let mut hidden = match l.entry_value(VARIANT)?.peel() {
-            PyValue::Dict(d) => d.clone(),
-            _ => return Err(Fail::new("TypeError", "entry")),
-        };
-        pop(l.variants()?, VARIANT);
-        hidden.set("status", ps("VALIDATED"));
-        pop(&mut hidden, "regression_evidence");
-        hidden.set("image_tag", ps("easy-vllm:deepseek-v4-flash-source-sm12x"));
-        l.variants()?.set("_hidden_active_variant", PyValue::Dict(hidden));
+        let mut hidden = l.entry_value(VARIANT)?;
+        let mut fields = hidden.object_mut("entry")?;
+        l.variants()?.remove(VARIANT);
+        fields.set("status", "VALIDATED");
+        fields.remove("regression_evidence");
+        fields.set("image_tag", "easy-vllm:deepseek-v4-flash-source-sm12x");
+        l.variants()?.set_record("_hidden_active_variant", hidden);
         l.save()?;
         req(has(&root, "ARCH_VARIANT_METADATA_KEY_INVALID")?, "predicate requirement failed at original line 2821")?;
     }
@@ -421,8 +528,8 @@ pub fn predicate_ARCH_WALL_VARIANT_LADDER_C3() -> R {
         let root = arch_contract_repo(tmp.path())?;
         let mut l = Ledger::load(&root)?;
         {
-            let e = l.entry(VARIANT)?;
-            e.set("status", ps("UNVALIDATED"));
+            let mut e = l.entry(VARIANT)?;
+            e.set("status", "UNVALIDATED");
             write_arch_regression_artifact(&root, e)?;
         }
         l.save()?;
@@ -434,16 +541,16 @@ pub fn predicate_ARCH_WALL_VARIANT_LADDER_C3() -> R {
         let mut l = Ledger::load(&root)?;
         for bad in ["SUPERSEDED_PENDING", "SUPERSEDED", "SUPERSEDED@0.24", "SUPERSEDED@0.24.0.1"] {
             {
-                let e = l.entry(VARIANT)?;
-                e.set("status", ps(bad));
-                pop(e, "regression_evidence");
+                let mut e = l.entry(VARIANT)?;
+                e.set("status", bad);
+                e.remove("regression_evidence");
             }
             l.save()?;
             let codes = arch_codes(&root)?;
             req(codes.contains("ARCH_VARIANT_STATUS_INVALID"), format!("{} must be refused as a malformed retirement marker", repr(bad)))?;
             req(codes.contains("ARCH_VARIANT_ACTIVE_NOT_VALIDATED"), format!("{} must fall through to the active-track gate, never be silently retired", repr(bad)))?;
         }
-        l.entry(VARIANT)?.set("status", ps("SUPERSEDED@0.24.0; whatever prose the maintainer chooses to write here"));
+        l.entry(VARIANT)?.set("status", "SUPERSEDED@0.24.0; whatever prose the maintainer chooses to write here");
         l.save()?;
         let codes = arch_codes(&root)?;
         req(!codes.contains("ARCH_VARIANT_STATUS_INVALID"), "a well-formed retirement marker must be admitted regardless of its trailing prose")?;
@@ -454,11 +561,11 @@ pub fn predicate_ARCH_WALL_VARIANT_LADDER_C3() -> R {
         let root = arch_contract_repo(tmp.path())?;
         let mut l = Ledger::load(&root)?;
         {
-            let d = dict_mut(&mut l.doc)?;
-            d.set("schema_version", PyValue::List(vec![]));
-            d.set("unexpected", PyValue::Bool(true));
+            let mut d = l.doc.object_mut("not a dict")?;
+            d.set("schema_version", json!([]));
+            d.set("unexpected", true);
         }
-        l.entry(VARIANT)?.set("unexpected", PyValue::Bool(true));
+        l.entry(VARIANT)?.set("unexpected", true);
         l.save()?;
         let codes = arch_codes(&root)?;
         req(codes.contains("ARCH_VARIANT_LEDGER_SHAPE_INVALID"), "predicate requirement failed at original line 2856")?;
@@ -468,7 +575,7 @@ pub fn predicate_ARCH_WALL_VARIANT_LADDER_C3() -> R {
 }
 
 /// One fixture whose variant's approval artifact is rewritten by `mutate`; returns whether `code` fires.
-fn approval_mutation_fires(tag: &str, code: &str, mutate: impl FnOnce(&mut PyDict)) -> R<bool> {
+fn approval_mutation_fires(tag: &str, code: &str, mutate: impl FnOnce(ArchObject<'_>)) -> R<bool> {
     let tmp = TempDir::new(tag)?;
     let root = arch_contract_repo(tmp.path())?;
     let l = Ledger::load(&root)?;
@@ -487,38 +594,36 @@ pub fn predicate_ARCH_WALL_VARIANT_LADDER_C4() -> R {
         let tmp = TempDir::new("arch-c4a-")?;
         let root = arch_contract_repo(tmp.path())?;
         let mut l = Ledger::load(&root)?;
-        let original_pointer = entry_str(l.entry(VARIANT)?, "evidence")?;
-        let mut missing = PyDict::new();
-        missing.set("path", ps("missing-approval.json"));
-        l.entry(VARIANT)?.set("evidence", PyValue::Dict(missing));
+        let original_pointer = l.entry(VARIANT)?.field("evidence")?.to_owned();
+        l.entry(VARIANT)?.set("evidence", json!({"path": "missing-approval.json"}));
         l.save()?;
         req(has(&root, "ARCH_VARIANT_ARTIFACT_UNBOUND")?, "predicate requirement failed at original line 2873")?;
 
-        l.entry(VARIANT)?.set("evidence", original_pointer.clone());
-        let apath = root.join(jstr(dget(&original_pointer, "path")?).unwrap_or_default());
-        let mut artifact = load_json_path(&apath)?;
-        dict_mut(&mut artifact)?.set("result", ps("FAIL"));
-        write(&apath, &dumps_sorted(&artifact)?)?;
+        l.entry(VARIANT)?.set_record("evidence", original_pointer.clone());
+        let apath = root.join(original_pointer.field().get("path")?.text().unwrap_or_default());
+        let mut artifact = ArchRecord::load(&apath)?;
+        artifact.object_mut("not a dict")?.set("result", "FAIL");
+        artifact.write(&apath, true)?;
         l.save()?;
         req(has(&root, "ARCH_VARIANT_ARTIFACT_BINDING_MISMATCH")?, "predicate requirement failed at original line 2893")?;
 
-        l.entry(VARIANT)?.set("evidence", ps(""));
+        l.entry(VARIANT)?.set("evidence", "");
         l.save()?;
         req(has(&root, "ARCH_VARIANT_ARTIFACT_POINTER_INVALID")?, "predicate requirement failed at original line 2897")?;
         replace_in(&root.join(WORKFLOW), "testlog 기록 + 사람 승인", "사람 승인")?;
         req(has(&root, "ARCH_VARIANT_HITL_EVIDENCE_ORDER_INVALID")?, "predicate requirement failed at original line 2900")?;
     }
-    req(approval_mutation_fires("arch-c4b-", "ARCH_VARIANT_APPROVAL_IDENTITY_MISSING", |a| a.set("approved_by", ps("HITL:AUTOMATION:unattended")))?,
+    req(approval_mutation_fires("arch-c4b-", "ARCH_VARIANT_APPROVAL_IDENTITY_MISSING", |mut a| a.set("approved_by", "HITL:AUTOMATION:unattended"))?,
         "predicate requirement failed at original line 2909")?;
-    req(approval_mutation_fires("arch-c4c-", "ARCH_VARIANT_APPROVAL_GROUNDING_MISSING", |a| {
-        a.set("source_evidence", ps("x"));
-        a.set("approved_scope", ps("x"));
+    req(approval_mutation_fires("arch-c4c-", "ARCH_VARIANT_APPROVAL_GROUNDING_MISSING", |mut a| {
+        a.set("source_evidence", "x");
+        a.set("approved_scope", "x");
     })?, "predicate requirement failed at original line 2920")?;
     for (field, value) in [
         ("source_evidence", "plan_26062818 §999 R999 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
         ("approved_scope", "This explicitly denies that serving smoke remains final arbitration for this variant."),
     ] {
-        req(approval_mutation_fires("arch-c4d-", "ARCH_VARIANT_APPROVAL_GROUNDING_MISSING", |a| a.set(field, ps(value)))?,
+        req(approval_mutation_fires("arch-c4d-", "ARCH_VARIANT_APPROVAL_GROUNDING_MISSING", |mut a| a.set(field, value))?,
             "predicate requirement failed at original line 2933")?;
     }
     {
@@ -527,9 +632,9 @@ pub fn predicate_ARCH_WALL_VARIANT_LADDER_C4() -> R {
         std::fs::remove_file(root.join(PROVENANCE)).map_err(|e| Fail::new("OSError", e.to_string()))?;
         req(has(&root, "ARCH_VARIANT_APPROVAL_GROUNDING_MISSING")?, "predicate requirement failed at original line 2938")?;
     }
-    req(approval_mutation_fires("arch-c4f-", "ARCH_VARIANT_ARTIFACT_SHAPE_INVALID", |a| {
-        pop(a, "schema_version");
-        a.set("unexpected", PyValue::Bool(true));
+    req(approval_mutation_fires("arch-c4f-", "ARCH_VARIANT_ARTIFACT_SHAPE_INVALID", |mut a| {
+        a.remove("schema_version");
+        a.set("unexpected", true);
     })?, "predicate requirement failed at original line 2949")?;
     Ok(())
 }
@@ -539,9 +644,9 @@ pub fn predicate_ARCH_WALL_VARIANT_LADDER_C5() -> R {
     let root = arch_contract_repo(tmp.path())?;
     let mut l = Ledger::load(&root)?;
     {
-        let e = l.entry(VARIANT)?;
-        e.set("status", ps("VALIDATED"));
-        pop(e, "regression_evidence");
+        let mut e = l.entry(VARIANT)?;
+        e.set("status", "VALIDATED");
+        e.remove("regression_evidence");
     }
     l.save()?;
     req(has(&root, "ARCH_VARIANT_REGRESSION_EVIDENCE_MISSING")?, "predicate requirement failed at original line 2961")?;
@@ -549,13 +654,13 @@ pub fn predicate_ARCH_WALL_VARIANT_LADDER_C5() -> R {
     l.save()?;
     req(!has(&root, "ARCH_VARIANT_REGRESSION_EVIDENCE_MISSING")?, "predicate requirement failed at original line 2964")?;
     let entry = l.entry_value(VARIANT)?;
-    let rpath = root.join(jstr(dget(dget(&entry, "regression_evidence")?, "path")?).unwrap_or_default());
-    let mut regression = load_json_path(&rpath)?;
-    dict_mut(&mut regression)?.set("existing_models", PyValue::List(vec![]));
-    write(&rpath, &dumps_sorted(&regression)?)?;
+    let rpath = root.join(entry.field().get("regression_evidence")?.get("path")?.text().unwrap_or_default());
+    let mut regression = ArchRecord::load(&rpath)?;
+    regression.object_mut("not a dict")?.set("existing_models", json!([]));
+    regression.write(&rpath, true)?;
     l.save()?;
     req(has(&root, "ARCH_VARIANT_REGRESSION_MODELS_MISSING")?, "predicate requirement failed at original line 2982")?;
-    mutate_arch_artifact(&root, &entry, "regression_evidence", |a| a.set("existing_models", PyValue::Bool(true)))?;
+    mutate_arch_artifact(&root, &entry, "regression_evidence", |mut a| a.set("existing_models", true))?;
     l.save()?;
     req(has(&root, "ARCH_VARIANT_REGRESSION_MODELS_MISSING")?, "predicate requirement failed at original line 2986")?;
     Ok(())

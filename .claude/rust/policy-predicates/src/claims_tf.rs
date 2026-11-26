@@ -325,12 +325,7 @@ fn gate(c: &GateCase) -> R<(String, String, i64)> {
 
 fn contract(man: &str) -> R<(bool, i32)> {
     let res = crate::claims_owner::evaluate(man, "single")?;
-    let flag = matches!(res.get("flag").map(PyValue::peel), Some(PyValue::Bool(true)));
-    let code = match res.get("exit_code").map(PyValue::peel) {
-        Some(PyValue::Int(i)) => i.to_string().parse::<i32>().unwrap_or(-1),
-        _ => -1,
-    };
-    Ok((flag, code))
+    Ok((res.flag(), res.exit_code()))
 }
 
 pub fn predicate_TERRAFORM_FLAG_GATE_C1() -> R {
@@ -606,13 +601,11 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C2() -> R {
     req(ok.code == 0 && ok.stdout.contains("ARCH=aarch64"), format!("with a real manifest fact present, the real value is used: rc={} {}{}", ok.code, ok.stdout, tail_chars(&ok.stderr, 400)))?;
 
     // info-only/advisory/HF-lookup capability survives Flag absence entirely.
-    let cfg = json_loads("{\"quantization_config\": {\"quant_method\": \"fp8\"}}")?;
-    let cprec = recipe_runtime::model_card::config_precision(&cfg).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))?;
+    let cfg = fixture_json("{\"quantization_config\": {\"quant_method\": \"fp8\"}}")?;
+    let cprec = recipe_runtime::model_card::config_precision_value(&cfg).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))?;
     req(cprec.to_utf8().unwrap_or_default().starts_with("fp8"), "informational config-precision cross-check needs zero HW/Flag context")?;
-    let cardp = recipe_runtime::model_card::card_precision(&PyValue::str("| DeepSeek-V4-Flash | FP4 + FP8 Mixed (experts FP4) |\n"), &PyValue::str("DeepSeek-V4-Flash"))
-        .map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))?;
-    let truthy = |k: &str| cardp.get(k).map_or(false, PyValue::is_truthy);
-    req(truthy("mixed_note") || truthy("table_row"), "predicate requirement failed at original line 2184")
+    let card = "| DeepSeek-V4-Flash | FP4 + FP8 Mixed (experts FP4) |\n";
+    req(recipe_runtime::model_card::card_has_precision_evidence(card, "DeepSeek-V4-Flash"), "predicate requirement failed at original line 2184")
 }
 
 pub fn predicate_TERRAFORM_FLAG_GATE_C3() -> R {
@@ -734,12 +727,12 @@ pub fn predicate_ROOT_SURFACE_REGISTRY_C3() -> R {
 pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C1() -> R {
     use sweep_stop::campaign_write::{grounding_terms, FILL};
     let long = "x".repeat(200);
-    let decl = sweep_dict(&format!("{{\"control_variables\": {{\"model\": \"Qwen3-4B\", \"vllm_version\": \"0.26.0\", \"_note\": \"사람 주석\", \"big\": {}}}}}", json_str(&long)))?;
+    let decl = fixture_json(&format!("{{\"control_variables\": {{\"model\": \"Qwen3-4B\", \"vllm_version\": \"0.26.0\", \"_note\": \"사람 주석\", \"big\": {}}}}}", json_str(&long)))?;
     let terms = grounding_terms(&decl);
     req(terms.iter().any(|t| t == "Qwen3-4B") && terms.iter().any(|t| t == "0.26.0"), format!("통제변인이 질의어로 파생되지 않았다: {}", repr_list(&terms)))?;
     req(!terms.iter().any(|t| t.starts_with("사람")), "사람 주석(`_` 키)이 질의어로 샜다")?;
     req(!terms.iter().any(|t| t.chars().count() > 80), "긴 산문이 질의어로 샜다(질의가 아니라 문서다)")?;
-    req(grounding_terms(&sweep_dict(&format!("{{\"control_variables\": {{\"model\": {}}}}}", json_str(FILL)))?).is_empty(), "빈칸이 질의어가 됐다 — 모르는 값으로 도서관에 묻지 않는다")?;
+    req(grounding_terms(&fixture_json(&format!("{{\"control_variables\": {{\"model\": {}}}}}", json_str(FILL)))?).is_empty(), "빈칸이 질의어가 됐다 — 모르는 값으로 도서관에 묻지 않는다")?;
     // `ground_campaign` of the original = the Rust `op_ground`: the record carries the three messages.
     let body = rust_fn_body(&read(CAMPAIGN_WRITE_RS)?, "op_ground")?;
     for token in ["request", "export", "attestation"] {

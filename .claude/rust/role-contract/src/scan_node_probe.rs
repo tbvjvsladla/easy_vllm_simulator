@@ -601,7 +601,9 @@ fn exact_integer_value(decimal: &str) -> PyValue {
     PyValue::Int(decimal.parse().expect("canonical decimal integer"))
 }
 
+#[derive(Default)]
 enum InterconnectGid {
+    #[default]
     Absent,
     Single(String),
     Multiple(Vec<String>),
@@ -625,6 +627,7 @@ impl InterconnectGid {
 }
 
 /// Observed NCCL and interface facts. Decimal GID and MTU measurements retain their full range.
+#[derive(Default)]
 pub struct Interconnect {
     pub(crate) hcas: Vec<String>,
     gid: InterconnectGid,

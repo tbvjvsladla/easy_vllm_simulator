@@ -361,13 +361,13 @@ fn gibibytes(checkpoint: &PyValue) -> Res<f64> {
     }
 }
 
-pub(crate) struct GateReport<Reading> {
+pub struct GateReport<Reading> {
     pub ok: bool,
-    skipped: bool,
+    pub skipped: bool,
     pub required_mib: Option<BigInt>,
     avail_before_mib: Reading,
     pub avail_after_mib: Reading,
-    dropped: bool,
+    pub dropped: bool,
 }
 
 impl<Reading> GateReport<Reading> {
@@ -459,8 +459,11 @@ impl MemoryReading for PyValue {
     }
 }
 
-impl<Reading: MemoryReading> GateReport<Reading> {
-    pub(crate) fn cli_line(&self) -> PyStr {
+impl<Reading> GateReport<Reading> {
+    pub(crate) fn cli_line(&self) -> PyStr
+    where
+        Reading: MemoryReading,
+    {
         let mut line = PyStr::new(if self.ok {
             "[preload-gate] PASS required="
         } else {
@@ -574,7 +577,7 @@ fn refusal_message(
 }
 
 /// Runs the gate for a checkpoint size derived from the model or parsed as an integer.
-pub(crate) fn gate_integers(
+pub fn gate_integers(
     host: &mut dyn Host,
     checkpoint_bytes: Option<&BigInt>,
     tp: BigInt,

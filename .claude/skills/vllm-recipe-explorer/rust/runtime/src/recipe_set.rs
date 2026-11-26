@@ -311,6 +311,15 @@ pub fn build_yaml(parsed: &PyValue, recipe: &PyValue, port: &PyValue) -> Res<PyS
     )
 }
 
+/// Render the serving configuration for a parsed model and native recipe knobs.
+pub fn build_yaml_value(container_path: &str, model_id: &str, recipe: &Value, port: u16) -> Res<PyStr> {
+    render_yaml(
+        ServingModel::Parsed { container_path: &PyStr::new(container_path), id: &PyStr::new(model_id) },
+        Recipe::new(ModelValue::Native(recipe)),
+        &PyStr::new(&port.to_string()),
+    )
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum ServingModel<'a> {
     Report(ModelValue<'a>),

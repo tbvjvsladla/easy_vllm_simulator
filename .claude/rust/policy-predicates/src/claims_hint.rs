@@ -9,7 +9,7 @@
 //! Other owners: render_sub_env (terraforming_runtime), node_role_contract (role_contract), campaign_init /
 //! campaign_template_validator (sweep_stop), completion_gate (policy_gate).
 use crate::support::*;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::{json, Value};
 use hintlib::core::{HintError, HR};
 use hintlib::value::J;
 use hintlib::{branch, cli, core, evidence, jd, pii, tag, template};
@@ -1074,13 +1074,6 @@ fn rf<T>(r: terraforming_runtime::render_sub_env::Res<T>) -> R<T> {
     r.map_err(|f| Fail::new("Exception", f.text()))
 }
 
-fn pv_str_list(v: &PyValue) -> Vec<String> {
-    match v.peel() {
-        PyValue::List(items) => items.iter().filter_map(jstr).collect(),
-        _ => Vec::new(),
-    }
-}
-
 /// `campaign_init --emit-slice <node>` of the owner (sweep_stop), in-process over a fixture checkout.
 fn emit_slice(root: &Path, camp: &str, node: &str) -> R<String> {
     use sweep_stop::campaign_write::{run_argv, Ctx, Next, Sinks};
@@ -1237,12 +1230,7 @@ pub fn predicate_HINT_TAG_ACTIVATION_GATE_C4() -> R {
         single.get_str("self_role") == Some("sub") && single.get("hint_targets").map(core::dumps) == Some(core::dumps(&own)),
         format!("the single sub slice must carry exactly its own approved entry: {}", single.get("hint_targets").map(J::repr).unwrap_or_default()),
     )?;
-    let reasons = |text: &str| -> Vec<String> {
-        match sweep_stop::pyjson::loads(text).ok().as_ref().map(|v| v.peel()) {
-            Some(sweep_stop::pyvalue::PyValue::Dict(d)) => sweep_stop::campaign_validator::hint_target_reasons(d),
-            _ => vec![s("not an object")],
-        }
-    };
+    let reasons = sweep_stop::campaign_validator::hint_target_json_reasons;
     let single_text = core::dumps(&single);
     req(
         reasons(&single_text).is_empty() && approval_from(&single_text, "cell-s", "sub")?.is_some(),
@@ -1357,10 +1345,10 @@ fn hint_clone_push_address_is_pinned_https() -> R {
     let (https, scp) = ("https://example.invalid/hint-c4.git", "git@example.invalid:x/hint-c4.git");
     let _scope = InsteadOfScope::set(&bare, https);
     let pinned = || git(&clone, &["config", "--get-all", "remote.origin.pushurl"]).unwrap_or_default();
-    let status = || equip::check_clone_value(&ws).ok().and_then(|v| match v.peel() {
-        PyValue::Dict(d) => Some((d.get("status").map(|x| x.display_text().to_utf8().unwrap_or_default()).unwrap_or_default(),
-                                  d.get("push_scheme").map(|x| x.display_text().to_utf8().unwrap_or_default()).unwrap_or_default())),
-        _ => None,
+    let status = || equip::check_clone_record(&ws).ok().and_then(|record| {
+        let fields = record.as_object()?;
+        let text = |key| fields.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+        Some((text("status"), text("push_scheme")))
     });
     req(
         equip::equip_clone_value(&ws, scp).is_err() && equip::equip_clone_value(&ws, "ssh://git@example.invalid/x/hint-c4.git").is_err()
@@ -1373,26 +1361,23 @@ fn hint_clone_push_address_is_pinned_https() -> R {
     )?;
     git(&clone, &["config", "--unset-all", "remote.origin.pushurl"])?;
     req(
-        status().map(|s| s.0).as_deref() == Some("pushurl_unpinned") && equip::push_transport_value(&ws).1 != 0,
+        status().map(|s| s.0).as_deref() == Some("pushurl_unpinned") && equip::push_transport(&ws).1 != 0,
         "② an unpinned push address must be pushurl_unpinned and blocked by --push-transport",
     )?;
     req(
         equip::equip_clone_value(&ws, https) == Ok("already") && pinned() == https && status().map(|s| s.0).as_deref() == Some("ok"),
         "① reinstalling an equipped hint clone must pin its push address again",
     )?;
-    let (answer, code) = equip::push_transport_value(&ws);
-    let keys: Vec<String> = match answer.peel() {
-        PyValue::Dict(d) => d.iter().map(|(k, _)| k.to_utf8().unwrap_or_default()).collect(),
-        _ => vec![],
-    };
+    let (answer, code) = equip::push_transport(&ws);
+    let keys: Vec<&str> = answer.as_object().into_iter().flat_map(|object| object.keys().map(String::as_str)).collect();
     req(
         code == 0 && keys == ["hint_clone_declared", "fetch_scheme", "push_scheme", "pushurl_pinned"]
-            && !answer.repr().contains("example.invalid"),
+            && !answer.to_string().contains("example.invalid"),
         "② --push-transport must pass an https + pinned clone with its four keys and no URL",
     )?;
     git(&clone, &["config", "--replace-all", "remote.origin.pushurl", scp])?;
     req(
-        status() == Some(("violation".to_string(), "ssh".to_string())) && equip::push_transport_value(&ws).1 != 0,
+        status() == Some(("violation".to_string(), "ssh".to_string())) && equip::push_transport(&ws).1 != 0,
         "② the verdict must read the push URL and refuse an ssh push as a violation",
     )
 }
@@ -1695,22 +1680,6 @@ fn code_lines(src: &str, comment: &str) -> String {
     src.lines().filter(|l| !l.trim_start().starts_with(comment)).collect::<Vec<_>>().join("\n")
 }
 
-/// The display text of one key of a JSON object (empty when absent).
-fn field_text(v: &PyValue, key: &str) -> String {
-    match v.peel() {
-        PyValue::Dict(d) => d.get(key).map(|x| x.display_text().to_utf8().unwrap_or_default()).unwrap_or_default(),
-        _ => String::new(),
-    }
-}
-
-/// The `repr` of one key of a JSON object (empty when absent).
-fn field_repr(v: &PyValue, key: &str) -> String {
-    match v.peel() {
-        PyValue::Dict(d) => d.get(key).map(PyValue::repr).unwrap_or_default(),
-        _ => String::new(),
-    }
-}
-
 /// ENV_SECRET_KEY_LEDGER C1: envs/.env is untracked, never delivered, its mode is narrowed to `mode & 0o600` by lstat alone on the
 /// main and on every sub (one correction for both topologies when they share the sub workspace), and the main sync only observes.
 pub fn predicate_ENV_SECRET_KEY_LEDGER_C1() -> R {
@@ -1777,7 +1746,7 @@ pub fn predicate_ENV_SECRET_KEY_LEDGER_C1() -> R {
         write(&env, secret)?;
         set_mode(&env, mode)?;
         let narrowing = efm::narrow(&ws);
-        let record = agent_runtime_support::pyvalue::PyValue::from(efm::narrowing_value(&narrowing)).repr();
+        let record = efm::narrowing_value(&narrowing).to_string();
         req(
             narrowing.before == EnvFileState::Regular(mode)
                 && narrowing.after == EnvFileState::Regular(after)
@@ -1820,26 +1789,26 @@ pub fn predicate_ENV_SECRET_KEY_LEDGER_C1() -> R {
             && !line.contains("fixture-value"),
         "the main's scan_node --narrow-env-mode must narrow its own workspace's envs/.env through the same correction",
     )?;
-    let sub_record = |shared: Option<&str>| -> R<(PyValue, bool)> {
+    let sub_record = |shared: Option<&str>| -> R<(Value, bool)> {
         set_mode(&env, 0o664)?;
-        Ok(terraforming_runtime::check_sub_hint_equip::narrow_env_value(&ws, shared))
+        Ok(terraforming_runtime::check_sub_hint_equip::narrow_env_record(&ws, shared))
     };
     let (shared, acted) = sub_record(Some("shared"))?;
     req(
         acted
-            && field_text(&shared, "before") == "664"
-            && field_text(&shared, "after") == "600"
-            && field_text(&shared, "covers_source") == "relayed:sub_workspace_shared=shared"
-            && field_repr(&shared, "covers_topologies") == "['single', 'multi']"
-            && !shared.repr().contains("fixture-value"),
+            && shared["before"] == "664"
+            && shared["after"] == "600"
+            && shared["covers_source"] == "relayed:sub_workspace_shared=shared"
+            && shared["covers_topologies"] == json!(["single", "multi"])
+            && !shared.to_string().contains("fixture-value"),
         "the sub's equip tool must narrow its envs/.env through the same correction and, for a shared sub workspace, cover both topologies",
     )?;
     let (distinct, _) = sub_record(Some("distinct"))?;
     let (unrelayed, _) = sub_record(None)?;
     req(
-        field_repr(&distinct, "covers_topologies") == "['single']"
-            && field_repr(&unrelayed, "covers_topologies") == "['single']"
-            && field_text(&unrelayed, "covers_source") == "not-relayed",
+        distinct["covers_topologies"] == json!(["single"])
+            && unrelayed["covers_topologies"] == json!(["single"])
+            && unrelayed["covers_source"] == "not-relayed",
         "a sub correction covers the multi topology only when the main's verdict sub_workspace_shared = shared is relayed",
     )?;
     let manifest = |work_dir: &str| {

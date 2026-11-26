@@ -610,7 +610,7 @@ pub fn assigned_cells(doc: &PyDict, node: Option<&str>) -> Vec<String> {
     assigned_cells_in(doc.get("assignments").map(CampaignField::Wire), node)
 }
 
-fn assigned_cells_in(assignments: Option<CampaignField<'_>>, node: Option<&str>) -> Vec<String> {
+pub(crate) fn assigned_cells_in(assignments: Option<CampaignField<'_>>, node: Option<&str>) -> Vec<String> {
     let mut out = Vec::new();
     for (_, items) in assignments
         .into_iter()
@@ -4410,17 +4410,27 @@ fn self_node_id(ctx: &Ctx) -> String {
     "sub".to_string()
 }
 
-pub fn grounding_terms(decl: &PyDict) -> Vec<String> {
-    let cv = decl.get("control_variables").filter(|v| v.is_truthy()).and_then(dict_of).cloned().unwrap_or_default();
-    let mut keys: Vec<&(PyStr, PyValue)> = cv.iter().collect();
-    keys.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
+/// Derive library query terms from native campaign control variables.
+pub fn grounding_terms(decl: &Value) -> Vec<String> {
+    grounding_terms_for(CampaignField::Native(decl))
+}
+
+fn grounding_terms_for(decl: CampaignField<'_>) -> Vec<String> {
+    let mut fields: Vec<_> = match decl.get("control_variables") {
+        Some(CampaignField::Native(Value::Object(fields))) => fields.iter()
+            .map(|(key, value)| (PyStr::new(key), CampaignField::Native(value))).collect(),
+        Some(CampaignField::Wire(value)) => dict_of(value).into_iter().flat_map(PyDict::iter)
+            .map(|(key, value)| (key.clone(), CampaignField::Wire(value))).collect(),
+        _ => Vec::new(),
+    };
+    fields.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
     let mut out = Vec::new();
-    for (k, v) in keys {
-        if k.to_utf8().map(|s| s.starts_with('_')).unwrap_or(false) {
+    for (key, field) in fields {
+        if key.to_utf8().is_some_and(|key| key.starts_with('_')) {
             continue;
         }
-        if matches!(v.peel(), PyValue::Str(_) | PyValue::Int(_) | PyValue::Float(_)) {
-            let text = v.display_text().to_utf8().unwrap_or_default().trim().to_string();
+        if matches!(field.type_name(), "str" | "int" | "float") {
+            let text = field.display_text().to_utf8().unwrap_or_default().trim().to_string();
             if !text.is_empty() && !text.contains(FILL) && text.chars().count() <= 80 {
                 out.push(text);
             }
@@ -4440,14 +4450,15 @@ fn op_ground(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         return refuse("--ground 는 --utc 가 필요하다(시각은 주입만 받는다)");
     };
     need_validator(ctx)?;
-    let decl = read_declaration(&base);
-    let topology_value = get_dict(&decl, "control_variables").and_then(|c| c.get("topology")).cloned().unwrap_or(PyValue::None);
-    let topology = match text_of(&topology_value).filter(|t| t == "single" || t == "multi") {
+    let declaration = read_declaration_record(&base);
+    let decl = declaration.value();
+    let topology_value = decl.get("control_variables").and_then(|controls| controls.get("topology")).unwrap_or(CampaignField::NULL);
+    let topology = match topology_value.text().filter(|t| matches!(t.as_ref(), "single" | "multi")) {
         Some(t) => t,
         None => {
             return refuse(format!(
                 "--ground 는 활성 캠페인의 control_variables.topology 를 요구한다 — 현재 값 {}. 기본값으로 대체하지 않는다(그라운딩 기록에 거짓 사실이 실리면 fail-closed 백스톱이 무의미해진다). 선언을 먼저 고쳐라.",
-                topology_value.repr()
+                topology_value.to_wire().repr()
             ))
         }
     };
@@ -4458,7 +4469,7 @@ fn op_ground(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())
         .collect();
-    let terms = if given.is_empty() { grounding_terms(&decl) } else { given };
+    let terms = if given.is_empty() { grounding_terms_for(decl) } else { given };
     let node_id = self_node_id(ctx);
     if terms.is_empty() {
         return refuse("통제변인에서 질의어를 파생하지 못했다 — 선언이 아직 빈칸이면 그라운딩은 선언을 채운 뒤에 한다(진입 백스톱이 그때까지 서빙을 막는다).");

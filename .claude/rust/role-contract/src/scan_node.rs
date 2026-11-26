@@ -409,7 +409,8 @@ impl ExactInteger {
         Ok(Self(int_from_str(text)?.to_string()))
     }
 
-    pub(crate) fn from_count(count: usize) -> Self {
+    /// An exact count already measured as a native integer.
+    pub fn from_count(count: usize) -> Self {
         Self(count.to_string())
     }
 

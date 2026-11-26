@@ -17,7 +17,6 @@
 
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use crate::agent_control::pyhelp::{dict as obj, dumps_pretty, dumps_unicode, s, str_of};
-use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::{json, Map, Value};
 use role_contract::env_file_mode::{self, NarrowAction};
 use std::path::{Component, Path, PathBuf};
@@ -339,12 +338,7 @@ fn fail_text(fail: Fail) -> String {
 }
 
 /// `check_clone(ws)` as a JSON object (insertion order) for the Rust self-test suites; `Err` = the failure text.
-pub fn check_clone_value(ws: &Path) -> Result<PyValue, String> {
-    // The in-process hint policy consumer still takes PyValue.
-    check_clone_record(ws).map(PyValue::from)
-}
-
-pub(crate) fn check_clone_record(ws: &Path) -> Result<Value, String> {
+pub fn check_clone_record(ws: &Path) -> Result<Value, String> {
     check_clone(ws).map(obj).map_err(fail_text)
 }
 
@@ -352,19 +346,6 @@ pub(crate) fn check_clone_record(ws: &Path) -> Result<Value, String> {
 /// the failure text.
 pub fn equip_clone_value(ws: &Path, remote_url: &str) -> Result<&'static str, String> {
     equip_clone(ws, remote_url).map_err(fail_text)
-}
-
-/// `--push-transport` (M1-②) as its four-key answer and exit status, for the same callers.
-pub fn push_transport_value(ws: &Path) -> (PyValue, i32) {
-    let (record, code) = push_transport(ws);
-    (PyValue::from(record), code)
-}
-
-/// `--narrow-env-mode [--sub-workspace-shared V]` (#2 · #2b) as its correction record and whether it acted, for the same callers.
-pub fn narrow_env_value(ws: &Path, workspace_shared: Option<&str>) -> (PyValue, bool) {
-    // HOST_SAFETY policy claims still consume PyValue in-process.
-    let (record, acted) = narrow_env_record(ws, workspace_shared);
-    (PyValue::from(record), acted)
 }
 
 fn ignored(ws: &Path, rel: &str) -> Option<bool> {
@@ -589,7 +570,7 @@ fn declared_clone_dir(ws: &Path) -> Result<Option<String>, ()> {
 /// `--push-transport` (M1-②): the four keys and the exit code. Only an absent `envs/.env` or one without the line is not applicable
 /// (exit 0). A read that fails (an `envs/.env` that is there but no readable regular file, a declared path that is no git root, an
 /// unreadable origin) is a block, never a usage error.
-fn push_transport(ws: &Path) -> (Value, i32) {
+pub fn push_transport(ws: &Path) -> (Value, i32) {
     let answer = |declared: Value, fetch: Value, push: Value, pinned: Value| {
         obj(vec![("hint_clone_declared", declared), ("fetch_scheme", fetch), ("push_scheme", push), ("pushurl_pinned", pinned)])
     };
@@ -619,7 +600,7 @@ fn push_transport(ws: &Path) -> (Value, i32) {
 /// `--narrow-env-mode [--sub-workspace-shared V]`: the correction record and whether it acted (`unknown` = not corrected, exit 4).
 /// `covers_topologies` says which topologies' sub file this one correction is (#2b): both when the main's manifest-pair verdict
 /// relayed by the reinstall instruction is `shared`, the single sub's own file otherwise; `covers_source` names that relay.
-fn narrow_env_record(ws: &Path, workspace_shared: Option<&str>) -> (Value, bool) {
+pub fn narrow_env_record(ws: &Path, workspace_shared: Option<&str>) -> (Value, bool) {
     let narrowing = env_file_mode::narrow(ws);
     let mut record = env_file_mode::narrowing_value(&narrowing);
     record["covers_topologies"] = if workspace_shared == Some("shared") {

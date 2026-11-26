@@ -1,6 +1,7 @@
 //! Ported clause predicates whose original inspects tracked files (text, regex, bash function bodies) and executes
 //! bash/git/rsync/node in hermetic temp dirs. Each function keeps the original's name, order of checks and messages.
 use crate::support::*;
+use agent_runtime_support::serde_json::Value;
 use std::path::Path;
 
 const SYNC_TO_SUB: &str = ".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh";
@@ -267,36 +268,27 @@ fn assert_bench_tool_resolution(resolver_argv: &[String]) -> R {
         argv.extend_from_slice(&["--pin", &pin_s, "--tool", "fixture", "--platform", "linux/amd64", "--json"]);
         let proc = run_env_removed(&argv, &repo_root(), &env, "RESOLVE_BENCH_TOOL_BIN")?;
         req(proc.code == rc, format!("bench tool {name}: expected rc={rc}, got {}: {}", proc.code, repr(&proc.stderr)))?;
-        let value = json_loads(&proc.stdout).map_err(|_| Fail::predicate(format!("bench tool {name}: invalid JSON output {}", repr(&proc.stdout))))?;
-        let matches_ok = match (jget(&value, "matches_record").ok(), matches) {
-            (Some(agent_runtime_support::pyvalue::PyValue::Bool(b)), Some(m)) => *b == m,
-            (Some(agent_runtime_support::pyvalue::PyValue::None), None) => true,
-            _ => false,
-        };
+        // Keep the output decoder and check this field before comparing the whole record.
+        let wire = json_loads(&proc.stdout).map_err(|_| Fail::predicate(format!("bench tool {name}: invalid JSON output {}", repr(&proc.stdout))))?;
+        let matches_ok = jget(&wire, "matches_record")
+            .ok()
+            .and_then(|field| Value::try_from(field).ok())
+            .is_some_and(|field| field == Value::from(matches));
         req(matches_ok, format!("bench tool {name}: matches_record must retain its boolean/null type"))?;
         let expected = format!(
             "{{\"tool\": \"fixture\", \"version\": \"1\", \"version_source\": \"policy fixture\", \"image_ref\": \"fixture/tool:1\", \"recorded_digest\": \"sha256:recorded\", \"observed_digest\": {}, \"digest_source\": \"measured(docker image inspect .RepoDigests)\", \"matches_record\": {}, \"platform_note\": \"linux/amd64\", \"status\": \"{}\"}}",
             observed.map(json_str).unwrap_or_else(|| "null".into()),
             matches.map(|b| if b { "true" } else { "false" }).unwrap_or("null"), status);
-        let expected = json_loads(&expected)?;
-        req(dict_equal(&value, &expected), format!("bench tool {name}: actual digest provenance differs: {}", value.repr()))?;
+        let expected = fixture_json(&expected)?;
+        // Expected fields are only strings, bool or null. A wire-only value cannot
+        // match, but its original representation still belongs in the refusal.
+        req(Value::try_from(&wire).is_ok_and(|value| value == expected), format!("bench tool {name}: actual digest provenance differs: {}", wire.repr()))?;
         req(if diagnostic.is_empty() { proc.stderr.is_empty() } else { proc.stderr.contains(diagnostic) },
             format!("bench tool {name}: missing or unexpected diagnostic {}", repr(&proc.stderr)))?;
         let logged = if log.exists() { read_path(&log)? } else { String::new() };
         req(log.exists() && splitlines(&logged) == expected_argv, format!("bench tool {name}: only one local image-inspect is permitted; no implicit pull"))?;
     }
     Ok(())
-}
-
-/// Python dict equality (order-insensitive, recursive through PyValue equality).
-fn dict_equal(a: &agent_runtime_support::pyvalue::PyValue, b: &agent_runtime_support::pyvalue::PyValue) -> bool {
-    use agent_runtime_support::pyvalue::PyValue;
-    match (a.peel(), b.peel()) {
-        (PyValue::Dict(x), PyValue::Dict(y)) => {
-            x.len() == y.len() && x.iter().all(|(k, v)| y.iter().any(|(k2, v2)| k == k2 && dict_equal(v, v2)))
-        }
-        (x, y) => x == y,
-    }
 }
 
 /// `subprocess.run(argv, cwd=..., env=dict(os.environ, **env) minus one key)`.

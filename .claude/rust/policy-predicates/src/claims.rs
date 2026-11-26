@@ -142,9 +142,16 @@ pub fn direct_requires(name: &str) -> Option<usize> {
 /// `allowed_evidence_kinds` is an error (the schema requires it; this reader does not default it).
 pub fn registry_predicate_clause_ids() -> R<std::collections::BTreeSet<String>> {
     use crate::support::*;
-    let doc = json_load(".claude/policies/registry.yaml")?;
+    use agent_runtime_support::serde_json::Value;
+    let wire = json_load(".claude/policies/registry.yaml")?;
+    if let Ok(doc) = Value::try_from(&wire) {
+        return registry_ids_from_value(&doc);
+    }
+
+    // Historical keys or values can fall outside native JSON. The registry
+    // mapping still reads the requested fields and propagates missing keys.
     let mut out = std::collections::BTreeSet::new();
-    for p in jlist(jget(&doc, "policies")?) {
+    for p in jlist(jget(&wire, "policies")?) {
         let Ok(clauses) = jget(&p, "clauses") else { continue };
         for c in jlist(clauses) {
             let Some(id) = jget(&c, "clause_id").ok().and_then(jstr) else { continue };
@@ -155,6 +162,26 @@ pub fn registry_predicate_clause_ids() -> R<std::collections::BTreeSet<String>> 
         }
     }
     Ok(out)
+}
+
+fn registry_ids_from_value(doc: &agent_runtime_support::serde_json::Value) -> R<std::collections::BTreeSet<String>> {
+    use crate::support::record_field;
+    use agent_runtime_support::serde_json::Value;
+    use policy_audit::registry::clause_allowed_kinds;
+
+    let mut ids = std::collections::BTreeSet::new();
+    for policy in record_field(doc, "policies")?.as_array().into_iter().flatten() {
+        let Some(clauses) = policy.get("clauses").and_then(Value::as_array) else { continue };
+        for clause in clauses {
+            let Some(id) = clause.get("clause_id").and_then(Value::as_str) else { continue };
+            // Unlike the registry's general compatibility reader, mapping requires an explicit field.
+            let kinds = record_field(clause, "allowed_evidence_kinds")?;
+            if kinds.is_array() && clause_allowed_kinds(clause).iter().any(|kind| kind == "predicate") {
+                ids.insert(id.to_owned());
+            }
+        }
+    }
+    Ok(ids)
 }
 
 pub struct Failure {

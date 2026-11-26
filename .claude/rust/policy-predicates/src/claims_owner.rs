@@ -2,7 +2,7 @@
 //! module's Rust owner: scan_node / manifest_contract (`role_contract` library), render_dockerfile and slave_forward
 //! (their Rust command lines behind the launchers). Same checks, same order, same messages.
 use crate::support::*;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -18,20 +18,20 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C1() -> R {
     req(findall("\"([^\"]*)\"", rust_modes.unwrap().get(2).unwrap().as_str()) == role_contract::manifest_gate::VALID_MODES, "Rust VALID_MODES source differs from the compiled tuple")?;
     req(gate.contains("value.as_str().is_some_and(|text| VALID_MODES.contains(&text))"), "the mode check must read VALID_MODES (no second mode list)")?;
     let ems = |node: &str, top: &str| -> R<Option<String>> {
-        let node = manifest_json(node)?;
-        let top = manifest_json(top)?;
+        let node = fixture_json(node)?;
+        let top = fixture_json(top)?;
         Ok(role_contract::manifest_gate::effective_model_source(&node, &top).as_str().map(str::to_owned))
     };
     req(ems("{\"model_source\": \"ephemeral\"}", "\"managed\"")?.as_deref() == Some("ephemeral"), "predicate requirement failed at original line 1070")?;
     req(ems("{}", "\"managed\"")?.as_deref() == Some("managed"), "predicate requirement failed at original line 1071")?;
     req(ems("null", "\"custom\"")?.as_deref() == Some("custom"), "predicate requirement failed at original line 1072")?;
     let res = evaluate("{\"topology\": \"single\", \"gpus_per_node\": 1, \"model_source\": \"custom\", \"nas_model_path\": \"/mnt/models\", \"custom_model_paths\": {\"my-model\": \"/data/models/my-model\"}, \"nodes\": [], \"terraforming\": {\"complete\": true, \"branch_verified\": true}}", "single")?;
-    req(matches!(res.get("flag").map(PyValue::peel), Some(PyValue::Bool(true))), "predicate requirement failed at original line 1083")?;
-    req(res.get("nas_model_path").and_then(jstr).as_deref() == Some("/mnt/models"), "predicate requirement failed at original line 1084")?;
-    let cmp = match res.get("custom_model_paths").map(PyValue::peel) {
-        Some(PyValue::Dict(d)) => d.len() == 1 && d.get("my-model").and_then(jstr).as_deref() == Some("/data/models/my-model"),
-        _ => false,
-    };
+    req(res.flag(), "predicate requirement failed at original line 1083")?;
+    req(res.text("nas_model_path").as_deref() == Some("/mnt/models"), "predicate requirement failed at original line 1084")?;
+    let cmp = res.field("custom_model_paths").and_then(|paths| {
+        let paths = paths.as_object()?;
+        Some(paths.len() == 1 && paths.get("my-model").and_then(Value::as_str) == Some("/data/models/my-model"))
+    }).unwrap_or(false);
     req(cmp, "predicate requirement failed at original line 1085")?;
     let compose = rendered("compose")?;
     req(search("NAS_MODEL_PATH.*:/app/models:ro", &compose).is_some(), "managed/custom model mount must be read-only")?;
@@ -155,20 +155,35 @@ impl role_contract::scan_node_manifest::Clock for FixedClock {
 }
 
 /// `manifest_contract.evaluate_contract(man, topology)` (Rust owner `role_contract::manifest_gate`).
-pub fn evaluate(man: &str, topology: &str) -> R<PyDict> {
-    let man = manifest_json(man)?;
-    role_contract::manifest_gate::evaluate_manifest_value(&man, &Value::from(topology)).map(|e| e.res).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))
-}
-
-fn manifest_json(text: &str) -> R<Value> {
-    let value = json_loads(text)?;
-    Value::try_from(&value).map_err(|e| Fail::new("RuntimeError", e.to_string()))
+pub(crate) fn evaluate(man: &str, topology: &str) -> R<role_contract::manifest_gate::Evaluation> {
+    let man = fixture_json(man)?;
+    role_contract::manifest_gate::evaluate_manifest_value(&man, &Value::from(topology)).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))
 }
 
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C3() -> R {
+    use role_contract::scan_node::{ExactInteger, GpuMemory};
+    use role_contract::scan_node_manifest::{emit_observed_manifest, ManifestScan};
+    use role_contract::scan_node_probe::{Hardware, Interconnect};
     let scan_src = read(".claude/rust/role-contract/src/scan_node_manifest.rs")?;
-    let result = json_loads("{\"topology_declared\": \"single\", \"cpu_arch\": \"aarch64\", \"cuda_version\": \"132\", \"gpus_per_node\": 1, \"interconnect\": {\"type\": \"generic-ethernet\", \"hca_devices\": [], \"gid_index\": null, \"socket_iface\": null, \"bandwidth_gbps\": null, \"platform_preset\": null}}")?;
-    let block = role_contract::scan_node_manifest::emit_manifest_block(&result, &FixedClock).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))?;
+    let scan = ManifestScan {
+        topology: &agent_runtime_support::pystr::PyStr::new("single"),
+        hardware: &Hardware {
+            cpu_arch: Some("aarch64".into()),
+            gpu_model: None,
+            gpus_per_node: Some(ExactInteger::from_count(1)),
+            cuda: Some("132".into()),
+            driver: None,
+        },
+        memory: &GpuMemory::default(),
+        interconnect: &Interconnect::default(),
+        bandwidth: None,
+        nodes: &[],
+        model_source: None,
+        nas_model_path: None,
+        egress: None,
+        verified_peer: None,
+    };
+    let block = emit_observed_manifest(&scan, &FixedClock).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))?;
     let block = block.to_utf8().unwrap_or_default();
     req(block.contains("terraforming:") && block.contains("complete: true"), "predicate requirement failed at original line 282")?;
     req(!block.contains("host_safety:"), "predicate requirement failed at original line 283")?;
@@ -176,9 +191,8 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C3() -> R {
     let base = "\"topology\": \"single\", \"gpus_per_node\": 1, \"model_source\": \"managed\", \"terraforming\": {\"complete\": true, \"branch_verified\": true}";
     let r_installed = evaluate(&format!("{{{base}, \"host_safety\": {{\"installed\": true}}}}"), "single")?;
     let r_optout = evaluate(&format!("{{{base}, \"host_safety\": {{\"installed\": false}}}}"), "single")?;
-    let flag = |d: &PyDict| matches!(d.get("flag").map(PyValue::peel), Some(PyValue::Bool(true)));
-    req(flag(&r_installed) && flag(&r_optout), "the completion Flag must stay valid whether or not host_safety is installed")?;
-    req(!r_installed.contains_key("host_safety") && !r_optout.contains_key("host_safety"), "evaluate_contract must never echo/branch on host_safety at all -- true independence")?;
+    req(r_installed.flag() && r_optout.flag(), "the completion Flag must stay valid whether or not host_safety is installed")?;
+    req(!r_installed.contains_field("host_safety") && !r_optout.contains_field("host_safety"), "evaluate_contract must never echo/branch on host_safety at all -- true independence")?;
     let tmpl = read("manifest.template.yaml")?;
     req(search("(?m)^host_safety:", &tmpl).is_some(), "manifest must carry a host_safety field")?;
     req(tmpl.contains("통합메모리 노드면 이후 서빙 기동 시 에이전트 채팅 1줄 경고"), "opt-out unified-memory follow-up must be documented as exactly one chat-only line")?;

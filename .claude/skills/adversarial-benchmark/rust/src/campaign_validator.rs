@@ -7,7 +7,7 @@
 
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::campaign_write::{
-    assigned_cells, assignments_of, cell_serving_config, dict_of, get_text, list_of,
+    assigned_cells, assigned_cells_in, assignments_of, cell_serving_config, dict_of, get_text, list_of,
     lockset_observable, lockset_provenance_reason, py, py_repr, read_declaration,
     read_declaration_record, read_json, text_of, tuple_repr, Ctx, Sinks, FILL,
 };
@@ -840,7 +840,7 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
             problems.push(format!("control_variables.{key} 공란 — 서브가 저장소 기본값으로 되돌아간다(2026-09-05 실측)"));
         }
     }
-    problems.extend(hint_target_reasons(&doc));
+    problems.extend(hint_target_field_reasons(|key| doc_value.value().get(key)));
     let cells_dir = campaign_path.parent().map(|p| p.join("cells")).unwrap_or_default();
     let assigns = assignments_of(&doc);
     if assigns.is_empty() {
@@ -1267,11 +1267,16 @@ fn utc_shape(text: &str) -> bool {
 
 /// `hint_approval_reason(approval)`: why one approval is incomplete (`None` = complete).
 pub fn hint_approval_reason(approval: &PyValue) -> Option<String> {
-    let Some(approval) = dict_of(approval) else {
+    hint_approval_field_reason(CampaignField::Wire(approval))
+}
+
+fn hint_approval_field_reason(approval: CampaignField<'_>) -> Option<String> {
+    if !approval.is_object() {
         return Some("approval 이 없다 — 사람 승인의 전사가 없는 항목은 사전승인이 아니다".to_string());
-    };
+    }
+    let text = |field| approval.get(field).and_then(CampaignField::text);
     for field in APPROVAL_FIELDS {
-        match get_text(approval, field).filter(|v| !v.trim().is_empty()) {
+        match text(field).filter(|v| !v.trim().is_empty()) {
             None => return Some(format!("approval.{field} 가 비었다 — 반쪽 승인은 승인이 아니다")),
             Some(v) if v.contains(FILL) => {
                 return Some(format!("approval.{field} 에 {FILL} 이 남아 있다 — 모르는 값을 그럴듯하게 채우지 않는다"))
@@ -1279,15 +1284,15 @@ pub fn hint_approval_reason(approval: &PyValue) -> Option<String> {
             Some(_) => {}
         }
     }
-    let utc = get_text(approval, "approved_utc").unwrap_or_default();
+    let utc = text("approved_utc").unwrap_or_default();
     if !utc_shape(&utc) {
         return Some(format!(
             "approval.approved_utc {} 가 주입 시각 모양(YYYY-MM-DDTHH:MM:SSZ)이 아니다 — 발행 페이로드는 이 모양만 옮긴다",
             py_repr(&utc)
         ));
     }
-    let source = get_text(approval, "source").unwrap_or_default();
-    if !APPROVAL_SOURCES.contains(&source.as_str()) {
+    let source = text("source").unwrap_or_default();
+    if !APPROVAL_SOURCES.contains(&source.as_ref()) {
         return Some(format!(
             "approval.source {} 가 목록 밖이다(허용 ['declaration-popup', 'publish-popup'])",
             py_repr(&source)
@@ -1298,99 +1303,117 @@ pub fn hint_approval_reason(approval: &PyValue) -> Option<String> {
 
 /// `hint_target_reasons(doc)`: the defects of `hint_targets` (empty = it holds).
 pub fn hint_target_reasons(doc: &PyDict) -> Vec<String> {
-    let mut problems: Vec<String> = Vec::new();
-    let targets_value = doc.get("hint_targets").cloned();
-    if let Some(items) = targets_value.as_ref().and_then(list_of) {
-        for (i, target) in items.iter().enumerate() {
-            if let Some(t) = dict_of(target) {
-                if t.contains_key("arch") {
-                    // plan_26111708 B L8: the remedy names the live `campaign_init.sh` launcher.
-                    problems.push(format!(
-                        "hint_targets[{i}].arch 는 폐기된 키다 — 태그 이름은 발행 도구가 전량 파생한다(2026-09-21 D8) — 손으로 적은 arch 는 '파생 가능한데 손으로 적은 값'이다. 키를 지우고 승인은 `campaign_init.sh --hint-approve` 로 적는다"
-                    ));
-                }
-            }
+    hint_target_field_reasons(|key| doc.get(key).map(CampaignField::Wire))
+}
+
+/// Validate a serialized campaign slice with the campaign reader's exact JSON semantics.
+pub fn hint_target_json_reasons(text: &str) -> Vec<String> {
+    match pyjson::loads(text) {
+        Ok(doc @ PyValue::Dict(_)) => {
+            let record = CampaignRecord::from_wire(doc);
+            hint_target_field_reasons(|key| record.value().get(key))
         }
+        _ => vec!["not an object".to_string()],
     }
-    let Some(targets_value) = targets_value.filter(|v| !matches!(v.peel(), PyValue::None)) else {
+}
+
+fn hint_target_field_reasons<'a>(
+    field: impl Fn(&str) -> Option<CampaignField<'a>>,
+) -> Vec<String> {
+    let mut problems: Vec<String> = Vec::new();
+    let Some(targets) = field("hint_targets").filter(|v| !v.is_null()) else {
         return problems;
     };
-    let Some(targets) = list_of(&targets_value) else {
+    if !targets.is_array() {
         problems.push("hint_targets 가 목록이 아니다".to_string());
         return problems;
-    };
-    let nodes: Vec<&PyDict> = list_of(doc.get("nodes").filter(|v| v.is_truthy()).unwrap_or(&PyValue::None))
-        .into_iter()
-        .flatten()
-        .filter_map(dict_of)
-        .collect();
-    if !targets.is_empty() && get_text(doc, "self_role").as_deref() == Some("sub") {
-        let own_ids: Vec<PyValue> = nodes.iter().map(|n| n.get("node_id").cloned().unwrap_or(PyValue::None)).collect();
-        if nodes.len() != 1 || get_text(nodes[0], "role").as_deref() != Some("sub") {
-            problems.push("self_role=sub 인스턴스에 hint_targets 가 있는데 nodes[] 가 자기(role sub) 노드 하나가 아니다 — 파생 선언(emit_slice)은 그 서브 노드 하나만 싣는다".to_string());
-        } else if get_text(nodes[0], "topology").as_deref() != Some("single") {
+    }
+    for (i, target) in targets.items().enumerate() {
+        if target.get("arch").is_some() {
+            // plan_26111708 B L8: the remedy names the live `campaign_init.sh` launcher.
             problems.push(format!(
-                "self_role=sub 인스턴스에 hint_targets 가 있다 — topology {} 의 서브는 자체 발행하지 않는다(자체 발행 = ['single'] · 승인은 메인 선언에만)",
-                nodes[0].get("topology").map(PyValue::repr).unwrap_or_else(|| "None".to_string())
+                "hint_targets[{i}].arch 는 폐기된 키다 — 태그 이름은 발행 도구가 전량 파생한다(2026-09-21 D8) — 손으로 적은 arch 는 '파생 가능한데 손으로 적은 값'이다. 키를 지우고 승인은 `campaign_init.sh --hint-approve` 로 적는다"
             ));
         }
-        for (i, target) in targets.iter().enumerate() {
-            if let Some(t) = dict_of(target) {
-                let nid = t.get("node_id").cloned().unwrap_or(PyValue::None);
-                if !own_ids.contains(&nid) {
+    }
+    let nodes: Vec<_> = field("nodes")
+        .into_iter()
+        .flat_map(CampaignField::items)
+        .filter(|node| node.is_object())
+        .collect();
+    fn node_id(record: CampaignField<'_>) -> CampaignField<'_> {
+        record.get("node_id").unwrap_or(CampaignField::NULL)
+    }
+    let known_node = |id: CampaignField<'_>| {
+        nodes.iter().any(|node| {
+            let candidate = node_id(*node);
+            match (candidate.text(), id.text()) {
+                (None, None) => candidate.to_wire() == id.to_wire(),
+                (left, right) => left == right,
+            }
+        })
+    };
+    if targets.items().next().is_some() && field("self_role").is_some_and(|value| value.text_is("sub")) {
+        if nodes.len() != 1 || !nodes[0].get("role").is_some_and(|field| field.text_is("sub")) {
+            problems.push("self_role=sub 인스턴스에 hint_targets 가 있는데 nodes[] 가 자기(role sub) 노드 하나가 아니다 — 파생 선언(emit_slice)은 그 서브 노드 하나만 싣는다".to_string());
+        } else if !nodes[0].get("topology").is_some_and(|field| field.text_is("single")) {
+            problems.push(format!(
+                "self_role=sub 인스턴스에 hint_targets 가 있다 — topology {} 의 서브는 자체 발행하지 않는다(자체 발행 = ['single'] · 승인은 메인 선언에만)",
+                nodes[0].get("topology").unwrap_or(CampaignField::NULL).to_wire().repr()
+            ));
+        }
+        for (i, target) in targets.items().enumerate() {
+            if target.is_object() {
+                let nid = node_id(target);
+                if !known_node(nid) {
                     problems.push(format!(
                         "self_role=sub 인스턴스의 hint_targets[{i}] 는 다른 노드({}) 몫이다 — 파생 선언은 그 노드 몫만 운반한다",
-                        nid.repr()
+                        nid.to_wire().repr()
                     ));
                 }
             }
         }
     }
-    let node_ids: Vec<PyValue> = nodes.iter().map(|n| n.get("node_id").cloned().unwrap_or(PyValue::None)).collect();
     let mut approved_at: Vec<(String, usize)> = Vec::new();
-    for (i, target) in targets.iter().enumerate() {
-        let Some(t) = dict_of(target) else {
+    for (i, target) in targets.items().enumerate() {
+        if !target.is_object() {
             problems.push(format!("hint_targets[{i}] 가 객체가 아니다"));
             continue;
-        };
-        let nid = t.get("node_id").cloned().unwrap_or(PyValue::None);
-        if !node_ids.contains(&nid) {
-            problems.push(format!("hint_targets[{i}].node_id {} 가 nodes[] 에 없다", nid.repr()));
+        }
+        let nid = node_id(target);
+        if !known_node(nid) {
+            problems.push(format!("hint_targets[{i}].node_id {} 가 nodes[] 에 없다", nid.to_wire().repr()));
             continue;
         }
-        let cells = t.get("cells").and_then(list_of).filter(|c| !c.is_empty());
-        let cells: Vec<PyValue> = match cells {
-            Some(c) => c.clone(),
-            None => {
-                problems.push(format!(
-                    "hint_targets[{i}].cells 가 비었다 — 승인할 셀을 명시 열거한다(빈 목록 = 전 셀 해석은 폐기 · 백지 승인 ✗)"
-                ));
-                Vec::new()
-            }
-        };
-        let nid_text = text_of(&nid).unwrap_or_default();
-        let assigned_here = assigned_cells(doc, Some(&nid_text));
-        for c in &cells {
-            let Some(name) = text_of(c).filter(|n| !n.trim().is_empty() && !n.contains(FILL)) else {
-                problems.push(format!("hint_targets[{i}].cells 에 빈 셀 이름 {} 이 있다", c.repr()));
+        let cells = target.get("cells").unwrap_or(CampaignField::NULL);
+        if cells.items().next().is_none() {
+            problems.push(format!(
+                "hint_targets[{i}].cells 가 비었다 — 승인할 셀을 명시 열거한다(빈 목록 = 전 셀 해석은 폐기 · 백지 승인 ✗)"
+            ));
+        }
+        let nid_text = nid.text().unwrap_or_default();
+        let assigned_here = assigned_cells_in(field("assignments"), Some(&nid_text));
+        for cell in cells.items() {
+            let Some(name) = cell.text().filter(|n| !n.trim().is_empty() && !n.contains(FILL)) else {
+                problems.push(format!("hint_targets[{i}].cells 에 빈 셀 이름 {} 이 있다", cell.to_wire().repr()));
                 continue;
             };
-            if !assigned_here.contains(&name) {
+            if !assigned_here.iter().any(|assigned| assigned == &name) {
                 problems.push(format!(
                     "hint_targets[{i}].cells 의 {} 이 assignments[{}] 에 없다 — 배정 SSOT 는 assignments 이고 hint_targets 는 파생이다",
                     py_repr(&name),
-                    nid.repr()
+                    nid.to_wire().repr()
                 ));
             }
-            match approved_at.iter().find(|(n, _)| *n == name) {
+            match approved_at.iter().find(|(n, _)| n == &name) {
                 Some((_, at)) => problems.push(format!(
                     "hint_targets[{i}].cells 의 {} 은 이미 hint_targets[{at}] 가 승인했다 — 한 셀의 승인은 하나다(어느 전사가 그 셀의 승인인지 갈리지 않는다)",
                     py_repr(&name)
                 )),
-                None => approved_at.push((name, i)),
+                None => approved_at.push((name.into_owned(), i)),
             }
         }
-        if let Some(why) = hint_approval_reason(t.get("approval").unwrap_or(&PyValue::None)) {
+        if let Some(why) = hint_approval_field_reason(target.get("approval").unwrap_or(CampaignField::NULL)) {
             problems.push(format!("hint_targets[{i}] {why}"));
         }
     }

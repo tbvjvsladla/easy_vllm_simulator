@@ -425,6 +425,12 @@ pub fn json_loads(text: &str) -> R<PyValue> {
     pyjson::loads(text).map_err(|e| Fail::new("JSONDecodeError", format!("{e:?}")))
 }
 
+/// Parse a JSON literal authored in a predicate. File and subprocess inputs keep their wire decoder.
+pub(crate) fn fixture_json(text: &str) -> R<Value> {
+    agent_runtime_support::serde_json::from_str(text)
+        .map_err(|error| Fail::new("JSONDecodeError", error.to_string()))
+}
+
 pub fn jget<'a>(v: &'a PyValue, key: &str) -> R<&'a PyValue> {
     match v.peel() {
         PyValue::Dict(d) => d.get(key).map(PyValue::peel).ok_or_else(|| Fail::new("KeyError", repr(key))),

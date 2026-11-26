@@ -194,6 +194,23 @@ pub struct Evaluation {
 }
 
 impl Evaluation {
+    /// The owner result's named string field, when it is UTF-8.
+    pub fn text(&self, key: &str) -> Option<String> {
+        match self.res.get(key)?.peel() {
+            PyValue::Str(text) => text.to_utf8(),
+            _ => None,
+        }
+    }
+
+    /// The owner result's named field as a native value when losslessly representable.
+    pub fn field(&self, key: &str) -> Option<Value> {
+        Value::try_from(self.res.get(key)?).ok()
+    }
+
+    pub fn contains_field(&self, key: &str) -> bool {
+        self.res.contains_key(key)
+    }
+
     pub fn flag(&self) -> bool {
         matches!(
             self.res.get("flag").map(PyValue::peel),

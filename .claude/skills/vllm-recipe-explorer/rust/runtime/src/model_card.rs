@@ -24,6 +24,7 @@ use agent_runtime_support::pynumber::round_to_places;
 use agent_runtime_support::pyops::Compare;
 use agent_runtime_support::pystr::{is_python_space, is_python_word, PyStr};
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use num_traits::Zero;
 
@@ -638,7 +639,16 @@ fn scan_dtypes_at(dir: &PyStr, mxfp4: Option<LayoutEvidence<'_>>) -> Res<Option<
 
 /// `config_precision(cfg)`: the config's declared precision as text.
 pub fn config_precision(cfg: &PyValue) -> Res<PyStr> {
-    let map = ModelValue::Legacy(cfg).mapping("get")?;
+    declared_precision(ModelValue::Legacy(cfg))
+}
+
+/// The config's declared precision for a native JSON configuration.
+pub fn config_precision_value(cfg: &Value) -> Res<PyStr> {
+    declared_precision(ModelValue::Native(cfg))
+}
+
+fn declared_precision(cfg: ModelValue<'_>) -> Res<PyStr> {
+    let map = cfg.mapping("get")?;
     let quant = map.get("quantization_config").and_then(ModelValue::object);
     config_precision_of(map, quant)
 }
@@ -692,6 +702,13 @@ struct CardPrecision {
     table_row: Option<PyStr>,
     keywords: Vec<PyStr>,
     mixed_note: Option<PyStr>,
+}
+
+/// Whether the card supplies a precision table cell or a mixed precision definition.
+pub fn card_has_precision_evidence(card: &str, model_name: &str) -> bool {
+    let precision = card_precision_of(&PyStr::new(card), &PyStr::new(model_name));
+    precision.table_row.is_some_and(|row| !row.is_empty())
+        || precision.mixed_note.is_some_and(|note| !note.is_empty())
 }
 
 fn card_precision_of(card: &PyStr, name: &PyStr) -> CardPrecision {

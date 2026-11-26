@@ -712,16 +712,16 @@ fn memory_model(man: &JsonValue, root: &PyStr) -> (Option<&'static str>, String)
 /// `resolve_target_gpu_budget`: `(per_card_vram_gib, deploy_gmu, gpu_model)`; the unified-memory hard clamp warns on stderr.
 pub fn resolve_target_gpu_budget(
     streams: &mut Streams,
-    gpu_model: &PyValue,
-    target_gmu: &PyValue,
-    per_card: &PyValue,
+    gpu_model: &JsonValue,
+    target_gmu: &JsonValue,
+    per_card: &JsonValue,
     root: &PyStr,
 ) -> Step<(f64, f64, String)> {
     target_gpu_budget(
         streams,
-        ModelValue::Legacy(gpu_model),
-        ModelValue::Legacy(target_gmu),
-        ModelValue::Legacy(per_card),
+        ModelValue::Native(gpu_model),
+        ModelValue::Native(target_gmu),
+        ModelValue::Native(per_card),
         root,
     )
 }

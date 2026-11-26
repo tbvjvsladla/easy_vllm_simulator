@@ -11,10 +11,11 @@
 use crate::support::*;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::Value;
 use recipe_runtime::cleanup_docker::{self as cd, CleanupConsole, Done, Thrown, World};
 use recipe_runtime::cliparse::Kind;
 use recipe_runtime::escalation::Raised;
-use recipe_runtime::memory::{self as mem, DropSystem, GateArguments, HelperRequest, HelperRun, Host, LogChoice, Provider};
+use recipe_runtime::memory::{self as mem, DropSystem, HelperRequest, HelperRun, Host, LogChoice, Provider};
 use recipe_runtime::memory_cli::{self, CliHost};
 use recipe_runtime::model_cli::Streams;
 use recipe_runtime::pyexpr::Res;
@@ -50,10 +51,6 @@ fn field<'a>(d: &'a PyDict, key: &str) -> &'a PyValue {
 
 fn is_int(v: &PyValue, n: i64) -> bool {
     !matches!(v.peel(), PyValue::Bool(_)) && v.peel().as_plain_int().map(|b| b.to_string()) == Some(n.to_string())
-}
-
-fn is_bool(v: &PyValue, b: bool) -> bool {
-    matches!(v.peel(), PyValue::Bool(x) if *x == b)
 }
 
 fn is_none(v: &PyValue) -> bool {
@@ -142,16 +139,8 @@ impl CliHost for GateHost {
     }
 }
 
-fn gate(host: &mut GateHost, checkpoint: PyValue, tp: i64, floor_mib: i64, auto_drop: bool) -> R<PyDict> {
-    let tp = PyValue::int(tp);
-    let floor = PyValue::int(floor_mib);
-    let drop = PyValue::Bool(auto_drop);
-    mem::gate(host, &GateArguments { checkpoint_bytes: &checkpoint, tp: &tp, floor_mib: &floor, auto_drop: &drop, log: LogChoice::Default })
-        .map_err(owner)
-}
-
-fn mib(n: i64) -> PyValue {
-    PyValue::int(n * i64::from(mem::MIB))
+fn mib(n: i64) -> i64 {
+    n * i64::from(mem::MIB)
 }
 
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
@@ -214,18 +203,21 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
     req(ihs.contains("fn earlyoom_defaults(") && ihs.contains("EARLYOOM_ARGS=\\\"-m 4 "), "earlyoom backstop must be installed at the -m 4 threshold")?;
 
     let mut real = GateHost::new(None, mem::DROP_HELPER);
-    let res = gate(&mut real, PyValue::None, 1, mem::DEFAULT_FLOOR_MIB, true)?;
-    req(is_bool(field(&res, "ok"), true) && is_bool(field(&res, "skipped"), true), "predicate requirement failed at original line 201")?;
+    let res = mem::gate_integers(&mut real, None, 1.into(), mem::DEFAULT_FLOOR_MIB.into(), true, &LogChoice::Default).map_err(owner)?;
+    req(res.ok && res.skipped, "predicate requirement failed at original line 201")?;
 
     let mut h = GateHost::new(Some(5000), mem::DROP_HELPER);
-    let r_tp1 = gate(&mut h, mib(8192), 1, 1024, false)?;
-    let r_tp4 = gate(&mut h, mib(8192), 4, 1024, false)?;
-    req(is_bool(field(&r_tp1, "ok"), false) && is_int(field(&r_tp1, "required_mib"), 9216), "tp=1: ceil(8192/1)+1024=9216 > 5000 MemAvailable must refuse")?;
-    req(is_bool(field(&r_tp4, "ok"), true) && is_int(field(&r_tp4, "required_mib"), 3072), "tp=4: ceil(8192/4)+1024=3072 <= 5000 MemAvailable must pass -- proves TP division is real")?;
-    let r_floor0 = gate(&mut h, mib(4096), 1, 0, false)?;
-    let r_floor_big = gate(&mut h, mib(4096), 1, 1500, false)?;
-    req(is_bool(field(&r_floor0, "ok"), true) && is_int(field(&r_floor0, "required_mib"), 4096), "predicate requirement failed at original line 221")?;
-    req(is_bool(field(&r_floor_big, "ok"), false) && is_int(field(&r_floor_big, "required_mib"), 5596), "same checkpoint/tp, only floor_mib raised, must flip pass->refuse -- proves the floor is additive")
+    let mut measure = |checkpoint_mib, tp: i64, floor_mib: i64| {
+        mem::gate_integers(&mut h, Some(&mib(checkpoint_mib).into()), tp.into(), floor_mib.into(), false, &LogChoice::Default).map_err(owner)
+    };
+    let r_tp1 = measure(8192, 1, 1024)?;
+    let r_tp4 = measure(8192, 4, 1024)?;
+    req(!r_tp1.ok && r_tp1.required_mib == Some(9216.into()), "tp=1: ceil(8192/1)+1024=9216 > 5000 MemAvailable must refuse")?;
+    req(r_tp4.ok && r_tp4.required_mib == Some(3072.into()), "tp=4: ceil(8192/4)+1024=3072 <= 5000 MemAvailable must pass -- proves TP division is real")?;
+    let r_floor0 = measure(4096, 1, 0)?;
+    let r_floor_big = measure(4096, 1, 1500)?;
+    req(r_floor0.ok && r_floor0.required_mib == Some(4096.into()), "predicate requirement failed at original line 221")?;
+    req(!r_floor_big.ok && r_floor_big.required_mib == Some(5596.into()), "same checkpoint/tp, only floor_mib raised, must flip pass->refuse -- proves the floor is additive")
 }
 
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C4() -> R {
@@ -238,10 +230,10 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C4() -> R {
 /// and a scarce 100 MiB (the original's monkeypatch); the checks run it on other machines to prove it can fail.
 pub fn host_safety_c4_scenario(missing: &str, mem_mib: i64) -> R {
     let mut h = GateHost::new(Some(mem_mib), missing);
-    let gib500 = PyValue::int(500i64 * (1i64 << 30));
-    let res = gate(&mut h, gib500, 1, 10240, true)?;
-    req(is_bool(field(&res, "ok"), false), "refusal must be preserved even when the drop helper is absent")?;
-    req(is_bool(field(&res, "dropped"), false) && is_bool(field(&res, "skipped"), false), "predicate requirement failed at original line 332")?;
+    let gib500 = 500i64 * (1i64 << 30);
+    let res = mem::gate_integers(&mut h, Some(&gib500.into()), 1.into(), 10240.into(), true, &LogChoice::Default).map_err(owner)?;
+    req(!res.ok, "refusal must be preserved even when the drop helper is absent")?;
+    req(!res.dropped && !res.skipped, "predicate requirement failed at original line 332")?;
 
     let mut cli = GateHost::new(Some(mem_mib), missing);
     let bytes = (500i64 * (1i64 << 30)).to_string();
@@ -395,12 +387,11 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C3() -> R {
     let params: Vec<&str> = sig.split(',').filter_map(|p| p.split(':').next()).map(str::trim).filter(|p| !p.is_empty()).collect();
     req(params.len() >= 4 && !params.contains(&"model_source") && !params.contains(&"mode"), "predicate requirement failed at original line 1164")?;
 
-    let cfg = json_loads("{\"quantization_config\": {\"quant_method\": \"fp8\"}}")?;
-    let cprec = recipe_runtime::model_card::config_precision(&cfg).map_err(owner)?;
+    let cfg = fixture_json("{\"quantization_config\": {\"quant_method\": \"fp8\"}}")?;
+    let cprec = recipe_runtime::model_card::config_precision_value(&cfg).map_err(owner)?;
     req(txt(&cprec).starts_with("fp8"), "predicate requirement failed at original line 1168")?;
-    let card = PyValue::str("| DeepSeek-V4-Flash | FP4 + FP8 Mixed (experts FP4) |\n");
-    let cardp = recipe_runtime::model_card::card_precision(&card, &PyValue::str("DeepSeek-V4-Flash")).map_err(owner)?;
-    req(field(&cardp, "mixed_note").is_truthy() || field(&cardp, "table_row").is_truthy(), "predicate requirement failed at original line 1171")
+    let card = "| DeepSeek-V4-Flash | FP4 + FP8 Mixed (experts FP4) |\n";
+    req(recipe_runtime::model_card::card_has_precision_evidence(card, "DeepSeek-V4-Flash"), "predicate requirement failed at original line 1171")
 }
 
 pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C5() -> R {
@@ -430,16 +421,15 @@ fn pyjson_or_panic(text: &str) -> PyValue {
 }
 
 fn build_yaml_lines(recipe_json: &str) -> R<Vec<String>> {
-    let parsed = json_loads("{\"model_path_container\": \"/app/models/org/model\", \"model_id\": \"org/model\"}")?;
-    let recipe = json_loads(recipe_json)?;
-    let y = recipe_runtime::recipe_set::build_yaml(&parsed, &recipe, &PyValue::int(8000)).map_err(owner)?;
+    let recipe = fixture_json(recipe_json)?;
+    let y = recipe_runtime::recipe_set::build_yaml_value("/app/models/org/model", "org/model", &recipe, 8000).map_err(owner)?;
     Ok(splitlines(&txt(&y)).into_iter().map(str::to_string).collect())
 }
 
 fn budget(gpu_model: &str, target_gmu: f64, per_card: Option<f64>) -> R<(f64, f64, String)> {
     let mut streams = Streams::default();
-    let per = per_card.map_or(PyValue::None, PyValue::Float);
-    recipe_runtime::recipe_cmd::resolve_target_gpu_budget(&mut streams, &PyValue::str(gpu_model), &PyValue::Float(target_gmu), &per, &root_ps())
+    let per = per_card.map_or(Value::Null, Value::from);
+    recipe_runtime::recipe_cmd::resolve_target_gpu_budget(&mut streams, &Value::from(gpu_model), &Value::from(target_gmu), &per, &root_ps())
         .map_err(|d| Fail::new("SystemExit", format!("{}: {}", d.code, txt(&d.text))))
 }
 
