@@ -47,7 +47,7 @@ fn cli() -> Command {
                 .arg(Arg::new("logs_root").long("logs-root").value_name("DIR").help("로그 루트(기본 <repo>/docs/logs)"))
                 .arg(Arg::new("user").long("user").value_name("NAME").help("sudoers 위임·로그 소유 사용자(기본 SUDO_USER)"))
                 .arg(Arg::new("node_id").long("node-id").value_name("SLUG").value_parser(node_id).help("node_id 명시(없으면 manifest 에서 해소)"))
-                .arg(Arg::new("now").long("now").value_name("ISO").help("설치 직후 검증이 찾을 오늘 샘플 파일의 UTC 시각(YYYY-MM-DDTHH:MM:SSZ, 기본 현재 시각)")),
+                .arg(Arg::new("now").long("now").value_name("ISO").value_parser(utc_timestamp).help("설치 직후 검증이 찾을 오늘 샘플 파일의 UTC 시각(YYYY-MM-DDTHH:MM:SSZ, 기본 현재 시각)")),
         )
         .subcommand(
             Command::new("host-safety")
@@ -69,7 +69,7 @@ fn cli() -> Command {
                 .arg(Arg::new("logs_root").long("logs-root").value_name("DIR").help("로그 루트(기본 <repo>/docs/logs)"))
                 .arg(Arg::new("peer").long("peer").value_name("IP").help("netconsole kmsg 왕복을 시험할 peer"))
                 .arg(Arg::new("confirm").long("confirm").value_name("TOKEN").help("--crash-test 확인 문자열"))
-                .arg(Arg::new("now").long("now").value_name("ISO").help("판정 기록 시각·오늘 샘플 파일의 UTC 시각(기본 현재 시각)")),
+                .arg(Arg::new("now").long("now").value_name("ISO").value_parser(utc_timestamp).help("판정 기록 시각·오늘 샘플 파일의 UTC 시각(기본 현재 시각)")),
         )
         .subcommand(
             Command::new("identity")
@@ -97,6 +97,20 @@ fn node_id(value: &str) -> Result<String, &'static str> {
         Ok(value.to_owned())
     } else {
         Err("node_id 가 스킴 위반이다(정규식 ^[a-z][a-z0-9-]{0,31}$)")
+    }
+}
+
+fn utc_timestamp(value: &str) -> Result<String, &'static str> {
+    // The sample path uses the first ten bytes and the verifier records the original value.
+    const SHAPE: &[u8] = b"0000-00-00T00:00:00Z";
+    let matches_shape = value.len() == SHAPE.len()
+        && value.bytes().zip(SHAPE.iter().copied()).all(|(actual, expected)| {
+            if expected == b'0' { actual.is_ascii_digit() } else { actual == expected }
+        });
+    if matches_shape && crate::pytime::strptime(value, "%Y-%m-%dT%H:%M:%SZ").is_some() {
+        Ok(value.to_owned())
+    } else {
+        Err("유효한 UTC 시각(YYYY-MM-DDTHH:MM:SSZ)이 필요하다")
     }
 }
 

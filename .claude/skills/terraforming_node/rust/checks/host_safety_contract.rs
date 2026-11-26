@@ -631,6 +631,71 @@ fn the_level_is_accepted_in_three_spellings_and_invalid_arguments_exit_2() {
 }
 
 #[test]
+fn install_and_verify_validate_now_before_host_work() {
+    let f = fx("now");
+    let proof = f.node_dir().join("capture_verified.json");
+    let previous = "{\"checked_utc\":\"2026-11-18T02:00:00Z\"}\n";
+    write(&proof, previous);
+    let before = f.tree();
+    let bin = Path::new(env!("CARGO_BIN_EXE_bb_host")).parent().unwrap();
+    for (launcher, expected_code) in [(NB, 0), (VB, 1)] {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts").join(launcher);
+        let wrapper = f.repo.join("scripts").join(launcher);
+        std::fs::copy(source, &wrapper).unwrap();
+        let run = |now: &str| {
+            exec_gate::output(
+                Command::new("/bin/bash")
+                    .arg(&wrapper)
+                    .arg("--root")
+                    .arg(&f.root)
+                    .args(["--node-id", NODE, "--now", now])
+                    .env_clear()
+                    .env("PATH", &f.bin)
+                    .env("TMPDIR", f.tmp())
+                    .env("BB_STUB_LOG", &f.log)
+                    .env("BB_STUB_DIR", &f.answers)
+                    .env("TERRAFORMING_BIN_DIR", bin)
+                    .env("SUDO_USER", user()),
+            )
+        };
+
+        for now in [
+            "not-a-time",
+            "0000-01-01T00:00:00Z",
+            "1900-02-29T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "2026-11-18T24:00:00Z",
+            "2026-11-18T03:60:00Z",
+            "2026-11-18T03:00:60Z",
+            "2026-11- 8T03:00:00Z",
+            "2026-11-18t03:00:00z",
+            "2026-11-18T03:00:00+00:00",
+            "2026-11-18T03:00:00Z\"",
+        ] {
+            let o = run(now);
+            assert_eq!(code(&o), 2, "{launcher} {now:?}: {}", both(&o));
+            let err = text(&o.stderr);
+            assert!(err.contains("--now <ISO>") && err.contains("YYYY-MM-DDTHH:MM:SSZ"), "{err}");
+            assert!(o.stdout.is_empty(), "{launcher}: {}", both(&o));
+            assert!(f.calls().is_empty(), "{launcher}: {:?}", f.calls());
+            assert_eq!(f.tree(), before, "{launcher} changed the staging root");
+            assert_eq!(std::fs::read_to_string(&proof).unwrap(), previous);
+        }
+
+        for now in [NOW, "0004-02-29T23:59:59Z"] {
+            let o = run(now);
+            assert_eq!(code(&o), expected_code, "{launcher} {now:?}: {}", both(&o));
+            if launcher == VB {
+                let value: serde_json::Value = serde_json::from_str(&record(&f)).unwrap();
+                assert_eq!(value["checked_utc"], now);
+            } else {
+                assert!(text(&o.stdout).contains("DRY-RUN"), "{}", both(&o));
+            }
+        }
+    }
+}
+
+#[test]
 fn help_names_the_flags_callers_use() {
     let out = exec_gate::output(Command::new(env!("CARGO_BIN_EXE_bb_host")).args(["install", "--help"]));
     assert_eq!(code(&out), 0);
