@@ -14,11 +14,12 @@
 //!   the exit code from the stored verdict).
 
 use crate::argv::{self, lite_args, Outcome, LITE_METRICS};
+use crate::campaign_record::CampaignRecord;
 use crate::cli::{
     on_large_stack, os_error_text, print_failed, write_stderr, Streams, TRACEBACK_HEADER,
 };
 use crate::guidellm::Failure;
-use crate::lite_metrics::{build_reading, judge_measurement, load_lite_document, LiteInput};
+use crate::lite_metrics::{build_reading, judge_measurement};
 use crate::pyfs::{os_error_class, os_string};
 use crate::pystr::{EncodeFailure, PyStr};
 use crate::pyvalue::PyValue;
@@ -100,7 +101,7 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 }
 
 fn process(raw_path: &PyStr, as_json: bool, judge: bool) -> Finished {
-    let raw = match load_lite_document(LiteInput::Historical(&PyValue::Str(raw_path.clone()))) {
+    let raw = match CampaignRecord::load_optional(raw_path) {
         Ok(Some(raw)) => raw,
         Ok(None) => {
             let mut text = PyStr::new("[lite_metrics] raw JSON 로드 실패: ");
@@ -110,7 +111,7 @@ fn process(raw_path: &PyStr, as_json: bool, judge: bool) -> Finished {
         }
         Err(failure) => return Finished::raised(&failure),
     };
-    let metrics = match build_reading(raw.input()) {
+    let metrics = match build_reading(raw.value()) {
         Ok(metrics) => metrics,
         Err(failure) => return Finished::raised(&failure),
     };
@@ -120,7 +121,7 @@ fn process(raw_path: &PyStr, as_json: bool, judge: bool) -> Finished {
         exit_code: 0,
     };
     if judge {
-        let judgement = match judge_measurement(raw.input(), &metrics) {
+        let judgement = match judge_measurement(raw.value(), &metrics) {
             Ok(judgement) => judgement,
             Err(failure) => return Finished::raised(&failure),
         };

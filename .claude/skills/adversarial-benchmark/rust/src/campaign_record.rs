@@ -31,6 +31,20 @@ impl CampaignRecord {
         crate::pyjson::loads(text).map(Self::Wire)
     }
 
+    /// A UTF-8 file uses universal newlines before decoding. Wire-decoded
+    /// scalars can still use the native representation when the bridge is exact.
+    pub(crate) fn parse_file(bytes: &[u8]) -> Result<Self, crate::pyjson::LoadError> {
+        let text = crate::pyjson::decode_file_utf8(bytes)?;
+        Self::parse(&text).map(Self::into_native_if_lossless)
+    }
+
+    pub(crate) fn load_optional(path: &PyStr) -> Result<Option<Self>, Failure> {
+        let Some(bytes) = crate::pyfs::read_optional_json_bytes(path) else {
+            return Ok(None);
+        };
+        crate::pyfs::optional_json(Self::parse_file(&bytes))
+    }
+
     pub(crate) fn object() -> Self {
         Self::Native(Value::Object(Map::new()))
     }

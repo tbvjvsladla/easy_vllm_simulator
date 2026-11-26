@@ -297,16 +297,19 @@ pub fn list_dir(path: &PyStr) -> Result<Vec<PyStr>, Failure> {
 /// not JSON). A document nested beyond the interpreter's recursion limit is a `RecursionError`, which the original
 /// does not catch.
 pub fn load_json_or_none(path: &PyStr) -> Result<Option<PyValue>, Failure> {
-    let Ok(os) = os_string(path) else {
+    let Some(bytes) = read_optional_json_bytes(path) else {
         return Ok(None);
     };
-    let Ok(bytes) = std::fs::read(Path::new(&os)) else {
-        return Ok(None);
-    };
-    let Ok(text) = decode_file_text(&bytes) else {
-        return Ok(None);
-    };
-    match loads_text(&text) {
+    optional_json(decode_file_text(&bytes).and_then(|text| loads_text(&text)))
+}
+
+pub(crate) fn read_optional_json_bytes(path: &PyStr) -> Option<Vec<u8>> {
+    let os = os_string(path).ok()?;
+    std::fs::read(Path::new(&os)).ok()
+}
+
+pub(crate) fn optional_json<T>(decoded: Result<T, LoadError>) -> Result<Option<T>, Failure> {
+    match decoded {
         Ok(value) => Ok(Some(value)),
         Err(error @ LoadError::TooDeep { .. }) => {
             let text = error.to_string();

@@ -1,22 +1,21 @@
 //! `lite_metrics.py`: the deterministic parser, renderer and verdict of the lite benchmark's five metrics.
 //!
-//! Ordered S1 JSON carries the raw reading and its two benchmark legs. The
-//! historical JSON decoder still owns file and wire syntax, including wide
-//! integers, nonfinite numbers and lone surrogates. A document with one of
-//! those values uses the same metric and judgement rules through the legacy
-//! input adapter. Each file or inherited descriptor is read once per operation.
+//! Ordered JSON records carry the raw reading and its two benchmark legs.
+//! The wire decoder preserves wide integers, nonfinite numbers, lone
+//! surrogates and exact decode failures. Each read consumes the named file
+//! or inherited descriptor at the original point in the operation.
 //!
 //! Metric values remain typed through table rendering and judgement. The
 //! command line and JSONL adapter own the historical output spelling.
 
-use crate::campaign_record::CampaignField;
+use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::guidellm::Failure;
 use crate::lite_engine_log::{
     decode_log_text, first_kv_memory_group, kv_tokens_group, nontorch_group, weights_group,
 };
 use crate::pyfs::{self, FsFailure};
 use crate::pynumber::{
-    float_call, float_from_str, format_fixed, int_from_str, round_to_places, round_to_two_places,
+    float_from_str, format_fixed, int_from_str, round_to_places, round_to_two_places,
 };
 use crate::pyops::{compare, num_of, Compare, Num};
 use crate::pystr::PyStr;
@@ -70,83 +69,47 @@ fn failure(class: &'static str, message: impl AsRef<str>) -> Failure {
     Failure::new(class, message.as_ref())
 }
 
-pub(crate) enum LiteDocument {
-    Json(Value),
-    Historical(PyValue),
-}
-
-impl LiteDocument {
-    pub(crate) fn from_wire(value: PyValue) -> Self {
-        match Value::try_from(&value) {
-            Ok(value) => Self::Json(value),
-            Err(_) => Self::Historical(value),
-        }
-    }
-
-    pub(crate) fn input(&self) -> LiteInput<'_> {
-        match self {
-            Self::Json(value) => LiteInput::Json(value),
-            Self::Historical(value) => LiteInput::Historical(value),
-        }
-    }
-
-    pub(crate) fn verdict(&self) -> Option<LiteVerdict> {
-        let raw = match self {
-            Self::Json(value) => CampaignField::Native(value),
-            Self::Historical(value) => CampaignField::Wire(value),
-        };
-        read_lite_verdict_record(raw)
-    }
-
-    pub(crate) fn into_wire(self) -> PyValue {
-        match self {
-            Self::Json(value) => PyValue::from(value),
-            Self::Historical(value) => value,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
-pub(crate) enum LiteInput<'a> {
-    Json(&'a Value),
-    Historical(&'a PyValue),
+enum LiteInput<'a> {
+    Record(CampaignField<'a>),
     Float(f64),
-    Null,
 }
 
 fn with_input<T>(wire: &PyValue, operation: impl FnOnce(LiteInput<'_>) -> T) -> T {
     match Value::try_from(wire) {
-        Ok(value) => operation(LiteInput::Json(&value)),
-        Err(_) => operation(LiteInput::Historical(wire)),
+        Ok(value) => operation(LiteInput::native(&value)),
+        Err(_) => operation(LiteInput::wire(wire)),
     }
 }
 
 impl<'a> LiteInput<'a> {
+    const NULL: Self = Self::Record(CampaignField::NULL);
+
+    fn native(value: &'a Value) -> Self {
+        Self::Record(CampaignField::Native(value))
+    }
+
+    fn wire(value: &'a PyValue) -> Self {
+        Self::Record(CampaignField::Wire(value))
+    }
+
     fn optional_float(value: Option<f64>) -> Self {
-        value.map_or(Self::Null, Self::Float)
+        value.map_or(Self::NULL, Self::Float)
     }
 
     fn field(self, key: &str) -> Option<Self> {
         match self {
-            Self::Json(value) => value.get(key).map(Self::Json),
-            Self::Historical(value) => match value.peel() {
-                PyValue::Dict(object) => object.get(key).map(Self::Historical),
-                _ => None,
-            },
-            _ => None,
+            Self::Record(value) => value.get(key).map(Self::Record),
+            Self::Float(_) => None,
         }
     }
 
     fn is_object(self) -> bool {
-        match self {
-            Self::Json(value) => value.is_object(),
-            Self::Historical(value) => matches!(value.peel(), PyValue::Dict(_)),
-            _ => false,
-        }
+        matches!(self, Self::Record(value) if value.is_object())
     }
 
     fn get(self, key: &str) -> Result<Self, Failure> {
-        self.get_or(key, Self::Null)
+        self.get_or(key, Self::NULL)
     }
 
     fn get_or(self, key: &str, default: Self) -> Result<Self, Failure> {
@@ -178,10 +141,8 @@ impl<'a> LiteInput<'a> {
 
     fn type_name(self) -> &'static str {
         match self {
-            Self::Json(value) => policy_publisher::json::type_name(value),
-            Self::Historical(value) => value.type_name(),
+            Self::Record(value) => value.type_name(),
             Self::Float(_) => "float",
-            Self::Null => "NoneType",
         }
     }
 
@@ -190,58 +151,39 @@ impl<'a> LiteInput<'a> {
     }
 
     fn is_text(self, text: &str) -> bool {
-        match self {
-            Self::Json(value) => value.as_str() == Some(text),
-            Self::Historical(value) => {
-                matches!(value.peel(), PyValue::Str(own) if own.equals(text))
-            }
-            _ => false,
-        }
+        matches!(self, Self::Record(value) if value.text_is(text))
     }
 
     fn is_false(self) -> bool {
-        match self {
-            Self::Json(value) => value.as_bool() == Some(false),
-            Self::Historical(value) => matches!(value.peel(), PyValue::Bool(false)),
-            _ => false,
-        }
+        matches!(self, Self::Record(value) if value.boolean() == Some(false))
     }
 
     fn is_truthy(self) -> bool {
         match self {
-            Self::Json(value) => policy_gate::completion_gate::truthy(Some(value)),
-            Self::Historical(value) => value.is_truthy(),
+            Self::Record(value) => value.truthy(),
             Self::Float(value) => value != 0.0,
-            Self::Null => false,
         }
     }
 
     fn repr(self) -> String {
-        self.to_wire().repr()
+        match self {
+            Self::Record(value) => value.repr(),
+            Self::Float(value) => agent_runtime_support::repr_text::exact::float_repr(value),
+        }
     }
 
     fn display(self) -> PyStr {
         match self {
-            Self::Json(value) => crate::report_support::display_json(value),
-            _ => self.to_wire().display_text(),
+            Self::Record(value) => value.display_text(),
+            Self::Float(_) => PyStr::new(&self.repr()),
         }
     }
 
     fn number(self) -> Option<Num> {
         match self {
-            Self::Json(Value::Number(value)) => {
-                if let Some(value) = value.as_i64() {
-                    Some(Num::Int(value.into()))
-                } else if let Some(value) = value.as_u64() {
-                    Some(Num::Int(value.into()))
-                } else {
-                    value.as_f64().map(Num::Float)
-                }
-            }
-            Self::Json(Value::Bool(value)) => Some(Num::Int(u8::from(*value).into())),
-            Self::Historical(value) => num_of(value.peel()),
+            Self::Record(CampaignField::Wire(value)) => num_of(value.peel()),
+            Self::Record(value) => value.number(),
             Self::Float(value) => Some(Num::Float(value)),
-            _ => None,
         }
     }
 
@@ -253,13 +195,11 @@ impl<'a> LiteInput<'a> {
     }
 
     fn to_float(self) -> Result<f64, crate::pynumber::PyException> {
-        if let Some(number) = self.number() {
-            return number.to_f64();
+        match self {
+            Self::Record(CampaignField::Wire(value)) => crate::pynumber::float_call(value.peel()),
+            Self::Record(value) => value.coerce_float(),
+            Self::Float(value) => Ok(value),
         }
-        if let Self::Json(Value::String(text)) = self {
-            return float_from_str(&PyStr::new(text));
-        }
-        float_call(self.to_wire().peel())
     }
 
     fn optional_number(self) -> Result<Option<f64>, Failure> {
@@ -303,21 +243,15 @@ impl<'a> LiteInput<'a> {
 
     fn list_first(self) -> Option<Self> {
         match self {
-            Self::Json(Value::Array(items)) => items.first().map(Self::Json),
-            Self::Historical(value) => match value.peel() {
-                PyValue::List(items) => items.first().map(Self::Historical),
-                _ => None,
-            },
-            _ => None,
+            Self::Record(value) => value.items().next().map(Self::Record),
+            Self::Float(_) => None,
         }
     }
 
     fn to_wire(self) -> PyValue {
         match self {
-            Self::Json(value) => PyValue::from(value),
-            Self::Historical(value) => value.clone(),
+            Self::Record(value) => value.to_wire(),
             Self::Float(value) => PyValue::Float(value),
-            Self::Null => PyValue::None,
         }
     }
 }
@@ -524,50 +458,38 @@ pub(crate) fn read_descriptor(descriptor: i32) -> std::io::Result<Vec<u8>> {
 /// the text is not JSON. A path of a type `open` rejects raises, and so does a document nested beyond the
 /// recursion limit.
 pub fn load_json(path: &PyValue) -> Result<Option<PyValue>, Failure> {
-    load_reading(LiteInput::Historical(path))
+    use crate::pyjson::{decode_file_text, loads_text};
+    let Some(bytes) = read_json_input(LiteInput::wire(path))? else {
+        return Ok(None);
+    };
+    pyfs::optional_json(decode_file_text(&bytes).and_then(|text| loads_text(&text)))
 }
 
-pub(crate) fn load_lite_document(path: LiteInput<'_>) -> Result<Option<LiteDocument>, Failure> {
-    Ok(load_reading(path)?.map(LiteDocument::from_wire))
+fn load_lite_document(path: LiteInput<'_>) -> Result<Option<CampaignRecord>, Failure> {
+    let Some(bytes) = read_json_input(path)? else {
+        return Ok(None);
+    };
+    pyfs::optional_json(CampaignRecord::parse_file(&bytes))
 }
 
 fn open_input(path: LiteInput<'_>) -> Result<OpenTarget, Failure> {
     match path {
-        LiteInput::Json(Value::String(path)) => Ok(OpenTarget::Path(PyStr::new(path))),
+        LiteInput::Record(CampaignField::Native(Value::String(text))) => {
+            Ok(OpenTarget::Path(PyStr::new(text)))
+        }
         _ => open_target(&path.to_wire()),
     }
 }
 
-fn load_reading(path: LiteInput<'_>) -> Result<Option<PyValue>, Failure> {
+fn read_json_input(path: LiteInput<'_>) -> Result<Option<Vec<u8>>, Failure> {
     if !path.is_truthy() {
         return Ok(None);
     }
     match open_input(path) {
-        Ok(OpenTarget::Path(text)) => pyfs::load_json_or_none(&text),
-        Ok(OpenTarget::Descriptor(descriptor)) => match read_descriptor(descriptor) {
-            Ok(bytes) => decode_document(&bytes),
-            Err(_) => Ok(None),
-        },
+        Ok(OpenTarget::Path(text)) => Ok(pyfs::read_optional_json_bytes(&text)),
+        Ok(OpenTarget::Descriptor(descriptor)) => Ok(read_descriptor(descriptor).ok()),
         Err(error) if error.class == "ValueError" => Ok(None),
         Err(error) => Err(error),
-    }
-}
-
-fn decode_document(bytes: &[u8]) -> Result<Option<PyValue>, Failure> {
-    use crate::pyjson::{decode_file_text, loads_text, LoadError};
-    let Ok(text) = decode_file_text(bytes) else {
-        return Ok(None);
-    };
-    match loads_text(&text) {
-        Ok(value) => Ok(Some(value)),
-        Err(error @ LoadError::TooDeep { .. }) => {
-            let text = error.to_string();
-            Err(failure(
-                "RecursionError",
-                text.strip_prefix("RecursionError: ").unwrap_or(&text),
-            ))
-        }
-        Err(_) => Ok(None),
     }
 }
 
@@ -663,8 +585,10 @@ fn accept_length(
     }
     let input = bench.get("spec_decode_acceptance_length")?;
     let value = match input {
-        LiteInput::Json(Value::Number(value)) => AcceptanceValue::Native(value.clone()),
-        LiteInput::Historical(value)
+        LiteInput::Record(CampaignField::Native(Value::Number(value))) => {
+            AcceptanceValue::Native(value.clone())
+        }
+        LiteInput::Record(CampaignField::Wire(value))
             if matches!(value.peel(), PyValue::Int(_) | PyValue::Float(_)) =>
         {
             AcceptanceValue::Historical(value.clone())
@@ -988,7 +912,7 @@ pub fn render_multi(
             with_input(caps, |caps| {
                 with_input(kv_gib, |kv| {
                     let empty = Value::Object(Map::new());
-                    let main = caps.get_or("main", LiteInput::Json(&empty))?;
+                    let main = caps.get_or("main", LiteInput::native(&empty))?;
                     let sub = caps.get("sub")?;
                     let absent = Value::String("N/A".into());
                     let sub_column = |key: &str| -> Result<PyStr, Failure> {
@@ -1000,9 +924,9 @@ pub fn render_multi(
                     };
                     multi_table(gen, ttft, kv, || {
                         Ok((
-                            main.get_or("gpu", LiteInput::Json(&absent))?.display(),
+                            main.get_or("gpu", LiteInput::native(&absent))?.display(),
                             sub_column("gpu")?,
-                            main.get_or("ram", LiteInput::Json(&absent))?.display(),
+                            main.get_or("ram", LiteInput::native(&absent))?.display(),
                             sub_column("ram")?,
                         ))
                     })
@@ -1183,15 +1107,14 @@ fn gpu_total_gib(node: LiteInput<'_>) -> Result<Option<f64>, Failure> {
 
 fn nodes_of(value: LiteInput<'_>) -> Result<Vec<LiteInput<'_>>, Failure> {
     match value {
-        LiteInput::Json(Value::Array(items)) => {
-            return Ok(items.iter().map(LiteInput::Json).collect())
+        LiteInput::Record(field) if field.is_array() => {
+            return Ok(field.items().map(LiteInput::Record).collect());
         }
-        LiteInput::Historical(value) => match value.peel() {
-            PyValue::List(items) | PyValue::Tuple(items) => {
-                return Ok(items.iter().map(LiteInput::Historical).collect())
+        LiteInput::Record(CampaignField::Wire(value)) => {
+            if let PyValue::Tuple(items) = value.peel() {
+                return Ok(items.iter().map(LiteInput::wire).collect());
             }
-            _ => {}
-        },
+        }
         _ => {}
     }
     // Objects, strings and bytes are iterable in historical raw documents.
@@ -1212,7 +1135,7 @@ fn nodes_of(value: LiteInput<'_>) -> Result<Vec<LiteInput<'_>>, Failure> {
         }
     };
     if let Some(first) = &first {
-        node_role(LiteInput::Historical(first))?;
+        node_role(LiteInput::wire(first))?;
     }
     Ok(Vec::new())
 }
@@ -1220,19 +1143,23 @@ fn nodes_of(value: LiteInput<'_>) -> Result<Vec<LiteInput<'_>>, Failure> {
 /// `build(raw)`: the five metrics and their table from one raw reading. The topology and every node's role must be
 /// declared; there is no default for either.
 pub fn build(raw: &PyValue) -> Result<LiteMetrics, Failure> {
-    with_input(raw, build_reading)
+    with_input(raw, build_input)
 }
 
-pub(crate) fn build_reading(raw: LiteInput<'_>) -> Result<LiteMetrics, Failure> {
+pub(crate) fn build_reading(raw: CampaignField<'_>) -> Result<LiteMetrics, Failure> {
+    build_input(LiteInput::Record(raw))
+}
+
+fn build_input(raw: LiteInput<'_>) -> Result<LiteMetrics, Failure> {
     let topology = declared_topology(raw)?;
     let warm_document = load_lite_document(raw.get("bench_warm_json")?)?;
     let cold_document = load_lite_document(raw.get("bench_cold_json")?)?;
-    let warm = warm_document
-        .as_ref()
-        .map_or(LiteInput::Null, LiteDocument::input);
-    let cold = cold_document
-        .as_ref()
-        .map_or(LiteInput::Null, LiteDocument::input);
+    let warm = warm_document.as_ref().map_or(LiteInput::NULL, |document| {
+        LiteInput::Record(document.value())
+    });
+    let cold = cold_document.as_ref().map_or(LiteInput::NULL, |document| {
+        LiteInput::Record(document.value())
+    });
     // Startup figures appear in the head. The tail fills missing figures.
     let head = engine_log(raw.get("engine_log_head")?)?;
     let tail = engine_log(raw.get("engine_log")?)?;
@@ -1240,7 +1167,7 @@ pub(crate) fn build_reading(raw: LiteInput<'_>) -> Result<LiteMetrics, Failure> 
     let gen_tps = gen_tps(warm)?;
     let cold_ttft = cold_ttft(cold)?;
     let empty_nodes = Value::Array(Vec::new());
-    let nodes = nodes_of(raw.get_or("nodes", LiteInput::Json(&empty_nodes))?)?;
+    let nodes = nodes_of(raw.get_or("nodes", LiteInput::native(&empty_nodes))?)?;
     let mut main_node = None;
     let mut sub_node = None;
     for &node in &nodes {
@@ -1249,9 +1176,9 @@ pub(crate) fn build_reading(raw: LiteInput<'_>) -> Result<LiteMetrics, Failure> 
             NodeRole::Sub => sub_node = Some(node),
         }
     }
-    let mut accept_len = accept_length(warm, LiteInput::Json(&Value::String("warm".into())))?;
+    let mut accept_len = accept_length(warm, LiteInput::native(&Value::String("warm".into())))?;
     if accept_len.is_none() {
-        accept_len = accept_length(cold, LiteInput::Json(&Value::String("cold".into())))?;
+        accept_len = accept_length(cold, LiteInput::native(&Value::String("cold".into())))?;
     }
     let gen = LiteInput::optional_float(gen_tps.map(|value| value.tokens_per_second));
     let ttft = LiteInput::optional_float(cold_ttft);
@@ -1302,7 +1229,7 @@ pub(crate) fn build_reading(raw: LiteInput<'_>) -> Result<LiteMetrics, Failure> 
             let empty_node = Value::Object(Map::new());
             let node = main_node
                 .or_else(|| nodes.first().copied())
-                .unwrap_or(LiteInput::Json(&empty_node));
+                .unwrap_or(LiteInput::native(&empty_node));
             let cap = capacity_for(node, reserved)?;
             let total = LiteInput::optional_float(gpu_total_gib(node)?);
             let table = single_table(gen, ttft, kv, total, || {
@@ -1538,7 +1465,7 @@ fn is_missing_capacity(text: &PyStr) -> bool {
 
 fn missing_from_record(built: LiteInput<'_>) -> Result<Vec<&'static str>, Failure> {
     let empty_value = Value::Object(Map::new());
-    let empty = LiteInput::Json(&empty_value);
+    let empty = LiteInput::native(&empty_value);
     let capacity = built.get("capacity")?;
     let capacity = if capacity.is_truthy() {
         capacity
@@ -1563,10 +1490,10 @@ fn missing_from_record(built: LiteInput<'_>) -> Result<Vec<&'static str>, Failur
 }
 
 pub(crate) fn judge_measurement(
-    raw: LiteInput<'_>,
+    raw: CampaignField<'_>,
     metrics: &LiteMetrics,
 ) -> Result<Judgement, Failure> {
-    judge_reading(raw, || {
+    judge_reading(LiteInput::Record(raw), || {
         let mut missing = Vec::new();
         for (key, present) in [
             ("gen_tps", metrics.gen_tps.is_some()),
@@ -1611,12 +1538,12 @@ fn judge_reading(
     }
     let cold_document = load_lite_document(raw.get("bench_cold_json")?)?;
     let warm_document = load_lite_document(raw.get("bench_warm_json")?)?;
-    let cold = cold_document
-        .as_ref()
-        .map_or(LiteInput::Null, LiteDocument::input);
-    let warm = warm_document
-        .as_ref()
-        .map_or(LiteInput::Null, LiteDocument::input);
+    let cold = cold_document.as_ref().map_or(LiteInput::NULL, |document| {
+        LiteInput::Record(document.value())
+    });
+    let warm = warm_document.as_ref().map_or(LiteInput::NULL, |document| {
+        LiteInput::Record(document.value())
+    });
     let cold_check = check_requests(cold, LiteInput::Float(1.0))?;
     let warm_check = check_requests(warm, burst_n)?;
     if cold_check == RequestsCheck::AllSucceeded && warm_check == RequestsCheck::AllSucceeded {

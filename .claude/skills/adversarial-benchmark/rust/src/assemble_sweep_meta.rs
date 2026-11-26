@@ -20,7 +20,6 @@
 
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
-use crate::pyjson::{decode_file_text, loads_text};
 use crate::pynumber::int_from_str;
 use crate::pystr::PyStr;
 use crate::pyvalue::{DumpError, PyDict, PyValue};
@@ -217,7 +216,7 @@ fn read(path: &PyStr) -> Vec<char> {
 /// A JSON file that may be absent or broken: `try: json.load(...) except (OSError, ValueError): ...`. Anything the
 /// handler does not catch (a document nested beyond the recursion limit) is the failure.
 fn load_json(path: &PyStr) -> Flow<Option<JsonRecord>> {
-    Ok(crate::pyfs::load_json_or_none(path)?.map(JsonRecord::from_wire))
+    Ok(JsonRecord::load_optional(path)?)
 }
 
 fn join(base: &PyStr, parts: &[&PyStr]) -> PyStr {
@@ -523,15 +522,23 @@ fn lite_block(env: &dyn EnvSource) -> Flow<JsonRecord> {
 
 fn lite_attempt(raw_path: &PyStr) -> Result<JsonRecord, Failure> {
     let bytes = crate::pyfs::read_bytes(raw_path)?;
-    let document = decode_file_text(&bytes)
-        .and_then(|decoded| loads_text(&decoded))
+    let document = JsonRecord::parse_file(&bytes)
         .map_err(|error| crate::repeat_api_cli::load_failure(&error))?;
-    let document = crate::lite_metrics::LiteDocument::from_wire(document);
-    let built =
-        JsonRecord::from_wire(crate::lite_metrics::build_reading(document.input())?.to_value());
-    let verdict = document
-        .verdict()
-        .map_or(Value::Null, |own| text(own.label()));
+    let (metrics, verdict) = match &document {
+        JsonRecord::Native(_) => {
+            let reading = document.value();
+            (
+                crate::lite_metrics::build_reading(reading)?,
+                crate::lite_metrics::read_lite_verdict_record(reading),
+            )
+        }
+        JsonRecord::Wire(reading) => (
+            crate::lite_metrics::build(reading)?,
+            crate::lite_metrics::read_lite_verdict(reading),
+        ),
+    };
+    let built = JsonRecord::from_wire(metrics.to_value());
+    let verdict = verdict.map_or(Value::Null, |own| text(own.label()));
     let mut block = JsonRecord::object();
     block.set_record("raw_json", JsonRecord::from_text(raw_path.clone()));
     block.set("lite_verdict", verdict);
@@ -707,8 +714,8 @@ fn read_json_file(path: &PyStr) -> Flow<Result<JsonRecord, PyStr>> {
         Ok(bytes) => bytes,
         Err(error) => return Ok(Err(PyStr::new(&crate::cli::os_error_text(&error, path)))),
     };
-    match decode_file_text(&bytes).and_then(|decoded| loads_text(&decoded)) {
-        Ok(document) => Ok(Ok(JsonRecord::from_wire(document))),
+    match JsonRecord::parse_file(&bytes) {
+        Ok(document) => Ok(Ok(document)),
         Err(error) if error.is_value_error() => Ok(Err(PyStr::new(&error.to_string()))),
         Err(error) => Err(crate::repeat_api_cli::load_failure(&error).into()),
     }
