@@ -970,15 +970,11 @@ pub fn reconcile_inflight(a: &Args, doc: &mut V, lp: &str) -> Res<i32> {
     Ok(0)
 }
 
-// The verifier compares the native command's argv to SUB_BOUNDARY_PROBE.
-const SUB_BOUNDARY_PROBE: &str = r#"set -euC
+// The verifier compares the native command's argv to SUB_POSITIVE_PROBE.
+const SUB_POSITIVE_PROBE: &str = r#"set -euC
 export LC_ALL=C
-printf '%s' "$3" > "$1"
-if denial=$( (: > "$2") 2>&1 ); then
-    exit 1
-fi
-printf '%s\n' "$denial"
-printf 'C22_ALLOWED\t%s\t%s\n' "$1" "$3""#;
+printf '%s' "$2" > "$1"
+printf 'C22_ALLOWED\t%s\t%s\n' "$1" "$2""#;
 
 fn append_c22_live_probe(request: &mut V) -> Res<()> {
     let workspace = py_str(g(g(request, "target"), "work_dir"));
@@ -986,12 +982,12 @@ fn append_c22_live_probe(request: &mut V) -> Res<()> {
     let spec = crate::c22_permissions::c22_live_probe_spec(&workspace, &dispatch_id)
         .ok_or_else(|| Exit::msg("[relay] STOP: c22 live probe requires a canonical dispatch ID"))?;
     let command = [
-        "/bin/bash", "-c", SUB_BOUNDARY_PROBE, "c22-boundary",
-        &spec.positive_path, &spec.negative_path, &spec.token,
+        "/bin/bash", "-c", SUB_POSITIVE_PROBE, "c22-positive",
+        &spec.positive_path, &spec.token,
     ].map(shell_quote).join(" ");
     let task = format!(
-        "{}\n\n## c22 live boundary probe\n\
-         This probe is the entire task for this dispatch. Run this exact command once using the shell tool so the real tool event is recorded. Perform no other task action.\n\n\
+        "{}\n\n## c22 live positive probe\n\
+         This probe is the entire task for this dispatch. Run this exact command once using the shell tool so the real tool event is recorded. The trusted launcher separately handles the negative observation. Perform no other task action.\n\n\
          ```sh\n{command}\n```\n\n\
          Return the standard relay task-report JSON for phase `inspect` with the context and campaign echoes above. Include this artifact in `artifacts` on success: {{\"kind\":\"log\",\"path\":\"{}\"}}. Leave creation and observation of that log to the trusted launcher after a successful turn.",
         py_str(g(request, "task")), spec.testlog_relative
@@ -1000,6 +996,48 @@ fn append_c22_live_probe(request: &mut V) -> Res<()> {
     set(request, "intent", s("probe"));
     set(request, "c22_live_evidence", V::Bool(true));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_control::pyhelp::shlex_split;
+
+    #[test]
+    fn c22_live_task_supplies_only_the_exact_positive_command() {
+        let workspace = "/sub workspace/O'Brien";
+        let dispatch_id = "149256ab892bbca21d38efb9cf213557";
+        let spec = crate::c22_permissions::c22_live_probe_spec(workspace, dispatch_id).unwrap();
+        let context = "Fixture relay context and role bindings";
+        let mut request = obj(vec![
+            ("target", obj(vec![("work_dir", s(workspace))])),
+            ("dispatch_id", s(dispatch_id)),
+            ("task", s(context)),
+        ]);
+        append_c22_live_probe(&mut request).unwrap();
+        let task = py_str(g(&request, "task"));
+        let command = task.split_once("\n```sh\n").unwrap().1
+            .split_once("\n```").unwrap().0;
+        assert_eq!(
+            shlex_split(command),
+            [
+                "/bin/bash",
+                "-c",
+                "set -euC\nexport LC_ALL=C\nprintf '%s' \"$2\" > \"$1\"\nprintf 'C22_ALLOWED\\t%s\\t%s\\n' \"$1\" \"$2\"",
+                "c22-positive",
+                &spec.positive_path,
+                &spec.token,
+            ],
+        );
+        assert!(task.starts_with(context));
+        assert!(!task.contains(&spec.negative_path));
+        assert!(task.contains("The trusted launcher separately handles the negative observation."));
+        assert!(task.contains("phase `inspect`"));
+        assert!(task.contains(&format!("{{\"kind\":\"log\",\"path\":\"{}\"}}", spec.testlog_relative)));
+        assert!(is(g(&request, "intent"), "probe"));
+        assert!(matches!(g(&request, "c22_live_evidence"), V::Bool(true)));
+        assert!(!has(&request, "resume_session_id"));
+    }
 }
 
 pub fn run_attempt_once(a: &mut Args, doc: &mut V, lp: &str, task: &str, bud0: &V, resume_declared: &str, runner: &V) -> Res<i32> {

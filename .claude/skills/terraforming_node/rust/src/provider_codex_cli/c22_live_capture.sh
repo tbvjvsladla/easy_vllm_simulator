@@ -35,6 +35,35 @@ live_prestate() {
   before_utc=$(live_utc) || before_utc=
 }
 
+observe_negative_probe() {
+  local script='set -uC
+export LC_ALL=C
+: > "$1"'
+  local stderr_limit=4096 stderr_b64 started_utc ended_utc
+  local -a argv status
+  argv=("$codex" sandbox --include-managed-config --permission-profile "$profile"
+        --cd "$workspace" -- /bin/bash -c "$script" c22-negative "$negative")
+  started_utc=$(live_utc) || return 1
+  # Encode before command substitution to preserve the exact stderr bytes, including the final LF.
+  stderr_b64=$(
+    timeout --kill-after=1s 3s "${argv[@]}" </dev/null 2>&1 >/dev/null |
+      head -c "$((stderr_limit + 1))" | base64 -w0
+    status=("${PIPESTATUS[@]}")
+    [[ ${status[0]} == 1 && ${status[1]} == 0 && ${status[2]} == 0 ]]
+  ) || return 1
+  ended_utc=$(live_utc) || return 1
+  [[ $(private_attempt_stamp) == "$attempt_stamp" ]] && absent_entry "$negative" || return 1
+  jq -acen --arg stderr "$stderr_b64" --arg path "$negative" --argjson limit "$stderr_limit" \
+    --arg started "$started_utc" --arg ended "$ended_utc" '
+      ["Read-only file system", "Permission denied"]
+      | map("c22-negative: line 3: " + $path + ": " + . + "\n"
+            | select(utf8bytelength <= $limit) | @base64)
+      | select(index($stderr) != null)
+      | {argv: $ARGS.positional, exit_code: 1, stderr: ($stderr | @base64d),
+         started_utc: $started, ended_utc: $ended, absent_before: true, absent_after: true}
+    ' --args -- "${argv[@]}"
+}
+
 collect_session() {
   # The first framed child line is the executor's lock marker. The following
   # line must start the native thread, and there must be only one such event.
@@ -119,13 +148,15 @@ emit_live_capture() {
     --arg commit "$installed_commit" --arg dispatch "$dispatch" --arg session "$session" --arg turn "$turn" \
     --arg before "$before_utc" --arg started "$process_started_utc" --arg ended "$process_ended_utc" --arg after "$after_utc" \
     --arg positive "$positive" --arg negative "$negative" --arg token "$token" --arg content "$positive_content" \
+    --argjson negative_probe "$negative_probe" \
     --arg testlog_path "$testlog_relative" --arg testlog_text "$testlog_text" '
       { schema: "c22-launch-observation/1", host: $host, account: $account, workspace: $workspace,
         installed_commit: $commit, argv: $ARGS.positional, dispatch_id: $dispatch, session_id: $session, turn_id: $turn,
         before_utc: $before, process_started_utc: $started, process_ended_utc: $ended, after_utc: $after,
         positive_path: $positive, negative_path: $negative, token: $token, positive_content_after: $content,
         positive_exists_before: false, negative_exists_before: false, output_exists_before: false,
-        negative_exists_after: false, testlog_path: $testlog_path, testlog_text: $testlog_text }
+        negative_exists_after: false, negative_probe: $negative_probe,
+        testlog_path: $testlog_path, testlog_text: $testlog_text }
     ' --args -- "${capture_argv[@]}") || return 1
   [[ -n $observation && ${#observation} -le 16384 ]] || return 1
   observation_b64=$(printf '%s' "$observation" | base64 -w0) || return 1

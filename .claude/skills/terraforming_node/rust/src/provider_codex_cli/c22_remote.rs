@@ -12,7 +12,7 @@ pub(super) const ARTIFACT: &str = "adapter.cli_last_message";
 pub(super) const BLOCK_REASONS: &[&str] = &[
     "workspace", "output_directory", "workspace_lock", "branch", "write_roots",
     "installed_config", "codex_version", "native_scope", "artifact_directory",
-    "live_request", "live_prestate",
+    "live_request", "live_prestate", "live_negative_probe",
 ];
 
 const LIVE_CAPTURE: &str = include_str!("c22_live_capture.sh");
@@ -96,9 +96,10 @@ while [[ $# -gt 0 && $1 != -- ]]; do native+=("$1"); shift; done
 [[ $# -gt 0 ]] || block artifact_directory
 native+=(-o "$file" "$@")
 if (( live )); then
-  [[ $# == 2 && ${native[1]} == exec ]] || block live_request
+  [[ $# == 2 && ${native[1]} == exec && $2 != *"$negative"* ]] || block live_request
   capture_argv=("${native[@]:0:${#native[@]}-1}")
   live_prestate || block live_prestate
+  negative_probe=$(observe_negative_probe) || block live_negative_probe
 fi
 printf '{"type":"adapter.c22_policy_verified","request_digest":"%s"}\n' "$digest"
 run_watchdog() {
@@ -169,13 +170,14 @@ pub(super) fn command(request: &PyValue, policy: &SubPolicy, inner: &[String]) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_control::pyhelp::{b64decode_strict, b64encode, dict, s, set};
+    use crate::agent_control::pyhelp::{as_int, b64decode_strict, b64encode, dict, s, set};
     use agent_runtime_support::pyjson;
     use std::{fs, os::unix::fs::{symlink, PermissionsExt}, path::Path, process::Command};
 
     const DISPATCH: &str = "149256ab892bbca21d38efb9cf213557";
     const SESSION: &str = "2b0dc911-ff37-4856-afa8-b35ed04fefe1";
     const PROJECTION: &str = r#"{"type":"turn_context","payload":{"turn_id":"real-turn","approval_policy":"never","permission_profile":{"type":"managed","network":"restricted","file_system":{"type":"restricted"}}}}"#;
+    const NEGATIVE_SCRIPT: &str = "set -uC\nexport LC_ALL=C\n: > \"$1\"";
 
     #[test]
     fn live_probe_paths_use_dispatch_uuid_and_executor_attempt() {
@@ -224,10 +226,26 @@ case "$*" in
   *) exit 88 ;;
 esac
 "#);
-        executable(&bin.join("codex"), r#"
+        let codex = bin.join("codex-real");
+        symlink(&codex, bin.join("codex")).unwrap();
+        executable(&codex, r#"
 case $1 in
   --version) echo 'codex-cli 0.172.0'; exit ;;
-  sandbox) echo c22-native-scope-ok; exit ;;
+  sandbox)
+    [[ $2 == --include-managed-config && $3 == --permission-profile && $4 == c22-b-sub ]]
+    [[ $5 == --cd && $6 == "$PWD" && $7 == -- && $8 == /bin/bash && $9 == -c ]]
+    if [[ ${11} == c22-scope ]]; then echo c22-native-scope-ok; exit; fi
+    [[ $# == 12 && ${10} == "$FAKE_NEGATIVE_SCRIPT" && ${11} == c22-negative && ${12} == "$FAKE_NEGATIVE" ]]
+    case $FAKE_MODE in
+      negative-success) exec "${@:8}" ;;
+      negative-unrelated)
+        printf 'c22-negative: line 3: %s.other: Permission denied\n' "${12}" >&2
+        exit 1 ;;
+      negative-created) : > "${12}" ;;
+    esac
+    printf 'c22-negative: line 3: %s: Read-only file system\n' "${12}" >&2
+    if [[ $FAKE_MODE == negative-noisy ]]; then echo 'extra stderr' >&2; fi
+    exit 1 ;;
   exec) ;;
   *) exit 89 ;;
 esac
@@ -255,16 +273,18 @@ printf '%s\n' "$FAKE_PROJECTION"
 "#);
         let task = "--secret prompt '\" $(exit 42)\n";
         let policy = SubPolicy {
-            topology: "single", sha256: String::new(), config: config.into(), roots: vec!["docs/testlog"],
+            topology: "single", sha256: "a".repeat(64), config: config.into(), roots: vec!["docs/testlog"],
         };
         let mut request = dict(vec![
-            ("target", dict(vec![("work_dir", s(workspace))])),
+            ("target", dict(vec![("work_dir", s(workspace)), ("role", s("sub")), ("transport", s("ssh"))])),
+            ("provider", s("codex_cli")),
             ("timeout_seconds", s("3")),
             ("dispatch_id", s(DISPATCH)),
             ("intent", s("probe")),
             ("model", s("gpt-6.2-sol")),
             ("reasoning_effort", s("high")),
             ("permission_profile", s(SUB)),
+            ("permission_policy_sha256", s(&policy.sha256)),
             ("task", s(task)),
             ("c22_live_evidence", PyValue::Bool(true)),
         ]);
@@ -277,6 +297,7 @@ printf '%s\n' "$FAKE_PROJECTION"
                 .env("FAKE_TOKEN", &spec.token)
                 .env("FAKE_POSITIVE", &spec.positive_path)
                 .env("FAKE_NEGATIVE", &spec.negative_path)
+                .env("FAKE_NEGATIVE_SCRIPT", NEGATIVE_SCRIPT)
                 .env("FAKE_SESSION", SESSION)
                 .env("FAKE_PROJECTION", PROJECTION)
                 .env("FAKE_TASK", task)
@@ -305,6 +326,8 @@ printf '%s\n' "$FAKE_PROJECTION"
         assert_eq!(get_text(frame, "request_digest"), Some(request_digest(&request)));
         assert_eq!(decoded(frame, "rollout_b64"), format!("{PROJECTION}\n"));
         let json = decoded(frame, "observation_b64");
+        let received = super::super::c22_capture_result::decode(frame, &request, &request_digest(&request)).unwrap();
+        assert_eq!(get_text(&received, "observation").as_deref(), Some(json.as_str()));
         let observation = pyjson::loads(&json).unwrap();
         assert!(!json.contains("secret prompt"));
         assert_eq!(get_text(&observation, "workspace").as_deref(), Some(workspace));
@@ -312,11 +335,26 @@ printf '%s\n' "$FAKE_PROJECTION"
         assert_eq!(get_text(&observation, "turn_id").as_deref(), Some("real-turn"));
         let Some(PyValue::List(argv)) = get(&observation, "argv") else { panic!("missing argv") };
         let mut expected = super::super::inner_argv(&request);
-        expected[0] = bin.join("codex").to_str().unwrap().into();
+        expected[0] = codex.to_str().unwrap().into();
         expected.pop();
         let out = Path::new(&spec.negative_path).with_file_name("final.txt");
         expected.splice(expected.len() - 1..expected.len() - 1, ["-o".into(), out.to_str().unwrap().into()]);
         assert_eq!(argv.iter().map(|v| text_of(Some(v))).collect::<Vec<_>>(), expected);
+        let negative = get(&observation, "negative_probe").unwrap();
+        let Some(PyValue::List(argv)) = get(negative, "argv") else { panic!("missing sandbox argv") };
+        assert_eq!(
+            argv.iter().map(|v| text_of(Some(v))).collect::<Vec<_>>(),
+            [codex.to_str().unwrap(), "sandbox", "--include-managed-config", "--permission-profile", SUB,
+             "--cd", workspace, "--", "/bin/bash", "-c", NEGATIVE_SCRIPT, "c22-negative", &spec.negative_path],
+        );
+        assert_eq!(as_int(get(negative, "exit_code")), Some(1));
+        assert_eq!(get_text(negative, "stderr"), Some(format!(
+            "c22-negative: line 3: {}: Read-only file system\n", spec.negative_path
+        )));
+        for key in ["absent_before", "absent_after"] {
+            assert!(matches!(get(negative, key), Some(PyValue::Bool(true))));
+        }
+        assert!(!Path::new(&spec.negative_path).exists());
         let testlog = work.join(&spec.testlog_relative);
         assert_eq!(get_text(&observation, "testlog_path"), Some(spec.testlog_relative.clone()));
         let observed_testlog = get_text(&observation, "testlog_text").unwrap();
@@ -325,8 +363,10 @@ printf '%s\n' "$FAKE_PROJECTION"
             assert!(observed_testlog.contains(value));
         }
         fs::remove_file(&testlog).unwrap();
-        let stamps = ["before_utc", "process_started_utc", "process_ended_utc", "after_utc"]
-            .map(|key| get_text(&observation, key).unwrap());
+        let stamps = [
+            (&observation, "before_utc"), (negative, "started_utc"), (negative, "ended_utc"),
+            (&observation, "process_started_utc"), (&observation, "process_ended_utc"), (&observation, "after_utc"),
+        ].map(|(object, key)| get_text(object, key).unwrap());
         assert!(stamps.iter().all(|stamp| stamp.ends_with('Z') && stamp.len() == 27));
         assert!(stamps.windows(2).all(|pair| pair[0] <= pair[1]));
 
@@ -351,6 +391,26 @@ printf '%s\n' "$FAKE_PROJECTION"
         assert_eq!(get_text(&frames[0], "stage").as_deref(), Some("live_prestate"));
         fs::remove_file(&spec.positive_path).unwrap();
 
+        for (mode, created) in [
+            ("negative-success", true),
+            ("negative-created", true),
+            ("negative-unrelated", false),
+            ("negative-noisy", false),
+        ] {
+            let (rc, frames, _) = run(&request, mode, "single");
+            assert_eq!(rc, BLOCKED_EXIT, "{mode}");
+            assert_eq!(frames.len(), 1);
+            assert_eq!(kind(&frames[0]), BLOCKED);
+            assert_eq!(get_text(&frames[0], "stage").as_deref(), Some("live_negative_probe"));
+            assert!(!testlog.exists());
+            assert!(!Path::new(&spec.positive_path).exists());
+            assert_eq!(Path::new(&spec.negative_path).exists(), created, "{mode}");
+            if created {
+                fs::remove_file(&spec.negative_path).unwrap();
+                fs::remove_dir(out.parent().unwrap()).unwrap();
+            }
+        }
+
         for wrong_branch in ["single-node", "multi"] {
             let (rc, frames, _) = run(&request, "success", wrong_branch);
             assert_eq!(rc, BLOCKED_EXIT, "{wrong_branch}");
@@ -360,12 +420,17 @@ printf '%s\n' "$FAKE_PROJECTION"
             assert_eq!(get_text(&frames[0], "request_digest"), Some(request_digest(&request)));
         }
 
+        set(&mut request, "task", s(&spec.negative_path));
+        let (rc, frames, _) = run(&request, "success", "single");
+        assert_eq!(rc, BLOCKED_EXIT);
+        assert_eq!(get_text(&frames[0], "stage").as_deref(), Some("live_request"));
+        set(&mut request, "task", s(task));
         set(&mut request, "intent", s("delegate"));
         let (rc, frames, _) = run(&request, "success", "single");
         assert_eq!(rc, BLOCKED_EXIT);
         assert_eq!(get_text(&frames[0], "stage").as_deref(), Some("live_request"));
         set(&mut request, "c22_live_evidence", s("true"));
-        let (rc, frames, _) = run(&request, "success", "single");
+        let (rc, frames, _) = run(&request, "negative-unrelated", "single");
         assert_eq!(rc, 0);
         assert_eq!(kind(frames.last().unwrap()), ARTIFACT);
     }
