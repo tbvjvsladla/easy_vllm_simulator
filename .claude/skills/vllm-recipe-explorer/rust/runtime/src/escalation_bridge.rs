@@ -14,13 +14,17 @@
 
 use crate::escalation::{Dependency, Loaded, Raised, CLASSIFIER_MODULE};
 use crate::feedback::normpath;
+use crate::model_dyn::json_int;
 use crate::model_files::{
-    is_file, join, load_failure, loads_str, open_binary, os_failure, splitlines,
+    is_file, join, load_failure, model_json_from_text, open_binary, os_failure, splitlines,
+    ModelJson, ModelObject,
 };
 use agent_runtime_support::failure::Failure;
+use agent_runtime_support::json::python_default;
 use agent_runtime_support::pyjson::decode_file_text;
 use agent_runtime_support::pystr::{is_python_space, PyStr};
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::serde_json::json;
 use num_bigint::BigInt;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -89,6 +93,91 @@ struct Finished {
     code: i64,
     stdout: PyStr,
     stderr: PyStr,
+}
+
+enum Evaluation<'a> {
+    Utc {
+        value: &'a PyStr,
+        field: &'a str,
+    },
+    KillWindow {
+        lines: &'a [PyStr],
+        started: &'a PyValue,
+        ended: &'a PyValue,
+        tolerance_s: &'a BigInt,
+    },
+}
+
+impl Evaluation<'_> {
+    fn operation(&self) -> &'static str {
+        match self {
+            Self::Utc { .. } => "_utc",
+            Self::KillWindow { .. } => "kill_events_in_window",
+        }
+    }
+
+    fn payload(&self) -> Result<String, Raised> {
+        let arguments = match self {
+            Self::Utc { value, field } => json!({
+                "value": ascii_string(value),
+                "field": ascii_string(&PyStr::new(field)),
+            }),
+            Self::KillWindow {
+                lines,
+                started,
+                ended,
+                tolerance_s,
+            } => {
+                // The UTC calls supply these values. An external launcher may
+                // return arbitrary JSON here, including Python-only values.
+                let started = encode_argument(started)?;
+                let ended = encode_argument(ended)?;
+                let tolerance = match json_int(tolerance_s) {
+                    Ok(number) => number.to_string(),
+                    Err(_) => encode_argument(&PyValue::Int((*tolerance_s).clone()))?,
+                };
+                json!({
+                    "event_lines": ascii_strings(lines),
+                    "started": started,
+                    "ended": ended,
+                    "tolerance_s": tolerance,
+                })
+            }
+        };
+        // The argument documents are already ASCII, so the outer record only
+        // needs the original separators and normal JSON string escaping.
+        let request = json!({
+            "id": REQUEST_ID,
+            "operation": self.operation(),
+            "arguments_json": arguments,
+            "result_json": true,
+        });
+        Ok(python_default(&request) + "\n")
+    }
+}
+
+fn ascii_string(text: &PyStr) -> String {
+    let mut encoded = PyStr::default();
+    text.write_json(&mut encoded, true);
+    encoded.to_utf8().expect("ensure_ascii output is ASCII")
+}
+
+fn ascii_strings(lines: &[PyStr]) -> String {
+    let mut encoded = PyStr::new("[");
+    for (index, line) in lines.iter().enumerate() {
+        if index != 0 {
+            encoded.push_str(", ");
+        }
+        line.write_json(&mut encoded, true);
+    }
+    encoded.push_str("]");
+    encoded.to_utf8().expect("ensure_ascii output is ASCII")
+}
+
+fn encode_argument(value: &PyValue) -> Result<String, Raised> {
+    value
+        .dumps_ascii()
+        .map_err(|error| Raised::from(Failure::new(error.python_type(), &error.to_string())))
 }
 
 enum ClassifierRequest<'a> {
@@ -319,33 +408,13 @@ impl Bridge {
         Ok(finished.stdout)
     }
 
-    /// One `evaluate-jsonl` call of the module's `_call(operation, arguments)`.
-    fn call(
-        &mut self,
-        operation: &str,
-        arguments: Vec<(&str, PyValue)>,
-    ) -> Result<PyValue, Raised> {
-        let mut encoded = PyDict::new();
-        for (name, value) in arguments {
-            let text = value.dumps_ascii().map_err(|error| {
-                Raised::from(Failure::new(error.python_type(), &error.to_string()))
-            })?;
-            encoded.set(name, PyValue::str(&text));
-        }
-        let mut request = PyDict::new();
-        request.set("id", PyValue::str(REQUEST_ID));
-        request.set("operation", PyValue::str(operation));
-        request.set("arguments_json", PyValue::Dict(encoded));
-        request.set("result_json", PyValue::Bool(true));
-        let payload = PyValue::Dict(request)
-            .dumps_ascii()
-            .map_err(|error| Raised::from(Failure::new(error.python_type(), &error.to_string())))?
-            + "\n";
+    fn evaluate(&mut self, evaluation: Evaluation<'_>) -> Result<ModelJson, Raised> {
+        let payload = evaluation.payload()?;
         let launcher = launcher_of(&self.asset);
         let stdout = self.transport(
             &launcher,
             ClassifierRequest::Evaluate {
-                operation,
+                operation: evaluation.operation(),
                 line: &payload,
             },
         )?;
@@ -356,36 +425,40 @@ impl Bridge {
                 "classifier native transport did not return one record",
             ));
         }
-        let record = loads_str(&lines[0]).map_err(Raised::from)?;
-        let PyValue::Dict(record) = record else {
-            return Err(Raised::plain(
-                "AttributeError",
-                &format!("'{}' object has no attribute 'get'", record.type_name()),
-            ));
+        let record = model_json_from_text(&lines[0]).map_err(Raised::from)?;
+        let record = record.value().mapping("get").map_err(Raised::from)?;
+        let is_text = |key, want| {
+            record
+                .field(key)
+                .text()
+                .is_some_and(|text| text.equals(want))
         };
-        let is_text = |key: &str, want: &str| matches!(record.get(key), Some(PyValue::Str(text)) if text.equals(want));
         if !is_text("id", REQUEST_ID) || !is_text("encoding", ENCODING) {
             return Err(Raised::plain(
                 "RuntimeError",
                 "classifier native binary lacks the required JSON transport; rebuild it",
             ));
         }
-        if let Some(PyValue::Str(text)) = record.get("stderr") {
+        if let Some(text) = record.field("stderr").text() {
+            let text = text.to_pystr();
             if !text.is_empty() {
-                self.stderr.push(text.clone());
+                self.stderr.push(text);
             }
         }
-        match record.get("kind") {
-            Some(PyValue::Str(kind)) if kind.equals("value") => match record.get("value_json") {
-                Some(PyValue::Str(text)) => loads_str(text).map_err(Raised::from),
-                _ => Err(Raised::plain("KeyError", "'value_json'")),
-            },
-            Some(PyValue::Str(kind)) if kind.equals("exception") => Err(reported(&record)),
-            _ => Err(Raised::plain(
-                "RuntimeError",
-                "classifier native transport returned an unknown record kind",
-            )),
+        if is_text("kind", "value") {
+            let text = record
+                .field("value_json")
+                .text()
+                .ok_or_else(|| Raised::plain("KeyError", "'value_json'"))?;
+            return model_json_from_text(&text.to_pystr()).map_err(Raised::from);
         }
+        if is_text("kind", "exception") {
+            return Err(reported(record));
+        }
+        Err(Raised::plain(
+            "RuntimeError",
+            "classifier native transport returned an unknown record kind",
+        ))
     }
 }
 
@@ -397,10 +470,13 @@ impl Raised {
 }
 
 /// `_raise(record)`: the exception the classifier owner reported, as the module raises it.
-fn reported(record: &PyDict) -> Raised {
-    let text = |key: &str| match record.get(key) {
-        Some(PyValue::Str(text)) => text.clone(),
-        _ => PyStr::default(),
+fn reported(record: ModelObject<'_>) -> Raised {
+    let text = |key| {
+        record
+            .field(key)
+            .text()
+            .map(|text| text.to_pystr())
+            .unwrap_or_default()
     };
     let (name, message) = (text("type").to_utf8().unwrap_or_default(), text("message"));
     if name == "ClassifyError" {
@@ -449,13 +525,8 @@ impl Dependency for Bridge {
     }
 
     fn utc(&mut self, value: &PyStr, field: &str) -> Result<PyValue, Raised> {
-        self.call(
-            "_utc",
-            vec![
-                ("value", PyValue::Str(value.clone())),
-                ("field", PyValue::str(field)),
-            ],
-        )
+        self.evaluate(Evaluation::Utc { value, field })
+            .map(ModelJson::into_legacy)
     }
 
     fn kill_events(
@@ -465,18 +536,13 @@ impl Dependency for Bridge {
         ended: &PyValue,
         tolerance_s: &BigInt,
     ) -> Result<PyValue, Raised> {
-        self.call(
-            "kill_events_in_window",
-            vec![
-                (
-                    "event_lines",
-                    PyValue::List(lines.iter().cloned().map(PyValue::Str).collect()),
-                ),
-                ("started", started.clone()),
-                ("ended", ended.clone()),
-                ("tolerance_s", PyValue::Int(tolerance_s.clone())),
-            ],
-        )
+        self.evaluate(Evaluation::KillWindow {
+            lines,
+            started,
+            ended,
+            tolerance_s,
+        })
+        .map(ModelJson::into_legacy)
     }
 
     fn take_stderr(&mut self) -> Vec<PyStr> {
@@ -515,20 +581,12 @@ impl Bridge {
             }
             Err(raised) => return Err(raised),
         };
-        let bindings = match loads_str(&stdout) {
-            Ok(value) => value,
-            Err(failure) => return Err(wrapped(Raised::from(failure))),
-        };
-        let PyValue::Dict(bindings) = bindings else {
-            return Err(Raised::plain(
-                "AttributeError",
-                &format!("'{}' object has no attribute 'items'", bindings.type_name()),
-            ));
-        };
-        let kinds = match bindings.get("KILL_EVENT_KINDS") {
-            Some(PyValue::List(items)) | Some(PyValue::Tuple(items)) => Some(items.clone()),
-            _ => None,
-        };
+        let bindings = model_json_from_text(&stdout).map_err(|failure| wrapped(failure.into()))?;
+        let bindings = bindings.value().mapping("items").map_err(Raised::from)?;
+        let kinds = bindings
+            .field("KILL_EVENT_KINDS")
+            .array()
+            .map(|items| items.map(|item| item.to_legacy()).collect());
         Ok(Loaded {
             kill_event_kinds: kinds,
         })
