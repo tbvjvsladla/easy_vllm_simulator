@@ -213,15 +213,15 @@ enum EventKind {
 }
 
 impl EventKind {
-    fn from_wire(value: &PyValue) -> Option<Self> {
+    fn from_field(value: CampaignField<'_>) -> Option<Self> {
         KILL_EVENT_KINDS
             .into_iter()
-            .find(|name| is_text(value, name))
+            .find(|name| value.text_is(name))
             .map(Self::Kill)
             .or_else(|| {
                 TRIP_EVENT_KINDS
                     .into_iter()
-                    .find(|name| is_text(value, name))
+                    .find(|name| value.text_is(name))
                     .map(Self::Trip)
             })
     }
@@ -284,8 +284,10 @@ fn strip_text(value: &PyValue) -> Result<PyStr, Failure> {
 
 /// `json.loads(text)` as the original's callers see it: `ValueError`s (undecodable text, an oversized integer) are
 /// `None`; a document nested beyond the recursion limit escapes as `RecursionError`.
-fn loads_or_none(text: &PyStr) -> Result<Option<PyValue>, Failure> {
-    match loads_text(text) {
+fn readable_event(
+    decoded: Result<CampaignRecord, LoadError>,
+) -> Result<Option<CampaignRecord>, Failure> {
+    match decoded {
         Ok(value) => Ok(Some(value)),
         Err(error @ LoadError::TooDeep { .. }) => {
             let rendered = error.to_string();
@@ -301,9 +303,9 @@ fn loads_or_none(text: &PyStr) -> Result<Option<PyValue>, Failure> {
 }
 
 /// `json.loads(value)` for a value that must be text.
-fn loads_value(value: &PyValue) -> Result<Option<PyValue>, Failure> {
+fn loads_value(value: &PyValue) -> Result<Option<CampaignRecord>, Failure> {
     match value.peel() {
-        PyValue::Str(text) => loads_or_none(text),
+        PyValue::Str(text) => readable_event(loads_text(text).map(CampaignRecord::Wire)),
         other => Err(type_error(&format!(
             "the JSON object must be str, bytes or bytearray, not {}",
             other.type_name()
@@ -320,12 +322,36 @@ pub fn kill_events_in_window(
     ended: Moment,
     tolerance_s: &PyValue,
 ) -> Result<PyValue, Failure> {
-    Ok(PyValue::List(
-        events_in_window(event_lines, started, ended, tolerance_s)?
-            .into_iter()
-            .map(WindowEvent::into_wire)
-            .collect(),
-    ))
+    events_in_window(event_lines, started, ended, tolerance_s).map(window_events_value)
+}
+
+fn window_events_value(events: Vec<WindowEvent>) -> PyValue {
+    PyValue::List(events.into_iter().map(WindowEvent::into_wire).collect())
+}
+
+pub(crate) fn kill_events_in_window_text(
+    event_lines: Vec<&str>,
+    started: Moment,
+    ended: Moment,
+    tolerance_s: &PyValue,
+) -> Result<PyValue, Failure> {
+    let (lo, hi) = window_bounds(started, ended, tolerance_s)?;
+    let events = event_lines.into_iter().filter_map(|line| {
+        let line = line.trim_matches(|ch: char| crate::pystr::is_python_space(u32::from(ch)));
+        readable_event(CampaignRecord::parse(line)).transpose()
+    });
+    collect_window_events(events, lo, hi).map(window_events_value)
+}
+
+fn window_bounds(
+    started: Moment,
+    ended: Moment,
+    tolerance_s: &PyValue,
+) -> Result<(UtcInstant, UtcInstant), Failure> {
+    let delta = timedelta_seconds_micros(tolerance_s)?;
+    let lo = started.shifted(-delta, "-")?;
+    let hi = ended.shifted(delta, "+")?;
+    Ok((lo, hi))
 }
 
 fn events_in_window(
@@ -334,34 +360,41 @@ fn events_in_window(
     ended: Moment,
     tolerance_s: &PyValue,
 ) -> Result<Vec<WindowEvent>, Failure> {
-    let lo = started.shifted(-timedelta_seconds_micros(tolerance_s)?, "-")?;
-    let hi = ended.shifted(timedelta_seconds_micros(tolerance_s)?, "+")?;
+    let (lo, hi) = window_bounds(started, ended, tolerance_s)?;
+    let events = iterate(event_lines)?.into_iter().filter_map(|line| {
+        strip_text(&line)
+            .and_then(|line| readable_event(loads_text(&line).map(CampaignRecord::Wire)))
+            .transpose()
+    });
+    collect_window_events(events, lo, hi)
+}
+
+fn collect_window_events(
+    events: impl Iterator<Item = Result<CampaignRecord, Failure>>,
+    lo: UtcInstant,
+    hi: UtcInstant,
+) -> Result<Vec<WindowEvent>, Failure> {
     let mut hits = Vec::new();
-    for line in iterate(event_lines)? {
-        let line = strip_text(&line)?;
-        if line.is_empty() {
-            continue;
-        }
-        let Some(event) = loads_or_none(&line)? else {
-            continue;
-        };
-        let Some(event) = dict_of(&event) else {
-            continue;
-        };
-        let Some(kind) = event.get("kind").and_then(EventKind::from_wire) else {
+    for event in events {
+        let event = event?;
+        let event = event.value();
+        let Some(kind) = event.get("kind").and_then(EventKind::from_field) else {
             continue;
         };
         if event
             .get("mode")
-            .is_some_and(|mode| is_text(mode, "dry-run"))
+            .is_some_and(|mode| mode.text_is("dry-run"))
         {
             continue;
         }
-        let timestamp = or_none(event.get("ts"));
-        let ts = match parse_utc(&timestamp, "event.ts") {
-            Ok(ts) => ts,
-            Err(error) if is_classify_error(&error) => continue,
-            Err(error) => return Err(error),
+        let field = |name| {
+            event
+                .get(name)
+                .map_or(PyValue::None, CampaignField::to_wire)
+        };
+        let timestamp = field("ts");
+        let Some(ts) = event_instant(&timestamp)? else {
+            continue;
         };
         if lo <= ts && ts <= hi {
             let PyValue::Str(timestamp) = timestamp.peel() else {
@@ -370,9 +403,9 @@ fn events_in_window(
             hits.push(WindowEvent {
                 timestamp: timestamp.clone(),
                 kind,
-                source: or_none(event.get("source")),
-                mode: or_none(event.get("mode")),
-                targets: or_none(event.get("targets")),
+                source: field("source"),
+                mode: field("mode"),
+                targets: field("targets"),
                 node: None,
             });
         }
@@ -383,26 +416,39 @@ fn events_in_window(
 
 /// `_newest_event_ts(lines)`: the latest event time among the readable lines, or `None`.
 pub fn newest_event_ts(lines: &PyValue) -> Result<Option<UtcInstant>, Failure> {
-    let mut newest: Option<UtcInstant> = None;
-    for line in iterate(lines)? {
-        let Some(event) = loads_value(&line)? else {
-            continue;
-        };
-        let ts = match dict_of(&event) {
-            Some(map) => match parse_utc(&or_none(map.get("ts")), "event.ts") {
-                Ok(ts) => Some(ts),
-                Err(error) if is_classify_error(&error) => continue,
-                Err(error) => return Err(error),
-            },
-            None => None,
-        };
-        if let Some(ts) = ts {
-            if newest.is_none_or(|known| ts > known) {
-                newest = Some(ts);
-            }
+    latest_event(
+        iterate(lines)?
+            .into_iter()
+            .filter_map(|line| loads_value(&line).transpose()),
+    )
+}
+
+pub(crate) fn newest_event_ts_text(lines: Vec<&str>) -> Result<Option<UtcInstant>, Failure> {
+    latest_event(
+        lines
+            .into_iter()
+            .filter_map(|line| readable_event(CampaignRecord::parse(line)).transpose()),
+    )
+}
+
+fn latest_event(
+    events: impl Iterator<Item = Result<CampaignRecord, Failure>>,
+) -> Result<Option<UtcInstant>, Failure> {
+    let mut newest = None;
+    for event in events {
+        if let Some(timestamp) = event?.value().get("ts") {
+            newest = newest.max(event_instant(&timestamp.to_wire())?);
         }
     }
     Ok(newest)
+}
+
+fn event_instant(timestamp: &PyValue) -> Result<Option<UtcInstant>, Failure> {
+    match parse_utc(timestamp, "event.ts") {
+        Ok(ts) => Ok(Some(ts)),
+        Err(error) if is_classify_error(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// `bool(scan.get("remote"))`-style read of an optional entry.

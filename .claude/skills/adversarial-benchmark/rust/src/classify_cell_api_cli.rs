@@ -13,8 +13,9 @@
 //!   signatures (names, defaults and the `TypeError` a wrong call raises); path arguments are relative to the
 //!   process's working directory and the files they name are read or written when the operation runs.
 //!   Opt-in: `arguments_json` (each argument as raw JSON text, decoded separately) and `result_json: true` (the result
-//!   as compact ASCII JSON text in `value_json`), so the envelope never adds depth to a deep document. Rows and
-//!   `arguments_json` texts are decoded with the `NaN`-identity decoder (`pyjson::loads_objects`).
+//!   as compact ASCII JSON text in `value_json`), so the envelope never adds depth to a deep document. Ordinary
+//!   publisher and event queries use ordered JSON values. Historical rows and arguments retain the exact
+//!   `NaN`-identity decoder (`pyjson::loads_objects`).
 //! * **datetime transport**: JSON has no `datetime`. An argument or result that is one is the object
 //!   `{"datetime_utc": "<isoformat>"}` (an aware ISO-8601 text the original's `_utc` accepts; results are written as
 //!   `datetime.isoformat()` of the UTC value, `+00:00`). `started`, `ended`, `lo`, `hi` and the result of `_utc` and
@@ -28,25 +29,28 @@
 //! * `self-test` - the original's own checks, run for real against the installed owners.
 //! * `native-help` - this list.
 
+use crate::campaign_record::CampaignRecord;
 use crate::classify_cell::{
-    bench_mode_kind, bench_mode_record_path, classify, classify_bench_mode, constants,
-    correlate_nodes, declared_lite_record, events_node_plan, events_scan_summary,
-    kill_events_in_window, newest_event_ts, parse_utc, path_segment, read_bench_mode_record,
-    read_cell_lite, read_events, scan_node_events, write_bench_mode_record, BenchModeFields,
-    BenchModeRequest, Diagnostics, Moment,
+    bench_mode_kind, bench_mode_kind_value, bench_mode_record_path, classify, classify_bench_mode,
+    constants, correlate_nodes, declared_lite_record, events_node_plan, events_scan_summary,
+    kill_events_in_window, kill_events_in_window_text, newest_event_ts, newest_event_ts_text,
+    parse_utc, path_segment, read_bench_mode_record, read_cell_lite, read_events, scan_node_events,
+    write_bench_mode_record, BenchModeFields, BenchModeRequest, Diagnostics, Moment,
 };
 use crate::classify_cell_owner::Owners;
 use crate::classify_cell_selftest::run_self_test;
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
 use crate::pydyn::{dict_of, iterate};
-use crate::pyjson::{decode_file_text, loads, loads_objects};
+use crate::pyjson::{decode_file_utf8, loads, loads_objects};
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_api_cli::{
     exception_record, load_failure, print_failed, print_text, row_arguments, Bound, Signature, Wire,
 };
 use crate::utc::UtcInstant;
+use agent_runtime_support::serde_json::{Map, Value};
+use std::borrow::Cow;
 
 const NATIVE_HELP: &str = "classify_cell_api Rust-only commands:\n  classify_cell_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  classify_cell_api constants        the module constants as one JSON object\n  classify_cell_api self-test        the original's own checks, run against the installed owners (CLASSIFY_CELL_SCRIPTS_DIR)\n  classify_cell_api native-help      this text\n";
 
@@ -467,6 +471,108 @@ fn classify_miss_source(correlation: &PyValue, events_scanned: &PyValue) -> Resu
 
 // ── evaluate-jsonl ──────────────────────────────────────────────────────────────
 
+fn native_arguments(row: &Map<String, Value>) -> Option<Cow<'_, Map<String, Value>>> {
+    match (row.get("arguments"), row.get("arguments_json")) {
+        (Some(Value::Object(arguments)), None) => Some(Cow::Borrowed(arguments)),
+        (None, Some(Value::Object(texts))) => {
+            let mut arguments = Map::new();
+            for (name, text) in texts {
+                let CampaignRecord::Native(value) = CampaignRecord::parse(text.as_str()?).ok()?
+                else {
+                    return None;
+                };
+                arguments.insert(name.clone(), value);
+            }
+            Some(Cow::Owned(arguments))
+        }
+        _ => None,
+    }
+}
+
+fn datetime_text(value: &Value) -> Option<&str> {
+    let fields = value.as_object()?;
+    if fields.len() != 1 {
+        return None;
+    }
+    fields.get("datetime_utc")?.as_str()
+}
+
+fn event_lines(value: &Value) -> Option<Vec<&str>> {
+    value.as_array()?.iter().map(Value::as_str).collect()
+}
+
+fn utc_text(text: &str, field: &str) -> Result<UtcInstant, Failure> {
+    parse_utc(&PyValue::str(text), field)
+}
+
+/// A declined row goes through the original decoder and binder. In particular, a shared `NaN`
+/// in either JSON layer must be decoded by the identity-preserving owner.
+fn evaluate_native_row(line: &str) -> Option<PyValue> {
+    let CampaignRecord::Native(Value::Object(row)) = CampaignRecord::parse(line).ok()? else {
+        return None;
+    };
+    let operation = row.get("operation")?.as_str()?;
+    let signature = [
+        &BENCH_MODE_KIND,
+        &UTC,
+        &KILL_EVENTS_IN_WINDOW,
+        &NEWEST_EVENT_TS,
+    ]
+    .into_iter()
+    .find(|signature| signature.function == operation)?;
+    let arguments = native_arguments(&row)?;
+    // The established binder owns unexpected and missing argument errors, including their order.
+    if arguments
+        .keys()
+        .any(|name| !signature.positional.contains(&name.as_str()))
+        || signature
+            .positional
+            .iter()
+            .any(|name| !signature.optional.contains(name) && !arguments.contains_key(*name))
+    {
+        return None;
+    }
+    let outcome = match operation {
+        "bench_mode_kind" => Ok(PyValue::str(bench_mode_kind_value(
+            arguments.get("record")?,
+        ))),
+        "_utc" => utc_text(
+            arguments.get("value")?.as_str()?,
+            arguments.get("field")?.as_str()?,
+        )
+        .map(datetime_value),
+        "kill_events_in_window" => {
+            let lines = event_lines(arguments.get("event_lines")?)?;
+            let started = datetime_text(arguments.get("started")?)?;
+            let ended = datetime_text(arguments.get("ended")?)?;
+            let tolerance = match arguments.get("tolerance_s") {
+                Some(value @ (Value::Number(_) | Value::Bool(_))) => PyValue::from(value),
+                None => PyValue::int(0),
+                _ => return None,
+            };
+            (|| {
+                let started = Moment::At(utc_text(started, "datetime_utc")?);
+                let ended = Moment::At(utc_text(ended, "datetime_utc")?);
+                kill_events_in_window_text(lines, started, ended, &tolerance)
+            })()
+        }
+        "_newest_event_ts" => {
+            newest_event_ts_text(event_lines(arguments.get("lines")?)?).map(instant_or_none)
+        }
+        _ => unreachable!("the operation has a native signature"),
+    };
+    let wire = if row.get("result_json").and_then(Value::as_bool) == Some(true) {
+        Wire::JsonText
+    } else {
+        Wire::Values
+    };
+    let id = PyValue::from(row.get("id").unwrap_or(&Value::Null));
+    Some(match outcome {
+        Ok(value) => crate::repeat_api_cli::value_record(id, value, wire),
+        Err(failure) => exception_record(id, &failure, wire),
+    })
+}
+
 fn evaluate_row(row: &PyValue, owners: &Owners) -> PyValue {
     let PyValue::Dict(map) = row else {
         return exception_record(
@@ -516,10 +622,8 @@ fn run_jsonl(owners: &Owners, io: &mut Streams<'_>) -> i32 {
         return 2;
     }
     // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
-    let text = match decode_file_text(&bytes) {
-        Ok(text) => text
-            .to_utf8()
-            .expect("strict decoding yields no surrogates"),
+    let text = match decode_file_utf8(&bytes) {
+        Ok(text) => text,
         Err(error) => {
             write_stderr(
                 io,
@@ -531,10 +635,10 @@ fn run_jsonl(owners: &Owners, io: &mut Streams<'_>) -> i32 {
     let output = on_large_stack(|| {
         let mut out = String::new();
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let record = match loads_objects(line) {
+            let record = evaluate_native_row(line).unwrap_or_else(|| match loads_objects(line) {
                 Ok(row) => evaluate_row(&row, owners),
                 Err(error) => exception_record(PyValue::None, &load_failure(&error), Wire::Values),
-            };
+            });
             match record.dumps_ascii() {
                 Ok(json) => out.push_str(&json),
                 Err(error) => {
