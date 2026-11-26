@@ -72,8 +72,8 @@ for crate in "$r" "$q" "$t" "$p" "$u" "$g" "$pp" "$pa" "$ps" "$pd" "$pf" "$bg" "
     "${cargo_args[@]}" > "$tmp/metadata.json"
   target_args=(--lib --bins)
   if [ "$crate" = "$q" ] || [ "$crate" = "$t" ]; then target_args=(--lib); fi
-  # bin 전용 패키지는 lib 대상이 없다 — `--lib` 를 요구하면 "no library targets" 로 101.
-  if [ "$crate" = "$bg" ] || [ "$crate" = "$wd" ]; then target_args=(--bins); fi
+  # bg 는 공유 스캐너 라이브러리와 바이너리를 빌드하고, wd 는 바이너리만 빌드한다.
+  if [ "$crate" = "$wd" ]; then target_args=(--bins); fi
   env -u EASY_VLLM_SOURCE_ROOT bash "$BOOTSTRAP" exec "${runtime_args[@]}" -- cargo build \
     --release --locked "${target_args[@]}" --manifest-path "$crate/Cargo.toml" \
     --target-dir "$crate/target" "${cargo_args[@]}"
