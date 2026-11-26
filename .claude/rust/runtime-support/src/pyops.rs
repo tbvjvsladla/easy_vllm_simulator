@@ -200,17 +200,6 @@ pub fn is_positive_number(value: &PyValue) -> Result<bool, PyException> {
     }
 }
 
-/// `'%.{places}f' % value` for a real number (`int` and `bool` are accepted, as `%f` converts them).
-pub fn percent_fixed(value: &PyValue, places: u32) -> Result<String, PyException> {
-    match num_of(value) {
-        Some(number) => Ok(crate::pynumber::format_fixed(number.to_f64()?, places)),
-        None => Err(PyException::new(
-            "TypeError",
-            format!("must be real number, not {}", value.type_name()),
-        )),
-    }
-}
-
 /// `int(value)` for a real number (`%d` and `int()` truncate).
 pub fn trunc_to_int(value: &PyValue) -> Result<BigInt, PyException> {
     crate::pynumber::int_call(value)

@@ -13,9 +13,6 @@ use num_bigint::BigInt;
 use num_traits::{FromPrimitive, ToPrimitive};
 use std::fmt;
 
-/// Compatibility spelling used by the dynamic number formatter.
-pub use crate::repr_text::format_fixed_decimal as format_fixed;
-
 /// `sys.get_int_max_str_digits()` default.
 const MAX_INT_DIGITS: usize = 4300;
 

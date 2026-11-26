@@ -10,7 +10,7 @@ use crate::model_files::ModelValue;
 use crate::pyexpr::{exception, Res};
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pydyn::{as_get_target, ensure_hashable};
-use agent_runtime_support::pyops::{compare, multiply, percent_fixed, Compare};
+use agent_runtime_support::pyops::{compare, multiply, Compare};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{Map, Value};
@@ -384,27 +384,33 @@ pub fn product(left: &PyValue, right: &PyValue) -> Res<PyValue> {
     }
     multiply(left, right).map_err(exception)
 }
-fn fixed(value: &PyValue, places: u32) -> Res<String> {
-    percent_fixed(value.peel(), places).map_err(exception)
-}
 fn fixed_float(number: f64, places: u32) -> String {
     agent_runtime_support::repr_text::format_fixed_decimal(number, places)
+}
+
+fn fixed_number(value: ModelValue<'_>, places: u32) -> Res<String> {
+    let value = match value {
+        ModelValue::Legacy(value) => ModelValue::Legacy(value.peel()),
+        ModelValue::Native(_) => value,
+    };
+    // Fixed-decimal interpolation accepts real numbers, while float() also parses text.
+    match value {
+        ModelValue::Native(Value::Number(_) | Value::Bool(_))
+        | ModelValue::Legacy(PyValue::Int(_) | PyValue::Float(_) | PyValue::Bool(_)) => {
+            Ok(fixed_float(value.float()?, places))
+        }
+        _ => Err(Failure::new(
+            "TypeError",
+            &format!("must be real number, not {}", value.type_name()),
+        )),
+    }
 }
 
 fn waited_seconds(waited: ModelValue<'_>) -> Res<String> {
     if !waited.is_truthy() {
         return Ok(fixed_float(0.0, 0));
     }
-    match waited {
-        ModelValue::Legacy(value) => fixed(value, 0),
-        ModelValue::Native(Value::Number(_) | Value::Bool(_)) => {
-            Ok(fixed_float(waited.float()?, 0))
-        }
-        ModelValue::Native(_) => Err(Failure::new(
-            "TypeError",
-            &format!("must be real number, not {}", waited.type_name()),
-        )),
-    }
+    fixed_number(waited, 0)
 }
 
 enum TrialBudget<'a> {
@@ -463,7 +469,7 @@ impl Ceiling {
     fn format(&self) -> Res<String> {
         match self {
             Self::Native(ceiling) => Ok(fixed_float(*ceiling, 2)),
-            Self::Legacy(ceiling) => fixed(ceiling, 2),
+            Self::Legacy(ceiling) => fixed_number(ModelValue::Legacy(ceiling), 2),
         }
     }
 }
