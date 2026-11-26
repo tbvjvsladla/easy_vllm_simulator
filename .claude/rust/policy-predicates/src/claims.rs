@@ -143,7 +143,14 @@ pub fn direct_requires(name: &str) -> Option<usize> {
 pub fn registry_predicate_clause_ids() -> R<std::collections::BTreeSet<String>> {
     use crate::support::*;
     use agent_runtime_support::serde_json::Value;
-    let wire = json_load(".claude/policies/registry.yaml")?;
+    use upstream_runtime::shell_json::ShellJson;
+
+    let text = read(".claude/policies/registry.yaml")?;
+    let wire = match ShellJson::text(&text) {
+        Ok(ShellJson::Native(doc)) => return registry_ids_from_value(&doc),
+        Ok(ShellJson::Historical(wire)) => wire,
+        Err(error) => return Err(Fail::new("JSONDecodeError", format!("{error:?}"))),
+    };
     if let Ok(doc) = Value::try_from(&wire) {
         return registry_ids_from_value(&doc);
     }
