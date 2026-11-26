@@ -266,8 +266,7 @@ fn invalid_narrowing_or_codex_capture_is_refused_before_the_cli_runs() {
     assert!(codex.argv().is_none(), "the codex stub never ran");
 }
 
-/// `bash scripts/relay.sh <args>` on a scratch repository root (`--repo-root`, the single manifest at
-/// `output/single/manifest.yaml`), stdin closed.
+/// `bash scripts/relay.sh <args>` on a scratch repository root (`--repo-root`), stdin closed.
 fn relay(root: &Path, args: &[&str]) -> Output {
     exec_gate::output(
         Command::new("bash")
@@ -289,9 +288,10 @@ fn relay(root: &Path, args: &[&str]) -> Output {
 fn relay_carries_capture_and_allowed_commands_into_the_delegation_request() {
     let s = scratch("relay");
     let root = &s.0;
+    let manifest = root.join("output/single/manifest.yaml");
     std::fs::create_dir_all(root.join("home")).unwrap();
     write(
-        &root.join("output/single/manifest.yaml"),
+        &manifest,
         "topology: single\nnodes:\n  - role: sub\n    node_id: sub\n    host: sub.invalid\n    ssh_user: fixture\n    work_dir: /srv/fixture\n",
     );
     let help = relay(root, &["-h"]);
@@ -300,7 +300,7 @@ fn relay_carries_capture_and_allowed_commands_into_the_delegation_request() {
     // a Codex runner has no native turn budget: --max-turns is given only for the Claude runner
     let base = [
         "--context-id", "evidence1", "--topology", "single", "--task", "x", "--resume", "new", "--no-campaign", "--emit-only",
-        "--timeout-seconds", "60", "--budget-source", "fixture budget",
+        "--timeout-seconds", "60", "--budget-source", "fixture budget", "--manifest", manifest.to_str().unwrap(),
     ];
     let emit = |extra: &[&str]| {
         let mut args: Vec<&str> = base.to_vec();

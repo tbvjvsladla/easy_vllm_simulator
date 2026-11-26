@@ -154,6 +154,7 @@ impl Fx {
                 .args(args)
                 .env_clear()
                 .env("PATH", &self.bin)
+                .env("TMPDIR", std::env::temp_dir())
                 .env("BB_STUB_LOG", &self.log)
                 .env("BB_STUB_DIR", &self.answers)
                 .env("TERRAFORMING_OWNER_PATH", self.repo.join("scripts").join(launcher))
@@ -343,6 +344,8 @@ fn a_placed_fragment_failing_visudo_is_a_failure() {
 fn l3_apply_is_judged_by_kernel_facts() {
     let f = fx("l3");
     healthy(&f);
+    let grub = f.at("/boot/grub/grub.cfg");
+    std::fs::set_permissions(&grub, std::fs::Permissions::from_mode(0o600)).unwrap();
     f.put("/etc/default/grub.d/kdump-tools.cfg", "GRUB_CMDLINE_LINUX_DEFAULT=\"$GRUB_CMDLINE_LINUX_DEFAULT crashkernel=2G,high\"\n");
     f.put("/etc/default/kdump-tools", "USE_KDUMP=1\nKDUMP_CMDLINE=x\n");
     let o = f.run(NB, "install", &["--apply", "--level=L3", "--node-id", NODE, "--now", NOW]);
@@ -353,7 +356,9 @@ fn l3_apply_is_judged_by_kernel_facts() {
     }
     assert!(!std::fs::read_to_string(f.at("/etc/default/grub.d/kdump-tools.cfg")).unwrap().contains("crashkernel="));
     assert_eq!(std::fs::read_to_string(f.at("/etc/default/kdump-tools")).unwrap(), "USE_KDUMP=0\n");
-    assert!(f.at("/boot/grub/grub.cfg.easy-vllm-install-backup").is_file());
+    let bak = f.at("/boot/grub/grub.cfg.easy-vllm-install-backup");
+    assert_eq!(std::fs::metadata(&bak).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read(&bak).unwrap(), std::fs::read(&grub).unwrap());
     let calls = f.calls();
     assert!(calls.contains(&"systemctl disable --now kdump-tools".to_string()), "{calls:?}");
     assert!(calls.contains(&"kdump-config unload".to_string()), "{calls:?}");
@@ -754,13 +759,19 @@ fn the_seed_gate_refuses_before_any_step_and_apply_needs_privilege() {
 fn purge_apply_removes_and_rereads_every_result() {
     let f = fx("papply");
     purgeable(&f);
+    let grub = f.at("/boot/grub/grub.cfg");
+    let bak = f.at("/boot/grub/grub.cfg.easy-vllm-purge-backup");
+    std::fs::set_permissions(&grub, std::fs::Permissions::from_mode(0o640)).unwrap();
+    write(&bak, "an older grub.cfg with extra bytes that must be removed\n");
+    std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o644)).unwrap();
     let o = f.run(PG, "purge", &["--apply", "--node-id", NODE, "--no-require-seed"]);
     assert_eq!(code(&o), 0, "{}", both(&o));
     assert!(text(&o.stdout).contains("PURGE PASS — 잔재 0"), "{}", both(&o));
     for p in ["/usr/local/sbin/easy-vllm-memwatch", "/etc/sudoers.d/easy-vllm-host-safety", "/etc/default/grub.d/zz-easy-vllm-blackbox.cfg"] {
         assert!(!f.at(p).exists(), "{p}");
     }
-    assert_eq!(std::fs::read(f.at("/boot/grub/grub.cfg.easy-vllm-purge-backup")).unwrap(), std::fs::read(f.at("/boot/grub/grub.cfg")).unwrap());
+    assert_eq!(std::fs::metadata(&bak).unwrap().permissions().mode() & 0o777, 0o640);
+    assert_eq!(std::fs::read(&bak).unwrap(), std::fs::read(&grub).unwrap());
     let calls = f.calls();
     assert!(calls.contains(&"update-grub ".to_string()), "{calls:?}");
     assert!(calls.contains(&"sysctl -w kernel.hung_task_panic=0".to_string()), "{calls:?}");

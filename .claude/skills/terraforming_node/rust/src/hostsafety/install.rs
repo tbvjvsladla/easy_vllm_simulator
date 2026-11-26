@@ -457,9 +457,8 @@ fn l3(ctx: &mut Ctx) {
         ctx.fail = true;
         grub_ok = false;
     } else {
-        let copied = std::fs::read(ctx.host.p(GRUB_CFG)).and_then(|b| std::fs::write(ctx.host.p(GRUB_BAK), b));
-        let size = std::fs::metadata(ctx.host.p(GRUB_BAK)).map(|m| m.len()).unwrap_or(0);
-        if copied.is_ok() && size > 0 {
+        let size = ctx.host.backup_file(GRUB_CFG, GRUB_BAK).map(|bytes| bytes.len()).unwrap_or(0);
+        if size > 0 {
             ctx.say(format!("   ✓ GRUB 백업 확보: {GRUB_BAK} ({size} bytes)"));
         } else {
             ctx.say(format!("   ✗ GRUB 백업 실패: {GRUB_BAK} — 되돌릴 수단 없이 grub.cfg 를 갱신하지 않는다"));

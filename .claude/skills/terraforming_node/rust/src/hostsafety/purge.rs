@@ -232,14 +232,13 @@ pub fn run(a: Args) -> i32 {
     let mut grub_ok = true;
     if ctx.host.is_file(GRUB_CFG) {
         if ctx.apply {
-            let cur = std::fs::read(ctx.host.p(GRUB_CFG));
-            let copied = cur.as_ref().map_err(|e| e.to_string()).and_then(|b| std::fs::write(ctx.host.p(GRUB_BAK), b).map_err(|e| e.to_string()));
-            if let Err(e) = &copied {
+            let cur = ctx.host.backup_file(GRUB_CFG, GRUB_BAK);
+            if let Err(e) = &cur {
                 ctx.say(format!("   ✗ 실패({e}): cp -a {GRUB_CFG} {GRUB_BAK}"));
                 ctx.fail = true;
             }
             let bak = std::fs::read(ctx.host.p(GRUB_BAK)).ok();
-            let verified = copied.is_ok() && bak.as_ref().is_some_and(|b| !b.is_empty()) && cur.ok() == bak;
+            let verified = bak.as_ref().is_some_and(|b| !b.is_empty()) && cur.ok() == bak;
             if verified {
                 let size = std::fs::metadata(ctx.host.p(GRUB_BAK)).map(|m| m.len()).unwrap_or(0);
                 ctx.say(format!("   ✓ 백업: {GRUB_BAK} ({size} bytes · 이번 실행 사본 확인)"));

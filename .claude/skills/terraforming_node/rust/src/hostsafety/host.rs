@@ -9,9 +9,9 @@
 //!   found, with standard input closed. On a staging root the caller decides what is on `PATH`.
 //! * Waits (`sleep` of the original scripts while a unit starts) happen on the live host only.
 use std::ffi::CString;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -118,6 +118,26 @@ impl Host {
     pub fn install_file(&self, src: &Path, abs: &str, mode: u32) -> std::io::Result<()> {
         let bytes = std::fs::read(src)?;
         self.place(&self.p(abs), &bytes, mode)
+    }
+
+    /// Retains the source mode and returns its bytes for callers that verify the backup.
+    pub(super) fn backup_file(&self, src: &str, dst: &str) -> std::io::Result<Vec<u8>> {
+        let mut source = std::fs::File::open(self.p(src))?;
+        let permissions = source.metadata()?.permissions();
+        let mut bytes = Vec::new();
+        source.read_to_end(&mut bytes)?;
+
+        // Tighten an existing backup's permissions before writing any source bytes.
+        let mut backup = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(permissions.mode())
+            .open(self.p(dst))?;
+        backup.set_permissions(permissions)?;
+        backup.write_all(&bytes)?;
+        backup.set_len(bytes.len() as u64)?;
+        Ok(bytes)
     }
 
     fn place(&self, dst: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
