@@ -65,10 +65,6 @@ fn run(cmd: &[&str], cwd: Option<&str>, check: bool, capture: bool) -> Result<Ra
     Ok(ran)
 }
 
-fn sha256_file(path: &Path) -> Option<String> {
-    std::fs::read(path).ok().map(|d| sha256_bytes(&d))
-}
-
 fn chmod(path: &Path, mode: u32) -> Result<(), Fail> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).map_err(|e| Fail(format!("{}: {e}", path.display())))
 }
@@ -656,13 +652,24 @@ fn cmd_snapshot_resolutions(o: &Opts, prov: &Provenance) -> Result<i32, Fail> {
     let (mut fork_rels, mut residual_rels) = (Vec::<String>::new(), Vec::<String>::new());
     for (rel, want) in files {
         let cur = Path::new(&tree).join(rel);
-        let cur_sha = if cur.is_file() { sha256_file(&cur) } else { None };
-        if cur_sha.as_deref() == Some(want.as_str()) {
+        let mechanical_bytes = if cur.is_file() {
+            std::fs::read(&cur).ok()
+        } else {
+            None
+        };
+        if mechanical_bytes
+            .as_ref()
+            .is_some_and(|bytes| sha256_bytes(bytes) == *want)
+        {
             classes.insert(rel.clone(), ResolutionStrategy::Mechanical.report());
             continue;
         }
         let blob = run(&["git", "show", &format!("{fork}:{rel}")], Some(&repo_dir), false, true)?;
-        if blob.code == 0 && sha256_bytes(&blob.stdout) == *want {
+        // Identical bytes already failed the recorded digest check above.
+        if blob.code == 0
+            && mechanical_bytes.as_deref() != Some(blob.stdout.as_slice())
+            && sha256_bytes(&blob.stdout) == *want
+        {
             classes.insert(rel.clone(), ResolutionStrategy::ForkVerbatim.report());
             fork_rels.push(rel.clone());
             continue;
