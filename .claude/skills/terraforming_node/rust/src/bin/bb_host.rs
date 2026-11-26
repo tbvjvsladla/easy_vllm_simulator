@@ -1,5 +1,5 @@
 //! `bb_host` — see `terraforming_runtime::hostsafety`.
-fn main() {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    std::process::exit(terraforming_runtime::hostsafety::main_with(argv));
+fn main() -> std::process::ExitCode {
+    let code = terraforming_runtime::hostsafety::main_with(std::env::args_os().skip(1));
+    std::process::ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

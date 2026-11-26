@@ -57,12 +57,12 @@ library	exit	sweep-stop-stdout	120	stdout flush 실패(CPython 관례 값, K27)	
 # ── terraforming_node
 exec	exit	blackbox_session	3	예산 선언이 바뀜(budget-status 라벨 불일치)	fixed	-	.claude/skills/terraforming_node/rust/src/blackbox_session.rs:739;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서브 런처 ssh 통로	-
 exec	exit	blackbox_session	5	예산 갱신 실패(renew-loop · budget_renew_loop.sh)	fixed	-	.claude/skills/terraforming_node/rust/src/renew_loop.rs:27	-
-exec	exit	bb_host	1	인자·전제 오류를 1 로 냄 — 모르는 인자·사용법 오류는 2 여야 한다(K09·K10, c4 r1-6)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/rust/src/hostsafety.rs:104;.claude/skills/terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh:8	evs-rust-261122:h30
-exec	exit	bb_host	2	verify 의 검사 실패를 2 로 냄 — 검사 실패는 1(K10)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/scripts/node_blackbox/verify_node_blackbox.sh:8	evs-rust-261122:h30
+exec	exit	bb_host	1	실행 전제·설치·제거·검사 실패(전역 1, c4 r1-6)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/verify.rs:185;h30 결정 12	evs-rust-261122:h30
+exec	exit	bb_host	2	모르는 인자·잘못된 옵션 등 CLI 입력 오류(전역 2, K09·K10)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety.rs:112;h30 결정 12	evs-rust-261122:h30
 exec	exit	bb_host	3	verify crash test 거부(전제 불충족)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety/verify.rs:208	-
-exec	exit	install_netconsole.sh	1	모르는 인자를 1 로 냄 — 2 여야 한다(K09, 결정 12)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/scripts/host_safety/install_netconsole.sh:22	evs-rust-261122:h30
-exec	exit	install_netconsole.sh	2	적용 실패(netconsole 미적재)를 2 로 냄 — 1 이어야 한다(K11, 결정 12)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/scripts/host_safety/install_netconsole.sh:113	evs-rust-261122:h30
-exec	exit	node_identity	2	c4 r1-6 대상 — 옛 값으로 돌아가 전역 뜻에 맞춘다(결정 12). 값을 고치는 일은 c4 몫이다	clash-pending	c4-terraforming	h30 결정 12	evs-rust-261122:h30
+exec	exit	install_netconsole.sh	1	실행 전제 또는 netconsole 적재 확인 실패(전역 1, K11)	fixed	-	.claude/skills/terraforming_node/scripts/host_safety/install_netconsole.sh:117	evs-rust-261122:h30
+exec	exit	install_netconsole.sh	2	모르는 인자(전역 2, K09)	fixed	-	.claude/skills/terraforming_node/scripts/host_safety/install_netconsole.sh:26	evs-rust-261122:h30
+exec	exit	node_identity	2	CLI 사용법·입력 오류(bb_host identity, 전역 2)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety.rs:112;h30 결정 12	evs-rust-261122:h30
 exec	exit	regen_envelope	2	--self-test 실패를 2 로 냄 — 1(K08)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/rust/src/regen_envelope.rs:1245	evs-rust-261122:h30
 exec	exit	regen_envelope	3	envelope 키 불일치·재생성 검증 오류 — 전역 1 과 같은 뜻(K29, E2: 1 로 접는다)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/rust/src/regen_envelope.rs:773;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서브 런처 ssh 통로	evs-rust-261122:h32
 exec	exit	agent_guard	2	--self-test 실패를 2 로 냄 — 1(K08)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/rust/src/agent_guard.rs:825	evs-rust-261122:h30

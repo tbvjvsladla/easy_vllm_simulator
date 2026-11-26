@@ -14,7 +14,7 @@
 //! stalls of seconds are normal during 100 GiB model loads). efi_pstore writes in under a second, so the timeout does
 //! not cut the capture.
 //!
-//! Exit codes: 0 = installed (or dry-run) · 1 = precondition failed · 2 = install or verification failed.
+//! Exit codes: 0 = success or help · 1 = precondition, install or verification failure · 2 = invalid arguments.
 use super::common::{self, Assets, Ctx};
 use super::host::{invoking_user, systemd_hint, Host};
 use super::units::{self, BIN, MEMWATCH_UNIT, UNIT_DIR};
@@ -79,8 +79,25 @@ pub fn run(a: Args) -> i32 {
         for l in kdump_refusal() {
             eprintln!("{l}");
         }
-        return 1;
+        return 2;
     }
+    let sec = if a.no_watchdog {
+        0
+    } else {
+        match a.watchdog_sec.parse::<u64>() {
+            Err(_) => {
+                eprintln!("[{PREFIX}] --watchdog-sec 는 정수여야 한다: '{}'", a.watchdog_sec);
+                return 2;
+            }
+            Ok(v) if v < WATCHDOG_MIN_SEC => {
+                // A short timeout turns normal PID 1 stalls into reboots.
+                eprintln!("[{PREFIX}] --watchdog-sec={v} 는 하한 {WATCHDOG_MIN_SEC}초 미만이라 거부한다.");
+                eprintln!("[{PREFIX}] 100 GiB 급 모델 로드 중 PID1 수 초 스톨은 정상이며, 짧은 타임아웃은 정상 부하를 재부팅으로 바꾼다.");
+                return 2;
+            }
+            Ok(v) => v,
+        }
+    };
     let assets = match Assets::locate() {
         Ok(x) => x,
         Err(e) => {
@@ -175,25 +192,6 @@ pub fn run(a: Args) -> i32 {
         "⑤ SBSA 하드웨어 워치독: {}",
         if arm { format!("RuntimeWatchdogSec={}s 무장", a.watchdog_sec) } else { "건너뜀(--no-watchdog)".into() }
     ));
-    let mut sec = 0u64;
-    if arm {
-        match a.watchdog_sec.parse::<u64>() {
-            Err(_) => {
-                ctx.say(format!("  ✗ --watchdog-sec 는 정수여야 한다: '{}'", a.watchdog_sec));
-                ctx.fail = true;
-                arm = false;
-            }
-            Ok(v) if v < WATCHDOG_MIN_SEC => {
-                // Refused, not raised quietly: a silently changed safety value hides what was rejected.
-                ctx.say(format!("  ✗ --watchdog-sec={v} 는 하한 {WATCHDOG_MIN_SEC}초 미만이라 거부한다."));
-                ctx.say("    근거: 100 GiB 급 모델 로드 중 PID1 수 초 스톨은 정상이며, 짧은 타임아웃은");
-                ctx.say("          정상 부하를 재부팅으로 바꾼다. 필요하면 하한 자체를 근거와 함께 바꿔라.");
-                ctx.fail = true;
-                arm = false;
-            }
-            Ok(v) => sec = v,
-        }
-    }
     if arm && !ctx.host.exists(WD_SYS) {
         // Absent is not a failure, but it is said: this node has no hard-lockup recovery layer.
         ctx.say(format!("  ⚠ {WD_SYS} 부재 — 이 플랫폼엔 하드웨어 워치독이 없다. **하드 락업 복구 계층 없음**."));
@@ -247,7 +245,7 @@ pub fn run(a: Args) -> i32 {
         active("earlyoom")
     ));
     if ctx.fail {
-        2
+        1
     } else {
         0
     }

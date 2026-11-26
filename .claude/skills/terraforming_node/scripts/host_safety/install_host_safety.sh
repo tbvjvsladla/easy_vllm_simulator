@@ -5,7 +5,7 @@
 #   removed: `--with-kdump` is refused (efi_pstore capture is install_node_blackbox.sh --level=L3).
 #   Run by a human with sudo (the terraforming "호스트 안전체계" step); the default is a dry-run:
 #     sudo bash .claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh --apply
-#   Exit codes: 0 = installed (or dry-run) · 1 = precondition failed · 2 = install or verification failed.
+#   See --help for the bb_host exit codes.
 # A missing or non-ELF executable is an explicit error (status 2 + build guidance) before anything else happens.
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"

@@ -10,8 +10,8 @@
 //! Since the five crash tests of 2026-07-31 (testlog_26073113) an armed kdump is a defect (it blocks pstore and reserves
 //! 2.25 GiB); post-mortem capture is netconsole on multi (4/4) and efi_pstore on single (1/1); ramoops is impossible here.
 //!
-//! Exit codes: 0 = every check passed · 2 = a check failed · 3 = crash test refused (precondition) · 1 = argument or
-//! precondition error.
+//! Exit codes: 0 = no failed checks or help · 1 = precondition or check failure · 2 = invalid arguments ·
+//! 3 = crash test refused.
 use super::common::{self, Assets};
 use super::host::{invoking_user, Host};
 use super::units;
@@ -185,7 +185,7 @@ pub fn run(a: Args) -> i32 {
     if t.fail == 0 {
         0
     } else {
-        2
+        1
     }
 }
 

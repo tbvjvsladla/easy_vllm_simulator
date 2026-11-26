@@ -375,7 +375,7 @@ fn ownership_walk_reports_alias_errors_and_continues_with_siblings() {
 
     let o = f.run(NB, "install", &["--apply", "--level", "L1", "--node-id", NODE, "--now", NOW]);
     let err = both(&o);
-    assert_eq!(code(&o), 2, "{err}");
+    assert_eq!(code(&o), 1, "{err}");
     for entry in &entries[..2] {
         assert!(err.contains(entry.to_str().unwrap()), "{err}");
         assert!(has_setgid(entry), "ownership changed through a hard link");
@@ -448,6 +448,7 @@ fn event_append_refuses_aliases_and_preserves_ordinary_appends() {
     );
 }
 
+// The historical name is also the assertion ID in the protected C6 policy binding.
 #[test]
 fn a_failing_visudo_leaves_no_fragment_and_exits_2() {
     for (launcher, sub, extra) in [(NB, "install", vec!["--apply", "--node-id", NODE, "--now", NOW]), (HS, "host-safety", vec!["--apply", "--no-watchdog"])] {
@@ -455,7 +456,7 @@ fn a_failing_visudo_leaves_no_fragment_and_exits_2() {
         healthy(&f);
         f.answer("visudo", None, Some(1));
         let o = f.run(launcher, sub, &extra);
-        assert_eq!(code(&o), 2, "{sub}: {}", both(&o));
+        assert_eq!(code(&o), 1, "{sub}: {}", both(&o));
         let out = text(&o.stdout);
         assert!(!out.contains("✓ sudoers"), "{sub}: {out}");
         assert!(out.contains("visudo 검증 실패"), "{sub}: {out}");
@@ -471,7 +472,7 @@ fn a_placed_fragment_failing_visudo_is_a_failure() {
     let frag = f.at("/etc/sudoers.d/easy-vllm-host-safety").display().to_string();
     f.answer(&format!("visudo.-cf.{frag}"), None, Some(1));
     let o = f.run(NB, "install", &["--apply", "--node-id", NODE, "--now", NOW]);
-    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert_eq!(code(&o), 1, "{}", both(&o));
     assert!(text(&o.stdout).contains("✗ sudoers 배치 실패"), "{}", both(&o));
 }
 
@@ -514,7 +515,7 @@ fn l3_kdump_state_loaded_or_unreadable_is_a_failure() {
             None => std::fs::remove_file(f.at("/sys/kernel/kexec_crash_loaded")).unwrap(),
         }
         let o = f.run(NB, "install", &["--apply", "--level", "L3", "--node-id", NODE, "--now", NOW]);
-        assert_eq!(code(&o), 2, "{}", both(&o));
+        assert_eq!(code(&o), 1, "{}", both(&o));
         assert!(text(&o.stdout).contains(want), "{}", both(&o));
     }
 }
@@ -525,7 +526,7 @@ fn l3_sysctl_mismatch_is_a_failure() {
     healthy(&f);
     f.answer("sysctl.-n.kernel.softlockup_panic", Some("0"), None);
     let o = f.run(NB, "install", &["--apply", "L3", "--node-id", NODE, "--now", NOW]);
-    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert_eq!(code(&o), 1, "{}", both(&o));
     assert!(text(&o.stdout).contains("kernel.softlockup_panic=0(기대 1)"), "{}", both(&o));
 }
 
@@ -535,7 +536,7 @@ fn l3_without_a_grub_backup_does_not_regenerate() {
     healthy(&f);
     std::fs::remove_file(f.at("/boot/grub/grub.cfg")).unwrap();
     let o = f.run(NB, "install", &["--apply", "--level", "L3", "--node-id", NODE, "--now", NOW]);
-    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert_eq!(code(&o), 1, "{}", both(&o));
     assert!(!f.calls().iter().any(|c| c.starts_with("update-grub") || c.starts_with("grub-mkconfig")));
 }
 
@@ -545,7 +546,7 @@ fn a_remaining_reservation_fails_the_install() {
     healthy(&f);
     f.put("/sys/kernel/kexec_crash_size", "2415919104\n");
     let o = f.run(NB, "install", &["--apply", "--node-id", NODE, "--now", NOW]);
-    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert_eq!(code(&o), 1, "{}", both(&o));
     assert!(text(&o.stdout).contains("kdump 예약 잔존"), "{}", both(&o));
 }
 
@@ -553,7 +554,7 @@ fn a_remaining_reservation_fails_the_install() {
 fn with_kdump_is_refused() {
     let f = fx("kdump");
     let o = f.run(HS, "host-safety", &["--with-kdump"]);
-    assert_eq!(code(&o), 1, "{}", both(&o));
+    assert_eq!(code(&o), 2, "{}", both(&o));
     assert!(text(&o.stderr).contains("거부: --with-kdump 는 폐지됐습니다"), "{}", both(&o));
     assert_eq!(f.calls(), Vec::<String>::new());
 }
@@ -593,16 +594,22 @@ fn host_safety_apply_enables_the_memwatch_unit_and_arms_the_watchdog() {
 fn a_short_watchdog_timeout_is_refused() {
     let f = fx("wdsec");
     f.put("/sys/class/watchdog/watchdog0/state", "inactive\n");
+    let before = f.tree();
     let o = f.run(HS, "host-safety", &["--apply", "--watchdog-sec=10"]);
     assert_eq!(code(&o), 2, "{}", both(&o));
-    assert!(text(&o.stdout).contains("하한 15초 미만이라 거부한다"), "{}", both(&o));
+    assert!(text(&o.stderr).contains("하한 15초 미만이라 거부한다"), "{}", both(&o));
     assert!(!f.at("/etc/systemd/system.conf.d/10-easy-vllm-watchdog.conf").exists());
+    let o = f.run(HS, "host-safety", &["--watchdog-sec=invalid"]);
+    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert!(text(&o.stderr).contains("--watchdog-sec 는 정수여야 한다"), "{}", both(&o));
+    assert_eq!(f.calls(), Vec::<String>::new());
+    assert_eq!(f.tree(), before);
 }
 
 // ── command line ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 #[test]
-fn the_level_is_accepted_in_three_spellings_and_unknown_flags_exit_1() {
+fn the_level_is_accepted_in_three_spellings_and_invalid_arguments_exit_2() {
     for args in [vec!["--level", "L2"], vec!["--level=L2"], vec!["L2"]] {
         let f = fx("lvl");
         let mut a = args.clone();
@@ -613,11 +620,14 @@ fn the_level_is_accepted_in_three_spellings_and_unknown_flags_exit_1() {
         assert!(text(&o.stdout).contains("N/A: multi manifest 부재"), "{args:?}: {}", both(&o));
     }
     let f = fx("bogus");
-    for (sub, launcher) in [("install", NB), ("host-safety", HS)] {
-        assert_eq!(code(&f.run(launcher, sub, &["--bogus"])), 1, "{sub}");
+    for (sub, launcher) in [("install", NB), ("host-safety", HS), ("verify", VB), ("purge", PG)] {
+        let o = f.run(launcher, sub, &["--bogus"]);
+        assert_eq!(code(&o), 2, "{sub}: {}", both(&o));
     }
-    assert_eq!(code(&f.run(NB, "install", &["--level", "L4", "--node-id", NODE])), 1);
-    assert_eq!(code(&f.run(NB, "install", &["--node-id", "Bad_Slug"])), 1);
+    assert_eq!(code(&f.run(NB, "install", &["--level", "L4", "--node-id", NODE])), 2);
+    assert_eq!(code(&f.run(NB, "install", &["L4"])), 2);
+    assert_eq!(code(&f.run(NB, "install", &["--node-id", "Bad_Slug"])), 2);
+    assert_eq!(f.calls(), Vec::<String>::new());
 }
 
 #[test]
@@ -627,6 +637,15 @@ fn help_names_the_flags_callers_use() {
     let h = text(&out.stdout);
     for w in ["--apply", "--level", "L1|L2|L3", "--root", "--suggest-ramoops"] {
         assert!(h.contains(w), "{w}: {h}");
+    }
+    for sub in ["install", "host-safety", "verify", "purge", "identity"] {
+        let out = exec_gate::output(Command::new(env!("CARGO_BIN_EXE_bb_host")).args([sub, "--help"]));
+        assert_eq!(code(&out), 0, "{sub}: {}", both(&out));
+        let h = text(&out.stdout);
+        assert!(h.contains("2 인자 오류"), "{sub}: {h}");
+        if sub == "verify" {
+            assert!(h.contains("3 크래시 시험 거부"), "{h}");
+        }
     }
 }
 
@@ -747,14 +766,14 @@ fn check_carries_a_previous_proof_and_never_creates_one() {
     let f = fx("record");
     std::fs::create_dir_all(f.node_dir()).unwrap();
     let o = f.run(VB, "verify", &["--check", "--node-id", NODE, "--now", NOW]);
-    assert_eq!(code(&o), 2, "the stub node has failing checks: {}", both(&o));
+    assert_eq!(code(&o), 1, "the stub node has failing checks: {}", both(&o));
     let r = record(&f);
     assert!(r.starts_with("{\n  \"schema_version\": 2,\n  \"node_id\": \"probe\",\n  \"mode\": \"check\",\n  \"checked_utc\": \"2026-11-18T03:00:00Z\",\n  \"capture_proven\": null,\n"), "{r}");
     assert!(r.contains("{\"check\":\"kdump_disarmed\",\"verdict\":\"pass\"}") && r.contains("{\"check\":\"pstore_backend\",\"verdict\":\"fail\"}"), "{r}");
     // A schema-1 post record is carried forward as the proof, unchanged by a --check.
     write(&f.node_dir().join("capture_verified.json"), "{\"mode\": \"post\", \"verified_utc\": \"2026-07-31T00:00:00Z\", \"pass\": 28, \"fail\": 0, \"pending\": 0}");
     let o = f.run(VB, "verify", &["--node-id", NODE, "--now", NOW]);
-    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert_eq!(code(&o), 1, "{}", both(&o));
     let r = record(&f);
     assert!(r.contains("\"capture_proven\": {\"proven_utc\": \"2026-07-31T00:00:00Z\", \"pass\": 28, \"fail\": 0, \"pending\": 0},"), "{r}");
     assert!(text(&o.stdout).contains("이월했다"), "{}", both(&o));
@@ -772,7 +791,7 @@ fn post_crash_with_a_failure_carries_the_proof_and_reads_record_content() {
     // An archive bundle written after the marker, holding the panic text.
     write(&f.at("/var/lib/systemd/pstore/1763434800/001/dmesg.txt"), "<0>Kernel panic - not syncing: sysrq triggered crash\n");
     let o = f.run(VB, "verify", &["--post-crash", "--node-id", NODE, "--now", NOW]);
-    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert_eq!(code(&o), 1, "{}", both(&o));
     let r = record(&f);
     assert!(r.contains("\"mode\": \"post\"") && r.contains("\"capture_proven\": null,"), "a failing post-crash run proves nothing: {r}");
     for check in ["crash_marker", "pstore_landed", "pstore_content"] {
@@ -960,7 +979,7 @@ fn failing_package_and_sysctl_steps_fold_into_fail() {
     f.answer("dpkg-query", Some("install ok installed"), None);
     f.answer("sysctl.-n.kernel.softlockup_panic", Some("1"), None);
     let o = f.run(PG, "purge", &["--apply", "--purge-packages", "--node-id", NODE, "--no-require-seed"]);
-    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert_eq!(code(&o), 1, "{}", both(&o));
     let out = text(&o.stdout);
     assert!(out.contains("✗ 실패(rc=100): env DEBIAN_FRONTEND=noninteractive apt-get purge -y earlyoom"), "{out}");
     assert!(out.contains("✗ 패키지 잔존: earlyoom") && out.contains("kernel.softlockup_panic=1 (기대 0)"), "{out}");
@@ -976,7 +995,7 @@ fn a_stale_backup_with_a_failed_copy_never_regenerates_grub() {
     std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o444)).unwrap();
     std::fs::set_permissions(bak.parent().unwrap(), std::fs::Permissions::from_mode(0o555)).unwrap();
     let o = f.run(PG, "purge", &["--apply", "--node-id", NODE, "--no-require-seed"]);
-    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert_eq!(code(&o), 1, "{}", both(&o));
     assert!(text(&o.stdout).contains("백업 미확보") && text(&o.stdout).contains("GRUB 재생성 건너뜀"), "{}", both(&o));
     assert!(!f.calls().iter().any(|c| c.starts_with("update-grub") || c.starts_with("grub-mkconfig")), "{:?}", f.calls());
     assert_eq!(std::fs::read_to_string(&bak).unwrap(), "an older grub.cfg\n", "the stale backup is kept for a human restore");
@@ -998,7 +1017,7 @@ fn a_symlink_at_the_grub_backup_destination_is_refused() {
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep these bytes\n");
     assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(std::fs::read_link(&bak).unwrap(), target);
-    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert_eq!(code(&o), 1, "{}", both(&o));
     assert!(text(&o.stdout).contains("GRUB 재생성 건너뜀"), "{}", both(&o));
     assert!(!f.calls().iter().any(|c| c.starts_with("update-grub") || c.starts_with("grub-mkconfig")), "{:?}", f.calls());
 }
@@ -1012,7 +1031,7 @@ fn an_unreadable_grub_cfg_is_undecidable() {
         return; // running as root: mode 000 does not stop the read, nothing to observe
     }
     let o = f.run(PG, "purge", &["--apply", "--node-id", NODE, "--no-require-seed"]);
-    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert_eq!(code(&o), 1, "{}", both(&o));
     assert!(text(&o.stdout).contains("crashkernel 잔재를 **판정할 수 없다**"), "{}", both(&o));
     assert!(!text(&o.stdout).contains("✓ grub.cfg crashkernel 제거됨"), "{}", both(&o));
 }

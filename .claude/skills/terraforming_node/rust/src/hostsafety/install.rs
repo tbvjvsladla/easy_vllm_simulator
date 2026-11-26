@@ -12,7 +12,7 @@
 //! survive a reset on this platform (the firmware clears DRAM); efi_pstore caught a panic with kdump down. So L3 takes
 //! things away.
 //!
-//! Exit codes: 0 = installed (or dry-run) · 1 = precondition failed · 2 = install or verification failed. The default
+//! Exit codes: 0 = success or help · 1 = precondition, install or verification failure · 2 = invalid arguments. The default
 //! is a dry-run; the reboot is a human step and this program never reboots.
 use super::common::{self, Assets, Ctx};
 use super::host::{chown_tree, invoking_user, owner_name, systemd_hint, Host};
@@ -33,6 +33,10 @@ pub struct Args {
 const PREFIX: &str = "bb-install";
 
 pub fn run(a: Args) -> i32 {
+    if !matches!(a.level.as_str(), "L1" | "L2" | "L3") {
+        eprintln!("[{PREFIX}] --level 은 L1|L2|L3");
+        return 2;
+    }
     let assets = match Assets::locate() {
         Ok(x) => x,
         Err(e) => {
@@ -41,10 +45,6 @@ pub fn run(a: Args) -> i32 {
         }
     };
     let mut ctx = Ctx { host: Host::new(&a.root), apply: a.apply, prefix: PREFIX, fail: false };
-    if !matches!(a.level.as_str(), "L1" | "L2" | "L3") {
-        eprintln!("[{PREFIX}] --level 은 L1|L2|L3");
-        return 1;
-    }
     let me = assets.nb_launcher("install_node_blackbox.sh");
     if a.suggest_ramoops {
         return suggest_ramoops(&ctx);
@@ -147,7 +147,7 @@ pub fn run(a: Args) -> i32 {
         } else {
             ctx.say("   ✗ ETA 파라미터 거부(하한 가드 또는 envelope 키 불일치) — 설치 중단");
             ctx.say(format!("     키 불일치면: {BIN}/easy-vllm-bb-regen-envelope --node-dir {node_dir} regen --now <ISO>"));
-            return 2;
+            return 1;
         }
     }
     ctx.say(format!("   열·전력 상수 생성 → {ETC}/thermal_params.env (하한 가드 통과 시에만 기록)"));
@@ -164,7 +164,7 @@ pub fn run(a: Args) -> i32 {
             ctx.say("   ✓ thermal_params.env");
         } else {
             ctx.say("   ✗ 열·전력 파라미터 거부(하한 가드) — 설치 중단");
-            return 2;
+            return 1;
         }
     }
 
@@ -297,7 +297,7 @@ pub fn run(a: Args) -> i32 {
     }
     if ctx.fail {
         ctx.say("INSTALL FAIL — 위 ✗ 확인");
-        2
+        1
     } else {
         ctx.say(format!("INSTALL PASS ({})", a.level));
         0

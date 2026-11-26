@@ -182,7 +182,7 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C9() -> R {
     req(src.contains("if ctx.apply && !ctx.host.privileged() {") && hs_rs("host.rs")?.contains("libc::geteuid() == 0"), "--apply must refuse to proceed as non-root")?;
     req(!src.contains("install_node_blackbox") && !src.contains("install_host_safety") && !src.contains("install::"), "the purger must never invoke an installer — purge and install stay separate programs")?;
     req(common.contains("self.say(format!(\"   ✗ 실패({e}): {what}\"));\n                self.fail = true;"), "a failed step must propagate into the single FAIL verdict")?;
-    req(src.contains("ctx.say(\"PURGE FAIL — 위 ✗ 항목 확인\");\n        2") && src.contains("ctx.say(\"PURGE PASS — 잔재 0\");\n        0"), "the summary verdict and the exit code must both be derived from FAIL")?;
+    req(src.contains("ctx.say(\"PURGE FAIL — 위 ✗ 항목 확인\");\n        1") && src.contains("ctx.say(\"PURGE PASS — 잔재 0\");\n        0"), "the summary verdict and the exit code must both be derived from FAIL")?;
     req(!src.contains("\"pkill\"") && !src.contains("\"pgrep\""), "blanket process-name matching is forbidden (2026-08-02 false positive)")?;
     let units = hs_rs("units.rs")?;
     req(src.contains("units::narrow_memwatch_pids(&host.p(\"/proc\"))") && units.contains("pub const NARROW_MEMWATCH_ARGV: (&str, &str) = (\"bash\", \"mem_watchdog.sh\");"), "wd_pids must resolve PIDs by argv field anchors, not by a whole-line substring match")?;
@@ -194,7 +194,11 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C9() -> R {
     req(src.contains("[\"dpkg-query\", \"-W\", \"-f=${Status}\", pkg]") && src.contains("✗ 패키지 잔존"), "package removal must be re-read from dpkg-query, not trusted from the apt-get rc")?;
     req(src.contains("[\"sysctl\", \"-n\", key]") && src.contains("되돌림 여부를 **판정할 수 없다**"), "sysctl revert must be re-read from the live key; an unreadable key is undecidable (FAIL)")?;
     req(src.contains("pub const GRUB_BAK: &str = \"/boot/grub/grub.cfg.easy-vllm-purge-backup\";"), "the GRUB backup path must be fixed")?;
-    req(src.contains("cur.ok() == bak"), "the GRUB backup must be byte-verified against the CURRENT grub.cfg, not merely created")?;
+    req(src.contains("let cur = ctx.host.backup_file(GRUB_CFG, GRUB_BAK);") && src.contains(concat!(
+        "let verified = cur.is_ok_and(|bytes| {\n",
+        "                !bytes.is_empty() && std::fs::read(ctx.host.p(GRUB_BAK)).is_ok_and(|bak| bak == bytes)\n",
+        "            });"
+    )), "the GRUB backup must be byte-verified against the CURRENT grub.cfg, not merely created")?;
     req(src.contains("if !grub_ok {"), "GRUB regeneration must be skipped when no verified backup was secured")?;
     let (bak_idx, regen_idx) = (index(&src, "let mut grub_ok = true;")?, index(&src, "GRUB 재생성 (crashkernel")?);
     req(bak_idx < regen_idx, "the backup must be taken before regeneration, in source order")?;

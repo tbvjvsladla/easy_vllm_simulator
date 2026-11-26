@@ -13,7 +13,7 @@
 //! regenerated only after a backup verified byte for byte against the current grub.cfg; an unreadable grub.cfg is
 //! undecidable, never clean.
 //!
-//! Exit codes: 0 = purged (or dry-run) · 1 = precondition failed · 2 = removal or verification failed.
+//! Exit codes: 0 = success or help · 1 = precondition, removal or verification failure · 2 = invalid arguments.
 use super::common::{self, Assets, Ctx};
 use super::host::{invoking_user, user_ids, Host};
 use super::units;
@@ -436,7 +436,7 @@ pub fn run(a: Args) -> i32 {
     ));
     if ctx.fail {
         ctx.say("PURGE FAIL — 위 ✗ 항목 확인");
-        2
+        1
     } else {
         ctx.say("PURGE PASS — 잔재 0");
         0

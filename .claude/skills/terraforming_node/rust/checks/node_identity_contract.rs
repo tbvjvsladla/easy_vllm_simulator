@@ -72,10 +72,21 @@ fn an_explicit_node_id_wins_and_must_fit_the_scheme() {
     let r = scratch();
     assert_eq!(answer(&resolve(&r, &["--node-id", "sub2"])), (0, "sub2".into()));
     assert_eq!(answer(&resolve(&r, &["--node-id=sub2"])), (0, "sub2".into()));
-    assert_eq!(answer(&resolve(&r, &["--node-id", "Spark-A73E"])).0, 1);
-    assert_eq!(answer(&resolve(&r, &["--node-id", &format!("a{}", "b".repeat(32))])).0, 1);
+    assert_eq!(answer(&resolve(&r, &["--node-id", "Spark-A73E"])).0, 2);
+    assert_eq!(answer(&resolve(&r, &["--node-id", &format!("a{}", "b".repeat(32))])).0, 2);
     manifest(&r, "multi", &format!("self_role: sub\n{ROSTER}"));
     assert_eq!(answer(&resolve(&r, &["--node-id", "main"])), (0, "main".into()), "explicit beats self_role");
+}
+
+#[test]
+fn the_launcher_reports_usage_errors_and_prints_help() {
+    let r = scratch();
+    for arg in ["--bogus", "--node-id"] {
+        assert_eq!(answer(&resolve(&r, &[arg])), (2, String::new()), "{arg}");
+    }
+    let o = resolve(&r, &["--help"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("2 인자 오류"));
 }
 
 #[test]
