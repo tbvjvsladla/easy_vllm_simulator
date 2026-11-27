@@ -9,12 +9,27 @@
 
 - `target_vllm_version`: 대상 vLLM 버전(채팅 지시로 덮어쓸 수 있음). cuda/manylinux는 미지정 — ③이 자동 도출.
 - `smoke.single_node.config_name` / `smoke.multi_node.config_name`: 서빙 **트리플릿 키**.
-  스모크 = `docker compose --env-file envs/.env.<config_name> --profile serve up`.
+  Docker 스모크는 아래 [Docker 빌드와 스모크](#docker-빌드와-스모크)의 진입점을 사용한다.
   모델 경로는 `configs/<config_name>.yaml`의 `model:`(/app/models/<벤더>/<모델>)에 있고, docker-compose가 NAS를 /app/models로 마운트.
 - `ngc_probe_start`: NGC 태그 프로빙 시작 YY.MM.
 - `reconciliation_cap`: 실패 재조정 상한(기본 3).
 
 **하드 제약**: `configs/<config_name>.yaml`의 모델이 NAS 경로에 없으면 **다운로드하지 말고 중단·보고**.
+
+### Docker 빌드와 스모크
+
+단일노드의 Docker 이미지 빌드는 저장소 루트에서 아래 한 명령으로 실행한다. resolver가 성공해야 Compose가 실행된다.
+
+```bash
+build_method="$(bash .claude/skills/terraforming_node/scripts/scan_node.sh \
+  --resolve-build-method --topology single --build-method docker)" \
+  && [ "$build_method" = docker ] \
+  && (cd output/single && docker compose --profile serve build)
+```
+
+단일 Docker 서빙은 `scripts/single_serve_up.sh <config_name> --build-method docker` 로 기동한다.
+멀티 Docker 빌드와 서빙은 메인에서 `scripts/multinode_serve_smoke.sh <config_name> --build` 로 시작한다.
+이미지만 빌드하려면 멀티에서 `--build-only` 를 사용한다.
 
 ## 0.5 Phase 분기 (torch 세대에 따른 빌드 경로 — Step 3 교훈)
 

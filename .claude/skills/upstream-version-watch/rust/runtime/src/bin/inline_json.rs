@@ -13,6 +13,57 @@ mod c22_rollout;
 
 use upstream_runtime::shell_json::{strip, Field, ShellJson};
 
+fn worker_docker_policy(args: &[String]) -> Result<(), String> {
+    use agent_runtime_support::{serde_json::Value, yaml};
+    use role_contract::build_method::{BuildMethod, ManifestPolicy};
+
+    let [repo, endpoint, work_dir] = args else {
+        return Err("usage: inline_json worker-docker-policy REPO USER@HOST WORK_DIR".into());
+    };
+    let (user, host) = endpoint.split_once('@').ok_or("invalid worker endpoint")?;
+    let manifest = role_contract::manifest_path_for(std::path::Path::new(repo), "multi");
+    let main = std::fs::read(&manifest).map_err(|e| format!("main manifest: {e}"))?;
+    let main = yaml::from_slice(&main).map_err(|e| format!("main manifest: {e}"))?;
+    const LIMIT: u64 = 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("worker manifest exceeds the preflight read limit".into());
+    }
+    let worker = yaml::from_slice(&bytes).map_err(|e| format!("worker manifest: {e}"))?;
+    let topology = Value::from("multi");
+    let sub_role = Value::from("sub");
+    let worker_rank = |doc: &Value| {
+        let nodes = doc.get("nodes")?;
+        let rank = role_contract::resolve_rank(&topology, nodes, &sub_role).ok()?;
+        let rank = rank.value.as_u64()? as usize;
+        let row = nodes.get(rank)?;
+        (row.get("host").and_then(Value::as_str) == Some(host)
+            && row.get("ssh_user").is_none_or(|v| v.as_str() == Some(user))
+            && row.get("work_dir").is_none_or(|v| {
+                v.as_str()
+                    .is_some_and(|p| p.trim_end_matches('/') == work_dir.trim_end_matches('/'))
+            }))
+        .then_some(rank)
+    };
+    let rank =
+        worker_rank(&main).ok_or("selected endpoint does not match main manifest nodes[sub]")?;
+    if worker.get("self_role").and_then(Value::as_str) != Some("sub")
+        || worker_rank(&worker) != Some(rank)
+    {
+        return Err(
+            "worker manifest identity does not match the selected multi rank and endpoint".into(),
+        );
+    }
+    ManifestPolicy::from_manifest(&worker, "multi")
+        .and_then(|policy| policy.resolve(Some(BuildMethod::Docker), None))
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn emit(text: &str) {
     let mut o = std::io::stdout();
     let _ = o.write_all(text.as_bytes());
@@ -501,6 +552,13 @@ fn main() -> ExitCode {
         Some("chat-verdict") => cmd_chat_verdict(rest),
         Some("completions-len") => cmd_completions_len(rest),
         Some("campaign-budget") => cmd_campaign_budget(rest),
+        Some("worker-docker-policy") => match worker_docker_policy(rest) {
+            Ok(()) => 0,
+            Err(reason) => {
+                eprintln!("[mn] FAIL: worker Docker policy: {reason}");
+                2
+            }
+        },
         Some("open-sessions") => cmd_open_sessions(rest),
         Some("inventory") => cmd_inventory(),
         Some("attestation-write") => upstream_runtime::mn_attest::attestation_write(rest),
@@ -508,7 +566,7 @@ fn main() -> ExitCode {
         Some("c22-rollout") => c22_rollout::run(rest),
         Some("c22-fresh-rollout") => c22_rollout::run_fresh(rest),
         _ => {
-            eprintln!("usage: inline_json {{allowed|gate-unreadable-branches|gate-unreadable-sub|divergence-summary|parity-summary|delivery-source|propagation-fields|chat-verdict|completions-len|campaign-budget|open-sessions|inventory|attestation-write|serve-proof|c22-rollout|c22-fresh-rollout}} ...");
+            eprintln!("usage: inline_json {{allowed|gate-unreadable-branches|gate-unreadable-sub|divergence-summary|parity-summary|delivery-source|propagation-fields|chat-verdict|completions-len|campaign-budget|worker-docker-policy|open-sessions|inventory|attestation-write|serve-proof|c22-rollout|c22-fresh-rollout}} ...");
             2
         }
     };

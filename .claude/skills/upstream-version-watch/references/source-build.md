@@ -16,7 +16,7 @@
    grep 해 결여 심볼(`layout()`/6-arg `from_blob`)이 **그 후보 베이스엔 존재함**을 사전 증명한 뒤에만 승격(무증거 오버라이드 금지).
    절차 정본·HITL 레이어 = `.claude/rules/workflow.md` S3 Model-C NGC 오버라이드. NGC torch ↔ PyPI torch 의존성 충돌은
    `use_existing_torch.py` 로 pyproject 의 torch류 라인을 비활성화해 NGC torch 를 그대로 링크(설치 순서/충돌 해소). 선언 torch 충실(안정>성능).
-2. **인터랙티브 컨테이너**: `docker run -d` NGC 26.03, env `TORCH_CUDA_ARCH_LIST=12.1a MAX_JOBS=N`, ccache(`PATH=/usr/lib/ccache:$PATH`), repo·NAS·ccache 마운트.
+2. **인터랙티브 컨테이너**: 저장소 루트에서 `bash .claude/skills/terraforming_node/scripts/scan_node.sh --resolve-build-method --topology <single|multi> --build-method docker` 로 설치 manifest 를 확인한다(멀티는 메인에서 실행). 출력이 `docker` 이고 종료 코드가 0이면 `docker run -d` 로 NGC 26.03, env `TORCH_CUDA_ARCH_LIST=12.1a MAX_JOBS=N`, ccache(`PATH=/usr/lib/ccache:$PATH`), repo·NAS·ccache 마운트를 사용한다.
 3. **빌드 루프(무제한·HITL)**: `/etc/pip/constraint.txt` 비우기 → `git clone --branch v<버전> vllm` → `python3 use_existing_torch.py`(NGC torch 사용) →
    build-system.requires **수동 설치**(`--no-build-isolation` 전제) → `pip install --no-build-isolation -e .` 컴파일 →
    실패 시 `classify_failure` → LLM 패치 제안(bjk110 힌트) → **Model-C HITL** → 소스 패치 → ccache 증분 재컴파일.

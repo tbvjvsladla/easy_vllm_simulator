@@ -32,8 +32,8 @@
 # 사용:
 #   bash single_serve_up.sh <config_name> [--dry-run] [--node-id <slug>] [--session-id <id>]
 #        [--ready-max <초>] [--ttl-s <초>] [--expected-load-s <초>] [--no-renew-loop]
-#        [--overhead-mib <n>] [--label <text>]
-# 종료코드: 0=서빙 READY · 2=단계 실패(정리됨) · 3=설정/통로 부재 · 4=RAM 게이트 거부 · 5=health 타임아웃(정리됨)
+#        [--overhead-mib <n>] [--label <text>] [--build-method docker|native]
+# 종료코드: 0=서빙 READY · 2=실행 방식 거부/단계 실패(정리됨) · 3=설정/통로 부재 · 4=RAM 게이트 거부 · 5=health 타임아웃(정리됨)
 set -uo pipefail
 
 TAG="[single-up]"
@@ -41,7 +41,7 @@ CONFIG="${1:-}"
 [ -n "$CONFIG" ] || { echo "$TAG FAIL: 사용: single_serve_up.sh <config_name> [--dry-run] …" >&2; exit 3; }
 shift
 
-DRY=0; EXPLICIT_NODE_ID=""; SESSION_ID=""; RENEW=1; LABEL=""
+DRY=0; EXPLICIT_NODE_ID=""; SESSION_ID=""; RENEW=1; LABEL=""; BUILD_METHOD=""
 # READY_MAX 기본 600 = 2026-08-15 실측(대형 MoE 로드가 그 안에 든다). 넘기면 타임아웃이 정직한
 # 판정이며, 더 큰 모델은 호출부가 **명시**해서 늘린다(조용히 무한 대기하지 않는다).
 READY_MAX=600
@@ -50,6 +50,12 @@ EXPECTED_LOAD_S=""
 OVERHEAD_MIB=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --build-method)
+      if [[ -n "$BUILD_METHOD" || -z "${2:-}" || "$2" == --* ]]; then
+        echo "$TAG FAIL: --build-method requires one value, docker or native" >&2
+        exit 2
+      fi
+      BUILD_METHOD="$2"; shift 2 ;;
     --dry-run)          DRY=1; shift ;;
     --node-id)          EXPLICIT_NODE_ID="${2:-}"; shift 2 ;;
     --session-id)       SESSION_ID="${2:-}"; shift 2 ;;
@@ -66,6 +72,16 @@ done
 SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SDIR/../../../.." && pwd)"
 cd "$REPO" || exit 3
+
+METHOD="$(bash "$REPO/.claude/skills/terraforming_node/scripts/scan_node.sh" \
+  --resolve-build-method --repo "$REPO" --topology single ${BUILD_METHOD:+--build-method "$BUILD_METHOD"})" || exit 2
+case "$METHOD" in
+  docker) ;;
+  native)
+    echo "$TAG FAIL: Native serving requires a verified run owner and approved preload and cleanup protection (HOST_SAFETY C1)." >&2
+    exit 2 ;;
+  *) echo "$TAG FAIL: Terraforming resolver did not return docker or native." >&2; exit 2 ;;
+esac
 
 # ── 1/7 통로·전제 (single 고정 — 브랜치로 추론하지 않는다) ───────────────────────────
 COMPOSE="output/single/docker-compose.yaml"

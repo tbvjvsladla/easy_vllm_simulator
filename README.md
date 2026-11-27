@@ -942,10 +942,15 @@ compose 하나로 자기완결적으로 뜹니다. **`--env-file` 이 필수**�
 
 #### 띄우기
 
+저장소 루트에서 아래 명령을 함께 실행하세요. 설치 manifest가 Docker를 허용하면 Compose가 실행됩니다.
+
 ```bash
-docker compose -f output/single/docker-compose.yaml \
-  --env-file output/single/envs/.env.<config> \
-  --profile serve up -d
+build_method="$(bash .claude/skills/terraforming_node/scripts/scan_node.sh \
+  --resolve-build-method --topology single --build-method docker)" \
+  && [ "$build_method" = docker ] \
+  && docker compose -f output/single/docker-compose.yaml \
+    --env-file output/single/envs/.env.<config> \
+    --profile serve up -d
 ```
 
 #### 준비 확인

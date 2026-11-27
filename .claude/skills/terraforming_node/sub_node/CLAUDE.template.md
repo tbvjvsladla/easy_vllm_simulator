@@ -111,12 +111,18 @@ Rust 기동 환경은 메인이 배달한 `scripts/rust_bootstrap.sh`와 버전 
 2. **config (자율 triplet 저작)** — 지정 모델의 서빙 3종(`.yaml`+`.sh`+`.env`)을 **`vllm-recipe-explorer` 런타임블럭 스킬(결정론 엔진)을 스스로 돌려** 생성. HW 사실·경로·획득 모드는 **이 노드의 `output/{{ TOPOLOGY }}/manifest.yaml`**(네가 설치 뒤 스스로 조립 · 메인 감독 대조로 확인 · `self_role: sub`)에서, per-task 값(모델명·VRAM 예산·NAS 서브디렉토리)은 **Task Message 에서** 읽는다. ✅ = 3종 생성 + config-parse OK (+ 가능 시 로컬 스모크).
 <!-- /MODE:a2a-agent -->
 <!-- MODE:ray-worker -->
-3. **build** — `docker compose --profile slave build`. 메인 성공 빌드를 **독립 재현**한다 — 일치해야 하는 것은 **vLLM git SHA · torch · driver** 셋이지 image digest 가 아니다(digest 는 정상적으로 서로 다르다 · 정본 `.claude/rules/strategy.topology.md`).
-4. **serve** — `docker compose --env-file envs/.env.<config> --profile slave up` → serve_runner.sh 가 master Ray head 합류(`--block`). ✅ = worker 합류(+ 지시 시 health).
+3. **build** — 메인 manifest로 Docker를 확인한 메인의 `multinode_serve_smoke.sh --build` 또는 `--build-only` 가 서브 빌드를 호출한다. 메인 성공 빌드를 **독립 재현**한다 — 일치해야 하는 것은 **vLLM git SHA · torch · driver** 셋이지 image digest 가 아니다(digest 는 정상적으로 서로 다르다 · 정본 `.claude/rules/strategy.topology.md`).
+4. **serve** — 메인의 `multinode_serve_smoke.sh` 가 호출한 slave 서비스에서 serve_runner.sh 가 master Ray head 에 합류한다(`--block`). ✅ = worker 합류(+ 지시 시 health).
 <!-- /MODE:ray-worker -->
 <!-- MODE:a2a-agent -->
-3. **build** — `docker compose --profile serve build`(또는 Task 가 지정한 profile). 일치해야 하는 것은 **ABI 3종(torch·CUDA·vLLM)** 이며 image digest 는 아니다.
-4. **serve** — `docker compose --env-file envs/.env.<config> --profile serve up -d` → health 200 → functional smoke → push-attestation. ✅ = 실제 응답(린트 통과 ≠ 서빙됨).
+3. **build** — Docker 이미지 빌드는 자기 저장소 루트에서 아래 명령으로 실행한다(Task 가 지정한 profile이 있으면 Compose 에 적용). 일치해야 하는 것은 **ABI 3종(torch·CUDA·vLLM)** 이며 image digest 는 아니다.
+   ```bash
+   build_method="$(bash .claude/skills/terraforming_node/scripts/scan_node.sh \
+     --resolve-build-method --topology single --build-method docker)" \
+     && [ "$build_method" = docker ] \
+     && (cd output/single && docker compose --profile serve build)
+   ```
+4. **serve** — Docker 서빙은 `bash .claude/skills/upstream-version-watch/scripts/single_serve_up.sh <config> --build-method docker` → health 200 → functional smoke → push-attestation. ✅ = 실제 응답(린트 통과 ≠ 서빙됨).
 5. **benchmark** — 서빙 성공 시 `adversarial-benchmark` 런타임블럭으로 계측. **열 한계에 닿으면 lite 로 강등하고 그 사실을 리포트에 남긴다**(조용한 강등 금지).
 6. **publish (hint 자체 발행 · 2026-10-11)** — 네 셀이 서빙·lite·full 유효 측정까지 끝났고 **네 캠페인 선언의 `hint_targets[].approval` 에 그 셀이 있을 때만** `hint-publisher` 런타임블럭으로 태그 1개를 발행한다. 승인은 메인 선언에서 사람이 적은 것을 파생 선언이 운반한 것이다 — **스스로 승인을 쓰지 마라**(승인 없으면 발행하지 않고 보고만). 저작자 ≠ 사실 검증자(검증은 별도 Agent). push 는 `envs/.env` 의 `HINT_CLONE_DIR` 이 가리키는 **별도 hint 클론**으로만 하고 카탈로그(`hints/index.json`·`HINTS.md`)는 만들지 않는다(메인 단독). 끝나면 testlog 에 승인 출처·태그·원격 태그 SHA·엔진 리비전을 남겨 보고한다. 장착 상태는 `bash .claude/skills/terraforming_node/scripts/check_sub_hint_equip.sh` 로 확인한다(토큰 값은 출력하지 않는다 · 없으면 사람에게 요청하도록 보고만).
 <!-- /MODE:a2a-agent -->
@@ -176,8 +182,8 @@ Rust 기동 환경은 메인이 배달한 `scripts/rust_bootstrap.sh`와 버전 
 - 런타임블럭(실행 대상 — 편집 아님): `.claude/skills/vllm-recipe-explorer/` · `.claude/skills/adversarial-benchmark/` · `.claude/skills/upstream-version-watch/` · `.claude/skills/hint-publisher/`(자기 셀 hint 발행 — 위 역할 6).
 <!-- /MODE:a2a-agent -->
 <!-- MODE:ray-worker -->
-- 빌드: `docker compose --profile slave build` · 서빙: `docker compose --env-file envs/.env.<config> --profile slave up` · 상태: `ray status`, `nvidia-smi`.
+- Docker 빌드·서빙: 메인의 `multinode_serve_smoke.sh` 가 호출 · 상태: `ray status`, `nvidia-smi`.
 <!-- /MODE:ray-worker -->
 <!-- MODE:a2a-agent -->
-- 빌드: `docker compose --profile serve build` · 서빙: `docker compose --env-file envs/.env.<config> --profile serve up -d` · 상태: `docker ps`, `nvidia-smi`, health 200 프로브.
+- Docker 빌드·서빙: 위 build·serve 진입점 사용 · 상태: `docker ps`, `nvidia-smi`, health 200 프로브.
 <!-- /MODE:a2a-agent -->

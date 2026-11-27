@@ -30,9 +30,15 @@
 #                   생략 사실은 로그와 `budget_skipped` 이벤트로 **반드시** 남는다(침묵 금지).
 # STRICT_DROP_CACHES=1: teardown에서 양 노드 cache helper 출력/rc를 보존하고 실패 시 비0.
 # SAVE_SERVE_LOGS=1: 성공·실패에 관계없이 현재 양 노드 엔진 로그를 종료 전에 보존한다.
-# 종료코드: 0=스모크 통과, 2=미준비/스모크 실패, 3=NAS/설정 실패(7=RAM 게이트 거부 포함 시 3으로 수렴),
+# 종료코드: 0=통과/회수 완료, 2=Docker 요청 거부/미준비/스모크 실패, 3=NAS/설정 실패(7=RAM 게이트 거부 포함 시 3으로 수렴),
 #           4=예산 선언 실패(진입 차단 — plan_26081415 C3 실패정책 ㄴ. 로드는 0초도 시작하지 않았다).
 set -uo pipefail
+
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+  echo "usage: multinode_serve_smoke.sh CONFIG [--build | --build-only] [--keep-up] [--down] [--no-watchdog] [--no-budget]"
+  echo "Native serving: native_multinode_serve.sh up --help"
+  exit 0
+fi
 
 CONFIG="${1:?사용: multinode_serve_smoke.sh <config_name> [--build] [--keep-up] [--down] [--no-watchdog] [--no-budget]}"; shift || true
 BUILD=0; KEEP=0; WATCHDOG=1; BUDGET=1; BUILD_ONLY=0; DOWN=0
@@ -46,6 +52,18 @@ if [ "$DOWN" = "1" ]; then
   [ "$BUILD_ONLY" = "1" ] && { echo "[mn] FAIL: --down 과 --build-only 는 함께 쓸 수 없다(내리기 vs 빌드)."; exit 3; }
   [ "$BUILD" = "1" ]      && { echo "[mn] FAIL: --down 과 --build 는 함께 쓸 수 없다(내리기 vs 빌드)."; exit 3; }
   WATCHDOG=0; BUDGET=0     # 내리는 경로에서는 새 워치독·새 선언을 만들지 않는다(회수만 한다).
+fi
+
+SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$SDIR/../../../.." && pwd)"
+cd "$REPO" || exit 3
+if [ "$DOWN" != "1" ]; then
+  build_method="$(bash .claude/skills/terraforming_node/scripts/scan_node.sh \
+    --resolve-build-method --repo "$REPO" --topology multi --build-method docker)" || exit 2
+  if [ "$build_method" != "docker" ]; then
+    echo "[mn] FAIL: build-method resolver did not authorize Docker." >&2
+    exit 2
+  fi
 fi
 
 # ── READY_MAX 단일 정의 (2026-08-16) ────────────────────────────────────────────────────────
@@ -64,7 +82,7 @@ fi
 #   두 자리). 활성 캠페인이 없거나(_bootstrap) 값이 0(뼈대 미기입)이면 아무것도 내지 않는다 — 그러면
 #   아래의 '선언되지 않았다' fail-loud 가 그대로 선다(기본값을 만들지 않는다).
 _campaign_budget() {   # $1 = budgets 키 → 활성 캠페인 선언의 양의 정수만 stdout
-  "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/inline_json.sh" campaign-budget "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)" "$1"
+  "$SDIR/inline_json.sh" campaign-budget "$REPO" "$1"
 }
 
 READY_MAX="${READY_MAX:-}"
@@ -89,9 +107,6 @@ esac
 READY_WINDOW_S=$(( READY_MAX * 5 ))
 [ "$DOWN" = "1" ] || echo "[mn] READY_MAX 출처: $READY_MAX_SOURCE"
 
-SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="$(cd "$SDIR/../../../.." && pwd)"
-cd "$REPO"
 EF="output/multi/envs/.env.${CONFIG}"   # 산출물 통로 분리(plan_26062312): compose·env 는 output/multi/ 아래
 [ -f "$EF" ] || { echo "[mn] FAIL: $EF 없음"; exit 3; }
 EFC="output/multi/envs/.env.cluster"    # Ray 클러스터-배포 env(Band2, S6 env-split). compose 보간(${MASTER_HOST_IP}·${SLAVE_HOST_IP}·${RAY_PORT})에 필요.
@@ -169,13 +184,37 @@ for _r in MAIN_NODE_ID SUB_NODE_ID; do
     || { echo "[mn] FAIL: $_r='$_v' 가 node_id 스킴 위반이다."; exit 3; }
 done
 unset _r _v
-SLAVE_IP="${SLAVE_IP:-$(_mf_sub host)}"                                              # env-file > manifest
-SSH_USER="${SSH_USER:-$(val SSH_USER)}"; SSH_USER="${SSH_USER:-$(_mf_sub ssh_user)}"; SSH_USER="${SSH_USER:-$(id -un)}"  # env-file > manifest > 현재 사용자
+manifest_sub_host="$(_mf_sub host)"
+manifest_sub_user="$(_mf_sub ssh_user)"
+manifest_sub_dir="$(_mf_sub work_dir)"
+SLAVE_IP="${SLAVE_IP:-$manifest_sub_host}"                                          # env-file > manifest
+SSH_USER="${SSH_USER:-$(val SSH_USER)}"; SSH_USER="${SSH_USER:-$manifest_sub_user}"; SSH_USER="${SSH_USER:-$(id -un)}"  # env-file > manifest > 현재 사용자
 SUB_HOST="${SUB_HOST:-${SSH_USER}@${SLAVE_IP}}"
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=8"
-SUB_WORK_DIR="${SUB_WORK_DIR:-$(_mf_sub work_dir)}"; SUB_WORK_DIR="${SUB_WORK_DIR:-$REPO}"  # env > manifest > 메인 REPO(R2 기본값=동일)
+SUB_WORK_DIR="${SUB_WORK_DIR:-$manifest_sub_dir}"; SUB_WORK_DIR="${SUB_WORK_DIR:-$REPO}"  # env > manifest > 메인 REPO(R2 기본값=동일)
 case "$SUB_WORK_DIR" in *[[:space:]]*) echo "[mn] FAIL: SUB_WORK_DIR 공백 — 원격 cd 임베드 불가: '$SUB_WORK_DIR'"; exit 3;; esac
 SUB_CD="cd $SUB_WORK_DIR &&"   # bash -lc '...' 단일인용 컨텍스트 임베드 — 무공백 보장(위 가드)
+
+if [ "$DOWN" != "1" ]; then
+  # The launch transport and the manifest read must address the same registered worker.
+  if [[ ! "$SUB_HOST" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9][a-zA-Z0-9.:-]*$ ||
+        ! "$SUB_WORK_DIR" =~ ^(/[a-zA-Z0-9_.@%,=+-]+)+/?$ ||
+        "$SLAVE_IP" != "$manifest_sub_host" ||
+        "$SUB_HOST" != "${SSH_USER}@$manifest_sub_host" ||
+        ( -n "$manifest_sub_user" && "$SSH_USER" != "$manifest_sub_user" ) ||
+        ( -n "$manifest_sub_dir" && "${SUB_WORK_DIR%/}" != "${manifest_sub_dir%/}" ) ||
+        "${SUB_WORK_DIR%/}/" == *"/../"* || "${SUB_WORK_DIR%/}/" == *"/./"* ]]; then
+    echo "[mn] FAIL: Docker worker endpoint/work directory does not match the installed manifest." >&2
+    exit 2
+  fi
+  if ! timeout 20 $SSH -n "$SUB_HOST" \
+      "head -c 1048577 -- ${SUB_WORK_DIR%/}/output/multi/manifest.yaml" |
+      "$SDIR/inline_json.sh" worker-docker-policy "$REPO" "$SUB_HOST" "$SUB_WORK_DIR"; then
+    echo "[mn] FAIL: Docker worker manifest preflight refused startup." >&2
+    exit 2
+  fi
+  echo "[mn] worker manifest preflight: Docker permitted for selected multi rank."
+fi
 echo "[mn] config=$CONFIG master=$MC port=$PORT model=$MODEL sub=$SUB_HOST sub_work_dir=$SUB_WORK_DIR"
 
 # ── NAS pre-flight + 로드-전 RAM 게이트(메인) — 다운로드 금지 · plan_26071019 §2.6 ──
@@ -308,7 +347,7 @@ _close_open_build_phase() {
 #   policy:GIT_SINGLE_AUTHORITY: git 이 들지 않는 실행 시점 사실(맹점층)이다. 파일은 output/multi/benchlog(비추적).
 ATTEST_DIR="$REPO/output/multi/benchlog"   # $TOPO 아님 — 이 스크립트는 멀티 전용
 ATTEST_JSON="$ATTEST_DIR/attestation_${CONFIG}.json"
-ATTEST_ROWS="/tmp/mn_attest_rows.${CONFIG}.$$"   # 이번 실행의 빌드 후 대조 행(필요할 때만 생긴다 · serve 기록 후 지운다)
+ATTEST_ROWS="${TMPDIR:-/tmp}/mn_attest_rows.${CONFIG}.$$"   # 이번 실행의 빌드 후 대조 행(필요할 때만 생긴다 · serve 기록 후 지운다)
 _attest_add() {   # $1=축 $2=노드 $3=값 $4=기대(선택) — TSV 로 모으고 JSON 조립은 Rust(inline_json attestation-write)가 한다(따옴표 깨짐 ✗)
   printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${4:-}" >> "$ATTEST_ROWS"
 }
@@ -413,8 +452,10 @@ else
 fi
 echo "[mn] 빌드 트랙 정합: IMAGE_TAG=$_it ↔ BUILD_DOCKERFILE=$_bd"
   echo "[mn] 양 노드 빌드(병렬)... build_jobs=${BJOBS:-<Dockerfile 기본 16>}"
-  docker compose -f "$COMPOSE_MULTI" --env-file "$EFC" --env-file "$EF" --profile master build >/tmp/mn_build_master.log 2>&1 & BPID=$!
-  $SSH "$SUB_HOST" "bash -lc '$SUB_CD $SLAVE_IMGVARS $SLAVE_BUILDVARS docker compose -f $COMPOSE_MULTI --env-file $EFC --profile slave build'" >/tmp/mn_build_slave.log 2>&1 & SPID=$!
+  MASTER_BUILD_LOG="${TMPDIR:-/tmp}/mn_build_master.log"
+  SLAVE_BUILD_LOG="${TMPDIR:-/tmp}/mn_build_slave.log"
+  docker compose -f "$COMPOSE_MULTI" --env-file "$EFC" --env-file "$EF" --profile master build >"$MASTER_BUILD_LOG" 2>&1 & BPID=$!
+  $SSH "$SUB_HOST" "bash -lc '$SUB_CD $SLAVE_IMGVARS $SLAVE_BUILDVARS docker compose -f $COMPOSE_MULTI --env-file $EFC --profile slave build'" >"$SLAVE_BUILD_LOG" 2>&1 & SPID=$!
   wait $BPID; MR=$?; wait $SPID; SR=$?
   if [ $MR -eq 0 ] && [ $SR -eq 0 ]; then echo "[mn] 빌드 OK(양 노드)";
 # ── 빌드 후 ABI 불변식 검증 (2026-09-04 신설) ─────────────────────────────────────
@@ -494,7 +535,7 @@ _attest_write build
 _BUILD_PHASE_OPEN=0
 _campaign_phase build done 1 "양 노드 compose build rc=0 + 빌드 후 대조(wheel: torch ABI·vllm 버전)" \
   "multinode_serve_smoke.sh: compose build master rc=$MR · slave rc=$SR (image=$IMG) · ${ATTEST_JSON#$REPO/}" "$_BUILD_T0"
-  else echo "[mn] FAIL: 빌드(master=$MR slave=$SR). tail:"; tail -n 6 /tmp/mn_build_master.log /tmp/mn_build_slave.log; exit 2; fi
+  else echo "[mn] FAIL: 빌드(master=$MR slave=$SR). tail:"; tail -n 6 "$MASTER_BUILD_LOG" "$SLAVE_BUILD_LOG"; exit 2; fi
 fi
 
 if [ "$BUILD_ONLY" = "1" ]; then
@@ -694,6 +735,23 @@ teardown_serve(){
 
 # ── `--down` 진입점: 여기까지가 변수 파생이고, 아래부터가 기동이다. 내리기만 할 때는 여기서 끝낸다. ──
 if [ "$DOWN" = "1" ]; then
+  # 현재 Compose 프로젝트의 서빙 컨테이너를 대조한다. 중지된 컨테이너도 회수 대상이다.
+  target_format='{{.Name}}:{{.Service}}'
+  printf -v remote_target_format '%q' "$target_format"
+  if ! master_targets="$(docker compose -f "$COMPOSE_MULTI" --env-file "$EFC" --env-file "$EF" --profile master ps --all --format "$target_format")" ||
+     ! slave_targets="$(timeout 20 $SSH "$SUB_HOST" "bash -lc '$SUB_CD $SLAVE_IMGVARS docker compose -f $COMPOSE_MULTI --env-file $EFC --profile slave ps --all --format $remote_target_format'")"; then
+    echo "[mn] FAIL: Compose 회수 대상 확인 실패." >&2
+    exit 3
+  fi
+  if [ -z "$master_targets" ] && [ -z "$slave_targets" ]; then
+    echo "[mn] --down: 회수할 Docker 서빙이 없다."
+    exit 0
+  fi
+  if [[ -n "$master_targets" && "$master_targets" != "${MC:-vllm-master-serve-container}:vllm-master-serve" ]] ||
+     [[ -n "$slave_targets" && "$slave_targets" != "${SLVC:-vllm-slave-serve-container}:vllm-slave-serve" ]]; then
+    echo "[mn] FAIL: Compose 회수 대상이 config '$CONFIG'와 일치하지 않는다." >&2
+    exit 3
+  fi
   echo "[mn] --down: 상주 서빙 회수(컨테이너 · 워치독 · 페이지캐시 · 예산선언) — 기동·스모크 없음"
   echo "[mn]   대상: $MC / ${SLVC:-slave} · compose=$COMPOSE_MULTI · config=$CONFIG"
   teardown_serve standalone || exit $?
