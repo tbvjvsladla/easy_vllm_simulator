@@ -954,7 +954,6 @@ trait GateFact {
     fn invalid_number(&self) -> Res<bool>;
     fn less_than(&self, other: &Self) -> Res<bool>;
     fn display(&self) -> PyStr;
-    fn report(&self) -> PyValue;
 }
 
 impl GateFact for PyValue {
@@ -981,9 +980,6 @@ impl GateFact for PyValue {
     }
     fn display(&self) -> PyStr {
         shown(self)
-    }
-    fn report(&self) -> PyValue {
-        self.clone()
     }
 }
 
@@ -1035,21 +1031,68 @@ impl GateFact for Observation<'_> {
             Self::Number(value) => PyStr::new(&agent_runtime_support::pyvalue::float_repr(*value)),
         }
     }
-    fn report(&self) -> PyValue {
+}
+
+impl Observation<'_> {
+    fn report<R: GateReportValue>(&self) -> R {
         match self {
-            Self::Absent => PyValue::None,
-            Self::Flag(value) => PyValue::Bool(*value),
-            Self::Scalar(value) => text(value),
-            Self::Lossless(value) => PyValue::Str((*value).clone()),
-            Self::Number(value) => PyValue::Float(*value),
+            Self::Absent => R::NULL,
+            Self::Flag(value) => R::flag(*value),
+            Self::Scalar(value) => R::literal(value),
+            Self::Lossless(value) => R::lossless((*value).clone()),
+            Self::Number(value) => R::number(*value),
         }
+    }
+}
+
+/// Report construction for the scanner gate. Objects keep the supplied field
+/// order, text keeps surrogate code points, and floats keep nonfinite values.
+pub trait GateReportValue: Sized {
+    type Object;
+    const NULL: Self;
+    fn flag(value: bool) -> Self;
+    fn literal(value: &str) -> Self;
+    fn lossless(value: PyStr) -> Self;
+    fn number(value: f64) -> Self;
+    fn list(values: Vec<Self>) -> Self;
+    fn object(entries: Vec<(&'static str, Self)>) -> Self::Object;
+}
+
+impl GateReportValue for PyValue {
+    type Object = PyDict;
+    const NULL: Self = Self::None;
+
+    fn flag(value: bool) -> Self {
+        Self::Bool(value)
+    }
+    fn literal(value: &str) -> Self {
+        text(value)
+    }
+    fn lossless(value: PyStr) -> Self {
+        Self::Str(value)
+    }
+    fn number(value: f64) -> Self {
+        Self::Float(value)
+    }
+    fn list(values: Vec<Self>) -> Self {
+        Self::List(values)
+    }
+    fn object(entries: Vec<(&'static str, Self)>) -> Self::Object {
+        object_of(entries)
     }
 }
 
 /// Evaluate measured scanner data without passing through the fixture's dynamic values.
 pub fn evaluate_observed_gate(args: &ObservedGate<'_>) -> Res<GateEvaluation> {
+    evaluate_observed_gate_report::<PyValue>(args)
+}
+
+/// Evaluate measured scanner data and construct the report in the caller's record type.
+pub fn evaluate_observed_gate_report<R: GateReportValue>(
+    args: &ObservedGate<'_>,
+) -> Res<GateEvaluation<R::Object>> {
     use Observation::{Absent, Flag, Lossless, Number, Scalar};
-    core_gate(&GateArgs {
+    let facts = GateArgs {
         declared: Lossless(args.declared),
         ic_present: Flag(args.ic_present),
         peer_given: Flag(args.peer_given),
@@ -1068,7 +1111,8 @@ pub fn evaluate_observed_gate(args: &ObservedGate<'_>) -> Res<GateEvaluation> {
         model_env_ok: Flag(args.model_env_blocker.is_none()),
         model_env_reason: args.model_env_blocker.map_or(Absent, Scalar),
         manifest_read_error: args.manifest_read_error.map_or(Absent, Lossless),
-    })
+    };
+    core_gate(&facts, Observation::report::<R>)
 }
 
 fn gate_note_perf_pending(per_port_floor: &impl GateFact, bw_floor: &impl GateFact) -> PyStr {
@@ -1081,18 +1125,21 @@ fn gate_note_perf_pending(per_port_floor: &impl GateFact, bw_floor: &impl GateFa
         .done()
 }
 
-pub struct GateEvaluation {
-    pub assertion: PyDict,
-    pub gate: PyDict,
+pub struct GateEvaluation<R = PyDict> {
+    pub assertion: R,
+    pub gate: R,
     pub exit_code: i32,
 }
 
 /// Evaluates the gate while preserving the original values carried in its report fields.
 pub fn evaluate_gate(args: &GateArgs) -> Res<GateEvaluation> {
-    core_gate(args)
+    core_gate(args, PyValue::clone)
 }
 
-fn core_gate<V: GateFact>(args: &GateArgs<V>) -> Res<GateEvaluation> {
+fn core_gate<V: GateFact, R: GateReportValue>(
+    args: &GateArgs<V>,
+    report: impl Fn(&V) -> R,
+) -> Res<GateEvaluation<R::Object>> {
     let mut mism: Vec<PyStr> = Vec::new();
     let mut warns: Vec<PyStr> = Vec::new();
     let declared = &args.declared;
@@ -1169,9 +1216,9 @@ fn core_gate<V: GateFact>(args: &GateArgs<V>) -> Res<GateEvaluation> {
     }
     let model_block = args.model_env_ok.is_false().then(|| {
         if args.model_env_reason.truthy() {
-            args.model_env_reason.report()
+            report(&args.model_env_reason)
         } else {
-            text("모델 제반환경 불충족(fail-closed)")
+            R::literal("모델 제반환경 불충족(fail-closed)")
         }
     });
     if args.manifest_read_error.truthy() {
@@ -1182,27 +1229,33 @@ fn core_gate<V: GateFact>(args: &GateArgs<V>) -> Res<GateEvaluation> {
                 .done(),
         );
     }
-    let assertion = object_of(vec![
-        ("git_branch", args.branch.report()),
-        ("branch_implies", args.branch_topo.report()),
-        ("manifest_path", args.mani_path.report()),
-        ("manifest_topology", args.mani_topo.report()),
-        ("declared", declared.report()),
-        ("scan_interconnect_present", args.ic_present.report()),
-        ("egress_self", args.egress_self.report()),
-        ("egress_peer", args.egress_peer.report()),
-        ("consistent", PyValue::Bool(mism.is_empty())),
-        ("mismatches", list_of_texts(&mism)),
-        ("warnings", list_of_texts(&warns)),
+    let assertion = R::object(vec![
+        ("git_branch", report(&args.branch)),
+        ("branch_implies", report(&args.branch_topo)),
+        ("manifest_path", report(&args.mani_path)),
+        ("manifest_topology", report(&args.mani_topo)),
+        ("declared", report(declared)),
+        ("scan_interconnect_present", report(&args.ic_present)),
+        ("egress_self", report(&args.egress_self)),
+        ("egress_peer", report(&args.egress_peer)),
+        ("consistent", R::flag(mism.is_empty())),
+        (
+            "mismatches",
+            R::list(mism.iter().cloned().map(R::lossless).collect()),
+        ),
+        (
+            "warnings",
+            R::list(warns.into_iter().map(R::lossless).collect()),
+        ),
         (
             "per_port_evaluated",
-            PyValue::Bool(args.per_port_gbps.present() && args.per_port_floor.present()),
+            R::flag(args.per_port_gbps.present() && args.per_port_floor.present()),
         ),
-        ("per_port_gbps", args.per_port_gbps.report()),
-        ("per_port_floor", args.per_port_floor.report()),
+        ("per_port_gbps", report(&args.per_port_gbps)),
+        ("per_port_floor", report(&args.per_port_floor)),
         (
             "bandwidth_source",
-            text(if !args.bandwidth.present() {
+            R::literal(if !args.bandwidth.present() {
                 "unmeasured"
             } else {
                 "injected:--bandwidth-gbps"
@@ -1212,18 +1265,18 @@ fn core_gate<V: GateFact>(args: &GateArgs<V>) -> Res<GateEvaluation> {
     let mut exit_code = 0;
     let gate;
     if declared.is_text("single") {
-        let mut blockers: Vec<PyValue> = mism.iter().cloned().map(PyValue::Str).collect();
-        if let Some(block) = &model_block {
-            blockers.push(block.clone());
+        let mut blockers: Vec<R> = mism.iter().cloned().map(R::lossless).collect();
+        if let Some(block) = model_block {
+            blockers.push(block);
         }
         let blocked = !blockers.is_empty();
-        gate = object_of(vec![
-            ("branch", text("alpha")),
-            ("status", text(if blocked { "blocked" } else { "ok" })),
-            ("mismatches", PyValue::List(blockers)),
+        gate = R::object(vec![
+            ("branch", R::literal("alpha")),
+            ("status", R::literal(if blocked { "blocked" } else { "ok" })),
+            ("mismatches", R::list(blockers)),
             (
                 "note",
-                text(if blocked {
+                R::literal(if blocked {
                     "일관성 단언 실패 → blocked"
                 } else {
                     "single-node: interconnect 스캔 skip(실패 아님)"
@@ -1234,14 +1287,14 @@ fn core_gate<V: GateFact>(args: &GateArgs<V>) -> Res<GateEvaluation> {
             exit_code = 2;
         }
     } else if declared.is_text("multi") {
-        let mut struct_block: Vec<PyValue> = Vec::new();
+        let mut struct_block: Vec<R> = Vec::new();
         if !args.ic_present.truthy() {
-            struct_block.push(text("RoCE v2 미탐지"));
+            struct_block.push(R::literal("RoCE v2 미탐지"));
         }
         if !args.peer_given.truthy() {
-            struct_block.push(text("peer-ip 미지정(도달성 미검증)"));
+            struct_block.push(R::literal("peer-ip 미지정(도달성 미검증)"));
         } else if !args.peer_reachable.truthy() {
-            struct_block.push(PyValue::Str(
+            struct_block.push(R::lossless(
                 Text::new()
                     .lit("peer ")
                     .str(&args.peer_ip.display())
@@ -1249,35 +1302,39 @@ fn core_gate<V: GateFact>(args: &GateArgs<V>) -> Res<GateEvaluation> {
                     .done(),
             ));
         }
-        if let Some(block) = &model_block {
-            struct_block.push(block.clone());
+        if let Some(block) = model_block {
+            struct_block.push(block);
         }
         if args.bw_floor.invalid_number()? {
-            struct_block.push(text("대역폭 합격선이 finite non-negative number가 아님"));
+            struct_block.push(R::literal(
+                "대역폭 합격선이 finite non-negative number가 아님",
+            ));
         }
         if args.bandwidth.present() && args.bandwidth.invalid_number()? {
-            struct_block.push(text("대역폭 측정값이 finite non-negative number가 아님"));
+            struct_block.push(R::literal(
+                "대역폭 측정값이 finite non-negative number가 아님",
+            ));
         }
-        struct_block.extend(mism.iter().cloned().map(PyValue::Str));
+        struct_block.extend(mism.iter().cloned().map(R::lossless));
         if !struct_block.is_empty() {
-            gate = object_of(vec![
-                ("branch", text("gamma")),
-                ("status", text("blocked")),
-                ("reasons", PyValue::List(struct_block)),
+            gate = R::object(vec![
+                ("branch", R::literal("gamma")),
+                ("status", R::literal("blocked")),
+                ("reasons", R::list(struct_block)),
                 (
                     "note",
-                    text("멀티-ready manifest 미생성. 구조/일관성 확보 후 재실행."),
+                    R::literal("멀티-ready manifest 미생성. 구조/일관성 확보 후 재실행."),
                 ),
             ]);
             exit_code = 2;
         } else if !args.bandwidth.present() {
-            gate = object_of(vec![
-                ("branch", text("multi-ready-candidate")),
-                ("status", text("pending-perf")),
-                ("pending", PyValue::List(vec![text("bandwidth_gbps")])),
+            gate = R::object(vec![
+                ("branch", R::literal("multi-ready-candidate")),
+                ("status", R::literal("pending-perf")),
+                ("pending", R::list(vec![R::literal("bandwidth_gbps")])),
                 (
                     "note",
-                    PyValue::Str(gate_note_perf_pending(&args.per_port_floor, &args.bw_floor)),
+                    R::lossless(gate_note_perf_pending(&args.per_port_floor, &args.bw_floor)),
                 ),
             ]);
             exit_code = 2;
@@ -1288,9 +1345,9 @@ fn core_gate<V: GateFact>(args: &GateArgs<V>) -> Res<GateEvaluation> {
             let short =
                 args.bandwidth.less_than(&args.bw_floor)? || (per_port_present && per_port_less()?);
             if short {
-                let mut reasons: Vec<PyValue> = Vec::new();
+                let mut reasons: Vec<R> = Vec::new();
                 if args.bandwidth.less_than(&args.bw_floor)? {
-                    reasons.push(PyValue::Str(
+                    reasons.push(R::lossless(
                         Text::new()
                             .lit("합산 대역폭 ")
                             .str(&args.bandwidth.display())
@@ -1301,7 +1358,7 @@ fn core_gate<V: GateFact>(args: &GateArgs<V>) -> Res<GateEvaluation> {
                     ));
                 }
                 if per_port_present && per_port_less()? {
-                    reasons.push(PyValue::Str(
+                    reasons.push(R::lossless(
                         Text::new()
                             .lit("포트당 대역폭 ")
                             .str(&args.per_port_gbps.display())
@@ -1316,11 +1373,11 @@ fn core_gate<V: GateFact>(args: &GateArgs<V>) -> Res<GateEvaluation> {
                     .str(&args.bw_floor.display())
                     .lit("은 200Gbps 플랫폼 파생 기본값 — 저속-그러나-정상 링크(예 100GbE)면 불가가 아니라 `--bw-floor <합산 line-rate×0.9>` 재설정 대상(HITL·시도-우선, SKILL §1.4).")
                     .done();
-                gate = object_of(vec![
-                    ("branch", text("gamma")),
-                    ("status", text("blocked")),
-                    ("reasons", PyValue::List(reasons)),
-                    ("note", PyValue::Str(note)),
+                gate = R::object(vec![
+                    ("branch", R::literal("gamma")),
+                    ("status", R::literal("blocked")),
+                    ("reasons", R::list(reasons)),
+                    ("note", R::lossless(note)),
                 ]);
                 exit_code = 2;
             } else {
@@ -1331,21 +1388,21 @@ fn core_gate<V: GateFact>(args: &GateArgs<V>) -> Res<GateEvaluation> {
                     .str(&args.bw_floor.display())
                     .lit("Gb/s). 멀티-ready.")
                     .done();
-                gate = object_of(vec![
-                    ("branch", text("multi-ready")),
-                    ("status", text("ok")),
-                    ("bandwidth_gbps", args.bandwidth.report()),
-                    ("note", PyValue::Str(note)),
+                gate = R::object(vec![
+                    ("branch", R::literal("multi-ready")),
+                    ("status", R::literal("ok")),
+                    ("bandwidth_gbps", report(&args.bandwidth)),
+                    ("note", R::lossless(note)),
                 ]);
             }
         }
     } else {
-        gate = object_of(vec![
-            ("branch", text("auto")),
-            ("status", text("report-only")),
+        gate = R::object(vec![
+            ("branch", R::literal("auto")),
+            ("status", R::literal("report-only")),
             (
                 "note",
-                text("토폴로지 미선언 — single/multi 명시 시 게이트 판정. 스캔 사실만 보고."),
+                R::literal("토폴로지 미선언 — single/multi 명시 시 게이트 판정. 스캔 사실만 보고."),
             ),
         ]);
     }

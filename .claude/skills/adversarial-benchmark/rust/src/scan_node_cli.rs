@@ -25,7 +25,7 @@ use crate::terminal;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::Value;
-use role_contract::scan_node::{self as scan, Failure, ObservedGate, Res};
+use role_contract::scan_node::{self as scan, Failure, GateReportValue, ObservedGate, Res};
 use role_contract::scan_node_files::{self as files, Files};
 use role_contract::scan_node_manifest::{self as manifest, Clock, ManifestScan, ScannedNode};
 use role_contract::scan_node_probe::{self as probe, Host};
@@ -370,6 +370,30 @@ fn report(entries: impl IntoIterator<Item = (&'static str, ScanReport)>) -> Scan
         out.set_record(key, value);
     }
     out
+}
+
+impl GateReportValue for ScanReport {
+    type Object = Self;
+    const NULL: Self = ScanReport::NULL;
+
+    fn flag(value: bool) -> Self {
+        Self::Native(value.into())
+    }
+    fn literal(value: &str) -> Self {
+        Self::Native(value.into())
+    }
+    fn lossless(value: PyStr) -> Self {
+        Self::from_text(value)
+    }
+    fn number(value: f64) -> Self {
+        Self::from_float(value)
+    }
+    fn list(values: Vec<Self>) -> Self {
+        Self::array(values)
+    }
+    fn object(entries: Vec<(&'static str, Self)>) -> Self::Object {
+        report(entries)
+    }
 }
 
 fn report_text(value: Option<&PyStr>) -> ScanReport {
@@ -892,14 +916,10 @@ fn scan_flow(
     };
     let scan::GateEvaluation {
         assertion,
-        gate,
+        mut gate,
         mut exit_code,
-    } = scan::evaluate_observed_gate(&gate_args)?;
-    result.set_record(
-        "consistency_assertion",
-        ScanReport::from_wire(PyValue::Dict(assertion)),
-    );
-    let mut gate = ScanReport::from_wire(PyValue::Dict(gate));
+    } = scan::evaluate_observed_gate_report::<ScanReport>(&gate_args)?;
+    result.set_record("consistency_assertion", assertion);
 
     // ── sub-host homogeneity ──
     let mut verified_peer = None;
