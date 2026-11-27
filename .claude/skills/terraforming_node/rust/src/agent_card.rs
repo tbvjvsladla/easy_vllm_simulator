@@ -10,8 +10,8 @@ use crate::py;
 use agent_runtime_support::pydyn::dict_key;
 use agent_runtime_support::pyjson;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{DictKey, PyDict, PyValue};
-use agent_runtime_support::serde_json::{self, Value};
+use agent_runtime_support::pyvalue::{DictKey, PyValue};
+use agent_runtime_support::serde_json::{self, json, Value};
 use std::borrow::Cow;
 
 pub const EXIT_OK: i32 = 0;
@@ -655,31 +655,48 @@ pub(crate) fn require_skills(card: JsonRef<'_>) -> Result<Vec<String>, Raised> {
         .collect())
 }
 
-pub fn fixture_card() -> PyValue {
-    let text = format!(
-        r#"{{"name": "fixture", "description": "fixture", "version": "2.0.0",
- "supportedInterfaces": [{{"url": "ssh://sub", "protocolBinding": "urn:test:ssh", "protocolVersion": "1.0"}}],
- "capabilities": {{"streaming": false, "extensions": [{{"uri": "{NODE_ROLE_EXT_URI}", "required": true,
-   "params": {{"topology": "single", "sub_mode": "a2a-agent", "sub_mode_source": "derived-from-topology", "rank": null,
-     "rank_source": "not-applicable:single", "identity_authority": "ssh-public-key", "delivery_plane": "dormant",
-     "tool_plane": [], "tool_plane_source": "fixture"}}}}]}},
- "defaultInputModes": ["text/plain"], "defaultOutputModes": ["application/json"],
- "skills": [{}]}}"#,
-        EXPECTED_SKILL_IDS
-            .iter()
-            .map(|k| format!(r#"{{"id": "{k}", "name": "{k}", "description": "{k}", "tags": ["{k}"], "inputModes": ["text/plain"], "outputModes": ["application/json"]}}"#))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    pyjson::loads(&text).expect("fixture card is JSON")
-}
-
-fn with<F: FnOnce(&mut PyDict)>(card: &PyValue, f: F) -> PyValue {
-    let PyValue::Dict(mut d) = card.clone() else {
-        unreachable!()
-    };
-    f(&mut d);
-    PyValue::Dict(d)
+fn fixture_card() -> Value {
+    let skills = EXPECTED_SKILL_IDS.map(|id| {
+        json!({
+            "id": id,
+            "name": id,
+            "description": id,
+            "tags": [id],
+            "inputModes": ["text/plain"],
+            "outputModes": ["application/json"],
+        })
+    });
+    json!({
+        "name": "fixture",
+        "description": "fixture",
+        "version": "2.0.0",
+        "supportedInterfaces": [{
+            "url": "ssh://sub",
+            "protocolBinding": "urn:test:ssh",
+            "protocolVersion": "1.0",
+        }],
+        "capabilities": {
+            "streaming": false,
+            "extensions": [{
+                "uri": NODE_ROLE_EXT_URI,
+                "required": true,
+                "params": {
+                    "topology": "single",
+                    "sub_mode": "a2a-agent",
+                    "sub_mode_source": "derived-from-topology",
+                    "rank": null,
+                    "rank_source": "not-applicable:single",
+                    "identity_authority": "ssh-public-key",
+                    "delivery_plane": "dormant",
+                    "tool_plane": [],
+                    "tool_plane_source": "fixture",
+                },
+            }],
+        },
+        "defaultInputModes": ["text/plain"],
+        "defaultOutputModes": ["application/json"],
+        "skills": skills,
+    })
 }
 
 fn self_test() -> i32 {
@@ -688,54 +705,43 @@ fn self_test() -> i32 {
         println!("  [{}] {}", if cond { "PASS" } else { "FAIL" }, name);
         ok &= cond;
     };
-    let vc = |c: &PyValue| {
-        validate_card(JsonRef::Native(&Value::try_from(c).unwrap())).unwrap_or_default()
-    };
-    let any = |c: &PyValue, needle: &str| vc(c).iter().any(|m| m.contains(needle));
+    let vc = |c: &Value| validate_card(JsonRef::Native(c)).unwrap_or_default();
+    let any = |c: &Value, needle: &str| vc(c).iter().any(|m| m.contains(needle));
     let card = fixture_card();
     check(
         "metadata card contract",
-        vc(&card).is_empty()
-            && require_skills(JsonRef::Native(&Value::try_from(&card).unwrap()))
-                .is_ok_and(|r| r.is_empty()),
+        vc(&card).is_empty() && require_skills(JsonRef::Native(&card)).is_ok_and(|r| r.is_empty()),
     );
-    let bad = with(&card, |d| {
-        d.set(
-            "node_identity",
-            pyjson::loads(r#"{"role": "sub"}"#).unwrap(),
-        )
-    });
+    let mut bad = card.clone();
+    bad["node_identity"] = json!({"role": "sub"});
     check(
         "unknown top-level identity field rejected",
         any(&bad, "표준 밖 최상위"),
     );
-    let bad =
-        pyjson::loads(&py::dumps_unicode(&card).replace("urn:test:ssh", "ssh-claude-p")).unwrap();
+    let mut bad = card.clone();
+    bad["supportedInterfaces"][0]["protocolBinding"] = json!("ssh-claude-p");
     check("non-URI custom binding rejected", any(&bad, "URI"));
-    let bad =
-        pyjson::loads(&py::dumps_unicode(&card).replace(r#""tool_plane": [], "#, "")).unwrap();
+    let mut bad = card.clone();
+    bad["capabilities"]["extensions"][0]["params"]
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("tool_plane");
     check("missing role capability rejected", any(&bad, "params 누락"));
-    let bad = with(&card, |d| d.set("version", PyValue::Float(1.5)));
+    let mut bad = card.clone();
+    bad["version"] = json!(1.5);
     check("float rejected", any(&bad, "float"));
-    let bad = with(&card, |d| {
-        if let Some(PyValue::List(l)) = d.get_mut("skills") {
-            l.truncate(4);
-        }
-    });
+    let mut bad = card.clone();
+    bad["skills"].as_array_mut().unwrap().truncate(4);
     check(
         "missing skills reported",
-        require_skills(JsonRef::Native(&Value::try_from(&bad).unwrap())).unwrap_or_default()
+        require_skills(JsonRef::Native(&bad)).unwrap_or_default()
             == vec![
                 "skill 누락: bench".to_string(),
                 "skill 누락: publish".to_string(),
             ],
     );
-    let bad = with(&card, |d| {
-        d.set(
-            "signatures",
-            pyjson::loads(r#"[{"protected": "x", "signature": "y"}]"#).unwrap(),
-        )
-    });
+    let mut bad = card.clone();
+    bad["signatures"] = json!([{"protected": "x", "signature": "y"}]);
     check("credential field rejected", any(&bad, "표준 밖 최상위"));
     println!("self-test: {}", if ok { "PASS" } else { "FAIL" });
     if ok {
