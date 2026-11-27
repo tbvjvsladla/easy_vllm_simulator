@@ -1032,6 +1032,8 @@ fn cmd_regen_with(a: &A, mem_reader: fn() -> Option<i64>) -> R<i32> {
 }
 
 fn self_test() -> i32 {
+    use agent_runtime_support::serde_json;
+
     let mut checks: Vec<(String, bool)> = vec![];
     let mut c = |n: &str, b: bool| checks.push((n.to_string(), b));
     let td = bb::TempDir::new();
@@ -1067,12 +1069,14 @@ fn self_test() -> i32 {
     let _ = std::fs::write(bb::join(&nd, "events/2026-07.jsonl"), evs);
     let _ = std::fs::write(bb::join(&nd, "events/watchdog.jsonl"), evs);
 
-    let g = |env: &PyValue, path: &[&str]| -> PyValue {
-        let mut v = env.clone();
-        for k in path {
-            v = py::get(&v, k).cloned().unwrap_or(PyValue::None);
-        }
-        v
+    fn field<'a>(env: &'a OpenJson, path: &[&str]) -> Option<JsonRef<'a>> {
+        path.iter()
+            .try_fold(env.as_ref(), |value, key| value.get(key))
+    }
+    let equals = |env: &OpenJson, path: &[&str], expected: Value| match field(env, path) {
+        Some(JsonRef::Native(value)) => value == &expected,
+        Some(JsonRef::Historical(value)) => value == &PyValue::from(expected),
+        None => false,
     };
     let env = build_envelope(
         "node-x",
@@ -1082,65 +1086,84 @@ fn self_test() -> i32 {
         Some(124610),
         "explicit:self-test",
     )
-    .unwrap()
-    .into_legacy();
-    let f = PyValue::Float;
-    c("state=measured", g(&env, &["state"]) == py::s("measured"));
+    .unwrap();
+    c(
+        "state=measured",
+        equals(&env, &["state"], json!("measured")),
+    );
     c(
         "실측 하강률 max 보존(23313.5)",
-        g(&env, &["descent_rate_mib_s", "max"]) == f(23313.5),
+        equals(&env, &["descent_rate_mib_s", "max"], json!(23313.5)),
     );
     c(
         "rollup 대체분의 max 도 합쳐진다(최대의 최대)",
-        g(&env, &["mem_avail_mib", "max"]) == f(111111.0),
+        equals(&env, &["mem_avail_mib", "max"], json!(111111.0)),
     );
     c(
         "rollup 대체분의 min 도 합쳐진다",
-        g(&env, &["mem_avail_mib", "min"]) == f(5000.0),
+        equals(&env, &["mem_avail_mib", "min"], json!(5000.0)),
     );
     c(
         "rollup 섞이면 percentiles_exact=False",
-        g(&env, &["provenance", "percentiles_exact"]) == PyValue::Bool(false),
+        equals(&env, &["provenance", "percentiles_exact"], json!(false)),
     );
     c(
         "음수 rate(상승)는 하강 표본에서 제외",
-        g(&env, &["descent_rate_mib_s", "falling_samples"]) == PyValue::int(3),
+        equals(&env, &["descent_rate_mib_s", "falling_samples"], json!(3)),
     );
     c(
         "kill 지연 실측 3초·중복 제거로 n=1",
-        g(&env, &["kill", "latency_s", "max"]) == f(3.0)
-            && g(&env, &["kill", "latency_s", "n"]) == PyValue::int(1),
+        equals(&env, &["kill", "latency_s", "max"], json!(3.0))
+            && equals(&env, &["kill", "latency_s", "n"], json!(1)),
     );
-    let starts = |v: PyValue, p: &str| matches!(v, PyValue::Str(s) if py::text(&s).starts_with(p));
+    let starts = |value: Option<JsonRef<'_>>, prefix: &str| {
+        value
+            .and_then(JsonRef::text)
+            .is_some_and(|text| text.starts_with(prefix))
+    };
     c(
         "kill_latency_s 출처가 measured 로 표기",
         starts(
-            g(&env, &["eta_params_source", "kill_latency_s"]),
+            field(&env, &["eta_params_source", "kill_latency_s"]),
             "measured:",
         ),
     );
     c(
         "기본값 통과분은 default 로 표기",
-        starts(g(&env, &["eta_params_source", "agent_act_s"]), "default:"),
+        starts(
+            field(&env, &["eta_params_source", "agent_act_s"]),
+            "default:",
+        ),
     );
     c(
         "상시 공란 컬럼이 absent_fields 로 잡힌다",
-        matches!(g(&env, &["provenance", "absent_fields"]), PyValue::List(l) if l.contains(&py::s("gpu_mem"))),
+        field(&env, &["provenance", "absent_fields"])
+            .and_then(JsonRef::items)
+            .is_some_and(|fields| {
+                fields
+                    .into_iter()
+                    .any(|value| value.text().as_deref() == Some("gpu_mem"))
+            }),
     );
     c(
         "파생 runway 가 측정 kill 지연을 반영",
-        g(&env, &["derived", "runway_s"]) == f(7.0),
+        equals(&env, &["derived", "runway_s"], json!(7.0)),
     );
     c(
         "무조건-트립 경계가 mem_total 에서 파생",
-        g(&env, &["derived", "unconditional_trip_rate_mib_s"]) == f(17801.4),
+        equals(
+            &env,
+            &["derived", "unconditional_trip_rate_mib_s"],
+            json!(17801.4),
+        ),
     );
     c(
         "관측 최대가 경계를 넘으면 표시",
-        g(
+        equals(
             &env,
             &["derived", "observed_max_rate_exceeds_unconditional"],
-        ) == PyValue::Bool(true),
+            json!(true),
+        ),
     );
     let env2 = build_envelope(
         "node-x",
@@ -1150,26 +1173,33 @@ fn self_test() -> i32 {
         Some(62305),
         "explicit:self-test",
     )
-    .unwrap()
-    .into_legacy();
+    .unwrap();
     c(
         "경계가 mem_total 변경을 따라간다",
-        g(&env2, &["derived", "unconditional_trip_rate_mib_s"]) == f(8900.7),
+        equals(
+            &env2,
+            &["derived", "unconditional_trip_rate_mib_s"],
+            json!(8900.7),
+        ),
     );
     c(
         "이중규칙 정수 상한이 envelope 에 실린다(124610/7=17801)",
-        g(&env, &["derived", "max_rate_mib_s"]) == PyValue::int(17801),
+        equals(&env, &["derived", "max_rate_mib_s"], json!(17801)),
     );
     c(
         "정수 상한도 mem_total 을 따라간다",
-        g(&env2, &["derived", "max_rate_mib_s"]) == PyValue::int(8900),
+        equals(&env2, &["derived", "max_rate_mib_s"], json!(8900)),
     );
     c(
         "절대 밴드가 정본(blackbox_eta.DEFAULTS)에서 온다",
-        g(&env, &["derived", "abs_band_mib"]) == PyValue::int(eta::default_int("abs_band_mib")),
+        equals(
+            &env,
+            &["derived", "abs_band_mib"],
+            json!(eta::default_int("abs_band_mib")),
+        ),
     );
-    let ck = |v: &PyValue| check_keys(JsonRef::Historical(v)).unwrap_or((false, vec![], vec![]));
-    let (ok, errs, _) = ck(&env);
+    let ck = |view| check_keys(view).unwrap_or((false, vec![], vec![]));
+    let (ok, errs, _) = ck(env.as_ref());
     c("생성 산출물은 키 정합 통과", ok && errs.is_empty());
     let legacy = py::dict(vec![
         (
@@ -1178,13 +1208,13 @@ fn self_test() -> i32 {
                 ("agent_act_s", PyValue::int(300)),
                 ("agent_notify_s", PyValue::int(900)),
                 ("daemon_kill_s", PyValue::int(6)),
-                ("eta_floor_s", f(6.0)),
+                ("eta_floor_s", PyValue::Float(6.0)),
                 ("provenance", py::s("초기 임의값")),
             ]),
         ),
         ("eta_params_source", PyValue::Dict(PyDict::new())),
     ]);
-    let (ok2, errs2, mut unk2) = ck(&legacy);
+    let (ok2, errs2, mut unk2) = ck(JsonRef::Historical(&legacy));
     unk2.sort();
     c(
         "★ seed envelope 의 미지 키 2건 검출(daemon_kill_s·eta_floor_s)",
@@ -1198,27 +1228,20 @@ fn self_test() -> i32 {
         "출처 누락도 잡힌다",
         errs2.iter().any(|e| e.contains("출처")),
     );
-    let (ok3, errs3, _) = ck(&py::dict(vec![
-        (
-            "eta_params",
-            py::dict(vec![("kill_latency_s", py::s("4.0"))]),
-        ),
-        (
-            "eta_params_source",
-            py::dict(vec![("kill_latency_s", py::s("x"))]),
-        ),
-    ]));
+    let invalid = json!({
+        "eta_params": {"kill_latency_s": "4.0"},
+        "eta_params_source": {"kill_latency_s": "x"},
+    });
+    let (ok3, errs3, _) = ck(JsonRef::Native(&invalid));
     c(
         "문자열 값 거부",
         !ok3 && errs3.iter().any(|e| e.contains("수치")),
     );
-    let (ok4, _, _) = ck(&py::dict(vec![
-        ("eta_params", py::dict(vec![("kill_latency_s", f(4.0))])),
-        (
-            "eta_params_source",
-            py::dict(vec![("kill_latency_s", py::s("measured:x"))]),
-        ),
-    ]));
+    let minimal = json!({
+        "eta_params": {"kill_latency_s": 4.0},
+        "eta_params_source": {"kill_latency_s": "measured:x"},
+    });
+    let (ok4, _, _) = ck(JsonRef::Native(&minimal));
     c("정상 최소 envelope 통과", ok4);
     c(
         "age 계산(0.5일)",
@@ -1272,8 +1295,11 @@ fn self_test() -> i32 {
         ".tmp 잔재 없음",
         std::fs::metadata(bb::join(&nd, "envelope.json.tmp")).is_err(),
     );
-    let wrote = bb::load_open_json(&bb::join(&nd, "envelope.json")).unwrap_or(PyValue::None);
-    c("기록본이 키 정합 통과", ck(&wrote).0);
+    let wrote = std::fs::read(bb::join(&nd, "envelope.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .unwrap_or(Value::Null);
+    c("기록본이 키 정합 통과", ck(JsonRef::Native(&wrote)).0);
     let evs = load_events(&nd).unwrap_or_default();
     c(
         "재생성 이벤트 기록",

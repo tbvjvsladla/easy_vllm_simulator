@@ -1149,6 +1149,8 @@ pub fn cmd_slice(a: &A) -> R<i32> {
 }
 
 fn self_test() -> i32 {
+    use agent_runtime_support::serde_json;
+
     let mut ok: Vec<(String, bool)> = vec![];
     let mut c = |n: &str, b: bool| ok.push((n.to_string(), b));
     c(
@@ -1191,12 +1193,18 @@ fn self_test() -> i32 {
             Err(Fail::Raise(e)) => panic!("self-test raised {}", e.0),
         }
     };
+    let read_sidecar = |path: &str| {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .unwrap_or(Value::Null)
+    };
     let _ = quiet(cmd_start(&base));
     let p = session_path(&node, Some("s1")).unwrap_or_default();
-    let doc = bb::load_open_json(&p).unwrap_or(PyValue::None);
+    let doc = read_sidecar(&p);
     c(
         "start 사이드카 생성",
-        bb::is_file(&p) && matches!(py::get(&doc, "stopped_utc"), Some(PyValue::None)),
+        bb::is_file(&p) && doc.get("stopped_utc").is_some_and(Value::is_null),
     );
     c(
         "start 이벤트 append",
@@ -1211,14 +1219,14 @@ fn self_test() -> i32 {
         ..Default::default()
     };
     let _ = quiet(cmd_stop(&stop));
-    let doc = bb::load_open_json(&p).unwrap_or(PyValue::None);
+    let doc = read_sidecar(&p);
     c(
         "stop duration 600s",
-        py::get(&doc, "duration_s") == Some(&PyValue::int(600)),
+        doc.get("duration_s").and_then(Value::as_i64) == Some(600),
     );
     c(
         "stop verdict 기록",
-        py::get_str(&doc, "verdict").as_deref() == Some("PASS"),
+        doc.get("verdict").and_then(Value::as_str) == Some("PASS"),
     );
     let bud = |f: &dyn Fn(&mut A)| -> A {
         let mut x = A {
@@ -1468,11 +1476,10 @@ fn self_test() -> i32 {
         ..base.clone()
     };
     let _ = quiet(cmd_start(&a2));
-    let doc2 = bb::load_open_json(&session_path(&node, Some("s2")).unwrap_or_default())
-        .unwrap_or(PyValue::None);
+    let doc2 = read_sidecar(&session_path(&node, Some("s2")).unwrap_or_default());
     c(
         "미종료 세션은 stopped_utc=None",
-        matches!(py::get(&doc2, "stopped_utc"), Some(PyValue::None)),
+        doc2.get("stopped_utc").is_some_and(Value::is_null),
     );
     let r = quiet(cmd_start(&a2));
     c("중복 start 거부", !r);

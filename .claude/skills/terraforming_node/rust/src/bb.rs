@@ -621,12 +621,6 @@ pub(crate) fn read_json_text(path: &str) -> Result<String, Raised> {
     Ok(text)
 }
 
-/// Compatibility for callers which still require the original value API.
-pub fn load_open_json(path: &str) -> Result<PyValue, Raised> {
-    pyjson::loads(&read_json_text(path)?)
-        .map_err(|e| Raised::new("json.decoder.JSONDecodeError", &e.to_string()))
-}
-
 /// Text mode read with universal newlines (`open(path, encoding="utf-8").read()`): `\r\n` and `\r` become `\n`.
 pub fn read_text(path: &str) -> Result<String, Raised> {
     let bytes = std::fs::read(path).map_err(|e| Raised::os(&e, path))?;
