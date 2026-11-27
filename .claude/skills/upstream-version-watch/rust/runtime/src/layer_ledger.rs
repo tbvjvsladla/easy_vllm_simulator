@@ -82,10 +82,6 @@ fn s(t: &str) -> PyValue {
     PyValue::str(t)
 }
 
-fn n(i: usize) -> PyValue {
-    PyValue::int(i as i64)
-}
-
 fn obj(items: Vec<(&str, PyValue)>) -> PyValue {
     let mut d = PyDict::new();
     for (k, v) in items {
@@ -1159,27 +1155,25 @@ fn validate_classification_row(row: Field<'_>, problems: &mut Vec<String>) {
 }
 
 fn append(repo: &Path, entry: ShellJson) -> Result<PyValue, Exc> {
-    use open_records::{entry_id, output_value, same};
+    append_report(repo, entry).map(ShellJson::into_historical)
+}
+
+fn append_report(repo: &Path, entry: ShellJson) -> Result<ShellJson, Exc> {
+    use open_records::{entry_id, same};
 
     let problems = validate_entry(entry.root());
     if !problems.is_empty() {
-        return Ok(obj(vec![
-            ("status", s("rejected")),
-            ("problems", str_list(&problems)),
-        ]));
+        return Ok(ShellJson::Native(
+            json!({"status": "rejected", "problems": problems}),
+        ));
     }
     let doc = match open_records::load(repo) {
         Ok(doc) => doc,
         Err(error) => {
-            return Ok(obj(vec![
-                ("status", s("rejected")),
-                (
-                    "problems",
-                    str_list(&[format!(
-                        "기존 원장을 읽을 수 없어 쓰지 않는다(덮어쓰기 방지): {error}"
-                    )]),
-                ),
-            ]))
+            return Ok(ShellJson::Native(json!({
+                "status": "rejected",
+                "problems": [format!("기존 원장을 읽을 수 없어 쓰지 않는다(덮어쓰기 방지): {error}")],
+            })));
         }
     };
     let mut entries = open_records::rows(&doc);
@@ -1189,43 +1183,38 @@ fn append(repo: &Path, entry: ShellJson) -> Result<PyValue, Exc> {
             continue;
         }
         if same(Some(prior.root()), Some(entry.root())) {
-            return Ok(obj(vec![
-                ("status", s("already-recorded")),
-                ("entry_id", output_value(id)),
-                ("total", n(entries.len())),
-                ("path", s(LEDGER_REL)),
-            ]));
+            return Ok(report_with(
+                json!({"status": "already-recorded", "entry_id": null, "total": entries.len(), "path": LEDGER_REL}),
+                [("entry_id", history_id(id))],
+            ));
         }
         let id_text = id.map_or_else(|| "None".to_owned(), open_records::display);
-        return Ok(obj(vec![
-            ("status", s("rejected")),
-            ("problems", str_list(&[format!(
+        return Ok(ShellJson::Native(json!({
+            "status": "rejected",
+            "problems": [format!(
                 "entry_id 중복이고 내용이 다르다: {id_text} -- 원장은 append-only 다(재실행이면 같은 바이트여야 한다)"
-            )])),
-        ]));
+            )],
+        })));
     }
-    let id = output_value(id);
+    let id = history_id(id);
     entries.push(entry);
     let total = entries.len();
     open_records::save(repo, doc, entries)?;
-    Ok(obj(vec![
-        ("status", s("appended")),
-        ("entry_id", id),
-        ("total", n(total)),
-        ("path", s(LEDGER_REL)),
-    ]))
+    // Keep the ID's slot when report_with switches to historical JSON.
+    Ok(report_with(
+        json!({"status": "appended", "entry_id": null, "total": total, "path": LEDGER_REL}),
+        [("entry_id", id)],
+    ))
 }
 
-fn merge(repo: &Path, from_ref: &str) -> Result<PyValue, Exc> {
-    use open_records::{entry_id, output_value, same};
+fn merge(repo: &Path, from_ref: &str) -> Result<ShellJson, Exc> {
+    use open_records::{entry_id, same};
 
     let out = git(repo, &["show", &format!("{from_ref}:{LEDGER_REL}")]);
     if out.code != 0 {
-        return Ok(obj(vec![
-            ("status", s("absent")),
-            ("detail", s(&format!("{from_ref} 에 원장이 없다"))),
-            ("added", n(0)),
-        ]));
+        return Ok(ShellJson::Native(json!({
+            "status": "absent", "detail": format!("{from_ref} 에 원장이 없다"), "added": 0,
+        })));
     }
     let other = ShellJson::text(&out.text())
         .map_err(|error| format!("JSON 파싱 실패: {error}"))
@@ -1233,24 +1222,17 @@ fn merge(repo: &Path, from_ref: &str) -> Result<PyValue, Exc> {
     let other = match other {
         Ok(doc) => doc,
         Err(why) => {
-            return Ok(obj(vec![
-                ("status", s("unreadable")),
-                ("detail", s(&why)),
-                ("added", n(0)),
-            ]))
+            return Ok(ShellJson::Native(
+                json!({"status": "unreadable", "detail": why, "added": 0}),
+            ));
         }
     };
     let doc = match open_records::load(repo) {
         Ok(doc) => doc,
         Err(error) => {
-            return Ok(obj(vec![
-                ("status", s("unreadable")),
-                (
-                    "detail",
-                    s(&format!("기존 원장을 읽을 수 없어 쓰지 않는다: {error}")),
-                ),
-                ("added", n(0)),
-            ]))
+            return Ok(ShellJson::Native(json!({
+                "status": "unreadable", "detail": format!("기존 원장을 읽을 수 없어 쓰지 않는다: {error}"), "added": 0,
+            })));
         }
     };
     let mut entries = open_records::rows(&doc);
@@ -1260,10 +1242,7 @@ fn merge(repo: &Path, from_ref: &str) -> Result<PyValue, Exc> {
             .iter()
             .any(|prior| same(entry_id(prior), entry_id(row)))
     });
-    let ids: Vec<_> = added
-        .iter()
-        .map(|row| output_value(entry_id(row)))
-        .collect();
+    let ids: Vec<_> = added.iter().map(|row| history_id(entry_id(row))).collect();
     let count = ids.len();
     let total = entries.len() + count;
     if count > 0 {
@@ -1271,12 +1250,10 @@ fn merge(repo: &Path, from_ref: &str) -> Result<PyValue, Exc> {
         entries.sort_by_key(open_records::ordered_key);
         open_records::save(repo, doc, entries)?;
     }
-    Ok(obj(vec![
-        ("status", s("merged")),
-        ("added", n(count)),
-        ("added_ids", PyValue::List(ids)),
-        ("total", n(total)),
-    ]))
+    Ok(report_with(
+        json!({"status": "merged", "added": count, "added_ids": null, "total": total}),
+        [("added_ids", report_array(ids))],
+    ))
 }
 
 // ---------------------------------------------------------------- closing_sequence.sh replacements
@@ -1719,17 +1696,14 @@ pub fn run(args: &[String]) -> i32 {
         "validate" => {
             let entry = open_records::read_entry(&get("--entry-file").unwrap())?;
             let problems = validate_entry(entry.root());
-            Ok(ShellJson::Historical(obj(vec![
-                (
-                    "status",
-                    s(if problems.is_empty() {
-                        "valid"
-                    } else {
-                        "rejected"
-                    }),
-                ),
-                ("problems", str_list(&problems)),
-            ])))
+            let status = if problems.is_empty() {
+                "valid"
+            } else {
+                "rejected"
+            };
+            Ok(ShellJson::Native(
+                json!({"status": status, "problems": problems}),
+            ))
         }
         "common-layer" => common_layer(&resolve(&repo_arg)),
         "sync-point" => {
@@ -1753,11 +1727,9 @@ pub fn run(args: &[String]) -> i32 {
         }
         "append" => {
             let entry = open_records::read_entry(&get("--entry-file").unwrap())?;
-            append(&resolve(&repo_arg), entry).map(ShellJson::Historical)
+            append_report(&resolve(&repo_arg), entry)
         }
-        "merge" => {
-            merge(&resolve(&repo_arg), &get("--from-ref").unwrap()).map(ShellJson::Historical)
-        }
+        "merge" => merge(&resolve(&repo_arg), &get("--from-ref").unwrap()),
         _ => {
             let b = get("--branch").unwrap();
             let other = get("--counterpart").unwrap_or_default();
