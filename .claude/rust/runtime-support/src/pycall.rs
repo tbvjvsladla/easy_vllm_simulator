@@ -39,9 +39,10 @@ pub struct Signature {
 
 #[derive(Clone, Copy)]
 enum Source {
-    Positional(usize),
+    Positional,
     Keyword,
     Missing,
+    Default(usize),
 }
 
 /// The arguments of one call as the body sees them.
@@ -50,7 +51,7 @@ pub struct Bound<'a> {
     args: &'a [PyValue],
     kwargs: &'a PyDict,
     sources: Vec<Source>,
-    defaults: Vec<Option<PyValue>>,
+    defaults: Vec<PyValue>,
 }
 
 impl std::ops::Index<usize> for Bound<'_> {
@@ -59,14 +60,13 @@ impl std::ops::Index<usize> for Bound<'_> {
     /// Parameter `index`: the value the caller supplied, or the default made for the call.
     fn index(&self, index: usize) -> &PyValue {
         match self.sources[index] {
-            Source::Positional(at) => &self.args[at],
+            Source::Positional => &self.args[index],
             Source::Keyword => self
                 .kwargs
                 .get(self.signature.params[index].name)
                 .expect("a keyword source names a present key"),
-            Source::Missing => self.defaults[index]
-                .as_ref()
-                .expect("binding made every default"),
+            Source::Default(at) => &self.defaults[at],
+            Source::Missing => unreachable!("binding made every default"),
         }
     }
 }
@@ -75,7 +75,7 @@ impl Bound<'_> {
     /// Whether the caller supplied parameter `index` (as a positional or as a keyword) rather than the default being used: a
     /// function whose default depends on something only the call knows tells "left out" from an explicit `None` with this.
     pub fn is_supplied(&self, index: usize) -> bool {
-        !matches!(self.sources[index], Source::Missing)
+        matches!(self.sources[index], Source::Positional | Source::Keyword)
     }
 
     /// The keywords no parameter took (`**rest`), in the order the caller gave them.
@@ -110,11 +110,9 @@ impl Signature {
     ) -> Result<Bound<'a>, Failure> {
         let name = self.name;
         let total = self.params.len();
-        let mut sources: Vec<Source> = vec![Source::Missing; total];
-        let mut supplied: Vec<bool> = vec![false; total];
-        for index in 0..total.min(args.len()) {
-            sources[index] = Source::Positional(index);
-            supplied[index] = true;
+        let mut sources = vec![Source::Missing; total];
+        for source in sources.iter_mut().take(args.len()) {
+            *source = Source::Positional;
         }
         for (key, _) in kwargs.iter() {
             match self.params.iter().position(|p| key.equals(p.name)) {
@@ -128,7 +126,7 @@ impl Signature {
                     message.push_str("'");
                     return Err(Failure::with_message("TypeError", message));
                 }
-                Some(position) if supplied[position] => {
+                Some(position) if !matches!(sources[position], Source::Missing) => {
                     let key_text = key.to_utf8().unwrap_or_default();
                     return Err(Failure::new(
                         "TypeError",
@@ -137,7 +135,6 @@ impl Signature {
                 }
                 Some(position) => {
                     sources[position] = Source::Keyword;
-                    supplied[position] = true;
                 }
             }
         }
@@ -158,13 +155,15 @@ impl Signature {
                 &format!("{name}() takes {takes} but {given} {verb} given"),
             ));
         }
-        let missing: Vec<&str> = self
-            .params
-            .iter()
-            .zip(&supplied)
-            .filter(|(p, supplied)| !**supplied && p.default.is_none())
-            .map(|(p, _)| p.name)
-            .collect();
+        let mut missing = Vec::new();
+        let mut default_count = 0;
+        for (param, source) in self.params.iter().zip(&sources) {
+            match (source, param.default) {
+                (Source::Missing, None) => missing.push(param.name),
+                (Source::Missing, Some(_)) => default_count += 1,
+                _ => {}
+            }
+        }
         if !missing.is_empty() {
             let count = missing.len();
             return Err(Failure::new(
@@ -176,18 +175,18 @@ impl Signature {
                 ),
             ));
         }
-        let defaults = self
-            .params
-            .iter()
-            .zip(&supplied)
-            .map(|(p, supplied)| {
-                if *supplied {
-                    None
-                } else {
-                    p.default.map(|make| make())
+        let mut defaults = Vec::with_capacity(default_count);
+        if default_count != 0 {
+            for (param, source) in self.params.iter().zip(&mut sources) {
+                if matches!(source, Source::Missing) {
+                    let make = param
+                        .default
+                        .expect("missing required parameters were rejected");
+                    *source = Source::Default(defaults.len());
+                    defaults.push(make());
                 }
-            })
-            .collect();
+            }
+        }
         Ok(Bound {
             signature: self,
             args,
