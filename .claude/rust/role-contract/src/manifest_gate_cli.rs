@@ -21,9 +21,9 @@
 use crate::campaign::{join, os_error_text};
 use crate::load::{load_yaml_path, LoadFailure};
 use crate::manifest_gate::{
-    branch_topology_conflict, evaluate_manifest_value, manifest_or_empty, resolve_topology,
-    BranchProbe, GateFailure, OwnerFrame, Raised, EXIT_NO_MANIFEST, EXIT_TOPOLOGY_MISMATCH,
-    EXIT_USAGE, REDIRECT_TEMPLATE,
+    branch_topology_conflict, evaluate_manifest, manifest_or_empty, resolve_topology, BranchProbe,
+    GateFailure, OwnerFrame, Raised, EXIT_NO_MANIFEST, EXIT_TOPOLOGY_MISMATCH, EXIT_USAGE,
+    REDIRECT_TEMPLATE,
 };
 use crate::pyprofile::fs_decode;
 use crate::topology::{abspath, Frame};
@@ -717,12 +717,9 @@ fn find_failure(value: &PyValue, path: &mut Vec<Container>) -> Option<Found> {
 }
 
 /// Whether the first failure in the encoder's order is an integer KEY beyond the digit limit (the dumper does not refuse it).
-fn has_huge_int_key(res: &PyDict) -> bool {
+fn has_huge_int_key(res: &PyValue) -> bool {
     let mut path = Vec::new();
-    matches!(
-        find_failure(&PyValue::Dict(res.clone()), &mut path),
-        Some(Found::HugeIntKey)
-    )
+    matches!(find_failure(res, &mut path), Some(Found::HugeIntKey))
 }
 
 /// The generator line that creates a child inside `parent` (`chunks = _iterencode_*(value, _current_indent_level)`).
@@ -748,13 +745,13 @@ fn call_row(parent: Container, child: Child) -> &'static Std {
 /// circular check). A float in a LIST at the limit (line 317), a float dict KEY (line 364) and a float inside a set are not captured: the
 /// list form comes from the encoder source, the key form is not modelled (KNOWN LIMIT). An error/failure pair that does not agree is [`Unsupported`] (nothing is
 /// answered by guessing).
-fn dumps_failure(owner: &[u8], res: &PyDict, error: DumpError) -> Result<Answer, Unsupported> {
+fn dumps_failure(owner: &[u8], res: &PyValue, error: DumpError) -> Result<Answer, Unsupported> {
     let unsupported = |why: &str| Unsupported {
         boundary: "json_dumps_traceback",
         detail: format!("{error}: {why}"),
     };
     let mut path = Vec::new();
-    let found = find_failure(&PyValue::Dict(res.clone()), &mut path);
+    let found = find_failure(res, &mut path);
     // (containers whose `yield from chunks` frame is on the stack, the frames below them, class, message)
     let (entered, terminal, class, message) = match (error, found) {
         // found in the encoder's order and not seen by the dumper, so whatever error it reports later is not the first one
@@ -857,10 +854,7 @@ fn too_many_digits(decimal: &str) -> bool {
 }
 
 /// `%s` of one result value in the plain line.
-fn display(res: &PyDict, key: &str) -> Result<PyStr, Unsupported> {
-    let Some(value) = res.get(key) else {
-        return Ok(PyStr::new("None"));
-    };
+fn display(value: &PyValue, key: &str) -> Result<PyStr, Unsupported> {
     if matches!(value.peel(), PyValue::Int(number) if too_many_digits(&number.to_string())) {
         return Err(Unsupported {
             boundary: "int_str_digit_limit",
@@ -988,13 +982,12 @@ pub fn execute(
         &join(&join(&repo, b"output"), topology.as_bytes()),
         b"manifest.yaml",
     );
-    let manifest_text = fs_decode(&manifest);
     let is_file = std::fs::metadata(OsStr::from_bytes(&manifest))
         .map(|meta| meta.is_file())
         .unwrap_or(false);
     if !is_file {
         let mut message = PyStr::new("manifest 부재: ");
-        message.push_py(&manifest_text);
+        message.push_py(&fs_decode(&manifest));
         message.push_str(" (테라포밍 미완 — info-only)");
         return Ok(if request.json {
             Answer::printed(
@@ -1012,19 +1005,14 @@ pub fn execute(
         Err(failure) => return parse_failure(failure),
     };
 
-    let evaluation = match evaluate_manifest_value(&loaded, &Value::String(topology)) {
+    let evaluation = match evaluate_manifest(&loaded, &Value::String(topology)) {
         Ok(evaluation) => evaluation,
         Err(GateFailure::Raised(raised)) => return Ok(crash_of_gate(owner, &raised)),
         Err(GateFailure::Unsupported { boundary, detail }) => {
             return Err(Unsupported { boundary, detail })
         }
     };
-    let (flag, code) = (evaluation.flag(), evaluation.exit_code());
-    let mut res = evaluation.res;
-    res.set("manifest_path", PyValue::Str(manifest_text));
-    if !flag {
-        res.set("redirect", PyValue::str(REDIRECT_TEMPLATE));
-    }
+    let (flag, code) = (evaluation.flag(), evaluation.exit_code);
     // `return res["exit_code"] if args.require_flag else (EXIT_OK if res["flag"] else res["exit_code"])`
     let status = if request.require_flag {
         code
@@ -1034,7 +1022,13 @@ pub fn execute(
         code
     };
     if request.json {
-        return match PyValue::Dict(res.clone()).dumps_pretty() {
+        let mut res = evaluation.into_legacy();
+        res.set("manifest_path", PyValue::Str(fs_decode(&manifest)));
+        if !flag {
+            res.set("redirect", PyValue::str(REDIRECT_TEMPLATE));
+        }
+        let res = PyValue::Dict(res);
+        return match res.dumps_pretty() {
             // the dumper spells an integer key of any size; CPython refuses one beyond the digit limit at `_intstr(key)`
             Ok(_) if has_huge_int_key(&res) => {
                 dumps_failure(owner, &res, DumpError::IntegerTooLong)
@@ -1044,8 +1038,8 @@ pub fn execute(
         };
     }
     if flag {
-        if matches!(res.get("gpus_per_node").map(PyValue::peel), Some(PyValue::Int(number)) if too_many_digits(&number.to_string()))
-        {
+        let gpus = PyValue::from(evaluation.manifest_field("gpus_per_node"));
+        if matches!(gpus.peel(), PyValue::Int(number) if too_many_digits(&number.to_string())) {
             return Ok(Answer {
                 stdout: None,
                 stderr: Some(huge_gpus_traceback(owner)),
@@ -1055,19 +1049,27 @@ pub fn execute(
             });
         }
         let mut line = PyStr::new("Flag valid · topology=");
-        for (key, label) in [
-            ("topology", ""),
-            ("gpus_per_node", " · gpus_per_node="),
-            ("manifest_tp", " · manifest_tp="),
-            ("model_source", " · model_source="),
+        for (key, label, value) in [
+            (
+                "topology",
+                "",
+                &PyValue::from(evaluation.manifest_field("topology")),
+            ),
+            ("gpus_per_node", " · gpus_per_node=", &gpus),
+            ("manifest_tp", " · manifest_tp=", &evaluation.tp),
+            (
+                "model_source",
+                " · model_source=",
+                &PyValue::from(evaluation.manifest_field("model_source")),
+            ),
         ] {
             line.push_str(label);
-            line.push_py(&display(&res, key)?);
+            line.push_py(&display(value, key)?);
         }
         Ok(Answer::printed(line, PrintSite::Plain, status))
     } else {
         let mut message = PyStr::new("Flag 미발급: ");
-        message.push_py(&display(&res, "reason")?);
+        message.push_str(&evaluation.reason);
         Ok(Answer::message(message, status))
     }
 }

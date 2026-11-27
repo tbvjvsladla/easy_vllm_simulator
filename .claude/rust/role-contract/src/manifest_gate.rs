@@ -448,56 +448,127 @@ pub fn manifest_tp_value(
 
 // ── evaluate_contract ───────────────────────────────────────────────────────────────────
 
-fn finish(mut res: PyDict, reason: &str, code: i32) -> Result<Evaluation, GateFailure> {
-    res.set("reason", PyValue::str(reason));
-    res.set("exit_code", PyValue::int(code));
-    Ok(Evaluation { res })
+pub(crate) struct ManifestEvaluation<'a> {
+    manifest: &'a Value,
+    // serde_json::Number cannot carry every TP returned by the exact integer arithmetic.
+    pub(crate) tp: PyValue,
+    pub(crate) reason: String,
+    pub(crate) exit_code: i32,
+    ready: Option<ReadyManifest<'a>>,
+}
+
+struct ReadyManifest<'a> {
+    warnings: Vec<String>,
+    sources: Vec<EffectiveSource<'a>>,
+}
+
+struct EffectiveSource<'a> {
+    index: usize,
+    role: Option<&'a Value>,
+    mode: &'a Value,
+}
+
+impl ManifestEvaluation<'_> {
+    pub(crate) fn flag(&self) -> bool {
+        self.ready.is_some()
+    }
+
+    pub(crate) fn manifest_field(&self, key: &str) -> &Value {
+        &self.manifest[key]
+    }
+
+    pub(crate) fn into_legacy(self) -> PyDict {
+        let mut res = PyDict::new();
+        res.set("flag", PyValue::Bool(self.flag()));
+        res.set("reason", PyValue::str(&self.reason));
+        res.set("exit_code", PyValue::int(self.exit_code));
+        let raw = |key| PyValue::from(self.manifest_field(key));
+        let get_or = |key, default| {
+            let value = self.manifest_field(key);
+            if truthy(value) {
+                PyValue::from(value)
+            } else {
+                default
+            }
+        };
+        res.set("topology", raw("topology"));
+        res.set("gpus_per_node", raw("gpus_per_node"));
+        res.set("nodes", get_or("nodes", PyValue::List(Vec::new())));
+        res.set("model_source", raw("model_source"));
+        res.set("nas_model_path", raw("nas_model_path"));
+        res.set(
+            "custom_model_paths",
+            get_or("custom_model_paths", PyValue::Dict(PyDict::new())),
+        );
+        res.set(
+            "quant_model_path",
+            get_or("quant_model_path", PyValue::str("")),
+        );
+        res.set(
+            "tiktoken_host_path",
+            get_or("tiktoken_host_path", PyValue::str("")),
+        );
+        res.set("manifest_tp", self.tp);
+        if let Some(ready) = self.ready {
+            let warnings = ready
+                .warnings
+                .iter()
+                .map(|text| PyValue::str(text))
+                .collect();
+            res.set("node_warnings", PyValue::List(warnings));
+            let mut sources = PyDict::new();
+            for source in ready.sources {
+                let key = match source.role {
+                    Some(role) => dict_key(&PyValue::from(role), source.index)
+                        .expect("effective source roles are hashable scalars"),
+                    None => DictKey::Str(PyStr::new(&format!("node{}", source.index))),
+                };
+                sources.insert_key(key, PyValue::from(source.mode));
+            }
+            res.set("effective_model_source", PyValue::Dict(sources));
+        }
+        res
+    }
+}
+
+fn finish(
+    mut evaluation: ManifestEvaluation<'_>,
+    reason: impl Into<String>,
+    code: i32,
+) -> Result<ManifestEvaluation<'_>, GateFailure> {
+    evaluation.reason = reason.into();
+    evaluation.exit_code = code;
+    Ok(evaluation)
 }
 
 /// Evaluate a C12 YAML manifest directly over S1 values. The ordered result can carry
 /// arbitrary-size TP integers and role keys whose JSON spelling is shared with a string key.
 pub fn evaluate_manifest_value(man: &Value, topology: &Value) -> Result<Evaluation, GateFailure> {
+    evaluate_manifest(man, topology).map(|evaluation| Evaluation {
+        res: evaluation.into_legacy(),
+    })
+}
+
+pub(crate) fn evaluate_manifest<'a>(
+    man: &'a Value,
+    topology: &Value,
+) -> Result<ManifestEvaluation<'a>, GateFailure> {
     if !man.is_object() {
         return Err(at(
             no_attribute(type_name(man), "get", vec![MAN_GET]),
             vec![Step::Arg(0)],
         ));
     }
-    let mut res = PyDict::new();
-    res.set("flag", PyValue::Bool(false));
-    res.set("reason", PyValue::str(""));
-    res.set("exit_code", PyValue::int(EXIT_NO_FLAG));
-    let raw = |key: &str| man.get(key).map_or(PyValue::None, PyValue::from);
-    let get_or = |key: &str, default| {
-        man.get(key).filter(|value| truthy(value)).map_or(default, PyValue::from)
+    let (tp, tp_error) = match manifest_tp(man.get("gpus_per_node"), man.get("nodes"), topology)? {
+        Tp::Value(value) => (value, None),
+        Tp::ValueError(text) => (PyValue::None, Some(text)),
     };
-    res.set("topology", raw("topology"));
-    res.set("gpus_per_node", raw("gpus_per_node"));
-    res.set("nodes", get_or("nodes", PyValue::List(Vec::new())));
-    res.set("model_source", raw("model_source"));
-    res.set("nas_model_path", raw("nas_model_path"));
-    res.set(
-        "custom_model_paths",
-        get_or("custom_model_paths", PyValue::Dict(PyDict::new())),
-    );
-    res.set(
-        "quant_model_path",
-        get_or("quant_model_path", PyValue::str("")),
-    );
-    res.set(
-        "tiktoken_host_path",
-        get_or("tiktoken_host_path", PyValue::str("")),
-    );
-
-    let tp_error = match manifest_tp(man.get("gpus_per_node"), man.get("nodes"), topology)? {
-        Tp::Value(value) => {
-            res.set("manifest_tp", value);
-            None
-        }
-        Tp::ValueError(text) => {
-            res.set("manifest_tp", PyValue::None);
-            Some(text)
-        }
+    let mut evaluation = ManifestEvaluation {
+        manifest: man,
+        tp,
+        reason: String::new(),
+        exit_code: EXIT_NO_FLAG,
+        ready: None,
     };
 
     let terra = man.get("terraforming").filter(|value| truthy(value));
@@ -512,14 +583,14 @@ pub fn evaluate_manifest_value(man: &Value, topology: &Value) -> Result<Evaluati
     let terra_field = |key| terra.and_then(|value| value.get(key));
     if !terra_field("complete").is_some_and(|value| value.as_bool() == Some(true)) {
         return finish(
-            res,
+            evaluation,
             "terraforming.complete != true (Flag 미발급 — info-only)",
             EXIT_NO_FLAG,
         );
     }
     if !terra_field("branch_verified").is_some_and(|value| value.as_bool() == Some(true)) {
         return finish(
-            res,
+            evaluation,
             "terraforming.branch_verified != true (§1.5 3자일치 미통과 — info-only)",
             EXIT_NO_FLAG,
         );
@@ -527,21 +598,21 @@ pub fn evaluate_manifest_value(man: &Value, topology: &Value) -> Result<Evaluati
     if man.get("self_role").and_then(Value::as_str) == Some("sub") {
         if terra_field("issued_by").and_then(Value::as_str) != Some("sub") {
             return finish(
-                res,
+                evaluation,
                 "self_role=sub 이지만 terraforming.issued_by != 'sub' — 서브가 자기 manifest 를 조립·발급해야 하므로 readiness를 인정하지 않는다",
                 EXIT_NO_FLAG,
             );
         }
         if terra_field("confirmed_by").and_then(Value::as_str) != Some("main") {
             return finish(
-                res,
+                evaluation,
                 "self_role=sub 이지만 terraforming.confirmed_by != 'main' — 메인 감독 대조 확인이 없는 서브 manifest 이므로 readiness를 인정하지 않는다(info-only)",
                 EXIT_NO_FLAG,
             );
         }
         if !terra_field("confirmed_at").is_some_and(truthy) {
             return finish(
-                res,
+                evaluation,
                 "self_role=sub 이지만 terraforming.confirmed_at 누락 — 메인 확인 시각이 없으므로 readiness를 인정하지 않는다",
                 EXIT_NO_FLAG,
             );
@@ -554,7 +625,7 @@ pub fn evaluate_manifest_value(man: &Value, topology: &Value) -> Result<Evaluati
         .collect();
     if !missing.is_empty() {
         let reason = format!("Flag true 이나 필수 HW필드 누락: {}", missing.join(", "));
-        return finish(res, &reason, EXIT_MISSING_FIELD);
+        return finish(evaluation, reason, EXIT_MISSING_FIELD);
     }
     if man
         .get("topology")
@@ -568,10 +639,14 @@ pub fn evaluate_manifest_value(man: &Value, topology: &Value) -> Result<Evaluati
             declared,
             repr(topology)
         );
-        return finish(res, &reason, EXIT_TOPOLOGY_MISMATCH);
+        return finish(evaluation, reason, EXIT_TOPOLOGY_MISMATCH);
     }
     if let Some(text) = tp_error.filter(|text| !text.is_empty()) {
-        return finish(res, &format!("Flag true 이나 {text}"), EXIT_MISSING_FIELD);
+        return finish(
+            evaluation,
+            format!("Flag true 이나 {text}"),
+            EXIT_MISSING_FIELD,
+        );
     }
 
     let ms = man.get("model_source").filter(|value| valid_mode(value));
@@ -580,19 +655,20 @@ pub fn evaluate_manifest_value(man: &Value, topology: &Value) -> Result<Evaluati
             "model_source 미설정/오류: {} (기대 {MODES_TEXT})",
             repr(man.get("model_source").unwrap_or(&Value::Null))
         );
-        return finish(res, &reason, EXIT_MISSING_FIELD);
+        return finish(evaluation, reason, EXIT_MISSING_FIELD);
     };
 
-    let empty_nodes = Value::Array(Vec::new());
-    let nodes = man.get("nodes")
-        .filter(|value| truthy(value))
-        .unwrap_or(&empty_nodes);
-    let Some(members) = dict_members(nodes) else {
-        return Err(raised(
-            "TypeError",
-            format!("'{}' object is not iterable", type_name(nodes)),
-            vec![ENUMERATE_NODES],
-        ));
+    let nodes = man.get("nodes").filter(|value| truthy(value));
+    let members = if let Some(nodes) = nodes {
+        dict_members(nodes).ok_or_else(|| {
+            raised(
+                "TypeError",
+                format!("'{}' object is not iterable", type_name(nodes)),
+                vec![ENUMERATE_NODES],
+            )
+        })?
+    } else {
+        Vec::new()
     };
     let mut warnings = Vec::new();
     let mut bad = Vec::new();
@@ -604,35 +680,39 @@ pub fn evaluate_manifest_value(man: &Value, topology: &Value) -> Result<Evaluati
         if !valid_mode(node_ms) {
             bad.push(format!("nodes[{idx}]({role}).model_source={}", repr(node_ms)));
         } else if topology.as_str() == Some("multi") {
-            warnings.push(PyValue::str(&format!(
+            warnings.push(format!(
                 "nodes[{idx}]({role}).model_source override 는 single-node sub-control 한정 — multi 는 무시(단일 정책)"
-            )));
+            ));
         }
     }
     if !bad.is_empty() {
         return finish(
-            res,
-            &format!("per-node model_source 오류: {} (기대 {MODES_TEXT})", bad.join("; ")),
+            evaluation,
+            format!(
+                "per-node model_source 오류: {} (기대 {MODES_TEXT})",
+                bad.join("; ")
+            ),
             EXIT_MISSING_FIELD,
         );
     }
 
     if let Some(tik) = man.get("tiktoken_host_path").filter(|value| truthy(value)) {
-        if sized_len(nodes).is_some_and(|count| count > 1) {
+        if nodes.and_then(sized_len).is_some_and(|count| count > 1) {
             if let Some(found) = first_tiktoken_owner(tik, &members)? {
-                warnings.push(PyValue::str(&format!(
+                warnings.push(format!(
                     "tiktoken_host_path={} 가 노드 작업경로({}) 안이다 — 사전적재 자산은 노드-로컬에 두면 다른 노드가 얻을 수 없다(서브는 curl/wget/hf deny). 공유 스토리지(nas_model_path 와 같은 마운트)로 옮기고 이 포인터를 그리로 돌려라.",
                     repr(tik), display(found),
-                )));
+                ));
             }
         }
     }
 
-    res.set("node_warnings", PyValue::List(warnings));
-    res.set("effective_model_source", effective_sources(&members, ms)?);
-    res.set("flag", PyValue::Bool(true));
+    evaluation.ready = Some(ReadyManifest {
+        warnings,
+        sources: effective_sources(&members, ms)?,
+    });
     finish(
-        res,
+        evaluation,
         "Flag valid (complete + branch_verified + HW사실 + model_source)",
         EXIT_OK,
     )
@@ -680,27 +760,27 @@ fn first_tiktoken_owner<'a>(
 
 /// `{(node.get("role") or "node%d" % i): effective_model_source(node, ms) for i, node in enumerate(nodes) if isinstance(node, dict)}`.
 ///
-/// Keep the first position and key type for repeated keys, and take the last value.
-/// Distinct keys such as `1` and `"1"` are both emitted by the existing CLI encoder.
-fn effective_sources(
-    members: &[(usize, &Map<String, Value>)],
-    top_level: &Value,
-) -> Result<PyValue, GateFailure> {
-    let mut out = PyDict::new();
+/// Check roles in order even when the caller only needs the flag. The projection uses
+/// the legacy dictionary to keep the first key's type and position and the last value.
+fn effective_sources<'a>(
+    members: &[(usize, &'a Map<String, Value>)],
+    top_level: &'a Value,
+) -> Result<Vec<EffectiveSource<'a>>, GateFailure> {
+    let mut out = Vec::with_capacity(members.len());
     for &(index, node) in members {
-        let key = match node.get("role").filter(|value| truthy(value)) {
-            None => DictKey::Str(PyStr::new(&format!("node{index}"))),
-            Some(role @ (Value::Array(_) | Value::Object(_))) => {
-                return Err(raised(
-                    "TypeError",
-                    format!("unhashable type: '{}'", type_name(role)),
-                    vec![EFFECTIVE_KEY],
-                ))
-            }
-            Some(role) => dict_key(&PyValue::from(role), index)
-                .map_err(|failure| raised(failure.class, failure.message.to_utf8().unwrap_or_default(), vec![EFFECTIVE_KEY]))?,
-        };
-        out.insert_key(key, PyValue::from(effective_source(node, top_level)));
+        let role = node.get("role").filter(|value| truthy(value));
+        if let Some(role @ (Value::Array(_) | Value::Object(_))) = role {
+            return Err(raised(
+                "TypeError",
+                format!("unhashable type: '{}'", type_name(role)),
+                vec![EFFECTIVE_KEY],
+            ));
+        }
+        out.push(EffectiveSource {
+            index,
+            role,
+            mode: effective_source(node, top_level),
+        });
     }
-    Ok(PyValue::Dict(out))
+    Ok(out)
 }
