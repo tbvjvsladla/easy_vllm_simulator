@@ -594,9 +594,9 @@ fn output_of(version: &PyStr, used_url: PyStr, requirement: &AcceptedRequirement
         ));
         fields.push((
             "warning",
-            Report::Text(PyStr::new(
+            Report::Utf8(
                 "범위 스펙 감지 — 정확 핀 부재. 하한/상한을 NGC 매칭 후보로 제시(범위 교차), null 전파 아님",
-            )),
+            ),
         ));
     }
     Ok(Report::Object(fields))

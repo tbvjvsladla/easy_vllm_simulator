@@ -6,16 +6,13 @@ use agent_runtime_support::{json, serde_json};
 
 pub(crate) enum Report {
     Null,
+    Utf8(&'static str),
     Text(PyStr),
     Array(Vec<Self>),
     Object(Vec<(&'static str, Self)>),
 }
 
 impl Report {
-    pub(crate) fn text(text: &str) -> Self {
-        Self::Text(PyStr::new(text))
-    }
-
     pub(crate) fn optional(text: Option<PyStr>) -> Self {
         text.map_or(Self::Null, Self::Text)
     }
@@ -25,6 +22,7 @@ impl Report {
 
         match self {
             Self::Null => Some(Value::Null),
+            Self::Utf8(text) => Some(Value::String((*text).to_owned())),
             Self::Text(text) => text.to_utf8().map(Value::String),
             Self::Array(items) => items
                 .iter()
@@ -42,6 +40,7 @@ impl Report {
     pub(crate) fn historical(self) -> PyValue {
         match self {
             Self::Null => PyValue::None,
+            Self::Utf8(text) => PyValue::str(text),
             Self::Text(text) => PyValue::Str(text),
             Self::Array(items) => PyValue::List(items.into_iter().map(Self::historical).collect()),
             Self::Object(fields) => {

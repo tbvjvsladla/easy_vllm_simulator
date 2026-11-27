@@ -441,7 +441,7 @@ pub fn main(world: &mut WheelWorld<'_>) -> Flow<()> {
     match selection {
         Selection::NoWheelAssets { assets } => {
             let report = Report::Object(vec![
-                ("error", Report::text(NO_WHEEL_ASSETS)),
+                ("error", Report::Utf8(NO_WHEEL_ASSETS)),
                 ("arch", Report::Text(arguments.arch)),
                 (
                     "assets",
@@ -469,7 +469,7 @@ pub fn main(world: &mut WheelWorld<'_>) -> Flow<()> {
                     "forward_compat_hint",
                     Report::Object(vec![
                         ("nearest_cu_candidates", candidates_report(&nearest)),
-                        ("note", Report::text(FORWARD_COMPAT_NOTE)),
+                        ("note", Report::Utf8(FORWARD_COMPAT_NOTE)),
                     ]),
                 ),
             ]);

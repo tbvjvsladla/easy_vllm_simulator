@@ -79,7 +79,7 @@ impl Candidate {
             ("manylinux", Report::Text(self.manylinux.clone())),
         ];
         if let Some(label) = self.variant {
-            fields.push(("variant", Report::text(label)));
+            fields.push(("variant", Report::Utf8(label)));
         }
         Report::Object(fields)
     }

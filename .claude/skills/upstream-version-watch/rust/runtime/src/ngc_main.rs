@@ -353,15 +353,18 @@ fn tuple_is_prefix(a: Option<&[BigInt]>, b: Option<&[BigInt]>) -> bool {
 
 pub fn main(world: &mut NgcWorld<'_>) -> Flow<()> {
     let arguments = parse_arguments(world)?;
-    let architecture = match &arguments.arch {
-        Some(arch) if ARCHITECTURES.iter().any(|known| arch.equals(known)) => arch.clone(),
-        _ => {
-            let mut message = PyStr::new("[ngc] FAIL: --arch 를 정할 수 없다(호스트 ");
-            message.push_str(&world.machine.repr());
-            message.push_str(") — arm64 | amd64 를 명시하라");
-            print_error(world, &message)?;
-            return Err(Stop::Exit(1));
-        }
+    let architecture = arguments.arch.as_ref().and_then(|arch| {
+        ARCHITECTURES
+            .into_iter()
+            .find(|known| arch.equals(known))
+            .map(|name| (arch, name))
+    });
+    let Some((architecture, architecture_name)) = architecture else {
+        let mut message = PyStr::new("[ngc] FAIL: --arch 를 정할 수 없다(호스트 ");
+        message.push_str(&world.machine.repr());
+        message.push_str(") — arm64 | amd64 를 명시하라");
+        print_error(world, &message)?;
+        return Err(Stop::Exit(1));
     };
     let target = norm_text(&arguments.torch_pin)
         .map_err(|error| exception_report(error, Entry::Target, world))?;
@@ -386,12 +389,12 @@ pub fn main(world: &mut NgcWorld<'_>) -> Flow<()> {
     let mut probed = Vec::new();
     let mut prefix_candidates = Vec::new();
     for tag in candidates {
-        let probe = inspect_tag(world.docker, &tag, &architecture)
+        let probe = inspect_tag(world.docker, &tag, architecture)
             .map_err(|error| exception_report(error, Entry::Probe, world))?;
         let Some(env) = probe else {
             probed.push(Report::Object(vec![
                 ("tag", Report::Text(tag)),
-                ("status", Report::text("UNAVAILABLE")),
+                ("status", Report::Utf8("UNAVAILABLE")),
             ]));
             continue;
         };
@@ -425,7 +428,7 @@ pub fn main(world: &mut NgcWorld<'_>) -> Flow<()> {
                     Report::optional(env.get("CUDA_VERSION").cloned()),
                 ),
                 ("image", Report::Text(image)),
-                ("arch", Report::Text(architecture)),
+                ("arch", Report::Utf8(architecture_name)),
                 ("probed", Report::Array(probed)),
                 ("prefix_candidates", Report::Array(prefix_candidates)),
             ]);
@@ -440,12 +443,12 @@ pub fn main(world: &mut NgcWorld<'_>) -> Flow<()> {
             prefix_candidates.push(Report::Object(vec![
                 ("tag", Report::Text(tag)),
                 ("build_version", shown_build()),
-                ("note", Report::text(PREFIX_NOTE)),
+                ("note", Report::Utf8(PREFIX_NOTE)),
             ]));
         }
     }
     let report = Report::Object(vec![
-        ("error", Report::text(NO_MATCH)),
+        ("error", Report::Utf8(NO_MATCH)),
         ("torch_prefix", Report::Text(target)),
         ("prefix_candidates", Report::Array(prefix_candidates)),
         ("probed", Report::Array(probed)),
