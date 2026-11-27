@@ -39,7 +39,7 @@
 set -euo pipefail
 
 CONFIG="${1:?config_name 필요}"; shift || true
-TOPO=""; SERVE_PLANE="docker"; HOST_ENDPOINT=""; CLIENT_VLLM=""; NATIVE_ELOG=""; BURST_N=3; OUTDIR=""; SUB_PROBE=1; BACKEND="openai-chat"; PUBLISH_REPORT=0; CAMPAIGN_CELL=""
+TOPO=""; SERVE_PLANE=""; HOST_ENDPOINT=""; CLIENT_VLLM=""; NATIVE_ELOG=""; BURST_N=3; OUTDIR=""; SUB_PROBE=1; BACKEND="openai-chat"; PUBLISH_REPORT=0; CAMPAIGN_CELL=""
 # ★ 2026-09-01 신설 — run_bench.sh·sweep_bench.sh 와 같은 backend 노브(기본값 동일, 후방호환).
 #   왜: harmony 계열(gpt-oss)은 chat 엔드포인트에서 `--ignore-eos` 가 무력해 생성이 조기 종료되고
 #   median_tpot 이 크게 부풀려진다. 실측: 같은 서빙에서 lite(chat) 16.43 t/s vs full(completions)
@@ -47,7 +47,11 @@ TOPO=""; SERVE_PLANE="docker"; HOST_ENDPOINT=""; CLIENT_VLLM=""; NATIVE_ELOG="";
 #   그 왜곡이 인증서의 lite_* 필드로 그대로 발행된다.
 while [ $# -gt 0 ]; do case "$1" in
   --topology) TOPO="$2"; shift 2;;
-  --serve-plane) SERVE_PLANE="$2"; shift 2;;
+  --serve-plane)
+    case "$SERVE_PLANE:${2:-}" in
+      :docker|:native) SERVE_PLANE="$2"; shift 2 ;;
+      *) echo "[bench] --serve-plane requires one value, docker or native." >&2; exit 2 ;;
+    esac ;;
   --host-endpoint) HOST_ENDPOINT="$2"; shift 2;;
   --client-vllm) CLIENT_VLLM="$2"; shift 2;;
   --engine-log) NATIVE_ELOG="$2"; shift 2;;
@@ -59,10 +63,31 @@ while [ $# -gt 0 ]; do case "$1" in
   --campaign-cell) CAMPAIGN_CELL="$2"; shift 2;;
   *) echo "[lite_bench] 알 수 없는 인자: $1" >&2; exit 2;;
 esac; done
-case "$SERVE_PLANE" in
-  docker|native) ;;
-  *) echo "[lite_bench] 알 수 없는 --serve-plane: $SERVE_PLANE (docker|native)" >&2; exit 2;;
+case "$BACKEND" in
+  openai-chat) LITE_ENDPOINT=/v1/chat/completions ;;
+  openai)      LITE_ENDPOINT=/v1/completions ;;
+  *) echo "[lite_bench] 알 수 없는 --backend: $BACKEND (openai-chat|openai)" >&2; exit 2 ;;
 esac
+
+SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$SDIR/../../../.." && pwd)"
+if [ -z "$TOPO" ]; then
+  # ★ 2026-09-14(⑧ 분석 발견 T8 · 헌법 "토폴로지는 manifest 에서 읽고 브랜치로 추론하지 않는다"): 종전 관용구는
+  #   브랜치 이름에서 토폴로지를 골랐고 알 수 없는 이름은 조용히 single 로 떨어졌다. 해소는 공용 해소기가 한다 —
+  #   카드 노드(unsigned capability Card)는 카드↔자기 manifest, 메인은 4자일치 술어(topology_parity), 둘 다 아니면 fail-loud.
+  #   아래 Flag 게이트와 같은 평면이다: manifest 가 없으면(3) 미테라포밍 info-only, 정하지 못하면 fail-closed — 둘 다 exit 4.
+  _TOPO_RC=0; TOPO="$(bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/resolve_topology.sh" --repo "$REPO")" || _TOPO_RC=$?
+  if [ "$_TOPO_RC" = 3 ]; then
+    echo "[lite_bench] 토폴로지 사실(manifest) 부재 — 미테라포밍 info-only. terraforming_node 로 HW스캔·검증 먼저." >&2
+    exit 4
+  elif [ "$_TOPO_RC" != 0 ]; then
+    echo "[lite_bench] 토폴로지를 정하지 못했다(위 사유) — info-only(fail-closed). --topology single|multi 로 명시할 수 있다." >&2
+    exit 4
+  fi
+fi
+
+source "$SDIR/bench_serve.sh"
+bench_resolve_serve_plane "$SERVE_PLANE" || exit 2
 if [ "$SERVE_PLANE" = "native" ] && { [ -z "$HOST_ENDPOINT" ] || [ -z "$CLIENT_VLLM" ]; }; then
   echo "[lite_bench] ERROR --serve-plane native에는 --host-endpoint URL 과 --client-vllm <전용 venv/bin/vllm>이 필수다." >&2; exit 2
 fi
@@ -82,28 +107,6 @@ if [ -n "$NATIVE_ELOG" ] && [ ! -f "$NATIVE_ELOG" ]; then
 fi
 if [ "$SERVE_PLANE" = "native" ] && { [ ! -x "$CLIENT_VLLM" ] || [ -L "$CLIENT_VLLM" ]; }; then
   echo "[lite_bench] ERROR --client-vllm이 실행 가능한 regular non-symlink 파일이 아니다: $CLIENT_VLLM" >&2; exit 2
-fi
-case "$BACKEND" in
-  openai-chat) LITE_ENDPOINT=/v1/chat/completions ;;
-  openai)      LITE_ENDPOINT=/v1/completions ;;
-  *) echo "[lite_bench] 알 수 없는 --backend: $BACKEND (openai-chat|openai)" >&2; exit 2 ;;
-esac
-
-REPO="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -z "$TOPO" ]; then
-  # ★ 2026-09-14(⑧ 분석 발견 T8 · 헌법 "토폴로지는 manifest 에서 읽고 브랜치로 추론하지 않는다"): 종전 관용구는
-  #   브랜치 이름에서 토폴로지를 골랐고 알 수 없는 이름은 조용히 single 로 떨어졌다. 해소는 공용 해소기가 한다 —
-  #   카드 노드(unsigned capability Card)는 카드↔자기 manifest, 메인은 4자일치 술어(topology_parity), 둘 다 아니면 fail-loud.
-  #   아래 Flag 게이트와 같은 평면이다: manifest 가 없으면(3) 미테라포밍 info-only, 정하지 못하면 fail-closed — 둘 다 exit 4.
-  _TOPO_RC=0; TOPO="$(bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/resolve_topology.sh" --repo "$REPO")" || _TOPO_RC=$?
-  if [ "$_TOPO_RC" = 3 ]; then
-    echo "[lite_bench] 토폴로지 사실(manifest) 부재 — 미테라포밍 info-only. terraforming_node 로 HW스캔·검증 먼저." >&2
-    exit 4
-  elif [ "$_TOPO_RC" != 0 ]; then
-    echo "[lite_bench] 토폴로지를 정하지 못했다(위 사유) — info-only(fail-closed). --topology single|multi 로 명시할 수 있다." >&2
-    exit 4
-  fi
 fi
 
 # Terraform readiness is manifest/Flag/topology-based. SSH authenticates a provisioned

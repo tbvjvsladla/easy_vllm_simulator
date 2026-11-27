@@ -917,8 +917,12 @@ impl IsolatedCheckout {
         )
     }
 
-    /// The serving environment of the configuration the cells name.
+    /// The legacy installed manifest and the serving environment of the configuration the cells name.
     pub fn write_serving_env(&self) -> Result<(), Raised> {
+        write_str(
+            &self.root.join("output/single/manifest.yaml"),
+            "topology: single\n",
+        )?;
         write_str(
             &self
                 .root

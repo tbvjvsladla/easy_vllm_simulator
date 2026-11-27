@@ -1,8 +1,8 @@
 //! `bench_shell`: the native replacement of the small Python programs the benchmark shell scripts started inline
-//! (`python3 -c ...` and `python3 - <<'PY'`). Each former program is one named, typed operation with the arguments,
-//! environment variables and standard input the script handed it; none of them is a query language.
+//! (`python3 -c ...` and `python3 - <<'PY'`). The former Python programs are named, typed operations with the arguments,
+//! environment variables and standard input their scripts provided.
 //!
-//! An operation reads what the original read, in the original's order, and its observable result is the original's:
+//! A ported operation reads what the original read, in the original's order, and its observable result is the original's:
 //! the printed lines, the files it writes (including the part of a file an interrupted `json.dump` leaves), the exit
 //! status and, for an exception nothing catches, `Class: message` after the traceback marker. Values keep Python's
 //! truthiness, `str()` and `int()` rules through [`PyValue`], so an odd document gives the answer Python gave.
@@ -23,11 +23,15 @@ use crate::assemble_sweep_meta::{current_utc_text, EnvSource, ProcessEnv};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
 use crate::pystr::PyStr;
+use role_contract::build_method::{read_installed, BuildMethod, Error};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 pub(crate) const PROGRAM: &str = "bench_shell";
 const USAGE: &str = "usage: bench_shell OPERATION [ARGUMENT ...] | --self-test\n";
 
-/// The named operations of the program, each one a former inline Python program of the shell scripts.
+/// The named operations used by the benchmark shell scripts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     BroadInit,
@@ -66,9 +70,10 @@ pub enum Operation {
     ReadLiteVerdict,
     BenchModeLog,
     DataArg,
+    ResolveBuildMethod,
 }
 
-const OPERATIONS: [(&str, Operation); 35] = [
+const OPERATIONS: &[(&str, Operation)] = &[
     ("broad-init", Operation::BroadInit),
     ("broad-cell", Operation::BroadCell),
     ("campaign-cell-record", Operation::CampaignCellRecord),
@@ -104,6 +109,7 @@ const OPERATIONS: [(&str, Operation); 35] = [
     ("read-lite-verdict", Operation::ReadLiteVerdict),
     ("bench-mode-log", Operation::BenchModeLog),
     ("data-arg", Operation::DataArg),
+    ("resolve-build-method", Operation::ResolveBuildMethod),
 ];
 
 /// The names of every operation, in the order the program documents them.
@@ -277,6 +283,56 @@ fn perform(operation: Operation, context: &Context<'_>, console: &mut Console) -
         Operation::ReadLiteVerdict => projection::read_lite_verdict(context, console),
         Operation::BenchModeLog => projection::bench_mode_log(context, console),
         Operation::DataArg => projection::data_arg(context, console),
+        Operation::ResolveBuildMethod => resolve_build_method(context.args, console),
+    }
+}
+
+fn resolve_build_method(args: &[PyStr], console: &mut Console) -> Done {
+    fn resolve(args: &[PyStr]) -> Result<BuildMethod, String> {
+        let (repo, topology, requested) = match args {
+            [repo, topology] => (repo, topology, None),
+            [repo, topology, requested] => (repo, topology, Some(requested)),
+            _ => {
+                return Err(
+                    "usage: bench_shell resolve-build-method REPO single|multi [docker|native]"
+                        .into(),
+                );
+            }
+        };
+        let repo = repo
+            .to_surrogateescape_bytes()
+            .map_err(|_| "repository path cannot be encoded")?;
+        if repo.is_empty() {
+            return Err("repository path must be nonempty".into());
+        }
+        let topology = topology
+            .to_utf8()
+            .ok_or("topology must be single or multi")?;
+        let requested = requested
+            .map(|value| {
+                value
+                    .to_utf8()
+                    .ok_or(Error::InvalidMethod)?
+                    .parse::<BuildMethod>()
+            })
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let policy = read_installed(Path::new(OsStr::from_bytes(&repo)), &topology)
+            .map_err(|error| error.to_string())?;
+        policy
+            .resolve(requested, None)
+            .map_err(|error| error.to_string())
+    }
+
+    match resolve(args) {
+        Ok(method) => {
+            console.print(PyStr::new(method.as_str()));
+            Ok(())
+        }
+        Err(error) => {
+            console.warn(&format!("[{PROGRAM}] resolve-build-method: {error}\n"));
+            Err(Stop::Exit(role_contract::EXIT_USAGE))
+        }
     }
 }
 

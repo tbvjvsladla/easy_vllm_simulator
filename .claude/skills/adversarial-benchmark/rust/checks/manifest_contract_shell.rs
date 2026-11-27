@@ -18,6 +18,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const NATIVE: &str = env!("CARGO_BIN_EXE_manifest_contract");
+const BENCH_SHELL: &str = env!("CARGO_BIN_EXE_bench_shell");
 const SCRIPTS: &str = "../scripts";
 const LAUNCHER_REL: &str = ".claude/skills/terraforming_node/scripts/manifest_contract.sh";
 /// The reviewed original lives beside the launcher as the compat owner (`manifest_contract.py` is the thin import adapter).
@@ -91,7 +92,16 @@ impl Fixture {
         self.command(&self.root.join(LAUNCHER_REL))
     }
     fn caller(&self, name: &str) -> Command {
-        self.command(&installed(SCRIPTS).join(name))
+        let bench = self.root.join(".claude/skills/adversarial-benchmark");
+        let scripts = bench.join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        for file in [name, "bench_serve.sh", "bench_shell.sh"] {
+            std::fs::copy(installed(SCRIPTS).join(file), scripts.join(file)).unwrap();
+        }
+        let release = bench.join("rust/target/release");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::copy(BENCH_SHELL, release.join("bench_shell")).unwrap();
+        self.command(&scripts.join(name))
     }
     /// A recording stand-in for the native program (the launcher only checks that the file is executable).
     fn recording_program(&self) -> PathBuf {
@@ -254,6 +264,7 @@ fn the_callers_show_the_launcher_guidance_and_propagate_its_status() {
         ("lite_bench.sh", "[lite_bench]"),
     ] {
         let f = fixture(Some(b"#!/bin/sh\necho started >> \"$MC_TEST_MARKER\"\n"));
+        f.manifest("topology: single\n");
         let args: Vec<&str> = if script == "run_bench.sh" {
             RUN_BENCH.to_vec()
         } else {

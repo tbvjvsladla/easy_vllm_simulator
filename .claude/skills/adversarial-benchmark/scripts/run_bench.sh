@@ -32,7 +32,7 @@ BACKEND=""
 TOOL="vllm"
 TOOL_VERSION=""      # 미선언이면 기록의 default_version(= 마지막 스테이징분)
 BENCH_BUDGET_MIB=""
-TOPO=""; SERVE_PLANE="docker"; HOST_ENDPOINT=""; CLIENT_VLLM=""; CONC=1; OUTDIR=""
+TOPO=""; SERVE_PLANE=""; HOST_ENDPOINT=""; CLIENT_VLLM=""; CONC=1; OUTDIR=""
 # 측정 형상은 빈 값으로 출발한다(2026-10-10 · plan_26101011). full-bench(--tool guidellm)의 형상은 프리셋이 정하고
 #   sweep_bench 가 해소값을 넘긴다 — 여기서 기본값으로 떨어지면 프리셋을 우회한 측정이 된다(아래 guidellm 가지가 거부).
 ILEN=""; OLEN=""; NPROMPTS=""; WARMUPS=""
@@ -44,7 +44,11 @@ while [ $# -gt 0 ]; do case "$1" in
   --tool-version) TOOL_VERSION="$2"; shift 2;;
   --bench-budget-mib) BENCH_BUDGET_MIB="$2"; shift 2;;
   --topology) TOPO="$2"; shift 2;;
-  --serve-plane) SERVE_PLANE="$2"; shift 2;;
+  --serve-plane)
+    case "$SERVE_PLANE:${2:-}" in
+      :docker|:native) SERVE_PLANE="$2"; shift 2 ;;
+      *) echo "[run_bench] --serve-plane requires one value, docker or native." >&2; exit 2 ;;
+    esac ;;
   --host-endpoint) HOST_ENDPOINT="$2"; shift 2;;
   --client-vllm) CLIENT_VLLM="$2"; shift 2;;
   --concurrency) CONC="$2"; shift 2;;
@@ -63,41 +67,10 @@ esac; done
 
 # 도구 값역은 **어떤 일을 하기 전에** 친다. 게이트 뒤로 미루면 오타가 라이브 서빙 점검을 다 돌고
 # 나서야 드러나고, 인자 평면만 시험하려는 가드가 그 오타를 검출할 수 없다.
-case "$SERVE_PLANE" in
-  docker|native) ;;
-  *) echo "[run_bench] 알 수 없는 --serve-plane: $SERVE_PLANE (docker|native)" >&2; exit 2;;
-esac
-if [ "$SERVE_PLANE" = "native" ] && { [ -z "$HOST_ENDPOINT" ] || [ -z "$CLIENT_VLLM" ]; }; then
-  echo "[run_bench] ERROR --serve-plane native에는 --host-endpoint URL 과 --client-vllm <전용 venv/bin/vllm>이 필수다." >&2
-  exit 2
-fi
-if [ "$SERVE_PLANE" = "native" ] && [[ ! "$HOST_ENDPOINT" =~ ^https?://[^/[:space:]]+(:[0-9]+)?$ ]]; then
-  echo "[run_bench] ERROR --host-endpoint는 경로 없는 http(s) origin 이어야 한다: $HOST_ENDPOINT" >&2
-  exit 2
-fi
-if [ "$SERVE_PLANE" = "docker" ] && { [ -n "$HOST_ENDPOINT" ] || [ -n "$CLIENT_VLLM" ]; }; then
-  echo "[run_bench] ERROR --host-endpoint/--client-vllm은 --serve-plane native에서만 준다." >&2
-  exit 2
-fi
-if [ "$SERVE_PLANE" = "native" ] && { [ ! -x "$CLIENT_VLLM" ] || [ -L "$CLIENT_VLLM" ]; }; then
-  echo "[run_bench] ERROR --client-vllm이 실행 가능한 regular non-symlink 파일이 아니다: $CLIENT_VLLM" >&2
-  exit 2
-fi
-
 case "$TOOL" in
   vllm)
     # 단발 `vllm bench serve` 경로의 형상 기본값 — full-bench 프리셋 범위 밖(plan_26101011 §2 · lite/단발 후방호환).
     : "${ILEN:=1024}" "${OLEN:=256}" "${NPROMPTS:=16}" "${WARMUPS:=2}"
-    # 실제 데이터셋 입력은 full-bench(guidellm) 전용이다 — 조용히 random 으로 재지 않는다(plan_26101614 D4).
-    if [ -n "$DATASET_SPEC" ]; then
-      SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-      _DK="$(bash "$SDIR/bench_shell.sh" dataset-kind "$DATASET_SPEC" 2>/dev/null)" \
-        || { echo "[run_bench] ERROR --dataset-spec 을 읽지 못했다: $DATASET_SPEC" >&2; exit 2; }
-      if [ "$_DK" != "synthetic" ]; then
-        echo "[run_bench] ERROR --tool vllm 은 데이터셋 knob 을 받지 않는다(dataset_kind=$_DK) — full-bench(--tool guidellm) 전용" >&2
-        exit 2
-      fi
-    fi
     ;;
   guidellm)
     # 예산은 **선언에서만** 온다(§3.4·§4.8). 기본값을 두면 부하 생성기가 무제한으로 자라 serve 와
@@ -130,7 +103,7 @@ case "$TOOL" in
 esac
 
 SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+REPO="$(cd "$SDIR/../../../.." && pwd)"
 if [ -z "$TOPO" ]; then
   # ★ 2026-09-14(⑧ 분석 발견 T8 · 헌법 "토폴로지는 manifest 에서 읽고 브랜치로 추론하지 않는다"): 종전 관용구는
   #   브랜치 이름에서 토폴로지를 골랐고 알 수 없는 이름은 조용히 single 로 떨어졌다. 해소는 공용 해소기가 한다 —
@@ -162,6 +135,44 @@ fi
 if [ ! -f "$MC" ] || ! bash "$MC" --topology "$TOPO" --repo "$REPO" --require-flag >/dev/null 2>&1; then
   echo "[run_bench] 테라포밍-완수 Flag 미발급 — info-only(fail-closed; topology 준비성 미확인)." >&2
   exit 4
+fi
+build_method_args=("$REPO" "$TOPO")
+[ -z "$SERVE_PLANE" ] || build_method_args+=("$SERVE_PLANE")
+SERVE_PLANE="$(bash "$SDIR/bench_shell.sh" resolve-build-method "${build_method_args[@]}")" || exit 2
+case "$SERVE_PLANE" in
+  docker|native) ;;
+  *) echo "[run_bench] ERROR build method resolver must return docker or native." >&2; exit 2 ;;
+esac
+if [ "$TOOL" = guidellm ] && [ "$SERVE_PLANE" = native ]; then
+  echo "[run_bench] ERROR Native GuideLLM requires verified same-run serving proof and approved client protection (HOST_SAFETY C10)." >&2
+  exit 2
+fi
+readonly SERVE_PLANE TOOL
+if [ "$SERVE_PLANE" = "native" ] && { [ -z "$HOST_ENDPOINT" ] || [ -z "$CLIENT_VLLM" ]; }; then
+  echo "[run_bench] ERROR --serve-plane native에는 --host-endpoint URL 과 --client-vllm <전용 venv/bin/vllm>이 필수다." >&2
+  exit 2
+fi
+if [ "$SERVE_PLANE" = "native" ] && [[ ! "$HOST_ENDPOINT" =~ ^https?://[^/[:space:]]+(:[0-9]+)?$ ]]; then
+  echo "[run_bench] ERROR --host-endpoint는 경로 없는 http(s) origin 이어야 한다: $HOST_ENDPOINT" >&2
+  exit 2
+fi
+if [ "$SERVE_PLANE" = "docker" ] && { [ -n "$HOST_ENDPOINT" ] || [ -n "$CLIENT_VLLM" ]; }; then
+  echo "[run_bench] ERROR --host-endpoint/--client-vllm은 --serve-plane native에서만 준다." >&2
+  exit 2
+fi
+if [ "$SERVE_PLANE" = "native" ] && { [ ! -x "$CLIENT_VLLM" ] || [ -L "$CLIENT_VLLM" ]; }; then
+  echo "[run_bench] ERROR --client-vllm이 실행 가능한 regular non-symlink 파일이 아니다: $CLIENT_VLLM" >&2
+  exit 2
+fi
+
+# 실제 데이터셋 입력은 full-bench(guidellm) 전용이다 — 조용히 random 으로 재지 않는다(plan_26101614 D4).
+if [ "$TOOL" = vllm ] && [ -n "$DATASET_SPEC" ]; then
+  _DK="$(bash "$SDIR/bench_shell.sh" dataset-kind "$DATASET_SPEC" 2>/dev/null)" \
+    || { echo "[run_bench] ERROR --dataset-spec 을 읽지 못했다: $DATASET_SPEC" >&2; exit 2; }
+  if [ "$_DK" != "synthetic" ]; then
+    echo "[run_bench] ERROR --tool vllm 은 데이터셋 knob 을 받지 않는다(dataset_kind=$_DK) — full-bench(--tool guidellm) 전용" >&2
+    exit 2
+  fi
 fi
 EF="$REPO/output/$TOPO/envs/.env.$CONFIG"
 [ -f "$EF" ] || { echo "[run_bench] envfile 없음: $EF" >&2; exit 2; }

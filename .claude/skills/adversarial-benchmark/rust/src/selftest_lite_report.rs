@@ -69,8 +69,9 @@ const GATE_LAUNCHER_STUB: &str = ".claude/skills/terraforming_node/scripts/manif
 const GATE_LAUNCHER_TEXT: &str = "#!/bin/bash\n# selftest-lite-report-shim — 테라포밍 Flag 게이트 stub(이 시험의 대상이 아니다 · 실 게이트는 benchmark_info_only_gate 가 지킨다).\n[ \"${MANIFEST_CONTRACT_VALIDATE_ONLY:-}\" = 1 ] && exit 0\nexit 0\n";
 
 /// Scripts copied as text (read as UTF-8, written back) in the original's order.
-const COPIED_SCRIPTS: [&str; 14] = [
+const COPIED_SCRIPTS: [&str; 15] = [
     "bench_shell.sh",
+    "bench_serve.sh",
     "render_report.sh",
     "render_sweep_map.sh",
     "render_max_report.sh",

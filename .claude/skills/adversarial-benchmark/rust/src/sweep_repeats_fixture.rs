@@ -41,7 +41,7 @@ pub const LEVEL_REASON: [&str; 2] = ["--knob-reason", "levels=serving_concurrenc
 /// The deployed files the sandbox copies, in the original's order (`COPIES`). `classify_cell` / `classify_cell_api` ask the
 /// private native helper `node_identity_resolve` for the node identity (one normal sibling in the same release directory), so
 /// the helper is copied with them: a mirrored caller without its helper fails loud, by design.
-const COPIES: [&str; 55] = [
+const COPIES: [&str; 56] = [
     // The native stand-in the run_bench.sh / lite_bench.sh shims call (no program in the sandbox runs Python).
     ".claude/skills/adversarial-benchmark/rust/target/release/selftest_load_shim",
     ".claude/skills/adversarial-benchmark/scripts/render_report.sh",
@@ -64,6 +64,7 @@ const COPIES: [&str; 55] = [
     ".claude/skills/adversarial-benchmark/scripts/sweep_bench.sh",
     ".claude/skills/adversarial-benchmark/scripts/assemble_sweep_meta.sh",
     ".claude/skills/adversarial-benchmark/scripts/bench_shell.sh",
+    ".claude/skills/adversarial-benchmark/scripts/bench_serve.sh",
     ".claude/skills/adversarial-benchmark/rust/target/release/assemble_sweep_meta",
     ".claude/skills/adversarial-benchmark/rust/target/release/bench_shell",
     ".claude/skills/adversarial-benchmark/rust/src/bench_shell/broad.rs",

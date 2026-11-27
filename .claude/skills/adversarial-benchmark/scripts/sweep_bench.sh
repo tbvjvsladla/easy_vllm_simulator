@@ -68,7 +68,7 @@
 set -euo pipefail
 
 CONFIG="${1:?config_name 필요}"; shift || true
-TOPO=""; SERVE_PLANE="docker"; HOST_ENDPOINT=""; CLIENT_VLLM=""; NATIVE_ELOG=""; VLLM_VER=""; DRYRUN=0; REASSEMBLE=0
+TOPO=""; SERVE_PLANE=""; HOST_ENDPOINT=""; CLIENT_VLLM=""; NATIVE_ELOG=""; VLLM_VER=""; DRYRUN=0; REASSEMBLE=0
 SWEEP_DIR_ARG=""; CHECK_SWEEP_DIR=0
 # 측정 형상은 빈 값으로 출발한다 — 기본값의 자리는 프리셋 하나다(위 헤더 ★ · bench_preset.py 가 채운다).
 LEVELS=""; ILEN=""; OLEN=""; NPROMPTS=""; WARMUPS=""
@@ -113,7 +113,11 @@ while [ $# -gt 0 ]; do case "$1" in
     [ $# -ge 2 ] && [ -n "$2" ] || { echo "[sweep_bench] --sweep-dir requires a nonempty path" >&2; exit 2; }
     SWEEP_DIR_ARG="$2"; shift 2;;
   --check-sweep-dir) CHECK_SWEEP_DIR=1; shift;;
-  --serve-plane) SERVE_PLANE="$2"; shift 2;;
+  --serve-plane)
+    case "$SERVE_PLANE:${2:-}" in
+      :docker|:native) SERVE_PLANE="$2"; shift 2 ;;
+      *) echo "[bench] --serve-plane requires one value, docker or native." >&2; exit 2 ;;
+    esac ;;
   --host-endpoint) HOST_ENDPOINT="$2"; shift 2;;
   --client-vllm) CLIENT_VLLM="$2"; shift 2;;
   --engine-log) NATIVE_ELOG="$2"; shift 2;;
@@ -133,7 +137,7 @@ while [ $# -gt 0 ]; do case "$1" in
 esac; done
 
 SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="$(git -C "$SDIR" rev-parse --show-toplevel 2>/dev/null || pwd)"
+REPO="$(cd "$SDIR/../../../.." && pwd)"
 
 # 명시 출력은 과거 sweep을 덮지 않는 새 direct child다. broad_search의 선검사와
 # 실제 측정 진입이 이 한 검증자를 쓴다. check는 읽기 전용, claim은 mkdir의 EEXIST로 경합을 거부한다.
@@ -145,31 +149,6 @@ if [ "$CHECK_SWEEP_DIR" = 1 ]; then
   # No preset, manifest, health, phase, filesystem write or measurement in this path.
   _selected_sweep_dir check
   exit $?
-fi
-
-case "$SERVE_PLANE" in
-  docker|native) ;;
-  *) echo "[sweep_bench] 알 수 없는 --serve-plane: $SERVE_PLANE (docker|native)" >&2; exit 2;;
-esac
-if [ "$SERVE_PLANE" = "native" ] && { [ -z "$HOST_ENDPOINT" ] || [ -z "$CLIENT_VLLM" ]; }; then
-  echo "[sweep_bench] ERROR --serve-plane native에는 --host-endpoint URL 과 --client-vllm <전용 venv/bin/vllm>이 필수다." >&2; exit 2
-fi
-if [ "$SERVE_PLANE" = "native" ] && [[ ! "$HOST_ENDPOINT" =~ ^https?://[^/[:space:]]+(:[0-9]+)?$ ]]; then
-  echo "[sweep_bench] ERROR --host-endpoint는 경로 없는 http(s) origin 이어야 한다: $HOST_ENDPOINT" >&2; exit 2
-fi
-# ★ 2026-09-29(plan_26092923_58_27): native 는 lite 레그에 서버 로그를 넘겨야 한다. 이 인자가 없던 동안 native lite 는 KV 가
-#   N/A 라 늘 ① 이었고, lite 게이트(221627c) 이후 native full 스윕은 GuideLLM 에 한 번도 들어가지 못했다. 선언으로만 받는다.
-if [ "$SERVE_PLANE" = "native" ] && [ "$REASSEMBLE" != "1" ] && [ -z "$NATIVE_ELOG" ]; then
-  echo "[sweep_bench] ERROR --serve-plane native에는 --engine-log <native producer 의 서버 로그>가 필수다(lite 레그 판정 입력)." >&2; exit 2
-fi
-if [ -n "$NATIVE_ELOG" ] && [ ! -f "$NATIVE_ELOG" ]; then
-  echo "[sweep_bench] ERROR --engine-log 파일이 없다: $NATIVE_ELOG" >&2; exit 2
-fi
-if [ "$SERVE_PLANE" = "docker" ] && { [ -n "$HOST_ENDPOINT" ] || [ -n "$CLIENT_VLLM" ] || [ -n "$NATIVE_ELOG" ]; }; then
-  echo "[sweep_bench] ERROR --host-endpoint/--client-vllm/--engine-log은 --serve-plane native에서만 준다." >&2; exit 2
-fi
-if [ "$SERVE_PLANE" = "native" ] && { [ ! -x "$CLIENT_VLLM" ] || [ -L "$CLIENT_VLLM" ]; }; then
-  echo "[sweep_bench] ERROR --client-vllm이 실행 가능한 regular non-symlink 파일이 아니다: $CLIENT_VLLM" >&2; exit 2
 fi
 
 # 재조립은 측정하지 않는다 — 반복 인자를 받으면 조용히 버리지 않고 거부한다(요청 반복은 측정 시점 index 에서 승계).
@@ -224,6 +203,36 @@ if [ -z "$TOPO" ]; then
     echo "[sweep_bench] ERROR 토폴로지를 정하지 못했다(위 사유) — --topology single|multi 로 명시하라(브랜치 이름으로 고르지 않는다)" >&2
     exit 2
   fi
+fi
+
+if [ "$REASSEMBLE" = 1 ]; then
+  : "${SERVE_PLANE:=docker}"
+else
+  source "$SDIR/bench_serve.sh"
+  bench_resolve_serve_plane "$SERVE_PLANE" || exit 2
+  if [ "$TOOL" = guidellm ]; then
+    bench_require_docker_guidellm || exit 2
+  fi
+fi
+if [ "$SERVE_PLANE" = "native" ] && { [ -z "$HOST_ENDPOINT" ] || [ -z "$CLIENT_VLLM" ]; }; then
+  echo "[sweep_bench] ERROR --serve-plane native에는 --host-endpoint URL 과 --client-vllm <전용 venv/bin/vllm>이 필수다." >&2; exit 2
+fi
+if [ "$SERVE_PLANE" = "native" ] && [[ ! "$HOST_ENDPOINT" =~ ^https?://[^/[:space:]]+(:[0-9]+)?$ ]]; then
+  echo "[sweep_bench] ERROR --host-endpoint는 경로 없는 http(s) origin 이어야 한다: $HOST_ENDPOINT" >&2; exit 2
+fi
+# ★ 2026-09-29(plan_26092923_58_27): native 는 lite 레그에 서버 로그를 넘겨야 한다. 이 인자가 없던 동안 native lite 는 KV 가
+#   N/A 라 늘 ① 이었고, lite 게이트(221627c) 이후 native full 스윕은 GuideLLM 에 한 번도 들어가지 못했다. 선언으로만 받는다.
+if [ "$SERVE_PLANE" = "native" ] && [ "$REASSEMBLE" != "1" ] && [ -z "$NATIVE_ELOG" ]; then
+  echo "[sweep_bench] ERROR --serve-plane native에는 --engine-log <native producer 의 서버 로그>가 필수다(lite 레그 판정 입력)." >&2; exit 2
+fi
+if [ -n "$NATIVE_ELOG" ] && [ ! -f "$NATIVE_ELOG" ]; then
+  echo "[sweep_bench] ERROR --engine-log 파일이 없다: $NATIVE_ELOG" >&2; exit 2
+fi
+if [ "$SERVE_PLANE" = "docker" ] && { [ -n "$HOST_ENDPOINT" ] || [ -n "$CLIENT_VLLM" ] || [ -n "$NATIVE_ELOG" ]; }; then
+  echo "[sweep_bench] ERROR --host-endpoint/--client-vllm/--engine-log은 --serve-plane native에서만 준다." >&2; exit 2
+fi
+if [ "$SERVE_PLANE" = "native" ] && { [ ! -x "$CLIENT_VLLM" ] || [ -L "$CLIENT_VLLM" ]; }; then
+  echo "[sweep_bench] ERROR --client-vllm이 실행 가능한 regular non-symlink 파일이 아니다: $CLIENT_VLLM" >&2; exit 2
 fi
 
 CFGYAML="$REPO/output/$TOPO/configs/${CONFIG}.yaml"

@@ -42,6 +42,7 @@
 #       broad_search.sh cell --state PATH --cell-key K --config NAME --axis-citation TEXT
 #                            --next-intent TEXT [--ack-uncalibrated-thermal]
 #                            --backend openai|openai-chat   (부하 경로 필수 · 값역은 sweep_bench 소유)
+#                            [--serve-plane docker|native]
 #                            [--reference-tps E] [--e-search hit|empty|no] [--target-tps X]  (판정기 노브 · 주어질 때만 전달)
 #                            ※ 루브릭 권한은 init 의 --authority 가 상태 파일(rubric_authority)에 적은 것이 유일한 원천이다 —
 #                              cell 은 --authority 를 받지 않는다(plan_26100113 D1).
@@ -61,7 +62,7 @@
 set -euo pipefail
 
 SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="$(git -C "$SDIR" rev-parse --show-toplevel 2>/dev/null || pwd)"
+REPO="$(cd "$SDIR/../../../.." && pwd)"
 CMD="${1:?서브커맨드 필요: init|cell|status|map}"; shift || true
 
 STATE=""; NOW=""; SWEEP_ID=""; CELLS=""; CTRL=""; AUTHORITY=""; NODE=""
@@ -86,7 +87,7 @@ ACK_UNCAL=0
 BACKEND=""
 # 판정기(verdict_rule)가 소유한 노브 — **주어졌을 때만** judge_bench 에 넘긴다(기본값 복제 ✗ · judge_bench 와 같은 규칙).
 JUDGE_KNOBS=()
-OUT_MD=""; OUT_JSON=""; REASSEMBLE=0; SERVE_FAILED_REASON=""; MAX_ERROR_RATE=""
+SERVE_PLANE=""; OUT_MD=""; OUT_JSON=""; REASSEMBLE=0; SERVE_FAILED_REASON=""; MAX_ERROR_RATE=""
 SERVE_STARTED_UTC=""; SYMPTOMS=()
 # 부하 레벨 목록. 빈 값이면 프리셋 기본(sweep_bench → bench_preset · plan_26101011)을 그대로 쓴다 — 여기서 기본을
 #   다시 적으면 같은 개념이 두 파일에 손으로 적히고 갈라진다(4종 안티패턴 · 매직넘버).
@@ -147,6 +148,11 @@ while [ $# -gt 0 ]; do case "$1" in
   --approved-by) APPROVED_BY="$2"; shift 2;;
   --topology) TOPO="$2"; shift 2;;
   --backend) BACKEND="$2"; shift 2;;
+  --serve-plane)
+    case "$SERVE_PLANE:${2:-}" in
+      :docker|:native) SERVE_PLANE="$2"; shift 2 ;;
+      *) echo "[broad_search] --serve-plane requires one value, docker or native." >&2; exit 2 ;;
+    esac ;;
   --reference-tps|--e-search|--target-tps) JUDGE_KNOBS+=("$1" "$2"); shift 2;;
   --confirm-risk) CONFIRM=1; shift;;
   # 측정하지 않고 **기존 산출물에서 셀 기록만 다시 조립**한다. 라벨·파생키 계약이 바뀌었을 때
@@ -319,8 +325,12 @@ cell)
 MSG
     exit 5
   fi
-  # ── 열 임계 미교정 게이트(유예 결함 ③). 무부하 호출은 열을 만들지 않으므로 대상이 아니다.
   if [ "$NO_LOAD" != 1 ]; then
+    _resolve_topo
+    source "$SDIR/bench_serve.sh"
+    bench_resolve_serve_plane "$SERVE_PLANE" || exit 2
+    bench_require_docker_guidellm || exit 2
+    # ── 열 임계 미교정 게이트(유예 결함 ③). 무부하 호출은 열을 만들지 않으므로 대상이 아니다.
     # Python 을 띄우지 않는다: Rust `blackbox_thermal --print-uncalibrated` 가 PARAM_PROVENANCE 에서 값이
     #   `external_report:` 로 시작하는 키(UNCALIBRATED 의 정의)를 C 정렬·쉼표 결합으로 낸다(런처 부재 = 빈 값).
     #   런처는 있는데 실행파일이 없거나 실패하면 **판정 불가**다 — 미교정 게이트를 조용히 열지 않는다.
@@ -536,7 +546,7 @@ MSG
   MEASURE_RC="${MEASURE_RC:-absent}"
   if [ "$SERVE_RC" = "0" ] && [ "$REASSEMBLE" != "1" ]; then
     set +e
-    SB_ARGS=("$CONFIG" --topology "$TOPO" --tool guidellm --bench-budget-mib "$BENCH_BUDGET")
+    SB_ARGS=("$CONFIG" --topology "$TOPO" --serve-plane "$SERVE_PLANE" --tool guidellm --bench-budget-mib "$BENCH_BUDGET")
     [ -n "$SWEEP_DIR_ARG" ] && SB_ARGS+=(--sweep-dir "$SWEEPDIR")
     [ -n "$BACKEND" ] && SB_ARGS+=(--backend "$BACKEND")
     [ -n "$MAX_ERROR_RATE" ] && SB_ARGS+=(--max-error-rate "$MAX_ERROR_RATE")
