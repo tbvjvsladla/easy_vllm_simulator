@@ -68,6 +68,80 @@ pub fn format_fixed_decimal(number: f64, places: u32) -> String {
     }
 }
 
+/// Formats a float with `places` digits after the decimal point and a signed, at least two-digit exponent.
+/// Alternate form keeps the decimal point at zero places. Nonfinite values use the fixed-decimal spelling.
+///
+/// # Panics
+///
+/// For finite values, panics if `places` exceeds Rust formatting's `u16::MAX` limit.
+pub fn format_exponent_decimal(number: f64, places: usize, alternate: bool) -> String {
+    if !number.is_finite() {
+        return format_fixed_decimal(number, 0);
+    }
+    let rounded = format!("{number:.places$e}");
+    let (mantissa, exponent) = split_exponent(&rounded);
+    exponent_decimal(mantissa, exponent, alternate && places == 0)
+}
+
+/// Formats a float with the significant digits and exponent rules of Python's lowercase `%g` conversion.
+/// Alternate form retains trailing fractional zeros and the conversion's decimal point.
+///
+/// # Panics
+///
+/// For finite values, panics if the required number of decimal places exceeds Rust formatting's `u16::MAX` limit.
+pub fn format_general_decimal(number: f64, precision: usize, alternate: bool) -> String {
+    if !number.is_finite() {
+        return format_fixed_decimal(number, 0);
+    }
+    let significant = precision.max(1);
+    if number == 0.0 {
+        let places = if alternate { significant - 1 } else { 0 };
+        return format!("{number:.places$}");
+    }
+
+    // Use the rounded exponent at the notation boundary, including when rounding carries into the next decade.
+    let rounded = format!("{number:.*e}", significant - 1);
+    let (mantissa, exponent) = split_exponent(&rounded);
+    if exponent < -4 || exponent >= significant as i32 {
+        let mantissa = if alternate {
+            mantissa
+        } else {
+            trim_fraction_zeros(mantissa)
+        };
+        exponent_decimal(mantissa, exponent, alternate && significant == 1)
+    } else {
+        let places = (significant as i32 - 1 - exponent) as usize;
+        let mut text = format!("{number:.places$}");
+        if alternate && places == 0 {
+            text.push('.');
+        } else if !alternate {
+            text.truncate(trim_fraction_zeros(&text).len());
+        }
+        text
+    }
+}
+
+fn split_exponent(rendered: &str) -> (&str, i32) {
+    let (mantissa, exponent) = rendered
+        .split_once('e')
+        .expect("Rust's exponent format has an e");
+    (mantissa, exponent.parse().expect("exponent is an integer"))
+}
+
+fn exponent_decimal(mantissa: &str, exponent: i32, decimal_point: bool) -> String {
+    let point = if decimal_point { "." } else { "" };
+    let sign = if exponent < 0 { '-' } else { '+' };
+    format!("{mantissa}{point}e{sign}{:02}", exponent.abs())
+}
+
+fn trim_fraction_zeros(text: &str) -> &str {
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        text
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

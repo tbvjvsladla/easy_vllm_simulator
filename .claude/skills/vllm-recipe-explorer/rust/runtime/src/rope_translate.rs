@@ -17,12 +17,12 @@
 //! caller's tuple is not modelled.
 
 use crate::pyexpr::{exception, float_of, int_of, Res};
-use agent_runtime_support::pyformat::percent_float;
 use agent_runtime_support::pynumber::{float_from_int, int_from_float, int_true_divide};
 use agent_runtime_support::pyops::Num;
 use agent_runtime_support::pysort::same_or_eq;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::repr_text::format_general_decimal;
 use num_bigint::BigInt;
 
 pub const MODULE: &str = "rope_scaling_translate";
@@ -204,10 +204,9 @@ fn get(container: &PyDict, key: &str) -> PyValue {
 }
 
 /// `"%g" % f` of the factor (a float, or the derived int).
-fn percent_g(value: &Num) -> Res<String> {
+fn format_factor(value: &Num) -> Res<String> {
     let number = value.to_f64().map_err(exception)?;
-    let formatted = percent_float(&"%g".chars().map(u32::from).collect::<Vec<_>>(), number)?;
-    Ok(PyStr::from_code_points(formatted).to_utf8().expect("ASCII"))
+    Ok(format_general_decimal(number, 6, false))
 }
 
 fn message(parts: &[&PyStr]) -> PyStr {
@@ -409,7 +408,7 @@ fn decide(
         Num::Int(int_from_float(quotient.ceil()).map_err(exception)?)
     };
     if let Some(reached) = undershoot(native, &factor, target)? {
-        let shown = percent_g(&factor)?;
+        let shown = format_factor(&factor)?;
         out.reasons.push(message(&[
             &plain("factor "),
             &plain(&shown),
@@ -457,7 +456,7 @@ fn decide(
             &plain(" → 목표 "),
             &plain(&target.to_string()),
             &plain(" 를 YaRN factor "),
-            &plain(&percent_g(&factor)?),
+            &plain(&format_factor(&factor)?),
             &plain(" 로 연다. 기존 rope 키("),
             &listed,
             &plain(")를 **전부 실어** 보낸다 — 딕셔너리를 갈아끼우면 그 키들이 조용히 사라지고 위치 인코딩이 바뀐다."),

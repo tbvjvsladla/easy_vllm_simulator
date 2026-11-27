@@ -9,7 +9,6 @@ use crate::campaign_record::CampaignRecord;
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::ospath;
-use crate::pyformat::{float_remainder, percent_float};
 use crate::pyfs;
 use crate::pynumber::float_call;
 use crate::pyops::num_of;
@@ -17,8 +16,11 @@ use crate::pystr::{is_decimal_digit, is_python_space, lit, PyStr};
 use crate::pyvalue::{DumpError, PyValue};
 use crate::repeat_api_cli::load_failure;
 use crate::unicode_digit_tables::DIGIT_ONLY;
-use agent_runtime_support::repr_text::exact;
+use agent_runtime_support::repr_text::{exact, format_fixed_decimal};
 use agent_runtime_support::serde_json::Value;
+
+mod float_format;
+use self::float_format::{float_remainder, percent_float};
 
 pub type Res<T> = Result<T, Failure>;
 
@@ -347,8 +349,8 @@ pub fn fnum(value: &PyValue, fmt: &PyValue, suffix: &PyValue) -> Res<PyValue> {
         Err(error) => return Err(error.into()),
     };
     let formatted = match fmt.peel() {
-        PyValue::Str(layout) => match percent_float(layout.code_points(), number) {
-            Ok(points) => PyValue::Str(PyStr::from_code_points(points)),
+        PyValue::Str(layout) => match percent_float(layout, number) {
+            Ok(text) => PyValue::Str(text),
             Err(failure) if is_type_or_value(&failure) => return not_available(),
             Err(failure) => return Err(failure),
         },
@@ -378,13 +380,10 @@ fn is_type_or_value(failure: &Failure) -> bool {
 
 /// `fnum(v)` with the default format `%.2f` and no suffix, as a string.
 pub fn fnum_default(value: &PyValue) -> Res<PyStr> {
-    match fnum(
-        value,
-        &PyValue::str("%.2f"),
-        &PyValue::Str(PyStr::default()),
-    )? {
-        PyValue::Str(text) => Ok(text),
-        other => Ok(display(&other)),
+    match float_call(value.peel()) {
+        Ok(number) => Ok(py(&format_fixed_decimal(number, 2))),
+        Err(error) if error.is_type_or_value_error() => Ok(lit!("N/A")),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -1039,7 +1038,7 @@ impl ReportValue for Value {
             },
             _ => return Ok(lit!("N/A")),
         };
-        percent_float(lit!("%.2f").code_points(), number).map(PyStr::from_code_points)
+        Ok(py(&format_fixed_decimal(number, 2)))
     }
 
     fn decimal(&self) -> Res<PyStr> {

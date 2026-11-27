@@ -12,7 +12,6 @@ pub mod failure;
 pub mod json;
 pub mod pycall;
 pub mod pydyn;
-pub mod pyformat;
 pub mod pyjson;
 pub mod pylower;
 pub mod pynumber;
