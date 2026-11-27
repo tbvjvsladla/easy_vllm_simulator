@@ -21,7 +21,7 @@
 use crate::campaign::{join, os_error_text};
 use crate::load::{load_yaml_path, LoadFailure};
 use crate::manifest_gate::{
-    branch_topology_conflict, evaluate_manifest, manifest_or_empty, resolve_topology, BranchProbe,
+    branch_topology_conflict, evaluate_contract, manifest_or_empty, resolve_topology, BranchProbe,
     GateFailure, OwnerFrame, Raised, EXIT_NO_MANIFEST, EXIT_TOPOLOGY_MISMATCH, EXIT_USAGE,
     REDIRECT_TEMPLATE,
 };
@@ -1005,7 +1005,7 @@ pub fn execute(
         Err(failure) => return parse_failure(failure),
     };
 
-    let evaluation = match evaluate_manifest(&loaded, &Value::String(topology)) {
+    let evaluation = match evaluate_contract(&loaded, &Value::String(topology)) {
         Ok(evaluation) => evaluation,
         Err(GateFailure::Raised(raised)) => return Ok(crash_of_gate(owner, &raised)),
         Err(GateFailure::Unsupported { boundary, detail }) => {

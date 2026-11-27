@@ -248,8 +248,9 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C4() -> R {
     // the scan takes that bool, from the launcher's workspace, and reads the retired pointer only to warn
     let cli = read(SCAN_NODE_CLI_RS)?;
     req(
-        cli.contains("match local.hf_token_present() {") && cli.contains("Some(present) => PyValue::Bool(present),")
-            && cli.contains("role_contract::env_secret::hf_token_present(&root)"),
+        cli.contains("fn hf_token_present(&self) -> Option<bool> {")
+            && cli.contains("workspace_of_owner(owner.as_deref()).map(|root| role_contract::env_secret::hf_token_present(&root))")
+            && cli.contains("match local.hf_token_present() {\n                    Some(present) => Some(present),"),
         "the scan must take hf_token_present from the fixed-path judgement of the launcher's workspace, as a bool",
     )?;
     req(
@@ -322,10 +323,11 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C1() -> R {
     // only under `--emit-manifest` AND gate.status == "ok" AND a CONFIRMED (single|multi) topology, at exactly one call site.
     let cli = read(SCAN_NODE_CLI_RS)?;
     let cond = "if a.emit_manifest && gate_ok && (a.topology.equals(\"single\") || a.topology.equals(\"multi\")) {";
-    let gate_ok = "let gate_ok = matches!(get(&get(&envelope, \"gate\"), \"status\").peel(), PyValue::Str(word) if word.equals(\"ok\"));";
-    req(cli.contains(cond) && cli.contains(gate_ok) && count(&cli, "emit_manifest_block(") == 1
-        && index(&cli, gate_ok)? < index(&cli, cond)? && index(&cli, cond)? < index(&cli, "emit_manifest_block(")?,
-        "the Flag-attestation emit call must be gated on gate.status=='ok' AND a CONFIRMED (non-auto) topology -- a regression loosening this condition would let emit_manifest_block stamp complete:true/branch_verified:true on a blocked or speculative gate")?;
+    let gate_ok = "let mut gate_ok = report_member(gate.value(), \"status\").text_is(\"ok\");";
+    let emit = "stdout.push(manifest::emit_observed_manifest(&manifest_scan, clock)?);";
+    req(cli.contains(cond) && cli.contains(gate_ok) && cli.contains(emit) && count(&cli, "emit_observed_manifest(") == 1
+        && index(&cli, gate_ok)? < index(&cli, cond)? && index(&cli, cond)? < index(&cli, emit)?,
+        "the Flag-attestation emit call must be gated on gate.status=='ok' AND a CONFIRMED (non-auto) topology -- a regression loosening this condition would let emit_observed_manifest stamp complete:true/branch_verified:true on a blocked or speculative gate")?;
 
     // Layer A: single-topology matrix
     let single = |declared: &str, branch_topo: &str, mani_topo: &str| {

@@ -544,12 +544,12 @@ fn finish(
 /// Evaluate a C12 YAML manifest directly over S1 values. The ordered result can carry
 /// arbitrary-size TP integers and role keys whose JSON spelling is shared with a string key.
 pub fn evaluate_manifest_value(man: &Value, topology: &Value) -> Result<Evaluation, GateFailure> {
-    evaluate_manifest(man, topology).map(|evaluation| Evaluation {
+    evaluate_contract(man, topology).map(|evaluation| Evaluation {
         res: evaluation.into_legacy(),
     })
 }
 
-pub(crate) fn evaluate_manifest<'a>(
+pub(crate) fn evaluate_contract<'a>(
     man: &'a Value,
     topology: &Value,
 ) -> Result<ManifestEvaluation<'a>, GateFailure> {
