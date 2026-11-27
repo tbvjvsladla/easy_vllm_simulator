@@ -21,10 +21,13 @@ use crate::argv::{parse_with, ActionDef, Conversion, Kind, Outcome, Spec};
 use crate::campaign_record::{CampaignField as ReportField, CampaignRecord as ScanReport};
 use crate::cli::{on_large_stack, write_stderr, Streams, TRACEBACK_HEADER};
 use crate::pystr::PyStr as BStr;
+use crate::scan_node_build_method::{self as method_cli, CAPABILITY_FLAG, METHOD_FLAG};
 use crate::terminal;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::Value;
+use agent_runtime_support::yaml;
+use role_contract::build_method::{BuildMethod, Error as MethodError, ManifestPolicy};
 use role_contract::scan_node::{self as scan, Failure, GateReportValue, ObservedGate, Res};
 use role_contract::scan_node_files::{self as files, Files};
 use role_contract::scan_node_manifest::{self as manifest, Clock, ManifestScan, ScannedNode};
@@ -100,6 +103,8 @@ pub mod args {
     pub const MODEL_SOURCE: usize = 15;
     pub const EMIT_SUB_MANIFEST: usize = 16;
     pub const SELF_TEST: usize = 17;
+    pub const BUILD_METHOD: usize = 18;
+    pub const DOCKER_CAPABLE: usize = 19;
 }
 
 const fn action(
@@ -149,6 +154,8 @@ pub const SCAN_NODE: Spec = Spec::with_layouts(
         ),
         action("--emit-sub-manifest", Kind::Value, Conversion::Text, &[]),
         action("--self-test", Kind::Flag, Conversion::Text, &[]),
+        action(METHOD_FLAG, Kind::Value, Conversion::Text, &[]),
+        action(CAPABILITY_FLAG, Kind::Value, Conversion::Text, &[]),
     ],
     &[
         ("-h", 0),
@@ -170,6 +177,8 @@ pub const SCAN_NODE: Spec = Spec::with_layouts(
         ("--model-source", args::MODEL_SOURCE),
         ("--emit-sub-manifest", args::EMIT_SUB_MANIFEST),
         ("--self-test", args::SELF_TEST),
+        (METHOD_FLAG, args::BUILD_METHOD),
+        (CAPABILITY_FLAG, args::DOCKER_CAPABLE),
     ],
     crate::help_layouts_scan_node::LAYOUTS,
 );
@@ -429,6 +438,11 @@ fn ends_with(failure: &Failure, stderr: &RefCell<PyStr>) -> i32 {
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
 pub fn run(arguments: &[BStr], io: &mut Streams<'_>, world: &World<'_>) -> i32 {
+    if let Some((first, rest)) = arguments.split_first() {
+        if first.equals(method_cli::RESOLVE_FLAG) {
+            return method_cli::run_resolver(rest, io);
+        }
+    }
     if crate::scan_node_assemble::selects(arguments) {
         return crate::scan_node_assemble::run(arguments, io, world);
     }
@@ -450,6 +464,13 @@ pub fn run(arguments: &[BStr], io: &mut Streams<'_>, world: &World<'_>) -> i32 {
             return io.finish(2);
         }
     };
+    let (build_method, docker_capable) = match parse_install_method(&matches) {
+        Ok(options) => options,
+        Err(error) => {
+            write_stderr(io, &PyStr::new(&format!("[scan_node] {error}\n")));
+            return io.finish(role_contract::EXIT_USAGE);
+        }
+    };
     if matches.flag(args::SELF_TEST) {
         let (text, status) = role_contract::scan_node_selftest::run(world.host, world.files, world.clock);
         if let Err(failure) = io.write_plain(&b(&PyStr::new(&text))) {
@@ -459,7 +480,7 @@ pub fn run(arguments: &[BStr], io: &mut Streams<'_>, world: &World<'_>) -> i32 {
     }
     let finished = {
         let host: &(dyn Host + Sync) = world.host;
-        let parsed = Parsed::of(&matches);
+        let parsed = Parsed::of(&matches, build_method, docker_capable);
         let (files, clock, local) = (world.files, world.clock, world.local);
         on_large_stack(move || process(&parsed, host, files, clock, local))
     };
@@ -474,6 +495,34 @@ pub fn run(arguments: &[BStr], io: &mut Streams<'_>, world: &World<'_>) -> i32 {
         }
     }
     io.finish(finished.exit_code)
+}
+
+fn parse_install_method(
+    matches: &crate::argv::Matches,
+) -> Result<(Option<BuildMethod>, Option<bool>), String> {
+    let method = matches.value(args::BUILD_METHOD);
+    let capable = matches.value(args::DOCKER_CAPABLE);
+    if (method.is_some() || capable.is_some()) && !matches.flag(args::EMIT_MANIFEST) {
+        return Err(format!(
+            "{METHOD_FLAG} and {CAPABILITY_FLAG} require --emit-manifest"
+        ));
+    }
+    let method = method
+        .map(|value| {
+            value
+                .to_utf8()
+                .ok_or(MethodError::InvalidMethod)?
+                .parse::<BuildMethod>()
+        })
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let capable = capable
+        .map(|value| {
+            method_cli::parse_capability(&value.to_utf8().ok_or(MethodError::InvalidCapability)?)
+        })
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    Ok((method, capable))
 }
 
 /// The parsed command line as plain values (the part of the argparse namespace the program reads).
@@ -494,6 +543,8 @@ struct Parsed {
     sub_work_dir: Option<PyStr>,
     model_source: Option<PyStr>,
     emit_sub_manifest: Option<PyStr>,
+    build_method: Option<BuildMethod>,
+    docker_capable: Option<bool>,
 }
 
 impl Parsed {
@@ -514,7 +565,11 @@ impl Parsed {
             .filter(|value| !value.is_empty())
     }
 
-    fn of(matches: &crate::argv::Matches) -> Parsed {
+    fn of(
+        matches: &crate::argv::Matches,
+        build_method: Option<BuildMethod>,
+        docker_capable: Option<bool>,
+    ) -> Parsed {
         Parsed {
             topology: matches
                 .value(args::TOPOLOGY)
@@ -538,6 +593,8 @@ impl Parsed {
             sub_work_dir: matches.value(args::SUB_WORK_DIR).map(q),
             model_source: matches.value(args::MODEL_SOURCE).map(q),
             emit_sub_manifest: matches.value(args::EMIT_SUB_MANIFEST).map(q),
+            build_method,
+            docker_capable,
         }
     }
 }
@@ -586,6 +643,27 @@ fn scan_flow(
         say(stderr, "[scan] FAIL: --emit-manifest 에는 --topology single|multi 명시 필요 — 토폴로지는 terraforming_node 진입의 인터뷰로 선언한다(브랜치/스캔 추론으로 manifest 기입 금지).\n");
         return Ok(i32::try_from(gate_code).unwrap_or(1));
     }
+
+    let install_policy = if a.emit_manifest {
+        let topology = a.topology.to_utf8().unwrap_or_default();
+        // --manifest can supply scan input. Installation still targets the topology's manifest.
+        let installed = role_contract::manifest_path_for(Path::new("."), &topology);
+        match method_cli::initialize_at(
+            files,
+            &installed,
+            &topology,
+            a.build_method,
+            a.docker_capable,
+        ) {
+            Ok(policy) => policy,
+            Err(error) => {
+                say(stderr, &format!("[scan_node] {error}\n"));
+                return Ok(role_contract::EXIT_USAGE);
+            }
+        }
+    } else {
+        ManifestPolicy::default()
+    };
 
     let ic = probe::detect_interconnect(host)?;
     let socket_iface = ic.socket_iface().map(str::to_owned);
@@ -1064,6 +1142,9 @@ fn scan_flow(
             "\n# ===== manifest 기입 블록 (검증 통과 — 사람 확인 후 manifest.yaml 반영) =====\n",
         ));
         stdout.push(manifest::emit_observed_manifest(&manifest_scan, clock)?);
+        stdout.push(PyStr::new(&yaml::to_block_text(&Value::Object(
+            install_policy.fields(),
+        ))));
     }
     Ok(exit_code)
 }

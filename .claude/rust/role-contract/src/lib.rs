@@ -4,6 +4,7 @@
 use agent_runtime_support::serde_json::{json, Number, Value};
 use std::path::{Path, PathBuf};
 
+pub mod build_method;
 pub mod campaign;
 pub mod env_file_mode;
 pub mod env_secret;

@@ -33,7 +33,7 @@ when_to_use: >-
 
 - **Goal** — 토폴로지를 인터뷰로 확정하고 노드 사실을 스캔해 `output/<topology>/manifest.yaml` + 테라포밍-완수 Flag 를 발급한다(멀티면 서브 에이전트 작업환경까지).
 - **When to invoke** — fresh-clone(미테라포밍) 감지 · HW/네트워크/manifest 변경 · `scripts/staleness_gate.sh` 가 preflight 필요를 반환할 때. 하네스/provider·권한·프로젝트 신뢰·실행환경이 바뀌면 HW 재스캔 없이 §2.5.2로 들어간다. **조건부 preflight** 이지 매 작업 상시단계가 아니다. 기존 유효 승인·캠페인·로그인을 다시 요구하지 않는다. 블랙박스·오케스트레이션·캠페인 절차가 필요할 때는 아래 §라우팅 표의 reference 로 간다.
-- **Inputs** — 사용자 인터뷰 답(토폴로지·모델 획득 모드·multi 5-전제조건) · 노드 실측 스캔 · 현재 git 브랜치 · (선택) 이전 attestation.
+- **Inputs** — 사용자 인터뷰 답(토폴로지·모델 획득 모드·빌드 방식과 확인된 Docker 지원 여부·multi 5-전제조건) · 노드 실측 스캔 · 현재 git 브랜치 · (선택) 이전 attestation.
 - **Outputs** — `output/<topology>/manifest.yaml`(HITL 반영) · Flag attestation · (multi) `output/<topology>/sub_provision/` 스테이징 + 카나리 리포트.
 - **State transitions** — 산출물은 `execution-approved` 의 **전제**(HW 사실·Flag)를 만든다. runtime-ready/evidence-complete/promotion-ready 판정은 `.claude/policies/runtime/completion_gate.sh` 소유.
 - **Deterministic commands** — 아래 §공개 표면 표가 전수다. 플래그의 단일 권위는 각 스크립트의 `--help` 다(여기 손으로 적지 않는다).
@@ -214,6 +214,7 @@ ib_write_bw 오케스트레이션 · 호스트 안전체계 Y/N 설명·승인(�
 | `.claude/skills/terraforming_node/scripts/host_safety/` | §2.6 | ✓ | 협역 워치독 `mem_watchdog.sh`(`mem_watchdog` 실행파일의 런처) · 호스트 안전 설치자 `install_host_safety.sh`(`bb_host host-safety` 런처 — memwatch 상시 유닛·drop-caches+sudoers·earlyoom·SBSA 하드웨어 워치독) |
 
 - 벤치 owner 의 build→native 자체검사가 원래 정본 경로에서 읽는 기초층 의존은 닫힌 목록 `SUB_BENCH_FOUNDATION_RUNTIME`(`render_sub_env.rs` · 목록의 정본)으로 adversarial-benchmark 가 가는 서브에만 배달된다. 오케스트레이터가 아니며 `.claude/runtime/node_blackbox/` 의 설치용 사본과는 다른 자리다.
+- `scan_node.sh`의 설치 방식 입력과 읽기 전용 방식 해소 명령은 [onboarding](references/install/onboarding.md#설치-빌드-방식)을 따른다.
 - 서브 배달에는 `.py` 가 없다 — 하네스 프로그램은 `.sh` 런처 + 그것을 빌드하는 Rust 크레이트 **소스**(경로 의존 폐포 포함 · `target/` 제외)로만 가고, 서브가 배달된 `build_rust_packages.sh`·adversarial-benchmark `build_rust.sh` 로 자기 아키텍처용 ELF 를 빌드한다. 런타임블럭 복제는 추적 `.py` 를 건너뛴다.
 
 ## 5. 금지

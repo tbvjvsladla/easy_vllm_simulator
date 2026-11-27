@@ -12,6 +12,8 @@ global	exit	*	101	panic — 계약 코드가 아니고 결함이다(소비자에
 global	exit	*	126	실행 불가(실행파일은 있으나 실행할 수 없음 · 셸 예약)	fixed	-	h32 E1	evs-rust-261122:h32
 global	exit	*	127	실행파일 없음(셸 예약)	fixed	-	h32 E1	evs-rust-261122:h32
 global	exit	*	128+N	신호 N 으로 끝남(129 HUP · 130 INT · 143 TERM)	fixed	-	h30 결정 4	evs-rust-261122:h30
+role-contract	status	build_method	docker	Docker 설치 정책 또는 해당 런의 실행 방식	fixed	-	.claude/rust/role-contract/src/build_method.rs	evs-rust-261122:h21
+role-contract	status	build_method	native	호스트 uv + venv 설치 정책 또는 해당 런의 실행 방식	fixed	-	.claude/rust/role-contract/src/build_method.rs	evs-rust-261122:h22
 launcher	exit	*	2	런처 공통 형식 "ELF 없음·실행 불가 → 2"(약 234곳) — 정본은 127·126(E1). 런처를 옮기는 cell 이 없어 c21 이 모아 고친다	clash-pending	c21-clash-cleanup	.claude/rust/runtime-support/contract/consumers.md「런처와 환경 변수」;.claude/skills/terraforming_node/scripts/manifest_contract.sh:5	evs-rust-261122:h32
 # ── adversarial-benchmark
 exec	exit	lite_bench.sh	3	serve 미가동	fixed	-	.claude/skills/adversarial-benchmark/scripts/lite_bench.sh:172	-

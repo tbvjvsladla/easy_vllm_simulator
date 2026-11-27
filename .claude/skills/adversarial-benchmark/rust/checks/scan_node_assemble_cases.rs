@@ -108,3 +108,356 @@ fn the_modes_refuse_missing_inputs_as_usage() {
         assert!(out.stdout.is_empty(), "{args:?}");
     }
 }
+
+mod build_method {
+    use super::{record, scratch, Path, PathBuf};
+    use agent_runtime_support::{serde_json::Value, yaml};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Output};
+
+    struct Fixture {
+        root: PathBuf,
+        bin: PathBuf,
+        trace: PathBuf,
+    }
+
+    impl Fixture {
+        fn new(tag: &str) -> Self {
+            let root = scratch(tag);
+            let bin = root.join("fixture-bin");
+            let trace = root.join("started");
+            std::fs::create_dir_all(&bin).unwrap();
+            for (name, script) in [
+                ("git", "printf 'single-node\\n'"),
+                ("nvcc", "printf 'Cuda compilation tools, release 13.2\\n'"),
+                (
+                    "nvidia-smi",
+                    "case \"$1\" in
+                    -L) printf 'GPU 0: fixture\\n';;
+                    --query-gpu=name) printf 'NVIDIA TEST\\n';;
+                    --query-gpu=driver_version) printf '580.0.1\\n';;
+                    --query-gpu=memory.total,compute_cap) printf '16384, 12.0\\n';;
+                    *) exit 99;;
+                esac",
+                ),
+                ("docker", "exit 99"),
+                ("uv", "exit 99"),
+                ("vllm", "exit 99"),
+                ("guidellm", "exit 99"),
+            ] {
+                let path = bin.join(name);
+                std::fs::write(
+                    &path,
+                    format!("#!/bin/sh\nprintf '%s\\n' \"${{0##*/}}\" >> \"$TRACE\"\n{script}\n"),
+                )
+                .unwrap();
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            Self { root, bin, trace }
+        }
+
+        fn run(&self, args: &[&str]) -> Output {
+            let launcher = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../terraforming_node/scripts/scan_node.sh");
+            Command::new("/bin/bash")
+                .arg(launcher)
+                .args(args)
+                .current_dir(&self.root)
+                .env_clear()
+                .env("PATH", &self.bin)
+                .env("TRACE", &self.trace)
+                .env("SCAN_NODE_BIN", env!("CARGO_BIN_EXE_scan_node"))
+                .env("LOGNAME", "fixture")
+                .env("LC_ALL", "C.UTF-8")
+                .env("TZ", "UTC")
+                .output()
+                .unwrap()
+        }
+
+        fn emitted(&self, options: &[&str]) -> String {
+            let mut args = vec![
+                "--topology",
+                "single",
+                "--emit-manifest",
+                "--model-source",
+                "managed",
+            ];
+            args.extend_from_slice(options);
+            let stdout = success(self.run(&args));
+            let (_, yaml) = stdout
+                .split_once("\n# ===== manifest ")
+                .expect("emission block");
+            format!("# ===== manifest {yaml}")
+        }
+
+        fn install(&self, topology: &str, bytes: &str) -> PathBuf {
+            let path = self
+                .root
+                .join("output")
+                .join(topology)
+                .join("manifest.yaml");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+            path
+        }
+
+        fn trace(&self) -> String {
+            match std::fs::read_to_string(&self.trace) {
+                Ok(trace) => trace,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(error) => panic!("{error}"),
+            }
+        }
+
+        fn resolve(&self, topology: &str, options: &[&str]) -> Output {
+            let mut args = vec!["--resolve-build-method", "--topology", topology];
+            args.extend_from_slice(options);
+            self.run(&args)
+        }
+    }
+
+    fn success(out: Output) -> String {
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn refusal(out: Output, reason: &str) {
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn method(body: &str) -> Value {
+        yaml::from_str(body).unwrap()["build_method"].clone()
+    }
+
+    #[test]
+    fn main_emits_the_install_choice_and_rereads_it_for_reconfiguration() {
+        let capable = Fixture::new("capable-main");
+        let docker = capable.emitted(&["--docker-capable=true"]);
+        assert_eq!(method(&docker), "docker");
+        assert_eq!(yaml::from_str(&docker).unwrap()["docker_capable"], true);
+        let manifest = capable.install("single", &docker);
+        assert_eq!(success(capable.resolve("single", &[])), "docker\n");
+        assert_eq!(
+            success(capable.resolve("single", &["--build-method", "native"])),
+            "native\n"
+        );
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), docker);
+
+        let native = capable.emitted(&["--build-method", "native"]);
+        assert_eq!(method(&native), "native");
+        capable.install("single", &native);
+        assert_eq!(method(&capable.emitted(&[])), "native");
+        assert_eq!(success(capable.resolve("single", &[])), "native\n");
+        let trace_before_refusal = capable.trace();
+        refusal(
+            capable.resolve("single", &["--build-method", "docker"]),
+            "configure --build-method docker through Terraforming",
+        );
+        assert_eq!(capable.trace(), trace_before_refusal);
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), native);
+
+        let changed = capable.emitted(&["--build-method", "docker"]);
+        assert_eq!(method(&changed), "docker");
+        assert_eq!(
+            std::fs::read_to_string(&manifest).unwrap(),
+            native,
+            "main emission needs human application"
+        );
+        capable.install("single", &changed);
+        assert_eq!(
+            success(capable.resolve("single", &["--build-method", "docker"])),
+            "docker\n"
+        );
+    }
+
+    #[test]
+    fn changing_an_installed_native_method_requires_confirmed_docker_capability() {
+        let fixture = Fixture::new("unconfirmed-docker");
+        let native = "topology: single\nbuild_method: native\n";
+        let manifest = fixture.install("single", native);
+        assert_eq!(success(fixture.resolve("single", &[])), "native\n");
+        refusal(
+            fixture.resolve(
+                "single",
+                &["--build-method", "docker", "--docker-capable", "true"],
+            ),
+            "configure --build-method docker through Terraforming",
+        );
+        refusal(
+            fixture.run(&[
+                "--topology",
+                "single",
+                "--emit-manifest",
+                "--build-method",
+                "docker",
+            ]),
+            "confirm Docker capability through Terraforming",
+        );
+        assert_eq!(fixture.trace(), "");
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), native);
+
+        let docker = fixture.emitted(&["--build-method", "docker", "--docker-capable", "true"]);
+        assert_eq!(method(&docker), "docker");
+        assert_eq!(yaml::from_str(&docker).unwrap()["docker_capable"], true);
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), native);
+        fixture.install("single", &docker);
+        assert_eq!(success(fixture.resolve("single", &[])), "docker\n");
+    }
+
+    #[test]
+    fn native_only_refuses_before_any_scanner_probe_or_runtime_command() {
+        let fixture = Fixture::new("native-only");
+        refusal(
+            fixture.run(&[
+                "--topology",
+                "single",
+                "--emit-manifest",
+                "--docker-capable",
+                "false",
+                "--build-method",
+                "docker",
+            ]),
+            "Docker capability is unavailable",
+        );
+        assert_eq!(fixture.trace(), "");
+
+        let native = fixture.emitted(&["--docker-capable", "false"]);
+        assert_eq!(method(&native), "native");
+        assert_eq!(yaml::from_str(&native).unwrap()["docker_capable"], false);
+        let manifest = fixture.install("single", &native);
+        assert_eq!(success(fixture.resolve("single", &[])), "native\n");
+        let trace_before_refusal = fixture.trace();
+        assert!(trace_before_refusal
+            .lines()
+            .any(|command| command == "nvidia-smi"));
+        refusal(
+            fixture.resolve(
+                "single",
+                &["--build-method", "docker", "--docker-capable", "true"],
+            ),
+            "Docker capability is unavailable",
+        );
+        assert_eq!(fixture.trace(), trace_before_refusal);
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), native);
+    }
+
+    #[test]
+    fn sub_assembly_uses_local_provisioning_and_confirmation_keeps_the_choice() {
+        let fixture = Fixture::new("sub-policy");
+        std::fs::write(
+            fixture.root.join("values.yaml"),
+            "topology: single\nbuild_method: docker\ndocker_capable: true\nmodel_source: managed\nnas_model_path: /srv/fixture\nnodes:\n- role: main\n  host: main.invalid\n- role: sub\n  host: sub.invalid\n",
+        )
+        .unwrap();
+        refusal(
+            fixture.run(&[
+                "--assemble-sub-manifest",
+                "values.yaml",
+                "--docker-capable",
+                "false",
+                "--build-method",
+                "docker",
+            ]),
+            "Docker capability is unavailable",
+        );
+        assert_eq!(fixture.trace(), "");
+        let report = success(fixture.run(&[
+            "--assemble-sub-manifest",
+            "values.yaml",
+            "--docker-capable",
+            "false",
+        ]));
+        assert!(report.contains("\"readiness\": false"));
+        let path = fixture.root.join("output/single/manifest.yaml");
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(method(&body), "native");
+        assert_eq!(yaml::from_str(&body).unwrap()["docker_capable"], false);
+
+        let _ = success(fixture.run(&["--assemble-sub-manifest", "values.yaml"]));
+        assert_eq!(method(&std::fs::read_to_string(&path).unwrap()), "native");
+        std::fs::write(
+            fixture.root.join("record.json"),
+            record("NVIDIA TEST", "main"),
+        )
+        .unwrap();
+        let report = success(fixture.run(&["--confirm-sub-manifest", "record.json"]));
+        assert!(report.contains("\"readiness\": true"));
+        assert_eq!(method(&std::fs::read_to_string(&path).unwrap()), "native");
+    }
+
+    #[test]
+    fn legacy_manifests_and_multi_authority_are_resolved_from_yaml() {
+        let fixture = Fixture::new("legacy-resolve");
+        refusal(fixture.resolve("single", &[]), "manifest.yaml");
+        let legacy = "topology: single\n";
+        let path = fixture.install("single", legacy);
+        assert_eq!(success(fixture.resolve("single", &[])), "docker\n");
+        assert_eq!(
+            success(fixture.resolve("single", &["--docker-capable", "false"])),
+            "native\n"
+        );
+        refusal(
+            fixture.resolve(
+                "single",
+                &["--docker-capable", "false", "--build-method", "docker"],
+            ),
+            "Docker capability is unavailable",
+        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), legacy);
+        fixture.install("single", "topology: single\nbuild_method: docker\n");
+        refusal(
+            fixture.resolve("single", &["--docker-capable", "false"]),
+            "Docker capability is unavailable",
+        );
+        for (document, message) in [
+            (
+                "topology: single\nbuild_method: null\n",
+                "build_method must be",
+            ),
+            (
+                "topology: single\nbuild_method: Docker\n",
+                "build_method must be",
+            ),
+            (
+                "topology: single\ndocker_capable: 'false'\n",
+                "docker_capable must be",
+            ),
+            (
+                "topology: single\nbuild_method: docker\nbuild_method: native\n",
+                "duplicate mapping key",
+            ),
+        ] {
+            fixture.install("single", document);
+            refusal(fixture.resolve("single", &[]), message);
+        }
+        fixture.install("multi", "topology: single\n");
+        refusal(fixture.resolve("multi", &[]), "requested topology");
+        fixture.install(
+            "multi",
+            "topology: multi\nself_role: sub\nbuild_method: docker\n",
+        );
+        refusal(fixture.resolve("multi", &[]), "main checkout");
+        fixture.install(
+            "multi",
+            "topology: multi\nself_role: main\nbuild_method: 'native'\n",
+        );
+        assert_eq!(success(fixture.resolve("multi", &[])), "native\n");
+        assert_eq!(fixture.trace(), "");
+    }
+}

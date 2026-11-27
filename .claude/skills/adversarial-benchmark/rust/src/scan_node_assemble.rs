@@ -11,15 +11,23 @@
 //! Both are decided before the argparse interface of the original (like `--narrow-env-mode`), so the original usage and help stay as they were.
 
 use crate::pystr::PyStr as BStr;
+use crate::scan_node_build_method::{
+    initialize_at, parse_capability, CAPABILITY_FLAG, METHOD_FLAG,
+};
 use crate::scan_node_cli::World;
-use agent_runtime_support::{json, serde_json::{self, json, Value}};
 use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::yaml::to_block_text;
+use agent_runtime_support::{
+    json,
+    serde_json::{self, json, Value},
+};
+use role_contract::build_method::BuildMethod;
 use role_contract::load::load_yaml_path;
 use role_contract::manifest_gate::{evaluate_manifest_value, EXIT_NO_FLAG};
-use std::ffi::OsStr;
 use role_contract::scan_node_probe as probe;
 use role_contract::sub_assembly::{apply_confirmation, assemble_sub_manifest, assembly_summary};
+use std::ffi::OsStr;
+use std::path::Path;
 
 pub const ASSEMBLE_FLAG: &str = "--assemble-sub-manifest";
 pub const CONFIRM_FLAG: &str = "--confirm-sub-manifest";
@@ -41,6 +49,8 @@ struct Options {
     input: String,
     topology: Option<String>,
     target: Option<String>,
+    build_method: Option<BuildMethod>,
+    docker_capable: Option<bool>,
 }
 
 fn parse(arguments: &[BStr]) -> Result<Options, String> {
@@ -53,7 +63,14 @@ fn parse(arguments: &[BStr]) -> Result<Options, String> {
     if input.is_empty() || input.starts_with("--") {
         return Err(format!("{} 는 입력 파일 경로가 필요하다", words[0]));
     }
-    let mut options = Options { mode: words[0].clone(), input, topology: None, target: None };
+    let mut options = Options {
+        mode: words[0].clone(),
+        input,
+        topology: None,
+        target: None,
+        build_method: None,
+        docker_capable: None,
+    };
     let mut index = 2;
     while index < words.len() {
         let word = &words[index];
@@ -65,6 +82,15 @@ fn parse(arguments: &[BStr]) -> Result<Options, String> {
             options.topology = Some(value.clone());
         } else if word == target_flag {
             options.target = Some(value.clone());
+        } else if options.mode == ASSEMBLE_FLAG && word == METHOD_FLAG {
+            options.build_method = Some(
+                value
+                    .parse::<BuildMethod>()
+                    .map_err(|error| error.to_string())?,
+            );
+        } else if options.mode == ASSEMBLE_FLAG && word == CAPABILITY_FLAG {
+            options.docker_capable =
+                Some(parse_capability(value).map_err(|error| error.to_string())?);
         } else {
             return Err(format!("알 수 없는 인자: {word}"));
         }
@@ -94,7 +120,7 @@ fn load(path: &str) -> Result<Value, String> {
 pub fn run(arguments: &[BStr], io: &mut crate::cli::Streams<'_>, world: &World<'_>) -> i32 {
     let options = match parse(arguments) {
         Ok(options) => options,
-        Err(message) => return fail(io, EXIT_USAGE, &format!("usage: scan_node {ASSEMBLE_FLAG} <main-values.yaml> [--topology T] [--out P] | {CONFIRM_FLAG} <record.json> [--topology T] [--manifest P] — {message}")),
+        Err(message) => return fail(io, EXIT_USAGE, &format!("usage: scan_node {ASSEMBLE_FLAG} <main-values.yaml> [--topology T] [--out P] [--build-method docker|native] [--docker-capable true|false] | {CONFIRM_FLAG} <record.json> [--topology T] [--manifest P] — {message}")),
     };
     if options.mode == ASSEMBLE_FLAG {
         assemble(&options, io, world)
@@ -127,6 +153,20 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
     if topology_name != "single" && topology_name != "multi" {
         return fail(io, EXIT_USAGE, "값 파일에도 --topology 에도 single|multi 가 없다");
     }
+    let target = options
+        .target
+        .clone()
+        .unwrap_or_else(|| format!("output/{topology_name}/manifest.yaml"));
+    let policy = match initialize_at(
+        world.files,
+        Path::new(&target),
+        &topology_name,
+        options.build_method,
+        options.docker_capable,
+    ) {
+        Ok(policy) => policy,
+        Err(error) => return fail(io, EXIT_USAGE, &error.to_string()),
+    };
     let mut hw = probe::collect_local_hw(world.host).report();
     match probe::scan_gpu_memory(world.host) {
         Ok(memory) => memory.add_to_report(&mut hw),
@@ -140,10 +180,13 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
         Ok(hw) => hw,
         Err(error) => return fail(io, EXIT_NOT_VALID, &format!("manifest 를 YAML 로 쓸 수 없다: {error}")),
     };
-    let manifest = match assemble_sub_manifest(&values, &hw, world.clock) {
+    let mut manifest = match assemble_sub_manifest(&values, &hw, world.clock) {
         Ok(manifest) => manifest,
         Err(_) => return fail(io, EXIT_NOT_VALID, "서브 manifest 조립 실패 — 값 파일 형식을 확인하라"),
     };
+    for (key, value) in policy.fields() {
+        manifest[&key] = value;
+    }
     let (flag, code, reason) = match gate(&manifest, &topology_name) {
         Ok(verdict) => verdict,
         Err(message) => return fail(io, EXIT_NOT_VALID, &message),
@@ -161,7 +204,6 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
     if !stand_in_flag {
         return fail(io, EXIT_NOT_VALID, &format!("확인을 가정해도 계약을 통과하지 못한다(GPU 미관측·필드 누락) — exit {stand_in_code}: {stand_in_reason} — 아무것도 쓰지 않았다"));
     }
-    let target = options.target.clone().unwrap_or_else(|| format!("output/{topology_name}/manifest.yaml"));
     if let Err(message) = write_manifest(&target, &manifest) {
         return fail(io, EXIT_REFUSED, &message);
     }

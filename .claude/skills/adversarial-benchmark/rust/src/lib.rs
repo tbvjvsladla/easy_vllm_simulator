@@ -126,6 +126,7 @@ pub mod roofline_cli;
 mod roofline_selftest;
 pub mod scan_node_assemble;
 pub mod scan_node_boundary;
+mod scan_node_build_method;
 pub mod scan_node_cli;
 pub mod scan_node_host;
 pub mod scan_node_selfcheck;

@@ -102,6 +102,29 @@ provider 별 실행문법은 `references/orchestration/agent-control-adapter.md`
 - **HITL 없는 자동 경로 신설 절대 금지.** 경로값은 manifest 에서만 해소(하드코딩 금지).
 
 
+## 설치 빌드 방식
+
+기존 테라포밍 인터뷰에서 Docker 지원 여부와 설치 빌드 방식 선택을 확인한다. 이미 확인된 프로비저닝 사실을
+`--docker-capable true|false`로 넘기고, 사용자가 방식을 지정하면 `--build-method docker|native`를 넘긴다.
+메인은 기존 `scan_node.sh --topology T --emit-manifest`에 인자를 추가해 사람이 반영할 YAML 블록을 얻는다.
+싱글 서브는 같은 인자를 `scan_node.sh --assemble-sub-manifest <main-values.yaml>` 뒤에 붙여 자기 manifest를 조립한다.
+싱글 서브는 자기 설치값을 사용한다. 멀티 런의 방식은 메인 checkout의 manifest에서 해소한다.
+
+설치 선택은 `output/<topology>/manifest.yaml`의 `build_method`에 기록한다. 확인한 Docker 지원 여부는
+별도 YAML boolean `docker_capable`에 기록한다. 처음 설치할 때 선택을 생략하면 Docker 지원 환경은 `docker`,
+Native 전용 환경은 `native`를 사용한다. 선택을 생략한 재설치는 저장한 방식을 유지한다. 새 프로비저닝 사실과
+저장한 Docker 방식이 충돌하면 `--build-method native`로 함께 재설정한다. Docker 지원 여부는 장비 이름으로 추정하지 않는다.
+
+런타임 호출자는 기존 준비 검사를 유지하고 기동 전에 `role_contract::build_method::read_installed`와
+`ManifestPolicy::resolve`를 호출한다. 셸 진입점은 `scan_node.sh --resolve-build-method --help`의 읽기 전용
+인터페이스를 쓸 수 있다. 구형 manifest에서 값이 없으면 Docker 호환 기본값을 사용하며, 확인된 Native 전용 사실이
+있으면 Native로 해소한다. Native 전용 또는 설치 방식이 Native인 노드의 명시 Docker 요청은 입력 오류다.
+설치 정책이 Native인 노드를 Docker로 전환하려면 테라포밍에서 Docker 지원을 확인한다. 저장된 지원 여부가
+없으면 인터뷰에서 확인한 프로비저닝 사실을 설치 입력 `--docker-capable true`로 전달한다. 런타임에서
+전달하는 지원 여부는 설치 정책을 바꿀 수 없다.
+설치 정책이 Docker일 때의 단발 Native 요청은 manifest에 쓰지 않는다. 해소 결과는 런의 선택이며 실제 기동은
+런타임 소유자가 확인한다. wheel/source 빌드 트랙은 기존 절차를 따른다.
+
 ## 보조 스크립트 메모 (옛 §4 에서 이관)
 
 - `scripts/staleness_gate.sh` — **조건부 preflight 결정론 트리거**(`--topology`·`--repo`·`--observed`·`--self-test`). 2축(manifest/Flag · HW 드리프트) → 안정 reason code. 미평가 축은 `skipped:*` 로 음성정직 표기(조용한 통과 ✗). **HW 축의 interconnect 6필드는 topology=single 에서 비교하지 않는다**(2026-08-21 · approved_by AhnSangHun) — single 은 분산서빙을 안 해 interconnect 를 쓰지 않으므로 manifest 의 "미사용" 선언 ↔ 실측 RoCE 발산은 의도된 것이다. `scan_node.evaluate_gate` 의 single 의미론(RoCE 존재 = warning, gate note "interconnect 스캔 skip(실패 아님)")과 정합. **multi 는 유지**(텐서패브릭이므로 완화 ✗). 제외 적용 시 `notes` 에 표기한다(침묵 ✗).
