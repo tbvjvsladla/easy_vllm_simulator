@@ -14,7 +14,7 @@
 use crate::guidellm::Failure;
 use crate::pynumber::{float_from_int, int_from_str, round_to_places};
 use crate::pyops::{compare, Compare};
-use crate::pysort::{py_eq, sorted_by_key};
+use crate::pysort::{py_eq, sorted_by_borrowed_key, sorted_by_key};
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_text::cat;
@@ -640,9 +640,9 @@ impl SummaryValue for PyValue {
         let zero = PyValue::int(0);
         let keys: Vec<_> = entries
             .iter()
-            .map(|&entry| key_or_zero(entry, field, &zero).clone())
+            .map(|&entry| key_or_zero(entry, field, &zero))
             .collect();
-        sorted_by_key(entries, &keys)
+        sorted_by_borrowed_key(entries, &keys)
     }
     fn null() -> Self {
         PyValue::None

@@ -17,6 +17,7 @@ use crate::failure::Failure;
 use crate::pynumber::PyException;
 use crate::pyops::{compare, num_of, Compare};
 use crate::pyvalue::{same_nan_object, PyValue};
+use std::borrow::Borrow;
 
 /// Python's container comparison and `in`: two values that are the same object are equal, whatever `==` says
 /// (`[nan] == [nan]` when both hold one NaN object). The top-level `==` operator does not do this; `py_eq` does it
@@ -78,20 +79,28 @@ fn lt_failure(error: PyException) -> Failure {
 
 /// `sorted(items, key=...)` given the key of each item: the items in sorted order, or the first `TypeError`.
 pub fn sorted_by_key<T>(items: Vec<T>, keys: &[PyValue]) -> Result<Vec<T>, Failure> {
+    sort_keyed_items(items, keys)
+}
+
+/// Sorts items with borrowed keys using the same comparison order and errors as [`sorted_by_key`].
+///
+/// # Panics
+///
+/// Panics unless there is one key per item.
+pub fn sorted_by_borrowed_key<T>(items: Vec<T>, keys: &[&PyValue]) -> Result<Vec<T>, Failure> {
+    sort_keyed_items(items, keys)
+}
+
+fn sort_keyed_items<T>(items: Vec<T>, keys: &[impl Borrow<PyValue>]) -> Result<Vec<T>, Failure> {
     assert_eq!(items.len(), keys.len(), "one key per item");
-    let order = sorted_order(keys)?;
+    let order = sort_with(keys.len(), &|left, right| {
+        py_lt(keys[left].borrow(), keys[right].borrow()).map_err(lt_failure)
+    })?;
     let mut slots: Vec<Option<T>> = items.into_iter().map(Some).collect();
     Ok(order
         .into_iter()
         .map(|index| slots[index].take().expect("each index appears once"))
         .collect())
-}
-
-/// The permutation `list.sort` produces for the keys.
-fn sorted_order(keys: &[PyValue]) -> Result<Vec<usize>, Failure> {
-    sort_with(keys.len(), &|left, right| {
-        py_lt(&keys[left], &keys[right]).map_err(lt_failure)
-    })
 }
 
 /// What [`comparison_schedule`] reports: the comparisons made and how the sort ended.
