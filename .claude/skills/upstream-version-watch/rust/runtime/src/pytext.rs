@@ -2,9 +2,8 @@
 
 use crate::thrown::{Done, Thrown};
 use crate::unicode_class::{ALPHA, DIGIT};
-use crate::unicode_decimal::DECIMAL;
 use agent_runtime_support::pynumber::int_from_str;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::pystr::{is_decimal_digit, PyStr};
 use agent_runtime_support::pyvalue::{PyValue, Typed};
 use num_bigint::BigInt;
 
@@ -29,7 +28,7 @@ pub fn is_digit(code_point: u32) -> bool {
 
 /// What `\d` of a `str` regular expression matches: `str.isdecimal()` of one character (Unicode `Nd`; `²` is a digit but not a decimal).
 pub fn is_decimal(code_point: u32) -> bool {
-    in_ranges(DECIMAL, code_point)
+    is_decimal_digit(code_point)
 }
 
 /// `str.isalpha()` of one character.
