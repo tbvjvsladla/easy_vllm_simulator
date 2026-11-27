@@ -656,7 +656,7 @@ pub fn spec_declaration(
             body = block.join(&' ');
         }
         let raw: Vec<char> = strip_set(strip_space(&body), &['\'', '"']).to_vec();
-        let lowered = crate::pylower::python_lower(&to_string(&raw));
+        let lowered = to_string(&raw).to_lowercase();
         if matches!(
             lowered.as_str(),
             "" | "null" | "none" | "~" | "{}" | "false"

@@ -11,7 +11,6 @@
 
 use crate::http_direct::PyException;
 use crate::py_errors::{attribute_error, builtin, not_a_container, not_iterable};
-use agent_runtime_support::pylower::python_lower;
 use agent_runtime_support::pystr::{is_python_space, PyStr};
 use agent_runtime_support::pyvalue::{PyValue, Typed};
 
@@ -77,27 +76,6 @@ fn contains_sequence(haystack: &[u32], needle: &str) -> bool {
         .any(|window| window == needle)
 }
 
-/// `str.lower()` on text that may hold lone surrogates: the valid runs are lowered by the shared Unicode rules, a surrogate stays as it is.
-fn lower(text: &PyStr) -> PyStr {
-    let mut out = Vec::with_capacity(text.len());
-    let mut run = String::new();
-    let flush = |run: &mut String, out: &mut Vec<u32>| {
-        out.extend(python_lower(run).chars().map(point));
-        run.clear();
-    };
-    for &code in text.code_points() {
-        match char::from_u32(code) {
-            Some(ch) => run.push(ch),
-            None => {
-                flush(&mut run, &mut out);
-                out.push(code);
-            }
-        }
-    }
-    flush(&mut run, &mut out);
-    PyStr::from_code_points(out)
-}
-
 enum RequirementPolicy {
     Drop,
     Keep,
@@ -142,7 +120,7 @@ fn filter_utf8(
         None => requirement,
     };
     let base = trim(base);
-    match requirement_policy(&python_lower(requirement_name(base)), exempt_transformers) {
+    match requirement_policy(&requirement_name(base).to_lowercase(), exempt_transformers) {
         RequirementPolicy::Drop => None,
         RequirementPolicy::Keep => Some(base.to_owned()),
         RequirementPolicy::Ceiling { name, constraint } => {
@@ -177,9 +155,8 @@ pub(crate) fn parse_utf8_requirements(requirements: &[String], version: &str) ->
 
 pub(crate) fn mentions_transformers(requirements: &[String]) -> bool {
     requirements.iter().any(|line| {
-        python_lower(requirement_name(
-            line.split_once(';').map_or(line, |(name, _)| name),
-        )) == "transformers"
+        requirement_name(line.split_once(';').map_or(line, |(name, _)| name)).to_lowercase()
+            == "transformers"
     })
 }
 
@@ -206,7 +183,7 @@ fn filter_code_points(
     let name = PyStr::from_code_points(base_points[..name_end].to_vec()).strip();
     // A name with a lone surrogate can neither match a base package nor receive a ceiling.
     let policy = match name.to_utf8() {
-        Some(name) => requirement_policy(&python_lower(&name), exempt_transformers),
+        Some(name) => requirement_policy(&name.to_lowercase(), exempt_transformers),
         None => RequirementPolicy::Keep,
     };
     match policy {
@@ -355,7 +332,12 @@ pub(crate) fn read_metadata_fields(
 fn distribution_version(names: &[PyStr], versions: &[PyStr]) -> Result<String, Box<PyException>> {
     if let ([name], [version]) = (names, versions) {
         let version = version.strip();
-        if lower(&name.strip()).equals("vllm") && is_version_text(&version) {
+        if name
+            .strip()
+            .to_utf8()
+            .is_some_and(|name| name.to_lowercase() == "vllm")
+            && is_version_text(&version)
+        {
             return Ok(version.to_utf8().expect("validated ASCII version"));
         }
     }

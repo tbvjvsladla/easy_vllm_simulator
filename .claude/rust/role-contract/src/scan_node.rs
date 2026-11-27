@@ -396,7 +396,7 @@ pub(crate) fn is_dotted_digits(text: &PyStr) -> bool {
 fn lower_text(value: &PyStr) -> Res<String> {
     value
         .to_utf8()
-        .map(|own| agent_runtime_support::pylower::python_lower(&own))
+        .map(|own| own.to_lowercase())
         .ok_or_else(|| unsupported("str.lower() of a lone surrogate is not modelled"))
 }
 
@@ -524,7 +524,7 @@ pub(crate) fn platform_preset(gpu_model: Option<&PyStr>) -> Res<(&'static str, S
     if let Some(model) = gpu_model {
         let lowered = lower_text(model)?;
         for (needle, preset) in PLATFORM_PRESET_BY_GPU {
-            if lowered.contains(&agent_runtime_support::pylower::python_lower(needle)) {
+            if lowered.contains(&needle.to_lowercase()) {
                 return Ok((preset, format!("derived:gpu_model~{needle}")));
             }
         }
