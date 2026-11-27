@@ -243,6 +243,65 @@ pub(crate) enum CampaignField<'a> {
     Wire(&'a PyValue),
 }
 
+#[derive(Clone, Copy)]
+enum MixedEquality {
+    PythonNativeFirst,
+    PythonWireFirst,
+    Declaration,
+}
+
+impl MixedEquality {
+    fn matches(self, native: &Value, wire: &PyValue) -> bool {
+        use crate::pysort::py_eq;
+
+        match (native, wire.peel()) {
+            (Value::Array(native), PyValue::List(wire)) => {
+                native.len() == wire.len()
+                    && native
+                        .iter()
+                        .zip(wire)
+                        .all(|(left, right)| self.matches(left, right))
+            }
+            (Value::Object(native), PyValue::Dict(wire)) => {
+                if native.len() != wire.len() {
+                    return false;
+                }
+                // Python-style equality searches the right-hand entries by rendered key.
+                // A specialized wire key can render the same text as a string key.
+                match self {
+                    Self::PythonNativeFirst => native.iter().all(|(name, value)| {
+                        wire.iter()
+                            .find(|(key, _)| key.equals(name))
+                            .is_some_and(|(_, other)| self.matches(value, other))
+                    }),
+                    Self::PythonWireFirst => wire.iter().all(|(key, value)| {
+                        native
+                            .iter()
+                            .find(|(name, _)| key.equals(name))
+                            .is_some_and(|(_, other)| self.matches(other, value))
+                    }),
+                    Self::Declaration => native.iter().zip(wire.keyed_entries()).all(
+                        |((name, value), (other_kind, key, other))| {
+                            other_kind.is_none() && key.equals(name) && self.matches(value, other)
+                        },
+                    ),
+                }
+            }
+            (Value::Array(_) | Value::Object(_), _) => false,
+            (Value::String(text), PyValue::Str(wire)) => wire.equals(text),
+            (Value::String(_), _) => false,
+            (native, wire) => {
+                let native = PyValue::from(native);
+                match self {
+                    Self::PythonNativeFirst => py_eq(&native, wire),
+                    Self::PythonWireFirst => py_eq(wire, &native),
+                    Self::Declaration => &native == wire,
+                }
+            }
+        }
+    }
+}
+
 impl<'a> CampaignField<'a> {
     pub(crate) const NULL: Self = Self::Native(&Value::Null);
 
@@ -303,7 +362,12 @@ impl<'a> CampaignField<'a> {
         match (self, other) {
             (Self::Native(left), Self::Native(right)) => left.same_value(right),
             (Self::Wire(left), Self::Wire(right)) => crate::pysort::py_eq(left, right),
-            _ => crate::pysort::py_eq(&self.to_wire(), &other.to_wire()),
+            (Self::Native(native), Self::Wire(wire)) => {
+                MixedEquality::PythonNativeFirst.matches(native, wire)
+            }
+            (Self::Wire(wire), Self::Native(native)) => {
+                MixedEquality::PythonWireFirst.matches(native, wire)
+            }
         }
     }
 
@@ -329,7 +393,9 @@ impl<'a> CampaignField<'a> {
             }
             (Self::Native(left), Self::Native(right)) => left == right,
             (Self::Wire(left), Self::Wire(right)) => left == right,
-            _ => self.to_wire() == other.to_wire(),
+            (Self::Native(native), Self::Wire(wire)) | (Self::Wire(wire), Self::Native(native)) => {
+                MixedEquality::Declaration.matches(native, wire)
+            }
         }
     }
 
