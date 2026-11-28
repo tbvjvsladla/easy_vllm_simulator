@@ -10,7 +10,7 @@
 //! rebased to it), and the requests it received are compared with the saved ones.
 
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use recipe_runtime::api::render;
+use recipe_runtime::operation_record::render_line as render;
 use recipe_runtime::model_api::answer;
 use recipe_runtime::observe::same_value;
 use std::io::Read;
@@ -71,7 +71,8 @@ fn the_182_saved_function_calls_are_reproduced_whole() {
         let line = PyValue::Dict(request)
             .dumps_unicode()
             .expect("a request line");
-        let actual = answer(&line);
+        let actual = render(&answer(&line)).expect("every record renders");
+        let actual = agent_runtime_support::pyjson::loads(&actual).expect("JSON reply");
         if !same_value(&expected, &actual) {
             failures.push(format!(
                 "{id}\n  want {}\n  got  {}",
@@ -79,7 +80,6 @@ fn the_182_saved_function_calls_are_reproduced_whole() {
                 actual.repr().chars().take(700).collect::<String>()
             ));
         }
-        render(&actual).expect("every record renders");
     }
     assert!(
         failures.is_empty(),

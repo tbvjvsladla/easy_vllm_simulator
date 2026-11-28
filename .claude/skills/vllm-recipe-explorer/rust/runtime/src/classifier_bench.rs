@@ -7,12 +7,12 @@
 //! unless every series succeeded. The calls are the real functions: the arguments are bound at each call.
 
 use crate::classifier_api::{resolve, Function};
-use crate::model_api::encode;
-use crate::observe::same_value;
+use agent_runtime_support::json::wire::Record;
+use crate::observe::same_record;
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::loads_objects;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use crate::operation_record::{self, Members, ObjectFields};
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -20,13 +20,13 @@ use std::time::Instant;
 pub struct Case {
     pub metric: String,
     function: &'static Function,
-    args: Vec<PyValue>,
-    kwargs: PyDict,
-    pub expected: PyValue,
+    args: Vec<Record>,
+    kwargs: Members,
+    pub expected: Record,
 }
 
 impl Case {
-    fn call(&self) -> Res<PyValue> {
+    fn call(&self) -> Res<Record> {
         self.function.call(&self.args, &self.kwargs)
     }
 }
@@ -35,10 +35,10 @@ fn benchmark_error(message: String) -> Failure {
     Failure::new("BenchmarkError", &message)
 }
 
-fn text_of(members: &PyDict, key: &str) -> Res<String> {
-    match members.get(key) {
-        Some(PyValue::Str(own)) => own
-            .to_utf8()
+fn text_of(members: &Members, key: &str) -> Res<String> {
+    match members.field(key) {
+        Some(Record::String(own)) => own
+            .as_str().map(str::to_owned)
             .ok_or_else(|| benchmark_error(format!("{key} is not text"))),
         _ => Err(benchmark_error(format!(
             "a fixture row has no text member {key}"
@@ -48,29 +48,29 @@ fn text_of(members: &PyDict, key: &str) -> Res<String> {
 
 /// Reads the fixture: a JSON array of `{metric, operation, args, kwargs, expected}`, parsed once.
 pub fn load(source: &str) -> Res<Vec<Case>> {
-    let PyValue::List(rows) = loads_objects(source)
-        .map_err(|error| benchmark_error(format!("fixture is not JSON: {error}")))?
+    let Record::Array(rows) = operation_record::parse(&PyStr::new(source))
+        .map_err(|error| benchmark_error(format!("fixture is not JSON: {}", error.message.to_utf8().unwrap_or_default())))?
     else {
         return Err(benchmark_error("the fixture is not an array".to_string()));
     };
     let mut cases = Vec::new();
     for row in rows {
-        let PyValue::Dict(members) = row else {
+        let Record::Object(members) = row else {
             return Err(benchmark_error(
                 "a fixture row is not an object".to_string(),
             ));
         };
         let metric = text_of(&members, "metric")?;
         let function = resolve(&text_of(&members, "operation")?)?;
-        let args = match members.get("args") {
-            Some(PyValue::List(items)) => items.clone(),
+        let args = match members.field("args") {
+            Some(Record::Array(items)) => items.clone(),
             _ => Vec::new(),
         };
-        let kwargs = match members.get("kwargs") {
-            Some(PyValue::Dict(map)) => map.clone(),
-            _ => PyDict::new(),
+        let kwargs = match members.field("kwargs") {
+            Some(Record::Object(fields)) => fields.clone(),
+            _ => Vec::new(),
         };
-        let Some(expected) = members.get("expected").cloned() else {
+        let Some(expected) = members.field("expected").cloned() else {
             return Err(benchmark_error(format!(
                 "{metric}: the row has no expected value"
             )));
@@ -96,8 +96,7 @@ pub fn run_cases(cases: &[Case], rounds: usize, iterations: usize) -> Res<String
                 failure.line().to_utf8().unwrap_or_default()
             ))
         })?;
-        let value = encode(&value);
-        if !same_value(&case.expected, &value) {
+        if !same_record(&case.expected, &value) {
             return Err(benchmark_error(format!(
                 "{}: the value differs from the saved original result: {}",
                 case.metric,

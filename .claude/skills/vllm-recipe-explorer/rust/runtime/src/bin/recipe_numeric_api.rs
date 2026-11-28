@@ -1,5 +1,6 @@
-use agent_runtime_support::pystr::PyStr;
-use recipe_runtime::api::{answer, constants, render};
+use agent_runtime_support::text::CodePointString as PyStr;
+use recipe_runtime::api::{answer, constants};
+use recipe_runtime::operation_record::render_line as render;
 use recipe_runtime::stdio::os_failure;
 use std::io::{Read, Write};
 use std::process::ExitCode;

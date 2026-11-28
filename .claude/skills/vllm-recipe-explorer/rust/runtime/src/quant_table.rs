@@ -3,10 +3,11 @@
 //! original's `None` entries of `VLLM_QUANT_BYTES` (the weight is then the caller's `serve_bpw`).
 
 use crate::model_dyn::json_type_name;
-use crate::pyexpr::{stripped_lower, Res};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::{is_python_space, PyStr};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::operation_record::{object, string, stripped_lower, Members};
+use crate::pyexpr::Res;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
 use agent_runtime_support::serde_json::{json, Value};
 
 /// `QUANT_BYTES_PER_WEIGHT`: the GGUF table (reference only).
@@ -113,8 +114,8 @@ pub const DTYPE_BPW: [(&str, f64); 12] = [
 pub const MIXED_PRECISION_QUANT: [&str; 1] = ["modelopt_mixed"];
 
 /// Whether `quant` is one of [`MIXED_PRECISION_QUANT`] (after `str().strip().lower()`; `None` is not).
-pub fn is_mixed_precision_quant(quant: &PyValue) -> Res<bool> {
-    if matches!(quant.peel(), PyValue::None) {
+pub fn is_mixed_precision_quant(quant: &Record) -> Res<bool> {
+    if matches!(quant, Record::Null) {
         return Ok(false);
     }
     let key = stripped_lower(quant)?;
@@ -129,8 +130,8 @@ fn table_entry(key: &PyStr) -> Option<Option<f64>> {
 }
 
 /// `is_offline_only_quant(quant)`.
-pub fn is_offline_only_quant(quant: &PyValue) -> Res<bool> {
-    if matches!(quant.peel(), PyValue::None) {
+pub fn is_offline_only_quant(quant: &Record) -> Res<bool> {
+    if matches!(quant, Record::Null) {
         return Ok(false);
     }
     let key = stripped_lower(quant)?;
@@ -151,7 +152,7 @@ fn known_flags() -> String {
 
 /// `vllm_quant_bpw(quant, serve_bpw)`: the flag's bytes per weight, or `serve_bpw` (returned as it is, whatever it is)
 /// for no flag and for the `none`/`null`/empty flags; an unknown flag is a `ValueError`.
-pub fn vllm_quant_bpw(quant: &PyValue, serve_bpw: &PyValue) -> Res<PyValue> {
+pub fn vllm_quant_bpw(quant: &Record, serve_bpw: &Record) -> Res<Record> {
     match quant_entry(quant)? {
         None => {
             let shown = quant.repr();
@@ -164,12 +165,12 @@ pub fn vllm_quant_bpw(quant: &PyValue, serve_bpw: &PyValue) -> Res<PyValue> {
             ))
         }
         Some(None) => Ok(serve_bpw.clone()),
-        Some(Some(bpw)) => Ok(PyValue::Float(bpw)),
+        Some(Some(bpw)) => Ok(Record::Float(bpw)),
     }
 }
 
-fn quant_entry(quant: &PyValue) -> Res<Option<Option<f64>>> {
-    if matches!(quant.peel(), PyValue::None) {
+fn quant_entry(quant: &Record) -> Res<Option<Option<f64>>> {
+    if matches!(quant, Record::Null) {
         return Ok(Some(None));
     }
     let key = stripped_lower(quant)?;
@@ -180,28 +181,32 @@ fn quant_entry(quant: &PyValue) -> Res<Option<Option<f64>>> {
     })
 }
 
-pub(crate) fn estimate_bpw(quant: &PyValue, serve_bpw: f64) -> Res<Option<f64>> {
+pub(crate) fn estimate_bpw(quant: &Record, serve_bpw: f64) -> Res<Option<f64>> {
     Ok(quant_entry(quant)?.map(|entry| entry.unwrap_or(serve_bpw)))
+}
+
+fn tuple_result(bpw: Record, warning: Option<String>) -> Record {
+    object([("__tuple__", Record::Array(vec![
+        bpw,
+        warning.map_or(Record::Null, |warning| string(&warning)),
+    ]))])
 }
 
 /// `vllm_quant_bpw_or_none(quant, serve_bpw)`: `(bpw, None)` or, for an unknown flag, `(None, warning)`; the
 /// non-`ValueError` failures (a quant that is not a string) still propagate.
-pub fn vllm_quant_bpw_or_none(quant: &PyValue, serve_bpw: &PyValue) -> Res<PyValue> {
+pub fn vllm_quant_bpw_or_none(quant: &Record, serve_bpw: &Record) -> Res<Record> {
     let (bpw, warning) = quant_bpw_or_warn(quant, serve_bpw)?;
-    Ok(PyValue::Tuple(vec![
-        bpw,
-        warning.map_or(PyValue::None, |warning| PyValue::str(&warning)),
-    ]))
+    Ok(tuple_result(bpw, warning))
 }
 
 pub(crate) fn quant_bpw_or_warn(
-    quant: &PyValue,
-    serve_bpw: &PyValue,
-) -> Res<(PyValue, Option<String>)> {
+    quant: &Record,
+    serve_bpw: &Record,
+) -> Res<(Record, Option<String>)> {
     match vllm_quant_bpw(quant, serve_bpw) {
         Ok(bpw) => Ok((bpw, None)),
         Err(failure) if failure.is_value_error() => Ok((
-            PyValue::None,
+            Record::Null,
             Some(format!(
                 "unknown quant_method {} (테이블 미등록) → vllm_quant_bpw 산출 불가, 폴백 필요",
                 quant.repr()
@@ -212,16 +217,13 @@ pub(crate) fn quant_bpw_or_warn(
 }
 
 /// `dtype_bpw(dtype)`: `(bytes per weight, warning or None)`; unknown, empty and missing dtypes give 2.0 and a warning.
-pub fn dtype_bpw(dtype: &PyValue) -> Res<PyValue> {
+pub fn dtype_bpw(dtype: &Record) -> Res<Record> {
     let (bpw, warning) = dtype_bpw_parts(dtype)?;
-    Ok(PyValue::Tuple(vec![
-        PyValue::Float(bpw),
-        warning.map_or(PyValue::None, |warning| PyValue::str(&warning)),
-    ]))
+    Ok(tuple_result(Record::Float(bpw), warning))
 }
 
-pub(crate) fn dtype_bpw_parts(dtype: &PyValue) -> Res<(f64, Option<String>)> {
-    if matches!(dtype.peel(), PyValue::None) {
+pub(crate) fn dtype_bpw_parts(dtype: &Record) -> Res<(f64, Option<String>)> {
+    if matches!(dtype, Record::Null) {
         return Ok(resolve_dtype(None, || dtype.repr()));
     }
     let key = stripped_lower(dtype)?;
@@ -237,7 +239,6 @@ pub(crate) fn dtype_bpw_field(dtype: crate::model_files::ModelValue<'_>) -> Res<
     use crate::model_files::ModelValue;
     match dtype {
         ModelValue::Native(value) => dtype_bpw_value(value),
-        ModelValue::Legacy(value) => dtype_bpw_parts(value),
         ModelValue::Wire(value) => {
             if dtype.is_null() {
                 return Ok(resolve_dtype(None, || value.repr()));
@@ -273,7 +274,7 @@ pub(crate) fn dtype_bpw_value(dtype: &Value) -> Res<(f64, Option<String>)> {
         }
     };
     Ok(resolve_dtype(key.as_deref(), || {
-        PyValue::from(dtype).repr()
+        Record::from(dtype.clone()).repr()
     }))
 }
 
@@ -296,7 +297,7 @@ fn unknown_dtype(repr: String) -> (f64, Option<String>) {
 }
 
 /// The constants as the original module exposes them (names, values, key order); `OFFLINE_ONLY_QUANT` as a sorted array.
-pub fn constants() -> PyDict {
+pub fn constants() -> Members {
     let table = |rows: &[(&str, f64)]| {
         rows.iter()
             .map(|&(name, value)| (name.into(), Value::from(value)))
@@ -313,8 +314,8 @@ pub fn constants() -> PyDict {
         "FRAMEWORK_OVERHEAD_BYTES": FRAMEWORK_OVERHEAD_BYTES,
         "OFFLINE_ONLY_QUANT": OFFLINE_ONLY_QUANT,
     });
-    match PyValue::from(all) {
-        PyValue::Dict(all) => all,
+    match Record::from(all) {
+        Record::Object(all) => all,
         _ => unreachable!("quant constants are an object"),
     }
 }

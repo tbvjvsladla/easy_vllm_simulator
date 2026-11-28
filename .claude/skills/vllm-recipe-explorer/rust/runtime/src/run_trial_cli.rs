@@ -2,15 +2,16 @@
 //! are ported; the real docker session lives in `run_trial_session` (its two Python-owned neighbours stop it with status 2).
 //! Program name in usage and help is the original `.py` name.
 
-use crate::cli::{dumps, println_text, Run};
+use crate::cli::{println_text, Run};
+use crate::operation_record::{render, Layout};
 use crate::model_files::{read_model_json, ModelJson};
 use crate::cliparse::{exit_with, parse, terminal_width, Kind, Opt, Outcome, Spec, Value};
 use crate::run_trial::{
     mock_trial_record, self_test, DEFAULT_PORT, DEFAULT_TIMEOUT, NAS_MOUNT,
     PROVENANCE_DRY_RUN, PROVENANCE_MOCK,
 };
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::Value as Json;
 
 fn opt(flags: &'static [&'static str], dest: &'static str, kind: Kind, help: Option<&'static str>) -> Opt {
@@ -143,7 +144,7 @@ fn mock_main(
     let mock = mock_path.as_ref().map(read_model_json).transpose()?.unwrap_or(ModelJson::Native(Json::Null));
     let provenance = if mock_path.is_some() { PROVENANCE_MOCK } else { PROVENANCE_DRY_RUN };
     let result = mock_trial_record(candidate, trial_number, mock, &log_path, provenance)?;
-    let text = println_text(dumps(&result.into_legacy())?);
+    let text = println_text(render(&result.into_record(), false, Layout::Pretty(2))?);
     Ok(single(0, text, PyStr::default()))
 }
 
@@ -200,7 +201,7 @@ fn real_main(
         }
         let trial_number = int_opt(values, "trial_number").unwrap_or(1);
         let result = run_session_with_candidate(candidate, simlog_dir, trial_number, &opts)?;
-        Ok(single(0, println_text(dumps(&result.into_legacy())?), PyStr::default()))
+        Ok(single(0, println_text(render(&result.into_record(), false, Layout::Pretty(2))?), PyStr::default()))
     })();
     match outcome {
         Ok(run) => run,

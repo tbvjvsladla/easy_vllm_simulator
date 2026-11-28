@@ -14,10 +14,11 @@
 
 use crate::model_dyn::{json_float, json_int, json_text};
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pynumber::{float_from_str, int_from_str};
-use agent_runtime_support::pystr::{is_decimal_digit, is_python_space, is_python_word, PyStr};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::decimal::{float_from_points, int_from_points};
+use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, is_space_point as is_python_space, is_word_point as is_python_word, CodePointString as PyStr};
+use agent_runtime_support::json::wire::Record;
+use crate::operation_record::{integer, Members, ObjectFields};
 use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 
@@ -467,9 +468,9 @@ fn backend_pattern() -> Vec<Item> {
 // ── parse_log ────────────────────────────────────────────────────────────────────────────────────
 
 /// `re.search(...)` on a value that must be a string.
-fn searchable(value: &PyValue) -> Res<Vec<u32>> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(text.code_points().to_vec()),
+fn searchable(value: &Record) -> Res<Vec<u32>> {
+    match value {
+        Record::String(text) => Ok(text.code_points().collect()),
         other => Err(Failure::new(
             "TypeError",
             &format!(
@@ -493,7 +494,7 @@ fn without_commas(grouped: &PyStr) -> PyStr {
 }
 
 fn float_of_number(grouped: &PyStr) -> Res<f64> {
-    float_from_str(&without_commas(grouped)).map_err(crate::pyexpr::exception)
+    float_from_points(without_commas(grouped).code_points()).map_err(crate::pyexpr::exception)
 }
 
 fn search_float(pattern: &[Item], points: &[u32]) -> Res<Option<f64>> {
@@ -517,11 +518,11 @@ impl Measurement {
         }
     }
 
-    fn into_legacy(self) -> PyValue {
+    fn into_record(self) -> Record {
         match self {
-            Self::Float(number) => PyValue::Float(number),
-            Self::Integer(number) => PyValue::Int(number),
-            Self::Text(text) => PyValue::Str(text),
+            Self::Float(number) => Record::Float(number),
+            Self::Integer(number) => integer(number),
+            Self::Text(text) => Record::String(crate::operation_record::text(&text)),
         }
     }
 }
@@ -547,7 +548,7 @@ fn measurements(points: &[u32]) -> Res<Fields> {
     let cuda_graph = search_float(&graph_pattern(), points)?;
     let tokens = match search(&tokens_pattern(), points) {
         Some(found) => {
-            Some(int_from_str(&without_commas(&found)).map_err(crate::pyexpr::exception)?)
+            Some(int_from_points(without_commas(&found).code_points()).map_err(crate::pyexpr::exception)?)
         }
         None => None,
     };
@@ -617,35 +618,26 @@ fn native_profile(fields: &Fields) -> Res<Map<String, Value>> {
 }
 
 /// JSONL v1 retains arbitrary integers, nonfinite floats and surrogate code points.
-pub(crate) fn parse_log_legacy(log: &PyValue) -> Res<PyDict> {
-    Ok(legacy_profile(measurements(&searchable(log)?)?))
+pub(crate) fn parse_log_record(log: &Record) -> Res<Members> {
+    Ok(record_profile(measurements(&searchable(log)?)?))
 }
 
-pub(crate) fn log_cli_report(log: &PyStr) -> Res<PyValue> {
-    let fields = measurements(log.code_points())?;
-    // Stdin can contain surrogateescaped bytes, which the CLI writes back.
-    // Measurements outside JSON's finite numeric range also use that wire format.
-    Ok(match native_profile(&fields) {
-        Ok(profile) => PyValue::from(Value::Object(profile)),
-        Err(_) => PyValue::Dict(legacy_profile(fields)),
-    })
+pub(crate) fn log_cli_report(log: &PyStr) -> Res<Record> {
+    Ok(Record::Object(record_profile(measurements(log.code_points())?)))
 }
 
-fn legacy_profile(fields: Fields) -> PyDict {
-    let mut profile = PyDict::new();
+fn record_profile(fields: Fields) -> Members {
+    let mut profile = Members::new();
     for (name, value) in fields {
-        profile.set(name, value.map_or(PyValue::None, Measurement::into_legacy));
+        profile.set(name, value.map_or(Record::Null, Measurement::into_record));
     }
-    let mut raw = PyDict::new();
+    let mut raw = Members::new();
     for name in RAW_MATCHED {
-        if let Some(value) = profile
-            .get(name)
-            .filter(|value| !matches!(value, PyValue::None))
-        {
+        if let Some(value) = profile.field(name).filter(|value| !matches!(value, Record::Null)) {
             raw.set(name, value.clone());
         }
     }
-    profile.set("raw_matched", PyValue::Dict(raw));
+    profile.set("raw_matched", Record::Object(raw));
     profile
 }
 

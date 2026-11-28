@@ -12,9 +12,10 @@ use crate::model_dyn::{json_mapping, json_text, json_truthy, Message};
 use crate::model_files::{is_dir, is_file, join, read_bytes, read_model_json, ModelValue};
 use crate::pyexpr::Res;
 use crate::rank_recipes::{auto_candidates_for, rank_candidates, render_ranking};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Record;
+use crate::operation_record::{self, integer, text as record_text, Layout, Members, ObjectFields};
 use agent_runtime_support::serde_json::Value as JsonValue;
 use agent_runtime_support::yaml;
 use num_bigint::BigInt;
@@ -557,17 +558,16 @@ fn cmd_estimate(
     let report = render_ranking(&result, model, &limits).map_err(raised)?;
     streams.print(&report);
 
-    let mut snapshot = PyDict::new();
-    snapshot.set("model_id", PyValue::Str(parsed.model_id));
-    snapshot.set("model_path_container", PyValue::Str(container_path));
-    snapshot.set("tp", PyValue::Int(limits.tp));
-    snapshot.set("vram_budget_gb", PyValue::Float(limits.budget_gib));
-    snapshot.set("safety_margin", PyValue::Float(limits.margin));
-    snapshot.set("kv_cache_dtype_bytes", PyValue::Int(limits.kv_dtype_bytes));
-    snapshot.set("result", PyValue::Dict(result.to_record()));
-    let text = PyValue::Dict(snapshot)
-        .dumps_pretty()
-        .map_err(|e| die(-1, &format!("{}: json dump 실패", e.python_type())))?;
+    let mut snapshot = Members::new();
+    snapshot.set("model_id", Record::String(record_text(&parsed.model_id)));
+    snapshot.set("model_path_container", Record::String(record_text(&container_path)));
+    snapshot.set("tp", integer(limits.tp));
+    snapshot.set("vram_budget_gb", Record::Float(limits.budget_gib));
+    snapshot.set("safety_margin", Record::Float(limits.margin));
+    snapshot.set("kv_cache_dtype_bytes", integer(limits.kv_dtype_bytes));
+    snapshot.set("result", Record::Object(result.to_record()));
+    let text = operation_record::render(&Record::Object(snapshot), false, Layout::Pretty(2))
+        .map_err(|e| die(-1, &format!("{}: json dump 실패", e.class)))?;
     let last_ranking = join(feedback_dir, &s(".last_ranking.json"));
     write_text(feedback_dir, &last_ranking, &text).map_err(raised)?;
     let mut note = PyStr::new("\n[recipe] 랭킹 저장: ");
@@ -1223,8 +1223,7 @@ fn cmd_generate(
     let feedback_number = |number| {
         // The feedback protocol rejects nonfinite config strings after the triplet has been written.
         agent_runtime_support::serde_json::Number::from_f64(number).map_or_else(
-            || JsonValue::try_from(&PyValue::Float(number))
-                .map_err(|error| raised(Failure::new("ValueError", &error.to_string()))),
+            || Err(raised(Failure::new("ValueError", "$: a NaN or infinite float is not JSON"))),
             |number| Ok(JsonValue::Number(number)),
         )
     };
@@ -1275,16 +1274,15 @@ fn cmd_generate(
     let jsonl = join(feedback_dir, &s("recipe_feedback.jsonl"));
     let native = fields.into_iter().map(|(key, value)| match value {
         ModelValue::Native(value) => Ok((key.into(), value.clone())),
-        ModelValue::Wire(_) | ModelValue::Legacy(_) => Err(()),
+        ModelValue::Wire(_) => Err(()),
     }).collect();
     match native {
         Ok(record) => feedback::append_record(record, &jsonl, &Clock::Local),
         Err(()) => {
-            let mut record = PyDict::new();
-            for (key, value) in fields {
-                record.set(key, value.to_legacy());
-            }
-            feedback::append_input(PyValue::Dict(record), &jsonl, &Clock::Local)
+            let record = agent_runtime_support::json::wire::Record::Object(
+                fields.into_iter().map(|(key, value)| (key.to_owned().into(), value.to_record())).collect(),
+            );
+            feedback::append_input(record, &jsonl, &Clock::Local)
         }
     }.map_err(raised)?;
     let mut note = PyStr::new("[recipe] 되먹임 로그 기록: ");

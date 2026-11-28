@@ -1,4 +1,4 @@
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use recipe_runtime::cli::emit;
 use recipe_runtime::model_cli::crosscheck_main_real;
 use std::os::unix::ffi::OsStrExt;

@@ -3,8 +3,9 @@
 //! output, standard error and the exit status are the program's own, and the control record (trace, counters, exit) goes to the new
 //! file `--control`. A boundary violation ends the run with status 77.
 
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::render_line;
 use recipe_runtime::memory_fixture::{run_cli_case, Case};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -22,8 +23,8 @@ fn option(arguments: &[std::ffi::OsString], name: &str) -> Option<std::ffi::OsSt
         .and_then(|at| arguments.get(at + 1).cloned())
 }
 
-fn write_control(path: &std::ffi::OsStr, record: &PyValue) -> Result<(), String> {
-    let text = record.dumps_ascii().map_err(|error| error.to_string())?;
+fn write_control(path: &std::ffi::OsStr, record: &Record) -> Result<(), String> {
+    let text = render_line(record).map_err(|error| error.message.to_utf8().unwrap_or_default())?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

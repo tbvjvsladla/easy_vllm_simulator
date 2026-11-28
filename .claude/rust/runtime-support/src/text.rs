@@ -1,5 +1,23 @@
 //! Text decoding and the Unicode 15.0 classifications used by compatibility boundaries.
 
+mod diagnostic;
+mod points;
+
+pub use diagnostic::Failure;
+pub use points::{CodePointString, EncodeFailure};
+
+/// A `PyStr` for text fixed in the source, converted once for this use site and a plain pointer copy afterwards.
+#[macro_export]
+macro_rules! lit {
+    ($text:expr) => {{
+        static CELL: std::sync::OnceLock<&'static [u32]> = std::sync::OnceLock::new();
+        $crate::text::CodePointString::from_static(
+            *CELL.get_or_init(|| $crate::text::CodePointString::static_points($text)),
+        )
+    }};
+}
+pub use crate::lit;
+
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
@@ -115,6 +133,22 @@ pub fn is_space(scalar: char) -> bool {
 /// The alphabetic class used in release tokens.
 pub fn is_alphabetic(scalar: char) -> bool {
     crate::in_ranges(unicode15::ALPHA, scalar.into())
+}
+
+pub fn is_space_point(point: u32) -> bool {
+    char::from_u32(point).is_some_and(is_space)
+}
+
+pub fn is_word_point(point: u32) -> bool {
+    char::from_u32(point).is_some_and(is_word)
+}
+
+pub fn is_decimal_point(point: u32) -> bool {
+    char::from_u32(point).is_some_and(crate::decimal::is_decimal)
+}
+
+pub fn is_digit_point(point: u32) -> bool {
+    char::from_u32(point).is_some_and(crate::decimal::is_digit)
 }
 
 /// The word class of the existing regex boundaries, including the underscore.

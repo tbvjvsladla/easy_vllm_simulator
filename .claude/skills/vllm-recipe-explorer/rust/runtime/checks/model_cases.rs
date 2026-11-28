@@ -50,7 +50,8 @@ fn ask(
         request.push(("context", object(vec![("hf_api_base", text(base))])));
     }
     let line = object(request).dumps_unicode().expect("a request line");
-    answer(&line)
+    let row = recipe_runtime::operation_record::render_line(&answer(&line)).expect("JSON reply");
+    agent_runtime_support::pyjson::loads(&row).expect("JSON reply")
 }
 
 fn value_of(record: &PyValue) -> PyValue {
@@ -223,7 +224,9 @@ fn informational_model_card_checks_emit_info_and_keep_the_skip_reason() {
         assert_eq!(member(check, "name"), &text(name));
         assert_eq!(member(check, "verdict"), &text("INFO"), "{name}");
     }
-    let rendered = recipe_runtime::model_card::human(&report)
+    let report_text = report.dumps_unicode().expect("JSON report");
+    let native = recipe_runtime::operation_record::parse(&report_text).expect("JSON report");
+    let rendered = recipe_runtime::model_card::human(&native)
         .unwrap()
         .to_utf8()
         .unwrap();

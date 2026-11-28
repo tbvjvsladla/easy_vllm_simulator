@@ -11,8 +11,8 @@ use crate::memory::{
 };
 use crate::model_files::exists;
 use crate::pyexpr::Res;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Record;
 use std::io::Read;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -127,7 +127,7 @@ impl DropSystem for System {
 }
 
 impl Provider for System {
-    fn mem_available_mib(&mut self) -> Res<PyValue> {
+    fn mem_available_mib(&mut self) -> Res<Record> {
         mem_available_mib(self)
     }
 

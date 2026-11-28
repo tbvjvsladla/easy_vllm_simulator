@@ -4,17 +4,17 @@
 //! accepts the dynamic values the original accepted and fails with the exception it raised.
 
 use crate::model_files::ModelValue;
-use crate::pyexpr::{
-    big, compare, div_by_4096, exception, f, float_div, float_of, float_of_int, get, get_or,
-    int_div_power_of_two, int_of, is_none, item, mul, object, sub, text, Res,
+use crate::operation_record::{
+    div_by_4096, float_div, float_le, float_of, get, integer, int_of, is_null, item, multiply,
+    object, optional_field, string, subtract_float, truthy, Members, ObjectFields,
 };
+use crate::pyexpr::{big, exception, float_of_int, int_div_power_of_two, Res};
 use crate::quant_table::{
     is_offline_only_quant, quant_bpw_or_warn, vllm_quant_bpw, FRAMEWORK_OVERHEAD_BYTES,
 };
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pynumber::int_from_float;
-use agent_runtime_support::pyops::Compare;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::decimal::int_from_float;
+use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
@@ -23,6 +23,17 @@ pub const GIB: i64 = 1024 * 1024 * 1024;
 
 /// `KV_BLOCK_ALIGN_BUFFER`: the 2% rounding buffer of the KV block alignment (single owner of the value).
 pub const KV_BLOCK_ALIGN_BUFFER: f64 = 1.02;
+
+fn f(number: f64) -> Record {
+    Record::Float(number)
+}
+
+fn fields<const N: usize>(entries: [(&str, Record); N]) -> Members {
+    let Record::Object(fields) = object(entries) else {
+        unreachable!("object constructor creates an object");
+    };
+    fields
+}
 
 fn framework_overhead() -> BigInt {
     big(FRAMEWORK_OVERHEAD_BYTES)
@@ -65,10 +76,10 @@ impl<'a> EstimateModel<'a> {
         }
     }
 
-    pub(crate) fn native_quant(self) -> Res<PyValue> {
+    pub(crate) fn native_quant(self) -> Res<Record> {
         match self {
-            Self::Parsed(model) => Ok(model.quant_method.value().to_legacy()),
-            Self::Report(report) => Ok(report.get("quant_method_native")?.to_legacy()),
+            Self::Parsed(model) => Ok(model.quant_method.value().to_record()),
+            Self::Report(report) => Ok(report.get("quant_method_native")?.to_record()),
         }
     }
 
@@ -150,13 +161,13 @@ fn optional_int(value: ModelValue<'_>) -> Res<Option<BigInt>> {
 }
 
 /// The number of layers holding KV cache, with the hybrid count preferred when plausible.
-pub fn kv_bearing_layers(parsed: &PyValue) -> Res<Option<BigInt>> {
-    EstimateModel::Report(ModelValue::Legacy(parsed)).kv_layers()
+pub fn kv_bearing_layers(parsed: &Record) -> Res<Option<BigInt>> {
+    EstimateModel::Report(ModelValue::Wire(parsed)).kv_layers()
 }
 
 /// Which axis the model used for the KV layer count.
-pub fn kv_layers_source(parsed: &PyValue) -> Res<&'static str> {
-    let model = EstimateModel::Report(ModelValue::Legacy(parsed));
+pub fn kv_layers_source(parsed: &Record) -> Res<&'static str> {
+    let model = EstimateModel::Report(ModelValue::Wire(parsed));
     let total = optional_int(model.total_layers()?)?;
     Ok(if model.kv_layers()? == total {
         "num_hidden_layers"
@@ -173,25 +184,25 @@ fn activation_total(param_term: BigInt, context_blocks: f64) -> Res<BigInt> {
 }
 
 /// Activation/scratch bytes (400 MB floor, 0.08 byte per parameter, 150 MB per 4K context).
-pub fn activation_bytes(eff_params: &PyValue, max_model_len: &PyValue) -> Res<BigInt> {
-    let param_term = int_of(&mul(eff_params, &f(ACTIVATION_BYTES_PER_PARAM))?)?;
+pub fn activation_bytes(eff_params: &Record, max_model_len: &Record) -> Res<BigInt> {
+    let param_term = int_of(&multiply(eff_params, &f(ACTIVATION_BYTES_PER_PARAM))?)?;
     activation_total(param_term, div_by_4096(max_model_len)?)
 }
 
 /// Convert parameters before evaluating the supplied context length.
 fn estimated_overhead(
-    num_params: &PyValue,
-    max_model_len: impl FnOnce() -> Res<PyValue>,
+    num_params: &Record,
+    max_model_len: impl FnOnce() -> Res<Record>,
 ) -> Res<BigInt> {
-    let eff_params = optional_int(ModelValue::Legacy(num_params))?.unwrap_or_default();
-    Ok(activation_bytes(&PyValue::Int(eff_params), &max_model_len()?)? + framework_overhead())
+    let eff_params = optional_int(ModelValue::Wire(num_params))?.unwrap_or_default();
+    Ok(activation_bytes(&integer(eff_params), &max_model_len()?)? + framework_overhead())
 }
 
 pub(crate) struct Candidate {
     // IDs and quantization are echoed as supplied, including null and nontext
     // values. A prequantized checkpoint does not inspect the candidate quant.
-    pub(crate) id: PyValue,
-    pub(crate) quantization: PyValue,
+    pub(crate) id: Record,
+    pub(crate) quantization: Record,
     pub(crate) max_model_len: BigInt,
     pub(crate) gmu: f64,
 }
@@ -203,12 +214,12 @@ impl Candidate {
 
     pub(crate) fn from_rank_input(value: ModelValue<'_>, index: Option<usize>) -> Res<Self> {
         let map = value.mapping("get")?;
-        let echoed = |key| map.get(key).unwrap_or(ModelValue::NULL).to_legacy();
+        let echoed = |key| map.get(key).unwrap_or(ModelValue::NULL).to_record();
         let required = |key| map.get(key).ok_or_else(|| crate::pyexpr::missing_key(key));
         Ok(Self {
             id: map.get("id").map_or_else(
-                || index.map_or(PyValue::None, |index| PyValue::str(&format!("r{}", index + 1))),
-                ModelValue::to_legacy,
+                || index.map_or(Record::Null, |index| string(&format!("r{}", index + 1))),
+                ModelValue::to_record,
             ),
             quantization: echoed("quantization"),
             max_model_len: required("max_model_len")?.int()?,
@@ -216,11 +227,11 @@ impl Candidate {
         })
     }
 
-    pub(crate) fn into_record(self) -> PyDict {
-        object(vec![
+    pub(crate) fn into_record(self) -> Members {
+        fields([
             ("id", self.id),
             ("quantization", self.quantization),
-            ("max_model_len", PyValue::Int(self.max_model_len)),
+            ("max_model_len", integer(self.max_model_len)),
             ("gpu_memory_utilization", f(self.gmu)),
         ])
     }
@@ -237,10 +248,10 @@ pub(crate) struct EstimateLimits {
 pub(crate) enum EstimateBudget<'a> {
     Configured(&'a EstimateLimits),
     NumericApi {
-        tp: &'a PyValue,
-        budget_gib: &'a PyValue,
-        margin: &'a PyValue,
-        kv_dtype_bytes: &'a PyValue,
+        tp: &'a Record,
+        budget_gib: &'a Record,
+        margin: &'a Record,
+        kv_dtype_bytes: &'a Record,
     },
 }
 
@@ -268,14 +279,9 @@ impl EstimateBudget<'_> {
             Self::NumericApi {
                 budget_gib, margin, ..
             } => {
-                let PyValue::Float(headroom) = sub(budget_gib, &f(total_gib))? else {
-                    unreachable!("subtraction with a float produces a float");
-                };
-                let ceiling = mul(budget_gib, margin)?;
-                Ok((
-                    headroom,
-                    compare(Compare::LessEqual, &f(total_gib), &ceiling)?,
-                ))
+                let headroom = subtract_float(budget_gib, total_gib)?;
+                let ceiling = multiply(budget_gib, margin)?;
+                Ok((headroom, float_le(total_gib, &ceiling)?))
             }
         }
     }
@@ -335,17 +341,17 @@ impl EstimateError {
 }
 
 impl Estimate {
-    pub(crate) fn to_record(&self) -> PyDict {
+    pub(crate) fn to_record(&self) -> Members {
         let candidate = &self.candidate;
         let usage = self.outcome.as_ref().ok();
         let field =
-            |read: fn(&EstimateUsage) -> f64| usage.map_or(PyValue::None, |usage| f(read(usage)));
-        let mut record = object(vec![
+            |read: fn(&EstimateUsage) -> f64| usage.map_or(Record::Null, |usage| f(read(usage)));
+        let mut record = fields([
             ("id", candidate.id.clone()),
             ("quantization", candidate.quantization.clone()),
             (
                 "max_model_len",
-                PyValue::Int(candidate.max_model_len.clone()),
+                integer(candidate.max_model_len.clone()),
             ),
             ("gpu_memory_utilization", f(candidate.gmu)),
             ("weight_gib", field(|usage| usage.weight_gib)),
@@ -355,22 +361,22 @@ impl Estimate {
             ("headroom_gib", field(|usage| usage.headroom_gib)),
             (
                 "gate_pass",
-                PyValue::Bool(usage.is_some_and(|usage| usage.gate_pass)),
+                Record::Bool(usage.is_some_and(|usage| usage.gate_pass)),
             ),
         ]);
         if self.offline_quant_warning {
-            record.set("warning", text(OFFLINE_QUANT_WARNING));
+            record.set("warning", string(OFFLINE_QUANT_WARNING));
         }
         match &self.outcome {
             Ok(usage) => {
-                record.set("kv_layers", PyValue::Int(usage.kv_layers.clone()));
-                record.set("kv_layers_source", text(usage.kv_layers_source));
+                record.set("kv_layers", integer(usage.kv_layers.clone()));
+                record.set("kv_layers_source", string(usage.kv_layers_source));
             }
             Err(error) => {
                 let (reason, note) = error.details();
-                record.set("error", text(reason));
+                record.set("error", string(reason));
                 if let Some(note) = note {
-                    record.set("note", text(note));
+                    record.set("note", string(note));
                 }
             }
         }
@@ -380,22 +386,22 @@ impl Estimate {
 
 /// The VRAM estimate and hard gate of one candidate.
 pub fn estimate(
-    parsed: &PyValue,
-    candidate: &PyValue,
-    tp: &PyValue,
-    budget_gib: &PyValue,
-    margin: &PyValue,
-    kv_dtype_bytes: &PyValue,
-) -> Res<PyValue> {
-    let model = EstimateModel::Report(ModelValue::Legacy(parsed));
-    let candidate = Candidate::from_input(ModelValue::Legacy(candidate))?;
+    parsed: &Record,
+    candidate: &Record,
+    tp: &Record,
+    budget_gib: &Record,
+    margin: &Record,
+    kv_dtype_bytes: &Record,
+) -> Res<Record> {
+    let model = EstimateModel::Report(ModelValue::Wire(parsed));
+    let candidate = Candidate::from_input(ModelValue::Wire(candidate))?;
     let budget = EstimateBudget::NumericApi {
         tp,
         budget_gib,
         margin,
         kv_dtype_bytes,
     };
-    Ok(PyValue::Dict(
+    Ok(Record::Object(
         estimate_candidate(model, candidate, budget)?.to_record(),
     ))
 }
@@ -454,11 +460,11 @@ fn estimate_usage(
                 params.float()? * bpw
             }
             EstimateModel::Report(report) => {
-                let (bpw, _) = quant_bpw_or_warn(quant, &report.get("serve_bpw")?.to_legacy())?;
-                if is_none(&bpw) {
+                let (bpw, _) = quant_bpw_or_warn(quant, &report.get("serve_bpw")?.to_record())?;
+                if is_null(&bpw) {
                     return Ok(Err(EstimateError::UnknownQuant));
                 }
-                float_of(&mul(&f(params.float()?), &bpw)?)?
+                float_of(&multiply(&f(params.float()?), &bpw)?)?
             }
         }
     };
@@ -502,24 +508,24 @@ fn estimate_usage(
 }
 
 /// `per_token_kv_bytes(parsed, kv_dtype_bytes)`: KV bytes of one token (K and V, GQA heads).
-pub fn per_token_kv_bytes(parsed: &PyValue, kv_dtype_bytes: &PyValue) -> Res<BigInt> {
+pub fn per_token_kv_bytes(parsed: &Record, kv_dtype_bytes: &Record) -> Res<BigInt> {
     let Some(layers) = kv_bearing_layers(parsed)? else {
         return Err(crate::pyexpr::missing_key("num_hidden_layers"));
     };
     Ok(BigInt::from(2)
         * layers
-        * int_of(&item(parsed, "num_key_value_heads")?)?
-        * int_of(&item(parsed, "head_dim")?)?
+        * int_of(item(parsed, "num_key_value_heads")?)?
+        * int_of(item(parsed, "head_dim")?)?
         * int_of(kv_dtype_bytes)?)
 }
 
 /// `required_kv_bytes(parsed, max_model_len, batch, kv_dtype_bytes)`: KV bytes for `batch` requests of `max_model_len`
 /// tokens plus the 2% block-alignment buffer, truncated.
 pub fn required_kv_bytes(
-    parsed: &PyValue,
-    max_model_len: &PyValue,
-    batch: &PyValue,
-    kv_dtype_bytes: &PyValue,
+    parsed: &Record,
+    max_model_len: &Record,
+    batch: &Record,
+    kv_dtype_bytes: &Record,
 ) -> Res<BigInt> {
     let per_token = per_token_kv_bytes(parsed, kv_dtype_bytes)?;
     let base = per_token * int_of(max_model_len)? * int_of(batch)?;
@@ -545,27 +551,27 @@ fn align_required_kv(base: &BigInt) -> Res<BigInt> {
 /// `max_safe_kv_bytes(budget_gib, safety_margin, weights_bytes, overhead_bytes)`: the KV bytes that fit under the
 /// ceiling; negative when weights and overhead alone exceed it.
 pub fn max_safe_kv_bytes(
-    budget_gib: &PyValue,
-    safety_margin: &PyValue,
-    weights_bytes: &PyValue,
-    overhead_bytes: &PyValue,
+    budget_gib: &Record,
+    safety_margin: &Record,
+    weights_bytes: &Record,
+    overhead_bytes: &Record,
 ) -> Res<BigInt> {
-    let ceiling = mul(&mul(budget_gib, safety_margin)?, &PyValue::int(GIB))?;
+    let ceiling = multiply(&multiply(budget_gib, safety_margin)?, &integer(GIB))?;
     Ok(int_of(&ceiling)? - int_of(weights_bytes)? - int_of(overhead_bytes)?)
 }
 
 /// `weights_bytes_for(parsed, quantization)`: the model's weight bytes (the checkpoint's own bytes when pre-quantized,
 /// otherwise parameters times the candidate quantization's bytes per weight).
-pub fn weights_bytes_for(parsed: &PyValue, quantization: &PyValue) -> Res<f64> {
-    if get(parsed, "prequantized")?.is_truthy() {
+pub fn weights_bytes_for(parsed: &Record, quantization: &Record) -> Res<f64> {
+    if truthy(get(parsed, "prequantized")?) {
         let native = get(parsed, "native_weight_bytes")?;
-        if is_none(&native) {
+        if is_null(&native) {
             return Err(Failure::new("ValueError", "native_weight_bytes_unknown"));
         }
-        return float_of(&native);
+        return float_of(native);
     }
     let num_params = get(parsed, "num_params")?;
-    if is_none(&num_params) {
+    if is_null(&num_params) {
         return Err(Failure::new("ValueError", "num_params_unknown"));
     }
     if crate::quant_table::is_mixed_precision_quant(quantization)? {
@@ -573,78 +579,78 @@ pub fn weights_bytes_for(parsed: &PyValue, quantization: &PyValue) -> Res<f64> {
         return Err(Failure::new("ValueError", "mixed_precision_requires_prequantized_checkpoint"));
     }
     let serve_bpw = get(parsed, "serve_bpw")?;
-    let bpw = vllm_quant_bpw(quantization, &serve_bpw)?;
-    float_of(&mul(&f(float_of(&num_params)?), &bpw)?)
+    let bpw = vllm_quant_bpw(quantization, serve_bpw)?;
+    float_of(&multiply(&f(float_of(num_params)?), &bpw)?)
 }
 
 /// `estimate_absolute(parsed, candidate, weights_bytes=None, overhead_bytes=None, kv_dtype_bytes=2)`: total VRAM of the
 /// absolute KV clamp model, `weights + non-KV overhead + KV` (not divided by the utilization).
 pub fn estimate_absolute(
-    parsed: &PyValue,
-    candidate: &PyValue,
-    weights_bytes: &PyValue,
-    overhead_bytes: &PyValue,
-    kv_dtype_bytes: &PyValue,
-) -> Res<PyValue> {
+    parsed: &Record,
+    candidate: &Record,
+    weights_bytes: &Record,
+    overhead_bytes: &Record,
+    kv_dtype_bytes: &Record,
+) -> Res<Record> {
     let quantization = get(candidate, "quantization")?;
-    let max_model_len = int_of(&item(candidate, "max_model_len")?)?;
-    let batch = int_of(&get_or(candidate, "batch", PyValue::int(1))?)?;
+    let max_model_len = int_of(item(candidate, "max_model_len")?)?;
+    let batch = int_of(optional_field(candidate, "batch", integer(1))?.as_ref())?;
 
-    let weights = if is_none(weights_bytes) {
-        weights_bytes_for(parsed, &quantization)?
+    let weights = if is_null(weights_bytes) {
+        weights_bytes_for(parsed, quantization)?
     } else {
         float_of(weights_bytes)?
     };
-    let overhead = if is_none(overhead_bytes) {
+    let overhead = if is_null(overhead_bytes) {
         let num_params = get(parsed, "num_params")?;
-        float_of_int(&estimated_overhead(&num_params, || {
-            Ok(PyValue::Int(max_model_len.clone()))
+        float_of_int(&estimated_overhead(num_params, || {
+            Ok(integer(max_model_len.clone()))
         })?)?
     } else {
         float_of(overhead_bytes)?
     };
     let kv_given = get(candidate, "kv_cache_memory_bytes")?;
-    let kv = if is_none(&kv_given) {
+    let kv = if is_null(&kv_given) {
         float_of_int(&required_kv_bytes(
             parsed,
-            &PyValue::Int(max_model_len.clone()),
-            &PyValue::Int(batch),
+            &integer(max_model_len.clone()),
+            &integer(batch),
             kv_dtype_bytes,
         )?)?
     } else {
         float_of(&kv_given)?
     };
     let total = weights + overhead + kv;
-    let mut result = object(vec![
+    let mut result = fields([
         ("weight_gib", f(weights / GIB as f64)),
         ("overhead_gib", f(overhead / GIB as f64)),
         ("kv_gib", f(kv / GIB as f64)),
         ("total_gib", f(total / GIB as f64)),
-        ("headroom_gib", PyValue::None),
+        ("headroom_gib", Record::Null),
     ]);
     let budget = get(candidate, "budget_gib")?;
-    if !is_none(&budget) {
+    if !is_null(&budget) {
         result.set("headroom_gib", f(float_of(&budget)? - total / GIB as f64));
     }
-    Ok(PyValue::Dict(result))
+    Ok(Record::Object(result))
 }
 
 /// The weights and overhead the `max_feasible_*` functions use when the caller gives none.
 fn limit_inputs(
-    parsed: &PyValue,
-    quantization: &PyValue,
-    weights_bytes: &PyValue,
-    overhead_bytes: &PyValue,
-    overhead_length: impl FnOnce() -> Res<PyValue>,
-) -> Res<(PyValue, PyValue)> {
-    let weights = if is_none(weights_bytes) {
+    parsed: &Record,
+    quantization: &Record,
+    weights_bytes: &Record,
+    overhead_bytes: &Record,
+    overhead_length: impl FnOnce() -> Res<Record>,
+) -> Res<(Record, Record)> {
+    let weights = if is_null(weights_bytes) {
         f(weights_bytes_for(parsed, quantization)?)
     } else {
         weights_bytes.clone()
     };
-    let overhead = if is_none(overhead_bytes) {
+    let overhead = if is_null(overhead_bytes) {
         let num_params = get(parsed, "num_params")?;
-        PyValue::Int(estimated_overhead(&num_params, overhead_length)?)
+        integer(estimated_overhead(num_params, overhead_length)?)
     } else {
         overhead_bytes.clone()
     };
@@ -654,32 +660,32 @@ fn limit_inputs(
 /// The inputs of the two derived limits that are not the parsed model itself: the budget and the multiplier of its
 /// ceiling, the candidate quantization and KV dtype width, and the caller's own weights and overhead when it has them.
 pub struct Ceiling<'a> {
-    pub budget_gib: &'a PyValue,
-    pub safety_margin: &'a PyValue,
-    pub quantization: &'a PyValue,
-    pub kv_dtype_bytes: &'a PyValue,
-    pub weights_bytes: &'a PyValue,
-    pub overhead_bytes: &'a PyValue,
+    pub budget_gib: &'a Record,
+    pub safety_margin: &'a Record,
+    pub quantization: &'a Record,
+    pub kv_dtype_bytes: &'a Record,
+    pub weights_bytes: &'a Record,
+    pub overhead_bytes: &'a Record,
 }
 
 /// `max_feasible_max_len(parsed, budget_gib, safety_margin, batch, quantization, kv_dtype_bytes, weights_bytes=None,
 /// overhead_bytes=None)`: the largest power-of-two context under the ceiling, capped by `max_position_embeddings`; 0
 /// when none fits.
 pub fn max_feasible_max_len(
-    parsed: &PyValue,
-    batch: &PyValue,
+    parsed: &Record,
+    batch: &Record,
     ceiling: &Ceiling<'_>,
 ) -> Res<BigInt> {
-    let weights = if is_none(ceiling.weights_bytes) {
+    let weights = if is_null(ceiling.weights_bytes) {
         f(weights_bytes_for(parsed, ceiling.quantization)?)
     } else {
         ceiling.weights_bytes.clone()
     };
     let cap = get(parsed, "max_position_embeddings")?;
-    let overhead = if is_none(ceiling.overhead_bytes) {
+    let overhead = if is_null(ceiling.overhead_bytes) {
         let num_params = get(parsed, "num_params")?;
-        PyValue::Int(estimated_overhead(&num_params, || {
-            Ok(PyValue::Int(if is_none(&cap) {
+        integer(estimated_overhead(num_params, || {
+            Ok(integer(if is_null(&cap) {
                 BigInt::zero()
             } else {
                 int_of(&cap)?
@@ -710,7 +716,7 @@ pub fn max_feasible_max_len(
         return Ok(BigInt::zero());
     }
     let mut power = BigInt::from(1) << (raw_len.bits() as usize - 1);
-    if !is_none(&cap) {
+    if !is_null(&cap) {
         let capped = int_of(&cap)?;
         power = power.min(capped);
     }
@@ -720,8 +726,8 @@ pub fn max_feasible_max_len(
 /// `max_feasible_batch(parsed, budget_gib, safety_margin, max_model_len, quantization, kv_dtype_bytes,
 /// weights_bytes=None, overhead_bytes=None)`: the largest batch for the given context under the ceiling; 0 when none.
 pub fn max_feasible_batch(
-    parsed: &PyValue,
-    max_model_len: &PyValue,
+    parsed: &Record,
+    max_model_len: &Record,
     ceiling: &Ceiling<'_>,
 ) -> Res<BigInt> {
     let (weights, overhead) = limit_inputs(
@@ -729,7 +735,7 @@ pub fn max_feasible_batch(
         ceiling.quantization,
         ceiling.weights_bytes,
         ceiling.overhead_bytes,
-        || Ok(PyValue::Int(int_of(max_model_len)?)),
+        || Ok(integer(int_of(max_model_len)?)),
     )?;
     let safe_kv = max_safe_kv_bytes(
         ceiling.budget_gib,
@@ -761,94 +767,94 @@ pub struct SelfTest {
     pub stderr: String,
 }
 
-fn shape(extra: &[(&str, PyValue)]) -> PyValue {
-    let mut dict = object(vec![
-        ("num_hidden_layers", PyValue::int(64)),
-        ("is_hybrid", PyValue::Bool(true)),
-        ("num_key_value_heads", PyValue::int(4)),
-        ("head_dim", PyValue::int(256)),
-        ("max_position_embeddings", PyValue::int(262144)),
-        ("num_params", PyValue::int(27_000_000_000_i64)),
-        ("prequantized", PyValue::Bool(false)),
+fn shape(extra: &[(&str, Record)]) -> Record {
+    let mut dict = fields([
+        ("num_hidden_layers", integer(64)),
+        ("is_hybrid", Record::Bool(true)),
+        ("num_key_value_heads", integer(4)),
+        ("head_dim", integer(256)),
+        ("max_position_embeddings", integer(262144)),
+        ("num_params", integer(27_000_000_000_i64)),
+        ("prequantized", Record::Bool(false)),
         ("serve_bpw", f(2.0)),
     ]);
     for (key, value) in extra {
         dict.set(key, value.clone());
     }
-    PyValue::Dict(dict)
+    Record::Object(dict)
 }
 
 /// `_self_test()`: the E1-E8 regression of the hybrid-aware KV layer count (no model or hardware needed). The expected
 /// values are computed by the formulas, as in the original.
 pub fn self_test() -> SelfTest {
     let failures: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
-    let check = |name: &str, got: PyValue, want: PyValue| {
+    let check = |name: &str, got: Record, want: Record| {
         if got != want {
             failures
                 .borrow_mut()
                 .push(format!("{name}: got={} want={}", got.repr(), want.repr()));
         }
     };
-    let two = || PyValue::int(2);
+    let two = || integer(2);
     let dense = {
-        let mut value = shape(&[("is_hybrid", PyValue::Bool(false))]);
-        if let PyValue::Dict(dict) = &mut value {
-            dict.set("is_hybrid", PyValue::Bool(false));
+        let mut value = shape(&[("is_hybrid", Record::Bool(false))]);
+        if let Record::Object(dict) = &mut value {
+            dict.set("is_hybrid", Record::Bool(false));
         }
         value
     };
     let hybrid = {
         let mut dict = match shape(&[]) {
-            PyValue::Dict(dict) => dict,
+            Record::Object(dict) => dict,
             _ => unreachable!("an object"),
         };
         // The hybrid shape carries the full-attention count right after the layer count, as in the original literal.
-        let mut ordered = PyDict::new();
+        let mut ordered = Members::new();
         for (key, value) in dict.iter() {
-            ordered.set(&key.to_utf8().expect("ascii key"), value.clone());
-            if key.equals("num_hidden_layers") {
-                ordered.set("num_full_attention_layers", PyValue::int(16));
+            ordered.set(&key.as_str().expect("ASCII key"), value.clone());
+            if key.as_str() == Some("num_hidden_layers") {
+                ordered.set("num_full_attention_layers", integer(16));
             }
         }
         dict = ordered;
-        PyValue::Dict(dict)
+        Record::Object(dict)
     };
-    let cand = PyValue::Dict(object(vec![
-        ("id", text("selftest")),
-        ("quantization", PyValue::None),
-        ("max_model_len", PyValue::int(262144)),
+    let cand = Record::Object(fields([
+        ("id", string("selftest")),
+        ("quantization", Record::Null),
+        ("max_model_len", integer(262144)),
         ("gpu_memory_utilization", f(0.90)),
     ]));
-    let (one, budget, margin) = (PyValue::int(1), f(115.0), f(0.90));
-    let run = |parsed: &PyValue| -> PyDict {
+    let (one, budget, margin) = (integer(1), f(115.0), f(0.90));
+    let run = |parsed: &Record| -> Members {
         match estimate(parsed, &cand, &one, &budget, &margin, &two())
             .expect("the self-test estimate computes")
         {
-            PyValue::Dict(dict) => dict,
+            Record::Object(dict) => dict,
             _ => unreachable!("an object"),
         }
     };
-    let field = |dict: &PyDict, key: &str| dict.get(key).cloned().unwrap_or(PyValue::None);
+    let field = |dict: &Members, key: &str| dict.field(key).cloned().unwrap_or(Record::Null);
 
     let r_h = run(&hybrid);
     check("E1.kv_gib", field(&r_h, "kv_gib"), f(16.0));
-    check("E1.kv_layers", field(&r_h, "kv_layers"), PyValue::int(16));
+    check("E1.kv_layers", field(&r_h, "kv_layers"), integer(16));
     check(
         "E1.kv_layers_source",
         field(&r_h, "kv_layers_source"),
-        text("num_full_attention_layers"),
+        string("num_full_attention_layers"),
     );
 
     let r_d = run(&dense);
     check("E2.kv_gib", field(&r_d, "kv_gib"), f(64.0));
-    check("E2.kv_layers", field(&r_d, "kv_layers"), PyValue::int(64));
+    check("E2.kv_layers", field(&r_d, "kv_layers"), integer(64));
     check(
         "E2.kv_layers_source",
         field(&r_d, "kv_layers_source"),
-        text("num_hidden_layers"),
+        string("num_hidden_layers"),
     );
-    let quarter = |dict: &PyDict| match field(dict, "kv_gib") {
-        PyValue::Float(value) => value * 4.0,
+    let quarter = |dict: &Members| match field(dict, "kv_gib") {
+        Record::Float(value) => value * 4.0,
         _ => f64::NAN,
     };
     check(
@@ -864,73 +870,73 @@ pub fn self_test() -> SelfTest {
         );
     }
 
-    let with_full = |base: &PyValue, value: PyValue| {
+    let with_full = |base: &Record, value: Record| {
         let mut dict = match base {
-            PyValue::Dict(dict) => dict.clone(),
+            Record::Object(dict) => dict.clone(),
             _ => unreachable!("an object"),
         };
         dict.set("num_full_attention_layers", value);
-        PyValue::Dict(dict)
+        Record::Object(dict)
     };
-    let layers = |parsed: &PyValue| match kv_bearing_layers(parsed).expect("computes") {
-        Some(number) => PyValue::Int(number),
-        None => PyValue::None,
+    let layers = |parsed: &Record| match kv_bearing_layers(parsed).expect("computes") {
+        Some(number) => integer(number),
+        None => Record::Null,
     };
-    let all_full = with_full(&dense, PyValue::int(64));
-    check("E3.layers", layers(&all_full), PyValue::int(64));
+    let all_full = with_full(&dense, integer(64));
+    check("E3.layers", layers(&all_full), integer(64));
     check(
         "E3.source",
-        text(kv_layers_source(&all_full).expect("computes")),
-        text("num_hidden_layers"),
+        string(kv_layers_source(&all_full).expect("computes")),
+        string("num_hidden_layers"),
     );
 
     check(
         "E4.zero",
-        layers(&with_full(&dense, PyValue::int(0))),
-        PyValue::int(64),
+        layers(&with_full(&dense, integer(0))),
+        integer(64),
     );
     check(
         "E4.over",
-        layers(&with_full(&dense, PyValue::int(99))),
-        PyValue::int(64),
+        layers(&with_full(&dense, integer(99))),
+        integer(64),
     );
     check(
         "E4.garbage",
-        layers(&with_full(&dense, text("x"))),
-        PyValue::int(64),
+        layers(&with_full(&dense, string("x"))),
+        integer(64),
     );
 
-    let kv2 = PyValue::int(2);
-    let big_value = |number: Res<BigInt>| PyValue::Int(number.expect("computes"));
+    let kv2 = integer(2);
+    let big_value = |number: Res<BigInt>| integer(number.expect("computes"));
     check(
         "E5.per_token_hybrid",
         big_value(per_token_kv_bytes(&hybrid, &kv2)),
-        PyValue::int(65536),
+        integer(65536),
     );
     check(
         "E5.per_token_dense",
         big_value(per_token_kv_bytes(&dense, &kv2)),
-        PyValue::int(262144),
+        integer(262144),
     );
     let expected_required = (65536.0 * 262144.0 * KV_BLOCK_ALIGN_BUFFER).trunc();
     check(
         "E5.required_hybrid",
         big_value(required_kv_bytes(
             &hybrid,
-            &PyValue::int(262144),
-            &PyValue::int(1),
+            &integer(262144),
+            &integer(1),
             &kv2,
         )),
-        PyValue::Int(BigInt::from(expected_required as i64)),
+        integer(BigInt::from(expected_required as i64)),
     );
 
-    let per_token = |parsed: &PyValue| {
+    let per_token = |parsed: &Record| {
         per_token_kv_bytes(parsed, &kv2)
             .expect("computes")
             .to_f64()
             .expect("fits")
     };
-    let error_of = |parsed: &PyValue| {
+    let error_of = |parsed: &Record| {
         (per_token(parsed) - MEASURED_PER_TOKEN_QWEN38_27B).abs() / MEASURED_PER_TOKEN_QWEN38_27B
     };
     let (err_h, err_d) = (error_of(&hybrid), error_of(&dense));
@@ -953,17 +959,17 @@ pub fn self_test() -> SelfTest {
     check(
         "E7.hybrid_gate",
         field(&r_h, "gate_pass"),
-        PyValue::Bool(true),
+        Record::Bool(true),
     );
     check(
         "E7.dense_gate",
         field(&r_d, "gate_pass"),
-        PyValue::Bool(false),
+        Record::Bool(false),
     );
 
     let weights = f(51.1 * GIB as f64);
     let overhead = f(2.0 * GIB as f64);
-    let none = PyValue::None;
+    let none = Record::Null;
     let ceiling = Ceiling {
         budget_gib: &budget,
         safety_margin: &margin,
@@ -973,7 +979,7 @@ pub fn self_test() -> SelfTest {
         overhead_bytes: &overhead,
     };
     let max_len =
-        |parsed: &PyValue| max_feasible_max_len(parsed, &one, &ceiling).expect("computes");
+        |parsed: &Record| max_feasible_max_len(parsed, &one, &ceiling).expect("computes");
     let (len_h, len_d) = (max_len(&hybrid), max_len(&dense));
     let position_cap = BigInt::from(262144);
     if !(len_h >= &len_d * 4 || len_h == position_cap) {
@@ -981,8 +987,8 @@ pub fn self_test() -> SelfTest {
             "E8.max_len: hybrid={len_h} dense={len_d} — 파생 함수가 층수 인지를 안 탄다"
         ));
     }
-    let batch = |parsed: &PyValue| {
-        max_feasible_batch(parsed, &PyValue::int(32768), &ceiling).expect("computes")
+    let batch = |parsed: &Record| {
+        max_feasible_batch(parsed, &integer(32768), &ceiling).expect("computes")
     };
     let (b_h, b_d) = (batch(&hybrid), batch(&dense));
     if !(&b_d * 4 <= b_h && b_h < (&b_d + 1) * 4) {

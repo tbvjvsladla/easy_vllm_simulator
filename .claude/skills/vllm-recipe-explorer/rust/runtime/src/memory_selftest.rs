@@ -16,9 +16,9 @@ use crate::memory_cli::CliHost;
 use crate::model_config::matches_offload_pattern;
 use crate::model_files::{join, os_failure, read_text, PrivateDirectory};
 use crate::pyexpr::Res;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use num_traits::Zero;
+use agent_runtime_support::text::CodePointString as PyStr;
+use crate::operation_record::{integer, render_line, string, text, Members, ObjectFields};
+use agent_runtime_support::json::wire::Record;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -37,25 +37,24 @@ const PATCH_DIRECTORIES: [&str; 2] = [
 /// One tensor of a fixture header: name, dtype, shape and byte range.
 struct Tensor(&'static str, &'static str, &'static [i64], [i64; 2]);
 
-fn integers(numbers: &[i64]) -> PyValue {
-    PyValue::List(numbers.iter().map(|&n| PyValue::int(n)).collect())
+fn integers(numbers: &[i64]) -> Record {
+    Record::Array(numbers.iter().map(|&n| integer(n)).collect())
 }
 
 fn header_text(tensors: &[Tensor]) -> String {
-    let mut header = PyDict::new();
+    let mut header = Members::new();
     for Tensor(name, dtype, shape, offsets) in tensors {
-        let mut entry = PyDict::new();
-        entry.set("dtype", PyValue::str(dtype));
+        let mut entry = Members::new();
+        entry.set("dtype", string(dtype));
         entry.set("shape", integers(shape));
         entry.set("data_offsets", integers(offsets));
-        header.set(name, PyValue::Dict(entry));
+        header.set(name, Record::Object(entry));
     }
-    PyValue::Dict(header)
-        .dumps_ascii()
+    render_line(&Record::Object(header))
         .expect("a header of integers and text is JSON")
 }
 
-fn io_failure(error: std::io::Error, path: &Path) -> agent_runtime_support::failure::Failure {
+fn io_failure(error: std::io::Error, path: &Path) -> agent_runtime_support::text::Failure {
     os_failure(
         &error,
         Some(&PyStr::from_surrogateescape(path.as_os_str().as_bytes())),
@@ -70,27 +69,24 @@ fn write_model(directory: &Path, tensors: &[Tensor], payload: usize) -> Res<()> 
     shard.extend(std::iter::repeat_n(0u8, payload));
     let shard_path = directory.join(SHARD);
     std::fs::write(&shard_path, shard).map_err(|error| io_failure(error, &shard_path))?;
-    let mut map = PyDict::new();
+    let mut map = Members::new();
     for Tensor(name, ..) in tensors {
-        map.set(name, PyValue::str(SHARD));
+        map.set(name, string(SHARD));
     }
-    let mut index = PyDict::new();
-    index.set("weight_map", PyValue::Dict(map));
-    let text = PyValue::Dict(index)
-        .dumps_ascii()
+    let mut index = Members::new();
+    index.set("weight_map", Record::Object(map));
+    let text = render_line(&Record::Object(index))
         .expect("an index of text is JSON");
     let index_path = directory.join(INDEX);
     std::fs::write(&index_path, text).map_err(|error| io_failure(error, &index_path))
 }
 
-fn path_value(directory: &Path) -> PyValue {
-    PyValue::Str(PyStr::from_surrogateescape(
-        directory.as_os_str().as_bytes(),
-    ))
+fn path_value(directory: &Path) -> Record {
+    Record::String(text(&PyStr::from_surrogateescape(directory.as_os_str().as_bytes())))
 }
 
-fn is_integer(value: &PyValue, expected: i64) -> bool {
-    matches!(value, PyValue::Int(number) if *number == expected.into())
+fn is_integer(value: &Record, expected: i64) -> bool {
+    matches!(value, Record::Integer(number) if number.parse::<i64>() == Ok(expected))
 }
 
 /// The state of one run: what it prints and which checks failed.
@@ -171,13 +167,13 @@ pub fn self_test(host: &mut dyn CliHost, skill_root: &PyStr) -> Res<i32> {
 
     let first = PrivateDirectory::create("tmp").map_err(|error| os_failure(&error, None))?;
     let path = path_value(first.path());
-    let plain = PyValue::str("ple_mmap");
-    let mut warnings = PyValue::List(Vec::new());
+    let plain = string("ple_mmap");
+    let mut warnings = Record::Array(Vec::new());
     let missing = offloadable_bytes_for(&path, &plain, Some(&mut warnings))?;
-    let warned = matches!(&warnings, PyValue::List(items) if !items.is_empty());
+    let warned = matches!(&warnings, Record::Array(items) if !items.is_empty());
     checks.check(
         "G4 index 부재는 None(=보정 ✗)이지 0 이 아니다",
-        matches!(missing, PyValue::None) && warned,
+        matches!(missing, Record::Null) && warned,
         "",
     );
     let mut tensors = vec![Tensor(
@@ -187,7 +183,7 @@ pub fn self_test(host: &mut dyn CliHost, skill_root: &PyStr) -> Res<i32> {
         [0, 4],
     )];
     write_model(first.path(), &tensors, 4)?;
-    let mut warnings = PyValue::List(Vec::new());
+    let mut warnings = Record::Array(Vec::new());
     let counted = offloadable_bytes_for(&path, &plain, Some(&mut warnings))?;
     checks.check(
         "G5 해당 텐서가 없으면 0 이다(부재와 결측을 가른다)",
@@ -207,10 +203,10 @@ pub fn self_test(host: &mut dyn CliHost, skill_root: &PyStr) -> Res<i32> {
         is_integer(&counted, 8),
         "",
     );
-    let unknown = offloadable_bytes_for(&path, &PyValue::str("nonexistent"), None)?;
+    let unknown = offloadable_bytes_for(&path, &string("nonexistent"), None)?;
     checks.check(
         "G7 알 수 없는 기구는 보정하지 않는다(None)",
-        matches!(unknown, PyValue::None),
+        matches!(unknown, Record::Null),
         "",
     );
     drop(first);
@@ -229,7 +225,7 @@ pub fn self_test(host: &mut dyn CliHost, skill_root: &PyStr) -> Res<i32> {
         ],
         44,
     )?;
-    let engram = offloadable_bytes_for(&path, &PyValue::str("engram_file"), None)?;
+    let engram = offloadable_bytes_for(&path, &string("engram_file"), None)?;
     checks.check(
         "G9 engram_file: embed.weight+embed.scale 만 센다(24B) — wkv·q_weight·전문가·embed_tokens 는 상주",
         is_integer(&engram, 24),
@@ -238,7 +234,7 @@ pub fn self_test(host: &mut dyn CliHost, skill_root: &PyStr) -> Res<i32> {
     let mixed = offloadable_bytes_for(&path, &plain, None)?;
     checks.check(
         "★G10 기구가 서로 섞이지 않는다: ple_mmap 은 Engram 텐서를 0 으로 센다",
-        matches!(&mixed, PyValue::Int(number) if number.is_zero()),
+        matches!(&mixed, Record::Integer(number) if number == "0"),
         "",
     );
     drop(second);

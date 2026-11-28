@@ -4,14 +4,15 @@
 //! `Class: message` block on standard error, status 1.
 
 use crate::classifier::{classify, classify_wire};
-use crate::cli::{dumps, Run};
+use crate::cli::Run;
 use crate::cliparse::{parse as parse_arguments, Kind, Opt, Outcome, Spec, Value};
 use crate::model_cli::{uncaught, Streams};
 use crate::model_dyn::json_int;
 use crate::model_files::{read_model_json, ModelJson};
 use crate::pyexpr::Res;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Record;
+use crate::operation_record::{render, Layout};
 use agent_runtime_support::serde_json::Value as Json;
 
 fn opt(
@@ -100,7 +101,7 @@ pub fn sim_classify_main(args: &[PyStr], columns: Option<&str>) -> Run {
         _ => None,
     };
     let text = match classify_file(trial, float_arg("budget"), float_arg("margin"), typical)
-        .and_then(|value| dumps(&value))
+        .and_then(|value| render(&value, false, Layout::Pretty(2)))
     {
         Ok(text) => text,
         Err(failure) => return uncaught(streams, &failure),
@@ -115,12 +116,12 @@ fn classify_file(
     budget: f64,
     margin: f64,
     typical: Option<&num_bigint::BigInt>,
-) -> Res<PyValue> {
+) -> Res<Record> {
     if let (ModelJson::Native(trial), Ok(length)) =
         (&trial, typical.map_or(Ok(Json::Null), json_int))
     {
         match classify(trial, budget, margin, &length) {
-            Ok(result) => return Ok(PyValue::from(Json::Object(result))),
+            Ok(result) => return Ok(Record::from(Json::Object(result))),
             // KV-fit can be an exact integer outside native JSON, even when
             // its input was a string in an otherwise native trial document.
             Err(failure)
@@ -129,8 +130,6 @@ fn classify_file(
             Err(failure) => return Err(failure),
         }
     }
-    use agent_runtime_support::json::wire::Record;
     let length = typical.map_or(Record::Null, |length| Record::Integer(length.to_string()));
     classify_wire(&trial.into_record(), budget, margin, &length)
-        .map(|row| crate::model_files::record_to_value(&row))
 }

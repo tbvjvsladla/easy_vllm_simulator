@@ -4,12 +4,10 @@
 
 use crate::model_files::ModelValue;
 use crate::pyexpr::{exception, Res};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pydyn::ensure_hashable;
-use agent_runtime_support::pynumber::{float_from_int, int_from_float};
-use agent_runtime_support::pysort::same_or_eq;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{DictKey, NonStringKey, PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::decimal::{float_from_int, int_from_float};
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
@@ -50,7 +48,7 @@ pub(crate) fn json_to_float(value: &Value) -> Res<f64> {
         Value::Number(number) => Ok(number.as_f64().expect("a JSON number")),
         Value::Bool(flag) => Ok(f64::from(u8::from(*flag))),
         Value::String(text) => {
-            agent_runtime_support::pynumber::float_from_str(&PyStr::new(text)).map_err(exception)
+            agent_runtime_support::decimal::float_from_points(PyStr::new(text).code_points()).map_err(exception)
         }
         other => Err(Failure::new(
             "TypeError",
@@ -118,9 +116,8 @@ impl Message {
     }
 
     /// `%s` / `{value}`.
-    pub fn val(mut self, value: &PyValue) -> Self {
-        self.0.push_py(&value.display_text());
-        self
+    pub(crate) fn record(self, value: &Record) -> Self {
+        self.text(&crate::operation_record::display(value))
     }
 
     pub(crate) fn field(self, value: crate::model_files::ModelValue<'_>) -> Self {
@@ -162,23 +159,23 @@ impl Default for Message {
 /// `warnings.append(text)` on something that was given as the warnings list. A value that is not a list has no `append`,
 /// and that is only found out when the first warning is written.
 pub enum Warnings<'a> {
-    List(&'a mut Vec<PyValue>),
+    RecordList(&'a mut Vec<Record>),
     NotAList(&'static str),
 }
 
 impl<'a> Warnings<'a> {
     /// The sink for a supplied argument (a list is written to in place, anything else fails when written to).
-    pub fn of(value: &'a mut PyValue) -> Warnings<'a> {
+    pub(crate) fn from_record(value: &'a mut Record) -> Self {
         match value {
-            PyValue::List(items) => Warnings::List(items),
-            other => Warnings::NotAList(other.type_name()),
+            Record::Array(items) => Self::RecordList(items),
+            other => Self::NotAList(other.type_name()),
         }
     }
 
     pub fn push(&mut self, text: PyStr) -> Res<()> {
         match self {
-            Warnings::List(items) => {
-                items.push(PyValue::Str(text));
+            Warnings::RecordList(items) => {
+                items.push(Record::String(crate::operation_record::text(&text)));
                 Ok(())
             }
             Warnings::NotAList(type_name) => Err(Failure::new(
@@ -228,25 +225,6 @@ pub fn is_type_or_value_error(class: &str) -> bool {
     class == "TypeError" || is_value_error(class)
 }
 
-fn unsupported_floor_div(left: &PyValue, right: &PyValue) -> Failure {
-    Failure::new(
-        "TypeError",
-        &format!(
-            "unsupported operand type(s) for //: '{}' and '{}'",
-            left.type_name(),
-            right.type_name()
-        ),
-    )
-}
-
-pub(crate) fn as_integer(value: &PyValue) -> Option<BigInt> {
-    match value.peel() {
-        PyValue::Int(number) => Some(number.clone()),
-        PyValue::Bool(flag) => Some(BigInt::from(u8::from(*flag))),
-        _ => None,
-    }
-}
-
 /// CPython's `float_floor_div` of two doubles.
 fn float_floor_div(numerator: f64, denominator: f64) -> Res<f64> {
     if denominator == 0.0 {
@@ -271,23 +249,6 @@ fn float_floor_div(numerator: f64, denominator: f64) -> Res<f64> {
         (0.0f64).copysign(numerator / denominator)
     };
     Ok(floored)
-}
-
-/// `left // right` for numbers (`bool` counts as `int`); everything else is the interpreter's `TypeError`.
-pub fn floor_div(left: &PyValue, right: &PyValue) -> Res<PyValue> {
-    if let (Some(a), Some(b)) = (as_integer(left), as_integer(right)) {
-        return int_floor_div(&a, &b).map(PyValue::Int);
-    }
-    let float_of = |value: &PyValue| -> Option<Res<f64>> {
-        match value.peel() {
-            PyValue::Float(number) => Some(Ok(*number)),
-            other => as_integer(other).map(|number| float_from_int(&number).map_err(exception)),
-        }
-    };
-    match (float_of(left), float_of(right)) {
-        (Some(a), Some(b)) => Ok(PyValue::Float(float_floor_div(a?, b?)?)),
-        _ => Err(unsupported_floor_div(left, right)),
-    }
 }
 
 pub(crate) fn floor_div_fields(
@@ -334,16 +295,6 @@ pub fn int_floor_div(a: &BigInt, b: &BigInt) -> Res<BigInt> {
     )
 }
 
-/// `a or b or c ...`: the first truthy value, else the last one (falsy as it is).
-pub fn or_chain<'a>(values: &[&'a PyValue]) -> &'a PyValue {
-    for value in values {
-        if value.is_truthy() {
-            return value;
-        }
-    }
-    values[values.len() - 1]
-}
-
 /// `round(number)` of a double: half to even, as an integer (`OverflowError`/`ValueError` for infinity/NaN).
 pub fn round_to_int(number: f64) -> Res<BigInt> {
     int_from_float(number.round_ties_even()).map_err(exception)
@@ -360,51 +311,12 @@ pub fn int_over_float(native: &BigInt, divisor: f64) -> Res<f64> {
 
 /// `a / b` for two integers: Python's integer true division (one correct rounding of the exact quotient).
 pub fn int_over_int(a: &BigInt, b: &BigInt) -> Res<f64> {
-    agent_runtime_support::pynumber::int_true_divide(a, b).map_err(exception)
-}
-
-/// `int(value)` of a value read from JSON (a shared NaN object is looked through).
-pub fn int_of(value: &PyValue) -> Res<BigInt> {
-    crate::pyexpr::int_of(value.peel())
-}
-
-/// `float(value)` of a value read from JSON.
-pub fn float_of(value: &PyValue) -> Res<f64> {
-    crate::pyexpr::float_of(value.peel())
-}
-
-/// `left - right` of values read from JSON.
-pub fn sub(left: &PyValue, right: &PyValue) -> Res<PyValue> {
-    crate::pyexpr::sub(left.peel(), right.peel())
-}
-
-/// `left * right` of values read from JSON.
-pub fn mul(left: &PyValue, right: &PyValue) -> Res<PyValue> {
-    crate::pyexpr::mul(left.peel(), right.peel())
-}
-
-/// `left <op> right` of values read from JSON.
-pub fn compare(
-    operator: agent_runtime_support::pyops::Compare,
-    left: &PyValue,
-    right: &PyValue,
-) -> Res<bool> {
-    crate::pyexpr::compare(operator, left.peel(), right.peel())
-}
-
-/// The `dict` key a value stands for (`TypeError: unhashable type` for a list or dict): Python's identity and equality, see
-/// `agent_runtime_support::pydyn::dict_key`.
-pub fn dict_key_of(value: &PyValue) -> Res<DictKey> {
-    static FRESH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    agent_runtime_support::pydyn::dict_key(
-        value,
-        FRESH.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-    )
+    agent_runtime_support::decimal::int_true_divide(a, b).map_err(exception)
 }
 
 /// An insertion-ordered mapping keyed by any hashable Python value, with Python's equality (`1`, `1.0` and `True` are one
 /// key; the first spelling stays). Lookup is linear: the maps here hold a handful of dtypes.
-pub struct KeyMap<V, K = PyValue> {
+pub(crate) struct KeyMap<V, K = ModelKey> {
     entries: Vec<(K, V)>,
 }
 
@@ -443,14 +355,6 @@ impl<V, K> KeyMap<V, K> {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
-    }
-}
-
-impl<V> KeyMap<V> {
-    /// `map[key]` for reading or creating: the `TypeError` of an unhashable key comes first.
-    pub fn entry(&mut self, key: &PyValue, make: impl FnOnce() -> V) -> Res<&mut V> {
-        ensure_hashable(key)?;
-        Ok(self.entry_matching(key, same_or_eq, make))
     }
 }
 
@@ -541,30 +445,29 @@ impl ModelKey {
         }
     }
 
-    pub(crate) fn dict_key(&self) -> DictKey {
-        use ModelKeyIdentity::*;
-        let identity = match &self.identity {
-            Text(text) => return DictKey::Str(text.clone()),
-            Null => "none".to_owned(),
-            Integer(number) => format!("num:{number}"),
-            Float(_) => format!("float:{}", self.repr),
-            Nan(object) => format!("nan:shared:{:p}", Arc::as_ptr(object)),
-        };
-        DictKey::Other(NonStringKey {
-            identity,
-            repr: self.repr.clone(),
-            value: None,
-        })
+    pub(crate) fn same_key(&self, other: &Self) -> bool {
+        self.identity == other.identity
     }
-}
 
-/// A dict built from `(key, value)` pairs with keys of any hashable type, in order.
-pub fn dict_from_pairs(pairs: Vec<(PyValue, PyValue)>) -> Res<PyDict> {
-    let mut dict = PyDict::new();
-    for (key, value) in pairs {
-        dict.insert_key(dict_key_of(&key)?, value);
+    pub(crate) fn repr(&self) -> String {
+        self.text().map_or_else(|| self.repr.clone(), PyStr::repr)
     }
-    Ok(dict)
+
+    pub(crate) fn json_key(&self) -> agent_runtime_support::json::wire::Text<'static> {
+        if let Some(text) = self.text() {
+            return crate::operation_record::text(text);
+        }
+        match self.repr.as_str() {
+            "None" => "null",
+            "True" => "true",
+            "False" => "false",
+            "inf" => "Infinity",
+            "-inf" => "-Infinity",
+            "nan" => "NaN",
+            other => other,
+        }.to_owned().into()
+    }
+
 }
 
 /// `str` sort order of two texts (code point order, as Python compares strings).

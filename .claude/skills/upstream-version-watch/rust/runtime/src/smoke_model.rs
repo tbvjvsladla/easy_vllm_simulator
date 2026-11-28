@@ -13,6 +13,8 @@ use agent_runtime_support::pyvalue::PyValue;
 use recipe_runtime::cliparse::{exit_with_text, Kind, Opt, Positional, Spec};
 use recipe_runtime::memory::{self, GateArguments, Host, LogChoice, Provider};
 use recipe_runtime::memory_system::System;
+use recipe_runtime::operation_record::{integer, string, ObjectFields};
+use agent_runtime_support::json::wire::Record;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -384,7 +386,7 @@ fn resolve_app_models_host_root(token: &str, base: &Path) -> Option<String> {
 struct GateHost(System);
 
 impl Provider for GateHost {
-    fn mem_available_mib(&mut self) -> memory_res::Res<PyValue> {
+    fn mem_available_mib(&mut self) -> memory_res::Res<Record> {
         self.0.mem_available_mib()
     }
     fn try_drop_caches(&mut self) -> memory_res::Res<bool> {
@@ -406,24 +408,33 @@ mod memory_res {
     pub type Res<T> = Result<T, agent_runtime_support::failure::Failure>;
 }
 
-fn as_int(value: &PyValue) -> Option<i128> {
-    match value.peel() {
-        PyValue::Int(n) => num_traits::ToPrimitive::to_i128(n),
+fn show_gate_value(value: Option<&Record>) -> String {
+    match value {
+        Some(Record::Integer(n)) => n.clone(),
+        Some(Record::String(text)) => text.as_str()
+            .unwrap_or_default().to_owned(),
+        _ => "None".into(),
+    }
+}
+
+fn as_int(value: &Record) -> Option<i128> {
+    match value {
+        Record::Integer(n) => n.parse().ok(),
         _ => None,
     }
 }
 
-fn warn_list(warns: &PyValue) -> Vec<String> {
+fn warn_list(warns: &Record) -> Vec<String> {
     match warns {
-        PyValue::List(items) => items
+        Record::Array(items) => items
             .iter()
-            .map(|w| crate::budget_preflight::show(Some(w)))
+            .map(|w| show_gate_value(Some(w)))
             .collect(),
         _ => Vec::new(),
     }
 }
 
-fn print_new_warnings(warns: &PyValue, from: usize) {
+fn print_new_warnings(warns: &Record, from: usize) {
     for w in warn_list(warns).iter().skip(from) {
         err(&format!("[NAS-check] ⚠ {w}\n"));
     }
@@ -441,15 +452,15 @@ fn ram_gate(
     emit: bool,
     native: bool,
 ) -> Result<Option<i32>, Failure> {
-    let hp = PyValue::str(host_path);
-    let mut warns = PyValue::List(Vec::new());
+    let hp = string(host_path);
+    let mut warns = Record::Array(Vec::new());
     let ckpt = memory::checkpoint_bytes_for(&hp, Some(&mut warns))?;
     print_new_warnings(&warns, 0);
     let mut eng: Option<i128> = None;
     let env_cell = base.join("envs").join(format!(".env.{config_name}"));
     if read_config_declares_engram_file(cfg) || read_env_declares_engram_disk(&env_cell) {
         let n1 = warn_list(&warns).len();
-        let v = memory::offloadable_bytes_for(&hp, &PyValue::str("engram_file"), Some(&mut warns))?;
+        let v = memory::offloadable_bytes_for(&hp, &string("engram_file"), Some(&mut warns))?;
         eng = as_int(&v);
         print_new_warnings(&warns, n1);
     }
@@ -457,7 +468,7 @@ fn ram_gate(
     let mut ckpt_gate = ckpt.clone();
     if let (Some(c), Some(e)) = (ckpt_i, eng) {
         if e > 0 {
-            ckpt_gate = PyValue::int(i64::try_from((c - e).max(1)).unwrap_or(i64::MAX));
+            ckpt_gate = integer(i64::try_from((c - e).max(1)).unwrap_or(i64::MAX));
             err(&format!(
                 "[NAS-check] engram=file-backed 선언 → 게이트 ckpt 에서 −{}MiB(상주 ✗)\n",
                 e / MIB
@@ -466,11 +477,11 @@ fn ram_gate(
     }
     if as_int(&ckpt_gate).is_some_and(|c| c != 0) && read_env_declares_ple_mmap(&env_cell) {
         let n2 = warn_list(&warns).len();
-        let v = memory::offloadable_bytes_for(&hp, &PyValue::str("ple_mmap"), Some(&mut warns))?;
+        let v = memory::offloadable_bytes_for(&hp, &string("ple_mmap"), Some(&mut warns))?;
         print_new_warnings(&warns, n2);
         if let Some(p) = as_int(&v).filter(|p| *p > 0) {
             let g = as_int(&ckpt_gate).unwrap_or(0);
-            ckpt_gate = PyValue::int(i64::try_from((g - p).max(1)).unwrap_or(i64::MAX));
+            ckpt_gate = integer(i64::try_from((g - p).max(1)).unwrap_or(i64::MAX));
             err(&format!(
                 "[NAS-check] PLE=mmap 선언 → 게이트 ckpt 에서 −{}MiB(상주 ✗)\n",
                 p / MIB
@@ -478,9 +489,9 @@ fn ram_gate(
         }
     }
     let mut host = GateHost(System::new());
-    let tp_v = PyValue::int(tp as i64);
-    let floor = PyValue::int(10240);
-    let auto_drop = PyValue::Bool(!native);
+    let tp_v = integer(tp as i64);
+    let floor = integer(10240);
+    let auto_drop = Record::Bool(!native);
     let res = memory::gate(
         &mut host,
         &GateArguments {
@@ -494,7 +505,7 @@ fn ram_gate(
     if emit && ckpt_i.is_some() {
         let kvm = read_config_kv_mib(cfg);
         let n0 = warn_list(&warns).len();
-        let ple = memory::offloadable_bytes_for(&hp, &PyValue::str("ple_mmap"), Some(&mut warns))?;
+        let ple = memory::offloadable_bytes_for(&hp, &string("ple_mmap"), Some(&mut warns))?;
         print_new_warnings(&warns, n0);
         console.out(&format!(
             "[NAS-check] BUDGET_PARAMS ckpt_mib={} tp={} kv_mib={} ple_mib={} engram_mib={}\n",
@@ -508,9 +519,9 @@ fn ram_gate(
             },
         ));
     }
-    let show = |k: &str| crate::budget_preflight::show(res.get(k));
-    let ok = matches!(res.get("ok"), Some(PyValue::Bool(true)));
-    let skipped = matches!(res.get("skipped"), Some(PyValue::Bool(true)));
+    let show = |k: &str| show_gate_value(res.field(k));
+    let ok = matches!(res.field("ok"), Some(Record::Bool(true)));
+    let skipped = matches!(res.field("skipped"), Some(Record::Bool(true)));
     if ok && !skipped {
         console.out(&format!(
             "[NAS-check] RAM-gate PASS: MemAvailable={}MiB ≥ required={}MiB(ckpt÷tp={}+floor)\n",
@@ -519,7 +530,7 @@ fn ram_gate(
             tp
         ));
         if emit {
-            if let Some(r) = res.get("required_mib").and_then(as_int).filter(|r| *r != 0) {
+            if let Some(r) = res.field("required_mib").and_then(as_int).filter(|r| *r != 0) {
                 console.out(&format!("[NAS-check] GATE_PARAMS required_mib={r}\n"));
             }
         }

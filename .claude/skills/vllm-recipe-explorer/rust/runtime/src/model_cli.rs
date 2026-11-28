@@ -11,13 +11,22 @@ use crate::model_card::{
     self, with_commas, ExternalCheck, ExternalReport, Fetch, Origin, Verdict, HF_API_BASE,
 };
 use crate::model_config::{self, DEFAULT_NAS_HOST_ROOT};
+use crate::operation_record::{self, display, text, Layout, Members, ObjectFields};
+use agent_runtime_support::json::wire::Record;
 use crate::model_dyn::{is_os_error, is_value_error, Message};
 use crate::model_selftest;
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::collections::BTreeMap;
+
+fn dumps(value: &Record) -> Res<PyStr> {
+    operation_record::render(value, false, Layout::Pretty(2)).map_err(|error| {
+        let message = error.message.to_utf8().expect("JSON encoder diagnostics are UTF-8");
+        let prefix = format!("{}: ", error.class);
+        Failure::new(error.class, message.strip_prefix(&prefix).unwrap_or(&message))
+    })
+}
 
 /// What the program printed and ended with, built the way `print` and `sys.stderr.write` produce it.
 #[derive(Default)]
@@ -132,16 +141,7 @@ fn flag(values: &BTreeMap<&'static str, Value>, dest: &str) -> bool {
     matches!(values.get(dest), Some(Value::Flag))
 }
 
-fn dumps(value: &PyValue) -> Res<PyStr> {
-    value.dumps_pretty().map_err(|error| {
-        let text = error.to_string();
-        let prefix = format!("{}: ", error.python_type());
-        Failure::new(
-            error.python_type(),
-            text.strip_prefix(&prefix).unwrap_or(&text),
-        )
-    })
-}
+
 
 // ── parse_model_config ──────────────────────────────────────────────────────────────────────────
 
@@ -218,30 +218,30 @@ pub fn parse_main(args: &[PyStr], columns: Option<&str>) -> Run {
         }
         Err(failure) => return uncaught(streams, &failure),
     };
-    let report = PyValue::Dict(result.into_legacy(PyValue::Str(path)));
+    let report = Record::Object(result.into_record(Record::String(text(&path))));
     if flag(&values, "json") {
         match dumps(&report) {
             Ok(text) => streams.print(&text),
             Err(failure) => return uncaught(streams, &failure),
         }
-    } else if let PyValue::Dict(result) = &report {
+    } else if let Record::Object(result) = &report {
         for (key, value) in result.iter() {
-            if key.equals("warnings") {
+            if key.as_str() == Some("warnings") {
                 continue;
             }
-            let mut line = key.clone();
+            let mut line = crate::model_files::wire_text(key);
             while line.len() < 28 {
                 line.push_str(" ");
             }
             line.push_str(" ");
-            line.push_py(&value.display_text());
+            line.push_py(&display(value));
             streams.print(&line);
         }
-        if let Some(PyValue::List(warnings)) = result.get("warnings") {
+        if let Some(Record::Array(warnings)) = result.field("warnings") {
             if !warnings.is_empty() {
                 streams.print(&PyStr::new("--- warnings ---"));
                 for warning in warnings {
-                    streams.print(&Message::new().lit("  ! ").val(warning).done());
+                    streams.print(&Message::new().lit("  ! ").record(warning).done());
                 }
             }
         }
@@ -282,7 +282,7 @@ fn crosscheck_spec() -> Spec {
 /// What the cross-check command line depends on: how `parse_model_config.parse(path)` is run and how the external total
 /// is fetched. The real program uses the real ones; a self-test supplies stand-ins.
 pub struct Dependencies<'a> {
-    pub parse: &'a dyn Fn(&PyValue) -> Res<PyDict>,
+    pub parse: &'a dyn Fn(&Record) -> Res<Members>,
     pub fetch: Fetch<'a>,
 }
 
@@ -293,14 +293,14 @@ pub fn crosscheck_main(
     dependencies: &Dependencies<'_>,
 ) -> Run {
     let local_count = |path: &PyStr| {
-        (dependencies.parse)(&PyValue::Str(path.clone()))
-            .map(|report| report.get("num_params").cloned().unwrap_or(PyValue::None))
+        (dependencies.parse)(&Record::String(text(path)))
+            .map(|report| report.field("num_params").cloned().unwrap_or(Record::Null))
     };
-    let compare = |repo: &PyStr, local: Option<&PyValue>| {
+    let compare = |repo: &PyStr, local: Option<&Record>| {
         model_card::external_report(
-            local.unwrap_or(&PyValue::None),
-            &PyValue::Str(repo.clone()),
-            &PyValue::Float(0.05),
+            local.unwrap_or(&Record::Null),
+            &Record::String(text(repo)),
+            &Record::Float(0.05),
             dependencies.fetch,
         )
     };
@@ -357,12 +357,12 @@ fn crosscheck_with_count<C>(
         };
         match count {
             Err(failure) => Ok(ExternalCheck::LocalParseFailed {
-                repo: PyValue::Str(repo),
-                note: PyValue::Str(failure.message),
+                repo: Record::String(text(&repo)),
+                note: Record::String(text(&failure.message)),
             }),
             Ok(count) => Ok(ExternalCheck::Compared {
                 report: compare(&repo, count.as_ref())?,
-                repo: PyValue::Str(repo),
+                repo: Record::String(text(&repo)),
             }),
         }
     }) {
@@ -380,7 +380,7 @@ fn crosscheck_with_count<C>(
     };
     let mismatch = report.verdict() == Verdict::Mismatch;
     let rendered = if as_json {
-        dumps(&PyValue::Dict(report.wire(PyValue::Str(path))))
+        dumps(&Record::Object(report.wire(Record::String(text(&path)))))
     } else {
         Ok(report.human())
     };
@@ -399,7 +399,7 @@ fn print_ephemeral(
 ) -> Run {
     let verdict = report.verdict();
     if as_json {
-        match dumps(&PyValue::Dict(report.wire(PyValue::Str(repo)))) {
+        match dumps(&Record::Object(report.wire(Record::String(text(&repo))))) {
             Ok(text) => streams.print(&text),
             Err(failure) => return uncaught(streams, &failure),
         }
@@ -427,13 +427,13 @@ fn print_ephemeral(
                         .lit("  파라미터 총계: ")
                         .text(&total)
                         .lit(" · 예상 가중치: ")
-                        .val(&estimated_gib.map_or(PyValue::None, PyValue::Float))
+                        .record(&estimated_gib.map_or(Record::Null, Record::Float))
                         .lit(" GiB(dtype 혼합 시 근사)")
                         .done(),
                 );
             }
             ExternalReport::Unavailable { reason, .. } => {
-                streams.print(&Message::new().lit("  조회 실패: ").val(reason).done())
+                streams.print(&Message::new().lit("  조회 실패: ").record(reason).done())
             }
             ExternalReport::Managed { .. } => {
                 unreachable!("ephemeral requests have no local count")
@@ -452,7 +452,7 @@ pub fn crosscheck_main_real(args: &[PyStr], columns: Option<&str>) -> Run {
     crosscheck_with_hf(args, columns, |repo| {
         model_card::fetch_hf_total(
             repo,
-            &PyValue::Float(8.0),
+            &Record::Float(8.0),
             &Origin {
                 api_base: HF_API_BASE,
             },
@@ -506,9 +506,9 @@ mod tests {
         shard.extend(header);
         std::fs::write(path.join("weights.safetensors"), shard).unwrap();
 
-        let expected_count = PyValue::Int("18446744073709551617".parse().unwrap());
-        let parse = |_: &PyValue| {
-            let mut report = PyDict::new();
+        let expected_count = Record::Integer("18446744073709551617".to_owned());
+        let parse = |_: &Record| {
+            let mut report = Members::new();
             report.set("num_params", expected_count.clone());
             Ok(report)
         };
@@ -525,7 +525,7 @@ mod tests {
             br#"[1]"#,
             b"\xff",
         ] {
-            let fetch = |_: &PyValue| hf_lookup_from_bytes(body).map(model_card::HfLookup::wire);
+            let fetch = |_: &Record| hf_lookup_from_bytes(body).map(model_card::HfLookup::wire);
             let dependencies = Dependencies { parse: &parse, fetch: &fetch };
             for (mode, format) in [
                 (model, "--json"),
@@ -558,7 +558,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            lookup.wire().dumps_ascii().unwrap(),
+            crate::operation_record::render_line(&lookup.wire()).unwrap(),
             r#"{"ok": true, "total": 184467440737095516170, "parameters": {"BF16": 184467440737095516169, "U8": 1}}"#,
         );
     }

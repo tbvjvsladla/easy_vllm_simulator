@@ -21,6 +21,7 @@ pub mod pysort;
 pub mod pystr;
 pub mod schema;
 pub mod schema_value;
+pub mod sort_schedule;
 pub mod pyvalue;
 pub mod repr_text;
 pub mod text;

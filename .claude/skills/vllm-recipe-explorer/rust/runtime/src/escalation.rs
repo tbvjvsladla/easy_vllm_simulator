@@ -11,10 +11,12 @@
 //! `dict`/`list`/`str` membership, `%s` of any value, the exceptions of `.get` on a non-dict and of hashing a container).
 
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pydyn::{as_get_target, ensure_hashable, equals, iterate};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use crate::model_files::{record_from_value, record_to_value, wire_text};
+use crate::operation_record::{display, ensure_hashable, equal, items, mapping, string, text, truthy, Members, ObjectFields};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::pyvalue::PyValue;
 use num_bigint::BigInt;
 
 /// The module name of the original and of its classifier dependency, as exceptions and traces name them.
@@ -55,18 +57,18 @@ pub const REFUTED_BY_KILL: [&str; 1] = ["serve_init_immediate_death"];
 /// values given to each call).
 #[derive(Clone, Debug)]
 pub struct Vocabulary {
-    pub model: PyDict,
-    pub host: PyDict,
-    pub refuted: Vec<PyValue>,
+    pub model: Members,
+    pub host: Members,
+    pub refuted: Vec<Record>,
 }
 
 impl Vocabulary {
     /// The globals as the module defines them.
     pub fn canonical() -> Vocabulary {
         let table = |rows: &[(&str, &str)]| {
-            let mut map = PyDict::new();
+            let mut map = Members::new();
             for (name, why) in rows {
-                map.set(name, PyValue::str(why));
+                map.set(name, string(why));
             }
             map
         };
@@ -75,32 +77,32 @@ impl Vocabulary {
             host: table(&HOST_PLANE_SIGNS),
             refuted: REFUTED_BY_KILL
                 .iter()
-                .map(|name| PyValue::str(name))
+                .map(|name| string(name))
                 .collect(),
         }
     }
 
     /// The globals as one JSON object (`{"MODEL_PLANE_SYMPTOMS": {...}, "HOST_PLANE_SIGNS": {...}, "REFUTED_BY_KILL": [...]}`).
-    pub fn to_value(&self) -> PyValue {
-        let mut all = PyDict::new();
-        all.set("MODEL_PLANE_SYMPTOMS", PyValue::Dict(self.model.clone()));
-        all.set("HOST_PLANE_SIGNS", PyValue::Dict(self.host.clone()));
-        all.set("REFUTED_BY_KILL", PyValue::List(self.refuted.clone()));
-        PyValue::Dict(all)
+    pub fn to_value(&self) -> Record {
+        let mut all = Members::new();
+        all.set("MODEL_PLANE_SYMPTOMS", Record::Object(self.model.clone()));
+        all.set("HOST_PLANE_SIGNS", Record::Object(self.host.clone()));
+        all.set("REFUTED_BY_KILL", Record::Array(self.refuted.clone()));
+        Record::Object(all)
     }
 
     /// Replaces the globals the object names (`MODEL_PLANE_SYMPTOMS`/`HOST_PLANE_SIGNS`: objects, `REFUTED_BY_KILL`: array); a member
     /// that is not one of the three, or of the wrong shape, is the error text.
-    pub fn replace_from(&mut self, given: &PyValue) -> Result<(), String> {
-        let PyValue::Dict(members) = given else {
+    pub fn replace_from(&mut self, given: &Record) -> Result<(), String> {
+        let Record::Object(members) = given else {
             return Err("globals must be an object".to_string());
         };
         for (name, value) in members.iter() {
-            match (name.to_utf8().as_deref(), value) {
-                (Some("MODEL_PLANE_SYMPTOMS"), PyValue::Dict(map)) => self.model = map.clone(),
-                (Some("HOST_PLANE_SIGNS"), PyValue::Dict(map)) => self.host = map.clone(),
-                (Some("REFUTED_BY_KILL"), PyValue::List(items)) => self.refuted = items.clone(),
-                _ => return Err(format!("globals member {} is not usable", name.repr())),
+            match (name.as_str(), value) {
+                (Some("MODEL_PLANE_SYMPTOMS"), Record::Object(map)) => self.model = map.clone(),
+                (Some("HOST_PLANE_SIGNS"), Record::Object(map)) => self.host = map.clone(),
+                (Some("REFUTED_BY_KILL"), Record::Array(items)) => self.refuted = items.clone(),
+                _ => return Err(format!("globals member {} is not usable", wire_text(name).repr())),
             }
         }
         Ok(())
@@ -157,6 +159,11 @@ impl Raised {
         raised
     }
 
+    #[cfg(feature = "fixture")]
+    pub(crate) fn set_exit_status(&mut self, status: i32) {
+        self.code = Some(Box::new(PyValue::int(status)));
+    }
+
     /// `raise self from cause`.
     pub fn from_cause(mut self, cause: Raised) -> Raised {
         self.cause = Some(Box::new(cause));
@@ -165,30 +172,30 @@ impl Raised {
     }
 
     /// `exception_chain`: this exception first, then each cause.
-    pub fn chain_value(&self) -> PyValue {
+    pub fn chain_record(&self) -> Record {
         let mut rows = Vec::new();
         let mut current = Some(self);
         while let Some(link) = current {
-            let mut row = PyDict::new();
-            row.set("type", PyValue::str(&link.class));
-            row.set("module", PyValue::str(&link.module));
-            row.set("message", PyValue::Str(link.message.clone()));
-            row.set("suppress_context", PyValue::Bool(link.suppress_context));
+            let mut row = Members::new();
+            row.set("type", string(&link.class));
+            row.set("module", string(&link.module));
+            row.set("message", Record::String(text(&link.message)));
+            row.set("suppress_context", Record::Bool(link.suppress_context));
             row.set(
                 "relation",
                 if link.cause.is_some() {
-                    PyValue::str(if link.via_context { "context" } else { "cause" })
+                    string(if link.via_context { "context" } else { "cause" })
                 } else {
-                    PyValue::None
+                    Record::Null
                 },
             );
             if let Some(code) = &link.code {
-                row.set("code", (**code).clone());
+                row.set("code", record_from_value(code.as_ref().clone()));
             }
-            rows.push(PyValue::Dict(row));
+            rows.push(Record::Object(row));
             current = link.cause.as_deref();
         }
-        PyValue::List(rows)
+        Record::Array(rows)
     }
 
     /// The exception a chain encodes, decoded strictly against the encoding [`Raised::chain_value`] writes: a non-empty list of objects,
@@ -198,8 +205,8 @@ impl Raised {
     /// back) and `"context"` the implicit one (`suppress_context` false); a last row may have either (`raise ... from None`). Anything else (an empty or
     /// non-list value, a row that is not an object, a missing, extra or wrongly typed member, an unknown relation, an inconsistent link)
     /// is `None`: a caller's acknowledgement is never coerced into an ordinary exception.
-    pub fn from_chain(rows: &PyValue) -> Option<Raised> {
-        let PyValue::List(rows) = rows else {
+    pub fn from_chain_record(rows: &Record) -> Option<Raised> {
+        let Record::Array(rows) = rows else {
             return None;
         };
         if rows.is_empty() {
@@ -207,30 +214,30 @@ impl Raised {
         }
         let mut chain: Option<Raised> = None;
         for (position, row) in rows.iter().enumerate().rev() {
-            let PyValue::Dict(map) = row else {
+            let Record::Object(map) = row else {
                 return None;
             };
-            let text = |key: &str| match map.get(key) {
-                Some(PyValue::Str(text)) => Some(text.clone()),
+            let text = |key: &str| match map.field(key) {
+                Some(Record::String(text)) => Some(wire_text(text)),
                 _ => None,
             };
             let class = text("type")?.to_utf8()?;
             let has_code = class == "SystemExit";
-            if map.len() != 5 + usize::from(has_code) || has_code != map.contains_key("code") {
+            if map.len() != 5 + usize::from(has_code) || has_code != map.field("code").is_some() {
                 return None;
             }
-            let suppress_context = match map.get("suppress_context") {
-                Some(PyValue::Bool(flag)) => *flag,
+            let suppress_context = match map.field("suppress_context") {
+                Some(Record::Bool(flag)) => *flag,
                 _ => return None,
             };
             let is_last = position + 1 == rows.len();
-            let via_context = match (map.get("relation")?, is_last) {
-                (PyValue::None, true) => false,
+            let via_context = match (map.field("relation")?, is_last) {
+                (Record::Null, true) => false,
                 // An explicit `__cause__` is legal with either flag: Python sets `__suppress_context__` when it is assigned, and the
                 // caller may set it back; the collector reports `cause` whenever `__cause__` is set.
-                (PyValue::Str(relation), false) if relation.equals("cause") => false,
-                (PyValue::Str(relation), false)
-                    if relation.equals("context") && !suppress_context =>
+                (Record::String(relation), false) if relation.as_str() == Some("cause") => false,
+                (Record::String(relation), false)
+                    if relation.as_str() == Some("context") && !suppress_context =>
                 {
                     true
                 }
@@ -239,11 +246,19 @@ impl Raised {
             let mut raised = Raised::new(&class, &text("module")?.to_utf8()?, text("message")?);
             raised.suppress_context = suppress_context;
             raised.via_context = via_context;
-            raised.code = map.get("code").cloned().map(Box::new);
+            raised.code = map.field("code").map(record_to_value).map(Box::new);
             raised.cause = chain.take().map(Box::new);
             chain = Some(raised);
         }
         chain
+    }
+
+    pub fn chain_value(&self) -> PyValue {
+        record_to_value(&self.chain_record())
+    }
+
+    pub fn from_chain(rows: &PyValue) -> Option<Raised> {
+        Self::from_chain_record(&record_from_value(rows.clone()))
     }
 
     /// `Class: message` as an uncaught report names the class (a class of another module is qualified by it).
@@ -294,7 +309,7 @@ impl Raised {
 /// reading it is an `AttributeError`, raised only where the original reads it).
 #[derive(Clone, Debug, Default)]
 pub struct Loaded {
-    pub kill_event_kinds: Option<Vec<PyValue>>,
+    pub kill_event_kinds: Option<Vec<Record>>,
 }
 
 /// The classifier module as the escalation owner reaches it: its load, and the two functions the command line calls.
@@ -302,47 +317,47 @@ pub trait Dependency {
     /// `_load_classifier()`: a fresh load every call.
     fn load(&mut self) -> Result<Loaded, Raised>;
     /// `classify._utc(value, field)`: the owner's UTC wire object `{"datetime_utc": ISO}`.
-    fn utc(&mut self, value: &PyStr, field: &str) -> Result<PyValue, Raised>;
+    fn utc(&mut self, value: &PyStr, field: &str) -> Result<Record, Raised>;
     /// `classify.kill_events_in_window(lines, started, ended, tolerance_s)`: the hits (a JSON array).
     fn kill_events(
         &mut self,
         lines: &[PyStr],
-        started: &PyValue,
-        ended: &PyValue,
+        started: &Record,
+        ended: &Record,
         tolerance_s: &BigInt,
-    ) -> Result<PyValue, Raised>;
+    ) -> Result<Record, Raised>;
     /// What the dependency wrote to standard error since the last call (a transport record's own `stderr`).
     fn take_stderr(&mut self) -> Vec<PyStr> {
         Vec::new()
     }
     /// Records an ordered observation of the caller (a check's control record); nothing in a production run.
-    fn record_event(&mut self, _name: &str, _fields: Vec<(&str, PyValue)>) {}
+    fn record_event(&mut self, _name: &str, _fields: Vec<(&str, Record)>) {}
 }
 
 // ── judge ────────────────────────────────────────────────────────────────────────────────────────
 
 /// `list(value or [])`.
-fn listed(value: &PyValue) -> Res<Vec<PyValue>> {
-    if value.is_truthy() {
-        iterate(value)
+fn listed(value: &Record) -> Res<Vec<Record>> {
+    if truthy(value) {
+        items(value).map(std::borrow::Cow::into_owned)
     } else {
         Ok(Vec::new())
     }
 }
 
 /// `key in dict` for a dictionary whose keys are strings: only an equal string is a member (a container is unhashable).
-fn in_names(names: &PyDict, key: &PyValue) -> Res<bool> {
+fn in_names(names: &Members, key: &Record) -> Res<bool> {
     ensure_hashable(key)?;
-    Ok(match key.peel() {
-        PyValue::Str(text) => names
+    Ok(match key {
+        Record::String(text) => names
             .iter()
-            .any(|(name, _)| name.code_points() == text.code_points()),
+            .any(|(name, _)| name == text),
         _ => false,
     })
 }
 
-fn in_values(values: &[PyValue], item: &PyValue) -> bool {
-    values.iter().any(|value| equals(value, item))
+fn in_values(values: &[Record], item: &Record) -> bool {
+    values.iter().any(|value| equal(value, item))
 }
 
 fn attribute_error() -> Raised {
@@ -353,12 +368,12 @@ fn attribute_error() -> Raised {
 }
 
 /// `%s` of the description a table holds for a name that is in it.
-fn describe(names: &PyDict, key: &PyValue) -> PyStr {
-    match key.peel() {
-        PyValue::Str(text) => names
+fn describe(names: &Members, key: &Record) -> PyStr {
+    match key {
+        Record::String(text) => names
             .iter()
-            .find(|(name, _)| name.code_points() == text.code_points())
-            .map(|(_, value)| value.display_text())
+            .find(|(name, _)| name == text)
+            .map(|(_, value)| display(value))
             .unwrap_or_default(),
         _ => PyStr::default(),
     }
@@ -378,7 +393,7 @@ pub(crate) struct Judgment<Symptom> {
     refuted: Vec<Symptom>,
     host_used: Vec<Symptom>,
     unknown: Vec<Symptom>,
-    executed: Vec<PyValue>,
+    executed: Vec<Record>,
     pub reasons: Vec<PyStr>,
 }
 
@@ -405,8 +420,8 @@ impl<Symptom> Judgment<Symptom> {
             ]));
         }
         if !self.refuted.is_empty() {
-            let first = as_get_target(&self.executed[0])?;
-            let field = |key: &str| first.get(key).unwrap_or(&PyValue::None).display_text();
+            let first = mapping(&self.executed[0])?;
+            let field = |key: &str| display(first.field(key).unwrap_or(&Record::Null));
             let (kind, stamp) = (field("kind"), field("ts"));
             for symptom in &self.refuted {
                 self.reasons.push(quoted(&[
@@ -455,24 +470,24 @@ impl<Symptom> Judgment<Symptom> {
         Ok(())
     }
 
-    pub fn into_wire(self, source: PyValue, symptom: impl Fn(Symptom) -> PyValue) -> PyDict {
-        let mut result = PyDict::new();
-        result.set("predicate_1", PyValue::Bool(self.holds()));
+    pub fn into_wire(self, source: Record, symptom: impl Fn(Symptom) -> Record) -> Members {
+        let mut result = Members::new();
+        result.set("predicate_1", Record::Bool(self.holds()));
         let texts =
-            |values: Vec<PyStr>| PyValue::List(values.into_iter().map(PyValue::Str).collect());
+            |values: Vec<PyStr>| Record::Array(values.iter().map(|value| Record::String(text(value))).collect());
         let symptoms =
-            |values: Vec<Symptom>| PyValue::List(values.into_iter().map(&symptom).collect());
+            |values: Vec<Symptom>| Record::Array(values.into_iter().map(&symptom).collect());
         result.set("vocabulary_collisions", texts(self.collisions));
         result.set("model_plane_standing", symptoms(self.model_standing));
         result.set("model_plane_refuted", symptoms(self.refuted));
         result.set("host_plane_ignored", symptoms(self.host_used));
         result.set("unknown_symptoms", symptoms(self.unknown));
-        result.set("kill_events_executed", PyValue::List(self.executed));
+        result.set("kill_events_executed", Record::Array(self.executed));
         result.set("evidence_source", source);
         result.set("reasons", texts(self.reasons));
         result.set(
             "note",
-            PyValue::str(
+            string(
                 "술어 ① 만 판정한다. escalation 발동은 ① ∧ ② 이며 ② 는 외부 교차검증이다(§5.5).",
             ),
         );
@@ -482,12 +497,12 @@ impl<Symptom> Judgment<Symptom> {
 
 fn executed_hits(
     dependency: &mut dyn Dependency,
-    hits: Vec<PyValue>,
-) -> Result<Vec<PyValue>, Raised> {
+    hits: Vec<Record>,
+) -> Result<Vec<Record>, Raised> {
     let loaded = dependency.load()?;
     let mut executed = Vec::new();
     for hit in hits {
-        let kind = as_get_target(&hit)?.get("kind").unwrap_or(&PyValue::None);
+        let kind = mapping(&hit)?.field("kind").unwrap_or(&Record::Null);
         let kinds = loaded
             .kill_event_kinds
             .as_ref()
@@ -510,10 +525,10 @@ fn description<'a>(table: &'a [(&str, &str)], name: &PyStr) -> Option<&'a str> {
 pub(crate) fn judge_names(
     dependency: &mut dyn Dependency,
     symptoms: Vec<PyStr>,
-    hits: PyValue,
+    hits: Record,
 ) -> Result<Judgment<PyStr>, Raised> {
     let hits = match hits {
-        PyValue::List(hits) => hits,
+        Record::Array(hits) => hits,
         other => listed(&other)?,
     };
     let executed = executed_hits(dependency, hits)?;
@@ -557,20 +572,20 @@ pub(crate) fn judge_names(
 pub fn judge(
     dependency: &mut dyn Dependency,
     vocabulary: &Vocabulary,
-    symptoms: &PyValue,
-    kill_hits: &PyValue,
-    events_scanned: &PyValue,
-) -> Result<PyDict, Raised> {
-    let report = judge_legacy(dependency, vocabulary, symptoms, kill_hits)?;
+    symptoms: &Record,
+    kill_hits: &Record,
+    events_scanned: &Record,
+) -> Result<Members, Raised> {
+    let report = judge_record(dependency, vocabulary, symptoms, kill_hits)?;
     Ok(report.into_wire(events_scanned.clone(), |value| value))
 }
 
-pub(crate) fn judge_legacy(
+pub(crate) fn judge_record(
     dependency: &mut dyn Dependency,
     vocabulary: &Vocabulary,
-    symptoms: &PyValue,
-    kill_hits: &PyValue,
-) -> Result<Judgment<PyValue>, Raised> {
+    symptoms: &Record,
+    kill_hits: &Record,
+) -> Result<Judgment<Record>, Raised> {
     let symptoms = listed(symptoms)?;
     let kill_hits = listed(kill_hits)?;
     let executed = executed_hits(dependency, kill_hits)?;
@@ -579,9 +594,9 @@ pub(crate) fn judge_legacy(
         .iter()
         .filter(|(name, _)| {
             host.iter()
-                .any(|(other, _)| other.code_points() == name.code_points())
+                .any(|(other, _)| other == name)
         })
-        .map(|(name, _)| name.clone())
+        .map(|(name, _)| wire_text(name))
         .collect();
     collisions.sort_by(|a, b| a.code_points().cmp(b.code_points()));
     let mut unknown = Vec::new();
@@ -602,7 +617,7 @@ pub(crate) fn judge_legacy(
             model_claimed.push(symptom.clone());
         }
     }
-    let refuted: Vec<PyValue> = if executed.is_empty() {
+    let refuted: Vec<Record> = if executed.is_empty() {
         Vec::new()
     } else {
         model_claimed
@@ -611,7 +626,7 @@ pub(crate) fn judge_legacy(
             .cloned()
             .collect()
     };
-    let model_standing: Vec<PyValue> = model_claimed
+    let model_standing: Vec<Record> = model_claimed
         .iter()
         .filter(|symptom| !in_values(&refuted, symptom))
         .cloned()
@@ -627,7 +642,7 @@ pub(crate) fn judge_legacy(
         reasons: Vec::new(),
     };
     report.explain(
-        PyValue::display_text,
+        display,
         |key| describe(model, key),
         |key| describe(host, key),
     )?;

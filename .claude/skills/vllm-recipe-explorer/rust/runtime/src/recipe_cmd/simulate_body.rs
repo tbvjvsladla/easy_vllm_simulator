@@ -14,7 +14,8 @@ use crate::run_trial_session::{run_session_with_candidate, SessionError, Session
 use crate::simlog::{self, RunLog};
 use crate::simulate_math::{self as sm, Plan, Profile};
 use agent_runtime_support::serde_json::{self, json, Map, Number, Value};
-use agent_runtime_support::value_bridge::{BridgeError, BridgeErrorKind};
+use agent_runtime_support::json::wire::Record;
+use crate::operation_record::{self, integer, object, string, text as record_text, Layout, Members, ObjectFields};
 use std::collections::BTreeMap;
 
 pub mod gmu_units;
@@ -43,8 +44,8 @@ fn native_field<'a>(fields: &'a Map<String, Value>, key: &str) -> &'a Value {
     fields.get(key).unwrap_or(&Value::Null)
 }
 
-fn candidate_value(value: &PyValue) -> Step<Value> {
-    Value::try_from(value).map_err(|error| raised(Failure::new("ValueError", &error.to_string())))
+fn candidate_value(value: &Record) -> Step<Value> {
+    operation_record::project(value).map_err(|error| raised(Failure::new("ValueError", &error.to_string())))
 }
 
 fn json_display(value: &Value) -> String {
@@ -68,10 +69,6 @@ fn lockset_integer(value: ModelValue<'_>) -> Option<i64> {
         ModelValue::Native(value) => trial_integer(value),
         ModelValue::Wire(_) => value.floating().map(|num| num.trunc() as i64)
             .or_else(|| i64::try_from(value.integer()?).ok()),
-        ModelValue::Legacy(value) => match value.peel() {
-            PyValue::Float(number) => Some(number.trunc() as i64),
-            _ => i64::try_from(crate::model_dyn::as_integer(value)?).ok(),
-        },
     }
 }
 
@@ -161,7 +158,7 @@ impl Vocab {
         }
         (
             None,
-            Some(format!("입력 lockset {}={} 는 어휘 밖이다(허용 {:?} · 소유 {}) — 출처 미상의 사람 값으로 본다", key, value.to_legacy().repr(), allowed, VOCAB_REL)),
+            Some(format!("입력 lockset {}={} 는 어휘 밖이다(허용 {:?} · 소유 {}) — 출처 미상의 사람 값으로 본다", key, value.to_record().repr(), allowed, VOCAB_REL)),
         )
     }
 }
@@ -233,7 +230,7 @@ fn declared_axis(cfg: &Value, key: &str) -> Step<(Option<i64>, &'static str, Str
         _ => Err(die_py(
             5,
             Message::new()
-                .lit(&format!("config.declared_axes.{}={}", key, PyValue::from(val).repr()))
+                .lit(&format!("config.declared_axes.{}={}", key, Record::from(val.clone()).repr()))
                 .lit(" 는 양의 정수 또는 null 이어야 한다 — 모르면 null 로 '선언하지 않았다'를 적는다(campaigns/README.md §셀 값의 두 계층).")
                 .done(),
         )),
@@ -249,8 +246,8 @@ pub struct BatchPlan {
     typical: Option<i64>,
     typical_state: &'static str,
     typical_source: String,
-    prior_batch: Option<PyValue>,
-    prior_kv: Option<PyValue>,
+    prior_batch: Option<Record>,
+    prior_kv: Option<Record>,
     anomalies: Vec<String>,
 }
 
@@ -270,7 +267,7 @@ fn batch_plan(candidate: &mut ModelJson, cfg: &Value, vocab: &Vocab) -> Step<Bat
             _ => false,
         };
         if !valid {
-            return Err(die_py(5, Message::new().lit(&format!("lockset batch={}", lock_batch.to_legacy().repr())).lit(" 는 양의 정수 또는 null 이어야 한다 — 비워 두면(null) explorer 가 min(concurrency_requirement, KV_fit@L) 로 산출하고, 사람이 적은 수는 손레버로 보존된다(references/kv-clamp.md §3).").done()));
+            return Err(die_py(5, Message::new().lit(&format!("lockset batch={}", lock_batch.to_record().repr())).lit(" 는 양의 정수 또는 null 이어야 한다 — 비워 두면(null) explorer 가 min(concurrency_requirement, KV_fit@L) 로 산출하고, 사람이 적은 수는 손레버로 보존된다(references/kv-clamp.md §3).").done()));
         }
     }
     let (lock_src, src_anomaly) = vocab.input_source("batch_source", fields.field("batch_source"));
@@ -304,10 +301,10 @@ fn batch_plan(candidate: &mut ModelJson, cfg: &Value, vocab: &Vocab) -> Step<Bat
         plan.derive = false;
         plan.hand_batch = lockset_integer(lock_batch);
     } else if !lock_batch.is_null() {
-        plan.prior_batch = Some(lock_batch.to_legacy());
+        plan.prior_batch = Some(lock_batch.to_record());
     }
     if !lock_kv.is_null() && discard_kv {
-        plan.prior_kv = Some(lock_kv.to_legacy());
+        plan.prior_kv = Some(lock_kv.to_record());
     }
     if plan.prior_batch.is_some() {
         candidate.set_field("batch", Value::Null);
@@ -333,7 +330,7 @@ fn math_plan(plan: &BatchPlan) -> Plan {
         requirement_source: plan.requirement_source.clone(),
         typical: plan.typical,
         typical_source: plan.typical_source.clone(),
-        prior_batch: plan.prior_batch.as_ref().and_then(|value| lockset_integer(ModelValue::Legacy(value))),
+        prior_batch: plan.prior_batch.as_ref().and_then(|value| lockset_integer(ModelValue::Wire(value))),
     }
 }
 
@@ -493,7 +490,7 @@ struct GateHost<'a> {
 }
 
 impl Provider for GateHost<'_> {
-    fn mem_available_mib(&mut self) -> Res<PyValue> {
+    fn mem_available_mib(&mut self) -> Res<agent_runtime_support::json::wire::Record> {
         self.system.mem_available_mib()
     }
     fn try_drop_caches(&mut self) -> Res<bool> {
@@ -629,15 +626,11 @@ fn trial_gmu<'a>(
 
 fn report_float(key: &str, number: f64) -> Step<Value> {
     Number::from_f64(number).map(Value::Number).ok_or_else(|| {
-        let error = BridgeError {
-            path: format!("$.{key}"),
-            kind: BridgeErrorKind::NonFiniteFloat,
-        };
-        raised(Failure::new("ValueError", &error.to_string()))
+        raised(Failure::new("ValueError", &format!("$.{key}: a NaN or infinite float is not JSON")))
     })
 }
 
-fn gmu_roles_record(roles: &Roles, trial: Option<(ModelValue<'_>, &'static str)>) -> Step<PyValue> {
+fn gmu_roles_record(roles: &Roles, trial: Option<(ModelValue<'_>, &'static str)>) -> Step<Record> {
     let record: Map<String, Value> = [
         ("flow", Value::from(roles.flow)),
         ("deploy_gmu", report_float("deploy_gmu", roles.deploy_gmu)?),
@@ -652,20 +645,20 @@ fn gmu_roles_record(roles: &Roles, trial: Option<(ModelValue<'_>, &'static str)>
         ("gpu_model", Value::from(roles.gpu_model.as_str())),
         ("tp_divisor", Value::from(roles.tp_divisor)),
     ].into_iter().map(|(key, value)| (key.into(), value)).collect();
-    let PyValue::Dict(mut record) = PyValue::from(Value::Object(record)) else { unreachable!() };
+    let Record::Object(mut record) = Record::from(Value::Object(record)) else { unreachable!() };
     if let Some((gmu, source)) = trial {
-        record.set("trial_gmu", gmu.to_legacy());
-        record.set("trial_gmu_source", PyValue::str(source));
+        record.set("trial_gmu", gmu.to_record());
+        record.set("trial_gmu_source", string(source));
     }
-    Ok(PyValue::Dict(record))
+    Ok(Record::Object(record))
 }
 
 fn now_iso() -> String {
     Clock::Local.now_iso().to_utf8().unwrap_or_default()
 }
 
-fn write_lockset(path: &PyStr, lockset: &PyValue) -> R<()> {
-    let mut text = raise(lockset.dumps_pretty().map_err(|error| Failure::new(error.python_type(), "json dump 실패")))?;
+fn write_lockset(path: &PyStr, lockset: &Record) -> R<()> {
+    let mut text = raise(operation_record::render(lockset, false, Layout::Pretty(2)).map_err(|error| Failure::new(error.class, "json dump 실패")))?;
     text.push_str("\n");
     if let Some(parent) = path.to_utf8().and_then(|p| std::path::Path::new(&p).parent().map(|x| x.to_path_buf())) {
         let _ = std::fs::create_dir_all(parent);
@@ -763,13 +756,13 @@ pub fn cmd_simulate_engine(
         let tail1 = if !plan.derive {
             format!(" · 손레버 batch={} 유지(덮어쓰기 ✗ · KV-fit 은 대조 기재)", plan.hand_batch.unwrap_or(0))
         } else if let Some(pb) = &plan.prior_batch {
-            format!(" · 직전 산출 batch={} 는 승계하지 않는다", pb.display_text().to_utf8().unwrap_or_default())
+            format!(" · 직전 산출 batch={} 는 승계하지 않는다", operation_record::display(pb).to_utf8().unwrap_or_default())
         } else {
             String::new()
         };
         let tail2 = plan.prior_kv.as_ref().map_or(String::new(), |kv| {
             format!(" · 직전 산출 KV 클램프={} 는 승계하지 않는다(trial1 을 언클램프 실측으로 되돌린다)",
-                kv.display_text().to_utf8().unwrap_or_default())
+                operation_record::display(kv).to_utf8().unwrap_or_default())
         });
         let showi = |v: Option<i64>| v.map_or("None".to_string(), |x| x.to_string());
         streams.eprint(&PyStr::new(&format!(
@@ -793,7 +786,7 @@ pub fn cmd_simulate_engine(
         candidate.set_field("served_model_name", served.clone());
     }
     if candidate.value().object().expect("candidate lockset").get("gpu_memory_utilization").is_none() {
-        candidate.set_field("gpu_memory_utilization", candidate_value(&PyValue::Float(deploy_gmu))?);
+        candidate.set_field("gpu_memory_utilization", candidate_value(&Record::Float(deploy_gmu))?);
     }
     let (device_total, device_total_src) = resolve_device_total_gib(&cfg, root)?;
     streams.eprint(&PyStr::new(&format!("[recipe] device_total_gib={:.2} ({})", device_total, device_total_src)));
@@ -943,12 +936,12 @@ pub fn cmd_simulate_engine(
                 let required = memory::show_mib(&gate.required_mib);
                 let note = format!("MemAvailable={available}MiB < required={required}MiB (ckpt÷tp={tp}+floor) @trial {trial_number} — 잔존 컨테이너/페이지캐시 정리 후 재시도");
                 let fields = [
-                    ("run_id", PyValue::Str(run_id)),
-                    ("converged", PyValue::Bool(false)),
-                    ("failure_class", PyValue::str("preload_ram_gate_refused")),
-                    ("note", PyValue::str(&note)),
-                    ("trial_count", PyValue::from(Value::from(history.len()))),
-                    ("candidate", candidate.into_legacy()),
+                    ("run_id", Record::String(record_text(&run_id))),
+                    ("converged", Record::Bool(false)),
+                    ("failure_class", string("preload_ram_gate_refused")),
+                    ("note", string(&note)),
+                    ("trial_count", Record::from(Value::from(history.len()))),
+                    ("candidate", candidate.into_record()),
                 ];
                 sl(log.write_ram_gate_summary(fields, gate, &history))?;
                 let mut summary_path = run_dir.clone();
@@ -967,7 +960,7 @@ pub fn cmd_simulate_engine(
         let trial_fields = trial.value().object().expect("trial record");
         let prov = trial_fields.field("provenance");
         if !prov.text().is_some_and(|text| ["measured", "mock", "dry-run"].iter().any(|p| text.equals(p))) {
-            return Err(die_py(7, Message::new().lit(&format!("trial provenance 미표기/미지값({})", prov.to_legacy().repr())).lit(" — run_trial 계약 위반. 출처 미상 결과는 판정에 쓰지 않는다(plan_26081314 D1).").done()).into());
+            return Err(die_py(7, Message::new().lit(&format!("trial provenance 미표기/미지값({})", prov.to_record().repr())).lit(" — run_trial 계약 위반. 출처 미상 결과는 판정에 쓰지 않는다(plan_26081314 D1).").done()).into());
         }
         let clamped = !fields.field("kv_cache_memory_bytes").is_null();
         let fallback_gmu = || fields.field("gpu_memory_utilization").float().ok();
@@ -992,14 +985,14 @@ pub fn cmd_simulate_engine(
         let profile = trial_fields.field("vllm_profile").object();
         let profile_field = |key| profile.map_or(ModelValue::NULL, |fields| fields.field(key));
         let max_concurrency = profile_field("max_concurrency");
-        engine_obs.push(PyValue::Dict(PyDict::from_distinct_entries([
-            ("trial_number", PyValue::int(trial_number)),
-            ("clamped", PyValue::Bool(clamped)),
-            ("batch", PyValue::from(native_field(cand, "batch"))),
-            ("max_concurrency", max_concurrency.to_legacy()),
-            ("conservative_floor", lockset_integer(max_concurrency).map_or(PyValue::None, PyValue::int)),
-            ("kv_cache_tokens", profile_field("kv_cache_tokens").to_legacy()),
-        ].map(|(key, value)| (s(key), value)))));
+        engine_obs.push(object([
+            ("trial_number", integer(trial_number)),
+            ("clamped", Record::Bool(clamped)),
+            ("batch", Record::from(native_field(cand, "batch").clone())),
+            ("max_concurrency", max_concurrency.to_record()),
+            ("conservative_floor", lockset_integer(max_concurrency).map_or(Record::Null, integer)),
+            ("kv_cache_tokens", profile_field("kv_cache_tokens").to_record()),
+        ]));
         let profile = profile_of(profile);
 
         if let Some(block) = crate::vllm_log::attention_block_size(&log_text) {
@@ -1180,12 +1173,12 @@ pub fn cmd_simulate_engine(
                 cand.insert("batch".into(), Value::from(new_batch));
                 let der = derivation.get_or_insert_with(Map::new);
                 der.entry("phase2_adjustments").or_insert(Value::Null);
-                phase2_adjustments.push(PyValue::Dict(PyDict::from_distinct_entries([
-                    ("trial_number", PyValue::int(trial_number)),
-                    ("batch_before", PyValue::from(&batch_before)),
-                    ("batch_after", PyValue::int(new_batch)),
-                    ("kv_fit_check", verdict.kv_fit_check.as_ref().map_or(PyValue::None, |check| check.report())),
-                ].map(|(key, value)| (s(key), value)))));
+                phase2_adjustments.push(object([
+                    ("trial_number", integer(trial_number)),
+                    ("batch_before", Record::from(batch_before.clone())),
+                    ("batch_after", integer(new_batch)),
+                    ("kv_fit_check", verdict.kv_fit_check.as_ref().map_or(Record::Null, |check| check.report())),
+                ]));
                 der.insert("batch".into(), Value::from(new_batch));
                 der.insert("batch_source".into(), Value::from("kv-fit-measured"));
                 der.insert("kv_fit".into(), Value::from(kvf));
@@ -1350,24 +1343,24 @@ pub fn cmd_simulate_engine(
         if !plan.anomalies.is_empty() {
             der.insert("input_source_anomalies".into(), Value::from(plan.anomalies));
         }
-        let PyValue::Dict(mut report) = PyValue::from(Value::Object(der)) else { unreachable!() };
-        if report.contains_key("phase2_adjustments") {
-            report.set("phase2_adjustments", PyValue::List(phase2_adjustments));
+        let Record::Object(mut report) = Record::from(Value::Object(der)) else { unreachable!() };
+        if report.field("phase2_adjustments").is_some() {
+            report.set("phase2_adjustments", Record::Array(phase2_adjustments));
         }
-        report.set("engine_max_concurrency", PyValue::Dict(PyDict::from_distinct_entries([
-            ("note", PyValue::str("엔진 보고 max_concurrency 는 max_model_len 최악 길이 기준이다 — 보수 하한으로 기재(산식 입력 ✗)")),
-            ("trials", PyValue::List(engine_obs)),
-        ].map(|(key, value)| (s(key), value)))));
-        report.set("verification", check.map_or(PyValue::None, |check| check.report()));
+        report.set("engine_max_concurrency", object([
+            ("note", string("엔진 보고 max_concurrency 는 max_model_len 최악 길이 기준이다 — 보수 하한으로 기재(산식 입력 ✗)")),
+            ("trials", Record::Array(engine_obs)),
+        ]));
+        report.set("verification", check.map_or(Record::Null, |check| check.report()));
         if let Some(prior_batch) = plan.prior_batch {
-            if report.contains_key("prior_batch") {
+            if report.field("prior_batch").is_some() {
                 report.set("prior_batch", prior_batch);
             }
         }
         if let Some(prior_kv) = plan.prior_kv {
             report.set("prior_kv", prior_kv);
         }
-        report.set("out_of_scope", PyValue::str("무릎(동시성 대비 처리량 포화)·열벽은 explorer 가 재지 않는다 — adversarial-benchmark 스윕·노드 블랙박스가 재서 escalation_candidates / hint input 으로 넘긴다(트리플렛 직접 쓰기 ✗). max-num-batched-tokens 모델링 범위 밖."));
+        report.set("out_of_scope", string("무릎(동시성 대비 처리량 포화)·열벽은 explorer 가 재지 않는다 — adversarial-benchmark 스윕·노드 블랙박스가 재서 escalation_candidates / hint input 으로 넘긴다(트리플렛 직접 쓰기 ✗). max-num-batched-tokens 모델링 범위 밖."));
         Some(report)
     } else {
         None
@@ -1388,34 +1381,34 @@ pub fn cmd_simulate_engine(
 
 struct Ctx {
     raw: ModelJson,
-    derivation: Option<PyDict>,
+    derivation: Option<Members>,
     kv_origin: Option<&'static str>,
     declared_axes_check: Value,
     out: Option<PyStr>,
     hand: bool,
 }
 
-fn build_lockset(cand: &Map<String, Value>, ctx: &Ctx, trial: ModelObject<'_>, roles: &Roles, vocab: &Vocab) -> Step<PyDict> {
-    let PyValue::Dict(mut out) = ctx.raw.clone().into_legacy() else { unreachable!("candidate lockset") };
+fn build_lockset(cand: &Map<String, Value>, ctx: &Ctx, trial: ModelObject<'_>, roles: &Roles, vocab: &Vocab) -> Step<Members> {
+    let Record::Object(mut out) = ctx.raw.clone().into_record() else { unreachable!("candidate lockset") };
     for k in ["batch", "kv_cache_memory_bytes", "attention_backend", "tool_call_parser", "reasoning_parser"] {
-        out.set(k, PyValue::from(native_field(cand, k)));
+        out.set(k, Record::from(native_field(cand, k).clone()));
     }
-    let derived_source = ctx.derivation.as_ref().and_then(|d| d.get("batch_source")).and_then(|source| {
-        ModelValue::Legacy(source).text().and_then(|text| text.to_pystr().to_utf8())
+    let derived_source = ctx.derivation.as_ref().and_then(|d| d.field("batch_source")).and_then(|source| {
+        ModelValue::Wire(source).text().and_then(|text| text.to_pystr().to_utf8())
     });
     let batch_source = if ctx.hand { Some("hand-lever") } else { derived_source.as_deref() };
     let kv_source = if native_field(cand, "kv_cache_memory_bytes").is_null() { None } else if ctx.kv_origin == Some("trial-loop") { Some("measured-clamp") } else { Some("hand") };
-    out.set("provenance", PyValue::from(vocab.stamp("provenance", Some("explorer-phase2"))?));
-    out.set("batch_source", PyValue::from(vocab.stamp("batch_source", batch_source)?));
-    out.set("kv_source", PyValue::from(vocab.stamp("kv_source", kv_source)?));
-    out.set("gmu_source", PyValue::from(vocab.stamp("gmu_source", Some(roles.gmu_source))?));
-    out.set("_explorer_stamp_howto", PyValue::str("recipe.sh simulate 수렴이 기계 각인한 칸(2026-09-14 · plan_26091407 §4.2·§4.3): provenance·batch·batch_source·kv_cache_memory_bytes·kv_source·gmu_source·trial_provenance·batch_derivation·gmu_roles. *_source 는 값을 낸 규칙이고, 그 규칙의 입력이 실측이었는지는 trial_provenance 가 말한다. kv_source=hand 는 입력 lockset 클램프를 트라이얼이 바꾸지 않고 검증만 했다는 뜻이다."));
+    out.set("provenance", Record::from(vocab.stamp("provenance", Some("explorer-phase2"))?));
+    out.set("batch_source", Record::from(vocab.stamp("batch_source", batch_source)?));
+    out.set("kv_source", Record::from(vocab.stamp("kv_source", kv_source)?));
+    out.set("gmu_source", Record::from(vocab.stamp("gmu_source", Some(roles.gmu_source))?));
+    out.set("_explorer_stamp_howto", string("recipe.sh simulate 수렴이 기계 각인한 칸(2026-09-14 · plan_26091407 §4.2·§4.3): provenance·batch·batch_source·kv_cache_memory_bytes·kv_source·gmu_source·trial_provenance·batch_derivation·gmu_roles. *_source 는 값을 낸 규칙이고, 그 규칙의 입력이 실측이었는지는 trial_provenance 가 말한다. kv_source=hand 는 입력 lockset 클램프를 트라이얼이 바꾸지 않고 검증만 했다는 뜻이다."));
     let provenance = trial.field("provenance");
-    out.set("trial_provenance", provenance.to_legacy());
-    out.set("measured", PyValue::Bool(provenance.text().is_some_and(|text| text.equals("measured"))));
-    out.set("batch_derivation", ctx.derivation.clone().map_or(PyValue::None, PyValue::Dict));
+    out.set("trial_provenance", provenance.to_record());
+    out.set("measured", Record::Bool(provenance.text().is_some_and(|text| text.equals("measured"))));
+    out.set("batch_derivation", ctx.derivation.clone().map_or(Record::Null, Record::Object));
     out.set("gmu_roles", gmu_roles_record(roles, Some(trial_gmu(trial, cand)))?);
-    out.set("declared_axes_check", PyValue::from(&ctx.declared_axes_check));
+    out.set("declared_axes_check", Record::from(ctx.declared_axes_check.clone()));
     Ok(out)
 }
 
@@ -1463,7 +1456,7 @@ fn converged_path(
     let mut recipe_fields = recipe_set::project_candidate(cand);
     recipe_fields.insert("gpu_memory_utilization".into(), raise(json_float(deploy_gmu))?);
     for key in ["batch_source", "gmu_source"] {
-        recipe_fields.insert(key.into(), candidate_value(lockset.get(key).expect("stamped source"))?);
+        recipe_fields.insert(key.into(), candidate_value(lockset.field(key).expect("stamped source"))?);
     }
     recipe_fields.insert("target_gpu".into(), cfg["target_gpu"].clone());
 
@@ -1515,9 +1508,9 @@ fn converged_path(
         line.push_py(p);
         streams.print(&line);
     }
-    let lockset_fields = ModelObject::Legacy(&lockset);
+    let lockset_fields = ModelObject::Wire(&lockset);
     if let Some(out) = &ctx.out {
-        write_lockset(out, &PyValue::Dict(lockset.clone()))?;
+        write_lockset(out, &Record::Object(lockset.clone()))?;
         let mut line = Message::new().lit("[recipe] lockset 각인(provenance=explorer-phase2 · batch_source=")
             .field(lockset_fields.field("batch_source")).lit(" · gmu_source=")
             .field(lockset_fields.field("gmu_source")).lit(" · kv_source=")
@@ -1529,29 +1522,29 @@ fn converged_path(
         streams.eprint(&PyStr::new("[recipe] ⓘ --lockset-out 미지정 ∧ --candidate 가 캠페인 셀 lockset 이 아니다 — 각인된 lockset 은 run_summary.json 의 lockset 칸에만 남는다(셀 lockset 에 남기려면 --lockset-out 으로 경로를 넘겨라)."));
     }
     let measured = final_prov.text().is_some_and(|text| text.equals("measured"));
-    let mut sum = PyDict::new();
-    sum.set("run_id", PyValue::Str(run_id.clone()));
-    sum.set("converged", PyValue::Bool(true));
-    sum.set("trial_count", PyValue::int(history.len() + 1));
-    sum.set("candidate", PyValue::from(Value::Object(cand.clone())));
-    let mut breakdown_fields = PyDict::new();
+    let mut sum = Members::new();
+    sum.set("run_id", Record::String(record_text(run_id)));
+    sum.set("converged", Record::Bool(true));
+    sum.set("trial_count", integer(history.len() + 1));
+    sum.set("candidate", Record::from(Value::Object(cand.clone())));
+    let mut breakdown_fields = Members::new();
     for (key, value) in recipe_set::VRAM_BREAKDOWN_KEYS.into_iter().zip(breakdown) {
-        breakdown_fields.set(key, value.to_legacy());
+        breakdown_fields.set(key, value.to_record());
     }
-    sum.set("vram_breakdown", PyValue::Dict(breakdown_fields));
-    sum.set("generated_paths", PyValue::List(paths.iter().cloned().map(PyValue::Str).collect()));
-    sum.set("correction_history", PyValue::List(history.iter().map(PyValue::from).collect()));
-    sum.set("provenance", final_prov.to_legacy());
-    sum.set("measured", PyValue::Bool(measured));
-    sum.set("gmu_roles", lockset_fields.field("gmu_roles").to_legacy());
-    sum.set("batch_derivation", lockset_fields.field("batch_derivation").to_legacy());
-    sum.set("lockset", PyValue::Dict(lockset.clone()));
-    sum.set("lockset_out", ctx.out.clone().map_or(PyValue::None, PyValue::Str));
+    sum.set("vram_breakdown", Record::Object(breakdown_fields));
+    sum.set("generated_paths", Record::Array(paths.iter().map(|path| Record::String(record_text(path))).collect()));
+    sum.set("correction_history", Record::Array(history.iter().cloned().map(Record::from).collect()));
+    sum.set("provenance", final_prov.to_record());
+    sum.set("measured", Record::Bool(measured));
+    sum.set("gmu_roles", lockset_fields.field("gmu_roles").to_record());
+    sum.set("batch_derivation", lockset_fields.field("batch_derivation").to_record());
+    sum.set("lockset", Record::Object(lockset.clone()));
+    sum.set("lockset_out", ctx.out.as_ref().map_or(Record::Null, |path| Record::String(record_text(path))));
     if !measured {
         streams.eprint(&Message::new().lit("[recipe] ⚠ 이 레시피는 실측이 아니다(provenance=")
             .field(final_prov).lit(") — 서빙 판정·성능 인증의 근거로 쓰지 마라(plan_26081314 D1).").done());
     }
-    sl(log.write_summary(&PyValue::Dict(sum)))?;
+    sl(log.write_summary(&Record::Object(sum)))?;
     let mut sp = log.path().clone();
     sp.push_str("/run_summary.json");
     streams.eprint(&Message::new().lit("[recipe] simlog 요약: ").text(&sp).done());
@@ -1562,7 +1555,7 @@ fn converged_path(
     }
     let native_total = match total {
         ModelValue::Native(value) => value.clone(),
-        value if engine.is_some() => candidate_value(&value.to_legacy())?,
+        value if engine.is_some() => candidate_value(&value.to_record())?,
         _ => Value::Null,
     };
     let rec = [
@@ -1575,8 +1568,8 @@ fn converged_path(
         ("estimated_vram_gb", native_total.clone()),
         ("tensor_parallel_size", Value::from(tp)),
         ("safety_margin_threshold", raise(json_float(roles.gate_margin))?),
-        ("batch_source", candidate_value(lockset.get("batch_source").expect("stamped source"))?),
-        ("gmu_source", candidate_value(lockset.get("gmu_source").expect("stamped source"))?),
+        ("batch_source", candidate_value(lockset.field("batch_source").expect("stamped source"))?),
+        ("gmu_source", candidate_value(lockset.field("gmu_source").expect("stamped source"))?),
         ("selection_timestamp", Value::from(now_iso())),
         ("actual_vram_gb", native_total),
         ("serve_success", Value::Bool(true)),
@@ -1598,11 +1591,13 @@ fn converged_path(
         match total {
             ModelValue::Native(_) => raise(feedback::append_record(rec, &jsonl, &Clock::Local))?,
             other => {
-                let total = other.to_legacy();
-                let PyValue::Dict(mut fields) = PyValue::from(Value::Object(rec)) else { unreachable!() };
+                use crate::operation_record::ObjectFields;
+                use agent_runtime_support::json::wire::Record;
+                let total = other.to_record();
+                let Record::Object(mut fields) = Record::from(Value::Object(rec)) else { unreachable!() };
                 fields.set("estimated_vram_gb", total.clone());
                 fields.set("actual_vram_gb", total);
-                raise(feedback::append_input(PyValue::Dict(fields), &jsonl, &Clock::Local))?;
+                raise(feedback::append_input(Record::Object(fields), &jsonl, &Clock::Local))?;
             }
         }
         streams.eprint(&Message::new().lit("[recipe] 되먹임 로그 기록: ").text(&jsonl).done());
@@ -1638,7 +1633,7 @@ fn hitl(streams: &mut Streams, log: &RunLog, run_id: &PyStr, cand: &Map<String, 
     let log_path = trial.map_or(ModelValue::NULL, |trial| trial.field("log_path"));
     let prov = trial.map_or(ModelValue::NULL, |trial| trial.field("provenance"));
     let summary = || -> R<()> {
-        let PyValue::Dict(mut sum) = PyValue::from(json!({
+        let Record::Object(mut sum) = Record::from(json!({
             "run_id": raise(json_text(run_id))?,
             "converged": false,
             "failure_class": fclass,
@@ -1651,11 +1646,11 @@ fn hitl(streams: &mut Streams, log: &RunLog, run_id: &PyStr, cand: &Map<String, 
             "measured": prov.text().is_some_and(|text| text.equals("measured")),
             "gmu_roles": null,
         })) else { unreachable!() };
-        sum.set("last_trial_log", log_path.to_legacy());
-        sum.set("provenance", prov.to_legacy());
+        sum.set("last_trial_log", log_path.to_record());
+        sum.set("provenance", prov.to_record());
         sum.set("gmu_roles", gmu_roles_record(roles, trial.map(|trial| trial_gmu(trial, cand)))?);
-        sum.set("batch_derivation", ctx.derivation.clone().map_or(PyValue::None, PyValue::Dict));
-        sl(log.write_summary(&PyValue::Dict(sum)))
+        sum.set("batch_derivation", ctx.derivation.clone().map_or(Record::Null, Record::Object));
+        sl(log.write_summary(&Record::Object(sum)))
     };
     let _ = summary();
     streams.eprint(&PyStr::new("[recipe] ── Model-C (HITL) — 자동 수렴 실패 ──"));

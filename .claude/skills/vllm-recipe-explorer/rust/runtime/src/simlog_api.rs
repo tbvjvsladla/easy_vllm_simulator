@@ -11,45 +11,44 @@
 //! The paths of a request are used as given, with the process's own working directory and umask; the writes are the real ones.
 
 use crate::escalation::Raised;
-use crate::memory_api::{parse_request, Request};
-use crate::model_api::encode;
+use crate::operation_record::{self, integer, reply, string, text, Members, ObjectFields};
 use crate::simlog::{call, Done, Function, Host, Plain, Thrown, MODULE, YAML_VERSION};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Record;
 
 /// The module's profile and formats.
-pub fn constants() -> PyValue {
-    let mut globals = PyDict::new();
-    globals.set("yaml_enabled", PyValue::Bool(true));
-    globals.set("yaml_version", PyValue::str(YAML_VERSION));
-    let mut yaml = PyDict::new();
-    yaml.set("emitter", PyValue::str("PyYAML 6.0.3 SafeDumper"));
-    yaml.set("allow_unicode", PyValue::Bool(true));
-    yaml.set("sort_keys", PyValue::Bool(false));
-    yaml.set("default_flow_style", PyValue::Bool(false));
-    yaml.set("indent", PyValue::int(2));
-    yaml.set("width", PyValue::int(80));
-    yaml.set("line_break", PyValue::str("\n"));
-    let mut json = PyDict::new();
-    json.set("ensure_ascii", PyValue::Bool(false));
-    json.set("indent", PyValue::int(2));
-    let mut line = PyDict::new();
-    line.set("ensure_ascii", PyValue::Bool(false));
+pub fn constants() -> Record {
+    let mut globals = Members::new();
+    globals.set("yaml_enabled", Record::Bool(true));
+    globals.set("yaml_version", string(YAML_VERSION));
+    let mut yaml = Members::new();
+    yaml.set("emitter", string("PyYAML 6.0.3 SafeDumper"));
+    yaml.set("allow_unicode", Record::Bool(true));
+    yaml.set("sort_keys", Record::Bool(false));
+    yaml.set("default_flow_style", Record::Bool(false));
+    yaml.set("indent", integer(2));
+    yaml.set("width", integer(80));
+    yaml.set("line_break", string("\n"));
+    let mut json = Members::new();
+    json.set("ensure_ascii", Record::Bool(false));
+    json.set("indent", integer(2));
+    let mut line = Members::new();
+    line.set("ensure_ascii", Record::Bool(false));
     line.set(
         "separators",
-        PyValue::List(vec![PyValue::str(", "), PyValue::str(": ")]),
+        Record::Array(vec![string(", "), string(": ")]),
     );
-    let mut formats = PyDict::new();
-    formats.set("candidate_yaml", PyValue::Dict(yaml));
-    formats.set("json", PyValue::Dict(json));
-    formats.set("append_line", PyValue::Dict(line));
-    let mut module = PyDict::new();
-    module.set("globals", PyValue::Dict(globals));
-    module.set("formats", PyValue::Dict(formats));
-    let mut all = PyDict::new();
-    all.set(MODULE, PyValue::Dict(module));
-    PyValue::Dict(all)
+    let mut formats = Members::new();
+    formats.set("candidate_yaml", Record::Object(yaml));
+    formats.set("json", Record::Object(json));
+    formats.set("append_line", Record::Object(line));
+    let mut module = Members::new();
+    module.set("globals", Record::Object(globals));
+    module.set("formats", Record::Object(formats));
+    let mut all = Members::new();
+    all.set(MODULE, Record::Object(module));
+    Record::Object(all)
 }
 
 /// Resolves `simlog_writer.function`.
@@ -70,24 +69,24 @@ pub fn resolve(operation: &str) -> Result<Function, Raised> {
 }
 
 /// The `exception_chain` of a thrown exception: the chain rows, each `UnicodeEncodeError` row with its constructor arguments.
-pub fn chain_of(thrown: &Thrown) -> PyValue {
-    let mut chain = thrown.raised.chain_value();
-    if let PyValue::List(rows) = &mut chain {
+pub fn chain_of(thrown: &Thrown) -> Record {
+    let mut chain = thrown.raised.chain_record();
+    if let Record::Array(rows) = &mut chain {
         for (index, row) in rows.iter_mut().enumerate() {
             let Some(Some(args)) = thrown.row_args.get(index) else {
                 continue;
             };
-            let PyValue::Dict(row) = row else { continue };
-            if matches!(row.get("type"), Some(PyValue::Str(name)) if name.equals("UnicodeEncodeError"))
+            let Record::Object(row) = row else { continue };
+            if matches!(row.field("type"), Some(Record::String(name)) if name.as_str() == Some("UnicodeEncodeError"))
             {
                 row.set(
                     "constructor_args",
-                    PyValue::List(vec![
-                        PyValue::str("utf-8"),
-                        PyValue::Str(args.object.clone()),
-                        PyValue::int(args.start),
-                        PyValue::int(args.end),
-                        PyValue::str("surrogates not allowed"),
+                    Record::Array(vec![
+                        string("utf-8"),
+                        Record::String(text(&args.object)),
+                        integer(args.start),
+                        integer(args.end),
+                        string("surrogates not allowed"),
                     ]),
                 );
             }
@@ -96,114 +95,67 @@ pub fn chain_of(thrown: &Thrown) -> PyValue {
     chain
 }
 
-/// One answer record: the outcome with the streams and the arguments after the call.
-pub fn record(id: PyValue, outcome: Done<PyValue>, args: Vec<PyValue>, kwargs: PyDict) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("id", id);
+pub(crate) fn exception_fields(thrown: &Thrown) -> [(&'static str, Record); 4] {
+    [
+        ("kind", string("exception")),
+        ("type", string(&thrown.raised.class)),
+        ("message", Record::String(text(&thrown.raised.message))),
+        ("exception_chain", chain_of(thrown)),
+    ]
+}
+
+fn record(id: Record, outcome: Done<Record>, args: Vec<Record>, kwargs: Members) -> Record {
     match outcome {
-        Ok(value) => {
-            row.set("kind", PyValue::str("value"));
-            row.set("value", encode(&value));
-        }
-        Err(failure) => {
-            row.set("kind", PyValue::str("exception"));
-            row.set("type", PyValue::str(&failure.raised.class));
-            row.set("message", PyValue::Str(failure.raised.message.clone()));
-            row.set("exception_chain", chain_of(&failure));
-        }
-    }
-    row.set("stdout", PyValue::str(""));
-    row.set("stderr", PyValue::str(""));
-    row.set("args_after", encode(&PyValue::List(args)));
-    row.set("kwargs_after", encode(&PyValue::Dict(kwargs)));
-    PyValue::Dict(row)
-}
-
-fn request_record(id: PyValue, message: &str) -> PyValue {
-    record(
-        id,
-        Err(Thrown::plain(Raised::from(Failure::new(
-            "RequestError",
-            message,
-        )))),
-        Vec::new(),
-        PyDict::new(),
-    )
-}
-
-fn operation_of(request: &Request) -> String {
-    match request.members.get("operation") {
-        Some(PyValue::Str(text)) => text.to_utf8().unwrap_or_default(),
-        _ => String::new(),
+        Ok(value) => reply(id, [("kind", string("value")), ("value", value)], args, kwargs),
+        Err(thrown) => reply(id, exception_fields(&thrown), args, kwargs),
     }
 }
 
-/// The `yaml_enabled` a request names (`globals`), or the default; `Err` is the finished record.
-fn yaml_of(request: &Request) -> Result<bool, PyValue> {
-    let Some(given) = request.members.get("globals") else {
+fn yaml_of(globals: Option<Record>) -> Result<bool, String> {
+    let Some(given) = globals else {
         return Ok(true);
     };
-    let PyValue::Dict(members) = given else {
-        return Err(request_record(
-            request.id.clone(),
-            "globals must be an object",
-        ));
+    let Record::Object(members) = given else {
+        return Err("globals must be an object".into());
     };
     let mut enabled = true;
-    for (name, value) in members.iter() {
-        match (name.to_utf8().as_deref(), value) {
-            (Some("yaml_enabled"), PyValue::Bool(flag)) => enabled = *flag,
-            (Some("yaml_enabled"), _) => {
-                return Err(request_record(
-                    request.id.clone(),
-                    "yaml_enabled must be a bool",
-                ))
-            }
-            _ => {
-                return Err(request_record(
-                    request.id.clone(),
-                    &format!("globals member {} is not usable", name.repr()),
-                ))
-            }
+    for (name, value) in members {
+        match (name.as_str(), value) {
+            (Some("yaml_enabled"), Record::Bool(flag)) => enabled = flag,
+            (Some("yaml_enabled"), _) => return Err("yaml_enabled must be a bool".into()),
+            _ => return Err(format!(
+                "globals member {} is not usable",
+                agent_runtime_support::repr_text::exact::repr_code_points(name.code_points(), 0)
+            )),
         }
     }
     Ok(enabled)
 }
 
-/// Answers one request line (the writes it asks for are made).
-pub fn answer(line: &PyStr, host: &mut dyn Host) -> PyValue {
-    let request = match parse_request(line, &["globals"]) {
+/// Answers one request line and performs the requested writes.
+pub fn answer(line: &PyStr, host: &mut dyn Host) -> Record {
+    let request = match operation_record::request(line) {
         Ok(request) => request,
         Err(row) => return row,
     };
-    let yaml_enabled = match yaml_of(&request) {
+    let yaml_enabled = match yaml_of(request.globals) {
         Ok(flag) => flag,
-        Err(row) => return row,
+        Err(message) => return record(
+            request.id,
+            Err(Thrown::plain(Raised::plain("RequestError", &message))),
+            Vec::new(),
+            Vec::new(),
+        ),
     };
-    let outcome = match resolve(&operation_of(&request)) {
-        Ok(function) => call(function, host, yaml_enabled, &request.args, &request.kwargs),
-        Err(raised) => Err(Thrown::plain(raised)),
-    };
+    let outcome = resolve(&request.operation).map_err(Thrown::plain).and_then(|function| {
+        call(function, host, yaml_enabled, &request.args, &request.kwargs)
+    });
     record(request.id, outcome, request.args, request.kwargs)
 }
 
-/// One output line of a record.
-pub fn render(row: &PyValue) -> Result<String, Failure> {
-    crate::api::render(row)
-}
+pub use crate::operation_record::render_line as render;
 
-/// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
+/// `evaluate-jsonl`: every non-blank line, in order.
 pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
-    let text = PyStr::from_surrogateescape(input);
-    let newline = u32::from('\n');
-    let mut out = Vec::new();
-    for piece in text.code_points().split(|&point| point == newline) {
-        let line = PyStr::from_code_points(piece.to_vec());
-        if line.strip().is_empty() {
-            continue;
-        }
-        out.extend_from_slice(render(&answer(&line, &mut Plain))?.as_bytes());
-        out.push(b'\n');
-    }
-    Ok(out)
+    operation_record::evaluate_jsonl(input, |line| answer(line, &mut Plain))
 }

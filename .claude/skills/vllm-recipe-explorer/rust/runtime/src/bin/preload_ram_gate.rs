@@ -1,4 +1,4 @@
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use recipe_runtime::anchor::process_skill_root;
 use recipe_runtime::memory_cli::run_system_process;
 use std::io::Write;

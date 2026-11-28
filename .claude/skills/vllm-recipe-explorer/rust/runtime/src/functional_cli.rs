@@ -11,12 +11,14 @@
 use crate::cliparse::{Kind, Opt, Spec, Value};
 use crate::escalation::Raised;
 use crate::functional_smoke::{smoke_model, Observe, SmokeInputs};
+use crate::operation_record::{self, text as record_text, Layout};
+use agent_runtime_support::json::wire::Record;
 use crate::memory::open_text_file;
-use crate::model_files::{load_failure, model_json_from_text, os_failure, ModelJson, ModelValue};
+use crate::model_files::{model_json_from_text, os_failure, ModelJson, ModelValue};
 use crate::transform_cli::{finish, parse_command, Console, Exit, ProcessConsole};
-use agent_runtime_support::pyjson::decode_file_text;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::model_files::decode_file_text;
+use agent_runtime_support::text::CodePointString as PyStr;
+use crate::operation_record::{string, Members, ObjectFields};
 use agent_runtime_support::serde_json::{Map, Value as Json};
 use std::io::Read;
 
@@ -95,67 +97,67 @@ impl Observe for ConsoleObserver<'_> {
         true
     }
 
-    fn record(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
-        self.console.observe(name, fields);
+    fn record_wire(&mut self, name: &str, fields: Vec<(&str, Record)>) {
+        self.console.observe_wire(name, fields);
     }
 }
 
 /// `open(path, "r", encoding="utf-8")` and `.read()` as the collector observes them: the open (`file_open`, and `file_open_error` with the path), the read
 /// (`file_read`, then `file_read_return` with the text or `file_read_error`).
 fn read_file(console: &mut dyn Console, path: &PyStr) -> Result<PyStr, Raised> {
-    let mut keywords = PyDict::new();
-    keywords.set("encoding", PyValue::str("utf-8"));
-    console.observe(
+    let mut keywords = Members::new();
+    keywords.set("encoding", string("utf-8"));
+    console.observe_wire(
         "file_open",
         vec![
-            ("path", PyValue::Str(path.clone())),
-            ("args", PyValue::List(vec![PyValue::str("r")])),
-            ("kwargs", PyValue::Dict(keywords)),
+            ("path", Record::String(record_text(&path))),
+            ("args", Record::Array(vec![string("r")])),
+            ("kwargs", Record::Object(keywords)),
         ],
     );
     let mut file = match open_text_file(path) {
         Ok(file) => file,
         Err(failure) => {
             let raised = Raised::from(failure);
-            console.observe(
+            console.observe_wire(
                 "file_open_error",
                 vec![
-                    ("path", PyValue::Str(path.clone())),
-                    ("type", PyValue::str(&raised.class)),
-                    ("message", PyValue::Str(raised.message.clone())),
+                    ("path", Record::String(record_text(&path))),
+                    ("type", string(&raised.class)),
+                    ("message", Record::String(record_text(&raised.message))),
                 ],
             );
             return Err(raised);
         }
     };
-    console.observe(
+    console.observe_wire(
         "file_read",
         vec![
-            ("args", PyValue::List(Vec::new())),
-            ("kwargs", PyValue::Dict(PyDict::new())),
-            ("path", PyValue::Str(path.clone())),
+            ("args", Record::Array(Vec::new())),
+            ("kwargs", Record::Object(Members::new())),
+            ("path", Record::String(record_text(&path))),
         ],
     );
     let mut bytes = Vec::new();
     let decoded = file
         .read_to_end(&mut bytes)
         .map_err(|error| os_failure(&error, None))
-        .and_then(|_| decode_file_text(&bytes).map_err(load_failure));
+        .and_then(|_| decode_file_text(&bytes));
     match decoded {
         Ok(text) => {
-            console.observe(
+            console.observe_wire(
                 "file_read_return",
-                vec![("text", PyValue::Str(text.clone()))],
+                vec![("text", Record::String(record_text(&text)))],
             );
             Ok(text)
         }
         Err(failure) => {
             let raised = Raised::from(failure);
-            console.observe(
+            console.observe_wire(
                 "file_read_error",
                 vec![
-                    ("type", PyValue::str(&raised.class)),
-                    ("message", PyValue::Str(raised.message.clone())),
+                    ("type", string(&raised.class)),
+                    ("message", Record::String(record_text(&raised.message))),
                 ],
             );
             Err(raised)
@@ -164,7 +166,7 @@ fn read_file(console: &mut dyn Console, path: &PyStr) -> Result<PyStr, Raised> {
 }
 
 /// `json.load(open(path, "r", encoding="utf-8"))`: a decoding failure is the exception of the load (`Expecting value` is raised `from None`).
-fn json_error(failure: agent_runtime_support::failure::Failure) -> Raised {
+fn json_error(failure: agent_runtime_support::text::Failure) -> Raised {
     let mut raised = Raised::from(failure);
     if raised.class == "JSONDecodeError"
         && raised
@@ -202,7 +204,7 @@ pub fn execute(
             let mock = mock.as_ref().map_or(ModelValue::NULL, ModelJson::value);
             let model = match model.to_utf8() {
                 Some(text) => ModelJson::Native(Json::String(text)),
-                None => ModelJson::from_exact(PyValue::Str(model.clone())),
+                None => ModelJson::Wire(Record::String(record_text(model))),
             };
             smoke_model(observer, SmokeInputs {
                 base_url: base,
@@ -211,38 +213,7 @@ pub fn execute(
                 mocks: mock,
                 timeout,
             })
-            .map(ModelJson::into_legacy)
-        },
-    )
-}
-
-#[cfg(feature = "fixture")]
-pub(crate) fn execute_fixture(
-    console: &mut dyn Console,
-    args: &[PyStr],
-    columns: Option<&str>,
-) -> Result<Exit, Raised> {
-    use crate::functional_smoke::{smoke_legacy, Constants};
-    use agent_runtime_support::pyjson::loads_text;
-
-    let parse = |text: &PyStr| loads_text(text).map_err(|error| json_error(load_failure(error)));
-    execute_with(
-        console,
-        args,
-        columns,
-        parse,
-        |observer, base, model, timeout, candidate, mock| {
-            let candidate = candidate.unwrap_or_else(|| PyValue::Dict(PyDict::new()));
-            let mock = mock.unwrap_or(PyValue::None);
-            smoke_legacy(
-                observer,
-                &Constants::canonical(),
-                &PyValue::Str(base.clone()),
-                &PyValue::Str(model.clone()),
-                &candidate,
-                &PyValue::Float(timeout),
-                &mock,
-            )
+            .map(ModelJson::into_record)
         },
     )
 }
@@ -259,7 +230,7 @@ fn execute_with<V>(
         f64,
         Option<V>,
         Option<V>,
-    ) -> Result<PyValue, Raised>,
+    ) -> Result<Record, Raised>,
 ) -> Result<Exit, Raised> {
     let values = match parse_command(console, &spec(), args, columns) {
         Ok(values) => values,
@@ -290,9 +261,9 @@ fn execute_with<V>(
         candidate,
         mock,
     )?;
-    let shown = result.dumps_pretty().map_err(|error| {
-        let class = error.python_type();
-        let text = error.to_string();
+    let shown = operation_record::render(&result, false, Layout::Pretty(2)).map_err(|error| {
+        let class = error.class;
+        let text = error.message.to_utf8().expect("JSON encoder diagnostics are UTF-8");
         Raised::plain(
             class,
             text.strip_prefix(&format!("{class}: ")).unwrap_or(&text),

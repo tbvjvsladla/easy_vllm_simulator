@@ -14,11 +14,11 @@
 
 use crate::model_dyn::{contains, is_os_error, Message};
 use crate::model_files::{exists, is_dir, join, os_failure, path_bytes, ModelValue};
-use crate::pyexpr::{get, lower, Res};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pydyn::is_text;
-use agent_runtime_support::pystr::{EncodeFailure, PyStr};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::pyexpr::{lower, Res};
+use crate::operation_record::{display, get, integer, truthy, Members, ObjectFields};
+use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::{CodePointString as PyStr, EncodeFailure};
 use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 use std::io::Write;
@@ -49,11 +49,11 @@ pub const MULTI_COMPOSE_SOURCES: [&str; 2] = [
 /// [`build_env`] reads it): the container side of the compose port mapping, [`SINGLE_COMPOSE_CONTAINER_PORT`]. multi: the host
 /// port itself — the multi compose runs `network_mode: host` and publishes no mapping, so vLLM must listen on `SERVING_PORT`
 /// directly (the multi smoke polls that port). plan_26111708 B L4.
-pub fn listen_port(topology: &PyValue, host_port: &PyValue) -> PyValue {
-    if is_text(topology, "multi") {
+pub fn listen_port(topology: &Record, host_port: &Record) -> Record {
+    if topology.text().and_then(Text::as_str) == Some("multi") {
         host_port.clone()
     } else {
-        PyValue::int(SINGLE_COMPOSE_CONTAINER_PORT)
+        integer(SINGLE_COMPOSE_CONTAINER_PORT)
     }
 }
 
@@ -200,8 +200,8 @@ pub const PARITY_EXEMPT: [&str; 11] = [
 ];
 
 /// The representative values the parity check gives a field (`_PROBE`); any other field gets `PROBE<FIELD>VALUE`.
-pub fn probe_value(field: &str) -> PyValue {
-    PyValue::from(parity_probe(field))
+pub fn probe_value(field: &str) -> Record {
+    Record::from(parity_probe(field))
 }
 
 fn parity_probe(field: &str) -> Value {
@@ -234,8 +234,8 @@ fn stripped_lower_text(value: ModelValue<'_>) -> PyStr {
 }
 
 /// `_is_native_or_none(quant)`.
-pub fn is_native_or_none(quant: &PyValue) -> Res<bool> {
-    Ok(native_quant(ModelValue::Legacy(quant)))
+pub fn is_native_or_none(quant: &Record) -> Res<bool> {
+    Ok(native_quant(ModelValue::Wire(quant)))
 }
 
 fn native_quant(quant: ModelValue<'_>) -> bool {
@@ -246,8 +246,8 @@ fn native_quant(quant: ModelValue<'_>) -> bool {
 }
 
 /// `_build_vram_breakdown_block(breakdown)`: the comment lines of the VRAM breakdown; empty for an absent or empty one.
-pub fn build_vram_breakdown_block(breakdown: &PyValue) -> Res<Vec<PyStr>> {
-    vram_breakdown_block(ModelValue::Legacy(breakdown))
+pub fn build_vram_breakdown_block(breakdown: &Record) -> Res<Vec<PyStr>> {
+    vram_breakdown_block(ModelValue::Wire(breakdown))
 }
 
 fn vram_breakdown_block(breakdown: ModelValue<'_>) -> Res<Vec<PyStr>> {
@@ -303,11 +303,11 @@ fn line(text: &str) -> PyStr {
 
 /// `_build_yaml(parsed, recipe, served_model_name, port=8000)`: the text of `configs/<name>.yaml` (the served model name is
 /// accepted and not used).
-pub fn build_yaml(parsed: &PyValue, recipe: &PyValue, port: &PyValue) -> Res<PyStr> {
+pub fn build_yaml(parsed: &Record, recipe: &Record, port: &Record) -> Res<PyStr> {
     render_yaml(
-        ServingModel::Report(ModelValue::Legacy(parsed)),
-        Recipe::new(ModelValue::Legacy(recipe)),
-        &port.display_text(),
+        ServingModel::Report(ModelValue::Wire(parsed)),
+        Recipe::new(ModelValue::Wire(recipe)),
+        &display(port),
     )
 }
 
@@ -468,7 +468,6 @@ fn render_yaml(model: ServingModel<'_>, recipe: Recipe<'_>, port: &PyStr) -> Res
     let tp = recipe.get("tensor_parallel_size")?;
     let integer_tp = match tp {
         value if value.is_null() => None,
-        ModelValue::Legacy(value) => Some(crate::pyexpr::int_of(value)?),
         value => Some(value.int()?),
     };
     if let Some(tp) = integer_tp.filter(|tp| *tp > BigInt::from(1)) {
@@ -512,13 +511,17 @@ fn render_yaml(model: ServingModel<'_>, recipe: Recipe<'_>, port: &PyStr) -> Res
 
 /// `recipe_from_candidate(candidate, **extra)`: the one projection from a trial candidate to the recipe the generator reads;
 /// the extra keywords replace or add keys after it.
-pub fn recipe_from_candidate(candidate: &PyValue, extra: &[(&PyStr, &PyValue)]) -> Res<PyDict> {
-    let mut recipe = PyDict::new();
+pub fn recipe_from_candidate(candidate: &Record, extra: &[(&Text<'_>, &Record)]) -> Res<Members> {
+    let mut recipe = Members::new();
     for key in SERVE_KNOB_KEYS.into_iter().chain(["id"]) {
-        recipe.set(key, get(candidate, key)?);
+        recipe.set(key, get(candidate, key)?.clone());
     }
     for (key, value) in extra {
-        recipe.insert((*key).clone(), (*value).clone());
+        if let Some((_, held)) = recipe.iter_mut().find(|(held, _)| held == *key) {
+            *held = (*value).clone();
+        } else {
+            recipe.push(((*key).clone().into_owned(), (*value).clone()));
+        }
     }
     Ok(recipe)
 }
@@ -534,8 +537,8 @@ pub(crate) fn project_candidate(candidate: &Map<String, Value>) -> Map<String, V
 
 /// `serve_env_pairs(value)`: the declared serve environment as `(name, value)` pairs of text. A dict is sorted by name; a
 /// list or tuple (or one scalar) is read as `NAME=VALUE` items; an empty or absent value is no pairs.
-pub fn serve_env_pairs(value: &PyValue) -> Res<Vec<(PyStr, PyStr)>> {
-    Ok(serve_env_field_pairs(ModelValue::Legacy(value)))
+pub fn serve_env_pairs(value: &Record) -> Res<Vec<(PyStr, PyStr)>> {
+    Ok(serve_env_field_pairs(ModelValue::Wire(value)))
 }
 
 fn split_env_pair(text: PyStr) -> (PyStr, PyStr) {
@@ -564,16 +567,11 @@ pub(crate) fn serve_env_field_pairs(value: ModelValue<'_>) -> Vec<(PyStr, PyStr)
     if let Some(items) = value.array() {
         return items.map(pair).collect();
     }
-    if let ModelValue::Legacy(value) = value {
-        if let PyValue::Tuple(items) = value.peel() {
-            return items.iter().map(|item| pair(ModelValue::Legacy(item))).collect();
-        }
-    }
     vec![pair(value)]
 }
 /// `_build_sh(name, served_model_name, recipe=None)`: the text of `configs/<name>.sh`.
-pub fn build_sh(name: &PyValue, recipe: &PyValue) -> Res<PyStr> {
-    render_sh(&name.display_text(), ModelValue::Legacy(recipe))
+pub fn build_sh(name: &Record, recipe: &Record) -> Res<PyStr> {
+    render_sh(&display(name), ModelValue::Wire(recipe))
 }
 
 fn render_sh(name: &PyStr, recipe: ModelValue<'_>) -> Res<PyStr> {
@@ -733,17 +731,17 @@ pub fn rust_trial_serve_knob_gaps(source: &PyStr) -> Res<Vec<PyStr>> {
 /// `assert_serve_knob_parity(run_trial_source, raise_on_gap=True)`: the fields the trial source reads from a candidate
 /// (`candidate.get("<field>")`) that do not appear in the generated files when a probe value is given to them, sorted. With a
 /// gap and `raise_on_gap` truthy, the `AssertionError` of the original; otherwise the gaps.
-pub fn assert_serve_knob_parity(source: &PyValue, raise_on_gap: &PyValue) -> Res<Vec<PyStr>> {
-    let PyValue::Str(source) = source.peel() else {
+pub fn assert_serve_knob_parity(source: &Record, raise_on_gap: &Record) -> Res<Vec<PyStr>> {
+    let Record::String(source) = source else {
         return Err(Failure::new(
             "TypeError",
             &format!(
                 "expected string or bytes-like object, got '{}'",
-                source.peel().type_name()
+                source.type_name()
             ),
         ));
     };
-    serve_knob_gaps(consumed_fields(source), raise_on_gap.is_truthy())
+    serve_knob_gaps(consumed_fields(&crate::model_files::wire_text(source)), truthy(raise_on_gap))
 }
 
 /// The fields of `consumed` that do not reach the generated files when a probe value is given to them, sorted (exempt fields
@@ -843,16 +841,16 @@ pub fn stock_build_coordinates(image: &str) -> Option<BuildCoordinates> {
 
 /// The arguments of `_build_env`.
 pub struct EnvSettings<'a> {
-    pub name: &'a PyValue,
-    pub served_model_name: &'a PyValue,
-    pub port: &'a PyValue,
-    pub image: &'a PyValue,
-    pub topology: &'a PyValue,
-    pub vllm_version: &'a PyValue,
-    pub build_dockerfile: &'a PyValue,
+    pub name: &'a Record,
+    pub served_model_name: &'a Record,
+    pub port: &'a Record,
+    pub image: &'a Record,
+    pub topology: &'a Record,
+    pub vllm_version: &'a Record,
+    pub build_dockerfile: &'a Record,
     /// The source track's version identity (`VLLM_REF` of the multi compose build args); `None` when not given
     /// (plan_26111708 B L10).
-    pub vllm_ref: &'a PyValue,
+    pub vllm_ref: &'a Record,
 }
 
 pub(crate) struct Image {
@@ -897,14 +895,14 @@ pub(crate) struct Environment<'a> {
 /// person sets it. For multi, the build coordinates a stock `image` tag implies fill the keys that were not given explicitly
 /// ([`stock_build_coordinates`], marked by a provenance comment line).
 pub fn build_env(settings: &EnvSettings<'_>, stderr: &mut PyStr) -> Res<PyStr> {
-    let optional_text = |value: &PyValue| value.is_truthy().then(|| value.display_text());
+    let optional_text = |value: &Record| truthy(value).then(|| display(value));
     Ok(render_env(
         &Environment {
-            name: &settings.name.display_text(),
-            served_model_name: &settings.served_model_name.display_text(),
-            host_port: &settings.port.display_text(),
-            multi: is_text(settings.topology, "multi"),
-            image: Image::from_field(ModelValue::Legacy(settings.image)).as_ref(),
+            name: &display(settings.name),
+            served_model_name: &display(settings.served_model_name),
+            host_port: &display(settings.port),
+            multi: settings.topology.text().and_then(Text::as_str) == Some("multi"),
+            image: Image::from_field(ModelValue::Wire(settings.image)).as_ref(),
             vllm_version: optional_text(settings.vllm_version).as_ref(),
             build_dockerfile: optional_text(settings.build_dockerfile).as_ref(),
             vllm_ref: optional_text(settings.vllm_ref).as_ref(),
@@ -1166,25 +1164,25 @@ pub fn write_text(path: &PyStr, text: &PyStr, append: bool) -> Res<()> {
 ///
 /// `port` is the host port (`SERVING_PORT` of the env); the yaml gets [`listen_port`] of it (plan_26111708 B L4).
 pub struct Request<'a> {
-    pub parsed: &'a PyValue,
-    pub recipe: &'a PyValue,
-    pub name: &'a PyValue,
-    pub repo_root: &'a PyValue,
-    pub port: &'a PyValue,
-    pub served_model_name: &'a PyValue,
-    pub force: &'a PyValue,
-    pub topology: &'a PyValue,
-    pub vllm_version: &'a PyValue,
-    pub build_dockerfile: &'a PyValue,
-    pub image: &'a PyValue,
+    pub parsed: &'a Record,
+    pub recipe: &'a Record,
+    pub name: &'a Record,
+    pub repo_root: &'a Record,
+    pub port: &'a Record,
+    pub served_model_name: &'a Record,
+    pub force: &'a Record,
+    pub topology: &'a Record,
+    pub vllm_version: &'a Record,
+    pub build_dockerfile: &'a Record,
+    pub image: &'a Record,
     /// See [`EnvSettings::vllm_ref`].
-    pub vllm_ref: &'a PyValue,
+    pub vllm_ref: &'a Record,
 }
 
 pub fn generate(request: &Request<'_>, stderr: &mut PyStr) -> Res<Vec<PyStr>> {
-    let root = crate::model_files::fspath(request.repo_root, true)?;
-    let name = request.name.display_text();
-    write_triplet(root, &name, request.force.is_truthy(), || {
+    let root = crate::model_files::model_path(ModelValue::Wire(request.repo_root), true)?;
+    let name = display(request.name);
+    write_triplet(&root, &name, truthy(request.force), || {
         Ok([
             build_yaml(
                 request.parsed,
@@ -1275,9 +1273,9 @@ fn write_triplet(
 
 /// `_load_json(path)`: `json.load(open(path, "r", encoding="utf-8"))`. (A path given as an integer would be a file descriptor
 /// for `open`; that transport is not supported and is the `TypeError` of any non-path.)
-pub fn load_json(path: &PyValue) -> Res<PyValue> {
-    let path = crate::model_files::fspath(path, false)?;
-    crate::model_files::load_json_file(path)
+pub fn load_json(path: &Record) -> Res<Record> {
+    let path = crate::model_files::model_path(ModelValue::Wire(path), false)?;
+    crate::model_files::read_model_json(&path).map(crate::model_files::ModelJson::into_record)
 }
 
 /// Whether the failure is an `OSError` of any class (what an `except OSError` catches).
@@ -1287,6 +1285,7 @@ pub fn is_os_failure(failure: &Failure) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::operation_record::string;
     use super::*;
 
     fn repo_root() -> std::path::PathBuf {
@@ -1294,15 +1293,15 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(5).expect("repo root").to_path_buf()
     }
 
-    fn env_text(topology: &str, image: PyValue, version: PyValue, dockerfile: PyValue, vllm_ref: PyValue) -> (String, String) {
+    fn env_text(topology: &str, image: Record, version: Record, dockerfile: Record, vllm_ref: Record) -> (String, String) {
         let mut stderr = PyStr::default();
         let text = build_env(
             &EnvSettings {
-                name: &PyValue::str("cell"),
-                served_model_name: &PyValue::str("served"),
-                port: &PyValue::int(18080),
+                name: &string("cell"),
+                served_model_name: &string("served"),
+                port: &integer(18080),
                 image: &image,
-                topology: &PyValue::str(topology),
+                topology: &string(topology),
                 vllm_version: &version,
                 build_dockerfile: &dockerfile,
                 vllm_ref: &vllm_ref,
@@ -1316,10 +1315,10 @@ mod tests {
     /// plan_26111708 B L4: single listens on the compose container side, multi (host network) on the host port.
     #[test]
     fn the_yaml_port_is_the_listen_port_of_the_topology() {
-        let host = PyValue::int(18080);
-        assert_eq!(listen_port(&PyValue::str("single"), &host), PyValue::int(SINGLE_COMPOSE_CONTAINER_PORT));
-        assert_eq!(listen_port(&PyValue::str("other"), &host), PyValue::int(SINGLE_COMPOSE_CONTAINER_PORT));
-        assert_eq!(listen_port(&PyValue::str("multi"), &host), host);
+        let host = integer(18080);
+        assert_eq!(listen_port(&string("single"), &host), integer(SINGLE_COMPOSE_CONTAINER_PORT));
+        assert_eq!(listen_port(&string("other"), &host), integer(SINGLE_COMPOSE_CONTAINER_PORT));
+        assert_eq!(listen_port(&string("multi"), &host), host);
     }
 
     /// plan_26111708 B L4: the constant agrees with every tracked compose source of this checkout (one owner: the mapping).
@@ -1365,7 +1364,7 @@ mod tests {
 
     #[test]
     fn the_env_drops_the_unconditional_tiktoken_flag_and_keeps_the_host_port() {
-        let (single, _) = env_text("single", PyValue::str("img:tag"), PyValue::None, PyValue::None, PyValue::None);
+        let (single, _) = env_text("single", string("img:tag"), Record::Null, Record::Null, Record::Null);
         assert!(!single.contains("TIKTOKEN_ENABLED"), "{single}");
         assert!(single.contains("\nSERVING_PORT=18080\n") && single.contains("\nCONTAINER_NAME=cell-serving-container\n"));
         assert!(!single.contains("MASTER_CONTAINER_NAME"));
@@ -1373,7 +1372,7 @@ mod tests {
 
     #[test]
     fn a_multi_env_carries_the_master_slave_names_and_the_build_coordinates() {
-        let (derived, warnings) = env_text("multi", PyValue::str("easy-vllm:0.32.0-cu133-aarch64-source"), PyValue::None, PyValue::None, PyValue::None);
+        let (derived, warnings) = env_text("multi", string("easy-vllm:0.32.0-cu133-aarch64-source"), Record::Null, Record::Null, Record::Null);
         for line in [
             "MASTER_CONTAINER_NAME=cell-master-container",
             "SLAVE_CONTAINER_NAME=cell-slave-container",
@@ -1388,15 +1387,15 @@ mod tests {
         // explicit values win and are not marked as derived
         let (explicit, _) = env_text(
             "multi",
-            PyValue::str("easy-vllm:0.32.0-cu133-aarch64-source"),
-            PyValue::None,
-            PyValue::str("Dockerfile.source-build-deps2"),
-            PyValue::str("5df63a7203cdb9328d824a27b682e77c7b9928be"),
+            string("easy-vllm:0.32.0-cu133-aarch64-source"),
+            Record::Null,
+            string("Dockerfile.source-build-deps2"),
+            string("5df63a7203cdb9328d824a27b682e77c7b9928be"),
         );
         assert!(explicit.contains("\nBUILD_DOCKERFILE=Dockerfile.source-build-deps2\n") && explicit.contains("\nVLLM_REF=5df63a7203cdb9328d824a27b682e77c7b9928be\n"));
         assert!(!explicit.contains("빌드 좌표 출처"), "{explicit}");
         // a variant tag implies nothing: explicit placeholders and the warnings, never a guessed stock coordinate
-        let (variant, warnings) = env_text("multi", PyValue::str("easy-vllm:0.32.0-cu133-aarch64-source-deps2"), PyValue::None, PyValue::None, PyValue::None);
+        let (variant, warnings) = env_text("multi", string("easy-vllm:0.32.0-cu133-aarch64-source-deps2"), Record::Null, Record::Null, Record::Null);
         assert!(variant.contains("# BUILD_DOCKERFILE=<미지정") && variant.contains("# VLLM_REF=<미지정") && !variant.contains("\nVLLM_REF="), "{variant}");
         assert!(warnings.contains("build_dockerfile 미지정") && warnings.contains("vllm_version 미지정"), "{warnings}");
     }

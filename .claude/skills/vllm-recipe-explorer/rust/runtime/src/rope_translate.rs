@@ -16,12 +16,12 @@
 //! The two module globals the declared profile may change are values given to each call ([`Profile`]); an alias or identity of a
 //! caller's tuple is not modelled.
 
-use crate::pyexpr::{exception, float_of, int_of, Res};
-use agent_runtime_support::pynumber::{float_from_int, int_from_float, int_true_divide};
-use agent_runtime_support::pyops::Num;
-use agent_runtime_support::pysort::same_or_eq;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::model_files::wire_text;
+use crate::operation_record::{float_of, int_of, integer, string, text, truthy, Members, ObjectFields};
+use crate::pyexpr::{exception, Res};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::decimal::{float_from_int, int_from_float, int_true_divide};
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::repr_text::format_general_decimal;
 use num_bigint::BigInt;
 
@@ -40,7 +40,7 @@ pub const ROPE_CONTAINERS: [&[&str]; 4] = [
 #[derive(Clone, Debug)]
 pub struct Profile {
     pub containers: Vec<Vec<PyStr>>,
-    pub extendable: Vec<PyValue>,
+    pub extendable: Vec<Record>,
 }
 
 impl Profile {
@@ -52,50 +52,50 @@ impl Profile {
                 .map(|path| path.iter().map(|key| PyStr::new(key)).collect())
                 .collect(),
             extendable: vec![
-                PyValue::str("default"),
-                PyValue::str("linear"),
-                PyValue::None,
+                string("default"),
+                string("linear"),
+                Record::Null,
             ],
         }
     }
 
     /// The profile as JSON arrays (`{"ROPE_CONTAINERS": [[...], ...], "EXTENDABLE_ROPE_TYPES": [...]}`).
-    pub fn to_value(&self) -> PyValue {
-        let mut all = PyDict::new();
+    pub fn to_value(&self) -> Record {
+        let mut all = Vec::new();
         all.set(
             "ROPE_CONTAINERS",
-            PyValue::List(
+            Record::Array(
                 self.containers
                     .iter()
-                    .map(|path| PyValue::List(path.iter().cloned().map(PyValue::Str).collect()))
+                    .map(|path| Record::Array(path.iter().cloned().map(|value| Record::String(text(&value))).collect()))
                     .collect(),
             ),
         );
         all.set(
             "EXTENDABLE_ROPE_TYPES",
-            PyValue::List(self.extendable.clone()),
+            Record::Array(self.extendable.clone()),
         );
-        PyValue::Dict(all)
+        Record::Object(all)
     }
 
     /// Replaces what the object names: `ROPE_CONTAINERS` an array of arrays of strings, `EXTENDABLE_ROPE_TYPES` an array of JSON
     /// scalars (null, bool, number, string). Anything else, or another member, is the error text.
-    pub fn replace_from(&mut self, given: &PyValue) -> Result<(), String> {
-        let PyValue::Dict(members) = given else {
+    pub fn replace_from(&mut self, given: &Record) -> Result<(), String> {
+        let Record::Object(members) = given else {
             return Err("globals must be an object".to_string());
         };
         for (name, value) in members.iter() {
-            match (name.to_utf8().as_deref(), value) {
-                (Some("ROPE_CONTAINERS"), PyValue::List(paths)) => {
+            match (name.as_str(), value) {
+                (Some("ROPE_CONTAINERS"), Record::Array(paths)) => {
                     let mut parsed = Vec::new();
                     for path in paths {
-                        let PyValue::List(keys) = path else {
+                        let Record::Array(keys) = path else {
                             return Err("ROPE_CONTAINERS holds arrays of strings".to_string());
                         };
                         let mut one = Vec::new();
                         for key in keys {
                             match key {
-                                PyValue::Str(text) => one.push(text.clone()),
+                                Record::String(text) => one.push(wire_text(text)),
                                 _ => {
                                     return Err(
                                         "ROPE_CONTAINERS holds arrays of strings".to_string()
@@ -107,26 +107,74 @@ impl Profile {
                     }
                     self.containers = parsed;
                 }
-                (Some("EXTENDABLE_ROPE_TYPES"), PyValue::List(kinds)) => {
+                (Some("EXTENDABLE_ROPE_TYPES"), Record::Array(kinds)) => {
                     if kinds.iter().any(|kind| {
                         // The scalar's own kind: a literal `NaN` of a request arrives as the shared object carrier.
                         !matches!(
-                            kind.peel(),
-                            PyValue::None
-                                | PyValue::Bool(_)
-                                | PyValue::Int(_)
-                                | PyValue::Float(_)
-                                | PyValue::Str(_)
+                            kind,
+                            Record::Null
+                                | Record::Bool(_)
+                                | Record::Integer(_)
+                                | Record::Float(_)
+                                | Record::String(_)
                         )
                     }) {
                         return Err("EXTENDABLE_ROPE_TYPES holds JSON scalars".to_string());
                     }
                     self.extendable = kinds.clone();
                 }
-                _ => return Err(format!("globals member {} is not usable", name.repr())),
+                _ => return Err(format!("globals member {} is not usable", repr(name))),
             }
         }
         Ok(())
+    }
+}
+
+fn repr(text: &agent_runtime_support::json::wire::Text<'_>) -> String {
+    agent_runtime_support::repr_text::exact::repr_code_points(text.code_points(), 0)
+}
+
+fn display(value: &Record) -> PyStr {
+    match value {
+        Record::String(text) => wire_text(text),
+        _ => PyStr::new(&value.repr()),
+    }
+}
+
+// Both settings come from JSON. NaN literals are the shared decoder constant,
+// and finite integer/float comparisons compare the exact integral value.
+fn rope_type_matches(left: &Record, right: &Record) -> bool {
+    fn integral(value: &Record) -> Option<BigInt> {
+        match value {
+            Record::Bool(flag) => Some(BigInt::from(*flag)),
+            Record::Integer(digits) => Some(digits.parse().expect("validated integer")),
+            Record::Float(number) if number.is_finite() && number.fract() == 0.0 => {
+                int_from_float(*number).ok()
+            }
+            _ => None,
+        }
+    }
+
+    match (left, right) {
+        (Record::Float(a), Record::Float(b)) => a == b || (a.is_nan() && b.is_nan()),
+        (Record::Bool(_) | Record::Integer(_) | Record::Float(_),
+         Record::Bool(_) | Record::Integer(_) | Record::Float(_)) => {
+            integral(left).zip(integral(right)).is_some_and(|(a, b)| a == b)
+        }
+        _ => left == right,
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum Factor {
+    Int(BigInt),
+    Float(f64),
+}
+
+fn factor_record(value: Factor) -> Record {
+    match value {
+        Factor::Int(number) => integer(number),
+        Factor::Float(number) => Record::Float(number),
     }
 }
 
@@ -142,31 +190,31 @@ fn dotted(path: &[PyStr]) -> PyStr {
 }
 
 /// `cur[key]` when `cur` is a dictionary holding `key`.
-fn step<'a>(current: &'a PyValue, key: &PyStr) -> Option<&'a PyValue> {
-    match current.peel() {
-        PyValue::Dict(map) => map
+fn step<'a>(current: &'a Record, key: &PyStr) -> Option<&'a Record> {
+    match current {
+        Record::Object(map) => map
             .iter()
-            .find(|(name, _)| name.code_points() == key.code_points())
+            .find(|(name, _)| name.code_points().eq(key.code_points().iter().copied()))
             .map(|(_, value)| value),
         _ => None,
     }
 }
 
 /// `_get(cfg, path)`: the dictionary at the path, `None` for anything else.
-fn container_at<'a>(cfg: &'a PyValue, path: &[PyStr]) -> Option<&'a PyDict> {
+fn container_at<'a>(cfg: &'a Record, path: &[PyStr]) -> Option<&'a Members> {
     let mut current = cfg;
     for key in path {
         current = step(current, key)?;
     }
-    match current.peel() {
-        PyValue::Dict(map) => Some(map),
+    match current {
+        Record::Object(map) => Some(map),
         _ => None,
     }
 }
 
 /// `_max_pos(cfg)`: the first of `text_config.max_position_embeddings` and `max_position_embeddings` that is an `int` or `float`
 /// (a `bool` is an `int`), converted with `int()`, and the dotted path it came from.
-fn native_size(cfg: &PyValue) -> Res<Option<(BigInt, &'static str)>> {
+fn native_size(cfg: &Record) -> Res<Option<(BigInt, &'static str)>> {
     for path in [
         &["text_config", "max_position_embeddings"][..],
         &["max_position_embeddings"][..],
@@ -184,8 +232,8 @@ fn native_size(cfg: &PyValue) -> Res<Option<(BigInt, &'static str)>> {
         }
         if found
             && matches!(
-                current.peel(),
-                PyValue::Bool(_) | PyValue::Int(_) | PyValue::Float(_)
+                current,
+                Record::Bool(_) | Record::Integer(_) | Record::Float(_)
             )
         {
             let name = if path.len() == 2 {
@@ -193,19 +241,22 @@ fn native_size(cfg: &PyValue) -> Res<Option<(BigInt, &'static str)>> {
             } else {
                 "max_position_embeddings"
             };
-            return Ok(Some((int_of(current.peel())?, name)));
+            return Ok(Some((int_of(current)?, name)));
         }
     }
     Ok(None)
 }
 
-fn get(container: &PyDict, key: &str) -> PyValue {
-    container.get(key).cloned().unwrap_or(PyValue::None)
+fn get(container: &Members, key: &str) -> Record {
+    container.field(key).cloned().unwrap_or(Record::Null)
 }
 
 /// `"%g" % f` of the factor (a float, or the derived int).
-fn format_factor(value: &Num) -> Res<String> {
-    let number = value.to_f64().map_err(exception)?;
+fn format_factor(value: &Factor) -> Res<String> {
+    let number = match value {
+        Factor::Int(number) => float_from_int(number).map_err(exception)?,
+        Factor::Float(number) => *number,
+    };
     Ok(format_general_decimal(number, 6, false))
 }
 
@@ -225,54 +276,54 @@ pub(crate) struct Translation {
     target: BigInt,
     native: Option<(BigInt, &'static str)>,
     pub needed: Option<bool>,
-    pub overrides: Option<PyDict>,
+    pub overrides: Option<Members>,
     pub container_path: Option<PyStr>,
-    pub factor: Option<Num>,
+    pub factor: Option<Factor>,
     pub unknowns: Vec<PyStr>,
     pub reasons: Vec<PyStr>,
 }
 
 impl Translation {
-    pub fn into_wire(self) -> PyDict {
-        let mut out = PyDict::new();
-        out.set("target_len", PyValue::Int(self.target));
+    pub fn into_wire(self) -> Members {
+        let mut out = Vec::new();
+        out.set("target_len", integer(self.target));
         let (native, source) = self
             .native
-            .map_or((PyValue::None, PyValue::None), |(size, name)| {
-                (PyValue::Int(size), PyValue::str(name))
+            .map_or((Record::Null, Record::Null), |(size, name)| {
+                (integer(size), string(name))
             });
         out.set("native_max_position_embeddings", native);
         out.set("native_source", source);
-        out.set("needed", self.needed.map_or(PyValue::None, PyValue::Bool));
+        out.set("needed", self.needed.map_or(Record::Null, Record::Bool));
         out.set(
             "hf_overrides",
-            self.overrides.map_or(PyValue::None, PyValue::Dict),
+            self.overrides.map_or(Record::Null, Record::Object),
         );
         out.set(
             "container_path",
-            self.container_path.map_or(PyValue::None, PyValue::Str),
+            self.container_path.map_or(Record::Null, |value| Record::String(text(&value))),
         );
-        out.set("factor", self.factor.map_or(PyValue::None, Num::into_value));
+        out.set("factor", self.factor.map_or(Record::Null, factor_record));
         out.set(
             "unknowns",
-            PyValue::List(self.unknowns.into_iter().map(PyValue::Str).collect()),
+            Record::Array(self.unknowns.into_iter().map(|value| Record::String(text(&value))).collect()),
         );
         out.set(
             "reasons",
-            PyValue::List(self.reasons.into_iter().map(PyValue::Str).collect()),
+            Record::Array(self.reasons.into_iter().map(|value| Record::String(text(&value))).collect()),
         );
         out
     }
 }
 
 /// Returns the reachable length, truncated for the error message, when the factor falls short.
-fn undershoot(native: &BigInt, factor: &Num, target: &BigInt) -> Res<Option<BigInt>> {
+fn undershoot(native: &BigInt, factor: &Factor, target: &BigInt) -> Res<Option<BigInt>> {
     match factor {
-        Num::Int(factor) => {
+        Factor::Int(factor) => {
             let reach = native * factor;
             Ok((reach < *target).then_some(reach))
         }
-        Num::Float(factor) => {
+        Factor::Float(factor) => {
             let reach = float_from_int(native).map_err(exception)? * factor;
             // NaN compares false, and positive infinity is above every integer.
             // Negative infinity falls short but cannot be truncated for the diagnostic.
@@ -289,15 +340,15 @@ fn undershoot(native: &BigInt, factor: &Num, target: &BigInt) -> Res<Option<BigI
 /// `translate(cfg, target_len, factor=None)`: converts external arguments in their original order.
 pub fn translate(
     profile: &Profile,
-    cfg: &PyValue,
-    target_len: &PyValue,
-    factor: &PyValue,
-) -> Res<PyDict> {
+    cfg: &Record,
+    target_len: &Record,
+    factor: &Record,
+) -> Res<Members> {
     let native = native_size(cfg)?;
-    let target = int_of(target_len.peel())?;
+    let target = int_of(target_len)?;
     decide(profile, cfg, native, target, || {
-        if factor.is_truthy() {
-            float_of(factor.peel()).map(Some)
+        if truthy(factor) {
+            float_of(factor).map(Some)
         } else {
             Ok(None)
         }
@@ -307,7 +358,7 @@ pub fn translate(
 
 pub(crate) fn translate_config(
     profile: &Profile,
-    cfg: &PyValue,
+    cfg: &Record,
     target: BigInt,
     factor: Option<f64>,
 ) -> Res<Translation> {
@@ -319,7 +370,7 @@ pub(crate) fn translate_config(
 
 fn decide(
     profile: &Profile,
-    cfg: &PyValue,
+    cfg: &Record,
     native: Option<(BigInt, &'static str)>,
     target: BigInt,
     explicit_factor: impl FnOnce() -> Res<Option<f64>>,
@@ -380,7 +431,7 @@ fn decide(
 
     let rope_type = {
         let first = get(container, "rope_type");
-        if first.is_truthy() {
+        if truthy(&first) {
             first
         } else {
             get(container, "type")
@@ -389,7 +440,7 @@ fn decide(
     if !profile
         .extendable
         .iter()
-        .any(|kind| same_or_eq(kind, &rope_type))
+        .any(|kind| rope_type_matches(kind, &rope_type))
     {
         out.reasons.push(message(&[
                 &plain("이미 rope_type="),
@@ -402,10 +453,10 @@ fn decide(
     }
 
     let factor = if let Some(factor) = explicit_factor()? {
-        Num::Float(factor)
+        Factor::Float(factor)
     } else {
         let quotient = int_true_divide(target, native).map_err(exception)?;
-        Num::Int(int_from_float(quotient.ceil()).map_err(exception)?)
+        Factor::Int(int_from_float(quotient.ceil()).map_err(exception)?)
     };
     if let Some(reached) = undershoot(native, &factor, target)? {
         let shown = format_factor(&factor)?;
@@ -426,19 +477,19 @@ fn decide(
     }
     // The merge: every existing key is carried; a replaced key keeps its place, a new one is appended.
     let mut merged = container.clone();
-    merged.set("rope_type", PyValue::str("yarn"));
-    merged.set("factor", factor.clone().into_value());
+    merged.set("rope_type", string("yarn"));
+    merged.set("factor", factor_record(factor.clone()));
     merged.set(
         "original_max_position_embeddings",
-        PyValue::Int(native.clone()),
+        integer(native),
     );
     for key in path.iter().rev() {
-        let mut wrapper = PyDict::new();
-        wrapper.insert(key.clone(), PyValue::Dict(merged));
+        let mut wrapper = Vec::new();
+        wrapper.push((text(key), Record::Object(merged)));
         merged = wrapper;
     }
     out.overrides = Some(merged);
-    let mut names: Vec<PyStr> = container.iter().map(|(name, _)| name.clone()).collect();
+    let mut names: Vec<PyStr> = container.iter().map(|(name, _)| wire_text(name)).collect();
     names.sort_by(|a, b| a.code_points().cmp(b.code_points()));
     let mut listed = PyStr::default();
     for (position, name) in names.iter().enumerate() {
@@ -467,7 +518,7 @@ fn decide(
         get(container, "mrope_interleaved"),
         get(container, "mrope_section"),
     );
-    if interleaved.is_truthy() || section.is_truthy() {
+    if truthy(&interleaved) || truthy(&section) {
         out.unknowns.push(message(&[
                 &plain("mrope(interleaved="),
                 &plain(&interleaved.repr()),
@@ -477,10 +528,10 @@ fn decide(
         ]));
     }
     let prf = get(container, "partial_rotary_factor");
-    if !matches!(prf.peel(), PyValue::None) && float_of(prf.peel())? != 1.0 {
+    if !matches!(&prf, Record::Null) && float_of(&prf)? != 1.0 {
         out.unknowns.push(message(&[
                 &plain("partial_rotary_factor="),
-                &prf.display_text(),
+                &display(&prf),
                 &plain(" — 회전 차원이 head_dim 의 일부다. YaRN 의 주파수 보간이 부분 회전 구간에만 적용되는지 전 차원에 걸리는지는 구현 의존이며 미검증이다."),
         ]));
     }

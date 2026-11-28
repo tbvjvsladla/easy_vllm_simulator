@@ -15,9 +15,9 @@
 
 use crate::tls_trust;
 use crate::tls_verify::{client_config, TrustedConnector};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Record;
 use std::io::Read;
 use std::net::ToSocketAddrs;
 use std::time::Duration;
@@ -70,7 +70,7 @@ const SECONDS_LIMIT: i64 = 9_223_372_036;
 /// to nanoseconds and rounded away from zero (`1e-12` is one nanosecond, `-5e-10` is negative); a number that does not fit the
 /// clock is an `OverflowError` (`inf`, `1e300`, `9.3e9`, integers beyond ±9223372036, with the two texts CPython gives for floats
 /// and for integers), `NaN` and a negative value are `ValueError`s, anything else is a `TypeError`.
-pub fn socket_timeout(value: &PyValue) -> Result<SocketTimeout, HttpFailure> {
+pub fn socket_timeout(value: &Record) -> Result<SocketTimeout, HttpFailure> {
     let overflow_float = || {
         HttpFailure::Raised(Failure::new(
             "OverflowError",
@@ -91,19 +91,18 @@ pub fn socket_timeout(value: &PyValue) -> Result<SocketTimeout, HttpFailure> {
             _ => Err(negative()),
         }
     };
-    match value.peel() {
-        PyValue::None => Ok(SocketTimeout::Blocking),
-        PyValue::Bool(flag) => whole_seconds(i64::from(*flag)),
-        PyValue::Int(number) => {
-            use num_traits::ToPrimitive;
-            match number.to_i64() {
-                Some(seconds) if (-SECONDS_LIMIT..=SECONDS_LIMIT).contains(&seconds) => {
+    match value {
+        Record::Null => Ok(SocketTimeout::Blocking),
+        Record::Bool(flag) => whole_seconds(i64::from(*flag)),
+        Record::Integer(digits) => {
+            match digits.parse::<i64>() {
+                Ok(seconds) if (-SECONDS_LIMIT..=SECONDS_LIMIT).contains(&seconds) => {
                     whole_seconds(seconds)
                 }
                 _ => Err(overflow_int()),
             }
         }
-        PyValue::Float(seconds) => {
+        Record::Float(seconds) => {
             if seconds.is_nan() {
                 return Err(HttpFailure::Value(PyStr::new(
                     "Invalid value NaN (not a number)",
@@ -316,7 +315,7 @@ fn check_request_path(url: &PyStr) -> Result<(), HttpFailure> {
 /// The `ftp` scheme as far as it is ported: the host is resolved, the socket timeout applied and the connection tried, each with
 /// the client's text for its failure. A connection that succeeds would need an FTP session, which is not ported and is
 /// reported as such (never as a transfer that did not happen).
-fn ftp_attempt(rest: &str, timeout: &PyValue) -> Result<Vec<u8>, HttpFailure> {
+fn ftp_attempt(rest: &str, timeout: &Record) -> Result<Vec<u8>, HttpFailure> {
     let Some((host, port)) = host_port(rest).filter(|(host, _)| !host.is_empty()) else {
         return Err(url_error("ftp error: no host given"));
     };
@@ -355,7 +354,7 @@ fn ftp_attempt(rest: &str, timeout: &PyValue) -> Result<Vec<u8>, HttpFailure> {
 ///
 /// The order is the original's: the request line is checked, the host is resolved, the socket timeout is applied (an unusable one
 /// fails here, before any connection), and only then the connection is made.
-pub fn get_json_bytes(url: &PyStr, timeout: &PyValue) -> Result<Vec<u8>, HttpFailure> {
+pub fn get_json_bytes(url: &PyStr, timeout: &Record) -> Result<Vec<u8>, HttpFailure> {
     let Some(text) = url.to_utf8() else {
         // Text that is not UTF-8 cannot be a request line: the check says so.
         check_request_path(url)?;
@@ -487,7 +486,6 @@ pub fn get_json_bytes(url: &PyStr, timeout: &PyValue) -> Result<Vec<u8>, HttpFai
 #[cfg(test)]
 mod tests {
     use super::*;
-    use num_bigint::BigInt;
 
     #[test]
     fn no_proxy_entries_match_the_host_like_urllib() {
@@ -537,9 +535,9 @@ mod tests {
 
     #[test]
     fn a_socket_timeout_is_what_cpython_accepts_and_refuses() {
-        let float = |value: f64| socket_timeout(&PyValue::Float(value));
+        let float = |value: f64| socket_timeout(&Record::Float(value));
         let int = |value: &str| {
-            socket_timeout(&PyValue::Int(value.parse::<BigInt>().expect("an integer")))
+            socket_timeout(&Record::Integer(value.to_owned()))
         };
         let class = |outcome: Result<SocketTimeout, HttpFailure>| match outcome {
             Err(HttpFailure::Value(message)) => {
@@ -552,7 +550,7 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!(
-            socket_timeout(&PyValue::None).unwrap(),
+            socket_timeout(&Record::Null).unwrap(),
             SocketTimeout::Blocking
         );
         assert_eq!(float(0.0).unwrap(), SocketTimeout::NonBlocking);
@@ -570,7 +568,7 @@ mod tests {
             SocketTimeout::Limit(Duration::from_secs(9_223_372_036))
         );
         assert_eq!(
-            socket_timeout(&PyValue::Bool(true)).unwrap(),
+            socket_timeout(&Record::Bool(true)).unwrap(),
             SocketTimeout::Limit(Duration::from_secs(1))
         );
         assert_eq!(
@@ -629,7 +627,7 @@ mod tests {
             );
         }
         assert_eq!(
-            class(socket_timeout(&PyValue::str("x"))),
+            class(socket_timeout(&crate::operation_record::string("x"))),
             (
                 "TypeError".into(),
                 "'str' object cannot be interpreted as an integer".into()

@@ -10,16 +10,17 @@ use crate::cliparse::{
     format_usage, parse as parse_arguments, terminal_width, Kind, Opt, Outcome, Spec, Value,
 };
 use crate::memory::{
-    checkpoint_at, gate_integers, gate_legacy, GateArguments, Host, LogChoice, Provider,
+    checkpoint_at, gate_integers, gate_with_reading, GateArguments, Host, LogChoice, Provider,
     DEFAULT_FLOOR_MIB,
 };
 use crate::memory_selftest::self_test;
 use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::model_cli::{uncaught, Streams};
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Record;
+use crate::operation_record::integer;
 use num_bigint::BigInt;
 use std::io::Write;
 
@@ -179,13 +180,13 @@ fn gate_command(
             (report.ok, report.cli_line())
         }
         GateMode::Legacy => {
-            let report = gate_legacy(
+            let report = gate_with_reading(
                 host,
                 &GateArguments {
-                    checkpoint_bytes: &checkpoint.map_or(PyValue::None, PyValue::Int),
-                    tp: &PyValue::Int(tp),
-                    floor_mib: &PyValue::Int(floor),
-                    auto_drop: &PyValue::Bool(auto_drop),
+                    checkpoint_bytes: &checkpoint.map_or(Record::Null, integer),
+                    tp: &integer(tp),
+                    floor_mib: &integer(floor),
+                    auto_drop: &Record::Bool(auto_drop),
                     log: LogChoice::Default,
                 },
             )?;
@@ -320,7 +321,7 @@ pub struct ProcessHost<'a, P: Provider> {
 }
 
 impl<P: Provider> Provider for ProcessHost<'_, P> {
-    fn mem_available_mib(&mut self) -> Res<PyValue> {
+    fn mem_available_mib(&mut self) -> Res<Record> {
         self.provider.mem_available_mib()
     }
 

@@ -7,12 +7,13 @@ use crate::estimate_vram::{
     estimate_candidate, self_test, Candidate, EstimateBudget, EstimateLimits, EstimateModel,
 };
 use crate::model_files::{read_model_json, ModelValue};
+use agent_runtime_support::json::wire::Record;
 use crate::pyexpr::Res;
 use crate::quant_table::{dtype_bpw_parts, vllm_quant_bpw};
 use crate::rank_recipes::{auto_candidates_for, rank_candidates, render_ranking};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
+use crate::operation_record::{display, integer, render, string, text, Layout, Members, ObjectFields};
 use num_bigint::BigInt;
 use std::collections::BTreeMap;
 
@@ -121,14 +122,12 @@ fn exit_of(outcome: Outcome) -> Result<BTreeMap<&'static str, Value>, Run> {
     }
 }
 
-pub(crate) fn dumps(value: &PyValue) -> Res<PyStr> {
-    value.dumps_pretty().map_err(|error| {
-        let text = error.to_string();
-        let prefix = format!("{}: ", error.python_type());
-        Failure::new(
-            error.python_type(),
-            text.strip_prefix(&prefix).unwrap_or(&text),
-        )
+fn dumps(value: &Record) -> Res<PyStr> {
+    render(value, false, Layout::Pretty(2)).map_err(|mut error| {
+        let message = error.message.to_utf8().expect("JSON encoder diagnostics are UTF-8");
+        let prefix = format!("{}: ", error.class);
+        error.message = PyStr::new(message.strip_prefix(&prefix).unwrap_or(&message));
+        error
     })
 }
 
@@ -137,21 +136,21 @@ pub(crate) fn println_text(mut text: PyStr) -> PyStr {
     text
 }
 
-fn as_value(value: &Value) -> PyValue {
+fn as_value(value: &Value) -> Record {
     match value {
-        Value::Text(text) => PyValue::Str(text.clone()),
-        Value::Texts(list) => PyValue::List(list.iter().cloned().map(PyValue::Str).collect()),
-        Value::Int(number) => PyValue::Int(number.clone()),
-        Value::Float(number) => PyValue::Float(*number),
-        Value::Flag => PyValue::Bool(true),
+        Value::Text(text) => Record::String(crate::operation_record::text(text)),
+        Value::Texts(list) => Record::Array(list.iter().map(|item| Record::String(text(item))).collect()),
+        Value::Int(number) => integer(number),
+        Value::Float(number) => Record::Float(*number),
+        Value::Flag => Record::Bool(true),
     }
 }
 
-fn arg(values: &BTreeMap<&'static str, Value>, dest: &str) -> PyValue {
-    values.get(dest).map_or(PyValue::None, as_value)
+fn arg(values: &BTreeMap<&'static str, Value>, dest: &str) -> Record {
+    values.get(dest).map_or(Record::Null, as_value)
 }
 
-fn arg_or(values: &BTreeMap<&'static str, Value>, dest: &str, default: PyValue) -> PyValue {
+fn arg_or(values: &BTreeMap<&'static str, Value>, dest: &str, default: Record) -> Record {
     values.get(dest).map_or(default, as_value)
 }
 
@@ -215,33 +214,33 @@ fn quant_table_main(args: &[PyStr], columns: Option<&str>) -> Res<Run> {
         Err(run) => return Ok(run),
     };
     let (quant, dtype) = (arg(&values, "quant"), arg(&values, "dtype"));
-    let serve_bpw = arg_or(&values, "serve_bpw", PyValue::Float(2.0));
-    let mut out = PyDict::new();
-    if !matches!(dtype, PyValue::None) {
+    let serve_bpw = arg_or(&values, "serve_bpw", Record::Float(2.0));
+    let mut out = Members::new();
+    if !matches!(dtype, Record::Null) {
         let (bpw, warning) = dtype_bpw_parts(&dtype)?;
         out.set("dtype", dtype.clone());
-        out.set("dtype_bpw", PyValue::Float(bpw));
+        out.set("dtype_bpw", Record::Float(bpw));
         out.set(
             "dtype_warning",
-            warning.map_or(PyValue::None, |warning| PyValue::str(&warning)),
+            warning.map_or(Record::Null, |warning| string(&warning)),
         );
     }
-    if !matches!(quant, PyValue::None) || matches!(dtype, PyValue::None) {
+    if !matches!(quant, Record::Null) || matches!(dtype, Record::Null) {
         out.set("quant", quant.clone());
         out.set("serve_bpw", serve_bpw.clone());
         out.set("vllm_quant_bpw", vllm_quant_bpw(&quant, &serve_bpw)?);
     }
-    let out = PyValue::Dict(out);
+    let out = Record::Object(out);
     if matches!(values.get("json"), Some(Value::Flag)) {
         return Ok(Run::done(println_text(dumps(&out)?)));
     }
     let mut lines = Vec::new();
-    if let PyValue::Dict(map) = &out {
+    if let Record::Object(map) = &out {
         for (key, value) in map.iter() {
             let mut line = PyStr::default();
-            line.push_py(key);
+            line.push_py(&crate::model_files::wire_text(key));
             line.push_str(": ");
-            line.push_py(&value.display_text());
+            line.push_py(&display(value));
             lines.push(line);
         }
     }
@@ -372,9 +371,7 @@ fn estimate_main(args: &[PyStr], columns: Option<&str>) -> Res<Run> {
         candidate,
         EstimateBudget::Configured(&estimate_limits(&values)),
     )?;
-    Ok(Run::done(println_text(dumps(&PyValue::Dict(
-        result.to_record(),
-    ))?)))
+    Ok(Run::done(println_text(dumps(&Record::Object(result.to_record()))?)))
 }
 
 /// `python estimate_vram.py ...`.
@@ -476,9 +473,7 @@ fn rank_main(args: &[PyStr], columns: Option<&str>) -> Res<Run> {
         rank_candidates(model, inputs, budget)?
     };
     if matches!(values.get("json"), Some(Value::Flag)) {
-        return Ok(Run::done(println_text(dumps(&PyValue::Dict(
-            result.to_record(),
-        ))?)));
+        return Ok(Run::done(println_text(dumps(&Record::Object(result.to_record()))?)));
     }
     Ok(Run::done(println_text(render_ranking(
         &result, model, &limits,

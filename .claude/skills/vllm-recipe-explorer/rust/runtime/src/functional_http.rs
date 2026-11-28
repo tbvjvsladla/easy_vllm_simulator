@@ -14,8 +14,9 @@
 //! non-ASCII host names, a timeout of zero or one that is not a number.
 
 use crate::escalation::Raised;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Record;
+use num_bigint::BigInt;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
@@ -234,13 +235,14 @@ pub enum Timeout {
 
 /// The timeout argument as the socket layer takes it: `None` or a real number above zero are supported; a negative number or `NaN`
 /// have the interpreter's own messages; zero and other types are outside the profile.
-pub fn timeout_of(value: &PyValue) -> Result<Timeout, Raised> {
-    match value.peel() {
-        PyValue::None => Ok(Timeout::None),
-        PyValue::Bool(flag) => Ok(Timeout::Seconds(f64::from(u8::from(*flag)))).and_then(positive),
-        PyValue::Int(number) => {
+pub fn timeout_of(value: &Record) -> Result<Timeout, Raised> {
+    match value {
+        Record::Null => Ok(Timeout::None),
+        Record::Bool(flag) => Ok(Timeout::Seconds(f64::from(u8::from(*flag)))).and_then(positive),
+        Record::Integer(digits) => {
+            let number = digits.parse().expect("validated integer");
             let seconds =
-                agent_runtime_support::pynumber::float_from_int(number).map_err(|_| {
+                agent_runtime_support::decimal::float_from_int(&number).map_err(|_| {
                     plain(
                         "OverflowError",
                         "timestamp too large to convert to C _PyTime_t",
@@ -248,7 +250,7 @@ pub fn timeout_of(value: &PyValue) -> Result<Timeout, Raised> {
                 })?;
             positive(Timeout::Seconds(seconds))
         }
-        PyValue::Float(number) => {
+        Record::Float(number) => {
             if number.is_nan() {
                 return Err(plain("ValueError", "Invalid value NaN (not a number)"));
             }
@@ -296,20 +298,20 @@ fn escaped_character(point: u32) -> String {
 }
 
 /// `HTTPConnection._get_hostport`: the host and the port of the authority (`InvalidURL` for a port that is not a number).
-fn host_port(authority: &PyStr) -> Result<(PyStr, PyValue), Raised> {
+fn host_port(authority: &PyStr) -> Result<(PyStr, BigInt), Raised> {
     let all = authority.code_points().to_vec();
     let colon = all.iter().rposition(|&p| p == u32::from(':'));
     let bracket = all.iter().rposition(|&p| p == u32::from(']'));
-    let (mut host, mut port) = (all.clone(), PyValue::int(80));
+    let (mut host, mut port) = (all.clone(), BigInt::from(80));
     if let Some(i) = colon {
         if bracket.is_none_or(|j| i > j) {
             let digits = PyStr::from_code_points(all[i + 1..].to_vec());
             if digits.is_empty() {
                 host = all[..i].to_vec();
             } else {
-                match crate::pyexpr::int_of(&PyValue::Str(digits.clone())) {
+                match agent_runtime_support::decimal::int_from_points(digits.code_points()) {
                     Ok(number) => {
-                        port = PyValue::Int(number);
+                        port = number;
                         host = all[..i].to_vec();
                     }
                     Err(_) => {
@@ -780,7 +782,7 @@ fn begin(mut source: Source) -> Result<Reply, Raised> {
 
 /// `urllib.request.urlopen(req, timeout=...)` for a `POST` of `data`: the answer of a 2xx, `OpenError::Status` for any other
 /// status, or what `urllib` raised.
-pub fn open(request: &UrlRequest, data: &[u8], timeout: &PyValue) -> Result<Reply, OpenError> {
+pub fn open(request: &UrlRequest, data: &[u8], timeout: &Record) -> Result<Reply, OpenError> {
     let scheme = request.scheme.to_utf8().unwrap_or_default();
     match scheme.as_str() {
         "http" => {}
@@ -844,12 +846,7 @@ pub fn open(request: &UrlRequest, data: &[u8], timeout: &PyValue) -> Result<Repl
     let timeout = timeout_of(timeout).map_err(OpenError::Other)?;
 
     // connect (`socket.create_connection`): every address in turn, the last error is the error
-    let port_number = match &port {
-        PyValue::Int(number) => i64::try_from(number.clone())
-            .ok()
-            .filter(|p| (0..=65535).contains(p)),
-        _ => None,
-    };
+    let port_number = u16::try_from(&port).ok();
     let Some(port_number) = port_number else {
         return Err(OpenError::Other(plain(
             "OverflowError",

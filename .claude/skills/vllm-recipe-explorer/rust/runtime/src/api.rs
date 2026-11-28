@@ -9,64 +9,38 @@
 
 use crate::model_files::wire_text;
 use crate::operations::resolve;
+use crate::operation_record::{integer, string, text, ObjectFields};
 use crate::{estimate_vram, quant_table};
-use agent_runtime_support::failure::Failure;
+use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::call::{BindError, ErrorKind};
-use agent_runtime_support::json::wire::{self, Array, Document, Fields, Kind, Number};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::json::wire::{self, Array, Document, Fields, Kind, Number, Record};
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
-/// The constants object (`quant_table` constants plus the two of `estimate_vram`).
-pub fn constants() -> PyValue {
+/// The constants object of the numeric operation service.
+pub fn constants() -> Record {
     let mut all = quant_table::constants();
-    all.set("GIB", PyValue::int(estimate_vram::GIB));
-    all.set(
-        "KV_BLOCK_ALIGN_BUFFER",
-        PyValue::Float(estimate_vram::KV_BLOCK_ALIGN_BUFFER),
-    );
-    PyValue::Dict(all)
+    all.set("GIB", integer(estimate_vram::GIB));
+    all.set("KV_BLOCK_ALIGN_BUFFER", Record::Float(estimate_vram::KV_BLOCK_ALIGN_BUFFER));
+    Record::Object(all)
 }
 
-/// Tuples become `{"__tuple__": [...]}`, recursively.
-fn encode(value: &PyValue) -> PyValue {
-    match value {
-        PyValue::Tuple(items) => {
-            let mut tagged = PyDict::new();
-            tagged.set(
-                "__tuple__",
-                PyValue::List(items.iter().map(encode).collect()),
-            );
-            PyValue::Dict(tagged)
-        }
-        PyValue::List(items) => PyValue::List(items.iter().map(encode).collect()),
-        PyValue::Dict(map) => {
-            let mut copy = PyDict::new();
-            for (key, item) in map.iter() {
-                copy.insert(key.clone(), encode(item));
-            }
-            PyValue::Dict(copy)
-        }
-        other => other.clone(),
-    }
-}
-
-fn record(id: PyValue, outcome: Result<PyValue, Failure>) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("id", id);
+fn record(id: Record, outcome: Result<Record, Failure>) -> Record {
+    let mut fields = vec![("id".to_owned().into(), id)];
     match outcome {
         Ok(value) => {
-            row.set("kind", PyValue::str("value"));
-            row.set("value", encode(&value));
+            fields.set("kind", string("value"));
+            fields.set("value", value);
         }
         Err(failure) => {
-            row.set("kind", PyValue::str("exception"));
-            row.set("type", PyValue::str(failure.class));
-            row.set("message", PyValue::Str(failure.message));
+            fields.set("kind", string("exception"));
+            fields.set("type", string(failure.class));
+            fields.set("message", Record::String(text(&failure.message)));
         }
     }
-    row.set("stdout", PyValue::str(""));
-    row.set("stderr", PyValue::str(""));
-    PyValue::Dict(row)
+    fields.set("stdout", string(""));
+    fields.set("stderr", string(""));
+    Record::Object(fields)
 }
 
 fn request_error(message: &str) -> Failure {
@@ -75,7 +49,7 @@ fn request_error(message: &str) -> Failure {
 
 /// Request fields shared by the numeric and model operation owners.
 pub(crate) struct WireRequest<'a> {
-    pub id: PyValue,
+    pub id: wire::Value<'a>,
     pub operation: &'a str,
     pub args: Array<'a>,
     pub kwargs: Fields<'a>,
@@ -134,12 +108,12 @@ impl<'a> WireRequest<'a> {
     pub fn parse(
         document: &'a Document<'a>,
         extra_members: Option<&[&str]>,
-    ) -> Result<Self, (PyValue, String)> {
+    ) -> Result<Self, (Option<wire::Value<'a>>, String)> {
         let Kind::Object(members) = document.root().kind() else {
-            return Err((PyValue::None, "the request is not an object".into()));
+            return Err((None, "the request is not an object".into()));
         };
-        let Some(id) = members.get("id").map(wire_value) else {
-            return Err((PyValue::None, "the request has no id".into()));
+        let Some(id) = members.get("id") else {
+            return Err((None, "the request has no id".into()));
         };
         if let Some(extra_members) = extra_members {
             for (key, _) in members.iter() {
@@ -147,45 +121,45 @@ impl<'a> WireRequest<'a> {
                     .any(|name| key.as_str() == Some(*name));
                 if !known {
                     let name = agent_runtime_support::repr_text::exact::repr_code_points(key.code_points(), 0);
-                    return Err((id, format!("the request has a member this service does not take: {name}")));
+                    return Err((Some(id), format!("the request has a member this service does not take: {name}")));
                 }
             }
         }
         let operation = match members.get("operation").map(|value| value.kind()) {
             Some(Kind::String(operation)) => operation.as_str().unwrap_or_default(),
-            _ => return Err((id, "operation must be a string 'module.function'".into())),
+            _ => return Err((Some(id), "operation must be a string 'module.function'".into())),
         };
         let args = match members.get("args").map(|value| value.kind()) {
             None => Array::default(),
             Some(Kind::Array(items)) => items,
-            Some(_) => return Err((id, "args must be an array".into())),
+            Some(_) => return Err((Some(id), "args must be an array".into())),
         };
         let kwargs = match members.get("kwargs").map(|value| value.kind()) {
             None => Fields::default(),
             Some(Kind::Object(map)) => map,
-            Some(_) => return Err((id, "kwargs must be an object".into())),
+            Some(_) => return Err((Some(id), "kwargs must be an object".into())),
         };
         Ok(Self { id, operation, args, kwargs, members })
     }
 }
 
 /// Answers one request line.
-pub fn answer(line: &PyStr) -> PyValue {
+pub fn answer(line: &PyStr) -> Record {
     let bytes = match request_bytes(line) {
         Ok(bytes) => bytes,
-        Err(error) => return record(PyValue::None, Err(request_error(&error))),
+        Err(error) => return record(Record::Null, Err(request_error(&error))),
     };
     let document = match read_request(&bytes) {
         Ok(document) => document,
-        Err(error) => return record(PyValue::None, Err(request_error(&error))),
+        Err(error) => return record(Record::Null, Err(request_error(&error))),
     };
     let request = match WireRequest::parse(&document, None) {
         Ok(request) => request,
-        Err((id, message)) => return record(id, Err(request_error(&message))),
+        Err((id, message)) => return record(id.map_or(Record::Null, Record::decode), Err(request_error(&message))),
     };
     let outcome = resolve(request.operation)
         .and_then(|function| function.call_wire(request.args, request.kwargs));
-    record(request.id, outcome)
+    record(Record::decode(request.id), outcome)
 }
 
 /// One output line of a record.

@@ -7,22 +7,26 @@ use crate::estimate_vram::{
     OFFLINE_QUANT_WARNING,
 };
 use crate::model_files::ModelValue;
-use crate::pyexpr::{big, float_of, get, get_or, int_of, is_none, items_of, mul, object, Res};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pysort::sorted_by_key;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::operation_record::{
+    display, float_of, get, integer, is_null, items, multiply, optional_field, string, truthy, Members,
+};
+use crate::pyexpr::{big, exception, Res};
+use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::decimal::int_from_float;
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::sort_schedule::sort_with;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::repr_text::format_fixed_decimal;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 
 /// The deterministic grid. The numeric API accepts an unused TP argument.
-pub fn auto_candidates(parsed: &PyValue, _tp: &PyValue) -> Res<PyValue> {
-    let model = EstimateModel::Report(ModelValue::Legacy(parsed));
-    Ok(PyValue::List(
+pub fn auto_candidates(parsed: &Record, _tp: &Record) -> Res<Record> {
+    let model = EstimateModel::Report(ModelValue::Wire(parsed));
+    Ok(Record::Array(
         auto_candidates_for(model)?
             .into_iter()
-            .map(|candidate| PyValue::Dict(candidate.into_record()))
+            .map(|candidate| Record::Object(candidate.into_record()))
             .collect(),
     ))
 }
@@ -31,7 +35,7 @@ pub(crate) fn auto_candidates_for(model: EstimateModel<'_>) -> Res<Vec<Candidate
     let quantizations = if model.prequantized()? {
         vec![model.native_quant()?]
     } else {
-        vec![PyValue::str("none"), PyValue::str("fp8")]
+        vec![string("none"), string("fp8")]
     };
     let lengths = if let Some(cap) = model.context_cap()? {
         let cap = cap.min(big(131072));
@@ -54,7 +58,7 @@ pub(crate) fn auto_candidates_for(model: EstimateModel<'_>) -> Res<Vec<Candidate
             for gmu in [0.85, 0.90, 0.95] {
                 let number = candidates.len() + 1;
                 candidates.push(Candidate {
-                    id: PyValue::str(&format!("r{number}")),
+                    id: string(&format!("r{number}")),
                     quantization: quantization.clone(),
                     max_model_len: length.clone(),
                     gmu,
@@ -67,15 +71,15 @@ pub(crate) fn auto_candidates_for(model: EstimateModel<'_>) -> Res<Vec<Candidate
 
 /// Estimate candidates, preserving their order for equal ranking keys.
 pub fn rank(
-    parsed: &PyValue,
-    candidates: &PyValue,
-    tp: &PyValue,
-    budget_gib: &PyValue,
-    margin: &PyValue,
-    kv_dtype_bytes: &PyValue,
-) -> Res<PyValue> {
-    let candidates = items_of(candidates)?;
-    let model = EstimateModel::Report(ModelValue::Legacy(parsed));
+    parsed: &Record,
+    candidates: &Record,
+    tp: &Record,
+    budget_gib: &Record,
+    margin: &Record,
+    kv_dtype_bytes: &Record,
+) -> Res<Record> {
+    let candidates = items(candidates)?;
+    let model = EstimateModel::Report(ModelValue::Wire(parsed));
     let budget = EstimateBudget::NumericApi {
         tp,
         budget_gib,
@@ -84,8 +88,8 @@ pub fn rank(
     };
     let inputs = candidates
         .iter()
-        .map(|item| Candidate::from_input(ModelValue::Legacy(item)));
-    Ok(PyValue::Dict(
+        .map(|item| Candidate::from_input(ModelValue::Wire(item)));
+    Ok(Record::Object(
         rank_candidates(model, inputs, budget)?.to_record(),
     ))
 }
@@ -97,24 +101,24 @@ pub(crate) struct Ranking {
 }
 
 impl Ranking {
-    pub(crate) fn to_record(&self) -> PyDict {
+    pub(crate) fn to_record(&self) -> Members {
         let members = |indices: &[usize]| {
-            PyValue::List(
+            Record::Array(
                 indices
                     .iter()
-                    .map(|&index| PyValue::Dict(self.all[index].to_record()))
+                    .map(|&index| Record::Object(self.all[index].to_record()))
                     .collect(),
             )
         };
-        object(vec![
+        fields([
             ("ranked", members(&self.passing)),
             ("failed", members(&self.failed)),
             (
                 "all",
-                PyValue::List(
+                Record::Array(
                     self.all
                         .iter()
-                        .map(|estimate| PyValue::Dict(estimate.to_record()))
+                        .map(|estimate| Record::Object(estimate.to_record()))
                         .collect(),
                 ),
             ),
@@ -144,16 +148,16 @@ pub(crate) fn rank_candidates(
         // Nonfinite inputs can produce a passing NaN headroom. Preserve
         // Python's comparison schedule for those heterogeneous numeric inputs.
         passing.reverse();
-        let keys = passing
-            .iter()
-            .map(|(headroom, index)| {
-                PyValue::Tuple(vec![
-                    PyValue::Float(*headroom),
-                    PyValue::Int(all[*index].candidate.max_model_len.clone()),
-                ])
+        let order = sort_with(passing.len(), &|left, right| {
+            let (a, i) = passing[left];
+            let (b, j) = passing[right];
+            Ok(if a == b {
+                all[i].candidate.max_model_len < all[j].candidate.max_model_len
+            } else {
+                a < b
             })
-            .collect::<Vec<_>>();
-        passing = sorted_by_key(passing, &keys)?;
+        })?;
+        passing = order.into_iter().map(|index| passing[index]).collect();
         passing.reverse();
     } else {
         passing.sort_by(|a, b| {
@@ -176,21 +180,21 @@ pub(crate) fn rank_candidates(
 
 /// `_fmt_num(value, ndigits=2)`: `-` for `None`, the fixed-point number for anything `float()` accepts, otherwise the
 /// value's own text. The formatting is inside the original's `try`, so a bad `ndigits` also gives the value's text.
-pub fn fmt_num(value: &PyValue, ndigits: &PyValue) -> Res<PyStr> {
-    if is_none(value) {
+pub fn fmt_num(value: &Record, ndigits: &Record) -> Res<PyStr> {
+    if is_null(value) {
         return Ok(PyStr::new("-"));
     }
     let number = match float_of(value) {
         Ok(number) => number,
         Err(failure) if failure.class == "TypeError" || failure.class == "ValueError" => {
-            return Ok(value.display_text());
+            return Ok(display(value));
         }
         Err(failure) => return Err(failure),
     };
-    let places = match ndigits.peel() {
-        PyValue::Int(count) => count.clone(),
-        PyValue::Bool(flag) => BigInt::from(u8::from(*flag)),
-        _ => return Ok(value.display_text()),
+    let places = match ndigits {
+        Record::Integer(count) => count.parse().expect("validated integer"),
+        Record::Bool(flag) => BigInt::from(u8::from(*flag)),
+        _ => return Ok(display(value)),
     };
     // The precision is a C int: outside its signed range is an `OverflowError` for either sign; a negative one in range
     // formats with no decimals.
@@ -206,8 +210,8 @@ pub fn fmt_num(value: &PyValue, ndigits: &PyValue) -> Res<PyStr> {
     Ok(PyStr::new(&format_fixed_decimal(number, places)))
 }
 
-fn fmt2(value: &PyValue) -> Res<PyStr> {
-    fmt_num(value, &PyValue::int(2))
+fn fmt2(value: &Record) -> Res<PyStr> {
+    fmt_num(value, &integer(2))
 }
 
 fn fixed2(number: f64) -> PyStr {
@@ -232,11 +236,11 @@ fn with_thousands(number: &BigInt) -> String {
 }
 
 /// `"%d" % value`. (Visible to the crate: the RAM gate formats its raw values with the same conversion.)
-pub(crate) fn percent_d(value: &PyValue) -> Res<String> {
-    match value.peel() {
-        PyValue::Int(number) => Ok(number.to_string()),
-        PyValue::Bool(flag) => Ok(u8::from(*flag).to_string()),
-        PyValue::Float(number) => int_of(&PyValue::Float(*number)).map(|n| n.to_string()),
+pub(crate) fn percent_d(value: &Record) -> Res<String> {
+    match value {
+        Record::Integer(number) => Ok(number.to_string()),
+        Record::Bool(flag) => Ok(u8::from(*flag).to_string()),
+        Record::Float(number) => int_from_float(*number).map(|n| n.to_string()).map_err(exception),
         other => Err(Failure::new(
             "TypeError",
             &format!(
@@ -247,13 +251,16 @@ pub(crate) fn percent_d(value: &PyValue) -> Res<String> {
     }
 }
 
+fn fields<const N: usize>(entries: [(&str, Record); N]) -> Members {
+    entries.into_iter().map(|(key, value)| (key.to_owned().into(), value)).collect()
+}
+
 /// `len(value)`.
-fn length_of(value: &PyValue) -> Res<usize> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items.len()),
-        PyValue::Dict(map) => Ok(map.len()),
-        PyValue::Str(text) => Ok(text.len()),
-        PyValue::Bytes(bytes) => Ok(bytes.len()),
+fn length_of(value: &Record) -> Res<usize> {
+    match value {
+        Record::Array(items) => Ok(items.len()),
+        Record::Object(map) => Ok(map.len()),
+        Record::String(text) => Ok(text.code_points().count()),
         other => Err(Failure::new(
             "TypeError",
             &format!("object of type '{}' has no len()", other.type_name()),
@@ -262,13 +269,13 @@ fn length_of(value: &PyValue) -> Res<usize> {
 }
 
 /// `value[0]` of a truthy sequence (a list, a string or an object).
-fn first_item(value: &PyValue) -> Res<PyValue> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items[0].clone()),
-        PyValue::Str(text) => Ok(PyValue::Str(PyStr::from_code_points(vec![
-            text.code_points()[0],
+fn first_item(value: &Record) -> Res<Record> {
+    match value {
+        Record::Array(items) => Ok(items[0].clone()),
+        Record::String(text) => Ok(Record::String(Text::from_code_points(vec![
+            text.code_points().next().expect("nonempty string"),
         ]))),
-        PyValue::Dict(_) => Err(Failure::new("KeyError", "0")),
+        Record::Object(_) => Err(Failure::new("KeyError", "0")),
         other => Err(Failure::new(
             "TypeError",
             &format!("'{}' object is not subscriptable", other.type_name()),
@@ -299,30 +306,26 @@ fn row(cells: [PyStr; 7]) -> PyStr {
     line
 }
 
-fn text_of(value: PyValue) -> PyStr {
-    value.display_text()
-}
-
 /// One table row of a result (`_row` of the original).
-fn result_row(result: &PyValue) -> Res<PyStr> {
-    let mut verdict = PyStr::new(if get(result, "gate_pass")?.is_truthy() {
+fn result_row(result: &Record) -> Res<PyStr> {
+    let mut verdict = PyStr::new(if truthy(get(result, "gate_pass")?) {
         "PASS"
     } else {
         "FAIL"
     });
     let error = get(result, "error")?;
-    if get(result, "warning")?.is_truthy() {
+    if truthy(get(result, "warning")?) {
         verdict.push_str("(!)");
     }
-    let mut estimated = fmt2(&get(result, "estimated_total_gib")?)?;
-    let headroom = fmt2(&get(result, "headroom_gib")?)?;
-    if error.is_truthy() && estimated.equals("-") {
+    let mut estimated = fmt2(get(result, "estimated_total_gib")?)?;
+    let headroom = fmt2(get(result, "headroom_gib")?)?;
+    if truthy(error) && estimated.equals("-") {
         estimated = PyStr::new("ERR");
     }
-    let id = text_of(get_or(result, "id", PyValue::str("-"))?);
-    let quantization = text_of(get_or(result, "quantization", PyValue::str("-"))?);
-    let max_len = text_of(get_or(result, "max_model_len", PyValue::str("-"))?);
-    let gmu = fmt2(&get(result, "gpu_memory_utilization")?)?;
+    let id = display(optional_field(result, "id", string("-"))?.as_ref());
+    let quantization = display(optional_field(result, "quantization", string("-"))?.as_ref());
+    let max_len = display(optional_field(result, "max_model_len", string("-"))?.as_ref());
+    let gmu = fmt2(get(result, "gpu_memory_utilization")?)?;
     Ok(row([
         id,
         quantization,
@@ -351,22 +354,22 @@ fn line(parts: &[&PyStr], literal: &[&str]) -> PyStr {
 
 /// `render_report(result, parsed, budget_gib, margin, tp)`: the header and the ranking table as text.
 pub fn render_report(
-    result: &PyValue,
-    parsed: &PyValue,
-    budget_gib: &PyValue,
-    margin: &PyValue,
-    tp: &PyValue,
+    result: &Record,
+    parsed: &Record,
+    budget_gib: &Record,
+    margin: &Record,
+    tp: &Record,
 ) -> Res<PyStr> {
-    let model = EstimateModel::Report(ModelValue::Legacy(parsed));
+    let model = EstimateModel::Report(ModelValue::Wire(parsed));
     let mut lines = report_header(model, || {
         Ok(ReportNumbers {
             budget: fmt2(budget_gib)?,
             margin: fmt2(margin)?,
-            ceiling: fmt2(&mul(budget_gib, margin)?)?,
+            ceiling: fmt2(&multiply(budget_gib, margin)?)?,
             tp: percent_d(tp)?,
         })
     })?;
-    render_legacy_rows(result, &mut lines)?;
+    render_wire_rows(result, &mut lines)?;
     Ok(finish_report(lines))
 }
 
@@ -421,12 +424,12 @@ fn report_header(
             }
             None
         }
-        EstimateModel::Report(report) => Some(report.get("warnings")?.to_legacy()),
+        EstimateModel::Report(report) => Some(report.get("warnings")?.to_record()),
     };
-    if let Some(warnings) = warnings.filter(PyValue::is_truthy) {
+    if let Some(warnings) = warnings.filter(truthy) {
         lines.push(PyStr::new("warnings:"));
-        for warning in items_of(&warnings)? {
-            lines.push(line(&[&warning.display_text()], &["  - "]));
+        for warning in items(&warnings)?.iter() {
+            lines.push(line(&[&display(warning)], &["  - "]));
         }
     }
     lines.push(rule("-", 72));
@@ -446,24 +449,26 @@ fn report_header(
     Ok(lines)
 }
 
-fn render_legacy_rows(result: &PyValue, lines: &mut Vec<PyStr>) -> Res<()> {
-    let ranked = get_or(result, "ranked", PyValue::List(Vec::new()))?;
-    let failed = get_or(result, "failed", PyValue::List(Vec::new()))?;
-    for item in items_of(&ranked)? {
+fn render_wire_rows(result: &Record, lines: &mut Vec<PyStr>) -> Res<()> {
+    let ranked = optional_field(result, "ranked", Record::Array(Vec::new()))?;
+    let failed = optional_field(result, "failed", Record::Array(Vec::new()))?;
+    for item in items(&ranked)?.iter() {
         lines.push(result_row(&item)?);
     }
-    if failed.is_truthy() {
-        if ranked.is_truthy() {
+    if truthy(&failed) {
+        if truthy(&ranked) {
             lines.push(result_separator());
         }
-        for item in items_of(&failed)? {
+        for item in items(&failed)?.iter() {
             lines.push(result_row(&item)?);
         }
     }
 
     let mut warned = Vec::new();
-    for item in items_of(&get_or(result, "all", PyValue::List(Vec::new()))?)? {
-        if get(&item, "warning")?.is_truthy() {
+    let all = optional_field(result, "all", Record::Array(Vec::new()))?;
+    let all_items = items(&all)?;
+    for item in all_items.iter() {
+        if truthy(get(item, "warning")?) {
             warned.push(item);
         }
     }
@@ -471,9 +476,9 @@ fn render_legacy_rows(result: &PyValue, lines: &mut Vec<PyStr>) -> Res<()> {
         lines.push(rule("-", 72));
         lines.push(PyStr::new("recipe warnings (결정론 계층):"));
         for item in &warned {
-            let id = get_or(item, "id", PyValue::str("-"))?.display_text();
-            let quantization = get_or(item, "quantization", PyValue::str("-"))?.display_text();
-            let warning = get(item, "warning")?.display_text();
+            let id = display(optional_field(item, "id", string("-"))?.as_ref());
+            let quantization = display(optional_field(item, "quantization", string("-"))?.as_ref());
+            let warning = display(get(item, "warning")?);
             lines.push(line(
                 &[&id, &quantization, &warning],
                 &["  ! ", " quant=", ": "],
@@ -481,7 +486,7 @@ fn render_legacy_rows(result: &PyValue, lines: &mut Vec<PyStr>) -> Res<()> {
         }
         let mut offline = false;
         for item in &warned {
-            if matches!(get(item, "warning")?.peel(), PyValue::Str(own) if own.equals(OFFLINE_QUANT_WARNING))
+            if matches!(get(item, "warning")?, Record::String(own) if own.as_str() == Some(OFFLINE_QUANT_WARNING))
             {
                 offline = true;
                 break;
@@ -494,17 +499,17 @@ fn render_legacy_rows(result: &PyValue, lines: &mut Vec<PyStr>) -> Res<()> {
 
     lines.push(rule("-", 72));
     let passed_count = length_of(&ranked)?;
-    let total_count = length_of(&get_or(result, "all", PyValue::List(Vec::new()))?)?;
+    let total_count = length_of(&all)?;
     lines.push(PyStr::new(&format!(
         "PASS: {passed_count} / {total_count} candidates"
     )));
-    if ranked.is_truthy() {
+    if truthy(&ranked) {
         let top = first_item(&ranked)?;
-        let id = get(&top, "id")?.display_text();
-        let quantization = get(&top, "quantization")?.display_text();
-        let max_len = get(&top, "max_model_len")?.display_text();
-        let gmu = fmt2(&get(&top, "gpu_memory_utilization")?)?;
-        let headroom = fmt2(&get(&top, "headroom_gib")?)?;
+        let id = display(get(&top, "id")?);
+        let quantization = display(get(&top, "quantization")?);
+        let max_len = display(get(&top, "max_model_len")?);
+        let gmu = fmt2(get(&top, "gpu_memory_utilization")?)?;
+        let headroom = fmt2(get(&top, "headroom_gib")?)?;
         lines.push(top_recipe(&id, &quantization, &max_len, &gmu, &headroom));
     } else {
         lines.push(no_top_recipe());
@@ -585,8 +590,8 @@ pub(crate) fn render_ranking(
                 verdict.push_str("(!)");
             }
             lines.push(row([
-                candidate.id.display_text(),
-                candidate.quantization.display_text(),
+                display(&candidate.id),
+                display(&candidate.quantization),
                 PyStr::new(&candidate.max_model_len.to_string()),
                 fixed2(candidate.gmu),
                 total,
@@ -606,8 +611,8 @@ pub(crate) fn render_ranking(
         for estimate in warned {
             lines.push(line(
                 &[
-                    &estimate.candidate.id.display_text(),
-                    &estimate.candidate.quantization.display_text(),
+                    &display(&estimate.candidate.id),
+                    &display(&estimate.candidate.quantization),
                     &PyStr::new(OFFLINE_QUANT_WARNING),
                 ],
                 &["  ! ", " quant=", ": "],
@@ -630,8 +635,8 @@ pub(crate) fn render_ranking(
             .expect("passing estimate has usage");
         let candidate = &estimate.candidate;
         lines.push(top_recipe(
-            &candidate.id.display_text(),
-            &candidate.quantization.display_text(),
+            &display(&candidate.id),
+            &display(&candidate.quantization),
             &PyStr::new(&candidate.max_model_len.to_string()),
             &fixed2(candidate.gmu),
             &fixed2(usage.headroom_gib),

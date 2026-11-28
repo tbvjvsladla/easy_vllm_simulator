@@ -9,14 +9,14 @@
 //! Time comes from a [`Clock`]: the process's local clock in production (`datetime.now().isoformat()`), or one fixed text a
 //! caller supplies for one call (the functional fixture of the API; nothing global is changed).
 
-use crate::model_dyn::{json_text, json_truthy};
-use crate::model_files::{fspath, os_failure};
+use crate::model_dyn::{json_text, json_truthy, ModelKey};
+use crate::model_files::{model_path, os_failure, ModelValue};
+use crate::operation_record::{self, items, object, string, text, truthy, Layout, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::recipe_set::{makedirs, split_path, write_text};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pydyn::{dict_key, iterate};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{Map, Value};
 use std::os::unix::ffi::OsStrExt;
 
@@ -135,21 +135,21 @@ pub fn local_now_iso() -> String {
 /// `build_record(model_id, quantization, max_model_len, gpu_memory_utilization, vram_budget_gb, estimated_vram_gb,
 /// tensor_parallel_size, safety_margin_threshold, selection_timestamp=None)`.
 pub struct Estimate<'a> {
-    pub model_id: &'a PyValue,
-    pub quantization: &'a PyValue,
-    pub max_model_len: &'a PyValue,
-    pub gpu_memory_utilization: &'a PyValue,
-    pub vram_budget_gb: &'a PyValue,
-    pub estimated_vram_gb: &'a PyValue,
-    pub tensor_parallel_size: &'a PyValue,
-    pub safety_margin_threshold: &'a PyValue,
-    pub selection_timestamp: &'a PyValue,
+    pub model_id: &'a Record,
+    pub quantization: &'a Record,
+    pub max_model_len: &'a Record,
+    pub gpu_memory_utilization: &'a Record,
+    pub vram_budget_gb: &'a Record,
+    pub estimated_vram_gb: &'a Record,
+    pub tensor_parallel_size: &'a Record,
+    pub safety_margin_threshold: &'a Record,
+    pub selection_timestamp: &'a Record,
 }
 
 /// A complete record: the estimated fields filled and the nullable ones reserved.
-pub fn build_record(estimate: &Estimate<'_>, clock: &Clock) -> PyDict {
-    let now = PyValue::Str(clock.now_iso());
-    let mut record = PyDict::new();
+pub fn build_record(estimate: &Estimate<'_>, clock: &Clock) -> Members {
+    let now = Record::String(text(&clock.now_iso()));
+    let mut record = Members::new();
     record.set("timestamp", now.clone());
     record.set("model_id", estimate.model_id.clone());
     record.set("quantization", estimate.quantization.clone());
@@ -170,76 +170,115 @@ pub fn build_record(estimate: &Estimate<'_>, clock: &Clock) -> PyDict {
     );
     record.set(
         "selection_timestamp",
-        if matches!(estimate.selection_timestamp.peel(), PyValue::None) {
+        if matches!(estimate.selection_timestamp, Record::Null) {
             now
         } else {
             estimate.selection_timestamp.clone()
         },
     );
     for key in NULLABLE_FIELDS {
-        record.set(key, PyValue::None);
+        record.set(key, Record::Null);
     }
     record
 }
 
-/// `dict(record)`: a dict is copied; anything else must be an iterable of pairs.
-pub fn dict_of(record: &PyValue) -> Res<PyDict> {
-    if let PyValue::Dict(map) = record.peel() {
-        return Ok(map.clone());
+/// Normalization can accept pairs whose keys are JSON scalars. Keep the key
+/// identity and its original spelling until the reply or append is rendered.
+pub struct Normalized(Vec<(ModelKey, Record)>);
+
+impl Normalized {
+    pub fn wire(&self) -> Record {
+        Record::Object(self.0.iter().map(|(key, value)| (key.json_key(), value.clone())).collect())
     }
-    let mut out = PyDict::new();
-    for (index, item) in iterate(record)?.iter().enumerate() {
-        let Ok(pair) = iterate(item) else {
+
+    pub fn items(&self) -> Record {
+        Record::Array(self.0.iter().map(|(key, value)| {
+            let descriptor = match key.text() {
+                Some(key) => object([("kind", string("str")), ("value", Record::String(text(key)))]),
+                None => object([("kind", string("scalar")), ("repr", string(&key.repr()))]),
+            };
+            Record::Array(vec![descriptor, value.clone()])
+        }).collect())
+    }
+
+    pub fn repr(&self) -> String {
+        let pairs = self.0.iter().map(|(key, value)| {
+            format!("{}: {}", key.repr(), value.repr())
+        }).collect::<Vec<_>>();
+        format!("{{{}}}", pairs.join(", "))
+    }
+
+    pub fn matches(&self, expected: &Record) -> bool {
+        if self.0.iter().any(|(key, _)| key.text().is_none()) {
+            return false;
+        }
+        crate::observe::same_record(&self.wire(), expected)
+    }
+
+    fn get(&self, name: &str) -> Option<&Record> {
+        self.0.iter().find(|(key, _)| key.text().is_some_and(|key| key.equals(name)))
+            .map(|(_, value)| value)
+    }
+
+    fn set(&mut self, key: ModelKey, value: Record) {
+        if let Some((_, held)) = self.0.iter_mut().find(|(held, _)| held.same_key(&key)) {
+            *held = value;
+        } else {
+            self.0.push((key, value));
+        }
+    }
+
+    fn set_text(&mut self, name: &str, value: Record) {
+        let key = ModelKey::from_open_json(ModelValue::Wire(&string(name))).expect("a text key");
+        self.set(key, value);
+    }
+}
+
+fn dict_of(record: &Record) -> Res<Normalized> {
+    let mut out = Normalized(Vec::new());
+    if let Record::Object(fields) = record {
+        for (key, value) in fields {
+            let key = Record::String(key.clone());
+            out.0.push((ModelKey::from_open_json(ModelValue::Wire(&key))?, value.clone()));
+        }
+        return Ok(out);
+    }
+    for (index, item) in items(record)?.iter().enumerate() {
+        let Ok(pair) = items(item) else {
             return Err(Failure::new(
                 "TypeError",
-                &format!(
-                    "cannot convert dictionary update sequence element #{index} to a sequence"
-                ),
+                &format!("cannot convert dictionary update sequence element #{index} to a sequence"),
             ));
         };
         if pair.len() != 2 {
             return Err(Failure::new(
                 "ValueError",
-                &format!(
-                    "dictionary update sequence element #{index} has length {}; 2 is required",
-                    pair.len()
-                ),
+                &format!("dictionary update sequence element #{index} has length {}; 2 is required", pair.len()),
             ));
         }
-        static FRESH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let key = dict_key(
-            &pair[0],
-            FRESH.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        )?;
-        out.insert_key(key, pair[1].clone());
+        let key = ModelKey::from_open_json(ModelValue::Wire(&pair[0]))?;
+        out.set(key, pair[1].clone());
     }
     Ok(out)
 }
 
-/// `_normalize(record)`: a copy with the timestamps filled in when empty and the reserved fields present. The clock is read
-/// once, after the record was copied, whether or not it is needed.
-pub fn normalize(record: &PyValue, clock: &Clock) -> Res<PyDict> {
+/// Fill timestamps and reserve nullable fields after reading the complete input.
+pub fn normalize(record: &Record, clock: &Clock) -> Res<Normalized> {
     Ok(normalize_dict(dict_of(record)?, clock))
 }
 
-fn normalize_dict(mut out: PyDict, clock: &Clock) -> PyDict {
-    let now = PyValue::Str(clock.now_iso());
-    if !out.get("timestamp").is_some_and(PyValue::is_truthy) {
-        out.set("timestamp", now);
+fn normalize_dict(mut out: Normalized, clock: &Clock) -> Normalized {
+    let now = Record::String(text(&clock.now_iso()));
+    if !out.get("timestamp").is_some_and(truthy) {
+        out.set_text("timestamp", now);
     }
-    if !out
-        .get("selection_timestamp")
-        .is_some_and(PyValue::is_truthy)
-    {
-        let timestamp = out
-            .get("timestamp")
-            .cloned()
-            .expect("the timestamp was just set");
-        out.set("selection_timestamp", timestamp);
+    if !out.get("selection_timestamp").is_some_and(truthy) {
+        let timestamp = out.get("timestamp").cloned().expect("timestamp is set");
+        out.set_text("selection_timestamp", timestamp);
     }
     for key in NULLABLE_FIELDS {
-        if !out.contains_key(key) {
-            out.set(key, PyValue::None);
+        if out.get(key).is_none() {
+            out.set_text(key, Record::Null);
         }
     }
     out
@@ -292,8 +331,8 @@ pub fn normpath(path: &PyStr) -> PyStr {
 }
 
 /// `os.path.abspath(path)` for a path of any type (a non-path is the `TypeError` of `os.fspath`).
-pub fn abspath(path: &PyValue) -> Res<PyStr> {
-    absolute_text(fspath(path, false)?)
+pub fn abspath(path: &Record) -> Res<PyStr> {
+    absolute_text(&model_path(ModelValue::Wire(path), false)?)
 }
 
 pub(crate) fn absolute_text(text: &PyStr) -> Res<PyStr> {
@@ -319,35 +358,28 @@ pub fn dirname(path: &PyStr) -> PyStr {
 
 /// `append(record, path)`: normalizes the record, creates the log's directory and appends one JSON line (with a final newline,
 /// UTF-8). The result is the `path` that was given.
-pub fn append(record: &PyValue, path: &PyValue, clock: &Clock) -> Res<PyValue> {
+pub fn append(record: &Record, path: &Record, clock: &Clock) -> Res<Record> {
     let normalized = normalize(record, clock)?;
-    append_line(fspath(path, false)?, || PyValue::Dict(normalized))?;
+    append_line(&model_path(ModelValue::Wire(path), false)?, &normalized.wire())?;
     Ok(path.clone())
 }
 
-pub(crate) fn append_input(record: PyValue, path: &PyStr, clock: &Clock) -> Res<()> {
-    let was_dict = matches!(record.peel(), PyValue::Dict(_));
-    let fields = match record {
-        PyValue::Dict(fields) => fields,
-        other => dict_of(&other)?,
-    };
-    let record = PyValue::Dict(fields);
-    // Dict pairs also accept non-string keys and exact values beyond native
-    // JSON. Keep their original writer when the conversion is lossy.
-    if was_dict || !matches!(clock, Clock::Fixed(text) if text.to_utf8().is_none()) {
-        if let Ok(Value::Object(fields)) = Value::try_from(&record) {
-            return append_record(fields, path, clock);
+pub(crate) fn append_input(record: Record, path: &PyStr, clock: &Clock) -> Res<()> {
+    let was_dict = matches!(record, Record::Object(_));
+    let fields = dict_of(&record)?;
+    if (was_dict || !matches!(clock, Clock::Fixed(text) if text.to_utf8().is_none()))
+        && fields.0.iter().all(|(key, _)| key.text().is_some())
+    {
+        if let Some(Value::Object(record)) = fields.wire().project() {
+            return append_record(record, path, clock);
         }
     }
-    let PyValue::Dict(fields) = record else {
-        unreachable!("dict_of returns a dictionary");
-    };
-    append_exact(fields, path, clock)
+    append_line(path, &normalize_dict(fields, clock).wire())
 }
 
-pub(crate) fn append_exact(fields: PyDict, path: &PyStr, clock: &Clock) -> Res<()> {
-    let normalized = normalize_dict(fields, clock);
-    append_line(path, || PyValue::Dict(normalized))
+pub(crate) fn append_exact(fields: Members, path: &PyStr, clock: &Clock) -> Res<()> {
+    let normalized = normalize(&Record::Object(fields), clock)?;
+    append_line(path, &normalized.wire())
 }
 
 /// Normalize a production record and append it in the established JSONL layout.
@@ -362,19 +394,19 @@ pub fn append_record(mut record: Map<String, Value>, path: &PyStr, clock: &Clock
     for key in NULLABLE_FIELDS {
         record.entry(key).or_insert(Value::Null);
     }
-    append_line(path, || PyValue::from(Value::Object(record)))
+    append_line(path, &Record::from(Value::Object(record)))
 }
 
-fn append_line(path: &PyStr, wire_value: impl FnOnce() -> PyValue) -> Res<()> {
+fn append_line(path: &PyStr, value: &Record) -> Res<()> {
     let log_dir = dirname(&absolute_text(path)?);
     if !log_dir.is_empty() {
         makedirs(&log_dir)?;
     }
-    let mut line = wire_value().dumps_unicode().map_err(|error| {
-        let text = error.to_string();
-        let prefix = format!("{}: ", error.python_type());
+    let mut line = operation_record::render(value, false, Layout::Compact).map_err(|error| {
+        let text = error.message.to_utf8().expect("encoder diagnostics are UTF-8");
+        let prefix = format!("{}: ", error.class);
         Failure::new(
-            error.python_type(),
+            error.class,
             text.strip_prefix(&prefix).unwrap_or(&text),
         )
     })?;

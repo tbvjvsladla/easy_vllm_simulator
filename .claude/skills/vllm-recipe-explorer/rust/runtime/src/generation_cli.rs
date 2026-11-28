@@ -12,11 +12,12 @@ use crate::cliparse::{parse as parse_arguments, Kind, Opt, Outcome, Spec, Value}
 use crate::feedback::{self, Clock, ESTIMATED_FIELDS};
 use crate::model_cli::{uncaught, Streams};
 use crate::model_dyn::{json_float, json_int, Message};
-use crate::model_files::{loads_str, read_model_json, read_text};
+use crate::model_files::{read_model_json, read_text};
 use crate::pyexpr::Res;
 use crate::recipe_set::{self, is_os_failure, Environment, Image, ServingModel};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Record;
+use crate::operation_record::{self, integer, text as record_text, Members, ObjectFields};
 use agent_runtime_support::serde_json::{Map, Value as JsonValue};
 use std::collections::BTreeMap;
 
@@ -369,7 +370,7 @@ pub fn feedback_main(
     let path = text_value(&values, "path").unwrap_or_else(|| default_log_path(skill_root));
     let appended = match text_value(&values, "record") {
         Some(given) => {
-            loads_str(&given).and_then(|record| feedback::append_input(record, &path, clock))
+            operation_record::parse(&given).and_then(|record| feedback::append_input(record, &path, clock))
         }
         None => append_feedback_arguments(&values, &path, clock),
     };
@@ -412,12 +413,12 @@ fn append_feedback_arguments(
         return feedback::append_record(record, path, clock);
     }
 
-    let mut record = PyDict::new();
+    let mut record = Members::new();
     for (key, value) in fields {
         let value = match value {
-            Value::Text(text) => PyValue::Str(text.clone()),
-            Value::Int(number) => PyValue::Int(number.clone()),
-            Value::Float(number) => PyValue::Float(*number),
+            Value::Text(text) => Record::String(record_text(text)),
+            Value::Int(number) => integer(number),
+            Value::Float(number) => Record::Float(*number),
             Value::Flag | Value::Texts(_) => unreachable!("estimated fields take scalar values"),
         };
         record.set(key, value);

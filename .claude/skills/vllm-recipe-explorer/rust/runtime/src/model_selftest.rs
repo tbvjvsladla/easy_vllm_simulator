@@ -10,11 +10,10 @@ use crate::model_cli::{crosscheck_main, parse_main, Dependencies, Streams};
 use crate::model_config::{self, resolve_kv_layers, SAFETENSORS_MAX_HEADER};
 use crate::model_files::PrivateDirectory;
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pysort::py_eq;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use crate::operation_record::{self, equal, integer, string, Members, ObjectFields};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::text::CodePointString as PyStr;
 use num_bigint::BigInt;
 use std::path::{Path, PathBuf};
 
@@ -24,8 +23,8 @@ struct Checks {
 }
 
 impl Checks {
-    fn check(&mut self, name: &str, got: &PyValue, want: &PyValue) {
-        if !py_eq(got, want) {
+    fn check(&mut self, name: &str, got: &Record, want: &Record) {
+        if !equal(got, want) {
             self.failures
                 .push(format!("{name}: got={} want={}", got.repr(), want.repr()));
         }
@@ -36,25 +35,29 @@ impl Checks {
     }
 }
 
-fn int(number: i64) -> PyValue {
-    PyValue::int(BigInt::from(number))
+fn record_text(value: PyStr) -> Record {
+    Record::String(operation_record::text(&value))
 }
 
-fn text(value: &str) -> PyValue {
-    PyValue::str(value)
+fn int(number: i64) -> Record {
+    integer(BigInt::from(number))
 }
 
-fn member(value: &PyValue, key: &str) -> PyValue {
+fn text(value: &str) -> Record {
+    string(value)
+}
+
+fn member(value: &Record, key: &str) -> Record {
     match value {
-        PyValue::Dict(map) => map.get(key).cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
+        Record::Object(map) => map.field(key).cloned().unwrap_or(Record::Null),
+        _ => Record::Null,
     }
 }
 
-fn dict_of(value: Res<PyDict>) -> PyValue {
+fn dict_of(value: Res<Members>) -> Record {
     match value {
-        Ok(dict) => PyValue::Dict(dict),
-        Err(failure) => PyValue::str(&format!(
+        Ok(dict) => Record::Object(dict),
+        Err(failure) => string(&format!(
             "<{}>",
             failure.line().to_utf8().unwrap_or_default()
         )),
@@ -101,46 +104,46 @@ fn base() -> Headers {
     ]
 }
 
-fn meta_value(entry: &Meta) -> PyValue {
-    let mut dict = PyDict::new();
+fn meta_value(entry: &Meta) -> Record {
+    let mut dict = Members::new();
     dict.set("dtype", text(entry.dtype));
     dict.set(
         "shape",
-        PyValue::List(entry.shape.iter().map(|&d| int(d)).collect()),
+        Record::Array(entry.shape.iter().map(|&d| int(d)).collect()),
     );
     dict.set(
         "data_offsets",
-        PyValue::List(entry.offsets.iter().map(|&o| int(o)).collect()),
+        Record::Array(entry.offsets.iter().map(|&o| int(o)).collect()),
     );
-    PyValue::Dict(dict)
+    Record::Object(dict)
 }
 
-fn header_value(header: &Header) -> PyValue {
-    let mut dict = PyDict::new();
+fn header_value(header: &Header) -> Record {
+    let mut dict = Members::new();
     for (name, entry) in header {
         dict.set(name, meta_value(entry));
     }
-    PyValue::Dict(dict)
+    Record::Object(dict)
 }
 
 /// `json.dumps(value)` (default separators, ASCII).
-fn json_text(value: &PyValue) -> String {
-    value.dumps_ascii().expect("fixture JSON is plain")
+fn json_text(value: &Record) -> String {
+    operation_record::render_line(value).expect("fixture JSON is plain")
 }
 
-fn config_value(quantization: Option<&str>) -> PyValue {
-    let mut dict = PyDict::new();
+fn config_value(quantization: Option<&str>) -> Record {
+    let mut dict = Members::new();
     dict.set("model_type", text("fixture"));
     dict.set("hidden_size", int(16));
     dict.set("num_hidden_layers", int(2));
     dict.set("num_attention_heads", int(2));
     dict.set("torch_dtype", text("bfloat16"));
     if let Some(method) = quantization {
-        let mut quant = PyDict::new();
+        let mut quant = Members::new();
         quant.set("quant_method", text(method));
-        dict.set("quantization_config", PyValue::Dict(quant));
+        dict.set("quantization_config", Record::Object(quant));
     }
-    PyValue::Dict(dict)
+    Record::Object(dict)
 }
 
 /// A scratch directory of the self-test (`tempfile.TemporaryDirectory(prefix="mxfp4-headers-")`): created exclusively under
@@ -161,8 +164,8 @@ impl Scratch {
         }
     }
 
-    fn path(&self) -> PyValue {
-        PyValue::Str(PyStr::from_surrogateescape(
+    fn path(&self) -> Record {
+        record_text(PyStr::from_surrogateescape(
             std::os::unix::ffi::OsStrExt::as_bytes(self.root.as_os_str()),
         ))
     }
@@ -172,12 +175,12 @@ impl Scratch {
     }
 
     /// `write(headers, config, mapping)`: clear the directory and write the shards, the index and the config.
-    fn write(&self, headers: &Headers, config: &PyValue, mapping: Option<&PyValue>) {
+    fn write(&self, headers: &Headers, config: &Record, mapping: Option<&Record>) {
         for entry in std::fs::read_dir(&self.root).expect("read the scratch directory") {
             std::fs::remove_file(entry.expect("entry").path())
                 .expect("clear the scratch directory");
         }
-        let mut weight_map = PyDict::new();
+        let mut weight_map = Members::new();
         for (shard, header) in headers {
             let encoded = json_text(&header_value(header));
             let length = header
@@ -196,14 +199,14 @@ impl Scratch {
                 weight_map.set(name, text(shard));
             }
         }
-        let mut index = PyDict::new();
+        let mut index = Members::new();
         index.set(
             "weight_map",
-            mapping.cloned().unwrap_or(PyValue::Dict(weight_map)),
+            mapping.cloned().unwrap_or(Record::Object(weight_map)),
         );
         std::fs::write(
             self.file("model.safetensors.index.json"),
-            json_text(&PyValue::Dict(index)),
+            json_text(&Record::Object(index)),
         )
         .expect("write the index");
         std::fs::write(self.file("config.json"), json_text(config)).expect("write the config");
@@ -214,7 +217,7 @@ impl Scratch {
     }
 }
 
-fn parse_directory(path: &PyValue) -> Res<PyDict> {
+fn parse_directory(path: &Record) -> Res<Members> {
     model_config::parse(
         path,
         &text(model_config::DEFAULT_NAS_HOST_ROOT),
@@ -222,26 +225,26 @@ fn parse_directory(path: &PyValue) -> Res<PyDict> {
     )
 }
 
-fn never_fetch(_: &PyValue) -> Res<PyValue> {
+fn never_fetch(_: &Record) -> Res<Record> {
     Err(Failure::new("AssertionError", "must not estimate"))
 }
 
 /// A stand-in for `fetch_hf_safetensors_total` that answers the given dict.
-fn answering(fields: Vec<(&str, PyValue)>) -> impl Fn(&PyValue) -> Res<PyValue> {
-    let mut dict = PyDict::new();
+fn answering(fields: Vec<(&str, Record)>) -> impl Fn(&Record) -> Res<Record> {
+    let mut dict = Members::new();
     for (key, value) in fields {
         dict.set(key, value);
     }
-    let answer = PyValue::Dict(dict);
+    let answer = Record::Object(dict);
     move |_| Ok(answer.clone())
 }
 
-fn crosscheck_with(root: &PyValue, repo: &PyValue, local: &PyValue, fetch: Fetch<'_>) -> PyValue {
+fn crosscheck_with(root: &Record, repo: &Record, local: &Record, fetch: Fetch<'_>) -> Record {
     dict_of(model_card::crosscheck(
         root,
         repo,
         local,
-        &PyValue::None,
+        &Record::Null,
         fetch,
     ))
 }
@@ -250,7 +253,7 @@ fn crosscheck_with(root: &PyValue, repo: &PyValue, local: &PyValue, fetch: Fetch
 
 fn hybrid_checks(checks: &mut Checks) {
     let layer_types = |count: usize, every: usize| {
-        PyValue::List(
+        Record::Array(
             (0..count)
                 .map(|i| {
                     text(if (i + 1) % every == 0 {
@@ -263,14 +266,14 @@ fn hybrid_checks(checks: &mut Checks) {
         )
     };
     let counts_of = |pairs: &[(&str, i64)]| {
-        let mut dict = PyDict::new();
+        let mut dict = Members::new();
         for (name, count) in pairs {
             dict.set(name, int(*count));
         }
-        PyValue::Dict(dict)
+        Record::Object(dict)
     };
-    let resolve = |types: &PyValue, layers: i64, interval: Option<i64>| {
-        resolve_kv_layers(types, &int(layers), &interval.map_or(PyValue::None, int))
+    let resolve = |types: &Record, layers: i64, interval: Option<i64>| {
+        resolve_kv_layers(types, &int(layers), &interval.map_or(Record::Null, int))
             .expect("resolves")
     };
     let has = |warnings: &[PyStr], needle: &str| {
@@ -278,9 +281,9 @@ fn hybrid_checks(checks: &mut Checks) {
             .iter()
             .any(|warning| warning.to_utf8().is_some_and(|text| text.contains(needle)))
     };
-    let no_warnings = PyValue::List(Vec::new());
+    let no_warnings = Record::Array(Vec::new());
     let value_of = |layers: &model_config::KvLayers| {
-        layers.num_full.clone().map_or(PyValue::None, PyValue::Int)
+        layers.num_full.clone().map_or(Record::Null, integer)
     };
 
     // A1: 64 layers, 16 full and 48 linear.
@@ -288,20 +291,20 @@ fn hybrid_checks(checks: &mut Checks) {
     checks.check("A1.num_full", &value_of(&found), &int(16));
     checks.check(
         "A1.is_hybrid",
-        &PyValue::Bool(found.is_hybrid),
-        &PyValue::Bool(true),
+        &Record::Bool(found.is_hybrid),
+        &Record::Bool(true),
     );
     let counts = found
         .counts
         .as_ref()
         .map(|counts| {
-            let mut dict = PyDict::new();
+            let mut dict = Members::new();
             for (name, count) in counts {
-                dict.insert(name.clone(), int(*count as i64));
+                dict.push((operation_record::text(name), integer(*count)));
             }
-            PyValue::Dict(dict)
+            Record::Object(dict)
         })
-        .unwrap_or(PyValue::None);
+        .unwrap_or(Record::Null);
     checks.check(
         "A1.counts",
         &counts,
@@ -309,61 +312,61 @@ fn hybrid_checks(checks: &mut Checks) {
     );
     checks.check(
         "A1.no_warning",
-        &PyValue::List(found.warnings.iter().cloned().map(PyValue::Str).collect()),
+        &Record::Array(found.warnings.iter().cloned().map(record_text).collect()),
         &no_warnings,
     );
     // A2: all full attention (not hybrid).
-    let all_full = PyValue::List((0..32).map(|_| text("full_attention")).collect());
+    let all_full = Record::Array((0..32).map(|_| text("full_attention")).collect());
     let found = resolve(&all_full, 32, None);
     checks.check("A2.num_full", &value_of(&found), &int(32));
     checks.check(
         "A2.is_hybrid",
-        &PyValue::Bool(found.is_hybrid),
-        &PyValue::Bool(false),
+        &Record::Bool(found.is_hybrid),
+        &Record::Bool(false),
     );
     checks.check(
         "A2.no_warning",
-        &PyValue::List(found.warnings.iter().cloned().map(PyValue::Str).collect()),
+        &Record::Array(found.warnings.iter().cloned().map(record_text).collect()),
         &no_warnings,
     );
     // A3: no layer_types (old config).
-    let found = resolve(&PyValue::None, 64, None);
-    checks.check("A3.num_full", &value_of(&found), &PyValue::None);
+    let found = resolve(&Record::Null, 64, None);
+    checks.check("A3.num_full", &value_of(&found), &Record::Null);
     checks.check(
         "A3.is_hybrid",
-        &PyValue::Bool(found.is_hybrid),
-        &PyValue::Bool(false),
+        &Record::Bool(found.is_hybrid),
+        &Record::Bool(false),
     );
     checks.check(
         "A3.counts",
-        &found.counts.map_or(PyValue::None, |_| PyValue::Bool(true)),
-        &PyValue::None,
+        &found.counts.map_or(Record::Null, |_| Record::Bool(true)),
+        &Record::Null,
     );
     // A4: a length mismatch is never used silently.
-    let ten = PyValue::List((0..10).map(|_| text("full_attention")).collect());
+    let ten = Record::Array((0..10).map(|_| text("full_attention")).collect());
     let found = resolve(&ten, 64, None);
-    checks.check("A4.num_full", &value_of(&found), &PyValue::None);
+    checks.check("A4.num_full", &value_of(&found), &Record::Null);
     if !has(&found.warnings, "길이") {
         checks.fail("A4: 길이 불일치 경고 누락 — 침묵 폴백은 금지다");
     }
     // A5: no KV-bearing layer is KV = 0, so all layers with a warning.
-    let linear = PyValue::List((0..8).map(|_| text("linear_attention")).collect());
+    let linear = Record::Array((0..8).map(|_| text("linear_attention")).collect());
     let found = resolve(&linear, 8, None);
-    checks.check("A5.num_full", &value_of(&found), &PyValue::None);
+    checks.check("A5.num_full", &value_of(&found), &Record::Null);
     if !has(&found.warnings, "KV 보유층이 0") {
         checks.fail("A5: KV 보유층 0 경고 누락 — 과소추정이 조용히 통과한다");
     }
     // A6: an unknown type counts as KV-bearing, with a warning.
-    let mut mixed: Vec<PyValue> = Vec::new();
+    let mut mixed: Vec<Record> = Vec::new();
     mixed.extend((0..4).map(|_| text("sliding_attention")));
     mixed.extend((0..4).map(|_| text("full_attention")));
     mixed.extend((0..8).map(|_| text("linear_attention")));
-    let found = resolve(&PyValue::List(mixed), 16, None);
+    let found = resolve(&Record::Array(mixed), 16, None);
     checks.check("A6.num_full", &value_of(&found), &int(8));
     checks.check(
         "A6.is_hybrid",
-        &PyValue::Bool(found.is_hybrid),
-        &PyValue::Bool(true),
+        &Record::Bool(found.is_hybrid),
+        &Record::Bool(true),
     );
     if !has(&found.warnings, "미지 타입") {
         checks.fail("A6: 미지 타입 경고 누락 — 조용한 보수화도 침묵이다");
@@ -376,18 +379,18 @@ fn hybrid_checks(checks: &mut Checks) {
     }
     // A8: the consumer really takes the value (the estimate reads it end to end).
     let parsed = |full: Option<i64>| {
-        let mut dict = PyDict::new();
+        let mut dict = Members::new();
         dict.set("num_hidden_layers", int(64));
         if let Some(full) = full {
             dict.set("num_full_attention_layers", int(full));
         }
         dict.set("num_key_value_heads", int(4));
         dict.set("head_dim", int(256));
-        PyValue::Dict(dict)
+        Record::Object(dict)
     };
-    let per_token = |parsed: &PyValue| match estimate_vram::per_token_kv_bytes(parsed, &int(2)) {
-        Ok(bytes) => PyValue::Int(bytes),
-        Err(failure) => PyValue::str(&format!(
+    let per_token = |parsed: &Record| match estimate_vram::per_token_kv_bytes(parsed, &integer(2)) {
+        Ok(bytes) => integer(bytes),
+        Err(failure) => string(&format!(
             "<{}>",
             failure.line().to_utf8().unwrap_or_default()
         )),
@@ -420,7 +423,7 @@ fn reject(
                 .message
                 .to_utf8()
                 .is_some_and(|message| message.contains("MXFP4_HEADER_LAYOUT_UNSUPPORTED"));
-            checks.check(name, &PyValue::Bool(refused), &PyValue::Bool(true));
+            checks.check(name, &Record::Bool(refused), &Record::Bool(true));
         }
         Err(failure) => panic!("{name}: {}", failure.line().to_utf8().unwrap_or_default()),
         Ok(_) => checks.check(name, &text("accepted"), &text("rejected")),
@@ -451,7 +454,7 @@ fn replace_in_file(path: &Path, from: &str, to: &str) {
 fn mxfp4_checks(checks: &mut Checks) {
     let scratch = Scratch::new();
     let root = scratch.path();
-    let parse = |root: &PyValue| dict_of(parse_directory(root));
+    let parse = |root: &Record| dict_of(parse_directory(root));
 
     scratch.write_default();
     let observed = parse(&root);
@@ -469,14 +472,14 @@ fn mxfp4_checks(checks: &mut Checks) {
         &member(&observed, "native_weight_bytes"),
         &member(&details, "file_bytes"),
     );
-    let doubled = match member(&details, "file_bytes") {
-        PyValue::Int(bytes) => bytes * 2,
+    let doubled: BigInt = match member(&details, "file_bytes") {
+        Record::Integer(digits) => digits.parse::<BigInt>().expect("fixture integer") * 2,
         other => panic!("{}", other.repr()),
     };
     checks.check(
         "M1.headers_not_params",
-        &PyValue::Bool(member(&observed, "num_params") != PyValue::Int(doubled)),
-        &PyValue::Bool(true),
+        &Record::Bool(member(&observed, "num_params") != integer(doubled)),
+        &Record::Bool(true),
     );
     std::fs::write(
         scratch.file("unreferenced.safetensors"),
@@ -571,16 +574,16 @@ fn mxfp4_checks(checks: &mut Checks) {
         },
     );
     let mapping_of = |extra: (&str, &str)| {
-        let mut map = PyDict::new();
+        let mut map = Members::new();
         for (shard, header) in base() {
             for (name, _) in header {
                 map.set(&name, text(&shard));
             }
         }
         map.set(extra.0, text(extra.1));
-        let mut index = PyDict::new();
-        index.set("weight_map", PyValue::Dict(map));
-        json_text(&PyValue::Dict(index))
+        let mut index = Members::new();
+        index.set("weight_map", Record::Object(map));
+        json_text(&Record::Object(index))
     };
     let wrong_map = mapping_of((SCALES, "a.safetensors"));
     reject(
@@ -609,9 +612,9 @@ fn mxfp4_checks(checks: &mut Checks) {
     scratch.write_default();
     let repo = text("fixture/model");
     let total_74 = answering(vec![
-        ("ok", PyValue::Bool(true)),
+        ("ok", Record::Bool(true)),
         ("total", int(74)),
-        ("parameters", PyValue::Dict(PyDict::new())),
+        ("parameters", Record::Object(Members::new())),
     ]);
     let result = crosscheck_with(&root, &repo, &int(74), &total_74);
     checks.check(
@@ -622,12 +625,12 @@ fn mxfp4_checks(checks: &mut Checks) {
     checks.check(
         "M17.mixed_evidence",
         &member(&member(&result, "dtype_scan"), "is_mixed_precision"),
-        &PyValue::Bool(true),
+        &Record::Bool(true),
     );
     checks.check(
         "M17.expert_evidence",
         &member(&member(&result, "dtype_scan"), "fourbit_experts"),
-        &PyValue::Bool(true),
+        &Record::Bool(true),
     );
     checks.check(
         "M18.real_external_mismatch",
@@ -637,11 +640,11 @@ fn mxfp4_checks(checks: &mut Checks) {
         ),
         &text("MISMATCH"),
     );
-    let external = |local: PyValue, fetch: Fetch<'_>| {
+    let external = |local: Record, fetch: Fetch<'_>| {
         dict_of(model_card::crosscheck_external_vram(
             &local,
             &repo,
-            &PyValue::Float(0.05),
+            &Record::Float(0.05),
             fetch,
         ))
     };
@@ -652,11 +655,11 @@ fn mxfp4_checks(checks: &mut Checks) {
     );
     checks.check(
         "M19.ephemeral_unchanged",
-        &member(&external(PyValue::None, &total_74), "mode"),
+        &member(&external(Record::Null, &total_74), "mode"),
         &text("ephemeral-estimate"),
     );
     let unavailable = answering(vec![
-        ("ok", PyValue::Bool(false)),
+        ("ok", Record::Bool(false)),
         ("reason", text("unavailable")),
     ]);
     checks.check(
@@ -666,7 +669,7 @@ fn mxfp4_checks(checks: &mut Checks) {
     );
 
     // M21: a failed local parse is kept, and no estimate is made in its place.
-    let failing_parse = |_: &PyValue| -> Res<PyDict> {
+    let failing_parse = |_: &Record| -> Res<Members> {
         Err(Failure::new("ValueError", "local observation failed"))
     };
     let dependencies = Dependencies {
@@ -674,7 +677,7 @@ fn mxfp4_checks(checks: &mut Checks) {
         fetch: &never_fetch,
     };
     let arguments = [
-        root.display_text(),
+        operation_record::display(&root),
         PyStr::new("--hf-repo-id"),
         PyStr::new("fixture/model"),
         PyStr::new("--json"),
@@ -685,13 +688,13 @@ fn mxfp4_checks(checks: &mut Checks) {
         &int(i64::from(run.status)),
         &int(2),
     );
-    let last_reason = loads_text(&run.stdout)
+    let last_reason = operation_record::parse(&run.stdout)
         .ok()
         .and_then(|report| match member(&report, "checks") {
-            PyValue::List(items) => items.last().map(|last| member(last, "reason")),
+            Record::Array(items) => items.last().map(|last| member(last, "reason")),
             _ => None,
         })
-        .unwrap_or(PyValue::None);
+        .unwrap_or(Record::Null);
     checks.check(
         "M21.managed_failure_preserved",
         &last_reason,
@@ -702,12 +705,12 @@ fn mxfp4_checks(checks: &mut Checks) {
     checks.check(
         "M22.layout_gate_without_external",
         &member(
-            &crosscheck_with(&root, &PyValue::None, &PyValue::None, &never_fetch),
+            &crosscheck_with(&root, &Record::Null, &Record::Null, &never_fetch),
             "verdict",
         ),
         &text("MISMATCH"),
     );
-    let run: Run = parse_main(&[root.display_text(), PyStr::new("--json")], Some("80"));
+    let run: Run = parse_main(&[operation_record::display(&root), PyStr::new("--json")], Some("80"));
     checks.check(
         "M22.parse_cli_failure",
         &int(i64::from(run.status)),
@@ -723,16 +726,16 @@ fn mxfp4_checks(checks: &mut Checks) {
             &member(
                 &dict_of(model_card::crosscheck(
                     &root,
-                    &PyValue::None,
-                    &PyValue::None,
-                    &PyValue::None,
+                    &Record::Null,
+                    &Record::Null,
+                    &Record::Null,
                     &never_fetch,
                 )),
                 "dtype_scan",
             ),
             "fourbit_experts",
         ),
-        &PyValue::Bool(false),
+        &Record::Bool(false),
     );
     let high_mixed: Headers = vec![(
         "a.safetensors".to_string(),
@@ -748,9 +751,9 @@ fn mxfp4_checks(checks: &mut Checks) {
         &member(
             &dict_of(model_card::crosscheck(
                 &root,
-                &PyValue::None,
-                &PyValue::None,
-                &PyValue::None,
+                &Record::Null,
+                &Record::Null,
+                &Record::Null,
                 &never_fetch,
             )),
             "verdict",
@@ -768,13 +771,13 @@ fn mxfp4_checks(checks: &mut Checks) {
         &int(10),
     );
     let has_count = match parse(&root) {
-        PyValue::Dict(map) => map.get("parameter_count").is_some(),
+        Record::Object(map) => map.field("parameter_count").is_some(),
         _ => true,
     };
     checks.check(
         "M25.dense_fields_unchanged",
-        &PyValue::Bool(has_count),
-        &PyValue::Bool(false),
+        &Record::Bool(has_count),
+        &Record::Bool(false),
     );
 
     // M26: the header read is bounded; the legacy reader has the same bound.
@@ -796,16 +799,16 @@ fn mxfp4_checks(checks: &mut Checks) {
                 .expect("sparse extend");
         },
     );
-    let legacy = model_config::read_safetensors_header(&PyValue::Str(PyStr::new(
+    let legacy = model_config::read_safetensors_header(&record_text(PyStr::new(
         scratch.file("a.safetensors").to_str().expect("a text path"),
     )));
     checks.check(
         "M26.legacy_reader_bound",
         &match legacy {
-            Ok(None) => PyValue::None,
+            Ok(None) => Record::Null,
             _ => text("read"),
         },
-        &PyValue::None,
+        &Record::Null,
     );
 
     // M27: a repeated key in a header, M28: in the index.

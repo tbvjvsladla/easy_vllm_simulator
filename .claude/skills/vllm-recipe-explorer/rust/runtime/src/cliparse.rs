@@ -3,8 +3,8 @@
 //! the usage/help layout (`HelpFormatter` and `textwrap`) and the error report (`usage` + `prog: error: message`, status 2).
 //! Width follows `COLUMNS` (default 80) minus two, as `shutil.get_terminal_size` does without a terminal.
 
-use agent_runtime_support::pynumber::{float_from_str, int_from_str};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::decimal::{float_from_points, int_from_points};
+use agent_runtime_support::text::CodePointString as PyStr;
 use num_bigint::BigInt;
 use std::collections::BTreeMap;
 
@@ -109,10 +109,10 @@ pub fn terminal_width(columns: Option<&str>) -> usize {
 /// it is a positive integer (`int()` rules); otherwise the width the terminal on descriptor 1 reports; otherwise (not a
 /// terminal, or it reports 0) 80. The result is the text [`terminal_width`] and the commands take as their `COLUMNS`.
 pub fn effective_columns(environment: Option<&str>) -> String {
-    use agent_runtime_support::pynumber::int_from_str;
+    use agent_runtime_support::decimal::int_from_points;
     use num_traits::ToPrimitive;
     let from_environment = environment
-        .and_then(|text| int_from_str(&PyStr::new(text)).ok())
+        .and_then(|text| int_from_points(PyStr::new(text).code_points()).ok())
         .filter(|number| number.sign() == num_bigint::Sign::Plus)
         .map(|number| number.to_u64().unwrap_or(u64::from(u32::MAX)));
     let columns = from_environment.unwrap_or_else(|| {
@@ -258,10 +258,10 @@ enum Refusal {
 /// The value of an option as it was given: text keeps every character (a byte that is not UTF-8 survives as a surrogate escape).
 fn convert(option: &Opt, source: &PyStr) -> Result<Value, Refusal> {
     match option.kind {
-        Kind::Int => int_from_str(source)
+        Kind::Int => int_from_points(source.code_points())
             .map(Value::Int)
             .map_err(|_| Refusal::Type("int")),
-        Kind::Float => float_from_str(source)
+        Kind::Float => float_from_points(source.code_points())
             .map(Value::Float)
             .map_err(|_| Refusal::Type("float")),
         Kind::Choice(choices) if !choices.iter().any(|choice| source.equals(choice)) => {

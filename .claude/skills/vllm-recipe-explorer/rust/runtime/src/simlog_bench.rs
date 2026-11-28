@@ -13,19 +13,19 @@
 use crate::bench::{run_cases_checked, Case};
 use crate::pyexpr::Res;
 use crate::simlog::{call, Function, Plain, MODULE};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
+use crate::operation_record::{self, Members, ObjectFields};
+use agent_runtime_support::json::wire::Record;
 
 fn benchmark_error(message: String) -> Failure {
     Failure::new("BenchmarkError", &message)
 }
 
-fn text_of(members: &PyDict, key: &str) -> Res<String> {
-    match members.get(key) {
-        Some(PyValue::Str(own)) => own
-            .to_utf8()
+fn text_of(members: &Members, key: &str) -> Res<String> {
+    match members.field(key) {
+        Some(Record::String(own)) => own
+            .as_str().map(str::to_owned)
             .ok_or_else(|| benchmark_error(format!("{key} is not text"))),
         _ => Err(benchmark_error(format!(
             "a fixture row has no text member {key}"
@@ -44,21 +44,21 @@ fn hex_bytes(text: &str) -> Option<Vec<u8>> {
 
 /// The fixture: the cases, and for each the files its preflight call must leave.
 pub struct Fixture {
-    cases: Vec<Case>,
+    cases: Vec<Case<Record>>,
     files: Vec<Vec<(PyStr, Vec<u8>)>>,
 }
 
 /// Reads the fixture: a JSON array of rows, parsed once.
 pub fn load(source: &str) -> Res<Fixture> {
-    let PyValue::List(rows) =
-        loads(source).map_err(|error| benchmark_error(format!("fixture is not JSON: {error}")))?
+    let Record::Array(rows) =
+        operation_record::parse(&PyStr::new(source)).map_err(|error| benchmark_error(format!("fixture is not JSON: {}", error.message.to_utf8().unwrap_or_default())))?
     else {
         return Err(benchmark_error("the fixture is not an array".to_string()));
     };
     let mut cases = Vec::new();
     let mut files = Vec::new();
     for row in rows {
-        let PyValue::Dict(members) = row else {
+        let Record::Object(members) = row else {
             return Err(benchmark_error(
                 "a fixture row is not an object".to_string(),
             ));
@@ -69,21 +69,21 @@ pub fn load(source: &str) -> Res<Fixture> {
             .strip_prefix(&format!("{MODULE}."))
             .and_then(Function::named)
             .ok_or_else(|| benchmark_error(format!("{metric}: unknown operation {operation}")))?;
-        let args = match members.get("args") {
-            Some(PyValue::List(items)) => items.clone(),
+        let args = match members.field("args") {
+            Some(Record::Array(items)) => items.clone(),
             _ => Vec::new(),
         };
-        let kwargs = match members.get("kwargs") {
-            Some(PyValue::Dict(map)) => map.clone(),
-            _ => PyDict::new(),
+        let kwargs = match members.field("kwargs") {
+            Some(Record::Object(fields)) => fields.clone(),
+            _ => Vec::new(),
         };
-        let yaml_enabled = match members.get("globals") {
+        let yaml_enabled = match members.field("globals") {
             None => true,
-            Some(PyValue::Dict(map)) if map.is_empty() => true,
-            Some(PyValue::Dict(map))
-                if map.len() == 1 && matches!(map.get("yaml_enabled"), Some(PyValue::Bool(_))) =>
+            Some(Record::Object(map)) if map.is_empty() => true,
+            Some(Record::Object(map))
+                if map.len() == 1 && matches!(map.field("yaml_enabled"), Some(Record::Bool(_))) =>
             {
-                matches!(map.get("yaml_enabled"), Some(PyValue::Bool(true)))
+                matches!(map.field("yaml_enabled"), Some(Record::Bool(true)))
             }
             Some(_) => {
                 return Err(benchmark_error(format!(
@@ -91,35 +91,35 @@ pub fn load(source: &str) -> Res<Fixture> {
                 )))
             }
         };
-        let Some(expected) = members.get("expected").cloned() else {
+        let Some(expected) = members.field("expected").cloned() else {
             return Err(benchmark_error(format!(
                 "{metric}: the row has no expected value"
             )));
         };
         let mut expected_files = Vec::new();
-        match members.get("expected_files") {
-            Some(PyValue::List(entries)) => {
+        match members.field("expected_files") {
+            Some(Record::Array(entries)) => {
                 for entry in entries {
-                    let PyValue::Dict(entry) = entry else {
+                    let Record::Object(entry) = entry else {
                         return Err(benchmark_error(format!(
                             "{metric}: an expected file is not an object"
                         )));
                     };
-                    let (Some(PyValue::Str(path)), Some(PyValue::Str(hex))) =
-                        (entry.get("path"), entry.get("bytes_hex"))
+                    let (Some(Record::String(path)), Some(Record::String(hex))) =
+                        (entry.field("path"), entry.field("bytes_hex"))
                     else {
                         return Err(benchmark_error(format!(
                             "{metric}: an expected file has a path and bytes_hex"
                         )));
                     };
                     let bytes = hex
-                        .to_utf8()
+                        .as_str().map(str::to_owned)
                         .as_deref()
                         .and_then(hex_bytes)
                         .ok_or_else(|| {
                             benchmark_error(format!("{metric}: bytes_hex is not hexadecimal"))
                         })?;
-                    expected_files.push((path.clone(), bytes));
+                    expected_files.push((crate::model_files::wire_text(path), bytes));
                 }
             }
             _ => {

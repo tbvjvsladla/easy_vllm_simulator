@@ -17,12 +17,13 @@
 use crate::model_config;
 use crate::model_dyn::{int_floor_div, Warnings};
 use crate::model_files::{open_binary, os_failure};
-use crate::pyexpr::{compare, int_div_power_of_two, int_of, Res};
+use crate::operation_record::{compare_integer, display, integer, int_of, truthy, Members, ObjectFields};
+use crate::pyexpr::{int_div_power_of_two, Res};
+use std::cmp::Ordering;
 use crate::rank_recipes::percent_d;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyops::Compare;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
 use num_traits::One;
 use std::io::Read;
@@ -81,14 +82,14 @@ pub trait DropSystem {
 /// What `gate` asks of the machine, at the level the original's own callers replace it: the available memory in MiB (an
 /// integer, or `None` when the file has no such line) and one attempt to drop the caches.
 pub trait Provider {
-    fn mem_available_mib(&mut self) -> Res<PyValue>;
+    fn mem_available_mib(&mut self) -> Res<Record>;
     fn try_drop_caches(&mut self) -> Res<bool>;
 
     /// The machine's integer reading. Existing providers can use their legacy observation.
     fn available_mib(&mut self) -> Res<Option<BigInt>> {
-        match self.mem_available_mib()?.peel() {
-            PyValue::None => Ok(None),
-            PyValue::Int(number) => Ok(Some(number.clone())),
+        match self.mem_available_mib()? {
+            Record::Null => Ok(None),
+            Record::Integer(number) => Ok(Some(number.parse().expect("validated integer"))),
             other => Err(Failure::new(
                 "TypeError",
                 &format!("expected integer MemAvailable, got '{}'", other.type_name()),
@@ -205,7 +206,7 @@ fn is_ascii_separator(byte: u8) -> bool {
 /// `mem_available_mib()`: the `MemAvailable` figure in MiB (`kB // 1024`, rounded down), `None` when no line starts with
 /// `MemAvailable:`. A file that cannot be opened or decoded, or a line without a usable integer, is the exception Python raises;
 /// reading stops at the first matching line.
-pub fn mem_available_mib(source: &mut dyn MeminfoSource) -> Res<PyValue> {
+pub fn mem_available_mib(source: &mut dyn MeminfoSource) -> Res<Record> {
     read_available_mib(source).map(optional_integer)
 }
 
@@ -221,7 +222,7 @@ pub(crate) fn read_available_mib(source: &mut dyn MeminfoSource) -> Res<Option<B
             .nth(1)
             .ok_or_else(|| Failure::new("IndexError", "list index out of range"))?;
         let text = String::from_utf8_lossy(token);
-        let kilobytes = agent_runtime_support::pynumber::int_from_str(&PyStr::new(&text))?;
+        let kilobytes = agent_runtime_support::decimal::int_from_points(PyStr::new(&text).code_points())?;
         return int_floor_div(&kilobytes, &BigInt::from(1024)).map(Some);
     }
     Ok(None)
@@ -253,26 +254,26 @@ pub fn try_drop_caches(system: &mut dyn DropSystem) -> bool {
 
 // ── the sizes the model owner derives ────────────────────────────────────────────────────────────
 
-fn optional_integer(value: Option<BigInt>) -> PyValue {
-    value.map_or(PyValue::None, PyValue::Int)
+fn optional_integer(value: Option<BigInt>) -> Record {
+    value.map_or(Record::Null, integer)
 }
 
 /// `warnings if warnings is not None else []`: the caller's object, or a list nobody sees.
 fn with_warnings<T>(
-    warnings: Option<&mut PyValue>,
+    warnings: Option<&mut Record>,
     body: impl FnOnce(&mut Warnings<'_>) -> Res<T>,
 ) -> Res<T> {
-    let mut private = PyValue::List(Vec::new());
+    let mut private = Record::Array(Vec::new());
     let target = match warnings {
-        Some(given) if !matches!(given.peel(), PyValue::None) => given,
+        Some(given) if !matches!(given, Record::Null) => given,
         _ => &mut private,
     };
-    body(&mut Warnings::of(target))
+    body(&mut Warnings::from_record(target))
 }
 
 /// `checkpoint_bytes_for(host_path, warnings=None)`: the total bytes of the checkpoint files, the model owner's
 /// `_native_weight_bytes`; `warnings` is the caller's list (written to in place) or `None`.
-pub fn checkpoint_bytes_for(host_path: &PyValue, warnings: Option<&mut PyValue>) -> Res<PyValue> {
+pub fn checkpoint_bytes_for(host_path: &Record, warnings: Option<&mut Record>) -> Res<Record> {
     with_warnings(warnings, |sink| {
         model_config::native_weight_bytes(host_path, sink).map(optional_integer)
     })
@@ -288,12 +289,16 @@ pub(crate) fn checkpoint_at(host_path: &PyStr, warnings: &mut Vec<PyStr>) -> Res
 /// `offloadable_bytes_for(host_path, mechanism, warnings=None)`: the bytes an NVMe mmap keeps out of residency, the model
 /// owner's `offloadable_weight_bytes` (`None` = not derivable, `0` = no such tensor).
 pub fn offloadable_bytes_for(
-    host_path: &PyValue,
-    mechanism: &PyValue,
-    warnings: Option<&mut PyValue>,
-) -> Res<PyValue> {
+    host_path: &Record,
+    mechanism: &Record,
+    warnings: Option<&mut Record>,
+) -> Res<Record> {
     with_warnings(warnings, |sink| {
-        model_config::offloadable_weight_bytes(host_path, mechanism, sink).map(optional_integer)
+        model_config::offloadable_weight_bytes(
+            host_path,
+            mechanism,
+            sink,
+        ).map(optional_integer)
     })
 }
 
@@ -312,8 +317,8 @@ pub enum LogChoice {
 
 impl LogChoice {
     /// The choice for a `log` that is plain data (no data is ever callable): falsy gives the default.
-    pub fn of_data(value: &PyValue) -> LogChoice {
-        if value.is_truthy() {
+    pub fn of_data(value: &Record) -> LogChoice {
+        if truthy(value) {
             LogChoice::NotCallable(value.type_name().to_string())
         } else {
             LogChoice::Default
@@ -323,10 +328,10 @@ impl LogChoice {
 
 /// The arguments of `gate`, as the caller gave them (nothing is converted before the gate itself converts it).
 pub struct GateArguments<'a> {
-    pub checkpoint_bytes: &'a PyValue,
-    pub tp: &'a PyValue,
-    pub floor_mib: &'a PyValue,
-    pub auto_drop: &'a PyValue,
+    pub checkpoint_bytes: &'a Record,
+    pub tp: &'a Record,
+    pub floor_mib: &'a Record,
+    pub auto_drop: &'a Record,
     pub log: LogChoice,
 }
 
@@ -346,11 +351,11 @@ fn log(host: &mut dyn Host, choice: &LogChoice, message: &PyStr) -> Res<()> {
     }
 }
 
-fn gibibytes(checkpoint: &PyValue) -> Res<f64> {
-    match checkpoint.peel() {
-        PyValue::Float(bytes) => Ok(bytes / 1_073_741_824.0),
-        PyValue::Bool(flag) => int_div_power_of_two(&BigInt::from(u8::from(*flag)), 30),
-        PyValue::Int(bytes) => int_div_power_of_two(bytes, 30),
+fn gibibytes(checkpoint: &Record) -> Res<f64> {
+    match checkpoint {
+        Record::Float(bytes) => Ok(bytes / 1_073_741_824.0),
+        Record::Bool(flag) => int_div_power_of_two(&BigInt::from(u8::from(*flag)), 30),
+        Record::Integer(bytes) => int_div_power_of_two(&bytes.parse().expect("validated integer"), 30),
         other => Err(Failure::new(
             "TypeError",
             &format!(
@@ -371,20 +376,20 @@ pub struct GateReport<Reading> {
 }
 
 impl<Reading> GateReport<Reading> {
-    fn into_wire(self, available: impl Fn(Reading) -> PyValue) -> PyDict {
-        let mut row = PyDict::new();
-        row.set("ok", PyValue::Bool(self.ok));
-        row.set("skipped", PyValue::Bool(self.skipped));
+    fn into_wire(self, available: impl Fn(Reading) -> Record) -> Members {
+        let mut row = Members::new();
+        row.set("ok", Record::Bool(self.ok));
+        row.set("skipped", Record::Bool(self.skipped));
         row.set("required_mib", optional_integer(self.required_mib));
         row.set("avail_before_mib", available(self.avail_before_mib));
         row.set("avail_after_mib", available(self.avail_after_mib));
-        row.set("dropped", PyValue::Bool(self.dropped));
+        row.set("dropped", Record::Bool(self.dropped));
         row
     }
 }
 
 impl GateReport<Option<BigInt>> {
-    pub(crate) fn into_wire_integers(self) -> PyDict {
+    pub(crate) fn into_wire_integers(self) -> Members {
         self.into_wire(optional_integer)
     }
 }
@@ -397,7 +402,7 @@ pub(crate) fn show_mib(mib: &Option<BigInt>) -> String {
 pub(crate) trait MemoryReading: Clone {
     fn unknown() -> Self;
     fn read(host: &mut dyn Host) -> Res<Self>;
-    fn compare_required(&self, op: Compare, required: &BigInt) -> Res<bool>;
+    fn compare_required(&self, below: bool, required: &BigInt) -> Res<bool>;
     fn display(&self) -> PyStr;
     fn percent_decimal(&self) -> Res<String>;
 }
@@ -411,12 +416,8 @@ impl MemoryReading for Option<BigInt> {
         host.available_mib()
     }
 
-    fn compare_required(&self, op: Compare, required: &BigInt) -> Res<bool> {
-        Ok(self.as_ref().is_some_and(|available| match op {
-            Compare::Less => available < required,
-            Compare::GreaterEqual => available >= required,
-            _ => unreachable!("the gate only compares a shortfall and a pass"),
-        }))
+    fn compare_required(&self, below: bool, required: &BigInt) -> Res<bool> {
+        Ok(self.as_ref().is_some_and(|available| (available < required) == below))
     }
 
     fn display(&self) -> PyStr {
@@ -433,25 +434,25 @@ impl MemoryReading for Option<BigInt> {
     }
 }
 
-impl MemoryReading for PyValue {
+impl MemoryReading for Record {
     fn unknown() -> Self {
-        PyValue::None
+        Record::Null
     }
 
     fn read(host: &mut dyn Host) -> Res<Self> {
         host.mem_available_mib()
     }
 
-    fn compare_required(&self, op: Compare, required: &BigInt) -> Res<bool> {
-        if matches!(self.peel(), PyValue::None) {
-            Ok(false)
-        } else {
-            compare(op, self.peel(), &PyValue::Int(required.clone()))
+    fn compare_required(&self, below: bool, required: &BigInt) -> Res<bool> {
+        if matches!(self, Record::Null) {
+            return Ok(false);
         }
+        let ordering = compare_integer(self, required, if below { "<" } else { ">=" })?;
+        Ok(ordering.is_some_and(|order| (order == Ordering::Less) == below))
     }
 
     fn display(&self) -> PyStr {
-        self.display_text()
+        display(self)
     }
 
     fn percent_decimal(&self) -> Res<String> {
@@ -519,7 +520,7 @@ fn enforce_gate<Reading: MemoryReading>(
     let before = Reading::read(host)?;
     let mut available = before.clone();
     let mut dropped = false;
-    if available.compare_required(Compare::Less, &required)? && auto_drop {
+    if available.compare_required(true, &required)? && auto_drop {
         log(
             host,
             choice,
@@ -547,7 +548,7 @@ fn enforce_gate<Reading: MemoryReading>(
             )?;
         }
     }
-    let ok = available.compare_required(Compare::GreaterEqual, &required)?;
+    let ok = available.compare_required(false, &required)?;
     if !ok {
         log(host, choice, &refusal(&available, &required)?)?;
     }
@@ -605,45 +606,46 @@ pub fn gate_integers(
 
 /// The real system reports integer MiB. Calls with Python coercions keep the
 /// legacy binding and failure order at the service boundary.
-pub(crate) fn gate_for_system(host: &mut dyn Host, args: &GateArguments<'_>) -> Res<PyDict> {
-    let checkpoint = match args.checkpoint_bytes.peel() {
-        PyValue::Int(bytes) => Some(bytes),
-        PyValue::None => None,
+pub(crate) fn gate_for_system(host: &mut dyn Host, args: &GateArguments<'_>) -> Res<Members> {
+    let checkpoint = match args.checkpoint_bytes {
+        Record::Integer(bytes) => Some(bytes.parse().expect("validated integer")),
+        Record::Null => None,
         _ => return gate(host, args),
     };
-    let (Some(tp), Some(floor_mib)) = (args.tp.as_plain_int(), args.floor_mib.as_plain_int())
-    else {
+    let (Record::Integer(tp), Record::Integer(floor_mib)) = (args.tp, args.floor_mib) else {
         return gate(host, args);
     };
     let report = gate_integers(
         host,
-        checkpoint,
-        tp.clone(),
-        floor_mib.clone(),
-        args.auto_drop.is_truthy(),
+        checkpoint.as_ref(),
+        tp.parse().expect("validated integer"),
+        floor_mib.parse().expect("validated integer"),
+        truthy(args.auto_drop),
         &args.log,
     )?;
     Ok(report.into_wire_integers())
 }
 
-pub(crate) fn gate_legacy(
+pub(crate) fn gate_with_reading(
     host: &mut dyn Host,
     arguments: &GateArguments<'_>,
-) -> Res<GateReport<PyValue>> {
+) -> Res<GateReport<Record>> {
     let choice = &arguments.log;
-    let checkpoint = arguments.checkpoint_bytes.peel();
-    if !checkpoint.is_truthy() || compare(Compare::LessEqual, checkpoint, &PyValue::int(0))? {
+    let checkpoint = arguments.checkpoint_bytes;
+    if !truthy(checkpoint)
+        || compare_integer(checkpoint, &BigInt::ZERO, "<=")?.is_some_and(|order| order != Ordering::Greater)
+    {
         return skipped_gate(host, choice);
     }
-    let tp = int_of(arguments.tp.peel())?.max(BigInt::one());
+    let tp = int_of(arguments.tp)?.max(BigInt::one());
     let checkpoint_bytes = int_of(checkpoint)?;
-    let floor = arguments.floor_mib.peel();
+    let floor = arguments.floor_mib;
     let required = required_mib(checkpoint_bytes, &tp, int_of(floor)?)?;
-    enforce_gate::<PyValue>(
+    enforce_gate::<Record>(
         host,
         choice,
         required,
-        arguments.auto_drop.is_truthy(),
+        truthy(arguments.auto_drop),
         |available, required| {
             let size = gibibytes(checkpoint)?;
             let gibibytes = agent_runtime_support::repr_text::format_fixed_decimal(size, 2);
@@ -659,6 +661,6 @@ pub(crate) fn gate_legacy(
 }
 
 /// Runs the gate with the legacy caller's integer coercions, log object and observations.
-pub fn gate(host: &mut dyn Host, arguments: &GateArguments<'_>) -> Res<PyDict> {
-    Ok(gate_legacy(host, arguments)?.into_wire(|value| value))
+pub fn gate(host: &mut dyn Host, arguments: &GateArguments<'_>) -> Res<Members> {
+    Ok(gate_with_reading(host, arguments)?.into_wire(|value| value))
 }

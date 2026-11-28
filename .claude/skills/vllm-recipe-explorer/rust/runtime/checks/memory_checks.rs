@@ -1241,7 +1241,7 @@ mod system_cases {
 
     fn outcome_text(source: &mut dyn MeminfoSource) -> String {
         match mem_available_mib(source) {
-            Ok(PyValue::None) => "null".to_string(),
+            Ok(agent_runtime_support::json::wire::Record::Null) => "null".to_string(),
             Ok(value) => value.repr(),
             Err(failure) => failure.line().to_utf8().expect("text"),
         }

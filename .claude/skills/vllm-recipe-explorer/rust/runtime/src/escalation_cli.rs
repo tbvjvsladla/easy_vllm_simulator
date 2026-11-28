@@ -15,7 +15,7 @@ use crate::cliparse::{
     format_usage, parse as parse_arguments, terminal_width, Kind, Opt, Outcome, Spec, Value,
 };
 use crate::escalation::{
-    judge, judge_legacy, judge_names, Dependency, Judgment, Raised, Vocabulary,
+    judge, judge_record, judge_names, Dependency, Judgment, Raised, Vocabulary,
 };
 use crate::escalation_bridge::Bridge;
 use crate::memory::open_text_file;
@@ -23,10 +23,12 @@ use crate::memory_cli::{print_to_stream, split_usage, write_real_stderr};
 use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::model_cli::Streams;
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::decode_file_text;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use crate::model_files::decode_file_text;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Record;
+use crate::operation_record::{self, string, Members, ObjectFields};
+use crate::operation_record::{text as record_text, Layout};
 use num_bigint::BigInt;
 use std::io::Read;
 
@@ -119,7 +121,7 @@ fn read_lines(path: &PyStr) -> Result<Vec<PyStr>, Raised> {
     file.read_to_end(&mut bytes)
         .map_err(|error| Raised::from(crate::model_files::os_failure(&error, None)))?;
     let text = decode_file_text(&bytes)
-        .map_err(|error| Raised::from(crate::model_files::load_failure(error)))?;
+        .map_err(|error| Raised::from(error))?;
     let newline = u32::from('\n');
     let mut lines = Vec::new();
     let mut start = 0;
@@ -225,7 +227,7 @@ fn execute_with(
         Some(Value::Int(number)) => number.clone(),
         _ => BigInt::from(0),
     };
-    let mut hits = PyValue::List(Vec::new());
+    let mut hits = Record::Array(Vec::new());
     let mut scanned = PyStr::new("none");
     if !events.is_empty() {
         if started.is_empty() || ended.is_empty() {
@@ -237,15 +239,15 @@ fn execute_with(
         host.load()?;
         let mut lines: Vec<PyStr> = Vec::new();
         for path in &events {
-            host.record_event("event_open", vec![("path", PyValue::Str(path.clone()))]);
+            host.record_event("event_open", vec![("path", Record::String(record_text(&path)))]);
             match read_lines(path) {
                 Ok(read) => lines.extend(read),
                 Err(raised) if is_os_error(&raised.class) => {
                     host.record_event(
                         "event_open_error",
                         vec![
-                            ("type", PyValue::str(&raised.class)),
-                            ("message", PyValue::Str(raised.message.clone())),
+                            ("type", string(&raised.class)),
+                            ("message", Record::String(record_text(&raised.message))),
                         ],
                     );
                     let mut line = PyStr::new("[escalation] ⚠ events 읽기 실패 ");
@@ -279,13 +281,13 @@ fn execute_with(
     let json = values.contains_key("json");
     let status = match vocabulary {
         Some(vocabulary) => {
-            let symptoms = PyValue::List(symptoms.into_iter().map(PyValue::Str).collect());
-            let report = judge_legacy(host, vocabulary, &symptoms, &hits)?;
+            let symptoms = Record::Array(symptoms.iter().map(|value| Record::String(record_text(value))).collect());
+            let report = judge_record(host, vocabulary, &symptoms, &hits)?;
             present(host, report, scanned, |value| value, json)?
         }
         None => {
             let report = judge_names(host, symptoms, hits)?;
-            present(host, report, scanned, PyValue::Str, json)?
+            present(host, report, scanned, |value| Record::String(record_text(&value)), json)?
         }
     };
     Ok(done(status))
@@ -295,14 +297,14 @@ fn present<Symptom>(
     host: &mut dyn CliHost,
     report: Judgment<Symptom>,
     source: PyStr,
-    encode: impl Fn(Symptom) -> PyValue,
+    encode: impl Fn(Symptom) -> Record,
     json: bool,
 ) -> Result<i32, Raised> {
     let holds = report.holds();
     if json {
-        let shown = PyValue::Dict(report.into_wire(PyValue::Str(source), encode))
-            .dumps_pretty()
-            .map_err(|error| Raised::from(Failure::new(error.python_type(), &error.to_string())))?;
+        let shown = operation_record::render(
+            &Record::Object(report.into_wire(Record::String(record_text(&source)), encode)), false, Layout::Pretty(2))
+            .map_err(Raised::from)?;
         host.print_stdout(&shown);
     } else {
         host.print_stdout(&PyStr::new(&format!(
@@ -341,41 +343,41 @@ impl Checks<'_> {
     }
 }
 
-fn hit(kind: &str, stamp: &str) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("kind", PyValue::str(kind));
-    row.set("ts", PyValue::str(stamp));
-    row.set("mode", PyValue::str("armed"));
-    PyValue::Dict(row)
+fn hit(kind: &str, stamp: &str) -> Record {
+    let mut row = Members::new();
+    row.set("kind", string(kind));
+    row.set("ts", string(stamp));
+    row.set("mode", string("armed"));
+    Record::Object(row)
 }
 
-fn names(items: &[&str]) -> PyValue {
-    PyValue::List(items.iter().map(|name| PyValue::str(name)).collect())
+fn names(items: &[&str]) -> Record {
+    Record::Array(items.iter().map(|name| string(name)).collect())
 }
 
-fn field<'a>(row: &'a PyDict, key: &str) -> &'a PyValue {
-    row.get(key).expect("the verdict has every field")
+fn field<'a>(row: &'a Members, key: &str) -> &'a Record {
+    row.field(key).expect("the verdict has every field")
 }
 
-fn is_false(row: &PyDict) -> bool {
-    matches!(field(row, "predicate_1"), PyValue::Bool(false))
+fn is_false(row: &Members) -> bool {
+    matches!(field(row, "predicate_1"), Record::Bool(false))
 }
 
-fn is_true(row: &PyDict) -> bool {
-    matches!(field(row, "predicate_1"), PyValue::Bool(true))
+fn is_true(row: &Members) -> bool {
+    matches!(field(row, "predicate_1"), Record::Bool(true))
 }
 
-fn same_names(value: &PyValue, expected: &[&str]) -> bool {
-    matches!(value, PyValue::List(items)
+fn same_names(value: &Record, expected: &[&str]) -> bool {
+    matches!(value, Record::Array(items)
         if items.len() == expected.len()
-            && items.iter().zip(expected).all(|(item, name)| matches!(item, PyValue::Str(text) if text.equals(name))))
+            && items.iter().zip(expected).all(|(item, name)| matches!(item, Record::String(text) if text.as_str() == Some(*name))))
 }
 
 fn self_test(host: &mut dyn CliHost, vocabulary: &Vocabulary) -> Result<i32, Raised> {
-    let none = PyValue::str("none");
-    let kill = PyValue::List(vec![hit("watchdog_kill_ack", "2026-09-10T05:20:54Z")]);
-    let trip_only = PyValue::List(vec![hit("watchdog_trip", "2026-09-10T05:20:53Z")]);
-    let empty = PyValue::List(Vec::new());
+    let none = string("none");
+    let kill = Record::Array(vec![hit("watchdog_kill_ack", "2026-09-10T05:20:54Z")]);
+    let trip_only = Record::Array(vec![hit("watchdog_trip", "2026-09-10T05:20:53Z")]);
+    let empty = Record::Array(Vec::new());
     let mut checks = Checks { host, failures: 0 };
     let r = judge(
         checks.host,
@@ -468,7 +470,7 @@ fn self_test(host: &mut dyn CliHost, vocabulary: &Vocabulary) -> Result<i32, Rai
     let mut injected = vocabulary.clone();
     injected
         .model
-        .set("watchdog_kill_ack", PyValue::str("(음성대조 주입)"));
+        .set("watchdog_kill_ack", string("(음성대조 주입)"));
     let r = judge(
         checks.host,
         &injected,
@@ -480,8 +482,8 @@ fn self_test(host: &mut dyn CliHost, vocabulary: &Vocabulary) -> Result<i32, Rai
         "★E9 음성대조: 호스트 사인을 모델 평면에 넣어도 ① 은 서지 않는다(호스트 우선은 코드다)",
         is_false(&r),
     );
-    let flagged = matches!(field(&r, "reasons"), PyValue::List(reasons)
-        if reasons.iter().any(|reason| matches!(reason, PyValue::Str(text) if text.to_utf8().is_some_and(|text| text.contains("배선 오류")))));
+    let flagged = matches!(field(&r, "reasons"), Record::Array(reasons)
+        if reasons.iter().any(|reason| matches!(reason, Record::String(text) if text.as_str().is_some_and(|text| text.contains("배선 오류")))));
     checks.check(
         "★E9b 그 겹침을 배선 오류로 지목한다(조용한 통과 ✗)",
         same_names(field(&r, "vocabulary_collisions"), &["watchdog_kill_ack"]) && flagged,
@@ -554,17 +556,17 @@ impl Dependency for ProcessHost {
         self.bridge.load()
     }
 
-    fn utc(&mut self, value: &PyStr, field: &str) -> Result<PyValue, Raised> {
+    fn utc(&mut self, value: &PyStr, field: &str) -> Result<Record, Raised> {
         self.bridge.utc(value, field)
     }
 
     fn kill_events(
         &mut self,
         lines: &[PyStr],
-        started: &PyValue,
-        ended: &PyValue,
+        started: &Record,
+        ended: &Record,
         tolerance_s: &BigInt,
-    ) -> Result<PyValue, Raised> {
+    ) -> Result<Record, Raised> {
         self.bridge.kill_events(lines, started, ended, tolerance_s)
     }
 

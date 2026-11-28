@@ -4,16 +4,14 @@
 //! representative request length it also re-checks the `max-num-seqs` formula against the KV tokens the engine reported.
 //!
 //! The runtime works on ordered JSON values. The JSONL v1 API uses the same
-//! decision order with its wider legacy value representation.
+//! decision order with wide wire records.
 use crate::model_dyn::{int_floor_div, json_int, json_member, json_text, json_truthy, Message};
 use crate::model_files::ModelValue;
-use crate::pyexpr::{exception, Res};
-use agent_runtime_support::failure::Failure;
+use crate::operation_record::{ensure_hashable, float_gt, float_of, mapping, multiply, truthy, Members};
+use crate::pyexpr::Res;
+use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::pydyn::{as_get_target, ensure_hashable};
-use agent_runtime_support::pyops::{compare, multiply, Compare};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::{Map, Value};
 use fancy_regex::Regex;
 use num_bigint::BigInt;
@@ -27,27 +25,19 @@ pub const OOM_SIGNATURES: [&str; 3] = [
     "No available memory for the cache blocks",
     "ValueError: To serve at least one request",
 ];
-/// `float(value)`, including the legacy decoder's shared NaN object.
-fn float_of(value: &PyValue) -> Res<f64> {
-    crate::pyexpr::float_of(value.peel())
-}
-/// `_profile_gib(profile, key)`: a GiB figure of the engine's profile as a float; `None` when the profile is empty or does not
-/// have the key. A profile that is not a dict has no `get`; a key that cannot be hashed is refused.
-pub fn profile_gib(profile: &PyValue, key: &PyValue) -> Res<Option<f64>> {
-    if !profile.is_truthy() {
+/// The named engine measurement of an open profile, with the historical
+/// validation order for nonobjects and unhashable keys.
+pub fn profile_gib(profile: &Record, key: &Record) -> Res<Option<f64>> {
+    if !truthy(profile) {
         return Ok(None);
     }
-    let members = as_get_target(profile)?;
+    let fields = mapping(profile)?;
     ensure_hashable(key)?;
-    let found = match key.peel() {
-        PyValue::Str(name) => members
-            .keyed_entries()
-            .find(|(other, held, _)| other.is_none() && *held == name)
-            .map(|(_, _, value)| value),
-        _ => None,
-    };
+    let found = key.text().and_then(|name| {
+        fields.iter().find(|(key, _)| key == name).map(|(_, value)| value)
+    });
     match found {
-        Some(value) if !matches!(value.peel(), PyValue::None) => float_of(value).map(Some),
+        Some(value) if !matches!(value, Record::Null) => float_of(value).map(Some),
         _ => Ok(None),
     }
 }
@@ -81,45 +71,6 @@ trait TrialValue: Clone {
         } else {
             value.field_value().float().map(Some)
         }
-    }
-}
-impl TrialValue for PyValue {
-    type Object = PyDict;
-    fn member(&self, key: &str) -> Res<&Self> {
-        Ok(as_get_target(self)?.get(key).unwrap_or(&PyValue::None))
-    }
-    fn put(map: &mut PyDict, key: &str, value: Self) {
-        map.set(key, value);
-    }
-    fn object(map: PyDict) -> Self {
-        Self::Dict(map)
-    }
-    fn boolean(&self) -> Option<bool> {
-        match self.peel() {
-            Self::Bool(value) => Some(*value),
-            _ => None,
-        }
-    }
-    fn truthy(&self) -> bool {
-        self.is_truthy()
-    }
-    fn is_null(&self) -> bool {
-        matches!(self.peel(), Self::None)
-    }
-    fn null() -> Self {
-        Self::None
-    }
-    fn from_bool(flag: bool) -> Self {
-        Self::Bool(flag)
-    }
-    fn from_int(number: BigInt) -> Res<Self> {
-        Ok(Self::Int(number))
-    }
-    fn from_text(text: PyStr) -> Res<Self> {
-        Ok(Self::Str(text))
-    }
-    fn field_value(&self) -> ModelValue<'_> {
-        ModelValue::Legacy(self.peel())
     }
 }
 impl TrialValue for Value {
@@ -205,7 +156,7 @@ impl TrialValue for Record {
 
 /// `kv_fit_check(trial_result, typical_request_tokens)`: the KV-fit of the batch against the engine's reported KV tokens, as the
 /// original's dict. A check that cannot be made says so in `reason` (and leaves `checked` false).
-pub fn kv_fit_check(trial: &PyValue, typical: &PyValue) -> Res<PyDict> {
+pub fn kv_fit_check(trial: &Record, typical: &Record) -> Res<Members> {
     kv_fit_fields(check_kv_fit(trial, typical)?)
 }
 
@@ -233,9 +184,9 @@ fn kv_fit_fields<V: TrialValue>(check: KvFitCheck<V>) -> Res<V::Object> {
 }
 
 impl KvFitCheck<Record> {
-    pub(crate) fn report(&self) -> PyValue {
+    pub(crate) fn report(&self) -> Record {
         let fields = kv_fit_fields(self.clone()).expect("KV-fit fields are representable");
-        crate::model_files::record_to_value(&Record::Object(fields))
+        Record::Object(fields)
     }
 }
 
@@ -344,92 +295,18 @@ fn searchable(value: ModelValue<'_>) -> Res<PyStr> {
     })
 }
 // ── arithmetic on the caller's budget and margin ─────────────────────────────────────────────────
-/// A string or a list: what `*` repeats.
-fn is_repeatable(value: &PyValue) -> bool {
-    matches!(value.peel(), PyValue::Str(_) | PyValue::List(_))
-}
-/// `value.__index__()` of an integer or a boolean as a signed index-sized integer (`PyNumber_AsSsize_t`): `None` for any other
-/// type, the `OverflowError` of CPython for an integer outside the signed 64-bit range (whatever its sign).
-fn index_of(count: &PyValue) -> Res<Option<i64>> {
-    let number = match count.peel() {
-        PyValue::Int(number) => number.clone(),
-        PyValue::Bool(flag) => BigInt::from(u8::from(*flag)),
-        _ => return Ok(None),
-    };
-    i64::try_from(number).map(Some).map_err(|_| {
-        Failure::new(
-            "OverflowError",
-            "cannot fit 'int' into an index-sized integer",
-        )
-    })
-}
-/// The largest length CPython lets a sequence have (`PY_SSIZE_T_MAX`).
-const MAX_LENGTH: usize = isize::MAX as usize;
-/// `unit` repeated `times` times, built only after its whole length was reserved: `None` when that length cannot be addressed or
-/// the allocation is refused (nothing is pushed in that case).
-fn repeated<T: Clone>(unit: &[T], times: usize) -> Option<Vec<T>> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(unit.len().checked_mul(times)?).ok()?;
-    for _ in 0..times {
-        out.extend_from_slice(unit);
-    }
-    Some(out)
-}
-/// `sequence * count` once `count` is a valid index. A negative count is zero repetitions and an empty sequence stays empty for any
-/// count (nothing is built). Otherwise the result length is checked first, as CPython does: a string whose repetition would pass
-/// the signed index limit is the `OverflowError` "repeated string is too long"; a list whose repetition would is the empty-message
-/// `MemoryError`, which is also what a refused allocation of either is.
-fn repeat_sequence(sequence: &PyValue, count: i64) -> Res<PyValue> {
-    let memory_error = || Failure::new("MemoryError", "");
-    let times = usize::try_from(count).unwrap_or(0);
-    match sequence.peel() {
-        PyValue::Str(own) => {
-            let unit = own.code_points();
-            if times == 0 || unit.is_empty() {
-                return Ok(PyValue::Str(PyStr::default()));
-            }
-            if times > MAX_LENGTH / unit.len() {
-                return Err(Failure::new("OverflowError", "repeated string is too long"));
-            }
-            let points = repeated(unit, times).ok_or_else(memory_error)?;
-            Ok(PyValue::Str(PyStr::from_code_points(points)))
-        }
-        PyValue::List(items) => {
-            if times == 0 || items.is_empty() {
-                return Ok(PyValue::List(Vec::new()));
-            }
-            if items.len() > MAX_LENGTH / times {
-                return Err(memory_error());
-            }
-            repeated(items, times)
-                .map(PyValue::List)
-                .ok_or_else(memory_error)
-        }
-        other => Ok(other.clone()),
-    }
-}
-/// `left * right` as CPython evaluates it. Two numbers multiply as numbers, whatever their size (no index conversion is involved).
-/// Otherwise a string or list on the left (and then on the right) is repeated by the other operand: that operand must be an
-/// integer or boolean that fits a signed index-sized integer (`OverflowError` if it does not, checked before a negative count
-/// becomes zero), or else the sequence's own `TypeError` names the other operand's type. Other operands are the common operator's
-/// `TypeError`.
-pub fn product(left: &PyValue, right: &PyValue) -> Res<PyValue> {
-    let (left, right) = (left.peel(), right.peel());
+/// A sequence's own error names the other operand's type.
+pub fn product(left: &Record, right: &Record) -> Res<Record> {
     for (sequence, other) in [(left, right), (right, left)] {
-        if is_repeatable(sequence) {
-            return match index_of(other)? {
-                Some(count) => repeat_sequence(sequence, count),
-                None => Err(Failure::new(
-                    "TypeError",
-                    &format!(
-                        "can't multiply sequence by non-int of type '{}'",
-                        other.type_name()
-                    ),
-                )),
-            };
+        if matches!(sequence, Record::String(_) | Record::Array(_))
+            && !matches!(other, Record::Integer(_) | Record::Bool(_))
+        {
+            return Err(Failure::new("TypeError", &format!(
+                "can't multiply sequence by non-int of type '{}'", other.type_name()
+            )));
         }
     }
-    multiply(left, right).map_err(exception)
+    multiply(left, right)
 }
 fn fixed_float(number: f64, places: u32) -> String {
     agent_runtime_support::repr_text::format_fixed_decimal(number, places)
@@ -460,9 +337,9 @@ enum TrialBudget<'a> {
         gib: f64,
         margin: f64,
     },
-    Legacy {
-        gib: &'a PyValue,
-        margin: &'a PyValue,
+    Wire {
+        gib: &'a Record,
+        margin: &'a Record,
     },
 }
 
@@ -472,11 +349,11 @@ impl TrialBudget<'_> {
             Self::Native { gib, margin } if gib != 0.0 => {
                 Ok(Some(gib * if margin != 0.0 { margin } else { 1.0 }))
             }
-            Self::Legacy { gib, margin } if gib.is_truthy() => {
-                let margin = if margin.is_truthy() {
+            Self::Wire { gib, margin } if truthy(gib) => {
+                let margin = if truthy(margin) {
                     margin
                 } else {
-                    &PyValue::Float(1.0)
+                    &Record::Float(1.0)
                 };
                 Ok(Some(float_of(gib)? * float_of(margin)?))
             }
@@ -487,31 +364,28 @@ impl TrialBudget<'_> {
     fn ceiling(&self) -> Res<Ceiling> {
         match *self {
             Self::Native { gib, margin } => Ok(Ceiling::Native(gib * margin)),
-            Self::Legacy { gib, margin } => product(gib, margin).map(Ceiling::Legacy),
+            Self::Wire { gib, margin } => product(gib, margin).map(Ceiling::Wire),
         }
     }
 }
 
 enum Ceiling {
     Native(f64),
-    Legacy(PyValue),
+    Wire(Record),
 }
 
 impl Ceiling {
     fn is_exceeded_by(&self, resident: f64) -> Res<bool> {
         match self {
             Self::Native(ceiling) => Ok(resident > *ceiling),
-            Self::Legacy(ceiling) => {
-                compare(Compare::Greater, &PyValue::Float(resident), ceiling.peel())
-                    .map_err(exception)
-            }
+            Self::Wire(ceiling) => float_gt(resident, ceiling),
         }
     }
 
     fn format(&self) -> Res<String> {
         match self {
             Self::Native(ceiling) => Ok(fixed_float(*ceiling, 2)),
-            Self::Legacy(ceiling) => fixed_number(ModelValue::Legacy(ceiling), 2),
+            Self::Wire(ceiling) => fixed_number(ModelValue::Wire(ceiling), 2),
         }
     }
 }
@@ -699,15 +573,15 @@ pub(crate) fn classify_wire(
         .map(Record::Object)
 }
 
-pub(crate) fn classify_legacy(
-    trial: &PyValue,
-    budget_gib: &PyValue,
-    safety_margin: &PyValue,
-    typical: &PyValue,
-) -> Res<PyDict> {
+pub(crate) fn classify_request(
+    trial: &Record,
+    budget_gib: &Record,
+    safety_margin: &Record,
+    typical: &Record,
+) -> Res<Members> {
     classification_fields(classify_trial(
         trial,
-        TrialBudget::Legacy {
+        TrialBudget::Wire {
             gib: budget_gib,
             margin: safety_margin,
         },

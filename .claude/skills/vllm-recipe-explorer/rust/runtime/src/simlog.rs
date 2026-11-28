@@ -11,7 +11,7 @@
 //!
 //! The behaviour is the original's, including what it does not do: no atomic write, no rollback, no lock, no bounds on the trial
 //! number; an earlier file or the beginning of a failed one stays. `json.dump` writes the chunks of the pure-Python encoder one by one
-//! (see `PyValue::json_dump_chunks`), so what a file holds when a chunk cannot be encoded as UTF-8 (a lone surrogate) is every chunk
+//! (see `operation_record::write_json_chunks`), so what a file holds when a chunk cannot be encoded as UTF-8 (a lone surrogate) is every chunk
 //! before it; a text file's `write` encodes its chunk first, so the failing chunk is not written and the bytes of the earlier ones are
 //! flushed when the file is closed. The candidate YAML is rendered whole by `yaml::to_block_text` before any write, and the text it
 //! writes never needs the encoding to fail (every character it cannot write is escaped), so it is written as one piece.
@@ -20,13 +20,15 @@
 //! passes one that is not interested. Nothing here selects a provider or looks anything up.
 
 use crate::escalation::Raised;
-use crate::model_files::{exists, fspath, is_dir, join, os_failure, ModelValue};
-use crate::pyexpr::int_of;
+use crate::model_files::{exists, is_dir, join, os_failure, wire_text, ModelValue};
+use crate::operation_record::{
+    self, bind, int_of, string, text, Layout, Members, ObjectFields,
+};
 use crate::recipe_set::split_path;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pycall::{required, Param, Signature};
-use agent_runtime_support::pystr::{EncodeFailure, PyStr};
-use agent_runtime_support::pyvalue::{DumpError, PyDict, PyValue, StreamError};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::json::call::{required, Param, Signature};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::text::{CodePointString as PyStr, EncodeFailure};
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
 use std::io::Write;
@@ -46,7 +48,7 @@ pub trait Host {
     }
     /// One file-system step, in order: `makedirs`, `makedirs_error`, `file_open`, `file_open_error`, `file_write_error`,
     /// `file_close_error`, `file_close`.
-    fn record(&mut self, _name: &str, _fields: Vec<(&str, PyValue)>) {}
+    fn record(&mut self, _name: &str, _fields: Vec<(&str, Record)>) {}
     /// The raw end of a file just opened. A production host keeps the real file; the checks' host may wrap it in a controlled one.
     fn raw_file(&mut self, _path: &PyStr, file: std::fs::File) -> Box<dyn Raw> {
         Box::new(FsRaw::new(file))
@@ -122,9 +124,9 @@ fn encode_error(object: &PyStr, failure: EncodeFailure) -> Box<Thrown> {
 }
 
 /// What `json` raised, as the message Python prints (without the class name the display adds).
-fn dump_error(error: DumpError) -> Box<Thrown> {
-    let class = error.python_type();
-    let shown = error.to_string();
+fn dump_error(error: Failure) -> Box<Thrown> {
+    let class = error.class;
+    let shown = error.message.to_utf8().expect("JSON encoder diagnostics are UTF-8");
     let message = shown
         .strip_prefix(&format!("{class}: "))
         .unwrap_or(&shown)
@@ -189,21 +191,21 @@ fn makedirs_text(name: &PyStr) -> Done<()> {
 }
 
 /// `os.makedirs(path, exist_ok=True)` of the module's own `os` (the call the checks observe at the top level only).
-fn makedirs(host: &mut dyn Host, path: &PyValue) -> Done<()> {
+fn makedirs(host: &mut dyn Host, path: &Record) -> Done<()> {
     if host.enabled() {
-        let mut keywords = PyDict::new();
-        keywords.set("exist_ok", PyValue::Bool(true));
+        let mut keywords = Members::new();
+        keywords.set("exist_ok", Record::Bool(true));
         host.record(
             "makedirs",
             vec![
                 ("path", path.clone()),
-                ("args", PyValue::List(Vec::new())),
-                ("kwargs", PyValue::Dict(keywords)),
+                ("args", Record::Array(Vec::new())),
+                ("kwargs", Record::Object(keywords)),
             ],
         );
     }
-    let outcome = match path.peel() {
-        PyValue::Str(text) => makedirs_text(text),
+    let outcome = match path {
+        Record::String(path) => makedirs_text(&wire_text(path)),
         other => Err(type_error(format!(
             "expected str, bytes or os.PathLike object, not {}",
             other.type_name()
@@ -214,8 +216,8 @@ fn makedirs(host: &mut dyn Host, path: &PyValue) -> Done<()> {
             host.record(
                 "makedirs_error",
                 vec![
-                    ("type", PyValue::str(&failure.raised.class)),
-                    ("message", PyValue::Str(failure.raised.message.clone())),
+                    ("type", string(&failure.raised.class)),
+                    ("message", Record::String(text(&failure.raised.message))),
                 ],
             );
         }
@@ -223,9 +225,9 @@ fn makedirs(host: &mut dyn Host, path: &PyValue) -> Done<()> {
     outcome
 }
 
-fn directory_text(run_dir: &PyValue) -> &PyStr {
-    match run_dir.peel() {
-        PyValue::Str(dir) => dir,
+fn directory_text(run_dir: &Record) -> PyStr {
+    match run_dir {
+        Record::String(dir) => wire_text(dir),
         _ => unreachable!("a run directory that is not text failed in makedirs"),
     }
 }
@@ -449,9 +451,9 @@ impl TextFile {
             host.record(
                 "file_write_error",
                 vec![
-                    ("path", PyValue::Str(self.path.clone())),
-                    ("type", PyValue::str(&failure.raised.class)),
-                    ("message", PyValue::Str(failure.raised.message.clone())),
+                    ("path", Record::String(text(&self.path))),
+                    ("type", string(&failure.raised.class)),
+                    ("message", Record::String(text(&failure.raised.message))),
                 ],
             );
         }
@@ -468,9 +470,9 @@ impl TextFile {
     }
 
     /// `fh.write(value)` for a value of any type: only text is accepted.
-    pub fn write_value(&mut self, host: &mut dyn Host, value: &PyValue) -> Done<()> {
-        match value.peel() {
-            PyValue::Str(text) => self.write_text(host, text),
+    pub fn write_value(&mut self, host: &mut dyn Host, value: &Record) -> Done<()> {
+        match value {
+            Record::String(value) => self.write_text(host, &wire_text(value)),
             other => {
                 let failure = type_error(format!(
                     "write() argument must be str, not {}",
@@ -524,14 +526,14 @@ impl TextFile {
             match &outcome {
                 Ok(()) => host.record(
                     "file_close",
-                    vec![("path", PyValue::Str(self.path.clone()))],
+                    vec![("path", Record::String(text(&self.path)))],
                 ),
                 Err(failure) => host.record(
                     "file_close_error",
                     vec![
-                        ("path", PyValue::Str(self.path.clone())),
-                        ("type", PyValue::str(&failure.raised.class)),
-                        ("message", PyValue::Str(failure.raised.message.clone())),
+                        ("path", Record::String(text(&self.path))),
+                        ("type", string(&failure.raised.class)),
+                        ("message", Record::String(text(&failure.raised.message))),
                     ],
                 ),
             }
@@ -542,17 +544,17 @@ impl TextFile {
 
 fn open_text(host: &mut dyn Host, path: &PyStr, append: bool) -> Done<TextFile> {
     if host.enabled() {
-        let mut keywords = PyDict::new();
-        keywords.set("encoding", PyValue::str("utf-8"));
+        let mut keywords = Members::new();
+        keywords.set("encoding", string("utf-8"));
         host.record(
             "file_open",
             vec![
-                ("path", PyValue::Str(path.clone())),
+                ("path", Record::String(text(path))),
                 (
                     "args",
-                    PyValue::List(vec![PyValue::str(if append { "a" } else { "w" })]),
+                    Record::Array(vec![string(if append { "a" } else { "w" })]),
                 ),
-                ("kwargs", PyValue::Dict(keywords)),
+                ("kwargs", Record::Object(keywords)),
             ],
         );
     }
@@ -578,9 +580,9 @@ fn open_text(host: &mut dyn Host, path: &PyStr, append: bool) -> Done<TextFile> 
                 host.record(
                     "file_open_error",
                     vec![
-                        ("path", PyValue::Str(path.clone())),
-                        ("type", PyValue::str(&failure.raised.class)),
-                        ("message", PyValue::Str(failure.raised.message.clone())),
+                        ("path", Record::String(text(path))),
+                        ("type", string(&failure.raised.class)),
+                        ("message", Record::String(text(&failure.raised.message))),
                     ],
                 );
             }
@@ -642,22 +644,22 @@ pub fn run_in_block<T>(
 }
 
 /// `json.dump(value, fh, ensure_ascii=False, indent=2)`: the encoder's chunks go to the file one by one.
-fn dump_json(host: &mut dyn Host, file: &mut TextFile, value: &PyValue) -> Done<()> {
-    match value.json_dump_chunks(2, &mut |chunk: &PyStr| file.write_text(host, chunk)) {
-        Ok(()) => Ok(()),
-        Err(StreamError::Sink(failure)) => Err(failure),
-        Err(StreamError::Dump(error)) => Err(dump_error(error)),
-    }
+fn dump_json(host: &mut dyn Host, file: &mut TextFile, value: &Record) -> Done<()> {
+    operation_record::write_json_chunks(value, 2, |chunk| file.write_text(host, chunk), dump_error)
 }
 
 // ── the five functions ───────────────────────────────────────────────────────────────────────────
 
 /// `os.path.join(repo_root, "docs", "simlog", run_id)`: a `repo_root` that is not a path fails first (`os.fspath`), then the first
 /// component that is not (`join() argument must be ...`, raised `from None`).
-fn join_run(repo_root: &PyValue, run_id: &PyValue) -> Done<PyStr> {
-    let root = fspath(repo_root, false).map_err(from_failure)?;
-    let id = match run_id.peel() {
-        PyValue::Str(text) => text,
+fn join_run(repo_root: &Record, run_id: &Record) -> Done<PyStr> {
+    let Record::String(root) = repo_root else {
+        return Err(type_error(format!(
+            "expected str, bytes or os.PathLike object, not {}", repo_root.type_name()
+        )));
+    };
+    let id = match run_id {
+        Record::String(text) => text,
         other => {
             let mut failure = Raised::plain(
                 "TypeError",
@@ -670,7 +672,7 @@ fn join_run(repo_root: &PyValue, run_id: &PyValue) -> Done<PyStr> {
             return Err(thrown(failure));
         }
     };
-    Ok(run_path(root, id))
+    Ok(run_path(&wire_text(root), &wire_text(id)))
 }
 
 fn run_path(root: &PyStr, id: &PyStr) -> PyStr {
@@ -679,15 +681,15 @@ fn run_path(root: &PyStr, id: &PyStr) -> PyStr {
     join(&simlog, id)
 }
 
-pub fn new_run_dir(host: &mut dyn Host, repo_root: &PyValue, run_id: &PyValue) -> Done<PyValue> {
-    let run_dir = PyValue::Str(join_run(repo_root, run_id)?);
+pub fn new_run_dir(host: &mut dyn Host, repo_root: &Record, run_id: &Record) -> Done<Record> {
+    let run_dir = Record::String(text(&join_run(repo_root, run_id)?));
     makedirs(host, &run_dir)?;
     Ok(run_dir)
 }
 
 /// `"trial%02d" % int(trial_number)`.
-pub fn trial_prefix(trial_number: &PyValue) -> Done<PyStr> {
-    let number = int_of(trial_number.peel()).map_err(from_failure)?;
+pub fn trial_prefix(trial_number: &Record) -> Done<PyStr> {
+    let number = int_of(trial_number).map_err(from_failure)?;
     let digits = number.to_string();
     let magnitude = digits.trim_start_matches('-');
     if magnitude.len() > 4300 {
@@ -704,21 +706,27 @@ pub fn trial_prefix(trial_number: &PyValue) -> Done<PyStr> {
     Ok(PyStr::new(&format!("trial{shown}")))
 }
 
-/// The candidate's serialization: YAML when the module's `_yaml` is set, else the JSON the other files use.
-pub fn write_trial(
-    host: &mut dyn Host,
-    yaml_enabled: bool,
-    arguments: [&PyValue; 6],
-) -> Done<PyValue> {
-    let [run_dir, trial_number, log_text, profile, candidate, smoke] = arguments;
+/// Request fields retained until each trial file is opened and written.
+pub struct TrialArguments<'a> {
+    pub run_dir: &'a Record,
+    pub trial_number: &'a Record,
+    pub log_text: &'a Record,
+    pub profile: &'a Record,
+    pub candidate: &'a Record,
+    pub smoke: &'a Record,
+}
+
+/// Writes the candidate as YAML when enabled, and JSON otherwise.
+pub fn write_trial(host: &mut dyn Host, yaml_enabled: bool, arguments: TrialArguments<'_>) -> Done<Record> {
+    let TrialArguments { run_dir, trial_number, log_text, profile, candidate, smoke } = arguments;
     makedirs(host, run_dir)?;
     let prefix = trial_prefix(trial_number)?;
     write_trial_files(
         host,
-        directory_text(run_dir),
+        &directory_text(run_dir),
         &prefix,
         |host, file| {
-            if matches!(log_text.peel(), PyValue::None) {
+            if matches!(log_text, Record::Null) {
                 file.write_text(host, &PyStr::default())
             } else {
                 file.write_value(host, log_text)
@@ -727,14 +735,14 @@ pub fn write_trial(
         |host, file| dump_json(host, file, profile),
         |host, file| {
             if yaml_enabled {
-                dump_candidate_yaml(host, file, ModelValue::Legacy(candidate))
+                dump_candidate_yaml(host, file, ModelValue::Wire(candidate))
             } else {
                 dump_json(host, file, candidate)
             }
         },
         |host, file| dump_json(host, file, smoke),
     )
-    .map(|()| PyValue::Str(prefix))
+    .map(|()| Record::String(text(&prefix)))
 }
 
 fn dump_candidate_yaml(
@@ -746,7 +754,7 @@ fn dump_candidate_yaml(
     let value = match candidate {
         ModelValue::Native(value) => value,
         other => {
-            native = Value::try_from(&other.to_legacy()).map_err(|error| {
+            native = operation_record::project(&other.to_record()).map_err(|error| {
                 thrown(Raised::new(
                     "RepresenterError",
                     "yaml.representer",
@@ -789,16 +797,16 @@ fn write_trial_files(
 
 pub fn append_correction(
     host: &mut dyn Host,
-    run_dir: &PyValue,
-    record: &PyValue,
-) -> Done<PyValue> {
+    run_dir: &Record,
+    record: &Record,
+) -> Done<Record> {
     makedirs(host, run_dir)?;
-    append_correction_at(host, directory_text(run_dir), record).map(PyValue::Str)
+    append_correction_at(host, &directory_text(run_dir), record).map(|value| Record::String(text(&value)))
 }
 
-fn append_correction_at(host: &mut dyn Host, run_dir: &PyStr, record: &PyValue) -> Done<PyStr> {
+fn append_correction_at(host: &mut dyn Host, run_dir: &PyStr, record: &Record) -> Done<PyStr> {
     let path = join(run_dir, &PyStr::new("correction_history.jsonl"));
-    let mut line = record.dumps_unicode().map_err(dump_error)?;
+    let mut line = operation_record::render(record, false, Layout::Compact).map_err(dump_error)?;
     with_text(host, &path, true, |host, file| {
         line.push_str("\n");
         file.write_text(host, &line)
@@ -806,12 +814,12 @@ fn append_correction_at(host: &mut dyn Host, run_dir: &PyStr, record: &PyValue) 
     Ok(path)
 }
 
-pub fn write_summary(host: &mut dyn Host, run_dir: &PyValue, summary: &PyValue) -> Done<PyValue> {
+pub fn write_summary(host: &mut dyn Host, run_dir: &Record, summary: &Record) -> Done<Record> {
     makedirs(host, run_dir)?;
-    write_summary_at(host, directory_text(run_dir), summary).map(PyValue::Str)
+    write_summary_at(host, &directory_text(run_dir), summary).map(|value| Record::String(text(&value)))
 }
 
-fn write_summary_at(host: &mut dyn Host, run_dir: &PyStr, summary: &PyValue) -> Done<PyStr> {
+fn write_summary_at(host: &mut dyn Host, run_dir: &PyStr, summary: &Record) -> Done<PyStr> {
     let path = join(run_dir, &PyStr::new("run_summary.json"));
     with_text(host, &path, false, |host, file| {
         dump_json(host, file, summary)
@@ -851,18 +859,18 @@ impl RunLog {
             &self.directory,
             &prefix,
             |host, file| file.write_text(host, &PyStr::new(log_text)),
-            |host, file| dump_json(host, file, &profile.to_legacy()),
+            |host, file| dump_json(host, file, &profile.to_record()),
             |host, file| dump_candidate_yaml(host, file, candidate),
-            |host, file| dump_json(host, file, &smoke.to_legacy()),
+            |host, file| dump_json(host, file, &smoke.to_record()),
         )
     }
 
     pub(crate) fn append_correction(&self, record: &Value) -> Done<()> {
         makedirs_text(&self.directory)?;
-        append_correction_at(&mut Plain, &self.directory, &PyValue::from(record)).map(|_| ())
+        append_correction_at(&mut Plain, &self.directory, &Record::from(record.clone())).map(|_| ())
     }
 
-    pub(crate) fn write_summary(&self, summary: &PyValue) -> Done<()> {
+    pub(crate) fn write_summary(&self, summary: &Record) -> Done<()> {
         makedirs_text(&self.directory)?;
         // Keep the Python float spelling and the existing streamed write boundaries.
         write_summary_at(&mut Plain, &self.directory, summary).map(|_| ())
@@ -871,21 +879,21 @@ impl RunLog {
     /// Writes the refusal report with the gate's exact integer measurements.
     pub(crate) fn write_ram_gate_summary(
         &self,
-        fields: impl IntoIterator<Item = (&'static str, PyValue)>,
+        fields: impl IntoIterator<Item = (&'static str, Record)>,
         gate: crate::memory::GateReport<Option<num_bigint::BigInt>>,
         history: &[Value],
     ) -> Done<()> {
-        let mut summary = PyDict::new();
+        let mut summary = Members::new();
         for (name, value) in fields {
             summary.set(name, value);
         }
-        summary.set("ram_gate", PyValue::Dict(gate.into_wire_integers()));
+        summary.set("ram_gate", Record::Object(gate.into_wire_integers()));
         summary.set(
             "correction_history",
-            PyValue::List(history.iter().map(PyValue::from).collect()),
+            Record::Array(history.iter().cloned().map(Record::from).collect()),
         );
         makedirs_text(&self.directory)?;
-        write_summary_at(&mut Plain, &self.directory, &PyValue::Dict(summary)).map(|_| ())
+        write_summary_at(&mut Plain, &self.directory, &Record::Object(summary)).map(|_| ())
     }
 }
 
@@ -963,20 +971,25 @@ pub fn call(
     function: Function,
     host: &mut dyn Host,
     yaml_enabled: bool,
-    args: &[PyValue],
-    kwargs: &PyDict,
-) -> Done<PyValue> {
+    args: &[Record],
+    kwargs: &Members,
+) -> Done<Record> {
     let signature = function.signature();
-    let bound = signature.bind(args, kwargs).map_err(from_failure)?;
+    let bound = bind(&signature, args, kwargs).map_err(from_failure)?;
     match function {
         Function::NewRunDir => new_run_dir(host, &bound[0], &bound[1]),
-        Function::TrialPrefix => trial_prefix(&bound[0]).map(PyValue::Str),
+        Function::TrialPrefix => trial_prefix(&bound[0]).map(|prefix| Record::String(text(&prefix))),
         Function::WriteTrial => write_trial(
             host,
             yaml_enabled,
-            [
-                &bound[0], &bound[1], &bound[2], &bound[3], &bound[4], &bound[5],
-            ],
+            TrialArguments {
+                run_dir: &bound[0],
+                trial_number: &bound[1],
+                log_text: &bound[2],
+                profile: &bound[3],
+                candidate: &bound[4],
+                smoke: &bound[5],
+            },
         ),
         Function::AppendCorrection => append_correction(host, &bound[0], &bound[1]),
         Function::WriteSummary => write_summary(host, &bound[0], &bound[1]),
@@ -984,18 +997,18 @@ pub fn call(
 }
 
 /// `yaml_version` of the profile: the module's `_yaml.__version__`, or `None` for `_yaml = None`.
-pub fn yaml_version(yaml_enabled: bool) -> PyValue {
+pub fn yaml_version(yaml_enabled: bool) -> Record {
     if yaml_enabled {
-        PyValue::str(YAML_VERSION)
+        string(YAML_VERSION)
     } else {
-        PyValue::None
+        Record::Null
     }
 }
 
 /// The module global as a value: `{"yaml_enabled", "yaml_version"}`.
-pub fn profile_value(yaml_enabled: bool) -> PyValue {
-    let mut profile = PyDict::new();
-    profile.set("yaml_enabled", PyValue::Bool(yaml_enabled));
+pub fn profile_value(yaml_enabled: bool) -> Record {
+    let mut profile = Members::new();
+    profile.set("yaml_enabled", Record::Bool(yaml_enabled));
     profile.set("yaml_version", yaml_version(yaml_enabled));
-    PyValue::Dict(profile)
+    Record::Object(profile)
 }

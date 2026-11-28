@@ -14,14 +14,13 @@
 //! are the real functions: arguments are bound at each call, and nothing about the files is cached.
 
 use crate::feedback::Clock;
-use crate::generation_api::{resolve, Context, Function};
-use crate::model_api::encode;
-use crate::observe::same_value;
+use crate::generation_api::{resolve, Context, Function, Output};
+use crate::model_files::wire_text;
+use crate::operation_record::{self, Members, ObjectFields};
+use agent_runtime_support::json::wire::Record;
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::loads_objects;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::hint::black_box;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Instant;
@@ -44,17 +43,17 @@ pub struct LogExpectation {
 pub struct Case {
     pub metric: String,
     function: &'static Function,
-    args: Vec<PyValue>,
-    kwargs: PyDict,
+    args: Vec<Record>,
+    kwargs: Members,
     context: Context,
-    pub expected: PyValue,
+    pub expected: Record,
     expected_stderr: PyStr,
     files: Vec<FileExpectation>,
     log: Option<LogExpectation>,
 }
 
 impl Case {
-    fn call(&self) -> Res<PyValue> {
+    fn call(&self) -> Res<Output> {
         let mut stderr = PyStr::default();
         self.function
             .call(&self.args, &self.kwargs, &self.context, &mut stderr)
@@ -65,10 +64,9 @@ fn benchmark_error(message: String) -> Failure {
     Failure::new("BenchmarkError", &message)
 }
 
-fn text_of(members: &PyDict, key: &str) -> Res<String> {
-    match members.get(key) {
-        Some(PyValue::Str(own)) => own
-            .to_utf8()
+fn text_of(members: &Members, key: &str) -> Res<String> {
+    match members.field(key) {
+        Some(Record::String(own)) => own.as_str().map(str::to_owned)
             .ok_or_else(|| benchmark_error(format!("{key} is not text"))),
         _ => Err(benchmark_error(format!(
             "a fixture row has no text member {key}"
@@ -76,9 +74,9 @@ fn text_of(members: &PyDict, key: &str) -> Res<String> {
     }
 }
 
-fn mode_of(members: &PyDict) -> Res<u32> {
-    match members.get("mode") {
-        Some(PyValue::Int(number)) => u32::try_from(number.clone())
+fn mode_of(members: &Members) -> Res<u32> {
+    match members.field("mode") {
+        Some(Record::Integer(number)) => number.parse::<u32>()
             .map_err(|_| benchmark_error("a mode is out of range".to_string())),
         _ => Err(benchmark_error(
             "a file expectation has no mode".to_string(),
@@ -86,9 +84,9 @@ fn mode_of(members: &PyDict) -> Res<u32> {
     }
 }
 
-fn dict_of(value: &PyValue) -> Res<&PyDict> {
+fn dict_of(value: &Record) -> Res<&Members> {
     match value {
-        PyValue::Dict(map) => Ok(map),
+        Record::Object(map) => Ok(map),
         _ => Err(benchmark_error(
             "a fixture member is not an object".to_string(),
         )),
@@ -98,51 +96,51 @@ fn dict_of(value: &PyValue) -> Res<&PyDict> {
 /// Reads the fixture: a JSON array of `{metric, operation, args, kwargs, context?, expected, expected_stderr?, files?, log?}`,
 /// parsed once.
 pub fn load(source: &str) -> Res<Vec<Case>> {
-    let PyValue::List(rows) = loads_objects(source)
-        .map_err(|error| benchmark_error(format!("fixture is not JSON: {error}")))?
+    let Record::Array(rows) = operation_record::parse(&PyStr::new(source))
+        .map_err(|error| benchmark_error(format!("fixture is not JSON: {}", error.message.to_utf8().unwrap_or_default())))?
     else {
         return Err(benchmark_error("the fixture is not an array".to_string()));
     };
     let mut cases = Vec::new();
     for row in rows {
-        let PyValue::Dict(members) = row else {
+        let Record::Object(members) = row else {
             return Err(benchmark_error(
                 "a fixture row is not an object".to_string(),
             ));
         };
         let metric = text_of(&members, "metric")?;
         let function = resolve(&text_of(&members, "operation")?)?;
-        let args = match members.get("args") {
-            Some(PyValue::List(items)) => items.clone(),
+        let args = match members.field("args") {
+            Some(Record::Array(items)) => items.clone(),
             _ => Vec::new(),
         };
-        let kwargs = match members.get("kwargs") {
-            Some(PyValue::Dict(map)) => map.clone(),
-            _ => PyDict::new(),
+        let kwargs = match members.field("kwargs") {
+            Some(Record::Object(map)) => map.clone(),
+            _ => Members::new(),
         };
         let mut context = Context {
             clock: Clock::Local,
             skill_root: PyStr::default(),
         };
-        if let Some(PyValue::Dict(given)) = members.get("context") {
-            if let Some(PyValue::Str(now)) = given.get("now_iso") {
-                context.clock = Clock::Fixed(now.clone());
+        if let Some(Record::Object(given)) = members.field("context") {
+            if let Some(Record::String(now)) = given.field("now_iso") {
+                context.clock = Clock::Fixed(wire_text(now));
             }
-            if let Some(PyValue::Str(root)) = given.get("skill_root") {
-                context.skill_root = root.clone();
+            if let Some(Record::String(root)) = given.field("skill_root") {
+                context.skill_root = wire_text(root);
             }
         }
-        let Some(expected) = members.get("expected").cloned() else {
+        let Some(expected) = members.field("expected").cloned() else {
             return Err(benchmark_error(format!(
                 "{metric}: the row has no expected value"
             )));
         };
-        let expected_stderr = match members.get("expected_stderr") {
-            Some(PyValue::Str(text)) => text.clone(),
+        let expected_stderr = match members.field("expected_stderr") {
+            Some(Record::String(text)) => wire_text(text),
             _ => PyStr::default(),
         };
         let mut files = Vec::new();
-        if let Some(PyValue::List(list)) = members.get("files") {
+        if let Some(Record::Array(list)) = members.field("files") {
             for item in list {
                 let item = dict_of(item)?;
                 files.push(FileExpectation {
@@ -152,8 +150,8 @@ pub fn load(source: &str) -> Res<Vec<Case>> {
                 });
             }
         }
-        let log = match members.get("log") {
-            Some(value @ PyValue::Dict(_)) => {
+        let log = match members.field("log") {
+            Some(value @ Record::Object(_)) => {
                 let item = dict_of(value)?;
                 Some(LogExpectation {
                     path: text_of(item, "path")?,
@@ -238,8 +236,7 @@ pub fn run_cases(cases: &[Case], rounds: usize, iterations: usize) -> Res<String
                     failure.line().to_utf8().unwrap_or_default()
                 ))
             })?;
-        let value = encode(&value);
-        if !same_value(&case.expected, &value) || stderr != case.expected_stderr {
+        if !value.matches(&case.expected) || stderr != case.expected_stderr {
             return Err(benchmark_error(format!(
                 "{}: the value or the standard error differs from the saved original result: {}",
                 case.metric,

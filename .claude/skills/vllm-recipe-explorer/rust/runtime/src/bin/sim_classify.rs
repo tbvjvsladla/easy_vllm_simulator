@@ -1,4 +1,4 @@
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use recipe_runtime::classifier_cli::sim_classify_main;
 use recipe_runtime::cli::emit;
 use std::os::unix::ffi::OsStrExt;

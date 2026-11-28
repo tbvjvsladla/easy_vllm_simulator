@@ -104,9 +104,9 @@ impl GateHost {
 }
 
 impl Provider for GateHost {
-    fn mem_available_mib(&mut self) -> Res<PyValue> {
+    fn mem_available_mib(&mut self) -> Res<agent_runtime_support::json::wire::Record> {
         match self.mem {
-            Some(m) => Ok(PyValue::int(m)),
+            Some(m) => Ok(recipe_runtime::operation_record::integer(m)),
             // the unpatched original: the real /proc/meminfo
             None => mem::mem_available_mib(&mut recipe_runtime::memory_system::FileMeminfo::new(PyStr::new(mem::MEMINFO_PATH))),
         }
@@ -395,29 +395,27 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C3() -> R {
 }
 
 pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C5() -> R {
+    use agent_runtime_support::json::wire::Record;
     use recipe_runtime::model_card::crosscheck_external_vram;
-    let tol = PyValue::Float(0.05);
-    let never = |_: &PyValue| -> Res<PyValue> {
+    use recipe_runtime::operation_record::{parse, string, ObjectFields};
+    let tol = Record::Float(0.05);
+    let never = |_: &Record| -> Res<Record> {
         Err(agent_runtime_support::failure::Failure::new("AssertionError", "the network boundary must not be reached without a repo_id"))
     };
-    let r = crosscheck_external_vram(&PyValue::None, &PyValue::None, &tol, &never).map_err(owner)?;
-    req(jstr(field(&r, "verdict")).as_deref() == Some("UNAVAILABLE"), "predicate requirement failed at original line 1234")?;
-    req(is_none(field(&r, "external_total")), "no fabricated external total on lookup failure")?;
-    let reason = jstr(field(&r, "reason")).unwrap_or_default();
+    let r = crosscheck_external_vram(&Record::Null, &Record::Null, &tol, &never).map_err(owner)?;
+    req(r.field("verdict").and_then(Record::text).and_then(|value| value.as_str()) == Some("UNAVAILABLE"), "predicate requirement failed at original line 1234")?;
+    req(matches!(r.field("external_total"), Some(Record::Null)), "no fabricated external total on lookup failure")?;
+    let reason = r.field("reason").and_then(Record::text).and_then(|value| value.as_str()).unwrap_or_default();
     req(reason.contains("repo_id") || reason.contains("미지정"), "predicate requirement failed at original line 1236")?;
 
-    let stub = |_: &PyValue| -> Res<PyValue> {
-        Ok(pyjson_or_panic("{\"ok\": true, \"total\": 1000000, \"parameters\": {\"BF16\": 500000, \"F8_E4M3\": 500000}}"))
+    let stub = |_: &Record| -> Res<Record> {
+        parse(&PyStr::new("{\"ok\": true, \"total\": 1000000, \"parameters\": {\"BF16\": 500000, \"F8_E4M3\": 500000}}"))
     };
-    let r_ok = crosscheck_external_vram(&PyValue::None, &PyValue::str("org/model"), &tol, &stub).map_err(owner)?;
-    req(jstr(field(&r_ok, "verdict")).as_deref() == Some("OK") && jstr(field(&r_ok, "mode")).as_deref() == Some("ephemeral-estimate"), "predicate requirement failed at original line 1247")?;
-    req(is_int(field(&r_ok, "external_total"), 1_000_000), "predicate requirement failed at original line 1248")?;
-    req(!is_none(field(&r_ok, "external_native_weight_bytes_est")), "a successful ephemeral lookup must produce a real (non-None) pre-download size estimate")?;
-    req(!is_none(field(&r_ok, "external_native_weight_gib_est")), "predicate requirement failed at original line 1251")
-}
-
-fn pyjson_or_panic(text: &str) -> PyValue {
-    agent_runtime_support::pyjson::loads(text).unwrap_or(PyValue::None)
+    let r_ok = crosscheck_external_vram(&Record::Null, &string("org/model"), &tol, &stub).map_err(owner)?;
+    req(r_ok.field("verdict").and_then(Record::text).and_then(|value| value.as_str()) == Some("OK") && r_ok.field("mode").and_then(Record::text).and_then(|value| value.as_str()) == Some("ephemeral-estimate"), "predicate requirement failed at original line 1247")?;
+    req(matches!(r_ok.field("external_total"), Some(Record::Integer(number)) if number == "1000000"), "predicate requirement failed at original line 1248")?;
+    req(r_ok.field("external_native_weight_bytes_est").is_some_and(|value| !matches!(value, Record::Null)), "a successful ephemeral lookup must produce a real (non-None) pre-download size estimate")?;
+    req(r_ok.field("external_native_weight_gib_est").is_some_and(|value| !matches!(value, Record::Null)), "predicate requirement failed at original line 1251")
 }
 
 fn build_yaml_lines(recipe_json: &str) -> R<Vec<String>> {

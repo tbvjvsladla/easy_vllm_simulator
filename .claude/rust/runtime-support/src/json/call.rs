@@ -164,73 +164,79 @@ fn plural(count: usize) -> &'static str {
     }
 }
 
+/// A parameter's location in the original request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Positional(usize),
+    Keyword(usize),
+    Default,
+}
+
 impl Signature {
+    /// Bind by position so owned operation records can borrow their original
+    /// arguments, or write them back to the correct request slot.
+    pub fn sources<'a>(
+        &self,
+        positional: usize,
+        keywords: impl IntoIterator<Item = &'a Text<'a>>,
+    ) -> Result<Vec<Source>, BindError<'a>> {
+        let error = |kind| BindError {
+            function: self.name,
+            kind,
+        };
+        let total = self.params.len();
+        let mut slots = vec![Source::Default; total];
+        for (index, slot) in slots.iter_mut().take(positional).enumerate() {
+            *slot = Source::Positional(index);
+        }
+        for (order, key) in keywords.into_iter().enumerate() {
+            match self.params.iter().position(|param| key.as_str() == Some(param.name)) {
+                None if self.rest => {}
+                None => return Err(error(ErrorKind::UnexpectedKeyword(key))),
+                Some(index) if slots[index] != Source::Default => {
+                    return Err(error(ErrorKind::MultipleValues {
+                        parameter: self.params[index].name,
+                    }));
+                }
+                Some(index) => slots[index] = Source::Keyword(order),
+            }
+        }
+        if positional > total {
+            return Err(error(ErrorKind::TooManyPositionals {
+                required: self.params.iter().filter(|param| param.default.is_none()).count(),
+                total,
+                given: positional,
+            }));
+        }
+        let parameters: Vec<_> = self.params.iter().zip(&slots).filter_map(|(param, slot)| {
+            (param.default.is_none() && *slot == Source::Default).then_some(param.name)
+        }).collect();
+        if !parameters.is_empty() {
+            return Err(error(ErrorKind::Missing { parameters }));
+        }
+        Ok(slots)
+    }
+
     /// Inspect keywords in wire order, then positional arity, then missing parameters.
     pub fn bind<'a>(
         &self,
         args: Array<'a>,
         kwargs: Fields<'a>,
     ) -> Result<Bound<'a>, BindError<'a>> {
-        let error = |kind| BindError {
-            function: self.name,
-            kind,
+        let keywords: Vec<_> = kwargs.iter().collect();
+        let sources = self.sources(args.len(), keywords.iter().map(|(key, _)| *key))?;
+        let rest = if self.rest {
+            keywords.iter().copied().filter(|(key, _)| {
+                !self.params.iter().any(|param| key.as_str() == Some(param.name))
+            }).collect()
+        } else {
+            Vec::new()
         };
-        let total = self.params.len();
-        let mut supplied = vec![None; total];
-        for (slot, value) in supplied.iter_mut().zip(args.iter()) {
-            *slot = Some(value);
-        }
-        let mut rest = Vec::new();
-        for (key, value) in kwargs.iter() {
-            match self
-                .params
-                .iter()
-                .position(|param| key.as_str() == Some(param.name))
-            {
-                None if self.rest => rest.push((key, value)),
-                None => return Err(error(ErrorKind::UnexpectedKeyword(key))),
-                Some(index) if supplied[index].is_some() => {
-                    return Err(error(ErrorKind::MultipleValues {
-                        parameter: self.params[index].name,
-                    }));
-                }
-                Some(index) => supplied[index] = Some(value),
-            }
-        }
-        if args.len() > total {
-            return Err(error(ErrorKind::TooManyPositionals {
-                required: self
-                    .params
-                    .iter()
-                    .filter(|param| param.default.is_none())
-                    .count(),
-                total,
-                given: args.len(),
-            }));
-        }
-        let parameters: Vec<_> = self
-            .params
-            .iter()
-            .zip(&supplied)
-            .filter_map(|(param, value)| {
-                (param.default.is_none() && value.is_none()).then_some(param.name)
-            })
-            .collect();
-        if !parameters.is_empty() {
-            return Err(error(ErrorKind::Missing { parameters }));
-        }
-        let slots = self
-            .params
-            .iter()
-            .zip(supplied)
-            .map(|(param, value)| match value {
-                Some(value) => Slot::Supplied(value),
-                None => Slot::Default(param
-                    .default
-                    .expect("missing required parameters were rejected")(
-                )),
-            })
-            .collect();
+        let slots = self.params.iter().zip(sources).map(|(param, source)| match source {
+            Source::Positional(index) => Slot::Supplied(args.get(index).expect("bound position")),
+            Source::Keyword(index) => Slot::Supplied(keywords[index].1),
+            Source::Default => Slot::Default(param.default.expect("bound default")()),
+        }).collect();
         Ok(Bound { slots, rest })
     }
 }

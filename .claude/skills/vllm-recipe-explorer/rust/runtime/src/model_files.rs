@@ -6,13 +6,12 @@
 use agent_runtime_support::json::wire::{self, Record, Text};
 use agent_runtime_support::repr_text::exact::repr_value;
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
+use agent_runtime_support::text::Failure;
 use agent_runtime_support::json;
 use agent_runtime_support::pyjson::{
-    decode_file_text, loads_text_objects, loads_text_unique, utf8_error_text, LoadError,
-    UniqueError,
+    loads_text_objects, LoadError,
 };
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{self, Map, Value};
 use num_bigint::BigInt;
@@ -98,6 +97,18 @@ pub fn fspath(value: &PyValue, joining: bool) -> Res<&PyStr> {
     }
 }
 
+pub(crate) fn model_path(value: ModelValue<'_>, joining: bool) -> Res<PyStr> {
+    value.text().map(ModelText::to_pystr).ok_or_else(|| {
+        let kind = value.type_name();
+        let message = if joining {
+            format!("join() argument must be str, bytes, or os.PathLike object, not '{kind}'")
+        } else {
+            format!("expected str, bytes or os.PathLike object, not {kind}")
+        };
+        Failure::new("TypeError", &message)
+    })
+}
+
 fn point(c: char) -> u32 {
     u32::from(c)
 }
@@ -175,7 +186,13 @@ pub fn read_bytes(path: &PyStr) -> Res<Vec<u8>> {
 /// `open(path, "r", encoding="utf-8").read()`: strict UTF-8 and universal newlines.
 pub fn read_text(path: &PyStr) -> Res<PyStr> {
     let bytes = read_bytes(path)?;
-    decode_file_text(&bytes).map_err(load_failure)
+    decode_file_text(&bytes)
+}
+
+pub(crate) fn decode_file_text(bytes: &[u8]) -> Res<PyStr> {
+    agent_runtime_support::text::decode_file_utf8(bytes)
+        .map(|text| PyStr::new(&text))
+        .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))
 }
 
 /// `open(path, encoding="utf-8", errors="replace").read()`: undecodable bytes become U+FFFD, then universal newlines.
@@ -254,13 +271,6 @@ pub(crate) enum ModelJson {
 }
 
 impl ModelJson {
-    pub(crate) fn from_exact(value: PyValue) -> Self {
-        match Value::try_from(&value) {
-            Ok(native) => Self::Native(native),
-            Err(_) => Self::Wire(record_from_value(value)),
-        }
-    }
-
     pub(crate) fn value(&self) -> ModelValue<'_> {
         match self {
             Self::Native(value) => ModelValue::Native(value),
@@ -305,12 +315,7 @@ impl ModelJson {
         }
     }
 
-    pub(crate) fn into_legacy(self) -> PyValue {
-        match self {
-            Self::Native(value) => PyValue::from(value),
-            Self::Wire(value) => record_to_value(&value),
-        }
-    }
+
 }
 
 pub(crate) fn set_record_field(
@@ -390,7 +395,6 @@ fn is_number_token(token: &str) -> bool {
 pub(crate) enum ModelValue<'a> {
     Native(&'a Value),
     Wire(&'a Record),
-    Legacy(&'a PyValue),
 }
 
 impl<'a> ModelValue<'a> {
@@ -405,10 +409,6 @@ impl<'a> ModelValue<'a> {
             Self::Native(value) => value.as_object().map(ModelObject::Native),
             Self::Wire(Record::Object(fields)) => Some(ModelObject::Wire(fields)),
             Self::Wire(_) => None,
-            Self::Legacy(value) => match value.peel() {
-                PyValue::Dict(map) => Some(ModelObject::Legacy(map)),
-                _ => None,
-            },
         }
     }
 
@@ -422,24 +422,18 @@ impl<'a> ModelValue<'a> {
     }
 
     pub(crate) fn array(self) -> Option<impl ExactSizeIterator<Item = Self> + 'a> {
-        let (native, wire, legacy): (&[Value], &[Record], &[PyValue]) = match self {
-            Self::Native(Value::Array(items)) => (items, &[], &[]),
-            Self::Wire(Record::Array(items)) => (&[], items, &[]),
-            Self::Legacy(value) => match value.peel() {
-                PyValue::List(items) => (&[], &[], items),
-                _ => return None,
-            },
+        let (native, wire): (&[Value], &[Record]) = match self {
+            Self::Native(Value::Array(items)) => (items, &[]),
+            Self::Wire(Record::Array(items)) => (&[], items),
             _ => return None,
         };
         // Only one of the slices has elements.
         Some(
-            (0..native.len() + wire.len() + legacy.len()).map(move |index| {
+            (0..native.len() + wire.len()).map(move |index| {
                 if let Some(item) = native.get(index) {
                     Self::Native(item)
-                } else if let Some(item) = wire.get(index) {
-                    Self::Wire(item)
                 } else {
-                    Self::Legacy(&legacy[index])
+                    Self::Wire(&wire[index])
                 }
             }),
         )
@@ -449,7 +443,6 @@ impl<'a> ModelValue<'a> {
         match self {
             Self::Native(value) => value.is_null(),
             Self::Wire(value) => matches!(value, Record::Null),
-            Self::Legacy(value) => matches!(value.peel(), PyValue::None),
         }
     }
 
@@ -465,7 +458,6 @@ impl<'a> ModelValue<'a> {
                 Record::Array(items) => !items.is_empty(),
                 Record::Object(fields) => !fields.is_empty(),
             },
-            Self::Legacy(value) => value.is_truthy(),
         }
     }
 
@@ -473,7 +465,6 @@ impl<'a> ModelValue<'a> {
         match self {
             Self::Native(value) => crate::model_dyn::json_type_name(value),
             Self::Wire(value) => value.type_name(),
-            Self::Legacy(value) => value.peel().type_name(),
         }
     }
 
@@ -481,10 +472,6 @@ impl<'a> ModelValue<'a> {
         match self {
             Self::Native(value) => value.as_str().map(ModelText::Native),
             Self::Wire(value) => value.text().map(ModelText::Wire),
-            Self::Legacy(value) => match value.peel() {
-                PyValue::Str(text) => Some(ModelText::Legacy(text)),
-                _ => None,
-            },
         }
     }
 
@@ -494,7 +481,6 @@ impl<'a> ModelValue<'a> {
             Self::Native(value) => crate::model_dyn::json_integer(value),
             Self::Wire(Record::Bool(flag)) => Some(BigInt::from(u8::from(*flag))),
             Self::Wire(_) => self.strict_integer(),
-            Self::Legacy(value) => crate::model_dyn::as_integer(value),
         }
     }
 
@@ -503,10 +489,6 @@ impl<'a> ModelValue<'a> {
             Self::Native(value) => crate::model_dyn::json_integer(value),
             Self::Wire(Record::Integer(number)) => Some(number.parse().expect("validated integer")),
             Self::Wire(_) => None,
-            Self::Legacy(value) => match value.peel() {
-                PyValue::Int(number) => Some(number.clone()),
-                _ => None,
-            },
         }
     }
 
@@ -514,19 +496,12 @@ impl<'a> ModelValue<'a> {
         match self {
             Self::Native(Value::Number(number)) if number.is_f64() => number.as_f64(),
             Self::Wire(Record::Float(number)) => Some(*number),
-            Self::Legacy(value) => match value.peel() {
-                PyValue::Float(number) => Some(*number),
-                _ => None,
-            },
             _ => None,
         }
     }
 
     pub(crate) fn int(self) -> Res<BigInt> {
-        use agent_runtime_support::pynumber::{int_from_float, int_from_str};
-        if let Self::Legacy(value) = self {
-            return crate::model_dyn::int_of(value);
-        }
+        use agent_runtime_support::decimal::{int_from_float, int_from_points};
         if let Some(integer) = self.integer() {
             return Ok(integer);
         }
@@ -534,7 +509,7 @@ impl<'a> ModelValue<'a> {
             return int_from_float(number).map_err(Into::into);
         }
         if let Some(text) = self.text() {
-            return int_from_str(&text.to_pystr()).map_err(Into::into);
+            return int_from_points(text.to_pystr().code_points()).map_err(Into::into);
         }
         Err(Failure::new("TypeError", &format!(
             "int() argument must be a string, a bytes-like object or a real number, not '{}'",
@@ -543,10 +518,9 @@ impl<'a> ModelValue<'a> {
     }
 
     pub(crate) fn float(self) -> Res<f64> {
-        use agent_runtime_support::pynumber::{float_from_int, float_from_str};
+        use agent_runtime_support::decimal::{float_from_int, float_from_points};
         match self {
             Self::Native(value) => crate::model_dyn::json_to_float(value),
-            Self::Legacy(value) => crate::pyexpr::float_of(value),
             Self::Wire(_) => {
                 if let Some(number) = self.floating() {
                     return Ok(number);
@@ -555,7 +529,7 @@ impl<'a> ModelValue<'a> {
                     return float_from_int(&integer).map_err(Into::into);
                 }
                 if let Some(text) = self.text() {
-                    return float_from_str(&text.to_pystr()).map_err(Into::into);
+                    return float_from_points(text.to_pystr().code_points()).map_err(Into::into);
                 }
                 Err(Failure::new("TypeError", &format!(
                     "float() argument must be a string or a real number, not '{}'",
@@ -572,7 +546,6 @@ impl<'a> ModelValue<'a> {
         match self {
             Self::Native(value) => PyStr::new(&repr_value(value)),
             Self::Wire(value) => PyStr::new(&value.repr()),
-            Self::Legacy(value) => value.display_text(),
         }
     }
 
@@ -580,17 +553,17 @@ impl<'a> ModelValue<'a> {
         match self {
             Self::Native(value) => ModelJson::Native(value.clone()),
             Self::Wire(value) => ModelJson::Wire(value.clone()),
-            Self::Legacy(value) => ModelJson::from_exact(value.clone()),
         }
     }
 
-    pub(crate) fn to_legacy(self) -> PyValue {
+    pub(crate) fn to_record(self) -> Record {
         match self {
-            Self::Native(value) => PyValue::from(value),
-            Self::Wire(value) => record_to_value(value),
-            Self::Legacy(value) => value.clone(),
+            Self::Native(value) => Record::from(value.clone()),
+            Self::Wire(value) => value.clone(),
         }
     }
+
+
 }
 
 #[derive(Clone, Copy)]
@@ -629,7 +602,6 @@ impl ModelText<'_> {
 pub(crate) enum ModelObject<'a> {
     Native(&'a Map<String, Value>),
     Wire(&'a [(Text<'static>, Record)]),
-    Legacy(&'a PyDict),
 }
 
 impl<'a> ModelObject<'a> {
@@ -643,7 +615,6 @@ impl<'a> ModelObject<'a> {
             Self::Wire(fields) => fields.iter()
                 .find(|(name, _)| name.as_str() == Some(key))
                 .map(|(_, field)| ModelValue::Wire(field)),
-            Self::Legacy(map) => map.get(key).map(ModelValue::Legacy),
         }
     }
 
@@ -653,10 +624,6 @@ impl<'a> ModelObject<'a> {
             Self::Wire(fields) => fields.iter()
                 .find(|(name, _)| name.code_points().eq(key.code_points().iter().copied()))
                 .map(|(_, field)| ModelValue::Wire(field)),
-            Self::Legacy(map) => map
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| ModelValue::Legacy(value)),
         }
     }
 
@@ -668,27 +635,19 @@ impl<'a> ModelObject<'a> {
         match self {
             Self::Native(map) => map.len(),
             Self::Wire(fields) => fields.len(),
-            Self::Legacy(map) => map.len(),
         }
     }
 
     pub(crate) fn iter(self) -> impl Iterator<Item = (ModelText<'a>, ModelValue<'a>)> {
-        let (native, wire, legacy) = match self {
-            Self::Native(map) => (Some(map), &[][..], None),
-            Self::Wire(fields) => (None, fields, None),
-            Self::Legacy(map) => (None, &[][..], Some(map)),
+        let (native, wire) = match self {
+            Self::Native(map) => (Some(map), &[][..]),
+            Self::Wire(fields) => (None, fields),
         };
         native
             .into_iter()
             .flat_map(Map::iter)
             .map(|(key, value)| (ModelText::Native(key), ModelValue::Native(value)))
             .chain(wire.iter().map(|(key, value)| (ModelText::Wire(key), ModelValue::Wire(value))))
-            .chain(
-                legacy
-                    .into_iter()
-                    .flat_map(PyDict::iter)
-                    .map(|(key, value)| (ModelText::Legacy(key), ModelValue::Legacy(value))),
-            )
     }
 }
 
@@ -776,15 +735,12 @@ impl ModelJsonKind {
         Ok(ModelJson::Wire(Record::decode(document.root())))
     }
 
-    fn legacy(self, text: &PyStr) -> Res<ModelJson> {
-        match self {
-            Self::Open => loads_str(text),
-            // The layout error records the completed object's duplicate,
-            // including its precedence over errors in surrounding objects.
-            Self::Unique => loads_text_unique(text).map_err(unique_failure),
-        }
-        .map(ModelJson::from_exact)
+    fn read_points(self, text: &PyStr) -> Res<ModelJson> {
+        wire::from_code_points(text.code_points().iter().copied(), matches!(self, Self::Unique))
+            .map(ModelJson::Wire)
+            .map_err(wire_failure)
     }
+
 }
 
 pub(crate) fn read_model_json(path: &PyStr) -> Res<ModelJson> {
@@ -814,7 +770,7 @@ pub(crate) fn model_json_from_utf8(bytes: &[u8]) -> Res<ModelJson> {
 /// Decode text already read by the caller, preserving its I/O and error ordering.
 pub(crate) fn model_json_from_text(text: &PyStr) -> Res<ModelJson> {
     let kind = ModelJsonKind::Open;
-    text.to_utf8().map_or_else(|| kind.legacy(text), |text| kind.read(&text))
+    text.to_utf8().map_or_else(|| kind.read_points(text), |text| kind.read(&text))
 }
 
 fn model_json_from_header(bytes: &[u8], kind: ModelJsonKind) -> Res<ModelJson> {
@@ -829,7 +785,7 @@ fn model_json_from_header(bytes: &[u8], kind: ModelJsonKind) -> Res<ModelJson> {
     }
     let text = decode_surrogatepass(bytes, encoding)
         .map_err(|message| Failure::new("UnicodeDecodeError", &message))?;
-    text.to_utf8().map_or_else(|| kind.legacy(&text), |text| kind.read(&text))
+    text.to_utf8().map_or_else(|| kind.read_points(&text), |text| kind.read(&text))
 
 }
 
@@ -853,22 +809,18 @@ pub(crate) fn read_unbounded_header(path: &PyStr) -> Res<ModelJson> {
 
 pub(crate) fn wire_failure(error: wire::Error) -> Failure {
     match error {
-        wire::Error::DuplicateKey(key) => unique_failure(UniqueError::DuplicateKey(wire_text(&key))),
-        wire::Error::Encoding(error) => Failure::new("UnicodeDecodeError", &error.to_string()),
-        wire::Error::IntegerTooLong { .. } => Failure::new("ValueError", &error.to_string()),
-        wire::Error::TooDeep { container } => load_failure(LoadError::TooDeep { container }),
-        wire::Error::Syntax { .. } => Failure::new("JSONDecodeError", &error.to_string()),
-    }
-}
-
-fn unique_failure(error: UniqueError) -> Failure {
-    match error {
-        UniqueError::Load(error) => load_failure(error),
-        UniqueError::DuplicateKey(key) => {
+        wire::Error::DuplicateKey(key) => {
             let mut message = PyStr::new(DUPLICATE_KEY_PREFIX);
-            message.push_py(&key);
+            message.push_py(&wire_text(&key));
             Failure::with_message("ValueError", message)
         }
+        wire::Error::Encoding(error) => Failure::new("UnicodeDecodeError", &error.to_string()),
+        wire::Error::IntegerTooLong { .. } => Failure::new("ValueError", &error.to_string()),
+        wire::Error::TooDeep { container } => Failure::new(
+            "RecursionError",
+            &format!("maximum recursion depth exceeded while decoding a JSON {container} from a unicode string"),
+        ),
+        wire::Error::Syntax { .. } => Failure::new("JSONDecodeError", &error.to_string()),
     }
 }
 
@@ -1065,13 +1017,13 @@ pub(crate) fn loads_header_unique(bytes: &[u8]) -> Res<ModelJson> {
 }
 
 pub(crate) fn utf8_text(bytes: &[u8]) -> Res<&str> {
-    std::str::from_utf8(bytes)
-        .map_err(|error| Failure::new("UnicodeDecodeError", &utf8_error_text(bytes, &error)))
+    agent_runtime_support::text::decode_utf8(bytes)
+        .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))
 }
 
 /// `bytes.decode("utf-8")`: strict, no `surrogatepass`.
 pub fn decode_utf8(bytes: &[u8]) -> Res<PyStr> {
-    agent_runtime_support::pyjson::decode_utf8_strict(bytes).map_err(load_failure)
+    utf8_text(bytes).map(PyStr::new)
 }
 
 /// `json.loads(text)`.

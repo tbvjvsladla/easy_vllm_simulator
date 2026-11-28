@@ -16,14 +16,16 @@ use crate::escalation::{Dependency, Loaded, Raised, CLASSIFIER_MODULE};
 use crate::feedback::normpath;
 use crate::model_dyn::json_int;
 use crate::model_files::{
-    is_file, join, load_failure, model_json_from_text, open_binary, os_failure, splitlines,
+    is_file, join, model_json_from_text, open_binary, os_failure, splitlines,
     ModelJson, ModelObject,
 };
-use agent_runtime_support::failure::Failure;
 use agent_runtime_support::json::python_default;
-use agent_runtime_support::pyjson::decode_file_text;
-use agent_runtime_support::pystr::{is_python_space, PyStr};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::model_files::decode_file_text;
+use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
+use agent_runtime_support::json::wire::Record;
+use crate::operation_record::{self, integer, string, Members, ObjectFields};
+use crate::operation_record::text;
+use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::json;
 use num_bigint::BigInt;
 use std::io::Write;
@@ -102,8 +104,8 @@ enum Evaluation<'a> {
     },
     KillWindow {
         lines: &'a [PyStr],
-        started: &'a PyValue,
-        ended: &'a PyValue,
+        started: &'a Record,
+        ended: &'a Record,
         tolerance_s: &'a BigInt,
     },
 }
@@ -134,7 +136,7 @@ impl Evaluation<'_> {
                 let ended = encode_argument(ended)?;
                 let tolerance = match json_int(tolerance_s) {
                     Ok(number) => number.to_string(),
-                    Err(_) => encode_argument(&PyValue::Int((*tolerance_s).clone()))?,
+                    Err(_) => encode_argument(&integer(tolerance_s))?,
                 };
                 json!({
                     "event_lines": ascii_strings(lines),
@@ -174,10 +176,8 @@ fn ascii_strings(lines: &[PyStr]) -> String {
     encoded.to_utf8().expect("ensure_ascii output is ASCII")
 }
 
-fn encode_argument(value: &PyValue) -> Result<String, Raised> {
-    value
-        .dumps_ascii()
-        .map_err(|error| Raised::from(Failure::new(error.python_type(), &error.to_string())))
+fn encode_argument(value: &Record) -> Result<String, Raised> {
+    operation_record::render_line(value).map_err(Raised::from)
 }
 
 enum ClassifierRequest<'a> {
@@ -212,20 +212,20 @@ impl ClassifierRequest<'_> {
 pub struct Bridge {
     asset: PyStr,
     recording: bool,
-    trace: Vec<PyValue>,
-    rpc: Vec<PyValue>,
+    trace: Vec<Record>,
+    rpc: Vec<Record>,
     runs: u64,
     succeeded: u64,
     stderr: Vec<PyStr>,
 }
 
-fn event(name: &str, fields: Vec<(&str, PyValue)>) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("event", PyValue::str(name));
+fn event(name: &str, fields: Vec<(&str, Record)>) -> Record {
+    let mut row = Members::new();
+    row.set("event", string(name));
     for (key, value) in fields {
         row.set(key, value);
     }
-    PyValue::Dict(row)
+    Record::Object(row)
 }
 
 impl Bridge {
@@ -273,11 +273,11 @@ impl Bridge {
         &self.asset
     }
 
-    pub fn trace(&self) -> &[PyValue] {
+    pub fn trace(&self) -> &[Record] {
         &self.trace
     }
 
-    pub fn rpc(&self) -> &[PyValue] {
+    pub fn rpc(&self) -> &[Record] {
         &self.rpc
     }
 
@@ -288,7 +288,7 @@ impl Bridge {
     }
 
     /// Records a trace event of the caller (an event file open, ...), when recording.
-    pub fn note(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
+    pub fn note(&mut self, name: &str, fields: Vec<(&str, Record)>) {
         if self.recording {
             self.trace.push(event(name, fields));
         }
@@ -308,8 +308,8 @@ impl Bridge {
         self.note(
             "rpc",
             vec![
-                ("index", PyValue::int(index)),
-                ("operation", PyValue::str(operation)),
+                ("index", integer(index)),
+                ("operation", string(operation)),
             ],
         );
         let launcher_bytes = launcher.to_surrogateescape_bytes().unwrap_or_default();
@@ -341,7 +341,7 @@ impl Bridge {
             let _ = thread.join();
         }
         let decode = |bytes: &[u8]| {
-            decode_file_text(bytes).map_err(|error| Raised::from(load_failure(error)))
+            decode_file_text(bytes).map_err(|error| Raised::from(error))
         };
         let code = {
             use std::os::unix::process::ExitStatusExt;
@@ -354,24 +354,24 @@ impl Bridge {
         let (stdout, stderr) = (decode(&output.stdout)?, decode(&output.stderr)?);
         if self.recording {
             let argv_row = vec![
-                PyValue::str("bash"),
-                PyValue::Str(launcher.clone()),
-                PyValue::str(subcommand),
+                string("bash"),
+                Record::String(text(launcher)),
+                string(subcommand),
             ];
-            let mut row = PyDict::new();
-            row.set("index", PyValue::int(index));
-            row.set("argv", PyValue::List(argv_row));
-            row.set("operation", PyValue::str(operation));
-            row.set("input", payload.map_or(PyValue::None, PyValue::str));
-            row.set("exit_code", PyValue::int(code));
-            row.set("stdout", PyValue::Str(stdout.clone()));
-            row.set("stderr", PyValue::Str(stderr.clone()));
-            self.rpc.push(PyValue::Dict(row));
+            let mut row = Members::new();
+            row.set("index", integer(index));
+            row.set("argv", Record::Array(argv_row));
+            row.set("operation", string(operation));
+            row.set("input", payload.map_or(Record::Null, string));
+            row.set("exit_code", integer(code));
+            row.set("stdout", Record::String(text(&stdout)));
+            row.set("stderr", Record::String(text(&stderr)));
+            self.rpc.push(Record::Object(row));
             self.trace.push(event(
                 "rpc_return",
                 vec![
-                    ("index", PyValue::int(index)),
-                    ("exit_code", PyValue::int(code)),
+                    ("index", integer(index)),
+                    ("exit_code", integer(code)),
                 ],
             ));
         }
@@ -502,54 +502,54 @@ impl Dependency for Bridge {
     fn load(&mut self) -> Result<Loaded, Raised> {
         self.note(
             "classifier_load",
-            vec![("path", PyValue::Str(self.asset.clone()))],
+            vec![("path", Record::String(text(&self.asset)))],
         );
         let outcome = self.load_inner();
         match &outcome {
             Ok(_) => self.note(
                 "classifier_loaded",
                 vec![
-                    ("name", PyValue::str(CLASSIFIER_MODULE)),
-                    ("file", PyValue::Str(self.asset.clone())),
+                    ("name", string(CLASSIFIER_MODULE)),
+                    ("file", Record::String(text(&self.asset))),
                 ],
             ),
             Err(raised) => self.note(
                 "classifier_load_error",
                 vec![
-                    ("type", PyValue::str(&raised.class)),
-                    ("message", PyValue::Str(raised.message.clone())),
+                    ("type", string(&raised.class)),
+                    ("message", Record::String(text(&raised.message))),
                 ],
             ),
         }
         outcome
     }
 
-    fn utc(&mut self, value: &PyStr, field: &str) -> Result<PyValue, Raised> {
+    fn utc(&mut self, value: &PyStr, field: &str) -> Result<Record, Raised> {
         self.evaluate(Evaluation::Utc { value, field })
-            .map(ModelJson::into_legacy)
+            .map(ModelJson::into_record)
     }
 
     fn kill_events(
         &mut self,
         lines: &[PyStr],
-        started: &PyValue,
-        ended: &PyValue,
+        started: &Record,
+        ended: &Record,
         tolerance_s: &BigInt,
-    ) -> Result<PyValue, Raised> {
+    ) -> Result<Record, Raised> {
         self.evaluate(Evaluation::KillWindow {
             lines,
             started,
             ended,
             tolerance_s,
         })
-        .map(ModelJson::into_legacy)
+        .map(ModelJson::into_record)
     }
 
     fn take_stderr(&mut self) -> Vec<PyStr> {
         std::mem::take(&mut self.stderr)
     }
 
-    fn record_event(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
+    fn record_event(&mut self, name: &str, fields: Vec<(&str, Record)>) {
         self.note(name, fields);
     }
 }
@@ -586,7 +586,7 @@ impl Bridge {
         let kinds = bindings
             .field("KILL_EVENT_KINDS")
             .array()
-            .map(|items| items.map(|item| item.to_legacy()).collect());
+            .map(|items| items.map(|item| item.to_record()).collect());
         Ok(Loaded {
             kill_event_kinds: kinds,
         })

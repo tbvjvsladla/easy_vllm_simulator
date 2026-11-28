@@ -1118,7 +1118,14 @@ mod buffering_cases {
     use recipe_runtime::simlog::{
         run_in_block, write_summary, write_trial, Done, FsRaw, Host, Plain, Raw, TextFile,
     };
-    use recipe_runtime::simlog_api::chain_of;
+    use recipe_runtime::simlog_api::chain_of as chain_record;
+    use agent_runtime_support::json::wire::Record;
+    use recipe_runtime::operation_record::{integer, parse, render_line, string};
+
+    fn chain_of(failure: &recipe_runtime::simlog::Thrown) -> PyValue {
+        let line = render_line(&chain_record(failure)).expect("JSON chain");
+        loads_text(&PyStr::new(&line)).expect("JSON chain")
+    }
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -1462,11 +1469,11 @@ mod buffering_cases {
             true
         }
 
-        fn record(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
+        fn record(&mut self, name: &str, fields: Vec<(&str, Record)>) {
             let shown = fields
                 .iter()
                 .filter(|(key, _)| ["type", "message"].contains(key))
-                .map(|(_, value)| text_of(value))
+                .map(|(_, value)| value.text().and_then(|text| text.as_str()).expect("event text").to_string())
                 .collect();
             self.events.push((name.to_string(), shown));
         }
@@ -1496,14 +1503,14 @@ mod buffering_cases {
     fn summary_run(
         summary: &str,
         controlled: Plan,
-    ) -> (PrivateDirectory, Controlled, Done<PyValue>) {
+    ) -> (PrivateDirectory, Controlled, Done<Record>) {
         let area = PrivateDirectory::create("simlog-buffering-").expect("a private directory");
-        let run_dir = PyValue::str(area.path().join("run").to_str().expect("a path"));
+        let run_dir = string(area.path().join("run").to_str().expect("a path"));
         let mut host = Controlled {
             plans: vec![("run_summary.json", controlled)],
             events: Vec::new(),
         };
-        let value = loads_text(&PyStr::new(summary)).expect("JSON");
+        let value = parse(&PyStr::new(summary)).expect("JSON");
         let outcome = write_summary(&mut host, &run_dir, &value);
         (area, host, outcome)
     }
@@ -1620,19 +1627,26 @@ mod buffering_cases {
     #[test]
     fn a_failing_first_raw_write_of_the_yaml_text_surfaces_at_the_close_and_is_not_a_write_event() {
         let area = PrivateDirectory::create("simlog-yaml-flush-").expect("a private directory");
-        let run_dir = PyValue::str(area.path().join("run").to_str().expect("a path"));
+        let run_dir = string(area.path().join("run").to_str().expect("a path"));
         let mut host = Controlled {
             plans: vec![("_candidate.yaml", plan(&[0], false, false))],
             events: Vec::new(),
         };
-        let value = |text: &str| loads_text(&PyStr::new(text)).expect("JSON");
+        let value = |text: &str| parse(&PyStr::new(text)).expect("JSON");
         let (profile, candidate, smoke) =
             (value(r#"{"p": 1}"#), value(r#"{"c": [1, 2]}"#), value("{}"));
-        let (number, log) = (PyValue::int(1), PyValue::str("log"));
+        let (number, log) = (integer(1), string("log"));
         let outcome = write_trial(
             &mut host,
             true,
-            [&run_dir, &number, &log, &profile, &candidate, &smoke],
+            recipe_runtime::simlog::TrialArguments {
+                run_dir: &run_dir,
+                trial_number: &number,
+                log_text: &log,
+                profile: &profile,
+                candidate: &candidate,
+                smoke: &smoke,
+            },
         );
         let failure = outcome.expect_err("the buffered write fails");
         assert_eq!(failure.raised.class, "OSError");
@@ -1655,7 +1669,14 @@ mod buffering_cases {
 mod close_cases {
     use super::*;
     use recipe_runtime::simlog::{write_summary, FsRaw, Host, Raw};
-    use recipe_runtime::simlog_api::chain_of;
+    use recipe_runtime::simlog_api::chain_of as chain_record;
+    use agent_runtime_support::json::wire::Record;
+    use recipe_runtime::operation_record::{parse, render_line, string};
+
+    fn chain_of(failure: &recipe_runtime::simlog::Thrown) -> PyValue {
+        let line = render_line(&chain_record(failure)).expect("JSON chain");
+        loads_text(&PyStr::new(&line)).expect("JSON chain")
+    }
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -1778,7 +1799,7 @@ mod close_cases {
             true
         }
 
-        fn record(&mut self, name: &str, _fields: Vec<(&str, PyValue)>) {
+        fn record(&mut self, name: &str, _fields: Vec<(&str, Record)>) {
             self.events.push(name.to_string());
         }
 
@@ -1797,10 +1818,10 @@ mod close_cases {
     ) -> (
         PrivateDirectory,
         CloseHost,
-        Result<PyValue, Box<recipe_runtime::simlog::Thrown>>,
+        Result<Record, Box<recipe_runtime::simlog::Thrown>>,
     ) {
         let area = PrivateDirectory::create("simlog-close-run-").expect("a private directory");
-        let run_dir = PyValue::str(area.path().join("run").to_str().expect("a path"));
+        let run_dir = string(area.path().join("run").to_str().expect("a path"));
         let mut host = CloseHost {
             errno,
             writes_fail,
@@ -1808,7 +1829,7 @@ mod close_cases {
             seen: Rc::new(Cell::new(-1)),
             events: Vec::new(),
         };
-        let value = loads_text(&PyStr::new(summary)).expect("JSON");
+        let value = parse(&PyStr::new(summary)).expect("JSON");
         let outcome = write_summary(&mut host, &run_dir, &value);
         (area, host, outcome)
     }

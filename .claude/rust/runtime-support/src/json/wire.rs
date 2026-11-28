@@ -103,20 +103,20 @@ impl<'a> Text<'a> {
         })
     }
 
-    fn from_bytes(bytes: &'a [u8]) -> Self {
+    fn from_bytes(bytes: &'a [u8], surrogatepass: bool) -> Self {
         match std::str::from_utf8(bytes) {
             Ok(text) => Self(Decoded::Utf8(Cow::Borrowed(text))),
-            Err(_) => Self(Decoded::CodePoints(text::surrogateescaped(bytes).collect())),
+            Err(_) => Self(Decoded::CodePoints(decoded_points(bytes, surrogatepass).collect())),
         }
     }
 
-    fn push_bytes(&mut self, bytes: &[u8]) {
+    fn push_bytes(&mut self, bytes: &[u8], surrogatepass: bool) {
         if let (Decoded::Utf8(text), Ok(suffix)) = (&mut self.0, std::str::from_utf8(bytes)) {
             if !suffix.is_empty() {
                 text.to_mut().push_str(suffix);
             }
         } else {
-            for point in text::surrogateescaped(bytes) {
+            for point in decoded_points(bytes, surrogatepass) {
                 self.push(point);
             }
         }
@@ -329,11 +329,56 @@ pub fn from_stdin(input: &[u8]) -> Result<Document<'_>, Error> {
     Reader::new(input, false).read()
 }
 
+/// Decode a JSON document whose caller already validated the source text.
+///
+/// Only callers with a surrogatepass text contract need this entry point.
+/// A raw surrogate stays a single code point, distinct from a JSON escape.
+pub fn from_code_points(
+    points: impl IntoIterator<Item = u32>,
+    unique: bool,
+) -> Result<Record, Error> {
+    let mut input = Vec::new();
+    for point in points {
+        if let Some(scalar) = char::from_u32(point) {
+            input.extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
+        } else {
+            input.extend([
+                (0xE0 | (point >> 12)) as u8,
+                (0x80 | ((point >> 6) & 0x3F)) as u8,
+                (0x80 | (point & 0x3F)) as u8,
+            ]);
+        }
+    }
+    let mut reader = Reader::new(&input, unique);
+    reader.surrogatepass = true;
+    reader.read().map(|document| Record::decode(document.root()))
+}
+
+fn decoded_points(input: &[u8], surrogatepass: bool) -> impl Iterator<Item = u32> + '_ {
+    let mut points = text::surrogateescaped(input).peekable();
+    std::iter::from_fn(move || {
+        let first = points.next()?;
+        // The surrogateescape iterator emits exactly this three-byte
+        // sequence for a surrogate encoded as UTF-8 with surrogatepass.
+        if surrogatepass && first == 0xDCED {
+            if let Some(second @ 0xDCA0..=0xDCBF) = points.peek().copied() {
+                points.next();
+                if let Some(third @ 0xDC80..=0xDCBF) = points.peek().copied() {
+                    points.next();
+                    return Some(0xD000 | ((second & 0x3F) << 6) | (third & 0x3F));
+                }
+            }
+        }
+        Some(first)
+    })
+}
+
 struct Reader<'a> {
     input: &'a [u8],
     at: usize,
     nodes: Vec<Node<'a>>,
     unique: bool,
+    surrogatepass: bool,
 }
 
 enum Container<'a> {
@@ -409,6 +454,7 @@ impl<'a> Reader<'a> {
             at: 0,
             nodes: Vec::new(),
             unique,
+            surrogatepass: false,
         }
     }
 
@@ -535,7 +581,7 @@ impl<'a> Reader<'a> {
         let mut position = 0;
         let mut line = 1;
         let mut column = 1;
-        for point in text::surrogateescaped(&self.input[..byte_offset]) {
+        for point in decoded_points(&self.input[..byte_offset], self.surrogatepass) {
             position += 1;
             if point == u32::from('\n') {
                 line += 1;
@@ -635,21 +681,21 @@ impl<'a> Reader<'a> {
             if self.consume(b'"') {
                 return Ok(match decoded {
                     Some(mut text) => {
-                        text.push_bytes(bytes);
+                        text.push_bytes(bytes, self.surrogatepass);
                         text
                     }
-                    None => Text::from_bytes(bytes),
+                    None => Text::from_bytes(bytes, self.surrogatepass),
                 });
             }
             if self.consume(b'\\') {
                 let point = self.escape(quote)?;
                 match &mut decoded {
                     Some(text) => {
-                        text.push_bytes(bytes);
+                        text.push_bytes(bytes, self.surrogatepass);
                         text.push(point);
                     }
                     None => {
-                        let mut text = Text::from_bytes(bytes);
+                        let mut text = Text::from_bytes(bytes, self.surrogatepass);
                         text.push(point);
                         decoded = Some(text);
                     }

@@ -19,9 +19,10 @@ use crate::run_trial::{
     CONTAINER_MODELS, DEFAULT_PORT, DEFAULT_TIMEOUT, HEALTH_POLL_INTERVAL, HOST_FLOOR_HEADROOM_MIB,
     HOST_FLOOR_MIB, NAS_MOUNT, PROVENANCE_MEASURED,
 };
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{float_repr, PyValue};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::repr_text::exact::float_repr;
+use crate::operation_record::text as record_text;
 use agent_runtime_support::serde_json::{Map, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -596,7 +597,7 @@ pub(crate) fn run_session_with_candidate(
     let served_model_name = if let Some(name) = opts.served_model_name.as_ref().filter(|s| !s.is_empty()) {
         match candidate {
             ModelJson::Native(_) => ModelJson::Native(Value::String(json_text(name)?)),
-            ModelJson::Wire(_) => ModelJson::from_exact(PyValue::Str(name.clone())),
+            ModelJson::Wire(_) => ModelJson::Wire(agent_runtime_support::json::wire::Record::String(record_text(name))),
         }
     } else {
         let fields = candidate.value().mapping("get")?;

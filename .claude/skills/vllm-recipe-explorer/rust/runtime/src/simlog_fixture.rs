@@ -7,20 +7,20 @@
 //! Nothing here writes or compares anything: it is the library's own call.
 
 use crate::escalation::Raised;
-use crate::model_api::encode;
+use crate::model_files::wire_text;
+use crate::operation_record::{self, string, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::simlog::{call, profile_value, Function, Host, MODULE};
-use crate::simlog_api::chain_of;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::loads_text_objects;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::simlog_api::exception_fields;
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::text::CodePointString as PyStr;
 
-fn rebase(value: &PyValue, root: &PyStr) -> PyValue {
+fn rebase(value: &Record, root: &PyStr) -> Record {
     match value {
-        PyValue::Str(text) => {
+        Record::String(text) => {
             let marker: Vec<u32> = "@CASE@".chars().map(u32::from).collect();
-            let points = text.code_points();
+            let points: Vec<_> = text.code_points().collect();
             let mut out = Vec::with_capacity(points.len());
             let mut at = 0;
             while at < points.len() {
@@ -32,17 +32,17 @@ fn rebase(value: &PyValue, root: &PyStr) -> PyValue {
                     at += 1;
                 }
             }
-            PyValue::Str(PyStr::from_code_points(out))
+            Record::String(Text::from_code_points(out))
         }
-        PyValue::List(items) => {
-            PyValue::List(items.iter().map(|item| rebase(item, root)).collect())
+        Record::Array(items) => {
+            Record::Array(items.iter().map(|item| rebase(item, root)).collect())
         }
-        PyValue::Dict(map) => {
-            let mut copy = PyDict::new();
+        Record::Object(map) => {
+            let mut copy = Members::new();
             for (key, item) in map.iter() {
-                copy.insert(key.clone(), rebase(item, root));
+                copy.push((key.clone(), rebase(item, root)));
             }
-            PyValue::Dict(copy)
+            Record::Object(copy)
         }
         other => other.clone(),
     }
@@ -54,44 +54,44 @@ fn spec_error(message: &str) -> Failure {
 
 /// A case read from its JSON text.
 pub struct Case {
-    pub id: PyValue,
+    pub id: Record,
     function: PyStr,
-    args: Vec<PyValue>,
-    kwargs: PyDict,
+    args: Vec<Record>,
+    kwargs: Members,
     yaml_enabled: bool,
 }
 
 impl Case {
     pub fn parse(text: &PyStr) -> Res<Case> {
-        let PyValue::Dict(members) = loads_text_objects(text)
-            .map_err(|error| spec_error(&format!("the spec is not JSON: {error}")))?
+        let Record::Object(members) = operation_record::parse(text)
+            .map_err(|error| spec_error(&format!("the spec is not JSON: {}", error.message.to_utf8().unwrap_or_default())))?
         else {
             return Err(spec_error("the spec is not an object"));
         };
-        if !matches!(members.get("owner"), Some(PyValue::Str(owner)) if owner.equals(MODULE)) {
+        if !matches!(members.field("owner"), Some(Record::String(owner)) if owner.as_str() == Some(MODULE)) {
             return Err(spec_error("the owner is simlog_writer"));
         }
-        let list = |key: &str| match members.get(key) {
-            Some(PyValue::List(items)) => items.clone(),
+        let list = |key: &str| match members.field(key) {
+            Some(Record::Array(items)) => items.clone(),
             _ => Vec::new(),
         };
-        let kwargs = match members.get("kwargs") {
-            Some(PyValue::Dict(map)) => map.clone(),
-            _ => PyDict::new(),
+        let kwargs = match members.field("kwargs") {
+            Some(Record::Object(map)) => map.clone(),
+            _ => Members::new(),
         };
         let mut yaml_enabled = true;
-        if let Some(PyValue::Dict(context)) = members.get("context") {
+        if let Some(Record::Object(context)) = members.field("context") {
             for (key, value) in context.iter() {
-                match (key.to_utf8().as_deref(), value) {
-                    (Some("yaml_enabled"), PyValue::Bool(flag)) => yaml_enabled = *flag,
+                match (key.as_str(), value) {
+                    (Some("yaml_enabled"), Record::Bool(flag)) => yaml_enabled = *flag,
                     _ => return Err(spec_error("the context holds yaml_enabled (a bool) only")),
                 }
             }
         }
         Ok(Case {
-            id: members.get("id").cloned().unwrap_or(PyValue::None),
-            function: match members.get("function") {
-                Some(PyValue::Str(name)) => name.clone(),
+            id: members.field("id").cloned().unwrap_or(Record::Null),
+            function: match members.field("function") {
+                Some(Record::String(name)) => wire_text(name),
                 _ => return Err(spec_error("the spec names no function")),
             },
             args: list("args"),
@@ -101,18 +101,18 @@ impl Case {
     }
 }
 
-fn event(name: &str, fields: Vec<(&str, PyValue)>) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("event", PyValue::str(name));
+fn event(name: &str, fields: Vec<(&str, Record)>) -> Record {
+    let mut row = Members::new();
+    row.set("event", string(name));
     for (key, value) in fields {
         row.set(key, value);
     }
-    PyValue::Dict(row)
+    Record::Object(row)
 }
 
 /// The recording host of one run.
 struct Recorder {
-    trace: Vec<PyValue>,
+    trace: Vec<Record>,
 }
 
 impl Host for Recorder {
@@ -120,21 +120,21 @@ impl Host for Recorder {
         true
     }
 
-    fn record(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
+    fn record(&mut self, name: &str, fields: Vec<(&str, Record)>) {
         self.trace.push(event(name, fields));
     }
 }
 
 /// Runs one case in `root`: the control record in the original collector's format.
-pub fn run_case(case: &Case, root: &PyStr) -> PyValue {
-    let mut row = PyDict::new();
+pub fn run_case(case: &Case, root: &PyStr) -> Record {
+    let mut row = Members::new();
     row.set("id", case.id.clone());
-    row.set("owner", PyValue::str(MODULE));
+    row.set("owner", string(MODULE));
     let before = profile_value(case.yaml_enabled);
-    let PyValue::List(args) = rebase(&PyValue::List(case.args.clone()), root) else {
+    let Record::Array(args) = rebase(&Record::Array(case.args.clone()), root) else {
         unreachable!("a list stays a list")
     };
-    let PyValue::Dict(kwargs) = rebase(&PyValue::Dict(case.kwargs.clone()), root) else {
+    let Record::Object(kwargs) = rebase(&Record::Object(case.kwargs.clone()), root) else {
         unreachable!("a dict stays a dict")
     };
     let mut recorder = Recorder { trace: Vec::new() };
@@ -156,22 +156,21 @@ pub fn run_case(case: &Case, root: &PyStr) -> PyValue {
         .and_then(|function| call(function, &mut recorder, case.yaml_enabled, &args, &kwargs));
     match outcome {
         Ok(value) => {
-            row.set("kind", PyValue::str("value"));
-            row.set("value", encode(&value));
+            row.set("kind", string("value"));
+            row.set("value", value);
         }
         Err(failure) => {
-            row.set("kind", PyValue::str("exception"));
-            row.set("type", PyValue::str(&failure.raised.class));
-            row.set("message", PyValue::Str(failure.raised.message.clone()));
-            row.set("exception_chain", chain_of(&failure));
+            for (name, value) in exception_fields(&failure) {
+                row.set(name, value);
+            }
         }
     }
-    row.set("trace", PyValue::List(recorder.trace));
+    row.set("trace", Record::Array(recorder.trace));
     row.set("globals_before", before);
     row.set("globals_after", profile_value(case.yaml_enabled));
-    row.set("stdout", PyValue::str(""));
-    row.set("stderr", PyValue::str(""));
-    row.set("args_after", encode(&PyValue::List(args)));
-    row.set("kwargs_after", encode(&PyValue::Dict(kwargs)));
-    PyValue::Dict(row)
+    row.set("stdout", string(""));
+    row.set("stderr", string(""));
+    row.set("args_after", Record::Array(args));
+    row.set("kwargs_after", Record::Object(kwargs));
+    Record::Object(row)
 }

@@ -6,11 +6,10 @@
 //! (`rust/runtime/src/run_trial.rs`, `rust/runtime/src/run_trial_session.rs`) that the parity check reads. A binary that runs from another layout gets a root that is simply what five directories up is there;
 //! callers that know better pass the root or the path explicitly.
 
-use crate::feedback::{abspath, dirname};
+use crate::feedback::{absolute_text, dirname};
 use crate::model_files::{join, os_failure};
 use crate::pyexpr::Res;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::os::unix::ffi::OsStrExt;
 
 /// The skill root of the program at `executable` (an absolute path): five `dirname`s up.
@@ -28,7 +27,7 @@ pub fn process_skill_root() -> Res<PyStr> {
     let started_by = std::env::args_os().next();
     let executable = match started_by {
         Some(name) if name.as_bytes().contains(&b'/') => {
-            abspath(&PyValue::Str(PyStr::from_surrogateescape(name.as_bytes())))?
+            absolute_text(&PyStr::from_surrogateescape(name.as_bytes()))?
         }
         _ => {
             let path = std::env::current_exe().map_err(|error| os_failure(&error, None))?;

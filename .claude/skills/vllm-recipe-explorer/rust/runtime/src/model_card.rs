@@ -8,22 +8,24 @@ use crate::model_config::{
     count_mxfp4_at, fixed, indexed_shard_paths, is_expert_tensor, Mxfp4Count, INDEX_NAME,
 };
 use crate::model_dyn::{
-    compare_text, contains, ends_with, float_of, int_of, int_over_float, int_over_int, is_os_error,
+    compare_text, contains, ends_with, int_over_float, int_over_int, is_os_error,
     is_value_error, rstrip_slashes, s, KeyMap, Message, ModelKey,
 };
 use crate::model_files::{
-    basename, entries_ending_with, exists, fspath, is_dir, is_file, join, lower,
+    basename, entries_ending_with, exists, model_path, is_dir, is_file, join, lower,
     model_json_from_utf8, read_model_json, read_text_replacing, read_unbounded_header, ModelJson,
-    ModelObject, ModelText, ModelValue,
+    wire_text, ModelObject, ModelText, ModelValue,
+};
+use crate::operation_record::{
+    display, ensure_hashable, float_gt, get, int_of, integer, item, items, mapping,
+    string, subtract, text, truthy, Members, ObjectFields,
 };
 use crate::pyexpr::Res;
 use crate::quant_table;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pydyn::{as_get_target, ensure_hashable};
-use agent_runtime_support::pynumber::round_to_places;
-use agent_runtime_support::pyops::Compare;
-use agent_runtime_support::pystr::{is_python_space, is_python_word, PyStr};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::decimal::round_to_places;
+use agent_runtime_support::text::{is_space_point as is_python_space, is_word_point as is_python_word, CodePointString as PyStr};
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use num_traits::Zero;
@@ -77,7 +79,7 @@ fn fold(point: u32) -> u32 {
         return u32::from((point as u8).to_ascii_lowercase());
     }
     match char::from_u32(point) {
-        Some(c) => agent_runtime_support::pylower::python_lower(&c.to_string())
+        Some(c) => agent_runtime_support::text::lowercase(&c.to_string())
             .chars()
             .next()
             .map_or(point, u32::from),
@@ -296,24 +298,24 @@ fn contains_text(haystack: &PyStr, needle: &PyStr) -> bool {
         .any(|window| window == needle)
 }
 
-fn attribute_error(value: &PyValue, name: &str) -> Failure {
+fn attribute_error(value: &Record, name: &str) -> Failure {
     Failure::new(
         "AttributeError",
         &format!("'{}' object has no attribute '{name}'", value.type_name()),
     )
 }
 
-fn text_arg<'a>(value: &'a PyValue, method: &str) -> Res<&'a PyStr> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(text),
+fn text_arg(value: &Record, method: &str) -> Res<PyStr> {
+    match value {
+        Record::String(text) => Ok(wire_text(text)),
         other => Err(attribute_error(other, method)),
     }
 }
 
 /// `os.path.isdir(x)` / `isfile(x)` of a value: a non-path is the `TypeError` of `os.stat`.
-fn stat_path(value: &PyValue) -> Res<&PyStr> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(text),
+fn stat_path(value: &Record) -> Res<PyStr> {
+    match value {
+        Record::String(text) => Ok(wire_text(text)),
         other => Err(Failure::new(
             "TypeError",
             &format!(
@@ -324,8 +326,8 @@ fn stat_path(value: &PyValue) -> Res<&PyStr> {
     }
 }
 
-fn item_of(dict: &PyValue, key: &str) -> Res<PyValue> {
-    crate::pyexpr::item(dict, key)
+fn item_of(dict: &Record, key: &str) -> Res<Record> {
+    item(dict, key).cloned()
 }
 
 fn caught_in_reader(failure: &Failure) -> bool {
@@ -333,8 +335,8 @@ fn caught_in_reader(failure: &Failure) -> bool {
 }
 
 /// `_read_st_header(path)`: the header JSON of a safetensors file, read without any bound or handler.
-pub fn read_st_header(path: &PyValue) -> Res<PyValue> {
-    read_unbounded_header(fspath(path, false)?).map(ModelJson::into_legacy)
+pub fn read_st_header(path: &Record) -> Res<Record> {
+    read_unbounded_header(&model_path(ModelValue::Wire(path), false)?).map(ModelJson::into_record)
 }
 
 fn sorted_texts(mut items: Vec<PyStr>) -> Vec<PyStr> {
@@ -343,8 +345,8 @@ fn sorted_texts(mut items: Vec<PyStr>) -> Vec<PyStr> {
 }
 
 /// `_canonical_shards(model_dir)`: the shards the loader reads (the index's, when all exist), else every `*.safetensors`.
-pub fn canonical_shards(model_dir: &PyValue) -> Res<Vec<PyStr>> {
-    canonical_shards_at(fspath(model_dir, true)?)
+pub fn canonical_shards(model_dir: &Record) -> Res<Vec<PyStr>> {
+    canonical_shards_at(&model_path(ModelValue::Wire(model_dir), true)?)
 }
 
 fn canonical_shards_at(dir: &PyStr) -> Res<Vec<PyStr>> {
@@ -381,7 +383,7 @@ impl OffsetBytes {
 
     fn as_float(&self) -> Res<f64> {
         match self {
-            Self::Integer(bytes) => agent_runtime_support::pynumber::float_from_int(bytes)
+            Self::Integer(bytes) => agent_runtime_support::decimal::float_from_int(bytes)
                 .map_err(crate::pyexpr::exception),
             Self::Float(bytes) => Ok(*bytes),
         }
@@ -430,12 +432,12 @@ impl OffsetBytes {
     }
 }
 
-fn counter_dict(map: &KeyMap<usize, ModelKey>) -> PyValue {
-    let mut dict = PyDict::new();
+fn counter_dict(map: &KeyMap<usize, ModelKey>) -> Record {
+    let mut dict = Members::new();
     for (key, count) in map.iter() {
-        dict.insert_key(key.dict_key(), PyValue::int(BigInt::from(*count)));
+        dict.push((key.json_key(), integer(*count)));
     }
-    PyValue::Dict(dict)
+    Record::Object(dict)
 }
 
 fn offset_bytes(offsets: Option<ModelValue<'_>>) -> Res<OffsetBytes> {
@@ -476,11 +478,11 @@ fn offset_bytes(offsets: Option<ModelValue<'_>>) -> Res<OffsetBytes> {
 
 struct DtypeScan {
     num_shards: usize,
-    counts: PyValue,
-    byte_gib: PyDict,
+    counts: Record,
+    byte_gib: Members,
     total_gib: f64,
-    expert_dtypes: PyValue,
-    nonexpert_dtypes: PyValue,
+    expert_dtypes: Record,
+    nonexpert_dtypes: Record,
     precision_classes: Vec<&'static str>,
     fourbit_experts: bool,
 }
@@ -490,31 +492,31 @@ impl DtypeScan {
         self.precision_classes.len() >= 2
     }
 
-    fn classes_value(&self) -> PyValue {
-        PyValue::List(
+    fn classes_value(&self) -> Record {
+        Record::Array(
             self.precision_classes
                 .iter()
-                .map(|&class| PyValue::str(class))
+                .map(|&class| string(class))
                 .collect(),
         )
     }
 }
 
-fn dtype_scan_value(scan: Option<DtypeScan>, mxfp4: Option<PyValue>) -> PyDict {
-    let mut out = PyDict::new();
-    out.set("present", PyValue::Bool(scan.is_some()));
+fn dtype_scan_value(scan: Option<DtypeScan>, mxfp4: Option<Record>) -> Members {
+    let mut out = Members::new();
+    out.set("present", Record::Bool(scan.is_some()));
     if let Some(scan) = scan {
         let classes = scan.classes_value();
         let mixed = scan.is_mixed();
-        out.set("num_shards", PyValue::int(BigInt::from(scan.num_shards)));
+        out.set("num_shards", integer(BigInt::from(scan.num_shards)));
         out.set("tensor_counts", scan.counts);
-        out.set("byte_gib", PyValue::Dict(scan.byte_gib));
-        out.set("total_gib", PyValue::Float(scan.total_gib));
+        out.set("byte_gib", Record::Object(scan.byte_gib));
+        out.set("total_gib", Record::Float(scan.total_gib));
         out.set("expert_dtypes", scan.expert_dtypes);
         out.set("nonexpert_dtypes", scan.nonexpert_dtypes);
         out.set("precision_classes", classes);
-        out.set("is_mixed_precision", PyValue::Bool(mixed));
-        out.set("fourbit_experts", PyValue::Bool(scan.fourbit_experts));
+        out.set("is_mixed_precision", Record::Bool(mixed));
+        out.set("fourbit_experts", Record::Bool(scan.fourbit_experts));
         if let Some(layout) = mxfp4 {
             out.set("mxfp4_layout", layout);
         }
@@ -524,23 +526,23 @@ fn dtype_scan_value(scan: Option<DtypeScan>, mxfp4: Option<PyValue>) -> PyDict {
 
 enum LayoutEvidence<'a> {
     Verified(&'a Mxfp4Count),
-    Caller(&'a PyValue),
+    Caller(&'a Record),
 }
 
 impl LayoutEvidence<'_> {
     fn has_experts(&self) -> Res<bool> {
         match self {
             Self::Verified(layout) => Ok(layout.has_experts()),
-            Self::Caller(layout) => Ok(item_of(layout, "packed_expert_tensor_count")?.is_truthy()),
+            Self::Caller(layout) => Ok(truthy(&item_of(layout, "packed_expert_tensor_count")?)),
         }
     }
 }
 
 /// `scan_dtypes(model_dir, mxfp4=None)`: dtype statistics of the canonical shards' headers, the expert/non-expert split and
 /// the precision signature.
-pub fn scan_dtypes(model_dir: &PyValue, mxfp4: &PyValue) -> Res<PyDict> {
-    let mxfp4 = (!matches!(mxfp4.peel(), PyValue::None)).then_some(mxfp4);
-    let scan = scan_dtypes_at(fspath(model_dir, true)?, mxfp4.map(LayoutEvidence::Caller))?;
+pub fn scan_dtypes(model_dir: &Record, mxfp4: &Record) -> Res<Members> {
+    let mxfp4 = (!matches!(mxfp4, Record::Null)).then_some(mxfp4);
+    let scan = scan_dtypes_at(&model_path(ModelValue::Wire(model_dir), true)?, mxfp4.map(LayoutEvidence::Caller))?;
     Ok(dtype_scan_value(scan, mxfp4.cloned()))
 }
 
@@ -606,12 +608,9 @@ fn scan_dtypes_at(dir: &PyStr, mxfp4: Option<LayoutEvidence<'_>>) -> Res<Option<
         precision_classes.push("bf16/fp16");
     }
     let counts = counter_dict(&counts);
-    let mut byte_gib = PyDict::new();
+    let mut byte_gib = Members::new();
     for (key, bytes) in nbytes.iter() {
-        byte_gib.insert_key(
-            key.dict_key(),
-            PyValue::Float(round_to_places(bytes.in_gib()?, 2)),
-        );
+        byte_gib.push((key.json_key(), Record::Float(round_to_places(bytes.in_gib()?, 2))));
     }
     let total_gib = round_to_places(sum.in_gib()?, 2);
     let expert_dtypes = counter_dict(&expert_dt);
@@ -638,8 +637,8 @@ fn scan_dtypes_at(dir: &PyStr, mxfp4: Option<LayoutEvidence<'_>>) -> Res<Option<
 }
 
 /// `config_precision(cfg)`: the config's declared precision as text.
-pub fn config_precision(cfg: &PyValue) -> Res<PyStr> {
-    declared_precision(ModelValue::Legacy(cfg))
+pub fn config_precision(cfg: &Record) -> Res<PyStr> {
+    declared_precision(ModelValue::Wire(cfg))
 }
 
 /// The config's declared precision for a native JSON configuration.
@@ -657,7 +656,7 @@ fn config_precision_of(map: ModelObject<'_>, quant: Option<ModelObject<'_>>) -> 
     let display = |value: ModelValue<'_>| {
         value
             .text()
-            .map_or_else(|| value.to_legacy().display_text(), |text| text.to_pystr())
+            .map_or_else(|| value.display_text(), |text| text.to_pystr())
     };
     let Some(quant) = quant else {
         return Ok(map.get("torch_dtype").map_or_else(|| s("?"), display));
@@ -684,15 +683,15 @@ fn config_precision_of(map: ModelObject<'_>, quant: Option<ModelObject<'_>>) -> 
 
 /// `card_precision(card, model_name)`: the precision cell of the model's table row (an exact name cell wins) and the
 /// precision keywords of the card, with the FP4+FP8 definition sentence when there is one.
-pub fn card_precision(card: &PyValue, model_name: &PyValue) -> Res<PyDict> {
+pub fn card_precision(card: &Record, model_name: &Record) -> Res<Members> {
     let name = text_arg(model_name, "split")?;
     let card = text_arg(card, "splitlines")?;
-    let evidence = card_precision_of(card, name);
-    let mut out = PyDict::new();
+    let evidence = card_precision_of(&card, &name);
+    let mut out = Members::new();
     out.set("table_row", optional_text(evidence.table_row));
     out.set("keywords", text_list(evidence.keywords));
     if let Some(note) = evidence.mixed_note {
-        out.set("mixed_note", PyValue::Str(note));
+        out.set("mixed_note", point_text(note));
     }
     Ok(out)
 }
@@ -792,15 +791,15 @@ struct InferenceDependency {
     package: PyStr,
 }
 
-pub fn read_inference_deps(model_dir: &PyValue) -> Res<Vec<PyValue>> {
-    let dependencies = read_inference_deps_at(fspath(model_dir, true)?)?;
+pub fn read_inference_deps(model_dir: &Record) -> Res<Vec<Record>> {
+    let dependencies = read_inference_deps_at(&model_path(ModelValue::Wire(model_dir), true)?)?;
     Ok(dependencies
         .into_iter()
         .map(|dep| {
             check(vec![
-                ("src", PyValue::str(dep.source)),
-                ("spec", PyValue::Str(dep.spec)),
-                ("pkg", PyValue::Str(dep.package)),
+                ("src", string(dep.source)),
+                ("spec", point_text(dep.spec)),
+                ("pkg", point_text(dep.package)),
             ])
         })
         .collect())
@@ -857,14 +856,14 @@ pub struct Origin<'a> {
 /// is downloaded). `{"ok": True, "total": int, "parameters": {...}}`, or `{"ok": False, "reason": ...}` when the lookup
 /// fails (never a made-up value).
 pub fn fetch_hf_safetensors_total(
-    repo_id: &PyValue,
-    timeout: &PyValue,
+    repo_id: &Record,
+    timeout: &Record,
     origin: &Origin<'_>,
-) -> Res<PyValue> {
-    if !repo_id.is_truthy() {
+) -> Res<Record> {
+    if !truthy(repo_id) {
         return Ok(HfLookup::Unavailable(s("repo_id 미지정")).wire());
     }
-    fetch_hf_total(&repo_id.display_text(), timeout, origin).map(HfLookup::wire)
+    fetch_hf_total(&display(repo_id), timeout, origin).map(HfLookup::wire)
 }
 
 pub(crate) enum HfLookup {
@@ -876,18 +875,18 @@ pub(crate) enum HfLookup {
 }
 
 impl HfLookup {
-    pub(crate) fn wire(self) -> PyValue {
+    pub(crate) fn wire(self) -> Record {
         match self {
             Self::Unavailable(reason) => check([
-                ("ok", PyValue::Bool(false)),
-                ("reason", PyValue::Str(reason)),
+                ("ok", Record::Bool(false)),
+                ("reason", point_text(reason)),
             ]),
             Self::Total { total, parameters } => check([
-                ("ok", PyValue::Bool(true)),
-                ("total", PyValue::Int(total)),
+                ("ok", Record::Bool(true)),
+                ("total", integer(total)),
                 (
                     "parameters",
-                    parameters.map_or_else(|| PyValue::Dict(PyDict::new()), ModelJson::into_legacy),
+                    parameters.map_or_else(|| Record::Object(Members::new()), ModelJson::into_record),
                 ),
             ]),
         }
@@ -896,7 +895,7 @@ impl HfLookup {
 
 pub(crate) fn fetch_hf_total(
     repo_id: &PyStr,
-    timeout: &PyValue,
+    timeout: &Record,
     origin: &Origin<'_>,
 ) -> Res<HfLookup> {
     let mut url = PyStr::new(origin.api_base);
@@ -954,7 +953,7 @@ pub(crate) fn hf_lookup_from_bytes(body: &[u8]) -> Res<HfLookup> {
 }
 
 /// `f"{value:,}"` for a number.
-pub fn with_commas(value: &PyValue) -> Res<PyStr> {
+pub fn with_commas(value: &Record) -> Res<PyStr> {
     let group = |digits: &str| -> String {
         let (sign, digits) = match digits.strip_prefix('-') {
             Some(rest) => ("-", rest),
@@ -969,11 +968,11 @@ pub fn with_commas(value: &PyValue) -> Res<PyStr> {
         }
         format!("{sign}{out}")
     };
-    Ok(match value.peel() {
-        PyValue::Int(number) => PyStr::new(&group(&number.to_string())),
-        PyValue::Bool(flag) => PyStr::new(if *flag { "1" } else { "0" }),
-        PyValue::Float(number) => {
-            let text = PyValue::Float(*number).repr();
+    Ok(match value {
+        Record::Integer(digits) => PyStr::new(&group(digits)),
+        Record::Bool(flag) => PyStr::new(if *flag { "1" } else { "0" }),
+        Record::Float(number) => {
+            let text = Record::Float(*number).repr();
             if text.contains('e') || text.contains("inf") || text.contains("nan") {
                 PyStr::new(&text)
             } else {
@@ -986,7 +985,7 @@ pub fn with_commas(value: &PyValue) -> Res<PyStr> {
                 "ValueError",
                 &format!(
                     "Cannot specify ',' with '{}'.",
-                    if matches!(other, PyValue::Str(_)) {
+                    if matches!(other, Record::String(_)) {
                         "s"
                     } else {
                         "?"
@@ -998,25 +997,15 @@ pub fn with_commas(value: &PyValue) -> Res<PyStr> {
 }
 
 /// The type of the fetch of the external total (the real HTTP lookup or a stand-in a self-test installs).
-pub type Fetch<'a> = &'a dyn Fn(&PyValue) -> Res<PyValue>;
+pub type Fetch<'a> = &'a dyn Fn(&Record) -> Res<Record>;
 
-fn dict_get_value(dict: &PyValue, key: &str) -> Res<PyValue> {
-    Ok(as_get_target(dict)?
-        .get(key)
-        .cloned()
-        .unwrap_or(PyValue::None))
+fn dict_get_value(dict: &Record, key: &str) -> Res<Record> {
+    get(dict, key).cloned()
 }
 
-fn number_add(left: &PyValue, right: &PyValue) -> Res<PyValue> {
-    match (left.peel(), right.peel()) {
-        (PyValue::Int(a), PyValue::Int(b)) => Ok(PyValue::Int(a + b)),
-        _ => Ok(PyValue::Float(float_of(left)? + float_of(right)?)),
-    }
-}
-
-fn over_gib(value: &PyValue) -> Res<f64> {
-    match value.peel() {
-        PyValue::Float(number) => Ok(number / f64::from(1u32 << 30)),
+fn over_gib(value: &Record) -> Res<f64> {
+    match value {
+        Record::Float(number) => Ok(number / f64::from(1u32 << 30)),
         other => int_over_int(&int_of(other)?, &BigInt::from(1u64 << 30)),
     }
 }
@@ -1041,8 +1030,8 @@ impl Verdict {
         }
     }
 
-    fn wire(self) -> PyValue {
-        PyValue::str(self.text())
+    fn wire(self) -> Record {
+        string(self.text())
     }
 
     fn mark(self) -> &'static str {
@@ -1057,18 +1046,18 @@ impl Verdict {
 
 pub(crate) enum ExternalReport {
     Unavailable {
-        reason: PyValue,
-        local: PyValue,
+        reason: Record,
+        local: Record,
     },
     Ephemeral {
-        total: PyValue,
-        estimated_bytes: PyValue,
+        total: Record,
+        estimated_bytes: Record,
         estimated_gib: Option<f64>,
     },
     Managed {
         verdict: Verdict,
-        local: PyValue,
-        total: PyValue,
+        local: Record,
+        total: Record,
         relative_diff: f64,
         note: PyStr,
     },
@@ -1083,8 +1072,8 @@ impl ExternalReport {
         }
     }
 
-    pub(crate) fn wire(&self, repo: PyValue) -> PyDict {
-        use PyValue::{Float, None, Str};
+    pub(crate) fn wire(&self, repo: Record) -> Members {
+        use Record::{Float, Null as None};
         match self {
             Self::Unavailable { reason, local } => ordered_dict([
                 ("verdict", self.verdict().wire()),
@@ -1099,7 +1088,7 @@ impl ExternalReport {
                 estimated_gib,
             } => ordered_dict([
                 ("verdict", self.verdict().wire()),
-                ("mode", PyValue::str("ephemeral-estimate")),
+                ("mode", string("ephemeral-estimate")),
                 ("repo_id", repo),
                 ("external_total", total.clone()),
                 ("external_native_weight_bytes_est", estimated_bytes.clone()),
@@ -1116,20 +1105,20 @@ impl ExternalReport {
                 note,
             } => ordered_dict([
                 ("verdict", verdict.wire()),
-                ("mode", PyValue::str("managed-doublecheck")),
+                ("mode", string("managed-doublecheck")),
                 ("repo_id", repo),
                 ("local_num_params", local.clone()),
                 ("external_total", total.clone()),
                 ("relative_diff", Float(*relative_diff)),
-                ("note", Str(note.clone())),
+                ("note", point_text(note.clone())),
             ]),
         }
     }
 }
 
 fn managed_report(
-    local: PyValue,
-    total: PyValue,
+    local: Record,
+    total: Record,
     relative_diff: f64,
     mismatch: bool,
 ) -> Res<ExternalReport> {
@@ -1165,8 +1154,8 @@ pub(crate) fn compare_hf_total(lookup: HfLookup, local: Option<&BigInt>) -> Res<
         HfLookup::Total { total, parameters } => (total, parameters),
         HfLookup::Unavailable(reason) => {
             return Ok(ExternalReport::Unavailable {
-                reason: PyValue::Str(reason),
-                local: local.map_or(PyValue::None, |count| PyValue::Int(count.clone())),
+                reason: point_text(reason),
+                local: local.map_or(Record::Null, |count| integer(count.clone())),
             });
         }
     };
@@ -1177,8 +1166,8 @@ pub(crate) fn compare_hf_total(lookup: HfLookup, local: Option<&BigInt>) -> Res<
             int_over_int(&num_traits::Signed::abs(&(local - &total)), &total)?
         };
         return managed_report(
-            PyValue::Int(local.clone()),
-            PyValue::Int(total),
+            integer(local.clone()),
+            integer(total),
             rel,
             rel > 0.05,
         );
@@ -1187,7 +1176,7 @@ pub(crate) fn compare_hf_total(lookup: HfLookup, local: Option<&BigInt>) -> Res<
     let estimated_bytes = if let Some(parameters) = parameters {
         let mut sum = 0.0;
         for (dtype, count) in parameters.value().mapping("items")?.iter() {
-            let (bpw, _) = quant_table::dtype_bpw_parts(&PyValue::Str(dtype.to_pystr()))?;
+            let (bpw, _) = quant_table::dtype_bpw_field(crate::model_files::ModelValue::Wire(&agent_runtime_support::json::wire::Record::String(crate::operation_record::text(&dtype.to_pystr()))))?;
             sum += crate::pyexpr::float_of_int(&count.int()?)? * bpw;
         }
         Some(sum)
@@ -1195,8 +1184,8 @@ pub(crate) fn compare_hf_total(lookup: HfLookup, local: Option<&BigInt>) -> Res<
         None
     };
     Ok(ExternalReport::Ephemeral {
-        total: PyValue::Int(total),
-        estimated_bytes: estimated_bytes.map_or(PyValue::None, PyValue::Float),
+        total: integer(total),
+        estimated_bytes: estimated_bytes.map_or(Record::Null, Record::Float),
         estimated_gib: estimated_bytes
             .filter(|bytes| *bytes != 0.0)
             .map(|bytes| round_to_places(bytes / f64::from(1u32 << 30), 2)),
@@ -1206,52 +1195,49 @@ pub(crate) fn compare_hf_total(lookup: HfLookup, local: Option<&BigInt>) -> Res<
 /// `crosscheck_external_vram(local_num_params, local_native_weight_bytes, repo_id, tolerance=0.05)`: the local parameter
 /// count against the external total; beyond `tolerance` it is a MISMATCH, an unreachable lookup is UNAVAILABLE.
 pub fn crosscheck_external_vram(
-    local_num_params: &PyValue,
-    repo_id: &PyValue,
-    tolerance: &PyValue,
+    local_num_params: &Record,
+    repo_id: &Record,
+    tolerance: &Record,
     fetch: Fetch<'_>,
-) -> Res<PyDict> {
+) -> Res<Members> {
     Ok(external_report(local_num_params, repo_id, tolerance, fetch)?.wire(repo_id.clone()))
 }
 
 pub(crate) fn external_report(
-    local_num_params: &PyValue,
-    repo_id: &PyValue,
-    tolerance: &PyValue,
+    local_num_params: &Record,
+    repo_id: &Record,
+    tolerance: &Record,
     fetch: Fetch<'_>,
 ) -> Res<ExternalReport> {
-    if !repo_id.is_truthy() {
+    if !truthy(repo_id) {
         return Ok(ExternalReport::Unavailable {
-            reason: PyValue::str("repo_id 미지정"),
+            reason: string("repo_id 미지정"),
             local: local_num_params.clone(),
         });
     }
     let ext = fetch(repo_id)?;
-    if !dict_get_value(&ext, "ok")?.is_truthy() {
+    if !truthy(&dict_get_value(&ext, "ok")?) {
         return Ok(ExternalReport::Unavailable {
             reason: dict_get_value(&ext, "reason")?,
             local: local_num_params.clone(),
         });
     }
     let ext_total_value = item_of(&ext, "total")?;
-    if matches!(local_num_params.peel(), PyValue::None) {
-        let mut est_bytes = PyValue::None;
+    if matches!(local_num_params, Record::Null) {
+        let mut est_bytes = Record::Null;
         let parameters = dict_get_value(&ext, "parameters")?;
-        if parameters.is_truthy() {
-            let mut sum = PyValue::int(0);
-            let PyValue::Dict(parameters) = parameters.peel() else {
+        if truthy(&parameters) {
+            let mut sum = 0.0;
+            let Record::Object(parameters) = parameters else {
                 return Err(attribute_error(&parameters, "items"));
             };
             for (dtype, count) in parameters.iter() {
-                let (bpw, _) = quant_table::dtype_bpw_parts(&PyValue::Str(dtype.clone()))?;
-                let product =
-                    crate::model_dyn::mul(&PyValue::Int(int_of(count)?), &PyValue::Float(bpw))?;
-                sum = number_add(&sum, &product)?;
+                let (bpw, _) = quant_table::dtype_bpw_parts(&agent_runtime_support::json::wire::Record::String(dtype.clone()))?;
+                sum += crate::pyexpr::float_of_int(&int_of(count)?)? * bpw;
             }
-            est_bytes = sum;
+            est_bytes = Record::Float(sum);
         }
-        let estimated_gib = est_bytes
-            .is_truthy()
+        let estimated_gib = truthy(&est_bytes)
             .then(|| over_gib(&est_bytes))
             .transpose()?;
         return Ok(ExternalReport::Ephemeral {
@@ -1260,15 +1246,15 @@ pub(crate) fn external_report(
             estimated_gib: estimated_gib.map(|gib| round_to_places(gib, 2)),
         });
     }
-    let difference = crate::model_dyn::sub(local_num_params, &ext_total_value)?;
-    let diff = match difference.peel() {
-        PyValue::Int(number) => PyValue::Int(num_traits::Signed::abs(number)),
-        PyValue::Float(number) => PyValue::Float(number.abs()),
+    let difference = subtract(local_num_params, &ext_total_value)?;
+    let diff = match &difference {
+        Record::Integer(digits) => integer(digits.trim_start_matches('-')),
+        Record::Float(number) => Record::Float(number.abs()),
         other => other.clone(),
     };
-    let rel = if ext_total_value.is_truthy() {
-        match diff.peel() {
-            PyValue::Float(number) => {
+    let rel = if truthy(&ext_total_value) {
+        match &diff {
+            Record::Float(number) => {
                 let total = int_of(&ext_total_value)?;
                 int_over_float(&total, 1.0).map(|total| number / total)?
             }
@@ -1277,42 +1263,46 @@ pub(crate) fn external_report(
     } else {
         1.0
     };
-    let mismatch = crate::model_dyn::compare(Compare::Greater, &PyValue::Float(rel), tolerance)?;
+    let mismatch = float_gt(rel, tolerance)?;
     managed_report(local_num_params.clone(), ext_total_value, rel, mismatch)
 }
 
-fn ordered_dict(entries: impl IntoIterator<Item = (&'static str, PyValue)>) -> PyDict {
-    let mut out = PyDict::new();
+fn ordered_dict(entries: impl IntoIterator<Item = (&'static str, Record)>) -> Members {
+    let mut out = Members::new();
     for (key, value) in entries {
         out.set(key, value);
     }
     out
 }
 
-fn check(entries: impl IntoIterator<Item = (&'static str, PyValue)>) -> PyValue {
-    PyValue::Dict(ordered_dict(entries))
+fn check(entries: impl IntoIterator<Item = (&'static str, Record)>) -> Record {
+    Record::Object(ordered_dict(entries))
 }
 
-fn text_list(items: Vec<PyStr>) -> PyValue {
-    PyValue::List(items.into_iter().map(PyValue::Str).collect())
+fn point_text(value: PyStr) -> Record {
+    Record::String(text(&value))
 }
 
-fn optional_text(text: Option<PyStr>) -> PyValue {
-    text.map_or(PyValue::None, PyValue::Str)
+fn text_list(items: Vec<PyStr>) -> Record {
+    Record::Array(items.into_iter().map(point_text).collect())
+}
+
+fn optional_text(text: Option<PyStr>) -> Record {
+    text.map_or(Record::Null, point_text)
 }
 
 /// The managed report from the public model-card API.
 pub fn crosscheck(
-    model_dir: &PyValue,
-    hf_repo_id: &PyValue,
-    local_num_params: &PyValue,
-    local_parse_error: &PyValue,
+    model_dir: &Record,
+    hf_repo_id: &Record,
+    local_num_params: &Record,
+    local_parse_error: &Record,
     fetch: Fetch<'_>,
-) -> Res<PyDict> {
-    let report = crosscheck_at(stat_path(model_dir)?, || {
-        if !hf_repo_id.is_truthy() {
+) -> Res<Members> {
+    let report = crosscheck_at(&stat_path(model_dir)?, || {
+        if !truthy(hf_repo_id) {
             Ok(ExternalCheck::Skipped)
-        } else if !matches!(local_parse_error.peel(), PyValue::None) {
+        } else if !matches!(local_parse_error, Record::Null) {
             Ok(ExternalCheck::LocalParseFailed {
                 repo: hf_repo_id.clone(),
                 note: local_parse_error.clone(),
@@ -1323,7 +1313,7 @@ pub fn crosscheck(
                 report: external_report(
                     local_num_params,
                     hf_repo_id,
-                    &PyValue::Float(0.05),
+                    &Record::Float(0.05),
                     fetch,
                 )?,
             })
@@ -1337,11 +1327,11 @@ const EXTERNAL_SKIPPED: &str = "hf_repo_id 미지정 — 외부 이중검증 스
 pub(crate) enum ExternalCheck {
     Skipped,
     LocalParseFailed {
-        repo: PyValue,
-        note: PyValue,
+        repo: Record,
+        note: Record,
     },
     Compared {
-        repo: PyValue,
+        repo: Record,
         report: ExternalReport,
     },
 }
@@ -1363,7 +1353,7 @@ impl ExternalCheck {
             Self::Compared {
                 report: ExternalReport::Unavailable { reason, .. },
                 ..
-            } if matches!(reason.peel(), PyValue::Str(text) if text.equals("local_parse_failed")) => {
+            } if matches!(reason, Record::String(text) if text.as_str() == Some("local_parse_failed")) => {
                 Some(s(
                     "로컬 파라미터 관측 실패를 먼저 해소한다(외부 사전추정으로 대체하지 않음).",
                 ))
@@ -1387,28 +1377,28 @@ impl ExternalCheck {
         }
     }
 
-    fn wire(&self) -> PyValue {
+    fn wire(&self) -> Record {
         let fields = match self {
             Self::Skipped => ordered_dict([
                 ("verdict", Verdict::Info.wire()),
-                ("reason", PyValue::str(EXTERNAL_SKIPPED)),
+                ("reason", string(EXTERNAL_SKIPPED)),
             ]),
             Self::LocalParseFailed { repo, note } => ordered_dict([
                 ("verdict", Verdict::Mismatch.wire()),
-                ("mode", PyValue::str("managed-doublecheck")),
+                ("mode", string("managed-doublecheck")),
                 ("repo_id", repo.clone()),
-                ("local_num_params", PyValue::None),
-                ("external_total", PyValue::None),
-                ("reason", PyValue::str("local_parse_failed")),
+                ("local_num_params", Record::Null),
+                ("external_total", Record::Null),
+                ("reason", string("local_parse_failed")),
                 ("note", note.clone()),
             ]),
             Self::Compared { repo, report } => report.wire(repo.clone()),
         };
-        let mut entry = ordered_dict([("name", PyValue::str("external_vram"))]);
+        let mut entry = ordered_dict([("name", string("external_vram"))]);
         for (key, value) in fields.iter() {
-            entry.insert(key.clone(), value.clone());
+            entry.push((key.clone(), value.clone()));
         }
-        PyValue::Dict(entry)
+        Record::Object(entry)
     }
 }
 
@@ -1420,9 +1410,9 @@ struct PrecisionCheck {
 }
 
 impl PrecisionCheck {
-    fn card_value(&self) -> PyValue {
+    fn card_value(&self) -> Record {
         match &self.card.table_row {
-            Some(row) => PyValue::Str(row.clone()),
+            Some(row) => point_text(row.clone()),
             None => text_list(self.card.keywords.clone()),
         }
     }
@@ -1460,10 +1450,10 @@ impl CrosscheckReport {
         ]
     }
 
-    fn dtype_classes(&self) -> PyValue {
+    fn dtype_classes(&self) -> Record {
         self.dtype_scan
             .as_ref()
-            .map_or_else(|| PyValue::List(Vec::new()), DtypeScan::classes_value)
+            .map_or_else(|| Record::Array(Vec::new()), DtypeScan::classes_value)
     }
 
     fn config_field(&self, key: &str) -> ModelValue<'_> {
@@ -1495,23 +1485,23 @@ impl CrosscheckReport {
         }
     }
 
-    pub(crate) fn wire(self, dir: PyValue) -> PyDict {
-        use PyValue::{Bool, Dict, List, None, Str};
+    pub(crate) fn wire(self, dir: Record) -> Members {
+        use Record::{Bool, Object as Dict, Array as List, Null as None};
         let mut checks = Vec::new();
         if let Some(reason) = &self.layout_error {
             checks.push(check([
-                ("name", PyValue::str("mxfp4_layout")),
+                ("name", string("mxfp4_layout")),
                 ("verdict", Verdict::Mismatch.wire()),
-                ("reason", Str(reason.clone())),
+                ("reason", point_text(reason.clone())),
             ]));
         }
         checks.push(check([
-            ("name", PyValue::str("precision")),
-            ("config", Str(self.precision.config.clone())),
+            ("name", string("precision")),
+            ("config", point_text(self.precision.config.clone())),
             ("dtype_evidence", self.dtype_classes()),
             ("card", self.precision.card_value()),
             ("verdict", self.precision.verdict.wire()),
-            ("note", Str(self.precision.note.clone())),
+            ("note", point_text(self.precision.note.clone())),
         ]));
         let deps_verdict = if self.flagged.is_empty() {
             Verdict::Info
@@ -1519,7 +1509,7 @@ impl CrosscheckReport {
             Verdict::Warn
         };
         checks.push(check([
-            ("name", PyValue::str("special_deps")),
+            ("name", string("special_deps")),
             ("verdict", deps_verdict.wire()),
             (
                 "flagged",
@@ -1529,10 +1519,10 @@ impl CrosscheckReport {
                         .map(|flagged| {
                             let dep = &flagged.dependency;
                             check([
-                                ("pkg", Str(dep.package.clone())),
-                                ("spec", Str(dep.spec.clone())),
-                                ("src", PyValue::str(dep.source)),
-                                ("why", PyValue::str(flagged.why)),
+                                ("pkg", point_text(dep.package.clone())),
+                                ("spec", point_text(dep.spec.clone())),
+                                ("src", string(dep.source)),
+                                ("why", string(flagged.why)),
                             ])
                         })
                         .collect(),
@@ -1540,23 +1530,23 @@ impl CrosscheckReport {
             ),
         ]));
         checks.push(check([
-            ("name", PyValue::str("context")),
+            ("name", string("context")),
             (
                 "config_max_position_embeddings",
-                self.config_field("max_position_embeddings").to_legacy(),
+                self.config_field("max_position_embeddings").to_record(),
             ),
-            ("card", self.card_context().map_or(None, PyValue::str)),
+            ("card", self.card_context().map_or(None, string)),
             ("verdict", Verdict::Info.wire()),
         ]));
         checks.push(check([
-            ("name", PyValue::str("arch")),
-            ("config", self.config_field("architectures").to_legacy()),
-            ("model_type", self.config_field("model_type").to_legacy()),
+            ("name", string("arch")),
+            ("config", self.config_field("architectures").to_record()),
+            ("model_type", self.config_field("model_type").to_record()),
             ("card_keywords", text_list(self.arch_keywords.clone())),
             ("verdict", Verdict::Info.wire()),
         ]));
         checks.push(check([
-            ("name", PyValue::str("reasoning")),
+            ("name", string("reasoning")),
             ("verdict", Verdict::Info.wire()),
             ("is_reasoning", Bool(self.reasoning)),
         ]));
@@ -1565,9 +1555,9 @@ impl CrosscheckReport {
         let sources = check(self.sources().map(|(source, read)| (source, Bool(read))));
         let verdict = self.verdict();
         let n_mismatch = self.n_mismatch();
-        let layout = self.mxfp4.map(|counts| Dict(counts.into_legacy()));
+        let layout = self.mxfp4.map(|counts| Dict(counts.into_record()));
         ordered_dict([
-            ("model", Str(self.model)),
+            ("model", point_text(self.model)),
             ("model_dir", dir),
             ("sources_read", sources),
             (
@@ -1577,7 +1567,7 @@ impl CrosscheckReport {
             ("checks", List(checks)),
             ("recommendations", text_list(self.recommendations)),
             ("verdict", verdict.wire()),
-            ("n_mismatch", PyValue::int(BigInt::from(n_mismatch))),
+            ("n_mismatch", integer(BigInt::from(n_mismatch))),
         ])
     }
 
@@ -1604,9 +1594,9 @@ impl CrosscheckReport {
             human_check(self.precision.verdict.mark(), "precision: config=")
                 .text(&self.precision.config)
                 .lit(" | 실측=")
-                .val(&self.dtype_classes())
+                .record(&self.dtype_classes())
                 .lit(" | 카드=")
-                .val(&self.precision.card_value())
+                .record(&self.precision.card_value())
                 .done(),
         );
         if !self.precision.note.is_empty() {
@@ -1642,7 +1632,7 @@ impl CrosscheckReport {
                 .lit(" / ")
                 .field(self.config_field("model_type"))
                 .lit(" | 카드=")
-                .val(&text_list(self.arch_keywords.clone()))
+                .record(&text_list(self.arch_keywords.clone()))
                 .done(),
         );
         lines.push(
@@ -1653,12 +1643,12 @@ impl CrosscheckReport {
         let external = human_check(self.external.verdict().mark(), "external_vram: ");
         lines.push(match &self.external {
             ExternalCheck::Skipped => external.lit(EXTERNAL_SKIPPED).done(),
-            ExternalCheck::LocalParseFailed { note, .. } => external.val(note).done(),
+            ExternalCheck::LocalParseFailed { note, .. } => external.record(note).done(),
             ExternalCheck::Compared {
                 report: ExternalReport::Managed { note, .. },
                 ..
             } => external.text(note).done(),
-            ExternalCheck::Compared { .. } => external.val(&self.external.wire()).done(),
+            ExternalCheck::Compared { .. } => external.record(&self.external.wire()).done(),
         });
         append_recommendations(&mut lines, self.recommendations.iter().cloned());
         join_human_lines(lines)
@@ -1847,7 +1837,7 @@ fn check_precision(
             .lit("' · 실측=")
             .text(&classes)
             .lit(" · 카드='")
-            .val(&result.card_value())
+            .record(&result.card_value())
             .lit("'");
         if has_mxfp4 {
             message = message
@@ -1937,19 +1927,19 @@ fn join_human_lines(lines: Vec<PyStr>) -> PyStr {
 }
 
 /// `_human(r)`: the report as text.
-pub fn human(report: &PyValue) -> Res<PyStr> {
+pub fn human(report: &Record) -> Res<PyStr> {
     let mut lines = vec![human_heading(
-        &item_of(report, "model")?.display_text(),
-        &item_of(report, "verdict")?.display_text(),
+        &display(&item_of(report, "model")?),
+        &display(&item_of(report, "verdict")?),
     )];
     let sources = item_of(report, "sources_read")?;
-    let PyValue::Dict(sources) = sources.peel() else {
+    let Record::Object(sources) = sources else {
         return Err(attribute_error(&sources, "items"));
     };
     let mut read: Vec<PyStr> = Vec::new();
     for (key, value) in sources.iter() {
-        if value.is_truthy() {
-            read.push(key.clone());
+        if truthy(&value) {
+            read.push(wire_text(key));
         }
     }
     let mut joined = PyStr::default();
@@ -1961,51 +1951,51 @@ pub fn human(report: &PyValue) -> Res<PyStr> {
     }
     lines.push(Message::new().lit("  sources: ").text(&joined).done());
     let checks = item_of(report, "checks")?;
-    for entry in crate::pyexpr::items_of(&checks)? {
+    for entry in items(&checks)?.iter() {
         let verdict = dict_get_value(&entry, "verdict")?;
         ensure_hashable(&verdict)?;
-        let mark = match verdict.peel() {
-            PyValue::Str(text) if text.equals("OK") => Verdict::Ok,
-            PyValue::Str(text) if text.equals("MISMATCH") => Verdict::Mismatch,
-            PyValue::Str(text) if text.equals("WARN") => Verdict::Warn,
+        let mark = match &verdict {
+            Record::String(text) if text.as_str() == Some("OK") => Verdict::Ok,
+            Record::String(text) if text.as_str() == Some("MISMATCH") => Verdict::Mismatch,
+            Record::String(text) if text.as_str() == Some("WARN") => Verdict::Warn,
             _ => Verdict::Info,
         }
         .mark();
         let name = item_of(&entry, "name")?;
-        let name_is = |text: &str| matches!(name.peel(), PyValue::Str(own) if own.equals(text));
+        let name_is = |text: &str| matches!(&name, Record::String(own) if own.as_str() == Some(text));
         if name_is("precision") {
             lines.push(
                 human_check(mark, "precision: config=")
-                    .val(&item_of(&entry, "config")?)
+                    .record(&item_of(&entry, "config")?)
                     .lit(" | 실측=")
-                    .val(&item_of(&entry, "dtype_evidence")?)
+                    .record(&item_of(&entry, "dtype_evidence")?)
                     .lit(" | 카드=")
-                    .val(&item_of(&entry, "card")?)
+                    .record(&item_of(&entry, "card")?)
                     .done(),
             );
-            if dict_get_value(&entry, "note")?.is_truthy() {
+            if truthy(&dict_get_value(&entry, "note")?) {
                 lines.push(
                     Message::new()
                         .lit("       ")
-                        .val(&item_of(&entry, "note")?)
+                        .record(&item_of(&entry, "note")?)
                         .done(),
                 );
             }
         } else if name_is("mxfp4_layout") {
             lines.push(
                 human_check(mark, "mxfp4_layout: ")
-                    .val(&item_of(&entry, "reason")?)
+                    .record(&item_of(&entry, "reason")?)
                     .done(),
             );
         } else if name_is("special_deps") {
             let flagged = item_of(&entry, "flagged")?;
-            if flagged.is_truthy() {
-                for dep in crate::pyexpr::items_of(&flagged)? {
+            if truthy(&flagged) {
+                for dep in items(&flagged)?.iter() {
                     lines.push(human_dependency(
-                        &item_of(&dep, "pkg")?.display_text(),
-                        &item_of(&dep, "spec")?.display_text(),
-                        &item_of(&dep, "src")?.display_text(),
-                        &item_of(&dep, "why")?.display_text(),
+                        &display(&item_of(&dep, "pkg")?),
+                        &display(&item_of(&dep, "spec")?),
+                        &display(&item_of(&dep, "src")?),
+                        &display(&item_of(&dep, "why")?),
                     ));
                 }
             } else {
@@ -2015,61 +2005,61 @@ pub fn human(report: &PyValue) -> Res<PyStr> {
             lines.push(
                 Message::new()
                     .lit("  · context: config=")
-                    .val(&item_of(&entry, "config_max_position_embeddings")?)
+                    .record(&item_of(&entry, "config_max_position_embeddings")?)
                     .lit(" | 카드=")
-                    .val(&item_of(&entry, "card")?)
+                    .record(&item_of(&entry, "card")?)
                     .done(),
             );
         } else if name_is("arch") {
             lines.push(
                 Message::new()
                     .lit("  · arch: ")
-                    .val(&item_of(&entry, "config")?)
+                    .record(&item_of(&entry, "config")?)
                     .lit(" / ")
-                    .val(&item_of(&entry, "model_type")?)
+                    .record(&item_of(&entry, "model_type")?)
                     .lit(" | 카드=")
-                    .val(&item_of(&entry, "card_keywords")?)
+                    .record(&item_of(&entry, "card_keywords")?)
                     .done(),
             );
         } else if name_is("reasoning") {
             lines.push(
                 Message::new()
                     .lit("  · reasoning: ")
-                    .val(&item_of(&entry, "is_reasoning")?)
+                    .record(&item_of(&entry, "is_reasoning")?)
                     .done(),
             );
         } else if name_is("external_vram") {
-            let info = matches!(verdict.peel(), PyValue::Str(text) if text.equals("INFO"));
+            let info = matches!(&verdict, Record::String(text) if text.as_str() == Some("INFO"));
             let reason = dict_get_value(&entry, "reason")?;
-            if info && reason.is_truthy() {
+            if info && truthy(&reason) {
                 lines.push(
                     Message::new()
                         .lit("  · external_vram: ")
-                        .val(&reason)
+                        .record(&reason)
                         .done(),
                 );
             } else if info {
                 lines.push(
                     Message::new()
                         .lit("  · external_vram: 조회불가(")
-                        .val(&reason)
+                        .record(&reason)
                         .lit(") — 로컬 실측만으로 진행")
                         .done(),
                 );
             } else {
-                let shown = match as_get_target(&entry)?.get("note") {
+                let shown = match mapping(entry)?.field("note") {
                     Some(note) => note.clone(),
                     None => entry.clone(),
                 };
-                lines.push(human_check(mark, "external_vram: ").val(&shown).done());
+                lines.push(human_check(mark, "external_vram: ").record(&shown).done());
             }
         }
     }
     let recommendations = item_of(report, "recommendations")?;
-    if recommendations.is_truthy() {
+    if truthy(&recommendations) {
         lines.push(s("  권고:"));
-        for recommendation in crate::pyexpr::items_of(&recommendations)? {
-            lines.push(Message::new().lit("   → ").val(&recommendation).done());
+        for recommendation in items(&recommendations)?.iter() {
+            lines.push(Message::new().lit("   → ").record(&recommendation).done());
         }
     }
     Ok(join_human_lines(lines))

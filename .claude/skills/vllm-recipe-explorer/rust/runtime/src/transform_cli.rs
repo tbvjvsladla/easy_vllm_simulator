@@ -21,15 +21,16 @@ use crate::memory::open_text_file;
 use crate::memory_cli::{print_to_stream, split_usage, write_real_stderr};
 use crate::memory_system::{startup_stdin_open, startup_stdio, StdioAtStart};
 use crate::model_cli::Streams;
-use crate::model_files::{join, load_failure, os_failure};
+use crate::model_files::{join, os_failure};
 use crate::pyexpr::Res;
-use crate::rope_translate::{translate_config, Profile, Translation};
+use crate::operation_record::{self, string, text as record_text, Layout, Members, ObjectFields};
+use crate::rope_translate::{translate_config, Factor, Profile, Translation};
 use crate::vllm_log::log_cli_report;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::{decode_file_text, loads_text, loads_text_objects};
-use agent_runtime_support::pyops::Num;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::json::wire::Record;
+use crate::model_files::decode_file_text;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::pyvalue::PyValue;
 use num_bigint::BigInt;
 use std::io::Read;
 
@@ -52,18 +53,9 @@ pub trait Console {
     fn write_uncaught(&mut self, text: &PyStr);
     /// Records an ordered observation (a check's control record); nothing in a production run.
     fn observe(&mut self, _name: &str, _fields: Vec<(&str, PyValue)>) {}
+    fn observe_wire(&mut self, _name: &str, _fields: Vec<(&str, Record)>) {}
     /// `sys.stdin.read()`: everything, as text (bytes that are not UTF-8 are surrogate escapes, line ends untouched).
     fn read_stdin(&mut self) -> Result<PyStr, Raised>;
-}
-
-fn event_row(name: &str, fields: Vec<(&str, PyValue)>) -> (String, Vec<(String, PyValue)>) {
-    (
-        name.to_string(),
-        fields
-            .into_iter()
-            .map(|(key, value)| (key.to_string(), value))
-            .collect(),
-    )
 }
 
 /// `open(path, [mode,] encoding="utf-8")` and `.read()`: the whole text of a file, strict UTF-8, universal newlines. The open and the read
@@ -73,34 +65,27 @@ pub fn read_text_observed(
     path: &PyStr,
     explicit_mode: bool,
 ) -> Result<PyStr, Raised> {
-    let mut keywords = PyDict::new();
-    keywords.set("encoding", PyValue::str("utf-8"));
+    let mut keywords = Members::new();
+    keywords.set("encoding", string("utf-8"));
     let modes = if explicit_mode {
-        vec![PyValue::str("r")]
+        vec![string("r")]
     } else {
         Vec::new()
     };
-    let (name, fields) = event_row(
+    console.observe_wire(
         "file_open",
         vec![
-            ("path", PyValue::Str(path.clone())),
-            ("args", PyValue::List(modes)),
-            ("kwargs", PyValue::Dict(keywords)),
+            ("path", Record::String(record_text(path))),
+            ("args", Record::Array(modes)),
+            ("kwargs", Record::Object(keywords)),
         ],
     );
-    console.observe(
-        &name,
-        fields
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.clone()))
-            .collect(),
-    );
     let report = |console: &mut dyn Console, event: &str, raised: &Raised| {
-        console.observe(
+        console.observe_wire(
             event,
             vec![
-                ("type", PyValue::str(&raised.class)),
-                ("message", PyValue::Str(raised.message.clone())),
+                ("type", string(&raised.class)),
+                ("message", Record::String(record_text(&raised.message))),
             ],
         );
     };
@@ -112,24 +97,24 @@ pub fn read_text_observed(
             return Err(raised);
         }
     };
-    console.observe(
+    console.observe_wire(
         "file_read",
         vec![
-            ("args", PyValue::List(Vec::new())),
-            ("kwargs", PyValue::Dict(PyDict::new())),
-            ("path", PyValue::Str(path.clone())),
+            ("args", Record::Array(Vec::new())),
+            ("kwargs", Record::Object(Members::new())),
+            ("path", Record::String(record_text(&path))),
         ],
     );
     let mut bytes = Vec::new();
     let decoded = file
         .read_to_end(&mut bytes)
         .map_err(|error| os_failure(&error, None))
-        .and_then(|_| decode_file_text(&bytes).map_err(load_failure));
+        .and_then(|_| decode_file_text(&bytes));
     match decoded {
         Ok(text) => {
-            console.observe(
+            console.observe_wire(
                 "file_read_return",
-                vec![("text", PyValue::Str(text.clone()))],
+                vec![("text", Record::String(record_text(&text)))],
             );
             Ok(text)
         }
@@ -282,13 +267,9 @@ pub(crate) fn parse_command(
     }
 }
 
-fn json_text(value: &PyValue, pretty: bool) -> Result<PyStr, Raised> {
-    let shown = if pretty {
-        value.dumps_pretty()
-    } else {
-        value.dumps_ascii_tight().map(|text| PyStr::new(&text))
-    };
-    shown.map_err(|error| Raised::from(Failure::new(error.python_type(), &error.to_string())))
+fn json_text(value: &Record, pretty: bool) -> Result<PyStr, Raised> {
+    let layout = if pretty { Layout::Pretty(2) } else { Layout::Tight };
+    operation_record::render(value, !pretty, layout).map_err(Raised::from)
 }
 
 // ── rope_scaling_translate ───────────────────────────────────────────────────────────────────────
@@ -323,7 +304,7 @@ pub fn rope_execute(
     }
     let path = join(&model_dir, &PyStr::new("config.json"));
     let loaded = read_text_observed(console, &path, false)
-        .and_then(|text| loads_text(&text).map_err(|error| Raised::from(load_failure(error))));
+        .and_then(|text| operation_record::parse(&text).map_err(Raised::from));
     let config = match loaded {
         Ok(config) => config,
         Err(raised) if is_caught(&raised) => {
@@ -345,7 +326,7 @@ pub fn rope_execute(
     let out = translate_config(profile, &config, target, factor)?;
     let failed = out.needed == Some(true) && out.overrides.is_none();
     if values.contains_key("json") {
-        console.print_stdout(&json_text(&PyValue::Dict(out.into_wire()), true)?);
+        console.print_stdout(&json_text(&Record::Object(out.into_wire()), true)?);
     } else {
         for reason in &out.reasons {
             let mut line = PyStr::new("[rope-translate] ");
@@ -360,7 +341,7 @@ pub fn rope_execute(
         if let Some(overrides) = out.overrides {
             console.print_stdout(&PyStr::new("[rope-translate] serve 트리플렛에 넣을 줄:"));
             let mut line = PyStr::new("hf-overrides: '");
-            line.push_py(&json_text(&PyValue::Dict(overrides), false)?);
+            line.push_py(&json_text(&Record::Object(overrides), false)?);
             line.push_str("'");
             console.print_stdout(&line);
         }
@@ -387,19 +368,13 @@ fn with_context_flag(mut raised: Raised) -> Raised {
     raised
 }
 
-fn field(value: &PyValue, key: &str) -> PyValue {
-    match value {
-        PyValue::Dict(map) => map.get(key).cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    }
+fn field(value: &Record, key: &str) -> Record {
+    value.get(key).cloned().unwrap_or(Record::Null)
 }
 
-/// `value[key]`: a missing item or a value that is not a dictionary is the interpreter's failure.
-fn item(value: &PyValue, key: &str) -> Res<PyValue> {
+fn item(value: &Record, key: &str) -> Res<Record> {
     match value {
-        PyValue::Dict(map) => map
-            .get(key)
-            .cloned()
+        Record::Object(_) => value.get(key).cloned()
             .ok_or_else(|| Failure::new("KeyError", &PyStr::new(key).repr())),
         other => Err(Failure::new(
             "TypeError",
@@ -408,17 +383,17 @@ fn item(value: &PyValue, key: &str) -> Res<PyValue> {
     }
 }
 
-fn is_int(value: &PyValue, expected: i64) -> bool {
-    match value.peel() {
-        PyValue::Int(number) => *number == BigInt::from(expected),
-        PyValue::Bool(flag) => i64::from(*flag) == expected,
-        PyValue::Float(number) => *number == expected as f64,
+fn is_int(value: &Record, expected: i64) -> bool {
+    match value {
+        Record::Integer(digits) => digits.parse::<i64>() == Ok(expected),
+        Record::Bool(flag) => i64::from(*flag) == expected,
+        Record::Float(number) => *number == expected as f64,
         _ => false,
     }
 }
 
-fn is_text(value: &PyValue, expected: &str) -> bool {
-    matches!(value, PyValue::Str(text) if text.equals(expected))
+fn is_text(value: &Record, expected: &str) -> bool {
+    matches!(value, Record::String(text) if text.as_str() == Some(expected))
 }
 
 fn any_contains(list: &[PyStr], needle: &str) -> bool {
@@ -443,8 +418,8 @@ impl Checks<'_> {
     }
 }
 
-fn config(text: &str) -> PyValue {
-    loads_text_objects(&PyStr::new(text)).expect("a fixed fixture is JSON")
+fn config(text: &str) -> Record {
+    operation_record::parse(&PyStr::new(text)).expect("a fixed fixture is JSON")
 }
 
 /// `_self_test()`: the eleven checks of the original.
@@ -452,16 +427,16 @@ fn rope_self_test(console: &mut dyn Console, profile: &Profile) -> Result<i32, R
     let cfg = config(
         r#"{"text_config": {"max_position_embeddings": 262144, "rope_parameters": {"rope_type": "default", "rope_theta": 10000000, "mrope_interleaved": true, "mrope_section": [11, 11, 10], "partial_rotary_factor": 0.25}}}"#,
     );
-    let run = |cfg: &PyValue, target: i64, factor| {
+    let run = |cfg: &Record, target: i64, factor| {
         translate_config(profile, cfg, BigInt::from(target), factor)
     };
     let overrides = |result: &Translation| {
         result
             .overrides
             .clone()
-            .map_or(PyValue::None, PyValue::Dict)
+            .map_or(Record::Null, Record::Object)
     };
-    let rope_parameters = |result: &Translation| -> Res<PyValue> {
+    let rope_parameters = |result: &Translation| -> Res<Record> {
         item(&item(&overrides(result), "text_config")?, "rope_parameters")
     };
     let mut checks = Checks {
@@ -485,9 +460,9 @@ fn rope_self_test(console: &mut dyn Console, profile: &Profile) -> Result<i32, R
     );
     checks.check(
         "★Y3 병합: 기존 rope 키가 **전부 살아남는다**(갈아끼우면 다른 모델이 된다)",
-        matches!(field(&rp, "mrope_interleaved"), PyValue::Bool(true))
-            && matches!(field(&rp, "mrope_section"), PyValue::List(ref items) if items.len() == 3 && is_int(&items[0], 11) && is_int(&items[1], 11) && is_int(&items[2], 10))
-            && matches!(field(&rp, "partial_rotary_factor"), PyValue::Float(number) if number == 0.25)
+        matches!(field(&rp, "mrope_interleaved"), Record::Bool(true))
+            && matches!(field(&rp, "mrope_section"), Record::Array(ref items) if items.len() == 3 && is_int(&items[0], 11) && is_int(&items[1], 11) && is_int(&items[2], 10))
+            && matches!(field(&rp, "partial_rotary_factor"), Record::Float(number) if number == 0.25)
             && is_int(&field(&rp, "rope_theta"), 10_000_000),
     );
     checks.check(
@@ -499,7 +474,7 @@ fn rope_self_test(console: &mut dyn Console, profile: &Profile) -> Result<i32, R
     let r = run(&cfg, 1048576, None)?;
     checks.check(
         "Y5 factor 미지정이면 목표에서 올림으로 파생한다",
-        matches!(r.factor, Some(Num::Int(n)) if n == BigInt::from(4)),
+        matches!(r.factor, Some(Factor::Int(n)) if n == BigInt::from(4)),
     );
     let r = run(&cfg, 1048576, Some(2.0))?;
     checks.check(
@@ -536,8 +511,8 @@ fn rope_self_test(console: &mut dyn Console, profile: &Profile) -> Result<i32, R
     let naive = ["rope_type", "factor", "original_max_position_embeddings"];
     let all_in_merged = naive
         .iter()
-        .all(|key| matches!(&merged, PyValue::Dict(map) if map.contains_key(key)));
-    let proper_subset = matches!(&merged, PyValue::Dict(map) if map.len() > naive.len());
+        .all(|key| merged.get(key).is_some());
+    let proper_subset = merged.members().len() > naive.len();
     checks.check(
         "★Y11 음성대조: 순진한 override 는 mrope·partial rotary 를 잃는다(병합이 그것을 막는다)",
         all_in_merged && proper_subset,
@@ -561,26 +536,6 @@ pub fn log_execute(
     args: &[PyStr],
     columns: Option<&str>,
 ) -> Result<Exit, Raised> {
-    log_execute_with(console, args, columns, log_cli_report)
-}
-
-#[cfg(feature = "fixture")]
-pub(crate) fn log_execute_fixture(
-    console: &mut dyn Console,
-    args: &[PyStr],
-    columns: Option<&str>,
-) -> Result<Exit, Raised> {
-    log_execute_with(console, args, columns, |text| {
-        crate::vllm_log::parse_log_legacy(&PyValue::Str(text.clone())).map(PyValue::Dict)
-    })
-}
-
-fn log_execute_with(
-    console: &mut dyn Console,
-    args: &[PyStr],
-    columns: Option<&str>,
-    parse_report: impl FnOnce(&PyStr) -> Res<PyValue>,
-) -> Result<Exit, Raised> {
     let values = match parse_command(console, &log_spec(), args, columns) {
         Ok(values) => values,
         Err(exit) => return Ok(exit),
@@ -588,27 +543,27 @@ fn log_execute_with(
     let text = match values.get("log") {
         Some(Value::Text(path)) if !path.is_empty() => read_text_observed(console, path, true)?,
         _ => {
-            console.observe(
+            console.observe_wire(
                 "stdin_read",
                 vec![
-                    ("args", PyValue::List(Vec::new())),
-                    ("kwargs", PyValue::Dict(PyDict::new())),
+                    ("args", Record::Array(Vec::new())),
+                    ("kwargs", Record::Object(Members::new())),
                 ],
             );
             match console.read_stdin() {
                 Ok(text) => {
-                    console.observe(
+                    console.observe_wire(
                         "stdin_read_return",
-                        vec![("text", PyValue::Str(text.clone()))],
+                        vec![("text", Record::String(record_text(&text)))],
                     );
                     text
                 }
                 Err(raised) => {
-                    console.observe(
+                    console.observe_wire(
                         "stdin_read_error",
                         vec![
-                            ("type", PyValue::str(&raised.class)),
-                            ("message", PyValue::Str(raised.message.clone())),
+                            ("type", string(&raised.class)),
+                            ("message", Record::String(record_text(&raised.message))),
                         ],
                     );
                     return Err(raised);
@@ -616,7 +571,7 @@ fn log_execute_with(
             }
         }
     };
-    let result = parse_report(&text)?;
+    let result = log_cli_report(&text)?;
     console.print_stdout(&json_text(&result, true)?);
     Ok(done(0))
 }

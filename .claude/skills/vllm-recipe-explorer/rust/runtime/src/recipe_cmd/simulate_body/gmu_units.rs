@@ -20,9 +20,9 @@ use crate::gmu_roles_selftest::Report;
 use crate::model_cli::Streams;
 use crate::model_files::{ModelJson, ModelValue};
 use crate::simulate_math::{self as sm, Plan, Profile};
-use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use crate::operation_record::{self, ObjectFields};
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{self, Value};
 use std::path::Path;
 
@@ -35,8 +35,8 @@ const MANIFEST: &str = "topology: single\ngpus_per_node: 1\ngpu_model: \"NVIDIA 
 const TARGET: &str = r#"{"gpu_model": "NVIDIA RTX PRO 6000", "per_card_vram_gib": 96, "target_gmu": 0.85, "cards_per_node": 1}"#;
 const REFERENCES_REL: &str = ".claude/skills/wiki-desk/reference/references.md";
 
-fn j(text: &str) -> PyValue {
-    loads_text(&PyStr::new(text)).expect("a fixture JSON text")
+fn j(text: &str) -> Record {
+    operation_record::parse(&PyStr::new(text)).expect("a fixture JSON text")
 }
 
 fn config(text: &str) -> Value {
@@ -47,27 +47,27 @@ fn root_of(path: &Path) -> PyStr {
     PyStr::new(&path.to_string_lossy())
 }
 
-fn key(v: &PyValue, k: &str) -> PyValue {
-    match v.peel() {
-        PyValue::Dict(d) => d.get(k).cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
+fn key(v: &Record, k: &str) -> Record {
+    match v {
+        Record::Object(d) => d.field(k).cloned().unwrap_or(Record::Null),
+        _ => Record::Null,
     }
 }
 
-fn is_text(v: &PyValue, want: &str) -> bool {
-    matches!(v.peel(), PyValue::Str(s) if s.to_utf8().as_deref() == Some(want))
+fn is_text(v: &Record, want: &str) -> bool {
+    matches!(v, Record::String(s) if s.as_str() == Some(want))
 }
 
-fn is_int(v: &PyValue, want: i64) -> bool {
-    matches!(v.peel(), PyValue::Int(n) if i64::try_from(n.clone()).ok() == Some(want))
+fn is_int(v: &Record, want: i64) -> bool {
+    matches!(v, Record::Integer(n) if n.parse::<i64>().ok() == Some(want))
 }
 
-fn none(v: &PyValue) -> bool {
-    matches!(v.peel(), PyValue::None)
+fn none(v: &Record) -> bool {
+    matches!(v, Record::Null)
 }
 
-fn shown(v: &PyValue) -> String {
-    v.dumps_ascii().unwrap_or_else(|_| "?".to_string())
+fn shown(v: &Record) -> String {
+    operation_record::render_line(v).unwrap_or_else(|_| "?".to_string())
 }
 
 
@@ -266,18 +266,18 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
             r#"{{"load_ok": true, "functional": {{"passed": true}}, "vllm_profile": {{"weights_gib": 10.0, "non_kv_overhead_gib": 2.0, "kv_cache_gib": 20.0, "kv_cache_tokens": 10000}}, "candidate": {cand}}}"#
         ))
     };
-    let classify = |t: &PyValue, typical: PyValue| {
+    let classify = |t: &Record, typical: Record| {
         use agent_runtime_support::serde_json::Value;
         classifier::classify(
-            &Value::try_from(t).expect("finite trial fixture"),
+            &operation_record::project(t).expect("finite trial fixture"),
             96.0,
             SAFETY,
-            &Value::try_from(&typical).expect("finite request length"),
-        ).map(|verdict| PyValue::from(Value::Object(verdict)))
+            &operation_record::project(&typical).expect("finite request length"),
+        ).map(|verdict| Record::from(Value::Object(verdict)))
     };
     let clamp20 = format!("{}", 20 * (GIB as i64));
     let over = trial(&format!(r#"{{"batch": 16, "kv_cache_memory_bytes": {clamp20}}}"#));
-    match classify(&over, PyValue::int(1000)) {
+    match classify(&over, operation_record::integer(1000)) {
         Ok(v) => r.ck(
             "U5 클램프 트라이얼 batch 16 > 엔진 KV-fit 10 → failure_class=none · adjust_target=batch · kv_fit=10",
             is_text(&key(&v, "failure_class"), "none") && is_text(&key(&v, "adjust_target"), "batch") && is_int(&key(&v, "kv_fit"), 10),
@@ -285,33 +285,33 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
         ),
         Err(e) => r.ck("U5 classify", false, || format!("{:?}", e.message.to_utf8())),
     }
-    let check_of = |v: &PyValue, field: &str| key(&key(v, "kv_fit_check"), field);
-    match classify(&trial(&format!(r#"{{"batch": 10, "kv_cache_memory_bytes": {clamp20}}}"#)), PyValue::int(1000)) {
+    let check_of = |v: &Record, field: &str| key(&key(v, "kv_fit_check"), field);
+    match classify(&trial(&format!(r#"{{"batch": 10, "kv_cache_memory_bytes": {clamp20}}}"#)), operation_record::integer(1000)) {
         Ok(v) => r.ck(
             "U5 경계: batch 10 == 엔진 KV-fit 10 → 넘지 않는다(adjust 없음 · checked)",
             none(&key(&v, "adjust_target"))
-                && matches!(check_of(&v, "checked").peel(), PyValue::Bool(true))
-                && matches!(check_of(&v, "exceeds").peel(), PyValue::Bool(false)),
+                && matches!(check_of(&v, "checked"), Record::Bool(true))
+                && matches!(check_of(&v, "exceeds"), Record::Bool(false)),
             || shown(&v),
         ),
         Err(e) => r.ck("U5 경계", false, || format!("{:?}", e.message.to_utf8())),
     }
-    match classify(&trial(&format!(r#"{{"batch": 11, "kv_cache_memory_bytes": {clamp20}}}"#)), PyValue::int(1000)) {
+    match classify(&trial(&format!(r#"{{"batch": 11, "kv_cache_memory_bytes": {clamp20}}}"#)), operation_record::integer(1000)) {
         Ok(v) => r.ck("U5 경계 +1: batch 11 > KV-fit 10 → adjust_target=batch", is_text(&key(&v, "adjust_target"), "batch"), || shown(&v)),
         Err(e) => r.ck("U5 경계 +1", false, || format!("{:?}", e.message.to_utf8())),
     }
-    match classify(&over, PyValue::None) {
+    match classify(&over, Record::Null) {
         Ok(v) => r.ck(
             "U5 비회귀: typical 미전달(기존 호출부) → 종전 결과(adjust 없음 · kv_fit_check 없음)",
-            none(&key(&v, "adjust_target")) && !matches!(v.peel(), PyValue::Dict(dd) if dd.contains_key("kv_fit_check")),
+            none(&key(&v, "adjust_target")) && !matches!(&v, Record::Object(dd) if dd.field("kv_fit_check").is_some()),
             || shown(&v),
         ),
         Err(e) => r.ck("U5 비회귀", false, || format!("{:?}", e.message.to_utf8())),
     }
-    match classify(&trial(r#"{"batch": 16, "kv_cache_memory_bytes": null}"#), PyValue::int(1000)) {
+    match classify(&trial(r#"{"batch": 16, "kv_cache_memory_bytes": null}"#), operation_record::integer(1000)) {
         Ok(v) => r.ck(
             "U5 언클램프 측정 트라이얼은 재검증 대상 아님(측정 풀 토큰은 배포 KV 가 아니다)",
-            none(&key(&v, "adjust_target")) && matches!(check_of(&v, "checked").peel(), PyValue::Bool(false)),
+            none(&key(&v, "adjust_target")) && matches!(check_of(&v, "checked"), Record::Bool(false)),
             || shown(&v),
         ),
         Err(e) => r.ck("U5 언클램프", false, || format!("{:?}", e.message.to_utf8())),
@@ -360,7 +360,7 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
 
     // U7 — the two multipliers answer different questions
     let heavy = j(r#"{"load_ok": true, "functional": {"passed": true}, "candidate": {}, "vllm_profile": {"weights_gib": 70.0, "non_kv_overhead_gib": 14.0, "kv_cache_gib": 1.0, "kv_cache_tokens": 1000}}"#);
-    let v = classify(&heavy, PyValue::None);
+    let v = classify(&heavy, Record::Null);
     let res = sm::resolve_clamp_kv(&profile(70.0, 14.0, 1.0, 1000), 1000, Some(1), 96.0, 0.85, 1, None, &no_formula);
     r.ck(
         "U7 weights+overhead 84 GiB: 게이트(96×gate_margin 0.90=86.4) 통과 ∧ 클램프 천장(96×deploy_gmu 0.85=81.6) 초과",

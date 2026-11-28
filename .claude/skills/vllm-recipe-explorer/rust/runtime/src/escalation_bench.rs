@@ -17,20 +17,20 @@
 use crate::escalation::{Dependency, Loaded, Raised, Vocabulary};
 use crate::escalation_api::call_judge;
 use crate::escalation_bridge::Bridge;
-use crate::model_api::encode;
-use crate::observe::same_value;
+use crate::observe::same_record;
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Record;
+use crate::operation_record::{self, Members, ObjectFields};
+use crate::model_files::wire_text;
 use num_bigint::BigInt;
 use std::hint::black_box;
 use std::time::Instant;
 
 /// The stateless control loader.
 struct FixedClassifier {
-    kinds: Vec<PyValue>,
+    kinds: Vec<Record>,
 }
 
 impl Dependency for FixedClassifier {
@@ -40,7 +40,7 @@ impl Dependency for FixedClassifier {
         })
     }
 
-    fn utc(&mut self, _value: &PyStr, _field: &str) -> Result<PyValue, Raised> {
+    fn utc(&mut self, _value: &PyStr, _field: &str) -> Result<Record, Raised> {
         Err(Raised::plain(
             "RuntimeError",
             "the fixed control loads only",
@@ -50,10 +50,10 @@ impl Dependency for FixedClassifier {
     fn kill_events(
         &mut self,
         _l: &[PyStr],
-        _s: &PyValue,
-        _e: &PyValue,
+        _s: &Record,
+        _e: &Record,
         _t: &BigInt,
-    ) -> Result<PyValue, Raised> {
+    ) -> Result<Record, Raised> {
         Err(Raised::plain(
             "RuntimeError",
             "the fixed control loads only",
@@ -87,13 +87,13 @@ pub struct Case {
     pub metric: String,
     provider: &'static str,
     source: Source,
-    args: Vec<PyValue>,
-    kwargs: PyDict,
-    expected: PyValue,
+    args: Vec<Record>,
+    kwargs: Members,
+    expected: Record,
 }
 
 impl Case {
-    fn call(&mut self) -> Result<PyValue, Raised> {
+    fn call(&mut self) -> Result<Record, Raised> {
         let vocabulary = Vocabulary::canonical();
         let value = call_judge(
             self.source.dependency(),
@@ -101,7 +101,7 @@ impl Case {
             &self.args,
             &self.kwargs,
         )?;
-        Ok(PyValue::Dict(value))
+        Ok(Record::Object(value))
     }
 }
 
@@ -109,10 +109,10 @@ fn benchmark_error(message: String) -> Failure {
     Failure::new("BenchmarkError", &message)
 }
 
-fn text_of(members: &PyDict, key: &str) -> Res<String> {
-    match members.get(key) {
-        Some(PyValue::Str(own)) => own
-            .to_utf8()
+fn text_of(members: &Members, key: &str) -> Res<String> {
+    match members.field(key) {
+        Some(Record::String(own)) => own
+            .as_str().map(str::to_owned)
             .ok_or_else(|| benchmark_error(format!("{key} is not text"))),
         _ => Err(benchmark_error(format!(
             "a fixture row has no text member {key}"
@@ -122,14 +122,14 @@ fn text_of(members: &PyDict, key: &str) -> Res<String> {
 
 /// Reads the fixture: a JSON array of rows, parsed once.
 pub fn load(source: &str) -> Res<Vec<Case>> {
-    let PyValue::List(rows) =
-        loads(source).map_err(|error| benchmark_error(format!("fixture is not JSON: {error}")))?
+    let Record::Array(rows) =
+        operation_record::parse(&PyStr::new(source)).map_err(|error| benchmark_error(format!("fixture is not JSON: {}", error.message.to_utf8().unwrap_or_default())))?
     else {
         return Err(benchmark_error("the fixture is not an array".to_string()));
     };
     let mut cases = Vec::new();
     for row in rows {
-        let PyValue::Dict(members) = row else {
+        let Record::Object(members) = row else {
             return Err(benchmark_error(
                 "a fixture row is not an object".to_string(),
             ));
@@ -140,27 +140,27 @@ pub fn load(source: &str) -> Res<Vec<Case>> {
                 "{metric}: the operation is escalation_predicate.judge"
             )));
         }
-        let args = match members.get("args") {
-            Some(PyValue::List(items)) => items.clone(),
+        let args = match members.field("args") {
+            Some(Record::Array(items)) => items.clone(),
             _ => Vec::new(),
         };
-        let kwargs = match members.get("kwargs") {
-            Some(PyValue::Dict(map)) => map.clone(),
-            _ => PyDict::new(),
+        let kwargs = match members.field("kwargs") {
+            Some(Record::Object(map)) => map.clone(),
+            _ => Members::new(),
         };
-        let Some(expected) = members.get("expected").cloned() else {
+        let Some(expected) = members.field("expected").cloned() else {
             return Err(benchmark_error(format!(
                 "{metric}: the row has no expected value"
             )));
         };
-        let Some(PyValue::Dict(provider)) = members.get("provider") else {
+        let Some(Record::Object(provider)) = members.field("provider") else {
             return Err(benchmark_error(format!(
                 "{metric}: the row has no provider"
             )));
         };
         let (name, source) = match (text_of(provider, "kind")?.as_str(), provider.len()) {
-            ("fixed-classifier", 2) => match provider.get("kill_event_kinds") {
-                Some(PyValue::List(kinds)) => (
+            ("fixed-classifier", 2) => match provider.field("kill_event_kinds") {
+                Some(Record::Array(kinds)) => (
                     "fixed-classifier",
                     Source::Fixed(FixedClassifier {
                         kinds: kinds.clone(),
@@ -172,10 +172,10 @@ pub fn load(source: &str) -> Res<Vec<Case>> {
                     )))
                 }
             },
-            ("canonical-classifier", 2) => match provider.get("classifier") {
-                Some(PyValue::Str(path)) => (
+            ("canonical-classifier", 2) => match provider.field("classifier") {
+                Some(Record::String(path)) => (
                     "canonical-classifier",
-                    Source::Canonical(Bridge::for_asset(path.clone())),
+                    Source::Canonical(Bridge::for_asset(wire_text(path))),
                 ),
                 _ => return Err(benchmark_error(format!("{metric}: classifier is a path"))),
             },
@@ -218,12 +218,11 @@ pub fn run_cases(cases: &mut [Case], rounds: usize, iterations: usize) -> Res<St
                 raised.report().to_utf8().unwrap_or_default().trim_end()
             ))
         })?;
-        let value = encode(&value);
-        if !same_value(&case.expected, &value) {
+        if !same_record(&case.expected, &value) {
             return Err(benchmark_error(format!(
                 "{}: the value differs from the saved original result: {}",
                 case.metric,
-                value.repr().chars().take(160).collect::<String>()
+                operation_record::display(&value).to_utf8().unwrap_or_default().chars().take(160).collect::<String>()
             )));
         }
         started.push(before);

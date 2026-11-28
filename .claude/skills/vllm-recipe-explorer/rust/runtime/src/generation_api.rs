@@ -20,14 +20,17 @@
 
 use crate::anchor::{default_log_path, process_skill_root};
 use crate::feedback::{self, Clock, Estimate, ESTIMATED_FIELDS, NULLABLE_FIELDS};
-use crate::model_api::encode;
+use crate::operation_record::{bind, object, string, text, Members, ObjectFields};
+use std::borrow::Cow;
+use std::ops::Index;
 use crate::pyexpr::Res;
 use crate::recipe_set::{self, EnvSettings, Request};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pycall::{optional, required, Bound, Param, Signature};
-use crate::api::{protocol_kwargs, protocol_value, read_request, request_bytes, WireRequest};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::json::call::{optional, required, Param, Signature};
+use crate::api::{read_request, request_bytes, WireRequest};
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::serde_json::Value;
 
 /// What one call may know beyond its arguments: its clock, and the skill root for the default log path.
 pub struct Context {
@@ -35,39 +38,68 @@ pub struct Context {
     pub skill_root: PyStr,
 }
 
-type Body = fn(&Bound<'_>, &Context, &mut PyStr) -> Res<PyValue>;
+pub enum Output {
+    Record(Record),
+    Normalized(feedback::Normalized),
+}
 
-/// A function of one of the two modules.
+impl Output {
+    fn wire(self) -> Record {
+        match self {
+            Self::Record(value) => value,
+            Self::Normalized(value) => value.wire(),
+        }
+    }
+
+    pub fn matches(&self, expected: &Record) -> bool {
+        match self {
+            Self::Record(value) => crate::observe::same_record(value, expected),
+            Self::Normalized(value) => value.matches(expected),
+        }
+    }
+
+    pub fn repr(&self) -> String {
+        match self {
+            Self::Record(value) => value.repr(),
+            Self::Normalized(value) => value.repr(),
+        }
+    }
+}
+
+struct Bound<'a> {
+    args: Vec<Cow<'a, Record>>,
+    rest: Vec<(&'a Text<'static>, &'a Record)>,
+}
+
+impl Index<usize> for Bound<'_> {
+    type Output = Record;
+    fn index(&self, index: usize) -> &Record {
+        self.args[index].as_ref()
+    }
+}
+
+type Body = fn(&Bound<'_>, &Context, &mut PyStr) -> Res<Output>;
+
 pub struct Function {
     pub module: &'static str,
     pub name: &'static str,
     pub params: &'static [Param],
     pub rest: bool,
-    pub body: Body,
+    body: Body,
 }
 
-fn none() -> PyValue {
-    PyValue::None
+fn none() -> Value { Value::Null }
+fn single() -> Value { Value::from("single") }
+fn false_() -> Value { Value::Bool(false) }
+fn true_() -> Value { Value::Bool(true) }
+fn port_default() -> Value { Value::from(8000) }
+
+fn point_text(value: PyStr) -> Record {
+    Record::String(text(&value))
 }
 
-fn single() -> PyValue {
-    PyValue::str("single")
-}
-
-fn false_() -> PyValue {
-    PyValue::Bool(false)
-}
-
-fn true_() -> PyValue {
-    PyValue::Bool(true)
-}
-
-fn port_default() -> PyValue {
-    PyValue::int(8000)
-}
-
-fn texts(items: Vec<PyStr>) -> PyValue {
-    PyValue::List(items.into_iter().map(PyValue::Str).collect())
+fn texts(items: Vec<PyStr>) -> Record {
+    Record::Array(items.into_iter().map(point_text).collect())
 }
 
 pub const FUNCTIONS: &[Function] = &[
@@ -76,14 +108,14 @@ pub const FUNCTIONS: &[Function] = &[
         name: "_is_native_or_none",
         params: &[required("quant")],
         rest: false,
-        body: |c, _, _| recipe_set::is_native_or_none(&c[0]).map(PyValue::Bool),
+        body: |c, _, _| recipe_set::is_native_or_none(&c[0]).map(Record::Bool).map(Output::Record),
     },
     Function {
         module: "gen_recipe_set",
         name: "_build_vram_breakdown_block",
         params: &[required("breakdown")],
         rest: false,
-        body: |c, _, _| recipe_set::build_vram_breakdown_block(&c[0]).map(texts),
+        body: |c, _, _| recipe_set::build_vram_breakdown_block(&c[0]).map(texts).map(Output::Record),
     },
     Function {
         module: "gen_recipe_set",
@@ -95,14 +127,14 @@ pub const FUNCTIONS: &[Function] = &[
             optional("port", port_default),
         ],
         rest: false,
-        body: |c, _, _| recipe_set::build_yaml(&c[0], &c[1], &c[3]).map(PyValue::Str),
+        body: |c, _, _| recipe_set::build_yaml(&c[0], &c[1], &c[3]).map(point_text).map(Output::Record),
     },
     Function {
         module: "gen_recipe_set",
         name: "recipe_from_candidate",
         params: &[required("candidate")],
         rest: true,
-        body: |c, _, _| recipe_set::recipe_from_candidate(&c[0], &c.rest()).map(PyValue::Dict),
+        body: |c, _, _| recipe_set::recipe_from_candidate(&c[0], &c.rest).map(Record::Object).map(Output::Record),
     },
     Function {
         module: "gen_recipe_set",
@@ -111,14 +143,14 @@ pub const FUNCTIONS: &[Function] = &[
         rest: false,
         body: |c, _, _| {
             recipe_set::serve_env_pairs(&c[0]).map(|pairs| {
-                PyValue::List(
+                Output::Record(Record::Array(
                     pairs
                         .into_iter()
                         .map(|(name, value)| {
-                            PyValue::Tuple(vec![PyValue::Str(name), PyValue::Str(value)])
+                            object([("__tuple__", Record::Array(vec![point_text(name), point_text(value)]))])
                         })
                         .collect(),
-                )
+                ))
             })
         },
     },
@@ -130,7 +162,7 @@ pub const FUNCTIONS: &[Function] = &[
             optional("raise_on_gap", true_),
         ],
         rest: false,
-        body: |c, _, _| recipe_set::assert_serve_knob_parity(&c[0], &c[1]).map(texts),
+        body: |c, _, _| recipe_set::assert_serve_knob_parity(&c[0], &c[1]).map(texts).map(Output::Record),
     },
     Function {
         module: "gen_recipe_set",
@@ -141,7 +173,7 @@ pub const FUNCTIONS: &[Function] = &[
             optional("recipe", none),
         ],
         rest: false,
-        body: |c, _, _| recipe_set::build_sh(&c[0], &c[2]).map(PyValue::Str),
+        body: |c, _, _| recipe_set::build_sh(&c[0], &c[2]).map(point_text).map(Output::Record),
     },
     Function {
         module: "gen_recipe_set",
@@ -169,7 +201,7 @@ pub const FUNCTIONS: &[Function] = &[
                 build_dockerfile: &c[6],
                 vllm_ref: &c[7],
             };
-            recipe_set::build_env(&settings, stderr).map(PyValue::Str)
+            recipe_set::build_env(&settings, stderr).map(point_text).map(Output::Record)
         },
     },
     Function {
@@ -206,7 +238,7 @@ pub const FUNCTIONS: &[Function] = &[
                 image: &c[10],
                 vllm_ref: &c[11],
             };
-            recipe_set::generate(&request, stderr).map(texts)
+            recipe_set::generate(&request, stderr).map(texts).map(Output::Record)
         },
     },
     Function {
@@ -214,7 +246,7 @@ pub const FUNCTIONS: &[Function] = &[
         name: "_load_json",
         params: &[required("path")],
         rest: false,
-        body: |c, _, _| recipe_set::load_json(&c[0]),
+        body: |c, _, _| recipe_set::load_json(&c[0]).map(Output::Record),
     },
     Function {
         module: "feedback_log",
@@ -243,10 +275,10 @@ pub const FUNCTIONS: &[Function] = &[
                 safety_margin_threshold: &c[7],
                 selection_timestamp: &c[8],
             };
-            Ok(PyValue::Dict(feedback::build_record(
+            Ok(Output::Record(Record::Object(feedback::build_record(
                 &estimate,
                 &context.clock,
-            )))
+            ))))
         },
     },
     Function {
@@ -254,7 +286,7 @@ pub const FUNCTIONS: &[Function] = &[
         name: "_normalize",
         params: &[required("record")],
         rest: false,
-        body: |c, context, _| feedback::normalize(&c[0], &context.clock).map(PyValue::Dict),
+        body: |c, context, _| feedback::normalize(&c[0], &context.clock).map(Output::Normalized),
     },
     Function {
         module: "feedback_log",
@@ -263,9 +295,9 @@ pub const FUNCTIONS: &[Function] = &[
         rest: false,
         body: |c, context, _| {
             // The default path is the module's `DEFAULT_LOG_PATH`: it applies only when no path was given at all.
-            let default = PyValue::Str(default_log_path(&context.skill_root));
-            let path = if c.is_supplied(1) { &c[1] } else { &default };
-            feedback::append(&c[0], path, &context.clock)
+            let default = point_text(default_log_path(&context.skill_root));
+            let path = if matches!(c.args[1], Cow::Borrowed(_)) { &c[1] } else { &default };
+            feedback::append(&c[0], path, &context.clock).map(Output::Record)
         },
     },
 ];
@@ -298,120 +330,98 @@ impl Function {
     /// error is appended to `stderr`, also when the call then fails.
     pub fn call(
         &self,
-        args: &[PyValue],
-        kwargs: &PyDict,
+        args: &[Record],
+        kwargs: &Members,
         context: &Context,
         stderr: &mut PyStr,
-    ) -> Res<PyValue> {
+    ) -> Res<Output> {
         let signature = Signature {
             name: self.name,
             params: self.params,
             rest: self.rest,
         };
-        let bound = signature.bind(args, kwargs)?;
-        (self.body)(&bound, context, stderr)
+        let args = bind(&signature, args, kwargs)?;
+        let rest = if self.rest {
+            kwargs.iter().filter(|(key, _)| {
+                !self.params.iter().any(|param| key.as_str() == Some(param.name))
+            }).map(|(key, value)| (key, value)).collect()
+        } else {
+            Vec::new()
+        };
+        (self.body)(&Bound { args, rest }, context, stderr)
     }
 }
 
 /// The module constants of both scripts as one flat object (tuples and sets as arrays, in declaration order).
-pub fn constants(skill_root: &PyStr) -> PyValue {
+pub fn constants(skill_root: &PyStr) -> Record {
     let names =
-        |items: &[&str]| PyValue::List(items.iter().map(|item| PyValue::str(item)).collect());
-    let mut all = PyDict::new();
+        |items: &[&str]| Record::Array(items.iter().map(|item| string(item)).collect());
+    let mut all = Members::new();
     all.set("SERVE_KNOB_KEYS", names(&recipe_set::SERVE_KNOB_KEYS));
-    let mut native = vec![PyValue::None];
+    let mut native = vec![Record::Null];
     native.extend(
         recipe_set::NATIVE_QUANT_TEXTS
             .iter()
-            .map(|item| PyValue::str(item)),
+            .map(|item| string(item)),
     );
-    all.set("_NATIVE_QUANT_VALUES", PyValue::List(native));
+    all.set("_NATIVE_QUANT_VALUES", Record::Array(native));
     all.set("_PARITY_EXEMPT", names(&recipe_set::PARITY_EXEMPT));
-    let mut probe = PyDict::new();
+    let mut probe = Members::new();
     for name in recipe_set::PROBE_NAMES {
         probe.set(name, recipe_set::probe_value(name));
     }
-    all.set("_PROBE", PyValue::Dict(probe));
+    all.set("_PROBE", Record::Object(probe));
     all.set("ESTIMATED_FIELDS", names(&ESTIMATED_FIELDS));
     all.set("NULLABLE_FIELDS", names(&NULLABLE_FIELDS));
     all.set(
         "DEFAULT_LOG_PATH",
-        PyValue::Str(default_log_path(skill_root)),
+        point_text(default_log_path(skill_root)),
     );
-    PyValue::Dict(all)
-}
-
-/// The result of `feedback_log._normalize` as an ordered array of `[key descriptor, encoded value]` pairs
-/// (`result_format: "dict-items"`), so that the keys' types survive the JSON object: a string key is
-/// `{"kind": "str", "value": text}`, any other (JSON scalar) key is `{"kind": "scalar", "repr": the Python key's repr}` (the
-/// representation the dict kept when equal keys such as `1`, `True` and `1.0` collided; never parsed here). The values are
-/// encoded as in every other reply. `None` for a value that is not a dict.
-fn dict_items(value: &PyValue) -> Option<PyValue> {
-    let PyValue::Dict(map) = value else {
-        return None;
-    };
-    Some(PyValue::List(
-        map.keyed_entries()
-            .map(|(other, key, item)| {
-                let mut descriptor = PyDict::new();
-                match other {
-                    None => {
-                        descriptor.set("kind", PyValue::str("str"));
-                        descriptor.set("value", PyValue::Str(key.clone()));
-                    }
-                    Some(other) => {
-                        descriptor.set("kind", PyValue::str("scalar"));
-                        descriptor.set("repr", PyValue::str(&other.repr));
-                    }
-                }
-                PyValue::List(vec![PyValue::Dict(descriptor), encode(item)])
-            })
-            .collect(),
-    ))
+    Record::Object(all)
 }
 
 /// The record of one request; `items` asks for the `dict-items` form of a successful dict result.
 fn record(
-    id: PyValue,
-    outcome: Result<PyValue, Failure>,
+    id: Record,
+    outcome: Result<Output, Failure>,
     stderr: PyStr,
-    args_after: PyValue,
-    kwargs_after: PyValue,
+    args_after: Record,
+    kwargs_after: Record,
     items: bool,
-) -> PyValue {
-    let mut row = PyDict::new();
+) -> Record {
+    let mut row = Members::new();
     row.set("id", id);
     match outcome {
         Ok(value) => {
-            row.set("kind", PyValue::str("value"));
-            match items.then(|| dict_items(&value)).flatten() {
-                Some(pairs) => {
-                    row.set("result_format", PyValue::str("dict-items"));
-                    row.set("value", pairs);
+            row.set("kind", string("value"));
+            match value {
+                Output::Normalized(value) if items => {
+                    row.set("result_format", string("dict-items"));
+                    row.set("value", value.items());
                 }
-                None => row.set("value", encode(&value)),
+                value => row.set("value", value.wire()),
             }
         }
         Err(failure) => {
-            row.set("kind", PyValue::str("exception"));
-            row.set("type", PyValue::str(failure.class));
-            row.set("message", PyValue::Str(failure.message));
+            row.set("kind", string("exception"));
+            row.set("type", string(failure.class));
+            row.set("message", point_text(failure.message));
         }
     }
-    row.set("stdout", PyValue::str(""));
-    row.set("stderr", PyValue::Str(stderr));
+    row.set("stdout", string(""));
+    row.set("stderr", point_text(stderr));
     row.set("args_after", args_after);
     row.set("kwargs_after", kwargs_after);
-    PyValue::Dict(row)
+    Record::Object(row)
 }
 
-fn request_record(id: PyValue, message: &str) -> PyValue {
+fn request_record(id: Record, message: &str) -> Record {
     record(
         id,
         Err(Failure::new("RequestError", message)),
         PyStr::default(),
-        PyValue::List(Vec::new()),
-        PyValue::Dict(PyDict::new()),
+        Record::Array(Vec::new()),
+        Record::Object(Members::new()),
         false,
     )
 }
@@ -422,22 +432,24 @@ pub fn deployed_root() -> PyStr {
 }
 
 /// Answers one request line; `default_root` is the root a request without its own `context.skill_root` gets.
-pub fn answer(line: &PyStr, default_root: &PyStr) -> PyValue {
+pub fn answer(line: &PyStr, default_root: &PyStr) -> Record {
     let bytes = match request_bytes(line) {
         Ok(bytes) => bytes,
-        Err(error) => return request_record(PyValue::None, &error),
+        Err(error) => return request_record(Record::Null, &error),
     };
     let document = match read_request(&bytes) {
         Ok(document) => document,
-        Err(error) => return request_record(PyValue::None, &error),
+        Err(error) => return request_record(Record::Null, &error),
     };
     let request = match WireRequest::parse(&document, None) {
         Ok(request) => request,
-        Err((id, message)) => return request_record(id, &message),
+        Err((id, message)) => return request_record(id.map_or(Record::Null, Record::decode), &message),
     };
-    let id = protocol_value(request.members.get("id").expect("validated id"), true);
-    let args = request.args.iter().map(|value| protocol_value(value, true)).collect::<Vec<_>>();
-    let kwargs = protocol_kwargs(request.kwargs, true);
+    let id = Record::decode(request.id);
+    let args = request.args.iter().map(Record::decode).collect::<Vec<_>>();
+    let kwargs = request.kwargs.iter().map(|(key, value)| {
+        (key.clone().into_owned(), Record::decode(value))
+    }).collect();
     let members = request.members;
     use agent_runtime_support::json::wire::Kind;
     let mut context = Context {
@@ -481,8 +493,8 @@ pub fn answer(line: &PyStr, default_root: &PyStr) -> PyValue {
         id,
         outcome,
         stderr,
-        encode(&PyValue::List(args)),
-        encode(&PyValue::Dict(kwargs)),
+        Record::Array(args),
+        Record::Object(kwargs),
         items,
     )
 }

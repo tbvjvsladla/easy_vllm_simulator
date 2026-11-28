@@ -3,7 +3,8 @@
 //! spec's `args` (`@CASE@`/`@BASE@` rebased); standard output, standard error and the exit status are the program's own; the control
 //! record goes to the new file `--control`.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
+use recipe_runtime::functional_api::render;
 use recipe_runtime::functional_fixture::{run_cli_case, Case};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -50,9 +51,8 @@ fn main() -> ExitCode {
     let columns =
         recipe_runtime::cliparse::effective_columns(std::env::var("COLUMNS").ok().as_deref());
     let (status, record) = run_cli_case(&case, &args, Some(&columns));
-    let written = record
-        .dumps_ascii()
-        .map_err(|error| error.to_string())
+    let written = render(&record)
+        .map_err(|error| error.line().to_utf8().unwrap_or_default())
         .and_then(|text| {
             let mut file = std::fs::OpenOptions::new()
                 .write(true)

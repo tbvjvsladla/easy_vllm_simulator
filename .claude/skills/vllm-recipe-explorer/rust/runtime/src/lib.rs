@@ -60,6 +60,7 @@ pub mod model_files;
 pub mod model_selftest;
 pub mod observe;
 pub mod operations;
+pub mod operation_record;
 pub mod pyexpr;
 pub mod quant_table;
 pub mod rank_recipes;

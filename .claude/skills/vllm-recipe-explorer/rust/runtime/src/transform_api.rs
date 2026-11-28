@@ -11,23 +11,23 @@
 //!   environment or the network, and neither writes: `stdout` and `stderr` of a record are empty.
 
 use crate::escalation::Raised;
-use crate::memory_api::{parse_request, Request};
-use crate::model_api::encode;
+use crate::operation_record::{self, bind, object, response, string, Members};
 use crate::rope_translate::{translate, Profile, MODULE as ROPE_MODULE};
-use crate::vllm_log::{parse_log_legacy, GIB, MODULE as LOG_MODULE, NUM};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pycall::{optional, required, Param, Signature};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::vllm_log::{parse_log_record, GIB, MODULE as LOG_MODULE, NUM};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::json::call::{optional, required, Param, Signature};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::serde_json::Value as Json;
 
-fn none_value() -> PyValue {
-    PyValue::None
+fn none() -> Json {
+    Json::Null
 }
 
 const TRANSLATE_PARAMS: &[Param] = &[
     required("cfg"),
     required("target_len"),
-    optional("factor", none_value),
+    optional("factor", none),
 ];
 
 const PARSE_PARAMS: &[Param] = &[required("text")];
@@ -40,14 +40,11 @@ pub enum Function {
 }
 
 /// The module constants of both owners, keyed by owner.
-pub fn constants() -> PyValue {
-    let mut log = PyDict::new();
-    log.set("_NUM", PyValue::str(NUM));
-    log.set("_GIB", PyValue::str(GIB));
-    let mut all = PyDict::new();
-    all.set(ROPE_MODULE, Profile::canonical().to_value());
-    all.set(LOG_MODULE, PyValue::Dict(log));
-    PyValue::Dict(all)
+pub fn constants() -> Record {
+    object([
+        (ROPE_MODULE, Profile::canonical().to_value()),
+        (LOG_MODULE, object([("_NUM", string(NUM)), ("_GIB", string(GIB))])),
+    ])
 }
 
 /// Resolves `module.function` of the two owners.
@@ -72,128 +69,56 @@ pub fn resolve(operation: &str) -> Result<Function, Raised> {
     Ok(function)
 }
 
-/// Binds the arguments as Python does and runs the function.
+/// Binds a decoded request and runs the same operations used by the fixtures.
 pub fn call(
     function: Function,
     profile: &Profile,
-    args: &[PyValue],
-    kwargs: &PyDict,
-) -> Result<PyDict, Raised> {
+    args: &[Record],
+    kwargs: &Members,
+) -> Result<Members, Raised> {
+    let (name, params) = match function {
+        Function::Translate => ("translate", TRANSLATE_PARAMS),
+        Function::ParseLog => ("parse_log", PARSE_PARAMS),
+    };
+    let signature = Signature { name, params, rest: false };
+    let bound = bind(&signature, args, kwargs).map_err(Raised::from)?;
     match function {
-        Function::Translate => {
-            let signature = Signature {
-                name: "translate",
-                params: TRANSLATE_PARAMS,
-                rest: false,
-            };
-            let bound = signature.bind(args, kwargs).map_err(Raised::from)?;
-            translate(profile, &bound[0], &bound[1], &bound[2]).map_err(Raised::from)
-        }
-        Function::ParseLog => {
-            let signature = Signature {
-                name: "parse_log",
-                params: PARSE_PARAMS,
-                rest: false,
-            };
-            let bound = signature.bind(args, kwargs).map_err(Raised::from)?;
-            parse_log_legacy(&bound[0]).map_err(Raised::from)
-        }
-    }
-}
-
-/// One answer record: the outcome with the streams and the arguments after the call.
-pub fn record(
-    id: PyValue,
-    outcome: Result<PyDict, Raised>,
-    args: Vec<PyValue>,
-    kwargs: PyDict,
-) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("id", id);
-    match outcome {
-        Ok(value) => {
-            row.set("kind", PyValue::str("value"));
-            row.set("value", encode(&PyValue::Dict(value)));
-        }
-        Err(raised) => {
-            row.set("kind", PyValue::str("exception"));
-            row.set("type", PyValue::str(&raised.class));
-            row.set("message", PyValue::Str(raised.message.clone()));
-            row.set("exception_chain", raised.chain_value());
-        }
-    }
-    row.set("stdout", PyValue::str(""));
-    row.set("stderr", PyValue::str(""));
-    row.set("args_after", encode(&PyValue::List(args)));
-    row.set("kwargs_after", encode(&PyValue::Dict(kwargs)));
-    PyValue::Dict(row)
-}
-
-fn request_record(id: PyValue, message: &str) -> PyValue {
-    record(
-        id,
-        Err(Raised::from(Failure::new("RequestError", message))),
-        Vec::new(),
-        PyDict::new(),
-    )
-}
-
-fn operation_of(request: &Request) -> String {
-    match request.members.get("operation") {
-        Some(PyValue::Str(text)) => text.to_utf8().unwrap_or_default(),
-        _ => String::new(),
-    }
-}
-
-/// The globals a request names (`globals`) on top of the canonical ones; `Err` is the finished record.
-fn profile_of(request: &Request) -> Result<Profile, PyValue> {
-    let mut profile = Profile::canonical();
-    if let Some(given) = request.members.get("globals") {
-        if operation_of(request).split('.').next() == Some(LOG_MODULE) {
-            return Err(request_record(
-                request.id.clone(),
-                "parse_vllm_log has no replaceable globals",
-            ));
-        }
-        profile
-            .replace_from(given)
-            .map_err(|problem| request_record(request.id.clone(), &problem))?;
-    }
-    Ok(profile)
+        Function::Translate => translate(profile, &bound[0], &bound[1], &bound[2]),
+        Function::ParseLog => parse_log_record(&bound[0]),
+    }.map_err(Raised::from)
 }
 
 /// Answers one request line.
-pub fn answer(line: &PyStr) -> PyValue {
-    let request = match parse_request(line, &["globals"]) {
+pub fn answer(line: &PyStr) -> Record {
+    let request = match operation_record::request(line) {
         Ok(request) => request,
         Err(row) => return row,
     };
-    let profile = match profile_of(&request) {
-        Ok(profile) => profile,
-        Err(row) => return row,
-    };
-    let outcome = resolve(&operation_of(&request))
-        .and_then(|function| call(function, &profile, &request.args, &request.kwargs));
-    record(request.id, outcome, request.args, request.kwargs)
-}
-
-/// One output line of a record.
-pub fn render(row: &PyValue) -> Result<String, Failure> {
-    crate::api::render(row)
-}
-
-/// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
-pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
-    let text = PyStr::from_surrogateescape(input);
-    let newline = u32::from('\n');
-    let mut out = Vec::new();
-    for piece in text.code_points().split(|&point| point == newline) {
-        let line = PyStr::from_code_points(piece.to_vec());
-        if line.strip().is_empty() {
-            continue;
+    let mut profile = Profile::canonical();
+    if let Some(globals) = request.globals {
+        let applied = if request.operation.split('.').next() == Some(LOG_MODULE) {
+            Err("parse_vllm_log has no replaceable globals".into())
+        } else {
+            profile.replace_from(&globals)
+        };
+        if let Err(problem) = applied {
+            return response(
+                request.id,
+                Err(Raised::plain("RequestError", &problem)),
+                Vec::new(),
+                Vec::new(),
+            );
         }
-        out.extend_from_slice(render(&answer(&line))?.as_bytes());
-        out.push(b'\n');
     }
-    Ok(out)
+    let outcome = resolve(&request.operation)
+        .and_then(|function| call(function, &profile, &request.args, &request.kwargs))
+        .map(Record::Object);
+    response(request.id, outcome, request.args, request.kwargs)
+}
+
+pub use crate::operation_record::render_line as render;
+
+/// `evaluate-jsonl`: every non-blank line, in order.
+pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
+    operation_record::evaluate_jsonl(input, answer)
 }

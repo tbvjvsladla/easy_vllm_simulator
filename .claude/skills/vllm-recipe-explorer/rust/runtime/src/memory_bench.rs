@@ -21,15 +21,16 @@ use crate::memory::{
 use crate::memory_api::{resolve, Environment};
 use crate::memory_system::FileMeminfo;
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::Failure;
+use crate::operation_record::{self, Members, ObjectFields};
+use crate::model_files::wire_text;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Record;
 use std::io::Read;
 
 /// The controlled machine of one row.
 enum Machine {
-    Fixed(PyValue),
+    Fixed(Record),
     File(FileMeminfo),
 }
 
@@ -56,7 +57,7 @@ impl DropSystem for Machine {
 }
 
 impl Provider for Machine {
-    fn mem_available_mib(&mut self) -> Res<PyValue> {
+    fn mem_available_mib(&mut self) -> Res<Record> {
         match self {
             Machine::Fixed(value) => Ok(value.clone()),
             Machine::File(_) => mem_available_mib(self),
@@ -92,10 +93,9 @@ fn benchmark_error(message: String) -> Failure {
     Failure::new("BenchmarkError", &message)
 }
 
-fn text_of(members: &PyDict, key: &str) -> Res<String> {
-    match members.get(key) {
-        Some(PyValue::Str(own)) => own
-            .to_utf8()
+fn text_of(members: &Members, key: &str) -> Res<String> {
+    match members.field(key) {
+        Some(Record::String(own)) => own.as_str().map(str::to_owned)
             .ok_or_else(|| benchmark_error(format!("{key} is not text"))),
         _ => Err(benchmark_error(format!(
             "a fixture row has no text member {key}"
@@ -103,17 +103,17 @@ fn text_of(members: &PyDict, key: &str) -> Res<String> {
     }
 }
 
-fn machine_of(metric: &str, members: &PyDict) -> Res<(&'static str, PyValue)> {
-    let Some(PyValue::Dict(context)) = members.get("context") else {
+fn machine_of(metric: &str, members: &Members) -> Res<(&'static str, Record)> {
+    let Some(Record::Object(context)) = members.field("context") else {
         return Err(benchmark_error(format!("{metric}: the row has no context")));
     };
     match (
-        context.get("mem"),
-        context.get("meminfo_file"),
+        context.field("mem"),
+        context.field("meminfo_file"),
         context.len(),
     ) {
         (Some(figure), None, 1) => Ok(("mem", figure.clone())),
-        (None, Some(path @ PyValue::Str(_)), 1) => Ok(("meminfo_file", path.clone())),
+        (None, Some(path @ Record::String(_)), 1) => Ok(("meminfo_file", path.clone())),
         _ => Err(benchmark_error(format!(
             "{metric}: the context is exactly one of mem, meminfo_file"
         ))),
@@ -121,30 +121,30 @@ fn machine_of(metric: &str, members: &PyDict) -> Res<(&'static str, PyValue)> {
 }
 
 /// Reads the fixture: a JSON array of rows, parsed once.
-pub fn load(source: &str) -> Res<Vec<Case>> {
-    let PyValue::List(rows) =
-        loads(source).map_err(|error| benchmark_error(format!("fixture is not JSON: {error}")))?
+pub fn load(source: &str) -> Res<Vec<Case<Record>>> {
+    let Record::Array(rows) =
+        operation_record::parse(&PyStr::new(source)).map_err(|error| benchmark_error(format!("fixture is not JSON: {}", error.message.to_utf8().unwrap_or_default())))?
     else {
         return Err(benchmark_error("the fixture is not an array".to_string()));
     };
     let mut cases = Vec::new();
     for row in rows {
-        let PyValue::Dict(members) = row else {
+        let Record::Object(members) = row else {
             return Err(benchmark_error(
                 "a fixture row is not an object".to_string(),
             ));
         };
         let metric = text_of(&members, "metric")?;
         let function = resolve(&text_of(&members, "operation")?)?;
-        let args = match members.get("args") {
-            Some(PyValue::List(items)) => items.clone(),
+        let args = match members.field("args") {
+            Some(Record::Array(items)) => items.clone(),
             _ => Vec::new(),
         };
-        let kwargs = match members.get("kwargs") {
-            Some(PyValue::Dict(map)) => map.clone(),
-            _ => PyDict::new(),
+        let kwargs = match members.field("kwargs") {
+            Some(Record::Object(map)) => map.clone(),
+            _ => Members::new(),
         };
-        let Some(expected) = members.get("expected").cloned() else {
+        let Some(expected) = members.field("expected").cloned() else {
             return Err(benchmark_error(format!(
                 "{metric}: the row has no expected value"
             )));
@@ -152,7 +152,7 @@ pub fn load(source: &str) -> Res<Vec<Case>> {
         let (kind, detail) = machine_of(&metric, &members)?;
         let make_machine = move || match (kind, &detail) {
             ("mem", figure) => Machine::Fixed(figure.clone()),
-            (_, PyValue::Str(path)) => Machine::File(FileMeminfo::new(path.clone())),
+            (_, Record::String(path)) => Machine::File(FileMeminfo::new(wire_text(path))),
             _ => unreachable!("machine_of admits two shapes"),
         };
         cases.push(Case {
