@@ -26,6 +26,9 @@ use std::cell::RefCell;
 use std::fmt;
 use std::io;
 
+pub mod call;
+pub mod wire;
+
 /// Why a text could not be read as one JSON value.
 #[derive(Debug)]
 pub enum JsonError {

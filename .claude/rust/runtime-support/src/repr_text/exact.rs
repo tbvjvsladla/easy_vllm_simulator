@@ -1,7 +1,6 @@
 //! The quoting and float spelling shared by the schema and code-point value renderers.
 
-use crate::in_ranges;
-use crate::unicode_tables::NON_PRINTABLE;
+use crate::text::is_printable;
 use serde_json::Value;
 
 /// Format scalar text with the same escaping as the code-point renderer.
@@ -58,7 +57,7 @@ pub(crate) fn repr_code_points(
             }
             p if p < 0x20 || p == 0x7F => out.push_str(&format!("\\x{p:02x}")),
             p if p < 0x7F => out.push(char::from(p as u8)),
-            p if in_ranges(NON_PRINTABLE, p) => out.push_str(&escape_non_printable(p)),
+            p if !is_printable(p) => out.push_str(&escape_non_printable(p)),
             p => out.push(char::from_u32(p).expect("printable code points are scalar values")),
         }
     }

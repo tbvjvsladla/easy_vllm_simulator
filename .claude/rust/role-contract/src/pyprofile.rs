@@ -15,6 +15,7 @@
 //! The profile is a thread-local scope ([`with_profile`]) so that the path, Git and report code reads one answer.
 
 use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::{decode_ascii, decode_utf8, surrogateescaped};
 use std::cell::RefCell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,7 +171,7 @@ pub fn current() -> TextProfile {
 /// `os.fsdecode(bytes)`: UTF-8 (invalid bytes as lone surrogates) or ASCII (every byte >= 0x80 as a lone surrogate).
 pub fn fs_decode(bytes: &[u8]) -> PyStr {
     match current().filesystem {
-        Encoding::Utf8 => PyStr::from_surrogateescape(bytes),
+        Encoding::Utf8 => PyStr::from_code_points(surrogateescaped(bytes).collect()),
         Encoding::Ascii => {
             let points: Vec<u32> = bytes
                 .iter()
@@ -298,39 +299,27 @@ pub struct DecodeFailure {
 
 /// [`decode_preferred`] with the structured failure.
 pub fn decode_preferred_detail(bytes: &[u8]) -> Result<String, DecodeFailure> {
-    match current().preferred {
-        Encoding::Utf8 => match std::str::from_utf8(bytes) {
-            Ok(text) => Ok(text.to_string()),
-            Err(error) => {
-                let (start, end, reason) = agent_runtime_support::pyjson::utf8_error_parts(bytes, &error);
-                Err(DecodeFailure { encoding: "utf-8", start, end, reason: reason.to_string(), message: agent_runtime_support::pyjson::utf8_error_text(bytes, &error) })
-            }
+    let encoding = current().preferred;
+    let decoded = match encoding {
+        Encoding::Utf8 => decode_utf8(bytes),
+        Encoding::Ascii => decode_ascii(bytes),
+    };
+    decoded.map(str::to_owned).map_err(|error| DecodeFailure {
+        encoding: encoding.name(),
+        start: error.range.start,
+        // UTF-8 diagnostics historically carry the length here. ASCII carries the exclusive end.
+        end: match encoding {
+            Encoding::Utf8 => error.range.len(),
+            Encoding::Ascii => error.range.end,
         },
-        Encoding::Ascii => match bytes.iter().position(|b| *b >= 0x80) {
-            None => Ok(String::from_utf8_lossy(bytes).to_string()),
-            Some(at) => Err(DecodeFailure {
-                encoding: "ascii",
-                start: at,
-                end: at + 1,
-                reason: "ordinal not in range(128)".to_string(),
-                message: format!("'ascii' codec can't decode byte 0x{:02x} in position {at}: ordinal not in range(128)", bytes[at]),
-            }),
-        },
-    }
+        reason: error.reason.to_string(),
+        message: error.to_string(),
+    })
 }
 
 /// Strict decode of a child's output with the preferred encoding: the text, or the `UnicodeDecodeError` text.
 pub fn decode_preferred(bytes: &[u8]) -> Result<String, String> {
-    match current().preferred {
-        Encoding::Utf8 => match std::str::from_utf8(bytes) {
-            Ok(text) => Ok(text.to_string()),
-            Err(error) => Err(agent_runtime_support::pyjson::utf8_error_text(bytes, &error)),
-        },
-        Encoding::Ascii => match bytes.iter().position(|b| *b >= 0x80) {
-            None => Ok(String::from_utf8_lossy(bytes).to_string()),
-            Some(at) => Err(format!("'ascii' codec can't decode byte 0x{:02x} in position {at}: ordinal not in range(128)", bytes[at])),
-        },
-    }
+    decode_preferred_detail(bytes).map_err(|error| error.message)
 }
 
 /// The encoder of stdout (`errors` as the profile says) or stderr (`backslashreplace`): the bytes, or the crash text.

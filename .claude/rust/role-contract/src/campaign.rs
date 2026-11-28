@@ -12,9 +12,11 @@
 //! ([`PyValue`], big integers exact); paths are byte strings joined with `pathlib`'s normalization rules.
 
 use crate::topology::{Crash, Detail, Frame, Where};
-use agent_runtime_support::pyjson::{decode_utf8_strict, loads, utf8_error_text, LoadError};
-use agent_runtime_support::pystr::{is_python_space, PyStr};
+use agent_runtime_support::pyjson::{loads, LoadError};
+use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::repr_text::exact::repr_str;
+use agent_runtime_support::text::{decode_file_utf8, decode_utf8, is_space};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -179,19 +181,16 @@ pub fn read_text(path: &[u8]) -> Result<String, ReadFailure> {
     }
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut file, &mut bytes).map_err(ReadFailure::Os)?;
-    match std::str::from_utf8(&bytes) {
-        Ok(text) => Ok(text.replace("\r\n", "\n").replace('\r', "\n")),
-        Err(error) => {
-            let (start, end, reason) =
-                agent_runtime_support::pyjson::utf8_error_parts(&bytes, &error);
-            Err(ReadFailure::Decode(DecodeInfo {
-                message: utf8_error_text(&bytes, &error),
-                object: bytes.clone(),
-                start,
-                end,
-                reason: reason.to_string(),
-            }))
-        }
+    match decode_file_utf8(&bytes) {
+        Ok(text) => Ok(text.into_owned()),
+        Err(error) => Err(ReadFailure::Decode(DecodeInfo {
+            message: error.to_string(),
+            object: bytes,
+            start: error.range.start,
+            // This diagnostic field historically carries the length of the undecodable run.
+            end: error.range.len(),
+            reason: error.reason.to_string(),
+        })),
     }
 }
 
@@ -284,7 +283,7 @@ pub fn active_campaign_id(
                 ));
             }
         };
-        let name = text.trim_matches(|c: char| is_python_space(c.into()));
+        let name = text.trim_matches(is_space);
         if !name.is_empty() {
             let bytes = match crate::pyprofile::fs_encode(&PyStr::new(name)) {
                 Ok(bytes) => bytes,
@@ -388,19 +387,15 @@ pub fn derive_path(
         "pending-hitl" => Derived::Path(join(&join(&base, b"relay"), b"pending_hitl.json")),
         "evidence" => Derived::Path(join(&base, b"evidence_pointers.json")),
         "phases" => Derived::Path(join(&base, b"phases")),
-        other => refuse(format!(
-            "알 수 없는 파생 종류: {}",
-            PyStr::new(other).repr()
-        )),
+        other => refuse(format!("알 수 없는 파생 종류: {}", repr_str(other))),
     })
 }
 
 /// Strict UTF-8 decode helper shared with the predicate (`bytes.decode("utf-8")`).
 pub fn decode(bytes: &[u8]) -> Result<PyStr, String> {
-    decode_utf8_strict(bytes).map_err(|_| match std::str::from_utf8(bytes) {
-        Err(error) => utf8_error_text(bytes, &error),
-        Ok(_) => String::new(),
-    })
+    decode_utf8(bytes)
+        .map(PyStr::new)
+        .map_err(|error| error.to_string())
 }
 
 // ── the loaded module's own location, and the typed `derive_path("root", camp_id=...)` the repeat callers ask ──────────────

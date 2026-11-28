@@ -8,6 +8,7 @@
 /// A consumer that names `serde_json` itself must turn on the same feature, or the lock and the feature union diverge.
 pub use serde_json;
 
+pub mod decimal;
 pub mod failure;
 pub mod json;
 pub mod pycall;
@@ -22,6 +23,7 @@ pub mod schema;
 pub mod schema_value;
 pub mod pyvalue;
 pub mod repr_text;
+pub mod text;
 pub mod value_bridge;
 pub mod yaml;
 mod unicode_alnum_table;

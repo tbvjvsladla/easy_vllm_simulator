@@ -8,6 +8,7 @@ use agent_runtime_support::schema::validate_against_schema as validate_py;
 use agent_runtime_support::schema_value::validate_against_schema as validate_native;
 use agent_runtime_support::serde_json::{self, Map, Value};
 use agent_runtime_support::value_bridge::{BridgeError, BridgeErrorKind};
+use agent_runtime_support::{decimal, json::wire, text};
 use num_bigint::BigInt;
 use std::sync::Arc;
 
@@ -318,4 +319,215 @@ fn schema_at_labels_from_a_path() {
     let sub = val(r##"{"$ref":"#/definitions/d"}"##);
     let v = validate_against_schema_at(&val("{}"), &sub, &root, "rec").unwrap();
     assert_eq!(v, [("SCHEMA_MISSING_REQUIRED_KEY:rec.k".to_string(), "rec.k: required property is missing".to_string())]);
+}
+#[test]
+fn wire_order_duplicate_values_and_null() {
+    let source =
+        r#"{"first":1,"second":null,"fir\u0073t":3,"\ud83d\ude00":4,"😀":5,"\ud800":6,"\uD800":7}"#;
+    let doc = wire::from_str(source).unwrap();
+    let fields = doc.root().as_object().unwrap();
+    let pairs: Vec<_> = fields
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.raw()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            (Some("first"), b"3".as_slice()),
+            (Some("second"), b"null".as_slice()),
+            (Some("😀"), b"5".as_slice()),
+            (None, b"7".as_slice()),
+        ]
+    );
+    assert!(fields.get("missing").is_none());
+    assert!(matches!(
+        fields.get("second").unwrap().kind(),
+        wire::Kind::Null
+    ));
+    assert_eq!(doc.root().raw(), source.as_bytes());
+}
+
+#[test]
+fn wire_unique_validates_objects_in_close_order() {
+    use wire::Error;
+
+    let doc = wire::from_str_unique(r#"{"a":{"k":1},"b":{"k":2}}"#).unwrap();
+    assert_eq!(doc.root().as_object().unwrap().iter().count(), 2);
+
+    for (source, expected) in [
+        (r#"{"a":1,"b":2,"\u0061":3}"#, "a"),
+        (r#"{"a":1,"b":{"k":1,"k":2},"a":3}"#, "k"),
+        (r#"[{"k":1,"k":2},oops"#, "k"),
+    ] {
+        assert!(matches!(
+            wire::from_str_unique(source),
+            Err(Error::DuplicateKey(key)) if key.as_str() == Some(expected)
+        ));
+    }
+    for source in [
+        r#"{"a":oops,"a":2}"#,
+        r#"{"a":1,"a":oops}"#,
+        r#"{"a":1,"a":2 "z""#,
+        r#"{"a":"\u00xy","a":2}"#,
+    ] {
+        assert!(matches!(wire::from_str(source), Err(Error::Syntax { .. })));
+        assert!(matches!(
+            wire::from_str_unique(source),
+            Err(Error::Syntax { .. })
+        ));
+    }
+}
+
+#[test]
+fn wire_numbers_keep_lexemes_and_numeric_kinds() {
+    use wire::{Kind, Number};
+
+    let doc = wire::from_str(
+        "[1,1.0,-0,-0.0,1e2,18446744073709551616,1e400,NaN,Infinity,-Infinity,true]",
+    )
+    .unwrap();
+    let items = doc.root().as_array().unwrap();
+    for (index, expected) in [
+        Number::Integer("1"),
+        Number::Float("1.0"),
+        Number::Integer("-0"),
+        Number::Float("-0.0"),
+        Number::Float("1e2"),
+        Number::Integer("18446744073709551616"),
+        Number::Float("1e400"),
+        Number::Float("NaN"),
+        Number::Float("Infinity"),
+        Number::Float("-Infinity"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let value = items.get(index).unwrap();
+        assert!(matches!(value.kind(), Kind::Number(number) if number == expected));
+        assert_eq!(value.raw(), expected.lexeme().as_bytes());
+    }
+    assert!(matches!(items.get(10).unwrap().kind(), Kind::Bool(true)));
+    let Kind::Number(Number::Float(negative_zero)) = items.get(3).unwrap().kind() else {
+        panic!("expected a floating-point token");
+    };
+    assert_eq!(
+        negative_zero.parse::<f64>().unwrap().to_bits(),
+        (-0.0f64).to_bits()
+    );
+
+    let limit = "9".repeat(4300);
+    assert!(wire::from_str(&limit).is_ok());
+    let source = format!(r#"{{"key":{limit}9,"key":2}}"#);
+    assert!(matches!(
+        wire::from_str(&source),
+        Err(wire::Error::IntegerTooLong { digits: 4301 })
+    ));
+}
+
+#[test]
+fn wire_escapes_and_byte_offsets() {
+    use wire::{Error, Kind};
+
+    let doc =
+        wire::from_str(r#"["plain 😀","\ud800x\udc80","\ud83d\ude00","\t\/\n\u0000"]"#).unwrap();
+    let items = doc.root().as_array().unwrap();
+    for (index, expected) in [(0, "plain 😀"), (2, "😀"), (3, "\t/\n\0")] {
+        assert!(
+            matches!(items.get(index).unwrap().kind(), Kind::String(text) if text.as_str() == Some(expected))
+        );
+    }
+    let Kind::String(text) = items.get(1).unwrap().kind() else {
+        panic!("expected string")
+    };
+    assert_eq!(
+        text.code_points().collect::<Vec<_>>(),
+        [0xD800, u32::from('x'), 0xDC80]
+    );
+
+    let bytes = b"{\"key\":\"\xff\"}";
+    assert!(matches!(wire::from_slice(bytes), Err(Error::Encoding(_))));
+    let doc = wire::from_stdin(bytes).unwrap();
+    let value = doc.root().as_object().unwrap().get("key").unwrap();
+    assert_eq!(value.raw(), b"\"\xff\"");
+    assert!(matches!(value.kind(), Kind::String(text) if text.code_points().eq([0xDCFF])));
+    assert!(matches!(
+        wire::from_str("[\"é\",\r\n?]"),
+        Err(Error::Syntax {
+            line: 2,
+            column: 1,
+            position: 7,
+            byte_offset: 8,
+            ..
+        })
+    ));
+    assert!(matches!(
+        wire::from_str("\u{feff}42"),
+        Err(Error::Syntax {
+            position: 0,
+            byte_offset: 0,
+            ..
+        })
+    ));
+
+    let valid = "[".repeat(9997) + &"]".repeat(9997);
+    assert!(wire::from_str(&valid).is_ok());
+    let invalid = format!("[{valid}]");
+    assert!(matches!(
+        wire::from_str(&invalid),
+        Err(Error::TooDeep { container: "array" })
+    ));
+}
+
+#[test]
+fn wire_native_text_decoding_and_classification() {
+    assert_eq!(text::decode_file_utf8(b"a\r\nb\r").unwrap(), "a\nb\n");
+    assert_eq!(text::decode_utf8(b"a\r\nb\r").unwrap(), "a\r\nb\r");
+    let error = text::decode_utf8(b"ab\xf0\x9f").unwrap_err();
+    assert_eq!(error.range, 2..4);
+    assert_eq!(error.reason, text::DecodeReason::UnexpectedEnd);
+    assert_eq!(
+        error.to_string(),
+        "'utf-8' codec can't decode bytes in position 2-3: unexpected end of data"
+    );
+    let error = text::decode_utf8(b"a\xe1\x80x").unwrap_err();
+    assert_eq!(error.range, 1..3);
+    assert_eq!(error.reason, text::DecodeReason::InvalidContinuation);
+    let error = text::decode_ascii(b"\r\n\xff").unwrap_err();
+    assert_eq!(error.range, 2..3);
+    assert_eq!(
+        error.to_string(),
+        "'ascii' codec can't decode byte 0xff in position 2: ordinal not in range(128)"
+    );
+    assert_eq!(
+        text::surrogateescaped(b"a\xe1\x80x").collect::<Vec<_>>(),
+        [0x61, 0xDCE1, 0xDC80, 0x78]
+    );
+
+    for (scalar, value) in [('9', 9), ('٢', 2), ('\u{1d7f2}', 6)] {
+        assert_eq!(decimal::digit_value(scalar), Some(value));
+        assert!(decimal::is_digit(scalar));
+    }
+    assert!(decimal::is_digit('²'));
+    assert!(!decimal::is_decimal('²'));
+    assert!(!decimal::is_digit('½'));
+    assert!(text::is_word('½'));
+    assert!(text::is_word('_'));
+    assert!(!text::is_word('\u{345}'));
+    assert!(text::is_alphabetic('한'));
+    assert!(!text::is_alphabetic('\u{345}'));
+    assert!(!text::is_alphabetic('\u{1c89}'));
+    assert!(text::is_space('\u{1c}'));
+    assert!(text::is_space('\u{a0}'));
+    assert!(!text::is_space('\u{200b}'));
+    assert!(text::is_printable(u32::from('😀')));
+    assert!(!text::is_printable(0xA0));
+    assert!(!text::is_printable(0xD800));
+    assert_eq!(
+        text::lowercase("X\u{1c89}İ AΣ\u{345} AΣ\u{345}B"),
+        "x\u{1c89}i\u{307} aς\u{345} aσ\u{345}b"
+    );
+    assert_eq!(
+        agent_runtime_support::repr_text::exact::repr_str("a\u{a0}😀"),
+        "'a\\xa0😀'"
+    );
 }
