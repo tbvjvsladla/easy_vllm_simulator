@@ -1,3 +1,5 @@
+#[path = "native_runtime/multi.rs"]
+mod multi;
 #[path = "native_runtime/provision.rs"]
 mod provision;
 #[path = "native_runtime/report_attempt.rs"]
@@ -56,7 +58,7 @@ fn capture(cmd: &mut Command) -> io::Result<String> {
     String::from_utf8(result.stdout).map_err(|error| fail(error.to_string()))
 }
 
-fn source(root: &Path, revision: &str) -> io::Result<()> {
+fn source(root: &Path, revision: &str, branch: &str) -> io::Result<()> {
     directories(&root.join(".git"), Some(root))?;
     file(&root.join(".git/HEAD"), Some(root))?;
     require(
@@ -66,7 +68,7 @@ fn source(root: &Path, revision: &str) -> io::Result<()> {
         "Native source repository must own its Git objects",
     )?;
     require(
-        capture(git(root).args(["symbolic-ref", "HEAD"]))?.trim() == BRANCH
+        capture(git(root).args(["symbolic-ref", "HEAD"]))?.trim() == branch
             && capture(git(root).args(["rev-parse", "--verify", "HEAD^{commit}"]))?.trim()
                 == revision,
         "Native source branch or revision differs from the install declaration",
@@ -104,7 +106,7 @@ fn venv_alias(root: &Path, path: &Path, venv: &Path) -> io::Result<()> {
     elf(&target, Some(root))
 }
 
-fn check_tree(root: &Path, path: &Path) -> io::Result<()> {
+fn check_tree(root: &Path, path: &Path, multi: bool) -> io::Result<()> {
     let meta = metadata(path)?;
     safe_mode(path, &meta, true)?;
     let relative = path
@@ -136,6 +138,9 @@ fn check_tree(root: &Path, path: &Path) -> io::Result<()> {
                 }
             }
             if entry.file_type()?.is_symlink() {
+                if multi && multi::package_alias(root, &child)? {
+                    continue;
+                }
                 if let Some(venv) = [root.join(VLLM).join("venv"), root.join(GUIDELLM)]
                     .into_iter()
                     .find(|venv| child.starts_with(venv))
@@ -149,7 +154,7 @@ fn check_tree(root: &Path, path: &Path) -> io::Result<()> {
                     continue;
                 }
             }
-            check_tree(root, &child)?;
+            check_tree(root, &child, multi)?;
         }
         return Ok(());
     }
@@ -167,7 +172,7 @@ fn check_tree(root: &Path, path: &Path) -> io::Result<()> {
     )
 }
 
-fn verify_tree(root: &Path) -> io::Result<()> {
+fn verify_tree(root: &Path, multi: bool) -> io::Result<()> {
     for directory in [
         ".git",
         ".claude/skills",
@@ -180,21 +185,24 @@ fn verify_tree(root: &Path) -> io::Result<()> {
     ] {
         let path = root.join(directory);
         directories(&path, Some(root))?;
-        check_tree(root, &path)?;
+        check_tree(root, &path, multi)?;
     }
     require(
-        !root.join("output/multi/manifest.yaml").exists(),
-        "a Single Native installation cannot contain a Multi manifest",
+        !root
+            .join(if multi {
+                native_install::MANIFEST
+            } else {
+                multi::MANIFEST
+            })
+            .exists(),
+        if multi {
+            "a Multi Native installation cannot contain a Single manifest"
+        } else {
+            "a Single Native installation cannot contain a Multi manifest"
+        },
     )?;
     file(&root.join("campaigns/ACTIVE"), Some(root))?;
     Ok(())
-}
-
-fn installed(root: &Path) -> io::Result<Value> {
-    let record = native_install::load(root)?;
-    verify_tree(root)?;
-    source(root, text(&record, "revision")?)?;
-    Ok(record)
 }
 
 fn absolute_entry() -> io::Result<PathBuf> {
@@ -231,6 +239,20 @@ fn run() -> io::Result<ExitCode> {
                 revision,
                 Path::new(workspace),
                 role,
+                false,
+            )
+            .map(|()| ExitCode::SUCCESS)
+        }
+        [action, root, bundle, revision, workspace, role, topology]
+            if action == "provision-source" && topology == "multi" =>
+        {
+            provision::prepare(
+                Path::new(root),
+                Path::new(bundle),
+                revision,
+                Path::new(workspace),
+                role,
+                true,
             )
             .map(|()| ExitCode::SUCCESS)
         }
@@ -243,7 +265,13 @@ fn run() -> io::Result<ExitCode> {
                 .nth(Path::new(ENTRY).components().count())
                 .filter(|root| root.join(ENTRY) == path)
                 .ok_or_else(|| fail("use the owner-installed absolute Native entrypoint"))?;
-            let record = installed(root)?;
+            let record = native_install::load_declaration(root)?;
+            if record["topology"] == "multi" {
+                return multi::dispatch(root, &record, &args);
+            }
+            native_install::validate_single(root, &record)?;
+            verify_tree(root, false)?;
+            source(root, text(&record, "revision")?, BRANCH)?;
             match args.as_slice() {
                 [action] if action == "check" => Ok(ExitCode::SUCCESS),
                 [action] if action == "describe" => {

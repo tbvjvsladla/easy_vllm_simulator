@@ -9,13 +9,14 @@ use std::{
 };
 
 const PENDING: &str = ".claude/runtime/native/provision.json";
-const BUILT_ENTRY: &str = ".claude/skills/terraforming_node/rust/target/release/native_runtime";
+pub(super) const BUILT_ENTRY: &str =
+    ".claude/skills/terraforming_node/rust/target/release/native_runtime";
 
-fn private_dir(path: &Path) -> io::Result<()> {
+pub(super) fn private_dir(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new().mode(0o700).create(path)
 }
 
-fn write_new(path: &Path, mode: u32, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_new(path: &Path, mode: u32, bytes: &[u8]) -> io::Result<()> {
     let mut output = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -31,8 +32,18 @@ pub(super) fn prepare(
     commit: &str,
     shared: &Path,
     role: &str,
+    multi: bool,
 ) -> io::Result<()> {
     workspace(root, shared)?;
+    let (topology, branch) = if multi {
+        require(
+            root == native_install::multi_owner()?.1,
+            "use the account-local Multi Native root",
+        )?;
+        ("multi", super::multi::BRANCH)
+    } else {
+        ("single", BRANCH)
+    };
     require(
         clean_absolute(root) && fs::canonicalize(shared)?.as_os_str() == shared.as_os_str()
             && shared.is_dir() && matches!(role, "main" | "sub") && revision(commit)
@@ -50,12 +61,21 @@ pub(super) fn prepare(
             .arg(bundle),
     )?;
     require(
-        heads.trim() == format!("{commit} {BRANCH}"),
-        "bundle must contain only the reviewed single-node ref",
+        heads.trim() == format!("{commit} {branch}"),
+        if multi {
+            "bundle must contain only the reviewed multi-node ref"
+        } else {
+            "bundle must contain only the reviewed single-node ref"
+        },
     )?;
 
     private_dir(root)?;
-    capture(git(root).args(["init", "--template=", "--initial-branch=single-node", "."]))?;
+    capture(
+        git(root)
+            .args(["init", "--template="])
+            .arg(format!("--initial-branch={topology}-node"))
+            .arg("."),
+    )?;
     capture(git(root).args(["bundle", "unbundle"]).arg(bundle))?;
     let commit_description = capture(git(root).args(["rev-list", "--parents", "-n", "1", commit]))?;
     require(
@@ -63,13 +83,17 @@ pub(super) fn prepare(
         "sub requires a reviewed role-scoped snapshot without parent history",
     )?;
     capture(git(root).args(["reset", "--hard", commit]))?;
-    source(root, commit)?;
+    source(root, commit, branch)?;
     fs::create_dir_all(root.join(INSTALL))?;
-    for directory in ["tmp", "vllm", "wheelhouse"] {
+    for directory in [
+        "tmp",
+        if multi { "multi-vllm" } else { "vllm" },
+        "wheelhouse",
+    ] {
         private_dir(&root.join(INSTALL).join(directory))?;
     }
     let pending = json!({
-        "schema_version": 1, "topology": "single", "root": root,
+        "schema_version": 1, "topology": topology, "root": root,
         "workspace": shared, "role": role, "revision": commit,
     });
     write_new(&root.join(PENDING), 0o600, pending.to_string().as_bytes())
@@ -123,6 +147,10 @@ pub(super) fn seal(root: &Path) -> io::Result<()> {
         "Native installation already published",
     )?;
     let mut record = read_record(&root.join(PENDING), root)?;
+    if record["topology"] == "multi" {
+        super::multi::seal(root, record)?;
+        return Ok(());
+    }
     require(
         record["schema_version"] == 1
             && record["topology"] == "single"
@@ -131,8 +159,8 @@ pub(super) fn seal(root: &Path) -> io::Result<()> {
         "foreign or invalid Native provision record",
     )?;
     workspace(root, Path::new(text(&record, "workspace")?))?;
-    verify_tree(root)?;
-    source(root, text(&record, "revision")?)?;
+    verify_tree(root, false)?;
+    source(root, text(&record, "revision")?, BRANCH)?;
     let (role, node) = installed_role(root)?;
     require(
         record["role"] == role,
@@ -153,6 +181,11 @@ pub(super) fn seal(root: &Path) -> io::Result<()> {
     }
     record["node"] = node.into();
     validate_products(root)?;
+    validate_inputs(root)?;
+    publish(root, &record)
+}
+
+fn validate_inputs(root: &Path) -> io::Result<()> {
     capture(
         command("/bin/bash")
             .current_dir(root)
@@ -161,13 +194,24 @@ pub(super) fn seal(root: &Path) -> io::Result<()> {
             .arg(root)
             .arg("--require-flag"),
     )?;
+    validate_grounding(root)
+}
+
+pub(super) fn validate_grounding(root: &Path) -> io::Result<()> {
+    elf(
+        &root.join(B).join("rust/target/release/campaign_init"),
+        Some(root),
+    )?;
     capture(
         command("/bin/bash")
             .current_dir(root)
             .arg(root.join(T).join("scripts/campaign_init.sh"))
             .arg("--grounding-check"),
     )?;
+    Ok(())
+}
 
+pub(super) fn publish(root: &Path, record: &Value) -> io::Result<()> {
     let entry = root.join(ENTRY);
     write_new(&entry, 0o700, &fs::read(root.join(BUILT_ENTRY))?)?;
     let next = root.join(INSTALL).join("install.ready");

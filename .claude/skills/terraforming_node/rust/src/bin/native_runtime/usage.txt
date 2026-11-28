@@ -1,5 +1,6 @@
 Owner provisioning, from the absolute trusted bootstrap ELF:
   native_runtime provision-source R REVIEWED_BUNDLE COMMIT W main|sub
+  native_runtime provision-source R REVIEWED_BUNDLE COMMIT W main|sub multi
   native_runtime seal R
 
 Use R/.claude/runtime/native/native_runtime by absolute path:
@@ -16,3 +17,10 @@ Use R/.claude/runtime/native/native_runtime by absolute path:
   reply CELL RUN CAMPAIGN REQUEST_ID reduce-vllm|lite-only
   retain-lite CELL RUN CAMPAIGN REQUEST_ID RAW
   successor CELL RUN CAMPAIGN OLD_RUN REQUEST_ID
+
+From the account-local Multi R (LOGIN_HOME/.local/share/easy-vllm/native-multi):
+  check | describe
+  prepare-vllm CAMPAIGN CELL RUN IMAGE_TAG GENERATED_UTC ABSOLUTE_UV
+  multi-readiness W main|sub RANK USER@HOST CAMPAIGN CELL RUN IMAGE_TAG
+  Multi uses output/multi/manifest.yaml and a private ACTIVE campaign.
+  On sub, install the reviewed main manifest as .claude/runtime/native/multi-main-manifest.yaml.

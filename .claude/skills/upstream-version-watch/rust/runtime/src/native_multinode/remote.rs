@@ -5,12 +5,14 @@
 //! one stderr line and exit 3 (`die`). Operations and refusals are the original's: `init` · `put` · `run` · `start` ·
 //! `stop` · `text` · `tree` · `gpu` · `ports` · `exists` · `remove_owned_tree`; the owned-root and marker checks guard every
 //! mutating operation, and every path is resolved beneath the run root.
+//! The Multi readiness query has its own read-only frame and consults the fixed local owner entry.
 
 use super::*;
 use crate::shell_json::{Field, ShellJson};
 use agent_runtime_support::json;
 use agent_runtime_support::pyjson::LoadError;
 use agent_runtime_support::serde_json::{json, Value};
+use role_contract::native_install;
 use std::fmt::Write as _;
 
 fn die(m: impl std::fmt::Display) -> ! {
@@ -324,6 +326,11 @@ pub fn main(args: &[String]) -> i32 {
         b64_decode(raw.trim()).unwrap_or_else(|| die("binascii.Error: invalid base64 request"));
     let text = String::from_utf8(bytes).unwrap_or_else(|_| die("request is not UTF-8"));
     let fields = read_frame(&text).unwrap_or_else(|_| die("request is not JSON"));
+    if string(member(fields.root(), "op")).as_deref() == Some("multi_readiness") {
+        let request = json::from_str_unique(&text).unwrap_or_else(|error| die(error));
+        emit(multi_readiness(&request).unwrap_or_else(|error| die(error)));
+        return 0;
+    }
     let s = |k: &str| {
         string(member(fields.root(), k)).unwrap_or_else(|| die(format!("KeyError: '{k}'")))
     };
@@ -336,4 +343,66 @@ pub fn main(args: &[String]) -> i32 {
     };
     emit(serve_op(&q));
     0
+}
+
+fn multi_readiness(request: &Value) -> std::io::Result<Value> {
+    use native_install::{fail, require};
+    let field = |key: &str| {
+        request[key]
+            .as_str()
+            .ok_or_else(|| fail(format!("missing Multi readiness field: {key}")))
+    };
+    let campaign = field("campaign")?;
+    let cell = field("cell")?;
+    let run = field("run_id")?;
+    let endpoint = field("endpoint")?;
+    let image = field("image_tag")?;
+    let rank = request["rank"]
+        .as_u64()
+        .ok_or_else(|| fail("missing Multi readiness rank"))?;
+    require(
+        [campaign, cell, run].into_iter().all(is_run_id)
+            && endpoint.len() <= 256
+            && is_host(endpoint)
+            && image.len() <= 256
+            && !image.is_empty(),
+        "invalid Multi readiness request",
+    )?;
+    let executable = std::env::current_exe()?;
+    let relative = Path::new(SUB_REMOTE_REL);
+    let workspace = executable
+        .ancestors()
+        .nth(relative.components().count())
+        .filter(|base| base.join(relative) == executable)
+        .ok_or_else(|| fail("use the installed fixed worker route for Multi readiness"))?;
+    let (_, root) = native_install::multi_owner()?;
+    native_install::private_root(&root)?;
+    let entry = root.join(native_install::ENTRY);
+    native_install::elf(&entry, Some(&root))?;
+    let output = std::process::Command::new(entry)
+        .current_dir(&root)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("LC_ALL", "C.UTF-8")
+        .arg("multi-readiness")
+        .arg(workspace)
+        .args([
+            "sub",
+            &rank.to_string(),
+            endpoint,
+            campaign,
+            cell,
+            run,
+            image,
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    require(
+        output.status.success(),
+        format!(
+            "owner rejected Multi readiness: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+    )?;
+    json::from_slice_unique(&output.stdout).map_err(|error| fail(error.to_string()))
 }

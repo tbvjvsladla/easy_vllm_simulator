@@ -190,23 +190,32 @@ pub fn workspace(root: &Path, shared: &Path) -> io::Result<()> {
     )
 }
 
-pub fn load(root: &Path) -> io::Result<Value> {
+pub fn load_declaration(root: &Path) -> io::Result<Value> {
     private_root(root)?;
     elf(&root.join(ENTRY), Some(root))?;
-    let declaration = read_record(&root.join(DECLARATION), root)?;
+    read_record(&root.join(DECLARATION), root)
+}
+
+pub fn load(root: &Path) -> io::Result<Value> {
+    let declaration = load_declaration(root)?;
+    validate_single(root, &declaration)?;
+    Ok(declaration)
+}
+
+pub fn validate_single(root: &Path, declaration: &Value) -> io::Result<()> {
     let (role, node) = installed_role(root)?;
-    let declared_root = Path::new(text(&declaration, "root")?);
-    workspace(root, Path::new(text(&declaration, "workspace")?))?;
+    let declared_root = Path::new(text(declaration, "root")?);
+    workspace(root, Path::new(text(declaration, "workspace")?))?;
     require(
         declaration["schema_version"] == 1
             && declaration["topology"] == "single"
             && declared_root.as_os_str() == root.as_os_str()
             && declaration["role"] == role
             && declaration["node"] == node
-            && revision(text(&declaration, "revision")?),
+            && revision(text(declaration, "revision")?),
         "foreign or invalid Native install declaration",
     )?;
-    Ok(declaration)
+    Ok(())
 }
 
 /// Reject a relocated or linked owner binary and a repository argument outside its installation.
@@ -218,4 +227,31 @@ pub fn require_owner(root: &Path, relative_executable: &str) -> io::Result<()> {
         env::current_exe()?.as_os_str() == expected.as_os_str(),
         "Native owner executable does not belong to the declared installation",
     )
+}
+
+/// Resolve the private Multi installation from the effective local login, independent of request data.
+pub fn multi_owner() -> io::Result<(String, std::path::PathBuf)> {
+    let account = fs::read_to_string("/etc/passwd")?;
+    let user_id = uid();
+    let mut owners = account.lines().filter_map(|line| {
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+        let id = fields.nth(1)?.parse::<u32>().ok()?;
+        let home = Path::new(fields.nth(2)?);
+        (id == user_id).then_some((name, home))
+    });
+    let (name, home) = owners
+        .next()
+        .ok_or_else(|| fail("missing local Native owner account"))?;
+    require(
+        owners.next().is_none()
+            && !name.is_empty()
+            && clean_absolute(home)
+            && home.parent().is_some(),
+        "invalid or ambiguous local Native owner account",
+    )?;
+    Ok((
+        name.to_owned(),
+        home.join(".local/share/easy-vllm/native-multi"),
+    ))
 }
