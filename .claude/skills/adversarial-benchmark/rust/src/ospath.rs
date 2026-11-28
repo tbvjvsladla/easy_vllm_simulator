@@ -22,16 +22,21 @@ fn from_points(points: &[u32]) -> PyStr {
 
 /// `os.fspath(value)` for the value kinds a JSON document can hold: only a `str` is a path.
 pub fn fspath(value: &crate::pyvalue::PyValue) -> Result<PyStr, Failure> {
-    match value.peel() {
-        crate::pyvalue::PyValue::Str(text) => Ok(text.clone()),
-        other => Err(Failure::new(
+    fspath_field(crate::campaign_record::CampaignField::Wire(value))
+}
+
+pub(crate) fn fspath_field(
+    value: crate::campaign_record::CampaignField<'_>,
+) -> Result<PyStr, Failure> {
+    value.text_points().ok_or_else(|| {
+        Failure::new(
             "TypeError",
             &format!(
                 "expected str, bytes or os.PathLike object, not {}",
-                other.type_name()
+                value.type_name()
             ),
-        )),
-    }
+        )
+    })
 }
 
 /// `posixpath.join(a, *parts)`.

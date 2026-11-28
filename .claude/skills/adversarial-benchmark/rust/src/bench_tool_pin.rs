@@ -16,9 +16,8 @@ use crate::captured_process::{
 use crate::dataset_commands::exec_argument;
 use crate::dataset_prep::{is_os_or_value_error, read_text};
 use crate::guidellm::Failure;
-use crate::pydyn::{as_get_target, ensure_hashable, iterate, Text};
+use crate::pydyn::{ensure_hashable, iterate, Text};
 use crate::pyjson::{loads_text, loads_text_objects, LoadError};
-use crate::pysort::py_eq;
 use crate::pystr::PyStr;
 use crate::pyvalue::{DictKey, NonStringKey, PyDict, PyValue};
 use agent_runtime_support::serde_json::{self, Value};
@@ -460,13 +459,6 @@ impl AcceptedDigests {
             .map(|points| PyStr::from_code_points(points.clone()))
     }
 
-    fn add(&mut self, value: &PyValue) {
-        match value.peel() {
-            PyValue::Str(text) => self.insert_text(text),
-            _ => self.has_non_text_member = true,
-        }
-    }
-
     fn insert_text(&mut self, text: &PyStr) {
         self.texts.insert(text.code_points().to_vec());
     }
@@ -485,13 +477,21 @@ impl AcceptedDigests {
 /// `accepted_digests(entry)`: `index_digest` when truthy (it must then be hashable) plus the non-empty string
 /// values of `platform_digests` when that is an object.
 pub fn accepted_digests(entry: &PyValue) -> Result<AcceptedDigests, Failure> {
-    let record = as_get_target(entry)?;
+    accepted_digest_fields(CampaignField::Wire(entry))
+}
+
+fn accepted_digest_fields(entry: CampaignField<'_>) -> Result<AcceptedDigests, Failure> {
+    let index = entry.checked_get("index_digest")?;
     let mut digests = AcceptedDigests::default();
-    if let Some(index) = record.get("index_digest").filter(|index| index.is_truthy()) {
-        ensure_hashable(index)?;
-        digests.add(index);
+    if let Some(index) = index.filter(|index| index.truthy()) {
+        if let Some(text) = index.text_points() {
+            digests.insert_text(&text);
+        } else {
+            ensure_hashable(&index.to_wire())?;
+            digests.has_non_text_member = true;
+        }
     }
-    digests.add_platforms(record.get("platform_digests").map(CampaignField::Wire));
+    digests.add_platforms(entry.get("platform_digests"));
     Ok(digests)
 }
 
@@ -559,44 +559,51 @@ fn record_digest(observed: &mut BTreeSet<Vec<u32>>, text: &PyStr) {
 
 /// The digests (the part after the first `@`) of every item of a `RepoDigests` list that has one, in code point
 /// order and without repeats. Items follow Python's `"@" in item` and `item.split("@", 1)`.
-fn observed_digests(repo_digests: &PyValue) -> Result<BTreeSet<Vec<u32>>, Failure> {
+fn observed_digests(repo_digests: CampaignField<'_>) -> Result<BTreeSet<Vec<u32>>, Failure> {
     let mut observed = BTreeSet::new();
-    for item in iterate(repo_digests)? {
-        match item.peel() {
-            PyValue::Str(text) => record_digest(&mut observed, text),
-            PyValue::List(_) | PyValue::Tuple(_) | PyValue::Dict(_) => {
-                let holds_at = match item.peel() {
-                    PyValue::Dict(map) => map.contains_key("@"),
-                    _ => iterate(&item)?
-                        .iter()
-                        .any(|element| py_eq(element, &PyValue::str("@"))),
-                };
-                if holds_at {
-                    return Err(Failure::new(
-                        "AttributeError",
-                        &format!("'{}' object has no attribute 'split'", item.type_name()),
-                    ));
-                }
-            }
-            other => {
+    repo_digests.visit_items(|item| {
+        if let Some(text) = item.text_points() {
+            record_digest(&mut observed, &text);
+        } else if matches!(item.type_name(), "list" | "tuple" | "dict") {
+            let mut holds_at = false;
+            item.visit_items(|member| {
+                holds_at |= member.text_is("@");
+                Ok(())
+            })?;
+            if holds_at {
                 return Err(Failure::new(
-                    "TypeError",
-                    &format!("argument of type '{}' is not iterable", other.type_name()),
-                ))
+                    "AttributeError",
+                    &format!("'{}' object has no attribute 'split'", item.type_name()),
+                ));
             }
+        } else {
+            return Err(Failure::new(
+                "TypeError",
+                &format!("argument of type '{}' is not iterable", item.type_name()),
+            ));
         }
-    }
+        Ok(())
+    })?;
     Ok(observed)
 }
 
-/// `classify(entry, repo_digests)`: the local observation against the record. Pure (the engine is not asked).
-/// `repo_digests` is `None` when the image is absent; any other value is iterated as the original does.
+/// Compare the observed digests with the selected pin.
 pub fn classify(entry: &PyValue, repo_digests: &PyValue) -> Result<Classification, Failure> {
-    if matches!(repo_digests.peel(), PyValue::None) {
+    classify_fields(
+        CampaignField::Wire(entry),
+        CampaignField::Wire(repo_digests),
+    )
+}
+
+pub(crate) fn classify_fields(
+    entry: CampaignField<'_>,
+    repo_digests: CampaignField<'_>,
+) -> Result<Classification, Failure> {
+    if repo_digests.is_null() {
         return Ok(Classification::absent());
     }
     let observed = observed_digests(repo_digests)?;
-    let known = accepted_digests(entry)?;
+    let known = accepted_digest_fields(entry)?;
     Ok(classify_digests(observed, &known))
 }
 
@@ -685,7 +692,7 @@ pub(crate) fn resolve_installed_pin(pin: &Pin) -> Result<Classification, Failure
             observed
         }
         None => match decode_inspection(&document)? {
-            Some(items) => observed_digests(&PyValue::List(items))?,
+            Some(items) => observed_digests(CampaignField::Wire(&PyValue::List(items)))?,
             None => return Ok(Classification::absent()),
         },
     };

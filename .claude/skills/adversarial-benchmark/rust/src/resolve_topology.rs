@@ -26,7 +26,7 @@
 //! The owner's JSON verdict is read as an ordered record. The legacy API and its diagnostic projections
 //! also accept extended wire values and report type failures at the original operation.
 
-use crate::campaign_record::CampaignRecord;
+use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::captured_process::{
     captured_text, run_captured_in, run_captured_in_with_display, Captured, ChildSettings,
 };
@@ -262,12 +262,16 @@ fn first_topology_line(path: &PyStr) -> Result<Option<PyStr>, Failure> {
 /// `_manifest_topology_line(path)` for a caller-supplied value. A string is a path; an integer would be a file
 /// descriptor to `open()` and is outside what this port models; any other type is the `TypeError` of `open()`.
 pub fn manifest_topology_line(path: &PyValue) -> Result<Option<PyStr>, Failure> {
-    match path.peel() {
-        PyValue::Int(_) | PyValue::Bool(_) => Err(Failure::new(
+    manifest_topology_field(CampaignField::Wire(path))
+}
+
+pub(crate) fn manifest_topology_field(path: CampaignField<'_>) -> Result<Option<PyStr>, Failure> {
+    match path.type_name() {
+        "int" | "bool" => Err(Failure::new(
             UNSUPPORTED_INPUT,
             "an integer is a file descriptor to open(); only a path string is modelled",
         )),
-        other => first_topology_line(&ospath::fspath(other)?),
+        _ => first_topology_line(&ospath::fspath_field(path)?),
     }
 }
 
@@ -549,19 +553,27 @@ pub fn resolve(
     python: &PyValue,
     context: &ResolveContext,
 ) -> Result<Resolution, Failure> {
-    if python.is_truthy() {
-        let named = match python.peel() {
-            PyValue::Str(text) => text.clone(),
-            other => PyStr::new(&other.repr()),
-        };
-        return Err(retired_route(&named));
-    }
-    let outcome = resolve_repository(context, || ospath::fspath(repo))?;
+    let outcome = resolve_fields(
+        CampaignField::Wire(repo),
+        CampaignField::Wire(python),
+        context,
+    )?;
     Ok(Resolution {
         code: outcome.code,
         topology: outcome.topology.into_wire(),
         why: outcome.why,
     })
+}
+
+pub(crate) fn resolve_fields(
+    repo: CampaignField<'_>,
+    python: CampaignField<'_>,
+    context: &ResolveContext,
+) -> Result<TopologyResolution, Failure> {
+    if python.truthy() {
+        return Err(retired_route(&python.display_text()));
+    }
+    resolve_repository(context, || ospath::fspath_field(repo))
 }
 
 // Bind the repository argument after the retired route check, including for wire callers.

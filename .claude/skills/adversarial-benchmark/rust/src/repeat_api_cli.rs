@@ -133,12 +133,6 @@ fn name_list(names: &[&str]) -> String {
 }
 
 impl Signature {
-    /// The call `function(**arguments)`: an unexpected name first (in argument order), then the missing
-    /// parameters, as CPython reports them.
-    pub(crate) fn bind<'a>(&self, arguments: &'a PyDict) -> Result<Bound<'a>, Failure> {
-        self.bind_arguments(CallArguments::Compat(arguments))
-    }
-
     pub(crate) fn bind_arguments<'a>(
         &self,
         arguments: CallArguments<'a>,
@@ -224,7 +218,7 @@ pub(crate) enum CallArguments<'a> {
 }
 
 impl<'a> CallArguments<'a> {
-    fn contains(self, name: &str) -> bool {
+    pub(crate) fn contains(self, name: &str) -> bool {
         match self {
             Self::Compat(args) => args.contains_key(name),
             Self::Wire(args) => args.find(name).is_some(),
@@ -520,49 +514,6 @@ pub(crate) fn load_failure(error: &LoadError) -> Failure {
     }
 }
 
-/// The arguments of a row: `arguments` (nested JSON) or `arguments_json` (each argument a raw JSON text decoded on
-/// its own); the two are mutually exclusive.
-/// `nan_objects`: decode `arguments_json` texts so that a `NaN` is the decoder's shared object (see
-/// `pyjson::loads_objects`).
-pub(crate) fn row_arguments(row: &PyDict, nan_objects: bool) -> Result<PyDict, Failure> {
-    match (row.get("arguments"), row.get("arguments_json")) {
-        (Some(_), Some(_)) => Err(transport_error(
-            "arguments and arguments_json are mutually exclusive",
-        )),
-        (Some(PyValue::Dict(arguments)), None) => Ok(arguments.clone()),
-        (Some(other), None) => Err(transport_error(&format!(
-            "arguments must be an object, got {}",
-            other.type_name()
-        ))),
-        (None, Some(PyValue::Dict(texts))) => {
-            let mut decoded = PyDict::new();
-            for (name, text) in texts.iter() {
-                let PyValue::Str(text) = text else {
-                    return Err(transport_error(&format!(
-                        "arguments_json values must be JSON texts, got {}",
-                        text.type_name()
-                    )));
-                };
-                decoded.insert(
-                    name.clone(),
-                    if nan_objects {
-                        loads_text_objects(text)
-                    } else {
-                        loads_text(text)
-                    }
-                    .map_err(|error| load_failure(&error))?,
-                );
-            }
-            Ok(decoded)
-        }
-        (None, Some(other)) => Err(transport_error(&format!(
-            "arguments_json must be an object, got {}",
-            other.type_name()
-        ))),
-        (None, None) => Ok(PyDict::new()),
-    }
-}
-
 /// The benchmark JSONL envelope borrows its validated input for the duration
 /// of the operation. Only an argument or an echoed ID crosses the existing owner API.
 pub(crate) struct RequestRow<'a> {
@@ -571,6 +522,28 @@ pub(crate) struct RequestRow<'a> {
 }
 
 impl<'a> RequestRow<'a> {
+    pub(crate) fn new(fields: Fields<'a>, nan_objects: bool) -> Self {
+        Self {
+            fields,
+            nan_objects,
+        }
+    }
+
+    pub(crate) fn legacy_field(&self, name: &str) -> Option<PyValue> {
+        Some(argument_value(self.fields.get(name)?, self.nan_objects))
+    }
+
+    pub(crate) fn has_arguments(&self) -> bool {
+        self.fields.get("arguments").is_some() || self.fields.get("arguments_json").is_some()
+    }
+
+    pub(crate) fn text_field(&self, name: &str) -> Option<&str> {
+        match self.fields.get(name)?.kind() {
+            Kind::String(text) => Some(text.as_str().unwrap_or_default()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn id(&self) -> PyValue {
         self.fields.get("id").map_or(PyValue::None, |value| {
             argument_value(value, self.nan_objects)
@@ -675,6 +648,14 @@ pub(crate) struct PreparedArguments<'a> {
 }
 
 impl<'a> PreparedArguments<'a> {
+    pub(crate) fn record(&self, name: &str) -> Option<crate::campaign_record::CampaignRecord> {
+        self.find(name).map(PreparedArgument::record)
+    }
+
+    pub(crate) fn legacy(&self, name: &str) -> Option<&PyValue> {
+        Some(self.find(name)?.value(self.nan_objects))
+    }
+
     fn find(&self, name: &str) -> Option<&PreparedArgument<'a>> {
         self.entries
             .iter()

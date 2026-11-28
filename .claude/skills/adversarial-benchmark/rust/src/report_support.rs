@@ -5,16 +5,15 @@
 //! All of it mirrors Python on dynamically typed [`PyValue`]s: a wrong-typed argument fails with the exception
 //! CPython raises, and text read from files keeps universal-newline translation and the decoder's error handling.
 
-use crate::campaign_record::CampaignRecord;
+use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pyfs;
-use crate::pynumber::float_call;
-use crate::pyops::num_of;
 use crate::pystr::{is_python_digit, is_python_space, lit, PyStr};
 use crate::pyvalue::{DumpError, PyValue};
 use crate::repeat_api_cli::load_failure;
+use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::repr_text::{exact, format_fixed_decimal};
 use agent_runtime_support::serde_json::Value;
 
@@ -281,6 +280,18 @@ pub fn na(value: &PyValue) -> PyStr {
     }
 }
 
+pub(crate) fn na_field(value: CampaignField<'_>) -> PyStr {
+    if value.is_null()
+        || value
+            .text_points()
+            .is_some_and(|text| stripped_upper_is(&text, &["", "NA", "N/A"]))
+    {
+        lit!("N/A")
+    } else {
+        value.display_text()
+    }
+}
+
 pub(crate) fn na_json(value: &Value) -> PyStr {
     let missing = value.is_null()
         || value.as_str().is_some_and(|text| {
@@ -324,35 +335,44 @@ fn collapse_cell(shown: PyStr) -> PyStr {
 /// `fnum(v, fmt, suffix)`: `(fmt % float(v)) + suffix`, or `N/A` when that raises `TypeError` or `ValueError`.
 /// Any other exception (an integer too large for a float, a zero divisor, ...) is not caught by the original.
 pub fn fnum(value: &PyValue, fmt: &PyValue, suffix: &PyValue) -> Res<PyValue> {
-    let not_available = || Ok(PyValue::Str(lit!("N/A")));
-    let number = match float_call(value.peel()) {
+    format_numeric(
+        CampaignField::Wire(value),
+        CampaignField::Wire(fmt),
+        CampaignField::Wire(suffix),
+    )
+    .map(CampaignRecord::into_wire)
+}
+
+pub(crate) fn format_numeric(
+    value: CampaignField<'_>,
+    fmt: CampaignField<'_>,
+    suffix: CampaignField<'_>,
+) -> Res<CampaignRecord> {
+    let not_available = || Ok(CampaignRecord::from_text(lit!("N/A")));
+    let number = match value.coerce_float() {
         Ok(number) => number,
         Err(error) if error.is_type_or_value_error() => return not_available(),
         Err(error) => return Err(error.into()),
     };
-    let formatted = match fmt.peel() {
-        PyValue::Str(layout) => match percent_float(layout, number) {
-            Ok(text) => PyValue::Str(text),
+    if let Some(layout) = fmt.text_points() {
+        let mut head = match percent_float(&layout, number) {
+            Ok(text) => text,
             Err(failure) if is_type_or_value(&failure) => return not_available(),
             Err(failure) => return Err(failure),
-        },
-        other => match num_of(other) {
-            Some(left) => float_remainder(&left, number)?,
-            None => return not_available(),
-        },
-    };
-    match (formatted, suffix.peel()) {
-        (PyValue::Str(mut head), PyValue::Str(tail)) => {
-            head.push_py(tail);
-            Ok(PyValue::Str(head))
-        }
-        (PyValue::Float(head), tail) => match num_of(tail) {
-            Some(addend) => Ok(PyValue::Float(
-                head + addend.to_f64().map_err(Failure::from)?,
-            )),
+        };
+        let Some(tail) = suffix.text_points() else {
+            return not_available();
+        };
+        head.push_py(&tail);
+        Ok(CampaignRecord::from_text(head))
+    } else if let Some(left) = fmt.number() {
+        let head = float_remainder(&left, number)?;
+        match suffix.number() {
+            Some(addend) => Ok(CampaignRecord::from_float(head + addend.to_f64()?)),
             None => not_available(),
-        },
-        _ => not_available(),
+        }
+    } else {
+        not_available()
     }
 }
 
@@ -362,11 +382,24 @@ fn is_type_or_value(failure: &Failure) -> bool {
 
 /// `fnum(v)` with the default format `%.2f` and no suffix, as a string.
 pub fn fnum_default(value: &PyValue) -> Res<PyStr> {
-    match float_call(value.peel()) {
+    format_report_number(CampaignField::Wire(value))
+}
+
+fn format_report_number(value: CampaignField<'_>) -> Res<PyStr> {
+    match value.coerce_float() {
         Ok(number) => Ok(py(&format_fixed_decimal(number, 2))),
         Err(error) if error.is_type_or_value_error() => Ok(lit!("N/A")),
         Err(error) => Err(error.into()),
     }
+}
+
+fn report_dump_error(error: DumpError) -> Failure {
+    let text = error.to_string();
+    Failure::new(
+        error.python_type(),
+        text.strip_prefix(&format!("{}: ", error.python_type()))
+            .unwrap_or(&text),
+    )
 }
 
 /// `scalar(v)` of the certificate writer: a flat-YAML scalar. `N/A` for missing, `true`/`false` for booleans, the
@@ -1076,6 +1109,158 @@ impl ReportValue for Value {
     }
 }
 
+impl ReportValue for Record {
+    fn null() -> &'static Self {
+        &Self::Null
+    }
+
+    fn empty_object() -> &'static Self {
+        static EMPTY: Record = Record::Object(Vec::new());
+        &EMPTY
+    }
+
+    fn empty_array() -> &'static Self {
+        static EMPTY: Record = Record::Array(Vec::new());
+        &EMPTY
+    }
+
+    fn string(text: &str) -> Self {
+        Self::String(text.to_owned().into())
+    }
+
+    fn from_text(text: PyStr) -> Self {
+        Self::String(Text::from_code_points(text.code_points().to_vec()))
+    }
+
+    fn int(number: i64) -> Self {
+        Self::Integer(number.to_string())
+    }
+
+    fn flag(value: bool) -> Self {
+        Self::Bool(value)
+    }
+
+    fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Self)>) -> Self {
+        Self::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key.to_owned().into(), value))
+                .collect(),
+        )
+    }
+
+    fn array(values: Vec<Self>) -> Self {
+        Self::Array(values)
+    }
+
+    fn field(&self, key: &str) -> Option<&Self> {
+        self.get(key)
+    }
+
+    fn visit_fields(&self, mut visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()> {
+        self.members()
+            .iter()
+            .try_for_each(|(key, value)| visit(key.as_str(), value))
+    }
+
+    fn is_object(&self) -> bool {
+        matches!(self, Self::Object(_))
+    }
+
+    fn as_array(&self) -> Option<&[Self]> {
+        Record::items(self)
+    }
+
+    fn as_text(&self) -> Option<PyStr> {
+        CampaignField::Open(self).text_points()
+    }
+
+    fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+
+    fn truthy(&self) -> bool {
+        CampaignField::Open(self).truthy()
+    }
+
+    fn type_name(&self) -> &'static str {
+        Record::type_name(self)
+    }
+
+    fn items(&self) -> Res<std::borrow::Cow<'_, [Self]>> {
+        use std::borrow::Cow;
+        match self {
+            Self::Array(items) => Ok(Cow::Borrowed(items)),
+            Self::Object(fields) => Ok(Cow::Owned(
+                fields
+                    .iter()
+                    .map(|(key, _)| Self::String(key.clone()))
+                    .collect(),
+            )),
+            Self::String(text) => Ok(Cow::Owned(
+                text.code_points()
+                    .map(|point| Self::String(Text::from_code_points(vec![point])))
+                    .collect(),
+            )),
+            _ => Err(Failure::new(
+                "TypeError",
+                &format!("'{}' object is not iterable", self.type_name()),
+            )),
+        }
+    }
+
+    fn length(&self) -> Option<usize> {
+        CampaignField::Open(self).length()
+    }
+
+    fn display(&self) -> PyStr {
+        CampaignField::Open(self).display_text()
+    }
+
+    fn na(&self) -> PyStr {
+        if self.is_missing() {
+            lit!("N/A")
+        } else {
+            self.display()
+        }
+    }
+
+    fn format_number(&self) -> Res<PyStr> {
+        format_report_number(CampaignField::Open(self))
+    }
+
+    fn decimal(&self) -> Res<PyStr> {
+        match self {
+            Self::Bool(flag) => Ok(py(if *flag { "1" } else { "0" })),
+            Self::Integer(number) => Ok(py(number)),
+            Self::Float(number) => decimal_float(*number),
+            _ => Err(decimal_type_error(self.type_name())),
+        }
+    }
+
+    fn dumps(&self) -> Res<PyStr> {
+        CampaignField::Open(self)
+            .dumps_compact()
+            .map_err(report_dump_error)
+    }
+
+    fn same_value(&self, other: &Self) -> bool {
+        CampaignField::Open(self).same_value(CampaignField::Open(other))
+    }
+
+    fn bench_mode_kind(&self) -> &'static str {
+        crate::classify_cell::bench_mode_kind_field(CampaignField::Open(self))
+    }
+
+    fn to_legacy(&self) -> std::borrow::Cow<'_, PyValue> {
+        std::borrow::Cow::Owned(CampaignField::Open(self).to_wire())
+    }
+
+    fn as_record_field(&self) -> CampaignField<'_> {
+        CampaignField::Open(self)
+    }
+}
+
 impl ReportValue for PyValue {
     fn null() -> &'static Self {
         static NULL: PyValue = PyValue::None;
@@ -1206,14 +1391,7 @@ impl ReportValue for PyValue {
     }
 
     fn dumps(&self) -> Res<PyStr> {
-        self.dumps_unicode().map_err(|error| {
-            let text = error.to_string();
-            Failure::new(
-                error.python_type(),
-                text.strip_prefix(&format!("{}: ", error.python_type()))
-                    .unwrap_or(&text),
-            )
-        })
+        self.dumps_unicode().map_err(report_dump_error)
     }
 
     fn same_value(&self, other: &Self) -> bool {

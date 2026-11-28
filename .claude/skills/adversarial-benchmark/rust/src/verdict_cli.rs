@@ -28,8 +28,8 @@ use crate::roofline::{
 };
 use crate::terminal;
 use crate::verdict::{
-    build_verdict, compute_verdict, get, rubric_candidate, validate_cli_record, Authority,
-    CliArguments, AUTHORITIES, SPEC_DECLARED,
+    compute_verdict, rubric_candidate, validate_cli_record, Authority, CliArguments, AUTHORITIES,
+    SPEC_DECLARED,
 };
 use crate::verdict_selftest::run_self_test;
 use agent_runtime_support::serde_json::Value;
@@ -259,30 +259,32 @@ fn validate_facade(arguments: &PyValue) -> Result<PyValue, PyException> {
     ]))
 }
 
-fn require<'a>(row: &'a PyValue, key: &str) -> Result<&'a PyValue, PyException> {
-    match row {
-        PyValue::Dict(map) => map
-            .get(key)
-            .ok_or_else(|| PyException::new("KeyError", PyStr::new(key).repr())),
-        _ => Err(PyException::new(
-            "TypeError",
-            "operation row is not an object",
-        )),
-    }
-}
-
-fn evaluate_row(row: &PyValue) -> PyValue {
-    let id = get(row, "id").cloned().unwrap_or(PyValue::None);
+fn evaluate_row(row: crate::campaign_record::CampaignField<'_>) -> PyValue {
+    use crate::campaign_record::CampaignField;
+    let id = row.get("id").map_or(PyValue::None, CampaignField::to_wire);
+    let require = |key| -> Result<CampaignField<'_>, PyException> {
+        if !row.is_object() {
+            return Err(PyException::new(
+                "TypeError",
+                "operation row is not an object",
+            ));
+        }
+        row.get(key)
+            .ok_or_else(|| PyException::new("KeyError", PyStr::new(key).repr()))
+    };
     let outcome = (|| -> Result<PyValue, PyException> {
-        let operation = require(row, "operation")?;
+        let operation = require("operation")?;
         match operation.display_text().to_utf8().as_deref() {
-            Some("rubric_candidate") => Ok(rubric_candidate(require(row, "raw")?)?.to_value()),
-            Some("build_verdict") => build_verdict(
-                require(row, "measured")?,
-                require(row, "roofline")?,
-                require(row, "opts")?,
-            ),
-            Some("validate_cli") => validate_facade(require(row, "arguments")?),
+            Some("rubric_candidate") => {
+                Ok(rubric_candidate(&require("raw")?.to_wire())?.to_value())
+            }
+            Some("build_verdict") => compute_verdict(
+                &require("measured")?.to_record(),
+                &require("roofline")?.to_record(),
+                &require("opts")?.to_record(),
+            )
+            .map(JsonRecord::into_wire),
+            Some("validate_cli") => validate_facade(&require("arguments")?.to_wire()),
             _ => Err(PyException::new(
                 "ValueError",
                 format!("unknown operation {}", operation.repr()),
@@ -319,8 +321,8 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
     let output = on_large_stack(|| {
         let mut out = String::new();
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let record = match crate::pyjson::loads(line) {
-                Ok(row) => evaluate_row(&row),
+            let record = match JsonRecord::parse(line) {
+                Ok(row) => evaluate_row(row.value()),
                 Err(error) => exception_record(
                     PyValue::None,
                     &PyException::new("JSONDecodeError", error.to_string()),

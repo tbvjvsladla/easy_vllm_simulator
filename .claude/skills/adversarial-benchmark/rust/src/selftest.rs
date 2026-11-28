@@ -320,8 +320,10 @@ pub fn run_self_test() -> SelfTestReport {
         limits_are(&out.declared_budget, 6, 3600, 3, Some(3))
             && out.budget_declared_by.equals("hitl:2026-09-04 깊이 승인")
             && out.budget_basis.equals("직전 로드 실측 12분 × 6셀")
-            && out.budget_repeats_source
-                == PyValue::str("declared(fixture campaign.yaml budgets.repeats)"),
+            && out
+                .budget_repeats_source
+                .value()
+                .text_is("declared(fixture campaign.yaml budgets.repeats)"),
     );
 
     let legacy = state_with(
@@ -334,7 +336,7 @@ pub fn run_self_test() -> SelfTestReport {
     rec.check(
         "S17 ★declared_budget.repeats 미선언(신설 전 상태) → 판정은 한다(읽기 경로) · 3 으로 메우지 않고 None · 출처 absent · 대조 안 함(None) · 정지 술어 불변",
         out.declared_budget.repeats.is_none()
-            && matches!(&out.budget_repeats_source, PyValue::Str(text) if text.to_utf8().is_some_and(|t| t.starts_with("absent(")))
+            && out.budget_repeats_source.value().text().is_some_and(|text| text.starts_with("absent("))
             && out.repeats_mismatch.is_none()
             && !out.stop(),
     );

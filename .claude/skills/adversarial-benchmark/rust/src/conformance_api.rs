@@ -21,15 +21,17 @@ use crate::conformance::{
     emit, read, Context, CERT_LITE_FIELDS, LITE_METRIC_KEYS, SCRIPTS_DIR_ENV,
 };
 use crate::conformance_checks;
-use crate::conformance_native::{native_lite_certificate_gates, native_value, path_argument};
+use crate::conformance_native::{
+    native_lite_certificate_gates, native_record_value, path_argument,
+};
 use crate::dataset_prep::Recorder;
 use crate::guidellm::Failure;
-use crate::pyjson::{decode_file_text, loads_objects};
+use crate::pyjson::decode_file_text;
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_api_cli::{
-    exception_record, load_failure, print_failed, print_text, row_arguments, strings, value_record,
-    Signature, Wire,
+    exception_record, operation_lines, print_failed, print_text, strings, value_record,
+    CallArguments, RequestRow, Signature,
 };
 
 const NATIVE_HELP: &str = "conformance_full_superset_lite_api Rust-only commands:\n  conformance_full_superset_lite_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  conformance_full_superset_lite_api constants        LITE_METRIC_KEYS and CERT_LITE_FIELDS as one JSON object\n  conformance_full_superset_lite_api native-help      this text\n";
@@ -128,9 +130,17 @@ pub fn evaluate_operation(
     arguments: &PyDict,
     context: Option<&Context>,
 ) -> Evaluation {
+    dispatch(operation, CallArguments::Compat(arguments), context)
+}
+
+fn dispatch(
+    operation: &str,
+    arguments: CallArguments<'_>,
+    context: Option<&Context>,
+) -> Evaluation {
     match operation {
         "read" => silent((|| {
-            let call = READ.bind(arguments)?;
+            let call = READ.bind_arguments(arguments)?;
             let name =
                 path_argument(call.get_ref("name")).map_err(|raised| raised.into_failure())?;
             let text = read(needs(context)?, &name).map_err(|raised| raised.into_failure())?;
@@ -139,7 +149,7 @@ pub fn evaluate_operation(
         "_emit" => {
             let mut console = Recorder::default();
             let result = (|| {
-                let call = EMIT.bind(arguments)?;
+                let call = EMIT.bind_arguments(arguments)?;
                 emit(call.get_ref("results"), &mut console)
                     .map(PyValue::Bool)
                     .map_err(|raised| raised.into_failure())
@@ -150,17 +160,17 @@ pub fn evaluate_operation(
             }
         }
         "native_value" => silent((|| {
-            let call = NATIVE_VALUE.bind(arguments)?;
-            native_value(
+            let call = NATIVE_VALUE.bind_arguments(arguments)?;
+            native_record_value(
                 needs(context)?,
-                call.get_ref("operation"),
-                call.get_ref("arguments"),
+                call.record("operation").value(),
+                call.record("arguments").value(),
             )
             .map(PyValue::Str)
             .map_err(|raised| raised.into_failure())
         })()),
         "native_lite_certificate_gates" => silent((|| {
-            NATIVE_LITE_CERTIFICATE_GATES.bind(arguments)?;
+            NATIVE_LITE_CERTIFICATE_GATES.bind_arguments(arguments)?;
             native_lite_certificate_gates(needs(context)?)
                 .map(PyValue::Bool)
                 .map_err(|raised| raised.into_failure())
@@ -168,7 +178,7 @@ pub fn evaluate_operation(
         "main" => {
             let mut console = Recorder::default();
             let result = (|| {
-                MAIN.bind(arguments)?;
+                MAIN.bind_arguments(arguments)?;
                 conformance_checks::main(needs(context)?, &mut console)
                     .map(PyValue::int)
                     .map_err(|raised| raised.into_failure())
@@ -220,14 +230,6 @@ pub fn compact_json(value: &PyValue, out: &mut String) -> Result<(), String> {
     Ok(())
 }
 
-fn row_operation(row: &PyDict) -> Result<String, Failure> {
-    match row.get("operation") {
-        Some(PyValue::Str(name)) => Ok(name.to_utf8().unwrap_or_default()),
-        Some(other) => Ok(other.repr()),
-        None => Err(Failure::new("KeyError", "'operation'")),
-    }
-}
-
 fn is_printing(operation: &str) -> bool {
     matches!(operation, "_emit" | "main")
 }
@@ -242,26 +244,17 @@ fn with_stdout(record: PyValue, stdout: Option<PyStr>) -> PyValue {
     }
 }
 
-fn evaluate_row(row: &PyValue, context: Option<&Context>) -> PyValue {
-    let PyValue::Dict(map) = row else {
-        return exception_record(
-            PyValue::None,
-            &Failure::new("TypeError", "operation row is not an object"),
-            Wire::Values,
-        );
-    };
-    let id = map.get("id").cloned().unwrap_or(PyValue::None);
-    let wire = match map.get("result_json") {
-        Some(PyValue::Bool(true)) => Wire::JsonText,
-        _ => Wire::Values,
-    };
-    let prepared = row_operation(map)
-        .and_then(|operation| row_arguments(map, true).map(|arguments| (operation, arguments)));
+fn evaluate_row(row: RequestRow<'_>, context: Option<&Context>) -> PyValue {
+    let id = row.id();
+    let wire = row.output();
+    let prepared = row
+        .operation()
+        .and_then(|operation| row.arguments().map(|arguments| (operation, arguments)));
     let (operation, arguments) = match prepared {
         Ok(parts) => parts,
         Err(failure) => return exception_record(id, &failure, wire),
     };
-    let evaluation = evaluate_operation(&operation, &arguments, context);
+    let evaluation = dispatch(&operation, CallArguments::Wire(&arguments), context);
     let stdout = if is_printing(&operation) {
         evaluation.stdout
     } else {
@@ -300,39 +293,7 @@ fn run_jsonl(io: &mut Streams<'_>, context: Option<&Context>) -> i32 {
             return 2;
         }
     };
-    let output = on_large_stack(|| {
-        let mut out = String::new();
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let record = match loads_objects(line) {
-                Ok(row) => evaluate_row(&row, context),
-                Err(error) => exception_record(PyValue::None, &load_failure(&error), Wire::Values),
-            };
-            match record.dumps_ascii() {
-                Ok(json) => out.push_str(&json),
-                Err(error) => {
-                    let id = match &record {
-                        PyValue::Dict(map) => map.get("id").cloned().unwrap_or(PyValue::None),
-                        _ => PyValue::None,
-                    };
-                    let text = error.to_string();
-                    let message = text
-                        .strip_prefix(&format!("{}: ", error.python_type()))
-                        .unwrap_or(&text);
-                    out.push_str(
-                        &exception_record(
-                            id,
-                            &Failure::new(error.python_type(), message),
-                            Wire::Values,
-                        )
-                        .dumps_ascii()
-                        .unwrap_or_default(),
-                    );
-                }
-            }
-            out.push('\n');
-        }
-        out
-    });
+    let output = on_large_stack(|| operation_lines(&text, true, |row| evaluate_row(row, context)));
     match io.print_lines(&PyStr::new(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),

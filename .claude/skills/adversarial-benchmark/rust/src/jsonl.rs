@@ -4,10 +4,10 @@
 //! because the original accepts any Python object there and rejects non-strings with its own message. Every
 //! input line yields exactly one output line, so a missing result can never be mistaken for a pass.
 
-use crate::evaluate::evaluate;
-use crate::pyjson::loads;
-use crate::pyvalue::{DumpError, PyDict, PyValue};
-use crate::utc::parse_utc;
+use crate::campaign_record::{CampaignField, CampaignRecord};
+use crate::evaluate::evaluate_record;
+use crate::pyvalue::DumpError;
+use crate::utc::parse_utc_field;
 
 /// Output lines for all records in `text`, each terminated by a newline.
 pub fn evaluate_lines(text: &str) -> String {
@@ -23,64 +23,68 @@ pub fn evaluate_lines(text: &str) -> String {
     output
 }
 
-fn evaluate_line(line: &str) -> PyValue {
-    let record = match loads(line) {
-        Ok(PyValue::Dict(record)) => record,
+fn evaluate_line(line: &str) -> CampaignRecord {
+    let record = match CampaignRecord::parse(line) {
+        Ok(record) if record.value().is_object() => record,
         Ok(other) => {
             return invalid_input(
-                PyValue::None,
-                format!("record must be a JSON object, got {}", other.type_name()),
+                CampaignRecord::NULL,
+                format!(
+                    "record must be a JSON object, got {}",
+                    other.value().type_name()
+                ),
             )
         }
-        Err(error) => return invalid_input(PyValue::None, error.to_string()),
+        Err(error) => return invalid_input(CampaignRecord::NULL, error.to_string()),
     };
-    let id = record.get("id").cloned().unwrap_or(PyValue::None);
-    let (Some(state), Some(now_utc)) = (record.get("state"), record.get("now_utc")) else {
-        return invalid_input(
-            id,
-            "record needs both \"state\" and \"now_utc\"".to_string(),
-        );
+    let fields = record.value();
+    let id = fields
+        .get("id")
+        .map_or(CampaignRecord::NULL, CampaignField::to_record);
+    let (Some(state), Some(now_utc)) = (fields.get("state"), fields.get("now_utc")) else {
+        return invalid_input(id, "record needs both \"state\" and \"now_utc\"".to_owned());
     };
 
-    // The original evaluates the timestamp argument first, so its errors win over state errors.
-    let verdict = parse_utc(now_utc, "--now-utc").and_then(|now| evaluate(state, &now));
-    let mut result = PyDict::new();
-    result.set("id", id);
+    // The timestamp argument is evaluated first, so its errors win over state errors.
+    let verdict =
+        parse_utc_field(now_utc, "--now-utc").and_then(|now| evaluate_record(state, &now));
+    let mut result = CampaignRecord::object();
+    result.set_record("id", id);
     match verdict {
         Ok(evaluation) => {
-            result.set("kind", PyValue::str("value"));
-            result.set("value", evaluation.to_value());
-            result.set("exit_code", PyValue::int(evaluation.exit_code()));
+            result.set("kind", "value".into());
+            result.set_record("value", evaluation.to_record());
+            result.set("exit_code", evaluation.exit_code().into());
         }
         Err(error) => {
-            result.set("kind", PyValue::str("exception"));
-            result.set("type", PyValue::str(error.python_type()));
-            result.set("message", PyValue::str(&error.message()));
+            result.set("kind", "exception".into());
+            result.set("type", error.python_type().into());
+            result.set("message", error.message().into());
         }
     }
-    PyValue::Dict(result)
+    result
 }
 
-fn invalid_input(id: PyValue, message: String) -> PyValue {
-    let mut result = PyDict::new();
-    result.set("id", id);
-    result.set("kind", PyValue::str("invalid_input"));
-    result.set("message", PyValue::str(&message));
-    PyValue::Dict(result)
+fn invalid_input(id: CampaignRecord, message: String) -> CampaignRecord {
+    let mut result = CampaignRecord::object();
+    result.set_record("id", id);
+    result.set("kind", "invalid_input".into());
+    result.set("message", message.into());
+    result
 }
 
-/// A verdict Python could compute but not print (for example an integer beyond 4300 digits) still gets its line.
-fn unprintable(answer: &PyValue, error: &DumpError) -> String {
-    let id = match answer {
-        PyValue::Dict(map) => map.get("id").cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    };
-    let mut result = PyDict::new();
-    result.set("id", id);
-    result.set("kind", PyValue::str("exception"));
-    result.set("type", PyValue::str(error.python_type()));
-    result.set("message", PyValue::str(&error.to_string()));
-    PyValue::Dict(result)
+/// A verdict that cannot be encoded (for example an integer beyond 4300 digits) still gets its line.
+fn unprintable(answer: &CampaignRecord, error: &DumpError) -> String {
+    let id = answer
+        .value()
+        .get("id")
+        .map_or(CampaignRecord::NULL, CampaignField::to_record);
+    let mut result = CampaignRecord::object();
+    result.set_record("id", id);
+    result.set("kind", "exception".into());
+    result.set("type", error.python_type().into());
+    result.set("message", error.to_string().into());
+    result
         .dumps_ascii()
-        .unwrap_or_else(|_| "{\"kind\": \"invalid_input\"}".to_string())
+        .unwrap_or_else(|_| "{\"kind\": \"invalid_input\"}".to_owned())
 }

@@ -16,18 +16,18 @@
 
 use crate::bench_tool_cli::main_with;
 use crate::bench_tool_pin::{
-    classify, default_pin_path, inspect, load_pin, DEFAULT_TOOL, DIGEST_SOURCE, PIN_PATH_ENV,
-    RC_ABSENT, RC_ARGS, RC_OK,
+    classify_fields, default_pin_path, inspect, load_pin, DEFAULT_TOOL, DIGEST_SOURCE,
+    PIN_PATH_ENV, RC_ABSENT, RC_ARGS, RC_OK,
 };
 use crate::bench_tool_selftest::self_test;
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::dataset_prep::Recorder;
 use crate::guidellm::Failure;
-use crate::pyjson::{decode_file_text, loads_objects};
+use crate::pyjson::decode_file_text;
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_api_cli::{
-    exception_record, load_failure, print_failed, row_arguments, Signature, Wire,
+    exception_record, operation_lines, print_failed, CallArguments, RequestRow, Signature,
 };
 
 const NATIVE_HELP: &str = "resolve_bench_tool_api Rust-only commands:\n  resolve_bench_tool_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  resolve_bench_tool_api constants        the module constants as one JSON object\n  resolve_bench_tool_api native-help      this text\n";
@@ -130,9 +130,17 @@ pub fn evaluate_operation(
     arguments: &PyDict,
     streams: &mut Recorder,
 ) -> Result<PyValue, Failure> {
+    dispatch(operation, CallArguments::Compat(arguments), streams)
+}
+
+fn dispatch(
+    operation: &str,
+    arguments: CallArguments<'_>,
+    streams: &mut Recorder,
+) -> Result<PyValue, Failure> {
     match operation {
         "load_pin" => {
-            let call = LOAD_PIN.bind(arguments)?;
+            let call = LOAD_PIN.bind_arguments(arguments)?;
             let row = load_pin(
                 call.get_ref("path"),
                 call.get_ref("tool"),
@@ -141,38 +149,34 @@ pub fn evaluate_operation(
             Ok(PyValue::Dict(row))
         }
         "classify" => {
-            let call = CLASSIFY.bind(arguments)?;
-            Ok(classify(call.get_ref("entry"), call.get_ref("repo_digests"))?.to_value())
+            let call = CLASSIFY.bind_arguments(arguments)?;
+            Ok(classify_fields(
+                call.record("entry").value(),
+                call.record("repo_digests").value(),
+            )?
+            .to_value())
         }
         "_inspect" => {
-            let call = INSPECT.bind(arguments)?;
+            let call = INSPECT.bind_arguments(arguments)?;
             Ok(inspect(call.get_ref("image_ref"))?.map_or(PyValue::None, PyValue::List))
         }
         "main" => {
-            let call = MAIN.bind(arguments)?;
+            let call = MAIN.bind_arguments(arguments)?;
             let args = argv_of(call.get_ref("argv"))?;
             Ok(PyValue::int(main_with(&args, streams)?))
         }
         "_self_test" => {
-            SELF_TEST.bind(arguments)?;
+            SELF_TEST.bind_arguments(arguments)?;
             Ok(PyValue::int(self_test(streams)?))
         }
         "constants" => {
-            CONSTANTS.bind(arguments)?;
+            CONSTANTS.bind_arguments(arguments)?;
             Ok(constants())
         }
         other => Err(Failure::new(
             "ValueError",
             &format!("unknown operation {}", PyStr::new(other).repr()),
         )),
-    }
-}
-
-fn row_operation(row: &PyDict) -> Result<String, Failure> {
-    match row.get("operation") {
-        Some(PyValue::Str(name)) => Ok(name.to_utf8().unwrap_or_default()),
-        Some(other) => Ok(other.repr()),
-        None => Err(Failure::new("KeyError", "'operation'")),
     }
 }
 
@@ -190,23 +194,14 @@ fn with_streams(record: PyValue, streams: &Recorder) -> PyValue {
     PyValue::Dict(map)
 }
 
-fn evaluate_row(row: &PyValue) -> PyValue {
-    let PyValue::Dict(map) = row else {
-        return exception_record(
-            PyValue::None,
-            &Failure::new("TypeError", "operation row is not an object"),
-            Wire::Values,
-        );
-    };
-    let id = map.get("id").cloned().unwrap_or(PyValue::None);
-    let wire = match map.get("result_json") {
-        Some(PyValue::Bool(true)) => Wire::JsonText,
-        _ => Wire::Values,
-    };
+fn evaluate_row(row: RequestRow<'_>) -> PyValue {
+    let id = row.id();
+    let wire = row.output();
     let mut streams = Recorder::default();
     let outcome = (|| {
-        let operation = row_operation(map)?;
-        evaluate_operation(&operation, &row_arguments(map, true)?, &mut streams)
+        let operation = row.operation()?;
+        let arguments = row.arguments()?;
+        dispatch(&operation, CallArguments::Wire(&arguments), &mut streams)
     })();
     let record = match outcome {
         Ok(value) => crate::repeat_api_cli::value_record(id, value, wire),
@@ -237,39 +232,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
             return 2;
         }
     };
-    let output = on_large_stack(|| {
-        let mut out = String::new();
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let record = match loads_objects(line) {
-                Ok(row) => evaluate_row(&row),
-                Err(error) => exception_record(PyValue::None, &load_failure(&error), Wire::Values),
-            };
-            match record.dumps_ascii() {
-                Ok(json) => out.push_str(&json),
-                Err(error) => {
-                    let id = match &record {
-                        PyValue::Dict(map) => map.get("id").cloned().unwrap_or(PyValue::None),
-                        _ => PyValue::None,
-                    };
-                    let text = error.to_string();
-                    let message = text
-                        .strip_prefix(&format!("{}: ", error.python_type()))
-                        .unwrap_or(&text);
-                    out.push_str(
-                        &exception_record(
-                            id,
-                            &Failure::new(error.python_type(), message),
-                            Wire::Values,
-                        )
-                        .dumps_ascii()
-                        .unwrap_or_default(),
-                    );
-                }
-            }
-            out.push('\n');
-        }
-        out
-    });
+    let output = on_large_stack(|| operation_lines(&text, true, evaluate_row));
     match io.print_lines(&PyStr::new(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),

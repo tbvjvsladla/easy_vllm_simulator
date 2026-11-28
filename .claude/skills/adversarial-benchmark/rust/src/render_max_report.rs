@@ -5,11 +5,10 @@
 //! the environment it holds for. It is deterministic, shows the ceiling without judging it (inform-only) and
 //! carries the same carry-forward warning as the other reports: a different driver or hardware invalidates it.
 
-use crate::guidellm::Failure;
-use crate::pydyn::{as_get_target, iterate_borrowed};
+use crate::campaign_record::CampaignField;
 use crate::pystr::{lit, PyStr};
 use crate::pyvalue::PyValue;
-use crate::report_support::{display_json, na, na_json, py, Res};
+use crate::report_support::{na, na_json, py, Res};
 use agent_runtime_support::serde_json::Value;
 
 const SNAPSHOT_KEYS: [&str; 9] = [
@@ -24,86 +23,6 @@ const SNAPSHOT_KEYS: [&str; 9] = [
     "image_tag",
 ];
 
-// Both input paths use one report layout and the same order of field accesses.
-trait ReportValue: Sized {
-    fn field(&self, key: &str) -> Res<Option<&Self>>;
-    fn visit_items(&self, visit: impl FnMut(&Self) -> Res<()>) -> Res<()>;
-    fn truthy(&self) -> bool;
-    fn display(&self) -> PyStr;
-    fn na(&self) -> PyStr;
-}
-
-impl ReportValue for Value {
-    fn field(&self, key: &str) -> Res<Option<&Self>> {
-        match self.as_object() {
-            Some(fields) => Ok(fields.get(key)),
-            None => Err(Failure::new(
-                "AttributeError",
-                &format!(
-                    "'{}' object has no attribute 'get'",
-                    policy_publisher::json::type_name(self)
-                ),
-            )),
-        }
-    }
-
-    fn visit_items(&self, mut visit: impl FnMut(&Self) -> Res<()>) -> Res<()> {
-        match self {
-            Value::Array(items) => items.iter().try_for_each(visit),
-            Value::Object(fields) => fields
-                .keys()
-                .try_for_each(|key| visit(&Value::String(key.clone()))),
-            Value::String(text) => text
-                .chars()
-                .try_for_each(|ch| visit(&Value::String(ch.to_string()))),
-            other => Err(Failure::new(
-                "TypeError",
-                &format!(
-                    "'{}' object is not iterable",
-                    policy_publisher::json::type_name(other)
-                ),
-            )),
-        }
-    }
-
-    fn truthy(&self) -> bool {
-        policy_gate::completion_gate::truthy(Some(self))
-    }
-
-    fn display(&self) -> PyStr {
-        display_json(self)
-    }
-
-    fn na(&self) -> PyStr {
-        na_json(self)
-    }
-}
-
-impl ReportValue for PyValue {
-    fn field(&self, key: &str) -> Res<Option<&Self>> {
-        Ok(as_get_target(self)?.get(key))
-    }
-
-    fn visit_items(&self, visit: impl FnMut(&Self) -> Res<()>) -> Res<()> {
-        iterate_borrowed(self)?
-            .as_slice()
-            .iter()
-            .try_for_each(visit)
-    }
-
-    fn truthy(&self) -> bool {
-        self.is_truthy()
-    }
-
-    fn display(&self) -> PyStr {
-        self.display_text()
-    }
-
-    fn na(&self) -> PyStr {
-        na(self)
-    }
-}
-
 fn line(head: &str, parts: &[&PyStr], tail: &str) -> PyStr {
     let mut text = py(head);
     for part in parts {
@@ -116,7 +35,7 @@ fn line(head: &str, parts: &[&PyStr], tail: &str) -> PyStr {
 /// Renders the Max envelope as Markdown with a trailing newline. A missing `meta` uses defaults;
 /// an explicit null or another non-object fails at the first metadata lookup.
 pub fn build_md(index: &Value) -> Res<String> {
-    render(index).map(|text| {
+    render(CampaignField::Native(index)).map(|text| {
         text.to_utf8()
             .expect("native JSON contains only Unicode scalar values")
     })
@@ -127,7 +46,7 @@ pub fn build_md(index: &Value) -> Res<String> {
 pub(crate) fn build_md_compat(index: &PyValue) -> Res<PyStr> {
     match Value::try_from(index) {
         Ok(index) => build_md(&index).map(|text| py(&text)),
-        Err(_) => render(index),
+        Err(_) => render(CampaignField::Wire(index)),
     }
 }
 
@@ -138,19 +57,23 @@ pub(crate) fn na_compat(value: &PyValue) -> PyStr {
     }
 }
 
-fn render<V: ReportValue>(index: &V) -> Res<PyStr> {
-    let meta = index.field("meta")?;
+pub(crate) fn render(index: CampaignField<'_>) -> Res<PyStr> {
+    let meta = index.checked_get("meta")?;
     let meta_field = |key| {
-        meta.map(|meta| meta.field(key))
+        meta.map(|meta| meta.checked_get(key))
             .transpose()
             .map(Option::flatten)
     };
-    let display_or = |value: Option<&V>, missing| value.map_or_else(|| py(missing), V::display);
-    let na_or = |value: Option<&V>| value.map_or_else(|| lit!("N/A"), V::na);
+    let display_or = |value: Option<CampaignField<'_>>, missing| {
+        value.map_or_else(|| py(missing), CampaignField::display_text)
+    };
+    let na_or = |value: Option<CampaignField<'_>>| {
+        value.map_or_else(|| lit!("N/A"), crate::report_support::na_field)
+    };
     let model = display_or(meta_field("model")?, "NA");
     let gpu = display_or(meta_field("gpu_model")?, "NA");
     let vllm = display_or(meta_field("vllm_version")?, "NA");
-    let ceiling = index.field("safe_ceiling_max_model_len")?;
+    let ceiling = index.checked_get("safe_ceiling_max_model_len")?;
     let mut document = PyStr::default();
     let mut add = |value: PyStr| {
         document.push_py(&value);
@@ -165,7 +88,7 @@ fn render<V: ReportValue>(index: &V) -> Res<PyStr> {
     add(text(""));
     add(line(
         "> ⚠ **CARRY-FORWARD 재검증**: 이 envelope 은 아래 환경 한정 특성화다(그때-그 HW·드라이버·이미지). 다른 세션·하드웨어·**드라이버 버전**에서 이 안전상한을 그대로 신뢰하지 말 것 — 재측정. **inform-only**(안전상한 특성화 표시 · 판정 게이트 아님). 별도 오퍼레이션(벤치마커 인프라 공유). 생성일 ",
-        &[&display_or(index.field("generated_utc")?, "N/A")],
+        &[&display_or(index.checked_get("generated_utc")?, "N/A")],
         ".",
     ));
     add(text(""));
@@ -177,7 +100,7 @@ fn render<V: ReportValue>(index: &V) -> Res<PyStr> {
         "| **안전상한 max-model-len** | **",
         &[
             &na_or(ceiling),
-            &py(if ceiling.is_some_and(V::truthy) {
+            &py(if ceiling.is_some_and(CampaignField::truthy) {
                 " tokens"
             } else {
                 ""
@@ -187,12 +110,12 @@ fn render<V: ReportValue>(index: &V) -> Res<PyStr> {
     ));
     add(line(
         "| 스텝업 축 | ",
-        &[&na_or(index.field("axis")?)],
+        &[&na_or(index.checked_get("axis")?)],
         " (안전측 오름차순) |",
     ));
     add(line(
         "| 원 config max-model-len | ",
-        &[&na_or(index.field("original_max_model_len")?)],
+        &[&na_or(index.checked_get("original_max_model_len")?)],
         " |",
     ));
     add(text(""));
@@ -202,13 +125,13 @@ fn render<V: ReportValue>(index: &V) -> Res<PyStr> {
     add(text(""));
     add(text("| max-model-len | serve+smoke | 판정 |"));
     add(text("|---|---|---|"));
-    if let Some(levels) = index.field("safe_levels")? {
+    if let Some(levels) = index.checked_get("safe_levels")? {
         levels.visit_items(|level| {
-            let exit = level.field("serve_smoke_exit")?;
+            let exit = level.checked_get("serve_smoke_exit")?;
             add(line(
                 "| ",
                 &[
-                    &na_or(level.field("max_model_len")?),
+                    &na_or(level.checked_get("max_model_len")?),
                     &lit!(" | exit "),
                     &na_or(exit),
                 ],
@@ -218,10 +141,13 @@ fn render<V: ReportValue>(index: &V) -> Res<PyStr> {
         })?;
     }
     add(text(""));
-    if let Some(truncated) = index.field("truncated")?.filter(|value| value.truthy()) {
+    if let Some(truncated) = index
+        .checked_get("truncated")?
+        .filter(|value| value.truthy())
+    {
         add(text("**⚠ 안전상한 위 / 미시도 (silent truncation 금지):**"));
         truncated.visit_items(|item| {
-            add(line("- ", &[&item.display()], ""));
+            add(line("- ", &[&item.display_text()], ""));
             Ok(())
         })?;
         add(text(""));

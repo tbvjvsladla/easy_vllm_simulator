@@ -29,7 +29,7 @@ use crate::pystr::lit;
 use crate::pystr::PyStr;
 use crate::pyvalue::{DumpError, PyDict, PyValue};
 use crate::repeat_axis::{repetition_established, summarize_compat, SummarizeRequest};
-use crate::utc::{parse_instant, InstantFailure, UtcInstant};
+use crate::utc::{parse_instant_text, InstantFailure, UtcInstant};
 
 pub const OUTCOME_SERVE_FAILED: &str = "serve_failed";
 pub const OUTCOME_MEASUREMENT_VOID: &str = "measurement_void";
@@ -138,7 +138,14 @@ pub fn path_segment(value: &PyValue) -> bool {
 /// judged; the `OverflowError` of `astimezone` is a different failure and is not caught by callers that catch the
 /// first.
 pub fn parse_utc(value: &PyValue, field: &str) -> Result<UtcInstant, Failure> {
-    parse_instant(value).map_err(|why| match why {
+    parse_event_utc(CampaignField::Wire(value), field)
+}
+
+pub(crate) fn parse_event_utc(
+    value: CampaignField<'_>,
+    field: &str,
+) -> Result<UtcInstant, Failure> {
+    parse_instant_text(value.text_points().as_ref()).map_err(|why| match why {
         InstantFailure::NotText => failure(
             "ClassifyError",
             Text::new()
@@ -240,10 +247,10 @@ impl EventKind {
 struct WindowEvent {
     timestamp: PyStr,
     kind: EventKind,
-    source: PyValue,
-    mode: PyValue,
-    targets: PyValue,
-    node: Option<PyValue>,
+    source: CampaignRecord,
+    mode: CampaignRecord,
+    targets: CampaignRecord,
+    node: Option<CampaignRecord>,
 }
 
 impl WindowEvent {
@@ -251,12 +258,12 @@ impl WindowEvent {
         let mut row = PyDict::from_distinct_entries([
             (lit!("ts"), PyValue::Str(self.timestamp)),
             (lit!("kind"), PyValue::str(self.kind.name())),
-            (lit!("source"), self.source),
-            (lit!("mode"), self.mode),
-            (lit!("targets"), self.targets),
+            (lit!("source"), self.source.into_wire()),
+            (lit!("mode"), self.mode.into_wire()),
+            (lit!("targets"), self.targets.into_wire()),
         ]);
         if let Some(node) = self.node {
-            row.set("node", node);
+            row.set("node", node.into_wire());
         }
         PyValue::Dict(row)
     }
@@ -269,17 +276,6 @@ fn order_events(events: &mut [WindowEvent]) {
             .code_points()
             .cmp(right.timestamp.code_points())
     });
-}
-
-/// `str.strip()` of a value that must be a string.
-fn strip_text(value: &PyValue) -> Result<PyStr, Failure> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(text.strip()),
-        other => Err(Failure::new(
-            "AttributeError",
-            &format!("'{}' object has no attribute 'strip'", other.type_name()),
-        )),
-    }
 }
 
 /// `json.loads(text)` as the original's callers see it: `ValueError`s (undecodable text, an oversized integer) are
@@ -302,17 +298,6 @@ fn readable_event(
     }
 }
 
-/// `json.loads(value)` for a value that must be text.
-fn loads_value(value: &PyValue) -> Result<Option<CampaignRecord>, Failure> {
-    match value.peel() {
-        PyValue::Str(text) => readable_event(loads_text(text).map(CampaignRecord::Wire)),
-        other => Err(type_error(&format!(
-            "the JSON object must be str, bytes or bytearray, not {}",
-            other.type_name()
-        ))),
-    }
-}
-
 /// `kill_events_in_window(event_lines, started, ended, tolerance_s)`: the **carried-out** kill events (and trips)
 /// inside `[started - tolerance, ended + tolerance]`. A dry-run is observation only and never counts. Damaged lines are
 /// skipped, not read as "no events".
@@ -322,25 +307,25 @@ pub fn kill_events_in_window(
     ended: Moment,
     tolerance_s: &PyValue,
 ) -> Result<PyValue, Failure> {
-    events_in_window(event_lines, started, ended, tolerance_s).map(window_events_value)
+    kill_window_events(
+        CampaignField::Wire(event_lines),
+        started,
+        ended,
+        tolerance_s,
+    )
 }
 
-fn window_events_value(events: Vec<WindowEvent>) -> PyValue {
-    PyValue::List(events.into_iter().map(WindowEvent::into_wire).collect())
-}
-
-pub(crate) fn kill_events_in_window_text(
-    event_lines: Vec<&str>,
+pub(crate) fn kill_window_events(
+    lines: CampaignField<'_>,
     started: Moment,
     ended: Moment,
     tolerance_s: &PyValue,
 ) -> Result<PyValue, Failure> {
-    let (lo, hi) = window_bounds(started, ended, tolerance_s)?;
-    let events = event_lines.into_iter().filter_map(|line| {
-        let line = line.trim_matches(|ch: char| crate::pystr::is_python_space(u32::from(ch)));
-        readable_event(CampaignRecord::parse(line)).transpose()
-    });
-    collect_window_events(events, lo, hi).map(window_events_value)
+    events_in_window_fields(lines, started, ended, tolerance_s).map(window_events_value)
+}
+
+fn window_events_value(events: Vec<WindowEvent>) -> PyValue {
+    PyValue::List(events.into_iter().map(WindowEvent::into_wire).collect())
 }
 
 fn window_bounds(
@@ -360,91 +345,91 @@ fn events_in_window(
     ended: Moment,
     tolerance_s: &PyValue,
 ) -> Result<Vec<WindowEvent>, Failure> {
-    let (lo, hi) = window_bounds(started, ended, tolerance_s)?;
-    let events = iterate(event_lines)?.into_iter().filter_map(|line| {
-        strip_text(&line)
-            .and_then(|line| readable_event(loads_text(&line).map(CampaignRecord::Wire)))
-            .transpose()
-    });
-    collect_window_events(events, lo, hi)
+    events_in_window_fields(
+        CampaignField::Wire(event_lines),
+        started,
+        ended,
+        tolerance_s,
+    )
 }
 
-fn collect_window_events(
-    events: impl Iterator<Item = Result<CampaignRecord, Failure>>,
-    lo: UtcInstant,
-    hi: UtcInstant,
+fn events_in_window_fields(
+    lines: CampaignField<'_>,
+    started: Moment,
+    ended: Moment,
+    tolerance_s: &PyValue,
 ) -> Result<Vec<WindowEvent>, Failure> {
+    let (lo, hi) = window_bounds(started, ended, tolerance_s)?;
     let mut hits = Vec::new();
-    for event in events {
-        let event = event?;
+    lines.visit_items(|line| {
+        let text = line.text_points().ok_or_else(|| {
+            Failure::new(
+                "AttributeError",
+                &format!("'{}' object has no attribute 'strip'", line.type_name()),
+            )
+        })?;
+        let Some(event) = readable_event(CampaignRecord::parse_text(&text.strip()))? else {
+            return Ok(());
+        };
         let event = event.value();
         let Some(kind) = event.get("kind").and_then(EventKind::from_field) else {
-            continue;
+            return Ok(());
         };
         if event
             .get("mode")
             .is_some_and(|mode| mode.text_is("dry-run"))
         {
-            continue;
+            return Ok(());
         }
-        let field = |name| {
-            event
-                .get(name)
-                .map_or(PyValue::None, CampaignField::to_wire)
-        };
+        let field = |name| event.get(name).unwrap_or(CampaignField::NULL);
         let timestamp = field("ts");
-        let Some(ts) = event_instant(&timestamp)? else {
-            continue;
+        let Some(instant) = event_instant(timestamp)? else {
+            return Ok(());
         };
-        if lo <= ts && ts <= hi {
-            let PyValue::Str(timestamp) = timestamp.peel() else {
-                unreachable!("parse_utc accepted a timestamp")
-            };
+        if lo <= instant && instant <= hi {
             hits.push(WindowEvent {
-                timestamp: timestamp.clone(),
+                timestamp: timestamp
+                    .text_points()
+                    .expect("an accepted timestamp is text"),
                 kind,
-                source: field("source"),
-                mode: field("mode"),
-                targets: field("targets"),
+                source: field("source").to_record(),
+                mode: field("mode").to_record(),
+                targets: field("targets").to_record(),
                 node: None,
             });
         }
-    }
+        Ok(())
+    })?;
     order_events(&mut hits);
     Ok(hits)
 }
 
 /// `_newest_event_ts(lines)`: the latest event time among the readable lines, or `None`.
 pub fn newest_event_ts(lines: &PyValue) -> Result<Option<UtcInstant>, Failure> {
-    latest_event(
-        iterate(lines)?
-            .into_iter()
-            .filter_map(|line| loads_value(&line).transpose()),
-    )
+    newest_event_field(CampaignField::Wire(lines))
 }
 
-pub(crate) fn newest_event_ts_text(lines: Vec<&str>) -> Result<Option<UtcInstant>, Failure> {
-    latest_event(
-        lines
-            .into_iter()
-            .filter_map(|line| readable_event(CampaignRecord::parse(line)).transpose()),
-    )
-}
-
-fn latest_event(
-    events: impl Iterator<Item = Result<CampaignRecord, Failure>>,
-) -> Result<Option<UtcInstant>, Failure> {
+pub(crate) fn newest_event_field(lines: CampaignField<'_>) -> Result<Option<UtcInstant>, Failure> {
     let mut newest = None;
-    for event in events {
-        if let Some(timestamp) = event?.value().get("ts") {
-            newest = newest.max(event_instant(&timestamp.to_wire())?);
+    lines.visit_items(|line| {
+        let text = line.text_points().ok_or_else(|| {
+            type_error(&format!(
+                "the JSON object must be str, bytes or bytearray, not {}",
+                line.type_name()
+            ))
+        })?;
+        if let Some(event) = readable_event(CampaignRecord::parse_text(&text))? {
+            if let Some(timestamp) = event.value().get("ts") {
+                newest = newest.max(event_instant(timestamp)?);
+            }
         }
-    }
+        Ok(())
+    })?;
     Ok(newest)
 }
 
-fn event_instant(timestamp: &PyValue) -> Result<Option<UtcInstant>, Failure> {
-    match parse_utc(timestamp, "event.ts") {
+fn event_instant(timestamp: CampaignField<'_>) -> Result<Option<UtcInstant>, Failure> {
+    match parse_event_utc(timestamp, "event.ts") {
         Ok(ts) => Ok(Some(ts)),
         Err(error) if is_classify_error(&error) => Ok(None),
         Err(error) => Err(error),
@@ -576,7 +561,7 @@ fn correlate_node_events(
             let any_executed = node_hits.iter().any(|event| event.kind.executed());
             let node = or_none(scan.get("node"));
             for event in &mut node_hits {
-                event.node = Some(node.clone());
+                event.node = Some(CampaignField::Wire(&node).to_record());
             }
             hits.extend(node_hits);
             if any_executed {
@@ -745,26 +730,36 @@ pub fn read_bench_mode_record(
     index_doc: &PyValue,
     record_path: &PyValue,
 ) -> Result<PyValue, Failure> {
-    read_bench_mode_record_for(sweep_index_path, record_path, || match dict_of(index_doc) {
-        Some(index) => or_none(index.get("generated_utc")),
-        None => PyValue::None,
-    })
+    let found = read_bench_mode_record_for(
+        sweep_index_path,
+        record_path,
+        CampaignField::Wire(index_doc),
+    )?;
+    Ok(PyValue::Tuple(vec![
+        found
+            .record
+            .map_or(PyValue::None, CampaignRecord::into_wire),
+        text_value(found.status),
+    ]))
+}
+
+pub(crate) struct BenchModeRead {
+    pub(crate) record: Option<CampaignRecord>,
+    pub(crate) status: PyStr,
 }
 
 pub(crate) fn read_bench_mode_record_for(
     sweep_index_path: &PyValue,
     record_path: &PyValue,
-    index_utc: impl FnOnce() -> PyValue,
-) -> Result<PyValue, Failure> {
+    index: CampaignField<'_>,
+) -> Result<BenchModeRead, Failure> {
     let path = if record_path.is_truthy() {
         ospath::fspath(record_path)?
     } else {
         bench_mode_record_path(sweep_index_path)?
     };
     let name = ospath::basename(&path);
-    let pair = |record: Option<PyValue>, status: PyStr| {
-        PyValue::Tuple(vec![record.unwrap_or(PyValue::None), text_value(status)])
-    };
+    let pair = |record, status| BenchModeRead { record, status };
     if !ospath::isfile(&path) {
         return Ok(pair(
             None,
@@ -789,7 +784,7 @@ pub(crate) fn read_bench_mode_record_for(
         }
     };
     let record = match decode_file_text(&bytes) {
-        Ok(text) => match loads_text(&text) {
+        Ok(text) => match CampaignRecord::parse_text(&text) {
             Ok(record) => record,
             Err(error @ LoadError::TooDeep { .. }) => {
                 let rendered = error.to_string();
@@ -814,7 +809,7 @@ pub(crate) fn read_bench_mode_record_for(
             ))
         }
     };
-    let Some(map) = dict_of(&record) else {
+    if !record.value().is_object() {
         return Ok(pair(
             None,
             Text::new()
@@ -824,18 +819,21 @@ pub(crate) fn read_bench_mode_record_for(
                 .done(),
         ));
     };
-    let index_utc = index_utc();
-    let recorded = or_none(map.get("sweep_index_generated_utc"));
-    if !equals(&recorded, &index_utc) {
+    let index_utc = index.get("generated_utc").unwrap_or(CampaignField::NULL);
+    let recorded = record
+        .value()
+        .get("sweep_index_generated_utc")
+        .unwrap_or(CampaignField::NULL);
+    if !recorded.same_value(index_utc) {
         return Ok(pair(
             None,
             Text::new()
                 .lit("stale(")
                 .str(&name)
                 .lit(" 는 다른 측정(generated_utc=")
-                .val(&recorded)
+                .str(&recorded.display_text())
                 .lit(")의 분류다 · 이 스윕 ")
-                .val(&index_utc)
+                .str(&index_utc.display_text())
                 .lit(")")
                 .done(),
         ));
@@ -1084,17 +1082,26 @@ pub fn bench_mode_kind(record: &PyValue) -> &'static str {
 pub(crate) fn bench_mode_kind_value(
     record: &agent_runtime_support::serde_json::Value,
 ) -> &'static str {
-    use agent_runtime_support::serde_json::Value;
+    bench_mode_kind_field(CampaignField::Native(record))
+}
+
+pub(crate) fn bench_mode_kind_field(record: CampaignField<'_>) -> &'static str {
     let reason = record.get("downgrade_reason");
+    let mode = record.get("bench_mode").and_then(CampaignField::text);
+    let reason_text = reason.and_then(CampaignField::text);
     bench_mode_kind_of(
-        record.get("bench_mode").and_then(Value::as_str),
-        reason.and_then(Value::as_str),
-        reason.is_none_or(Value::is_null),
+        mode.as_deref(),
+        reason_text.as_deref(),
+        reason.is_none_or(CampaignField::is_null),
         || {
+            let prefix: Vec<_> = BENCH_MODE_SOURCE_DECLARED_PREFIX
+                .chars()
+                .map(u32::from)
+                .collect();
             record
                 .get("bench_mode_source")
-                .and_then(Value::as_str)
-                .is_some_and(|source| source.starts_with(BENCH_MODE_SOURCE_DECLARED_PREFIX))
+                .and_then(CampaignField::text_points)
+                .is_some_and(|source| source.code_points().starts_with(&prefix))
         },
     )
 }
@@ -2242,7 +2249,13 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<PyValue, Fa
         let node_part = if plan_is_dict {
             Text::new()
                 .fixed(&lit!(" · node="))
-                .val(or_none_ref(first.node.as_ref()))
+                .str(
+                    &first
+                        .node
+                        .as_ref()
+                        .map_or(CampaignField::NULL, CampaignRecord::value)
+                        .display_text(),
+                )
                 .done()
         } else {
             PyStr::default()

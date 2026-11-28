@@ -24,21 +24,23 @@
 //! already written stay. Engine-log read problems are warnings.
 
 use crate::argv::{self, guidellm_args as arg, Outcome, PARSE_GUIDELLM};
-use crate::campaign_record::CampaignRecord as JsonRecord;
+use crate::campaign_record::{load_error, CampaignRecord as JsonRecord};
 use crate::cli::{
     on_large_stack, os_error_text, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER,
 };
 use crate::engine_log::{decode_replacing, generation_throughputs};
 use crate::guidellm::{
-    build_record, classify_errors, inherit_accept_len, inherit_result, prefix_cache_record,
-    BuildRequest, Failure, SpecAxis, BENCH_TOOL,
+    build_record, classify_errors, inherit_result, prefix_cache_record, BuildRequest, Failure,
+    SpecAxis, BENCH_TOOL,
 };
 use crate::guidellm_selftest::run_self_test;
-use crate::pyjson::{decode_file_text, loads, loads_text, LoadError};
+use crate::pyjson::{decode_file_text, LoadError};
 use crate::pynumber::{float_from_str, round_to_two_places};
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
+use crate::repeat_api_cli::{PreparedArguments, RequestRow, Wire};
 use crate::terminal;
+use agent_runtime_support::json::wire;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
@@ -169,8 +171,8 @@ fn read_file(path: &PyStr) -> Result<Vec<u8>, (&'static str, String)> {
 fn load_json(path: &PyStr, label: &str) -> Result<JsonRecord, Termination> {
     let bytes = read_file(path)
         .map_err(|(_, message)| Termination::Handled(error_line(label, &PyStr::new(&message))))?;
-    let parsed = decode_file_text(&bytes).and_then(|text| loads_text(&text));
-    parsed.map(JsonRecord::from_wire).map_err(|error| {
+    let parsed = JsonRecord::parse_file(&bytes);
+    parsed.map_err(|error| {
         if error.is_value_error() {
             Termination::Handled(error_line(label, &PyStr::new(&error.to_string())))
         } else {
@@ -369,12 +371,17 @@ fn produce(options: &Options, stderr: &mut PyStr) -> Result<PyStr, Termination> 
         }
     }
     let document = load_json(&options.benchmarks_json, "--benchmarks-json")?;
+    let index = JsonRecord::from_integer(options.benchmark_index.clone());
+    let engine = engine_max.map_or(JsonRecord::NULL, JsonRecord::from_float);
+    let spec = JsonRecord::from_wire(spec.to_value());
+    let rate = JsonRecord::from_float(options.max_error_rate);
+    let liveness = JsonRecord::Native(server_alive_at_bench_end.into());
     let request = BuildRequest {
-        benchmark_index: PyValue::Int(options.benchmark_index.clone()),
-        engine_max: engine_max.map_or(PyValue::None, PyValue::Float),
-        spec: spec.to_value(),
-        max_error_rate: PyValue::Float(options.max_error_rate),
-        server_alive_at_bench_end: server_alive_at_bench_end.map_or(PyValue::None, PyValue::Bool),
+        benchmark_index: index.value(),
+        engine_max: engine.value(),
+        spec: spec.value(),
+        max_error_rate: rate.value(),
+        server_alive_at_bench_end: liveness.value(),
     };
     let mut measurement = build_record(document.value(), &request).map_err(diagnosed)?;
     let prefix = load_prefix_cache(options.prefix_cache_json.as_ref(), stderr)?;
@@ -391,16 +398,6 @@ fn produce(options: &Options, stderr: &mut PyStr) -> Result<PyStr, Termination> 
 /// The wire encoding of the opt-in JSON transport (`result_json`); a bridge checks it to fail loudly against a
 /// native binary that predates the transport.
 const JSON_VALUES_ENCODING: &str = "json-values-v1";
-
-/// How a row's result is put on the wire.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Wire {
-    /// `{id, kind: value, value}` / `{id, kind: exception, type, message}`: the result is a nested JSON value.
-    Values,
-    /// `result_json: true`: `{id, encoding, kind: value, value_json}`: the whole result as compact ASCII JSON text,
-    /// so the record around it never adds depth to the result.
-    JsonText,
-}
 
 fn exception_record(id: PyValue, failure: &Failure, wire: Wire) -> PyValue {
     let mut map = PyDict::new();
@@ -448,45 +445,36 @@ fn key_error(name: &str) -> Failure {
     Failure::with_message("KeyError", PyStr::new(&PyStr::new(name).repr()))
 }
 
-/// Arguments retain their open JSON values and are validated by the operation that uses them.
-#[derive(Default)]
-struct Arguments {
-    values: PyDict,
-    boxed_build_document: Option<JsonRecord>,
-}
-
-impl Arguments {
-    fn required(&self, name: &str) -> Result<&PyValue, Failure> {
-        self.values.get(name).ok_or_else(|| key_error(name))
-    }
-
-    fn optional(&self, name: &str, default: PyValue) -> PyValue {
-        self.values.get(name).cloned().unwrap_or(default)
-    }
-}
-
-fn evaluate_operation(operation: &str, arguments: Arguments) -> Result<PyValue, Failure> {
+fn evaluate_operation(
+    operation: &str,
+    arguments: PreparedArguments<'_>,
+) -> Result<PyValue, Failure> {
     let defaults = BuildRequest::default();
+    let optional = |name, default| arguments.legacy(name).cloned().unwrap_or(default);
+    let record = |name| arguments.record(name).ok_or_else(|| key_error(name));
     match operation {
         "build" => {
+            let supplied = |key, default| arguments.record(key).unwrap_or(default);
+            let index = supplied("benchmark_index", JsonRecord::Native(0.into()));
+            let engine = supplied("engine_max", JsonRecord::NULL);
+            let spec = supplied("spec", JsonRecord::NULL);
+            let rate = supplied("max_error_rate", JsonRecord::from_float(0.0));
+            let liveness = supplied("server_alive_at_bench_end", JsonRecord::NULL);
             let request = BuildRequest {
-                benchmark_index: arguments.optional("benchmark_index", defaults.benchmark_index),
-                engine_max: arguments.optional("engine_max", defaults.engine_max),
-                spec: arguments.optional("spec", defaults.spec),
-                max_error_rate: arguments.optional("max_error_rate", defaults.max_error_rate),
-                server_alive_at_bench_end: arguments.optional(
-                    "server_alive_at_bench_end",
-                    defaults.server_alive_at_bench_end,
-                ),
+                benchmark_index: index.value(),
+                engine_max: engine.value(),
+                spec: spec.value(),
+                max_error_rate: rate.value(),
+                server_alive_at_bench_end: liveness.value(),
             };
-            let document = match arguments.boxed_build_document {
-                Some(document) => document,
-                None => JsonRecord::from_wire(arguments.required("doc")?.clone()),
-            };
+            let document = record("doc")?;
             build_record(document.value(), &request).map(JsonRecord::into_wire)
         }
         "inherit_accept_len" => {
-            let spec = inherit_accept_len(arguments.required("src")?, arguments.required("path")?)?;
+            let spec = inherit_result(
+                record("src")?.value(),
+                &record("path")?.value().display_text(),
+            )?;
             let mut out = PyDict::with_capacity(2);
             out.set("accept_len", spec.accept_len);
             out.set("source", spec.source);
@@ -494,9 +482,9 @@ fn evaluate_operation(operation: &str, arguments: Arguments) -> Result<PyValue, 
         }
         "classify_errors" => {
             let split = classify_errors(
-                arguments.required("run")?,
-                &arguments.optional("benchmark_index", defaults.benchmark_index),
-                &arguments.optional(
+                arguments.legacy("run").ok_or_else(|| key_error("run"))?,
+                &optional("benchmark_index", defaults.benchmark_index),
+                &optional(
                     "server_alive_at_bench_end",
                     defaults.server_alive_at_bench_end,
                 ),
@@ -510,78 +498,19 @@ fn evaluate_operation(operation: &str, arguments: Arguments) -> Result<PyValue, 
     }
 }
 
-/// The arguments of a row: `arguments` (nested JSON, the standard form) or `arguments_json` (each argument a raw
-/// JSON text decoded on its own, so a document near the nesting limit is not nested one level deeper by the
-/// request around it). The two are mutually exclusive.
-fn row_arguments(row: &PyDict, operation: &str) -> Result<Arguments, Failure> {
-    match (row.get("arguments"), row.get("arguments_json")) {
-        (Some(_), Some(_)) => Err(transport_error(
-            "arguments and arguments_json are mutually exclusive",
-        )),
-        (Some(PyValue::Dict(arguments)), None) => Ok(Arguments {
-            values: arguments.clone(),
-            ..Arguments::default()
-        }),
-        (Some(other), None) => Err(transport_error(&format!(
-            "arguments must be an object, got {}",
-            other.type_name()
-        ))),
-        (None, Some(PyValue::Dict(texts))) => {
-            let mut decoded = Arguments::default();
-            for (name, text) in texts.iter() {
-                let PyValue::Str(text) = text else {
-                    return Err(transport_error(&format!(
-                        "arguments_json values must be JSON texts, got {}",
-                        text.type_name()
-                    )));
-                };
-                if operation == "build" && name.equals("doc") {
-                    // Decode in argument order and keep the exact wire reader for extended JSON.
-                    let document = match text.to_utf8() {
-                        Some(text) => JsonRecord::parse(&text),
-                        None => loads_text(text).map(JsonRecord::Wire),
-                    }
-                    .map_err(|error| load_failure(&error))?;
-                    decoded.boxed_build_document = Some(document.into_native_if_lossless());
-                } else {
-                    let value = loads_text(text).map_err(|error| load_failure(&error))?;
-                    decoded.values.insert(name.clone(), value);
-                }
-            }
-            Ok(decoded)
-        }
-        (None, Some(other)) => Err(transport_error(&format!(
-            "arguments_json must be an object, got {}",
-            other.type_name()
-        ))),
-        (None, None) => Err(key_error("arguments")),
-    }
-}
-
-fn evaluate_row(row: &PyValue) -> PyValue {
-    let PyValue::Dict(map) = row else {
-        return exception_record(
-            PyValue::None,
-            &transport_error("operation row is not an object"),
-            Wire::Values,
-        );
-    };
-    let id = map.get("id").cloned().unwrap_or(PyValue::None);
-    let wire = match map.get("result_json") {
-        Some(PyValue::Bool(true)) => Wire::JsonText,
-        _ => Wire::Values,
-    };
+fn evaluate_row(row: RequestRow<'_>) -> PyValue {
+    let id = row.id();
+    let output = row.output();
     let outcome = (|| {
-        let operation = match map.get("operation") {
-            Some(PyValue::Str(name)) => name.to_utf8().unwrap_or_default(),
-            Some(other) => other.repr(),
-            None => return Err(key_error("operation")),
-        };
-        evaluate_operation(&operation, row_arguments(map, &operation)?)
+        let operation = row.operation()?;
+        if !row.has_arguments() {
+            return Err(key_error("arguments"));
+        }
+        evaluate_operation(&operation, row.arguments()?)
     })();
     match outcome {
-        Ok(value) => value_record(id, value, wire),
-        Err(failure) => exception_record(id, &failure, wire),
+        Ok(value) => value_record(id, value, output),
+        Err(failure) => exception_record(id, &failure, output),
     }
 }
 
@@ -610,9 +539,20 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
     let output = on_large_stack(|| {
         let mut out = String::new();
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let record = match loads(line) {
-                Ok(row) => evaluate_row(&row),
-                Err(error) => exception_record(PyValue::None, &load_failure(&error), Wire::Values),
+            let record = match wire::from_str(line) {
+                Ok(doc) => match doc.root().as_object() {
+                    Some(fields) => evaluate_row(RequestRow::new(fields, false)),
+                    None => exception_record(
+                        PyValue::None,
+                        &transport_error("operation row is not an object"),
+                        Wire::Values,
+                    ),
+                },
+                Err(error) => exception_record(
+                    PyValue::None,
+                    &load_failure(&load_error(error)),
+                    Wire::Values,
+                ),
             };
             match record.dumps_ascii() {
                 Ok(json) => out.push_str(&json),
@@ -794,16 +734,13 @@ fn read_json_bytes(
 ) -> Result<JsonRecord, SpecSourceStop> {
     let bytes =
         read.map_err(|(class, message)| SpecSourceStop::Exit(Failure::new(class, &message)))?;
-    decode_file_text(&bytes)
-        .and_then(|text| loads_text(&text))
-        .map(JsonRecord::from_wire)
-        .map_err(|error| {
-            if error.is_value_error() {
-                SpecSourceStop::Exit(load_failure(&error))
-            } else {
-                SpecSourceStop::Crash(load_failure(&error))
-            }
-        })
+    JsonRecord::parse_file(&bytes).map_err(|error| {
+        if error.is_value_error() {
+            SpecSourceStop::Exit(load_failure(&error))
+        } else {
+            SpecSourceStop::Crash(load_failure(&error))
+        }
+    })
 }
 
 fn run_spec_source(args: &[PyStr], io: &mut Streams<'_>) -> i32 {

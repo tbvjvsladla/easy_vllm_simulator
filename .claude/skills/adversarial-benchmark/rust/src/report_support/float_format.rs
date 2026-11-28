@@ -4,7 +4,7 @@
 use crate::guidellm::Failure;
 use crate::pyops::Num;
 use crate::pystr::PyStr;
-use crate::pyvalue::{float_repr, PyValue};
+use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::repr_text::{
     format_exponent_decimal, format_fixed_decimal, format_general_decimal,
 };
@@ -269,7 +269,7 @@ fn pad_number(out: &mut Vec<u32>, sign: &str, digits: &str, spec: &Spec) {
 }
 
 /// `number % float` for a numeric left operand (`int`, `bool`, `float`): Python's floored float remainder.
-pub(super) fn float_remainder(left: &Num, right: f64) -> Result<PyValue, Failure> {
+pub(super) fn float_remainder(left: &Num, right: f64) -> Result<f64, Failure> {
     let dividend = left
         .to_f64()
         .map_err(|error| Failure::new(error.class, &error.message))?;
@@ -284,5 +284,5 @@ pub(super) fn float_remainder(left: &Num, right: f64) -> Result<PyValue, Failure
     } else {
         modulus = 0.0_f64.copysign(right);
     }
-    Ok(PyValue::Float(modulus))
+    Ok(modulus)
 }

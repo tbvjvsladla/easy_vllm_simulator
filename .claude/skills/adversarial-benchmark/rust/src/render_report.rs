@@ -1494,6 +1494,19 @@ pub(crate) fn label_path_value<V: ReportValue>(value: &V, labels: &V) -> Res<V> 
     label_path(value, labels)
 }
 
+pub(crate) fn lite_identity_with_environment<V: ReportValue>(
+    raw: &V,
+    environ: Option<&V>,
+) -> Res<V> {
+    if let Some(environ) = environ {
+        return lite_identity(raw, &Environment::Mapping(environ));
+    }
+    use std::os::unix::ffi::OsStrExt;
+    let version = std::env::var_os("EASY_VLLM_VERSION")
+        .map(|value| PyStr::from_surrogateescape(value.as_bytes()));
+    lite_identity(raw, &Environment::ProcessVersion(version))
+}
+
 pub(crate) enum LiteIdentity {
     Json(Value),
     Historical(PyValue),

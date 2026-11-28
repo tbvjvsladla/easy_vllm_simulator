@@ -16,16 +16,16 @@
 //! strict UTF-8, as the original opens it.
 
 use crate::argv::{self, LegacyArgs, Parsed, PROG};
-use crate::evaluate::evaluate;
+use crate::campaign_record::CampaignRecord;
+use crate::evaluate::evaluate_record;
 use crate::jsonl::evaluate_lines;
-use crate::pyjson::{decode_file_text, decode_stdin_text, loads_text, LoadError};
+use crate::pyjson::{decode_file_text, decode_stdin_text, LoadError};
 use crate::pystr::{EncodeFailure, PyStr};
-use crate::pyvalue::PyValue;
 use crate::report;
 use crate::selftest::run_self_test;
 use crate::stdout::{OutputFailure, StdoutModel, StdoutProfile, EXIT_FLUSH_FAILED};
 use crate::terminal;
-use crate::utc::parse_utc;
+use crate::utc::parse_utc_field;
 use std::io::{Read, Write};
 use std::sync::Mutex;
 
@@ -391,7 +391,7 @@ fn judge(bytes: &[u8], from_stdin: bool, now_utc: PyStr) -> Finished {
     } else {
         decode_file_text(bytes)
     };
-    let state = text.and_then(|text| loads_text(&text));
+    let state = text.and_then(|text| CampaignRecord::parse_text(&text));
     let state = match state {
         Ok(state) => state,
         Err(error @ LoadError::TooDeep { .. }) => {
@@ -404,10 +404,10 @@ fn judge(bytes: &[u8], from_stdin: bool, now_utc: PyStr) -> Finished {
             );
         }
     };
-    let verdict =
-        parse_utc(&PyValue::Str(now_utc), "--now-utc").and_then(|now| evaluate(&state, &now));
+    let verdict = parse_utc_field(CampaignRecord::from_text(now_utc).value(), "--now-utc")
+        .and_then(|now| evaluate_record(state.value(), &now));
     match verdict {
-        Ok(evaluation) => match evaluation.to_value().dumps_pretty() {
+        Ok(evaluation) => match evaluation.to_record().dumps_cli_pretty() {
             Ok(mut json) => {
                 json.push_str("\n");
                 Finished {

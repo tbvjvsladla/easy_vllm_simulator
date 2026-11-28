@@ -11,9 +11,10 @@
 
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as VerdictDocument};
 use crate::pynumber::{float_call, float_from_str, round_to_places, PyException};
-use crate::pyops::{compare, multiply, num_of, trunc_to_int, Compare, Num};
+use crate::pyops::{compare, multiply, num_of, Compare, Num};
 use crate::pystr::{lit, PyStr};
 use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::serde_json::{Map, Number, Value};
 use num_bigint::BigInt;
@@ -71,17 +72,6 @@ impl Authority {
 // ── small helpers over untyped values ────────────────────────────────────────────
 
 static NONE: PyValue = PyValue::None;
-
-/// `document.get(key)`; anything that is not a dict has no `get`.
-pub(crate) fn get<'a>(document: &'a PyValue, key: &str) -> Result<&'a PyValue, PyException> {
-    match document.peel() {
-        PyValue::Dict(map) => Ok(map.get(key).map_or(&NONE, PyValue::peel)),
-        other => Err(PyException::new(
-            "AttributeError",
-            format!("'{}' object has no attribute 'get'", other.type_name()),
-        )),
-    }
-}
 
 /// `document[key]` with a string key.
 fn subscript<'a>(document: &'a PyValue, key: &str) -> Result<&'a PyValue, PyException> {
@@ -626,6 +616,129 @@ impl VerdictValue for Value {
     }
 }
 
+impl VerdictValue for Record {
+    fn null_ref() -> &'static Self {
+        &Self::Null
+    }
+
+    fn null() -> Self {
+        Self::Null
+    }
+
+    fn boolean(value: bool) -> Self {
+        Self::Bool(value)
+    }
+
+    fn integer(value: i64) -> Self {
+        Self::Integer(value.to_string())
+    }
+
+    fn list(items: Vec<Self>) -> Self {
+        Self::Array(items)
+    }
+
+    fn text(text: PyStr) -> Self {
+        crate::report_support::ReportValue::from_text(text)
+    }
+
+    fn from_number(number: Num) -> Result<Self, VerdictError> {
+        Ok(match number {
+            Num::Int(number) => Self::Integer(number.to_string()),
+            Num::Float(number) => Self::Float(number),
+        })
+    }
+
+    fn object<const N: usize>(items: [(PyStr, Self); N]) -> Self {
+        Self::Object(
+            items
+                .into_iter()
+                .map(|(key, value)| (Text::from_code_points(key.code_points().to_vec()), value))
+                .collect(),
+        )
+    }
+
+    fn number(&self) -> Option<Num> {
+        self.as_field().number()
+    }
+
+    fn field(&self, key: &str) -> Option<&Self> {
+        self.get(key)
+    }
+
+    fn set_field(&mut self, key: PyStr, value: Self) {
+        let Self::Object(fields) = self else {
+            unreachable!("verdict record");
+        };
+        if let Some((_, previous)) = fields
+            .iter_mut()
+            .find(|(name, _)| name.code_points().eq(key.code_points().iter().copied()))
+        {
+            *previous = value;
+        } else {
+            fields.push((Text::from_code_points(key.code_points().to_vec()), value));
+        }
+    }
+
+    fn push_field_list(&mut self, key: &str, value: Self) {
+        let Self::Object(fields) = self else {
+            unreachable!("verdict record");
+        };
+        if let Some((_, Self::Array(items))) = fields
+            .iter_mut()
+            .find(|(name, _)| name.as_str() == Some(key))
+        {
+            items.push(value);
+        }
+    }
+
+    fn elements(&self) -> Result<Vec<Self>, PyException> {
+        crate::report_support::ReportValue::items(self)
+            .map(|items| items.into_owned())
+            .map_err(|_| not_iterable(self.type_name()))
+    }
+
+    fn repr(&self) -> String {
+        Record::repr(self)
+    }
+
+    fn type_name(&self) -> &'static str {
+        Record::type_name(self)
+    }
+
+    fn is_truthy(&self) -> bool {
+        self.as_field().truthy()
+    }
+
+    fn equals_text(&self, label: &str) -> bool {
+        self.as_field().text_is(label)
+    }
+
+    fn display_text(&self) -> PyStr {
+        self.as_field().display_text()
+    }
+
+    fn as_field(&self) -> JsonField<'_> {
+        JsonField::Open(self)
+    }
+
+    fn to_wire(&self) -> PyValue {
+        self.as_field().to_wire()
+    }
+
+    fn to_float(&self) -> Result<f64, PyException> {
+        self.as_field().coerce_float()
+    }
+
+    fn required(&self, key: &str) -> Result<&Self, PyException> {
+        crate::report_support::ReportValue::required(self, key).map_err(|error| {
+            PyException::new(
+                error.class,
+                error.message.to_utf8().expect("lookup diagnostic"),
+            )
+        })
+    }
+}
+
 impl VerdictValue for PyValue {
     fn null_ref() -> &'static Self {
         &NONE
@@ -849,6 +962,18 @@ pub(crate) fn compute_verdict(
             Err(VerdictError::Input(error)) => return Err(error),
             Err(VerdictError::OutsideJson) => {}
         }
+    }
+    if ![measured, roofline, opts]
+        .iter()
+        .any(|document| matches!(document, VerdictDocument::Wire(_)))
+    {
+        return evaluate_verdict(
+            &measured.clone().into_open(),
+            &roofline.clone().into_open(),
+            &opts.clone().into_open(),
+        )
+        .map(VerdictDocument::Open)
+        .map_err(VerdictError::into_exception);
     }
     evaluate_verdict(&*wire(measured), &*wire(roofline), &*wire(opts))
         .map(VerdictDocument::Wire)
@@ -1583,7 +1708,9 @@ fn apply_balance<V: VerdictValue>(
     if !pass && gates {
         out.set_field(lit!("verdict"), V::text(lit!("REFUTE")));
         out.set_field(lit!("failure_axis"), V::text(lit!("balance")));
-        let percent = trunc_to_int(&multiply_values(balance_tol, &V::integer(100))?.to_wire())?;
+        let percent = multiply_values(balance_tol, &V::integer(100))?
+            .as_field()
+            .coerce_integer()?;
         let dev4 = format_fixed_decimal(deviation, 4);
         let tolerance2 = format_percent(balance_tol, 2)?;
         let (max2, min2) = (format_percent(&maximum, 2)?, format_percent(&minimum, 2)?);

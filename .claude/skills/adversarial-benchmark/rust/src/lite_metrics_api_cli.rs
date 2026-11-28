@@ -19,19 +19,19 @@
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
 use crate::lite_metrics::{
-    accept_len_from_bench, build, cold_ttft_ms, gen_tps_from_bench, judge_lite, load_json,
-    node_capacity, number_or_none, parse_engine_log, read_lite_verdict, render_multi,
+    accept_len_from_bench, build_reading, cold_ttft_ms, gen_tps_from_bench, judge_lite, load_json,
+    node_capacity, number_or_none, parse_engine_log, read_lite_verdict_record, render_multi,
     render_single, requests_ok, verdict_record, CONNECT_ERROR_PATTERN, GIB, INITIAL_TEST_FAILED,
     KV_PATTERNS, KV_TOKENS_PATTERN, LITE_EXIT_CODES, LITE_VERDICT_NAMES, NONTORCH_PATTERN,
     VERDICT_SOURCE, WEIGHTS_PATTERN,
 };
 use crate::lite_metrics_selftest::run_self_test;
-use crate::pyjson::{decode_file_text, loads_objects};
+use crate::pyjson::decode_file_text;
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_api_cli::{
-    exception_record, load_failure, print_failed, print_text, row_arguments, strings, value_record,
-    Bound, Signature, Wire,
+    exception_record, operation_lines, print_failed, print_text, strings, value_record, Bound,
+    CallArguments, RequestRow, Signature,
 };
 
 const NATIVE_HELP: &str = "lite_metrics_api Rust-only commands:\n  lite_metrics_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  lite_metrics_api constants        the module constants as one JSON object\n  lite_metrics_api self-test        native checks of the core operations and the owner's D1 fixture (LITE_METRICS_FIXTURE)\n  lite_metrics_api native-help      this text\n";
@@ -121,9 +121,13 @@ fn pair(first: PyValue, second: PyValue) -> PyValue {
 
 /// One operation of the module by name, with the arguments as a Python call gives them.
 pub fn evaluate_operation(operation: &str, arguments: &PyDict) -> Result<PyValue, Failure> {
+    dispatch(operation, CallArguments::Compat(arguments))
+}
+
+fn dispatch(operation: &str, arguments: CallArguments<'_>) -> Result<PyValue, Failure> {
     match operation {
         "gen_tps_from_bench" => {
-            let call: Bound<'_> = GEN_TPS.bind(arguments)?;
+            let call: Bound<'_> = GEN_TPS.bind_arguments(arguments)?;
             Ok(match gen_tps_from_bench(&call.get("bench"))? {
                 Some(gen) => pair(
                     PyValue::Float(gen.tokens_per_second),
@@ -133,7 +137,7 @@ pub fn evaluate_operation(operation: &str, arguments: &PyDict) -> Result<PyValue
             })
         }
         "accept_len_from_bench" => {
-            let call = ACCEPT_LEN.bind(arguments)?;
+            let call = ACCEPT_LEN.bind_arguments(arguments)?;
             Ok(
                 match accept_len_from_bench(&call.get("bench"), &call.get("leg"))? {
                     Some(accept) => pair(accept.value(), PyValue::Str(accept.source)),
@@ -142,15 +146,15 @@ pub fn evaluate_operation(operation: &str, arguments: &PyDict) -> Result<PyValue
             )
         }
         "cold_ttft_ms" => {
-            let call = COLD_TTFT.bind(arguments)?;
+            let call = COLD_TTFT.bind_arguments(arguments)?;
             Ok(cold_ttft_ms(&call.get("bench_cold"))?.map_or(PyValue::None, PyValue::Float))
         }
         "parse_engine_log" => {
-            let call = PARSE_ENGINE_LOG.bind(arguments)?;
+            let call = PARSE_ENGINE_LOG.bind_arguments(arguments)?;
             Ok(parse_engine_log(&call.get("path"))?.to_value())
         }
         "node_capacity" => {
-            let call = NODE_CAPACITY.bind(arguments)?;
+            let call = NODE_CAPACITY.bind_arguments(arguments)?;
             Ok(node_capacity(
                 &call.get("node"),
                 &call.get("engine"),
@@ -159,7 +163,7 @@ pub fn evaluate_operation(operation: &str, arguments: &PyDict) -> Result<PyValue
             .to_value())
         }
         "render_single" => {
-            let call = RENDER_SINGLE.bind(arguments)?;
+            let call = RENDER_SINGLE.bind_arguments(arguments)?;
             Ok(PyValue::Str(render_single(
                 &call.get("gen"),
                 &call.get("cap"),
@@ -169,7 +173,7 @@ pub fn evaluate_operation(operation: &str, arguments: &PyDict) -> Result<PyValue
             )?))
         }
         "render_multi" => {
-            let call = RENDER_MULTI.bind(arguments)?;
+            let call = RENDER_MULTI.bind_arguments(arguments)?;
             Ok(PyValue::Str(render_multi(
                 &call.get("gen"),
                 &call.get("ttft"),
@@ -178,36 +182,36 @@ pub fn evaluate_operation(operation: &str, arguments: &PyDict) -> Result<PyValue
             )?))
         }
         "build" => {
-            let call = BUILD.bind(arguments)?;
-            Ok(build(&call.get("raw"))?.to_value())
+            let call = BUILD.bind_arguments(arguments)?;
+            Ok(build_reading(call.record("raw").value())?.to_value())
         }
         "judge_lite" => {
-            let call = JUDGE_LITE.bind(arguments)?;
+            let call = JUDGE_LITE.bind_arguments(arguments)?;
             Ok(judge_lite(&call.get("raw"), &call.get("built"))?.to_value())
         }
         "read_lite_verdict" => {
-            let call = READ_LITE_VERDICT.bind(arguments)?;
-            Ok(read_lite_verdict(&call.get("raw"))
+            let call = READ_LITE_VERDICT.bind_arguments(arguments)?;
+            Ok(read_lite_verdict_record(call.record("raw").value())
                 .map_or(PyValue::None, |verdict| PyValue::str(verdict.label())))
         }
         "_load_json" => {
-            let call = LOAD_JSON.bind(arguments)?;
+            let call = LOAD_JSON.bind_arguments(arguments)?;
             Ok(load_json(&call.get("path"))?.unwrap_or(PyValue::None))
         }
         "_num" => {
-            let call = NUM.bind(arguments)?;
+            let call = NUM.bind_arguments(arguments)?;
             Ok(number_or_none(&call.get("v"))?.map_or(PyValue::None, PyValue::Float))
         }
         "_requests_ok" => {
-            let call = REQUESTS_OK.bind(arguments)?;
+            let call = REQUESTS_OK.bind_arguments(arguments)?;
             Ok(requests_ok(&call.get("bench"), &call.get("expected"))?.to_value())
         }
         "_verdict" => {
-            let call = VERDICT.bind(arguments)?;
+            let call = VERDICT.bind_arguments(arguments)?;
             verdict_record(&call.get("v"), &call.get("reasons"))
         }
         "constants" => {
-            CONSTANTS.bind(arguments)?;
+            CONSTANTS.bind_arguments(arguments)?;
             Ok(constants())
         }
         other => Err(Failure::new(
@@ -219,26 +223,13 @@ pub fn evaluate_operation(operation: &str, arguments: &PyDict) -> Result<PyValue
 
 // ── evaluate-jsonl ──────────────────────────────────────────────────────────────
 
-fn evaluate_row(row: &PyValue) -> PyValue {
-    let PyValue::Dict(map) = row else {
-        return exception_record(
-            PyValue::None,
-            &Failure::new("TypeError", "operation row is not an object"),
-            Wire::Values,
-        );
-    };
-    let id = map.get("id").cloned().unwrap_or(PyValue::None);
-    let wire = match map.get("result_json") {
-        Some(PyValue::Bool(true)) => Wire::JsonText,
-        _ => Wire::Values,
-    };
+fn evaluate_row(row: RequestRow<'_>) -> PyValue {
+    let id = row.id();
+    let wire = row.output();
     let outcome = (|| {
-        let operation = match map.get("operation") {
-            Some(PyValue::Str(name)) => name.to_utf8().unwrap_or_default(),
-            Some(other) => other.repr(),
-            None => return Err(Failure::new("KeyError", "'operation'")),
-        };
-        evaluate_operation(&operation, &row_arguments(map, true)?)
+        let operation = row.operation()?;
+        let arguments = row.arguments()?;
+        dispatch(&operation, CallArguments::Wire(&arguments))
     })();
     match outcome {
         Ok(value) => value_record(id, value, wire),
@@ -268,39 +259,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
             return 2;
         }
     };
-    let output = on_large_stack(|| {
-        let mut out = String::new();
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let record = match loads_objects(line) {
-                Ok(row) => evaluate_row(&row),
-                Err(error) => exception_record(PyValue::None, &load_failure(&error), Wire::Values),
-            };
-            match record.dumps_ascii() {
-                Ok(json) => out.push_str(&json),
-                Err(error) => {
-                    let id = match &record {
-                        PyValue::Dict(map) => map.get("id").cloned().unwrap_or(PyValue::None),
-                        _ => PyValue::None,
-                    };
-                    let text = error.to_string();
-                    let message = text
-                        .strip_prefix(&format!("{}: ", error.python_type()))
-                        .unwrap_or(&text);
-                    out.push_str(
-                        &exception_record(
-                            id,
-                            &Failure::new(error.python_type(), message),
-                            Wire::Values,
-                        )
-                        .dumps_ascii()
-                        .unwrap_or_default(),
-                    );
-                }
-            }
-            out.push('\n');
-        }
-        out
-    });
+    let output = on_large_stack(|| operation_lines(&text, true, evaluate_row));
     match io.print_lines(&PyStr::new(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),

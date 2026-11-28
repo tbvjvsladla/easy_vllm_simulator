@@ -200,7 +200,14 @@ impl CampaignRecord {
         *self = Self::Open(Record::Object(fields));
     }
 
-    fn into_open(self) -> Record {
+    pub(crate) fn open(self) -> Result<Record, PyValue> {
+        match self {
+            Self::Wire(value) => Err(value),
+            record => Ok(record.into_open()),
+        }
+    }
+
+    pub(crate) fn into_open(self) -> Record {
         match self {
             Self::Native(value) => value.into(),
             Self::Open(value) => value,
@@ -220,6 +227,18 @@ impl CampaignRecord {
             Self::Native(value) => PyValue::from(value),
             Self::Open(value) => legacy_json(&value),
             Self::Wire(value) => value,
+        }
+    }
+
+    pub(crate) fn dumps_ascii(&self) -> Result<String, DumpError> {
+        match self {
+            Self::Native(value) => Ok(json_text(value, JsonText::AsciiWire)
+                .to_utf8()
+                .expect("ASCII JSON")),
+            Self::Open(value) => Ok(Self::open_ascii(value, false)?
+                .to_utf8()
+                .expect("ASCII JSON")),
+            Self::Wire(value) => value.dumps_ascii(),
         }
     }
 

@@ -15,15 +15,16 @@
 
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
-use crate::pyjson::{decode_file_text, loads_objects};
+use crate::pyjson::decode_file_text;
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_api_cli::{
-    exception_record, load_failure, print_failed, row_arguments, Signature, Wire,
+    exception_record, operation_lines, print_failed, CallArguments, RequestRow, Signature,
 };
 use crate::resolve_topology::{
-    manifest_topology_line, manifests, resolve, run as run_command, ResolveContext, DEFAULT_PYTHON,
-    EXIT_OK, EXIT_UNRESOLVED, EXIT_UNTERRAFORMED, EXIT_USAGE, PARITY_REL, PYTHON_ENV, TAG,
+    manifest_topology_field, manifests_of, resolve_fields, run as run_command, ResolveContext,
+    DEFAULT_PYTHON, EXIT_OK, EXIT_UNRESOLVED, EXIT_UNTERRAFORMED, EXIT_USAGE, PARITY_REL,
+    PYTHON_ENV, TAG,
 };
 
 const NATIVE_HELP: &str = "resolve_topology_api Rust-only commands:\n  resolve_topology_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  resolve_topology_api constants        the module constants as one JSON object\n  resolve_topology_api native-help      this text\n";
@@ -106,28 +107,46 @@ pub fn evaluate_operation(
     arguments: &PyDict,
     context: &ResolveContext,
 ) -> Result<PyValue, Failure> {
+    dispatch(operation, CallArguments::Compat(arguments), context)
+}
+
+fn dispatch(
+    operation: &str,
+    arguments: CallArguments<'_>,
+    context: &ResolveContext,
+) -> Result<PyValue, Failure> {
     match operation {
         "_manifests" => {
-            let call = MANIFESTS.bind(arguments)?;
-            let found = manifests(call.get_ref("repo"))?;
+            let call = MANIFESTS.bind_arguments(arguments)?;
+            let found = manifests_of(&crate::ospath::fspath_field(call.record("repo").value())?);
             Ok(PyValue::List(found.into_iter().map(PyValue::Str).collect()))
         }
         "_manifest_topology_line" => {
-            let call = MANIFEST_TOPOLOGY_LINE.bind(arguments)?;
-            Ok(manifest_topology_line(call.get_ref("path"))?.map_or(PyValue::None, PyValue::Str))
+            let call = MANIFEST_TOPOLOGY_LINE.bind_arguments(arguments)?;
+            Ok(manifest_topology_field(call.record("path").value())?
+                .map_or(PyValue::None, PyValue::Str))
         }
         "_run" => {
-            let call = RUN.bind(arguments)?;
+            let call = RUN.bind_arguments(arguments)?;
             let default = PyValue::int(DEFAULT_TIMEOUT_SECONDS);
             let timeout = call.get_or_ref("timeout", &default);
             Ok(run_command(call.get_ref("argv"), timeout)?.to_value())
         }
         "resolve" => {
-            let call = RESOLVE.bind(arguments)?;
-            Ok(resolve(call.get_ref("repo"), call.get_ref("python"), context)?.to_value())
+            let call = RESOLVE.bind_arguments(arguments)?;
+            let resolved = resolve_fields(
+                call.record("repo").value(),
+                call.record("python").value(),
+                context,
+            )?;
+            Ok(PyValue::List(vec![
+                PyValue::int(resolved.code),
+                resolved.topology.into_wire(),
+                PyValue::Str(resolved.why),
+            ]))
         }
         "constants" => {
-            CONSTANTS.bind(arguments)?;
+            CONSTANTS.bind_arguments(arguments)?;
             Ok(constants())
         }
         other => Err(Failure::new(
@@ -137,30 +156,13 @@ pub fn evaluate_operation(
     }
 }
 
-fn row_operation(row: &PyDict) -> Result<String, Failure> {
-    match row.get("operation") {
-        Some(PyValue::Str(name)) => Ok(name.to_utf8().unwrap_or_default()),
-        Some(other) => Ok(other.repr()),
-        None => Err(Failure::new("KeyError", "'operation'")),
-    }
-}
-
-fn evaluate_row(row: &PyValue, context: &ResolveContext) -> PyValue {
-    let PyValue::Dict(map) = row else {
-        return exception_record(
-            PyValue::None,
-            &Failure::new("TypeError", "operation row is not an object"),
-            Wire::Values,
-        );
-    };
-    let id = map.get("id").cloned().unwrap_or(PyValue::None);
-    let wire = match map.get("result_json") {
-        Some(PyValue::Bool(true)) => Wire::JsonText,
-        _ => Wire::Values,
-    };
+fn evaluate_row(row: RequestRow<'_>, context: &ResolveContext) -> PyValue {
+    let id = row.id();
+    let wire = row.output();
     let outcome = (|| {
-        let operation = row_operation(map)?;
-        evaluate_operation(&operation, &row_arguments(map, true)?, context)
+        let operation = row.operation()?;
+        let arguments = row.arguments()?;
+        dispatch(&operation, CallArguments::Wire(&arguments), context)
     })();
     match outcome {
         Ok(value) => crate::repeat_api_cli::value_record(id, value, wire),
@@ -190,39 +192,7 @@ fn run_jsonl(io: &mut Streams<'_>, context: &ResolveContext) -> i32 {
             return 2;
         }
     };
-    let output = on_large_stack(|| {
-        let mut out = String::new();
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let record = match loads_objects(line) {
-                Ok(row) => evaluate_row(&row, context),
-                Err(error) => exception_record(PyValue::None, &load_failure(&error), Wire::Values),
-            };
-            match record.dumps_ascii() {
-                Ok(json) => out.push_str(&json),
-                Err(error) => {
-                    let id = match &record {
-                        PyValue::Dict(map) => map.get("id").cloned().unwrap_or(PyValue::None),
-                        _ => PyValue::None,
-                    };
-                    let text = error.to_string();
-                    let message = text
-                        .strip_prefix(&format!("{}: ", error.python_type()))
-                        .unwrap_or(&text);
-                    out.push_str(
-                        &exception_record(
-                            id,
-                            &Failure::new(error.python_type(), message),
-                            Wire::Values,
-                        )
-                        .dumps_ascii()
-                        .unwrap_or_default(),
-                    );
-                }
-            }
-            out.push('\n');
-        }
-        out
-    });
+    let output = on_large_stack(|| operation_lines(&text, true, |row| evaluate_row(row, context)));
     match io.print_lines(&PyStr::new(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),

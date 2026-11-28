@@ -5,10 +5,11 @@
 //! supplies a default budget. Validation order matters because only the first problem is reported, so the
 //! sequence of checks follows the original.
 
+use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::error::SweepError;
 use crate::pystr::PyStr;
-use crate::pyvalue::{PyDict, PyValue};
-use crate::utc::{parse_utc, UtcInstant};
+use crate::pyvalue::PyValue;
+use crate::utc::{parse_utc_field, UtcInstant};
 use crate::FULL_REPEATS_MIN;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
@@ -34,10 +35,7 @@ enum CellOutcome {
 }
 
 impl CellOutcome {
-    fn from_value(value: Option<&PyValue>) -> Option<Self> {
-        let PyValue::Str(text) = value? else {
-            return None;
-        };
+    fn from_value(value: CampaignField<'_>) -> Option<Self> {
         [
             ("measured", CellOutcome::Measured),
             ("serve_failed", CellOutcome::ServeFailed),
@@ -45,7 +43,7 @@ impl CellOutcome {
             ("not_measured", CellOutcome::NotMeasured),
         ]
         .into_iter()
-        .find_map(|(name, outcome)| text.equals(name).then_some(outcome))
+        .find_map(|(name, outcome)| value.text_is(name).then_some(outcome))
     }
 }
 
@@ -72,8 +70,8 @@ impl StopReason {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RepeatMismatch {
     pub cell_key: PyStr,
-    pub requested: PyValue,
-    pub requested_source: PyValue,
+    pub(crate) requested: CampaignRecord,
+    pub(crate) requested_source: CampaignRecord,
     pub declared_budget_repeats: BigInt,
 }
 
@@ -97,7 +95,7 @@ pub struct Evaluation {
     pub declared_budget: DeclaredLimits,
     pub budget_declared_by: PyStr,
     pub budget_basis: PyStr,
-    pub budget_repeats_source: PyValue,
+    pub(crate) budget_repeats_source: CampaignRecord,
     pub runs_attempted: BigInt,
     /// `None` when no repeat count was declared, so there is nothing to compare against.
     pub repeats_mismatch: Option<Vec<RepeatMismatch>>,
@@ -124,101 +122,131 @@ impl Evaluation {
         }
     }
 
-    /// The JSON document the original prints, as an ordered dict.
+    /// The JSON document the original prints, in field order.
     pub fn to_value(&self) -> PyValue {
-        let mut doc = PyDict::new();
-        doc.set("schema_version", PyValue::int(SCHEMA_VERSION));
-        doc.set("stop", PyValue::Bool(self.stop()));
-        doc.set(
+        self.to_record().into_wire()
+    }
+
+    pub(crate) fn to_record(&self) -> CampaignRecord {
+        let mut doc = CampaignRecord::object();
+        doc.set("schema_version", SCHEMA_VERSION.into());
+        doc.set("stop", self.stop().into());
+        doc.set_record(
             "stopped_by",
-            PyValue::List(
+            CampaignRecord::array(
                 self.stopped_by
                     .iter()
-                    .map(|reason| PyValue::str(reason.as_str()))
+                    .map(|reason| CampaignRecord::Native(reason.as_str().into()))
                     .collect(),
             ),
         );
         doc.set(
             "sweep_status",
-            PyValue::str(if self.is_complete() {
+            if self.is_complete() {
                 "complete"
             } else {
                 "incomplete"
-            }),
+            }
+            .into(),
         );
-        doc.set("cells_planned", PyValue::Int(self.cells_planned.clone()));
-        doc.set("cells_attempted", PyValue::int(self.cells_attempted));
-        doc.set("cells_remaining", string_list(&self.cells_remaining));
-        doc.set(
-            "consecutive_failures",
-            PyValue::int(self.consecutive_failures),
+        doc.set_record(
+            "cells_planned",
+            CampaignRecord::from_integer(self.cells_planned.clone()),
         );
-        doc.set("elapsed_s", PyValue::int(self.elapsed_s));
+        doc.set("cells_attempted", self.cells_attempted.into());
+        doc.set_record("cells_remaining", string_list(&self.cells_remaining));
+        doc.set("consecutive_failures", self.consecutive_failures.into());
+        doc.set("elapsed_s", self.elapsed_s.into());
         let limits = &self.declared_budget;
-        let mut budget = PyDict::new();
-        budget.set("max_cells", PyValue::Int(limits.max_cells.clone()));
-        budget.set(
+        let mut budget = CampaignRecord::object();
+        budget.set_record(
+            "max_cells",
+            CampaignRecord::from_integer(limits.max_cells.clone()),
+        );
+        budget.set_record(
             "wall_clock_budget_s",
-            PyValue::Int(limits.wall_clock_budget_s.clone()),
+            CampaignRecord::from_integer(limits.wall_clock_budget_s.clone()),
         );
-        budget.set(
+        budget.set_record(
             "consecutive_failure_limit",
-            PyValue::Int(limits.consecutive_failure_limit.clone()),
+            CampaignRecord::from_integer(limits.consecutive_failure_limit.clone()),
         );
-        budget.set(
+        budget.set_record(
             "repeats",
-            limits.repeats.clone().map_or(PyValue::None, PyValue::Int),
+            limits
+                .repeats
+                .clone()
+                .map_or(CampaignRecord::NULL, CampaignRecord::from_integer),
         );
-        doc.set("declared_budget", PyValue::Dict(budget));
-        doc.set(
+        doc.set_record("declared_budget", budget);
+        doc.set_record(
             "budget_declared_by",
-            PyValue::Str(self.budget_declared_by.clone()),
+            CampaignRecord::from_text(self.budget_declared_by.clone()),
         );
-        doc.set("budget_basis", PyValue::Str(self.budget_basis.clone()));
-        doc.set("budget_repeats_source", self.budget_repeats_source.clone());
-        doc.set("runs_attempted", PyValue::Int(self.runs_attempted.clone()));
-        doc.set("repeats_mismatch", self.mismatch_value());
-        doc.set("repeats_unrecorded", string_list(&self.repeats_unrecorded));
-        doc.set("evaluated_utc", PyValue::str(&self.evaluated_utc));
-        PyValue::Dict(doc)
+        doc.set_record(
+            "budget_basis",
+            CampaignRecord::from_text(self.budget_basis.clone()),
+        );
+        doc.set_record("budget_repeats_source", self.budget_repeats_source.clone());
+        doc.set_record(
+            "runs_attempted",
+            CampaignRecord::from_integer(self.runs_attempted.clone()),
+        );
+        doc.set_record("repeats_mismatch", self.mismatch_record());
+        doc.set_record("repeats_unrecorded", string_list(&self.repeats_unrecorded));
+        doc.set("evaluated_utc", self.evaluated_utc.clone().into());
+        doc
     }
 
-    fn mismatch_value(&self) -> PyValue {
+    fn mismatch_record(&self) -> CampaignRecord {
         let Some(mismatches) = &self.repeats_mismatch else {
-            return PyValue::None;
+            return CampaignRecord::NULL;
         };
-        PyValue::List(
+        CampaignRecord::array(
             mismatches
                 .iter()
                 .map(|entry| {
-                    let mut item = PyDict::new();
-                    item.set("cell_key", PyValue::Str(entry.cell_key.clone()));
-                    item.set("requested", entry.requested.clone());
-                    item.set("requested_source", entry.requested_source.clone());
-                    item.set(
-                        "declared_budget_repeats",
-                        PyValue::Int(entry.declared_budget_repeats.clone()),
+                    let mut item = CampaignRecord::object();
+                    item.set_record(
+                        "cell_key",
+                        CampaignRecord::from_text(entry.cell_key.clone()),
                     );
-                    PyValue::Dict(item)
+                    item.set_record("requested", entry.requested.clone());
+                    item.set_record("requested_source", entry.requested_source.clone());
+                    item.set_record(
+                        "declared_budget_repeats",
+                        CampaignRecord::from_integer(entry.declared_budget_repeats.clone()),
+                    );
+                    item
                 })
                 .collect(),
         )
     }
 }
 
-fn string_list(items: &[PyStr]) -> PyValue {
-    PyValue::List(items.iter().cloned().map(PyValue::Str).collect())
+fn string_list(items: &[PyStr]) -> CampaignRecord {
+    CampaignRecord::array(
+        items
+            .iter()
+            .cloned()
+            .map(CampaignRecord::from_text)
+            .collect(),
+    )
 }
 
 /// `_positive_int`: the field must exist and be a real `int` greater than zero.
-fn positive_int(container: &PyDict, key: &str, owner: &str) -> Result<BigInt, SweepError> {
+fn positive_int(
+    container: CampaignField<'_>,
+    key: &str,
+    owner: &str,
+) -> Result<BigInt, SweepError> {
     let Some(value) = container.get(key) else {
         return Err(SweepError::stop_eval(format!(
             "{owner}.{key} 미선언 — 예산은 대화 층(깊이 HITL)이 낳는다(§4.8). 스크립트가 기본값을 발명하면 승인 없이 스윕이 돈다."
         )));
     };
-    match value.as_plain_int() {
-        Some(number) if number.is_positive() => Ok(number.clone()),
+    match value.plain_integer() {
+        Some(number) if number.is_positive() => Ok(number),
         _ => Err(SweepError::stop_eval(format!(
             "{owner}.{key} 는 양의 정수여야 한다(받은 값: {})",
             value.repr()
@@ -227,8 +255,13 @@ fn positive_int(container: &PyDict, key: &str, owner: &str) -> Result<BigInt, Sw
 }
 
 /// Reads the three limits, the optional repeat count with its recorded source, and the approval provenance.
-fn read_budget(state: &PyDict) -> Result<(DeclaredLimits, PyValue, PyStr, PyStr), SweepError> {
-    let Some(PyValue::Dict(budget)) = state.get("declared_budget") else {
+fn read_budget(
+    state: CampaignField<'_>,
+) -> Result<(DeclaredLimits, CampaignRecord, PyStr, PyStr), SweepError> {
+    let Some(budget) = state
+        .get("declared_budget")
+        .filter(|value| value.is_object())
+    else {
         return Err(SweepError::stop_eval(
             "declared_budget 부재 — 셀 수·벽시계·연속 실패 한도를 선언 없이 판정하지 않는다(§4.8)",
         ));
@@ -238,7 +271,7 @@ fn read_budget(state: &PyDict) -> Result<(DeclaredLimits, PyValue, PyStr, PyStr)
     let (max_cells, wall_clock_budget_s, consecutive_failure_limit) =
         (max_cells?, wall_clock_budget_s?, consecutive_failure_limit?);
 
-    let (repeats, repeats_source) = if budget.contains_key("repeats") {
+    let (repeats, repeats_source) = if budget.get("repeats").is_some() {
         let repeats = positive_int(budget, "repeats", "declared_budget")?;
         if repeats < BigInt::from(FULL_REPEATS_MIN) {
             return Err(SweepError::stop_eval(format!(
@@ -249,15 +282,15 @@ fn read_budget(state: &PyDict) -> Result<(DeclaredLimits, PyValue, PyStr, PyStr)
             Some(repeats),
             budget
                 .get("repeats_source")
-                .cloned()
-                .unwrap_or(PyValue::None),
+                .unwrap_or(CampaignField::NULL)
+                .to_record(),
         )
     } else {
-        (None, PyValue::str(REPEATS_ABSENT_SOURCE))
+        (None, CampaignRecord::Native(REPEATS_ABSENT_SOURCE.into()))
     };
 
-    let [declared_by, basis] = BUDGET_PROVENANCE_KEYS.map(|key| match budget.get(key) {
-        Some(PyValue::Str(text)) if !text.is_blank() => Ok(text.clone()),
+    let [declared_by, basis] = BUDGET_PROVENANCE_KEYS.map(|key| match budget.get(key).and_then(CampaignField::text_points) {
+        Some(text) if !text.is_blank() => Ok(text),
         _ => Err(SweepError::stop_eval(format!(
             "declared_budget.{key} 가 비었다 — 누가 언제 왜 이 숫자를 승인했는지가 남지 않으면 '사람이 숫자를 발명하지 않았다'가 검증 불가가 된다(§4.8)"
         ))),
@@ -282,52 +315,54 @@ struct CellTally {
 }
 
 fn tally_cells(
-    cells: &[PyValue],
+    cells: CampaignField<'_>,
     declared_repeats: Option<&BigInt>,
 ) -> Result<CellTally, SweepError> {
     let mut tally = CellTally::default();
-    for (position, cell) in cells.iter().enumerate() {
-        let PyValue::Dict(cell) = cell else {
+    for (position, cell) in cells.items().enumerate() {
+        if !cell.is_object() {
             return Err(SweepError::stop_eval(format!(
                 "cells[{position}] 는 객체여야 한다"
             )));
         };
-        let key = match cell.get("cell_key") {
-            Some(PyValue::Str(key)) if !key.is_blank() => key,
+        let key = match cell.get("cell_key").and_then(CampaignField::text_points) {
+            Some(key) if !key.is_blank() => key,
             _ => {
                 return Err(SweepError::stop_eval(format!(
                     "cells[{position}].cell_key 가 비었다 — 셀 좌표 없이는 지도가 성립하지 않는다"
                 )))
             }
         };
-        let outcome_value = cell.get("cell_outcome");
+        let outcome_value = cell.get("cell_outcome").unwrap_or(CampaignField::NULL);
         let Some(outcome) = CellOutcome::from_value(outcome_value) else {
             return Err(SweepError::stop_eval(format!(
                 "cells[{position}].cell_outcome 이 3분류 밖이다(받은 값: {} · 허용: {ALLOWED_OUTCOMES}). 모르는 분류를 실패로 접지 않는다 — 부재와 결측은 다르다.",
-                outcome_value.unwrap_or(&PyValue::None).repr()
+                outcome_value.repr()
             )));
         };
         tally.attempted += 1;
 
-        match cell.get("repetition") {
-            Some(PyValue::Dict(repetition)) => {
+        match cell.get("repetition").filter(|value| value.is_object()) {
+            Some(repetition) => {
                 if let Some(runs) = repetition
                     .get("runs_attempted")
-                    .and_then(PyValue::as_plain_int)
+                    .and_then(CampaignField::plain_integer)
                 {
                     tally.runs_attempted += runs;
                 }
-                let requested = repetition.get("requested").unwrap_or(&PyValue::None);
-                if let Some(declared) =
-                    declared_repeats.filter(|declared| !requested.equals_int(declared))
-                {
+                let requested = repetition.get("requested").unwrap_or(CampaignField::NULL);
+                if let Some(declared) = declared_repeats.filter(|declared| {
+                    !requested.same_value(CampaignField::Open(
+                        &agent_runtime_support::json::wire::Record::Integer(declared.to_string()),
+                    ))
+                }) {
                     tally.repeats_mismatch.push(RepeatMismatch {
                         cell_key: key.clone(),
-                        requested: requested.clone(),
+                        requested: requested.to_record(),
                         requested_source: repetition
                             .get("requested_source")
-                            .cloned()
-                            .unwrap_or(PyValue::None),
+                            .unwrap_or(CampaignField::NULL)
+                            .to_record(),
                         declared_budget_repeats: declared.clone(),
                     });
                 }
@@ -349,21 +384,18 @@ fn tally_cells(
 
 /// The keys still to run. Python takes `state.get("cells_remaining") or []`, iterates it, drops non-strings and
 /// only afterwards checks that the field is a list; duplicates and blanks are kept.
-fn remaining_cells(state: &PyDict) -> Result<Vec<PyStr>, SweepError> {
+fn remaining_cells(state: CampaignField<'_>) -> Result<Vec<PyStr>, SweepError> {
     let not_a_list = || SweepError::stop_eval("cells_remaining 은 리스트여야 한다");
     match state.get("cells_remaining") {
         None => Ok(Vec::new()),
-        Some(PyValue::List(items)) => Ok(items
-            .iter()
-            .filter_map(|item| match item {
-                PyValue::Str(key) => Some(key.clone()),
-                _ => None,
-            })
+        Some(items) if items.is_array() => Ok(items
+            .items()
+            .filter_map(CampaignField::text_points)
             .collect()),
-        Some(other) if !other.is_truthy() => Err(not_a_list()),
-        Some(truthy @ (PyValue::Int(_) | PyValue::Float(_) | PyValue::Bool(_))) => {
+        Some(other) if !other.truthy() => Err(not_a_list()),
+        Some(other) if matches!(other.type_name(), "int" | "float" | "bool") => {
             Err(SweepError::NotIterable {
-                type_name: truthy.type_name(),
+                type_name: other.type_name(),
             })
         }
         Some(_) => Err(not_a_list()),
@@ -376,34 +408,42 @@ fn count_reached(count: usize, limit: &BigInt) -> bool {
 
 /// Judges the state at `now`. Pure: no files, clock or environment are read.
 pub fn evaluate(state: &PyValue, now: &UtcInstant) -> Result<Evaluation, SweepError> {
-    let PyValue::Dict(state) = state else {
+    evaluate_record(CampaignField::Wire(state), now)
+}
+
+pub(crate) fn evaluate_record(
+    state: CampaignField<'_>,
+    now: &UtcInstant,
+) -> Result<Evaluation, SweepError> {
+    if !state.is_object() {
         return Err(SweepError::stop_eval("상태는 JSON 객체여야 한다"));
     };
     let (limits, repeats_source, declared_by, basis) = read_budget(state)?;
 
-    let cells_planned = match state.get("cells_planned") {
-        Some(PyValue::Int(planned)) if !planned.is_negative() => planned.clone(),
-        other => {
+    let planned = state.get("cells_planned").unwrap_or(CampaignField::NULL);
+    let cells_planned = match planned.plain_integer() {
+        Some(planned) if !planned.is_negative() => planned,
+        _ => {
             return Err(SweepError::stop_eval(format!(
                 "cells_planned 는 0 이상 정수여야 한다(받은 값: {})",
-                other.unwrap_or(&PyValue::None).repr()
+                planned.repr()
             )))
         }
     };
     let cells = match state.get("cells") {
-        Some(PyValue::List(cells)) => cells,
+        Some(cells) if cells.is_array() => cells,
         other => {
             return Err(SweepError::stop_eval(format!(
                 "cells 는 리스트여야 한다(받은 값: {})",
-                PyStr::new(other.unwrap_or(&PyValue::None).type_name()).repr()
+                PyStr::new(other.unwrap_or(CampaignField::NULL).type_name()).repr()
             )))
         }
     };
     let tally = tally_cells(cells, limits.repeats.as_ref())?;
     let remaining = remaining_cells(state)?;
 
-    let started = parse_utc(
-        state.get("started_utc").unwrap_or(&PyValue::None),
+    let started = parse_utc_field(
+        state.get("started_utc").unwrap_or(CampaignField::NULL),
         "started_utc",
     )?;
     let elapsed_s = now.whole_seconds_since(&started);

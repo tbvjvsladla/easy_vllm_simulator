@@ -118,40 +118,28 @@ fn total_seconds(micros: i64) -> f64 {
 ///
 /// `field` names the input in messages (`--now-utc`, `started_utc`).
 pub fn parse_utc(value: &PyValue, field: &str) -> Result<UtcInstant, SweepError> {
-    let not_a_timestamp = || {
-        SweepError::stop_eval(format!(
+    parse_utc_field(crate::campaign_record::CampaignField::Wire(value), field)
+}
+
+pub(crate) fn parse_utc_field(
+    value: crate::campaign_record::CampaignField<'_>,
+    field: &str,
+) -> Result<UtcInstant, SweepError> {
+    parse_instant_text(value.text_points().as_ref()).map_err(|error| match error {
+        InstantFailure::NotText => SweepError::stop_eval(format!(
             "{field} 는 ISO-8601 UTC 문자열이어야 한다(받은 값: {})",
             value.repr()
-        ))
-    };
-    let PyValue::Str(text) = value else {
-        return Err(not_a_timestamp());
-    };
-    let mut stripped = text.strip();
-    if stripped.is_empty() {
-        return Err(not_a_timestamp());
-    }
-    if stripped.ends_with_code_point('Z' as u32) {
-        let mut points = stripped.code_points().to_vec();
-        points.pop();
-        points.extend("+00:00".chars().map(u32::from));
-        stripped = PyStr::from_code_points(points);
-    }
-    let parsed = parse_iso_datetime(&stripped).map_err(|reason| {
-        SweepError::stop_eval(format!(
+        )),
+        InstantFailure::Unreadable(reason) => SweepError::stop_eval(format!(
             "{field} 를 시각으로 읽을 수 없다({}): {reason}",
             value.repr()
-        ))
-    })?;
-    let Some(offset_micros) = parsed.offset_micros else {
-        return Err(SweepError::stop_eval(format!(
+        )),
+        InstantFailure::NoTimezone => SweepError::stop_eval(format!(
             "{field} 에 타임존이 없다({}) — 벽시계 추정 금지",
             value.repr()
-        )));
-    };
-    let local = parsed.local_micros();
-    UtcInstant::from_micros(local - offset_micros)
-        .ok_or_else(|| SweepError::Overflow("date value out of range".to_string()))
+        )),
+        InstantFailure::OutOfRange => SweepError::Overflow("date value out of range".to_string()),
+    })
 }
 
 /// Result of `datetime.fromisoformat`: wall-clock fields plus the UTC offset when the text carried one.
@@ -626,7 +614,11 @@ pub fn parse_instant(value: &PyValue) -> Result<UtcInstant, InstantFailure> {
     let PyValue::Str(text) = value.peel() else {
         return Err(InstantFailure::NotText);
     };
-    let mut stripped = text.strip();
+    parse_instant_text(Some(text))
+}
+
+pub(crate) fn parse_instant_text(text: Option<&PyStr>) -> Result<UtcInstant, InstantFailure> {
+    let mut stripped = text.ok_or(InstantFailure::NotText)?.strip();
     if stripped.is_empty() {
         return Err(InstantFailure::NotText);
     }

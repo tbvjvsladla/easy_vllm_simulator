@@ -170,23 +170,18 @@ fn bench_mode_fields(
     // The original added the scripts directory to its import path here; the variable is still part of the contract.
     context.required("SDIR")?;
     let index_path = ospath::join_all(sweep_dir, &["sweep_index.json"]);
-    let pair = crate::classify_cell::read_bench_mode_record_for(
+    let decision = crate::classify_cell::read_bench_mode_record_for(
         &PyValue::Str(index_path),
         &PyValue::None,
-        || index.get("generated_utc").unwrap_or(NULL).to_wire(),
+        index,
     )?;
-    let PyValue::Tuple(parts) = &pair else {
-        unreachable!("the record reader returns a pair")
-    };
-    let (record, status) = (&parts[0], &parts[1]);
-    if matches!(record, PyValue::None) {
+    let Some(record) = decision.record else {
         return Ok(empty(cat!(
             "not_evaluated(판정 기록 ",
-            status.display_text(),
+            decision.status,
             ")"
         )));
-    }
-    let record = Record::from_wire(record.clone());
+    };
     pick(record.value(), &BENCH_MODE_KEYS)
 }
 

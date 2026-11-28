@@ -19,7 +19,7 @@ use crate::pyops::{compare, num_of, Compare, Num};
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::repr_text::format_fixed_decimal;
-use agent_runtime_support::serde_json::{Map, Number, Value};
+use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::{BigInt, Sign};
 use num_traits::{ToPrimitive, Zero};
 
@@ -545,23 +545,14 @@ fn gen_tps(bench: LiteInput<'_>) -> Result<Option<GenTps>, Failure> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AcceptLength {
     /// A JSON number (`int` or `float`, never `bool`), unrounded.
-    value: AcceptanceValue,
+    value: CampaignRecord,
     /// `<leg>.spec_decode_acceptance_length`.
     pub source: PyStr,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum AcceptanceValue {
-    Native(Number),
-    Historical(PyValue),
-}
-
 impl AcceptLength {
     pub fn value(&self) -> PyValue {
-        match &self.value {
-            AcceptanceValue::Native(number) => PyValue::from(&Value::Number(number.clone())),
-            AcceptanceValue::Historical(value) => value.clone(),
-        }
+        self.value.clone().into_wire()
     }
 }
 
@@ -583,17 +574,13 @@ fn accept_length(
         return Ok(None);
     }
     let input = bench.get("spec_decode_acceptance_length")?;
-    let value = match input {
-        LiteInput::Record(CampaignField::Native(Value::Number(value))) => {
-            AcceptanceValue::Native(value.clone())
-        }
-        LiteInput::Record(CampaignField::Wire(value))
-            if matches!(value.peel(), PyValue::Int(_) | PyValue::Float(_)) =>
-        {
-            AcceptanceValue::Historical(value.clone())
-        }
-        _ => return Ok(None),
+    let LiteInput::Record(value) = input else {
+        return Ok(None);
     };
+    if !matches!(value.type_name(), "int" | "float") {
+        return Ok(None);
+    }
+    let value = value.to_record();
     let mut source = leg.display();
     source.push_str(".spec_decode_acceptance_length");
     Ok(Some(AcceptLength { value, source }))
@@ -636,25 +623,31 @@ pub struct EngineLog {
     pub reserved_total_gib: Option<f64>,
 }
 
-fn float_or_null(value: Option<f64>) -> PyValue {
-    value.map_or(PyValue::None, PyValue::Float)
+fn optional_number(value: Option<f64>) -> CampaignRecord {
+    value.map_or(CampaignRecord::NULL, CampaignRecord::from_float)
 }
 
 impl EngineLog {
     pub fn to_value(&self) -> PyValue {
-        PyValue::Dict(PyDict::from_distinct_entries([
-            (PyStr::new("kv_gib"), float_or_null(self.kv_gib)),
-            (
-                PyStr::new("kv_tokens"),
-                self.kv_tokens.clone().map_or(PyValue::None, PyValue::Int),
-            ),
-            (PyStr::new("weights_gib"), float_or_null(self.weights_gib)),
-            (PyStr::new("nontorch_gib"), float_or_null(self.nontorch_gib)),
-            (
-                PyStr::new("reserved_total_gib"),
-                float_or_null(self.reserved_total_gib),
-            ),
-        ]))
+        self.to_record().into_wire()
+    }
+
+    pub(crate) fn to_record(&self) -> CampaignRecord {
+        let mut report = CampaignRecord::object();
+        report.set_record("kv_gib", optional_number(self.kv_gib));
+        report.set_record(
+            "kv_tokens",
+            self.kv_tokens
+                .clone()
+                .map_or(CampaignRecord::NULL, CampaignRecord::from_integer),
+        );
+        report.set_record("weights_gib", optional_number(self.weights_gib));
+        report.set_record("nontorch_gib", optional_number(self.nontorch_gib));
+        report.set_record(
+            "reserved_total_gib",
+            optional_number(self.reserved_total_gib),
+        );
+        report
     }
 
     /// The per-key merge `build` applies: the head's figure where it has one, else the tail's.
@@ -746,10 +739,14 @@ impl NodeCapacity {
     }
 
     pub fn to_value(&self) -> PyValue {
-        PyValue::Dict(PyDict::from_distinct_entries([
-            (PyStr::new("gpu"), PyValue::Str(self.gpu.clone())),
-            (PyStr::new("ram"), PyValue::Str(self.ram.clone())),
-        ]))
+        self.to_record().into_wire()
+    }
+
+    pub(crate) fn to_record(&self) -> CampaignRecord {
+        let mut report = CampaignRecord::object();
+        report.set_record("gpu", CampaignRecord::from_text(self.gpu.clone()));
+        report.set_record("ram", CampaignRecord::from_text(self.ram.clone()));
+        report
     }
 }
 
@@ -1027,39 +1024,41 @@ impl LiteMetrics {
     /// The dict the original returns, keys in its order. The `engine` object lists its five keys in one fixed order;
     /// the original's order there comes from a set and differs between processes.
     pub fn to_value(&self) -> PyValue {
-        let mut capacity = PyDict::new();
+        self.to_record().into_wire()
+    }
+
+    pub(crate) fn to_record(&self) -> CampaignRecord {
+        let mut capacity = CampaignRecord::object();
         for (role, node) in &self.capacity {
-            capacity.set(role.label(), node.to_value());
+            capacity.set_record(role.label(), node.to_record());
         }
-        let mut map = PyDict::new();
-        map.set("topology", PyValue::str(self.topology.label()));
-        map.set(
+        let mut report = CampaignRecord::object();
+        report.set("topology", self.topology.label().into());
+        report.set_record(
             "gen_tps",
-            float_or_null(self.gen_tps.map(|gen| gen.tokens_per_second)),
+            optional_number(self.gen_tps.map(|gen| gen.tokens_per_second)),
         );
-        map.set(
-            "gen_src",
-            self.gen_tps
-                .map_or(PyValue::None, |gen| PyValue::str(gen.source.label())),
-        );
-        map.set("cold_ttft_ms", float_or_null(self.cold_ttft_ms));
-        map.set("kv_gib", float_or_null(self.engine.kv_gib));
-        map.set("engine", self.engine.to_value());
-        map.set(
+        report.set("gen_src", self.gen_tps.map(|gen| gen.source.label()).into());
+        report.set_record("cold_ttft_ms", optional_number(self.cold_ttft_ms));
+        report.set_record("kv_gib", optional_number(self.engine.kv_gib));
+        report.set_record("engine", self.engine.to_record());
+        report.set_record(
             "accept_len",
             self.accept_len
                 .as_ref()
-                .map_or(PyValue::None, |accept| accept.value()),
+                .map_or(CampaignRecord::NULL, |accept| accept.value.clone()),
         );
-        map.set(
+        report.set_record(
             "accept_len_src",
             self.accept_len
                 .as_ref()
-                .map_or(PyValue::None, |accept| PyValue::Str(accept.source.clone())),
+                .map_or(CampaignRecord::NULL, |accept| {
+                    CampaignRecord::from_text(accept.source.clone())
+                }),
         );
-        map.set("capacity", PyValue::Dict(capacity));
-        map.set("table", PyValue::Str(self.table.clone()));
-        PyValue::Dict(map)
+        report.set_record("capacity", capacity);
+        report.set_record("table", CampaignRecord::from_text(self.table.clone()));
+        report
     }
 }
 

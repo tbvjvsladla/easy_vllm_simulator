@@ -13,6 +13,7 @@
 //!
 //! Wherever the original raises, [`Failure`] carries the same exception class and text.
 
+use crate::campaign_record::CampaignField;
 use crate::guidellm::Failure;
 use crate::json_bytes::loads_bytes;
 use crate::json_stream::{dump_indented, open_for_writing, ChunkSink, FileSink};
@@ -158,7 +159,11 @@ fn is_release_version(text: &[u32]) -> bool {
 /// `version_from_tag(tag)`: a release tag as a version string. It never guesses - anything that is not a
 /// non-empty string, or whose form is not `v?<digits>.<digits>...`, is a `ValueError`.
 pub fn version_from_tag(tag: &PyValue) -> Result<PyStr, Failure> {
-    let PyValue::Str(text) = tag.peel() else {
+    version_from_field(CampaignField::Wire(tag))
+}
+
+pub(crate) fn version_from_field(tag: CampaignField<'_>) -> Result<PyStr, Failure> {
+    let Some(text) = tag.text_points() else {
         return Err(missing_tag());
     };
     let stripped = text.strip();
@@ -182,12 +187,16 @@ pub fn version_from_tag(tag: &PyValue) -> Result<PyStr, Failure> {
 
 /// `image_ref(version, repo)`: `ghcr.io/<repo>:v<version>`, each part rendered with `%s`.
 pub fn image_ref(version: &PyValue, repo: &PyValue) -> PyStr {
+    image_from_fields(CampaignField::Wire(version), CampaignField::Wire(repo))
+}
+
+pub(crate) fn image_from_fields(version: CampaignField<'_>, repo: CampaignField<'_>) -> PyStr {
     Text::new()
         .lit(IMAGE_HOST)
         .lit("/")
-        .val(repo)
+        .str(&repo.display_text())
         .lit(":v")
-        .val(version)
+        .str(&version.display_text())
         .done()
 }
 

@@ -4,7 +4,6 @@
 
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::read_path;
-use crate::pyjson::{decode_file_text, loads_text};
 use crate::pystr::PyStr;
 use crate::report_support::ReportValue;
 use agent_runtime_support::serde_json::Value;
@@ -31,10 +30,7 @@ impl std::error::Error for ReportError {}
 
 fn load_json(path: &PyStr) -> Result<CampaignRecord, ReportError> {
     let bytes = read_path(path).map_err(ReportError::Read)?;
-    let text = decode_file_text(&bytes).map_err(|err| ReportError::Load(err.to_string()))?;
-    loads_text(&text)
-        .map(CampaignRecord::from_wire)
-        .map_err(|err| ReportError::Load(err.to_string()))
+    CampaignRecord::parse_file(&bytes).map_err(|err| ReportError::Load(err.to_string()))
 }
 
 fn field<'a>(document: CampaignField<'a>, key: &str) -> Result<CampaignField<'a>, ReportError> {

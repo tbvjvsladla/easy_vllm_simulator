@@ -29,28 +29,27 @@
 //! * `self-test` - the original's own checks, run for real against the installed owners.
 //! * `native-help` - this list.
 
-use crate::campaign_record::CampaignRecord;
+use crate::campaign_record::CampaignField;
 use crate::classify_cell::{
-    bench_mode_kind, bench_mode_kind_value, bench_mode_record_path, classify, classify_bench_mode,
-    constants, correlate_nodes, declared_lite_record, events_node_plan, events_scan_summary,
-    kill_events_in_window, kill_events_in_window_text, newest_event_ts, newest_event_ts_text,
-    parse_utc, path_segment, read_bench_mode_record, read_cell_lite, read_events, scan_node_events,
-    write_bench_mode_record, BenchModeFields, BenchModeRequest, Diagnostics, Moment,
+    bench_mode_kind_field, bench_mode_record_path, classify, classify_bench_mode, constants,
+    correlate_nodes, declared_lite_record, events_node_plan, events_scan_summary,
+    kill_window_events, newest_event_field, parse_event_utc, path_segment, read_bench_mode_record,
+    read_cell_lite, read_events, scan_node_events, write_bench_mode_record, BenchModeFields,
+    BenchModeRequest, Diagnostics, Moment,
 };
 use crate::classify_cell_owner::Owners;
 use crate::classify_cell_selftest::run_self_test;
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
-use crate::pydyn::{dict_of, iterate};
-use crate::pyjson::{decode_file_utf8, loads, loads_objects};
+use crate::pydyn::iterate;
+use crate::pyjson::{decode_file_utf8, loads};
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_api_cli::{
-    exception_record, load_failure, print_failed, print_text, row_arguments, Bound, Signature, Wire,
+    exception_record, load_failure, operation_lines, print_failed, print_text, Bound,
+    CallArguments, RequestRow, Signature,
 };
 use crate::utc::UtcInstant;
-use agent_runtime_support::serde_json::{Map, Value};
-use std::borrow::Cow;
 
 const NATIVE_HELP: &str = "classify_cell_api Rust-only commands:\n  classify_cell_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  classify_cell_api constants        the module constants as one JSON object\n  classify_cell_api self-test        the original's own checks, run against the installed owners (CLASSIFY_CELL_SCRIPTS_DIR)\n  classify_cell_api native-help      this text\n";
 
@@ -237,15 +236,13 @@ fn instant_or_none(instant: Option<UtcInstant>) -> PyValue {
 
 /// A `datetime` argument: the transport object, else a value of another type (which fails where Python's arithmetic on
 /// it would - see [`Moment`]).
-fn datetime_argument(value: &PyValue) -> Result<Moment, Failure> {
-    if let Some(map) = dict_of(value) {
-        if map.len() == 1 {
-            if let Some(text) = map.get("datetime_utc") {
-                return parse_utc(text, "datetime_utc").map(Moment::At);
-            }
+fn datetime_argument(value: CampaignField<'_>) -> Result<Moment, Failure> {
+    if value.is_object() && value.length() == Some(1) {
+        if let Some(text) = value.get("datetime_utc") {
+            return parse_event_utc(text, "datetime_utc").map(Moment::At);
         }
     }
-    Ok(Moment::Other(value.peel().type_name()))
+    Ok(Moment::Other(value.type_name()))
 }
 
 /// One operation of the module by name, with the arguments as a Python call gives them. Warnings the call writes to
@@ -256,9 +253,23 @@ pub fn evaluate_operation(
     owners: &Owners,
     diagnostics: &mut Diagnostics,
 ) -> Result<PyValue, Failure> {
+    dispatch(
+        operation,
+        CallArguments::Compat(arguments),
+        owners,
+        diagnostics,
+    )
+}
+
+fn dispatch(
+    operation: &str,
+    arguments: CallArguments<'_>,
+    owners: &Owners,
+    diagnostics: &mut Diagnostics,
+) -> Result<PyValue, Failure> {
     match operation {
         "classify" => {
-            let call: Bound<'_> = CLASSIFY.bind(arguments)?;
+            let call: Bound<'_> = CLASSIFY.bind_arguments(arguments)?;
             classify(
                 call.get_ref("serve_rc"),
                 call.get_ref("measure_rc"),
@@ -269,16 +280,21 @@ pub fn evaluate_operation(
             )
         }
         "kill_events_in_window" => {
-            let call = KILL_EVENTS_IN_WINDOW.bind(arguments)?;
+            let call = KILL_EVENTS_IN_WINDOW.bind_arguments(arguments)?;
             let tolerance = call.get_or("tolerance_s", PyValue::int(0));
-            let started = datetime_argument(&call.get("started"))?;
-            let ended = datetime_argument(&call.get("ended"))?;
-            kill_events_in_window(&call.get("event_lines"), started, ended, &tolerance)
+            let started = datetime_argument(call.record("started").value())?;
+            let ended = datetime_argument(call.record("ended").value())?;
+            kill_window_events(
+                call.record("event_lines").value(),
+                started,
+                ended,
+                &tolerance,
+            )
         }
         "correlate_nodes" => {
-            let call = CORRELATE_NODES.bind(arguments)?;
-            let lo = datetime_argument(&call.get("lo"))?;
-            let hi = datetime_argument(&call.get("hi"))?;
+            let call = CORRELATE_NODES.bind_arguments(arguments)?;
+            let lo = datetime_argument(call.record("lo").value())?;
+            let hi = datetime_argument(call.record("hi").value())?;
             let (hits, correlation, per_node) = correlate_nodes(
                 &call.get("node_scans"),
                 lo,
@@ -294,17 +310,17 @@ pub fn evaluate_operation(
             ]))
         }
         "events_scan_summary" => {
-            let call = EVENTS_SCAN_SUMMARY.bind(arguments)?;
+            let call = EVENTS_SCAN_SUMMARY.bind_arguments(arguments)?;
             events_scan_summary(call.get_ref("scan_doc"))
         }
         "bench_mode_record_path" => {
-            let call = BENCH_MODE_RECORD_PATH.bind(arguments)?;
+            let call = BENCH_MODE_RECORD_PATH.bind_arguments(arguments)?;
             Ok(PyValue::Str(bench_mode_record_path(
                 &call.get("sweep_index_path"),
             )?))
         }
         "read_bench_mode_record" => {
-            let call = READ_BENCH_MODE_RECORD.bind(arguments)?;
+            let call = READ_BENCH_MODE_RECORD.bind_arguments(arguments)?;
             read_bench_mode_record(
                 &call.get("sweep_index_path"),
                 &call.get("index_doc"),
@@ -312,24 +328,24 @@ pub fn evaluate_operation(
             )
         }
         "write_bench_mode_record" => {
-            let call = WRITE_BENCH_MODE_RECORD.bind(arguments)?;
+            let call = WRITE_BENCH_MODE_RECORD.bind_arguments(arguments)?;
             Ok(PyValue::Str(write_bench_mode_record(
                 &call.get("sweep_index_path"),
                 &call.get("record"),
             )?))
         }
         "read_cell_lite" => {
-            let call = READ_CELL_LITE.bind(arguments)?;
+            let call = READ_CELL_LITE.bind_arguments(arguments)?;
             let started = call.get("started");
             let started = if matches!(started.peel(), PyValue::None) {
                 None
             } else {
-                Some(datetime_argument(&started)?)
+                Some(datetime_argument(CampaignField::Wire(&started))?)
             };
             read_cell_lite(&call.get("raw_path"), started)
         }
         "classify_bench_mode" => {
-            let call = CLASSIFY_BENCH_MODE.bind(arguments)?;
+            let call = CLASSIFY_BENCH_MODE.bind_arguments(arguments)?;
             let tolerance = call.get_or_ref("tolerance_s", &ZERO);
             classify_bench_mode(&BenchModeRequest {
                 index: call.get_ref("index"),
@@ -343,15 +359,17 @@ pub fn evaluate_operation(
             })
         }
         "declared_lite_record" => {
-            let call = DECLARED_LITE_RECORD.bind(arguments)?;
+            let call = DECLARED_LITE_RECORD.bind_arguments(arguments)?;
             declared_lite_record(call.get_ref("detail"))
         }
         "bench_mode_kind" => {
-            let call = BENCH_MODE_KIND.bind(arguments)?;
-            Ok(PyValue::str(bench_mode_kind(call.get_ref("record"))))
+            let call = BENCH_MODE_KIND.bind_arguments(arguments)?;
+            Ok(PyValue::str(bench_mode_kind_field(
+                call.record("record").value(),
+            )))
         }
         "events_node_plan" => {
-            let call = EVENTS_NODE_PLAN.bind(arguments)?;
+            let call = EVENTS_NODE_PLAN.bind_arguments(arguments)?;
             events_node_plan(
                 &call.get("topology"),
                 &call.get("measured_node"),
@@ -362,11 +380,11 @@ pub fn evaluate_operation(
             )
         }
         "scan_node_events" => {
-            let call = SCAN_NODE_EVENTS.bind(arguments)?;
+            let call = SCAN_NODE_EVENTS.bind_arguments(arguments)?;
             scan_node_events(&call.get("repo"), &call.get("plan"), diagnostics)
         }
         "resolve_self_node" => {
-            let call = RESOLVE_SELF_NODE.bind(arguments)?;
+            let call = RESOLVE_SELF_NODE.bind_arguments(arguments)?;
             let (node, source) = owners.resolve_self_node(&call.get("repo"))?;
             Ok(pair(
                 node.map_or(PyValue::None, PyValue::Str),
@@ -374,24 +392,27 @@ pub fn evaluate_operation(
             ))
         }
         "_path_segment" => {
-            let call = PATH_SEGMENT.bind(arguments)?;
+            let call = PATH_SEGMENT.bind_arguments(arguments)?;
             Ok(PyValue::Bool(path_segment(&call.get("value"))))
         }
         "_utc" => {
-            let call = UTC.bind(arguments)?;
+            let call = UTC.bind_arguments(arguments)?;
             let field = match call.get("field").peel() {
                 PyValue::Str(text) => text.to_utf8().unwrap_or_default(),
                 other => other.display_text().to_utf8().unwrap_or_default(),
             };
-            Ok(datetime_value(parse_utc(&call.get("value"), &field)?))
+            Ok(datetime_value(parse_event_utc(
+                call.record("value").value(),
+                &field,
+            )?))
         }
         "_iso" => {
-            let call = ISO.bind(arguments)?;
+            let call = ISO.bind_arguments(arguments)?;
             let ts = call.get("ts");
             if matches!(ts.peel(), PyValue::None) {
                 return Ok(PyValue::None);
             }
-            match datetime_argument(&ts)? {
+            match datetime_argument(CampaignField::Wire(&ts))? {
                 Moment::At(instant) => Ok(PyValue::str(&instant.evaluated_text())),
                 Moment::Other(type_name) => Err(Failure::new(
                     "AttributeError",
@@ -400,22 +421,24 @@ pub fn evaluate_operation(
             }
         }
         "_newest_event_ts" => {
-            let call = NEWEST_EVENT_TS.bind(arguments)?;
-            Ok(instant_or_none(newest_event_ts(&call.get("lines"))?))
+            let call = NEWEST_EVENT_TS.bind_arguments(arguments)?;
+            Ok(instant_or_none(newest_event_field(
+                call.record("lines").value(),
+            )?))
         }
         "_miss_source" => {
-            let call = MISS_SOURCE.bind(arguments)?;
+            let call = MISS_SOURCE.bind_arguments(arguments)?;
             let miss = classify_miss_source(&call.get("correlation"), &call.get("events_scanned"))?;
             Ok(PyValue::Str(miss))
         }
         "_read_events" => {
-            let call = READ_EVENTS.bind(arguments)?;
+            let call = READ_EVENTS.bind_arguments(arguments)?;
             let paths = iterate(&call.get("paths"))?;
             let (lines, scanned) = read_events(&paths, diagnostics)?;
             Ok(pair(PyValue::List(lines), PyValue::List(scanned)))
         }
         "_scan_desc" => {
-            let call = SCAN_DESC.bind(arguments)?;
+            let call = SCAN_DESC.bind_arguments(arguments)?;
             let mut files: Vec<PyValue> = Vec::new();
             for scan in iterate(&call.get("scans"))? {
                 let map = crate::pydyn::as_get_target(&scan)?;
@@ -431,7 +454,7 @@ pub fn evaluate_operation(
             Ok(pair(PyValue::List(files), PyValue::Str(text)))
         }
         "_bench_mode_record" => {
-            let call = BENCH_MODE_RECORD.bind(arguments)?;
+            let call = BENCH_MODE_RECORD.bind_arguments(arguments)?;
             let mut fields = BenchModeFields::new(call.get("mode"), call.get("source"));
             fields.reason = call.get("reason");
             fields.reason_source = call.get("reason_source");
@@ -442,18 +465,18 @@ pub fn evaluate_operation(
             Ok(fields.into_record())
         }
         "_node_identity_resolver" => {
-            NODE_IDENTITY_RESOLVER.bind(arguments)?;
+            NODE_IDENTITY_RESOLVER.bind_arguments(arguments)?;
             Ok(owners
                 .node_identity_resolver()?
                 .map_or(PyValue::None, PyValue::Str))
         }
         "_node_role_contract" => {
             // The module itself cannot cross a JSON boundary: the answer is whether the original would have one.
-            NODE_ROLE_CONTRACT.bind(arguments)?;
+            NODE_ROLE_CONTRACT.bind_arguments(arguments)?;
             Ok(PyValue::Bool(owners.open_role_contract()?.is_some()))
         }
         "constants" => {
-            CONSTANTS.bind(arguments)?;
+            CONSTANTS.bind_arguments(arguments)?;
             Ok(constants())
         }
         other => Err(Failure::new(
@@ -471,131 +494,16 @@ fn classify_miss_source(correlation: &PyValue, events_scanned: &PyValue) -> Resu
 
 // ── evaluate-jsonl ──────────────────────────────────────────────────────────────
 
-fn native_arguments(row: &Map<String, Value>) -> Option<Cow<'_, Map<String, Value>>> {
-    match (row.get("arguments"), row.get("arguments_json")) {
-        (Some(Value::Object(arguments)), None) => Some(Cow::Borrowed(arguments)),
-        (None, Some(Value::Object(texts))) => {
-            let mut arguments = Map::new();
-            for (name, text) in texts {
-                let CampaignRecord::Native(value) = CampaignRecord::parse(text.as_str()?).ok()?
-                else {
-                    return None;
-                };
-                arguments.insert(name.clone(), value);
-            }
-            Some(Cow::Owned(arguments))
-        }
-        _ => None,
-    }
-}
-
-fn datetime_text(value: &Value) -> Option<&str> {
-    let fields = value.as_object()?;
-    if fields.len() != 1 {
-        return None;
-    }
-    fields.get("datetime_utc")?.as_str()
-}
-
-fn event_lines(value: &Value) -> Option<Vec<&str>> {
-    value.as_array()?.iter().map(Value::as_str).collect()
-}
-
-fn utc_text(text: &str, field: &str) -> Result<UtcInstant, Failure> {
-    parse_utc(&PyValue::str(text), field)
-}
-
-/// A declined row goes through the original decoder and binder. In particular, a shared `NaN`
-/// in either JSON layer must be decoded by the identity-preserving owner.
-fn evaluate_native_row(line: &str) -> Option<PyValue> {
-    let CampaignRecord::Native(Value::Object(row)) = CampaignRecord::parse(line).ok()? else {
-        return None;
-    };
-    let operation = row.get("operation")?.as_str()?;
-    let signature = [
-        &BENCH_MODE_KIND,
-        &UTC,
-        &KILL_EVENTS_IN_WINDOW,
-        &NEWEST_EVENT_TS,
-    ]
-    .into_iter()
-    .find(|signature| signature.function == operation)?;
-    let arguments = native_arguments(&row)?;
-    // The established binder owns unexpected and missing argument errors, including their order.
-    if arguments
-        .keys()
-        .any(|name| !signature.positional.contains(&name.as_str()))
-        || signature
-            .positional
-            .iter()
-            .any(|name| !signature.optional.contains(name) && !arguments.contains_key(*name))
-    {
-        return None;
-    }
-    let outcome = match operation {
-        "bench_mode_kind" => Ok(PyValue::str(bench_mode_kind_value(
-            arguments.get("record")?,
-        ))),
-        "_utc" => utc_text(
-            arguments.get("value")?.as_str()?,
-            arguments.get("field")?.as_str()?,
-        )
-        .map(datetime_value),
-        "kill_events_in_window" => {
-            let lines = event_lines(arguments.get("event_lines")?)?;
-            let started = datetime_text(arguments.get("started")?)?;
-            let ended = datetime_text(arguments.get("ended")?)?;
-            let tolerance = match arguments.get("tolerance_s") {
-                Some(value @ (Value::Number(_) | Value::Bool(_))) => PyValue::from(value),
-                None => PyValue::int(0),
-                _ => return None,
-            };
-            (|| {
-                let started = Moment::At(utc_text(started, "datetime_utc")?);
-                let ended = Moment::At(utc_text(ended, "datetime_utc")?);
-                kill_events_in_window_text(lines, started, ended, &tolerance)
-            })()
-        }
-        "_newest_event_ts" => {
-            newest_event_ts_text(event_lines(arguments.get("lines")?)?).map(instant_or_none)
-        }
-        _ => unreachable!("the operation has a native signature"),
-    };
-    let wire = if row.get("result_json").and_then(Value::as_bool) == Some(true) {
-        Wire::JsonText
-    } else {
-        Wire::Values
-    };
-    let id = PyValue::from(row.get("id").unwrap_or(&Value::Null));
-    Some(match outcome {
-        Ok(value) => crate::repeat_api_cli::value_record(id, value, wire),
-        Err(failure) => exception_record(id, &failure, wire),
-    })
-}
-
-fn evaluate_row(row: &PyValue, owners: &Owners) -> PyValue {
-    let PyValue::Dict(map) = row else {
-        return exception_record(
-            PyValue::None,
-            &Failure::new("TypeError", "operation row is not an object"),
-            Wire::Values,
-        );
-    };
-    let id = map.get("id").cloned().unwrap_or(PyValue::None);
-    let wire = match map.get("result_json") {
-        Some(PyValue::Bool(true)) => Wire::JsonText,
-        _ => Wire::Values,
-    };
+fn evaluate_row(row: RequestRow<'_>, owners: &Owners) -> PyValue {
+    let id = row.id();
+    let wire = row.output();
     let mut diagnostics = Diagnostics::default();
     let outcome = (|| {
-        let operation = match map.get("operation") {
-            Some(PyValue::Str(name)) => name.to_utf8().unwrap_or_default(),
-            Some(other) => other.repr(),
-            None => return Err(Failure::new("KeyError", "'operation'")),
-        };
-        evaluate_operation(
+        let operation = row.operation()?;
+        let arguments = row.arguments()?;
+        dispatch(
             &operation,
-            &row_arguments(map, true)?,
+            CallArguments::Wire(&arguments),
             owners,
             &mut diagnostics,
         )
@@ -632,39 +540,7 @@ fn run_jsonl(owners: &Owners, io: &mut Streams<'_>) -> i32 {
             return 2;
         }
     };
-    let output = on_large_stack(|| {
-        let mut out = String::new();
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let record = evaluate_native_row(line).unwrap_or_else(|| match loads_objects(line) {
-                Ok(row) => evaluate_row(&row, owners),
-                Err(error) => exception_record(PyValue::None, &load_failure(&error), Wire::Values),
-            });
-            match record.dumps_ascii() {
-                Ok(json) => out.push_str(&json),
-                Err(error) => {
-                    let id = match &record {
-                        PyValue::Dict(map) => map.get("id").cloned().unwrap_or(PyValue::None),
-                        _ => PyValue::None,
-                    };
-                    let text = error.to_string();
-                    let message = text
-                        .strip_prefix(&format!("{}: ", error.python_type()))
-                        .unwrap_or(&text);
-                    out.push_str(
-                        &exception_record(
-                            id,
-                            &Failure::new(error.python_type(), message),
-                            Wire::Values,
-                        )
-                        .dumps_ascii()
-                        .unwrap_or_default(),
-                    );
-                }
-            }
-            out.push('\n');
-        }
-        out
-    });
+    let output = on_large_stack(|| operation_lines(&text, true, |row| evaluate_row(row, owners)));
     match io.print_lines(&PyStr::new(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),

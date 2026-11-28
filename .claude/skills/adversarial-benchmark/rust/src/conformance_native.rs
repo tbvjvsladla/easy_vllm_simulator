@@ -11,6 +11,7 @@
 //! call into this crate's own library, so a broken launcher or a missing binary shows up here as it does in the
 //! original.
 
+use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::captured_process::{run_captured_in, run_captured_unbounded, ChildSettings};
 use crate::conformance::{
     dict_get, join_argument_error, rstrip, splitlines, subscript, tail, Context, Raised,
@@ -143,13 +144,23 @@ pub fn native_value(
     operation: &PyValue,
     arguments: &PyValue,
 ) -> Result<PyStr, Raised> {
-    let mut row = PyDict::new();
-    row.set("id", PyValue::str(REPORTING_REQUEST_ID));
-    row.set("operation", operation.clone());
-    row.set("arguments", arguments.clone());
-    let request = PyValue::Dict(row)
-        .dumps_ascii()
-        .map_err(|error| dump_failure(&error))?;
+    native_record_value(
+        context,
+        CampaignField::Wire(operation),
+        CampaignField::Wire(arguments),
+    )
+}
+
+pub(crate) fn native_record_value(
+    context: &Context,
+    operation: CampaignField<'_>,
+    arguments: CampaignField<'_>,
+) -> Result<PyStr, Raised> {
+    let mut row = CampaignRecord::object();
+    row.set("id", REPORTING_REQUEST_ID.into());
+    row.set_record("operation", operation.to_record());
+    row.set_record("arguments", arguments.to_record());
+    let request = row.dumps_ascii().map_err(|error| dump_failure(&error))?;
     reporting_value(context, &request)
 }
 
@@ -185,21 +196,22 @@ fn reporting_value(context: &Context, request: &str) -> Result<PyStr, Raised> {
             "native reporting call failed: ",
         ));
     }
-    let result = loads_text(&run.stdout)
+    let result = CampaignRecord::parse_text(&run.stdout)
         .map_err(|error| Raised::from_failure(crate::repeat_api_cli::load_failure(&error)))?;
-    let id = dict_get(&result, "id")?;
-    let kind = dict_get(&result, "kind")?;
-    let value = dict_get(&result, "value")?;
-    let is_answer = crate::conformance::equals_text(&id, REPORTING_REQUEST_ID)
-        && crate::conformance::equals_text(&kind, "value")
-        && matches!(value, PyValue::Str(_));
-    match value {
-        PyValue::Str(text) if is_answer => Ok(text),
-        _ => Err(runtime_error(
-            &PyStr::new(&result.repr()),
-            "native reporting returned no text: ",
-        )),
+    let result = result.value();
+    let field = |key| result.get_or_null(key).map_err(Raised::from_failure);
+    let id = field("id")?;
+    let kind = field("kind")?;
+    let value = field("value")?;
+    if id.text_is(REPORTING_REQUEST_ID) && kind.text_is("value") {
+        if let Some(text) = value.text_points() {
+            return Ok(text);
+        }
     }
+    Err(runtime_error(
+        &PyStr::new(&result.repr()),
+        "native reporting returned no text: ",
+    ))
 }
 
 // ── native_lite_certificate_gates ───────────────────────────────────────────────
