@@ -2,7 +2,7 @@
 name = "wiki-desk"
 version = "0.1.0"
 edition = "2021"
-description = "Native wiki-desk formats and document naming, with the retained YAML 1.1 compatibility oracle"
+description = "Native wiki-desk shelf, formats and document naming, with the retained YAML 1.1 compatibility oracle"
 publish = false
 # `tests/` is a scratch name in this repository; integration checks live in `checks/`.
 autotests = false
@@ -20,7 +20,14 @@ path = "checks/contract_checks.rs"
 name = "format_checks"
 path = "checks/format_checks.rs"
 
+[[test]]
+name = "shelf_checks"
+path = "checks/shelf_checks.rs"
+
 [dependencies]
 agent-runtime-support = { path = "../../../rust/runtime-support" }
+base64 = "=0.23.1"
 fancy-regex = { version = "=0.19.2", default-features = false, features = ["std", "unicode", "perf"] }
+libc = "=0.2.191"
 serde = { version = "=1.0.229", features = ["derive"] }
+sha2 = "=0.10.9"

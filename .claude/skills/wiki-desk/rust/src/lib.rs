@@ -3,6 +3,7 @@ pub mod contract;
 pub mod doc_naming;
 pub mod frontmatter;
 pub mod okf;
+pub mod shelf;
 
 use agent_runtime_support::serde_json::{self, Map, Number, Value};
 
