@@ -745,8 +745,8 @@ fn dump_candidate_yaml(
     let native;
     let value = match candidate {
         ModelValue::Native(value) => value,
-        ModelValue::Legacy(value) => {
-            native = Value::try_from(value).map_err(|error| {
+        other => {
+            native = Value::try_from(&other.to_legacy()).map_err(|error| {
                 thrown(Raised::new(
                     "RepresenterError",
                     "yaml.representer",
@@ -819,6 +819,14 @@ fn write_summary_at(host: &mut dyn Host, run_dir: &PyStr, summary: &PyValue) -> 
     Ok(path)
 }
 
+pub(crate) struct TrialLog<'a> {
+    pub number: i64,
+    pub engine_log: &'a str,
+    pub profile: ModelValue<'a>,
+    pub candidate: ModelValue<'a>,
+    pub smoke: ModelValue<'a>,
+}
+
 pub(crate) struct RunLog {
     directory: PyStr,
 }
@@ -834,14 +842,8 @@ impl RunLog {
         &self.directory
     }
 
-    pub(crate) fn write_trial(
-        &self,
-        trial_number: i64,
-        log_text: &str,
-        profile: ModelValue<'_>,
-        candidate: ModelValue<'_>,
-        smoke: ModelValue<'_>,
-    ) -> Done<()> {
+    pub(crate) fn write_trial(&self, trial: TrialLog<'_>) -> Done<()> {
+        let TrialLog { number: trial_number, engine_log: log_text, profile, candidate, smoke } = trial;
         makedirs_text(&self.directory)?;
         let prefix = PyStr::new(&format!("trial{trial_number:02}"));
         write_trial_files(

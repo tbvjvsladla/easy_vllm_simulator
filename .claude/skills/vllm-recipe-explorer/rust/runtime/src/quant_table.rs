@@ -233,6 +233,28 @@ pub(crate) fn dtype_bpw_parts(dtype: &PyValue) -> Res<(f64, Option<String>)> {
     })
 }
 
+pub(crate) fn dtype_bpw_field(dtype: crate::model_files::ModelValue<'_>) -> Res<(f64, Option<String>)> {
+    use crate::model_files::ModelValue;
+    match dtype {
+        ModelValue::Native(value) => dtype_bpw_value(value),
+        ModelValue::Legacy(value) => dtype_bpw_parts(value),
+        ModelValue::Wire(value) => {
+            if dtype.is_null() {
+                return Ok(resolve_dtype(None, || value.repr()));
+            }
+            let text = dtype.text().ok_or_else(|| Failure::new(
+                "AttributeError",
+                &format!("'{}' object has no attribute 'strip'", dtype.type_name()),
+            ))?;
+            let key = crate::pyexpr::lower(&text.to_pystr().strip()).to_utf8();
+            Ok(match key.as_deref() {
+                Some(key) => resolve_dtype(Some(key), || value.repr()),
+                None => unknown_dtype(value.repr()),
+            })
+        }
+    }
+}
+
 pub(crate) fn dtype_bpw_value(dtype: &Value) -> Res<(f64, Option<String>)> {
     let key = match dtype {
         Value::Null => None,

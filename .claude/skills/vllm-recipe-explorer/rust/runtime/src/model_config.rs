@@ -4,9 +4,9 @@
 //! functions of [`crate::quant_table`]. Inputs are borrowed; warnings lists are written to in place.
 
 use crate::model_dyn::{
-    compare_text, contains, ends_with, float_of, floor_div, int_over_float,
+    compare_text, contains, ends_with, float_of, int_over_float,
     is_os_value_or_struct_error, is_type_or_value_error, lstrip_slashes, round_to_int,
-    rstrip_slashes, s, starts_with, tail_from, KeyMap, Message, Warnings,
+    rstrip_slashes, s, starts_with, tail_from, KeyMap, Message, ModelKey, Warnings,
 };
 use crate::model_files::{
     basename, entries_ending_with, exists, file_size, fspath, handle_size, is_dir, is_file, join,
@@ -18,7 +18,7 @@ use crate::pyexpr::Res;
 use crate::quant_table;
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pydyn::ensure_hashable;
-use agent_runtime_support::pysort::{same_or_eq, sorted_by_key};
+use agent_runtime_support::pysort::sorted_by_key;
 use agent_runtime_support::pystr::{is_decimal_digit, PyStr};
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{Map, Value};
@@ -86,10 +86,12 @@ pub const LEGACY_LAYER_TYPE_REMAP: [(&str, &str); 4] = [
 ];
 
 /// Where the language-model fields of a `config.json` live (see [`text_config_of`]).
+pub type TextConfig<'a, M = PyDict> = ResolvedConfig<&'a M>;
+
 #[derive(Clone, Copy, Debug)]
-pub struct TextConfig<'a, M = PyDict> {
+pub struct ResolvedConfig<M> {
     /// The nested text config, or `None` for a flat config (transformers returns the config itself).
-    pub nested: Option<&'a M>,
+    pub nested: Option<M>,
     /// The name transformers found it under (one of [`TEXT_CONFIG_KEYS`]).
     pub key: Option<&'static str>,
     /// The `config.json` key it was read from when vLLM's remap supplied it (`llm_config` for `text_config`).
@@ -129,10 +131,10 @@ pub fn text_config_of_value(
     )
 }
 
-fn resolve_text_config<'a, M>(
+fn resolve_text_config<M: Copy>(
     contains_key: impl Fn(&str) -> bool,
-    mapping_at: impl Fn(&str) -> Option<&'a M>,
-) -> Res<TextConfig<'a, M>> {
+    mapping_at: impl Fn(&str) -> Option<M>,
+) -> Res<ResolvedConfig<M>> {
     let mut found = Vec::new();
     for key in TEXT_CONFIG_KEYS {
         let remap = CONFIG_ATTRS_MAPPING
@@ -148,13 +150,13 @@ fn resolve_text_config<'a, M>(
         }
     }
     match found.as_slice() {
-        [] => Ok(TextConfig {
+        [] => Ok(ResolvedConfig {
             nested: None,
             key: None,
             remapped_from: None,
         }),
-        [(key, map, remapped_from)] => Ok(TextConfig {
-            nested: Some(map),
+        [(key, map, remapped_from)] => Ok(ResolvedConfig {
+            nested: Some(*map),
             key: Some(key),
             remapped_from: *remapped_from,
         }),
@@ -597,14 +599,12 @@ fn distinct_shard_names(weight_map: ModelObject<'_>) -> Res<Vec<PyStr>> {
         }
     }
     // Malformed indexes exposed hashing and sorting errors before path validation.
-    let mut distinct: Vec<PyValue> = Vec::new();
+    let mut distinct = KeyMap::new();
     for (_, value) in weight_map.iter() {
-        let value = value.to_legacy();
-        ensure_hashable(&value)?;
-        if !distinct.iter().any(|held| same_or_eq(held, &value)) {
-            distinct.push(value);
-        }
+        let key = ModelKey::from_open_json(value)?;
+        distinct.entry_model(&key, || value);
     }
+    let distinct: Vec<_> = distinct.iter().map(|(_, value)| value.to_legacy()).collect();
     let keys = distinct.clone();
     sorted_by_key(distinct, &keys)?
         .iter()
@@ -881,19 +881,21 @@ pub fn offloadable_weight_bytes(
         warnings.push(s("weight_map 이 비었다 → mmap 오프로드 산출 불가(보정 ✗)"))?;
         return Ok(None);
     };
-    let mut by_shard: KeyMap<Vec<PyStr>> = KeyMap::new();
+    let mut by_shard = KeyMap::new();
     for (name, shard) in map.iter() {
         let name = name.to_pystr();
         if matches_offload_pattern(known, &name) {
-            by_shard.entry(&shard.to_legacy(), Vec::new)?.push(name);
+            let key = ModelKey::from_open_json(shard)?;
+            by_shard.entry_model(&key, || (shard, Vec::new())).1.push(name);
         }
     }
     if by_shard.is_empty() {
         return Ok(Some(BigInt::zero()));
     }
     let mut total = BigInt::zero();
-    for (shard, names) in by_shard.iter() {
-        let path = join_values(&PyValue::Str(host.clone()), shard)?;
+    for (_, (shard, names)) in by_shard.iter() {
+        let shard = shard.to_legacy();
+        let path = join_values(&PyValue::Str(host.clone()), &shard)?;
         let header = read_unbounded_header(&path);
         let header = match header {
             Ok(header) => header,
@@ -901,7 +903,7 @@ pub fn offloadable_weight_bytes(
                 warnings.push(
                     Message::new()
                         .lit("샤드 헤더 읽기 실패(")
-                        .val(shard)
+                        .val(&shard)
                         .lit(") → mmap 오프로드 산출 불가: ")
                         .text(&failure.message)
                         .done(),
@@ -1417,26 +1419,26 @@ pub(crate) fn count_mxfp4_at(host: &PyStr) -> Res<Mxfp4Count> {
 pub(crate) struct ParsedModel {
     host_path: PyStr,
     pub(crate) model_id: PyStr,
-    model_type: PyValue,
-    architectures: PyValue,
+    model_type: ModelJson,
+    architectures: ModelJson,
     is_moe: bool,
-    native_dtype: PyValue,
+    native_dtype: ModelJson,
     pub(crate) serve_bpw: f64,
     disk_dtype: Option<PyValue>,
     disk_bpw: f64,
     pub(crate) prequantized: bool,
-    pub(crate) quant_method: PyValue,
-    pub(crate) num_hidden_layers: PyValue,
+    pub(crate) quant_method: ModelJson,
+    pub(crate) num_hidden_layers: ModelJson,
     kv: KvLayers,
-    full_attention_interval: PyValue,
-    num_attention_heads: PyValue,
-    pub(crate) num_key_value_heads: PyValue,
-    pub(crate) head_dim: PyValue,
-    hidden_size: PyValue,
-    vocab_size: PyValue,
-    pub(crate) max_position_embeddings: PyValue,
-    num_experts: PyValue,
-    num_experts_per_tok: PyValue,
+    full_attention_interval: ModelJson,
+    num_attention_heads: ModelJson,
+    pub(crate) num_key_value_heads: ModelJson,
+    pub(crate) head_dim: ModelJson,
+    hidden_size: ModelJson,
+    vocab_size: ModelJson,
+    pub(crate) max_position_embeddings: ModelJson,
+    num_experts: ModelJson,
+    num_experts_per_tok: ModelJson,
     pub(crate) native_weight_bytes: Option<BigInt>,
     pub(crate) num_params: Option<BigInt>,
     weight_basis: Option<&'static str>,
@@ -1458,31 +1460,31 @@ impl ParsedModel {
         out.set("model_path_container", model_path);
         out.set("model_path_host", PyValue::Str(self.host_path));
         out.set("model_id", PyValue::Str(self.model_id));
-        out.set("model_type", self.model_type);
-        out.set("architectures", self.architectures);
+        out.set("model_type", self.model_type.into_legacy());
+        out.set("architectures", self.architectures.into_legacy());
         out.set("is_moe", PyValue::Bool(self.is_moe));
-        out.set("native_dtype", self.native_dtype);
+        out.set("native_dtype", self.native_dtype.into_legacy());
         out.set("serve_bpw", PyValue::Float(self.serve_bpw));
         out.set("disk_dtype", self.disk_dtype.unwrap_or(PyValue::None));
         out.set("disk_bpw", PyValue::Float(self.disk_bpw));
         out.set("prequantized", PyValue::Bool(self.prequantized));
-        out.set("quant_method_native", self.quant_method);
-        out.set("num_hidden_layers", self.num_hidden_layers);
+        out.set("quant_method_native", self.quant_method.into_legacy());
+        out.set("num_hidden_layers", self.num_hidden_layers.into_legacy());
         out.set(
             "num_full_attention_layers",
             self.kv.num_full.map_or(PyValue::None, PyValue::Int),
         );
         out.set("is_hybrid", PyValue::Bool(self.kv.is_hybrid));
         out.set("layer_type_counts", layer_counts_value(self.kv.counts));
-        out.set("full_attention_interval", self.full_attention_interval);
-        out.set("num_attention_heads", self.num_attention_heads);
-        out.set("num_key_value_heads", self.num_key_value_heads);
-        out.set("head_dim", self.head_dim);
-        out.set("hidden_size", self.hidden_size);
-        out.set("vocab_size", self.vocab_size);
-        out.set("max_position_embeddings", self.max_position_embeddings);
-        out.set("num_experts", self.num_experts);
-        out.set("num_experts_per_tok", self.num_experts_per_tok);
+        out.set("full_attention_interval", self.full_attention_interval.into_legacy());
+        out.set("num_attention_heads", self.num_attention_heads.into_legacy());
+        out.set("num_key_value_heads", self.num_key_value_heads.into_legacy());
+        out.set("head_dim", self.head_dim.into_legacy());
+        out.set("hidden_size", self.hidden_size.into_legacy());
+        out.set("vocab_size", self.vocab_size.into_legacy());
+        out.set("max_position_embeddings", self.max_position_embeddings.into_legacy());
+        out.set("num_experts", self.num_experts.into_legacy());
+        out.set("num_experts_per_tok", self.num_experts_per_tok.into_legacy());
         out.set(
             "native_weight_bytes",
             self.native_weight_bytes.map_or(PyValue::None, PyValue::Int),
@@ -1585,24 +1587,10 @@ fn parse_config_at(model_path: &PyStr, host_path: PyStr) -> Res<ParsedModel> {
     }
     let config_value = read_model_json(&config_path)?;
     let config = config_value.value().mapping("get")?;
-    let (text_config, key, remapped_from) = match config {
-        ModelObject::Native(map) => {
-            let resolved = text_config_of_value(map)?;
-            (
-                resolved.nested.map(ModelObject::Native),
-                resolved.key,
-                resolved.remapped_from,
-            )
-        }
-        ModelObject::Legacy(map) => {
-            let resolved = text_config_of(map)?;
-            (
-                resolved.nested.map(ModelObject::Legacy),
-                resolved.key,
-                resolved.remapped_from,
-            )
-        }
-    };
+    let ResolvedConfig { nested: text_config, key, remapped_from } = resolve_text_config(
+        |key| config.get(key).is_some(),
+        |key| config.get(key).and_then(ModelValue::object),
+    )?;
     if let Some(key) = key.filter(|key| *key != "text_config" || remapped_from.is_some()) {
         let source = remapped_from.unwrap_or(key);
         note(
@@ -1673,38 +1661,38 @@ fn parse_config_at(model_path: &PyStr, host_path: PyStr) -> Res<ParsedModel> {
     let is_mla =
         !qk_nope_head_dim.is_null() || !qk_rope_head_dim.is_null() || !kv_lora_rank.is_null();
 
-    let mut head_dim = field("head_dim").to_legacy();
-    if matches!(head_dim.peel(), PyValue::None) {
+    let mut head_dim = field("head_dim").to_owned();
+    if head_dim.value().is_null() {
         if is_mla && !qk_nope_head_dim.is_null() && !qk_rope_head_dim.is_null() {
             let sum = qk_nope_head_dim.int()? + qk_rope_head_dim.int()?;
-            head_dim = PyValue::Int(sum);
+            head_dim = ModelJson::from_integer(sum);
             note(
                 Message::new()
                     .lit("MLA 감지(qk_nope=")
-                    .val(&qk_nope_head_dim.to_legacy())
+                    .field(qk_nope_head_dim)
                     .lit(", qk_rope=")
-                    .val(&qk_rope_head_dim.to_legacy())
+                    .field(qk_rope_head_dim)
                     .lit(", kv_lora_rank=")
-                    .val(&kv_lora_rank.to_legacy())
+                    .field(kv_lora_rank)
                     .lit(") → head_dim=")
-                    .val(&head_dim)
+                    .field(head_dim.value())
                     .lit(" 사용. KV_cache 공식은 MLA 압축 KV 미반영 → 과대추정(보수적·OOM 안전)")
                     .done(),
             );
         } else if !hidden_size.is_null() && num_attention_heads.is_truthy() {
             head_dim = match (hidden_size.integer(), num_attention_heads.integer()) {
                 (Some(size), Some(heads)) => {
-                    PyValue::Int(crate::model_dyn::int_floor_div(&size, &heads)?)
+                    ModelJson::from_integer(crate::model_dyn::int_floor_div(&size, &heads)?)
                 }
-                _ => floor_div(&hidden_size.to_legacy(), &num_attention_heads.to_legacy())?,
+                _ => crate::model_dyn::floor_div_fields(hidden_size, num_attention_heads)?,
             };
             if is_mla {
                 note(
                     Message::new()
                         .lit("head_dim 누락 + MLA 신호(kv_lora_rank=")
-                        .val(&kv_lora_rank.to_legacy())
+                        .field(kv_lora_rank)
                         .lit(") 감지지만 qk_nope/qk_rope_head_dim 불완전 → hidden_size // num_attention_heads =")
-                        .val(&head_dim)
+                        .field(head_dim.value())
                         .lit(" 폴백(근거 약함, KV_cache 과대/오추정 가능)")
                         .done(),
                 );
@@ -1762,10 +1750,7 @@ fn parse_config_at(model_path: &PyStr, host_path: PyStr) -> Res<ParsedModel> {
             ModelValue::Native(&default_dtype)
         }
     };
-    let (serve_bpw, dtype_warn) = match native_dtype {
-        ModelValue::Native(dtype) => quant_table::dtype_bpw_value(dtype)?,
-        ModelValue::Legacy(dtype) => quant_table::dtype_bpw_parts(dtype)?,
-    };
+    let (serve_bpw, dtype_warn) = quant_table::dtype_bpw_field(native_dtype)?;
     if let Some(warning) = dtype_warn {
         note(s(&warning));
     }
@@ -1823,7 +1808,7 @@ fn parse_config_at(model_path: &PyStr, host_path: PyStr) -> Res<ParsedModel> {
                     .lit(", bpw=")
                     .float(disk_bpw)
                     .lit(") != native_dtype(")
-                    .val(&native_dtype.to_legacy())
+                    .field(native_dtype)
                     .lit(", bpw=")
                     .float(serve_bpw)
                     .lit(") — 저장 정밀도 ≠ config dtype. ")
@@ -1910,26 +1895,26 @@ fn parse_config_at(model_path: &PyStr, host_path: PyStr) -> Res<ParsedModel> {
     Ok(ParsedModel {
         host_path,
         model_id: model_id_of(model_path),
-        model_type: model_type.to_legacy(),
-        architectures: architectures.to_legacy(),
+        model_type: model_type.to_owned(),
+        architectures: architectures.to_owned(),
         is_moe,
-        native_dtype: native_dtype.to_legacy(),
+        native_dtype: native_dtype.to_owned(),
         serve_bpw,
         disk_dtype,
         disk_bpw,
         prequantized,
-        quant_method: quant_method.to_legacy(),
-        num_hidden_layers: num_hidden_layers.to_legacy(),
+        quant_method: quant_method.to_owned(),
+        num_hidden_layers: num_hidden_layers.to_owned(),
         kv,
-        full_attention_interval: full_attention_interval.to_legacy(),
-        num_attention_heads: num_attention_heads.to_legacy(),
-        num_key_value_heads: num_key_value_heads.to_legacy(),
+        full_attention_interval: full_attention_interval.to_owned(),
+        num_attention_heads: num_attention_heads.to_owned(),
+        num_key_value_heads: num_key_value_heads.to_owned(),
         head_dim,
-        hidden_size: hidden_size.to_legacy(),
-        vocab_size: vocab_size.to_legacy(),
-        max_position_embeddings: max_position_embeddings.to_legacy(),
-        num_experts: num_experts.to_legacy(),
-        num_experts_per_tok: num_experts_per_tok.to_legacy(),
+        hidden_size: hidden_size.to_owned(),
+        vocab_size: vocab_size.to_owned(),
+        max_position_embeddings: max_position_embeddings.to_owned(),
+        num_experts: num_experts.to_owned(),
+        num_experts_per_tok: num_experts_per_tok.to_owned(),
         native_weight_bytes,
         num_params,
         weight_basis,

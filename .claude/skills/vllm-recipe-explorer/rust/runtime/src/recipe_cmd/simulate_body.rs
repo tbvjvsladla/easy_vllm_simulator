@@ -66,6 +66,8 @@ fn trial_integer(value: &Value) -> Option<i64> {
 fn lockset_integer(value: ModelValue<'_>) -> Option<i64> {
     match value {
         ModelValue::Native(value) => trial_integer(value),
+        ModelValue::Wire(_) => value.floating().map(|num| num.trunc() as i64)
+            .or_else(|| i64::try_from(value.integer()?).ok()),
         ModelValue::Legacy(value) => match value.peel() {
             PyValue::Float(number) => Some(number.trunc() as i64),
             _ => i64::try_from(crate::model_dyn::as_integer(value)?).ok(),
@@ -397,7 +399,7 @@ fn enrich_trial_profile(trial: &mut ModelJson, device_total: f64, gmu_fallback: 
     // A profile can supply a string such as "inf" that the formula reads as a float.
     if numbers.iter().any(|(_, value)| !value.is_finite()) {
         if let ModelJson::Native(value) = trial {
-            *trial = ModelJson::Legacy(PyValue::from(std::mem::take(value)));
+            *trial = ModelJson::Wire(std::mem::take(value).into());
         }
     }
     match trial {
@@ -410,14 +412,19 @@ fn enrich_trial_profile(trial: &mut ModelJson, device_total: f64, gmu_fallback: 
             }
             fields.insert("gmu_source".into(), Value::from(source));
         }
-        ModelJson::Legacy(PyValue::Dict(trial)) => {
-            let Some(PyValue::Dict(fields)) = trial.get_mut("vllm_profile") else {
+        ModelJson::Wire(agent_runtime_support::json::wire::Record::Object(trial)) => {
+            use agent_runtime_support::json::wire::Record;
+            use crate::model_files::set_record_field;
+
+            let Some((_, Record::Object(fields))) = trial.iter_mut()
+                .find(|(key, _)| key.as_str() == Some("vllm_profile"))
+            else {
                 unreachable!("profile enrichment requires an object");
             };
             for (key, value) in numbers {
-                fields.set(key, PyValue::Float(value));
+                set_record_field(fields, key, Record::Float(value));
             }
-            fields.set("gmu_source", PyValue::str(source));
+            set_record_field(fields, "gmu_source", Record::String(source.to_owned().into()));
         }
         _ => unreachable!("trial record"),
     }
@@ -468,6 +475,7 @@ fn lite_charges(root: &PyStr, cand_path: &PyStr) -> Step<(i64, Option<String>, O
     let reentry = status.value().get("reentry").and_then(|value| value.get("status")).ok()
         .and_then(ModelValue::text).and_then(|text| match text {
             ModelText::Native(text) => Some(text.to_owned()),
+            ModelText::Wire(text) => text.as_str().map(str::to_owned),
             ModelText::Legacy(text) => text.to_utf8(),
         });
     Ok((spent, reentry, Some(format!("{} reconciliation.charges", rel))))
@@ -854,7 +862,7 @@ pub fn cmd_simulate_engine(
     let mut history: Vec<Value> = Vec::new();
     let mut converged = false;
     let mut final_trial = None;
-    let mut final_class: Option<Classification<PyValue>> = None;
+    let mut final_class: Option<Classification<agent_runtime_support::json::wire::Record>> = None;
     let mut batch_decided = !plan.derive;
     let mut clamp_provisional = false;
     let mut derivation: Option<Map<String, Value>> = None;
@@ -885,8 +893,10 @@ pub fn cmd_simulate_engine(
 
     // A derived batch or clamp from a previous run may have been cleared.
     // Keep any values still outside the native domain until the YAML writer.
-    if let ModelJson::Legacy(value) = candidate {
-        candidate = ModelJson::from_exact(value);
+    if let ModelJson::Wire(value) = &candidate {
+        if let Some(native) = value.project() {
+            candidate = ModelJson::Native(native);
+        }
     }
 
     let clamp_of = |profile: &Profile, cand: &Map<String, Value>, block: Option<i64>| -> sm::Clamp {
@@ -968,7 +978,13 @@ pub fn cmd_simulate_engine(
             let path = path.to_pystr();
             is_file(&path).then(|| read_bytes(&path).ok()).flatten()
         }).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
-        sl(log.write_trial(trial_number, &log_text, trial_fields.field("vllm_profile"), candidate.value(), trial_fields.field("functional")))?;
+        sl(log.write_trial(crate::simlog::TrialLog {
+            number: trial_number,
+            engine_log: &log_text,
+            profile: trial_fields.field("vllm_profile"),
+            candidate: candidate.value(),
+            smoke: trial_fields.field("functional"),
+        }))?;
 
         let ModelJson::Native(Value::Object(cand)) = &mut candidate else {
             unreachable!("the lockset YAML writer rejected the remaining exact values");
@@ -1546,8 +1562,8 @@ fn converged_path(
     }
     let native_total = match total {
         ModelValue::Native(value) => value.clone(),
-        ModelValue::Legacy(value) if engine.is_some() => candidate_value(value)?,
-        ModelValue::Legacy(_) => Value::Null,
+        value if engine.is_some() => candidate_value(&value.to_legacy())?,
+        _ => Value::Null,
     };
     let rec = [
         ("timestamp", Value::from(now_iso())),
@@ -1581,10 +1597,11 @@ fn converged_path(
         let jsonl = join(&join(skill_root, &s("feedback")), &s("recipe_feedback.jsonl"));
         match total {
             ModelValue::Native(_) => raise(feedback::append_record(rec, &jsonl, &Clock::Local))?,
-            ModelValue::Legacy(total) => {
+            other => {
+                let total = other.to_legacy();
                 let PyValue::Dict(mut fields) = PyValue::from(Value::Object(rec)) else { unreachable!() };
                 fields.set("estimated_vram_gb", total.clone());
-                fields.set("actual_vram_gb", total.clone());
+                fields.set("actual_vram_gb", total);
                 raise(feedback::append_input(PyValue::Dict(fields), &jsonl, &Clock::Local))?;
             }
         }
@@ -1596,7 +1613,7 @@ fn converged_path(
 fn breakdown_float(number: f64) -> ModelJson {
     match Number::from_f64(number) {
         Some(number) => ModelJson::Native(Value::Number(number)),
-        None => ModelJson::Legacy(PyValue::Float(number)),
+        None => ModelJson::Wire(agent_runtime_support::json::wire::Record::Float(number)),
     }
 }
 
@@ -1605,14 +1622,14 @@ fn add_breakdown(left: ModelValue<'_>, right: ModelValue<'_>) -> ModelJson {
         let sum = left + right;
         return match json_int(&sum) {
             Ok(value) => ModelJson::Native(value),
-            Err(_) => ModelJson::Legacy(PyValue::Int(sum)),
+            Err(_) => ModelJson::Wire(agent_runtime_support::json::wire::Record::Integer(sum.to_string())),
         };
     }
     breakdown_float(left.float().unwrap_or(0.0) + right.float().unwrap_or(0.0))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn hitl(streams: &mut Streams, log: &RunLog, run_id: &PyStr, cand: &Map<String, Value>, trial: Option<ModelObject<'_>>, fc: Option<&Classification<PyValue>>, history: &[Value], cap: i64, roles: &Roles, ctx: &Ctx) {
+fn hitl(streams: &mut Streams, log: &RunLog, run_id: &PyStr, cand: &Map<String, Value>, trial: Option<ModelObject<'_>>, fc: Option<&Classification<agent_runtime_support::json::wire::Record>>, history: &[Value], cap: i64, roles: &Roles, ctx: &Ctx) {
     let run_dir = log.path();
     let class = fc.map_or(FailureClass::Unknown, |verdict| verdict.class);
     let fclass = class.as_str();

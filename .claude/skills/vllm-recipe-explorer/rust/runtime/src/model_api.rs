@@ -12,50 +12,33 @@ use crate::model_config::{self, DEFAULT_NAS_HOST_ROOT};
 use crate::model_dyn::Warnings;
 use crate::pyexpr::Res;
 use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pyjson::loads_text;
+use crate::api::{bind_failure, read_request, request_bytes, protocol_kwargs, wire_value, WireRequest};
+use agent_runtime_support::json::call::{optional, required, Argument, Param, Signature};
+use agent_runtime_support::json::wire::Kind;
+use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{DictKey, PyDict, PyValue};
 use num_bigint::BigInt;
 use std::ops::Index;
 
-/// One parameter: its name and default (`None` = required).
-pub struct Param {
-    pub name: &'static str,
-    pub default: Option<fn() -> PyValue>,
+fn none() -> Value {
+    Value::Null
 }
 
-const fn required(name: &'static str) -> Param {
-    Param {
-        name,
-        default: None,
-    }
+fn nas_host_root() -> Value {
+    Value::from(DEFAULT_NAS_HOST_ROOT)
 }
 
-const fn optional(name: &'static str, default: fn() -> PyValue) -> Param {
-    Param {
-        name,
-        default: Some(default),
-    }
+fn container_root() -> Value {
+    Value::from("/app/models")
 }
 
-fn none() -> PyValue {
-    PyValue::None
+fn timeout() -> Value {
+    Value::from(8.0)
 }
 
-fn nas_host_root() -> PyValue {
-    PyValue::str(DEFAULT_NAS_HOST_ROOT)
-}
-
-fn container_root() -> PyValue {
-    PyValue::str("/app/models")
-}
-
-fn timeout() -> PyValue {
-    PyValue::Float(8.0)
-}
-
-fn tolerance() -> PyValue {
-    PyValue::Float(0.05)
+fn tolerance() -> Value {
+    Value::from(0.05)
 }
 
 const MAX_PARAMS: usize = 4;
@@ -472,7 +455,7 @@ impl ModelFunction {
             if let Some(source) = source {
                 bound[index] = *source;
             } else if let Some(make) = self.params[index].default {
-                defaults[index - first_default] = Some(make());
+                defaults[index - first_default] = Some(PyValue::from(make()));
             }
         }
         Ok(Call {
@@ -623,42 +606,51 @@ fn request_record(id: PyValue, message: &str) -> PyValue {
 
 /// Answers one request line.
 pub fn answer(line: &PyStr) -> PyValue {
-    let request = match loads_text(line) {
+    let bytes = match request_bytes(line) {
+        Ok(bytes) => bytes,
+        Err(error) => return request_record(PyValue::None, &error),
+    };
+    let document = match read_request(&bytes) {
+        Ok(document) => document,
+        Err(error) => return request_record(PyValue::None, &error),
+    };
+    let request = match WireRequest::parse(&document, None) {
         Ok(request) => request,
-        Err(error) => return request_record(PyValue::None, &format!("not JSON: {error}")),
+        Err((id, message)) => return request_record(id, &message),
     };
-    let PyValue::Dict(members) = &request else {
-        return request_record(PyValue::None, "the request is not an object");
-    };
-    let Some(id) = members.get("id").cloned() else {
-        return request_record(PyValue::None, "the request has no id");
-    };
-    let Some(PyValue::Str(operation)) = members.get("operation") else {
-        return request_record(id, "operation must be a string 'module.function'");
-    };
-    let mut args = match members.get("args") {
-        None => Vec::new(),
-        Some(PyValue::List(items)) => items.clone(),
-        Some(_) => return request_record(id, "args must be an array"),
-    };
-    let mut kwargs = match members.get("kwargs") {
-        None => PyDict::new(),
-        Some(PyValue::Dict(map)) => map.clone(),
-        Some(_) => return request_record(id, "kwargs must be an object"),
-    };
-    let api_base = match members.get("context") {
-        None | Some(PyValue::None) => HF_API_BASE.to_string(),
-        Some(PyValue::Dict(context)) => match context.get("hf_api_base") {
-            Some(PyValue::Str(base)) => base.to_utf8().unwrap_or_default(),
-            None => HF_API_BASE.to_string(),
-            Some(_) => return request_record(id, "context.hf_api_base must be a string"),
+    let api_base = match request.members.get("context").map(|value| value.kind()) {
+        None | Some(Kind::Null) => HF_API_BASE,
+        Some(Kind::Object(context)) => match context.get("hf_api_base").map(|value| value.kind()) {
+            Some(Kind::String(base)) => base.as_str().unwrap_or_default(),
+            None => HF_API_BASE,
+            Some(_) => return request_record(request.id, "context.hf_api_base must be a string"),
         },
-        Some(_) => return request_record(id, "context must be an object"),
+        Some(_) => return request_record(request.id, "context must be an object"),
     };
-    let outcome = resolve(&operation.to_utf8().unwrap_or_default())
-        .and_then(|function| function.call(&mut args, &mut kwargs, &api_base));
+    let mut args: Vec<_> = request.args.iter().map(wire_value).collect();
+    let mut kwargs = protocol_kwargs(request.kwargs, false);
+    let outcome = resolve(request.operation).and_then(|function| {
+        let signature = Signature { name: function.name, params: function.params, rest: false };
+        let bound = signature.bind(request.args, request.kwargs).map_err(bind_failure)?;
+        let first_default = function.params.partition_point(|p| p.default.is_none());
+        let mut sources = [Source::Default; MAX_PARAMS];
+        let mut defaults = [const { None }; MAX_DEFAULTS];
+        for (index, source) in sources.iter_mut().enumerate().take(function.params.len()) {
+            *source = match bound.get(index).expect("all parameters were bound") {
+                Argument::Supplied(_) if index < args.len() => Source::Positional(index),
+                Argument::Supplied(_) => Source::Keyword,
+                Argument::Default(value) => {
+                    defaults[index - first_default] = Some(PyValue::from(value));
+                    Source::Default
+                }
+            };
+        }
+        (function.body)(&mut Call {
+            function, args: &mut args, kwargs: &mut kwargs, sources, first_default, defaults, api_base,
+        })
+    });
     record(
-        id,
+        request.id,
         outcome,
         encode(&PyValue::List(args)),
         encode(&PyValue::Dict(kwargs)),

@@ -21,7 +21,7 @@ use crate::model_api::encode;
 use crate::pyexpr::Res;
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pycall::{optional, required, Param, Signature};
-use agent_runtime_support::pyjson::loads_text_objects;
+use crate::api::{protocol_kwargs, protocol_value, read_request, request_bytes, WireRequest};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use num_bigint::BigInt;
@@ -286,55 +286,21 @@ pub struct Request {
 /// Reads one request line. The members allowed besides `id`, `operation`, `args` and `kwargs` are named by the caller (the
 /// session service allows one more); any other member is refused. `Err` is the finished record to answer with.
 pub fn parse_request(line: &PyStr, extra_members: &[&str]) -> Result<Request, PyValue> {
-    let request = match loads_text_objects(line) {
-        Ok(request) => request,
-        Err(error) => return Err(request_record(PyValue::None, &format!("not JSON: {error}"))),
-    };
-    let PyValue::Dict(members) = request else {
-        return Err(request_record(
-            PyValue::None,
-            "the request is not an object",
-        ));
-    };
-    let Some(id) = members.get("id").cloned() else {
-        return Err(request_record(PyValue::None, "the request has no id"));
-    };
-    for (key, _) in members.iter() {
-        let known = ["id", "operation", "args", "kwargs"]
-            .iter()
-            .chain(extra_members)
-            .any(|name| key.equals(name));
-        if !known {
-            return Err(request_record(
-                id,
-                &format!(
-                    "the request has a member this service does not take: {}",
-                    key.repr()
-                ),
-            ));
-        }
-    }
-    let Some(PyValue::Str(operation)) = members.get("operation") else {
-        return Err(request_record(
-            id,
-            "operation must be a string 'module.function'",
-        ));
-    };
-    let args = match members.get("args") {
-        None => Vec::new(),
-        Some(PyValue::List(items)) => items.clone(),
-        Some(_) => return Err(request_record(id, "args must be an array")),
-    };
-    let kwargs = match members.get("kwargs") {
-        None => PyDict::new(),
-        Some(PyValue::Dict(map)) => map.clone(),
-        Some(_) => return Err(request_record(id, "kwargs must be an object")),
+    let bytes = request_bytes(line).map_err(|error| request_record(PyValue::None, &error))?;
+    let document = read_request(&bytes).map_err(|error| request_record(PyValue::None, &error))?;
+    let request = WireRequest::parse(&document, Some(extra_members))
+        .map_err(|(id, error)| request_record(id, &error))?;
+    let members = protocol_kwargs(request.members, true);
+    // Preserve extended text on the original member even when operation lookup cannot use it.
+    let operation = match members.get("operation") {
+        Some(PyValue::Str(text)) => text.clone(),
+        _ => unreachable!("operation shape was validated"),
     };
     Ok(Request {
-        id,
-        operation: operation.clone(),
-        args,
-        kwargs,
+        id: protocol_value(request.members.get("id").expect("validated id"), true),
+        operation,
+        args: request.args.iter().map(|value| protocol_value(value, true)).collect(),
+        kwargs: protocol_kwargs(request.kwargs, true),
         members,
     })
 }

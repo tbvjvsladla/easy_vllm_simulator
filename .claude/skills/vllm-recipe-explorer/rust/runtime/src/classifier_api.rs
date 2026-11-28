@@ -11,7 +11,7 @@ use crate::model_api::encode;
 use crate::pyexpr::Res;
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pycall::{optional, required, Bound, Param, Signature};
-use agent_runtime_support::pyjson::loads_text_objects;
+use crate::api::{protocol_kwargs, protocol_value, read_request, request_bytes, WireRequest};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
@@ -143,30 +143,22 @@ fn request_record(id: PyValue, message: &str) -> PyValue {
 
 /// Answers one request line.
 pub fn answer(line: &PyStr) -> PyValue {
-    let request = match loads_text_objects(line) {
+    let bytes = match request_bytes(line) {
+        Ok(bytes) => bytes,
+        Err(error) => return request_record(PyValue::None, &error),
+    };
+    let document = match read_request(&bytes) {
+        Ok(document) => document,
+        Err(error) => return request_record(PyValue::None, &error),
+    };
+    let request = match WireRequest::parse(&document, None) {
         Ok(request) => request,
-        Err(error) => return request_record(PyValue::None, &format!("not JSON: {error}")),
+        Err((id, message)) => return request_record(id, &message),
     };
-    let PyValue::Dict(members) = &request else {
-        return request_record(PyValue::None, "the request is not an object");
-    };
-    let Some(id) = members.get("id").cloned() else {
-        return request_record(PyValue::None, "the request has no id");
-    };
-    let Some(PyValue::Str(operation)) = members.get("operation") else {
-        return request_record(id, "operation must be a string 'module.function'");
-    };
-    let args = match members.get("args") {
-        None => Vec::new(),
-        Some(PyValue::List(items)) => items.clone(),
-        Some(_) => return request_record(id, "args must be an array"),
-    };
-    let kwargs = match members.get("kwargs") {
-        None => PyDict::new(),
-        Some(PyValue::Dict(map)) => map.clone(),
-        Some(_) => return request_record(id, "kwargs must be an object"),
-    };
-    let outcome = resolve(&operation.to_utf8().unwrap_or_default())
+    let id = protocol_value(request.members.get("id").expect("validated id"), true);
+    let args = request.args.iter().map(|value| protocol_value(value, true)).collect::<Vec<_>>();
+    let kwargs = protocol_kwargs(request.kwargs, true);
+    let outcome = resolve(request.operation)
         .and_then(|function| function.call(&args, &kwargs));
     record(
         id,

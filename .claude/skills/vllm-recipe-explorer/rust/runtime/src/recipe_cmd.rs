@@ -9,8 +9,8 @@ use crate::recipe_set::{self, Environment, Image, ServingModel};
 use crate::model_cli::Streams;
 use crate::model_config;
 use crate::model_dyn::{json_mapping, json_text, json_truthy, Message};
-use crate::model_files::{is_dir, is_file, join, read_bytes, read_model_json, ModelJson, ModelText, ModelValue};
-use crate::pyexpr::{int_of, Res};
+use crate::model_files::{is_dir, is_file, join, read_bytes, read_model_json, ModelValue};
+use crate::pyexpr::Res;
 use crate::rank_recipes::{auto_candidates_for, rank_candidates, render_ranking};
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pystr::PyStr;
@@ -316,8 +316,8 @@ fn guard_tp(tp: i64, root: &PyStr) -> Step<()> {
 }
 
 /// `_guard_kv_heads(parsed, tp)`.
-fn guard_kv_heads(kvh: &PyValue, tp: i64) -> Step<()> {
-    let Ok(kvh_i) = int_of(kvh) else { return Ok(()) };
+fn guard_kv_heads(kvh: ModelValue<'_>, tp: i64) -> Step<()> {
+    let Ok(kvh_i) = kvh.int() else { return Ok(()) };
     let tp_i = BigInt::from(tp);
     let zero = BigInt::from(0);
     if kvh_i == zero || tp_i == zero {
@@ -329,7 +329,7 @@ fn guard_kv_heads(kvh: &PyValue, tp: i64) -> Step<()> {
             6,
             Message::new()
                 .lit("num_key_value_heads=")
-                .val(kvh)
+                .field(kvh)
                 .lit(&format!(" 가 tp={} 와 상호 분배 불가(양방향 나눗셈 모두 비정수) — tp 조정 필요.", tp))
                 .done(),
         ));
@@ -516,7 +516,7 @@ fn cmd_estimate(
     guard_tp(tp, root)?;
 
     let (container_path, parsed) = parse_serving_model(model_path, &nas_root, container_root)?;
-    guard_kv_heads(&parsed.num_key_value_heads, tp)?;
+    guard_kv_heads(parsed.num_key_value_heads.value(), tp)?;
 
     let limits = EstimateLimits {
         tp: BigInt::from(tp),
@@ -1063,8 +1063,7 @@ fn find_recipe<'a>(snapshot: ModelValue<'a>, recipe_id: &PyStr) -> Res<Option<(M
         };
         for candidate in candidates {
             let matches = match candidate.get("id")?.text() {
-                Some(ModelText::Native(id)) => recipe_id.equals(id),
-                Some(ModelText::Legacy(id)) => recipe_id == id,
+                Some(id) => id.to_pystr() == *recipe_id,
                 None => false,
             };
             if matches {
@@ -1164,27 +1163,20 @@ fn cmd_generate(
     let multi_recipe;
     let recipe = if multi {
         let tp = tp.int().ok().and_then(|n| i64::try_from(n).ok()).unwrap_or(0);
-        multi_recipe = match recipe {
-            ModelValue::Native(JsonValue::Object(fields)) => {
-                let mut fields = fields.clone();
-                for note in apply_multi_knobs(&mut fields, tp)? {
-                    streams.eprint(&note);
-                }
-                ModelJson::Native(JsonValue::Object(fields))
+        let fields = recipe.object().ok_or_else(|| {
+            die(1, "recipe 후보가 매핑이 아니다 — multi 노브를 더할 수 없다")
+        })?;
+        if let Some(note) = multi_tp_note(fields.field("tensor_parallel_size"), tp)? {
+            streams.eprint(&note);
+        }
+        let needs_backend = !fields.field("distributed_executor_backend").is_truthy();
+        multi_recipe = {
+            let mut updated = recipe.to_owned();
+            updated.set_field("tensor_parallel_size", JsonValue::from(tp));
+            if needs_backend {
+                updated.set_field("distributed_executor_backend", JsonValue::from("ray"));
             }
-            ModelValue::Legacy(PyValue::Dict(fields)) => {
-                let mut fields = fields.clone();
-                let given = recipe.get("tensor_parallel_size").map_err(raised)?;
-                if let Some(note) = multi_tp_note(given, tp)? {
-                    streams.eprint(&note);
-                }
-                fields.set("tensor_parallel_size", PyValue::int(tp));
-                if !fields.get("distributed_executor_backend").is_some_and(PyValue::is_truthy) {
-                    fields.set("distributed_executor_backend", PyValue::str("ray"));
-                }
-                ModelJson::Legacy(PyValue::Dict(fields))
-            }
-            _ => return Err(die(1, "recipe 후보가 매핑이 아니다 — multi 노브를 더할 수 없다")),
+            updated
         };
         multi_recipe.value()
     } else {
@@ -1283,7 +1275,7 @@ fn cmd_generate(
     let jsonl = join(feedback_dir, &s("recipe_feedback.jsonl"));
     let native = fields.into_iter().map(|(key, value)| match value {
         ModelValue::Native(value) => Ok((key.into(), value.clone())),
-        ModelValue::Legacy(_) => Err(()),
+        ModelValue::Wire(_) | ModelValue::Legacy(_) => Err(()),
     }).collect();
     match native {
         Ok(record) => feedback::append_record(record, &jsonl, &Clock::Local),

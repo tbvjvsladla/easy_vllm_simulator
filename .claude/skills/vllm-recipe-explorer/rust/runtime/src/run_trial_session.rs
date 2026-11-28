@@ -11,7 +11,7 @@
 //! unprotected entry (a stderr line: with no node directory there is nowhere to record it, as in the original).
 //! Progress lines go to stderr live, as in the original.
 
-use crate::functional_smoke::{smoke_model, Plain};
+use crate::functional_smoke::{smoke_model, Plain, SmokeInputs};
 use crate::model_dyn::{json_float, json_text};
 use crate::model_files::{ModelJson, ModelObject, ModelValue};
 use crate::run_trial::{
@@ -21,7 +21,7 @@ use crate::run_trial::{
 };
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{float_repr, PyDict, PyValue};
+use agent_runtime_support::pyvalue::{float_repr, PyValue};
 use agent_runtime_support::serde_json::{Map, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -559,7 +559,7 @@ pub fn run_session(
 ) -> Result<Map<String, Value>, SessionError> {
     let trial = match run_session_with_candidate(ModelJson::Native(candidate), simlog_dir, trial_number, opts)? {
         ModelJson::Native(trial) => trial,
-        ModelJson::Legacy(trial) => Value::try_from(&trial)
+        ModelJson::Wire(trial) => Value::try_from(&crate::model_files::record_to_value(&trial))
             .map_err(|error| Failure::new("ValueError", &error.to_string()))?,
     };
     let Value::Object(trial) = trial else { unreachable!("session returns a trial record") };
@@ -596,7 +596,7 @@ pub(crate) fn run_session_with_candidate(
     let served_model_name = if let Some(name) = opts.served_model_name.as_ref().filter(|s| !s.is_empty()) {
         match candidate {
             ModelJson::Native(_) => ModelJson::Native(Value::String(json_text(name)?)),
-            ModelJson::Legacy(_) => ModelJson::Legacy(PyValue::Str(name.clone())),
+            ModelJson::Wire(_) => ModelJson::from_exact(PyValue::Str(name.clone())),
         }
     } else {
         let fields = candidate.value().mapping("get")?;
@@ -605,8 +605,7 @@ pub(crate) fn run_session_with_candidate(
             .filter_map(|key| fields.get(key))
             .find(|value| value.is_truthy());
         match name {
-            Some(ModelValue::Legacy(value)) => ModelJson::Legacy(value.clone()),
-            Some(ModelValue::Native(value)) => ModelJson::Native(value.clone()),
+            Some(value) => value.to_owned(),
             None => ModelJson::Native(Value::from(CONTAINER_MODELS)),
         }
     };
@@ -708,11 +707,8 @@ pub(crate) fn run_session_with_candidate(
     }
 
     let body = outcome?;
-    let effective_gmu = match fields.field("gpu_memory_utilization") {
-        ModelValue::Native(value) => ModelJson::Native(value.clone()),
-        ModelValue::Legacy(value) => ModelJson::Legacy(value.clone()),
-    };
-    let exact = matches!(candidate, ModelJson::Legacy(_)) || matches!(body.functional, ModelJson::Legacy(_));
+    let effective_gmu = fields.field("gpu_memory_utilization").to_owned();
+    let exact = matches!(candidate, ModelJson::Wire(_)) || matches!(body.functional, ModelJson::Wire(_));
     let fields = [
         ("trial_number", ModelJson::Native(Value::from(trial_number))),
         ("candidate", candidate),
@@ -727,11 +723,11 @@ pub(crate) fn run_session_with_candidate(
         ("gmu_cap", ModelJson::Native(gmu_cap_info)),
     ];
     if exact {
-        let mut trial = PyDict::new();
-        for (key, value) in fields {
-            trial.set(key, value.into_legacy());
-        }
-        Ok(ModelJson::Legacy(PyValue::Dict(trial)))
+        Ok(ModelJson::Wire(agent_runtime_support::json::wire::Record::Object(
+            fields.into_iter().map(|(key, value)| {
+                (key.to_owned().into(), value.into_record())
+            }).collect(),
+        )))
     } else {
         let mut trial = Map::new();
         for (key, value) in fields {
@@ -803,9 +799,13 @@ fn session_body(
     let mut functional = ModelJson::Native(Value::Null);
     if healthy {
         let base_url = PyStr::new(&format!("http://127.0.0.1:{}", port));
-        functional = smoke_model(
-            &mut Plain, &base_url, served_model_name, candidate, ModelValue::NULL, smoke_timeout,
-        ).map_err(|r| Failure::new("RuntimeError", &r.message.to_utf8().unwrap_or_default()))?;
+        functional = smoke_model(&mut Plain, SmokeInputs {
+            base_url: &base_url,
+            model: served_model_name,
+            candidate,
+            mocks: ModelValue::NULL,
+            timeout: smoke_timeout,
+        }).map_err(|r| Failure::new("RuntimeError", &r.message.to_utf8().unwrap_or_default()))?;
     }
     let log_text = docker_logs(container);
     write_log(log_path, &log_text)?;

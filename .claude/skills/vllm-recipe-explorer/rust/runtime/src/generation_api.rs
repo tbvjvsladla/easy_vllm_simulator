@@ -25,7 +25,7 @@ use crate::pyexpr::Res;
 use crate::recipe_set::{self, EnvSettings, Request};
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pycall::{optional, required, Bound, Param, Signature};
-use agent_runtime_support::pyjson::loads_text_objects;
+use crate::api::{protocol_kwargs, protocol_value, read_request, request_bytes, WireRequest};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
@@ -423,54 +423,48 @@ pub fn deployed_root() -> PyStr {
 
 /// Answers one request line; `default_root` is the root a request without its own `context.skill_root` gets.
 pub fn answer(line: &PyStr, default_root: &PyStr) -> PyValue {
-    let request = match loads_text_objects(line) {
+    let bytes = match request_bytes(line) {
+        Ok(bytes) => bytes,
+        Err(error) => return request_record(PyValue::None, &error),
+    };
+    let document = match read_request(&bytes) {
+        Ok(document) => document,
+        Err(error) => return request_record(PyValue::None, &error),
+    };
+    let request = match WireRequest::parse(&document, None) {
         Ok(request) => request,
-        Err(error) => return request_record(PyValue::None, &format!("not JSON: {error}")),
+        Err((id, message)) => return request_record(id, &message),
     };
-    let PyValue::Dict(members) = &request else {
-        return request_record(PyValue::None, "the request is not an object");
-    };
-    let Some(id) = members.get("id").cloned() else {
-        return request_record(PyValue::None, "the request has no id");
-    };
-    let Some(PyValue::Str(operation)) = members.get("operation") else {
-        return request_record(id, "operation must be a string 'module.function'");
-    };
-    let args = match members.get("args") {
-        None => Vec::new(),
-        Some(PyValue::List(items)) => items.clone(),
-        Some(_) => return request_record(id, "args must be an array"),
-    };
-    let kwargs = match members.get("kwargs") {
-        None => PyDict::new(),
-        Some(PyValue::Dict(map)) => map.clone(),
-        Some(_) => return request_record(id, "kwargs must be an object"),
-    };
+    let id = protocol_value(request.members.get("id").expect("validated id"), true);
+    let args = request.args.iter().map(|value| protocol_value(value, true)).collect::<Vec<_>>();
+    let kwargs = protocol_kwargs(request.kwargs, true);
+    let members = request.members;
+    use agent_runtime_support::json::wire::Kind;
     let mut context = Context {
         clock: Clock::Local,
         skill_root: default_root.clone(),
     };
-    match members.get("context") {
-        None | Some(PyValue::None) => {}
-        Some(PyValue::Dict(given)) => {
-            match given.get("now_iso") {
-                None | Some(PyValue::None) => {}
-                Some(PyValue::Str(text)) => context.clock = Clock::Fixed(text.clone()),
+    match members.get("context").map(|value| value.kind()) {
+        None | Some(Kind::Null) => {}
+        Some(Kind::Object(given)) => {
+            match given.get("now_iso").map(|value| value.kind()) {
+                None | Some(Kind::Null) => {}
+                Some(Kind::String(text)) => context.clock = Clock::Fixed(crate::model_files::wire_text(text)),
                 Some(_) => return request_record(id, "context.now_iso must be a string"),
             }
-            match given.get("skill_root") {
-                None | Some(PyValue::None) => {}
-                Some(PyValue::Str(text)) => context.skill_root = text.clone(),
+            match given.get("skill_root").map(|value| value.kind()) {
+                None | Some(Kind::Null) => {}
+                Some(Kind::String(text)) => context.skill_root = crate::model_files::wire_text(text),
                 Some(_) => return request_record(id, "context.skill_root must be a string"),
             }
         }
         Some(_) => return request_record(id, "context must be an object"),
     }
     // `result_format` is a member of the request itself (never of `kwargs` or `context`, which carry the caller's data).
-    let items = match members.get("result_format") {
+    let items = match members.get("result_format").map(|value| value.kind()) {
         None => false,
-        Some(PyValue::Str(format)) if format.equals("dict-items") => {
-            if !operation.equals("feedback_log._normalize") {
+        Some(Kind::String(format)) if format.as_str() == Some("dict-items") => {
+            if request.operation != "feedback_log._normalize" {
                 return request_record(
                     id,
                     "result_format \"dict-items\" is supported only by feedback_log._normalize",
@@ -481,7 +475,7 @@ pub fn answer(line: &PyStr, default_root: &PyStr) -> PyValue {
         Some(_) => return request_record(id, "result_format must be the string \"dict-items\""),
     };
     let mut stderr = PyStr::default();
-    let outcome = resolve(&operation.to_utf8().unwrap_or_default())
+    let outcome = resolve(request.operation)
         .and_then(|function| function.call(&args, &kwargs, &context, &mut stderr));
     record(
         id,

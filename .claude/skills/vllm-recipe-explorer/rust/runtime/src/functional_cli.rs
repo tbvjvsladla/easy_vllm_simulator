@@ -10,7 +10,7 @@
 
 use crate::cliparse::{Kind, Opt, Spec, Value};
 use crate::escalation::Raised;
-use crate::functional_smoke::{smoke_model, Observe};
+use crate::functional_smoke::{smoke_model, Observe, SmokeInputs};
 use crate::memory::open_text_file;
 use crate::model_files::{load_failure, model_json_from_text, os_failure, ModelJson, ModelValue};
 use crate::transform_cli::{finish, parse_command, Console, Exit, ProcessConsole};
@@ -202,16 +202,15 @@ pub fn execute(
             let mock = mock.as_ref().map_or(ModelValue::NULL, ModelJson::value);
             let model = match model.to_utf8() {
                 Some(text) => ModelJson::Native(Json::String(text)),
-                None => ModelJson::Legacy(PyValue::Str(model.clone())),
+                None => ModelJson::from_exact(PyValue::Str(model.clone())),
             };
-            smoke_model(
-                observer,
-                base,
-                model.value(),
-                candidate.value(),
-                mock,
+            smoke_model(observer, SmokeInputs {
+                base_url: base,
+                model: model.value(),
+                candidate: candidate.value(),
+                mocks: mock,
                 timeout,
-            )
+            })
             .map(ModelJson::into_legacy)
         },
     )

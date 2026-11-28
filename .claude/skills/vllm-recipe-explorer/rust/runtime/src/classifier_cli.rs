@@ -3,7 +3,7 @@
 //! name in usage and help is the original `.py` name; an exception nothing handles ends the run with the complete final
 //! `Class: message` block on standard error, status 1.
 
-use crate::classifier::{classify, classify_legacy};
+use crate::classifier::{classify, classify_wire};
 use crate::cli::{dumps, Run};
 use crate::cliparse::{parse as parse_arguments, Kind, Opt, Outcome, Spec, Value};
 use crate::model_cli::{uncaught, Streams};
@@ -129,12 +129,8 @@ fn classify_file(
             Err(failure) => return Err(failure),
         }
     }
-    let length = typical.cloned().map_or(PyValue::None, PyValue::Int);
-    classify_legacy(
-        &trial.into_legacy(),
-        &PyValue::Float(budget),
-        &PyValue::Float(margin),
-        &length,
-    )
-    .map(PyValue::Dict)
+    use agent_runtime_support::json::wire::Record;
+    let length = typical.map_or(Record::Null, |length| Record::Integer(length.to_string()));
+    classify_wire(&trial.into_record(), budget, margin, &length)
+        .map(|row| crate::model_files::record_to_value(&row))
 }

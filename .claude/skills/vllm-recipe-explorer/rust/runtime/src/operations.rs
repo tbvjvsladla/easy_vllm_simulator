@@ -5,35 +5,18 @@
 use crate::pyexpr::Res;
 use crate::{estimate_vram as ev, quant_table as qt, rank_recipes as rr};
 use agent_runtime_support::failure::Failure;
+use agent_runtime_support::json::call::{optional, required, Argument, Param, Signature};
+use agent_runtime_support::json::wire::{Array, Fields};
+use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use std::ops::Index;
 
-/// One parameter of an original function: its name and default (`None` = required).
-pub struct Param {
-    pub name: &'static str,
-    pub default: Option<fn() -> PyValue>,
+fn none() -> Value {
+    Value::Null
 }
 
-const fn required(name: &'static str) -> Param {
-    Param {
-        name,
-        default: None,
-    }
-}
-
-const fn optional(name: &'static str, default: fn() -> PyValue) -> Param {
-    Param {
-        name,
-        default: Some(default),
-    }
-}
-
-fn none() -> PyValue {
-    PyValue::None
-}
-
-fn two() -> PyValue {
-    PyValue::int(2)
+fn two() -> Value {
+    Value::from(2)
 }
 
 /// The most parameters any function has (`max_feasible_max_len` and `max_feasible_batch`); [`Arguments`] keeps them inline.
@@ -399,7 +382,7 @@ impl Function {
                 .zip(&supplied[first_default..]),
         ) {
             if value.is_none() {
-                *slot = param.default.map(|make| make());
+                *slot = param.default.map(|make| PyValue::from(make()));
             }
         }
         Ok(Arguments {
@@ -416,6 +399,24 @@ impl Function {
         Ok((0..self.params.len())
             .map(|index| bound[index].clone())
             .collect())
+    }
+
+    pub(crate) fn call_wire(&self, args: Array<'_>, kwargs: Fields<'_>) -> Res<PyValue> {
+        let signature = Signature { name: self.name, params: self.params, rest: false };
+        let bound = signature.bind(args, kwargs).map_err(crate::api::bind_failure)?;
+        let values: [PyValue; MAX_PARAMS] = std::array::from_fn(|index| {
+            match bound.get(index) {
+                Some(Argument::Supplied(value)) => crate::api::wire_value(value),
+                Some(Argument::Default(value)) => PyValue::from(value),
+                None => PyValue::None,
+            }
+        });
+        let arguments = Arguments {
+            supplied: std::array::from_fn(|index| Some(&values[index])),
+            first_default: self.params.len(),
+            defaults: [const { None }; MAX_DEFAULTS],
+        };
+        (self.body)(&arguments)
     }
 
     /// Binds (borrowing) and runs.

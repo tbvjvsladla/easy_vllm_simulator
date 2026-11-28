@@ -67,14 +67,14 @@ impl<'a> EstimateModel<'a> {
 
     pub(crate) fn native_quant(self) -> Res<PyValue> {
         match self {
-            Self::Parsed(model) => Ok(model.quant_method.clone()),
+            Self::Parsed(model) => Ok(model.quant_method.value().to_legacy()),
             Self::Report(report) => Ok(report.get("quant_method_native")?.to_legacy()),
         }
     }
 
     pub(crate) fn context_cap(self) -> Res<Option<BigInt>> {
         let value = match self {
-            Self::Parsed(model) => ModelValue::Legacy(&model.max_position_embeddings),
+            Self::Parsed(model) => model.max_position_embeddings.value(),
             Self::Report(report) => report.get("max_position_embeddings")?,
         };
         value.is_truthy().then(|| value.int()).transpose()
@@ -98,7 +98,7 @@ impl<'a> EstimateModel<'a> {
 
     fn total_layers(self) -> Res<ModelValue<'a>> {
         match self {
-            Self::Parsed(model) => Ok(ModelValue::Legacy(&model.num_hidden_layers)),
+            Self::Parsed(model) => Ok(model.num_hidden_layers.value()),
             Self::Report(report) => report.get("num_hidden_layers"),
         }
     }
@@ -135,8 +135,8 @@ impl<'a> EstimateModel<'a> {
     fn kv_dimensions(self) -> Res<(ModelValue<'a>, ModelValue<'a>)> {
         match self {
             Self::Parsed(model) => Ok((
-                ModelValue::Legacy(&model.num_key_value_heads),
-                ModelValue::Legacy(&model.head_dim),
+                model.num_key_value_heads.value(),
+                model.head_dim.value(),
             )),
             Self::Report(report) => {
                 Ok((report.get("num_key_value_heads")?, report.get("head_dim")?))

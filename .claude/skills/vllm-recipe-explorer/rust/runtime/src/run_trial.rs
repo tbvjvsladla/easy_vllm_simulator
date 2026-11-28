@@ -8,7 +8,8 @@ use crate::model_files::{ModelJson, ModelObject, ModelValue};
 use crate::pyexpr::Res;
 use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{float_repr, PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::{json, Map, Value};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -695,25 +696,6 @@ pub fn mock_result(
     ).into_iter().map(|(key, value)| (key.into(), value)).collect())
 }
 
-fn mock_result_exact(
-    candidate: PyValue,
-    trial_number: i64,
-    profile: (PyValue, PyValue),
-    log_path: &PyStr,
-    provenance: &str,
-) -> Res<PyValue> {
-    require_mock_provenance(provenance)?;
-    let load_ok = !matches!(profile.0.peel(), PyValue::None);
-    let mut result = PyDict::new();
-    for (key, value) in mock_fields(
-        PyValue::int(trial_number), candidate, PyValue::Bool(load_ok), profile,
-        PyValue::Str(log_path.clone()), PyValue::str(provenance), PyValue::None,
-    ) {
-        result.set(key, value);
-    }
-    Ok(PyValue::Dict(result))
-}
-
 fn require_mock_provenance(provenance: &str) -> Res<()> {
     if provenance == PROVENANCE_MEASURED {
         return Err(Failure::new(
@@ -760,18 +742,33 @@ pub(crate) fn mock_trial_record(
             Ok(ModelJson::Native(Value::Object(fields)))
         }
         (candidate, mock) => {
+            require_mock_provenance(provenance)?;
             let wrapped = mock.value().object().filter(|fields| {
                 fields.get("vllm_profile").is_some() || fields.get("functional").is_some()
             });
             let profile = match wrapped {
                 Some(fields) => (
-                    fields.field("vllm_profile").to_legacy(),
-                    fields.field("functional").to_legacy(),
+                    fields.field("vllm_profile").to_owned().into_record(),
+                    fields.field("functional").to_owned().into_record(),
                 ),
-                None => (mock.into_legacy(), PyValue::None),
+                None => (mock.into_record(), Record::Null),
             };
-            mock_result_exact(candidate.into_legacy(), trial_number, profile, log_path, provenance)
-                .map(ModelJson::Legacy)
+            let load_ok = !matches!(profile.0, Record::Null);
+            let log_path = Record::String(agent_runtime_support::json::wire::Text::from_code_points(
+                log_path.code_points().to_vec(),
+            ));
+            let fields = mock_fields(
+                Record::Integer(trial_number.to_string()),
+                candidate.into_record(),
+                Record::Bool(load_ok),
+                profile,
+                log_path,
+                Record::String(provenance.to_owned().into()),
+                Record::Null,
+            );
+            Ok(ModelJson::Wire(Record::Object(
+                fields.into_iter().map(|(key, value)| (key.to_owned().into(), value)).collect(),
+            )))
         }
     }
 }

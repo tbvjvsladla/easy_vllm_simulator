@@ -480,7 +480,7 @@ impl SmokeValue for Value {
     fn decode_reply(text: &PyStr) -> Result<Self, Raised> {
         match model_json_from_text(text).map_err(failure)? {
             ModelJson::Native(value) => Ok(value),
-            ModelJson::Legacy(value) => Value::try_from(&value)
+            ModelJson::Wire(value) => Value::try_from(&crate::model_files::record_to_value(&value))
                 .map_err(|error| failure(Failure::new("ValueError", &error.to_string()))),
         }
     }
@@ -665,14 +665,19 @@ pub fn smoke(
     )
 }
 
+pub(crate) struct SmokeInputs<'a> {
+    pub base_url: &'a PyStr,
+    pub model: ModelValue<'a>,
+    pub candidate: ModelValue<'a>,
+    pub mocks: ModelValue<'a>,
+    pub timeout: f64,
+}
+
 pub(crate) fn smoke_model(
     observer: &mut dyn Observe,
-    base: &PyStr,
-    model: ModelValue<'_>,
-    candidate: ModelValue<'_>,
-    mocks: ModelValue<'_>,
-    timeout: f64,
+    inputs: SmokeInputs<'_>,
 ) -> Result<ModelJson, Raised> {
+    let SmokeInputs { base_url: base, model, candidate, mocks, timeout } = inputs;
     let timeout = PyValue::Float(timeout);
     match (model, candidate, mocks) {
         (ModelValue::Native(model), ModelValue::Native(candidate), ModelValue::Native(mocks)) => {
@@ -700,7 +705,7 @@ pub(crate) fn smoke_model(
             &mocks.to_legacy(),
             |payload| exchange(observer, base, payload, &timeout),
         )
-        .map(ModelJson::Legacy),
+        .map(ModelJson::from_exact),
     }
 }
 

@@ -9,6 +9,7 @@ use crate::model_dyn::{int_floor_div, json_int, json_member, json_text, json_tru
 use crate::model_files::ModelValue;
 use crate::pyexpr::{exception, Res};
 use agent_runtime_support::failure::Failure;
+use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::pydyn::{as_get_target, ensure_hashable};
 use agent_runtime_support::pyops::{compare, multiply, Compare};
 use agent_runtime_support::pystr::PyStr;
@@ -157,6 +158,51 @@ impl TrialValue for Value {
         ModelValue::Native(self)
     }
 }
+impl TrialValue for Record {
+    type Object = Vec<(Text<'static>, Record)>;
+
+    fn member(&self, key: &str) -> Res<&Self> {
+        if !matches!(self, Self::Object(_)) {
+            return Err(Failure::new("AttributeError",
+                &format!("'{}' object has no attribute 'get'", self.type_name())));
+        }
+        Ok(self.get(key).unwrap_or(&Self::Null))
+    }
+    fn put(map: &mut <Self as TrialValue>::Object, key: &str, value: Self) {
+        crate::model_files::set_record_field(map, key, value);
+    }
+    fn object(map: <Self as TrialValue>::Object) -> Self {
+        Self::Object(map)
+    }
+    fn boolean(&self) -> Option<bool> {
+        match self {
+            Self::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+    fn truthy(&self) -> bool {
+        self.field_value().is_truthy()
+    }
+    fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+    fn null() -> Self {
+        Self::Null
+    }
+    fn from_bool(flag: bool) -> Self {
+        Self::Bool(flag)
+    }
+    fn from_int(number: BigInt) -> Res<Self> {
+        Ok(Self::Integer(number.to_string()))
+    }
+    fn from_text(text: PyStr) -> Res<Self> {
+        Ok(Self::String(Text::from_code_points(text.code_points().to_vec())))
+    }
+    fn field_value(&self) -> ModelValue<'_> {
+        ModelValue::Wire(self)
+    }
+}
+
 /// `kv_fit_check(trial_result, typical_request_tokens)`: the KV-fit of the batch against the engine's reported KV tokens, as the
 /// original's dict. A check that cannot be made says so in `reason` (and leaves `checked` false).
 pub fn kv_fit_check(trial: &PyValue, typical: &PyValue) -> Res<PyDict> {
@@ -186,9 +232,10 @@ fn kv_fit_fields<V: TrialValue>(check: KvFitCheck<V>) -> Res<V::Object> {
     Ok(out)
 }
 
-impl KvFitCheck<PyValue> {
+impl KvFitCheck<Record> {
     pub(crate) fn report(&self) -> PyValue {
-        PyValue::Dict(kv_fit_fields(self.clone()).expect("KV-fit fields are representable"))
+        let fields = kv_fit_fields(self.clone()).expect("KV-fit fields are representable");
+        crate::model_files::record_to_value(&Record::Object(fields))
     }
 }
 
@@ -389,14 +436,9 @@ fn fixed_float(number: f64, places: u32) -> String {
 }
 
 fn fixed_number(value: ModelValue<'_>, places: u32) -> Res<String> {
-    let value = match value {
-        ModelValue::Legacy(value) => ModelValue::Legacy(value.peel()),
-        ModelValue::Native(_) => value,
-    };
     // Fixed-decimal interpolation accepts real numbers, while float() also parses text.
     match value {
-        ModelValue::Native(Value::Number(_) | Value::Bool(_))
-        | ModelValue::Legacy(PyValue::Int(_) | PyValue::Float(_) | PyValue::Bool(_)) => {
+        value if value.integer().is_some() || value.floating().is_some() => {
             Ok(fixed_float(value.float()?, places))
         }
         _ => Err(Failure::new(
@@ -535,14 +577,14 @@ impl<V> Classification<V> {
     }
 }
 
-impl Classification<PyValue> {
+impl Classification<Record> {
     pub(crate) fn lowered_batch(&self) -> Option<i64> {
         if self.adjustment != Some(Adjustment::Batch) {
             return None;
         }
         // The loop historically used 1 if the exact fit did not fit a serving batch.
         self.kv_fit_check.as_ref()?.fit.as_ref().map(|fit| {
-            ModelValue::Legacy(fit)
+            ModelValue::Wire(fit)
                 .strict_integer()
                 .and_then(|fit| i64::try_from(fit).ok())
                 .unwrap_or(1)
@@ -621,14 +663,14 @@ pub(crate) fn classify_model_decision(
     gib: f64,
     margin: f64,
     typical: &Value,
-) -> Res<Classification<PyValue>> {
+) -> Res<Classification<Record>> {
     use crate::model_files::ModelJson;
 
     match trial {
-        ModelJson::Legacy(trial) => classify_trial(
+        ModelJson::Wire(trial) => classify_trial(
             trial,
             TrialBudget::Native { gib, margin },
-            &PyValue::from(typical),
+            &Record::from(typical.clone()),
         ),
         ModelJson::Native(trial) => {
             let decision = classify_decision(trial, gib, margin, typical)?;
@@ -639,16 +681,24 @@ pub(crate) fn classify_model_decision(
                 kv_fit_check: decision.kv_fit_check.map(|check| KvFitCheck {
                     checked: check.checked,
                     exceeds: check.exceeds,
-                    fit: check.fit.map(PyValue::from),
-                    batch: PyValue::from(check.batch),
-                    length: PyValue::from(check.length),
-                    tokens: PyValue::from(check.tokens),
+                    fit: check.fit.map(Record::from),
+                    batch: Record::from(check.batch),
+                    length: Record::from(check.length),
+                    tokens: Record::from(check.tokens),
                     reason: check.reason,
                 }),
             })
         }
     }
 }
+
+pub(crate) fn classify_wire(
+    trial: &Record, gib: f64, margin: f64, typical: &Record,
+) -> Res<Record> {
+    classification_fields(classify_trial(trial, TrialBudget::Native { gib, margin }, typical)?)
+        .map(Record::Object)
+}
+
 pub(crate) fn classify_legacy(
     trial: &PyValue,
     budget_gib: &PyValue,

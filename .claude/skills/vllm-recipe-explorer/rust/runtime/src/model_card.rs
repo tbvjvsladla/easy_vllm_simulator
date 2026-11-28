@@ -8,8 +8,8 @@ use crate::model_config::{
     count_mxfp4_at, fixed, indexed_shard_paths, is_expert_tensor, Mxfp4Count, INDEX_NAME,
 };
 use crate::model_dyn::{
-    compare_text, contains, dict_from_pairs, ends_with, float_of, int_of, int_over_float,
-    int_over_int, is_os_error, is_value_error, rstrip_slashes, s, KeyMap, Message,
+    compare_text, contains, ends_with, float_of, int_of, int_over_float, int_over_int, is_os_error,
+    is_value_error, rstrip_slashes, s, KeyMap, Message, ModelKey,
 };
 use crate::model_files::{
     basename, entries_ending_with, exists, fspath, is_dir, is_file, join, lower,
@@ -59,11 +59,10 @@ pub const SCALE_DTYPES: [&str; 3] = ["F8_E8M0", "F8_UE8M0", "UE8M0"];
 pub const HIGH_DTYPES: [&str; 6] = ["BF16", "F16", "F32", "FLOAT16", "BFLOAT16", "FLOAT32"];
 pub const INTPACK_DTYPES: [&str; 6] = ["I8", "U8", "UINT8", "INT8", "I4", "U4"];
 
-fn in_set(value: &PyValue, set: &[&str]) -> bool {
-    match value.peel() {
-        PyValue::Str(text) => set.iter().any(|name| text.equals(name)),
-        _ => false,
-    }
+fn in_set(value: &ModelKey, set: &[&str]) -> bool {
+    value
+        .text()
+        .is_some_and(|text| set.iter().any(|name| text.equals(name)))
 }
 
 // ── the original's regular expressions, as matchers ─────────────────────────────────────────────
@@ -431,12 +430,12 @@ impl OffsetBytes {
     }
 }
 
-fn counter_dict(map: &KeyMap<usize>) -> Res<PyValue> {
-    let pairs: Vec<(PyValue, PyValue)> = map
-        .iter()
-        .map(|(key, value)| (key.clone(), PyValue::int(BigInt::from(*value))))
-        .collect();
-    Ok(PyValue::Dict(dict_from_pairs(pairs)?))
+fn counter_dict(map: &KeyMap<usize, ModelKey>) -> PyValue {
+    let mut dict = PyDict::new();
+    for (key, count) in map.iter() {
+        dict.insert_key(key.dict_key(), PyValue::int(BigInt::from(*count)));
+    }
+    PyValue::Dict(dict)
 }
 
 fn offset_bytes(offsets: Option<ModelValue<'_>>) -> Res<OffsetBytes> {
@@ -460,6 +459,7 @@ fn offset_bytes(offsets: Option<ModelValue<'_>>) -> Res<OffsetBytes> {
     }
     let length = match offsets.text() {
         Some(ModelText::Native(text)) => text.chars().count(),
+        Some(ModelText::Wire(text)) => text.code_points().count(),
         Some(ModelText::Legacy(text)) => text.len(),
         None => {
             return Err(Failure::new(
@@ -567,17 +567,18 @@ fn scan_dtypes_at(dir: &PyStr, mxfp4: Option<LayoutEvidence<'_>>) -> Res<Option<
             if key.equals("__metadata__") {
                 continue;
             }
-            let dtype = meta.get("dtype").unwrap_or(ModelValue::NULL).to_legacy();
+            let dtype = meta.get("dtype").unwrap_or(ModelValue::NULL);
             let bytes = offset_bytes(meta.get("data_offsets"))?;
-            *counts.entry(&dtype, || 0)? += 1;
-            nbytes.entry(&dtype, OffsetBytes::zero)?.add(&bytes)?;
+            let dtype = ModelKey::from_open_json(dtype)?;
+            *counts.entry_model(&dtype, || 0) += 1;
+            nbytes.entry_model(&dtype, OffsetBytes::zero).add(&bytes)?;
             let is_expert = is_expert_tensor(key);
             let target = if is_expert {
                 &mut expert_dt
             } else {
                 &mut other_dt
             };
-            *target.entry(&dtype, || 0)? += 1;
+            *target.entry_model(&dtype, || 0) += 1;
         }
     }
     let mut sum = OffsetBytes::zero();
@@ -604,18 +605,17 @@ fn scan_dtypes_at(dir: &PyStr, mxfp4: Option<LayoutEvidence<'_>>) -> Res<Option<
     if has_high {
         precision_classes.push("bf16/fp16");
     }
-    let counts = counter_dict(&counts)?;
-    let mut gib: Vec<(PyValue, PyValue)> = Vec::new();
+    let counts = counter_dict(&counts);
+    let mut byte_gib = PyDict::new();
     for (key, bytes) in nbytes.iter() {
-        gib.push((
-            key.clone(),
+        byte_gib.insert_key(
+            key.dict_key(),
             PyValue::Float(round_to_places(bytes.in_gib()?, 2)),
-        ));
+        );
     }
-    let byte_gib = dict_from_pairs(gib)?;
     let total_gib = round_to_places(sum.in_gib()?, 2);
-    let expert_dtypes = counter_dict(&expert_dt)?;
-    let nonexpert_dtypes = counter_dict(&other_dt)?;
+    let expert_dtypes = counter_dict(&expert_dt);
+    let nonexpert_dtypes = counter_dict(&other_dt);
     let fourbit_experts = match mxfp4 {
         Some(layout) => layout.has_experts()?,
         None => {
