@@ -33,7 +33,9 @@
 #   bash single_serve_up.sh <config_name> [--dry-run] [--node-id <slug>] [--session-id <id>]
 #        [--ready-max <초>] [--ttl-s <초>] [--expected-load-s <초>] [--no-renew-loop]
 #        [--overhead-mib <n>] [--label <text>] [--build-method docker|native]
-# 종료코드: 0=서빙 READY · 2=실행 방식 거부/단계 실패(정리됨) · 3=설정/통로 부재 · 4=RAM 게이트 거부 · 5=health 타임아웃(정리됨)
+#   bash single_serve_up.sh <config_name> --prepare-venv <empty-owned-dir>
+#        --staged-wheelhouse <dir> --uv <path> --expected-image-node <main|sub>
+# 종료코드: 0=서빙 READY 또는 venv PREPARED · 2=실행 방식 거부/단계 실패(정리됨) · 3=설정/통로 부재 · 4=RAM 게이트 거부 · 5=health 타임아웃(정리됨)
 set -uo pipefail
 
 TAG="[single-up]"
@@ -48,6 +50,7 @@ READY_MAX=600
 TTL_S=""            # 미지정이면 blackbox_session(단일 소유자)의 기본값을 쓴다(G-B2)
 EXPECTED_LOAD_S=""
 OVERHEAD_MIB=""
+SERVE_OPTION=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --build-method)
@@ -55,7 +58,14 @@ while [ $# -gt 0 ]; do
         echo "$TAG FAIL: --build-method requires one value, docker or native" >&2
         exit 2
       fi
-      BUILD_METHOD="$2"; shift 2 ;;
+      BUILD_METHOD="$2"; shift 2; continue ;;
+    --prepare-venv)
+      if [ -n "$SERVE_OPTION" ] || [[ -n "$BUILD_METHOD" && "$BUILD_METHOD" != native ]]; then
+        echo "$TAG FAIL: --prepare-venv is a separate Native operation" >&2
+        exit 2
+      fi
+      BUILD_METHOD=native
+      break ;;
     --dry-run)          DRY=1; shift ;;
     --node-id)          EXPLICIT_NODE_ID="${2:-}"; shift 2 ;;
     --session-id)       SESSION_ID="${2:-}"; shift 2 ;;
@@ -67,6 +77,7 @@ while [ $# -gt 0 ]; do
     --label)            LABEL="${2:-}"; shift 2 ;;
     *) echo "$TAG FAIL: 알 수 없는 인자: $1" >&2; exit 3 ;;
   esac
+  SERVE_OPTION=1
 done
 
 SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -75,9 +86,68 @@ cd "$REPO" || exit 3
 
 METHOD="$(bash "$REPO/.claude/skills/terraforming_node/scripts/scan_node.sh" \
   --resolve-build-method --repo "$REPO" --topology single ${BUILD_METHOD:+--build-method "$BUILD_METHOD"})" || exit 2
+prepare_venv() (
+  prep_error() { echo "$TAG FAIL: $*" >&2; exit 2; }
+  local scratch="${1:-}" stage="" uv="" image_node="" image
+  local accept="$SDIR/../references/native_wheelhouse_accept.json"
+  local usage="use --prepare-venv DIR --staged-wheelhouse DIR --uv PATH --expected-image-node main|sub"
+  [ "$#" -gt 0 ] || prep_error "$usage"
+  shift
+  while [ "$#" -gt 0 ]; do
+    [[ -n "${2:-}" && "$2" != --* ]] || prep_error "$usage"
+    case "$1" in
+      --staged-wheelhouse) [ -z "$stage" ] || prep_error "duplicate $1"; stage="$2" ;;
+      --uv) [ -z "$uv" ] || prep_error "duplicate $1"; uv="$2" ;;
+      --expected-image-node) [ -z "$image_node" ] || prep_error "duplicate $1"; image_node="$2" ;;
+      *) prep_error "$usage" ;;
+    esac
+    shift 2
+  done
+  [[ "$CONFIG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ && "$image_node" =~ ^(main|sub)$ ]] || prep_error "$usage"
+  [[ "$scratch" = /* && -d "$scratch" && -O "$scratch" &&
+     "$scratch" = "$(realpath -e -- "$scratch")" ]] ||
+    prep_error "provide an existing canonical directory you own"
+  [[ "$stage" = /* && -d "$stage/wheelhouse" && -f "$stage/closure.json" &&
+     -f "$stage/requirements-closure.txt" ]] || prep_error "an approved local stage is required"
+  stage="$(realpath -e -- "$stage")" || prep_error "cannot resolve the stage"
+  [[ "$scratch/" != "$stage/"* ]] || prep_error "the preparation directory must be outside the stage"
+  [[ "$uv" = /* && -f "$uv" && -x "$uv" ]] || prep_error "provide the provisioner-approved absolute path to uv"
+  [[ -f "$accept" && -r "$accept" ]] || prep_error "approved wheelhouse acceptance is unavailable"
+  image="$(grep '^IMAGE_TAG=' "output/single/envs/.env.$CONFIG" 2>/dev/null)"
+  image="${image#IMAGE_TAG=}"
+  [[ "$image" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*$ ]] ||
+    prep_error "the materialized config must contain one IMAGE_TAG for stage provenance"
+
+  exec 9<"$scratch" || prep_error "cannot open the preparation directory"
+  flock -n 9 || prep_error "the preparation directory is locked"
+  shopt -s nullglob dotglob
+  cd -P -- "$scratch" || prep_error "cannot enter the preparation directory"
+  local -a contents=(*)
+  [ "${#contents[@]}" -eq 0 ] || prep_error "the preparation directory must be empty"
+  umask 077
+  TMPDIR="$scratch" bash "$SDIR/native_wheelhouse.sh" verify \
+    --wheelhouse-dir "$stage" --venv "$scratch/venv" --out-json "$scratch/wheelhouse-verify.json" \
+    --generated-utc "$(date -u +%FT%TZ)" --accept-file "$accept" --uv "$uv" \
+    --expected-image-tag "$image" --expected-image-node "$image_node" ||
+    prep_error "staged wheelhouse verification failed"
+  [[ -f venv/bin/vllm && -x venv/bin/vllm && ! -L venv/bin/vllm &&
+     -f wheelhouse-verify.json && -s wheelhouse-verify.json && ! -L wheelhouse-verify.json ]] ||
+    prep_error "a verified vLLM entrypoint and preparation record are required"
+  echo "$TAG PREPARED venv=$scratch/venv verify=$scratch/wheelhouse-verify.json"
+)
+
 case "$METHOD" in
-  docker) ;;
+  docker)
+    if [ "${1:-}" = --prepare-venv ]; then
+      echo "$TAG FAIL: --prepare-venv requires Native" >&2
+      exit 2
+    fi ;;
   native)
+    if [ "${1:-}" = --prepare-venv ]; then
+      shift
+      prepare_venv "$@"
+      exit $?
+    fi
     echo "$TAG FAIL: Native serving requires a verified run owner and approved preload and cleanup protection (HOST_SAFETY C1)." >&2
     exit 2 ;;
   *) echo "$TAG FAIL: Terraforming resolver did not return docker or native." >&2; exit 2 ;;
