@@ -20,14 +20,15 @@ use crate::pystr::PyStr as CallerText;
 use crate::report_support::{json_text, JsonText};
 use crate::stdout::OutputFailure;
 use crate::terminal;
+use agent_runtime_support::decimal::BigInt;
 use agent_runtime_support::pystr::PyStr as Text;
-use agent_runtime_support::pyvalue::{DumpError, PyValue, StreamError};
+use agent_runtime_support::pyvalue::DumpError;
 use agent_runtime_support::serde_json::Value;
 use role_contract::pyprofile::{self, encode_stream, EncodeFailure, Errors, TextProfile};
 use role_contract::topology::Frame;
 use role_contract::topology_cli::push_frame;
 use role_contract::turn_budget::{
-    self as budget, Declaration, Failure, PrintSite, Raised, SelfTestStop,
+    self as budget, Failure, PrintSite, Raised, SchemaCap, SelfTestStop,
 };
 use std::ffi::OsString;
 use std::io::Write;
@@ -307,37 +308,56 @@ fn print_line(io: &mut Streams<'_>, out: &Text, profile: &TextProfile) -> Result
     }
 }
 
-/// `json.dump(value, sys.stdout, ensure_ascii=False, indent=2)`: chunk by chunk, so a failing chunk leaves the chunks before it.
-fn dump(io: &mut Streams<'_>, value: &PyValue, profile: &TextProfile) -> Result<(), DumpStop> {
-    let mut sink = |chunk: &Text| write_text(io, chunk, profile);
-    let native = Value::try_from(value).ok().filter(|value| {
-        value.as_object().is_some_and(|fields| {
-            !fields.is_empty()
-                && fields
-                    .values()
-                    .all(|field| !field.is_array() && !field.is_object())
-        })
-    });
-    if let Some(Value::Object(fields)) = native {
-        // The owner returns a flat, ordered object. Keep writes on scalar
-        // boundaries because each chunk is encoded and buffered separately.
-        sink(&Text::new("{")).map_err(DumpStop::Stream)?;
-        for (index, (key, value)) in fields.into_iter().enumerate() {
-            sink(&Text::new(if index == 0 { "\n  " } else { ",\n  " }))
-                .map_err(DumpStop::Stream)?;
-            sink(&json_text(&Value::String(key), JsonText::Wire)).map_err(DumpStop::Stream)?;
-            sink(&Text::new(": ")).map_err(DumpStop::Stream)?;
-            sink(&json_text(&value, JsonText::Wire)).map_err(DumpStop::Stream)?;
+enum BudgetField<'a> {
+    Null,
+    True,
+    Integer(&'a BigInt),
+    Text(&'a Text),
+}
+
+impl<'a> From<&'a SchemaCap> for BudgetField<'a> {
+    fn from(cap: &'a SchemaCap) -> Self {
+        match cap {
+            SchemaCap::True => Self::True,
+            SchemaCap::Integer(value) => Self::Integer(value),
         }
-        sink(&Text::new("\n")).map_err(DumpStop::Stream)?;
-        return sink(&Text::new("}")).map_err(DumpStop::Stream);
     }
-    value
-        .json_dump_chunks(2, &mut sink)
-        .map_err(|error| match error {
-            StreamError::Dump(error) => DumpStop::Value(error),
-            StreamError::Sink(stop) => DumpStop::Stream(stop),
-        })
+}
+
+fn dump(
+    io: &mut Streams<'_>,
+    fields: &[(&str, BudgetField<'_>)],
+    profile: &TextProfile,
+) -> Result<(), DumpStop> {
+    let mut sink = |chunk: &Text| write_text(io, chunk, profile).map_err(DumpStop::Stream);
+    sink(&Text::new("{"))?;
+    // Each chunk is encoded and buffered separately by the owner.
+    for (index, (key, value)) in fields.iter().enumerate() {
+        sink(&Text::new(if index == 0 { "\n  " } else { ",\n  " }))?;
+        let mut quoted = Text::default();
+        Text::new(key).write_json(&mut quoted, false);
+        sink(&quoted)?;
+        sink(&Text::new(": "))?;
+        let encoded = match value {
+            BudgetField::Null => Text::new("null"),
+            BudgetField::True => Text::new("true"),
+            BudgetField::Integer(value) => {
+                let decimal = value.to_string();
+                if decimal.trim_start_matches('-').len() > 4300 {
+                    return Err(DumpStop::Value(DumpError::IntegerTooLong));
+                }
+                Text::new(&decimal)
+            }
+            BudgetField::Text(value) => {
+                let mut quoted = Text::default();
+                value.write_json(&mut quoted, false);
+                quoted
+            }
+        };
+        sink(&encoded)?;
+    }
+    sink(&Text::new("\n"))?;
+    sink(&Text::new("}"))
 }
 
 enum DumpStop {
@@ -549,12 +569,6 @@ fn native(
     }
 }
 
-fn int_of(matches: &argv::Matches, action: usize) -> PyValue {
-    matches
-        .int(action)
-        .map_or(PyValue::None, |number| PyValue::int(number.clone()))
-}
-
 /// The owner dies with an uncaught exception: the traceback on stderr, status 1. A `SystemExit` with a message prints just the message.
 fn die(
     io: &mut Streams<'_>,
@@ -637,7 +651,16 @@ fn run_caps(owner: &[u8], schema: &Text, profile: &TextProfile, io: &mut Streams
         Ok(document) => document,
         Err(Failure::Raised(raised)) => return die(io, owner, profile, vec![], &raised),
     };
-    if let Err(stop) = dump(io, &document, profile) {
+    let source = Text::new(&document.source);
+    let fields = [
+        ("max_turns", BudgetField::from(&document.max_turns)),
+        (
+            "timeout_seconds",
+            BudgetField::from(&document.timeout_seconds),
+        ),
+        ("source", BudgetField::Text(&source)),
+    ];
+    if let Err(stop) = dump(io, &fields, profile) {
         return dump_failed(
             io,
             owner,
@@ -656,22 +679,33 @@ fn run_declare(
     profile: &TextProfile,
     io: &mut Streams<'_>,
 ) -> i32 {
-    let source = match matches.value(arg::SOURCE) {
-        Some(value) if !value.is_empty() => PyValue::Str(text(value)),
-        _ => PyValue::str(""),
-    };
-    let declaration = Declaration::new(
-        int_of(matches, arg::MAX_TURNS),
-        int_of(matches, arg::TIMEOUT_SECONDS),
-        source,
-    );
-    let declared = match budget::declare(&declaration, schema) {
+    let source = matches.value(arg::SOURCE).map_or_else(Text::default, text);
+    let declared = match budget::declare_native(
+        matches.int(arg::MAX_TURNS),
+        matches.int(arg::TIMEOUT_SECONDS),
+        &source,
+        schema,
+    ) {
         Ok(declared) => declared,
         Err(Failure::Raised(raised)) => {
             return die(io, owner, profile, vec![declare_call()], &raised)
         }
     };
-    if let Err(stop) = dump(io, &declared, profile) {
+    let fields = [
+        (
+            "max_turns",
+            declared
+                .max_turns
+                .as_ref()
+                .map_or(BudgetField::Null, BudgetField::Integer),
+        ),
+        (
+            "timeout_seconds",
+            BudgetField::Integer(&declared.timeout_seconds),
+        ),
+        ("source", BudgetField::Text(&declared.source)),
+    ];
+    if let Err(stop) = dump(io, &fields, profile) {
         return dump_failed(
             io,
             owner,

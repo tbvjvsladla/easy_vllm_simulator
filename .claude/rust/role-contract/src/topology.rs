@@ -11,12 +11,14 @@
 //! are source metadata, and a site whose frames were not observed says so ([`Where::Opaque`]).
 
 use crate::campaign::{self, is_file, os_class, os_error_message, os_error_text, ReadFailure};
-use agent_runtime_support::pyjson::utf8_error_text;
-use agent_runtime_support::pystr::{is_python_space, PyStr};
+use crate::load::{load_yaml_at, LoadFailure};
+use agent_runtime_support::json::wire;
+use agent_runtime_support::pyjson::{loads, utf8_error_text};
+use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{json, Map, Value};
+use agent_runtime_support::text::is_space;
 use agent_runtime_support::value_bridge::BridgeError;
-use agent_runtime_support::yaml;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -553,9 +555,7 @@ fn git(
 ) -> Result<Option<String>, Crash> {
     match git_run(repo, args) {
         GitRun::Ok(bytes) => Ok(Some(
-            translate_newlines(&bytes)
-                .trim_matches(|c: char| is_python_space(c.into()))
-                .to_owned(),
+            translate_newlines(&bytes).trim_matches(is_space).to_owned(),
         )),
         GitRun::None => Ok(None),
         GitRun::Undecodable {
@@ -810,13 +810,6 @@ fn attribute_error(value: &PyValue, line: u32, code: &'static str, expr: &'stati
     })
 }
 
-fn truthy_or(value: Option<&PyValue>, default: PyValue) -> PyValue {
-    match value {
-        Some(v) if v.is_truthy() => v.clone(),
-        _ => default,
-    }
-}
-
 fn repr_of(value: &PyValue) -> String {
     value.repr()
 }
@@ -847,24 +840,16 @@ fn manifest_leg(
         leg3["detail"] = json!("manifest 가 없다 -- 비추적 산출물이라 미테라포밍 클론·워크트리에는 없는 것이 정상이다. **존재**는 policy:TERRAFORM_FLAG_GATE 가 요구하고, 이 술어는 **일치**만 본다");
         return Ok(());
     }
-    let loaded: Result<Value, String> =
-        match std::fs::File::open(Path::new(std::ffi::OsStr::from_bytes(&mpath))) {
-            Err(error) => Err(os_error_message(&error, &mpath)),
-            Ok(file) => {
-                if file.metadata().map(|m| m.is_dir()).unwrap_or(false) {
-                    Err(os_error_message(
-                        &std::io::Error::from_raw_os_error(21),
-                        &mpath,
-                    ))
-                } else {
-                    let mut bytes = Vec::new();
-                    match std::io::Read::read_to_end(&mut &file, &mut bytes) {
-                        Err(error) => Err(os_error_message(&error, &mpath)),
-                        Ok(_) => yaml::from_slice(&bytes).map_err(|error| error.to_string()),
-                    }
+    let loaded =
+        load_yaml_at(Path::new(std::ffi::OsStr::from_bytes(&mpath))).map_err(
+            |failure| match failure {
+                LoadFailure::Os { error, filename } => {
+                    os_error_message(&error, filename.as_os_str().as_bytes())
                 }
-            }
-        };
+                LoadFailure::Yaml(error) => error.to_string(),
+                LoadFailure::EmbeddedNull => "embedded null byte".to_owned(),
+            },
+        );
     let manifest = match loaded {
         Err(message) => {
             leg3["status"] = json!("red");
@@ -907,7 +892,7 @@ fn manifest_leg(
             leg3["status"] = json!("red");
             reasons.push(format!(
                 "MANIFEST_MISMATCH: output/{mtopo}/manifest.yaml#topology={} 인데 통로는 {} 다 -- manifest 가 권위이므로 통로 선택이 틀렸거나 manifest 가 오염됐다",
-                PyValue::from(&value).repr(), text.repr()
+                crate::repr(&value), text.repr()
             ));
         }
         leg3["value"] = value;
@@ -919,22 +904,88 @@ fn os_class_name(error: &std::io::Error) -> &'static str {
     os_class(error)
 }
 
-/// Iteration over a Python value (`for n in value`): list items, dict keys, string characters; anything else is the
-/// `TypeError` the original raises.
-fn iterate(value: &PyValue) -> Result<Vec<PyValue>, PyValue> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items.clone()),
-        PyValue::Dict(dict) => Ok(dict
-            .iter()
-            .map(|(key, _)| PyValue::Str(key.clone()))
-            .collect()),
-        PyValue::Str(text) => Ok(text
-            .code_points()
-            .iter()
-            .map(|c| PyValue::Str(PyStr::from_code_points(vec![*c])))
-            .collect()),
-        other => Err(other.clone()),
+pub(crate) fn wire_truthy(value: wire::Value<'_>) -> bool {
+    match value.kind() {
+        wire::Kind::Null => false,
+        wire::Kind::Bool(value) => value,
+        wire::Kind::Number(wire::Number::Integer(value)) => value != "0" && value != "-0",
+        wire::Kind::Number(wire::Number::Float(value)) => value.parse::<f64>().ok() != Some(0.0),
+        wire::Kind::String(value) => value.code_points().next().is_some(),
+        wire::Kind::Array(value) => !value.is_empty(),
+        wire::Kind::Object(value) => value.iter().next().is_some(),
     }
+}
+
+// Only the selected report values and the operands in exception records require
+// the compatibility representation at the existing wire output boundary.
+fn report_field(value: wire::Value<'_>) -> PyValue {
+    let text = std::str::from_utf8(value.raw()).expect("campaign input was decoded as UTF-8");
+    loads(text).expect("the open JSON reader already validated the field")
+}
+
+type CampaignFields = (PyValue, Vec<(PyValue, PyValue)>);
+
+fn campaign_fields(declaration: wire::Fields<'_>) -> Result<CampaignFields, Crash> {
+    const CONTROL: &str = "cv = (decl.get(\"control_variables\") or {}).get(\"topology\")";
+    const NODES: &str =
+        "nodes = [[n.get(\"node_id\"), n.get(\"topology\")] for n in (decl.get(\"nodes\") or [])]";
+    let controls = match declaration
+        .get("control_variables")
+        .filter(|value| wire_truthy(*value))
+    {
+        Some(value) => value.as_object().ok_or_else(|| {
+            attribute_error(
+                &report_field(value),
+                270,
+                CONTROL,
+                "(decl.get(\"control_variables\") or {}).get",
+            )
+        })?,
+        None => wire::Fields::default(),
+    };
+    let cv = controls.get("topology").map_or(PyValue::None, report_field);
+    let Some(value) = declaration.get("nodes").filter(|value| wire_truthy(*value)) else {
+        return Ok((cv, Vec::new()));
+    };
+    let mut nodes = Vec::new();
+    match value.kind() {
+        wire::Kind::Array(items) => {
+            nodes.reserve(items.len());
+            for item in items.iter() {
+                let node = item
+                    .as_object()
+                    .ok_or_else(|| attribute_error(&report_field(item), 271, NODES, "n.get"))?;
+                nodes.push((
+                    node.get("node_id").map_or(PyValue::None, report_field),
+                    node.get("topology").map_or(PyValue::None, report_field),
+                ));
+            }
+        }
+        wire::Kind::Object(fields) => {
+            let (key, _) = fields.iter().next().expect("a truthy object has a key");
+            let key = PyValue::Str(PyStr::from_code_points(key.code_points().collect()));
+            return Err(attribute_error(&key, 271, NODES, "n.get"));
+        }
+        wire::Kind::String(text) => {
+            let scalar = text
+                .code_points()
+                .next()
+                .expect("a truthy string has a character");
+            let item = PyValue::Str(PyStr::from_code_points(vec![scalar]));
+            return Err(attribute_error(&item, 271, NODES, "n.get"));
+        }
+        _ => {
+            let bad = report_field(value);
+            return Err(crash_eval(
+                "TypeError",
+                format!("'{}' object is not iterable", bad.type_name()),
+                271,
+                NODES,
+                "(decl.get(\"nodes\") or [])",
+            ));
+        }
+    }
+    Ok((cv, nodes))
 }
 
 fn campaign_leg(
@@ -984,35 +1035,13 @@ fn campaign_leg(
         return Ok(());
     }
     let camp_text = PyStr::new(&camp_id);
-    let camp_bytes = crate::pyprofile::fs_encode(&camp_text)
+    let camp_path = crate::pyprofile::fs_path(&camp_text)
         .map_err(|failure| encode_crash(&camp_text, &failure))?;
-    let base = campaign::join(&campaign::join(root, b"campaigns"), &camp_bytes);
-    let decl = campaign::read_declaration(&base)?;
-    let cvs = truthy_or(decl.get("control_variables"), PyValue::Dict(PyDict::new()));
-    let PyValue::Dict(cv_dict) = cvs.peel() else {
-        return Err(attribute_error(
-            &cvs,
-            270,
-            "cv = (decl.get(\"control_variables\") or {}).get(\"topology\")",
-            "(decl.get(\"control_variables\") or {}).get",
-        ));
-    };
-    let cv = cv_dict.get("topology").cloned().unwrap_or(PyValue::None);
-    let nodes_value = truthy_or(decl.get("nodes"), PyValue::List(Vec::new()));
-    let items = iterate(&nodes_value).map_err(|bad| {
-        crash_eval("TypeError", format!("'{}' object is not iterable", bad.type_name()), 271,
-            "nodes = [[n.get(\"node_id\"), n.get(\"topology\")] for n in (decl.get(\"nodes\") or [])]", "(decl.get(\"nodes\") or [])")
-    })?;
-    let mut nodes: Vec<(PyValue, PyValue)> = Vec::new();
-    for item in &items {
-        let PyValue::Dict(node) = item.peel() else {
-            return Err(attribute_error(item, 271, "nodes = [[n.get(\"node_id\"), n.get(\"topology\")] for n in (decl.get(\"nodes\") or [])]", "n.get"));
-        };
-        nodes.push((
-            node.get("node_id").cloned().unwrap_or(PyValue::None),
-            node.get("topology").cloned().unwrap_or(PyValue::None),
-        ));
-    }
+    let base = campaign::join(
+        &campaign::join(root, b"campaigns"),
+        camp_path.as_os_str().as_bytes(),
+    );
+    let (cv, nodes) = campaign::with_declaration_fields(&base, campaign_fields)?;
     put(leg4, "value", cv.clone());
     put(
         leg4,
@@ -1076,7 +1105,23 @@ impl Report {
         Ok(self.document)
     }
 
-    fn into_cli_value(self) -> PyValue {
+    pub fn passed(&self) -> bool {
+        self.document["verdict"].as_str() == Some("PASS")
+    }
+
+    pub fn topology(&self) -> Option<&str> {
+        self.document["topology"].as_str()
+    }
+
+    pub fn reasons(&self) -> impl Iterator<Item = &str> {
+        self.document["reasons"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+    }
+
+    pub(crate) fn into_cli_value(self) -> PyValue {
         let PyValue::Dict(mut report) = PyValue::from(self.document) else {
             unreachable!("the report is an object");
         };

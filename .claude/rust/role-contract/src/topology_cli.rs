@@ -499,33 +499,29 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
             stderr: MAIN_USAGE.as_bytes().to_vec(),
         };
     }
-    let report = match topology::evaluate(&repo, expect.as_deref()) {
+    let report = match topology::Predicate.report(&repo, expect.as_deref()) {
         Ok(report) => report,
         Err(crash) => return crash_output(crash),
     };
-    let field = |name: &str| match report.peel() {
-        PyValue::Dict(d) => d.get(name).cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    };
-    let passed = matches!(field("verdict").peel(), PyValue::Str(t) if t.equals("PASS"));
+    let passed = report.passed();
     if value_format {
-        let topology_value = field("topology");
-        if !passed || !topology_value.is_truthy() {
+        let Some(topology) = report
+            .topology()
+            .filter(|value| passed && !value.is_empty())
+        else {
             let mut err = PyStr::default();
-            if let PyValue::List(reasons) = field("reasons").peel() {
-                for reason in reasons {
-                    err.push_str("[topology_parity] ");
-                    err.push_py(&reason.display_text());
-                    err.push_str("\n");
-                }
+            for reason in report.reasons() {
+                err.push_str("[topology_parity] ");
+                err.push_str(reason);
+                err.push_str("\n");
             }
             return CliOutput {
                 status: EXIT_CONTRACT_VIOLATION,
                 stdout: Vec::new(),
                 stderr: encode_stderr(&err, &env.profile),
             };
-        }
-        let mut line = topology_value.display_text();
+        };
+        let mut line = PyStr::new(topology);
         line.push_str("\n");
         return match encode_stdout(&line, &env.profile) {
             Ok(stdout) => CliOutput {
@@ -536,7 +532,7 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
             Err(crash) => crash_output(crash),
         };
     }
-    let mut body = match report_text(&report) {
+    let mut body = match report_text(&report.into_cli_value()) {
         Ok(body) => body,
         Err(crash) => return crash_output(crash),
     };

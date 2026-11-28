@@ -3,9 +3,9 @@
 //! `PASS|FAIL <name> — <reason>`; the reasons are the native gate's own output, never a recorded answer.
 
 use crate::manifest_gate::{
-    evaluate_manifest_value, manifest_tp_value, EXIT_MISSING_FIELD, EXIT_NO_FLAG, EXIT_OK,
+    evaluate_contract, manifest_tp_value, ManifestEvaluation, ManifestKey, EXIT_MISSING_FIELD,
+    EXIT_NO_FLAG, EXIT_OK,
 };
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{Map, Value};
 
 fn d(pairs: Vec<(&str, Value)>) -> Value {
@@ -50,46 +50,50 @@ impl Cases {
     }
 
     fn chk(&mut self, name: &str, man: &Value, topology: &str, flag: bool, exit: i32) {
-        match evaluate_manifest_value(man, &Value::from(topology)) {
-            Ok(r) => self.push(name, r.flag() == flag && r.exit_code() == exit, text(&r.reason())),
+        match evaluate_contract(man, &Value::from(topology)) {
+            Ok(r) => self.push(
+                name,
+                r.flag() == flag && r.exit_code() == exit,
+                r.reason_text().to_owned(),
+            ),
             Err(failure) => self.push(name, false, format!("{failure:?}")),
         }
     }
 
-    fn eval_with(&mut self, name: &str, man: &Value, topology: &str, ok: impl Fn(&PyDict) -> bool) {
-        match evaluate_manifest_value(man, &Value::from(topology)) {
+    fn eval_with(
+        &mut self,
+        name: &str,
+        man: &Value,
+        topology: &str,
+        ok: impl Fn(&ManifestEvaluation<'_>) -> bool,
+    ) {
+        match evaluate_contract(man, &Value::from(topology)) {
             Ok(r) => {
-                let reason = text(&r.reason());
-                self.push(name, ok(&r.res), reason)
+                let reason = r.reason_text().to_owned();
+                self.push(name, ok(&r), reason)
             }
             Err(failure) => self.push(name, false, format!("{failure:?}")),
         }
     }
 }
 
-fn text(value: &agent_runtime_support::pystr::PyStr) -> String {
-    value.to_utf8().unwrap_or_else(|| value.repr())
+fn warnings_mention(res: &ManifestEvaluation<'_>, needle: &str) -> bool {
+    res.warnings()
+        .is_some_and(|warnings| warnings.iter().any(|warning| warning.contains(needle)))
 }
 
-fn warnings_mention(res: &PyDict, needle: &str) -> bool {
-    match res.get("node_warnings").map(PyValue::peel) {
-        Some(PyValue::List(items)) => items.iter().any(|w| text(&w.display_text()).contains(needle)),
-        _ => false,
-    }
+fn warning_count(res: &ManifestEvaluation<'_>) -> usize {
+    res.warnings().map_or(0, <[String]>::len)
 }
 
-fn warning_count(res: &PyDict) -> usize {
-    match res.get("node_warnings").map(PyValue::peel) {
-        Some(PyValue::List(items)) => items.len(),
-        _ => 0,
-    }
+fn source_of<'a>(res: &'a ManifestEvaluation<'_>, role: &str) -> Option<&'a str> {
+    res.sources()?.iter().find_map(|(key, mode)| {
+        matches!(key, ManifestKey::Text(text) if text == role).then_some(mode.as_str())
+    })
 }
 
-fn source_of(res: &PyDict, role: &str) -> Option<String> {
-    match res.get("effective_model_source").map(PyValue::peel) {
-        Some(PyValue::Dict(map)) => map.get(role).map(|v| text(&v.display_text())),
-        _ => None,
-    }
+fn tp_text(value: Option<&agent_runtime_support::decimal::BigInt>) -> String {
+    value.map_or_else(|| "None".to_owned(), ToString::to_string)
 }
 
 /// Runs the self-test: the printed text (each case line, a blank line, the count line) and the exit status.
@@ -179,11 +183,16 @@ pub fn run() -> (String, i32) {
         ("nodes", Value::Array(vec![node("main"), d(vec![("role", s("sub")), ("model_source", s("ephemeral"))])])),
         ("terraforming", flag_terra()),
     ]);
-    c.eval_with("valid-override(single sub-control)", &single_sub_control, "single", |r| {
-        matches!(r.get("flag").map(PyValue::peel), Some(PyValue::Bool(true)))
-            && source_of(r, "sub").as_deref() == Some("ephemeral")
-            && source_of(r, "main").as_deref() == Some("managed")
-    });
+    c.eval_with(
+        "valid-override(single sub-control)",
+        &single_sub_control,
+        "single",
+        |r| {
+            r.flag()
+                && source_of(r, "sub") == Some("ephemeral")
+                && source_of(r, "main") == Some("managed")
+        },
+    );
     let bad_override = d(vec![
         ("topology", s("single")),
         ("gpus_per_node", i(1)),
@@ -192,10 +201,14 @@ pub fn run() -> (String, i32) {
         ("nodes", Value::Array(vec![node("main"), d(vec![("role", s("sub")), ("model_source", s("nas-bogus"))])])),
         ("terraforming", flag_terra()),
     ]);
-    match evaluate_manifest_value(&bad_override, &Value::from("single")) {
+    match evaluate_contract(&bad_override, &Value::from("single")) {
         Ok(r) => {
             let ok = !r.flag() && r.exit_code() == EXIT_MISSING_FIELD;
-            c.push("bad-override(invalid per-node model_source)", ok, text(&r.reason()))
+            c.push(
+                "bad-override(invalid per-node model_source)",
+                ok,
+                r.reason_text().to_owned(),
+            )
         }
         Err(f) => c.push("bad-override(invalid per-node model_source)", false, format!("{f:?}")),
     }
@@ -222,9 +235,12 @@ pub fn run() -> (String, i32) {
         ("nodes", Value::Array(vec![node("main"), d(vec![("role", s("sub")), ("model_source", s("managed"))])])),
         ("terraforming", flag_terra()),
     ]);
-    c.eval_with("multi-override(WARN, 무시 대상)", &multi_override_warn, "multi", |r| {
-        matches!(r.get("flag").map(PyValue::peel), Some(PyValue::Bool(true))) && warning_count(r) >= 1
-    });
+    c.eval_with(
+        "multi-override(WARN, 무시 대상)",
+        &multi_override_warn,
+        "multi",
+        |r| r.flag() && warning_count(r) >= 1,
+    );
 
     let tp_cases: Vec<(&str, Value, &str, Value)> = vec![
         ("tp-single-empty", d(vec![("gpus_per_node", i(4)), ("nodes", Value::Array(vec![]))]), "single", i(4)),
@@ -236,7 +252,15 @@ pub fn run() -> (String, i32) {
     ];
     for (name, man, topology, expect) in tp_cases {
         match manifest_tp_value(&man, topology) {
-            Ok(Ok(got)) => c.push(name, got == PyValue::from(&expect), format!("tp={} (기대 {})", got.repr(), crate::repr(&expect))),
+            Ok(Ok(got)) => c.push(
+                name,
+                got == expect.as_u64().map(Into::into),
+                format!(
+                    "tp={} (기대 {})",
+                    tp_text(got.as_ref()),
+                    crate::repr(&expect)
+                ),
+            ),
             Ok(Err(why)) => c.push(name, false, format!("ValueError: {why}")),
             Err(f) => c.push(name, false, format!("{f:?}")),
         }
@@ -246,7 +270,14 @@ pub fn run() -> (String, i32) {
         ("tp-str-gpus-raises(B4)", d(vec![("gpus_per_node", s("two")), ("nodes", Value::Array(vec![]))])),
     ] {
         match manifest_tp_value(&man, "single") {
-            Ok(Ok(got)) => c.push(name, false, format!("예외 없이 tp={} 반환(침묵 폴백 생존)", got.repr())),
+            Ok(Ok(got)) => c.push(
+                name,
+                false,
+                format!(
+                    "예외 없이 tp={} 반환(침묵 폴백 생존)",
+                    tp_text(got.as_ref())
+                ),
+            ),
             Ok(Err(why)) => c.push(name, true, format!("ValueError: {why}")),
             Err(f) => c.push(name, false, format!("{f:?}")),
         }

@@ -11,21 +11,19 @@ use agent_runtime_support::yaml::{self, YamlError};
 use std::ffi::OsStr;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
-pub enum LoadFailure {
+pub enum LoadFailure<F = PyStr> {
     /// `ValueError: embedded null byte`.
     EmbeddedNull,
-    /// An operating-system failure of `open`, with the path text Python names in the error.
-    Os {
-        error: std::io::Error,
-        filename: PyStr,
-    },
+    /// An operating-system failure of `open`, with the path named in the error.
+    Os { error: std::io::Error, filename: F },
     /// A YAML or decoding error the reader raised.
     Yaml(Box<YamlError>),
 }
 
-impl LoadFailure {
+impl<F> LoadFailure<F> {
     /// The logical traceback of the original owner for this failure: `load_yaml` at the `open` line (105). `None` for a YAML failure and for
     /// a situation outside the profile: the chain is then not claimed.
     pub fn frames(&self) -> Option<Vec<SourceFrame>> {
@@ -44,14 +42,26 @@ impl LoadFailure {
     }
 }
 
-/// Read native YAML from a lexical filesystem path, retaining its bytes in I/O diagnostics.
+/// Compatibility entry point for callers that expose the decoded filename.
 pub fn load_yaml_path(path: &OsStr) -> Result<Value, LoadFailure> {
-    if path.as_bytes().contains(&0) {
+    load_yaml_at(Path::new(path)).map_err(|failure| match failure {
+        LoadFailure::EmbeddedNull => LoadFailure::EmbeddedNull,
+        LoadFailure::Os { error, filename } => LoadFailure::Os {
+            error,
+            filename: fs_decode(filename.as_os_str().as_bytes()),
+        },
+        LoadFailure::Yaml(error) => LoadFailure::Yaml(error),
+    })
+}
+
+/// Read native YAML from a lexical path. The adapter chooses how to display I/O errors.
+pub fn load_yaml_at(path: &Path) -> Result<Value, LoadFailure<PathBuf>> {
+    if path.as_os_str().as_bytes().contains(&0) {
         return Err(LoadFailure::EmbeddedNull);
     }
     let failed = |error: std::io::Error| LoadFailure::Os {
         error,
-        filename: fs_decode(path.as_bytes()),
+        filename: path.to_owned(),
     };
     let mut file = std::fs::File::open(path).map_err(failed)?;
     // `open()` refuses a directory at the call (EISDIR); `File::open` would succeed and fail at the first read

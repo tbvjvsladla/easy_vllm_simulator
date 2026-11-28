@@ -17,6 +17,9 @@
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::text::{decode_ascii, decode_utf8, surrogateescaped};
 use std::cell::RefCell;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
@@ -285,6 +288,11 @@ pub fn fs_encode(text: &PyStr) -> Result<Vec<u8>, EncodeFailure> {
             })
             .collect(),
     })
+}
+
+/// Encode a path under the current filesystem profile and retain its exact bytes.
+pub fn fs_path(text: &PyStr) -> Result<PathBuf, EncodeFailure> {
+    fs_encode(text).map(|bytes| PathBuf::from(OsString::from_vec(bytes)))
 }
 
 /// The parts of a `UnicodeDecodeError` (its constructor arguments besides the object) and its `str()`.

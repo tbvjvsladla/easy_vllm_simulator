@@ -25,6 +25,7 @@ use role_contract::load::LoadFailure;
 use std::ffi::OsStr;
 use std::fmt::Debug;
 use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Exception class reported when the role bridge cannot answer: a situation outside the library's profile, a query on
@@ -72,7 +73,7 @@ fn errno_class(errno: i32) -> &'static str {
     }
 }
 
-fn failure_of(failure: LoadFailure, path: &PyStr) -> RoleFailure {
+fn failure_of(failure: LoadFailure<PathBuf>, path: &PyStr) -> RoleFailure {
     match failure {
         LoadFailure::EmbeddedNull => RoleFailure::new("ValueError", "embedded null byte"),
         LoadFailure::Os { error, .. } => RoleFailure {
@@ -88,7 +89,7 @@ impl FixedRoleContract {
         let bytes = path.to_surrogateescape_bytes().map_err(|_| {
             bridge("outside the role-contract profile (path_encoding): the path cannot be encoded for the file system")
         })?;
-        role_contract::load::load_yaml_path(OsStr::from_bytes(&bytes))
+        role_contract::load::load_yaml_at(Path::new(OsStr::from_bytes(&bytes)))
             .map_err(|failure| failure_of(failure, path))
     }
 

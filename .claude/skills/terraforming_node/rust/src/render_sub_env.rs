@@ -1515,10 +1515,7 @@ pub fn render_tree(
             })
         })?;
         if !res.flag() {
-            let reason = match res.res.get("reason") {
-                Some(v) => crate::py::text(&v.display_text()),
-                None => "None".into(),
-            };
+            let reason = res.reason_text();
             return Err(sys(format!("[render] FAIL: 서브 manifest 가 테라포밍 계약을 통과하지 못한다 — {reason} ({smp})")));
         }
         let Some(topo_text) = topo.as_str() else {

@@ -1,5 +1,44 @@
 //! Pinned Unicode decimal and digit classifications for numeric text boundaries.
 
+pub use num_bigint::BigInt;
+
+/// Default limit on the number of digits of a decimal integer at a text boundary.
+pub const MAX_INT_DIGITS: usize = 4300;
+
+/// Parse a signed decimal integer with the wire boundary's whitespace and underscore rules.
+pub fn parse_integer(text: &str, max_digits: usize) -> Option<BigInt> {
+    let text = text.trim_matches(|scalar: char| {
+        if scalar.is_ascii() {
+            matches!(scalar, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
+        } else {
+            crate::text::is_space(scalar)
+        }
+    });
+    let (negative, digits) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let mut ascii = Vec::with_capacity(digits.len().min(max_digits));
+    let mut previous_digit = false;
+    for scalar in digits.chars() {
+        if scalar == '_' && previous_digit {
+            previous_digit = false;
+        } else {
+            ascii.push(b'0' + digit_value(scalar)?);
+            if ascii.len() > max_digits {
+                return None;
+            }
+            previous_digit = true;
+        }
+    }
+    if !previous_digit {
+        return None;
+    }
+    let value = BigInt::parse_bytes(&ascii, 10)?;
+    Some(if negative { -value } else { value })
+}
+
 /// Unicode decimal value. Each range starts at zero and holds whole runs of ten digits.
 pub fn digit_value(scalar: char) -> Option<u8> {
     let point = u32::from(scalar);

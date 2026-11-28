@@ -3,12 +3,12 @@
 //! The byte-level replay of the actual ORIGINAL190 capture lives in the B program checks (`manifest_contract_cli`).
 
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::repr_text::exact::{float_repr, repr_str, repr_value};
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
 use role_contract::manifest_gate::{
-    branch_topology_conflict, evaluate_manifest_value, manifest_or_empty,
-    manifest_tp_value, resolve_topology, BranchProbe, Evaluation, GateFailure, CALL_MANIFEST_TP,
+    branch_topology_conflict, evaluate_manifest_value, manifest_or_empty, manifest_tp_value,
+    resolve_topology, BranchProbe, Evaluation, GateFailure, ManifestKey, CALL_MANIFEST_TP,
     ENUMERATE_NODES, GENEXPR_RSTRIP_ATTR, MAN_GET, NEXT_CALL, TP_LEN,
 };
 
@@ -23,8 +23,14 @@ fn answered(yaml: &str, topology: &str) -> Evaluation {
     eval(yaml, topology).unwrap_or_else(|failure| panic!("an answer, got {failure:?}"))
 }
 
-fn reason(evaluation: &Evaluation) -> String {
-    evaluation.reason().to_utf8().expect("UTF-8 reason")
+fn reason(evaluation: &Evaluation) -> &str {
+    evaluation.reason_text()
+}
+
+fn tp_text(evaluation: &Evaluation) -> String {
+    evaluation
+        .tp()
+        .map_or_else(|| "None".to_owned(), ToString::to_string)
 }
 
 fn raised(yaml: &str, topology: &str) -> role_contract::manifest_gate::Raised {
@@ -39,11 +45,7 @@ fn a_valid_manifest_answers_in_the_owners_key_order() {
     let evaluation = answered(OK, "single");
     assert!(evaluation.flag());
     assert_eq!(evaluation.exit_code(), 0);
-    let keys: Vec<String> = evaluation
-        .res
-        .iter()
-        .map(|(key, _)| key.to_utf8().expect("key"))
-        .collect();
+    let keys: Vec<_> = evaluation.keys().collect();
     assert_eq!(
         keys,
         [
@@ -133,20 +135,14 @@ fn gpus_per_node_coercion_follows_int_with_only_type_and_value_errors_caught() {
         ("2.9", "2"),
         ("true", "1"),
         ("\"1_0\"", "10"),
+        ("\"\u{a0}+١_２\u{2003}\"", "12"),
     ] {
         let evaluation = answered(
             &OK.replace("gpus_per_node: 1", &format!("gpus_per_node: {raw}")),
             "single",
         );
         assert!(evaluation.flag(), "gpus_per_node: {raw}");
-        assert_eq!(
-            evaluation
-                .res
-                .get("manifest_tp")
-                .map(PyValue::repr)
-                .as_deref(),
-            Some(tp)
-        );
+        assert_eq!(tp_text(&evaluation), tp);
     }
     for text in [".inf", ".nan"] {
         assert!(yaml::from_str(&OK.replace("gpus_per_node: 1", &format!("gpus_per_node: {text}"))).is_err());
@@ -162,23 +158,14 @@ fn tp_multiplies_the_node_count_only_outside_single() {
         &two.replace("gpus_per_node: 1", "gpus_per_node: 2"),
         "multi",
     );
-    assert_eq!(
-        multi.res.get("manifest_tp").map(PyValue::repr).as_deref(),
-        Some("4")
-    );
+    assert_eq!(tp_text(&multi), "4");
     let single = answered(
         &OK.replace("nodes: []", "nodes: [{role: main}, {role: sub}]"),
         "single",
     );
-    assert_eq!(
-        single.res.get("manifest_tp").map(PyValue::repr).as_deref(),
-        Some("1")
-    );
+    assert_eq!(tp_text(&single), "1");
     let empty = answered(&OK.replace("topology: single", "topology: multi"), "multi");
-    assert_eq!(
-        empty.res.get("manifest_tp").map(PyValue::repr).as_deref(),
-        Some("None")
-    );
+    assert_eq!(tp_text(&empty), "None");
     let failure = raised(
         &OK.replace("topology: single", "topology: multi")
             .replace("nodes: []", "nodes: 5"),
@@ -206,7 +193,7 @@ fn tp_keeps_exact_integers_beyond_the_json_number_range() {
             .replace("gpus_per_node: 1", &format!("gpus_per_node: {raw}"));
         let evaluation = answered(&yaml, "multi");
         assert!(evaluation.flag());
-        assert_eq!(evaluation.res.get("manifest_tp").unwrap().repr(), tp);
+        assert_eq!(tp_text(&evaluation), tp);
     }
 }
 
@@ -275,7 +262,7 @@ fn per_node_model_source_errors_warnings_and_keys() {
     let evaluation = answered(&multi, "multi");
     assert!(evaluation.flag());
     assert_eq!(
-        evaluation.res.get("node_warnings").map(PyValue::repr).as_deref(),
+        evaluation.field("node_warnings").as_ref().map(repr_value).as_deref(),
         Some("['nodes[1](sub).model_source override 는 single-node sub-control 한정 — multi 는 무시(단일 정책)']")
     );
     let unnamed = answered(
@@ -287,9 +274,9 @@ fn per_node_model_source_errors_warnings_and_keys() {
     );
     assert_eq!(
         unnamed
-            .res
-            .get("effective_model_source")
-            .map(PyValue::repr)
+            .field("effective_model_source")
+            .as_ref()
+            .map(repr_value)
             .as_deref(),
         Some("{'node0': 'custom', 'sub': 'managed'}")
     );
@@ -305,9 +292,8 @@ fn the_tiktoken_warning_and_the_generator_exceptions() {
     );
     assert_eq!(
         warned
-            .res
-            .get("node_warnings")
-            .map(|value| value.repr().contains("노드 작업경로(/fixture/proj)")),
+            .field("node_warnings")
+            .map(|value| repr_value(&value).contains("노드 작업경로(/fixture/proj)")),
         Some(true)
     );
     let outside = answered(
@@ -316,9 +302,9 @@ fn the_tiktoken_warning_and_the_generator_exceptions() {
     );
     assert_eq!(
         outside
-            .res
-            .get("node_warnings")
-            .map(PyValue::repr)
+            .field("node_warnings")
+            .as_ref()
+            .map(repr_value)
             .as_deref(),
         Some("[]")
     );
@@ -380,11 +366,20 @@ fn effective_keys(nodes: &str) -> String {
         &OK.replace("nodes: []", &format!("nodes: {nodes}")),
         "single",
     );
-    evaluation
-        .res
-        .get("effective_model_source")
-        .map(PyValue::repr)
-        .expect("effective_model_source")
+    let entries = evaluation.sources().expect("effective_model_source");
+    let fields: Vec<_> = entries
+        .iter()
+        .map(|(key, value)| {
+            let key = match key {
+                ManifestKey::Text(text) => repr_str(text),
+                ManifestKey::Bool(value) => if *value { "True" } else { "False" }.to_owned(),
+                ManifestKey::Int(value) => value.to_string(),
+                ManifestKey::Float(value) => float_repr(*value),
+            };
+            format!("{key}: {}", repr_str(value))
+        })
+        .collect();
+    format!("{{{}}}", fields.join(", "))
 }
 
 #[test]
@@ -459,5 +454,5 @@ fn a_merge_key_in_a_node_reaches_the_gate_as_plain_keys() {
         "nodes: [{role: main, model_source: custom}, {<<: {role: sub}}]",
     );
     let evaluation = answered(&yaml, "single");
-    assert!(evaluation.res.get("effective_model_source").is_some());
+    assert!(evaluation.sources().is_some());
 }

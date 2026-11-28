@@ -127,8 +127,17 @@ fn the_native_report_preserves_json_and_names_the_exact_legacy_value_it_cannot_c
     put(&root, role_contract::campaign::LAUNCHER_REL, b"");
     put(&root, "campaigns/ACTIVE", b"camp-x\n");
     let declaration = "campaigns/camp-x/campaign.yaml";
-    put(&root, declaration, br#"{"control_variables":{"topology":"single"}}"#);
-    let report = Predicate.report(&repo, Some("single")).unwrap().into_value().unwrap();
+    put(
+        &root,
+        declaration,
+        br#"{"control_variables":{"topology":"multi","topology":"single"}}"#,
+    );
+    let report = Predicate
+        .report(&repo, Some("single"))
+        .unwrap()
+        .into_value()
+        .unwrap();
+    assert_eq!(report["legs"]["campaign"]["value"], "single");
     let legacy = evaluate(&repo, Some("single")).unwrap();
     assert_eq!(report, Value::try_from(&legacy).unwrap());
 

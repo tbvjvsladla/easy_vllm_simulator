@@ -17,11 +17,12 @@
 //! (`source_identity::REVIEWED_MANIFEST_CONTRACT`).
 
 use crate::{repr, truthy};
-use agent_runtime_support::pynumber::{int_from_float, int_from_str};
+use agent_runtime_support::decimal::{parse_integer, BigInt, MAX_INT_DIGITS};
+use agent_runtime_support::pynumber::int_from_float;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{DictKey, PyDict, PyValue};
-use agent_runtime_support::pydyn::dict_key;
+use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::{Map, Value};
+use std::borrow::Cow;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
@@ -187,50 +188,6 @@ pub enum GateFailure {
     },
 }
 
-/// The `res` dictionary of `evaluate_contract` in the owner's key order.
-#[derive(Clone, Debug)]
-pub struct Evaluation {
-    pub res: PyDict,
-}
-
-impl Evaluation {
-    /// The owner result's named string field, when it is UTF-8.
-    pub fn text(&self, key: &str) -> Option<String> {
-        match self.res.get(key)?.peel() {
-            PyValue::Str(text) => text.to_utf8(),
-            _ => None,
-        }
-    }
-
-    /// The owner result's named field as a native value when losslessly representable.
-    pub fn field(&self, key: &str) -> Option<Value> {
-        Value::try_from(self.res.get(key)?).ok()
-    }
-
-    pub fn contains_field(&self, key: &str) -> bool {
-        self.res.contains_key(key)
-    }
-
-    pub fn flag(&self) -> bool {
-        matches!(
-            self.res.get("flag").map(PyValue::peel),
-            Some(PyValue::Bool(true))
-        )
-    }
-    pub fn exit_code(&self) -> i32 {
-        match self.res.get("exit_code").map(PyValue::peel) {
-            Some(PyValue::Int(number)) => number.to_string().parse().unwrap_or(EXIT_NO_FLAG),
-            _ => EXIT_NO_FLAG,
-        }
-    }
-    pub fn reason(&self) -> PyStr {
-        match self.res.get("reason").map(PyValue::peel) {
-            Some(PyValue::Str(text)) => text.clone(),
-            _ => PyStr::new(""),
-        }
-    }
-}
-
 fn raised(class: &'static str, message: String, frames: Vec<OwnerFrame>) -> GateFailure {
     GateFailure::Raised(Raised {
         class,
@@ -365,7 +322,7 @@ fn effective_source<'a>(node: &'a Map<String, Value>, top_level: &'a Value) -> &
 
 /// Outcome of `manifest_tp`: the TP (a number or `None`), or the owner's `ValueError` text.
 enum Tp {
-    Value(PyValue),
+    Value(Option<BigInt>),
     ValueError(String),
 }
 
@@ -389,7 +346,7 @@ fn manifest_tp(
                 })?
             }
         }
-        Value::String(text) => int_from_str(&PyStr::new(text)).ok(),
+        Value::String(text) => parse_integer(text, MAX_INT_DIGITS),
         _ => None,
     };
     let gpus = match gpus {
@@ -413,10 +370,10 @@ fn manifest_tp(
         ));
     };
     if single {
-        return Ok(Tp::Value(PyValue::Int(gpus)));
+        return Ok(Tp::Value(Some(gpus)));
     }
     let Some(nodes) = nodes.filter(|value| truthy(value)) else {
-        return Ok(Tp::Value(PyValue::None));
+        return Ok(Tp::Value(None));
     };
     let Some(count) = sized_len(nodes) else {
         return Err(raised(
@@ -425,7 +382,7 @@ fn manifest_tp(
             vec![CALL_MANIFEST_TP, TP_LEN],
         ));
     };
-    Ok(Tp::Value(PyValue::Int(gpus * count)))
+    Ok(Tp::Value(Some(gpus * count)))
 }
 
 /// `manifest_tp(man, topology)` for a caller that only needs the number: `Ok(Ok(tp))` (a number or `None`), `Ok(Err(text))` for the
@@ -433,7 +390,7 @@ fn manifest_tp(
 pub fn manifest_tp_value(
     man: &Value,
     topology: &str,
-) -> Result<Result<PyValue, String>, GateFailure> {
+) -> Result<Result<Option<BigInt>, String>, GateFailure> {
     let topology = Value::String(topology.to_owned());
     manifest_tp(
         man.get("gpus_per_node"),
@@ -448,86 +405,183 @@ pub fn manifest_tp_value(
 
 // ── evaluate_contract ───────────────────────────────────────────────────────────────────
 
-pub(crate) struct ManifestEvaluation<'a> {
-    manifest: &'a Value,
-    // serde_json::Number cannot carry every TP returned by the exact integer arithmetic.
-    pub(crate) tp: PyValue,
+#[derive(Clone, Debug)]
+pub struct ManifestEvaluation<'a> {
+    manifest: Cow<'a, Value>,
+    tp: Option<BigInt>,
     pub(crate) reason: String,
     pub(crate) exit_code: i32,
-    ready: Option<ReadyManifest<'a>>,
+    ready: Option<ReadyManifest>,
 }
 
-struct ReadyManifest<'a> {
+pub type Evaluation = ManifestEvaluation<'static>;
+
+#[derive(Clone, Debug)]
+struct ReadyManifest {
     warnings: Vec<String>,
-    sources: Vec<EffectiveSource<'a>>,
+    sources: Vec<(ManifestKey, String)>,
 }
 
-struct EffectiveSource<'a> {
-    index: usize,
-    role: Option<&'a Value>,
-    mode: &'a Value,
+/// The original scalar key is retained even when two numeric keys compare equal.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ManifestKey {
+    Text(String),
+    Bool(bool),
+    Int(BigInt),
+    Float(f64),
+}
+
+impl ManifestKey {
+    fn integer(&self) -> Option<Cow<'_, BigInt>> {
+        match self {
+            Self::Bool(value) => Some(Cow::Owned(u8::from(*value).into())),
+            Self::Int(value) => Some(Cow::Borrowed(value)),
+            Self::Float(value) if value.fract() == 0.0 => {
+                int_from_float(*value).ok().map(Cow::Owned)
+            }
+            _ => None,
+        }
+    }
+
+    fn same_key(&self, other: &Self) -> bool {
+        self == other || matches!((self.integer(), other.integer()), (Some(a), Some(b)) if a == b)
+    }
+
+    pub fn json_name(&self) -> Cow<'_, str> {
+        match self {
+            Self::Text(text) => Cow::Borrowed(text),
+            Self::Bool(value) => Cow::Borrowed(if *value { "true" } else { "false" }),
+            Self::Int(value) => Cow::Owned(value.to_string()),
+            Self::Float(value) => Cow::Owned(float_repr(*value)),
+        }
+    }
+}
+
+pub(crate) enum ReportField<'a> {
+    Json(Cow<'a, Value>),
+    Tp(&'a BigInt),
+    Warnings(&'a [String]),
+    Sources(&'a [(ManifestKey, String)]),
 }
 
 impl ManifestEvaluation<'_> {
-    pub(crate) fn flag(&self) -> bool {
+    pub fn flag(&self) -> bool {
         self.ready.is_some()
+    }
+
+    pub fn exit_code(&self) -> i32 {
+        self.exit_code
+    }
+
+    pub fn reason_text(&self) -> &str {
+        &self.reason
+    }
+
+    /// Compatibility spelling for callers that still format code-point text.
+    pub fn reason(&self) -> PyStr {
+        PyStr::new(self.reason_text())
+    }
+
+    pub fn tp(&self) -> Option<&BigInt> {
+        self.tp.as_ref()
+    }
+
+    pub fn warnings(&self) -> Option<&[String]> {
+        self.ready.as_ref().map(|ready| ready.warnings.as_slice())
+    }
+
+    pub fn sources(&self) -> Option<&[(ManifestKey, String)]> {
+        self.ready.as_ref().map(|ready| ready.sources.as_slice())
+    }
+
+    pub fn text(&self, key: &str) -> Option<String> {
+        self.field(key)?.as_str().map(str::to_owned)
+    }
+
+    pub fn field(&self, key: &str) -> Option<Value> {
+        match self.fields().find(|(name, _)| *name == key)?.1 {
+            ReportField::Json(value) => Some(value.into_owned()),
+            ReportField::Tp(number) => i64::try_from(number)
+                .map(Value::from)
+                .or_else(|_| u64::try_from(number).map(Value::from))
+                .ok(),
+            ReportField::Warnings(warnings) => Some(Value::Array(
+                warnings.iter().cloned().map(Value::String).collect(),
+            )),
+            ReportField::Sources(sources) => {
+                let fields: Option<Map<String, Value>> = sources
+                    .iter()
+                    .map(|(key, mode)| {
+                        let ManifestKey::Text(key) = key else {
+                            return None;
+                        };
+                        Some((key.clone(), Value::String(mode.clone())))
+                    })
+                    .collect();
+                fields.map(Value::Object)
+            }
+        }
+    }
+
+    pub fn contains_field(&self, key: &str) -> bool {
+        self.fields().any(|(name, _)| name == key)
     }
 
     pub(crate) fn manifest_field(&self, key: &str) -> &Value {
         &self.manifest[key]
     }
 
-    pub(crate) fn into_legacy(self) -> PyDict {
-        let mut res = PyDict::new();
-        res.set("flag", PyValue::Bool(self.flag()));
-        res.set("reason", PyValue::str(&self.reason));
-        res.set("exit_code", PyValue::int(self.exit_code));
-        let raw = |key| PyValue::from(self.manifest_field(key));
+    pub(crate) fn fields(&self) -> impl Iterator<Item = (&'static str, ReportField<'_>)> {
+        let owned = |value| ReportField::Json(Cow::Owned(value));
+        let raw = |key| ReportField::Json(Cow::Borrowed(self.manifest_field(key)));
         let get_or = |key, default| {
-            let value = self.manifest_field(key);
-            if truthy(value) {
-                PyValue::from(value)
+            if truthy(self.manifest_field(key)) {
+                raw(key)
             } else {
-                default
+                owned(default)
             }
         };
-        res.set("topology", raw("topology"));
-        res.set("gpus_per_node", raw("gpus_per_node"));
-        res.set("nodes", get_or("nodes", PyValue::List(Vec::new())));
-        res.set("model_source", raw("model_source"));
-        res.set("nas_model_path", raw("nas_model_path"));
-        res.set(
-            "custom_model_paths",
-            get_or("custom_model_paths", PyValue::Dict(PyDict::new())),
-        );
-        res.set(
-            "quant_model_path",
-            get_or("quant_model_path", PyValue::str("")),
-        );
-        res.set(
-            "tiktoken_host_path",
-            get_or("tiktoken_host_path", PyValue::str("")),
-        );
-        res.set("manifest_tp", self.tp);
-        if let Some(ready) = self.ready {
-            let warnings = ready
-                .warnings
-                .iter()
-                .map(|text| PyValue::str(text))
-                .collect();
-            res.set("node_warnings", PyValue::List(warnings));
-            let mut sources = PyDict::new();
-            for source in ready.sources {
-                let key = match source.role {
-                    Some(role) => dict_key(&PyValue::from(role), source.index)
-                        .expect("effective source roles are hashable scalars"),
-                    None => DictKey::Str(PyStr::new(&format!("node{}", source.index))),
-                };
-                sources.insert_key(key, PyValue::from(source.mode));
-            }
-            res.set("effective_model_source", PyValue::Dict(sources));
-        }
-        res
+        [
+            ("flag", owned(Value::Bool(self.flag()))),
+            ("reason", owned(Value::String(self.reason.clone()))),
+            ("exit_code", owned(Value::from(self.exit_code))),
+            ("topology", raw("topology")),
+            ("gpus_per_node", raw("gpus_per_node")),
+            ("nodes", get_or("nodes", Value::Array(Vec::new()))),
+            ("model_source", raw("model_source")),
+            ("nas_model_path", raw("nas_model_path")),
+            (
+                "custom_model_paths",
+                get_or("custom_model_paths", Value::Object(Map::new())),
+            ),
+            (
+                "quant_model_path",
+                get_or("quant_model_path", Value::String(String::new())),
+            ),
+            (
+                "tiktoken_host_path",
+                get_or("tiktoken_host_path", Value::String(String::new())),
+            ),
+            (
+                "manifest_tp",
+                self.tp()
+                    .map_or_else(|| owned(Value::Null), ReportField::Tp),
+            ),
+        ]
+        .into_iter()
+        .chain(self.ready.as_ref().into_iter().flat_map(|ready| {
+            [
+                ("node_warnings", ReportField::Warnings(&ready.warnings)),
+                (
+                    "effective_model_source",
+                    ReportField::Sources(&ready.sources),
+                ),
+            ]
+        }))
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.fields().map(|(name, _)| name)
     }
 }
 
@@ -545,7 +599,11 @@ fn finish(
 /// arbitrary-size TP integers and role keys whose JSON spelling is shared with a string key.
 pub fn evaluate_manifest_value(man: &Value, topology: &Value) -> Result<Evaluation, GateFailure> {
     evaluate_contract(man, topology).map(|evaluation| Evaluation {
-        res: evaluation.into_legacy(),
+        manifest: Cow::Owned(evaluation.manifest.into_owned()),
+        tp: evaluation.tp,
+        reason: evaluation.reason,
+        exit_code: evaluation.exit_code,
+        ready: evaluation.ready,
     })
 }
 
@@ -561,10 +619,10 @@ pub(crate) fn evaluate_contract<'a>(
     }
     let (tp, tp_error) = match manifest_tp(man.get("gpus_per_node"), man.get("nodes"), topology)? {
         Tp::Value(value) => (value, None),
-        Tp::ValueError(text) => (PyValue::None, Some(text)),
+        Tp::ValueError(text) => (None, Some(text)),
     };
     let mut evaluation = ManifestEvaluation {
-        manifest: man,
+        manifest: Cow::Borrowed(man),
         tp,
         reason: String::new(),
         exit_code: EXIT_NO_FLAG,
@@ -758,29 +816,42 @@ fn first_tiktoken_owner<'a>(
     Ok(None)
 }
 
-/// `{(node.get("role") or "node%d" % i): effective_model_source(node, ms) for i, node in enumerate(nodes) if isinstance(node, dict)}`.
-///
-/// Check roles in order even when the caller only needs the flag. The projection uses
-/// the legacy dictionary to keep the first key's type and position and the last value.
-fn effective_sources<'a>(
-    members: &[(usize, &'a Map<String, Value>)],
-    top_level: &'a Value,
-) -> Result<Vec<EffectiveSource<'a>>, GateFailure> {
-    let mut out = Vec::with_capacity(members.len());
+/// Resolve role keys in node order, retaining the first key and replacing its mode on a collision.
+fn effective_sources(
+    members: &[(usize, &Map<String, Value>)],
+    top_level: &Value,
+) -> Result<Vec<(ManifestKey, String)>, GateFailure> {
+    let mut sources: Vec<(ManifestKey, String)> = Vec::with_capacity(members.len());
     for &(index, node) in members {
-        let role = node.get("role").filter(|value| truthy(value));
-        if let Some(role @ (Value::Array(_) | Value::Object(_))) = role {
-            return Err(raised(
-                "TypeError",
-                format!("unhashable type: '{}'", type_name(role)),
-                vec![EFFECTIVE_KEY],
-            ));
+        let key = match node.get("role").filter(|value| truthy(value)) {
+            None => ManifestKey::Text(format!("node{index}")),
+            Some(Value::String(role)) => ManifestKey::Text(role.clone()),
+            Some(Value::Bool(role)) => ManifestKey::Bool(*role),
+            Some(Value::Number(role)) => {
+                if let Some(value) = role.as_i64() {
+                    ManifestKey::Int(value.into())
+                } else if let Some(value) = role.as_u64() {
+                    ManifestKey::Int(value.into())
+                } else {
+                    ManifestKey::Float(role.as_f64().expect("a JSON float"))
+                }
+            }
+            Some(role) => {
+                return Err(raised(
+                    "TypeError",
+                    format!("unhashable type: '{}'", type_name(role)),
+                    vec![EFFECTIVE_KEY],
+                ));
+            }
+        };
+        let mode = effective_source(node, top_level)
+            .as_str()
+            .expect("validated model source");
+        if let Some((_, previous)) = sources.iter_mut().find(|(role, _)| role.same_key(&key)) {
+            mode.clone_into(previous);
+        } else {
+            sources.push((key, mode.to_owned()));
         }
-        out.push(EffectiveSource {
-            index,
-            role,
-            mode: effective_source(node, top_level),
-        });
     }
-    Ok(out)
+    Ok(sources)
 }

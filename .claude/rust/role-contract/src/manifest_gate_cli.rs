@@ -19,22 +19,21 @@
 //! environment's `PATH`, stdout stripped, every failure `None`).
 
 use crate::campaign::{join, os_error_text};
-use crate::load::{load_yaml_path, LoadFailure};
+use crate::load::{load_yaml_at, LoadFailure};
 use crate::manifest_gate::{
     branch_topology_conflict, evaluate_contract, manifest_or_empty, resolve_topology, BranchProbe,
-    GateFailure, OwnerFrame, Raised, EXIT_NO_MANIFEST, EXIT_TOPOLOGY_MISMATCH, EXIT_USAGE,
-    REDIRECT_TEMPLATE,
+    GateFailure, ManifestEvaluation, OwnerFrame, Raised, ReportField, EXIT_NO_MANIFEST,
+    EXIT_TOPOLOGY_MISMATCH, EXIT_USAGE, REDIRECT_TEMPLATE,
 };
 use crate::pyprofile::fs_decode;
 use crate::topology::{abspath, Frame};
 use crate::topology_cli::push_frame;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{
-    json_key, key_is_float, DumpError, NonStringKey, PyDict, PyValue,
-};
+use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::Value;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 // ── owner frames of `main` ───────────────────────────────────────────────────────────────
@@ -144,27 +143,6 @@ const YIELD_LIST: Std = Std {
     code: "yield from chunks",
     expr: "",
 };
-const RAISE_CIRCULAR: Std = Std {
-    file: "/usr/lib/python3.12/json/encoder.py",
-    line: 285,
-    function: "_iterencode_list",
-    code: "raise ValueError(\"Circular reference detected\")",
-    expr: "",
-};
-const RAISE_CIRCULAR_DICT: Std = Std {
-    file: "/usr/lib/python3.12/json/encoder.py",
-    line: 341,
-    function: "_iterencode_dict",
-    code: "raise ValueError(\"Circular reference detected\")",
-    expr: "",
-};
-const RAISE_BAD_KEY: Std = Std {
-    file: "/usr/lib/python3.12/json/encoder.py",
-    line: 377,
-    function: "_iterencode_dict",
-    code: "raise TypeError(f'keys must be str, int, float, bool or None, '",
-    expr: "",
-};
 const YIELD_INT_DICT: Std = Std {
     file: "/usr/lib/python3.12/json/encoder.py",
     line: 395,
@@ -178,13 +156,6 @@ const YIELD_INT_LIST: Std = Std {
     function: "_iterencode_list",
     code: "yield buf + _intstr(value)",
     expr: "_intstr(value)",
-};
-const RAISE_INT_KEY: Std = Std {
-    file: "/usr/lib/python3.12/json/encoder.py",
-    line: 373,
-    function: "_iterencode_dict",
-    code: "key = _intstr(key)",
-    expr: "_intstr(key)",
 };
 const CALL_LIST_IN_DICT: Std = Std {
     file: "/usr/lib/python3.12/json/encoder.py",
@@ -200,13 +171,6 @@ const CALL_DICT_IN_DICT: Std = Std {
     code: "chunks = _iterencode_dict(value, _current_indent_level)",
     expr: "_iterencode_dict(value, _current_indent_level)",
 };
-const CALL_OTHER_IN_DICT: Std = Std {
-    file: "/usr/lib/python3.12/json/encoder.py",
-    line: 405,
-    function: "_iterencode_dict",
-    code: "chunks = _iterencode(value, _current_indent_level)",
-    expr: "_iterencode(value, _current_indent_level)",
-};
 const CALL_LIST_IN_LIST: Std = Std {
     file: "/usr/lib/python3.12/json/encoder.py",
     line: 321,
@@ -221,13 +185,6 @@ const CALL_DICT_IN_LIST: Std = Std {
     code: "chunks = _iterencode_dict(value, _current_indent_level)",
     expr: "_iterencode_dict(value, _current_indent_level)",
 };
-const CALL_OTHER_IN_LIST: Std = Std {
-    file: "/usr/lib/python3.12/json/encoder.py",
-    line: 325,
-    function: "_iterencode_list",
-    code: "chunks = _iterencode(value, _current_indent_level)",
-    expr: "_iterencode(value, _current_indent_level)",
-};
 /// `yield _floatstr(value)` of a dict value (captured raw R48K06) and `yield buf + _floatstr(value)` of a list item (derived from the same
 /// encoder source, no raw).
 const FLOAT_IN_DICT: Std = Std {
@@ -238,33 +195,12 @@ const FLOAT_IN_DICT: Std = Std {
     expr: "_floatstr(value)",
 };
 /// `key = _floatstr(key)` of a dict KEY that is a float (captured raw R48K08, one case at 995 containers).
-const FLOAT_KEY_IN_DICT: Std = Std {
-    file: "/usr/lib/python3.12/json/encoder.py",
-    line: 364,
-    function: "_iterencode_dict",
-    code: "key = _floatstr(key)",
-    expr: "_floatstr(key)",
-};
 const FLOAT_IN_LIST: Std = Std {
     file: "/usr/lib/python3.12/json/encoder.py",
     line: 317,
     function: "_iterencode_list",
     code: "yield buf + _floatstr(value)",
     expr: "_floatstr(value)",
-};
-const CALL_DEFAULT: Std = Std {
-    file: "/usr/lib/python3.12/json/encoder.py",
-    line: 439,
-    function: "_iterencode",
-    code: "o = _default(o)",
-    expr: "_default(o)",
-};
-const RAISE_NOT_SERIALIZABLE: Std = Std {
-    file: "/usr/lib/python3.12/json/encoder.py",
-    line: 180,
-    function: "default",
-    code: "raise TypeError(f'Object of type {o.__class__.__name__} '",
-    expr: "",
 };
 
 fn std_frame(row: &Std) -> Frame {
@@ -484,26 +420,19 @@ pub fn print_write_failure(owner: &[u8], site: PrintSite, last_line: &PyStr) -> 
     out
 }
 
-fn json_object(entries: Vec<(&str, PyValue)>) -> PyValue {
-    let mut map = PyDict::new();
-    for (key, value) in entries {
-        map.set(key, value);
+fn refusal_json(reason: &PyStr, topology: Option<&str>) -> PyStr {
+    let mut out = PyStr::new("{\"flag\": false, \"reason\": ");
+    reason.write_json(&mut out, false);
+    out.push_str(", \"topology\": ");
+    if let Some(topology) = topology {
+        PyStr::new(topology).write_json(&mut out, false);
+    } else {
+        out.push_str("null");
     }
-    PyValue::Dict(map)
-}
-
-fn refusal_json(reason: &PyStr, topology: PyValue) -> Result<PyStr, Unsupported> {
-    json_object(vec![
-        ("flag", PyValue::Bool(false)),
-        ("reason", PyValue::Str(reason.clone())),
-        ("topology", topology),
-        ("redirect", PyValue::str(REDIRECT_TEMPLATE)),
-    ])
-    .dumps_unicode()
-    .map_err(|error| Unsupported {
-        boundary: "json_refusal",
-        detail: error.to_string(),
-    })
+    out.push_str(", \"redirect\": ");
+    PyStr::new(REDIRECT_TEMPLATE).write_json(&mut out, false);
+    out.push_str("}");
+    out
 }
 
 // ── the real branch probe ───────────────────────────────────────────────────────────────
@@ -617,214 +546,176 @@ enum Container {
 enum Child {
     Dict,
     List,
-    Other,
 }
 
 enum Found {
-    NotSerializable,
-    CircularList,
-    CircularDict,
-    BadKey,
     HugeInt,
-    HugeIntKey,
     TooDeep(Child),
-    /// A leaf the encoder cannot serialize whose own generator frame still fits but whose `default(o)` call does not.
-    DefaultTooDeep,
-    /// A float under the deepest container that still fits: the `floatstr` call of the container's own frame is the one beyond the limit.
     FloatTooDeep,
-    /// A float KEY of the deepest container that still fits: the `floatstr` call of the dict's own frame spelling the key is beyond the limit.
-    FloatKeyTooDeep,
 }
 
-/// The Python frames below the first `_iterencode_dict` generator when `print(json.dumps(res, ...))` runs: the module, `main`,
-/// `json.dumps`, `JSONEncoder.encode` and `_iterencode`. With CPython's default recursion limit the encoder can therefore hold
-/// at most `limit - base` nested containers (one generator frame each); the generator that would create the next one fails.
-const PY_RECURSION_LIMIT: usize = 1000;
-const JSON_BASE_FRAMES: usize = 5;
-const MAX_JSON_CONTAINERS: usize = PY_RECURSION_LIMIT - JSON_BASE_FRAMES;
+/// The encoder can hold one generator frame per enclosing container.
+const MAX_JSON_CONTAINERS: usize = 1000 - 5;
 
-fn too_deep(path: &[Container], child: Child) -> Option<Found> {
-    (path.len() >= MAX_JSON_CONTAINERS).then_some(Found::TooDeep(child))
+struct ReportWriter {
+    output: PyStr,
+    path: Vec<Container>,
 }
 
-/// A leaf the encoder cannot serialize (bytes or an opaque object): its `_iterencode` generator frame is one below the container
-/// that creates it and `default(o)` is called from that frame, so with `MAX - 1` enclosing containers the generator still fits and
-/// the `_default(o)` CALL is the frame that hits the limit (captured: R48K05, 994 containers); with `MAX` the container's own
-/// child-creation line fails like for any other child.
-fn leaf_too_deep(path: &[Container]) -> Option<Found> {
-    too_deep(path, Child::Other)
-        .or_else(|| (path.len() + 1 >= MAX_JSON_CONTAINERS).then_some(Found::DefaultTooDeep))
-}
-
-fn key_is_huge_int(key: &NonStringKey) -> bool {
-    matches!(key.value.as_deref().map(PyValue::peel), Some(PyValue::Int(number)) if too_many_digits(&number.to_string()))
-}
-
-/// The first failing value of `json.dumps` in the encoder's order (a dictionary's key is checked before its value), with the
-/// containers entered on the way (the last one is the container that holds, or for a key failure is, the failing item; for
-/// the recursion limit it is the container whose generator cannot create its child).
-fn find_failure(value: &PyValue, path: &mut Vec<Container>) -> Option<Found> {
-    match value.peel() {
-        PyValue::Int(number) if too_many_digits(&number.to_string()) => Some(Found::HugeInt),
-        PyValue::Float(_) if path.len() >= MAX_JSON_CONTAINERS => Some(Found::FloatTooDeep),
-        PyValue::Bytes(_) => leaf_too_deep(path).or(Some(Found::NotSerializable)),
-        PyValue::Opaque(opaque) if opaque.repr == "[...]" => {
-            too_deep(path, Child::List).or(Some(Found::CircularList))
+impl ReportWriter {
+    fn begin(&mut self, container: Container) -> Result<(), Found> {
+        let (child, open) = match container {
+            Container::Dict => (Child::Dict, "{"),
+            Container::List => (Child::List, "["),
+        };
+        if self.path.len() >= MAX_JSON_CONTAINERS {
+            return Err(Found::TooDeep(child));
         }
-        PyValue::Opaque(opaque) if opaque.repr == "{...}" => {
-            too_deep(path, Child::Dict).or(Some(Found::CircularDict))
+        self.output.push_str(open);
+        self.path.push(container);
+        Ok(())
+    }
+
+    fn entry(&mut self, index: usize) {
+        self.output.push_str(if index == 0 { "\n" } else { ",\n" });
+        self.output.push_str(&"  ".repeat(self.path.len()));
+    }
+
+    fn key(&mut self, index: usize, key: &str) {
+        self.entry(index);
+        self.string(key);
+        self.output.push_str(": ");
+    }
+
+    fn end(&mut self, empty: bool) {
+        let container = self.path.pop().expect("an open JSON container");
+        if !empty {
+            self.output.push_str("\n");
+            self.output.push_str(&"  ".repeat(self.path.len()));
         }
-        PyValue::Opaque(_) => leaf_too_deep(path).or(Some(Found::NotSerializable)),
-        PyValue::List(items) | PyValue::Tuple(items) => {
-            if let Some(found) = too_deep(path, Child::List) {
-                return Some(found);
-            }
-            path.push(Container::List);
-            for item in items {
-                if let Some(found) = find_failure(item, path) {
-                    return Some(found);
+        self.output.push_str(match container {
+            Container::Dict => "}",
+            Container::List => "]",
+        });
+    }
+
+    fn string(&mut self, text: &str) {
+        PyStr::new(text).write_json(&mut self.output, false);
+    }
+
+    fn value(&mut self, value: &Value) -> Result<(), Found> {
+        match value {
+            Value::Null => self.output.push_str("null"),
+            Value::Bool(value) => self.output.push_str(if *value { "true" } else { "false" }),
+            Value::Number(number) => {
+                if number.is_f64() {
+                    if self.path.len() >= MAX_JSON_CONTAINERS {
+                        return Err(Found::FloatTooDeep);
+                    }
+                    self.output
+                        .push_str(&float_repr(number.as_f64().expect("a JSON float")));
+                } else {
+                    self.output.push_str(&number.to_string());
                 }
             }
-            path.pop();
-            None
-        }
-        PyValue::Dict(map) => {
-            if let Some(found) = too_deep(path, Child::Dict) {
-                return Some(found);
-            }
-            path.push(Container::Dict);
-            for (other, _, entry) in map.keyed_entries() {
-                if let Some(key) = other {
-                    if key_is_huge_int(key) {
-                        return Some(Found::HugeIntKey);
-                    }
-                    if key_is_float(key) && path.len() >= MAX_JSON_CONTAINERS {
-                        return Some(Found::FloatKeyTooDeep);
-                    }
-                    if json_key(key).is_err() {
-                        return Some(Found::BadKey);
-                    }
+            Value::String(value) => self.string(value),
+            Value::Array(items) => {
+                self.begin(Container::List)?;
+                for (index, item) in items.iter().enumerate() {
+                    self.entry(index);
+                    self.value(item)?;
                 }
-                if let Some(found) = find_failure(entry, path) {
-                    return Some(found);
+                self.end(items.is_empty());
+            }
+            Value::Object(fields) => {
+                self.begin(Container::Dict)?;
+                for (index, (key, value)) in fields.iter().enumerate() {
+                    self.key(index, key);
+                    self.value(value)?;
+                }
+                self.end(fields.is_empty());
+            }
+        }
+        Ok(())
+    }
+
+    fn report(&mut self, evaluation: &ManifestEvaluation<'_>, path: &[u8]) -> Result<(), Found> {
+        self.begin(Container::Dict)?;
+        for (index, (key, field)) in evaluation.fields().enumerate() {
+            self.key(index, key);
+            match field {
+                ReportField::Json(value) => self.value(&value)?,
+                ReportField::Tp(value) => {
+                    let decimal = value.to_string();
+                    if too_many_digits(&decimal) {
+                        return Err(Found::HugeInt);
+                    }
+                    self.output.push_str(&decimal);
+                }
+                ReportField::Warnings(warnings) => {
+                    self.begin(Container::List)?;
+                    for (index, warning) in warnings.iter().enumerate() {
+                        self.entry(index);
+                        self.string(warning);
+                    }
+                    self.end(warnings.is_empty());
+                }
+                ReportField::Sources(sources) => {
+                    self.begin(Container::Dict)?;
+                    for (index, (role, mode)) in sources.iter().enumerate() {
+                        self.key(index, &role.json_name());
+                        self.string(mode);
+                    }
+                    self.end(sources.is_empty());
                 }
             }
-            path.pop();
-            None
         }
-        _ => None,
+        let next = evaluation.keys().count();
+        self.key(next, "manifest_path");
+        fs_decode(path).write_json(&mut self.output, false);
+        if !evaluation.flag() {
+            self.key(next + 1, "redirect");
+            self.string(REDIRECT_TEMPLATE);
+        }
+        self.end(false);
+        Ok(())
     }
 }
 
-/// Whether the first failure in the encoder's order is an integer KEY beyond the digit limit (the dumper does not refuse it).
-fn has_huge_int_key(res: &PyValue) -> bool {
-    let mut path = Vec::new();
-    matches!(find_failure(res, &mut path), Some(Found::HugeIntKey))
-}
-
-/// The generator line that creates a child inside `parent` (`chunks = _iterencode_*(value, _current_indent_level)`).
 fn call_row(parent: Container, child: Child) -> &'static Std {
     match (parent, child) {
         (Container::Dict, Child::List) => &CALL_LIST_IN_DICT,
         (Container::Dict, Child::Dict) => &CALL_DICT_IN_DICT,
-        (Container::Dict, Child::Other) => &CALL_OTHER_IN_DICT,
         (Container::List, Child::List) => &CALL_LIST_IN_LIST,
         (Container::List, Child::Dict) => &CALL_DICT_IN_LIST,
-        (Container::List, Child::Other) => &CALL_OTHER_IN_LIST,
     }
 }
 
-/// The traceback of `json.dumps(res, ensure_ascii=False, indent=2)` failing with `error`, built from the captured CPython 3.12.3
-/// encoder: the value failures, the key refusal, the circular list and dict, a huge integer in a value, and the recursion limit
-/// (one `yield from chunks` frame per container, the failing container at its child-creation line; the repeated frames are
-/// collapsed by [`render_traceback`]). The huge integer in KEY position (`key = _intstr(key)`, frames 432/406/373) is captured too.
-/// Captured at the recursion limit: the dict-in-dict container (`_iterencode_dict` line 403) and the bytes leaf at 994 enclosing
-/// dicts (R48K05: the `_default(o)` CALL of the leaf's `_iterencode` frame, line 439). The other container kinds and the opaque
-/// leaf at the limit come from the encoder source alone and are UNVERIFIED until a raw exists. Also captured (R48K06/R48K07): a float
-/// value under 995 containers (`yield _floatstr(value)`, line 398) and a cyclic dict at 995 (the child-generator call, line 403, before its
-/// circular check). A float in a LIST at the limit (line 317), a float dict KEY (line 364) and a float inside a set are not captured: the
-/// list form comes from the encoder source, the key form is not modelled (KNOWN LIMIT). An error/failure pair that does not agree is [`Unsupported`] (nothing is
-/// answered by guessing).
-fn dumps_failure(owner: &[u8], res: &PyValue, error: DumpError) -> Result<Answer, Unsupported> {
-    let unsupported = |why: &str| Unsupported {
-        boundary: "json_dumps_traceback",
-        detail: format!("{error}: {why}"),
-    };
-    let mut path = Vec::new();
-    let found = find_failure(res, &mut path);
-    // (containers whose `yield from chunks` frame is on the stack, the frames below them, class, message)
-    let (entered, terminal, class, message) = match (error, found) {
-        // found in the encoder's order and not seen by the dumper, so whatever error it reports later is not the first one
-        (_, Some(Found::HugeIntKey)) => (
-            path.len().saturating_sub(1),
-            vec![&RAISE_INT_KEY],
+/// Build the traceback from the writer's path at the first failure.
+fn dumps_failure(owner: &[u8], path: &[Container], found: Found) -> Answer {
+    let parent = path.last().copied().unwrap_or(Container::Dict);
+    let (terminal, class, message) = match found {
+        Found::HugeInt => (
+            match parent {
+                Container::List => &YIELD_INT_LIST,
+                Container::Dict => &YIELD_INT_DICT,
+            },
             "ValueError",
-            INT_STR_LIMIT_MESSAGE.to_string(),
+            INT_STR_LIMIT_MESSAGE,
         ),
-        (DumpError::NotSerializable(name), Some(Found::NotSerializable)) => (
-            path.len(),
-            vec![&CALL_DEFAULT, &RAISE_NOT_SERIALIZABLE],
-            "TypeError",
-            format!("Object of type {name} is not JSON serializable"),
-        ),
-        (DumpError::Circular, Some(Found::CircularList)) => (
-            path.len(),
-            vec![&RAISE_CIRCULAR],
-            "ValueError",
-            "Circular reference detected".to_string(),
-        ),
-        (DumpError::Circular, Some(Found::CircularDict)) => (
-            path.len(),
-            vec![&RAISE_CIRCULAR_DICT],
-            "ValueError",
-            "Circular reference detected".to_string(),
-        ),
-        (DumpError::IntegerTooLong, Some(Found::HugeInt)) => (
-            path.len().saturating_sub(1),
-            vec![match path.last() {
-                Some(Container::List) => &YIELD_INT_LIST,
-                _ => &YIELD_INT_DICT,
-            }],
-            "ValueError",
-            INT_STR_LIMIT_MESSAGE.to_string(),
-        ),
-        (DumpError::KeyNotAllowed(name), Some(Found::BadKey)) => (
-            path.len().saturating_sub(1),
-            vec![&RAISE_BAD_KEY],
-            "TypeError",
-            format!("keys must be str, int, float, bool or None, not {name}"),
-        ),
-        (DumpError::TooDeep, Some(Found::TooDeep(child))) => (
-            path.len().saturating_sub(1),
-            vec![call_row(
-                path.last().copied().unwrap_or(Container::Dict),
-                child,
-            )],
+        Found::TooDeep(child) => (
+            call_row(parent, child),
             "RecursionError",
-            "maximum recursion depth exceeded".to_string(),
+            "maximum recursion depth exceeded",
         ),
-        (DumpError::TooDeep, Some(Found::FloatTooDeep)) => (
-            path.len().saturating_sub(1),
-            vec![match path.last() {
-                Some(Container::List) => &FLOAT_IN_LIST,
-                _ => &FLOAT_IN_DICT,
-            }],
+        Found::FloatTooDeep => (
+            match parent {
+                Container::List => &FLOAT_IN_LIST,
+                Container::Dict => &FLOAT_IN_DICT,
+            },
             "RecursionError",
-            "maximum recursion depth exceeded".to_string(),
+            "maximum recursion depth exceeded",
         ),
-        (DumpError::TooDeep, Some(Found::FloatKeyTooDeep)) => (
-            path.len().saturating_sub(1),
-            vec![&FLOAT_KEY_IN_DICT],
-            "RecursionError",
-            "maximum recursion depth exceeded".to_string(),
-        ),
-        (DumpError::TooDeep, Some(Found::DefaultTooDeep)) => (
-            path.len(),
-            vec![&CALL_DEFAULT],
-            "RecursionError",
-            "maximum recursion depth exceeded".to_string(),
-        ),
-        _ => return Err(unsupported("no captured traceback exists for this failure")),
     };
     let mut frames = vec![
         owner_frame(owner, &MODULE_EXIT),
@@ -833,14 +724,14 @@ fn dumps_failure(owner: &[u8], res: &PyValue, error: DumpError) -> Result<Answer
         std_frame(&ENCODER_ENCODE),
         std_frame(&ENCODER_TOP),
     ];
-    for container in path.iter().take(entered) {
+    for container in path.iter().take(path.len().saturating_sub(1)) {
         frames.push(std_frame(match container {
             Container::Dict => &YIELD_DICT,
             Container::List => &YIELD_LIST,
         }));
     }
-    frames.extend(terminal.into_iter().map(std_frame));
-    Ok(Answer::crash(&frames, class, &PyStr::new(&message)))
+    frames.push(std_frame(terminal));
+    Answer::crash(&frames, class, &PyStr::new(message))
 }
 
 // ── the run ─────────────────────────────────────────────────────────────────────────────
@@ -851,48 +742,6 @@ const INT_STR_LIMIT_MESSAGE: &str = "Exceeds the limit (4300 digits) for integer
 /// Whether CPython 3.12 refuses to spell an integer written with these decimal digits (sign excluded).
 fn too_many_digits(decimal: &str) -> bool {
     decimal.trim_start_matches('-').len() > INT_STR_DIGIT_LIMIT
-}
-
-/// `%s` of one result value in the plain line.
-fn display(value: &PyValue, key: &str) -> Result<PyStr, Unsupported> {
-    if matches!(value.peel(), PyValue::Int(number) if too_many_digits(&number.to_string())) {
-        return Err(Unsupported {
-            boundary: "int_str_digit_limit",
-            detail: format!("'{key}' is an integer beyond the 4300-digit limit; only the gpus_per_node position of the plain line was captured"),
-        });
-    }
-    Ok(value.display_text())
-}
-
-/// The traceback of the plain line when `gpus_per_node` is an integer beyond the digit limit: the `%` formatting of the
-/// captured original fails on that argument (frame line 454, marked `~~~^^^…` under `res["gpus_per_node"]`).
-fn huge_gpus_traceback(owner: &[u8]) -> PyStr {
-    const CODE: &str = "% (res[\"topology\"], res[\"gpus_per_node\"], res[\"manifest_tp\"], res[\"model_source\"]))";
-    const MARKED: &str = "res[\"gpus_per_node\"]";
-    let mut out = PyStr::new("Traceback (most recent call last):\n");
-    push_frame(&mut out, &owner_frame(owner, &MODULE_EXIT));
-    push_frame(
-        &mut out,
-        &Frame {
-            file: owner.to_vec(),
-            line: 454,
-            function: "main",
-            code: CODE,
-            expr: "",
-        },
-    );
-    let start = CODE.find(MARKED).expect("the argument is in the line");
-    let subscript = MARKED.find('[').expect("a subscript");
-    out.push_str(&format!(
-        "    {}{}{}\n",
-        " ".repeat(start),
-        "~".repeat(subscript),
-        "^".repeat(MARKED.len() - subscript)
-    ));
-    out.push_str("ValueError: ");
-    out.push_str(INT_STR_LIMIT_MESSAGE);
-    out.push_str("\n");
-    out
 }
 
 fn crash_of_gate(owner: &[u8], raised: &Raised) -> Answer {
@@ -957,11 +806,10 @@ pub fn execute(
         Err(answer) => return Ok(answer),
     };
     let explicit = request.topology;
-    let topology_value = || explicit.map_or(PyValue::None, PyValue::str);
     if let Some(conflict) = branch_topology_conflict(probe, &repo, explicit) {
         return Ok(if request.json {
             Answer::printed(
-                refusal_json(&conflict, topology_value())?,
+                refusal_json(&conflict, explicit),
                 PrintSite::Conflict,
                 EXIT_TOPOLOGY_MISMATCH,
             )
@@ -991,7 +839,7 @@ pub fn execute(
         message.push_str(" (테라포밍 미완 — info-only)");
         return Ok(if request.json {
             Answer::printed(
-                refusal_json(&message, PyValue::str(&topology))?,
+                refusal_json(&message, Some(&topology)),
                 PrintSite::Missing,
                 EXIT_NO_MANIFEST,
             )
@@ -1000,7 +848,7 @@ pub fn execute(
         });
     }
 
-    let loaded = match load_yaml_path(OsStr::from_bytes(&manifest)) {
+    let loaded = match load_yaml_at(Path::new(OsStr::from_bytes(&manifest))) {
         Ok(value) => manifest_or_empty(value),
         Err(failure) => return parse_failure(failure),
     };
@@ -1022,51 +870,39 @@ pub fn execute(
         code
     };
     if request.json {
-        let mut res = evaluation.into_legacy();
-        res.set("manifest_path", PyValue::Str(fs_decode(&manifest)));
-        if !flag {
-            res.set("redirect", PyValue::str(REDIRECT_TEMPLATE));
-        }
-        let res = PyValue::Dict(res);
-        return match res.dumps_pretty() {
-            // the dumper spells an integer key of any size; CPython refuses one beyond the digit limit at `_intstr(key)`
-            Ok(_) if has_huge_int_key(&res) => {
-                dumps_failure(owner, &res, DumpError::IntegerTooLong)
-            }
-            Ok(text) => Ok(Answer::printed(text, PrintSite::Json, status)),
-            Err(error) => dumps_failure(owner, &res, error),
+        let mut writer = ReportWriter {
+            output: PyStr::default(),
+            path: Vec::new(),
         };
+        return Ok(match writer.report(&evaluation, &manifest) {
+            Ok(()) => Answer::printed(writer.output, PrintSite::Json, status),
+            Err(found) => dumps_failure(owner, &writer.path, found),
+        });
     }
     if flag {
-        let gpus = PyValue::from(evaluation.manifest_field("gpus_per_node"));
-        if matches!(gpus.peel(), PyValue::Int(number) if too_many_digits(&number.to_string())) {
-            return Ok(Answer {
-                stdout: None,
-                stderr: Some(huge_gpus_traceback(owner)),
-                status: 1,
-                crashed: true,
-                exception: Some(("ValueError".to_string(), PyStr::new(INT_STR_LIMIT_MESSAGE))),
+        let show = |key| {
+            let value = evaluation.manifest_field(key);
+            value
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| crate::repr(value))
+        };
+        let tp = evaluation
+            .tp()
+            .map_or_else(|| "None".to_owned(), ToString::to_string);
+        if too_many_digits(&tp) {
+            return Err(Unsupported {
+                boundary: "int_str_digit_limit",
+                detail: "'manifest_tp' is an integer beyond the 4300-digit limit; only the gpus_per_node position of the plain line was captured".to_string(),
             });
         }
-        let mut line = PyStr::new("Flag valid · topology=");
-        for (key, label, value) in [
-            (
-                "topology",
-                "",
-                &PyValue::from(evaluation.manifest_field("topology")),
-            ),
-            ("gpus_per_node", " · gpus_per_node=", &gpus),
-            ("manifest_tp", " · manifest_tp=", &evaluation.tp),
-            (
-                "model_source",
-                " · model_source=",
-                &PyValue::from(evaluation.manifest_field("model_source")),
-            ),
-        ] {
-            line.push_str(label);
-            line.push_py(&display(value, key)?);
-        }
-        Ok(Answer::printed(line, PrintSite::Plain, status))
+        let line = format!(
+            "Flag valid · topology={} · gpus_per_node={} · manifest_tp={tp} · model_source={}",
+            show("topology"),
+            show("gpus_per_node"),
+            show("model_source")
+        );
+        Ok(Answer::printed(PyStr::new(&line), PrintSite::Plain, status))
     } else {
         let mut message = PyStr::new("Flag 미발급: ");
         message.push_str(&evaluation.reason);
@@ -1075,12 +911,11 @@ pub fn execute(
 }
 
 /// `print("manifest 파싱 실패: %s" % e, file=sys.stderr)` for the exception `yaml.safe_load(open(...))` raised.
-fn parse_failure(failure: LoadFailure) -> Result<Answer, Unsupported> {
+fn parse_failure(failure: LoadFailure<PathBuf>) -> Result<Answer, Unsupported> {
     let text = match failure {
-        LoadFailure::Os { error, filename } => os_error_text(
-            &error,
-            &filename.to_surrogateescape_bytes().unwrap_or_default(),
-        ),
+        LoadFailure::Os { error, filename } => {
+            os_error_text(&error, filename.as_os_str().as_bytes())
+        }
         LoadFailure::Yaml(error) => PyStr::new(&error.to_string()),
         LoadFailure::EmbeddedNull => {
             return Err(Unsupported {

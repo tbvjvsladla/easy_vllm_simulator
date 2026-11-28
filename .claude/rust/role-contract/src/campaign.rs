@@ -12,6 +12,7 @@
 //! ([`PyValue`], big integers exact); paths are byte strings joined with `pathlib`'s normalization rules.
 
 use crate::topology::{Crash, Detail, Frame, Where};
+use agent_runtime_support::json::wire;
 use agent_runtime_support::pyjson::{loads, LoadError};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
@@ -219,6 +220,25 @@ pub fn read_declaration(base: &[u8]) -> Result<PyDict, Crash> {
     })
 }
 
+/// Read just the fields needed by an open declaration consumer.
+pub(crate) fn with_declaration_fields<T>(
+    base: &[u8],
+    read: impl FnOnce(wire::Fields<'_>) -> Result<T, Crash>,
+) -> Result<T, Crash> {
+    let Ok(text) = read_text(&join(base, b"campaign.yaml")) else {
+        return read(wire::Fields::default());
+    };
+    match wire::from_str(&text) {
+        Ok(document) => read(document.root().as_object().unwrap_or_default()),
+        Err(error @ wire::Error::TooDeep { .. }) => Err(Crash::new(
+            "RecursionError",
+            &PyStr::new(&error.to_string()),
+            Where::Opaque,
+        )),
+        Err(_) => read(wire::Fields::default()),
+    }
+}
+
 /// `campaigns_dir(repo_root)`: `repo_root` or the module's own root (`module_root`) joined with `campaigns`.
 pub fn campaigns_dir(repo_root: Option<&[u8]>, module_root: &[u8]) -> Vec<u8> {
     match repo_root {
@@ -347,9 +367,12 @@ pub fn derive_path(
         Some(id) => id.clone(),
         None => PyStr::new(&active_campaign_id(repo_root, module_root, module_file)?),
     };
-    let camp_bytes = crate::pyprofile::fs_encode(&camp)
+    let camp_path = crate::pyprofile::fs_path(&camp)
         .map_err(|failure| crate::topology::encode_crash(&camp, &failure))?;
-    let base = join(&campaigns_dir(repo_root, module_root), &camp_bytes);
+    let base = join(
+        &campaigns_dir(repo_root, module_root),
+        camp_path.as_os_str().as_bytes(),
+    );
     let refuse = |text: String| Derived::Refusal(PurgeGateRefusal(text));
     Ok(match kind {
         "root" => Derived::Path(base),
