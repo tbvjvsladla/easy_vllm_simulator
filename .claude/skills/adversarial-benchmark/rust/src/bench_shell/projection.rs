@@ -9,6 +9,7 @@ use super::{Console, Context, Done, Stop};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::dataset_prep::dump_failure;
 use crate::guidellm::Failure;
+use crate::native_guidellm::Runner;
 use crate::pystr::PyStr;
 use crate::pyvalue::PyValue;
 use crate::repeat_text::cat;
@@ -241,7 +242,10 @@ pub(super) fn dataset_kind(context: &Context<'_>, console: &mut Console) -> Done
 /// The sidecar of the measuring tool: the pin document from standard input plus the request format and where it came
 /// from, written beside the run.
 pub(super) fn tool_sidecar(context: &Context<'_>) -> Done {
-    let mut document = JsonRecord::from_wire(load_text(&context.stdin)?);
+    write_tool_sidecar(context, JsonRecord::from_wire(load_text(&context.stdin)?))
+}
+
+fn write_tool_sidecar(context: &Context<'_>, mut document: JsonRecord) -> Done {
     let endpoint = context.required("GL_ENDPOINT")?;
     set_member(&mut document, "endpoint", JsonRecord::from_text(endpoint))?;
     let source = context
@@ -251,6 +255,112 @@ pub(super) fn tool_sidecar(context: &Context<'_>) -> Done {
     let output = context.required("GL_OUT")?;
     write_pretty(&output, &document, true)?;
     Ok(())
+}
+
+pub(super) fn native_tool_installation(context: &Context<'_>, console: &mut Console) -> Done {
+    let arg = |index| {
+        context.argument(index)?.to_utf8().ok_or_else(|| {
+            Failure::new(
+                "NativeGuideLlmError",
+                "managed installation paths and version must be UTF-8",
+            )
+        })
+    };
+    let install = crate::native_guidellm_install::installed(
+        std::path::Path::new(&arg(0)?),
+        std::path::Path::new(&arg(1)?),
+        &arg(2)?,
+    )
+    .map_err(|e| Failure::new("NativeGuideLlmError", &e))?;
+    console.print(PyStr::new(
+        install
+            .client
+            .to_str()
+            .expect("validated managed client path"),
+    ));
+    console.print(PyStr::new(
+        install
+            .supervisor
+            .to_str()
+            .expect("validated managed supervisor path"),
+    ));
+    Ok(())
+}
+
+pub(super) fn native_tool_version(context: &Context<'_>, console: &mut Console) -> Done {
+    let runner = Runner::from_env()?;
+    let expected = runner.version();
+    if context
+        .argument(0)?
+        .to_utf8()
+        .is_none_or(|requested| !requested.is_empty() && requested != expected)
+    {
+        return Err(Failure::new(
+            "NativeGuideLlmError",
+            "requested Native GuideLLM version differs from the tracked pin",
+        )
+        .into());
+    }
+    let installed = runner.installed_version()?;
+    if expected != installed {
+        return Err(Failure::new(
+            "NativeGuideLlmError",
+            &format!(
+                "GuideLLM installed version {installed:?} differs from the selected pin {}",
+                expected
+            ),
+        )
+        .into());
+    }
+    console.print(PyStr::new(expected));
+    Ok(())
+}
+
+pub(super) fn native_tool_sidecar(context: &Context<'_>) -> Done {
+    let report = JsonRecord::from_wire(load_file(context.argument(0)?)?);
+    let installed = context.argument(1)?;
+    let reported = report
+        .value()
+        .required("metadata")?
+        .required("guidellm_version")?;
+    if reported.text_points().as_ref() != Some(installed) {
+        return Err(Failure::new(
+            "NativeGuideLlmError",
+            &format!(
+                "GuideLLM report version {} differs from the installed version {}",
+                reported.repr(),
+                installed.repr()
+            ),
+        )
+        .into());
+    }
+    let mut document = JsonRecord::object();
+    document.set("tool", "guidellm".into());
+    document.set("execution_plane", "native".into());
+    document.set_record(
+        "native_run_id",
+        JsonRecord::from_text(context.argument(2)?.clone()),
+    );
+    document.set_record(
+        "native_campaign_id",
+        JsonRecord::from_text(context.argument(3)?.clone()),
+    );
+    document.set_record(
+        "native_process_id",
+        JsonRecord::from_text(context.argument(4)?.clone()),
+    );
+    let pin: Value =
+        agent_runtime_support::json::from_str_unique(crate::native_guidellm_install::PIN)
+            .map_err(|e| Failure::new("NativeGuideLlmError", &e.to_string()))?;
+    document.set("tool_origin", pin["origin"].clone());
+    document.set("native_supervisor", pin["supervisor"].clone());
+    document.set_record("version", JsonRecord::from_text(installed.clone()));
+    document.set("version_source", "measured(selected venv distribution metadata and GuideLLM report metadata.guidellm_version)".into());
+    document.set_record(
+        "executable",
+        JsonRecord::from_text(context.required("NATIVE_GUIDELLM_CLIENT")?),
+    );
+    write_tool_sidecar(context, document)
 }
 
 /// The GuideLLM column mapper of a dataset spec, with the token-count columns (the measuring form).

@@ -131,6 +131,7 @@ pub struct A {
     pub ttl_s: Option<i64>,
     pub expected_load_s: Option<i64>,
     pub label: Option<String>,
+    pub exclusive: bool,
     /// `--expect-label` for renewal or clear.
     pub expect_label: Option<String>,
     pub field: Option<String>,
@@ -601,7 +602,13 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
         }
     }
     let now_epoch = epoch(now);
-    let _lock = lock_budget_dir(&a.node_dir, now_epoch.is_ok())?;
+    let lock = lock_budget_dir(&a.node_dir, now_epoch.is_ok())?;
+    if lock.is_some() && exclusive_budget_present(&budget_path(&a.node_dir), a.exclusive)? {
+        return Err(exit("an existing declaration prevents exclusive serving budget acquisition".into()));
+    }
+    if a.exclusive && a.label.as_deref().is_none_or(|label| label.is_empty() || label.len() > 64) {
+        return Err(exit("an exclusive budget requires an explicit run label".into()));
+    }
     // plan_26111708 B L6: another model's live declaration → the overhead also carries what is resident now. None = the
     // single-model path (oh stays the caller's value and every text below is unchanged).
     let stack = co_resident_stack(a, now, mt, oh, mem_fn)?;
@@ -661,6 +668,9 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
     let mut body = format!(
         "# easy-vllm serve budget declaration — 워치독이 sed 로 읽는다(source 하지 않는다).\n# 산출: floor_mib = mem_total({mt}) - [weights({w}) + kv({kv}) + overhead({oh})]\n# 발행 {now} · TTL {ttl}s · 근거 testlog_26073123\nfloor_mib={floor}\nexpires_epoch={expires}\nlabel={label}\n"
     );
+    if a.exclusive {
+        body.push_str("exclusive=1\n");
+    }
     if let Some(s) = &stack {
         // plan_26111708 B L6 provenance. The watchdog reads only floor_mib/expires_epoch/label (first line each), so the
         // stack is still exactly one declaration it interprets; the `stack*` keys are for budget-status and the next
@@ -834,6 +844,9 @@ pub fn renew_budget_into(a: &A, out: &mut dyn Write) -> R<i32> {
             "갱신할 선언이 없다(또는 파싱 불가): {path} — 먼저 declare-budget 하라."
         )));
     };
+    if a.expect_label.is_none() && cur.get("exclusive").and_then(Value::as_str) == Some("1") {
+        return Err(exit("renewing an exclusive budget requires the owning run label".into()));
+    }
     let now_epoch = epoch(&now)?;
     let ex = cur.get("expires_epoch").and_then(Value::as_i64).unwrap();
     let floor = cur.get("floor_mib").and_then(Value::as_i64).unwrap();
@@ -1017,6 +1030,20 @@ pub fn cmd_budget_defaults(a: &A) -> R<i32> {
     Ok(0)
 }
 
+// Must be called while holding D32's directory lock.
+fn exclusive_budget_present(path: &str, any: bool) -> R<bool> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(Raised::os(&e, path).into()),
+        Ok(_) if any => Ok(true),
+        Ok(meta) if meta.is_file() => {
+            Ok(bb::read_text(path)?.lines().any(|line| line == "exclusive=1"))
+        }
+        // Preserve the historical legacy handling of entries such as a directory.
+        Ok(_) => Ok(false),
+    }
+}
+
 fn owned_budget_label(path: &str) -> R<Option<String>> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -1049,7 +1076,12 @@ pub fn cmd_clear_budget(a: &A) -> R<i32> {
     let lock = lock_budget_dir(&a.node_dir, false)?;
     let existed = match (lock.as_ref(), want) {
         (None, _) => false,
-        (Some(_), None) => bb::is_file(&path),
+        (Some(_), None) => {
+            if exclusive_budget_present(&path, false)? {
+                return Err(exit("clearing an exclusive budget requires the owning run label".into()));
+            }
+            bb::is_file(&path)
+        }
         (Some(_), Some(want)) => match owned_budget_label(&path)? {
             Some(have) if have == want => true,
             Some(have) => {
@@ -1812,7 +1844,7 @@ static STOP_ARGS: [Arg; 5] = [
     store(&["--verdict"]).choices(&["PASS", "FAIL", "REFUTE", "ABORT"]),
     store(&["--note"]).append(),
 ];
-static DECLARE_ARGS: [Arg; 9] = [
+static DECLARE_ARGS: [Arg; 10] = [
     HELP,
     store(&["--mem-total-mib"]).int().required(),
     store(&["--weights-mib"]).int().required(),
@@ -1822,6 +1854,7 @@ static DECLARE_ARGS: [Arg; 9] = [
     store(&["--expected-load-s"]).int(),
     store(&["--label"]),
     store(&["--now"]).required(),
+    flag(&["--exclusive"]),
 ];
 static STATUS_ARGS: [Arg; 2] = [HELP, store(&["--now"])];
 static RENEW_ARGS: [Arg; 5] = [
@@ -1946,6 +1979,7 @@ fn to_a(node_dir: String, name: &str, p: &Parsed) -> A {
             a.expected_load_s = Some(p.int(6).unwrap_or(0));
             a.label = t(7);
             a.now = t(8);
+            a.exclusive = p.flag(9);
         }
         "budget-status" => a.now = t(1),
         "renew-budget" => {

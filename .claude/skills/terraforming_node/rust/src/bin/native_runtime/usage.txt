@@ -1,0 +1,18 @@
+Owner provisioning, from the absolute trusted bootstrap ELF:
+  native_runtime provision-source R REVIEWED_BUNDLE COMMIT W main|sub
+  native_runtime seal R
+
+Use R/.claude/runtime/native/native_runtime by absolute path:
+  check | describe
+  prepare-vllm CELL ABSOLUTE_UV
+  up CELL --overhead-mib N [--ttl-s N] [--ready-max N] [--expected-load-s N]
+  up CELL --overhead-mib N --replace-native-run OLD --resource-request-id ID
+  down CELL RUN [--dry-run]
+  full CELL [owner benchmark options including --native-run-id RUN; tool defaults to guidellm]
+  sweep|lite CELL [owner benchmark options including --native-run-id RUN]
+  full|lite CELL --report-attempt ATTEMPT --native-run-id RUN [owner benchmark options]
+  report CAMPAIGN CONFIG RUN full|lite ATTEMPT
+  broad init|status|map|cell [owner options including --state PATH and map --out-md PATH]
+  reply CELL RUN CAMPAIGN REQUEST_ID reduce-vllm|lite-only
+  retain-lite CELL RUN CAMPAIGN REQUEST_ID RAW
+  successor CELL RUN CAMPAIGN OLD_RUN REQUEST_ID

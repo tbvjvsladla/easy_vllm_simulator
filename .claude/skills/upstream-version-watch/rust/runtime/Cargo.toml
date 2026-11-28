@@ -180,6 +180,14 @@ path = "src/bin/native_wheelhouse.rs"
 name = "native_multinode_serve"
 path = "src/bin/native_multinode_serve.rs"
 
+[[bin]]
+name = "native_single_serve"
+path = "src/bin/native_single_serve.rs"
+
+[[bin]]
+name = "native_vllm_scope"
+path = "src/bin/native_vllm_scope.rs"
+
 # The fixed sub-node runner `native_multinode_serve`'s Ssh runner executes on the Sub (was a `python3 -c` program sent over ssh).
 [[bin]]
 name = "native_remote"
@@ -342,3 +350,7 @@ path = "checks/contract_checks.rs"
 [[test]]
 name = "caller_contract"
 path = "checks/caller_contract.rs"
+
+[[bin]]
+name = "native_serve_admission"
+path = "src/bin/native_serve_admission.rs"

@@ -25,7 +25,7 @@
 #
 # 사용:
 #   bash single_serve_down.sh <config_name> [--dry-run] [--session-id <id>] [--node-id <slug>]
-#                                           [--no-drop-caches] [--keep-session]
+#                                           [--no-drop-caches] [--keep-session] [--build-method native]
 # 종료코드: 0=전 단계 완료(정당한 skip 포함) · 2=단계 실패 · 3=설정/통로 부재
 set -uo pipefail
 
@@ -34,9 +34,12 @@ CONFIG="${1:-}"
 [ -n "$CONFIG" ] || { echo "$TAG FAIL: 사용: single_serve_down.sh <config_name> [--dry-run] …" >&2; exit 3; }
 shift
 
-DRY=0; SESSION_ID=""; EXPLICIT_NODE_ID=""; DROP=1; KEEP_SESSION=0
+DRY=0; SESSION_ID=""; EXPLICIT_NODE_ID=""; DROP=1; KEEP_SESSION=0; NATIVE=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    --build-method)
+      [[ "${2:-}" == native && "$NATIVE" == 0 ]] || { echo "$TAG FAIL: use --build-method native" >&2; exit 2; }
+      NATIVE=1; shift 2 ;;
     --dry-run)         DRY=1; shift ;;
     --session-id)      SESSION_ID="${2:-}"; shift 2 ;;
     --node-id)         EXPLICIT_NODE_ID="${2:-}"; shift 2 ;;
@@ -49,6 +52,18 @@ done
 SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SDIR/../../../.." && pwd)"
 cd "$REPO" || exit 3
+
+# The sourced entry is only the in-flight Docker rollback selected by single_serve_up.sh.
+# Normal Native down consults the durable owner before touching manifest-driven Docker state.
+NATIVE_ACTIVE="$REPO/.claude/runtime/native-serving/single/active.json"
+if [[ "${BASH_SOURCE[0]}" == "$0" &&
+      ( "$NATIVE" == 1 || "$SESSION_ID" == native-* || -e "$NATIVE_ACTIVE" || -L "$NATIVE_ACTIVE" ) ]]; then
+  if [ "$KEEP_SESSION" = 1 ]; then
+    echo "$TAG FAIL: Native teardown closes its owned blackbox session" >&2
+    exit 2
+  fi
+  exec bash "$SDIR/native_single_serve.sh" down "$REPO" "$CONFIG" "$SESSION_ID" "$EXPLICIT_NODE_ID" "$DRY"
+fi
 
 # ── 통로 해소 (single 고정 — 브랜치로 추론하지 않는다. 통로는 인자와 경로가 정한다) ──
 COMPOSE="output/single/docker-compose.yaml"

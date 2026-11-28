@@ -31,3 +31,4 @@ path	target	reason
 .claude/skills/upstream-version-watch/rust/runtime/src/native_multinode/remote.rs	native_remote	die() 의 exit 3 은 native_remote 쪽에만 있다
 .claude/skills/wiki-desk/src/concurrency.ts	cli.ts	잠금·저널 모듈 — cli.ts 의 종료 코드가 된다
 .claude/skills/wiki-desk/src/remote.ts	cli.ts	서고 접근자 모듈 — cli.ts 의 종료 코드가 된다
+.claude/skills/adversarial-benchmark/rust/src/bench_shell/native_resource.rs	bench_shell

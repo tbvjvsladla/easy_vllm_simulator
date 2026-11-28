@@ -21,19 +21,24 @@ exec	exit	lite_bench.sh	4	정체성·Flag 게이트(info-only) — resolve_topol
 exec	exit	lite_bench.sh	5	리포트·lite 인증서 발행 실패(측정·판정은 남음)	fixed	-	.claude/skills/adversarial-benchmark/scripts/lite_bench.sh:338	-
 exec	exit	lite_bench.sh	6	lite 불통과 ① 측정 경로 불성립(raw lite_verdict 가 단일 권위)	fixed	-	.claude/skills/adversarial-benchmark/scripts/lite_bench.sh:322	-
 exec	exit	lite_bench.sh	7	lite 불통과 ② 서버 응답 실패	fixed	-	.claude/skills/adversarial-benchmark/scripts/lite_bench.sh:37	-
+exec	exit	lite_bench.sh	8	Native GuideLLM resource decision pending before lite	fixed	c23-build-method	.claude/skills/adversarial-benchmark/scripts/lite_bench.sh	evs-rust-261122:h25
 exec	exit	lite_metrics	6	lite_verdict measurement_path_failed 를 6 으로 대응 — 종료 코드로 나가는지 확인되지 않음	clash-pending	c17-value-s5-adversarial	.claude/skills/adversarial-benchmark/rust/src/lite_metrics.rs:1048	evs-rust-261122:h30
 exec	exit	lite_metrics	7	lite_verdict server_failed 를 7 로 대응 — 종료 코드로 나가는지 확인되지 않음	clash-pending	c17-value-s5-adversarial	.claude/skills/adversarial-benchmark/rust/src/lite_metrics.rs:1049	evs-rust-261122:h30
 exec	exit	sweep_bench.sh	3	판정점(레벨 1) 측정 불가	fixed	-	.claude/skills/adversarial-benchmark/scripts/sweep_bench.sh:576	-
 exec	exit	sweep_bench.sh	6	lite_bench 6 을 그대로 전달(측정 경로 불성립)	fixed	-	.claude/rules/workflow.md 실패 라우팅	-
 exec	exit	sweep_bench.sh	7	lite_bench 7 을 그대로 전달(서버 응답 실패)	fixed	-	.claude/rules/workflow.md 실패 라우팅	-
+exec	exit	sweep_bench.sh	8	Native GuideLLM resource decision pending	fixed	c23-build-method	.claude/skills/adversarial-benchmark/scripts/sweep_bench.sh	evs-rust-261122:h25
 exec	exit	broad_search.sh	3	serve 미가동	fixed	-	.claude/skills/adversarial-benchmark/scripts/broad_search.sh:32	-
 exec	exit	broad_search.sh	5	--confirm-risk 미명시	fixed	-	.claude/skills/adversarial-benchmark/scripts/broad_search.sh:59	-
 exec	exit	broad_search.sh	6	SoC 열 임계 미교정·미승인	fixed	-	.claude/skills/adversarial-benchmark/scripts/broad_search.sh:60	-
+exec	exit	broad_search.sh	8	Native GuideLLM resource decision pending	fixed	c23-build-method	.claude/skills/adversarial-benchmark/scripts/broad_search.sh	evs-rust-261122:h25
 exec	exit	judge_bench.sh	3	판정점 측정치 부재(마지막 스윕 미완 포함)	fixed	-	.claude/skills/adversarial-benchmark/scripts/judge_bench.sh:131	-
 exec	exit	max_envelope.sh	5	--confirm-risk 미명시(안전 게이트)	fixed	-	.claude/skills/adversarial-benchmark/scripts/max_envelope.sh:46	-
 exec	exit	max_envelope.sh	6	성공 뒤 EXIT 트랩의 config 원복 실패	fixed	-	.claude/skills/adversarial-benchmark/scripts/max_envelope.sh:20	-
 exec	exit	run_bench.sh	3	serve·컨테이너 미가동	fixed	-	.claude/skills/adversarial-benchmark/scripts/run_bench.sh:198	-
 exec	exit	run_bench.sh	4	토폴로지 사실 부재·미결정·Flag 미발행(info-only) — resolve_topology 3 도 4 로 바꿔 낸다(K16)	fixed	-	.claude/skills/adversarial-benchmark/scripts/run_bench.sh:142	-
+exec	exit	run_bench.sh	8	Native GuideLLM resource decision pending	fixed	c23-build-method	.claude/skills/adversarial-benchmark/scripts/run_bench.sh	evs-rust-261122:h25
+exec	exit	bench_shell	8	Native GuideLLM resource decision pending	fixed	c23-build-method	.claude/skills/adversarial-benchmark/rust/src/bench_shell/native_resource.rs	evs-rust-261122:h25
 exec	exit	native_health_probes.sh	4	필수 도구 부재(/bin/bash·coreutils)	fixed	-	.claude/skills/adversarial-benchmark/scripts/native_health_probes.sh:21	-
 exec	exit	sweep_stop	3	정지 판정(stopped_by 가 비지 않음). 옛 consumers.md 의 "사실 없음"은 틀렸다(K23, 표로 해소)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/evaluate.rs:118	evs-rust-261122:h30
 exec	exit	resolve_topology	3	manifest 없음(미테라포밍) — 같은 뜻의 이름이 EXIT_NO_MANIFEST·EXIT_UNTERRAFORMED·리터럴 3 으로 흩어짐(K03)	clash-pending	c14-value-s2-role-tf	.claude/skills/adversarial-benchmark/rust/src/resolve_topology.rs:51	evs-rust-261122:h30
@@ -206,6 +211,7 @@ adversarial-benchmark	status	lite_raw_status	present	lite raw 있음(판독 전)
 adversarial-benchmark	status	rubric_authority	weak	루브릭 권한: 외부 레퍼런스(약한 권한)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/verdict.rs:27	-
 adversarial-benchmark	status	rubric_authority	explicit	루브릭 권한: 사용자 목표(명시적 권한)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/verdict.rs:27	-
 adversarial-benchmark	status	rubric_authority	explore	루브릭 권한: 탐색(발행 안 함)	fixed	-	.claude/skills/adversarial-benchmark/rust/checks/contract_checks.rs:1190	-
+adversarial-benchmark	status	benchmark_mode	lite	Verified lite-only completion after approved Native resource decision	fixed	c23-build-method	.claude/skills/adversarial-benchmark/rust/src/bench_shell/native_resource.rs	evs-rust-261122:h25
 adversarial-benchmark	status	state	pending	단계 상태: 대기	fixed	-	.claude/skills/adversarial-benchmark/rust/src/campaign_write.rs:26	-
 adversarial-benchmark	status	state	running	단계 상태: 진행 중	fixed	-	.claude/skills/adversarial-benchmark/rust/checks/campaign_write_cases.rs:634	-
 adversarial-benchmark	status	state	done	단계 상태: 끝남	fixed	-	.claude/skills/adversarial-benchmark/rust/checks/campaign_write_cases.rs:420	-

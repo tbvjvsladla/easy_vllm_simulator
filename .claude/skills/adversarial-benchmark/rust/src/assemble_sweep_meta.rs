@@ -1000,6 +1000,8 @@ fn prior_index(env: &dyn EnvSource, sweep_dir: &PyStr) -> Flow<Option<JsonRecord
     Ok(recorded)
 }
 
+const NATIVE_IMAGE_SOURCE: &str = "measured(native serve proof · wheelhouse 원천 이미지)";
+
 struct ImageObservations {
     declared: Option<String>,
     tag: JsonRecord,
@@ -1020,7 +1022,7 @@ impl ImageObservations {
         let source = if tag_measured {
             "measured(docker inspect)"
         } else if self.native_source.is_some() {
-            "measured(native serve proof · wheelhouse 원천 이미지)"
+            NATIVE_IMAGE_SOURCE
         } else {
             "declared(envfile)"
         };
@@ -1063,6 +1065,7 @@ fn observe_image(
     };
     let mut tag = measured_text("IMAGE_TAG_ACTUAL");
     let mut digest = measured_text("IMAGE_DIGEST_ACTUAL");
+    let mut inherited_native = None;
     if let Some(prior) = prior {
         let recorded = get_or(prior, "meta", JsonRecord::object)?;
         let inherited = |value_key, source_key| -> Flow<JsonRecord> {
@@ -1078,10 +1081,34 @@ fn observe_image(
         };
         tag = inherited("image_tag", "image_tag_source")?;
         digest = inherited("image_digest", "image_digest_source")?;
+        if recorded
+            .value()
+            .checked_get("image_tag_source")?
+            .is_some_and(|source| source.text_is(NATIVE_IMAGE_SOURCE))
+        {
+            inherited_native = tag
+                .value()
+                .text_points()
+                .and_then(|value| value.to_utf8())
+                .filter(|value| value != "NA");
+            tag = na();
+        }
     }
-    let native_source = if var(env, "SERVE_PLANE").is_some_and(|plane| plane.equals("native"))
-        && tag.value().text_is("NA")
-    {
+    let native = var(env, "SERVE_PLANE").is_some_and(|plane| plane.equals("native"));
+    let attached_tag = native
+        .then(|| var(env, "IMAGE_TAG_ACTUAL"))
+        .flatten()
+        .filter(|tag| !tag.equals("NA"));
+    let native_source = if prior.is_some() {
+        inherited_native
+    } else if let Some(attached_tag) = attached_tag {
+        // A live Native sweep passes the source from its verified attachment.
+        tag = na();
+        attached_tag
+            .strip()
+            .to_utf8()
+            .filter(|source| !source.is_empty())
+    } else if native && tag.value().text_is("NA") {
         let proof_path = join(
             &crate::ospath::dirname(sweep_dir),
             &[&cat!("serve_proof_", cfg, ".json")],

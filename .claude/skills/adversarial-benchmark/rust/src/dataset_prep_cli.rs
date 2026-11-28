@@ -8,11 +8,13 @@
 
 use crate::argv::{
     self, dataset_prepare_args as prepare, dataset_slice_args as slice,
-    dataset_synthetic_args as synthetic, Known, Spec, DATASET_PREPARE, DATASET_SLICE,
-    DATASET_SYNTHETIC_SIDECAR, DATASET_TOP,
+    dataset_synthetic_args as synthetic, Known, Spec, DATASET_PREPARE, DATASET_PREPARE_NATIVE,
+    DATASET_SLICE, DATASET_SYNTHETIC_SIDECAR, DATASET_TOP,
 };
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
-use crate::dataset_commands::{cmd_prepare, cmd_slice, cmd_synthetic_sidecar, Namespace};
+use crate::dataset_commands::{
+    cmd_prepare, cmd_prepare_native, cmd_slice, cmd_synthetic_sidecar, Namespace,
+};
 use crate::dataset_prep::Console;
 use crate::dataset_prep_selftest::self_test;
 use crate::guidellm::Failure;
@@ -144,11 +146,16 @@ fn namespace_of(command: &str, matches: &argv::Matches) -> PyDict {
         }
     };
     match command {
-        "prepare" => {
+        "prepare" | "prepare-native" => {
             put("spec", prepare::SPEC, None);
             put("tokstage", prepare::TOKSTAGE, None);
             put("cache", prepare::CACHE, None);
-            put("image", prepare::IMAGE, None);
+            let tool = if command == "prepare" {
+                "image"
+            } else {
+                "version"
+            };
+            put(tool, prepare::IMAGE, None);
             put("budget_mib", prepare::BUDGET_MIB, None);
             put("input_len", prepare::INPUT_LEN, None);
             put("output_len", prepare::OUTPUT_LEN, None);
@@ -212,7 +219,12 @@ fn dispatch(args: &[PyStr]) -> Dispatch {
     if args[at] == dashes && at + 1 == args.len() {
         return required();
     }
-    let Some(command) = COMMANDS.iter().find(|name| args[at].equals(name)) else {
+    let command = if args[at].equals("prepare-native") {
+        Some("prepare-native")
+    } else {
+        COMMANDS.iter().copied().find(|name| args[at].equals(name))
+    };
+    let Some(command) = command else {
         let choices: Vec<String> = COMMANDS
             .iter()
             .map(|name| PyStr::new(name).repr())
@@ -222,8 +234,9 @@ fn dispatch(args: &[PyStr]) -> Dispatch {
         message.push_str(&format!(" (choose from {})", choices.join(", ")));
         return Dispatch::Error(&DATASET_TOP, message);
     };
-    let sub: &'static Spec = match *command {
+    let sub: &'static Spec = match command {
         "prepare" => &DATASET_PREPARE,
+        "prepare-native" => &DATASET_PREPARE_NATIVE,
         "slice" => &DATASET_SLICE,
         _ => &DATASET_SYNTHETIC_SIDECAR,
     };
@@ -264,6 +277,7 @@ pub fn main_with(args: &[PyStr], console: &mut dyn Console) -> Result<i32, Failu
             let namespace = Namespace(&fields);
             match command {
                 "prepare" => cmd_prepare(&namespace, console),
+                "prepare-native" => cmd_prepare_native(&namespace, console),
                 "slice" => cmd_slice(&namespace, console),
                 _ => cmd_synthetic_sidecar(&namespace, console),
             }

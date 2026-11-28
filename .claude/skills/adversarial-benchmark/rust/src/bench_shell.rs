@@ -14,6 +14,8 @@
 mod broad;
 mod document;
 mod envelope;
+mod native_attachment;
+mod native_resource;
 mod projection;
 mod run_metrics;
 mod selftest;
@@ -58,6 +60,9 @@ pub enum Operation {
     DatasetKind,
     ImageRef,
     ToolSidecar,
+    NativeToolVersion,
+    NativeToolRun,
+    NativeToolSidecar,
     WarmFraction,
     FloorMib,
     ColumnMapper,
@@ -71,6 +76,13 @@ pub enum Operation {
     BenchModeLog,
     DataArg,
     ResolveBuildMethod,
+    NativeAttachment,
+    NativeResourceCheck,
+    NativeResourceReply,
+    NativeResourceLite,
+    NativeResourceLiteAdmission,
+    NativeResourceSuccessor,
+    NativeToolInstallation,
 }
 
 const OPERATIONS: &[(&str, Operation)] = &[
@@ -97,6 +109,9 @@ const OPERATIONS: &[(&str, Operation)] = &[
     ("dataset-kind", Operation::DatasetKind),
     ("image-ref", Operation::ImageRef),
     ("tool-sidecar", Operation::ToolSidecar),
+    ("native-tool-version", Operation::NativeToolVersion),
+    ("native-tool-run", Operation::NativeToolRun),
+    ("native-tool-sidecar", Operation::NativeToolSidecar),
     ("warm-fraction", Operation::WarmFraction),
     ("floor-mib", Operation::FloorMib),
     ("column-mapper", Operation::ColumnMapper),
@@ -110,6 +125,22 @@ const OPERATIONS: &[(&str, Operation)] = &[
     ("bench-mode-log", Operation::BenchModeLog),
     ("data-arg", Operation::DataArg),
     ("resolve-build-method", Operation::ResolveBuildMethod),
+    ("native-attachment", Operation::NativeAttachment),
+    ("native-resource-check", Operation::NativeResourceCheck),
+    ("native-resource-reply", Operation::NativeResourceReply),
+    ("native-resource-lite", Operation::NativeResourceLite),
+    (
+        "native-resource-lite-admit",
+        Operation::NativeResourceLiteAdmission,
+    ),
+    (
+        "native-resource-successor",
+        Operation::NativeResourceSuccessor,
+    ),
+    (
+        "native-tool-installation",
+        Operation::NativeToolInstallation,
+    ),
 ];
 
 /// The names of every operation, in the order the program documents them.
@@ -271,6 +302,9 @@ fn perform(operation: Operation, context: &Context<'_>, console: &mut Console) -
         Operation::DatasetKind => projection::dataset_kind(context, console),
         Operation::ImageRef => projection::stdin_required(context, console, "image_ref"),
         Operation::ToolSidecar => projection::tool_sidecar(context),
+        Operation::NativeToolVersion => projection::native_tool_version(context, console),
+        Operation::NativeToolRun => native_resource::measure(context, console),
+        Operation::NativeToolSidecar => projection::native_tool_sidecar(context),
         Operation::WarmFraction => run_metrics::warm_fraction(context, console),
         Operation::FloorMib => projection::stdin_required(context, console, "floor_mib"),
         Operation::ColumnMapper => projection::column_mapper(context, console),
@@ -283,6 +317,13 @@ fn perform(operation: Operation, context: &Context<'_>, console: &mut Console) -
         Operation::ReadLiteVerdict => projection::read_lite_verdict(context, console),
         Operation::BenchModeLog => projection::bench_mode_log(context, console),
         Operation::DataArg => projection::data_arg(context, console),
+        Operation::NativeAttachment => native_attachment::read(context, console),
+        Operation::NativeResourceCheck => native_resource::check(context, console),
+        Operation::NativeResourceReply => native_resource::reply(context, console),
+        Operation::NativeResourceLite => native_resource::lite(context, console),
+        Operation::NativeResourceLiteAdmission => native_resource::lite_admit(context, console),
+        Operation::NativeResourceSuccessor => native_resource::successor(context, console),
+        Operation::NativeToolInstallation => projection::native_tool_installation(context, console),
         Operation::ResolveBuildMethod => resolve_build_method(context.args, console),
     }
 }

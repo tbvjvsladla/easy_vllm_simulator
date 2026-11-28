@@ -48,6 +48,8 @@
 #                              cell 은 --authority 를 받지 않는다(plan_26100113 D1).
 #                            [--serve-failed REASON --serve-started-utc T] [--symptom KIND]...
 #                            --bench-budget-mib N --now-utc T --confirm-risk [--topology t]
+#                            [--serve-plane docker|native] [--native-run-id ID]
+#                            [--client-guidellm PATH --native-guidellm-runner PATH]
 #                            [--sweep-dir output/<topo>/benchlog/sweep_<unique-run>] (기존 원시 경로 보존)
 #                            [--cross-node-tolerance-s N --cross-node-tolerance-source TEXT]  (multi 원격 노드 사살 대조 · 선언으로만)
 #                            [--preset NAME|PATH] --knob-reason backend=<code> --knob-reason bench_budget_mib=<code>
@@ -68,6 +70,9 @@ CMD="${1:?서브커맨드 필요: init|cell|status|map}"; shift || true
 STATE=""; NOW=""; SWEEP_ID=""; CELLS=""; CTRL=""; AUTHORITY=""; NODE=""
 MAX_CELLS=""; WALL=""; FAILLIMIT=""; DECLARED_BY=""; BASIS=""
 CELL_KEY=""; CONFIG=""; CITATION=""; BENCH_BUDGET=""; TOPO=""; CONFIRM=0
+SERVE_PLANE_REQUEST=""; NATIVE_RUN_ID=""; HOST_ENDPOINT=""; CLIENT_VLLM=""; NATIVE_ELOG=""
+CLIENT_GUIDELLM=""; NATIVE_GUIDELLM_RUNNER=""
+NATIVE_CAMPAIGN_ID=""; NATIVE_PROCESS_ID=""
 SWEEP_DIR_ARG=""
 # 여정 한 줄(2026-09-07 · plan_26090715 §4.3 · 인터뷰 Q4). 새 절차를 만들지 않고 **이미 도는
 # 자동쓰기**(이 셀 트랜잭션)에 인자 하나를 얹는다. 감수하지 말아야 할 유실은 여정 하나이며,
@@ -147,10 +152,18 @@ while [ $# -gt 0 ]; do case "$1" in
   --knob-reason) KNOB_REASON_ARGS+=(--knob-reason "$2"); shift 2;;
   --approved-by) APPROVED_BY="$2"; shift 2;;
   --topology) TOPO="$2"; shift 2;;
+  --native-run-id|--client-guidellm|--native-guidellm-runner)
+    [ "$CMD" = cell ] && [ -n "${2:-}" ] || { echo "[broad_search] $1 requires a value on cell" >&2; exit 2; }
+    case "$1" in
+      --native-run-id) NATIVE_RUN_ID="$2";;
+      --client-guidellm) CLIENT_GUIDELLM="$2";;
+      --native-guidellm-runner) NATIVE_GUIDELLM_RUNNER="$2";;
+    esac
+    shift 2;;
   --backend) BACKEND="$2"; shift 2;;
   --serve-plane)
-    case "$SERVE_PLANE:${2:-}" in
-      :docker|:native) SERVE_PLANE="$2"; shift 2 ;;
+    case "$SERVE_PLANE_REQUEST:${2:-}" in
+      :docker|:native) SERVE_PLANE_REQUEST="$2"; shift 2 ;;
       *) echo "[broad_search] --serve-plane requires one value, docker or native." >&2; exit 2 ;;
     esac ;;
   --reference-tps|--e-search|--target-tps) JUDGE_KNOBS+=("$1" "$2"); shift 2;;
@@ -328,8 +341,7 @@ MSG
   if [ "$NO_LOAD" != 1 ]; then
     _resolve_topo
     source "$SDIR/bench_serve.sh"
-    bench_resolve_serve_plane "$SERVE_PLANE" || exit 2
-    bench_require_docker_guidellm || exit 2
+    bench_select_serve_plane || exit 2
     # ── 열 임계 미교정 게이트(유예 결함 ③). 무부하 호출은 열을 만들지 않으므로 대상이 아니다.
     # Python 을 띄우지 않는다: Rust `blackbox_thermal --print-uncalibrated` 가 PARAM_PROVENANCE 에서 값이
     #   `external_report:` 로 시작하는 키(UNCALIBRATED 의 정의)를 C 정렬·쉼표 결합으로 낸다(런처 부재 = 빈 값).
@@ -404,6 +416,26 @@ MSG
     }
   fi
   _resolve_topo
+
+  SB_SERVE_ARGS=()
+  if [ "$NO_LOAD" != 1 ]; then
+    if [ "$SERVE_PLANE" = native ]; then
+      bench_require_native_flag || exit 2
+      bench_require_native_guidellm || exit 2
+    fi
+    bench_validate_measurement_serve "$CELL_KEY" "$(_state_campaign "$STATE")" || exit 2
+    if [ "$SERVE_PLANE" = native ]; then
+      SB_SERVE_ARGS=(--serve-plane native "${BENCH_NATIVE_ARGS[@]}"
+                     --engine-log "$NATIVE_ELOG"
+                     --client-guidellm "$CLIENT_GUIDELLM" --native-guidellm-runner "$NATIVE_GUIDELLM_RUNNER")
+    elif [ -n "$CLIENT_GUIDELLM$NATIVE_GUIDELLM_RUNNER" ]; then
+      echo "[broad_search] Native GuideLLM inputs require Native mode" >&2; exit 2
+    else
+      SB_SERVE_ARGS=(--serve-plane "$SERVE_PLANE")
+    fi
+  elif [ -n "$NATIVE_RUN_ID$CLIENT_GUIDELLM$NATIVE_GUIDELLM_RUNNER" ]; then
+    echo "[broad_search] serve inputs require a measuring cell invocation" >&2; exit 2
+  fi
 
   SWEEPDIR="$REPO/output/$TOPO/benchlog/sweep_${CONFIG}"
   if [ -n "$SWEEP_DIR_ARG" ]; then
@@ -523,6 +555,8 @@ MSG
   PORT="$(sed -n 's/^SERVING_PORT=//p' "$EF" | head -1)"
   [ -n "$PORT" ] || { echo "[broad_search] ERROR SERVING_PORT 미정($EF)" >&2; exit 2; }
 
+  SERVE_CURL_ARGS=()
+  [ "$SERVE_PLANE" != native ] || SERVE_CURL_ARGS=(--noproxy '*')
   STARTED="$NOW"
   SERVE_RC=0
   if [ "$REASSEMBLE" = "1" ]; then
@@ -534,11 +568,11 @@ MSG
       MEASURE_RC=1
     fi
     echo "[broad_search] 재조립 — 측정하지 않는다(기존 산출물에서 셀 기록만 다시 만든다)"
-  elif [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://localhost:$PORT/health" 2>/dev/null)" != "200" ]; then
+  elif [ "$(curl "${SERVE_CURL_ARGS[@]}" -s -m 5 -o /dev/null -w '%{http_code}' "${HOST_ENDPOINT:-http://localhost:$PORT}/health" 2>/dev/null)" != "200" ]; then
     # 이 오퍼레이션은 serve 를 기동하지 않는다(위 §경계). 미가동은 **정직하게** serve_failed 로
     # 기록하고 멈춘다 — 여기서 몰래 띄우면 무보호 기동이 굳는다.
     SERVE_RC=3
-    echo "[broad_search] serve 미가동(:$PORT/health≠200) — materialize 는 vllm-recipe-explorer 소관이다" >&2
+    echo "[broad_search] serve 미가동(${HOST_ENDPOINT:-:$PORT}/health≠200) — materialize 는 vllm-recipe-explorer 소관이다" >&2
   fi
 
   # 2026-09-05(G-B13): 기본 0 삭제 — "측정 안 함"과 "측정 성공"이 같은 값이 되면 재조립 경로가
@@ -546,7 +580,7 @@ MSG
   MEASURE_RC="${MEASURE_RC:-absent}"
   if [ "$SERVE_RC" = "0" ] && [ "$REASSEMBLE" != "1" ]; then
     set +e
-    SB_ARGS=("$CONFIG" --topology "$TOPO" --serve-plane "$SERVE_PLANE" --tool guidellm --bench-budget-mib "$BENCH_BUDGET")
+    SB_ARGS=("$CONFIG" --topology "$TOPO" --tool guidellm --bench-budget-mib "$BENCH_BUDGET" "${SB_SERVE_ARGS[@]}")
     [ -n "$SWEEP_DIR_ARG" ] && SB_ARGS+=(--sweep-dir "$SWEEPDIR")
     [ -n "$BACKEND" ] && SB_ARGS+=(--backend "$BACKEND")
     [ -n "$MAX_ERROR_RATE" ] && SB_ARGS+=(--max-error-rate "$MAX_ERROR_RATE")
@@ -566,6 +600,9 @@ MSG
     SB_ARGS+=(--repeats "$_DECL_REP" --repeats-source "sweep state declared_budget.repeats ← $_DECL_REP_SRC")
     bash "$SDIR/sweep_bench.sh" "${SB_ARGS[@]}"
     MEASURE_RC=$?
+    if [ "$SERVE_PLANE" = native ] && [ "$MEASURE_RC" = "$BENCH_RESOURCE_DECISION_RC" ]; then
+      exit 8
+    fi
     if [ "$MEASURE_RC" = "2" ]; then
       # sweep_bench 의 rc 2 = 인자/전제 오류 — **측정 진입 전** 거부다(그 스크립트 종료 표). 측정 결과가 아니므로
       #   셀로 기록하지 않고 셀 예산도 쓰지 않는다. 고친 인자로 같은 셀을 다시 부르면 된다(F3 · plan_26100113).

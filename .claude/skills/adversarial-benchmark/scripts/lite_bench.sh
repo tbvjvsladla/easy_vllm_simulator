@@ -28,7 +28,8 @@
 #   β lite-only 캠페인 셀은 `--publish-report` 로 리포트를, 판정이 PASS 일 때만 lite 등급 인증서를 낸다. γ 강등 셀은 sweep 경로다.
 #
 # 사용: lite_bench.sh <config_name> [--topology single|multi] [--serve-plane docker|native] [--host-endpoint URL]
-#        [--engine-log PATH(native 필수 · 서버 로그)] [--burst-n N] [--out-dir DIR] [--no-sub-probe] [--publish-report]
+#        Native measurement requires --native-run-id ID. Optional attachment paths must match the run.
+#        [--client-vllm PATH] [--engine-log PATH] [--burst-n N] [--out-dir DIR] [--no-sub-probe] [--publish-report]
 #        [--campaign-cell CELL]
 #   --campaign-cell: 캠페인 셀의 bench phase 를 이 실행이 직접 적는다(측정 진입 = running · 종료 = done/failed · EXIT trap).
 #     명시로만 켠다 — broad_search 는 자기 트랜잭션에서 적고 sweep_bench 의 lite 레그는 넘기지 않는다(이중 기록 ✗).
@@ -39,7 +40,8 @@
 set -euo pipefail
 
 CONFIG="${1:?config_name 필요}"; shift || true
-TOPO=""; SERVE_PLANE=""; HOST_ENDPOINT=""; CLIENT_VLLM=""; NATIVE_ELOG=""; BURST_N=3; OUTDIR=""; SUB_PROBE=1; BACKEND="openai-chat"; PUBLISH_REPORT=0; CAMPAIGN_CELL=""
+TOPO=""; SERVE_PLANE_REQUEST=""; HOST_ENDPOINT=""; CLIENT_VLLM=""; NATIVE_ELOG=""; BURST_N=3; OUTDIR=""; SUB_PROBE=1; BACKEND="openai-chat"; PUBLISH_REPORT=0; CAMPAIGN_CELL=""
+NATIVE_RUN_ID=""; NATIVE_CAMPAIGN_ID=""; NATIVE_PROCESS_ID=""
 # ★ 2026-09-01 신설 — run_bench.sh·sweep_bench.sh 와 같은 backend 노브(기본값 동일, 후방호환).
 #   왜: harmony 계열(gpt-oss)은 chat 엔드포인트에서 `--ignore-eos` 가 무력해 생성이 조기 종료되고
 #   median_tpot 이 크게 부풀려진다. 실측: 같은 서빙에서 lite(chat) 16.43 t/s vs full(completions)
@@ -48,10 +50,18 @@ TOPO=""; SERVE_PLANE=""; HOST_ENDPOINT=""; CLIENT_VLLM=""; NATIVE_ELOG=""; BURST
 while [ $# -gt 0 ]; do case "$1" in
   --topology) TOPO="$2"; shift 2;;
   --serve-plane)
-    case "$SERVE_PLANE:${2:-}" in
-      :docker|:native) SERVE_PLANE="$2"; shift 2 ;;
+    case "$SERVE_PLANE_REQUEST:${2:-}" in
+      :docker|:native) SERVE_PLANE_REQUEST="$2"; shift 2 ;;
       *) echo "[bench] --serve-plane requires one value, docker or native." >&2; exit 2 ;;
     esac ;;
+  --native-run-id|--native-campaign-id|--native-process-id)
+    [ -n "${2:-}" ] || { echo "[lite_bench] $1 requires a value" >&2; exit 2; }
+    case "$1" in
+      --native-run-id) NATIVE_RUN_ID="$2";;
+      --native-campaign-id) NATIVE_CAMPAIGN_ID="$2";;
+      --native-process-id) NATIVE_PROCESS_ID="$2";;
+    esac
+    shift 2;;
   --host-endpoint) HOST_ENDPOINT="$2"; shift 2;;
   --client-vllm) CLIENT_VLLM="$2"; shift 2;;
   --engine-log) NATIVE_ELOG="$2"; shift 2;;
@@ -72,11 +82,8 @@ esac
 SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SDIR/../../../.." && pwd)"
 if [ -z "$TOPO" ]; then
-  # ★ 2026-09-14(⑧ 분석 발견 T8 · 헌법 "토폴로지는 manifest 에서 읽고 브랜치로 추론하지 않는다"): 종전 관용구는
-  #   브랜치 이름에서 토폴로지를 골랐고 알 수 없는 이름은 조용히 single 로 떨어졌다. 해소는 공용 해소기가 한다 —
-  #   카드 노드(unsigned capability Card)는 카드↔자기 manifest, 메인은 4자일치 술어(topology_parity), 둘 다 아니면 fail-loud.
-  #   아래 Flag 게이트와 같은 평면이다: manifest 가 없으면(3) 미테라포밍 info-only, 정하지 못하면 fail-closed — 둘 다 exit 4.
-  _TOPO_RC=0; TOPO="$(bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/resolve_topology.sh" --repo "$REPO")" || _TOPO_RC=$?
+  # resolve_topology checks the local manifest/Card or the main's topology parity.
+  _TOPO_RC=0; TOPO="$(bash "$SDIR/resolve_topology.sh" --repo "$REPO")" || _TOPO_RC=$?
   if [ "$_TOPO_RC" = 3 ]; then
     echo "[lite_bench] 토폴로지 사실(manifest) 부재 — 미테라포밍 info-only. terraforming_node 로 HW스캔·검증 먼저." >&2
     exit 4
@@ -85,29 +92,16 @@ if [ -z "$TOPO" ]; then
     exit 4
   fi
 fi
-
 source "$SDIR/bench_serve.sh"
-bench_resolve_serve_plane "$SERVE_PLANE" || exit 2
-if [ "$SERVE_PLANE" = "native" ] && { [ -z "$HOST_ENDPOINT" ] || [ -z "$CLIENT_VLLM" ]; }; then
-  echo "[lite_bench] ERROR --serve-plane native에는 --host-endpoint URL 과 --client-vllm <전용 venv/bin/vllm>이 필수다." >&2; exit 2
+bench_select_serve_plane || exit 2
+if [ "$SERVE_PLANE" = docker ]; then
+  bench_validate_measurement_serve "${CAMPAIGN_CELL:-$CONFIG}" "$NATIVE_CAMPAIGN_ID" || exit 2
 fi
-if [ "$SERVE_PLANE" = "native" ] && [[ ! "$HOST_ENDPOINT" =~ ^https?://[^/[:space:]]+(:[0-9]+)?$ ]]; then
-  echo "[lite_bench] ERROR --host-endpoint는 경로 없는 http(s) origin 이어야 한다: $HOST_ENDPOINT" >&2; exit 2
-fi
-# ★ 2026-09-29(plan_26092923_58_27): native 는 서버 로그를 **선언으로만** 받는다(경로 추측 ✗). 종전에는 선언이 없으면 빈 로그로
-#   진행해 KV·VRAM 이 N/A → lite ① 이 조용히 났다 — "정직한 부재" 였지만 호출부가 그 사실을 몰랐다. 이제 인자 단계에서 멈춘다.
-if [ "$SERVE_PLANE" = "native" ] && [ -z "$NATIVE_ELOG" ]; then
-  echo "[lite_bench] ERROR --serve-plane native에는 --engine-log <native producer 의 서버 로그>가 필수다 — 없으면 KV·VRAM 이 N/A 라 lite 가 ① 이 된다." >&2; exit 2
-fi
-if [ "$SERVE_PLANE" = "docker" ] && { [ -n "$HOST_ENDPOINT" ] || [ -n "$CLIENT_VLLM" ] || [ -n "$NATIVE_ELOG" ]; }; then
-  echo "[lite_bench] ERROR --host-endpoint/--client-vllm/--engine-log은 --serve-plane native에서만 준다." >&2; exit 2
-fi
-if [ -n "$NATIVE_ELOG" ] && [ ! -f "$NATIVE_ELOG" ]; then
-  echo "[lite_bench] ERROR --engine-log 파일이 없다: $NATIVE_ELOG" >&2; exit 2
-fi
-if [ "$SERVE_PLANE" = "native" ] && { [ ! -x "$CLIENT_VLLM" ] || [ -L "$CLIENT_VLLM" ]; }; then
-  echo "[lite_bench] ERROR --client-vllm이 실행 가능한 regular non-symlink 파일이 아니다: $CLIENT_VLLM" >&2; exit 2
-fi
+case "$BACKEND" in
+  openai-chat) LITE_ENDPOINT=/v1/chat/completions ;;
+  openai)      LITE_ENDPOINT=/v1/completions ;;
+  *) echo "[lite_bench] 알 수 없는 --backend: $BACKEND (openai-chat|openai)" >&2; exit 2 ;;
+esac
 
 # Terraform readiness is manifest/Flag/topology-based. SSH authenticates a provisioned
 # endpoint; unsigned Agent Card metadata is not an execution credential.
@@ -127,8 +121,22 @@ if [ ! -f "$MC" ] || ! bash "$MC" --topology "$TOPO" --repo "$REPO" --require-fl
   exit 4
 fi
 
+if [ "$SERVE_PLANE" = native ]; then
+  bench_validate_measurement_serve "${CAMPAIGN_CELL:-$CONFIG}" "$NATIVE_CAMPAIGN_ID" || exit 2
+  if [[ ! "$HOST_ENDPOINT" =~ ^https?://[^/[:space:]]+(:[0-9]+)?$ ]] ||
+     [ ! -f "$NATIVE_ELOG" ] || [ ! -x "$CLIENT_VLLM" ] || [ -L "$CLIENT_VLLM" ]; then
+    echo "[lite_bench] ERROR Native attachment must supply the current endpoint, engine log and host client." >&2
+    exit 2
+  fi
+  bash "$SDIR/bench_shell.sh" native-resource-lite-admit "$REPO" "$TOPO" "$CONFIG" "$NATIVE_RUN_ID" "$NATIVE_CAMPAIGN_ID"
+fi
+
 EF="$REPO/output/$TOPO/envs/.env.$CONFIG"
 [ -f "$EF" ] || { echo "[lite_bench] envfile 없음: $EF" >&2; exit 2; }
+readonly REPO SDIR TOPO CONFIG SERVE_PLANE HOST_ENDPOINT CLIENT_VLLM NATIVE_ELOG
+if [ "$SERVE_PLANE" = native ]; then
+  readonly BENCH_NATIVE_RECORD NATIVE_RUN_ID NATIVE_CAMPAIGN_ID NATIVE_PROCESS_ID
+fi
 # shellcheck disable=SC1090
 set -a; . "$EF"; set +a
 
@@ -142,12 +150,19 @@ if [ "$SERVE_PLANE" = "docker" ]; then
     CTR="${CONTAINER_NAME:-vllm-serve-container}"; INPORT=8000
   fi
 else
+  if [ "$CFGFILE" != "$CONFIG" ]; then
+    echo "[lite_bench] Native config must match the producer's cell" >&2
+    exit 2
+  fi
   CTR=""; INPORT=""
 fi
 CFGYAML="$REPO/output/$TOPO/configs/$CFGFILE.yaml"
 [ -f "$CFGYAML" ] || { echo "[lite_bench] config yaml 없음: $CFGYAML" >&2; exit 2; }
 MODEL_PATH="$(awk -F': *' '/^model:/{print $2; exit}' "$CFGYAML" | tr -d '[:space:]')"
 [ -n "$MODEL_PATH" ] || { echo "[lite_bench] config yaml 의 model: 경로 파싱 실패" >&2; exit 2; }
+if [ "$SERVE_PLANE" = native ] && [ "$TOPO" = single ]; then
+  MODEL_PATH="$(bench_native_model_path)" || exit 2
+fi
 
 # β(--publish-report)의 raw 는 **매 측정 따로** 둔다(2026-09-29 · plan_26092923_58_27). 기본 자리가 α(서빙 직후 자동 핸드오프)와
 #   같아 α 가 같은 셀을 다시 재면 β 가 발행한 리포트·인증서의 입력 raw 가 덮였다(testlog_26092923 §4). α·sweep 레그 기본 자리는 그대로다.
@@ -168,17 +183,19 @@ BLOG="$OUTDIR/lite_client_${CONFIG}.log"   # vllm bench serve 출력(판정 입�
 rm -f "$RAW" "$COLD" "$WARM" "$ELOG_HEAD"; : > "$BLOG"
 
 # serve 가동 확인(이 스킬은 기동 안 함).
+SERVE_CURL_ARGS=()
+[ "$SERVE_PLANE" != native ] || SERVE_CURL_ARGS=(--noproxy '*')
 if [ "$SERVE_PLANE" = "docker" ]; then
   BASE_URL="http://localhost:$PORT"
   echo "[lite_bench] precheck $BASE_URL/health"
-  [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$BASE_URL/health" 2>/dev/null)" = "200" ] \
+  [ "$(curl "${SERVE_CURL_ARGS[@]}" -s -m 5 -o /dev/null -w '%{http_code}' "$BASE_URL/health" 2>/dev/null)" = "200" ] \
     || { echo "[lite_bench] serve 미가동(:$PORT/health≠200). recipe/compose 로 먼저 기동." >&2; exit 3; }
   docker ps --filter "name=$CTR" --filter status=running -q | grep -q . \
     || { echo "[lite_bench] 컨테이너 $CTR 미실행" >&2; exit 3; }
 else
   BASE_URL="${HOST_ENDPOINT%/}"
   echo "[lite_bench] native precheck $BASE_URL/health"
-  [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$BASE_URL/health" 2>/dev/null)" = "200" ] \
+  [ "$(curl "${SERVE_CURL_ARGS[@]}" -s -m 5 -o /dev/null -w '%{http_code}' "$BASE_URL/health" 2>/dev/null)" = "200" ] \
     || { echo "[lite_bench] native serve 미가동($BASE_URL/health≠200). native producer로 먼저 기동." >&2; exit 3; }
 fi
 
@@ -196,7 +213,7 @@ _bench() {  # $1=out.json $2=num-prompts $3=warmups
       --save-result --result-dir /tmp --result-filename 'lite_tmp.json'" \
       && docker exec "$CTR" cat /tmp/lite_tmp.json > "$1"
   else
-    "$CLIENT_VLLM" bench serve --backend "$BACKEND" --base-url "$BASE_URL" --endpoint "$LITE_ENDPOINT" \
+    NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 "$CLIENT_VLLM" bench serve --backend "$BACKEND" --base-url "$BASE_URL" --endpoint "$LITE_ENDPOINT" \
       --model "$MODEL_NAME" --tokenizer "$MODEL_PATH" --trust-remote-code \
       --dataset-name random --random-input-len 512 --random-output-len 128 --random-range-ratio 0 \
       --num-prompts "$2" --max-concurrency 1 --request-rate inf --ignore-eos --num-warmups "$3" \
@@ -240,22 +257,25 @@ fi
 #   **측정 사실**로 raw 에 남긴다(sweep_bench 의 run 경계 시각과 같은 자격 · 리포트 렌더러는 이 값을 날조하지 않고 요구한다).
 MEASURED_UTC="$(date -u +%FT%TZ)"
 echo "[lite_bench] cold(단일·warmup0) + warm burst(N=$BURST_N·conc1·warmup1) ..."
+bench_verify_native_attachment || exit 3
 COLD_RC=0; _bench "$COLD" 1 0 >>"$BLOG" 2>&1 || COLD_RC=$?
 [ "$COLD_RC" = 0 ] || { echo "[lite_bench] cold bench 실패(rc $COLD_RC) — 출력 끝:" >&2; tail -5 "$BLOG" >&2; rm -f "$COLD"; }
+bench_verify_native_attachment || exit 3
 WARM_RC=0; _bench "$WARM" "$BURST_N" 1 >>"$BLOG" 2>&1 || WARM_RC=$?
 [ "$WARM_RC" = 0 ] || { echo "[lite_bench] warm bench 실패(rc $WARM_RC) — 출력 끝:" >&2; tail -5 "$BLOG" >&2; rm -f "$WARM"; }
 if [ "$SERVE_PLANE" = "docker" ]; then
   docker logs "$CTR" 2>&1 | tail -800 > "$ELOG" || true
   docker logs "$CTR" 2>&1 | head -n "$ELOG_HEAD_N" > "$ELOG_HEAD" || true   # head 가 일찍 닫아 SIGPIPE — 실패로 읽지 않는다
 else
-  tail -800 "$NATIVE_ELOG" > "$ELOG" || true   # native producer 의 서버 로그(선언으로 받는다 · 경로 추측 ✗ · 부재는 인자 단계에서 exit 2)
+  bench_verify_native_attachment || exit 3
+  tail -800 "$NATIVE_ELOG" > "$ELOG" || true
   head -n "$ELOG_HEAD_N" "$NATIVE_ELOG" > "$ELOG_HEAD" || true
 fi
 
 # ── 판정 입력: 측정 뒤 두 평면의 health ────────────────────────────────────────────
 #   호스트 평면 = precheck 와 같은 주소 · 클라이언트 평면 = 측정 클라이언트가 **도는 자리에서** 본 주소.
 #   둘이 갈리면(호스트 200 · 클라이언트 미도달) 요청이 서버에 닿지 못한 것이다 — D1(2026-09-29)이 정확히 그 모양이었다.
-HOST_HEALTH_AFTER="$(curl -s -m 5 -o /dev/null -w '%{http_code}' "$BASE_URL/health" 2>/dev/null || true)"
+HOST_HEALTH_AFTER="$(curl "${SERVE_CURL_ARGS[@]}" -s -m 5 -o /dev/null -w '%{http_code}' "$BASE_URL/health" 2>/dev/null || true)"
 if [ "$SERVE_PLANE" = "docker" ]; then
   CLIENT_PLANE_HEALTH="$(docker exec "$CTR" python3 -c "import sys,urllib.request
 try:
@@ -310,8 +330,15 @@ fi
 # 명명 입력(config_name·config_yaml·env_file·manifest)은 경량 리포트가 모델·GPU·버전 축을 **파생**하는 자리다
 #   (sweep_bench 조립부와 같은 규칙 · render_report.lite_identity). 값을 여기서 미리 해석하지 않고 경로만 남긴다.
 BERR_TAIL="$(tail -c 4000 "$BLOG" 2>/dev/null | bash "$SDIR/bench_shell.sh" json-escape-stdin)"
+NATIVE_PROVENANCE=""
+if [ "$SERVE_PLANE" = native ]; then
+  bench_verify_native_attachment || exit 3
+  NATIVE_BOOT_ID="$(cat /proc/sys/kernel/random/boot_id)" || exit 2
+  [[ "$NATIVE_BOOT_ID" =~ ^[[:xdigit:]-]+$ ]] || exit 2
+  NATIVE_PROVENANCE="\"native_boot_id\":\"$NATIVE_BOOT_ID\",\"native_process_id\":\"$NATIVE_PROCESS_ID\",\"native_run_id\":\"$NATIVE_RUN_ID\",\"native_campaign_id\":\"$NATIVE_CAMPAIGN_ID\","
+fi
 cat > "$RAW" <<JSON
-{"topology":"$TOPO","serve_plane":"$SERVE_PLANE","host_endpoint":"$BASE_URL","burst_n":$BURST_N,
+{"topology":"$TOPO","serve_plane":"$SERVE_PLANE","host_endpoint":"$BASE_URL","burst_n":$BURST_N,$NATIVE_PROVENANCE
  "config_name":"$CONFIG","measured_utc":"$MEASURED_UTC","backend":"$BACKEND","endpoint":"$LITE_ENDPOINT",
  "config_yaml":"$CFGYAML","env_file":"$EF","manifest":"$REPO/output/$TOPO/manifest.yaml",
  "bench_warm_json":"$WARM","bench_cold_json":"$COLD","engine_log":"$ELOG","engine_log_head":"$ELOG_HEAD","engine_log_head_lines":$ELOG_HEAD_N,

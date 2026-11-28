@@ -37,6 +37,7 @@ when_to_use: >-
 - **Outputs** — `output/<topology>/manifest.yaml`(HITL 반영) · Flag attestation · (multi) `output/<topology>/sub_provision/` 스테이징 + 카나리 리포트.
 - **State transitions** — 산출물은 `execution-approved` 의 **전제**(HW 사실·Flag)를 만든다. runtime-ready/evidence-complete/promotion-ready 판정은 `.claude/policies/runtime/completion_gate.sh` 소유.
 - **Deterministic commands** — 아래 §공개 표면 표가 전수다. 플래그의 단일 권위는 각 스크립트의 `--help` 다(여기 손으로 적지 않는다).
+- **Owner-private Single Native runtime** is installed and invoked through [the node-local Native runtime procedure](references/install/native_runtime.md). The installed entry supplies the private repository and the current node binding.
 - **Handoff contract** — Flag 발급 → `upstream-version-watch`(컨테이너 빌드) → `vllm-recipe-explorer`(서빙전략). 서브 전달차는 `upstream-version-watch/scripts/sync_to_sub.sh` 단일 경로.
 - **Worker/checkpoint contract** — 정본은 `CLAUDE.md` 불변식(워커 실행 예산·예산과 별개로 지키는 가드)이며, 서브가 읽는 쪽은 `sub_node/comms.md` §상태 = 파일이다. 정상 예산 소진 뒤 상태 회수·재호출은 세션 리볼버의 역할이다.
 - **Owns (state)** — `manifest.yaml`(메인 + **서브 manifest** §2.7.10) · `terraforming-flag` · `agent-card`(unsigned capability/discovery metadata) · `sub-agent-env` · `node-identity`(§2.7.6) · `topology-axis-contract`(§2.7.0) · `sub-control-plane`(§2.7) · `grounding-exchange`(§2.7.8) · 캠페인 체인 writer(`campaign_init.sh`) · 블랙박스 데이터 평면(`docs/logs/<node_id>/`).

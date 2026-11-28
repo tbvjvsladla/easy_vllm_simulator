@@ -274,7 +274,7 @@ pub fn dir_digest(folder: &PyValue) -> Result<String, Failure> {
 // ── argument builders ───────────────────────────────────────────────────────────
 
 /// `json.dumps(value, separators=(",", ":"))` (ASCII output).
-fn tight_dumps(value: JsonRecord) -> Result<PyStr, Failure> {
+pub(crate) fn tight_dumps(value: JsonRecord) -> Result<PyStr, Failure> {
     match value {
         JsonRecord::Native(value) => Ok(json_text(&value, JsonText::AsciiTight)),
         JsonRecord::Wire(value) => value

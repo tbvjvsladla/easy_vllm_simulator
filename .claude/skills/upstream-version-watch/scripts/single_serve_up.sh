@@ -33,6 +33,8 @@
 #   bash single_serve_up.sh <config_name> [--dry-run] [--node-id <slug>] [--session-id <id>]
 #        [--ready-max <초>] [--ttl-s <초>] [--expected-load-s <초>] [--no-renew-loop]
 #        [--overhead-mib <n>] [--label <text>] [--build-method docker|native]
+#   bash single_serve_up.sh <config_name> --build-method native --prepared-venv <prep/venv> --overhead-mib <n>
+#        [--replace-native-run <old-id> --resource-request-id <approved-request>]
 #   bash single_serve_up.sh <config_name> --prepare-venv <empty-owned-dir>
 #        --staged-wheelhouse <dir> --uv <path> --expected-image-node <main|sub>
 # 종료코드: 0=서빙 READY 또는 venv PREPARED · 2=실행 방식 거부/단계 실패(정리됨) · 3=설정/통로 부재 · 4=RAM 게이트 거부 · 5=health 타임아웃(정리됨)
@@ -51,6 +53,7 @@ TTL_S=""            # 미지정이면 blackbox_session(단일 소유자)의 기�
 EXPECTED_LOAD_S=""
 OVERHEAD_MIB=""
 SERVE_OPTION=""
+PREPARED_VENV=""; REPLACE_NATIVE_RUN=""; RESOURCE_REQUEST_ID=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --build-method)
@@ -66,6 +69,14 @@ while [ $# -gt 0 ]; do
       fi
       BUILD_METHOD=native
       break ;;
+    --prepared-venv|--replace-native-run|--resource-request-id)
+      [[ -n "${2:-}" && "$2" != --* ]] || { echo "$TAG FAIL: $1 requires a value" >&2; exit 2; }
+      case "$1" in
+        --prepared-venv) [ -z "$PREPARED_VENV" ] || exit 2; PREPARED_VENV="$2" ;;
+        --replace-native-run) [ -z "$REPLACE_NATIVE_RUN" ] || exit 2; REPLACE_NATIVE_RUN="$2" ;;
+        --resource-request-id) [ -z "$RESOURCE_REQUEST_ID" ] || exit 2; RESOURCE_REQUEST_ID="$2" ;;
+      esac
+      shift 2 ;;
     --dry-run)          DRY=1; shift ;;
     --node-id)          EXPLICIT_NODE_ID="${2:-}"; shift 2 ;;
     --session-id)       SESSION_ID="${2:-}"; shift 2 ;;
@@ -90,6 +101,7 @@ prepare_venv() (
   prep_error() { echo "$TAG FAIL: $*" >&2; exit 2; }
   local scratch="${1:-}" stage="" uv="" image_node="" image
   local accept="$SDIR/../references/native_wheelhouse_accept.json"
+  local verifier="$SDIR/../rust/runtime/target/release/native_wheelhouse" magic=''
   local usage="use --prepare-venv DIR --staged-wheelhouse DIR --uv PATH --expected-image-node main|sub"
   [ "$#" -gt 0 ] || prep_error "$usage"
   shift
@@ -113,6 +125,10 @@ prepare_venv() (
   [[ "$scratch/" != "$stage/"* ]] || prep_error "the preparation directory must be outside the stage"
   [[ "$uv" = /* && -f "$uv" && -x "$uv" ]] || prep_error "provide the provisioner-approved absolute path to uv"
   [[ -f "$accept" && -r "$accept" ]] || prep_error "approved wheelhouse acceptance is unavailable"
+  [[ -f "$verifier" && -x "$verifier" ]] || prep_error "installed Native wheelhouse verifier is unavailable"
+  IFS= read -r -N 4 magic < "$verifier" ||
+    prep_error "cannot read the installed Native wheelhouse verifier"
+  [[ "$magic" = $'\177ELF' ]] || prep_error "installed Native wheelhouse verifier is not an ELF"
   image="$(grep '^IMAGE_TAG=' "output/single/envs/.env.$CONFIG" 2>/dev/null)"
   image="${image#IMAGE_TAG=}"
   [[ "$image" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*$ ]] ||
@@ -125,7 +141,7 @@ prepare_venv() (
   local -a contents=(*)
   [ "${#contents[@]}" -eq 0 ] || prep_error "the preparation directory must be empty"
   umask 077
-  TMPDIR="$scratch" bash "$SDIR/native_wheelhouse.sh" verify \
+  TMPDIR="$scratch" "$verifier" verify \
     --wheelhouse-dir "$stage" --venv "$scratch/venv" --out-json "$scratch/wheelhouse-verify.json" \
     --generated-utc "$(date -u +%FT%TZ)" --accept-file "$accept" --uv "$uv" \
     --expected-image-tag "$image" --expected-image-node "$image_node" ||
@@ -136,20 +152,34 @@ prepare_venv() (
   echo "$TAG PREPARED venv=$scratch/venv verify=$scratch/wheelhouse-verify.json"
 )
 
+NATIVE_ACTIVE="$REPO/.claude/runtime/native-serving/single/active.json"
 case "$METHOD" in
   docker)
     if [ "${1:-}" = --prepare-venv ]; then
       echo "$TAG FAIL: --prepare-venv requires Native" >&2
       exit 2
+    fi
+    if [[ -n "$PREPARED_VENV$REPLACE_NATIVE_RUN$RESOURCE_REQUEST_ID" || -e "$NATIVE_ACTIVE" || -L "$NATIVE_ACTIVE" ]]; then
+      echo "$TAG FAIL: Native options or a recorded Native run prevent Docker startup" >&2
+      exit 2
     fi ;;
   native)
+    if [ ! -x "$REPO/.claude/runtime/native/native_runtime" ]; then
+      echo "$TAG FAIL: use the absolute Terraforming owner-private Native entrypoint" >&2
+      exit 2
+    fi
+    "$REPO/.claude/runtime/native/native_runtime" check || exit 2
     if [ "${1:-}" = --prepare-venv ]; then
       shift
       prepare_venv "$@"
       exit $?
     fi
-    echo "$TAG FAIL: Native serving requires a verified run owner and approved preload and cleanup protection (HOST_SAFETY C1)." >&2
-    exit 2 ;;
+    if [[ -z "$PREPARED_VENV" || -z "$OVERHEAD_MIB" || -n "$SESSION_ID$LABEL" || "$RENEW" != 1 || "$DRY" != 0 ]]; then
+      echo "$TAG FAIL: Native serving requires --prepared-venv and --overhead-mib and owns its run ID and renewal" >&2
+      exit 2
+    fi
+    exec bash "$SDIR/native_single_serve.sh" up "$REPO" "$CONFIG" "$PREPARED_VENV" "$EXPLICIT_NODE_ID" \
+      "$TTL_S" "$OVERHEAD_MIB" "$READY_MAX" "$EXPECTED_LOAD_S" "$REPLACE_NATIVE_RUN" "$RESOURCE_REQUEST_ID" ;;
   *) echo "$TAG FAIL: Terraforming resolver did not return docker or native." >&2; exit 2 ;;
 esac
 
@@ -232,7 +262,7 @@ CLEANUP_NEEDED=0
 rollback(){
   [ "$CLEANUP_NEEDED" = "1" ] || return 0
   echo "$TAG ↩ 되돌리기: single_serve_down.sh 로 부분 상태를 정리한다" >&2
-  bash "$SDIR/single_serve_down.sh" "$CONFIG" ${EXPLICIT_NODE_ID:+--node-id "$EXPLICIT_NODE_ID"} >&2 || true
+  ( source "$SDIR/single_serve_down.sh" "$CONFIG" ${EXPLICIT_NODE_ID:+--node-id "$EXPLICIT_NODE_ID"} ) >&2 || true
 }
 
 # ── 그라운딩 진입 백스톱 (2026-09-08 · policy:LIBRARY_GROUNDING_FAIL_CLOSED C2) ──────────────

@@ -621,6 +621,7 @@ dependencies = [
  "agent-runtime-support",
  "glob",
  "hint-publisher",
+ "libc",
  "num-bigint",
  "num-traits",
  "openssl-probe",

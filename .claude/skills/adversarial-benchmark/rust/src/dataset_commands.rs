@@ -10,6 +10,7 @@ use crate::dataset_prep::{
 };
 use crate::dataset_random::PythonRandom;
 use crate::guidellm::Failure;
+use crate::native_guidellm::Runner;
 use crate::pydyn::Text;
 use crate::pyfs;
 use crate::pyjson::loads_text;
@@ -391,6 +392,22 @@ fn remove_container(name: &str) -> Result<(), Failure> {
 /// `cmd_prepare(a)`: runs `guidellm preprocess dataset` in an offline container unless the cache already holds the
 /// result for exactly this source, tokenizer, lengths, strategy, seed, columns and image.
 pub fn cmd_prepare(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Failure> {
+    prepare(a, console, None)
+}
+
+pub(crate) fn cmd_prepare_native(
+    a: &Namespace<'_>,
+    console: &mut dyn Console,
+) -> Result<i32, Failure> {
+    let runner = Runner::from_env()?;
+    prepare(a, console, Some(&runner))
+}
+
+fn prepare(
+    a: &Namespace<'_>,
+    console: &mut dyn Console,
+    runner: Option<&Runner>,
+) -> Result<i32, Failure> {
     let spec = load_spec_record(a.attr("spec")?, console)?;
     let spec = spec.value();
     let kind = spec.required("dataset_kind")?;
@@ -431,7 +448,19 @@ pub fn cmd_prepare(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, 
         "tokenizer_digest",
         dir_digest(&PyValue::Str(tok.clone()))?.into(),
     );
-    key.set_record("image", JsonField::Wire(a.attr("image")?).to_record());
+    let (tool_key, tool_field) = if runner.is_some() {
+        ("guidellm_version", "version")
+    } else {
+        ("image", "image")
+    };
+    let tool = a.attr(tool_field)?;
+    key.set_record(tool_key, JsonField::Wire(tool).to_record());
+    if let Some(runner) = runner {
+        use std::os::unix::ffi::OsStrExt;
+
+        let client = PyStr::from_surrogateescape(runner.client().as_os_str().as_bytes());
+        key.set_record("guidellm_executable", JsonRecord::from_text(client));
+    }
     let meta_path = child_path(&cache, &fixed(PREP_META));
     let out_path = child_path(&cache, &fixed(PREP_NAME));
     if pyfs::is_file(&meta_path)? && pyfs::is_file(&out_path)? {
@@ -456,7 +485,10 @@ pub fn cmd_prepare(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, 
         }
     }
     pyfs::mkdir_parents_exist_ok(&cache)?;
-    for path in [&meta_path, &out_path] {
+    for path in [&meta_path, &out_path]
+        .into_iter()
+        .filter(|_| runner.is_none())
+    {
         // `unlink(missing_ok=True)`
         if let Err(failure) = pyfs::unlink(path) {
             if failure.class != "FileNotFoundError" {
@@ -465,55 +497,82 @@ pub fn cmd_prepare(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, 
         }
     }
     let name = format!("guidellm-preprocess-{}", std::process::id());
-    let (uid, gid) = (
-        rustix::process::getuid().as_raw(),
-        rustix::process::getgid().as_raw(),
-    );
     let text = |parts: Text| PyValue::Str(parts.done());
     let budget = a.attr("budget_mib")?;
-    let memory = |_: ()| text(Text::new().val(budget).lit("m"));
     let mut command: Vec<PyValue> = Vec::new();
-    for item in ["docker", "run", "--rm", "--name"] {
-        command.push(PyValue::str(item));
-    }
-    command.push(PyValue::str(&name));
-    for item in ["--network", "none", "--user"] {
-        command.push(PyValue::str(item));
-    }
-    command.push(PyValue::str(&format!("{uid}:{gid}")));
-    command.push(PyValue::str("--memory"));
-    command.push(memory(()));
-    command.push(PyValue::str("--memory-swap"));
-    command.push(memory(()));
-    for item in [
-        "-e",
-        "HOME=/tmp",
-        "-e",
-        "XDG_CACHE_HOME=/tmp/.cache",
-        "-e",
-        "HF_HUB_OFFLINE=1",
-        "-e",
-        "TRANSFORMERS_OFFLINE=1",
-        "-v",
-    ] {
-        command.push(PyValue::str(item));
-    }
-    command.push(text(Text::new().str(&pyfs::parent(&raw)).lit(":/data:ro")));
-    command.push(PyValue::str("-v"));
-    command.push(text(Text::new().str(&tok).lit(":/tok:ro")));
-    command.push(PyValue::str("-v"));
-    command.push(text(Text::new().str(&cache).lit(":/out")));
-    command.push(PyValue::str("--entrypoint"));
-    command.push(PyValue::str("guidellm"));
-    command.push(a.attr("image")?.clone());
+    let (data_path, prepared_path, prepared_file, tokenizer) = if let Some(runner) = runner {
+        use std::os::unix::ffi::OsStrExt;
+
+        let absolute = |path: &PyStr| -> Result<PyStr, Failure> {
+            let path = pyfs::os_string(path).map_err(pyfs::FsFailure::into_failure)?;
+            let path = std::path::absolute(&path).map_err(|error| spawn_failure(&error, &path))?;
+            Ok(PyStr::from_surrogateescape(path.as_os_str().as_bytes()))
+        };
+        let staged = runner.work_dir().join(PREP_NAME);
+        let staged = PyStr::from_surrogateescape(staged.as_os_str().as_bytes());
+        let mut tokenizer = JsonRecord::object();
+        tokenizer.set("kind", "huggingface_auto".into());
+        tokenizer.set_record("model", JsonRecord::from_text(absolute(&tok)?));
+        (
+            absolute(&raw)?,
+            staged.clone(),
+            staged,
+            crate::dataset_prep::tight_dumps(tokenizer)?,
+        )
+    } else {
+        let (uid, gid) = (
+            rustix::process::getuid().as_raw(),
+            rustix::process::getgid().as_raw(),
+        );
+        let memory = |_: ()| text(Text::new().val(budget).lit("m"));
+        let mut command: Vec<PyValue> = Vec::new();
+        for item in ["docker", "run", "--rm", "--name"] {
+            command.push(PyValue::str(item));
+        }
+        command.push(PyValue::str(&name));
+        for item in ["--network", "none", "--user"] {
+            command.push(PyValue::str(item));
+        }
+        command.push(PyValue::str(&format!("{uid}:{gid}")));
+        command.push(PyValue::str("--memory"));
+        command.push(memory(()));
+        command.push(PyValue::str("--memory-swap"));
+        command.push(memory(()));
+        for item in [
+            "-e",
+            "HOME=/tmp",
+            "-e",
+            "XDG_CACHE_HOME=/tmp/.cache",
+            "-e",
+            "HF_HUB_OFFLINE=1",
+            "-e",
+            "TRANSFORMERS_OFFLINE=1",
+            "-v",
+        ] {
+            command.push(PyValue::str(item));
+        }
+        command.push(text(Text::new().str(&pyfs::parent(&raw)).lit(":/data:ro")));
+        command.push(PyValue::str("-v"));
+        command.push(text(Text::new().str(&tok).lit(":/tok:ro")));
+        command.push(PyValue::str("-v"));
+        command.push(text(Text::new().str(&cache).lit(":/out")));
+        command.push(PyValue::str("--entrypoint"));
+        command.push(PyValue::str("guidellm"));
+        command.push(tool.clone());
+        (
+            Text::new().lit("/data/").str(&path_name(&raw)).done(),
+            PyStr::new(&format!("/out/{PREP_NAME}")),
+            out_path.clone(),
+            PyStr::new("kind=huggingface_auto,model=/tok"),
+        )
+    };
     command.push(PyValue::str("preprocess"));
     command.push(PyValue::str("dataset"));
-    let data_path = Text::new().lit("/data/").str(&path_name(&raw)).done();
     let data_path = JsonRecord::from_text(data_path);
     command.push(PyValue::Str(dataset_argument(kind, data_path.value())?));
-    command.push(PyValue::str(&format!("/out/{PREP_NAME}")));
+    command.push(PyValue::Str(prepared_path));
     command.push(PyValue::str("--tokenizer"));
-    command.push(PyValue::str("kind=huggingface_auto,model=/tok"));
+    command.push(PyValue::Str(tokenizer));
     command.push(PyValue::str("--strategy"));
     let strategy = spec.required("preprocess_strategy")?.display_text();
     let (input_len, output_len) = (a.int("input_len")?, a.int("output_len")?);
@@ -527,7 +586,7 @@ pub fn cmd_prepare(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, 
     command.push(PyValue::str(&format!("kind=static,value={seed}")));
     let banner = Text::new()
         .lit("[dataset_prep] 전처리(오프라인 · ")
-        .val(a.attr("image")?)
+        .val(tool)
         .lit(" · budget ")
         .val(budget)
         .lit("MiB) → ")
@@ -536,26 +595,40 @@ pub fn cmd_prepare(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, 
     console.print(&banner)?;
     // try / except TimeoutExpired / finally, in the original's order: the container is removed after a timeout and
     // again in the `finally`, and a failure of the last removal replaces whatever was pending.
-    let mut pending: Result<i64, Failure> = match run_command(&command, a) {
-        Ok(Finished::Exit(code)) => Ok(code),
-        Ok(Finished::TimedOut) => match remove_container(&name) {
-            Ok(()) => {
-                let message = Text::new()
-                    .lit("전처리가 ")
-                    .val(a.attr("timeout_s")?)
-                    .lit("s 안에 끝나지 않았다 — 측정을 시작하지 않는다")
-                    .done();
-                Err(die(console, 3, &message))
-            }
+    let code = if let Some(runner) = runner {
+        let timeout = a.int("timeout_s")?.to_string();
+        let args: Vec<OsString> = command
+            .iter()
+            .map(exec_argument)
+            .collect::<Result<_, _>>()?;
+        let status = runner
+            .command("none", Some(&timeout), runner.client())
+            .args(args)
+            .status()
+            .map_err(|error| spawn_failure(&error, &runner.client().as_os_str().to_owned()))?;
+        status.code().map(i64::from).unwrap_or(-1)
+    } else {
+        let mut pending: Result<i64, Failure> = match run_command(&command, a) {
+            Ok(Finished::Exit(code)) => Ok(code),
+            Ok(Finished::TimedOut) => match remove_container(&name) {
+                Ok(()) => {
+                    let message = Text::new()
+                        .lit("전처리가 ")
+                        .val(a.attr("timeout_s")?)
+                        .lit("s 안에 끝나지 않았다 — 측정을 시작하지 않는다")
+                        .done();
+                    Err(die(console, 3, &message))
+                }
+                Err(failure) => Err(failure),
+            },
             Err(failure) => Err(failure),
-        },
-        Err(failure) => Err(failure),
+        };
+        if let Err(failure) = remove_container(&name) {
+            pending = Err(failure);
+        }
+        pending?
     };
-    if let Err(failure) = remove_container(&name) {
-        pending = Err(failure);
-    }
-    let code = pending?;
-    if code != 0 || !pyfs::is_file(&out_path)? {
+    if code != 0 || !pyfs::is_file(&prepared_file)? {
         let message = Text::new()
             .lit(&format!(
                 "guidellm preprocess 실패(rc={code}) — 합성 입력으로 대체하지 않는다"
@@ -563,7 +636,7 @@ pub fn cmd_prepare(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, 
             .done();
         return Err(die(console, 3, &message));
     }
-    let produced = text_lines(&out_path)?;
+    let produced = text_lines(&prepared_file)?;
     let (mut rows, mut exact) = (0_u64, 0_u64);
     for line in &produced.lines {
         if line.is_blank() {
@@ -587,7 +660,7 @@ pub fn cmd_prepare(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, 
             3,
             &Text::new()
                 .lit("전처리 결과가 비었다: ")
-                .str(&out_path)
+                .str(&prepared_file)
                 .done(),
         ));
     }
@@ -597,9 +670,35 @@ pub fn cmd_prepare(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, 
     meta.set("rows_exact_input_len", exact.into());
     meta.set(
         "provenance",
-        "measured(guidellm preprocess dataset · 오프라인 컨테이너)".into(),
+        if runner.is_some() {
+            "measured(guidellm preprocess dataset · isolated native venv)"
+        } else {
+            "measured(guidellm preprocess dataset · 오프라인 컨테이너)"
+        }
+        .into(),
     );
     let document = pretty_document(&meta)?;
+    if runner.is_some() {
+        // Publish the validated prepared file before its cache key. The launcher holds the cache lock
+        // through slice selection, so another run cannot replace either file during that handoff.
+        let to_os = |path| pyfs::os_string(path).map_err(pyfs::FsFailure::into_failure);
+        let out = to_os(&out_path)?;
+        // Invalidate the old key before replacing the rows, even if the copy is interrupted.
+        for path in [&meta_path, &out_path] {
+            if let Err(error) = pyfs::unlink(path) {
+                if error.class != "FileNotFoundError" {
+                    return Err(error);
+                }
+            }
+        }
+        let input = to_os(&prepared_file)?;
+        let mut source =
+            std::fs::File::open(&input).map_err(|error| spawn_failure(&error, &input))?;
+        let mut destination =
+            std::fs::File::create_new(&out).map_err(|error| spawn_failure(&error, &out))?;
+        std::io::copy(&mut source, &mut destination)
+            .map_err(|error| spawn_failure(&error, &out))?;
+    }
     pyfs::write_text(&meta_path, &document)?;
     console.print(&PyStr::new(&format!(
         "[dataset_prep] 전처리 완료 — 행 {rows} (input_len 정확 {exact})"

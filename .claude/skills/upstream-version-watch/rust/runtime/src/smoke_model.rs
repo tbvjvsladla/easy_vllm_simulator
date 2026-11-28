@@ -56,6 +56,12 @@ pub fn spec() -> Spec {
                 Some("configs/·docker-compose.yaml 을 담은 디렉토리 직접 지정(--topology 보다 우선)"),
             ),
             opt(
+                &["--native-single"],
+                "native_single",
+                Kind::Flag,
+                Some("single Native: emit the canonical admitted host model path; never drop caches"),
+            ),
+            opt(
                 &["--no-ram-gate"],
                 "no_ram_gate",
                 Kind::Flag,
@@ -433,6 +439,7 @@ fn ram_gate(
     config_name: &str,
     tp: u64,
     emit: bool,
+    native: bool,
 ) -> Result<Option<i32>, Failure> {
     let hp = PyValue::str(host_path);
     let mut warns = PyValue::List(Vec::new());
@@ -473,7 +480,7 @@ fn ram_gate(
     let mut host = GateHost(System::new());
     let tp_v = PyValue::int(tp as i64);
     let floor = PyValue::int(10240);
-    let auto_drop = PyValue::Bool(true);
+    let auto_drop = PyValue::Bool(!native);
     let res = memory::gate(
         &mut host,
         &GateArguments {
@@ -615,6 +622,15 @@ fn run_inner(console: &mut Console, script: Option<&PyStr>, args: &[PyStr]) -> i
         err("[NAS-check] FAIL: --topology {single|multi} 또는 --base 필요 (configs·compose 는 output/<topology>/ 통로에 있음 — plan_26062312)\n");
         return 3;
     };
+    let native = gate_cli::flag(&values, "native_single");
+    if native && (gate_cli::text(&values, "topology").as_deref() != Some("single")
+        || gate_cli::flag(&values, "no_ram_gate")
+        || gate_cli::flag(&values, "no_spec_layout_check")
+        || !gate_cli::flag(&values, "emit_gate_params"))
+    {
+        err("[NAS-check] Native requires single topology and the full model/RAM gate\n");
+        return 3;
+    }
     let cfg = base.join("configs").join(format!("{config_name}.yaml"));
     let compose = base.join("docker-compose.yaml");
     if !cfg.exists() {
@@ -649,6 +665,23 @@ fn run_inner(console: &mut Console, script: Option<&PyStr>, args: &[PyStr]) -> i
         return 3;
     };
     let host_path = model_ctr.replacen(&container_root, &host_root, 1);
+    let host_path = if native {
+        let model = Path::new(&host_path).canonicalize();
+        let root = Path::new(&host_root).canonicalize();
+        let (Ok(model), Ok(root)) = (model, root) else {
+            err("[NAS-check] Native model or materialized mount cannot be resolved\n");
+            return 3;
+        };
+        let Some(path) = model.to_str().filter(|path| {
+            model != root && model.starts_with(&root) && !path.contains(['\n', '\r', '\t'])
+        }) else {
+            err("[NAS-check] Native model is outside the materialized mount\n");
+            return 3;
+        };
+        path.to_string()
+    } else {
+        host_path
+    };
     let scripts = gate_cli::scripts_dir(script, "check_smoke_model");
     if Path::new(&host_path).is_dir() {
         console.out(&format!("[NAS-check] OK: {config_name} → {host_path} 존재\n"));
@@ -669,9 +702,15 @@ fn run_inner(console: &mut Console, script: Option<&PyStr>, args: &[PyStr]) -> i
                 if rc == 8 {
                     err("[NAS-check] STOP: spec-decoder 레이아웃 불일치 — 위 사유 참조 (로드 전 차단)\n");
                     return 8;
+                } else if native && rc != 0 {
+                    err("[NAS-check] Native speculative-layout check unavailable\n");
+                    return 8;
                 } else if rc != 0 {
                     err(&format!("[NAS-check] ⚠ spec 레이아웃 선검사 비정상 종료(rc={rc}) — 차단하지 않음\n"));
                 }
+            } else if native {
+                err("[NAS-check] Native speculative-layout tool missing\n");
+                return 8;
             } else {
                 err("[NAS-check] ⚠ check_spec_layout.sh 부재 — spec 레이아웃 선검사 생략\n");
             }
@@ -682,7 +721,7 @@ fn run_inner(console: &mut Console, script: Option<&PyStr>, args: &[PyStr]) -> i
                 None => err("[NAS-check] ⚠ serve TP 해소 실패(트리플렛·manifest 모두) — RAM 게이트 생략(음성정직·false-block 금지)\n"),
                 Some(tp) => {
                     let emit = gate_cli::flag(&values, "emit_gate_params");
-                    match ram_gate(console, &host_path, &cfg, &base, &config_name, tp, emit) {
+                    match ram_gate(console, &host_path, &cfg, &base, &config_name, tp, emit, native) {
                         Ok(Some(code)) => return code,
                         Ok(None) => {}
                         Err(f) => err(&format!(
@@ -693,6 +732,9 @@ fn run_inner(console: &mut Console, script: Option<&PyStr>, args: &[PyStr]) -> i
                     }
                 }
             }
+        }
+        if native {
+            console.out(&format!("[NAS-check] NATIVE_MODEL_PATH {host_path}\n"));
         }
         return 0;
     }

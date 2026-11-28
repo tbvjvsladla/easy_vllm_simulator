@@ -207,3 +207,7 @@ path = "checks/renew_loop_contract.rs"
 [[test]]
 name = "watchdog_contract"
 path = "checks/watchdog_contract.rs"
+
+[[bin]]
+name = "native_runtime"
+path = "src/bin/native_runtime.rs"

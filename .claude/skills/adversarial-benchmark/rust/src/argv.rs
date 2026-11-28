@@ -1722,6 +1722,38 @@ pub const DATASET_PREPARE: Spec = Spec::with_layouts(
     crate::help_layouts_dataset_prep::LAYOUTS_PREPARE,
 );
 
+pub const DATASET_PREPARE_NATIVE: Spec = Spec::with_layouts(
+    "dataset_prep.sh prepare-native",
+    &[
+        HELP_DEF,
+        text_option("--spec", true),
+        text_option("--tokstage", true),
+        text_option("--cache", true),
+        text_option("--version", true),
+        text_option("--budget-mib", true),
+        text_option("--input-len", true),
+        text_option("--output-len", true),
+        text_option("--timeout-s", false),
+    ],
+    &[
+        ("-h", HELP_ACTION),
+        ("--help", HELP_ACTION),
+        ("--spec", dataset_prepare_args::SPEC),
+        ("--tokstage", dataset_prepare_args::TOKSTAGE),
+        ("--cache", dataset_prepare_args::CACHE),
+        ("--version", dataset_prepare_args::IMAGE),
+        ("--budget-mib", dataset_prepare_args::BUDGET_MIB),
+        ("--input-len", dataset_prepare_args::INPUT_LEN),
+        ("--output-len", dataset_prepare_args::OUTPUT_LEN),
+        ("--timeout-s", dataset_prepare_args::TIMEOUT_S),
+    ],
+    &[crate::help_layouts::Layout {
+        from_columns: 0,
+        usage: "usage: dataset_prep.sh prepare-native --spec SPEC --tokstage DIR --cache DIR --version VERSION --budget-mib MIB --input-len N --output-len N [--timeout-s N]\n",
+        help: "usage: dataset_prep.sh prepare-native --spec SPEC --tokstage DIR --cache DIR --version VERSION --budget-mib MIB --input-len N --output-len N [--timeout-s N]\n",
+    }],
+);
+
 /// Indices of the `slice` subcommand's actions.
 pub mod dataset_slice_args {
     pub const SPEC: usize = 1;

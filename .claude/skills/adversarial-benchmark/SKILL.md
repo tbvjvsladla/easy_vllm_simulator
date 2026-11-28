@@ -53,6 +53,23 @@ description: >-
 6. **판정(결정론 게이트)** — `judge_bench.sh <config> --authority {weak,explicit,explore}` (roofline→verdict 체인 · 권한 인자 필수 · 기본값 없음). 판정 규칙 자체는 `verdict_rule.sh --authority {weak,explicit,explore}`(§2 — 기본 `weak`; 사용자가 목표를 HITL 명시했을 때만 `explicit`; 사용자가 *광범위 탐색/목표 미설정*을 HITL 지시했을 때만 `explore`). PASS → done-게이트 클리어 / REFUTE → 기각 리포트 + **escalation 후보 적재** → 종결 HITL(cap 한정, **`explore` 에서는 해제** — 다음 항목으로 진행) / NEEDS_RUBRIC → (c) 사용자 백스톱.
 7. **종결 발행** — cap 소진 or PASS 로 종결되면 사람용 report(항상) + 인증서(explicit ∧ PASS 시만) 발행(`references/lite-and-publication.md` §2).
 
+## Native GuideLLM resource decision
+
+For Single Native, use the Terraforming-installed absolute `R/.claude/runtime/native/native_runtime` entrypoint for full, sweep, broad, lite and resource decisions. Terraforming publishes the private root R and its binding during provisioning. See [owner-private Native installation](../terraforming_node/references/install/native_runtime.md) in the reviewed install source.
+
+Direct full runs, sweeps and broad cells carry the decision status in [the code table](../../rules/codes.tsv). On that status, read the JSON request printed by the launcher. The authoritative request is under `R/output/single/benchlog/native_resource/CAMPAIGN/CELL/RUN/`. Its `hitl` object carries the exact prompt, two options and request ID. Present the same two options through the existing human-question channel. An existing delegated relay can present the request as `status=input-required`, `hitl.needed=true`, the two labels in `hitl.prompt` and the original request ID. The runtime owner records the explicit user selection through the protected entrypoint. Further full work on the affected instance follows the recorded decision.
+
+`stage: before_full` records measured prelaunch host or ancestor headroom, including any current C1 enforced host floor. `stage: during_full` records an unsuccessful measurement with local memory exhaustion observed by its own guard. Both stages require the same protected serving instance. See the [Native runtime contract](references/native-guidellm.md).
+
+Use these actions at the protected entrypoint.
+
+- `reply CELL RUN CAMPAIGN REQUEST_ID reduce-vllm` authorizes the upstream owner to reduce the current vLLM footprint. Use the protected upstream restart and verify the successor using `successor CELL NEW_RUN CAMPAIGN OLD_RUN REQUEST_ID`. Retry full with that new run and the original budget after headroom has been verified.
+- `reply CELL RUN CAMPAIGN REQUEST_ID lite-only` authorizes lite on the verified current instance. Run `lite CELL --native-run-id RUN --backend BACKEND` if a same-instance PASS raw is needed. Use `retain-lite CELL RUN CAMPAIGN REQUEST_ID LITE_RAW` to record verified lite completion. Full certificates and full hints require valid full completion.
+
+The request records the declared budget and the supervisor's Linux MemAvailable and limiting cgroup-v2 ancestor observation when available. GuideLLM's host-memory budget is independent of discrete GPU capacity. Missing protection, invalid evidence, and generic payload failures follow the ordinary refusal or measurement-failure path. Scope, boot, live process and endpoint are checked again when accepting a reply.
+
+[Native installation and serving-owner contract](references/native-guidellm.md)
+
 ## Failure → reference routing
 
 | 실패 신호 | 라우팅 대상 (정확 경로) |

@@ -60,6 +60,7 @@ path	form	count	reason
 .claude/skills/adversarial-benchmark/rust/src/bin/bench_preset_api.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/rust/src/bin/bench_reporting_api.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/rust/src/bin/bench_shell.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/guidellm_host_supervisor.rs	exit-dynamic	1	Owned payload status or cancellation · evs-rust-261122:h25
 .claude/skills/adversarial-benchmark/rust/src/bin/campaign_init.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/rust/src/bin/campaign_read.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/rust/src/bin/campaign_template_validator.rs	exit-dynamic	2	반환값·변수 · evs-rust-261122:h30

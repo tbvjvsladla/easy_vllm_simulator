@@ -9,7 +9,9 @@
 #   run_bench 가 Flag/A2A 게이트·health precheck·envfile 해소를 수행 → 전이적 게이트 보존.
 # 비용 규율(편지 B.5): 이 스윕은 재탐색 루프 내부가 아니라 **full 런 종결 시 1회**만 호출한다.
 #
-# 사용: sweep_bench.sh <config_name> [--topology single|multi] [--serve-plane docker|native] [--host-endpoint URL] [--engine-log PATH(native 필수)]
+# 사용: sweep_bench.sh <config_name> [--topology single|multi] [--serve-plane docker|native] [--host-endpoint URL] [--engine-log PATH]
+#        Native measurement requires --native-run-id ID and, for GuideLLM,
+#        --client-guidellm PATH --native-guidellm-runner PATH.
 #        [--campaign-cell CELL(캠페인 셀 bench phase 를 직접 적는다 · 명시로만 · plan_26101722 K5 · 종료 시 셀 sweep 기록을
 #                              campaigns/<id>/sweeps/<스윕 디렉터리 이름>.json 에 쓴다 · --cell-set --sweep-state 가 읽는다 · plan_26111708 B L12)]
 #        [--levels CSV] [--backend openai-chat|openai] [--bench-budget-mib N]
@@ -68,7 +70,9 @@
 set -euo pipefail
 
 CONFIG="${1:?config_name 필요}"; shift || true
-TOPO=""; SERVE_PLANE=""; HOST_ENDPOINT=""; CLIENT_VLLM=""; NATIVE_ELOG=""; VLLM_VER=""; DRYRUN=0; REASSEMBLE=0
+TOPO=""; SERVE_PLANE_REQUEST=""; HOST_ENDPOINT=""; CLIENT_VLLM=""; NATIVE_ELOG=""; VLLM_VER=""; DRYRUN=0; REASSEMBLE=0
+NATIVE_RUN_ID=""; NATIVE_CAMPAIGN_ID=""; NATIVE_PROCESS_ID=""; NATIVE_SOURCE_IMAGE=""
+CLIENT_GUIDELLM=""; NATIVE_GUIDELLM_RUNNER=""
 SWEEP_DIR_ARG=""; CHECK_SWEEP_DIR=0
 # 측정 형상은 빈 값으로 출발한다 — 기본값의 자리는 프리셋 하나다(위 헤더 ★ · bench_preset.py 가 채운다).
 LEVELS=""; ILEN=""; OLEN=""; NPROMPTS=""; WARMUPS=""
@@ -114,10 +118,20 @@ while [ $# -gt 0 ]; do case "$1" in
     SWEEP_DIR_ARG="$2"; shift 2;;
   --check-sweep-dir) CHECK_SWEEP_DIR=1; shift;;
   --serve-plane)
-    case "$SERVE_PLANE:${2:-}" in
-      :docker|:native) SERVE_PLANE="$2"; shift 2 ;;
+    case "$SERVE_PLANE_REQUEST:${2:-}" in
+      :docker|:native) SERVE_PLANE_REQUEST="$2"; shift 2 ;;
       *) echo "[bench] --serve-plane requires one value, docker or native." >&2; exit 2 ;;
     esac ;;
+  --native-run-id|--native-campaign-id|--native-process-id|--client-guidellm|--native-guidellm-runner)
+    [ -n "${2:-}" ] || { echo "[sweep_bench] $1 requires a value" >&2; exit 2; }
+    case "$1" in
+      --native-run-id) NATIVE_RUN_ID="$2";;
+      --native-campaign-id) NATIVE_CAMPAIGN_ID="$2";;
+      --native-process-id) NATIVE_PROCESS_ID="$2";;
+      --client-guidellm) CLIENT_GUIDELLM="$2";;
+      --native-guidellm-runner) NATIVE_GUIDELLM_RUNNER="$2";;
+    esac
+    shift 2;;
   --host-endpoint) HOST_ENDPOINT="$2"; shift 2;;
   --client-vllm) CLIENT_VLLM="$2"; shift 2;;
   --engine-log) NATIVE_ELOG="$2"; shift 2;;
@@ -151,11 +165,42 @@ if [ "$CHECK_SWEEP_DIR" = 1 ]; then
   exit $?
 fi
 
+case "$SERVE_PLANE_REQUEST" in
+  ''|docker|native) ;;
+  *) echo "[sweep_bench] 알 수 없는 --serve-plane: $SERVE_PLANE_REQUEST (docker|native)" >&2; exit 2;;
+esac
+
 # 재조립은 측정하지 않는다 — 반복 인자를 받으면 조용히 버리지 않고 거부한다(요청 반복은 측정 시점 index 에서 승계).
 if [ "$REASSEMBLE" = "1" ] && { [ -n "$REPEATS_ARG" ] || [ -n "$REPEATS_SOURCE_ARG" ] || [ -n "$CAMPAIGN_ID" ]; }; then
   echo "[sweep_bench] ERROR --reassemble-only 에는 --repeats/--repeats-source/--campaign-id 를 줄 수 없다 —" >&2
   echo "  재조립은 측정하지 않으므로 요청 반복·출처를 **측정 시점** index 에서 승계한다(측정하지 않은 반복 수 ✗)." >&2
   exit 2
+fi
+
+if [ -z "$TOPO" ]; then
+  _TOPO_RC=0; TOPO="$(bash "$SDIR/resolve_topology.sh" --repo "$REPO")" || _TOPO_RC=$?
+  if [ "$_TOPO_RC" != 0 ]; then
+    echo "[sweep_bench] ERROR 토폴로지를 정하지 못했다(위 사유) — --topology single|multi 로 명시하라(브랜치 이름으로 고르지 않는다)" >&2
+    exit 2
+  fi
+fi
+if [ "$REASSEMBLE" = 1 ]; then
+  [ -z "$NATIVE_RUN_ID$NATIVE_CAMPAIGN_ID$NATIVE_PROCESS_ID$CLIENT_GUIDELLM$NATIVE_GUIDELLM_RUNNER" ] || {
+    echo "[sweep_bench] Native attachment and GuideLLM inputs require measurement" >&2; exit 2;
+  }
+  SERVE_PLANE="${SERVE_PLANE_REQUEST:-docker}"
+else
+  source "$SDIR/bench_serve.sh"
+  bench_select_serve_plane || exit 2
+  if [ "$DRYRUN" != 1 ]; then
+    if [ "$SERVE_PLANE" = native ]; then
+      bench_require_native_flag || exit 2
+      if [ "$TOOL" = guidellm ]; then
+        bench_require_native_guidellm || exit 2
+      fi
+    fi
+    bench_validate_measurement_serve "${CAMPAIGN_CELL:-$CONFIG}" "$CAMPAIGN_ID" || exit 2
+  fi
 fi
 
 # 노드 간 허용오차는 값·출처가 짝이다 — 부하 전에 친다(판정 기록 단계에서야 드러나면 스윕 한 판이 기록 없이 끝난다).
@@ -193,27 +238,12 @@ case "$TOOL" in
   *) echo "[sweep_bench] 알 수 없는 --tool: $TOOL (vllm|guidellm)" >&2; exit 2;;
 esac
 
+if { [ "$REASSEMBLE" = 1 ] || [ "$SERVE_PLANE" != native ] || [ "$TOOL" != guidellm ]; } &&
+   [ -n "$CLIENT_GUIDELLM$NATIVE_GUIDELLM_RUNNER" ]; then
+  echo "[sweep_bench] Native GuideLLM inputs require --tool guidellm on Native" >&2; exit 2
+fi
 REPEATS=""; REPEATS_SOURCE=""; REPEAT_KIND=""
-if [ -z "$TOPO" ]; then
-  # ★ 2026-09-14(⑧ 분석 발견 T8 · 헌법 "토폴로지는 manifest 에서 읽고 브랜치로 추론하지 않는다"): 종전 관용구는
-  #   브랜치 이름에서 토폴로지를 골랐고 알 수 없는 이름은 조용히 single 로 떨어졌다. 해소는 공용 해소기가 한다 —
-  #   카드 노드(unsigned capability Card)는 카드↔자기 manifest, 메인은 4자일치 술어(topology_parity), 둘 다 아니면 fail-loud.
-  _TOPO_RC=0; TOPO="$(bash "$SDIR/resolve_topology.sh" --repo "$REPO")" || _TOPO_RC=$?
-  if [ "$_TOPO_RC" != 0 ]; then
-    echo "[sweep_bench] ERROR 토폴로지를 정하지 못했다(위 사유) — --topology single|multi 로 명시하라(브랜치 이름으로 고르지 않는다)" >&2
-    exit 2
-  fi
-fi
 
-if [ "$REASSEMBLE" = 1 ]; then
-  : "${SERVE_PLANE:=docker}"
-else
-  source "$SDIR/bench_serve.sh"
-  bench_resolve_serve_plane "$SERVE_PLANE" || exit 2
-  if [ "$TOOL" = guidellm ]; then
-    bench_require_docker_guidellm || exit 2
-  fi
-fi
 if [ "$SERVE_PLANE" = "native" ] && { [ -z "$HOST_ENDPOINT" ] || [ -z "$CLIENT_VLLM" ]; }; then
   echo "[sweep_bench] ERROR --serve-plane native에는 --host-endpoint URL 과 --client-vllm <전용 venv/bin/vllm>이 필수다." >&2; exit 2
 fi
@@ -317,7 +347,7 @@ echo "[sweep_bench] sweepdir=$SWEEPDIR (판정점=동시성1 재사용)"
 if [ "$DRYRUN" = "1" ]; then
   echo "[sweep_bench] DRY-RUN — 레벨별 실행 계획(serve-plane=$SERVE_PLANE${HOST_ENDPOINT:+ endpoint=$HOST_ENDPOINT}):"
   for L in "${SORTED[@]}"; do
-    echo "  level $L × run 1..$REPEATS → run_bench.sh $CONFIG --topology $TOPO --serve-plane $SERVE_PLANE${HOST_ENDPOINT:+ --host-endpoint $HOST_ENDPOINT} --concurrency $L --tool $TOOL${BENCH_BUDGET_MIB:+ --bench-budget-mib $BENCH_BUDGET_MIB} --out-dir $SWEEPDIR/level_$(printf '%02d' "$L")[/run_KK]"
+    echo "  level $L × run 1..$REPEATS → run_bench.sh $CONFIG --topology $TOPO --serve-plane $SERVE_PLANE${NATIVE_RUN_ID:+ --native-run-id $NATIVE_RUN_ID}${HOST_ENDPOINT:+ --host-endpoint $HOST_ENDPOINT} --concurrency $L --tool $TOOL${BENCH_BUDGET_MIB:+ --bench-budget-mib $BENCH_BUDGET_MIB} --out-dir $SWEEPDIR/level_$(printf '%02d' "$L")[/run_KK]"
   done
   bash "$SDIR/bench_shell.sh" dry-knobs "$KNOB_RECORD" || true
   rm -f "$KNOB_RECORD" "${DATASET_SPEC:-}"
@@ -433,10 +463,18 @@ _campaign_record() {  # $1=rc
 }
 _campaign_exit() {
   local rc=$?
+  if [ "$SERVE_PLANE" = native ] && [ "$TOOL" = guidellm ] && [ "$rc" = "$BENCH_RESOURCE_DECISION_RC" ]; then
+    _campaign_phase pending "$rc"
+    return "$rc"
+  fi
   if [ "$rc" = 0 ]; then _campaign_phase done 0; else _campaign_phase failed "$rc"; fi
   _campaign_record "$rc"
   return "$rc"
 }
+if [ "$SERVE_PLANE" = native ] && [ "$TOOL" = guidellm ]; then
+  [ "$(curl --noproxy '*' -s -m 5 -o /dev/null -w '%{http_code}' "$HOST_ENDPOINT/health" 2>/dev/null)" = 200 ] || exit 3
+  bench_native_resource_check
+fi
 if [ -n "$CAMPAIGN_CELL" ]; then
   _campaign_phase running 0
   trap _campaign_exit EXIT
@@ -449,9 +487,10 @@ LITE_RAW="$SWEEPDIR/lite_raw_${CONFIG}.json"
 #   재졌고, gpt-oss 에서 gen_tps 11.83 vs 같은 런의 full decode 34.42 (2.9배)가 나왔다 —
 #   2026-09-01 에 인증서까지 갔던 그 왜곡과 **같은 뿌리**다. 노브를 만든 것과 그것이 도는 것은 다르다.
 LITE_PLANE_ARGS=(--serve-plane "$SERVE_PLANE")
-[ -n "$HOST_ENDPOINT" ] && LITE_PLANE_ARGS+=(--host-endpoint "$HOST_ENDPOINT")
-[ -n "$CLIENT_VLLM" ] && LITE_PLANE_ARGS+=(--client-vllm "$CLIENT_VLLM")
-[ -n "$NATIVE_ELOG" ] && LITE_PLANE_ARGS+=(--engine-log "$NATIVE_ELOG")
+if [ "$SERVE_PLANE" = native ]; then
+  LITE_PLANE_ARGS+=("${BENCH_NATIVE_ARGS[@]}")
+  LITE_PLANE_ARGS+=(--engine-log "$NATIVE_ELOG")
+fi
 # ★ 2026-09-29(plan_26092923 · 인터뷰 interview_20260929_132122): lite 는 full 의 **진입 게이트**다(lite ⊂ full).
 #   종전은 fail-soft 였다 — lite 가 실패해도 `lite truncated` 로 적고 GuideLLM 으로 넘어가, "full 은 됐는데 lite 는
 #   성립하지 않음" 이라는 교집합 상태가 존재할 수 있었다(D1 · single lite 측정 0건 rc 0 · 2026-09-29 실측).
@@ -462,6 +501,10 @@ LITE_LOG="$SWEEPDIR/lite_leg.log"
 LITE_RC=0
 bash "$SDIR/lite_bench.sh" "$CONFIG" --topology "$TOPO" "${LITE_PLANE_ARGS[@]}" --backend "$BACKEND" --out-dir "$SWEEPDIR" >"$LITE_LOG" 2>&1 \
   || LITE_RC=$?
+if [ "$SERVE_PLANE" = native ] && [ "$LITE_RC" = "$BENCH_RESOURCE_DECISION_RC" ]; then
+  cat "$LITE_LOG"
+  exit 8
+fi
 LITE_VERDICT="$(bash "$SDIR/bench_shell.sh" read-lite-verdict "$LITE_RAW" 2>/dev/null || true)"
 if [ "$LITE_RC" = 0 ] && [ "$LITE_VERDICT" = "PASS" ]; then
   echo "[sweep_bench] lite 게이트 통과(lite_verdict=PASS) → $LITE_RAW"
@@ -529,13 +572,24 @@ for L in "${SORTED[@]}"; do
     RB_ARGS=("$CONFIG" --topology "$TOPO" --serve-plane "$SERVE_PLANE" --concurrency "$L"
              --input-len "$ILEN" --output-len "$OLEN" --num-prompts "$NPROMPTS"
              --warmups "$WARMUPS" --backend "$BACKEND" --out-dir "$RDIR" --tool "$TOOL")
-    [ -n "$HOST_ENDPOINT" ] && RB_ARGS+=(--host-endpoint "$HOST_ENDPOINT")
-    [ -n "$CLIENT_VLLM" ] && RB_ARGS+=(--client-vllm "$CLIENT_VLLM")
+    if [ "$SERVE_PLANE" = native ]; then
+      RB_ARGS+=("${BENCH_NATIVE_ARGS[@]}" --engine-log "$NATIVE_ELOG")
+      if [ "$TOOL" = guidellm ]; then
+        RB_ARGS+=(--client-guidellm "$CLIENT_GUIDELLM" --native-guidellm-runner "$NATIVE_GUIDELLM_RUNNER")
+      fi
+    fi
     [ -n "$BENCH_BUDGET_MIB" ] && RB_ARGS+=(--bench-budget-mib "$BENCH_BUDGET_MIB")
     RB_ARGS+=(--dataset-spec "$DATASET_SPEC" --dataset-cache "$DATASET_CACHE" --dataset-run-index "$DATASET_RUN_INDEX" --dataset-sweep-salt "$DATASET_SWEEP_SALT")
     DATASET_RUN_INDEX=$((DATASET_RUN_INDEX + 1))
     RB_RC=0; PARSE_RC=0; RUN_OK=0; _PERR=""
-    bash "$SDIR/run_bench.sh" "${RB_ARGS[@]}" || RB_RC=$?
+    if ! bench_verify_native_attachment; then
+      RB_RC=3
+    else
+      bash "$SDIR/run_bench.sh" "${RB_ARGS[@]}" || RB_RC=$?
+    fi
+    if [ "$SERVE_PLANE" = native ] && [ "$TOOL" = guidellm ] && [ "$RB_RC" = "$BENCH_RESOURCE_DECISION_RC" ]; then
+      exit 8
+    fi
     if [ "$RB_RC" = "0" ]; then
       ELOG="$RDIR/engine_${CONFIG}.log"
       # 파서는 도구가 정한다 — 스키마가 다르므로 파일명도 다르고, 잘못된 파서가 조용히 빈 값을
@@ -633,7 +687,9 @@ IMAGE_TAG_ACTUAL="NA"
 #   답하지 못한다. 컨테이너 이미지는 git 이 바이트를 들지 않고 추적 입력만으로 결정론 재생성도
 #   보장되지 않으므로 **맹점층**이고(헌법 2문항 판정), 그 자리의 digest 는 중복이 아니라 유일한 증거다.
 IMAGE_DIGEST_ACTUAL="NA"
-if [ -n "$_CTR_NAME" ]; then
+if [ "$SERVE_PLANE" = native ]; then
+  IMAGE_TAG_ACTUAL="$NATIVE_SOURCE_IMAGE"
+elif [ -n "$_CTR_NAME" ]; then
   IMAGE_TAG_ACTUAL="$(docker inspect "$_CTR_NAME" --format '{{.Config.Image}}' 2>/dev/null || echo NA)"
   [ -n "$IMAGE_TAG_ACTUAL" ] || IMAGE_TAG_ACTUAL="NA"
   # `.Image` = 컨테이너가 실제로 기동한 이미지의 content id(태그 재사용과 무관).

@@ -98,7 +98,12 @@ pub const HINT_RUST_LIBRARY: &str = ".claude/skills/hint-publisher/rust";
 pub const RUST_ONLY_PREFIXES: [&str; 2] = ["rust/", "scripts/"];
 pub fn rust_only_inputs(name: &str) -> &'static [&'static str] {
     match name {
-        "adversarial-benchmark" => &["config/", "fixtures/", "bench_tool_pin.json"],
+        "adversarial-benchmark" => &[
+            "config/",
+            "fixtures/",
+            "bench_tool_pin.json",
+            "native_guidellm_pin.json",
+        ],
         "upstream-version-watch" => &["failure_patterns.yaml"],
         _ => &[],
     }
@@ -112,6 +117,11 @@ pub fn shared_rust_libraries() -> Vec<&'static str> {
     v
 }
 pub const RUST_RUNTIME_REFERENCE: &str = ".claude/skills/terraforming_node/references/install/rust_runtime.md";
+const NATIVE_RUNTIME_DELIVERY: &[&str] = &[
+    ".claude/skills/terraforming_node/references/install/native_runtime.md",
+    // The Terraforming crate embeds this tracked sub template at compile time.
+    ".claude/skills/terraforming_node/sub_node/codex.config.template.toml",
+];
 pub const UPSTREAM_EXCLUDES: [&str; 17] = [
     "assets/current-production-resolution.json",
     "scripts/sync_to_sub.sh",
@@ -791,6 +801,7 @@ fn delivered_tn_tools() -> Vec<&'static str> {
 pub fn support_delivery(ctx: &Ctx, tool_plane: &[String]) -> Res<Vec<String>> {
     let mut out: Vec<String> = delivered_tn_tools().iter().map(|t| tn_script(t)).collect();
     out.push(RUST_RUNTIME_REFERENCE.into());
+    out.extend(native_runtime_delivery(tool_plane).iter().map(|path| path.to_string()));
     out.push(format!("{TERRAFORMING_RUST}/"));
     out.extend(SUB_RUST_BUILD_INPUTS.iter().map(|s| s.to_string()));
     let rules = ctx.topology_rules();
@@ -816,6 +827,14 @@ pub fn support_delivery(ctx: &Ctx, tool_plane: &[String]) -> Res<Vec<String>> {
         out.extend(SUB_HINT_EQUIP_TOOLS.iter().map(|t| tn_script(t)));
     }
     Ok(out)
+}
+
+fn native_runtime_delivery(tool_plane: &[String]) -> &'static [&'static str] {
+    if tool_plane.iter().any(|name| name == "upstream-version-watch") {
+        NATIVE_RUNTIME_DELIVERY
+    } else {
+        &[]
+    }
 }
 
 fn git(repo: &str, args: &[&str]) -> Result<crate::proc::Completed, Raised> {
@@ -1595,6 +1614,13 @@ pub fn render_tree(
         for support in shared_rust_libraries() {
             let (count, _) = copy_tracked(&ctx.repo, support, &pj(out_dir, support), tracked, None, None)?;
             produced.push(format!("{support}/ ({count} tracked files)"));
+        }
+        for &rel in native_runtime_delivery(&names) {
+            tracked_or_die(ctx, rel, tracked)?;
+            let dst = pj(out_dir, rel);
+            makedirs(&dirname(&dst))?;
+            copy2(&pj(&ctx.repo, rel), &dst)?;
+            produced.push(rel.into());
         }
         assert_rust_path_closure(out_dir)?;
         for rel in SUB_RUST_BUILD_INPUTS {
