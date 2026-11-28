@@ -27,7 +27,9 @@ use crate::pyre::Regex;
 use crate::raise::Raised;
 use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::{json, Map, Value};
-use std::io::Write;
+use std::fs::File;
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::OpenOptionsExt;
 
 pub const BUDGET_FILE: &str = "serve_budget.env";
 pub const MAX_TTL_S: i64 = 86400;
@@ -39,6 +41,8 @@ const WD_CONST_SOURCE: &str = "derived:blackbox_eta.DEFAULTS";
 /// `renew-budget --expect-label` when the declaration now carries another label (a co-resident model stacked on it):
 /// a state, not an error — the superseded model's refresh loop (`budget_renew_loop.sh`) ends on it. plan_26111708 B L6.
 pub const RENEW_SUPERSEDED_RC: i32 = 3;
+/// Guarded clear found a valid declaration owned by another run.
+pub const CLEAR_SUPERSEDED_RC: i32 = 3;
 const MEMINFO_PATH: &str = "/proc/meminfo";
 /// The value written as `stack_source=` (watchdog value charset `[A-Za-z0-9._-]`).
 const MEMINFO_SOURCE: &str = "measured-proc-meminfo";
@@ -127,7 +131,7 @@ pub struct A {
     pub ttl_s: Option<i64>,
     pub expected_load_s: Option<i64>,
     pub label: Option<String>,
-    /// `renew-budget --expect-label` (plan_26111708 B L6).
+    /// `--expect-label` for renewal or clear.
     pub expect_label: Option<String>,
     pub field: Option<String>,
     pub reason: Option<String>,
@@ -349,38 +353,67 @@ fn budget_path(node_dir: &str) -> String {
     bb::join(node_dir, BUDGET_FILE)
 }
 
+/// Lock the directory inode because the budget inode changes on every atomic replace.
+fn lock_budget_dir(node_dir: &str, create: bool) -> Result<Option<File>, Raised> {
+    let dir = if node_dir.is_empty() { "." } else { node_dir };
+    let open = || {
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY)
+            .open(dir)
+    };
+    let lock = match open() {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            if !create {
+                return Ok(None);
+            }
+            bb::makedirs_as_ancestor_owner(dir)?;
+            open()
+        }
+        result => result,
+    }
+    .map_err(|e| Raised::os(&e, dir))?;
+    lock.lock().map_err(|e| Raised::os(&e, dir))?;
+    Ok(Some(lock))
+}
+
 /// `_read_budget(node_dir)`: the current declaration as an ordered dict (floor_mib, expires_epoch as ints), or None.
 pub fn read_budget(node_dir: &str) -> Result<Option<Map<String, Value>>, Raised> {
     let path = budget_path(node_dir);
     if !bb::is_file(&path) {
         return Ok(None);
     }
-    let text = bb::read_text(&path)?;
+    Ok(parse_budget(&bb::read_text(&path)?, false))
+}
+
+fn parse_budget(text: &str, require_owner: bool) -> Option<Map<String, Value>> {
     let re = Regex::new(r"^\s*([A-Za-z_]+)\s*=\s*([A-Za-z0-9._-]{1,64})\s*$");
     let mut out = Map::new();
-    for line in bb::text_lines(&text) {
-        if let Some(m) = re.match_(line) {
+    for line in bb::text_lines(text) {
+        let matched = re.match_(line);
+        if require_owner {
+            let key = line.split_once('=').map(|(key, _)| key.trim());
+            if let Some(key @ ("floor_mib" | "expires_epoch" | "label")) = key {
+                let value = matched.as_ref()?.group(2)?;
+                if out.contains_key(key)
+                    || (key != "label" && !value.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    return None;
+                }
+            }
+        }
+        if let Some(m) = matched {
             out.insert(m.group(1).unwrap().to_owned(), json!(m.group(2).unwrap()));
         }
     }
-    if !out.contains_key("floor_mib") || !out.contains_key("expires_epoch") {
-        return Ok(None);
+    let fl = bb::py_int_text(out.get("floor_mib")?.as_str()?)?;
+    let ex = bb::py_int_text(out.get("expires_epoch")?.as_str()?)?;
+    if require_owner && (fl <= 0 || !out.contains_key("label")) {
+        return None;
     }
-    let fl = out.get("floor_mib").and_then(Value::as_str).and_then(bb::py_int_text);
-    let ex = out.get("expires_epoch").and_then(Value::as_str).and_then(bb::py_int_text);
-    let (Some(fl), Some(ex)) = (fl, ex) else {
-        return Ok(None);
-    };
     out.insert("floor_mib".into(), json!(fl));
     out.insert("expires_epoch".into(), json!(ex));
-    Ok(Some(out))
-}
-
-fn write_budget(node_dir: &str, body: &str) -> Result<String, Raised> {
-    let path = budget_path(node_dir);
-    bb::makedirs_as_ancestor_owner(node_dir)?;
-    bb::write_atomic(&path, body)?;
-    Ok(path)
+    Some(out)
 }
 
 /// The watchdog-threshold lookup `cmd_declare_budget` uses (the self-test swaps in fixtures, as the original does).
@@ -567,6 +600,8 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
             return Err(exit(format!("{name} 는 0 이상이어야 한다: {v}")));
         }
     }
+    let now_epoch = epoch(now);
+    let _lock = lock_budget_dir(&a.node_dir, now_epoch.is_ok())?;
     // plan_26111708 B L6: another model's live declaration → the overhead also carries what is resident now. None = the
     // single-model path (oh stays the caller's value and every text below is unchanged).
     let stack = co_resident_stack(a, now, mt, oh, mem_fn)?;
@@ -610,9 +645,8 @@ fn declare_budget(a: &A, now: &str, trip_fn: TripFn, mem_fn: MeminfoFn) -> R<i32
         ),
         Some(_) => {}
     }
-    let expires = epoch(now)? + ttl;
+    let expires = now_epoch? + ttl;
     let path = budget_path(&a.node_dir);
-    bb::makedirs_as_ancestor_owner(&a.node_dir)?;
     let label = a
         .label
         .clone()
@@ -789,7 +823,13 @@ pub fn renew_budget_into(a: &A, out: &mut dyn Write) -> R<i32> {
     let ttl = a.ttl_s.unwrap_or(DEFAULT_TTL_S);
     validate_ttl(ttl, a.expected_load_s.unwrap_or(0))?;
     let path = budget_path(&a.node_dir);
-    let Some(cur) = read_budget(&a.node_dir)? else {
+    let lock = lock_budget_dir(&a.node_dir, false)?;
+    let cur = if lock.is_some() {
+        read_budget(&a.node_dir)?
+    } else {
+        None
+    };
+    let Some(cur) = cur else {
         return Err(exit(format!(
             "갱신할 선언이 없다(또는 파싱 불가): {path} — 먼저 declare-budget 하라."
         )));
@@ -847,7 +887,7 @@ pub fn renew_budget_into(a: &A, out: &mut dyn Write) -> R<i32> {
     body.push_str(&format!(
         "# 갱신 {now} · TTL {ttl}s → expires_epoch={new_exp} (원 산출·floor 유지)\n"
     ));
-    write_budget(&a.node_dir, &body)?;
+    bb::write_atomic(&path, &body)?;
     let label = cur
         .get("label")
         .and_then(Value::as_str)
@@ -977,22 +1017,64 @@ pub fn cmd_budget_defaults(a: &A) -> R<i32> {
     Ok(0)
 }
 
+fn owned_budget_label(path: &str) -> R<Option<String>> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Raised::os(&e, path).into()),
+    };
+    if meta.is_file() {
+        let text = bb::read_text(path)?;
+        if let Some(Value::String(label)) =
+            parse_budget(&text, true).and_then(|mut fields| fields.remove("label"))
+        {
+            return Ok(Some(label));
+        }
+    }
+    Err(exit(format!("선언 해제 보류(소유 확인 불가): {path}")))
+}
+
 pub fn cmd_clear_budget(a: &A) -> R<i32> {
     let now = parse_now(a.now.as_deref())?;
     let path = budget_path(&a.node_dir);
-    let existed = bb::is_file(&path);
+    let want = a.expect_label.as_deref();
+    if let Some(want) = want {
+        if want.len() > 64 || !safe_id(want) {
+            return Err(exit(format!(
+                "--expect-label 은 [A-Za-z0-9._-] 1..64자여야 한다: {}",
+                repr(want)
+            )));
+        }
+    }
+    let lock = lock_budget_dir(&a.node_dir, false)?;
+    let existed = match (lock.as_ref(), want) {
+        (None, _) => false,
+        (Some(_), None) => bb::is_file(&path),
+        (Some(_), Some(want)) => match owned_budget_label(&path)? {
+            Some(have) if have == want => true,
+            Some(have) => {
+                println!(
+                    "선언 해제 건너뜀(대체됨): {path} 의 label={have} (기대 {want}) — 기존 선언 유지(exit {CLEAR_SUPERSEDED_RC})."
+                );
+                return Ok(CLEAR_SUPERSEDED_RC);
+            }
+            None => false,
+        },
+    };
     if existed {
         std::fs::remove_file(&path).map_err(|e| Fail::Raise(Raised::os(&e, &path)))?;
     }
-    append_event(
-        &a.node_dir,
-        &json!({
-            "kind": "budget_clear",
-            "ts": now,
-            "source": "blackbox_session",
-            "existed": existed,
-        }),
-    )?;
+    if existed || want.is_none() {
+        append_event(
+            &a.node_dir,
+            &json!({
+                "kind": "budget_clear",
+                "ts": now,
+                "source": "blackbox_session",
+                "existed": existed,
+            }),
+        )?;
+    }
     println!(
         "선언 해제: {} ({})",
         path,
@@ -1753,7 +1835,7 @@ static DEFAULTS_ARGS: [Arg; 2] = [
     HELP,
     store(&["--field"]).choices(&["ttl_s", "max_ttl_s", "ttl_safety_mult"]),
 ];
-static CLEAR_ARGS: [Arg; 2] = [HELP, store(&["--now"]).required()];
+static CLEAR_ARGS: [Arg; 3] = [HELP, store(&["--now"]).required(), store(&["--expect-label"])];
 static SKIP_ARGS: [Arg; 4] = [
     HELP,
     store(&["--reason"]).required(),
@@ -1873,7 +1955,10 @@ fn to_a(node_dir: String, name: &str, p: &Parsed) -> A {
             a.expect_label = t(4);
         }
         "budget-defaults" => a.field = t(1),
-        "clear-budget" => a.now = t(1),
+        "clear-budget" => {
+            a.now = t(1);
+            a.expect_label = t(2);
+        }
         "budget-skip" => {
             a.reason = t(1);
             a.label = t(2);
