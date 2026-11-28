@@ -19,17 +19,16 @@
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::dataset_commands::{cmd_prepare, cmd_slice, cmd_synthetic_sidecar, Namespace};
 use crate::dataset_prep::{
-    column_mapper_arg, data_arg, die, dir_digest, load_spec, target_rows_compat, Console, Recorder,
-    OUTPUT_COUNT_COL, PREP_META, PREP_NAME, PROMPT_COUNT_COL,
+    die, dir_digest, load_spec, target_rows_compat, Console, Recorder, OUTPUT_COUNT_COL, PREP_META,
+    PREP_NAME, PROMPT_COUNT_COL,
 };
 use crate::dataset_prep_cli::main_with;
 use crate::dataset_prep_selftest::self_test;
 use crate::guidellm::Failure;
-use crate::pyjson::{decode_file_text, loads_objects};
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_api_cli::{
-    exception_record, load_failure, print_failed, row_arguments, Bound, Signature, Wire,
+    exception_record, operation_lines, print_failed, Bound, CallArguments, RequestRow, Signature,
 };
 
 const NATIVE_HELP: &str = "dataset_prep_api Rust-only commands:\n  dataset_prep_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  dataset_prep_api constants        the module constants as one JSON object\n  dataset_prep_api native-help      this text\n";
@@ -182,58 +181,69 @@ pub fn evaluate_operation(
     arguments: &PyDict,
     streams: &mut Recorder,
 ) -> Result<PyValue, Failure> {
+    evaluate_arguments(operation, CallArguments::Compat(arguments), streams)
+}
+
+fn evaluate_arguments(
+    operation: &str,
+    arguments: CallArguments<'_>,
+    streams: &mut Recorder,
+) -> Result<PyValue, Failure> {
     match operation {
         "_load_spec" => {
-            let call = LOAD_SPEC.bind(arguments)?;
+            let call = LOAD_SPEC.bind_arguments(arguments)?;
             load_spec(call.get_ref("path"), streams)
         }
         "_dir_digest" => {
-            let call = DIR_DIGEST.bind(arguments)?;
+            let call = DIR_DIGEST.bind_arguments(arguments)?;
             Ok(PyValue::str(&dir_digest(call.get_ref("d"))?))
         }
         "column_mapper_arg" => {
-            let call = COLUMN_MAPPER_ARG.bind(arguments)?;
-            Ok(PyValue::Str(column_mapper_arg(
-                call.get_ref("spec"),
-                call.get_ref("with_counts"),
+            let call = COLUMN_MAPPER_ARG.bind_arguments(arguments)?;
+            let spec = call.record("spec");
+            Ok(PyValue::Str(crate::dataset_prep::column_mapper(
+                spec.value(),
+                call.get_ref("with_counts").is_truthy(),
             )?))
         }
         "data_arg" => {
-            let call = DATA_ARG.bind(arguments)?;
-            Ok(PyValue::Str(data_arg(
-                call.get_ref("kind"),
-                call.get_ref("path"),
+            let call = DATA_ARG.bind_arguments(arguments)?;
+            let kind = call.record("kind");
+            let path = call.record("path");
+            Ok(PyValue::Str(crate::dataset_prep::dataset_argument(
+                kind.value(),
+                path.value(),
             )?))
         }
         "target_rows" => {
-            let call = TARGET_ROWS.bind(arguments)?;
+            let call = TARGET_ROWS.bind_arguments(arguments)?;
             target_rows_compat(call.get_ref("rows"), call.get_ref("input_len"))
         }
         "cmd_prepare" => {
-            let call = COMMAND_PREPARE.bind(arguments)?;
+            let call = COMMAND_PREPARE.bind_arguments(arguments)?;
             with_namespace(&call, "spec", |namespace| cmd_prepare(namespace, streams))
         }
         "cmd_slice" => {
-            let call = COMMAND_SLICE.bind(arguments)?;
+            let call = COMMAND_SLICE.bind_arguments(arguments)?;
             with_namespace(&call, "spec", |namespace| cmd_slice(namespace, streams))
         }
         "cmd_synthetic_sidecar" => {
-            let call = COMMAND_SYNTHETIC_SIDECAR.bind(arguments)?;
+            let call = COMMAND_SYNTHETIC_SIDECAR.bind_arguments(arguments)?;
             with_namespace(&call, "input_len", |namespace| {
                 cmd_synthetic_sidecar(namespace, streams)
             })
         }
         "main" => {
-            let call = MAIN.bind(arguments)?;
+            let call = MAIN.bind_arguments(arguments)?;
             let args = argv_of(call.get_ref("argv"))?;
             Ok(PyValue::int(main_with(&args, streams)?))
         }
         "_self_test" => {
-            SELF_TEST.bind(arguments)?;
+            SELF_TEST.bind_arguments(arguments)?;
             Ok(PyValue::int(self_test(streams)?))
         }
         "_die" => {
-            let call = DIE.bind(arguments)?;
+            let call = DIE.bind_arguments(arguments)?;
             let message = call.get_ref("msg").display_text();
             let code = call.get_ref("rc");
             let failure = match code.peel() {
@@ -255,21 +265,13 @@ pub fn evaluate_operation(
             Err(failure)
         }
         "constants" => {
-            CONSTANTS.bind(arguments)?;
+            CONSTANTS.bind_arguments(arguments)?;
             Ok(constants())
         }
         other => Err(Failure::new(
             "ValueError",
             &format!("unknown operation {}", PyStr::new(other).repr()),
         )),
-    }
-}
-
-fn row_operation(row: &PyDict) -> Result<String, Failure> {
-    match row.get("operation") {
-        Some(PyValue::Str(name)) => Ok(name.to_utf8().unwrap_or_default()),
-        Some(other) => Ok(other.repr()),
-        None => Err(Failure::new("KeyError", "'operation'")),
     }
 }
 
@@ -287,23 +289,14 @@ fn with_streams(record: PyValue, streams: &Recorder) -> PyValue {
     PyValue::Dict(map)
 }
 
-fn evaluate_row(row: &PyValue) -> PyValue {
-    let PyValue::Dict(map) = row else {
-        return exception_record(
-            PyValue::None,
-            &Failure::new("TypeError", "operation row is not an object"),
-            Wire::Values,
-        );
-    };
-    let id = map.get("id").cloned().unwrap_or(PyValue::None);
-    let wire = match map.get("result_json") {
-        Some(PyValue::Bool(true)) => Wire::JsonText,
-        _ => Wire::Values,
-    };
+fn evaluate_row(row: RequestRow<'_>) -> PyValue {
+    let id = row.id();
+    let wire = row.output();
     let mut streams = Recorder::default();
     let outcome = (|| {
-        let operation = row_operation(map)?;
-        evaluate_operation(&operation, &row_arguments(map, true)?, &mut streams)
+        let operation = row.operation()?;
+        let args = row.arguments()?;
+        evaluate_arguments(&operation, CallArguments::Wire(&args), &mut streams)
     })();
     let record = match outcome {
         Ok(value) => crate::repeat_api_cli::value_record(id, value, wire),
@@ -321,11 +314,8 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         );
         return 2;
     }
-    // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
-    let text = match decode_file_text(&bytes) {
-        Ok(text) => text
-            .to_utf8()
-            .expect("strict decoding yields no surrogates"),
+    let text = match agent_runtime_support::text::decode_file_utf8(&bytes) {
+        Ok(text) => text,
         Err(error) => {
             write_stderr(
                 io,
@@ -334,39 +324,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
             return 2;
         }
     };
-    let output = on_large_stack(|| {
-        let mut out = String::new();
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let record = match loads_objects(line) {
-                Ok(row) => evaluate_row(&row),
-                Err(error) => exception_record(PyValue::None, &load_failure(&error), Wire::Values),
-            };
-            match record.dumps_ascii() {
-                Ok(json) => out.push_str(&json),
-                Err(error) => {
-                    let id = match &record {
-                        PyValue::Dict(map) => map.get("id").cloned().unwrap_or(PyValue::None),
-                        _ => PyValue::None,
-                    };
-                    let text = error.to_string();
-                    let message = text
-                        .strip_prefix(&format!("{}: ", error.python_type()))
-                        .unwrap_or(&text);
-                    out.push_str(
-                        &exception_record(
-                            id,
-                            &Failure::new(error.python_type(), message),
-                            Wire::Values,
-                        )
-                        .dumps_ascii()
-                        .unwrap_or_default(),
-                    );
-                }
-            }
-            out.push('\n');
-        }
-        out
-    });
+    let output = on_large_stack(|| operation_lines(&text, true, evaluate_row));
     match io.print_lines(&PyStr::new(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),

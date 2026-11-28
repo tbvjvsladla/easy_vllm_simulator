@@ -199,6 +199,7 @@ fn sorted_keys_text(map: CampaignField<'_>) -> String {
             .flat_map(|map| map.keys())
             .map(|key| PyStr::new(key))
             .collect(),
+        CampaignField::Open(value) => value.members().iter().map(|(key, _)| PyStr::from_code_points(key.code_points().collect())).collect(),
         CampaignField::Wire(value) => crate::pydyn::dict_of(value)
             .into_iter()
             .flat_map(|map| map.iter())
@@ -228,6 +229,7 @@ fn member<'a>(
     }
     match map {
         CampaignField::Native(_) => Ok(key.text().and_then(|text| map.get(&text))),
+        CampaignField::Open(record) => Ok(key.text_points().and_then(|text| record.members().iter().find(|(key, _)| key.code_points().eq(text.code_points().iter().copied())).map(|(_, value)| CampaignField::Open(value)))),
         CampaignField::Wire(value) => {
             let Some(text) = key.text_points() else {
                 return Ok(None);

@@ -556,6 +556,7 @@ fn max_report_body(matches: &Matches, run: &mut Run) -> Res<i32> {
     let index = load_report_record_or_exit(max_index, TAG_MAX, "max-index", &mut run.diagnostics)?;
     let markdown = match &index {
         CampaignRecord::Native(index) => py(&render_max_report::build_md(index)?),
+        CampaignRecord::Open(_) => render_max_report::build_md_compat(&index.value().to_wire())?,
         CampaignRecord::Wire(index) => render_max_report::build_md_compat(index)?,
     };
     let fields = index.value();

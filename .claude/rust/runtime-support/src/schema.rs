@@ -6,8 +6,9 @@
 //! (an unsupported `type`, an unresolved `$ref`, or evaluation that revisits an active state)
 //! is the exception it raises: [`SchemaError`].
 
-use crate::pyvalue::{PyDict, PyValue};
+use crate::json::wire::Record;
 use crate::repr_text::exact::repr_str;
+use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::{mem, ptr, slice};
@@ -23,19 +24,24 @@ pub type Violation = (String, String);
 type Out = Result<Vec<Violation>, SchemaError>;
 
 /// `validate_against_schema(instance, schema)`.
-pub fn validate_against_schema(instance: &PyValue, schema: &PyValue) -> Out {
+pub fn validate_against_schema(instance: &Value, schema: &Value) -> Out {
     validate(instance, schema, schema, "")
 }
 
 /// `validate_against_schema(instance, schema, root_schema, path)`: a sub-schema checked against its document's root
 /// (for local `$ref`), with violations labelled from `path` (the owner's four-argument form).
 pub fn validate_against_schema_at(
-    instance: &PyValue,
-    schema: &PyValue,
-    root: &PyValue,
+    instance: &Value,
+    schema: &Value,
+    root: &Value,
     path: &str,
 ) -> Out {
     validate(instance, schema, root, path)
+}
+
+/// Validates a declaration that needs extended JSON numbers or text.
+pub fn validate_wire(instance: &Record, schema: &Record) -> Out {
+    validate(instance, schema, schema, "")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,7 +53,6 @@ pub(crate) enum Kind {
     Float,
     Boolean,
     Null,
-    Other,
 }
 
 /// Representation-specific access and diagnostics for the shared keyword walker.
@@ -66,10 +71,6 @@ pub(crate) trait SchemaValue: Clone {
 
     fn numeric_display(&self) -> String {
         self.repr()
-    }
-
-    fn enum_items(&self) -> Cow<'_, [Self]> {
-        Cow::Borrowed(self.array().unwrap_or_default())
     }
 }
 
@@ -153,10 +154,9 @@ fn check_type<V: SchemaValue>(
     label: &str,
     violations: &mut Vec<Violation>,
 ) -> Result<bool, SchemaError> {
-    let kind = kind.clone();
     let union = kind.array();
     let mut matched = false;
-    for item in union.unwrap_or_else(|| std::slice::from_ref(&kind)) {
+    for item in union.unwrap_or_else(|| std::slice::from_ref(kind)) {
         if type_matches(instance, &item.text().unwrap_or_default())? {
             matched = true;
             break;
@@ -200,7 +200,8 @@ fn check_allowed_values<V: SchemaValue>(
     }
     if let Some(allowed) = schema.member("enum") {
         if !allowed
-            .enum_items()
+            .array()
+            .unwrap_or_default()
             .iter()
             .any(|v| matches_value(instance, v))
         {
@@ -459,114 +460,89 @@ pub(crate) fn validate<V: SchemaValue>(instance: &V, schema: &V, root: &V, path:
     Ok(violations)
 }
 
-fn wire_object(value: &PyValue) -> Option<&PyDict> {
-    match value.peel() {
-        PyValue::Dict(dict) => Some(dict),
-        _ => None,
-    }
-}
-
-impl SchemaValue for PyValue {
+impl SchemaValue for Record {
     fn kind(&self) -> Kind {
-        match self.peel() {
-            PyValue::Dict(_) => Kind::Object,
-            PyValue::List(_) => Kind::Array,
-            PyValue::Str(_) => Kind::String,
-            PyValue::Int(_) => Kind::Integer,
-            PyValue::Float(_) => Kind::Float,
-            PyValue::Bool(_) => Kind::Boolean,
-            PyValue::None => Kind::Null,
-            _ => Kind::Other,
+        match self {
+            Self::Object(_) => Kind::Object,
+            Self::Array(_) => Kind::Array,
+            Self::String(_) => Kind::String,
+            Self::Integer(_) => Kind::Integer,
+            Self::Float(_) => Kind::Float,
+            Self::Bool(_) => Kind::Boolean,
+            Self::Null => Kind::Null,
         }
     }
 
     fn type_name(&self) -> &'static str {
-        PyValue::type_name(self)
+        Record::type_name(self)
     }
 
     fn boolean(&self) -> Option<bool> {
-        match self.peel() {
-            PyValue::Bool(value) => Some(*value),
+        match self {
+            Self::Bool(value) => Some(*value),
             _ => None,
         }
     }
 
     fn array(&self) -> Option<&[Self]> {
-        match self.peel() {
-            PyValue::List(items) => Some(items),
-            _ => None,
-        }
+        self.items()
     }
 
     fn member(&self, key: &str) -> Option<&Self> {
-        wire_object(self)?.get(key)
+        self.get(key)
     }
 
     fn members(&self) -> impl Iterator<Item = (Cow<'_, str>, &Self)> {
         // A lone surrogate becomes the empty lookup key and path segment.
-        wire_object(self)
-            .into_iter()
-            .flat_map(PyDict::iter)
-            .map(|(key, value)| (Cow::Owned(key.to_utf8().unwrap_or_default()), value))
+        self.members()
+            .iter()
+            .map(|(key, value)| (Cow::Borrowed(key.as_str().unwrap_or_default()), value))
     }
 
     fn text(&self) -> Option<Cow<'_, str>> {
-        match self.peel() {
-            PyValue::Str(text) => text.to_utf8().map(Cow::Owned),
-            _ => None,
-        }
+        Record::text(self)?.as_str().map(Cow::Borrowed)
     }
 
     fn string_length(&self) -> Option<usize> {
-        match self.peel() {
-            PyValue::Str(text) => Some(text.len()),
-            _ => None,
-        }
+        Record::text(self).map(|text| text.code_points().count())
     }
 
     fn number(&self) -> Option<f64> {
-        match self.peel() {
-            PyValue::Int(n) => n.to_string().parse().ok(),
-            PyValue::Float(f) => Some(*f),
+        match self {
+            Self::Integer(n) => n.parse().ok(),
+            Self::Float(n) => Some(*n),
             _ => None,
         }
     }
 
     fn repr(&self) -> String {
-        PyValue::repr(self)
-    }
-
-    fn numeric_display(&self) -> String {
-        self.peel().repr()
+        Record::repr(self)
     }
 
     fn equivalent(&self, other: &Self) -> bool {
-        match (self.peel(), other.peel()) {
-            (PyValue::Bool(flag), PyValue::Int(_) | PyValue::Float(_)) => {
+        match (self, other) {
+            (Self::Bool(flag), Self::Integer(_) | Self::Float(_)) => {
                 other.number() == Some(f64::from(*flag))
             }
-            (PyValue::Int(_) | PyValue::Float(_), PyValue::Bool(flag)) => {
+            (Self::Integer(_) | Self::Float(_), Self::Bool(flag)) => {
                 self.number() == Some(f64::from(*flag))
             }
-            (PyValue::Int(a), PyValue::Int(b)) => a == b,
-            (PyValue::Int(_) | PyValue::Float(_), PyValue::Int(_) | PyValue::Float(_)) => {
+            (Self::Integer(a), Self::Integer(b)) => a == b,
+            (Self::Integer(_) | Self::Float(_), Self::Integer(_) | Self::Float(_)) => {
                 self.number() == other.number()
             }
-            (PyValue::List(a), PyValue::List(b)) => {
+            (Self::Array(a), Self::Array(b)) => {
                 a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.equivalent(q))
             }
-            (PyValue::Dict(a), PyValue::Dict(b)) => {
+            (Self::Object(a), Self::Object(b)) => {
                 a.len() == b.len()
                     && a.iter().all(|(k, v)| {
-                        b.get(&k.to_utf8().unwrap_or_default())
+                        other
+                            .get(k.as_str().unwrap_or_default())
                             .is_some_and(|w| v.equivalent(w))
                     })
             }
             (a, b) => a == b,
         }
-    }
-
-    fn enum_items(&self) -> Cow<'_, [Self]> {
-        Cow::Owned(self.array().unwrap_or_default().to_vec())
     }
 }

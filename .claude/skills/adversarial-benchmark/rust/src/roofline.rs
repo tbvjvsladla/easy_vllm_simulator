@@ -337,6 +337,7 @@ fn object_field<'a>(
 fn float_field(value: JsonField<'_>) -> Result<f64, PyException> {
     match value {
         JsonField::Wire(value) => float_call(value),
+        JsonField::Open(_) => value.coerce_float(),
         JsonField::Native(Value::String(text)) => float_from_str(&lit(text)),
         JsonField::Native(_) => value
             .number()
@@ -356,6 +357,7 @@ fn float_field(value: JsonField<'_>) -> Result<f64, PyException> {
 fn int_field(value: JsonField<'_>) -> Result<BigInt, PyException> {
     match value {
         JsonField::Wire(value) => int_call(value),
+        JsonField::Open(_) => value.coerce_integer(),
         JsonField::Native(Value::String(text)) => int_from_str(&lit(text)),
         JsonField::Native(_) => match value.number() {
             Some(Num::Int(number)) => Ok(number),
@@ -507,11 +509,7 @@ fn tensor_bytes(offsets: JsonField<'_>) -> Result<Option<BigInt>, PyException> {
 }
 
 fn json_length(value: JsonField<'_>) -> Result<usize, PyException> {
-    let length = match value {
-        JsonField::Native(value) => value.length(),
-        JsonField::Wire(value) => value.length(),
-    };
-    length.ok_or_else(|| {
+    value.length().ok_or_else(|| {
         PyException::new(
             "TypeError",
             format!("object of type '{}' has no len()", value.type_name()),
@@ -686,7 +684,7 @@ pub(crate) fn measure_moe_bytes(
     }
     let nonpositive = |value| match value {
         JsonField::Wire(value) => compare(Compare::LessEqual, value, &PyValue::int(0)),
-        JsonField::Native(_) => match value.number() {
+        JsonField::Native(_) | JsonField::Open(_) => match value.number() {
             Some(Num::Int(number)) => Ok(!number.is_positive()),
             Some(Num::Float(number)) => Ok(number <= 0.0),
             None => Err(PyException::new(

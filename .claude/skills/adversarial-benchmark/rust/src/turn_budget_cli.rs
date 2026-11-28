@@ -412,6 +412,8 @@ pub fn observe_event(
         CampaignRecord::Native(value) => json_text(&value, JsonText::AsciiWire)
             .to_utf8()
             .expect("ASCII JSON"),
+        CampaignRecord::Open(value) => CampaignRecord::open_ascii(&value, false)
+            .map_err(|error| error.to_string())?.to_utf8().expect("ASCII JSON"),
         CampaignRecord::Wire(value) => value.dumps_ascii().map_err(|error| error.to_string())?,
     };
     std::fs::OpenOptions::new()

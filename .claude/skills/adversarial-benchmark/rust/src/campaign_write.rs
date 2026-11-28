@@ -1712,14 +1712,20 @@ fn sweep_number(value: CampaignField<'_>) -> Option<f64> {
     match value {
         CampaignField::Native(Value::Number(number)) => number.as_f64(),
         CampaignField::Native(Value::String(text)) => parse_sweep_number(text),
+        CampaignField::Open(value) => match value {
+            agent_runtime_support::json::wire::Record::Integer(number) => number.parse().ok(),
+            agent_runtime_support::json::wire::Record::Float(number) => Some(*number),
+            _ => value.text()?.as_str().and_then(parse_sweep_number),
+        },
         CampaignField::Native(_) => None,
         CampaignField::Wire(value) => as_number(value),
     }
 }
 
 fn read_sweep_state(sweep: &Path) -> Option<CampaignRecord> {
-    read_json(sweep)
-        .map(CampaignRecord::from_wire)
+    std::fs::read_to_string(sweep).ok()
+        .and_then(|text| CampaignRecord::parse(&text).ok())
+        .map(CampaignRecord::into_native_if_lossless)
         .filter(|state| state.value().is_object())
 }
 
@@ -4427,6 +4433,8 @@ fn grounding_terms_for(decl: CampaignField<'_>) -> Vec<String> {
     let mut fields: Vec<_> = match decl.get("control_variables") {
         Some(CampaignField::Native(Value::Object(fields))) => fields.iter()
             .map(|(key, value)| (PyStr::new(key), CampaignField::Native(value))).collect(),
+        Some(CampaignField::Open(value)) => value.members().iter()
+            .map(|(key, value)| (PyStr::from_code_points(key.code_points().collect()), CampaignField::Open(value))).collect(),
         Some(CampaignField::Wire(value)) => dict_of(value).into_iter().flat_map(PyDict::iter)
             .map(|(key, value)| (key.clone(), CampaignField::Wire(value))).collect(),
         _ => Vec::new(),

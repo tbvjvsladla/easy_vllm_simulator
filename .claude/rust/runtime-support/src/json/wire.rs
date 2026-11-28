@@ -7,6 +7,9 @@ use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 
+mod record;
+pub use record::Record;
+
 // Limits of the existing state and CLI reader.
 const MAX_DEPTH: usize = 9997;
 const MAX_INT_DIGITS: usize = 4300;
@@ -135,6 +138,15 @@ impl<'a> Text<'a> {
 impl From<String> for Text<'static> {
     fn from(text: String) -> Self {
         Self(Decoded::Utf8(Cow::Owned(text)))
+    }
+}
+
+impl Text<'static> {
+    pub fn from_code_points(points: Vec<u32>) -> Self {
+        match points.iter().copied().map(char::from_u32).collect::<Option<String>>() {
+            Some(text) => text.into(),
+            None => Self(Decoded::CodePoints(points)),
+        }
     }
 }
 

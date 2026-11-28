@@ -27,13 +27,7 @@ pub(super) fn max_level(context: &Context<'_>, console: &mut Console) -> Done {
     result.set_record("max_model_len", JsonRecord::from_integer(length));
     result.set_record("serve_smoke_exit", JsonRecord::from_integer(exit_status));
     result.set_record("status", JsonRecord::from_text(status));
-    let shown = match result {
-        JsonRecord::Native(value) => {
-            use crate::report_support::{json_text, JsonText};
-            json_text(&value, JsonText::Wire)
-        }
-        JsonRecord::Wire(value) => value.dumps_unicode().map_err(dump_failure)?,
-    };
+    let shown = result.dumps_compact().map_err(dump_failure)?;
     console.print(shown);
     Ok(())
 }

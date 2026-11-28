@@ -159,25 +159,15 @@ pub(crate) fn parse_repeat_count(
     raw: crate::campaign_record::CampaignField<'_>,
     source: impl FnOnce() -> PyStr,
 ) -> Result<BigInt, Failure> {
-    use crate::campaign_record::CampaignField;
-    let parsed = match raw {
-        CampaignField::Native(Value::String(text)) => parse_repeat_digits(&PyStr::new(text))?,
-        CampaignField::Native(Value::Number(number)) => number
-            .as_u64()
-            .map(BigInt::from)
-            .or_else(|| number.as_i64().map(BigInt::from)),
-        CampaignField::Wire(value) => match value.peel() {
-            PyValue::Str(text) => parse_repeat_digits(text)?,
-            PyValue::Int(number) => Some(number.clone()),
-            _ => None,
-        },
-        CampaignField::Native(_) => None,
+    let parsed = match raw.text_points() {
+        Some(text) => parse_repeat_digits(&text)?,
+        None => raw.plain_integer(),
     };
     let Some(value) = parsed else {
         return Err(repeat_axis_error(cat!(
             source(),
             "=",
-            raw.to_wire().repr(),
+            raw.repr(),
             " 는 정수가 아니다"
         )));
     };

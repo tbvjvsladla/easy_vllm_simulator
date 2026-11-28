@@ -5,9 +5,8 @@ use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::pyfs::os_error_class;
-use crate::pyjson::{decode_file_text, loads_text, LoadError};
+use crate::pyjson::LoadError;
 use crate::pystr::PyStr;
-use crate::pyvalue::PyValue;
 use std::io::Write;
 
 /// The exception a failed `json.load`/`json.loads` raises.
@@ -26,16 +25,10 @@ pub(crate) fn load_failure(error: LoadError) -> Failure {
     }
 }
 
-/// `json.loads(text)`.
-pub(crate) fn load_text(text: &PyStr) -> Result<PyValue, Failure> {
-    loads_text(text).map_err(load_failure)
-}
-
-/// `json.load(open(path))`: strict UTF-8, universal newlines; every failure is the exception of the step that failed.
-pub(crate) fn load_file(path: &PyStr) -> Result<PyValue, Failure> {
+/// Reads with strict UTF-8 and universal newlines, retaining errors from each step.
+pub(crate) fn load_record(path: &PyStr) -> Result<CampaignRecord, Failure> {
     let bytes = crate::pyfs::read_bytes(path)?;
-    let text = decode_file_text(&bytes).map_err(load_failure)?;
-    load_text(&text)
+    CampaignRecord::parse_file(&bytes).map_err(load_failure)
 }
 
 /// `text.startswith(prefix)`.
@@ -94,7 +87,7 @@ pub(crate) fn write_pretty_record(
     record: &CampaignRecord,
     final_newline: bool,
 ) -> Result<(), Failure> {
-    if matches!(record, CampaignRecord::Wire(_)) {
+    if !matches!(record, CampaignRecord::Native(_)) {
         return write_pretty(path, record, final_newline);
     }
     let mut file = crate::json_stream::open_for_writing(path)?;
@@ -117,20 +110,8 @@ pub(crate) fn write_pretty_record(
 /// the separator in front of it (`[` or `, `); a key or a member value is a chunk of its own.
 pub(crate) fn write_compact(path: &PyStr, value: CampaignField<'_>) -> Result<(), Failure> {
     let mut file = crate::json_stream::open_for_writing(path)?;
-    let value = match value {
-        CampaignField::Native(value) => {
-            use crate::report_support::{json_text, JsonText};
-            let dumped = json_text(value, JsonText::Wire);
-            let bytes =
-                crate::pyfs::strict_utf8(&dumped).expect("native JSON has no lone surrogates");
-            return file
-                .write_all(&bytes)
-                .map_err(|error| write_failure(&error, path));
-        }
-        CampaignField::Wire(value) => value,
-    };
     let dumped = value
-        .dumps_unicode()
+        .dumps_compact()
         .map_err(crate::dataset_prep::dump_failure)?;
     match crate::pyfs::strict_utf8(&dumped) {
         Ok(bytes) => file

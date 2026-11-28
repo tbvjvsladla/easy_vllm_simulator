@@ -828,7 +828,7 @@ fn format_percent<V: VerdictValue>(value: &V, places: u32) -> Result<String, PyE
 
 fn wire(document: &VerdictDocument) -> Cow<'_, PyValue> {
     match document {
-        VerdictDocument::Native(value) => Cow::Owned(PyValue::from(value)),
+        VerdictDocument::Native(_) | VerdictDocument::Open(_) => Cow::Owned(document.value().to_wire()),
         VerdictDocument::Wire(value) => Cow::Borrowed(value),
     }
 }

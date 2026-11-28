@@ -2514,13 +2514,14 @@ impl ResolveInput for JsonRecord {
 fn native_input(input: &impl ResolveInput) -> Result<Cow<'_, Value>, BridgeError> {
     match input.as_json_field() {
         JsonField::Native(value) => Ok(Cow::Borrowed(value)),
+        JsonField::Open(_) => Value::try_from(&input.as_json_field().to_wire()).map(Cow::Owned),
         JsonField::Wire(value) => Value::try_from(value).map(Cow::Owned),
     }
 }
 
 fn wire_input(input: &impl ResolveInput) -> Cow<'_, PyValue> {
     match input.as_json_field() {
-        JsonField::Native(value) => Cow::Owned(PyValue::from(value)),
+        field @ (JsonField::Native(_) | JsonField::Open(_)) => Cow::Owned(field.to_wire()),
         JsonField::Wire(value) => Cow::Borrowed(value),
     }
 }

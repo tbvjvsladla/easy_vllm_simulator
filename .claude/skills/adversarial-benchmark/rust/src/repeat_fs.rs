@@ -189,16 +189,19 @@ fn is_zero(value: Option<CampaignField<'_>>) -> bool {
         Some(CampaignField::Native(value)) => {
             value.as_f64() == Some(0.0) || value.as_bool() == Some(false)
         }
+        Some(CampaignField::Open(value)) => match value {
+            agent_runtime_support::json::wire::Record::Integer(n) => n == "0",
+            agent_runtime_support::json::wire::Record::Float(n) => *n == 0.0,
+            agent_runtime_support::json::wire::Record::Bool(flag) => !flag,
+            _ => false,
+        },
         Some(CampaignField::Wire(value)) => value.equals_int(&BigInt::from(0)),
         None => false,
     }
 }
 
 fn load_run_record(path: &PyStr) -> Result<Option<CampaignRecord>, Failure> {
-    Ok(match pyfs::load_json_or_none(path)? {
-        Some(value @ PyValue::Dict(_)) => Some(CampaignRecord::from_wire(value)),
-        _ => None,
-    })
+    Ok(CampaignRecord::load_optional(path)?.filter(|record| record.value().is_object()))
 }
 
 fn field_or_null(record: Option<CampaignField<'_>>, key: &str) -> PyValue {

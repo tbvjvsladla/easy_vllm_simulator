@@ -7,16 +7,57 @@
 //! The identity is the object itself (an `Arc` carried as `PyValue::Shared`), not a number inside the float, so these
 //! checks need no count of loads or nodes: separate objects are separate allocations whatever their number.
 
-use agent_runtime_support::pysort::{py_eq, same_or_eq};
-use agent_runtime_support::yaml;
 use agent_runtime_support::pyjson::{loads, loads_objects};
+use agent_runtime_support::pysort::{py_eq, same_or_eq};
 use agent_runtime_support::pyvalue::{nan_object, same_nan_object, PyValue};
+use agent_runtime_support::yaml;
 
 fn items(value: &PyValue) -> Vec<PyValue> {
     match value.peel() {
         PyValue::List(items) => items.clone(),
         other => panic!("not a list: {}", other.type_name()),
     }
+}
+
+#[test]
+fn tagged_arguments_keep_identity_and_ordered_key_replacement() {
+    use agent_runtime_support::json::wire;
+    use std::sync::Arc;
+    use sweep_stop::typed_wire::{Argument, Decoder};
+
+    let input = r#"[
+        {"t":"list","id":1,"v":[{"t":"ref","id":1},{"t":"float","repr":"nan","nan_id":7}]},
+        {"t":"ref","id":1},
+        {"t":"float","repr":"nan","nan_id":7},
+        {"t":"dict","id":2,"pairs":[
+            [{"t":"int","sign":"+","hex":"1"},{"t":"none"}],
+            [{"t":"str","utf8_surrogatepass_hex":"31"},{"t":"bytes","hex":"ff"}],
+            [{"t":"bool","v":true},{"t":"bool","v":false}]
+        ]}
+    ]"#;
+    let doc = wire::from_str(input).unwrap();
+    let array = doc.root().as_array().unwrap();
+    let mut decoder = Decoder::new(array);
+    let args = array
+        .iter()
+        .map(|item| decoder.decode(item).unwrap())
+        .collect::<Vec<_>>();
+    let [Argument::Ref(first), Argument::Ref(shared), Argument::Ref(nan), Argument::Dict(entries)] =
+        args.as_slice()
+    else {
+        panic!("unexpected decoded argument kinds");
+    };
+    assert!(Arc::ptr_eq(first, shared));
+    let Argument::List(items) = first.as_ref() else {
+        panic!("reference did not retain the list");
+    };
+    assert!(matches!(items[0], Argument::Cycle { up: 1, .. }));
+    assert!(matches!(&items[1], Argument::Ref(inner) if Arc::ptr_eq(inner, nan)));
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].0.repr(), "1");
+    assert!(matches!(entries[0].1, Argument::Bool(false)));
+    assert_eq!(entries[1].0.text(), Some(&[u32::from('1')][..]));
+    assert!(matches!(&entries[1].1, Argument::Bytes(bytes) if bytes == &[0xff]));
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! (`broad-cell`), and recording the cell a standalone `sweep_bench.sh --campaign-cell` measured
 //! (`campaign-cell-record` · plan_26111708 B L12) with the same record builder.
 
-use super::document::{load_file, load_text, write_pretty_record};
+use super::document::{load_record, load_failure, write_pretty_record};
 use super::{Console, Context, Done, Stop};
 use crate::assemble_sweep_meta::is_digit_text;
 use crate::campaign_record::{CampaignField as Field, CampaignRecord as Record};
@@ -12,6 +12,7 @@ use crate::pynumber::int_from_str;
 use crate::pystr::PyStr;
 use crate::pyvalue::PyValue;
 use crate::repeat_text::cat;
+use crate::dataset_prep::dump_failure;
 use crate::report_support::ReportValue;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
@@ -104,10 +105,7 @@ pub(super) fn init(context: &Context<'_>, console: &mut Console) -> Done {
     );
     state.set("cells", Value::Array(Vec::new()));
     write_pretty_record(context.argument(0)?, &state, false)?;
-    let shown = match state.value().required("declared_budget")? {
-        Field::Native(value) => value.dumps()?,
-        Field::Wire(value) => value.dumps()?,
-    };
+    let shown = state.value().required("declared_budget")?.dumps_compact().map_err(dump_failure)?;
     console.print(cat!(
         "[broad_search] init — sweep=",
         sweep_id,
@@ -135,7 +133,7 @@ fn load_sweep_file(sweep_dir: &PyStr, name: &[&str]) -> Result<Option<Record>, F
     for part in name {
         path = ospath::join_all(&path, &[*part]);
     }
-    Ok(crate::pyfs::load_json_or_none(&path)?.map(Record::from_wire))
+    Record::load_optional(&path)
 }
 
 const BENCH_MODE_KEYS: [&str; 5] = [
@@ -232,7 +230,7 @@ fn verdict_narrative(verdict: Field<'_>) -> Result<Record, Failure> {
 /// `broad-cell STATE`: records one cell in the state file (a cell with the same key is replaced).
 pub(super) fn cell(context: &Context<'_>, console: &mut Console) -> Done {
     let state_path = context.argument(0)?;
-    let mut state = Record::from_wire(load_file(state_path)?);
+    let mut state = load_record(state_path)?;
     let (cell, outcome) = cell_record(context, Citation::Declared)?;
     replace_cell(&mut state, cell)?;
     write_pretty_record(state_path, &state, false)?;
@@ -291,7 +289,7 @@ pub(super) fn campaign_cell(context: &Context<'_>, console: &mut Console) -> Don
     let mut state = if fresh {
         standalone_state(context, state_path)?
     } else {
-        Record::from_wire(load_file(state_path)?)
+        load_record(state_path)?
     };
     let (mut cell, outcome) = cell_record(context, Citation::Absent)?;
     cell.set("axis_citation_source", AXIS_CITATION_ABSENT.into());
@@ -378,7 +376,7 @@ fn standalone_state(context: &Context<'_>, state_path: &PyStr) -> Result<Record,
 /// the outcome it carries. plan_26111708 B L12: the one record builder — `broad-cell` and `campaign-cell-record` both
 /// write what this returns (the citation is the only field whose source differs).
 fn cell_record(context: &Context<'_>, citation: Citation) -> Result<(Record, Record), Failure> {
-    let classification = Record::from_wire(load_text(&context.required("CLS")?)?);
+    let classification = Record::parse_text(&context.required("CLS")?).map_err(load_failure)?;
     let classification = classification.value();
     let sweep_dir = context.required("SWEEPDIR")?;
     let index = or_empty_object(load_sweep_file(&sweep_dir, &["sweep_index.json"])?);
@@ -576,8 +574,8 @@ fn provenance(context: &Context<'_>) -> Result<Record, Failure> {
     let raw = context
         .non_empty("CELL_PROV")
         .unwrap_or_else(|| PyStr::new("null"));
-    match crate::pyjson::loads_text(&raw) {
-        Ok(parsed) => Ok(Record::from_wire(parsed)),
+    match Record::parse_text(&raw) {
+        Ok(parsed) => Ok(parsed),
         Err(error) if error.is_value_error() => {
             let mut note = Record::object();
             note.set("status", "unreadable".into());
@@ -619,21 +617,10 @@ fn replace_cell(state: &mut Record, cell: Record) -> Result<(), Failure> {
 
 fn visit_present_items(
     field: Field<'_>,
-    mut visit: impl FnMut(Field<'_>) -> Result<(), Failure>,
+    visit: impl FnMut(Field<'_>) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     if field.truthy() {
-        match field {
-            Field::Native(value) => {
-                for item in value.items()?.iter() {
-                    visit(Field::Native(item))?;
-                }
-            }
-            Field::Wire(value) => {
-                for item in value.items()?.iter() {
-                    visit(Field::Wire(item))?;
-                }
-            }
-        }
+        field.visit_items(visit)?;
     }
     Ok(())
 }

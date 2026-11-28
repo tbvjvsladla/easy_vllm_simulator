@@ -13,7 +13,9 @@ use crate::campaign_write::{
 };
 use crate::pyjson;
 use crate::pyvalue::{PyDict, PyValue};
-use agent_runtime_support::{schema, schema_value, serde_json::Value};
+use agent_runtime_support::{schema, serde_json::Value};
+use agent_runtime_support::json::wire::Record;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -629,20 +631,19 @@ fn scan_fill_file(path: &Path) -> Vec<String> {
 }
 
 fn schema_violations(doc: &CampaignRecord, schema: &CampaignRecord) -> V<Vec<schema::Violation>> {
+    fn open(record: &CampaignRecord) -> Cow<'_, Record> {
+        match record {
+            CampaignRecord::Open(value) => Cow::Borrowed(value),
+            CampaignRecord::Native(value) => Cow::Owned(Record::from(value.clone())),
+            CampaignRecord::Wire(_) => unreachable!("declaration and schema are JSON documents"),
+        }
+    }
+
     let violations = match (doc, schema) {
         (CampaignRecord::Native(doc), CampaignRecord::Native(schema)) => {
-            schema_value::validate_against_schema(doc, schema)
-        }
-        // The file readers already settle numbers, string escapes and duplicate keys.
-        (CampaignRecord::Wire(doc), CampaignRecord::Wire(schema)) => {
             schema::validate_against_schema(doc, schema)
         }
-        (CampaignRecord::Wire(doc), CampaignRecord::Native(schema)) => {
-            schema::validate_against_schema(doc, &PyValue::from(schema))
-        }
-        (CampaignRecord::Native(doc), CampaignRecord::Wire(schema)) => {
-            schema::validate_against_schema(&PyValue::from(doc), schema)
-        }
+        _ => schema::validate_wire(&open(doc), &open(schema)),
     };
     violations.map_err(|_| Failure::Owner)
 }

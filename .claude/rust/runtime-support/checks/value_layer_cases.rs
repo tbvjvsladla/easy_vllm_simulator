@@ -1,10 +1,10 @@
 //! Contract cases of the native value layer: the `serde_json` reader and writers (`json`), the `PyValue` bridge (`value_bridge`) and the
-//! `Value` schema validator (`schema_value`) against the `PyValue` one (`schema`). No clock, network or host command; no scratch files.
+//! `Value` schema validator against the extended JSON entry point. No clock, network or host command; no scratch files.
 
 use agent_runtime_support::json::{self, JsonError};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{DictKey, NonStringKey, Opaque, PyDict, PyValue, Typed};
-use agent_runtime_support::schema::validate_against_schema as validate_py;
+use agent_runtime_support::schema::validate_wire;
 use agent_runtime_support::schema_value::validate_against_schema as validate_native;
 use agent_runtime_support::serde_json::{self, Map, Value};
 use agent_runtime_support::value_bridge::{BridgeError, BridgeErrorKind};
@@ -200,13 +200,14 @@ fn insertion_order_and_shift_remove() {
     assert_eq!(map.keys().map(String::as_str).collect::<Vec<_>>(), ["c", "b", "d"]);
 }
 
-// ---- schema: the Value validator agrees with the PyValue one ------------------------------------------------------------
+// ---- schema: the Value and extended JSON validators agree -------------------------------------------------------------
 
 fn both(instance: &str, schema: &str) -> Result<Vec<(String, String)>, (String, String)> {
     let (i, s) = (val(instance), val(schema));
     let native = validate_native(&i, &s).map_err(|e| (e.class.to_string(), e.message));
-    let py = validate_py(&PyValue::from(i), &PyValue::from(s)).map_err(|e| (e.class.to_string(), e.message));
-    assert_eq!(native, py, "instance {instance} schema {schema}");
+    let record = |input| wire::Record::decode(wire::from_str(input).unwrap().root());
+    let extended = validate_wire(&record(instance), &record(schema)).map_err(|e| (e.class.to_string(), e.message));
+    assert_eq!(native, extended, "instance {instance} schema {schema}");
     native
 }
 

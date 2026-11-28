@@ -253,7 +253,7 @@ fn describe(node: Node) -> Result<Descriptor, RoleFailure> {
         Wire(QValue::List(items)) => ("list", items.len()),
         Wire(QValue::Tuple(items)) => ("tuple", items.len()),
         Wire(QValue::Dict(dict)) => ("dict", dict.len()),
-        Native(value) => return Ok(Descriptor::Value(PyValue::from(value))),
+        CampaignField::Open(_) | Native(_) => return Ok(Descriptor::Value(value.to_wire())),
         Wire(value) => return Ok(Descriptor::Value(scalar(value))),
     };
     Ok(Descriptor::Container { kind, len, node })
@@ -401,7 +401,7 @@ impl NativeRole {
                     return Err(failure(bridge("a held value is gone")));
                 };
                 match held {
-                    CampaignField::Native(value) => Ok(PyValue::from(value)),
+                    CampaignField::Native(_) | CampaignField::Open(_) => Ok(held.to_wire()),
                     CampaignField::Wire(value) => materialize_value(value).map_err(failure),
                 }
             }

@@ -3,7 +3,7 @@
 //! program tolerated, so a document of an unexpected type fails exactly where the original's expression did.
 
 use super::document::{
-    left_justified, load_file, load_text, set_member, starts_with, write_compact, write_pretty,
+    left_justified, load_failure, load_record, set_member, starts_with, write_compact, write_pretty,
 };
 use super::{Console, Context, Done, Stop};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
@@ -39,8 +39,8 @@ fn attribute_error(value: &PyValue, name: &str) -> Failure {
 /// `print(d.get("status") if isinstance(d, dict) and isinstance(d.get("status"), str) else "")` for the document on
 /// standard input; an unparsable document is read as `None`.
 pub(super) fn provenance_status(context: &Context<'_>, console: &mut Console) -> Done {
-    let document = match crate::pyjson::loads_text(&context.stdin) {
-        Ok(document) => JsonRecord::from_wire(document),
+    let document = match JsonRecord::parse_text(&context.stdin) {
+        Ok(document) => document,
         Err(error) if error.is_value_error() => JsonRecord::NULL,
         Err(error) => return Err(super::document::load_failure(error).into()),
     };
@@ -55,7 +55,7 @@ pub(super) fn provenance_status(context: &Context<'_>, console: &mut Console) ->
 
 /// `sys.exit(0 if json.load(open(path)).get("measurement_ok") else 1)`.
 pub(super) fn measurement_ok(context: &Context<'_>) -> Done {
-    let document = JsonRecord::from_wire(load_file(context.argument(0)?)?);
+    let document = load_record(context.argument(0)?)?;
     if document.value().get_or_null("measurement_ok")?.truthy() {
         Ok(())
     } else {
@@ -73,7 +73,7 @@ pub(super) fn broad_measurement_ok(context: &Context<'_>) -> Done {
 
 /// The outcome of the last recorded cell with this key (`""` when there is none).
 pub(super) fn cell_outcome(context: &Context<'_>, console: &mut Console) -> Done {
-    let state = JsonRecord::from_wire(load_file(context.argument(0)?)?);
+    let state = load_record(context.argument(0)?)?;
     let cells = state.value().get_or_null("cells")?;
     let wanted = context.argument(1)?;
     let mut outcome = JsonRecord::NULL;
@@ -92,7 +92,7 @@ pub(super) fn cell_outcome(context: &Context<'_>, console: &mut Console) -> Done
 
 /// The cell classification's `void_reason` when its source names the blackbox events or the lite raw.
 pub(super) fn event_reason(context: &Context<'_>, console: &mut Console) -> Done {
-    let classification = JsonRecord::from_wire(load_text(&context.stdin)?);
+    let classification = JsonRecord::parse_text(&context.stdin).map_err(load_failure)?;
     let record = classification.value();
     let source = record.get_or_null("void_reason_source")?;
     let text = if source.truthy() {
@@ -119,28 +119,28 @@ pub(super) fn event_reason(context: &Context<'_>, console: &mut Console) -> Done
 
 /// `print(json.load(sys.stdin).get(key) or "")`.
 pub(super) fn stdin_member(context: &Context<'_>, console: &mut Console, key: &str) -> Done {
-    let document = JsonRecord::from_wire(load_text(&context.stdin)?);
+    let document = JsonRecord::parse_text(&context.stdin).map_err(load_failure)?;
     console.print(display_or_empty(document.value().get_or_null(key)?));
     Ok(())
 }
 
 /// `print(json.load(open(path)).get(key) or "")`.
 pub(super) fn file_member(context: &Context<'_>, console: &mut Console, key: &str) -> Done {
-    let document = JsonRecord::from_wire(load_file(context.argument(0)?)?);
+    let document = load_record(context.argument(0)?)?;
     console.print(display_or_empty(document.value().get_or_null(key)?));
     Ok(())
 }
 
 /// `print(json.load(sys.stdin)[key])`.
 pub(super) fn stdin_required(context: &Context<'_>, console: &mut Console, key: &str) -> Done {
-    let document = JsonRecord::from_wire(load_text(&context.stdin)?);
+    let document = JsonRecord::parse_text(&context.stdin).map_err(load_failure)?;
     console.print(document.value().required(key)?.display_text());
     Ok(())
 }
 
 /// `print("\n".join(json.load(sys.stdin).get("events_scanned") or []))`.
 pub(super) fn events_scanned(context: &Context<'_>, console: &mut Console) -> Done {
-    let document = JsonRecord::from_wire(load_text(&context.stdin)?);
+    let document = JsonRecord::parse_text(&context.stdin).map_err(load_failure)?;
     let scanned = document.value().get_or_null("events_scanned")?;
     let lines = if scanned.truthy() {
         scanned.join_text("\n")?
@@ -153,7 +153,7 @@ pub(super) fn events_scanned(context: &Context<'_>, console: &mut Console) -> Do
 
 /// The model path and tensor-parallel size of a sweep index's `meta`, as the two words the judge script reads.
 pub(super) fn judge_model_tp(context: &Context<'_>, console: &mut Console) -> Done {
-    let document = JsonRecord::from_wire(load_file(context.argument(0)?)?);
+    let document = load_record(context.argument(0)?)?;
     let meta = document.value().get_or_null("meta")?;
     let size = if meta.truthy() {
         meta.checked_get("tensor_parallel_size")?
@@ -183,7 +183,7 @@ pub(super) fn judge_model_tp(context: &Context<'_>, console: &mut Console) -> Do
 
 /// The one-line verdict summary of a judged index.
 pub(super) fn judge_log(context: &Context<'_>, console: &mut Console) -> Done {
-    let document = JsonRecord::from_wire(load_file(context.argument(0)?)?);
+    let document = load_record(context.argument(0)?)?;
     let document = document.value();
     let verdict = document.get_or_null("verdict")?;
     let rubric = document.get_or_null("rubric")?;
@@ -208,7 +208,7 @@ pub(super) fn judge_log(context: &Context<'_>, console: &mut Console) -> Done {
 
 /// `print(((json.load(open(path)).get("rubric") or {}).get("authority")) or "")`.
 pub(super) fn authority(context: &Context<'_>, console: &mut Console) -> Done {
-    let document = JsonRecord::from_wire(load_file(context.argument(0)?)?);
+    let document = load_record(context.argument(0)?)?;
     let rubric = document.value().get_or_null("rubric")?;
     console.print(display_or_empty(rubric.optional_member("authority")?));
     Ok(())
@@ -226,7 +226,7 @@ pub(super) fn json_escape_stdin(context: &Context<'_>, console: &mut Console) ->
 /// `print(json.load(open(path)).get("lite_verdict", ""))`: the stored value as it is (a stored `null` prints `None`).
 /// This is not [`read_lite_verdict`], which accepts only the vocabulary.
 pub(super) fn lite_verdict(context: &Context<'_>, console: &mut Console) -> Done {
-    let document = JsonRecord::from_wire(load_file(context.argument(0)?)?);
+    let document = load_record(context.argument(0)?)?;
     let stored = document.value().checked_get("lite_verdict")?;
     console.print(stored.map_or_else(empty_text, JsonField::display_text));
     Ok(())
@@ -234,7 +234,7 @@ pub(super) fn lite_verdict(context: &Context<'_>, console: &mut Console) -> Done
 
 /// `print(json.load(open(path))["dataset_kind"])`.
 pub(super) fn dataset_kind(context: &Context<'_>, console: &mut Console) -> Done {
-    let document = JsonRecord::from_wire(load_file(context.argument(0)?)?);
+    let document = load_record(context.argument(0)?)?;
     console.print(document.value().required("dataset_kind")?.display_text());
     Ok(())
 }
@@ -242,7 +242,7 @@ pub(super) fn dataset_kind(context: &Context<'_>, console: &mut Console) -> Done
 /// The sidecar of the measuring tool: the pin document from standard input plus the request format and where it came
 /// from, written beside the run.
 pub(super) fn tool_sidecar(context: &Context<'_>) -> Done {
-    write_tool_sidecar(context, JsonRecord::from_wire(load_text(&context.stdin)?))
+    write_tool_sidecar(context, JsonRecord::parse_text(&context.stdin).map_err(load_failure)?)
 }
 
 fn write_tool_sidecar(context: &Context<'_>, mut document: JsonRecord) -> Done {
@@ -317,7 +317,7 @@ pub(super) fn native_tool_version(context: &Context<'_>, console: &mut Console) 
 }
 
 pub(super) fn native_tool_sidecar(context: &Context<'_>) -> Done {
-    let report = JsonRecord::from_wire(load_file(context.argument(0)?)?);
+    let report = load_record(context.argument(0)?)?;
     let installed = context.argument(1)?;
     let reported = report
         .value()
@@ -365,7 +365,7 @@ pub(super) fn native_tool_sidecar(context: &Context<'_>) -> Done {
 
 /// The GuideLLM column mapper of a dataset spec, with the token-count columns (the measuring form).
 pub(super) fn column_mapper(context: &Context<'_>, console: &mut Console) -> Done {
-    let spec = JsonRecord::from_wire(load_file(context.argument(0)?)?);
+    let spec = load_record(context.argument(0)?)?;
     console.print(crate::dataset_prep::column_mapper(spec.value(), true)?);
     Ok(())
 }
@@ -383,7 +383,7 @@ pub(super) fn data_arg(context: &Context<'_>, console: &mut Console) -> Done {
 
 /// Writes the `dataset` member of a knob record to a file (no indent, no final newline).
 pub(super) fn extract_dataset(context: &Context<'_>) -> Done {
-    let record = JsonRecord::from_wire(load_file(context.argument(0)?)?);
+    let record = load_record(context.argument(0)?)?;
     let dataset = record.value().required("dataset")?;
     write_compact(context.argument(1)?, dataset)?;
     Ok(())
@@ -391,7 +391,7 @@ pub(super) fn extract_dataset(context: &Context<'_>) -> Done {
 
 /// The knob resolution a dry run reports: a header, one line per knob, the dataset.
 pub(super) fn dry_knobs(context: &Context<'_>, console: &mut Console) -> Done {
-    let record = JsonRecord::from_wire(load_file(context.argument(0)?)?);
+    let record = load_record(context.argument(0)?)?;
     let record = record.value();
     let preset = record.get_or_null("preset")?;
     let cap = record.get_or_null("serving_cap")?;
@@ -422,18 +422,20 @@ pub(super) fn dry_knobs(context: &Context<'_>, console: &mut Console) -> Done {
                 console.print(dry_knob_line(name.clone(), knob)?);
             }
         }
-        JsonField::Native(value) => {
+        JsonField::Open(value) if knobs.is_object() => {
+            for (name, knob) in value.members() {
+                console.print(dry_knob_line(PyStr::from_code_points(name.code_points().collect()), &JsonField::Open(knob).to_wire())?);
+            }
+        }
+        other => {
             return Err(Failure::new(
                 "AttributeError",
-                &format!("'{}' object has no attribute 'items'", value.type_name()),
+                &format!("'{}' object has no attribute 'items'", other.type_name()),
             )
             .into());
         }
     };
-    let dataset = match record.get_or_null("dataset")? {
-        JsonField::Native(value) => value.dumps()?,
-        JsonField::Wire(value) => value.dumps_unicode().map_err(dump_failure)?,
-    };
+    let dataset = record.get_or_null("dataset")?.dumps_compact().map_err(dump_failure)?;
     console.print(cat!("  dataset          = ", dataset));
     Ok(())
 }
@@ -471,7 +473,7 @@ fn dry_knob_line<V: ReportValue>(name: PyStr, knob: &V) -> Result<PyStr, Failure
 
 /// The recorded levels of an existing sweep index that are plain integers, space separated.
 pub(super) fn prior_levels(context: &Context<'_>, console: &mut Console) -> Done {
-    let document = JsonRecord::from_wire(load_file(context.argument(0)?)?);
+    let document = load_record(context.argument(0)?)?;
     let levels = document.value().get_or_null("levels")?;
     let mut words = Vec::new();
     if levels.truthy() {
@@ -488,7 +490,7 @@ pub(super) fn prior_levels(context: &Context<'_>, console: &mut Console) -> Done
 
 /// The stored lite verdict if it is one of the vocabulary, else nothing; an unreadable record is nothing too.
 pub(super) fn read_lite_verdict(context: &Context<'_>, console: &mut Console) -> Done {
-    let raw = load_file(context.argument(0)?).map_or(JsonRecord::NULL, JsonRecord::from_wire);
+    let raw = load_record(context.argument(0)?).unwrap_or(JsonRecord::NULL);
     let verdict = crate::lite_metrics::read_lite_verdict_record(raw.value())
         .map_or_else(empty_text, |verdict| PyStr::new(verdict.label()));
     console.print(verdict);
@@ -497,7 +499,7 @@ pub(super) fn read_lite_verdict(context: &Context<'_>, console: &mut Console) ->
 
 /// The log lines of the bench-mode record the classifier printed, read from standard input.
 pub(super) fn bench_mode_log(context: &Context<'_>, console: &mut Console) -> Done {
-    let record = JsonRecord::from_wire(load_text(&context.stdin)?);
+    let record = JsonRecord::parse_text(&context.stdin).map_err(load_failure)?;
     let record = record.value();
     let mode = record.get_or_null("bench_mode")?;
     let reason = record.get_or_null("downgrade_reason")?;

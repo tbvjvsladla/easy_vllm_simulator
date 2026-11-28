@@ -28,12 +28,11 @@ use crate::bench_preset::{
 use crate::bench_preset_cli::Runtime;
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
-use crate::pyjson::{decode_file_text, loads_objects};
 use crate::pystr::PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_api_cli::{
-    exception_record, load_failure, print_failed, print_text, row_arguments, strings, value_record,
-    Bound, Signature, Wire,
+    exception_record, operation_lines, print_failed, print_text, strings, value_record,
+    CallArguments, RequestRow, Signature,
 };
 use crate::repeat_owner::RepoRoot;
 use crate::FULL_REPEATS_MIN;
@@ -186,18 +185,15 @@ const RESOLVE: Signature = signature(
 const CONSTANTS: Signature = signature("constants", &[], &[], &[]);
 
 /// The skill directory of a call: the argument when given, else the process's configured one.
-fn skill_dir_of(call: &Bound<'_>, arguments: &PyDict) -> SkillDir {
+fn skill_dir_of(arguments: CallArguments<'_>) -> SkillDir {
     match arguments.get("skill_dir") {
         Some(value) => SkillDir::from_value(value),
-        None => {
-            let _ = call;
-            SkillDir::from_environment()
-        }
+        None => SkillDir::from_environment(),
     }
 }
 
 /// The repository root of a call: the argument when given, else the process's configured one.
-fn repo_root_of(arguments: &PyDict) -> RepoRoot {
+fn repo_root_of(arguments: CallArguments<'_>) -> RepoRoot {
     match arguments.get("repo_root") {
         Some(value) => RepoRoot::from_value(value),
         None => repo_root_from_environment(),
@@ -214,30 +210,38 @@ pub fn evaluate_operation(
     arguments: &PyDict,
     runtime: &Runtime,
 ) -> Result<PyValue, Failure> {
+    evaluate_arguments(operation, CallArguments::Compat(arguments), runtime)
+}
+
+fn evaluate_arguments(
+    operation: &str,
+    arguments: CallArguments<'_>,
+    runtime: &Runtime,
+) -> Result<PyValue, Failure> {
     let _ = runtime;
     match operation {
         "validate_preset" => {
-            let call = VALIDATE_PRESET.bind(arguments)?;
+            let call = VALIDATE_PRESET.bind_arguments(arguments)?;
             Ok(problems_value(validate_preset(
                 &call.get("doc"),
                 &call.get("bindings"),
             )?))
         }
         "load_bindings" => {
-            let call = LOAD_BINDINGS.bind(arguments)?;
-            load_bindings(&skill_dir_of(&call, arguments))
+            LOAD_BINDINGS.bind_arguments(arguments)?;
+            load_bindings(&skill_dir_of(arguments))
         }
         "preset_path" => {
-            let call = PRESET_PATH.bind(arguments)?;
+            let call = PRESET_PATH.bind_arguments(arguments)?;
             Ok(PyValue::Str(preset_path(
                 &call.get("name"),
-                &skill_dir_of(&call, arguments),
+                &skill_dir_of(arguments),
                 &call.get("bindings"),
             )?))
         }
         "load_preset" => {
-            let call = LOAD_PRESET.bind(arguments)?;
-            let loaded = load_preset(&call.get("name"), &skill_dir_of(&call, arguments))?;
+            let call = LOAD_PRESET.bind_arguments(arguments)?;
+            let loaded = load_preset(&call.get("name"), &skill_dir_of(arguments))?;
             Ok(PyValue::Tuple(vec![
                 PyValue::Str(loaded.path),
                 loaded.document,
@@ -245,19 +249,19 @@ pub fn evaluate_operation(
             ]))
         }
         "serving_caps" => {
-            let call = SERVING_CAPS.bind(arguments)?;
+            let call = SERVING_CAPS.bind_arguments(arguments)?;
             serving_caps(&call.get("serving_yaml"), &call.get("dry_run"))
         }
         "check_dataset_runtime" => {
-            let call = CHECK_DATASET_RUNTIME.bind(arguments)?;
+            let call = CHECK_DATASET_RUNTIME.bind_arguments(arguments)?;
             check_dataset_runtime(&call.get("values"))
         }
         "dataset_cross_problems" => {
-            let call = DATASET_CROSS_PROBLEMS.bind(arguments)?;
+            let call = DATASET_CROSS_PROBLEMS.bind_arguments(arguments)?;
             Ok(problems_value(dataset_cross_problems(&call.get("values"))?))
         }
         "_dataset_shape_problem" => {
-            let call = DATASET_SHAPE_PROBLEM.bind(arguments)?;
+            let call = DATASET_SHAPE_PROBLEM.bind_arguments(arguments)?;
             let name = call.get("name");
             let name_text = match name.peel() {
                 PyValue::Str(text) => text.to_utf8().unwrap_or_default(),
@@ -267,23 +271,23 @@ pub fn evaluate_operation(
                 .map_or(PyValue::None, PyValue::Str))
         }
         "_parse_cli_value" => {
-            let call = PARSE_CLI_VALUE.bind(arguments)?;
+            let call = PARSE_CLI_VALUE.bind_arguments(arguments)?;
             parse_cli_value(&call.get("name"), &call.get("raw"))
         }
         "_norm" => {
-            let call = NORM.bind(arguments)?;
+            let call = NORM.bind_arguments(arguments)?;
             crate::bench_preset::norm_value(&call.get("v"))
         }
         "_parse_knob_reasons" => {
-            let call = PARSE_KNOB_REASONS.bind(arguments)?;
+            let call = PARSE_KNOB_REASONS.bind_arguments(arguments)?;
             Ok(PyValue::Dict(parse_knob_reasons(&call.get("items"))?))
         }
         "_parse_pins" => {
-            let call = PARSE_PINS.bind(arguments)?;
+            let call = PARSE_PINS.bind_arguments(arguments)?;
             Ok(PyValue::Dict(parse_pins(&call.get("items"))?))
         }
         "_campaign_pins" => {
-            let call = CAMPAIGN_PINS.bind(arguments)?;
+            let call = CAMPAIGN_PINS.bind_arguments(arguments)?;
             let found = campaign_pins(
                 &call.get("campaign_id"),
                 &repo_root_of(arguments),
@@ -296,7 +300,7 @@ pub fn evaluate_operation(
             ]))
         }
         "_grep_yaml_int" => {
-            let call = GREP_YAML_INT.bind(arguments)?;
+            let call = GREP_YAML_INT.bind_arguments(arguments)?;
             let text = match call.get("text").peel() {
                 PyValue::Str(text) => text.clone(),
                 other => {
@@ -313,7 +317,7 @@ pub fn evaluate_operation(
             grep_yaml_int(&text, &key)
         }
         "resolve" => {
-            let call = RESOLVE.bind(arguments)?;
+            let call = RESOLVE.bind_arguments(arguments)?;
             let (preset_doc, preset_name) = (call.get("preset_doc"), call.get("preset_name"));
             let (tool, cli, serving) = (call.get("tool"), call.get("cli"), call.get("serving"));
             let (cli_pins, pinned_by, knob_reasons) = (
@@ -355,7 +359,7 @@ pub fn evaluate_operation(
             )
         }
         "constants" => {
-            CONSTANTS.bind(arguments)?;
+            CONSTANTS.bind_arguments(arguments)?;
             Ok(constants())
         }
         other => Err(Failure::new(
@@ -367,26 +371,13 @@ pub fn evaluate_operation(
 
 // ── evaluate-jsonl ──────────────────────────────────────────────────────────────
 
-fn evaluate_row(row: &PyValue, runtime: &Runtime) -> PyValue {
-    let PyValue::Dict(map) = row else {
-        return exception_record(
-            PyValue::None,
-            &Failure::new("TypeError", "operation row is not an object"),
-            Wire::Values,
-        );
-    };
-    let id = map.get("id").cloned().unwrap_or(PyValue::None);
-    let wire = match map.get("result_json") {
-        Some(PyValue::Bool(true)) => Wire::JsonText,
-        _ => Wire::Values,
-    };
+fn evaluate_row(row: RequestRow<'_>, runtime: &Runtime) -> PyValue {
+    let id = row.id();
+    let wire = row.output();
     let outcome = (|| {
-        let operation = match map.get("operation") {
-            Some(PyValue::Str(name)) => name.to_utf8().unwrap_or_default(),
-            Some(other) => other.repr(),
-            None => return Err(Failure::new("KeyError", "'operation'")),
-        };
-        evaluate_operation(&operation, &row_arguments(map, true)?, runtime)
+        let operation = row.operation()?;
+        let args = row.arguments()?;
+        evaluate_arguments(&operation, CallArguments::Wire(&args), runtime)
     })();
     match outcome {
         Ok(value) => value_record(id, value, wire),
@@ -403,11 +394,8 @@ fn run_jsonl(runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
         );
         return 2;
     }
-    // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
-    let text = match decode_file_text(&bytes) {
-        Ok(text) => text
-            .to_utf8()
-            .expect("strict decoding yields no surrogates"),
+    let text = match agent_runtime_support::text::decode_file_utf8(&bytes) {
+        Ok(text) => text,
         Err(error) => {
             write_stderr(
                 io,
@@ -416,39 +404,7 @@ fn run_jsonl(runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
             return 2;
         }
     };
-    let output = on_large_stack(|| {
-        let mut out = String::new();
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let record = match loads_objects(line) {
-                Ok(row) => evaluate_row(&row, runtime),
-                Err(error) => exception_record(PyValue::None, &load_failure(&error), Wire::Values),
-            };
-            match record.dumps_ascii() {
-                Ok(json) => out.push_str(&json),
-                Err(error) => {
-                    let id = match &record {
-                        PyValue::Dict(map) => map.get("id").cloned().unwrap_or(PyValue::None),
-                        _ => PyValue::None,
-                    };
-                    let text = error.to_string();
-                    let message = text
-                        .strip_prefix(&format!("{}: ", error.python_type()))
-                        .unwrap_or(&text);
-                    out.push_str(
-                        &exception_record(
-                            id,
-                            &Failure::new(error.python_type(), message),
-                            Wire::Values,
-                        )
-                        .dumps_ascii()
-                        .unwrap_or_default(),
-                    );
-                }
-            }
-            out.push('\n');
-        }
-        out
-    });
+    let output = on_large_stack(|| operation_lines(&text, true, |row| evaluate_row(row, runtime)));
     match io.print_lines(&PyStr::new(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),

@@ -70,11 +70,7 @@ pub fn status_line(stop_json_path: &PyStr) -> Result<PyStr, ReportError> {
     let stop = field(document.value(), "stop")?.display_text();
     let stopped_by = field(document.value(), "stopped_by")?.display_text();
     let remaining = field(document.value(), "cells_remaining")?;
-    let length = match remaining {
-        CampaignField::Native(value) => value.length(),
-        CampaignField::Wire(value) => value.length(),
-    }
-    .ok_or_else(|| {
+    let length = remaining.length().ok_or_else(|| {
         ReportError::Shape(format!(
             "TypeError: object of type '{}' has no len()",
             remaining.type_name()

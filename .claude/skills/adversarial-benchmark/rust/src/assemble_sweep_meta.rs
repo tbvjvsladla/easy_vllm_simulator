@@ -423,6 +423,7 @@ fn sorted_dumps(value: JsonField<'_>) -> Result<PyStr, Failure> {
             value.sort_all_objects();
             value.dumps()
         }
+        JsonField::Open(_) => sorted(&value.to_wire()).dumps_unicode().map_err(dump_failure),
         JsonField::Wire(value) => sorted(value).dumps_unicode().map_err(dump_failure),
     }
 }
@@ -519,7 +520,7 @@ fn lite_attempt(raw_path: &PyStr) -> Result<JsonRecord, Failure> {
     let document = JsonRecord::parse_file(&bytes)
         .map_err(|error| crate::repeat_api_cli::load_failure(&error))?;
     let (metrics, verdict) = match &document {
-        JsonRecord::Native(_) => {
+        JsonRecord::Native(_) | JsonRecord::Open(_) => {
             let reading = document.value();
             (
                 crate::lite_metrics::build_reading(reading)?,
@@ -1459,10 +1460,7 @@ pub(crate) fn write_pretty_document(
             file.write_all(&bytes).map_err(write_failure)
         }
         Err(_) => {
-            let JsonRecord::Wire(value) = record else {
-                unreachable!("native JSON is UTF-8")
-            };
-            let (kept, failing) = split_at_failing_chunk(value, &dumped);
+            let (kept, failing) = split_at_failing_chunk(&record.value().to_wire(), &dumped);
             let prefix = crate::pyfs::strict_utf8(&kept)
                 .expect("the chunks before the first lone surrogate are encodable");
             file.write_all(&prefix).map_err(write_failure)?;

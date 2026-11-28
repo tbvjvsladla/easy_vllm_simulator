@@ -4,27 +4,12 @@
 //! own numeric and equality rules and uses the exact Python diagnostic renderer.
 
 use crate::repr_text::exact::repr_value;
-use crate::schema::{validate, Kind, SchemaValue};
-pub use crate::schema::{SchemaError, Violation};
+pub use crate::schema::{
+    validate_against_schema, validate_against_schema_at, SchemaError, Violation,
+};
+use crate::schema::{Kind, SchemaValue};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
-
-type Out = Result<Vec<Violation>, SchemaError>;
-
-/// `validate_against_schema(instance, schema)`.
-pub fn validate_against_schema(instance: &Value, schema: &Value) -> Out {
-    validate(instance, schema, schema, "")
-}
-
-/// The four-argument form: a sub-schema checked against its document's `root` (for local `$ref`), violations labelled from `path`.
-pub fn validate_against_schema_at(
-    instance: &Value,
-    schema: &Value,
-    root: &Value,
-    path: &str,
-) -> Out {
-    validate(instance, schema, root, path)
-}
 
 impl SchemaValue for Value {
     fn kind(&self) -> Kind {
