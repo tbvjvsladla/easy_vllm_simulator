@@ -293,19 +293,19 @@ pub fn predicate_VARIANT_IMAGE_BUILD_VS_SERVE_PLANE_C1() -> R {
     write(&ef, &probe_keys.iter().map(|k| format!("{k}=1\n")).collect::<String>())?;
     let j = slave_forward(&["json", "--cell-env", &ef.to_string_lossy(), "--project-env", &project.to_string_lossy(), "--compose", &compose.to_string_lossy()])?;
     req(j.code == 0, format!("slave_forward json failed: {}", strip(&j.stderr)))?;
-    let doc = json_loads(&j.stdout)?;
-    let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for f in jlist(jget(&doc, "forwards")?) {
-        if let (Some(k), Some(g)) = (jget(&f, "key").ok().and_then(jstr), jget(&f, "group").ok().and_then(jstr)) {
+    let doc = evidence_record(&j.stdout)?;
+    let mut groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for f in wire_field(&doc, "forwards")?.items().unwrap_or_default() {
+        if let (Some(k), Some(g)) = (f.get("key").and_then(wire_text), f.get("group").and_then(wire_text)) {
             groups.entry(g).or_default().push(k);
         }
     }
-    let in_group = |g: &str, k: &str| groups.get(g).map_or(false, |v| v.iter().any(|x| x == k));
+    let in_group = |g: &str, k: &str| groups.get(g).is_some_and(|v| v.contains(&k));
     for key in ["IMAGE_TAG", "BUILD_DOCKERFILE", "VLLM_VERSION", "VLLM_REPO", "VLLM_REF", "VLLM_PRETEND_VERSION", "SM12X_PORT", "SRC_DEPS_AUTHORITY"] {
         req(in_group("image_identity", key), format!("{key} must be derived as cluster-wide image identity from the compose"))?;
     }
     req(in_group("build_tuning", "BUILD_JOBS") && !in_group("image_identity", "BUILD_JOBS"), "BUILD_JOBS is build tuning (same output, different parallelism), never image identity")?;
-    req(groups.values().all(|keys| !keys.iter().any(|k| k == "CONFIG_FILE")), "CONFIG_FILE must never be forwarded -- the slave stays Band2-only")?;
+    req(groups.values().all(|keys| !keys.contains(&"CONFIG_FILE")), "CONFIG_FILE must never be forwarded -- the slave stays Band2-only")?;
     let mut with_port = variant_ids.clone();
     with_port.insert("SM12X_PORT=1".into());
     req(imgvars(&format!("{base_env}SM12X_PORT=1\n"), &compose)? == with_port, "the slave must receive the exact SM12X_PORT gate value the master reads from $EF")?;

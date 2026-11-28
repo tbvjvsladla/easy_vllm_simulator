@@ -9,7 +9,7 @@
 //! the implementation), with the same fail-closed, non-vacuous shape.
 use crate::support::*;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -608,9 +608,9 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C3() -> R {
     let rc = manifest_contract_cli(&["--topology", "single", "--repo", &ps(t), "--require-flag"])?.code;
     req(rc == EXIT_NO_MANIFEST, "predicate requirement failed at original line 2220")?;
     let out = manifest_contract_cli(&["--topology", "single", "--repo", &ps(t), "--json"])?;
-    let emitted = json_loads(&out.stdout)?;
-    let redirect = jget(&emitted, "redirect").ok().and_then(jstr).unwrap_or_default();
-    req(matches!(jget(&emitted, "flag")?.peel(), PyValue::Bool(false)) && redirect == REDIRECT_TEMPLATE, "the real --json CLI path must emit the exact production REDIRECT_TEMPLATE constant, not a re-typed lookalike string")?;
+    let emitted = evidence_record(&out.stdout)?;
+    let redirect = emitted.get("redirect").and_then(wire_text).unwrap_or_default();
+    req(matches!(wire_field(&emitted, "flag")?, Record::Bool(false)) && redirect == REDIRECT_TEMPLATE, "the real --json CLI path must emit the exact production REDIRECT_TEMPLATE constant, not a re-typed lookalike string")?;
     let run_bench_src = read(".claude/skills/adversarial-benchmark/scripts/run_bench.sh")?;
     require_flag_gate_caller(&run_bench_src, "the --require-flag argv executed as layer 1b above (reference), not a lookalike/rewritten invocation")?;
     let workflow_md = read(".claude/rules/workflow.md")?;
@@ -782,18 +782,17 @@ pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C3() -> R {
     values.insert("--utc", vec!["t".into()]);
     let args = Args::from_values(values);
     let status = camp.join("cells/c1/cell.status.json");
-    let grounding = || -> R<PyValue> {
-        let doc = json_loads(&read_path(&status)?)?;
-        Ok(jget(&doc, "grounding").map(Clone::clone).unwrap_or(PyValue::None))
-    };
+    let grounding = || evidence_record(&read_path(&status)?);
     write_cell(&ctx, &camp, &args, "c1", "pending").map_err(stop_text)?;
-    let g = grounding()?;
-    req(jget(&g, "status").ok().and_then(jstr).as_deref() == Some("absent"), "기록이 없는데 산출물이 침묵했다 — 부재와 '참조했다'가 데이터에서 갈리지 않는다")?;
+    let doc = grounding()?;
+    let g = doc.get("grounding").unwrap_or(&Record::Null);
+    req(g.get("status").and_then(wire_text) == Some("absent"), "기록이 없는데 산출물이 침묵했다 — 부재와 '참조했다'가 데이터에서 갈리지 않는다")?;
     grounding_fixture(&camp, "unresolved", Some("정직한 공백"))?;
     write_cell(&ctx, &camp, &args, "c1", "pending").map_err(stop_text)?;
-    let g = grounding()?;
-    let truthy = |k: &str| jget(&g, k).map_or(false, PyValue::is_truthy);
-    req(jget(&g, "status").ok().and_then(jstr).as_deref() == Some("unresolved") && truthy("source") && truthy("gap"), format!("그라운딩 자기표시가 불완전하다: {}", g.repr()))
+    let doc = grounding()?;
+    let g = doc.get("grounding").unwrap_or(&Record::Null);
+    let truthy = |k: &str| g.get(k).is_some_and(recipe_runtime::operation_record::truthy);
+    req(g.get("status").and_then(wire_text) == Some("unresolved") && truthy("source") && truthy("gap"), format!("그라운딩 자기표시가 불완전하다: {}", g.repr()))
 }
 
 pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C4() -> R {

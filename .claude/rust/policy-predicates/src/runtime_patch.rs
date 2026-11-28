@@ -38,9 +38,9 @@ fn test_validator_stamps_and_rejects_every_stale_dimension() -> R {
     let verify = call("verify", &patch, &configs, &envs)?;
     req(verify.code == 0, format!("{} != 0 : {}", verify.code, verify.stderr))?;
     let sidecar = configs.join("modelA_patch.provenance.json");
-    let data = json_loads(&read_path(&sidecar)?)?;
+    let data = evidence_record(&read_path(&sidecar)?)?;
     let want = sha256_hex(&std::fs::read(&patch).map_err(|e| Fail::new("OSError", e.to_string()))?)?;
-    let got = jget(&data, "patch_sha256").ok().and_then(jstr).unwrap_or_default();
+    let got = data.get("patch_sha256").and_then(wire_text).unwrap_or_default();
     req(got == want, format!("{} != {}", repr(&got), repr(&want)))?;
     write(&patch, "# stale carried-forward patch\n")?;
     req(call("verify", &patch, &configs, &envs)?.code != 0, "0 == 0")?;
@@ -79,19 +79,20 @@ fn test_sync_delivery_calls_production_validator_and_transfers_sidecar() -> R {
 }
 
 fn test_canonical_claim_bindings_are_production_owned() -> R {
-    let doc = json_load(".claude/policies/claim_bindings.json")?;
-    let bindings = jget(&doc, "bindings")?;
-    let paths = |cid: &str| -> R<Vec<String>> {
-        Ok(jlist(jget(bindings, cid)?).iter().filter_map(|e| jget(e, "path").ok().and_then(jstr)).collect())
+    let doc = evidence_record(&read(".claude/policies/claim_bindings.json")?)?;
+    let bindings = wire_field(&doc, "bindings")?;
+    let paths = |cid: &str| -> R<Vec<&str>> {
+        let entries = wire_field(bindings, cid)?.items().unwrap_or_default();
+        Ok(entries.iter().filter_map(|entry| entry.get("path").and_then(wire_text)).collect())
     };
     let p = paths("TERRAFORM_FLAG_GATE.C4")?;
-    req(p.iter().any(|x| x == ".claude/skills/wiki-desk/src/cli.ts"), "'.claude/skills/wiki-desk/src/cli.ts' not found in paths")?;
+    req(p.contains(&".claude/skills/wiki-desk/src/cli.ts"), "'.claude/skills/wiki-desk/src/cli.ts' not found in paths")?;
     req(!p.is_empty(), "set() is not true")?;
     req(p.iter().all(|x| !x.starts_with("tests/") && !x.starts_with("scripts/")), "False is not true")?;
     let c2 = paths("RUNTIME_PATCH_NO_CARRY_FORWARD.C2")?;
     // The production validator is the upstream runtime's Rust `runtime_patch` module (validate_runtime_patch.sh starts
     // it); the `.py` it replaced is a reference original (plan_26111615 pass 3 re-pointed the evidence).
-    req(c2.iter().any(|x| x == ".claude/skills/upstream-version-watch/rust/runtime/src/runtime_patch.rs"),
+    req(c2.contains(&".claude/skills/upstream-version-watch/rust/runtime/src/runtime_patch.rs"),
         "'.claude/skills/upstream-version-watch/rust/runtime/src/runtime_patch.rs' not found in c2")
 }
 

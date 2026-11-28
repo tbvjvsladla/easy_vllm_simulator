@@ -1,7 +1,7 @@
 //! Ported clause predicates whose original inspects tracked files (text, regex, bash function bodies) and executes
 //! bash/git/rsync/node in hermetic temp dirs. Each function keeps the original's name, order of checks and messages.
 use crate::support::*;
-use agent_runtime_support::serde_json::Value;
+use agent_runtime_support::json::wire::Record;
 use std::path::Path;
 
 const SYNC_TO_SUB: &str = ".claude/skills/upstream-version-watch/scripts/sync_to_sub.sh";
@@ -269,11 +269,12 @@ fn assert_bench_tool_resolution(resolver_argv: &[String]) -> R {
         let proc = run_env_removed(&argv, &repo_root(), &env, "RESOLVE_BENCH_TOOL_BIN")?;
         req(proc.code == rc, format!("bench tool {name}: expected rc={rc}, got {}: {}", proc.code, repr(&proc.stderr)))?;
         // Keep the output decoder and check this field before comparing the whole record.
-        let wire = json_loads(&proc.stdout).map_err(|_| Fail::predicate(format!("bench tool {name}: invalid JSON output {}", repr(&proc.stdout))))?;
-        let matches_ok = jget(&wire, "matches_record")
-            .ok()
-            .and_then(|field| Value::try_from(field).ok())
-            .is_some_and(|field| field == Value::from(matches));
+        let wire = evidence_record(&proc.stdout).map_err(|_| Fail::predicate(format!("bench tool {name}: invalid JSON output {}", repr(&proc.stdout))))?;
+        let matches_ok = match (wire.get("matches_record"), matches) {
+            (Some(Record::Bool(got)), Some(want)) => *got == want,
+            (Some(Record::Null), None) => true,
+            _ => false,
+        };
         req(matches_ok, format!("bench tool {name}: matches_record must retain its boolean/null type"))?;
         let expected = format!(
             "{{\"tool\": \"fixture\", \"version\": \"1\", \"version_source\": \"policy fixture\", \"image_ref\": \"fixture/tool:1\", \"recorded_digest\": \"sha256:recorded\", \"observed_digest\": {}, \"digest_source\": \"measured(docker image inspect .RepoDigests)\", \"matches_record\": {}, \"platform_note\": \"linux/amd64\", \"status\": \"{}\"}}",
@@ -282,7 +283,7 @@ fn assert_bench_tool_resolution(resolver_argv: &[String]) -> R {
         let expected = fixture_json(&expected)?;
         // Expected fields are only strings, bool or null. A wire-only value cannot
         // match, but its original representation still belongs in the refusal.
-        req(Value::try_from(&wire).is_ok_and(|value| value == expected), format!("bench tool {name}: actual digest provenance differs: {}", wire.repr()))?;
+        req(wire.project().is_some_and(|value| value == expected), format!("bench tool {name}: actual digest provenance differs: {}", wire.repr()))?;
         req(if diagnostic.is_empty() { proc.stderr.is_empty() } else { proc.stderr.contains(diagnostic) },
             format!("bench tool {name}: missing or unexpected diagnostic {}", repr(&proc.stderr)))?;
         let logged = if log.exists() { read_path(&log)? } else { String::new() };
@@ -676,18 +677,21 @@ pub fn predicate_SUB_GIT_LOCAL_ONLY_C4() -> R {
     let exclusion = "**가중치 저장소 clone(`huggingface.co`·`hf.co`)·`git lfs` 금지**";
     req(tmpl.contains(grant), "the external-clone grant must be verbatim in the sub persona")?;
     req(tmpl.contains(exclusion), "the weight-repo/git-lfs exclusion must be verbatim in the sub persona")?;
-    let perms = json_load(".claude/skills/terraforming_node/sub_node/settings.local.template.json")?;
-    let perms = jget(&perms, "permissions")?;
-    let (allow, deny) = (jstrs(jget(perms, "allow")?), jstrs(jget(perms, "deny")?));
-    let has = |v: &Vec<String>, s: &str| v.iter().any(|x| x == s);
+    fn permissions<'a>(record: &'a Record, key: &str) -> R<Vec<&'a str>> {
+        let field = wire_field(wire_field(record, "permissions")?, key)?;
+        Ok(field.items().unwrap_or_default().iter().filter_map(wire_text).collect())
+    }
+    let settings = evidence_record(&read(".claude/skills/terraforming_node/sub_node/settings.local.template.json")?)?;
+    let (allow, deny) = (permissions(&settings, "allow")?, permissions(&settings, "deny")?);
+    let has = |v: &[&str], s: &str| v.contains(&s);
     req(has(&allow, "Bash(git clone:*)"), "the permission template must allow `git clone`")?;
     req(!has(&deny, "Bash(git clone:*)"), "the blanket `git clone` deny must be gone (deny beats allow)")?;
     let weight = ["Bash(git clone https://huggingface.co:*)", "Bash(git clone https://hf.co:*)", "Bash(git clone *huggingface.co*)", "Bash(git clone *hf.co*)", "Bash(git lfs:*)"];
     for d in weight {
         req(has(&deny, d), format!("the permission template must deny {d}"))?;
     }
-    let managed = json_load(".claude/skills/terraforming_node/sub_node/managed-settings.template.json")?;
-    let managed = jstrs(jget(jget(&managed, "permissions")?, "deny")?);
+    let managed_settings = evidence_record(&read(".claude/skills/terraforming_node/sub_node/managed-settings.template.json")?)?;
+    let managed = permissions(&managed_settings, "deny")?;
     req(!has(&managed, "Bash(git clone:*)"), "the managed-settings template must not blanket-deny `git clone`")?;
     let remote = ["Bash(git push:*)", "Bash(git pull:*)", "Bash(git fetch:*)", "Bash(git remote:*)"];
     for d in weight.iter().chain(remote.iter()) {

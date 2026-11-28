@@ -6,11 +6,14 @@
 //!     the targeted clause fail with exactly the original's `<Class>: <message>` (or, for the unittest suites, fails
 //!     the targeted test case with exit code 1).
 //! One sequential test: the predicates read the repository root from `POLICY_PREDICATES_REPO`.
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::serde_json::{self, Value};
 use policy_predicates::claims::{self, Impl};
+use policy_predicates::support::TempDir;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+
+static REPO_ENV: Mutex<()> = Mutex::new(());
 
 fn crate_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -18,21 +21,15 @@ fn crate_dir() -> PathBuf {
 fn repo() -> PathBuf {
     crate_dir().join("../../..").canonicalize().unwrap()
 }
-fn load(name: &str) -> PyValue {
+fn load(name: &str) -> Value {
     let text = std::fs::read_to_string(crate_dir().join("checks/data").join(name)).unwrap();
-    pyjson::loads(&text).unwrap()
+    serde_json::from_str(&text).unwrap()
 }
-fn get<'a>(v: &'a PyValue, k: &str) -> &'a PyValue {
-    match v.peel() {
-        PyValue::Dict(d) => d.get(k).unwrap_or_else(|| panic!("key {k}")).peel(),
-        _ => panic!("not a dict"),
-    }
+fn get<'a>(v: &'a Value, k: &str) -> &'a Value {
+    v.as_object().expect("not a dict").get(k).unwrap_or_else(|| panic!("key {k}"))
 }
-fn s(v: &PyValue) -> String {
-    match v.peel() {
-        PyValue::Str(x) => x.to_utf8().unwrap(),
-        other => panic!("not a str: {other:?}"),
-    }
+fn s(v: &Value) -> &str {
+    v.as_str().unwrap_or_else(|| panic!("not a str: {v:?}"))
 }
 
 /// A copy of the tracked tree (working-tree bytes) with the ignored Rust build outputs linked in, so the launchers
@@ -82,6 +79,7 @@ fn run_clause(clause: &str) -> Option<String> {
 
 #[test]
 fn goldens() {
+    let _env = REPO_ENV.lock().unwrap();
     std::env::set_var("POLICY_PREDICATES_REPO", repo());
 
     // ---- real tree: the contract is derived from the registry (decision 27a / Q4), not from a frozen verdict
@@ -118,41 +116,203 @@ fn goldens() {
     }
     let units = load("orig_unit.json");
     for (module, cases) in [("companion_predicate", policy_predicates::companion::cases()), ("runtime_patch_predicate", policy_predicates::runtime_patch::cases())] {
-        let want = match get(&units, module) { PyValue::Int(i) => i.to_string(), _ => panic!() };
+        let want = get(&units, module).as_i64().unwrap();
         let bad: Vec<&str> = cases.iter().filter(|c| (c.f)().is_err()).map(|c| c.name).collect();
-        assert_eq!(want, if bad.is_empty() { "0" } else { "1" }, "{module}: {bad:?}");
+        assert_eq!(want, i64::from(!bad.is_empty()), "{module}: {bad:?}");
     }
 
     // ---- negative controls
     let muts = load("mutations.json");
     let goldens = load("negative_goldens.json");
-    let list = match muts.peel() { PyValue::List(l) => l.clone(), _ => panic!() };
-    for m in list {
-        let id = s(get(&m, "id"));
-        let g = get(&goldens, &id);
-        let root = scratch(&id);
+    for m in muts.as_array().unwrap() {
+        let id = s(get(m, "id"));
+        let g = get(&goldens, id);
+        let root = scratch(id);
         tracked_copy(&root);
-        let file = root.join(s(get(&m, "file")));
+        let file = root.join(s(get(m, "file")));
         let text = std::fs::read_to_string(&file).unwrap();
-        let old = s(get(&m, "old"));
-        assert!(text.contains(&old), "{id}: mutation anchor missing (re-capture the goldens)");
-        std::fs::write(&file, text.replacen(&old, &s(get(&m, "new")), 1)).unwrap();
+        let old = s(get(m, "old"));
+        assert!(text.contains(old), "{id}: mutation anchor missing (re-capture the goldens)");
+        std::fs::write(&file, text.replacen(old, s(get(m, "new")), 1)).unwrap();
         std::env::set_var("POLICY_PREDICATES_REPO", &root);
-        let has = |k: &str| matches!(m.peel(), PyValue::Dict(d) if d.contains_key(k));
-        if has("clause") {
-            let got = run_clause(&s(get(&m, "clause")));
-            assert_eq!(got.as_deref(), Some(s(get(g, "error")).as_str()), "{id}");
+        if let Some(clause) = m.get("clause") {
+            let got = run_clause(s(clause));
+            assert_eq!(got.as_deref(), Some(s(get(g, "error"))), "{id}");
         } else {
-            let unit = s(get(&m, "unit"));
-            let test = s(get(&m, "test"));
+            let unit = s(get(m, "unit"));
+            let test = s(get(m, "test"));
             let cases = if unit == "companion_predicate" { policy_predicates::companion::cases() } else { policy_predicates::runtime_patch::cases() };
-            let failed: Vec<String> = cases.iter().filter(|c| (c.f)().is_err()).map(|c| c.name.to_string()).collect();
-            let golden_failed: Vec<String> = match get(g, "failed") { PyValue::List(l) => l.iter().map(s).collect(), _ => panic!() };
+            let failed: Vec<&str> = cases.iter().filter(|c| (c.f)().is_err()).map(|c| c.name).collect();
+            let golden_failed: Vec<&str> = get(g, "failed").as_array().unwrap().iter().map(s).collect();
             assert!(golden_failed.contains(&test), "{id}: golden must fail the targeted test");
             assert!(failed.contains(&test), "{id}: the targeted test must fail: {failed:?}");
-            assert_eq!(match get(g, "exit_code") { PyValue::Int(i) => i.to_string(), _ => panic!() }, "1");
+            assert_eq!(get(g, "exit_code").as_i64(), Some(1));
         }
         std::env::set_var("POLICY_PREDICATES_REPO", repo());
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+fn predicate_cli(root: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_claim_predicates"))
+        .args(args)
+        .env("POLICY_PREDICATES_REPO", root)
+        .output()
+        .unwrap()
+}
+
+fn selected_clause(root: &Path, clause: &str, expected_error: Option<&str>) {
+    let output = predicate_cli(root, &["--clause", clause]);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let failures = report["failures"].as_array().unwrap();
+    match expected_error {
+        None => {
+            assert_eq!(output.status.code(), Some(0), "{report}");
+            assert!(failures.is_empty(), "{report}");
+        }
+        Some(error) => {
+            assert_eq!(output.status.code(), Some(1), "{report}");
+            assert_eq!(failures.len(), 1, "{report}");
+            assert_eq!(failures[0]["clause_id"], clause, "{report}");
+            assert_eq!(failures[0]["error"], error, "{report}");
+        }
+    }
+}
+
+#[test]
+fn slice12_registry_cli_and_invalid_record() {
+    let _env = REPO_ENV.lock().unwrap();
+    let root = repo();
+    let output = Command::new("bash")
+        .arg(root.join(".claude/policies/runtime/policy_registry.sh"))
+        .arg("verify")
+        .output()
+        .unwrap();
+    let audit: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{audit}\n{output:?}");
+    assert_eq!(audit["violations"].as_array().unwrap().len(), 0, "{audit}");
+
+    let output = predicate_cli(&root, &["--list"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let listed: std::collections::BTreeSet<String> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            s(&row["clause_id"]).to_owned()
+        })
+        .collect();
+    assert_eq!(listed, claims::registry_predicate_clause_ids().unwrap());
+
+    let temp = TempDir::new("pp-registry-record-").unwrap();
+    let registry = temp.path().join(".claude/policies/registry.yaml");
+    std::fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    for (input, error) in [
+        (r#"{"policies": [}"#, r#"JSONDecodeError: Decode { message: "Expecting value", line: 1, column: 15, position: 14 }"#),
+        ("{}", "KeyError: 'policies'"),
+        ("null", "TypeError: not a dict while looking up 'policies'"),
+    ] {
+        std::fs::write(&registry, input).unwrap();
+        let output = predicate_cli(temp.path(), &["--clause", "fixture"]);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{report}");
+        let failures = report["failures"].as_array().unwrap();
+        assert_eq!(failures.len(), 1, "{report}");
+        assert_eq!(failures[0]["clause_id"], "__mapping__", "{report}");
+        assert_eq!(failures[0]["error"], error, "{report}");
+    }
+}
+
+#[test]
+fn slice12_permission_record_preserves_field_diagnostics() {
+    const CLAUSE: &str = "SUB_GIT_LOCAL_ONLY.C4";
+    let root = repo();
+    selected_clause(&root, CLAUSE, None);
+
+    let temp = TempDir::new("pp-permission-record-").unwrap();
+    let sub = ".claude/skills/terraforming_node/sub_node";
+    std::fs::create_dir_all(temp.path().join(sub)).unwrap();
+    std::fs::create_dir_all(temp.path().join(".claude/policies")).unwrap();
+    for file in [".claude/policies/registry.yaml", &format!("{sub}/CLAUDE.template.md")] {
+        std::fs::copy(root.join(file), temp.path().join(file)).unwrap();
+    }
+    let settings = temp.path().join(sub).join("settings.local.template.json");
+    for (input, error) in [
+        ("{", r#"JSONDecodeError: Decode { message: "Expecting property name enclosed in double quotes", line: 1, column: 2, position: 1 }"#),
+        (r#"{"permissions": {"deny": []}}"#, "KeyError: 'allow'"),
+        (r#"{"permissions": null}"#, "TypeError: not a dict while looking up 'allow'"),
+    ] {
+        std::fs::write(&settings, input).unwrap();
+        selected_clause(temp.path(), CLAUSE, Some(error));
+    }
+}
+
+#[test]
+fn slice12_forwarding_records() {
+    selected_clause(&repo(), "VARIANT_IMAGE_BUILD_VS_SERVE_PLANE.C1", None);
+}
+
+#[test]
+fn slice12_bench_tool_requires_explicit_null() {
+    const CLAUSE: &str = "HOST_SAFETY_LAYERED_DEFENSE.C10";
+    const BENCH: &str = ".claude/skills/adversarial-benchmark/scripts";
+    let real = repo();
+    selected_clause(&real, CLAUSE, None);
+
+    let temp = TempDir::new("pp-bench-tool-record-").unwrap();
+    let root = temp.path();
+    std::fs::create_dir_all(root.join(BENCH)).unwrap();
+    std::fs::create_dir_all(root.join(".claude/policies")).unwrap();
+    for file in [".claude/policies/registry.yaml", &format!("{BENCH}/run_bench.sh"), &format!("{BENCH}/sweep_bench.sh")] {
+        std::fs::copy(real.join(file), root.join(file)).unwrap();
+    }
+    let resolver = format!("{BENCH}/resolve_bench_tool.sh");
+    let launcher = policy_predicates::support::shlex_quote(&real.join(&resolver).to_string_lossy());
+    let script = format!(
+        r#"#!/bin/bash
+out=$(bash {launcher} "$@")
+status=$?
+if [ "$status" = 3 ]; then
+  printf '%s' "$out" | node -e 'let data = JSON.parse(require("node:fs").readFileSync(0, "utf8")); delete data.matches_record; console.log(JSON.stringify(data));'
+else
+  printf '%s\n' "$out"
+fi
+exit "$status"
+"#
+    );
+    std::fs::write(root.join(resolver), script).unwrap();
+    selected_clause(
+        root,
+        CLAUSE,
+        Some("PredicateFailure: bench tool absent: matches_record must retain its boolean/null type"),
+    );
+}
+
+#[test]
+fn slice12_runtime_patch_records() {
+    let _env = REPO_ENV.lock().unwrap();
+    let old = std::env::var_os("POLICY_PREDICATES_REPO");
+    let root = repo();
+    let cases = policy_predicates::runtime_patch::cases();
+    let check = |name: &str| (cases.iter().find(|case| case.name == name).unwrap().f)();
+    let binding_case = "test_canonical_claim_bindings_are_production_owned";
+    std::env::set_var("POLICY_PREDICATES_REPO", &root);
+    let bindings = check(binding_case);
+    let sidecar = check("test_validator_stamps_and_rejects_every_stale_dimension");
+
+    let fixture = TempDir::new("pp-runtime-patch-bindings-").unwrap();
+    let path = fixture.path().join(".claude/policies/claim_bindings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"bindings": {}}"#).unwrap();
+    std::env::set_var("POLICY_PREDICATES_REPO", fixture.path());
+    let missing = check(binding_case);
+    match old {
+        Some(path) => std::env::set_var("POLICY_PREDICATES_REPO", path),
+        None => std::env::remove_var("POLICY_PREDICATES_REPO"),
+    }
+
+    assert_eq!(bindings, Ok(()));
+    assert_eq!(sidecar, Ok(()));
+    assert_eq!(missing, Err(policy_predicates::support::Fail::new("KeyError", "'TERRAFORM_FLAG_GATE.C4'")));
 }

@@ -10,7 +10,7 @@
 //! Rust owner source that now implements it.
 use crate::support::*;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::Value;
 use recipe_runtime::cleanup_docker::{self as cd, CleanupConsole, Done, Thrown, World};
 use recipe_runtime::cliparse::Kind;
@@ -42,19 +42,6 @@ fn ps(s: &str) -> PyStr {
 
 fn txt(v: &PyStr) -> String {
     v.to_utf8().unwrap_or_default()
-}
-
-fn field<'a>(d: &'a PyDict, key: &str) -> &'a PyValue {
-    static NONE: PyValue = PyValue::None;
-    d.get(key).map(PyValue::peel).unwrap_or(&NONE)
-}
-
-fn is_int(v: &PyValue, n: i64) -> bool {
-    !matches!(v.peel(), PyValue::Bool(_)) && v.peel().as_plain_int().map(|b| b.to_string()) == Some(n.to_string())
-}
-
-fn is_none(v: &PyValue) -> bool {
-    matches!(v.peel(), PyValue::None)
 }
 
 fn root_ps() -> PyStr {

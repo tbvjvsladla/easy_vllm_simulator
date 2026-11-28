@@ -1,9 +1,9 @@
 //! Plumbing shared by the predicates: the original's `_require`/`_read`/`_run_bash`/bash extraction helpers, Python
 //! `str` index/count semantics over byte offsets (only relative order and containment are ever compared), a hermetic
 //! temporary directory, subprocess runs with a timeout, git, the render CLI for `_rendered`, and a JSON reader.
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::{self, Record, Text};
 use agent_runtime_support::serde_json::Value;
+use recipe_runtime::operation_record::ObjectFields;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -416,13 +416,12 @@ pub fn rendered(kind: &str) -> R<String> {
     Ok(p.stdout)
 }
 
-pub fn json_load(rel: &str) -> R<PyValue> {
-    let text = read(rel)?;
-    json_loads(&text)
-}
-
-pub fn json_loads(text: &str) -> R<PyValue> {
-    pyjson::loads(text).map_err(|e| Fail::new("JSONDecodeError", format!("{e:?}")))
+pub(crate) fn evidence_record(text: &str) -> R<Record> {
+    let doc = wire::from_str(text).map_err(|error| {
+        let error = upstream_runtime::shell_json::LoadError::from(error);
+        Fail::new("JSONDecodeError", format!("{error:?}"))
+    })?;
+    Ok(Record::decode(doc.root()))
 }
 
 pub(crate) fn wiki_probe_contract(path: &Path) -> R<String> {
@@ -437,14 +436,17 @@ pub(crate) fn wiki_probe_contract(path: &Path) -> R<String> {
         // Wiki Desk installs the supplied bytes verbatim. Native JSON cannot
         // carry every extension value the owner accepts (e.g. lone surrogates).
         Err(WireReadError::Value(_)) => {
-            let mut contract = json_loads(&text)?;
-            if let PyValue::Dict(fields) = &mut contract {
-                fields.set("source_roots", PyValue::List(vec![PyValue::str("docs")]));
-                fields.set("excluded_roots", PyValue::List(Vec::new()));
+            use upstream_runtime::shell_json::ShellJson;
+
+            let mut contract = evidence_record(&text)?;
+            if let Record::Object(fields) = &mut contract {
+                fields.set("source_roots", Record::Array(vec![Record::String("docs".to_owned().into())]));
+                fields.set("excluded_roots", Record::Array(Vec::new()));
             }
-            return contract
-                .dumps_ascii()
-                .map_err(|error| Fail::new("TypeError", format!("{error:?}")));
+            return ShellJson::Wire(contract).ascii(false).map_err(|error| {
+                let name = if error.is_value_error() { "IntegerTooLong" } else { "TooDeep" };
+                Fail::new("TypeError", name)
+            });
         }
     };
     if let Some(fields) = contract.as_object_mut() {
@@ -474,11 +476,15 @@ pub(crate) fn fixture_json(text: &str) -> R<Value> {
         .map_err(|error| Fail::new("JSONDecodeError", error.to_string()))
 }
 
-pub fn jget<'a>(v: &'a PyValue, key: &str) -> R<&'a PyValue> {
-    match v.peel() {
-        PyValue::Dict(d) => d.get(key).map(PyValue::peel).ok_or_else(|| Fail::new("KeyError", repr(key))),
+pub(crate) fn wire_field<'a>(record: &'a Record, key: &str) -> R<&'a Record> {
+    match record {
+        Record::Object(_) => record.get(key).ok_or_else(|| Fail::new("KeyError", repr(key))),
         _ => Err(Fail::new("TypeError", format!("not a dict while looking up {}", repr(key)))),
     }
+}
+
+pub(crate) fn wire_text(value: &Record) -> Option<&str> {
+    value.text().and_then(Text::as_str)
 }
 
 pub(crate) fn record_field<'a>(value: &'a Value, key: &str) -> R<&'a Value> {
@@ -488,25 +494,6 @@ pub(crate) fn record_field<'a>(value: &'a Value, key: &str) -> R<&'a Value> {
     object
         .get(key)
         .ok_or_else(|| Fail::new("KeyError", repr(key)))
-}
-
-pub fn jstr(v: &PyValue) -> Option<String> {
-    match v.peel() {
-        PyValue::Str(s) => s.to_utf8(),
-        _ => None,
-    }
-}
-
-pub fn jlist(v: &PyValue) -> Vec<PyValue> {
-    match v.peel() {
-        PyValue::List(l) | PyValue::Tuple(l) => l.clone(),
-        _ => Vec::new(),
-    }
-}
-
-/// The str items of a JSON list.
-pub fn jstrs(v: &PyValue) -> Vec<String> {
-    jlist(v).iter().filter_map(jstr).collect()
 }
 
 /// Python `json.dumps(s, ensure_ascii=False)` of a str.
