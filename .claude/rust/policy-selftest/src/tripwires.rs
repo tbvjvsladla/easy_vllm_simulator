@@ -39,7 +39,7 @@ pub const BACKUP_SCAN_PRUNE_TOP: [&str; 4] = [".git", "seed", "output", ".native
 pub const RETIRED_HASH_MECHANISMS: [&str; 6] =
     ["tracked_index", "evidence_manifest", "governed_prose_snapshot", "plan_blob_sha1", "image_version_match", "patch_sha256"];
 pub const PROSE_SCAN_EXTRA: [&str; 2] = ["CLAUDE.md", "README.md"];
-pub const FORBIDDEN_SCANNER_REL: &str = ".claude/skills/wiki-desk/scripts/scan-forbidden-strings.ts";
+pub const FORBIDDEN_SCANNER_REL: &str = ".claude/skills/wiki-desk/rust/target/release/scan-forbidden-strings";
 pub const ROOT_REGISTRY_REL: &str = ".claude/policies/root_registry.json";
 pub const REPO_STATE_ASSERTIONS: [&str; 11] = [
     "tripwire①no-backup-artifacts(+refs/heads·tags·.gitignore)",
@@ -674,20 +674,15 @@ pub fn no_duplicate_certificates(root: &Path) -> R<()> {
 }
 
 // ⑤ deployed PII
-pub struct TsScanner {
+pub struct ForbiddenScanner {
     pub path: PathBuf,
     pub exempt_mark: String,
     pub max_bytes: i64,
 }
 
-impl TsScanner {
-    fn node(path: &Path, args: &[&str], stdin: Option<&[u8]>) -> R<gitx::Out> {
-        let mut a = vec![path.to_str().unwrap_or("")];
-        a.extend_from_slice(args);
-        let out = gitx::run("node", &a, None, stdin);
-        if out.code == -1 && out.stdout.is_empty() {
-            return Err(Fail::Crash(format!("FileNotFoundError: [Errno 2] No such file or directory: 'node' ({})", out.err_text())));
-        }
+impl ForbiddenScanner {
+    fn run(path: &Path, args: &[&str], stdin: Option<&[u8]>) -> R<gitx::Out> {
+        let out = gitx::run(&ps(path), args, None, stdin);
         if out.code != 0 && out.code != 1 {
             let e = out.err_text();
             let e = py_strip(&e);
@@ -700,8 +695,8 @@ impl TsScanner {
         Ok(out)
     }
 
-    pub fn new(path: PathBuf) -> R<TsScanner> {
-        let out = Self::node(&path, &["--meta"], None)?;
+    pub fn new(path: PathBuf) -> R<Self> {
+        let out = Self::run(&path, &["--meta"], None)?;
         let meta: Value = serde_json::from_str(&out.text()).map_err(|e| Fail::Crash(format!("json.decoder.JSONDecodeError: {e}")))?;
         let Value::Object(d) = &meta else { return Err(Fail::Crash("TypeError: meta".into())) };
         let exempt_mark = match d.get("exempt_mark") {
@@ -712,7 +707,7 @@ impl TsScanner {
             Some(n) => n.try_into().unwrap_or(0),
             None => return Err(Fail::Crash("KeyError: 'max_bytes'".into())),
         };
-        Ok(TsScanner { path, exempt_mark, max_bytes })
+        Ok(Self { path, exempt_mark, max_bytes })
     }
 
     /// `scan_lines(text, terms)` -> [(line, what, exempt)].
@@ -722,7 +717,7 @@ impl TsScanner {
             args.push("--term");
             args.push(t);
         }
-        let out = Self::node(&self.path, &args, Some(text.as_bytes()))?;
+        let out = Self::run(&self.path, &args, Some(text.as_bytes()))?;
         let v: Value = serde_json::from_str(&out.text()).map_err(|e| Fail::Crash(format!("JSONDecodeError: {e}")))?;
         let Value::Array(items) = &v else { return Err(Fail::Crash("TypeError: scan_lines".into())) };
         let mut res = Vec::new();
@@ -741,7 +736,7 @@ impl TsScanner {
 
     pub fn scan_files(&self, root: &Path, rels: &[String]) -> R<Value> {
         let stdin: Vec<String> = rels.iter().map(|r| ps(&root.join(r))).collect();
-        let out = Self::node(&self.path, &["--files-from", "-", "--json"], Some(stdin.join("\n").as_bytes()))?;
+        let out = Self::run(&self.path, &["--files-from", "-", "--json"], Some(stdin.join("\n").as_bytes()))?;
         serde_json::from_str(&out.text()).map_err(|e| Fail::Crash(format!("JSONDecodeError: {e}")))
     }
 }
@@ -764,7 +759,7 @@ pub fn no_pii_in_deployed_artifacts(root: &Path, scanner_repo: &Path) -> R<()> {
     if !is_canonical(root) {
         return Ok(());
     }
-    let scanner = TsScanner::new(scanner_repo.join(FORBIDDEN_SCANNER_REL))?;
+    let scanner = ForbiddenScanner::new(scanner_repo.join(FORBIDDEN_SCANNER_REL))?;
     let targets = tracked_paths(root)?;
     require(!targets.is_empty(), || format!("tripwire5 scanned nothing under {} -- deployed surface enumeration is empty", ps(root)))?;
     let report = scanner.scan_files(root, &targets)?;

@@ -278,11 +278,9 @@ pub(super) fn _fx_repo(td: &Path) -> HR<(PathBuf, J)> {
     for rel in [core::REL_DOC_NAMING_WIKI, core::REL_DOC_NAMING_BENCH] {
         link_owner(&repo, &root, rel)?;
     }
-    // 의도된 차이: 명명 SSOT 의 TS 정본은 사본으로 둔다(심링크 ✗) — 그 스크립트는 `argv[1]` 과 실경로(import.meta.url)가 같을
-    //   때만 CLI 로 돈다. 원본 shim 은 실경로로 부르지만 native 소유 실행파일은 저장소 상대 경로로 부른다(의존 import 없음 · 바이트 동일).
-    let ts = repo.join(core::REL_DOC_NAMING_TS);
-    mkdirs(ts.parent().unwrap())?;
-    copy2(&root.join(core::REL_DOC_NAMING_TS), &ts)?;
+    let naming = repo.join(core::REL_DOC_NAMING_RS);
+    mkdirs(naming.parent().unwrap())?;
+    copy2(&root.join(core::REL_DOC_NAMING_RS), &naming)?;
     // 의도된 차이: native 소유 실행파일은 심링크를 따라가지 않으므로 bench 보고 API launcher 도 같은 자리에 링크한다.
     {
         let rel = ".claude/skills/adversarial-benchmark/scripts/bench_reporting_api.sh";
@@ -295,6 +293,7 @@ pub(super) fn _fx_repo(td: &Path) -> HR<(PathBuf, J)> {
     for t in [
         ".claude/rust/policy-gate/target",
         ".claude/rust/policy-publisher/target",
+        ".claude/skills/wiki-desk/rust/target",
         ".claude/skills/adversarial-benchmark/rust/target",
         ".claude/skills/upstream-version-watch/rust/runtime/target",
     ] {

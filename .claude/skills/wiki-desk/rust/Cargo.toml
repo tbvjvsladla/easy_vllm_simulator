@@ -40,6 +40,10 @@ path = "checks/search_cli_checks.rs"
 name = "transport_checks"
 path = "checks/transport_checks.rs"
 
+[[test]]
+name = "publication_checks"
+path = "checks/publication_checks.rs"
+
 [dependencies]
 agent-runtime-support = { path = "../../../rust/runtime-support" }
 base64 = "=0.23.1"

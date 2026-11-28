@@ -1056,7 +1056,7 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
     let wd = ".claude/skills/wiki-desk";
     checks.push(run("wiki_node_test", &args(&["node", "--test"]), &[0], &repo.join(wd), &[]));
     checks.push(run("wiki_frontmatter_check", &args(&["node", "--test", "checks/frontmatter.check.ts"]), &[0], &repo.join(wd), &[]));
-    checks.push(rr("wiki_doc_naming_selftest", &["node", &format!("{wd}/src/doc_naming.ts"), "--self-test"], &[0]));
+    checks.push(rr("wiki_doc_naming_selftest", &["bash", &format!("{wd}/rust/launch.sh"), "wiki-doc-naming", "--self-test"], &[0]));
     checks.push(rr("doc_naming_shim_selftest", &["bash", DOC_NAMING_LAUNCHER, "--self-test"], &[0]));
 
     let policy_runner = repo.join(POLICY_REGISTRY_LAUNCHER);

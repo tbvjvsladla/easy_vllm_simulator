@@ -324,13 +324,9 @@ struct Grammar {
     dated_types: Vec<String>,
     /// `_DATED_DOC_RE` as the Python shim compiles it (Python semantics).
     dated_re: Re,
-    /// The same pattern with the TS (JavaScript `u`) semantics `is_dated_doc_basename` uses.
-    dated_js: Re,
     report_re: Re,
     bench_re: Re,
     bench_kinds: Vec<String>,
-    /// TS `TOPIC_RE` (JavaScript semantics).
-    topic_js: Re,
 }
 
 static GRAMMAR_CACHE: OnceLock<Mutex<HashMap<String, Arc<Grammar>>>> = OnceLock::new();
@@ -340,7 +336,7 @@ fn own_checkout() -> PathBuf {
     s.ancestors().nth(3).map(Path::to_path_buf).unwrap_or(s)
 }
 
-const DRIFT_REMEDY: &str = "명명 SSOT 가 바뀌었다 — hintlib/lineage.py 의 문법 적재(_grammar)를 새 공개 심볼에 맞춘다.";
+const DRIFT_REMEDY: &str = "명명 SSOT가 바뀌었다 — 현재 체크아웃에서 hint를 다시 빌드하고 공개 문법을 확인한다.";
 
 fn owner_missing<T>(rel: &str) -> HR<T> {
     fail(
@@ -350,61 +346,22 @@ fn owner_missing<T>(rel: &str) -> HR<T> {
     )
 }
 
-/// Read a JS string literal starting at the opening quote; returns the decoded value.
-fn js_string_at(s: &str) -> Option<String> {
-    let mut chars = s.chars();
-    if chars.next()? != '"' {
-        return None;
-    }
-    let mut out = String::new();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return Some(out),
-            '\\' => match chars.next()? {
-                'n' => out.push('\n'),
-                't' => out.push('\t'),
-                'r' => out.push('\r'),
-                other => out.push(other),
-            },
-            c => out.push(c),
-        }
-    }
-    None
-}
-
-/// `PATTERNS.<key>` literal of the TS source.
-fn ts_pattern(src: &str, key: &str) -> Option<String> {
-    let start = src.find("export const PATTERNS")?;
-    let body = &src[start..];
-    let end = body.find("} as const").unwrap_or(body.len());
-    let body = &body[..end];
-    for line in body.lines() {
-        let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix(&format!("{key}:")) {
-            return js_string_at(rest.trim_start());
-        }
-    }
-    None
-}
-
-/// `DATED_DOC_TYPES` array literal of the TS source.
-fn ts_dated_types(src: &str) -> Option<Vec<String>> {
-    let start = src.find("export const DATED_DOC_TYPES = [")?;
-    let rest = &src[start + "export const DATED_DOC_TYPES = [".len()..];
-    let end = rest.find(']')?;
-    let mut out = Vec::new();
-    let inner = &rest[..end];
-    let mut i = 0;
-    while let Some(q) = inner[i..].find('"') {
-        let s = js_string_at(&inner[i + q..])?;
-        i += q + s.len() + 2;
-        out.push(s);
-    }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+fn prose_grammar_matches(source: &str) -> bool {
+    use wiki_desk::doc_naming::{DATED_DOC_PATTERN, DATED_DOC_TYPES, REPORT_PATTERN, TOPIC_PATTERN, UTC_PATTERN};
+    let constant = |name| {
+        source.lines().find_map(|line| {
+            let (declaration, value) = line.strip_prefix("pub const ")?.split_once(" = ")?;
+            (declaration.split_once(':')?.0 == name).then(|| value.trim_end_matches(';'))
+        })
+    };
+    let source_types = constant("DATED_DOC_TYPES")
+        .and_then(|value| agent_runtime_support::serde_json::from_str::<Vec<String>>(value).ok());
+    source_types.is_some_and(|types| types == DATED_DOC_TYPES)
+        && [("TOPIC_PATTERN", TOPIC_PATTERN), ("DATED_DOC_PATTERN", DATED_DOC_PATTERN),
+            ("REPORT_PATTERN", REPORT_PATTERN), ("UTC_PATTERN", UTC_PATTERN)]
+            .iter().all(|(name, pattern)| {
+                constant(name).and_then(|value| value.strip_prefix("r\"")?.strip_suffix('"')) == Some(*pattern)
+            })
 }
 
 /// `_BENCH_NAME_RE = _re.compile(r"..." r"...")` raw-string pieces of the Python source.
@@ -497,48 +454,6 @@ fn py_bench_kinds(src: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// JavaScript (`u` flag) semantics in this engine's syntax: `\d` is ASCII, `.` excludes the JS line terminators,
-/// `$` is the end of input (the engine's own `$` without `m`), named groups `(?<x>` become `(?P<x>`.
-fn js_to_engine(p: &str) -> String {
-    let mut out = String::new();
-    let mut chars = p.chars().peekable();
-    let mut in_class = false;
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => match chars.next() {
-                Some('d') => out.push_str(if in_class { "0-9" } else { "[0-9]" }),
-                Some(n) => {
-                    out.push('\\');
-                    out.push(n);
-                }
-                None => out.push('\\'),
-            },
-            '[' if !in_class => {
-                in_class = true;
-                out.push('[');
-            }
-            ']' if in_class => {
-                in_class = false;
-                out.push(']');
-            }
-            '.' if !in_class => out.push_str("[^\\n\\r\\x{2028}\\x{2029}]"),
-            '(' if !in_class && chars.peek() == Some(&'?') => {
-                out.push('(');
-                out.push(chars.next().unwrap());
-                if chars.peek() == Some(&'<') {
-                    let mut look = chars.clone();
-                    look.next();
-                    if !matches!(look.peek(), Some('=') | Some('!')) {
-                        out.push('P');
-                    }
-                }
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 fn group_names(re: &Re) -> BTreeSet<String> {
     re.capture_names().flatten().map(str::to_string).collect()
 }
@@ -558,41 +473,25 @@ fn grammar(repo: Option<&Path>) -> HR<Arc<Grammar>> {
     if !bench_rs.is_file() {
         return owner_missing(REL_BENCH_NAMING_RS);
     }
-    let ts_path = root.join(core::REL_DOC_NAMING_TS);
-    if !ts_path.is_file() {
-        return owner_missing(core::REL_DOC_NAMING_TS);
+    let prose_path = root.join(core::REL_DOC_NAMING_RS);
+    if !prose_path.is_file() {
+        return owner_missing(core::REL_DOC_NAMING_RS);
     }
     let bench_src = {
         let rs = core::read_text(&bench_rs)
             .or_else(|e| fail("HINT_OWNER_MODULE_IMPORT_FAILED", format!("{REL_BENCH_NAMING_RS} import 실패: {e}"), None))?;
         rs_bench_as_py(&rs).unwrap_or_default()
     };
-    let ts_src = core::read_text(&ts_path)
-        .or_else(|e| fail("HINT_OWNER_MODULE_IMPORT_FAILED", format!("{} import 실패: {e}", core::REL_DOC_NAMING_TS), None))?;
-    let dated_types = ts_dated_types(&ts_src);
-    let topic = ts_pattern(&ts_src, "topic");
-    let dated = ts_pattern(&ts_src, "dated_doc");
-    let report = ts_pattern(&ts_src, "report");
-    let mut absent: Vec<&str> = Vec::new();
-    if dated_types.is_none() {
-        absent.push("DATED_DOC_TYPES");
-    }
-    if dated.is_none() {
-        absent.extend(["_DATED_DOC_RE", "is_dated_doc_basename"]);
-    }
-    if report.is_none() {
-        absent.push("_REPORT_RE");
-    }
-    if topic.is_none() {
-        absent.extend(["simlog_dirname", "validate_topic"]);
-    }
-    if !absent.is_empty() {
+    let prose_source = core::read_text(&prose_path)
+        .or_else(|e| fail("HINT_OWNER_MODULE_IMPORT_FAILED", format!("{} import 실패: {e}", core::REL_DOC_NAMING_RS), None))?;
+    if !prose_grammar_matches(&prose_source) {
         return fail(
             "HINT_LINEAGE_GRAMMAR_DRIFT",
-            format!("{} 에 계보가 쓰는 명명 심볼이 없다: {}", core::REL_DOC_NAMING_TS, J::from(absent).repr()),
+            format!("{} 의 명명 상수가 실행 코드와 다르다", core::REL_DOC_NAMING_RS),
             Some(DRIFT_REMEDY),
         );
     }
+
     let bench_pat = py_bench_name_re(&bench_src);
     let bench_kinds = py_bench_kinds(&bench_src);
     let mut absent: Vec<&str> = Vec::new();
@@ -609,17 +508,15 @@ fn grammar(repo: Option<&Path>) -> HR<Arc<Grammar>> {
             Some(DRIFT_REMEDY),
         );
     }
-    let (dated, report, topic, bench_pat) = (dated.unwrap(), report.unwrap(), topic.unwrap(), bench_pat.unwrap());
+    use wiki_desk::doc_naming::{DATED_DOC_PATTERN, DATED_DOC_TYPES, REPORT_PATTERN};
     let compile = regex::legacy_pattern;
     let drift_compile = |what: &str, e: String| -> HintError {
         HintError::new("HINT_LINEAGE_GRAMMAR_DRIFT", format!("명명 SSOT 정규식을 컴파일할 수 없다({what}): {e}"), Some(DRIFT_REMEDY))
     };
     // The Python shim: `re.compile(js.replace("(?<", "(?P<"))`.
-    let dated_re = compile(&dated.replace("(?<", "(?P<")).map_err(|e| drift_compile("dated_doc", e))?;
-    let dated_js = compile(&js_to_engine(&dated)).map_err(|e| drift_compile("dated_doc", e))?;
-    let report_re = compile(&report.replace("(?<", "(?P<")).map_err(|e| drift_compile("report", e))?;
-    let topic_js = compile(&js_to_engine(&topic)).map_err(|e| drift_compile("topic", e))?;
-    let bench_re = compile(&bench_pat).map_err(|e| drift_compile("_BENCH_NAME_RE", e))?;
+    let dated_re = compile(&DATED_DOC_PATTERN.replace("(?<", "(?P<")).map_err(|e| drift_compile("dated_doc", e))?;
+    let report_re = compile(REPORT_PATTERN).map_err(|e| drift_compile("report", e))?;
+    let bench_re = compile(&bench_pat.unwrap()).map_err(|e| drift_compile("_BENCH_NAME_RE", e))?;
     let dg = group_names(&dated_re);
     let bg = group_names(&bench_re);
     if !(dg.contains("hour") && dg.contains("topic")) || !["tok", "mm", "ss", "combo"].iter().all(|n| bg.contains(*n)) {
@@ -630,82 +527,14 @@ fn grammar(repo: Option<&Path>) -> HR<Arc<Grammar>> {
         );
     }
     let g = Arc::new(Grammar {
-        dated_types: dated_types.unwrap(),
+        dated_types: DATED_DOC_TYPES.map(str::to_owned).into(),
         dated_re,
-        dated_js,
         report_re,
         bench_re,
         bench_kinds: bench_kinds.unwrap(),
-        topic_js,
     });
     cache.lock().unwrap().insert(key, g.clone());
     Ok(g)
-}
-
-impl Grammar {
-    /// OWNER-MIRROR: .claude/skills/wiki-desk/src/doc_naming.ts::isDatedDocBasename
-    fn is_dated(&self, doc_type: &str, basename: &str) -> bool {
-        if !self.dated_types.iter().any(|t| t == doc_type) || basename.is_empty() || basename.contains('/') {
-            return false;
-        }
-        match self.dated_js.match_at_start(basename) {
-            Some(c) => regex::named(&c, "type") == Some(doc_type),
-            None => false,
-        }
-    }
-    /// OWNER-MIRROR: .claude/skills/wiki-desk/src/doc_naming.ts::validateTopic
-    fn validate_topic(&self, topic: &str) -> Result<(), String> {
-        if topic.is_empty() || !self.topic_js.is_search(topic) || topic == "." || topic == ".." {
-            return Err(format!(
-                "doc_naming: topic must be a non-empty run of [A-Za-z0-9_. 한글] with no path separators/whitespace, got {}",
-                crate::value::dumps_unicode(&J::from(topic))
-            ));
-        }
-        Ok(())
-    }
-    /// OWNER-MIRROR: .claude/skills/wiki-desk/src/doc_naming.ts::simlogDirname (with kstTokens · suffixed)
-    fn simlog_dirname(&self, utc: &str, topic: &str, existing: &[String]) -> Result<String, String> {
-        self.validate_topic(topic)?;
-        let (hour, mm, ss) = js_kst_tokens(utc);
-        let base = format!("{hour}_{topic}");
-        let with_suffix = format!("{hour}_{mm}_{ss}_{topic}");
-        let prefix = format!("{hour}_");
-        if !existing.iter().any(|n| n.starts_with(&prefix)) {
-            return Ok(base);
-        }
-        if existing.iter().any(|n| *n == with_suffix) {
-            return Err("NamingCollisionExhausted".to_string());
-        }
-        Ok(with_suffix)
-    }
-}
-
-/// OWNER-MIRROR: .claude/skills/wiki-desk/src/doc_naming.ts::kstTokens
-fn js_kst_tokens(utc: &str) -> (String, String, String) {
-    let na = ("NA".to_string(), "00".to_string(), "00".to_string());
-    let b = utc.as_bytes();
-    let ok_shape = b.len() == 20
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b[10] == b'T'
-        && b[13] == b':'
-        && b[16] == b':'
-        && b[19] == b'Z'
-        && [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18].iter().all(|&i| b[i].is_ascii_digit());
-    if !ok_shape {
-        return na;
-    }
-    match core::parse_civil(&utc[..19]) {
-        Some(c) if c.year >= 100 && c.second <= 59 => {
-            let k = core::Civil::from_epoch(c.epoch() + 9 * 3600);
-            (
-                format!("{:02}{:02}{:02}{:02}", k.year.rem_euclid(100), k.month, k.day, k.hour),
-                format!("{:02}", k.minute),
-                format!("{:02}", k.second),
-            )
-        }
-        _ => na,
-    }
 }
 
 // ── 작은 도우미 ──────────────────────────────────────────────────────────────────────────────
@@ -810,16 +639,12 @@ fn kst_parts_to_utc(tt: &str, mm: &str, ss: &str) -> Option<String> {
     Some(core::Civil::from_epoch(c.epoch() - 9 * 3600).iso() + "Z")
 }
 
-fn simlog_conformant(g: &Grammar, name: &str, tt: &str, mm: Option<&str>, ss: Option<&str>, topic: &str) -> bool {
-    if g.validate_topic(topic).is_err() {
-        return false;
-    }
+fn simlog_conformant(name: &str, tt: &str, mm: Option<&str>, ss: Option<&str>, topic: &str) -> bool {
     let Some(utc) = kst_parts_to_utc(tt, mm.unwrap_or("00"), ss.unwrap_or("00")) else { return false };
-    let existing: Vec<String> = if mm.is_none() { vec![] } else { vec![format!("{tt}_{topic}")] };
-    match g.simlog_dirname(&utc, topic, &existing) {
-        Ok(n) => n == name,
-        Err(_) => false,
-    }
+    let occupied = format!("{tt}_{topic}");
+    let existing = [occupied.as_str()];
+    wiki_desk::doc_naming::simlog_dirname(&utc.into(), &topic.into(), if mm.is_none() { &[] } else { &existing })
+        .is_ok_and(|actual| actual == name)
 }
 
 /// `_ev(ev, name)`.
@@ -868,7 +693,7 @@ fn parse_with(g: &Grammar, path: &str) -> Info {
     let mut out = Info { stem: stem.clone(), ext: ext_of(&name), ..Default::default() };
     if g.dated_types.iter().any(|t| *t == parent) {
         let m = g.dated_re.match_at_start(&name);
-        if let (Some(m), true) = (&m, g.is_dated(&parent, &name)) {
+        if let (Some(m), true) = (&m, wiki_desk::doc_naming::is_dated_doc_basename(&parent, &name)) {
             let hour = m.name("hour").unwrap();
             let topic = m.name("topic").unwrap();
             let mid = &name[hour.end()..topic.start()];
@@ -955,7 +780,7 @@ fn parse_with(g: &Grammar, path: &str) -> Info {
             out.token = Some(tt.clone());
             out.yymmddhh = Some(tt.clone());
             out.mmss = mm.as_ref().map(|a| format!("{a}_{}", ss.clone().unwrap_or_default()));
-            out.legacy = !simlog_conformant(g, &name, &tt, mm.as_deref(), ss.as_deref(), &topic);
+            out.legacy = !simlog_conformant(&name, &tt, mm.as_deref(), ss.as_deref(), &topic);
             out.topic = Some(topic);
             return out;
         }
@@ -2859,7 +2684,7 @@ pub fn derive_j(
         "excluded_roots" => J::from(EXCLUDED_ROOTS.to_vec()),
         "resolution_order" => J::from(RESOLUTIONS.to_vec()),
         "undated" => "pass-ceiling",
-        "grammar" => jd!{"prose" => core::REL_DOC_NAMING_TS, "bench" => REL_BENCH_NAMING_RS,
+        "grammar" => jd!{"prose" => core::REL_DOC_NAMING_RS, "bench" => REL_BENCH_NAMING_RS,
                          "sweep_map" => "docs.md §명명 SSOT(국소 상수 SWEEP_MAP_PREFIX)"},
         "seed_records" => jd!{"this" => sp["this"].clone(), "prior" => sp["prior"].clone(),
                               "prior_after_ceiling" => sp["prior_after_ceiling"].clone(),

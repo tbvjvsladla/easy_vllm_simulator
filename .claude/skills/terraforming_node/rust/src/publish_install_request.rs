@@ -1,6 +1,6 @@
 //! `publish_install_request.py` — publishes the node blackbox install procedure as a `docs/request/` instruction document
 //! (plan_26081716). Same flags, exit codes, texts and document as the original. File naming stays with the naming SSOT
-//! (`wiki-desk/src/doc_naming.ts`, called through `node` exactly as the original calls it); the topology fallback is the
+//! (the delivered `wiki-doc-naming` JSON CLI); the topology fallback is the
 //! single owner `role_contract::manifest_gate::resolve_topology` (the Rust owner `manifest_contract.resolve_topology`
 //! delegates to), with the same branch probe (`git -C <repo> rev-parse --abbrev-ref HEAD`).
 //!
@@ -50,24 +50,22 @@ fn find_repo(start: &str) -> Option<String> {
     None
 }
 
-/// `_TsDocNaming._call(fn, *args)`: `node doc_naming.ts <fn> '<json args>'` → the JSON answer.
 enum Naming {
     Value(Value),
     Collision(String),
 }
 
-fn naming_call(ts: &str, func: &str, args: Value) -> R<Naming> {
+fn naming_call(owner: &str, func: &str, args: Value) -> R<Naming> {
     let payload = json::python_default(&args);
     let argv = vec![
-        "node".to_string(),
-        ts.to_string(),
+        owner.to_string(),
         func.to_string(),
         payload,
     ];
     let cp = crate::proc::run(&argv, None, None)?;
     let Ok(out) = agent_runtime_support::serde_json::from_str::<Value>(&cp.stdout) else {
         return Err(Fail::Exit(format!(
-            "[bb-request] FAIL: doc_naming.ts 실패(rc={}): {}",
+            "[bb-request] FAIL: wiki-doc-naming 실패(rc={}): {}",
             cp.returncode,
             py::strip(&cp.stderr)
         )));
@@ -465,19 +463,13 @@ fn run(a: &argp::Parsed) -> R<i32> {
             Fail::Exit("[bb-request] FAIL(1): 리포 루트를 찾지 못했다(.claude + docs 마커).".into())
         })?,
     };
-    let ts = bb::join(
-        &bb::join(
-            &bb::join(&bb::join(&repo, ".claude"), "skills"),
-            "wiki-desk",
-        ),
-        "src/doc_naming.ts",
-    );
-    if !bb::is_file(&ts) {
+    let owner = bb::join(&repo, ".claude/skills/wiki-desk/rust/target/release/wiki-doc-naming");
+    if !bb::is_file(&owner) {
         return Err(Fail::Exit(format!(
-            "[bb-request] FAIL: doc_naming 을 불러오지 못했다. 기대 경로: {ts}"
+            "[bb-request] FAIL: doc_naming 을 불러오지 못했다. 기대 경로: {owner}"
         )));
     }
-    let tokens = match naming_call(&ts, "kst_tokens", json!([gen]))? {
+    let tokens = match naming_call(&owner, "kst_tokens", json!([gen]))? {
         Naming::Value(v) => v,
         Naming::Collision(m) => {
             return Err(Fail::Raise(Raised::new("NamingCollisionExhausted", &m)))
@@ -526,7 +518,7 @@ fn run(a: &argp::Parsed) -> R<i32> {
     existing.sort();
     let topic = format!("노드블랙박스_{level}_설치_수행절차");
     let basename = match naming_call(
-        &ts,
+        &owner,
         "dated_doc_basename",
         json!(["request", gen, topic, existing, "md"]),
     )? {

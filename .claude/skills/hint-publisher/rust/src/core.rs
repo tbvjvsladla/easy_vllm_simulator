@@ -42,9 +42,9 @@ pub const REL_RENDER_DOCKERFILE_SRC: &str = ".claude/skills/upstream-version-wat
 pub const REL_RENDER_DOCKERFILE_PRE_PORT: &str = ".claude/skills/upstream-version-watch/scripts/render_dockerfile.py";
 /// The bench-section reader (Rust launcher). Python: `scripts/render_bench_section.py`.
 pub const REL_RENDER_BENCH_SECTION: &str = ".claude/skills/hint-publisher/scripts/render_bench_section.sh";
-/// The prose naming launcher (its grammar authority is the wiki-desk TS source `REL_DOC_NAMING_TS`).
+/// The prose naming launcher and the source of its grammar in wiki-desk.
 pub const REL_DOC_NAMING_WIKI: &str = ".claude/policies/runtime/doc_naming.sh";
-pub const REL_DOC_NAMING_TS: &str = ".claude/skills/wiki-desk/src/doc_naming.ts";
+pub const REL_DOC_NAMING_RS: &str = ".claude/skills/wiki-desk/rust/src/doc_naming.rs";
 /// The bench naming grammar authority: the adversarial-benchmark Rust `bench_naming` module (plan_26111615 · no `.py` read).
 pub const REL_DOC_NAMING_BENCH: &str = ".claude/skills/adversarial-benchmark/rust/src/bench_naming.rs";
 

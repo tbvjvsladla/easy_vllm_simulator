@@ -1,5 +1,5 @@
 //! The naming SSOT shim (`doc_naming.sh`; implementation in neither place here). Prose names:
-//! `node .claude/skills/wiki-desk/src/doc_naming.ts <fn> '<JSON args>'` and `--patterns`. Bench names: the
+//! The native wiki-doc-naming owner via its JSON CLI. Bench names: the
 //! adversarial-benchmark Rust owner through its `bench_reporting_api.sh evaluate-jsonl` transport. Owner absent =
 //! fail loud; there is no local fallback implementation.
 
@@ -10,7 +10,7 @@ use agent_runtime_support::serde_json::{Map, Value};
 
 use crate::pytext::{MapExt, ValueExt};
 
-pub const NODE_MAJOR_MIN: u32 = 24;
+const PROSE_OWNER_REL: &str = ".claude/skills/wiki-desk/rust/target/release/wiki-doc-naming";
 
 /// The Python exception a naming call raised.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub enum NamingError {
     CollisionExhausted(String),
     /// `NamingSourceUnreadable` (a `ValueError`).
     SourceUnreadable(String),
-    /// Any other `ValueError` (TS `ok:false` that is not a collision).
+    /// Any other `ValueError` reported by the prose owner.
     Value(String),
     /// Transport/owner failure (`RuntimeError` / `ImportError` / other class), class name + message.
     Other(String, String),
@@ -56,31 +56,16 @@ impl std::fmt::Display for NamingError {
 #[derive(Clone)]
 pub struct DocNaming {
     pub repo: PathBuf,
-    pub ts: PathBuf,
-    pub node: PathBuf,
+    prose_owner: PathBuf,
     pub bench_launcher: PathBuf,
     /// `DATED_DOC_TYPES`.
     pub dated_doc_types: Vec<String>,
-    /// Python spellings of the TS patterns (`(?<x>` -> `(?P<x>`): topic, dated_doc, report.
+    /// Python spellings of the owner patterns (`(?<x>` -> `(?P<x>`): topic, dated_doc, report.
     pub topic_pattern: String,
     pub dated_doc_pattern: String,
     pub report_pattern: String,
     /// `BENCH_KIND_DEFAULT_EXT`.
     pub bench_kind_default_ext: Value,
-}
-
-fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        let cand = if dir.as_os_str().is_empty() { PathBuf::from(name) } else { dir.join(name) };
-        if let Ok(md) = std::fs::metadata(&cand) {
-            use std::os::unix::fs::PermissionsExt;
-            if md.is_file() && md.permissions().mode() & 0o111 != 0 {
-                return Some(cand);
-            }
-        }
-    }
-    None
 }
 
 fn get<'a>(v: &'a Value, k: &str) -> Option<&'a Value> {
@@ -112,11 +97,9 @@ impl DocNaming {
                 ),
             ));
         }
-        let ts = repo.join(".claude/skills/wiki-desk/src/doc_naming.ts");
         let mut me = DocNaming {
             repo: repo.to_path_buf(),
-            ts: ts.clone(),
-            node: PathBuf::new(),
+            prose_owner: repo.join(PROSE_OWNER_REL),
             bench_launcher,
             dated_doc_types: vec![],
             topic_pattern: String::new(),
@@ -131,17 +114,13 @@ impl DocNaming {
             return Err(NamingError::Other("RuntimeError".into(), "reporting native constants are not an object".into()));
         }
         me.bench_kind_default_ext = get(&constants, "BENCH_KIND_DEFAULT_EXT").cloned().unwrap_or(Value::Null);
-        let node = which("node").filter(|_| ts.is_file()).ok_or_else(|| {
-            NamingError::Other(
+        if !me.prose_owner.is_file() {
+            return Err(NamingError::Other(
                 "ImportError".into(),
-                format!(
-                    "doc_naming: prose naming SSOT needs node >= {NODE_MAJOR_MIN} and {} (wiki-desk TS) -- no Python fallback by design (plan_26101912 D6)",
-                    ts.display()
-                ),
-            )
-        })?;
-        me.node = node;
-        let p = me.ts_run(&["--patterns".to_string()])?;
+                format!("doc_naming: prose naming SSOT missing at {}", me.prose_owner.display()),
+            ));
+        }
+        let p = me.prose_run(&["--patterns".to_string()])?;
         let py = |k: &str| text(get(&p, k)).map(|s| s.replace("(?<", "(?P<"));
         me.topic_pattern = py("topic").ok_or_else(|| NamingError::Other("KeyError".into(), "'topic'".into()))?;
         me.dated_doc_pattern = py("dated_doc").ok_or_else(|| NamingError::Other("KeyError".into(), "'dated_doc'".into()))?;
@@ -153,9 +132,8 @@ impl DocNaming {
         Ok(me)
     }
 
-    fn ts_run(&self, args: &[String]) -> Result<Value, NamingError> {
-        let out = Command::new(&self.node)
-            .arg(&self.ts)
+    fn prose_run(&self, args: &[String]) -> Result<Value, NamingError> {
+        let out = Command::new(&self.prose_owner)
             .args(args)
             .stdin(Stdio::null())
             .output()
@@ -166,16 +144,15 @@ impl DocNaming {
             let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
             return Err(NamingError::Other(
                 "RuntimeError".into(),
-                format!("doc_naming.ts failed (exit {code}): {}", crate::pytext::strip(&stderr)),
+                format!("wiki-doc-naming failed (exit {code}): {}", crate::pytext::strip(&stderr)),
             ));
         }
         agent_runtime_support::serde_json::from_str::<Value>(&stdout).map_err(|e| NamingError::Other("JSONDecodeError".into(), e.to_string()))
     }
 
-    /// `_call(fn, *args)` of the TS owner.
-    pub fn ts_call(&self, function: &str, args: Vec<Value>) -> Result<Value, NamingError> {
+    fn prose_call(&self, function: &str, args: Vec<Value>) -> Result<Value, NamingError> {
         let payload = agent_runtime_support::json::python_default(&Value::Array(args));
-        let out = self.ts_run(&[function.to_string(), payload])?;
+        let out = self.prose_run(&[function.to_string(), payload])?;
         if matches!(get(&out, "ok"), Some(v) if v.is_truthy()) {
             return Ok(get(&out, "value").cloned().unwrap_or(Value::Null));
         }
@@ -256,11 +233,11 @@ impl DocNaming {
     // prose naming (TS owner)
 
     pub fn validate_topic(&self, topic: &str) -> Result<(), NamingError> {
-        self.ts_call("validate_topic", vec![s(topic)]).map(|_| ())
+        self.prose_call("validate_topic", vec![s(topic)]).map(|_| ())
     }
 
     pub fn is_dated_doc_basename(&self, doc_type: &str, basename: &str) -> Result<bool, NamingError> {
-        self.ts_call("is_dated_doc_basename", vec![s(doc_type), s(basename)]).map(|v| v.is_truthy())
+        self.prose_call("is_dated_doc_basename", vec![s(doc_type), s(basename)]).map(|v| v.is_truthy())
     }
 
     /// `dated_doc_basename(doc_type, generated_utc, topic, existing_basenames, ext)`.
@@ -274,7 +251,7 @@ impl DocNaming {
     ) -> Result<String, NamingError> {
         let mut ex = existing.to_vec();
         ex.sort();
-        let v = self.ts_call(
+        let v = self.prose_call(
             "dated_doc_basename",
             vec![s(doc_type), generated_utc.clone(), s(topic), Value::Array(ex.iter().map(|x| s(x)).collect()), s(ext)],
         )?;
@@ -284,12 +261,12 @@ impl DocNaming {
     pub fn simlog_dirname(&self, generated_utc: &Value, topic: &str, existing: &[String]) -> Result<String, NamingError> {
         let mut ex = existing.to_vec();
         ex.sort();
-        let v = self.ts_call("simlog_dirname", vec![generated_utc.clone(), s(topic), Value::Array(ex.iter().map(|x| s(x)).collect())])?;
+        let v = self.prose_call("simlog_dirname", vec![generated_utc.clone(), s(topic), Value::Array(ex.iter().map(|x| s(x)).collect())])?;
         Ok(crate::pytext::display(&v))
     }
 
     pub fn report_basename(&self, name: &str, ext: &str) -> Result<String, NamingError> {
-        let v = self.ts_call("report_basename", vec![s(name), s(ext)])?;
+        let v = self.prose_call("report_basename", vec![s(name), s(ext)])?;
         Ok(crate::pytext::display(&v))
     }
 
@@ -374,13 +351,13 @@ pub fn self_test(dn: &DocNaming) -> Result<(), String> {
         Some("garbage"),
     ] {
         let v = opt_utc(utc);
-        let ts = dn.ts_call("kst_tokens", vec![v.clone()]).map_err(e)?;
-        let ts: Vec<String> = match ts {
+        let prose = dn.prose_call("kst_tokens", vec![v.clone()]).map_err(e)?;
+        let prose: Vec<String> = match prose {
             Value::Array(items) => items.iter().map(crate::pytext::display).collect(),
             _ => vec![],
         };
         let b = dn.kst_tokens(&v).map_err(e)?;
-        req(ts == vec![b.0, b.1, b.2], &format!("KST 교차검증 불일치: {}", utc.map(crate::pytext::repr).unwrap_or_else(|| "None".into())))?;
+        req(prose == vec![b.0, b.1, b.2], &format!("KST 교차검증 불일치: {}", utc.map(crate::pytext::repr).unwrap_or_else(|| "None".into())))?;
     }
     req(
         dn.dated_doc_basename("plan", &s("2026-07-25T06:58:00Z"), "하네스_루프_구조개선", &[], "md").map_err(e)?

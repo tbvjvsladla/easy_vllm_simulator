@@ -16,7 +16,7 @@
 ### 3.0.0에서 바뀐 것 (2.0.0 설치본은 재구축 필요)
 
 - **카드 키 변경(breaking)**: 원문 frontmatter 보존 키가 2.0.0의 프로젝트 전용 namespace 키(번호 접두 키와 그 `_unknown` 짝)에서 프로젝트 중립 이름 `source_meta`/`source_meta_unknown`으로 바뀌었습니다. 호환 분기는 두지 않았으므로 2.0.0으로 만든 카드는 3.0.0에서 `card.invalid`로 보고됩니다.
-- **배포 위생**: 특정 프로젝트 식별자를 코드·문서·시험에서 제거했고, `scripts/sanitize-check.ts`(사이트명·개인 경로·사설 IP·프로젝트 식별자 0건)와 `PACKAGE_MANIFEST.json`(파일별 sha256)을 추가했습니다. 예제 계약은 합성 예시입니다.
+- **배포 위생**: 배포 패키지는 `sanitize-check`로 사이트명·개인 경로·사설 IP·프로젝트 식별자를 검사하고, `PACKAGE_MANIFEST.json`에 파일 목록과 설치 검증 정보를 기록합니다. 예제 계약은 합성 예시입니다.
 - **2.0.0 설치본 이행**: 스킬 폴더를 3.0.0으로 교체한 뒤 `remove --apply` → `sync --apply`로 카드를 다시 만듭니다. `remove`는 사람이 고친 카드·`contract.json`을 보존하므로, 남은 카드에 이전 키가 있으면 수정분을 옮긴 뒤 직접 지우고 다시 sync합니다.
 
 ## 해결하려는 문제 — "아마 그렇게 결정했을 것"과 "이 문서 41~58줄에 그렇게 적혀 있다"는 다릅니다
@@ -85,7 +85,7 @@ wiki-desk는 그 확인을 돕는 **사서**입니다. 원문을 복사하거나
   mkdir -p "$DEST"
   git -C "$SOURCE" archive "$VERSION" | tar -x -C "$DEST"
   cd "$DEST"
-  node scripts/package-manifest.ts --check   # 파일 집합·sha256 대조
+  node scripts/package-manifest.ts --check   # v3.0.0 태그에 포함된 검증기
   node --test 'checks/*.check.ts'
 )
 ```
@@ -177,11 +177,19 @@ receipt에 기록되고 **바뀌지 않은** 생성물과 색인 캐시만 지�
 - 1.0.x 이관과 OKF 형식 교정(`format`)은 범위 밖입니다. 필요하면 `wiki-desk_PY`를 쓰세요.
 - 알려진 미수정 사항: sync가 소유를 판정한 뒤 쓰기까지 약 0.1초 사이에 사람이 같은 카드를 저장하면 덮어쓸 수 있음, 계약 JSON의 중복 키를 거부하지 않음, 상시 타입 검사 단계 없음(TypeScript strict 점검은 개발 중 1회 통과).
 
+프로젝트 루트에서 [Rust 패키지 빌드](../terraforming_node/scripts/build_rust_packages.sh)를 실행합니다.
+배포 트리를 준비한 뒤 아래 순서로 검사하고 명세를 생성합니다. 명세의 단위는 아카이브 안의 wiki-desk 패키지입니다.
+
 ```bash
-cd .claude/skills/wiki-desk && node --test 'checks/*.check.ts'   # 승격 하네스(LLM·네트워크 없음)
-node scripts/sanitize-check.ts                  # 배포 위생 0건
-node scripts/package-manifest.ts --check        # manifest 대조
+launch=.claude/skills/wiki-desk/rust/launch.sh
+package=/path/to/release/wiki-desk
+bash "$launch" sanitize-check "$package"
+bash "$launch" package-manifest "$package"
+bash "$launch" package-manifest --check "$package"
 ```
+
+배포 트리에 포함한 `PACKAGE_MANIFEST.json`은 기존 `1.0.0` 형식입니다. 생성과 설치 확인에 같은 명세를 사용합니다.
+TypeScript 호환성 검사는 스킬 디렉터리에서 `node --test 'checks/*.check.ts'`로 실행합니다.
 
 `checks/frontmatter.check.ts`는 모호한 키와 값이 모두 이중 따옴표로 출력되는지와 TypeScript 파서 왕복을 검사합니다.
 YAML 1.1 오라클(`rust/`)은 [Rust 패키지 빌드](../terraforming_node/scripts/build_rust_packages.sh)에서 빌드해

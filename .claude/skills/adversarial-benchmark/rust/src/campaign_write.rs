@@ -5898,25 +5898,24 @@ fn release_resources(ctx: &Ctx, topology: Option<&str>, releases: &[String], app
 }
 
 fn devlog_name(ctx: &Ctx, utc: &str, topic: &str) -> R<(PathBuf, String)> {
-    let ts = ctx.root.join(".claude/skills/wiki-desk/src/doc_naming.ts");
+    let owner = ctx.root.join(".claude/skills/wiki-desk/rust/target/release/wiki-doc-naming");
     let ddir = ctx.root.join("docs").join("devlog");
     let mut existing: Vec<String> = std::fs::read_dir(&ddir).map(|r| r.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
     existing.sort();
-    if !ts.is_file() {
-        return transition_refuse(format!("문서 명명 SSOT 를 적재하지 못했다: {}", ctx.rel(&ts)));
+    if !owner.is_file() {
+        return transition_refuse(format!("문서 명명 SSOT 를 적재하지 못했다: {}", ctx.rel(&owner)));
     }
     let arg = PyValue::List(vec![py("devlog"), py(utc), py(topic), str_list(existing)])
         .dumps_unicode()
         .map_err(|e| Stop::Refuse(e.to_string()))?
         .to_utf8()
         .unwrap_or_default();
-    let output = std::process::Command::new("node")
-        .arg(&ts)
+    let output = std::process::Command::new(&owner)
         .arg("dated_doc_basename")
         .arg(arg)
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| Stop::Refuse(format!("node 를 시작할 수 없다: {e}")))?;
+        .map_err(|e| Stop::Refuse(format!("wiki-doc-naming 을 시작할 수 없다: {e}")))?;
     let out = pyjson::loads(&String::from_utf8_lossy(&output.stdout)).ok().and_then(|v| dict_of(&v).cloned()).unwrap_or_default();
     if !truthy(out.get("ok")) {
         let why = match out.get("message").filter(|v| v.is_truthy()) {

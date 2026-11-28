@@ -56,7 +56,7 @@ Rust 실행환경 지원분은 `scripts/rust_bootstrap.sh`·`scripts/rust_toolch
 | `Agent_Card.json` | A2A 능력카드(skills[]·노드정체성) | 렌더(gitignored) |
 | `.claude/settings.local.json` | **스코프드** 권한(블랭킷 ✗) | 렌더(gitignored) |
 | `.claude/skills/vllm-recipe-explorer/` | 런타임블럭(git-tracked만) | 복제 |
-| `.claude/skills/hint-publisher/` · `hints/{HINT_ISSUANCE_CONTRACT.md,vocab.json}` · 엔진 의존(`completion_gate.sh`·`evidence_publisher.sh`·스키마 3·명명 런처 `policies/runtime/doc_naming.sh` → 정본 `wiki-desk/src/doc_naming.ts`) · `check_sub_hint_equip.sh` | single 서브 hint 엔진(정본 `render_sub_env.HINT_ENGINE_DEPENDENCIES` · 색인·카탈로그·역할 마커는 `HINT_NEVER_DELIVER` 로 영구 미배달) | 복제(a2a-agent 만) |
+| `.claude/skills/hint-publisher/` · `hints/{HINT_ISSUANCE_CONTRACT.md,vocab.json}` · 엔진 의존(`completion_gate.sh`·`evidence_publisher.sh`·스키마 3·명명 런처 `policies/runtime/doc_naming.sh` → 정본 `wiki-desk/rust/src/doc_naming.rs`) · `check_sub_hint_equip.sh` | single 서브 hint 엔진(정본 `render_sub_env.HINT_ENGINE_DEPENDENCIES` · 색인·카탈로그·역할 마커는 `HINT_NEVER_DELIVER` 로 영구 미배달) | 복제(a2a-agent 만) |
 | `.claude/rules/comms.md` | 통신 정적계약 | 복제 |
 | `.claude/rules/strategy.topology.md` | 이 체크아웃의 특화헌법 | 복제(반대 브랜치의 특화 바이트는 옮기지 않음) |
 | `.claude/schemas/task-report.schema.json` | 자기검증 스키마 | 복제 |
@@ -149,7 +149,7 @@ single 서브(sub_mode `a2a-agent`)는 **자기가 잰 셀을 스스로 hint 태
    않으면 쓰지 않는다(추적되면 `[sync]` 커밋으로 남고 복사된다).
 3. **토큰·PII 리터럴 = 사람** — 판정에 `token: absent` 또는 `pii_terms: absent` 가 나오면 서브는 **보고만** 하고 그 단계를 멈춘다.
    메인은 회수한 testlog 를 읽고 템플릿 `templates/requests/sub_hint_push_equip.md` 를 복제해
-   `docs/request/request_<YYMMDDHH>[_MM_SS]_서브_hint_push_자격_배치.md` 로 발행한다(이름 = `wiki-desk/src/doc_naming.ts` ·
+   `docs/request/request_<YYMMDDHH>[_MM_SS]_서브_hint_push_자격_배치.md` 로 발행한다(이름 = `wiki-desk/rust/src/doc_naming.rs` ·
    전제·명령·성공판정·실패분기·회수물·소요를 갖춘 수행지시서 · 서브에는 `docs/request/` 가 없다 — 메인 몫). 사람이 둔 뒤 에이전트는
    **존재만** 다시 확인한다 — 값을 읽어 비교하거나 출력하지 않는다.
 4. **판정·보고** — `check_sub_hint_equip.sh`(인자 없음)의 JSON(`checks.{hint_clone,push_authority,central_authority,token,pii_terms,

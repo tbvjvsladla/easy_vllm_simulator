@@ -6,6 +6,7 @@ pub mod frontmatter;
 pub mod gateway;
 pub mod remote;
 pub mod okf;
+pub mod publication;
 pub mod shelf;
 pub mod cli;
 pub mod search;

@@ -1,9 +1,9 @@
 #!/bin/bash
-# Entry points for the delivered native CLI and forced-command gateway.
+# Entry points for the delivered native CLIs.
 set -eu
 case "${1-}" in
-  wiki-desk|wiki-desk-gateway) program="$1"; shift ;;
-  *) printf 'Usage: %s {wiki-desk|wiki-desk-gateway} [ARGS...]\n' "$0" >&2; exit 2 ;;
+  wiki-desk|wiki-desk-gateway|wiki-doc-naming|scan-forbidden-strings|sanitize-check|package-manifest) program="$1"; shift ;;
+  *) printf 'Usage: %s {wiki-desk|wiki-desk-gateway|wiki-doc-naming|scan-forbidden-strings|sanitize-check|package-manifest} [ARGS...]\n' "$0" >&2; exit 2 ;;
 esac
 case "${BASH_SOURCE[0]}" in
   */*) script_dir="${BASH_SOURCE[0]%/*}" ;;

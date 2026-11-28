@@ -832,9 +832,9 @@
     },
     {
       "caller": ".claude/rust/policy-gate/src/doc_naming.rs",
-      "callee": "wiki-desk/src/doc_naming.ts",
+      "callee": "wiki-desk/rust/target/release/wiki-doc-naming",
       "phase": "runtime_operational",
-      "reason": "명명 SSOT shim — 산문 명명 정본(TS)을 subprocess 로 부르고 정규식 원문을 받는다(구현 복제 ✗ · plan_26101912 D6)"
+      "reason": "명명 SSOT shim — Rust 명명 실행체를 호출해 산문 이름과 정규식 원문을 받는다"
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_hint.rs",
@@ -1648,9 +1648,9 @@
     },
     {
       "caller": ".claude/rust/policy-selftest/src/tripwires.rs",
-      "callee": "wiki-desk/scripts/scan-forbidden-strings.ts",
+      "callee": "wiki-desk/rust/target/release/scan-forbidden-strings",
       "phase": "verification_plane",
-      "reason": "self-test 러너 — owner --self-test 호출·픽스처 복사·워치독 패리티 텍스트 대조"
+      "reason": "tripwire⑤ — 배포 경로의 금지 문자열을 Rust 실행체로 검사한다"
     }
   ]
 }

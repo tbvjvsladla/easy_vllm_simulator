@@ -548,17 +548,17 @@ impl<'a> NativeServe<'a> {
         Ok(())
     }
 
-    /// `doc_naming.simlog_dirname` through the TypeScript owner (`node doc_naming.ts simlog_dirname '<json args>'`) — no Python.
+    /// Simlog names use the delivered wiki-desk naming owner.
     fn simlog_dirname(&self, generated_utc: &str, topic: &str, existing: &[String]) -> R<String> {
         let src_root = self.here.ancestors().nth(4).map(Path::to_path_buf).unwrap_or_else(|| self.c.repo.clone());
-        let ts = src_root.join(".claude/skills/wiki-desk/src/doc_naming.ts");
+        let owner = src_root.join(".claude/skills/wiki-desk/rust/target/release/wiki-doc-naming");
         let mut ex: Vec<&String> = existing.iter().collect();
         ex.sort();
         let args = PyValue::List(vec![vs(generated_utc), vs(topic), PyValue::List(ex.iter().map(|s| vs(s)).collect())]);
         let json = args.dumps_unicode().ok().and_then(|s| s.to_utf8()).unwrap_or_default();
-        let out = Command::new("node").arg(&ts).arg("simlog_dirname").arg(json).output().map_err(|e| Err::Serve(format!("doc_naming: node 실행 실패: {e}")))?;
+        let out = Command::new(&owner).arg("simlog_dirname").arg(json).output().map_err(|e| Err::Serve(format!("{} 실행 실패: {e}", owner.display())))?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let doc = agent_runtime_support::pyjson::loads(&text).map_err(|_| Err::Serve(format!("doc_naming.ts failed (exit {:?}): {}", out.status.code(), String::from_utf8_lossy(&out.stderr).trim())))?;
+        let doc = agent_runtime_support::pyjson::loads(&text).map_err(|_| Err::Serve(format!("wiki-doc-naming failed (exit {:?}): {}", out.status.code(), String::from_utf8_lossy(&out.stderr).trim())))?;
         if matches!(dget(&doc, "ok"), Some(PyValue::Bool(true))) {
             return as_str(dget(&doc, "value")).ok_or_else(|| Err::Serve("doc_naming: value 없음".into()));
         }

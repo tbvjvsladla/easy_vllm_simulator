@@ -4,7 +4,7 @@
 > 메인 Agent 는 카나리 discovery(`bootstrap_canary.sh --topology single --invoke ...`)가 **비활성 신호**(exit 4 = 실행 실패:
 > SSH 전송 실패(rc 255)·서브 `claude` CLI 없음/PATH 밖(`runner_unavailable`)·비0 종료·권한 거부 ·
 > exit 5 = 서브 `claude` 가 JSON·결과 모양이 아닌 출력을 냄(로그인 만료·대화형 프롬프트 대기 등) · exit 124 = 시간 초과)를 보였을 때만 이 파일을 복제해
-> `docs/request/request_<YYMMDDHH>[_MM_SS]_서브_에이전트_활성화.md` 로 발행한다(이름은 `wiki-desk/src/doc_naming.ts` 로 실제
+> `docs/request/request_<YYMMDDHH>[_MM_SS]_서브_에이전트_활성화.md` 로 발행한다(이름은 `wiki-desk/rust/src/doc_naming.rs` 로 실제
 > KST 시각에서 파생 · `<…>` 자리는 발행 시 채운다 · 이 인용 블록은 지운다).
 > 왜 사람인가: 서브 에이전트의 활성화(로그인·인증·CLI 설치)는 **사용자 책임**이다(사용자 결정 2026-11-22). 메인은 서브 manifest 를
 > **대리 발급하지 않는다** — 서브가 자기 manifest 를 조립하고 메인은 감독 대조로 확인만 한다. 서브 Flag 가 없는 동안은 기존 게이트가

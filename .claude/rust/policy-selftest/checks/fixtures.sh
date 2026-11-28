@@ -50,11 +50,13 @@ JSON
   g add -A
   g -c user.name=fixture -c user.email=fixture@example.invalid commit -qm fixture
   # untracked overlay: what the original loads from the checked root + the scanner both read
-  cp "$REPO/.claude/skills/wiki-desk/scripts/scan-forbidden-strings.ts" "$D/.claude/skills/wiki-desk/scripts/"
+  local scanner=".claude/skills/wiki-desk/rust/target/release/scan-forbidden-strings"
+  mkdir -p "$D/${scanner%/*}"
+  cp "$REPO/$scanner" "$D/$scanner"
   for f in antipattern_scan.py topology_parity.py; do
     if [ -f "$REPO/.claude/policies/runtime/$f" ]; then cp "$REPO/.claude/policies/runtime/$f" "$D/.claude/policies/runtime/"; fi
   done
-  printf 'scan-forbidden-strings.ts\n' > "$D/.claude/skills/wiki-desk/scripts/.gitignore"
+  printf '/target/\n' > "$D/.claude/skills/wiki-desk/rust/.gitignore"
   printf '*.py\n' > "$D/.claude/policies/runtime/.gitignore"
 }
 

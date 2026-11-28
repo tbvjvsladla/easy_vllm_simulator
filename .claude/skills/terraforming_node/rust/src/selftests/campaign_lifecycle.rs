@@ -67,14 +67,10 @@ fn layout(root: &Path, bin: &Path) {
     for d in ["campaigns", "docs/testlog", "docs/devlog", ".claude/skills/terraforming_node/scripts"] {
         std::fs::create_dir_all(root.join(d)).expect("fixture dir");
     }
-    // The document naming owner (`doc_naming.ts`, self-contained) the writer asks for PARKED devlog names: a byte copy
-    // (a symlink would fail its own "am I the main module" check and answer nothing).
-    let wd = super::repo_root().join(".claude/skills/wiki-desk");
-    for rel in ["package.json", "src/doc_naming.ts"] {
-        let dst = root.join(".claude/skills/wiki-desk").join(rel);
-        std::fs::create_dir_all(dst.parent().expect("parent")).expect("wiki-desk dir");
-        std::fs::copy(wd.join(rel), &dst).expect("doc_naming copy");
-    }
+    let naming = ".claude/skills/wiki-desk/rust/target/release/wiki-doc-naming";
+    let dst = root.join(naming);
+    std::fs::create_dir_all(dst.parent().expect("parent")).expect("wiki-desk dir");
+    std::fs::copy(super::repo_root().join(naming), &dst).expect("built wiki-doc-naming");
     // The tracked campaign skeleton (`campaigns/_template/**`, README) the writer materialises and validates against — the
     // original read it from the real checkout (its module-level `TEMPLATE`).
     copy_tree(&super::repo_root().join("campaigns/_template"), &root.join("campaigns/_template"));

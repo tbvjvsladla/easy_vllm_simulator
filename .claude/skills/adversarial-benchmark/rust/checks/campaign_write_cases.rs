@@ -630,7 +630,7 @@ fn suspension_needs_the_release_declaration_the_naming_ssot_and_a_cooperative_mo
     none.extend(["--release", "none"]);
     let (status, _, err) = call(&root, &none);
     assert_eq!(status, Some(1));
-    assert!(err.contains("문서 명명 SSOT 를 적재하지 못했다: .claude/skills/wiki-desk/src/doc_naming.ts"), "{err}");
+    assert!(err.contains("문서 명명 SSOT 를 적재하지 못했다: .claude/skills/wiki-desk/rust/target/release/wiki-doc-naming"), "{err}");
     put(&root, "campaigns/camp-a/phases/main/bench.status.json", "{\"state\": \"running\", \"cell_id\": \"c1\"}");
     let (status, _, err) = call(&root, &none);
     assert_eq!(status, Some(1));

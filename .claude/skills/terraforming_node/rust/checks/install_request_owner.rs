@@ -27,10 +27,10 @@ printf 'single-node\n'
         std::fs::write(scripts.join("manifest_contract.sh"), "#!/bin/bash\n").unwrap();
     }
     // the program resolves its doc-naming owner before the topology (the real file; it is only called after the topology)
-    let naming = root.join(".claude/skills/wiki-desk/src");
+    let naming = root.join(".claude/skills/wiki-desk/rust/target/release");
     std::fs::create_dir_all(&naming).unwrap();
-    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wiki-desk/src/doc_naming.ts");
-    std::fs::copy(&real, naming.join("doc_naming.ts")).expect("doc_naming.ts");
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wiki-desk/rust/target/release/wiki-doc-naming");
+    std::fs::copy(&real, naming.join("wiki-doc-naming")).expect("built wiki-doc-naming");
     dir
 }
 

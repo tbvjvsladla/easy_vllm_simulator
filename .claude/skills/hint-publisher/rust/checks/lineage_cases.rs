@@ -10,6 +10,28 @@ fn lineage_selftest_passes() {
 }
 
 #[test]
+fn native_prose_owner_source_is_required_and_its_grammar_must_match() {
+    use hintlib::core::{TempDir, REL_DOC_NAMING_BENCH, REL_DOC_NAMING_RS};
+    use std::{fs, path::Path};
+
+    let fixture = TempDir::new("lineage-owner-");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).unwrap();
+    let bench = fixture.path().join(REL_DOC_NAMING_BENCH);
+    fs::create_dir_all(bench.parent().unwrap()).unwrap();
+    fs::copy(source.join(REL_DOC_NAMING_BENCH), bench).unwrap();
+    let parse = || l::parse_doc_name("docs/plan/plan_26072715_fixture.md", Some(fixture.path()));
+    assert_eq!(parse().unwrap_err().code, "HINT_OWNER_MODULE_MISSING");
+
+    let prose = fixture.path().join(REL_DOC_NAMING_RS);
+    fs::create_dir_all(prose.parent().unwrap()).unwrap();
+    let grammar = fs::read_to_string(source.join(REL_DOC_NAMING_RS)).unwrap();
+    fs::write(&prose, grammar.replace("TOPIC_PATTERN:", "OTHER_PATTERN:")).unwrap();
+    assert_eq!(parse().unwrap_err().code, "HINT_LINEAGE_GRAMMAR_DRIFT");
+    fs::write(prose, grammar).unwrap();
+    assert_eq!(parse().unwrap().get_str("kind"), Some("plan"));
+}
+
+#[test]
 fn slug_pattern_text_is_python_spelling() {
     let p = l::slug_pattern("Zeta2.5-Flash").unwrap();
     assert_eq!(p.pattern, "(?<![0-9a-z])zeta2[-_. ]?5[-_. ]?flash(?![0-9a-z])");

@@ -38,7 +38,7 @@ const LOG_HEADER: &str = "# 위키 변경 이력\n";
 const VERIFIED: &str = "verified";
 pub const LOCK_WAIT_SECONDS: u64 = 120;
 
-pub(crate) fn digest(bytes: &[u8]) -> String {
+pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -46,7 +46,7 @@ pub(crate) fn is_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-pub(crate) fn utf16_cmp(a: &str, b: &str) -> Ordering {
+pub fn utf16_cmp(a: &str, b: &str) -> Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
 

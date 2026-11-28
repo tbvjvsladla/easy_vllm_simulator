@@ -152,9 +152,9 @@ pub fn selftest() -> Vec<String> {
     let td = core::TempDir::new("hint_lineage_selftest_");
     let repo: PathBuf = core::resolve(td.path());
     let repo = repo.as_path();
-    // The naming grammar sources are the TS prose SSOT and the Rust `bench_naming.rs` (plan_26111615 D4 · no `.py`).
+    // Supply the source checked by each naming owner.
     let bench_rs = super::REL_BENCH_NAMING_RS;
-    for rel_path in [core::REL_DOC_NAMING_WIKI, core::REL_DOC_NAMING_TS, bench_rs] {
+    for rel_path in [core::REL_DOC_NAMING_WIKI, core::REL_DOC_NAMING_RS, bench_rs] {
         let dst = repo.join(rel_path);
         let src = own.join(rel_path);
         let _ = std::fs::create_dir_all(dst.parent().unwrap());

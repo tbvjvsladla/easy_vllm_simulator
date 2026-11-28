@@ -1022,7 +1022,7 @@ pub fn duplicate_certificate_predicate() -> R<()> {
 }
 
 pub fn deployed_pii_predicate(repo: &Path) -> R<()> {
-    let sc = tw::TsScanner::new(repo.join(tw::FORBIDDEN_SCANNER_REL))?;
+    let sc = tw::ForbiddenScanner::new(repo.join(tw::FORBIDDEN_SCANNER_REL))?;
     let private = format!("host {}.{}.0.7\nclean line\n", 192, 168);
     let hits = sc.scan_lines(&private, &["secret-node"])?;
     require(hits.iter().any(|h| h.1.starts_with("generic:")), || "scan_lines must fire on private IPv4".into())?;
