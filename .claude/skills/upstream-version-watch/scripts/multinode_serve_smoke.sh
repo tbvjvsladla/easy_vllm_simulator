@@ -5,7 +5,7 @@
 # 준비 판정은 **엔드포인트 health(http 200)** 폴링 — master 로그의 "Application startup complete" 는
 # 조기 컴포넌트에서도 떠 거짓양성이 나므로 쓰지 않는다(testlog_260607_7 §3 학습).
 #
-# 사용: bash multinode_serve_smoke.sh <config_name> [--build] [--build-only] [--keep-up] [--down] [--no-watchdog] [--no-budget]
+# 사용: bash multinode_serve_smoke.sh <config_name> [--build-method docker] [--build] [--build-only] [--keep-up] [--down] [--no-watchdog] [--no-budget]
 #   --build   : 서빙 전 양 노드 이미지 빌드(병렬, 최소병렬 원칙)
 #   --build-only : 양 노드 빌드만 하고 **종료**(서빙·스모크 없음). 로드-전 RAM 게이트를 타지 않는다.
 #                  ★ 2026-08-15 신설(R3 포크 핀이 노출). 그 게이트는 **가중치 로드**의 전제조건인데
@@ -35,14 +35,48 @@
 set -uo pipefail
 
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-  echo "usage: multinode_serve_smoke.sh CONFIG [--build | --build-only] [--keep-up] [--down] [--no-watchdog] [--no-budget]"
+  echo "usage: multinode_serve_smoke.sh CONFIG [--build-method docker] [--build | --build-only] [--keep-up] [--down] [--no-watchdog] [--no-budget]"
   echo "Native serving: native_multinode_serve.sh up --help"
   exit 0
 fi
 
 CONFIG="${1:?사용: multinode_serve_smoke.sh <config_name> [--build] [--keep-up] [--down] [--no-watchdog] [--no-budget]}"; shift || true
 BUILD=0; KEEP=0; WATCHDOG=1; BUDGET=1; BUILD_ONLY=0; DOWN=0
-for a in "$@"; do [ "$a" = "--build" ] && BUILD=1; [ "$a" = "--keep-up" ] && KEEP=1; [ "$a" = "--down" ] && DOWN=1; [ "$a" = "--no-watchdog" ] && WATCHDOG=0; [ "$a" = "--no-budget" ] && BUDGET=0; [ "$a" = "--build-only" ] && { BUILD=1; BUILD_ONLY=1; }; done
+case "$CONFIG" in
+  --build-method|--build-method=*)
+    echo "[mn] FAIL: put CONFIG first, followed by --build-method docker for Docker." >&2
+    exit 2 ;;
+esac
+BUILD_METHOD=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --build-method)
+      if [[ -n "$BUILD_METHOD" || ( "${2:-}" != docker && "${2:-}" != native ) ]]; then
+        echo "[mn] FAIL: use --build-method docker once for Docker (after CONFIG)." >&2
+        exit 2
+      fi
+      BUILD_METHOD="$2"
+      shift ;;
+    --build-method=*)
+      echo "[mn] FAIL: use --build-method docker with a separate value (after CONFIG)." >&2
+      exit 2 ;;
+    --build) BUILD=1 ;;
+    --build-only) BUILD=1; BUILD_ONLY=1 ;;
+    --keep-up) KEEP=1 ;;
+    --down) DOWN=1 ;;
+    --no-watchdog) WATCHDOG=0 ;;
+    --no-budget) BUDGET=0 ;;
+  esac
+  shift
+done
+if [ "$BUILD_METHOD" = "native" ]; then
+  case "$DOWN:$BUILD_ONLY" in
+    1:*) echo "[mn] FAIL: for Native teardown, see native_multinode_serve.sh down --help." >&2 ;;
+    0:1) echo "[mn] FAIL: for Native build preparation, see native_wheelhouse.sh build-dir in references/serve-entrypoints.md." >&2 ;;
+    *)   echo "[mn] FAIL: for Native serving, see native_multinode_serve.sh up --help." >&2 ;;
+  esac
+  exit 2
+fi
 # --down 은 "내리기만" 이므로 기동 계열 플래그와 동시에 오면 의도가 모순이다. 조용히 한쪽을 이기게
 # 두지 않고 fail-closed 한다 — 어느 쪽이 이겼는지 모르는 채 컨테이너가 뜨거나 내려가면 안 된다.
 if [ "$DOWN" = "1" ]; then
