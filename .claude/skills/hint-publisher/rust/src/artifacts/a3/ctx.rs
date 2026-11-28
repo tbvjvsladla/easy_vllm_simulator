@@ -85,7 +85,7 @@ fn re_escape(s: &str) -> String {
 fn re_env_file_ref() -> &'static Re {
     // OWNER-MIRROR (same module, part a1): artifacts.py:136 _ENV_FILE_REF
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r"(?<![\w/.-])envs/(\.env\.[A-Za-z0-9_.-]+)", 0)
+    re_cached(&C, r"(?<![\w/.-])envs/(\.env\.[A-Za-z0-9_.-]+)")
 }
 
 /// `shlex.split(s)` (posix, no comments).
@@ -179,7 +179,7 @@ fn is_symlink(p: &Path) -> bool {
 // ── 서브 레시피 (multi) ─────────────────────────────────────────────────────────────────────
 fn re_tier_env() -> &'static Re {
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r"^([A-Za-z_][A-Za-z0-9_]*)=(\S+)\s+#\s*tier=env\s*$", 0)
+    re_cached(&C, r"^([A-Za-z_][A-Za-z0-9_]*)=(\S+)\s+#\s*tier=env\s*(?=\n?\z)")
 }
 
 /// `_sub_recipe` — `shapes` = shipped env shapes (name → text) · `not_shipped` = regenerated rows not shipped.
@@ -221,7 +221,7 @@ pub fn _sub_recipe(c: &_Ctx, shapes: &J, not_shipped: &J) -> HR<J> {
     if cluster_shape.truthy() {
         for ln in py_splitlines(&s(&cluster_shape)) {
             if let Some(km) = re_tier_env().match_at_start(ln) {
-                per_node.insert(pyre::group(&km, 1).unwrap_or(""), pyre::group(&km, 2).unwrap_or(""));
+                per_node.insert(regex::group(&km, 1).unwrap_or(""), regex::group(&km, 2).unwrap_or(""));
             }
         }
     }
@@ -564,11 +564,11 @@ pub fn _unselected_serve_window_reason(c: &_Ctx) -> HR<String> {
 
 fn re_build_block() -> &'static Re {
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r"(?m)^([ \t]*)build:[ \t]*\n((?:\1[ \t]+\S.*\n?)+)", 0)
+    re_cached(&C, r"(?m)^([ \t]*)build:[ \t]*\n((?:\1[ \t]+\S.*\n?)+)")
 }
 fn re_context() -> &'static Re {
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r"(?m)^\s*context:\s*(\S+)", 0)
+    re_cached(&C, r"(?m)^\s*context:\s*(\S+)")
 }
 
 /// `_compose_build_context` — compose `build.context` → repository-relative path and source.
@@ -578,8 +578,8 @@ pub fn _compose_build_context(c: &_Ctx) -> HR<(Option<String>, String)> {
     let raw = re_build_block()
         .search(&text)
         .and_then(|m| {
-            let blk = pyre::group(&m, 2).unwrap_or("").to_string();
-            re_context().search(&blk).map(|cm| pyre::group(&cm, 1).unwrap_or("").trim_matches(|ch| ch == '\'' || ch == '"').to_string())
+            let blk = regex::group(&m, 2).unwrap_or("").to_string();
+            re_context().search(&blk).map(|cm| regex::group(&cm, 1).unwrap_or("").trim_matches(|ch| ch == '\'' || ch == '"').to_string())
         })
         .unwrap_or_default();
     if raw.is_empty() || raw.contains('$') {
@@ -741,7 +741,7 @@ pub fn _bench_commands(c: &_Ctx) -> HR<(String, String)> {
                     continue;
                 }
                 let ds = if g(&d, "date").truthy() { s(&g(&d, "date")) } else { String::new() };
-                let key = re_local_date().match_at_start(&ds).map(|m| (1..=6).map(|i| pyre::group(&m, i).unwrap_or("")).collect::<String>()).unwrap_or("~".into());
+                let key = re_local_date().match_at_start(&ds).map(|m| (1..=6).map(|i| regex::group(&m, i).unwrap_or("")).collect::<String>()).unwrap_or("~".into());
                 rows.push((key, rel_posix(&c.repo, &f)?, d));
             }
         }
@@ -753,7 +753,7 @@ pub fn _bench_commands(c: &_Ctx) -> HR<(String, String)> {
             let x = lw.as_ref().map(|l| g(&g(l, "legs"), leg)).unwrap_or(J::Null);
             if x.truthy() && _BENCH_JSON_KEYS.iter().all(|k| x["doc"].get(k).is_some()) {
                 let ds = if g(&x["doc"], "date").truthy() { s(&g(&x["doc"], "date")) } else { String::new() };
-                let key = re_local_date().match_at_start(&ds).map(|m| (1..=6).map(|i| pyre::group(&m, i).unwrap_or("")).collect::<String>()).unwrap_or("~".into());
+                let key = re_local_date().match_at_start(&ds).map(|m| (1..=6).map(|i| regex::group(&m, i).unwrap_or("")).collect::<String>()).unwrap_or("~".into());
                 rows.push((key, s(&x["path"]), x["doc"].clone()));
             }
         }
@@ -918,7 +918,7 @@ pub fn _pre_sweep_requests(c: &_Ctx, measure_start: Option<&str>, session: &J) -
     };
     let timestamp = |line: &str| -> Option<String> {
         let tm = re_engine_ts().search(line)?;
-        let n = |i| pyre::group(&tm, i).unwrap_or("0").parse::<i64>().unwrap_or(0);
+        let n = |i| regex::group(&tm, i).unwrap_or("0").parse::<i64>().unwrap_or(0);
         let (mo, d, h, mi, se) = (n(1), n(2), n(3), n(4), n(5));
         let y = y0.year - if (mo, d) > (y0.month as i64, y0.day as i64) { 1 } else { 0 };
         if !valid_dt(y, mo, d, h, mi, se) {
@@ -932,7 +932,7 @@ pub fn _pre_sweep_requests(c: &_Ctx, measure_start: Option<&str>, session: &J) -
         let f = c.repo.join(&sdir).join(&name);
         if f.is_file() {
             let body = String::from_utf8_lossy(&std::fs::read(&f).map_err(|e| core::io_err(&e, &f))?).into_owned();
-            let lines: Vec<String> = body.split('\n').map(|l| re_ansi().sub_literal(l, "")).collect();
+            let lines: Vec<String> = body.split('\n').map(|l| re_ansi().replace_literal(l, "")).collect();
             for line in &lines {
                 if is_restart(line) {
                     if let Some(t) = timestamp(line) {
@@ -1485,9 +1485,9 @@ pub fn _native_source(c: &_Ctx) -> HR<J> {
         return Ok(out);
     }
     let pat = format!(r"envs/\.env\.{} \(sha256=([0-9a-f]{{8,64}})\)", re_escape(&src_s));
-    let rx = Re::new(&pat, 0);
+    let rx = Re::new(&pat);
     let env_text = _read(&trip_path(c, "env"))?;
-    let mm = rx.search(&env_text).map(|m| pyre::group(&m, 1).unwrap_or("").to_string());
+    let mm = rx.search(&env_text).map(|m| regex::group(&m, 1).unwrap_or("").to_string());
     out.set("render_header_sha_match", match mm {
         Some(h) => J::Bool(core::sha256_file(&trip[2].1)?.starts_with(&h)),
         None => J::Null,
@@ -1829,11 +1829,11 @@ pub fn _empty_copy_dirs(c: &_Ctx, df_text: &str, slots: &J) -> HR<Vec<J>> {
 
 fn re_part() -> &'static Re {
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r"[A-Za-z0-9_.-]+", 0)
+    re_cached(&C, r"[A-Za-z0-9_.-]+")
 }
 fn re_sha() -> &'static Re {
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r"sha256:[0-9a-f]{64}", 0)
+    re_cached(&C, r"sha256:[0-9a-f]{64}")
 }
 fn invalid<T>(msg: impl Into<String>) -> HR<T> {
     core::fail("HINT_ARTIFACT_MARK_INVALID", msg, None)
@@ -2091,7 +2091,7 @@ pub fn _parent_build(c: &_Ctx) -> HR<Option<J>> {
     want.extend(metadata.iter().map(|x| x.to_string()));
     let post_re = {
         static C: OnceLock<Re> = OnceLock::new();
-        re_cached(&C, r"build_patches/[0-9]{2}-[A-Za-z0-9_.-]+\.sh", 0)
+        re_cached(&C, r"build_patches/[0-9]{2}-[A-Za-z0-9_.-]+\.sh")
     };
     if keyset(&declared) != want || context.len() != 5 || !required.iter().all(|r| context.contains(*r))
         || context.iter().filter(|n| !required.contains(&n.as_str())).any(|n| !post_re.is_full(n))
@@ -2246,7 +2246,7 @@ pub fn _build_context_map(c: &_Ctx, slots: &J, sel: &J, native_triplet: &J) -> H
     let env_refs: Vec<String> = re_env_file_ref().findall(&ctext);
     let cell_env_ref = {
         static C: OnceLock<Re> = OnceLock::new();
-        re_cached(&C, r"envs/\.env\.\$\{?CONFIG_FILE", 0).is_search(&ctext)
+        re_cached(&C, r"envs/\.env\.\$\{?CONFIG_FILE").is_search(&ctext)
     };
     let cfg_dir = vols.as_dict().and_then(|m| m.iter().find(|(_, v)| v.as_str() == Some("/app/configs")).map(|(k, _)| k.to_string()));
     let et = g(&c.ev, "triplet");

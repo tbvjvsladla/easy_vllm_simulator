@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::core::{self, HintError, HR};
-use crate::pyre::{self, Re};
+use crate::regex::{self, Re};
 use crate::value::{Map, J};
 use crate::{jd, jl, re_static};
 use super::*;
@@ -39,32 +39,32 @@ pub fn PATCH_DIRS() -> &'static J {
 pub const KNOWN_NON_PATCH: [&str; 2] = [".gitkeep", "PROVENANCE.json"];
 pub const DOCKER_TIMEOUT_S: i64 = 60;
 
-re_static!(_PATCH_NAME, r"^\d+-.*\.sh$");
-re_static!(_MODEL_TRIGGER, r"^\s*#\s*model-trigger\s*:\s*(.+?)\s*$", pyre::M | pyre::I);
-re_static!(_GATE_DEFAULT, r#"^\s*:\s*"?\$\{([A-Z][A-Z0-9_]*):=([^}]*)\}"?\s*$"#, pyre::M);
-re_static!(_GATE_SKIP_IF, r#"^\s*if\s+\[\s*"?\$\{?([A-Z][A-Z0-9_]*)\}?"?\s*!=\s*"?1"?\s*\]\s*;\s*then\s*$"#);
+re_static!(_PATCH_NAME, r"^\d+-.*\.sh(?=\n?\z)");
+re_static!(_MODEL_TRIGGER, r"(?im)^\s*#\s*model-trigger\s*:\s*(.+?)\s*$");
+re_static!(_GATE_DEFAULT, r#"(?m)^\s*:\s*"?\$\{([A-Z][A-Z0-9_]*):=([^}]*)\}"?\s*$"#);
+re_static!(_GATE_SKIP_IF, r#"^\s*if\s+\[\s*"?\$\{?([A-Z][A-Z0-9_]*)\}?"?\s*!=\s*"?1"?\s*\]\s*;\s*then\s*(?=\n?\z)"#);
 /// `_PRE_GATE_OK` (tuple of compiled patterns, in order).
 pub fn _PRE_GATE_OK() -> &'static [Re] {
     static CELL: std::sync::OnceLock<Vec<Re>> = std::sync::OnceLock::new();
     CELL.get_or_init(|| {
         vec![
-            Re::new(r"^\s*set\s+-[A-Za-z]+(?:\s+[a-z]+)*\s*$", 0),
-            Re::new(r#"^\s*[A-Za-z_][A-Za-z0-9_]*=(?:"[^"`]*"|'[^']*'|[^\s`;|&]*)\s*$"#, 0),
-            Re::new(r#"^\s*:\s*"?\$\{[A-Za-z_][A-Za-z0-9_]*:=[^}]*\}"?\s*$"#, 0),
-            Re::new(r"^\s*if\s+\[.*\]\s*;\s*then\s*$", 0),
-            Re::new(r"^\s*fi\s*$", 0),
-            Re::new(r"^\s*echo\s.*$", 0),
+            Re::new(r"^\s*set\s+-[A-Za-z]+(?:\s+[a-z]+)*\s*(?=\n?\z)"),
+            Re::new(r#"^\s*[A-Za-z_][A-Za-z0-9_]*=(?:"[^"`]*"|'[^']*'|[^\s`;|&]*)\s*(?=\n?\z)"#),
+            Re::new(r#"^\s*:\s*"?\$\{[A-Za-z_][A-Za-z0-9_]*:=[^}]*\}"?\s*(?=\n?\z)"#),
+            Re::new(r"^\s*if\s+\[.*\]\s*;\s*then\s*(?=\n?\z)"),
+            Re::new(r"^\s*fi\s*(?=\n?\z)"),
+            Re::new(r"^\s*echo\s.*(?=\n?\z)"),
         ]
     })
 }
-re_static!(_HISTORY_RUN_ARGS, r"^RUN \|(\d+) (.*)$");
-re_static!(_DOCKERFILE_COPY, r"^\s*(COPY|ADD)\s+(.+?)\s*$", pyre::M | pyre::I);
+re_static!(_HISTORY_RUN_ARGS, r"^RUN \|(\d+) (.*)(?=\n?\z)");
+re_static!(_DOCKERFILE_COPY, r"(?im)^\s*(COPY|ADD)\s+(.+?)\s*$");
 re_static!(_CONFIGS_REF, r"/app/configs/([A-Za-z0-9_.${}:-]+\.sh)");
-re_static!(_SOURCED, r#"(?:^\s*|[;&|]\s*|\bthen\s+)(?:source|\.)\s+"?/app/configs/([A-Za-z0-9_.-]+\.sh)"#, pyre::M);
+re_static!(_SOURCED, r#"(?m)(?:^\s*|[;&|]\s*|\bthen\s+)(?:source|\.)\s+"?/app/configs/([A-Za-z0-9_.-]+\.sh)"#);
 re_static!(_ENV_FILE_REF, r"(?<![\w/.-])envs/(\.env\.[A-Za-z0-9_.-]+)");
 re_static!(_RUNNER_GPU_EQ, r#""\$\{GPU_COUNT\}"\s*=\s*"(\d+)""#);
 re_static!(_RUNNER_GPU_RAY, r"(\d+)\.0/(\d+)\.0 GPU");
-re_static!(_LOCAL_DATE, r"^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$");
+re_static!(_LOCAL_DATE, r"^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?=\n?\z)");
 pub const PROBE_ATTR: &str = "image_probe";
 pub const COMMENT_ONLY_REQUIREMENT_NOTE: &str = "yaml 주석만 있음 — 관측된 실패가 있으면 declared-requirement";
 pub const COMMENT_ONLY_TUNED_NOTE: &str = "yaml 주석만 있음(스윕 기록 없음) — 이 셀 계보에서 값을 바꿔 잰 기록이 있으면 tuned";
@@ -75,20 +75,20 @@ pub const CLOCK_MIXED: &str = "clock-mixed";
 pub const HOST_START_MARK: &str = "호스트 date -u";
 pub const RUNTIME_PATCH_ARMER: &str = "arm_patch.sh";
 pub const REGENERATED_VALUE: &str = "<측정 후 재생성 — 측정 당시 값 미관측>";
-re_static!(_PLACEHOLDER_VALUE, r"^<[^<>\s][^<>]*>$");
+re_static!(_PLACEHOLDER_VALUE, r"^<[^<>\s][^<>]*>(?=\n?\z)");
 re_static!(_HEREDOC, r#"(?<!<)<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2"#);
 re_static!(_RUN_FLAG, r"^--(?:mount|network|security)=\S+\s+");
 re_static!(_SHELL_C, r"^(?:\S*/)?(?:ba|da)?sh\s+-c\s+");
-re_static!(_SH_EXIT, r#"(?:^|[;&|{(\s'"])exit(?:\s+([^\s;&|)}#'"]+))?\s*(?=$|[;&|)}#'"])"#);
-re_static!(_SH_SWALLOW, r"\|\|\s*(?:true|:)\s*(?=$|[;&)}#])");
+re_static!(_SH_EXIT, r#"(?:^|[;&|{(\s'"])exit(?:\s+([^\s;&|)}#'"]+))?\s*(?=(?=\n?\z)|[;&|)}#'"])"#);
+re_static!(_SH_SWALLOW, r"\|\|\s*(?:true|:)\s*(?=(?=\n?\z)|[;&)}#])");
 /// `_SWALLOW_OK_CMDS` (frozenset · membership only).
 pub const _SWALLOW_OK_CMDS: [&str; 4] = ["find", "rm", "rmdir", "unlink"];
 re_static!(_SH_TRAP, r"(?:^|[;&|{(\s])trap\s");
-re_static!(_PY_EXIT0, r"\b(?:sys\.exit|os\._exit|quit|exit)\(\s*(?:0\s*)?\)|\braise\s+SystemExit\s*(?:\(\s*(?:0\s*)?\))?\s*(?:$|;)");
+re_static!(_PY_EXIT0, r"\b(?:sys\.exit|os\._exit|quit|exit)\(\s*(?:0\s*)?\)|\braise\s+SystemExit\s*(?:\(\s*(?:0\s*)?\))?\s*(?:(?=\n?\z)|;)");
 re_static!(_SET_E, r"^\s*set\s+(?:-[A-Za-z]*e[A-Za-z]*\b|-o\s+errexit\b)");
 re_static!(_SET_NO_E, r"^\s*set\s+(?:\+[A-Za-z]*e[A-Za-z]*\b|\+o\s+errexit\b)");
 re_static!(_SKIP_WORD, r"(?i)\bskip");
-re_static!(_SH_ASSIGN, r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$");
+re_static!(_SH_ASSIGN, r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)(?=\n?\z)");
 re_static!(_SH_VAR, r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)");
 re_static!(_GREP_Q, r#"\bgrep\s+((?:-[A-Za-z]+\s+)+)(?:--\s+)?(?:'([^']*)'|"([^"$`\\]*)")\s+("[^"]*"|'[^']*'|[^\s;|&)]+)"#);
 re_static!(_ASSERT_IN, r#"\bassert\s+(['"])(.+?)\1\s+in\s+[A-Za-z_]"#);
@@ -318,15 +318,15 @@ pub fn _cell(ev: &J) -> HR<String> {
     Ok(cell)
 }
 
-re_static!(utc_z_re, r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$");
+re_static!(utc_z_re, r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})(?=\n?\z)");
 
 /// `2026-09-09T23:24:35.288+09:00` · `…Z` → `YYYY-MM-DDTHH:MM:SSZ`. 해석 불가 = None.
 pub fn _utc_z(raw: Option<&str>) -> HR<Option<String>> {
     let Some(raw) = raw.filter(|r| !r.is_empty()) else { return Ok(None) };
     let s = py_strip(raw);
     let Some(m) = utc_z_re().match_at_start(s) else { return Ok(None) };
-    let base = pyre::group(&m, 1).unwrap_or("");
-    let tz = pyre::group(&m, 2).unwrap_or("");
+    let base = regex::group(&m, 1).unwrap_or("");
+    let tz = regex::group(&m, 2).unwrap_or("");
     if !base.is_ascii() || !tz.is_ascii() {
         return Ok(None); // fromisoformat accepts ASCII digits only
     }
@@ -524,7 +524,7 @@ pub struct _RenderModule {
     pub extra: J,
 }
 
-re_static!(ledger_arg_re, r"^ARG\s+([A-Za-z_][A-Za-z0-9_]*)", pyre::M);
+re_static!(ledger_arg_re, r"(?m)^ARG\s+([A-Za-z_][A-Za-z0-9_]*)");
 
 impl _RenderModule {
     /// OWNER-MIRROR: .claude/skills/upstream-version-watch/scripts/render_dockerfile.py::ledger_build_args — `^ARG <NAME>`
@@ -1130,7 +1130,7 @@ pub fn _ws(text: &str) -> HR<String> {
     Ok(py_split(text).join(" "))
 }
 
-re_static!(instr_re, r"^\s*([A-Za-z]+)\s+(.*)$");
+re_static!(instr_re, r"^\s*([A-Za-z]+)\s+(.*)(?=\n?\z)");
 
 pub fn _dockerfile_steps(text: &str) -> HR<Vec<String>> {
     let lines = splitlines(text);
@@ -1155,8 +1155,8 @@ pub fn _dockerfile_steps(text: &str) -> HR<Vec<String>> {
             }
         }
         let Some(m) = instr_re().match_at_start(&buf) else { continue };
-        let instr = pyre::group(&m, 1).unwrap_or("").to_uppercase();
-        let mut body = pyre::group(&m, 2).unwrap_or("").to_string();
+        let instr = regex::group(&m, 1).unwrap_or("").to_uppercase();
+        let mut body = regex::group(&m, 2).unwrap_or("").to_string();
         if instr == "FROM" {
             steps.clear();
             continue;
@@ -1166,7 +1166,7 @@ pub fn _dockerfile_steps(text: &str) -> HR<Vec<String>> {
         }
         let mut docs: Vec<String> = Vec::new();
         let hds: Vec<(bool, String)> =
-            _HEREDOC().finditer(&body).map(|h| (pyre::group(&h, 1) == Some("-"), pyre::group(&h, 3).unwrap_or("").to_string())).collect();
+            _HEREDOC().finditer(&body).map(|h| (regex::group(&h, 1) == Some("-"), regex::group(&h, 3).unwrap_or("").to_string())).collect();
         for (dash, delim) in hds {
             let mut chunk: Vec<String> = Vec::new();
             while i < lines.len() {
@@ -1199,11 +1199,11 @@ pub fn _dockerfile_steps(text: &str) -> HR<Vec<String>> {
     Ok(steps)
 }
 
-re_static!(buildkit_tail_re, r"\s+# buildkit\s*$");
+re_static!(buildkit_tail_re, r"\s+# buildkit\s*(?=\n?\z)");
 re_static!(run_args_re, r"^\|(\d+)\s");
 
 pub fn _history_step(created_by: &str) -> HR<Option<String>> {
-    let s = buildkit_tail_re().sub_literal(py_strip(created_by), "");
+    let s = buildkit_tail_re().replace_literal(py_strip(created_by), "");
     let (hd, rest) = match s.split_once(' ') {
         Some((a, b)) => (a.to_string(), b.to_string()),
         None => (s.clone(), String::new()),
@@ -1211,7 +1211,7 @@ pub fn _history_step(created_by: &str) -> HR<Option<String>> {
     if hd == "RUN" {
         let mut rest = rest;
         if let Some(m) = run_args_re().match_at_start(&rest) {
-            let n: usize = pyre::group(&m, 1).unwrap_or("0").parse().unwrap_or(usize::MAX);
+            let n: usize = regex::group(&m, 1).unwrap_or("0").parse().unwrap_or(usize::MAX);
             let end = m.get(0).unwrap().end();
             let tail: Vec<&str> = rest[end..].split(' ').collect();
             rest = tail.iter().skip(n).cloned().collect::<Vec<_>>().join(" ");
@@ -1576,7 +1576,7 @@ pub fn _dockerfile_from_history(c: &_Ctx, dockerfile: &str, rel: &str, hist: &J,
 pub fn _copy_dests(text: &str) -> HR<J> {
     let mut out = Map::new();
     for m in _DOCKERFILE_COPY().finditer(text) {
-        let g2 = pyre::group(&m, 2).unwrap_or("");
+        let g2 = regex::group(&m, 2).unwrap_or("");
         let body = py_strip(g2.split('#').next().unwrap_or("")).to_string();
         if body.starts_with('[') {
             continue;
@@ -1811,7 +1811,7 @@ pub fn RERENDER_FUNCS() -> &'static J {
     static CELL: std::sync::OnceLock<J> = std::sync::OnceLock::new();
     CELL.get_or_init(|| crate::value::loads("{\"interconnect\": \"render_nccl_envfile\", \"cluster\": \"render_cluster_envfile\"}").expect("constant"))
 }
-re_static!(RERENDER_GENERATED_BY_RE, r"^renderer@[0-9a-f]{12}\Z");
+re_static!(RERENDER_GENERATED_BY_RE, r"^renderer@[0-9a-f]{12}\z");
 pub const RERENDER_STATUS: &str = "rerendered-at-measurement-revision";
 
 /// `_rerender_at_measurement(c, kind)`. Port boundary: the Python executed the measurement-time renderer **revision**
@@ -2155,8 +2155,8 @@ pub fn _dockerfile_args(c: &_Ctx, text: &str) -> HR<Vec<String>> {
 pub fn _dockerfile_copies(text: &str) -> HR<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for m in _DOCKERFILE_COPY().finditer(text) {
-        let is_add = pyre::group(&m, 1).unwrap_or("").to_uppercase() == "ADD";
-        let g2 = pyre::group(&m, 2).unwrap_or("");
+        let is_add = regex::group(&m, 1).unwrap_or("").to_uppercase() == "ADD";
+        let g2 = regex::group(&m, 2).unwrap_or("");
         let body = py_strip(g2.split('#').next().unwrap_or("")).to_string();
         let toks: Vec<String> = if body.starts_with('[') {
             match crate::value::loads(&body) {

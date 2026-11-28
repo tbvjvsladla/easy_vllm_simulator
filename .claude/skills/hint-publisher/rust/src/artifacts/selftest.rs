@@ -20,7 +20,7 @@ use std::rc::Rc;
 
 use super::*;
 use crate::core::{self, HintError, Proc, HR};
-use crate::pyre::Re;
+use crate::regex::Re;
 use crate::value::{Map, J};
 use crate::jl;
 
@@ -685,7 +685,7 @@ fn trip_with_env(cell: &str, env: &str) -> J {
 fn emitted_missing_codes() -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let root = core::skill_dir().join("rust/src/artifacts");
-    let re = Re::new(r#"missing\.push\("([A-Z0-9_]+)""#, 0);
+    let re = Re::new(r#"missing\.push\("([A-Z0-9_]+)""#);
     let mut stack = vec![root];
     while let Some(d) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
@@ -985,7 +985,7 @@ fn sec_regen(st: &mut St, fx: &mut Fx) -> HR<()> {
             icr.contains("NCCL_IB_GID_INDEX=<manifest.interconnect.gid_index>")
                 && !icr.contains("enpfixture0")
                 && !icr.contains("rocep1s0f1")
-                && Re::new(r"(?m)^NCCL_IB_QPS_PER_CONNECTION=4\b", 0).search(&icr).is_some(),
+                && Re::new(r"(?m)^NCCL_IB_QPS_PER_CONNECTION=4\b").search(&icr).is_some(),
         );
         let rgs = if rgr["sub_recipe"].truthy() { rgr["sub_recipe"].clone() } else { J::dict() };
         st.ck(
@@ -1093,13 +1093,13 @@ fn sec_regen(st: &mut St, fx: &mut Fx) -> HR<()> {
     st.ck("F3 slave(CONFIG_FILE=default) 가 무장하면 싣는다", has(&rsa["files"], "artifacts/compose/arm_patch.sh"));
     // `getattr(_render_module(repo), "RUNNER_SCRIPTS", ())` → the owner's literal array in its Rust source (render_dockerfile.rs · no `.py`).
     let rd_txt = rt(&repo.join(core::REL_RENDER_DOCKERFILE_SRC))?;
-    let rs_lit = Re::new(r"(?m)^pub const RUNNER_SCRIPTS\s*:[^=]*=\s*\[([^\]]*)\]", 0)
+    let rs_lit = Re::new(r"(?m)^pub const RUNNER_SCRIPTS\s*:[^=]*=\s*\[([^\]]*)\]")
         .search(&rd_txt)
         .and_then(|m| m.get(1).map(|x| x.as_str().to_string()))
         .unwrap_or_default();
     st.ck(
         "F3 무장 러너 이름 = 소유자 RUNNER_SCRIPTS 원소(tripwire 교차대조)",
-        Re::new(r#"["']([^"']+)["']"#, 0).findall(&rs_lit).iter().any(|x| x == RUNTIME_PATCH_ARMER),
+        Re::new(r#"["']([^"']+)["']"#).findall(&rs_lit).iter().any(|x| x == RUNTIME_PATCH_ARMER),
     );
     let res = fx.res.clone();
     st.ck(
@@ -1773,11 +1773,11 @@ fn sec_tail(st: &mut St, fx: &mut Fx) -> HR<()> {
 /// the retired `campaign_template_validator.py` literal is never read). `Ok(None)` = the literal moved.
 fn owner_lockset_sources(path: &Path) -> Result<Option<Vec<(String, Vec<String>)>>, String> {
     let text = std::fs::read_to_string(path).map_err(|_| "OSError".to_string())?;
-    let Some(start) = text.lines().position(|l| Re::new(r"^pub const KNOB_SOURCES\s*:[^=]*=\s*\[\s*$", 0).search(l).is_some()) else {
+    let Some(start) = text.lines().position(|l| Re::new(r"^pub const KNOB_SOURCES\s*:[^=]*=\s*\[\s*(?=\n?\z)").search(l).is_some()) else {
         return Ok(None);
     };
-    let entry = Re::new(r#"^\s*\(\s*"([^"]+)"\s*,\s*&\[([^\]]*)\]\s*\)\s*,?\s*$"#, 0);
-    let item = Re::new(r#""([^"]+)""#, 0);
+    let entry = Re::new(r#"^\s*\(\s*"([^"]+)"\s*,\s*&\[([^\]]*)\]\s*\)\s*,?\s*(?=\n?\z)"#);
+    let item = Re::new(r#""([^"]+)""#);
     let mut out = Vec::new();
     for l in text.lines().skip(start + 1) {
         if l.trim_start().starts_with("];") {
@@ -2433,7 +2433,7 @@ fn drop_second_line(data: &[u8]) -> Vec<u8> {
     }
 }
 fn re_search(pat: &str, text: &str) -> bool {
-    Re::new(pat, 0).search(text).is_some()
+    Re::new(pat).search(text).is_some()
 }
 
 // ── 레시피 ↔ 이미지 · 개정 선택(임시 git) ──

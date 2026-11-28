@@ -35,11 +35,11 @@ pub const VERDICT_ABSENT: &str = "—";
 pub const VERDICT_LEGACY_CELL: &str = "미기재(구판)";
 pub const VERDICT_LITE: &str = "lite(기동 가능)";
 pub const MODEL_UNKNOWN_GROUP: &str = "(모델 미상)";
-re_static!(_KST_RE, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$");
-re_static!(_REMOTE_NAME_RE, r"^[A-Za-z0-9][A-Za-z0-9._-]*$");
-re_static!(_HTML_COMMENT, r"<!--.*?-->", crate::pyre::S);
+re_static!(_KST_RE, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?=\n?\z)");
+re_static!(_REMOTE_NAME_RE, r"^[A-Za-z0-9][A-Za-z0-9._-]*(?=\n?\z)");
+re_static!(_HTML_COMMENT, r"(?s)<!--.*?-->");
 re_static!(_PARA_SPLIT, r"\n[ \t]*\n");
-re_static!(_HW_MULT, r"x\d+$");
+re_static!(_HW_MULT, r"x\d+(?=\n?\z)");
 pub const _OUT: &str = "[hint catalog]";
 
 // ── Python str helpers (private) ───────────────────────────────────────────────────────────────
@@ -103,7 +103,7 @@ fn _fail<T>(code: &str, message: impl Into<String>, remedy: Option<&str>, exit_c
 
 // ── 순수 헬퍼 ────────────────────────────────────────────────────────────────────────────────
 pub fn extract_brief(body: &str) -> HR<String> {
-    let text = _HTML_COMMENT().sub_literal(body, "");
+    let text = _HTML_COMMENT().replace_literal(body, "");
     for raw in text.split('\n') {
         let line = py_strip(raw);
         if line.is_empty() {
@@ -121,7 +121,7 @@ pub fn extract_brief(body: &str) -> HR<String> {
 }
 
 pub fn annotation_brief(body: &str) -> HR<String> {
-    let sub = _HTML_COMMENT().sub_literal(body, "");
+    let sub = _HTML_COMMENT().replace_literal(body, "");
     let text = py_strip(&sub);
     for para in _PARA_SPLIT().split(text) {
         let lines: Vec<&str> = py_splitlines(&para, false).into_iter().map(py_strip).filter(|l| !l.is_empty()).collect();
@@ -135,7 +135,7 @@ pub fn annotation_brief(body: &str) -> HR<String> {
 pub fn md_cell(s: &J) -> HR<String> {
     let s = if s.is_null() { String::new() } else { s.display() };
     let s = s.replace('|', "\\|").replace('\n', " ").replace('\r', " ");
-    let s = _HTML_COMMENT().sub_literal(&s, "").replace("<!--", "&lt;!--").replace("-->", "--&gt;");
+    let s = _HTML_COMMENT().replace_literal(&s, "").replace("<!--", "&lt;!--").replace("-->", "--&gt;");
     Ok(py_split_ws(&s).join(" "))
 }
 fn mdc(s: &J) -> String {
@@ -208,12 +208,12 @@ pub fn verdict_cell(doc: &J) -> HR<(String, String)> {
     Ok((cell, src))
 }
 
-re_static!(_TAGGER_RE, r"^tagger .* (\d+) [+-]\d{4}$");
+re_static!(_TAGGER_RE, r"^tagger .* (\d+) [+-]\d{4}(?=\n?\z)");
 
 pub fn tagger_utc(header: &str) -> HR<Option<String>> {
     for line in py_splitlines(header, false) {
         if let Some(m) = _TAGGER_RE().match_at_start(line) {
-            let digits = crate::pyre::group(&m, 1).unwrap_or("");
+            let digits = crate::regex::group(&m, 1).unwrap_or("");
             // int(): any Unicode decimal digit; fromtimestamp: year 1..9999 (else OverflowError/ValueError → None).
             let mut n: i128 = 0;
             for c in digits.chars() {
@@ -912,7 +912,7 @@ pub fn _ARCH_RANK() -> &'static J {
 
 pub fn _hw_token(arch: &str) -> HR<String> {
     let head = arch.split('-').next().unwrap_or("").to_lowercase();
-    Ok(_HW_MULT().sub_literal(&head, ""))
+    Ok(_HW_MULT().replace_literal(&head, ""))
 }
 
 pub fn _arch_match(entry_arch: &str, query: Option<&str>) -> HR<String> {

@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use crate::core::{self, HintError, HR};
-use crate::pyre::Re;
+use crate::regex::Re;
 use crate::re_static;
 use crate::value::{Map, J};
 
@@ -67,10 +67,10 @@ fn profile(name: &str) -> Option<&'static [&'static str]> {
 }
 
 // 문서 절번호(§10.1.x · "#### 10.1 …")는 사설 IPv4 가 아니다 — 같은 줄 안 매치 바로 앞의 텍스트로 가른다(tripwire).
-re_static!(RE_SECTION_ANCHOR, r"(?:§[\s\x1c-\x1f]*|^#{1,6}[\s\x1c-\x1f]+)$");
+re_static!(RE_SECTION_ANCHOR, r"(?:§[\s\x1c-\x1f]*|^#{1,6}[\s\x1c-\x1f]+)(?=\n?\z)");
 const ANCHOR_EXCLUDED: [&str; 1] = ["private-ipv4"];
 // `${VAR:-…}` 기본값의 구조적 판별자(매치 직전 텍스트가 `${…:-` 로 끝날 때만 면제 · 면제는 기록한다).
-re_static!(RE_SHELL_DEFAULT, r"\$\{[A-Za-z_][A-Za-z0-9_]*:-$");
+re_static!(RE_SHELL_DEFAULT, r"\$\{[A-Za-z_][A-Za-z0-9_]*:-(?=\n?\z)");
 const SHELL_DEFAULT_PATTERNS: [&str; 1] = ["abs-op-path"];
 
 /// 표시용 매치 절단 길이(code point). Hit.match 자체는 자르지 않는다.
@@ -335,7 +335,7 @@ pub fn _is_comment_echo_of_default(text: &str, start: usize, literal: &str) -> b
         return false;
     }
     let pat = format!(r"\$\{{[A-Za-z_][A-Za-z0-9_]*:-{}[}}]", engine_escape(literal));
-    match Re::try_new(&pat, 0) {
+    match Re::try_new(&pat) {
         Ok(r) => r.is_search(text),
         Err(_) => false,
     }
@@ -696,11 +696,11 @@ pub fn nic_placeholder(label: &str) -> HR<String> {
 // NIC·HCA 장치 이름(닫힌 키 토큰 · tripwire).
 const NIC_KEY_TOKENS: [&str; 10] = ["iface", "ifaces", "ifname", "interface", "interfaces", "nic", "nics", "netdev", "hca", "hcas"];
 re_static!(RE_NIC_VALUE, r"[A-Za-z][A-Za-z0-9._:-]{1,31}");
-re_static!(RE_NIC_KEY_SUFFIX, r"\[[^\]]*\]$");
+re_static!(RE_NIC_KEY_SUFFIX, r"\[[^\]]*\](?=\n?\z)");
 pub const NIC_LABEL_SHARED: &str = "cluster";
 
 pub fn _is_nic_key(key: &str) -> bool {
-    let base = RE_NIC_KEY_SUFFIX().sub_literal(key, "").to_lowercase();
+    let base = RE_NIC_KEY_SUFFIX().replace_literal(key, "").to_lowercase();
     base.split('_').any(|tok| NIC_KEY_TOKENS.contains(&tok))
 }
 
@@ -1101,7 +1101,7 @@ pub fn _compiled(rows: &[(String, String)]) -> HR<(String, Re, Vec<(String, Stri
     order.sort_by(|a, b| clen(&b.0).cmp(&clen(&a.0)).then_with(|| a.0.cmp(&b.0)));
     let py_text: Vec<String> = order.iter().map(|(s, ph)| literal_regex_with(s, Some(ph), py_re_escape)).collect();
     let eng_text: Vec<String> = order.iter().map(|(s, ph)| literal_regex_with(s, Some(ph), engine_escape)).collect();
-    let re = Re::try_new(&eng_text.join("|"), 0).map_err(|e| HintError::py("re.error", e))?;
+    let re = Re::try_new(&eng_text.join("|")).map_err(|e| HintError::py("re.error", e.to_string()))?;
     Ok((py_text.join("|"), re, repl))
 }
 
@@ -1129,7 +1129,7 @@ pub fn substitute(text: &str, table: &[(String, String)], residual: bool) -> HR<
     let mut text = text.to_string();
     if !rows.is_empty() {
         let (_, rx, repl) = _compiled(&rows)?;
-        text = rx.sub_fn(&text, |c| {
+        text = rx.replace_with(&text, |c| {
             let m = c.get(0).unwrap().as_str();
             repl.iter().find(|(l, _)| l == m).map(|(_, p)| p.clone()).unwrap_or_else(|| m.to_string())
         });

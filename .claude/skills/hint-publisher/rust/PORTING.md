@@ -34,7 +34,7 @@ bash .claude/skills/hint-publisher/scripts/render_bench_section.sh    # 원본 r
 - 값: Python `dict`/`list` 는 `value::J`(순서 보존 `Map`). dataclass 는 같은 이름의 `pub struct`(필드 순서 = 선언 순서).
 - 실패: `core::HintError`/`HR<T>`. `core.fail(...)` → `return core::fail(code, msg, remedy)`. 원본이 번역하지 않고
   흘려보내는 내장 예외(`ValueError` 등)는 `HintError::py("ValueError", str(e))`.
-- 정규식: `pyre::Re`(Python 철자 · `re_static!`). `$`(re.M 없음)·`\Z` 는 자동 번역된다.
+- 정규식: 소스 리터럴은 fancy-regex 문법을 쓴다. 끝 앞 마지막 LF 허용은 `(?=\n?\z)`, 절대 끝은 `\z`로 적는다.
 - 출력: `println!`/`eprintln!` 금지 — `io::out/outln/err/errln`(다리가 출력을 캡처한다).
 - JSON 쓰기: `core::dumps`(sort_keys · indent 2 · ensure_ascii=False) · 다른 모양은 `value::dumps_with`.
 - 시각은 주입만. 벽시계를 읽지 않는다.

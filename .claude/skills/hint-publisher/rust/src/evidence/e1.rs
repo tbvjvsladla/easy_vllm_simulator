@@ -53,14 +53,14 @@ pub const KV_CLAMP_KEY: &str = "kv-cache-memory-bytes";
 /// plan_26111615 D4), so it is not staged.
 pub const REL_MANIFEST_CONTRACT_RUNTIME: [&str; 1] = [".claude/skills/adversarial-benchmark/rust/target/release/manifest_contract"];
 
-crate::re_static!(_CELL_RE, r"^[A-Za-z0-9][A-Za-z0-9._-]*$");
-crate::re_static!(_SHA40, r"^[0-9a-f]{40}$");
+crate::re_static!(_CELL_RE, r"^[A-Za-z0-9][A-Za-z0-9._-]*(?=\n?\z)");
+crate::re_static!(_SHA40, r"^[0-9a-f]{40}(?=\n?\z)");
 crate::re_static!(_UTC, r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z");
 crate::re_static!(_REPORT_BORN, r"생성일\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)");
-crate::re_static!(_HISTORY_ARGS, r"^(?:RUN\s+)?\|(\d+)\s+(.*)$");
+crate::re_static!(_HISTORY_ARGS, r"^(?:RUN\s+)?\|(\d+)\s+(.*)(?=\n?\z)");
 crate::re_static!(
     _HF_URL,
-    r"^(?:https?://)?(?:[^/@\s]+@)?(?:huggingface\.co|hf\.co)/([A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*?)(?:\.git)?/?$"
+    r"^(?:https?://)?(?:[^/@\s]+@)?(?:huggingface\.co|hf\.co)/([A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*?)(?:\.git)?/?(?=\n?\z)"
 );
 pub const _UNOBSERVED: [&str; 7] = ["", "n/a", "na", "null", "none", "unknown", "?"];
 pub const _TRUE: [&str; 4] = ["1", "true", "yes", "on"];
@@ -75,14 +75,14 @@ crate::re_static!(e1_digits_re, r"\d+");
 crate::re_static!(e1_upper_key_re, r"[A-Z_][A-Z0-9_]*");
 crate::re_static!(e1_compose_dockerfile_re, r"(?m)^\s*dockerfile:\s*([^#\n]*)");
 crate::re_static!(e1_selector_re, r"\$\{BUILD_DOCKERFILE:?-([^}]*)\}");
-crate::re_static!(e1_created_re, r"^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$");
+crate::re_static!(e1_created_re, r"^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})(?=\n?\z)");
 crate::re_static!(e1_project_re, r"vllm_(.+)_project");
-crate::re_static!(e1_flat_line_re, r"^([A-Za-z0-9_]+):\s*(.*)$");
+crate::re_static!(e1_flat_line_re, r"^([A-Za-z0-9_]+):\s*(.*)(?=\n?\z)");
 crate::re_static!(e1_env_line_re, r"([A-Za-z_][A-Za-z0-9_]*)=(.*)");
-crate::re_static!(e1_ledger_arg_re, r"^ARG\s+([A-Za-z_][A-Za-z0-9_]*)", crate::pyre::M);
+crate::re_static!(e1_ledger_arg_re, r"(?m)^ARG\s+([A-Za-z_][A-Za-z0-9_]*)");
 crate::re_static!(e1_ansi_re, "\\x1b\\[[0-9;]*[A-Za-z]");
-crate::re_static!(e1_primary_re, r"^([0-9.]+)\s*t/s\s*\((.+)\)\s*$");
-crate::re_static!(e1_tps_suffix_re, r"\s*t/s$");
+crate::re_static!(e1_primary_re, r"^([0-9.]+)\s*t/s\s*\((.+)\)\s*(?=\n?\z)");
+crate::re_static!(e1_tps_suffix_re, r"\s*t/s(?=\n?\z)");
 crate::re_static!(e1_lead_digit_re, r"^[0-9]");
 
 // ── private helpers (Python built-in semantics) ─────────────────────────────────────────────────────────────
@@ -483,8 +483,8 @@ impl CGate {
                 return (J::dict(), false);
             }
             let Some(m) = e1_flat_line_re().match_at_start(line) else { return (J::dict(), false) };
-            let key = crate::pyre::group(&m, 1).unwrap_or("").to_string();
-            let mut value = pstrip(crate::pyre::group(&m, 2).unwrap_or("")).to_string();
+            let key = crate::regex::group(&m, 1).unwrap_or("").to_string();
+            let mut value = pstrip(crate::regex::group(&m, 2).unwrap_or("")).to_string();
             let cs: Vec<char> = value.chars().collect();
             if cs.len() >= 2 && cs[0] == '"' && cs[cs.len() - 1] == '"' {
                 value = cs[1..cs.len() - 1].iter().collect::<String>().replace("\\\"", "\"");
@@ -714,9 +714,9 @@ fn sf_read_env_first(path: &Path) -> J {
     let text = read_replace(path).unwrap_or_default();
     for raw in splitlines(&text) {
         if let Some(m) = e1_env_line_re().fullmatch(raw) {
-            let k = crate::pyre::group(&m, 1).unwrap_or("");
+            let k = crate::regex::group(&m, 1).unwrap_or("");
             if !out.contains_key(k) {
-                out.insert(k, crate::pyre::group(&m, 2).unwrap_or(""));
+                out.insert(k, crate::regex::group(&m, 2).unwrap_or(""));
             }
         }
     }
@@ -756,7 +756,7 @@ fn sf_compose_default(path: &Path, key: &str) -> HR<Option<String>> {
         Ok(t) => t,
         Err((ty, e)) => return Err(HintError::py(&ty, e)),
     };
-    let head = crate::pyre::Re::new(&format!(r"(?<!\$)\$\{{{}:?-", fancy_regex::escape(key)), 0);
+    let head = crate::regex::Re::new(&format!(r"(?<!\$)\$\{{{}:?-", fancy_regex::escape(key)));
     for raw in splitlines(&text) {
         let line = sf_strip_comment(raw);
         let Some(m) = head.search(&line) else { continue };
@@ -1244,8 +1244,8 @@ pub fn _history_build_args(text: Option<&str>) -> HR<(J, J)> {
     let mut seen: Vec<(String, Vec<String>)> = Vec::new();
     for line in splitlines(text.unwrap_or("")) {
         let Some(m) = _HISTORY_ARGS().match_at_start(pstrip(line)) else { continue };
-        let n: usize = crate::pyre::group(&m, 1).unwrap_or("0").parse().unwrap_or(usize::MAX);
-        for tok in crate::pyre::group(&m, 2).unwrap_or("").split(' ').take(n) {
+        let n: usize = crate::regex::group(&m, 1).unwrap_or("0").parse().unwrap_or(usize::MAX);
+        for tok in crate::regex::group(&m, 2).unwrap_or("").split(' ').take(n) {
             if let Some((k, v)) = tok.split_once('=') {
                 if e1_upper_key_re().is_full(k) {
                     let i = match seen.iter().position(|(a, _)| a == k) {
@@ -1340,17 +1340,17 @@ pub fn compose_build_dockerfile(compose_path: &J) -> HR<(Option<String>, Option<
         Err((ty, e)) if ty == "UnicodeDecodeError" => return Err(HintError::py(&ty, e)),
         Err(_) => return Ok((None, None)),
     };
-    let block = _COMPOSE_BUILD_BLOCK().search(&text).and_then(|m| crate::pyre::group(&m, 2).map(str::to_string));
+    let block = _COMPOSE_BUILD_BLOCK().search(&text).and_then(|m| crate::regex::group(&m, 2).map(str::to_string));
     let raw = block
         .as_deref()
-        .and_then(|b| e1_compose_dockerfile_re().search(b).and_then(|m| crate::pyre::group(&m, 1).map(str::to_string)))
+        .and_then(|b| e1_compose_dockerfile_re().search(b).and_then(|m| crate::regex::group(&m, 1).map(str::to_string)))
         .map(|g| pstrip(&g).trim_matches(|c| c == '\'' || c == '"').to_string())
         .unwrap_or_default();
     if raw.is_empty() {
         return Ok((None, None));
     }
     if raw.contains('$') {
-        let d = e1_selector_re().fullmatch(&raw).and_then(|m| crate::pyre::group(&m, 1).map(str::to_string)).filter(|s| !s.is_empty());
+        let d = e1_selector_re().fullmatch(&raw).and_then(|m| crate::regex::group(&m, 1).map(str::to_string)).filter(|s| !s.is_empty());
         return Ok((Some("selector".into()), d));
     }
     Ok((Some("literal".into()), Some(raw)))
@@ -1694,9 +1694,9 @@ pub fn _engine_log_driver(repo: &Path, ev: &J) -> HR<(Option<String>, Option<Str
     let mut vals: Vec<(String, String)> = Vec::new();
     for lg in &logs {
         for (i, line) in _log_lines(lg)?.iter().enumerate() {
-            let clean = e1_ansi_re().sub_literal(line, "");
+            let clean = e1_ansi_re().replace_literal(line, "");
             if let Some(m) = _KERNEL_DRIVER().search(&clean) {
-                let v = crate::pyre::group(&m, 1).unwrap_or("").to_string();
+                let v = crate::regex::group(&m, 1).unwrap_or("").to_string();
                 if !vals.iter().any(|(a, _)| *a == v) {
                     vals.push((v, format!("{}:{}", _rel(repo, lg)?, i + 1)));
                 }
@@ -1963,7 +1963,7 @@ pub fn _node_image_id_note(att: &J, iid: &str) -> HR<String> {
 pub fn _utc_z_soft(v: &J) -> HR<Option<String>> {
     let Some(s) = v.as_str().map(pstrip).filter(|s| !s.is_empty()) else { return Ok(None) };
     let Some(m) = e1_created_re().match_at_start(s) else { return Ok(None) };
-    let (d, t, z) = (crate::pyre::group(&m, 1).unwrap(), crate::pyre::group(&m, 2).unwrap(), crate::pyre::group(&m, 3).unwrap());
+    let (d, t, z) = (crate::regex::group(&m, 1).unwrap(), crate::regex::group(&m, 2).unwrap(), crate::regex::group(&m, 3).unwrap());
     if z == "Z" {
         return Ok(Some(format!("{d}T{t}Z")));
     }
@@ -2035,7 +2035,7 @@ pub fn _bind_attestation(repo: &Path, topology: &str, node: &str, cell: &str, bu
     let mut names: Vec<(String, String, &str)> = vec![(format!("attestation_{cell}.json"), "셀 이름".into(), "cell-name")];
     let project = if build["compose_project"].truthy() { build["compose_project"].display() } else { String::new() };
     if let Some(pm) = e1_project_re().fullmatch(&project) {
-        let g = crate::pyre::group(&pm, 1).unwrap_or("");
+        let g = crate::regex::group(&pm, 1).unwrap_or("");
         if g != cell {
             names.push((format!("attestation_{g}.json"), format!("이미지 compose 라벨 {project}"), "compose-label"));
         }
@@ -2270,7 +2270,7 @@ pub fn _report_born_utc(repo: &Path, rel_path: Option<&str>) -> HR<Option<String
     }
     let text = read_replace(&p).map_err(|e| core::io_err(&e, &p))?;
     let head: Vec<&str> = splitlines(&text).into_iter().take(12).collect();
-    Ok(_REPORT_BORN().search(&head.join("\n")).and_then(|m| crate::pyre::group(&m, 1).map(str::to_string)))
+    Ok(_REPORT_BORN().search(&head.join("\n")).and_then(|m| crate::regex::group(&m, 1).map(str::to_string)))
 }
 
 pub fn _require_report_joins_certificate(repo: &Path, report_rel: Option<&str>, cert: &J) -> HR<()> {
@@ -2467,7 +2467,7 @@ pub fn measurement_config(repo: &Path, ev: &J) -> HR<J> {
 
 pub fn _sanitize_dataset_value(v: &J) -> HR<J> {
     let J::Str(s) = v else { return Ok(v.clone()) };
-    Ok(J::Str(_DATASET_HOST_PATH_RE().sub_fn(s, |m| {
+    Ok(J::Str(_DATASET_HOST_PATH_RE().replace_with(s, |m| {
         let whole = m.get(0).unwrap().as_str().trim_end_matches('/');
         let base = whole.rsplit('/').next().unwrap_or("");
         if base.is_empty() {
@@ -2569,12 +2569,12 @@ pub fn _report_verdict_table(repo: &Path, rel_path: Option<&str>) -> HR<J> {
             let v = pstrip(&cells[1].replace("**", "")).to_string();
             if cells[0] == "루브릭 primary" {
                 if let Some(m) = e1_primary_re().match_at_start(&v) {
-                    out.insert("루브릭 primary", crate::pyre::group(&m, 1).unwrap_or(""));
-                    out.insert("_primary_source", crate::pyre::group(&m, 2).unwrap_or(""));
+                    out.insert("루브릭 primary", crate::regex::group(&m, 1).unwrap_or(""));
+                    out.insert("_primary_source", crate::regex::group(&m, 2).unwrap_or(""));
                     continue;
                 }
             }
-            out.insert(cells[0].clone(), e1_tps_suffix_re().sub_literal(&v, ""));
+            out.insert(cells[0].clone(), e1_tps_suffix_re().replace_literal(&v, ""));
         }
     }
     Ok(J::Dict(out))
@@ -2586,9 +2586,9 @@ pub fn _lite_report_numbers(repo: &Path, rel_path: Option<&str>) -> HR<J> {
     for cells in table_rows(repo, rel_path, "## lite 지표")?.unwrap_or_default() {
         if cells.len() >= 2 {
             if let Some((_, key, unit)) = rows.iter().find(|r| r.0 == cells[0]) {
-                let re = crate::pyre::Re::new(&format!(r"([0-9]+(?:\.[0-9]+)?)\s*{}", fancy_regex::escape(unit)), 0);
+                let re = crate::regex::Re::new(&format!(r"([0-9]+(?:\.[0-9]+)?)\s*{}", fancy_regex::escape(unit)));
                 if let Some(m) = re.fullmatch(&cells[1]) {
-                    if let Ok(f) = crate::pyre::group(&m, 1).unwrap_or("").parse::<f64>() {
+                    if let Ok(f) = crate::regex::group(&m, 1).unwrap_or("").parse::<f64>() {
                         out.insert(*key, f);
                     }
                 }

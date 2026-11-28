@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::core::{self, HintError, HR};
-use crate::pyre::{self, Re};
+use crate::regex::{self, Re};
 use crate::value::{Map, J};
 use crate::{jd, jl};
 use super::*;
@@ -17,53 +17,53 @@ use util::*;
 // ── private regex constants (the Python module-level patterns of this range) ──────────────────────
 fn re_post_req() -> &'static Re {
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r#""POST /v1/(?:chat/)?completions HTTP/[0-9.]+""#, 0)
+    re_cached(&C, r#""POST /v1/(?:chat/)?completions HTTP/[0-9.]+""#)
 }
 fn re_exempt_literal() -> &'static Re {
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r"^(shell-default \S+?:\d+: [a-z0-9-]+):.*$", 0)
+    re_cached(&C, r"^(shell-default \S+?:\d+: [a-z0-9-]+):.*(?=\n?\z)")
 }
 fn re_arch_class() -> &'static Re {
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r"\b([A-Z][A-Za-z0-9]*For[A-Z][A-Za-z0-9]*)\b", 0)
+    re_cached(&C, r"\b([A-Z][A-Za-z0-9]*For[A-Z][A-Za-z0-9]*)\b")
 }
 fn re_vllm_py_path() -> &'static Re {
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r"(?<![\w.-])(vllm/[A-Za-z0-9_./-]+\.py)\b", 0)
+    re_cached(&C, r"(?<![\w.-])(vllm/[A-Za-z0-9_./-]+\.py)\b")
 }
 fn re_model_module() -> &'static Re {
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r"vllm/(?:model_executor/)?models/([a-z0-9_]+)(?=[/.])", 0)
+    re_cached(&C, r"vllm/(?:model_executor/)?models/([a-z0-9_]+)(?=[/.])")
 }
 const MODEL_MODULE_GENERIC: [&str; 9] =
     ["registry", "utils", "interfaces", "interfaces_base", "adapters", "module_mapping", "__init__", "config", "vision"];
 fn re_log_call() -> &'static Re {
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r#"\blogger\.(?:info|warning|error|debug|info_once|warning_once)\(\s*f?(['"])((?:(?!\1).)*)\1"#, pyre::S)
+    re_cached(&C, r#"(?s)\blogger\.(?:info|warning|error|debug|info_once|warning_once)\(\s*f?(['"])((?:(?!\1).)*)\1"#)
 }
 fn re_dockerfile_directive() -> &'static Re {
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r"#\s*(?:syntax|escape|check)\s*=[^\n]*\n", pyre::I)
+    re_cached(&C, r"(?i)#\s*(?:syntax|escape|check)\s*=[^\n]*\n")
 }
 fn re_local_date() -> &'static Re {
     // OWNER-MIRROR (same module, part a1): artifacts.py:139 _LOCAL_DATE
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r"^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$", 0)
+    re_cached(&C, r"^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?=\n?\z)")
 }
 fn re_engine_ts() -> &'static Re {
     // OWNER-MIRROR (hintlib/evidence.py::_ENGINE_TS)
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r"\b(?:INFO|WARNING|ERROR|DEBUG|CRITICAL)\s+(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\b", 0)
+    re_cached(&C, r"\b(?:INFO|WARNING|ERROR|DEBUG|CRITICAL)\s+(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\b")
 }
 fn re_ansi() -> &'static Re {
     // OWNER-MIRROR (hintlib/evidence.py::_ANSI)
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, "\x1b\\[[0-9;]*[A-Za-z]", 0)
+    re_cached(&C, "\x1b\\[[0-9;]*[A-Za-z]")
 }
 fn re_rerender_by() -> &'static Re {
     // OWNER-MIRROR (same module, part a1): artifacts.py:1045 RERENDER_GENERATED_BY_RE
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r"^renderer@[0-9a-f]{12}\Z", 0)
+    re_cached(&C, r"^renderer@[0-9a-f]{12}\z")
 }
 
 fn key_err(k: &str) -> HintError {
@@ -102,7 +102,7 @@ pub fn _strip_comment(value: &str) -> HR<(String, Option<String>)> {
 
 fn re_knob() -> &'static Re {
     static C: OnceLock<Re> = OnceLock::new();
-    re_cached(&C, r"^([A-Za-z][A-Za-z0-9_-]*)\s*:(.*)$", 0)
+    re_cached(&C, r"^([A-Za-z][A-Za-z0-9_-]*)\s*:(.*)(?=\n?\z)")
 }
 
 /// `_serving_yaml_knobs` — top-level knobs of the serving yaml.
@@ -125,14 +125,14 @@ pub fn _serving_yaml_knobs(path: &Path) -> HR<Vec<(String, String, Option<String
             continue;
         }
         let Some(m) = re_knob().match_at_start(raw) else { continue };
-        let (val, comment) = _strip_comment(pyre::group(&m, 2).unwrap_or(""))?;
+        let (val, comment) = _strip_comment(regex::group(&m, 2).unwrap_or(""))?;
         let vc: Vec<char> = val.chars().collect();
         let v = if vc.len() >= 2 && vc[0] == vc[vc.len() - 1] && (vc[0] == '\'' || vc[0] == '"') {
             val.trim_matches(|c| c == '\'' || c == '"').to_string()
         } else {
             val
         };
-        out.push((pyre::group(&m, 1).unwrap_or("").to_string(), v, comment));
+        out.push((regex::group(&m, 1).unwrap_or("").to_string(), v, comment));
         cur = Some(out.len() - 1);
     }
     Ok(out)
@@ -160,7 +160,7 @@ pub fn _first_measure_utc(repo: &Path, ev: &J) -> HR<(Option<String>, Option<Str
         let date = doc.as_ref().map(|d| g(d, "date")).unwrap_or(J::Null);
         let ds = if date.truthy() { s(&date) } else { String::new() };
         if let Some(m) = re_local_date().match_at_start(&ds) {
-            let gp = |i| pyre::group(&m, i).unwrap_or("").to_string();
+            let gp = |i| regex::group(&m, i).unwrap_or("").to_string();
             let utc = format!("{}-{}-{}T{}:{}:{}Z", gp(1), gp(2), gp(3), gp(4), gp(5), gp(6));
             if best.as_ref().map(|b| utc < b.0).unwrap_or(true) {
                 best = Some((utc, rel_posix(repo, &f)?));
@@ -439,7 +439,7 @@ pub fn _require_registered(repo: &Path, missing: &[String]) -> HR<()> {
 /// `_exempt_record` — drop the matched original text from a PII exemption record.
 pub fn _exempt_record(rec: &str) -> HR<String> {
     Ok(match re_exempt_literal().match_at_start(rec) {
-        Some(m) => pyre::group(&m, 1).unwrap_or("").to_string(),
+        Some(m) => regex::group(&m, 1).unwrap_or("").to_string(),
         None => rec.to_string(),
     })
 }
@@ -563,10 +563,10 @@ pub fn _log_signatures(text: &str) -> HR<Vec<String>> {
     let mut sigs: Vec<String> = Vec::new();
     let splitter = {
         static C: OnceLock<Re> = OnceLock::new();
-        re_cached(&C, r"[%{]", 0)
+        re_cached(&C, r"[%{]")
     };
     for m in re_log_call().finditer(text) {
-        let lit0 = pyre::group(&m, 2).unwrap_or("");
+        let lit0 = regex::group(&m, 2).unwrap_or("");
         let first = splitter.split(lit0).into_iter().next().unwrap_or_default();
         let lit = py_strip(&first).to_string();
         if clen(&lit) as i64 >= _SIG_MIN && !sigs.contains(&lit) {
@@ -588,7 +588,7 @@ pub fn _patch_declared(text: &str, trigger: Option<&str>) -> HR<J> {
         .filter(|p| {
             !re_model_module()
                 .match_at_start(p)
-                .map(|mm| !MODEL_MODULE_GENERIC.contains(&pyre::group(&mm, 1).unwrap_or("")))
+                .map(|mm| !MODEL_MODULE_GENERIC.contains(&regex::group(&mm, 1).unwrap_or("")))
                 .unwrap_or(false)
         })
         .collect();
@@ -709,12 +709,12 @@ pub fn _default_basis(slot: &str, row: &J, name: &str) -> HR<String> {
 /// `_compose_volumes` — relative host dir → container path.
 pub fn _compose_volumes(text: &str) -> HR<J> {
     static C: OnceLock<Re> = OnceLock::new();
-    let re = re_cached(&C, r#"(?m)^\s*-\s*['"]?\./([A-Za-z0-9_.-]+)/?:(/[A-Za-z0-9_./-]+)"#, 0);
+    let re = re_cached(&C, r#"(?m)^\s*-\s*['"]?\./([A-Za-z0-9_.-]+)/?:(/[A-Za-z0-9_./-]+)"#);
     let mut out = Map::new();
     for m in re.finditer(text) {
-        let k = pyre::group(&m, 1).unwrap_or("");
+        let k = regex::group(&m, 1).unwrap_or("");
         if !out.contains_key(k) {
-            out.insert(k, pyre::group(&m, 2).unwrap_or("").trim_end_matches('/'));
+            out.insert(k, regex::group(&m, 2).unwrap_or("").trim_end_matches('/'));
         }
     }
     Ok(J::Dict(out))

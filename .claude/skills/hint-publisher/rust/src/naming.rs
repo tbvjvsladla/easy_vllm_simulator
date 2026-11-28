@@ -29,7 +29,7 @@ fn decimal_digit_value(c: u32) -> Option<u32> {
 }
 
 use crate::core::{self, fail, HintError, HR};
-use crate::pyre::named;
+use crate::regex::named;
 use crate::re_static;
 use crate::value::{dumps_unicode, loads, py_repr, Map, J};
 
@@ -53,35 +53,35 @@ pub const V6_TAIL_AXES: [&str; 3] = ["ple", "spec", "graph"];
 const _GRAPH_TOKENS: [&str; 2] = ["eager", "graph"]; // frozenset; sorted order for messages
 pub const TAIL_TOKEN_MAX: usize = 24;
 pub const TAIL_MAX: usize = 64;
-re_static!(_TS_TOKEN_RE, r"^t\d{10}$");
+re_static!(_TS_TOKEN_RE, r"^t\d{10}(?=\n?\z)");
 
 // ── 형태 ─────────────────────────────────────────────────────────────────────────────────────
-re_static!(_TOKEN_RE, r"^[a-z0-9]+$");
+re_static!(_TOKEN_RE, r"^[a-z0-9]+(?=\n?\z)");
 macro_rules! rel {
     () => {
         r"\d+\.\d+\.\d+(?:\.\d+)?(?:[a-z]+\d+)?(?:\.post\d+)?"
     };
 }
-re_static!(_RELEASE_RE, concat!(r"^v?(?P<rel>", rel!(), r")$"));
-re_static!(_DESCRIBE_RE, concat!(r"^v?(?P<rel>", rel!(), r")(?:-\d+-g(?P<g>[0-9a-f]{4,40}))?$"));
-re_static!(_SHA40_RE, r"^[0-9a-f]{40}$");
-re_static!(_VLLM_SEGMENT_RE, concat!(r"^", rel!(), r"(?:-g[0-9a-f]{12})?$"));
+re_static!(_RELEASE_RE, concat!(r"^v?(?P<rel>", rel!(), r")(?=\n?\z)"));
+re_static!(_DESCRIBE_RE, concat!(r"^v?(?P<rel>", rel!(), r")(?:-\d+-g(?P<g>[0-9a-f]{4,40}))?(?=\n?\z)"));
+re_static!(_SHA40_RE, r"^[0-9a-f]{40}(?=\n?\z)");
+re_static!(_VLLM_SEGMENT_RE, concat!(r"^", rel!(), r"(?:-g[0-9a-f]{12})?(?=\n?\z)"));
 pub const UPSTREAM_VLLM_REPOS: [&str; 1] = ["github.com/vllm-project/vllm"];
-re_static!(_REPO_URL_RE, r"^(?:[A-Za-z][A-Za-z0-9+.-]*://)?(?:[^@/\s]+@)?(?P<host>[^/:\s]+)[:/](?P<path>[^\s]+?)(?:\.git)?/*$");
-re_static!(_MODEL_SLUG_RE, r"^[a-z0-9][a-z0-9._-]*$");
-re_static!(_ARCH_V6_LIKE_RE, r"^[^-]+-\d+g\d+n(?:-|$)");
+re_static!(_REPO_URL_RE, r"^(?:[A-Za-z][A-Za-z0-9+.-]*://)?(?:[^@/\s]+@)?(?P<host>[^/:\s]+)[:/](?P<path>[^\s]+?)(?:\.git)?/*(?=\n?\z)");
+re_static!(_MODEL_SLUG_RE, r"^[a-z0-9][a-z0-9._-]*(?=\n?\z)");
+re_static!(_ARCH_V6_LIKE_RE, r"^[^-]+-\d+g\d+n(?:-|(?=\n?\z))");
 re_static!(
     _ARCH_V6_RE,
-    r"^(?P<hw>[a-z0-9]+)-(?P<g>[1-9]\d*)g(?P<n>[1-9]\d*)n-(?P<role>main|sub|cluster)-(?P<target>native|sim-[a-z0-9]+)(?:-(?P<plane>[a-z0-9]+))?$"
+    r"^(?P<hw>[a-z0-9]+)-(?P<g>[1-9]\d*)g(?P<n>[1-9]\d*)n-(?P<role>main|sub|cluster)-(?P<target>native|sim-[a-z0-9]+)(?:-(?P<plane>[a-z0-9]+))?(?=\n?\z)"
 );
-re_static!(_ARCH_LEGACY_NODE_RE, r"^(?P<hw>[a-z0-9]+)-(?P<role>main|sub|cluster)-(?P<target>[a-z0-9][a-z0-9-]*)$");
-re_static!(_ARCH_LEGACY_RE, r"^(?P<hw>[a-z0-9]+)-(?!main-|sub-|cluster-)(?P<target>[a-z0-9][a-z0-9-]*)$");
+re_static!(_ARCH_LEGACY_NODE_RE, r"^(?P<hw>[a-z0-9]+)-(?P<role>main|sub|cluster)-(?P<target>[a-z0-9][a-z0-9-]*)(?=\n?\z)");
+re_static!(_ARCH_LEGACY_RE, r"^(?P<hw>[a-z0-9]+)-(?!main-|sub-|cluster-)(?P<target>[a-z0-9][a-z0-9-]*)(?=\n?\z)");
 re_static!(
     _RECIPE_V6_RE,
-    r"^q(?P<q>[a-z0-9]+)-len(?P<len>[1-9]\d*)-kv(?P<kv>[a-z0-9]+)-ple(?P<ple>[a-z0-9]+)-spec(?P<spec>[1-9]\d*|off)-(?P<graph>graph|eager)$"
+    r"^q(?P<q>[a-z0-9]+)-len(?P<len>[1-9]\d*)-kv(?P<kv>[a-z0-9]+)-ple(?P<ple>[a-z0-9]+)-spec(?P<spec>[1-9]\d*|off)-(?P<graph>graph|eager)(?=\n?\z)"
 );
 const _UNOBSERVED: [&str; 6] = ["", "n/a", "na", "null", "unknown", "?"];
-re_static!(_TEMPLATE_BLANK_RE, r"^(?:<<[^<>]*>>|__[A-Z_]+__)$");
+re_static!(_TEMPLATE_BLANK_RE, r"^(?:<<[^<>]*>>|__[A-Z_]+__)(?=\n?\z)");
 re_static!(_POS_INT_RE, r"[1-9]\d*");
 re_static!(_Q_TOK, r"q[a-z0-9]+");
 re_static!(_LEN_TOK, r"len[1-9]\d*");
@@ -90,7 +90,7 @@ re_static!(_SHORT_SHA_RE, r"[0-9a-f]{7,39}");
 re_static!(_WHEEL_FILE_RE, r"^vllm-([^-]+)-");
 re_static!(
     _VERSION_KEY_RE,
-    r"^v?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:\.?(dev|a|b|rc|post)(\d+))?(?:\.post(\d+))?(?:-g([0-9a-f]{12})|\+g([0-9a-f]+))?$"
+    r"^v?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:\.?(dev|a|b|rc|post)(\d+))?(?:\.post(\d+))?(?:-g([0-9a-f]{12})|\+g([0-9a-f]+))?(?=\n?\z)"
 );
 
 // ── Python str helpers ───────────────────────────────────────────────────────────────────────
@@ -1184,7 +1184,7 @@ pub fn version_key(v: &str) -> HR<VersionKey> {
         Some(m) => m,
         None => return Ok((-1, -1, -1, -1, -1, -1, -1, 0, v.to_string())),
     };
-    let gi = |i: usize| crate::pyre::group(&m, i);
+    let gi = |i: usize| crate::regex::group(&m, i);
     let rank = match gi(5) {
         Some("dev") => 0,
         Some("a") => 1,
@@ -1826,7 +1826,7 @@ fn _resolve_vllm(d: &J, src: &str) -> HR<(Axis, J)> {
     let mut file_ver: Option<String> = None;
     if let Some(uf) = &url_file {
         if let Some(fm) = _WHEEL_FILE_RE().match_at_start(uf) {
-            file_ver = crate::pyre::group(&fm, 1).map(str::to_string);
+            file_ver = crate::regex::group(&fm, 1).map(str::to_string);
         }
     }
     let cands = [

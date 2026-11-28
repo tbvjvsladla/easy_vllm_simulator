@@ -9,35 +9,35 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::core::{self, HintError, HR};
-use crate::pyre::{group, named, Re};
+use crate::regex::{group, named, Re};
 use crate::value::{py_repr, Map, J};
 use crate::{jd, jl};
 use super::*;
 
 // ── private copies of part-1 constants/patterns (same values as template.py:169–357) ──────────
 // Part 1 owns these names; t2 keeps private copies so it compiles independently of how t1 spells them.
-crate::re_static!(rx_fact_open, r"^<!--\s*FACT:([a-z0-9_]+)\s*-->\s*$");
-crate::re_static!(rx_fact_close, r"^<!--\s*/FACT:([a-z0-9_]+)\s*-->\s*$");
-crate::re_static!(rx_bench_mark, r"^<!--\s*BENCH_SECTION\s*-->\s*$");
-crate::re_static!(rx_prompt_open, r"^<!--\s*PROMPT\s*$");
-crate::re_static!(rx_h2, r"^##\s+(.+?)\s*$");
-crate::re_static!(rx_chapter, r"^(\d+\.\d+)\s+(.+)$");
+crate::re_static!(rx_fact_open, r"^<!--\s*FACT:([a-z0-9_]+)\s*-->\s*(?=\n?\z)");
+crate::re_static!(rx_fact_close, r"^<!--\s*/FACT:([a-z0-9_]+)\s*-->\s*(?=\n?\z)");
+crate::re_static!(rx_bench_mark, r"^<!--\s*BENCH_SECTION\s*-->\s*(?=\n?\z)");
+crate::re_static!(rx_prompt_open, r"^<!--\s*PROMPT\s*(?=\n?\z)");
+crate::re_static!(rx_h2, r"^##\s+(.+?)\s*(?=\n?\z)");
+crate::re_static!(rx_chapter, r"^(\d+\.\d+)\s+(.+)(?=\n?\z)");
 crate::re_static!(rx_fence, r"^\s*```");
-crate::re_static!(rx_fence_close, r"^\s*```\s*$");
-crate::re_static!(rx_event_fence, r"^```hint-event\s*$");
+crate::re_static!(rx_fence_close, r"^\s*```\s*(?=\n?\z)");
+crate::re_static!(rx_event_fence, r"^```hint-event\s*(?=\n?\z)");
 crate::re_static!(rx_excerpt_any, r"^>\s*\[원문\]");
-crate::re_static!(rx_excerpt_head, r"^>\s*\[원문\]\s+(?P<stem>[^\s§]+)\s+§\s*(?P<section>\S.*?)\s*$");
-crate::re_static!(rx_selfcheck_open, r"^<!--\s*SELFCHECK\s*$");
+crate::re_static!(rx_excerpt_head, r"^>\s*\[원문\]\s+(?P<stem>[^\s§]+)\s+§\s*(?P<section>\S.*?)\s*(?=\n?\z)");
+crate::re_static!(rx_selfcheck_open, r"^<!--\s*SELFCHECK\s*(?=\n?\z)");
 crate::re_static!(rx_selfcheck_residue, r"<!--\s*SELFCHECK\b");
-crate::re_static!(rx_prompt_field, r"^([^\s:][^:]*?):\s*(.*)$");
-crate::re_static!(rx_event_key, r"^([^\s:#][^\s:]*)\s*:\s*(.*)$");
+crate::re_static!(rx_prompt_field, r"^([^\s:][^:]*?):\s*(.*)(?=\n?\z)");
+crate::re_static!(rx_event_key, r"^([^\s:#][^\s:]*)\s*:\s*(.*)(?=\n?\z)");
 crate::re_static!(rx_readme_token, r"\{\{([A-Z_]+)\}\}");
 crate::re_static!(rx_ws, r"\s+");
 crate::re_static!(rx_ellipsis, r"…|\.\.\.");
-crate::re_static!(rx_md_heading, r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$");
-crate::re_static!(rx_line_label, r"^L(\d+)-(\d+)$");
+crate::re_static!(rx_md_heading, r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*(?=\n?\z)");
+crate::re_static!(rx_line_label, r"^L(\d+)-(\d+)(?=\n?\z)");
 crate::re_static!(rx_snapshot_token, r"[^/\s@]+@[0-9a-f]{7,40}");
-crate::re_static!(rx_snapshot_origin, r"^git:([0-9a-f]{40}):([A-Za-z0-9._/-]+)\Z");
+crate::re_static!(rx_snapshot_origin, r"^git:([0-9a-f]{40}):([A-Za-z0-9._/-]+)\z");
 crate::re_static!(rx_fact_placeholder, r"§\s*\d+\.[xX]\b");
 // `_BRIEF_NUM` without its look-ahead group (the unit = the `[A-Za-z]*` run after the match, computed by hand).
 crate::re_static!(rx_brief_num, r"(?<![0-9A-Za-z_.\-/])(\d[\d,]*(?:\.\d+)*)");
@@ -48,7 +48,7 @@ crate::re_static!(rx_block_split, r"[,·]");
 crate::re_static!(rx_condition, r"([a-z_]+)\s*=\s*(\S+)");
 // OWNER-MIRROR: hintlib/branch.py::PROMPT_RESIDUE_RE (the residue pattern's single owner; branch.rs is another agent's)
 crate::re_static!(rx_prompt_residue, r"<!--\s*PROMPT\b");
-crate::re_static!(_H3, r"^###\s+(.+?)\s*$");
+crate::re_static!(_H3, r"^###\s+(.+?)\s*(?=\n?\z)");
 crate::re_static!(_KEY_SPLIT, r"\s|—|·|\(|:");
 
 const NUM_UNITS: [&str; 16] = ["", "MiB", "GiB", "KiB", "TiB", "MB", "GB", "KB", "TB", "B", "ms", "s", "us", "W", "MHz", "GHz"];
@@ -810,7 +810,7 @@ pub fn _validate_event(ev: &J) -> HR<Vec<(String, String)>> {
     }
     let prefix = EVENT_ID_PREFIX()[kind].as_str().unwrap_or("");
     if let Some(eid) = ev["id"].as_str() {
-        if !eid.is_empty() && !Re::new(&format!("{prefix}\\d+"), 0).is_full(eid) {
+        if !eid.is_empty() && !Re::new(&format!("{prefix}\\d+")).is_full(eid) {
             errs.push(("HINT_EVENT_ID_SHAPE".into(), format!("{kind} 의 id 는 `{prefix}<n>` 이다: {}", py_repr(eid))));
         }
     }
@@ -2075,7 +2075,7 @@ impl<'a> _Sources<'a> {
 }
 
 pub fn _heading_key(text: &str) -> HR<String> {
-    let s = rx_ws().sub_literal(text, " ");
+    let s = rx_ws().replace_literal(text, " ");
     let s = pstrip(&s).trim_start_matches('§');
     let s = strip_set(pstrip(s), "`*");
     Ok(casefold(pstrip(s)))
@@ -2563,7 +2563,7 @@ pub fn lint_with(
                 if pstrip(&piece).is_empty() {
                     continue;
                 }
-                if (clen(&rx_ws().sub_literal(&piece, "")) as i64) < MIN_SIGNATURE_CHARS {
+                if (clen(&rx_ws().replace_literal(&piece, "")) as i64) < MIN_SIGNATURE_CHARS {
                     add(
                         "HINT_SIGNATURE_TOO_SHORT",
                         fname,

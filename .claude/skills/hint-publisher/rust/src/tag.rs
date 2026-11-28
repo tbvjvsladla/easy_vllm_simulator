@@ -38,10 +38,10 @@ pub fn _FOOTER_SPECS(ver: &str) -> Option<(&'static str, &'static [&'static str]
 }
 const FOOTER_VERSIONS: [&str; 2] = ["1", "2"];
 pub const RETIRED_FOOTER_KEYS: [&str; 3] = ["certificate_sha256", "identity_sha256", "manifest_sha256"];
-crate::re_static!(_FOOTER_LINE_RE, r"^([a-z0-9_]+): (.*)$");
-crate::re_static!(_SHA40_RE, r"^[0-9a-f]{40}$");
-crate::re_static!(_BENCH_CERT_RE, r"^benchmark_[^/]+\.yaml$");
-crate::re_static!(_BENCH_REPORT_RE, r"^bench_report_[^/]+\.md$");
+crate::re_static!(_FOOTER_LINE_RE, r"^([a-z0-9_]+): (.*)(?=\n?\z)");
+crate::re_static!(_SHA40_RE, r"^[0-9a-f]{40}(?=\n?\z)");
+crate::re_static!(_BENCH_CERT_RE, r"^benchmark_[^/]+\.yaml(?=\n?\z)");
+crate::re_static!(_BENCH_REPORT_RE, r"^bench_report_[^/]+\.md(?=\n?\z)");
 
 // ── annotation ───────────────────────────────────────────────────────────────────────────────
 pub const ANNOTATION_POINTER: &str = "전체 지도·서사·재현 키트는 이 태그의 zip(archive) 안에 있다 — `00-hint.md` 부터 읽는다.";
@@ -745,7 +745,7 @@ pub const SOURCE_DEPENDENT_LINT_CODES: [&str; 11] = [
     "HINT_LINEAGE_DOC_UNREADABLE",
 ];
 pub const INFO_SOURCE_CHANGED: &str = "INFO: 출처 변경됨(봉인 뒤)";
-crate::re_static!(_SHA256_RE, r"^[0-9a-f]{64}$");
+crate::re_static!(_SHA256_RE, r"^[0-9a-f]{64}(?=\n?\z)");
 
 /// 페이로드 `LINEAGE.json` 의 `sealed_sources` → (목록 | None, 모양 결함 문제 목록).
 pub fn sealed_sources(repo: &Path, anchor: &str) -> HR<(Option<Vec<J>>, Vec<String>)> {
@@ -1150,7 +1150,7 @@ pub fn _redact_url(url: &str) -> HR<String> {
     Ok(redact(url))
 }
 fn redact(url: &str) -> String {
-    _USERINFO_RE().sub_fn(url, |c| format!("{}***@", c.get(1).map(|m| m.as_str()).unwrap_or("")))
+    _USERINFO_RE().replace_with(url, |c| format!("{}***@", c.get(1).map(|m| m.as_str()).unwrap_or("")))
 }
 
 pub fn _require_remote_arg(remote: &str) -> HR<()> {
@@ -1222,7 +1222,7 @@ fn urlsplit_userinfo(url: &str) -> Result<(Option<String>, Option<String>), Stri
             None => hp.split_once(':').map(|x| x.0).unwrap_or(hp).to_string(),
         };
         if hostname.starts_with('v') {
-            let ok = crate::pyre::Re::new(r"\Av[a-fA-F0-9]+\..+\Z", 0).is_match(&hostname);
+            let ok = crate::regex::Re::new(r"\Av[a-fA-F0-9]+\..+\z").is_match(&hostname);
             if !ok {
                 return Err("IPvFuture address is invalid".into());
             }

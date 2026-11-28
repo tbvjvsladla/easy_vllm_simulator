@@ -15,12 +15,12 @@
 //!     render_bench_section  bench_report 판독기(scripts/render_bench_section.py)
 //!     cli        단일 CLI(scripts/hint.py)
 //!
-//! Shared porting substrate: `value` (the dynamic `J` value + Python-exact json), `pyre` (Python `re`), `io` (capturable
+//! Shared code: `value` (the dynamic `J` value + Python-exact json), `regex` (native patterns), `io` (capturable
 //! stdout/stderr), `api` (the JSON-lines bridge the golden checks drive).
 //!
 //! No side effect at load time; the repository is always an argument. This crate never starts a Python interpreter.
 pub mod io;
-pub mod pyre;
+pub mod regex;
 pub mod value;
 
 pub mod core;

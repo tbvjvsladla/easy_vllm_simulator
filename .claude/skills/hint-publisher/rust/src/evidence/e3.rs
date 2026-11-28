@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::core::{self, Civil, HintError, HR};
-use crate::pyre::Re;
+use crate::regex::Re;
 use crate::value::{py_repr, Map, J};
 use crate::{jd, jl, re_static};
 use super::*;
@@ -18,7 +18,7 @@ macro_rules! prx {
     ($name:ident, $pat:expr) => {
         fn $name() -> &'static Re {
             static C: OnceLock<Re> = OnceLock::new();
-            C.get_or_init(|| Re::new($pat, 0))
+            C.get_or_init(|| Re::new($pat))
         }
     };
 }
@@ -26,17 +26,17 @@ macro_rules! prx {
 prx!(rx_ansi, r"\x1b\[[0-9;]*[A-Za-z]");
 prx!(rx_engine_ts, r"\b(?:INFO|WARNING|ERROR|DEBUG|CRITICAL)\s+(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\b");
 prx!(rx_utc, r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z");
-prx!(rx_sha40, r"^[0-9a-f]{40}$");
-prx!(rx_cell, r"^[A-Za-z0-9][A-Za-z0-9._-]*$");
+prx!(rx_sha40, r"^[0-9a-f]{40}(?=\n?\z)");
+prx!(rx_cell, r"^[A-Za-z0-9][A-Za-z0-9._-]*(?=\n?\z)");
 prx!(rx_simlog_ref, r#"docs/simlog/([^\s`'"()<>|/]+)/"#);
-prx!(rx_ray_dedup, r"\s*\[repeated (\d+)x across cluster\].*$");
+prx!(rx_ray_dedup, r"\s*\[repeated (\d+)x across cluster\].*(?=\n?\z)");
 prx!(rx_nccl_host, r"(?:^|[\s)])([A-Za-z0-9][A-Za-z0-9.-]*):\d+:\d+ \[\d+\] NCCL INFO");
 prx!(rx_ray_ip, r"\bip=(\d{1,3}(?:\.\d{1,3}){3})\)");
 prx!(rx_node_ph, r"<node:([A-Za-z0-9_-]+)>");
 prx!(rx_env_echo, r"\bNCCL INFO (NCCL_[A-Z0-9_]+) set by environment to (\S+)");
 prx!(rx_param_echo, r"\bNCCL INFO (NCCL_[A-Z0-9_]+) set to (\S+)");
 prx!(rx_rt_network, r"\bNCCL INFO Using network (\S+)");
-prx!(rx_rt_ib, r"\bNCCL INFO NET/IB : Using (.+?)\s*$");
+prx!(rx_rt_ib, r"\bNCCL INFO NET/IB : Using (.+?)\s*(?=\n?\z)");
 prx!(rx_rt_version, r"\bNCCL INFO NCCL version (\S+)");
 prx!(rx_banner1, r"█\s+version\s+(\d+\.\d+\.\d+[0-9A-Za-z.+_-]*)");
 prx!(rx_banner2, r"vLLM API server version (\d+\.\d+\.\d+[0-9A-Za-z.+_-]*)");
@@ -49,12 +49,12 @@ prx!(rx_mmdd_utc, r"\d{4}-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z");
 prx!(rx_mmdd_hms, r"(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})");
 prx!(rx_neg_int_dot, r"-?\d+\.");
 prx!(rx_xyz, r"([0-9]+\.[0-9]+\.[0-9]+)");
-prx!(rx_vllm_pin, r"^vllm==(\S+)\s*$");
+prx!(rx_vllm_pin, r"^vllm==(\S+)\s*(?=\n?\z)");
 prx!(rx_measured_utc_line, r"\s*MEASURED_UTC=");
 prx!(rx_compose_project, r"vllm_(.+)_project");
 prx!(rx_lite_sub, r"_\d{8}T\d{6}Z");
-prx!(rx_utc_parse, r"^(\d{4})-(\d{1,2})-(\d{1,2})T(\d{1,2}):(\d{1,2}):(\d{1,2})Z$");
-prx!(rx_ymd_hms, r"^(\d{4})-(\d{1,2})-(\d{1,2}) (\d{1,2}):(\d{1,2}):(\d{1,2})$");
+prx!(rx_utc_parse, r"^(\d{4})-(\d{1,2})-(\d{1,2})T(\d{1,2}):(\d{1,2}):(\d{1,2})Z(?=\n?\z)");
+prx!(rx_ymd_hms, r"^(\d{4})-(\d{1,2})-(\d{1,2}) (\d{1,2}):(\d{1,2}):(\d{1,2})(?=\n?\z)");
 
 const UNOBSERVED: [&str; 7] = ["", "n/a", "na", "null", "none", "unknown", "?"];
 
@@ -271,7 +271,7 @@ fn rglob(dir: &Path, name: &str, out: &mut BTreeSet<PathBuf>) {
     }
 }
 
-fn ts_of(c: &crate::pyre::Captures<'_>) -> String {
+fn ts_of(c: &crate::regex::Captures<'_>) -> String {
     let g = |i: usize| c.get(i).map(|m| m.as_str()).unwrap_or("");
     format!("{}-{} {}:{}:{}", g(1), g(2), g(3), g(4), g(5))
 }
@@ -393,7 +393,7 @@ struct RunMarks {
 fn run_marks(path: &Path) -> HR<RunMarks> {
     let mut m = RunMarks { pids: BTreeSet::new(), loads: BTreeSet::new(), first_ts: None };
     for line in _log_lines(path)? {
-        let clean = rx_ansi().sub_literal(&line, "");
+        let clean = rx_ansi().replace_literal(&line, "");
         m.pids.extend(_ENGINE_CORE_PID().findall(&clean));
         if let Some(c) = _LOAD_WEIGHTS().search(&clean) {
             m.loads.insert((c[1].to_string(), c[2].to_string()));
@@ -887,9 +887,9 @@ pub fn measurement_env_observed(repo: &Path, ev: &J) -> HR<Vec<J>> {
         let r = rel(&repo, lp)?;
         for (i0, line) in _log_lines(lp)?.iter().enumerate() {
             let i = i0 + 1;
-            let km = if !line.contains("NCCL INFO") { _ENV_KEY_PRESENT_RE().search(&rx_ansi().sub_literal(line, "")).map(|c| c[1].to_string()) } else { None };
+            let km = if !line.contains("NCCL INFO") { _ENV_KEY_PRESENT_RE().search(&rx_ansi().replace_literal(line, "")).map(|c| c[1].to_string()) } else { None };
             if let Some(key) = km {
-                let (node, label) = node_of_line(&rx_ansi().sub_literal(line, ""), &table)?;
+                let (node, label) = node_of_line(&rx_ansi().replace_literal(line, ""), &table)?;
                 let k: K = ("key-present".into(), key.clone(), None, node.clone());
                 if let Some(&ix) = index.get(&k) {
                     rows[ix].2.insert(r.clone());
@@ -918,7 +918,7 @@ pub fn measurement_env_observed(repo: &Path, ev: &J) -> HR<Vec<J>> {
             if !line.contains("NCCL INFO") {
                 continue;
             }
-            let clean = rx_ansi().sub_literal(line, "").trim_end().to_string();
+            let clean = rx_ansi().replace_literal(line, "").trim_end().to_string();
             let dm = rx_ray_dedup().search(&clean).map(|c| (c.get(0).unwrap().start(), c[1].parse::<i64>().unwrap_or(0)));
             let dedup = dm.map(|d| d.1).unwrap_or(0);
             let body = match dm {
@@ -988,7 +988,7 @@ pub fn _banners_of(path: &Path) -> HR<Vec<(i64, String, Option<String>)>> {
     let mut out = Vec::new();
     for (i, line) in _log_lines(path)?.iter().enumerate() {
         for seg in line.split('\r') {
-            let clean = rx_ansi().sub_literal(seg, "");
+            let clean = rx_ansi().replace_literal(seg, "");
             for rx in [rx_banner1(), rx_banner2(), rx_banner3()] {
                 if let Some(m) = rx.search(&clean) {
                     let tm = rx_engine_ts().search(&clean).map(|t| ts_of(&t));
@@ -1386,7 +1386,7 @@ pub fn _cert_vllm_producer(repo: &Path, ev: &J, sel: &J) -> HR<(String, String)>
     let pat = rx_mark_image_rule().search(lines[ir - 1]).map(|c| c[1].to_string()).unwrap_or_default();
     let declared = norm(&meta["image_tag_declared"]);
     let dtext = if declared.truthy() { declared.display() } else { String::new() };
-    let cand: Option<String> = Re::try_new(&pat, 0).ok().and_then(|re| {
+    let cand: Option<String> = crate::regex::legacy_pattern(&pat).ok().and_then(|re| {
         re.search(&dtext).and_then(|c| if c.len() > 1 { c.get(1).map(|m| m.as_str().to_string()) } else { None })
     });
     let env_txt = match ienv {
@@ -1868,7 +1868,7 @@ pub fn _api_server_start(repo: &Path, ev: &J, year_hint: &str) -> HR<(Option<Str
     let dt0 = utc_dt(Some(year_hint));
     for lp in measured_engine_logs_ex_t(repo, ev)?.0 {
         for (i, line) in _log_lines(&lp)?.iter().enumerate() {
-            let clean = rx_ansi().sub_literal(line, "");
+            let clean = rx_ansi().replace_literal(line, "");
             if !_SERVER_STARTING().is_search(&clean) {
                 continue;
             }
@@ -1947,7 +1947,7 @@ pub fn attestation_same_boot(repo: &Path, ev: &J, written: Option<&str>, win: &J
     let mut pids: BTreeSet<String> = BTreeSet::new();
     for lp in measured_engine_logs_ex_t(repo, ev)?.0 {
         let b = std::fs::read(&lp).map_err(|e| py_io(&e, &lp))?;
-        pids.extend(_APISERVER_PID().findall(&rx_ansi().sub_literal(&lossy(&b), "")));
+        pids.extend(_APISERVER_PID().findall(&rx_ansi().replace_literal(&lossy(&b), "")));
     }
     if pids.len() > 1 {
         return Ok(None);
@@ -2030,7 +2030,7 @@ pub fn attestation_same_boot(repo: &Path, ev: &J, written: Option<&str>, win: &J
     Ok(Some(jd! {"basis" => basis, "files" => J::List(files), "strength" => "weak"}))
 }
 
-re_static!(_BENCH_JSON_DATE, r"^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$");
+re_static!(_BENCH_JSON_DATE, r"^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?=\n?\z)");
 pub const LITE_START_NOTE: &str = "lite_bench.sh 가 cold 레그 직전(부하 직전)에 찍는 측정 **시작** 시각";
 
 /// lite-only 셀의 측정 창과 레그 — {start_utc, start_source, end_utc, end_source, raw, raw_doc, legs} | None.

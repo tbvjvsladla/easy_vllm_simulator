@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::core::{self, HintError, HR};
-use crate::pyre::Re;
+use crate::regex::Re;
 use crate::value::{Map, J};
 use crate::{jd, jl};
 use super::*;
@@ -15,23 +15,23 @@ macro_rules! re_priv {
     ($name:ident, $pat:expr) => {
         fn $name() -> &'static Re {
             static CELL: std::sync::OnceLock<Re> = std::sync::OnceLock::new();
-            CELL.get_or_init(|| Re::new($pat, 0))
+            CELL.get_or_init(|| Re::new($pat))
         }
     };
 }
-re_priv!(sha40_re, r"^[0-9a-f]{40}$");
-re_priv!(hf_url_re, r"^(?:https?://)?(?:[^/@\s]+@)?(?:huggingface\.co|hf\.co)/([A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*?)(?:\.git)?/?$");
-re_priv!(gitdir_re, r"^gitdir:\s*(.+)$");
-re_priv!(ref_line_re, r"^ref:\s*(\S+)$");
+re_priv!(sha40_re, r"^[0-9a-f]{40}(?=\n?\z)");
+re_priv!(hf_url_re, r"^(?:https?://)?(?:[^/@\s]+@)?(?:huggingface\.co|hf\.co)/([A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*?)(?:\.git)?/?(?=\n?\z)");
+re_priv!(gitdir_re, r"^gitdir:\s*(.+)(?=\n?\z)");
+re_priv!(ref_line_re, r"^ref:\s*(\S+)(?=\n?\z)");
 re_priv!(base_model_key_re, r"^base_model\s*:");
-re_priv!(list_item_re, r"^\s*-\s*(.+)$");
+re_priv!(list_item_re, r"^\s*-\s*(.+)(?=\n?\z)");
 re_priv!(hf_id_re, r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*");
 re_priv!(compose_var_re, r"\$\{(\w+)(?::-[^}]*)?\}");
 re_priv!(compose_var_default_re, r"\$\{(\w+)(?::-([^}]*))?\}");
 re_priv!(spec_sh_re, r"--speculative[-_]config\b|--num[-_]speculative[-_]tokens\b");
 re_priv!(eager_sh_re, r"--enforce[-_]eager\b");
 re_priv!(anchor_re, r"[0-9a-f]{40}");
-re_priv!(approval_utc_re, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$");
+re_priv!(approval_utc_re, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z(?=\n?\z)");
 
 /// Python `==` on JSON values: dicts compare order-insensitively, numbers by value (`1 == 1.0 == True`).
 fn py_eq(a: &J, b: &J) -> bool {
@@ -415,10 +415,10 @@ fn text_lines_keepends(text: &str) -> Vec<String> {
 // OWNER-MIRROR: check_smoke_model.py::read_app_models_host_token
 fn sm_read_app_models_host_token(compose: &Path, container_root: &str) -> HR<Option<String>> {
     let text = core::read_text(compose).map_err(|e| HintError::py("OSError", e))?;
-    let re = Re::new(&format!(r"-\s*(\S+):{}(?::[a-z]+)?\s*(?:#.*)?$", re_escape(container_root)), 0);
+    let re = Re::new(&format!(r"-\s*(\S+):{}(?::[a-z]+)?\s*(?:#.*)?(?=\n?\z)", re_escape(container_root)));
     for line in text_lines_keepends(&text) {
         if let Some(c) = re.search(&line) {
-            return Ok(crate::pyre::group(&c, 1).map(str::to_string));
+            return Ok(crate::regex::group(&c, 1).map(str::to_string));
         }
     }
     Ok(None)
@@ -430,10 +430,10 @@ fn sm_read_manifest_field(base: &Path, field: &str) -> HR<Option<String>> {
         return Ok(None);
     }
     let text = core::read_text(&p).map_err(|e| HintError::py("OSError", e))?;
-    let re = Re::new(&format!(r"\s*{}\s*:\s*(\S+)", re_escape(field)), 0);
+    let re = Re::new(&format!(r"\s*{}\s*:\s*(\S+)", re_escape(field)));
     for line in text_lines_keepends(&text) {
         if let Some(c) = re.match_at_start(&line) {
-            let v = crate::pyre::group(&c, 1).unwrap_or("");
+            let v = crate::regex::group(&c, 1).unwrap_or("");
             return Ok(Some(strip_chars(v.trim(), "'\"").to_string()));
         }
     }
@@ -442,8 +442,8 @@ fn sm_read_manifest_field(base: &Path, field: &str) -> HR<Option<String>> {
 // OWNER-MIRROR: check_smoke_model.py::resolve_app_models_host_root
 fn sm_resolve_app_models_host_root(token: &str, base: &Path) -> HR<Option<String>> {
     let Some(c) = compose_var_default_re().fullmatch(token) else { return Ok(Some(token.to_string())) };
-    let var = crate::pyre::group(&c, 1).unwrap_or("").to_string();
-    let default = crate::pyre::group(&c, 2).map(str::to_string);
+    let var = crate::regex::group(&c, 1).unwrap_or("").to_string();
+    let default = crate::regex::group(&c, 2).map(str::to_string);
     if let Ok(v) = std::env::var(&var) {
         if !v.is_empty() {
             return Ok(Some(v));
@@ -1006,7 +1006,7 @@ pub fn _checkpoint(repo: &Path, ev: &J) -> HR<J> {
         Some(t) => sm_resolve_app_models_host_root(t, &base)?,
         None => None,
     };
-    let field = compose_var_re().fullmatch(token.as_deref().unwrap_or("")).and_then(|c| crate::pyre::group(&c, 1).map(|s| s.to_lowercase()));
+    let field = compose_var_re().fullmatch(token.as_deref().unwrap_or("")).and_then(|c| crate::regex::group(&c, 1).map(|s| s.to_lowercase()));
     let label = match &field {
         Some(f) if !f.is_empty() => format!("<manifest.{f}>"),
         _ => format!("<compose:{root} 마운트>"),
@@ -1024,7 +1024,7 @@ pub fn _checkpoint(repo: &Path, ev: &J) -> HR<J> {
     }
 }
 
-crate::re_static!(_GIT_REF_RE, r"^refs/[A-Za-z0-9._/-]+$");
+crate::re_static!(_GIT_REF_RE, r"^refs/[A-Za-z0-9._/-]+(?=\n?\z)");
 
 /// 체크포인트를 받아 온 커밋 — 체크포인트 `.git` 의 HEAD(→ ref → loose ref 또는 packed-refs). git 은 부르지 않는다.
 pub fn _hf_revision(host: &Path, label: &str, measured: Option<&str>) -> HR<(Option<String>, String)> {
@@ -1033,7 +1033,7 @@ pub fn _hf_revision(host: &Path, label: &str, measured: Option<&str>) -> HR<(Opt
         if gd.is_file() {
             let t = read_lossy(&gd)?;
             if let Some(c) = gitdir_re().match_at_start(t.trim()) {
-                gd = core::resolve(&host.join(crate::pyre::group(&c, 1).unwrap_or("").trim()));
+                gd = core::resolve(&host.join(crate::regex::group(&c, 1).unwrap_or("").trim()));
             }
         }
         if !gd.join("HEAD").is_file() {
@@ -1050,7 +1050,7 @@ pub fn _hf_revision(host: &Path, label: &str, measured: Option<&str>) -> HR<(Opt
     if sha40_re().is_match(&head) {
         return _revision_at(&g, &head, &format!("체크포인트 .git/HEAD(detached · {label}) — checkout 커밋(작업트리 일치는 미검증)"), measured);
     }
-    let rf = ref_line_re().match_at_start(&head).and_then(|c| crate::pyre::group(&c, 1).map(str::to_string)).unwrap_or_default();
+    let rf = ref_line_re().match_at_start(&head).and_then(|c| crate::regex::group(&c, 1).map(str::to_string)).unwrap_or_default();
     if !_GIT_REF_RE().is_match(&rf) || rf.split('/').any(|p| p == "..") {
         return Ok((None, format!("체크포인트 .git/HEAD 가 SHA·ref 모양이 아니다({label}) — revision 미관측")));
     }
@@ -1107,7 +1107,7 @@ pub fn _hf_revision(host: &Path, label: &str, measured: Option<&str>) -> HR<(Opt
     _revision_at(&g, &sha, &format!("체크포인트 .git HEAD → {rf} → {how}({label}){tail} — checkout 커밋(작업트리 일치는 미검증)"), measured)
 }
 
-crate::re_static!(_REFLOG_RE, r"^([0-9a-f]{40}) ([0-9a-f]{40}) .*? (\d{9,11}) [+-]\d{4}(?:\t|$)");
+crate::re_static!(_REFLOG_RE, r"^([0-9a-f]{40}) ([0-9a-f]{40}) .*? (\d{9,11}) [+-]\d{4}(?:\t|(?=\n?\z))");
 
 /// 지금의 HEAD 가 측정 시점의 checkout 과 같은가 — 체크포인트 reflog(`logs/HEAD`) 대조.
 pub fn _revision_at(g: &Path, sha: &str, desc: &str, measured: Option<&str>) -> HR<(Option<String>, String)> {
@@ -1119,8 +1119,8 @@ pub fn _revision_at(g: &Path, sha: &str, desc: &str, measured: Option<&str>) -> 
     let mut moves: Vec<(String, String)> = Vec::new();
     for ln in text.split('\n') {
         if let Some(c) = _REFLOG_RE().match_at_start(ln) {
-            let ep: i64 = crate::pyre::group(&c, 3).unwrap_or("0").parse().unwrap_or(0);
-            moves.push((crate::pyre::group(&c, 2).unwrap_or("").to_string(), core::Civil::from_epoch(ep).iso() + "Z"));
+            let ep: i64 = crate::regex::group(&c, 3).unwrap_or("0").parse().unwrap_or(0);
+            moves.push((crate::regex::group(&c, 2).unwrap_or("").to_string(), core::Civil::from_epoch(ep).iso() + "Z"));
         }
     }
     if moves.is_empty() {
@@ -1158,7 +1158,7 @@ pub fn _hf_repo(host: &Path, label: &str) -> HR<(Option<String>, String)> {
         if s.starts_with("url") && s.contains('=') {
             let v = s.splitn(2, '=').nth(1).unwrap_or("").trim();
             if let Some(c) = hf_url_re().match_at_start(v) {
-                return Ok((crate::pyre::group(&c, 1).map(str::to_string), format!("체크포인트 .git/config remote url(huggingface.co · {label})")));
+                return Ok((crate::regex::group(&c, 1).map(str::to_string), format!("체크포인트 .git/config remote url(huggingface.co · {label})")));
             }
         }
     }
@@ -1191,7 +1191,7 @@ pub fn _base_model(host: &Path, label: &str) -> HR<(Option<String>, String)> {
         }
         if on {
             if let Some(c) = list_item_re().match_at_start(ln) {
-                vals.push(strip_chars(crate::pyre::group(&c, 1).unwrap_or("").trim(), "'\"").to_string());
+                vals.push(strip_chars(crate::regex::group(&c, 1).unwrap_or("").trim(), "'\"").to_string());
                 continue;
             }
             on = false;
@@ -1587,8 +1587,8 @@ pub fn naming_facts(repo: &Path, ev: &J) -> HR<J> {
 }
 
 // ── 이름 꼬리 근거 대조 입력 ───────────────────────────────────────────────────────────────────────────────────
-crate::re_static!(_SH_FLAG_RE, r"^--([A-Za-z0-9][A-Za-z0-9_-]*)(?:=(.*))?$");
-crate::re_static!(_SH_ASSIGN_RE, r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$");
+crate::re_static!(_SH_FLAG_RE, r"^--([A-Za-z0-9][A-Za-z0-9_-]*)(?:=(.*))?(?=\n?\z)");
+crate::re_static!(_SH_ASSIGN_RE, r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)(?=\n?\z)");
 
 /// 평탄화 값 → 문자열(bool 소문자 · None 빈 문자열 · 컨테이너 = 정렬 압축 JSON).
 pub fn _flat_str(v: &J) -> HR<String> {
@@ -1641,12 +1641,12 @@ pub fn _flat_env(text: &str) -> HR<J> {
             continue;
         }
         if let Some(c) = _SH_ASSIGN_RE().match_at_start(s) {
-            let mut val: String = crate::pyre::group(&c, 2).unwrap_or("").trim().to_string();
+            let mut val: String = crate::regex::group(&c, 2).unwrap_or("").trim().to_string();
             let ch: Vec<char> = val.chars().collect();
             if ch.len() >= 2 && ch[0] == ch[ch.len() - 1] && (ch[0] == '\'' || ch[0] == '"') {
                 val = ch[1..ch.len() - 1].iter().collect();
             }
-            out.insert(crate::pyre::group(&c, 1).unwrap_or(""), val);
+            out.insert(crate::regex::group(&c, 1).unwrap_or(""), val);
         }
     }
     Ok(J::Dict(out))
@@ -1736,16 +1736,16 @@ pub fn _flat_sh(text: &str) -> HR<J> {
             continue;
         }
         if let Some(c) = _SH_ASSIGN_RE().match_at_start(s) {
-            let v = crate::pyre::group(&c, 2).unwrap_or("").trim();
+            let v = crate::regex::group(&c, 2).unwrap_or("").trim();
             if !v.contains(' ') {
-                out.insert(crate::pyre::group(&c, 1).unwrap_or(""), strip_chars(v, "'\""));
+                out.insert(crate::regex::group(&c, 1).unwrap_or(""), strip_chars(v, "'\""));
             }
         }
         let Ok(toks) = shlex_split(s) else { continue };
         for (i, t) in toks.iter().enumerate() {
             let Some(fm) = _SH_FLAG_RE().match_at_start(t) else { continue };
-            let name = crate::pyre::group(&fm, 1).unwrap_or("");
-            if let Some(v) = crate::pyre::group(&fm, 2) {
+            let name = crate::regex::group(&fm, 1).unwrap_or("");
+            if let Some(v) = crate::regex::group(&fm, 2) {
                 out.insert(format!("--{name}"), v);
             } else if i + 1 < toks.len() && !toks[i + 1].starts_with("--") && !["\\", "|", "&&", ";"].contains(&toks[i + 1].as_str()) {
                 out.insert(format!("--{name}"), toks[i + 1].clone());
@@ -2077,7 +2077,7 @@ pub fn _graph_fact(repo: &Path, ev: &J, y: &J, yrel: &str) -> HR<J> {
                        "evidence" => jd! {"file" => yrel, "key" => k.clone(), "value" => _flat_str(&v)?}});
     }
     if let Some(m) = eager_sh_re().search(&sh_text) {
-        let g0 = crate::pyre::group(&m, 0).unwrap_or("").to_string();
+        let g0 = crate::regex::group(&m, 0).unwrap_or("").to_string();
         let flat = _flat_sh(&sh_text)?;
         let val = flat.get(&g0).cloned().unwrap_or(J::from("true"));
         return Ok(jd! {"raw" => "eager", "source" => format!("러너 --enforce-eager({})", ps(&sh_rel)),

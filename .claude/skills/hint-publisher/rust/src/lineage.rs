@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::core::{self, fail, HintError, HR};
-use crate::pyre::{self, Re};
+use crate::regex::{self, Re};
 use crate::value::{dumps_with, py_repr, Dump, Map, J};
 use crate::{jd, re_static};
 
@@ -70,11 +70,11 @@ fn kind_rank(k: &str) -> i64 {
     }
 }
 
-re_static!(tool_snapshot_re, r"^inputs/sources/([A-Za-z0-9][A-Za-z0-9._-]*)@([0-9a-f]{12})\Z");
-re_static!(tool_origin_re, r"^git:([0-9a-f]{40}):([A-Za-z0-9._/-]+)\Z");
-re_static!(sweep_map_re, r"^sweep_map_(\d{8})(?:_(\d{2})_(\d{2}))?_(.+)\.(md|json)\Z");
-re_static!(simlog_modern_re, r"^(\d{8})(?:_(\d{2})_(\d{2}))?_(.+)\Z");
-re_static!(simlog_legacy_re, r"^(\d{10})_(\d+)_(.+)\Z");
+re_static!(tool_snapshot_re, r"^inputs/sources/([A-Za-z0-9][A-Za-z0-9._-]*)@([0-9a-f]{12})\z");
+re_static!(tool_origin_re, r"^git:([0-9a-f]{40}):([A-Za-z0-9._/-]+)\z");
+re_static!(sweep_map_re, r"^sweep_map_(\d{8})(?:_(\d{2})_(\d{2}))?_(.+)\.(md|json)\z");
+re_static!(simlog_modern_re, r"^(\d{8})(?:_(\d{2})_(\d{2}))?_(.+)\z");
+re_static!(simlog_legacy_re, r"^(\d{10})_(\d+)_(.+)\z");
 re_static!(simlog_token_re, r"(?<![A-Za-z0-9_])docs/simlog/(?P<tt>\d{10}|\d{8})(?![0-9])");
 re_static!(undated_path_re, r#"(?<![A-Za-z0-9_])docs/(?P<dir>[a-z_]+)/(?P<rest>[^\s`'"<>()\[\]|,;*]+)"#);
 re_static!(output_path_re, r#"(?<![A-Za-z0-9_./-])output/[a-z]+/benchlog/[^\s`'"<>()\[\]|,;*{}]+"#);
@@ -85,14 +85,14 @@ re_static!(
     generic_doc_token_re,
     r#"(?<![A-Za-z0-9_])(?:docs/[a-z_]+/)?(?P<tok>[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)?_(?:\d{8}|NA)(?![0-9])(?:_[^\s`'"<>()\[\]|,;*§]+)?)"#
 );
-re_static!(bare_stem_re, r"^(?:[a-z][a-z0-9_]*_(?:\d{8}|NA)|\d{8}|\d{10})(?:_\d{2}_\d{2})?\Z");
-re_static!(kst_token_re, r"^\d{8}\Z");
+re_static!(bare_stem_re, r"^(?:[a-z][a-z0-9_]*_(?:\d{8}|NA)|\d{8}|\d{10})(?:_\d{2}_\d{2})?\z");
+re_static!(kst_token_re, r"^\d{8}\z");
 re_static!(docs_dir_prefix_re, r"docs/[a-z_]+/");
-re_static!(report_mmss_re, r"(\d{2})_(\d{2})_(.+)\Z");
+re_static!(report_mmss_re, r"(\d{2})_(\d{2})_(.+)\z");
 re_static!(sep_split_re, r"[-_.\s]+");
 re_static!(norm_key_re, r"[-.\s]+");
 re_static!(id_split_re, r"[^0-9a-z]+");
-re_static!(campaign_id_token_re, r"^camp\d*\Z");
+re_static!(campaign_id_token_re, r"^camp\d*\z");
 re_static!(typed_split_re, r"_\d{8}(?:_\d{2}_\d{2})?_?");
 re_static!(dash_us_re, r"[-_]");
 re_static!(cell_split_re, r"[-_.]");
@@ -540,7 +540,7 @@ fn js_to_engine(p: &str) -> String {
 }
 
 fn group_names(re: &Re) -> BTreeSet<String> {
-    re.raw().capture_names().flatten().map(str::to_string).collect()
+    re.capture_names().flatten().map(str::to_string).collect()
 }
 
 /// The naming grammar of `repo` (cached per resolved root).
@@ -610,7 +610,7 @@ fn grammar(repo: Option<&Path>) -> HR<Arc<Grammar>> {
         );
     }
     let (dated, report, topic, bench_pat) = (dated.unwrap(), report.unwrap(), topic.unwrap(), bench_pat.unwrap());
-    let compile = |p: &str| Re::try_new(p, 0);
+    let compile = regex::legacy_pattern;
     let drift_compile = |what: &str, e: String| -> HintError {
         HintError::new("HINT_LINEAGE_GRAMMAR_DRIFT", format!("명명 SSOT 정규식을 컴파일할 수 없다({what}): {e}"), Some(DRIFT_REMEDY))
     };
@@ -649,7 +649,7 @@ impl Grammar {
             return false;
         }
         match self.dated_js.match_at_start(basename) {
-            Some(c) => pyre::named(&c, "type") == Some(doc_type),
+            Some(c) => regex::named(&c, "type") == Some(doc_type),
             None => false,
         }
     }
@@ -772,7 +772,7 @@ fn excluded(rel_path: &str) -> bool {
 /// `_norm_key(s)`.
 pub fn _norm_key(s: &str) -> String {
     let low = py_strip(s).to_lowercase();
-    strip_chars(&norm_key_re().sub_literal(&low, "_"), "_").to_string()
+    strip_chars(&norm_key_re().replace_literal(&low, "_"), "_").to_string()
 }
 
 fn norm_val(v: &J) -> String {
@@ -1091,8 +1091,8 @@ fn axis_patterns(tokens: &[J]) -> Vec<AxisPat> {
     for t in set {
         let body: Vec<String> = dash_us_re().split(&t).into_iter().filter(|p| !p.is_empty()).map(|p| rx_escape(&p)).collect();
         if !body.is_empty() {
-            let p = format!("(?<![0-9a-z]){}(?![0-9a-z])", body.join("[-_]"));
-            out.push((t, Rc::new(Re::new(&p, pyre::I))));
+            let p = format!("(?i)(?<![0-9a-z]){}(?![0-9a-z])", body.join("[-_]"));
+            out.push((t, Rc::new(Re::new(&p))));
         }
     }
     out
@@ -1171,7 +1171,7 @@ impl Corpus {
             mentions_cache: RefCell::new(HashMap::new()),
             narrators_cache: RefCell::new(None),
             slug_cache: RefCell::new(HashMap::new()),
-            stem_re: Re::new("x", 0),
+            stem_re: Re::new("x"),
         };
         for root in roots {
             let root = strip_chars(root.as_ref(), "/").to_string();
@@ -1207,7 +1207,6 @@ impl Corpus {
         let alt: Vec<String> = pv.iter().map(|p| rx_escape(p)).collect();
         c.stem_re = Re::new(
             &format!(r"(?<![A-Za-z0-9_])(?:docs/(?P<dir>[a-z_]+)/)?(?P<pfx>{})_(?P<tt>\d{{8}}|NA)(?![0-9])", alt.join("|")),
-            0,
         );
         Ok(c)
     }
@@ -2085,13 +2084,13 @@ pub fn slug_pattern(base_slug: &str) -> HR<Pat> {
         "(?<![0-9a-z]){}(?![0-9a-z])",
         toks.iter().map(|t| py_re_escape(t)).collect::<Vec<_>>().join("[-_. ]?")
     );
-    let engine = format!("(?<![0-9a-z]){}(?![0-9a-z])", toks.iter().map(|t| rx_escape(t)).collect::<Vec<_>>().join("[-_. ]?"));
-    Ok(Pat { pattern: text, re: Re::new(&engine, pyre::I) })
+    let engine = format!("(?i)(?<![0-9a-z]){}(?![0-9a-z])", toks.iter().map(|t| rx_escape(t)).collect::<Vec<_>>().join("[-_. ]?"));
+    Ok(Pat { pattern: text, re: Re::new(&engine) })
 }
 
 /// A `Pat` from a Python pattern text known to be a `slug_pattern` result (IGNORECASE) — bridge decoding only.
 pub fn pat_from_text(text: &str) -> HR<Pat> {
-    let re = Re::try_new(text, pyre::I).map_err(|e| HintError::py("re.error", e))?;
+    let re = regex::legacy_pattern(&format!("(?i){text}")).map_err(|e| HintError::py("re.error", e))?;
     Ok(Pat { pattern: text.to_string(), re })
 }
 

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::core::{self, HintError, HR};
-use crate::pyre::{group, Re};
+use crate::regex::{group, Re};
 use crate::render_bench_section as rbs;
 use crate::value::{loads, py_repr, Map, J};
 
@@ -38,7 +38,7 @@ impl St {
 /// (assembled so this tracked file holds no IPv4-shaped literal — the 2026-08-06 self-scan incident).
 fn x(s: &str) -> String {
     let s = s.replace("@CUDA@", &["13.3", ".1.008"].concat());
-    Re::new(r"@([a-z0-9])(\d+)@", 0).sub_fn(&s, |m| group(m, 1).unwrap_or("").repeat(group(m, 2).unwrap_or("0").parse().unwrap_or(0)))
+    Re::new(r"@([a-z0-9])(\d+)@").replace_with(&s, |m| group(m, 1).unwrap_or("").repeat(group(m, 2).unwrap_or("0").parse().unwrap_or(0)))
 }
 fn j(s: &str) -> J {
     loads(&x(s)).unwrap_or_else(|e| panic!("fixture json: {e}: {s}"))
@@ -777,7 +777,7 @@ Loading 10%\rLoading 50%\rLoading 100%\nAttributeError: 'tuple' object has no at
 
     let drop_walls = |p: &Path| -> HR<()> {
         let f = p.join("02-narrative.md");
-        let t = Re::new(r"(?s)```hint-event\nid: W\d+\nkind: wall\n.*?```", 0).sub_literal(&rt(&f)?, "");
+        let t = Re::new(r"(?s)```hint-event\nid: W\d+\nkind: wall\n.*?```").replace_literal(&rt(&f)?, "");
         wt(&f, &t)?;
         refresh(p)?;
         Ok(())
@@ -1570,7 +1570,7 @@ expired = 닫힘({})", J::List(ae.clone()).repr()), ae.len() == 2
     }
     st.ck("봉인 = SELFCHECK 0(저작 자기점검은 배포되지 않는다) · 봉인 전에는 있다", stx.iter().all(|(_, t)| !t.contains("SELFCHECK"))
         && pre_ok && !s00.split("## 0.1").next().unwrap_or("").contains("\n\n\n"));
-    let prompt_field = Re::new(r"^([^\s:][^:]*?):\s*(.*)$", 0);
+    let prompt_field = Re::new(r"^([^\s:][^:]*?):\s*(.*)(?=\n?\z)");
     let receiver_zip = |p: &Path| -> HR<(bool, String)> {
         for n in TEMPLATE_FILES {
             let text = rt(&p.join(format!("{n}.md")))?;

@@ -439,7 +439,7 @@ pub fn rel(repo: &Path, path: &Path) -> HR<String> {
 }
 
 // ── 시각 (주입만) ─────────────────────────────────────────────────────────────────────────────
-crate::re_static!(utc_re, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$");
+crate::re_static!(utc_re, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z(?=\n?\z)");
 
 pub fn require_utc(value: Option<&str>, what: &str) -> HR<String> {
     match value {

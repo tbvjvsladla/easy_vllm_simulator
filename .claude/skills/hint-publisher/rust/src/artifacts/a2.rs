@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::core::{self, HintError, HR};
-use crate::pyre::{self, Re};
+use crate::regex::{self, Re};
 use crate::value::{Map, J};
 use crate::{jd, jl};
 use super::*;
@@ -93,49 +93,43 @@ fn int_list_repr(v: &[i64]) -> String {
 fn str_list_repr(v: &[String]) -> String {
     J::from(v.to_vec()).repr()
 }
-fn re_cell(cell: &'static std::sync::OnceLock<Re>, pat: &str, flags: u32) -> &'static Re {
-    cell.get_or_init(|| Re::new(pat, flags))
-}
 macro_rules! rx {
     ($name:ident, $pat:expr) => {
-        rx!($name, $pat, 0);
-    };
-    ($name:ident, $pat:expr, $flags:expr) => {
         fn $name() -> &'static Re {
             static CELL: std::sync::OnceLock<Re> = std::sync::OnceLock::new();
-            re_cell(&CELL, $pat, $flags)
+            CELL.get_or_init(|| Re::new($pat))
         }
     };
 }
 
 // Module constants of artifacts.py lines 114–205 used by this part (a1 owns their public form; same Python text).
 const KNOWN_NON_PATCH_: [&str; 2] = [".gitkeep", "PROVENANCE.json"];
-rx!(rx_patch_name, r"^\d+-.*\.sh$");
-rx!(rx_model_trigger, r"^\s*#\s*model-trigger\s*:\s*(.+?)\s*$", pyre::M | pyre::I);
-rx!(rx_gate_default, r#"^\s*:\s*"?\$\{([A-Z][A-Z0-9_]*):=([^}]*)\}"?\s*$"#, pyre::M);
-rx!(rx_gate_skip_if, r#"^\s*if\s+\[\s*"?\$\{?([A-Z][A-Z0-9_]*)\}?"?\s*!=\s*"?1"?\s*\]\s*;\s*then\s*$"#);
-rx!(rx_pre_gate_0, r"^\s*set\s+-[A-Za-z]+(?:\s+[a-z]+)*\s*$");
-rx!(rx_pre_gate_1, r#"^\s*[A-Za-z_][A-Za-z0-9_]*=(?:"[^"`]*"|'[^']*'|[^\s`;|&]*)\s*$"#);
-rx!(rx_pre_gate_2, r#"^\s*:\s*"?\$\{[A-Za-z_][A-Za-z0-9_]*:=[^}]*\}"?\s*$"#);
-rx!(rx_pre_gate_3, r"^\s*if\s+\[.*\]\s*;\s*then\s*$");
-rx!(rx_pre_gate_4, r"^\s*fi\s*$");
-rx!(rx_pre_gate_5, r"^\s*echo\s.*$");
-rx!(rx_history_run_args, r"^RUN \|(\d+) (.*)$");
+rx!(rx_patch_name, r"^\d+-.*\.sh(?=\n?\z)");
+rx!(rx_model_trigger, r"(?im)^\s*#\s*model-trigger\s*:\s*(.+?)\s*$");
+rx!(rx_gate_default, r#"(?m)^\s*:\s*"?\$\{([A-Z][A-Z0-9_]*):=([^}]*)\}"?\s*$"#);
+rx!(rx_gate_skip_if, r#"^\s*if\s+\[\s*"?\$\{?([A-Z][A-Z0-9_]*)\}?"?\s*!=\s*"?1"?\s*\]\s*;\s*then\s*(?=\n?\z)"#);
+rx!(rx_pre_gate_0, r"^\s*set\s+-[A-Za-z]+(?:\s+[a-z]+)*\s*(?=\n?\z)");
+rx!(rx_pre_gate_1, r#"^\s*[A-Za-z_][A-Za-z0-9_]*=(?:"[^"`]*"|'[^']*'|[^\s`;|&]*)\s*(?=\n?\z)"#);
+rx!(rx_pre_gate_2, r#"^\s*:\s*"?\$\{[A-Za-z_][A-Za-z0-9_]*:=[^}]*\}"?\s*(?=\n?\z)"#);
+rx!(rx_pre_gate_3, r"^\s*if\s+\[.*\]\s*;\s*then\s*(?=\n?\z)");
+rx!(rx_pre_gate_4, r"^\s*fi\s*(?=\n?\z)");
+rx!(rx_pre_gate_5, r"^\s*echo\s.*(?=\n?\z)");
+rx!(rx_history_run_args, r"^RUN \|(\d+) (.*)(?=\n?\z)");
 rx!(rx_configs_ref, r"/app/configs/([A-Za-z0-9_.${}:-]+\.sh)");
-rx!(rx_sourced, r#"(?:^\s*|[;&|]\s*|\bthen\s+)(?:source|\.)\s+\"?/app/configs/([A-Za-z0-9_.-]+\.sh)"#, pyre::M);
+rx!(rx_sourced, r#"(?m)(?:^\s*|[;&|]\s*|\bthen\s+)(?:source|\.)\s+\"?/app/configs/([A-Za-z0-9_.-]+\.sh)"#);
 rx!(rx_runner_gpu_eq, r#""\$\{GPU_COUNT\}"\s*=\s*"(\d+)""#);
 rx!(rx_runner_gpu_ray, r"(\d+)\.0/(\d+)\.0 GPU");
-rx!(rx_placeholder_value, r"^<[^<>\s][^<>]*>$");
+rx!(rx_placeholder_value, r"^<[^<>\s][^<>]*>(?=\n?\z)");
 rx!(rx_heredoc, r#"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2"#);
-rx!(rx_sh_exit, r#"(?:^|[;&|{(\s'\"])exit(?:\s+([^\s;&|)}#'\"]+))?\s*(?=$|[;&|)}#'\"])"#);
-rx!(rx_sh_swallow, r"\|\|\s*(?:true|:)\s*(?=$|[;&)}#])");
+rx!(rx_sh_exit, r#"(?:^|[;&|{(\s'\"])exit(?:\s+([^\s;&|)}#'\"]+))?\s*(?=(?=\n?\z)|[;&|)}#'\"])"#);
+rx!(rx_sh_swallow, r"\|\|\s*(?:true|:)\s*(?=(?=\n?\z)|[;&)}#])");
 const SWALLOW_OK_CMDS_: [&str; 4] = ["rm", "rmdir", "unlink", "find"];
 rx!(rx_sh_trap, r"(?:^|[;&|{(\s])trap\s");
-rx!(rx_py_exit0, r"\b(?:sys\.exit|os\._exit|quit|exit)\(\s*(?:0\s*)?\)|\braise\s+SystemExit\s*(?:\(\s*(?:0\s*)?\))?\s*(?:$|;)");
+rx!(rx_py_exit0, r"\b(?:sys\.exit|os\._exit|quit|exit)\(\s*(?:0\s*)?\)|\braise\s+SystemExit\s*(?:\(\s*(?:0\s*)?\))?\s*(?:(?=\n?\z)|;)");
 rx!(rx_set_e, r"^\s*set\s+(?:-[A-Za-z]*e[A-Za-z]*\b|-o\s+errexit\b)");
 rx!(rx_set_no_e, r"^\s*set\s+(?:\+[A-Za-z]*e[A-Za-z]*\b|\+o\s+errexit\b)");
 rx!(rx_skip_word, r"(?i)\bskip");
-rx!(rx_sh_assign, r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$");
+rx!(rx_sh_assign, r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)(?=\n?\z)");
 rx!(rx_sh_var, r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)");
 rx!(rx_grep_q, r#"\bgrep\s+((?:-[A-Za-z]+\s+)+)(?:--\s+)?(?:'([^']*)'|\"([^\"$`\\]*)\")\s+(\"[^\"]*\"|'[^']*'|[^\s;|&)]+)"#);
 rx!(rx_assert_in, r#"\bassert\s+(['\"])(.+?)\1\s+in\s+[A-Za-z_]"#);
@@ -153,8 +147,8 @@ rx!(rx_var_eq_subst, r"^[A-Za-z_][A-Za-z0-9_]*=\$\(");
 rx!(rx_var_eq, r"^[A-Za-z_][A-Za-z0-9_]*=");
 rx!(rx_cond_kw, r"^\s*(?:if|elif|while|until)\b");
 
-fn grp<'t>(m: &pyre::Captures<'t>, i: usize) -> Option<&'t str> {
-    pyre::group(m, i)
+fn grp<'t>(m: &regex::Captures<'t>, i: usize) -> Option<&'t str> {
+    regex::group(m, i)
 }
 
 // ── 패치 목록 · 자기게이트 재구성 ──────────────────────────────────────────────────────────────
@@ -525,7 +519,7 @@ fn sh_literal(raw: &str, known: &Map) -> Option<String> {
         return None;
     }
     let mut miss = false;
-    let out = rx_sh_var().sub_fn(body, |m| {
+    let out = rx_sh_var().replace_with(body, |m| {
         let name = grp(m, 1).or_else(|| grp(m, 2)).unwrap_or("");
         match known.get(name) {
             Some(J::Str(v)) => v.clone(),
@@ -1183,7 +1177,7 @@ pub fn _docker_triplet_env_shape(text: &str) -> HR<(String, bool)> {
             Some((l, v)) => (l, true, v),
             None => (body, false, ""),
         };
-        let key = strip(&re_export().sub_literal(strip(left), "")).to_string();
+        let key = strip(&re_export().replace_literal(strip(left), "")).to_string();
         let vtrim = strip(strip(value).trim_matches(|c| c == '"' || c == '\''));
         if sep && key == "QUANT_MODEL_PATH" && !vtrim.is_empty() {
             out.push_str(left);
@@ -1206,10 +1200,10 @@ pub fn _field_of(detail: &J) -> HR<String> {
 }
 
 // ── 서빙 러너 파생 (compose 가 실제로 부르는 것만) ──────────────────────────────────────────────
-rx!(rx_services_head, r"^services:\s*$", pyre::M);
-rx!(rx_service_block, r"^  ([A-Za-z0-9_.-]+):\s*\n(.*?)(?=^  [A-Za-z0-9_.-]+:\s*\n|^\S|\Z)", pyre::M | pyre::S);
+rx!(rx_services_head, r"(?m)^services:\s*$");
+rx!(rx_service_block, r"(?ms)^  ([A-Za-z0-9_.-]+):\s*\n(.*?)(?=^  [A-Za-z0-9_.-]+:\s*\n|^\S|\z)");
 rx!(rx_profiles, r"profiles:\s*\[([^\]]*)\]");
-rx!(rx_command_line, r"^(\s*)(?:command|entrypoint):\s*(.*)$");
+rx!(rx_command_line, r"^(\s*)(?:command|entrypoint):\s*(.*)(?=\n?\z)");
 
 pub fn _compose_services(text: &str) -> HR<J> {
     let Some(m) = rx_services_head().search(text) else { return Ok(J::dict()) };
@@ -1494,7 +1488,7 @@ fn read_lossy(p: &PatchPath) -> HR<String> {
 rx!(rx_cid, r"[0-9a-f]{12,64}");
 rx!(rx_loop_bash, r#"bash\s+"\$p"\s*\|\|\s*exit\s+[1-9]"#);
 rx!(rx_loop_rc, r#"\[\s*"\$rc"\s*=\s*0\s*\]\s*\|\|\s*\{[^}]*exit\s+[1-9]"#);
-rx!(rx_py_root, r"^(/[^\s]*?/(?:dist|site)-packages)(?:/|$)");
+rx!(rx_py_root, r"^(/[^\s]*?/(?:dist|site)-packages)(?:/|(?=\n?\z))");
 
 /// 측정 이미지 history 의 패치 루프가 비-0 에서 빌드를 멈추는가.
 pub fn _patch_loop_failloud(c: &_Ctx, df_text: &str, phase: &str) -> HR<(Option<bool>, String)> {
@@ -2730,7 +2724,7 @@ pub fn _runner_names(c: &_Ctx) -> HR<(Vec<String>, Vec<String>)> {
     Ok((names, refs.into_iter().collect()))
 }
 
-rx!(rx_arm_key_line, r#"^\s*_cfg="([^"\n]+)"\s*$"#, pyre::M);
+rx!(rx_arm_key_line, r#"(?m)^\s*_cfg="([^"\n]+)"\s*$"#);
 rx!(rx_arm_key_expr, r"\$\{([A-Za-z_][A-Za-z0-9_]*):-(.*)\}");
 rx!(rx_arm_echo, r#"echo\s+"(\[[A-Za-z_]+\][^"$]*?)\s*\$\{_patch\}"#);
 rx!(rx_ansi, "\x1b\\[[0-9;]*[A-Za-z]");
@@ -2862,13 +2856,13 @@ pub fn _arm_log_observations(c: &_Ctx) -> HR<J> {
         return Ok(out);
     };
     out.set("signature", sig.clone());
-    let pat = Re::new(&format!(r"{}\s*(/\S+?_patch\.py)", re_escape(&sig)), 0);
+    let pat = Re::new(&format!(r"{}\s*(/\S+?_patch\.py)", re_escape(&sig)));
     let scan = |f: &Path| -> HR<(Vec<i64>, Vec<String>)> {
         let b = std::fs::read(f).map_err(|e| core::io_err(&e, f))?;
         let text = String::from_utf8_lossy(&b).into_owned();
         let (mut lines, mut patches) = (Vec::new(), Vec::new());
         for (i, ln) in text.split('\n').enumerate() {
-            let clean = rx_ansi().sub_literal(ln, "");
+            let clean = rx_ansi().replace_literal(ln, "");
             if let Some(mm) = pat.search(&clean) {
                 lines.push(i as i64 + 1);
                 let p = grp(&mm, 1).unwrap_or("").to_string();

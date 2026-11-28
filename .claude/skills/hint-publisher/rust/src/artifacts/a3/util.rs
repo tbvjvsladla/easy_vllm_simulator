@@ -3,7 +3,7 @@
 use std::path::{Component, Path};
 
 use crate::core::{HintError, HR};
-use crate::pyre::Re;
+use crate::regex::Re;
 use crate::value::J;
 
 /// `str.isspace()` of one character.
@@ -235,8 +235,8 @@ pub(crate) fn rglob_suffix(root: &Path, suffix: &str) -> Vec<std::path::PathBuf>
     out
 }
 
-pub(crate) fn re_cached(cell: &'static std::sync::OnceLock<Re>, pat: &str, flags: u32) -> &'static Re {
-    cell.get_or_init(|| Re::new(pat, flags))
+pub(crate) fn re_cached(cell: &'static std::sync::OnceLock<Re>, pat: &str) -> &'static Re {
+    cell.get_or_init(|| Re::new(pat))
 }
 
 /// `datetime(y, m, d, h, mi, s)` validity (Python raises ValueError otherwise).

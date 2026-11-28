@@ -574,7 +574,7 @@ pub(super) fn _fx_author(repo: &Path, draft: &Path, st: &J, factcheck: bool) -> 
         format!("> [원문] {ln} §L{la}-{}\n> {}\n> {}", la + 1, log_rows[la - 1], log_rows[la])
     });
     let todo: Vec<J> = template::prompts(&payload)?;
-    let chap_re = crate::pyre::Re::new(r"^## (\d+\.\d+) ", 0);
+    let chap_re = crate::regex::Re::new(r"^## (\d+\.\d+) ");
     for name in template::payload_docs(&facts)? {
         let path = payload.join(&name);
         let text = read(&path)?;
@@ -582,7 +582,7 @@ pub(super) fn _fx_author(repo: &Path, draft: &Path, st: &J, factcheck: bool) -> 
         let mut out: Vec<String> = Vec::new();
         for line in text.split('\n') {
             if let Some(m) = chap_re.match_at_start(line) {
-                chapter = crate::pyre::group(&m, 1).map(str::to_string);
+                chapter = crate::regex::group(&m, 1).map(str::to_string);
             }
             if !line.starts_with(template::AGENT_MARK) {
                 out.push(line.to_string());

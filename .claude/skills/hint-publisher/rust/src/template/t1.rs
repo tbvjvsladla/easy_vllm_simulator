@@ -39,7 +39,7 @@ pub const SEALED_PREFIX: &str = "> 이 절이 답하는 질문: ";
 pub const MAX_EXCERPT_LINES_PER_SOURCE: i64 = 40;
 pub const MAX_EXCERPT_LINES_TOTAL: i64 = 400;
 pub const MIN_SIGNATURE_CHARS: i64 = 12;
-re_static!(_MD_HEADING, r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$");
+re_static!(_MD_HEADING, r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*(?=\n?\z)");
 pub const _MD_SOURCE_EXTS: [&str; 2] = [".md", ".markdown"];
 pub const EVENT_KINDS: [&str; 5] = ["wall", "rejected", "misdiagnosis", "value-status", "open-question"];
 /// hintlib/template.py:220 EVENT_REQUIRED (python literal as JSON)
@@ -81,11 +81,11 @@ pub fn RESULT_SOURCE_MEANINGS() -> &'static J {
     static CELL: std::sync::OnceLock<J> = std::sync::OnceLock::new();
     CELL.get_or_init(|| crate::value::loads("{\"build-ledger\": \"이미지 안 빌드 원장이 적용 결과를 기록했다(관측)\", \"image-probe(script-sha+marker)\": \"이미지 안 패치 사본이 실린 파일과 바이트 동일하고 그 패치의 적용 표지가 이미지 트리에 있다(관측)\", \"reconstructed(docker-history+gate)\": \"docker history 의 build-arg 와 패치 자기게이트 규칙으로 재구성했다(관측 아님)\", \"reconstructed(fail-loud+built)\": \"skip 경로가 없고 실패하면 빌드를 멈추는(fail-loud) 패치인데 빌드가 성공했다 — 적용으로 재구성했다(관측 아님)\", \"none\": \"적용 결과를 관측하지도 재구성하지도 못했다\"}").expect("constant"))
 }
-re_static!(_LINE_LABEL, r"^L(\d+)-(\d+)$");
+re_static!(_LINE_LABEL, r"^L(\d+)-(\d+)(?=\n?\z)");
 pub const LINE_LABEL_SLACK: i64 = 2;
 pub const SNAPSHOT_DIR: &str = "inputs/sources";
 re_static!(_SNAPSHOT_TOKEN, r"[^/\s@]+@[0-9a-f]{7,40}");
-re_static!(_SNAPSHOT_ORIGIN, r"^git:([0-9a-f]{40}):([A-Za-z0-9._/-]+)\Z");
+re_static!(_SNAPSHOT_ORIGIN, r"^git:([0-9a-f]{40}):([A-Za-z0-9._/-]+)\z");
 re_static!(_ANSI, r"\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]");
 re_static!(_FACT_PLACEHOLDER, r"§\s*\d+\.[xX]\b");
 re_static!(_BRIEF_NUM, r"(?<![0-9A-Za-z_.\-/])(\d[\d,]*(?:\.\d+)*)(?=([A-Za-z]*))");
@@ -103,21 +103,21 @@ pub const _MISSING_TEXT: &str = "미관측";
 pub const _UNRECORDED: &str = "미기재";
 
 // ── 정규식 ───────────────────────────────────────────────────────────────────────────────────
-re_static!(_FACT_OPEN, r"^<!--\s*FACT:([a-z0-9_]+)\s*-->\s*$");
-re_static!(_FACT_CLOSE, r"^<!--\s*/FACT:([a-z0-9_]+)\s*-->\s*$");
-re_static!(_BENCH_MARK, r"^<!--\s*BENCH_SECTION\s*-->\s*$");
-re_static!(_PROMPT_OPEN, r"^<!--\s*PROMPT\s*$");
-re_static!(_H2, r"^##\s+(.+?)\s*$");
-re_static!(_CHAPTER_RE, r"^(\d+\.\d+)\s+(.+)$");
+re_static!(_FACT_OPEN, r"^<!--\s*FACT:([a-z0-9_]+)\s*-->\s*(?=\n?\z)");
+re_static!(_FACT_CLOSE, r"^<!--\s*/FACT:([a-z0-9_]+)\s*-->\s*(?=\n?\z)");
+re_static!(_BENCH_MARK, r"^<!--\s*BENCH_SECTION\s*-->\s*(?=\n?\z)");
+re_static!(_PROMPT_OPEN, r"^<!--\s*PROMPT\s*(?=\n?\z)");
+re_static!(_H2, r"^##\s+(.+?)\s*(?=\n?\z)");
+re_static!(_CHAPTER_RE, r"^(\d+\.\d+)\s+(.+)(?=\n?\z)");
 re_static!(_FENCE, r"^\s*```");
-re_static!(_FENCE_CLOSE, r"^\s*```\s*$");
-re_static!(_EVENT_FENCE, r"^```hint-event\s*$");
+re_static!(_FENCE_CLOSE, r"^\s*```\s*(?=\n?\z)");
+re_static!(_EVENT_FENCE, r"^```hint-event\s*(?=\n?\z)");
 re_static!(_EXCERPT_ANY, r"^>\s*\[원문\]");
-re_static!(_EXCERPT_HEAD, r"^>\s*\[원문\]\s+(?P<stem>[^\s§]+)\s+§\s*(?P<section>\S.*?)\s*$");
-re_static!(_SELFCHECK_OPEN, r"^<!--\s*SELFCHECK\s*$");
+re_static!(_EXCERPT_HEAD, r"^>\s*\[원문\]\s+(?P<stem>[^\s§]+)\s+§\s*(?P<section>\S.*?)\s*(?=\n?\z)");
+re_static!(_SELFCHECK_OPEN, r"^<!--\s*SELFCHECK\s*(?=\n?\z)");
 re_static!(_SELFCHECK_RESIDUE, r"<!--\s*SELFCHECK\b");
-re_static!(_PROMPT_FIELD, r"^([^\s:][^:]*?):\s*(.*)$");
-re_static!(_EVENT_KEY, r"^([^\s:#][^\s:]*)\s*:\s*(.*)$");
+re_static!(_PROMPT_FIELD, r"^([^\s:][^:]*?):\s*(.*)(?=\n?\z)");
+re_static!(_EVENT_KEY, r"^([^\s:#][^\s:]*)\s*:\s*(.*)(?=\n?\z)");
 re_static!(_README_TOKEN, r"\{\{([A-Z_]+)\}\}");
 pub const _README_DROP: &str = "\u{0}readme-drop-line\u{0}";
 re_static!(_WS, r"\s+");
@@ -125,7 +125,7 @@ re_static!(_ELLIPSIS, r"…|\.\.\.");
 
 // ── private Python-semantics helpers ─────────────────────────────────────────────────────────
 static EMPTY: J = J::Dict(Map(Vec::new()));
-re_static!(_LOG_SRC_LINE, r":L?\d+$");
+re_static!(_LOG_SRC_LINE, r":L?\d+(?=\n?\z)");
 
 fn py_isspace(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
@@ -344,12 +344,12 @@ fn missing_meanings() -> J {
 // ── public helper ports ──────────────────────────────────────────────────────────────────────
 /// `_norm`: collapse whitespace runs to one space and strip.
 pub fn _norm(text: &str) -> HR<String> {
-    Ok(py_strip(&_WS().sub_literal(text, " ")).to_string())
+    Ok(py_strip(&_WS().replace_literal(text, " ")).to_string())
 }
 
 /// `normalize_source` — split on `\n` only, drop trailing `\r`, keep the last `\r` fragment, remove ANSI sequences.
 pub fn normalize_source(text: &str) -> HR<String> {
-    let clean = _ANSI().sub_literal(text, "");
+    let clean = _ANSI().replace_literal(text, "");
     let out: Vec<&str> = clean
         .split('\n')
         .map(|line| {
@@ -419,8 +419,8 @@ pub fn _cond_text(line: &str, facts: &J) -> HR<String> {
         return Ok(line.to_string());
     }
     let g = grade(facts);
-    Ok(_COND_SEG().sub_fn(line, |m| {
-        if crate::pyre::group(m, 1) == Some(g) { crate::pyre::group(m, 2).unwrap_or("").to_string() } else { String::new() }
+    Ok(_COND_SEG().replace_with(line, |m| {
+        if crate::regex::group(m, 1) == Some(g) { crate::regex::group(m, 2).unwrap_or("").to_string() } else { String::new() }
     }))
 }
 pub fn _value_text(v: &J) -> HR<String> {
@@ -2277,7 +2277,7 @@ fn log_windows(rows: &[J], field: &str) -> Vec<(String, Vec<String>)> {
             if w.is_empty() {
                 continue;
             }
-            let src = _LOG_SRC_LINE().sub_literal(&ds(or(&r["source"], &J::from(""))), "");
+            let src = _LOG_SRC_LINE().replace_literal(&ds(or(&r["source"], &J::from(""))), "");
             let idx = match out.iter().position(|(a, _)| a == w) {
                 Some(i) => i,
                 None => {

@@ -558,7 +558,7 @@ impl Parser {
                 s.push_str(&format!("\n{title}:\n{items}\n"));
             }
         }
-        let mut s = long_break().sub_literal(&s, "\n\n");
+        let mut s = long_break().replace_literal(&s, "\n\n");
         s = s.trim_matches('\n').to_string();
         s.push('\n');
         s
@@ -641,9 +641,9 @@ impl Parser {
             parts.insert(i.min(parts.len()), inserts[&i].clone());
         }
         let text = parts.join(" ");
-        let text = re_open().sub_fn(&text, |c| c.get(1).unwrap().as_str().to_string());
-        let text = re_close().sub_fn(&text, |c| c.get(1).unwrap().as_str().to_string());
-        let text = re_empty().sub_literal(&text, "");
+        let text = re_open().replace_with(&text, |c| c.get(1).unwrap().as_str().to_string());
+        let text = re_close().replace_with(&text, |c| c.get(1).unwrap().as_str().to_string());
+        let text = re_empty().replace_literal(&text, "");
         text.trim().to_string()
     }
 }
@@ -652,7 +652,7 @@ crate::re_static!(re_open, r"([\[(]) ");
 crate::re_static!(re_close, r" ([\])])");
 crate::re_static!(re_empty, r"[\[(] *[\])]");
 crate::re_static!(long_break, r"\n\n\n+");
-crate::re_static!(part_re, r"\(.*?\)+(?=\s|$)|\[.*?\]+(?=\s|$)|\S+");
+crate::re_static!(part_re, r"\(.*?\)+(?=\s|(?=\n?\z))|\[.*?\]+(?=\s|(?=\n?\z))|\S+");
 
 fn negative_number(s: &str) -> bool {
     let b = &s[1..];
@@ -810,7 +810,7 @@ fn collapse(text: &str) -> String {
 // ── textwrap (break_on_hyphens=True · break_long_words=True · drop_whitespace=True) ─────────────────
 crate::re_static!(
     wordsep,
-    r#"([\t\n\x0b\x0c\r ]+|(?<=[\w!"'&.,?])-{2,}(?=\w)|[^\t\n\x0b\x0c\r ]+?(?:-(?:(?<=[^\d\W]{2}-)|(?<=[^\d\W]-[^\d\W]-))(?=[^\d\W]-?[^\d\W])|(?=[\t\n\x0b\x0c\r ]|\Z)|(?<=[\w!"'&.,?])(?=-{2,}\w)))"#
+    r#"([\t\n\x0b\x0c\r ]+|(?<=[\w!"'&.,?])-{2,}(?=\w)|[^\t\n\x0b\x0c\r ]+?(?:-(?:(?<=[^\d\W]{2}-)|(?<=[^\d\W]-[^\d\W]-))(?=[^\d\W]-?[^\d\W])|(?=[\t\n\x0b\x0c\r ]|\z)|(?<=[\w!"'&.,?])(?=-{2,}\w)))"#
 );
 
 fn chunks(text: &str) -> Vec<String> {

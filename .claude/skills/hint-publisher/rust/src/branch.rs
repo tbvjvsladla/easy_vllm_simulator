@@ -51,8 +51,8 @@ pub const FORBIDDEN_SEGMENTS: [&str; 5] = [".git", ".claude", "__pycache__", ".g
 pub const PAYLOAD_FORMAT: &str = "hint-payload/v7";
 pub const PAYLOAD_DOCS: [&str; 4] = ["00-hint.md", "01-artifacts.md", "02-narrative.md", "03-benchmark.md"];
 crate::re_static!(PROMPT_RESIDUE_RE, r"<!--\s*PROMPT\b");
-crate::re_static!(_FULL_SHA_RE, r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$");
-crate::re_static!(_IDENT_LINE_RE, r"^(author|committer|tagger) (.*) (\d+) ([+-]\d{4})$");
+crate::re_static!(_FULL_SHA_RE, r"^(?:[0-9a-f]{40}|[0-9a-f]{64})(?=\n?\z)");
+crate::re_static!(_IDENT_LINE_RE, r"^(author|committer|tagger) (.*) (\d+) ([+-]\d{4})(?=\n?\z)");
 crate::re_static!(_CONTROL_RE, r"[\x00-\x1f\x7f]");
 crate::re_static!(_FMT_SHAPE_RE, r"v[1-9][0-9]*");
 
@@ -875,7 +875,7 @@ pub fn _update_hint_ref(repo: &Path, new: &str, expected_old: Option<&str>) -> H
 // ── 안내 커밋 ─────────────────────────────────────────────────────────────────────────────────
 pub const BRANCH_FORMAT: &str = "v7";
 pub const GUIDE_README: &str = "README.md";
-crate::re_static!(_GUIDE_MARKER_RE, r"^<!-- hint-branch-format: (v[1-9][0-9]*) -->$");
+crate::re_static!(_GUIDE_MARKER_RE, r"^<!-- hint-branch-format: (v[1-9][0-9]*) -->(?=\n?\z)");
 
 /// 안내 README 첫 줄(개행 없음).
 pub fn guide_marker(fmt: &str) -> HR<String> {

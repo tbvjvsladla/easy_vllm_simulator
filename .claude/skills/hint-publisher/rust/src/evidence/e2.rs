@@ -7,34 +7,30 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use crate::core::{self, HintError, HR};
-use crate::pyre::{self, Re};
+use crate::regex::{self, Re};
 use crate::value::{Map, J};
 use crate::{jd, jl};
 use super::*;
 
 macro_rules! re_priv {
     ($name:ident, $pat:expr) => {
-        re_priv!($name, $pat, 0);
-    };
-    ($name:ident, $pat:expr, $flags:expr) => {
         fn $name() -> &'static Re {
             static C: OnceLock<Re> = OnceLock::new();
-            C.get_or_init(|| Re::new($pat, $flags))
+            C.get_or_init(|| Re::new($pat))
         }
     };
 }
 
 // e1-owned module patterns (`_UTC` · `_CELL_RE`) used here — private copies of the same literals.
 re_priv!(re_utc, r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z");
-re_priv!(re_cell, r"^[A-Za-z0-9][A-Za-z0-9._-]*$");
+re_priv!(re_cell, r"^[A-Za-z0-9][A-Za-z0-9._-]*(?=\n?\z)");
 re_priv!(re_sid_chars, r"[A-Za-z0-9._-]+");
 re_priv!(re_sha40, r"[0-9a-f]{40}");
 re_priv!(re_digits, r"\d+");
 // `datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ")` (CPython `_strptime` field regexes · IGNORECASE).
 re_priv!(
     re_strptime,
-    r"(\d\d\d\d)-(1[0-2]|0[1-9]|[1-9])-(3[01]|[12]\d|0[1-9]|[1-9]| [1-9])T(2[0-3]|[0-1]\d|\d):([0-5]\d|\d):(6[0-1]|[0-5]\d|\d)Z",
-    pyre::I
+    r"(?i)(\d\d\d\d)-(1[0-2]|0[1-9]|[1-9])-(3[01]|[12]\d|0[1-9]|[1-9]| [1-9])T(2[0-3]|[0-1]\d|\d):([0-5]\d|\d):(6[0-1]|[0-5]\d|\d)Z"
 );
 re_priv!(re_shlex_safe, r"[A-Za-z0-9_@%+=:,./-]+");
 
@@ -56,17 +52,17 @@ pub fn _ENGINE_MARKERS() -> &'static [(&'static str, Re, &'static str)] {
     static C: OnceLock<Vec<(&'static str, Re, &'static str)>> = OnceLock::new();
     C.get_or_init(|| {
         vec![
-            ("engine_prefetch_disabled", Re::new(r"Auto-prefetch is disabled because the filesystem \(([A-Za-z0-9_]+)\)", 0), "first"),
-            ("engine_weights_loaded", Re::new(r"Loading weights took ([0-9.]+) seconds", 0), "last"),
-            ("engine_model_loaded", Re::new(r"Model loading took ([0-9.]+) GiB memory and ([0-9.]+) seconds", 0), "last"),
-            ("engine_shm_broadcast_wait", Re::new(r"No available shared memory broadcast block found in (\d+) seconds", 0), "first"),
+            ("engine_prefetch_disabled", Re::new(r"Auto-prefetch is disabled because the filesystem \(([A-Za-z0-9_]+)\)"), "first"),
+            ("engine_weights_loaded", Re::new(r"Loading weights took ([0-9.]+) seconds"), "last"),
+            ("engine_model_loaded", Re::new(r"Model loading took ([0-9.]+) GiB memory and ([0-9.]+) seconds"), "last"),
+            ("engine_shm_broadcast_wait", Re::new(r"No available shared memory broadcast block found in (\d+) seconds"), "first"),
             (
                 "engine_kv_cache_sized",
-                Re::new(r"GPU KV cache size: ([0-9,]+) tokens(?:, Maximum concurrency for ([0-9,]+) tokens per request: ([0-9.]+)x)?", 0),
+                Re::new(r"GPU KV cache size: ([0-9,]+) tokens(?:, Maximum concurrency for ([0-9,]+) tokens per request: ([0-9.]+)x)?"),
                 "first",
             ),
-            ("engine_init_done", Re::new(r"init engine \(profile, create kv cache, warmup model\) took ([0-9.]+) s", 0), "first"),
-            ("server_starting", Re::new(r"Starting vLLM server on ", 0), "first"),
+            ("engine_init_done", Re::new(r"init engine \(profile, create kv cache, warmup model\) took ([0-9.]+) s"), "first"),
+            ("server_starting", Re::new(r"Starting vLLM server on "), "first"),
         ]
     })
 }
@@ -395,7 +391,7 @@ fn fmt_epoch(ep: i64) -> String {
 fn utc_epoch_of(s: &J) -> Option<i64> {
     let text = s.display();
     let c = re_strptime().fullmatch(&text)?;
-    let g = |i: usize| -> i64 { py_strip(pyre::group(&c, i).unwrap_or("0")).parse::<i64>().unwrap_or(-1) };
+    let g = |i: usize| -> i64 { py_strip(regex::group(&c, i).unwrap_or("0")).parse::<i64>().unwrap_or(-1) };
     civil_epoch(g(1), g(2), g(3), g(4), g(5), g(6))
 }
 
@@ -446,7 +442,7 @@ pub fn _session_is_cell(sid: &J, cell: &str) -> HR<bool> {
 fn session_is_cell(sid: &J, cell: &str) -> bool {
     let Some(s) = sid.as_str() else { return false };
     let pat = format!("(?:{})-{}(?:-\\d{{8}}T\\d{{6}}Z)?", _EVENT_LABEL_PREFIXES.join("|"), re_escape(cell));
-    Re::new(&pat, 0).is_full(s)
+    Re::new(&pat).is_full(s)
 }
 
 /// `_node_session_docs` — {sid: doc+_source | None} (directory order, as pathlib `glob`).
@@ -1228,8 +1224,8 @@ pub fn _startup_markers(repo: &Path, ev: &J, win: &J) -> HR<Vec<J>> {
         Some(e) => Some(e.display()),
         None => _measured_key(repo, ev)?,
     };
-    let to_utc = |c: &pyre::Captures| -> Option<String> {
-        let g = |i: usize| pyre::group(c, i).unwrap_or("0").parse::<i64>().unwrap_or(0);
+    let to_utc = |c: &regex::Captures| -> Option<String> {
+        let g = |i: usize| regex::group(c, i).unwrap_or("0").parse::<i64>().unwrap_or(0);
         let (mo, d) = (g(1), g(2));
         let year = sy + if (mo, d) < (sm as i64, sd as i64) { 1 } else { 0 };
         civil_epoch(year, mo, d, g(3), g(4), g(5)).map(fmt_epoch)
@@ -1241,7 +1237,7 @@ pub fn _startup_markers(repo: &Path, ev: &J, win: &J) -> HR<Vec<J>> {
     for (i, line) in text.split('\n').enumerate() {
         let i = i + 1;
         for seg in line.split('\r') {
-            let clean = _ANSI().sub_literal(seg, "");
+            let clean = _ANSI().replace_literal(seg, "");
             let Some(tm) = _ENGINE_TS().search(&clean) else { continue };
             let Some(utc) = to_utc(&tm) else { continue };
             if first.is_none() {
@@ -1249,7 +1245,7 @@ pub fn _startup_markers(repo: &Path, ev: &J, win: &J) -> HR<Vec<J>> {
             }
             for (mi, (_k, rx, _p)) in markers.iter().enumerate() {
                 if let Some(m) = rx.search(&clean) {
-                    let groups = (0..m.len()).map(|g| pyre::group(&m, g).map(str::to_string)).collect();
+                    let groups = (0..m.len()).map(|g| regex::group(&m, g).map(str::to_string)).collect();
                     hits[mi].push((i, utc.clone(), groups));
                 }
             }
@@ -1386,7 +1382,7 @@ pub fn _self_node(repo: &Path) -> HR<(Option<String>, String)> {
     Ok(res)
 }
 
-crate::re_static!(_CAMPAIGN_NONE_NOTE, r"^활성 캠페인 없음\((?P<id>_bootstrap)\)$");
+crate::re_static!(_CAMPAIGN_NONE_NOTE, r"^활성 캠페인 없음\((?P<id>_bootstrap)\)(?=\n?\z)");
 
 pub fn measurement_campaign(ev: &J) -> HR<J> {
     let empty = J::dict();
@@ -1409,8 +1405,8 @@ pub fn measurement_campaign(ev: &J) -> HR<J> {
     let note = py_strip(&note).to_string();
     if camp.is_null() {
         if let Some(m) = _CAMPAIGN_NONE_NOTE().match_at_start(&note) {
-            let id = pyre::named(&m, "id").unwrap_or_default().to_string();
-            let m0 = pyre::group(&m, 0).unwrap_or_default().to_string();
+            let id = regex::named(&m, "id").unwrap_or_default().to_string();
+            let m0 = regex::group(&m, 0).unwrap_or_default().to_string();
             return Ok(jd! {"status" => "outside", "id" => id,
                 "source" => format!("{where_}.campaign = null · campaign_pins_note '{m0}'(측정 시점 ACTIVE 해소 · repeat_axis)")});
         }
@@ -1606,17 +1602,16 @@ pub fn _smoke_ledger_echo(repo: &Path, ev: &J, node: &str) -> HR<Option<J>> {
     }
     let label = format!("smoke-{}", ev_cell(ev));
     let pat = Re::new(
-        &format!(r"^\s*(?:\[[^\]]*\]\s*)?{}:\s+({})\b[^{{]*(\{{.*\}})\s*$", re_escape(node), SMOKE_ECHO_KINDS.join("|")),
-        0,
+        &format!(r"^\s*(?:\[[^\]]*\]\s*)?{}:\s+({})\b[^{{]*(\{{.*\}})\s*(?=\n?\z)", re_escape(node), SMOKE_ECHO_KINDS.join("|")),
     );
     let mut rows = Vec::new();
     for (i, line) in log_lines(&lg)?.iter().enumerate() {
-        let clean = _ANSI().sub_literal(line, "");
+        let clean = _ANSI().replace_literal(line, "");
         let Some(m) = pat.match_at_start(&clean) else { continue };
-        let Ok(d) = crate::value::loads(pyre::group(&m, 2).unwrap_or_default()) else { continue };
+        let Ok(d) = crate::value::loads(regex::group(&m, 2).unwrap_or_default()) else { continue };
         let ts = if d.is_dict() { d.get("ts").cloned().unwrap_or(J::Null) } else { J::Null };
         let ts_ok = matches!(&ts, J::Str(s) if utc_full(s));
-        if !ts_ok || d.get("kind").and_then(J::as_str) != pyre::group(&m, 1) {
+        if !ts_ok || d.get("kind").and_then(J::as_str) != regex::group(&m, 1) {
             continue;
         }
         let lab = d.get("label").cloned().unwrap_or(J::Null);
@@ -1850,7 +1845,7 @@ pub fn _timeline_parts(repo: &Path, ev: &J) -> HR<(Vec<J>, Vec<(String, String)>
 
 pub fn _json_key_line(path: &Path, key: &str, value: &J) -> HR<Option<i64>> {
     let Ok(text) = read_lossy(path) else { return Ok(None) };
-    let rx = Re::new(&format!(r#""{}"\s*:\s*{}"#, re_escape(key), re_escape(&crate::value::dumps_unicode(value))), 0);
+    let rx = Re::new(&format!(r#""{}"\s*:\s*{}"#, re_escape(key), re_escape(&crate::value::dumps_unicode(value))));
     Ok(text.split('\n').enumerate().find(|(_, l)| rx.is_search(l)).map(|(i, _)| i as i64 + 1))
 }
 
@@ -2057,7 +2052,7 @@ pub fn bench_definition(repo: &Path, ev: &J) -> HR<J> {
     if p.is_file() {
         for (i, ln) in read_text_universal(&p)?.split('\n').enumerate() {
             if let Some(m) = _FULL_DEF_RE().search(ln) {
-                out.set("current_full_definition", pyre::group(&m, 0).unwrap_or_default());
+                out.set("current_full_definition", regex::group(&m, 0).unwrap_or_default());
                 out.set("source_line", i as i64 + 1);
                 break;
             }
@@ -2082,11 +2077,11 @@ pub fn bench_definition(repo: &Path, ev: &J) -> HR<J> {
     let sent = out["current_full_definition"].as_str().map(str::to_string).filter(|s| !s.is_empty());
     if let Some(sent) = &sent {
         if let Some(dm) = _FULL_DEF_RE().search(sent) {
-            let inner = pyre::named(&dm, "inner").unwrap_or_default();
+            let inner = regex::named(&dm, "inner").unwrap_or_default();
             let rm = _FULL_REPEATS_RE().search(inner);
-            out.set("required_repeats", J::from(rm.and_then(|r| pyre::group(&r, 1).and_then(|x| x.parse::<i64>().ok()))));
+            out.set("required_repeats", J::from(rm.and_then(|r| regex::group(&r, 1).and_then(|x| x.parse::<i64>().ok()))));
             let legs = inner.split('×').next().unwrap_or_default();
-            let mut all: Vec<String> = _FULL_GATE_LEG_RE().findall(pyre::named(&dm, "head").unwrap_or_default());
+            let mut all: Vec<String> = _FULL_GATE_LEG_RE().findall(regex::named(&dm, "head").unwrap_or_default());
             all.extend(legs.split('∪').map(|x| py_strip(x).to_string()).filter(|x| !x.is_empty()));
             let mut dd: Vec<String> = Vec::new();
             for x in all {
@@ -2341,15 +2336,15 @@ pub fn _BENCH_TOOL_ARG() -> &'static J {
     CELL.get_or_init(|| crate::value::loads("{\"vllm-bench-serve\": \"vllm\", \"guidellm\": \"guidellm\"}").expect("constant"))
 }
 crate::re_static!(_TOOL_ARG_RE, r#"--tool\s+"?([A-Za-z][A-Za-z0-9_-]*)"?"#);
-crate::re_static!(_REFLOG_LINE_RE, r"^([0-9a-f]{40}) ([0-9a-f]{40}) .* (\d+) [+-]\d{4}(?:\t|$)");
+crate::re_static!(_REFLOG_LINE_RE, r"^([0-9a-f]{40}) ([0-9a-f]{40}) .* (\d+) [+-]\d{4}(?:\t|(?=\n?\z))");
 
 /// `_ENV_ECHO_RES` — (kind, pattern).
 pub fn _ENV_ECHO_RES() -> &'static [(&'static str, Re)] {
     static C: OnceLock<Vec<(&'static str, Re)>> = OnceLock::new();
     C.get_or_init(|| {
         vec![
-            ("env-echo", Re::new(r"\bNCCL INFO (NCCL_[A-Z0-9_]+) set by environment to (\S+)", 0)),
-            ("param-echo", Re::new(r"\bNCCL INFO (NCCL_[A-Z0-9_]+) set to (\S+)", 0)),
+            ("env-echo", Re::new(r"\bNCCL INFO (NCCL_[A-Z0-9_]+) set by environment to (\S+)")),
+            ("param-echo", Re::new(r"\bNCCL INFO (NCCL_[A-Z0-9_]+) set to (\S+)")),
         ]
     })
 }
@@ -2358,13 +2353,13 @@ pub fn _ENV_RUNTIME_RES() -> &'static [(&'static str, Re)] {
     static C: OnceLock<Vec<(&'static str, Re)>> = OnceLock::new();
     C.get_or_init(|| {
         vec![
-            ("nccl:network", Re::new(r"\bNCCL INFO Using network (\S+)", 0)),
-            ("nccl:net_ib_devices", Re::new(r"\bNCCL INFO NET/IB : Using (.+?)\s*$", 0)),
-            ("nccl:version", Re::new(r"\bNCCL INFO NCCL version (\S+)", 0)),
+            ("nccl:network", Re::new(r"\bNCCL INFO Using network (\S+)")),
+            ("nccl:net_ib_devices", Re::new(r"\bNCCL INFO NET/IB : Using (.+?)\s*(?=\n?\z)")),
+            ("nccl:version", Re::new(r"\bNCCL INFO NCCL version (\S+)")),
         ]
     })
 }
-crate::re_static!(_RAY_DEDUP_RE, r"\s*\[repeated (\d+)x across cluster\].*$");
+crate::re_static!(_RAY_DEDUP_RE, r"\s*\[repeated (\d+)x across cluster\].*(?=\n?\z)");
 crate::re_static!(_NCCL_HOST_RE, r"(?:^|[\s)])([A-Za-z0-9][A-Za-z0-9.-]*):\d+:\d+ \[\d+\] NCCL INFO");
 crate::re_static!(_RAY_IP_RE, r"\bip=(\d{1,3}(?:\.\d{1,3}){3})\)");
 crate::re_static!(_NODE_PH_RE, r"<node:([A-Za-z0-9_-]+)>");
@@ -2373,9 +2368,9 @@ pub fn _BANNER_RES() -> &'static [Re] {
     static C: OnceLock<Vec<Re>> = OnceLock::new();
     C.get_or_init(|| {
         vec![
-            Re::new(r"█\s+version\s+(\d+\.\d+\.\d+[0-9A-Za-z.+_-]*)", 0),
-            Re::new(r"vLLM API server version (\d+\.\d+\.\d+[0-9A-Za-z.+_-]*)", 0),
-            Re::new(r"Initializing a V1 LLM engine \(v(\d+\.\d+\.\d+[0-9A-Za-z.+_-]*)\)", 0),
+            Re::new(r"█\s+version\s+(\d+\.\d+\.\d+[0-9A-Za-z.+_-]*)"),
+            Re::new(r"vLLM API server version (\d+\.\d+\.\d+[0-9A-Za-z.+_-]*)"),
+            Re::new(r"Initializing a V1 LLM engine \(v(\d+\.\d+\.\d+[0-9A-Za-z.+_-]*)\)"),
         ]
     })
 }
@@ -2384,10 +2379,10 @@ pub fn _CERT_VLLM_MARKS() -> &'static [(&'static str, Re)] {
     static C: OnceLock<Vec<(&'static str, Re)>> = OnceLock::new();
     C.get_or_init(|| {
         vec![
-            ("image_rule", Re::new(r#"re\.search\(r"(easy-vllm:[^"]+)",\s*_img\)"#, 0)),
-            ("image_src", Re::new(r#"_img\s*=\s*grep_env\(envtext,\s*"IMAGE_TAG"\)"#, 0)),
-            ("env_override", Re::new(r#"os\.environ\.get\("VLLM_VER"\)"#, 0)),
-            ("banner", Re::new(r#"vllm_build\s*=\s*_m\.group\(1\)"#, 0)),
+            ("image_rule", Re::new(r#"re\.search\(r"(easy-vllm:[^"]+)",\s*_img\)"#)),
+            ("image_src", Re::new(r#"_img\s*=\s*grep_env\(envtext,\s*"IMAGE_TAG"\)"#)),
+            ("env_override", Re::new(r#"os\.environ\.get\("VLLM_VER"\)"#)),
+            ("banner", Re::new(r#"vllm_build\s*=\s*_m\.group\(1\)"#)),
         ]
     })
 }
@@ -2418,8 +2413,8 @@ pub fn _head_at(repo: &Path, utc: Option<&str>) -> HR<(Option<String>, String)> 
         let raw = read_lossy(&repo.join(&lp)).unwrap_or_default();
         for (i, ln) in raw.split('\n').enumerate() {
             if let Some(m) = _REFLOG_LINE_RE().match_at_start(ln) {
-                if let Ok(t) = pyre::group(&m, 3).unwrap_or_default().parse::<i64>() {
-                    entries.push((t, i, pyre::group(&m, 2).unwrap_or_default().to_string()));
+                if let Ok(t) = regex::group(&m, 3).unwrap_or_default().parse::<i64>() {
+                    entries.push((t, i, regex::group(&m, 2).unwrap_or_default().to_string()));
                 }
             }
         }
@@ -2580,7 +2575,7 @@ pub fn _tool_selection(repo: &Path, ev: &J) -> HR<J> {
                 continue;
             }
             for m in _TOOL_ARG_RE().finditer(&ln) {
-                consts.insert(pyre::group(&m, 1).unwrap_or_default().to_string());
+                consts.insert(regex::group(&m, 1).unwrap_or_default().to_string());
             }
         }
         let consts: Vec<String> = consts.into_iter().collect();
