@@ -24,13 +24,12 @@ pub mod toml;
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use crate::raise::Raised;
 use crate::sysexit::Exit;
-use agent_runtime_support::{json, pyjson};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::agent_control::pyhelp::{repr, truthy, type_name};
+use crate::bb::{Exact, JsonRef, OpenJson, TextRef};
+use agent_runtime_support::json::{self, wire};
 use agent_runtime_support::serde_json::{Map, Value};
 use role_contract::manifest_gate::{evaluate_manifest_value, manifest_or_empty, GateFailure};
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 pub const DOC_TYPES: [&str; 5] = ["plan", "devlog", "testlog", "simlog", "benchmark"];
@@ -466,29 +465,28 @@ fn apply_native_mode_prefixes(obj: Value, sub_mode: &str) -> Res<Value> {
 }
 
 /// `apply_mode_prefixes(obj, sub_mode)` (recursive over dicts and lists).
-pub fn apply_mode_prefixes(obj: &PyValue, sub_mode: &str) -> Res<PyValue> {
-    Ok(match obj.peel() {
-        PyValue::Dict(d) => {
-            let mut nd = PyDict::new();
-            for (k, v) in d.iter() {
-                nd.insert(k.clone(), apply_mode_prefixes(v, sub_mode)?);
+fn apply_exact_mode_prefixes(obj: Exact, sub_mode: &str) -> Res<Exact> {
+    Ok(match obj {
+        Exact::Object(mut fields) => {
+            for (_, value) in &mut fields {
+                *value = apply_exact_mode_prefixes(std::mem::replace(value, Exact::Null), sub_mode)?;
             }
-            PyValue::Dict(nd)
+            Exact::Object(fields)
         }
-        PyValue::List(l) => {
-            let mut out = vec![];
-            for item in l {
-                if let PyValue::Str(s) = item.peel() {
-                    if let Some(replacement) = mode_list_entry(&crate::py::text(s), sub_mode)? {
-                        out.extend(replacement.map(|text| PyValue::str(&text)));
+        Exact::Array(items) => {
+            let mut out = Vec::new();
+            for item in items {
+                if let Exact::String(text) = &item {
+                    if let Some(replacement) = mode_list_entry(&TextRef::Exact(text).lossy(), sub_mode)? {
+                        out.extend(replacement.map(|text| Exact::String(text.into())));
                         continue;
                     }
                 }
-                out.push(apply_mode_prefixes(item, sub_mode)?);
+                out.push(apply_exact_mode_prefixes(item, sub_mode)?);
             }
-            PyValue::List(out)
+            Exact::Array(out)
         }
-        other => other.clone(),
+        other => other,
     })
 }
 
@@ -738,13 +736,6 @@ pub fn build_placeholders(ctx: &Ctx, data: &Man, sub_manifest: Option<&Man>) -> 
         .map(|k| k.to_string())
         .collect();
     Ok((ph, missing))
-}
-
-fn pv_strs(v: Option<&PyValue>) -> Vec<String> {
-    match v.map(PyValue::peel) {
-        Some(PyValue::List(l)) => l.iter().map(|x| crate::py::text(&x.display_text())).collect(),
-        _ => vec![],
-    }
 }
 
 /// `node_role_contract.evaluate_manifest(data, topology=data.get("topology") or None, role="sub")` as a dict.
@@ -1025,9 +1016,13 @@ fn iso_utc_zero(value: &str) -> bool {
     matches!(parsed, Some(0))
 }
 
-pub enum HintScopeDeclaration {
-    Native(Value),
-    Compatibility(PyDict),
+#[derive(PartialEq)]
+pub struct HintScopeDeclaration(OpenJson);
+
+impl From<Value> for HintScopeDeclaration {
+    fn from(value: Value) -> Self {
+        Self(OpenJson::Native(value))
+    }
 }
 
 /// `validate_hint_write_scopes(ph, declaration)`.
@@ -1046,52 +1041,25 @@ pub fn validate_hint_write_scopes(ph: &Ph, declaration: Option<&HintScopeDeclara
         "schema_version", "topology", "target", "observed_home_dir", "hint_clone_dir", "git_dir",
         "git_common_dir", "observation_source", "observed_utc", "approved_by", "approved_utc", "evidence",
     ];
-    let keys_ok = match decl {
-        HintScopeDeclaration::Native(value) => value.as_object().is_some_and(|map| {
-            map.len() == KEYS.len() && KEYS.iter().all(|key| map.contains_key(*key))
-        }),
-        HintScopeDeclaration::Compatibility(map) => {
-            map.len() == KEYS.len() && KEYS.iter().all(|key| map.contains_key(key))
-        }
-    };
+    let decl = decl.0.as_ref();
+    let keys_ok = decl.entries().count() == KEYS.len() && KEYS.iter().all(|key| decl.get(key).is_some());
     require(keys_ok, "explicit observation, target and existing approval fields are required")?;
-    let version_is_one = match decl {
-        HintScopeDeclaration::Native(value) => value["schema_version"].as_u64() == Some(1),
-        HintScopeDeclaration::Compatibility(map) => {
-            matches!(map.get("schema_version"), Some(PyValue::Int(n)) if n.to_string() == "1")
-        }
-    };
+    let version_is_one = decl.get("schema_version")
+        .is_some_and(|version| version.strict_eq(JsonRef::Native(&Value::from(1))));
     require(version_is_one, "schema_version must be 1")?;
-    let gs = |key: &str| match decl {
-        HintScopeDeclaration::Native(value) => value.get(key).and_then(Value::as_str).map(str::to_owned),
-        HintScopeDeclaration::Compatibility(map) => match map.get(key) {
-            Some(PyValue::Str(value)) => Some(crate::py::text(value)),
-            _ => None,
-        },
-    };
+    let gs = |key: &str| decl.get(key).and_then(JsonRef::text).map(|text| text.into_owned());
     let phg = |k: &str| ph.get(k).cloned().unwrap_or_default();
     require(
         phg("TOPOLOGY") == "single" && phg("SUB_MODE") == "a2a-agent" && gs("topology").as_deref() == Some("single"),
         "external hint writes are single a2a-agent only",
     )?;
     let expected = [("host", phg("SUB_HOST")), ("ssh_user", phg("SSH_USER")), ("work_dir", phg("WORKSPACE_PATH"))];
-    let target_ok = match decl {
-        HintScopeDeclaration::Native(value) => value["target"].as_object().is_some_and(|target| {
-            target.len() == expected.len()
-                && expected.iter().all(|(key, value)| {
-                    target.get(*key).and_then(Value::as_str) == Some(value.as_str())
-                })
-        }),
-        HintScopeDeclaration::Compatibility(map) => match map.get("target") {
-            Some(PyValue::Dict(target)) => {
-                target.len() == expected.len()
-                    && expected.iter().all(|(key, value)| {
-                        matches!(target.get(key), Some(PyValue::Str(text)) if text.equals(value))
-                    })
-            }
-            _ => false,
-        },
-    };
+    let target_ok = decl.get("target").is_some_and(|target| {
+        target.entries().count() == expected.len()
+            && expected.iter().all(|(key, value)| {
+                target.get(key).and_then(JsonRef::string).and_then(TextRef::as_str) == Some(value.as_str())
+            })
+    });
     require(target_ok, "target must match this exact manifest sub endpoint/workspace")?;
     for key in ["observation_source", "approved_by", "evidence"] {
         let ok = match gs(key) {
@@ -1194,25 +1162,23 @@ pub fn load_hint_write_scopes(path: Option<&str>) -> Res<Option<HintScopeDeclara
     };
     let Ok(text) = String::from_utf8(bytes) else { return Err(fail("UnicodeDecodeError")) };
     let text = crate::bb::universal_newlines(&text);
-    if let Ok(value) = agent_runtime_support::json::from_str_unique(&text) {
+    // The native fast path retains its existing acceptance and duplicate-key limits.
+    if let Ok(value) = json::from_str_unique(&text) {
         return if value.is_object() {
-            Ok(Some(HintScopeDeclaration::Native(value)))
+            Ok(Some(value.into()))
         } else {
             Err(fail("ValueError"))
         };
     }
-    // Preserve the previous error class and its precedence when malformed input also repeats
-    // a key. The legacy reader also accepts numbers and escapes outside native JSON.
-    match pyjson::loads_text_unique(&PyStr::new(&text)) {
-        Ok(PyValue::Dict(declaration)) => Ok(Some(HintScopeDeclaration::Compatibility(declaration))),
-        Ok(_) => Err(fail("ValueError")),
-        Err(pyjson::UniqueError::DuplicateKey(_)) => Err(fail("ValueError")),
-        Err(pyjson::UniqueError::Load(e)) => Err(fail(match e {
-            pyjson::LoadError::Decode { .. } => "JSONDecodeError",
-            _ if e.is_value_error() => "ValueError",
-            _ => "RecursionError",
-        })),
+    let document = wire::from_str_unique(&text).map_err(|e| fail(match e {
+        wire::Error::Syntax { .. } => "JSONDecodeError",
+        wire::Error::TooDeep { .. } => "RecursionError",
+        _ => "ValueError",
+    }))?;
+    if document.root().as_object().is_none() {
+        return Err(fail("ValueError"));
     }
+    Ok(Some(HintScopeDeclaration(OpenJson::Historical(Exact::decode(document.root())))))
 }
 
 // ── topology rules ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1375,14 +1341,14 @@ pub struct RenderOut {
 }
 
 /// `json.load(open(path))` (errors as the traceback's last line).
-pub fn load_json(path: &str) -> Res<PyValue> {
-    crate::agent_card::load_card(path).map(crate::bb::OpenJson::into_legacy).map_err(Fail::Raise)
+fn load_json(path: &str) -> Res<OpenJson> {
+    crate::agent_card::load_card(path).map_err(Fail::Raise)
 }
 
-fn load_failure(e: role_contract::load::LoadFailure) -> Fail {
+fn load_failure(e: role_contract::load::LoadFailure<PathBuf>) -> Fail {
     use role_contract::load::LoadFailure as L;
     Fail::Raise(match e {
-        L::Os { error, filename } => Raised::os(&error, &crate::py::text(&filename)),
+        L::Os { error, filename } => Raised::os(&error, &filename.to_string_lossy()),
         L::Yaml(y) => Raised::yaml(&y),
         L::EmbeddedNull => Raised::new("ValueError", "embedded null byte"),
     })
@@ -1431,20 +1397,12 @@ pub fn render_tree(
                     }
                     crate::agent_control::pyhelp::dumps_pretty(&value)
                 }
-                crate::bb::OpenJson::Historical(value) => {
-                    let value = match apply_mode_prefixes(&value, &sub_mode)? {
-                        PyValue::Dict(fields) => {
-                            let mut retained = PyDict::new();
-                            for (key, value) in fields.iter() {
-                                if !crate::py::text(key).starts_with('_') {
-                                    retained.insert(key.clone(), value.clone());
-                                }
-                            }
-                            PyValue::Dict(retained)
-                        }
-                        other => other,
-                    };
-                    crate::py::dumps_pretty(&value)
+                OpenJson::Historical(value) => {
+                    let mut value = apply_exact_mode_prefixes(value, &sub_mode)?;
+                    if let Exact::Object(fields) = &mut value {
+                        fields.retain(|(key, _)| !TextRef::Exact(key).lossy().starts_with('_'));
+                    }
+                    OpenJson::Historical(value).pretty()
                 }
             };
             txt = body + "\n";
@@ -1484,30 +1442,30 @@ pub fn render_tree(
     // 1.6) sub manifest → output/<topology>/manifest.yaml
     if let Some(smp) = sub_manifest_path {
         // `_load_manifest(path)`: the common YAML reader over the file, `or {}` when the document is empty
-        let sub_man = role_contract::load::load_yaml_path(OsStr::new(smp))
+        let sub_man = role_contract::load::load_yaml_at(Path::new(smp))
             .map(manifest_or_empty)
             .map_err(load_failure)?;
         let Some(fields) = sub_man.as_object() else {
             return Err(Fail::Raise(Raised::new(
                 "AttributeError",
-                &format!("'{}' object has no attribute 'get'", PyValue::from(&sub_man).type_name()),
+                &format!("'{}' object has no attribute 'get'", type_name(&sub_man)),
             )));
         };
         let self_role = fields.get("self_role").unwrap_or(&Value::Null);
         if self_role.as_str() != Some("sub") {
             return Err(sys(format!(
                 "[render] FAIL: 서브 manifest 의 self_role 이 'sub' 가 아니다({}) — {smp}",
-                PyValue::from(self_role).repr()
+                repr(self_role)
             )));
         }
         let fallback_topo = Value::String(ph.get("TOPOLOGY").cloned().unwrap_or_default());
         let topo = fields.get("topology")
-            .filter(|value| PyValue::from(*value).is_truthy())
+            .filter(|value| truthy(value))
             .unwrap_or(&fallback_topo);
         let res = evaluate_manifest_value(&sub_man, topo).map_err(|e| {
             Fail::Raise(match e {
                 GateFailure::Raised(r) => {
-                    Raised::new(r.class, &crate::py::text(&r.message))
+                    Raised::new(r.class, &r.message.to_utf8().expect("manifest errors use UTF-8"))
                 }
                 GateFailure::Unsupported { boundary, detail } => {
                     Raised::new("RuntimeError", &format!("unsupported {boundary}: {detail}"))
@@ -1521,7 +1479,7 @@ pub fn render_tree(
         let Some(topo_text) = topo.as_str() else {
             return Err(Fail::Raise(Raised::new(
                 "TypeError",
-                &format!("join() argument must be str, bytes, or os.PathLike object, not '{}'", PyValue::from(topo).type_name()),
+                &format!("join() argument must be str, bytes, or os.PathLike object, not '{}'", type_name(topo)),
             )));
         };
         let dest_rel = pj(&pj("output", topo_text), "manifest.yaml");

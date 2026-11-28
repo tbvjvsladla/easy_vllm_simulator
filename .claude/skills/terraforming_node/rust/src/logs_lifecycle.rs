@@ -563,7 +563,7 @@ fn temp_dir() -> PathBuf {
 }
 
 fn self_test() -> i32 {
-    use agent_runtime_support::pyvalue::PyValue;
+    use agent_runtime_support::serde_json::Value;
     let mut checks: Vec<(String, bool)> = vec![];
     let mut ck = |n: &str, c: bool| checks.push((n.to_string(), c));
     let now = parse_now("2026-07-31T00:00:00Z").expect("fixed time");
@@ -609,68 +609,68 @@ fn self_test() -> i32 {
             Some(&[46, 47, 91, 92, 93, 47, 46, 46, 47, 95]),
         );
         let r_soc = build_rollup(&sd2.join("2026-07-30.csv"), "2026-07-30")
-            .and_then(|text| agent_runtime_support::pyjson::loads(&text).ok())
-            .unwrap_or(PyValue::None);
-        let sc = py::get(&r_soc, "soc_temp_c")
+            .and_then(|text| crate::agent_control::pyhelp::load_wire(&text).ok())
+            .unwrap_or(Value::Null);
+        let sc = r_soc.get("soc_temp_c")
             .cloned()
-            .unwrap_or(PyValue::None);
+            .unwrap_or(Value::Null);
         ck(
             "SoC 열 rollup: 열 존재 표기",
-            matches!(py::get(&sc, "column_present"), Some(PyValue::Bool(true))),
+            matches!(sc.get("column_present"), Some(Value::Bool(true))),
         );
         ck(
             "SoC 열 rollup: 최대값",
-            matches!(py::get(&sc, "max"), Some(PyValue::Float(x)) if *x == 95.0),
+            matches!(sc.get("max"), Some(Value::Number(x)) if x.is_f64() && x.as_f64() == Some(95.0)),
         );
         ck(
             "SoC 열 rollup: 표본수",
-            py::get(&sc, "samples") == Some(&PyValue::int(10)),
+            sc.get("samples") == Some(&Value::from(10)),
         );
         ck(
             "SoC 열 rollup: 꼬리 분위(교정 입력)",
-            !matches!(py::get(&sc, "p95"), Some(PyValue::None))
-                && !matches!(py::get(&sc, "p99"), Some(PyValue::None)),
+            !matches!(sc.get("p95"), Some(Value::Null))
+                && !matches!(sc.get("p99"), Some(Value::Null)),
         );
         let r_old = build_rollup(&sd.join("2026-07-30.csv"), "2026-07-30")
-            .and_then(|text| agent_runtime_support::pyjson::loads(&text).ok())
-            .unwrap_or(PyValue::None);
-        let so = py::get(&r_old, "soc_temp_c")
+            .and_then(|text| crate::agent_control::pyhelp::load_wire(&text).ok())
+            .unwrap_or(Value::Null);
+        let so = r_old.get("soc_temp_c")
             .cloned()
-            .unwrap_or(PyValue::None);
+            .unwrap_or(Value::Null);
         ck(
             "옛 스키마: SoC 열 부재를 정직 표기",
-            matches!(py::get(&so, "column_present"), Some(PyValue::Bool(false)))
-                && matches!(py::get(&so, "max"), Some(PyValue::None))
-                && py::get(&so, "samples") == Some(&PyValue::int(0)),
+            matches!(so.get("column_present"), Some(Value::Bool(false)))
+                && matches!(so.get("max"), Some(Value::Null))
+                && so.get("samples") == Some(&Value::from(0)),
         );
-        let gp = py::get(&r_old, "gpu_power_w")
+        let gp = r_old.get("gpu_power_w")
             .cloned()
-            .unwrap_or(PyValue::None);
-        let mm = py::get(&r_old, "mem_avail_mib")
+            .unwrap_or(Value::Null);
+        let mm = r_old.get("mem_avail_mib")
             .cloned()
-            .unwrap_or(PyValue::None);
+            .unwrap_or(Value::Null);
         ck(
             "옛 스키마: SoC 부재가 기존 통계를 버리지 않는다(회귀 고정)",
-            !matches!(py::get(&gp, "max"), Some(PyValue::None))
-                && !matches!(py::get(&mm, "min"), Some(PyValue::None)),
+            !matches!(gp.get("max"), Some(Value::Null))
+                && !matches!(mm.get("min"), Some(Value::Null)),
         );
         enforce(&nd, &now, &lim(DEFAULT_CAP_MIB), true)?;
         ck(
             "rollup 파일 생성",
             nd.join("rollup").join("2026-07-30.json").exists(),
         );
-        let r = agent_runtime_support::pyjson::loads(
+        let r = crate::agent_control::pyhelp::load_wire(
             &std::fs::read_to_string(nd.join("rollup").join("2026-07-30.json"))
                 .map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
-        let dr = py::get(&r, "descent_rate_mib_s")
+        let dr = r.get("descent_rate_mib_s")
             .cloned()
-            .unwrap_or(PyValue::None);
+            .unwrap_or(Value::Null);
         ck(
             "rollup 통계 내용",
-            py::get(&r, "samples") == Some(&PyValue::int(5))
-                && matches!(py::get(&dr, "max"), Some(PyValue::Float(x)) if *x == 100.0),
+            r.get("samples") == Some(&Value::from(5))
+                && matches!(dr.get("max"), Some(Value::Number(x)) if x.is_f64() && x.as_f64() == Some(100.0)),
         );
         ck(
             "rollup 이 압축보다 먼저(원시 잃어도 통계 남음)",

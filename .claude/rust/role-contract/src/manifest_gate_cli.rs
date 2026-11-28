@@ -514,7 +514,7 @@ impl GitBranch {
 }
 
 impl BranchProbe for GitBranch {
-    fn branch(&mut self, repo: &[u8]) -> Option<PyStr> {
+    fn branch(&mut self, repo: &[u8]) -> Option<String> {
         let mut command = Command::new("git");
         command
             .arg("-C")
@@ -529,7 +529,7 @@ impl BranchProbe for GitBranch {
             return None;
         }
         let text = String::from_utf8(output.stdout).ok()?;
-        Some(PyStr::new(&text).strip())
+        Some(text.trim_matches(agent_runtime_support::text::is_space).to_owned())
     }
 }
 

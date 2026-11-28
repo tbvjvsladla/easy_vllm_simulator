@@ -56,6 +56,12 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl Error {
+    pub fn is_value_error(&self) -> bool {
+        !matches!(self, Self::TooDeep { .. })
+    }
+}
+
 /// Decoded JSON text. Unescaped UTF-8 is borrowed. Code points are stored when the
 /// source contains a lone surrogate escape or an undecodable stdin byte.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -87,7 +93,7 @@ impl<'a> Text<'a> {
             .chain(points.iter().copied())
     }
 
-    fn into_owned(self) -> Text<'static> {
+    pub fn into_owned(self) -> Text<'static> {
         Text(match self.0 {
             Decoded::Utf8(text) => Decoded::Utf8(Cow::Owned(text.into_owned())),
             Decoded::CodePoints(points) => Decoded::CodePoints(points),
@@ -123,6 +129,12 @@ impl<'a> Text<'a> {
             }
             (Decoded::CodePoints(points), _) => points.push(point),
         }
+    }
+}
+
+impl From<String> for Text<'static> {
+    fn from(text: String) -> Self {
+        Self(Decoded::Utf8(Cow::Owned(text)))
     }
 }
 

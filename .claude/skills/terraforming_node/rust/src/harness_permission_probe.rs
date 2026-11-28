@@ -166,7 +166,7 @@ pub fn git_dirs(root: &Path) -> Option<Vec<PathBuf>> {
 
 pub fn hint_root(workspace: &Path) -> Option<PathBuf> {
     let b = std::fs::read(workspace.join("envs/.env")).ok()?;
-    let text = crate::py::text(&agent_runtime_support::pyjson::decode_file_text(&b).ok()?);
+    let text = agent_runtime_support::text::decode_file_utf8(&b).ok()?;
     for line in crate::py::splitlines(&text) {
         let st = crate::py::strip(&line);
         if st.starts_with("HINT_CLONE_DIR=") {

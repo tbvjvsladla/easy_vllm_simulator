@@ -74,7 +74,7 @@ fn declaration(ph: &Ph) -> Value {
 fn profile(ctx: &Ctx, ph: &Ph, scopes: Option<&Value>) -> Result<Vec<(String, String)>, String> {
     let txt = read(&Path::new(&ctx.subnode_dir()).join("codex.config.template.toml"));
     let txt = apply_mode_blocks(&txt, ph.get("SUB_MODE").map(String::as_str).unwrap_or("")).map_err(|e| e.text())?;
-    let scopes = scopes.cloned().map(HintScopeDeclaration::Native);
+    let scopes = scopes.cloned().map(HintScopeDeclaration::from);
     validate_hint_write_scopes(ph, scopes.as_ref()).map_err(|e| e.text())?;
     flat(&toml::loads(&render_text(&txt, ph)).map_err(|e| format!("{e:?}"))?)
 }
@@ -95,12 +95,12 @@ fn builtin() -> Vec<(String, String)> {
 }
 
 fn rejected(ph: &Ph, value: Option<&Value>) -> bool {
-    let declaration = value.cloned().map(HintScopeDeclaration::Native);
+    let declaration = value.cloned().map(HintScopeDeclaration::from);
     matches!(validate_hint_write_scopes(ph, declaration.as_ref()), Err(e) if e.text().contains("HINT_WRITE_SCOPES_INVALID"))
 }
 
 fn paths(ph: &Ph, d: &Value) -> Option<Vec<String>> {
-    let declaration = HintScopeDeclaration::Native(d.clone());
+    let declaration = HintScopeDeclaration::from(d.clone());
     validate_hint_write_scopes(ph, Some(&declaration)).ok().map(|x| x.write_paths)
 }
 
@@ -188,7 +188,7 @@ pub fn run() -> i32 {
         let td = TempDir::new("hint-scopes-");
         let marker = td.path().join("keep");
         std::fs::write(&marker, "existing staging").expect("marker");
-        let empty = HintScopeDeclaration::Native(serde_json::json!({}));
+        let empty = HintScopeDeclaration::from(serde_json::json!({}));
         let out = render_tree(&ctx, &ph, &td.path().display().to_string(), false, None, None, Some(&empty));
         c.ck("render_tree with {} fails · staging kept", out.is_err() && read(&marker) == "existing staging", String::new);
     }
@@ -196,7 +196,7 @@ pub fn run() -> i32 {
     c.group("the real renderer wires scopes and both-role probe delivery");
     {
         let td = TempDir::new("hint-scopes-render-");
-        let declaration = HintScopeDeclaration::Native(decl.clone());
+        let declaration = HintScopeDeclaration::from(decl.clone());
         let single = render_tree(&ctx, &ph, &td.path().join("single").display().to_string(), false, None, None, Some(&declaration));
         let multi_out = render_tree(&ctx, &multi, &td.path().join("multi").display().to_string(), false, None, None, None);
         match (single, multi_out) {
@@ -235,7 +235,7 @@ pub fn run() -> i32 {
         }
         std::fs::write(&path, json::python_default(&decl)).expect("scopes");
         let r = load_hint_write_scopes(Some(&ps));
-        c.ck("declaration round-trips", matches!(&r, Ok(Some(HintScopeDeclaration::Native(v))) if v == &decl), String::new);
+        c.ck("declaration round-trips", matches!(&r, Ok(Some(v)) if v == &HintScopeDeclaration::from(decl.clone())), String::new);
     }
 
     c.group("real local git observation does not invent approval");

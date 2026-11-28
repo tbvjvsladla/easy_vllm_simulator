@@ -1,10 +1,9 @@
 //! Exact open control objects at request and durable evidence boundaries.
 
 use super::pv::{self, V};
-use crate::agent_control::pyhelp::WireReadError;
-use agent_runtime_support::pyops::{compare, Compare};
-use agent_runtime_support::pyvalue::PyValue;
-use agent_runtime_support::value_bridge::BridgeErrorKind;
+use crate::agent_control::pyhelp::{self, WireReadError};
+use crate::bb::{Exact, JsonRef, ScalarNumber, record::ProjectionKind};
+use agent_runtime_support::json::wire;
 use std::ops::{Deref, DerefMut};
 
 pub(super) const CONTROLS: &str = "/control_variables";
@@ -18,7 +17,7 @@ pub(super) const INFLIGHT_SCOPE: &str = "/inflight/task_instruction/scope/contro
 #[derive(Clone, Debug, Default)]
 pub struct StoredJson {
     metadata: V,
-    controls: Vec<(String, PyValue)>,
+    controls: Vec<(String, Exact)>,
 }
 
 impl From<V> for StoredJson {
@@ -66,19 +65,15 @@ impl StoredJson {
     pub(super) fn read_campaign(text: &str, historical: bool) -> Result<Self, WireReadError> {
         Self::decode(text, historical, |decoded| {
             let mut paths = vec![CONTROLS.to_owned()];
-            if let Some(PyValue::List(revisions)) = crate::py::get(decoded, "revisions") {
-                paths.extend((0..revisions.len()).map(|i| format!("/revisions/{i}/values")));
-            }
+            let revisions = decoded.get("revisions").map_or(0, |value| value.elements().count());
+            paths.extend((0..revisions).map(|i| format!("/revisions/{i}/values")));
             paths
         })
     }
 
     pub(super) fn read_ledger(text: &str) -> Result<Self, WireReadError> {
         Self::decode(text, true, |decoded| {
-            let attempts = match crate::py::get(decoded, "attempts") {
-                Some(PyValue::List(attempts)) => attempts.len(),
-                _ => 0,
-            };
+            let attempts = decoded.get("attempts").map_or(0, |value| value.elements().count());
             let mut paths = vec![CONTROLS.into(), INFLIGHT_SCOPE.into()];
             for index in 0..attempts {
                 paths.push(format!("/attempts/{index}{ECHO}"));
@@ -93,40 +88,40 @@ impl StoredJson {
     fn decode<P: AsRef<str>, I: IntoIterator<Item = P>>(
         text: &str,
         allow_infinity: bool,
-        paths: impl FnOnce(&PyValue) -> I,
+        paths: impl FnOnce(JsonRef<'_>) -> I,
     ) -> Result<Self, WireReadError> {
         if let Some(value) = crate::bb::native_json(text) {
             return Ok(value.into());
         }
-        let mut decoded =
-            agent_runtime_support::pyjson::loads(text).map_err(WireReadError::Syntax)?;
-        let error = match V::try_from(&decoded) {
+        let document = wire::from_str(text).map_err(WireReadError::Syntax)?;
+        let mut decoded = Exact::decode(document.root());
+        let error = match decoded.as_ref().project() {
             Ok(value) => return Ok(value.into()),
             Err(error) => error,
         };
-        if !(matches!(error.kind, BridgeErrorKind::IntOutOfRange { .. })
-            || allow_infinity && matches!(error.kind, BridgeErrorKind::NonFiniteFloat))
+        if !(matches!(error.kind, ProjectionKind::Integer { .. })
+            || allow_infinity && matches!(error.kind, ProjectionKind::NonFinite))
         {
             return Err(WireReadError::Value(error));
         }
         let mut controls = Vec::new();
-        for path in paths(&decoded) {
+        for path in paths(decoded.as_ref()) {
             let Some(value) = field_mut(&mut decoded, path.as_ref()) else {
                 continue;
             };
-            if matches!(value, PyValue::Dict(_))
-                && V::try_from(&*value).is_err()
+            if matches!(value, Exact::Object(_))
+                && value.as_ref().project().is_err()
                 && exact_control(value, allow_infinity)
             {
-                let exact = std::mem::replace(value, PyValue::Dict(Default::default()));
+                let exact = std::mem::replace(value, Exact::Object(Default::default()));
                 controls.push((path.as_ref().into(), exact));
             }
         }
-        let metadata = V::try_from(&decoded).map_err(WireReadError::Value)?;
+        let metadata = decoded.as_ref().project().map_err(WireReadError::Value)?;
         Ok(Self { metadata, controls })
     }
 
-    pub(super) fn exact(&self, path: &str) -> Option<&PyValue> {
+    pub(super) fn exact(&self, path: &str) -> Option<&Exact> {
         self.controls
             .iter()
             .find(|(key, _)| key == path)
@@ -138,22 +133,18 @@ impl StoredJson {
     }
 
     pub(super) fn truthy(&self) -> bool {
-        self.exact("").map_or_else(|| pv::truthy(self), PyValue::is_truthy)
+        self.exact("").map_or_else(|| pv::truthy(self), |value| value.as_ref().truthy())
     }
 
     /// Select the public scalar fields of a campaign revision.
     pub(super) fn campaign_axis(&self) -> Self {
-        if let Some(PyValue::Dict(values)) = self.exact("") {
-            let mut axis = agent_runtime_support::pyvalue::PyDict::new();
-            for (key, value) in values.iter() {
-                if !key.to_utf8().expect("stored key is UTF-8").starts_with('_')
-                    && !matches!(value, PyValue::Dict(_) | PyValue::List(_))
-                {
-                    axis.insert(key.clone(), value.clone());
-                }
-            }
-            let exact = PyValue::Dict(axis);
-            return match V::try_from(&exact) {
+        if let Some(Exact::Object(values)) = self.exact("") {
+            let axis = values.iter().filter(|(key, value)| {
+                !key.as_str().expect("stored key is UTF-8").starts_with('_')
+                    && !matches!(value, Exact::Object(_) | Exact::Array(_))
+            }).cloned().collect();
+            let exact = Exact::Object(axis);
+            return match exact.as_ref().project() {
                 Ok(native) => native.into(),
                 Err(_) => Self {
                     metadata: pv::empty(),
@@ -219,25 +210,31 @@ impl StoredJson {
         if self.is_native() && other.is_native() {
             pv::eq(self, other)
         } else {
-            legacy_eq(&self.as_legacy(), &other.as_legacy())
+            self.with_exact(|a| other.with_exact(|b| a.numeric_eq(b)))
         }
     }
 
-    pub(super) fn as_legacy(&self) -> PyValue {
-        let mut value = PyValue::from(&self.metadata);
+    pub(super) fn with_exact<T>(&self, read: impl FnOnce(JsonRef<'_>) -> T) -> T {
+        if let Some(root) = self.exact("") {
+            return read(root.as_ref());
+        }
+        if self.is_native() {
+            return read(JsonRef::Native(&self.metadata));
+        }
+        let mut value = Exact::from_native(self.metadata.clone());
         for (path, exact) in &self.controls {
             // Attachments come from a decoded object or a copy of an object in a published record.
             *field_mut(&mut value, path).expect("stored control object has a metadata location") =
                 exact.clone();
         }
-        value
+        read(value.as_ref())
     }
 
     pub(super) fn sorted_pretty(&self) -> String {
         if self.is_native() {
             pv::dumps_sorted_pretty(self)
         } else {
-            crate::py::dumps_pretty(&crate::py::sorted_legacy(&self.as_legacy()))
+            self.with_exact(|value| pyhelp::record_pretty(value, true))
         }
     }
 
@@ -245,7 +242,7 @@ impl StoredJson {
         if self.is_native() {
             pv::dumps_pretty(self)
         } else {
-            crate::py::dumps_pretty(&self.as_legacy())
+            self.with_exact(|value| pyhelp::record_pretty(value, false))
         }
     }
 
@@ -253,7 +250,7 @@ impl StoredJson {
         if self.is_native() {
             crate::agent_control::pyhelp::dumps_sorted_unicode(self)
         } else {
-            crate::py::dumps_unicode(&crate::py::sorted_legacy(&self.as_legacy()))
+            self.with_exact(|value| pyhelp::record_spaced(value, true))
         }
     }
 
@@ -261,7 +258,7 @@ impl StoredJson {
         if self.is_native() {
             pv::dumps_u(self)
         } else {
-            crate::py::dumps_unicode(&self.as_legacy())
+            self.with_exact(|value| pyhelp::record_spaced(value, false))
         }
     }
 
@@ -274,84 +271,35 @@ impl StoredJson {
         if self.is_native() {
             pv::dumps_sorted_tight_u(self)
         } else {
-            let mut text = String::new();
-            write_tight(&crate::py::sorted_legacy(&self.as_legacy()), &mut text);
-            text
+            self.with_exact(pyhelp::record_canonical)
         }
     }
 }
 
-// Same compact UTF-8 layout as the historic provider digest. Reuse the
-// legacy scalar writer for numbers, escaping and nonfinite spellings.
-fn write_tight(value: &PyValue, text: &mut String) {
-    match value {
-        PyValue::Dict(map) => {
-            text.push('{');
-            for (index, (key, item)) in map.iter().enumerate() {
-                if index > 0 {
-                    text.push(',');
-                }
-                write_tight(&PyValue::Str(key.clone()), text);
-                text.push(':');
-                write_tight(item, text);
-            }
-            text.push('}');
-        }
-        PyValue::List(items) => {
-            text.push('[');
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    text.push(',');
-                }
-                write_tight(item, text);
-            }
-            text.push(']');
-        }
-        scalar => text.push_str(&crate::py::dumps_unicode(scalar)),
-    }
-}
-
-fn field_mut<'a>(mut value: &'a mut PyValue, path: &str) -> Option<&'a mut PyValue> {
+fn field_mut<'a>(mut value: &'a mut Exact, path: &str) -> Option<&'a mut Exact> {
     for key in path.split('/').skip(1) {
         value = match value {
-            PyValue::Dict(map) => map.get_mut(key)?,
-            PyValue::List(items) => items.get_mut(key.parse::<usize>().ok()?)?,
+            Exact::Object(map) => &mut map.iter_mut().find(|(name, _)| name.as_str() == Some(key))?.1,
+            Exact::Array(items) => items.get_mut(key.parse::<usize>().ok()?)?,
             _ => return None,
         };
     }
     Some(value)
 }
 
-fn exact_control(value: &PyValue, allow_infinity: bool) -> bool {
-    match value {
-        PyValue::Dict(map) => map
-            .iter()
-            .all(|(key, item)| key.to_utf8().is_some() && exact_control(item, allow_infinity)),
-        PyValue::List(items) => items.iter().all(|item| exact_control(item, allow_infinity)),
-        PyValue::Float(number) => number.is_finite() || allow_infinity && number.is_infinite(),
-        PyValue::Str(text) => text.to_utf8().is_some(),
-        PyValue::Int(_) | PyValue::Bool(_) | PyValue::None => true,
-        _ => false,
-    }
+fn exact_control(value: &Exact, allow_infinity: bool) -> bool {
+    valid_control(value.as_ref(), allow_infinity)
 }
 
-// The original recovery comparison uses numeric equality across int, bool and float,
-// including arbitrary-precision ints. Canonical encoding has a separate byte contract.
-fn legacy_eq(a: &PyValue, b: &PyValue) -> bool {
-    match (a, b) {
-        (PyValue::List(a), PyValue::List(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| legacy_eq(a, b))
-        }
-        (PyValue::Dict(a), PyValue::Dict(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .all(|(key, a)| b.iter().any(|(other, b)| key == other && legacy_eq(a, b)))
-        }
-        (PyValue::Bool(_) | PyValue::Int(_) | PyValue::Float(_), _) => {
-            compare(Compare::LessEqual, a, b).unwrap_or(false)
-                && compare(Compare::GreaterEqual, a, b).unwrap_or(false)
-        }
-        _ => a == b,
+fn valid_control(value: JsonRef<'_>, allow_infinity: bool) -> bool {
+    if value.is_object() {
+        value.entries().all(|(key, item)| key.as_str().is_some() && valid_control(item, allow_infinity))
+    } else if value.is_array() {
+        value.elements().all(|item| valid_control(item, allow_infinity))
+    } else if let Some(ScalarNumber::Float(number)) = value.number() {
+        number.is_finite() || allow_infinity && number.is_infinite()
+    } else {
+        value.string().is_none_or(|text| text.as_str().is_some())
     }
 }
 

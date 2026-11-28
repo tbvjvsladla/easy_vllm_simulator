@@ -10,7 +10,6 @@ use crate::bb::{self, Fail, JsonRef, OpenJson, R};
 use crate::py;
 use crate::pyre::{Match, Regex};
 use crate::raise::Raised;
-use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::{json, Value};
 use std::borrow::Cow;
 use std::sync::OnceLock;
@@ -37,13 +36,7 @@ fn num_or_none(text: Option<&str>) -> OpenJson {
     let Ok(integer) = bb::parse_integer(text) else {
         return null();
     };
-    if let Ok(value) = integer.parse::<i64>() {
-        OpenJson::Native(json!(value))
-    } else if let Ok(value) = integer.parse::<u64>() {
-        OpenJson::Native(json!(value))
-    } else {
-        OpenJson::Historical(PyValue::Int(integer.parse().expect("normalized integer")))
-    }
+    OpenJson::integer(integer)
 }
 
 fn int_g(m: &Match, i: usize) -> OpenJson {
@@ -359,13 +352,11 @@ fn ts_from_record(record: JsonRef<'_>) -> Result<Option<String>, Raised> {
 fn decode_message_bytes<'a>(items: impl IntoIterator<Item = JsonRef<'a>>) -> String {
     let bytes: Option<Vec<_>> = items
         .into_iter()
-        .map(|item| match item {
-            JsonRef::Native(Value::Number(n)) => u8::try_from(n.as_u64()?).ok(),
-            JsonRef::Native(Value::Bool(b)) => Some(u8::from(*b)),
-            JsonRef::Historical(PyValue::Int(_) | PyValue::Bool(_)) => {
-                item.integer_text().ok()?.parse::<u8>().ok()
-            }
-            _ => None,
+        .map(|item| match item.number() {
+            Some(bb::ScalarNumber::Integer(n)) => u8::try_from(n).ok(),
+            Some(bb::ScalarNumber::Wide(n)) => n.parse().ok(),
+            Some(bb::ScalarNumber::Float(_)) => None,
+            None => item.boolean().map(u8::from),
         })
         .collect();
     bytes.map_or_else(String::new, |bytes| py::decode_replace(&bytes))
@@ -374,14 +365,8 @@ fn decode_message_bytes<'a>(items: impl IntoIterator<Item = JsonRef<'a>>) -> Str
 /// Normalize the journal message and add the shared event metadata.
 fn normalize(record: JsonRef<'_>, source: &str) -> Result<Option<OpenJson>, Raised> {
     let msg = match record.get("MESSAGE") {
-        Some(JsonRef::Native(Value::Array(items))) => {
-            Cow::Owned(decode_message_bytes(items.iter().map(JsonRef::Native)))
-        }
-        Some(JsonRef::Historical(PyValue::List(items))) => Cow::Owned(decode_message_bytes(
-            items.iter().map(|item| JsonRef::Historical(item.peel())),
-        )),
-        Some(JsonRef::Native(Value::String(message))) => Cow::Borrowed(message.as_str()),
-        Some(value @ JsonRef::Historical(PyValue::Str(_))) => value.text().unwrap_or_default(),
+        Some(value) if value.is_array() => Cow::Owned(decode_message_bytes(value.elements())),
+        Some(value) if value.type_name() == "str" => value.text().unwrap_or_default(),
         Some(value) if value.truthy() => {
             return Err(Raised::new(
                 "TypeError",
@@ -662,9 +647,8 @@ fn collect(node_dir: &str, detect_boots: bool) -> Result<Vec<OpenJson>, Raised> 
         // `sorted(seen)`: boot ids are strings (journald); mixed types would make Python raise
         let mut texts = Vec::new();
         for value in seen {
-            let key = match value.as_ref() {
-                JsonRef::Native(Value::String(text)) => text.chars().map(u32::from).collect(),
-                JsonRef::Historical(PyValue::Str(text)) => text.code_points().to_vec(),
+            let key = match value.as_ref().string() {
+                Some(text) => text.code_points().collect(),
                 _ if texts.is_empty() => Vec::new(),
                 _ => {
                     return Err(Raised::new(
@@ -688,12 +672,12 @@ fn collect(node_dir: &str, detect_boots: bool) -> Result<Vec<OpenJson>, Raised> 
     Ok(found)
 }
 
-fn boot(id: &str, cur: bool, first: PyValue, last: PyValue, tail: &[&str]) -> Boot {
+fn boot(id: &str, cur: bool, first: OpenJson, last: OpenJson, tail: &[&str]) -> Boot {
     Boot {
         boot_id: text(id),
         is_current: cur,
-        first_ts: JsonRef::Historical(&first).to_owned(),
-        last_ts: JsonRef::Historical(&last).to_owned(),
+        first_ts: first,
+        last_ts: last,
         tail_messages: tail.iter().map(|s| s.to_string()).collect(),
     }
 }
@@ -874,15 +858,15 @@ fn self_test() -> i32 {
         boot(
             "b1",
             false,
-            PyValue::int(1),
-            PyValue::int(2),
+            OpenJson::Native(json!(1)),
+            OpenJson::Native(json!(2)),
             &["foo", "systemd-shutdown[1]: Powering off.", "bar"],
         ),
         boot(
             "b2",
             false,
-            PyValue::int(3),
-            PyValue::int(4),
+            OpenJson::Native(json!(3)),
+            OpenJson::Native(json!(4)),
             &[
                 "[mem-watchdog] HB MemAvailable=24000MiB",
                 "kernel: something",
@@ -891,8 +875,8 @@ fn self_test() -> i32 {
         boot(
             "b3",
             true,
-            PyValue::int(5),
-            PyValue::int(6),
+            OpenJson::Native(json!(5)),
+            OpenJson::Native(json!(6)),
             &["still running"],
         ),
     ];
@@ -909,8 +893,8 @@ fn self_test() -> i32 {
         detect_unclean_boots(&[boot(
             "b4",
             false,
-            PyValue::None,
-            PyValue::None,
+            null(),
+            null(),
             &["Reached target Reboot."],
         )])
         .is_empty(),
@@ -944,8 +928,8 @@ fn self_test() -> i32 {
     let ub_int = detect_unclean_boots(&[boot(
         "b5",
         false,
-        PyValue::None,
-        us_to_iso(Some(JsonRef::Native(&json!(1785464193000000i64)))).into_legacy(),
+        null(),
+        us_to_iso(Some(JsonRef::Native(&json!(1785464193000000i64)))),
         &["nothing clean here"],
     )]);
     c(
@@ -961,35 +945,24 @@ fn self_test() -> i32 {
     let td = bb::TempDir::new();
     let nd = bb::join(td.path(), "spark-x");
     let ed = bb::join(&nd, "events");
-    let rec = py::dict(vec![
-        (
-            "MESSAGE",
-            py::s("[bb-watchdog] TRIP mem=5000MiB rate=2000MiB/s streak=3 → docker kill zz 2026-07-31T00:00:00Z"),
-        ),
-        ("__REALTIME_TIMESTAMP", py::s("1785464193000000")),
-        ("_BOOT_ID", py::s("bootA")),
-        ("__CURSOR", py::s("s=1;i=2")),
-    ]);
-    let ev = normalize(JsonRef::Historical(&rec), "unit:test").unwrap_or(None);
+    let rec = json!({
+        "MESSAGE": "[bb-watchdog] TRIP mem=5000MiB rate=2000MiB/s streak=3 → docker kill zz 2026-07-31T00:00:00Z",
+        "__REALTIME_TIMESTAMP": "1785464193000000",
+        "_BOOT_ID": "bootA",
+        "__CURSOR": "s=1;i=2",
+    });
+    let ev = normalize(JsonRef::Native(&rec), "unit:test").unwrap_or(None);
     c(
         "정규화: ts UTC 변환",
         gs(&ev, "ts").is_some_and(|t| t.ends_with('Z') && t.starts_with("2026-")),
     );
     c("정규화: boot_id 보존", is(&ev, "boot_id", "bootA"));
     c("정규화: source 부착", is(&ev, "source", "unit:test"));
-    let rec_bytes = py::dict(vec![
-        (
-            "MESSAGE",
-            PyValue::List(
-                b"Out of memory: Killed process 1 (x)"
-                    .iter()
-                    .map(|b| PyValue::int(*b as i64))
-                    .collect(),
-            ),
-        ),
-        ("__REALTIME_TIMESTAMP", py::s("1785464193000000")),
-    ]);
-    let nb = normalize(JsonRef::Historical(&rec_bytes), "k").unwrap_or(None);
+    let rec_bytes = json!({
+        "MESSAGE": b"Out of memory: Killed process 1 (x)".as_slice(),
+        "__REALTIME_TIMESTAMP": "1785464193000000",
+    });
+    let nb = normalize(JsonRef::Native(&rec_bytes), "k").unwrap_or(None);
     c("MESSAGE 바이트열 처리", is(&nb, "kind", "kernel_oom_kill"));
     if let Some(ev) = &ev {
         let _ = append_events(&ed, std::slice::from_ref(ev));

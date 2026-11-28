@@ -12,7 +12,6 @@ use crate::blackbox_eta::{self as eta};
 use crate::py;
 use crate::pyre::Regex;
 use crate::raise::Raised;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{json, Value};
 use std::io::Write;
 
@@ -1075,7 +1074,7 @@ fn self_test() -> i32 {
     }
     let equals = |env: &OpenJson, path: &[&str], expected: Value| match field(env, path) {
         Some(JsonRef::Native(value)) => value == &expected,
-        Some(JsonRef::Historical(value)) => value == &PyValue::from(expected),
+        Some(value) => value.strict_eq(JsonRef::Native(&expected)),
         None => false,
     };
     let env = build_envelope(
@@ -1201,20 +1200,17 @@ fn self_test() -> i32 {
     let ck = |view| check_keys(view).unwrap_or((false, vec![], vec![]));
     let (ok, errs, _) = ck(env.as_ref());
     c("생성 산출물은 키 정합 통과", ok && errs.is_empty());
-    let legacy = py::dict(vec![
-        (
-            "eta_params",
-            py::dict(vec![
-                ("agent_act_s", PyValue::int(300)),
-                ("agent_notify_s", PyValue::int(900)),
-                ("daemon_kill_s", PyValue::int(6)),
-                ("eta_floor_s", PyValue::Float(6.0)),
-                ("provenance", py::s("초기 임의값")),
-            ]),
-        ),
-        ("eta_params_source", PyValue::Dict(PyDict::new())),
-    ]);
-    let (ok2, errs2, mut unk2) = ck(JsonRef::Historical(&legacy));
+    let legacy = json!({
+        "eta_params": {
+            "agent_act_s": 300,
+            "agent_notify_s": 900,
+            "daemon_kill_s": 6,
+            "eta_floor_s": 6.0,
+            "provenance": "초기 임의값",
+        },
+        "eta_params_source": {},
+    });
+    let (ok2, errs2, mut unk2) = ck(JsonRef::Native(&legacy));
     unk2.sort();
     c(
         "★ seed envelope 의 미지 키 2건 검출(daemon_kill_s·eta_floor_s)",

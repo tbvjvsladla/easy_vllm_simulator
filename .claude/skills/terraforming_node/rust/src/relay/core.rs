@@ -4,8 +4,7 @@
 use super::pv::{self, eq, g, has, is, is_any, items, ne, obj, py_str, s, set, truthy, V};
 use super::stored::{StoredJson, CONTROLS, ECHO, REPORT_ECHO, REQUEST_CONTROLS};
 use crate::sysexit::{Exit, Res};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use crate::bb::{JsonRef, OpenJson};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
@@ -473,35 +472,48 @@ pub fn fmt_g(x: f64) -> String {
 }
 
 pub fn schema_cap(field: &str) -> Res<i64> {
-    let path = PyStr::new(&request_schema());
-    match role_contract::turn_budget::schema_cap(field, &path) {
-        Ok(v) => Ok(V::try_from(&v).ok().and_then(|v| v.as_i64()).unwrap_or(0)),
-        Err(f) => Err(budget_failure(f)),
+    use role_contract::turn_budget::{schema_cap_at, SchemaCap};
+    match schema_cap_at(field, std::path::Path::new(&request_schema())).map_err(budget_failure)? {
+        SchemaCap::True => Ok(0),
+        SchemaCap::Integer(cap) => Ok(i64::try_from(cap).unwrap_or(0)),
     }
 }
 
 pub fn budget_failure(f: role_contract::turn_budget::Failure) -> Exit {
-    match f {
-        role_contract::turn_budget::Failure::Raised(r) => {
-            if r.class == "SystemExit" {
-                Exit::Msg(crate::py::text(&r.message))
-            } else {
-                tb(&format!("{}: {}", r.class, crate::py::text(&r.message)))
-            }
-        }
+    let role_contract::turn_budget::Failure::Raised(r) = f;
+    if r.is_system_exit() {
+        Exit::Msg(r.message_text())
+    } else {
+        tb(&format!("{}: {}", r.class, r.message_text()))
     }
 }
 
 /// `turn_budget.declare(max_turns, timeout_seconds, source=..., unit=...)`.
 pub fn declare(max_turns: V, timeout_seconds: V, source: &str, unit: &str) -> Res<V> {
-    let mut d = role_contract::turn_budget::Declaration::new(
-        (&max_turns).into(), (&timeout_seconds).into(), agent_runtime_support::pyvalue::PyValue::str(source),
-    );
-    d.unit = agent_runtime_support::pyvalue::PyValue::str(unit);
-    let path = PyStr::new(&request_schema());
-    role_contract::turn_budget::declare(&d, &path)
-        .map_err(budget_failure)
-        .and_then(|value| V::try_from(&value).map_err(|error| tb(&error.to_string())))
+    request_budget(&max_turns, &timeout_seconds, source, unit, &request_schema(), budget_failure, tb)
+}
+
+pub(crate) fn request_budget(
+    max_turns: &V,
+    timeout_seconds: &V,
+    source: &str,
+    unit: &str,
+    schema: &str,
+    failure: fn(role_contract::turn_budget::Failure) -> Exit,
+    traceback: fn(&str) -> Exit,
+) -> Res<V> {
+    let budget = role_contract::turn_budget::declare_request(
+        max_turns, timeout_seconds, source, unit, std::path::Path::new(schema),
+    ).map_err(failure)?;
+    let mut fields = OpenJson::object([
+        ("max_turns", budget.max_turns.map_or(OpenJson::Native(V::Null), |n| OpenJson::integer(n.to_string()))),
+        ("timeout_seconds", OpenJson::integer(budget.timeout_seconds.to_string())),
+        ("source", OpenJson::Native(V::String(budget.source.to_utf8().expect("validated UTF-8 source")))),
+    ]);
+    if budget.wall_time {
+        fields.set("budget_unit", OpenJson::Native(s("wall_time")));
+    }
+    fields.as_ref().project().map_err(|e| traceback(&e.to_string()))
 }
 
 pub fn continuation_budget_preview(doc: &V, ladder: &[V], last: Option<&V>, next_timeout: Option<i64>) -> Res<(String, String)> {
@@ -580,13 +592,14 @@ pub fn campaign_control_block(campaign_id: Option<&str>, control: &V) -> String 
 }
 
 pub(super) fn campaign_control_block_exact(campaign_id: Option<&str>, control: &StoredJson) -> String {
-    let Some(PyValue::Dict(exact)) = control.exact("") else {
+    let Some(exact) = control.exact("") else {
         return campaign_control_block(campaign_id, control);
     };
-    let mut entries: Vec<_> = exact.iter().collect();
+    let exact = exact.as_ref();
+    let mut entries: Vec<_> = exact.entries().collect();
     entries.sort_by(|(a, _), (b, _)| a.code_points().cmp(b.code_points()));
-    render_campaign_controls(campaign_id, !exact.is_empty(), entries.into_iter().map(|(key, value)| {
-        (crate::py::text(key), crate::py::display(value))
+    render_campaign_controls(campaign_id, exact.truthy(), entries.into_iter().map(|(key, value)| {
+        (key.lossy().into_owned(), value.display())
     }))
 }
 
@@ -805,21 +818,17 @@ pub fn campaign_init(args: &[&str], cwd: &str, input: Option<&str>) -> Result<St
 }
 
 fn declares_sub(base: &str, node_id: &str) -> bool {
-    use agent_runtime_support::pyvalue::PyValue;
+    use agent_runtime_support::json::wire::Kind;
 
-    // The campaign reader still returns legacy values. Project just the two
-    // identity fields needed here, so unrelated fields cannot affect routing.
-    role_contract::campaign::read_declaration(base.as_bytes()).is_ok_and(|declaration| {
-        let Some(PyValue::List(nodes)) = declaration.get("nodes").map(PyValue::peel) else {
-            return false;
+    role_contract::campaign::with_declaration_fields(base.as_bytes(), |declaration| {
+        let matches = |node: agent_runtime_support::json::wire::Value<'_>, key, expected| {
+            matches!(node.as_object().and_then(|fields| fields.get(key)).map(|value| value.kind()),
+                Some(Kind::String(text)) if text.as_str() == Some(expected))
         };
-        let matches = |node, key, expected| {
-            matches!(crate::py::get(node, key), Some(PyValue::Str(text)) if text.equals(expected))
-        };
-        nodes.iter()
-            .find(|node| matches(node, "node_id", node_id))
-            .is_some_and(|node| matches(node, "role", "sub"))
-    })
+        let nodes = declaration.get("nodes").and_then(|nodes| nodes.as_array()).unwrap_or_default();
+        Ok(nodes.iter().find(|&node| matches(node, "node_id", node_id))
+            .is_some_and(|node| matches(node, "role", "sub")))
+    }).unwrap_or(false)
 }
 
 /// `campaign_init.emit_slice(base, node, utc="delegated-task-body")` through the command line (`--emit-slice`).
@@ -1233,18 +1242,16 @@ pub(super) fn ledger_echo_stop_reasons(
         return echo_stop_reasons(att, context, campaign, controls);
     }
     let mut reasons = context_echo_stop_reasons(att, context, campaign);
-    if let PyValue::Dict(exact) = controls.as_legacy() {
-        if !truthy(g(att, "sub_reported")) || exact.is_empty() {
-            return reasons;
+    controls.with_exact(|exact| echo.with_exact(|seen| {
+        if exact.is_object() && exact.truthy() && truthy(g(att, "sub_reported")) {
+            let differences = exact.entries().filter_map(|(key, want)| {
+                let key = key.as_str().expect("stored control key is UTF-8");
+                let got = seen.get(key).unwrap_or(JsonRef::Native(&V::Null));
+                (got.display() != want.display()).then(|| format!("{key}: 메인 {} vs 서브 {}", want.repr(), got.repr()))
+            });
+            reasons.extend(control_echo_reason(!seen.is_object() || !seen.truthy(), differences));
         }
-        let seen = echo.as_legacy();
-        let differences = exact.iter().filter_map(|(key, want)| {
-            let key = crate::py::text(key);
-            let got = crate::py::get(&seen, &key).unwrap_or(&PyValue::None);
-            (got.display_text() != want.display_text()).then(|| format!("{key}: 메인 {} vs 서브 {}", want.repr(), got.repr()))
-        });
-        reasons.extend(control_echo_reason(!matches!(seen, PyValue::Dict(_)) || !seen.is_truthy(), differences));
-    }
+    }));
     reasons
 }
 

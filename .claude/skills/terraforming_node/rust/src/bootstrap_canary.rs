@@ -11,10 +11,9 @@
 use crate::agent_control::pyhelp::{dict, dumps_pretty, get, load_wire, py_eq, repr_str, s, set, str_of, truthy};
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
 use crate::sysexit::{Exit, Res};
-use agent_runtime_support::{pystr::PyStr, pyvalue::PyValue};
 use agent_runtime_support::serde_json::{Map, Value};
 use agent_runtime_support::yaml;
-use role_contract::turn_budget::{self as budget, Declaration, Failure};
+use role_contract::turn_budget::Failure;
 use std::borrow::Cow;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -97,8 +96,8 @@ fn traceback(line: &str) -> Exit {
 
 fn failure(f: Failure) -> Exit {
     match f {
-        Failure::Raised(r) if r.class == "SystemExit" => Exit::Msg(crate::py::text(&r.message)),
-        Failure::Raised(r) => traceback(&format!("{}: {}", r.class, crate::py::text(&r.message))),
+        Failure::Raised(r) if r.class == "SystemExit" => Exit::Msg(r.message_text()),
+        Failure::Raised(r) => traceback(&format!("{}: {}", r.class, r.message_text())),
     }
 }
 
@@ -108,10 +107,7 @@ fn display_opt(value: Option<&Value>) -> String {
 }
 
 fn decode_file_text(bytes: &[u8]) -> Result<Cow<'_, str>, String> {
-    let text = std::str::from_utf8(bytes).map_err(|error| {
-        agent_runtime_support::pyjson::utf8_error_text(bytes, &error)
-    })?;
-    Ok(crate::agent_control::pyhelp::file_text(text))
+    agent_runtime_support::text::decode_file_utf8(bytes).map_err(|error| error.to_string())
 }
 
 /// `TASK_BY_MODE[sub_mode]` (the a2a-agent skill list derived from node_role_contract's `TOOL_PLANE_BY_SUB_MODE`).
@@ -726,14 +722,10 @@ pub fn build_request(topology: &str, manifest_path: &str, o: &RequestOpts) -> Re
     }
     let codex = o.provider == "codex_cli";
     let unit = if codex { "wall_time" } else { "native_turns" };
-    let mut decl = Declaration::new(
-        (&o.max_turns).into(),
-        (&o.timeout_seconds).into(),
-        PyValue::str(o.budget_source.as_deref().unwrap_or("")),
-    );
-    decl.unit = PyValue::str(unit);
-    let bud = budget::declare(&decl, &PyStr::new(&request_schema())).map_err(failure)?;
-    let bud = Value::try_from(&bud).map_err(|e| traceback(&e.to_string()))?;
+    let bud = crate::relay::core::request_budget(
+        &o.max_turns, &o.timeout_seconds, o.budget_source.as_deref().unwrap_or(""), unit,
+        &request_schema(), failure, traceback,
+    )?;
     let (sub_mode, mode_source) = if want_sub {
         resolve_sub_mode(topology, manifest_path)?
     } else {

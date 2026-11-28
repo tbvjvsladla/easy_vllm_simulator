@@ -268,7 +268,7 @@ fn dict_members(value: &Value) -> Option<Vec<(usize, &Map<String, Value>)>> {
 
 /// `_git_branch(repo)`: the stripped branch name of the checkout, `None` for every failure.
 pub trait BranchProbe {
-    fn branch(&mut self, repo: &[u8]) -> Option<PyStr>;
+    fn branch(&mut self, repo: &[u8]) -> Option<String>;
 }
 
 /// `resolve_topology(repo, explicit)`: the explicit topology wins; otherwise the branch picks the lane.
@@ -281,9 +281,9 @@ pub fn resolve_topology(
         return Some(explicit.to_string());
     }
     let branch = probe.branch(repo)?;
-    if branch.equals("single-node") {
+    if branch == "single-node" {
         Some("single".to_string())
-    } else if branch.equals("multi-node") {
+    } else if branch == "multi-node" {
         Some("multi".to_string())
     } else {
         None

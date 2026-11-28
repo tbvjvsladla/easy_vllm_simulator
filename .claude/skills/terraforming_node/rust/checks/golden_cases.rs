@@ -3,12 +3,11 @@
 //! case declares as outputs. No Python is executed here — the goldens were captured once from the original programs.
 //! Normalizations are the parity tool's N01/N02 (the per-case root path) and N06 (a traceback compared by its last line).
 
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::PyValue;
+use terraforming_runtime::agent_control::pyhelp::{get_text, load_wire, str_of};
+use agent_runtime_support::serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use terraforming_runtime::py;
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -82,17 +81,17 @@ fn snapshot(base: &Path, outputs: &[String]) -> BTreeMap<String, Vec<u8>> {
     m
 }
 
-fn strs(v: Option<&PyValue>) -> Vec<String> {
+fn strs(v: Option<&Value>) -> Vec<String> {
     match v {
-        Some(PyValue::List(l)) => l.iter().map(py::display).collect(),
+        Some(Value::Array(l)) => l.iter().map(str_of).collect(),
         _ => vec![],
     }
 }
-fn pairs(v: Option<&PyValue>) -> Vec<(String, String)> {
+fn pairs(v: Option<&Value>) -> Vec<(String, String)> {
     match v {
-        Some(PyValue::Dict(d)) => d
+        Some(Value::Object(d)) => d
             .iter()
-            .map(|(k, x)| (py::text(k), py::display(x)))
+            .map(|(k, x)| (k.clone(), str_of(x)))
             .collect(),
         _ => vec![],
     }
@@ -127,15 +126,15 @@ fn s5_goldens() {
     let repo = repo();
     let parity = repo.join(".claude/rust/parity");
     let cases =
-        pyjson::loads(&std::fs::read_to_string(parity.join("cases/s5.json")).unwrap()).unwrap();
-    let PyValue::List(cases) = cases else {
+        load_wire(&std::fs::read_to_string(parity.join("cases/s5.json")).unwrap()).unwrap();
+    let Value::Array(cases) = cases else {
         panic!("cases")
     };
     let mut bad = vec![];
     let scratch = std::env::temp_dir().join(format!("tf-golden-{}", std::process::id()));
     for c in &cases {
-        let id = py::get_str(c, "id").unwrap();
-        let entry = py::get_str(c, "entry").unwrap();
+        let id = get_text(c, "id").unwrap();
+        let entry = get_text(c, "entry").unwrap();
         let prog = entry
             .rsplit('/')
             .next()
@@ -145,26 +144,26 @@ fn s5_goldens() {
         let sb = scratch.join(&id);
         std::fs::create_dir_all(&sb).unwrap();
         let root = sb.canonicalize().unwrap();
-        for (rel, content) in pairs(py::get(c, "setup")) {
+        for (rel, content) in pairs(c.get("setup")) {
             let p = root.join(&rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(&p, content).unwrap();
         }
-        let outputs = strs(py::get(c, "outputs"));
+        let outputs = strs(c.get("outputs"));
         let before = snapshot(&root, &outputs);
         let owner = root.join(&entry); // the launcher exports its own path (plan_26111717)
         let mut cmd = Command::new(exe(&prog));
-        cmd.args(strs(py::get(c, "args")))
+        cmd.args(strs(c.get("args")))
             .current_dir(&root)
             .env("TERRAFORMING_OWNER_PATH", &owner)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for (k, v) in pairs(py::get(c, "env")) {
+        for (k, v) in pairs(c.get("env")) {
             cmd.env(k, v);
         }
         let mut child = cmd.spawn().unwrap();
-        let input = py::get(c, "stdin").map(py::display).unwrap_or_default();
+        let input = c.get("stdin").map(str_of).unwrap_or_default();
         {
             use std::io::Write;
             let mut si = child.stdin.take().unwrap();
@@ -173,8 +172,8 @@ fn s5_goldens() {
         let o = child.wait_with_output().unwrap();
         let after = snapshot(&root, &outputs);
         let g = parity.join("data").join(&id);
-        let meta = pyjson::loads(&std::fs::read_to_string(g.join("meta.json")).unwrap()).unwrap();
-        let groot = py::get_str(&meta, "tmp_root").unwrap();
+        let meta = load_wire(&std::fs::read_to_string(g.join("meta.json")).unwrap()).unwrap();
+        let groot = get_text(&meta, "tmp_root").unwrap();
         let rd = |n: &str| std::fs::read(g.join(n)).unwrap();
         let rs = root.display().to_string();
         if norm(&rd("stdout"), &groot, false) != norm(&o.stdout, &rs, false) {
@@ -204,7 +203,7 @@ fn s5_goldens() {
                 delta.insert(format!("{k}.parity-deleted"), vec![]);
             }
         }
-        let idx = pyjson::loads(&String::from_utf8_lossy(&rd("files.index.json"))).unwrap();
+        let idx = load_wire(&String::from_utf8_lossy(&rd("files.index.json"))).unwrap();
         let want: Vec<String> = strs(Some(&idx));
         let have: Vec<String> = delta.keys().cloned().collect();
         if want != have {

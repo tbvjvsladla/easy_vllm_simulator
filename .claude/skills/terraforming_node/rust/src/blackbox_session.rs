@@ -25,7 +25,6 @@ use crate::blackbox_eta;
 use crate::py;
 use crate::pyre::Regex;
 use crate::raise::Raised;
-use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::{json, Map, Value};
 use std::fs::File;
 use std::io::{ErrorKind, Write};
@@ -183,12 +182,12 @@ pub fn cmd_start(a: &A) -> R<i32> {
     Ok(0)
 }
 
-fn type_err_sub(a: &PyValue, b: &PyValue) -> Raised {
+fn type_err_sub(b: JsonRef<'_>) -> Raised {
     Raised::new(
         "TypeError",
         &format!(
             "unsupported operand type(s) for -: '{}' and '{}'",
-            a.type_name(),
+            "int",
             b.type_name()
         ),
     )
@@ -229,9 +228,7 @@ pub fn cmd_stop(a: &A) -> R<i32> {
             "int" | "bool" => started.integer_text()?.parse::<i64>().ok(),
             _ => None,
         };
-        stop_e - started_epoch.ok_or_else(|| type_err_sub(
-            &PyValue::int(stop_e), &started.to_owned().into_legacy(),
-        ))?
+        stop_e - started_epoch.ok_or_else(|| type_err_sub(started))?
     } else {
         0
     };
@@ -1003,11 +1000,11 @@ pub fn cmd_budget_block(a: &A) -> R<i32> {
         append_event(&a.node_dir, &rec)?
     } else {
         // Budget details historically write exact integers wider than the native range.
-        let PyValue::Dict(mut legacy) = PyValue::from(rec) else { unreachable!() };
+        let mut record = OpenJson::Native(rec);
         for (key, digits) in oversized {
-            legacy.set(key, PyValue::Int(digits.parse().expect("normalized integer")));
+            record.set(key, OpenJson::integer(digits));
         }
-        append_event_line(&a.node_dir, &now, &bb::dumps_sorted(&PyValue::Dict(legacy)))?
+        append_event_line(&a.node_dir, &now, &record.sorted_spaced())?
     };
     println!("진입 차단 기록: stage={stage} reason={reason} → {ev}");
     Ok(0)
@@ -1493,33 +1490,33 @@ fn self_test() -> i32 {
     let _ = quiet(cmd_clear_budget(&clr("2026-07-31T00:31:00Z")));
     c("없는 선언 해제도 안전", !bb::is_file(&bp));
 
-    let events = || -> Vec<PyValue> {
+    let events = || -> Vec<OpenJson> {
         let p = bb::join(&bb::join(&node, "events"), "2026-07.jsonl");
         let t = std::fs::read_to_string(&p).unwrap_or_default();
         t.lines()
             .filter(|l| !py::strip(l).is_empty())
-            .filter_map(|l| agent_runtime_support::pyjson::loads(l).ok())
+            .filter_map(|l| OpenJson::parse(l).ok())
             .collect()
     };
-    let kind = |e: &PyValue| py::get_str(e, "kind").unwrap_or_default();
-    let rej: Vec<PyValue> = events()
+    let kind = |e: &OpenJson| e.as_ref().get("kind").and_then(JsonRef::text).unwrap_or_default().into_owned();
+    let rej: Vec<OpenJson> = events()
         .into_iter()
         .filter(|e| kind(e) == "budget_declare_rejected")
         .collect();
     c("★ declare 거부가 events 에 남는다(7건 전부)", rej.len() == 7);
     c(
         "거부 이벤트가 사유를 담는다",
-        rej.iter().all(|e| py::truthy(py::get(e, "reason"))),
+        rej.iter().all(|e| e.as_ref().get("reason").is_some_and(JsonRef::truthy)),
     );
     c(
         "거부 이벤트가 입력값을 담는다(재현 가능)",
         rej.iter()
-            .all(|e| py::get(e, "mem_total_mib") == Some(&PyValue::int(124610))),
+            .all(|e| e.as_ref().get("mem_total_mib").is_some_and(|value| value.strict_eq(JsonRef::Native(&json!(124610))))),
     );
     c(
         "TTL 하한 미달 거부가 식별 가능",
         rej.iter().any(|e| {
-            py::get_str(e, "reason")
+            e.as_ref().get("reason").and_then(JsonRef::text)
                 .unwrap_or_default()
                 .contains("로드 도중 만료")
         }),
@@ -1527,7 +1524,7 @@ fn self_test() -> i32 {
     c(
         "불량 라벨 거부가 그 라벨 원문을 남긴다",
         rej.iter()
-            .any(|e| py::get_str(e, "label").as_deref() == Some("bad label$(id)")),
+            .any(|e| e.as_ref().get("label").and_then(JsonRef::text).as_deref() == Some("bad label$(id)")),
     );
     c(
         "수락된 선언은 거부로 세지 않는다",
@@ -1552,13 +1549,13 @@ fn self_test() -> i32 {
             x.detail = vec!["kv_mib=16384".into()];
         })));
     }
-    let blkev: Vec<PyValue> = events()
+    let blkev: Vec<OpenJson> = events()
         .into_iter()
         .filter(|e| kind(e) == "budget_blocked")
         .collect();
     let mut stages: Vec<String> = blkev
         .iter()
-        .map(|e| py::get_str(e, "stage").unwrap_or_default())
+        .map(|e| e.as_ref().get("stage").and_then(JsonRef::text).unwrap_or_default().into_owned())
         .collect();
     stages.sort();
     let mut want: Vec<String> = BLOCK_STAGES.iter().map(|s| s.to_string()).collect();
@@ -1568,7 +1565,7 @@ fn self_test() -> i32 {
         "차단 detail 이 정수로 기록",
         blkev
             .iter()
-            .all(|e| py::get(e, "kv_mib") == Some(&PyValue::int(16384))),
+            .all(|e| e.as_ref().get("kv_mib").is_some_and(|value| value.strict_eq(JsonRef::Native(&json!(16384))))),
     );
     c(
         "차단은 skipped 와 다른 kind",
@@ -1648,11 +1645,11 @@ fn self_test() -> i32 {
         )
     };
     let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
-    let evs = |nd: &str| -> Vec<PyValue> {
+    let evs = |nd: &str| -> Vec<OpenJson> {
         let t = read(&bb::join(&bb::join(nd, "events"), "2026-07.jsonl"));
         t.lines()
             .filter(|l| !py::strip(l).is_empty())
-            .filter_map(|l| agent_runtime_support::pyjson::loads(l).ok())
+            .filter_map(|l| OpenJson::parse(l).ok())
             .collect()
     };
     let rejected = |r: &R<i32>, needle: &str| matches!(r, Err(Fail::Exit(m)) if m.contains(needle));
@@ -1699,15 +1696,15 @@ fn self_test() -> i32 {
     c("적층 선언 값도 워치독 문자셋 준수", vals_ok(&txt));
     let ev_b = evs(&co)
         .into_iter()
-        .rfind(|e| kind(e) == "budget_declare" && py::get_str(e, "label").as_deref() == Some("model-b"));
+        .rfind(|e| kind(e) == "budget_declare" && e.as_ref().get("label").and_then(JsonRef::text).as_deref() == Some("model-b"));
     c(
         "적층 이벤트: overhead 는 바닥 재현값 · 구성(자기·상주·측정)은 따로",
         ev_b.as_ref().is_some_and(|e| {
             [("overhead_mib", 50580), ("own_overhead_mib", 12265), ("stack_used_mib", 38315), ("meminfo_available_mib", 86295), ("stacked_on_floor_mib", 91030)]
                 .iter()
-                .all(|(k, v)| py::get(e, k) == Some(&PyValue::int(*v)))
-                && py::get_str(e, "stacked_on").as_deref() == Some("model-a")
-                && py::get_str(e, "stack_source").as_deref() == Some("fixture-a-settled")
+                .all(|(k, v)| e.as_ref().get(k).is_some_and(|value| value.strict_eq(JsonRef::Native(&json!(*v)))))
+                && e.as_ref().get("stacked_on").and_then(JsonRef::text).as_deref() == Some("model-a")
+                && e.as_ref().get("stack_source").and_then(JsonRef::text).as_deref() == Some("fixture-a-settled")
         }),
     );
     c(
@@ -1736,8 +1733,8 @@ fn self_test() -> i32 {
         "대체 거부가 events 에 남는다",
         evs(&co).iter().any(|e| {
             kind(e) == "budget_renew_superseded"
-                && py::get_str(e, "expected_label").as_deref() == Some("model-a")
-                && py::get_str(e, "label").as_deref() == Some("model-b")
+                && e.as_ref().get("expected_label").and_then(JsonRef::text).as_deref() == Some("model-a")
+                && e.as_ref().get("label").and_then(JsonRef::text).as_deref() == Some("model-b")
         }),
     );
     let r = cmd_renew_budget(&ren_x("model-b"));

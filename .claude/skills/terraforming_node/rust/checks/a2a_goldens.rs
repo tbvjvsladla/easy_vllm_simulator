@@ -6,12 +6,11 @@
 //! Normalizations are the parity tool's N01/N02 (the sandbox root), N03 (timestamps), N04 (`pid=` in stderr) and N06 (a
 //! traceback compared by its last line). `A2A_GOLDEN_CASE=<id>[,<id>]` narrows a run.
 
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::PyValue;
+use terraforming_runtime::agent_control::pyhelp::{get_text, load_wire, str_of};
+use agent_runtime_support::serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use terraforming_runtime::py;
 
 /// The repository the sandboxes copy: this crate's checkout, or `A2A_REPO` (a crate copy developed outside the tree).
 fn repo() -> PathBuf {
@@ -121,16 +120,16 @@ fn snapshot(base: &Path, outputs: &[String]) -> BTreeMap<String, Vec<u8>> {
     m
 }
 
-fn strs(v: Option<&PyValue>) -> Vec<String> {
+fn strs(v: Option<&Value>) -> Vec<String> {
     match v {
-        Some(PyValue::List(l)) => l.iter().map(py::display).collect(),
+        Some(Value::Array(l)) => l.iter().map(str_of).collect(),
         _ => vec![],
     }
 }
 
-fn pairs(v: Option<&PyValue>) -> Vec<(String, String)> {
+fn pairs(v: Option<&Value>) -> Vec<(String, String)> {
     match v {
-        Some(PyValue::Dict(d)) => d.iter().map(|(k, x)| (py::text(k), py::display(x))).collect(),
+        Some(Value::Object(d)) => d.iter().map(|(k, x)| (k.clone(), str_of(x))).collect(),
         _ => vec![],
     }
 }
@@ -159,30 +158,30 @@ fn sandbox(repo: &Path, id: &str) -> PathBuf {
 fn run_stage(stage: &str) {
     let repo = repo();
     let parity = repo.join(".claude/rust/parity");
-    let cases = pyjson::loads(&std::fs::read_to_string(parity.join(format!("cases/{stage}.json"))).unwrap()).unwrap();
-    let PyValue::List(cases) = cases else { panic!("cases") };
+    let cases = load_wire(&std::fs::read_to_string(parity.join(format!("cases/{stage}.json"))).unwrap()).unwrap();
+    let Value::Array(cases) = cases else { panic!("cases") };
     let only: Vec<String> = std::env::var("A2A_GOLDEN_CASE")
         .map(|v| v.split(',').map(String::from).collect())
         .unwrap_or_default();
     let mut bad = vec![];
     for c in &cases {
-        let id = py::get_str(c, "id").unwrap();
+        let id = get_text(c, "id").unwrap();
         if !only.is_empty() && !only.contains(&id) {
             continue;
         }
-        let entry = py::get_str(c, "entry").unwrap();
-        let orig = py::get_str(c, "orig").unwrap();
+        let entry = get_text(c, "entry").unwrap();
+        let orig = get_text(c, "orig").unwrap();
         let prog = entry.rsplit('/').next().unwrap().trim_end_matches(".sh").to_string();
         let root = sandbox(&repo, &id);
-        for (rel, content) in pairs(py::get(c, "setup")) {
+        for (rel, content) in pairs(c.get("setup")) {
             let p = root.join(&rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(&p, content).unwrap();
         }
-        let outputs = strs(py::get(c, "outputs"));
+        let outputs = strs(c.get("outputs"));
         let before = snapshot(&root, &outputs);
         let mut cmd = Command::new(bin_dir().join(&prog));
-        cmd.args(strs(py::get(c, "args")))
+        cmd.args(strs(c.get("args")))
             .current_dir(&root)
             .env_remove("EASY_VLLM_SOURCE_ROOT")
             .env("PARITY_GIT_DIR", repo.join(".git"))
@@ -191,11 +190,17 @@ fn run_stage(stage: &str) {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for (k, v) in pairs(py::get(c, "env")) {
+        for (k, mut v) in pairs(c.get("env")) {
+            if k == "PATH" {
+                if let Some(local_bin) = std::env::var_os("A2A_LOCAL_BIN") {
+                    // Keep the saved fixture stubs and substitute the injected host commands.
+                    v = v.replace("/usr/bin:/bin", &local_bin.to_string_lossy());
+                }
+            }
             cmd.env(k, v);
         }
         let mut child = cmd.spawn().unwrap_or_else(|e| panic!("{id}: spawn {prog}: {e}"));
-        let input = py::get(c, "stdin").map(py::display).unwrap_or_default();
+        let input = c.get("stdin").map(str_of).unwrap_or_default();
         {
             use std::io::Write;
             let mut si = child.stdin.take().unwrap();
@@ -204,8 +209,8 @@ fn run_stage(stage: &str) {
         let o = child.wait_with_output().unwrap();
         let after = snapshot(&root, &outputs);
         let g = parity.join("data").join(&id);
-        let meta = pyjson::loads(&std::fs::read_to_string(g.join("meta.json")).unwrap()).unwrap();
-        let groot = py::get_str(&meta, "tmp_root").unwrap();
+        let meta = load_wire(&std::fs::read_to_string(g.join("meta.json")).unwrap()).unwrap();
+        let groot = get_text(&meta, "tmp_root").unwrap();
         let rd = |n: &str| std::fs::read(g.join(n)).unwrap();
         let rs = root.display().to_string();
         let (gs, as_) = (norm(&rd("stdout"), &groot, false), norm(&o.stdout, &rs, false));
@@ -231,7 +236,7 @@ fn run_stage(stage: &str) {
                 delta.insert(format!("{k}.parity-deleted"), vec![]);
             }
         }
-        let idx = pyjson::loads(&String::from_utf8_lossy(&rd("files.index.json"))).unwrap();
+        let idx = load_wire(&String::from_utf8_lossy(&rd("files.index.json"))).unwrap();
         let want: Vec<String> = strs(Some(&idx));
         let have: Vec<String> = delta.keys().cloned().collect();
         if want != have {

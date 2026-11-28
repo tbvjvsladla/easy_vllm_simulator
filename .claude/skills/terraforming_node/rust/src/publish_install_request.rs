@@ -12,7 +12,6 @@ use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
 use crate::bb::{self, repr, Fail, R};
 use crate::py;
 use crate::raise::Raised;
-use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::{
     json,
     serde_json::{json, Value},
@@ -371,7 +370,7 @@ pub fn render(
 
 struct GitBranch;
 impl role_contract::manifest_gate::BranchProbe for GitBranch {
-    fn branch(&mut self, repo: &[u8]) -> Option<PyStr> {
+    fn branch(&mut self, repo: &[u8]) -> Option<String> {
         use std::os::unix::ffi::OsStrExt;
         let o = std::process::Command::new("git")
             .arg("-C")
@@ -384,7 +383,7 @@ impl role_contract::manifest_gate::BranchProbe for GitBranch {
         if !o.status.success() {
             return None;
         }
-        Some(PyStr::new(py::strip(&String::from_utf8(o.stdout).ok()?)))
+        Some(py::strip(&String::from_utf8(o.stdout).ok()?).to_owned())
     }
 }
 

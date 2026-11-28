@@ -57,12 +57,9 @@ fn mkdtemp(prefix: &str) -> String {
     panic!("no temporary directory");
 }
 
-fn strs_at(v: &PyValue, path: &[&str]) -> Vec<String> {
-    let mut cur = v.clone();
-    for k in path {
-        cur = crate::py::get(&cur, k).cloned().unwrap_or(PyValue::None);
-    }
-    pv_strs(Some(&cur))
+fn strs_at(v: &OpenJson, path: &[&str]) -> Vec<String> {
+    path.iter().try_fold(v.as_ref(), |value, key| value.get(key))
+        .into_iter().flat_map(JsonRef::elements).map(JsonRef::display).collect()
 }
 
 fn glob_names(dir: &str, want_dir_with: Option<&str>) -> Vec<String> {
@@ -372,9 +369,8 @@ fn body(ctx: &Ctx) -> Res<bool> {
         );
         ok &= c;
     }
-    let mut neg = PyDict::new();
-    neg.set("a", PyValue::List(vec![PyValue::str("MODE:nonesuch X")]));
-    match apply_mode_prefixes(&PyValue::Dict(neg), "a2a-agent") {
+    let neg = agent_runtime_support::serde_json::json!({"a": ["MODE:nonesuch X"]});
+    match apply_native_mode_prefixes(neg, "a2a-agent") {
         Ok(_) => {
             println!("  [FAIL] 미지 MODE 접두가 통과했다");
             ok = false;
@@ -778,21 +774,17 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let (ph7m, _) = phs(&data7)?;
     let out7m = pj(&tmp, "sub_provision_axis_multi");
     render_tree(ctx, &ph7m, &out7m, false, None, None, None)?;
-    let role_params = |path: &str| -> Res<PyValue> {
+    let role_params = |path: &str| -> Res<OpenJson> {
         let card = load_json(path)?;
-        let exts = match crate::py::get(&card, "capabilities").and_then(|c| crate::py::get(c, "extensions")).map(PyValue::peel) {
-            Some(PyValue::List(l)) => l.clone(),
-            _ => vec![],
-        };
-        let hits: Vec<PyValue> = exts
-            .into_iter()
-            .filter(|e| crate::py::get_str(e, "uri").as_deref() == Some(crate::agent_card::NODE_ROLE_EXT_URI))
+        let hits: Vec<_> = card.as_ref().get("capabilities").and_then(|v| v.get("extensions"))
+            .into_iter().flat_map(JsonRef::elements)
+            .filter(|entry| entry.get("uri").and_then(JsonRef::text).as_deref() == Some(crate::agent_card::NODE_ROLE_EXT_URI))
             .collect();
         if hits.len() != 1 {
-            let r = PyValue::List(hits.clone()).repr();
+            let r = OpenJson::array(hits.into_iter().map(JsonRef::to_owned)).as_ref().repr();
             return Err(sys(format!("[render self-test] node-role 확장이 정확히 1개여야 한다: {r}")));
         }
-        Ok(crate::py::get(&hits[0], "params").cloned().unwrap_or(PyValue::None))
+        Ok(hits[0].get("params").map_or(OpenJson::Native(Value::Null), JsonRef::to_owned))
     };
     let card_m = role_params(&pj(&out7m, "Agent_Card.json"))?;
     let mut data7s = parse_manifest(&mpath)?;
@@ -802,23 +794,25 @@ fn body(ctx: &Ctx) -> Res<bool> {
     render_tree(ctx, &ph7s, &out7s, false, None, None, None)?;
     let card_s = role_params(&pj(&out7s, "Agent_Card.json"))?;
     let axis_keys = ["rank", "rank_source", "sub_mode", "sub_mode_source"];
-    let has_key = |v: &PyValue, k: &str| matches!(v.peel(), PyValue::Dict(d) if d.contains_key(k));
+    let has_key = |v: &OpenJson, k: &str| v.as_ref().get(k).is_some();
     let keys_ok = axis_keys.iter().all(|k| has_key(&card_m, k)) && axis_keys.iter().all(|k| has_key(&card_s, k));
-    let gv = |v: &PyValue, k: &str| crate::py::get(v, k).cloned().unwrap_or(PyValue::None);
-    let is_s = |v: &PyValue, k: &str, s: &str| matches!(gv(v, k).peel(), PyValue::Str(x) if x.equals(s));
+    fn gv<'a>(v: &'a OpenJson, key: &str) -> JsonRef<'a> {
+        v.as_ref().get(key).unwrap_or(JsonRef::Native(&Value::Null))
+    }
+    let is_s = |v: &OpenJson, k: &str, s: &str| gv(v, k).text().as_deref() == Some(s);
     let multi_ok = is_s(&card_m, "sub_mode", "ray-worker")
         && is_s(&card_m, "sub_mode_source", "derived-from-topology")
-        && matches!(gv(&card_m, "rank").peel(), PyValue::Int(n) if n.to_string() == "1")
+        && gv(&card_m, "rank").strict_eq(JsonRef::Native(&Value::from(1)))
         && is_s(&card_m, "rank_source", "manifest-nodes-index");
     let single_ok = is_s(&card_s, "sub_mode", "a2a-agent")
-        && matches!(gv(&card_s, "rank").peel(), PyValue::None)
+        && gv(&card_s, "rank").is_null()
         && is_s(&card_s, "rank_source", "not-applicable:single-a2a-agent");
     let owner_s = evaluate_contract_manifest(&data7s, Some("single"));
-    let og = |sec: &str, k: &str| PyValue::from(&owner_s[sec][k]);
-    let owner_ok = gv(&card_s, "sub_mode") == og("sub_mode", "value")
-        && gv(&card_s, "sub_mode_source") == og("sub_mode", "source")
-        && gv(&card_s, "rank") == og("rank", "value")
-        && gv(&card_s, "rank_source") == og("rank", "source");
+    let og = |sec: &str, k: &str| JsonRef::Native(&owner_s[sec][k]);
+    let owner_ok = gv(&card_s, "sub_mode").strict_eq(og("sub_mode", "value"))
+        && gv(&card_s, "sub_mode_source").strict_eq(og("sub_mode", "source"))
+        && gv(&card_s, "rank").strict_eq(og("rank", "value"))
+        && gv(&card_s, "rank_source").strict_eq(og("rank", "source"));
     let c7 = keys_ok && multi_ok && single_ok && owner_ok;
     println!(
         "  [{}] 토폴로지 축 4필드 탑재(keys={}, multi={}, single={}, 판정기일치={}) → multi rank={} / single rank={}",
@@ -834,8 +828,8 @@ fn body(ctx: &Ctx) -> Res<bool> {
 
     // (7b) Agent_Card metadata + sub manifest delivery
     let card_full = load_json(&pj(&out7s, "Agent_Card.json"))?;
-    let mut v7b = crate::agent_card::validate_card(crate::bb::JsonRef::Historical(&card_full))?;
-    v7b.extend(crate::agent_card::require_skills(crate::bb::JsonRef::Historical(&card_full))?);
+    let mut v7b = crate::agent_card::validate_card(card_full.as_ref())?;
+    v7b.extend(crate::agent_card::require_skills(card_full.as_ref())?);
     let std_ok = v7b.is_empty() && !has_key(&card_full, "node_identity") && !has_key(&card_full, "topology_contract");
     let sub_man_path = pj(&tmp, "sub_manifest.yaml");
     let sub_text = "self_role: sub\ntopology: single\ncpu_arch: aarch64\ngpus_per_node: 1\ngpu_model: SUB-GPU\nmodel_source: managed\nnas_model_path: /srv/test-models\nterraforming:\n  complete: true\n  branch_verified: true\n  issued_by: sub\n  confirmed_by: main\n  confirmed_at: '2026-11-22T13:40:00Z'\nnodes:\n  - role: main\n    host: 203.0.113.10\n  - role: sub\n    host: 203.0.113.11\n";
@@ -845,7 +839,7 @@ fn body(ctx: &Ctx) -> Res<bool> {
     let out7b = pj(&tmp, "sub_provision_metadata");
     render_tree(ctx, &ph7b, &out7b, false, None, Some(&sub_man_path), None)?;
     let rendered_card = load_json(&pj(&out7b, "Agent_Card.json"))?;
-    let unsigned_ok = !crate::py::get(&rendered_card, "signatures").map_or(false, |v| v.is_truthy());
+    let unsigned_ok = !rendered_card.as_ref().get("signatures").is_some_and(JsonRef::truthy);
     let trust_absent = !exists(&pj(&out7b, ".claude/a2a"));
     let sub_copied = isfile(&pj(&out7b, "output/single/manifest.yaml"));
     let hw_from_sub = g(&ph7b, "GPU_MODEL") == "SUB-GPU";

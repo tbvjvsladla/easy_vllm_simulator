@@ -5,12 +5,10 @@
 //! Exit codes: 0 OK · 2 usage · 5 contract violation (1 = an uncaught Python exception of the original).
 
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
-use crate::bb::{self, JsonRef, OpenJson};
+use crate::bb::{self, JsonRef, OpenJson, ScalarNumber};
+use agent_runtime_support::json::wire;
+use agent_runtime_support::repr_text::exact::repr_code_points;
 use crate::py;
-use agent_runtime_support::pydyn::dict_key;
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{DictKey, PyValue};
 use agent_runtime_support::serde_json::{self, json, Value};
 use std::borrow::Cow;
 
@@ -76,38 +74,13 @@ fn as_str(value: Option<JsonRef<'_>>) -> Option<Cow<'_, str>> {
 }
 
 fn unknown_keys(record: JsonRef<'_>, allowed: &[&str]) -> Option<String> {
-    if let JsonRef::Historical(PyValue::Dict(fields)) = record {
-        let mut keys: Vec<_> = fields
-            .iter()
-            .filter(|(key, _)| !allowed.iter().any(|name| key.equals(name)))
-            .map(|(key, _)| key)
-            .collect();
-        keys.sort_by(|a, b| a.code_points().cmp(b.code_points()));
-        return (!keys.is_empty()).then(|| {
-            format!(
-                "[{}]",
-                keys.iter()
-                    .map(|key| key.repr())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        });
-    }
-    let mut keys: Vec<_> = record
-        .fields()
-        .into_iter()
-        .map(|(key, _)| key)
-        .filter(|key| !allowed.contains(&key.as_ref()))
+    let mut keys: Vec<_> = record.entries().map(|(key, _)| key)
+        .filter(|key| key.as_str().is_none_or(|key| !allowed.contains(&key)))
         .collect();
-    keys.sort();
+    keys.sort_by(|a, b| a.code_points().cmp(b.code_points()));
     (!keys.is_empty()).then(|| {
-        format!(
-            "[{}]",
-            keys.iter()
-                .map(|key| bb::repr(key))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
+        let shown: Vec<_> = keys.into_iter().map(|key| key.repr()).collect();
+        format!("[{}]", shown.join(", "))
     })
 }
 
@@ -239,24 +212,13 @@ fn no_floats(value: JsonRef<'_>, path: &str) -> Option<String> {
         .find_map(|(key, item)| no_floats(item, &format!("{path}.{key}")))
 }
 
-fn hash_all(values: &[PyValue]) -> Result<Vec<DictKey>, Raised> {
-    values
-        .iter()
-        .enumerate()
-        .map(|(i, v)| {
-            dict_key(v, i + 1).map_err(|f| Raised(format!("{}: {}", f.class, py::text(&f.message))))
-        })
-        .collect()
-}
-
-fn distinct(keys: &[DictKey]) -> usize {
-    let mut seen: Vec<&DictKey> = vec![];
-    for k in keys {
-        if !seen.iter().any(|s| same_key(s, k)) {
-            seen.push(k);
+fn check_skill_ids(ids: &[JsonRef<'_>]) -> Result<(), Raised> {
+    for id in ids {
+        if id.is_array() || id.is_object() {
+            return Err(Raised(format!("TypeError: unhashable type: '{}'", id.type_name())));
         }
     }
-    seen.len()
+    Ok(())
 }
 
 /// `validate_card(card)`.
@@ -509,38 +471,23 @@ fn validate_capabilities(caps: JsonRef<'_>, v: &mut Vec<String>) -> Result<(), R
 /// The original with a truthy non-dict `params`: membership/iteration of a list or str, then the exception its
 /// `params["rank"]`-style subscripts (or `in` on a non-container) raise.
 fn not_mapping(params: JsonRef<'_>, v: &mut Vec<String>) -> Result<(), Raised> {
-    let text = params.text();
-    let items: Vec<Cow<'_, PyStr>> = if let Some(text) = &text {
-        let character = |point| Cow::Owned(PyStr::from_code_points(vec![point]));
-        match params {
-            JsonRef::Historical(PyValue::Str(value)) => {
-                value.code_points().iter().copied().map(character).collect()
-            }
-            _ => text.chars().map(u32::from).map(character).collect(),
-        }
-    } else if let Some(values) = params.items() {
-        let mut items = Vec::with_capacity(values.len());
-        for value in values {
-            items.push(match value {
-                JsonRef::Native(Value::String(text)) => Cow::Owned(PyStr::new(text)),
-                JsonRef::Historical(PyValue::Str(text)) => Cow::Borrowed(text),
-                _ => {
-                    return Err(Raised(
-                        "TypeError: '<' not supported between instances (mixed params list)".into(),
-                    ))
-                }
-            });
-        }
-        items
+    let text = params.string();
+    let items: Vec<Vec<u32>> = if let Some(text) = text {
+        text.code_points().map(|point| vec![point]).collect()
+    } else if params.is_array() {
+        params.elements().map(|value| {
+            value.string().map(|s| s.code_points().collect()).ok_or_else(||
+                Raised("TypeError: '<' not supported between instances (mixed params list)".into()))
+        }).collect::<Result<_, _>>()?
     } else {
         return Err(Raised(format!(
             "TypeError: argument of type '{}' is not iterable",
             params.type_name()
         )));
     };
-    let members = |key: &str| match &text {
-        Some(text) => text.contains(key),
-        None => items.iter().any(|item| item.equals(key)),
+    let members = |key: &str| match text {
+        Some(text) => text.lossy().contains(key),
+        None => items.iter().any(|item| item.iter().copied().eq(key.chars().map(u32::from))),
     };
     let missing: Vec<String> = NODE_ROLE_PARAMS
         .iter()
@@ -549,7 +496,7 @@ fn not_mapping(params: JsonRef<'_>, v: &mut Vec<String>) -> Result<(), Raised> {
         .collect();
     let mut extra: Vec<_> = items
         .iter()
-        .filter(|s| !NODE_ROLE_PARAMS.iter().any(|k| s.equals(k)))
+        .filter(|item| !NODE_ROLE_PARAMS.iter().any(|k| item.iter().copied().eq(k.chars().map(u32::from))))
         .collect();
     if !missing.is_empty() {
         v.push(format!(
@@ -558,8 +505,8 @@ fn not_mapping(params: JsonRef<'_>, v: &mut Vec<String>) -> Result<(), Raised> {
         ));
     }
     if !extra.is_empty() {
-        extra.sort_by(|a, b| a.code_points().cmp(b.code_points()));
-        let keys: Vec<_> = extra.iter().map(|key| key.repr()).collect();
+        extra.sort();
+        let keys: Vec<_> = extra.iter().map(|key| repr_code_points(key.iter().copied(), 0)).collect();
         v.push(format!(
             "node-role 확장 params 표준 밖 키: [{}]",
             keys.join(", ")
@@ -589,33 +536,19 @@ fn not_mapping(params: JsonRef<'_>, v: &mut Vec<String>) -> Result<(), Raised> {
 }
 
 fn skill_id(skill: JsonRef<'_>) -> JsonRef<'_> {
-    // The historical decoder shares the NaN object used by Python hashing.
-    if let JsonRef::Historical(PyValue::Dict(fields)) = skill {
-        return JsonRef::Historical(fields.get("id").unwrap_or(&PyValue::None));
-    }
     skill.get("id").unwrap_or(JsonRef::Native(&Value::Null))
 }
 
-fn legacy_skill_ids(ids: &[JsonRef<'_>]) -> Result<Vec<DictKey>, Raised> {
-    let exact: Vec<_> = ids
-        .iter()
-        .map(|id| match id {
-            JsonRef::Native(value) => PyValue::from(*value),
-            JsonRef::Historical(value) => (*value).clone(),
-        })
-        .collect();
-    hash_all(&exact)
-}
-
 fn has_duplicate_ids(ids: &[JsonRef<'_>]) -> Result<bool, Raised> {
-    if ids
-        .iter()
-        .all(|id| matches!(id, JsonRef::Native(Value::String(_))))
-    {
+    if ids.iter().all(|id| id.string().and_then(|text| text.as_str()).is_some()) {
         let mut seen = std::collections::HashSet::new();
-        return Ok(ids.iter().any(|id| !seen.insert(id.text().unwrap())));
+        return Ok(ids.iter().any(|id| !seen.insert(id.string().unwrap().as_str().unwrap())));
     }
-    Ok(distinct(&legacy_skill_ids(ids)?) != ids.len())
+    check_skill_ids(ids)?;
+    let is_nan = |id: JsonRef<'_>| matches!(id.number(), Some(ScalarNumber::Float(n)) if n.is_nan());
+    // The Agent Card decoder treats the NaN literal as one shared set key.
+    Ok(ids.iter().enumerate().any(|(i, &id)| ids[..i].iter().any(|&previous|
+        id.scalar_eq(previous, true) || is_nan(id) && is_nan(previous))))
 }
 
 pub(crate) fn require_skills(card: JsonRef<'_>) -> Result<Vec<String>, Raised> {
@@ -642,7 +575,7 @@ pub(crate) fn require_skills(card: JsonRef<'_>) -> Result<Vec<String>, Raised> {
         }
     }
     if ids.iter().any(|id| id.type_name() != "str") {
-        legacy_skill_ids(&ids)?;
+        check_skill_ids(&ids)?;
     }
     Ok(EXPECTED_SKILL_IDS
         .into_iter()
@@ -770,17 +703,10 @@ pub static SPEC: Spec = Spec {
 /// `json.load(open(path, encoding="utf-8"))`; `Err` = the traceback's last line.
 pub(crate) fn load_card(path: &str) -> Result<OpenJson, Raised> {
     let text = bb::read_json_text(path)?;
-    if let Some(value) = bb::native_json(&text) {
-        return Ok(OpenJson::Native(value));
-    }
-    let exact = pyjson::loads_objects(&text).map_err(|e| match e {
-        pyjson::LoadError::Decode { .. } => Raised(format!("json.decoder.JSONDecodeError: {e}")),
-        pyjson::LoadError::TooDeep { .. } => Raised(format!("RecursionError: {e}")),
+    OpenJson::parse(&text).map_err(|e| match e {
+        wire::Error::Syntax { .. } => Raised(format!("json.decoder.JSONDecodeError: {e}")),
+        wire::Error::TooDeep { .. } => Raised(e.to_string()),
         _ => Raised(format!("ValueError: {e}")),
-    })?;
-    Ok(match Value::try_from(&exact) {
-        Ok(value) => OpenJson::Native(value),
-        Err(_) => OpenJson::Historical(exact),
     })
 }
 
@@ -820,14 +746,5 @@ pub fn main(args: &[String]) -> i32 {
     match run() {
         Ok(c) => c,
         Err(r) => crate::raise::exit(&r),
-    }
-}
-
-/// Python key equality of two hashable values (`1`, `1.0` and `True` are one key; a NaN only equals the same object).
-fn same_key(a: &DictKey, b: &DictKey) -> bool {
-    match (a, b) {
-        (DictKey::Str(x), DictKey::Str(y)) => x == y,
-        (DictKey::Other(x), DictKey::Other(y)) => x.identity == y.identity,
-        _ => false,
     }
 }

@@ -7,10 +7,9 @@
 //! Exit codes: 0 = success · 1 = argument/input refused · 2 = self-test failed (argparse usage errors are 2 as well).
 
 use crate::argp::{self, flag, store, Arg, Outcome, Spec, HELP};
-use crate::bb::{self, fr, repr, JsonRef, OpenJson, R};
+use crate::bb::{ScalarNumber, self, fr, repr, JsonRef, OpenJson, R};
 use crate::py;
 use crate::raise::Raised;
-use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -103,74 +102,30 @@ fn merged(params: Option<&Params>) -> Params {
     effective
 }
 
-/// Convert a historical configuration value to a float for ETA arithmetic.
-pub fn fl(v: &PyValue) -> Result<f64, Raised> {
-    match v.peel() {
-        PyValue::Float(x) => Ok(*x),
-        PyValue::Bool(b) => Ok(f64::from(u8::from(*b))),
-        PyValue::Int(n) => n
-            .to_string()
-            .parse::<f64>()
-            .ok()
-            .filter(|x| x.is_finite())
-            .ok_or_else(|| Raised::new("OverflowError", "int too large to convert to float")),
-        PyValue::Str(s) => match s.to_utf8() {
-            Some(text) => bb::parse_float(&text),
-            None => Err(Raised::new(
-                "ValueError",
-                &format!("could not convert string to float: {}", s.repr()),
-            )),
-        },
-        PyValue::Bytes(bytes) => {
-            let text: String = bytes.iter().copied().map(char::from).collect();
-            bb::parse_float(&text).map_err(|_| {
-                Raised::new(
-                    "ValueError",
-                    &format!(
-                        "could not convert string to float: {}",
-                        agent_runtime_support::pyvalue::bytes_repr(bytes)
-                    ),
-                )
-            })
-        }
-        other => Err(Raised::new(
-            "TypeError",
-            &format!(
-                "float() argument must be a string or a real number, not '{}'",
-                other.type_name()
-            ),
-        )),
-    }
-}
-
-/// A number used directly in a comparison or arithmetic (int, float or bool).
-pub fn num(v: &PyValue) -> Result<f64, Raised> {
-    match v.peel() {
-        PyValue::Int(_) | PyValue::Float(_) | PyValue::Bool(_) => fl(v),
-        other => Err(Raised::new(
-            "TypeError",
-            &format!(
-                "'<=' not supported between instances of 'float' and '{}'",
-                other.type_name()
-            ),
-        )),
-    }
-}
-
+/// Configuration parameters can use decimal strings, integers or floating values.
 pub(crate) fn as_float(value: JsonRef<'_>) -> Result<f64, Raised> {
-    match value {
-        JsonRef::Native(Value::Number(n)) => Ok(n.as_f64().expect("finite JSON number")),
-        JsonRef::Native(Value::Bool(flag)) => Ok(f64::from(u8::from(*flag))),
-        JsonRef::Native(Value::String(text)) => bb::parse_float(text),
-        JsonRef::Historical(exact) => fl(exact),
-        _ => Err(Raised::new(
-            "TypeError",
-            &format!(
-                "float() argument must be a string or a real number, not '{}'",
-                value.type_name()
-            ),
-        )),
+    if let Some(number) = value.number() {
+        return match number {
+            ScalarNumber::Integer(n) => Ok(n as f64),
+            ScalarNumber::Float(n) => Ok(n),
+            ScalarNumber::Wide(n) => n.parse::<f64>().ok().filter(|x| x.is_finite())
+                .ok_or_else(|| Raised::new("OverflowError", "int too large to convert to float")),
+        };
     }
+    if let Some(flag) = value.boolean() {
+        return Ok(f64::from(u8::from(flag)));
+    }
+    if let Some(text) = value.string() {
+        return match text.as_str() {
+            Some(text) => bb::parse_float(text),
+            None => Err(Raised::new("ValueError", &format!(
+                "could not convert string to float: {}", text.repr()
+            ))),
+        };
+    }
+    Err(Raised::new("TypeError", &format!(
+        "float() argument must be a string or a real number, not '{}'", value.type_name()
+    )))
 }
 
 pub(crate) fn numeric_value(value: JsonRef<'_>) -> Result<f64, Raised> {

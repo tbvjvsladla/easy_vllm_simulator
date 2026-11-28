@@ -3,9 +3,8 @@
 //! 2 usage/observed invalid; JSON output `sort_keys=True, indent=2`.
 
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
-use crate::bb::{repr as repr_str, JsonRef, OpenJson};
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::PyValue;
+use crate::bb::{self, repr as repr_str, JsonRef, OpenJson};
+use agent_runtime_support::text;
 use agent_runtime_support::serde_json::{json, Value};
 use agent_runtime_support::yaml;
 
@@ -32,13 +31,10 @@ fn as_str(v: Option<JsonRef<'_>>) -> Option<std::borrow::Cow<'_, str>> {
     v.and_then(JsonRef::text)
 }
 fn plain_int(v: Option<JsonRef<'_>>) -> Option<i128> {
-    match v {
-        Some(JsonRef::Native(Value::Number(n))) => n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from)),
-        Some(JsonRef::Historical(PyValue::Int(n))) => {
-            let t = n.to_string();
-            Some(t.parse::<i128>().unwrap_or(if t.starts_with('-') { i128::MIN } else { i128::MAX }))
-        }
-        _ => None,
+    match v?.number()? {
+        bb::ScalarNumber::Integer(n) => Some(n),
+        bb::ScalarNumber::Wide(n) => Some(n.parse().unwrap_or(if n.starts_with('-') { i128::MIN } else { i128::MAX })),
+        bb::ScalarNumber::Float(_) => None,
     }
 }
 fn is_none(v: Option<JsonRef<'_>>) -> bool {
@@ -213,9 +209,8 @@ fn validate_document(doc: JsonRef<'_>, kind: &str, expected_topology: Option<&st
                 inv.push("interconnect.socket_iface".into());
             }
             let bw = ic.get("bandwidth_gbps");
-            let bw_ok = match bw {
-                Some(JsonRef::Native(Value::Number(n))) if n.is_f64() => n.as_f64().is_some_and(|x| x >= 0.0),
-                Some(JsonRef::Historical(PyValue::Float(x))) => x.is_finite() && *x >= 0.0,
+            let bw_ok = match bw.and_then(JsonRef::number) {
+                Some(bb::ScalarNumber::Float(x)) => x.is_finite() && x >= 0.0,
                 _ => is_none(bw) || plain_int(bw).is_some_and(|n| n >= 0),
             };
             if bw.is_none() || !bw_ok {
@@ -338,8 +333,7 @@ enum Canon {
 
 fn scalar(v: Option<JsonRef<'_>>) -> String {
     match v {
-        Some(JsonRef::Native(Value::Bool(b))) |
-        Some(JsonRef::Historical(PyValue::Bool(b))) => b.to_string(),
+        Some(value) if value.type_name() == "bool" => value.boolean().unwrap().to_string(),
         Some(value) if !value.is_null() => crate::py::strip(&value.display()).to_owned(),
         _ => String::new(),
     }
@@ -457,8 +451,7 @@ fn evaluate(
         None => reasons.push(REASON_MANIFEST_ABSENT.into()),
         Some(m) => {
             let t = m.get("terraforming");
-            let is_true = |k: &str| matches!(t.and_then(|t| t.get(k)),
-                Some(JsonRef::Native(Value::Bool(true)) | JsonRef::Historical(PyValue::Bool(true))));
+            let is_true = |k: &str| t.and_then(|t| t.get(k)).and_then(JsonRef::boolean) == Some(true);
             if !is_true("complete") || !is_true("branch_verified") {
                 reasons.push(REASON_FLAG_ABSENT.into());
             }
@@ -692,8 +685,8 @@ pub fn main(args: &[String]) -> i32 {
             return EXIT_USAGE;
         }
         let loaded = match std::fs::read(op) {
-            Ok(b) => std::str::from_utf8(&b)
-                .map_err(|e| pyjson::utf8_error_text(&b, &e))
+            Ok(b) => text::decode_utf8(&b)
+                .map_err(|e| e.to_string())
                 .and_then(|t| OpenJson::parse(&crate::agent_control::pyhelp::file_text(t)).map_err(|e| e.to_string())),
             Err(e) => Err(crate::pathfmt::os_error(&e, op)),
         };

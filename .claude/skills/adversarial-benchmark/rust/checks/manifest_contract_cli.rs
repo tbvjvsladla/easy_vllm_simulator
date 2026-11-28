@@ -195,7 +195,7 @@ struct LaneProbe {
 }
 
 impl BranchProbe for LaneProbe {
-    fn branch(&mut self, repo: &[u8]) -> Option<PyStr> {
+    fn branch(&mut self, repo: &[u8]) -> Option<String> {
         if self.absent {
             return None;
         }
@@ -216,7 +216,7 @@ impl BranchProbe for LaneProbe {
             "detached" => "HEAD",
             _ => return None,
         };
-        Some(PyStr::new(branch))
+        Some(branch.to_owned())
     }
 }
 
@@ -548,7 +548,7 @@ fn text_status(value: &PyValue) -> i32 {
 struct NoGit;
 
 impl BranchProbe for NoGit {
-    fn branch(&mut self, _repo: &[u8]) -> Option<PyStr> {
+    fn branch(&mut self, _repo: &[u8]) -> Option<String> {
         None
     }
 }

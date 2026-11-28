@@ -17,7 +17,7 @@
 //! raw (R49C07..C12, C15); the remaining stdlib lines (`json/__init__.py` 335, `json/decoder.py` 340 and 353) are the 3.12.3
 //! source lines of the same functions and are *derived*, not observed (see `PORTING.md`).
 
-use crate::pyprofile::fs_path;
+use crate::pyprofile::{fs_decode, fs_path};
 use crate::topology::{abspath, Frame};
 use agent_runtime_support::decimal::BigInt;
 use agent_runtime_support::json::wire;
@@ -249,6 +249,10 @@ impl Raised {
             suppress_context: false,
             frames,
         }
+    }
+
+    pub fn message_text(&self) -> String {
+        self.message.code_points().iter().map(|&point| char::from_u32(point).unwrap_or('\u{fffd}')).collect()
     }
 
     pub fn is_system_exit(&self) -> bool {
@@ -562,6 +566,10 @@ pub fn schema_cap(field: &str, path: &PyStr) -> Result<PyValue, Failure> {
     read_schema_cap(field, path).map(SchemaCap::into_legacy)
 }
 
+pub fn schema_cap_at(field: &str, path: &std::path::Path) -> Result<SchemaCap, Failure> {
+    read_schema_cap(field, &fs_decode(path.as_os_str().as_bytes()))
+}
+
 pub enum SchemaCap {
     True,
     Integer(BigInt),
@@ -698,6 +706,7 @@ enum Amount<'a> {
     Missing,
     Integer(&'a BigInt),
     Other(&'a PyValue),
+    NativeOther(&'a agent_runtime_support::serde_json::Value),
 }
 
 impl<'a> From<&'a PyValue> for Amount<'a> {
@@ -716,12 +725,19 @@ impl<'a> From<Option<&'a BigInt>> for Amount<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum BudgetUnit<'a> {
+    Default,
+    Native(&'a str),
+    Historical(&'a PyValue),
+}
+
 struct Inputs<'a> {
     max_turns: Amount<'a>,
     timeout_seconds: Amount<'a>,
     source: Option<&'a PyStr>,
     caps: Option<&'a PyValue>,
-    unit: Option<&'a PyValue>,
+    unit: BudgetUnit<'a>,
 }
 
 pub struct DeclaredBudget {
@@ -748,7 +764,7 @@ pub fn declare(declaration: &Declaration, default_schema: &PyStr) -> Result<PyVa
                 _ => None,
             },
             caps: Some(&declaration.caps).filter(|caps| caps.is_truthy()),
-            unit: Some(&declaration.unit),
+            unit: BudgetUnit::Historical(&declaration.unit),
         },
         default_schema,
     )?;
@@ -774,9 +790,40 @@ pub fn declare_native(
             timeout_seconds: timeout_seconds.into(),
             source: Some(source),
             caps: None,
-            unit: None,
+            unit: BudgetUnit::Default,
         },
         default_schema,
+    )
+}
+
+/// Validate a request's declared budget using the same cap and error order as the CLI.
+pub fn declare_request(
+    max_turns: &agent_runtime_support::serde_json::Value,
+    timeout_seconds: &agent_runtime_support::serde_json::Value,
+    source: &str,
+    unit: &str,
+    path: &std::path::Path,
+) -> Result<DeclaredBudget, Failure> {
+    use agent_runtime_support::serde_json::Value;
+    fn integer(value: &Value) -> Option<BigInt> {
+        value.as_i64().map(BigInt::from).or_else(|| value.as_u64().map(BigInt::from))
+    }
+    fn amount<'a>(value: &'a Value, integer: Option<&'a BigInt>) -> Amount<'a> {
+        if value.is_null() {
+            Amount::Missing
+        } else {
+            integer.map_or(Amount::NativeOther(value), Amount::Integer)
+        }
+    }
+    declare_budget(
+        Inputs {
+            max_turns: amount(max_turns, integer(max_turns).as_ref()),
+            timeout_seconds: amount(timeout_seconds, integer(timeout_seconds).as_ref()),
+            source: Some(&PyStr::new(source)),
+            caps: None,
+            unit: BudgetUnit::Native(unit),
+        },
+        &fs_decode(path.as_os_str().as_bytes()),
     )
 }
 
@@ -807,17 +854,31 @@ fn declare_budget(inputs: Inputs<'_>, default_schema: &PyStr) -> Result<Declared
     } else {
         None
     };
-    let wall_time = match inputs.unit.map(PyValue::peel) {
-        None => false,
-        Some(PyValue::Str(unit)) if unit.equals("native_turns") => false,
-        Some(PyValue::Str(unit)) if unit.equals("wall_time") => true,
-        Some(other) => {
+    let historical_unit = match inputs.unit {
+        BudgetUnit::Historical(unit) => Some(unit.peel()),
+        _ => None,
+    };
+    let unit_text = match inputs.unit {
+        BudgetUnit::Default => Some("native_turns".into()),
+        BudgetUnit::Native(unit) => Some(std::borrow::Cow::Borrowed(unit)),
+        BudgetUnit::Historical(_) => match historical_unit {
+            Some(PyValue::Str(unit)) => unit.to_utf8().map(std::borrow::Cow::Owned),
+            _ => None,
+        },
+    };
+    let wall_time = match unit_text.as_deref() {
+        Some("native_turns") => false,
+        Some("wall_time") => true,
+        _ => {
             let frames = vec![declare_frame(
                 63,
                 "raise SystemExit(f\"[turn-budget] FAIL: unsupported budget unit {unit!r}\")",
                 "",
             )];
-            let shown = repr_checked(other, &frames)?;
+            let shown = match historical_unit {
+                Some(other) => repr_checked(other, &frames)?,
+                None => agent_runtime_support::repr_text::exact::repr_str(unit_text.as_deref().unwrap()),
+            };
             return Err(exit(
                 fail_text(&format!("unsupported budget unit {shown}")),
                 frames,
@@ -894,6 +955,7 @@ fn validate_amount<'a>(
             let shown = match other {
                 Amount::Integer(value) => checked_integer_text(value, &frames)?,
                 Amount::Other(value) => repr_checked(value, &frames)?,
+                Amount::NativeOther(value) => agent_runtime_support::repr_text::exact::repr_value(value),
                 Amount::Missing => unreachable!("missing amount handled above"),
             };
             return Err(exit(

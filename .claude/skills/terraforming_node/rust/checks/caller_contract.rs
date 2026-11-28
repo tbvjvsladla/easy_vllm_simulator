@@ -3,8 +3,8 @@
 //! installed units run them, in scratch directories, with a `PATH` that holds only the tools a check lists (no docker,
 //! no systemctl, no network, no GPU).
 
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::PyValue;
+use terraforming_runtime::agent_control::pyhelp::{load_wire};
+use agent_runtime_support::serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -47,19 +47,19 @@ fn write(path: &Path, body: &str) {
     std::fs::write(path, body).unwrap();
 }
 
-fn json(body: &str) -> PyValue {
-    pyjson::loads(body).unwrap_or_else(|e| panic!("not JSON ({e:?}): {body}"))
+fn json(body: &str) -> Value {
+    load_wire(body).unwrap_or_else(|e| panic!("not JSON ({e:?}): {body}"))
 }
 
-fn field<'a>(v: &'a PyValue, key: &str) -> &'a PyValue {
-    match v.peel() {
-        PyValue::Dict(d) => d.get(key).unwrap_or_else(|| panic!("key {key:?} missing in {v:?}")),
+fn field<'a>(v: &'a Value, key: &str) -> &'a Value {
+    match v {
+        Value::Object(d) => d.get(key).unwrap_or_else(|| panic!("key {key:?} missing in {v:?}")),
         other => panic!("not an object: {other:?}"),
     }
 }
 
-fn strings(items: &[&str]) -> PyValue {
-    PyValue::List(items.iter().map(|s| PyValue::str(s)).collect())
+fn strings(items: &[&str]) -> Value {
+    Value::Array(items.iter().copied().map(Value::from).collect())
 }
 
 fn bin_dir() -> PathBuf {
@@ -121,7 +121,7 @@ fn install_script(to: &Path, body: &str) {
 }
 
 /// Every node's `events/*.jsonl` lines, parsed.
-fn node_events(node: &Path) -> Vec<PyValue> {
+fn node_events(node: &Path) -> Vec<Value> {
     let mut events = Vec::new();
     for e in std::fs::read_dir(node.join("events")).unwrap() {
         let path = e.unwrap().path();
@@ -182,7 +182,7 @@ fn blackbox_session_budget_declaration() {
     assert!(!ttl.trim_end().is_empty() && ttl.trim_end().bytes().all(|b| b.is_ascii_digit()), "{ttl:?}");
     let out = bs(&["budget-status", "--now", now]);
     assert_eq!(out.status.code(), Some(3), "undeclared");
-    assert_eq!(field(&json(&text(&out.stdout)), "declared"), &PyValue::Bool(false));
+    assert_eq!(field(&json(&text(&out.stdout)), "declared"), &Value::Bool(false));
     ok(
         "declare-budget",
         bs(&[
@@ -197,8 +197,8 @@ fn blackbox_session_budget_declaration() {
     assert_eq!(value("label").as_deref(), Some("model-a"), "{env}");
     let status = text(&ok("budget-status", bs(&["budget-status", "--now", now])).stdout);
     let doc = json(&status);
-    assert_eq!(field(&doc, "floor_mib"), &PyValue::int(997000));
-    assert_eq!(field(&doc, "label"), &PyValue::str("model-a"));
+    assert_eq!(field(&doc, "floor_mib"), &Value::from(997000));
+    assert_eq!(field(&doc, "label"), &Value::from("model-a"));
     assert_eq!(sed_label(&status).as_deref(), Some("model-a"), "{status}");
     ok(
         "renew expected",
@@ -230,23 +230,23 @@ fn blackbox_session_budget_declaration() {
         ("config_file", "cfg-1"),
         ("topology", "single"),
     ] {
-        assert_eq!(field(&session, key), &PyValue::str(value), "{key}");
+        assert_eq!(field(&session, key), &Value::from(value), "{key}");
     }
     let events = node_events(&node);
     let of_kind = |kind: &str| {
         events
             .iter()
-            .find(|e| field(e, "kind") == &PyValue::str(kind))
+            .find(|e| field(e, "kind") == &Value::from(kind))
             .unwrap_or_else(|| panic!("no {kind}: {events:?}"))
     };
     for kind in ["serve_start", "serve_stop"] {
-        assert_eq!(field(of_kind(kind), "session_id"), &PyValue::str("sess-1"), "{kind}");
-        assert_eq!(field(of_kind(kind), "source"), &PyValue::str("blackbox_session"), "{kind}");
+        assert_eq!(field(of_kind(kind), "session_id"), &Value::from("sess-1"), "{kind}");
+        assert_eq!(field(of_kind(kind), "source"), &Value::from("blackbox_session"), "{kind}");
     }
-    assert_eq!(field(of_kind("serve_start"), "topology"), &PyValue::str("single"));
+    assert_eq!(field(of_kind("serve_start"), "topology"), &Value::from("single"));
     let declared = of_kind("budget_declare");
-    assert_eq!(field(declared, "source"), &PyValue::str("blackbox_session"));
-    assert_eq!(field(declared, "label"), &PyValue::str("model-a"));
+    assert_eq!(field(declared, "source"), &Value::from("blackbox_session"));
+    assert_eq!(field(declared, "label"), &Value::from("model-a"));
     for (key, value) in [
         ("floor_mib", 997000),
         ("weights_mib", 1000),
@@ -254,7 +254,7 @@ fn blackbox_session_budget_declaration() {
         ("overhead_mib", 1000),
         ("mem_total_mib", 1000000),
     ] {
-        assert_eq!(field(declared, key), &PyValue::int(value), "{key}");
+        assert_eq!(field(declared, key), &Value::from(value), "{key}");
     }
     ok("clear-budget", bs(&["clear-budget", "--now", now]));
     assert_eq!(bs(&["budget-status", "--now", now]).status.code(), Some(3));
@@ -294,10 +294,10 @@ fn blackbox_session_declare_is_refused_at_the_watchdog_trip() {
     assert_ne!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
     assert_eq!(std::fs::read(node.join("serve_budget.env")).unwrap(), declared, "a refused declaration changes nothing");
     let events = node_events(&node);
-    let rejected: Vec<&PyValue> =
-        events.iter().filter(|e| field(e, "kind") == &PyValue::str("budget_declare_rejected")).collect();
+    let rejected: Vec<&Value> =
+        events.iter().filter(|e| field(e, "kind") == &Value::from("budget_declare_rejected")).collect();
     assert_eq!(rejected.len(), 1, "{events:?}");
-    assert_eq!(field(rejected[0], "label"), &PyValue::str("model-b"));
+    assert_eq!(field(rejected[0], "label"), &Value::from("model-b"));
 
     let fresh = s.0.join("fresh");
     std::fs::create_dir_all(&fresh).unwrap();
@@ -453,15 +453,15 @@ fn bb_capture_proven_carry_forward() {
     let doc = run(Some(
         r#"{"schema_version": 2, "capture_proven": {"proven_utc": "2026-11-01T00:00:00Z", "pass": 28, "fail": 0, "pending": 0}}"#,
     ));
-    assert_eq!(field(&doc, "pass"), &PyValue::int(28));
-    assert_eq!(field(&doc, "proven_utc"), &PyValue::str("2026-11-01T00:00:00Z"));
+    assert_eq!(field(&doc, "pass"), &Value::from(28));
+    assert_eq!(field(&doc, "proven_utc"), &Value::from("2026-11-01T00:00:00Z"));
     let doc = run(Some(r#"{"mode": "post", "verified_utc": "2026-10-01T00:00:00Z", "pass": 2, "fail": 0, "pending": 1}"#));
-    assert_eq!(field(&doc, "proven_utc"), &PyValue::str("2026-10-01T00:00:00Z"));
-    assert_eq!(field(&doc, "pass"), &PyValue::int(2));
-    assert_eq!(field(&doc, "pending"), &PyValue::int(1));
-    assert_eq!(run(Some(r#"{"mode": "check"}"#)), PyValue::None);
-    assert_eq!(run(Some("not json")), PyValue::None);
-    assert_eq!(run(None), PyValue::None);
+    assert_eq!(field(&doc, "proven_utc"), &Value::from("2026-10-01T00:00:00Z"));
+    assert_eq!(field(&doc, "pass"), &Value::from(2));
+    assert_eq!(field(&doc, "pending"), &Value::from(1));
+    assert_eq!(run(Some(r#"{"mode": "check"}"#)), Value::Null);
+    assert_eq!(run(Some("not json")), Value::Null);
+    assert_eq!(run(None), Value::Null);
 }
 
 /// build_rust_packages.sh: `rust_package_check METADATA_JSON CRATE_DIR` is exit 0 with one JSON line (`package`,
@@ -504,9 +504,9 @@ fn rust_package_check_summary_and_failure() {
     let out = check();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let doc = json(&text(&out.stdout));
-    assert_eq!(field(&doc, "package"), &PyValue::str("demo"));
+    assert_eq!(field(&doc, "package"), &Value::from("demo"));
     assert_eq!(field(&doc, "normal_bins"), &strings(&["demo_tool"]));
-    assert_eq!(field(&doc, "normal_bin_count"), &PyValue::int(1));
+    assert_eq!(field(&doc, "normal_bin_count"), &Value::from(1));
     assert_eq!(field(&doc, "libraries"), &strings(&["demo"]));
     write(&meta, &body(&["demo_tool", "missing_tool"]));
     let out = check();
@@ -593,7 +593,7 @@ fn blackbox_daemons_run_as_installed() {
         assert_eq!(out.status.code(), Some(0), "{unit_command}: {}{}", text(&out.stdout), text(&out.stderr));
     }
     let envelope = json(&std::fs::read_to_string(node.join("envelope.json")).unwrap());
-    assert!(matches!(envelope.peel(), PyValue::Dict(_)), "{envelope:?}");
+    assert!(envelope.is_object(), "{envelope:?}");
 }
 
 /// `library_access --revoke --approved-by WHO --node ID --topology T` (SKILL.md §2.7.8; wiki-desk `accessor.ts` and
@@ -641,9 +641,9 @@ fn library_access_revoke_rewrites_the_block_and_the_marked_line() {
     let out = la(&["--revoke", "--approved-by", "reviewer", "--node", "sub", "--topology", "single"]);
     assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
     let doc = json(&text(&out.stdout));
-    assert_eq!(field(&doc, "mode"), &PyValue::str("revoke"));
-    assert_eq!(field(&doc, "node_id"), &PyValue::str("sub"));
-    assert_eq!(field(&doc, "approved_by"), &PyValue::str("reviewer"));
+    assert_eq!(field(&doc, "mode"), &Value::from("revoke"));
+    assert_eq!(field(&doc, "node_id"), &Value::from("sub"));
+    assert_eq!(field(&doc, "approved_by"), &Value::from("reviewer"));
     assert_eq!(std::fs::read_to_string(&keys).unwrap(), format!("{kept_key}\n{other_gateway}\n"));
     let after = std::fs::read_to_string(&manifest).unwrap();
     let lines: Vec<&str> = after.lines().collect();

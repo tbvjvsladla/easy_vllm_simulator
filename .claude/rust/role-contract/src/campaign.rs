@@ -221,7 +221,7 @@ pub fn read_declaration(base: &[u8]) -> Result<PyDict, Crash> {
 }
 
 /// Read just the fields needed by an open declaration consumer.
-pub(crate) fn with_declaration_fields<T>(
+pub fn with_declaration_fields<T>(
     base: &[u8],
     read: impl FnOnce(wire::Fields<'_>) -> Result<T, Crash>,
 ) -> Result<T, Crash> {

@@ -5,9 +5,8 @@
 
 use crate::argp::{self, Spec};
 use crate::raise::Raised;
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{float_repr, PyValue};
+use agent_runtime_support::text;
+use agent_runtime_support::repr_text::exact::{float_repr, repr_str};
 use agent_runtime_support::serde_json::{self, Value};
 use std::borrow::Cow;
 use std::io::Write;
@@ -55,7 +54,7 @@ pub fn ap_error(spec: &Spec, message: &str) -> Fail {
 
 /// Existing error and template text uses the original Unicode printability table.
 pub fn repr(s: &str) -> String {
-    PyStr::new(s).repr()
+    repr_str(s)
 }
 
 /// `repr(float)` / `str(float)`.
@@ -129,7 +128,7 @@ fn numeric_text(text: &str) -> Option<Cow<'_, str>> {
 
 /// Retain the existing CPython Unicode decimal table for host inputs and timestamps.
 pub fn decimal_digit(c: char) -> Option<u32> {
-    agent_runtime_support::pystr::decimal_digit_value(u32::from(c))
+    agent_runtime_support::decimal::digit_value(c).map(u32::from)
 }
 
 pub fn parse_float(text: &str) -> Result<f64, Raised> {
@@ -179,57 +178,6 @@ pub fn parse_integer(text: &str) -> Result<String, Raised> {
     }
 }
 
-/// Convert an open historical numeric parameter for a textual or bounded integer consumer.
-pub fn integer_text(value: &PyValue) -> Result<String, Raised> {
-    match value.peel() {
-        PyValue::Int(n) => Ok(n.to_string()),
-        PyValue::Bool(b) => Ok(if *b { "1" } else { "0" }.into()),
-        PyValue::Str(s) => parse_integer(&crate::py::text(s)).map_err(|error| {
-            if s.to_utf8().is_none() {
-                Raised::new(
-                    "ValueError",
-                    &format!(
-                        "invalid literal for int() with base 10: {}",
-                        s.repr().chars().take(200).collect::<String>()
-                    ),
-                )
-            } else {
-                error
-            }
-        }),
-        PyValue::Bytes(bytes) => {
-            let text: String = bytes.iter().copied().map(char::from).collect();
-            parse_integer(&text).map_err(|error| {
-                if error.0.starts_with("ValueError: Exceeds the limit") {
-                    error
-                } else {
-                    let repr = agent_runtime_support::pyvalue::bytes_repr(bytes);
-                    let head: String = repr.chars().take(200).collect();
-                    Raised::new(
-                        "ValueError",
-                        &format!("invalid literal for int() with base 10: {head}"),
-                    )
-                }
-            })
-        }
-        PyValue::Float(x) => {
-            let truncated = trunc_float(*x)?;
-            Ok(if truncated == 0.0 {
-                "0".into()
-            } else {
-                format!("{truncated:.0}")
-            })
-        }
-        other => Err(Raised::new(
-            "TypeError",
-            &format!(
-                "int() argument must be a string, a bytes-like object or a real number, not '{}'",
-                other.type_name()
-            ),
-        )),
-    }
-}
-
 pub fn trunc_float(x: f64) -> Result<f64, Raised> {
     if x.is_nan() {
         Err(Raised::new(
@@ -266,288 +214,8 @@ pub fn rjust(text: &str, n: usize) -> String {
     }
 }
 
-/// Python `str(v)`.
-pub fn s(v: &PyValue) -> String {
-    crate::py::display(v)
-}
-
-pub use crate::py::sorted_legacy as sorted;
-
-/// `json.dumps(v, ensure_ascii=False, sort_keys=True)`.
-pub fn dumps_sorted(v: &PyValue) -> String {
-    crate::py::dumps_unicode(&sorted(v))
-}
-
-/// `json.dumps(v, ensure_ascii=False, indent=2, sort_keys=True)`.
-pub fn dumps_sorted_pretty(v: &PyValue) -> String {
-    crate::py::dumps_pretty(&sorted(v))
-}
-
-/// Compatibility at open JSON boundaries. Native records preserve insertion
-/// order. Old records can also contain arbitrary integers, nonfinite floats
-/// and escaped surrogates.
-#[derive(Clone, Debug)]
-pub(crate) enum OpenJson {
-    Native(Value),
-    Historical(PyValue),
-}
-
-impl PartialEq for OpenJson {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Native(left), Self::Native(right)) => left == right,
-            (Self::Historical(left), Self::Historical(right)) => left == right,
-            (Self::Native(native), Self::Historical(exact))
-            | (Self::Historical(exact), Self::Native(native)) => {
-                agent_runtime_support::value_bridge::eq_native_historical(native, exact)
-            }
-        }
-    }
-}
-
-impl OpenJson {
-    pub(crate) fn object(fields: impl IntoIterator<Item = (impl Into<String>, Self)>) -> Self {
-        let mut native = serde_json::Map::new();
-        let mut fields = fields.into_iter();
-        for (key, field) in fields.by_ref() {
-            match field {
-                Self::Native(value) => {
-                    native.insert(key.into(), value);
-                }
-                Self::Historical(value) => {
-                    let PyValue::Dict(mut exact) = PyValue::from(Value::Object(native)) else {
-                        unreachable!()
-                    };
-                    exact.set(&key.into(), value);
-                    for (key, field) in fields {
-                        exact.set(&key.into(), field.into_legacy());
-                    }
-                    return Self::Historical(PyValue::Dict(exact));
-                }
-            }
-        }
-        Self::Native(Value::Object(native))
-    }
-
-    pub(crate) fn array(items: impl IntoIterator<Item = Self>) -> Self {
-        let mut native = Vec::new();
-        let mut items = items.into_iter();
-        for item in items.by_ref() {
-            match item {
-                Self::Native(value) => native.push(value),
-                Self::Historical(value) => {
-                    let mut exact: Vec<_> = native.into_iter().map(PyValue::from).collect();
-                    exact.push(value);
-                    exact.extend(items.map(Self::into_legacy));
-                    return Self::Historical(PyValue::List(exact));
-                }
-            }
-        }
-        Self::Native(Value::Array(native))
-    }
-
-    pub(crate) fn float(number: f64) -> Self {
-        match serde_json::Number::from_f64(number) {
-            Some(number) => Self::Native(Value::Number(number)),
-            None => Self::Historical(PyValue::Float(number)),
-        }
-    }
-
-    pub(crate) fn set(&mut self, key: &str, value: Self) {
-        match (self, value) {
-            (Self::Native(Value::Object(fields)), Self::Native(value)) => {
-                fields.insert(key.to_owned(), value);
-            }
-            (Self::Historical(PyValue::Dict(fields)), value) => {
-                fields.set(key, value.into_legacy());
-            }
-            (record @ Self::Native(Value::Object(_)), Self::Historical(value)) => {
-                let Self::Native(native) = std::mem::replace(record, Self::Native(Value::Null))
-                else {
-                    unreachable!()
-                };
-                let PyValue::Dict(mut fields) = PyValue::from(native) else {
-                    unreachable!()
-                };
-                fields.set(key, value);
-                *record = Self::Historical(PyValue::Dict(fields));
-            }
-            _ => unreachable!("set requires a JSON object"),
-        }
-    }
-
-    pub(crate) fn as_ref(&self) -> JsonRef<'_> {
-        match self {
-            Self::Native(value) => JsonRef::Native(value),
-            Self::Historical(value) => JsonRef::Historical(value),
-        }
-    }
-
-    pub(crate) fn into_legacy(self) -> PyValue {
-        match self {
-            Self::Native(value) => value.into(),
-            Self::Historical(value) => value,
-        }
-    }
-
-    pub(crate) fn pretty(&self) -> String {
-        match self {
-            Self::Native(value) => crate::agent_control::pyhelp::dumps_pretty(value),
-            Self::Historical(value) => crate::py::dumps_pretty(value),
-        }
-    }
-
-    pub(crate) fn sorted_pretty(&self) -> String {
-        match self {
-            Self::Native(value) => crate::agent_control::pyhelp::dumps_sorted_pretty(value),
-            Self::Historical(value) => dumps_sorted_pretty(value),
-        }
-    }
-
-    pub(crate) fn sorted_spaced(&self) -> String {
-        match self {
-            Self::Native(value) => crate::agent_control::pyhelp::dumps_sorted_unicode(value),
-            Self::Historical(value) => dumps_sorted(value),
-        }
-    }
-
-    pub(crate) fn parse(text: &str) -> Result<Self, pyjson::LoadError> {
-        if let Some(native) = native_json(text) {
-            return Ok(Self::Native(native));
-        }
-        let exact = pyjson::loads(text)?;
-        Ok(match Value::try_from(&exact) {
-            Ok(native) => Self::Native(native),
-            Err(_) => Self::Historical(exact),
-        })
-    }
-
-    pub(crate) fn read(path: &str) -> Result<Self, Raised> {
-        Self::parse(&read_json_text(path)?)
-            .map_err(|e| Raised::new("json.decoder.JSONDecodeError", &e.to_string()))
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum JsonRef<'a> {
-    Native(&'a Value),
-    Historical(&'a PyValue),
-}
-
-impl<'a> JsonRef<'a> {
-    pub(crate) fn get(self, key: &str) -> Option<Self> {
-        match self {
-            Self::Native(value) => value.get(key).map(Self::Native),
-            Self::Historical(value) => crate::py::get(value, key).map(Self::Historical),
-        }
-    }
-
-    pub(crate) fn text(self) -> Option<Cow<'a, str>> {
-        match self {
-            Self::Native(value) => value.as_str().map(Cow::Borrowed),
-            Self::Historical(PyValue::Str(value)) => Some(Cow::Owned(crate::py::text(value))),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn truthy(self) -> bool {
-        match self {
-            Self::Native(value) => crate::agent_control::pyhelp::truthy(value),
-            Self::Historical(value) => value.is_truthy(),
-        }
-    }
-
-    pub(crate) fn type_name(self) -> &'static str {
-        match self {
-            Self::Native(value) => crate::agent_control::pyhelp::type_name(value),
-            Self::Historical(value) => value.type_name(),
-        }
-    }
-
-    pub(crate) fn repr(self) -> String {
-        match self {
-            Self::Native(value) => crate::agent_control::pyhelp::repr(value),
-            Self::Historical(value) => value.repr(),
-        }
-    }
-
-    pub(crate) fn display(self) -> String {
-        self.text().map_or_else(|| self.repr(), Cow::into_owned)
-    }
-
-    pub(crate) fn is_object(self) -> bool {
-        matches!(
-            self,
-            Self::Native(Value::Object(_)) | Self::Historical(PyValue::Dict(_))
-        )
-    }
-
-    pub(crate) fn is_null(self) -> bool {
-        matches!(
-            self,
-            Self::Native(Value::Null) | Self::Historical(PyValue::None)
-        )
-    }
-
-    pub(crate) fn fields(self) -> Vec<(Cow<'a, str>, Self)> {
-        match self {
-            Self::Native(Value::Object(fields)) => fields
-                .iter()
-                .map(|(key, value)| (Cow::Borrowed(key.as_str()), Self::Native(value)))
-                .collect(),
-            Self::Historical(PyValue::Dict(fields)) => fields
-                .iter()
-                .map(|(key, value)| {
-                    (
-                        Cow::Owned(crate::py::text(key)),
-                        Self::Historical(value.peel()),
-                    )
-                })
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    pub(crate) fn items(self) -> Option<Vec<Self>> {
-        match self {
-            Self::Native(Value::Array(items)) => Some(items.iter().map(Self::Native).collect()),
-            Self::Historical(PyValue::List(items)) => Some(
-                items
-                    .iter()
-                    .map(|value| Self::Historical(value.peel()))
-                    .collect(),
-            ),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn integer_text(self) -> Result<String, Raised> {
-        match self {
-            Self::Native(Value::Number(n)) if !n.is_f64() => Ok(n.to_string()),
-            Self::Native(Value::Number(n)) => {
-                let truncated = trunc_float(n.as_f64().expect("finite JSON float"))?;
-                Ok(if truncated == 0.0 { "0".into() } else { format!("{truncated:.0}") })
-            }
-            Self::Native(Value::Bool(v)) => Ok(u8::from(*v).to_string()),
-            Self::Native(Value::String(text)) => parse_integer(text),
-            Self::Native(_) => Err(Raised::new(
-                "TypeError",
-                &format!("int() argument must be a string, a bytes-like object or a real number, not '{}'", self.type_name()),
-            )),
-            Self::Historical(value) => integer_text(value),
-        }
-    }
-
-    pub(crate) fn to_owned(self) -> OpenJson {
-        match self {
-            Self::Native(value) => OpenJson::Native(value.clone()),
-            Self::Historical(value) => match Value::try_from(value) {
-                Ok(native) => OpenJson::Native(native),
-                Err(_) => OpenJson::Historical(value.clone()),
-            },
-        }
-    }
-}
+pub mod record;
+pub(crate) use record::{Exact, JsonRef, OpenJson, ScalarNumber, TextRef};
 
 /// Try the ordinary JSON reader where its numeric decoder preserves the old
 /// value. The native parser still validates the syntax, including escapes.
@@ -611,16 +279,8 @@ pub(crate) fn native_json_numbers(text: &str) -> bool {
 
 pub(crate) fn read_json_text(path: &str) -> Result<String, Raised> {
     let bytes = std::fs::read(path).map_err(|e| Raised::os(&e, path))?;
-    let mut text = String::from_utf8(bytes).map_err(|e| {
-        Raised::new(
-            "UnicodeDecodeError",
-            &pyjson::utf8_error_text(e.as_bytes(), &e.utf8_error()),
-        )
-    })?;
-    if text.contains('\r') {
-        text = universal_newlines(&text);
-    }
-    Ok(text)
+    text::decode_file_utf8(&bytes).map(Cow::into_owned)
+        .map_err(|e| Raised::new("UnicodeDecodeError", &e.to_string()))
 }
 
 /// Text mode read with universal newlines (`open(path, encoding="utf-8").read()`): `\r\n` and `\r` become `\n`.
@@ -845,13 +505,6 @@ pub fn listdir_sorted(d: &str) -> Result<Vec<String>, Raised> {
         .collect();
     v.sort();
     Ok(v)
-}
-
-pub fn int(n: i64) -> PyValue {
-    PyValue::int(n)
-}
-pub fn st(t: &str) -> PyValue {
-    PyValue::str(t)
 }
 
 /// Python `int(text)` (BigInt-free; values outside i64 are refused).

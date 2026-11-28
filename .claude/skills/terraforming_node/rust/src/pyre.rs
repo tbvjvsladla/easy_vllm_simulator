@@ -5,7 +5,7 @@
 //! alphanumeric or `_`. The first successful path in priority order is the match, as in CPython's engine.
 
 use crate::py;
-use agent_runtime_support::pystr::is_decimal_digit;
+use agent_runtime_support::decimal::is_decimal as is_decimal_digit;
 
 #[derive(Debug, Clone)]
 enum Item {
@@ -226,7 +226,7 @@ fn item_hit(it: &Item, c: char) -> bool {
     match it {
         Item::Ch(x) => c == *x,
         Item::Range(a, b) => c >= *a && c <= *b,
-        Item::Digit => is_decimal_digit(c as u32),
+        Item::Digit => is_decimal_digit(c),
         Item::Space => py::is_space(c),
         Item::NotSpace => !py::is_space(c),
         Item::Word => py::is_word(c),
@@ -238,7 +238,7 @@ fn atom_hit(n: &Node, c: char) -> Option<bool> {
         Node::Ch(x) => c == *x,
         Node::Any => c != '\n',
         Node::Class(items, neg) => items.iter().any(|it| item_hit(it, c)) != *neg,
-        Node::Digit => is_decimal_digit(c as u32),
+        Node::Digit => is_decimal_digit(c),
         Node::Space => py::is_space(c),
         Node::NotSpace => !py::is_space(c),
         Node::Word => py::is_word(c),

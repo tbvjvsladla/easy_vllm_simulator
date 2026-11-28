@@ -1,23 +1,22 @@
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::PyValue;
+use terraforming_runtime::agent_control::pyhelp::{get_text, load_wire, str_of};
+use agent_runtime_support::serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use terraforming_runtime::py;
 
 fn data_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/staleness_gate")
 }
 
-fn strs(v: Option<&PyValue>) -> Vec<String> {
+fn strs(v: Option<&Value>) -> Vec<String> {
     match v {
-        Some(PyValue::List(l)) => l.iter().map(py::display).collect(),
+        Some(Value::Array(l)) => l.iter().map(str_of).collect(),
         _ => vec![],
     }
 }
 
-fn pairs(v: Option<&PyValue>) -> Vec<(String, String)> {
+fn pairs(v: Option<&Value>) -> Vec<(String, String)> {
     match v {
-        Some(PyValue::Dict(d)) => d.iter().map(|(k, x)| (py::text(k), py::display(x))).collect(),
+        Some(Value::Object(d)) => d.iter().map(|(k, x)| (k.clone(), str_of(x))).collect(),
         _ => vec![],
     }
 }
@@ -25,24 +24,24 @@ fn pairs(v: Option<&PyValue>) -> Vec<(String, String)> {
 #[test]
 fn staleness_gate_command_lines_match_goldens() {
     let data = data_dir();
-    let cases = pyjson::loads(&std::fs::read_to_string(data.join("cases.json")).unwrap()).unwrap();
-    let PyValue::List(cases) = cases else { panic!("cases.json is not a list") };
+    let cases = load_wire(&std::fs::read_to_string(data.join("cases.json")).unwrap()).unwrap();
+    let Value::Array(cases) = cases else { panic!("cases.json is not a list") };
     assert!(!cases.is_empty());
     let scratch = std::env::temp_dir().join(format!("tf-staleness-golden-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     let mut bad = vec![];
     for c in &cases {
-        let id = py::get_str(c, "id").unwrap();
+        let id = get_text(c, "id").unwrap();
         let root = scratch.join(&id);
         std::fs::create_dir_all(&root).unwrap();
         let root = root.canonicalize().unwrap();
-        for (rel, content) in pairs(py::get(c, "setup")) {
+        for (rel, content) in pairs(c.get("setup")) {
             let p = root.join(&rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(&p, content).unwrap();
         }
         let o = Command::new(env!("CARGO_BIN_EXE_staleness_gate"))
-            .args(strs(py::get(c, "args")))
+            .args(strs(c.get("args")))
             .current_dir(&root)
             .env_remove("COLUMNS")
             .stdin(Stdio::null())

@@ -11,7 +11,7 @@ use crate::agent_control::pyhelp::{
     as_int, dict, dumps_sorted_unicode, dumps_unicode, get, has, head_chars, int, is_plain_int, py_in, repr,
     repr_str, s, shlex_quote, str_of, tail_chars,
 };
-use agent_runtime_support::pyjson;
+use agent_runtime_support::json::wire;
 use agent_runtime_support::serde_json::Value;
 use std::time::Instant;
 
@@ -419,32 +419,47 @@ fn runner_unavailable(request: &Value, evidence: &Value, payload: Option<&Value>
     )
 }
 
-/// `_native_stream(stdout)` -> (terminal result, events, malformed).
-fn native_stream(stdout: &str) -> (Option<Value>, Vec<Value>, bool) {
-    let mut events = vec![];
-    let mut malformed = false;
+struct NativeStream {
+    terminal: Option<Value>,
+    events: Vec<Value>,
+    malformed: bool,
+}
+
+fn native_stream(stdout: &str) -> NativeStream {
+    let mut stream = NativeStream { terminal: None, events: Vec::new(), malformed: false };
+    let mut result_count = 0;
     for line in crate::py::splitlines(stdout) {
         if crate::py::strip(&line).is_empty() {
             continue;
         }
-        match crate::agent_control::pyhelp::load_wire(&line) {
-            Ok(ev @ Value::Object(_)) if matches!(get(&ev, "type"), Some(Value::String(_))) => events.push(ev),
-            _ => malformed = true,
+        let Ok(event @ Value::Object(_)) = crate::agent_control::pyhelp::load_wire(&line) else {
+            stream.malformed = true;
+            continue;
+        };
+        match get(&event, "type").and_then(Value::as_str) {
+            Some("result") => {
+                result_count += 1;
+                stream.terminal = Some(event.clone());
+            }
+            Some(_) => {}
+            None => {
+                stream.malformed = true;
+                continue;
+            }
         }
+        stream.events.push(event);
     }
-    let is_result = |e: &Value| matches!(get(e, "type"), Some(Value::String(t)) if t.eq("result"));
-    let results: Vec<&Value> = events.iter().filter(|e| is_result(e)).collect();
-    if results.len() != 1 || events.is_empty() || !is_result(events.last().unwrap()) {
-        malformed = true;
+    if result_count != 1 {
+        stream.terminal = None;
     }
-    let terminal = if results.len() == 1 { Some(results[0].clone()) } else { None };
-    (terminal, events, malformed)
+    stream.malformed |= stream.terminal.is_none()
+        || stream.events.last().and_then(|event| get(event, "type")).and_then(Value::as_str) != Some("result");
+    stream
 }
 
 /// `subprocess.run(..., text=True)` decoding: strict UTF-8 with universal newlines.
 fn text_mode(b: &[u8]) -> Option<String> {
-    let t = std::str::from_utf8(b).ok()?;
-    Some(t.replace("\r\n", "\n").replace('\r', "\n"))
+    agent_runtime_support::text::decode_file_utf8(b).ok().map(std::borrow::Cow::into_owned)
 }
 
 /// `invoke(request)` with the real process.
@@ -589,9 +604,9 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
         Ok(c) => c,
         Err(RunError::Timeout { stdout }) => {
             if let Some(obs) = observation {
-                let text = std::str::from_utf8(&stdout).ok().map(|t| t.replace("\r\n", "\n").replace('\r', "\n"));
+                let text = text_mode(&stdout);
                 *obs = match text {
-                    Some(t) => native_stream(&t).1,
+                    Some(t) => native_stream(&t).events,
                     None => vec![],
                 };
             }
@@ -630,7 +645,7 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
     };
     let rc = completed.returncode;
     if let Some(obs) = observation {
-        let (terminal, events, malformed) = native_stream(&stdout);
+        let NativeStream { terminal, events, malformed } = native_stream(&stdout);
         *obs = events;
         if malformed {
             diag(request, "MALFORMED_JSON", "native event stream is incomplete or malformed", None, None);
@@ -689,12 +704,12 @@ fn invoke_inner(request: &Value, observation: Option<&mut Vec<Value>>, run: RunF
         Ok(p) => p,
         Err(e) => {
             let class = match e {
-                WireReadError::Syntax(pyjson::LoadError::Decode { .. }) => "JSONDecodeError",
-                WireReadError::Syntax(pyjson::LoadError::TooDeep { .. }) => "RecursionError",
+                WireReadError::Syntax(wire::Error::Syntax { .. }) => "JSONDecodeError",
+                WireReadError::Syntax(wire::Error::TooDeep { .. }) => "RecursionError",
                 _ => "ValueError",
             };
             let msg = match &e {
-                WireReadError::Syntax(pyjson::LoadError::TooDeep { .. }) => e.to_string().trim_start_matches("RecursionError: ").to_string(),
+                WireReadError::Syntax(wire::Error::TooDeep { .. }) => e.to_string().trim_start_matches("RecursionError: ").to_string(),
                 _ => e.to_string(),
             };
             diag(request, "MALFORMED_JSON", &format!("provider stdout 을 JSON 으로 읽지 못했다: {class}: {msg}"),

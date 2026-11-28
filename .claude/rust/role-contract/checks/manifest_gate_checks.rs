@@ -2,7 +2,6 @@
 //! does not control, the result key order, the uncaught-exception shapes (as data), and the branch helpers with a stub probe.
 //! The byte-level replay of the actual ORIGINAL190 capture lives in the B program checks (`manifest_contract_cli`).
 
-use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::repr_text::exact::{float_repr, repr_str, repr_value};
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
@@ -325,8 +324,8 @@ fn the_tiktoken_warning_and_the_generator_exceptions() {
 struct Lane(Option<&'static str>);
 
 impl BranchProbe for Lane {
-    fn branch(&mut self, _repo: &[u8]) -> Option<PyStr> {
-        self.0.map(PyStr::new)
+    fn branch(&mut self, _repo: &[u8]) -> Option<String> {
+        self.0.map(str::to_owned)
     }
 }
 

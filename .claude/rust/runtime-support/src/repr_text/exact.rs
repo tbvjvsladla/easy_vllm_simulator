@@ -36,7 +36,7 @@ pub fn repr_value(value: &Value) -> String {
     }
 }
 
-pub(crate) fn repr_code_points(
+pub fn repr_code_points(
     points: impl Iterator<Item = u32> + Clone,
     capacity: usize,
 ) -> String {

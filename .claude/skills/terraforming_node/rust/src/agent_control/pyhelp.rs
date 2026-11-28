@@ -1,8 +1,8 @@
 //! Native values and the existing agent-control JSON and diagnostic dialects.
 
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::float_repr;
+use crate::bb::{Exact, JsonRef};
+use agent_runtime_support::json::wire;
+use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::{Number, Value};
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -10,8 +10,8 @@ use std::fmt::{self, Write};
 
 #[derive(Debug)]
 pub enum WireReadError {
-    Syntax(pyjson::LoadError),
-    Value(agent_runtime_support::value_bridge::BridgeError),
+    Syntax(wire::Error),
+    Value(crate::bb::record::ProjectionError),
 }
 
 impl fmt::Display for WireReadError {
@@ -29,8 +29,8 @@ pub fn load_wire(text: &str) -> Result<Value, WireReadError> {
     if let Some(value) = crate::bb::native_json(text) {
         return Ok(value);
     }
-    let decoded = pyjson::loads(text).map_err(WireReadError::Syntax)?;
-    Value::try_from(&decoded).map_err(WireReadError::Value)
+    let decoded = wire::from_str(text).map_err(WireReadError::Syntax)?;
+    Exact::decode(decoded.root()).as_ref().project().map_err(WireReadError::Value)
 }
 
 /// A framed native event remains part of the result value. Preserve its
@@ -41,8 +41,8 @@ pub(crate) fn load_wire_event(text: &str) -> Option<Value> {
             return Some(value);
         }
     }
-    let decoded = pyjson::loads_text_unique(&PyStr::new(text)).ok()?;
-    Value::try_from(&decoded).ok()
+    let decoded = wire::from_str_unique(text).ok()?;
+    Exact::decode(decoded.root()).as_ref().project().ok()
 }
 
 pub(crate) fn file_text(text: &str) -> Cow<'_, str> {
@@ -137,9 +137,10 @@ fn write_number(out: &mut String, number: &Number) {
     }
 }
 
-fn quote_json(out: &mut String, text: &str, ascii: bool) {
+fn quote_json(out: &mut String, text: crate::bb::TextRef<'_>, ascii: bool) {
     out.push('"');
-    for c in text.chars() {
+    for point in text.code_points() {
+        let c = char::from_u32(point).unwrap_or('\u{fffd}');
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
@@ -161,7 +162,7 @@ fn quote_json(out: &mut String, text: &str, ascii: bool) {
 
 fn write_json(
     out: &mut String,
-    value: &Value,
+    value: JsonRef<'_>,
     layout: Layout,
     sorted: bool,
     ascii: bool,
@@ -187,46 +188,72 @@ fn write_json(
         }
         out.push(end);
     };
-    match value {
-        Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                separator(out, i);
-                write_json(out, item, layout, sorted, ascii, depth + 1);
-            }
-            close(out, !items.is_empty(), ']');
+    if value.is_array() {
+        out.push('[');
+        let mut has_items = false;
+        for (i, item) in value.elements().enumerate() {
+            has_items = true;
+            separator(out, i);
+            write_json(out, item, layout, sorted, ascii, depth + 1);
         }
-        Value::Object(items) => {
-            out.push('{');
-            let mut write_entry = |(i, (key, item)): (usize, (&String, &Value))| {
-                separator(out, i);
-                quote_json(out, key, ascii);
-                out.push(':');
-                if !matches!(layout, Layout::Tight) {
-                    out.push(' ');
-                }
-                write_json(out, item, layout, sorted, ascii, depth + 1);
-            };
-            if sorted {
-                let mut entries: Vec<_> = items.iter().collect();
-                entries.sort_unstable_by_key(|(key, _)| *key);
-                entries.into_iter().enumerate().for_each(&mut write_entry);
-            } else {
-                items.iter().enumerate().for_each(write_entry);
+        close(out, has_items, ']');
+    } else if value.is_object() {
+        out.push('{');
+        let mut has_items = false;
+        let write_entry = |(i, (key, item))| {
+            has_items = true;
+            separator(out, i);
+            quote_json(out, key, ascii);
+            out.push(':');
+            if !matches!(layout, Layout::Tight) {
+                out.push(' ');
             }
-            close(out, !items.is_empty(), '}');
+            write_json(out, item, layout, sorted, ascii, depth + 1);
+        };
+        if sorted {
+            let mut entries: Vec<_> = value.entries().collect();
+            entries.sort_unstable_by(|(a, _), (b, _)| a.code_points().cmp(b.code_points()));
+            entries.into_iter().enumerate().for_each(write_entry);
+        } else {
+            value.entries().enumerate().for_each(write_entry);
         }
-        Value::String(text) => quote_json(out, text, ascii),
-        Value::Number(number) => write_number(out, number),
-        Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
-        Value::Null => out.push_str("null"),
+        close(out, has_items, '}');
+    } else if let Some(text) = value.string() {
+        quote_json(out, text, ascii);
+    } else if let Some(number) = value.number() {
+        match number {
+            crate::bb::ScalarNumber::Float(n) if n.is_nan() => out.push_str("NaN"),
+            crate::bb::ScalarNumber::Float(n) if n == f64::INFINITY => out.push_str("Infinity"),
+            crate::bb::ScalarNumber::Float(n) if n == f64::NEG_INFINITY => out.push_str("-Infinity"),
+            _ => out.push_str(&number.repr()),
+        }
+    } else if let Some(flag) = value.boolean() {
+        out.push_str(if flag { "true" } else { "false" });
+    } else {
+        out.push_str("null");
     }
 }
 
-fn dumps(value: &Value, layout: Layout, sorted: bool, ascii: bool) -> String {
+fn dump_record(value: JsonRef<'_>, layout: Layout, sorted: bool, ascii: bool) -> String {
     let mut output = String::new();
     write_json(&mut output, value, layout, sorted, ascii, 0);
     output
+}
+
+fn dumps(value: &Value, layout: Layout, sorted: bool, ascii: bool) -> String {
+    dump_record(JsonRef::Native(value), layout, sorted, ascii)
+}
+
+pub(crate) fn record_pretty(record: JsonRef<'_>, sorted: bool) -> String {
+    dump_record(record, Layout::Pretty, sorted, false)
+}
+
+pub(crate) fn record_spaced(record: JsonRef<'_>, sorted: bool) -> String {
+    dump_record(record, Layout::Spaced, sorted, false)
+}
+
+pub(crate) fn record_canonical(record: JsonRef<'_>) -> String {
+    dump_record(record, Layout::Tight, true, false)
 }
 
 pub fn dumps_pretty(v: &Value) -> String {
