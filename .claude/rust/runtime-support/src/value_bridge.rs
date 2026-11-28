@@ -46,6 +46,34 @@ impl From<&Value> for PyValue {
     }
 }
 
+/// Compares as `PyValue::from(native) == *historical` without converting containers.
+pub fn eq_native_historical(native: &Value, historical: &PyValue) -> bool {
+    match (native, historical.peel()) {
+        (Value::Array(native), PyValue::List(historical)) => {
+            native.len() == historical.len()
+                && native
+                    .iter()
+                    .zip(historical)
+                    .all(|(value, other)| eq_native_historical(value, other))
+        }
+        (Value::Object(native), PyValue::Dict(historical)) => {
+            native.len() == historical.len()
+                && native.iter().zip(historical.keyed_entries()).all(
+                    |((key, value), (key_kind, other_key, other))| {
+                        key_kind.is_none()
+                            && other_key.equals(key)
+                            && eq_native_historical(value, other)
+                    },
+                )
+        }
+        (Value::String(text), PyValue::Str(historical)) => historical.equals(text),
+        (Value::Null | Value::Bool(_) | Value::Number(_), historical) => {
+            &PyValue::from(native) == historical
+        }
+        _ => false,
+    }
+}
+
 /// Why a `PyValue` is not a JSON value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BridgeErrorKind {

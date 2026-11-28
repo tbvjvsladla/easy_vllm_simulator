@@ -298,7 +298,9 @@ impl PartialEq for OpenJson {
             (Self::Native(left), Self::Native(right)) => left == right,
             (Self::Historical(left), Self::Historical(right)) => left == right,
             (Self::Native(native), Self::Historical(exact))
-            | (Self::Historical(exact), Self::Native(native)) => &PyValue::from(native) == exact,
+            | (Self::Historical(exact), Self::Native(native)) => {
+                agent_runtime_support::value_bridge::eq_native_historical(native, exact)
+            }
         }
     }
 }

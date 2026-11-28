@@ -247,7 +247,6 @@ pub(crate) enum CampaignField<'a> {
 enum MixedEquality {
     PythonNativeFirst,
     PythonWireFirst,
-    Declaration,
 }
 
 impl MixedEquality {
@@ -280,11 +279,6 @@ impl MixedEquality {
                             .find(|(name, _)| key.equals(name))
                             .is_some_and(|(_, other)| self.matches(other, value))
                     }),
-                    Self::Declaration => native.iter().zip(wire.keyed_entries()).all(
-                        |((name, value), (other_kind, key, other))| {
-                            other_kind.is_none() && key.equals(name) && self.matches(value, other)
-                        },
-                    ),
                 }
             }
             (Value::Array(_) | Value::Object(_), _) => false,
@@ -295,7 +289,6 @@ impl MixedEquality {
                 match self {
                     Self::PythonNativeFirst => py_eq(&native, wire),
                     Self::PythonWireFirst => py_eq(wire, &native),
-                    Self::Declaration => &native == wire,
                 }
             }
         }
@@ -394,7 +387,7 @@ impl<'a> CampaignField<'a> {
             (Self::Native(left), Self::Native(right)) => left == right,
             (Self::Wire(left), Self::Wire(right)) => left == right,
             (Self::Native(native), Self::Wire(wire)) | (Self::Wire(wire), Self::Native(native)) => {
-                MixedEquality::Declaration.matches(native, wire)
+                agent_runtime_support::value_bridge::eq_native_historical(native, wire)
             }
         }
     }
