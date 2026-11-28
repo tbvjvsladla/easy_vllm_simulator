@@ -1,6 +1,7 @@
 //! Shared native policy for the topology-axis node contract. Verdicts keep the
 //! original decision codes, provenance and field order.
 
+use agent_runtime_support::repr_text::exact::{repr_str, repr_value as repr};
 use agent_runtime_support::serde_json::{json, Number, Value};
 use std::path::{Path, PathBuf};
 
@@ -96,11 +97,6 @@ pub(crate) fn truthy(value: &Value) -> bool {
 
 fn is_str_in(value: &Value, vocabulary: &[&str]) -> bool {
     value.as_str().is_some_and(|text| vocabulary.contains(&text))
-}
-
-// Preserve the spelling of values in the original diagnostics.
-fn repr(value: &Value) -> String {
-    agent_runtime_support::pyvalue::PyValue::from(value).repr()
 }
 
 fn list_repr(items: &[&str]) -> String {
@@ -274,7 +270,7 @@ pub fn resolve_sub_mode(topology: &Value, declared: &Value) -> Outcome<Verdict> 
             "SUB_MODE_UNKNOWN",
             format!(
                 "nodes[sub].sub_mode={} 는 어휘 {} 밖이다.",
-                agent_runtime_support::pystr::PyStr::new(stripped).repr(),
+                repr_str(stripped),
                 list_repr(&SUB_MODES)
             ),
             Some("nodes[sub].sub_mode"),
@@ -291,7 +287,7 @@ pub fn resolve_sub_mode(topology: &Value, declared: &Value) -> Outcome<Verdict> 
                 "topology={} 는 sub_mode={} 를 함의하는데 선언은 {} 이다 — 불변식 A 위반(한 스킴의 role:sub 로 두 정체성을 덮지 않는다).",
                 topology_text(topology),
                 derived,
-                agent_runtime_support::pystr::PyStr::new(stripped).repr()
+                repr_str(stripped)
             ),
             Some("nodes[sub].sub_mode"),
             Site {

@@ -3,7 +3,7 @@
 //! Both entry points share keyword and diagnostic order. The native representation keeps its
 //! own numeric and equality rules and uses the exact Python diagnostic renderer.
 
-use crate::repr_text::exact::{float_repr, repr_str};
+use crate::repr_text::exact::repr_value;
 use crate::schema::{validate, Kind, SchemaValue};
 pub use crate::schema::{SchemaError, Violation};
 use serde_json::{Map, Value};
@@ -84,30 +84,7 @@ impl SchemaValue for Value {
 
     /// Python `repr(value)` of a JSON value, using the native number accessors.
     fn repr(&self) -> String {
-        match self {
-            Value::Null => "None".to_string(),
-            Value::Bool(true) => "True".to_string(),
-            Value::Bool(false) => "False".to_string(),
-            Value::Number(number) => match (number.as_i64(), number.as_u64()) {
-                (Some(n), _) => n.to_string(),
-                (None, Some(n)) => n.to_string(),
-                _ => float_repr(number.as_f64().unwrap_or(f64::NAN)),
-            },
-            Value::String(s) => repr_str(s),
-            Value::Array(items) => {
-                format!(
-                    "[{}]",
-                    items.iter().map(Self::repr).collect::<Vec<_>>().join(", ")
-                )
-            }
-            Value::Object(map) => format!(
-                "{{{}}}",
-                map.iter()
-                    .map(|(k, v)| format!("{}: {}", repr_str(k), v.repr()))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        }
+        repr_value(self)
     }
 
     fn equivalent(&self, other: &Self) -> bool {

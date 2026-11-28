@@ -10,7 +10,7 @@
 use crate::scan_node::{raise, Res};
 use crate::truthy;
 use crate::scan_node_manifest::{assemble_from_values, Clock};
-use agent_runtime_support::pyvalue::float_repr;
+use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::{json, Map, Value};
 
 /// The only role that may confirm a sub manifest.

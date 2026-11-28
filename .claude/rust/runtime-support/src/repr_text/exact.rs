@@ -2,10 +2,39 @@
 
 use crate::in_ranges;
 use crate::unicode_tables::NON_PRINTABLE;
+use serde_json::Value;
 
 /// Format scalar text with the same escaping as the code-point renderer.
 pub fn repr_str(text: &str) -> String {
     repr_code_points(text.chars().map(u32::from), text.len())
+}
+
+/// Render a JSON value with the established diagnostic spelling, in object insertion order.
+pub fn repr_value(value: &Value) -> String {
+    match value {
+        Value::Null => "None".to_string(),
+        Value::Bool(true) => "True".to_string(),
+        Value::Bool(false) => "False".to_string(),
+        Value::Number(number) => match (number.as_i64(), number.as_u64()) {
+            (Some(n), _) => n.to_string(),
+            (None, Some(n)) => n.to_string(),
+            _ => float_repr(number.as_f64().unwrap_or(f64::NAN)),
+        },
+        Value::String(text) => repr_str(text),
+        Value::Array(items) => {
+            format!(
+                "[{}]",
+                items.iter().map(repr_value).collect::<Vec<_>>().join(", ")
+            )
+        }
+        Value::Object(map) => format!(
+            "{{{}}}",
+            map.iter()
+                .map(|(key, value)| format!("{}: {}", repr_str(key), repr_value(value)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
 }
 
 pub(crate) fn repr_code_points(
