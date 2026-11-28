@@ -451,7 +451,7 @@ fn validate_capabilities(caps: JsonRef<'_>, v: &mut Vec<String>) -> Result<(), R
         .unwrap_or(JsonRef::Native(&empty_params));
     if !params.is_object() {
         // Ill-typed params retain the original membership and indexing diagnostics.
-        not_mapping(&params.to_owned().into_legacy(), v)?;
+        not_mapping(params, v)?;
         if !required {
             v.push("node-role 확장은 required: true".into());
         }
@@ -508,50 +508,47 @@ fn validate_capabilities(caps: JsonRef<'_>, v: &mut Vec<String>) -> Result<(), R
 
 /// The original with a truthy non-dict `params`: membership/iteration of a list or str, then the exception its
 /// `params["rank"]`-style subscripts (or `in` on a non-container) raise.
-#[allow(clippy::type_complexity)]
-fn not_mapping(x: &PyValue, v: &mut Vec<String>) -> Result<(), Raised> {
-    let (members, items): (Box<dyn Fn(&str) -> bool>, Vec<PyStr>) =
-        match x {
-            PyValue::List(l) => {
-                let mut items = vec![];
-                for i in l {
-                    match i.peel() {
-                        PyValue::Str(s) => items.push(s.clone()),
-                        _ => return Err(Raised(
-                            "TypeError: '<' not supported between instances (mixed params list)"
-                                .into(),
-                        )),
-                    }
+fn not_mapping(params: JsonRef<'_>, v: &mut Vec<String>) -> Result<(), Raised> {
+    let text = params.text();
+    let items: Vec<Cow<'_, PyStr>> = if let Some(text) = &text {
+        let character = |point| Cow::Owned(PyStr::from_code_points(vec![point]));
+        match params {
+            JsonRef::Historical(PyValue::Str(value)) => {
+                value.code_points().iter().copied().map(character).collect()
+            }
+            _ => text.chars().map(u32::from).map(character).collect(),
+        }
+    } else if let Some(values) = params.items() {
+        let mut items = Vec::with_capacity(values.len());
+        for value in values {
+            items.push(match value {
+                JsonRef::Native(Value::String(text)) => Cow::Owned(PyStr::new(text)),
+                JsonRef::Historical(PyValue::Str(text)) => Cow::Borrowed(text),
+                _ => {
+                    return Err(Raised(
+                        "TypeError: '<' not supported between instances (mixed params list)".into(),
+                    ))
                 }
-                let owned = items.clone();
-                (
-                    Box::new(move |k: &str| owned.iter().any(|s| s.equals(k))),
-                    items,
-                )
-            }
-            PyValue::Str(s) => {
-                let t = py::text(s);
-                let chars = s
-                    .code_points()
-                    .iter()
-                    .map(|&p| PyStr::from_code_points(vec![p]))
-                    .collect();
-                (Box::new(move |k: &str| t.contains(k)), chars)
-            }
-            other => {
-                return Err(Raised(format!(
-                    "TypeError: argument of type '{}' is not iterable",
-                    other.type_name()
-                )))
-            }
-        };
+            });
+        }
+        items
+    } else {
+        return Err(Raised(format!(
+            "TypeError: argument of type '{}' is not iterable",
+            params.type_name()
+        )));
+    };
+    let members = |key: &str| match &text {
+        Some(text) => text.contains(key),
+        None => items.iter().any(|item| item.equals(key)),
+    };
     let missing: Vec<String> = NODE_ROLE_PARAMS
         .iter()
         .filter(|k| !members(k))
         .map(|k| bb::repr(k))
         .collect();
-    let extra: Vec<PyStr> = items
-        .into_iter()
+    let mut extra: Vec<_> = items
+        .iter()
         .filter(|s| !NODE_ROLE_PARAMS.iter().any(|k| s.equals(k)))
         .collect();
     if !missing.is_empty() {
@@ -561,18 +558,17 @@ fn not_mapping(x: &PyValue, v: &mut Vec<String>) -> Result<(), Raised> {
         ));
     }
     if !extra.is_empty() {
-        v.push(format!("node-role 확장 params 표준 밖 키: {}", {
-            let mut keys = extra;
-            keys.sort_by(|a, b| a.code_points().cmp(b.code_points()));
-            format!(
-                "[{}]",
-                keys.iter().map(PyStr::repr).collect::<Vec<_>>().join(", ")
-            )
-        }));
+        extra.sort_by(|a, b| a.code_points().cmp(b.code_points()));
+        let keys: Vec<_> = extra.iter().map(|key| key.repr()).collect();
+        v.push(format!(
+            "node-role 확장 params 표준 밖 키: [{}]",
+            keys.join(", ")
+        ));
     }
-    let subscript = match x {
-        PyValue::Str(_) => "TypeError: string indices must be integers, not 'str'",
-        _ => "TypeError: list indices must be integers or slices, not str",
+    let subscript = if text.is_some() {
+        "TypeError: string indices must be integers, not 'str'"
+    } else {
+        "TypeError: list indices must be integers or slices, not str"
     };
     for k in [
         "rank",
