@@ -89,7 +89,7 @@ pub const HARNESS_CRATES: [(&str, &str, &str); 16] = [
     ),
     (
         ".claude/skills/wiki-desk/rust/Cargo.toml",
-        "wiki-desk-oracle",
+        "wiki-desk",
         "0.1.0",
     ),
 ];

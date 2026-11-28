@@ -1,8 +1,8 @@
 [package]
-name = "wiki-desk-oracle"
+name = "wiki-desk"
 version = "0.1.0"
 edition = "2021"
-description = "wiki-desk check oracle: reproduces PyYAML 6.0.1 safe_load implicit-scalar resolution for a flat mapping (plan_26111707). std-only."
+description = "Native wiki-desk formats and document naming, with the retained YAML 1.1 compatibility oracle"
 publish = false
 # `tests/` is a scratch name in this repository; integration checks live in `checks/`.
 autotests = false
@@ -16,4 +16,11 @@ path = "src/main.rs"
 name = "contract_checks"
 path = "checks/contract_checks.rs"
 
+[[test]]
+name = "format_checks"
+path = "checks/format_checks.rs"
+
 [dependencies]
+agent-runtime-support = { path = "../../../rust/runtime-support" }
+fancy-regex = { version = "=0.19.2", default-features = false, features = ["std", "unicode", "perf"] }
+serde = { version = "=1.0.229", features = ["derive"] }

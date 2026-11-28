@@ -231,6 +231,12 @@ fn scalar_value(text: &str, style: TScalarStyle, tag: Option<&Tag>) -> Result<Va
     }
 }
 
+/// Resolve an already delimited plain scalar using the YAML value layer.
+/// Callers that own a narrower grammar validate the lexeme before passing it here.
+pub fn from_plain_scalar(text: &str) -> Result<Value, String> {
+    scalar_value(text, TScalarStyle::Plain, None)
+}
+
 fn count_nodes(value: &Value) -> usize {
     match value {
         Value::Array(items) => 1 + items.iter().map(count_nodes).sum::<usize>(),

@@ -38,7 +38,7 @@ pd="$REPO/.claude/rust/policy-distribution"
 pf="$REPO/.claude/rust/policy-predicates"
 # hint-publisher Rust port (plan_26111615 · Q path dependency) — built where the skill is delivered.
 h="$REPO/.claude/skills/hint-publisher/rust"
-# wiki-desk 검사 오라클(plan_26111707 · std 전용 · bin 전용) — checks/frontmatter.check.ts 가 부른다.
+# Wiki-desk formats library and retained YAML 1.1 oracle.
 wd="$REPO/.claude/skills/wiki-desk/rust"
 # Every role consumer must carry its library and Q path dependency.
 for consumer in "$REPO/.claude/skills/adversarial-benchmark/rust" "$u"; do
@@ -72,8 +72,6 @@ for crate in "$r" "$q" "$t" "$p" "$u" "$g" "$pp" "$pa" "$ps" "$pd" "$pf" "$bg" "
     "${cargo_args[@]}" > "$tmp/metadata.json"
   target_args=(--lib --bins)
   if [ "$crate" = "$q" ] || [ "$crate" = "$t" ]; then target_args=(--lib); fi
-  # bg 는 공유 스캐너 라이브러리와 바이너리를 빌드하고, wd 는 바이너리만 빌드한다.
-  if [ "$crate" = "$wd" ]; then target_args=(--bins); fi
   env -u EASY_VLLM_SOURCE_ROOT bash "$BOOTSTRAP" exec "${runtime_args[@]}" -- cargo build \
     --release --locked "${target_args[@]}" --manifest-path "$crate/Cargo.toml" \
     --target-dir "$crate/target" "${cargo_args[@]}"
