@@ -1,9 +1,9 @@
 //! The few Python text operations the module's functions use, as Python defines them.
 
 use crate::thrown::{Done, Thrown};
-use crate::unicode_class::{ALPHA, DIGIT};
+use crate::unicode_class::ALPHA;
 use agent_runtime_support::pynumber::int_from_str;
-use agent_runtime_support::pystr::{is_decimal_digit, PyStr};
+use agent_runtime_support::pystr::{is_decimal_digit, is_python_digit, PyStr};
 use agent_runtime_support::pyvalue::{PyValue, Typed};
 use num_bigint::BigInt;
 
@@ -23,7 +23,7 @@ fn in_ranges(table: &[(u32, u32)], code_point: u32) -> bool {
 
 /// `str.isdigit()` of one character (decimal digits and the other digit characters such as `²`).
 pub fn is_digit(code_point: u32) -> bool {
-    in_ranges(DIGIT, code_point)
+    is_python_digit(code_point)
 }
 
 /// What `\d` of a `str` regular expression matches: `str.isdecimal()` of one character (Unicode `Nd`; `²` is a digit but not a decimal).

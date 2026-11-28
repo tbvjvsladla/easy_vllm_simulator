@@ -12,10 +12,9 @@ use crate::ospath;
 use crate::pyfs;
 use crate::pynumber::float_call;
 use crate::pyops::num_of;
-use crate::pystr::{is_decimal_digit, is_python_space, lit, PyStr};
+use crate::pystr::{is_python_digit, is_python_space, lit, PyStr};
 use crate::pyvalue::{DumpError, PyValue};
 use crate::repeat_api_cli::load_failure;
-use crate::unicode_digit_tables::DIGIT_ONLY;
 use agent_runtime_support::repr_text::{exact, format_fixed_decimal};
 use agent_runtime_support::serde_json::Value;
 
@@ -224,23 +223,6 @@ impl Diagnostics {
     }
 }
 
-// ── whitespace and digit predicates ───────────────────────────────────────────
-
-fn is_digit_char(code_point: u32) -> bool {
-    is_decimal_digit(code_point)
-        || DIGIT_ONLY
-            .binary_search_by(|&(first, last)| {
-                if code_point < first {
-                    std::cmp::Ordering::Greater
-                } else if code_point > last {
-                    std::cmp::Ordering::Less
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-            .is_ok()
-}
-
 /// `text.strip().upper()` is one of the given upper-case ASCII spellings (no non-ASCII character upper-cases to an
 /// ASCII letter or `/`, so comparing the ASCII-folded form is exact). Nothing is allocated.
 fn stripped_upper_is(text: &PyStr, spellings: &[&str]) -> bool {
@@ -414,7 +396,7 @@ fn yaml_scalar_text(text: PyStr) -> PyStr {
             .filter(|&p| p != u32::from('.') && p != u32::from('-'))
             .collect();
         let is_plain_number =
-            !digits_only.is_empty() && digits_only.iter().all(|&p| is_digit_char(p));
+            !digits_only.is_empty() && digits_only.iter().copied().all(is_python_digit);
         if !is_plain_number {
             let mut out = vec![u32::from('"')];
             for &p in text.code_points() {

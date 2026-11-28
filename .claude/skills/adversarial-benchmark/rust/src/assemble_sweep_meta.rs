@@ -21,7 +21,7 @@
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
 use crate::pynumber::int_from_str;
-use crate::pystr::PyStr;
+use crate::pystr::{is_python_digit, PyStr};
 use crate::pyvalue::{DumpError, PyDict, PyValue};
 use crate::repeat_axis::SummarizeRequest;
 use crate::repeat_text::cat;
@@ -240,13 +240,7 @@ fn level_file(sweep_dir: &PyStr, level: &BigInt, name: &PyStr) -> PyStr {
 
 /// `str.isdigit()`.
 pub(crate) fn is_digit_text(value: &PyStr) -> bool {
-    !value.is_empty()
-        && value.code_points().iter().all(|&point| {
-            crate::pystr::is_decimal_digit(point)
-                || crate::unicode_digit_tables::DIGIT_ONLY
-                    .iter()
-                    .any(|&(first, last)| (first..=last).contains(&point))
-        })
+    !value.is_empty() && value.code_points().iter().copied().all(is_python_digit)
 }
 
 fn int_failure(error: crate::pynumber::PyException) -> Failure {

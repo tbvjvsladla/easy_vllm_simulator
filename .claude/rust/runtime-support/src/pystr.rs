@@ -51,9 +51,39 @@ fn is_surrogate(code_point: u32) -> bool {
     (0xD800..=0xDFFF).contains(&code_point)
 }
 
+// Generated data from CPython 3.12.3 / Unicode 15.0.0: str.isdigit() without str.isdecimal().
+// Copied from adversarial-benchmark/rust/src/unicode_digit_tables.rs.
+const DIGIT_ONLY: &[(u32, u32)] = &[
+    (0xB2, 0xB3),
+    (0xB9, 0xB9),
+    (0x1369, 0x1371),
+    (0x19DA, 0x19DA),
+    (0x2070, 0x2070),
+    (0x2074, 0x2079),
+    (0x2080, 0x2089),
+    (0x2460, 0x2468),
+    (0x2474, 0x247C),
+    (0x2488, 0x2490),
+    (0x24EA, 0x24EA),
+    (0x24F5, 0x24FD),
+    (0x24FF, 0x24FF),
+    (0x2776, 0x277E),
+    (0x2780, 0x2788),
+    (0x278A, 0x2792),
+    (0x10A40, 0x10A43),
+    (0x10E60, 0x10E68),
+    (0x11052, 0x1105A),
+    (0x1F100, 0x1F10A),
+];
+
 /// Unicode decimal digit, which is what `\d` matches in a Python `str` pattern.
 pub fn is_decimal_digit(code_point: u32) -> bool {
     in_ranges(DECIMAL_DIGITS, code_point)
+}
+
+/// `str.isdigit()` for one code point, including non-decimal digits such as `²`.
+pub fn is_python_digit(code_point: u32) -> bool {
+    is_decimal_digit(code_point) || in_ranges(DIGIT_ONLY, code_point)
 }
 
 /// `unicodedata.decimal(chr(code_point))`. Decimal digits come in aligned runs of ten starting at zero (checked

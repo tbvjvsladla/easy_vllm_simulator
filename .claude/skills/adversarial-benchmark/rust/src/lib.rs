@@ -148,7 +148,6 @@ pub mod terminal;
 pub mod topology_parity_run;
 pub mod turn_budget_cli;
 pub mod typed_wire;
-mod unicode_digit_tables;
 pub mod utc;
 pub mod verdict;
 pub mod verdict_cli;
