@@ -13,26 +13,51 @@
 # 거짓양성 회피: master 로그 grep("startup complete") 안 씀. all-reduce **수치 정확성 + NET/IB 로그 실측**이 게이트.
 #   socket fallback(NET/Socket only)으로 통과하면 FAIL(RDMA 미사용). NET/IB 존재를 명시 요구.
 #
-# 사용: bash multinode_comms_smoke.sh [--build] [--keep-up]
+# 사용: bash multinode_comms_smoke.sh [--build-method docker] [--build] [--keep-up]
 #   --build   : 양 노드 debug 이미지 빌드(병렬)
 #   --keep-up : 스모크 후 컨테이너 유지(기본 down)
-# 종료코드: 0=PASS / 2=통신 실패·미준비 / 3=설정/해소 실패.
+# 종료코드: 0=PASS / 2=Docker 요청 거부·통신 실패·미준비 / 3=설정/해소 실패.
 # 환경 override: MASTER_IP · SUB_HOST(<user>@<host>) · SUB_WORK_DIR · MASTER_PORT · EXEC_TMO(워치독 초, 기본 240) · CTR_M·CTR_S(run 컨테이너명) (미지정 시 manifest 해소).
 set -uo pipefail
 
-BUILD=0; KEEP=0
-for a in "$@"; do [ "$a" = "--build" ] && BUILD=1; [ "$a" = "--keep-up" ] && KEEP=1; done
+BUILD=0; KEEP=0; BUILD_METHOD=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --build-method)
+      if [[ -n "$BUILD_METHOD" || ( "${2:-}" != docker && "${2:-}" != native ) ]]; then
+        echo "[cs] FAIL: use --build-method docker once." >&2
+        exit 2
+      fi
+      BUILD_METHOD="$2"
+      shift ;;
+    --build-method=*)
+      echo "[cs] FAIL: use --build-method docker with a separate value." >&2
+      exit 2 ;;
+    --build) BUILD=1 ;;
+    --keep-up) KEEP=1 ;;
+  esac
+  shift
+done
+if [ "$BUILD_METHOD" = native ]; then
+  echo "[cs] FAIL: the model-less communication smoke requires Docker." >&2
+  exit 2
+fi
 
 SDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SDIR/../../../.." && pwd)"
-cd "$REPO"
+cd "$REPO" || exit 3
+if ! build_method="$(bash .claude/skills/terraforming_node/scripts/scan_node.sh \
+    --resolve-build-method --repo "$REPO" --topology multi --build-method docker 2>/dev/null)" ||
+    [ "$build_method" != docker ]; then
+  echo "[cs] FAIL: main manifest did not authorize Docker. Check the installed build method and Docker capability through Terraforming." >&2
+  exit 2
+fi
 MANIFEST="output/multi/manifest.yaml"
 COMPOSE="output/multi/docker-compose.yaml"
 ENVI="output/multi/envs/.env.interconnect"
 CTR_M="${CTR_M:-vllm_comms_m}"; CTR_S="${CTR_S:-vllm_comms_s}"   # compose run --name (1회성 --rm; compose container_name 비의존 — up -d 대화형 즉시종료 회피)
 MASTER_PORT="${MASTER_PORT:-29500}"     # torch.distributed rendezvous 포트
 EXEC_TMO="${EXEC_TMO:-240}"             # exec 워치독 초 — 한쪽-join/rendezvous 멈춤 시 유한시간 FAIL(NCCL 120s + 외곽)
-[ -f "$MANIFEST" ] || { echo "[cs] FAIL: $MANIFEST 없음 — terraforming_node 으로 채우세요"; exit 3; }
 [ -f "$COMPOSE" ]  || { echo "[cs] FAIL: $COMPOSE 없음 — render 산출물 통로 확인"; exit 3; }
 [ -f "$ENVI" ]     || { echo "[cs] FAIL: $ENVI 없음 — render_dockerfile.sh --nccl-envfile 로 먼저 생성(Plan 2)"; exit 3; }
 # 통로 self-containment 전제(plan_26062321 I1/I2): 러너 스크립트가 통로에 materialize 됐는지 fail-loud.
@@ -55,16 +80,34 @@ SUB_H="$(_mf_node sub host)"; SUB_U="$(_mf_node sub ssh_user)"
 [ -n "$SUB_H" ]                           || { echo "[cs] FAIL: nodes[sub].host 해소 실패"; exit 3; }
 [ -n "${SUB_HOST:-}" ] || [ -n "$SUB_U" ] || { echo "[cs] FAIL: nodes[sub].ssh_user 해소 실패(SUB_HOST 도 미지정)"; exit 3; }
 SUB_HOST="${SUB_HOST:-${SUB_U}@${SUB_H}}"
-SUB_WORK_DIR="${SUB_WORK_DIR:-$(_mf_node sub work_dir)}"; SUB_WORK_DIR="${SUB_WORK_DIR:-$REPO}"
-case "$SUB_WORK_DIR" in *[[:space:]]*) echo "[cs] FAIL: SUB_WORK_DIR 공백 — 원격 cd 임베드 불가: '$SUB_WORK_DIR'"; exit 3;; esac
+manifest_sub_dir="$(_mf_node sub work_dir)"
+manifest_sub_dir="${manifest_sub_dir:-$REPO}"
+SUB_WORK_DIR="${SUB_WORK_DIR:-$manifest_sub_dir}"
 
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=8"
+# Bind the manifest read and the diagnostic to the same installed worker.
+if [[ ! "$SUB_HOST" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9][a-zA-Z0-9.:-]*$ ||
+      ! "$SUB_WORK_DIR" =~ ^(/[a-zA-Z0-9_.@%,=+-]+)+/?$ ||
+      "${SUB_HOST#*@}" != "$SUB_H" ||
+      ( -n "$SUB_U" && "${SUB_HOST%@*}" != "$SUB_U" ) ||
+      "${SUB_WORK_DIR%/}" != "${manifest_sub_dir%/}" ||
+      "${SUB_WORK_DIR%/}/" == *"/../"* || "${SUB_WORK_DIR%/}/" == *"/./"* ]]; then
+  echo "[cs] FAIL: Docker worker endpoint/work directory does not match the installed manifest." >&2
+  exit 2
+fi
+if ! timeout 20 $SSH -n "$SUB_HOST" \
+    "head -c 1048577 -- ${SUB_WORK_DIR%/}/output/multi/manifest.yaml" 2>/dev/null |
+    "$SDIR/inline_json.sh" worker-docker-policy "$REPO" "$SUB_HOST" "$SUB_WORK_DIR" >/dev/null 2>&1; then
+  echo "[cs] FAIL: worker manifest did not authorize Docker. Check the selected worker's installed identity and build policy through Terraforming." >&2
+  exit 2
+fi
+
 SUB_CD="cd $SUB_WORK_DIR &&"   # bash -lc '...' 단일인용 컨텍스트 임베드 — 경로 무공백 전제(manifest 통제값)
 DC="docker compose -f $COMPOSE --profile debug"
-echo "[cs] master_ip=$MASTER_IP sub=$SUB_HOST sub_work_dir=$SUB_WORK_DIR port=$MASTER_PORT"
+echo "[cs] Docker preflight passed for main and selected worker."
 
 # ── SSH 도달성 ──
-$SSH "$SUB_HOST" 'echo ok' >/dev/null 2>&1 || { echo "[cs] FAIL: $SUB_HOST SSH 불가(키 인증·네트워크 확인)"; exit 3; }
+$SSH "$SUB_HOST" 'echo ok' >/dev/null 2>&1 || { echo "[cs] FAIL: 선택한 서브 SSH 불가(키 인증·네트워크 확인)"; exit 3; }
 
 _down() {
   [ "$KEEP" = 1 ] && return 0
