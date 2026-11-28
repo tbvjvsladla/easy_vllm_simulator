@@ -12,6 +12,10 @@ name = "yaml11_oracle"
 path = "src/main.rs"
 
 [[bin]]
+name = "wiki-desk-gateway"
+path = "src/bin/wiki-desk-gateway.rs"
+
+[[bin]]
 name = "wiki-desk"
 path = "src/bin/wiki-desk.rs"
 
@@ -31,6 +35,10 @@ path = "checks/shelf_checks.rs"
 [[test]]
 name = "search_cli_checks"
 path = "checks/search_cli_checks.rs"
+
+[[test]]
+name = "transport_checks"
+path = "checks/transport_checks.rs"
 
 [dependencies]
 agent-runtime-support = { path = "../../../rust/runtime-support" }

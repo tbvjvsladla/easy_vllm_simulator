@@ -6,7 +6,7 @@ use std::fs;
 use std::sync::LazyLock;
 
 pub(super) const LEDGER_DIR: &str = ".requests";
-const INTAKE_MANIFEST: &str = ".wiki-desk-intake.json";
+pub(crate) const INTAKE_MANIFEST: &str = ".wiki-desk-intake.json";
 pub const RETENTION_DAYS: i64 = 30;
 const DAY_MS: i64 = 86_400_000;
 
@@ -169,7 +169,7 @@ pub(super) fn mirror_payload(files: &files::Files, mirror: &str, owner: &str) ->
         return Err(format!("반입 목록 없음({rel}) — 반입이 끝나지 않았다"));
     }
     let document = parse_json(&files.read(&rel)?, &rel)?;
-    let mut entries: Vec<(String, String)> =
+    let entries: Vec<(String, String)> =
         serde_json::from_value(document["entries"].clone()).map_err(|_| format!("반입 목록 형식 오류: {rel}"))?;
     for (path, want) in &entries {
         files::safe(path)?;
@@ -178,8 +178,12 @@ pub(super) fn mirror_payload(files: &files::Files, mirror: &str, owner: &str) ->
             return Err(format!("미러 payload 불일치(반입 미완 또는 손상): {source}"));
         }
     }
+    Ok(payload_sha(entries))
+}
+
+pub(crate) fn payload_sha(mut entries: Vec<(String, String)>) -> String {
     entries.sort_by(|a, b| utf16_cmp(&a.0, &b.0));
-    Ok(digest(
-        crate::json(&serde_json::to_value(entries).map_err(|e| e.to_string())?).as_bytes(),
-    ))
+    digest(
+        crate::json(&serde_json::to_value(entries).expect("string pairs are serializable")).as_bytes(),
+    )
 }

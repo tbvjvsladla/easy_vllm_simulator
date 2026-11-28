@@ -1,4 +1,4 @@
-//! Argument and output contract for the local wiki-desk executable.
+//! Arguments, library selection and output for the wiki-desk executable.
 use crate::markdown::Markdown;
 use crate::shelf::{check_id, check_owner, initialize, LockMode, ReconcileOptions, Request, Result, Shelf, MAIN_OWNER};
 use crate::{json, parse_json, render_json, trim};
@@ -47,6 +47,7 @@ struct Args<'a> {
     positionals: Vec<&'a str>,
     values: HashMap<&'a str, Vec<&'a str>>,
     apply: bool,
+    local: bool,
 }
 
 impl<'a> Args<'a> {
@@ -75,6 +76,7 @@ impl<'a> Args<'a> {
                         ));
                     }
                     parsed.apply |= name == "--apply";
+                    parsed.local |= name == "--local";
                 }
                 "--root" | "--contract" | "--terms" | "--limit" | "--accept-removed" | "--relocate" | "--as"
                 | "--request-id" | "--payload-sha" => {
@@ -167,7 +169,7 @@ fn root(cwd: &Path, path: Option<&str>) -> PathBuf {
     root
 }
 
-fn file_error(error: std::io::Error, path: &str) -> String {
+pub(crate) fn file_error(error: std::io::Error, path: &str) -> String {
     let code = match error.raw_os_error() {
         Some(libc::ENOENT) => "ENOENT: no such file or directory",
         Some(libc::EACCES) => "EACCES: permission denied",
@@ -273,13 +275,18 @@ pub struct Output {
     pub code: u8,
 }
 
-/// Run the local argv contract. The executable supplies the operation's UTC timestamp.
+/// Run the argv contract. The executable supplies the operation's UTC timestamp.
 pub fn run(argv: &[String], cwd: &Path, now: &str) -> std::result::Result<Output, CliError> {
     let args = Args::parse(argv)?;
     let limit = args.limit()?;
     let command = need(args.positionals.first().copied(), "<명령>")?;
     let arg = args.positionals.get(1).copied();
     let root = root(cwd, args.last("--root"));
+    if !args.local {
+        if let crate::accessor::Accessor::Ssh(ssh) = crate::accessor::resolve(&root)? {
+            return run_remote(&ssh, &root, command, arg, &args).map_err(Into::into);
+        }
+    }
     let mut stderr = String::new();
     let result = if command == "init" {
         init(&root, &args, now)?
@@ -324,4 +331,40 @@ pub fn run(argv: &[String], cwd: &Path, now: &str) -> std::result::Result<Output
     let code = u8::from(command == "check" && result["ok"] != true);
     let stdout = format!("{}\n", render_json(&result, Some(0)));
     Ok(Output { stdout, stderr, code })
+}
+
+fn run_remote(
+    ssh: &crate::accessor::Ssh,
+    root: &Path,
+    command: &str,
+    operand: Option<&str>,
+    args: &Args<'_>,
+) -> Result<Output> {
+    use crate::remote::{forward, intake, EXIT_NOT_INGESTED};
+    match command {
+        "sync" => {
+            if !args.apply {
+                return Err("서브 체크아웃의 sync 는 입고(--apply)만 한다 — 계획은 메인에서 본다".into());
+            }
+            let id = args.last("--request-id");
+            if let Some(id) = id {
+                check_id(id)?;
+            }
+            let extra = args.all("--accept-removed").iter()
+                .flat_map(|path| ["--accept-removed".into(), (*path).into()]).collect::<Vec<_>>();
+            let result = intake(ssh, root, &extra, id)?;
+            let code = if result["ingest_status"] == "not-yet-ingested" { EXIT_NOT_INGESTED } else { 0 };
+            Ok(Output { stdout: format!("{}\n", render_json(&result, Some(0))), stderr: String::new(), code })
+        }
+        "query" | "read" | "tree" | "check" | "status" | "contract" => {
+            let mut argv = vec![command.into()];
+            argv.extend(operand.map(str::to_owned));
+            argv.extend(args.all("--terms").iter().flat_map(|term| ["--terms".into(), (*term).into()]));
+            if let Some(limit) = args.last("--limit") {
+                argv.extend(["--limit".into(), limit.into()]);
+            }
+            forward(ssh, &argv)
+        }
+        _ => Err(format!("서고가 원격(ssh)인 체크아웃에서는 {command} 을 실행하지 않는다 — 서고 관리는 메인에서 한다")),
+    }
 }

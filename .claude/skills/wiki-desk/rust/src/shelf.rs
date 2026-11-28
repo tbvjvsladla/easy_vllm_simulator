@@ -20,7 +20,8 @@ use transaction::{Plan, Write};
 pub use requests::RETENTION_DAYS;
 pub use sources::{mirror_root, owner_of, DEFAULT_MIRROR_ROOT, MAIN_OWNER};
 pub use transaction::Recovery;
-pub(crate) use requests::{check_id, check_owner};
+pub(crate) use files::safe as safe_relative;
+pub(crate) use requests::{check_id, check_owner, payload_sha, INTAKE_MANIFEST};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -37,7 +38,7 @@ const LOG_HEADER: &str = "# 위키 변경 이력\n";
 const VERIFIED: &str = "verified";
 pub const LOCK_WAIT_SECONDS: u64 = 120;
 
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -123,6 +124,19 @@ fn discover(files: &files::Files) -> Result<(&'static str, Value)> {
         ));
     }
     Ok((wiki, contract))
+}
+
+pub(crate) fn gateway_contract(root: &Path) -> Result<(std::path::PathBuf, String)> {
+    let files = files::Files(files::root(root)?);
+    let (wiki, contract) = discover(&files)?;
+    Ok((
+        files.resolve(&format!("{wiki}/{LOCK_FILE}"))?,
+        mirror_root(&contract).to_owned(),
+    ))
+}
+
+pub(crate) fn gateway_mirror(root: &Path, mirror: &str, node: &str) -> Result<std::path::PathBuf> {
+    files::Files(root.into()).resolve(&format!("{mirror}/{node}"))
 }
 
 pub struct Shelf {

@@ -11,7 +11,7 @@ pub(super) const PERMISSIONS: u32 = 0o777;
 pub(super) const TEMP_PREFIX: &str = ".wiki-desk-txn-";
 const REGULAR_FLAGS: i32 = libc::O_NOFOLLOW | libc::O_NONBLOCK;
 
-pub(super) fn safe(rel: &str) -> Result<()> {
+pub(crate) fn safe(rel: &str) -> Result<()> {
     if rel.split('/').any(|part| matches!(part, "" | "." | ".."))
         || rel.split('/').next().unwrap().contains(':')
         || rel.contains('\\')

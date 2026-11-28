@@ -1,7 +1,10 @@
-//! Wiki-desk's local shelf, search, persisted formats and publication names.
+//! Wiki-desk's shelf, search, transport, persisted formats and publication names.
+pub mod accessor;
 pub mod contract;
 pub mod doc_naming;
 pub mod frontmatter;
+pub mod gateway;
+pub mod remote;
 pub mod okf;
 pub mod shelf;
 pub mod cli;
