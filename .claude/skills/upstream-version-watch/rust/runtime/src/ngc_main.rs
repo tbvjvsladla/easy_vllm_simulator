@@ -14,7 +14,7 @@ use crate::host::Sink;
 use crate::main_cmd::{argument_error, basename, intern, split_usage};
 use crate::ngc_inspect::Docker;
 use crate::ngc_tag::{
-    candidates_from_text, inspect_tag, norm_text, release_of_text, Raised, IMAGE,
+    gen_candidates, inspect_env, norm_text, release_of_text, CandidateRequest, InspectRequest, Raised, IMAGE,
 };
 use crate::ngc_traceback::{frames, print_match, Entry};
 use crate::resolver_json::Report;
@@ -377,8 +377,13 @@ pub fn main(world: &mut NgcWorld<'_>) -> Flow<()> {
             .collect(),
         // The candidate generator validates `start` (line 68 of the original) before it sizes `range(months)` (line 70) and only then names the month cap, so
         // a malformed start ends in the original's immediate `ValueError` however large `--months` is.
-        (_, Some(start)) if !start.is_empty() => candidates_from_text(start, &arguments.months)
-            .map_err(|error| exception_report(error, Entry::Candidates, world))?,
+        (_, Some(start)) if !start.is_empty() => {
+            gen_candidates(CandidateRequest { start, months: &arguments.months })
+                .map_err(|error| exception_report(error, Entry::Candidates, world))?
+                .into_iter()
+                .map(|tag| PyStr::new(&tag))
+                .collect()
+        }
         _ => {
             let report = serde_json::json!({ "error": NO_CANDIDATES });
             print_error(world, &PyStr::new(&json::python_default(&report)))?;
@@ -389,7 +394,7 @@ pub fn main(world: &mut NgcWorld<'_>) -> Flow<()> {
     let mut probed = Vec::new();
     let mut prefix_candidates = Vec::new();
     for tag in candidates {
-        let probe = inspect_tag(world.docker, &tag, architecture)
+        let probe = inspect_env(world.docker, InspectRequest { tag: &tag, arch: architecture })
             .map_err(|error| exception_report(error, Entry::Probe, world))?;
         let Some(env) = probe else {
             probed.push(Report::Object(vec![

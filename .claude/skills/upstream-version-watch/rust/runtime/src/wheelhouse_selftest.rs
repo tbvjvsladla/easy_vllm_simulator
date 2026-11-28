@@ -203,13 +203,13 @@ fn dist<'a>(c: &'a J, name: &str) -> Option<&'a J> {
 fn wheel_names(p: &Path) -> Result<Vec<String>, String> {
     let data = io(std::fs::read(p))?;
     let z = ZipArchive::open(&data).map_err(|_| format!("zip open failed: {}", p.display()))?;
-    Ok(z.namelist().iter().map(|n| n.to_utf8().unwrap_or_default()).collect())
+    Ok(z.namelist().into_iter().map(str::to_owned).collect())
 }
 
 fn wheel_read(p: &Path, name: &str) -> Result<Vec<u8>, String> {
     let data = io(std::fs::read(p))?;
     let z = ZipArchive::open(&data).map_err(|_| "zip open failed".to_string())?;
-    let idx = z.namelist().iter().position(|n| n.to_utf8().as_deref() == Some(name)).ok_or_else(|| format!("no member {name}"))?;
+    let idx = z.namelist().into_iter().position(|member| member == name).ok_or_else(|| format!("no member {name}"))?;
     z.read_entry(idx).map_err(|_| "zip read failed".to_string())
 }
 

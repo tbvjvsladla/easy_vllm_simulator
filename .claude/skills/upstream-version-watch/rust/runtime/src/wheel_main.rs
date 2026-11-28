@@ -27,7 +27,7 @@ use crate::wheel_traceback::{
     MAIN_PRINT_RESULT, MAIN_REQUESTED_MAJOR, MAIN_REQUESTED_MINOR, NEAREST_GENERATOR,
 };
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
 };
@@ -42,7 +42,7 @@ const NO_WHEEL_ASSETS: &str = "arch 매칭 wheel 자산 없음(+cu/무접미어 
 const FORWARD_COMPAT_NOTE: &str = "CUDA minor 전방호환으로 동작하는 경우 많음 — 사전 기각 금지, 설치 시도 후 스모크/classify_failure 가 중재";
 
 /// The release lookup of one run: `fetch_json(url)`.
-pub type ReleaseFetcher<'a> = &'a dyn Fn(&PyValue) -> Result<PyValue, FetchError>;
+pub type ReleaseFetcher<'a> = &'a dyn Fn(&PyStr) -> Result<Record, FetchError>;
 
 /// What a run is on: the console, `sys.argv`, the terminal width, the stream profile, `platform.machine()` and the release lookup.
 pub struct WheelWorld<'a> {
@@ -430,7 +430,7 @@ pub fn main(world: &mut WheelWorld<'_>) -> Flow<()> {
     let arguments = parse_arguments(world)?;
     let mut url = PyStr::new(API);
     url.push_py(&arguments.vllm_version);
-    let release = (world.fetch)(&PyValue::Str(url)).map_err(fetch_failure)?;
+    let release = (world.fetch)(&url).map_err(fetch_failure)?;
     let selection = select(
         &release,
         &arguments.vllm_version,

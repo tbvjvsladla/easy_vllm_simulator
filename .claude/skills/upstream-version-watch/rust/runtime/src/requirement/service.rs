@@ -12,7 +12,7 @@
 //! The typed input DTO is the shared one (`crate::dto_decode`), with one widening: the captured two-part set form `["set", members]` (members strictly
 //! ascending by compact ASCII JSON, no stated iteration order; membership is all this component observes) is read as `["set", members, "sorted"]`.
 
-use super::projection::{project_requirement, secret_for_seed, SCOPE};
+use super::projection::{project_input, secret_for_seed, SCOPE};
 use crate::dto::encode;
 use crate::dto_decode::decode;
 use crate::parser_service::Request;
@@ -96,7 +96,11 @@ pub fn answer(line: &PyStr) -> PyValue {
             "input_dto is outside the typed profile",
         );
     };
-    let observation = match project_requirement(&input, &secret) {
+    let source = match input.peel() {
+        PyValue::Str(source) => Some(source.code_points()),
+        _ => None,
+    };
+    let observation = match project_input(source, &secret) {
         Ok(observation) => observation,
         Err(domain) => return request.refuse(domain.name(), domain.detail()),
     };

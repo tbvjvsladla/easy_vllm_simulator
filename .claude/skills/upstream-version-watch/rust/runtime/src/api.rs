@@ -11,12 +11,13 @@ use crate::business::{
     sm_from_manifest, source_build_min, strip_inline_comment,
 };
 use crate::dto::{dict_of, encode, encode_owned};
+use crate::dto_decode::bind_required;
 use crate::host::{Host, Sink, YamlProfile};
 use crate::main_cmd::{main, self_test, PROGRAM};
 use crate::manifest::{load_manifest, load_yaml_flat, World};
 use crate::thrown::{from_failure, Done, Thrown};
 use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pycall::{required, Param, Signature};
+use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::escalation::Raised;
@@ -256,19 +257,39 @@ pub fn call(
     kwargs: &PyDict,
 ) -> Done<PyValue> {
     let signature = function.signature();
-    let bound = signature.bind(args, kwargs).map_err(from_failure)?;
+    let one = || bind_required(&signature, args, kwargs)
+        .map(|[(value, _)]| value)
+        .map_err(from_failure);
+    let two = || bind_required(&signature, args, kwargs)
+        .map(|[(left, _), (right, _)]| (left, right))
+        .map_err(from_failure);
+    let unit = || bind_required(&signature, args, kwargs)
+        .map(|[]| ())
+        .map_err(from_failure);
     match function {
-        Function::NormRelease => norm_release(&bound[0]),
-        Function::ProposeTrack => propose_track(&bound[0]),
-        Function::MapTorchCudaArch => map_torch_cuda_arch(&bound[0]),
-        Function::LoadManifest => load_manifest(world, &bound[0]),
-        Function::LoadYamlFlat => load_yaml_flat(world, &bound[0]),
-        Function::StripInlineComment => strip_inline_comment(&bound[0]),
-        Function::SmFromManifest => sm_from_manifest(&bound[0]),
-        Function::Resolve => resolve(&bound[0], &bound[1]),
-        Function::Require => require(&bound[0], &bound[1]),
-        Function::SelfTest => self_test(world),
-        Function::Main => main(world),
+        Function::NormRelease => norm_release(one()?),
+        Function::ProposeTrack => propose_track(one()?),
+        Function::MapTorchCudaArch => map_torch_cuda_arch(one()?),
+        Function::LoadManifest => load_manifest(world, one()?),
+        Function::LoadYamlFlat => load_yaml_flat(world, one()?),
+        Function::StripInlineComment => strip_inline_comment(one()?),
+        Function::SmFromManifest => sm_from_manifest(one()?),
+        Function::Resolve => {
+            let (pin, arch) = two()?;
+            resolve(pin, arch)
+        }
+        Function::Require => {
+            let (condition, message) = two()?;
+            require(condition, message)
+        }
+        Function::SelfTest => {
+            unit()?;
+            self_test(world)
+        }
+        Function::Main => {
+            unit()?;
+            main(world)
+        }
     }
 }
 

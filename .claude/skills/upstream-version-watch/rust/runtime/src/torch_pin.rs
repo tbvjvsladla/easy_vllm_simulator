@@ -11,9 +11,10 @@
 //!   first `InvalidVersion` ends it and gives `versions[0]` of the original container, anything else propagates), sorts them stably in PEP 440 order and
 //!   returns the RAW original element at the end (`newest` true) or the start of that order.
 
+use crate::dto_decode::bind_required;
 use crate::pep440::{Refusal, Version};
 use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pycall::{required, Param, Signature};
+use agent_runtime_support::json::call::{required, Param, Signature, Source};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue, Typed as PyTyped};
 use std::borrow::Cow;
@@ -128,16 +129,13 @@ static PICK_BOUND: Signature = Signature {
     rest: false,
 };
 
-/// The path of parameter `index` (named `name`) as the call supplied it: a positional argument, else the keyword's value.
-fn parameter_origin(args: &[PyValue], kwargs: &PyDict, index: usize, name: &str) -> Origin {
-    if index < args.len() {
-        Origin(vec![("args", None), ("item", Some(index))])
-    } else {
-        let at = kwargs
-            .iter()
-            .position(|(key, _)| key.equals(name))
-            .expect("binding found the keyword");
-        Origin(vec![("kwargs", None), ("value", Some(at))])
+impl From<Source> for Origin {
+    fn from(source: Source) -> Self {
+        match source {
+            Source::Positional(index) => Self(vec![("args", None), ("item", Some(index))]),
+            Source::Keyword(index) => Self(vec![("kwargs", None), ("value", Some(index))]),
+            Source::Default => unreachable!("required argument has no default"),
+        }
     }
 }
 
@@ -181,10 +179,7 @@ pub(crate) fn prefix_text(text: &PyStr) -> Result<PyStr, Raised> {
 
 /// `norm_prefix(v)`.
 pub fn norm_prefix(args: &[PyValue], kwargs: &PyDict) -> Result<Returned, Raised> {
-    let bound = NORM_PREFIX
-        .bind(args, kwargs)
-        .map_err(Raised::from_failure)?;
-    let v = &bound[0];
+    let [(v, source)] = bind_required(&NORM_PREFIX, args, kwargs).map_err(Raised::from_failure)?;
     match version_of(v)? {
         Some(version) => Ok(Returned {
             value: PyValue::str(&version.release_text()),
@@ -192,7 +187,7 @@ pub fn norm_prefix(args: &[PyValue], kwargs: &PyDict) -> Result<Returned, Raised
         }),
         None => Ok(Returned {
             value: v.clone(),
-            origin: Some(parameter_origin(args, kwargs, 0, "v")),
+            origin: Some(source.into()),
         }),
     }
 }
@@ -310,11 +305,10 @@ fn first_of(versions: &PyValue, base: &Origin, bad: &PyValue) -> Result<Returned
 
 /// `pick_bound(versions, newest)`.
 pub fn pick_bound(args: &[PyValue], kwargs: &PyDict) -> Result<Returned, Raised> {
-    let bound = PICK_BOUND
-        .bind(args, kwargs)
-        .map_err(Raised::from_failure)?;
-    let versions = bound[0].peel();
-    let base = parameter_origin(args, kwargs, 0, "versions");
+    let [(versions, source), (newest, _)] =
+        bind_required(&PICK_BOUND, args, kwargs).map_err(Raised::from_failure)?;
+    let versions = versions.peel();
+    let base = Origin::from(source);
     if !versions.is_truthy() {
         // `return None`: the singleton. When `versions` IS `None` the returned object is that very argument (the saved originals list it as an alias);
         // other `None` nodes of the graph (a `None` newest, a `None` inside a container) are not reported (see `ABI.md`, scope gaps).
@@ -332,7 +326,7 @@ pub fn pick_bound(args: &[PyValue], kwargs: &PyDict) -> Result<Returned, Raised>
         }
     }
     let order = sort_indices(&keys);
-    let picked = if bound[1].is_truthy() {
+    let picked = if newest.is_truthy() {
         order[order.len() - 1]
     } else {
         order[0]

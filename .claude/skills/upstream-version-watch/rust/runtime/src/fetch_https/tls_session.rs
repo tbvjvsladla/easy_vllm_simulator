@@ -215,14 +215,13 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http_direct::ErrorValue;
-    use agent_runtime_support::pyvalue::PyValue;
+    use crate::http_direct::{ErrorScalar, ErrorValue};
 
     fn failure_of(error: TlsError, host: &str, host_is_ip: bool) -> Option<(i64, String)> {
         match certificate_failure(&error, host, host_is_ip)? {
             FetchFailure::Raised(exception) => {
                 assert_eq!(exception.class, "SSLCertVerificationError");
-                let Some((_, ErrorValue::Plain(PyValue::Int(code)))) = exception
+                let Some((_, ErrorValue::Scalar(ErrorScalar::Integer(code)))) = exception
                     .attributes
                     .iter()
                     .find(|(name, _)| *name == "verify_code")

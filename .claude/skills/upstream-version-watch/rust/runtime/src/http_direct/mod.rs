@@ -33,7 +33,7 @@ pub(crate) mod wire;
 
 pub mod jsonl;
 
-pub use failure::{ErrorValue, FetchFailure, Link, PyException, ScopeRefusal, TransportFailure};
+pub use failure::{ErrorScalar, ErrorValue, FetchFailure, Link, PyException, ScopeRefusal, TransportFailure};
 pub use proxy_scope::ProxyEnvironment;
 pub use transport::UreqDialer;
 pub use wire::{Dial, Wire};

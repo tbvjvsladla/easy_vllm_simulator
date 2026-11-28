@@ -7,7 +7,7 @@
 use crate::dto::encode;
 use crate::ngc_inspect::{Docker, ProcessDocker};
 use crate::ngc_tag::{
-    gen_candidates, inspect_env, is_tuple_prefix, norm, release_tuple, Call, Raised, Where, MODULE,
+    gen_candidates_dto, inspect_env_dto, is_tuple_prefix, norm, release_tuple, Call, Raised, Where, MODULE,
 };
 use crate::torch_pin::Returned;
 use crate::version_api::{parse_request, typed_result};
@@ -41,8 +41,8 @@ impl Function {
             Function::ReleaseTuple => release_tuple(args, kwargs),
             Function::Norm => norm(args, kwargs),
             Function::IsTuplePrefix => is_tuple_prefix(args, kwargs),
-            Function::InspectEnv => inspect_env(docker, args, kwargs),
-            Function::GenCandidates => gen_candidates(args, kwargs),
+            Function::InspectEnv => inspect_env_dto(docker, args, kwargs),
+            Function::GenCandidates => gen_candidates_dto(args, kwargs),
         }
     }
 }

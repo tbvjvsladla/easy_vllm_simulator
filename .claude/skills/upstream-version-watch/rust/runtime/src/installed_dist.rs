@@ -174,7 +174,7 @@ fn find_distribution(
 
 /// `path.read_text(encoding="utf-8")` with the suppressions of `PathDistribution.read_text`: `None` when the file is absent, a directory, below a
 /// non-directory, or unreadable by permission.
-fn read_text(path: &Path, provenance: &mut Provenance) -> Result<Option<PyStr>, InstalledError> {
+fn read_text(path: &Path, provenance: &mut Provenance) -> Result<Option<String>, InstalledError> {
     provenance
         .metadata_read_attempts
         .push(path.to_string_lossy().into_owned());
@@ -216,7 +216,7 @@ fn read_text(path: &Path, provenance: &mut Provenance) -> Result<Option<PyStr>, 
             translated.push(ch);
         }
     }
-    Ok(Some(PyStr::new(&translated)))
+    Ok(Some(translated))
 }
 
 /// `PackageNotFoundError("vllm")`, raised inside the `except StopIteration` of `Distribution.from_name`.
@@ -274,7 +274,7 @@ pub(crate) fn read_installed_metadata(
         }
     }
     let section = text
-        .map(|text| parse_header_section(&text).map_values(redent))
+        .map(|text| parse_header_section(&PyStr::new(&text)).map_values(redent))
         .unwrap_or_default();
     read_metadata_fields(
         &section.get_all("Name"),

@@ -19,9 +19,10 @@
 use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::PyException;
 use crate::resolver_json::Report;
-use agent_runtime_support::pynumber::int_from_str;
+use agent_runtime_support::decimal::int_from_points;
 use agent_runtime_support::pystr::{is_decimal_digit, PyStr};
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use num_bigint::BigInt;
 use num_traits::Signed;
 
@@ -69,7 +70,14 @@ const DEFAULT_VARIANT_LABEL: &str = "default(release-CUDA, 파일명에 cuXXX �
 impl Candidate {
     /// The dictionary the original builds for it, with its keys in the original order.
     pub fn to_value(&self) -> PyValue {
-        self.report().historical()
+        let mut fields = PyDict::new();
+        fields.set("name", PyValue::Str(self.name.clone()));
+        fields.set("cuda", self.cuda.clone().map_or(PyValue::None, PyValue::Str));
+        fields.set("manylinux", PyValue::Str(self.manylinux.clone()));
+        if let Some(label) = self.variant {
+            fields.set("variant", PyValue::str(label));
+        }
+        PyValue::Dict(fields)
     }
 
     pub(crate) fn report(&self) -> Report {
@@ -124,20 +132,16 @@ fn raised(class: &'static str, message: &str, site: RaiseSite) -> Raised {
     }
 }
 
-fn type_name(value: &PyValue) -> &'static str {
-    value.type_name()
-}
-
 /// `rel.get("assets", [])`: the value of the key, or an empty list; a document that is not an object has no `get`.
-fn assets_value(release: &PyValue) -> Result<Option<&PyValue>, Raised> {
+fn assets_value(release: &Record) -> Result<Option<&Record>, Raised> {
     match release {
-        PyValue::Dict(members) => Ok(members.get("assets")),
+        Record::Object(_) => Ok(release.get("assets")),
         other => {
-            let message = format!("'{}' object has no attribute 'get'", type_name(other));
+            let message = format!("'{}' object has no attribute 'get'", other.type_name());
             let mut error = plain("AttributeError", &message);
             error.attributes = vec![
                 ("name", PyValue::str("get").into()),
-                ("obj", ErrorValue::Plain(other.clone())),
+                ("obj", ErrorValue::Plain(crate::dto::json_value(other))),
             ];
             Err(Raised {
                 error: Box::new(error),
@@ -156,10 +160,10 @@ fn string_asset_error() -> Raised {
 }
 
 /// `x["name"]`.
-fn name_of(asset: &PyValue) -> Result<&PyValue, Raised> {
+fn name_of(asset: &Record) -> Result<&Record, Raised> {
     let site = RaiseSite::AssetName;
     match asset {
-        PyValue::Dict(members) => match members.get("name") {
+        Record::Object(_) => match asset.get("name") {
             Some(name) => Ok(name),
             None => {
                 let mut error = plain("KeyError", "'name'");
@@ -170,43 +174,38 @@ fn name_of(asset: &PyValue) -> Result<&PyValue, Raised> {
                 })
             }
         },
-        PyValue::Str(_) => Err(string_asset_error()),
-        PyValue::List(_) => Err(raised(
+        Record::String(_) => Err(string_asset_error()),
+        Record::Array(_) => Err(raised(
             "TypeError",
             "list indices must be integers or slices, not str",
             site,
         )),
-        PyValue::Tuple(_) => Err(raised(
-            "TypeError",
-            "tuple indices must be integers or slices, not str",
-            site,
-        )),
         other => Err(raised(
             "TypeError",
-            &format!("'{}' object is not subscriptable", type_name(other)),
+            &format!("'{}' object is not subscriptable", other.type_name()),
             site,
         )),
     }
 }
 
-fn asset_name_refs(release: &PyValue) -> Result<Vec<&PyValue>, Raised> {
+fn asset_name_refs(release: &Record) -> Result<Vec<&Record>, Raised> {
     match assets_value(release)? {
         None => Ok(Vec::new()),
-        Some(PyValue::List(items) | PyValue::Tuple(items)) => items.iter().map(name_of).collect(),
+        Some(Record::Array(items)) => items.iter().map(name_of).collect(),
         // Dictionary keys and string characters would reach x["name"] as strings.
-        Some(PyValue::Dict(members)) if members.is_empty() => Ok(Vec::new()),
-        Some(PyValue::Str(text)) if text.is_empty() => Ok(Vec::new()),
-        Some(PyValue::Dict(_) | PyValue::Str(_)) => Err(string_asset_error()),
+        Some(Record::Object(members)) if members.is_empty() => Ok(Vec::new()),
+        Some(Record::String(text)) if text.as_str() == Some("") => Ok(Vec::new()),
+        Some(Record::Object(_) | Record::String(_)) => Err(string_asset_error()),
         Some(other) => Err(raised(
             "TypeError",
-            &format!("'{}' object is not iterable", type_name(other)),
+            &format!("'{}' object is not iterable", other.type_name()),
             RaiseSite::AssetsIteration,
         )),
     }
 }
 
 /// The names of `[x["name"] for x in rel.get("assets", [])]`, as the comprehension builds them (values of any type).
-pub fn asset_names(release: &PyValue) -> Result<Vec<PyValue>, Raised> {
+pub fn asset_names(release: &Record) -> Result<Vec<Record>, Raised> {
     asset_name_refs(release).map(|names| names.into_iter().cloned().collect())
 }
 
@@ -317,18 +316,19 @@ fn slice_text(name: &[u32], range: &Range) -> PyStr {
 
 /// The loop of lines 44-52: the `+cu` candidates and the default-variant candidates, in the order of the names.
 fn classify(
-    names: &[&PyValue],
+    names: &[&Record],
     patterns: &WheelPatterns,
 ) -> Result<(Vec<Candidate>, Vec<Candidate>), Raised> {
     let (mut candidates, mut defaults) = (Vec::new(), Vec::new());
     for entry in names {
-        let PyValue::Str(name) = entry else {
+        let Record::String(name) = entry else {
             let message = format!(
                 "expected string or bytes-like object, got '{}'",
-                type_name(entry)
+                entry.type_name()
             );
             return Err(raised("TypeError", &message, RaiseSite::NameMatch));
         };
+        let name = PyStr::from_code_points(name.code_points().collect());
         let text = name.code_points();
         if let Some(found) = patterns.match_with_cuda(text) {
             candidates.push(Candidate {
@@ -351,38 +351,8 @@ fn classify(
     Ok((candidates, defaults))
 }
 
-/// `str.isdigit()`: a decimal digit, or a character whose numeric type is "digit" (superscripts, circled and parenthesized numbers, ...).
-///
-/// The extra ranges are the characters of Unicode 15.0 with the property Numeric_Type=Digit that are not decimal digits (category Nd is
-/// [`is_decimal_digit`]). They were written from that property listing, not generated from the reference interpreter's tables.
-pub fn is_python_digit(point: u32) -> bool {
-    const NON_DECIMAL_DIGITS: [(u32, u32); 20] = [
-        (0xB2, 0xB3),
-        (0xB9, 0xB9),
-        (0x1369, 0x1371),
-        (0x19DA, 0x19DA),
-        (0x2070, 0x2070),
-        (0x2074, 0x2079),
-        (0x2080, 0x2089),
-        (0x2460, 0x2468),
-        (0x2474, 0x247C),
-        (0x2488, 0x2490),
-        (0x24EA, 0x24EA),
-        (0x24F5, 0x24FD),
-        (0x24FF, 0x24FF),
-        (0x2776, 0x277E),
-        (0x2780, 0x2788),
-        (0x278A, 0x2792),
-        (0x10A40, 0x10A43),
-        (0x10E60, 0x10E68),
-        (0x11052, 0x1105A),
-        (0x1F100, 0x1F10A),
-    ];
-    is_decimal_digit(point)
-        || NON_DECIMAL_DIGITS
-            .iter()
-            .any(|&(first, last)| (first..=last).contains(&point))
-}
+/// The wheel CLI accepts Unicode decimal digits and digit-only characters.
+pub use agent_runtime_support::text::is_digit_point as is_python_digit;
 
 fn is_digit_text(text: &PyStr) -> bool {
     !text.is_empty()
@@ -394,7 +364,7 @@ fn is_digit_text(text: &PyStr) -> bool {
 
 /// `int(text)` of a slice of a CUDA text: an unusable digit or too many digits is the `ValueError` of the call at `site`.
 fn int_of(text: &PyStr, site: RaiseSite) -> Result<BigInt, Raised> {
-    int_from_str(text).map_err(|failure| raised("ValueError", &failure.message, site))
+    int_from_points(text.code_points()).map_err(|failure| raised("ValueError", &failure.message, site))
 }
 
 fn text_part(text: &PyStr, range: std::ops::Range<usize>) -> PyStr {
@@ -468,7 +438,7 @@ fn highest_cuda(candidates: &[Candidate]) -> Result<Candidate, Raised> {
 
 /// Lines 33-85 after `fetch_json`: `release` is the parsed release document, `cuda` the `--cuda` text (an empty text counts as not given).
 pub fn select(
-    release: &PyValue,
+    release: &Record,
     version: &PyStr,
     arch: &PyStr,
     cuda: Option<&PyStr>,
@@ -483,8 +453,8 @@ pub fn select(
         let assets = names
             .iter()
             .map(|name| {
-                if let PyValue::Str(text) = name {
-                    text.clone()
+                if let Record::String(text) = name {
+                    PyStr::from_code_points(text.code_points().collect())
                 } else {
                     unreachable!("a non-text name already raised")
                 }
@@ -527,20 +497,15 @@ pub fn candidate_values(candidates: &[Candidate]) -> PyValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_runtime_support::pyvalue::PyDict;
 
-    fn release(names: &[&str]) -> PyValue {
-        let assets = names
-            .iter()
-            .map(|name| {
-                let mut asset = PyDict::new();
-                asset.set("name", PyValue::str(name));
-                PyValue::Dict(asset)
-            })
-            .collect();
-        let mut document = PyDict::new();
-        document.set("assets", PyValue::List(assets));
-        PyValue::Dict(document)
+    fn fixture(json: &str) -> Record {
+        let parsed = agent_runtime_support::json::wire::from_str(json).unwrap();
+        Record::decode(parsed.root())
+    }
+
+    fn release(names: &[&str]) -> Record {
+        let assets: Vec<_> = names.iter().map(|name| agent_runtime_support::serde_json::json!({"name": name})).collect();
+        fixture(&agent_runtime_support::serde_json::json!({"assets": assets}).to_string())
     }
 
     fn pick(names: &[&str], arch: &str, cuda: Option<&str>) -> Selection {
@@ -717,16 +682,14 @@ mod tests {
 
     #[test]
     fn the_comprehension_and_the_match_raise_what_python_raises() {
-        let mut dict = PyDict::new();
-        dict.set("assets", PyValue::None);
-        let cases: Vec<(PyValue, RaiseSite, &str)> = vec![
+        let cases = [
             (
-                PyValue::Dict(dict),
+                fixture(r#"{"assets":null}"#),
                 RaiseSite::AssetsIteration,
                 "'NoneType' object is not iterable",
             ),
             (
-                PyValue::List(Vec::new()),
+                fixture("[]"),
                 RaiseSite::ReleaseGet,
                 "'list' object has no attribute 'get'",
             ),
@@ -743,18 +706,14 @@ mod tests {
                 (site, message)
             );
         }
-        let mut with_text = PyDict::new();
-        with_text.set("assets", PyValue::str("ab"));
-        let Err(raised) = asset_names(&PyValue::Dict(with_text)) else {
+        let Err(raised) = asset_names(&fixture(r#"{"assets":"ab"}"#)) else {
             panic!("TypeError")
         };
         assert_eq!(
             raised.error.message.to_utf8().unwrap(),
             "string indices must be integers, not 'str'"
         );
-        let mut nameless = PyDict::new();
-        nameless.set("assets", PyValue::List(vec![PyValue::Dict(PyDict::new())]));
-        let Err(raised) = asset_names(&PyValue::Dict(nameless)) else {
+        let Err(raised) = asset_names(&fixture(r#"{"assets":[{}]}"#)) else {
             panic!("KeyError")
         };
         assert_eq!(
@@ -764,12 +723,8 @@ mod tests {
             ),
             ("KeyError", "'name'")
         );
-        let mut numbered = PyDict::new();
-        let mut asset = PyDict::new();
-        asset.set("name", PyValue::int(7));
-        numbered.set("assets", PyValue::List(vec![PyValue::Dict(asset)]));
         let Err(raised) = select(
-            &PyValue::Dict(numbered),
+            &fixture(r#"{"assets":[{"name":7}]}"#),
             &PyStr::new("1"),
             &PyStr::new("a"),
             None,

@@ -184,12 +184,12 @@ fn read_wheel_via(
             }
         })?;
         let archive = ZipArchive::open(&bytes).map_err(|error| from_zip(error, Stage::ZipOpen))?;
-        let suffix: Vec<u32> = ".dist-info/METADATA".chars().map(u32::from).collect();
+        let suffix = ".dist-info/METADATA";
         let members: Vec<usize> = archive
             .namelist()
             .iter()
             .enumerate()
-            .filter(|(_, name)| name.code_points().ends_with(&suffix))
+            .filter(|(_, name)| name.ends_with(suffix))
             .map(|(index, _)| index)
             .collect();
         let [member] = members[..] else {

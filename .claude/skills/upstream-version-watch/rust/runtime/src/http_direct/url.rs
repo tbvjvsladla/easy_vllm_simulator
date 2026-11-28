@@ -8,7 +8,7 @@
 use super::failure::{out_of_scope, value_error, Fetched, PyException};
 use super::py_int::{parse_int, IntOperand};
 use super::text::{is_space, strip};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::repr_text::exact::repr_str;
 
 const USES_PARAMS: [&str; 4] = ["", "ftp", "http", "https"];
 const USES_NETLOC: [&str; 4] = ["", "ftp", "http", "https"];
@@ -294,7 +294,7 @@ fn full_url_of(without_fragment: &str, fragment: Option<&str>) -> String {
 fn unknown_url_type(full_url: &str) -> PyException {
     value_error(&format!(
         "unknown url type: {}",
-        PyStr::new(full_url).repr()
+        repr_str(full_url)
     ))
 }
 

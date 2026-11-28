@@ -17,7 +17,7 @@
 //! `[0; 4294967295]` = fixed), [`HashSecret::for_setting`] builds the secret as `_Py_HashRandomization_Init` does (fixed: [`HashSecret::from_seed`];
 //! random: the whole 24-byte secret from an injectable entropy source, called once per process) and [`os_entropy`] is the process's source.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 // The slot arithmetic below is CPython's `size_t` arithmetic on a 64-bit host.
 const _: () = assert!(usize::BITS == 64);

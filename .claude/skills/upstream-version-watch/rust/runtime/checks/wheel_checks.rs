@@ -12,6 +12,8 @@
 //! `127.0.0.1` and owned by the test; certificate and host name verification is on in every client run; the logical host `api.github.com` is only
 //! a name in the `CONNECT` request and the TLS server name. No external endpoint, Python or original is started.
 
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::text::CodePointString;
 use agent_runtime_support::pyvalue::PyValue;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -140,16 +142,16 @@ fn http_response(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8>
     out
 }
 
-fn fetch_plain(url: &str) -> Result<PyValue, FetchError> {
+fn fetch_plain(url: &str) -> Result<Record, FetchError> {
     fetch_json(
-        &PyValue::str(url),
+        &CodePointString::new(url),
         &FetchEnvironment::default(),
         &UreqDialer::new(),
     )
 }
 
-fn encoded(value: &PyValue) -> String {
-    upstream_runtime::dto::encode(value)
+fn encoded(value: &Record) -> String {
+    upstream_runtime::dto::encode(&upstream_runtime::dto::json_value(value))
         .unwrap()
         .dumps_ascii_tight()
         .unwrap()
@@ -226,7 +228,7 @@ fn plain_http_body_is_read_as_raw_bytes_in_every_codec() {
 }
 
 fn exception_of(
-    outcome: Result<PyValue, FetchError>,
+    outcome: Result<Record, FetchError>,
 ) -> upstream_runtime::http_direct::PyException {
     match outcome {
         Err(FetchError::Raised { error, .. }) => *error,
@@ -623,7 +625,7 @@ fn the_logical_host_is_in_the_connect_request_and_never_the_proxy_address() {
         },
     };
     let value = fetch_json(
-        &PyValue::str("https://api.github.com/repos/vllm-project/vllm/releases/tags/v0.32.0"),
+        &CodePointString::new("https://api.github.com/repos/vllm-project/vllm/releases/tags/v0.32.0"),
         &environment,
         &UreqDialer::new(),
     )

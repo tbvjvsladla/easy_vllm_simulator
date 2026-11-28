@@ -15,7 +15,7 @@
 
 use crate::http_direct::PyException;
 use crate::py_errors::{builtin, with_message};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::repr_text::exact::repr_str;
 use agent_runtime_support::pyvalue::bytes_repr;
 use miniz_oxide::inflate::{decompress_to_vec, TINFLStatus};
 
@@ -86,9 +86,9 @@ fn le32(bytes: &[u8], at: usize) -> u32 {
 #[derive(Clone, Debug)]
 pub struct ZipEntry {
     /// `ZipInfo.filename`: the decoded name cut at its first NUL.
-    pub name: PyStr,
+    pub name: String,
     /// `ZipInfo.orig_filename`: the decoded name as stored, compared with the local header's.
-    original_name: PyStr,
+    original_name: String,
     flag_bits: u16,
     compress_type: u16,
     crc: u32,
@@ -107,15 +107,14 @@ pub struct ZipArchive<'a> {
 }
 
 /// `bytes.decode("utf-8")` of a name or `cp437` when the entry does not say UTF-8.
-fn decode_name(raw: &[u8], flags: u16) -> Result<PyStr, ZipError> {
+fn decode_name(raw: &[u8], flags: u16) -> Result<String, ZipError> {
     if flags & FLAG_UTF8_NAME != 0 {
         return match std::str::from_utf8(raw) {
-            Ok(text) => Ok(PyStr::new(text)),
+            Ok(text) => Ok(text.to_owned()),
             Err(error) => Err(crate::http_direct::failure::utf8_decode_error(raw, &error).into()),
         };
     }
-    Ok(PyStr::new(
-        &raw.iter()
+    Ok(raw.iter()
             .map(|&byte| {
                 if byte < 0x80 {
                     char::from(byte)
@@ -123,8 +122,7 @@ fn decode_name(raw: &[u8], flags: u16) -> Result<PyStr, ZipError> {
                     CP437_HIGH[usize::from(byte) - 0x80]
                 }
             })
-            .collect::<String>(),
-    ))
+            .collect())
 }
 
 /// `_EndRecData`: the offset of the end-of-central-directory record, or `None`.
@@ -228,14 +226,8 @@ impl<'a> ZipArchive<'a> {
                 .unwrap_or(&[]);
             let flags = le16(header, 8);
             let original_name = decode_name(raw_name, flags)?;
-            let cut = original_name
-                .code_points()
-                .iter()
-                .position(|&code| code == 0);
-            let name = match cut {
-                Some(at) => PyStr::from_code_points(original_name.code_points()[..at].to_vec()),
-                None => original_name.clone(),
-            };
+            let name = original_name.split_once('\0').map_or(original_name.as_str(), |(name, _)| name);
+            let name = name.to_owned();
             let entry = ZipEntry {
                 name,
                 original_name,
@@ -281,8 +273,8 @@ impl<'a> ZipArchive<'a> {
     }
 
     /// `namelist()`: the names in central-directory order, duplicates included.
-    pub fn namelist(&self) -> Vec<&PyStr> {
-        self.entries.iter().map(|entry| &entry.name).collect()
+    pub fn namelist(&self) -> Vec<&str> {
+        self.entries.iter().map(|entry| entry.name.as_str()).collect()
     }
 
     /// `read(name)` for the entry at `index` of [`ZipArchive::namelist`].
@@ -314,14 +306,14 @@ impl<'a> ZipArchive<'a> {
         if local_name != entry.original_name {
             return Err(bad_zip_file(&format!(
                 "File name in directory {} and header {} differ.",
-                entry.original_name.repr(),
+                repr_str(&entry.original_name),
                 bytes_repr(raw_name)
             )));
         }
         if data_at + entry.compress_size as usize > entry.end_offset {
             return Err(bad_zip_file(&format!(
                 "Overlapped entries: {} (possible zip bomb)",
-                entry.original_name.repr()
+                repr_str(&entry.original_name)
             )));
         }
         if entry.flag_bits & FLAG_ENCRYPTED != 0 {
@@ -329,7 +321,7 @@ impl<'a> ZipArchive<'a> {
                 "RuntimeError",
                 &format!(
                     "File {} is encrypted, password required for extraction",
-                    entry.name.repr()
+                    repr_str(&entry.name)
                 ),
             )
             .into());
@@ -376,7 +368,7 @@ impl<'a> ZipArchive<'a> {
         if crc32fast::hash(&decoded) != entry.crc {
             return Err(bad_zip_file(&format!(
                 "Bad CRC-32 for file {}",
-                entry.name.repr()
+                repr_str(&entry.name)
             )));
         }
         Ok(decoded)
@@ -440,7 +432,7 @@ mod tests {
         archive
             .namelist()
             .iter()
-            .map(|name| name.to_utf8().unwrap())
+            .map(|name| (*name).to_owned())
             .collect()
     }
 
@@ -554,20 +546,16 @@ mod tests {
     #[test]
     fn names_decode_as_cp437_unless_flagged_utf8_and_stop_at_a_nul() {
         assert_eq!(
-            decode_name(&[0x82, b'a'], 0).unwrap().to_utf8().unwrap(),
+            decode_name(&[0x82, b'a'], 0).unwrap(),
             "éa"
         );
         assert_eq!(
             decode_name(&[0xe1, 0xfd, 0xff], 0)
-                .unwrap()
-                .to_utf8()
                 .unwrap(),
             "ß²\u{a0}"
         );
         assert_eq!(
             decode_name("é".as_bytes(), FLAG_UTF8_NAME)
-                .unwrap()
-                .to_utf8()
                 .unwrap(),
             "é"
         );

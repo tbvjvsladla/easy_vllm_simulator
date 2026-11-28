@@ -29,13 +29,52 @@ pub enum Link {
 /// `URLError.reason` hold the exception that was wrapped).
 #[derive(Clone, Debug)]
 pub enum ErrorValue {
+    /// An opaque value carried through from a tagged request.
     Plain(PyValue),
+    Scalar(ErrorScalar),
     Exception(Box<PyException>),
     /// An `http.client.HTTPMessage`: the ordered raw header items (duplicates and spelling kept), as the public value
     /// `["http_message", {type, module, raw_items}]`.
     HttpMessage(Vec<(String, String)>),
     /// A tuple of public values (`ContentTooShortError.content` is `(path, HTTPMessage)`).
     Tuple(Vec<ErrorValue>),
+}
+
+/// The constructor argument types produced by the HTTP and TLS implementation.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ErrorScalar {
+    Null,
+    Text(PyStr),
+    Integer(BigInt),
+    Bytes(Vec<u8>),
+}
+
+impl ErrorScalar {
+    pub(crate) fn dto(&self) -> PyValue {
+        use crate::dto::{encode_hex, tag};
+        match self {
+            Self::Null => PyValue::List(vec![PyValue::str("none")]),
+            Self::Text(text) => tag("str", PyValue::Str(text.clone())),
+            Self::Integer(value) => tag("int", PyValue::str(&value.to_string())),
+            Self::Bytes(bytes) => tag("bytes", PyValue::str(&encode_hex(bytes))),
+        }
+    }
+}
+
+impl From<ErrorScalar> for ErrorValue {
+    fn from(value: ErrorScalar) -> Self {
+        Self::Scalar(value)
+    }
+}
+
+impl ErrorValue {
+    pub(crate) fn text(value: &str) -> Self {
+        ErrorScalar::Text(PyStr::new(value)).into()
+    }
+
+    pub(crate) fn integer(value: impl Into<BigInt>) -> Self {
+        ErrorScalar::Integer(value.into()).into()
+    }
 }
 
 impl From<PyValue> for ErrorValue {
@@ -82,7 +121,7 @@ impl PyException {
             class,
             module,
             message: PyStr::new(message),
-            args: vec![PyValue::str(message).into()],
+            args: vec![ErrorValue::text(message)],
             attributes: Vec::new(),
             http_headers: None,
             link: None,
@@ -148,24 +187,24 @@ pub fn ascii_encode_error(object: &[u32], start: usize, end: usize) -> PyExcepti
             end - 1
         )
     };
-    let text = || PyValue::Str(PyStr::from_code_points(object.to_vec()));
+    let text = || ErrorScalar::Text(PyStr::from_code_points(object.to_vec()));
     PyException {
         class: "UnicodeEncodeError",
         module: "builtins",
         message: PyStr::new(&message),
         args: vec![
-            PyValue::str("ascii").into(),
+            ErrorValue::text("ascii"),
             text().into(),
-            PyValue::int(start).into(),
-            PyValue::int(end).into(),
-            PyValue::str(REASON).into(),
+            ErrorValue::integer(start),
+            ErrorValue::integer(end),
+            ErrorValue::text(REASON),
         ],
         attributes: vec![
-            ("reason", PyValue::str(REASON).into()),
-            ("encoding", PyValue::str("ascii").into()),
+            ("reason", ErrorValue::text(REASON)),
+            ("encoding", ErrorValue::text("ascii")),
             ("object", text().into()),
-            ("start", PyValue::int(start).into()),
-            ("end", PyValue::int(end).into()),
+            ("start", ErrorValue::integer(start)),
+            ("end", ErrorValue::integer(end)),
         ],
         http_headers: None,
         link: None,
@@ -190,7 +229,7 @@ pub fn unknown_protocol(version: &str) -> PyException {
 pub fn bad_status_line(line: &str) -> PyException {
     let shown = if line.is_empty() { "''" } else { line };
     PyException::plain("BadStatusLine", HTTP_CLIENT_MODULE, shown)
-        .with_attribute("line", PyValue::str(shown))
+        .with_attribute("line", ErrorValue::text(shown))
 }
 
 /// `RemoteDisconnected("Remote end closed connection without response")`: a `ConnectionResetError` that is also a `BadStatusLine`.
@@ -201,7 +240,7 @@ pub fn remote_disconnected() -> PyException {
         "Remote end closed connection without response",
     );
     error = without_os_error_detail(error);
-    error.with_attribute("line", PyValue::str("''"))
+    error.with_attribute("line", ErrorValue::text("''"))
 }
 
 /// The four `OSError` attributes of an exception raised with a message only (`errno`, `strerror`, `filename`, `filename2` are all `None`).
@@ -209,7 +248,7 @@ fn without_os_error_detail(error: PyException) -> PyException {
     ["errno", "strerror", "filename", "filename2"]
         .into_iter()
         .fold(error, |error, name| {
-            error.with_attribute(name, PyValue::None)
+            error.with_attribute(name, ErrorScalar::Null)
         })
 }
 
@@ -224,12 +263,12 @@ pub fn incomplete_read(partial: Vec<u8>, expected: Option<BigInt>) -> PyExceptio
         class: "IncompleteRead",
         module: HTTP_CLIENT_MODULE,
         message: PyStr::new(&message),
-        args: vec![PyValue::Bytes(partial.clone()).into()],
+        args: vec![ErrorScalar::Bytes(partial.clone()).into()],
         attributes: vec![
-            ("partial", PyValue::Bytes(partial).into()),
+            ("partial", ErrorScalar::Bytes(partial).into()),
             (
                 "expected",
-                expected.map_or(PyValue::None, PyValue::int).into(),
+                expected.map_or(ErrorScalar::Null, ErrorScalar::Integer).into(),
             ),
         ],
         http_headers: None,
@@ -249,18 +288,18 @@ pub fn utf8_decode_error(object: &[u8], failure: &std::str::Utf8Error) -> PyExce
         module: "builtins",
         message: PyStr::new(&utf8_error_text(object, failure)),
         args: vec![
-            PyValue::str("utf-8").into(),
-            PyValue::Bytes(object.to_vec()).into(),
-            PyValue::int(start).into(),
-            PyValue::int(start + length).into(),
-            PyValue::str(reason).into(),
+            ErrorValue::text("utf-8"),
+            ErrorScalar::Bytes(object.to_vec()).into(),
+            ErrorValue::integer(start),
+            ErrorValue::integer(start + length),
+            ErrorValue::text(reason),
         ],
         attributes: vec![
-            ("reason", PyValue::str(reason).into()),
-            ("encoding", PyValue::str("utf-8").into()),
-            ("object", PyValue::Bytes(object.to_vec()).into()),
-            ("start", PyValue::int(start).into()),
-            ("end", PyValue::int(start + length).into()),
+            ("reason", ErrorValue::text(reason)),
+            ("encoding", ErrorValue::text("utf-8")),
+            ("object", ErrorScalar::Bytes(object.to_vec()).into()),
+            ("start", ErrorValue::integer(start)),
+            ("end", ErrorValue::integer(start + length)),
         ],
         http_headers: None,
         link: None,
@@ -270,13 +309,13 @@ pub fn utf8_decode_error(object: &[u8], failure: &std::str::Utf8Error) -> PyExce
 /// `urllib.error.HTTPError(url, code, msg, hdrs, fp)` as the selected contract captures it (the live `fp` object is not modelled).
 pub fn http_error(url: &str, code: u16, reason: &str, headers: &[(String, String)]) -> PyException {
     let attributes = vec![
-        ("errno", PyValue::None.into()),
-        ("strerror", PyValue::None.into()),
-        ("filename", PyValue::str(url).into()),
-        ("filename2", PyValue::None.into()),
-        ("code", PyValue::int(code).into()),
-        ("url", PyValue::str(url).into()),
-        ("reason", PyValue::str(reason).into()),
+        ("errno", ErrorScalar::Null.into()),
+        ("strerror", ErrorScalar::Null.into()),
+        ("filename", ErrorValue::text(url)),
+        ("filename2", ErrorScalar::Null.into()),
+        ("code", ErrorValue::integer(code)),
+        ("url", ErrorValue::text(url)),
+        ("reason", ErrorValue::text(reason)),
     ];
     PyException {
         class: "HTTPError",
@@ -302,19 +341,19 @@ pub fn ssl_cert_verification_error(verify_code: i64, verify_message: &str) -> Py
         class: "SSLCertVerificationError",
         module: "ssl",
         message: PyStr::new(&text),
-        args: vec![PyValue::int(1).into(), PyValue::str(&text).into()],
+        args: vec![ErrorValue::integer(1), ErrorValue::text(&text)],
         attributes: Vec::new(),
         http_headers: None,
         link: None,
     }
-    .with_attribute("errno", PyValue::int(1))
-    .with_attribute("strerror", PyValue::str(&text))
-    .with_attribute("filename", PyValue::None)
-    .with_attribute("filename2", PyValue::None)
-    .with_attribute("reason", PyValue::str(REASON))
-    .with_attribute("verify_code", PyValue::int(verify_code))
-    .with_attribute("verify_message", PyValue::str(verify_message))
-    .with_attribute("library", PyValue::str("SSL"))
+    .with_attribute("errno", ErrorValue::integer(1))
+    .with_attribute("strerror", ErrorValue::text(&text))
+    .with_attribute("filename", ErrorScalar::Null)
+    .with_attribute("filename2", ErrorScalar::Null)
+    .with_attribute("reason", ErrorValue::text(REASON))
+    .with_attribute("verify_code", ErrorValue::integer(verify_code))
+    .with_attribute("verify_message", ErrorValue::text(verify_message))
+    .with_attribute("library", ErrorValue::text("SSL"))
 }
 
 /// `OSError(message)`: the exception `http.client` raises for a failed CONNECT tunnel.
@@ -340,7 +379,7 @@ pub fn url_error(reason: PyException) -> PyException {
         link: None,
     };
     for name in ["errno", "strerror", "filename", "filename2"] {
-        error = error.with_attribute(name, PyValue::None);
+        error = error.with_attribute(name, ErrorScalar::Null);
     }
     error
         .with_attribute("reason", ErrorValue::Exception(Box::new(reason.clone())))

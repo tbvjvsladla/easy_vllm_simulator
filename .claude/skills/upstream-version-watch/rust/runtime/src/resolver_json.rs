@@ -1,7 +1,9 @@
 //! Ordered JSON reports from the Torch, NGC and wheel resolvers.
 
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{DumpError, PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::text::Failure;
+use recipe_runtime::operation_record::{render, string, text, Layout};
 use agent_runtime_support::{json, serde_json};
 
 pub(crate) enum Report {
@@ -37,27 +39,23 @@ impl Report {
         }
     }
 
-    pub(crate) fn historical(self) -> PyValue {
+    fn wire(self) -> Record {
         match self {
-            Self::Null => PyValue::None,
-            Self::Utf8(text) => PyValue::str(text),
-            Self::Text(text) => PyValue::Str(text),
-            Self::Array(items) => PyValue::List(items.into_iter().map(Self::historical).collect()),
-            Self::Object(fields) => {
-                let mut row = PyDict::with_capacity(fields.len());
-                for (key, value) in fields {
-                    row.set(key, value.historical());
-                }
-                PyValue::Dict(row)
-            }
+            Self::Null => Record::Null,
+            Self::Utf8(value) => string(value),
+            Self::Text(value) => Record::String(text(&value)),
+            Self::Array(items) => Record::Array(items.into_iter().map(Self::wire).collect()),
+            Self::Object(fields) => Record::Object(
+                fields.into_iter().map(|(name, value)| (name.to_owned().into(), value.wire())).collect(),
+            ),
         }
     }
 
-    pub(crate) fn pretty(self) -> Result<PyStr, DumpError> {
+    pub(crate) fn pretty(self) -> Result<PyStr, Failure> {
         if let Some(value) = self.native() {
             return Ok(PyStr::new(&json::pretty(&value)));
         }
         // Keep lone surrogates for the console's existing stream encoding.
-        self.historical().dumps_pretty()
+        render(&self.wire(), false, Layout::Pretty(2))
     }
 }

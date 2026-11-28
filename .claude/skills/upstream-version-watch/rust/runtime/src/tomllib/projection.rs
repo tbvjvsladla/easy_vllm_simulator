@@ -6,7 +6,8 @@ use super::failure::{LoadsFailure, Raised, UnsupportedDomain};
 use super::parser::loads;
 use super::value::{Table, TomlValue};
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{float_repr, PyDict, PyValue};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::repr_text::exact::float_repr;
 use num_bigint::Sign;
 
 /// The scope string of every record of this component.
@@ -107,7 +108,11 @@ fn exception_projection(raised: &Raised) -> PyValue {
 
 /// `tomllib.loads(source)` observed. `Err` is a domain this component does not model (a refusal, not a parser exception).
 pub fn observe_loads(source: &PyStr) -> Result<PyValue, UnsupportedDomain> {
-    match loads(source.code_points()) {
+    observe_loads_points(source.code_points())
+}
+
+pub(crate) fn observe_loads_points(source: &[u32]) -> Result<PyValue, UnsupportedDomain> {
+    match loads(source) {
         Ok(table) => {
             let mut projection = PyDict::new();
             projection.set("kind", PyValue::str("value"));

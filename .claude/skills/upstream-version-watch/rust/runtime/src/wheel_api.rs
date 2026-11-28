@@ -16,16 +16,16 @@
 //! list of an `HTTPError`. `frames` is always empty: interpreter stack frames inside the original's collector are auxiliary, not business values.
 
 use crate::dto::{dict_of, encode};
-use crate::dto_decode::decode_optional_call;
+use crate::dto_decode::{bind_required, decode_optional_call};
 use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::{Link, PyException};
 use crate::ngc_cli::machine_name;
 use crate::runtime_patch::StdioProfile;
 use crate::thrown::Done;
-use crate::wheel_fetch::{fetch_json_process, FetchError};
+use crate::wheel_fetch::{fetch_json_process, url_text, FetchError};
 use crate::wheel_main::{main, ReleaseFetcher, Stop, WheelWorld, PROGRAM};
 use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pycall::{required, Param, Signature};
+use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::pyjson::loads_text_objects;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
@@ -122,6 +122,7 @@ fn plain_dto(value: &PyValue) -> PyValue {
 fn error_value(value: &ErrorValue, from_none: bool) -> PyValue {
     match value {
         ErrorValue::Plain(plain) => plain_dto(plain),
+        ErrorValue::Scalar(scalar) => scalar.dto(),
         ErrorValue::Exception(error) => PyValue::List(vec![
             PyValue::str("exception"),
             PyValue::Dict(exception_row(error, from_none)),
@@ -570,6 +571,11 @@ fn parse_line(line: &PyStr) -> Result<Request, PyValue> {
     })
 }
 
+enum BoundOperation {
+    FetchJson(PyStr),
+    Main,
+}
+
 /// Answers one request line with `fetch` as the release lookup.
 pub fn answer_with(line: &PyStr, columns: Option<&str>, fetch: ReleaseFetcher<'_>) -> PyValue {
     let request = match parse_line(line) {
@@ -593,7 +599,13 @@ pub fn answer_with(line: &PyStr, columns: Option<&str>, fetch: ReleaseFetcher<'_
         Err(message) => return request_error(request.id, &message),
     };
     let signature = operation.signature();
-    let (ended, streams) = match signature.bind(&request.args, &request.kwargs) {
+    let bound = match operation {
+        Operation::FetchJson => bind_required(&signature, &request.args, &request.kwargs)
+            .map(|[(url, _)]| BoundOperation::FetchJson(url_text(url))),
+        Operation::Main => bind_required(&signature, &request.args, &request.kwargs)
+            .map(|[]| BoundOperation::Main),
+    };
+    let (ended, streams) = match bound {
         Err(failure) => (
             Ended::Exception {
                 error: Box::new(crate::py_errors::builtin_failure(failure)),
@@ -604,10 +616,10 @@ pub fn answer_with(line: &PyStr, columns: Option<&str>, fetch: ReleaseFetcher<'_
                 stderr: PyStr::default(),
             },
         ),
-        Ok(bound) => match operation {
-            Operation::FetchJson => {
-                let ended = match fetch(&bound[0]) {
-                    Ok(value) => Ended::Value(value),
+        Ok(operation) => match operation {
+            BoundOperation::FetchJson(url) => {
+                let ended = match fetch(&url) {
+                    Ok(value) => Ended::Value(crate::dto::json_value(&value)),
                     Err(error) => Ended::from(error),
                 };
                 (
@@ -618,7 +630,7 @@ pub fn answer_with(line: &PyStr, columns: Option<&str>, fetch: ReleaseFetcher<'_
                     },
                 )
             }
-            Operation::Main => run_main(&globals, columns, fetch),
+            BoundOperation::Main => run_main(&globals, columns, fetch),
         },
     };
     finish_record(
@@ -649,6 +661,7 @@ pub fn evaluate_with(
 mod tests {
     use super::*;
     use crate::wheel_fetch::FetchError;
+    use agent_runtime_support::json::wire::Record;
 
     fn answer_record(request: &str, fetch: ReleaseFetcher<'_>) -> PyDict {
         match answer_with(&PyStr::new(request), Some("80"), fetch) {
@@ -678,7 +691,7 @@ mod tests {
         }
     }
 
-    fn unreachable_fetch(_: &PyValue) -> Result<PyValue, FetchError> {
+    fn unreachable_fetch(_: &PyStr) -> Result<Record, FetchError> {
         panic!("no fetch expected")
     }
 
@@ -710,18 +723,16 @@ mod tests {
     #[test]
     fn a_keyword_url_reaches_the_fetch_and_the_value_comes_back_typed() {
         let seen = std::cell::RefCell::new(None);
-        let fetch = |url: &PyValue| -> Result<PyValue, FetchError> {
+        let fetch = |url: &PyStr| -> Result<Record, FetchError> {
             *seen.borrow_mut() = Some(url.clone());
-            let mut object = PyDict::new();
-            object.set("x", PyValue::int(1));
-            Ok(PyValue::Dict(object))
+            Ok(Record::Object(vec![("x".to_owned().into(), Record::Integer("1".to_owned()))]))
         };
         let record = answer_record(
             r#"{"id":7,"operation":"resolve_wheel.fetch_json","kwargs_dto":["dict",[[["str","url"],["str","u"]]]]}"#,
             &fetch,
         );
         assert_eq!(kind(&record), "value");
-        assert_eq!(seen.borrow().clone(), Some(PyValue::str("u")));
+        assert_eq!(seen.borrow().clone(), Some(PyStr::new("u")));
         assert_eq!(
             record.get("value"),
             Some(&plain_dto(&{
@@ -735,15 +746,10 @@ mod tests {
 
     #[test]
     fn main_runs_over_the_declared_argv_and_keeps_its_streams_apart() {
-        let release = |_: &PyValue| -> Result<PyValue, FetchError> {
-            let mut asset = PyDict::new();
-            asset.set(
-                "name",
-                PyValue::str("vllm-0.32.0+cu129-cp38-abi3-manylinux_2_34_aarch64.whl"),
-            );
-            let mut document = PyDict::new();
-            document.set("assets", PyValue::List(vec![PyValue::Dict(asset)]));
-            Ok(PyValue::Dict(document))
+        let release = |_: &PyStr| -> Result<Record, FetchError> {
+            let name = "vllm-0.32.0+cu129-cp38-abi3-manylinux_2_34_aarch64.whl";
+            let asset = Record::Object(vec![("name".to_owned().into(), Record::String(name.to_owned().into()))]);
+            Ok(Record::Object(vec![("assets".to_owned().into(), Record::Array(vec![asset]))]))
         };
         let line = r#"{"id":1,"operation":"resolve_wheel.main","globals":{"argv":["resolve_wheel.sh","0.32.0","--arch","aarch64"]}}"#;
         let record = answer_record(line, &release);
@@ -764,7 +770,7 @@ mod tests {
     #[test]
     fn sys_exit_is_a_system_exit_with_its_constructor_and_a_changed_api_constant_is_refused() {
         let empty =
-            |_: &PyValue| -> Result<PyValue, FetchError> { Ok(PyValue::Dict(PyDict::new())) };
+            |_: &PyStr| -> Result<Record, FetchError> { Ok(Record::Object(Vec::new())) };
         let line = r#"{"id":1,"operation":"resolve_wheel.main","globals":{"argv":["resolve_wheel.sh","0.32.0","--arch","aarch64"]}}"#;
         let record = answer_record(line, &empty);
         let row = exception_of(&record);
@@ -813,7 +819,7 @@ mod tests {
     }
 
     /// The release lookup of a run whose response body is `body`: the real byte decoding and scanning of `fetch_json`, failure mapping included.
-    fn lookup_of_body(body: &'static [u8]) -> impl Fn(&PyValue) -> Result<PyValue, FetchError> {
+    fn lookup_of_body(body: &'static [u8]) -> impl Fn(&PyStr) -> Result<Record, FetchError> {
         move |_| crate::wheel_json::loads_bytes(body).map_err(FetchError::from)
     }
 

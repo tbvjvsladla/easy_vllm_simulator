@@ -3,7 +3,7 @@
 //! `loads` of a `bytes` argument picks the codec with `json.detect_encoding` (UTF-32 and UTF-16 byte-order marks, the UTF-8 mark, then the pattern
 //! of zero bytes in the first four), decodes with the `surrogatepass` handler and hands the text to the scanner. A byte-order mark that is still
 //! in the decoded text is NOT rejected: that check belongs to the `str` branch of `loads` only. The scanner and its `JSONDecodeError` positions
-//! are the shared [`agent_runtime_support::pyjson`] reader; this module adds the byte decoding, the exception objects and the stdlib site each
+//! are the shared [`agent_runtime_support::json::wire`] reader; this module adds the byte decoding, the exception objects and the stdlib site each
 //! failure was raised from (the frames a traceback names).
 //!
 //! The decoders reproduce the three failure reasons of `utf-8` and the truncation and range reasons of the UTF-16/UTF-32 decoders. Only the
@@ -12,7 +12,8 @@
 
 use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::PyException;
-use agent_runtime_support::pyjson::{loads_text, utf8_error_parts, LoadError};
+use agent_runtime_support::json::wire::{self, Error, Record};
+use agent_runtime_support::pyjson::utf8_error_parts;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 
@@ -337,9 +338,9 @@ fn plain_error(class: &'static str, message: &str) -> PyException {
 }
 
 /// The failure of the scanner on `document`, as the interpreter raises it.
-fn scan_failure(error: LoadError, document: &PyStr) -> JsonFailure {
+fn scan_failure(error: Error, document: &PyStr) -> JsonFailure {
     match error {
-        LoadError::Decode { message, line, column, position } => {
+        Error::Syntax { message, line, column, position, .. } => {
             let site = match message {
                 "Expecting value" => JsonSite::ExpectingValue,
                 "Extra data" => JsonSite::ExtraData,
@@ -347,9 +348,9 @@ fn scan_failure(error: LoadError, document: &PyStr) -> JsonFailure {
             };
             JsonFailure { error: Box::new(json_decode_error(message, document, position, line, column)), site, from_none: message == "Expecting value" }
         }
-        LoadError::IntegerTooLong { .. } => JsonFailure { error: Box::new(plain_error("ValueError", &error.to_string())), site: JsonSite::Scanner, from_none: false },
-        LoadError::Encoding(message) => JsonFailure { error: Box::new(plain_error("ValueError", &message)), site: JsonSite::Scanner, from_none: false },
-        LoadError::TooDeep { container } => JsonFailure {
+        Error::IntegerTooLong { .. } => JsonFailure { error: Box::new(plain_error("ValueError", &error.to_string())), site: JsonSite::Scanner, from_none: false },
+        Error::Encoding(_) | Error::DuplicateKey(_) => JsonFailure { error: Box::new(plain_error("ValueError", &error.to_string())), site: JsonSite::Scanner, from_none: false },
+        Error::TooDeep { container } => JsonFailure {
             error: Box::new(plain_error(
                 "RecursionError",
                 &format!("maximum recursion depth exceeded while decoding a JSON {container} from a unicode string"),
@@ -361,7 +362,7 @@ fn scan_failure(error: LoadError, document: &PyStr) -> JsonFailure {
 }
 
 /// `json.loads(body)` for a `bytes` body.
-pub fn loads_bytes(body: &[u8]) -> Result<PyValue, JsonFailure> {
+pub fn loads_bytes(body: &[u8]) -> Result<Record, JsonFailure> {
     let text = decode_with_codec(body, detect_encoding(body)).map_err(|error| JsonFailure {
         error,
         site: JsonSite::BytesDecode,
@@ -371,16 +372,17 @@ pub fn loads_bytes(body: &[u8]) -> Result<PyValue, JsonFailure> {
     // cannot start a value with it and is not whitespace: "Expecting value" at position 0.
     if text.code_points().first() == Some(&0xFEFF) {
         return Err(scan_failure(
-            LoadError::Decode {
+            Error::Syntax {
                 message: "Expecting value",
                 line: 1,
                 column: 1,
                 position: 0,
+                byte_offset: 0,
             },
             &text,
         ));
     }
-    loads_text(&text).map_err(|error| scan_failure(error, &text))
+    wire::from_code_points(text.code_points().iter().copied(), false).map_err(|error| scan_failure(error, &text))
 }
 
 #[cfg(test)]
@@ -455,12 +457,12 @@ mod tests {
     fn an_encoded_surrogate_is_kept_and_a_bad_byte_reports_the_utf8_run() {
         let kept =
             loads_bytes(b"{\"x\":\"\xed\xa0\x80\"}").expect("surrogatepass keeps the surrogate");
-        let PyValue::Dict(members) = kept else {
+        let Record::Object(_) = kept else {
             panic!("an object")
         };
         assert_eq!(
-            members.get("x"),
-            Some(&PyValue::Str(PyStr::from_code_points(vec![0xD800])))
+            kept.get("x").and_then(Record::text).map(|text| text.code_points().collect::<Vec<_>>()),
+            Some(vec![0xD800])
         );
         let failure = loads_bytes(b"\xff").unwrap_err();
         assert_eq!(failure.site, JsonSite::BytesDecode);

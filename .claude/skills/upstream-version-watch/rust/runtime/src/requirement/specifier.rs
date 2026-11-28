@@ -9,7 +9,7 @@ use super::pyre::Pattern;
 use super::Rejection;
 use crate::pep440::{Refusal, Version};
 use crate::pyhash::{frozenset_iteration_order, hash_str, hash_tuple, HashSecret, PyHash};
-use agent_runtime_support::pystr::{is_python_space, PyStr};
+use agent_runtime_support::text::{is_space_point, CodePointString as PyStr};
 use std::sync::LazyLock;
 
 /// `Specifier._operator_regex_str`.
@@ -126,11 +126,11 @@ static SPECIFIER_REGEX: LazyLock<Pattern> = LazyLock::new(|| {
 fn strip(text: &[u32]) -> &[u32] {
     let start = text
         .iter()
-        .position(|&c| !is_python_space(c))
+        .position(|&c| !is_space_point(c))
         .unwrap_or(text.len());
     let end = text
         .iter()
-        .rposition(|&c| !is_python_space(c))
+        .rposition(|&c| !is_space_point(c))
         .map_or(start, |last| last + 1);
     &text[start..end]
 }

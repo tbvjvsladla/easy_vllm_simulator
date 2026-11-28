@@ -25,7 +25,7 @@ use crate::torch_traceback::{
     MODULE_ENTRY,
 };
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::float_repr;
+use agent_runtime_support::repr_text::exact::float_repr;
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
 };
@@ -400,8 +400,7 @@ fn first_text_requirement<'a>(
         let Projection::Accepted(accepted) = observation.projection else {
             continue;
         };
-        let name = accepted.name.to_utf8().unwrap_or_default();
-        if agent_runtime_support::pylower::python_lower(&name) == "torch" {
+        if agent_runtime_support::text::lowercase(&accepted.name) == "torch" {
             return Ok(Some(accepted));
         }
     }
@@ -543,9 +542,7 @@ fn thrown_from_pin(raised: PinRaised) -> Stop {
 fn output_of(version: &PyStr, used_url: PyStr, requirement: &AcceptedRequirement) -> Flow<Report> {
     let mut pin: Option<&PyStr> = None;
     for (operator, specifier_version) in &requirement.specifiers {
-        if operator.to_utf8().as_deref() == Some("==")
-            || operator.to_utf8().as_deref() == Some("===")
-        {
+        if matches!(operator.as_str(), "==" | "===") {
             pin = Some(specifier_version);
         }
     }
@@ -569,11 +566,7 @@ fn output_of(version: &PyStr, used_url: PyStr, requirement: &AcceptedRequirement
             requirement
                 .specifiers
                 .iter()
-                .filter(|(operator, _)| {
-                    operator
-                        .to_utf8()
-                        .is_some_and(|text| operators.contains(&text.as_str()))
-                })
+                .filter(|(operator, _)| operators.contains(&operator.as_str()))
                 .map(|(_, specifier_version)| specifier_version.clone())
                 .collect()
         };

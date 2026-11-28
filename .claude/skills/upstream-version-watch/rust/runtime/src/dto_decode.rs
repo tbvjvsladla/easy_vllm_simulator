@@ -8,6 +8,9 @@
 use crate::dto::decode_hex;
 use agent_runtime_support::pydyn::{dict_key, ensure_hashable};
 use agent_runtime_support::pyvalue::{DictKey, Opaque, PyDict, PyValue, Typed};
+use agent_runtime_support::json::call::{Signature, Source};
+use agent_runtime_support::json::wire::Text;
+use agent_runtime_support::text::{CodePointString, Failure};
 use num_bigint::BigInt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -244,6 +247,35 @@ pub(crate) fn decode_optional_call(members: &PyDict) -> Result<(Vec<PyValue>, Py
         .map_err(|problem| format!("kwargs_dto: {problem}"))?
         .unwrap_or_default();
     Ok((args, kwargs))
+}
+
+/// Bind the names in a tagged call without re-encoding its values. The caller
+/// still needs the original DTO objects for identity and after-call records.
+pub(crate) fn bind_required<'a, const N: usize>(
+    signature: &Signature,
+    args: &'a [PyValue],
+    kwargs: &'a PyDict,
+) -> Result<[(&'a PyValue, Source); N], Failure> {
+    let keywords: Vec<_> = kwargs
+        .iter()
+        .map(|(key, value)| (Text::from_code_points(key.code_points().to_vec()), value))
+        .collect();
+    let sources: [Source; N] = signature
+        .sources(args.len(), keywords.iter().map(|(key, _)| key))
+        .map_err(|error| Failure::with_message(
+            "TypeError",
+            CodePointString::from_code_points(error.message_points()),
+        ))?
+        .try_into()
+        .expect("signature and required arguments have the same arity");
+    Ok(sources.map(|source| {
+        let value = match source {
+            Source::Positional(index) => &args[index],
+            Source::Keyword(index) => keywords[index].1,
+            Source::Default => unreachable!("required parameters have no default"),
+        };
+        (value, source)
+    }))
 }
 
 #[cfg(test)]

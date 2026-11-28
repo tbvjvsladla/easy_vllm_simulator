@@ -64,7 +64,6 @@ pub mod torch_cli;
 pub mod torch_main;
 pub mod torch_pin;
 pub mod torch_traceback;
-mod unicode_class;
 pub mod version_api;
 pub mod version_bench;
 pub mod wheel_api;

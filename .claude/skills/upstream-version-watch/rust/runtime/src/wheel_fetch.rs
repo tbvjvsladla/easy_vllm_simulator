@@ -26,6 +26,7 @@ use crate::http_direct::request::{RequestHeaders, SurrogateCarrier};
 use crate::http_direct::url::RequestUrl;
 use crate::http_direct::{Dial, PyException};
 use crate::wheel_json::{loads_bytes, JsonFailure, JsonSite};
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 
@@ -231,7 +232,7 @@ fn refusal(boundary: &'static str, detail: impl Into<String>) -> ScopeRefusal {
 }
 
 /// `str(url)` as `Request.full_url` takes it.
-fn url_text(url: &PyValue) -> PyStr {
+pub(crate) fn url_text(url: &PyValue) -> PyStr {
     match url {
         PyValue::Str(text) => text.clone(),
         other => other.display_text(),
@@ -285,18 +286,18 @@ pub(crate) fn open_url_text(
 
 /// `fetch_json(url)` with the original's two headers.
 pub fn fetch_json(
-    url: &PyValue,
+    url: &PyStr,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
-) -> Result<PyValue, FetchError> {
+) -> Result<Record, FetchError> {
     let headers =
         RequestHeaders::new(&API_HEADERS).expect("the two headers are plain ASCII tokens");
-    let body = open_url(url, &headers, environment, dialer)?;
+    let body = open_url_text(url, &headers, environment, dialer)?;
     loads_bytes(&body).map_err(FetchError::from)
 }
 
 /// [`fetch_json`] for a URL that is already text, over this process's environment and real connections.
-pub fn fetch_json_process(url: &PyValue) -> Result<PyValue, FetchError> {
+pub fn fetch_json_process(url: &PyStr) -> Result<Record, FetchError> {
     fetch_json(
         url,
         &FetchEnvironment::from_process(),

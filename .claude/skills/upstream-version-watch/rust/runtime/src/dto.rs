@@ -1,9 +1,11 @@
 //! The typed value DTO: the collision-free tag arrays of the declared profile (`r33_codec.py`). Scalar types, bytes, dates, tuples, dict
 //! order and set membership stay observable; an alias is its value; a value that contains itself is outside the profile.
 
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::text::CodePointString;
 use agent_runtime_support::pyvalue::{float_repr, PyDict, PyValue, Typed};
 
-fn tag(name: &str, data: PyValue) -> PyValue {
+pub(crate) fn tag(name: &str, data: PyValue) -> PyValue {
     PyValue::List(vec![PyValue::str(name), data])
 }
 
@@ -19,6 +21,27 @@ pub(crate) fn decode_hex(hex: &str) -> Option<Vec<u8>> {
         .step_by(2)
         .map(|offset| u8::from_str_radix(&hex[offset..offset + 2], 16).ok())
         .collect()
+}
+
+/// Project an open JSON document at a tagged DTO or exception boundary.
+pub fn json_value(value: &Record) -> PyValue {
+    match value {
+        Record::Null => PyValue::None,
+        Record::Bool(value) => PyValue::Bool(*value),
+        Record::Integer(digits) => PyValue::Int(digits.parse().expect("validated JSON integer")),
+        Record::Float(value) => PyValue::Float(*value),
+        Record::String(value) => {
+            PyValue::Str(CodePointString::from_code_points(value.code_points().collect()))
+        }
+        Record::Array(items) => PyValue::List(items.iter().map(json_value).collect()),
+        Record::Object(members) => {
+            let mut map = PyDict::with_capacity(members.len());
+            for (key, value) in members {
+                map.insert(CodePointString::from_code_points(key.code_points().collect()), json_value(value));
+            }
+            PyValue::Dict(map)
+        }
+    }
 }
 
 /// The refusal of a value outside the profile (a program's refusal, never a business value).

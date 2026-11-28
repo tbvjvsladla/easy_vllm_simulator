@@ -1,15 +1,10 @@
 //! The few `str` operations of CPython that the HTTP parsing depends on, over text decoded from ISO-8859-1 (so every code point is below U+0100).
 
-use agent_runtime_support::pystr::is_python_space;
+pub use agent_runtime_support::text::is_space;
 
 /// `bytes.decode("iso-8859-1")`.
 pub fn latin1(bytes: &[u8]) -> String {
     bytes.iter().map(|&byte| char::from(byte)).collect()
-}
-
-/// `str.isspace()` of one character.
-pub fn is_space(character: char) -> bool {
-    is_python_space(u32::from(character))
 }
 
 /// `str.strip()`.

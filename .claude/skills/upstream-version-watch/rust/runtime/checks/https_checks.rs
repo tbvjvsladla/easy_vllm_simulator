@@ -1188,7 +1188,7 @@ fn a_python_text_with_a_lone_surrogate_is_carried_explicitly_and_keeps_both_kind
         error.message.to_utf8().unwrap(),
         "'ascii' codec can't encode characters in position 5-6: ordinal not in range(128)"
     );
-    let ErrorValue::Plain(PyValue::Str(object)) = &error.args[1] else {
+    let ErrorValue::Scalar(upstream_runtime::http_direct::ErrorScalar::Text(object)) = &error.args[1] else {
         panic!("the second argument is the encoded text")
     };
     let mut expected: Vec<u32> = "GET /".chars().map(u32::from).collect();

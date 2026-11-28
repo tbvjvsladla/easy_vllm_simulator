@@ -11,7 +11,7 @@
 //!   `unsupported_operation`, `malformed_input_dto`, `non_text_input` or the name of an [`super::UnsupportedDomain`]. A refusal is never the business
 //!   result of a parse.
 
-use super::projection::{observe_loads, SCOPE};
+use super::projection::{observe_loads_points, SCOPE};
 use crate::dto::encode;
 use crate::dto_decode::decode;
 use crate::parser_service::Request;
@@ -49,7 +49,7 @@ pub fn answer(line: &PyStr) -> PyValue {
             "input_dto is outside the typed profile",
         );
     };
-    let projection = match observe_loads(text) {
+    let projection = match observe_loads_points(text.code_points()) {
         Ok(projection) => projection,
         Err(domain) => return request.refuse(domain.name(), domain.detail()),
     };

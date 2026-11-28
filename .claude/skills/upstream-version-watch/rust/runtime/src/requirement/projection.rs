@@ -17,11 +17,11 @@ pub const SUPPORTED_HASH_SEEDS: [u32; 2] = [0, 17];
 /// What `main` reads from an accepted requirement.
 pub struct AcceptedRequirement {
     /// `req.name`, as written.
-    pub name: PyStr,
+    pub name: String,
     /// `str(req.specifier)`.
     pub specifier_text: PyStr,
     /// `[(s.operator, s.version) for s in req.specifier]`: in the iteration order of the specifier set.
-    pub specifiers: Vec<(PyStr, PyStr)>,
+    pub specifiers: Vec<(String, PyStr)>,
 }
 
 /// The projection of one constructor call.
@@ -51,14 +51,22 @@ pub fn project_requirement(
     value: &PyValue,
     secret: &HashSecret,
 ) -> Result<Observation, UnsupportedDomain> {
-    let PyValue::Str(source) = value.peel() else {
-        // the argument is passed to `re.match`, which raises `TypeError` for anything but a str: an Exception `main` skips
-        return Ok(Observation {
-            projection: Projection::Rejected,
-            stderr: String::new(),
-        });
+    let source = match value.peel() {
+        PyValue::Str(source) => Some(source.code_points()),
+        _ => None,
     };
-    project_text(source.code_points(), secret)
+    project_input(source, secret)
+}
+
+/// The constructor is skipped when the request did not supply text.
+pub(crate) fn project_input(
+    source: Option<&[u32]>,
+    secret: &HashSecret,
+) -> Result<Observation, UnsupportedDomain> {
+    match source {
+        Some(points) => project_text(points, secret),
+        None => Ok(Observation { projection: Projection::Rejected, stderr: String::new() }),
+    }
 }
 
 /// Projects a requirement from the code points of a TOML or DTO string.
@@ -100,14 +108,14 @@ fn construct(source: &[u32], secret: &HashSecret) -> Result<Observation, Unsuppo
         .iter()
         .map(|specifier| {
             (
-                text(specifier.operator().to_vec()),
+                specifier.operator().iter().copied().map(|point| char::from_u32(point).expect("operator is ASCII")).collect(),
                 text(specifier.version().to_vec()),
             )
         })
         .collect();
     Ok(Observation {
         projection: Projection::Accepted(AcceptedRequirement {
-            name: text(parsed.name),
+            name: parsed.name.into_iter().map(|point| char::from_u32(point).expect("identifier contains only scalars")).collect(),
             specifier_text: text(set.text()),
             specifiers,
         }),
@@ -123,7 +131,7 @@ impl Projection {
             Projection::Rejected => fields.set("accepted", PyValue::Bool(false)),
             Projection::Accepted(accepted) => {
                 fields.set("accepted", PyValue::Bool(true));
-                fields.set("name", PyValue::Str(accepted.name.clone()));
+                fields.set("name", PyValue::str(&accepted.name));
                 fields.set(
                     "specifier_text",
                     PyValue::Str(accepted.specifier_text.clone()),
@@ -136,7 +144,7 @@ impl Projection {
                             .iter()
                             .map(|(operator, version)| {
                                 PyValue::Tuple(vec![
-                                    PyValue::Str(operator.clone()),
+                                    PyValue::str(operator),
                                     PyValue::Str(version.clone()),
                                 ])
                             })

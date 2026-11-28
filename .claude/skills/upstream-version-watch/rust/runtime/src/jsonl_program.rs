@@ -4,8 +4,7 @@
 //! standard input is then left alone. Nothing else selects a file, a program or a provider.
 
 use crate::{api::render, events::read_request};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::{CodePointString as PyStr, Failure};
 use agent_runtime_support::pyvalue::PyValue;
 use recipe_runtime::memory_system::{adopt_input_fd, input_fd_option};
 use recipe_runtime::stdio::os_failure;
@@ -24,11 +23,9 @@ pub(crate) fn evaluate_lines(
     input: &[u8],
     answer: &dyn Fn(&PyStr) -> PyValue,
 ) -> Result<Vec<u8>, Failure> {
-    let text = PyStr::from_surrogateescape(input);
-    let newline = u32::from('\n');
     let mut out = Vec::new();
-    for piece in text.code_points().split(|&point| point == newline) {
-        let line = PyStr::from_code_points(piece.to_vec());
+    for bytes in input.split(|&byte| byte == b'\n') {
+        let line = PyStr::from_surrogateescape(bytes);
         if line.strip().is_empty() {
             continue;
         }

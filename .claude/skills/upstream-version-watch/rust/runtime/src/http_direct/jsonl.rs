@@ -17,6 +17,8 @@ use super::{
     SCOPE,
 };
 use crate::dto::encode;
+use crate::dto_decode::bind_required;
+use agent_runtime_support::json::call::{required, Param, Signature};
 use crate::torch_pin::Raised;
 use crate::version_api::{parse_request, record as refusal_record, Request};
 use agent_runtime_support::failure::Failure;
@@ -68,6 +70,7 @@ fn dto(value: &PyValue) -> PyValue {
 fn error_value(value: &ErrorValue) -> PyValue {
     match value {
         ErrorValue::Plain(plain) => dto(plain),
+        ErrorValue::Scalar(scalar) => scalar.dto(),
         ErrorValue::Exception(error) => {
             PyValue::List(vec![PyValue::str("exception"), exception_value(error)])
         }
@@ -170,15 +173,25 @@ impl FetchReport {
     }
 }
 
-/// The `url` of a request: one positional or one keyword argument, nothing else.
-fn url_argument<'a>(request: &'a Request, function: &str) -> Result<&'a PyValue, String> {
-    match (request.args.as_slice(), request.kwargs.len()) {
-        ([url], 0) => Ok(url),
-        ([], 1) => request
-            .kwargs
-            .get("url")
-            .ok_or_else(|| "the only keyword argument is 'url'".to_string()),
-        _ => Err(format!("{function} takes exactly one argument: url")),
+struct FetchRequest {
+    url: String,
+}
+
+impl FetchRequest {
+    /// These services have their own request error wording for one positional or keyword.
+    fn bind(request: &Request, function: &'static str) -> Result<Result<Self, FetchFailure>, String> {
+        const URL: &[Param] = &[required("url")];
+        let signature = Signature {
+            name: function,
+            params: URL,
+            rest: false,
+        };
+        if !matches!((request.args.len(), request.kwargs.len()), (1, 0) | (0, 1)) {
+            return Err(format!("{function} takes exactly one argument: url"));
+        }
+        let [(url, _)] = bind_required(&signature, &request.args, &request.kwargs)
+            .map_err(|_| "the only keyword argument is 'url'".to_string())?;
+        Ok(plain_url(url).map(|url| Self { url }))
     }
 }
 
@@ -207,11 +220,11 @@ pub(crate) fn answer_request(
             PyStr::new(&request.operation).repr()
         ));
     }
-    let url = match url_argument(&request, service.function) {
-        Ok(url) => url,
+    let bound = match FetchRequest::bind(&request, service.function) {
+        Ok(bound) => bound,
         Err(message) => return refuse(&message),
     };
-    let outcome = plain_url(url).and_then(|url| fetch(&url));
+    let outcome = bound.and_then(|bound| fetch(&bound.url));
     FetchReport {
         request,
         scope: service.scope,

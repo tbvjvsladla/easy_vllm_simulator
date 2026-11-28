@@ -6,9 +6,7 @@
 
 use super::failure::{ascii_encode_error, invalid_url, PyException};
 use super::url::HttpTarget;
-use agent_runtime_support::pystr::PyStr;
-#[cfg(test)]
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 /// `urllib.request.OpenerDirector.addheaders`: `User-agent: Python-urllib/<major>.<minor>` of the pinned interpreter.
 pub const USER_AGENT: &str = "Python-urllib/3.12";
@@ -370,25 +368,26 @@ mod request_line_tests {
     #[test]
     fn the_exception_carries_the_whole_request_line_and_the_span_as_constructor_arguments() {
         let error = refused("/\u{e9}", &SurrogateCarrier::none());
-        let object = PyValue::str("GET /\u{e9} HTTP/1.1");
+        use crate::http_direct::{ErrorScalar, ErrorValue};
+        let object = ErrorScalar::Text(PyStr::new("GET /\u{e9} HTTP/1.1"));
         assert_eq!(error.class, "UnicodeEncodeError");
         assert_eq!(error.module, "builtins");
-        let args: Vec<&PyValue> = error
+        let args: Vec<&ErrorScalar> = error
             .args
             .iter()
             .map(|arg| match arg {
-                crate::http_direct::failure::ErrorValue::Plain(value) => value,
+                ErrorValue::Scalar(value) => value,
                 other => panic!("a plain argument, not {other:?}"),
             })
             .collect();
         assert_eq!(
             args,
             vec![
-                &PyValue::str("ascii"),
+                &ErrorScalar::Text(PyStr::new("ascii")),
                 &object,
-                &PyValue::int(5),
-                &PyValue::int(6),
-                &PyValue::str("ordinal not in range(128)")
+                &ErrorScalar::Integer(5.into()),
+                &ErrorScalar::Integer(6.into()),
+                &ErrorScalar::Text(PyStr::new("ordinal not in range(128)"))
             ]
         );
         let attributes: Vec<&str> = error.attributes.iter().map(|(name, _)| *name).collect();
