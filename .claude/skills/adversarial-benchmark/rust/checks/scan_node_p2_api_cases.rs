@@ -3,10 +3,17 @@
 use agent_runtime_support::pyjson::loads_text;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
-use std::net::TcpListener;
+use role_contract::scan_node::Res;
+use role_contract::scan_node_files::{FileFault, Files};
+use role_contract::scan_node_probe::{Capture, Host};
+use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use sweep_stop::cli::Streams;
+use sweep_stop::scan_node_boundary::FixedClock;
+use sweep_stop::scan_node_cli::{self, Local, World};
+use sweep_stop::stdout::StdoutProfile;
 
 const SCENARIOS: &str = include_str!("data/scan_node/p23_scenarios.json");
 const CLI_GOLDEN: &str = include_str!("data/scan_node/p23_cli_golden.json");
@@ -255,16 +262,153 @@ fn node_name() -> String {
         .to_string()
 }
 
+/// The saved reachable-peer row needs a successful TCP result. Replay its declared commands
+/// and peer reachability through the scanner's existing effect boundaries.
+struct ReachablePeer {
+    commands: PyValue,
+    case: PathBuf,
+}
+
+impl Host for ReachablePeer {
+    fn which(&self, program: &[u8]) -> bool {
+        let name = std::str::from_utf8(program).expect("fixture command name");
+        member_opt(&self.commands, name).is_some()
+    }
+
+    fn capture(&self, argv: &[Vec<u8>], stdin: Option<&[u8]>, _timeout: Option<f64>) -> Capture {
+        let name = std::str::from_utf8(&argv[0]).expect("fixture command name");
+        if name == "ssh" {
+            assert_eq!(
+                stdin,
+                Some(role_contract::scan_node_probe::PEER_HW_PROBE.as_bytes())
+            );
+        } else {
+            assert_eq!(stdin, None);
+        }
+        let entries = items(member(&self.commands, name));
+        let entry = entries
+            .iter()
+            .find(|entry| {
+                let words: Vec<_> = items(member(entry, "match")).iter().map(text_of).collect();
+                words == ["*"]
+                    || (words.len() == argv.len() - 1
+                        && words
+                            .iter()
+                            .zip(&argv[1..])
+                            .all(|(word, arg)| word == "*" || word.as_bytes() == arg))
+            })
+            .expect("a declared command matches");
+        let bytes = |field| {
+            member_opt(entry, field).map_or_else(Vec::new, |value| text_of(&value).into_bytes())
+        };
+        let code = match member_opt(entry, "rc") {
+            Some(PyValue::Int(code)) => i32::try_from(code).expect("fixture exit code"),
+            None => 0,
+            _ => panic!("non-integer fixture exit code"),
+        };
+        Capture::Exited {
+            code,
+            stdout: bytes("stdout"),
+            stderr: bytes("stderr"),
+        }
+    }
+
+    fn list_dir(&self, path: &[u8]) -> Option<Vec<Vec<u8>>> {
+        assert_eq!(path, b"/sys/class/infiniband");
+        Some(Vec::new())
+    }
+
+    fn read_file(&self, path: &[u8]) -> Option<Vec<u8>> {
+        assert_eq!(path, b"/sys/class/net/enp1s0f1np1/mtu");
+        None
+    }
+
+    fn tcp_connect(&self, host: &str, port: u16, timeout: Option<f64>) -> bool {
+        assert_eq!((host, port, timeout), ("127.0.0.1", 52082, Some(5.0)));
+        true
+    }
+
+    fn resolve(&self, _name: &str) -> Option<Vec<String>> {
+        panic!("the fixture provides an interface address")
+    }
+
+    fn https_head_ok(&self, _authority: &str, _timeout: Option<f64>) -> bool {
+        panic!("the fixture requests no egress check")
+    }
+
+    fn machine(&self) -> String {
+        "aarch64".into()
+    }
+
+    fn stderr_line(&self, _text: &PyStr) {}
+    fn peer_error(&self, _what: &str, _cause: &PyStr) {}
+}
+
+impl Local for ReachablePeer {
+    fn node(&self) -> String {
+        "<NODE>".into()
+    }
+    fn user(&self) -> Res<OsString> {
+        Ok("<USER>".into())
+    }
+    fn cwd(&self) -> Res<PathBuf> {
+        Ok(self.case.clone())
+    }
+    fn is_dir(&self, _path: &Path) -> bool {
+        panic!("the fixture requests no model probe")
+    }
+    fn hf_token_present(&self) -> Option<bool> {
+        panic!("the fixture requests no model probe")
+    }
+}
+
+impl Files for ReachablePeer {
+    fn exists(&self, _path: &[u8]) -> bool {
+        false
+    }
+    fn read(&self, _path: &[u8]) -> Result<Vec<u8>, FileFault> {
+        Err(FileFault {
+            errno: 2,
+            strerror: "No such file or directory".into(),
+        })
+    }
+}
+
+fn reachable_peer_row(case: &Path, args: &[String], row: &PyValue) -> (i32, Vec<u8>, Vec<u8>) {
+    let mut dirs = items(member(row, "path_dirs")).into_iter();
+    let name = text_of(&dirs.next().expect("fixture scenario"));
+    assert!(dirs.next().is_none(), "one combined scenario");
+    let scenarios = parse(SCENARIOS);
+    let commands = member(member(member(&scenarios, "dirs"), &name), "commands").clone();
+    let fixture = ReachablePeer {
+        commands,
+        case: case.into(),
+    };
+    let clock = FixedClock {
+        hour: "2026112900".into(),
+        provenance: "unused by the blocked row",
+    };
+    let world = World {
+        host: &fixture,
+        files: &fixture,
+        clock: &clock,
+        local: &fixture,
+    };
+    let (mut input, mut stdout, mut stderr) = (std::io::empty(), Vec::new(), Vec::new());
+    let args: Vec<_> = args.iter().map(|arg| PyStr::new(arg)).collect();
+    let mut io = Streams::new(
+        &mut input,
+        &mut stdout,
+        &mut stderr,
+        StdoutProfile::of_process(),
+    );
+    let code = scan_node_cli::run(&args, &mut io, &world);
+    (code, stdout, stderr)
+}
+
 #[test]
 fn every_saved_p3_command_line_row_is_reproduced_by_the_native_scanner() {
     let golden = parse(CLI_GOLDEN);
-    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
-    let listener_port = listener.local_addr().expect("addr").port();
-    let accept = std::thread::spawn(move || {
-        while let Ok((stream, _)) = listener.accept() {
-            drop(stream);
-        }
-    });
     let is_root = Command::new("id")
         .arg("-u")
         .output()
@@ -307,11 +451,7 @@ fn every_saved_p3_command_line_row_is_reproduced_by_the_native_scanner() {
             .join(":");
         let args: Vec<String> = items(member(&row, "args"))
             .iter()
-            .map(|arg| {
-                text_of(arg)
-                    .replace("<CASE>", &case_text)
-                    .replace("52082", &listener_port.to_string())
-            })
+            .map(|arg| text_of(arg).replace("<CASE>", &case_text))
             .collect();
         let mut command = Command::new(env!("CARGO_BIN_EXE_scan_node"));
         command
@@ -326,18 +466,23 @@ fn every_saved_p3_command_line_row_is_reproduced_by_the_native_scanner() {
                 command.env(key.to_utf8().expect("key"), text_of(value));
             }
         }
-        let output = command.output().expect("run scan_node");
+        let (code, stdout, stderr) = if id == "S50C13" {
+            reachable_peer_row(&case, &args, &row)
+        } else {
+            let output = command.output().expect("run scan_node");
+            (
+                output.status.code().expect("exit code"),
+                output.stdout,
+                output.stderr,
+            )
+        };
         let first_exit = match member(&row, "first_exit").peel() {
             PyValue::Int(code) => code.to_string(),
             other => panic!("exit {}", other.repr()),
         };
-        assert_eq!(
-            output.status.code().map(|code| code.to_string()),
-            Some(first_exit),
-            "{id}: first exit"
-        );
-        let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
-        let stderr = String::from_utf8(output.stderr).expect("utf-8 stderr");
+        assert_eq!(code.to_string(), first_exit, "{id}: first exit");
+        let stdout = String::from_utf8(stdout).expect("utf-8 stdout");
+        let stderr = String::from_utf8(stderr).expect("utf-8 stderr");
         if !host_row {
             let want_out = text_of(member(&row, "stdout")).replace("<CASE>", &case_text);
             let want_err = text_of(member(&row, "stderr")).replace("<CASE>", &case_text);
@@ -354,7 +499,6 @@ fn every_saved_p3_command_line_row_is_reproduced_by_the_native_scanner() {
                 text.replace(&case_text, "<CASE>")
                     .replace(&format!("\"{node}\""), "\"<NODE>\"")
                     .replace("\"ssh_user\": \"tester\"", "\"ssh_user\": \"<USER>\"")
-                    .replace(&listener_port.to_string(), "52082")
             };
             let mut mine = parse(&tokenize(&stdout));
             let mut saved = parse(&text_of(member(&row, "stdout_tokenized")));
@@ -387,7 +531,6 @@ fn every_saved_p3_command_line_row_is_reproduced_by_the_native_scanner() {
         }
         covered.push(id);
     }
-    drop(accept);
     if aarch64 {
         assert_eq!(
             covered.len(),

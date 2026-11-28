@@ -1,8 +1,9 @@
 //! Scan-node contract checks for the clock and file boundaries, public CLI, launcher availability, and workspace env-mode correction.
 
-use agent_runtime_support::pystr::PyStr;
 use role_contract::scan_node::Failure;
-use role_contract::scan_node_files::{read_manifest_field, read_manifest_topology, Files};
+use role_contract::scan_node_files::{
+    read_manifest_field, read_manifest_topology, Files, ManifestReadError,
+};
 use role_contract::scan_node_manifest::Clock;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
@@ -108,12 +109,13 @@ fn manifest_reads_preserve_raw_paths_nul_and_deferred_decode_errors() {
         b"\x1ctopology: \"single\" # note\r\nmodel_source:\r\n\xe2",
     )
     .expect("raw-path fixture");
-    let path = PyStr::from_surrogateescape(file.as_os_str().as_bytes());
+    let path = file;
     let topology = read_manifest_topology(&StdFiles, &path).expect("topology before decode error");
     let blank = read_manifest_field(&StdFiles, &path, "model_source").expect("present empty field");
     let trailing = read_manifest_field(&StdFiles, &path, "nas_model_path");
-    let mut nul_path = path;
-    nul_path.push_str("\0suffix");
+    let mut nul_path = path.into_os_string();
+    nul_path.push("\0suffix");
+    let nul_path = std::path::PathBuf::from(nul_path);
     let absent = read_manifest_topology(&StdFiles, &nul_path);
     std::fs::remove_dir_all(root).expect("remove fixture");
 
@@ -121,7 +123,7 @@ fn manifest_reads_preserve_raw_paths_nul_and_deferred_decode_errors() {
     assert_eq!(blank.as_deref(), Some(""));
     assert!(matches!(
         trailing,
-        Err(Failure::Raised(error))
+        Err(ManifestReadError::InvalidText(Failure::Raised(error)))
             if error.class == "UnicodeDecodeError"
                 && error.message.equals("'utf-8' codec can't decode byte 0xe2 in position 0: unexpected end of data")
     ));

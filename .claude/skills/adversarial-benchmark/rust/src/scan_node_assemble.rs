@@ -15,7 +15,6 @@ use crate::scan_node_build_method::{
     initialize_at, parse_capability, CAPABILITY_FLAG, METHOD_FLAG,
 };
 use crate::scan_node_cli::World;
-use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::yaml::to_block_text;
 use agent_runtime_support::{
     json,
@@ -167,16 +166,16 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
         Ok(policy) => policy,
         Err(error) => return fail(io, EXIT_USAGE, &error.to_string()),
     };
-    let mut hw = probe::collect_local_hw(world.host).report();
-    match probe::scan_gpu_memory(world.host) {
-        Ok(memory) => memory.add_to_report(&mut hw),
+    let hardware = probe::collect_local_hw(world.host);
+    let memory = match probe::scan_gpu_memory(world.host) {
+        Ok(memory) => memory,
         Err(_) => return fail(io, EXIT_NOT_VALID, "GPU 메모리 측정 실패 — 서브 manifest 를 쓰지 않는다"),
-    }
+    };
     let mut values = values;
     if let Some(map) = values.as_object_mut() {
         map.insert("topology".into(), Value::from(topology_name.as_str()));
     }
-    let hw = match Value::try_from(&PyValue::Dict(hw)) {
+    let hw = match hardware.assembly_report(&memory) {
         Ok(hw) => hw,
         Err(error) => return fail(io, EXIT_NOT_VALID, &format!("manifest 를 YAML 로 쓸 수 없다: {error}")),
     };

@@ -1,11 +1,11 @@
 //! P2 of `scan_node` (`role_contract::scan_node_probe`) over a SCRIPTED host: every outside effect is a declared literal of this check
 //! (commands, `/sys` entries, sockets, resolver answers), so the decisions - order of probes, parsing, folding of failures, key order of
 //! the facts - are exercised without a machine. Nothing here is measured on hardware; the real host is covered by the `sweep-stop`
-//! checks (own fake commands, own loopback listener). Expected values follow the original's source text and the closed P23 rows.
+//! checks (fixture commands and injected peer reachability). Expected values follow the original's source text and the closed P23 rows.
 
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use role_contract::scan_node::Failure;
+use role_contract::scan_node::{Failure, GateReportValue};
 use role_contract::scan_node_probe::{self as probe, Capture, Host};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -124,7 +124,7 @@ fn roce_host(table: &'static str) -> Scripted {
 }
 
 fn interconnect_report(host: &dyn Host) -> role_contract::scan_node::Res<PyValue> {
-    let (mut public, detail) = probe::detect_interconnect(host)?.report(None);
+    let (mut public, detail) = probe::detect_interconnect(host)?.report::<PyValue>(None);
     for (key, value) in detail.iter() {
         public.insert(key.clone(), value.clone());
     }
@@ -215,7 +215,7 @@ fn local_hw_runs_nvcc_first_then_the_dictionary_in_key_order_with_the_originals_
     let host = gpu_host();
     let hw = probe::collect_local_hw(&host);
     assert_eq!(
-        shown(&PyValue::Dict(hw.report())),
+        shown(&PyValue::record(hw.report_fields().into())),
         r#"{"cpu_arch": "aarch64", "gpu_model": "NVIDIA GB10", "gpus_per_node": 1, "cuda": "13.2", "driver": "580.95.05"}"#
     );
     let order: Vec<String> = host
@@ -240,7 +240,12 @@ fn local_hw_runs_nvcc_first_then_the_dictionary_in_key_order_with_the_originals_
     );
     assert_eq!(probe::scan_cuda_version(&host).as_deref(), Some("132"));
     let mut report = PyDict::new();
-    probe::scan_gpu_memory(&host).expect("memory").add_to_report(&mut report);
+    for (key, value) in probe::scan_gpu_memory(&host)
+        .expect("memory")
+        .report_fields::<PyValue>()
+    {
+        report.set(key, value);
+    }
     assert_eq!(
         shown(&PyValue::Dict(report)),
         r#"{"gpu_memory_model": "unified", "gpu_vram_mib": null, "compute_capability": "12.1"}"#
@@ -476,7 +481,7 @@ fn peer_egress_and_model_env_follow_the_originals_probe_text_and_folding() {
         assert_eq!(String::from_utf8_lossy(stdin.expect("input")), "[ -d /nas/models ] && echo NAS=1 || echo NAS=0\nLC_ALL=C grep -aEq '^[[:space:]]*HF_TOKEN=.*[!#-&(-~]' '/h/w s'/envs/.env 2>/dev/null && echo TOK=1 || echo TOK=0\n");
         out(0, "NAS=0\nTOK=1\nother\n")
     });
-    let found = probe::collect_peer_model_env(
+    let found = probe::collect_peer_model_env_value(
         &env,
         &s("u@h"),
         &s("/nas/models"),
@@ -488,7 +493,7 @@ fn peer_egress_and_model_env_follow_the_originals_probe_text_and_folding() {
         shown(&PyValue::from(found)),
         r#"{"nas_reachable": false, "hf_token_present": true, "probed": true, "source": "measured:peer-ssh"}"#
     );
-    let nothing = probe::collect_peer_model_env(
+    let nothing = probe::collect_peer_model_env_value(
         &Scripted::default(),
         &s("u@h"),
         &PyValue::None,
@@ -582,8 +587,14 @@ fn the_sub_hf_token_probe_run_by_a_shell_answers_as_the_main_rule_over_the_same_
                 assert!(!String::from_utf8_lossy(&ran.stdout).contains(VALUE) && ran.stderr.is_empty(), "{ran:?}");
                 Capture::Exited { code: ran.status.code().unwrap_or(-1), stdout: ran.stdout, stderr: ran.stderr }
             });
-            let found = probe::collect_peer_model_env(&ssh, &s("u@h"), &PyValue::None, &s(&work_dir.display().to_string()), &PyValue::None)
-                .expect("env");
+            let found = probe::collect_peer_model_env_value(
+                &ssh,
+                &s("u@h"),
+                &PyValue::None,
+                &s(&work_dir.display().to_string()),
+                &PyValue::None,
+            )
+            .expect("env");
             let rendered = shown(&PyValue::from(found));
             assert_eq!(
                 rendered,

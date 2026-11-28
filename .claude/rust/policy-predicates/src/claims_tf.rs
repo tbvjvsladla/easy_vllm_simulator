@@ -286,31 +286,30 @@ struct GateCase<'a> {
 }
 
 fn gate(c: &GateCase) -> R<(String, String, i64)> {
-    use role_contract::scan_node::{evaluate_gate, GateArgs};
-    let opt_b = |v: Option<bool>| v.map(PyValue::Bool).unwrap_or(PyValue::None);
-    let args = GateArgs {
-        declared: PyValue::str(c.declared),
-        ic_present: PyValue::Bool(c.ic),
-        peer_given: PyValue::Bool(c.peer_given),
-        peer_reachable: opt_b(c.peer_reachable),
-        bandwidth: c.bandwidth.map(PyValue::Float).unwrap_or(PyValue::None),
-        bw_floor: PyValue::Float(180.0),
-        per_port_gbps: PyValue::None,
-        per_port_floor: PyValue::None,
-        branch: PyValue::str(c.branch),
-        branch_topo: PyValue::str(c.branch_topo),
-        mani_topo: PyValue::str(c.mani_topo),
-        mani_path: PyValue::str("manifest.yaml"),
-        peer_ip: c.peer_ip.map(PyValue::str).unwrap_or(PyValue::None),
-        egress_self: PyValue::None,
-        egress_peer: PyValue::None,
-        model_env_ok: PyValue::None,
-        model_env_reason: PyValue::None,
-        manifest_read_error: PyValue::None,
+    use role_contract::scan_node::{ObservedGate, ScanTopology};
+
+    let args = ObservedGate {
+        declared: ScanTopology::parse(c.declared)
+            .ok_or_else(|| Fail::new("ValueError", "invalid scanner topology case"))?,
+        ic_present: c.ic,
+        peer_given: c.peer_given,
+        peer_reachable: c.peer_reachable.unwrap_or_default(),
+        bandwidth: c.bandwidth,
+        bw_floor: 180.0,
+        per_port_gbps: None,
+        per_port_floor: None,
+        branch: Some(c.branch),
+        branch_topo: Some(c.branch_topo),
+        mani_topo: Some(c.mani_topo),
+        mani_path: Path::new("manifest.yaml"),
+        peer_ip: c.peer_ip.map(std::ffi::OsStr::new),
+        egress_self: None,
+        egress_peer: None,
+        model_env_blocker: None,
+        manifest_read_error: None,
     };
-    let out = evaluate_gate(&args).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))?;
-    let field = |k: &str| out.gate.get(k).and_then(jstr).unwrap_or_default();
-    Ok((field("branch"), field("status"), i64::from(out.exit_code)))
+    sweep_stop::scan_node_cli::observed_gate_status(&args)
+        .map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))
 }
 
 fn contract(man: &str) -> R<(bool, i32)> {

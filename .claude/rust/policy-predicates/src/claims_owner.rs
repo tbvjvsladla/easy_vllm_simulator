@@ -168,12 +168,12 @@ pub(crate) fn evaluate(man: &str, topology: &str) -> R<role_contract::manifest_g
 }
 
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C3() -> R {
-    use role_contract::scan_node::{ExactInteger, GpuMemory};
+    use role_contract::scan_node::{ExactInteger, GpuMemory, ScanTopology};
     use role_contract::scan_node_manifest::{emit_observed_manifest, ManifestScan};
     use role_contract::scan_node_probe::{Hardware, Interconnect};
     let scan_src = read(".claude/rust/role-contract/src/scan_node_manifest.rs")?;
     let scan = ManifestScan {
-        topology: &agent_runtime_support::pystr::PyStr::new("single"),
+        topology: ScanTopology::Single,
         hardware: &Hardware {
             cpu_arch: Some("aarch64".into()),
             gpu_model: None,

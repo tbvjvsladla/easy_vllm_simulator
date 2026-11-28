@@ -4,11 +4,12 @@
 
 use crate::scan_node::{
     as_str, attribute_error, dict_get, dict_get_or, dict_of, equals_text, is_none, or,
-    platform_preset, raise, shown, subscript, text, yaml_str, yaml_text, Failure, Res,
+    platform_preset, raise, shown, subscript, text, yaml_str, yaml_text, Failure, Res, ScanTopology,
 };
-use agent_runtime_support::pydyn::{iterate, Text};
+use agent_runtime_support::pydyn::iterate;
 use agent_runtime_support::pystr::{is_decimal_digit, PyStr};
-use agent_runtime_support::pyvalue::{float_repr, PyDict, PyValue};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::{Map, Value};
 
 /// The local wall-clock hour as `%Y%m%d%H`: the second boundary of P1 (the first is the file reads). The pure functions never see it.
@@ -556,7 +557,7 @@ pub struct ScannedNode {
 }
 
 pub struct ManifestScan<'a> {
-    pub topology: &'a PyStr,
+    pub topology: ScanTopology,
     pub hardware: &'a crate::scan_node_probe::Hardware,
     pub memory: &'a crate::scan_node::GpuMemory,
     pub interconnect: &'a crate::scan_node_probe::Interconnect,
@@ -611,7 +612,10 @@ fn null_text() -> PyStr {
 }
 
 fn quote_verbatim(value: &PyStr) -> PyStr {
-    Text::new().lit("\"").str(value).lit("\"").done()
+    let mut quoted = PyStr::new("\"");
+    quoted.push_py(value);
+    quoted.push_str("\"");
+    quoted
 }
 
 fn present_text(value: &Option<PyStr>) -> Option<&PyStr> {
@@ -744,7 +748,9 @@ pub fn emit_manifest_block(result: &PyValue, clock: &dyn Clock) -> Res<PyStr> {
     let ic = subscript(result, "interconnect")?;
     let hca_items = subscript(&ic, "hca_devices")?;
     let joined = agent_runtime_support::pydyn::join(", ", &hca_items)?;
-    let hcas = Text::new().lit("[").str(&joined).lit("]").done();
+    let mut hcas = PyStr::new("[");
+    hcas.push_py(&joined);
+    hcas.push_str("]");
     let topo = if equals_text(&subscript(result, "topology_declared")?, "multi") {
         "multi"
     } else {
@@ -884,63 +890,44 @@ fn render_manifest(block: ManifestBlock) -> PyStr {
         preset_source,
     } = block;
     let mut out = PyStr::default();
-    let mut push = |parts: Text| {
-        out.push_py(&parts.done());
-        out.push_str("\n");
-    };
-    push(Text::new().lit("# 테라포밍 완수 Flag (attestation · plan_26063018) — scan §1.5 3자일치 통과 시 기입(보수적)."));
-    push(Text::new().lit("terraforming:"));
-    push(Text::new().lit("  complete: true"));
-    push(
-        Text::new()
-            .lit("  branch_verified: true   # git 브랜치 ↔ topology ↔ scan 3자일치 단언 통과"),
-    );
-    push(
-        Text::new()
-            .lit("  scanned_at: \"")
-            .str(&scanned_at)
-            .lit("\""),
-    );
-    push(Text::new().lit("self_role: main"));
-    push(Text::new().lit("topology: ").lit(topo));
-    push(Text::new().lit("cpu_arch: \"").str(&cpu_arch).lit("\""));
-    push(Text::new().lit("cuda_version: ").str(&cuda));
-    push(Text::new().lit("gpus_per_node: ").str(&gpus));
-    push(Text::new().lit("gpu_model: ").str(&gpu_model));
-    push(Text::new().lit("driver_version: ").str(&driver));
-    push(
-        Text::new()
-            .lit("gpu_memory_model: ")
-            .str(&memory_model)
-            .lit("   # unified(GB10 류 · memory.total [N/A]) | discrete"),
-    );
-    push(Text::new().lit("gpu_vram_mib: ").str(&vram));
-    push(
-        Text::new()
-            .lit("compute_capability: ")
-            .str(&compute)
-            .lit("   # nvidia-smi compute_cap → resolve_build_track"),
-    );
+    macro_rules! line {
+        ($prefix:expr $(, $text:expr)? $(; $value:expr $(, $suffix:expr)?)?) => {{
+            out.push_str($prefix);
+            $(out.push_str($text);)?
+            $(out.push_py($value); $(out.push_str($suffix);)?)?
+            out.push_str("\n");
+        }};
+    }
+    line!("# 테라포밍 완수 Flag (attestation · plan_26063018) — scan §1.5 3자일치 통과 시 기입(보수적).");
+    line!("terraforming:");
+    line!("  complete: true");
+    line!("  branch_verified: true   # git 브랜치 ↔ topology ↔ scan 3자일치 단언 통과");
+    line!("  scanned_at: \""; &scanned_at, "\"");
+    line!("self_role: main");
+    line!("topology: ", topo);
+    line!("cpu_arch: \""; &cpu_arch, "\"");
+    line!("cuda_version: "; &cuda);
+    line!("gpus_per_node: "; &gpus);
+    line!("gpu_model: "; &gpu_model);
+    line!("driver_version: "; &driver);
+    line!("gpu_memory_model: "; &memory_model, "   # unified(GB10 류 · memory.total [N/A]) | discrete");
+    line!("gpu_vram_mib: "; &vram);
+    line!("compute_capability: "; &compute, "   # nvidia-smi compute_cap → resolve_build_track");
     if let Some(source) = model_source {
-        push(Text::new().lit("model_source: ").str(&source));
+        line!("model_source: "; &source);
     } else {
-        push(Text::new().lit("model_source: __REQUIRED__   # managed|ephemeral|custom — 인터뷰 확정값. 미기입 시 manifest_contract exit 5(3 런타임 스킬 info-only)"));
+        line!("model_source: __REQUIRED__   # managed|ephemeral|custom — 인터뷰 확정값. 미기입 시 manifest_contract exit 5(3 런타임 스킬 info-only)");
     }
     if let Some(nas) = nas {
-        push(Text::new().lit("nas_model_path: ").str(&nas));
+        line!("nas_model_path: "; &nas);
     } else {
-        push(Text::new().lit("nas_model_path: __REQUIRED__   # render_sub_env NAS_MOUNT 필수 — 미기입 시 렌더 exit 2"));
+        line!("nas_model_path: __REQUIRED__   # render_sub_env NAS_MOUNT 필수 — 미기입 시 렌더 exit 2");
     }
     if let Some(egress) = egress {
-        push(Text::new().lit("network:"));
-        push(
-            Text::new()
-                .lit("  egress: ")
-                .str(&egress)
-                .lit("          # --check-egress 실측(hf_reachable/gateway_reachable)"),
-        );
+        line!("network:");
+        line!("  egress: "; &egress, "          # --check-egress 실측(hf_reachable/gateway_reachable)");
     }
-    push(Text::new().lit("nodes:"));
+    line!("nodes:");
     for NodeBlock {
         role,
         host,
@@ -952,76 +939,61 @@ fn render_manifest(block: ManifestBlock) -> PyStr {
         verified,
     } in nodes
     {
-        push(Text::new().lit("  - role: ").str(&role));
-        push(Text::new().lit("    host: \"").str(&host).lit("\""));
+        line!("  - role: "; &role);
+        line!("    host: \""; &host, "\"");
         if let Some(node_id) = node_id {
-            push(Text::new().lit("    node_id: ").str(&node_id));
+            line!("    node_id: "; &node_id);
         } else {
-            push(
-                Text::new().lit(
-                    "    node_id: __REQUIRED__   # established propagation exact-scope identity",
-                ),
-            );
+            line!("    node_id: __REQUIRED__   # established propagation exact-scope identity");
         }
         if is_sub {
-            push(
-                Text::new()
-                    .lit("    hostname: ")
-                    .str(&hostname)
-                    .lit("   # CLAUDE.template SUB_HOSTNAME 계약"),
-            );
+            line!("    hostname: "; &hostname, "   # CLAUDE.template SUB_HOSTNAME 계약");
         } else {
-            push(Text::new().lit("    hostname: ").str(&hostname));
+            line!("    hostname: "; &hostname);
         }
         if let Some(ssh_user) = ssh_user {
-            push(Text::new().lit("    ssh_user: ").str(&ssh_user));
+            line!("    ssh_user: "; &ssh_user);
         } else {
-            push(
-                Text::new()
-                    .lit("    ssh_user: __REQUIRED__   # sync_to_sub 주소 해소·A2A 위임 계정"),
-            );
+            line!("    ssh_user: __REQUIRED__   # sync_to_sub 주소 해소·A2A 위임 계정");
         }
         if let Some(work_dir) = work_dir {
-            push(Text::new().lit("    work_dir: ").str(&work_dir));
+            line!("    work_dir: "; &work_dir);
         } else {
-            push(Text::new().lit("    work_dir: __REQUIRED__   # 서브 프로젝트 절대경로(--sub-work-dir 로 주입 가능)"));
+            line!("    work_dir: __REQUIRED__   # 서브 프로젝트 절대경로(--sub-work-dir 로 주입 가능)");
         }
         if is_sub {
             if let Some([gpu_model, driver, cuda]) = verified {
-                push(Text::new().lit("    hw_verified: true        # --peer-ssh 동질성 단언 통과 → A2A 위임 키 발급 자격"));
-                push(Text::new().lit("    gpu_model: ").str(&gpu_model));
-                push(Text::new().lit("    driver_version: ").str(&driver));
-                push(Text::new().lit("    cuda_version_raw: ").str(&cuda));
+                line!("    hw_verified: true        # --peer-ssh 동질성 단언 통과 → A2A 위임 키 발급 자격");
+                line!("    gpu_model: "; &gpu_model);
+                line!("    driver_version: "; &driver);
+                line!("    cuda_version_raw: "; &cuda);
             } else {
-                push(Text::new().lit("    hw_verified: false       # --peer-ssh 동질성 미검증 → 위임 키 미발급(info-only)"));
+                line!("    hw_verified: false       # --peer-ssh 동질성 미검증 → 위임 키 미발급(info-only)");
             }
         }
     }
     if empty_roster {
-        push(Text::new().lit("  []   # 노드 미등록. single 도 서브 등록이 가능하다(§2.7.0) — 등록 시 위 형식으로 추가"));
+        line!("  []   # 노드 미등록. single 도 서브 등록이 가능하다(§2.7.0) — 등록 시 위 형식으로 추가");
     }
-    push(Text::new().lit("interconnect:"));
-    push(Text::new().lit("  type: ").str(&ic_type));
-    push(Text::new().lit("  hca_devices: ").str(&hcas));
-    push(Text::new().lit("  gid_index: ").str(&gid));
-    push(Text::new().lit("  socket_iface: ").str(&socket));
-    push(Text::new().lit("  mtu: ").str(&mtu));
-    push(Text::new().lit("  bandwidth_gbps: ").str(&bandwidth));
-    push(
-        Text::new()
-            .lit("  bandwidth_source: ")
-            .lit(bandwidth_source),
+    line!("interconnect:");
+    line!("  type: "; &ic_type);
+    line!("  hca_devices: "; &hcas);
+    line!("  gid_index: "; &gid);
+    line!("  socket_iface: "; &socket);
+    line!("  mtu: "; &mtu);
+    line!("  bandwidth_gbps: "; &bandwidth);
+    line!("  bandwidth_source: ", bandwidth_source);
+    line!("  platform_preset: ", preset);
+    line!(
+        "  platform_preset_source: ",
+        &format!(
+            "{}{}",
+            &preset_source, "   # 결정론 파생(헌법 §결정론 규율 — 값 옆에 출처)"
+        )
     );
-    push(Text::new().lit("  platform_preset: ").lit(preset));
-    push(
-        Text::new()
-            .lit("  platform_preset_source: ")
-            .lit(&preset_source)
-            .lit("   # 결정론 파생(헌법 §결정론 규율 — 값 옆에 출처)"),
-    );
-    push(Text::new().lit("# ⚠ `__REQUIRED__` 가 남아 있으면 그 manifest 는 아직 불완전하다 — 하류(manifest_contract·render_sub_env)가"));
-    push(Text::new().lit("#   그 자리에서 fail-closed 한다. 값을 채우거나 해당 스캔 플래그(--model-source·--peer-ssh·--sub-work-dir)를 주고 재스캔한다."));
-    push(Text::new().lit("# ⚠ host_safety.installed(true|false): terraforming 세션 최종 Y/N 답변 후 기입(scan 무증거 기입 ✗ · Flag 와 독립 —"));
-    push(Text::new().lit("#   안전체계 미설치여도 Flag valid. 헌법 §호스트 안전체계 따름정리 선택화 · plan_26071115)."));
+    line!("# ⚠ `__REQUIRED__` 가 남아 있으면 그 manifest 는 아직 불완전하다 — 하류(manifest_contract·render_sub_env)가");
+    line!("#   그 자리에서 fail-closed 한다. 값을 채우거나 해당 스캔 플래그(--model-source·--peer-ssh·--sub-work-dir)를 주고 재스캔한다.");
+    line!("# ⚠ host_safety.installed(true|false): terraforming 세션 최종 Y/N 답변 후 기입(scan 무증거 기입 ✗ · Flag 와 독립 —");
+    line!("#   안전체계 미설치여도 Flag valid. 헌법 §호스트 안전체계 따름정리 선택화 · plan_26071115).");
     out
 }

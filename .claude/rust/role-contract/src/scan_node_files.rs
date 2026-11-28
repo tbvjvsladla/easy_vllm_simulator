@@ -10,9 +10,10 @@ use crate::scan_node::{
 use crate::scan_node_probe::Interconnect;
 use agent_runtime_support::pydyn::iterate;
 use agent_runtime_support::pysort::{py_eq, sorted_by_key};
-use agent_runtime_support::pystr::{is_python_space, PyStr};
+use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{json, Map, Value};
+use agent_runtime_support::text::{decode_utf8, is_space, DecodeReason};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -125,7 +126,7 @@ fn split_lines(valid: &str) -> Vec<String> {
 }
 
 fn decode_lines(bytes: &[u8]) -> Res<Lines> {
-    match std::str::from_utf8(bytes) {
+    match decode_utf8(bytes) {
         Ok(valid) => Ok(Lines {
             lines: split_lines(valid),
             deferred: None,
@@ -136,25 +137,9 @@ fn decode_lines(bytes: &[u8]) -> Res<Lines> {
                     "invalid UTF-8 in a file longer than the 8192-byte decoder chunk is not modelled",
                 ));
             }
-            let start = error.valid_up_to();
-            match error.error_len() {
-                Some(length) => {
-                    let lead = bytes[start];
-                    let reason = if (0x80..=0xC1).contains(&lead) || lead >= 0xF5 {
-                        "invalid start byte"
-                    } else {
-                        "invalid continuation byte"
-                    };
-                    let end = if reason == "invalid start byte" {
-                        start + 1
-                    } else {
-                        start + length
-                    };
-                    Err(Failure::Raised(unicode_decode_error(
-                        bytes, start, end, reason,
-                    )))
-                }
-                None => {
+            let start = error.range.start;
+            match error.reason {
+                DecodeReason::UnexpectedEnd => {
                     // An incomplete sequence at the end waits in the incremental decoder; it fails only when the reader reaches the end.
                     let valid = std::str::from_utf8(&bytes[..start]).unwrap_or("");
                     let pending = &bytes[start..];
@@ -168,22 +153,31 @@ fn decode_lines(bytes: &[u8]) -> Res<Lines> {
                         )),
                     })
                 }
+                reason => Err(Failure::Raised(unicode_decode_error(
+                    bytes,
+                    start,
+                    error.range.end,
+                    &reason.to_string(),
+                ))),
             }
         }
     }
 }
 
 /// The error text of `OSError(errno, strerror, filename)`: `[Errno N] strerror: 'filename'`.
-fn os_error(fault: &FileFault, filename: &PyStr) -> Raised {
-    let message = format!(
+fn os_error_message(fault: &FileFault, filename: &PyStr) -> String {
+    format!(
         "[Errno {}] {}: {}",
         fault.errno,
         fault.strerror,
         filename.repr()
-    );
+    )
+}
+
+fn os_error(fault: &FileFault, filename: &PyStr) -> Raised {
     Raised {
         class: "OSError",
-        message: PyStr::new(&message),
+        message: PyStr::new(&os_error_message(fault, filename)),
         ctor: vec![
             PyValue::int(fault.errno),
             text(&fault.strerror),
@@ -208,7 +202,7 @@ fn read_nccl(files: &dyn Files, path: &Path, sep: Option<&str>) -> Res<NcclField
     let decoded = decode_lines(&bytes)?;
     if let Some(sep) = sep.filter(|sep| !sep.is_empty()) {
         let prefixes = NCCL_KEYS.map(|key| (key, format!("{key}{sep}")));
-        let space = |ch: char| is_python_space(u32::from(ch));
+        let space = is_space;
         for line in &decoded.lines {
             let line = line.trim_matches(space);
             for (key, prefix) in &prefixes {
@@ -479,36 +473,62 @@ pub fn read_manifest_line_of(files: &dyn Files, path: &PyValue, prefix: &PyValue
     read_manifest_value(files, path, prefix)
 }
 
+/// An existing manifest can be unreadable or contain invalid text.
+#[derive(Debug)]
+pub enum ManifestReadError {
+    Unreadable {
+        path: std::path::PathBuf,
+        fault: FileFault,
+    },
+    InvalidText(Failure),
+}
+
+impl ManifestReadError {
+    pub fn unreadable_message(path: &Path, fault: &FileFault) -> PyStr {
+        let mut message = PyStr::from_surrogateescape(path.as_os_str().as_bytes());
+        let cause = os_error_message(fault, &message);
+        message.push_str(": ");
+        message.push_str(&cause);
+        message
+    }
+
+    pub fn into_failure(self) -> Failure {
+        match self {
+            Self::InvalidText(failure) => failure,
+            Self::Unreadable { path, fault } => {
+                let mut message = PyStr::from_surrogateescape(path.as_os_str().as_bytes());
+                let cause = os_error(&fault, &message);
+                message.push_str(": ");
+                message.push_py(&cause.message);
+                Failure::Raised(Raised {
+                    class: "ManifestUnreadable",
+                    ctor: vec![PyValue::Str(message.clone())],
+                    ctor_kwargs: Vec::new(),
+                    message,
+                    cause: Some(Box::new(cause)),
+                })
+            }
+        }
+    }
+}
+
 fn read_manifest_line(
     files: &dyn Files,
-    path: &PyStr,
+    path: &Path,
     prefix: Option<&str>,
-) -> Res<Option<String>> {
-    if has_nul(path) {
+) -> Result<Option<String>, ManifestReadError> {
+    let path_bytes = path.as_os_str().as_bytes();
+    if path_bytes.contains(&0) || !files.exists(path_bytes) {
         return Ok(None);
     }
-    let path_bytes = fs_bytes(path)?;
-    if !files.exists(&path_bytes) {
-        return Ok(None);
-    }
-    let bytes = match files.read(&path_bytes) {
-        Ok(bytes) => bytes,
-        Err(fault) => {
-            let cause = os_error(&fault, path);
-            let mut message = path.clone();
-            message.push_str(": ");
-            message.push_py(&cause.message);
-            return Err(Failure::Raised(Raised {
-                class: "ManifestUnreadable",
-                ctor: vec![PyValue::Str(message.clone())],
-                ctor_kwargs: Vec::new(),
-                message,
-                cause: Some(Box::new(cause)),
-            }));
-        }
-    };
-    let decoded = decode_lines(&bytes)?;
-    let space = |ch: char| is_python_space(u32::from(ch));
+    let bytes = files
+        .read(path_bytes)
+        .map_err(|fault| ManifestReadError::Unreadable {
+            path: path.to_path_buf(),
+            fault,
+        })?;
+    let decoded = decode_lines(&bytes).map_err(ManifestReadError::InvalidText)?;
+    let space = is_space;
     for line in &decoded.lines {
         let stripped = line.trim_matches(space);
         if prefix.is_some_and(|prefix| stripped.starts_with(prefix)) {
@@ -520,24 +540,41 @@ fn read_manifest_line(
         }
     }
     if let Some(error) = decoded.deferred {
-        return Err(Failure::Raised(error));
+        return Err(ManifestReadError::InvalidText(Failure::Raised(error)));
     }
     Ok(None)
 }
 
 /// Read the first matching top-level `key: value`. Paths retain their filesystem bytes.
-pub fn read_manifest_field(files: &dyn Files, path: &PyStr, key: &str) -> Res<Option<String>> {
+pub fn read_manifest_field(
+    files: &dyn Files,
+    path: &Path,
+    key: &str,
+) -> Result<Option<String>, ManifestReadError> {
     read_manifest_line(files, path, Some(&format!("{key}:")))
 }
 
 /// Read the manifest's `topology:` value.
-pub fn read_manifest_topology(files: &dyn Files, path: &PyStr) -> Res<Option<String>> {
+pub fn read_manifest_topology(
+    files: &dyn Files,
+    path: &Path,
+) -> Result<Option<String>, ManifestReadError> {
     read_manifest_line(files, path, Some("topology:"))
 }
 
 fn read_manifest_value(files: &dyn Files, path: &PyValue, prefix: &PyStr) -> Res<PyValue> {
     // A prefix containing a surrogate cannot match decoded UTF-8, but file errors still apply.
-    let found = read_manifest_line(files, &path_text(path, false)?, prefix.to_utf8().as_deref())?;
+    let path = path_text(path, false)?;
+    if has_nul(&path) {
+        return Ok(PyValue::None);
+    }
+    let bytes = fs_bytes(&path)?;
+    let found = read_manifest_line(
+        files,
+        Path::new(OsStr::from_bytes(&bytes)),
+        prefix.to_utf8().as_deref(),
+    )
+    .map_err(ManifestReadError::into_failure)?;
     Ok(found.as_deref().map_or(PyValue::None, text))
 }
 
@@ -573,6 +610,5 @@ pub fn read_manifest_field_value(files: &dyn Files, path: &PyValue, key: &PyValu
 
 /// Replay the typed fixture's path validation before reading the topology.
 pub fn read_manifest_topology_value(files: &dyn Files, path: &PyValue) -> Res<PyValue> {
-    let found = read_manifest_topology(files, &path_text(path, false)?)?;
-    Ok(found.as_deref().map_or(PyValue::None, text))
+    read_manifest_value(files, path, &PyStr::new("topology:"))
 }
