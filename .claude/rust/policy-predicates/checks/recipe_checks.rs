@@ -4,11 +4,13 @@
 //!     makes the targeted clause fail with exactly the expected `<Class>: <message>`;
 //!   * the two clauses whose inputs are only the owner library (C4 gate machine, KV C3 transfer) are run on another
 //!     machine through their scenario functions and must fail with the expected requirement.
-//! One sequential test: the predicates read the repository root from `POLICY_PREDICATES_REPO`, and C8 sets `PATH`.
+//! Tests are serialized because the predicates read the repository root from `POLICY_PREDICATES_REPO`, and C8 sets `PATH`.
 use policy_predicates::claims::{self, Impl};
 use policy_predicates::claims_recipe as rx;
+use policy_predicates::support::TempDir;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
@@ -55,6 +57,8 @@ const CLAUSES: [&str; 9] = [
 ];
 
 const RT: &str = ".claude/skills/vllm-recipe-explorer/rust/runtime/src";
+const CLEANUP_C8: &str = "HOST_SAFETY_LAYERED_DEFENSE.C8";
+static REPO_ENV: Mutex<()> = Mutex::new(());
 
 /// (clause, file, old, new, expected failure)
 fn mutations() -> Vec<(&'static str, String, &'static str, &'static str, &'static str)> {
@@ -86,6 +90,7 @@ fn mutations() -> Vec<(&'static str, String, &'static str, &'static str, &'stati
 
 #[test]
 fn recipe_clauses() {
+    let _env = REPO_ENV.lock().unwrap();
     std::env::set_var("POLICY_PREDICATES_REPO", repo());
     for c in CLAUSES {
         assert_eq!(run_clause(c), None, "{c} must pass on the real tree");
@@ -116,4 +121,34 @@ fn recipe_clauses() {
     }
     std::env::set_var("POLICY_PREDICATES_REPO", repo());
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cleanup_c8_requires_the_removal_call_after_the_dry_run_return() {
+    let _env = REPO_ENV.lock().unwrap();
+    let repo = repo();
+    std::env::set_var("POLICY_PREDICATES_REPO", &repo);
+    assert_eq!(run_clause(CLEANUP_C8), None);
+
+    let relative = format!("{RT}/cleanup_docker.rs");
+    let source = std::fs::read_to_string(repo.join(&relative)).unwrap();
+    let (before_guard, guard_and_after) = source.split_once("    if !apply {\n").unwrap();
+    let (guard_body, removals_and_after) =
+        guard_and_after.split_once("    let mut fails = 0;\n").unwrap();
+    let (removal_loop, after_removals) = removals_and_after.split_once("\n    }\n").unwrap();
+    let mutated = format!(
+        "{before_guard}    let mut fails = 0;\n{removal_loop}\n    }}\n    if !apply {{\n{guard_body}{after_removals}"
+    );
+    let root = TempDir::new("pp-cleanup-c8-order-").unwrap();
+    let owner = root.path().join(relative);
+    std::fs::create_dir_all(owner.parent().unwrap()).unwrap();
+    std::fs::write(owner, mutated).unwrap();
+
+    std::env::set_var("POLICY_PREDICATES_REPO", root.path());
+    let failure = run_clause(CLEANUP_C8);
+    std::env::set_var("POLICY_PREDICATES_REPO", &repo);
+    assert_eq!(
+        failure.as_deref(),
+        Some("PredicateFailure: the dry-run early-return must precede the human-approved delete section in source order")
+    );
 }

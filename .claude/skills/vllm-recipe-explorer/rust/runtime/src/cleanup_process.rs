@@ -15,11 +15,12 @@
 
 use crate::escalation::Raised;
 use crate::functional_smoke::Observe;
-use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::text::{CodePointString, EncodeFailure};
+use std::ffi::OsString;
 use std::io::Read;
 use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -76,24 +77,103 @@ fn optional_hex(bytes: &Option<Vec<u8>>) -> PyValue {
 }
 
 enum CommandLine<'a> {
-    Text(&'a [PyStr]),
+    Native(&'a [CommandArg<'a>]),
     External(&'a PyValue),
 }
 
 impl CommandLine<'_> {
-    fn display(&self) -> PyStr {
+    fn display(&self) -> CodePointString {
         match self {
-            Self::Text(args) => PyStr::new(&format!(
+            Self::Native(args) => CodePointString::new(&format!(
                 "[{}]",
-                args.iter().map(PyStr::repr).collect::<Vec<_>>().join(", ")
+                args.iter()
+                    .map(|arg| arg.repr())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )),
             Self::External(cmd) => cmd.display_text(),
         }
     }
 }
 
-fn trace_args(args: &[PyStr]) -> PyValue {
-    PyValue::List(args.iter().cloned().map(PyValue::Str).collect())
+#[derive(Clone, Copy)]
+pub(crate) enum CommandArg<'a> {
+    Utf8(&'a str),
+    Text(&'a CodePointString),
+    NonPath {
+        type_name: &'static str,
+        original: &'a PyValue,
+    },
+}
+
+impl<'a> CommandArg<'a> {
+    pub(crate) fn from_external(value: &'a PyValue) -> Self {
+        match value.peel() {
+            PyValue::Str(text) => Self::Text(text),
+            other => Self::NonPath {
+                type_name: other.type_name(),
+                original: value,
+            },
+        }
+    }
+
+    fn encode(self) -> Result<OsString, ArgumentError> {
+        match self {
+            Self::Utf8(text) => Ok(OsString::from(text)),
+            Self::Text(text) => text
+                .to_surrogateescape_bytes()
+                .map(OsString::from_vec)
+                .map_err(ArgumentError::Encoding),
+            Self::NonPath { type_name, .. } => Err(ArgumentError::Type(type_name)),
+        }
+    }
+
+    fn repr(self) -> String {
+        match self {
+            Self::Utf8(text) => CodePointString::new(text).repr(),
+            Self::Text(text) => text.repr(),
+            Self::NonPath { original, .. } => original.repr(),
+        }
+    }
+
+    fn trace(self) -> PyValue {
+        match self {
+            Self::Utf8(text) => PyValue::str(text),
+            Self::Text(text) => PyValue::Str(text.clone()),
+            Self::NonPath { original, .. } => original.clone(),
+        }
+    }
+
+    fn display(self) -> CodePointString {
+        match self {
+            Self::Utf8(text) => CodePointString::new(text),
+            Self::Text(text) => text.clone(),
+            Self::NonPath { original, .. } => original.display_text(),
+        }
+    }
+}
+
+enum ArgumentError {
+    Type(&'static str),
+    Encoding(EncodeFailure),
+    EmbeddedNull,
+}
+
+impl From<ArgumentError> for RunFailure {
+    fn from(error: ArgumentError) -> Self {
+        match error {
+            ArgumentError::Type(type_name) => plain(
+                "TypeError",
+                &format!("expected str, bytes or os.PathLike object, not {type_name}"),
+            ),
+            ArgumentError::Encoding(error) => plain("UnicodeEncodeError", &error.message()),
+            ArgumentError::EmbeddedNull => plain("ValueError", "embedded null byte"),
+        }
+    }
+}
+
+fn trace_args(args: &[CommandArg<'_>]) -> PyValue {
+    PyValue::List(args.iter().map(|arg| arg.trace()).collect())
 }
 
 enum Timeout<'a> {
@@ -102,31 +182,12 @@ enum Timeout<'a> {
 }
 
 impl Timeout<'_> {
-    fn display(&self) -> PyStr {
+    fn display(&self) -> CodePointString {
         match self {
-            Self::Seconds(seconds) => PyStr::new(&seconds.to_string()),
+            Self::Seconds(seconds) => CodePointString::new(&seconds.to_string()),
             Self::External(timeout) => timeout.display_text(),
         }
     }
-}
-
-/// `os.fsencode(value)`: a `str` (lone surrogates that are escaped bytes become those bytes), else the `TypeError` of a non-path.
-fn fsencode(value: &PyValue) -> Result<Vec<u8>, RunFailure> {
-    match value.peel() {
-        PyValue::Str(text) => encode_arg(text),
-        other => Err(plain(
-            "TypeError",
-            &format!(
-                "expected str, bytes or os.PathLike object, not {}",
-                other.type_name()
-            ),
-        )),
-    }
-}
-
-fn encode_arg(text: &PyStr) -> Result<Vec<u8>, RunFailure> {
-    text.to_surrogateescape_bytes()
-        .map_err(|encode| plain("UnicodeEncodeError", &encode.message()))
 }
 
 /// `list(args)` of `_execute_child`.
@@ -166,7 +227,7 @@ fn candidates(executable: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// The `fork_exec` attempts: the child is created by the first candidate that executes; otherwise the `errno` Python reports.
-fn spawn(candidates: &[Vec<u8>], arguments: &[Vec<u8>]) -> Result<Child, i32> {
+fn spawn(candidates: &[Vec<u8>], arguments: &[OsString]) -> Result<Child, i32> {
     let (mut saved, mut last) = (0, 0);
     for candidate in candidates {
         let mut program = candidate.clone();
@@ -177,12 +238,8 @@ fn spawn(candidates: &[Vec<u8>], arguments: &[Vec<u8>]) -> Result<Child, i32> {
         }
         let mut command = Command::new(std::ffi::OsStr::from_bytes(&program));
         command
-            .arg0(std::ffi::OsStr::from_bytes(&arguments[0]))
-            .args(
-                arguments[1..]
-                    .iter()
-                    .map(|a| std::ffi::OsStr::from_bytes(a)),
-            )
+            .arg0(&arguments[0])
+            .args(&arguments[1..])
             .stdin(Stdio::inherit())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -218,11 +275,11 @@ impl<R: Read + AsRawFd> Pipe<R> {
 
 fn expired(
     cmd: &CommandLine<'_>,
-    timeout: &PyStr,
+    timeout: &CodePointString,
     stdout: Option<Vec<u8>>,
     stderr: Option<Vec<u8>>,
 ) -> RunFailure {
-    let mut message = PyStr::new("Command '");
+    let mut message = CodePointString::new("Command '");
     message.push_py(&cmd.display());
     message.push_str("' timed out after ");
     message.push_py(timeout);
@@ -394,7 +451,7 @@ fn communicate_inner(
                 let now_left = end - started.elapsed().as_secs_f64();
                 if now_left <= 0.0 {
                     let shown = agent_runtime_support::pyvalue::float_repr(left);
-                    return Err(expired(cmd, &PyStr::new(&shown), None, None));
+                    return Err(expired(cmd, &CodePointString::new(&shown), None, None));
                 }
                 delay = (delay * 2.0).min(now_left).min(0.05);
                 std::thread::sleep(Duration::from_secs_f64(delay));
@@ -425,15 +482,18 @@ fn note_popen(observer: &mut dyn Observe, executable: PyValue, args: PyValue) {
     );
 }
 
-fn launch(filename: &PyStr, arguments: &[Vec<u8>]) -> Result<Child, RunFailure> {
-    if arguments.iter().any(|argument| argument.contains(&0)) {
-        return Err(plain("ValueError", "embedded null byte"));
+fn launch(executable: CommandArg<'_>, arguments: &[OsString]) -> Result<Child, RunFailure> {
+    if arguments
+        .iter()
+        .any(|argument| argument.as_bytes().contains(&0))
+    {
+        return Err(ArgumentError::EmbeddedNull.into());
     }
-    let list = candidates(&arguments[0]);
+    let list = candidates(arguments[0].as_bytes());
     spawn(&list, arguments).map_err(|errno| {
         failure(Raised::from(crate::model_files::os_failure(
             &std::io::Error::from_raw_os_error(errno),
-            Some(filename),
+            Some(&executable.display()),
         )))
     })
 }
@@ -441,12 +501,15 @@ fn launch(filename: &PyStr, arguments: &[Vec<u8>]) -> Result<Child, RunFailure> 
 fn start(observer: &mut dyn Observe, cmd: &CommandLine<'_>) -> Result<Child, RunFailure> {
     let empty = || plain("IndexError", "list index out of range");
     match cmd {
-        CommandLine::Text(args) => {
-            let executable = args.first().ok_or_else(empty)?;
+        CommandLine::Native(args) => {
+            let executable = *args.first().ok_or_else(empty)?;
             if observer.enabled() {
-                note_popen(observer, PyValue::Str(executable.clone()), trace_args(args));
+                note_popen(observer, executable.trace(), trace_args(args));
             }
-            let arguments = args.iter().map(encode_arg).collect::<Result<Vec<_>, _>>()?;
+            let arguments = args
+                .iter()
+                .map(|arg| arg.encode())
+                .collect::<Result<Vec<_>, _>>()?;
             launch(executable, &arguments)
         }
         CommandLine::External(cmd) => {
@@ -455,11 +518,11 @@ fn start(observer: &mut dyn Observe, cmd: &CommandLine<'_>) -> Result<Child, Run
             if observer.enabled() {
                 note_popen(observer, executable.clone(), PyValue::List(args.clone()));
             }
-            let arguments = args.iter().map(fsencode).collect::<Result<Vec<_>, _>>()?;
-            let PyValue::Str(filename) = executable.peel() else {
-                unreachable!("the executable passed fsencode")
-            };
-            launch(filename, &arguments)
+            let arguments = args
+                .iter()
+                .map(|arg| CommandArg::from_external(arg).encode())
+                .collect::<Result<Vec<_>, _>>()?;
+            launch(CommandArg::from_external(executable), &arguments)
         }
     }
 }
@@ -471,7 +534,7 @@ fn run_command_line(
 ) -> Result<Completed, RunFailure> {
     if observer.enabled() {
         let command = match &cmd {
-            CommandLine::Text(args) => trace_args(args),
+            CommandLine::Native(args) => trace_args(args),
             CommandLine::External(value) => (*value).clone(),
         };
         let limit = match &timeout {
@@ -528,7 +591,7 @@ pub fn run(
         PyValue::List(items) => items
             .iter()
             .map(|item| match item {
-                PyValue::Str(text) => Some(text.clone()),
+                PyValue::Str(text) => Some(CommandArg::Text(text)),
                 _ => None,
             })
             .collect::<Option<Vec<_>>>(),
@@ -536,7 +599,7 @@ pub fn run(
     };
     let cmd = args
         .as_deref()
-        .map_or(CommandLine::External(cmd), CommandLine::Text);
+        .map_or(CommandLine::External(cmd), CommandLine::Native);
     let timeout = match timeout {
         PyValue::Int(seconds) => {
             u64::try_from(seconds).map_or(Timeout::External(timeout), Timeout::Seconds)
@@ -548,26 +611,30 @@ pub fn run(
 
 pub(crate) fn run_command(
     observer: &mut dyn Observe,
-    args: &[PyStr],
+    args: &[CommandArg<'_>],
     timeout_seconds: u64,
-) -> (i64, PyStr) {
+) -> (i64, CodePointString) {
     subprocess_text(run_command_line(
         observer,
-        CommandLine::Text(args),
+        CommandLine::Native(args),
         Timeout::Seconds(timeout_seconds),
     ))
 }
 
 /// The `_run` of the original: `(returncode, stdout decoded as UTF-8 with replacement)`, or `(1, str(error))` for any ordinary exception.
-pub fn run_text(observer: &mut dyn Observe, cmd: &PyValue, timeout: &PyValue) -> (i64, PyStr) {
+pub fn run_text(
+    observer: &mut dyn Observe,
+    cmd: &PyValue,
+    timeout: &PyValue,
+) -> (i64, CodePointString) {
     subprocess_text(run(observer, cmd, timeout))
 }
 
-fn subprocess_text(result: Result<Completed, RunFailure>) -> (i64, PyStr) {
+fn subprocess_text(result: Result<Completed, RunFailure>) -> (i64, CodePointString) {
     match result {
         Ok(done) => (
             done.returncode,
-            PyStr::new(&String::from_utf8_lossy(&done.stdout)),
+            CodePointString::new(&String::from_utf8_lossy(&done.stdout)),
         ),
         Err(failed) => (1, failed.raised.message),
     }

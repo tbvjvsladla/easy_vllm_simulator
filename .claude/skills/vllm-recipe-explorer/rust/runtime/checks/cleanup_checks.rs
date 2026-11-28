@@ -2214,6 +2214,71 @@ mod new_cases {
     }
 
     #[test]
+    fn invalid_dangling_targets_never_reach_the_child_and_apply_keeps_going() {
+        let images = concat!(
+            "{\"Repository\":\"<none>\",\"Tag\":\"<none>\",\"ID\":7}\n",
+            "{\"Repository\":\"<none>\",\"Tag\":\"<none>\"}\n",
+            "{\"Repository\":\"<none>\",\"Tag\":\"<none>\",\"ID\":\"nul\\u0000id\"}\n",
+            "{\"Repository\":\"<none>\",\"Tag\":\"<none>\",\"ID\":\"sha256:with space\"}\n",
+        );
+        let plan = [
+            exchange(&["ps", "-a", "--format", "{{.Image}}"], b"", 0),
+            exchange(
+                &["image", "ls", "-a", "--format", "{{json .}}"],
+                images.as_bytes(),
+                0,
+            ),
+            exchange(&["system", "df"], b"", 0),
+            exchange(&["rmi", "sha256:with space"], b"Deleted: image\n", 0),
+            exchange(
+                &["builder", "prune", "-f", "--filter", "unused-for=336h"],
+                b"",
+                0,
+            ),
+            exchange(&["system", "df"], b"", 0),
+        ];
+
+        let dry = lab("invalid-targets-dry", &plan, false);
+        let output = production(&dry, &[]);
+        assert_eq!(output.status.code(), Some(0));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("DRY-RUN 종료"));
+        assert_eq!(
+            dry.standin.calls(),
+            plan[..3]
+                .iter()
+                .map(|row| row.argv.clone())
+                .collect::<Vec<_>>()
+        );
+
+        let apply = lab("invalid-targets-apply", &plan, false);
+        let output = production(&apply, &["--apply"]);
+        assert_eq!(output.status.code(), Some(0));
+        assert!(output.stderr.is_empty());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        for (target, result) in [
+            (
+                "7",
+                "FAIL expected str, bytes or os.PathLike object, not int",
+            ),
+            (
+                "None",
+                "FAIL expected str, bytes or os.PathLike object, not NoneType",
+            ),
+            ("nul\0id", "FAIL embedded null byte"),
+            ("sha256:with space", "OK Deleted: image"),
+        ] {
+            assert!(stdout.contains(&format!("[cleanup] rmi {target:<60} {result}\n")));
+        }
+        assert!(stdout.contains("rmi 실패 3건"));
+        let state = apply.standin.state();
+        assert_eq!(
+            state.argv,
+            plan.iter().map(|row| row.argv.clone()).collect::<Vec<_>>()
+        );
+        assert!(!state.mismatch && !state.partial);
+    }
+
+    #[test]
     fn argument_forms_and_errors_are_argparses_and_the_hours_are_python_ints() {
         let plan = vec![
             exchange(&["ps", "-a", "--format", "{{.Image}}"], b"", 1),

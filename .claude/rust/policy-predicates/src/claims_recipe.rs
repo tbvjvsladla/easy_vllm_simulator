@@ -324,7 +324,7 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C8() -> R {
     let main_src = rust_fn_body(&src, "main")?;
     let dry_run_idx = index(&main_src, "if !apply {")?;
     let apply_section_idx = index_from(&main_src, "return Ok(());", dry_run_idx)?;
-    let rmi_idx = index(&main_src, "PyValue::str(\"rmi\")")?;
+    let rmi_idx = index(&main_src, "run_command(world, &rmi, 120)")?;
     req(dry_run_idx < apply_section_idx && apply_section_idx < rmi_idx, "the dry-run early-return must precede the human-approved delete section in source order")?;
     req(src.contains("Some(\"dry-run 표의 항목을 실제 삭제(사람 승인 후)\")"), "predicate requirement failed at original line 450")?;
     // never periodic: no scheduler dependency of the owner package and no wait/loop timer in the cleanup command.

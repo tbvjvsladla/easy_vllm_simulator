@@ -14,7 +14,7 @@
 //! Every file and process step is told to an [`Observe`] when the caller asks (the checks' control record); production tells nothing. The
 //! module's `REPO` is a value given to each call, never read from the environment. Nothing here knows a case, a provider or an answer.
 
-use crate::cleanup_process::{run_command, run_text};
+use crate::cleanup_process::{run_command, CommandArg, CommandArg::Utf8};
 use crate::cliparse::{Kind, Opt, Spec, Value};
 use crate::escalation::Raised;
 use crate::functional_smoke::Observe;
@@ -916,7 +916,7 @@ fn preserve_set_at(world: &mut World<'_>, repo: &PyStr, canonical_only: bool) ->
     // ④ the images of the containers that exist
     let (code, out) = run_command(
         world,
-        &["docker", "ps", "-a", "--format", "{{.Image}}"].map(text),
+        &["docker", "ps", "-a", "--format", "{{.Image}}"].map(Utf8),
         60,
     );
     if code == 0 {
@@ -931,7 +931,7 @@ fn preserve_set_at(world: &mut World<'_>, repo: &PyStr, canonical_only: bool) ->
 pub fn list_images(world: &mut World<'_>) -> Done<Vec<PyValue>> {
     let (code, out) = run_command(
         world,
-        &["docker", "image", "ls", "-a", "--format", "{{json .}}"].map(text),
+        &["docker", "image", "ls", "-a", "--format", "{{json .}}"].map(Utf8),
         60,
     );
     if code != 0 {
@@ -1068,6 +1068,13 @@ enum RemovalTarget {
 }
 
 impl RemovalTarget {
+    fn argument(&self) -> CommandArg<'_> {
+        match self {
+            Self::Text(target) => CommandArg::Text(target),
+            Self::External(target) => CommandArg::from_external(target),
+        }
+    }
+
     fn display(&self) -> PyStr {
         match self {
             Self::Text(target) => target.clone(),
@@ -1215,7 +1222,7 @@ pub fn main(
         print(world, &line)?;
     }
 
-    let df = ["docker", "system", "df"].map(text);
+    let df = ["docker", "system", "df"].map(Utf8);
     let (_, out) = run_command(world, &df, 60);
     print(
         world,
@@ -1238,19 +1245,8 @@ pub fn main(
 
     let mut fails = 0;
     for candidate in &candidates {
-        let (code, out) = match &candidate.target {
-            RemovalTarget::Text(target) => {
-                run_command(world, &[text("docker"), text("rmi"), target.clone()], 120)
-            }
-            RemovalTarget::External(target) => {
-                let command = PyValue::List(vec![
-                    PyValue::str("docker"),
-                    PyValue::str("rmi"),
-                    target.clone(),
-                ]);
-                run_text(world, &command, &PyValue::int(120))
-            }
-        };
+        let rmi = [Utf8("docker"), Utf8("rmi"), candidate.target.argument()];
+        let (code, out) = run_command(world, &rmi, 120);
         if code != 0 {
             fails += 1;
         }
@@ -1260,15 +1256,16 @@ pub fn main(
         line.push_py(&last_line(&out));
         print(world, &line)?;
     }
+    let unused_since = format!("unused-for={hours}h");
     let prune = [
         "docker",
         "builder",
         "prune",
         "-f",
         "--filter",
-        &format!("unused-for={hours}h"),
+        &unused_since,
     ]
-    .map(text);
+    .map(Utf8);
     let (code, out) = run_command(world, &prune, 600);
     print(
         world,
