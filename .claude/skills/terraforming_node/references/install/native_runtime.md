@@ -71,19 +71,28 @@ For `broad map`, supply `--state` under the active campaign's private `sweeps` d
 Choose a fresh ATTEMPT for each producer invocation. Use the current campaign and eligible READY run, with the same CONFIG as the serving cell. The entrypoint reserves the attempt directory and records the producer's exit there. An existing attempt is refused. Report attempts require a filesystem that supplies Linux directory creation time.
 
 ```sh
+full_rc=0
 "$NATIVE" full "$CONFIG" --report-attempt "$ATTEMPT" --native-run-id "$RUN" \
   --tool guidellm --bench-budget-mib "$BENCH_BUDGET_MIB" --concurrency "$CONCURRENCY" \
   --input-len "$INPUT_LEN" --output-len "$OUTPUT_LEN" --num-prompts "$NUM_PROMPTS" \
-  --warmups "$WARMUPS" --backend "$BACKEND" --dataset-spec "$DATASET_SPEC"
-"$NATIVE" report "$CAMPAIGN" "$CONFIG" "$RUN" full "$ATTEMPT"
+  --warmups "$WARMUPS" --backend "$BACKEND" --dataset-spec "$DATASET_SPEC" || full_rc=$?
+if [ "$full_rc" -eq 0 ]; then
+  "$NATIVE" report "$CAMPAIGN" "$CONFIG" "$RUN" full "$ATTEMPT"
+else
+  printf 'Native full exited %s\n' "$full_rc" >&2
+fi
 ```
 
 The protected `full` action defaults to GuideLLM. Use the approved measurement shape, allocation and dataset spec under R's Single output. Real dataset runs also require the existing private `--dataset-cache`, `--dataset-run-index` and, when applicable, `--dataset-sweep-salt` inputs. Export after the direct full returns 0. Status 8 is a private h25 decision request.
 
 ```sh
+lite_rc=0
 "$NATIVE" lite "$CONFIG" --report-attempt "$LITE_ATTEMPT" --native-run-id "$RUN" \
-  --backend "$BACKEND"
-"$NATIVE" report "$CAMPAIGN" "$CONFIG" "$RUN" lite "$LITE_ATTEMPT"
+  --backend "$BACKEND" || lite_rc=$?
+case "$lite_rc" in
+  0|6|7) "$NATIVE" report "$CAMPAIGN" "$CONFIG" "$RUN" lite "$LITE_ATTEMPT" ;;
+  *) printf 'Native lite exited %s\n' "$lite_rc" >&2 ;;
+esac
 ```
 
 A completed lite verdict carries its original status 0, 6 or 7. For the h25 lite-only choice, use the existing protected `reply` and `retain-lite` commands with the original `R/output/single/benchlog/native_reports/CAMPAIGN/CONFIG/RUN/LITE_ATTEMPT/lite_raw_CONFIG.json`. For a resize choice, use the successor run and a fresh attempt after the existing private successor check.
