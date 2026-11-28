@@ -194,7 +194,6 @@ if [ "$TOOL" = vllm ] && [ -n "$DATASET_SPEC" ]; then
 fi
 EF="$REPO/output/$TOPO/envs/.env.$CONFIG"
 [ -f "$EF" ] || { echo "[run_bench] envfile 없음: $EF" >&2; exit 2; }
-# shellcheck disable=SC1090
 readonly REPO SDIR TOPO CONFIG SERVE_PLANE
 if [ "$SERVE_PLANE" = native ]; then
   readonly BENCH_NATIVE_RECORD NATIVE_RUN_ID NATIVE_CAMPAIGN_ID NATIVE_PROCESS_ID
