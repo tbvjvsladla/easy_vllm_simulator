@@ -84,7 +84,9 @@
 | toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | policy-distribution, policy-predicates, policy-selftest |
 | toml_parser | 1.1.5+spec-1.1.0 | MIT OR Apache-2.0 | policy-distribution, policy-predicates, policy-selftest |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-gate, policy-predicates, policy-publisher, policy-selftest, terraforming |
+| tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT | wiki-desk |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | adversarial-benchmark, policy-predicates, py-boundary-guard |
+| unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | wiki-desk |
 | untrusted | 0.9.0 | ISC | adversarial-benchmark, hint-publisher, policy-audit, policy-distribution, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
 | ureq | 3.5.0 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |
 | ureq-proto | 0.6.5 | MIT OR Apache-2.0 | adversarial-benchmark, policy-audit, policy-predicates, policy-selftest, recipe-runtime, upstream-runtime |

@@ -252,3 +252,6 @@
 .claude/skills/vllm-recipe-explorer/scripts/engine_liveness_watchdog.sh	date +%s	3	runtime-fact	CK-576 date +%s 진행 정지 시간
 .claude/skills/wiki-desk/src/cli.ts	new Date()	1	runtime-fact	CK-584 new Date().toISOString() → now
 .claude/skills/wiki-desk/src/commands.ts	performance.now()	2	runtime-fact	CK-586 performance.now(); elapsed_ms
+.claude/skills/wiki-desk/rust/src/bin/wiki-desk.rs	SystemTime::now()	1	runtime-fact	Native counterpart of CK-584 · UTC record timestamp
+.claude/skills/wiki-desk/rust/src/search.rs	Instant::now()	1	runtime-fact	Native counterpart of CK-586 · query start
+.claude/skills/wiki-desk/rust/src/search.rs	.elapsed()	1	runtime-fact	Native counterpart of CK-586 · elapsed_ms

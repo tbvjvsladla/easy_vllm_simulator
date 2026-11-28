@@ -51,9 +51,12 @@ pub(super) fn root(path: &Path) -> Result<PathBuf> {
         if !matches!(part, Component::Normal(_)) {
             continue;
         }
-        let meta = at(&cursor, fs::symlink_metadata(&cursor))?;
+        let meta = metadata(&cursor)?.ok_or_else(|| format!("프로젝트 루트가 존재해야 한다: {}", absolute.display()))?;
+        if meta.is_symlink() {
+            return Err(format!("루트/조상 심볼릭링크 거부: {}", cursor.display()));
+        }
         if !meta.is_dir() {
-            return Err(format!("루트/조상이 실제 디렉터리가 아니다: {}", cursor.display()));
+            return Err(format!("루트/조상이 디렉터리가 아니다: {}", cursor.display()));
         }
     }
     at(&absolute, fs::canonicalize(&absolute))
@@ -108,7 +111,7 @@ impl Files {
         if metadata(&path)?.is_none() {
             return Ok(());
         }
-        fn walk(base: &Path, prefix: &str, skip: &[&str], visit: &mut impl FnMut(String) -> Result<()>) -> Result<()> {
+        fn walk(project: &Path, base: &Path, prefix: &str, skip: &[&str], visit: &mut impl FnMut(String) -> Result<()>) -> Result<()> {
             let dir = base.join(prefix);
             for entry in at(&dir, fs::read_dir(&dir))? {
                 let entry = at(&dir, entry)?;
@@ -126,17 +129,17 @@ impl Files {
                 }
                 let kind = at(&entry.path(), entry.file_type())?;
                 if kind.is_symlink() {
-                    return Err(format!("위키 안 심볼릭링크 거부: {rel}"));
+                    return Err(format!("위키 안 심볼릭링크 거부: {}", base.join(&rel).strip_prefix(project).unwrap().display()));
                 }
                 if kind.is_dir() {
-                    walk(base, &rel, skip, visit)?;
+                    walk(project, base, &rel, skip, visit)?;
                 } else if kind.is_file() {
                     visit(rel)?;
                 }
             }
             Ok(())
         }
-        walk(&path, "", skip, visit)
+        walk(&self.0, &path, "", skip, visit)
     }
 }
 

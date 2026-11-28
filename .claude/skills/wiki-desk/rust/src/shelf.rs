@@ -6,7 +6,7 @@ mod transaction;
 
 use crate::contract::{is_below, parse_contract, WIKI_DIRS};
 use crate::frontmatter::{body_text, emit_yaml, locate, split_frontmatter, Located};
-use crate::okf::{build_card, parse_card, render_card, Authority, Card};
+use crate::okf::{build_card, check_concept, parse_card, render_card, Authority, Card, CheckIssue};
 use agent_runtime_support::serde_json::{self, json, Value};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -20,6 +20,7 @@ use transaction::{Plan, Write};
 pub use requests::RETENTION_DAYS;
 pub use sources::{mirror_root, owner_of, DEFAULT_MIRROR_ROOT, MAIN_OWNER};
 pub use transaction::Recovery;
+pub(crate) use requests::{check_id, check_owner};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -40,11 +41,11 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn is_digest(value: &str) -> bool {
+pub(crate) fn is_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn utf16_cmp(a: &str, b: &str) -> Ordering {
+pub(crate) fn utf16_cmp(a: &str, b: &str) -> Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
 }
 
@@ -207,7 +208,75 @@ impl Shelf {
         if !self.sources()?.iter().any(|rel| rel == source) {
             return Err(format!("원문 범위 밖 경로: {source}"));
         }
+        self.read_listed_source(source)
+    }
+
+    pub(crate) fn read_listed_source(&self, source: &str) -> Result<Source> {
         source_data(&self.fs, source)
+    }
+
+    pub(crate) fn parsed_card(&self, source: &str) -> Result<Option<Result<Card>>> {
+        Ok(self.read_card(source)?.map(|text| parse_card(&text, &self.card_path(source, false))))
+    }
+
+    pub fn status(&self) -> Result<Value> {
+        Ok(json!({
+            "wiki_dir": self.wiki, "project_name": self.contract["project_name"],
+            "sources": self.sources()?.len(), "cards": self.card_files(false)?.sources.len(),
+            "archived": self.card_files(true)?.sources.len(), "index_cache": self.fs.exists(&self.cache_path())?,
+        }))
+    }
+
+    pub fn check(&self) -> Result<Value> {
+        let mut markdown = Vec::new();
+        let skip = [layout(&self.contract, "cache_dir"), requests::LEDGER_DIR, JOURNAL_DIR];
+        self.fs.list(self.wiki, &skip, &mut |rel| {
+            if rel.ends_with(".md") {
+                markdown.push(rel);
+            }
+            Ok(())
+        })?;
+        sort_paths(&mut markdown);
+        let mut issues = Vec::new();
+        for rel in markdown {
+            let path = self.in_wiki(&rel);
+            let text = self.fs.text(&path)?;
+            issues.extend(check_concept(&text, &rel).into_iter().map(|issue| CheckIssue { path: path.clone(), ..issue }));
+        }
+        let sources = self.sources()?;
+        let CardFiles { sources: card_sources, unrecognized } = self.card_files(false)?;
+        for path in unrecognized {
+            issues.push(CheckIssue { code: "card.unrecognized", path, detail: format!("카드 이름 규칙(*{CARD_SUFFIX}) 밖 파일") });
+        }
+        let card_set: HashSet<_> = card_sources.iter().collect();
+        let mut needs_review = 0;
+        for source in &sources {
+            let issue = |code, detail| CheckIssue { code, path: source.clone(), detail };
+            if !card_set.contains(source) {
+                issues.push(issue("card.missing", "원문은 있으나 카드 없음".into()));
+                continue;
+            }
+            let text = self.fs.text(&self.card_path(source, false))?;
+            match parse_card(&text, &self.card_path(source, false)) {
+                Ok(card) => {
+                    needs_review += usize::from(card.needs_review);
+                    if card.source_sha256 != self.read_listed_source(source)?.sha256 {
+                        issues.push(issue("card.stale", "원문 해시가 카드와 다름".into()));
+                    }
+                }
+                Err(error) => issues.push(issue("card.invalid", error)),
+            }
+        }
+        let source_set: HashSet<_> = sources.iter().collect();
+        for path in &card_sources {
+            if !source_set.contains(path) {
+                issues.push(CheckIssue { code: "card.orphan", path: path.clone(), detail: "카드는 있으나 원문 없음".into() });
+            }
+        }
+        Ok(json!({
+            "ok": issues.is_empty(), "issues": issues,
+            "counts": { "sources": sources.len(), "cards": card_sources.len(), "archived": self.card_files(true)?.sources.len(), "needs_review": needs_review },
+        }))
     }
 
     pub fn card_files(&self, archived: bool) -> Result<CardFiles> {

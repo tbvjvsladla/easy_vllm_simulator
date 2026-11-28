@@ -11,6 +11,10 @@ autotests = false
 name = "yaml11_oracle"
 path = "src/main.rs"
 
+[[bin]]
+name = "wiki-desk"
+path = "src/bin/wiki-desk.rs"
+
 # Contract checks of the fixed surface (plan 26111805, cell c21-contract-tests).
 [[test]]
 name = "contract_checks"
@@ -24,6 +28,10 @@ path = "checks/format_checks.rs"
 name = "shelf_checks"
 path = "checks/shelf_checks.rs"
 
+[[test]]
+name = "search_cli_checks"
+path = "checks/search_cli_checks.rs"
+
 [dependencies]
 agent-runtime-support = { path = "../../../rust/runtime-support" }
 base64 = "=0.23.1"
@@ -31,3 +39,4 @@ fancy-regex = { version = "=0.19.2", default-features = false, features = ["std"
 libc = "=0.2.191"
 serde = { version = "=1.0.229", features = ["derive"] }
 sha2 = "=0.10.9"
+unicode-normalization = { version = "=0.1.26", default-features = false, features = ["std"] }

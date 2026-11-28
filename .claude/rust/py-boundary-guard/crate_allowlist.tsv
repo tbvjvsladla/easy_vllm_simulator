@@ -9,6 +9,8 @@
 # 목록 밖 크레이트는 cell 별 추가안으로 사람이 승인한 뒤 행을 더한다(D9). NOTICE(notices/NOTICE-crates.md) 행은 그 판을 처음 Cargo.lock 에 고정하는
 #   커밋에서 같은 판·license 로 더한다. 아직 어느 lock 에도 없는 판은 NOTICE 에 적지 않는다(NOTICE 머리와 같은 규칙, 검사기는 고정된 판만 대조한다).
 crate	version	license	transitive	scope	origin	locks	use	reason
+tinyvec	1.13.3	Zlib OR Apache-2.0 OR MIT	0	runtime	new	wiki-desk	전이 의존(unicode-normalization, alloc)	c5 승인(2026-11-28, evs-rust-261122:h57)
+unicode-normalization	0.1.26	(MIT OR Apache-2.0) AND Unicode-3.0	1	runtime	new	wiki-desk	검색 토큰 NFKC 정규화(std)	c5 승인(2026-11-28, evs-rust-261122:h57)
 adler2	2.0.1	0BSD OR MIT OR Apache-2.0	0	runtime	existing	policy-audit,policy-predicates,policy-selftest,terraforming,upstream-runtime	전이 의존(miniz_oxide)	기존 Cargo.lock 고정(base ead7087d) · 부모 크레이트를 따라 유지·퇴역
 aho-corasick	1.1.5	Unlicense OR MIT	1	runtime	existing	adversarial-benchmark,hint-publisher,policy-audit,policy-distribution,policy-predicates,policy-selftest,upstream-runtime,wiki-desk	전이 의존(regex-automata)	기존 Cargo.lock 고정(base ead7087d) · 부모 크레이트를 따라 유지·퇴역
 autocfg	1.5.1	Apache-2.0 OR MIT	0	runtime	existing	adversarial-benchmark,hint-publisher,policy-audit,policy-distribution,policy-gate,policy-predicates,policy-publisher,policy-selftest,recipe-runtime,role-contract,runtime-support,terraforming,upstream-runtime,wiki-desk	전이 의존(num-traits)	기존 Cargo.lock 고정(base ead7087d) · 부모 크레이트를 따라 유지·퇴역

@@ -10,7 +10,7 @@ const INTAKE_MANIFEST: &str = ".wiki-desk-intake.json";
 pub const RETENTION_DAYS: i64 = 30;
 const DAY_MS: i64 = 86_400_000;
 
-pub(super) fn check_owner(owner: &str) -> Result<()> {
+pub(crate) fn check_owner(owner: &str) -> Result<()> {
     let mut bytes = owner.bytes();
     let lower_or_digit = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     if owner.len() <= 63
@@ -19,11 +19,11 @@ pub(super) fn check_owner(owner: &str) -> Result<()> {
     {
         Ok(())
     } else {
-        Err(format!("node_id 형식 오류: {owner}"))
+        Err(format!("node_id 형식 오류(또는 예약어 main): {}", crate::json(&owner.into())))
     }
 }
 
-pub(super) fn check_id(id: &str) -> Result<()> {
+pub(crate) fn check_id(id: &str) -> Result<()> {
     if (8..=80).contains(&id.len())
         && id
             .bytes()

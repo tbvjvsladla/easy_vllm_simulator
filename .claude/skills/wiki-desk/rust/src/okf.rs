@@ -288,6 +288,13 @@ fn equal(a: &Value, b: &Value) -> bool {
 
 /// Build the pointer metadata from already-read source bytes and a validated contract.
 /// The digest and record timestamp come from the caller.
+pub(crate) fn infer_filename<'a>(pattern: &Regex, basename: &'a str) -> Result<Option<(&'a str, &'a str)>, String> {
+    Ok(pattern.captures(basename).map_err(|e| e.to_string())?.and_then(|m| {
+        m.name("yymmddhh")?;
+        Some((m.name("prefix")?.as_str(), m.name("title")?.as_str()))
+    }))
+}
+
 pub fn build_card(
     path: &str,
     source_sha256: &str,
@@ -303,10 +310,7 @@ pub fn build_card(
     let pattern = compile_pattern(contract["filename_pattern"].as_str().expect("validated contract"))
         .map_err(|e| e.to_string())?;
     let basename = path.rsplit('/').next().unwrap();
-    let inferred = pattern
-        .captures(basename)
-        .map_err(|e| e.to_string())?
-        .and_then(|m| Some((m.name("prefix")?.as_str(), m.name("yymmddhh")?, m.name("title")?.as_str())));
+    let inferred = infer_filename(&pattern, basename)?;
     let mut reasons = Vec::new();
     if let Some(error) = decode_error {
         reasons.push(format!("원문 UTF-8 디코딩 불가: {error}"));
@@ -367,14 +371,14 @@ pub fn build_card(
     }
     reasons.extend(conflicts.into_iter().map(|key| format!("frontmatter 키 충돌(원형은 source_meta_unknown): {key}")));
     reasons.extend(blanks.into_iter().map(|key| format!("frontmatter 값이 비어 있음: {key}")));
-    let kind = [kind, inferred.map(|(prefix, _, _)| prefix), Some(authority.document_type.as_str())]
+    let kind = [kind, inferred.map(|(prefix, _)| prefix), Some(authority.document_type.as_str())]
         .into_iter()
         .flatten()
         .find(|s| !crate::trim(s).is_empty())
         .ok_or_else(|| format!("type 도출 불가(계약 authority.document_type 비어 있음): {path}"))?
         .to_owned();
     let title = title.map(str::to_owned).or_else(|| {
-        inferred.map(|(_, _, title)| title.replace('_', " ")).filter(|title| !crate::trim(title).is_empty())
+        inferred.map(|(_, title)| title.replace('_', " ")).filter(|title| !crate::trim(title).is_empty())
     });
     let mut tags = vec![kind.clone()];
     match meta.get("tags").or_else(|| data.get("tags")) {

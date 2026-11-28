@@ -1,9 +1,15 @@
-//! Wiki-desk's persisted formats and pure publication names.
+//! Wiki-desk's local shelf, search, persisted formats and publication names.
 pub mod contract;
 pub mod doc_naming;
 pub mod frontmatter;
 pub mod okf;
 pub mod shelf;
+pub mod cli;
+pub mod search;
+mod markdown;
+mod json_input;
+
+use json_input::parse_json;
 
 use agent_runtime_support::serde_json::{self, Map, Number, Value};
 
@@ -60,15 +66,30 @@ fn number_text(number: &Number) -> String {
 }
 
 fn json(value: &Value) -> String {
+    render_json(value, None)
+}
+
+fn render_json(value: &Value, depth: Option<usize>) -> String {
+    let join = |open, close, items: Vec<String>| {
+        if let Some(depth) = depth.filter(|_| !items.is_empty()) {
+            let outer = "  ".repeat(depth);
+            let inner = "  ".repeat(depth + 1);
+            format!("{open}\n{inner}{}\n{outer}{close}", items.join(&format!(",\n{inner}")))
+        } else {
+            format!("{open}{}{close}", items.join(","))
+        }
+    };
+    let nested = depth.map(|n| n + 1);
     match value {
         Value::Number(n) => number_text(n),
-        Value::Array(items) => format!("[{}]", items.iter().map(json).collect::<Vec<_>>().join(",")),
+        Value::Array(items) => join('[', ']', items.iter().map(|v| render_json(v, nested)).collect()),
         Value::Object(object) => {
-            let pairs: Vec<_> = entries(object)
+            let space = if depth.is_some() { " " } else { "" };
+            let pairs = entries(object)
                 .into_iter()
-                .map(|(key, value)| format!("{}:{}", serde_json::to_string(key).unwrap(), json(value)))
+                .map(|(key, value)| format!("{}:{space}{}", serde_json::to_string(key).unwrap(), render_json(value, nested)))
                 .collect();
-            format!("{{{}}}", pairs.join(","))
+            join('{', '}', pairs)
         }
         value => value.to_string(),
     }
