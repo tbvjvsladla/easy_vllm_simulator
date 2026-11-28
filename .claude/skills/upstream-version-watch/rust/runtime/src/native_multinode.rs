@@ -12,7 +12,8 @@ use crate::shell_json::{Field, ShellJson};
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{json, Map, Value};
-use recipe_runtime::cliparse::{Kind, Opt, Spec};
+use recipe_runtime::cliparse::{Kind, Opt, Spec, Value as ArgValue};
+use role_contract::build_method::{self, BuildMethod};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -33,6 +34,7 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
 pub const EXIT_FAIL: i32 = 1;
 pub const EXIT_UNKNOWN: i32 = 4;
+const NATIVE_START_BLOCKED: &str = "Native multi serving requires an approved distributed package closure and verified per-node run scopes (HOST_SAFETY C1).";
 pub const MARKER: &str = ".native-multinode-owned.json";
 pub const CREATED_BY: &str = "native_multinode_serve.py/v1";
 pub const TOPOLOGY: &str = "multi";
@@ -1900,11 +1902,36 @@ fn spec_for(op: &'static str) -> Spec {
             opt(&["--source-cell"], "source_cell", Kind::Text, false),
             opt(&["--ready-max-seconds"], "ready_max_seconds", Kind::Int, false),
             opt(&["--simlog-topic"], "simlog_topic", Kind::Text, false),
+            Opt {
+                help: Some("docker or native (default for --apply: installed main manifest)"),
+                ..opt(&["--build-method"], "build_method", Kind::TextAppend, false)
+            },
         ]),
         "client" => options.push(opt(&["--source-cell"], "source_cell", Kind::Text, false)),
         _ => options.push(opt(&["--run-root-base"], "run_root_base", Kind::Text, false)),
     }
     Spec { prog, description: "native 2노드 Ray/vLLM 서빙 정문(up/down)", options, group_required: false, positional: None }
+}
+
+fn resolve_up_method(repo: &Path, values: &Values) -> Result<BuildMethod, String> {
+    let requested = match values.get("build_method") {
+        Some(ArgValue::Texts(methods)) => {
+            let [method] = methods.as_slice() else {
+                return Err("invalid or repeated option --build-method".into());
+            };
+            Some(
+                method
+                    .to_utf8()
+                    .ok_or("option value must be UTF-8")?
+                    .parse::<BuildMethod>()
+                    .map_err(|error| error.to_string())?,
+            )
+        }
+        _ => None,
+    };
+    build_method::read_installed(repo, TOPOLOGY)
+        .and_then(|policy| policy.resolve(requested, None))
+        .map_err(|error| error.to_string())
 }
 
 pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
@@ -1963,18 +1990,35 @@ pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
             say(&dst.to_string_lossy());
             return Ok(EXIT_OK);
         }
-        let ctx = load_ctx(&repo, &cell, &run_id, gate_cli::text(&values, "source_cell").as_deref(), gate_cli::int(&values, "ready_max_seconds"), &gate_cli::text(&values, "simlog_topic").unwrap_or_else(|| "native_N1".into()))?;
-        if !apply {
-            say(&plan(&ctx, &here).join("\n"));
-            return Ok(EXIT_OK);
+        if apply || values.contains_key("build_method") {
+            match resolve_up_method(&repo, &values) {
+                Ok(BuildMethod::Native) if apply => return unknown(NATIVE_START_BLOCKED),
+                Ok(BuildMethod::Native) => {}
+                Ok(BuildMethod::Docker) => {
+                    say_err("FAIL: Docker multi serving uses multinode_serve_smoke.sh.");
+                    return Ok(EXIT_USAGE);
+                }
+                Err(error) => {
+                    say_err(&format!("FAIL: {error}"));
+                    return Ok(EXIT_USAGE);
+                }
+            }
         }
-        let (r, rs) = (
-            Runners { main: Box::new(Local::new(&ctx.main.root, "main")), sub: Box::new(Ssh::new(&ctx.sub_host, &ctx.sub.root, "sub", &ctx.sub.work_dir)?) },
-            Runners { main: Box::new(Local::new(&ctx.main.short, "main")), sub: Box::new(Ssh::new(&ctx.sub_host, &ctx.sub.short, "sub", &ctx.sub.work_dir)?) },
-        );
-        let log = |m: &str| say(m);
-        let mut ns = up::NativeServe::new(&ctx, &r, &rs, &up::real_http, &RealClock, &log, here.clone());
-        Ok(ns.up(&utc(RealClock.now())))
+        let ctx = load_ctx(
+            &repo,
+            &cell,
+            &run_id,
+            gate_cli::text(&values, "source_cell").as_deref(),
+            gate_cli::int(&values, "ready_max_seconds"),
+            &gate_cli::text(&values, "simlog_topic").unwrap_or_else(|| "native_N1".into()),
+        )?;
+        say(&format!(
+            "# Historical Docker-backed dry-run evidence. {NATIVE_START_BLOCKED}"
+        ));
+        for line in plan(&ctx, &here).join("\n").split('\n') {
+            say(&format!("# {line}"));
+        }
+        Ok(EXIT_OK)
     })();
     match res {
         Ok(s) => s,
