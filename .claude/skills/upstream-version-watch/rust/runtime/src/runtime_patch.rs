@@ -26,11 +26,10 @@ use crate::runtime_patch_path::{
     path_text, read_bytes, resolve, OsFault, PathBytes, PathFailure,
 };
 use crate::runtime_patch_traceback::{symlink_loop_report, Action, ResolveCall};
+use crate::shell_json::{Field, LoadError, ShellJson};
 use crate::thrown::{Ctor, Done, Thrown};
 use crate::torch_main::Refusal;
-use agent_runtime_support::pyjson::{decode_file_text, loads_text, LoadError};
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::{json, serde_json::json};
 use recipe_runtime::escalation::Raised;
 use ring::digest::{digest, SHA256};
@@ -267,30 +266,23 @@ impl Binding {
         bytes
     }
 
-    fn matches_sidecar(&self, value: &PyValue) -> bool {
-        let PyValue::Dict(record) = value else {
-            return false;
+    fn matches_sidecar(&self, record: Field<'_>) -> bool {
+        let text_matches = |field, expected: &str| {
+            record.get(field).and_then(Field::string).as_deref() == Some(expected)
         };
-        let text_matches = |field, expected: &str| matches!(record.get(field), Some(PyValue::Str(text)) if text.equals(expected));
-        let inputs_match = matches!(
-            record.get("model_inputs_sha256"),
-            Some(PyValue::Dict(inputs)) if inputs.len() == self.model_inputs_sha256.len()
+        let inputs_match = record.get("model_inputs_sha256").is_some_and(|inputs| {
+            inputs.object_len() == Some(self.model_inputs_sha256.len())
                 && self.model_inputs_sha256.iter().all(|(key, expected)| {
-                    matches!(inputs.get(key), Some(PyValue::Str(text)) if text.equals(expected))
+                    inputs.get(key).and_then(Field::string).as_deref() == Some(expected.as_str())
                 })
-        );
-        // Historical sidecars compare schema_version using Python numeric equality.
-        record.len() == 6
-            && text_matches(
-                "canonical_resolution_sha256",
-                &self.canonical_resolution_sha256,
-            )
+        });
+        // Historical sidecars compare schema_version using numeric equality.
+        record.object_len() == Some(6)
+            && text_matches("canonical_resolution_sha256", &self.canonical_resolution_sha256)
             && inputs_match
             && text_matches("model_stem", &self.model_stem)
             && text_matches("patch_sha256", &self.patch_sha256)
-            && record
-                .get("schema_version")
-                .is_some_and(|v| v.equals_int(&SCHEMA_VERSION.into()))
+            && record.get("schema_version").is_some_and(|v| v.equals_count(SCHEMA_VERSION as usize))
             && text_matches("topology", &self.topology)
     }
 }
@@ -360,7 +352,7 @@ fn context(arguments: &Arguments) -> Result<Context, Failure> {
         return Err(caught("canonical production resolution missing"));
     }
     let parsed = parse_resolution(&resolution)?;
-    if !matches!(&parsed, PyValue::Dict(object) if !object.is_empty()) {
+    if !parsed.root().object_len().is_some_and(|len| len != 0) {
         return Err(caught(
             "canonical production resolution must be a non-empty object",
         ));
@@ -387,13 +379,12 @@ fn context(arguments: &Arguments) -> Result<Context, Failure> {
 }
 
 /// `json.loads(resolution.read_text(encoding="utf-8"))`.
-fn parse_resolution(resolution: &[u8]) -> Result<PyValue, Failure> {
-    let text = decode_file_text(&read_bytes(resolution)?).map_err(load_failure)?;
-    loads_text(&text).map_err(load_failure)
+fn parse_resolution(resolution: &[u8]) -> Result<ShellJson, Failure> {
+    ShellJson::file(&read_bytes(resolution)?).map_err(load_failure)
 }
 
 fn load_failure(error: LoadError) -> Failure {
-    if error.is_value_error() {
+    if !matches!(error, LoadError::TooDeep { .. }) {
         Failure::Caught(PyStr::new(&error.to_string()))
     } else {
         refusal(
@@ -493,7 +484,7 @@ fn verify(world: &mut World<'_>, arguments: &Arguments) -> Result<(), Failure> {
         return Err(Failure::Caught(message));
     }
     let actual = parse_resolution(&sidecar)?;
-    if !record.matches_sidecar(&actual) {
+    if !record.matches_sidecar(actual.root()) {
         return Err(caught(
             "runtime patch provenance is stale or does not bind current topology/model inputs",
         ));

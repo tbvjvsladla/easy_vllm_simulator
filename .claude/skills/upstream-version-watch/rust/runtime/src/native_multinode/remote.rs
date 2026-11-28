@@ -8,9 +8,8 @@
 //! The Multi readiness query has its own read-only frame and consults the fixed local owner entry.
 
 use super::*;
-use crate::shell_json::{Field, ShellJson};
+use crate::shell_json::{Field, LoadError, ShellJson};
 use agent_runtime_support::json;
-use agent_runtime_support::pyjson::LoadError;
 use agent_runtime_support::serde_json::{json, Value};
 use role_contract::native_install;
 use std::fmt::Write as _;
@@ -63,10 +62,7 @@ pub(super) fn read_frame(text: &str) -> Result<ShellJson, LoadError> {
 }
 
 pub(super) fn member<'a>(row: Field<'a>, key: &str) -> Option<Field<'a>> {
-    match row {
-        Field::Native(value) => value.get(key).map(Field::Native),
-        Field::Historical(value) => dget(value, key).map(Field::Historical),
-    }
+    row.get(key)
 }
 
 pub(super) fn string(field: Option<Field<'_>>) -> Option<String> {
@@ -74,20 +70,11 @@ pub(super) fn string(field: Option<Field<'_>>) -> Option<String> {
 }
 
 pub(super) fn integer(field: Option<Field<'_>>) -> Option<i64> {
-    match field? {
-        Field::Native(Value::Number(number)) => number.as_i64(),
-        Field::Native(Value::String(text)) => text.trim().parse().ok(),
-        Field::Historical(value) => as_i64(Some(value)),
-        _ => None,
-    }
+    field?.integer()
 }
 
 pub(super) fn display(field: Option<Field<'_>>) -> String {
-    match field {
-        Some(Field::Historical(value)) => py_str(Some(value)),
-        Some(field) => field.display(),
-        None => "None".into(),
-    }
+    field.map_or_else(|| "None".to_owned(), Field::display_utf8)
 }
 
 pub(super) fn items(field: Option<Field<'_>>) -> impl Iterator<Item = Field<'_>> {

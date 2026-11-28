@@ -13,19 +13,19 @@
 
 use crate::host::Sink;
 use crate::main_cmd::{argument_error, split_usage};
+use crate::shell_json::{Field, ShellJson};
 use crate::torch_main::Refusal;
-use agent_runtime_support::json;
+use agent_runtime_support::json::{self, wire::{Record, Text}};
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{json, Value as JsonValue};
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,
 };
-use role_contract::load::{load_yaml_path, LoadFailure};
+use role_contract::load::{load_yaml_at, LoadFailure};
 use role_contract::{evaluate_manifest, manifest_path_for, EVALUATE_FIELDS, SUB_WORKSPACE_SHARED, TOPOLOGIES};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const PROGRAM: &str = "node_role_contract.sh";
 
@@ -110,28 +110,21 @@ fn path_bytes(path: &PyStr) -> Result<Vec<u8>, Refusal> {
         .map_err(|_| refusal("path_encoding", "the path cannot be encoded for the file system"))
 }
 
-fn load_doc(bytes: &[u8]) -> Result<Option<JsonValue>, LoadFailure> {
-    let path = OsStr::from_bytes(bytes);
-    if !Path::new(path).is_file() {
+fn load_doc(path: &Path) -> Result<Option<JsonValue>, LoadFailure<PathBuf>> {
+    if !path.is_file() {
         return Ok(None);
     }
-    load_yaml_path(path).map(Some)
+    load_yaml_at(path).map(Some)
 }
 
-fn manifest_path(repo: &PyStr, topology: &OsStr) -> Result<PyStr, Refusal> {
+fn manifest_path(repo: &PyStr, topology: &OsStr) -> Result<PathBuf, Refusal> {
     let bytes = path_bytes(repo)?;
-    let path = manifest_path_for(Path::new(OsStr::from_bytes(&bytes)), topology);
-    Ok(PyStr::from_surrogateescape(path.as_os_str().as_bytes()))
+    Ok(manifest_path_for(Path::new(OsStr::from_bytes(&bytes)), topology))
 }
 
-/// `str(exc)` of a failure of `load_yaml`.
-fn failure_text(failure: LoadFailure) -> Result<PyStr, Refusal> {
-    match crate::role_errors::load_failure(failure) {
-        crate::role_errors::Raised::Exception { error, .. } => Ok(error.message.clone()),
-        crate::role_errors::Raised::OutOfScope { boundary, detail } => {
-            Err(refusal(boundary, detail))
-        }
-    }
+fn failure_text(failure: LoadFailure<PathBuf>) -> Result<PyStr, Refusal> {
+    crate::role_errors::load_message(failure)
+        .map_err(|(boundary, detail)| refusal(boundary, detail))
 }
 
 fn parse_evaluate(world: &mut RoleWorld<'_>) -> Result<Result<Evaluate, i32>, Refusal> {
@@ -218,8 +211,7 @@ fn cmd_sub_workspace_shared(world: &mut RoleWorld<'_>, args: &Evaluate) -> Resul
         return Ok(2);
     }
     let docs = TOPOLOGIES.map(|topology| manifest_path(&args.repo, OsStr::new(topology))
-        .and_then(|path| path_bytes(&path))
-        .ok().and_then(|bytes| load_doc(&bytes).ok().flatten()));
+        .ok().and_then(|path| load_doc(&path).ok().flatten()));
     let verdict = role_contract::sub_workspace_shared(docs[0].as_ref(), docs[1].as_ref());
     if args.format.equals("value") {
         print_to(world.host, &PyStr::new(verdict.value_text().unwrap_or_default()));
@@ -249,17 +241,13 @@ fn print_evaluation(
         return Ok(());
     }
     value["manifest_path"] = JsonValue::Null;
-    value.sort_all_objects();
-    let mut fields: PyDict = match PyValue::from(value) {
-        PyValue::Dict(fields) => fields,
-        _ => unreachable!("evaluation is an object"),
-    };
-    fields.set("manifest_path", PyValue::Str(path.clone()));
-    let text = PyValue::Dict(fields).dumps_indented(2).map_err(|error| {
-        refusal(
-            "json_dump",
-            format!("json.dumps would raise ({error:?}); its traceback was not captured"),
-        )
+    let mut report = ShellJson::Native(value);
+    report.insert(
+        "manifest_path",
+        ShellJson::Wire(Record::String(Text::from_code_points(path.code_points().to_vec()))),
+    );
+    let text = report.sorted_text(recipe_runtime::operation_record::Layout::Pretty(2)).map_err(|error| {
+        refusal("json_dump", format!("json.dumps would raise ({error}); its traceback was not captured"))
     })?;
     print_to(host, &text);
     Ok(())
@@ -269,8 +257,11 @@ fn cmd_evaluate(world: &mut RoleWorld<'_>, args: Evaluate) -> Result<i32, Refusa
     if args.field.as_ref().is_some_and(|field| field.equals(SUB_WORKSPACE_SHARED)) {
         return cmd_sub_workspace_shared(world, &args);
     }
-    let path = match args.manifest.clone().filter(|m| !m.is_empty()) {
-        Some(path) => path,
+    let path = match args.manifest.as_ref().filter(|m| !m.is_empty()) {
+        Some(path) => {
+            use std::os::unix::ffi::OsStringExt;
+            PathBuf::from(std::ffi::OsString::from_vec(path_bytes(path)?))
+        }
         None => {
             let Some(topology) = args.topology.clone().filter(|t| !t.is_empty()) else {
                 eprint(
@@ -285,18 +276,19 @@ fn cmd_evaluate(world: &mut RoleWorld<'_>, args: Evaluate) -> Result<i32, Refusa
             manifest_path(&args.repo, OsStr::from_bytes(&topology))?
         }
     };
-    let doc = match load_doc(&path_bytes(&path)?) {
+    let path_text = PyStr::from_surrogateescape(path.as_os_str().as_bytes());
+    let doc = match load_doc(&path) {
         Ok(Some(doc)) => doc,
         Ok(None) => {
             let mut text = PyStr::new("[node-role] FAIL: manifest 부재: ");
-            text.push_py(&path);
+            text.push_py(&path_text);
             eprint(world.host, &text);
             return Ok(2);
         }
         Err(failure) => {
             let message = failure_text(failure)?;
             let mut text = PyStr::new("[node-role] FAIL: manifest 파싱 실패(");
-            text.push_py(&path);
+            text.push_py(&path_text);
             text.push_str("): ");
             text.push_py(&message);
             eprint(world.host, &text);
@@ -311,7 +303,7 @@ fn cmd_evaluate(world: &mut RoleWorld<'_>, args: Evaluate) -> Result<i32, Refusa
     let result = evaluate_manifest(&doc, &topology, &JsonValue::from(role));
     let json_whole = args.format.equals("json") && args.field.is_none();
     if json_whole {
-        print_evaluation(world.host, result.to_value(), &path)?;
+        print_evaluation(world.host, result.to_value(), &path_text)?;
     } else if let Some(field) = &args.field {
         let name = field.to_utf8().unwrap_or_default();
         if !result.violations().is_empty() {
@@ -324,7 +316,7 @@ fn cmd_evaluate(world: &mut RoleWorld<'_>, args: Evaluate) -> Result<i32, Refusa
                 JsonValue::Null if name != "topology" => PyStr::default(),
                 JsonValue::String(text) => PyStr::new(text),
                 JsonValue::Number(number) if !number.is_f64() => PyStr::new(&number.to_string()),
-                other => PyValue::from(other).display_text(),
+                other => PyStr::new(&Field::Native(other).display()),
             };
             print_to(world.host, &text);
         } else {

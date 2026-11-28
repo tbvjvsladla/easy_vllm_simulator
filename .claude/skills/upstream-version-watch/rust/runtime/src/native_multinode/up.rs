@@ -980,8 +980,8 @@ impl<'a> NativeServe<'a> {
                 if let Some(state) = self.state.as_ref().filter(|state| !state.roots_created.is_empty()) {
                     (self.log)("[native] run root 가 있다 — 자동 down(AC-N5)");
                     let frame = state.frame(c);
-                    let att = down_from_record(Field::Native(&frame), &c.repo, self.r, self.rs, self.clock, self.log);
-                    return if as_str(dget(&att, "status")).as_deref() == Some("PASS") { EXIT_FAIL } else { EXIT_UNKNOWN };
+                    let att = down_from_state(Field::Native(&frame), &c.repo, self.r, self.rs, self.clock, self.log);
+                    return if att.root().get("status").and_then(Field::string).as_deref() == Some("PASS") { EXIT_FAIL } else { EXIT_UNKNOWN };
                 }
                 let errs: Vec<String> = ["main", "sub"].iter().filter(|n| self.budget_declared[node_rel(n)]).filter_map(|n| self.clear_budget(n)).collect();
                 for e in &errs {

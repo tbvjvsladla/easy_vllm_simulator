@@ -9,7 +9,6 @@
 
 use crate::gate_cli::{self, Values};
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
 use recipe_runtime::cliparse::{Kind, Opt, Spec};
@@ -117,26 +116,19 @@ impl V {
         }
     }
 
-    // Historical resolved JSON can contain integers outside serde_json's integer
-    // range, nonfinite numbers and lone surrogates with observable render text.
-    pub(crate) fn from_historical(value: &PyValue) -> V {
-        match value.peel() {
-            PyValue::None => V::None,
-            PyValue::Bool(b) => V::Bool(*b),
-            PyValue::Int(n) => V::Int(n.to_string()),
-            PyValue::Float(f) => V::Float(*f),
-            PyValue::Str(s) => V::Str(s.to_utf8().unwrap_or_else(|| {
-                String::from_utf8_lossy(&s.to_backslashreplace_bytes()).into_owned()
-            })),
-            PyValue::List(items) | PyValue::Tuple(items) => {
-                V::List(items.iter().map(V::from_historical).collect())
-            }
-            PyValue::Dict(dict) => V::Dict(
-                dict.iter()
-                    .map(|(k, v)| (k.to_utf8().unwrap_or_default(), V::from_historical(v)))
-                    .collect(),
-            ),
-            other => V::Str(other.repr()),
+    pub(crate) fn from_wire(value: agent_runtime_support::json::wire::Record) -> V {
+        use agent_runtime_support::json::wire::Record;
+
+        match value {
+            Record::Null => V::None,
+            Record::Bool(flag) => V::Bool(flag),
+            Record::Integer(digits) => V::Int(digits),
+            Record::Float(number) => V::Float(number),
+            Record::String(text) => V::Str(text.to_string()),
+            Record::Array(items) => V::List(items.into_iter().map(V::from_wire).collect()),
+            Record::Object(fields) => V::Dict(fields.into_iter().map(|(key, value)| {
+                (key.as_str().unwrap_or_default().to_owned(), V::from_wire(value))
+            }).collect()),
         }
     }
 

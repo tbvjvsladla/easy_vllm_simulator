@@ -6,10 +6,11 @@
 //! `--self-test` is ported (`layer_ledger_selftest.rs`). Usage and error lines keep argparse's shape; `-h` prints, on stderr, the
 //! usage generated from the subcommand table `SUBCOMMANDS` that the parser reads.
 
-use crate::shell_json::{Field, ShellJson};
+use crate::shell_json::{Field, LoadError, ShellJson};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::repr_text::exact::repr_code_points;
 use agent_runtime_support::json;
-use agent_runtime_support::pyjson::{self, LoadError};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text;
 use agent_runtime_support::serde_json::{json, Value};
 use fancy_regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -54,88 +55,13 @@ fn os_exc(err: &std::io::Error, path: &str) -> Exc {
 
 fn read_text(path: &Path) -> Result<String, Exc> {
     let bytes = std::fs::read(path).map_err(|error| os_exc(&error, &path.to_string_lossy()))?;
-    let text = String::from_utf8(bytes).map_err(|error| {
-        Exc::new(
-            "UnicodeDecodeError",
-            pyjson::utf8_error_text(error.as_bytes(), &error.utf8_error()),
-        )
-    })?;
-    if text.contains('\r') {
-        return Ok(text.replace("\r\n", "\n").replace('\r', "\n"));
-    }
-    Ok(text)
+    text::decode_file_utf8(&bytes)
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|error| Exc::new("UnicodeDecodeError", error.to_string()))
 }
 
 fn load_exc(err: &LoadError) -> Exc {
-    let kind = match err {
-        LoadError::Decode { .. } => "JSONDecodeError",
-        LoadError::IntegerTooLong { .. } => "ValueError",
-        LoadError::Encoding(_) => "UnicodeDecodeError",
-        LoadError::TooDeep { .. } => "RecursionError",
-    };
-    Exc::new(kind, err.to_string())
-}
-
-// ---------------------------------------------------------------- value helpers
-
-fn s(t: &str) -> PyValue {
-    PyValue::str(t)
-}
-
-fn obj(items: Vec<(&str, PyValue)>) -> PyValue {
-    let mut d = PyDict::new();
-    for (k, v) in items {
-        d.set(k, v);
-    }
-    PyValue::Dict(d)
-}
-
-fn str_list(items: &[String]) -> PyValue {
-    PyValue::List(items.iter().map(|x| s(x)).collect())
-}
-
-fn dget<'a>(v: &'a PyValue, key: &str) -> Option<&'a PyValue> {
-    match v.peel() {
-        PyValue::Dict(d) => d.get(key),
-        _ => None,
-    }
-}
-
-fn dstr(v: &PyValue, key: &str) -> Option<String> {
-    match dget(v, key).map(|x| x.peel()) {
-        Some(PyValue::Str(t)) => t.to_utf8(),
-        _ => None,
-    }
-}
-
-fn text_of(v: &PyValue) -> String {
-    v.display_text().to_utf8().unwrap_or_default()
-}
-
-/// Python `==` on JSON values: dicts compare without regard to key order.
-fn jeq(a: &PyValue, b: &PyValue) -> bool {
-    match (a.peel(), b.peel()) {
-        (PyValue::Dict(x), PyValue::Dict(y)) => {
-            x.len() == y.len()
-                && x.iter().all(|(k, v)| match k.to_utf8().and_then(|key| y.get(&key)) {
-                    Some(w) => jeq(v, w),
-                    None => false,
-                })
-        }
-        (PyValue::List(x), PyValue::List(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| jeq(p, q)),
-        (PyValue::Int(x), PyValue::Bool(y)) | (PyValue::Bool(y), PyValue::Int(x)) => x == &num_bigint::BigInt::from(*y as i64),
-        (PyValue::Int(x), PyValue::Float(y)) | (PyValue::Float(y), PyValue::Int(x)) => {
-            num_traits::ToPrimitive::to_f64(x).map(|f| f == *y).unwrap_or(false)
-        }
-        (x, y) => x == y,
-    }
-}
-
-fn dumps(v: &PyValue) -> String {
-    match v.dumps_pretty() {
-        Ok(t) => t.to_utf8().unwrap_or_default(),
-        Err(e) => format!("{e:?}"),
-    }
+    Exc::new(err.class(), err.to_string())
 }
 
 fn is_zero_sha(t: &str) -> bool {
@@ -285,7 +211,7 @@ fn common_layer_data(repo: &Path) -> Result<CommonLayer, Exc> {
     let union_arms = pick(&|b| b.contains("REPORT_ADD"));
     let mirror_arms = pick(&|b| b.contains("DELETE_PATHS+="));
     if include.is_empty() || copy_arms.is_empty() || union_arms.is_empty() || mirror_arms.is_empty() {
-        let repr = |v: &Vec<String>| PyValue::List(v.iter().map(|x| s(x)).collect()).repr();
+        let repr = |v: &Vec<String>| Field::Native(&json!(v)).repr();
         return Err(Exc::new(
             "RuntimeError",
             format!(
@@ -337,57 +263,18 @@ fn parse_ledger_text(text: &str) -> Result<ShellJson, String> {
 }
 
 fn history_id(field: Option<Field<'_>>) -> ShellJson {
-    match field {
-        Some(Field::Native(value)) => ShellJson::Native(value.clone()),
-        Some(Field::Historical(value)) => ShellJson::Historical(value.clone()),
-        None => ShellJson::Native(Value::Null),
-    }
+    field.map_or(ShellJson::Native(Value::Null), Field::to_owned_json)
 }
 
-fn report_array(items: Vec<ShellJson>) -> ShellJson {
-    if items
-        .iter()
-        .all(|item| matches!(item, ShellJson::Native(_)))
-    {
-        ShellJson::Native(Value::Array(
-            items
-                .into_iter()
-                .map(|item| match item {
-                    ShellJson::Native(value) => value,
-                    ShellJson::Historical(_) => unreachable!("native report items"),
-                })
-                .collect(),
-        ))
-    } else {
-        ShellJson::Historical(PyValue::List(
-            items.into_iter().map(ShellJson::into_historical).collect(),
-        ))
-    }
-}
-
-// Fixed report fields use native JSON. An open ledger ID can still require the
-// historical writer, including its float spelling and lone-surrogate behavior.
 fn report_with(
-    mut report: Value,
+    report: Value,
     fields: impl IntoIterator<Item = (&'static str, ShellJson)>,
 ) -> ShellJson {
-    let mut historical = Vec::new();
+    let mut report = ShellJson::Native(report);
     for (key, field) in fields {
-        match field {
-            ShellJson::Native(value) => report[key] = value,
-            ShellJson::Historical(value) => historical.push((key, value)),
-        }
+        report.insert(key, field);
     }
-    if historical.is_empty() {
-        return ShellJson::Native(report);
-    }
-    let PyValue::Dict(mut report) = PyValue::from(report) else {
-        unreachable!("report fields belong to an object");
-    };
-    for (key, value) in historical {
-        report.set(key, value);
-    }
-    ShellJson::Historical(PyValue::Dict(report))
+    report
 }
 
 fn field<'a>(doc: &'a ShellJson, name: &str) -> Option<Field<'a>> {
@@ -569,7 +456,7 @@ fn sync_point(
                 "conflicts": null,
                 "detail": "같은 entry_id 가 원장 출처마다 다른 내용이다 -- append-only 가 깨졌다. 어느 쪽도 고르지 않는다",
             })),
-            [("conflicts", report_array(led.conflicts))],
+            [("conflicts", ShellJson::array(led.conflicts))],
         ));
     }
     let bad: Vec<String> = led
@@ -676,7 +563,7 @@ fn sync_point(
         report["commit"] = json!(commit);
         return Ok(report_with(
             report,
-            [("entry_id", id()), ("skipped", report_array(searched))],
+            [("entry_id", id()), ("skipped", ShellJson::array(searched))],
         ));
     }
     Ok(report_with(
@@ -686,7 +573,7 @@ fn sync_point(
             "searched": null,
             "detail": "원장 항목 중 어느 것도 이 브랜치 쌍에 내려앉은 흔적(공통층 트리 동치)을 찾지 못했다 -- 모든 회차가 중단됐거나 이력이 다시 쓰였다",
         })),
-        [("searched", report_array(searched))],
+        [("searched", ShellJson::array(searched))],
     ))
 }
 
@@ -1037,28 +924,13 @@ fn placeholder_paths(re: &Regex, value: Field<'_>, path: &str, out: &mut Vec<Str
             format!("{path}.{key}")
         }
     };
-    match value {
-        Field::Native(Value::Object(fields)) => {
-            for (key, value) in fields {
-                placeholder_paths(re, Field::Native(value), &child_path(key), out);
-            }
+    if let Some(fields) = value.object() {
+        for (key, value) in fields {
+            placeholder_paths(re, value, &child_path(&key), out);
         }
-        Field::Historical(PyValue::Dict(fields)) => {
-            for (key, value) in fields.iter() {
-                placeholder_paths(
-                    re,
-                    Field::Historical(value),
-                    &child_path(&key.to_utf8().unwrap_or_default()),
-                    out,
-                );
-            }
-        }
-        _ => {
-            if let Some(items) = value.array() {
-                for (i, item) in items.enumerate() {
-                    placeholder_paths(re, item, &format!("{path}[{i}]"), out);
-                }
-            }
+    } else if let Some(items) = value.array() {
+        for (i, item) in items.enumerate() {
+            placeholder_paths(re, item, &format!("{path}[{i}]"), out);
         }
     }
 }
@@ -1067,7 +939,7 @@ fn validate_entry(entry: Field<'_>) -> Vec<String> {
     if entry.member("entry_id").is_none() {
         return vec![format!(
             "항목이 객체가 아니다: {}",
-            open_records::output_value(Some(entry)).type_name()
+            entry.type_name()
         )];
     }
     let mut problems = Vec::new();
@@ -1098,23 +970,22 @@ fn validate_entry(entry: Field<'_>) -> Vec<String> {
             }
         } else {
             // A malformed string or object was iterated by the original validator.
-            let mut invalid_row = |field: PyValue| {
-                problems.push(format!("분류 행이 객체가 아니다: {}", field.repr()))
+            let mut invalid_row = |repr| {
+                problems.push(format!("분류 행이 객체가 아니다: {repr}"))
             };
             match rows {
-                Field::Native(Value::String(text)) => {
-                    text.chars().for_each(|c| invalid_row(s(&c.to_string())))
-                }
-                Field::Historical(PyValue::Str(text)) => text
-                    .code_points()
-                    .iter()
-                    .for_each(|c| invalid_row(s(&char::from_u32(*c).unwrap_or('?').to_string()))),
-                Field::Native(Value::Object(fields)) => {
-                    fields.keys().for_each(|key| invalid_row(s(key)))
-                }
-                Field::Historical(PyValue::Dict(fields)) => fields
-                    .iter()
-                    .for_each(|(key, _)| invalid_row(PyValue::Str(key.clone()))),
+                Field::Native(Value::String(text)) => text.chars().for_each(|c| {
+                    invalid_row(repr_code_points(std::iter::once(u32::from(c)), 0))
+                }),
+                Field::Wire(Record::String(text)) => text.code_points().for_each(|point| {
+                    invalid_row(repr_code_points(std::iter::once(u32::from(char::from_u32(point).unwrap_or('?'))), 0))
+                }),
+                Field::Native(Value::Object(fields)) => fields.keys().for_each(|key| {
+                    invalid_row(repr_code_points(key.chars().map(u32::from), 0))
+                }),
+                Field::Wire(Record::Object(fields)) => fields.iter().for_each(|(key, _)| {
+                    invalid_row(repr_code_points(key.code_points(), 0))
+                }),
                 _ => {}
             }
         }
@@ -1126,7 +997,7 @@ fn validate_classification_row(row: Field<'_>, problems: &mut Vec<String>) {
     let Some(file) = row.member("file") else {
         problems.push(format!(
             "분류 행이 객체가 아니다: {}",
-            open_records::output_value(Some(row)).repr()
+            row.repr()
         ));
         return;
     };
@@ -1138,24 +1009,20 @@ fn validate_classification_row(row: Field<'_>, problems: &mut Vec<String>) {
         verdict.and_then(Field::string).as_deref(),
         Some("common_promote" | "branch_only")
     ) {
-        let repr = open_records::output_value(verdict).repr();
+        let repr = verdict.map_or_else(|| "None".to_owned(), Field::repr);
         problems.push(format!("판정은 {VERDICTS_REPR} 중 하나여야 한다: {repr}"));
     }
     if !row.member("reason").flatten().is_some_and(Field::truthy) {
-        let repr = open_records::output_value(file).repr();
+        let repr = file.map_or_else(|| "None".to_owned(), Field::repr);
         problems.push(format!(
             "분류 행에 근거가 없다: {repr} -- 근거 없는 판정은 사람이 검토할 수 없다"
         ));
     }
     let provenance = row.member("provenance").flatten();
     if provenance.and_then(Field::string).as_deref() != Some("agent-judged") {
-        let repr = open_records::output_value(provenance).repr();
+        let repr = provenance.map_or_else(|| "None".to_owned(), Field::repr);
         problems.push(format!("provenance 는 'agent-judged' 여야 한다: {repr}"));
     }
-}
-
-fn append(repo: &Path, entry: ShellJson) -> Result<PyValue, Exc> {
-    append_report(repo, entry).map(ShellJson::into_historical)
 }
 
 fn append_report(repo: &Path, entry: ShellJson) -> Result<ShellJson, Exc> {
@@ -1200,7 +1067,6 @@ fn append_report(repo: &Path, entry: ShellJson) -> Result<ShellJson, Exc> {
     entries.push(entry);
     let total = entries.len();
     open_records::save(repo, doc, entries)?;
-    // Keep the ID's slot when report_with switches to historical JSON.
     Ok(report_with(
         json!({"status": "appended", "entry_id": null, "total": total, "path": LEDGER_REL}),
         [("entry_id", id)],
@@ -1252,7 +1118,7 @@ fn merge(repo: &Path, from_ref: &str) -> Result<ShellJson, Exc> {
     }
     Ok(report_with(
         json!({"status": "merged", "added": count, "added_ids": null, "total": total}),
-        [("added_ids", report_array(ids))],
+        [("added_ids", ShellJson::array(ids))],
     ))
 }
 
@@ -1362,7 +1228,7 @@ fn evidence_rels(repo: &str, cwd: &str, arg: &str) -> Result<Vec<String>, String
         Ok(rel)
     };
     let mut out = vec![rel_under(&man, "work-manifest")?];
-    let doc = open_records::read_entry(&man.to_string_lossy()).map_err(|e| format!("{}: {}", e.kind, e.msg))?;
+    let doc = open_records::read_entry(&man).map_err(|e| format!("{}: {}", e.kind, e.msg))?;
     let plan = doc
         .root()
         .member("execution_approval")
@@ -1556,10 +1422,7 @@ fn resolve(p: &str) -> PathBuf {
 }
 
 fn print_json(report: &ShellJson) {
-    match report {
-        ShellJson::Native(value) => println!("{}", json::pretty(value)),
-        ShellJson::Historical(value) => println!("{}", dumps(value)),
-    }
+    println!("{}", report.pretty());
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -1630,7 +1493,7 @@ pub fn run(args: &[String]) -> i32 {
     // The three shell replacements keep their original, plain behaviour: stdout text, exit 1 on failure.
     match cmd.as_str() {
         "entry-id" => {
-            return match open_records::read_entry(&get("--entry-file").unwrap()) {
+            return match open_records::read_entry(Path::new(&get("--entry-file").unwrap())) {
                 Ok(doc) => match open_records::entry_id(&doc) {
                     Some(v) => {
                         println!("{}", open_records::display(v));
@@ -1648,7 +1511,7 @@ pub fn run(args: &[String]) -> i32 {
             };
         }
         "utc-to-kst" => {
-            return match open_records::read_entry(&get("--entry-file").unwrap()) {
+            return match open_records::read_entry(Path::new(&get("--entry-file").unwrap())) {
                 Ok(doc) => match doc.root().member("utc").flatten() {
                     Some(v) if v.is_string() => match utc_to_kst(&v.string().unwrap_or_default()) {
                         Ok(k) => {
@@ -1694,7 +1557,7 @@ pub fn run(args: &[String]) -> i32 {
 
     let result: Result<ShellJson, Exc> = (|| match cmd.as_str() {
         "validate" => {
-            let entry = open_records::read_entry(&get("--entry-file").unwrap())?;
+            let entry = open_records::read_entry(Path::new(&get("--entry-file").unwrap()))?;
             let problems = validate_entry(entry.root());
             let status = if problems.is_empty() {
                 "valid"
@@ -1726,7 +1589,7 @@ pub fn run(args: &[String]) -> i32 {
             )
         }
         "append" => {
-            let entry = open_records::read_entry(&get("--entry-file").unwrap())?;
+            let entry = open_records::read_entry(Path::new(&get("--entry-file").unwrap()))?;
             append_report(&resolve(&repo_arg), entry)
         }
         "merge" => merge(&resolve(&repo_arg), &get("--from-ref").unwrap()),
@@ -1738,20 +1601,14 @@ pub fn run(args: &[String]) -> i32 {
     })();
     match result {
         Err(e) => {
-            let mut d = PyDict::new();
-            d.set("status", s("error"));
-            d.set("detail", s(&format!("{}: {}", e.kind, e.msg)));
-            let text = PyValue::Dict(d).dumps_unicode().ok().and_then(|t| t.to_utf8()).unwrap_or_default();
-            println!("{text}");
+            let report = json!({"status": "error", "detail": format!("{}: {}", e.kind, e.msg)});
+            println!("{}", json::python_default(&report));
             2
         }
         Ok(res) => {
             print_json(&res);
             let st = field(&res, "status").and_then(Field::string);
-            let truthy_div = matches!(
-                field(&res, "diverged"),
-                Some(Field::Native(Value::Bool(true)) | Field::Historical(PyValue::Bool(true)))
-            );
+            let truthy_div = field(&res, "diverged").and_then(Field::boolean) == Some(true);
             if cmd == "divergence" && truthy_div {
                 5
             } else if (cmd == "append" || cmd == "validate") && st.as_deref() == Some("rejected") {

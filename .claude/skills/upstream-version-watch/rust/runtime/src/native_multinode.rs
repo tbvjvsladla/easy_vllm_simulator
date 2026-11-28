@@ -178,14 +178,6 @@ fn py_str(v: Option<&PyValue>) -> String {
         Some(x) => x.display_text().to_utf8().unwrap_or_default(),
     }
 }
-fn as_i64(v: Option<&PyValue>) -> Option<i64> {
-    match v?.peel() {
-        PyValue::Int(n) => num_traits::ToPrimitive::to_i64(n),
-        PyValue::Float(f) => Some(*f as i64),
-        PyValue::Str(s) => s.to_utf8()?.trim().parse().ok(),
-        _ => None,
-    }
-}
 fn truthy(v: Option<&PyValue>) -> bool {
     v.is_some_and(PyValue::is_truthy)
 }
@@ -358,9 +350,6 @@ pub struct ProcRow {
     pub argv: String,
 }
 impl ProcRow {
-    fn value(&self) -> PyValue {
-        self.frame().into()
-    }
     fn frame(&self) -> Value {
         json!({"pid": self.pid, "ppid": self.ppid, "pgid": self.pgid, "starttime": self.starttime, "argv": self.argv})
     }
@@ -601,7 +590,7 @@ pub trait Runner {
     fn put(&self, rel: &str, data: &[u8], mode: u32) -> R<()>;
     fn run(&self, argv: &[String], timeout: u64, check: bool) -> R<CmdResult>;
     fn start(&self, argv: &[String], log_rel: &str, role: &str) -> R<Identity>;
-    fn stop(&self, ident: &Identity, wait: u64, pid_only: bool) -> R<PyValue>;
+    fn stop(&self, ident: &Identity, wait: u64, pid_only: bool) -> R<ShellJson>;
     fn text(&self, rel: &str) -> R<String>;
     fn tree(&self, pids: &[i64], pgids: &[i64]) -> R<Vec<ProcRow>>;
     fn gpu(&self) -> R<Vec<String>>;
@@ -711,9 +700,12 @@ impl Runner for Local {
         let pgid = i64::from(unsafe { libc::getpgid(pid as i32) });
         Ok(Identity { node: self.node.clone(), role: role.into(), pid, pgid, starttime: st, log_rel: log_rel.into() })
     }
-    fn stop(&self, i: &Identity, wait: u64, pid_only: bool) -> R<PyValue> {
+    fn stop(&self, i: &Identity, wait: u64, pid_only: bool) -> R<ShellJson> {
         match stop_process(i.pid, i.pgid, &i.starttime, wait, pid_only) {
-            Ok(status) => Ok(dict(vec![("node", vs(&self.node)), ("role", vs(&i.role)), ("pid", vi(i.pid)), ("term_status", vs(status)), ("starttime_match", PyValue::Bool(true))])),
+            Ok(status) => Ok(ShellJson::Native(json!({
+                "node": self.node, "role": i.role, "pid": i.pid,
+                "term_status": status, "starttime_match": true,
+            }))),
             Err(e) => unknown(format!("{}: {}: {e}", self.node, i.role)),
         }
     }
@@ -844,10 +836,7 @@ impl Ssh {
         what: &str,
     ) -> R<()> {
         let r = self.call(op, bound, extra)?;
-        if matches!(
-            remote::member(r.root(), "ok"),
-            Some(Field::Native(Value::Bool(true)) | Field::Historical(PyValue::Bool(true)))
-        ) {
+        if r.root().get("ok").and_then(Field::boolean) == Some(true) {
             Ok(())
         } else {
             unknown(format!("{}: {what}", self.node))
@@ -913,7 +902,7 @@ impl Runner for Ssh {
         )?;
         Identity::from_frame(r.root())
     }
-    fn stop(&self, i: &Identity, wait: u64, pid_only: bool) -> R<PyValue> {
+    fn stop(&self, i: &Identity, wait: u64, pid_only: bool) -> R<ShellJson> {
         self.call(
             "stop",
             wait + 15,
@@ -923,7 +912,6 @@ impl Runner for Ssh {
                 ("pid_only", json!(pid_only)),
             ],
         )
-        .map(ShellJson::into_historical)
     }
     fn text(&self, rel: &str) -> R<String> {
         let r = self.call("text", 30, [("rel", json!(rel))])?;
@@ -1478,9 +1466,6 @@ impl Runners {
         }
     }
 }
-fn str_list(v: &[String]) -> PyValue {
-    PyValue::List(v.iter().map(|s| vs(s)).collect())
-}
 
 #[derive(Default)]
 struct NodeOut {
@@ -1490,11 +1475,7 @@ struct NodeOut {
     unknown: Vec<String>,
 }
 
-pub fn down_from_state(state: &PyValue, repo: &Path, r: &Runners, rs: &Runners, clock: &dyn Clock, log: &dyn Fn(&str)) -> PyValue {
-    down_from_record(Field::Historical(state), repo, r, rs, clock, log)
-}
-
-fn down_from_record(state: Field<'_>, repo: &Path, r: &Runners, rs: &Runners, clock: &dyn Clock, log: &dyn Fn(&str)) -> PyValue {
+pub fn down_from_state(state: Field<'_>, repo: &Path, r: &Runners, rs: &Runners, clock: &dyn Clock, log: &dyn Fn(&str)) -> ShellJson {
     let run_id = remote::string(remote::member(state, "run_id")).unwrap_or_default();
     let cell = remote::string(remote::member(state, "cell")).unwrap_or_default();
     let mut errors: Vec<String> = Vec::new();
@@ -1506,7 +1487,7 @@ fn down_from_record(state: Field<'_>, repo: &Path, r: &Runners, rs: &Runners, cl
             Err(e) => errors.push(e.msg().into()),
         }
     }
-    let mut cleanup: Vec<PyValue> = Vec::new();
+    let mut cleanup = Vec::new();
     // ① disarm
     for (kind, i) in &idents {
         if kind == "watchdog" || kind == "renew" {
@@ -1712,53 +1693,47 @@ fn down_from_record(state: Field<'_>, repo: &Path, r: &Runners, rs: &Runners, cl
         }
     }
     let ok = errors.is_empty() && preserved && nodes.values().all(|v| v.root_absent && v.owned_processes.is_empty() && v.owned_gpu.is_empty() && v.unknown.is_empty());
-    let node_vals: Vec<(&str, PyValue)> = nodes
+    let node_vals: Map<String, Value> = nodes
         .iter()
-        .map(|(k, v)| {
-            (
-                *k,
-                dict(vec![
-                    ("root_absent", PyValue::Bool(v.root_absent)),
-                    ("owned_processes", PyValue::List(v.owned_processes.iter().map(ProcRow::value).collect())),
-                    ("owned_gpu_processes", str_list(&v.owned_gpu)),
-                    ("unknown", str_list(&v.unknown)),
-                ]),
-            )
+        .map(|(name, node)| {
+            (name.to_string(), json!({
+                "root_absent": node.root_absent,
+                "owned_processes": node.owned_processes.iter().map(ProcRow::frame).collect::<Vec<_>>(),
+                "owned_gpu_processes": node.owned_gpu,
+                "unknown": node.unknown,
+            }))
         })
         .collect();
     let status = if ok { "PASS" } else { "FAIL_CLOSED" };
-    let att = dict(vec![
-        ("schema_version", vi(1)),
-        ("kind", vs("native_multinode_cleanup_attestation")),
-        ("plane", vs("native")),
-        ("run_id", vs(&run_id)),
-        ("cell", vs(&cell)),
-        ("status", vs(status)),
-        ("nodes", dict(node_vals)),
-        ("cleanup", PyValue::List(cleanup)),
-        ("errors", str_list(&errors)),
-        ("evidence_preserved", PyValue::Bool(preserved)),
-        ("preserved", dict(vec![("evidence_root", vs(&preserve_rel))])),
-        ("attested_utc", vs(&utc(clock.now()))),
-        ("provenance", vs("measured(PID+starttime 정지 · 신선한 tree/GPU/port 조회 · 루트 부재 조회)")),
-    ]);
+    let mut att = ShellJson::Native(json!({
+        "schema_version": 1,
+        "kind": "native_multinode_cleanup_attestation",
+        "plane": "native",
+        "run_id": run_id,
+        "cell": cell,
+        "status": status,
+        "nodes": node_vals,
+        "cleanup": null,
+        "errors": errors,
+        "evidence_preserved": preserved,
+        "preserved": {"evidence_root": preserve_rel},
+        "attested_utc": utc(clock.now()),
+        "provenance": "measured(PID+starttime 정지 · 신선한 tree/GPU/port 조회 · 루트 부재 조회)",
+    }));
+    att.insert("cleanup", ShellJson::array(cleanup));
     let att_rel = remote::string(remote::member(state, "attestation_rel")).unwrap_or_default();
     let p = repo.join(&att_rel);
     if let Some(par) = p.parent() {
         let _ = std::fs::create_dir_all(par);
     }
-    if let Err(e) = state::atomic_write(&p, dumps_pretty(&att)) {
+    if let Err(e) = state::atomic_write(&p, state::preserved_text(att.root())) {
         errors.push(format!("attestation 쓰기 실패: {e}"));
     }
     log(&format!("[native] cleanup attestation → {att_rel} ({status}{})", if errors.is_empty() { String::new() } else { format!(" · errors={}", errors.len()) }));
     att
 }
 
-pub fn runners_for(state: &PyValue, sub_host: &str) -> R<(Runners, Runners)> {
-    runners_for_record(Field::Historical(state), sub_host)
-}
-
-fn runners_for_record(state: Field<'_>, sub_host: &str) -> R<(Runners, Runners)> {
+pub fn runners_for(state: Field<'_>, sub_host: &str) -> R<(Runners, Runners)> {
     let root = |n: &str, k: &str| remote::string(state::path(state, &["nodes", n, k])).ok_or_else(|| Err::Serve(format!("state.nodes.{n}.{k} 가 없다")));
     let (mr, ms, sr, ss) = (root("main", "root")?, root("main", "short")?, root("sub", "root")?, root("sub", "short")?);
     let sub_wd = root("sub", "work_dir")?;
@@ -1864,15 +1839,15 @@ pub fn down_cli(repo: &Path, cell: &str, run_id: &str, apply: bool, base: Option
         return EXIT_OK;
     }
     let sub_host = remote::string(remote::member(state, "sub_host")).unwrap_or_default();
-    let (r, rs) = match runners_for_record(state, &sub_host) {
+    let (r, rs) = match runners_for(state, &sub_host) {
         Ok(x) => x,
         Err(e) => {
             say_err(&format!("FAIL: {}", e.msg()));
             return EXIT_FAIL;
         }
     };
-    let att = down_from_record(state, repo, &r, &rs, &RealClock, &|m| say(m));
-    if as_str(dget(&att, "status")).as_deref() == Some("PASS") {
+    let att = down_from_state(state, repo, &r, &rs, &RealClock, &|m| say(m));
+    if att.root().get("status").and_then(Field::string).as_deref() == Some("PASS") {
         EXIT_OK
     } else {
         EXIT_UNKNOWN

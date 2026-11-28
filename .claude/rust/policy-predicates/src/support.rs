@@ -463,7 +463,8 @@ pub(crate) fn wiki_probe_report(output: &str) -> R<upstream_runtime::shell_json:
     match agent_runtime_support::serde_json::from_slice(output.as_bytes()) {
         Ok(report) => Ok(ShellJson::Native(report)),
         // JSON.stringify can escape lone surrogates in paths from the contract.
-        Err(_) => json_loads(output).map(ShellJson::Historical),
+        Err(_) => ShellJson::text(output)
+            .map_err(|error| Fail::new("JSONDecodeError", format!("{error:?}"))),
     }
 }
 

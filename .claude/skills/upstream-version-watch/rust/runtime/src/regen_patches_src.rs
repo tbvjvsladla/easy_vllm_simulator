@@ -9,10 +9,7 @@
 //! to the original's (another DEFLATE encoder); the caller only needs the same payload to give the same bytes, and the receiving side unpacks and
 //! re-verifies against `PROVENANCE.json`.
 
-use crate::shell_json::{Field, ShellJson};
-use agent_runtime_support::pyjson::LoadError;
-use agent_runtime_support::pyvalue::PyValue;
-use agent_runtime_support::serde_json::Value;
+use crate::shell_json::{Field, LoadError, ShellJson};
 use ring::digest::{digest, SHA256};
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -64,10 +61,7 @@ fn usage_error(msg: &str) -> i32 {
 }
 
 pub(crate) fn provenance_text(field: Field<'_>) -> String {
-    match field {
-        Field::Historical(value) => value.display_text().to_utf8().unwrap_or_default(),
-        Field::Native(_) => field.display(),
-    }
+    field.display_utf8()
 }
 
 pub(crate) enum PayloadKind<'a> {
@@ -148,10 +142,7 @@ pub(crate) fn load_provenance(
         }
         PayloadKind::FilesMap => Payload::FilesMap(files_map(man, &path)?),
         PayloadKind::Unknown(kind) => {
-            let repr = match kind {
-                Field::Native(value) => PyValue::from(value).repr(),
-                Field::Historical(value) => value.repr(),
-            };
+            let repr = kind.repr();
             return fail(format!("unknown source_payload.kind: {repr}"));
         }
     };
@@ -246,32 +237,6 @@ pub(crate) fn script_module_inventory(man: Field<'_>) -> Result<Vec<(String, Str
     Ok(out)
 }
 
-// The original authority comparison observes object member order and JSON value types.
-fn same_ordered_json(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .zip(b)
-                    .all(|((ak, av), (bk, bv))| ak == bk && same_ordered_json(av, bv))
-        }
-        (Value::Array(a), Value::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(av, bv)| same_ordered_json(av, bv))
-        }
-        _ => a == b,
-    }
-}
-
-fn same_provenance(a: Field<'_>, b: Field<'_>) -> bool {
-    match (a, b) {
-        (Field::Native(a), Field::Native(b)) => same_ordered_json(a, b),
-        (Field::Historical(a), Field::Historical(b)) => a == b,
-        (Field::Historical(a), Field::Native(b)) | (Field::Native(b), Field::Historical(a)) => {
-            a == &PyValue::from(b)
-        }
-    }
-}
-
 pub(crate) fn verify_script_modules(
     root: &str,
     authority: Field<'_>,
@@ -309,7 +274,7 @@ pub(crate) fn verify_script_modules(
         }
         if name == "PROVENANCE.json" {
             let same =
-                ShellJson::file(&data).is_ok_and(|value| same_provenance(value.root(), authority));
+                ShellJson::file(&data).is_ok_and(|value| value.root().same_ordered(authority));
             if !same {
                 return fail("script-modules provenance differs from selected authority");
             }

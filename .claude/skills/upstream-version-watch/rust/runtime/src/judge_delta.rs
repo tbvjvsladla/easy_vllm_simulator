@@ -6,9 +6,11 @@
 //! Exit status: 0 NO_IMPACT · 1 IMPACT · 4 UNDETERMINED · 2 usage / not ported · 3 delta collection failed · 1 for a failed `--check-fixture`.
 
 use crate::gate_cli::{self, Values};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::shell_json::{Field, ShellJson};
+use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::text::CodePointString as PyStr;
 use recipe_runtime::cliparse::{Kind, Opt, Spec};
+use recipe_runtime::operation_record::{self, Layout, Members, ObjectFields};
 use ring::digest::{digest, SHA256};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -97,23 +99,23 @@ impl Verdict {
 
 struct Axis {
     verdict: Verdict,
-    evidence: Vec<(&'static str, PyValue)>,
+    evidence: Vec<(&'static str, Record)>,
 }
 
 impl Axis {
-    fn report(self) -> PyValue {
-        let mut report = PyDict::new();
+    fn report(self) -> Record {
+        let mut report = Members::new();
         report.set("verdict", pstr(self.verdict.label()));
         for (key, value) in self.evidence {
             report.set(key, value);
         }
-        PyValue::Dict(report)
+        Record::Object(report)
     }
 }
 
 struct Decision {
     verdict: Verdict,
-    report: PyValue,
+    report: Record,
 }
 
 // ── glob (`**` crosses `/`, `*` and `?` do not) over code points ────────────────────────────────────
@@ -154,45 +156,36 @@ fn classify_plane(path: &str) -> (&'static str, Option<&'static str>) {
 }
 
 // ── value helpers ───────────────────────────────────────────────────────────────────────────────────
-fn pstr(t: &str) -> PyValue {
-    PyValue::str(t)
+fn pstr(t: &str) -> Record {
+    operation_record::string(t)
 }
-fn opt_s(t: &Option<String>) -> PyValue {
-    t.as_deref().map(pstr).unwrap_or(PyValue::None)
+fn opt_s(t: &Option<String>) -> Record {
+    t.as_deref().map(pstr).unwrap_or(Record::Null)
 }
-fn int(n: i64) -> PyValue {
-    PyValue::int(n)
+fn int(n: i64) -> Record {
+    Record::Integer(n.to_string())
 }
-fn list_s(v: &[String]) -> PyValue {
-    PyValue::List(v.iter().map(|s| pstr(s)).collect())
+fn list_s(v: &[String]) -> Record {
+    Record::Array(v.iter().map(|s| pstr(s)).collect())
 }
-fn dget<'a>(v: &'a PyValue, key: &str) -> Option<&'a PyValue> {
-    match v.peel() {
-        PyValue::Dict(d) => d.get(key).map(PyValue::peel),
-        _ => None,
-    }
+fn dget<'a>(value: &'a Record, key: &str) -> Option<&'a Record> {
+    value.get(key)
 }
-fn sval(v: &PyValue) -> Option<String> {
-    match v.peel() {
-        PyValue::Str(s) => s.to_utf8(),
-        _ => None,
-    }
+
+fn sval(value: &Record) -> Option<String> {
+    value.text()?.as_str().map(str::to_owned)
 }
-/// Python `str(value)` for the JSON scalars the judge formats.
-fn display(v: &PyValue) -> String {
-    match v.peel() {
-        PyValue::None => "None".into(),
-        PyValue::Bool(b) => (if *b { "True" } else { "False" }).into(),
-        PyValue::Str(s) => s.to_utf8().unwrap_or_default(),
-        other => other.repr(),
-    }
+
+fn display(value: &Record) -> String {
+    Field::Wire(value).display_utf8()
 }
-fn dict(entries: Vec<(&str, PyValue)>) -> PyValue {
-    let mut d = PyDict::new();
+
+fn dict(entries: Vec<(&str, Record)>) -> Record {
+    let mut d = Members::new();
     for (k, v) in entries {
         d.set(k, v);
     }
-    PyValue::Dict(d)
+    Record::Object(d)
 }
 fn sha256_hex(bytes: &[u8]) -> String {
     digest(&SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
@@ -201,9 +194,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 struct Fail(i32, String);
 
 fn die_text(msg: &str) -> String {
-    let mut d = PyDict::new();
+    let mut d = Members::new();
     d.set("error", pstr(msg));
-    PyValue::Dict(d).dumps_pretty().map(|t| t.to_utf8().unwrap_or_default()).unwrap_or_default()
+    pretty(&Record::Object(d))
 }
 
 fn norm_status(raw: Option<&str>) -> String {
@@ -306,13 +299,13 @@ fn abspath(p: &str) -> String {
 }
 
 struct Delta {
-    files: Vec<PyValue>,
+    files: Vec<Record>,
     from_sha: Option<String>,
     to_sha: Option<String>,
-    delta_source: PyValue,
-    delta_source_detail: PyValue,
-    ahead_by: PyValue,
-    total_commits: PyValue,
+    delta_source: Record,
+    delta_source_detail: Record,
+    ahead_by: Record,
+    total_commits: Record,
 }
 
 fn collect_delta_git(cache: &str, from_ref: &str, to_ref: &str) -> Result<Delta, String> {
@@ -345,7 +338,7 @@ fn collect_delta_git(cache: &str, from_ref: &str, to_ref: &str) -> Result<Delta,
 
     let raw = lossy(&git(cache, &["diff", "--numstat", "-z", &rng])?.stdout);
     let toks: Vec<&str> = raw.split('\0').filter(|t| !t.is_empty()).collect();
-    let mut nums: BTreeMap<String, (PyValue, PyValue)> = BTreeMap::new();
+    let mut nums: BTreeMap<String, (Record, Record)> = BTreeMap::new();
     let mut i = 0;
     while i < toks.len() {
         let parts: Vec<&str> = toks[i].split('\t').collect();
@@ -358,9 +351,9 @@ fn collect_delta_git(cache: &str, from_ref: &str, to_ref: &str) -> Result<Delta,
             path = toks.get(i + 2).ok_or("numstat 토큰 부족")?.to_string();
             i += 3;
         }
-        let conv = |s: &str| -> Result<PyValue, String> {
+        let conv = |s: &str| -> Result<Record, String> {
             if s == "-" {
-                Ok(PyValue::None)
+                Ok(Record::Null)
             } else {
                 s.parse::<i64>().map(int).map_err(|_| format!("invalid literal for int() with base 10: '{s}'"))
             }
@@ -389,19 +382,19 @@ fn collect_delta_git(cache: &str, from_ref: &str, to_ref: &str) -> Result<Delta,
     paths.dedup();
     let mut files = Vec::new();
     for path in paths {
-        let (add, dele) = nums.get(path).cloned().unwrap_or((PyValue::None, PyValue::None));
+        let (add, dele) = nums.get(path).cloned().unwrap_or((Record::Null, Record::Null));
         let raw_status = status_by_path.get(path).map(String::as_str);
-        let mut rec = PyDict::new();
+        let mut rec = Members::new();
         rec.set("path", pstr(path));
         rec.set("status", pstr(&norm_status(raw_status)));
-        rec.set("status_raw", raw_status.map(pstr).unwrap_or(PyValue::None));
+        rec.set("status_raw", raw_status.map(pstr).unwrap_or(Record::Null));
         rec.set("additions", add);
         rec.set("deletions", dele);
-        rec.set("hunks", hunks.get(path).map(|h| int(*h)).unwrap_or(PyValue::None));
+        rec.set("hunks", hunks.get(path).map(|h| int(*h)).unwrap_or(Record::Null));
         if let Some(old) = prev_by_path.get(path) {
             rec.set("previous_path", pstr(old));
         }
-        files.push(PyValue::Dict(rec));
+        files.push(Record::Object(rec));
     }
     Ok(Delta {
         files,
@@ -409,15 +402,15 @@ fn collect_delta_git(cache: &str, from_ref: &str, to_ref: &str) -> Result<Delta,
         to_sha: Some(to_sha),
         delta_source: pstr("git-local"),
         delta_source_detail: pstr(&abspath(cache)),
-        ahead_by: PyValue::None,
-        total_commits: PyValue::None,
+        ahead_by: Record::Null,
+        total_commits: Record::Null,
     })
 }
 
 // ── upstream blob lookup ─────────────────────────────────────────────────────────────────────────────
 struct BlobReader<'a> {
     cache: Option<&'a str>,
-    recorded: Option<&'a PyValue>,
+    recorded: Option<&'a Record>,
     to_sha_hint: Option<String>,
 }
 
@@ -425,15 +418,15 @@ type Looked = (&'static str, Option<String>);
 
 impl BlobReader<'_> {
     fn replaying(&self) -> bool {
-        self.recorded.is_some_and(PyValue::is_truthy)
+        self.recorded.is_some_and(operation_record::truthy)
     }
 
     fn sha(&self, reference: &str, path: &str) -> Looked {
-        if let Some(rec) = self.recorded.filter(|r| r.is_truthy()) {
+        if let Some(rec) = self.recorded.filter(|r| operation_record::truthy(r)) {
             let table = dget(rec, reference);
             return match table.and_then(|t| dget(t, path)) {
                 None => ("error", Some(format!("fixture 에 {reference}:{path} 기록 없음"))),
-                Some(PyValue::None) => ("absent", None),
+                Some(Record::Null) => ("absent", None),
                 Some(v) => ("ok", Some(display(v))),
             };
         }
@@ -466,19 +459,19 @@ impl BlobReader<'_> {
 struct ClassifiedFile {
     path: String,
     plane: &'static str,
-    report: PyDict,
+    report: Members,
 }
 
-fn classify_files(delta_files: &[PyValue]) -> Result<Vec<ClassifiedFile>, Fail> {
+fn classify_files(delta_files: &[Record]) -> Result<Vec<ClassifiedFile>, Fail> {
     let mut out = Vec::new();
     for rec in delta_files {
         let path = dget(rec, "path").and_then(sval).ok_or_else(|| Fail(1, "KeyError: 'path'".into()))?;
         let (plane, glob) = classify_plane(&path);
-        let PyValue::Dict(d) = rec.peel() else { return Err(Fail(1, "delta file record is not an object".into())) };
+        let Record::Object(d) = rec else { return Err(Fail(1, "delta file record is not an object".into())) };
         let mut report = d.clone();
         report.set("plane", pstr(plane));
         report.set("plane_source", pstr("closed-enum"));
-        report.set("plane_rule", glob.map(pstr).unwrap_or(PyValue::None));
+        report.set("plane_rule", glob.map(pstr).unwrap_or(Record::Null));
         out.push(ClassifiedFile {
             path,
             plane,
@@ -523,9 +516,9 @@ fn axis_a(files: &[ClassifiedFile]) -> (Axis, Vec<String>) {
 }
 
 // ── D2 · port-scope cross + silent-revert probe ──────────────────────────────────────────────────────
-fn str_eq(v: &PyValue, s: &Option<String>) -> bool {
-    match (v.peel(), s) {
-        (PyValue::Str(a), Some(b)) => a.equals(b),
+fn str_eq(v: &Record, s: &Option<String>) -> bool {
+    match (v, s) {
+        (Record::String(a), Some(b)) => a.as_str() == Some(b.as_str()),
         _ => false,
     }
 }
@@ -552,29 +545,29 @@ impl ProbeVerdict {
 #[allow(clippy::too_many_arguments)]
 fn axis_b(
     files: &[ClassifiedFile],
-    provenance: Option<&PyValue>,
+    provenance: Option<&Record>,
     bundle_files_root: Option<&Path>,
     reader: &BlobReader,
     from_ref: &str,
     to_ref: &str,
-    scope_origin: Option<&PyValue>,
-    scope_path: Option<&PyValue>,
+    scope_origin: Option<&Record>,
+    scope_path: Option<&Record>,
 ) -> (Axis, Vec<String>) {
     let Some(provenance) = provenance else {
         return (
             Axis { verdict: Verdict::NoImpact, evidence: vec![
-                ("applicable", PyValue::Bool(false)),
-                ("overlap", PyValue::List(vec![])),
-                ("probes", PyValue::List(vec![])),
-                ("silent_revert_risk", PyValue::List(vec![])),
+                ("applicable", Record::Bool(false)),
+                ("overlap", Record::Array(vec![])),
+                ("probes", Record::Array(vec![])),
+                ("silent_revert_risk", Record::Array(vec![])),
                 ("note", pstr("이식 번들(PROVENANCE) 미제공 — stock 트랙. 교차할 스코프가 구조적으로 없다.")),
             ] },
             vec![],
         );
     };
     let scope_val = dget(provenance, "files");
-    let scope: Option<&PyDict> = match scope_val {
-        Some(PyValue::Dict(d)) if !d.is_empty() => Some(d),
+    let scope: Option<&Members> = match scope_val {
+        Some(Record::Object(d)) if !d.is_empty() => Some(d),
         _ => None,
     };
     let Some(scope) = scope else {
@@ -582,10 +575,10 @@ fn axis_b(
             Axis {
                 verdict: Verdict::Undetermined,
                 evidence: vec![
-                    ("applicable", PyValue::Bool(true)),
-                    ("overlap", PyValue::List(vec![])),
-                    ("probes", PyValue::List(vec![])),
-                    ("silent_revert_risk", PyValue::List(vec![])),
+                    ("applicable", Record::Bool(true)),
+                    ("overlap", Record::Array(vec![])),
+                    ("probes", Record::Array(vec![])),
+                    ("silent_revert_risk", Record::Array(vec![])),
                     (
                         "note",
                         pstr("PROVENANCE.files 가 비었거나 dict 가 아님 — 스코프 미해소."),
@@ -595,19 +588,19 @@ fn axis_b(
             vec!["PROVENANCE.files 미해소".into()],
         );
     };
-    let psrc = dget(provenance, "source").filter(|v| v.is_truthy());
+    let psrc = dget(provenance, "source").filter(|v| operation_record::truthy(v));
     let base_tag = psrc
         .and_then(|s| dget(s, "upstream_base_tag"))
         .cloned()
-        .unwrap_or(PyValue::None);
+        .unwrap_or(Record::Null);
     let base_sha = psrc
         .and_then(|s| dget(s, "upstream_base_sha"))
         .cloned()
-        .unwrap_or(PyValue::None);
+        .unwrap_or(Record::Null);
 
     let mut overlap: Vec<String> = files
         .iter()
-        .filter(|file| scope.contains_key(&file.path))
+        .filter(|file| scope.field(&file.path).is_some())
         .map(|file| file.path.clone())
         .collect();
     overlap.sort();
@@ -616,10 +609,10 @@ fn axis_b(
     let mut at_risk = Vec::new();
     let mut unknown: Vec<String> = Vec::new();
     for path in &overlap {
-        let mut entry = PyDict::new();
+        let mut entry = Members::new();
         entry.set("path", pstr(path));
-        let mut bundle_sha: Option<PyValue> = None;
-        let mut bsrc = PyValue::None;
+        let mut bundle_sha: Option<Record> = None;
+        let mut bsrc = Record::Null;
         if let Some(root) = bundle_files_root {
             let fp = root.join(path);
             let is_link = std::fs::symlink_metadata(&fp).map(|m| m.file_type().is_symlink()).unwrap_or(false);
@@ -631,11 +624,11 @@ fn axis_b(
             }
         }
         if bundle_sha.is_none() {
-            let declared = scope.get(path).cloned().unwrap_or(PyValue::None);
-            bundle_sha = if matches!(declared, PyValue::None) { None } else { Some(declared) };
+            let declared = scope.field(path).cloned().unwrap_or(Record::Null);
+            bundle_sha = if matches!(declared, Record::Null) { None } else { Some(declared) };
             bsrc = pstr("provenance-declared");
         }
-        entry.set("bundle_sha", bundle_sha.clone().unwrap_or(PyValue::None));
+        entry.set("bundle_sha", bundle_sha.clone().unwrap_or(Record::Null));
         entry.set("bundle_sha_source", bsrc);
         let (st_to, sha_to) = reader.sha(to_ref, path);
         let (st_from, sha_from) = reader.sha(from_ref, path);
@@ -682,21 +675,21 @@ fn axis_b(
         };
         entry.set("verdict", pstr(verdict.label()));
         entry.set("reason", pstr(&reason));
-        entry.set("bundle_equals_upstream_from", PyValue::Bool(bundle_sha.as_ref().is_some_and(|b| str_eq(b, &sha_from))));
-        entry.set("bundle_equals_upstream_to", PyValue::Bool(bundle_sha.as_ref().is_some_and(|b| str_eq(b, &sha_to))));
+        entry.set("bundle_equals_upstream_from", Record::Bool(bundle_sha.as_ref().is_some_and(|b| str_eq(b, &sha_from))));
+        entry.set("bundle_equals_upstream_to", Record::Bool(bundle_sha.as_ref().is_some_and(|b| str_eq(b, &sha_to))));
         entry.set("bundle_base_tag", base_tag.clone());
         entry.set("bundle_base_sha", base_sha.clone());
         entry.set("bundle_base_source", pstr("PROVENANCE.source (선언 · 미검증)"));
-        let base_is_to_ref = if !(base_tag.is_truthy() || base_sha.is_truthy()) {
-            PyValue::None
+        let base_is_to_ref = if !(operation_record::truthy(&base_tag) || operation_record::truthy(&base_sha)) {
+            Record::Null
         } else {
             let to_ref_opt = Some(to_ref.to_string());
-            PyValue::Bool(
+            Record::Bool(
                 str_eq(&base_tag, &to_ref_opt)
-                    || (!matches!(base_sha, PyValue::None) && str_eq(&base_sha, &reader.to_sha_hint)),
+                    || (!matches!(base_sha, Record::Null) && str_eq(&base_sha, &reader.to_sha_hint)),
             )
         };
-        let is_true = matches!(base_is_to_ref, PyValue::Bool(true));
+        let is_true = matches!(base_is_to_ref, Record::Bool(true));
         entry.set("bundle_base_is_to_ref", base_is_to_ref);
         if verdict == ProbeVerdict::WouldRevert && is_true {
             entry.set(
@@ -707,7 +700,7 @@ fn axis_b(
         if verdict == ProbeVerdict::Undetermined {
             unknown.push(format!("axis_B:{path}: {reason}"));
         }
-        let report = PyValue::Dict(entry);
+        let report = Record::Object(entry);
         if matches!(
             verdict,
             ProbeVerdict::WouldRevert | ProbeVerdict::Undetermined
@@ -730,23 +723,23 @@ fn axis_b(
         "이식 스코프와 델타 교차 없음."
     };
     let origin = match scope_origin {
-        Some(v) if v.is_truthy() => v.clone(),
+        Some(v) if operation_record::truthy(v) => v.clone(),
         _ => pstr("in-tree path"),
     };
     (
         Axis {
             verdict,
             evidence: vec![
-                ("applicable", PyValue::Bool(true)),
+                ("applicable", Record::Bool(true)),
                 ("scope_files", int(scope.len() as i64)),
                 ("scope_source", pstr("PROVENANCE.files")),
-                ("scope_path", scope_path.cloned().unwrap_or(PyValue::None)),
+                ("scope_path", scope_path.cloned().unwrap_or(Record::Null)),
                 ("scope_origin", origin),
                 ("scope_base_tag", base_tag),
                 ("scope_base_sha", base_sha),
                 ("overlap", list_s(&overlap)),
-                ("probes", PyValue::List(probes)),
-                ("silent_revert_risk", PyValue::List(at_risk)),
+                ("probes", Record::Array(probes)),
+                ("silent_revert_risk", Record::Array(at_risk)),
                 ("note", pstr(note)),
             ],
         },
@@ -778,35 +771,35 @@ fn parse_delta(text: &str) -> Option<(i64, i64)> {
     Some((a.parse().ok()?, b.parse().ok()?))
 }
 
-fn int_of(v: &PyValue) -> Option<i64> {
-    match v.peel() {
-        PyValue::Int(n) => n.to_string().parse().ok(),
-        PyValue::Bool(b) => Some(*b as i64),
-        PyValue::Float(f) => Some(*f as i64),
-        PyValue::Str(s) => s.to_utf8()?.trim().parse().ok(),
+fn int_of(v: &Record) -> Option<i64> {
+    match v {
+        Record::Integer(n) => n.to_string().parse().ok(),
+        Record::Bool(b) => Some(*b as i64),
+        Record::Float(f) => Some(*f as i64),
+        Record::String(s) => s.as_str()?.trim().parse().ok(),
         _ => None,
     }
 }
 
 fn audit_manual_block(
-    resolved: Option<&PyValue>,
+    resolved: Option<&Record>,
     files: &[ClassifiedFile],
-) -> Result<Option<PyValue>, Fail> {
-    let Some(resolved) = resolved.filter(|r| r.is_truthy()) else {
+) -> Result<Option<Record>, Fail> {
+    let Some(resolved) = resolved.filter(|r| operation_record::truthy(r)) else {
         return Ok(None);
     };
-    let PyValue::Dict(rd) = resolved.peel() else {
+    let Record::Object(rd) = resolved else {
         return Ok(None);
     };
     let Some(key) = rd
         .iter()
-        .map(|(k, _)| k.to_utf8().unwrap_or_default())
-        .find(|k| k.starts_with("upstream_delta_") && k != "upstream_delta")
+        .map(|(k, _)| k.as_str().unwrap_or_default())
+        .find(|k| k.starts_with("upstream_delta_") && *k != "upstream_delta")
     else {
         return Ok(None);
     };
-    let block = rd.get(&key).filter(|b| b.is_truthy()).cloned().unwrap_or_else(|| PyValue::Dict(PyDict::new()));
-    let mut measured: Vec<(&str, &PyDict)> = Vec::new();
+    let block = rd.field(key).filter(|b| operation_record::truthy(b)).cloned().unwrap_or_else(|| Record::Object(Members::new()));
+    let mut measured: Vec<(&str, &Members)> = Vec::new();
     for f in files {
         let p = f.path.as_str();
         if let Some(slot) = measured.iter_mut().find(|(k, _)| *k == p) {
@@ -815,13 +808,13 @@ fn audit_manual_block(
             measured.push((p, &f.report));
         }
     }
-    let detail: Vec<PyValue> = match dget(&block, "detail") {
-        Some(PyValue::List(l)) => l.clone(),
+    let detail: Vec<Record> = match dget(&block, "detail") {
+        Some(Record::Array(l)) => l.clone(),
         _ => vec![],
     };
-    let mut disc: Vec<PyValue> = Vec::new();
+    let mut disc: Vec<Record> = Vec::new();
     for d in &detail {
-        let path_v = dget(d, "file").cloned().unwrap_or(PyValue::None);
+        let path_v = dget(d, "file").cloned().unwrap_or(Record::Null);
         let path = sval(&path_v);
         let m = path.as_ref().and_then(|p| measured.iter().find(|(k, _)| k == p)).map(|(_, f)| *f);
         let Some(m) = m else {
@@ -834,16 +827,10 @@ fn audit_manual_block(
             ]));
             continue;
         };
-        let add = m
-            .get("additions")
-            .map(PyValue::peel)
-            .cloned()
-            .unwrap_or(PyValue::None);
-        let del = m
-            .get("deletions")
-            .map(PyValue::peel)
-            .cloned()
-            .unwrap_or(PyValue::None);
+        let add = m.field("additions").cloned()
+            .unwrap_or(Record::Null);
+        let del = m.field("deletions").cloned()
+            .unwrap_or(Record::Null);
         let meas = format!("+{}/-{}", display(&add), display(&del));
         let delta_v = dget(d, "delta").cloned();
         let delta_txt = delta_v.as_ref().map(display).unwrap_or_default();
@@ -851,7 +838,7 @@ fn audit_manual_block(
             None => disc.push(dict(vec![
                 ("path", path_v),
                 ("field", pstr("delta")),
-                ("manual", delta_v.unwrap_or(PyValue::None)),
+                ("manual", delta_v.unwrap_or(Record::Null)),
                 ("measured", pstr(&meas)),
                 ("note", pstr("손저작 delta 문자열 파싱 불가")),
             ])),
@@ -881,7 +868,7 @@ fn audit_manual_block(
             ]));
         }
     }
-    if let Some(nf) = dget(&block, "files").filter(|v| !matches!(v, PyValue::None)) {
+    if let Some(nf) = dget(&block, "files").filter(|v| !matches!(v, Record::Null)) {
         let n = int_of(nf).ok_or_else(|| Fail(1, format!("int() 변환 불가: {}", display(nf))))?;
         if n != files.len() as i64 {
             disc.push(dict(vec![
@@ -898,34 +885,24 @@ fn audit_manual_block(
     } else {
         format!("손저작 블록에서 {}건 불일치 검출 — 스크립트 산출로 대체해야 한다", disc.len())
     };
+    let found_match = disc.is_empty();
     Ok(Some(dict(vec![
-        ("manual_key", pstr(&key)),
-        ("manual_source", dget(&block, "_source").cloned().unwrap_or(PyValue::None)),
-        ("match", PyValue::Bool(disc.is_empty())),
+        ("manual_key", pstr(key)),
+        ("manual_source", dget(&block, "_source").cloned().unwrap_or(Record::Null)),
+        ("discrepancies", Record::Array(disc)),
+        ("match", Record::Bool(found_match)),
         ("note", pstr(&note)),
-    ]))
-    .map(|v| {
-        // insertion order of the original: manual_key, manual_source, discrepancies, match, note
-        let PyValue::Dict(mut d) = v else { unreachable!() };
-        let mut ordered = PyDict::new();
-        ordered.set("manual_key", d.get("manual_key").cloned().unwrap());
-        ordered.set("manual_source", d.get("manual_source").cloned().unwrap());
-        ordered.set("discrepancies", PyValue::List(disc));
-        ordered.set("match", d.get("match").cloned().unwrap());
-        ordered.set("note", d.get("note").cloned().unwrap());
-        d = ordered;
-        PyValue::Dict(d)
-    }))
+    ])))
 }
 
 // ── D5 · verdict synthesis ───────────────────────────────────────────────────────────────────────────
 fn synthesize(
-    meta: PyDict,
+    meta: Members,
     files: Vec<ClassifiedFile>,
     ax_a: Axis,
     ax_b: Axis,
     unknown: Vec<String>,
-    manual: Option<PyValue>,
+    manual: Option<Record>,
 ) -> Decision {
     let verdict = if unknown.is_empty() {
         ax_a.verdict.max(ax_b.verdict)
@@ -935,10 +912,10 @@ fn synthesize(
     let mut out = meta;
     out.set(
         "files",
-        PyValue::List(
+        Record::Array(
             files
                 .into_iter()
-                .map(|file| PyValue::Dict(file.report))
+                .map(|file| Record::Object(file.report))
                 .collect(),
         ),
     );
@@ -948,8 +925,8 @@ fn synthesize(
         "axis_C_model_path",
         dict(vec![
             ("verdict", pstr("NOT_IMPLEMENTED")),
-            ("implemented", PyValue::Bool(false)),
-            ("excluded_from_global", PyValue::Bool(true)),
+            ("implemented", Record::Bool(false)),
+            ("excluded_from_global", Record::Bool(true)),
             ("note", pstr("P3(D3 MCPS 폐포 + D4 심볼 교차) 미구현 — 별도 승인 대기(plan_26082112 §6 P3, advisory-only 착수 예정). **C축 미구현은 '기능 무영향'을 뜻하지 않는다**; 그 판정은 이 attestation 밖에 있다.")),
         ]),
     );
@@ -969,7 +946,7 @@ fn synthesize(
     }
     Decision {
         verdict,
-        report: PyValue::Dict(out),
+        report: Record::Object(out),
     }
 }
 
@@ -978,14 +955,14 @@ struct Inputs<'a> {
     repo: &'a str,
     from_ref: &'a str,
     to_ref: &'a str,
-    generated_kst: &'a PyValue,
+    generated_kst: &'a Record,
     repo_cache: Option<&'a str>,
-    provenance: Option<&'a PyValue>,
+    provenance: Option<&'a Record>,
     bundle_files_root: Option<&'a Path>,
-    resolved: Option<&'a PyValue>,
-    replay: Option<&'a PyValue>,
-    scope_origin: Option<&'a PyValue>,
-    scope_path: Option<&'a PyValue>,
+    resolved: Option<&'a Record>,
+    replay: Option<&'a Record>,
+    scope_origin: Option<&'a Record>,
+    scope_path: Option<&'a Record>,
 }
 
 fn run_pipeline(i: &Inputs) -> Result<Decision, Fail> {
@@ -993,10 +970,10 @@ fn run_pipeline(i: &Inputs) -> Result<Decision, Fail> {
     let reader;
     if let Some(rp) = i.replay {
         let files = match dget(rp, "delta_files") {
-            Some(PyValue::List(l)) => l.clone(),
+            Some(Record::Array(l)) => l.clone(),
             _ => return Err(Fail(1, "KeyError: 'delta_files'".into())),
         };
-        let g = |k: &str| dget(rp, k).cloned().unwrap_or(PyValue::None);
+        let g = |k: &str| dget(rp, k).cloned().unwrap_or(Record::Null);
         delta = Delta {
             files,
             from_sha: None,
@@ -1021,7 +998,7 @@ fn run_pipeline(i: &Inputs) -> Result<Decision, Fail> {
         reader = BlobReader { cache: Some(cache), recorded: None, to_sha_hint: delta.to_sha.clone() };
     }
     let (from_sha_v, to_sha_v) = match i.replay {
-        Some(rp) => (dget(rp, "from_sha").cloned().unwrap_or(PyValue::None), dget(rp, "to_sha").cloned().unwrap_or(PyValue::None)),
+        Some(rp) => (dget(rp, "from_sha").cloned().unwrap_or(Record::Null), dget(rp, "to_sha").cloned().unwrap_or(Record::Null)),
         None => (opt_s(&delta.from_sha), opt_s(&delta.to_sha)),
     };
 
@@ -1030,12 +1007,12 @@ fn run_pipeline(i: &Inputs) -> Result<Decision, Fail> {
     let (ax_b, unk_b) = axis_b(&files, i.provenance, i.bundle_files_root, &reader, i.from_ref, i.to_ref, i.scope_origin, i.scope_path);
     let mut unknown: Vec<String> = unknown_a.iter().map(|p| format!("UNKNOWN_PLANE: {p}")).collect();
     unknown.extend(unk_b);
-    let src_is_git = matches!(&delta.delta_source, PyValue::Str(s) if s.equals("git-local"));
+    let src_is_git = matches!(&delta.delta_source, Record::String(s) if s.as_str() == Some("git-local"));
     if !src_is_git && files.len() >= 300 {
         unknown.push("INCOMPLETE_DELTA: 300 or more files from GitHub compare or an unverified source cannot establish completeness — use --repo-cache with a complete SHA-bound git diff".into());
     }
 
-    let mut meta = PyDict::new();
+    let mut meta = Members::new();
     meta.set("schema_version", int(SCHEMA_VERSION));
     meta.set("from_ref", pstr(i.from_ref));
     meta.set("to_ref", pstr(i.to_ref));
@@ -1047,10 +1024,10 @@ fn run_pipeline(i: &Inputs) -> Result<Decision, Fail> {
     meta.set("repo", pstr(i.repo));
     meta.set("generated_kst", i.generated_kst.clone());
     meta.set("judge", pstr("judge_version_delta.sh (P1:D0+D1 · P2:D2)"));
-    if !matches!(delta.ahead_by, PyValue::None) {
+    if !matches!(delta.ahead_by, Record::Null) {
         meta.set("ahead_by", delta.ahead_by.clone());
     }
-    if !matches!(delta.total_commits, PyValue::None) {
+    if !matches!(delta.total_commits, Record::Null) {
         meta.set("total_commits", delta.total_commits.clone());
     }
     let manual = audit_manual_block(i.resolved, &files)?;
@@ -1058,29 +1035,29 @@ fn run_pipeline(i: &Inputs) -> Result<Decision, Fail> {
 }
 
 // ── fixture ──────────────────────────────────────────────────────────────────────────────────────────
-fn json_short(v: &PyValue) -> String {
-    let t = v.dumps_unicode().ok().and_then(|t| t.to_utf8()).unwrap_or_default();
+fn json_short(v: &Record) -> String {
+    let t = operation_record::render(v, false, Layout::Compact).ok().and_then(|t| t.to_utf8()).unwrap_or_default();
     t.chars().take(120).collect()
 }
 
-fn is_num(v: &PyValue) -> bool {
-    matches!(v.peel(), PyValue::Int(_) | PyValue::Float(_) | PyValue::Bool(_))
+fn is_num(v: &Record) -> bool {
+    matches!(v, Record::Integer(_) | Record::Float(_) | Record::Bool(_))
 }
 
-fn type_name(v: &PyValue) -> &'static str {
-    v.peel().type_name()
+fn type_name(v: &Record) -> &'static str {
+    v.type_name()
 }
 
-fn deep_diff(a: &PyValue, b: &PyValue, path: &str) -> Vec<String> {
-    let (a, b) = (a.peel(), b.peel());
+fn deep_diff(a: &Record, b: &Record, path: &str) -> Vec<String> {
+    let (a, b) = (a, b);
     let same_type = std::mem::discriminant(a) == std::mem::discriminant(b);
     if !same_type && !(is_num(a) && is_num(b)) {
         return vec![format!("{path}: 타입 불일치 {} vs {}", type_name(a), type_name(b))];
     }
     let mut out = Vec::new();
     match (a, b) {
-        (PyValue::Dict(da), PyValue::Dict(db)) => {
-            let mut keys: Vec<PyStr> = da.iter().map(|(k, _)| k.clone()).collect();
+        (Record::Object(da), Record::Object(db)) => {
+            let mut keys: Vec<Text<'static>> = da.iter().map(|(k, _)| k.clone()).collect();
             for (k, _) in db.iter() {
                 if !keys.iter().any(|x| x == k) {
                     keys.push(k.clone());
@@ -1088,8 +1065,8 @@ fn deep_diff(a: &PyValue, b: &PyValue, path: &str) -> Vec<String> {
             }
             keys.sort_by(|x, y| x.code_points().cmp(y.code_points()));
             for k in keys {
-                let name = k.to_utf8().unwrap_or_default();
-                match (da.get(&name), db.get(&name)) {
+                let name = k.as_str().unwrap_or_default();
+                match (da.field(name), db.field(name)) {
                     (None, Some(vb)) => out.push(format!("{path}.{name}: expected 에만 있음 → {}", json_short(vb))),
                     (Some(va), None) => out.push(format!("{path}.{name}: actual 에만 있음 → {}", json_short(va))),
                     (Some(va), Some(vb)) => out.extend(deep_diff(va, vb, &format!("{path}.{name}"))),
@@ -1097,7 +1074,7 @@ fn deep_diff(a: &PyValue, b: &PyValue, path: &str) -> Vec<String> {
                 }
             }
         }
-        (PyValue::List(la), PyValue::List(lb)) => {
+        (Record::Array(la), Record::Array(lb)) => {
             if la.len() != lb.len() {
                 out.push(format!("{path}: 길이 {} vs {}", la.len(), lb.len()));
             }
@@ -1114,29 +1091,29 @@ fn deep_diff(a: &PyValue, b: &PyValue, path: &str) -> Vec<String> {
     out
 }
 
-fn strip_volatile(v: &PyValue) -> PyValue {
-    match v.peel() {
-        PyValue::Dict(d) => {
-            let mut o = PyDict::new();
+fn strip_volatile(v: &Record) -> Record {
+    match v {
+        Record::Object(d) => {
+            let mut o = Members::new();
             for (k, val) in d.iter() {
-                if !k.equals("replay_of") {
-                    o.insert(k.clone(), val.clone());
+                if k.as_str() != Some("replay_of") {
+                    o.push((k.clone(), val.clone()));
                 }
             }
-            PyValue::Dict(o)
+            Record::Object(o)
         }
         other => other.clone(),
     }
 }
 
-fn replay_from_fixture(fx: &PyValue) -> Result<Decision, Fail> {
+fn replay_from_fixture(fx: &Record) -> Result<Decision, Fail> {
     let inp = dget(fx, "inputs").ok_or_else(|| Fail(1, "KeyError: 'inputs'".into()))?;
     let need = |k: &str| dget(inp, k).ok_or_else(|| Fail(1, format!("KeyError: '{k}'")));
     let repo = dget(inp, "repo").and_then(sval).unwrap_or_else(|| DEFAULT_REPO.into());
     let from_ref = sval(need("from_ref")?).unwrap_or_default();
     let to_ref = sval(need("to_ref")?).unwrap_or_default();
     let generated = need("generated_kst")?;
-    let provenance = dget(inp, "provenance").filter(|v| !matches!(v, PyValue::None));
+    let provenance = dget(inp, "provenance").filter(|v| !matches!(v, Record::Null));
     let resolved = dget(inp, "resolved_manual_block");
     let scope_origin = dget(inp, "scope_origin");
     let scope_path = dget(inp, "scope_path");
@@ -1153,12 +1130,12 @@ fn replay_from_fixture(fx: &PyValue) -> Result<Decision, Fail> {
         scope_origin,
         scope_path,
     })?;
-    if let PyValue::Dict(d) = &mut out.report {
+    if let Record::Object(d) = &mut out.report {
         d.set(
             "replay_of",
             dict(vec![
-                ("fixture", dget(fx, "case").cloned().unwrap_or(PyValue::None)),
-                ("recorded_kst", dget(fx, "recorded_kst").cloned().unwrap_or(PyValue::None)),
+                ("fixture", dget(fx, "case").cloned().unwrap_or(Record::Null)),
+                ("recorded_kst", dget(fx, "recorded_kst").cloned().unwrap_or(Record::Null)),
                 ("note", pstr("이 실행은 fixture 기록 사실을 재생한 것이다(재측정 아님).")),
             ]),
         );
@@ -1198,15 +1175,19 @@ pub fn spec() -> Spec {
     }
 }
 
-fn load_json(path: &str) -> Result<PyValue, Fail> {
-    let bytes = std::fs::read(path).map_err(|e| Fail(1, format!("FileNotFoundError: {e}: '{path}'")))?;
-    let text = agent_runtime_support::pyjson::decode_file_text(&bytes).map_err(|e| Fail(1, e.to_string()))?;
-    agent_runtime_support::pyjson::loads_text(&text).map_err(|e| Fail(1, e.to_string()))
+fn load_json(path: &Path) -> Result<Record, Fail> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| Fail(1, format!("FileNotFoundError: {error}: '{}'", path.display())))?;
+    ShellJson::file(&bytes).map(ShellJson::into_record).map_err(|error| Fail(1, error.to_string()))
 }
 
-fn print_json(v: &PyValue) {
-    let t = v.dumps_pretty().map(|t| t.to_utf8().unwrap_or_default()).unwrap_or_default();
-    gate_cli::write_out(&format!("{t}\n"));
+fn pretty(value: &Record) -> String {
+    operation_record::render(value, false, Layout::Pretty(2))
+        .ok().and_then(|text| text.to_utf8()).unwrap_or_default()
+}
+
+fn print_json(value: &Record) {
+    gate_cli::write_out(&format!("{}\n", pretty(value)));
 }
 
 pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
@@ -1234,17 +1215,17 @@ fn run_inner(script: Option<&PyStr>, values: &Values) -> Result<i32, Fail> {
     let check_fixture = gate_cli::text(values, "check_fixture");
     if fixture.is_some() || check_fixture.is_some() {
         let path = fixture.or_else(|| check_fixture.clone()).unwrap();
-        let fx = load_json(&path)?;
+        let fx = load_json(Path::new(&path))?;
         let out = replay_from_fixture(&fx)?;
         if check_fixture.is_some() {
             let expected = dget(&fx, "expected").ok_or_else(|| Fail(1, "KeyError: 'expected'".into()))?;
             let diffs = deep_diff(&strip_volatile(&out.report), &strip_volatile(expected), "$");
             let report = dict(vec![
                 ("fixture", pstr(&path)),
-                ("case", dget(&fx, "case").cloned().unwrap_or(PyValue::None)),
+                ("case", dget(&fx, "case").cloned().unwrap_or(Record::Null)),
                 ("result", pstr(if diffs.is_empty() { "PASS" } else { "FAIL" })),
                 ("diff_count", int(diffs.len() as i64)),
-                ("diffs", PyValue::List(diffs.iter().take(60).map(|d| pstr(d)).collect())),
+                ("diffs", Record::Array(diffs.iter().take(60).map(|d| pstr(d)).collect())),
             ]);
             print_json(&report);
             return Ok(if diffs.is_empty() { 0 } else { 1 });
@@ -1268,10 +1249,10 @@ fn run_inner(script: Option<&PyStr>, values: &Values) -> Result<i32, Fail> {
     let repo_cache = gate_cli::text(values, "repo_cache");
     let provenance_arg = gate_cli::text(values, "provenance");
 
-    let mut provenance: Option<PyValue> = None;
+    let mut provenance: Option<Record> = None;
     let mut bundle_root: Option<PathBuf> = None;
     if let Some(p) = &provenance_arg {
-        provenance = Some(load_json(p)?);
+        provenance = Some(load_json(Path::new(p))?);
         if !gate_cli::flag(values, "no_bundle_files") {
             let root = match gate_cli::text(values, "bundle_root") {
                 Some(r) => PathBuf::from(r),
@@ -1285,20 +1266,20 @@ fn run_inner(script: Option<&PyStr>, values: &Values) -> Result<i32, Fail> {
     }
     let resolved_path = gate_cli::text(values, "resolved");
     let resolved_obj = match &resolved_path {
-        Some(p) => Some(load_json(p)?),
+        Some(p) => Some(load_json(Path::new(p))?),
         None => None,
     };
     // `_portable_path`: relative to the fourth parent of the script file (the `.claude` directory), else None.
-    let scope_path: PyValue = match &provenance_arg {
+    let scope_path: Record = match &provenance_arg {
         Some(p) => {
             let scripts = gate_cli::scripts_dir(script, "judge_version_delta");
             let base = scripts.ancestors().nth(3).map(Path::to_path_buf).unwrap_or(scripts);
             match PathBuf::from(abspath(p)).strip_prefix(&base) {
                 Ok(rel) => pstr(&rel.to_string_lossy()),
-                Err(_) => PyValue::None,
+                Err(_) => Record::Null,
             }
         }
-        None => PyValue::None,
+        None => Record::Null,
     };
     let origin = gate_cli::text(values, "provenance_origin").map(|o| pstr(&o));
 
@@ -1321,25 +1302,26 @@ fn run_inner(script: Option<&PyStr>, values: &Values) -> Result<i32, Fail> {
 
     if gate_cli::flag(values, "write_resolved") {
         let path = resolved_path.unwrap();
-        let PyValue::Dict(rd) = resolved_obj.as_ref().unwrap().peel() else {
+        let Record::Object(rd) = resolved_obj.as_ref().unwrap() else {
             return Err(Fail(1, "resolved.json is not an object".into()));
         };
-        let moved: Vec<String> = rd
+        let moved: Vec<&str> = rd
             .iter()
-            .filter_map(|(k, _)| k.to_utf8())
-            .filter(|k| k.starts_with("upstream_delta_") && k != "upstream_delta")
+            .filter_map(|(k, _)| k.as_str())
+            .filter(|k| k.starts_with("upstream_delta_") && *k != "upstream_delta")
             .collect();
-        let mut nd = PyDict::new();
+        let mut nd = Members::new();
         for (k, v) in rd.iter() {
-            if !moved.iter().any(|m| k.equals(m)) {
-                nd.insert(k.clone(), v.clone());
+            if !moved.iter().any(|m| k.as_str() == Some(*m)) {
+                nd.push((k.clone(), v.clone()));
             }
         }
         for m in &moved {
-            nd.set(&format!("_superseded_manual_{m}"), rd.get(m).cloned().unwrap_or(PyValue::None));
+            nd.set(&format!("_superseded_manual_{m}"), rd.field(m).cloned().unwrap_or(Record::Null));
         }
         nd.set("upstream_delta", out.report.clone());
-        let text = PyValue::Dict(nd).dumps_pretty().map_err(|e| Fail(1, e.to_string()))?;
+        let text = operation_record::render(&Record::Object(nd), false, Layout::Pretty(2))
+            .map_err(|error| Fail(1, if error.is_value_error() { "IntegerTooLong" } else { "TooDeep" }.into()))?;
         let mut bytes = text.to_utf8().unwrap_or_default().into_bytes();
         bytes.push(b'\n');
         std::fs::write(&path, bytes).map_err(|e| Fail(1, format!("OSError: {e}: '{path}'")))?;

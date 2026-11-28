@@ -3,45 +3,45 @@
 use super::*;
 use std::cell::RefCell;
 
-fn jv(text: &str) -> PyValue {
-    agent_runtime_support::pyjson::loads_text(&PyStr::new(text)).expect("fixture json")
+fn jv(text: &str) -> Record {
+    ShellJson::text(text).expect("fixture JSON").into_record()
 }
 
-fn gs(v: &PyValue, key: &str) -> String {
+fn gs(v: &Record, key: &str) -> String {
     dget(v, key).and_then(sval).unwrap_or_default()
 }
 
-fn glen(v: &PyValue, key: &str) -> Option<usize> {
+fn glen(v: &Record, key: &str) -> Option<usize> {
     match dget(v, key) {
-        Some(PyValue::List(l)) => Some(l.len()),
+        Some(Record::Array(l)) => Some(l.len()),
         _ => None,
     }
 }
 
-fn gbool(v: &PyValue, key: &str) -> Option<bool> {
+fn gbool(v: &Record, key: &str) -> Option<bool> {
     match dget(v, key) {
-        Some(PyValue::Bool(b)) => Some(*b),
+        Some(Record::Bool(b)) => Some(*b),
         _ => None,
     }
 }
 
-fn first(v: &PyValue, key: &str) -> PyValue {
+fn first(v: &Record, key: &str) -> Record {
     match dget(v, key) {
-        Some(PyValue::List(l)) if !l.is_empty() => l[0].clone(),
-        _ => PyValue::None,
+        Some(Record::Array(l)) if !l.is_empty() => l[0].clone(),
+        _ => Record::Null,
     }
 }
 
 fn files_of(paths: &[&str]) -> Vec<ClassifiedFile> {
-    let raw: Vec<PyValue> = paths.iter().map(|p| dict(vec![("path", pstr(p))])).collect();
+    let raw: Vec<Record> = paths.iter().map(|p| dict(vec![("path", pstr(p))])).collect();
     classify_files(&raw).unwrap_or_default()
 }
 
-fn reader(rec: &PyValue) -> BlobReader<'_> {
+fn reader(rec: &Record) -> BlobReader<'_> {
     BlobReader { cache: None, recorded: Some(rec), to_sha_hint: None }
 }
 
-fn b_axis(paths: &[&str], prov: Option<&PyValue>, rec: &PyValue) -> (PyValue, Vec<String>) {
+fn b_axis(paths: &[&str], prov: Option<&Record>, rec: &Record) -> (Record, Vec<String>) {
     let (axis, unknown) = axis_b(
         &files_of(paths),
         prov,
@@ -55,18 +55,18 @@ fn b_axis(paths: &[&str], prov: Option<&PyValue>, rec: &PyValue) -> (PyValue, Ve
     (axis.report(), unknown)
 }
 
-fn pipeline(files: PyValue, source: Option<&str>) -> PyValue {
-    let mut rp = PyDict::new();
+fn pipeline(files: Record, source: Option<&str>) -> Record {
+    let mut rp = Members::new();
     rp.set("delta_files", files);
     if let Some(s) = source {
         rp.set("delta_source", pstr(s));
     } else {
-        rp.set("delta_source", PyValue::None);
+        rp.set("delta_source", Record::Null);
     }
-    pipeline_raw(PyValue::Dict(rp))
+    pipeline_raw(Record::Object(rp))
 }
 
-fn pipeline_raw(rp: PyValue) -> PyValue {
+fn pipeline_raw(rp: Record) -> Record {
     let generated = pstr("00000000");
     let i = Inputs {
         repo: "fixture/repo",
@@ -83,11 +83,11 @@ fn pipeline_raw(rp: PyValue) -> PyValue {
     };
     run_pipeline(&i)
         .map(|decision| decision.report)
-        .unwrap_or(PyValue::None)
+        .unwrap_or(Record::Null)
 }
 
-fn doc_files(n: usize) -> PyValue {
-    PyValue::List((0..n).map(|k| dict(vec![("path", pstr(&format!("docs/fixture-{k}.md")))])).collect())
+fn doc_files(n: usize) -> Record {
+    Record::Array((0..n).map(|k| dict(vec![("path", pstr(&format!("docs/fixture-{k}.md")))])).collect())
 }
 
 fn gitc(dir: &str, extra: &[&str], args: &[&str]) -> bool {
@@ -158,16 +158,16 @@ pub fn run_selftest() -> i32 {
     ] {
         let out = pipeline(doc_files(count), source);
         let incomplete = match dget(&out, "unknown") {
-            Some(PyValue::List(l)) => l.iter().any(|s| sval(s).is_some_and(|t| t.contains("INCOMPLETE_DELTA"))),
+            Some(Record::Array(l)) => l.iter().any(|s| sval(s).is_some_and(|t| t.contains("INCOMPLETE_DELTA"))),
             _ => false,
         };
         let want_incomplete = source != Some("git-local") && count >= 300;
         check(&format!("{} {count} files → {expected}", source.unwrap_or("None")), gs(&out, "verdict") == expected && incomplete == want_incomplete, "");
     }
-    let mut rp = PyDict::new();
+    let mut rp = Members::new();
     rp.set("delta_files", doc_files(300));
-    let ms = pipeline_raw(PyValue::Dict(rp));
-    let inc = matches!(dget(&ms, "unknown"), Some(PyValue::List(l)) if l.iter().any(|s| sval(s).is_some_and(|t| t.contains("INCOMPLETE_DELTA"))));
+    let ms = pipeline_raw(Record::Object(rp));
+    let inc = matches!(dget(&ms, "unknown"), Some(Record::Array(l)) if l.iter().any(|s| sval(s).is_some_and(|t| t.contains("INCOMPLETE_DELTA"))));
     check("missing delta_source 300 files → UNDETERMINED", gs(&ms, "verdict") == "UNDETERMINED" && inc, "");
 
     say("[axis_b 프로브]");
@@ -199,7 +199,7 @@ pub fn run_selftest() -> i32 {
         evidence: vec![],
     };
     let o = synthesize(
-        PyDict::new(),
+        Members::new(),
         vec![],
         v(Verdict::NoImpact),
         v(Verdict::Impact),
@@ -209,7 +209,7 @@ pub fn run_selftest() -> i32 {
     .report;
     check("A=NO,B=IMPACT → IMPACT", gs(&o, "verdict") == "IMPACT", "");
     let o = synthesize(
-        PyDict::new(),
+        Members::new(),
         vec![],
         v(Verdict::NoImpact),
         v(Verdict::NoImpact),
@@ -223,7 +223,7 @@ pub fn run_selftest() -> i32 {
         "",
     );
     let o = synthesize(
-        PyDict::new(),
+        Members::new(),
         vec![],
         v(Verdict::NoImpact),
         v(Verdict::NoImpact),
@@ -232,7 +232,7 @@ pub fn run_selftest() -> i32 {
     )
     .report;
     check("전부 NO → NO_IMPACT", gs(&o, "verdict") == "NO_IMPACT", "");
-    let axes_ok = matches!(dget(&o, "axes_in_global"), Some(PyValue::List(l)) if l.len() == 2 && sval(&l[0]).as_deref() == Some("axis_A_build_input") && sval(&l[1]).as_deref() == Some("axis_B_port_scope"));
+    let axes_ok = matches!(dget(&o, "axes_in_global"), Some(Record::Array(l)) if l.len() == 2 && sval(&l[0]).as_deref() == Some("axis_A_build_input") && sval(&l[1]).as_deref() == Some("axis_B_port_scope"));
     check("C축은 전역에서 제외", axes_ok && dget(&o, "axis_C_model_path").is_some_and(|c| gs(c, "verdict") == "NOT_IMPLEMENTED"), "");
 
     say("[손저작 감사]");
@@ -291,7 +291,7 @@ pub fn run_selftest() -> i32 {
                     ("vllm/m.py".to_string(), "modified".to_string(), Some(2), Some(0), Some(1)),
                 ];
                 check("git-local 델타 수집", got == want, &format!("{got:?}"));
-                check("git-local delta_source 라벨", matches!(&d.delta_source, PyValue::Str(s) if s.equals("git-local")), "");
+                check("git-local delta_source 라벨", matches!(&d.delta_source, Record::String(s) if s.as_str() == Some("git-local")), "");
             }
             Err(e) => check("git-local 델타 수집", false, &e),
         }

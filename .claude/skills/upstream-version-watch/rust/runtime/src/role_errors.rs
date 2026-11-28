@@ -1,79 +1,27 @@
-//! Stream diagnostics for the C14 role loader. Preserve OS filenames and exception
-//! text at this boundary. YAML diagnostics come from the shared native reader.
+//! File and YAML diagnostics for the native role CLI.
 
-use crate::http_direct::PyException;
-use crate::py_errors::{builtin, os_error_with_filename};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
-use agent_runtime_support::yaml::YamlError;
+use crate::py_errors::strerror;
+use agent_runtime_support::text::CodePointString;
 use role_contract::load::LoadFailure;
-use role_contract::SourceFrame;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 
-/// What a library call ended with besides a value: a Python exception (and whether it was raised `from None`), or a named boundary.
-pub enum Raised {
-    Exception {
-        error: Box<PyException>,
-        from_none: bool,
-        /// The logical source-compatibility traceback (outermost first); `None` when the owner/loader has no mapped chain for this failure.
-        frames: Option<Vec<SourceFrame>>,
-    },
-    OutOfScope {
-        boundary: &'static str,
-        detail: String,
-    },
-}
-
-fn exception(error: PyException) -> Raised {
-    Raised::Exception {
-        error: Box::new(error),
-        from_none: false,
-        frames: None,
-    }
-}
-
-fn with_frames(raised: Raised, frames: Option<Vec<SourceFrame>>) -> Raised {
-    match raised {
-        Raised::Exception {
-            error, from_none, ..
-        } => Raised::Exception {
-            error,
-            from_none,
-            frames,
-        },
-        other => other,
-    }
-}
-
-/// A failure of `load_yaml`.
-pub fn load_failure(failure: LoadFailure) -> Raised {
-    let frames = failure.frames();
-    with_frames(load_failure_graph(failure), frames)
-}
-
-fn load_failure_graph(failure: LoadFailure) -> Raised {
+pub(crate) fn load_message(
+    failure: LoadFailure<PathBuf>,
+) -> Result<CodePointString, (&'static str, String)> {
     match failure {
-        LoadFailure::EmbeddedNull => exception(builtin("ValueError", "embedded null byte")),
-        LoadFailure::Os { error, filename } => match os_error_with_filename(&error, &filename) {
-            Some(raised) => exception(raised),
-            None => Raised::OutOfScope {
-                boundary: "open_failure",
-                detail: error.to_string(),
-            },
-        },
-        LoadFailure::Yaml(error) => yaml_failure(*error),
+        LoadFailure::EmbeddedNull => Ok(CodePointString::new("embedded null byte")),
+        LoadFailure::Os { error, filename } => {
+            let name = role_contract::pyprofile::fs_decode(filename.as_os_str().as_bytes());
+            let errno = error
+                .raw_os_error()
+                .ok_or_else(|| ("open_failure", error.to_string()))?;
+            Ok(CodePointString::new(&format!(
+                "[Errno {errno}] {}: {}",
+                strerror(errno),
+                name.repr()
+            )))
+        }
+        LoadFailure::Yaml(error) => Ok(CodePointString::new(&error.to_string())),
     }
-}
-
-/// A YAML failure is one `YAMLError` carrying the reader's message with its line and column; the error has no marks and no frames.
-fn yaml_failure(error: YamlError) -> Raised {
-    let message = PyStr::new(&error.to_string());
-    exception(PyException {
-        class: "YAMLError",
-        module: "yaml",
-        args: vec![PyValue::Str(message.clone()).into()],
-        message,
-        attributes: Vec::new(),
-        http_headers: None,
-        link: None,
-    })
 }

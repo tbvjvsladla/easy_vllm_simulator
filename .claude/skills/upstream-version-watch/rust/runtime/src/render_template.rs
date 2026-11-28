@@ -9,8 +9,7 @@ use crate::gate_cli::{self, Values};
 use crate::render_dockerfile::{
     json_string, key_error, os_error, py_repr_str, type_name, value_error, Raised, V,
 };
-use crate::shell_json::ShellJson;
-use agent_runtime_support::pyjson;
+use crate::shell_json::{LoadError, ShellJson};
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
 use role_contract::manifest_gate::{evaluate_manifest_value, manifest_or_empty, GateFailure};
@@ -493,26 +492,15 @@ fn build_ledger_stanza(build_args: &[String], dockerfile: &str) -> String {
     format!("{LEDGER_STANZA_HEAD}RUN python3 - <<'PY'\n{body}PY")
 }
 
-fn json_load_error(e: &pyjson::LoadError) -> Raised {
-    let class = match e {
-        pyjson::LoadError::Decode { .. } => "JSONDecodeError",
-        pyjson::LoadError::Encoding(_) => "UnicodeDecodeError",
-        pyjson::LoadError::TooDeep { .. } => "RecursionError",
-        _ => "ValueError",
-    };
-    Raised { class, message: e.to_string() }
+fn json_load_error(error: &LoadError) -> Raised {
+    Raised { class: error.class(), message: error.to_string() }
 }
 
 fn read_text(path: &str) -> Result<String, Raised> {
     let bytes = std::fs::read(path).map_err(|e| os_error("open", &e, Path::new(path)))?;
-    let text = String::from_utf8(bytes).map_err(|error| Raised {
-        class: "UnicodeDecodeError",
-        message: pyjson::utf8_error_text(error.as_bytes(), &error.utf8_error()),
-    })?;
-    if text.contains('\r') {
-        return Ok(text.replace("\r\n", "\n").replace('\r', "\n"));
-    }
-    Ok(text)
+    agent_runtime_support::text::decode_file_utf8(&bytes)
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|error| Raised { class: "UnicodeDecodeError", message: error.to_string() })
 }
 
 fn load_json(path: &str) -> Result<V, Raised> {
@@ -520,7 +508,7 @@ fn load_json(path: &str) -> Result<V, Raised> {
     let value = ShellJson::text(&text).map_err(|e| json_load_error(&e))?;
     Ok(match value {
         ShellJson::Native(value) => V::from_json(value),
-        ShellJson::Historical(value) => V::from_historical(&value),
+        ShellJson::Wire(value) => V::from_wire(value),
     })
 }
 

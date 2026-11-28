@@ -142,49 +142,24 @@ pub fn direct_requires(name: &str) -> Option<usize> {
 /// `allowed_evidence_kinds` is an error (the schema requires it; this reader does not default it).
 pub fn registry_predicate_clause_ids() -> R<std::collections::BTreeSet<String>> {
     use crate::support::*;
-    use agent_runtime_support::serde_json::Value;
-    use upstream_runtime::shell_json::ShellJson;
+    use upstream_runtime::shell_json::{Field, ShellJson};
 
     let text = read(".claude/policies/registry.yaml")?;
-    let wire = match ShellJson::text(&text) {
-        Ok(ShellJson::Native(doc)) => return registry_ids_from_value(&doc),
-        Ok(ShellJson::Historical(wire)) => wire,
-        Err(error) => return Err(Fail::new("JSONDecodeError", format!("{error:?}"))),
-    };
-    if let Ok(doc) = Value::try_from(&wire) {
-        return registry_ids_from_value(&doc);
+    let doc = ShellJson::text(&text).map_err(|error| Fail::new("JSONDecodeError", format!("{error:?}")))?;
+    fn required<'a>(object: Field<'a>, key: &str) -> R<Field<'a>> {
+        let member = object.member(key).ok_or_else(|| Fail::new("TypeError", format!("not a dict while looking up {}", repr(key))))?;
+        member.ok_or_else(|| Fail::new("KeyError", repr(key)))
     }
-
-    // Historical keys or values can fall outside native JSON. The registry
-    // mapping still reads the requested fields and propagates missing keys.
-    let mut out = std::collections::BTreeSet::new();
-    for p in jlist(jget(&wire, "policies")?) {
-        let Ok(clauses) = jget(&p, "clauses") else { continue };
-        for c in jlist(clauses) {
-            let Some(id) = jget(&c, "clause_id").ok().and_then(jstr) else { continue };
-            let kinds = jget(&c, "allowed_evidence_kinds")?;
-            if jlist(kinds).iter().any(|k| jstr(k).as_deref() == Some("predicate")) {
-                out.insert(id);
-            }
-        }
-    }
-    Ok(out)
-}
-
-fn registry_ids_from_value(doc: &agent_runtime_support::serde_json::Value) -> R<std::collections::BTreeSet<String>> {
-    use crate::support::record_field;
-    use agent_runtime_support::serde_json::Value;
-    use policy_audit::registry::clause_allowed_kinds;
 
     let mut ids = std::collections::BTreeSet::new();
-    for policy in record_field(doc, "policies")?.as_array().into_iter().flatten() {
-        let Some(clauses) = policy.get("clauses").and_then(Value::as_array) else { continue };
+    let policies = required(doc.root(), "policies")?;
+    for policy in policies.array().into_iter().flatten() {
+        let Some(clauses) = policy.get("clauses").and_then(Field::array) else { continue };
         for clause in clauses {
-            let Some(id) = clause.get("clause_id").and_then(Value::as_str) else { continue };
-            // Unlike the registry's general compatibility reader, mapping requires an explicit field.
-            let kinds = record_field(clause, "allowed_evidence_kinds")?;
-            if kinds.is_array() && clause_allowed_kinds(clause).iter().any(|kind| kind == "predicate") {
-                ids.insert(id.to_owned());
+            let Some(id) = clause.get("clause_id").and_then(Field::string) else { continue };
+            let kinds = required(clause, "allowed_evidence_kinds")?;
+            if kinds.array().into_iter().flatten().any(|kind| kind.string().as_deref() == Some("predicate")) {
+                ids.insert(id.into_owned());
             }
         }
     }

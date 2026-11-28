@@ -1,11 +1,13 @@
 //! Local launch state and the read boundary for persisted records.
 
-use super::{dumps_pretty, remote, Ctx, Env, Field, Identity, ShellJson, Value};
+use super::{remote, Ctx, Env, Field, Identity, ShellJson, Value};
+use crate::shell_json::LoadError;
+use recipe_runtime::operation_record::Layout;
 use agent_runtime_support::serde_json::json;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub(super) fn read(bytes: &[u8]) -> Result<ShellJson, agent_runtime_support::pyjson::LoadError> {
+pub(super) fn read(bytes: &[u8]) -> Result<ShellJson, LoadError> {
     // Existing run state and proof readers replace invalid UTF-8 and keep the
     // historical JSON parser's number and surrogate behavior when needed.
     ShellJson::text(&String::from_utf8_lossy(bytes))
@@ -22,29 +24,16 @@ pub(super) fn pretty(mut doc: Value) -> String {
 }
 
 pub(super) fn preserved_text(doc: Field<'_>) -> String {
-    match doc {
-        Field::Native(doc) => pretty(doc.clone()),
-        Field::Historical(doc) => dumps_pretty(doc),
-    }
+    doc.to_owned_json().sorted(Layout::Pretty(2)).unwrap_or_default() + "\n"
 }
 
 pub(super) fn client_recipe(state: Field<'_>) -> Env {
-    match path(state, &["runtime_env_recipe", "main"]) {
-        Some(Field::Native(Value::Object(fields))) => fields
-            .iter()
-            .map(|(key, value)| (key.clone(), Field::Native(value).display()))
-            .collect(),
-        Some(Field::Historical(super::PyValue::Dict(fields))) => fields
-            .iter()
-            .map(|(key, value)| {
-                (
-                    key.to_utf8().unwrap_or_default(),
-                    super::py_str(Some(value)),
-                )
-            })
-            .collect(),
-        _ => Env::new(),
-    }
+    path(state, &["runtime_env_recipe", "main"])
+        .and_then(Field::object)
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| (key.into_owned(), value.display_utf8()))
+        .collect()
 }
 
 pub(super) fn atomic_write(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
@@ -199,22 +188,14 @@ impl LaunchState {
 }
 
 pub(super) fn items(field: Option<Field<'_>>) -> impl Iterator<Item = Field<'_>> {
-    remote::items(field).map(|item| match item {
-        Field::Historical(item) => Field::Historical(item.peel()),
-        item => item,
-    })
+    remote::items(field)
 }
 
 pub(super) fn freeze_paths(state: Field<'_>) -> Vec<String> {
-    match remote::member(state, "pip_freeze_rel") {
-        Some(Field::Native(Value::Object(fields))) => fields
-            .values()
-            .filter_map(|value| value.as_str().map(String::from))
-            .collect(),
-        Some(Field::Historical(super::PyValue::Dict(fields))) => fields
-            .iter()
-            .filter_map(|(_, value)| super::as_str(Some(value)))
-            .collect(),
-        _ => Vec::new(),
-    }
+    remote::member(state, "pip_freeze_rel")
+        .and_then(Field::object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, value)| value.string().map(std::borrow::Cow::into_owned))
+        .collect()
 }

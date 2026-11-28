@@ -135,7 +135,7 @@ impl Runner for Fake {
         w.argv.insert(role.into(), argv.to_vec());
         Ok(ident)
     }
-    fn stop(&self, ident: &Identity, _wait: u64, pid_only: bool) -> R<PyValue> {
+    fn stop(&self, ident: &Identity, _wait: u64, pid_only: bool) -> R<ShellJson> {
         let mut w = self.w.borrow_mut();
         let row = w.alive.get(&(self.node.clone(), ident.pid)).cloned();
         if row.as_ref().is_some_and(|r| r.starttime != ident.starttime) || (self.has("reuse") && (ident.role == "ray-head" || ident.role == "ray-worker")) {
@@ -148,7 +148,10 @@ impl Runner for Fake {
             }
             w.alive.remove(&k);
         }
-        Ok(dict(vec![("node", vs(&self.node)), ("role", vs(&ident.role)), ("pid", vi(ident.pid)), ("term_status", vs("term-exited")), ("starttime_match", PyValue::Bool(true))]))
+        Ok(ShellJson::Native(json!({
+            "node": self.node, "role": ident.role, "pid": ident.pid,
+            "term_status": "term-exited", "starttime_match": true,
+        })))
     }
     fn text(&self, rel: &str) -> R<String> {
         self.local().text(rel)
@@ -263,7 +266,10 @@ impl Scenario {
         read_json(&Path::new(&self.ctx.main.root).join("state.json"))
     }
     fn down(&self, st: &PyValue) -> PyValue {
-        down_from_state(st, &self.repo, &self.r, &self.rs, &FakeClock(Cell::new(1_790_000_000.0)), &|_| {})
+        let state = Value::try_from(st).expect("fixture state fits native JSON");
+        let result = down_from_state(Field::Native(&state), &self.repo, &self.r, &self.rs,
+            &FakeClock(Cell::new(1_790_000_000.0)), &|_| {});
+        result.into_record().project().expect("fixture attestation fits native JSON").into()
     }
     fn alive(&self) -> usize {
         self.world.borrow().alive.len()

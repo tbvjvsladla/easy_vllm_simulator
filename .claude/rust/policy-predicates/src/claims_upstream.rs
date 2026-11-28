@@ -17,9 +17,10 @@
 //!   * `_arch_fixture_git` (stubs git's index oracle so the index = the bytes on disk) -> a real `git init` in the fixture
 //!     and `git add -A` before each verdict, which makes the index exactly the bytes on disk.
 use crate::support::*;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use agent_runtime_support::serde_json::{json, Map, Value};
+use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::serde_json::{json, Value};
+use recipe_runtime::operation_record::ObjectFields;
+use upstream_runtime::shell_json::{Field, ShellJson};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use upstream_runtime::classify_source::{load_pattern_records, PatternRecord};
@@ -198,164 +199,88 @@ fn has(root: &Path, code: &str) -> R<bool> {
     Ok(arch_codes(root)?.contains(code))
 }
 
-fn dumps(v: &PyValue) -> R<String> {
-    v.dumps_ascii().map_err(|e| Fail::new("TypeError", format!("{e:?}")))
-}
-
-fn sort_keys(v: &PyValue) -> PyValue {
-    match v.peel() {
-        PyValue::Dict(d) => {
-            let mut items: Vec<(PyStr, PyValue)> = d.iter().map(|(k, v)| (k.clone(), sort_keys(v))).collect();
-            items.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
-            let mut out = PyDict::new();
-            for (k, v) in items {
-                out.insert(k, v);
-            }
-            PyValue::Dict(out)
-        }
-        PyValue::List(l) => PyValue::List(l.iter().map(sort_keys).collect()),
-        other => other.clone(),
-    }
-}
-
-/// The mutation fixtures accept historical JSON before choosing an in-memory
-/// representation. In particular, an overwritten nonfinite value must parse.
+/// An editable record for the ARCH variant fixture. The writer preserves integer
+/// width, non-finite values and escaped code points in untouched fields.
 #[derive(Clone)]
-enum ArchRecord {
-    Native(Value),
-    Wire(PyValue),
-}
+struct ArchRecord(Record);
 
 impl ArchRecord {
     fn load(path: &Path) -> R<Self> {
-        let wire = json_loads(&read_path(path)?)?;
-        Ok(Value::try_from(&wire).map_or(Self::Wire(wire), Self::Native))
+        let record = ShellJson::text(&read_path(path)?)
+            .map_err(|error| Fail::new("JSONDecodeError", format!("{error:?}")))?;
+        Ok(Self(record.into_record()))
     }
 
     fn field(&self) -> ArchField<'_> {
-        match self {
-            Self::Native(value) => ArchField::Native(value),
-            Self::Wire(value) => ArchField::Wire(value),
-        }
+        ArchField(&self.0)
     }
 
     fn object_mut(&mut self, message: &str) -> R<ArchObject<'_>> {
-        match self {
-            Self::Native(value) => value.as_object_mut().map(ArchObject::Native),
-            Self::Wire(PyValue::Dict(fields)) => Some(ArchObject::Wire(fields)),
-            Self::Wire(_) => None,
-        }.ok_or_else(|| Fail::new("TypeError", message))
-    }
-
-    fn into_wire(self) -> PyValue {
-        match self {
-            Self::Native(value) => PyValue::from(value),
-            Self::Wire(value) => value,
+        match &mut self.0 {
+            Record::Object(fields) => Ok(ArchObject(fields)),
+            _ => Err(Fail::new("TypeError", message)),
         }
     }
 
     fn write(&self, path: &Path, sorted: bool) -> R {
-        // The auditor still observes the original ASCII bytes, spelling and
-        // numeric formatting, including for records represented natively.
-        let wire = match (self, sorted) {
-            (Self::Native(value), true) => {
-                let mut value = value.clone();
-                value.sort_all_objects();
-                PyValue::from(value)
-            }
-            (Self::Native(value), false) => PyValue::from(value),
-            (Self::Wire(value), true) => sort_keys(value),
-            (Self::Wire(value), false) => return write(path, &dumps(value)?),
-        };
-        write(path, &dumps(&wire)?)
+        let text = ShellJson::Wire(self.0.clone()).ascii(sorted).map_err(|error| {
+            let name = if error.is_value_error() { "IntegerTooLong" } else { "TooDeep" };
+            Fail::new("TypeError", name)
+        })?;
+        write(path, &text)
     }
 }
 
-enum ArchField<'a> {
-    Native(&'a Value),
-    Wire(&'a PyValue),
-}
+struct ArchField<'a>(&'a Record);
 
 impl<'a> ArchField<'a> {
     fn get(self, key: &str) -> R<Self> {
-        match self {
-            Self::Native(value) => record_field(value, key).map(Self::Native),
-            Self::Wire(value) => jget(value, key).map(Self::Wire),
+        match self.0 {
+            Record::Object(_) => self.0.get(key).map(Self)
+                .ok_or_else(|| Fail::new("KeyError", repr(key))),
+            _ => Err(Fail::new("TypeError", format!("not a dict while looking up {}", repr(key)))),
         }
     }
 
     fn text(self) -> Option<String> {
-        match self {
-            Self::Native(value) => value.as_str().map(str::to_owned),
-            Self::Wire(value) => jstr(value),
-        }
+        Field::Wire(self.0).string().map(std::borrow::Cow::into_owned)
     }
 
     fn to_owned(&self) -> ArchRecord {
-        match self {
-            Self::Native(value) => ArchRecord::Native((*value).clone()),
-            Self::Wire(value) => ArchRecord::Wire((*value).clone()),
-        }
+        ArchRecord(self.0.clone())
     }
 }
 
-enum ArchObject<'a> {
-    Native(&'a mut Map<String, Value>),
-    Wire(&'a mut PyDict),
-}
+struct ArchObject<'a>(&'a mut Vec<(Text<'static>, Record)>);
 
 impl<'a> ArchObject<'a> {
     fn child(self, key: &str) -> R<Self> {
-        let not_object = || Fail::new("TypeError", "not a dict");
-        let missing = || Fail::new("KeyError", repr(key));
-        match self {
-            Self::Native(fields) => fields.get_mut(key).ok_or_else(missing)?
-                .as_object_mut().map(Self::Native).ok_or_else(not_object),
-            Self::Wire(fields) => match fields.get_mut(key).ok_or_else(missing)? {
-                PyValue::Dict(child) => Ok(Self::Wire(child)),
-                _ => Err(not_object()),
-            },
+        let (_, value) = self.0.iter_mut().find(|(name, _)| name.as_str() == Some(key))
+            .ok_or_else(|| Fail::new("KeyError", repr(key)))?;
+        match value {
+            Record::Object(child) => Ok(Self(child)),
+            _ => Err(Fail::new("TypeError", "not a dict")),
         }
     }
 
     fn field(&self, key: &str) -> R<ArchField<'_>> {
-        match self {
-            Self::Native(fields) => fields.get(key).map(ArchField::Native),
-            Self::Wire(fields) => fields.get(key).map(ArchField::Wire),
-        }.ok_or_else(|| Fail::new("KeyError", repr(key)))
+        self.0.field(key).map(ArchField).ok_or_else(|| Fail::new("KeyError", repr(key)))
     }
 
     fn set(&mut self, key: &str, value: impl Into<Value>) {
-        let value = value.into();
-        match self {
-            Self::Native(fields) => { fields.insert(key.to_owned(), value); }
-            Self::Wire(fields) => fields.set(key, PyValue::from(value)),
-        }
+        self.0.set(key, Record::from(value.into()));
     }
 
     fn set_record(&mut self, key: &str, record: ArchRecord) {
-        match (self, record) {
-            (Self::Native(fields), ArchRecord::Native(value)) => {
-                fields.insert(key.to_owned(), value);
-            }
-            (Self::Wire(fields), value) => fields.set(key, value.into_wire()),
-            // These records are copied within the same parsed document.
-            (Self::Native(_), ArchRecord::Wire(_)) => unreachable!("record came from this native document"),
-        }
+        self.0.set(key, record.0);
     }
 
     fn remove(&mut self, key: &str) {
-        match self {
-            Self::Native(fields) => { fields.shift_remove(key); }
-            Self::Wire(fields) => *(*fields) = without(fields, key),
-        }
+        self.0.retain(|(name, _)| name.as_str() != Some(key));
     }
 
     fn empty_record(&self) -> ArchRecord {
-        match self {
-            Self::Native(_) => ArchRecord::Native(Value::Object(Map::new())),
-            Self::Wire(_) => ArchRecord::Wire(PyValue::Dict(PyDict::new())),
-        }
+        ArchRecord(Record::Object(Vec::new()))
     }
 }
 
@@ -383,16 +308,6 @@ impl Ledger {
     }
 }
 
-/// `PyDict` with one key removed (`dict.pop(k, None)`), insertion order kept.
-fn without(d: &PyDict, key: &str) -> PyDict {
-    let mut out = PyDict::new();
-    for (k, v) in d.iter() {
-        if !k.equals(key) {
-            out.insert(k.clone(), v.clone());
-        }
-    }
-    out
-}
 
 /// `_write_arch_regression_artifact(root, entry)`.
 fn write_arch_regression_artifact(root: &Path, mut entry: ArchObject<'_>) -> R {

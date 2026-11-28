@@ -6,14 +6,15 @@
 
 mod captured_json;
 
-use crate::shell_json::{same_native, Field, ShellJson};
+use crate::shell_json::{Field, ShellJson};
 use crate::wheelhouse_util::sha256_hex;
 use agent_runtime_support::json;
 use agent_runtime_support::pyjson;
-use agent_runtime_support::pysort::{py_eq, sorted_by_key};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::sort_schedule::sort_with;
+use agent_runtime_support::text::Failure;
 use agent_runtime_support::serde_json::{json, Value};
-use captured_json::{array, copy, object, sorted_preimage, sorted_pretty, type_name};
+use captured_json::{copy, object, sorted_preimage, sorted_pretty};
 use std::path::{Component, Path, PathBuf};
 
 type R<T> = Result<T, String>;
@@ -114,7 +115,7 @@ fn vllm_git_sha(ledger: Field<'_>) -> R<Option<Field<'_>>> {
     vllm.member("git_sha").ok_or_else(|| {
         format!(
             "AttributeError: '{}' object has no attribute 'get'",
-            type_name(vllm)
+            vllm.type_name()
         )
     })
 }
@@ -130,18 +131,15 @@ fn identity_build_args(build_args: Option<Field<'_>>, exempt: &[String]) -> R<Sh
                 .collect();
             Ok(ShellJson::Native(Value::Object(args)))
         }
-        Some(Field::Historical(PyValue::Dict(fields))) => {
-            let mut args = PyDict::new();
-            for (key, value) in fields.iter() {
-                if !exempt.iter().any(|name| key.equals(name)) {
-                    args.insert(key.clone(), value.clone());
-                }
-            }
-            Ok(ShellJson::Historical(PyValue::Dict(args)))
+        Some(Field::Wire(Record::Object(fields))) => {
+            let args = fields.iter().filter(|(key, _)| {
+                !key.as_str().is_some_and(|key| exempt.iter().any(|name| name == key))
+            }).cloned().collect();
+            Ok(ShellJson::Wire(Record::Object(args)))
         }
         Some(other) => Err(format!(
             "AttributeError: '{}' object has no attribute 'items'",
-            type_name(other)
+            other.type_name()
         )),
     }
 }
@@ -160,7 +158,7 @@ fn identity_patches(patches: Option<Field<'_>>) -> R<ShellJson> {
         }
         return Err(format!(
             "TypeError: '{}' object is not iterable",
-            type_name(patches)
+            patches.type_name()
         ));
     };
     let keys: Vec<_> = rows
@@ -183,28 +181,22 @@ fn identity_patches(patches: Option<Field<'_>>) -> R<ShellJson> {
     }
     // Missing and mixed-type columns can be incomparable. Keep the first error
     // from the original comparison schedule, including the type names it reports.
-    let comparison_keys: Vec<_> = keys
-        .iter()
-        .map(|key| {
-            PyValue::Tuple(
-                key.iter()
-                    .map(|value| copy(*value).into_historical())
-                    .collect(),
-            )
-        })
-        .collect();
-    let rows = sorted_by_key(keys, &comparison_keys).map_err(|error| {
-        format!(
-            "{}: {}",
-            error.class,
-            error.message.to_utf8().unwrap_or_default()
-        )
-    })?;
-    Ok(array(
-        rows.into_iter()
-            .map(|row| array(row.into_iter().map(copy).collect()))
-            .collect(),
-    ))
+    let null = Value::Null;
+    let order = sort_with(keys.len(), &|a, b| {
+        for (left, right) in keys[a].into_iter().zip(keys[b]) {
+            let left = left.unwrap_or(Field::Native(&null));
+            let right = right.unwrap_or(Field::Native(&null));
+            if !left.same_value(right) {
+                return left.less_than(right);
+            }
+        }
+        Ok(false)
+    }).map_err(|error: Failure| format!(
+        "{}: {}", error.class, error.message.to_utf8().unwrap_or_default()
+    ))?;
+    Ok(ShellJson::array(order.into_iter().map(|index| {
+        ShellJson::array(keys[index].into_iter().map(copy).collect())
+    }).collect()))
 }
 
 fn identity_preimage(ledger: Field<'_>, exempt: &[String]) -> R<Option<String>> {
@@ -251,14 +243,7 @@ fn verdict(main: Option<Field<'_>>, sub: Option<Field<'_>>) -> Verdict {
     else {
         return Verdict::Unobservable;
     };
-    let equal = match (main, sub) {
-        (Field::Native(main), Field::Native(sub)) => same_native(main, sub),
-        (Field::Historical(main), Field::Historical(sub)) => py_eq(main, sub),
-        (Field::Native(native), Field::Historical(historical))
-        | (Field::Historical(historical), Field::Native(native)) => {
-            py_eq(&PyValue::from(native), historical)
-        }
-    };
+    let equal = main.same_value(sub);
     if equal {
         Verdict::Equal
     } else {
@@ -374,7 +359,7 @@ fn attestation(args: &[String]) -> R<String> {
     let doc = if phase == "build" {
         doc["provenance"] =
             json!("measured(docker run in each node image · 이번 실행 --build 대조)");
-        object(doc, [("checks", array(checks))])
+        object(doc, [("checks", ShellJson::array(checks))])
     } else {
         doc["provenance"] =
             json!("measured(docker exec in each running container · host nvidia-smi)");
@@ -396,7 +381,7 @@ fn attestation(args: &[String]) -> R<String> {
                 json!({"verdict": result.text()}),
                 [("main", copy(left)), ("sub", copy(right))],
             );
-            captured_json::insert(&mut parity, axis, row);
+            parity.insert(axis, row);
             add_serve_checks(&mut checks, axis, left, right, result);
             summary.push((axis, result.text()));
         }
@@ -419,8 +404,7 @@ fn attestation(args: &[String]) -> R<String> {
             right_id,
             result,
         );
-        captured_json::insert(
-            &mut parity,
+        parity.insert(
             "build_ledger",
             ShellJson::Native(json!({
                 "verdict": result.text(),
@@ -434,7 +418,7 @@ fn attestation(args: &[String]) -> R<String> {
         object(
             doc,
             [
-                ("checks", array(checks)),
+                ("checks", ShellJson::array(checks)),
                 ("nodes", object(json!({}), [("main", main), ("sub", sub)])),
                 ("parity", parity),
             ],
@@ -492,16 +476,12 @@ fn write_serve_proof(out: &str, mut proof: Value, counts: [(&str, Option<&str>);
     }
     // The smoke shell normally passes character counts. Keep the original proof
     // writer's exact integer bytes and digit-limit behavior for direct callers.
-    let PyValue::Dict(mut fields) = PyValue::from(proof) else {
-        unreachable!("serve proof is an object")
-    };
+    let mut proof = ShellJson::Native(proof);
     for (field, digits) in oversized {
-        fields.set(field, pyjson::loads(digits).unwrap_or(PyValue::None));
+        let record = ShellJson::text(digits).unwrap_or(ShellJson::Native(Value::Null));
+        proof.insert(field, record);
     }
-    write_json_file(
-        out,
-        sorted_pretty(ShellJson::Historical(PyValue::Dict(fields)))?,
-    )
+    write_json_file(out, sorted_pretty(proof)?)
 }
 
 /// `inline_json serve-proof <out> <config> <ready> <http> <verdict> <evidence> <clen> <colen> <rlen> <fr> <image> <mc> <att>`.

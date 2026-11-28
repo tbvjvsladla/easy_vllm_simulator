@@ -15,13 +15,13 @@ use crate::layout_rules::{
     config_line_value, search_quoted_method, text_of, unquote_value, Method, Nextn,
 };
 use crate::layout_sites::SiteId;
+use crate::shell_json::{code_points, LoadError, ShellJson};
 use crate::textfile::{StreamFailure, TextStream};
 use crate::thrown::{encode_thrown, Ctor, Done, Thrown};
 use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pydyn::as_get_target;
-use agent_runtime_support::pyjson::{
-    decode_file_text, loads_text, utf8_error_parts, utf8_error_text, LoadError,
-};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::serde_json::Value;
+use agent_runtime_support::text::decode_file_utf8;
 use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::escalation::Raised;
@@ -300,7 +300,7 @@ struct JsonFailure {
 
 /// `json.load(f)`: the `file_read` step, then `f.read()` reads the rest of the file and decodes it at once (the error names the whole file),
 /// then `json.loads` of the text.
-fn json_load(world: &mut LayoutWorld<'_>, file: &mut Opened) -> Result<PyValue, JsonFailure> {
+fn json_load(world: &mut LayoutWorld<'_>, file: &mut Opened) -> Result<ShellJson, JsonFailure> {
     world.observe(&file.name, Observation::Read);
     let mut bytes = Vec::new();
     if let Err(error) = file.file.read_to_end(&mut bytes) {
@@ -317,40 +317,28 @@ fn json_load(world: &mut LayoutWorld<'_>, file: &mut Opened) -> Result<PyValue, 
     }
     // The whole file is validated and decoded ONCE (`open(..., encoding="utf-8").read()`: strict UTF-8, universal newlines). Only a rejected file is
     // inspected again, to derive the exact `UnicodeDecodeError` constructor fields and the `file_read_error` event of the original.
-    let text = match decode_file_text(&bytes) {
+    let text = match decode_file_utf8(&bytes) {
         Ok(text) => text,
-        Err(LoadError::Encoding(reported)) => {
-            let Err(error) = std::str::from_utf8(&bytes) else {
-                // `decode_file_text` reports an encoding error only for bytes `from_utf8` rejects; if that ever changed, keep the common message
-                return Err(JsonFailure {
-                    thrown: Thrown::builtin("UnicodeDecodeError", &reported),
-                    os_repr: None,
-                    step: Step::ReadDecode,
-                });
-            };
-            let message = utf8_error_text(&bytes, &error);
-            let (start, length, reason) = utf8_error_parts(&bytes, &error);
+        Err(error) => {
+            let message = error.to_string();
+            let reason = error.reason.to_string();
+            let start = error.range.start;
+            let end = error.range.end;
             world.observe(
                 &file.name,
                 Observation::ReadError("UnicodeDecodeError", &PyStr::new(&message)),
             );
             return Err(JsonFailure {
-                thrown: decode_thrown(&message, bytes, start, start + length, reason),
+                thrown: decode_thrown(&message, bytes, start, end, &reason),
                 os_repr: None,
                 step: Step::ReadDecode,
             });
         }
-        Err(other) => {
-            return Err(JsonFailure {
-                thrown: Thrown::builtin("UnicodeDecodeError", &other.to_string()),
-                os_repr: None,
-                step: Step::ReadDecode,
-            })
-        }
     };
-    world.observe(&file.name, Observation::ReadReturn(&text));
-    loads_text(&text).map_err(|error| JsonFailure {
-        thrown: json_thrown(error, &text),
+    let observed = PyStr::new(&text);
+    world.observe(&file.name, Observation::ReadReturn(&observed));
+    ShellJson::text(&text).map_err(|error| JsonFailure {
+        thrown: json_thrown(error, &observed),
         os_repr: None,
         step: Step::Parse,
     })
@@ -361,7 +349,7 @@ fn json_member(
     world: &mut LayoutWorld<'_>,
     file: &mut Opened,
     key: &str,
-) -> Result<PyValue, JsonFailure> {
+) -> Result<ShellJson, JsonFailure> {
     let outcome = json_load(world, file).and_then(|document| {
         take_json_member(document, key).map_err(|failure| JsonFailure {
             thrown: failure_thrown(failure),
@@ -373,23 +361,28 @@ fn json_member(
     outcome
 }
 
-fn take_json_member(mut document: PyValue, key: &str) -> Result<PyValue, Failure> {
-    as_get_target(&document)?;
-    Ok(match &mut document {
-        PyValue::Dict(map) => map
-            .get_mut(key)
-            .map_or(PyValue::None, |slot| std::mem::replace(slot, PyValue::None)),
-        _ => PyValue::None,
-    })
+fn take_json_member(mut document: ShellJson, key: &str) -> Result<ShellJson, Failure> {
+    match &mut document {
+        ShellJson::Native(Value::Object(fields)) => Ok(ShellJson::Native(
+            fields.get_mut(key).map_or(Value::Null, std::mem::take),
+        )),
+        ShellJson::Wire(Record::Object(fields)) => Ok(ShellJson::Wire(
+            fields.iter_mut().find(|(name, _)| name.as_str() == Some(key))
+                .map_or(Record::Null, |(_, value)| std::mem::replace(value, Record::Null)),
+        )),
+        _ => Err(Failure::new("AttributeError", &format!(
+            "'{}' object has no attribute 'get'", document.root().type_name()
+        ))),
+    }
 }
 
 /// A false JSON config is treated as empty. Malformed JSON is searched by the source pattern.
 fn method_of(raw: &[u32]) -> Result<Method, (Box<Thrown>, Fault)> {
     let text = text_of(raw);
-    match loads_text(&text) {
-        Ok(value) if !value.is_truthy() => Ok(Method::Absent),
+    match ShellJson::point_text(&text) {
+        Ok(value) if !value.root().truthy() => Ok(Method::Absent),
         Ok(value) => take_json_member(value, "method")
-            .map(Method::from_value)
+            .map(Method::from_record)
             .map_err(|failure| (failure_thrown(failure), Fault::MethodGet)),
         Err(LoadError::Decode { .. }) => {
             Ok(search_quoted_method(raw)
@@ -520,19 +513,19 @@ fn read_index(world: &mut LayoutWorld<'_>, path: &PyStr) -> Index {
     }
 }
 
-fn weight_keys(weight_map: PyValue) -> Done<Vec<PyStr>> {
+fn weight_keys(weight_map: ShellJson) -> Done<Vec<PyStr>> {
     // The original uses `value or {}` before calling `.keys()`.
-    if !weight_map.is_truthy() {
+    if !weight_map.root().truthy() {
         return Ok(Vec::new());
     }
     match weight_map {
-        PyValue::Dict(map) => Ok(match map.try_into_string_entries() {
-            Ok(entries) => entries.map(|(key, _)| key).collect(),
-            Err(map) => map.iter().map(|(key, _)| key.clone()).collect(),
-        }),
+        ShellJson::Native(Value::Object(fields)) =>
+            Ok(fields.into_iter().map(|(key, _)| PyStr::new(&key)).collect()),
+        ShellJson::Wire(Record::Object(fields)) =>
+            Ok(fields.into_iter().map(|(key, _)| code_points(&key)).collect()),
         other => Err(Thrown::builtin(
             "AttributeError",
-            &format!("'{}' object has no attribute 'keys'", other.type_name()),
+            &format!("'{}' object has no attribute 'keys'", other.root().type_name()),
         )),
     }
 }
@@ -609,7 +602,7 @@ pub(crate) fn read_nextn(world: &mut LayoutWorld<'_>, directory: &PyStr) -> Done
         Err(failure) => return Err(failure.thrown),
     };
     match json_member(world, &mut file, "num_nextn_predict_layers") {
-        Ok(value) => Ok(Nextn::from_value(value)),
+        Ok(value) => Ok(Nextn::from_record(value)),
         Err(failure) if failure.thrown.is_a("OSError") || is_json_decode_error(&failure.thrown) => {
             Ok(Nextn::Absent)
         }

@@ -5,6 +5,8 @@
 //! is every character but `\n`, and `$` matches at the end or just before a final `\n`.
 
 use crate::pytext::{is_decimal, py_str};
+use crate::shell_json::{code_points, ShellJson};
+use agent_runtime_support::json::wire::Record;
 use crate::thrown::{Done, Thrown};
 use agent_runtime_support::pystr::{is_python_space, PyStr};
 use agent_runtime_support::pyvalue::{float_repr, PyValue};
@@ -214,15 +216,17 @@ pub fn is_plain_component(component: &[u32]) -> bool {
 pub(crate) enum Method {
     Absent,
     Text(PyStr),
-    Other(PyValue),
+    Other(ShellJson),
 }
 
 impl Method {
-    pub(crate) fn from_value(value: PyValue) -> Self {
-        match value {
-            PyValue::None => Self::Absent,
-            PyValue::Str(text) => Self::Text(text),
-            other => Self::Other(other),
+    pub(crate) fn from_record(value: ShellJson) -> Self {
+        if value.root().is_null() {
+            Self::Absent
+        } else if let Some(text) = value.root().code_point_text() {
+            Self::Text(text)
+        } else {
+            Self::Other(value)
         }
     }
 
@@ -230,7 +234,7 @@ impl Method {
         match self {
             Self::Absent => PyValue::None,
             Self::Text(text) => PyValue::Str(text),
-            Self::Other(value) => value,
+            Self::Other(value) => fixture_value(value.into_record()),
         }
     }
 
@@ -238,7 +242,7 @@ impl Method {
         match self {
             Self::Absent => false,
             Self::Text(text) => !text.is_empty(),
-            Self::Other(value) => value.is_truthy(),
+            Self::Other(value) => value.root().truthy(),
         }
     }
 
@@ -246,7 +250,7 @@ impl Method {
         match self {
             Self::Absent => PyStr::new("None"),
             Self::Text(text) => text.clone(),
-            Self::Other(value) => py_str(value),
+            Self::Other(value) => PyStr::new(&value.root().display()),
         }
     }
 
@@ -260,17 +264,18 @@ pub(crate) enum Nextn<'a> {
     Integer(Cow<'a, BigInt>),
     Boolean(bool),
     Float(f64),
-    Other(Cow<'a, PyValue>),
+    Other(&'a PyValue),
+    Open(Record),
 }
 
 impl Nextn<'static> {
-    pub(crate) fn from_value(value: PyValue) -> Self {
-        match value {
-            PyValue::None => Self::Absent,
-            PyValue::Int(number) => Self::Integer(Cow::Owned(number)),
-            PyValue::Bool(flag) => Self::Boolean(flag),
-            PyValue::Float(number) => Self::Float(number),
-            other => Self::Other(Cow::Owned(other)),
+    pub(crate) fn from_record(value: ShellJson) -> Self {
+        match value.into_record() {
+            Record::Null => Self::Absent,
+            Record::Integer(number) => Self::Integer(Cow::Owned(number.parse().expect("integer token"))),
+            Record::Bool(flag) => Self::Boolean(flag),
+            Record::Float(number) => Self::Float(number),
+            other => Self::Open(other),
         }
     }
 
@@ -280,7 +285,8 @@ impl Nextn<'static> {
             Self::Integer(number) => PyValue::Int(number.into_owned()),
             Self::Boolean(flag) => PyValue::Bool(flag),
             Self::Float(number) => PyValue::Float(number),
-            Self::Other(value) => value.into_owned(),
+            Self::Other(value) => value.clone(),
+            Self::Open(value) => fixture_value(value),
         }
     }
 }
@@ -292,7 +298,7 @@ impl<'a> Nextn<'a> {
             PyValue::Int(number) => Self::Integer(Cow::Borrowed(number)),
             PyValue::Bool(flag) => Self::Boolean(*flag),
             PyValue::Float(number) => Self::Float(*number),
-            other => Self::Other(Cow::Borrowed(other)),
+            other => Self::Other(other),
         }
     }
 
@@ -304,6 +310,10 @@ impl<'a> Nextn<'a> {
             Self::Boolean(false) => "False".into(),
             Self::Float(number) => float_repr(*number),
             Self::Other(value) => return py_str(value),
+            Self::Open(value) => return match value {
+                Record::String(text) => code_points(text),
+                _ => PyStr::new(&value.repr()),
+            },
         })
     }
 
@@ -313,7 +323,7 @@ impl<'a> Nextn<'a> {
             Self::Integer(number) => **number == BigInt::from(1),
             Self::Boolean(flag) => *flag,
             Self::Float(number) => *number == 1.0,
-            Self::Other(_) => false,
+            Self::Other(_) | Self::Open(_) => false,
         }
     }
 
@@ -327,12 +337,34 @@ impl<'a> Nextn<'a> {
             }
             Self::Float(number) => return Ok(Nextn::Float(number - 1.0)),
             Self::Other(other) => other.type_name(),
+            Self::Open(other) => other.type_name(),
             Self::Absent => "NoneType",
         };
         Err(Thrown::builtin(
             "TypeError",
             &format!("unsupported operand type(s) for -: '{non_numeric_type}' and 'int'"),
         ))
+    }
+}
+
+// Fixture ABI uses tagged values to represent opaque observed result fields.
+fn fixture_value(record: Record) -> PyValue {
+    use agent_runtime_support::pyvalue::PyDict;
+
+    match record {
+        Record::Null => PyValue::None,
+        Record::Bool(flag) => PyValue::Bool(flag),
+        Record::Integer(number) => PyValue::Int(number.parse().expect("integer token")),
+        Record::Float(number) => PyValue::Float(number),
+        Record::String(text) => PyValue::Str(code_points(&text)),
+        Record::Array(items) => PyValue::List(items.into_iter().map(fixture_value).collect()),
+        Record::Object(fields) => {
+            let mut object = PyDict::new();
+            for (key, value) in fields {
+                object.insert(code_points(&key), fixture_value(value));
+            }
+            PyValue::Dict(object)
+        }
     }
 }
 
