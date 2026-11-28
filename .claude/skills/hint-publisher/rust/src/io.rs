@@ -1,6 +1,6 @@
-//! stdout/stderr of the ported modules. Ported code never calls `println!`/`eprintln!` directly: it writes through
-//! [`out`]/[`err`] (Python `print(..., file=sys.stdout|sys.stderr)`), so that the library bridge (`hint_api`) can capture
-//! what a function printed exactly like the Python capture shim does (`contextlib.redirect_stdout/stderr`).
+//! Output written through [`out`] and [`err`] goes to the process streams or to the innermost
+//! [`capture`] on the current thread. The JSON Lines bridge and policy checks capture these
+//! streams to inspect the output of library calls.
 use std::cell::RefCell;
 use std::io::Write;
 
@@ -43,13 +43,13 @@ pub fn err(text: &str) {
     }
 }
 
-/// `print(text)`.
+/// Write a line to stdout.
 pub fn outln(text: &str) {
     out(text);
     out("\n");
 }
 
-/// `print(text, file=sys.stderr)`.
+/// Write a line to stderr.
 pub fn errln(text: &str) {
     err(text);
     err("\n");
@@ -67,7 +67,7 @@ pub fn capture<T>(f: impl FnOnce() -> T) -> (T, String, String) {
     (r, o, e)
 }
 
-/// Run `f` with stderr discarded and stdout passed through (`contextlib.redirect_stderr(io.StringIO())`).
+/// Run `f`, discard its captured stderr and forward its captured stdout.
 pub fn quiet_stderr<T>(f: impl FnOnce() -> T) -> T {
     let (r, o, _e) = capture(f);
     out(&o);

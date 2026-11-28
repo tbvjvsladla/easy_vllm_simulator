@@ -1,4 +1,4 @@
-//! `companion_predicate.py` (unittest): the companion structural checks of HOST_SAFETY_LAYERED_DEFENSE.C3,
+//! Companion structural checks of HOST_SAFETY_LAYERED_DEFENSE.C3,
 //! LAST_GOOD_ROLLBACK_ANCHOR.C1-C3, MODEL_ACQUISITION_TERNARY_GATE.C1/C2/C4 and TERRAFORM_FLAG_GATE.C4.
 use crate::support::*;
 use crate::unit::Case;
@@ -23,8 +23,7 @@ fn test_scan_node_documents_host_safety_flag_independence() -> R {
     assert_in("Flag 와 독립", &src, None)
 }
 
-/// The push path of hint-publisher is the Rust `hintlib::tag` module (plan_26111615 D1 -- `hintlib/tag.py` is a
-/// reference original pending deletion and is no longer the evidence).
+/// Source inspected by the hint tag push checks.
 const TAG_RS: &str = ".claude/skills/hint-publisher/rust/src/tag.rs";
 const CORE_RS: &str = ".claude/skills/hint-publisher/rust/src/core.rs";
 
@@ -60,14 +59,16 @@ fn test_retired_glob_push_cli_is_gone() -> R {
         .flatten().map(|e| e.path()).filter(|p| p.is_file() && matches!(p.extension().and_then(|x| x.to_str()), Some("py") | Some("sh")))
         .map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
     top.sort();
-    // The programs are the Rust launchers (closed list = tripwire). The two `.py` originals may still sit beside them
-    // until their physical deletion (plan_26111615 P6) but nothing else may: any other `.py` is a retired CLI.
+    // Compare the sorted shell and Python entry points against the closed launcher list.
     const LAUNCHERS: [&str; 4] = ["build_rust.sh", "hint.sh", "hint_api.sh", "render_bench_section.sh"];
-    const ORIGINALS: [&str; 2] = ["hint.py", "render_bench_section.py"];
-    let launchers: Vec<&String> = top.iter().filter(|n| n.ends_with(".sh")).collect();
-    let stray: Vec<&String> = top.iter().filter(|n| n.ends_with(".py") && !ORIGINALS.contains(&n.as_str())).collect();
-    req(launchers.iter().map(|s| s.as_str()).eq(LAUNCHERS.iter().copied()) && stray.is_empty(),
-        format!("Lists differ: {} != {} (+ at most {}) : hint-publisher/scripts must hold only the single CLI and the bench-section renderer launchers (+ the build/api launchers) -- a retired CLI must be removed, not kept as a shim", repr_list(&top), repr_list(&LAUNCHERS), repr_list(&ORIGINALS)))?;
+    req(
+        top.iter().map(String::as_str).eq(LAUNCHERS),
+        format!(
+            "Expected only {} in hint-publisher/scripts, found {}",
+            repr_list(&LAUNCHERS),
+            repr_list(&top)
+        ),
+    )?;
     req(repo_root().join(TAG_RS).is_file(), format!("False is not true : the push path lives in {TAG_RS}"))
 }
 

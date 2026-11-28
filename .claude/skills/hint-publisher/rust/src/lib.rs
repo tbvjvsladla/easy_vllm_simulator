@@ -1,7 +1,8 @@
-//! hintlib — hint-publisher in Rust (port of `scripts/hintlib/*.py`, `scripts/hint.py`, `scripts/render_bench_section.py`).
+//! Hint publication, verification and catalog generation.
 //!
-//! Module layout mirrors the Python package one to one (same names, same function names in snake_case):
+//! Modules by responsibility
 //!
+//! ```text
 //!     core       저장소 경로 · 실패 표현(HintError) · git · 주입 시각 · 결정론 직렬화 · 소유 CLI 실행
 //!     naming     태그 이름 파생 · 어휘표 · 신/구 문법 파서
 //!     pii        PII 스캐너 단일본(배포 4종 · 비배포 산문 3종) · 발췌 기계 치환
@@ -12,13 +13,13 @@
 //!     branch     hint 브랜치 배관 커밋
 //!     tag        봉인 · 로컬 검증 · 선별 push
 //!     catalog    원격 발행 태그 → hints/index.json + HINTS.md 파생
-//!     render_bench_section  bench_report 판독기(scripts/render_bench_section.py)
-//!     cli        단일 CLI(scripts/hint.py)
+//!     render_bench_section  bench_report 판독기
+//!     cli        hint 명령 파싱과 실행
+//! ```
 //!
-//! Shared code: `value` (the dynamic `J` value + Python-exact json), `regex` (native patterns), `io` (capturable
-//! stdout/stderr), `api` (the JSON-lines bridge the golden checks drive).
+//! The CLI and JSON Lines bridge share the `value`, `regex` and `io` modules.
 //!
-//! No side effect at load time; the repository is always an argument. This crate never starts a Python interpreter.
+//! Repository operations take an explicit repository path.
 pub mod io;
 pub mod regex;
 pub mod value;
