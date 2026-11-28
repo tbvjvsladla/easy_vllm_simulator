@@ -183,6 +183,11 @@ node scripts/sanitize-check.ts                  # 배포 위생 0건
 node scripts/package-manifest.ts --check        # manifest 대조
 ```
 
+`checks/frontmatter.check.ts`는 모호한 키와 값이 모두 이중 따옴표로 출력되는지와 TypeScript 파서 왕복을 검사합니다.
+YAML 1.1 오라클(`rust/`)은 [Rust 패키지 빌드](../terraforming_node/scripts/build_rust_packages.sh)에서 빌드해
+`yaml11_oracle --self-test`로 확인합니다. 캠페인의 `cargo-test-wiki-desk`는
+[Rust 계약 시험](rust/checks/contract_checks.rs)을 통해 오라클 실행 파일의 입출력과 종료 결과를 검사합니다.
+
 개발 중 추가로 OKF 공식 예제 81건 round-trip 무손실, 코드 리뷰 6종 5라운드(치명·주요 결함 0)를 확인했습니다. 시험 통과는 실제 프로젝트에서의 인식·사용 성공을 뜻하지 않습니다.
 
 ## 더 읽을 문서

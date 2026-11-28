@@ -579,7 +579,7 @@ function plainSafe(s: string): boolean {
   );
 }
 
-// YAML 1.1(PyYAML 등)·1.2 core 어느 쪽에서든 비문자열로 해석될 수 있는 plain 형태.
+// YAML 1.1 또는 1.2 core에서 비문자열로 해석될 수 있는 plain 형태.
 // 숫자 계열(16·8·2진·`_`·60진·날짜·시각)은 모두 부호/점 뒤 숫자로 시작하므로 그 시작만으로 판정한다(보수적).
 const NUMBER_LIKE_RE = /^[-+]?\.?[0-9]/;
 const SPECIAL_FLOAT_RE = /^[-+]?\.(inf|nan)$/i;
@@ -594,7 +594,7 @@ function ambiguousPlain(s: string): boolean {
 /** plain으로 써도 어떤 YAML 소비자든 같은 문자열로 읽는가. */
 const plainString = (s: string): boolean => plainSafe(s) && !ambiguousPlain(s) && resolvePlain(s) === s;
 
-// YAML 1.1 소비자(PyYAML)가 줄바꿈으로 읽는 문자 — JSON.stringify가 이스케이프하지 않으므로 직접 \u 표기
+// YAML 1.1 줄바꿈 문자. JSON.stringify가 이스케이프하지 않으므로 직접 \u 표기한다.
 const YAML_LINE_BREAKS = /[\u0085\u2028\u2029]/g;
 const emitString = (s: string): string => (plainString(s)
   ? s

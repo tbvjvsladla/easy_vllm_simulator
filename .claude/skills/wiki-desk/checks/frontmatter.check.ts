@@ -1,8 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { bodyText, emitYaml, locate, parseYaml, splitFrontmatter, tryParseYaml, resolvePlain } from "../src/frontmatter.ts";
 import type { Frontmatter } from "../src/types.ts";
 
@@ -210,7 +207,6 @@ test("parseYaml: 블록 스칼라 | > 와 chomping", () => {
   });
 });
 
-// PyYAML safe_load 기대값과 대조(접힘 정리·keep chomp 단순화 회귀 핀)
 test("parseYaml: 접힘의 더 들여쓴 줄·선행 빈 줄, 빈 keep 블록", () => {
   assert.deepEqual(parseYaml("fold: >\n  a\n    b\n  c\nlead: >\n\n  a\n"), { fold: "a\n  b\nc\n", lead: "\na\n" });
   assert.deepEqual(parseYaml("k: |+\n\nx: 1"), { k: "\n", x: 1 });
@@ -219,7 +215,7 @@ test("parseYaml: 접힘의 더 들여쓴 줄·선행 빈 줄, 빈 keep 블록", 
 test("parseYaml: 시퀀스 항목 뒤 들여쓰기 불일치는 throw, 더 깊은 '- '는 plain 연속", () => {
   assert.throws(() => parseYaml("a:\n  - k: 1\n   - b"), /3행: 시퀀스 들여쓰기 불일치/);
   assert.throws(() => parseYaml("a:\n  - k: 1\n   z: 2"), /3행: 시퀀스 들여쓰기 불일치/);
-  assert.deepEqual(parseYaml("a:\n  - x\n   - y"), { a: ["x - y"] }); // PyYAML 동일
+  assert.deepEqual(parseYaml("a:\n  - x\n   - y"), { a: ["x - y"] });
 });
 
 test("parseYaml: 지원 밖 구문은 줄 위치를 담아 throw", () => {
@@ -308,7 +304,7 @@ test("emitYaml: 표현 불가 값은 위치를 담아 throw", () => {
   assert.throws(() => emitYaml([] as unknown as Record<string, unknown>), /최상위는 일반 객체/);
 });
 
-// YAML 1.1(PyYAML)·1.2 core 어느 쪽에서든 비문자열로 읽힐 수 있는 문자열
+// YAML 1.1 또는 1.2 core에서 비문자열로 읽힐 수 있는 문자열
 const AMBIGUOUS = [
   "0x1F", "0o17", "017", "0b101", "1_000", "+1", "-1", "0", "3.14", "1.", ".5", "+.5", "1e3", "1E-3",
   ".inf", "-.Inf", "+.INF", ".nan", ".NaN", "1:20", "12:30:45",
@@ -323,18 +319,6 @@ test("emitYaml: 모호한 문자열은 따옴표 — 자체 파서 왕복", () =
   for (const s of AMBIGUOUS) assert.ok(out.includes(`${JSON.stringify(s)}: ${JSON.stringify(s)}\n`), s);
   assert.deepEqual(parseYaml(out), obj);
   assert.equal(emitYaml({ a: "plain", b: "007_agent는" }), "a: plain\nb: \"007_agent는\"\n");
-});
-
-// 독립 오라클: PyYAML 6.0.1 암묵 해소 규칙의 Rust 이식(`rust/` · plan_26111707) — 호스트 Python 을 띄우지 않는다(하네스 = Rust).
-//   실행파일 부재 시 실패로 남긴다(면제 아님) — 빌드: bash .claude/skills/terraforming_node/scripts/build_rust_packages.sh --offline
-//   오라클은 문자열이 아닌 해소 결과를 "!!<tag> <원문>" 으로 내므로 아래 [s, s] 비교가 그대로 PyYAML 판정과 같다.
-const ORACLE = fileURLToPath(new URL("../rust/target/release/yaml11_oracle", import.meta.url));
-test("emitYaml: YAML 1.1(PyYAML 해소 규칙)로 읽어도 키·값이 문자열로 남는다", () => {
-  const obj = Object.fromEntries(AMBIGUOUS.map((s) => [s, s]));
-  assert.ok(existsSync(ORACLE), `오라클 실행파일 없음: ${ORACLE} — build_rust_packages.sh --offline 로 빌드`);
-  const rows = JSON.parse(execFileSync(ORACLE, [], { input: emitYaml(obj), encoding: "utf8" }));
-  // 정수형 키("0")는 JS 객체 순서상 앞으로 오므로 obj 키 순서로 비교
-  assert.deepEqual(rows, Object.keys(obj).map((s) => [s, s]));
 });
 
 test("emitYaml: YAML 줄바꿈 문자(NEL·U+2028·U+2029)는 이스케이프되어 왕복 보존", () => {
