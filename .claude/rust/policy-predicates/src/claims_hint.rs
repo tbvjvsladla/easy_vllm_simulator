@@ -1655,7 +1655,7 @@ pub fn predicate_LAST_GOOD_ROLLBACK_ANCHOR_C3() -> R {
         req(ty.as_deref() == Some("&str"), format!("hintlib.tag.{f} must not default the remote -- the operator names it"))?;
     }
     let mod_src = read(HINT_CLI_MOD_RS)?;
-    req(fn_text(&mod_src, "build_parser")?.contains(".default(\"origin\")"), "the remote name defaults to the generic git alias, not a URL (SPEC §4 literal)")?;
+    req(fn_text(&mod_src, "build_parser")?.contains(".default_value(\"origin\")"), "the remote name defaults to the generic git alias, not a URL (SPEC §4 literal)")?;
     let shape = cli::parser_shape();
     for name in ["continue", "push"] {
         let sub = shape.iter().find(|(n, _)| n == name);

@@ -81,7 +81,7 @@ fn repo_equals_value_reaches_the_subcommand_like_the_spaced_form() {
 #[test]
 fn a_usage_error_is_exit_2_with_nothing_on_stdout() {
     let p = empty_path_dir("err");
-    let cases: [&[&str]; 8] = [
+    let cases: &[&[&str]] = &[
         &[],
         &["bogus"],
         &["--bogus"],
@@ -90,6 +90,9 @@ fn a_usage_error_is_exit_2_with_nothing_on_stdout() {
         &["--repo"],
         &["--repo=.", "bogus"],
         &["--c"],
+        &["match", "--vllm", "0.31.0", "--model", "m-one", "--repo=."],
+        &["continue", "--generated-utc", "2026-01-02T00:00:00Z", "--approved-by"],
+        &["continue", "--generated-utc", "2026-01-02T00:00:00Z", "--approved-utc"],
     ];
     for args in cases {
         let out = hint(&p.0, args);
@@ -112,6 +115,23 @@ fn help_in_every_spelling_is_exit_0_on_stdout() {
     for args in cases {
         let out = hint(&p.0, args);
         assert_eq!(out.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        assert!(String::from_utf8_lossy(&out.stdout).starts_with("usage:"), "{args:?}");
+        assert!(out.stderr.is_empty(), "{args:?}: help prints nothing on stderr");
+        assert!(String::from_utf8_lossy(&out.stdout).lines().any(|line| line.starts_with("Usage:")), "{args:?}");
+    }
+}
+
+#[test]
+fn in_process_cli_captures_help_and_usage_errors() {
+    for (argv, code) in [(&["catalog", "derive", "-h"][..], 0), (&["catalog", "bad-verb"][..], 2)] {
+        let args: Vec<String> = argv.iter().map(|arg| (*arg).to_owned()).collect();
+        let (status, stdout, stderr) = hintlib::io::capture(|| hintlib::cli::main(&args));
+        assert_eq!(status, code, "{argv:?}");
+        if code == 0 {
+            assert!(stderr.is_empty(), "{stderr}");
+            assert!(stdout.contains("Usage:") && stdout.contains("--generated-kst"), "{stdout}");
+        } else {
+            assert!(stdout.is_empty(), "{stdout}");
+            assert!(stderr.contains("bad-verb"), "{stderr}");
+        }
     }
 }

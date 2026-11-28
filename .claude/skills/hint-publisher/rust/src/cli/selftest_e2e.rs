@@ -759,11 +759,7 @@ pub(super) fn run_continue(repo: &Path, draft: &Path, a: &Cont, docker: &J) -> H
 }
 
 fn parse_args(argv: &[String]) -> HR<Args> {
-    let p = build_parser();
-    match quiet(|| p.parse_args(argv)) {
-        Ok(ns) => Ok(Args(ns)),
-        Err(code) => Err(py("SystemExit", code.to_string())),
-    }
+    super::parse_args(&mut build_parser(), argv).map_err(|error| py("SystemExit", error.exit_code().to_string()))
 }
 
 /// `main([...])` with stdout and stderr captured.

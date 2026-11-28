@@ -78,7 +78,7 @@ pub fn docker_runner(read_only: bool) -> J {
 /// `_publish_runner(a)`: the publish / refacts docker runner — the image probe is the default; `--docker-read-only` turns
 /// it off; `--docker-probe` is the old no-op alias.
 pub fn _publish_runner(a: &Args) -> J {
-    docker_runner(a.b("docker_read_only"))
+    docker_runner(a.b("docker-read-only"))
 }
 
 /// The original `_docker_probe_only.__doc__` (the self-test reads it: the help text and this docstring must say the same).
@@ -1394,9 +1394,9 @@ pub fn _print_publish(repo: &Path, res: &J) {
 
 pub fn cmd_publish(a: &Args) -> HR<i32> {
     let repo = core::resolve_repo(a.s("repo").as_deref(), true)?;
-    let lineage_add = a.l("lineage_add");
+    let lineage_add = a.l("lineage-add");
     let (campaign, cell, publication, node, gu, out, remote) =
-        (a.s("campaign"), a.s("cell"), a.s("publication"), a.s("node"), a.s("generated_utc"), a.s("out"), a.s("remote").unwrap_or_else(|| "origin".into()));
+        (a.s("campaign"), a.s("cell"), a.s("publication"), a.s("node"), a.s("generated-utc"), a.s("out"), a.s("remote").unwrap_or_else(|| "origin".into()));
     let pa = PublishArgs {
         campaign: campaign.as_deref(),
         cell: cell.as_deref(),
@@ -1407,7 +1407,7 @@ pub fn cmd_publish(a: &Args) -> HR<i32> {
         lineage_add: &lineage_add,
         out: out.as_deref(),
         remote: &remote,
-        remote_check: !a.b("no_remote_check"),
+        remote_check: !a.b("no-remote-check"),
         docker: _publish_runner(a),
     };
     let res = publish(&repo, &pa)?;
@@ -1921,19 +1921,19 @@ fn _continue(repo: &Path, draft: &Path, a: &ContinueArgs, git_repo: Option<&Path
 pub fn cmd_continue(a: &Args) -> HR<i32> {
     let repo = core::resolve_repo(a.s("repo").as_deref(), true)?;
     let draft = _find_draft(&repo, a.s("draft").as_deref(), a.s("campaign").as_deref(), a.s("cell").as_deref(), a.s("node").as_deref())?;
-    let (gu, ab, au, fw, gc) = (a.s("generated_utc"), a.s("approved_by"), a.s("approved_utc"), a.s("factcheck_waiver"), a.s("guide_commit"));
+    let (gu, ab, au, fw, gc) = (a.s("generated-utc"), a.s("approved-by"), a.s("approved-utc"), a.s("factcheck-waiver"), a.s("guide-commit"));
     let remote = a.s("remote").unwrap_or_else(|| "origin".into());
     let ca = ContinueArgs {
         generated_utc: gu.as_deref(),
         approved_by: ab.as_deref(),
         approved_utc: au.as_deref(),
         remote: &remote,
-        no_push: a.b("no_push"),
+        no_push: a.b("no-push"),
         factcheck_waiver: fw.as_deref(),
         guide_commit: gc.as_deref(),
         docker: J::Null,
     };
-    let hc = a.s("hint_clone").map(PathBuf::from);
+    let hc = a.s("hint-clone").map(PathBuf::from);
     let res = continue_(&repo, &draft, &ca, hc.as_deref())?;
     io::outln(&format!("{_OUT} continue — {}", res["tag"].display()));
     io::outln(&format!(
@@ -2157,7 +2157,7 @@ pub fn refacts(repo: &Path, draft: &Path, docker: &J) -> HR<J> {
 pub fn cmd_refacts(a: &Args) -> HR<i32> {
     let repo = core::resolve_repo(a.s("repo").as_deref(), true)?;
     let draft = _find_draft(&repo, a.s("draft").as_deref(), None, None, None)?;
-    let res = refacts(&repo, &draft, &docker_runner(a.b("docker_read_only")))?;
+    let res = refacts(&repo, &draft, &docker_runner(a.b("docker-read-only")))?;
     let changed: Vec<String> = res["changed"].items().iter().map(|c| format!("{}#{}", c.at(0).display(), c.at(1).display())).collect();
     io::outln(&format!(
         "{_OUT} refacts — {} · 기본 이름 {} · 바뀐 FACT {}개{}",
@@ -2450,7 +2450,7 @@ pub fn cmd_verify(a: &Args) -> HR<i32> {
     let repo = core::resolve_repo(a.s("repo").as_deref(), true)?;
     let tagname = a.s("tag").unwrap_or_default();
     let mut infos: Vec<J> = Vec::new();
-    let hc = a.s("hint_clone").map(PathBuf::from);
+    let hc = a.s("hint-clone").map(PathBuf::from);
     let probs = verify_tag(&repo, &tagname, a.s("draft").as_deref(), Some(&mut infos), hc.as_deref())?;
     for line in &infos {
         io::outln(&format!("{_OUT} {}", line.display()));
@@ -2505,10 +2505,10 @@ pub fn cmd_catalog_derive(a: &Args) -> HR<i32> {
     let rc = catalog::derive(
         &repo,
         &a.s("remote").unwrap_or_default(),
-        &a.s("generated_kst").unwrap_or_default(),
-        a.b("dry_run"),
-        a.b("record_missing"),
-        a.b("allow_empty"),
+        &a.s("generated-kst").unwrap_or_default(),
+        a.b("dry-run"),
+        a.b("record-missing"),
+        a.b("allow-empty"),
     )?;
     Ok(rc as i32)
 }
@@ -2539,11 +2539,11 @@ pub fn cmd_match(a: &Args) -> HR<i32> {
     let repo = core::resolve_repo(a.s("repo").as_deref(), false)?;
     let idx = catalog::load_index(&repo)?;
     let model = a.s("model").unwrap_or_default();
-    let res = catalog::r#match(&idx, &a.s("vllm").unwrap_or_default(), &model, a.s("arch").as_deref(), a.b("include_other"))?;
+    let res = catalog::r#match(&idx, &a.s("vllm").unwrap_or_default(), &model, a.s("arch").as_deref(), a.b("include-other"))?;
     if a.b("json") {
         io::outln(&dumps_pretty(&J::List(res)));
     } else {
-        io::outln(&catalog::format_match(&idx, &J::List(res), &model, a.b("include_other"))?);
+        io::outln(&catalog::format_match(&idx, &J::List(res), &model, a.b("include-other"))?);
     }
     Ok(0)
 }
@@ -2553,9 +2553,9 @@ pub fn cmd_branch_transition(a: &Args) -> HR<i32> {
     let r = branch::branch_transition(
         &repo,
         &a.s("remote").unwrap_or_default(),
-        &a.s("generated_utc").unwrap_or_default(),
-        a.s("approved_by").as_deref(),
-        a.s("approved_utc").as_deref(),
+        &a.s("generated-utc").unwrap_or_default(),
+        a.s("approved-by").as_deref(),
+        a.s("approved-utc").as_deref(),
     )?;
     io::outln(&dumps_pretty_sorted(&r));
     Ok(0)

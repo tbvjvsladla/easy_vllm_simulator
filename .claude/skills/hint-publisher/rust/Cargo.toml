@@ -35,6 +35,7 @@ path = "checks/value_cases.rs"
 [dependencies]
 # Native value layer (serde_json `Value`, repr text) and the YAML reader still owned by the YAML cell (path dependency).
 agent-runtime-support = { path = "../../../rust/runtime-support" }
+clap = { version = "=4.6.7", default-features = false, features = ["std", "help", "usage", "error-context"] }
 # Backtracking regex with look-around/backreferences: the closest match to Python `re` (exact pin already in the tree).
 fancy-regex = { version = "=0.19.2", default-features = false, features = ["std", "unicode", "perf"] }
 # SHA-256 (`hashlib.sha256`): the same exact pin the other owner packages use.

@@ -4,7 +4,6 @@
 //!
 //! Translations (the original's Python-only facts → the closest Rust fact; each listed in the port report):
 //! - `callable(a.fn)` → the namespace names a sub-command `main` dispatches (`catalog` also needs its sub-command).
-//! - `inspect.getsource(_build_parser)` → this crate's `src/cli/mod.rs` source (`include_str!`) carries `.default("origin")`.
 //! - `_docker_probe_only.__doc__` → [`super::_DOCKER_PROBE_ONLY_DOC`] (the docstring kept as a constant).
 //! - `mock.patch.object(<module>, <fn>)` → the CLI injection points in [`super::hooks`].
 //! - the fake docker callable (`Runtime(docker=_fx_docker(state))`) → a fake `docker` executable first on `PATH` (the
@@ -222,28 +221,16 @@ fn parser_cases() -> Vec<(&'static str, Vec<String>)> {
     ]
 }
 
-/// The sub-commands `main` dispatches (the Rust form of `set_defaults(fn=cmd_*)`).
-const _HANDLED: [&str; 12] =
-    ["publish", "continue", "lint", "refresh", "refacts", "excerpt", "name", "verify", "push", "catalog", "match", "branch-transition"];
-
-fn has_handler(a: &Args) -> bool {
-    match a.s("cmd") {
-        Some(c) if c == "catalog" => a.s("catalog_cmd").is_some(),
-        Some(c) => _HANDLED.contains(&c.as_str()),
-        None => false,
-    }
+fn parse(parser: &Command, argv: &[String]) -> Option<Args> {
+    parse_args(&mut parser.clone(), argv).ok()
 }
 
-fn parse(p: &argparse::Parser, argv: &[String]) -> Option<Args> {
-    p.parse_args(argv).ok().map(Args)
-}
-
-fn sub_help(p: &argparse::Parser, sub: &str, opt: &str) -> String {
-    p.subs
-        .iter()
-        .find(|s| s.name == sub)
-        .and_then(|s| s.parser.acts.iter().find(|a| a.opts.iter().any(|o| o == opt)))
-        .and_then(|a| a.help.clone())
+fn sub_help(parser: &Command, subcommand: &str, option: &str) -> String {
+    parser
+        .find_subcommand(subcommand)
+        .and_then(|sub| sub.get_arguments().find(|arg| arg.get_long() == Some(option)))
+        .and_then(Arg::get_help)
+        .map(ToString::to_string)
         .unwrap_or_default()
 }
 
@@ -263,19 +250,28 @@ fn _selftest_parser(c: &mut Ck) -> HR<()> {
     let cases = parser_cases();
     let case = |n: &str| cases.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone()).unwrap_or_default();
     for (name, argv) in &cases {
-        let mut full = sv(&["--repo", "/nonexistent"]);
+        let mut full = sv(&["--repo=/nonexistent"]);
         full.extend(argv.iter().cloned());
         let ok = match parse(&p, &full) {
-            Some(a) => a.s("cmd").as_deref() == Some(name) && has_handler(&a) && a.s("repo").as_deref() == Some("/nonexistent"),
+            Some(a) => a.0.subcommand_name() == Some(*name) && a.s("repo").as_deref() == Some("/nonexistent"),
             None => false,
         };
         c.ck(&format!("파서: `{name}` 최소 인자 · 전역 --repo 는 서브명령 앞"), ok);
     }
-    let rem = |n: &str| parse(&p, &case(n)).and_then(|a| a.s("remote"));
-    c.ck("파서: continue·push 의 --remote 기본값 origin", rem("continue").as_deref() == Some("origin") && rem("push").as_deref() == Some("origin"));
     c.ck(
-        "파서: _build_parser 소스에 `default=\"origin\"` 리터럴(정책 LAST_GOOD C3)",
-        include_str!("mod.rs").contains(".default(\"origin\")"),
+        "파서: publish·continue·push 의 --remote 기본값 origin",
+        ["publish", "continue", "push"].iter().all(|name| {
+            parse(&p, &case(name)).and_then(|a| a.s("remote")).as_deref() == Some("origin")
+        }),
+    );
+    let mut approval = case("continue");
+    approval.extend(sv(&["--approved-by", "사용자 발화 전사", "--approved-utc", _FX_CONTINUE_UTC]));
+    c.ck(
+        "파서: continue 가 승인자 발화와 승인 시각을 전달한다",
+        parse(&p, &approval).is_some_and(|a| {
+            a.s("approved-by").as_deref() == Some("사용자 발화 전사")
+                && a.s("approved-utc").as_deref() == Some(_FX_CONTINUE_UTC)
+        }),
     );
     let mut gate: Vec<(&str, &str)> = HINT_ACTION_FOR_CMD.to_vec();
     gate.sort();
@@ -325,7 +321,7 @@ fn _selftest_parser(c: &mut Ck) -> HR<()> {
         run_rc(&pr, &["docker", "create", "--pull", "never", "--entrypoint", "/bin/true", "img"]).0 == 125
             && run_rc(&pr, &["docker", "create", "img"]).1.contains("hintlib.artifacts"),
     );
-    let probe_help = sub_help(&p, "publish", "--docker-probe");
+    let probe_help = sub_help(&p, "publish", "docker-probe");
     c.ck(
         "--docker-probe 도움말 · 실행기 docstring = 원장도 create+cp 로 읽는다(옛 '원장 cat 관측 실패' 문구 ✗)",
         _probe_help_ok(&probe_help) && _probe_help_ok(_DOCKER_PROBE_ONLY_DOC),
@@ -334,7 +330,7 @@ fn _selftest_parser(c: &mut Ck) -> HR<()> {
         "★음성대조: 옛 도움말 문구('원장 cat 은 관측 실패로 남는다')는 같은 술어가 거부한다",
         !_probe_help_ok("docker 는 … create+cp · rm 만 — run/start ✗(원장 cat 은 관측 실패로 남는다)"),
     );
-    let fails = |argv: Vec<String>| quiet(|| p.parse_args(&argv).is_err());
+    let fails = |argv: Vec<String>| parse(&p, &argv).is_none();
     c.ck(
         "★--docker-read-only 와 --docker-probe 는 함께 쓰지 않는다",
         fails(sv(&["publish", "--campaign", "c", "--cell", "x", "--generated-utc", _FX_PUBLISH_UTC, "--docker-read-only", "--docker-probe"])),
@@ -344,36 +340,41 @@ fn _selftest_parser(c: &mut Ck) -> HR<()> {
         "★branch-transition 은 --approved-by · --approved-utc 필수",
         fails(sv(&["branch-transition", "--remote", "r", "--generated-utc", _FX_CONTINUE_UTC])),
     );
-    c.ck("--node 도움말 = 생략 시 evidence 자동 파생(cluster · 모호 = 차단)", sub_help(&p, "publish", "--node").contains("자동 파생"));
+    c.ck("--node 도움말 = 생략 시 evidence 자동 파생(cluster · 모호 = 차단)", sub_help(&p, "publish", "node").contains("자동 파생"));
     let reads: Vec<(&str, Vec<&str>)> = vec![
         (
             "publish",
             vec![
-                "campaign", "cell", "publication", "replay", "node", "generated_utc", "lineage_add", "out", "remote", "no_remote_check",
-                "docker_read_only", "docker_probe",
+                "campaign", "cell", "publication", "replay", "node", "generated-utc", "lineage-add", "out", "remote", "no-remote-check",
+                "docker-read-only", "docker-probe",
             ],
         ),
         (
             "continue",
             vec![
-                "draft", "campaign", "cell", "node", "generated_utc", "approved_by", "approved_utc", "remote", "no_push", "factcheck_waiver",
-                "guide_commit",
+                "draft", "campaign", "cell", "node", "generated-utc", "approved-by", "approved-utc", "remote", "no-push", "factcheck-waiver",
+                "guide-commit",
             ],
         ),
         ("refresh", vec!["draft"]),
-        ("refacts", vec!["draft", "docker_read_only", "docker_probe"]),
+        ("refacts", vec!["draft", "docker-read-only"]),
         ("push", vec!["tag", "remote", "apply", "draft"]),
         ("verify", vec!["tag", "draft"]),
         ("lint", vec!["draft", "json"]),
         ("excerpt", vec!["draft", "source", "lines", "numbered"]),
         ("name", vec!["campaign", "cell", "publication", "node", "json"]),
-        ("catalog", vec!["remote", "generated_kst", "dry_run", "record_missing", "allow_empty"]),
-        ("match", vec!["vllm", "model", "arch", "include_other", "json"]),
-        ("branch-transition", vec!["remote", "generated_utc", "approved_by", "approved_utc"]),
+        ("catalog", vec!["remote", "generated-kst", "dry-run", "record-missing", "allow-empty"]),
+        ("match", vec!["vllm", "model", "arch", "include-other", "json"]),
+        ("branch-transition", vec!["remote", "generated-utc", "approved-by", "approved-utc"]),
     ];
     for (name, attrs) in reads {
-        let a = parse(&p, &case(name));
-        let miss: Vec<&str> = attrs.iter().copied().filter(|x| a.as_ref().map_or(true, |a| !a.0.contains_key(*x))).collect();
+        let command = p.find_subcommand(name).and_then(|sub| {
+            if name == "catalog" { sub.find_subcommand("derive") } else { Some(sub) }
+        });
+        let miss: Vec<&str> = attrs
+            .into_iter()
+            .filter(|id| !command.is_some_and(|sub| sub.get_arguments().any(|arg| arg.get_id() == *id)))
+            .collect();
         let tail = if miss.is_empty() { String::new() } else { util::list_repr(&miss) };
         c.ck(&format!("파서 배선: `{name}` 핸들러가 읽는 속성 전부 존재{tail}"), miss.is_empty());
     }
