@@ -147,3 +147,207 @@ impl From<Value> for Record {
         }
     }
 }
+
+/// Failure to project an open record into ordinary JSON.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectionError {
+    pub path: String,
+    kind: ProjectionErrorKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ProjectionErrorKind {
+    IntegerOutOfRange(usize),
+    NonFinite,
+    Surrogate,
+}
+
+impl std::fmt::Display for ProjectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let at = &self.path;
+        match self.kind {
+            ProjectionErrorKind::IntegerOutOfRange(digits) => {
+                write!(f, "{at}: an integer of {digits} digits does not fit i64 or u64")
+            }
+            ProjectionErrorKind::NonFinite => write!(f, "{at}: a NaN or infinite float is not JSON"),
+            ProjectionErrorKind::Surrogate => write!(f, "{at}: a string with a lone surrogate is not UTF-8"),
+        }
+    }
+}
+
+impl std::error::Error for ProjectionError {}
+
+/// A rendering limit at the JSON output boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EncodeError {
+    IntegerTooLong,
+    TooDeep,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// ASCII escapes and the default separators.
+    Ascii,
+    /// Code-point text with two-space indentation and recursively sorted keys.
+    PrettySorted,
+}
+
+impl Record {
+    /// Set a field of an object, preserving the position of an existing key.
+    pub fn set(&mut self, name: &str, value: Self) {
+        let Self::Object(fields) = self else {
+            panic!("setting a JSON field requires an object");
+        };
+        match fields.iter_mut().find(|(key, _)| key.as_str() == Some(name)) {
+            Some((_, current)) => *current = value,
+            None => fields.push((name.to_owned().into(), value)),
+        }
+    }
+
+    pub fn is_truthy(&self) -> bool {
+        match self {
+            Self::Null => false,
+            Self::Bool(flag) => *flag,
+            Self::Integer(number) => number != "0" && number != "-0",
+            Self::Float(number) => *number != 0.0,
+            Self::String(text) => text.code_points().next().is_some(),
+            Self::Array(items) => !items.is_empty(),
+            Self::Object(fields) => !fields.is_empty(),
+        }
+    }
+
+    /// Project to ordinary JSON, identifying the first field that loses information.
+    pub fn project_checked(&self) -> Result<Value, ProjectionError> {
+        self.project_at(&mut String::from("$"))
+    }
+
+    fn project_at(&self, path: &mut String) -> Result<Value, ProjectionError> {
+        use std::fmt::Write;
+
+        let fail = |kind| ProjectionError { path: path.clone(), kind };
+        match self {
+            Self::Null => Ok(Value::Null),
+            Self::Bool(flag) => Ok(Value::Bool(*flag)),
+            Self::Integer(number) => number.parse::<i64>().map(Value::from)
+                .or_else(|_| number.parse::<u64>().map(Value::from))
+                .map_err(|_| fail(ProjectionErrorKind::IntegerOutOfRange(number.trim_start_matches('-').len()))),
+            Self::Float(number) => JsonNumber::from_f64(*number).map(Value::Number)
+                .ok_or_else(|| fail(ProjectionErrorKind::NonFinite)),
+            Self::String(text) => text.as_str().map(|text| Value::String(text.to_owned()))
+                .ok_or_else(|| fail(ProjectionErrorKind::Surrogate)),
+            Self::Array(items) => {
+                let mut values = Vec::with_capacity(items.len());
+                for (index, item) in items.iter().enumerate() {
+                    let end = path.len();
+                    write!(path, "[{index}]").expect("write into String");
+                    values.push(item.project_at(path)?);
+                    path.truncate(end);
+                }
+                Ok(Value::Array(values))
+            }
+            Self::Object(fields) => {
+                let mut values = serde_json::Map::with_capacity(fields.len());
+                for (key, item) in fields {
+                    let Some(key) = key.as_str() else {
+                        return Err(ProjectionError {
+                            path: path.clone(),
+                            kind: ProjectionErrorKind::Surrogate,
+                        });
+                    };
+                    let end = path.len();
+                    path.push('.');
+                    path.push_str(key);
+                    values.insert(key.to_owned(), item.project_at(path)?);
+                    path.truncate(end);
+                }
+                Ok(Value::Object(values))
+            }
+        }
+    }
+
+    /// Encode an ordered wire record with the selected JSON output format.
+    pub fn encode(&self, format: Format) -> Result<crate::text::CodePointString, EncodeError> {
+        let mut out = crate::text::CodePointString::default();
+        format.write(self, &mut out, 0)?;
+        Ok(out)
+    }
+}
+
+impl Format {
+    fn separator(self, out: &mut crate::text::CodePointString, index: usize, depth: usize) {
+        match self {
+            Self::Ascii if index != 0 => out.push_str(", "),
+            Self::Ascii => (),
+            Self::PrettySorted => {
+                if index != 0 {
+                    out.push_str(",");
+                }
+                self.indent(out, depth);
+            }
+        }
+    }
+
+    fn indent(self, out: &mut crate::text::CodePointString, depth: usize) {
+        if self == Self::PrettySorted {
+            out.push_str("\n");
+            out.push_str(&"  ".repeat(depth));
+        }
+    }
+
+    fn text(self, out: &mut crate::text::CodePointString, text: &Text<'_>) {
+        crate::text::CodePointString::from_code_points(text.code_points().collect())
+            .write_json(out, self == Self::Ascii);
+    }
+
+    fn write(self, value: &Record, out: &mut crate::text::CodePointString, depth: usize) -> Result<(), EncodeError> {
+        if self == Self::PrettySorted && depth >= 995
+            && matches!(value, Record::Float(_) | Record::Array(_) | Record::Object(_))
+        {
+            return Err(EncodeError::TooDeep);
+        }
+        match value {
+            Record::Null => out.push_str("null"),
+            Record::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
+            Record::Integer(number) => {
+                if number.trim_start_matches('-').len() > crate::decimal::MAX_INT_DIGITS {
+                    return Err(EncodeError::IntegerTooLong);
+                }
+                out.push_str(number);
+            }
+            Record::Float(number) if number.is_nan() => out.push_str("NaN"),
+            Record::Float(number) if *number == f64::INFINITY => out.push_str("Infinity"),
+            Record::Float(number) if *number == f64::NEG_INFINITY => out.push_str("-Infinity"),
+            Record::Float(number) => out.push_str(&float_repr(*number)),
+            Record::String(text) => self.text(out, text),
+            Record::Array(items) => {
+                out.push_str("[");
+                for (index, item) in items.iter().enumerate() {
+                    self.separator(out, index, depth + 1);
+                    self.write(item, out, depth + 1)?;
+                }
+                if !items.is_empty() {
+                    self.indent(out, depth);
+                }
+                out.push_str("]");
+            }
+            Record::Object(fields) => {
+                let mut ordered: Vec<_> = fields.iter().collect();
+                if self == Self::PrettySorted {
+                    ordered.sort_by(|(a, _), (b, _)| a.code_points().cmp(b.code_points()));
+                }
+                out.push_str("{");
+                for (index, (key, item)) in ordered.into_iter().enumerate() {
+                    self.separator(out, index, depth + 1);
+                    self.text(out, key);
+                    out.push_str(": ");
+                    self.write(item, out, depth + 1)?;
+                }
+                if !fields.is_empty() {
+                    self.indent(out, depth);
+                }
+                out.push_str("}");
+            }
+        }
+        Ok(())
+    }
+}

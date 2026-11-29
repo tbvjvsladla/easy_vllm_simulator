@@ -16,7 +16,7 @@ use crate::cleanup_process::run_text;
 use crate::escalation::Raised;
 use crate::memory_api::{parse_request, Request};
 use crate::model_api::encode;
-use crate::model_files::fspath;
+use crate::model_files::{fspath, record_from_value};
 use crate::pyexpr::Res;
 use crate::transform_cli::Console;
 use agent_runtime_support::text::Failure;
@@ -265,7 +265,9 @@ pub fn call(
         .map_err(|failure| Thrown::plain(Raised::from(failure)))?;
     match function {
         Function::Run => {
-            let (code, out) = run_text(world, &bound[0], &bound[1]);
+            let cmd = record_from_value(bound[0].as_ref().clone());
+            let timeout = record_from_value(bound[1].as_ref().clone());
+            let (code, out) = run_text(world, &cmd, &timeout);
             Ok(dto::run_tuple(code, &out))
         }
         Function::Preserve => {

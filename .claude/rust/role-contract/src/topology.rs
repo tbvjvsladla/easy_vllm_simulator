@@ -12,13 +12,10 @@
 
 use crate::campaign::{self, is_file, os_class, os_error_message, os_error_text, ReadFailure};
 use crate::load::{load_yaml_at, LoadFailure};
-use agent_runtime_support::json::wire;
-use agent_runtime_support::pyjson::{loads, utf8_error_text};
+use agent_runtime_support::json::wire::{self, ProjectionError, Record, Text};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{json, Map, Value};
-use agent_runtime_support::text::is_space;
-use agent_runtime_support::value_bridge::BridgeError;
+use agent_runtime_support::text::{decode_utf8, is_space};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -228,7 +225,7 @@ pub enum Detail {
         reason: String,
     },
     /// `AttributeError` with its `name` and `obj` attributes.
-    Attribute { name: String, obj: PyValue },
+    Attribute { name: String, obj: Record },
     /// `UnicodeEncodeError(encoding, object, start, end, reason)`.
     Encode {
         encoding: &'static str,
@@ -290,16 +287,12 @@ impl Crash {
 
 // ── helpers over bytes / values ─────────────────────────────────────────────────
 
-fn s(text: &str) -> PyValue {
-    PyValue::Str(PyStr::new(text))
+fn s(text: &str) -> Record {
+    Record::String(text.to_owned().into())
 }
 
 fn as_surrogate_str(bytes: &[u8]) -> PyStr {
     crate::pyprofile::fs_decode(bytes)
-}
-
-fn put(dict: &mut PyDict, key: &str, value: PyValue) {
-    dict.set(key, value);
 }
 
 /// `posixpath.join(a, b)` for a relative or absolute `b`.
@@ -680,7 +673,7 @@ impl LineReader {
         let valid = match std::str::from_utf8(&input) {
             Ok(text) => text.len(),
             Err(error) if error.error_len().is_none() && !eof => error.valid_up_to(),
-            Err(error) => return Err(utf8_error_text(&input, &error)),
+            Err(_) => return Err(decode_utf8(&input).unwrap_err().to_string()),
         };
         let decoded = std::str::from_utf8(&input[..valid]).expect("valid prefix");
         self.pending = input[valid..].to_vec();
@@ -794,7 +787,7 @@ fn crash_eval(
 }
 
 /// `x.get(...)` on a value that is not a dict (the original's `AttributeError`), at `evaluate` line `line`.
-fn attribute_error(value: &PyValue, line: u32, code: &'static str, expr: &'static str) -> Crash {
+fn attribute_error(value: &Record, line: u32, code: &'static str, expr: &'static str) -> Crash {
     let crash = {
         crash_eval(
             "AttributeError",
@@ -810,7 +803,7 @@ fn attribute_error(value: &PyValue, line: u32, code: &'static str, expr: &'stati
     })
 }
 
-fn repr_of(value: &PyValue) -> String {
+fn repr_of(value: &Record) -> String {
     value.repr()
 }
 
@@ -870,7 +863,7 @@ fn manifest_leg(
             Some(Value::Object(fields)) => Some(fields),
             Some(other) => {
                 return Err(attribute_error(
-                    &PyValue::from(other),
+                    &Record::from(other.clone()),
                     245,
                     "leg3[\"terraforming_complete\"] = bool(terra.get(\"complete\"))",
                     "terra.get",
@@ -916,14 +909,7 @@ pub(crate) fn wire_truthy(value: wire::Value<'_>) -> bool {
     }
 }
 
-// Only the selected report values and the operands in exception records require
-// the compatibility representation at the existing wire output boundary.
-fn report_field(value: wire::Value<'_>) -> PyValue {
-    let text = std::str::from_utf8(value.raw()).expect("campaign input was decoded as UTF-8");
-    loads(text).expect("the open JSON reader already validated the field")
-}
-
-type CampaignFields = (PyValue, Vec<(PyValue, PyValue)>);
+type CampaignFields = (Record, Vec<(Record, Record)>);
 
 fn campaign_fields(declaration: wire::Fields<'_>) -> Result<CampaignFields, Crash> {
     const CONTROL: &str = "cv = (decl.get(\"control_variables\") or {}).get(\"topology\")";
@@ -935,7 +921,7 @@ fn campaign_fields(declaration: wire::Fields<'_>) -> Result<CampaignFields, Cras
     {
         Some(value) => value.as_object().ok_or_else(|| {
             attribute_error(
-                &report_field(value),
+                &Record::decode(value),
                 270,
                 CONTROL,
                 "(decl.get(\"control_variables\") or {}).get",
@@ -943,7 +929,7 @@ fn campaign_fields(declaration: wire::Fields<'_>) -> Result<CampaignFields, Cras
         })?,
         None => wire::Fields::default(),
     };
-    let cv = controls.get("topology").map_or(PyValue::None, report_field);
+    let cv = controls.get("topology").map_or(Record::Null, Record::decode);
     let Some(value) = declaration.get("nodes").filter(|value| wire_truthy(*value)) else {
         return Ok((cv, Vec::new()));
     };
@@ -954,16 +940,16 @@ fn campaign_fields(declaration: wire::Fields<'_>) -> Result<CampaignFields, Cras
             for item in items.iter() {
                 let node = item
                     .as_object()
-                    .ok_or_else(|| attribute_error(&report_field(item), 271, NODES, "n.get"))?;
+                    .ok_or_else(|| attribute_error(&Record::decode(item), 271, NODES, "n.get"))?;
                 nodes.push((
-                    node.get("node_id").map_or(PyValue::None, report_field),
-                    node.get("topology").map_or(PyValue::None, report_field),
+                    node.get("node_id").map_or(Record::Null, Record::decode),
+                    node.get("topology").map_or(Record::Null, Record::decode),
                 ));
             }
         }
         wire::Kind::Object(fields) => {
             let (key, _) = fields.iter().next().expect("a truthy object has a key");
-            let key = PyValue::Str(PyStr::from_code_points(key.code_points().collect()));
+            let key = Record::String(key.clone().into_owned());
             return Err(attribute_error(&key, 271, NODES, "n.get"));
         }
         wire::Kind::String(text) => {
@@ -971,11 +957,11 @@ fn campaign_fields(declaration: wire::Fields<'_>) -> Result<CampaignFields, Cras
                 .code_points()
                 .next()
                 .expect("a truthy string has a character");
-            let item = PyValue::Str(PyStr::from_code_points(vec![scalar]));
+            let item = Record::String(Text::from_code_points(vec![scalar]));
             return Err(attribute_error(&item, 271, NODES, "n.get"));
         }
         _ => {
-            let bad = report_field(value);
+            let bad = Record::decode(value);
             return Err(crash_eval(
                 "TypeError",
                 format!("'{}' object is not iterable", bad.type_name()),
@@ -992,7 +978,7 @@ fn campaign_leg(
     root: &[u8],
     topology: Option<&str>,
     expect: Option<&str>,
-    leg4: &mut PyDict,
+    leg4: &mut Record,
     reasons: &mut Vec<String>,
 ) -> Result<(), Crash> {
     let module = campaign::join(root, campaign::MODULE_REL.as_bytes());
@@ -1023,15 +1009,15 @@ fn campaign_leg(
     let launcher = campaign::join(root, campaign::LAUNCHER_REL.as_bytes());
     let present = module_present || matches!(is_file(&launcher), Ok(true));
     if !present {
-        put(leg4, "status", s("absent"));
-        put(leg4, "detail", s("campaign_init.py 를 적재하지 못했다 -- ACTIVE 해소 규약의 단일 권위가 없으면 이 다리는 판정하지 않는다"));
+        leg4.set("status", s("absent"));
+        leg4.set("detail", s("campaign_init.py 를 적재하지 못했다 -- ACTIVE 해소 규약의 단일 권위가 없으면 이 다리는 판정하지 않는다"));
         return Ok(());
     }
     let camp_id = campaign::active_campaign_id(Some(root), root, &module)?;
-    put(leg4, "campaign_id", s(&camp_id));
+    leg4.set("campaign_id", s(&camp_id));
     if camp_id == campaign::BOOTSTRAP {
-        put(leg4, "status", s("not-applicable"));
-        put(leg4, "detail", s("활성 캠페인이 없다(ACTIVE=_bootstrap) -- 캠페인 밖 평시 작업에서는 정상이다. 이번 판정은 이 다리를 빼고 이뤄졌다"));
+        leg4.set("status", s("not-applicable"));
+        leg4.set("detail", s("활성 캠페인이 없다(ACTIVE=_bootstrap) -- 캠페인 밖 평시 작업에서는 정상이다. 이번 판정은 이 다리를 빼고 이뤄졌다"));
         return Ok(());
     }
     let camp_text = PyStr::new(&camp_id);
@@ -1042,36 +1028,35 @@ fn campaign_leg(
         camp_path.as_os_str().as_bytes(),
     );
     let (cv, nodes) = campaign::with_declaration_fields(&base, campaign_fields)?;
-    put(leg4, "value", cv.clone());
-    put(
-        leg4,
+    leg4.set("value", cv.clone());
+    leg4.set(
         "nodes",
-        PyValue::List(
+        Record::Array(
             nodes
                 .iter()
-                .map(|(a, b)| PyValue::List(vec![a.clone(), b.clone()]))
+                .map(|(a, b)| Record::Array(vec![a.clone(), b.clone()]))
                 .collect(),
         ),
     );
     let target = topology.or(expect);
     let cv_is_topology =
-        matches!(cv.peel(), PyValue::Str(text) if TOPOLOGIES.iter().any(|t| text.equals(t)));
+        cv.text().and_then(Text::as_str).is_some_and(|text| TOPOLOGIES.contains(&text));
     let camp_text = &camp_id;
     if !cv_is_topology {
-        put(leg4, "status", s("red"));
+        leg4.set("status", s("red"));
         reasons.push(format!("CAMPAIGN_TOPOLOGY_UNDECLARED: {camp_text} 의 control_variables.topology={} -- 선언이 비면 실행자가 저장소 기본값으로 되돌아간다", repr_of(&cv)));
     } else if let Some(target) = target {
-        if !matches!(cv.peel(), PyValue::Str(text) if text.equals(target)) {
-            put(leg4, "status", s("red"));
+        if cv.text().and_then(Text::as_str) != Some(target) {
+            leg4.set("status", s("red"));
             reasons.push(format!("CAMPAIGN_MISMATCH: 활성 캠페인 {camp_text} 는 topology={} 로 선언됐는데 체크아웃은 {} 통로다 -- 이 조합이 2026-09-11 사고의 형태다", repr_of(&cv), PyStr::new(target).repr()));
         }
     }
-    let bad: Vec<&(PyValue, PyValue)> = nodes
+    let bad: Vec<&(Record, Record)> = nodes
         .iter()
         .filter(|(_, topo)| topo.is_truthy() && cv.is_truthy() && topo != &cv)
         .collect();
     if !bad.is_empty() {
-        put(leg4, "status", s("red"));
+        leg4.set("status", s("red"));
         let shown: Vec<String> = bad
             .iter()
             .map(|(a, b)| format!("[{}, {}]", repr_of(a), repr_of(b)))
@@ -1092,17 +1077,12 @@ pub struct Predicate;
 /// The verdict envelope, with the exact campaign declaration values used by the CLI.
 pub struct Report {
     document: Value,
-    campaign: PyValue,
+    campaign: Record,
 }
 
 impl Report {
-    pub fn into_value(mut self) -> Result<Value, BridgeError> {
-        self.document["legs"]["campaign"] =
-            Value::try_from(&self.campaign).map_err(|mut error| {
-                error.path.insert_str(1, ".legs.campaign");
-                error
-            })?;
-        Ok(self.document)
+    pub fn into_value(self) -> Result<Value, ProjectionError> {
+        self.into_cli_value().project_checked()
     }
 
     pub fn passed(&self) -> bool {
@@ -1121,25 +1101,25 @@ impl Report {
             .filter_map(Value::as_str)
     }
 
-    pub(crate) fn into_cli_value(self) -> PyValue {
-        let PyValue::Dict(mut report) = PyValue::from(self.document) else {
+    pub(crate) fn into_cli_value(self) -> Record {
+        let mut report = Record::from(self.document);
+        let Record::Object(fields) = &mut report else {
             unreachable!("the report is an object");
         };
-        let Some(PyValue::Dict(legs)) = report.get_mut("legs") else {
-            unreachable!("the report contains a legs object");
-        };
+        let (_, legs) = fields.iter_mut().find(|(key, _)| key.as_str() == Some("legs"))
+            .expect("the report contains a legs object");
         legs.set("campaign", self.campaign);
-        PyValue::Dict(report)
+        report
     }
 }
 
 /// `evaluate(repo, expect=)`: the lossless CLI verdict document (read only).
-pub fn evaluate(repo: &[u8], expect: Option<&str>) -> Result<PyValue, Crash> {
+pub fn evaluate(repo: &[u8], expect: Option<&str>) -> Result<Record, Crash> {
     Predicate.evaluate(repo, expect)
 }
 
 impl Predicate {
-    pub fn evaluate(&self, repo: &[u8], expect: Option<&str>) -> Result<PyValue, Crash> {
+    pub fn evaluate(&self, repo: &[u8], expect: Option<&str>) -> Result<Record, Crash> {
         self.report(repo, expect).map(Report::into_cli_value)
     }
 
@@ -1242,14 +1222,13 @@ impl Predicate {
                 json!("통로가 정해지지 않아 읽을 manifest 가 없다(다리 1 RED 에 종속)");
         }
 
-        let mut campaign = PyDict::new();
-        put(
-            &mut campaign,
+        let mut campaign = Record::Object(Vec::new());
+        campaign.set(
             "source",
             s("campaigns/<ACTIVE>/campaign.yaml"),
         );
-        put(&mut campaign, "status", s("ok"));
-        put(&mut campaign, "value", PyValue::None);
+        campaign.set("status", s("ok"));
+        campaign.set("value", Record::Null);
         campaign_leg(&root, topology, expect, &mut campaign, &mut reasons)?;
 
         if let Some(expect) = expect {
@@ -1267,13 +1246,10 @@ impl Predicate {
             }
         }
 
-        let campaign_status = campaign.get("status").and_then(|value| match value {
-            PyValue::Str(status) => status.to_utf8(),
-            _ => None,
-        });
+        let campaign_status = campaign.get("status").and_then(Record::text).and_then(Text::as_str);
         let judged: Vec<&str> = [
             ("branch", branch_leg["status"].as_str()),
-            ("campaign", campaign_status.as_deref()),
+            ("campaign", campaign_status),
             ("layer", layer_leg["status"].as_str()),
             ("manifest", manifest["status"].as_str()),
         ]
@@ -1301,7 +1277,7 @@ impl Predicate {
         });
         Ok(Report {
             document,
-            campaign: PyValue::Dict(campaign),
+            campaign,
         })
     }
 }

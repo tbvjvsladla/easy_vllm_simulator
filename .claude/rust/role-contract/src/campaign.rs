@@ -9,13 +9,11 @@
 //! (see `ROOT_ABI_PROPOSAL.json`); nothing here pretends that an arbitrary file is the current source.
 //!
 //! Values keep Python's types where the original's callers can observe them: the declaration is a JSON document
-//! ([`PyValue`], big integers exact); paths are byte strings joined with `pathlib`'s normalization rules.
+//! ([`Record`], big integers exact); paths are byte strings joined with `pathlib`'s normalization rules.
 
 use crate::topology::{Crash, Detail, Frame, Where};
-use agent_runtime_support::json::wire;
-use agent_runtime_support::pyjson::{loads, LoadError};
+use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::repr_text::exact::repr_str;
 use agent_runtime_support::text::{decode_file_utf8, decode_utf8, is_space};
 use std::os::unix::ffi::OsStrExt;
@@ -197,13 +195,13 @@ pub fn read_text(path: &[u8]) -> Result<String, ReadFailure> {
 
 /// `_read_json(path)`: the decoded document, or `None` for an `OSError` or a `ValueError` (invalid JSON or invalid UTF-8).
 /// A document nested past the recursion limit is the `RecursionError` the original lets through.
-pub fn read_json(path: &[u8]) -> Result<Option<PyValue>, Crash> {
+pub fn read_json(path: &[u8]) -> Result<Option<Record>, Crash> {
     let Ok(text) = read_text(path) else {
         return Ok(None);
     };
-    match loads(&text) {
-        Ok(value) => Ok(Some(value)),
-        Err(error @ LoadError::TooDeep { .. }) => Err(Crash::new(
+    match wire::from_str(&text) {
+        Ok(document) => Ok(Some(Record::decode(document.root()))),
+        Err(error @ wire::Error::TooDeep { .. }) => Err(Crash::new(
             "RecursionError",
             &PyStr::new(&format!("{error}")),
             Where::Opaque,
@@ -213,10 +211,11 @@ pub fn read_json(path: &[u8]) -> Result<Option<PyValue>, Crash> {
 }
 
 /// `read_declaration(base)`: the declaration if it is a JSON object, else `{}`.
-pub fn read_declaration(base: &[u8]) -> Result<PyDict, Crash> {
-    Ok(match read_json(&join(base, b"campaign.yaml"))? {
-        Some(PyValue::Dict(dict)) => dict,
-        _ => PyDict::new(),
+pub fn read_declaration(base: &[u8]) -> Result<Record, Crash> {
+    with_declaration_fields(base, |fields| {
+        Ok(Record::Object(fields.iter().map(|(key, value)| {
+            (key.clone().into_owned(), Record::decode(value))
+        }).collect()))
     })
 }
 
@@ -474,29 +473,41 @@ pub fn module_site(module: &[u8]) -> Result<OwnedModuleSite, Crash> {
     })
 }
 
-/// `str(derive_path("root", camp_id=camp_id))` as the repeat callers use it, with any JSON value as `camp_id`: a falsy value
-/// means the active campaign (`camp_id or active_campaign_id()`), a text is a path component (an absolute one replaces the
-/// campaigns directory, `..` stays lexical), any other truthy type is the `TypeError` of `Path / value`. The result stays
-/// path *text* - nothing is encoded for the file system here.
-pub fn derive_root_path(camp_id: &PyValue, site: ModuleSite<'_>) -> Result<PyStr, Crash> {
-    let camp = if camp_id.is_truthy() {
-        camp_id.clone()
-    } else {
-        PyValue::str(&active_campaign_id(None, site.root, site.file)?)
-    };
-    let PyValue::Str(name) = camp.peel() else {
-        return Err(Crash::new(
-            "TypeError",
-            &PyStr::new(&format!(
-                "unsupported operand type(s) for /: 'PosixPath' and '{}'",
-                camp.type_name()
-            )),
-            Where::Campaign {
-                module: site.file.to_vec(),
-                frames: Vec::new(),
-            },
-        ));
+/// The campaign selector observed by the root derivation.
+pub enum RootCampaign {
+    Active,
+    Named(PyStr),
+    Invalid(&'static str),
+}
+
+impl From<&Record> for RootCampaign {
+    fn from(value: &Record) -> Self {
+        if !value.is_truthy() {
+            Self::Active
+        } else if let Some(name) = value.text() {
+            Self::Named(PyStr::from_code_points(name.code_points().collect()))
+        } else {
+            Self::Invalid(value.type_name())
+        }
+    }
+}
+
+/// Derive the root path as text, preserving lexical components and code points.
+pub fn derive_root_path(camp_id: RootCampaign, site: ModuleSite<'_>) -> Result<PyStr, Crash> {
+    let name = match camp_id {
+        RootCampaign::Active => PyStr::new(&active_campaign_id(None, site.root, site.file)?),
+        RootCampaign::Named(name) => name,
+        RootCampaign::Invalid(kind) => {
+            return Err(Crash::new(
+                "TypeError",
+                &PyStr::new(&format!("unsupported operand type(s) for /: 'PosixPath' and '{kind}'")),
+                Where::Campaign {
+                    module: site.file.to_vec(),
+                    frames: Vec::new(),
+                },
+            ));
+        }
     };
     let campaigns = crate::pyprofile::fs_decode(&campaigns_dir(None, site.root));
-    Ok(join_text(&campaigns, name))
+    Ok(join_text(&campaigns, &name))
 }

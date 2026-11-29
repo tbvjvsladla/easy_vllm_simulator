@@ -15,7 +15,10 @@
 
 use crate::escalation::Raised;
 use crate::functional_smoke::Observe;
-use agent_runtime_support::pyvalue::PyValue;
+use crate::model_files::wire_text;
+use crate::operation_record::{display, integer, string, text};
+use agent_runtime_support::decimal::float_from_int;
+use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::text::{CodePointString, EncodeFailure};
 use std::ffi::OsString;
 use std::io::Read;
@@ -70,15 +73,15 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn optional_hex(bytes: &Option<Vec<u8>>) -> PyValue {
+fn optional_hex(bytes: &Option<Vec<u8>>) -> Record {
     bytes
         .as_ref()
-        .map_or(PyValue::None, |bytes| PyValue::str(&hex(bytes)))
+        .map_or(Record::Null, |bytes| string(&hex(bytes)))
 }
 
 enum CommandLine<'a> {
     Native(&'a [CommandArg<'a>]),
-    External(&'a PyValue),
+    External(&'a Record),
 }
 
 impl CommandLine<'_> {
@@ -91,7 +94,7 @@ impl CommandLine<'_> {
                     .collect::<Vec<_>>()
                     .join(", ")
             )),
-            Self::External(cmd) => cmd.display_text(),
+            Self::External(cmd) => display(cmd),
         }
     }
 }
@@ -100,20 +103,15 @@ impl CommandLine<'_> {
 pub(crate) enum CommandArg<'a> {
     Utf8(&'a str),
     Text(&'a CodePointString),
-    NonPath {
-        type_name: &'static str,
-        original: &'a PyValue,
-    },
+    WireText(&'a Text<'static>),
+    NonPath(&'a Record),
 }
 
 impl<'a> CommandArg<'a> {
-    pub(crate) fn from_external(value: &'a PyValue) -> Self {
-        match value.peel() {
-            PyValue::Str(text) => Self::Text(text),
-            other => Self::NonPath {
-                type_name: other.type_name(),
-                original: value,
-            },
+    fn from_external(value: &'a Record) -> Self {
+        match value {
+            Record::String(text) => Self::WireText(text),
+            other => Self::NonPath(other),
         }
     }
 
@@ -124,7 +122,11 @@ impl<'a> CommandArg<'a> {
                 .to_surrogateescape_bytes()
                 .map(OsString::from_vec)
                 .map_err(ArgumentError::Encoding),
-            Self::NonPath { type_name, .. } => Err(ArgumentError::Type(type_name)),
+            Self::WireText(text) => wire_text(text)
+                .to_surrogateescape_bytes()
+                .map(OsString::from_vec)
+                .map_err(ArgumentError::Encoding),
+            Self::NonPath(value) => Err(ArgumentError::Type(value.type_name())),
         }
     }
 
@@ -132,15 +134,17 @@ impl<'a> CommandArg<'a> {
         match self {
             Self::Utf8(text) => CodePointString::new(text).repr(),
             Self::Text(text) => text.repr(),
-            Self::NonPath { original, .. } => original.repr(),
+            Self::WireText(text) => wire_text(text).repr(),
+            Self::NonPath(value) => value.repr(),
         }
     }
 
-    fn trace(self) -> PyValue {
+    fn trace(self) -> Record {
         match self {
-            Self::Utf8(text) => PyValue::str(text),
-            Self::Text(text) => PyValue::Str(text.clone()),
-            Self::NonPath { original, .. } => original.clone(),
+            Self::Utf8(text) => string(text),
+            Self::Text(value) => Record::String(text(value)),
+            Self::WireText(value) => Record::String(value.clone()),
+            Self::NonPath(value) => value.clone(),
         }
     }
 
@@ -148,7 +152,8 @@ impl<'a> CommandArg<'a> {
         match self {
             Self::Utf8(text) => CodePointString::new(text),
             Self::Text(text) => text.clone(),
-            Self::NonPath { original, .. } => original.display_text(),
+            Self::WireText(text) => wire_text(text),
+            Self::NonPath(value) => display(value),
         }
     }
 }
@@ -172,32 +177,32 @@ impl From<ArgumentError> for RunFailure {
     }
 }
 
-fn trace_args(args: &[CommandArg<'_>]) -> PyValue {
-    PyValue::List(args.iter().map(|arg| arg.trace()).collect())
+fn trace_args(args: &[CommandArg<'_>]) -> Record {
+    Record::Array(args.iter().map(|arg| arg.trace()).collect())
 }
 
 enum Timeout<'a> {
     Seconds(u64),
-    External(&'a PyValue),
+    External(&'a Record),
 }
 
 impl Timeout<'_> {
     fn display(&self) -> CodePointString {
         match self {
             Self::Seconds(seconds) => CodePointString::new(&seconds.to_string()),
-            Self::External(timeout) => timeout.display_text(),
+            Self::External(timeout) => display(timeout),
         }
     }
 }
 
 /// `list(args)` of `_execute_child`.
-fn normalise(cmd: &PyValue) -> Result<Vec<PyValue>, RunFailure> {
-    match cmd.peel() {
-        PyValue::Str(_) => Ok(vec![cmd.clone()]),
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items.clone()),
-        PyValue::Dict(map) => Ok(map
+fn normalise(cmd: &Record) -> Result<Vec<Record>, RunFailure> {
+    match cmd {
+        Record::String(_) => Ok(vec![cmd.clone()]),
+        Record::Array(items) => Ok(items.clone()),
+        Record::Object(map) => Ok(map
             .iter()
-            .map(|(key, _)| PyValue::Str(key.clone()))
+            .map(|(key, _)| Record::String(key.clone()))
             .collect()),
         other => Err(plain(
             "TypeError",
@@ -296,13 +301,13 @@ fn deadline_of(timeout: &Timeout<'_>) -> Result<Option<f64>, RunFailure> {
         Timeout::Seconds(seconds) => return Ok(Some(*seconds as f64)),
         Timeout::External(timeout) => timeout,
     };
-    match timeout.peel() {
-        PyValue::None => Ok(None),
-        PyValue::Bool(flag) => Ok(Some(f64::from(u8::from(*flag)))),
-        PyValue::Int(number) => agent_runtime_support::pynumber::float_from_int(number)
+    match timeout {
+        Record::Null => Ok(None),
+        Record::Bool(flag) => Ok(Some(f64::from(u8::from(*flag)))),
+        Record::Integer(number) => float_from_int(&number.parse().expect("validated integer"))
             .map(Some)
             .map_err(|_| plain("OverflowError", "int too large to convert to float")),
-        PyValue::Float(number) => Ok(Some(*number)),
+        Record::Float(number) => Ok(Some(*number)),
         other => Err(plain(
             "TypeError",
             &format!(
@@ -470,14 +475,14 @@ fn communicate_inner(
     })
 }
 
-fn note_popen(observer: &mut dyn Observe, executable: PyValue, args: PyValue) {
-    observer.record(
+fn note_popen(observer: &mut dyn Observe, executable: Record, args: Record) {
+    observer.record_wire(
         "process_popen",
         vec![
             ("executable", executable),
             ("args", args),
-            ("cwd", PyValue::None),
-            ("env", PyValue::None),
+            ("cwd", Record::Null),
+            ("env", Record::Null),
         ],
     );
 }
@@ -516,7 +521,7 @@ fn start(observer: &mut dyn Observe, cmd: &CommandLine<'_>) -> Result<Child, Run
             let args = normalise(cmd)?;
             let executable = args.first().ok_or_else(empty)?;
             if observer.enabled() {
-                note_popen(observer, executable.clone(), PyValue::List(args.clone()));
+                note_popen(observer, executable.clone(), Record::Array(args.clone()));
             }
             let arguments = args
                 .iter()
@@ -538,16 +543,16 @@ fn run_command_line(
             CommandLine::External(value) => (*value).clone(),
         };
         let limit = match &timeout {
-            Timeout::Seconds(seconds) => PyValue::int(*seconds),
+            Timeout::Seconds(seconds) => integer(*seconds),
             Timeout::External(value) => (*value).clone(),
         };
-        observer.record(
+        observer.record_wire(
             "process_run",
             vec![
                 ("cmd", command),
                 ("timeout", limit),
-                ("stdout", PyValue::str("PIPE")),
-                ("stderr", PyValue::str("PIPE")),
+                ("stdout", string("PIPE")),
+                ("stderr", string("PIPE")),
             ],
         );
     }
@@ -556,26 +561,26 @@ fn run_command_line(
         return outcome;
     }
     match &outcome {
-        Ok(done) => observer.record(
+        Ok(done) => observer.record_wire(
             "process_return",
             vec![
-                ("returncode", PyValue::int(done.returncode)),
-                ("stdout_hex", PyValue::str(&hex(&done.stdout))),
-                ("stderr_hex", PyValue::str(&hex(&done.stderr))),
+                ("returncode", integer(done.returncode)),
+                ("stdout_hex", string(&hex(&done.stdout))),
+                ("stderr_hex", string(&hex(&done.stderr))),
             ],
         ),
         Err(failed) => {
             let mut fields = vec![
-                ("type", PyValue::str(&failed.raised.class)),
-                ("module", PyValue::str(&failed.raised.module)),
-                ("message", PyValue::Str(failed.raised.message.clone())),
+                ("type", string(&failed.raised.class)),
+                ("module", string(&failed.raised.module)),
+                ("message", Record::String(text(&failed.raised.message))),
             ];
             if let Some(partial) = &failed.output {
                 let (stdout, stderr) = &**partial;
                 fields.push(("stdout_hex", optional_hex(stdout)));
                 fields.push(("stderr_hex", optional_hex(stderr)));
             }
-            observer.record("process_error", fields);
+            observer.record_wire("process_error", fields);
         }
     }
     outcome
@@ -584,14 +589,14 @@ fn run_command_line(
 /// Runs an external command request, retaining its argument and timeout forms in the observer and errors.
 pub fn run(
     observer: &mut dyn Observe,
-    cmd: &PyValue,
-    timeout: &PyValue,
+    cmd: &Record,
+    timeout: &Record,
 ) -> Result<Completed, RunFailure> {
     let args = match cmd {
-        PyValue::List(items) => items
+        Record::Array(items) => items
             .iter()
             .map(|item| match item {
-                PyValue::Str(text) => Some(CommandArg::Text(text)),
+                Record::String(text) => Some(CommandArg::WireText(text)),
                 _ => None,
             })
             .collect::<Option<Vec<_>>>(),
@@ -601,8 +606,8 @@ pub fn run(
         .as_deref()
         .map_or(CommandLine::External(cmd), CommandLine::Native);
     let timeout = match timeout {
-        PyValue::Int(seconds) => {
-            u64::try_from(seconds).map_or(Timeout::External(timeout), Timeout::Seconds)
+        Record::Integer(seconds) => {
+            seconds.parse().map_or(Timeout::External(timeout), Timeout::Seconds)
         }
         _ => Timeout::External(timeout),
     };
@@ -624,8 +629,8 @@ pub(crate) fn run_command(
 /// The `_run` of the original: `(returncode, stdout decoded as UTF-8 with replacement)`, or `(1, str(error))` for any ordinary exception.
 pub fn run_text(
     observer: &mut dyn Observe,
-    cmd: &PyValue,
-    timeout: &PyValue,
+    cmd: &Record,
+    timeout: &Record,
 ) -> (i64, CodePointString) {
     subprocess_text(run(observer, cmd, timeout))
 }

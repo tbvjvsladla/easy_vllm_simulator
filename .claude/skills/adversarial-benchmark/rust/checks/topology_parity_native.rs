@@ -7,6 +7,7 @@
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use agent_runtime_support::json::wire::{self, Record, Text};
 use agent_runtime_support::pyvalue::PyValue;
 
 const HELPER: &str = env!("CARGO_BIN_EXE_topology_parity");
@@ -59,33 +60,10 @@ const SAMPLE: &[&str] = &[
     "G09-branch-nonascii",
 ];
 
-fn dict_get(value: &PyValue, key: &str) -> PyValue {
-    match value {
-        PyValue::Dict(dict) => dict
-            .get(key)
-            .cloned()
-            .unwrap_or_else(|| panic!("missing key {key}")),
-        other => panic!("not a dict: {other:?}"),
-    }
-}
-
 fn hex(text: &str) -> Vec<u8> {
     (0..text.len() / 2)
         .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).expect("hex"))
         .collect()
-}
-
-fn strings(value: &PyValue) -> Vec<String> {
-    match value {
-        PyValue::List(items) => items
-            .iter()
-            .map(|i| match i {
-                PyValue::Str(t) => t.to_utf8().expect("text"),
-                o => panic!("{o:?}"),
-            })
-            .collect(),
-        o => panic!("{o:?}"),
-    }
 }
 
 /// Runs one saved row through the helper with the row's own cwd and environment; `None` when the row is not saved here.
@@ -102,18 +80,20 @@ struct Replay {
 fn replay(reference: &Path, id: &str) -> Option<Replay> {
     let dir = reference.join("cases").join(id);
     let execution = std::fs::read_to_string(dir.join("execution.json")).ok()?;
-    let value = agent_runtime_support::pyjson::loads(&execution).expect("JSON");
-    let argv: Vec<Vec<u8>> = strings(&dict_get(&value, "argv_fsencode_hex"))
+    let document = wire::from_str(&execution).expect("JSON");
+    let value = Record::decode(document.root());
+    let field = |key: &str| value.get(key).unwrap_or_else(|| panic!("missing key {key}"));
+    let text = |value: &Record| value.text().and_then(Text::as_str).expect("text").to_owned();
+    let argv: Vec<Vec<u8>> = field("argv_fsencode_hex")
+        .items()
+        .expect("argv array")
         .iter()
-        .map(|h| hex(h))
+        .map(|item| hex(&text(item)))
         .collect();
     // python3 -B OWNER evaluate ... -> helper --source-owner OWNER evaluate ...
     let owner = argv[2].clone();
     let rest: Vec<Vec<u8>> = argv[3..].to_vec();
-    let cwd = match dict_get(&value, "cwd") {
-        PyValue::Str(t) => t.to_utf8().expect("cwd"),
-        o => panic!("{o:?}"),
-    };
+    let cwd = text(field("cwd"));
     let mut command = Command::new(HELPER);
     command
         .arg("--source-owner")
@@ -122,19 +102,14 @@ fn replay(reference: &Path, id: &str) -> Option<Replay> {
         command.arg(std::ffi::OsStr::from_bytes(arg));
     }
     command.env_clear().current_dir(&cwd).stdin(Stdio::null());
-    if let PyValue::Dict(env) = dict_get(&value, "environment") {
-        for (name, v) in env.iter() {
-            if let PyValue::Str(text) = v {
-                command.env(
-                    name.to_utf8().expect("name"),
-                    text.to_utf8().expect("value"),
-                );
-            }
+    for (name, value) in field("environment").members() {
+        if let Some(text) = value.text() {
+            command.env(name.as_str().expect("name"), text.as_str().expect("value"));
         }
     }
     let out = command.output().expect("helper");
-    let saved_status = match dict_get(&value, "exit_code") {
-        PyValue::Int(n) => n.to_string().parse::<i32>().expect("status"),
+    let saved_status = match field("exit_code") {
+        Record::Integer(n) => n.parse::<i32>().expect("status"),
         o => panic!("{o:?}"),
     };
     Some(Replay {

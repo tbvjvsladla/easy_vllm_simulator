@@ -12,7 +12,7 @@ use crate::pyprofile::{encode_stream, fs_decode, with_profile, Errors, TextProfi
 use crate::topology::{self, Crash, Detail, Frame, Where};
 use crate::topology_doc::DESCRIPTION;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{Format, Record};
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
@@ -275,39 +275,8 @@ pub fn format_traceback(crash: &Crash, env: &Environment) -> PyStr {
 
 // ── JSON ────────────────────────────────────────────────────────────────────────
 
-/// `sort_keys=True`: dict keys in code-point order, recursively. A dict whose keys are not all strings has no JSON key order
-/// here (the original's `TypeError` for mixed keys): a named boundary.
-fn sort_keys(value: &PyValue) -> Result<PyValue, String> {
-    Ok(match value.peel() {
-        PyValue::Dict(dict) => {
-            if dict
-                .keyed_entries()
-                .any(|(non_string, _, _)| non_string.is_some())
-            {
-                return Err("a dict with non-string keys in the report is outside the modelled JSON key order".to_string());
-            }
-            let mut entries: Vec<&(PyStr, PyValue)> = dict.iter().collect();
-            entries.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
-            let mut sorted = PyDict::new();
-            for (key, inner) in entries {
-                sorted.insert(key.clone(), sort_keys(inner)?);
-            }
-            PyValue::Dict(sorted)
-        }
-        PyValue::List(items) => {
-            PyValue::List(items.iter().map(sort_keys).collect::<Result<_, _>>()?)
-        }
-        PyValue::Tuple(items) => {
-            PyValue::Tuple(items.iter().map(sort_keys).collect::<Result<_, _>>()?)
-        }
-        other => other.clone(),
-    })
-}
-
-fn report_text(report: &PyValue) -> Result<PyStr, Crash> {
-    let sorted = sort_keys(report)
-        .map_err(|why| Crash::new("TypeError", &PyStr::new(&why), Where::Opaque))?;
-    sorted.dumps_pretty().map_err(|error| {
+fn report_text(report: &Record) -> Result<PyStr, Crash> {
+    report.encode(Format::PrettySorted).map_err(|error| {
         Crash::new(
             "TypeError",
             &PyStr::new(&format!("{error:?}")),

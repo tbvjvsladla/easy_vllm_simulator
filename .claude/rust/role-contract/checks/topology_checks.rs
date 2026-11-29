@@ -109,17 +109,16 @@ fn the_declaration_is_json_and_only_an_object_counts() {
     ] {
         put(&root, "campaign.yaml", body);
         assert!(
-            read_declaration(&base).expect("declaration").is_empty(),
+            read_declaration(&base).expect("declaration").members().is_empty(),
             "{body:?}"
         );
     }
     std::fs::remove_file(root.join("campaign.yaml")).expect("remove");
-    assert!(read_declaration(&base).expect("declaration").is_empty());
+    assert!(read_declaration(&base).expect("declaration").members().is_empty());
 }
 
 #[test]
-fn the_native_report_preserves_json_and_names_the_exact_legacy_value_it_cannot_carry() {
-    use agent_runtime_support::serde_json::Value;
+fn the_native_report_preserves_json_and_names_the_exact_wire_value_it_cannot_project() {
     use role_contract::topology::Predicate;
 
     let root = scratch("report_value");
@@ -138,17 +137,17 @@ fn the_native_report_preserves_json_and_names_the_exact_legacy_value_it_cannot_c
         .into_value()
         .unwrap();
     assert_eq!(report["legs"]["campaign"]["value"], "single");
-    let legacy = evaluate(&repo, Some("single")).unwrap();
-    assert_eq!(report, Value::try_from(&legacy).unwrap());
+    let wire = evaluate(&repo, Some("single")).unwrap();
+    assert_eq!(report, wire.project_checked().unwrap());
 
     let number = "123456789012345678901234567890";
     let body = format!(r#"{{"control_variables":{{"topology":"single"}},"nodes":[{{"node_id":{number}}}]}}"#);
     put(&root, declaration, body.as_bytes());
-    let legacy = evaluate(&repo, Some("single")).unwrap();
-    assert!(legacy.repr().contains(number));
+    let wire = evaluate(&repo, Some("single")).unwrap();
+    assert!(wire.repr().contains(number));
     let error = Predicate.report(&repo, Some("single")).unwrap().into_value().unwrap_err();
     assert_eq!(error.path, "$.legs.campaign.nodes[0][0]");
-    assert_eq!(error, Value::try_from(&legacy).unwrap_err());
+    assert_eq!(error, wire.project_checked().unwrap_err());
 }
 
 #[test]
@@ -609,8 +608,7 @@ fn encode_and_os_crashes_carry_their_typed_constructor_details() {
 // ---- R44: the module's own location and the typed `derive_path("root", camp_id=...)` the repeat callers ask ----------------
 
 mod owner_queries {
-    use agent_runtime_support::text::CodePointString as PyStr;
-    use agent_runtime_support::pyvalue::{PyDict, PyValue};
+    use agent_runtime_support::json::wire::{Record, Text};
     use role_contract::campaign::{derive_root_path, module_site, ModuleSite};
     use std::path::PathBuf;
 
@@ -621,10 +619,10 @@ mod owner_queries {
         )
     }
 
-    fn derive(camp: &PyValue) -> Result<String, (String, String)> {
+    fn derive(camp: &Record) -> Result<String, (String, String)> {
         let (root, file) = site();
         derive_root_path(
-            camp,
+            camp.into(),
             ModuleSite {
                 root: &root,
                 file: &file,
@@ -639,8 +637,8 @@ mod owner_queries {
         })
     }
 
-    fn text(code_points: &[u32]) -> PyValue {
-        PyValue::Str(PyStr::from_code_points(code_points.to_vec()))
+    fn text(code_points: &[u32]) -> Record {
+        Record::String(Text::from_code_points(code_points.to_vec()))
     }
 
     fn scratch(label: &str) -> PathBuf {
@@ -721,26 +719,26 @@ mod owner_queries {
     fn a_truthy_value_that_is_not_text_is_the_type_error_of_the_path_division() {
         let message =
             |kind: &str| format!("unsupported operand type(s) for /: 'PosixPath' and '{kind}'");
-        let mut dict = PyDict::new();
-        dict.set("k", PyValue::None);
+        let mut dict = Record::Object(Vec::new());
+        dict.set("k", Record::Null);
         assert_eq!(
-            derive(&PyValue::Int(5.into())),
+            derive(&Record::Integer("5".into())),
             Err(("TypeError".into(), message("int")))
         );
         assert_eq!(
-            derive(&PyValue::Bool(true)),
+            derive(&Record::Bool(true)),
             Err(("TypeError".into(), message("bool")))
         );
         assert_eq!(
-            derive(&PyValue::Float(1.5)),
+            derive(&Record::Float(1.5)),
             Err(("TypeError".into(), message("float")))
         );
         assert_eq!(
-            derive(&PyValue::List(vec![PyValue::None])),
+            derive(&Record::Array(vec![Record::Null])),
             Err(("TypeError".into(), message("list")))
         );
         assert_eq!(
-            derive(&PyValue::Dict(dict)),
+            derive(&dict),
             Err(("TypeError".into(), message("dict")))
         );
     }
@@ -750,13 +748,13 @@ mod owner_queries {
         // /mod/root does not exist: no ACTIVE pointer, the reserved bootstrap id
         let want = Ok("/mod/root/campaigns/_bootstrap".to_string());
         for falsy in [
-            PyValue::None,
-            PyValue::Int(0.into()),
-            PyValue::Bool(false),
-            PyValue::Float(0.0),
-            PyValue::Str(PyStr::new("")),
-            PyValue::List(Vec::new()),
-            PyValue::Dict(PyDict::new()),
+            Record::Null,
+            Record::Integer("0".into()),
+            Record::Bool(false),
+            Record::Float(0.0),
+            Record::String(String::new().into()),
+            Record::Array(Vec::new()),
+            Record::Object(Vec::new()),
         ] {
             assert_eq!(derive(&falsy), want);
         }
@@ -764,7 +762,7 @@ mod owner_queries {
 
     #[test]
     fn path_text_keeps_unicode_nul_and_surrogates_and_follows_pathlib_joining() {
-        let case = |camp: PyValue| derive(&camp);
+        let case = |camp: Record| derive(&camp);
         assert_eq!(
             case(text(&[0x63, 0x61, 0x6d, 0x70, 0x2d, 0x78])),
             Ok("/mod/root/campaigns/camp-x".into())
@@ -800,7 +798,7 @@ mod owner_queries {
         let lone = |unit: u32| {
             let (root, file) = site();
             derive_root_path(
-                &text(&[unit]),
+                (&text(&[unit])).into(),
                 ModuleSite {
                     root: &root,
                     file: &file,

@@ -19,13 +19,13 @@ use crate::cliparse::{Kind, Opt, Spec, Value};
 use crate::escalation::Raised;
 use crate::functional_smoke::Observe;
 use crate::memory::open_text_file;
-use crate::model_files::{join, os_failure, splitlines};
-use crate::pyexpr::{get, get_or};
+use crate::model_files::{join, os_failure, record_to_value, splitlines, wire_failure, wire_text};
+use crate::operation_record::{display, get, optional_field, string};
 use crate::transform_cli::{parse_command, Console};
-use agent_runtime_support::pyjson::{decode_utf8_strict, loads_text};
+use agent_runtime_support::json::wire::{self, EncodeError, Format, Record, Text};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{DumpError, PyDict, PyValue};
-use agent_runtime_support::text::{CodePointString, EncodeFailure, Failure};
+use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::text::{decode_utf8, CodePointString, DecodeError, EncodeFailure, Failure};
 use std::collections::HashSet;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -164,14 +164,15 @@ fn from_failure(failure: Failure) -> Box<Thrown> {
     Thrown::plain(Raised::from(failure))
 }
 
-fn dump_error(error: DumpError) -> Box<Thrown> {
-    let class = error.python_type();
-    let shown = error.to_string();
-    let message = shown
-        .strip_prefix(&format!("{class}: "))
-        .unwrap_or(&shown)
-        .to_string();
-    Thrown::plain(Raised::plain(class, &message))
+fn dump_error(error: EncodeError) -> Box<Thrown> {
+    let (class, message) = match error {
+        EncodeError::IntegerTooLong => (
+            "ValueError",
+            "Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit",
+        ),
+        EncodeError::TooDeep => ("RecursionError", "maximum recursion depth exceeded"),
+    };
+    Thrown::plain(Raised::plain(class, message))
 }
 
 fn exit_with(code: i64) -> Box<Thrown> {
@@ -342,28 +343,19 @@ enum Errors {
 }
 
 /// The `UnicodeDecodeError` of `bytes.decode("utf-8")` with its constructor fields.
-fn unicode_error(bytes: &[u8]) -> Option<Box<Thrown>> {
-    let error = std::str::from_utf8(bytes).err()?;
-    let start = error.valid_up_to();
-    let (length, reason) = match error.error_len() {
-        None => (bytes.len() - start, "unexpected end of data"),
-        Some(length) if (0xC2..=0xF4).contains(&bytes[start]) => {
-            (length, "invalid continuation byte")
-        }
-        Some(length) => (length, "invalid start byte"),
-    };
-    let message = agent_runtime_support::pyjson::utf8_error_text(bytes, &error);
-    Some(Box::new(Thrown {
+fn unicode_error(bytes: &[u8], error: DecodeError) -> Box<Thrown> {
+    let message = error.to_string();
+    Box::new(Thrown {
         bases: None,
         raised: Raised::plain("UnicodeDecodeError", &message),
         ctors: vec![Some(Ctor::Unicode {
             encoding: "utf-8".to_string(),
             object: bytes.to_vec(),
-            start,
-            end: start + length,
-            reason: reason.to_string(),
+            start: error.range.start,
+            end: error.range.end,
+            reason: error.reason.to_string(),
         })],
-    }))
+    })
 }
 
 /// Universal newlines of a text file opened without `newline=`.
@@ -465,12 +457,9 @@ fn read_file(world: &mut World<'_>, path: &PyStr, errors: Errors) -> Done<PyStr>
         Ok(_) if errors == Errors::Replace => Ok(translate_newlines(PyStr::new(
             &String::from_utf8_lossy(&bytes),
         ))),
-        Ok(_) => match unicode_error(&bytes) {
-            Some(error) => Err(error),
-            None => Ok(translate_newlines(
-                decode_utf8_strict(&bytes).expect("valid UTF-8 was checked"),
-            )),
-        },
+        Ok(_) => decode_utf8(&bytes)
+            .map(|text| translate_newlines(PyStr::new(text)))
+            .map_err(|error| unicode_error(&bytes, error)),
     };
     match &outcome {
         Ok(text) => note(
@@ -491,13 +480,17 @@ fn read_file(world: &mut World<'_>, path: &PyStr, errors: Errors) -> Done<PyStr>
 }
 
 /// `json.loads(text)`: the failure with the fields of `JSONDecodeError` when it is one.
-fn load_json(text: &PyStr) -> Done<PyValue> {
-    use agent_runtime_support::pyjson::LoadError;
-    loads_text(text).map_err(|error| match &error {
-        LoadError::Decode {
+fn load_json(text: &PyStr) -> Done<Record> {
+    let decoded = if let Some(utf8) = text.to_utf8() {
+        wire::from_str(&utf8).map(|document| Record::decode(document.root()))
+    } else {
+        wire::from_code_points(text.code_points().iter().copied(), false)
+    };
+    decoded.map_err(|error| match &error {
+        wire::Error::Syntax {
             message, position, ..
         } => {
-            let mut raised = Raised::from(crate::model_files::load_failure(error.clone()));
+            let mut raised = Raised::from(wire_failure(error.clone()));
             if message.starts_with("Expecting value") {
                 raised.suppress_context = true;
             }
@@ -511,7 +504,7 @@ fn load_json(text: &PyStr) -> Done<PyValue> {
                 })],
             })
         }
-        _ => from_failure(crate::model_files::load_failure(error)),
+        _ => from_failure(wire_failure(error)),
     })
 }
 
@@ -701,39 +694,33 @@ fn read_resolution(world: &mut World<'_>, repo: &PyStr, keep: &mut Keep) -> Done
     let inner = |world: &mut World<'_>, keep: &mut Keep| -> Done<()> {
         let body = read_file(world, &path, Errors::Default)?;
         let resolution = load_json(&body)?;
-        let mut sources: Vec<(PyStr, PyValue)> = vec![(
+        let mut sources: Vec<(PyStr, &Record)> = vec![(
             text("default"),
             get(&resolution, "ngc_base").map_err(from_failure)?,
         )];
         let tracks = get(&resolution, "tracks").map_err(from_failure)?;
-        let tracks = if tracks.is_truthy() {
-            tracks
-        } else {
-            PyValue::Dict(PyDict::new())
-        };
-        // `.items()`: only a mapping has it
-        let PyValue::Dict(entries) = tracks.peel() else {
+        if tracks.is_truthy() && !matches!(tracks, Record::Object(_)) {
             return Err(from_raised(Raised::plain(
                 "AttributeError",
                 &format!("'{}' object has no attribute 'items'", tracks.type_name()),
             )));
-        };
-        for (name, track) in entries.iter() {
-            if matches!(track.peel(), PyValue::Dict(_)) {
+        }
+        for (name, track) in tracks.members() {
+            if matches!(track, Record::Object(_)) {
                 sources.push((
-                    with("tracks.", name, ""),
+                    with("tracks.", &wire_text(name), ""),
                     get(track, "ngc_base").map_err(from_failure)?,
                 ));
             }
         }
         let mut seen = false;
         for (label, base) in &sources {
-            if !matches!(base.peel(), PyValue::Dict(_)) {
+            if !matches!(base, Record::Object(_)) {
                 continue;
             }
             let tag = get(base, "tag").map_err(from_failure)?;
-            let tag = match tag.peel() {
-                PyValue::Str(tag) if !tag.strip().is_empty() => tag.strip(),
+            let tag = match tag.text().map(|tag| wire_text(tag).strip()) {
+                Some(tag) if !tag.is_empty() => tag,
                 _ => {
                     return Err(from_raised(Raised::plain(
                         "ValueError",
@@ -865,7 +852,8 @@ pub fn preserve_set(world: &mut World<'_>, repo: &CodePointString, canonical_onl
             Ok(blob) => blob,
             Err(_) => continue,
         };
-        let dumped = blob.dumps_ascii().map_err(dump_error)?;
+        let dumped = blob.encode(Format::Ascii).map_err(dump_error)?;
+        let dumped = dumped.to_utf8().expect("ASCII JSON");
         for reference in image_strings(&dumped) {
             keep.add(&reference, &text("resolved.json"));
         }
@@ -920,7 +908,7 @@ pub fn preserve_set(world: &mut World<'_>, repo: &CodePointString, canonical_onl
 }
 
 /// `list_images()`.
-pub fn list_images(world: &mut World<'_>) -> Done<Vec<PyValue>> {
+pub fn list_images(world: &mut World<'_>) -> Done<Vec<Record>> {
     let (code, out) = run_command(
         world,
         &["docker", "image", "ls", "-a", "--format", "{{json .}}"].map(Utf8),
@@ -1056,21 +1044,21 @@ struct Candidate {
 
 enum RemovalTarget {
     Text(PyStr),
-    External(PyValue),
+    External(Record),
 }
 
 impl RemovalTarget {
     fn argument(&self) -> CommandArg<'_> {
         match self {
             Self::Text(target) => CommandArg::Text(target),
-            Self::External(target) => CommandArg::from_external(target),
+            Self::External(target) => CommandArg::NonPath(target),
         }
     }
 
     fn display(&self) -> PyStr {
         match self {
             Self::Text(target) => target.clone(),
-            Self::External(target) => target.display_text(),
+            Self::External(target) => display(target),
         }
     }
 }
@@ -1160,33 +1148,31 @@ pub fn main(
 
     let mut candidates: Vec<Candidate> = Vec::new();
     for image in list_images(world)? {
-        let repository = get_or(&image, "Repository", PyValue::str("")).map_err(from_failure)?;
-        let tag = get_or(&image, "Tag", PyValue::str("")).map_err(from_failure)?;
-        let mut reference = repository.display_text();
+        let repository = optional_field(&image, "Repository", string("")).map_err(from_failure)?;
+        let tag = optional_field(&image, "Tag", string("")).map_err(from_failure)?;
+        let mut reference = display(&repository);
         reference.push_str(":");
-        reference.push_py(&tag.display_text());
+        reference.push_py(&display(&tag));
         let is_none =
-            |value: &PyValue| matches!(value.peel(), PyValue::Str(s) if s.equals("<none>"));
-        let dangling = is_none(&get(&image, "Repository").map_err(from_failure)?)
-            || is_none(&get(&image, "Tag").map_err(from_failure)?);
+            |value: &Record| value.text().and_then(Text::as_str) == Some("<none>");
+        let dangling = is_none(get(&image, "Repository").map_err(from_failure)?)
+            || is_none(get(&image, "Tag").map_err(from_failure)?);
         if !dangling && keep.contains(&reference) {
             continue;
         }
         let target = if dangling {
             let id = get(&image, "ID").map_err(from_failure)?;
             match id {
-                PyValue::Str(text) => RemovalTarget::Text(text),
-                other => RemovalTarget::External(other),
+                Record::String(text) => RemovalTarget::Text(wire_text(text)),
+                other => RemovalTarget::External(other.clone()),
             }
         } else {
             RemovalTarget::Text(reference.clone())
         };
         candidates.push(Candidate {
             reference,
-            size: get(&image, "Size").map_err(from_failure)?.display_text(),
-            created: get(&image, "CreatedSince")
-                .map_err(from_failure)?
-                .display_text(),
+            size: display(get(&image, "Size").map_err(from_failure)?),
+            created: display(get(&image, "CreatedSince").map_err(from_failure)?),
             target,
             dangling,
         });
@@ -1372,9 +1358,9 @@ pub mod dto {
         PyValue::Dict(map)
     }
 
-    pub fn json(data: Vec<PyValue>) -> PyValue {
+    pub fn json(data: Vec<Record>) -> PyValue {
         let mut map = kind("json");
-        map.set("data", PyValue::List(data));
+        map.set("data", PyValue::List(data.iter().map(record_to_value).collect()));
         PyValue::Dict(map)
     }
 

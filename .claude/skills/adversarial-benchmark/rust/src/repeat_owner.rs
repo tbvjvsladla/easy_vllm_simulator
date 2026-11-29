@@ -22,10 +22,9 @@ use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_axis::{parse_repeat_count, repeat_axis_error, CAMPAIGN_INIT_REL};
 use crate::repeat_text::cat;
 use agent_runtime_support::text::CodePointString as RuntimeStr;
-use agent_runtime_support::pyvalue::{PyDict as RuntimeDict, PyValue as RuntimeValue};
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
-use role_contract::campaign::{self as campaign_read, OwnedModuleSite};
+use role_contract::campaign::{self as campaign_read, OwnedModuleSite, RootCampaign};
 use role_contract::topology::Crash;
 use std::ffi::OsString;
 use std::io::Write;
@@ -143,33 +142,19 @@ fn failure_of(crash: &Crash) -> Failure {
     Failure::with_message(crash.class, text_of(&crash.message))
 }
 
-/// A caller's `camp_id` as the read side sees it. The owner's function only ever observes its type name, its truth and (for
-/// text) its code points, so a container keeps its emptiness and nothing deeper. A value outside JSON's family is refused
-/// rather than guessed.
-fn runtime_camp_id(value: &PyValue) -> Result<RuntimeValue, Failure> {
-    Ok(match value.peel() {
-        PyValue::None => RuntimeValue::None,
-        PyValue::Bool(flag) => RuntimeValue::Bool(*flag),
-        PyValue::Int(number) => RuntimeValue::Int(number.clone()),
-        PyValue::Float(number) => RuntimeValue::Float(*number),
-        PyValue::Str(text) => RuntimeValue::Str(runtime_text(text)),
-        PyValue::Bytes(bytes) => RuntimeValue::Bytes(bytes.clone()),
-        PyValue::List(items) => RuntimeValue::List(vec![RuntimeValue::None; items.len()]),
-        PyValue::Tuple(items) => RuntimeValue::Tuple(vec![RuntimeValue::None; items.len()]),
-        PyValue::Dict(map) => {
-            let mut stand_in = RuntimeDict::new();
-            if !map.is_empty() {
-                stand_in.set("_", RuntimeValue::None);
-            }
-            RuntimeValue::Dict(stand_in)
+/// Classify the supplied campaign id before asking the read-side owner.
+fn runtime_camp_id(value: &PyValue) -> Result<RootCampaign, Failure> {
+    match value.peel() {
+        PyValue::Str(text) if !text.is_empty() => Ok(RootCampaign::Named(runtime_text(text))),
+        value @ (PyValue::None | PyValue::Bool(_) | PyValue::Int(_) | PyValue::Float(_)
+            | PyValue::Str(_) | PyValue::Bytes(_) | PyValue::List(_) | PyValue::Tuple(_) | PyValue::Dict(_)) => {
+            Ok(if value.is_truthy() { RootCampaign::Invalid(value.type_name()) } else { RootCampaign::Active })
         }
-        other => {
-            return Err(adapter_error(format!(
-                "a campaign id of type {} cannot be passed to the native owner",
-                other.type_name()
-            )))
-        }
-    })
+        other => Err(adapter_error(format!(
+            "a campaign id of type {} cannot be passed to the native owner",
+            other.type_name()
+        ))),
+    }
 }
 
 /// The reviewed `campaign_init.py` answering in this process. Its module-global root is where the loaded file itself
@@ -209,7 +194,7 @@ impl OwnerSession for NativeSession {
     }
 
     fn derive_root_path(&mut self, camp_id: &PyValue) -> Result<PyStr, Failure> {
-        campaign_read::derive_root_path(&runtime_camp_id(camp_id)?, self.site.as_site())
+        campaign_read::derive_root_path(runtime_camp_id(camp_id)?, self.site.as_site())
             .map(|path| text_of(&path))
             .map_err(|crash| failure_of(&crash))
     }
