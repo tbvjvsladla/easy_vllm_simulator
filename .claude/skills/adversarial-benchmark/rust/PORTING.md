@@ -36,7 +36,7 @@ bash .claude/skills/terraforming_node/scripts/rust_bootstrap.sh exec -- \
 
 ## API와 보존 경계
 
-`evaluate(&PyValue, &UtcInstant)`는 typed `Evaluation` 또는 `SweepError`를 반환한다.
+`evaluate(&Record, &UtcInstant)`는 typed `Evaluation` 또는 `SweepError`를 반환한다.
 `Evaluation::to_value()`는 원본과 같은 순서의 전체 출력 객체를 구성한다.
 `parse_utc`는 주입 시각만 읽는다. 반복 하한은 build.rs가 실제 campaign schema에서 읽는다.
 

@@ -16,10 +16,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use sweep_stop::manifest_contract::Environment;
-use sweep_stop::manifest_contract_bridge::serve;
-use sweep_stop::typed_wire::{
-    field, hex_decode, int_of, items_of, str_value, text_of, wtf8_decode,
-};
+use sweep_stop::manifest_contract_bridge::{field, int_of, items_of, serve, str_value, text_of};
+use sweep_stop::typed_wire::{hex_decode, wtf8_decode};
 
 fn data_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/manifest_contract_api")

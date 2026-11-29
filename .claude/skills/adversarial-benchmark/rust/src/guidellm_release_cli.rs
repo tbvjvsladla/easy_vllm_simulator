@@ -9,7 +9,10 @@
 
 use crate::argv::{self, resolve_guidellm_args as arg, Outcome, RESOLVE_GUIDELLM};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
-use crate::dataset_prep::{dump_failure, Console};
+use crate::json_stream::render_indented;
+use crate::dataset_prep::Console;
+use crate::report_support::ReportValue;
+use agent_runtime_support::json::wire::Record;
 use crate::dataset_prep_cli::{exit_status, StreamsConsole};
 use crate::guidellm::Failure;
 use crate::guidellm_release::{
@@ -18,9 +21,7 @@ use crate::guidellm_release::{
 };
 use crate::guidellm_release_http::HttpsTransport;
 use crate::guidellm_release_selftest::self_test;
-use crate::pydyn::{as_get_target, or_none, Text};
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
 use crate::terminal;
 
 /// Runs the program with the production HTTPS transport and returns its exit status. `args` excludes the program name.
@@ -85,8 +86,8 @@ pub fn main_with(
         return self_test(console);
     }
     let repo = matches.value(arg::REPO).map_or_else(
-        || PyValue::str(REPO_DEFAULT),
-        |repo| PyValue::Str(repo.clone()),
+        || Record::string(REPO_DEFAULT),
+        |repo| Record::from_text(repo.clone()),
     );
 
     let declared = matches
@@ -94,30 +95,26 @@ pub fn main_with(
         .filter(|version| !version.is_empty());
     let mut res = match declared {
         Some(version) => resolution(
-            &PyValue::Str(version.clone()),
-            &PyValue::str("declared(--version)"),
+            &Record::from_text(version.clone()),
+            &Record::string("declared(--version)"),
             &repo,
-            &PyValue::None,
+            &Record::Null,
         ),
         None => match latest_resolution(&repo, transport) {
             Ok(res) => res,
             Err(failure) if is_os_error(failure.class) => {
-                let message = Text::new()
-                    .lit("[resolve_guidellm] UNRESOLVED 최신 릴리즈를 조회하지 못했다(")
-                    .lit(failure.class)
-                    .lit(": ")
-                    .str(&failure.message)
-                    .lit(").\n  → 조용히 옛 버전으로 떨어지지 않는다. 쓸 버전을 선언하라: --version <x.y.z>\n")
-                    .done();
+                let mut message = PyStr::new(&format!(
+                    "[resolve_guidellm] UNRESOLVED 최신 릴리즈를 조회하지 못했다({}: ", failure.class,
+                ));
+                message.push_py(&failure.message);
+                message.push_str(").\n  → 조용히 옛 버전으로 떨어지지 않는다. 쓸 버전을 선언하라: --version <x.y.z>\n");
                 console.error(&message);
                 return Ok(RC_UNRESOLVED);
             }
             Err(failure) if is_value_error(failure.class) => {
-                let message = Text::new()
-                    .lit("[resolve_guidellm] ERROR ")
-                    .str(&failure.message)
-                    .lit("\n")
-                    .done();
+                let mut message = PyStr::new("[resolve_guidellm] ERROR ");
+                message.push_py(&failure.message);
+                message.push_str("\n");
                 console.error(&message);
                 return Ok(RC_ARGS);
             }
@@ -131,27 +128,26 @@ pub fn main_with(
             .cloned()
             .unwrap_or_else(default_record_path);
         let recorded = merge_record(
-            &PyValue::Str(record_path),
-            &PyValue::Dict(res.clone()),
-            &PyValue::None,
+            &Record::from_text(record_path),
+            &res,
+            &Record::Null,
         )?;
         res.set("record_path", recorded);
     }
     if matches.flag(arg::JSON) {
-        let document = PyValue::Dict(res).dumps_pretty().map_err(dump_failure)?;
+        let document = render_indented(&res, 2)?;
         console.print(&document)?;
     } else {
-        let field = |name: &str| or_none(res.get(name));
-        let summary = Text::new()
-            .lit("guidellm ")
-            .val(&field("version"))
-            .lit(" (")
-            .val(&field("version_source"))
-            .lit(")\n  image: ")
-            .val(&field("image_ref"))
-            .lit("\n  ")
-            .val(&field("pull_command"))
-            .done();
+        let mut summary = PyStr::default();
+        for (prefix, field) in [
+            ("guidellm ", "version"),
+            (" (", "version_source"),
+            (")\n  image: ", "image_ref"),
+            ("\n  ", "pull_command"),
+        ] {
+            summary.push_str(prefix);
+            summary.push_py(&res.get_or_null(field)?.display());
+        }
         console.print(&summary)?;
     }
     Ok(RC_OK)
@@ -160,22 +156,20 @@ pub fn main_with(
 /// The resolution of the latest release: what the upstream says is the latest tag, its publication time as the upstream
 /// gave it, and where that was read. Whatever goes wrong is reported, never replaced by a remembered version.
 pub fn latest_resolution(
-    repo: &PyValue,
+    repo: &Record,
     transport: &dyn ReleaseTransport,
-) -> Result<PyDict, Failure> {
+) -> Result<Record, Failure> {
     let release = fetch_latest(repo, transport)?;
-    let tag = or_none(as_get_target(&release)?.get("tag_name"));
-    let version = version_from_tag(&tag)?;
-    let source = Text::new()
-        .lit("measured(GitHub Releases latest · ")
-        .val(repo)
-        .lit(")")
-        .done();
-    let published = or_none(as_get_target(&release)?.get("published_at"));
+    let tag = release.get_or_null("tag_name")?;
+    let version = version_from_tag(tag)?;
+    let mut source = PyStr::new("measured(GitHub Releases latest · ");
+    source.push_py(&repo.display());
+    source.push_str(")");
+    let published = release.get_or_null("published_at")?;
     Ok(resolution(
-        &PyValue::Str(version),
-        &PyValue::Str(source),
+        &Record::from_text(version),
+        &Record::from_text(source),
         repo,
-        &published,
+        published,
     ))
 }

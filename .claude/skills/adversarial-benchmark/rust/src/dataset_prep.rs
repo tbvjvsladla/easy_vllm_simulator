@@ -8,19 +8,17 @@
 //! (class and message) CPython raises. Paths are `pathlib` paths: their text is normalised and an `OSError` names the
 //! normalised text.
 
-use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
+use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord, RecordNumber};
 use crate::guidellm::Failure;
 use crate::pyfs;
-use crate::pyjson::{decode_file_text, loads_text_objects, LoadError};
-use crate::pyops::{compare, subtract, Compare};
-use crate::pysort::py_eq;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{DumpError, PyValue};
-use crate::repeat_api_cli::load_failure;
-use crate::report_support::{json_text, JsonText};
+use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::text::{decode_file_utf8, decode_utf8};
+use crate::repeat_api_cli::wire_load_failure;
+use crate::repeat_text::cat;
+use crate::report_support::{json_text, JsonText, ReportValue};
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
-use num_traits::ToPrimitive;
 use ring::digest::{Context, SHA256};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -98,17 +96,16 @@ pub(crate) fn die(console: &mut dyn Console, rc: i32, message: &PyStr) -> Failur
 }
 
 /// `Path(value)` rendered as `str(path)`: only a string (or path-like) is accepted, and the text is normalised.
-pub(crate) fn path_text(value: &PyValue) -> Result<PyStr, Failure> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(pyfs::normalize(text)),
-        other => Err(Failure::new(
+pub(crate) fn path_text(value: JsonField<'_>) -> Result<PyStr, Failure> {
+    value.text_points().map(|text| pyfs::normalize(&text)).ok_or_else(|| {
+        Failure::new(
             "TypeError",
             &format!(
                 "argument should be a str or an os.PathLike object where __fspath__ returns a str, not {}",
-                PyStr::new(other.type_name()).repr()
+                PyStr::new(value.type_name()).repr(),
             ),
-        )),
-    }
+        )
+    })
 }
 
 /// `Path.name`.
@@ -129,16 +126,8 @@ pub(crate) fn child_path(base: &PyStr, name: &PyStr) -> PyStr {
     pyfs::join_text(base, name)
 }
 
-pub(crate) fn dump_failure(error: DumpError) -> Failure {
-    let text = error.to_string();
-    let prefix = format!("{}: ", error.python_type());
-    Failure::new(
-        error.python_type(),
-        text.strip_prefix(&prefix).unwrap_or(&text),
-    )
-}
+pub(crate) use crate::campaign_record::record_encode_failure as dump_failure;
 
-/// `json.dumps(value, ensure_ascii=False, indent=2) + "\n"`.
 pub(crate) fn pretty_document(value: &JsonRecord) -> Result<PyStr, Failure> {
     let mut text = value.dumps_pretty().map_err(dump_failure)?;
     text.push_str("\n");
@@ -148,15 +137,23 @@ pub(crate) fn pretty_document(value: &JsonRecord) -> Result<PyStr, Failure> {
 /// `Path.read_text(encoding="utf-8")`.
 pub(crate) fn read_text(path: &PyStr) -> Result<PyStr, Failure> {
     let bytes = pyfs::read_bytes(path)?;
-    decode_file_text(&bytes).map_err(|error| load_failure(&error))
+    decode_file_utf8(&bytes)
+        .map(|text| PyStr::new(&text))
+        .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))
 }
 
-/// `json.loads(path.read_text(encoding="utf-8"))`; the literal `NaN` is the decoder's shared object.
+/// A named UTF-8 JSON file.
 pub(crate) fn read_json(path: &PyStr) -> Result<JsonRecord, Failure> {
-    let text = read_text(path)?;
-    loads_text_objects(&text)
-        .map(JsonRecord::from_wire)
-        .map_err(|error: LoadError| load_failure(&error))
+    let bytes = pyfs::read_bytes(path)?;
+    JsonRecord::parse_file(&bytes).map_err(|error| wire_load_failure(&error))
+}
+
+/// The count in one prepared row, after the line reader has validated UTF-8.
+pub(crate) fn prepared_count(line: &PyStr) -> Result<Record, Failure> {
+    let text = line.to_utf8().expect("prepared lines were decoded as UTF-8");
+    let doc = wire::from_str(&text).map_err(|error| wire_load_failure(&error))?;
+    let row = Record::decode(doc.root());
+    Ok(row.get_or_null(PROMPT_COUNT_COL)?.clone())
 }
 
 /// `except (OSError, ValueError)`: the exception classes that clause catches (`UnicodeError` and `JSONDecodeError`
@@ -186,48 +183,25 @@ pub(crate) fn is_os_or_value_error(class: &str) -> bool {
     )
 }
 
-/// `value.get(key)`: a dictionary answers, anything else has no such method.
-pub(crate) fn dict_get(value: &PyValue, key: &str) -> Result<PyValue, Failure> {
-    match value.peel() {
-        PyValue::Dict(map) => Ok(map.get(key).cloned().unwrap_or(PyValue::None)),
-        other => Err(Failure::new(
-            "AttributeError",
-            &format!("'{}' object has no attribute 'get'", other.type_name()),
-        )),
-    }
-}
-
 // ── _load_spec ──────────────────────────────────────────────────────────────────
 
 /// `_load_spec(path)`: the dataset resolution document, which must be an object that has `dataset_kind`. An unreadable
 /// or undecodable file and a document without the key end the program with `SystemExit(2)` and a message.
-pub fn load_spec(path: &PyValue, console: &mut dyn Console) -> Result<PyValue, Failure> {
-    load_spec_record(path, console).map(JsonRecord::into_wire)
-}
-
-pub(crate) fn load_spec_record(
-    path: &PyValue,
+pub(crate) fn load_spec(
+    path: JsonField<'_>,
     console: &mut dyn Console,
 ) -> Result<JsonRecord, Failure> {
     let normalised = path_text(path)?;
     let spec = match read_json(&normalised) {
         Ok(spec) => spec,
         Err(failure) if is_os_or_value_error(failure.class) => {
-            let message = crate::pydyn::Text::new()
-                .lit("데이터셋 해소값(")
-                .val(path)
-                .lit(")을 읽지 못했다: ")
-                .str(&failure.message)
-                .done();
+            let message = cat!("데이터셋 해소값(", path.display_text(), ")을 읽지 못했다: ", failure.message);
             return Err(die(console, 2, &message));
         }
         Err(failure) => return Err(failure),
     };
     if spec.value().get("dataset_kind").is_none() {
-        let message = crate::pydyn::Text::new()
-            .lit("데이터셋 해소값에 dataset_kind 가 없다: ")
-            .val(path)
-            .done();
+        let message = cat!("데이터셋 해소값에 dataset_kind 가 없다: ", path.display_text());
         return Err(die(console, 2, &message));
     }
     Ok(spec)
@@ -242,17 +216,12 @@ fn hex(bytes: &[u8]) -> String {
 /// `_dir_digest(d)`: SHA-256 over, for each regular file directly inside the folder in name order (code point order),
 /// the file name and the SHA-256 digest of the whole file. `d` is a `pathlib.Path` (a string on the wire); anything
 /// else has no `iterdir`.
-pub fn dir_digest(folder: &PyValue) -> Result<String, Failure> {
-    let PyValue::Str(text) = folder.peel() else {
-        return Err(Failure::new(
-            "AttributeError",
-            &format!(
-                "'{}' object has no attribute 'iterdir'",
-                folder.peel().type_name()
-            ),
-        ));
-    };
-    let base = pyfs::normalize(text);
+pub(crate) fn dir_digest(folder: JsonField<'_>) -> Result<String, Failure> {
+    let text = folder.text_points().ok_or_else(|| Failure::new(
+        "AttributeError",
+        &format!("'{}' object has no attribute 'iterdir'", folder.type_name()),
+    ))?;
+    let base = pyfs::normalize(&text);
     let mut names = pyfs::list_dir(&base)?;
     names.sort_by(|left, right| left.code_points().cmp(right.code_points()));
     let mut outer = Context::new(&SHA256);
@@ -278,19 +247,11 @@ pub(crate) fn tight_dumps(value: JsonRecord) -> Result<PyStr, Failure> {
     match value {
         JsonRecord::Native(value) => Ok(json_text(&value, JsonText::AsciiTight)),
         JsonRecord::Open(value) => JsonRecord::open_ascii(&value, true).map_err(dump_failure),
-        JsonRecord::Wire(value) => value
-            .dumps_ascii_tight()
-            .map(|text| PyStr::new(&text))
-            .map_err(dump_failure),
     }
 }
 
 /// `column_mapper_arg(spec, with_counts)`: the GuideLLM column mapper as one JSON object. Giving
 /// `column_mappings` replaces GuideLLM's whole default mapping, so the measuring form names all three columns.
-pub fn column_mapper_arg(spec: &PyValue, with_counts: &PyValue) -> Result<PyStr, Failure> {
-    column_mapper(JsonField::Wire(spec), with_counts.is_truthy())
-}
-
 pub(crate) fn column_mapper(spec: JsonField<'_>, with_counts: bool) -> Result<PyStr, Failure> {
     let text_column = spec.required("column_map")?.required("text_column")?;
     let mut mappings = JsonRecord::object();
@@ -307,10 +268,6 @@ pub(crate) fn column_mapper(spec: JsonField<'_>, with_counts: bool) -> Result<Py
 
 /// `data_arg(kind, path)`: the `--data` argument as one JSON object; a single file is read as a `Dataset`
 /// (`split=train`).
-pub fn data_arg(kind: &PyValue, path: &PyValue) -> Result<PyStr, Failure> {
-    dataset_argument(JsonField::Wire(kind), JsonField::Wire(path))
-}
-
 pub(crate) fn dataset_argument(kind: JsonField<'_>, path: JsonField<'_>) -> Result<PyStr, Failure> {
     let mut split = JsonRecord::object();
     split.set("split", "train".into());
@@ -492,14 +449,11 @@ enum CountKey {
 }
 
 impl CountKey {
-    fn of(count: &PyValue) -> Option<CountKey> {
-        match count.peel() {
-            PyValue::Int(number) => Some(
-                number
-                    .to_i128()
-                    .map_or_else(|| CountKey::Large(number.clone()), CountKey::Small),
-            ),
-            PyValue::Bool(flag) => Some(CountKey::Small(i128::from(*flag))),
+    fn of(count: &Record) -> Option<CountKey> {
+        match count {
+            Record::Integer(number) => number.parse().ok().map(CountKey::Small)
+                .or_else(|| number.parse().ok().map(CountKey::Large)),
+            Record::Bool(flag) => Some(CountKey::Small(i128::from(*flag))),
             _ => None,
         }
     }
@@ -567,99 +521,65 @@ fn modal_count<K: Clone + Ord + std::hash::Hash>(
         .map(|(key, row_index, _)| (row_index, key))
 }
 
-/// Preserve the JSON-values codec's nonfinite numbers, wide integers, and lone surrogates.
-pub(crate) fn target_rows_compat(rows: &PyValue, input_len: &PyValue) -> Result<PyValue, Failure> {
-    if let (Ok(rows), Ok(input_len)) = (Value::try_from(rows), Value::try_from(input_len)) {
-        let selected = target_rows(&rows, &input_len)?;
-        return Ok(PyValue::Tuple(vec![
-            PyValue::from(selected.target),
-            PyValue::List(selected.pool.into_iter().map(PyValue::from).collect()),
-        ]));
+/// Select rows while preserving wider integers and nonfinite numbers.
+pub(crate) fn target_record_rows(rows: &Record, input_len: &Record) -> Result<Record, Failure> {
+    if let (Some(rows), Some(input_len)) = (rows.project(), input_len.project()) {
+        return target_rows(&rows, &input_len).map(|selected| selected.into_value().into());
     }
-    legacy_target_rows(rows, input_len)
-}
-
-/// Select the original prepared lines by index. Only their dynamic counts cross the value boundary.
-pub(crate) fn select_prepared_rows(
-    counts: &[PyValue],
-    input_len: &PyValue,
-) -> Result<RowSelection<PyValue>, Failure> {
-    let native_counts = counts
-        .iter()
-        .map(Value::try_from)
-        .collect::<Result<Vec<_>, _>>();
-    if let (Ok(counts), Ok(input_len)) = (native_counts, Value::try_from(input_len)) {
-        let selected = select_native_counts(counts.iter(), &input_len)?;
-        return Ok(RowSelection {
-            target: PyValue::from(selected.target),
-            indices: selected.indices,
-        });
-    }
-    select_legacy_counts(counts.iter(), input_len)
-}
-
-fn legacy_target_rows(rows: &PyValue, input_len: &PyValue) -> Result<PyValue, Failure> {
-    use crate::pydyn::{iterate_borrowed, Items};
-
-    let items = iterate_borrowed(rows)?;
-    let pairs = items
-        .as_slice()
-        .iter()
-        .map(|row| {
-            let items =
-                match iterate_borrowed(row).map_err(|_| non_iterable_row(row.type_name()))? {
-                    Items::Borrowed(items) => Cow::Borrowed(items),
-                    Items::Built(items) => Cow::Owned(items),
-                };
-            unpack_pair(items)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let selected = select_legacy_counts(pairs.iter().map(|[count, _]| count.as_ref()), input_len)?;
-    let pool = selected
-        .indices
-        .into_iter()
+    let items = ReportValue::items(rows)?;
+    let pairs = items.iter().map(|row| {
+        let items = ReportValue::items(row).map_err(|_| non_iterable_row(row.type_name()))?;
+        unpack_pair(items)
+    }).collect::<Result<Vec<_>, _>>()?;
+    let selected = select_prepared_rows(pairs.iter().map(|[count, _]| count.as_ref()), input_len)?;
+    let pool = selected.indices.into_iter()
         .map(|index| pairs[index][1].as_ref().clone())
         .collect();
-    Ok(PyValue::Tuple(vec![selected.target, PyValue::List(pool)]))
+    Ok(Record::Array(vec![selected.target, Record::Array(pool)]))
 }
 
-fn select_legacy_counts<'a>(
-    counts: impl Iterator<Item = &'a PyValue> + Clone,
-    input_len: &PyValue,
-) -> Result<RowSelection<PyValue>, Failure> {
-    let Some((index, _)) = modal_count(
-        counts
-            .clone()
-            .enumerate()
-            .filter_map(|(index, count)| CountKey::of(count).map(|count| (index, count))),
+/// Select the original prepared lines by index.
+pub(crate) fn select_prepared_rows<'a>(
+    counts: impl Iterator<Item = &'a Record> + Clone,
+    input_len: &Record,
+) -> Result<RowSelection<Record>, Failure> {
+    let Some((index, count)) = modal_count(
+        counts.clone().enumerate().filter_map(|(index, count)| {
+            CountKey::of(count).map(|count| (index, count))
+        }),
     ) else {
-        return Ok(RowSelection {
-            target: PyValue::None,
-            indices: Vec::new(),
-        });
+        return Ok(RowSelection { target: Record::Null, indices: Vec::new() });
     };
-    let target = counts
-        .clone()
-        .nth(index)
-        .expect("the mode refers to an input row")
-        .peel();
-    let distance = match subtract(target, input_len.peel())? {
-        PyValue::Int(number) => PyValue::Int(num_traits::Signed::abs(&number)),
-        PyValue::Float(number) => PyValue::Float(number.abs()),
-        other => other,
+    let target = counts.clone().nth(index).expect("the mode refers to an input row");
+    let count = count.big();
+    let outside_tolerance = match JsonField::Open(input_len).number() {
+        Some(RecordNumber::Int(length)) => {
+            num_traits::Signed::abs(&(&count - length)) > BigInt::from(TARGET_TOLERANCE)
+        }
+        Some(RecordNumber::Float(length)) => {
+            (agent_runtime_support::decimal::float_from_int(&count)? - length).abs()
+                > TARGET_TOLERANCE as f64
+        }
+        None => return Err(Failure::new("TypeError", &format!(
+            "unsupported operand type(s) for -: '{}' and '{}'", target.type_name(), input_len.type_name(),
+        ))),
     };
-    let indices = if compare(Compare::Greater, &distance, &PyValue::int(TARGET_TOLERANCE))? {
+    let indices = if outside_tolerance {
         Vec::new()
     } else {
-        counts
-            .enumerate()
-            .filter_map(|(index, count)| py_eq(count, target).then_some(index))
-            .collect()
+        counts.enumerate().filter_map(|(index, value)| count_equals(value, &count).then_some(index)).collect()
     };
-    Ok(RowSelection {
-        target: target.clone(),
-        indices,
-    })
+    Ok(RowSelection { target: target.clone(), indices })
+}
+
+pub(crate) fn count_equals(value: &Record, count: &BigInt) -> bool {
+    match JsonField::Open(value).number() {
+        Some(RecordNumber::Int(value)) => value == *count,
+        Some(RecordNumber::Float(value)) if value.fract() == 0.0 => {
+            agent_runtime_support::decimal::int_from_float(value).is_ok_and(|value| value == *count)
+        }
+        _ => false,
+    }
 }
 
 // ── line reading ────────────────────────────────────────────────────────────────
@@ -751,12 +671,7 @@ impl LineDecoder {
         let valid_to = match std::str::from_utf8(&buffer) {
             Ok(_) => buffer.len(),
             Err(error) if error.error_len().is_none() => error.valid_up_to(),
-            Err(error) => {
-                return Err(Failure::new(
-                    "UnicodeDecodeError",
-                    &crate::pyjson::utf8_error_text(&buffer, &error),
-                ));
-            }
+            Err(_) => return Err(invalid_utf8(&buffer)),
         };
         let text = std::str::from_utf8(&buffer[..valid_to]).expect("validated prefix");
         self.push_text(text);
@@ -768,11 +683,7 @@ impl LineDecoder {
     /// line without a newline is a line.
     pub(crate) fn finish(&mut self) -> Result<(), Failure> {
         if !self.pending.is_empty() {
-            let error = std::str::from_utf8(&self.pending).expect_err("an incomplete sequence");
-            return Err(Failure::new(
-                "UnicodeDecodeError",
-                &crate::pyjson::utf8_error_text(&self.pending, &error),
-            ));
+            return Err(invalid_utf8(&self.pending));
         }
         if self.held_return {
             self.current.push(u32::from('\n'));
@@ -788,6 +699,11 @@ impl LineDecoder {
 }
 
 /// `line.endswith("\n")`.
+fn invalid_utf8(bytes: &[u8]) -> Failure {
+    let error = decode_utf8(bytes).expect_err("invalid UTF-8 already detected");
+    Failure::new("UnicodeDecodeError", &error.to_string())
+}
+
 pub(crate) fn ends_with_newline(line: &PyStr) -> bool {
     line.ends_with_code_point(u32::from('\n'))
 }

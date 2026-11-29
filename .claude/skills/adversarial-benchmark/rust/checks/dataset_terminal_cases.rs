@@ -10,7 +10,7 @@ mod dataset;
 use common::{drain, open_pty};
 use dataset::*;
 use std::process::{Command, Stdio};
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 
 #[test]
 fn on_a_terminal_the_banner_precedes_the_child_output() {
@@ -30,7 +30,7 @@ fn on_a_terminal_the_banner_precedes_the_child_output() {
         base64_decode(&text(field(case, "fixture_docker_base64"))),
     )
     .expect("fixture script");
-    let PyValue::List(argv) = field(case, "argv") else {
+    let Record::Array(argv) = field(case, "argv") else {
         panic!("argv is a list")
     };
     let pty = open_pty(24, 120);

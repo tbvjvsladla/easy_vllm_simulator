@@ -9,7 +9,7 @@
 
 use crate::error::SweepError;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 
 const MICROS_PER_SECOND: i64 = 1_000_000;
 const MICROS_PER_DAY: i64 = 86_400 * MICROS_PER_SECOND;
@@ -117,8 +117,8 @@ fn total_seconds(micros: i64) -> f64 {
 /// Judges one timestamp field the way the original `_parse_utc` does.
 ///
 /// `field` names the input in messages (`--now-utc`, `started_utc`).
-pub fn parse_utc(value: &PyValue, field: &str) -> Result<UtcInstant, SweepError> {
-    parse_utc_field(crate::campaign_record::CampaignField::Wire(value), field)
+pub fn parse_utc(value: &Record, field: &str) -> Result<UtcInstant, SweepError> {
+    parse_utc_field(crate::campaign_record::CampaignField::Open(value), field)
 }
 
 pub(crate) fn parse_utc_field(
@@ -610,14 +610,7 @@ pub enum InstantFailure {
 /// `datetime.fromisoformat(text.strip()[:-1] + "+00:00" if it ends with "Z" else ...).astimezone(timezone.utc)`
 /// with the failure kinds kept apart. This is the same parse as [`parse_utc`] (same grammar, same `ValueError` text);
 /// only the wording around it is the caller's.
-pub fn parse_instant(value: &PyValue) -> Result<UtcInstant, InstantFailure> {
-    let PyValue::Str(text) = value.peel() else {
-        return Err(InstantFailure::NotText);
-    };
-    parse_instant_text(Some(text))
-}
-
-pub(crate) fn parse_instant_text(text: Option<&PyStr>) -> Result<UtcInstant, InstantFailure> {
+pub fn parse_instant_text(text: Option<&PyStr>) -> Result<UtcInstant, InstantFailure> {
     let mut stripped = text.ok_or(InstantFailure::NotText)?.strip();
     if stripped.is_empty() {
         return Err(InstantFailure::NotText);
@@ -663,7 +656,7 @@ mod tests {
     use super::*;
 
     fn utc(text: &str) -> Result<UtcInstant, SweepError> {
-        parse_utc(&PyValue::str(text), "--now-utc")
+        parse_utc(&Record::String(text.to_owned().into()), "--now-utc")
     }
 
     #[test]

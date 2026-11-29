@@ -12,12 +12,12 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{command, hex_decode, load_jsonl, text_of};
+use common::{wire_integer, wire_points, command, hex_decode, wire_lines, wire_string};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 
 const BIN: &str = env!("CARGO_BIN_EXE_parse_bench");
 const TRACEBACK: &str = "Traceback (most recent call last):\n";
@@ -31,15 +31,6 @@ struct Case {
     exit_code: i32,
     stdout: PyStr,
     stderr: PyStr,
-}
-
-/// The recorded text as the original produced it: stdout may carry bytes that Python decoded with
-/// `surrogateescape`, which only a code-point string can hold.
-fn py_text(value: Option<&PyValue>) -> PyStr {
-    match value {
-        Some(PyValue::Str(text)) => text.clone(),
-        other => panic!("expected a string field, got {other:?}"),
-    }
 }
 
 /// Replaces every `{DIR}` placeholder by the scratch directory.
@@ -61,34 +52,33 @@ fn expand(text: &PyStr, dir: &str) -> PyStr {
 }
 
 fn cases() -> Vec<Case> {
-    load_jsonl("parse_bench/cases.jsonl")
+    wire_lines("parse_bench/cases.jsonl")
         .into_iter()
         .map(|record| {
             let files = match record.get("files") {
-                Some(PyValue::Dict(map)) => map
+                Some(Record::Object(map)) => map
                     .iter()
-                    .map(|(name, hex)| (name.to_utf8().unwrap(), hex_decode(&text_of(Some(hex)))))
+                    .map(|(name, hex)| (name.as_str().unwrap().to_owned(), hex_decode(&wire_string(Some(hex)))))
                     .collect(),
                 other => panic!("files must be an object, got {other:?}"),
             };
             let argv = match record.get("argv") {
-                Some(PyValue::List(list)) => list.iter().map(|a| text_of(Some(a))).collect(),
+                Some(Record::Array(list)) => list.iter().map(|a| wire_string(Some(a))).collect(),
                 other => panic!("argv must be a list, got {other:?}"),
             };
             Case {
-                id: text_of(record.get("id")),
-                source: text_of(record.get("source")),
+                id: wire_string(record.get("id")),
+                source: wire_string(record.get("source")),
                 files,
                 argv,
                 exit_code: record
                     .get("exit_code")
-                    .and_then(PyValue::as_plain_int)
+                    .and_then(wire_integer)
                     .unwrap()
-                    .to_string()
                     .parse()
                     .unwrap(),
-                stdout: py_text(record.get("stdout")),
-                stderr: py_text(record.get("stderr")),
+                stdout: wire_points(record.get("stdout")),
+                stderr: wire_points(record.get("stderr")),
             }
         })
         .collect()

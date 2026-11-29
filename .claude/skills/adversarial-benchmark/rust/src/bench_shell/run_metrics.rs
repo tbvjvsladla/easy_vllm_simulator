@@ -5,9 +5,9 @@ use super::document::write_pretty;
 use super::{Console, Context, Done, Stop};
 use crate::campaign_record::{CampaignField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
-use crate::pynumber::{float_from_str, int_from_float, int_from_str, round_to_places};
+use agent_runtime_support::decimal::{float_from_points, int_from_float, int_from_points, round_to_places};
 use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
-use crate::pyvalue::float_repr;
+use agent_runtime_support::repr_text::exact::float_repr;
 use crate::repeat_text::cat;
 use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, ToPrimitive, Zero};
@@ -150,7 +150,7 @@ fn metric_values(text: &[u32], name: &str) -> Vec<PyStr> {
 fn float_sum(values: &[PyStr]) -> Result<Option<f64>, Failure> {
     let mut numbers = Vec::new();
     for value in values {
-        numbers.push(float_from_str(value).map_err(Failure::from)?);
+        numbers.push(float_from_points(value.code_points()).map_err(Failure::from)?);
     }
     let Some((&first, rest)) = numbers.split_first() else {
         return Ok(None);
@@ -210,7 +210,7 @@ fn three_counts(text: &PyStr) -> Result<[BigInt; 3], Failure> {
     }
     let mut numbers = Vec::new();
     for word in words.iter().take(4) {
-        numbers.push(int_from_str(word).map_err(Failure::from)?);
+        numbers.push(int_from_points(word.code_points()).map_err(Failure::from)?);
     }
     match numbers.len() {
         3 => {

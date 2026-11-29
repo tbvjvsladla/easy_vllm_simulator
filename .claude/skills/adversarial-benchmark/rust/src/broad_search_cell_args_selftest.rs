@@ -26,15 +26,15 @@
 //! * N5★ no `rubric_authority` in the state file: exit 2, measurer not called (no default is invented).
 //! * N6 negative control: reassembly (`--reassemble-only`) is not blocked without `--backend` (it is no load path).
 
-use crate::conformance::{py_equals, Raised};
+use crate::conformance::{record_eq, Raised};
 use crate::dataset_prep::Console;
-use crate::pyvalue::PyValue;
 use crate::verify_fixture::{
     chmod, detail_json, dumps_pretty, exists, get, head, load_json, object,
     repo_root_unknown_message, status_and_stderr_tail, tail, text, unlink_if_present, which, words,
     write_str, write_text, BroadSearchDriver, Checks, IsolatedCheckout, TextRun, BENCHMARK_SCRIPTS,
     CAMPAIGN, CELL, CONFIG, NOW_UTC,
 };
+use agent_runtime_support::json::wire::Record;
 use std::path::{Path, PathBuf};
 
 /// The program's name in its messages.
@@ -87,7 +87,7 @@ struct Sweep {
 }
 
 impl Sweep {
-    fn load(&self) -> Result<PyValue, Raised> {
+    fn load(&self) -> Result<Record, Raised> {
         load_json(&self.state)
     }
 }
@@ -263,7 +263,7 @@ fn run_cases(
     )?;
     checks.check(
         "N1★ 상태 파일 불변(셀 기록 0 · 예산 불변)",
-        py_equals(&sweep.load()?, &before),
+        record_eq(&sweep.load()?, &before),
         "",
     )?;
 
@@ -288,8 +288,8 @@ fn run_cases(
         "",
     )?;
     let after = sweep.load()?;
-    let unchanged = py_equals(&get(&after, "cells")?, &get(&before, "cells")?)
-        && py_equals(
+    let unchanged = record_eq(&get(&after, "cells")?, &get(&before, "cells")?)
+        && record_eq(
             &get(&after, "cells_remaining")?,
             &get(&before, "cells_remaining")?,
         );

@@ -8,9 +8,9 @@ use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use sweep_stop::pyfs::os_string;
-use agent_runtime_support::pyjson::{decode_file_text, loads_text};
+use agent_runtime_support::json::wire::{self, Format, Record, Text};
+use agent_runtime_support::text::decode_file_utf8;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 pub fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -20,46 +20,42 @@ pub fn data(name: &str) -> PathBuf {
         .join(name)
 }
 
-pub fn read_json(name: &str) -> PyValue {
-    let bytes = std::fs::read(data(name)).unwrap_or_else(|e| panic!("NOT_RUN: {name}: {e}"));
-    loads_text(&decode_file_text(&bytes).expect("UTF-8")).expect("JSON")
+pub fn loads(text: &str) -> Result<Record, wire::Error> {
+    wire::from_str(text).map(|document| Record::decode(document.root()))
 }
 
-pub fn read_jsonl(name: &str) -> Vec<PyDict> {
+pub fn read_json(name: &str) -> Record {
+    let bytes = std::fs::read(data(name)).unwrap_or_else(|e| panic!("NOT_RUN: {name}: {e}"));
+    loads(&decode_file_utf8(&bytes).expect("UTF-8")).expect("JSON")
+}
+
+pub fn read_jsonl(name: &str) -> Vec<Record> {
     let text =
         std::fs::read_to_string(data(name)).unwrap_or_else(|e| panic!("NOT_RUN: {name}: {e}"));
-    text.lines()
-        .map(
-            |line| match agent_runtime_support::pyjson::loads(line).expect("JSON line") {
-                PyValue::Dict(row) => row,
-                other => panic!("not an object: {}", other.repr()),
-            },
-        )
-        .collect()
+    text.lines().map(|line| {
+        let row = loads(line).expect("JSON line");
+        dict(&row);
+        row
+    }).collect()
 }
 
-pub fn list(value: PyValue) -> Vec<PyValue> {
+pub fn list(value: Record) -> Vec<Record> {
     match value {
-        PyValue::List(items) => items,
+        Record::Array(items) => items,
         other => panic!("not an array: {}", other.repr()),
     }
 }
 
-pub fn dict(value: &PyValue) -> &PyDict {
-    match value {
-        PyValue::Dict(map) => map,
-        other => panic!("not an object: {}", other.repr()),
-    }
+pub fn dict(value: &Record) -> &Record {
+    assert!(matches!(value, Record::Object(_)), "not an object: {}", value.repr());
+    value
 }
 
-pub fn text(value: &PyValue) -> String {
-    match value {
-        PyValue::Str(text) => text.to_utf8().expect("UTF-8"),
-        other => panic!("not a string: {}", other.repr()),
-    }
+pub fn text(value: &Record) -> String {
+    value.text().and_then(Text::as_str).unwrap_or_else(|| panic!("not UTF-8 text: {}", value.repr())).to_owned()
 }
 
-pub fn field<'a>(map: &'a PyDict, key: &str) -> &'a PyValue {
+pub fn field<'a>(map: &'a Record, key: &str) -> &'a Record {
     map.get(key).unwrap_or_else(|| panic!("missing {key}"))
 }
 
@@ -106,8 +102,8 @@ pub enum Entry {
 
 pub type Tree = BTreeMap<Vec<u32>, Entry>;
 
-fn name_of(key: &PyStr) -> OsString {
-    os_string(key).unwrap_or_else(|_| panic!("a tree name must be encodable"))
+fn name_of(key: &Text<'_>) -> OsString {
+    os_string(&PyStr::from_code_points(key.code_points().collect())).unwrap_or_else(|_| panic!("a tree name must be encodable"))
 }
 
 /// A scratch tree under the system temporary directory, removed when dropped.
@@ -131,13 +127,13 @@ impl Scratch {
 
     /// Builds the tree of a frozen case; `@ROOT@` inside files and link targets becomes this root. A path that ends
     /// in `/docker` keeps the executable bit a command needs (the recorded bytes carry no mode).
-    pub fn populate(&self, tree: &PyValue) {
+    pub fn populate(&self, tree: &Record) {
         // The recorded `.fixture-bin/docker` execs the native stand-in named here (no fixture runs Python).
         std::env::set_var(
             "SELFTEST_FIXTURE_DOCKER_BIN",
             env!("CARGO_BIN_EXE_selftest_fixture_docker"),
         );
-        for (name, item) in dict(tree).iter() {
+        for (name, item) in dict(tree).members() {
             let path = self.root.join(name_of(name));
             let item = dict(item);
             match text(field(item, "kind")).as_str() {
@@ -211,8 +207,9 @@ impl Drop for Scratch {
 }
 
 /// The tree a frozen case expects, in the same shape as [`Scratch::snapshot`].
-pub fn expected_tree(tree: &PyValue) -> Tree {
+pub fn expected_tree(tree: &Record) -> Tree {
     dict(tree)
+        .members()
         .iter()
         .map(|(name, item)| {
             let item = dict(item);
@@ -221,38 +218,42 @@ pub fn expected_tree(tree: &PyValue) -> Tree {
                 "symlink" => Entry::Link(text(field(item, "target")).into_bytes()),
                 _ => Entry::File(base64_decode(&text(field(item, "bytes_base64")))),
             };
-            (name.code_points().to_vec(), entry)
+            (name.code_points().collect(), entry)
         })
         .collect()
 }
 
 /// The `after` tree of a case: `"same"` stands for the `before` tree.
-pub fn after_tree(case: &PyDict) -> Tree {
+pub fn after_tree(case: &Record) -> Tree {
     match field(case, "after") {
-        PyValue::Str(_) => expected_tree(field(case, "before")),
+        Record::String(_) => expected_tree(field(case, "before")),
         other => expected_tree(other),
     }
 }
 
-pub fn rebase(value: &PyValue, from: &str, to: &str) -> PyValue {
+fn rebase_text(text: &Text<'static>, from: &str, to: &str) -> Text<'static> {
+    match text.as_str() {
+        Some(plain) => plain.replace(from, to).into(),
+        None => text.clone(),
+    }
+}
+
+pub fn rebase(value: &Record, from: &str, to: &str) -> Record {
     match value {
-        PyValue::Str(text) => PyValue::str(&text.to_utf8().expect("UTF-8").replace(from, to)),
-        PyValue::List(items) => PyValue::List(items.iter().map(|i| rebase(i, from, to)).collect()),
-        PyValue::Dict(map) => {
-            let mut out = PyDict::new();
-            for (key, item) in map.iter() {
-                out.insert(
-                    PyStr::new(&key.to_utf8().expect("UTF-8").replace(from, to)),
-                    rebase(item, from, to),
-                );
-            }
-            PyValue::Dict(out)
-        }
+        Record::String(text) => Record::String(rebase_text(text, from, to)),
+        Record::Array(items) => Record::Array(items.iter().map(|i| rebase(i, from, to)).collect()),
+        Record::Object(fields) => Record::Object(fields.iter().map(|(key, item)| {
+            (rebase_text(key, from, to), rebase(item, from, to))
+        }).collect()),
         other => other.clone(),
     }
 }
 
 /// `json.dumps(value)` as the comparison key of a value (NaN-safe, order-preserving).
-pub fn key(value: &PyValue) -> String {
-    value.dumps_ascii().unwrap_or_else(|e| format!("<{e}>"))
+pub fn key(value: &Record) -> String {
+    value.encode(Format::Ascii).map(|text| text.to_utf8().expect("ASCII")).unwrap_or_else(|e| format!("<{e:?}>"))
+}
+
+pub fn string(value: &str) -> Record {
+    Record::String(value.to_owned().into())
 }

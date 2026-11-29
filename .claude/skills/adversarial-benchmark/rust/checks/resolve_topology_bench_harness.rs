@@ -7,7 +7,6 @@ mod common;
 
 use common::*;
 use std::process::Command;
-use agent_runtime_support::pyvalue::PyValue;
 
 fn bench(scratch: &Scratch, rows: &str, extra: &[&str]) -> std::process::Output {
     let path = scratch.root.join("rows.jsonl");
@@ -30,14 +29,14 @@ fn good(scratch: &Scratch) -> String {
     .expect("manifest");
     let repo = format!("{}/repo", scratch.text());
     let expected = format!("[\"{repo}/output/single/manifest.yaml\"]");
-    let mut row = agent_runtime_support::pyvalue::PyDict::new();
-    row.set("id", PyValue::str("manifests"));
-    row.set("operation", PyValue::str("_manifests"));
-    let mut arguments = agent_runtime_support::pyvalue::PyDict::new();
-    arguments.set("repo", PyValue::str(&repo));
-    row.set("arguments", PyValue::Dict(arguments));
-    row.set("expected_json", PyValue::str(&expected));
-    PyValue::Dict(row).dumps_ascii().expect("row")
+    let mut row = Record::Object(Vec::new());
+    row.set("id", record_text("manifests"));
+    row.set("operation", record_text("_manifests"));
+    let mut arguments = Record::Object(Vec::new());
+    arguments.set("repo", record_text(&repo));
+    row.set("arguments", arguments);
+    row.set("expected_json", record_text(&expected));
+    key(&row)
 }
 
 #[test]

@@ -2,10 +2,8 @@
 //! (`serve_failed` / `measurement_void` / `measured`, plus `not_measured`), the cause of a void read from node
 //! blackbox events by **time correlation**, and the `bench_mode` (full or lite) decision with its durable record.
 //!
-//! The original is a module of plain Python functions that other programs `import`, so every public function takes and
-//! returns Python values ([`PyValue`]) and fails with the exception (class and message) Python raises on a wrong-typed
-//! argument; the classification rules themselves are ported once and not re-derived. Timestamps are typed
-//! ([`UtcInstant`]) and a tolerance is a `timedelta` built with CPython's construction rules ([`agent_runtime_support::pydyn`]).
+//! Public operations take ordered JSON records. Typed moments and native failures
+//! preserve how timestamps and tolerances are handled.
 //!
 //! Reused, not copied: the repeat condition and summary come from [`crate::repeat_axis`], the lite verdict vocabulary
 //! from [`crate::lite_metrics`], the full-bench tool token from [`crate::guidellm`]. The two owners that are not ported
@@ -18,18 +16,18 @@ use crate::classify_cell_owner::{Descriptor, Owners};
 use crate::guidellm::{Failure, BENCH_TOOL};
 use crate::lite_metrics::{open_target, read_descriptor, read_lite_verdict_record, OpenTarget};
 use crate::ospath;
-use crate::pydyn::{
-    as_get_target, dict_of, ensure_hashable, equals, equals_zero, is_text, iterate,
-    iterate_borrowed, join_values, key_error, or_none, subscript, timedelta_seconds_micros,
-    type_error, Text,
-};
 use crate::pyfs::{os_error_class, os_string};
-use crate::pyjson::{decode_file_text, loads_text, LoadError};
+use crate::repeat_api_cli::wire_load_failure;
+use crate::repeat_axis::{repetition_field, summarize_record, SummarizeRequest};
+use crate::repeat_text::cat;
+use crate::report_support::ReportValue;
+use crate::typed_wire::Argument;
+use crate::utc::{parse_instant_text, InstantFailure, UtcInstant};
+use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::text::lit;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{DumpError, PyDict, PyValue};
-use crate::repeat_axis::{repetition_established, summarize_compat, SummarizeRequest};
-use crate::utc::{parse_instant_text, InstantFailure, UtcInstant};
+use num_bigint::BigInt;
+use num_traits::{Signed, ToPrimitive};
 
 pub const OUTCOME_SERVE_FAILED: &str = "serve_failed";
 pub const OUTCOME_MEASUREMENT_VOID: &str = "measurement_void";
@@ -104,32 +102,138 @@ fn failure(class: &'static str, message: PyStr) -> Failure {
     Failure::with_message(class, message)
 }
 
-fn text_value(text: PyStr) -> PyValue {
-    PyValue::Str(text)
+fn text_value(text: PyStr) -> Record {
+    Record::from_text(text)
 }
 
-fn dict_from(entries: Vec<(&str, PyValue)>) -> PyValue {
-    let mut map = PyDict::with_capacity(entries.len());
-    for (key, value) in entries {
-        map.set(key, value);
+fn dict_from(entries: Vec<(&str, Record)>) -> Record {
+    Record::object(entries)
+}
+
+fn dict_of(value: &Record) -> Option<&Record> {
+    value.is_object().then_some(value)
+}
+
+fn or_none(value: Option<&Record>) -> Record {
+    value.cloned().unwrap_or(Record::Null)
+}
+
+fn is_text(value: &Record, expected: &str) -> bool {
+    value.text_is(expected)
+}
+
+fn iterate(value: &Record) -> Result<Vec<Record>, Failure> {
+    Ok(ReportValue::items(value)?.into_owned())
+}
+
+fn join_values(separator: &str, values: &[Record]) -> Result<PyStr, Failure> {
+    let mut text = PyStr::default();
+    for (index, value) in values.iter().enumerate() {
+        let value = value.as_text().ok_or_else(|| {
+            Failure::new(
+                "TypeError",
+                &format!(
+                    "sequence item {index}: expected str instance, {} found",
+                    value.type_name()
+                ),
+            )
+        })?;
+        if index != 0 {
+            text.push_str(separator);
+        }
+        text.push_py(&value);
     }
-    PyValue::Dict(map)
+    Ok(text)
 }
 
-fn str_list(items: &[&str]) -> PyValue {
-    PyValue::List(items.iter().map(|item| PyValue::str(item)).collect())
+fn ensure_hashable(value: &Record) -> Result<(), Failure> {
+    if matches!(value, Record::Array(_) | Record::Object(_)) {
+        return Err(Failure::new(
+            "TypeError",
+            &format!("unhashable type: '{}'", value.type_name()),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn equals(left: &Record, right: &Record) -> bool {
+    left.same_value(right)
+}
+
+fn equals_zero(value: &Record) -> bool {
+    CampaignField::Open(value).number().is_some_and(|number| {
+        number
+            .order(&crate::campaign_record::RecordNumber::Int(0.into()))
+            .is_some_and(std::cmp::Ordering::is_eq)
+    })
+}
+
+fn type_error(message: &str) -> Failure {
+    Failure::new("TypeError", message)
+}
+
+fn fspath(value: &Record) -> Result<PyStr, Failure> {
+    ospath::fspath_field(CampaignField::Open(value))
+}
+
+fn str_list(items: &[&str]) -> Record {
+    Record::Array(items.iter().map(|item| Record::string(item)).collect())
 }
 
 /// `_path_segment(value)`: a name usable as one path component (`..` and separators are refused; a leading `.` too).
-pub fn path_segment(value: &PyValue) -> bool {
-    match value.peel() {
-        PyValue::Str(text) => {
-            !text.is_empty()
-                && !text.code_points().contains(&('/' as u32))
-                && text.code_points().first() != Some(&('.' as u32))
+pub fn path_segment(value: &Record) -> bool {
+    value.as_text().as_ref().is_some_and(segment_text)
+}
+
+pub(crate) fn segment_text(text: &PyStr) -> bool {
+    !text.is_empty()
+        && !text.code_points().contains(&u32::from('/'))
+        && text.code_points().first() != Some(&u32::from('.'))
+}
+
+fn timedelta_seconds_micros(seconds: &Record) -> Result<i128, Failure> {
+    use crate::campaign_record::RecordNumber;
+    use agent_runtime_support::decimal::int_from_float;
+
+    const MICROS_PER_SECOND: i64 = 1_000_000;
+    const MICROS_PER_DAY: i64 = 86_400 * MICROS_PER_SECOND;
+    const MAX_DAYS: i64 = 999_999_999;
+
+    let total = match CampaignField::Open(seconds).number() {
+        Some(RecordNumber::Int(seconds)) => seconds * MICROS_PER_SECOND,
+        Some(RecordNumber::Float(seconds)) => {
+            let mut total = int_from_float(seconds.trunc())? * MICROS_PER_SECOND;
+            let partial = seconds.fract() * MICROS_PER_SECOND as f64;
+            total += partial.trunc() as i64;
+            let fraction = partial.fract();
+            let mut rounded = fraction.round();
+            if (rounded - fraction).abs() == 0.5 {
+                let odd = f64::from(u8::from(total.magnitude().bit(0)));
+                rounded = 2.0 * ((fraction + odd) * 0.5).round() - odd;
+            }
+            total + BigInt::from(rounded as i64)
         }
-        _ => false,
+        None => {
+            return Err(type_error(&format!(
+                "unsupported type for timedelta seconds component: {}",
+                seconds.type_name(),
+            )))
+        }
+    };
+    let mut days: BigInt = &total / MICROS_PER_DAY;
+    if (&total % MICROS_PER_DAY).is_negative() {
+        days -= 1;
     }
+    let days = days
+        .to_i32()
+        .ok_or_else(|| Failure::new("OverflowError", "Python int too large to convert to C int"))?;
+    if i64::from(days).abs() > MAX_DAYS {
+        return Err(Failure::new(
+            "OverflowError",
+            &format!("days={days}; must have magnitude <= {MAX_DAYS}"),
+        ));
+    }
+    Ok(total.to_i128().expect("a validated timedelta fits in i128"))
 }
 
 // ── time ────────────────────────────────────────────────────────────────────────
@@ -137,8 +241,8 @@ pub fn path_segment(value: &PyValue) -> bool {
 /// `_utc(value, field)`: an ISO-8601 text with a UTC offset as an instant. `ClassifyError` for text that cannot be
 /// judged; the `OverflowError` of `astimezone` is a different failure and is not caught by callers that catch the
 /// first.
-pub fn parse_utc(value: &PyValue, field: &str) -> Result<UtcInstant, Failure> {
-    parse_event_utc(CampaignField::Wire(value), field)
+pub fn parse_utc(value: &Record, field: &str) -> Result<UtcInstant, Failure> {
+    parse_event_utc(CampaignField::Open(value), field)
 }
 
 pub(crate) fn parse_event_utc(
@@ -148,31 +252,26 @@ pub(crate) fn parse_event_utc(
     parse_instant_text(value.text_points().as_ref()).map_err(|why| match why {
         InstantFailure::NotText => failure(
             "ClassifyError",
-            Text::new()
-                .lit(field)
-                .lit(" 는 ISO-8601 UTC 문자열이어야 한다(받은 값: ")
-                .lit(&value.repr())
-                .lit(")")
-                .done(),
+            cat!(
+                field,
+                " 는 ISO-8601 UTC 문자열이어야 한다(받은 값: ",
+                &value.repr(),
+                ")"
+            ),
         ),
         InstantFailure::Unreadable(reason) => failure(
             "ClassifyError",
-            Text::new()
-                .lit(field)
-                .lit(" 를 시각으로 읽을 수 없다(")
-                .lit(&value.repr())
-                .lit("): ")
-                .lit(&reason)
-                .done(),
+            cat!(
+                field,
+                " 를 시각으로 읽을 수 없다(",
+                &value.repr(),
+                "): ",
+                &reason
+            ),
         ),
         InstantFailure::NoTimezone => failure(
             "ClassifyError",
-            Text::new()
-                .lit(field)
-                .lit(" 에 타임존이 없다(")
-                .lit(&value.repr())
-                .lit(")")
-                .done(),
+            cat!(field, " 에 타임존이 없다(", &value.repr(), ")"),
         ),
         InstantFailure::OutOfRange => Failure::new("OverflowError", "date value out of range"),
     })
@@ -207,8 +306,8 @@ impl Moment {
 }
 
 /// `_iso(ts)`.
-fn iso(instant: Option<UtcInstant>) -> PyValue {
-    instant.map_or(PyValue::None, |ts| PyValue::str(&ts.evaluated_text()))
+fn iso(instant: Option<UtcInstant>) -> Record {
+    instant.map_or(Record::Null, |ts| Record::string(&ts.evaluated_text()))
 }
 
 // ── event windows ───────────────────────────────────────────────────────────────
@@ -254,18 +353,18 @@ struct WindowEvent {
 }
 
 impl WindowEvent {
-    fn into_wire(self) -> PyValue {
-        let mut row = PyDict::from_distinct_entries([
-            (lit!("ts"), PyValue::Str(self.timestamp)),
-            (lit!("kind"), PyValue::str(self.kind.name())),
-            (lit!("source"), self.source.into_wire()),
-            (lit!("mode"), self.mode.into_wire()),
-            (lit!("targets"), self.targets.into_wire()),
+    fn into_record(self) -> Record {
+        let mut row = Record::object([
+            ("ts", Record::from_text(self.timestamp)),
+            ("kind", Record::string(self.kind.name())),
+            ("source", self.source.into_open()),
+            ("mode", self.mode.into_open()),
+            ("targets", self.targets.into_open()),
         ]);
         if let Some(node) = self.node {
-            row.set("node", node.into_wire());
+            row.set("node", node.into_open());
         }
-        PyValue::Dict(row)
+        row
     }
 }
 
@@ -281,34 +380,22 @@ fn order_events(events: &mut [WindowEvent]) {
 /// `json.loads(text)` as the original's callers see it: `ValueError`s (undecodable text, an oversized integer) are
 /// `None`; a document nested beyond the recursion limit escapes as `RecursionError`.
 fn readable_event(
-    decoded: Result<CampaignRecord, LoadError>,
+    decoded: Result<CampaignRecord, wire::Error>,
 ) -> Result<Option<CampaignRecord>, Failure> {
-    match decoded {
-        Ok(value) => Ok(Some(value)),
-        Err(error @ LoadError::TooDeep { .. }) => {
-            let rendered = error.to_string();
-            Err(Failure::new(
-                "RecursionError",
-                rendered
-                    .strip_prefix("RecursionError: ")
-                    .unwrap_or(&rendered),
-            ))
-        }
-        Err(_) => Ok(None),
-    }
+    crate::pyfs::optional_json(decoded)
 }
 
 /// `kill_events_in_window(event_lines, started, ended, tolerance_s)`: the **carried-out** kill events (and trips)
 /// inside `[started - tolerance, ended + tolerance]`. A dry-run is observation only and never counts. Damaged lines are
 /// skipped, not read as "no events".
 pub fn kill_events_in_window(
-    event_lines: &PyValue,
+    event_lines: &Record,
     started: Moment,
     ended: Moment,
-    tolerance_s: &PyValue,
-) -> Result<PyValue, Failure> {
+    tolerance_s: &Record,
+) -> Result<Record, Failure> {
     kill_window_events(
-        CampaignField::Wire(event_lines),
+        CampaignField::Open(event_lines),
         started,
         ended,
         tolerance_s,
@@ -319,19 +406,19 @@ pub(crate) fn kill_window_events(
     lines: CampaignField<'_>,
     started: Moment,
     ended: Moment,
-    tolerance_s: &PyValue,
-) -> Result<PyValue, Failure> {
+    tolerance_s: &Record,
+) -> Result<Record, Failure> {
     events_in_window_fields(lines, started, ended, tolerance_s).map(window_events_value)
 }
 
-fn window_events_value(events: Vec<WindowEvent>) -> PyValue {
-    PyValue::List(events.into_iter().map(WindowEvent::into_wire).collect())
+fn window_events_value(events: Vec<WindowEvent>) -> Record {
+    Record::Array(events.into_iter().map(WindowEvent::into_record).collect())
 }
 
 fn window_bounds(
     started: Moment,
     ended: Moment,
-    tolerance_s: &PyValue,
+    tolerance_s: &Record,
 ) -> Result<(UtcInstant, UtcInstant), Failure> {
     let delta = timedelta_seconds_micros(tolerance_s)?;
     let lo = started.shifted(-delta, "-")?;
@@ -340,13 +427,13 @@ fn window_bounds(
 }
 
 fn events_in_window(
-    event_lines: &PyValue,
+    event_lines: &Record,
     started: Moment,
     ended: Moment,
-    tolerance_s: &PyValue,
+    tolerance_s: &Record,
 ) -> Result<Vec<WindowEvent>, Failure> {
     events_in_window_fields(
-        CampaignField::Wire(event_lines),
+        CampaignField::Open(event_lines),
         started,
         ended,
         tolerance_s,
@@ -357,7 +444,7 @@ fn events_in_window_fields(
     lines: CampaignField<'_>,
     started: Moment,
     ended: Moment,
-    tolerance_s: &PyValue,
+    tolerance_s: &Record,
 ) -> Result<Vec<WindowEvent>, Failure> {
     let (lo, hi) = window_bounds(started, ended, tolerance_s)?;
     let mut hits = Vec::new();
@@ -405,8 +492,8 @@ fn events_in_window_fields(
 }
 
 /// `_newest_event_ts(lines)`: the latest event time among the readable lines, or `None`.
-pub fn newest_event_ts(lines: &PyValue) -> Result<Option<UtcInstant>, Failure> {
-    newest_event_field(CampaignField::Wire(lines))
+pub fn newest_event_ts(lines: &Record) -> Result<Option<UtcInstant>, Failure> {
+    newest_event_field(CampaignField::Open(lines))
 }
 
 pub(crate) fn newest_event_field(lines: CampaignField<'_>) -> Result<Option<UtcInstant>, Failure> {
@@ -437,20 +524,20 @@ fn event_instant(timestamp: CampaignField<'_>) -> Result<Option<UtcInstant>, Fai
 }
 
 /// `bool(scan.get("remote"))`-style read of an optional entry.
-fn truthy(value: Option<&PyValue>) -> bool {
-    value.is_some_and(PyValue::is_truthy)
+fn truthy(value: Option<&Record>) -> bool {
+    value.is_some_and(Record::is_truthy)
 }
 
 /// `correlate_nodes(node_scans, lo, hi, tolerance_s, cross_node_tolerance_s, cross_node_tolerance_source)`: each node's
 /// window correlation -> `(hits, downgrade_correlation, per_node)`. No file is read here (a scan carries its lines).
 pub fn correlate_nodes(
-    node_scans: &PyValue,
+    node_scans: &Record,
     lo: Moment,
     hi: Moment,
-    tolerance_s: &PyValue,
-    cross_node_tolerance_s: &PyValue,
-    cross_node_tolerance_source: &PyValue,
-) -> Result<(Vec<PyValue>, &'static str, Vec<PyValue>), Failure> {
+    tolerance_s: &Record,
+    cross_node_tolerance_s: &Record,
+    cross_node_tolerance_source: &Record,
+) -> Result<(Vec<Record>, &'static str, Vec<Record>), Failure> {
     let (hits, correlation, per_node) = correlate_node_events(
         node_scans,
         lo,
@@ -460,31 +547,32 @@ pub fn correlate_nodes(
         cross_node_tolerance_source,
     )?;
     Ok((
-        hits.into_iter().map(WindowEvent::into_wire).collect(),
+        hits.into_iter().map(WindowEvent::into_record).collect(),
         correlation,
         per_node,
     ))
 }
 
 fn correlate_node_events(
-    node_scans: &PyValue,
+    node_scans: &Record,
     lo: Moment,
     hi: Moment,
-    tolerance_s: &PyValue,
-    cross_node_tolerance_s: &PyValue,
-    cross_node_tolerance_source: &PyValue,
-) -> Result<(Vec<WindowEvent>, &'static str, Vec<PyValue>), Failure> {
-    let declared = !matches!(cross_node_tolerance_s.peel(), PyValue::None);
+    tolerance_s: &Record,
+    cross_node_tolerance_s: &Record,
+    cross_node_tolerance_source: &Record,
+) -> Result<(Vec<WindowEvent>, &'static str, Vec<Record>), Failure> {
+    let declared = !matches!(cross_node_tolerance_s, Record::Null);
     let mut hits = Vec::new();
-    let mut per_node: Vec<PyValue> = Vec::new();
+    let mut per_node: Vec<Record> = Vec::new();
     for scan_value in iterate(node_scans)? {
-        let scan = as_get_target(&scan_value)?;
+        let scan = &scan_value;
+        scan.checked_field("remote")?;
         let remote = truthy(scan.get("remote"));
         let tol = if remote {
             if declared {
                 cross_node_tolerance_s.clone()
             } else {
-                PyValue::int(0)
+                Record::int(0)
             }
         } else {
             tolerance_s.clone()
@@ -495,11 +583,7 @@ fn correlate_node_events(
             PyStr::new("n/a(대조 대상 미정 — 판독하지 않았다)")
         } else if remote {
             if declared {
-                Text::new()
-                    .lit("declared(")
-                    .val(cross_node_tolerance_source)
-                    .lit(")")
-                    .done()
+                cat!("declared(", (cross_node_tolerance_source).display(), ")")
             } else {
                 PyStr::new(
                     "undeclared(노드 간 시계 허용오차 미선언 — 창을 넓히지 않고 미스를 결론내지 않는다)",
@@ -509,40 +593,40 @@ fn correlate_node_events(
             PyStr::new("same-node-clock(--tolerance-s)")
         };
         let files_value = or_none(scan.get("files"));
-        let mut relative: Vec<PyValue> = Vec::new();
+        let mut relative: Vec<Record> = Vec::new();
         if files_value.is_truthy() {
             for path in iterate(&files_value)? {
                 relative.push(if repo.is_truthy() {
-                    let path_text = ospath::fspath(&path)?;
-                    let start = ospath::fspath(&repo)?;
-                    PyValue::Str(ospath::relpath(&path_text, &start)?)
+                    let path_text = fspath(&path)?;
+                    let start = fspath(&repo)?;
+                    Record::from_text(ospath::relpath(&path_text, &start)?)
                 } else {
                     path
                 });
             }
         }
-        let mut entry = PyDict::with_capacity(10);
+        let mut entry = Record::Object(Vec::with_capacity(10));
         entry.set("node", or_none(scan.get("node")));
-        entry.set("remote", PyValue::Bool(remote));
-        entry.set("files", PyValue::List(relative));
+        entry.set("remote", Record::Bool(remote));
+        entry.set("files", Record::Array(relative));
         entry.set("tolerance_s", tol.clone());
         entry.set("tolerance_source", text_value(tol_source));
         if truthy(scan.get("fallback")) {
-            entry.set("fallback", PyValue::Bool(true));
+            entry.set("fallback", Record::Bool(true));
         }
         if unidentified {
-            entry.set("status", PyValue::str(NODE_SCAN_NOT_SCANNED));
+            entry.set("status", Record::string(NODE_SCAN_NOT_SCANNED));
             entry.set(
                 "detail",
-                PyValue::str(
+                Record::string(
                     "노드 계획 불성립 — 이 노드 밖 대조 대상을 정하지 못했다(보지 못했음)",
                 ),
             );
         } else if !files_value.is_truthy() {
-            entry.set("status", PyValue::str(NODE_SCAN_NOT_SCANNED));
+            entry.set("status", Record::string(NODE_SCAN_NOT_SCANNED));
             entry.set(
                 "detail",
-                PyValue::str(if remote {
+                Record::string(if remote {
                     "회수본 없음 — fetch_sub_docs.sh 로 회수한 뒤 판정 기록을 다시 쓴다"
                 } else {
                     "블랙박스 events 파일 0"
@@ -554,27 +638,23 @@ fn correlate_node_events(
                 if given.is_truthy() {
                     given
                 } else {
-                    PyValue::List(Vec::new())
+                    Record::Array(Vec::new())
                 }
             };
             let mut node_hits = events_in_window(&lines, lo, hi, &tol)?;
             let any_executed = node_hits.iter().any(|event| event.kind.executed());
             let node = or_none(scan.get("node"));
             for event in &mut node_hits {
-                event.node = Some(CampaignField::Wire(&node).to_record());
+                event.node = Some(CampaignField::Open(&node).to_record());
             }
             hits.extend(node_hits);
             if any_executed {
-                entry.set("status", PyValue::str(NODE_SCAN_MATCHED));
+                entry.set("status", Record::string(NODE_SCAN_MATCHED));
                 if remote {
                     entry.set(
                         "detail",
                         text_value(if declared {
-                            Text::new()
-                                .lit("허용오차 ")
-                                .val(&tol)
-                                .lit("s declared")
-                                .done()
+                            cat!("허용오차 ", (&tol).display(), "s declared")
                         } else {
                             PyStr::new("허용오차 미선언 — 0s · 창 안 매치만 인정")
                         }),
@@ -585,38 +665,36 @@ fn correlate_node_events(
                 let edge = hi.shifted(timedelta_seconds_micros(&tol)?, "+")?;
                 entry.set("newest_event_utc", iso(newest));
                 if newest.is_none_or(|known| known < edge) {
-                    entry.set("status", PyValue::str(NODE_SCAN_NOT_COVERED));
+                    entry.set("status", Record::string(NODE_SCAN_NOT_COVERED));
                     entry.set(
                         "detail",
-                        text_value(
-                            Text::new()
-                                .lit("회수본의 최신 이벤트 ")
-                                .val(&iso(newest))
-                                .lit(" < 창 끝+허용오차 ")
-                                .val(&iso(Some(edge)))
-                                .lit(" — 이 창을 덮는 기록이 아니다(회수가 이르다)")
-                                .done(),
-                        ),
+                        text_value(cat!(
+                            "회수본의 최신 이벤트 ",
+                            (&iso(newest)).display(),
+                            " < 창 끝+허용오차 ",
+                            (&iso(Some(edge))).display(),
+                            " — 이 창을 덮는 기록이 아니다(회수가 이르다)",
+                        )),
                     );
                 } else if !declared {
-                    entry.set("status", PyValue::str(NODE_SCAN_SKEW_UNDECLARED));
+                    entry.set("status", Record::string(NODE_SCAN_SKEW_UNDECLARED));
                     entry.set(
                         "detail",
-                        PyValue::str(
+                        Record::string(
                             "회수본은 창을 덮지만 노드 간 시계 허용오차가 선언되지 않았다",
                         ),
                     );
                 } else {
-                    entry.set("status", PyValue::str(NODE_SCAN_MISS));
+                    entry.set("status", Record::string(NODE_SCAN_MISS));
                 }
             } else {
-                entry.set("status", PyValue::str(NODE_SCAN_MISS));
+                entry.set("status", Record::string(NODE_SCAN_MISS));
             }
         }
-        per_node.push(PyValue::Dict(entry));
+        per_node.push(entry);
     }
     order_events(&mut hits);
-    let statuses: Vec<&PyValue> = per_node
+    let statuses: Vec<&Record> = per_node
         .iter()
         .filter_map(|entry| dict_of(entry).and_then(|map| map.get("status")))
         .collect();
@@ -634,9 +712,9 @@ fn correlate_node_events(
 }
 
 /// `events_scan_summary(scan_doc)`: one line describing a record's `events_scan` (`None` when there is nothing to say).
-pub fn events_scan_summary(scan_doc: &PyValue) -> Result<PyValue, Failure> {
-    summarize_events_scan(CampaignField::Wire(scan_doc))
-        .map(|summary| summary.map_or(PyValue::None, PyValue::Str))
+pub fn events_scan_summary(scan_doc: &Record) -> Result<Record, Failure> {
+    summarize_events_scan(CampaignField::Open(scan_doc))
+        .map(|summary| summary.map_or(Record::Null, Record::from_text))
 }
 
 pub(crate) fn summarize_events_scan(scan: CampaignField<'_>) -> Result<Option<PyStr>, Failure> {
@@ -644,26 +722,18 @@ pub(crate) fn summarize_events_scan(scan: CampaignField<'_>) -> Result<Option<Py
     let head = plan
         .get("undeterminable")
         .filter(|reason| reason.truthy())
-        .map(|reason| {
-            Text::new()
-                .lit("대조 노드 미정(")
-                .str(&reason.display_text())
-                .lit(")")
-                .done()
-        });
+        .map(|reason| cat!("대조 노드 미정(", &reason.display_text(), ")"));
     let nodes = scan.get("nodes").unwrap_or(CampaignField::NULL);
     if !nodes.is_array() {
         if head.is_some() {
             return Ok(head);
         }
         return match plan.get("nodes").filter(|nodes| nodes.truthy()) {
-            Some(nodes) => Ok(Some(
-                Text::new()
-                    .lit("대조 노드 계획[")
-                    .str(&nodes.join_text(",")?)
-                    .lit("] · 대조할 창 없음")
-                    .done(),
-            )),
+            Some(nodes) => Ok(Some(cat!(
+                "대조 노드 계획[",
+                &nodes.join_text(",")?,
+                "] · 대조할 창 없음"
+            ))),
             None => Ok(None),
         };
     }
@@ -696,7 +766,7 @@ pub(crate) fn summarize_events_scan(scan: CampaignField<'_>) -> Result<Option<Py
         body
     };
     Ok(Some(match head {
-        Some(head) => Text::new().str(&head).lit(" · ").str(&body).done(),
+        Some(head) => cat!(&head, " · ", &body),
         None => body,
     }))
 }
@@ -704,8 +774,12 @@ pub(crate) fn summarize_events_scan(scan: CampaignField<'_>) -> Result<Option<Py
 // ── bench_mode records ──────────────────────────────────────────────────────────
 
 /// `bench_mode_record_path(sweep_index_path)`: the sidecar next to the sweep index.
-pub fn bench_mode_record_path(sweep_index_path: &PyValue) -> Result<PyStr, Failure> {
-    let absolute = ospath::abspath(&ospath::fspath(sweep_index_path)?)?;
+pub fn bench_mode_record_path(sweep_index_path: &Record) -> Result<PyStr, Failure> {
+    bench_mode_path_for(CampaignField::Open(sweep_index_path))
+}
+
+fn bench_mode_path_for(sweep_index_path: CampaignField<'_>) -> Result<PyStr, Failure> {
+    let absolute = ospath::abspath(&ospath::fspath_field(sweep_index_path)?)?;
     Ok(ospath::join_all(
         &ospath::dirname(&absolute),
         &[BENCH_MODE_RECORD_NAME],
@@ -714,31 +788,23 @@ pub fn bench_mode_record_path(sweep_index_path: &PyValue) -> Result<PyStr, Failu
 
 /// Why a stored record could not be read or is not for this sweep (`status` of [`read_bench_mode_record`]).
 fn unreadable(name: &PyStr, why: PyStr) -> PyStr {
-    Text::new()
-        .lit("unreadable(")
-        .str(name)
-        .lit(" 판독 실패: ")
-        .str(&why)
-        .lit(")")
-        .done()
+    cat!("unreadable(", name, " 판독 실패: ", &why, ")")
 }
 
 /// `read_bench_mode_record(sweep_index_path, index_doc, record_path)` -> `(record | None, status)` with status `ok`,
 /// `absent(...)`, `unreadable(...)` or `stale(...)`. Absence, damage and staleness are never folded into full or lite.
 pub fn read_bench_mode_record(
-    sweep_index_path: &PyValue,
-    index_doc: &PyValue,
-    record_path: &PyValue,
-) -> Result<PyValue, Failure> {
+    sweep_index_path: &Record,
+    index_doc: &Record,
+    record_path: &Record,
+) -> Result<Record, Failure> {
     let found = read_bench_mode_record_for(
-        sweep_index_path,
-        record_path,
-        CampaignField::Wire(index_doc),
+        CampaignField::Open(sweep_index_path),
+        CampaignField::Open(record_path),
+        CampaignField::Open(index_doc),
     )?;
-    Ok(PyValue::Tuple(vec![
-        found
-            .record
-            .map_or(PyValue::None, CampaignRecord::into_wire),
+    Ok(Record::Array(vec![
+        found.record.map_or(Record::Null, CampaignRecord::into_open),
         text_value(found.status),
     ]))
 }
@@ -749,25 +815,21 @@ pub(crate) struct BenchModeRead {
 }
 
 pub(crate) fn read_bench_mode_record_for(
-    sweep_index_path: &PyValue,
-    record_path: &PyValue,
+    sweep_index_path: CampaignField<'_>,
+    record_path: CampaignField<'_>,
     index: CampaignField<'_>,
 ) -> Result<BenchModeRead, Failure> {
-    let path = if record_path.is_truthy() {
-        ospath::fspath(record_path)?
+    let path = if record_path.truthy() {
+        ospath::fspath_field(record_path)?
     } else {
-        bench_mode_record_path(sweep_index_path)?
+        bench_mode_path_for(sweep_index_path)?
     };
     let name = ospath::basename(&path);
     let pair = |record, status| BenchModeRead { record, status };
     if !ospath::isfile(&path) {
         return Ok(pair(
             None,
-            Text::new()
-                .lit("absent(")
-                .str(&name)
-                .lit(" 부재 — 이 스윕을 분류한 기록이 없다)")
-                .done(),
+            cat!("absent(", &name, " 부재 — 이 스윕을 분류한 기록이 없다)"),
         ));
     }
     let os = match os_string(&path) {
@@ -783,25 +845,9 @@ pub(crate) fn read_bench_mode_record_for(
             ))
         }
     };
-    let record = match decode_file_text(&bytes) {
-        Ok(text) => match CampaignRecord::parse_text(&text) {
-            Ok(record) => record,
-            Err(error @ LoadError::TooDeep { .. }) => {
-                let rendered = error.to_string();
-                return Err(Failure::new(
-                    "RecursionError",
-                    rendered
-                        .strip_prefix("RecursionError: ")
-                        .unwrap_or(&rendered),
-                ));
-            }
-            Err(error) => {
-                return Ok(pair(
-                    None,
-                    unreadable(&name, PyStr::new(&error.to_string())),
-                ))
-            }
-        },
+    let record = match CampaignRecord::parse_file(&bytes) {
+        Ok(record) => record,
+        Err(error @ wire::Error::TooDeep { .. }) => return Err(wire_load_failure(&error)),
         Err(error) => {
             return Ok(pair(
                 None,
@@ -810,14 +856,7 @@ pub(crate) fn read_bench_mode_record_for(
         }
     };
     if !record.value().is_object() {
-        return Ok(pair(
-            None,
-            Text::new()
-                .lit("unreadable(")
-                .str(&name)
-                .lit(" 가 객체가 아니다)")
-                .done(),
-        ));
+        return Ok(pair(None, cat!("unreadable(", &name, " 가 객체가 아니다)")));
     };
     let index_utc = index.get("generated_utc").unwrap_or(CampaignField::NULL);
     let recorded = record
@@ -827,15 +866,15 @@ pub(crate) fn read_bench_mode_record_for(
     if !recorded.same_value(index_utc) {
         return Ok(pair(
             None,
-            Text::new()
-                .lit("stale(")
-                .str(&name)
-                .lit(" 는 다른 측정(generated_utc=")
-                .str(&recorded.display_text())
-                .lit(")의 분류다 · 이 스윕 ")
-                .str(&index_utc.display_text())
-                .lit(")")
-                .done(),
+            cat!(
+                "stale(",
+                &name,
+                " 는 다른 측정(generated_utc=",
+                &recorded.display_text(),
+                ")의 분류다 · 이 스윕 ",
+                &index_utc.display_text(),
+                ")",
+            ),
         ));
     }
     Ok(pair(Some(record), PyStr::new("ok")))
@@ -845,72 +884,56 @@ pub(crate) fn read_bench_mode_record_for(
 /// a dict's string values and every key are chunks of their own, a list item is joined with the separator before it.
 /// `emit` returns an error to stop, as the file object's `write` does.
 fn dump_chunks(
-    value: &PyValue,
+    value: &Record,
     depth: usize,
     emit: &mut dyn FnMut(PyStr) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     const MAX_DEPTH: usize = 995;
-    let scalar = |value: &PyValue| -> Result<PyStr, Failure> {
-        value
-            .dumps_indented(2)
-            .map_err(|error| dump_failure(&error))
-    };
+    let scalar = |value: &Record| crate::json_stream::render_indented(value, 2);
     let indent_of = |level: usize| PyStr::new(&format!("\n{}", "  ".repeat(level)));
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => {
+    let too_deep = || crate::json_stream::recursion_error();
+    match value {
+        Record::Array(items) => {
             if items.is_empty() {
                 return emit(PyStr::new("[]"));
             }
             if depth + 1 > MAX_DEPTH {
-                return Err(dump_failure(&DumpError::TooDeep));
+                return Err(too_deep());
             }
             let level = depth + 1;
-            let mut buffer = PyStr::new("[");
-            buffer.push_py(&indent_of(level));
+            let mut buffer = cat!("[", indent_of(level));
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
-                    buffer = PyStr::new(",");
-                    buffer.push_py(&indent_of(level));
+                    buffer = cat!(",", indent_of(level));
                 }
-                match item.peel() {
-                    PyValue::List(_) | PyValue::Tuple(_) | PyValue::Dict(_) => {
+                match item {
+                    Record::Array(_) | Record::Object(_) => {
                         emit(buffer.clone())?;
                         dump_chunks(item, level, emit)?;
                     }
-                    other => {
-                        let mut chunk = buffer.clone();
-                        chunk.push_py(&scalar(other)?);
-                        emit(chunk)?;
-                    }
+                    scalar_item => emit(cat!(buffer, scalar(scalar_item)?))?,
                 }
             }
             emit(indent_of(depth))?;
             emit(PyStr::new("]"))
         }
-        PyValue::Dict(map) => {
-            if map.is_empty() {
+        Record::Object(fields) => {
+            if fields.is_empty() {
                 return emit(PyStr::new("{}"));
             }
             if depth + 1 > MAX_DEPTH {
-                return Err(dump_failure(&DumpError::TooDeep));
+                return Err(too_deep());
             }
             let level = depth + 1;
             emit(PyStr::new("{"))?;
             emit(indent_of(level))?;
-            for (index, (key, item)) in map.iter().enumerate() {
+            for (index, (key, item)) in fields.iter().enumerate() {
                 if index > 0 {
-                    let mut separator = PyStr::new(",");
-                    separator.push_py(&indent_of(level));
-                    emit(separator)?;
+                    emit(cat!(",", indent_of(level)))?;
                 }
-                emit(scalar(&PyValue::Str(key.clone()))?)?;
+                emit(scalar(&Record::String(key.clone()))?)?;
                 emit(PyStr::new(": "))?;
-                match item.peel() {
-                    PyValue::List(_) | PyValue::Tuple(_) | PyValue::Dict(_) => {
-                        dump_chunks(item, level, emit)?
-                    }
-                    other => emit(scalar(other)?)?,
-                }
+                dump_chunks(item, level, emit)?;
             }
             emit(indent_of(depth))?;
             emit(PyStr::new("}"))
@@ -919,18 +942,10 @@ fn dump_chunks(
     }
 }
 
-fn dump_failure(error: &DumpError) -> Failure {
-    let rendered = error.to_string();
-    let message = rendered
-        .strip_prefix(&format!("{}: ", error.python_type()))
-        .unwrap_or(&rendered);
-    Failure::new(error.python_type(), message)
-}
-
 /// The text `write_bench_mode_record` puts in the file: `json.dump(record, ensure_ascii=False, indent=2)` and a
 /// newline, encoded as the file's strict UTF-8 stream encodes each chunk as it arrives. The first chunk that cannot be
 /// encoded (a lone surrogate) or cannot be produced ends the write; its error is the result.
-pub fn encode_record_file(record: &PyValue) -> Result<Vec<u8>, Failure> {
+pub fn encode_record_file(record: &Record) -> Result<Vec<u8>, Failure> {
     let mut bytes: Vec<u8> = Vec::new();
     let mut emit = |chunk: PyStr| -> Result<(), Failure> {
         let encoded = crate::pyfs::strict_utf8(&chunk)
@@ -946,8 +961,8 @@ pub fn encode_record_file(record: &PyValue) -> Result<Vec<u8>, Failure> {
 /// `write_bench_mode_record(sweep_index_path, record)`: write the record **atomically** (a temporary file in the same
 /// directory, then `os.replace`) so a reader never sees half a record. The temporary file is removed on any failure.
 pub fn write_bench_mode_record(
-    sweep_index_path: &PyValue,
-    record: &PyValue,
+    sweep_index_path: &Record,
+    record: &Record,
 ) -> Result<PyStr, Failure> {
     let out = bench_mode_record_path(sweep_index_path)?;
     let directory = ospath::dirname(&out);
@@ -1050,33 +1065,8 @@ fn random_bytes(buffer: &mut [u8]) {
 }
 
 /// `bench_mode_kind(record)` -> `full` | `declared-lite` | `downgraded-lite` | `undetermined`.
-pub fn bench_mode_kind(record: &PyValue) -> &'static str {
-    let Some(map) = dict_of(record) else {
-        return "undetermined";
-    };
-    let text = |key| match map.get(key).map(PyValue::peel) {
-        Some(PyValue::Str(value)) => value.to_utf8(),
-        _ => None,
-    };
-    let declared = || match map.get("bench_mode_source").map(PyValue::peel) {
-        Some(PyValue::Str(text)) => {
-            let prefix: Vec<_> = BENCH_MODE_SOURCE_DECLARED_PREFIX
-                .chars()
-                .map(u32::from)
-                .collect();
-            text.code_points().starts_with(&prefix)
-        }
-        _ => false,
-    };
-    bench_mode_kind_of(
-        text("bench_mode").as_deref(),
-        text("downgrade_reason").as_deref(),
-        matches!(
-            map.get("downgrade_reason").map(PyValue::peel),
-            None | Some(PyValue::None)
-        ),
-        declared,
-    )
+pub fn bench_mode_kind(record: &Record) -> &'static str {
+    bench_mode_kind_field(CampaignField::Open(record))
 }
 
 pub(crate) fn bench_mode_kind_value(
@@ -1128,60 +1118,60 @@ fn bench_mode_kind_of(
 /// defaults.
 #[derive(Clone, Debug)]
 pub struct BenchModeFields {
-    pub mode: PyValue,
-    pub source: PyValue,
-    pub reason: PyValue,
-    pub reason_source: PyValue,
-    pub repetition: PyValue,
+    pub mode: Record,
+    pub source: Record,
+    pub reason: Record,
+    pub reason_source: Record,
+    pub repetition: Record,
     /// `kill_hits`: a falsy value is recorded as `[]`.
-    pub kill_hits: PyValue,
-    pub correlation: PyValue,
-    pub events_scan: PyValue,
+    pub kill_hits: Record,
+    pub correlation: Record,
+    pub events_scan: Record,
 }
 
 impl BenchModeFields {
-    pub fn new(mode: PyValue, source: PyValue) -> Self {
+    pub fn new(mode: Record, source: Record) -> Self {
         BenchModeFields {
             mode,
             source,
-            reason: PyValue::None,
-            reason_source: PyValue::None,
-            repetition: PyValue::None,
-            kill_hits: PyValue::None,
-            correlation: PyValue::str(CORRELATION_NOT_APPLICABLE),
-            events_scan: PyValue::None,
+            reason: Record::Null,
+            reason_source: Record::Null,
+            repetition: Record::Null,
+            kill_hits: Record::Null,
+            correlation: Record::string(CORRELATION_NOT_APPLICABLE),
+            events_scan: Record::Null,
         }
     }
 
     /// `_bench_mode_record(...)`: one record's shape (key order is part of the wire).
-    pub fn into_record(self) -> PyValue {
+    pub fn into_record(self) -> Record {
         let kill_events = if self.kill_hits.is_truthy() {
             self.kill_hits
         } else {
-            PyValue::List(Vec::new())
+            Record::Array(Vec::new())
         };
-        PyValue::Dict(PyDict::from_distinct_entries([
-            (lit!("bench_mode"), self.mode),
-            (lit!("bench_mode_source"), self.source),
-            (lit!("downgrade_reason"), self.reason),
-            (lit!("downgrade_reason_source"), self.reason_source),
-            (lit!("downgrade_correlation"), self.correlation),
-            (lit!("events_scan"), self.events_scan),
-            (lit!("repetition"), self.repetition),
-            (lit!("repetition_kill_events"), kill_events),
-        ]))
+        Record::object([
+            ("bench_mode", self.mode),
+            ("bench_mode_source", self.source),
+            ("downgrade_reason", self.reason),
+            ("downgrade_reason_source", self.reason_source),
+            ("downgrade_correlation", self.correlation),
+            ("events_scan", self.events_scan),
+            ("repetition", self.repetition),
+            ("repetition_kill_events", kill_events),
+        ])
     }
 }
 
 /// A record with only a mode and its source (the shape of an undetermined or declared decision).
-fn plain_record(mode: PyValue, source: PyValue) -> PyValue {
+fn plain_record(mode: Record, source: Record) -> Record {
     BenchModeFields::new(mode, source).into_record()
 }
 
 /// `declared_lite_record(detail)`: the record of a cell that was **declared** lite-only (no full was attempted).
-pub fn declared_lite_record(detail: &PyValue) -> Result<PyValue, Failure> {
+pub fn declared_lite_record(detail: &Record) -> Result<Record, Failure> {
     let text = if detail.is_truthy() {
-        detail.display_text().strip()
+        detail.display().strip()
     } else {
         PyStr::default()
     };
@@ -1192,14 +1182,8 @@ pub fn declared_lite_record(detail: &PyValue) -> Result<PyValue, Failure> {
         ));
     }
     Ok(plain_record(
-        PyValue::str(BENCH_MODE_LITE),
-        text_value(
-            Text::new()
-                .lit(BENCH_MODE_SOURCE_DECLARED_PREFIX)
-                .str(&text)
-                .lit(")")
-                .done(),
-        ),
+        Record::string(BENCH_MODE_LITE),
+        text_value(cat!(BENCH_MODE_SOURCE_DECLARED_PREFIX, &text, ")")),
     ))
 }
 
@@ -1207,7 +1191,7 @@ pub fn declared_lite_record(detail: &PyValue) -> Result<PyValue, Failure> {
 
 /// `_miss_source(correlation, events_scanned)`: how a missing cause is described; looked up by hash, so an unhashable
 /// `correlation` is a `TypeError`.
-pub fn miss_source(correlation: &PyValue, events_scanned: &PyValue) -> Result<PyStr, Failure> {
+pub fn miss_source(correlation: &Record, events_scanned: &Record) -> Result<PyStr, Failure> {
     ensure_hashable(correlation)?;
     let prefix = if is_text(correlation, CORRELATION_NOT_SCANNED) {
         lit!("not-scanned(")
@@ -1216,21 +1200,17 @@ pub fn miss_source(correlation: &PyValue, events_scanned: &PyValue) -> Result<Py
     } else {
         lit!("correlation-miss(")
     };
-    Ok(Text::new()
-        .fixed(&prefix)
-        .val(events_scanned)
-        .fixed(&lit!(")"))
-        .done())
+    Ok(cat!(&prefix, (events_scanned).display(), &lit!(")")))
 }
 
 /// `read_cell_lite(raw_path, started)`: the lite raw of this cell as `{lite_verdict, lite_verdict_source,
 /// lite_raw_status}`. It reads, it does not judge; a raw measured before the cell began is a leftover and is not read.
-pub fn read_cell_lite(raw_path: &PyValue, started: Option<Moment>) -> Result<PyValue, Failure> {
+pub fn read_cell_lite(raw_path: &Record, started: Option<Moment>) -> Result<Record, Failure> {
     let absent = || {
         dict_from(vec![
-            ("lite_verdict", PyValue::None),
-            ("lite_verdict_source", PyValue::None),
-            ("lite_raw_status", PyValue::str("absent")),
+            ("lite_verdict", Record::Null),
+            ("lite_verdict_source", Record::Null),
+            ("lite_raw_status", Record::string("absent")),
         ])
     };
     if !raw_path.is_truthy() {
@@ -1240,21 +1220,15 @@ pub fn read_cell_lite(raw_path: &PyValue, started: Option<Moment>) -> Result<PyV
     // `ValueError` (not UTF-8, not JSON, an embedded NUL) is unreadable.
     let unreadable = || {
         dict_from(vec![
-            ("lite_verdict", PyValue::None),
+            ("lite_verdict", Record::Null),
             (
                 "lite_verdict_source",
-                text_value(
-                    Text::new()
-                        .lit("lite_raw(")
-                        .val(raw_path)
-                        .lit(") 판독 실패")
-                        .done(),
-                ),
+                text_value(cat!("lite_raw(", (raw_path).display(), ") 판독 실패")),
             ),
-            ("lite_raw_status", PyValue::str("unreadable")),
+            ("lite_raw_status", Record::string("unreadable")),
         ])
     };
-    let bytes = match open_target(raw_path) {
+    let bytes = match open_target(CampaignField::Open(raw_path)) {
         Ok(OpenTarget::Path(path)) => {
             let os = match os_string(&path) {
                 Ok(os) => os,
@@ -1281,32 +1255,17 @@ pub fn read_cell_lite(raw_path: &PyValue, started: Option<Moment>) -> Result<PyV
         Err(error) if error.class == "ValueError" => return Ok(unreadable()),
         Err(error) => return Err(error),
     };
-    let Ok(text) = decode_file_text(&bytes) else {
-        return Ok(unreadable());
-    };
-    let raw = match loads_text(&text) {
+    let raw = match CampaignRecord::parse_file(&bytes) {
         Ok(raw) => raw,
-        Err(error @ LoadError::TooDeep { .. }) => {
-            let rendered = error.to_string();
-            return Err(Failure::new(
-                "RecursionError",
-                rendered
-                    .strip_prefix("RecursionError: ")
-                    .unwrap_or(&rendered),
-            ));
-        }
+        Err(error @ wire::Error::TooDeep { .. }) => return Err(wire_load_failure(&error)),
         Err(_) => return Ok(unreadable()),
     };
-    let raw = CampaignRecord::from_wire(raw);
     let reading = raw.value();
-    let measured_value = reading.is_object().then(|| {
-        reading
-            .get("measured_utc")
-            .unwrap_or(CampaignField::NULL)
-            .to_wire()
-    });
-    let measured = match &measured_value {
-        Some(value) => match parse_utc(value, "lite raw measured_utc") {
+    let measured_value = reading
+        .is_object()
+        .then(|| reading.get("measured_utc").unwrap_or(CampaignField::NULL));
+    let measured = match measured_value {
+        Some(value) => match parse_event_utc(value, "lite raw measured_utc") {
             Ok(instant) => Some(instant),
             Err(error) if is_classify_error(&error) => None,
             Err(error) => return Err(error),
@@ -1324,23 +1283,17 @@ pub fn read_cell_lite(raw_path: &PyValue, started: Option<Moment>) -> Result<PyV
     };
     if measured.is_none() || before_start {
         return Ok(dict_from(vec![
-            ("lite_verdict", PyValue::None),
-            ("lite_raw_status", PyValue::str("stale")),
+            ("lite_verdict", Record::Null),
+            ("lite_raw_status", Record::string("stale")),
             (
                 "lite_verdict_source",
-                text_value(
-                    Text::new()
-                        .lit("lite_raw(")
-                        .val(raw_path)
-                        .lit(") measured_utc=")
-                        .lit(
-                            &measured_value
-                                .as_ref()
-                                .map_or_else(|| "None".to_string(), PyValue::repr),
-                        )
-                        .lit(" 가 셀 시작 전이거나 없다 — 이번 셀의 판정이 아니다")
-                        .done(),
-                ),
+                text_value(cat!(
+                    "lite_raw(",
+                    (raw_path).display(),
+                    ") measured_utc=",
+                    &measured_value.map_or_else(|| "None".to_string(), CampaignField::repr),
+                    " 가 셀 시작 전이거나 없다 — 이번 셀의 판정이 아니다",
+                )),
             ),
         ]));
     }
@@ -1348,18 +1301,16 @@ pub fn read_cell_lite(raw_path: &PyValue, started: Option<Moment>) -> Result<PyV
         (
             "lite_verdict",
             read_lite_verdict_record(reading)
-                .map_or(PyValue::None, |verdict| PyValue::str(verdict.label())),
+                .map_or(Record::Null, |verdict| Record::string(verdict.label())),
         ),
-        ("lite_raw_status", PyValue::str("fresh")),
+        ("lite_raw_status", Record::string("fresh")),
         (
             "lite_verdict_source",
-            text_value(
-                Text::new()
-                    .lit("lite_raw(")
-                    .val(raw_path)
-                    .lit(") · lite_metrics.read_lite_verdict")
-                    .done(),
-            ),
+            text_value(cat!(
+                "lite_raw(",
+                (raw_path).display(),
+                ") · lite_metrics.read_lite_verdict"
+            )),
         ),
     ]))
 }
@@ -1369,17 +1320,17 @@ pub fn read_cell_lite(raw_path: &PyValue, started: Option<Moment>) -> Result<PyV
 /// is not success. `correlation` (optional) says why a missing cause is missing; `lite` (optional) carries the lite
 /// verdict of this cell's raw and explains a failed measurement after a carried-out kill.
 pub fn classify(
-    serve_rc: &PyValue,
-    measure_rc: &PyValue,
-    kill_hits: &PyValue,
-    events_scanned: &PyValue,
-    correlation: &PyValue,
-    lite: &PyValue,
-) -> Result<PyValue, Failure> {
-    let hits = iterate_borrowed(kill_hits)?;
-    let mut executed: Vec<&PyValue> = Vec::new();
-    for hit in hits.as_slice() {
-        let kind = subscript(hit, "kind")?;
+    serve_rc: &Record,
+    measure_rc: &Record,
+    kill_hits: &Record,
+    events_scanned: &Record,
+    correlation: &Record,
+    lite: &Record,
+) -> Result<Record, Failure> {
+    let hits = ReportValue::items(kill_hits)?;
+    let mut executed: Vec<&Record> = Vec::new();
+    for hit in hits.iter() {
+        let kind = hit.required("kind")?;
         if KILL_EVENT_KINDS.iter().any(|name| is_text(kind, name)) {
             executed.push(hit);
         }
@@ -1387,59 +1338,55 @@ pub fn classify(
     let unseen = is_text(correlation, CORRELATION_NOT_SCANNED)
         || is_text(correlation, CORRELATION_UNAVAILABLE);
     let events_source = || {
-        text_value(
-            Text::new()
-                .fixed(&lit!("events("))
-                .val(events_scanned)
-                .fixed(&lit!(")"))
-                .done(),
-        )
+        text_value(cat!(
+            &lit!("events("),
+            (events_scanned).display(),
+            &lit!(")")
+        ))
     };
     if !equals_zero(serve_rc) {
         if !executed.is_empty() {
             let (kind, ts) = first_kill(&executed)?;
             return Ok(cell_result(
-                PyValue::Str(lit!(OUTCOME_SERVE_FAILED)),
+                Record::from_text(lit!(OUTCOME_SERVE_FAILED)),
                 kind.clone(),
                 events_source(),
                 kill_hits.clone(),
-                Text::new()
-                    .fixed(&lit!("서빙이 성립하지 않았다(rc="))
-                    .val(serve_rc)
-                    .fixed(&lit!("). 구간 안에서 "))
-                    .val(kind)
-                    .fixed(&lit!(" 가 "))
-                    .val(ts)
-                    .fixed(&lit!(" 에 **집행**됐다 — 이 죽음은 모델·빌드 평면의 구동불가가 아니라 호스트 평면의 사살이다."))
-                    .done(),
+                cat!(
+                    &lit!("서빙이 성립하지 않았다(rc="),
+                    (serve_rc).display(),
+                    &lit!("). 구간 안에서 "),
+                    (kind).display(),
+                    &lit!(" 가 "),
+                    (ts).display(),
+                    &lit!(" 에 **집행**됐다 — 이 죽음은 모델·빌드 평면의 구동불가가 아니라 호스트 평면의 사살이다."),
+                ),
             ));
         }
         let source = miss_source(correlation, events_scanned)?;
         return Ok(cell_result(
-            PyValue::Str(lit!(OUTCOME_SERVE_FAILED)),
-            PyValue::None,
+            Record::from_text(lit!(OUTCOME_SERVE_FAILED)),
+            Record::Null,
             text_value(source),
             kill_hits.clone(),
-            Text::new()
-                .fixed(&lit!(
-                    "서빙이 성립하지 않아 측정 단계에 도달하지 않았다(rc="
-                ))
-                .val(serve_rc)
-                .fixed(&lit!("). "))
-                .fixed(&if unseen {
+            cat!(
+                &lit!("서빙이 성립하지 않아 측정 단계에 도달하지 않았다(rc="),
+                (serve_rc).display(),
+                &lit!("). "),
+                &if unseen {
                     lit!("대조 대상 노드 중 구간을 보지 못한 노드가 있다")
                 } else {
                     lit!("구간 안에 집행된 사살 이벤트는 없다")
-                })
-                .fixed(&lit!(" — 사인을 추측하지 않는다."))
-                .done(),
+                },
+                &lit!(" — 사인을 추측하지 않는다."),
+            ),
         ));
     }
-    if matches!(measure_rc.peel(), PyValue::None) {
+    if matches!(measure_rc, Record::Null) {
         return Ok(cell_result(
-            PyValue::Str(lit!(OUTCOME_NOT_MEASURED)),
-            PyValue::None,
-            PyValue::None,
+            Record::from_text(lit!(OUTCOME_NOT_MEASURED)),
+            Record::Null,
+            Record::Null,
             kill_hits.clone(),
             lit!("서빙은 성립했으나 측정 단계에 들어가지 않았다(rc 부재) — 성공으로 집계하지 않는다."),
         ));
@@ -1448,69 +1395,65 @@ pub fn classify(
         if !executed.is_empty() {
             let (kind, ts) = first_kill(&executed)?;
             return Ok(cell_result(
-                PyValue::Str(lit!(OUTCOME_MEASUREMENT_VOID)),
+                Record::from_text(lit!(OUTCOME_MEASUREMENT_VOID)),
                 kind.clone(),
                 events_source(),
                 kill_hits.clone(),
-                Text::new()
-                    .fixed(&lit!("서빙은 성립했으나 "))
-                    .val(kind)
-                    .fixed(&lit!(" 가 "))
-                    .val(ts)
-                    .fixed(&lit!(" 에 집행되어 측정이 파괴됐다."))
-                    .done(),
+                cat!(
+                    &lit!("서빙은 성립했으나 "),
+                    (kind).display(),
+                    &lit!(" 가 "),
+                    (ts).display(),
+                    &lit!(" 에 집행되어 측정이 파괴됐다."),
+                ),
             ));
         }
         let lite_value = if lite.is_truthy() { lite } else { &*EMPTY_DICT };
-        let lite_map = as_get_target(lite_value)?;
-        let lite_verdict = or_none_ref(lite_map.get("lite_verdict"));
+        let lite_verdict = lite_value.get_or_null("lite_verdict")?;
         ensure_hashable(lite_verdict)?;
         if let Some((_, void_reason)) = LITE_VOID_REASONS
             .iter()
             .find(|(name, _)| is_text(lite_verdict, name))
         {
-            let source = lite_map
-                .get("lite_verdict_source")
-                .cloned()
-                .ok_or_else(|| key_error("lite_verdict_source"))?;
+            let source = lite_value.required("lite_verdict_source")?.clone();
             let explanation = if is_text(lite_verdict, "server_failed") {
                 lit!("서버가 응답했지만 실패했다(실사용 불가 · 재발동 제안 대상)")
             } else {
                 lit!("요청이 서버에 닿지 못했다(하네스 결함 · cap 차감 ✗)")
             };
             return Ok(cell_result(
-                PyValue::Str(lit!(OUTCOME_MEASUREMENT_VOID)),
-                PyValue::str(void_reason),
+                Record::from_text(lit!(OUTCOME_MEASUREMENT_VOID)),
+                Record::string(void_reason),
                 source,
                 kill_hits.clone(),
-                Text::new()
-                    .fixed(&lit!("서빙은 성립했으나 lite 게이트가 불통과였다(rc="))
-                    .val(measure_rc)
-                    .fixed(&lit!(" · lite_verdict="))
-                    .val(lite_verdict)
-                    .fixed(&lit!(") — "))
-                    .fixed(&explanation)
-                    .fixed(&lit!(". 구간 안에 집행된 사살은 없다."))
-                    .done(),
+                cat!(
+                    &lit!("서빙은 성립했으나 lite 게이트가 불통과였다(rc="),
+                    (measure_rc).display(),
+                    &lit!(" · lite_verdict="),
+                    (lite_verdict).display(),
+                    &lit!(") — "),
+                    &explanation,
+                    &lit!(". 구간 안에 집행된 사살은 없다."),
+                ),
             ));
         }
         let source = miss_source(correlation, events_scanned)?;
         return Ok(cell_result(
-            PyValue::Str(lit!(OUTCOME_MEASUREMENT_VOID)),
-            PyValue::Str(lit!("unknown")),
+            Record::from_text(lit!(OUTCOME_MEASUREMENT_VOID)),
+            Record::from_text(lit!("unknown")),
             text_value(source),
             kill_hits.clone(),
-            Text::new()
-                .fixed(&lit!("서빙은 성립했으나 측정이 실패했고(rc="))
-                .val(measure_rc)
-                .fixed(&lit!(") "))
-                .fixed(&if unseen {
+            cat!(
+                &lit!("서빙은 성립했으나 측정이 실패했고(rc="),
+                (measure_rc).display(),
+                &lit!(") "),
+                &if unseen {
                     lit!("대조 대상 노드 중 구간을 보지 못한 노드가 있다")
                 } else {
                     lit!("구간 안에 집행된 사살 이벤트가 없다")
-                })
-                .fixed(&lit!(" — 사인을 추측하지 않는다."))
-                .done(),
+                },
+                &lit!(" — 사인을 추측하지 않는다."),
+            ),
         ));
     }
     let note = if executed.is_empty() {
@@ -1522,43 +1465,43 @@ pub fn classify(
         ))
     };
     Ok(cell_result(
-        PyValue::Str(lit!(OUTCOME_MEASURED)),
-        PyValue::None,
-        PyValue::None,
+        Record::from_text(lit!(OUTCOME_MEASURED)),
+        Record::Null,
+        Record::Null,
         kill_hits.clone(),
         note,
     ))
 }
 
 /// `first["kind"]`, `first["ts"]` of the first carried-out kill (the `KeyError` of a hit without a time).
-fn first_kill<'a>(executed: &[&'a PyValue]) -> Result<(&'a PyValue, &'a PyValue), Failure> {
+fn first_kill<'a>(executed: &[&'a Record]) -> Result<(&'a Record, &'a Record), Failure> {
     let first = executed[0];
-    Ok((subscript(first, "kind")?, subscript(first, "ts")?))
+    Ok((first.required("kind")?, first.required("ts")?))
 }
 
 /// The five-key cell close in the original's key order.
 fn cell_result(
-    outcome: PyValue,
-    void_reason: PyValue,
-    void_reason_source: PyValue,
-    kill_events: PyValue,
+    outcome: Record,
+    void_reason: Record,
+    void_reason_source: Record,
+    kill_events: Record,
     note: PyStr,
-) -> PyValue {
-    PyValue::Dict(PyDict::from_distinct_entries([
-        (lit!("cell_outcome"), outcome),
-        (lit!("void_reason"), void_reason),
-        (lit!("void_reason_source"), void_reason_source),
-        (lit!("kill_events"), kill_events),
-        (lit!("note"), text_value(note)),
-    ]))
+) -> Record {
+    Record::object([
+        ("cell_outcome", outcome),
+        ("void_reason", void_reason),
+        ("void_reason_source", void_reason_source),
+        ("kill_events", kill_events),
+        ("note", text_value(note)),
+    ])
 }
 
 /// `{}` for `(lite or {})`.
-static EMPTY_DICT: std::sync::LazyLock<PyValue> =
-    std::sync::LazyLock::new(|| PyValue::Dict(PyDict::new()));
+static EMPTY_DICT: std::sync::LazyLock<Record> =
+    std::sync::LazyLock::new(|| Record::Object(Vec::new()));
 
-fn or_none_ref(value: Option<&PyValue>) -> &PyValue {
-    static NONE: PyValue = PyValue::None;
+fn or_none_ref(value: Option<&Record>) -> &Record {
+    static NONE: Record = Record::Null;
     value.unwrap_or(&NONE)
 }
 
@@ -1568,15 +1511,15 @@ fn or_none_ref(value: Option<&PyValue>) -> &PyValue {
 /// files that were read. An `OSError` is warned about on stderr and the file is left out; it is never read as "no
 /// events".
 pub fn read_events(
-    paths: &[PyValue],
+    paths: &[Record],
     diagnostics: &mut Diagnostics,
-) -> Result<(Vec<PyValue>, Vec<PyValue>), Failure> {
-    let mut lines: Vec<PyValue> = Vec::new();
-    let mut scanned: Vec<PyValue> = Vec::new();
+) -> Result<(Vec<Record>, Vec<Record>), Failure> {
+    let mut lines: Vec<Record> = Vec::new();
+    let mut scanned: Vec<Record> = Vec::new();
     for path in paths {
         // `open(path, encoding="utf-8", errors="replace")`: a string is a path, an integer a descriptor. A failure is
         // kept as the `str(OSError)` the warning prints.
-        let read: Result<Vec<u8>, String> = match open_target(path)? {
+        let read: Result<Vec<u8>, String> = match open_target(CampaignField::Open(path))? {
             OpenTarget::Path(text) => {
                 let os = os_string(&text).map_err(|error| error.into_failure())?;
                 std::fs::read(std::path::Path::new(&os))
@@ -1593,15 +1536,13 @@ pub fn read_events(
                 scanned.push(path.clone());
             }
             Err(why) => {
-                diagnostics.write(
-                    &Text::new()
-                        .lit("[classify_cell] WARN events 판독 실패(")
-                        .val(path)
-                        .lit("): ")
-                        .lit(&why)
-                        .lit("\n")
-                        .done(),
-                );
+                diagnostics.write(&cat!(
+                    "[classify_cell] WARN events 판독 실패(",
+                    (path).display(),
+                    "): ",
+                    &why,
+                    "\n",
+                ));
             }
         }
     }
@@ -1637,20 +1578,20 @@ fn decode_replacing_with_newlines(bytes: &[u8]) -> PyStr {
 }
 
 /// `file.readlines()`: lines end at `\n` and keep it.
-fn split_lines_keeping_newlines(text: &PyStr) -> Vec<PyValue> {
+fn split_lines_keeping_newlines(text: &PyStr) -> Vec<Record> {
     let points = text.code_points();
     let mut lines = Vec::new();
     let mut start = 0;
     for (index, &point) in points.iter().enumerate() {
         if point == '\n' as u32 {
-            lines.push(PyValue::Str(PyStr::from_code_points(
+            lines.push(Record::from_text(PyStr::from_code_points(
                 points[start..=index].to_vec(),
             )));
             start = index + 1;
         }
     }
     if start < points.len() {
-        lines.push(PyValue::Str(PyStr::from_code_points(
+        lines.push(Record::from_text(PyStr::from_code_points(
             points[start..].to_vec(),
         )));
     }
@@ -1659,9 +1600,9 @@ fn split_lines_keeping_newlines(text: &PyStr) -> Vec<PyValue> {
 
 /// The `TypeError` of `os.path.join(repo, *parts, node, ...)` for a non-string argument: the first argument is checked by
 /// `os.fspath` itself, a later one by `genericpath._check_arg_types` (which names its class with `repr`).
-fn join_parts_error(first: &PyValue, node: &PyValue) -> Failure {
-    match (first.peel(), node.peel()) {
-        (PyValue::Str(_), _) => type_error(&format!(
+fn join_parts_error(first: &Record, node: &Record) -> Failure {
+    match (first, node) {
+        (Record::String(_), _) => type_error(&format!(
             "join() argument must be str, bytes, or os.PathLike object, not '{}'",
             node.type_name()
         )),
@@ -1674,12 +1615,12 @@ fn join_parts_error(first: &PyValue, node: &PyValue) -> Failure {
 
 /// `read(node, remote)` of `scan_node_events`: the node's events files and their lines.
 fn read_node(
-    repo: &PyValue,
-    node: &PyValue,
+    repo: &Record,
+    node: &Record,
     remote: bool,
     diagnostics: &mut Diagnostics,
-) -> Result<PyDict, Failure> {
-    let (PyValue::Str(repo_text), PyValue::Str(node_text)) = (repo.peel(), node.peel()) else {
+) -> Result<Record, Failure> {
+    let (Some(repo_text), Some(node_text)) = (repo.as_text(), node.as_text()) else {
         return Err(join_parts_error(repo, node));
     };
     let locations: Vec<&[&str]> = if remote {
@@ -1694,9 +1635,9 @@ fn read_node(
         let owned: Vec<PyStr> = parts.iter().map(|part| PyStr::new(part)).collect();
         tail.extend(owned.iter());
         let events = PyStr::new("events");
-        tail.push(node_text);
+        tail.push(&node_text);
         tail.push(&events);
-        let directory = ospath::join(repo_text, &tail);
+        let directory = ospath::join(&repo_text, &tail);
         for candidate in ospath::entries_ending_with(&directory, ".jsonl") {
             if ospath::isfile(&candidate) {
                 found.push(candidate);
@@ -1705,13 +1646,13 @@ fn read_node(
         found.sort_by(|a, b| a.code_points().cmp(b.code_points()));
         paths.extend(found);
     }
-    let path_values: Vec<PyValue> = paths.into_iter().map(PyValue::Str).collect();
+    let path_values: Vec<Record> = paths.into_iter().map(Record::from_text).collect();
     let (lines, got) = read_events(&path_values, diagnostics)?;
-    let mut scan = PyDict::with_capacity(6);
+    let mut scan = Record::Object(Vec::with_capacity(6));
     scan.set("node", node.clone());
-    scan.set("remote", PyValue::Bool(remote));
-    scan.set("files", PyValue::List(got));
-    scan.set("lines", PyValue::List(lines));
+    scan.set("remote", Record::Bool(remote));
+    scan.set("files", Record::Array(got));
+    scan.set("lines", Record::Array(lines));
     scan.set("repo", repo.clone());
     Ok(scan)
 }
@@ -1719,58 +1660,58 @@ fn read_node(
 /// `scan_node_events(repo, plan)`: reads each planned node's events. When the plan could not be determined only this
 /// node's local records are read, and the rest is one `(미정)` entry that is `not_scanned` - never `miss`.
 pub fn scan_node_events(
-    repo: &PyValue,
-    plan: &PyValue,
+    repo: &Record,
+    plan: &Record,
     diagnostics: &mut Diagnostics,
-) -> Result<PyValue, Failure> {
-    let mut scans: Vec<PyValue> = Vec::new();
+) -> Result<Record, Failure> {
+    let mut scans: Vec<Record> = Vec::new();
     let Some(plan_map) = dict_of(plan) else {
-        return Ok(PyValue::List(scans));
+        return Ok(Record::Array(scans));
     };
     if truthy(plan_map.get("undeterminable")) {
         let self_node = or_none(plan_map.get("self_node"));
         if path_segment(&self_node) {
             let mut scan = read_node(repo, &self_node, false, diagnostics)?;
-            scan.set("fallback", PyValue::Bool(true));
-            scans.push(PyValue::Dict(scan));
+            scan.set("fallback", Record::Bool(true));
+            scans.push(scan);
         }
         scans.push(dict_from(vec![
-            ("node", PyValue::str(UNIDENTIFIED_NODE)),
-            ("remote", PyValue::Bool(true)),
-            ("unidentified", PyValue::Bool(true)),
-            ("files", PyValue::List(Vec::new())),
-            ("lines", PyValue::List(Vec::new())),
+            ("node", Record::string(UNIDENTIFIED_NODE)),
+            ("remote", Record::Bool(true)),
+            ("unidentified", Record::Bool(true)),
+            ("files", Record::Array(Vec::new())),
+            ("lines", Record::Array(Vec::new())),
             ("repo", repo.clone()),
         ]));
-        return Ok(PyValue::List(scans));
+        return Ok(Record::Array(scans));
     }
     let nodes = or_none(plan_map.get("nodes"));
     let nodes = if nodes.is_truthy() {
         nodes
     } else {
-        PyValue::List(Vec::new())
+        Record::Array(Vec::new())
     };
     for node in iterate(&nodes)? {
         let self_node = or_none(plan_map.get("self_node"));
         let remote = !equals(&node, &self_node);
-        scans.push(PyValue::Dict(read_node(repo, &node, remote, diagnostics)?));
+        scans.push(read_node(repo, &node, remote, diagnostics)?);
     }
-    Ok(PyValue::List(scans))
+    Ok(Record::Array(scans))
 }
 
 /// The plan under construction in `events_node_plan` (the same dict the original mutates).
-struct Plan(PyDict);
+struct Plan(Record);
 
 impl Plan {
-    fn new(topology: &PyValue, manifest_path: &PyValue) -> Self {
-        let mut map = PyDict::with_capacity(8);
+    fn new(topology: &Record, manifest_path: &Record) -> Self {
+        let mut map = Record::Object(Vec::with_capacity(8));
         map.set("topology", topology.clone());
-        map.set("nodes", PyValue::List(Vec::new()));
-        map.set("self_node", PyValue::None);
-        map.set("self_node_source", PyValue::None);
-        map.set("source", PyValue::None);
-        map.set("undeterminable", PyValue::None);
-        map.set("excluded_rule", PyValue::None);
+        map.set("nodes", Record::Array(Vec::new()));
+        map.set("self_node", Record::Null);
+        map.set("self_node_source", Record::Null);
+        map.set("source", Record::Null);
+        map.set("undeterminable", Record::Null);
+        map.set("excluded_rule", Record::Null);
         map.set("manifest", manifest_path.clone());
         Plan(map)
     }
@@ -1779,7 +1720,7 @@ impl Plan {
 /// The answer of the node-identity resolver, asked at most once per plan.
 struct SelfIdentity<'a> {
     owners: &'a Owners,
-    repo: &'a PyValue,
+    repo: &'a Record,
     answer: Option<(Option<PyStr>, PyStr)>,
 }
 
@@ -1796,20 +1737,20 @@ impl SelfIdentity<'_> {
 /// correlation must read. The plan's `undeterminable` is set when none can be named; even then `self_node` (when the
 /// resolver names it) is read, because this node's records share the host clock.
 pub fn events_node_plan(
-    topology: &PyValue,
-    measured_node: &PyValue,
-    measured_node_source: &PyValue,
-    manifest_path: &PyValue,
-    repo: &PyValue,
+    topology: &Record,
+    measured_node: &Record,
+    measured_node_source: &Record,
+    manifest_path: &Record,
+    repo: &Record,
     owners: &Owners,
-) -> Result<PyValue, Failure> {
+) -> Result<Record, Failure> {
     let mut plan = Plan::new(topology, manifest_path);
     let mut identity = SelfIdentity {
         owners,
         repo,
         answer: None,
     };
-    let node_value = |node: &Option<PyStr>| node.clone().map_or(PyValue::None, PyValue::Str);
+    let node_value = |node: &Option<PyStr>| node.clone().map_or(Record::Null, Record::from_text);
 
     // `bad(reason)`
     macro_rules! bad {
@@ -1822,77 +1763,68 @@ pub fn events_node_plan(
                 if path_segment(&named) {
                     named
                 } else {
-                    PyValue::None
+                    Record::Null
                 },
             );
             plan.0.set("self_node_source", text_value(source));
-            return Ok(PyValue::Dict(plan.0));
+            return Ok(plan.0);
         }};
     }
 
     if is_text(topology, "single") {
-        let given = !matches!(measured_node.peel(), PyValue::None);
-        let (node, source): (PyValue, PyStr) = if given {
+        let given = !matches!(measured_node, Record::Null);
+        let (node, source): (Record, PyStr) = if given {
             let note = if measured_node_source.is_truthy() {
                 measured_node_source.clone()
             } else {
-                PyValue::str("출처 미기재")
+                Record::string("출처 미기재")
             };
             (
                 measured_node.clone(),
-                Text::new()
-                    .lit("sweep_index.meta.measured_node=")
-                    .val(measured_node)
-                    .lit("(")
-                    .val(&note)
-                    .lit(")")
-                    .done(),
+                cat!(
+                    "sweep_index.meta.measured_node=",
+                    (measured_node).display(),
+                    "(",
+                    (&note).display(),
+                    ")",
+                ),
             )
         } else {
             let (node, why) = identity.get()?;
-            (
-                node_value(&node),
-                Text::new().lit("이 노드 — ").str(&why).done(),
-            )
+            (node_value(&node), cat!("이 노드 — ", &why))
         };
         if is_text(&node, MEASURED_NODE_CLUSTER) || !path_segment(&node) {
-            bad!(Text::new()
-                .lit("single 인데 측정 노드를 정하지 못했다(")
-                .lit(&node.repr())
-                .lit(" ← ")
-                .str(&source)
-                .lit(")")
-                .done());
+            bad!(cat!(
+                "single 인데 측정 노드를 정하지 못했다(",
+                &node.repr(),
+                " ← ",
+                &source,
+                ")"
+            ));
         }
-        plan.0.set("nodes", PyValue::List(vec![node.clone()]));
+        plan.0.set("nodes", Record::Array(vec![node.clone()]));
         plan.0.set("self_node", node);
         plan.0.set("self_node_source", text_value(source.clone()));
         plan.0.set(
             "source",
-            text_value(
-                Text::new()
-                    .lit("single: 측정 노드만 — ")
-                    .str(&source)
-                    .done(),
-            ),
+            text_value(cat!("single: 측정 노드만 — ", &source)),
         );
         plan.0.set(
             "excluded_rule",
-            PyValue::str("single 의 노드는 각자 독립 서빙이다 — 다른 노드(docs/logs/<다른 노드>)의 사살은 이 측정의 사인이 아니므로 대조하지 않는다"),
+            Record::string("single 의 노드는 각자 독립 서빙이다 — 다른 노드(docs/logs/<다른 노드>)의 사살은 이 측정의 사인이 아니므로 대조하지 않는다"),
         );
-        return Ok(PyValue::Dict(plan.0));
+        return Ok(plan.0);
     }
     if is_text(topology, "multi") {
-        if !matches!(measured_node.peel(), PyValue::None)
-            && !is_text(measured_node, MEASURED_NODE_CLUSTER)
+        if !matches!(measured_node, Record::Null) && !is_text(measured_node, MEASURED_NODE_CLUSTER)
         {
-            bad!(Text::new()
-                .lit("multi 인데 measured_node=")
-                .lit(&measured_node.repr())
-                .lit(" — 분산 서빙의 측정 정체성은 쌍(")
-                .lit(MEASURED_NODE_CLUSTER)
-                .lit(")이다")
-                .done());
+            bad!(cat!(
+                "multi 인데 measured_node=",
+                &measured_node.repr(),
+                " — 분산 서빙의 측정 정체성은 쌍(",
+                MEASURED_NODE_CLUSTER,
+                ")이다",
+            ));
         }
         let Some(mut contract) = owners.open_role_contract()? else {
             bad!(PyStr::new(
@@ -1901,28 +1833,28 @@ pub fn events_node_plan(
         };
         let manifest_is_file = manifest_path.is_truthy() && isfile_value(manifest_path)?;
         if !manifest_is_file {
-            bad!(Text::new()
-                .lit("manifest 부재(")
-                .val(manifest_path)
-                .lit(") — 참여 노드를 읽을 사실이 없다")
-                .done());
+            bad!(cat!(
+                "manifest 부재(",
+                (manifest_path).display(),
+                ") — 참여 노드를 읽을 사실이 없다"
+            ));
         }
-        let manifest_text = ospath::fspath(manifest_path)?;
+        let manifest_text = fspath(manifest_path)?;
         let doc = match contract.load_yaml(&manifest_text)? {
             Ok(doc) => doc,
-            Err(raised) => bad!(Text::new()
-                .lit("manifest 판독 실패(")
-                .val(manifest_path)
-                .lit("): ")
-                .str(&raised.message)
-                .done()),
+            Err(raised) => bad!(cat!(
+                "manifest 판독 실패(",
+                (manifest_path).display(),
+                "): ",
+                &raised.message
+            )),
         };
         if !doc.is_dict() {
-            bad!(Text::new()
-                .lit("manifest 가 객체가 아니다(")
-                .val(manifest_path)
-                .lit(")")
-                .done());
+            bad!(cat!(
+                "manifest 가 객체가 아니다(",
+                (manifest_path).display(),
+                ")"
+            ));
         }
         // An exception of `evaluate_manifest` is not caught by the original: it propagates. The documents stay with the
         // owner; only what the next lines read is fetched.
@@ -1936,7 +1868,7 @@ pub fn events_node_plan(
         let violations = contract.get(&result, "violations")?;
         if violations.as_ref().is_some_and(Descriptor::is_truthy) {
             let violations = violations.expect("checked");
-            let mut codes: Vec<PyValue> = Vec::new();
+            let mut codes = Vec::new();
             for violation in contract.items(&violations)? {
                 if !violation.is_dict() {
                     return Err(Failure::new(
@@ -1946,116 +1878,133 @@ pub fn events_node_plan(
                 }
                 codes.push(match contract.get(&violation, "code")? {
                     Some(code) => code.type_only(),
-                    None => PyValue::str("?"),
+                    None => Argument::Text(vec![u32::from('?')]),
                 });
             }
-            bad!(Text::new()
-                .lit("node_role_contract 위반: ")
-                .str(&join_values("; ", &codes)?)
-                .done());
+            let mut joined = PyStr::default();
+            for (index, code) in codes.iter().enumerate() {
+                let Argument::Text(points) = code.deref() else {
+                    return Err(Failure::new(
+                        "TypeError",
+                        &format!(
+                            "sequence item {index}: expected str instance, {} found",
+                            code.type_name()
+                        ),
+                    ));
+                };
+                if index > 0 {
+                    joined.push_str("; ");
+                }
+                joined.push_py(&PyStr::from_code_points(points.clone()));
+            }
+            bad!(cat!("node_role_contract 위반: ", joined));
         }
         let nodes = contract.get(&doc, "nodes")?;
         let node_items = match nodes {
             Some(nodes) if nodes.is_truthy() => contract.items(&nodes)?,
             _ => Vec::new(),
         };
-        let mut roles: Vec<PyValue> = Vec::new();
+        let mut roles = Vec::new();
         for node in node_items {
             if node.is_dict() {
                 roles.push(match contract.get(&node, "role")? {
                     // A tuple's content decides hashing and equality; a list or dict is unhashable whatever it holds.
                     Some(role @ Descriptor::Container { kind: "tuple", .. }) => {
-                        contract.materialize(&role)?
+                        contract.materialize_tuple(&role)?
                     }
                     Some(role) => role.type_only(),
-                    None => PyValue::None,
+                    None => Argument::Null,
                 });
             }
         }
         for role in &roles {
-            ensure_hashable(role)?;
+            role.ensure_hashable()
+                .map_err(|message| Failure::new("TypeError", &message))?;
         }
-        let distinct = roles
+        let mut seen = std::collections::HashSet::new();
+        let slugs = roles
             .iter()
-            .enumerate()
-            .filter(|(at, role)| roles[..*at].iter().all(|earlier| !equals(earlier, role)))
-            .count();
-        if roles.is_empty() || distinct != roles.len() || !roles.iter().all(path_segment) {
-            bad!(Text::new()
-                .lit("manifest nodes[].role 로 참여 노드를 정할 수 없다(")
-                .lit(&PyValue::List(roles.clone()).repr())
-                .lit(" — node_id = role 슬러그 · 비었거나 중복)")
-                .done());
-        }
+            .map(|role| {
+                let Argument::Text(points) = role.deref() else {
+                    return None;
+                };
+                let text = PyStr::from_code_points(points.clone());
+                (segment_text(&text) && seen.insert(points.as_slice()))
+                    .then(|| Record::from_text(text))
+            })
+            .collect::<Option<Vec<_>>>();
+        let Some(roles) = slugs.filter(|roles| !roles.is_empty()) else {
+            bad!(cat!(
+                "manifest nodes[].role 로 참여 노드를 정할 수 없다(",
+                &Argument::List(roles).repr(),
+                " — node_id = role 슬러그 · 비었거나 중복)",
+            ));
+        };
         let (self_node, self_source) = identity.get()?;
         let self_value = node_value(&self_node);
         let joined = join_values(",", &roles)?;
         if !roles.iter().any(|role| equals(&self_value, role)) {
-            bad!(Text::new()
-                .lit("이 노드(")
-                .lit(&self_value.repr())
-                .lit(" ← ")
-                .str(&self_source)
-                .lit(")가 manifest nodes[].role(")
-                .str(&joined)
-                .lit(")에 없다 — 어느 노드의 events 가 이 저장소의 것인지 모른다")
-                .done());
+            bad!(cat!(
+                "이 노드(",
+                &self_value.repr(),
+                " ← ",
+                &self_source,
+                ")가 manifest nodes[].role(",
+                &joined,
+                ")에 없다 — 어느 노드의 events 가 이 저장소의 것인지 모른다",
+            ));
         }
-        plan.0.set("nodes", PyValue::List(roles));
+        plan.0.set("nodes", Record::Array(roles));
         plan.0.set("self_node", self_value);
         plan.0.set("self_node_source", text_value(self_source));
         plan.0.set(
             "source",
-            text_value(
-                Text::new()
-                    .lit("multi: 서빙 참여 노드 전부 — manifest nodes[].role(")
-                    .str(&joined)
-                    .lit(") · node_role_contract 위반 0")
-                    .done(),
-            ),
+            text_value(cat!(
+                "multi: 서빙 참여 노드 전부 — manifest nodes[].role(",
+                &joined,
+                ") · node_role_contract 위반 0",
+            )),
         );
-        return Ok(PyValue::Dict(plan.0));
+        return Ok(plan.0);
     }
-    bad!(Text::new()
-        .lit("topology=")
-        .lit(&topology.repr())
-        .lit(" — 대조 대상 노드 규칙이 없다(single|multi)")
-        .done())
+    bad!(cat!(
+        "topology=",
+        &topology.repr(),
+        " — 대조 대상 노드 규칙이 없다(single|multi)"
+    ))
 }
 
 /// `os.path.isfile(value)` for a value of any type: a string is a path, an integer is a descriptor, others raise.
-fn isfile_value(value: &PyValue) -> Result<bool, Failure> {
-    match value.peel() {
-        PyValue::Str(path) => Ok(ospath::isfile(path)),
-        PyValue::Int(_) | PyValue::Bool(_) => {
-            let descriptor = match value.peel() {
-                PyValue::Bool(flag) => Some(i64::from(*flag)),
-                PyValue::Int(number) => num_traits::ToPrimitive::to_i64(number),
-                _ => None,
-            };
-            Ok(descriptor
-                .and_then(|fd| std::fs::metadata(format!("/proc/self/fd/{fd}")).ok())
-                .is_some_and(|data| data.is_file()))
-        }
-        other => Err(type_error(&format!(
-            "stat: path should be string, bytes, os.PathLike or integer, not {}",
-            other.type_name()
-        ))),
+fn isfile_value(value: &Record) -> Result<bool, Failure> {
+    if let Some(path) = value.as_text() {
+        return Ok(ospath::isfile(&path));
     }
+    if let Some(crate::campaign_record::RecordNumber::Int(number)) =
+        CampaignField::Open(value).number()
+    {
+        return Ok(number
+            .to_i64()
+            .and_then(|fd| std::fs::metadata(format!("/proc/self/fd/{fd}")).ok())
+            .is_some_and(|data| data.is_file()));
+    }
+    Err(type_error(&format!(
+        "stat: path should be string, bytes, os.PathLike or integer, not {}",
+        value.type_name(),
+    )))
 }
 
 // ── classify_bench_mode ─────────────────────────────────────────────────────────
 
 /// What `classify_bench_mode` is given beyond the sweep index and the explicit events (each as the caller gave it).
 pub struct BenchModeRequest<'a> {
-    pub index: &'a PyValue,
-    pub event_lines: &'a PyValue,
-    pub events_scanned: &'a PyValue,
-    pub tolerance_s: &'a PyValue,
-    pub node_scans: &'a PyValue,
-    pub plan: &'a PyValue,
-    pub cross_node_tolerance_s: &'a PyValue,
-    pub cross_node_tolerance_source: &'a PyValue,
+    pub index: &'a Record,
+    pub event_lines: &'a Record,
+    pub events_scanned: &'a Record,
+    pub tolerance_s: &'a Record,
+    pub node_scans: &'a Record,
+    pub plan: &'a Record,
+    pub cross_node_tolerance_s: &'a Record,
+    pub cross_node_tolerance_source: &'a Record,
 }
 
 /// `classify_bench_mode(...)`: the `bench_mode` (full or lite) of a sweep from its raw `runs[]`, the place the sweep
@@ -2066,101 +2015,107 @@ pub struct BenchModeRequest<'a> {
 /// 3. a place the sweep stopped is correlated with the events: a carried-out kill means lite (`blackbox_kill`);
 /// 4. otherwise the repeat condition decides: met -> full, broken -> lite (`run_failed`); and `full` also needs the
 ///    measurement tool to be the full-bench tool when the index names one.
-pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<PyValue, Failure> {
+pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Failure> {
     let index = request.index;
     let levels = dict_of(index).and_then(|map| map.get("levels"));
-    let Some(map) = dict_of(index).filter(
-        |_| matches!(levels.map(PyValue::peel), Some(PyValue::List(items)) if !items.is_empty()),
-    ) else {
+    let Some(map) = dict_of(index)
+        .filter(|_| matches!(levels, Some(Record::Array(items)) if !items.is_empty()))
+    else {
         return Ok(plain_record(
-            PyValue::None,
-            PyValue::str("not_evaluated(sweep_index levels 부재 — 측정 레벨이 없다)"),
+            Record::Null,
+            Record::string("not_evaluated(sweep_index levels 부재 — 측정 레벨이 없다)"),
         ));
     };
     let levels = map.get("levels").expect("checked above");
-    static NO_DECLARATION: std::sync::LazyLock<PyDict> = std::sync::LazyLock::new(PyDict::new);
-    let declared: &PyDict = match map.get("repetition").and_then(dict_of) {
+    static NO_DECLARATION: Record = Record::Object(Vec::new());
+    let declared: &Record = match map.get("repetition").and_then(dict_of) {
         Some(declared) => declared,
         None => &NO_DECLARATION,
     };
-    let summary = summarize_compat(&SummarizeRequest {
+    let summary = summarize_record(&SummarizeRequest {
         levels,
         requested: or_none_ref(declared.get("requested")),
         requested_source: or_none_ref(declared.get("requested_source")),
         kind: or_none_ref(declared.get("kind")),
         clamp_run: or_none_ref(declared.get("clamp_run")),
     })?;
-    let verdict = repetition_established(&summary, or_none_ref(map.get("verdict_point_level")))?;
+    let verdict = repetition_field(
+        CampaignField::Open(&summary),
+        CampaignField::Open(or_none_ref(map.get("verdict_point_level"))),
+    )?;
     let why = verdict.reason.clone();
     let Some(established) = verdict.established else {
         return Ok(BenchModeFields {
             repetition: summary,
-            ..BenchModeFields::new(PyValue::None, text_value(why))
+            ..BenchModeFields::new(Record::Null, text_value(why))
         }
         .into_record());
     };
 
     // `scanned_txt`: the explicit files list as text ("none" when empty), or the caller's own truthy value.
-    let scanned_txt: PyValue = match request.events_scanned.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => {
+    let scanned_txt: Record = match request.events_scanned {
+        Record::Array(items) => {
             if items.is_empty() {
-                PyValue::str("none")
+                Record::string("none")
             } else {
                 text_value(join_values(",", items)?)
             }
         }
         other if other.is_truthy() => other.clone(),
-        _ => PyValue::str("none"),
+        _ => Record::string("none"),
     };
-    let scans_given = !matches!(request.node_scans.peel(), PyValue::None);
-    let node_scans: PyValue = if scans_given {
+    let scans_given = !matches!(request.node_scans, Record::Null);
+    let node_scans: Record = if scans_given {
         request.node_scans.clone()
     } else {
         let lines = if request.event_lines.is_truthy() {
-            PyValue::List(iterate(request.event_lines)?)
+            Record::Array(iterate(request.event_lines)?)
         } else {
-            PyValue::List(Vec::new())
+            Record::Array(Vec::new())
         };
         let files = if is_text(&scanned_txt, "none") {
-            PyValue::List(Vec::new())
+            Record::Array(Vec::new())
         } else {
-            match scanned_txt.peel() {
-                PyValue::Str(text) => PyValue::List(split_on_comma(text)),
-                other => {
+            match scanned_txt.as_text() {
+                Some(text) => Record::Array(split_on_comma(&text)),
+                None => {
                     return Err(Failure::new(
                         "AttributeError",
-                        &format!("'{}' object has no attribute 'split'", other.type_name()),
+                        &format!(
+                            "'{}' object has no attribute 'split'",
+                            scanned_txt.type_name()
+                        ),
                     ))
                 }
             }
         };
-        PyValue::List(vec![PyValue::Dict(PyDict::from_distinct_entries([
-            (lit!("node"), PyValue::Str(lit!("explicit"))),
-            (lit!("remote"), PyValue::Bool(false)),
-            (lit!("lines"), lines),
-            (lit!("files"), files),
-        ]))])
+        Record::Array(vec![Record::object([
+            ("node", Record::from_text(lit!("explicit"))),
+            ("remote", Record::Bool(false)),
+            ("lines", lines),
+            ("files", files),
+        ])])
     };
     let plan_is_dict = dict_of(request.plan).is_some();
     let plan_value = if plan_is_dict {
         request.plan.clone()
     } else {
-        PyValue::Dict(PyDict::from_distinct_entries([(
-            lit!("source"),
-            PyValue::Str(lit!(
+        Record::object([(
+            "source",
+            Record::from_text(lit!(
                 "explicit(호출자가 대상 events 를 선언했다 — 노드 계획 없음)"
             )),
-        )]))
+        )])
     };
-    let mut scan_doc = PyDict::from_distinct_entries([
-        (lit!("plan"), plan_value),
-        (lit!("nodes"), PyValue::None),
+    let mut scan_doc = Record::object([
+        ("plan", plan_value),
+        ("nodes", Record::Null),
         (
-            lit!("cross_node_tolerance_s"),
+            "cross_node_tolerance_s",
             request.cross_node_tolerance_s.clone(),
         ),
         (
-            lit!("cross_node_tolerance_source"),
+            "cross_node_tolerance_source",
             request.cross_node_tolerance_source.clone(),
         ),
     ]);
@@ -2172,42 +2127,33 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<PyValue, Fa
     let mut signal: Option<PyStr> = None;
     if let Some(stop_map) = dict_of(stop) {
         let part = |name: &str| or_none_ref(stop_map.get(name));
-        signal = Some(
-            Text::new()
-                .fixed(&lit!("stop["))
-                .val(part("kind"))
-                .fixed(&lit!(" · level="))
-                .val(part("level"))
-                .fixed(&lit!(" · run="))
-                .val(part("run"))
-                .fixed(&lit!("]("))
-                .val(part("detail"))
-                .fixed(&lit!(")"))
-                .done(),
-        );
-        window = Some(
-            Text::new()
-                .fixed(&lit!("["))
-                .val(part("window_start_utc"))
-                .fixed(&lit!(", "))
-                .val(part("window_end_utc"))
-                .fixed(&lit!("] tol="))
-                .val(request.tolerance_s)
-                .fixed(&lit!("s"))
-                .done(),
-        );
+        signal = Some(cat!(
+            &lit!("stop["),
+            (part("kind")).display(),
+            &lit!(" · level="),
+            (part("level")).display(),
+            &lit!(" · run="),
+            (part("run")).display(),
+            &lit!("]("),
+            (part("detail")).display(),
+            &lit!(")"),
+        ));
+        window = Some(cat!(
+            &lit!("["),
+            (part("window_start_utc")).display(),
+            &lit!(", "),
+            (part("window_end_utc")).display(),
+            &lit!("] tol="),
+            (request.tolerance_s).display(),
+            &lit!("s"),
+        ));
         let bounds = parse_utc(part("window_start_utc"), "stop.window_start_utc").and_then(|lo| {
             parse_utc(part("window_end_utc"), "stop.window_end_utc").map(|hi| (lo, hi))
         });
         match bounds {
             Err(error) if is_classify_error(&error) => {
                 correlation = CORRELATION_UNAVAILABLE;
-                window = Some(
-                    Text::new()
-                        .lit("창 시각 판독 불가: ")
-                        .str(&error.message)
-                        .done(),
-                );
+                window = Some(cat!("창 시각 판독 불가: ", &error.message));
             }
             Err(error) => return Err(error),
             Ok((lo, hi)) => {
@@ -2221,23 +2167,18 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<PyValue, Fa
                 )?;
                 hits = found;
                 correlation = aggregate;
-                scan_doc.insert(lit!("nodes"), PyValue::List(per_node));
+                scan_doc.set("nodes", Record::Array(per_node));
             }
         }
     }
-    let scan_doc = PyValue::Dict(scan_doc);
     let scope: Option<PyStr> = if plan_is_dict {
-        let native = agent_runtime_support::serde_json::Value::try_from(&scan_doc).ok();
-        let scan = native
-            .as_ref()
-            .map_or(CampaignField::Wire(&scan_doc), CampaignField::Native);
-        summarize_events_scan(scan)?
+        summarize_events_scan(CampaignField::Open(&scan_doc))?
     } else {
         None
     };
     let scope_tail = |scope: &Option<PyStr>| -> PyStr {
         match scope {
-            Some(text) if !text.is_empty() => Text::new().lit(" · ").str(text).done(),
+            Some(text) if !text.is_empty() => cat!(" · ", text),
             _ => PyStr::default(),
         }
     };
@@ -2247,51 +2188,46 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<PyValue, Fa
     // The text that names the first carried-out kill, built while the hit is still borrowed from `hits`.
     let kill_source: Option<PyStr> = first_executed.map(|first| {
         let node_part = if plan_is_dict {
-            Text::new()
-                .fixed(&lit!(" · node="))
-                .str(
-                    &first
-                        .node
-                        .as_ref()
-                        .map_or(CampaignField::NULL, CampaignRecord::value)
-                        .display_text(),
-                )
-                .done()
+            cat!(
+                &lit!(" · node="),
+                &first
+                    .node
+                    .as_ref()
+                    .map_or(CampaignField::NULL, CampaignRecord::value)
+                    .display_text(),
+            )
         } else {
             PyStr::default()
         };
-        Text::new()
-            .fixed(&lit!("events("))
-            .val(&scanned_txt)
-            .fixed(&lit!(") · "))
-            .lit(first.kind.name())
-            .fixed(&lit!(" @ "))
-            .str(&first.timestamp)
-            .str(&node_part)
-            .fixed(&lit!(" ∈ "))
-            .str(&window_text)
-            .fixed(&lit!(" · "))
-            .str(&signal_text)
-            .str(&scope_tail(&scope))
-            .done()
+        cat!(
+            &lit!("events("),
+            (&scanned_txt).display(),
+            &lit!(") · "),
+            first.kind.name(),
+            &lit!(" @ "),
+            &first.timestamp,
+            &node_part,
+            &lit!(" ∈ "),
+            &window_text,
+            &lit!(" · "),
+            &signal_text,
+            &scope_tail(&scope),
+        )
     });
     let trips = hits.len();
-    let hits_value = PyValue::List(hits.into_iter().map(WindowEvent::into_wire).collect());
+    let hits_value = Record::Array(hits.into_iter().map(WindowEvent::into_record).collect());
     if let Some(reason_source) = kill_source {
         return Ok(BenchModeFields {
-            reason: PyValue::Str(lit!(DOWNGRADE_BLACKBOX_KILL)),
+            reason: Record::from_text(lit!(DOWNGRADE_BLACKBOX_KILL)),
             reason_source: text_value(reason_source),
             repetition: summary,
             kill_hits: hits_value,
             correlation: correlation_value(correlation),
             events_scan: scan_doc,
             ..BenchModeFields::new(
-                PyValue::Str(lit!(BENCH_MODE_LITE)),
+                Record::from_text(lit!(BENCH_MODE_LITE)),
                 text_value(
-                    Text::new()
-                        .str(&why)
-                        .fixed(&lit!(" · 멈춘 자리 창 안에 집행된 사살 — kill 이벤트는 레벨·run 순번과 무관한 강등 트리거"))
-                        .done(),
+                    cat!(&why, &lit!(" · 멈춘 자리 창 안에 집행된 사살 — kill 이벤트는 레벨·run 순번과 무관한 강등 트리거")),
                 ),
             )
         }
@@ -2299,47 +2235,44 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<PyValue, Fa
     }
     let tail = scope_tail(&scope);
     let note: PyStr = if correlation == CORRELATION_MISS {
-        let mut text = Text::new()
-            .fixed(&lit!("correlation-miss("))
-            .val(&scanned_txt)
-            .fixed(&lit!(" · 창 "))
-            .str(&window_text);
+        let mut text = cat!(
+            lit!("correlation-miss("),
+            scanned_txt.display(),
+            lit!(" · 창 "),
+            window_text
+        );
         if trips > 0 {
-            text = text.lit(&format!(" · 트립 {trips}건은 집행이 아니라 사인 불충분"));
+            text.push_str(&format!(" · 트립 {trips}건은 집행이 아니라 사인 불충분"));
         }
-        text.str(&tail).fixed(&lit!(")")).done()
+        cat!(text, tail, lit!(")"))
     } else if correlation == CORRELATION_NOT_SCANNED {
         if plan_is_dict {
-            Text::new()
-                .lit("not-scanned(대조 대상 노드 중 이 창을 덮는 기록을 판독하지 못한 노드가 있다 — 보지 못했음이지 사살 없음이 아니다 · 창 ")
-                .str(&window_text)
-                .str(&tail)
-                .lit(")")
-                .done()
+            cat!(
+                "not-scanned(대조 대상 노드 중 이 창을 덮는 기록을 판독하지 못한 노드가 있다 — 보지 못했음이지 사살 없음이 아니다 · 창 ",
+                &window_text,
+                &tail,
+                ")",
+            )
         } else {
-            Text::new()
-                .lit("not-scanned(판독한 블랙박스 events 파일 0 — 사살 여부를 보지 못했다 · 창 ")
-                .str(&window_text)
-                .lit(")")
-                .done()
+            cat!(
+                "not-scanned(판독한 블랙박스 events 파일 0 — 사살 여부를 보지 못했다 · 창 ",
+                &window_text,
+                ")"
+            )
         }
     } else if correlation == CORRELATION_UNAVAILABLE {
         let nodes_known = dict_of(&scan_doc)
             .and_then(|map| map.get("nodes"))
-            .is_some_and(|nodes| !matches!(nodes.peel(), PyValue::None));
+            .is_some_and(|nodes| !matches!(nodes, Record::Null));
         if dict_of(stop).is_some() && nodes_known {
-            Text::new()
-                .lit("correlation-unavailable(원격 노드 시계 허용오차 미선언 — 미스를 결론내지 않는다 · 창 ")
-                .str(&window_text)
-                .str(&tail)
-                .lit(")")
-                .done()
+            cat!(
+                "correlation-unavailable(원격 노드 시계 허용오차 미선언 — 미스를 결론내지 않는다 · 창 ",
+                &window_text,
+                &tail,
+                ")",
+            )
         } else {
-            Text::new()
-                .lit("correlation-unavailable(")
-                .str(&window_text)
-                .lit(")")
-                .done()
+            cat!("correlation-unavailable(", &window_text, ")")
         }
     } else {
         PyStr::default()
@@ -2347,13 +2280,12 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<PyValue, Fa
 
     // `full` is `lite ∪ GuideLLM × repeats >= 3`: an index that names a measurement tool other than the bound one is
     // not full, and is not a downgrade either, so it is not decided.
-    let tool: &PyValue = or_none_ref(
+    let tool: &Record = or_none_ref(
         map.get("meta")
             .and_then(dict_of)
             .and_then(|meta| meta.get("bench_tool")),
     );
-    let tool_unnamed =
-        matches!(tool.peel(), PyValue::None) || is_text(tool, "") || is_text(tool, "NA");
+    let tool_unnamed = matches!(tool, Record::Null) || is_text(tool, "") || is_text(tool, "NA");
     if established && !tool_unnamed && !is_text(tool, BENCH_TOOL) {
         return Ok(BenchModeFields {
             repetition: summary,
@@ -2361,18 +2293,16 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<PyValue, Fa
             correlation: correlation_value(correlation),
             events_scan: scan_doc,
             ..BenchModeFields::new(
-                PyValue::None,
-                text_value(
-                    Text::new()
-                        .lit("undeterminable(측정 도구 ")
-                        .val(tool)
-                        .lit(" ≠ full-bench 바인딩 도구 ")
-                        .lit(BENCH_TOOL)
-                        .lit(" — 반복은 성립했으나 full 정의 불충족 · ")
-                        .str(&why)
-                        .lit(")")
-                        .done(),
-                ),
+                Record::Null,
+                text_value(cat!(
+                    "undeterminable(측정 도구 ",
+                    (tool).display(),
+                    " ≠ full-bench 바인딩 도구 ",
+                    BENCH_TOOL,
+                    " — 반복은 성립했으나 full 정의 불충족 · ",
+                    &why,
+                    ")",
+                )),
             )
         }
         .into_record());
@@ -2381,38 +2311,32 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<PyValue, Fa
         let source = if note.is_empty() {
             why
         } else {
-            Text::new().str(&why).lit(" · ").str(&note).done()
+            cat!(&why, " · ", &note)
         };
         return Ok(BenchModeFields {
             repetition: summary,
             kill_hits: hits_value,
             correlation: correlation_value(correlation),
             events_scan: scan_doc,
-            ..BenchModeFields::new(PyValue::Str(lit!(BENCH_MODE_FULL)), text_value(source))
+            ..BenchModeFields::new(Record::from_text(lit!(BENCH_MODE_FULL)), text_value(source))
         }
         .into_record());
     }
     Ok(BenchModeFields {
-        reason: PyValue::Str(lit!(DOWNGRADE_RUN_FAILED)),
-        reason_source: text_value(
-            Text::new()
-                .str(&signal_text)
-                .fixed(&lit!(" · "))
-                .str(&note)
-                .done(),
-        ),
+        reason: Record::from_text(lit!(DOWNGRADE_RUN_FAILED)),
+        reason_source: text_value(cat!(&signal_text, &lit!(" · "), &note)),
         repetition: summary,
         kill_hits: hits_value,
         correlation: correlation_value(correlation),
         events_scan: scan_doc,
-        ..BenchModeFields::new(PyValue::Str(lit!(BENCH_MODE_LITE)), text_value(why))
+        ..BenchModeFields::new(Record::from_text(lit!(BENCH_MODE_LITE)), text_value(why))
     }
     .into_record())
 }
 
 /// The value of one of the correlation vocabulary words.
-fn correlation_value(word: &str) -> PyValue {
-    PyValue::Str(match word {
+fn correlation_value(word: &str) -> Record {
+    Record::from_text(match word {
         CORRELATION_MATCHED => lit!(CORRELATION_MATCHED),
         CORRELATION_MISS => lit!(CORRELATION_MISS),
         CORRELATION_NOT_SCANNED => lit!(CORRELATION_NOT_SCANNED),
@@ -2422,10 +2346,10 @@ fn correlation_value(word: &str) -> PyValue {
 }
 
 /// `text.split(",")`.
-fn split_on_comma(text: &PyStr) -> Vec<PyValue> {
+fn split_on_comma(text: &PyStr) -> Vec<Record> {
     text.code_points()
         .split(|&point| point == ',' as u32)
-        .map(|piece| PyValue::Str(PyStr::from_code_points(piece.to_vec())))
+        .map(|piece| Record::from_text(PyStr::from_code_points(piece.to_vec())))
         .collect()
 }
 
@@ -2433,66 +2357,75 @@ fn split_on_comma(text: &PyStr) -> Vec<PyValue> {
 pub const GENERATED_BY: &str = "classify_cell.py";
 
 /// The constants of the module as one JSON object (what a bridge asks instead of copying them).
-pub fn constants() -> PyValue {
-    let mut lite_void = PyDict::new();
+pub fn constants() -> Record {
+    let mut lite_void = Record::Object(Vec::new());
     for (name, reason) in LITE_VOID_REASONS {
-        lite_void.set(name, PyValue::str(reason));
+        lite_void.set(name, Record::string(reason));
     }
     dict_from(vec![
-        ("OUTCOME_SERVE_FAILED", PyValue::str(OUTCOME_SERVE_FAILED)),
+        ("OUTCOME_SERVE_FAILED", Record::string(OUTCOME_SERVE_FAILED)),
         (
             "OUTCOME_MEASUREMENT_VOID",
-            PyValue::str(OUTCOME_MEASUREMENT_VOID),
+            Record::string(OUTCOME_MEASUREMENT_VOID),
         ),
-        ("OUTCOME_MEASURED", PyValue::str(OUTCOME_MEASURED)),
-        ("OUTCOME_NOT_MEASURED", PyValue::str(OUTCOME_NOT_MEASURED)),
+        ("OUTCOME_MEASURED", Record::string(OUTCOME_MEASURED)),
+        ("OUTCOME_NOT_MEASURED", Record::string(OUTCOME_NOT_MEASURED)),
         ("KILL_EVENT_KINDS", str_list(&KILL_EVENT_KINDS)),
         ("TRIP_EVENT_KINDS", str_list(&TRIP_EVENT_KINDS)),
-        ("BENCH_MODE_FULL", PyValue::str(BENCH_MODE_FULL)),
-        ("BENCH_MODE_LITE", PyValue::str(BENCH_MODE_LITE)),
+        ("BENCH_MODE_FULL", Record::string(BENCH_MODE_FULL)),
+        ("BENCH_MODE_LITE", Record::string(BENCH_MODE_LITE)),
         ("BENCH_MODES", str_list(&BENCH_MODES)),
-        ("DOWNGRADE_RUN_FAILED", PyValue::str(DOWNGRADE_RUN_FAILED)),
+        ("DOWNGRADE_RUN_FAILED", Record::string(DOWNGRADE_RUN_FAILED)),
         (
             "DOWNGRADE_BLACKBOX_KILL",
-            PyValue::str(DOWNGRADE_BLACKBOX_KILL),
+            Record::string(DOWNGRADE_BLACKBOX_KILL),
         ),
         ("DOWNGRADE_REASONS", str_list(&DOWNGRADE_REASONS)),
         (
             "BENCH_MODE_SOURCE_DECLARED_PREFIX",
-            PyValue::str(BENCH_MODE_SOURCE_DECLARED_PREFIX),
+            Record::string(BENCH_MODE_SOURCE_DECLARED_PREFIX),
         ),
         (
             "BENCH_MODE_RECORD_NAME",
-            PyValue::str(BENCH_MODE_RECORD_NAME),
+            Record::string(BENCH_MODE_RECORD_NAME),
         ),
-        ("CORRELATION_MATCHED", PyValue::str(CORRELATION_MATCHED)),
-        ("CORRELATION_MISS", PyValue::str(CORRELATION_MISS)),
+        ("CORRELATION_MATCHED", Record::string(CORRELATION_MATCHED)),
+        ("CORRELATION_MISS", Record::string(CORRELATION_MISS)),
         (
             "CORRELATION_NOT_SCANNED",
-            PyValue::str(CORRELATION_NOT_SCANNED),
+            Record::string(CORRELATION_NOT_SCANNED),
         ),
         (
             "CORRELATION_UNAVAILABLE",
-            PyValue::str(CORRELATION_UNAVAILABLE),
+            Record::string(CORRELATION_UNAVAILABLE),
         ),
         (
             "CORRELATION_NOT_APPLICABLE",
-            PyValue::str(CORRELATION_NOT_APPLICABLE),
+            Record::string(CORRELATION_NOT_APPLICABLE),
         ),
         ("DOWNGRADE_CORRELATIONS", str_list(&DOWNGRADE_CORRELATIONS)),
         ("EVENTS_LOCAL_PARTS", str_list(&EVENTS_LOCAL_PARTS)),
         ("EVENTS_RECOVERED_PARTS", str_list(&EVENTS_RECOVERED_PARTS)),
-        ("MEASURED_NODE_CLUSTER", PyValue::str(MEASURED_NODE_CLUSTER)),
-        ("NODE_SCAN_MATCHED", PyValue::str(NODE_SCAN_MATCHED)),
-        ("NODE_SCAN_MISS", PyValue::str(NODE_SCAN_MISS)),
-        ("NODE_SCAN_NOT_SCANNED", PyValue::str(NODE_SCAN_NOT_SCANNED)),
-        ("NODE_SCAN_NOT_COVERED", PyValue::str(NODE_SCAN_NOT_COVERED)),
+        (
+            "MEASURED_NODE_CLUSTER",
+            Record::string(MEASURED_NODE_CLUSTER),
+        ),
+        ("NODE_SCAN_MATCHED", Record::string(NODE_SCAN_MATCHED)),
+        ("NODE_SCAN_MISS", Record::string(NODE_SCAN_MISS)),
+        (
+            "NODE_SCAN_NOT_SCANNED",
+            Record::string(NODE_SCAN_NOT_SCANNED),
+        ),
+        (
+            "NODE_SCAN_NOT_COVERED",
+            Record::string(NODE_SCAN_NOT_COVERED),
+        ),
         (
             "NODE_SCAN_SKEW_UNDECLARED",
-            PyValue::str(NODE_SCAN_SKEW_UNDECLARED),
+            Record::string(NODE_SCAN_SKEW_UNDECLARED),
         ),
         ("NODE_SCAN_STATUSES", str_list(&NODE_SCAN_STATUSES)),
-        ("UNIDENTIFIED_NODE", PyValue::str(UNIDENTIFIED_NODE)),
-        ("LITE_VOID_REASONS", PyValue::Dict(lite_void)),
+        ("UNIDENTIFIED_NODE", Record::string(UNIDENTIFIED_NODE)),
+        ("LITE_VOID_REASONS", lite_void),
     ])
 }

@@ -22,13 +22,13 @@
 #[path = "common.rs"]
 mod common;
 
+use agent_runtime_support::json::wire::{self, Format, Record};
 use common::{command, data_path};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use sweep_stop::campaign_record::record_text;
 
 const API: &str = env!("CARGO_BIN_EXE_repeat_axis_api");
 const CLI: &str = env!("CARGO_BIN_EXE_repeat_axis");
@@ -130,32 +130,46 @@ fn snapshot(root: &Path) -> BTreeMap<String, Entry> {
     out
 }
 
-fn as_dict(value: &PyValue) -> &PyDict {
-    match value {
-        PyValue::Dict(map) => map,
-        other => panic!("expected object, got {}", other.repr()),
-    }
+fn as_dict(value: &Record) -> &Record {
+    assert!(
+        matches!(value, Record::Object(_)),
+        "expected object, got {}",
+        value.repr()
+    );
+    value
 }
 
-fn text(value: Option<&PyValue>) -> String {
+fn loads(text: &str) -> Result<Record, wire::Error> {
+    wire::from_str(text).map(|document| Record::decode(document.root()))
+}
+
+fn text(value: Option<&Record>) -> String {
     match value {
-        Some(PyValue::Str(text)) => text.to_utf8().expect("reference text is encodable"),
+        Some(Record::String(text)) => text
+            .as_str()
+            .expect("reference text is encodable")
+            .to_owned(),
         other => panic!("expected string, got {other:?}"),
     }
 }
 
-fn json_file(name: &str) -> PyValue {
+fn json_file(name: &str) -> Record {
     let raw = std::fs::read_to_string(data_path(&format!("repeat_axis/{name}"))).unwrap();
     loads(&raw).unwrap_or_else(|error| panic!("{name}: {error}"))
 }
 
 /// Ordered JSON spelling of a value (what the transport prints).
-fn spelled(value: &PyValue) -> String {
-    value.dumps_ascii().expect("reference values are printable")
+fn spelled(value: &Record) -> String {
+    value
+        .encode(Format::Ascii)
+        .expect("reference values are printable")
+        .to_utf8()
+        .unwrap()
 }
 
-fn tree_of(description: &PyDict) -> BTreeMap<String, Entry> {
+fn tree_of(description: &Record) -> BTreeMap<String, Entry> {
     description
+        .members()
         .iter()
         .map(|(path, entry)| {
             let entry = as_dict(entry);
@@ -165,7 +179,7 @@ fn tree_of(description: &PyDict) -> BTreeMap<String, Entry> {
                 "file" => Entry::File(base64_decode(&text(entry.get("bytes_base64")))),
                 other => panic!("unknown entry kind {other}"),
             };
-            (path.to_utf8().unwrap(), value)
+            (path.as_str().unwrap().to_owned(), value)
         })
         .collect()
 }
@@ -251,18 +265,18 @@ fn stderr_projection(stderr: &str) -> String {
 #[test]
 fn api_observations_match_the_original() {
     let raw = std::fs::read_to_string(data_path("repeat_axis/api.jsonl")).unwrap();
-    let records: Vec<PyDict> = raw
+    let records: Vec<Record> = raw
         .lines()
         .map(|line| as_dict(&loads(line).unwrap()).clone())
         .collect();
     assert_eq!(records.len(), 103);
     let mut input = String::new();
     for record in &records {
-        let mut row = PyDict::new();
+        let mut row = Record::Object(Vec::new());
         for key in ["id", "operation", "arguments"] {
             row.set(key, record.get(key).unwrap().clone());
         }
-        input.push_str(&spelled(&PyValue::Dict(row)));
+        input.push_str(&spelled(&row));
         input.push('\n');
     }
     let outcome = run(
@@ -310,7 +324,7 @@ fn api_observations_match_the_original() {
 #[test]
 fn filesystem_cli_cases_match_the_original() {
     let cases = match json_file("filesystem_cases.json") {
-        PyValue::List(cases) => cases,
+        Record::Array(cases) => cases,
         other => panic!("not a list: {}", other.type_name()),
     };
     assert_eq!(cases.len(), 42);
@@ -320,7 +334,7 @@ fn filesystem_cli_cases_match_the_original() {
         let case = as_dict(case);
         let id = text(case.get("id"));
         let argv: Vec<String> = match case.get("argv") {
-            Some(PyValue::List(items)) => items.iter().map(|item| text(Some(item))).collect(),
+            Some(Record::Array(items)) => items.iter().map(|item| text(Some(item))).collect(),
             _ => panic!("{id}: argv"),
         };
         let scratch = Scratch::new("fs");
@@ -338,7 +352,7 @@ fn filesystem_cli_cases_match_the_original() {
             "{id}: stderr"
         );
         let expected_code = match case.get("exit_code") {
-            Some(PyValue::Int(code)) => code.to_string(),
+            Some(Record::Integer(code)) => code.to_string(),
             other => panic!("{id}: {other:?}"),
         };
         assert_eq!(outcome.code.to_string(), expected_code, "{id}: exit");
@@ -355,7 +369,7 @@ fn filesystem_cli_cases_match_the_original() {
 #[test]
 fn campaign_declaration_cases_match_the_original() {
     let cases = match json_file("campaign_cases.json") {
-        PyValue::List(cases) => cases,
+        Record::Array(cases) => cases,
         other => panic!("not a list: {}", other.type_name()),
     };
     assert_eq!(cases.len(), 82);
@@ -364,35 +378,35 @@ fn campaign_declaration_cases_match_the_original() {
         let case = as_dict(case);
         let id = text(case.get("id"));
         let scratch = Scratch::new("camp");
-        if let Some(PyValue::List(directories)) = case.get("directories") {
+        if let Some(Record::Array(directories)) = case.get("directories") {
             for directory in directories {
                 std::fs::create_dir_all(scratch.0.join(text(Some(directory)))).unwrap();
             }
         }
-        for (relative, encoded) in as_dict(case.get("files").unwrap()).iter() {
-            let path = scratch.0.join(relative.to_utf8().unwrap());
+        for (relative, encoded) in as_dict(case.get("files").unwrap()).members() {
+            let path = scratch.0.join(relative.as_str().unwrap());
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, base64_decode(&text(Some(encoded)))).unwrap();
         }
-        if matches!(case.get("owner_present"), Some(PyValue::Bool(true))) {
+        if matches!(case.get("owner_present"), Some(Record::Bool(true))) {
             let owner = scratch.0.join(OWNER_REL);
             std::fs::create_dir_all(owner.parent().unwrap()).unwrap();
             std::fs::write(owner, &owner_source).unwrap();
         }
         let before = snapshot(&scratch.0);
         let mut arguments = as_dict(case.get("arguments").unwrap()).clone();
-        arguments.set("repo_root", PyValue::str(&scratch.0.to_string_lossy()));
-        let mut row = PyDict::new();
-        row.set("id", PyValue::str(&id));
+        arguments.set("repo_root", record_text(&scratch.0.to_string_lossy()));
+        let mut row = Record::Object(Vec::new());
+        row.set("id", record_text(&id));
         row.set("operation", case.get("operation").unwrap().clone());
-        row.set("arguments", PyValue::Dict(arguments));
+        row.set("arguments", arguments);
         let outcome = run(
             API,
             &["evaluate-jsonl".into()],
             Path::new("."),
             None,
             &real_repo(),
-            Some(&format!("{}\n", spelled(&PyValue::Dict(row)))),
+            Some(&format!("{}\n", spelled(&row))),
         );
         assert_eq!(outcome.code, 0, "{id}: {}", outcome.stderr);
         let answer = loads(String::from_utf8(outcome.stdout).unwrap().trim_end()).unwrap();
@@ -435,11 +449,11 @@ fn argparse_edge_cases_match_the_original() {
         let row = loads(line).unwrap();
         let row = as_dict(&row);
         let argv: Vec<String> = match row.get("argv") {
-            Some(PyValue::List(items)) => items.iter().map(|item| text(Some(item))).collect(),
+            Some(Record::Array(items)) => items.iter().map(|item| text(Some(item))).collect(),
             _ => panic!("argv"),
         };
         let columns = match row.get("columns") {
-            Some(PyValue::Str(columns)) => Some(columns.to_utf8().unwrap()),
+            Some(Record::String(columns)) => Some(columns.as_str().unwrap().to_owned()),
             _ => None,
         };
         let scratch = Scratch::new("golden");
@@ -456,7 +470,7 @@ fn argparse_edge_cases_match_the_original() {
             "{label}: stderr"
         );
         let expected = match row.get("exit_code") {
-            Some(PyValue::Int(code)) => code.to_string(),
+            Some(Record::Integer(code)) => code.to_string(),
             other => panic!("{other:?}"),
         };
         assert_eq!(outcome.code.to_string(), expected, "{label}: exit");
@@ -482,10 +496,14 @@ fn native_constants_equal_the_original_modules() {
     let golden = json_file("constants.json");
     // The module's constants are a set of names; the order of the capture is not a property of the original.
     let (native_map, golden_map) = (as_dict(&native), as_dict(&golden));
-    assert_eq!(native_map.len(), golden_map.len(), "same constants");
-    for (name, value) in golden_map.iter() {
+    assert_eq!(
+        native_map.members().len(),
+        golden_map.members().len(),
+        "same constants"
+    );
+    for (name, value) in golden_map.members() {
         let own = native_map
-            .get(&name.to_utf8().unwrap())
+            .get(&name.as_str().unwrap())
             .unwrap_or_else(|| panic!("constant {name:?} is missing"));
         assert_eq!(spelled(own), spelled(value), "{name:?}");
     }
@@ -655,11 +673,11 @@ fn a_missing_repository_root_is_a_named_refusal_only_where_it_is_needed() {
 // ── R44: routing of the campaign owner (own synthetic fixtures) ─────────────────
 
 mod r44_routes {
-    use super::{command, data_path, owner_root, Scratch, CLI, OWNER_REL};
+    use super::{command, data_path, owner_root, spelled, Record, Scratch, CLI, OWNER_REL};
+    use agent_runtime_support::text::CodePointString as PyStr;
     use std::path::Path;
     use std::process::Command;
-    use agent_runtime_support::text::CodePointString as PyStr;
-    use agent_runtime_support::pyvalue::{PyDict, PyValue};
+    use sweep_stop::campaign_record::{record_points, record_text};
     use sweep_stop::repeat_owner::{CampaignOwner, ConfiguredCampaignOwner};
 
     fn argv() -> Vec<String> {
@@ -831,14 +849,13 @@ mod r44_routes {
     // Python query adapter over the reviewed campaign_init.py (2026-11-16); fixture roots are spelled `@ROOT@`.
     // `REPEAT_AXIS_WRITE_GOLDENS=1` rewrites it (a deliberate, reviewed act).
 
-    fn show(value: &PyValue, roots: &[String]) -> String {
-        match value.peel() {
-            PyValue::Str(text) => {
+    fn show(value: &Record, roots: &[String]) -> String {
+        match value {
+            Record::String(text) => {
                 // a lone surrogate is spelled `<U+XXXX>` so the rest of the text (a fixture root) stays comparable
                 let spelled: String = text
                     .code_points()
-                    .iter()
-                    .map(|&point| {
+                    .map(|point| {
                         char::from_u32(point)
                             .map_or_else(|| format!("<U+{point:04X}>"), String::from)
                     })
@@ -849,7 +866,7 @@ mod r44_routes {
                 }
                 shown
             }
-            PyValue::List(items) => format!(
+            Record::Array(items) => format!(
                 "[{}]",
                 items
                     .iter()
@@ -861,23 +878,23 @@ mod r44_routes {
         }
     }
 
-    fn camp_ids() -> Vec<PyValue> {
-        let text = |points: &[u32]| PyValue::Str(PyStr::from_code_points(points.to_vec()));
-        let mut dict = PyDict::new();
-        dict.set("k", PyValue::int(1));
+    fn camp_ids() -> Vec<Record> {
+        let text = |points: &[u32]| record_points(PyStr::from_code_points(points.to_vec()));
+        let mut dict = Record::Object(Vec::new());
+        dict.set("k", Record::Integer((1).to_string()));
         vec![
-            PyValue::int(5),
-            PyValue::int(0),
-            PyValue::Bool(true),
-            PyValue::Bool(false),
-            PyValue::Float(1.5),
-            PyValue::Float(0.0),
+            Record::Integer((5).to_string()),
+            Record::Integer((0).to_string()),
+            Record::Bool(true),
+            Record::Bool(false),
+            Record::Float(1.5),
+            Record::Float(0.0),
             text(&[]),
-            PyValue::List(Vec::new()),
-            PyValue::List(vec![PyValue::int(1)]),
-            PyValue::Dict(PyDict::new()),
-            PyValue::Dict(dict),
-            PyValue::None,
+            Record::Array(Vec::new()),
+            Record::Array(vec![Record::Integer((1).to_string())]),
+            Record::Object(Vec::new()),
+            dict,
+            Record::Null,
             text(&[0x63, 0x61, 0x6d, 0x70, 0x2d, 0x78]),
             text(&[0x2e, 0x2e, 0x2f, 0x78]),
             text(&[0x2f, 0x61, 0x62, 0x73, 0x2f, 0x74]),
@@ -910,7 +927,7 @@ mod r44_routes {
                 ))]
             }
         };
-        let note = |r: Result<PyValue, sweep_stop::guidellm::Failure>| match r {
+        let note = |r: Result<Record, sweep_stop::guidellm::Failure>| match r {
             Ok(value) => format!("ok {}", show(&value, roots)),
             Err(failure) => hide(format!(
                 "err {} {}",
@@ -922,7 +939,7 @@ mod r44_routes {
         seen.push(note(session.bootstrap_id()));
         seen.push(note(session.reserved_ids()));
         for id in camp_ids() {
-            seen.push(note(session.derive_root_path(&id).map(PyValue::Str)));
+            seen.push(note(session.derive_root_path(&id).map(record_points)));
         }
         seen
     }
@@ -993,7 +1010,9 @@ mod r44_routes {
         let other = fixture("r44d_other", Some(b"camp-target\n"), &["camp-target"]);
         let caller = fixture("r44d_caller", Some(b"camp-caller\n"), &["camp-caller"]);
         // the module path the owner is read through (`campaign_init.py` beside the launcher) is a symlink into the other root
-        let module = caller.0.join(".claude/skills/terraforming_node/scripts/campaign_init.sh");
+        let module = caller
+            .0
+            .join(".claude/skills/terraforming_node/scripts/campaign_init.sh");
         let _ = std::fs::remove_file(&module);
         std::os::unix::fs::symlink(other.0.join(OWNER_REL), &module).unwrap();
         let mut rows: Vec<(String, Vec<String>)> = Vec::new();
@@ -1029,13 +1048,13 @@ mod r44_routes {
         let rendered: String = rows
             .iter()
             .map(|(label, seen)| {
-                let mut row = PyDict::new();
-                row.set("fixture", PyValue::str(label));
+                let mut row = Record::Object(Vec::new());
+                row.set("fixture", record_text(label));
                 row.set(
                     "answers",
-                    PyValue::List(seen.iter().map(|line| PyValue::str(line)).collect()),
+                    Record::Array(seen.iter().map(|line| record_text(line)).collect()),
                 );
-                PyValue::Dict(row).dumps_ascii().unwrap() + "\n"
+                spelled(&row) + "\n"
             })
             .collect();
         let golden = data_path("repeat_axis/r44_native_goldens.jsonl");

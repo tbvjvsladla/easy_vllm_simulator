@@ -11,9 +11,9 @@ mod common;
 
 use common::*;
 use std::process::{Command, Output};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
 
-fn run(scratch: &Scratch, argv: &[PyValue], mode: &str) -> Output {
+fn run(scratch: &Scratch, argv: &[Record], mode: &str) -> Output {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut search = std::ffi::OsString::from(scratch.root.join(".fixture-bin"));
     search.push(":");
@@ -38,7 +38,7 @@ fn rebased(scratch: &Scratch, bytes: &[u8]) -> String {
 
 /// Whether the child's standard error is what the case recorded: exact text, or - after an uncaught exception - the
 /// text before the traceback and its final line.
-fn stderr_agrees(case: &PyDict, actual: &str) -> bool {
+fn stderr_agrees(case: &Record, actual: &str) -> bool {
     if let Some(exact) = case.get("stderr") {
         return actual == text(exact);
     }
@@ -50,9 +50,9 @@ fn stderr_agrees(case: &PyDict, actual: &str) -> bool {
         && actual.trim_end().lines().last() == Some(text(field(case, "stderr_last_line")).as_str())
 }
 
-fn exit_code(case: &PyDict) -> i32 {
+fn exit_code(case: &Record) -> i32 {
     match field(case, "exit_code") {
-        PyValue::Int(code) => i32::try_from(code.clone()).expect("exit code"),
+        Record::Integer(code) => code.parse::<i32>().expect("exit code"),
         other => panic!("exit code {}", other.repr()),
     }
 }
@@ -67,7 +67,7 @@ fn every_invocation_matches_the_original_streams_status_and_tree() {
         let id = text(field(case, "id"));
         let scratch = Scratch::new("cli");
         scratch.populate(field(case, "before"));
-        let PyValue::List(argv) = field(case, "argv") else {
+        let Record::Array(argv) = field(case, "argv") else {
             panic!("argv is a list")
         };
         let output = run(&scratch, argv, &text(field(case, "mode")));
@@ -105,7 +105,7 @@ fn a_child_process_writes_to_the_shared_output_before_the_buffered_banner() {
         scratch.populate(field(base, "before"));
         let script = base64_decode(&text(field(case, "fixture_docker_base64")));
         std::fs::write(scratch.root.join(".fixture-bin/docker"), script).expect("fixture script");
-        let PyValue::List(argv) = field(case, "argv") else {
+        let Record::Array(argv) = field(case, "argv") else {
             panic!("argv is a list")
         };
         let output = run(&scratch, argv, &text(field(case, "mode")));
@@ -148,7 +148,7 @@ fn without_a_docker_command_the_original_failure_is_raised_not_replaced() {
     let scratch = Scratch::new("nodocker");
     scratch.populate(field(base, "before"));
     std::fs::remove_file(scratch.root.join(".fixture-bin/docker")).expect("remove the fixture");
-    let PyValue::List(argv) = field(base, "argv") else {
+    let Record::Array(argv) = field(base, "argv") else {
         panic!("argv is a list")
     };
     let output = Command::new(env!("CARGO_BIN_EXE_dataset_prep"))

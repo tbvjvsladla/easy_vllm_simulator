@@ -27,13 +27,12 @@
 //!
 //! On success the output is one JSON object: the nanoseconds of the timed region per round.
 
+use agent_runtime_support::json::wire::{self, Record};
 use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::Instant;
 use sweep_stop::conformance::Context;
 use sweep_stop::conformance_api::{compact_json, evaluate_operation};
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 fn fail(message: &str) -> ExitCode {
     eprintln!("[conformance_full_superset_lite_bench] ERROR {message}");
@@ -49,16 +48,19 @@ fn refuse(message: &str) -> ExitCode {
 struct Prepared {
     id: String,
     operation: String,
-    arguments: PyDict,
+    arguments: Record,
     expected_json: String,
     expected_stdout: String,
 }
 
 /// An expectation every row must carry, as a JSON string.
-fn expected_text(row: &PyDict, key: &str) -> Result<String, String> {
+fn expected_text(row: &Record, key: &str) -> Result<String, String> {
     match row.get(key) {
         None => Err(format!("a row has no {key}")),
-        Some(PyValue::Str(text)) => text.to_utf8().ok_or_else(|| format!("{key} is not UTF-8")),
+        Some(Record::String(text)) => text
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{key} is not UTF-8")),
         Some(other) => Err(format!("{key} must be a string, got {}", other.type_name())),
     }
 }
@@ -66,15 +68,19 @@ fn expected_text(row: &PyDict, key: &str) -> Result<String, String> {
 fn prepare(rows: &str, wanted: &[String]) -> Result<Vec<Prepared>, String> {
     let mut found: Vec<Prepared> = Vec::new();
     for line in rows.lines().filter(|line| !line.trim().is_empty()) {
-        let PyValue::Dict(row) = loads(line).map_err(|error| error.to_string())? else {
+        let document = wire::from_str(line).map_err(|error| error.to_string())?;
+        let row @ Record::Object(_) = Record::decode(document.root()) else {
             return Err("a row is not an object".to_string());
         };
         let text = |key: &str| match row.get(key) {
-            Some(PyValue::Str(text)) => text.to_utf8().ok_or_else(|| format!("{key} is not UTF-8")),
+            Some(Record::String(text)) => text
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{key} is not UTF-8")),
             _ => Err(format!("a row has no string {key}")),
         };
         let arguments = match row.get("arguments") {
-            Some(PyValue::Dict(arguments)) => arguments.clone(),
+            Some(arguments @ Record::Object(_)) => arguments.clone(),
             _ => return Err("a row has no arguments object".to_string()),
         };
         found.push(Prepared {
@@ -103,7 +109,7 @@ fn prepare(rows: &str, wanted: &[String]) -> Result<Vec<Prepared>, String> {
 /// The untimed warm call of one row: it must return a value and, when the row says what it must return or print,
 /// exactly that.
 fn warm(row: &Prepared, context: Option<&Context>) -> Result<(), String> {
-    let evaluation = evaluate_operation(&row.operation, &row.arguments, context);
+    let evaluation = evaluate_operation(&row.operation, row.arguments.members(), context);
     let value = evaluation.result.map_err(|failure| {
         format!(
             "{} ({}) failed: {}",
@@ -138,7 +144,7 @@ fn warm(row: &Prepared, context: Option<&Context>) -> Result<(), String> {
 fn call(row: &Prepared, context: Option<&Context>) -> bool {
     let evaluation = black_box(evaluate_operation(
         black_box(&row.operation),
-        black_box(&row.arguments),
+        black_box(row.arguments.members()),
         black_box(context),
     ));
     let clean = evaluation.result.is_ok();
@@ -216,11 +222,15 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    fn loads(text: &str) -> Result<Record, wire::Error> {
+        wire::from_str(text).map(|doc| Record::decode(doc.root()))
+    }
+
     fn row(operation: &str) -> Prepared {
         Prepared {
             id: "r".to_string(),
             operation: operation.to_string(),
-            arguments: PyDict::new(),
+            arguments: Record::Object(Vec::new()),
             expected_json: "true".to_string(),
             expected_stdout: String::new(),
         }

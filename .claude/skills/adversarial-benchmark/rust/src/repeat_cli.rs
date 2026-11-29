@@ -13,16 +13,17 @@ use crate::argv::{
     self, repeat_axis_args as arg, Matches, Outcome, Spec, REPEAT_AXIS,
     REPEAT_AXIS_AGGREGATE_LEVEL, REPEAT_AXIS_RECORD_RUN, REPEAT_AXIS_RESOLVE,
 };
+use crate::campaign_record::CampaignField;
+use crate::campaign_record::{record_points, record_text};
 use crate::cli::{on_large_stack, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
-use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
-use crate::pyvalue::PyValue;
 use crate::repeat_axis::REPEAT_KIND_WARM;
 use crate::repeat_fs::{aggregate_level, record_run_from_cli, AggregateRequest, RunBoundary};
 use crate::repeat_owner::{resolve_repeats, ConfiguredCampaignOwner, RepoRoot, ResolveRequest};
 use crate::repeat_selftest::run_self_test;
 use crate::terminal;
-use num_bigint::BigInt;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
 
 /// What a run of the program is configured with besides its arguments.
 #[derive(Clone, Debug)]
@@ -323,18 +324,17 @@ fn traceback_line(failure: &Failure) -> PyStr {
     text
 }
 
-fn text_value(matches: &Matches, action: usize) -> PyValue {
+fn text_value(matches: &Matches, action: usize) -> Record {
     matches
         .value(action)
-        .map_or(PyValue::None, |text| PyValue::Str(text.clone()))
+        .map_or(Record::Null, |text| record_points(text.clone()))
 }
 
-fn int_value(matches: &Matches, action: usize) -> PyValue {
-    PyValue::Int(
+fn int_value(matches: &Matches, action: usize) -> Record {
+    Record::Integer(
         matches
             .int(action)
-            .cloned()
-            .unwrap_or_else(|| BigInt::from(0)),
+            .map_or_else(|| "0".into(), ToString::to_string),
     )
 }
 
@@ -384,8 +384,8 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<PyStr, Failure> {
         Command::AggregateLevel(matches) => {
             use arg::aggregate_level as option;
             let kind = matches.value(option::KIND).map_or_else(
-                || PyValue::str(REPEAT_KIND_WARM),
-                |text| PyValue::Str(text.clone()),
+                || record_text(REPEAT_KIND_WARM),
+                |text| record_points(text.clone()),
             );
             let requested = int_value(matches, option::REQUESTED);
             let document = aggregate_level(
@@ -396,13 +396,11 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<PyStr, Failure> {
                     kind: &kind,
                 },
             )?;
-            let PyValue::Dict(document) = document else {
-                unreachable!("aggregate_level returns the document")
-            };
             let field = |key: &str| {
-                document
-                    .get(key)
-                    .map_or_else(|| PyStr::new("None"), PyValue::display_text)
+                document.get(key).map_or_else(
+                    || PyStr::new("None"),
+                    |value| CampaignField::Open(value).display_text(),
+                )
             };
             let mut line = PyStr::new("[repeat_axis] ");
             line.push_py(
@@ -414,7 +412,7 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<PyStr, Failure> {
             line.push_str(" 완주 ");
             line.push_py(&field("repeats_completed"));
             line.push_str("/");
-            line.push_py(&requested.display_text());
+            line.push_py(&CampaignField::Open(&requested).display_text());
             line.push_str(" · 밴드 ");
             line.push_py(&field("repro_band_pct"));
             line.push_str(" (");

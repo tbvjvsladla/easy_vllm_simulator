@@ -8,7 +8,6 @@ mod common;
 use common::*;
 use sweep_stop::dataset_prep::Recorder;
 use sweep_stop::guidellm_release_api::{evaluate_operation, RefusedTransport};
-use agent_runtime_support::pyvalue::PyValue;
 
 #[test]
 fn every_recorded_pure_call_returns_or_raises_what_the_original_did() {
@@ -39,7 +38,7 @@ fn every_recorded_pure_call_returns_or_raises_what_the_original_did() {
             }
             _ => false,
         };
-        let untouched = key(&PyValue::Dict(arguments)) == key(field(row, "arguments_after"));
+        let untouched = key(&arguments) == key(field(row, "arguments_after"));
         if !(agrees && untouched && streams.stderr.is_empty() && streams.stdout.is_empty()) {
             failures.push(id);
         }

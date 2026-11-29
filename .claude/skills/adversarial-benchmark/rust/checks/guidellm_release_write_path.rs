@@ -6,11 +6,15 @@
 
 use std::io::Write;
 use sweep_stop::guidellm::Failure;
-use sweep_stop::json_stream::{dump_indented, open_for_writing, ChunkSink, FileSink};
+use sweep_stop::json_stream::{dump_indented, render_indented, open_for_writing, ChunkSink, FileSink};
 use sweep_stop::pyfs::{read_bytes, strict_utf8, strict_utf8_into};
-use agent_runtime_support::pyjson::{decode_file_text, loads_text};
+use agent_runtime_support::text::decode_file_utf8;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{DictKey, NonStringKey, PyDict, PyValue};
+use agent_runtime_support::json::wire::{Record, Text};
+
+#[path = "guidellm_release_common.rs"]
+mod common;
+use common::{loads, string};
 
 type Res<T> = Result<T, Failure>;
 
@@ -44,36 +48,22 @@ impl ChunkSink for TextOnly {
     }
 }
 
-fn parse(text: &str) -> PyValue {
-    loads_text(&PyStr::new(text)).expect("JSON")
+fn parse(text: &str) -> Record {
+    loads(text).expect("JSON")
 }
 
-fn rich_document() -> PyValue {
-    let mut document = match parse(
+fn rich_document() -> Record {
+    parse(
         r#"{"a": [1, -2, 3.5, 1e300, null, true, false, "xé中", [], {}, [[1], {"k": "v"}]],
             "b": {"nested": {"deeper": [{"x": 1}, "text"]}, "empty": [], "none": null},
-            "한글": "값 \"quoted\" \\ \n tab\t", "big": 123456789012345678901234567890}"#,
-    ) {
-        PyValue::Dict(map) => map,
-        _ => unreachable!(),
-    };
-    // keys that are not strings, as a merge into a record can make them
-    let key = |identity: &str, repr: &str| {
-        DictKey::Other(NonStringKey {
-            identity: identity.into(),
-            repr: repr.into(),
-            value: None,
-        })
-    };
-    document.insert_key(key("None", "None"), PyValue::str("none key"));
-    document.insert_key(key("n:1", "True"), PyValue::str("bool key"));
-    document.insert_key(key("v:1.5", "1.5"), PyValue::str("float key"));
-    PyValue::Dict(document)
+            "한글": "값 \"quoted\" \\ \n tab\t", "big": 123456789012345678901234567890,
+            "null": "none key", "true": "bool key", "1.5": "float key"}"#,
+    )
 }
 
 fn chunks_of<S: ChunkSink>(
     mut sink: S,
-    document: &PyValue,
+    document: &Record,
     extract: impl Fn(S) -> Vec<String>,
 ) -> Vec<String> {
     dump_indented(document, 2, 6, &mut sink).expect("dump");
@@ -108,8 +98,7 @@ fn a_file_dump_is_byte_for_byte_the_whole_document_encoding() {
     dump_indented(&document, 2, 6, &mut sink).expect("dump");
     sink.write(&PyStr::new("\n")).expect("newline");
     sink.close().expect("close");
-    let mut expected = document
-        .dumps_pretty()
+    let mut expected = render_indented(&document, 2)
         .expect("whole document")
         .to_utf8()
         .expect("UTF-8")
@@ -124,15 +113,15 @@ fn a_file_dump_is_byte_for_byte_the_whole_document_encoding() {
 
 #[test]
 fn a_document_larger_than_the_write_buffer_and_a_very_long_string_are_written_whole() {
-    let mut map = PyDict::new();
+    let mut map = Record::Object(Vec::new());
     for index in 0..2000 {
         map.set(
             &format!("key-{index}"),
             parse(&format!("[{index}, \"value-{index}\", null, 1.25]")),
         );
     }
-    map.set("long", PyValue::str(&"é".repeat(100_000)));
-    let document = PyValue::Dict(map);
+    map.set("long", string(&"é".repeat(100_000)));
+    let document = map;
     let folder =
         std::env::temp_dir().join(format!("guidellm-write-path-{}-large", std::process::id()));
     std::fs::create_dir_all(&folder).expect("folder");
@@ -144,8 +133,7 @@ fn a_document_larger_than_the_write_buffer_and_a_very_long_string_are_written_wh
     assert!(written.len() > 100_000 + 8192);
     assert_eq!(
         written,
-        document
-            .dumps_pretty()
+        render_indented(&document, 2)
             .expect("whole")
             .to_utf8()
             .expect("UTF-8")
@@ -162,14 +150,14 @@ fn a_lone_surrogate_stops_the_file_after_the_chunks_before_it_whichever_entry_po
     ));
     std::fs::create_dir_all(&folder).expect("folder");
     let path = PyStr::new(folder.join("partial.json").to_str().expect("path"));
-    let mut map = PyDict::new();
+    let mut map = Record::Object(Vec::new());
     map.set("before", parse("[1, 2, {\"deep\": \"é\"}]"));
     map.set(
         "unicode",
-        PyValue::Str(PyStr::from_code_points(vec![0xD800])),
+        Record::String(Text::from_code_points(vec![0xD800])),
     );
-    map.set("after", PyValue::str("never written"));
-    let document = PyValue::Dict(map);
+    map.set("after", string("never written"));
+    let document = map;
     let mut sink = FileSink::new(open_for_writing(&path).expect("open"));
     let dumped = dump_indented(&document, 2, 6, &mut sink);
     let closed = sink.close();
@@ -204,10 +192,10 @@ fn when_the_dump_and_the_close_both_fail_each_error_is_reported_where_the_origin
         "[Errno 28] No space left on device"
     );
     // large document: the buffer is flushed during the dump, so the dump itself fails - and so does the close
-    let mut map = PyDict::new();
-    map.set("long", PyValue::str(&"x".repeat(50_000)));
+    let mut map = Record::Object(Vec::new());
+    map.set("long", string(&"x".repeat(50_000)));
     let mut sink = FileSink::new(open_for_writing(&path).expect("open /dev/full"));
-    let dumped = dump_indented(&PyValue::Dict(map), 2, 6, &mut sink);
+    let dumped = dump_indented(&map, 2, 6, &mut sink);
     assert_eq!(dumped.expect_err("mid-dump flush").class, "OSError");
     let _ = sink.close();
     // a failing text chunk still wins over nothing written: the encode error is reported, not a write error
@@ -286,11 +274,11 @@ fn files_of_every_block_size_and_the_errors_are_read_as_before() {
 
 #[test]
 fn file_text_translates_carriage_returns_only_when_there_are_any() {
-    let plain = decode_file_text(b"{\n  \"a\": 1\n}\n").expect("text");
-    assert_eq!(plain.to_utf8().as_deref(), Some("{\n  \"a\": 1\n}\n"));
-    let crlf = decode_file_text(b"a\r\nb\rc\n").expect("text");
-    assert_eq!(crlf.to_utf8().as_deref(), Some("a\nb\nc\n"));
-    let invalid = decode_file_text(b"{\"x\":\"\xFF\"}").expect_err("not UTF-8");
+    let plain = decode_file_utf8(b"{\n  \"a\": 1\n}\n").expect("text");
+    assert_eq!(plain, "{\n  \"a\": 1\n}\n");
+    let crlf = decode_file_utf8(b"a\r\nb\rc\n").expect("text");
+    assert_eq!(crlf, "a\nb\nc\n");
+    let invalid = decode_file_utf8(b"{\"x\":\"\xFF\"}").expect_err("not UTF-8");
     assert_eq!(
         invalid.to_string(),
         "'utf-8' codec can't decode byte 0xff in position 6: invalid start byte"

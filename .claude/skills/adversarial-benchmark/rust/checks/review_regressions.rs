@@ -7,14 +7,12 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{hex_decode, load_jsonl, text_of};
+use common::{wire_integer, hex_decode, wire_lines, wire_string};
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
 use std::process::{Command, Stdio};
-use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::{self, Record, Text};
 
 /// Two independent 64-bit checksums of very large stdout goldens (stored instead of the bytes).
 fn fnv1a(data: &[u8]) -> u64 {
@@ -40,7 +38,7 @@ fn last_line(bytes: &[u8]) -> Vec<u8> {
 
 #[test]
 fn cli_matches_the_original_byte_for_byte() {
-    let records = load_jsonl("cli_review_goldens.jsonl");
+    let records = wire_lines("cli_review_goldens.jsonl");
     assert!(records.len() >= 100, "golden set shrank: {}", records.len());
     let scratch = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("review_regressions");
     std::fs::create_dir_all(&scratch).unwrap();
@@ -64,29 +62,28 @@ fn cli_matches_the_original_byte_for_byte() {
 
     let mut failures = Vec::new();
     for record in &records {
-        let name = text_of(record.get("name"));
+        let name = wire_string(record.get("name"));
         let args: Vec<OsString> = match record.get("args") {
-            Some(PyValue::List(list)) => list
+            Some(Record::Array(list)) => list
                 .iter()
-                .map(|a| OsString::from_vec(substitute(&hex_decode(&text_of(Some(a))))))
+                .map(|a| OsString::from_vec(substitute(&hex_decode(&wire_string(Some(a))))))
                 .collect(),
             other => panic!("args must be a list, got {other:?}"),
         };
         let stdin = match record.get("stdin_repeat") {
-            Some(PyValue::Dict(recipe)) => {
-                let byte = hex_decode(&text_of(recipe.get("byte_hex")))[0];
+            Some(recipe @ Record::Object(_)) => {
+                let byte = hex_decode(&wire_string(recipe.get("byte_hex")))[0];
                 let count: usize = recipe
                     .get("count")
-                    .and_then(PyValue::as_plain_int)
+                    .and_then(wire_integer)
                     .unwrap()
-                    .to_string()
                     .parse()
                     .unwrap();
                 vec![byte; count]
             }
-            _ => hex_decode(&text_of(record.get("stdin_hex"))),
+            _ => hex_decode(&wire_string(record.get("stdin_hex"))),
         };
-        let via_file = text_of(record.get("via")) == "file";
+        let via_file = wire_string(record.get("via")) == "file";
         let feed = if via_file {
             std::fs::write(&state_path, &stdin).unwrap();
             Vec::new()
@@ -109,20 +106,18 @@ fn cli_matches_the_original_byte_for_byte() {
 
         let want_rc: i32 = record
             .get("rc")
-            .and_then(PyValue::as_plain_int)
+            .and_then(wire_integer)
             .unwrap()
-            .to_string()
             .parse()
             .unwrap();
-        let want_stdout = substitute(&hex_decode(&text_of(record.get("stdout_hex"))));
+        let want_stdout = substitute(&hex_decode(&wire_string(record.get("stdout_hex"))));
         let stdout_ok = match record.get("stdout_len") {
             Some(len) => {
                 let number = |key: &str| {
                     record
                         .get(key)
-                        .and_then(PyValue::as_plain_int)
+                        .and_then(wire_integer)
                         .unwrap()
-                        .to_string()
                 };
                 output.stdout.len().to_string() == len.repr()
                     && fnv1a(&output.stdout).to_string() == number("stdout_fnv1a")
@@ -130,8 +125,8 @@ fn cli_matches_the_original_byte_for_byte() {
             }
             None => output.stdout == want_stdout,
         };
-        let want_stderr = substitute(&hex_decode(&text_of(record.get("stderr_hex"))));
-        let stderr_ok = if text_of(record.get("stderr_mode")) == "last_line" {
+        let want_stderr = substitute(&hex_decode(&wire_string(record.get("stderr_hex"))));
+        let stderr_ok = if wire_string(record.get("stderr_mode")) == "last_line" {
             last_line(&output.stderr) == last_line(&want_stderr)
         } else {
             output.stderr == want_stderr
@@ -168,7 +163,7 @@ fn on_large_stack<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 #[test]
 fn parser_depth_limit_is_cpythons_for_arrays_objects_and_mixtures() {
     let outcome = |text: String| {
-        on_large_stack(move || match loads_text(&PyStr::new(&text)) {
+        on_large_stack(move || match wire::from_str(&text) {
             Ok(_) => "ok".to_string(),
             Err(error) => error.to_string(),
         })
@@ -202,7 +197,7 @@ fn a_separator_surrogate_is_accepted_only_at_the_separator_positions() {
     use sweep_stop::parse_utc;
     let parse = |points: &[u32]| {
         parse_utc(
-            &PyValue::Str(PyStr::from_code_points(points.to_vec())),
+            &Record::String(Text::from_code_points(points.to_vec())),
             "started_utc",
         )
     };

@@ -18,23 +18,24 @@
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
 
-use crate::campaign_record::CampaignRecord;
+use crate::repeat_api_cli::owner_signature;
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::dataset_prep::Recorder;
 use crate::guidellm::Failure;
 use crate::guidellm_release::{
-    default_record_path, fetch_latest, image_from_fields, merge_record, os_error_class_named,
-    resolution, version_from_field, ReleaseRequest, ReleaseTransport, API_ORIGIN, DIGEST_SOURCE,
+    default_record_path, fetch_latest, image_ref, merge_record, os_error_class_named,
+    resolution, version_from_tag, ReleaseRequest, ReleaseTransport, API_ORIGIN, DIGEST_SOURCE,
     IMAGE_HOST, RC_ARGS, RC_OK, RC_UNRESOLVED, RECORD_PATH_ENV, REPO_DEFAULT, REQUEST_ACCEPT,
     REQUEST_USER_AGENT,
 };
 use crate::guidellm_release_cli::main_with;
 use crate::guidellm_release_selftest::self_test;
-use crate::pyjson::decode_file_text;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::report_support::ReportValue;
+use agent_runtime_support::json::wire::Record;
 use crate::repeat_api_cli::{
-    exception_record, operation_lines, print_failed, CallArguments, RequestRow, Signature,
+    ascii_record, print_failed, record_exception, record_operation_lines, record_result,
+    RecordArguments, RequestRow, Signature,
 };
 use std::cell::RefCell;
 use std::io::{Cursor, Read};
@@ -46,7 +47,7 @@ pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(io),
         Some("constants") if args.len() == 1 => {
-            crate::repeat_api_cli::print_text(io, &constants().dumps_ascii().unwrap_or_default())
+            crate::repeat_api_cli::print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
         Some("native-help") if args.len() == 1 => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
             Ok(()) => 0,
@@ -62,73 +63,33 @@ pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 
 /// The constants of the original module, from this crate. `RECORD_PATH` is the default record as this process
 /// resolves it (the environment variable [`RECORD_PATH_ENV`], else the record beside the crate's folder).
-pub fn constants() -> PyValue {
-    let mut map = PyDict::new();
-    map.set("REPO_DEFAULT", PyValue::str(REPO_DEFAULT));
-    map.set("IMAGE_HOST", PyValue::str(IMAGE_HOST));
+pub fn constants() -> Record {
+    let mut map = Record::Object(Vec::new());
+    map.set("REPO_DEFAULT", Record::string(REPO_DEFAULT));
+    map.set("IMAGE_HOST", Record::string(IMAGE_HOST));
     map.set(
         "LATEST_API",
-        PyValue::str(&format!("{API_ORIGIN}/repos/%s/releases/latest")),
+        Record::string(&format!("{API_ORIGIN}/repos/%s/releases/latest")),
     );
-    map.set("RECORD_PATH", PyValue::Str(default_record_path()));
-    map.set("RC_OK", PyValue::int(RC_OK));
-    map.set("RC_ARGS", PyValue::int(RC_ARGS));
-    map.set("RC_UNRESOLVED", PyValue::int(RC_UNRESOLVED));
-    map.set("RECORD_PATH_ENV", PyValue::str(RECORD_PATH_ENV));
-    map.set("DIGEST_SOURCE", PyValue::str(DIGEST_SOURCE));
-    map.set("REQUEST_ACCEPT", PyValue::str(REQUEST_ACCEPT));
-    map.set("REQUEST_USER_AGENT", PyValue::str(REQUEST_USER_AGENT));
-    PyValue::Dict(map)
+    map.set("RECORD_PATH", Record::from_text(default_record_path()));
+    map.set("RC_OK", Record::int(RC_OK.into()));
+    map.set("RC_ARGS", Record::int(RC_ARGS.into()));
+    map.set("RC_UNRESOLVED", Record::int(RC_UNRESOLVED.into()));
+    map.set("RECORD_PATH_ENV", Record::string(RECORD_PATH_ENV));
+    map.set("DIGEST_SOURCE", Record::string(DIGEST_SOURCE));
+    map.set("REQUEST_ACCEPT", Record::string(REQUEST_ACCEPT));
+    map.set("REQUEST_USER_AGENT", Record::string(REQUEST_USER_AGENT));
+    map
 }
 
-const VERSION_FROM_TAG: Signature = Signature {
-    function: "version_from_tag",
-    positional: &["tag"],
-    keyword_only: &[],
-    optional: &[],
-};
-const IMAGE_REF: Signature = Signature {
-    function: "image_ref",
-    positional: &["version", "repo"],
-    keyword_only: &[],
-    optional: &["repo"],
-};
-const RESOLUTION: Signature = Signature {
-    function: "resolution",
-    positional: &["version", "source", "repo", "published_utc"],
-    keyword_only: &[],
-    optional: &["repo", "published_utc"],
-};
-const FETCH_LATEST: Signature = Signature {
-    function: "fetch_latest",
-    positional: &["repo", "opener"],
-    keyword_only: &[],
-    optional: &["repo", "opener"],
-};
-const MERGE_RECORD: Signature = Signature {
-    function: "merge_record",
-    positional: &["path", "res", "digest"],
-    keyword_only: &[],
-    optional: &["digest"],
-};
-const MAIN: Signature = Signature {
-    function: "main",
-    positional: &["argv"],
-    keyword_only: &[],
-    optional: &["argv"],
-};
-const SELF_TEST: Signature = Signature {
-    function: "_self_test",
-    positional: &[],
-    keyword_only: &[],
-    optional: &[],
-};
-const CONSTANTS: Signature = Signature {
-    function: "constants",
-    positional: &[],
-    keyword_only: &[],
-    optional: &[],
-};
+const VERSION_FROM_TAG: Signature = owner_signature!("version_from_tag"; ["tag"], []);
+const IMAGE_REF: Signature = owner_signature!("image_ref"; ["version", "repo": optional], []);
+const RESOLUTION: Signature = owner_signature!("resolution"; ["version", "source", "repo": optional, "published_utc": optional], []);
+const FETCH_LATEST: Signature = owner_signature!("fetch_latest"; ["repo": optional, "opener": optional], []);
+const MERGE_RECORD: Signature = owner_signature!("merge_record"; ["path", "res", "digest": optional], []);
+const MAIN: Signature = owner_signature!("main"; ["argv": optional], []);
+const SELF_TEST: Signature = owner_signature!("_self_test"; [], []);
+const CONSTANTS: Signature = owner_signature!("constants"; [], []);
 
 /// The transport of a program that must not reach the network: every request is refused with a `RuntimeError`.
 pub struct RefusedTransport;
@@ -191,16 +152,19 @@ fn hex_bytes(text: &PyStr) -> Result<Vec<u8>, Failure> {
 }
 
 /// The injected answer of a row's `fetch_fixture`.
-pub fn parse_fixture(fixture: &PyValue) -> Result<FixtureTransport, Failure> {
-    let PyValue::Dict(map) = fixture.peel() else {
+pub fn parse_fixture(fixture: &Record) -> Result<FixtureTransport, Failure> {
+    if !fixture.is_object() {
         return Err(fixture_error("must be an object"));
-    };
-    match (map.get("response_hex"), map.get("failure")) {
-        (Some(PyValue::Str(hex)), None) => Ok(FixtureTransport::new(Ok(hex_bytes(hex)?))),
-        (None, Some(PyValue::Dict(failure))) => {
-            let (Some(PyValue::Str(class)), Some(PyValue::Str(message))) =
-                (failure.get("type"), failure.get("message"))
-            else {
+    }
+    match (fixture.get("response_hex"), fixture.get("failure")) {
+        (Some(hex), None) if hex.text().is_some() => {
+            Ok(FixtureTransport::new(Ok(hex_bytes(&hex.as_text().expect("checked text"))?)))
+        }
+        (None, Some(failure)) if failure.is_object() => {
+            let (Some(class), Some(message)) = (
+                failure.get("type").and_then(ReportValue::as_text),
+                failure.get("message").and_then(ReportValue::as_text),
+            ) else {
                 return Err(fixture_error("failure needs string type and message"));
             };
             let class = class
@@ -213,7 +177,7 @@ pub fn parse_fixture(fixture: &PyValue) -> Result<FixtureTransport, Failure> {
                 })?;
             Ok(FixtureTransport::new(Err(Failure::with_message(
                 class,
-                message.clone(),
+                message,
             ))))
         }
         _ => Err(fixture_error(
@@ -223,19 +187,15 @@ pub fn parse_fixture(fixture: &PyValue) -> Result<FixtureTransport, Failure> {
 }
 
 /// `main(argv)`'s argument list (absent: the process's own arguments, which a transport has none of).
-fn argv_of(value: &PyValue) -> Result<Vec<PyStr>, Failure> {
-    match value.peel() {
-        PyValue::None => Ok(Vec::new()),
-        PyValue::List(items) | PyValue::Tuple(items) => items
-            .iter()
-            .map(|item| match item.peel() {
-                PyValue::Str(text) => Ok(text.clone()),
-                other => Err(Failure::new(
-                    "TypeError",
-                    &format!("argument of type '{}' is not iterable", other.type_name()),
-                )),
-            })
-            .collect(),
+fn argv_of(value: &Record) -> Result<Vec<PyStr>, Failure> {
+    match value {
+        Record::Null => Ok(Vec::new()),
+        Record::Array(items) => items.iter().map(|item| {
+            item.as_text().ok_or_else(|| Failure::new(
+                "TypeError",
+                &format!("argument of type '{}' is not iterable", item.type_name()),
+            ))
+        }).collect(),
         other => Err(Failure::new(
             "TypeError",
             &format!("'{}' object is not iterable", other.type_name()),
@@ -247,13 +207,13 @@ fn argv_of(value: &PyValue) -> Result<Vec<PyStr>, Failure> {
 /// operation's own exit: a `SystemExit` is reported as the exception it is. Releases are asked of `transport`.
 pub fn evaluate_operation(
     operation: &str,
-    arguments: &PyDict,
+    arguments: &Record,
     streams: &mut Recorder,
     transport: &dyn ReleaseTransport,
-) -> Result<PyValue, Failure> {
+) -> Result<Record, Failure> {
     dispatch(
         operation,
-        CallArguments::Compat(arguments),
+        RecordArguments::Records(arguments.members()),
         streams,
         transport,
     )
@@ -261,69 +221,57 @@ pub fn evaluate_operation(
 
 fn dispatch(
     operation: &str,
-    arguments: CallArguments<'_>,
+    arguments: RecordArguments<'_>,
     streams: &mut Recorder,
     transport: &dyn ReleaseTransport,
-) -> Result<PyValue, Failure> {
-    let default_repo = PyValue::str(REPO_DEFAULT);
+) -> Result<Record, Failure> {
+    let default_repo = Record::string(REPO_DEFAULT);
     match operation {
         "version_from_tag" => {
-            let call = VERSION_FROM_TAG.bind_arguments(arguments)?;
-            Ok(PyValue::Str(version_from_field(
-                call.record("tag").value(),
-            )?))
+            let call = VERSION_FROM_TAG.bind_records(arguments)?;
+            Ok(Record::from_text(version_from_tag(&call.get("tag"))?))
         }
         "image_ref" => {
-            let call = IMAGE_REF.bind_arguments(arguments)?;
-            let version = call.record("version");
-            let repo = if arguments.contains("repo") {
-                call.record("repo")
-            } else {
-                CampaignRecord::Native(REPO_DEFAULT.into())
-            };
-            Ok(PyValue::Str(image_from_fields(
-                version.value(),
-                repo.value(),
+            let call = IMAGE_REF.bind_records(arguments)?;
+            Ok(Record::from_text(image_ref(
+                &call.get("version"),
+                &call.get_or("repo", default_repo),
             )))
         }
         "resolution" => {
-            let call = RESOLUTION.bind_arguments(arguments)?;
-            Ok(PyValue::Dict(resolution(
-                call.get_ref("version"),
-                call.get_ref("source"),
-                call.get_or_ref("repo", &default_repo),
-                call.get_ref("published_utc"),
-            )))
+            let call = RESOLUTION.bind_records(arguments)?;
+            Ok(resolution(
+                &call.get("version"),
+                &call.get("source"),
+                &call.get_or("repo", default_repo),
+                &call.get("published_utc"),
+            ))
         }
         "fetch_latest" => {
-            let call = FETCH_LATEST.bind_arguments(arguments)?;
-            if !matches!(call.get_ref("opener").peel(), PyValue::None) {
+            let call = FETCH_LATEST.bind_records(arguments)?;
+            if !matches!(call.get("opener"), Record::Null) {
                 return Err(Failure::new(
                     "TypeError",
                     "an opener callable has no wire form: give the row a fetch_fixture",
                 ));
             }
-            fetch_latest(call.get_or_ref("repo", &default_repo), transport)
+            fetch_latest(&call.get_or("repo", default_repo), transport)
         }
         "merge_record" => {
-            let call = MERGE_RECORD.bind_arguments(arguments)?;
-            merge_record(
-                call.get_ref("path"),
-                call.get_ref("res"),
-                call.get_ref("digest"),
-            )
+            let call = MERGE_RECORD.bind_records(arguments)?;
+            merge_record(&call.get("path"), &call.get("res"), &call.get("digest"))
         }
         "main" => {
-            let call = MAIN.bind_arguments(arguments)?;
-            let args = argv_of(call.get_ref("argv"))?;
-            Ok(PyValue::int(main_with(&args, streams, transport)?))
+            let call = MAIN.bind_records(arguments)?;
+            let args = argv_of(&call.get("argv"))?;
+            Ok(Record::int(main_with(&args, streams, transport)?.into()))
         }
         "_self_test" => {
-            SELF_TEST.bind_arguments(arguments)?;
-            Ok(PyValue::int(self_test(streams)?))
+            SELF_TEST.bind_records(arguments)?;
+            Ok(Record::int(self_test(streams)?.into()))
         }
         "constants" => {
-            CONSTANTS.bind_arguments(arguments)?;
+            CONSTANTS.bind_records(arguments)?;
             Ok(constants())
         }
         other => Err(Failure::new(
@@ -334,28 +282,25 @@ fn dispatch(
 }
 
 /// The record with the streams the call wrote to and the release request it made, when there were any.
-fn with_extras(record: PyValue, streams: &Recorder, requests: &[ReleaseRequest]) -> PyValue {
-    let PyValue::Dict(mut map) = record else {
-        return record;
-    };
+fn with_extras(mut record: Record, streams: &Recorder, requests: &[ReleaseRequest]) -> Record {
     if let Some(first) = requests.first() {
-        map.set("request", first.to_value());
+        record.set("request", first.to_value());
     }
     if !streams.stderr.is_empty() {
-        map.set("stderr", PyValue::Str(streams.stderr.clone()));
+        record.set("stderr", Record::from_text(streams.stderr.clone()));
     }
     if !streams.stdout.is_empty() {
-        map.set("stdout", PyValue::Str(streams.stdout.clone()));
+        record.set("stdout", Record::from_text(streams.stdout.clone()));
     }
-    PyValue::Dict(map)
+    record
 }
 
-fn evaluate_row(row: RequestRow<'_>) -> PyValue {
-    let id = row.id();
+fn evaluate_row(row: RequestRow<'_>) -> Record {
+    let id = row.id_record();
     let wire = row.output();
     let mut streams = Recorder::default();
     let fixture = row
-        .legacy_field("fetch_fixture")
+        .record_field("fetch_fixture")
         .as_ref()
         .map(parse_fixture)
         .transpose();
@@ -367,13 +312,13 @@ fn evaluate_row(row: RequestRow<'_>) -> PyValue {
         let result = match &fixture {
             Some(injected) => dispatch(
                 &operation,
-                CallArguments::Wire(&arguments),
+                RecordArguments::Wire(&arguments),
                 &mut streams,
                 injected,
             ),
             None => dispatch(
                 &operation,
-                CallArguments::Wire(&arguments),
+                RecordArguments::Wire(&arguments),
                 &mut streams,
                 &RefusedTransport,
             ),
@@ -384,8 +329,8 @@ fn evaluate_row(row: RequestRow<'_>) -> PyValue {
         result
     })();
     let record = match outcome {
-        Ok(value) => crate::repeat_api_cli::value_record(id, value, wire),
-        Err(failure) => exception_record(id, &failure, wire),
+        Ok(value) => record_result(id, value, wire),
+        Err(failure) => record_exception(id, &failure, wire),
     };
     with_extras(record, &streams, &asked)
 }
@@ -400,10 +345,8 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         return 2;
     }
     // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
-    let text = match decode_file_text(&bytes) {
-        Ok(text) => text
-            .to_utf8()
-            .expect("strict decoding yields no surrogates"),
+    let text = match agent_runtime_support::text::decode_file_utf8(&bytes) {
+        Ok(text) => text,
         Err(error) => {
             write_stderr(
                 io,
@@ -412,7 +355,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
             return 2;
         }
     };
-    let output = on_large_stack(|| operation_lines(&text, true, evaluate_row));
+    let output = on_large_stack(|| record_operation_lines(&text, evaluate_row));
     match io.print_lines(&PyStr::new(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),

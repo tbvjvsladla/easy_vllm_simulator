@@ -18,7 +18,7 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{data_path, load_json_file, same};
+use common::{data_path, wire_file, wire_record, wire_same};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
@@ -26,49 +26,52 @@ use std::os::fd::{AsRawFd, IntoRawFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use sweep_stop::lite_metrics::{load_json, parse_engine_log};
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{Format, Record};
 
 const CHILD_CASE: &str = "LITE_FD_CHILD_CASE";
 const CHILD_SCRATCH: &str = "LITE_FD_CHILD_SCRATCH";
 const CHILD_RESULT: &str = "LITE_FD_CHILD_RESULT";
 
-fn text(value: &PyValue) -> String {
-    match value.peel() {
-        PyValue::Str(text) => text.to_utf8().expect("UTF-8 text"),
+fn string(value: &str) -> Record {
+    Record::String(value.to_owned().into())
+}
+
+fn text(value: &Record) -> String {
+    match value {
+        Record::String(text) => text.as_str().expect("UTF-8 text").to_owned(),
         other => panic!("not a string: {}", other.repr()),
     }
 }
 
-fn dict(value: &PyValue) -> &PyDict {
-    match value.peel() {
-        PyValue::Dict(map) => map,
+fn dict(value: &Record) -> &Record {
+    match value {
+        value @ Record::Object(_) => value,
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn list(value: &PyValue) -> &[PyValue] {
-    match value.peel() {
-        PyValue::List(items) => items,
+fn list(value: &Record) -> &[Record] {
+    match value {
+        Record::Array(items) => items,
         other => panic!("not a list: {}", other.repr()),
     }
 }
 
-fn field<'a>(map: &'a PyDict, key: &str) -> &'a PyValue {
+fn field<'a>(map: &'a Record, key: &str) -> &'a Record {
     map.get(key).unwrap_or_else(|| panic!("no field {key}"))
 }
 
-fn integer(value: &PyValue) -> u64 {
-    match value.peel() {
-        PyValue::Int(number) => u64::try_from(number.clone()).expect("small integer"),
+fn integer(value: &Record) -> u64 {
+    match value {
+        Record::Integer(number) => number.parse().expect("small integer"),
         other => panic!("not an integer: {}", other.repr()),
     }
 }
 
 /// File content of a corpus entry: text, or `{hex: ...}` for bytes.
-fn content_bytes(value: &PyValue) -> Vec<u8> {
-    match value.peel() {
-        PyValue::Dict(map) => {
+fn content_bytes(value: &Record) -> Vec<u8> {
+    match value {
+        map @ Record::Object(_) => {
             let hex = text(field(map, "hex"));
             (0..hex.len())
                 .step_by(2)
@@ -94,7 +97,7 @@ fn is_open(number: i32) -> bool {
     std::fs::metadata(format!("/proc/self/fd/{number}")).is_ok()
 }
 
-fn find_case(corpus: &PyValue, id: &str) -> PyValue {
+fn find_case(corpus: &Record, id: &str) -> Record {
     list(corpus)
         .iter()
         .find(|case| text(field(dict(case), "id")) == id)
@@ -102,25 +105,25 @@ fn find_case(corpus: &PyValue, id: &str) -> PyValue {
         .clone()
 }
 
-fn exception_record(class: &str, message: &str) -> PyValue {
-    let mut map = PyDict::new();
-    map.set("kind", PyValue::str("exception"));
-    map.set("type", PyValue::str(class));
-    map.set("message", PyValue::str(message));
-    PyValue::Dict(map)
+fn exception_record(class: &str, message: &str) -> Record {
+    let mut map = Record::Object(Vec::new());
+    map.set("kind", string("exception"));
+    map.set("type", string(class));
+    map.set("message", string(message));
+    map
 }
 
 // ── the isolated child ───────────────────────────────────────────────────────────
 
 fn child(case_id: &str) {
-    let corpus = load_json_file(&data_path("lite_metrics/descriptor_cases.json"));
+    let corpus = wire_file(&data_path("lite_metrics/descriptor_cases.json"));
     let case = find_case(&corpus, case_id);
     let case = dict(&case);
     let scratch = PathBuf::from(std::env::var_os(CHILD_SCRATCH).expect("scratch"));
     let result_path = PathBuf::from(std::env::var_os(CHILD_RESULT).expect("result path"));
-    for (name, content) in dict(field(case, "files")).iter() {
+    for (name, content) in dict(field(case, "files")).members() {
         std::fs::write(
-            scratch.join(name.to_utf8().expect("name")),
+            scratch.join(name.as_str().expect("name")),
             content_bytes(content),
         )
         .expect("write scenario file");
@@ -139,16 +142,16 @@ fn child(case_id: &str) {
         if offset != 0 {
             file.seek(SeekFrom::Start(offset)).expect("seek");
         }
-        if let Some(PyValue::Str(name)) = open.get("dup") {
+        if let Some(Record::String(name)) = open.get("dup") {
             duplicates.insert(
-                name.to_utf8().expect("name"),
+                name.as_str().expect("name").to_owned(),
                 file.try_clone().expect("duplicate"),
             );
         }
         let sym = text(field(open, "sym"));
         let number = file.as_raw_fd();
         numbers.insert(sym, number);
-        if matches!(open.get("close_now"), Some(PyValue::Bool(true))) {
+        if matches!(open.get("close_now"), Some(Record::Bool(true))) {
             drop(file);
         } else {
             // Ownership of the number passes to the function under test, as the original's `open(fd)` takes it.
@@ -158,13 +161,13 @@ fn child(case_id: &str) {
     let mut results = Vec::new();
     for call in list(field(case, "calls")) {
         let call = dict(call);
-        let path = match field(call, "path").peel() {
-            PyValue::Dict(sym) => PyValue::int(numbers[&text(field(sym, "sym"))]),
+        let path = match field(call, "path") {
+            sym @ Record::Object(_) => Record::Integer(numbers[&text(field(sym, "sym"))].to_string()),
             other => other.clone(),
         };
         let record = match text(field(call, "op")).as_str() {
             "_load_json" => match load_json(&path) {
-                Ok(value) => value_record(value.unwrap_or(PyValue::None)),
+                Ok(value) => value_record(value.unwrap_or(Record::Null)),
                 Err(failure) => exception_record(
                     failure.class,
                     &failure.message.to_utf8().unwrap_or_default(),
@@ -181,9 +184,9 @@ fn child(case_id: &str) {
         };
         results.push(record);
     }
-    let mut out = PyDict::new();
-    out.set("results", PyValue::List(results));
-    let mut offsets = PyDict::new();
+    let mut out = Record::Object(Vec::new());
+    out.set("results", Record::Array(results));
+    let mut offsets = Record::Object(Vec::new());
     for name in list(field(case, "observe_offsets")) {
         let name = text(name);
         let position = duplicates
@@ -191,43 +194,43 @@ fn child(case_id: &str) {
             .expect("duplicate")
             .stream_position()
             .expect("position");
-        offsets.set(&name, PyValue::int(position));
+        offsets.set(&name, Record::Integer(position.to_string()));
     }
-    out.set("offsets", PyValue::Dict(offsets));
-    let mut open_after = PyDict::new();
+    out.set("offsets", offsets);
+    let mut open_after = Record::Object(Vec::new());
     for name in list(field(case, "observe_closed")) {
         let name = text(name);
         let open = duplicates.contains_key(&name) || is_open(numbers[&name]);
-        open_after.set(&name, PyValue::Bool(open));
+        open_after.set(&name, Record::Bool(open));
     }
-    out.set("open_after", PyValue::Dict(open_after));
-    let mut stdio = PyDict::new();
+    out.set("open_after", open_after);
+    let mut stdio = Record::Object(Vec::new());
     for number in list(field(case, "observe_stdio")) {
         let number = i32::try_from(integer(number)).expect("descriptor");
-        stdio.set(&number.to_string(), PyValue::Bool(is_open(number)));
+        stdio.set(&number.to_string(), Record::Bool(is_open(number)));
     }
-    out.set("stdio_open_after", PyValue::Dict(stdio));
-    if let PyValue::Dict(reuse) = field(case, "reuse").peel() {
+    out.set("stdio_open_after", stdio);
+    if let reuse @ Record::Object(_) = field(case, "reuse") {
         let probe = File::open(scratch.join(text(field(reuse, "file")))).expect("reuse probe");
         let same_number = probe.as_raw_fd() == numbers[&text(field(reuse, "same_as"))];
-        out.set("reuse_same_number", PyValue::Bool(same_number));
+        out.set("reuse_same_number", Record::Bool(same_number));
     }
-    let json = PyValue::Dict(out).dumps_ascii().expect("serialisable");
+    let json = out.encode(Format::Ascii).expect("serialisable").to_utf8().expect("ASCII");
     File::create(result_path)
         .and_then(|mut file| file.write_all(json.as_bytes()))
         .expect("write result");
 }
 
-fn value_record(value: PyValue) -> PyValue {
-    let mut map = PyDict::new();
-    map.set("kind", PyValue::str("value"));
+fn value_record(value: Record) -> Record {
+    let mut map = Record::Object(Vec::new());
+    map.set("kind", string("value"));
     map.set("value", value);
-    PyValue::Dict(map)
+    map
 }
 
 // ── the checker ──────────────────────────────────────────────────────────────────
 
-fn run_case(case: &PyValue, exe: &Path) -> Vec<String> {
+fn run_case(case: &Record, exe: &Path) -> Vec<String> {
     let case = dict(case);
     let id = text(field(case, "id"));
     let root = std::env::temp_dir().join(format!("lite_metrics_fd_{}_{id}", std::process::id()));
@@ -242,7 +245,7 @@ fn run_case(case: &PyValue, exe: &Path) -> Vec<String> {
         .stdin(Stdio::null())
         .stderr(Stdio::piped());
     let mut stdout_file: Option<(File, PathBuf)> = None;
-    if let PyValue::Dict(config) = field(case, "stdout").peel() {
+    if let config @ Record::Object(_) = field(case, "stdout") {
         let path = root.join(text(field(config, "file")));
         std::fs::write(&path, content_bytes(field(config, "content"))).expect("stdout file");
         let mut file = open_with(&path, &text(field(config, "access")));
@@ -265,17 +268,17 @@ fn run_case(case: &PyValue, exe: &Path) -> Vec<String> {
     }
     match std::fs::read_to_string(&result_path) {
         Ok(json) => {
-            let actual = loads(&json).expect("child result is JSON");
+            let actual = wire_record(&json);
             let want = field(expected, "result");
             // Only the observations the scenario asked for are in the corpus; compare the same keys.
             let (actual, want) = (dict(&actual), dict(want));
-            for (key, wanted) in want.iter() {
-                let key = key.to_utf8().expect("key");
-                match actual.get(&key) {
-                    Some(found) if same(found, wanted) => {}
+            for (key, wanted) in want.members() {
+                let key = key.as_str().expect("key");
+                match actual.get(key) {
+                    Some(found) if wire_same(found, wanted) => {}
                     found => problems.push(format!(
                         "{id}: {key}: native {} != original {}",
-                        found.map_or("<absent>".to_string(), PyValue::repr),
+                        found.map_or("<absent>".to_string(), Record::repr),
                         wanted.repr()
                     )),
                 }
@@ -290,7 +293,7 @@ fn run_case(case: &PyValue, exe: &Path) -> Vec<String> {
                 "{id}: stdout offset after = {offset}, original {}",
                 expected
                     .get("stdout_offset_after")
-                    .map_or(String::new(), PyValue::repr)
+                    .map_or(String::new(), Record::repr)
             ));
         }
         let bytes = std::fs::read(path).expect("stdout file after");
@@ -328,7 +331,7 @@ fn main() {
         child(&case_id.to_string_lossy());
         return;
     }
-    let corpus = load_json_file(&data_path("lite_metrics/descriptor_cases.json"));
+    let corpus = wire_file(&data_path("lite_metrics/descriptor_cases.json"));
     let cases = list(&corpus);
     assert_eq!(cases.len(), 22, "the captured corpus has 22 scenarios");
     let exe = std::env::current_exe().expect("own path");

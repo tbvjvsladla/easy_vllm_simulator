@@ -16,6 +16,7 @@
 //! The scripts directory (`SDIR`) is the one of the environment variable `CONFORMANCE_SCRIPTS_DIR`; an operation that
 //! needs it fails with a `RuntimeError` when it is not set. The checks launch the real launchers found there.
 
+use crate::campaign_record::{record_int, record_points, record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::conformance::{
     emit, read, Context, CERT_LITE_FIELDS, LITE_METRIC_KEYS, SCRIPTS_DIR_ENV,
@@ -26,12 +27,13 @@ use crate::conformance_native::{
 };
 use crate::dataset_prep::Recorder;
 use crate::guidellm::Failure;
-use crate::pyjson::decode_file_text;
+use crate::repeat_api_cli::owner_signature;
+use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+
 use crate::repeat_api_cli::{
-    exception_record, operation_lines, print_failed, print_text, strings, value_record,
-    CallArguments, RequestRow, Signature,
+    ascii_record, print_failed, print_text, record_exception, record_operation_lines,
+    record_result, record_strings, RecordArguments, RequestRow, Signature,
 };
 
 const NATIVE_HELP: &str = "conformance_full_superset_lite_api Rust-only commands:\n  conformance_full_superset_lite_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  conformance_full_superset_lite_api constants        LITE_METRIC_KEYS and CERT_LITE_FIELDS as one JSON object\n  conformance_full_superset_lite_api native-help      this text\n";
@@ -46,7 +48,7 @@ pub fn run_with(args: &[PyStr], context: Option<&Context>, io: &mut Streams<'_>)
     let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(io, context),
         Some("constants") if args.len() == 1 => {
-            print_text(io, &constants().dumps_ascii().unwrap_or_default())
+            print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
         Some("native-help") if args.len() == 1 => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
             Ok(()) => 0,
@@ -61,48 +63,24 @@ pub fn run_with(args: &[PyStr], context: Option<&Context>, io: &mut Streams<'_>)
 }
 
 /// The module constants of the original.
-pub fn constants() -> PyValue {
-    let mut map = PyDict::new();
-    map.set("LITE_METRIC_KEYS", strings(&LITE_METRIC_KEYS));
-    map.set("CERT_LITE_FIELDS", strings(&CERT_LITE_FIELDS));
-    PyValue::Dict(map)
+pub fn constants() -> Record {
+    let mut map = Record::Object(Vec::new());
+    map.set("LITE_METRIC_KEYS", record_strings(&LITE_METRIC_KEYS));
+    map.set("CERT_LITE_FIELDS", record_strings(&CERT_LITE_FIELDS));
+    map
 }
 
-const READ: Signature = Signature {
-    function: "read",
-    positional: &["name"],
-    keyword_only: &[],
-    optional: &[],
-};
-const EMIT: Signature = Signature {
-    function: "_emit",
-    positional: &["results"],
-    keyword_only: &[],
-    optional: &[],
-};
-const NATIVE_VALUE: Signature = Signature {
-    function: "native_value",
-    positional: &["operation", "arguments"],
-    keyword_only: &[],
-    optional: &[],
-};
-const NATIVE_LITE_CERTIFICATE_GATES: Signature = Signature {
-    function: "native_lite_certificate_gates",
-    positional: &[],
-    keyword_only: &[],
-    optional: &[],
-};
-const MAIN: Signature = Signature {
-    function: "main",
-    positional: &[],
-    keyword_only: &[],
-    optional: &[],
-};
+const READ: Signature = owner_signature!("read"; ["name"], []);
+const EMIT: Signature = owner_signature!("_emit"; ["results"], []);
+const NATIVE_VALUE: Signature = owner_signature!("native_value"; ["operation", "arguments"], []);
+const NATIVE_LITE_CERTIFICATE_GATES: Signature =
+    owner_signature!("native_lite_certificate_gates"; [], []);
+const MAIN: Signature = owner_signature!("main"; [], []);
 
 /// What one operation produced: its value or the exception it raised, and (for the operations that print) the
 /// text it wrote to standard output, whichever way it ended.
 pub struct Evaluation {
-    pub result: Result<PyValue, Failure>,
+    pub result: Result<Record, Failure>,
     pub stdout: Option<PyStr>,
 }
 
@@ -117,7 +95,7 @@ fn needs(context: Option<&Context>) -> Result<&Context, Failure> {
     })
 }
 
-fn silent(result: Result<PyValue, Failure>) -> Evaluation {
+fn silent(result: Result<Record, Failure>) -> Evaluation {
     Evaluation {
         result,
         stdout: None,
@@ -127,31 +105,30 @@ fn silent(result: Result<PyValue, Failure>) -> Evaluation {
 /// One operation of the original module.
 pub fn evaluate_operation(
     operation: &str,
-    arguments: &PyDict,
+    arguments: &[(Text<'static>, Record)],
     context: Option<&Context>,
 ) -> Evaluation {
-    dispatch(operation, CallArguments::Compat(arguments), context)
+    dispatch(operation, RecordArguments::Records(arguments), context)
 }
 
 fn dispatch(
     operation: &str,
-    arguments: CallArguments<'_>,
+    arguments: RecordArguments<'_>,
     context: Option<&Context>,
 ) -> Evaluation {
     match operation {
         "read" => silent((|| {
-            let call = READ.bind_arguments(arguments)?;
-            let name =
-                path_argument(call.get_ref("name")).map_err(|raised| raised.into_failure())?;
+            let call = READ.bind_records(arguments)?;
+            let name = path_argument(&call.get("name")).map_err(|raised| raised.into_failure())?;
             let text = read(needs(context)?, &name).map_err(|raised| raised.into_failure())?;
-            Ok(text.map_or(PyValue::None, |text| PyValue::str(&text)))
+            Ok(text.map_or(Record::Null, |text| record_text(&text)))
         })()),
         "_emit" => {
             let mut console = Recorder::default();
             let result = (|| {
-                let call = EMIT.bind_arguments(arguments)?;
-                emit(call.get_ref("results"), &mut console)
-                    .map(PyValue::Bool)
+                let call = EMIT.bind_records(arguments)?;
+                emit(&call.get("results"), &mut console)
+                    .map(Record::Bool)
                     .map_err(|raised| raised.into_failure())
             })();
             Evaluation {
@@ -160,27 +137,27 @@ fn dispatch(
             }
         }
         "native_value" => silent((|| {
-            let call = NATIVE_VALUE.bind_arguments(arguments)?;
+            let call = NATIVE_VALUE.bind_records(arguments)?;
             native_record_value(
                 needs(context)?,
-                call.record("operation").value(),
-                call.record("arguments").value(),
+                CampaignField::Open(&call.get("operation")),
+                CampaignField::Open(&call.get("arguments")),
             )
-            .map(PyValue::Str)
+            .map(record_points)
             .map_err(|raised| raised.into_failure())
         })()),
         "native_lite_certificate_gates" => silent((|| {
-            NATIVE_LITE_CERTIFICATE_GATES.bind_arguments(arguments)?;
+            NATIVE_LITE_CERTIFICATE_GATES.bind_records(arguments)?;
             native_lite_certificate_gates(needs(context)?)
-                .map(PyValue::Bool)
+                .map(Record::Bool)
                 .map_err(|raised| raised.into_failure())
         })()),
         "main" => {
             let mut console = Recorder::default();
             let result = (|| {
-                MAIN.bind_arguments(arguments)?;
+                MAIN.bind_records(arguments)?;
                 conformance_checks::main(needs(context)?, &mut console)
-                    .map(PyValue::int)
+                    .map(record_int)
                     .map_err(|raised| raised.into_failure())
             })();
             Evaluation {
@@ -197,36 +174,11 @@ fn dispatch(
 
 /// `json.dumps(value, ensure_ascii=True, separators=(',', ':'))`: the form the expected values of the timing
 /// harness are written in.
-pub fn compact_json(value: &PyValue, out: &mut String) -> Result<(), String> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => {
-            out.push('[');
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                compact_json(item, out)?;
-            }
-            out.push(']');
-        }
-        PyValue::Dict(map) => {
-            out.push('{');
-            for (index, (key, item)) in map.iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                out.push_str(
-                    &PyValue::Str(key.clone())
-                        .dumps_ascii()
-                        .map_err(|error| error.to_string())?,
-                );
-                out.push(':');
-                compact_json(item, out)?;
-            }
-            out.push('}');
-        }
-        scalar => out.push_str(&scalar.dumps_ascii().map_err(|error| error.to_string())?),
-    }
+pub fn compact_json(value: &Record, out: &mut String) -> Result<(), String> {
+    out.push_str(
+        &crate::json_stream::render_compact_ascii(value)
+            .map_err(|failure| failure.line().to_utf8().unwrap_or_default())?,
+    );
     Ok(())
 }
 
@@ -234,35 +186,32 @@ fn is_printing(operation: &str) -> bool {
     matches!(operation, "_emit" | "main")
 }
 
-fn with_stdout(record: PyValue, stdout: Option<PyStr>) -> PyValue {
-    match (record, stdout) {
-        (PyValue::Dict(mut map), Some(text)) => {
-            map.set("stdout", PyValue::Str(text));
-            PyValue::Dict(map)
-        }
-        (record, _) => record,
+fn with_stdout(mut record: Record, stdout: Option<PyStr>) -> Record {
+    if let Some(text) = stdout {
+        record.set("stdout", record_points(text));
     }
+    record
 }
 
-fn evaluate_row(row: RequestRow<'_>, context: Option<&Context>) -> PyValue {
-    let id = row.id();
+fn evaluate_row(row: RequestRow<'_>, context: Option<&Context>) -> Record {
+    let id = row.id_record();
     let wire = row.output();
     let prepared = row
         .operation()
         .and_then(|operation| row.arguments().map(|arguments| (operation, arguments)));
     let (operation, arguments) = match prepared {
         Ok(parts) => parts,
-        Err(failure) => return exception_record(id, &failure, wire),
+        Err(failure) => return record_exception(id, &failure, wire),
     };
-    let evaluation = dispatch(&operation, CallArguments::Wire(&arguments), context);
+    let evaluation = dispatch(&operation, RecordArguments::Wire(&arguments), context);
     let stdout = if is_printing(&operation) {
         evaluation.stdout
     } else {
         None
     };
     let record = match evaluation.result {
-        Ok(value) => value_record(id, value, wire),
-        Err(failure) => exception_record(id, &failure, wire),
+        Ok(value) => record_result(id, value, wire),
+        Err(failure) => record_exception(id, &failure, wire),
     };
     with_stdout(record, stdout)
 }
@@ -279,10 +228,8 @@ fn run_jsonl(io: &mut Streams<'_>, context: Option<&Context>) -> i32 {
         return 2;
     }
     // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
-    let text = match decode_file_text(&bytes) {
-        Ok(text) => text
-            .to_utf8()
-            .expect("strict decoding yields no surrogates"),
+    let text = match agent_runtime_support::text::decode_file_utf8(&bytes) {
+        Ok(text) => text,
         Err(error) => {
             write_stderr(
                 io,
@@ -293,7 +240,7 @@ fn run_jsonl(io: &mut Streams<'_>, context: Option<&Context>) -> i32 {
             return 2;
         }
     };
-    let output = on_large_stack(|| operation_lines(&text, true, |row| evaluate_row(row, context)));
+    let output = on_large_stack(|| record_operation_lines(&text, |row| evaluate_row(row, context)));
     match io.print_lines(&PyStr::new(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),

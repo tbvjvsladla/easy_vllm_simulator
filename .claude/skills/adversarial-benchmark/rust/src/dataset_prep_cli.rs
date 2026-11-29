@@ -19,7 +19,8 @@ use crate::dataset_prep::Console;
 use crate::dataset_prep_selftest::self_test;
 use crate::guidellm::Failure;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::report_support::ReportValue;
+use agent_runtime_support::json::wire::Record;
 use crate::stdout::OutputFailure;
 use crate::terminal;
 
@@ -127,20 +128,20 @@ fn traceback_line(failure: &Failure) -> PyStr {
 
 /// What the dispatcher found on the command line.
 enum Dispatch {
-    Run(&'static str, PyDict),
+    Run(&'static str, Record),
     Help(&'static Spec),
     Error(&'static Spec, PyStr),
 }
 
-fn text_value(text: Option<&PyStr>, default: &str) -> PyValue {
-    PyValue::Str(text.cloned().unwrap_or_else(|| PyStr::new(default)))
+fn text_value(text: Option<&PyStr>, default: &str) -> Record {
+    Record::from_text(text.cloned().unwrap_or_else(|| PyStr::new(default)))
 }
 
-fn namespace_of(command: &str, matches: &argv::Matches) -> PyDict {
-    let mut fields = PyDict::new();
+fn namespace_of(command: &str, matches: &argv::Matches) -> Record {
+    let mut fields = Record::Object(Vec::new());
     let mut put = |name: &str, action: usize, default: Option<&str>| {
         if let Some(text) = matches.value(action) {
-            fields.set(name, PyValue::Str(text.clone()));
+            fields.set(name, Record::from_text(text.clone()));
         } else if let Some(default) = default {
             fields.set(name, text_value(None, default));
         }

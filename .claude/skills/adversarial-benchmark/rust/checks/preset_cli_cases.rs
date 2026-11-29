@@ -8,7 +8,6 @@ mod preset_common;
 
 use preset_common::*;
 use std::collections::BTreeMap;
-use agent_runtime_support::pyvalue::PyValue;
 
 const CLI: &str = env!("CARGO_BIN_EXE_bench_preset");
 const TRACEBACK: &str = "Traceback (most recent call last):\n";
@@ -35,21 +34,21 @@ fn frozen_45_original_invocations_match_exit_streams_and_trees() {
         stage(&root, base);
         stage(&root, field(case, "before_delta"));
         let before = snapshot(&root, true);
-        let mut expected: BTreeMap<String, PyValue> = BTreeMap::new();
+        let mut expected: BTreeMap<String, Record> = BTreeMap::new();
         for source in [base, field(case, "before_delta")] {
-            if let PyValue::Dict(map) = source.peel() {
+            if let Record::Object(map) = source {
                 for (rel, entry) in map.iter() {
-                    expected.insert(rel.to_utf8().unwrap(), entry.clone());
+                    expected.insert(rel.as_str().unwrap().to_owned(), entry.clone());
                 }
             }
         }
         let expected_before = expected.clone();
-        if let PyValue::Dict(after) = field(case, "after_delta").peel() {
+        if let Record::Object(after) = field(case, "after_delta") {
             for (rel, entry) in after.iter() {
-                if matches!(entry.peel(), PyValue::None) {
-                    expected.remove(&rel.to_utf8().unwrap());
+                if matches!(entry, Record::Null) {
+                    expected.remove(&rel.as_str().unwrap().to_owned());
                 } else {
-                    expected.insert(rel.to_utf8().unwrap(), entry.clone());
+                    expected.insert(rel.as_str().unwrap().to_owned(), entry.clone());
                 }
             }
         }
@@ -76,12 +75,12 @@ fn frozen_45_original_invocations_match_exit_streams_and_trees() {
         let (stdout, stderr) = (norm(&out.stdout), norm(&out.stderr));
         let want_err = text(field(case, "stderr"));
         let stderr_ok = stderr == want_err
-            || (matches!(field(case, "exit_code").peel(), PyValue::Int(n) if n == &1.into())
+            || (matches!(field(case, "exit_code"), Record::Integer(n) if n == "1")
                 && want_err.contains(TRACEBACK)
                 && stderr.contains(TRACEBACK)
                 && stderr.split(TRACEBACK).next() == want_err.split(TRACEBACK).next()
                 && last_line(&stderr) == last_line(&want_err));
-        let code_ok = PyValue::int(out.status.code().unwrap_or(-1)) == *field(case, "exit_code");
+        let code_ok = matches!(field(case, "exit_code"), Record::Integer(code) if code.parse::<i32>().ok() == out.status.code());
         let tree_ok = snapshot(&root, true) == expected_tree(&expected);
         if !(code_ok && stdout == text(field(case, "stdout")) && stderr_ok && tree_ok) {
             failures.push(id);

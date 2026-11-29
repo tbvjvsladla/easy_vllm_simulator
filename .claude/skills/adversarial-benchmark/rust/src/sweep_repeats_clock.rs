@@ -9,9 +9,11 @@
 //! the compact UTC form; the Unicode decimal digits a `str` pattern would also accept do not occur in it). The
 //! writer leaves the year unpadded, as the C library's `%Y` does.
 
+#[cfg(test)]
+use crate::campaign_record::{record_int, record_text};
 use crate::conformance::Raised;
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::PyValue;
 
 const FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -126,8 +128,8 @@ fn value_error(message: &str) -> Raised {
 }
 
 /// `datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")` for a loaded JSON value.
-pub fn strptime(value: &PyValue) -> Result<WholeSecondTime, Raised> {
-    let PyValue::Str(shown) = value.peel() else {
+pub fn strptime(value: &Record) -> Result<WholeSecondTime, Raised> {
+    let Record::String(shown) = value else {
         return Err(Raised::new(
             "TypeError",
             &format!(
@@ -136,12 +138,17 @@ pub fn strptime(value: &PyValue) -> Result<WholeSecondTime, Raised> {
             ),
         ));
     };
-    let characters: Vec<char> = shown.to_utf8().unwrap_or_default().chars().collect();
+    let characters: Vec<char> = shown
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+        .chars()
+        .collect();
     let mut numbers = Vec::new();
     let Some(end) = match_pattern(&characters, 0, 0, &mut numbers) else {
         return Err(value_error(&format!(
             "time data {} does not match format {}",
-            shown.repr(),
+            value.repr(),
             PyStr::new(FORMAT).repr()
         )));
     };
@@ -242,7 +249,7 @@ mod tests {
     use super::*;
 
     fn read(text: &str) -> Result<WholeSecondTime, Raised> {
-        strptime(&PyValue::str(text))
+        strptime(&record_text(text))
     }
 
     #[test]
@@ -317,7 +324,7 @@ mod tests {
 
     #[test]
     fn a_value_that_is_not_text_is_a_type_error_and_the_range_is_checked() {
-        let refused = strptime(&PyValue::int(5)).expect_err("not text");
+        let refused = strptime(&record_int(5)).expect_err("not text");
         assert_eq!(refused.failure().class, "TypeError");
         let edge = read("9999-12-31T23:59:59Z").expect("a time");
         assert_eq!(

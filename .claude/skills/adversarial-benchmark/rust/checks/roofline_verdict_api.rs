@@ -10,38 +10,40 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{load_jsonl, same};
+use common::{wire_lines, wire_record, wire_same};
 use std::io::Write;
 use std::process::{Command, Stdio};
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{Format, Record, Text};
 
 const VERDICT_RULE: &str = env!("CARGO_BIN_EXE_verdict_rule");
 
-fn without_expected(row: &PyDict) -> PyValue {
-    let mut copy = PyDict::new();
-    for (key, value) in row.iter() {
-        if !key.equals("expected") {
-            copy.insert(key.clone(), value.clone());
-        }
-    }
-    PyValue::Dict(copy)
+fn without_expected(row: &Record) -> Record {
+    Record::Object(
+        row.members()
+            .iter()
+            .filter(|(key, _)| key.as_str() != Some("expected"))
+            .cloned()
+            .collect(),
+    )
 }
 
-fn expected_answer(row: &PyDict) -> PyValue {
-    let mut answer = PyDict::new();
-    answer.set("id", row.get("id").cloned().expect("id"));
-    let Some(PyValue::Dict(expected)) = row.get("expected") else {
-        panic!("expected object")
+fn expected_answer(row: &Record) -> Record {
+    let Some(Record::Object(expected)) = row.get("expected") else {
+        panic!("expected object");
     };
-    for (key, value) in expected.iter() {
-        answer.insert(key.clone(), value.clone());
+    let mut fields = vec![(Text::from("id".to_owned()), row.get("id").expect("id").clone())];
+    for (key, value) in expected {
+        if key.as_str() == Some("id") {
+            fields[0].1 = value.clone();
+        } else {
+            fields.push((key.clone(), value.clone()));
+        }
     }
-    PyValue::Dict(answer)
+    Record::Object(fields)
 }
 
 fn check(file: &str, at_least: usize) {
-    let rows = load_jsonl(file);
+    let rows = wire_lines(file);
     assert!(
         rows.len() >= at_least,
         "{file}: case set shrank to {}",
@@ -49,7 +51,7 @@ fn check(file: &str, at_least: usize) {
     );
     let payload: String = rows
         .iter()
-        .map(|row| without_expected(row).dumps_ascii().expect("dump") + "\n")
+        .map(|row| without_expected(row).encode(Format::Ascii).expect("dump").to_utf8().expect("ASCII") + "\n")
         .collect();
     let mut child = Command::new(VERDICT_RULE)
         .arg("evaluate-jsonl")
@@ -71,20 +73,20 @@ fn check(file: &str, at_least: usize) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let answers: Vec<PyValue> = String::from_utf8(output.stdout)
+    let answers: Vec<Record> = String::from_utf8(output.stdout)
         .expect("ASCII transport")
         .lines()
-        .map(|line| loads(line).expect("answer line is JSON"))
+        .map(wire_record)
         .collect();
     assert_eq!(answers.len(), rows.len(), "one answer line per row");
     let failures: Vec<String> = rows
         .iter()
         .zip(&answers)
-        .filter(|(row, answer)| !same(answer, &expected_answer(row)))
+        .filter(|(row, answer)| !wire_same(answer, &expected_answer(row)))
         .map(|(row, answer)| {
             format!(
                 "{}: want {} got {}",
-                row.get("id").map(PyValue::repr).unwrap_or_default(),
+                row.get("id").map(Record::repr).unwrap_or_default(),
                 expected_answer(row)
                     .repr()
                     .chars()
@@ -128,20 +130,17 @@ fn unknown_operations_and_malformed_lines_are_reported_per_line() {
         .write_all(b"{\"id\": \"a\", \"operation\": \"nope\"}\nnot json\n\n{\"id\": \"b\", \"operation\": \"rubric_candidate\", \"raw\": 2}\n")
         .expect("write");
     let output = child.wait_with_output().expect("wait");
-    let lines: Vec<PyValue> = String::from_utf8(output.stdout)
+    let lines: Vec<Record> = String::from_utf8(output.stdout)
         .unwrap()
         .lines()
-        .map(|l| loads(l).unwrap())
+        .map(wire_record)
         .collect();
     assert_eq!(
         lines.len(),
         3,
         "blank lines are skipped, every other line is answered"
     );
-    let kind = |value: &PyValue| match value {
-        PyValue::Dict(map) => map.get("kind").map(PyValue::repr),
-        _ => None,
-    };
+    let kind = |value: &Record| value.get("kind").map(Record::repr);
     assert_eq!(kind(&lines[0]).as_deref(), Some("'exception'"));
     assert_eq!(kind(&lines[1]).as_deref(), Some("'exception'"));
     assert_eq!(kind(&lines[2]).as_deref(), Some("'value'"));

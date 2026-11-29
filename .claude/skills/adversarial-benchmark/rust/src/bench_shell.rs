@@ -5,7 +5,7 @@
 //! A ported operation reads what the original read, in the original's order, and its observable result is the original's:
 //! the printed lines, the files it writes (including the part of a file an interrupted `json.dump` leaves), the exit
 //! status and, for an exception nothing catches, `Class: message` after the traceback marker. Values keep Python's
-//! truthiness, `str()` and `int()` rules through [`PyValue`], so an odd document gives the answer Python gave.
+//! truthiness, `str()` and `int()` rules through native records, so an odd document gives the answer Python gave.
 //!
 //! The operations that apply a rule another native owner already holds call that owner (the bench-mode record
 //! reader, the events-scan summary, the lite-verdict reader, the GPU key, the dataset argument builders); no rule is

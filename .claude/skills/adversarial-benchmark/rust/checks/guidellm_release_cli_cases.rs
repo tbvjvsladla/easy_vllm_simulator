@@ -16,7 +16,7 @@ mod common;
 
 use common::*;
 use std::process::{Command, Output};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
 
 const RECORD_ENV: &str = "GUIDELLM_RECORD_PATH";
 const BINARY: &str = env!("CARGO_BIN_EXE_resolve_guidellm");
@@ -37,7 +37,7 @@ fn rebased(scratch: &Scratch, bytes: &[u8]) -> String {
 
 /// Whether the child's standard error is what the case recorded: exact text, or - after an uncaught exception - the
 /// text before the traceback and its final line.
-fn stderr_agrees(case: &PyDict, actual: &str) -> bool {
+fn stderr_agrees(case: &Record, actual: &str) -> bool {
     if let Some(exact) = case.get("stderr") {
         return actual == text(exact);
     }
@@ -49,9 +49,9 @@ fn stderr_agrees(case: &PyDict, actual: &str) -> bool {
         && actual.trim_end().lines().last() == Some(text(field(case, "stderr_last_line")).as_str())
 }
 
-fn exit_code(case: &PyDict) -> i32 {
+fn exit_code(case: &Record) -> i32 {
     match field(case, "exit_code") {
-        PyValue::Int(code) => i32::try_from(code.clone()).expect("exit code"),
+        Record::Integer(code) => code.parse::<i32>().expect("exit code"),
         other => panic!("exit code {}", other.repr()),
     }
 }
@@ -61,10 +61,10 @@ fn require_shipped_record() -> std::ffi::OsString {
     path.unwrap_or_else(|| panic!("NOT_RUN: {RECORD_ENV} must name the shipped pin record"))
 }
 
-fn run_case(case: &PyDict, record: &std::ffi::OsString) -> (Scratch, Output) {
+fn run_case(case: &Record, record: &std::ffi::OsString) -> (Scratch, Output) {
     let scratch = Scratch::new("cli");
     scratch.populate(field(case, "before"));
-    let PyValue::List(argv) = field(case, "argv") else {
+    let Record::Array(argv) = field(case, "argv") else {
         panic!("argv is a list")
     };
     let mut command = plain_command(&scratch);

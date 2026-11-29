@@ -18,13 +18,12 @@
 use crate::bench_naming::gpu_key_text;
 use crate::classify_cell::{bench_mode_kind, declared_lite_record, summarize_events_scan};
 use crate::guidellm::Failure;
-use crate::pynumber::int_from_str;
+use agent_runtime_support::decimal::int_from_points;
 use agent_runtime_support::text::{lit, CodePointString as PyStr};
-use crate::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 use crate::report_support::{
-    grep_env, grep_yaml, join_text, native_inputs, py, read_text_or_empty, ReportValue, Res,
+    grep_env, grep_yaml, join_text, py, read_text_or_empty, ReportValue, Res,
 };
-use agent_runtime_support::serde_json::Value;
 
 pub const LITE_ONLY_ERROR_CLASS: &str = "LiteIdentityError";
 
@@ -527,7 +526,7 @@ fn label_path<V: ReportValue>(value: &V, labels: &V) -> Res<V> {
         }
         let Some(prefix_text) = prefix.as_text() else {
             return Err(crate::bench_naming::concat_failure(
-                prefix.to_legacy().as_ref(),
+                prefix.type_name(),
             ));
         };
         let mut with_slash = prefix_text.clone();
@@ -543,7 +542,7 @@ fn label_path<V: ReportValue>(value: &V, labels: &V) -> Res<V> {
 fn concatenate<V: ReportValue>(label: &V, skip: usize, value: &PyStr) -> Res<V> {
     let Some(mut text) = label.as_text() else {
         return Err(crate::bench_naming::concat_failure(
-            label.to_legacy().as_ref(),
+            label.type_name(),
         ));
     };
     text.push_py(&PyStr::from_code_points(
@@ -908,7 +907,7 @@ pub(crate) fn build_md<V: ReportValue>(
 /// `lite_measurement_config()`: the configuration values of a cell declared lite-only (the record's shape is the
 /// classification owner's).
 pub(crate) fn lite_measurement_config<V: ReportValue>() -> Res<V> {
-    let record = declared_lite_record(&PyValue::str(LITE_DECLARED_DETAIL))?;
+    let record = declared_lite_record(&agent_runtime_support::json::wire::Record::string(LITE_DECLARED_DETAIL))?;
     Ok(V::object([
         (
             "bench_mode",
@@ -1285,10 +1284,10 @@ pub(crate) fn lite_identity<V: ReportValue>(raw: &V, environment: &Environment<'
             PyStr::default()
         }
     };
-    let config_text = read_text_or_empty(get(raw, "config_yaml")?.to_legacy().as_ref())?;
-    let env_text = read_text_or_empty(get(raw, "env_file")?.to_legacy().as_ref())?;
-    let manifest_text = read_text_or_empty(get(raw, "manifest")?.to_legacy().as_ref())?;
-    let engine_text = read_text_or_empty(get(raw, "engine_log")?.to_legacy().as_ref())?;
+    let config_text = read_text_or_empty(get(raw, "config_yaml")?)?;
+    let env_text = read_text_or_empty(get(raw, "env_file")?)?;
+    let manifest_text = read_text_or_empty(get(raw, "manifest")?)?;
+    let engine_text = read_text_or_empty(get(raw, "engine_log")?)?;
     let Some(gpu_model) = grep_yaml(&manifest_text, &lit!("gpu_model")).filter(|g| !g.is_empty())
     else {
         return Err(identity_failure(&format!(
@@ -1449,7 +1448,7 @@ fn infer_tensor_parallel(manifest_text: &PyStr, raw_topology: &impl ReportValue)
             .map_or(start, |i| i + 1);
         PyStr::from_code_points(points[start..end.max(start)].to_vec())
     };
-    let integer = |text: &PyStr| match int_from_str(text) {
+    let integer = |text: &PyStr| match int_from_points(text.code_points()) {
         Ok(number) => Ok(Some(number)),
         Err(error) if error.is_type_or_value_error() => Ok(None),
         Err(error) => Err(Failure::from(error)),
@@ -1480,11 +1479,11 @@ fn infer_tensor_parallel(manifest_text: &PyStr, raw_topology: &impl ReportValue)
 pub const DEFAULT_RECORD_STATUS: &str = ABSENT_RECORD_STATUS;
 
 /// `manifest_path_labels(manifest_path)` as the value the original returns: a list of `(prefix, label)` tuples.
-pub fn manifest_path_labels_value(manifest_path: &PyValue) -> Res<PyValue> {
-    Ok(PyValue::List(
+pub(crate) fn manifest_path_labels_value(manifest_path: &Record) -> Res<Record> {
+    Ok(Record::Array(
         crate::report_support::manifest_path_labels(manifest_path)?
             .into_iter()
-            .map(|(prefix, label)| PyValue::Tuple(vec![PyValue::Str(prefix), PyValue::Str(label)]))
+            .map(|(prefix, label)| Record::Array(vec![Record::from_text(prefix), Record::from_text(label)]))
             .collect(),
     ))
 }
@@ -1505,45 +1504,4 @@ pub(crate) fn lite_identity_with_environment<V: ReportValue>(
     let version = std::env::var_os("EASY_VLLM_VERSION")
         .map(|value| PyStr::from_surrogateescape(value.as_bytes()));
     lite_identity(raw, &Environment::ProcessVersion(version))
-}
-
-pub(crate) enum LiteIdentity {
-    Json(Value),
-    Historical(PyValue),
-}
-
-impl LiteIdentity {
-    pub(crate) fn into_legacy(self) -> PyValue {
-        match self {
-            Self::Json(identity) => PyValue::from(identity),
-            Self::Historical(identity) => identity,
-        }
-    }
-}
-
-pub(crate) fn resolve_lite_identity(raw: &PyValue, environ: Option<&PyValue>) -> Res<LiteIdentity> {
-    if let Some(environ) = environ {
-        return match native_inputs([raw, environ]) {
-            Some([raw, environ]) => {
-                lite_identity(&raw, &Environment::Mapping(&environ)).map(LiteIdentity::Json)
-            }
-            None => {
-                lite_identity(raw, &Environment::Mapping(environ)).map(LiteIdentity::Historical)
-            }
-        };
-    }
-    use std::os::unix::ffi::OsStrExt;
-    let version = std::env::var_os("EASY_VLLM_VERSION")
-        .map(|value| PyStr::from_surrogateescape(value.as_bytes()));
-    if version.as_ref().is_none_or(|text| text.to_utf8().is_some()) {
-        if let Some([raw]) = native_inputs([raw]) {
-            return lite_identity(&raw, &Environment::ProcessVersion(version))
-                .map(LiteIdentity::Json);
-        }
-    }
-    lite_identity(raw, &Environment::ProcessVersion(version)).map(LiteIdentity::Historical)
-}
-
-pub(crate) fn lite_identity_compat(raw: &PyValue, environ: Option<&PyValue>) -> Res<PyValue> {
-    resolve_lite_identity(raw, environ).map(LiteIdentity::into_legacy)
 }

@@ -11,7 +11,6 @@ use crate::dataset_prep::dump_failure;
 use crate::guidellm::Failure;
 use crate::native_guidellm::Runner;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::PyValue;
 use crate::repeat_text::cat;
 use crate::report_support::ReportValue;
 use agent_runtime_support::serde_json::Value;
@@ -27,13 +26,6 @@ fn display_or_empty(field: JsonField<'_>) -> PyStr {
     } else {
         empty_text()
     }
-}
-
-fn attribute_error(value: &PyValue, name: &str) -> Failure {
-    Failure::new(
-        "AttributeError",
-        &format!("'{}' object has no attribute '{name}'", value.type_name()),
-    )
 }
 
 /// `print(d.get("status") if isinstance(d, dict) and isinstance(d.get("status"), str) else "")` for the document on
@@ -216,9 +208,7 @@ pub(super) fn authority(context: &Context<'_>, console: &mut Console) -> Done {
 
 /// `print(json.dumps(sys.stdin.read()))`: the text as one ASCII JSON string.
 pub(super) fn json_escape_stdin(context: &Context<'_>, console: &mut Console) -> Done {
-    let escaped = PyValue::Str(context.stdin.clone())
-        .dumps_ascii()
-        .map_err(dump_failure)?;
+    let escaped = crate::repeat_api_cli::ascii_record(&crate::campaign_record::record_points(context.stdin.clone()))?;
     console.print(PyStr::new(&escaped));
     Ok(())
 }
@@ -414,17 +404,9 @@ pub(super) fn dry_knobs(context: &Context<'_>, console: &mut Console) -> Done {
                 console.print(dry_knob_line(PyStr::new(name), knob)?);
             }
         }
-        JsonField::Wire(value) => {
-            let PyValue::Dict(knobs) = value.peel() else {
-                return Err(attribute_error(value, "items").into());
-            };
-            for (name, knob) in knobs.iter() {
-                console.print(dry_knob_line(name.clone(), knob)?);
-            }
-        }
         JsonField::Open(value) if knobs.is_object() => {
             for (name, knob) in value.members() {
-                console.print(dry_knob_line(PyStr::from_code_points(name.code_points().collect()), &JsonField::Open(knob).to_wire())?);
+                console.print(dry_knob_line(PyStr::from_code_points(name.code_points().collect()), knob)?);
             }
         }
         other => {

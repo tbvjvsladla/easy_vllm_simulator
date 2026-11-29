@@ -2,11 +2,12 @@
 
 #![allow(dead_code)]
 
+pub use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::{self, Format};
+use agent_runtime_support::text::decode_file_utf8;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use agent_runtime_support::pyjson::{decode_file_text, loads_text};
-use agent_runtime_support::pyvalue::PyValue;
 
 /// The campaign owner is its native launcher (the retired campaign_init.py may be absent).
 pub const OWNER_REL: &str = ".claude/skills/terraforming_node/scripts/campaign_init.sh";
@@ -20,32 +21,44 @@ pub fn data_path(name: &str) -> PathBuf {
         .join(name)
 }
 
-pub fn load_json(path: &Path) -> PyValue {
-    let bytes = std::fs::read(path)
-        .unwrap_or_else(|e| panic!("NOT_RUN: cannot read {}: {e}", path.display()));
-    let text = decode_file_text(&bytes).expect("reference files are UTF-8");
-    loads_text(&text).unwrap_or_else(|e| panic!("{} is not JSON: {e}", path.display()))
+pub fn loads(text: &str) -> Result<Record, wire::Error> {
+    wire::from_str(text).map(|doc| Record::decode(doc.root()))
 }
 
-pub fn field<'a>(value: &'a PyValue, name: &str) -> &'a PyValue {
-    match value.peel() {
-        PyValue::Dict(map) => map
+pub fn dump(value: &Record) -> String {
+    value
+        .encode(Format::Ascii)
+        .expect("ASCII record")
+        .to_utf8()
+        .unwrap()
+}
+
+pub fn load_json(path: &Path) -> Record {
+    let bytes = std::fs::read(path)
+        .unwrap_or_else(|e| panic!("NOT_RUN: cannot read {}: {e}", path.display()));
+    let text = decode_file_utf8(&bytes).expect("reference files are UTF-8");
+    loads(&text).unwrap_or_else(|e| panic!("{} is not JSON: {e}", path.display()))
+}
+
+pub fn field<'a>(value: &'a Record, name: &str) -> &'a Record {
+    match value {
+        Record::Object(_) => value
             .get(name)
             .unwrap_or_else(|| panic!("missing field {name}")),
         other => panic!("not an object ({}) reading {name}", other.type_name()),
     }
 }
 
-pub fn text(value: &PyValue) -> String {
-    match value.peel() {
-        PyValue::Str(s) => s.to_utf8().expect("utf-8 text"),
+pub fn text(value: &Record) -> String {
+    match value {
+        Record::String(s) => s.as_str().expect("utf-8 text").to_owned(),
         other => panic!("not a string: {}", other.type_name()),
     }
 }
 
-pub fn items(value: &PyValue) -> &[PyValue] {
-    match value.peel() {
-        PyValue::List(items) => items,
+pub fn items(value: &Record) -> &[Record] {
+    match value {
+        Record::Array(items) => items,
         other => panic!("not a list: {}", other.type_name()),
     }
 }
@@ -189,12 +202,12 @@ pub fn snapshot(root: &Path, normalize_root: bool) -> Tree {
 }
 
 /// Stages a tree described by `{path: {kind, bytes_base64}}` entries (scratch literal replaced after decoding).
-pub fn stage(root: &Path, entries: &PyValue) {
-    let PyValue::Dict(map) = entries.peel() else {
+pub fn stage(root: &Path, entries: &Record) {
+    let Record::Object(map) = entries else {
         panic!("tree is an object")
     };
     for (rel, entry) in map.iter() {
-        let path = root.join(rel.to_utf8().expect("utf-8 path"));
+        let path = root.join(rel.as_str().expect("utf-8 path"));
         if text(field(entry, "kind")) == "directory" {
             std::fs::create_dir_all(&path).expect("mkdir");
         } else {
@@ -209,7 +222,7 @@ pub fn stage(root: &Path, entries: &PyValue) {
     }
 }
 
-pub fn expected_tree(entries: &BTreeMap<String, PyValue>) -> Tree {
+pub fn expected_tree(entries: &BTreeMap<String, Record>) -> Tree {
     entries
         .iter()
         .map(|(rel, entry)| {

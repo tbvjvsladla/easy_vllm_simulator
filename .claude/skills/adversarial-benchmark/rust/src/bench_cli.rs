@@ -19,7 +19,7 @@ use crate::cli::{
     on_large_stack, print_failed, read_path, write_stderr, Streams, TRACEBACK_HEADER,
 };
 use crate::parse_bench::measure_record;
-use crate::pyjson::{decode_file_text, loads_text, LoadError};
+use agent_runtime_support::json::wire::Error;
 use agent_runtime_support::text::CodePointString as PyStr;
 use crate::terminal;
 
@@ -117,11 +117,10 @@ fn bench_json_error(message: &str) -> Finished {
 /// Decodes and loads the bench file, measures, and renders the result. Runs on the large-stack thread because the
 /// document may be nested close to CPython's limit.
 fn process(bytes: &[u8], engine_path: Option<PyStr>) -> Finished {
-    let loaded = decode_file_text(bytes).and_then(|text| loads_text(&text));
-    let document = match loaded {
-        Ok(document) => CampaignRecord::from_wire(document),
+    let document = match CampaignRecord::parse_file(bytes) {
+        Ok(document) => document,
         // `except Exception` also catches the RecursionError of a too deeply nested document.
-        Err(error @ LoadError::TooDeep { .. }) => {
+        Err(error @ Error::TooDeep { .. }) => {
             let text = error.to_string();
             return bench_json_error(text.strip_prefix("RecursionError: ").unwrap_or(&text));
         }
@@ -160,6 +159,6 @@ fn process(bytes: &[u8], engine_path: Option<PyStr>) -> Finished {
                 stderr,
             }
         }
-        Err(error) => failure(&mut stderr, error.to_string()),
+        Err(error) => failure(&mut stderr, crate::campaign_record::encode_error_text(error)),
     }
 }

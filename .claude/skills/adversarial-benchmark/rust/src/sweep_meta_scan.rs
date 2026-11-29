@@ -754,7 +754,7 @@ fn digits_after_name(text: &[char]) -> Result<Option<num_bigint::BigInt>, ScanFa
             continue;
         }
         let group = agent_runtime_support::text::CodePointString::new(&to_string(&text[from..at]));
-        return match crate::pynumber::int_from_str(&group) {
+        return match agent_runtime_support::decimal::int_from_points(group.code_points()) {
             Ok(number) => Ok(Some(number)),
             Err(error) => Err(ScanFailure {
                 class: error.class,

@@ -161,10 +161,16 @@ fn fixture_input(
     }
 }
 
+fn tagged(tag: &str) -> PyDict {
+    let mut dict = PyDict::new();
+    dict.set("t", PyValue::str(tag));
+    dict
+}
+
 fn fixture_result(value: &PyValue, objects: &FixtureObjects) -> PyValue {
     if let PyValue::Shared(value) = value {
         if let Some((_, path)) = objects.iter().find(|(input, _)| Arc::ptr_eq(input, value)) {
-            let mut out = crate::typed_wire::tagged("argref");
+            let mut out = tagged("argref");
             out.set("path", PyValue::List(path.clone()));
             return PyValue::Dict(out);
         }
@@ -174,7 +180,7 @@ fn fixture_result(value: &PyValue, objects: &FixtureObjects) -> PyValue {
     } else {
         value.type_name()
     };
-    let mut out = crate::typed_wire::tagged(tag);
+    let mut out = tagged(tag);
     match value.peel() {
         PyValue::None => {}
         PyValue::Bool(_) | PyValue::Str(_) => out.set("v", value.peel().clone()),

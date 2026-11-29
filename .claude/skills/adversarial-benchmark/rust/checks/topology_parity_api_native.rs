@@ -6,8 +6,10 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::PyValue;
+#[path = "common.rs"]
+mod common;
+use common::wire_record;
+use agent_runtime_support::json::wire::{Format, Record, Text};
 
 const API: &str = env!("CARGO_BIN_EXE_topology_parity_api");
 
@@ -67,7 +69,7 @@ fn checkout(label: &str) -> PathBuf {
     root
 }
 
-fn call(rows: &[String]) -> Vec<PyValue> {
+fn call(rows: &[String]) -> Vec<Record> {
     let mut child = Command::new(API)
         .arg("evaluate-jsonl")
         .env_clear()
@@ -94,13 +96,13 @@ fn call(rows: &[String]) -> Vec<PyValue> {
     String::from_utf8(out.stdout)
         .expect("UTF-8")
         .lines()
-        .map(|line| loads(line).expect("answer JSON"))
+        .map(wire_record)
         .collect()
 }
 
 /// The API binary copied where no ancestor directory is named `rust`: the approved generic bridge is then genuinely not
 /// installed beside it, so the "bridge not installed" unmet condition is deterministic (not a function of the checkout layout).
-fn call_without_bridge(label: &str, rows: &[String]) -> Vec<PyValue> {
+fn call_without_bridge(label: &str, rows: &[String]) -> Vec<Record> {
     let dir = std::env::temp_dir().join(format!("topology_nobridge_{}_{label}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("dir");
     let copy = dir.join("topology_parity_api_copy");
@@ -144,7 +146,7 @@ fn call_without_bridge(label: &str, rows: &[String]) -> Vec<PyValue> {
     String::from_utf8(out.stdout)
         .expect("UTF-8")
         .lines()
-        .map(|line| loads(line).expect("answer JSON"))
+        .map(wire_record)
         .collect()
 }
 
@@ -152,24 +154,16 @@ fn row(id: &str, operation: &str, arguments: &str) -> String {
     format!(r#"{{"id":"{id}","operation":"{operation}","arguments":{arguments}}}"#)
 }
 
-fn field(value: &PyValue, key: &str) -> PyValue {
-    match value {
-        PyValue::Dict(d) => d.get(key).cloned().unwrap_or_else(|| {
-            panic!(
-                "missing {key} in {}",
-                value.dumps_ascii().unwrap_or_default()
-            )
-        }),
-        other => panic!("not a dict: {other:?}"),
-    }
+fn field(value: &Record, key: &str) -> Record {
+    value.get(key).cloned().unwrap_or_else(|| panic!("no {key:?} in {}", json(value)))
 }
 
-fn json(value: &PyValue) -> String {
-    value.dumps_ascii().expect("JSON")
+fn json(value: &Record) -> String {
+    value.encode(Format::Ascii).expect("JSON").to_utf8().expect("ASCII")
 }
 
 fn js(text: &str) -> String {
-    PyValue::str(text).dumps_ascii().expect("JSON")
+    json(&Record::String(Text::from(text.to_owned())))
 }
 
 fn module_of(root: &Path) -> String {
@@ -365,7 +359,7 @@ fn evaluate_answers_the_verdict_dict_in_construction_order_and_the_bridge_names_
     }
 }
 
-fn api_call_with(rows: &[String], env: &[(&str, &str)]) -> Vec<PyValue> {
+fn api_call_with(rows: &[String], env: &[(&str, &str)]) -> Vec<Record> {
     let mut command = Command::new(API);
     command
         .arg("evaluate-jsonl")
@@ -394,7 +388,7 @@ fn api_call_with(rows: &[String], env: &[(&str, &str)]) -> Vec<PyValue> {
     String::from_utf8(out.stdout)
         .expect("UTF-8")
         .lines()
-        .map(|line| loads(line).expect("answer JSON"))
+        .map(wire_record)
         .collect()
 }
 
@@ -549,7 +543,7 @@ fn bridge_script() -> String {
     js("/nonexistent/topology_legacy_api.py")
 }
 
-fn api_in(cwd: &Path, tmpdir: &Path, rows: &[String], env: &[(&str, &str)]) -> Vec<PyValue> {
+fn api_in(cwd: &Path, tmpdir: &Path, rows: &[String], env: &[(&str, &str)]) -> Vec<Record> {
     let mut command = Command::new(API);
     command
         .arg("evaluate-jsonl")
@@ -579,7 +573,7 @@ fn api_in(cwd: &Path, tmpdir: &Path, rows: &[String], env: &[(&str, &str)]) -> V
     String::from_utf8(out.stdout)
         .expect("UTF-8")
         .lines()
-        .map(|line| loads(line).expect("answer JSON"))
+        .map(wire_record)
         .collect()
 }
 
@@ -705,7 +699,7 @@ fn n11_an_invalid_declared_deadline_is_an_explicit_unmet_condition_never_a_defau
             json(answer)
         );
         assert!(
-            matches!(answer, PyValue::Dict(d) if d.get("observation").is_none()),
+            matches!(answer, Record::Object(_)) && answer.get("observation").is_none(),
             "{label}: nothing ran, so there is no observation"
         );
     }

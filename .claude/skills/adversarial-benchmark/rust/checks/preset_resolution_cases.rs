@@ -6,8 +6,6 @@
 mod preset_common;
 
 use preset_common::*;
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 const API: &str = env!("CARGO_BIN_EXE_bench_preset_api");
 
@@ -33,9 +31,9 @@ fn replay(file: &str, count: usize) {
     for case in items(&cases) {
         let id = text(field(case, "id"));
         let root = scratch(&id);
-        if let PyValue::Dict(files) = field(case, "files").peel() {
+        if let Record::Object(files) = field(case, "files") {
             for (rel, encoded) in files.iter() {
-                let path = root.join(rel.to_utf8().unwrap());
+                let path = root.join(rel.as_str().unwrap());
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 let raw = base64_decode(&text(encoded));
                 std::fs::write(
@@ -45,17 +43,15 @@ fn replay(file: &str, count: usize) {
                 .unwrap();
             }
         }
-        if matches!(field(case, "owner_present").peel(), PyValue::Bool(true)) {
+        if matches!(field(case, "owner_present"), Record::Bool(true)) {
             let owner = root.join(OWNER_REL);
             std::fs::create_dir_all(owner.parent().unwrap()).unwrap();
             std::fs::copy(repo.join(OWNER_REL), &owner).unwrap();
         }
         let before = snapshot(&root, false);
-        let arguments_json = field(case, "arguments")
-            .dumps_ascii()
-            .unwrap()
-            .replace("@ROOT@", &root.to_string_lossy());
-        let mut request = PyDict::new();
+        let arguments_json =
+            dump(field(case, "arguments")).replace("@ROOT@", &root.to_string_lossy());
+        let mut request = Record::Object(Vec::new());
         request.set("id", field(case, "id").clone());
         request.set("operation", field(case, "operation").clone());
         request.set("arguments", loads(&arguments_json).unwrap());
@@ -63,23 +59,20 @@ fn replay(file: &str, count: usize) {
         cmd.arg("evaluate-jsonl")
             .env_remove("BENCH_PRESET_REPO_ROOT")
             .env_remove("BENCH_PRESET_SKILL_DIR");
-        let out = run(
-            cmd,
-            format!("{}\n", PyValue::Dict(request).dumps_ascii().unwrap()).as_bytes(),
-        );
+        let out = run(cmd, format!("{}\n", dump(&request)).as_bytes());
         let answer = String::from_utf8(out.stdout)
             .unwrap()
             .replace(&root.to_string_lossy().to_string(), "@ROOT@");
         let got = loads(answer.trim()).expect("answer is JSON");
-        let mut record = PyDict::new();
+        let mut record = Record::Object(Vec::new());
         record.set("id", field(case, "id").clone());
-        let PyValue::Dict(want) = field(case, "expected").peel() else {
+        let Record::Object(want) = field(case, "expected") else {
             panic!("expected object")
         };
         for (name, value) in want.iter() {
-            record.insert(name.clone(), value.clone());
+            record.set(name.as_str().expect("field name"), value.clone());
         }
-        let same = got.dumps_ascii().unwrap() == PyValue::Dict(record).dumps_ascii().unwrap();
+        let same = dump(&got) == dump(&record);
         if !same || before != snapshot(&root, false) {
             failures.push(id);
         }

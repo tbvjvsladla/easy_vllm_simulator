@@ -14,9 +14,9 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{command, load_jsonl, roofline_inputs, text_of};
+use common::{wire_integer, wire_points, command, wire_lines, roofline_inputs, wire_string};
 use std::process::Stdio;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
 
 const TRACEBACK: &str = "Traceback (most recent call last):\n";
 
@@ -31,43 +31,39 @@ struct Case {
     deviation: Option<String>,
 }
 
-fn bytes_of(value: Option<&PyValue>) -> Vec<u8> {
-    match value {
-        Some(PyValue::Str(text)) => text
-            .to_surrogateescape_bytes()
-            .expect("captured text is encodable"),
-        other => panic!("expected a string, got {other:?}"),
-    }
+fn bytes_of(value: Option<&Record>) -> Vec<u8> {
+    wire_points(value)
+        .to_surrogateescape_bytes()
+        .expect("captured text is encodable")
 }
 
 fn cases(file: &str) -> Vec<Case> {
-    load_jsonl(file)
+    wire_lines(file)
         .into_iter()
-        .map(|record: PyDict| Case {
-            id: text_of(record.get("id")),
-            tool: text_of(record.get("tool")),
+        .map(|record| Case {
+            id: wire_string(record.get("id")),
+            tool: wire_string(record.get("tool")),
             argv: match record.get("argv") {
-                Some(PyValue::List(items)) => items.iter().map(|a| text_of(Some(a))).collect(),
+                Some(Record::Array(items)) => items.iter().map(|a| wire_string(Some(a))).collect(),
                 other => panic!("argv must be a list, got {other:?}"),
             },
             env: match record.get("env") {
-                Some(PyValue::Dict(map)) => map
+                Some(Record::Object(map)) => map
                     .iter()
-                    .map(|(k, v)| (k.to_utf8().unwrap(), text_of(Some(v))))
+                    .map(|(k, v)| (k.as_str().unwrap().to_owned(), wire_string(Some(v))))
                     .collect(),
                 _ => Vec::new(),
             },
             exit_code: record
                 .get("exit_code")
-                .and_then(PyValue::as_plain_int)
+                .and_then(wire_integer)
                 .unwrap()
-                .to_string()
                 .parse()
                 .unwrap(),
             stdout: bytes_of(record.get("stdout")),
             stderr: bytes_of(record.get("stderr")),
             deviation: match record.get("deviation") {
-                Some(PyValue::Str(text)) => text.to_utf8(),
+                Some(Record::String(text)) => text.as_str().map(str::to_owned),
                 _ => None,
             },
         })
@@ -114,24 +110,18 @@ fn projection(stderr: &[u8]) -> (String, Option<String>) {
 }
 
 fn set_order_lines(id: &str) -> Option<Vec<String>> {
-    let criteria = common::load_json_file(&common::data_path(
+    let criteria = common::wire_file(&common::data_path(
         "roofline_verdict/set_order_criteria.json",
     ));
-    let PyValue::Dict(root) = criteria else {
-        panic!("criteria object")
-    };
-    let Some(PyValue::Dict(allowed)) = root.get("allowed_final_exception_lines") else {
+    let Some(Record::Object(allowed)) = criteria.get("allowed_final_exception_lines") else {
         panic!("allowed lines")
     };
     let name = id.split_once('-').map_or(id, |(_, rest)| rest);
-    let key = allowed
-        .iter()
-        .map(|(k, _)| k.to_utf8().unwrap())
-        .find(|k| k.split_once('-').map_or(k.as_str(), |(_, r)| r) == name)?;
-    match allowed.get(&key) {
-        Some(PyValue::List(lines)) => Some(lines.iter().map(|l| text_of(Some(l))).collect()),
-        _ => None,
-    }
+    let (_, lines) = allowed.iter().find(|(key, _)| {
+        let key = key.as_str().expect("line name");
+        key.split_once('-').map_or(key, |(_, rest)| rest) == name
+    })?;
+    lines.items().map(|rows| rows.iter().map(|row| wire_string(Some(row))).collect())
 }
 
 fn run_case(case: &Case, dir: &str) -> Vec<String> {
@@ -211,14 +201,14 @@ fn every_captured_spec_row_matches_the_original() {
 fn root_reference_mix_is_as_frozen() {
     let mut by_exit = std::collections::BTreeMap::new();
     let mut count = 0;
-    for record in load_jsonl("roofline_verdict/cli_cases.jsonl") {
-        if text_of(record.get("source")) == "root-reference" {
+    for record in wire_lines("roofline_verdict/cli_cases.jsonl") {
+        if wire_string(record.get("source")) == "root-reference" {
             count += 1;
             *by_exit
                 .entry(
                     record
                         .get("exit_code")
-                        .and_then(PyValue::as_plain_int)
+                        .and_then(wire_integer)
                         .unwrap()
                         .to_string(),
                 )

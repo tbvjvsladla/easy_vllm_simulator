@@ -2,7 +2,7 @@
 //! Layout, width, and precision use Python code points so literal text retains lone surrogates.
 
 use crate::guidellm::Failure;
-use crate::pyops::Num;
+use crate::campaign_record::RecordNumber;
 use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::repr_text::{
@@ -213,7 +213,7 @@ fn truncated_integer(value: f64) -> Result<String, Failure> {
             "cannot convert float infinity to integer",
         ));
     }
-    let number = crate::pynumber::int_from_float(value)
+    let number = agent_runtime_support::decimal::int_from_float(value)
         .map_err(|error| Failure::new(error.class, &error.message))?;
     Ok(number.to_string())
 }
@@ -269,7 +269,7 @@ fn pad_number(out: &mut Vec<u32>, sign: &str, digits: &str, spec: &Spec) {
 }
 
 /// `number % float` for a numeric left operand (`int`, `bool`, `float`): Python's floored float remainder.
-pub(super) fn float_remainder(left: &Num, right: f64) -> Result<f64, Failure> {
+pub(super) fn float_remainder(left: &RecordNumber, right: f64) -> Result<f64, Failure> {
     let dividend = left
         .to_f64()
         .map_err(|error| Failure::new(error.class, &error.message))?;

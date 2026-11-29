@@ -16,19 +16,23 @@
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
 
+use crate::repeat_api_cli::owner_signature;
+use crate::campaign_record::CampaignField;
+use crate::report_support::ReportValue;
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::dataset_commands::{cmd_prepare, cmd_slice, cmd_synthetic_sidecar, Namespace};
 use crate::dataset_prep::{
-    die, dir_digest, load_spec, target_rows_compat, Console, Recorder, OUTPUT_COUNT_COL, PREP_META,
+    die, dir_digest, load_spec, target_record_rows, Console, Recorder, OUTPUT_COUNT_COL, PREP_META,
     PREP_NAME, PROMPT_COUNT_COL,
 };
 use crate::dataset_prep_cli::main_with;
 use crate::dataset_prep_selftest::self_test;
 use crate::guidellm::Failure;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
 use crate::repeat_api_cli::{
-    exception_record, operation_lines, print_failed, Bound, CallArguments, RequestRow, Signature,
+    ascii_record, print_failed, record_exception, record_operation_lines, record_result,
+    BoundRecords, RecordArguments, RequestRow, Signature,
 };
 
 const NATIVE_HELP: &str = "dataset_prep_api Rust-only commands:\n  dataset_prep_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  dataset_prep_api constants        the module constants as one JSON object\n  dataset_prep_api native-help      this text\n";
@@ -38,7 +42,7 @@ pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(io),
         Some("constants") if args.len() == 1 => {
-            crate::repeat_api_cli::print_text(io, &constants().dumps_ascii().unwrap_or_default())
+            crate::repeat_api_cli::print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
         Some("native-help") if args.len() == 1 => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
             Ok(()) => 0,
@@ -53,96 +57,36 @@ pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 }
 
 /// The constants of the original module, from this crate.
-pub fn constants() -> PyValue {
-    let mut map = PyDict::new();
-    map.set("PREP_NAME", PyValue::str(PREP_NAME));
-    map.set("PREP_META", PyValue::str(PREP_META));
-    map.set("PROMPT_COUNT_COL", PyValue::str(PROMPT_COUNT_COL));
-    map.set("OUTPUT_COUNT_COL", PyValue::str(OUTPUT_COUNT_COL));
-    PyValue::Dict(map)
+pub fn constants() -> Record {
+    let mut map = Record::Object(Vec::new());
+    map.set("PREP_NAME", Record::string(PREP_NAME));
+    map.set("PREP_META", Record::string(PREP_META));
+    map.set("PROMPT_COUNT_COL", Record::string(PROMPT_COUNT_COL));
+    map.set("OUTPUT_COUNT_COL", Record::string(OUTPUT_COUNT_COL));
+    map
 }
 
-const LOAD_SPEC: Signature = Signature {
-    function: "_load_spec",
-    positional: &["path"],
-    keyword_only: &[],
-    optional: &[],
-};
-const DIR_DIGEST: Signature = Signature {
-    function: "_dir_digest",
-    positional: &["d"],
-    keyword_only: &[],
-    optional: &[],
-};
-const COLUMN_MAPPER_ARG: Signature = Signature {
-    function: "column_mapper_arg",
-    positional: &["spec", "with_counts"],
-    keyword_only: &[],
-    optional: &[],
-};
-const DATA_ARG: Signature = Signature {
-    function: "data_arg",
-    positional: &["kind", "path"],
-    keyword_only: &[],
-    optional: &[],
-};
-const TARGET_ROWS: Signature = Signature {
-    function: "target_rows",
-    positional: &["rows", "input_len"],
-    keyword_only: &[],
-    optional: &[],
-};
-const COMMAND_PREPARE: Signature = Signature {
-    function: "cmd_prepare",
-    positional: &["a"],
-    keyword_only: &[],
-    optional: &[],
-};
-const COMMAND_SLICE: Signature = Signature {
-    function: "cmd_slice",
-    positional: &["a"],
-    keyword_only: &[],
-    optional: &[],
-};
-const COMMAND_SYNTHETIC_SIDECAR: Signature = Signature {
-    function: "cmd_synthetic_sidecar",
-    positional: &["a"],
-    keyword_only: &[],
-    optional: &[],
-};
-const MAIN: Signature = Signature {
-    function: "main",
-    positional: &["argv"],
-    keyword_only: &[],
-    optional: &["argv"],
-};
-const SELF_TEST: Signature = Signature {
-    function: "_self_test",
-    positional: &[],
-    keyword_only: &[],
-    optional: &[],
-};
-const DIE: Signature = Signature {
-    function: "_die",
-    positional: &["rc", "msg"],
-    keyword_only: &[],
-    optional: &[],
-};
-const CONSTANTS: Signature = Signature {
-    function: "constants",
-    positional: &[],
-    keyword_only: &[],
-    optional: &[],
-};
+const LOAD_SPEC: Signature = owner_signature!("_load_spec"; ["path"], []);
+const DIR_DIGEST: Signature = owner_signature!("_dir_digest"; ["d"], []);
+const COLUMN_MAPPER_ARG: Signature = owner_signature!("column_mapper_arg"; ["spec", "with_counts"], []);
+const DATA_ARG: Signature = owner_signature!("data_arg"; ["kind", "path"], []);
+const TARGET_ROWS: Signature = owner_signature!("target_rows"; ["rows", "input_len"], []);
+const COMMAND_PREPARE: Signature = owner_signature!("cmd_prepare"; ["a"], []);
+const COMMAND_SLICE: Signature = owner_signature!("cmd_slice"; ["a"], []);
+const COMMAND_SYNTHETIC_SIDECAR: Signature = owner_signature!("cmd_synthetic_sidecar"; ["a"], []);
+const MAIN: Signature = owner_signature!("main"; ["argv": optional], []);
+const SELF_TEST: Signature = owner_signature!("_self_test"; [], []);
+const DIE: Signature = owner_signature!("_die"; ["rc", "msg"], []);
+const CONSTANTS: Signature = owner_signature!("constants"; [], []);
 
 /// `cmd(a)`: the attributes of the namespace; anything but an object has none of them.
 fn with_namespace(
-    call: &Bound<'_>,
+    call: &BoundRecords<'_>,
     first_attribute: &str,
     command: impl FnOnce(&Namespace<'_>) -> Result<i32, Failure>,
-) -> Result<PyValue, Failure> {
-    match call.get_ref("a").peel() {
-        PyValue::Dict(fields) => Ok(PyValue::int(command(&Namespace(fields))?)),
+) -> Result<Record, Failure> {
+    match call.get("a") {
+        fields @ Record::Object(_) => Ok(Record::int(command(&Namespace(&fields))?.into())),
         other => Err(Failure::new(
             "AttributeError",
             &format!(
@@ -154,19 +98,15 @@ fn with_namespace(
 }
 
 /// `main(argv)` with `argv` a list of strings (absent: the process's own arguments, which a transport has none of).
-fn argv_of(value: &PyValue) -> Result<Vec<PyStr>, Failure> {
-    match value.peel() {
-        PyValue::None => Ok(Vec::new()),
-        PyValue::List(items) | PyValue::Tuple(items) => items
-            .iter()
-            .map(|item| match item.peel() {
-                PyValue::Str(text) => Ok(text.clone()),
-                other => Err(Failure::new(
-                    "TypeError",
-                    &format!("argument of type '{}' is not iterable", other.type_name()),
-                )),
-            })
-            .collect(),
+fn argv_of(value: &Record) -> Result<Vec<PyStr>, Failure> {
+    match value {
+        Record::Null => Ok(Vec::new()),
+        Record::Array(items) => items.iter().map(|item| {
+            item.as_text().ok_or_else(|| Failure::new(
+                "TypeError",
+                &format!("argument of type '{}' is not iterable", item.type_name()),
+            ))
+        }).collect(),
         other => Err(Failure::new(
             "TypeError",
             &format!("'{}' object is not iterable", other.type_name()),
@@ -178,76 +118,76 @@ fn argv_of(value: &PyValue) -> Result<Vec<PyStr>, Failure> {
 /// operation's own exit: a `SystemExit` is reported as the exception it is.
 pub fn evaluate_operation(
     operation: &str,
-    arguments: &PyDict,
+    arguments: &Record,
     streams: &mut Recorder,
-) -> Result<PyValue, Failure> {
-    evaluate_arguments(operation, CallArguments::Compat(arguments), streams)
+) -> Result<Record, Failure> {
+    evaluate_arguments(operation, RecordArguments::Records(arguments.members()), streams)
 }
 
 fn evaluate_arguments(
     operation: &str,
-    arguments: CallArguments<'_>,
+    arguments: RecordArguments<'_>,
     streams: &mut Recorder,
-) -> Result<PyValue, Failure> {
+) -> Result<Record, Failure> {
     match operation {
         "_load_spec" => {
-            let call = LOAD_SPEC.bind_arguments(arguments)?;
-            load_spec(call.get_ref("path"), streams)
+            let call = LOAD_SPEC.bind_records(arguments)?;
+            load_spec(CampaignField::Open(&call.get("path")), streams).map(|spec| spec.into_open())
         }
         "_dir_digest" => {
-            let call = DIR_DIGEST.bind_arguments(arguments)?;
-            Ok(PyValue::str(&dir_digest(call.get_ref("d"))?))
+            let call = DIR_DIGEST.bind_records(arguments)?;
+            Ok(Record::string(&dir_digest(CampaignField::Open(&call.get("d")))?))
         }
         "column_mapper_arg" => {
-            let call = COLUMN_MAPPER_ARG.bind_arguments(arguments)?;
-            let spec = call.record("spec");
-            Ok(PyValue::Str(crate::dataset_prep::column_mapper(
-                spec.value(),
-                call.get_ref("with_counts").is_truthy(),
+            let call = COLUMN_MAPPER_ARG.bind_records(arguments)?;
+            let spec = call.get("spec");
+            Ok(Record::from_text(crate::dataset_prep::column_mapper(
+                CampaignField::Open(&spec),
+                call.get("with_counts").is_truthy(),
             )?))
         }
         "data_arg" => {
-            let call = DATA_ARG.bind_arguments(arguments)?;
-            let kind = call.record("kind");
-            let path = call.record("path");
-            Ok(PyValue::Str(crate::dataset_prep::dataset_argument(
-                kind.value(),
-                path.value(),
+            let call = DATA_ARG.bind_records(arguments)?;
+            let kind = call.get("kind");
+            let path = call.get("path");
+            Ok(Record::from_text(crate::dataset_prep::dataset_argument(
+                CampaignField::Open(&kind),
+                CampaignField::Open(&path),
             )?))
         }
         "target_rows" => {
-            let call = TARGET_ROWS.bind_arguments(arguments)?;
-            target_rows_compat(call.get_ref("rows"), call.get_ref("input_len"))
+            let call = TARGET_ROWS.bind_records(arguments)?;
+            target_record_rows(&call.get("rows"), &call.get("input_len"))
         }
         "cmd_prepare" => {
-            let call = COMMAND_PREPARE.bind_arguments(arguments)?;
+            let call = COMMAND_PREPARE.bind_records(arguments)?;
             with_namespace(&call, "spec", |namespace| cmd_prepare(namespace, streams))
         }
         "cmd_slice" => {
-            let call = COMMAND_SLICE.bind_arguments(arguments)?;
+            let call = COMMAND_SLICE.bind_records(arguments)?;
             with_namespace(&call, "spec", |namespace| cmd_slice(namespace, streams))
         }
         "cmd_synthetic_sidecar" => {
-            let call = COMMAND_SYNTHETIC_SIDECAR.bind_arguments(arguments)?;
+            let call = COMMAND_SYNTHETIC_SIDECAR.bind_records(arguments)?;
             with_namespace(&call, "input_len", |namespace| {
                 cmd_synthetic_sidecar(namespace, streams)
             })
         }
         "main" => {
-            let call = MAIN.bind_arguments(arguments)?;
-            let args = argv_of(call.get_ref("argv"))?;
-            Ok(PyValue::int(main_with(&args, streams)?))
+            let call = MAIN.bind_records(arguments)?;
+            let args = argv_of(&call.get("argv"))?;
+            Ok(Record::int(main_with(&args, streams)?.into()))
         }
         "_self_test" => {
-            SELF_TEST.bind_arguments(arguments)?;
-            Ok(PyValue::int(self_test(streams)?))
+            SELF_TEST.bind_records(arguments)?;
+            Ok(Record::int(self_test(streams)?.into()))
         }
         "_die" => {
-            let call = DIE.bind_arguments(arguments)?;
-            let message = call.get_ref("msg").display_text();
-            let code = call.get_ref("rc");
-            let failure = match code.peel() {
-                PyValue::Int(number) => match i32::try_from(number.clone()) {
+            let call = DIE.bind_records(arguments)?;
+            let message = call.get("msg").display();
+            let code = call.get("rc");
+            let failure = match code {
+                Record::Integer(number) => match number.parse::<i32>() {
                     Ok(code) => die(streams, code, &message),
                     Err(_) => {
                         streams.error(&PyStr::new(&format!("[dataset_prep] {}\n", message.repr())));
@@ -259,13 +199,13 @@ fn evaluate_arguments(
                     text.push_py(&message);
                     text.push_str("\n");
                     streams.error(&text);
-                    Failure::with_message("SystemExit", other.display_text())
+                    Failure::with_message("SystemExit", other.display())
                 }
             };
             Err(failure)
         }
         "constants" => {
-            CONSTANTS.bind_arguments(arguments)?;
+            CONSTANTS.bind_records(arguments)?;
             Ok(constants())
         }
         other => Err(Failure::new(
@@ -276,31 +216,28 @@ fn evaluate_arguments(
 }
 
 /// The record with the streams the call wrote to attached when they are not empty.
-fn with_streams(record: PyValue, streams: &Recorder) -> PyValue {
-    let PyValue::Dict(mut map) = record else {
-        return record;
-    };
+fn with_streams(mut record: Record, streams: &Recorder) -> Record {
     if !streams.stderr.is_empty() {
-        map.set("stderr", PyValue::Str(streams.stderr.clone()));
+        record.set("stderr", Record::from_text(streams.stderr.clone()));
     }
     if !streams.stdout.is_empty() {
-        map.set("stdout", PyValue::Str(streams.stdout.clone()));
+        record.set("stdout", Record::from_text(streams.stdout.clone()));
     }
-    PyValue::Dict(map)
+    record
 }
 
-fn evaluate_row(row: RequestRow<'_>) -> PyValue {
-    let id = row.id();
+fn evaluate_row(row: RequestRow<'_>) -> Record {
+    let id = row.id_record();
     let wire = row.output();
     let mut streams = Recorder::default();
     let outcome = (|| {
         let operation = row.operation()?;
         let args = row.arguments()?;
-        evaluate_arguments(&operation, CallArguments::Wire(&args), &mut streams)
+        evaluate_arguments(&operation, RecordArguments::Wire(&args), &mut streams)
     })();
     let record = match outcome {
-        Ok(value) => crate::repeat_api_cli::value_record(id, value, wire),
-        Err(failure) => exception_record(id, &failure, wire),
+        Ok(value) => record_result(id, value, wire),
+        Err(failure) => record_exception(id, &failure, wire),
     };
     with_streams(record, &streams)
 }
@@ -324,7 +261,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
             return 2;
         }
     };
-    let output = on_large_stack(|| operation_lines(&text, true, evaluate_row));
+    let output = on_large_stack(|| record_operation_lines(&text, evaluate_row));
     match io.print_lines(&PyStr::new(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),

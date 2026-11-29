@@ -15,6 +15,8 @@
 //! as the case's `repo_root`; `hash` writes one deterministic file per size (bytes `0..255` repeated) first. The output
 //! is one JSON object: the per-round nanoseconds of the timed region.
 
+use agent_runtime_support::json::wire::{self, Format, Record};
+use agent_runtime_support::text::decode_file_utf8;
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -22,8 +24,6 @@ use std::time::Instant;
 use sweep_stop::bench_preset::{check_dataset_runtime, parse_cli_value, validate_preset};
 use sweep_stop::bench_preset_api_cli::evaluate_operation;
 use sweep_stop::bench_preset_cli::Runtime;
-use agent_runtime_support::pyjson::{decode_file_text, loads, loads_text};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 // the campaign owner is its native launcher (the retired campaign_init.py may be absent)
 const OWNER_REL: &str = ".claude/skills/terraforming_node/scripts/campaign_init.sh";
@@ -33,34 +33,44 @@ fn fail(message: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn read_json(path: &Path) -> Result<PyValue, String> {
+fn read_json(path: &Path) -> Result<Record, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let text = decode_file_text(&bytes).map_err(|e| e.to_string())?;
-    loads_text(&text).map_err(|e| e.to_string())
+    let text = decode_file_utf8(&bytes).map_err(|e| e.to_string())?;
+    load_row(&text)
 }
 
-fn dict_of(value: &PyValue) -> Result<&PyDict, String> {
-    match value.peel() {
-        PyValue::Dict(map) => Ok(map),
+fn load_row(text: &str) -> Result<Record, String> {
+    wire::from_str(text)
+        .map(|doc| Record::decode(doc.root()))
+        .map_err(|e| e.to_string())
+}
+
+fn ascii_record(value: &Record) -> Result<String, String> {
+    value.encode(Format::Ascii).map(|text| text.to_utf8().unwrap()).map_err(|error| format!("{error:?}"))
+}
+
+fn dict_of(value: &Record) -> Result<&Record, String> {
+    match value {
+        Record::Object(_) => Ok(value),
         other => Err(format!("expected an object, got {}", other.type_name())),
     }
 }
 
-fn argument(map: &PyDict, name: &str) -> PyValue {
-    map.get(name).cloned().unwrap_or(PyValue::None)
+fn argument(map: &Record, name: &str) -> Record {
+    map.get(name).cloned().unwrap_or(Record::Null)
 }
 
 /// A prepared call: the arguments are already values; the timed region runs the operation.
 enum Prepared {
-    Validate(PyValue, PyValue),
-    ParseValue(PyValue, PyValue),
-    Other(String, PyDict),
+    Validate(Record, Record),
+    ParseValue(Record, Record),
+    Other(String, Record),
 }
 
-fn prepare_row(row: &PyValue) -> Result<Prepared, String> {
+fn prepare_row(row: &Record) -> Result<Prepared, String> {
     let map = dict_of(row)?;
     let operation = match map.get("operation") {
-        Some(PyValue::Str(name)) => name.to_utf8().unwrap_or_default(),
+        Some(Record::String(name)) => name.as_str().unwrap_or_default().to_owned(),
         _ => return Err("row without an operation".to_string()),
     };
     let arguments = dict_of(map.get("arguments").ok_or("row without arguments")?)?.clone();
@@ -85,7 +95,14 @@ fn run_prepared(prepared: &Prepared, runtime: &Runtime) {
             black_box(parse_cli_value(black_box(name), black_box(raw)).ok());
         }
         Prepared::Other(operation, arguments) => {
-            black_box(evaluate_operation(black_box(operation), black_box(arguments), runtime).ok());
+            black_box(
+                evaluate_operation(
+                    black_box(operation),
+                    black_box(arguments.members()),
+                    runtime,
+                )
+                .ok(),
+            );
         }
     }
 }
@@ -123,7 +140,7 @@ fn pure(args: &[String]) -> Result<(), String> {
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut prepared = Vec::new();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        prepared.push(prepare_row(&loads(line).map_err(|e| e.to_string())?)?);
+        prepared.push(prepare_row(&load_row(line)?)?);
     }
     let runtime = Runtime::from_environment();
     // Match the original-function harness: one untimed call per prepared operation.
@@ -152,50 +169,48 @@ fn resolve(args: &[String]) -> Result<(), String> {
         std::env::var_os("BENCH_PRESET_REPO_ROOT")
             .ok_or("BENCH_PRESET_REPO_ROOT is not set (the installed owner is copied from it)")?,
     );
-    let PyValue::List(list) = cases.peel() else {
+    let Record::Array(list) = cases else {
         return Err("cases are a list".to_string());
     };
     let mut prepared = Vec::new();
     for case in list {
-        let map = dict_of(case)?;
+        let map = dict_of(&case)?;
         let id = match map.get("id") {
-            Some(PyValue::Str(id)) => id.to_utf8().unwrap_or_default(),
+            Some(Record::String(id)) => id.as_str().unwrap_or_default(),
             _ => return Err("case without an id".to_string()),
         };
         let root = scratch.join(&id);
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-        if let Some(PyValue::Dict(files)) = map.get("files").map(PyValue::peel) {
+        if let Some(Record::Object(files)) = map.get("files") {
             for (rel, encoded) in files.iter() {
-                let PyValue::Str(encoded) = encoded else {
+                let Record::String(encoded) = encoded else {
                     return Err("file entry is a string".to_string());
                 };
-                let target = root.join(rel.to_utf8().unwrap_or_default());
+                let target = root.join(rel.as_str().unwrap_or_default());
                 std::fs::create_dir_all(target.parent().ok_or("file has a parent")?)
                     .map_err(|e| e.to_string())?;
-                let raw = base64_decode(&encoded.to_utf8().unwrap_or_default())?;
+                let raw = base64_decode(encoded.as_str().unwrap_or_default())?;
                 let staged = replace(&raw, b"@ROOT@", root.to_string_lossy().as_bytes());
                 std::fs::write(&target, staged).map_err(|e| e.to_string())?;
             }
         }
         if matches!(
-            map.get("owner_present").map(PyValue::peel),
-            Some(PyValue::Bool(true))
+            map.get("owner_present"),
+            Some(Record::Bool(true))
         ) {
             let owner = root.join(OWNER_REL);
             std::fs::create_dir_all(owner.parent().ok_or("owner has a parent")?)
                 .map_err(|e| e.to_string())?;
             std::fs::copy(repo.join(OWNER_REL), &owner).map_err(|e| e.to_string())?;
         }
-        let arguments_json = argument(map, "arguments")
-            .dumps_ascii()
-            .map_err(|e| e.to_string())?
+        let arguments_json = ascii_record(&argument(map, "arguments"))?
             .replace("@ROOT@", &root.to_string_lossy());
         let operation = argument(map, "operation");
         let row = format!(
             "{{\"operation\":{},\"arguments\":{arguments_json}}}",
-            operation.dumps_ascii().map_err(|e| e.to_string())?
+            ascii_record(&operation)?
         );
-        prepared.push(prepare_row(&loads(&row).map_err(|e| e.to_string())?)?);
+        prepared.push(prepare_row(&load_row(&row)?)?);
     }
     let runtime = Runtime::from_environment();
     // Match the original-function harness: one untimed call per prepared operation.
@@ -234,7 +249,7 @@ fn hash(args: &[String]) -> Result<(), String> {
             file.to_string_lossy(),
             "0".repeat(64)
         );
-        let values = loads(&probe).map_err(|e| e.to_string())?;
+        let values = load_row(&probe)?;
         let measured = check_dataset_runtime(&values).err().and_then(|failure| {
             let text = failure.message.to_utf8()?;
             text.split("실측 ")
@@ -243,7 +258,7 @@ fn hash(args: &[String]) -> Result<(), String> {
         });
         let declared = measured.ok_or("could not measure the fixture once")?;
         let values =
-            loads(&probe.replace(&"0".repeat(64), &declared)).map_err(|e| e.to_string())?;
+            load_row(&probe.replace(&"0".repeat(64), &declared))?;
         calls.push(values);
     }
     // The Python harness also performs one whole successful call before its timer.

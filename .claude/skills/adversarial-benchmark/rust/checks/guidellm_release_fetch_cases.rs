@@ -17,7 +17,6 @@ use sweep_stop::dataset_prep::Recorder;
 use sweep_stop::guidellm::Failure;
 use sweep_stop::guidellm_release::{fetch_latest, ReleaseRequest, ReleaseTransport};
 use sweep_stop::guidellm_release_api::{evaluate_operation, parse_fixture};
-use agent_runtime_support::pyvalue::PyValue;
 
 #[test]
 fn every_recorded_fetch_matches_the_original_value_exception_and_request() {
@@ -96,7 +95,7 @@ impl ReleaseTransport for Opens {
 
 #[test]
 fn the_response_is_closed_after_a_value_a_decode_failure_and_a_read_failure() {
-    let repo = PyValue::str("vllm-project/guidellm");
+    let repo = string("vllm-project/guidellm");
     for (label, body, failing_read, class) in [
         ("value", b"{\"tag_name\": \"v1.2.3\"}".to_vec(), false, None),
         (
@@ -138,7 +137,7 @@ fn a_request_the_original_would_refuse_never_reaches_the_transport() {
         dropped: Rc::clone(&dropped),
     };
     for (repo, class) in [("a b", "InvalidURL"), ("a/\u{ed}", "UnicodeEncodeError")] {
-        let failure = fetch_latest(&PyValue::str(repo), &transport).unwrap_err();
+        let failure = fetch_latest(&string(repo), &transport).unwrap_err();
         assert_eq!(failure.class, class);
     }
     assert_eq!(dropped.get(), 0, "no response was ever opened");

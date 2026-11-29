@@ -8,9 +8,8 @@
 
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
-use crate::pyjson::{decode_file_text, loads_text, LoadError};
+use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::text::{EncodeFailure, CodePointString as PyStr};
-use crate::pyvalue::PyValue;
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -296,11 +295,13 @@ pub fn list_dir(path: &PyStr) -> Result<Vec<PyStr>, Failure> {
 /// `_load_json`: the JSON document of a file, or `None` for any `OSError` and `ValueError` (unreadable, not UTF-8,
 /// not JSON). A document nested beyond the interpreter's recursion limit is a `RecursionError`, which the original
 /// does not catch.
-pub fn load_json_or_none(path: &PyStr) -> Result<Option<PyValue>, Failure> {
+pub fn load_json_or_none(path: &PyStr) -> Result<Option<Record>, Failure> {
     let Some(bytes) = read_optional_json_bytes(path) else {
         return Ok(None);
     };
-    optional_json(decode_file_text(&bytes).and_then(|text| loads_text(&text)))
+    let decoded = agent_runtime_support::text::decode_file_utf8(&bytes).map_err(wire::Error::Encoding)
+        .and_then(|text| wire::from_str(&text).map(|doc| Record::decode(doc.root())));
+    optional_json(decoded)
 }
 
 pub(crate) fn read_optional_json_bytes(path: &PyStr) -> Option<Vec<u8>> {
@@ -308,10 +309,10 @@ pub(crate) fn read_optional_json_bytes(path: &PyStr) -> Option<Vec<u8>> {
     std::fs::read(Path::new(&os)).ok()
 }
 
-pub(crate) fn optional_json<T>(decoded: Result<T, LoadError>) -> Result<Option<T>, Failure> {
+pub(crate) fn optional_json<T>(decoded: Result<T, wire::Error>) -> Result<Option<T>, Failure> {
     match decoded {
         Ok(value) => Ok(Some(value)),
-        Err(error @ LoadError::TooDeep { .. }) => {
+        Err(error @ wire::Error::TooDeep { .. }) => {
             let text = error.to_string();
             Err(Failure::new(
                 "RecursionError",

@@ -18,10 +18,11 @@
 use crate::argv::{self, verdict_args as arg, Outcome, VERDICT_RULE};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::cli::{on_large_stack, print_failed, raise, read_path, write_stderr, Streams};
-use crate::pyjson::{decode_file_text, loads_text, LoadError};
-use crate::pynumber::PyException;
+use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::decimal::NumberError;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::report_support::ReportValue;
+use crate::repeat_api_cli::ascii_record;
 use crate::roofline::{
     json_field, json_record, AcceptanceLength, ACCEPT_LEN_ABSENT, ACCEPT_LEN_DECLARED,
     ACCEPT_LEN_DECLARED_ABSENT, ACCEPT_LEN_MEASURED,
@@ -56,7 +57,7 @@ fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     }
 }
 
-fn load_error_text(error: &LoadError) -> String {
+fn load_error_text(error: &wire::Error) -> String {
     let text = error.to_string();
     text.strip_prefix("RecursionError: ")
         .unwrap_or(&text)
@@ -66,10 +67,7 @@ fn load_error_text(error: &LoadError) -> String {
 /// `_load(path, label)`: open + `json.load`, every failure becomes the message printed with exit 2.
 fn load(path: &PyStr) -> Result<JsonRecord, String> {
     let bytes = read_path(path)?;
-    let text = decode_file_text(&bytes).map_err(|error| load_error_text(&error))?;
-    loads_text(&text)
-        .map(JsonRecord::from_wire)
-        .map_err(|error| load_error_text(&error))
+    JsonRecord::parse_file(&bytes).map_err(|error| load_error_text(&error))
 }
 
 fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
@@ -112,24 +110,24 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     };
 
     let text = |action: usize, default: &str| {
-        PyValue::Str(
+        Record::from_text(
             matches
                 .value(action)
                 .cloned()
                 .unwrap_or_else(|| PyStr::new(default)),
         )
     };
-    let optional = |action: usize| matches.float(action).map_or(PyValue::None, PyValue::Float);
+    let optional = |action: usize| matches.float(action).map_or(Record::Null, Record::Float);
     let arguments = CliArguments {
         authority: text(arg::AUTHORITY, "weak"),
         reference_tps: optional(arg::REFERENCE_TPS),
         target_tps: optional(arg::TARGET_TPS),
-        tolerance: PyValue::Float(matches.float(arg::TOLERANCE).unwrap_or(0.15)),
+        tolerance: Record::Float(matches.float(arg::TOLERANCE).unwrap_or(0.15)),
         node_vram_gib: matches
             .value(arg::NODE_VRAM_GIB)
             .cloned()
-            .map_or(PyValue::None, PyValue::Str),
-        balance_tol: PyValue::Float(matches.float(arg::BALANCE_TOL).unwrap_or(0.10)),
+            .map_or(Record::Null, Record::from_text),
+        balance_tol: Record::Float(matches.float(arg::BALANCE_TOL).unwrap_or(0.10)),
         spec_declared: text(arg::SPEC_DECLARED, "unknown"),
     };
     let (mut opts, errors) = match validate_cli_record(&arguments) {
@@ -160,16 +158,16 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 
     let (measured_path, roofline_path) = (measured_path.clone(), roofline_path.clone());
     let finished = on_large_stack(
-        move || -> Result<Result<PyStr, PyException>, (&'static str, String)> {
+        move || -> Result<Result<PyStr, NumberError>, (&'static str, String)> {
             let measured = load(&measured_path).map_err(|message| ("measured", message))?;
             let roofline = load(&roofline_path).map_err(|message| ("roofline", message))?;
             Ok(
                 compute_verdict(&measured, &roofline, &opts).and_then(|verdict| {
                     verdict.dumps_cli_pretty().map_err(|error| {
-                        let text = error.to_string();
+                        let text = crate::campaign_record::encode_error_text(error);
                         let (class, message) =
                             text.split_once(": ").unwrap_or(("ValueError", &text));
-                        PyException::new(
+                        NumberError::new(
                             if class == "RecursionError" {
                                 "RecursionError"
                             } else {
@@ -200,36 +198,36 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 
 // ── evaluate-jsonl ──────────────────────────────────────────────────────────────
 
-fn exception_record(id: PyValue, error: &PyException) -> PyValue {
-    let mut map = PyDict::new();
+fn exception_record(id: Record, error: &NumberError) -> Record {
+    let mut map = Record::Object(Vec::new());
     map.set("id", id);
-    map.set("kind", PyValue::str("exception"));
-    map.set("type", PyValue::str(error.class));
-    map.set("message", PyValue::str(&error.message));
-    PyValue::Dict(map)
+    map.set("kind", Record::string("exception"));
+    map.set("type", Record::string(error.class));
+    map.set("message", Record::string(&error.message));
+    map
 }
 
-fn value_record(id: PyValue, value: PyValue) -> PyValue {
-    let mut map = PyDict::new();
+fn value_record(id: Record, value: Record) -> Record {
+    let mut map = Record::Object(Vec::new());
     map.set("id", id);
-    map.set("kind", PyValue::str("value"));
+    map.set("kind", Record::string("value"));
     map.set("value", value);
-    PyValue::Dict(map)
+    map
 }
 
 /// The facade of the self-test helper `_st_opts` over an arguments object.
-fn validate_facade(arguments: &PyValue) -> Result<PyValue, PyException> {
-    let PyValue::Dict(given) = arguments else {
-        return Err(PyException::new(
+fn validate_facade(arguments: &Record) -> Result<Record, NumberError> {
+    let Record::Object(given) = arguments else {
+        return Err(NumberError::new(
             "AttributeError",
             format!("'{}' object has no attribute 'pop'", arguments.type_name()),
         ));
     };
     let mut cli = CliArguments::default();
-    let mut spec_supported = PyValue::Bool(false);
-    let mut e_search = PyValue::str("no");
+    let mut spec_supported = Record::Bool(false);
+    let mut e_search = Record::string("no");
     for (key, value) in given.iter() {
-        match key.to_utf8().as_deref() {
+        match key.as_str() {
             Some("spec_supported") => spec_supported = value.clone(),
             Some("e_search") => e_search = value.clone(),
             Some("authority") => cli.authority = value.clone(),
@@ -240,52 +238,52 @@ fn validate_facade(arguments: &PyValue) -> Result<PyValue, PyException> {
             Some("balance_tol") => cli.balance_tol = value.clone(),
             Some("spec_declared") => cli.spec_declared = value.clone(),
             _ => {
-                return Err(PyException::new(
+                return Err(NumberError::new(
                     "TypeError",
                     format!(
                         "_validate_cli() got an unexpected keyword argument {}",
-                        key.repr()
+                        agent_runtime_support::repr_text::exact::repr_code_points(key.code_points(), 0)
                     ),
                 ))
             }
         }
     }
     let (mut opts, errors) = validate_cli_record(&cli)?;
-    opts.set_record("spec_supported", JsonRecord::from_wire(spec_supported));
-    opts.set_record("e_search", JsonRecord::from_wire(e_search));
-    Ok(PyValue::List(vec![
-        opts.into_wire(),
-        PyValue::List(errors.into_iter().map(PyValue::Str).collect()),
+    opts.set_record("spec_supported", JsonRecord::Open(spec_supported));
+    opts.set_record("e_search", JsonRecord::Open(e_search));
+    Ok(Record::Array(vec![
+        opts.into_open(),
+        Record::Array(errors.into_iter().map(Record::from_text).collect()),
     ]))
 }
 
-fn evaluate_row(row: crate::campaign_record::CampaignField<'_>) -> PyValue {
+fn evaluate_row(row: crate::campaign_record::CampaignField<'_>) -> Record {
     use crate::campaign_record::CampaignField;
-    let id = row.get("id").map_or(PyValue::None, CampaignField::to_wire);
-    let require = |key| -> Result<CampaignField<'_>, PyException> {
+    let id = row.get("id").map_or(Record::Null, |id| id.to_record().into_open());
+    let require = |key| -> Result<CampaignField<'_>, NumberError> {
         if !row.is_object() {
-            return Err(PyException::new(
+            return Err(NumberError::new(
                 "TypeError",
                 "operation row is not an object",
             ));
         }
         row.get(key)
-            .ok_or_else(|| PyException::new("KeyError", PyStr::new(key).repr()))
+            .ok_or_else(|| NumberError::new("KeyError", PyStr::new(key).repr()))
     };
-    let outcome = (|| -> Result<PyValue, PyException> {
+    let outcome = (|| -> Result<Record, NumberError> {
         let operation = require("operation")?;
         match operation.display_text().to_utf8().as_deref() {
             Some("rubric_candidate") => {
-                Ok(rubric_candidate(&require("raw")?.to_wire())?.to_value())
+                Ok(rubric_candidate(&require("raw")?.to_record().into_open())?.to_value())
             }
             Some("build_verdict") => compute_verdict(
                 &require("measured")?.to_record(),
                 &require("roofline")?.to_record(),
                 &require("opts")?.to_record(),
             )
-            .map(JsonRecord::into_wire),
-            Some("validate_cli") => validate_facade(&require("arguments")?.to_wire()),
-            _ => Err(PyException::new(
+            .map(JsonRecord::into_open),
+            Some("validate_cli") => validate_facade(&require("arguments")?.to_record().into_open()),
+            _ => Err(NumberError::new(
                 "ValueError",
                 format!("unknown operation {}", operation.repr()),
             )),
@@ -306,10 +304,8 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         );
         return 2;
     }
-    let text = match decode_file_text(&bytes) {
-        Ok(text) => text
-            .to_utf8()
-            .expect("strict decoding yields no surrogates"),
+    let text = match agent_runtime_support::text::decode_file_utf8(&bytes) {
+        Ok(text) => text,
         Err(error) => {
             write_stderr(
                 io,
@@ -324,18 +320,17 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
             let record = match JsonRecord::parse(line) {
                 Ok(row) => evaluate_row(row.value()),
                 Err(error) => exception_record(
-                    PyValue::None,
-                    &PyException::new("JSONDecodeError", error.to_string()),
+                    Record::Null,
+                    &NumberError::new("JSONDecodeError", error.to_string()),
                 ),
             };
-            match record.dumps_ascii() {
+            match ascii_record(&record) {
                 Ok(json) => out.push_str(&json),
                 Err(error) => out.push_str(
-                    &exception_record(
-                        PyValue::None,
-                        &PyException::new("ValueError", error.to_string()),
-                    )
-                    .dumps_ascii()
+                     &ascii_record(&exception_record(
+                        Record::Null,
+                        &NumberError::new("ValueError", error.line().to_utf8().expect("UTF-8 diagnostic")),
+                    ))
                     .unwrap_or_default(),
                 ),
             }
@@ -391,7 +386,7 @@ fn spec_row(
     measured: &PyStr,
     human: &PyStr,
     level_rel: &PyStr,
-) -> Result<PyStr, PyException> {
+) -> Result<PyStr, NumberError> {
     let document = json_record(index)?;
     let meta = json_field(document.value(), "meta")?;
     let empty = JsonRecord::object();
@@ -430,7 +425,7 @@ fn spec_row(
     } else {
         PyStr::default()
     };
-    let float_text = |value| t(&crate::pyvalue::float_repr(value));
+    let float_text = |value| t(&agent_runtime_support::repr_text::exact::float_repr(value));
     let (value_text, source, evidence): (PyStr, &str, PyStr) = if !human.is_empty() {
         let mut evidence = t("argv(--accept-len)");
         if let AcceptanceLength::Valid(valid) = state {
@@ -515,7 +510,7 @@ fn run_authority_check(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
         return 2;
     }
     let path = path.clone();
-    let checked = on_large_stack(move || -> Result<Result<Authority, PyStr>, PyException> {
+    let checked = on_large_stack(move || -> Result<Result<Authority, PyStr>, NumberError> {
         let document = json_record(&path)?;
         let empty = JsonRecord::object();
         let document = if document.value().truthy() {

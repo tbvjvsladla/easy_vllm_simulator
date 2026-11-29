@@ -14,54 +14,55 @@
 //! Usage: `repeat_axis_bench --cases FILE [--ids a,b,c|@FILE] [--rounds 11] [--iterations 200]`.
 //! One JSON document on stdout: nanoseconds per case call (the median of the rounds) and per pass over all cases.
 
+use agent_runtime_support::json::wire::{self, Format, Record};
 use std::hint::black_box;
 use std::time::Instant;
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use sweep_stop::repeat_axis::{
-    band_pct, parse_repeats, repetition_established, summarize_compat, SummarizeRequest,
+    band_pct, parse_repeats, repetition_established, summarize_record, SummarizeRequest,
 };
 
 /// One prepared case: the operation and its bound arguments.
 enum Prepared {
     BandPct {
-        values: PyValue,
+        values: Record,
     },
     ParseRepeats {
-        raw: PyValue,
-        where_: PyValue,
+        raw: Record,
+        where_: Record,
     },
     Summarize {
-        levels: PyValue,
-        requested: PyValue,
-        requested_source: PyValue,
-        kind: PyValue,
-        clamp_run: PyValue,
+        levels: Record,
+        requested: Record,
+        requested_source: Record,
+        kind: Record,
+        clamp_run: Record,
     },
     RepetitionEstablished {
-        summary: PyValue,
-        judgment_level: PyValue,
+        summary: Record,
+        judgment_level: Record,
     },
 }
 
 struct Case {
     id: String,
     prepared: Prepared,
-    expected: PyDict,
+    expected: Record,
 }
 
 /// The complete result of one call: a value or the exception it raised.
-fn call(prepared: &Prepared) -> Result<PyValue, sweep_stop::guidellm::Failure> {
+fn call(prepared: &Prepared) -> Result<Record, sweep_stop::guidellm::Failure> {
     match prepared {
         Prepared::BandPct { values } => Ok(band_pct(values)?.to_value()),
-        Prepared::ParseRepeats { raw, where_ } => Ok(PyValue::Int(parse_repeats(raw, where_)?)),
+        Prepared::ParseRepeats { raw, where_ } => {
+            Ok(Record::Integer(parse_repeats(raw, where_)?.to_string()))
+        }
         Prepared::Summarize {
             levels,
             requested,
             requested_source,
             kind,
             clamp_run,
-        } => summarize_compat(&SummarizeRequest {
+        } => summarize_record(&SummarizeRequest {
             levels,
             requested,
             requested_source,
@@ -75,11 +76,11 @@ fn call(prepared: &Prepared) -> Result<PyValue, sweep_stop::guidellm::Failure> {
     }
 }
 
-fn argument(arguments: &PyDict, name: &str) -> PyValue {
-    arguments.get(name).cloned().unwrap_or(PyValue::None)
+fn argument(arguments: &Record, name: &str) -> Record {
+    arguments.get(name).cloned().unwrap_or(Record::Null)
 }
 
-fn prepare(operation: &str, arguments: &PyDict) -> Result<Prepared, String> {
+fn prepare(operation: &str, arguments: &Record) -> Result<Prepared, String> {
     Ok(match operation {
         "band_pct" => Prepared::BandPct {
             values: argument(arguments, "values"),
@@ -103,9 +104,9 @@ fn prepare(operation: &str, arguments: &PyDict) -> Result<Prepared, String> {
     })
 }
 
-fn text_of(map: &PyDict, key: &str) -> String {
+fn text_of(map: &Record, key: &str) -> String {
     match map.get(key) {
-        Some(PyValue::Str(text)) => text.to_utf8().unwrap_or_default(),
+        Some(Record::String(text)) => text.as_str().unwrap_or_default().to_owned(),
         _ => String::new(),
     }
 }
@@ -150,10 +151,10 @@ fn parse_settings() -> Result<Settings, String> {
 fn load_cases(settings: &Settings) -> Result<Vec<Case>, String> {
     let raw = std::fs::read_to_string(&settings.cases)
         .map_err(|error| format!("{}: {error}", settings.cases))?;
-    let mut by_id: Vec<(String, PyDict)> = Vec::new();
+    let mut by_id: Vec<(String, Record)> = Vec::new();
     for line in raw.lines().filter(|line| !line.trim().is_empty()) {
-        match loads(line) {
-            Ok(PyValue::Dict(record)) => by_id.push((text_of(&record, "id"), record)),
+        match wire::from_str(line).map(|doc| Record::decode(doc.root())) {
+            Ok(record @ Record::Object(_)) => by_id.push((text_of(&record, "id"), record)),
             _ => return Err("a case line is not a JSON object".to_string()),
         }
     }
@@ -176,11 +177,11 @@ fn load_cases(settings: &Settings) -> Result<Vec<Case>, String> {
                 .find(|(own, _)| own == id)
                 .ok_or_else(|| format!("no case {id}"))?;
             let arguments = match record.get("arguments") {
-                Some(PyValue::Dict(arguments)) => arguments,
+                Some(arguments @ Record::Object(_)) => arguments,
                 _ => return Err(format!("{id}: arguments is not an object")),
             };
             let expected = match record.get("expected") {
-                Some(PyValue::Dict(expected)) => expected.clone(),
+                Some(expected @ Record::Object(_)) => expected.clone(),
                 _ => return Err(format!("{id}: no expected")),
             };
             Ok(Case {
@@ -194,7 +195,12 @@ fn load_cases(settings: &Settings) -> Result<Vec<Case>, String> {
 
 /// The case's result rendered as the observation spells it, compared with `expected`.
 fn verify(case: &Case) -> Result<(), String> {
-    let spelled = |value: &PyValue| value.dumps_ascii().map_err(|error| error.to_string());
+    let spelled = |value: &Record| {
+        value
+            .encode(Format::Ascii)
+            .map(|text| text.to_utf8().unwrap())
+            .map_err(|error| format!("{error:?}"))
+    };
     match (
         call(&case.prepared),
         text_of(&case.expected, "kind").as_str(),

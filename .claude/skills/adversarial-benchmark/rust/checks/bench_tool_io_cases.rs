@@ -25,7 +25,11 @@ fn readers_and_digests_match_the_original_with_whole_trees() {
             .map(|t| text(&rebase(t, "@ROOT@", &scratch.text())))
             .unwrap_or_default();
         let mut streams = Recorder::default();
-        let got = evaluate_operation(&text(field(case, "operation")), &arguments, &mut streams);
+        let got = evaluate_operation(
+            &text(field(case, "operation")),
+            arguments.members(),
+            &mut streams,
+        );
         let agrees = match (got, text(field(want, "kind")).as_str()) {
             (Ok(value), "value") => {
                 key(&value) == key(&rebase(field(want, "value"), "@ROOT@", &scratch.text()))

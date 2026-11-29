@@ -11,17 +11,20 @@
 //! call into this crate's own library, so a broken launcher or a missing binary shows up here as it does in the
 //! original.
 
+use crate::campaign_record::{record_int, record_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::captured_process::{run_captured_in, run_captured_unbounded, ChildSettings};
 use crate::conformance::{
-    dict_get, join_argument_error, rstrip, splitlines, subscript, tail, Context, Raised,
+    read_record, record_get, record_index, record_items, record_join_error, record_text_is, rstrip,
+    splitlines, tail, Context, Raised,
 };
 use crate::guidellm::Failure;
-use crate::pyjson::{decode_file_text, loads_text};
-use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{DumpError, PyDict, PyValue};
+use crate::repeat_api_cli::ascii_record;
 use agent_runtime_support::json::python_default;
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{json, Value};
+use agent_runtime_support::text::decode_file_utf8;
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -40,19 +43,11 @@ struct TextRun {
     stderr: PyStr,
 }
 
-fn dump_failure(error: &DumpError) -> Raised {
-    let text = error.to_string();
-    let message = text
-        .strip_prefix(&format!("{}: ", error.python_type()))
-        .unwrap_or(&text);
-    Raised::new(error.python_type(), message)
-}
-
 /// The exception of a failed `subprocess.run`: a timeout carries the command and the limit as its arguments; an
 /// operating-system error carries `(errno, text)`.
-fn process_failure(failure: Failure, shown: &[PyValue], limit_text: &str) -> Raised {
+fn process_failure(failure: Failure, shown: &[PyStr], limit_text: &str) -> Raised {
     if failure.class == "TimeoutExpired" {
-        let command = PyValue::List(shown.to_vec()).repr();
+        let command = crate::captured_process::command_repr(shown);
         return Raised::with_repr(failure, format!("TimeoutExpired({command}, {limit_text})"));
     }
     let message = failure.message.to_utf8().unwrap_or_default();
@@ -89,26 +84,25 @@ fn run_text(
                 .map_err(|failure| Raised::from_failure(failure.into_failure()))
         })
         .collect::<Result<_, _>>()?;
-    let shown: Vec<PyValue> = command.iter().cloned().map(PyValue::Str).collect();
     let settings = ChildSettings {
         input: input.map(|text| text.as_bytes().to_vec()),
         ..ChildSettings::default()
     };
     let captured = match limit {
-        Some((duration, text)) => run_captured_in(&words, &shown, duration, text, &settings)
-            .map_err(|failure| process_failure(failure, &shown, text)),
-        None => run_captured_unbounded(&words, &shown, &settings)
-            .map_err(|failure| process_failure(failure, &shown, "")),
+        Some((duration, text)) => run_captured_in(&words, command, duration, text, &settings)
+            .map_err(|failure| process_failure(failure, command, text)),
+        None => run_captured_unbounded(&words, command, &settings)
+            .map_err(|failure| process_failure(failure, command, "")),
     }?;
     // `communicate` decodes the output stream first, then the error stream.
-    let stdout = decode_file_text(&captured.stdout)
+    let stdout = decode_file_utf8(&captured.stdout)
         .map_err(|error| Raised::decoding(&captured.stdout, &error))?;
-    let stderr = decode_file_text(&captured.stderr)
+    let stderr = decode_file_utf8(&captured.stderr)
         .map_err(|error| Raised::decoding(&captured.stderr, &error))?;
     Ok(TextRun {
         status: captured.status,
-        stdout,
-        stderr,
+        stdout: PyStr::new(&stdout),
+        stderr: PyStr::new(&stderr),
     })
 }
 
@@ -141,13 +135,13 @@ fn runtime_error(message: &PyStr, prefix: &str) -> Raised {
 /// string value is a `RuntimeError` showing the answer.
 pub fn native_value(
     context: &Context,
-    operation: &PyValue,
-    arguments: &PyValue,
+    operation: &Record,
+    arguments: &Record,
 ) -> Result<PyStr, Raised> {
     native_record_value(
         context,
-        CampaignField::Wire(operation),
-        CampaignField::Wire(arguments),
+        CampaignField::Open(operation),
+        CampaignField::Open(arguments),
     )
 }
 
@@ -160,7 +154,7 @@ pub(crate) fn native_record_value(
     row.set("id", REPORTING_REQUEST_ID.into());
     row.set_record("operation", operation.to_record());
     row.set_record("arguments", arguments.to_record());
-    let request = row.dumps_ascii().map_err(|error| dump_failure(&error))?;
+    let request = ascii_record(&row.into_open()).map_err(Raised::from_failure)?;
     reporting_value(context, &request)
 }
 
@@ -197,7 +191,7 @@ fn reporting_value(context: &Context, request: &str) -> Result<PyStr, Raised> {
         ));
     }
     let result = CampaignRecord::parse_text(&run.stdout)
-        .map_err(|error| Raised::from_failure(crate::repeat_api_cli::load_failure(&error)))?;
+        .map_err(|error| Raised::from_failure(crate::repeat_api_cli::wire_load_failure(&error)))?;
     let result = result.value();
     let field = |key| result.get_or_null(key).map_err(Raised::from_failure);
     let id = field("id")?;
@@ -277,17 +271,17 @@ fn path_text(path: &Path) -> PyStr {
     PyStr::from_surrogateescape(path.as_os_str().as_bytes())
 }
 
-fn write_json(path: &Path, value: &PyValue) -> Result<(), Raised> {
-    let text = value.dumps_ascii().map_err(|error| dump_failure(&error))?;
+fn write_json(path: &Path, value: &Record) -> Result<(), Raised> {
+    let text = ascii_record(value).map_err(Raised::from_failure)?;
     std::fs::write(path, text).map_err(|error| Raised::os_error(&error, &path_text(path)))
 }
 
-fn object<const N: usize>(items: [(&str, PyValue); N]) -> PyValue {
-    let mut map = PyDict::new();
+fn object<const N: usize>(items: [(&str, Record); N]) -> Record {
+    let mut map = Record::Object(Vec::new());
     for (key, value) in items {
         map.set(key, value);
     }
-    PyValue::Dict(map)
+    map
 }
 
 /// The class of the real publication CLI refusing a failed lite verdict, and its positive control.
@@ -302,7 +296,7 @@ pub fn native_lite_certificate_gates(context: &Context) -> Result<bool, Raised> 
     let raw = scratch.file("raw.json");
     write_json(
         &raw,
-        &object([("lite_verdict", PyValue::str("server_failed"))]),
+        &object([("lite_verdict", record_text("server_failed"))]),
     )?;
     let run = |arguments: &[PyStr]| -> Result<TextRun, Raised> {
         let refs: Vec<&PyStr> = arguments.iter().collect();
@@ -313,25 +307,25 @@ pub fn native_lite_certificate_gates(context: &Context) -> Result<bool, Raised> 
     let text = |value: &str| PyStr::new(value);
     let beta = run(&[text("--lite-raw-json"), path_text(&raw), text("--stdout")])?;
     let mut index = object([
-        ("meta", PyValue::Dict(PyDict::new())),
-        ("generated_utc", PyValue::str(STAMP)),
-        ("levels", PyValue::List(Vec::new())),
-        ("repetition", object([("requested", PyValue::int(3))])),
+        ("meta", Record::Object(Vec::new())),
+        ("generated_utc", record_text(STAMP)),
+        ("levels", Record::Array(Vec::new())),
+        ("repetition", object([("requested", record_int(3))])),
         (
             "lite",
-            object([("lite_verdict", PyValue::str("server_failed"))]),
+            object([("lite_verdict", record_text("server_failed"))]),
         ),
     ]);
     let sweep_index = scratch.file("sweep_index.json");
     let verdict = scratch.file("verdict.json");
-    write_json(&verdict, &object([("verdict", PyValue::str("PASS"))]))?;
+    write_json(&verdict, &object([("verdict", record_text("PASS"))]))?;
     write_json(
         &scratch.file("bench_mode.json"),
         &object([
-            ("sweep_index_generated_utc", PyValue::str(STAMP)),
-            ("bench_mode", PyValue::str("lite")),
-            ("downgrade_reason", PyValue::str("run_failed")),
-            ("bench_mode_source", PyValue::str("self-test fixture")),
+            ("sweep_index_generated_utc", record_text(STAMP)),
+            ("bench_mode", record_text("lite")),
+            ("downgrade_reason", record_text("run_failed")),
+            ("bench_mode_source", record_text("self-test fixture")),
         ]),
     )?;
     let gamma_arguments = [
@@ -343,12 +337,7 @@ pub fn native_lite_certificate_gates(context: &Context) -> Result<bool, Raised> 
     ];
     write_json(&sweep_index, &index)?;
     let gamma_refused = run(&gamma_arguments)?;
-    if let Some(PyValue::Dict(lite)) = match &mut index {
-        PyValue::Dict(map) => map.get_mut("lite"),
-        _ => None,
-    } {
-        lite.set("lite_verdict", PyValue::str("PASS"));
-    }
+    index.set("lite", object([("lite_verdict", record_text("PASS"))]));
     write_json(&sweep_index, &index)?;
     let gamma_published = run(&gamma_arguments)?;
     let printed = gamma_published.stdout.to_utf8().unwrap_or_default();
@@ -466,9 +455,9 @@ pub struct ModuleCache {
 #[derive(Clone, Debug)]
 pub struct LiteBindings {
     /// `tuple(LITE_VERDICTS)`: the verdict vocabulary.
-    pub verdicts: Vec<PyValue>,
+    pub verdicts: Vec<Record>,
     /// `LITE_EXIT`: the exit status of each verdict.
-    pub exit: PyValue,
+    pub exit: Record,
 }
 
 /// The transport to the lite metrics owner: the launcher the adapter would use.
@@ -531,12 +520,9 @@ impl LiteMetrics {
     pub fn import(&self) -> Result<LiteBindings, Raised> {
         let read = || -> Result<LiteBindings, Raised> {
             let text = self.run(&["constants"], None)?;
-            let bindings = loads_text(&text).map_err(|error| {
-                Raised::from_failure(crate::repeat_api_cli::load_failure(&error))
-            })?;
-            let verdicts =
-                crate::conformance::iterate_values(&subscript(&bindings, "LITE_VERDICTS")?)?;
-            let exit = subscript(&bindings, "LITE_EXIT")?;
+            let bindings = read_record(&text)?;
+            let verdicts = record_items(&record_index(&bindings, "LITE_VERDICTS")?)?;
+            let exit = record_index(&bindings, "LITE_EXIT")?;
             Ok(LiteBindings { verdicts, exit })
         };
         read().map_err(|error| {
@@ -552,23 +538,21 @@ impl LiteMetrics {
     }
 
     /// `_call(operation, arguments)`: one `evaluate-jsonl` request with each argument as its own JSON text.
-    pub fn call(&self, operation: &str, arguments: &[(&str, &PyValue)]) -> Result<PyValue, Raised> {
-        let mut texts = PyDict::new();
+    pub fn call(&self, operation: &str, arguments: &[(&str, &Record)]) -> Result<Record, Raised> {
+        let mut texts = Record::Object(Vec::new());
         for (name, value) in arguments {
-            let text = value.dumps_ascii().map_err(|error| dump_failure(&error))?;
-            texts.set(name, PyValue::str(&text));
+            let text = ascii_record(value).map_err(Raised::from_failure)?;
+            texts.set(name, record_text(&text));
         }
-        let request = PyValue::Dict({
-            let mut map = PyDict::new();
-            map.set("id", PyValue::str(REQUEST_ID));
-            map.set("operation", PyValue::str(operation));
-            map.set("arguments_json", PyValue::Dict(texts));
-            map.set("result_json", PyValue::Bool(true));
+        let request = {
+            let mut map = Record::Object(Vec::new());
+            map.set("id", record_text(REQUEST_ID));
+            map.set("operation", record_text(operation));
+            map.set("arguments_json", texts);
+            map.set("result_json", Record::Bool(true));
             map
-        });
-        let line = request
-            .dumps_ascii()
-            .map_err(|error| dump_failure(&error))?;
+        };
+        let line = ascii_record(&request).map_err(Raised::from_failure)?;
         let answer = self.run(&["evaluate-jsonl"], Some(&format!("{line}\n")))?;
         let lines = splitlines(&answer);
         let [only] = lines.as_slice() else {
@@ -577,24 +561,21 @@ impl LiteMetrics {
                 "lite metrics native transport did not return one record",
             ));
         };
-        let record = loads_text(only)
-            .map_err(|error| Raised::from_failure(crate::repeat_api_cli::load_failure(&error)))?;
-        let id = dict_get(&record, "id")?;
-        let encoding = dict_get(&record, "encoding")?;
-        if !crate::conformance::equals_text(&id, REQUEST_ID)
-            || !crate::conformance::equals_text(&encoding, RECORD_ENCODING)
-        {
+        let record = read_record(only)?;
+        let id = record_get(&record, "id")?;
+        let encoding = record_get(&record, "encoding")?;
+        if !record_text_is(&id, REQUEST_ID) || !record_text_is(&encoding, RECORD_ENCODING) {
             return Err(Raised::new(
                 "RuntimeError",
                 "lite metrics native binary lacks the required JSON transport; rebuild it",
             ));
         }
-        let kind = dict_get(&record, "kind")?;
-        if crate::conformance::equals_text(&kind, "value") {
-            return match subscript(&record, "value_json")? {
-                PyValue::Str(json) => loads_text(&json).map_err(|error| {
-                    Raised::from_failure(crate::repeat_api_cli::load_failure(&error))
-                }),
+        let kind = record_get(&record, "kind")?;
+        if record_text_is(&kind, "value") {
+            return match record_index(&record, "value_json")? {
+                Record::String(json) => {
+                    read_record(&PyStr::from_code_points(json.code_points().collect()))
+                }
                 other => Err(Raised::new(
                     "TypeError",
                     &format!(
@@ -604,7 +585,7 @@ impl LiteMetrics {
                 )),
             };
         }
-        if !crate::conformance::equals_text(&kind, "exception") {
+        if !record_text_is(&kind, "exception") {
             return Err(Raised::new(
                 "RuntimeError",
                 "lite metrics native transport returned an unknown record kind",
@@ -613,19 +594,19 @@ impl LiteMetrics {
         Err(reported_exception(&record))
     }
 
-    pub fn build(&self, raw: &PyValue) -> Result<PyValue, Raised> {
+    pub fn build(&self, raw: &Record) -> Result<Record, Raised> {
         self.call("build", &[("raw", raw)])
     }
 
-    pub fn judge_lite(&self, raw: &PyValue, built: &PyValue) -> Result<PyValue, Raised> {
+    pub fn judge_lite(&self, raw: &Record, built: &Record) -> Result<Record, Raised> {
         self.call("judge_lite", &[("raw", raw), ("built", built)])
     }
 
-    pub fn read_lite_verdict(&self, raw: &PyValue) -> Result<PyValue, Raised> {
+    pub fn read_lite_verdict(&self, raw: &Record) -> Result<Record, Raised> {
         self.call("read_lite_verdict", &[("raw", raw)])
     }
 
-    pub fn load_json(&self, path: &PyValue) -> Result<PyValue, Raised> {
+    pub fn load_json(&self, path: &Record) -> Result<Record, Raised> {
         self.call("_load_json", &[("path", path)])
     }
 }
@@ -633,12 +614,15 @@ impl LiteMetrics {
 /// `_raise(record)`: the exception an exception record stands for. A name that is not a builtin exception class is a
 /// `RuntimeError` naming it; a `KeyError` message is read back as the Python literal it prints (`'key'`) so the key
 /// is the argument.
-fn reported_exception(record: &PyValue) -> Raised {
-    let (name, message) = match (subscript(record, "type"), subscript(record, "message")) {
+fn reported_exception(record: &Record) -> Raised {
+    let (name, message) = match (
+        record_index(record, "type"),
+        record_index(record, "message"),
+    ) {
         (Ok(name), Ok(message)) => (name, message),
         (Err(error), _) | (_, Err(error)) => return error,
     };
-    let PyValue::Str(class_name) = &name else {
+    let Some(class_name) = CampaignField::Open(&name).text_points() else {
         return Raised::new(
             "TypeError",
             &format!("attribute name must be string, not '{}'", name.type_name()),
@@ -649,14 +633,17 @@ fn reported_exception(record: &PyValue) -> Raised {
         .and_then(|text| BUILTIN_EXCEPTIONS.iter().find(|known| **known == text));
     let Some(class) = known else {
         let mut text = PyStr::new("lite metrics native owner reported ");
-        text.push_py(class_name);
+        text.push_py(&class_name);
         text.push_str(": ");
-        text.push_py(&message.display_text());
+        text.push_py(&CampaignField::Open(&message).display_text());
         return Raised::from_failure(Failure::with_message("RuntimeError", text));
     };
     if *class == "KeyError" {
         let argument = match &message {
-            PyValue::Str(text) => literal_value(text).unwrap_or_else(|| message.clone()),
+            Record::String(text) => {
+                literal_value(&PyStr::from_code_points(text.code_points().collect()))
+                    .unwrap_or_else(|| message.clone())
+            }
             other => other.clone(),
         };
         return Raised::with_repr(
@@ -665,7 +652,7 @@ fn reported_exception(record: &PyValue) -> Raised {
         );
     }
     Raised::with_repr(
-        Failure::with_message(class, message.display_text()),
+        Failure::with_message(class, CampaignField::Open(&message).display_text()),
         format!("{class}({})", message.repr()),
     )
 }
@@ -673,17 +660,17 @@ fn reported_exception(record: &PyValue) -> Raised {
 /// `ast.literal_eval(text)` for the literals a `KeyError` message holds: a quoted string, an integer, `None`,
 /// `True`, `False`. Anything else is left to the caller (the original keeps the message itself when the text is not a
 /// literal; richer literals are outside this port's scope).
-fn literal_value(text: &PyStr) -> Option<PyValue> {
+fn literal_value(text: &PyStr) -> Option<Record> {
     let source = text.to_utf8()?;
     let source = source.trim_start_matches([' ', '\t']);
     match source {
-        "None" => return Some(PyValue::None),
-        "True" => return Some(PyValue::Bool(true)),
-        "False" => return Some(PyValue::Bool(false)),
+        "None" => return Some(Record::Null),
+        "True" => return Some(Record::Bool(true)),
+        "False" => return Some(Record::Bool(false)),
         _ => {}
     }
     if let Ok(number) = source.parse::<i64>() {
-        return Some(PyValue::int(number));
+        return Some(record_int(number));
     }
     let mut characters = source.chars();
     let quote = characters.next().filter(|c| *c == '\'' || *c == '"')?;
@@ -702,14 +689,14 @@ fn literal_value(text: &PyStr) -> Option<PyValue> {
             c => value.push(c),
         }
     }
-    characters.next().is_none().then(|| PyValue::str(&value))
+    characters.next().is_none().then(|| record_text(&value))
 }
 
 /// The `TypeError` of passing a value that is not text where the original joins a path.
-pub fn path_argument(value: &PyValue) -> Result<PyStr, Raised> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(text.clone()),
-        other => Err(join_argument_error(other)),
+pub fn path_argument(value: &Record) -> Result<PyStr, Raised> {
+    match value {
+        Record::String(text) => Ok(PyStr::from_code_points(text.code_points().collect())),
+        other => Err(record_join_error(other)),
     }
 }
 
@@ -717,8 +704,8 @@ pub fn path_argument(value: &PyValue) -> Result<PyStr, Raised> {
 mod tests {
     use super::*;
 
-    fn record(text: &str) -> PyValue {
-        crate::pyjson::loads(text).expect("literal JSON")
+    fn record(text: &str) -> Record {
+        read_record(&PyStr::new(text)).expect("literal JSON")
     }
 
     #[test]
@@ -761,7 +748,7 @@ mod tests {
 
     #[test]
     fn process_failures_keep_their_python_arguments() {
-        let shown = [PyValue::str("bash"), PyValue::str("x.sh")];
+        let shown = [PyStr::new("bash"), PyStr::new("x.sh")];
         let timeout = process_failure(
             Failure::new(
                 "TimeoutExpired",

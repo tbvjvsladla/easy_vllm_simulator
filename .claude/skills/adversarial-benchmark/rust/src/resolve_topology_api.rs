@@ -13,19 +13,21 @@
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
 
+use crate::campaign_record::{record_int, record_points, record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
-use crate::pyjson::decode_file_text;
-use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::repeat_api_cli::owner_signature;
 use crate::repeat_api_cli::{
-    exception_record, operation_lines, print_failed, CallArguments, RequestRow, Signature,
+    ascii_record, print_failed, record_exception, record_operation_lines, record_result,
+    RecordArguments, RequestRow, Signature,
 };
 use crate::resolve_topology::{
     manifest_topology_field, manifests_of, resolve_fields, run as run_command, ResolveContext,
     DEFAULT_PYTHON, EXIT_OK, EXIT_UNRESOLVED, EXIT_UNTERRAFORMED, EXIT_USAGE, PARITY_REL,
     PYTHON_ENV, TAG,
 };
+use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::text::CodePointString as PyStr;
 
 const NATIVE_HELP: &str = "resolve_topology_api Rust-only commands:\n  resolve_topology_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  resolve_topology_api constants        the module constants as one JSON object\n  resolve_topology_api native-help      this text\n";
 
@@ -39,7 +41,7 @@ pub fn run_with(args: &[PyStr], context: &ResolveContext, io: &mut Streams<'_>) 
     let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(io, context),
         Some("constants") if args.len() == 1 => {
-            crate::repeat_api_cli::print_text(io, &constants().dumps_ascii().unwrap_or_default())
+            crate::repeat_api_cli::print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
         Some("native-help") if args.len() == 1 => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
             Ok(()) => 0,
@@ -54,49 +56,24 @@ pub fn run_with(args: &[PyStr], context: &ResolveContext, io: &mut Streams<'_>) 
 }
 
 /// The constants of the original module, from this crate (the two environment names are this port's).
-pub fn constants() -> PyValue {
-    let mut map = PyDict::new();
-    map.set("EXIT_OK", PyValue::int(EXIT_OK));
-    map.set("EXIT_USAGE", PyValue::int(EXIT_USAGE));
-    map.set("EXIT_UNTERRAFORMED", PyValue::int(EXIT_UNTERRAFORMED));
-    map.set("EXIT_UNRESOLVED", PyValue::int(EXIT_UNRESOLVED));
-    map.set("PARITY_REL", PyValue::str(PARITY_REL));
-    map.set("TAG", PyValue::str(TAG));
-    map.set("PYTHON_ENV", PyValue::str(PYTHON_ENV));
-    map.set("DEFAULT_PYTHON", PyValue::str(DEFAULT_PYTHON));
-    PyValue::Dict(map)
+pub fn constants() -> Record {
+    let mut map = Record::Object(Vec::new());
+    map.set("EXIT_OK", record_int(EXIT_OK));
+    map.set("EXIT_USAGE", record_int(EXIT_USAGE));
+    map.set("EXIT_UNTERRAFORMED", record_int(EXIT_UNTERRAFORMED));
+    map.set("EXIT_UNRESOLVED", record_int(EXIT_UNRESOLVED));
+    map.set("PARITY_REL", record_text(PARITY_REL));
+    map.set("TAG", record_text(TAG));
+    map.set("PYTHON_ENV", record_text(PYTHON_ENV));
+    map.set("DEFAULT_PYTHON", record_text(DEFAULT_PYTHON));
+    map
 }
 
-const MANIFESTS: Signature = Signature {
-    function: "_manifests",
-    positional: &["repo"],
-    keyword_only: &[],
-    optional: &[],
-};
-const MANIFEST_TOPOLOGY_LINE: Signature = Signature {
-    function: "_manifest_topology_line",
-    positional: &["path"],
-    keyword_only: &[],
-    optional: &[],
-};
-const RUN: Signature = Signature {
-    function: "_run",
-    positional: &["argv", "timeout"],
-    keyword_only: &[],
-    optional: &["timeout"],
-};
-const RESOLVE: Signature = Signature {
-    function: "resolve",
-    positional: &["repo", "python"],
-    keyword_only: &[],
-    optional: &["python"],
-};
-const CONSTANTS: Signature = Signature {
-    function: "constants",
-    positional: &[],
-    keyword_only: &[],
-    optional: &[],
-};
+const MANIFESTS: Signature = owner_signature!("_manifests"; ["repo"], []);
+const MANIFEST_TOPOLOGY_LINE: Signature = owner_signature!("_manifest_topology_line"; ["path"], []);
+const RUN: Signature = owner_signature!("_run"; ["argv", "timeout": optional], []);
+const RESOLVE: Signature = owner_signature!("resolve"; ["repo", "python": optional], []);
+const CONSTANTS: Signature = owner_signature!("constants"; [], []);
 
 /// The default of `_run`'s `timeout` parameter.
 const DEFAULT_TIMEOUT_SECONDS: i64 = 60;
@@ -104,49 +81,55 @@ const DEFAULT_TIMEOUT_SECONDS: i64 = 60;
 /// One operation of the original module.
 pub fn evaluate_operation(
     operation: &str,
-    arguments: &PyDict,
+    arguments: &[(Text<'static>, Record)],
     context: &ResolveContext,
-) -> Result<PyValue, Failure> {
-    dispatch(operation, CallArguments::Compat(arguments), context)
+) -> Result<Record, Failure> {
+    dispatch(operation, RecordArguments::Records(arguments), context)
 }
 
 fn dispatch(
     operation: &str,
-    arguments: CallArguments<'_>,
+    arguments: RecordArguments<'_>,
     context: &ResolveContext,
-) -> Result<PyValue, Failure> {
+) -> Result<Record, Failure> {
     match operation {
         "_manifests" => {
-            let call = MANIFESTS.bind_arguments(arguments)?;
-            let found = manifests_of(&crate::ospath::fspath_field(call.record("repo").value())?);
-            Ok(PyValue::List(found.into_iter().map(PyValue::Str).collect()))
+            let call = MANIFESTS.bind_records(arguments)?;
+            let found = manifests_of(&crate::ospath::fspath_field(CampaignField::Open(
+                &call.get("repo"),
+            ))?);
+            Ok(Record::Array(
+                found.into_iter().map(record_points).collect(),
+            ))
         }
         "_manifest_topology_line" => {
-            let call = MANIFEST_TOPOLOGY_LINE.bind_arguments(arguments)?;
-            Ok(manifest_topology_field(call.record("path").value())?
-                .map_or(PyValue::None, PyValue::Str))
+            let call = MANIFEST_TOPOLOGY_LINE.bind_records(arguments)?;
+            Ok(
+                manifest_topology_field(CampaignField::Open(&call.get("path")))?
+                    .map_or(Record::Null, record_points),
+            )
         }
         "_run" => {
-            let call = RUN.bind_arguments(arguments)?;
-            let default = PyValue::int(DEFAULT_TIMEOUT_SECONDS);
-            let timeout = call.get_or_ref("timeout", &default);
-            Ok(run_command(call.get_ref("argv"), timeout)?.to_value())
+            let call = RUN.bind_records(arguments)?;
+            let default = record_int(DEFAULT_TIMEOUT_SECONDS);
+            let timeout = call.get_or("timeout", default);
+            Ok(run_command(&call.get("argv"), &timeout)?.to_value())
         }
         "resolve" => {
-            let call = RESOLVE.bind_arguments(arguments)?;
+            let call = RESOLVE.bind_records(arguments)?;
             let resolved = resolve_fields(
-                call.record("repo").value(),
-                call.record("python").value(),
+                CampaignField::Open(&call.get("repo")),
+                CampaignField::Open(&call.get("python")),
                 context,
             )?;
-            Ok(PyValue::List(vec![
-                PyValue::int(resolved.code),
-                resolved.topology.into_wire(),
-                PyValue::Str(resolved.why),
+            Ok(Record::Array(vec![
+                record_int(resolved.code),
+                resolved.topology.into_open(),
+                record_points(resolved.why),
             ]))
         }
         "constants" => {
-            CONSTANTS.bind_arguments(arguments)?;
+            CONSTANTS.bind_records(arguments)?;
             Ok(constants())
         }
         other => Err(Failure::new(
@@ -156,17 +139,17 @@ fn dispatch(
     }
 }
 
-fn evaluate_row(row: RequestRow<'_>, context: &ResolveContext) -> PyValue {
-    let id = row.id();
+fn evaluate_row(row: RequestRow<'_>, context: &ResolveContext) -> Record {
+    let id = row.id_record();
     let wire = row.output();
     let outcome = (|| {
         let operation = row.operation()?;
         let arguments = row.arguments()?;
-        dispatch(&operation, CallArguments::Wire(&arguments), context)
+        dispatch(&operation, RecordArguments::Wire(&arguments), context)
     })();
     match outcome {
-        Ok(value) => crate::repeat_api_cli::value_record(id, value, wire),
-        Err(failure) => exception_record(id, &failure, wire),
+        Ok(value) => record_result(id, value, wire),
+        Err(failure) => record_exception(id, &failure, wire),
     }
 }
 
@@ -180,10 +163,8 @@ fn run_jsonl(io: &mut Streams<'_>, context: &ResolveContext) -> i32 {
         return 2;
     }
     // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
-    let text = match decode_file_text(&bytes) {
-        Ok(text) => text
-            .to_utf8()
-            .expect("strict decoding yields no surrogates"),
+    let text = match agent_runtime_support::text::decode_file_utf8(&bytes) {
+        Ok(text) => text,
         Err(error) => {
             write_stderr(
                 io,
@@ -192,7 +173,7 @@ fn run_jsonl(io: &mut Streams<'_>, context: &ResolveContext) -> i32 {
             return 2;
         }
     };
-    let output = on_large_stack(|| operation_lines(&text, true, |row| evaluate_row(row, context)));
+    let output = on_large_stack(|| record_operation_lines(&text, |row| evaluate_row(row, context)));
     match io.print_lines(&PyStr::new(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),

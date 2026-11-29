@@ -19,16 +19,19 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::{Format, Record};
+use sweep_stop::campaign_record::record_points;
 
 fn record(args: &[OsString]) {
-    let line = PyValue::List(
+    let line = Record::Array(
         args.iter()
-            .map(|arg| PyValue::Str(PyStr::from_surrogateescape(arg.as_bytes())))
+            .map(|arg| record_points(PyStr::from_surrogateescape(arg.as_bytes())))
             .collect(),
     )
-    .dumps_ascii()
-    .expect("argv is JSON");
+    .encode(Format::Ascii)
+    .expect("argv is JSON")
+    .to_utf8()
+    .expect("ASCII JSON");
     let mut out = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

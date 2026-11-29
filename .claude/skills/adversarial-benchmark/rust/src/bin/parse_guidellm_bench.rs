@@ -12,22 +12,19 @@
 use std::hint::black_box;
 use std::time::Instant;
 use sweep_stop::guidellm::{build, BuildRequest};
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::{self, Record};
 
 struct Prepared {
-    doc: PyValue,
+    doc: Record,
     request: BuildRequest,
 }
 
-fn prepare(arguments: &PyValue) -> Prepared {
-    let PyValue::Dict(map) = arguments else {
-        panic!("arguments must be an object")
-    };
+fn prepare(arguments: &Record) -> Prepared {
+    assert!(matches!(arguments, Record::Object(_)), "arguments must be an object");
     let defaults = BuildRequest::default();
-    let raw = |name: &str, default: PyValue| map.get(name).cloned().unwrap_or(default);
+    let raw = |name: &str, default: Record| arguments.get(name).cloned().unwrap_or(default);
     Prepared {
-        doc: map.get("doc").cloned().expect("doc"),
+        doc: arguments.get("doc").cloned().expect("doc"),
         request: BuildRequest {
             benchmark_index: raw("benchmark_index", defaults.benchmark_index),
             engine_max: raw("engine_max", defaults.engine_max),
@@ -72,16 +69,15 @@ fn main() {
     let text = std::fs::read_to_string(&cases).expect("cases file");
     let mut prepared = Vec::new();
     for line in text.lines() {
-        let PyValue::Dict(row) = loads(line).expect("JSON line") else {
-            continue;
-        };
+        let document = wire::from_str(line).expect("JSON line");
+        let row = Record::decode(document.root());
         let id = match row.get("id") {
-            Some(PyValue::Str(id)) => id.to_utf8().unwrap_or_default(),
+            Some(Record::String(id)) => id.as_str().unwrap_or_default(),
             _ => continue,
         };
-        if wanted.contains(&id.as_str()) {
+        if wanted.contains(&id) {
             let operation =
-                matches!(row.get("operation"), Some(PyValue::Str(op)) if op.equals("build"));
+                matches!(row.get("operation"), Some(Record::String(op)) if op.as_str() == Some("build"));
             assert!(operation, "{id} is not a build row");
             let case = prepare(row.get("arguments").expect("arguments"));
             assert!(

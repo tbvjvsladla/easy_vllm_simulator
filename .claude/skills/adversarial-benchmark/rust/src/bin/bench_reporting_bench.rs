@@ -26,8 +26,7 @@ use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::Instant;
 use sweep_stop::bench_reporting_api::evaluate_operation;
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{self, Format, Record};
 use sweep_stop::report_support::Diagnostics;
 
 fn fail(message: &str) -> ExitCode {
@@ -43,29 +42,34 @@ fn refuse(message: &str) -> ExitCode {
 struct Prepared {
     id: String,
     operation: String,
-    arguments: PyDict,
+    arguments: Record,
     expected_json: Option<String>,
+}
+
+fn loads(text: &str) -> Result<Record, wire::Error> {
+    wire::from_str(text).map(|document| Record::decode(document.root()))
 }
 
 fn prepare(rows: &str, wanted: &[String]) -> Result<Vec<Prepared>, String> {
     let mut found: Vec<Prepared> = Vec::new();
     for line in rows.lines().filter(|line| !line.trim().is_empty()) {
-        let PyValue::Dict(row) = loads(line).map_err(|error| error.to_string())? else {
+        let row @ Record::Object(_) = loads(line).map_err(|error| error.to_string())? else {
             return Err("a row is not an object".to_string());
         };
         let text = |key: &str| match row.get(key) {
-            Some(PyValue::Str(text)) => text.to_utf8().ok_or_else(|| format!("{key} is not UTF-8")),
+            Some(Record::String(text)) => text.as_str().map(str::to_owned).ok_or_else(|| format!("{key} is not UTF-8")),
             _ => Err(format!("a row has no string {key}")),
         };
         let arguments = match row.get("arguments") {
-            Some(PyValue::Dict(arguments)) => arguments.clone(),
+            Some(arguments @ Record::Object(_)) => arguments.clone(),
             _ => return Err("a row has no arguments object".to_string()),
         };
         let expected_json = match row.get("expected_json") {
             None => None,
-            Some(PyValue::Str(expected)) => Some(
+            Some(Record::String(expected)) => Some(
                 expected
-                    .to_utf8()
+                    .as_str()
+                    .map(str::to_owned)
                     .ok_or_else(|| "expected_json is not UTF-8".to_string())?,
             ),
             Some(other) => {
@@ -99,9 +103,9 @@ fn prepare(rows: &str, wanted: &[String]) -> Result<Vec<Prepared>, String> {
 
 /// `json.dumps(value, ensure_ascii=True, separators=(',', ':'))`. Scalars are written by the crate's own scalar writer
 /// (separators do not touch them); only the container punctuation is compact here.
-fn compact_json(value: &PyValue, out: &mut String) -> Result<(), String> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => {
+fn compact_json(value: &Record, out: &mut String) -> Result<(), String> {
+    match value {
+        Record::Array(items) => {
             out.push('[');
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
@@ -111,25 +115,35 @@ fn compact_json(value: &PyValue, out: &mut String) -> Result<(), String> {
             }
             out.push(']');
         }
-        PyValue::Dict(map) => {
+        Record::Object(map) => {
             out.push('{');
             for (index, (key, item)) in map.iter().enumerate() {
                 if index > 0 {
                     out.push(',');
                 }
                 out.push_str(
-                    &PyValue::Str(key.clone())
-                        .dumps_ascii()
-                        .map_err(|error| error.to_string())?,
+                    &ascii(&Record::String(key.clone()))?,
                 );
                 out.push(':');
                 compact_json(item, out)?;
             }
             out.push('}');
         }
-        scalar => out.push_str(&scalar.dumps_ascii().map_err(|error| error.to_string())?),
+        scalar => out.push_str(&ascii(scalar)?),
     }
     Ok(())
+}
+
+fn ascii(value: &Record) -> Result<String, String> {
+    value.encode(Format::Ascii)
+        .map(|text| text.to_utf8().expect("ASCII JSON"))
+        .map_err(|error| match error {
+            wire::EncodeError::IntegerTooLong => format!(
+                "ValueError: Exceeds the limit ({} digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit",
+                agent_runtime_support::decimal::MAX_INT_DIGITS,
+            ),
+            wire::EncodeError::TooDeep => "RecursionError: maximum recursion depth exceeded".to_owned(),
+        })
 }
 
 /// The untimed warm call of one row: it must succeed without a diagnostic and, when the row says what it must return,
@@ -251,7 +265,7 @@ mod tests {
         Prepared {
             id: "r".to_string(),
             operation: "doc_naming.gpu_key".to_string(),
-            arguments: PyDict::new(),
+            arguments: Record::Object(Vec::new()),
             expected_json: None,
         }
     }
@@ -275,7 +289,7 @@ mod tests {
         broken.operation = "doc_naming.no_such_operation".to_string();
         assert!(!call(&broken));
         let mut ok = row();
-        ok.arguments.set("gpu_model", PyValue::str("NVIDIA GB10"));
+        ok.arguments.set("gpu_model", Record::String("NVIDIA GB10".to_owned().into()));
         assert!(call(&ok));
     }
 

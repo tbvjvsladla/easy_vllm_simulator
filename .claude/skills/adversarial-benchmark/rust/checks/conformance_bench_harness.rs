@@ -7,8 +7,7 @@ mod common;
 
 use common::*;
 use std::process::{Command, Output};
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::PyValue;
+use sweep_stop::campaign_record::{record_int, record_text};
 
 const BENCH: &str = env!("CARGO_BIN_EXE_conformance_full_superset_lite_bench");
 
@@ -33,8 +32,8 @@ fn bench(rows: &str, arguments: &[&str], scripts: Option<&std::path::Path>) -> O
 }
 
 fn emit_row(id: &str, results: &str, expected_json: &str, expected_stdout: &str) -> String {
-    let stdout = PyValue::str(expected_stdout).dumps_ascii().expect("JSON");
-    let json = PyValue::str(expected_json).dumps_ascii().expect("JSON");
+    let stdout = dump(&record_text(expected_stdout));
+    let json = dump(&record_text(expected_json));
     format!(
         "{{\"id\": \"{id}\", \"operation\": \"_emit\", \"arguments\": {{\"results\": {results}}}, \"expected_json\": {json}, \"expected_stdout\": {stdout}}}\n"
     )
@@ -60,14 +59,14 @@ fn timings_are_printed_after_a_verified_warm_call() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let PyValue::Dict(record) =
+    let record @ Record::Object(_) =
         loads(String::from_utf8(output.stdout).expect("UTF-8").trim()).expect("JSON")
     else {
         panic!("not an object");
     };
-    assert_eq!(field(&record, "cases"), &PyValue::int(2));
-    assert_eq!(field(&record, "iterations"), &PyValue::int(4));
-    let PyValue::List(rounds) = field(&record, "rounds_ns") else {
+    assert_eq!(field(&record, "cases"), &record_int(2));
+    assert_eq!(field(&record, "iterations"), &record_int(4));
+    let Record::Array(rounds) = field(&record, "rounds_ns") else {
         panic!("no rounds")
     };
     assert_eq!(rounds.len(), 3);
@@ -77,9 +76,7 @@ fn timings_are_printed_after_a_verified_warm_call() {
 fn the_whole_checker_is_timed_with_its_real_child_processes() {
     let tree = Tree::new("bench-installed");
     let scripts = install_copy(&tree);
-    let expected = PyValue::str(&read_text("normal_stdout.txt"))
-        .dumps_ascii()
-        .expect("JSON");
+    let expected = dump(&record_text(&read_text("normal_stdout.txt")));
     let rows = format!(
         "{{\"id\": \"normal\", \"operation\": \"main\", \"arguments\": {{}}, \"expected_json\": \"0\", \"expected_stdout\": {expected}}}\n"
     );
@@ -90,21 +87,21 @@ fn the_whole_checker_is_timed_with_its_real_child_processes() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let PyValue::Dict(record) =
+    let record @ Record::Object(_) =
         loads(String::from_utf8(output.stdout).expect("UTF-8").trim()).expect("JSON")
     else {
         panic!("not an object");
     };
-    let PyValue::List(rounds) = field(&record, "rounds_ns") else {
+    let Record::Array(rounds) = field(&record, "rounds_ns") else {
         panic!("no rounds")
     };
     assert_eq!(rounds.len(), 2);
     // a whole-checker round starts real children (bash, three launchers, the binaries behind them): not instant
-    let PyValue::Int(first) = &rounds[0] else {
+    let Record::Integer(first) = &rounds[0] else {
         panic!("not an integer")
     };
     assert!(
-        first > &num_bigint::BigInt::from(1_000_000),
+        first.parse::<u128>().expect("duration") > 1_000_000,
         "a whole checker run took {first} ns"
     );
 }

@@ -330,9 +330,7 @@ pub(super) fn check(context: &Context<'_>, console: &mut Console) -> Done {
 }
 
 pub(super) fn measure(context: &Context<'_>, console: &mut Console) -> Done {
-    use crate::{dataset_commands::exec_argument, pyvalue::PyValue};
-
-    let scope_len = 6;
+        let scope_len = 6;
     if !matches!(context.args.get(scope_len..), Some([separator, subcommand, ..])
         if separator.equals("--") && subcommand.equals("run"))
     {
@@ -346,7 +344,7 @@ pub(super) fn measure(context: &Context<'_>, console: &mut Console) -> Done {
     }
     let guide_args = context.args[scope_len + 1..]
         .iter()
-        .map(|arg| exec_argument(&PyValue::Str(arg.clone())))
+        .map(|arg| crate::pyfs::os_string(arg).map_err(crate::pyfs::FsFailure::into_failure))
         .collect::<Result<Vec<_>, _>>()?;
     let result = args(&context.args[..scope_len], |scope, extra| {
         let [expected] = extra else {

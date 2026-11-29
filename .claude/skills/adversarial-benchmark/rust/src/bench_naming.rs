@@ -10,20 +10,18 @@
 //!   report, certificate and envelope of one measurement always take the same slot.
 //! * [`bench_filename`] touches no file; [`scan_bench_dir`] is the only reader.
 //!
-//! Values arrive as [`PyValue`]s because the original is dynamically typed and its callers (and the API transport)
+//! Values arrive as ordered report records because the original is dynamically typed and its callers (and the API transport)
 //! hand it whatever a JSON document held: every wrong-type call fails with the class and message CPython raises.
 //! The two naming exceptions are plain [`Failure`]s whose `class` is the exception name, which is the identity a
 //! bridge re-exports.
 
-use crate::campaign_record::CampaignField;
 use crate::guidellm::Failure;
 use crate::ospath;
-use crate::pydyn::ensure_hashable;
 use crate::pyfs;
 use agent_runtime_support::text::{decimal_point_value as decimal_digit_value, is_decimal_point as is_decimal_digit, lit, CodePointString as PyStr};
-use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{Record, Text};
 use crate::report_support::{
-    display, lossy_text_ignoring_errors, native_inputs, py, stat_path_argument, ReportValue,
+    lossy_text_ignoring_errors, py, stat_path_argument, ReportValue,
 };
 use std::sync::LazyLock;
 
@@ -94,10 +92,10 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 
 /// UTC `'YYYY-MM-DDTHH:MM:SSZ'` -> `(YYMMDDHH, MM, SS)` in KST. `None`, a malformed text or a date the calendar does
 /// not have all give `("NA", "00", "00")`; nothing raises.
-pub fn kst_tokens(generated_utc: &PyValue) -> (PyStr, PyStr, PyStr) {
+pub(crate) fn kst_tokens(generated_utc: &impl ReportValue) -> (PyStr, PyStr, PyStr) {
     // The anchored UTC shape admits only decimal digits and fixed ASCII characters.
     // An isolated surrogate therefore has the same result as other malformed input.
-    let text = CampaignField::Wire(generated_utc).text();
+    let text = generated_utc.as_record_field().text();
     let [token, minute, second] = kst_token_strings(text.as_deref()).map(|token| py(&token));
     (token, minute, second)
 }
@@ -141,11 +139,11 @@ fn kst_token_strings(text: Option<&str>) -> [String; 3] {
 // ── gpu_key / measurement_ts ──────────────────────────────────────────────────
 
 /// Free-text GPU model -> file-name-safe key: `"NVIDIA GB10"` -> `"GB10"`; nothing usable -> `"NA"`.
-pub fn gpu_key(gpu_model: &PyValue) -> PyStr {
-    if !gpu_model.is_truthy() {
+pub(crate) fn gpu_key(gpu_model: &impl ReportValue) -> PyStr {
+    if !gpu_model.truthy() {
         return lit!("NA");
     }
-    gpu_key_text(&display(gpu_model))
+    gpu_key_text(&gpu_model.display())
 }
 
 pub(crate) fn gpu_key_text(text: &PyStr) -> PyStr {
@@ -205,11 +203,11 @@ fn stamp_at(text: &[u32], at: usize) -> Option<&[u32]> {
 
 /// The measurement time a document names (`measured_utc`, `generated_utc` or `생성일`, then non-digits, then the UTC
 /// second): the first such place in the text, else `None`. A non-string argument is the `TypeError` `re` raises.
-pub fn measurement_ts(text: &PyValue) -> Res<Option<PyStr>> {
-    if !text.is_truthy() {
+pub(crate) fn measurement_ts(text: &impl ReportValue) -> Res<Option<PyStr>> {
+    if !text.truthy() {
         return Ok(None);
     }
-    let PyValue::Str(text) = text.peel() else {
+    let Some(text_value) = text.as_text() else {
         return Err(Failure::new(
             "TypeError",
             &format!(
@@ -218,7 +216,7 @@ pub fn measurement_ts(text: &PyValue) -> Res<Option<PyStr>> {
             ),
         ));
     };
-    Ok(measurement_stamp(text.code_points()).map(|stamp| PyStr::from_code_points(stamp.to_vec())))
+    Ok(measurement_stamp(text_value.code_points()).map(|stamp| PyStr::from_code_points(stamp.to_vec())))
 }
 
 pub(crate) fn measurement_stamp(text: &[u32]) -> Option<&[u32]> {
@@ -244,29 +242,25 @@ pub(crate) fn measurement_stamp(text: &[u32]) -> Option<&[u32]> {
 /// `{file name: measurement time | None}` of the regular files of `out_dir` (those starting with `kind_` when a kind
 /// is given). A file that cannot be read, or names no time, maps to `None` — the mark [`bench_filename`] refuses on.
 /// This is the module's only reader. Entries come in the order the operating system lists them.
-pub fn scan_bench_dir(out_dir: &PyValue, kind: &PyValue) -> Res<PyDict> {
-    let mut found = PyDict::new();
-    if !out_dir.is_truthy() {
-        return Ok(found);
+pub(crate) fn scan_bench_dir(out_dir: &impl ReportValue, kind: &impl ReportValue) -> Res<Record> {
+    let mut found = Vec::new();
+    if !out_dir.truthy() {
+        return Ok(Record::Object(found));
     }
-    let directory = match out_dir.peel() {
-        PyValue::Str(path) => path.clone(),
-        other => {
-            stat_path_argument(other)?;
-            return Ok(found);
-        }
+    let Some(directory) = out_dir.as_text() else {
+        stat_path_argument(out_dir.type_name())?;
+        return Ok(Record::Object(found));
     };
     if !ospath::isdir(&directory) {
-        return Ok(found);
+        return Ok(Record::Object(found));
     }
-    let filter = if kind.is_truthy() {
-        Some(match kind.peel() {
-            PyValue::Str(text) => {
-                let mut prefix = text.clone();
+    let filter = if kind.truthy() {
+        Some(match kind.as_text() {
+            Some(mut prefix) => {
                 prefix.push_str("_");
                 prefix
             }
-            other => return Err(concat_failure(other)),
+            None => return Err(concat_failure(kind.type_name())),
         })
     } else {
         None
@@ -284,25 +278,25 @@ pub fn scan_bench_dir(out_dir: &PyValue, kind: &PyValue) -> Res<PyDict> {
         let stamp = match pyfs::read_bytes(&path) {
             Ok(bytes) => {
                 let text = lossy_text_ignoring_errors(&bytes);
-                measurement_stamp(text.code_points()).map_or(PyValue::None, |stamp| {
-                    PyValue::Str(PyStr::from_code_points(stamp.to_vec()))
+                measurement_stamp(text.code_points()).map_or(Record::Null, |stamp| {
+                    Record::String(Text::from_code_points(stamp.to_vec()))
                 })
             }
-            Err(_) => PyValue::None,
+            Err(_) => Record::Null,
         };
-        found.insert(name, stamp);
+        found.push((Text::from_code_points(name.code_points().to_vec()), stamp));
     }
-    Ok(found)
+    Ok(Record::Object(found))
 }
 
 /// `value + "_"` for a value that is not a string.
-pub(crate) fn concat_failure(value: &PyValue) -> Failure {
-    match value.peel() {
-        PyValue::List(_) => Failure::new(
+pub(crate) fn concat_failure(kind: &str) -> Failure {
+    match kind {
+        "list" => Failure::new(
             "TypeError",
             "can only concatenate list (not \"str\") to list",
         ),
-        PyValue::Tuple(_) => Failure::new(
+        "tuple" => Failure::new(
             "TypeError",
             "can only concatenate tuple (not \"str\") to tuple",
         ),
@@ -310,7 +304,7 @@ pub(crate) fn concat_failure(value: &PyValue) -> Failure {
             "TypeError",
             &format!(
                 "unsupported operand type(s) for +: '{}' and 'str'",
-                other.type_name()
+                other
             ),
         ),
     }
@@ -383,33 +377,11 @@ fn combination_of(rest: &[u32]) -> Option<Vec<u32>> {
 }
 
 /// The `existing` argument as the original treats it: only a dict has usable `.items()`.
-enum Existing<'a> {
-    Absent,
-    Map(&'a PyDict),
-    Other(&'a PyValue),
-}
-
-impl<'a> Existing<'a> {
-    fn of(value: &'a PyValue) -> Self {
-        if !value.is_truthy() {
-            return Existing::Absent;
-        }
-        match value.peel() {
-            PyValue::Dict(map) => Existing::Map(map),
-            other => Existing::Other(other),
-        }
-    }
-}
-
 /// `name in existing` / `existing[name]` for a container that is not a dict: always a failure of the original.
-fn non_dict_failure(existing: &PyValue, name: &PyStr) -> Failure {
-    let contains = match existing.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => Some(
-            items
-                .iter()
-                .any(|item| matches!(item.peel(), PyValue::Str(text) if text == name)),
-        ),
-        PyValue::Str(text) => Some(contains_run(text.code_points(), name.code_points())),
+fn non_dict_failure(existing: &impl ReportValue, name: &PyStr) -> Failure {
+    let contains = match existing.type_name() {
+        "list" | "tuple" => Some(existing.items().expect("sequence items").iter().any(|item| stamp_equals(item, name))),
+        "str" => Some(contains_run(existing.as_text().expect("text").code_points(), name.code_points())),
         _ => None,
     };
     match contains {
@@ -422,11 +394,11 @@ fn non_dict_failure(existing: &PyValue, name: &PyStr) -> Failure {
         ),
         Some(true) => Failure::new(
             "TypeError",
-            &match existing.peel() {
-                PyValue::Str(_) => "string indices must be integers, not 'str'".to_string(),
+            &match existing.type_name() {
+                "str" => "string indices must be integers, not 'str'".to_string(),
                 other => format!(
                     "{} indices must be integers or slices, not str",
-                    other.type_name()
+                    other
                 ),
             },
         ),
@@ -444,18 +416,18 @@ fn contains_run(haystack: &[u32], needle: &[u32]) -> bool {
             .any(|window| window == needle)
 }
 
-struct Occupant<'a> {
+struct Occupant<'a, V> {
     name: &'a PyStr,
-    stamp: &'a PyValue,
+    stamp: &'a V,
 }
 
 /// The files occupying the slot `(token[, minute, second], combination)` across all kinds.
-fn slot_occupants<'a>(
-    existing: &'a PyDict,
+fn slot_occupants<'a, V>(
+    existing: &'a [(PyStr, &'a V)],
     token: &PyStr,
     combination: &PyStr,
     suffix: Option<(&PyStr, &PyStr)>,
-) -> Vec<Occupant<'a>> {
+) -> Vec<Occupant<'a, V>> {
     existing
         .iter()
         .filter_map(|(name, stamp)| {
@@ -471,7 +443,7 @@ fn slot_occupants<'a>(
                     if m == minute.code_points() && s == second.code_points() => {}
                 _ => return None,
             }
-            Some(Occupant { name, stamp })
+            Some(Occupant { name, stamp: *stamp })
         })
         .collect()
 }
@@ -484,8 +456,8 @@ enum Alignment {
 
 /// Judgement over the occupants of one slot: free when empty, the same measurement when every occupant holds this
 /// measurement's time, otherwise taken by another one. An unreadable occupant (no time) refuses outright.
-fn align_or_fail(
-    occupants: &[Occupant<'_>],
+fn align_or_fail<V: ReportValue>(
+    occupants: &[Occupant<'_, V>],
     generated: &PyStr,
     slot_description: &PyStr,
 ) -> Res<Alignment> {
@@ -497,11 +469,11 @@ fn align_or_fail(
     }
     if occupants
         .iter()
-        .any(|occupant| matches!(occupant.stamp.peel(), PyValue::None))
+        .any(|occupant| occupant.stamp.is_null())
     {
         let unreadable: Vec<String> = occupants
             .iter()
-            .filter(|occupant| matches!(occupant.stamp.peel(), PyValue::None))
+            .filter(|occupant| occupant.stamp.is_null())
             .map(|occupant| occupant.name.repr())
             .collect();
         return Err(Failure::with_message(
@@ -517,7 +489,7 @@ fn align_or_fail(
     }
     let same = occupants
         .iter()
-        .all(|occupant| matches!(occupant.stamp.peel(), PyValue::Str(text) if text == generated));
+        .all(|occupant| stamp_equals(occupant.stamp, generated));
     Ok(if same {
         Alignment::SameMeasurement
     } else {
@@ -529,8 +501,16 @@ fn message(parts: &[&str]) -> PyStr {
     py(&parts.concat())
 }
 
-fn stamp_equals(stamp: &PyValue, generated: &PyStr) -> bool {
-    matches!(stamp.peel(), PyValue::Str(text) if text == generated)
+fn stamp_equals(stamp: &impl ReportValue, generated: &PyStr) -> bool {
+    stamp.as_text().as_ref() == Some(generated)
+}
+
+fn ensure_hashable(value: &impl ReportValue) -> Res<()> {
+    match value.type_name() {
+        kind @ ("list" | "dict" | "set") => Err(Failure::new("TypeError", &format!("unhashable type: '{kind}'"))),
+        "tuple" => value.items()?.iter().try_for_each(ensure_hashable),
+        _ => Ok(()),
+    }
 }
 
 /// The file name for one document of a measurement.
@@ -542,23 +522,23 @@ fn stamp_equals(stamp: &PyValue, generated: &PyStr) -> bool {
 /// Fails with `ValueError` for an unknown kind, [`NAMING_SOURCE_UNREADABLE`] when a file that would have to be
 /// overwritten or suffixed holds no readable measurement time, and [`NAMING_COLLISION_EXHAUSTED`] when both the
 /// unsuffixed name and the one `_MM_SS` candidate belong to other measurements.
-pub fn bench_filename(
-    kind: &PyValue,
-    meta: &PyValue,
-    generated_utc: &PyValue,
-    existing: &PyValue,
-    ext: &PyValue,
+pub(crate) fn bench_filename<V: ReportValue>(
+    kind: &V,
+    meta: &V,
+    generated_utc: &V,
+    existing: &V,
+    ext: &V,
 ) -> Res<PyStr> {
     ensure_hashable(kind)?;
-    let kind_text = match kind.peel() {
-        PyValue::Str(text)
+    let kind_text = match kind.as_text() {
+        Some(text)
             if KIND_DEFAULT_EXTENSIONS
                 .iter()
                 .any(|(known, _)| text.equals(known)) =>
         {
             text.to_utf8().expect("known kind is UTF-8")
         }
-        other => {
+        _ => {
             let known: Vec<String> = KIND_DEFAULT_EXTENSIONS
                 .iter()
                 .map(|(known, _)| format!("'{known}'"))
@@ -568,7 +548,7 @@ pub fn bench_filename(
                 &format!(
                     "bench_filename: kind must be one of ({}), got {}",
                     known.join(", "),
-                    other.repr()
+                    kind.as_record_field().repr()
                 ),
             ));
         }
@@ -578,17 +558,12 @@ pub fn bench_filename(
         .find(|(known, _)| *known == kind_text)
         .map(|(_, extension)| *extension)
         .expect("kind was validated");
-    let extension = if ext.is_truthy() {
-        display(ext)
+    let extension = if ext.truthy() {
+        ext.display()
     } else {
         py(default_extension)
     };
-    match native_inputs([meta, generated_utc]) {
-        Some([meta, generated_utc]) => {
-            filename_for_measurement(&kind_text, &meta, &generated_utc, existing, &extension)
-        }
-        None => filename_for_measurement(&kind_text, meta, generated_utc, existing, &extension),
-    }
+    filename_for_measurement(&kind_text, meta, generated_utc, existing, &extension)
 }
 
 /// Names a report or certificate with an already selected kind and extension.
@@ -596,7 +571,7 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
     kind: &str,
     meta: &V,
     generated_utc: &V,
-    existing: &PyValue,
+    existing: &impl ReportValue,
     extension: &PyStr,
 ) -> Res<PyStr> {
     let meta = if meta.truthy() {
@@ -633,20 +608,18 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
         name
     };
     let base = name_of(None);
-    let existing_map = match Existing::of(existing) {
-        Existing::Absent => return Ok(base),
-        Existing::Map(map) => map,
-        Existing::Other(other) => {
-            // Every path of the original fails for a container that is not a dict.
-            let first_probe = non_dict_failure(other, &base);
-            return Err(first_probe);
-        }
-    };
-    let base_stamp = existing_map
-        .get(&base.to_utf8().unwrap_or_default())
+    if !existing.truthy() {
+        return Ok(base);
+    }
+    if !existing.is_object() {
+        return Err(non_dict_failure(existing, &base));
+    }
+    let existing_map = existing.entries();
+    let base_stamp = existing
+        .field(&base.to_utf8().unwrap_or_default())
         .filter(|_| existing_map.iter().any(|(name, _)| name == &base));
     if let Some(stamp) = base_stamp {
-        if matches!(stamp.peel(), PyValue::None) {
+        if stamp.is_null() {
             return Err(Failure::with_message(
                 NAMING_SOURCE_UNREADABLE,
                 message(&[
@@ -665,7 +638,7 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
             token.to_utf8().unwrap_or_default(),
             combination.to_utf8().unwrap_or_default()
         ));
-        let occupants = slot_occupants(existing_map, &token, &combination, None);
+        let occupants = slot_occupants(&existing_map, &token, &combination, None);
         if !matches!(
             align_or_fail(&occupants, &generated, &slot)?,
             Alignment::OtherMeasurement
@@ -676,7 +649,7 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
                     if let Some((m, s)) = &parsed.suffix {
                         if parsed.token == token.code_points()
                             && parsed.combination == combination.code_points()
-                            && stamp_equals(stamp, &generated)
+                            && stamp_equals(*stamp, &generated)
                         {
                             return Ok(name_of(Some((
                                 &PyStr::from_code_points(m.clone()),
@@ -691,7 +664,7 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
     }
     let suffixed = name_of(Some((&minute, &second)));
     if let Some((_, stamp2)) = existing_map.iter().find(|(name, _)| name == &suffixed) {
-        if matches!(stamp2.peel(), PyValue::None) {
+        if stamp2.is_null() {
             return Err(Failure::with_message(
                 NAMING_SOURCE_UNREADABLE,
                 message(&[
@@ -701,10 +674,10 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
                 ]),
             ));
         }
-        if stamp_equals(stamp2, &generated) {
+        if stamp_equals(*stamp2, &generated) {
             return Ok(suffixed);
         }
-        let first = base_stamp.map_or_else(|| lit!("-"), display);
+        let first = base_stamp.map_or_else(|| lit!("-"), ReportValue::display);
         return Err(Failure::with_message(
             NAMING_COLLISION_EXHAUSTED,
             message(&[
@@ -715,12 +688,12 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
                 " are occupied by OTHER measurements (",
                 &first.to_utf8().unwrap_or_default(),
                 ", ",
-                &display(stamp2).to_utf8().unwrap_or_default(),
+                &stamp2.display().to_utf8().unwrap_or_default(),
                 ") — canon permits only unsuffixed or a single _MM_SS suffix",
             ]),
         ));
     }
-    let occupants = slot_occupants(existing_map, &token, &combination, Some((&minute, &second)));
+    let occupants = slot_occupants(&existing_map, &token, &combination, Some((&minute, &second)));
     let slot = py(&format!(
         "suffix({}_{}_{},{})",
         token.to_utf8().unwrap_or_default(),

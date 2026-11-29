@@ -13,14 +13,11 @@
 //! [`FixedRoleContract`] is the production source. A check may install another one (`Owners::with_role_source`) to hand
 //! the classifier crafted typed values; no production path does.
 
-use crate::campaign_record::CampaignField;
 use crate::classify_cell_owner::{Descriptor, Raised};
 use crate::guidellm::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{DictKey, Opaque, PyDict, PyValue};
-use agent_runtime_support::text::CodePointString as QStr;
-use agent_runtime_support::pyvalue::PyValue as QValue;
+use crate::typed_wire::Argument;
 use agent_runtime_support::serde_json::Value;
+use agent_runtime_support::text::CodePointString as PyStr;
 use role_contract::load::LoadFailure;
 use std::ffi::OsStr;
 use std::fmt::Debug;
@@ -51,13 +48,17 @@ impl RoleFailure {
 /// The two operations of the owner the classifier asks for. `load_yaml` answers the document, `evaluate_manifest` the
 /// result for a document and a topology (with the owner's default `role`).
 pub trait RoleSource: Send + Sync + Debug {
-    fn load_yaml(&self, path: &PyStr) -> Result<QValue, RoleFailure>;
-    fn evaluate_manifest(&self, document: &QValue, topology: &str) -> Result<QValue, RoleFailure>;
+    fn load_yaml(&self, path: &PyStr) -> Result<Argument, RoleFailure>;
+    fn evaluate_manifest(
+        &self,
+        document: &Argument,
+        topology: &str,
+    ) -> Result<Argument, RoleFailure>;
 }
 
 /// The production source: the `role-contract` library itself.
 #[derive(Debug)]
-pub struct FixedRoleContract;
+struct FixedRoleContract;
 
 fn bridge(message: &str) -> RoleFailure {
     RoleFailure::new(BRIDGE_ERROR, message)
@@ -103,17 +104,6 @@ impl FixedRoleContract {
     }
 }
 
-impl RoleSource for FixedRoleContract {
-    fn load_yaml(&self, path: &PyStr) -> Result<QValue, RoleFailure> {
-        Self::load(path).map(QValue::from)
-    }
-
-    fn evaluate_manifest(&self, document: &QValue, topology: &str) -> Result<QValue, RoleFailure> {
-        let document = Value::try_from(document).map_err(|error| bridge(&error.to_string()))?;
-        Ok(QValue::from(Self::evaluate(&document, topology)))
-    }
-}
-
 /// One step from a value to a value inside it.
 #[derive(Clone, Debug)]
 enum Step {
@@ -124,7 +114,7 @@ enum Step {
 #[derive(Debug)]
 enum RoleDocument {
     Native(Value),
-    Fixture(QValue),
+    Fixture(Argument),
 }
 
 /// A value inside a document the role library holds: the shared root and the way down to it. Cloning a node clones the
@@ -135,22 +125,46 @@ pub struct Node {
     path: Vec<Step>,
 }
 
+enum RoleField<'a> {
+    Native(&'a Value),
+    Fixture(&'a Argument),
+}
+
+impl<'a> RoleField<'a> {
+    fn key(&self, key: &str) -> Option<Self> {
+        match self {
+            Self::Native(Value::Object(fields)) => fields.get(key).map(Self::Native),
+            Self::Fixture(Argument::Dict(fields)) => fields.iter().find_map(|(field, value)| {
+                let same = field
+                    .text()
+                    .is_some_and(|points| points.iter().copied().eq(key.chars().map(u32::from)));
+                same.then(|| Self::Fixture(value.deref()))
+            }),
+            _ => None,
+        }
+    }
+
+    fn item(&self, at: usize) -> Option<Self> {
+        match self {
+            Self::Native(Value::Array(items)) => items.get(at).map(Self::Native),
+            Self::Fixture(Argument::List(items) | Argument::Tuple(items)) => {
+                items.get(at).map(|item| Self::Fixture(item.deref()))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Node {
-    fn value(&self) -> Option<CampaignField<'_>> {
-        use CampaignField::{Native, Wire};
+    fn value(&self) -> Option<RoleField<'_>> {
         let mut current = match &*self.root {
-            RoleDocument::Native(value) => Native(value),
-            RoleDocument::Fixture(value) => Wire(value.peel()),
+            RoleDocument::Native(value) => RoleField::Native(value),
+            RoleDocument::Fixture(value) => RoleField::Fixture(value.deref()),
         };
         for step in &self.path {
-            current = match (step, current) {
-                (Step::Key(key), Native(Value::Object(dict))) => Native(dict.get(key)?),
-                (Step::Key(key), Wire(QValue::Dict(dict))) => Wire(dict.get(key)?.peel()),
-                (Step::Index(at), Native(Value::Array(items))) => Native(items.get(*at)?),
-                (Step::Index(at), Wire(QValue::List(items) | QValue::Tuple(items))) => {
-                    Wire(items.get(*at)?.peel())
-                }
-                _ => return None,
+            current = match step {
+                Step::Key(key) => current.key(key)?,
+                Step::Index(at) => current.item(*at)?,
             };
         }
         Some(current)
@@ -166,82 +180,40 @@ impl Node {
     }
 }
 
-fn text(value: &QStr) -> PyStr {
-    PyStr::from_code_points(value.code_points().to_vec())
-}
-
-fn is_cycle_marker(opaque: &Opaque) -> bool {
-    matches!(
-        (opaque.type_name, opaque.repr.as_str()),
-        ("list", "[...]") | ("dict", "{...}")
-    )
-}
-
-fn opaque(value: &Opaque) -> PyValue {
-    // One nominal value type since plan_26111708 A2: the library value is this crate's value, kept whole.
-    PyValue::Opaque(value.clone())
-}
-
-/// A scalar of the library's value family as this crate's value (containers are handles, never passed here).
-fn scalar(value: &QValue) -> PyValue {
-    match value.peel() {
-        QValue::None => PyValue::None,
-        QValue::Bool(flag) => PyValue::Bool(*flag),
-        QValue::Int(number) => PyValue::Int(number.clone()),
-        QValue::Float(number) => PyValue::Float(*number),
-        QValue::Str(string) => PyValue::Str(text(string)),
-        QValue::Bytes(bytes) => PyValue::Bytes(bytes.clone()),
-        QValue::Opaque(inner) => opaque(inner),
-        // containers are described, not converted; an empty stand-in only keeps the function total
-        QValue::List(_) => PyValue::List(Vec::new()),
-        QValue::Tuple(_) => PyValue::Tuple(Vec::new()),
-        QValue::Dict(_) => PyValue::Dict(PyDict::new()),
-        QValue::Shared(inner) => scalar(inner),
+fn native_scalar(value: &Value) -> Argument {
+    match value {
+        Value::Null => Argument::Null,
+        Value::Bool(flag) => Argument::Bool(*flag),
+        Value::String(text) => Argument::Text(text.chars().map(u32::from).collect()),
+        Value::Number(number) => match (number.as_i64(), number.as_u64()) {
+            (Some(number), _) => Argument::Integer(number.into()),
+            (_, Some(number)) => Argument::Integer(number.into()),
+            _ => Argument::Float(number.as_f64().expect("native JSON number")),
+        },
+        Value::Object(_) | Value::Array(_) => {
+            unreachable!("container descriptors retain their path")
+        }
     }
 }
 
-/// The whole value, for the few places that need its content (a tuple used as a node role). A self-referencing value
-/// cannot be materialised and is reported on demand as a bridge failure.
-fn materialize_value(value: &QValue) -> Result<PyValue, RoleFailure> {
-    Ok(match value.peel() {
-        QValue::List(items) => PyValue::List(
-            items
-                .iter()
-                .map(materialize_value)
-                .collect::<Result<_, _>>()?,
-        ),
-        QValue::Tuple(items) => PyValue::Tuple(
-            items
-                .iter()
-                .map(materialize_value)
-                .collect::<Result<_, _>>()?,
-        ),
-        QValue::Dict(dict) => {
-            let mut out = PyDict::new();
-            for (other, key, item) in dict.keyed_entries() {
-                let item = materialize_value(item)?;
-                match other {
-                    None => out.insert(text(key), item),
-                    Some(other) => out.insert_key(
-                        DictKey::Other(other.clone()),
-                        item,
-                    ),
-                }
-            }
-            PyValue::Dict(out)
+/// A cycle is rejected when a requested tuple needs the referenced value.
+fn check_materializable(value: &Argument) -> Result<(), RoleFailure> {
+    match value.deref() {
+        Argument::List(items) | Argument::Tuple(items) | Argument::Set(items) => {
+            items.iter().try_for_each(check_materializable)
         }
-        QValue::Opaque(inner) if is_cycle_marker(inner) => {
-            return Err(bridge(
-                "a value that contains itself cannot be materialised (the owner's process held it; this bridge refuses on demand)",
-            ))
-        }
-        other => scalar(other),
-    })
+        Argument::Dict(fields) => fields.iter().try_for_each(|(_, value)| check_materializable(value)),
+        Argument::Cycle { .. } => Err(bridge(
+            "a value that contains itself cannot be materialised (the owner's process held it; this bridge refuses on demand)",
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The descriptor of the value at `node`.
 fn describe(node: Node) -> Result<Descriptor, RoleFailure> {
-    use CampaignField::{Native, Wire};
+    use RoleField::{Fixture, Native};
+
     let Some(value) = node.value() else {
         return Err(bridge(
             "a path of the held document no longer leads to a value",
@@ -249,12 +221,12 @@ fn describe(node: Node) -> Result<Descriptor, RoleFailure> {
     };
     let (kind, len) = match value {
         Native(Value::Array(items)) => ("list", items.len()),
-        Native(Value::Object(dict)) => ("dict", dict.len()),
-        Wire(QValue::List(items)) => ("list", items.len()),
-        Wire(QValue::Tuple(items)) => ("tuple", items.len()),
-        Wire(QValue::Dict(dict)) => ("dict", dict.len()),
-        CampaignField::Open(_) | Native(_) => return Ok(Descriptor::Value(value.to_wire())),
-        Wire(value) => return Ok(Descriptor::Value(scalar(value))),
+        Native(Value::Object(fields)) => ("dict", fields.len()),
+        Fixture(Argument::List(items)) => ("list", items.len()),
+        Fixture(Argument::Tuple(items)) => ("tuple", items.len()),
+        Fixture(Argument::Dict(fields)) => ("dict", fields.len()),
+        Native(scalar) => return Ok(Descriptor::Value(native_scalar(scalar))),
+        Fixture(scalar) => return Ok(Descriptor::Value(scalar.clone())),
     };
     Ok(Descriptor::Container { kind, len, node })
 }
@@ -345,10 +317,10 @@ impl NativeRole {
                 "get asked of a {kind}, not a dict"
             ))));
         }
-        let Some(dict) = node.value().filter(|value| value.is_object()) else {
+        let Some(dict) = node.value() else {
             return Err(failure(bridge("a held dict is no longer a dict")));
         };
-        if dict.get(key).is_none() {
+        if dict.key(key).is_none() {
             return Ok(None);
         }
         describe(node.child(Step::Key(key.to_string())))
@@ -364,27 +336,43 @@ impl NativeRole {
                 .collect()
         };
         match value {
-            Descriptor::Value(scalar) => crate::pydyn::iterate(scalar)
-                .map(|items| items.into_iter().map(Descriptor::Value).collect()),
+            Descriptor::Value(scalar) => match scalar.deref() {
+                Argument::Text(points) => Ok(points
+                    .iter()
+                    .map(|&point| Descriptor::Value(Argument::Text(vec![point])))
+                    .collect()),
+                Argument::Bytes(bytes) => Ok(bytes
+                    .iter()
+                    .map(|&byte| Descriptor::Value(Argument::Integer(byte.into())))
+                    .collect()),
+                _ => Err(Failure::new(
+                    "TypeError",
+                    &format!("'{}' object is not iterable", scalar.type_name()),
+                )),
+            },
             Descriptor::Container { node, .. } => match node.value() {
-                Some(CampaignField::Native(Value::Array(items))) => sequence(node, items.len()),
-                Some(CampaignField::Wire(QValue::List(items) | QValue::Tuple(items))) => {
+                Some(RoleField::Native(Value::Array(items))) => sequence(node, items.len()),
+                Some(RoleField::Fixture(Argument::List(items) | Argument::Tuple(items))) => {
                     sequence(node, items.len())
                 }
-                Some(CampaignField::Native(Value::Object(dict))) => Ok(dict
+                Some(RoleField::Native(Value::Object(fields))) => Ok(fields
                     .keys()
-                    .map(|key| Descriptor::Value(PyValue::str(key)))
+                    .map(|key| {
+                        Descriptor::Value(Argument::Text(key.chars().map(u32::from).collect()))
+                    })
                     .collect()),
-                Some(CampaignField::Wire(QValue::Dict(dict))) => dict
-                    .keyed_entries()
-                    .map(|(other, key, _)| match other {
-                        None => Ok(Descriptor::Value(PyValue::Str(text(key)))),
-                        Some(other) => match other.value.as_deref() {
-                            Some(held) => Ok(Descriptor::Value(scalar(held))),
-                            None => Err(failure(bridge(
-                                "a dict key of a kind the document did not keep",
-                            ))),
-                        },
+                Some(RoleField::Fixture(Argument::Dict(fields))) => fields
+                    .iter()
+                    .map(|(key, _)| {
+                        if let Some(text) = key.text() {
+                            return Ok(Descriptor::Value(Argument::Text(text.to_vec())));
+                        }
+                        key.argument()
+                            .cloned()
+                            .map(Descriptor::Value)
+                            .ok_or_else(|| {
+                                failure(bridge("a dict key of a kind the document did not keep"))
+                            })
                     })
                     .collect(),
                 _ => Err(failure(bridge("a held container is no longer a container"))),
@@ -392,19 +380,20 @@ impl NativeRole {
         }
     }
 
-    /// The whole value as a [`PyValue`], for the few places that need its content (a tuple used as a node role).
-    pub fn materialize(&mut self, value: &Descriptor) -> Result<PyValue, Failure> {
-        match value {
-            Descriptor::Value(scalar) => Ok(scalar.clone()),
-            Descriptor::Container { node, .. } => {
-                let Some(held) = node.value() else {
-                    return Err(failure(bridge("a held value is gone")));
-                };
-                match held {
-                    CampaignField::Native(_) | CampaignField::Open(_) => Ok(held.to_wire()),
-                    CampaignField::Wire(value) => materialize_value(value).map_err(failure),
-                }
-            }
-        }
+    /// Inspect the contents of a role tuple only when its hashability must be checked.
+    pub fn materialize_tuple(&self, value: &Descriptor) -> Result<Argument, Failure> {
+        let Descriptor::Container {
+            kind: "tuple",
+            node,
+            ..
+        } = value
+        else {
+            return Err(failure(bridge("materialization requested for a non-tuple")));
+        };
+        let Some(RoleField::Fixture(tuple @ Argument::Tuple(_))) = node.value() else {
+            return Err(failure(bridge("a held value is gone")));
+        };
+        check_materializable(tuple).map_err(failure)?;
+        Ok(tuple.clone())
     }
 }

@@ -5,9 +5,9 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{command, load_jsonl, text_of};
+use common::{wire_integer, command, wire_lines, wire_string};
 use std::process::Stdio;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 
 fn bin(tool: &str) -> &'static str {
     match tool {
@@ -17,24 +17,23 @@ fn bin(tool: &str) -> &'static str {
     }
 }
 
-fn number(value: Option<&PyValue>) -> u32 {
+fn number(value: Option<&Record>) -> u32 {
     value
-        .and_then(PyValue::as_plain_int)
+        .and_then(wire_integer)
         .unwrap()
-        .to_string()
         .parse()
         .unwrap()
 }
 
 #[test]
 fn every_layout_matches_at_both_ends_of_its_width_range() {
-    let layouts = load_jsonl("roofline_verdict/layouts.jsonl");
+    let layouts = wire_lines("roofline_verdict/layouts.jsonl");
     assert!(layouts.len() >= 200, "layout set shrank: {}", layouts.len());
     let mut failures = Vec::new();
     for layout in &layouts {
-        let tool = text_of(layout.get("tool"));
+        let tool = wire_string(layout.get("tool"));
         let (from, to) = (number(layout.get("from")), number(layout.get("to")));
-        let (help, err) = (text_of(layout.get("help")), text_of(layout.get("err")));
+        let (help, err) = (wire_string(layout.get("help")), wire_string(layout.get("err")));
         for columns in [from, to] {
             let value = columns.to_string();
             let helped = command(bin(&tool), Some(&value), &["-h".to_string()])

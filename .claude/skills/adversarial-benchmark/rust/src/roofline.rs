@@ -13,14 +13,9 @@
 
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
-use crate::pyjson::{decode_file_text, decode_utf8_strict, loads_text, LoadError};
-use crate::pynumber::{
-    float_call, float_from_int, float_from_str, int_call, int_from_float, int_from_str,
-    round_to_places, PyException,
-};
-use crate::pyops::{compare, num_of, Compare, Num};
+use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::decimal::{NumberError, float_from_int, int_from_points, round_to_places};
 use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
-use crate::pyvalue::{PyDict, PyValue};
 use crate::report_support::ReportValue;
 use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::serde_json::Value;
@@ -63,11 +58,11 @@ pub enum Stop {
     /// `_die`: `[roofline] ERROR: …` on stderr, exit 2.
     Die(PyStr),
     /// An exception nothing catches: traceback, exit 1.
-    Raise(PyException),
+    Raise(NumberError),
 }
 
-impl From<PyException> for Stop {
-    fn from(error: PyException) -> Self {
+impl From<NumberError> for Stop {
+    fn from(error: NumberError) -> Self {
         Stop::Raise(error)
     }
 }
@@ -94,18 +89,13 @@ fn lit(text: &str) -> PyStr {
 #[derive(Clone, Debug, PartialEq)]
 pub enum AcceptLenState {
     Unset,
-    Invalid(PyValue),
+    Invalid(Record),
     Valid(f64),
 }
 
 /// `accept_len_state(raw)`: the single predicate. A `bool` is not a number here; `OverflowError` escapes.
-pub fn accept_len_state(raw: &PyValue) -> Result<AcceptLenState, PyException> {
-    // Direct library callers can supply non-JSON values, including an unpeeled Shared.
-    acceptance_length(
-        matches!(raw, PyValue::None),
-        matches!(raw, PyValue::Bool(_)),
-        || float_call(raw),
-    )
+pub fn accept_len_state(raw: &Record) -> Result<AcceptLenState, NumberError> {
+    AcceptanceLength::read(JsonField::Open(raw))
     .map(|state| match state {
         AcceptanceLength::Unset => AcceptLenState::Unset,
         AcceptanceLength::Invalid => AcceptLenState::Invalid(raw.clone()),
@@ -121,7 +111,7 @@ pub(crate) enum AcceptanceLength {
 }
 
 impl AcceptanceLength {
-    pub(crate) fn read(raw: JsonField<'_>) -> Result<Self, PyException> {
+    pub(crate) fn read(raw: JsonField<'_>) -> Result<Self, NumberError> {
         acceptance_length(raw.is_null(), raw.boolean().is_some(), || float_field(raw))
     }
 }
@@ -129,8 +119,8 @@ impl AcceptanceLength {
 fn acceptance_length(
     is_null: bool,
     is_bool: bool,
-    to_float: impl FnOnce() -> Result<f64, PyException>,
-) -> Result<AcceptanceLength, PyException> {
+    to_float: impl FnOnce() -> Result<f64, NumberError>,
+) -> Result<AcceptanceLength, NumberError> {
     if is_null {
         return Ok(AcceptanceLength::Unset);
     }
@@ -157,14 +147,14 @@ pub fn resolve_accept_len(value: Option<f64>, source: Option<&str>) -> Result<(f
         if !ACCEPT_LEN_VALUE_SOURCES.contains(&source) {
             return Err(die(lit(&format!(
                 "--accept-len {} 과 --accept-len-source {source} 는 모순이다 — {source} 는 값이 없다는 뜻이다",
-                crate::pyvalue::float_repr(value)
+                agent_runtime_support::repr_text::exact::float_repr(value)
             ))));
         }
         return match acceptance_length(false, false, || Ok(value))? {
             AcceptanceLength::Valid(valid) => Ok((valid, source.to_string())),
             _ => Err(die(lit(&format!(
                 "--accept-len={} 는 유효한 평균 수용길이가 아니다(유한 ∧ ≥1) — 조용히 1.0 으로 눕히지 않는다(accept_len 은 R_token 과 expected_achievable 양쪽에 곱해진다)",
-                crate::pyvalue::float_repr(value)
+                agent_runtime_support::repr_text::exact::float_repr(value)
             )))),
         };
     }
@@ -252,11 +242,11 @@ fn lstrip_slashes(text: &[u32]) -> Vec<u32> {
     text[start..].to_vec()
 }
 
-fn fs_path(path: &PyStr) -> Result<PathBuf, PyException> {
+fn fs_path(path: &PyStr) -> Result<PathBuf, NumberError> {
     use std::os::unix::ffi::OsStringExt;
     let bytes = path
         .to_surrogateescape_bytes()
-        .map_err(|failure| PyException::new("UnicodeEncodeError", failure.message()))?;
+        .map_err(|failure| NumberError::new("UnicodeEncodeError", failure.message()))?;
     Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
 }
 
@@ -269,7 +259,7 @@ fn is_file(path: &PyStr) -> bool {
 }
 
 /// The exception `open()` raises for an I/O failure: `[Errno N] strerror: 'path'` with the errno's subclass.
-pub(crate) fn open_error(error: &std::io::Error, path: &PyStr) -> PyException {
+pub(crate) fn open_error(error: &std::io::Error, path: &PyStr) -> NumberError {
     let class = match error.raw_os_error() {
         Some(2) => "FileNotFoundError",
         Some(13) => "PermissionError",
@@ -277,23 +267,24 @@ pub(crate) fn open_error(error: &std::io::Error, path: &PyStr) -> PyException {
         Some(20) => "NotADirectoryError",
         _ => "OSError",
     };
-    PyException::new(class, crate::cli::os_error_text(error, path))
+    NumberError::new(class, crate::cli::os_error_text(error, path))
 }
 
-fn read_file(path: &PyStr) -> Result<Vec<u8>, PyException> {
+fn read_file(path: &PyStr) -> Result<Vec<u8>, NumberError> {
     std::fs::read(fs_path(path)?).map_err(|error| open_error(&error, path))
 }
 
-fn load_error(error: LoadError) -> PyException {
+fn load_error(error: wire::Error) -> NumberError {
     match error {
-        LoadError::Decode { .. } => {
-            PyException::new("json.decoder.JSONDecodeError", error.to_string())
+        wire::Error::Syntax { .. } => {
+            NumberError::new("json.decoder.JSONDecodeError", error.to_string())
         }
-        LoadError::IntegerTooLong { .. } => PyException::new("ValueError", error.to_string()),
-        LoadError::Encoding(message) => PyException::new("UnicodeDecodeError", message),
-        LoadError::TooDeep { .. } => {
+        wire::Error::IntegerTooLong { .. } => NumberError::new("ValueError", error.to_string()),
+        wire::Error::Encoding(message) => NumberError::new("UnicodeDecodeError", message.to_string()),
+        wire::Error::DuplicateKey(_) => NumberError::new("ValueError", error.to_string()),
+        wire::Error::TooDeep { .. } => {
             let text = error.to_string();
-            PyException::new(
+            NumberError::new(
                 "RecursionError",
                 text.strip_prefix("RecursionError: ")
                     .unwrap_or(&text)
@@ -303,15 +294,9 @@ fn load_error(error: LoadError) -> PyException {
     }
 }
 
-/// `json.load(open(path, encoding="utf-8"))`.
-fn json_file(path: &PyStr) -> Result<PyValue, PyException> {
-    let bytes = read_file(path)?;
-    let text = decode_file_text(&bytes).map_err(load_error)?;
-    loads_text(&text).map_err(load_error)
-}
-
-pub(crate) fn json_record(path: &PyStr) -> Result<JsonRecord, PyException> {
-    json_file(path).map(JsonRecord::from_wire)
+/// Loads an ordered record from a strict UTF-8 file.
+pub(crate) fn json_record(path: &PyStr) -> Result<JsonRecord, NumberError> {
+    JsonRecord::parse_file(&read_file(path)?).map_err(load_error)
 }
 
 const NULL_FIELD: JsonField<'static> = JsonField::Native(&Value::Null);
@@ -319,64 +304,37 @@ const NULL_FIELD: JsonField<'static> = JsonField::Native(&Value::Null);
 pub(crate) fn json_field<'a>(
     document: JsonField<'a>,
     key: &str,
-) -> Result<JsonField<'a>, PyException> {
+) -> Result<JsonField<'a>, NumberError> {
     Ok(object_field(document, key)?.unwrap_or(NULL_FIELD))
 }
 
 fn object_field<'a>(
     document: JsonField<'a>,
     key: &str,
-) -> Result<Option<JsonField<'a>>, PyException> {
+) -> Result<Option<JsonField<'a>>, NumberError> {
     document
         .checked_get(key)
         .map_err(|Failure { class, message }| {
-            PyException::new(class, message.to_utf8().expect("field type diagnostic"))
+            NumberError::new(class, message.to_utf8().expect("field type diagnostic"))
         })
 }
 
-fn float_field(value: JsonField<'_>) -> Result<f64, PyException> {
-    match value {
-        JsonField::Wire(value) => float_call(value),
-        JsonField::Open(_) => value.coerce_float(),
-        JsonField::Native(Value::String(text)) => float_from_str(&lit(text)),
-        JsonField::Native(_) => value
-            .number()
-            .ok_or_else(|| {
-                PyException::new(
-                    "TypeError",
-                    format!(
-                        "float() argument must be a string or a real number, not '{}'",
-                        value.type_name()
-                    ),
-                )
-            })?
-            .to_f64(),
-    }
+fn float_field(value: JsonField<'_>) -> Result<f64, NumberError> {
+    value.coerce_float()
 }
 
-fn int_field(value: JsonField<'_>) -> Result<BigInt, PyException> {
-    match value {
-        JsonField::Wire(value) => int_call(value),
-        JsonField::Open(_) => value.coerce_integer(),
-        JsonField::Native(Value::String(text)) => int_from_str(&lit(text)),
-        JsonField::Native(_) => match value.number() {
-            Some(Num::Int(number)) => Ok(number),
-            Some(Num::Float(number)) => int_from_float(number),
-            None => Err(PyException::new(
-                "TypeError",
-                format!(
-                "int() argument must be a string, a bytes-like object or a real number, not '{}'",
-                value.type_name()
-            ),
-            )),
-        },
-    }
+fn int_field(value: JsonField<'_>) -> Result<BigInt, NumberError> {
+    value.coerce_integer()
+}
+
+fn integer_or_flag(value: JsonField<'_>) -> Option<BigInt> {
+    value.plain_integer().or_else(|| value.boolean().map(|flag| u8::from(flag).into()))
 }
 
 // ── model files ─────────────────────────────────────────────────────────────────
 
 /// A safetensors header: `{name: {data_offsets: [start, end]}}` read from the first bytes only.
-fn safetensors_header(path: &PyStr) -> Result<JsonRecord, PyException> {
+fn safetensors_header(path: &PyStr) -> Result<JsonRecord, NumberError> {
     use std::io::Read;
     // Only the header is read - weight shards run to many gigabytes.
     let mut file = std::fs::File::open(fs_path(path)?).map_err(|error| open_error(&error, path))?;
@@ -386,7 +344,7 @@ fn safetensors_header(path: &PyStr) -> Result<JsonRecord, PyException> {
         .read_to_end(&mut first)
         .map_err(|error| open_error(&error, path))?;
     if first.len() < 8 {
-        return Err(PyException::new(
+        return Err(NumberError::new(
             "struct.error",
             "unpack requires a buffer of 8 bytes",
         ));
@@ -402,10 +360,8 @@ fn safetensors_header(path: &PyStr) -> Result<JsonRecord, PyException> {
     file.take(length)
         .read_to_end(&mut header)
         .map_err(|error| open_error(&error, path))?;
-    let text = decode_utf8_strict(&header).map_err(load_error)?;
-    loads_text(&text)
-        .map(JsonRecord::from_wire)
-        .map_err(load_error)
+    let document = wire::from_slice(&header).map_err(load_error)?;
+    Ok(JsonRecord::Open(Record::decode(document.root())).into_native_if_lossless())
 }
 
 /// The checks `f.read(n)` makes before reading: `n` must fit a C `ssize_t`, and `n` bytes must be allocatable
@@ -413,16 +369,16 @@ fn safetensors_header(path: &PyStr) -> Result<JsonRecord, PyException> {
 pub(crate) fn read_request(
     n: u64,
     can_allocate: impl FnOnce(usize) -> bool,
-) -> Result<(), PyException> {
+) -> Result<(), NumberError> {
     if n > i64::MAX as u64 {
-        return Err(PyException::new(
+        return Err(NumberError::new(
             "OverflowError",
             "Python int too large to convert to C ssize_t",
         ));
     }
     match usize::try_from(n) {
         Ok(bytes) if can_allocate(bytes) => Ok(()),
-        _ => Err(PyException::new("MemoryError", "")),
+        _ => Err(NumberError::new("MemoryError", "")),
     }
 }
 
@@ -486,74 +442,56 @@ fn lookup_kind(name: &[u32]) -> Option<&'static str> {
 }
 
 /// `int(off[1]) - int(off[0])` for a header entry with a truthy `data_offsets` of length 2.
-fn tensor_bytes(offsets: JsonField<'_>) -> Result<Option<BigInt>, PyException> {
+fn tensor_bytes(offsets: JsonField<'_>) -> Result<Option<BigInt>, NumberError> {
     if json_length(offsets)? != 2 {
         return Ok(None);
     }
-    let element = |index| match offsets {
-        JsonField::Native(Value::Array(items)) => int_field(JsonField::Native(&items[index])),
-        JsonField::Wire(PyValue::List(items)) => int_field(JsonField::Wire(&items[index])),
-        JsonField::Native(Value::String(text)) => int_from_str(&lit(&text
-            .chars()
-            .nth(index)
-            .expect("two characters")
-            .to_string())),
-        JsonField::Wire(PyValue::Str(text)) => {
-            int_from_str(&PyStr::from_code_points(vec![text.code_points()[index]]))
+    let element = |index| {
+        if offsets.is_array() {
+            return int_field(offsets.items().nth(index).expect("two offsets"));
         }
-        _ => Err(PyException::new("KeyError", index.to_string())),
+        if let Some(text) = offsets.text_points() {
+            return int_from_points(&[text.code_points()[index]]);
+        }
+        Err(NumberError::new("KeyError", index.to_string()))
     };
     let end = element(1)?;
     let start = element(0)?;
     Ok(Some(end - start))
 }
 
-fn json_length(value: JsonField<'_>) -> Result<usize, PyException> {
+fn json_length(value: JsonField<'_>) -> Result<usize, NumberError> {
     value.length().ok_or_else(|| {
-        PyException::new(
+        NumberError::new(
             "TypeError",
             format!("object of type '{}' has no len()", value.type_name()),
         )
     })
 }
 
-fn dict_items<'a>(value: &'a PyValue, method: &str) -> Result<&'a PyDict, PyException> {
-    match value {
-        PyValue::Dict(map) => Ok(map),
-        other => Err(PyException::new(
-            "AttributeError",
-            format!("'{}' object has no attribute '{method}'", other.type_name()),
-        )),
-    }
-}
-
 fn object_entries<'a>(
     value: JsonField<'a>,
     method: &str,
-) -> Result<impl Iterator<Item = (PyStr, JsonField<'a>)>, PyException> {
-    let (native, wire) = match value {
-        JsonField::Native(Value::Object(fields)) => (Some(fields), None),
-        JsonField::Wire(PyValue::Dict(fields)) => (None, Some(fields)),
+) -> Result<impl Iterator<Item = (PyStr, JsonField<'a>)>, NumberError> {
+    let (native, open) = match value {
+        JsonField::Native(Value::Object(fields)) => (Some(fields), &[][..]),
+        JsonField::Open(Record::Object(fields)) => (None, fields.as_slice()),
         other => {
-            return Err(PyException::new(
+            return Err(NumberError::new(
                 "AttributeError",
                 format!("'{}' object has no attribute '{method}'", other.type_name()),
             ))
         }
     };
-    Ok(native
-        .into_iter()
-        .flatten()
+    Ok(native.into_iter().flatten()
         .map(|(key, value)| (lit(key), JsonField::Native(value)))
-        .chain(wire.into_iter().flat_map(|fields| {
-            fields
-                .iter()
-                .map(|(key, value)| (key.clone(), JsonField::Wire(value)))
+        .chain(open.iter().map(|(key, value)| {
+            (PyStr::from_code_points(key.code_points().collect()), JsonField::Open(value))
         })))
 }
 
 /// `sorted(set(weight_map.values()))` as shard file names.
-fn shard_names(weight_map: JsonField<'_>) -> Result<Vec<PyStr>, PyException> {
+fn shard_names(weight_map: JsonField<'_>) -> Result<Vec<PyStr>, NumberError> {
     let mut names: Vec<PyStr> = Vec::new();
     let mut others: Vec<&str> = Vec::new();
     for (_, value) in object_entries(weight_map, "values")? {
@@ -565,7 +503,7 @@ fn shard_names(weight_map: JsonField<'_>) -> Result<Vec<PyStr>, PyException> {
                 }
             }
             "list" | "dict" => {
-                return Err(PyException::new(
+                return Err(NumberError::new(
                     "TypeError",
                     format!("unhashable type: '{}'", value.type_name()),
                 ))
@@ -576,12 +514,12 @@ fn shard_names(weight_map: JsonField<'_>) -> Result<Vec<PyStr>, PyException> {
     if let Some(first) = others.first() {
         if !names.is_empty() || others.len() > 1 {
             let other_type = names.first().map_or_else(|| others[1], |_| "str");
-            return Err(PyException::new(
+            return Err(NumberError::new(
                 "TypeError",
                 format!("'<' not supported between instances of '{other_type}' and '{first}'"),
             ));
         }
-        return Err(PyException::new(
+        return Err(NumberError::new(
             "TypeError",
             format!("join() argument must be str, bytes, or os.PathLike object, not '{first}'"),
         ));
@@ -611,13 +549,13 @@ fn add_kind(kinds: &mut Vec<(&'static str, BigInt)>, kind: &'static str, bytes: 
 /// `_active_bytes_moe`: categorise every tensor of the index (or single file) into per-token traffic.
 pub fn active_bytes_moe(
     host_dir: &PyStr,
-    num_experts: &PyValue,
-    experts_per_token: &PyValue,
+    num_experts: &Record,
+    experts_per_token: &Record,
 ) -> Result<MoeBytes, Stop> {
     measure_moe_bytes(
         host_dir,
-        JsonField::Wire(num_experts),
-        JsonField::Wire(experts_per_token),
+        JsonField::Open(num_experts),
+        JsonField::Open(experts_per_token),
     )
 }
 
@@ -682,19 +620,17 @@ pub(crate) fn measure_moe_bytes(
             }
         }
     }
-    let nonpositive = |value| match value {
-        JsonField::Wire(value) => compare(Compare::LessEqual, value, &PyValue::int(0)),
-        JsonField::Native(_) | JsonField::Open(_) => match value.number() {
-            Some(Num::Int(number)) => Ok(!number.is_positive()),
-            Some(Num::Float(number)) => Ok(number <= 0.0),
-            None => Err(PyException::new(
-                "TypeError",
-                format!(
-                    "'<=' not supported between instances of '{}' and 'int'",
-                    value.type_name()
-                ),
-            )),
-        },
+    let nonpositive = |value: JsonField<'_>| {
+        if let Some(number) = integer_or_flag(value) {
+            return Ok(!number.is_positive());
+        }
+        if value.type_name() == "float" {
+            return Ok(float_field(value)? <= 0.0);
+        }
+        Err(NumberError::new(
+            "TypeError",
+            format!("'<=' not supported between instances of '{}' and 'int'", value.type_name()),
+        ))
     };
     if !num_experts.truthy() || nonpositive(num_experts)? {
         return Err(die(lit("MoE 인데 num_experts 불명 — config 확인")));
@@ -710,7 +646,7 @@ pub(crate) fn measure_moe_bytes(
     }
     let ratio = true_divide(&k, &n)?;
     let routed_float = float_from_int(&routed)?;
-    let active_routed = crate::pynumber::int_from_float(routed_float * ratio)?;
+    let active_routed = agent_runtime_support::decimal::int_from_float(routed_float * ratio)?;
     Ok(MoeBytes {
         active: &dense + &active_routed,
         dense,
@@ -789,10 +725,14 @@ pub fn total_bytes_dense(host_dir: &PyStr, stderr: &mut String) -> Result<BigInt
         if !(0.9..=1.1).contains(&ratio) {
             // The ratio coerces strings through float(), while the warning's division requires a number.
             let declared_gib = match total_size {
-                JsonField::Wire(value) => crate::pyops::divide(value, &PyValue::int(GIB))?,
-                JsonField::Native(_) if total_size.number().is_some() => declared / GIB as f64,
+                JsonField::Open(_) if integer_or_flag(total_size).is_some() => {
+                    float_from_int(&integer_or_flag(total_size).expect("integer metadata"))? / GIB as f64
+                }
+                _ if integer_or_flag(total_size).is_some() || total_size.type_name() == "float" => {
+                    declared / GIB as f64
+                }
                 _ => {
-                    return Err(PyException::new(
+                    return Err(NumberError::new(
                         "TypeError",
                         format!(
                             "unsupported operand type(s) for /: '{}' and 'int'",
@@ -815,9 +755,9 @@ pub fn total_bytes_dense(host_dir: &PyStr, stderr: &mut String) -> Result<BigInt
 }
 
 /// Python `int / int` (true division): correctly rounded, `ZeroDivisionError` on a zero divisor.
-pub fn true_divide(numerator: &BigInt, denominator: &BigInt) -> Result<f64, PyException> {
+pub fn true_divide(numerator: &BigInt, denominator: &BigInt) -> Result<f64, NumberError> {
     if denominator.is_zero() {
-        return Err(PyException::new("ZeroDivisionError", "division by zero"));
+        return Err(NumberError::new("ZeroDivisionError", "division by zero"));
     }
     let negative = (numerator.sign() == Sign::Minus) != (denominator.sign() == Sign::Minus);
     let (a, b) = (numerator.abs(), denominator.abs());
@@ -843,7 +783,7 @@ pub fn true_divide(numerator: &BigInt, denominator: &BigInt) -> Result<f64, PyEx
     let exponent = -(shift + 1);
     let value = scale_by_power_of_two(mantissa, exponent);
     if value.is_infinite() {
-        return Err(PyException::new(
+        return Err(NumberError::new(
             "OverflowError",
             "integer division result too large for a float",
         ));
@@ -906,13 +846,13 @@ impl RooflineOptions {
 /// What `roofline.py` produced before it finished or stopped: the stderr text written on the way and the result.
 pub struct RooflineRun {
     pub stderr: String,
-    pub result: Result<PyDict, Stop>,
+    pub result: Result<Record, Stop>,
 }
 
 /// Runs the whole computation (the original's `main` after argument parsing).
 pub fn run(options: &RooflineOptions) -> RooflineRun {
     let (stderr, result) = run_record(options);
-    let result = result.map(|record| record.into_wire_object().expect("roofline result object"));
+    let result = result.map(JsonRecord::into_open);
     RooflineRun { stderr, result }
 }
 
@@ -923,10 +863,10 @@ pub(crate) fn run_record(options: &RooflineOptions) -> (String, Result<JsonRecor
 }
 
 /// `yaml.safe_load(open(path, encoding="utf-8")) or {}`.
-fn load_manifest(path: &PyStr) -> Result<Value, PyException> {
+fn load_manifest(path: &PyStr) -> Result<Value, NumberError> {
     let bytes = read_file(path)?;
     let document = agent_runtime_support::yaml::from_slice(&bytes)
-        .map_err(|error| PyException::new("YAMLError", error.to_string()))?;
+        .map_err(|error| NumberError::new("YAMLError", error.to_string()))?;
     Ok(if document.truthy() {
         document
     } else {
@@ -934,18 +874,32 @@ fn load_manifest(path: &PyStr) -> Result<Value, PyException> {
     })
 }
 
-fn config_pick(tc: Option<&PyDict>, cfg: &PyDict, keys: &[&str]) -> JsonRecord {
+fn config_pick(tc: Option<JsonField<'_>>, cfg: JsonField<'_>, keys: &[&str]) -> JsonRecord {
     for key in keys {
-        if let Some(value) = tc
-            .and_then(|nested| nested.get(key))
-            .into_iter()
-            .chain(cfg.get(key))
-            .find(|value| !matches!(value, PyValue::None))
+        if let Some(value) = tc.and_then(|nested| nested.get(key)).into_iter()
+            .chain(cfg.get(key)).find(|value| !value.is_null())
         {
-            return JsonRecord::from_wire(value.clone());
+            return value.to_record();
         }
     }
-    JsonRecord::Native(Value::Null)
+    JsonRecord::NULL
+}
+
+fn nested_text_config(cfg: JsonField<'_>) -> Result<Option<JsonField<'_>>, Failure> {
+    use recipe_runtime::model_config::{text_config_of_value, CONFIG_ATTRS_MAPPING, TEXT_CONFIG_KEYS};
+
+    // The resolver needs key presence and object kind. Keep numeric and text
+    // fields in the original record even when they cannot use ordinary JSON.
+    let shape = TEXT_CONFIG_KEYS.into_iter()
+        .chain(CONFIG_ATTRS_MAPPING.iter().map(|(old, _)| *old))
+        .filter_map(|key| cfg.get(key).map(|value| (key.to_owned(), if value.is_object() {
+            Value::Object(Default::default())
+        } else {
+            Value::Null
+        })))
+        .collect();
+    let resolved = text_config_of_value(&shape)?;
+    Ok(resolved.remapped_from.or(resolved.key).and_then(|key| cfg.get(key)))
 }
 
 fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord, Stop> {
@@ -973,13 +927,16 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord,
             &lit(" (모델 부재 — 다운로드 금지)"),
         ])));
     }
-    let cfg_value = json_file(&config_path)?;
-    let cfg = dict_items(&cfg_value, "get")?;
+    let cfg_document = json_record(&config_path)?;
+    let cfg = cfg_document.value();
+    if !cfg.is_object() {
+        return Err(NumberError::new("AttributeError", format!("'{}' object has no attribute 'get'", cfg.type_name())).into());
+    }
     // The nested language-model config through the config owner's one resolver (plan_26111708 B L9): `text_config` alone
     // missed an omni/VL config that nests it as `llm_config` (MoE undetected → full weights counted as active bytes). An
     // ambiguous config (two candidates) stops here instead of silently reading one.
-    let tc = match recipe_runtime::model_config::text_config_of(cfg) {
-        Ok(found) => found.nested,
+    let tc = match nested_text_config(cfg) {
+        Ok(found) => found,
         Err(failure) => {
             return Err(die(cat(&[
                 &lit("config.json 텍스트 config 해소 불가: "),
@@ -1188,7 +1145,7 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord,
 
     let float = JsonRecord::from_float;
     let integer = JsonRecord::from_integer;
-    let rounded_gib = |bytes: &BigInt| -> Result<JsonRecord, PyException> {
+    let rounded_gib = |bytes: &BigInt| -> Result<JsonRecord, NumberError> {
         Ok(float(round_to_places(
             true_divide(bytes, &BigInt::from(GIB))?,
             3,
@@ -1239,9 +1196,9 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord,
 }
 
 /// `float / float` with Python's `ZeroDivisionError`.
-fn float_division(numerator: f64, denominator: f64) -> Result<f64, PyException> {
+fn float_division(numerator: f64, denominator: f64) -> Result<f64, NumberError> {
     if denominator == 0.0 {
-        Err(PyException::new(
+        Err(NumberError::new(
             "ZeroDivisionError",
             "float division by zero",
         ))
@@ -1255,13 +1212,13 @@ fn derive_tp(
     manifest: &PyStr,
     topology: JsonField<'_>,
     gpus_per_node: &BigInt,
-) -> Result<(Option<BigInt>, Option<String>), PyException> {
+) -> Result<(Option<BigInt>, Option<String>), NumberError> {
     let man = load_manifest(manifest)?;
     let single = match topology.text() {
         Some(text) => text.starts_with("single"),
         None if !topology.truthy() => false,
         None => {
-            return Err(PyException::new(
+            return Err(NumberError::new(
                 "AttributeError",
                 format!(
                     "'{}' object has no attribute 'startswith'",
@@ -1299,7 +1256,7 @@ fn bandwidth(gpu_model: JsonField<'_>, override_value: Option<f64>) -> Result<(f
         match gpu_model.text() {
             Some(text) => text.to_lowercase(),
             None => {
-                return Err(PyException::new(
+                return Err(NumberError::new(
                     "AttributeError",
                     format!(
                         "'{}' object has no attribute 'lower'",
@@ -1325,8 +1282,8 @@ fn bandwidth(gpu_model: JsonField<'_>, override_value: Option<f64>) -> Result<(f
 
 /// Whether `value` is a number that Python would accept where the original calls `float()` on a count
 /// (used by the API layer's conversions).
-pub fn is_real_number(value: &PyValue) -> bool {
-    num_of(value).is_some()
+pub fn is_real_number(value: &Record) -> bool {
+    matches!(value, Record::Bool(_) | Record::Integer(_) | Record::Float(_))
 }
 
 #[cfg(test)]

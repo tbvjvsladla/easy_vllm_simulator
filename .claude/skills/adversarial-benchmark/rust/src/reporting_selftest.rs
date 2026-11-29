@@ -13,9 +13,9 @@ use crate::bench_naming::{
     NAMING_COLLISION_EXHAUSTED, NAMING_SOURCE_UNREADABLE,
 };
 use crate::guidellm::Failure;
-use crate::pyjson::loads;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::campaign_record::{record_int, record_text};
+use agent_runtime_support::json::wire::{self, Record};
 use crate::render_sweep_map::{assert_no_ranking, build, render_markdown, FORBIDDEN_HEADERS};
 use crate::report_support::Res;
 
@@ -32,12 +32,12 @@ pub struct NamingReport {
     pub failure: Option<Failure>,
 }
 
-fn json(text: &str) -> PyValue {
-    loads(text).expect("self-test document is JSON")
+fn json(text: &str) -> Record {
+    Record::decode(wire::from_str(text).expect("self-test document is JSON").root())
 }
 
-fn dict_set(value: &mut PyValue, path: &[&str], new: PyValue) {
-    let PyValue::Dict(map) = value else {
+fn dict_set(value: &mut Record, path: &[&str], new: Record) {
+    let map @ Record::Object(_) = value else {
         panic!("self-test path goes through objects")
     };
     match path {
@@ -51,18 +51,18 @@ fn dict_set(value: &mut PyValue, path: &[&str], new: PyValue) {
     }
 }
 
-fn cell_at(doc: &mut PyValue, index: usize, key: &str, new: PyValue) {
-    let PyValue::Dict(map) = doc else {
+fn cell_at(doc: &mut Record, index: usize, key: &str, new: Record) {
+    let map @ Record::Object(_) = doc else {
         panic!("document is an object")
     };
-    let PyValue::List(cells) = map.get("cells").cloned().expect("cells") else {
+    let Record::Array(cells) = map.get("cells").cloned().expect("cells") else {
         panic!("cells is a list")
     };
     let mut cells = cells;
-    if let PyValue::Dict(cell) = &mut cells[index] {
+    if let cell @ Record::Object(_) = &mut cells[index] {
         cell.set(key, new);
     }
-    map.set("cells", PyValue::List(cells));
+    map.set("cells", Record::Array(cells));
 }
 
 fn text_of(value: &PyStr) -> String {
@@ -100,26 +100,26 @@ pub fn run_sweep_map_self_test() -> SweepMapReport {
         r#"{"sweep_status":"incomplete","stopped_by":["consecutive_failures"],"cells_planned":4,"cells_attempted":2,"cells_remaining":["c3","c4"],"consecutive_failures":1,"elapsed_s":1800,"declared_budget":{"max_cells":4,"wall_clock_budget_s":7200,"consecutive_failure_limit":3},"budget_declared_by":"hitl:2026-09-04","budget_basis":"직전 로드 실측"}"#,
     );
     let doc = build(&state, &stop).expect("fixture builds");
-    let field = |value: &PyValue, key: &str| -> PyValue {
+    let field = |value: &Record, key: &str| -> Record {
         match value {
-            PyValue::Dict(map) => map.get(key).cloned().unwrap_or(PyValue::None),
-            _ => PyValue::None,
+            map @ Record::Object(_) => map.get(key).cloned().unwrap_or(Record::Null),
+            _ => Record::Null,
         }
     };
-    let cell = |value: &PyValue, index: usize| -> PyValue {
+    let cell = |value: &Record, index: usize| -> Record {
         match field(value, "cells") {
-            PyValue::List(cells) => cells[index].clone(),
-            _ => PyValue::None,
+            Record::Array(cells) => cells[index].clone(),
+            _ => Record::Null,
         }
     };
-    let orders: Vec<PyValue> = match field(&doc, "cells") {
-        PyValue::List(cells) => cells.iter().map(|c| field(c, "order")).collect(),
+    let orders: Vec<Record> = match field(&doc, "cells") {
+        Record::Array(cells) => cells.iter().map(|c| field(c, "order")).collect(),
         _ => Vec::new(),
     };
     check(
         "R1 셀은 실행 순서로만 나열된다",
-        orders == vec![PyValue::int(1), PyValue::int(2)]
-            && field(&doc, "ordering") == PyValue::str("execution_order"),
+        orders == vec![record_int(1), record_int(2)]
+            && field(&doc, "ordering") == record_text("execution_order"),
         "",
     );
     check(
@@ -129,7 +129,7 @@ pub fn run_sweep_map_self_test() -> SweepMapReport {
     );
     check(
         "R3 미완이 산출물에 남는다",
-        field(&doc, "sweep_status") == PyValue::str("incomplete")
+        field(&doc, "sweep_status") == record_text("incomplete")
             && field(&doc, "cells_remaining") == json(r#"["c3","c4"]"#),
         "",
     );
@@ -163,7 +163,7 @@ pub fn run_sweep_map_self_test() -> SweepMapReport {
     );
 
     let mut poisoned = doc.clone();
-    cell_at(&mut poisoned, 0, "rank", PyValue::int(1));
+    cell_at(&mut poisoned, 0, "rank", record_int(1));
     let verdict = assert_no_ranking(&poisoned, "$");
     let planted = verdict.is_err();
     check(
@@ -197,7 +197,7 @@ pub fn run_sweep_map_self_test() -> SweepMapReport {
         &mut value_only,
         0,
         "cell_key",
-        PyValue::str("best-effort-len131072"),
+        record_text("best-effort-len131072"),
     );
     check(
         "R10 값에 들어간 단어는 위반이 아니다(키만 본다)",
@@ -217,12 +217,12 @@ pub fn run_sweep_map_self_test() -> SweepMapReport {
     );
     let mut stop2 = stop.clone();
     dict_set(&mut stop2, &["cells_remaining"], json("[]"));
-    dict_set(&mut stop2, &["sweep_status"], PyValue::str("complete"));
-    dict_set(&mut stop2, &["runs_attempted"], PyValue::int(7));
+    dict_set(&mut stop2, &["sweep_status"], record_text("complete"));
+    dict_set(&mut stop2, &["runs_attempted"], record_int(7));
     dict_set(
         &mut stop2,
         &["budget_repeats_source"],
-        PyValue::str("declared(campaigns/camp-x/campaign.yaml budgets.repeats)"),
+        record_text("declared(campaigns/camp-x/campaign.yaml budgets.repeats)"),
     );
     dict_set(
         &mut stop2,
@@ -272,7 +272,7 @@ pub fn run_sweep_map_self_test() -> SweepMapReport {
     );
     let mut poisoned_repetition = doc2.clone();
     let mut first = cell(&poisoned_repetition, 0);
-    dict_set(&mut first, &["repetition", "top"], PyValue::str("full-a"));
+    dict_set(&mut first, &["repetition", "top"], record_text("full-a"));
     cell_at(
         &mut poisoned_repetition,
         0,
@@ -292,17 +292,17 @@ pub fn run_sweep_map_self_test() -> SweepMapReport {
     );
     let mut stop3 = stop2.clone();
     let mut budget = match field(&stop2, "declared_budget") {
-        PyValue::Dict(map) => map,
-        _ => PyDict::new(),
+        map @ Record::Object(_) => map,
+        _ => Record::Object(Vec::new()),
     };
-    budget.set("repeats", PyValue::None);
-    dict_set(&mut stop3, &["declared_budget"], PyValue::Dict(budget));
+    budget.set("repeats", Record::Null);
+    dict_set(&mut stop3, &["declared_budget"], budget);
     dict_set(
         &mut stop3,
         &["budget_repeats_source"],
-        PyValue::str("absent(fixture)"),
+        record_text("absent(fixture)"),
     );
-    dict_set(&mut stop3, &["repeats_mismatch"], PyValue::None);
+    dict_set(&mut stop3, &["repeats_mismatch"], Record::Null);
     let markdown3 = text_of(
         &render_markdown(&build(&state2, &stop3).expect("fixture builds")).expect("renders"),
     );
@@ -348,23 +348,23 @@ fn require(condition: bool, message: &str) -> Res<()> {
     }
 }
 
-fn s(text: &str) -> PyValue {
-    PyValue::str(text)
+fn s(text: &str) -> Record {
+    record_text(text)
 }
 
-fn existing(entries: &[(&str, Option<&str>)]) -> PyValue {
-    let mut map = PyDict::new();
+fn existing(entries: &[(&str, Option<&str>)]) -> Record {
+    let mut map = Record::Object(Vec::new());
     for (name, stamp) in entries {
-        map.set(name, stamp.map_or(PyValue::None, s));
+        map.set(name, stamp.map_or(Record::Null, s));
     }
-    PyValue::Dict(map)
+    map
 }
 
-fn filename(kind: &str, meta: &PyValue, utc: &PyValue, existing: &PyValue) -> Res<String> {
-    bench_filename(&s(kind), meta, utc, existing, &PyValue::None).map(|name| text_of(&name))
+fn filename(kind: &str, meta: &Record, utc: &Record, existing: &Record) -> Res<String> {
+    bench_filename(&s(kind), meta, utc, existing, &Record::Null).map(|name| text_of(&name))
 }
 
-fn tokens(utc: &PyValue) -> (String, String, String) {
+fn tokens(utc: &Record) -> (String, String, String) {
     let (a, b, c) = kst_tokens(utc);
     (text_of(&a), text_of(&b), text_of(&c))
 }
@@ -437,7 +437,7 @@ fn naming_self_test(stdout: &mut String) -> Res<()> {
         "KST conversion 3",
     )?;
     require(
-        tokens(&PyValue::None) == t("NA", "00", "00"),
+        tokens(&Record::Null) == t("NA", "00", "00"),
         "None timestamp fallback",
     )?;
     require(
@@ -452,7 +452,7 @@ fn naming_self_test(stdout: &mut String) -> Res<()> {
         (s("NVIDIA GB10"), "GB10"),
         (s("NVIDIA H100 80GB"), "H10080GB"),
         (s(""), "NA"),
-        (PyValue::None, "NA"),
+        (Record::Null, "NA"),
         (s("GB10"), "GB10"),
     ] {
         let actual = text_of(&gpu_key(&given));
@@ -471,8 +471,8 @@ fn naming_self_test(stdout: &mut String) -> Res<()> {
     let (t1_text, t2_text) = ("2026-07-24T16:22:29Z", "2026-07-24T16:45:00Z");
     let base = "bench_report_26072501_solar-open2-250b_GB10_0.22.0.md";
     let suffixed = "bench_report_26072501_45_00_solar-open2-250b_GB10_0.22.0.md";
-    let none = PyValue::None;
-    let report = |utc: &PyValue, existing: &PyValue| filename("bench_report", &meta, utc, existing);
+    let none = Record::Null;
+    let report = |utc: &Record, existing: &Record| filename("bench_report", &meta, utc, existing);
     require(
         report(&t1, &none)? == base,
         "stdout 모드(existing 없음) = base",
@@ -522,7 +522,7 @@ fn naming_self_test(stdout: &mut String) -> Res<()> {
         "cert ext",
     )?;
     require(
-        filename("max_envelope", &meta, &PyValue::None, &none)?
+        filename("max_envelope", &meta, &Record::Null, &none)?
             == "max_envelope_NA_solar-open2-250b_GB10_0.22.0.md",
         "NA token",
     )?;
@@ -533,7 +533,7 @@ fn naming_self_test(stdout: &mut String) -> Res<()> {
     )?;
 
     let directory = random_directory()?;
-    let directory_text = PyValue::str(&directory.to_string_lossy());
+    let directory_text = record_text(&directory.to_string_lossy());
     write_file(
         &directory.join(base),
         "# report\n생성일 2026-07-24T16:22:29Z.\n",
@@ -546,21 +546,22 @@ fn naming_self_test(stdout: &mut String) -> Res<()> {
     let scanned = scan_bench_dir(&directory_text, &none)?;
     let lookup = |name: &str| scanned.get(name).cloned();
     require(
-        lookup(base) == Some(s(t1_text)) && lookup("benchmark_x.yaml") == Some(s(t1_text)),
+        lookup(base).and_then(|v| v.text()?.as_str().map(str::to_owned)).as_deref() == Some(t1_text)
+            && lookup("benchmark_x.yaml").and_then(|v| v.text()?.as_str().map(str::to_owned)).as_deref() == Some(t1_text),
         "scan 이 본문에서 측정시각을 뽑는다(따옴표 포함)",
     )?;
     require(
-        lookup("bench_report_no_ts.md") == Some(PyValue::None),
+        matches!(lookup("bench_report_no_ts.md"), Some(agent_runtime_support::json::wire::Record::Null)),
         "시각 없는 파일은 None 으로 **표시**",
     )?;
     let filtered = scan_bench_dir(&directory_text, &s("benchmark"))?;
     require(
-        filtered.len() == 1 && filtered.get("benchmark_x.yaml").is_some(),
+        filtered.members().len() == 1 && filtered.get("benchmark_x.yaml").is_some(),
         "kind 필터",
     )?;
-    let absent = PyValue::str(&directory.join("absent").to_string_lossy());
+    let absent = record_text(&directory.join("absent").to_string_lossy());
     require(
-        scan_bench_dir(&absent, &none)?.is_empty(),
+        scan_bench_dir(&absent, &none)?.members().is_empty(),
         "부재 디렉터리 = {}",
     )?;
 
@@ -575,7 +576,7 @@ fn naming_self_test(stdout: &mut String) -> Res<()> {
         "★STEM_MISMATCH: 다른 kind base 가 다른 측정 → report 도 _MM_SS(옛 규칙은 base 반환)",
     )?;
     let certificate =
-        |utc: &PyValue, existing: &PyValue| filename("benchmark", &meta, utc, existing);
+        |utc: &Record, existing: &Record| filename("benchmark", &meta, utc, existing);
     require(
         certificate(&t2, &existing(&[(base, Some(t2_text))]))? == cert_base,
         "report base 가 같은 측정 → cert 도 base 로 짝 정렬",
@@ -617,7 +618,7 @@ fn naming_self_test(stdout: &mut String) -> Res<()> {
         )? == "max_envelope_26072501_45_00_solar-open2-250b_GB10_0.22.0.md",
         "세 번째 kind 도 같은 합집합 규칙",
     )?;
-    let _ = measurement_ts(&PyValue::None)?;
+    let _ = measurement_ts(&Record::Null)?;
     stdout.push_str("[doc_naming] self-test PASS\n");
     Ok(())
 }

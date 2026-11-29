@@ -15,13 +15,12 @@
 //!   here; no number or text is copied into a bridge).
 //! * `native-help` - this list.
 
+use crate::campaign_record::{record_points, record_text};
 use crate::cli::{on_large_stack, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
-use crate::pyjson::{loads_text, loads_text_objects, LoadError};
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_axis::{
-    band_pct, repetition_established, summarize_compat, SummarizeRequest, AGGREGATE_KEYS,
+    band_pct, parse_repeats, repetition_established, summarize_record, SummarizeRequest, AGGREGATE_KEYS,
     BAND_FORMULA, BAND_METRIC, CAMPAIGN_INIT_REL, IMPLEMENTED_REPEAT_KINDS, REPEAT_KINDS,
     REPEAT_KIND_COLD, REPEAT_KIND_WARM, RUN_DIR_PATTERN, RUN_META_NAME, RUN_METRIC_KEYS,
     SCHEMA_REL, SIGNAL_RUN_FAILED, STOP_KIND_CLAMP, STOP_KIND_REPEAT_BREAK,
@@ -33,9 +32,8 @@ use crate::repeat_owner::{
 };
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::json::wire::{
-    self, Document, Fields, Kind, Number, Text, Value as WireValue,
+    self, Document, Fields, Kind, Number, Record, Text, Value as WireValue,
 };
-use std::cell::OnceCell;
 
 const NATIVE_HELP: &str = "repeat_axis_api Rust-only commands:\n  repeat_axis_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  repeat_axis_api constants        the module constants as one JSON object\n  repeat_axis_api native-help      this text\n";
 /// Wire encoding of the opt-in `result_json` transport; a bridge checks it to fail loudly against an older binary.
@@ -46,7 +44,7 @@ pub fn run(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(runtime, io),
         Some("constants") if args.len() == 1 => {
-            print_text(io, &constants().dumps_ascii().unwrap_or_default())
+            print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
         Some("native-help") if args.len() == 1 => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
             Ok(()) => 0,
@@ -75,49 +73,71 @@ pub(crate) fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure) -> i32 
     1
 }
 
-pub(crate) fn strings(names: &[&str]) -> PyValue {
-    PyValue::List(names.iter().map(|name| PyValue::str(name)).collect())
+/// The constants of the original module. The floor is the one compiled in from the campaign schema.
+pub(crate) fn record_strings(names: &[&str]) -> Record {
+    Record::Array(names.iter().map(|name| record_text(name)).collect())
 }
 
-/// The constants of the original module. The floor is the one compiled in from the campaign schema.
-pub fn constants() -> PyValue {
-    let mut map = PyDict::new();
-    map.set("FULL_REPEATS_MIN", PyValue::int(FULL_REPEATS_MIN));
-    map.set("REPEAT_KIND_WARM", PyValue::str(REPEAT_KIND_WARM));
-    map.set("REPEAT_KIND_COLD", PyValue::str(REPEAT_KIND_COLD));
-    map.set("REPEAT_KINDS", strings(&REPEAT_KINDS));
+pub fn constants() -> Record {
+    let mut map = Record::Object(Vec::new());
+    map.set("FULL_REPEATS_MIN", Record::Integer((FULL_REPEATS_MIN).to_string()));
+    map.set("REPEAT_KIND_WARM", record_text(REPEAT_KIND_WARM));
+    map.set("REPEAT_KIND_COLD", record_text(REPEAT_KIND_COLD));
+    map.set("REPEAT_KINDS", record_strings(&REPEAT_KINDS));
     map.set(
         "IMPLEMENTED_REPEAT_KINDS",
-        strings(&IMPLEMENTED_REPEAT_KINDS),
+        record_strings(&IMPLEMENTED_REPEAT_KINDS),
     );
-    map.set("RUN_META_NAME", PyValue::str(RUN_META_NAME));
-    map.set("RUN_DIR_PATTERN", PyValue::str(RUN_DIR_PATTERN));
-    map.set("SIGNAL_RUN_FAILED", PyValue::str(SIGNAL_RUN_FAILED));
+    map.set("RUN_META_NAME", record_text(RUN_META_NAME));
+    map.set("RUN_DIR_PATTERN", record_text(RUN_DIR_PATTERN));
+    map.set("SIGNAL_RUN_FAILED", record_text(SIGNAL_RUN_FAILED));
     map.set(
         "STOP_KIND_REPEAT_BREAK",
-        PyValue::str(STOP_KIND_REPEAT_BREAK),
+        record_text(STOP_KIND_REPEAT_BREAK),
     );
-    map.set("STOP_KIND_CLAMP", PyValue::str(STOP_KIND_CLAMP));
-    map.set("RUN_METRIC_KEYS", strings(&RUN_METRIC_KEYS));
-    map.set("BAND_METRIC", PyValue::str(BAND_METRIC));
-    map.set("BAND_FORMULA", PyValue::str(BAND_FORMULA));
-    map.set("AGGREGATE_KEYS", strings(&AGGREGATE_KEYS));
-    map.set("CAMPAIGN_INIT_REL", PyValue::str(CAMPAIGN_INIT_REL));
-    map.set("SCHEMA_REL", PyValue::str(SCHEMA_REL));
-    PyValue::Dict(map)
+    map.set("STOP_KIND_CLAMP", record_text(STOP_KIND_CLAMP));
+    map.set("RUN_METRIC_KEYS", record_strings(&RUN_METRIC_KEYS));
+    map.set("BAND_METRIC", record_text(BAND_METRIC));
+    map.set("BAND_FORMULA", record_text(BAND_FORMULA));
+    map.set("AGGREGATE_KEYS", record_strings(&AGGREGATE_KEYS));
+    map.set("CAMPAIGN_INIT_REL", record_text(CAMPAIGN_INIT_REL));
+    map.set("SCHEMA_REL", record_text(SCHEMA_REL));
+    map
 }
 
 // ── Python call binding ─────────────────────────────────────────────────────────
 
-/// The parameters of one Python function: `positional` may be given by keyword here (there is no other way on the
-/// wire), `keyword_only` follow `*`. The names of parameters with defaults are listed so that an absent one is fine.
+/// The named arguments of one benchmark operation. The owner applies its
+/// defaults after binding, which distinguishes an omission from explicit null.
 pub(crate) struct Signature {
-    pub(crate) function: &'static str,
-    pub(crate) positional: &'static [&'static str],
-    pub(crate) keyword_only: &'static [&'static str],
-    /// Parameters (of either kind) that have a default.
-    pub(crate) optional: &'static [&'static str],
+    native: agent_runtime_support::json::call::Signature,
+    positional: &'static [&'static str],
 }
+
+impl Signature {
+    pub(crate) const fn new(
+        name: &'static str,
+        params: &'static [agent_runtime_support::json::call::Param],
+        positional: &'static [&'static str],
+    ) -> Self {
+        Self { native: agent_runtime_support::json::call::Signature { name, params, rest: false }, positional }
+    }
+}
+
+macro_rules! owner_signature {
+    ($name:expr; [$($positional:literal $(: $p_marker:ident)?),*], [$($keyword:literal $(: $k_marker:ident)?),*]) => {{
+        const PARAMS: &[agent_runtime_support::json::call::Param] = &[
+            $( $crate::repeat_api_cli::owner_signature!(@param $positional $(: $p_marker)?), )*
+            $( $crate::repeat_api_cli::owner_signature!(@param $keyword $(: $k_marker)?), )*
+        ];
+        $crate::repeat_api_cli::Signature::new($name, PARAMS, &[$($positional),*])
+    }};
+    (@param $name:literal) => { agent_runtime_support::json::call::required($name) };
+    (@param $name:literal : optional) => {
+        agent_runtime_support::json::call::optional($name, || agent_runtime_support::serde_json::Value::Null)
+    };
+}
+pub(crate) use owner_signature;
 
 fn name_list(names: &[&str]) -> String {
     let quoted: Vec<String> = names.iter().map(|name| format!("'{name}'")).collect();
@@ -133,253 +153,108 @@ fn name_list(names: &[&str]) -> String {
 }
 
 impl Signature {
-    pub(crate) fn bind_arguments<'a>(
-        &self,
-        arguments: CallArguments<'a>,
-    ) -> Result<Bound<'a>, Failure> {
-        let known = |name: Option<&str>| {
-            self.positional
-                .iter()
-                .chain(self.keyword_only)
-                .any(|parameter| Some(*parameter) == name)
-        };
-        let unexpected = match arguments {
-            CallArguments::Compat(args) => args
-                .iter()
-                .find(|(name, _)| {
-                    !self
-                        .positional
-                        .iter()
-                        .chain(self.keyword_only)
-                        .any(|parameter| name.equals(parameter))
-                })
-                .map(|(name, _)| name.repr()),
-            CallArguments::Wire(args) => args
-                .entries
-                .iter()
-                .find(|entry| !known(entry.name.as_str()))
-                .map(|entry| {
-                    agent_runtime_support::repr_text::exact::repr_code_points(
-                        entry.name.code_points(),
-                        0,
+    pub(crate) fn bind_records<'a>(&self, arguments: RecordArguments<'a>) -> Result<BoundRecords<'a>, Failure> {
+        match arguments {
+            RecordArguments::Wire(args) => self.check_keys(args.entries.iter().map(|entry| entry.name))?,
+            RecordArguments::Records(entries) => self.check_keys(entries.iter().map(|(key, _)| key))?,
+        }
+        Ok(BoundRecords(arguments))
+    }
+
+    fn check_keys<'a>(&self, keys: impl IntoIterator<Item = &'a Text<'a>>) -> Result<(), Failure> {
+        use agent_runtime_support::json::call::ErrorKind;
+
+        self.native.sources(0, keys).map(|_| ()).map_err(|error| {
+            let message = match error.kind {
+                ErrorKind::UnexpectedKeyword(name) => format!(
+                    "{}() got an unexpected keyword argument {}",
+                    self.native.name,
+                    agent_runtime_support::repr_text::exact::repr_code_points(name.code_points(), 0),
+                ),
+                ErrorKind::Missing { mut parameters } => {
+                    let positional_count = parameters.iter()
+                        .take_while(|name| self.positional.contains(name)).count();
+                    let category = if positional_count == 0 {
+                        "keyword-only"
+                    } else {
+                        parameters.truncate(positional_count);
+                        "positional"
+                    };
+                    let count = parameters.len();
+                    let plural = if count == 1 { "" } else { "s" };
+                    format!(
+                        "{}() missing {count} required {category} argument{plural}: {}",
+                        self.native.name,
+                        name_list(&parameters),
                     )
-                }),
-        };
-        if let Some(name) = unexpected {
-            return Err(Failure::new(
-                "TypeError",
-                &format!(
-                    "{}() got an unexpected keyword argument {name}",
-                    self.function
-                ),
-            ));
-        }
-        let missing = |names: &[&'static str]| -> Vec<&'static str> {
-            names
-                .iter()
-                .copied()
-                .filter(|name| !self.optional.contains(name) && !arguments.contains(name))
-                .collect()
-        };
-        let lacking = missing(self.positional);
-        if !lacking.is_empty() {
-            return Err(Failure::new(
-                "TypeError",
-                &format!(
-                    "{}() missing {} required positional argument{}: {}",
-                    self.function,
-                    lacking.len(),
-                    if lacking.len() == 1 { "" } else { "s" },
-                    name_list(&lacking)
-                ),
-            ));
-        }
-        let lacking = missing(self.keyword_only);
-        if !lacking.is_empty() {
-            return Err(Failure::new(
-                "TypeError",
-                &format!(
-                    "{}() missing {} required keyword-only argument{}: {}",
-                    self.function,
-                    lacking.len(),
-                    if lacking.len() == 1 { "" } else { "s" },
-                    name_list(&lacking)
-                ),
-            ));
-        }
-        Ok(Bound(arguments))
+                }
+                ErrorKind::MultipleValues { .. } | ErrorKind::TooManyPositionals { .. } => error.to_string(),
+            };
+            Failure::new("TypeError", &message)
+        })
     }
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum CallArguments<'a> {
-    Compat(&'a PyDict),
+pub(crate) enum RecordArguments<'a> {
     Wire(&'a PreparedArguments<'a>),
+    Records(&'a [(Text<'static>, wire::Record)]),
 }
 
-impl<'a> CallArguments<'a> {
-    pub(crate) fn contains(self, name: &str) -> bool {
-        match self {
-            Self::Compat(args) => args.contains_key(name),
-            Self::Wire(args) => args.find(name).is_some(),
-        }
+pub(crate) struct BoundRecords<'a>(RecordArguments<'a>);
+
+impl BoundRecords<'_> {
+    pub(crate) fn get_or(&self, name: &str, default: wire::Record) -> wire::Record {
+        self.optional(name).unwrap_or(default)
     }
 
-    pub(crate) fn get(self, name: &str) -> Option<&'a PyValue> {
-        match self {
-            Self::Compat(args) => args.get(name),
-            Self::Wire(args) => args.find(name).map(|entry| entry.value(args.nan_objects)),
-        }
-    }
-}
-
-pub(crate) struct Bound<'a>(CallArguments<'a>);
-
-impl Bound<'_> {
-    pub(crate) fn record(&self, name: &str) -> crate::campaign_record::CampaignRecord {
-        use crate::campaign_record::CampaignRecord;
+    pub(crate) fn optional(&self, name: &str) -> Option<Record> {
         match self.0 {
-            CallArguments::Wire(args) => args
-                .find(name)
-                .map_or(CampaignRecord::NULL, PreparedArgument::record),
-            CallArguments::Compat(args) => args
-                .get(name)
-                .cloned()
-                .map_or(CampaignRecord::NULL, CampaignRecord::Wire),
+            RecordArguments::Wire(args) => args.find(name)
+                .map(PreparedArgument::open_record),
+            RecordArguments::Records(fields) => fields.iter()
+                .find(|(key, _)| key.as_str() == Some(name))
+                .map(|(_, value)| value.clone()),
         }
     }
 
-    pub(crate) fn get(&self, name: &str) -> PyValue {
-        self.0.get(name).cloned().unwrap_or(PyValue::None)
-    }
-
-    /// The argument as the caller gave it, borrowed (a missing one is `None`): for operations that only read it.
-    pub(crate) fn get_ref(&self, name: &str) -> &PyValue {
-        static NONE: PyValue = PyValue::None;
-        self.0.get(name).unwrap_or(&NONE)
-    }
-
-    /// [`Bound::get_ref`] with a default for a missing argument.
-    pub(crate) fn get_or_ref<'a>(&'a self, name: &str, default: &'a PyValue) -> &'a PyValue {
-        self.0.get(name).unwrap_or(default)
-    }
-
-    pub(crate) fn get_or(&self, name: &str, default: PyValue) -> PyValue {
-        self.0.get(name).cloned().unwrap_or(default)
-    }
-
-    /// `repo_root`: the argument when given, else the process's configured root.
-    pub(crate) fn repo_root(&self) -> RepoRoot {
-        match self.0.get("repo_root") {
-            Some(value) => RepoRoot::from_value(value),
-            None => RepoRoot::from_environment(),
-        }
+    pub(crate) fn get(&self, name: &str) -> wire::Record {
+        self.get_or(name, wire::Record::Null)
     }
 }
 
-const BAND_PCT: Signature = Signature {
-    function: "band_pct",
-    positional: &["values"],
-    keyword_only: &[],
-    optional: &[],
-};
-const PARSE_REPEATS: Signature = Signature {
-    function: "parse_repeats",
-    positional: &["raw", "where"],
-    keyword_only: &[],
-    optional: &[],
-};
-const SUMMARIZE: Signature = Signature {
-    function: "summarize",
-    positional: &["levels"],
-    keyword_only: &["requested", "requested_source", "kind", "clamp_run"],
-    optional: &["requested", "requested_source", "kind", "clamp_run"],
-};
-const REPETITION_ESTABLISHED: Signature = Signature {
-    function: "repetition_established",
-    positional: &["summary", "judgment_level"],
-    keyword_only: &[],
-    optional: &[],
-};
-const LOAD_CAMPAIGN_BUDGETS: Signature = Signature {
-    function: "load_campaign_budgets",
-    positional: &["campaign_id"],
-    keyword_only: &["repo_root"],
-    optional: &["campaign_id", "repo_root"],
-};
-const RESOLVE_REPEATS: Signature = Signature {
-    function: "resolve_repeats",
-    positional: &["argv_value"],
-    keyword_only: &[
-        "argv_source",
-        "campaign_id",
-        "repo_root",
-        "preset_default",
-        "preset_source",
-    ],
-    optional: &[
-        "argv_value",
-        "argv_source",
-        "campaign_id",
-        "repo_root",
-        "preset_default",
-        "preset_source",
-    ],
-};
-const RECORD_RUN: Signature = Signature {
-    function: "record_run",
-    positional: &["run_dir"],
-    keyword_only: &[
-        "level",
-        "run",
-        "started_utc",
-        "ended_utc",
-        "run_bench_rc",
-        "parse_rc",
-    ],
-    optional: &[],
-};
-const AGGREGATE_LEVEL: Signature = Signature {
-    function: "aggregate_level",
-    positional: &["level_dir"],
-    keyword_only: &["requested", "requested_source", "kind"],
-    optional: &["kind"],
-};
-const CONSTANTS: Signature = Signature {
-    function: "constants",
-    positional: &[],
-    keyword_only: &[],
-    optional: &[],
-};
+const BAND_PCT: Signature = owner_signature!("band_pct"; ["values"], []);
+const PARSE_REPEATS: Signature = owner_signature!("parse_repeats"; ["raw", "where"], []);
+const SUMMARIZE: Signature = owner_signature!("summarize"; ["levels"], ["requested": optional, "requested_source": optional, "kind": optional, "clamp_run": optional]);
+const REPETITION_ESTABLISHED: Signature = owner_signature!("repetition_established"; ["summary", "judgment_level"], []);
+const LOAD_CAMPAIGN_BUDGETS: Signature = owner_signature!("load_campaign_budgets"; ["campaign_id": optional], ["repo_root": optional]);
+const RESOLVE_REPEATS: Signature = owner_signature!("resolve_repeats"; ["argv_value": optional], ["argv_source": optional, "campaign_id": optional, "repo_root": optional, "preset_default": optional, "preset_source": optional]);
+const RECORD_RUN: Signature = owner_signature!("record_run"; ["run_dir"], ["level", "run", "started_utc", "ended_utc", "run_bench_rc", "parse_rc"]);
+const AGGREGATE_LEVEL: Signature = owner_signature!("aggregate_level"; ["level_dir"], ["requested", "requested_source", "kind": optional]);
+const CONSTANTS: Signature = owner_signature!("constants"; [], []);
 
 fn evaluate_operation(
     operation: &str,
-    arguments: CallArguments<'_>,
+    arguments: RecordArguments<'_>,
     runtime: &Runtime,
-) -> Result<PyValue, Failure> {
+) -> Result<Record, Failure> {
+    let repo_root = |call: &BoundRecords<'_>| {
+        call.optional("repo_root").as_ref().map_or_else(RepoRoot::from_environment, RepoRoot::from_value)
+    };
     match operation {
         "band_pct" => {
-            let call = BAND_PCT.bind_arguments(arguments)?;
+            let call = BAND_PCT.bind_records(arguments)?;
             Ok(band_pct(&call.get("values"))?.to_value())
         }
         "parse_repeats" => {
-            let call = PARSE_REPEATS.bind_arguments(arguments)?;
-            let raw = call.record("raw");
-            Ok(PyValue::Int(crate::repeat_axis::parse_repeat_count(
-                raw.value(),
-                || call.get_ref("where").display_text(),
-            )?))
+            let call = PARSE_REPEATS.bind_records(arguments)?;
+            Ok(Record::Integer(parse_repeats(&call.get("raw"), &call.get("where"))?.to_string()))
         }
         "summarize" => {
-            let call = SUMMARIZE.bind_arguments(arguments)?;
-            let (levels, requested, source, kind, clamp_run) = (
-                call.get("levels"),
-                call.get("requested"),
-                call.get("requested_source"),
-                call.get("kind"),
-                call.get("clamp_run"),
-            );
-            summarize_compat(&SummarizeRequest {
+            let call = SUMMARIZE.bind_records(arguments)?;
+            let [levels, requested, source, kind, clamp_run] =
+                ["levels", "requested", "requested_source", "kind", "clamp_run"].map(|name| call.get(name));
+            summarize_record(&SummarizeRequest {
                 levels: &levels,
                 requested: &requested,
                 requested_source: &source,
@@ -388,21 +263,15 @@ fn evaluate_operation(
             })
         }
         "repetition_established" => {
-            let call = REPETITION_ESTABLISHED.bind_arguments(arguments)?;
-            Ok(
-                repetition_established(&call.get("summary"), &call.get("judgment_level"))?
-                    .to_value(),
-            )
+            let call = REPETITION_ESTABLISHED.bind_records(arguments)?;
+            Ok(repetition_established(&call.get("summary"), &call.get("judgment_level"))?.to_value())
         }
         "load_campaign_budgets" => {
-            let call = LOAD_CAMPAIGN_BUDGETS.bind_arguments(arguments)?;
-            Ok(
-                load_campaign_budgets(&call.get("campaign_id"), &call.repo_root(), &runtime.owner)?
-                    .to_value(),
-            )
+            let call = LOAD_CAMPAIGN_BUDGETS.bind_records(arguments)?;
+            Ok(load_campaign_budgets(&call.get("campaign_id"), &repo_root(&call), &runtime.owner)?.to_value())
         }
         "resolve_repeats" => {
-            let call = RESOLVE_REPEATS.bind_arguments(arguments)?;
+            let call = RESOLVE_REPEATS.bind_records(arguments)?;
             let request = ResolveRequest {
                 argv_value: call.get("argv_value"),
                 argv_source: call.get("argv_source"),
@@ -410,10 +279,10 @@ fn evaluate_operation(
                 preset_default: call.get("preset_default"),
                 preset_source: call.get("preset_source"),
             };
-            Ok(resolve_repeats(&request, &call.repo_root(), &runtime.owner)?.to_value())
+            Ok(resolve_repeats(&request, &repo_root(&call), &runtime.owner)?.to_value())
         }
         "record_run" => {
-            let call = RECORD_RUN.bind_arguments(arguments)?;
+            let call = RECORD_RUN.bind_records(arguments)?;
             let boundary = RunBoundary {
                 level: call.get("level"),
                 run: call.get("run"),
@@ -422,12 +291,13 @@ fn evaluate_operation(
                 run_bench_rc: call.get("run_bench_rc"),
                 parse_rc: call.get("parse_rc"),
             };
-            Ok(PyValue::Str(record_run(&call.get("run_dir"), &boundary)?))
+            Ok(record_points(record_run(&call.get("run_dir"), &boundary)?))
         }
         "aggregate_level" => {
-            let call = AGGREGATE_LEVEL.bind_arguments(arguments)?;
-            let (requested, source) = (call.get("requested"), call.get("requested_source"));
-            let kind = call.get_or("kind", PyValue::str(REPEAT_KIND_WARM));
+            let call = AGGREGATE_LEVEL.bind_records(arguments)?;
+            let requested = call.get("requested");
+            let source = call.get("requested_source");
+            let kind = call.get_or("kind", record_text(REPEAT_KIND_WARM));
             aggregate_level(
                 &call.get("level_dir"),
                 &AggregateRequest {
@@ -438,7 +308,7 @@ fn evaluate_operation(
             )
         }
         "constants" => {
-            CONSTANTS.bind_arguments(arguments)?;
+            CONSTANTS.bind_records(arguments)?;
             Ok(constants())
         }
         other => Err(Failure::new(
@@ -458,79 +328,35 @@ pub(crate) enum Wire {
     JsonText,
 }
 
-pub(crate) fn exception_record(id: PyValue, failure: &Failure, wire: Wire) -> PyValue {
-    let mut map = PyDict::new();
-    map.set("id", id);
-    if wire == Wire::JsonText {
-        map.set("encoding", PyValue::str(JSON_VALUES_ENCODING));
-    }
-    map.set("kind", PyValue::str("exception"));
-    map.set("type", PyValue::str(failure.class));
-    map.set("message", PyValue::Str(failure.message.clone()));
-    PyValue::Dict(map)
-}
-
-pub(crate) fn value_record(id: PyValue, value: PyValue, wire: Wire) -> PyValue {
-    let mut map = PyDict::new();
-    map.set("id", id.clone());
-    match wire {
-        Wire::Values => {
-            map.set("kind", PyValue::str("value"));
-            map.set("value", value);
-        }
-        Wire::JsonText => match value.dumps_ascii() {
-            Ok(text) => {
-                map.set("encoding", PyValue::str(JSON_VALUES_ENCODING));
-                map.set("kind", PyValue::str("value"));
-                map.set("value_json", PyValue::str(&text));
-            }
-            Err(error) => {
-                let text = error.to_string();
-                let message = text
-                    .strip_prefix(&format!("{}: ", error.python_type()))
-                    .unwrap_or(&text)
-                    .to_string();
-                return exception_record(id, &Failure::new(error.python_type(), &message), wire);
-            }
-        },
-    }
-    PyValue::Dict(map)
-}
-
 pub(crate) fn transport_error(message: &str) -> Failure {
     Failure::new("TypeError", message)
 }
 
-pub(crate) fn load_failure(error: &LoadError) -> Failure {
+pub(crate) fn wire_load_failure(error: &wire::Error) -> Failure {
     let text = error.to_string();
-    match error {
-        LoadError::TooDeep { .. } => Failure::new(
-            "RecursionError",
-            text.strip_prefix("RecursionError: ").unwrap_or(&text),
-        ),
-        LoadError::Decode { .. } => Failure::new("JSONDecodeError", &text),
-        LoadError::Encoding(_) => Failure::new("UnicodeDecodeError", &text),
-        LoadError::IntegerTooLong { .. } => Failure::new("ValueError", &text),
-    }
+    let class = match error {
+        wire::Error::TooDeep { .. } => "RecursionError",
+        wire::Error::Encoding(_) => "UnicodeDecodeError",
+        wire::Error::Syntax { .. } => "JSONDecodeError",
+        wire::Error::IntegerTooLong { .. } => "ValueError",
+        wire::Error::DuplicateKey(_) => "ValueError",
+    };
+    Failure::new(class, text.strip_prefix("RecursionError: ").unwrap_or(&text))
 }
 
 /// The benchmark JSONL envelope borrows its validated input for the duration
 /// of the operation. Only an argument or an echoed ID crosses the existing owner API.
 pub(crate) struct RequestRow<'a> {
     fields: Fields<'a>,
-    nan_objects: bool,
 }
 
 impl<'a> RequestRow<'a> {
-    pub(crate) fn new(fields: Fields<'a>, nan_objects: bool) -> Self {
-        Self {
-            fields,
-            nan_objects,
-        }
+    fn new(fields: Fields<'a>) -> Self {
+        Self { fields }
     }
 
-    pub(crate) fn legacy_field(&self, name: &str) -> Option<PyValue> {
-        Some(argument_value(self.fields.get(name)?, self.nan_objects))
+    pub(crate) fn record_field(&self, name: &str) -> Option<wire::Record> {
+        self.fields.get(name).map(wire::Record::decode)
     }
 
     pub(crate) fn has_arguments(&self) -> bool {
@@ -544,10 +370,8 @@ impl<'a> RequestRow<'a> {
         }
     }
 
-    pub(crate) fn id(&self) -> PyValue {
-        self.fields.get("id").map_or(PyValue::None, |value| {
-            argument_value(value, self.nan_objects)
-        })
+    pub(crate) fn id_record(&self) -> wire::Record {
+        self.fields.get("id").map_or(wire::Record::Null, wire::Record::decode)
     }
 
     pub(crate) fn output(&self) -> Wire {
@@ -588,7 +412,6 @@ impl<'a> RequestRow<'a> {
             (None, None) => {
                 return Ok(PreparedArguments {
                     entries: Vec::new(),
-                    nan_objects: self.nan_objects,
                 })
             }
         };
@@ -614,17 +437,12 @@ impl<'a> RequestRow<'a> {
                 };
                 if let Some(text) = text.as_str() {
                     let doc = wire::from_str(text).map_err(|error| {
-                        load_failure(&crate::campaign_record::load_error(error))
+                        wire_load_failure(&error)
                     })?;
                     Input::Encoded(doc)
                 } else {
-                    let text = PyStr::from_code_points(text.code_points().collect());
-                    let load = if self.nan_objects {
-                        loads_text_objects
-                    } else {
-                        loads_text
-                    };
-                    Input::Compat(load(&text).map_err(|error| load_failure(&error))?)
+                    Input::CodePoints(wire::from_code_points(text.code_points(), false)
+                        .map_err(|error| wire_load_failure(&error))?)
                 }
             } else {
                 Input::Raw(value)
@@ -632,28 +450,21 @@ impl<'a> RequestRow<'a> {
             entries.push(PreparedArgument {
                 name,
                 input: argument,
-                projected: OnceCell::new(),
             });
         }
         Ok(PreparedArguments {
             entries,
-            nan_objects: self.nan_objects,
         })
     }
 }
 
 pub(crate) struct PreparedArguments<'a> {
     entries: Vec<PreparedArgument<'a>>,
-    nan_objects: bool,
 }
 
 impl<'a> PreparedArguments<'a> {
     pub(crate) fn record(&self, name: &str) -> Option<crate::campaign_record::CampaignRecord> {
         self.find(name).map(PreparedArgument::record)
-    }
-
-    pub(crate) fn legacy(&self, name: &str) -> Option<&PyValue> {
-        Some(self.find(name)?.value(self.nan_objects))
     }
 
     fn find(&self, name: &str) -> Option<&PreparedArgument<'a>> {
@@ -666,34 +477,24 @@ impl<'a> PreparedArguments<'a> {
 struct PreparedArgument<'a> {
     name: &'a Text<'a>,
     input: Input<'a>,
-    projected: OnceCell<PyValue>,
 }
 
 enum Input<'a> {
     Raw(WireValue<'a>),
     Encoded(Document<'a>),
-    Compat(PyValue),
+    CodePoints(wire::Record),
 }
 
 impl PreparedArgument<'_> {
-    fn value(&self, nan_objects: bool) -> &PyValue {
-        match &self.input {
-            Input::Raw(value) => self
-                .projected
-                .get_or_init(|| argument_value(*value, nan_objects)),
-            Input::Encoded(doc) => self
-                .projected
-                .get_or_init(|| argument_value(doc.root(), nan_objects)),
-            Input::Compat(value) => value,
-        }
+    fn record(&self) -> crate::campaign_record::CampaignRecord {
+        crate::campaign_record::CampaignRecord::Open(self.open_record())
     }
 
-    fn record(&self) -> crate::campaign_record::CampaignRecord {
-        use crate::campaign_record::CampaignRecord;
+    fn open_record(&self) -> wire::Record {
         match &self.input {
-            Input::Raw(value) => CampaignRecord::Open(wire::Record::decode(*value)),
-            Input::Encoded(doc) => CampaignRecord::Open(wire::Record::decode(doc.root())),
-            Input::Compat(value) => CampaignRecord::Wire(value.clone()),
+            Input::Raw(value) => wire::Record::decode(*value),
+            Input::Encoded(doc) => wire::Record::decode(doc.root()),
+            Input::CodePoints(record) => record.clone(),
         }
     }
 }
@@ -710,80 +511,61 @@ fn wire_type(value: WireValue<'_>) -> &'static str {
     }
 }
 
-fn argument_value(value: WireValue<'_>, nan_objects: bool) -> PyValue {
-    match value.kind() {
-        Kind::Null => PyValue::None,
-        Kind::Bool(flag) => PyValue::Bool(flag),
-        Kind::Number(Number::Integer(n)) => PyValue::Int(n.parse().expect("validated integer")),
-        Kind::Number(Number::Float("NaN")) if nan_objects => {
-            agent_runtime_support::pyvalue::json_nan_constant()
-        }
-        Kind::Number(Number::Float(n)) => PyValue::Float(n.parse().expect("validated float")),
-        Kind::String(text) => PyValue::Str(PyStr::from_code_points(text.code_points().collect())),
-        Kind::Array(items) => PyValue::List(
-            items
-                .iter()
-                .map(|value| argument_value(value, nan_objects))
-                .collect(),
-        ),
-        Kind::Object(fields) => {
-            let mut out = PyDict::new();
-            for (name, value) in fields.iter() {
-                out.insert(
-                    PyStr::from_code_points(name.code_points().collect()),
-                    argument_value(value, nan_objects),
-                );
-            }
-            PyValue::Dict(out)
-        }
-    }
+pub(crate) fn ascii_record(record: &wire::Record) -> Result<String, Failure> {
+    record.encode(wire::Format::Ascii)
+        .map(|points| points.to_utf8().expect("ASCII JSON"))
+        .map_err(crate::campaign_record::record_encode_failure)
 }
 
-pub(crate) fn operation_lines(
+pub(crate) fn record_exception(id: wire::Record, failure: &Failure, encoding: Wire) -> wire::Record {
+    use wire::{Record, Text};
+
+    let mut fields = Record::Object(Vec::new());
+    fields.set("id", id);
+    if encoding == Wire::JsonText {
+        fields.set("encoding", Record::String(JSON_VALUES_ENCODING.to_owned().into()));
+    }
+    fields.set("kind", Record::String("exception".to_owned().into()));
+    fields.set("type", Record::String(failure.class.to_owned().into()));
+    fields.set("message", Record::String(Text::from_code_points(failure.message.code_points().to_vec())));
+    fields
+}
+
+pub(crate) fn record_result(id: wire::Record, value: wire::Record, encoding: Wire) -> wire::Record {
+    use wire::Record;
+
+    let mut fields = Record::Object(Vec::new());
+    fields.set("id", id.clone());
+    match encoding {
+        Wire::Values => {
+            fields.set("kind", Record::String("value".to_owned().into()));
+            fields.set("value", value);
+        }
+        Wire::JsonText => match ascii_record(&value) {
+            Ok(text) => {
+                fields.set("encoding", Record::String(JSON_VALUES_ENCODING.to_owned().into()));
+                fields.set("kind", Record::String("value".to_owned().into()));
+                fields.set("value_json", Record::String(text.into()));
+            }
+            Err(failure) => return record_exception(id, &failure, encoding),
+        },
+    }
+    fields
+}
+
+pub(crate) fn record_operation_lines(
     text: &str,
-    nan_objects: bool,
-    mut evaluate: impl FnMut(RequestRow<'_>) -> PyValue,
+    mut evaluate: impl FnMut(RequestRow<'_>) -> wire::Record,
 ) -> String {
     let mut out = String::new();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let record = match wire::from_str(line) {
-            Ok(doc) => match doc.root().as_object() {
-                Some(fields) => evaluate(RequestRow {
-                    fields,
-                    nan_objects,
-                }),
-                None => exception_record(
-                    PyValue::None,
-                    &transport_error("operation row is not an object"),
-                    Wire::Values,
-                ),
-            },
-            Err(error) => exception_record(
-                PyValue::None,
-                &load_failure(&crate::campaign_record::load_error(error)),
-                Wire::Values,
-            ),
-        };
-        match record.dumps_ascii() {
+        let record = read_operation_row(line, &mut evaluate)
+            .unwrap_or_else(|failure| record_exception(wire::Record::Null, &failure, Wire::Values));
+        match ascii_record(&record) {
             Ok(json) => out.push_str(&json),
-            Err(error) => {
-                let id = match &record {
-                    PyValue::Dict(map) => map.get("id").cloned().unwrap_or(PyValue::None),
-                    _ => PyValue::None,
-                };
-                let text = error.to_string();
-                let message = text
-                    .strip_prefix(&format!("{}: ", error.python_type()))
-                    .unwrap_or(&text);
-                out.push_str(
-                    &exception_record(
-                        id,
-                        &Failure::new(error.python_type(), message),
-                        Wire::Values,
-                    )
-                    .dumps_ascii()
-                    .unwrap_or_default(),
-                );
+            Err(failure) => {
+                let id = record.get("id").cloned().unwrap_or(wire::Record::Null);
+                out.push_str(&ascii_record(&record_exception(id, &failure, Wire::Values)).unwrap_or_default());
             }
         }
         out.push('\n');
@@ -791,17 +573,27 @@ pub(crate) fn operation_lines(
     out
 }
 
-fn evaluate_row(row: RequestRow<'_>, runtime: &Runtime) -> PyValue {
-    let id = row.id();
+fn read_operation_row<T>(
+    line: &str,
+    evaluate: &mut impl FnMut(RequestRow<'_>) -> T,
+) -> Result<T, Failure> {
+    let document = wire::from_str(line).map_err(|error| wire_load_failure(&error))?;
+    let fields = document.root().as_object()
+        .ok_or_else(|| transport_error("operation row is not an object"))?;
+    Ok(evaluate(RequestRow::new(fields)))
+}
+
+fn evaluate_row(row: RequestRow<'_>, runtime: &Runtime) -> Record {
+    let id = row.id_record();
     let wire = row.output();
     let outcome = (|| {
         let operation = row.operation()?;
         let args = row.arguments()?;
-        evaluate_operation(&operation, CallArguments::Wire(&args), runtime)
+        evaluate_operation(&operation, RecordArguments::Wire(&args), runtime)
     })();
     match outcome {
-        Ok(value) => value_record(id, value, wire),
-        Err(failure) => exception_record(id, &failure, wire),
+        Ok(value) => record_result(id, value, wire),
+        Err(failure) => record_exception(id, &failure, wire),
     }
 }
 
@@ -824,7 +616,7 @@ fn run_jsonl(runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
             return 2;
         }
     };
-    let output = on_large_stack(|| operation_lines(&text, false, |row| evaluate_row(row, runtime)));
+    let output = on_large_stack(|| record_operation_lines(&text, |row| evaluate_row(row, runtime)));
     match io.print_lines(&PyStr::new(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),

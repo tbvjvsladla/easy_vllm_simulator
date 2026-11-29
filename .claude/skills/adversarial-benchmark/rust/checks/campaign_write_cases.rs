@@ -522,20 +522,20 @@ fn a_refused_library_query_reports_the_cause_line_and_the_whole_stderr() {
 
 /// `export.resolution.{status,reason}` and `attestation.grounding_gap.reason` of a written grounding document.
 fn grounding_resolution(root: &Path, rel: &str) -> (String, String, String) {
-    use agent_runtime_support::pyvalue::PyValue;
     let text = std::fs::read_to_string(root.join(rel)).unwrap();
-    let doc = agent_runtime_support::pyjson::loads(&text).unwrap_or_else(|_| panic!("grounding is not JSON: {text}"));
-    let field = |value: &PyValue, key: &str| match value.peel() {
-        PyValue::Dict(d) => d.get(key).cloned().unwrap_or_else(|| panic!("no {key} in {text}")),
-        _ => panic!("{key}: parent is not an object in {text}"),
+    use agent_runtime_support::json::wire::{self, Record};
+    let doc = wire::from_str(&text).unwrap_or_else(|_| panic!("grounding is not JSON: {text}"));
+    let doc = Record::decode(doc.root());
+    let section = |name, key| {
+        doc.get(name).and_then(|value| value.get(key)).unwrap_or_else(|| panic!("no {name}.{key} in {text}"))
     };
-    let string = |value: PyValue| match value.peel() {
-        PyValue::Str(s) => s.to_utf8().unwrap_or_else(|| panic!("not UTF-8 in {text}")),
-        _ => panic!("not a string in {text}"),
+    let string = |record: &Record, key| {
+        record.get(key).and_then(Record::text).and_then(wire::Text::as_str)
+            .unwrap_or_else(|| panic!("{key} is not UTF-8 text in {text}")).to_owned()
     };
-    let resolution = field(&field(&doc, "export"), "resolution");
-    let gap = field(&field(&doc, "attestation"), "grounding_gap");
-    (string(field(&resolution, "status")), string(field(&resolution, "reason")), string(field(&gap, "reason")))
+    let resolution = section("export", "resolution");
+    let gap = section("attestation", "grounding_gap");
+    (string(resolution, "status"), string(resolution, "reason"), string(gap, "reason"))
 }
 
 #[test]
@@ -747,11 +747,9 @@ fn l8_sub_reslice_guidance_names_relay_sh_and_sub_cells_need_no_local_config() {
 
 #[test]
 fn l8_hint_arch_remedy_names_the_campaign_init_launcher() {
-    let doc = match agent_runtime_support::pyjson::loads("{\"hint_targets\": [{\"arch\": \"x\"}]}").ok().map(|v| v.peel().clone()) {
-        Some(agent_runtime_support::pyvalue::PyValue::Dict(d)) => d,
-        _ => panic!("fixture is an object"),
-    };
-    let reasons = sweep_stop::campaign_validator::hint_target_reasons(&doc);
+    let reasons = sweep_stop::campaign_validator::hint_target_json_reasons(
+        r#"{"hint_targets": [{"arch": "x"}]}"#,
+    );
     assert!(reasons.iter().any(|r| r.contains("`campaign_init.sh --hint-approve` 로 적는다")), "{reasons:?}");
     assert!(reasons.iter().all(|r| !r.contains("campaign_init.py")), "{reasons:?}");
 }

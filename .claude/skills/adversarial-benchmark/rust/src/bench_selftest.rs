@@ -7,7 +7,6 @@
 use crate::argv::{self, Outcome as Parse, BENCH_JSON, ENGINE_LOG, PARSE_BENCH};
 use crate::campaign_record::CampaignRecord;
 use crate::parse_bench::{measure_record, Measurement};
-use crate::pyjson::loads;
 use agent_runtime_support::text::CodePointString as PyStr;
 use crate::selftest::SelfTestReport;
 use num_bigint::BigInt;
@@ -33,7 +32,7 @@ impl Recorder {
 }
 
 fn document(json: &str) -> CampaignRecord {
-    CampaignRecord::from_wire(loads(json).expect("fixture JSON is valid"))
+    CampaignRecord::parse(json).expect("fixture JSON is valid")
 }
 
 fn measured(json: &str, log: Option<&'static [u8]>) -> Option<Measurement<CampaignRecord>> {

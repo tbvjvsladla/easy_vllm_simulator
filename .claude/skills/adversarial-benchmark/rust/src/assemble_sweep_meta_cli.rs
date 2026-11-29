@@ -15,7 +15,7 @@ use crate::assemble_sweep_meta::{
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::PyValue;
+use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::repeat_text::cat;
 use std::path::Path;
 
@@ -162,30 +162,16 @@ fn run_self_test() -> Result<usize, Vec<String>> {
     outcome
 }
 
-fn index_of(root: &Path) -> Result<(String, PyValue), String> {
+fn index_of(root: &Path) -> Result<(String, CampaignRecord), String> {
     let path = root.join("sweep_x").join("sweep_index.json");
     let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
-    let value = crate::pyjson::loads(&text).map_err(|error| error.to_string())?;
+    let value = CampaignRecord::parse(&text).map_err(|error| error.to_string())?;
     Ok((text, value))
 }
 
-/// `value == "text"` for a JSON value.
-trait SaysText {
-    fn equals_text(&self, text: &str) -> bool;
-}
-
-impl SaysText for PyValue {
-    fn equals_text(&self, text: &str) -> bool {
-        crate::pydyn::is_text(self, text)
-    }
-}
-
-fn member(value: &PyValue, key: &str) -> PyValue {
-    match value.peel() {
-        PyValue::Dict(map) => map.get(key).cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    }
+fn member<'a>(value: CampaignField<'a>, key: &str) -> CampaignField<'a> {
+    value.get(key).unwrap_or(CampaignField::NULL)
 }
 
 fn check_cell(root: &Path) -> Result<usize, Vec<String>> {
@@ -217,13 +203,8 @@ fn check_cell(root: &Path) -> Result<usize, Vec<String>> {
     );
     match index_of(root) {
         Ok((text, index)) => {
-            let keys: Vec<String> = match index.peel() {
-                PyValue::Dict(map) => map
-                    .iter()
-                    .map(|(key, _)| key.to_utf8().unwrap_or_default())
-                    .collect(),
-                _ => Vec::new(),
-            };
+            let index = index.value();
+            let keys: Vec<_> = index.members().map(|(key, _)| key).collect();
             expect(
                 keys == [
                     "config",
@@ -246,20 +227,20 @@ fn check_cell(root: &Path) -> Result<usize, Vec<String>> {
                 "indent 2 and no final newline",
             );
             expect(
-                member(&index, "generated_utc").equals_text("2030-01-02T03:04:05Z"),
+                member(index, "generated_utc").text_is("2030-01-02T03:04:05Z"),
                 "a fresh measurement carries the clock reading of the call",
             );
-            let meta = member(&index, "meta");
+            let meta = member(index, "meta");
             expect(
-                member(&meta, "quantization").equals_text("fp8")
-                    && member(&meta, "quantization_source").equals_text("measured(engine log)")
-                    && member(&meta, "gpu_key").equals_text("GB10")
-                    && member(&meta, "vllm_version").equals_text("9.9.9")
-                    && member(&meta, "model").equals_text("acme-7b"),
+                member(meta, "quantization").text_is("fp8")
+                    && member(meta, "quantization_source").text_is("measured(engine log)")
+                    && member(meta, "gpu_key").text_is("GB10")
+                    && member(meta, "vllm_version").text_is("9.9.9")
+                    && member(meta, "model").text_is("acme-7b"),
                 "measured beats declared, the GPU key and the model axis are derived, the version comes from the image line",
             );
             expect(
-                member(&index, "truncated").repr() == "['level 2 truncated: run_bench exit 1']",
+                member(index, "truncated").repr() == "['level 2 truncated: run_bench exit 1']",
                 "only lines that name a truncated level are kept",
             );
         }
@@ -280,11 +261,8 @@ fn check_cell(root: &Path) -> Result<usize, Vec<String>> {
     );
     match index_of(root) {
         Ok((_, index)) => expect(
-            member(&index, "generated_utc").equals_text("2030-01-02T03:04:05Z")
-                && matches!(
-                    member(&index, "reassembled_from_raw").peel(),
-                    PyValue::Bool(true)
-                ),
+            member(index.value(), "generated_utc").text_is("2030-01-02T03:04:05Z")
+                && member(index.value(), "reassembled_from_raw").boolean() == Some(true),
             "a reassembly inherits generated_utc exactly and says it was reassembled",
         ),
         Err(error) => expect(

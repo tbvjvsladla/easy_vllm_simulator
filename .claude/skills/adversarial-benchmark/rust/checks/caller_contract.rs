@@ -9,8 +9,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::{self, Record};
+use sweep_stop::campaign_record::{record_int, record_text};
 
 const TS: &str = ".claude/skills/terraforming_node/scripts";
 const TOPOLOGY_PARITY_SH: &str = ".claude/policies/runtime/topology_parity.sh";
@@ -151,23 +151,20 @@ fn assert_rc(out: &Output, rc: i32, what: &str) {
     );
 }
 
-fn field<'a>(doc: &'a PyValue, key: &str) -> &'a PyValue {
-    match doc.peel() {
-        PyValue::Dict(map) => map.get(key).unwrap_or_else(|| panic!("no key {key}: {doc:?}")),
-        other => panic!("not an object: {other:?}"),
-    }
+fn field<'a>(doc: &'a Record, key: &str) -> &'a Record {
+    doc.get(key).unwrap_or_else(|| panic!("no key {key}: {doc:?}"))
 }
 
-fn items<'a>(doc: &'a PyValue, key: &str) -> &'a [PyValue] {
-    match field(doc, key).peel() {
-        PyValue::List(v) => v,
-        other => panic!("{key} is not a list: {other:?}"),
-    }
+fn items<'a>(doc: &'a Record, key: &str) -> &'a [Record] {
+    field(doc, key).items().expect("fixture array")
 }
 
-fn stdout_json(out: &Output) -> PyValue {
+fn stdout_json(out: &Output) -> Record {
     let so = text(&out.stdout);
-    loads(&so).unwrap_or_else(|e| panic!("stdout is not one JSON document ({e:?}):\n{so}\nstderr:\n{}", text(&out.stderr)))
+    let doc = wire::from_str(&so).unwrap_or_else(|e| {
+        panic!("stdout is not one JSON document ({e:?}):\n{so}\nstderr:\n{}", text(&out.stderr))
+    });
+    Record::decode(doc.root())
 }
 
 /// Every launcher script exists; an absent `<NAME>_BIN` executable is exit 2 with nothing on stdout (the consumers read an
@@ -246,8 +243,8 @@ fn topology_parity_evaluate_json_value_and_exit_codes() {
     let out = parity(&s.0, &repo, &strs(&["--format", "json"]));
     assert_rc(&out, 0, "branch and layer agree");
     let doc = stdout_json(&out);
-    assert_eq!(field(&doc, "verdict"), &PyValue::str("PASS"));
-    assert_eq!(field(&doc, "topology"), &PyValue::str("single"));
+    assert_eq!(field(&doc, "verdict"), &record_text("PASS"));
+    assert_eq!(field(&doc, "topology"), &record_text("single"));
     assert!(items(&doc, "reason_codes").is_empty());
     assert_eq!(stdout_json(&parity(&s.0, &repo, &[])), doc, "json is the default format");
 
@@ -258,14 +255,14 @@ fn topology_parity_evaluate_json_value_and_exit_codes() {
     let out = parity(&s.0, &repo, &strs(&["--expect", "multi", "--format", "json"]));
     assert_rc(&out, 5, "--expect multi on single-node");
     let doc = stdout_json(&out);
-    assert_eq!(field(&doc, "verdict"), &PyValue::str("FAIL"));
-    assert!(items(&doc, "reason_codes").contains(&PyValue::str("EXPECT_MISMATCH")), "{doc:?}");
+    assert_eq!(field(&doc, "verdict"), &record_text("FAIL"));
+    assert!(items(&doc, "reason_codes").contains(&record_text("EXPECT_MISMATCH")), "{doc:?}");
 
     write(&repo.join("output/single/manifest.yaml"), "topology: multi\n");
     let out = parity(&s.0, &repo, &strs(&["--format", "json"]));
     assert_rc(&out, 5, "manifest mismatch");
     let doc = stdout_json(&out);
-    assert!(items(&doc, "reason_codes").contains(&PyValue::str("MANIFEST_MISMATCH")), "{doc:?}");
+    assert!(items(&doc, "reason_codes").contains(&record_text("MANIFEST_MISMATCH")), "{doc:?}");
     let out = parity(&s.0, &repo, &strs(&["--format", "value"]));
     assert_rc(&out, 5, "value on FAIL");
     assert!(out.stdout.is_empty() && !out.stderr.is_empty(), "no topology line on FAIL, the reason on stderr");
@@ -300,11 +297,11 @@ fn topology_parity_judges_the_active_campaign_as_a_fourth_leg() {
     let out = parity(&s.0, &repo, &strs(&["--expect", "multi", "--format", "json"]));
     assert_rc(&out, 0, "four legs");
     let doc = stdout_json(&out);
-    assert_eq!(field(&doc, "topology"), &PyValue::str("multi"));
-    assert_eq!(field(&doc, "legs_checked"), &PyValue::Int(4.into()));
-    let mut judged: Vec<PyValue> = items(&doc, "legs_judged").to_vec();
+    assert_eq!(field(&doc, "topology"), &record_text("multi"));
+    assert_eq!(field(&doc, "legs_checked"), &record_int(4));
+    let mut judged: Vec<Record> = items(&doc, "legs_judged").to_vec();
     judged.sort_by_key(|v| v.repr());
-    assert_eq!(judged, ["branch", "campaign", "layer", "manifest"].map(PyValue::str), "{doc:?}");
+    assert_eq!(judged, ["branch", "campaign", "layer", "manifest"].map(record_text), "{doc:?}");
     let out = parity(&s.0, &repo, &strs(&["--format", "value"]));
     assert_rc(&out, 0, "value");
     assert_eq!(text(&out.stdout), "multi\n");
@@ -313,7 +310,7 @@ fn topology_parity_judges_the_active_campaign_as_a_fourth_leg() {
     let out = parity(&s.0, &repo, &strs(&["--format", "json"]));
     assert_rc(&out, 5, "campaign mismatch");
     let doc = stdout_json(&out);
-    assert!(items(&doc, "reason_codes").contains(&PyValue::str("CAMPAIGN_MISMATCH")), "{doc:?}");
+    assert!(items(&doc, "reason_codes").contains(&record_text("CAMPAIGN_MISMATCH")), "{doc:?}");
 }
 
 /// The manifest block `scan_node --topology single --emit-manifest` writes (stdout after the JSON envelope and the
@@ -362,8 +359,9 @@ fn scan_node_manifest_block_line_shape() {
     let (envelope, block) = so
         .split_once("\n# ===== manifest 기입 블록")
         .unwrap_or_else(|| panic!("no manifest block: {so}"));
-    let doc = loads(envelope.trim_end()).unwrap_or_else(|e| panic!("the envelope before the block is not JSON ({e:?}): {envelope}"));
-    assert_eq!(field(field(&doc, "gate"), "status"), &PyValue::str("ok"));
+    let doc = wire::from_str(envelope.trim_end()).unwrap_or_else(|e| panic!("the envelope before the block is not JSON ({e:?}): {envelope}"));
+    let doc = Record::decode(doc.root());
+    assert_eq!(field(field(&doc, "gate"), "status"), &record_text("ok"));
     let block = block.split_once('\n').map(|(_, rest)| rest).unwrap_or_default();
     let lines: Vec<&str> = block.lines().collect();
     let count = |pred: &dyn Fn(&str) -> bool| lines.iter().filter(|l| pred(l)).count();

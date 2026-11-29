@@ -14,7 +14,6 @@ mod common;
 
 use common::*;
 use std::process::{Command, Output};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 const CLI: &str = env!("CARGO_BIN_EXE_resolve_topology");
 const API: &str = env!("CARGO_BIN_EXE_resolve_topology_api");
@@ -24,7 +23,7 @@ const SOURCES: [&str; 3] = [
     "RESOLVE_TOPOLOGY_RUNTIME_DIR",
 ];
 
-fn run(scratch: &Scratch, argv: &[PyValue]) -> Output {
+fn run(scratch: &Scratch, argv: &[Record]) -> Output {
     let mut command = Command::new(CLI);
     command
         .args(argv.iter().map(|a| text(&fill(a, scratch))))
@@ -48,7 +47,7 @@ fn rebased(scratch: &Scratch, bytes: &[u8]) -> String {
 
 /// Whether the child's standard error is what the case recorded: exact text, or - after an uncaught exception - the
 /// text before the traceback and its final line.
-fn stderr_agrees(case: &PyDict, actual: &str) -> bool {
+fn stderr_agrees(case: &Record, actual: &str) -> bool {
     if let Some(exact) = case.get("stderr") {
         return actual == text(exact);
     }
@@ -60,16 +59,16 @@ fn stderr_agrees(case: &PyDict, actual: &str) -> bool {
         && actual.trim_end().lines().last() == Some(text(field(case, "stderr_last_line")).as_str())
 }
 
-fn expected_stdout(case: &PyDict) -> String {
+fn expected_stdout(case: &Record) -> String {
     match case.get("stdout_file") {
         Some(name) => std::fs::read_to_string(data(&text(name))).expect("transcript"),
         None => text(field(case, "stdout")),
     }
 }
 
-fn exit_code(case: &PyDict) -> i32 {
+fn exit_code(case: &Record) -> i32 {
     match field(case, "exit_code") {
-        PyValue::Int(code) => i32::try_from(code.clone()).expect("exit code"),
+        Record::Integer(code) => code.parse().expect("exit code"),
         other => panic!("exit code {}", other.repr()),
     }
 }
@@ -94,7 +93,7 @@ fn every_invocation_matches_the_original_streams_status_and_tree() {
         let id = text(field(case, "id"));
         let scratch = Scratch::new("cli");
         scratch.populate(field(case, "before"));
-        let PyValue::List(argv) = field(case, "argv") else {
+        let Record::Array(argv) = field(case, "argv") else {
             panic!("argv is a list")
         };
         let output = run(&scratch, argv);
@@ -119,7 +118,7 @@ fn every_invocation_matches_the_original_streams_status_and_tree() {
 fn the_selftest_transcript_is_the_originals_and_nothing_goes_to_standard_error() {
     require_sources();
     let scratch = Scratch::new("selftest");
-    let output = run(&scratch, &[PyValue::str("--self-test")]);
+    let output = run(&scratch, &[record_text("--self-test")]);
     assert_eq!(output.status.code(), Some(0));
     let expected = std::fs::read_to_string(data("selftest_original.stdout")).expect("transcript");
     assert_eq!(String::from_utf8_lossy(&output.stdout), expected);

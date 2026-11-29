@@ -12,9 +12,9 @@
 
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::engine_log::{decode_replacing, generation_throughputs};
-use crate::pynumber::{float_from_str, round_to_two_places, PyException};
+use agent_runtime_support::decimal::{NumberError, float_from_points, round_to_two_places};
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
 
@@ -24,7 +24,7 @@ fn truthy(number: Option<f64>) -> bool {
 }
 
 /// `_f(d, k)`: a float, or `None` when the value is missing, `null` or not convertible.
-fn float_field(document: CampaignField<'_>, key: &str) -> Result<Option<f64>, PyException> {
+fn float_field(document: CampaignField<'_>, key: &str) -> Result<Option<f64>, NumberError> {
     let Some(value) = document.get(key) else {
         return Ok(None);
     };
@@ -36,7 +36,7 @@ fn float_field(document: CampaignField<'_>, key: &str) -> Result<Option<f64>, Py
 }
 
 /// `int(d.get(key) or 0)`.
-fn count_field(document: CampaignField<'_>, key: &str) -> Result<BigInt, PyException> {
+fn count_field(document: CampaignField<'_>, key: &str) -> Result<BigInt, NumberError> {
     match document.get(key).filter(|value| value.truthy()) {
         Some(value) => value.coerce_integer(),
         None => Ok(BigInt::zero()),
@@ -62,7 +62,7 @@ pub struct Agreement {
 
 /// The parsed measurement; field order is the order of the JSON the program prints.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Measurement<Raw = PyValue> {
+pub struct Measurement<Raw = Record> {
     pub decode_tps: Option<f64>,
     pub decode_tps_mean: Option<f64>,
     pub output_throughput: Option<f64>,
@@ -86,10 +86,10 @@ fn optional_float(number: Option<f64>) -> CampaignRecord {
     number.map_or(CampaignRecord::NULL, CampaignRecord::from_float)
 }
 
-impl Measurement<PyValue> {
-    /// The result object for Rust callers of the original wire API.
-    pub fn to_value(&self) -> PyValue {
-        self.clone().project(CampaignRecord::Wire).into_wire()
+impl Measurement<Record> {
+    /// The ordered result object for Rust callers.
+    pub fn to_value(&self) -> Record {
+        self.clone().project(CampaignRecord::Open).into_open()
     }
 }
 
@@ -154,9 +154,9 @@ pub type EngineLogSource<'a> = &'a dyn Fn() -> Result<Vec<u8>, String>;
 /// What a run produced: warnings in the order they were written, then the measurement or the exception the
 /// Python program would have died with.
 #[derive(Debug)]
-pub struct Outcome<Raw = PyValue> {
+pub struct Outcome<Raw = Record> {
     pub warnings: Vec<String>,
-    pub result: Result<Measurement<Raw>, PyException>,
+    pub result: Result<Measurement<Raw>, NumberError>,
 }
 
 /// The maximum throughput the log reports, `round(max(vals), 2)`; `Err` is the warning text.
@@ -166,7 +166,7 @@ fn engine_throughput_max(source: EngineLogSource<'_>) -> Result<Option<f64>, Str
     let mut values = Vec::new();
     for found in generation_throughputs(&text) {
         let digits = PyStr::new(&found.replace(',', ""));
-        values.push(float_from_str(&digits).map_err(|error| error.message)?);
+        values.push(float_from_points(digits.code_points()).map_err(|error| error.message)?);
     }
     let mut values = values.into_iter();
     let Some(mut best) = values.next() else {
@@ -195,26 +195,16 @@ fn agreement(engine_max: Option<f64>, decode_tps: Option<f64>) -> Option<Agreeme
     })
 }
 
-fn missing_get(type_name: &str) -> PyException {
-    PyException::new(
+fn missing_get(type_name: &str) -> NumberError {
+    NumberError::new(
         "AttributeError",
         format!("'{type_name}' object has no attribute 'get'"),
     )
 }
 
-/// Parses a loaded bench document supplied through the Rust compatibility API.
-pub fn measure(document: &PyValue, engine_log: Option<EngineLogSource<'_>>) -> Outcome {
-    if !matches!(document, PyValue::Dict(_)) {
-        return Outcome {
-            warnings: Vec::new(),
-            result: Err(missing_get(document.type_name())),
-        };
-    }
-    measure_with(
-        CampaignField::Wire(document),
-        engine_log,
-        CampaignField::to_wire,
-    )
+/// Measures a loaded benchmark record.
+pub fn measure(document: &Record, engine_log: Option<EngineLogSource<'_>>) -> Outcome {
+    measure_with(CampaignField::Open(document), engine_log, |raw| raw.to_record().into_open())
 }
 
 /// The log is consulted only after the first group of conversions succeeds.
@@ -240,7 +230,7 @@ fn measure_into<'a, Raw>(
     engine_log: Option<EngineLogSource<'_>>,
     warnings: &mut Vec<String>,
     project_raw: impl Fn(CampaignField<'a>) -> Raw,
-) -> Result<Measurement<Raw>, PyException> {
+) -> Result<Measurement<Raw>, NumberError> {
     if !document.is_object() {
         return Err(missing_get(document.type_name()));
     }
@@ -297,10 +287,9 @@ fn measure_into<'a, Raw>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pyjson::loads;
 
     fn run(json: &str, log: Option<&'static [u8]>) -> Outcome<CampaignRecord> {
-        let document = CampaignRecord::from_wire(loads(json).expect("fixture JSON"));
+        let document = CampaignRecord::parse(json).expect("fixture JSON");
         match log {
             None => measure_record(document.value(), None),
             Some(bytes) => {
@@ -365,9 +354,9 @@ mod tests {
 
     #[test]
     fn warnings_precede_a_later_escape() {
-        let document = CampaignRecord::from_wire(
-            loads(r#"{"total_token_throughput": 1e999999999, "output_throughput": 1}"#).unwrap(),
-        );
+        let document = CampaignRecord::parse(
+            r#"{"total_token_throughput": 1e999999999, "output_throughput": 1}"#,
+        ).unwrap();
         let source = || Err("[Errno 2] No such file or directory: 'x'".to_string());
         let outcome = measure_record(document.value(), Some(&source));
         assert_eq!(
@@ -375,13 +364,10 @@ mod tests {
             ["[Errno 2] No such file or directory: 'x'"]
         );
         assert!(outcome.result.is_ok());
-        let overflowing = CampaignRecord::from_wire(
-            loads(&format!(
+        let overflowing = CampaignRecord::parse(&format!(
                 "{{\"total_token_throughput\": 1{}}}",
                 "0".repeat(400)
-            ))
-            .unwrap(),
-        );
+            )).unwrap();
         let outcome = measure_record(overflowing.value(), Some(&source));
         assert_eq!(outcome.warnings.len(), 1);
         assert!(outcome.result.is_err());

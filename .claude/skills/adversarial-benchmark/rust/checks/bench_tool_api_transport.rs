@@ -7,10 +7,8 @@ mod common;
 use common::*;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
-fn evaluate(rows: &[String]) -> Vec<PyValue> {
+fn evaluate(rows: &[String]) -> Vec<Record> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_resolve_bench_tool_api"))
         .arg("evaluate-jsonl")
         .stdin(Stdio::piped())
@@ -31,15 +29,15 @@ fn evaluate(rows: &[String]) -> Vec<PyValue> {
         .collect()
 }
 
-fn request(row: &PyDict, arguments: &PyValue) -> String {
-    let mut request = PyDict::new();
+fn request(row: &Record, arguments: &Record) -> String {
+    let mut request = Record::Object(Vec::new());
     request.set("id", field(row, "id").clone());
     request.set("operation", field(row, "operation").clone());
     request.set("arguments", arguments.clone());
-    PyValue::Dict(request).dumps_ascii().expect("row")
+    key(&request)
 }
 
-fn same_answer(answer: &PyValue, want: &PyDict, id: &str) {
+fn same_answer(answer: &Record, want: &Record, id: &str) {
     let answer = dict(answer);
     assert_eq!(text(field(answer, "id")), id);
     assert_eq!(

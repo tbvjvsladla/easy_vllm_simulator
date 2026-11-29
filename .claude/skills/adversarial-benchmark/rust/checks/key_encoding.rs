@@ -8,13 +8,13 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{command, data_path, dict, list, load_json_file, text_of};
+use common::{command, data_path, wire_file, wire_string};
 use std::process::Stdio;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 
-fn int_of(value: Option<&PyValue>) -> i32 {
+fn int_of(value: Option<&Record>) -> i32 {
     match value {
-        Some(PyValue::Int(number)) => number.to_string().parse().expect("small integer"),
+        Some(Record::Integer(number)) => number.parse().expect("small integer"),
         other => panic!("expected an integer, got {other:?}"),
     }
 }
@@ -36,40 +36,38 @@ fn projected(text: &str) -> String {
 
 #[test]
 fn keys_keep_the_kind_the_original_gives_them() {
-    let fixture = load_json_file(&data_path("roofline_verdict/key_encoding_cases.json"));
-    let fixture = dict(&fixture);
+    let fixture = wire_file(&data_path("roofline_verdict/key_encoding_cases.json"));
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("key_encoding_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch");
-    let PyValue::Dict(files) = fixture.get("files").expect("files") else {
+    let Record::Object(files) = fixture.get("files").expect("files") else {
         panic!("files is not an object");
     };
     for (name, content) in files.iter() {
-        let PyValue::Str(content) = content else {
+        let Record::String(content) = content else {
             panic!("file content is not text")
         };
         // JSON inputs hold lone surrogates as escapes: write the text as it is (UTF-8 where encodable)
         std::fs::write(
-            dir.join(name.to_utf8().expect("file name")),
+            dir.join(name.as_str().expect("file name")),
             content
-                .to_utf8()
+                .as_str()
                 .expect("fixture files are text")
                 .as_bytes(),
         )
         .expect("input file");
     }
-    let cases = list(fixture.get("cases").expect("cases").clone());
+    let cases = fixture.get("cases").expect("cases").items().expect("fixture array");
     assert!(cases.len() >= 23, "only {} key cases", cases.len());
     let mut failures = Vec::new();
-    for case in &cases {
-        let case = dict(case);
-        let id = text_of(case.get("id"));
-        let argv: Vec<String> = list(case.get("argv").expect("argv").clone())
+    for case in cases {
+        let id = wire_string(case.get("id"));
+        let argv: Vec<String> = case.get("argv").expect("argv").items().expect("fixture array")
             .iter()
-            .map(|arg| text_of(Some(arg)).replace("{DIR}", dir.to_str().unwrap()))
+            .map(|arg| wire_string(Some(arg)).replace("{DIR}", dir.to_str().unwrap()))
             .collect();
-        let bin = match text_of(case.get("tool")).as_str() {
+        let bin = match wire_string(case.get("tool")).as_str() {
             "verdict_rule" => env!("CARGO_BIN_EXE_verdict_rule"),
             "roofline" => env!("CARGO_BIN_EXE_roofline"),
             other => panic!("unknown tool {other}"),
@@ -82,8 +80,8 @@ fn keys_keep_the_kind_the_original_gives_them() {
         let stderr = projected(&String::from_utf8_lossy(&output.stderr));
         let exit = output.status.code().unwrap_or(-1);
         if exit != int_of(case.get("exit"))
-            || stdout != text_of(case.get("stdout"))
-            || stderr != projected(&text_of(case.get("stderr")))
+            || stdout != wire_string(case.get("stdout"))
+            || stderr != projected(&wire_string(case.get("stderr")))
         {
             failures.push(format!(
                 "{id}: exit {exit} (original {}), stdout {:?}, stderr {:?}",

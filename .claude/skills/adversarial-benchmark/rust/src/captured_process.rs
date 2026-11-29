@@ -8,9 +8,7 @@
 
 use crate::dataset_commands::spawn_failure;
 use crate::guidellm::Failure;
-use crate::pyjson::decode_file_text;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::PyValue;
 use rustix::event::{poll, PollFd, PollFlags};
 use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
 use rustix::io::{read, Errno};
@@ -130,7 +128,7 @@ pub fn seconds_text(limit: Duration) -> String {
 /// when this function returns, so no reader outlives the call.
 pub fn run_captured_within(
     command: &[OsString],
-    shown: &[PyValue],
+    shown: &[PyStr],
     limit: Duration,
     limit_text: &str,
 ) -> Result<Captured, Failure> {
@@ -163,17 +161,18 @@ pub struct ChildSettings {
 /// [`run_captured_within`] with the child's working directory and environment settings.
 pub fn run_captured_in(
     command: &[OsString],
-    shown: &[PyValue],
+    shown: &[PyStr],
     limit: Duration,
     limit_text: &str,
     settings: &ChildSettings,
 ) -> Result<Captured, Failure> {
-    run_captured_in_with_display(
-        command,
-        || PyValue::List(shown.to_vec()).repr(),
-        limit,
-        limit_text,
-        settings,
+    run_captured_in_with_display(command, || command_repr(shown), limit, limit_text, settings)
+}
+
+pub(crate) fn command_repr(words: &[PyStr]) -> String {
+    format!(
+        "[{}]",
+        words.iter().map(PyStr::repr).collect::<Vec<_>>().join(", ")
     )
 }
 
@@ -199,15 +198,10 @@ pub(crate) fn run_captured_in_with_display(
 /// timeout; every bounded caller keeps [`run_captured_within`] / [`run_captured_in`].
 pub fn run_captured_unbounded(
     command: &[OsString],
-    shown: &[PyValue],
+    shown: &[PyStr],
     settings: &ChildSettings,
 ) -> Result<Captured, Failure> {
-    run_child(
-        command,
-        || PyValue::List(shown.to_vec()).repr(),
-        None,
-        settings,
-    )
+    run_child(command, || command_repr(shown), None, settings)
 }
 
 /// The shared body: `limit` is the duration and the text of its `str()`, or `None` for no limit.
@@ -378,7 +372,9 @@ fn captured(status: std::process::ExitStatus, stdout: Pipe, stderr: Pipe) -> Cap
 
 /// A captured stream as `text=True` yields it: strict UTF-8, universal newlines.
 pub fn captured_text(bytes: &[u8]) -> Result<PyStr, Failure> {
-    decode_file_text(bytes).map_err(|error| crate::repeat_api_cli::load_failure(&error))
+    agent_runtime_support::text::decode_file_utf8(bytes)
+        .map(|text| PyStr::new(&text))
+        .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))
 }
 
 #[cfg(test)]
@@ -388,13 +384,13 @@ mod tests {
 
     use super::*;
 
-    fn shell(script: &str, folder: &std::path::Path) -> (Vec<OsString>, Vec<PyValue>) {
+    fn shell(script: &str, folder: &std::path::Path) -> (Vec<OsString>, Vec<PyStr>) {
         let words = ["/bin/sh", "-c", script, "sh"];
         let mut command: Vec<OsString> = words.iter().map(OsString::from).collect();
         command.push(folder.as_os_str().to_owned());
         let shown = command
             .iter()
-            .map(|word| PyValue::str(&word.to_string_lossy()))
+            .map(|word| PyStr::new(&word.to_string_lossy()))
             .collect();
         (command, shown)
     }

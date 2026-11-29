@@ -13,8 +13,15 @@
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::{self, Format, Record};
+
+fn record(text: &str) -> Record {
+    Record::decode(wire::from_str(text).expect("JSON").root())
+}
+
+fn ascii(value: &Record) -> String {
+    value.encode(Format::Ascii).expect("serialisable").to_utf8().expect("ASCII")
+}
 
 fn scratch(label: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -78,26 +85,27 @@ fn full_expected_values_of_the_original_rows_are_accepted_and_timed() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let PyValue::Dict(timing) =
-        loads(std::str::from_utf8(&output.stdout).expect("UTF-8")).expect("one JSON document")
-    else {
+    let timing = record(std::str::from_utf8(&output.stdout).expect("UTF-8"))
+   ;
+        if !matches!(timing, Record::Object(_)) {
         panic!("timing is not an object")
     };
-    assert_eq!(timing.get("cases"), Some(&PyValue::int(rows.len())));
-    assert!(matches!(timing.get("rounds_ns"), Some(PyValue::List(rounds)) if rounds.len() == 2));
+    assert_eq!(timing.get("cases"), Some(&Record::Integer(rows.len().to_string())));
+    assert!(matches!(timing.get("rounds_ns"), Some(Record::Array(rounds)) if rounds.len() == 2));
 }
 
 #[test]
 fn a_wrong_expected_value_is_refused_without_timings() {
     for (index, row) in expected_rows().iter().enumerate() {
         // Change one character of the expected value: any mismatch of the full value is a refusal.
-        let PyValue::Dict(parsed) = loads(row).expect("row") else {
+        let parsed = record(row);
+        if !matches!(parsed, Record::Object(_)) {
             panic!()
         };
-        let Some(PyValue::Str(expected)) = parsed.get("expected_json") else {
+        let Some(Record::String(expected)) = parsed.get("expected_json") else {
             panic!()
         };
-        let expected = expected.to_utf8().expect("ASCII");
+        let expected = expected.as_str().expect("ASCII");
         let wrong = expected.replacen('"', "'", 1).replacen("null", "nul", 1);
         let wrong = if wrong == expected {
             format!("{expected} ")
@@ -105,8 +113,8 @@ fn a_wrong_expected_value_is_refused_without_timings() {
             wrong
         };
         let mut tampered = parsed.clone();
-        tampered.set("expected_json", PyValue::str(&wrong));
-        let line = PyValue::Dict(tampered).dumps_ascii().expect("json");
+        tampered.set("expected_json", Record::String(wrong.into()));
+        let line = ascii(&tampered);
         refused(
             &bench(&(line + "\n"), &format!("wrong{index}")),
             "wrong expected_json",

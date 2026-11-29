@@ -27,8 +27,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 use sweep_stop::dataset_prep::Recorder;
 use sweep_stop::dataset_prep_api::evaluate_operation;
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{self, Record};
+use sweep_stop::json_stream::render_compact_ascii;
 
 fn fail(message: &str) -> ExitCode {
     eprintln!("[dataset_prep_bench] ERROR {message}");
@@ -43,29 +43,31 @@ fn refuse(message: &str) -> ExitCode {
 struct Prepared {
     id: String,
     operation: String,
-    arguments: PyDict,
+    arguments: Record,
     expected_json: Option<String>,
 }
 
 fn prepare(rows: &str, wanted: &[String]) -> Result<Vec<Prepared>, String> {
     let mut found: Vec<Prepared> = Vec::new();
     for line in rows.lines().filter(|line| !line.trim().is_empty()) {
-        let PyValue::Dict(row) = loads(line).map_err(|error| error.to_string())? else {
+        let document = wire::from_str(line).map_err(|error| error.to_string())?;
+        let row = Record::decode(document.root());
+        if !matches!(row, Record::Object(_)) {
             return Err("a row is not an object".to_string());
-        };
+        }
         let text = |key: &str| match row.get(key) {
-            Some(PyValue::Str(text)) => text.to_utf8().ok_or_else(|| format!("{key} is not UTF-8")),
+            Some(Record::String(text)) => text.as_str().map(str::to_owned).ok_or_else(|| format!("{key} is not UTF-8")),
             _ => Err(format!("a row has no string {key}")),
         };
         let arguments = match row.get("arguments") {
-            Some(PyValue::Dict(arguments)) => arguments.clone(),
+            Some(arguments @ Record::Object(_)) => arguments.clone(),
             _ => return Err("a row has no arguments object".to_string()),
         };
         let expected_json = match row.get("expected_json") {
             None => None,
-            Some(PyValue::Str(expected)) => Some(
+            Some(Record::String(expected)) => Some(
                 expected
-                    .to_utf8()
+                    .as_str().map(str::to_owned)
                     .ok_or_else(|| "expected_json is not UTF-8".to_string())?,
             ),
             Some(other) => {
@@ -97,41 +99,6 @@ fn prepare(rows: &str, wanted: &[String]) -> Result<Vec<Prepared>, String> {
         .collect()
 }
 
-/// `json.dumps(value, ensure_ascii=True, separators=(',', ':'))`. Scalars are written by the crate's own scalar writer
-/// (separators do not touch them); only the container punctuation is compact here.
-fn compact_json(value: &PyValue, out: &mut String) -> Result<(), String> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => {
-            out.push('[');
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                compact_json(item, out)?;
-            }
-            out.push(']');
-        }
-        PyValue::Dict(map) => {
-            out.push('{');
-            for (index, (key, item)) in map.iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                out.push_str(
-                    &PyValue::Str(key.clone())
-                        .dumps_ascii()
-                        .map_err(|error| error.to_string())?,
-                );
-                out.push(':');
-                compact_json(item, out)?;
-            }
-            out.push('}');
-        }
-        scalar => out.push_str(&scalar.dumps_ascii().map_err(|error| error.to_string())?),
-    }
-    Ok(())
-}
-
 /// The untimed warm call of one row: it must succeed without a diagnostic and, when the row says what it must return,
 /// return exactly that.
 fn warm(row: &Prepared) -> Result<(), String> {
@@ -154,8 +121,8 @@ fn warm(row: &Prepared) -> Result<(), String> {
         ));
     }
     if let Some(expected) = &row.expected_json {
-        let mut actual = String::new();
-        compact_json(&value, &mut actual)?;
+        let actual = render_compact_ascii(&value)
+            .map_err(|failure| failure.line().to_utf8().unwrap_or_default())?;
         if &actual != expected {
             return Err(format!(
                 "{} ({}) returned a value that differs from expected_json",
@@ -251,7 +218,7 @@ mod tests {
         Prepared {
             id: "r".to_string(),
             operation: "data_arg".to_string(),
-            arguments: PyDict::new(),
+            arguments: Record::Object(Vec::new()),
             expected_json: None,
         }
     }
@@ -275,16 +242,16 @@ mod tests {
         broken.operation = "no_such_operation".to_string();
         assert!(!call(&broken));
         let mut ok = row();
-        ok.arguments.set("kind", PyValue::str("json_file"));
-        ok.arguments.set("path", PyValue::str("/data/x.jsonl"));
+        ok.arguments.set("kind", Record::String("json_file".to_owned().into()));
+        ok.arguments.set("path", Record::String("/data/x.jsonl".to_owned().into()));
         assert!(call(&ok));
     }
 
     #[test]
     fn compact_json_matches_python_separators() {
-        let value = loads(r#"{"a": [1, 2.5, null, "é"], "b": {}, "c": []}"#).unwrap();
-        let mut text = String::new();
-        compact_json(&value, &mut text).unwrap();
+        let document = wire::from_str(r#"{"a": [1, 2.5, null, "é"], "b": {}, "c": []}"#).unwrap();
+        let value = Record::decode(document.root());
+        let text = render_compact_ascii(&value).unwrap();
         assert_eq!(text, r#"{"a":[1,2.5,null,"\u00e9"],"b":{},"c":[]}"#);
     }
 }

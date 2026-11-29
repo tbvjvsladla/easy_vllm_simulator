@@ -2,7 +2,7 @@
 //! use (`na`, `fnum`, `scalar`, table cells), the small text readers (`_read_text`, the two key lookups, the
 //! manifest path labels), the JSON loader that ends the program with status 2, and the repository-root walk.
 //!
-//! All of it mirrors Python on dynamically typed [`PyValue`]s: a wrong-typed argument fails with the exception
+//! Report values use ordered JSON records. A wrong-typed argument fails with the exception
 //! CPython raises, and text read from files keeps universal-newline translation and the decoder's error handling.
 
 use crate::campaign_record::{CampaignField, CampaignRecord};
@@ -11,9 +11,7 @@ use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pyfs;
 use agent_runtime_support::text::{is_digit_point as is_python_digit, is_space_point as is_python_space, lit, CodePointString as PyStr};
-use crate::pyvalue::{DumpError, PyValue};
-use crate::repeat_api_cli::load_failure;
-use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::json::wire::{EncodeError, Record, Text};
 use agent_runtime_support::repr_text::{exact, format_fixed_decimal};
 use agent_runtime_support::serde_json::Value;
 
@@ -24,11 +22,6 @@ pub type Res<T> = Result<T, Failure>;
 
 pub fn py(text: &str) -> PyStr {
     PyStr::new(text)
-}
-
-/// `str(value)`.
-pub fn display(value: &PyValue) -> PyStr {
-    value.display_text()
 }
 
 /// Text used by the existing reports for S1 JSON values. Only nested strings are quoted.
@@ -52,7 +45,7 @@ pub(crate) fn json_text(value: &Value, style: JsonText) -> PyStr {
 }
 
 /// The CLI pretty encoder has the same generator and float-call limits as the wire encoder.
-pub(crate) fn cli_pretty_json(value: &Value) -> Result<PyStr, DumpError> {
+pub(crate) fn cli_pretty_json(value: &Value) -> Result<PyStr, EncodeError> {
     format_json_text(
         value,
         JsonText::Pretty,
@@ -64,7 +57,7 @@ fn format_json_text(
     value: &Value,
     style: JsonText,
     max_depth: Option<usize>,
-) -> Result<PyStr, DumpError> {
+) -> Result<PyStr, EncodeError> {
     fn write_string(value: &str, text: &mut PyStr, style: JsonText) {
         if style == JsonText::Display {
             text.push_str(&exact::repr_str(value));
@@ -107,14 +100,14 @@ fn format_json_text(
         depth: usize,
         style: JsonText,
         max_depth: Option<usize>,
-    ) -> Result<(), DumpError> {
+    ) -> Result<(), EncodeError> {
         if max_depth.is_some_and(|limit| {
             depth >= limit
                 && (value.is_array()
                     || value.is_object()
                     || value.as_number().is_some_and(|number| number.is_f64()))
         }) {
-            return Err(DumpError::TooDeep);
+            return Err(EncodeError::TooDeep);
         }
         match value {
             Value::Null => text.push_str(if style == JsonText::Display {
@@ -252,34 +245,6 @@ fn fold_ascii_upper(code_point: u32) -> u32 {
     }
 }
 
-/// `v is None or (isinstance(v, str) and v.strip().upper() in ("", "NA", "N/A"))`.
-fn is_missing(value: &PyValue) -> bool {
-    match value.peel() {
-        PyValue::None => true,
-        PyValue::Str(text) => stripped_upper_is(text, &["", "NA", "N/A"]),
-        _ => false,
-    }
-}
-
-/// `na(v, suffix)` of `render_report`: `N/A` for a missing value, else `"%s%s" % (v, suffix)`.
-pub fn na_with_suffix(value: &PyValue, suffix: &PyValue) -> PyStr {
-    if is_missing(value) {
-        return lit!("N/A");
-    }
-    let mut text = display(value);
-    text.push_py(&display(suffix));
-    text
-}
-
-/// `na(v)` of `render_report`/`render_max_report` without a suffix: `N/A` or `str(v)`.
-pub fn na(value: &PyValue) -> PyStr {
-    if is_missing(value) {
-        lit!("N/A")
-    } else {
-        display(value)
-    }
-}
-
 pub(crate) fn na_field(value: CampaignField<'_>) -> PyStr {
     if value.is_null()
         || value
@@ -305,11 +270,6 @@ pub(crate) fn na_json(value: &Value) -> PyStr {
     }
 }
 
-/// `_cell(v)`: `N/A` or the text with whitespace runs collapsed and `|` escaped, so a table row cannot break.
-pub fn table_cell(value: &PyValue) -> PyStr {
-    collapse_cell(na(value))
-}
-
 fn collapse_cell(shown: PyStr) -> PyStr {
     let mut out: Vec<u32> = Vec::with_capacity(shown.len());
     let mut first = true;
@@ -330,17 +290,6 @@ fn collapse_cell(shown: PyStr) -> PyStr {
         }
     }
     PyStr::from_code_points(out)
-}
-
-/// `fnum(v, fmt, suffix)`: `(fmt % float(v)) + suffix`, or `N/A` when that raises `TypeError` or `ValueError`.
-/// Any other exception (an integer too large for a float, a zero divisor, ...) is not caught by the original.
-pub fn fnum(value: &PyValue, fmt: &PyValue, suffix: &PyValue) -> Res<PyValue> {
-    format_numeric(
-        CampaignField::Wire(value),
-        CampaignField::Wire(fmt),
-        CampaignField::Wire(suffix),
-    )
-    .map(CampaignRecord::into_wire)
 }
 
 pub(crate) fn format_numeric(
@@ -380,37 +329,12 @@ fn is_type_or_value(failure: &Failure) -> bool {
     matches!(failure.class, "TypeError" | "ValueError")
 }
 
-/// `fnum(v)` with the default format `%.2f` and no suffix, as a string.
-pub fn fnum_default(value: &PyValue) -> Res<PyStr> {
-    format_report_number(CampaignField::Wire(value))
-}
-
 fn format_report_number(value: CampaignField<'_>) -> Res<PyStr> {
     match value.coerce_float() {
         Ok(number) => Ok(py(&format_fixed_decimal(number, 2))),
         Err(error) if error.is_type_or_value_error() => Ok(lit!("N/A")),
         Err(error) => Err(error.into()),
     }
-}
-
-fn report_dump_error(error: DumpError) -> Failure {
-    let text = error.to_string();
-    Failure::new(
-        error.python_type(),
-        text.strip_prefix(&format!("{}: ", error.python_type()))
-            .unwrap_or(&text),
-    )
-}
-
-/// `scalar(v)` of the certificate writer: a flat-YAML scalar. `N/A` for missing, `true`/`false` for booleans, the
-/// text otherwise, double-quoted when it holds a character YAML would read as syntax (and is not a plain number).
-pub fn yaml_scalar(value: &PyValue) -> PyStr {
-    match value.peel() {
-        PyValue::None => return lit!("N/A"),
-        PyValue::Bool(flag) => return py(if *flag { "true" } else { "false" }),
-        _ => {}
-    }
-    yaml_scalar_text(display(value))
 }
 
 fn yaml_scalar_text(text: PyStr) -> PyStr {
@@ -449,14 +373,14 @@ fn yaml_scalar_text(text: PyStr) -> PyStr {
 
 /// `os.stat(value)`'s argument check for a value that is not a string: integers are file descriptors (never a
 /// directory here), anything else is the `TypeError` `os.path.isdir` lets through.
-pub fn stat_path_argument(value: &PyValue) -> Res<()> {
-    match value.peel() {
-        PyValue::Int(_) | PyValue::Bool(_) => Ok(()),
+pub(crate) fn stat_path_argument(kind: &str) -> Res<()> {
+    match kind {
+        "int" | "bool" => Ok(()),
         other => Err(Failure::new(
             "TypeError",
             &format!(
                 "stat: path should be string, bytes, os.PathLike or integer, not {}",
-                other.type_name()
+                other
             ),
         )),
     }
@@ -472,8 +396,8 @@ fn current_directory() -> PyStr {
 /// `repo_root(start)`: the nearest ancestor of `abspath(start)` holding a `.git` directory, else the working
 /// directory. (The original loops forever on a path whose parent is itself, such as `//x`; this stops and returns
 /// the working directory.)
-pub fn repo_root(start: &PyValue) -> Res<PyStr> {
-    let mut directory = ospath::abspath(&ospath::fspath(start)?)?;
+pub(crate) fn repo_root(start: &impl ReportValue) -> Res<PyStr> {
+    let mut directory = ospath::abspath(&ospath::fspath_field(start.as_record_field())?)?;
     while !directory.equals("/") {
         if ospath::isdir(&ospath::join_all(&directory, &[".git"])) {
             return Ok(directory);
@@ -543,8 +467,8 @@ pub fn lossy_text_replacing_errors(bytes: &[u8]) -> PyStr {
 
 /// `_read_text(path)`: the file's text (undecodable bytes replaced), or `""` for anything that is an `OSError` or a
 /// `TypeError` (a missing file, a directory, a path that is not text).
-pub fn read_text_or_empty(path: &PyValue) -> Res<PyStr> {
-    let Ok(path) = ospath::fspath(path) else {
+pub(crate) fn read_text_or_empty(path: &impl ReportValue) -> Res<PyStr> {
+    let Ok(path) = ospath::fspath_field(path.as_record_field()) else {
         return Ok(PyStr::default());
     };
     match pyfs::read_bytes(&path) {
@@ -556,13 +480,10 @@ pub fn read_text_or_empty(path: &PyValue) -> Res<PyStr> {
 
 /// `open(path, encoding="utf-8").read()` with strict decoding: `Ok(None)` for an `OSError`, the decoder's failure
 /// otherwise.
-pub fn read_text_strict_or_none(path: &PyValue) -> Res<Option<PyStr>> {
-    let path = ospath::fspath(path)?;
+pub(crate) fn read_text_strict_or_none(path: &impl ReportValue) -> Res<Option<PyStr>> {
+    let path = ospath::fspath_field(path.as_record_field())?;
     match pyfs::read_bytes(&path) {
-        Ok(bytes) => match crate::pyjson::decode_file_text(&bytes) {
-            Ok(text) => Ok(Some(text)),
-            Err(error) => Err(load_failure(&error)),
-        },
+        Ok(bytes) => crate::captured_process::captured_text(&bytes).map(Some),
         Err(failure) if failure.class == "ValueError" => Err(failure),
         Err(_) => Ok(None),
     }
@@ -576,11 +497,8 @@ fn read_report_bytes(path: &PyStr) -> Res<Vec<u8>> {
 }
 
 fn parse_report_record(bytes: &[u8]) -> Res<CampaignRecord> {
-    let text = crate::pyjson::decode_file_utf8(bytes).map_err(|error| load_failure(&error))?;
-    // A decimal may need the exact wire decoder and still fit the native renderer afterward.
-    CampaignRecord::parse(&text)
-        .map(CampaignRecord::into_native_if_lossless)
-        .map_err(|error| load_failure(&error))
+    CampaignRecord::parse_file(bytes)
+        .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))
 }
 
 pub(crate) fn read_report_record(path: &PyStr) -> Res<CampaignRecord> {
@@ -603,20 +521,16 @@ pub(crate) fn load_report_record_or_exit(
 
 /// `load(path, label)` of the three renderers: the JSON document of a file, or — for any exception — a line
 /// `"<tag> ERROR <label>: <reason>"` on stderr and `SystemExit(2)`.
-pub fn load_json_or_exit(
-    path: &PyValue,
+pub(crate) fn load_json_or_exit(
+    path: &Record,
     tag: &str,
-    label: &PyValue,
+    label: &Record,
     diagnostics: &mut Diagnostics,
-) -> Res<PyValue> {
-    let result = ospath::fspath(path).and_then(|path| {
-        load_report_file(&path, |bytes| {
-            let text =
-                crate::pyjson::decode_file_utf8(bytes).map_err(|error| load_failure(&error))?;
-            crate::pyjson::loads(&text).map_err(|error| load_failure(&error))
-        })
-    });
-    report_load_outcome(result, tag, || display(label), diagnostics)
+) -> Res<Record> {
+    let result = ospath::fspath_field(CampaignField::Open(path))
+        .and_then(|path| load_report_file(&path, parse_report_record))
+        .map(CampaignRecord::into_open);
+    report_load_outcome(result, tag, || label.display(), diagnostics)
 }
 
 fn load_report_file<T>(path: &PyStr, decode: impl FnOnce(&[u8]) -> Res<T>) -> Res<T> {
@@ -755,7 +669,7 @@ pub fn grep_env(text: &PyStr, key: &PyStr) -> Option<PyStr> {
 /// `manifest_path_labels(manifest_path)`: for each top-level `<name>_path: /absolute/value` of a manifest, the
 /// pair `(value without trailing slashes, "<manifest.<name>>")`, longest value first. A manifest that cannot be
 /// opened gives no labels; one that is not UTF-8 is the decoder's failure.
-pub fn manifest_path_labels(manifest_path: &PyValue) -> Res<Vec<(PyStr, PyStr)>> {
+pub(crate) fn manifest_path_labels(manifest_path: &impl ReportValue) -> Res<Vec<(PyStr, PyStr)>> {
     let Some(text) = read_text_strict_or_none(manifest_path)? else {
         return Ok(Vec::new());
     };
@@ -836,6 +750,7 @@ pub(crate) trait ReportValue: Clone + 'static {
     fn array(values: Vec<Self>) -> Self;
 
     fn field(&self, key: &str) -> Option<&Self>;
+    fn entries(&self) -> Vec<(PyStr, &Self)>;
     fn visit_fields(&self, visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()>;
     fn is_object(&self) -> bool;
     fn as_array(&self) -> Option<&[Self]>;
@@ -852,7 +767,6 @@ pub(crate) trait ReportValue: Clone + 'static {
     fn dumps(&self) -> Res<PyStr>;
     fn same_value(&self, other: &Self) -> bool;
     fn bench_mode_kind(&self) -> &'static str;
-    fn to_legacy(&self) -> std::borrow::Cow<'_, PyValue>;
     fn as_record_field(&self) -> crate::campaign_record::CampaignField<'_>;
 
     fn checked_field(&self, key: &str) -> Res<Option<&Self>> {
@@ -868,7 +782,7 @@ pub(crate) trait ReportValue: Clone + 'static {
 
     fn required(&self, key: &str) -> Res<&Self> {
         match self.type_name() {
-            "dict" => self.field(key).ok_or_else(|| crate::pydyn::key_error(key)),
+            "dict" => self.field(key).ok_or_else(|| Failure::new("KeyError", &agent_runtime_support::repr_text::exact::repr_str(key))),
             "list" => Err(Failure::new(
                 "TypeError",
                 "list indices must be integers or slices, not str",
@@ -971,6 +885,10 @@ impl ReportValue for Value {
         self.as_object()?.get(key)
     }
 
+    fn entries(&self) -> Vec<(PyStr, &Self)> {
+        self.as_object().into_iter().flatten().map(|(key, value)| (PyStr::new(key), value)).collect()
+    }
+
     fn visit_fields(&self, mut visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()> {
         self.as_object()
             .expect("an object")
@@ -1046,7 +964,7 @@ impl ReportValue for Value {
         let number = match self {
             Value::Number(number) => number.as_f64().expect("finite JSON number"),
             Value::Bool(flag) => f64::from(u8::from(*flag)),
-            Value::String(text) => match crate::pynumber::float_from_str(&py(text)) {
+            Value::String(text) => match agent_runtime_support::decimal::float_from_points(py(text).code_points()) {
                 Ok(number) => number,
                 Err(error) if error.is_type_or_value_error() => return Ok(lit!("N/A")),
                 Err(error) => return Err(error.into()),
@@ -1090,14 +1008,15 @@ impl ReportValue for Value {
                     })
             }
             (Value::Number(_) | Value::Bool(_), Value::Number(_) | Value::Bool(_)) => {
-                self == other || crate::pydyn::equals(&PyValue::from(self), &PyValue::from(other))
+                use crate::campaign_record::CampaignField;
+
+                CampaignField::Native(self)
+                    .number()
+                    .zip(CampaignField::Native(other).number())
+                    .is_some_and(|(left, right)| left.order(&right).is_some_and(std::cmp::Ordering::is_eq))
             }
             _ => self == other,
         }
-    }
-
-    fn to_legacy(&self) -> std::borrow::Cow<'_, PyValue> {
-        std::borrow::Cow::Owned(PyValue::from(self))
     }
 
     fn as_record_field(&self) -> crate::campaign_record::CampaignField<'_> {
@@ -1155,6 +1074,10 @@ impl ReportValue for Record {
 
     fn field(&self, key: &str) -> Option<&Self> {
         self.get(key)
+    }
+
+    fn entries(&self) -> Vec<(PyStr, &Self)> {
+        self.members().iter().map(|(key, value)| (PyStr::from_code_points(key.code_points().collect()), value)).collect()
     }
 
     fn visit_fields(&self, mut visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()> {
@@ -1239,9 +1162,7 @@ impl ReportValue for Record {
     }
 
     fn dumps(&self) -> Res<PyStr> {
-        CampaignField::Open(self)
-            .dumps_compact()
-            .map_err(report_dump_error)
+        crate::campaign_record::dump_open(self, None, false, false).map_err(crate::campaign_record::record_encode_failure)
     }
 
     fn same_value(&self, other: &Self) -> bool {
@@ -1252,162 +1173,8 @@ impl ReportValue for Record {
         crate::classify_cell::bench_mode_kind_field(CampaignField::Open(self))
     }
 
-    fn to_legacy(&self) -> std::borrow::Cow<'_, PyValue> {
-        std::borrow::Cow::Owned(CampaignField::Open(self).to_wire())
-    }
-
     fn as_record_field(&self) -> CampaignField<'_> {
         CampaignField::Open(self)
-    }
-}
-
-impl ReportValue for PyValue {
-    fn null() -> &'static Self {
-        static NULL: PyValue = PyValue::None;
-        &NULL
-    }
-
-    fn empty_object() -> &'static Self {
-        static EMPTY: std::sync::LazyLock<PyValue> =
-            std::sync::LazyLock::new(|| PyValue::Dict(Default::default()));
-        &EMPTY
-    }
-
-    fn empty_array() -> &'static Self {
-        static EMPTY: PyValue = PyValue::List(Vec::new());
-        &EMPTY
-    }
-
-    fn string(text: &str) -> Self {
-        PyValue::str(text)
-    }
-
-    fn from_text(text: PyStr) -> Self {
-        PyValue::Str(text)
-    }
-
-    fn int(number: i64) -> Self {
-        PyValue::int(number)
-    }
-
-    fn flag(value: bool) -> Self {
-        PyValue::Bool(value)
-    }
-
-    fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Self)>) -> Self {
-        let mut map = crate::pyvalue::PyDict::new();
-        for (key, value) in fields {
-            map.set(key, value);
-        }
-        PyValue::Dict(map)
-    }
-
-    fn array(values: Vec<Self>) -> Self {
-        PyValue::List(values)
-    }
-
-    fn field(&self, key: &str) -> Option<&Self> {
-        crate::pydyn::as_get_target(self).ok()?.get(key)
-    }
-
-    fn visit_fields(&self, mut visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()> {
-        crate::pydyn::as_get_target(self)?
-            .iter()
-            .try_for_each(|(key, value)| visit(key.to_utf8().as_deref(), value))
-    }
-
-    fn is_object(&self) -> bool {
-        matches!(self.peel(), PyValue::Dict(_))
-    }
-
-    fn as_array(&self) -> Option<&[Self]> {
-        match self.peel() {
-            PyValue::List(items) => Some(items),
-            _ => None,
-        }
-    }
-
-    fn as_text(&self) -> Option<PyStr> {
-        match self.peel() {
-            PyValue::Str(text) => Some(text.clone()),
-            _ => None,
-        }
-    }
-
-    fn is_null(&self) -> bool {
-        matches!(self.peel(), PyValue::None)
-    }
-
-    fn truthy(&self) -> bool {
-        self.is_truthy()
-    }
-
-    fn type_name(&self) -> &'static str {
-        PyValue::type_name(self)
-    }
-
-    fn required(&self, key: &str) -> Res<&Self> {
-        crate::pydyn::subscript(self, key)
-    }
-
-    fn items(&self) -> Res<std::borrow::Cow<'_, [Self]>> {
-        use crate::pydyn::Items;
-        use std::borrow::Cow;
-        match crate::pydyn::iterate_borrowed(self)? {
-            Items::Borrowed(items) => Ok(Cow::Borrowed(items)),
-            Items::Built(items) => Ok(Cow::Owned(items)),
-        }
-    }
-
-    fn length(&self) -> Option<usize> {
-        match self.peel() {
-            PyValue::List(items) | PyValue::Tuple(items) => Some(items.len()),
-            PyValue::Dict(fields) => Some(fields.len()),
-            PyValue::Str(text) => Some(text.len()),
-            PyValue::Bytes(bytes) => Some(bytes.len()),
-            _ => None,
-        }
-    }
-
-    fn display(&self) -> PyStr {
-        display(self)
-    }
-
-    fn na(&self) -> PyStr {
-        na(self)
-    }
-
-    fn format_number(&self) -> Res<PyStr> {
-        fnum_default(self)
-    }
-
-    fn decimal(&self) -> Res<PyStr> {
-        match self.peel() {
-            PyValue::Int(number) => Ok(py(&number.to_string())),
-            PyValue::Bool(flag) => Ok(py(if *flag { "1" } else { "0" })),
-            PyValue::Float(number) => decimal_float(*number),
-            _ => Err(decimal_type_error(self.type_name())),
-        }
-    }
-
-    fn dumps(&self) -> Res<PyStr> {
-        self.dumps_unicode().map_err(report_dump_error)
-    }
-
-    fn same_value(&self, other: &Self) -> bool {
-        crate::pydyn::equals(self, other)
-    }
-
-    fn to_legacy(&self) -> std::borrow::Cow<'_, PyValue> {
-        std::borrow::Cow::Borrowed(self)
-    }
-
-    fn as_record_field(&self) -> crate::campaign_record::CampaignField<'_> {
-        crate::campaign_record::CampaignField::Wire(self)
-    }
-
-    fn bench_mode_kind(&self) -> &'static str {
-        crate::classify_cell::bench_mode_kind(self)
     }
 }
 
@@ -1431,7 +1198,7 @@ fn decimal_float(number: f64) -> Res<PyStr> {
             "cannot convert float infinity to integer",
         ));
     }
-    let integer = crate::pynumber::int_from_float(number).map_err(Failure::from)?;
+    let integer = agent_runtime_support::decimal::int_from_float(number).map_err(Failure::from)?;
     Ok(py(&integer.to_string()))
 }
 
@@ -1462,12 +1229,4 @@ pub(crate) fn join_report_items<V: ReportValue>(separator: &str, value: &V) -> R
         })
     });
     Ok(join_text(separator, strings.collect::<Res<Vec<_>>>()?))
-}
-
-pub(crate) fn native_inputs<const N: usize>(inputs: [&PyValue; N]) -> Option<[Value; N]> {
-    let mut native = [const { Value::Null }; N];
-    for (output, input) in native.iter_mut().zip(inputs) {
-        *output = Value::try_from(input).ok()?;
-    }
-    Some(native)
 }

@@ -22,7 +22,8 @@ use crate::stdout::OutputFailure;
 use crate::terminal;
 use agent_runtime_support::decimal::BigInt;
 use agent_runtime_support::text::CodePointString as Text;
-use agent_runtime_support::pyvalue::DumpError;
+use agent_runtime_support::json::wire::EncodeError;
+use crate::campaign_record::encode_error_text;
 use agent_runtime_support::serde_json::Value;
 use role_contract::pyprofile::{self, encode_stream, EncodeFailure, Errors, TextProfile};
 use role_contract::topology::Frame;
@@ -344,7 +345,7 @@ fn dump(
             BudgetField::Integer(value) => {
                 let decimal = value.to_string();
                 if decimal.trim_start_matches('-').len() > 4300 {
-                    return Err(DumpStop::Value(DumpError::IntegerTooLong));
+                    return Err(DumpStop::Value(EncodeError::IntegerTooLong));
                 }
                 Text::new(&decimal)
             }
@@ -361,7 +362,7 @@ fn dump(
 }
 
 enum DumpStop {
-    Value(DumpError),
+    Value(EncodeError),
     Stream(Stop),
 }
 
@@ -413,8 +414,7 @@ pub fn observe_event(
             .to_utf8()
             .expect("ASCII JSON"),
         CampaignRecord::Open(value) => CampaignRecord::open_ascii(&value, false)
-            .map_err(|error| error.to_string())?.to_utf8().expect("ASCII JSON"),
-        CampaignRecord::Wire(value) => value.dumps_ascii().map_err(|error| error.to_string())?,
+            .map_err(encode_error_text)?.to_utf8().expect("ASCII JSON"),
     };
     std::fs::OpenOptions::new()
         .create(true)
@@ -621,7 +621,7 @@ fn dump_failed(
         }
         DumpStop::Value(error) => control_failure(
             io,
-            &format!("json.dump failed in a shape this program does not model: {error}"),
+            &format!("json.dump failed in a shape this program does not model: {}", encode_error_text(error)),
         ),
     }
 }

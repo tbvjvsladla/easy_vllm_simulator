@@ -17,11 +17,10 @@ use crate::campaign_record::CampaignField;
 use crate::guidellm::Failure;
 use crate::json_bytes::loads_bytes;
 use crate::json_stream::{dump_indented, open_for_writing, ChunkSink, FileSink};
-use crate::pydyn::{as_get_target, subscript, Text};
 use crate::pyfs::{os_error_class, read_bytes};
-use crate::pyjson::{decode_file_text, loads_text};
 use agent_runtime_support::text::{decimal_point_value as decimal_digit_value, CodePointString as PyStr};
-use crate::pyvalue::{PyDict, PyValue};
+use crate::report_support::ReportValue;
+use agent_runtime_support::json::wire::{self, Record, Text};
 use std::io::Read;
 use std::time::Duration;
 
@@ -158,8 +157,8 @@ fn is_release_version(text: &[u32]) -> bool {
 
 /// `version_from_tag(tag)`: a release tag as a version string. It never guesses - anything that is not a
 /// non-empty string, or whose form is not `v?<digits>.<digits>...`, is a `ValueError`.
-pub fn version_from_tag(tag: &PyValue) -> Result<PyStr, Failure> {
-    version_from_field(CampaignField::Wire(tag))
+pub fn version_from_tag(tag: &Record) -> Result<PyStr, Failure> {
+    version_from_field(CampaignField::Open(tag))
 }
 
 pub(crate) fn version_from_field(tag: CampaignField<'_>) -> Result<PyStr, Failure> {
@@ -186,41 +185,35 @@ pub(crate) fn version_from_field(tag: CampaignField<'_>) -> Result<PyStr, Failur
 }
 
 /// `image_ref(version, repo)`: `ghcr.io/<repo>:v<version>`, each part rendered with `%s`.
-pub fn image_ref(version: &PyValue, repo: &PyValue) -> PyStr {
-    image_from_fields(CampaignField::Wire(version), CampaignField::Wire(repo))
-}
-
-pub(crate) fn image_from_fields(version: CampaignField<'_>, repo: CampaignField<'_>) -> PyStr {
-    Text::new()
-        .lit(IMAGE_HOST)
-        .lit("/")
-        .str(&repo.display_text())
-        .lit(":v")
-        .str(&version.display_text())
-        .done()
+pub fn image_ref(version: &Record, repo: &Record) -> PyStr {
+    let mut reference = PyStr::new(IMAGE_HOST);
+    reference.push_str("/");
+    reference.push_py(&repo.display());
+    reference.push_str(":v");
+    reference.push_py(&version.display());
+    reference
 }
 
 /// `resolution(version, source, repo, published_utc)`: the record of one resolution. `published_utc` is what the
 /// upstream said; no clock is read.
 pub fn resolution(
-    version: &PyValue,
-    source: &PyValue,
-    repo: &PyValue,
-    published_utc: &PyValue,
-) -> PyDict {
+    version: &Record,
+    source: &Record,
+    repo: &Record,
+    published_utc: &Record,
+) -> Record {
     let reference = image_ref(version, repo);
-    let mut map = PyDict::new();
-    map.set("tool", PyValue::str("guidellm"));
-    map.set("repo", repo.clone());
-    map.set("version", version.clone());
-    map.set("version_source", source.clone());
-    map.set("published_utc", published_utc.clone());
-    map.set("image_ref", PyValue::Str(reference.clone()));
-    map.set(
-        "pull_command",
-        PyValue::Str(Text::new().lit("docker pull ").str(&reference).done()),
-    );
-    map
+    let mut pull = PyStr::new("docker pull ");
+    pull.push_py(&reference);
+    Record::object([
+        ("tool", Record::string("guidellm")),
+        ("repo", repo.clone()),
+        ("version", version.clone()),
+        ("version_source", source.clone()),
+        ("published_utc", published_utc.clone()),
+        ("image_ref", Record::from_text(reference)),
+        ("pull_command", Record::from_text(pull)),
+    ])
 }
 
 // ── the release request ─────────────────────────────────────────────────────────
@@ -240,17 +233,16 @@ pub struct ReleaseRequest {
 
 impl ReleaseRequest {
     /// `{url, method, headers: {lowercase name: value}, timeout}` - what a transport was asked for.
-    pub fn to_value(&self) -> PyValue {
-        let mut headers = PyDict::new();
-        for (name, value) in &self.headers {
-            headers.set(&name.to_ascii_lowercase(), PyValue::str(value));
-        }
-        let mut map = PyDict::new();
-        map.set("url", PyValue::Str(self.full_url.clone()));
-        map.set("method", PyValue::str(self.method));
-        map.set("headers", PyValue::Dict(headers));
-        map.set("timeout", PyValue::int(self.timeout.as_secs()));
-        PyValue::Dict(map)
+    pub fn to_value(&self) -> Record {
+        let headers = self.headers.iter().map(|(name, value)| {
+            (name.to_ascii_lowercase().into(), Record::string(value))
+        }).collect();
+        Record::object([
+            ("url", Record::from_text(self.full_url.clone())),
+            ("method", Record::string(self.method)),
+            ("headers", Record::Object(headers)),
+            ("timeout", Record::Integer(self.timeout.as_secs().to_string())),
+        ])
     }
 }
 
@@ -294,13 +286,11 @@ fn check_selector(selector: &[u32]) -> Result<(), Failure> {
 
 /// The request for the latest release of `repo` (`LATEST_API % repo`, `urllib.request.Request`). Fails the way
 /// `urllib`/`http.client` do before any connection is made.
-pub fn latest_request(repo: &PyValue) -> Result<ReleaseRequest, Failure> {
-    let full_url = Text::new()
-        .lit(API_ORIGIN)
-        .lit("/repos/")
-        .val(repo)
-        .lit("/releases/latest")
-        .done();
+pub fn latest_request(repo: &Record) -> Result<ReleaseRequest, Failure> {
+    let mut full_url = PyStr::new(API_ORIGIN);
+    full_url.push_str("/repos/");
+    full_url.push_py(&repo.display());
+    full_url.push_str("/releases/latest");
     let points = full_url.code_points();
     // `Request.full_url` splits the fragment off at the last `#`; it is not sent.
     let end = points
@@ -382,7 +372,7 @@ pub fn read_failure(error: &std::io::Error) -> Failure {
 
 /// `fetch_latest(repo, opener)`: the JSON document the releases API answers with, whatever it is. The response is closed
 /// when the call ends, whether it returned or raised.
-pub fn fetch_latest(repo: &PyValue, transport: &dyn ReleaseTransport) -> Result<PyValue, Failure> {
+pub fn fetch_latest(repo: &Record, transport: &dyn ReleaseTransport) -> Result<Record, Failure> {
     let request = latest_request(repo)?;
     fetch_request(&request, transport)
 }
@@ -391,45 +381,41 @@ pub fn fetch_latest(repo: &PyValue, transport: &dyn ReleaseTransport) -> Result<
 pub fn fetch_request(
     request: &ReleaseRequest,
     transport: &dyn ReleaseTransport,
-) -> Result<PyValue, Failure> {
+) -> Result<Record, Failure> {
     let mut response = transport.open(request)?;
     let outcome = read_document(response.as_mut());
     drop(response);
     outcome
 }
 
-fn read_document(response: &mut dyn Read) -> Result<PyValue, Failure> {
+fn read_document(response: &mut dyn Read) -> Result<Record, Failure> {
     let mut bytes = Vec::new();
     response
         .read_to_end(&mut bytes)
         .map_err(|error| read_failure(&error))?;
-    loads_bytes(&bytes).map_err(|error| crate::repeat_api_cli::load_failure(&error))
+    loads_bytes(&bytes)
 }
 
 // ── merging into the record ─────────────────────────────────────────────────────
 
-fn text_path(path: &PyValue) -> Result<PyStr, Failure> {
-    match path.peel() {
-        PyValue::Str(text) => Ok(text.clone()),
-        other => Err(Failure::new(
-            "TypeError",
-            &format!(
-                "expected str, bytes or os.PathLike object, not {}",
-                other.type_name()
-            ),
-        )),
-    }
+fn text_path(path: &Record) -> Result<PyStr, Failure> {
+    path.as_text().ok_or_else(|| Failure::new(
+        "TypeError",
+        &format!("expected str, bytes or os.PathLike object, not {}", path.type_name()),
+    ))
 }
 
 /// `json.load(open(path, encoding="utf-8"))`.
-pub fn load_record(path: &PyStr) -> Result<PyValue, Failure> {
+pub fn load_record(path: &PyStr) -> Result<Record, Failure> {
     let bytes = read_bytes(path)?;
-    let text =
-        decode_file_text(&bytes).map_err(|error| crate::repeat_api_cli::load_failure(&error))?;
-    loads_text(&text).map_err(|error| crate::repeat_api_cli::load_failure(&error))
+    let text = agent_runtime_support::text::decode_file_utf8(&bytes)
+        .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))?;
+    wire::from_str(&text)
+        .map(|document| Record::decode(document.root()))
+        .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))
 }
 
-fn no_attribute(value: &PyValue, name: &str) -> Failure {
+fn no_attribute(value: &Record, name: &str) -> Failure {
     Failure::new(
         "AttributeError",
         &format!("'{}' object has no attribute '{name}'", value.type_name()),
@@ -437,26 +423,58 @@ fn no_attribute(value: &PyValue, name: &str) -> Failure {
 }
 
 /// `container.setdefault(key, {})` for a string key: the stored value, an empty dict when it was absent.
-fn setdefault_empty<'a>(container: &'a mut PyValue, key: &str) -> Result<&'a mut PyValue, Failure> {
-    match container {
-        PyValue::Dict(map) => {
-            if !map.contains_key(key) {
-                map.set(key, PyValue::Dict(PyDict::new()));
-            }
-            Ok(map.get_mut(key).expect("present or just inserted"))
+fn setdefault_empty<'a>(container: &'a mut Record, key: &str) -> Result<&'a mut Record, Failure> {
+    let Record::Object(fields) = container else {
+        return Err(no_attribute(container, "setdefault"));
+    };
+    let index = fields.iter().position(|(field, _)| field.as_str() == Some(key));
+    Ok(empty_entry(fields, index, key.to_owned().into()))
+}
+
+fn empty_entry<'a>(
+    fields: &'a mut Vec<(Text<'static>, Record)>,
+    index: Option<usize>,
+    key: Text<'static>,
+) -> &'a mut Record {
+    let index = index.unwrap_or_else(|| {
+        let index = fields.len();
+        fields.push((key, Record::Object(Vec::new())));
+        index
+    });
+    &mut fields[index].1
+}
+
+/// A JSON scalar can name a version. Files contain text keys only, so a
+/// numeric, boolean or null key always occupies its own insertion position.
+fn version_entry<'a>(
+    fields: &'a mut Vec<(Text<'static>, Record)>,
+    version: &Record,
+) -> Result<&'a mut Record, Failure> {
+    match version {
+        Record::String(key) => {
+            let index = fields.iter().position(|(current, _)| {
+                current.code_points().eq(key.code_points())
+            });
+            Ok(empty_entry(fields, index, key.clone()))
         }
-        other => Err(no_attribute(other, "setdefault")),
+        Record::Array(_) | Record::Object(_) => Err(Failure::new(
+            "TypeError", &format!("unhashable type: '{}'", version.type_name()),
+        )),
+        scalar => {
+            let key = crate::repeat_api_cli::ascii_record(scalar)?;
+            Ok(empty_entry(fields, None, key.into()))
+        }
     }
 }
 
 /// `target[key] = value` for a string key.
-fn assign(target: &mut PyValue, key: &str, value: PyValue) -> Result<(), Failure> {
+fn assign(target: &mut Record, key: &str, value: Record) -> Result<(), Failure> {
     match target {
-        PyValue::Dict(map) => {
-            map.set(key, value);
+        Record::Object(_) => {
+            target.set(key, value);
             Ok(())
         }
-        PyValue::List(_) => Err(Failure::new(
+        Record::Array(_) => Err(Failure::new(
             "TypeError",
             "list indices must be integers or slices, not str",
         )),
@@ -477,35 +495,32 @@ fn assign(target: &mut PyValue, key: &str, value: PyValue) -> Result<(), Failure
 /// decode the file; `tools`, `guidellm` and `versions` are taken (or created) in turn; `res["version"]` names the row;
 /// the row is filled; the file is truncated and the document written in chunks, so a failing write leaves the part
 /// already written. The digest is stored only when it is truthy, `published_utc` only when it is.
-pub fn merge_record(path: &PyValue, res: &PyValue, digest: &PyValue) -> Result<PyValue, Failure> {
+pub fn merge_record(path: &Record, res: &Record, digest: &Record) -> Result<Record, Failure> {
     let record_path = text_path(path)?;
     let mut document = load_record(&record_path)?;
 
     let tools = setdefault_empty(&mut document, "tools")?;
     let entry = setdefault_empty(tools, "guidellm")?;
     let versions = setdefault_empty(entry, "versions")?;
-    let PyValue::Dict(versions) = versions else {
+    let Record::Object(versions) = versions else {
         return Err(no_attribute(versions, "setdefault"));
     };
-    let version = subscript(res, "version")?;
-    let row = versions.setdefault_key(
-        crate::bench_tool_pin::dict_key(version)?,
-        PyValue::Dict(PyDict::new()),
-    );
+    let version = res.required("version")?;
+    let row = version_entry(versions, version)?;
 
-    assign(row, "image_ref", subscript(res, "image_ref")?.clone())?;
+    assign(row, "image_ref", res.required("image_ref")?.clone())?;
     assign(
         row,
         "version_source",
-        subscript(res, "version_source")?.clone(),
+        res.required("version_source")?.clone(),
     )?;
-    let published = as_get_target(res)?.get("published_utc");
+    let published = res.checked_field("published_utc")?;
     if let Some(published) = published.filter(|published| published.is_truthy()) {
         assign(row, "published_utc", published.clone())?;
     }
     if digest.is_truthy() {
         assign(row, "index_digest", digest.clone())?;
-        assign(row, "digest_source", PyValue::str(DIGEST_SOURCE))?;
+        assign(row, "digest_source", Record::string(DIGEST_SOURCE))?;
     }
     let entry = setdefault_empty(setdefault_empty(&mut document, "tools")?, "guidellm")?;
     assign(entry, "default_version", version.clone())?;
@@ -525,8 +540,8 @@ pub fn merge_record(path: &PyValue, res: &PyValue, digest: &PyValue) -> Result<P
 mod tests {
     use super::*;
 
-    fn tag(text: &str) -> PyValue {
-        PyValue::str(text)
+    fn tag(text: &str) -> Record {
+        Record::string(text)
     }
 
     #[test]
@@ -564,9 +579,9 @@ mod tests {
             );
         }
         for bad in [
-            PyValue::None,
-            PyValue::Bool(true),
-            PyValue::int(1),
+            Record::Null,
+            Record::Bool(true),
+            Record::int(1),
             tag(""),
             tag("  "),
         ] {
@@ -589,23 +604,23 @@ mod tests {
 
     #[test]
     fn the_request_target_is_checked_like_http_client_does() {
-        let request = latest_request(&PyValue::str("a/b")).expect("plain repo");
+        let request = latest_request(&Record::string("a/b")).expect("plain repo");
         assert_eq!(
             request.wire_url,
             "https://api.github.com/repos/a/b/releases/latest"
         );
         assert_eq!(
-            latest_request(&PyValue::str("a b")).unwrap_err().class,
+            latest_request(&Record::string("a b")).unwrap_err().class,
             "InvalidURL"
         );
-        let non_ascii = latest_request(&PyValue::str("a/é")).unwrap_err();
+        let non_ascii = latest_request(&Record::string("a/é")).unwrap_err();
         assert_eq!(non_ascii.class, "UnicodeEncodeError");
         assert_eq!(
             non_ascii.message.to_utf8().unwrap(),
             "'ascii' codec can't encode character '\\xe9' in position 13: ordinal not in range(128)"
         );
         // the fragment is split off at the last `#` and never sent
-        let fragment = latest_request(&PyValue::str("a#b")).expect("fragment");
+        let fragment = latest_request(&Record::string("a#b")).expect("fragment");
         assert_eq!(fragment.wire_url, "https://api.github.com/repos/a");
     }
 }

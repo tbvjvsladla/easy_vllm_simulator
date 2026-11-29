@@ -7,9 +7,10 @@
 //! behaves as it does under Git. A row that needs a mode-000 entry is skipped (and said so) when the process is not
 //! restricted by file modes. The native process-level capture on the real Git fixtures is a separate, later cohort.
 
-use agent_runtime_support::pyjson;
+#[path = "common.rs"]
+mod common;
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
 use role_contract::manifest_gate::{BranchProbe, OWNER_FRAMES};
 use role_contract::manifest_gate_cli::{execute, parse_exact, print_failure, MAIN_FRAMES};
 use role_contract::pyprofile::{encode_stream, with_profile, Errors, TextProfile};
@@ -151,33 +152,21 @@ fn owner_frame_rows_are_bound_to_the_reviewed_source() {
 
 // ── the frozen ORIGINAL190 capture ──────────────────────────────────────────────────────
 
-fn field<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
-    match value.peel() {
-        PyValue::Dict(map) => map.get(key).unwrap_or_else(|| panic!("field {key}")),
-        _ => panic!("object expected for {key}"),
-    }
+fn field<'a>(value: &'a Record, key: &str) -> &'a Record {
+    value.get(key).unwrap_or_else(|| panic!("field {key}"))
 }
-fn text(value: &PyValue) -> String {
-    match value.peel() {
-        PyValue::Str(text) => text.to_utf8().expect("UTF-8 text"),
-        other => panic!("string expected, got {}", other.type_name()),
-    }
+
+fn text(value: &Record) -> String {
+    common::wire_string(Some(value))
 }
-fn maybe_field<'a>(value: &'a PyValue, key: &str) -> Option<&'a PyValue> {
-    match value.peel() {
-        PyValue::Dict(map) => map.get(key),
-        _ => None,
-    }
+
+fn items(value: &Record) -> &[Record] {
+    value.items().expect("array expected")
 }
-fn items(value: &PyValue) -> &Vec<PyValue> {
-    match value.peel() {
-        PyValue::List(items) => items,
-        _ => panic!("array expected"),
-    }
-}
-fn opt_text(value: &PyValue) -> Option<String> {
-    match value.peel() {
-        PyValue::None => None,
+
+fn opt_text(value: &Record) -> Option<String> {
+    match value {
+        Record::Null => None,
         _ => Some(text(value)),
     }
 }
@@ -224,7 +213,7 @@ fn data_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/manifest_contract")
 }
 
-fn build_fixture(root: &Path, row: &PyValue, opaque: &mut Vec<PathBuf>) {
+fn build_fixture(root: &Path, row: &Record, opaque: &mut Vec<PathBuf>) {
     let group = root.join(text(field(row, "repo_group")));
     let case_dir = group.join(text(field(row, "case_dir")));
     let places = items(field(row, "place"));
@@ -338,13 +327,12 @@ fn replay_golden_body(file: &str, expected_rows: usize) {
     let _cwd = CWD_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let golden = pyjson::loads(&std::fs::read_to_string(data_dir().join(file)).unwrap())
-        .expect("golden JSON");
+    let golden = common::wire_file(&data_dir().join(file));
     let rows = items(field(&golden, "rows"));
-    let base: Vec<(String, String)> = match field(&golden, "base_profile_env").peel() {
-        PyValue::Dict(map) => map
+    let base: Vec<(String, String)> = match field(&golden, "base_profile_env") {
+        Record::Object(map) => map
             .iter()
-            .map(|(k, v)| (k.to_utf8().unwrap(), text(v)))
+            .map(|(k, v)| (k.as_str().expect("env key").to_owned(), text(v)))
             .collect(),
         _ => panic!("base env"),
     };
@@ -368,7 +356,7 @@ fn replay_golden_body(file: &str, expected_rows: usize) {
     let (mut replayed, mut skipped, mut routed) = (0usize, Vec::new(), 0usize);
     let mut failures: Vec<String> = Vec::new();
     for row in rows {
-        if !matches!(field(row, "run").peel(), PyValue::Bool(true)) {
+        if !matches!(field(row, "run"), Record::Bool(true)) {
             continue;
         }
         let id = text(field(row, "id"));
@@ -390,10 +378,10 @@ fn replay_golden_body(file: &str, expected_rows: usize) {
             .iter()
             .map(|a| token(&text(a)).into_bytes())
             .collect();
-        let env_extra: Vec<(String, String)> = match field(row, "env_extra").peel() {
-            PyValue::Dict(map) => map
+        let env_extra: Vec<(String, String)> = match field(row, "env_extra") {
+            Record::Object(map) => map
                 .iter()
-                .map(|(k, v)| (k.to_utf8().unwrap(), text(v)))
+                .map(|(k, v)| (k.as_str().expect("env key").to_owned(), text(v)))
                 .collect(),
             _ => Vec::new(),
         };
@@ -457,8 +445,8 @@ fn replay_golden_body(file: &str, expected_rows: usize) {
         };
         std::env::set_current_dir(&cwd).unwrap();
         if matches!(
-            maybe_field(row, "deleted_cwd").map(PyValue::peel),
-            Some(PyValue::Bool(true))
+            row.get("deleted_cwd"),
+            Some(Record::Bool(true))
         ) {
             // the original run had its working directory removed after the interpreter started: replay with an own scratch one
             let gone = root.join("deleted-cwd");
@@ -536,9 +524,9 @@ fn replay_golden_body(file: &str, expected_rows: usize) {
     );
 }
 
-fn text_status(value: &PyValue) -> i32 {
-    match value.peel() {
-        PyValue::Int(number) => number.to_string().parse().expect("exit status"),
+fn text_status(value: &Record) -> i32 {
+    match value {
+        Record::Integer(number) => number.parse().expect("exit status"),
         _ => panic!("integer exit status"),
     }
 }

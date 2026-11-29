@@ -30,7 +30,6 @@ use crate::lite_metrics::{build_reading, read_lite_verdict_record, LiteVerdict};
 use crate::ospath;
 use crate::pyfs;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::PyValue;
 use crate::render_max_report;
 use crate::render_report::{
     build_lite_md, build_md, lite_identity_with_environment, LITE_ONLY_ERROR_CLASS,
@@ -55,12 +54,12 @@ fn option_text(matches: &Matches, action: usize) -> Option<PyStr> {
         .cloned()
 }
 
-fn as_value(text: &PyStr) -> PyValue {
-    PyValue::Str(text.clone())
+fn as_value(text: &PyStr) -> Record {
+    Record::from_text(text.clone())
 }
 
-fn none_or(text: &Option<PyStr>) -> PyValue {
-    text.as_ref().map_or(PyValue::None, as_value)
+fn none_or(text: &Option<PyStr>) -> Record {
+    text.as_ref().map_or(Record::Null, as_value)
 }
 
 /// `out_dir or os.path.join(repo_root(anchor), "docs", "benchmark")`.
@@ -146,8 +145,8 @@ fn render_report_body(matches: &Matches, run: &mut Run) -> Res<i32> {
         None => CampaignRecord::NULL,
     };
     let record = read_bench_mode_record_for(
-        &as_value(sweep_index),
-        &none_or(&bench_mode_json),
+        CampaignField::Open(&as_value(sweep_index)),
+        CampaignField::Open(&none_or(&bench_mode_json)),
         index.value(),
     )?;
     if bench_mode_json.is_some() && record.record.is_none() {
@@ -270,9 +269,9 @@ fn report_output_name<V: ReportValue>(
     to_stdout: bool,
 ) -> Res<PyStr> {
     let existing = if to_stdout {
-        PyValue::None
+        Record::Null
     } else {
-        PyValue::Dict(scan_bench_dir(&as_value(directory), &PyValue::None)?)
+        scan_bench_dir(&Record::from_text(directory.clone()), &Record::Null)?
     };
     filename_for_measurement(kind, meta, measured, &existing, &py(extension))
 }
@@ -456,9 +455,9 @@ fn sweep_input_failure(run: &mut Run, failure: Failure) -> Res<i32> {
     Ok(2)
 }
 
-fn build_sweep_map<V: ReportValue>(
-    state: &V,
-    stop: &V,
+fn build_sweep_map(
+    state: &Record,
+    stop: &Record,
     md_path: &PyStr,
     json_path: Option<&PyStr>,
     run: &mut Run,
@@ -470,7 +469,7 @@ fn build_sweep_map<V: ReportValue>(
 }
 
 fn write_sweep_map(
-    document: &impl ReportValue,
+    document: &Record,
     md_path: &PyStr,
     json_path: Option<&PyStr>,
     run: &mut Run,
@@ -498,7 +497,7 @@ fn write_sweep_map(
         // `json.dump(doc, handle, ensure_ascii=False, indent=2)`: chunk by chunk, the file closed (and what was
         // written kept) whether or not the dump failed. The outermost container is interpreter frame 5.
         let mut sink = FileSink::new(open_for_writing(json_path)?);
-        let dumped = dump_indented(document.to_legacy().as_ref(), 2, 5, &mut sink);
+        let dumped = dump_indented(document, 2, 5, &mut sink);
         let closed = sink.close();
         // `with open(...)` closes while unwinding: a close (flush) failure replaces an earlier dump failure.
         closed?;
@@ -858,8 +857,8 @@ fn requested_repeats<V: ReportValue>(index: &V) -> Res<Option<&V>> {
 
 fn publisher_bench_mode(sweep_index: &PyStr, index: &impl ReportValue) -> Res<BenchModeRead> {
     read_bench_mode_record_for(
-        &as_value(sweep_index),
-        &PyValue::None,
+        CampaignField::Open(&as_value(sweep_index)),
+        CampaignField::NULL,
         index.as_record_field(),
     )
 }
@@ -961,8 +960,7 @@ fn register_campaign_evidence<V: ReportValue>(
         )
     })?;
     if !output.status.success() {
-        let stderr = crate::pyjson::decode_file_text(&output.stderr)
-            .map_err(|error| crate::repeat_api_cli::load_failure(&error))?;
+        let stderr = crate::captured_process::captured_text(&output.stderr)?;
         let mut message = py("[publish_record] ⚠ 캠페인 증거 포인터 등재 실패 — ");
         message.push_py(&stderr.strip());
         message.push_str("\n");

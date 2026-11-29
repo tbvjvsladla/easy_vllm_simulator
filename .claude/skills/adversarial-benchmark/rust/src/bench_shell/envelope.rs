@@ -7,7 +7,7 @@ use crate::dataset_prep::dump_failure;
 use crate::guidellm::Failure;
 use crate::lite_engine_log::decode_log_text;
 use crate::ospath;
-use crate::pynumber::int_from_str;
+use agent_runtime_support::decimal::int_from_points;
 use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
 use crate::repeat_text::cat;
 use crate::sweep_meta_scan as scan;
@@ -15,7 +15,7 @@ use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 
 fn int_of(text: &PyStr) -> Result<BigInt, Failure> {
-    int_from_str(text).map_err(Failure::from)
+    int_from_points(text.code_points()).map_err(Failure::from)
 }
 
 /// `max-level`: one level's result as a JSON line (`ML`, `SE`, `ST` from the environment).
@@ -66,8 +66,8 @@ fn level_result(max_dir: &PyStr, level: &BigInt) -> Result<JsonRecord, Failure> 
         &ospath::join_all(max_dir, &[&format!("level_{level}")]),
         &["result.json"],
     );
-    match crate::pyfs::load_json_or_none(&path)? {
-        Some(result) => Ok(JsonRecord::from_wire(result)),
+    match JsonRecord::load_optional(&path)? {
+        Some(result) => Ok(result),
         None => {
             let mut standard = JsonRecord::object();
             standard.set_record("max_model_len", JsonRecord::from_integer(level.clone()));

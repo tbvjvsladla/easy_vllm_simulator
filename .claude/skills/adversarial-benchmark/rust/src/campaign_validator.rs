@@ -9,10 +9,9 @@ use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::campaign_write::{
     assigned_cells_in, assignments_of, cell_serving_config, dict_of, get_text, list_of,
     lockset_observable, lockset_provenance_reason, py, py_repr,
-    read_declaration_record, read_json, text_of, tuple_repr, Ctx, Sinks, FILL,
+    read_declaration_record, read_json, read_record, open_record, text_of, tuple_repr,
+    CampaignMembers, CampaignValue, Ctx, Fields, Sinks, FILL,
 };
-use crate::pyjson;
-use crate::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::{schema, serde_json::Value};
 use agent_runtime_support::json::wire::Record;
 use std::borrow::Cow;
@@ -30,11 +29,11 @@ pub const KNOB_SOURCES: [(&str, &[&str]); 3] = [
     ("kv_source", &["measured-clamp", "hand"]),
 ];
 
-fn read_object(path: &Path) -> Option<PyDict> {
+fn read_object(path: &Path) -> Option<Fields> {
     let bytes = std::fs::read(path).ok()?;
     let text = String::from_utf8(bytes).ok()?;
-    match pyjson::loads(&text).ok()? {
-        PyValue::Dict(d) => Some(d),
+    match read_record(&text).ok()? {
+        Record::Object(d) => Some(d),
         _ => None,
     }
 }
@@ -70,7 +69,7 @@ fn sorted_json_files(dir: &Path, suffix: &str) -> Vec<PathBuf> {
 }
 
 /// `_phase_docs(camp_dir, node)`: `(file name, object)` of every readable `*.status.json`.
-fn phase_docs(camp_dir: &Path, node: &str) -> Vec<(String, PyDict)> {
+fn phase_docs(camp_dir: &Path, node: &str) -> Vec<(String, Fields)> {
     sorted_json_files(&camp_dir.join("phases").join(node), ".status.json")
         .into_iter()
         .filter_map(|p| {
@@ -80,13 +79,13 @@ fn phase_docs(camp_dir: &Path, node: &str) -> Vec<(String, PyDict)> {
         .collect()
 }
 
-fn first_start(doc: &PyDict) -> Option<String> {
+fn first_start(doc: &Fields) -> Option<String> {
     ["first_started_utc", "started_utc"]
         .iter()
         .find_map(|k| get_text(doc, k).filter(|v| !v.is_empty()))
 }
 
-fn relay_ledgers(camp_dir: &Path) -> Vec<PyDict> {
+fn relay_ledgers(camp_dir: &Path) -> Vec<Fields> {
     sorted_json_files(&camp_dir.join("relay"), ".json")
         .into_iter()
         .filter(|p| p.file_name().map(|n| n != "pending_hitl.json").unwrap_or(true))
@@ -114,7 +113,7 @@ fn predicate_p4(camp_dir: &Path) -> Vec<String> {
     };
     let ledgers = relay_ledgers(camp_dir);
     for sub_id in &subs {
-        let build: Vec<&PyDict> = ledgers
+        let build: Vec<&Fields> = ledgers
             .iter()
             .filter(|l| {
                 get_text(l, "campaign_node").as_deref() == Some(sub_id.as_str())
@@ -130,7 +129,7 @@ fn predicate_p4(camp_dir: &Path) -> Vec<String> {
         let attempts: Vec<String> = build
             .iter()
             .flat_map(|l| {
-                let items = l.get("attempts").filter(|v| v.is_truthy()).and_then(list_of);
+                let items = l.field("attempts").filter(|v| v.is_truthy()).and_then(list_of);
                 items.into_iter().flatten().filter_map(dict_of).filter_map(|a| get_text(a, "started_utc"))
             })
             .collect();
@@ -184,7 +183,7 @@ fn predicate_p5(camp_dir: &Path, briefs: &[PathBuf]) -> Vec<String> {
             Ok(Ok(text)) => text,
             _ => continue,
         };
-        let doc = match pyjson::loads(&text) {
+        let doc = match read_record(&text) {
             Ok(doc) => doc,
             Err(error) => {
                 problems.push(format!("P5 brief 파손({shown}): {error}"));
@@ -193,7 +192,7 @@ fn predicate_p5(camp_dir: &Path, briefs: &[PathBuf]) -> Vec<String> {
         };
         let Some(doc) = dict_of(&doc) else { continue };
         if get_text(doc, "self_role").as_deref() != Some("sub") {
-            let role = doc.get("self_role").map(PyValue::repr).unwrap_or_else(|| "None".to_string());
+            let role = doc.field("self_role").map(Record::repr).unwrap_or_else(|| "None".to_string());
             problems.push(format!(
                 "P5 brief {shown}: self_role={role} — 회수된 브리핑은 서브가 자기 인스턴스에서 낸 것이어야 한다"
             ));
@@ -228,8 +227,8 @@ fn knob_source_reasons(path: &Path) -> Vec<String> {
     let Some(doc) = read_object(path) else { return Vec::new() };
     let mut out = Vec::new();
     for (key, allowed) in KNOB_SOURCES {
-        let Some(value) = doc.get(key) else { continue };
-        if matches!(value.peel(), PyValue::None) {
+        let Some(value) = doc.field(key) else { continue };
+        if matches!(value, Record::Null) {
             continue;
         }
         let known = text_of(value).map(|t| allowed.contains(&t.as_str())).unwrap_or(false);
@@ -292,7 +291,7 @@ struct SweepCellRecord {
 fn sweep_cell_records(camp_dir: &Path) -> BTreeMap<String, SweepCellRecord> {
     let mut latest = BTreeMap::<String, SweepCellRecord>::new();
     for sweep in sorted_json_files(&camp_dir.join("sweeps"), ".json") {
-        let Some(record) = read_json(&sweep).map(CampaignRecord::from_wire) else {
+        let Some(record) = read_json(&sweep).map(open_record) else {
             continue;
         };
         for cell in record
@@ -357,7 +356,7 @@ fn predicate_p1(ctx: &Ctx, camp_dir: &Path) -> Vec<String> {
         let parsed = std::fs::read(&status_path)
             .ok()
             .and_then(|b| String::from_utf8(b).ok())
-            .map(|t| pyjson::loads(&t));
+            .map(|t| read_record(&t));
         let doc = match parsed {
             Some(Ok(doc)) => doc,
             Some(Err(error)) => {
@@ -369,7 +368,7 @@ fn predicate_p1(ctx: &Ctx, camp_dir: &Path) -> Vec<String> {
                 continue;
             }
         };
-        let record = CampaignRecord::from_wire(doc);
+        let record = open_record(doc);
         let have = record.value().get("cell_outcome");
         if have.and_then(CampaignField::text).as_deref() != Some(outcome.as_str()) {
             problems.push(format!(
@@ -392,14 +391,14 @@ fn predicate_p2(camp_dir: &Path) -> Vec<String> {
     let multi = nodes.len() > 1;
     let mut bench_nodes: Vec<(String, Vec<String>)> = Vec::new();
     let mut bench_total = 0usize;
-    let pointers = doc.get("pointers").filter(|v| v.is_truthy()).and_then(list_of);
+    let pointers = doc.field("pointers").filter(|v| v.is_truthy()).and_then(list_of);
     for ptr in pointers.into_iter().flatten().filter_map(dict_of) {
-        let kind = ptr.get("kind").map(|v| v.display_text().to_utf8().unwrap_or_default()).unwrap_or_else(|| "None".to_string());
+        let kind = ptr.field("kind").map(|v| v.display_text().to_utf8().unwrap_or_default()).unwrap_or_else(|| "None".to_string());
         if kind != "certificate" && kind != "bench_report" {
             continue;
         }
         bench_total += 1;
-        let path_text = ptr.get("path").map(|v| v.display_text().to_utf8().unwrap_or_default()).unwrap_or_else(|| "None".to_string());
+        let path_text = ptr.field("path").map(|v| v.display_text().to_utf8().unwrap_or_default()).unwrap_or_else(|| "None".to_string());
         let add = |node: String, bench: &mut Vec<(String, Vec<String>)>| match bench.iter_mut().find(|(n, _)| *n == node) {
             Some(slot) => slot.1.push(path_text.clone()),
             None => bench.push((node, vec![path_text.clone()])),
@@ -443,10 +442,10 @@ fn predicate_p2(camp_dir: &Path) -> Vec<String> {
             if !status_path.is_file() {
                 continue;
             }
-            let parsed = std::fs::read(&status_path).ok().and_then(|b| String::from_utf8(b).ok()).map(|t| pyjson::loads(&t));
+            let parsed = std::fs::read(&status_path).ok().and_then(|b| String::from_utf8(b).ok()).map(|t| read_record(&t));
             let st = match parsed {
-                Some(Ok(PyValue::Dict(d))) => d,
-                Some(Ok(_)) => PyDict::new(),
+                Some(Ok(Record::Object(d))) => d,
+                Some(Ok(_)) => Fields::new(),
                 Some(Err(error)) => {
                     problems.push(format!("P2 {cand}: bench.status.json 파손 — {error}"));
                     seen.push(cand.clone());
@@ -458,10 +457,10 @@ fn predicate_p2(camp_dir: &Path) -> Vec<String> {
                     continue;
                 }
             };
-            let state = st.get("state").cloned().unwrap_or(PyValue::None);
-            let proof_ok = dict_of(&st.get("proof").cloned().unwrap_or(PyValue::None)).and_then(|p| p.get("ok").cloned()).unwrap_or(PyValue::None);
+            let state = st.field("state").cloned().unwrap_or(Record::Null);
+            let proof_ok = dict_of(&st.field("proof").cloned().unwrap_or(Record::Null)).and_then(|p| p.field("ok").cloned()).unwrap_or(Record::Null);
             seen.push(format!("{cand}(state={} proof.ok={})", state.repr(), proof_ok.repr()));
-            if text_of(&state).as_deref() == Some("done") && matches!(proof_ok.peel(), PyValue::Bool(true)) {
+            if text_of(&state).as_deref() == Some("done") && matches!(proof_ok, Record::Bool(true)) {
                 reflected = true;
                 break;
             }
@@ -496,7 +495,7 @@ fn predicate_p3(camp_dir: &Path) -> Vec<String> {
         return problems;
     }
     let Some(decl) = read_object(&path) else { return problems };
-    let nodes = decl.get("nodes").filter(|v| v.is_truthy()).and_then(list_of);
+    let nodes = decl.field("nodes").filter(|v| v.is_truthy()).and_then(list_of);
     for node in nodes.into_iter().flatten().filter_map(dict_of) {
         let Some(nid) = get_text(node, "node_id").filter(|n| !n.is_empty() && !n.contains(FILL)) else {
             continue;
@@ -580,16 +579,6 @@ pub fn fill_rows(text: &str) -> Vec<usize> {
     text.lines().enumerate().filter(|(_, l)| l.contains(FILL)).map(|(i, _)| i + 1).collect()
 }
 
-pub fn strip_annotations(doc: &PyDict) -> PyDict {
-    let mut out = PyDict::new();
-    for (k, v) in doc.iter() {
-        if !k.to_utf8().map(|s| s.starts_with('_')).unwrap_or(false) {
-            out.insert(k.clone(), v.clone());
-        }
-    }
-    out
-}
-
 /// Applies declaration fields to a JSON template and emits the compact declaration.
 /// Root annotations are omitted. Decode and serialization errors retain their classes.
 /// A wire declaration containing lone surrogates yields empty UTF-8 output.
@@ -635,7 +624,6 @@ fn schema_violations(doc: &CampaignRecord, schema: &CampaignRecord) -> V<Vec<sch
         match record {
             CampaignRecord::Open(value) => Cow::Borrowed(value),
             CampaignRecord::Native(value) => Cow::Owned(Record::from(value.clone())),
-            CampaignRecord::Wire(_) => unreachable!("declaration and schema are JSON documents"),
         }
     }
 
@@ -966,7 +954,7 @@ pub fn validate_instance(ctx: &Ctx, camp_dir: &Path) -> V<Vec<String>> {
             continue;
         }
         let fname = name_of(&status);
-        let parsed = std::fs::read(&status).ok().and_then(|b| String::from_utf8(b).ok()).map(|t| pyjson::loads(&t));
+        let parsed = std::fs::read(&status).ok().and_then(|b| String::from_utf8(b).ok()).map(|t| read_record(&t));
         let doc = match parsed {
             Some(Ok(d)) => d,
             Some(Err(e)) => {
@@ -978,7 +966,7 @@ pub fn validate_instance(ctx: &Ctx, camp_dir: &Path) -> V<Vec<String>> {
                 continue;
             }
         };
-        let record = CampaignRecord::from_wire(doc);
+        let record = open_record(doc);
         let doc = record.value();
         if !doc.is_object() {
             return Err(Failure::Owner);
@@ -1000,7 +988,7 @@ pub fn validate_instance(ctx: &Ctx, camp_dir: &Path) -> V<Vec<String>> {
         if RESERVED_CELL_NAMES.contains(&parent.as_str()) {
             continue;
         }
-        let parsed = std::fs::read(&cs).ok().and_then(|b| String::from_utf8(b).ok()).map(|t| pyjson::loads(&t));
+        let parsed = std::fs::read(&cs).ok().and_then(|b| String::from_utf8(b).ok()).map(|t| read_record(&t));
         let doc = match parsed {
             Some(Ok(d)) => d,
             Some(Err(e)) => {
@@ -1012,7 +1000,7 @@ pub fn validate_instance(ctx: &Ctx, camp_dir: &Path) -> V<Vec<String>> {
                 continue;
             }
         };
-        let record = CampaignRecord::from_wire(doc);
+        let record = open_record(doc);
         let doc = record.value();
         if !doc.is_object() {
             return Err(Failure::Owner);
@@ -1032,7 +1020,7 @@ fn field_is_blank(field: Option<CampaignField<'_>>) -> bool {
 }
 
 fn hint_schema_parity(schema_path: &Path) -> Vec<String> {
-    let parsed = std::fs::read(schema_path).ok().and_then(|b| String::from_utf8(b).ok()).map(|t| pyjson::loads(&t));
+    let parsed = std::fs::read(schema_path).ok().and_then(|b| String::from_utf8(b).ok()).map(|t| read_record(&t));
     let doc = match parsed {
         Some(Ok(d)) => d,
         Some(Err(e)) => return vec![format!("뼈대 campaign.schema.json 파손: {e}")],
@@ -1041,7 +1029,7 @@ fn hint_schema_parity(schema_path: &Path) -> Vec<String> {
     if dict_of(&doc).is_none() {
         return vec![format!("뼈대 campaign.schema.json 파손: '{}' object has no attribute 'get'", doc.type_name())];
     }
-    let record = CampaignRecord::from_wire(doc);
+    let record = open_record(doc);
     let definitions = record.value().get("definitions");
     let target = definitions.and_then(|definitions| definitions.get("hint_target"));
     let approval = definitions.and_then(|definitions| definitions.get("hint_approval"));
@@ -1066,7 +1054,7 @@ fn hint_schema_parity(schema_path: &Path) -> Vec<String> {
         })
     };
     let repr = |field: Option<CampaignField<'_>>| {
-        field.map_or_else(|| "None".to_owned(), |field| field.to_wire().repr())
+        field.map_or_else(|| "None".to_owned(), |field| field.repr())
     };
     let required = approval.and_then(|approval| approval.get("required"));
     if !matches_strings(required, &APPROVAL_FIELDS) {
@@ -1109,7 +1097,7 @@ pub fn validate_template(ctx: &Ctx) -> Vec<String> {
     }
     let lock_tpl = template.join("cells/_cell/lockset.json");
     if lock_tpl.is_file() {
-        let parsed = std::fs::read(&lock_tpl).ok().and_then(|b| String::from_utf8(b).ok()).map(|t| pyjson::loads(&t));
+        let parsed = std::fs::read(&lock_tpl).ok().and_then(|b| String::from_utf8(b).ok()).map(|t| read_record(&t));
         match parsed {
             Some(Err(e)) => problems.push(format!("뼈대 lockset.json 파손: {e}")),
             None => problems.push("뼈대 lockset.json 파손: unreadable".to_string()),
@@ -1128,11 +1116,11 @@ pub fn validate_template(ctx: &Ctx) -> Vec<String> {
                         expect.push((format!("_{k}_enum"), v.to_vec()));
                     }
                     for (key, allowed) in expect {
-                        let want = PyValue::List(allowed.iter().map(|s| py(s)).collect());
-                        if d.get(&key) != Some(&want) {
+                        let want = Record::Array(allowed.iter().map(|s| py(s)).collect());
+                        if d.field(&key) != Some(&want) {
                             problems.push(format!(
                                 "뼈대 lockset.json 의 {key}={} 가 검증기 어휘 {} 와 다르다 — 안내 사본이 정본에서 갈라졌다",
-                                d.get(&key).map(PyValue::repr).unwrap_or_else(|| "None".to_string()),
+                                d.field(&key).map(Record::repr).unwrap_or_else(|| "None".to_string()),
                                 want.repr()
                             ));
                         }
@@ -1143,12 +1131,12 @@ pub fn validate_template(ctx: &Ctx) -> Vec<String> {
     }
     problems.extend(hint_schema_parity(&template.join("campaign.schema.json")));
     if tpl.is_file() {
-        let parsed = std::fs::read(&tpl).ok().and_then(|b| String::from_utf8(b).ok()).and_then(|t| pyjson::loads(&t).ok());
+        let parsed = std::fs::read(&tpl).ok().and_then(|b| String::from_utf8(b).ok()).and_then(|t| read_record(&t).ok());
         let empty_targets = parsed
             .as_ref()
             .and_then(dict_of)
-            .and_then(|d| d.get("hint_targets"))
-            .map(|v| matches!(v.peel(), PyValue::List(l) if l.is_empty()))
+            .and_then(|d| d.field("hint_targets"))
+            .map(|v| matches!(v, Record::Array(l) if l.is_empty()))
             .unwrap_or(false);
         if !empty_targets {
             problems.push("뼈대 campaign.yaml 의 hint_targets 가 빈 목록이 아니다 — 예시 승인이 인스턴스로 복사되면 사람이 하지 않은 승인이 기록된다".to_string());
@@ -1275,8 +1263,8 @@ fn utc_shape(text: &str) -> bool {
 }
 
 /// `hint_approval_reason(approval)`: why one approval is incomplete (`None` = complete).
-pub fn hint_approval_reason(approval: &PyValue) -> Option<String> {
-    hint_approval_field_reason(CampaignField::Wire(approval))
+pub fn hint_approval_reason(approval: &Record) -> Option<String> {
+    hint_approval_field_reason(CampaignField::Open(approval))
 }
 
 fn hint_approval_field_reason(approval: CampaignField<'_>) -> Option<String> {
@@ -1311,15 +1299,15 @@ fn hint_approval_field_reason(approval: CampaignField<'_>) -> Option<String> {
 }
 
 /// `hint_target_reasons(doc)`: the defects of `hint_targets` (empty = it holds).
-pub fn hint_target_reasons(doc: &PyDict) -> Vec<String> {
-    hint_target_field_reasons(|key| doc.get(key).map(CampaignField::Wire))
+pub fn hint_target_reasons(doc: &Fields) -> Vec<String> {
+    hint_target_field_reasons(|key| doc.field(key).map(CampaignField::Open))
 }
 
 /// Validate a serialized campaign slice with the campaign reader's exact JSON semantics.
 pub fn hint_target_json_reasons(text: &str) -> Vec<String> {
-    match pyjson::loads(text) {
-        Ok(doc @ PyValue::Dict(_)) => {
-            let record = CampaignRecord::from_wire(doc);
+    match read_record(text) {
+        Ok(doc @ Record::Object(_)) => {
+            let record = open_record(doc);
             hint_target_field_reasons(|key| record.value().get(key))
         }
         _ => vec!["not an object".to_string()],
@@ -1350,7 +1338,7 @@ fn hint_target_field_reasons<'a>(
         nodes.iter().any(|node| {
             let candidate = node_id(*node);
             match (candidate.text(), id.text()) {
-                (None, None) => candidate.to_wire() == id.to_wire(),
+                (None, None) => candidate.same_declaration_value(id),
                 (left, right) => left == right,
             }
         })
@@ -1361,7 +1349,7 @@ fn hint_target_field_reasons<'a>(
         } else if !nodes[0].get("topology").is_some_and(|field| field.text_is("single")) {
             problems.push(format!(
                 "self_role=sub 인스턴스에 hint_targets 가 있다 — topology {} 의 서브는 자체 발행하지 않는다(자체 발행 = ['single'] · 승인은 메인 선언에만)",
-                nodes[0].get("topology").unwrap_or(CampaignField::NULL).to_wire().repr()
+                nodes[0].get("topology").unwrap_or(CampaignField::NULL).repr()
             ));
         }
         for (i, target) in targets.items().enumerate() {
@@ -1370,7 +1358,7 @@ fn hint_target_field_reasons<'a>(
                 if !known_node(nid) {
                     problems.push(format!(
                         "self_role=sub 인스턴스의 hint_targets[{i}] 는 다른 노드({}) 몫이다 — 파생 선언은 그 노드 몫만 운반한다",
-                        nid.to_wire().repr()
+                        nid.repr()
                     ));
                 }
             }
@@ -1384,7 +1372,7 @@ fn hint_target_field_reasons<'a>(
         }
         let nid = node_id(target);
         if !known_node(nid) {
-            problems.push(format!("hint_targets[{i}].node_id {} 가 nodes[] 에 없다", nid.to_wire().repr()));
+            problems.push(format!("hint_targets[{i}].node_id {} 가 nodes[] 에 없다", nid.repr()));
             continue;
         }
         let cells = target.get("cells").unwrap_or(CampaignField::NULL);
@@ -1397,14 +1385,14 @@ fn hint_target_field_reasons<'a>(
         let assigned_here = assigned_cells_in(field("assignments"), Some(&nid_text));
         for cell in cells.items() {
             let Some(name) = cell.text().filter(|n| !n.trim().is_empty() && !n.contains(FILL)) else {
-                problems.push(format!("hint_targets[{i}].cells 에 빈 셀 이름 {} 이 있다", cell.to_wire().repr()));
+                problems.push(format!("hint_targets[{i}].cells 에 빈 셀 이름 {} 이 있다", cell.repr()));
                 continue;
             };
             if !assigned_here.iter().any(|assigned| assigned == &name) {
                 problems.push(format!(
                     "hint_targets[{i}].cells 의 {} 이 assignments[{}] 에 없다 — 배정 SSOT 는 assignments 이고 hint_targets 는 파생이다",
                     py_repr(&name),
-                    nid.to_wire().repr()
+                    nid.repr()
                 ));
             }
             match approved_at.iter().find(|(n, _)| n == &name) {
@@ -1470,16 +1458,16 @@ pub fn selftest(io: &mut Sinks<'_>) -> i32 {
     check(io, "★P2 노드 태그 없는 벤치 증거는 다노드 캠페인에서 적색(공허 통과 ✗)", predicate_p2(&inst).iter().any(|p| p.contains("노드 태그 없는 벤치 증거")));
 
     let approval = |utc: &str, source: &str| {
-        let mut d = crate::pyvalue::PyDict::new();
+        let mut d = Fields::new();
         d.set("approved_by", py("사람"));
         d.set("approved_utc", py(utc));
         d.set("source", py(source));
-        PyValue::Dict(d)
+        Record::Object(d)
     };
     check(io, "hint 승인: 완결된 승인은 통과", hint_approval_reason(&approval("2026-01-01T00:00:00Z", "declaration-popup")).is_none());
     check(io, "★hint 승인: 주입 시각 모양이 아니면 거부", hint_approval_reason(&approval("T", "declaration-popup")).is_some());
     check(io, "★hint 승인: 출처 어휘 밖이면 거부", hint_approval_reason(&approval("2026-01-01T00:00:00Z", "zz")).is_some());
-    check(io, "★hint 승인: 반쪽 승인(approval 없음)은 승인이 아니다", hint_approval_reason(&PyValue::None).is_some());
+    check(io, "★hint 승인: 반쪽 승인(approval 없음)은 승인이 아니다", hint_approval_reason(&Record::Null).is_some());
 
     let schema = agent_runtime_support::serde_json::json!({"type": "object", "required": ["a"], "properties": {"a": {"type": "integer", "minimum": 1}}, "additionalProperties": false});
     let schema = CampaignRecord::Native(schema);

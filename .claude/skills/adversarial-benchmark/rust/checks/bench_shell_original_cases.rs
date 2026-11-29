@@ -9,7 +9,7 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{data_path, dict, list, load_json_file, text_of};
+use common::{data_path, wire_file, wire_string};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Write;
@@ -17,23 +17,20 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
 
 const TRACEBACK: &str = "Traceback (most recent call last):";
 
-fn bytes_of(value: Option<&PyValue>) -> Vec<u8> {
-    match value {
-        Some(PyValue::Str(text)) => text
-            .to_surrogateescape_bytes()
-            .expect("fixture text is encodable"),
-        other => panic!("expected a string field, got {other:?}"),
-    }
+fn bytes_of(value: Option<&Record>) -> Vec<u8> {
+    common::wire_points(value)
+        .to_surrogateescape_bytes()
+        .expect("fixture text is encodable")
 }
 
-fn string_map(value: &PyValue) -> BTreeMap<String, Vec<u8>> {
-    dict(value)
+fn string_map(value: &Record) -> BTreeMap<String, Vec<u8>> {
+    value.members()
         .iter()
-        .map(|(key, value)| (key.to_utf8().expect("key"), bytes_of(Some(value))))
+        .map(|(key, value)| (key.as_str().expect("key").to_owned(), bytes_of(Some(value))))
         .collect()
 }
 
@@ -174,12 +171,12 @@ fn replace_bytes(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 }
 
 fn run_case(
-    case: &PyDict,
+    case: &Record,
     base_env: &BTreeMap<String, Vec<u8>>,
     base_files: &BTreeMap<String, Vec<u8>>,
     scratch: &Path,
 ) -> Vec<String> {
-    let id = text_of(case.get("id"));
+    let id = wire_string(case.get("id"));
     let node = scratch.join(&id).join("node");
     std::fs::create_dir_all(&node).expect("node directory");
     let node_text = node.to_string_lossy().into_owned();
@@ -195,11 +192,11 @@ fn run_case(
     for (name, content) in string_map(case.get("files").expect("files")) {
         files.insert(name, content);
     }
-    for removed in list(case.get("removed").expect("removed").clone()) {
-        files.remove(&text_of(Some(&removed)));
+    for removed in case.get("removed").expect("removed").items().expect("fixture array") {
+        files.remove(&wire_string(Some(&removed)));
     }
-    for directory in list(case.get("dirs").expect("dirs").clone()) {
-        std::fs::create_dir_all(node.join(text_of(Some(&directory)))).expect("directory");
+    for directory in case.get("dirs").expect("dirs").items().expect("fixture array") {
+        std::fs::create_dir_all(node.join(wire_string(Some(&directory)))).expect("directory");
     }
     for (name, content) in &files {
         let path = node.join(name);
@@ -230,8 +227,8 @@ fn run_case(
     for (name, value) in &env {
         command.env(name, OsString::from_vec(subst(value)));
     }
-    command.arg(text_of(case.get("op")));
-    for argument in list(case.get("args").expect("args").clone()) {
+    command.arg(wire_string(case.get("op")));
+    for argument in case.get("args").expect("args").items().expect("fixture array") {
         command.arg(OsString::from_vec(subst(&bytes_of(Some(&argument)))));
     }
     command
@@ -251,7 +248,7 @@ fn run_case(
     let ended = now_seconds();
     let mut problems = Vec::new();
     let expected_exit = match case.get("exit") {
-        Some(PyValue::Int(number)) => number.to_string().parse::<i32>().expect("exit status"),
+        Some(Record::Integer(number)) => number.parse::<i32>().expect("exit status"),
         other => panic!("exit: {other:?}"),
     };
     if output.status.code() != Some(expected_exit) {
@@ -273,7 +270,7 @@ fn run_case(
     let want_head =
         String::from_utf8_lossy(&subst(&bytes_of(case.get("stderr_head")))).into_owned();
     let want_last = match case.get("stderr_last") {
-        Some(PyValue::None) | None => None,
+        Some(Record::Null) | None => None,
         other => Some(String::from_utf8_lossy(&subst(&bytes_of(other))).into_owned()),
     };
     if got_head != want_head || got_last != want_last {
@@ -282,9 +279,9 @@ fn run_case(
         ));
     }
     let after = snapshot(&node);
-    let expected = dict(case.get("after").expect("after"));
+    let expected = case.get("after").expect("after");
     let fresh = match case.get("fresh") {
-        Some(PyValue::Str(path)) => path.to_utf8(),
+        Some(Record::String(path)) => path.as_str(),
         _ => None,
     };
     let mask = umask();
@@ -293,13 +290,12 @@ fn run_case(
             problems.push(format!("unexpected entry {name}"));
             continue;
         };
-        let want = dict(want);
-        let want_kind = text_of(want.get("kind"));
+        let want_kind = wire_string(want.get("kind"));
         if entry.kind != want_kind {
             problems.push(format!("{name}: kind {} != {want_kind}", entry.kind));
             continue;
         }
-        let created = matches!(want.get("created"), Some(PyValue::Bool(true)));
+        let created = matches!(want.get("created"), Some(Record::Bool(true)));
         let expected_mode = if created {
             (if entry.kind == "dir" { 0o777 } else { 0o666 }) & !mask
         } else {
@@ -312,12 +308,12 @@ fn run_case(
             ));
         }
         let want_value = match want.get("value") {
-            Some(PyValue::Str(value)) => Some(value.to_utf8().expect("value")),
+            Some(Record::String(value)) => Some(value.as_str().expect("value").to_owned()),
             _ => None,
         };
         // A file is expected as its literal bytes (`content`), never as a stored digest.
         let want_data = match want.get("content") {
-            Some(PyValue::Str(_)) => Some(bytes_of(want.get("content"))),
+            Some(Record::String(_)) => Some(bytes_of(want.get("content"))),
             _ => None,
         };
         if want_kind == "file" && (want_data.is_none() || want_value.is_some()) {
@@ -341,7 +337,7 @@ fn run_case(
         };
         if !same {
             if fresh.as_deref() == Some(name.as_str()) {
-                if let Some(PyValue::Str(template)) = case.get("fresh_text") {
+                if let Some(Record::String(template)) = case.get("fresh_text") {
                     let written = String::from_utf8_lossy(
                         &std::fs::read(node.join(name)).expect("fresh file"),
                     )
@@ -352,7 +348,7 @@ fn run_case(
                     let normal = written.replacen(stamp, "@TIME@", 1);
                     let in_window =
                         (started - 1..=ended + 1).any(|second| utc_text(second) == stamp);
-                    if normal != template.to_utf8().expect("template") || !in_window {
+                    if normal != template.as_str().expect("template") || !in_window {
                         problems.push(format!(
                             "{name}: fresh record differs (stamp {stamp}, in window {in_window})"
                         ));
@@ -376,11 +372,11 @@ fn run_case(
             }
         }
     }
-    for (name, _) in expected.iter() {
-        if !after.contains_key(&name.to_utf8().unwrap_or_default()) {
+    for (name, _) in expected.members() {
+        if !after.contains_key(name.as_str().unwrap_or_default()) {
             problems.push(format!(
                 "missing entry {}",
-                name.to_utf8().unwrap_or_default()
+                name.as_str().unwrap_or_default()
             ));
         }
     }
@@ -392,12 +388,11 @@ fn run_case(
 
 #[test]
 fn a_wrong_expectation_is_reported() {
-    let document = load_json_file(&data_path("bench_shell/original_cases.json"));
-    let document = dict(&document);
+    let document = wire_file(&data_path("bench_shell/original_cases.json"));
     let base_env = string_map(document.get("base_env").expect("base_env"));
     let base_files = string_map(document.get("base_files").expect("base_files"));
-    let mut case = dict(&list(document.get("cases").expect("cases").clone())[0]).clone();
-    case.set("stdout", PyValue::str("not what the original printed\n"));
+    let mut case = document.get("cases").expect("cases").items().expect("fixture array")[0].clone();
+    case.set("stdout", sweep_stop::campaign_record::record_text("not what the original printed\n"));
     let scratch: PathBuf =
         std::env::temp_dir().join(format!("bench-shell-negative-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
@@ -412,17 +407,16 @@ fn a_wrong_expectation_is_reported() {
 #[test]
 fn wrong_expected_file_bytes_are_reported() {
     // The same first case with one expected file given other bytes: the byte comparison must name that file.
-    let document = load_json_file(&data_path("bench_shell/original_cases.json"));
-    let document = dict(&document);
+    let document = wire_file(&data_path("bench_shell/original_cases.json"));
     let base_env = string_map(document.get("base_env").expect("base_env"));
     let base_files = string_map(document.get("base_files").expect("base_files"));
-    let mut case = dict(&list(document.get("cases").expect("cases").clone())[0]).clone();
-    let mut after = dict(case.get("after").expect("after")).clone();
-    let mut entry = dict(after.get("config.yaml").expect("config.yaml expectation")).clone();
-    assert!(matches!(entry.get("content"), Some(PyValue::Str(_))));
-    entry.set("content", PyValue::str("not the bytes the original left\n"));
-    after.set("config.yaml", PyValue::Dict(entry));
-    case.set("after", PyValue::Dict(after));
+    let mut case = document.get("cases").expect("cases").items().expect("fixture array")[0].clone();
+    let mut after = case.get("after").expect("after").clone();
+    let mut entry = after.get("config.yaml").expect("config.yaml expectation").clone();
+    assert!(matches!(entry.get("content"), Some(Record::String(_))));
+    entry.set("content", sweep_stop::campaign_record::record_text("not the bytes the original left\n"));
+    after.set("config.yaml", entry);
+    case.set("after", after);
     let scratch: PathBuf =
         std::env::temp_dir().join(format!("bench-shell-negative-file-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
@@ -439,11 +433,10 @@ fn wrong_expected_file_bytes_are_reported() {
 
 #[test]
 fn every_frozen_original_execution_is_reproduced() {
-    let document = load_json_file(&data_path("bench_shell/original_cases.json"));
-    let document = dict(&document);
+    let document = wire_file(&data_path("bench_shell/original_cases.json"));
     let base_env = string_map(document.get("base_env").expect("base_env"));
     let base_files = string_map(document.get("base_files").expect("base_files"));
-    let cases = list(document.get("cases").expect("cases").clone());
+    let cases = document.get("cases").expect("cases").items().expect("fixture array");
     assert_eq!(
         cases.len(),
         181,
@@ -453,8 +446,8 @@ fn every_frozen_original_execution_is_reproduced() {
         std::env::temp_dir().join(format!("bench-shell-original-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     let mut problems = Vec::new();
-    for case in &cases {
-        problems.extend(run_case(dict(case), &base_env, &base_files, &scratch));
+    for case in cases {
+        problems.extend(run_case(case, &base_env, &base_files, &scratch));
     }
     let _ = std::fs::remove_dir_all(&scratch);
     assert!(

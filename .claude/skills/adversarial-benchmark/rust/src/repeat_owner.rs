@@ -13,16 +13,16 @@
 //! (2026-11-16 · plan_26111615: the former `REPEAT_AXIS_CAMPAIGN_ADAPTER` / `REPEAT_AXIS_PYTHON` /
 //! `REPEAT_AXIS_COMPAT_ADAPTER` settings and the adapter `repeat_axis_owner_query.py` are no longer used).
 
+use crate::campaign_record::{record_points, record_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::guidellm::Failure;
 use crate::pyfs;
-use crate::pysort::py_eq;
-use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_axis::{parse_repeat_count, repeat_axis_error, CAMPAIGN_INIT_REL};
 use crate::repeat_text::cat;
-use agent_runtime_support::text::CodePointString as RuntimeStr;
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
+use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::text::CodePointString as RuntimeStr;
 use num_bigint::BigInt;
 use role_contract::campaign::{self as campaign_read, OwnedModuleSite, RootCampaign};
 use role_contract::topology::Crash;
@@ -74,9 +74,9 @@ impl RepoRoot {
     }
 
     /// A root as a caller's JSON value gives it: a string is a path, any other type fails when it is used.
-    pub fn from_value(value: &PyValue) -> Self {
-        match value.peel() {
-            PyValue::Str(path) => RepoRoot::given(path.clone()),
+    pub fn from_value(value: &Record) -> Self {
+        match value {
+            Record::String(path) => RepoRoot::given(PyStr::from_code_points(path.code_points().collect())),
             other => RepoRoot(RootState::Invalid(format!(
                 "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",
                 other.type_name()
@@ -111,13 +111,13 @@ impl RepoRoot {
 /// or the exception it raised.
 pub trait OwnerSession {
     /// `mod.active_campaign_id()`.
-    fn active_campaign_id(&mut self) -> Result<PyValue, Failure>;
+    fn active_campaign_id(&mut self) -> Result<Record, Failure>;
     /// `mod.BOOTSTRAP` (an `AttributeError` when the owner has no such attribute).
-    fn bootstrap_id(&mut self) -> Result<PyValue, Failure>;
+    fn bootstrap_id(&mut self) -> Result<Record, Failure>;
     /// `getattr(mod, "RESERVED_IDS", ())`.
-    fn reserved_ids(&mut self) -> Result<PyValue, Failure>;
+    fn reserved_ids(&mut self) -> Result<Record, Failure>;
     /// `str(mod.derive_path("root", camp_id=camp_id))`.
-    fn derive_root_path(&mut self, camp_id: &PyValue) -> Result<PyStr, Failure>;
+    fn derive_root_path(&mut self, camp_id: &Record) -> Result<PyStr, Failure>;
 }
 
 /// Where the owner is looked up.
@@ -143,17 +143,14 @@ fn failure_of(crash: &Crash) -> Failure {
 }
 
 /// Classify the supplied campaign id before asking the read-side owner.
-fn runtime_camp_id(value: &PyValue) -> Result<RootCampaign, Failure> {
-    match value.peel() {
-        PyValue::Str(text) if !text.is_empty() => Ok(RootCampaign::Named(runtime_text(text))),
-        value @ (PyValue::None | PyValue::Bool(_) | PyValue::Int(_) | PyValue::Float(_)
-            | PyValue::Str(_) | PyValue::Bytes(_) | PyValue::List(_) | PyValue::Tuple(_) | PyValue::Dict(_)) => {
-            Ok(if value.is_truthy() { RootCampaign::Invalid(value.type_name()) } else { RootCampaign::Active })
-        }
-        other => Err(adapter_error(format!(
-            "a campaign id of type {} cannot be passed to the native owner",
-            other.type_name()
-        ))),
+fn runtime_camp_id(value: &Record) -> RootCampaign {
+    let field = CampaignField::Open(value);
+    if let Some(text) = field.text_points().filter(|text| !text.is_empty()) {
+        RootCampaign::Named(runtime_text(&text))
+    } else if field.truthy() {
+        RootCampaign::Invalid(field.type_name())
+    } else {
+        RootCampaign::Active
     }
 }
 
@@ -173,28 +170,28 @@ impl NativeSession {
 }
 
 impl OwnerSession for NativeSession {
-    fn active_campaign_id(&mut self) -> Result<PyValue, Failure> {
+    fn active_campaign_id(&mut self) -> Result<Record, Failure> {
         campaign_read::active_campaign_id(None, &self.site.root, &self.site.file)
-            .map(|id| PyValue::str(&id))
+            .map(|id| record_text(&id))
             .map_err(|crash| failure_of(&crash))
     }
 
-    fn bootstrap_id(&mut self) -> Result<PyValue, Failure> {
-        Ok(PyValue::str(campaign_read::BOOTSTRAP))
+    fn bootstrap_id(&mut self) -> Result<Record, Failure> {
+        Ok(record_text(campaign_read::BOOTSTRAP))
     }
 
     /// The adapter's JSON erased the tuple: an array of the reserved ids.
-    fn reserved_ids(&mut self) -> Result<PyValue, Failure> {
-        Ok(PyValue::List(
+    fn reserved_ids(&mut self) -> Result<Record, Failure> {
+        Ok(Record::Array(
             campaign_read::RESERVED_IDS
                 .iter()
-                .map(|id| PyValue::str(id))
+                .map(|id| record_text(id))
                 .collect(),
         ))
     }
 
-    fn derive_root_path(&mut self, camp_id: &PyValue) -> Result<PyStr, Failure> {
-        campaign_read::derive_root_path(runtime_camp_id(camp_id)?, self.site.as_site())
+    fn derive_root_path(&mut self, camp_id: &Record) -> Result<PyStr, Failure> {
+        campaign_read::derive_root_path(runtime_camp_id(camp_id), self.site.as_site())
             .map(|path| text_of(&path))
             .map_err(|crash| failure_of(&crash))
     }
@@ -321,10 +318,8 @@ impl ConfiguredCampaignOwner {
                 Ok(_) => CampaignRecord::Native(Value::Null),
             },
         );
-        let text = line
-            .into_wire()
-            .dumps_ascii()
-            .map_err(|error| Failure::new(ROUTE_OBSERVER_ERROR, &error.to_string()))?;
+        let text = crate::repeat_api_cli::ascii_record(&line.into_open())
+            .map_err(|error| Failure::with_message(ROUTE_OBSERVER_ERROR, error.line()))?;
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -354,19 +349,19 @@ impl CampaignOwner for ConfiguredCampaignOwner {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CampaignBudgets {
     /// The campaign whose declaration was read; `None` when there is no active campaign or no owner.
-    pub campaign: Option<PyValue>,
-    pub budgets: Option<PyDict>,
+    pub campaign: Option<Record>,
+    pub budgets: Option<Record>,
     /// Why nothing was read (empty when something was).
     pub absence: PyStr,
 }
 
 impl CampaignBudgets {
     /// The Python return value `(campaign id | None, budgets | None, absence reason)`.
-    pub fn to_value(&self) -> PyValue {
-        PyValue::Tuple(vec![
-            self.campaign.clone().unwrap_or(PyValue::None),
-            self.budgets.clone().map_or(PyValue::None, PyValue::Dict),
-            PyValue::Str(self.absence.clone()),
+    pub fn to_value(&self) -> Record {
+        Record::Array(vec![
+            self.campaign.clone().unwrap_or(Record::Null),
+            self.budgets.clone().unwrap_or(Record::Null),
+            record_points(self.absence.clone()),
         ])
     }
 }
@@ -374,21 +369,23 @@ impl CampaignBudgets {
 pub(crate) enum BudgetDeclaration {
     Absent(PyStr),
     Read {
-        campaign: PyValue,
+        campaign: Record,
         budgets: CampaignRecord,
     },
 }
 
 /// Python `item in container` for the container types a JSON attribute can be: a sequence compares with `==`, a
 /// string tests for a substring (and needs a string item), a dict tests its keys (and needs a hashable item).
-fn contains(container: &PyValue, item: &PyValue) -> Result<bool, Failure> {
-    match container.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => {
-            Ok(items.iter().any(|own| py_eq(own, item)))
-        }
-        PyValue::Str(text) => match item.peel() {
-            PyValue::Str(needle) => {
-                let (haystack, needle) = (text.code_points(), needle.code_points());
+fn contains(container: &Record, item: &Record) -> Result<bool, Failure> {
+    let field = CampaignField::Open(item);
+    match container {
+        Record::Array(items) => Ok(items
+            .iter()
+            .any(|own| CampaignField::Open(own).same_value(field))),
+        Record::String(text) => match item {
+            Record::String(needle) => {
+                let haystack: Vec<u32> = text.code_points().collect();
+                let needle: Vec<u32> = needle.code_points().collect();
                 Ok(needle.is_empty()
                     || haystack
                         .windows(needle.len())
@@ -402,12 +399,14 @@ fn contains(container: &PyValue, item: &PyValue) -> Result<bool, Failure> {
                 ),
             )),
         },
-        PyValue::Dict(map) => match item.peel() {
-            PyValue::List(_) | PyValue::Dict(_) => Err(Failure::new(
+        Record::Object(map) => match item {
+            Record::Array(_) | Record::Object(_) => Err(Failure::new(
                 "TypeError",
                 &format!("unhashable type: '{}'", item.type_name()),
             )),
-            PyValue::Str(key) => Ok(map.iter().any(|(own, _)| own == key)),
+            Record::String(key) => Ok(map
+                .iter()
+                .any(|(own, _)| own.code_points().eq(key.code_points()))),
             _ => Ok(false),
         },
         other => Err(Failure::new(
@@ -424,12 +423,12 @@ fn contains(container: &PyValue, item: &PyValue) -> Result<bool, Failure> {
 /// * a declaration that exists but cannot be read (damaged, wrong shape, instance missing) is a `RepeatAxisError`;
 /// * no owner, or no active campaign, is `budgets = None` with the reason, for the caller to name in its output.
 pub fn load_campaign_budgets(
-    campaign_id: &PyValue,
+    campaign_id: &Record,
     repo_root: &RepoRoot,
     owner: &dyn CampaignOwner,
 ) -> Result<CampaignBudgets, Failure> {
     Ok(
-        match read_budget_declaration(CampaignField::Wire(campaign_id), repo_root, owner)? {
+        match read_budget_declaration(campaign_id, repo_root, owner)? {
             BudgetDeclaration::Absent(absence) => CampaignBudgets {
                 campaign: None,
                 budgets: None,
@@ -437,7 +436,7 @@ pub fn load_campaign_budgets(
             },
             BudgetDeclaration::Read { campaign, budgets } => CampaignBudgets {
                 campaign: Some(campaign),
-                budgets: budgets.into_wire_object(),
+                budgets: Some(budgets.into_open()),
                 absence: PyStr::default(),
             },
         },
@@ -445,7 +444,7 @@ pub fn load_campaign_budgets(
 }
 
 pub(crate) fn read_budget_declaration(
-    campaign_id: CampaignField<'_>,
+    campaign_id: &Record,
     repo_root: &RepoRoot,
     owner: &dyn CampaignOwner,
 ) -> Result<BudgetDeclaration, Failure> {
@@ -456,16 +455,16 @@ pub(crate) fn read_budget_declaration(
             " — 선언을 읽지 못했다"
         )));
     };
-    let camp = if campaign_id.truthy() {
-        campaign_id.to_wire()
+    let camp = if campaign_id.is_truthy() {
+        campaign_id.clone()
     } else {
         session.active_campaign_id()?
     };
     let bootstrap = session.bootstrap_id()?;
-    if py_eq(&camp, &bootstrap) {
+    if CampaignField::Open(&camp).same_value(CampaignField::Open(&bootstrap)) {
         return Ok(BudgetDeclaration::Absent(cat!(
             "활성 캠페인 없음(",
-            bootstrap.display_text(),
+            CampaignField::Open(&bootstrap).display_text(),
             ")"
         )));
     }
@@ -481,7 +480,7 @@ pub(crate) fn read_budget_declaration(
     if !pyfs::is_dir(&base)? {
         return Err(repeat_axis_error(cat!(
             "campaigns/",
-            camp.display_text(),
+            CampaignField::Open(&camp).display_text(),
             " 인스턴스가 없다 — 반복 수를 물을 선언이 없다"
         )));
     }
@@ -490,7 +489,7 @@ pub(crate) fn read_budget_declaration(
         .ok_or_else(|| {
             repeat_axis_error(cat!(
             "campaigns/",
-            camp.display_text(),
+            CampaignField::Open(&camp).display_text(),
             "/campaign.yaml 을 읽지 못했다(부재·파손) — 읽지 못한 선언을 '미선언' 으로 접지 않는다"
         ))
         })?;
@@ -500,7 +499,7 @@ pub(crate) fn read_budget_declaration(
         Some(_) => {
             return Err(repeat_axis_error(cat!(
                 "campaigns/",
-                camp.display_text(),
+                CampaignField::Open(&camp).display_text(),
                 "/campaign.yaml budgets 가 객체가 아니다"
             )))
         }
@@ -517,24 +516,24 @@ pub(crate) fn read_budget_declaration(
 #[derive(Clone, Debug)]
 pub struct ResolveRequest {
     /// `--repeats`
-    pub argv_value: PyValue,
+    pub argv_value: Record,
     /// `--repeats-source`
-    pub argv_source: PyValue,
-    pub campaign_id: PyValue,
+    pub argv_source: Record,
+    pub campaign_id: Record,
     /// The preset's `knobs.repeats.default`, passed in by `bench_preset.py`.
-    pub preset_default: PyValue,
+    pub preset_default: Record,
     /// The preset's name, for the provenance text.
-    pub preset_source: PyValue,
+    pub preset_source: Record,
 }
 
 impl Default for ResolveRequest {
     fn default() -> Self {
         ResolveRequest {
-            argv_value: PyValue::None,
-            argv_source: PyValue::None,
-            campaign_id: PyValue::None,
-            preset_default: PyValue::None,
-            preset_source: PyValue::None,
+            argv_value: Record::Null,
+            argv_source: Record::Null,
+            campaign_id: Record::Null,
+            preset_default: Record::Null,
+            preset_source: Record::Null,
         }
     }
 }
@@ -542,7 +541,7 @@ impl Default for ResolveRequest {
 pub(crate) struct RepeatInputs<'a> {
     pub argv_value: CampaignField<'a>,
     pub argv_source: CampaignField<'a>,
-    pub campaign_id: CampaignField<'a>,
+    pub campaign_id: &'a Record,
     pub preset_default: CampaignField<'a>,
     pub preset_source: CampaignField<'a>,
 }
@@ -556,10 +555,10 @@ pub struct ResolvedRepeats {
 
 impl ResolvedRepeats {
     /// The Python return value `(count, source)`.
-    pub fn to_value(&self) -> PyValue {
-        PyValue::Tuple(vec![
-            PyValue::Int(self.count.clone()),
-            PyValue::Str(self.source.clone()),
+    pub fn to_value(&self) -> Record {
+        Record::Array(vec![
+            Record::Integer(self.count.to_string()),
+            record_points(self.source.clone()),
         ])
     }
 }
@@ -578,11 +577,11 @@ pub fn resolve_repeats(
 ) -> Result<ResolvedRepeats, Failure> {
     resolve_repeat_inputs(
         RepeatInputs {
-            argv_value: CampaignField::Wire(&request.argv_value),
-            argv_source: CampaignField::Wire(&request.argv_source),
-            campaign_id: CampaignField::Wire(&request.campaign_id),
-            preset_default: CampaignField::Wire(&request.preset_default),
-            preset_source: CampaignField::Wire(&request.preset_source),
+            argv_value: CampaignField::Open(&request.argv_value),
+            argv_source: CampaignField::Open(&request.argv_source),
+            campaign_id: &request.campaign_id,
+            preset_default: CampaignField::Open(&request.preset_default),
+            preset_source: CampaignField::Open(&request.preset_source),
         },
         repo_root,
         owner,
@@ -641,7 +640,7 @@ pub(crate) fn resolve_repeat_inputs(
         BudgetDeclaration::Absent(reason) => return defaulted(reason),
         BudgetDeclaration::Read { campaign, budgets } => (campaign, budgets),
     };
-    let camp = campaign.display_text();
+    let camp = CampaignField::Open(&campaign).display_text();
     let Some(declared) = budgets.value().get("repeats") else {
         return defaulted(cat!(
             "campaigns/",

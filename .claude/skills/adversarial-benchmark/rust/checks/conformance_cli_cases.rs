@@ -10,9 +10,8 @@ mod common;
 use common::*;
 use std::path::Path;
 use std::process::{Command, Output};
+use sweep_stop::campaign_record::record_text;
 use sweep_stop::conformance::find_position;
-use agent_runtime_support::pyjson::{decode_file_text, loads_text};
-use agent_runtime_support::pyvalue::PyValue;
 
 const CLI: &str = env!("CARGO_BIN_EXE_conformance_full_superset_lite");
 
@@ -95,11 +94,7 @@ fn arguments_are_ignored_help_included() {
     ] {
         let output = cli(arguments, &scripts);
         assert_eq!(output.status.code(), Some(0), "{arguments:?}");
-        assert_eq!(
-            stdout_of(&output),
-            current_normal_stdout(),
-            "{arguments:?}"
-        );
+        assert_eq!(stdout_of(&output), current_normal_stdout(), "{arguments:?}");
         assert!(output.stderr.is_empty(), "{arguments:?}");
     }
 }
@@ -184,13 +179,9 @@ fn a_host_dead_d1_verdict_ends_the_report_with_the_original_type_error() {
         .parent()
         .expect("skill")
         .join("fixtures/lite_raw_d1_connection_refused.json");
-    let mut raw =
-        loads_text(&decode_file_text(&std::fs::read(&fixture).expect("fixture")).expect("UTF-8"))
-            .expect("JSON");
-    if let PyValue::Dict(map) = &mut raw {
-        map.set("host_health_after", PyValue::str("000"));
-    }
-    std::fs::write(&fixture, raw.dumps_ascii().expect("JSON")).expect("write");
+    let mut raw = loads(&std::fs::read_to_string(&fixture).expect("fixture")).expect("JSON");
+    raw.set("host_health_after", record_text("000"));
+    std::fs::write(&fixture, dump(&raw)).expect("write");
     let output = cli(&[], &scripts);
     assert_eq!(output.status.code(), Some(1));
     // The report is printed row by row: everything before the failing D1 row is on standard output, no summary.

@@ -4,12 +4,12 @@
 //! The programs print one line per check, `  [PASS] name` or `  [FAIL] name <detail>`, and keep the failed names for
 //! the closing summary. They differ in how a failure's detail is shown ([`DetailStyle`]).
 
-use crate::conformance::{py_equals, subscript, Raised};
+use crate::campaign_record::{record_int, record_text};
+use crate::conformance::{record_eq, record_index, Raised};
 use crate::dataset_prep::Console;
-use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
-use crate::pyvalue::PyValue;
 use crate::verify_fixture::{get, or_default, tail};
-use num_traits::ToPrimitive;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
 
 /// How the detail of a failed check follows its name.
 #[derive(Clone, Copy)]
@@ -79,18 +79,13 @@ impl<'a> BracketChecks<'a> {
 
     /// `sys.stderr.write(text)` / `print(text, file=sys.stderr)`: `text` carries its own newline.
     pub fn write_error(&mut self, text: &str) {
-        self.console.error(&agent_runtime_support::text::CodePointString::new(text));
+        self.console
+            .error(&agent_runtime_support::text::CodePointString::new(text));
     }
 
     /// `"[...] FAIL %d 건: %s" % (len(failures), failures)`: the list as Python shows it.
     pub fn failure_list_repr(&self) -> String {
-        PyValue::List(
-            self.failures
-                .iter()
-                .map(|name| PyValue::str(name))
-                .collect(),
-        )
-        .repr()
+        Record::Array(self.failures.iter().map(|name| record_text(name)).collect()).repr()
     }
 }
 
@@ -113,65 +108,60 @@ impl Detail for Result<String, Raised> {
 
 // ── Python evaluations ───────────────────────────────────────────────────────────
 
-pub fn st(text: &str) -> PyValue {
-    PyValue::str(text)
+pub fn st(text: &str) -> Record {
+    record_text(text)
 }
 
-pub fn int(number: i64) -> PyValue {
-    PyValue::int(number)
+pub fn int(number: i64) -> Record {
+    record_int(number)
 }
 
-pub fn float(number: f64) -> PyValue {
-    PyValue::Float(number)
+pub fn float(number: f64) -> Record {
+    Record::Float(number)
 }
 
-pub fn tuple(items: Vec<PyValue>) -> PyValue {
-    PyValue::Tuple(items)
+pub fn tuple(items: Vec<Record>) -> Record {
+    record_text(&tuple_text(items))
 }
 
 /// `value == literal`.
-pub fn eq(value: &PyValue, literal: &PyValue) -> bool {
-    py_equals(value, literal)
+pub fn eq(value: &Record, literal: &Record) -> bool {
+    record_eq(value, literal)
 }
 
 /// `value.get(key) == literal`.
-pub fn get_eq(value: &PyValue, key: &str, literal: &PyValue) -> Result<bool, Raised> {
-    Ok(py_equals(&get(value, key)?, literal))
+pub fn get_eq(value: &Record, key: &str, literal: &Record) -> Result<bool, Raised> {
+    Ok(record_eq(&get(value, key)?, literal))
 }
 
 /// `value.get(key) == "text"`.
-pub fn get_eq_text(value: &PyValue, key: &str, text: &str) -> Result<bool, Raised> {
+pub fn get_eq_text(value: &Record, key: &str, text: &str) -> Result<bool, Raised> {
     get_eq(value, key, &st(text))
 }
 
 /// `value is None`.
-pub fn is_none(value: &PyValue) -> bool {
-    matches!(value.peel(), PyValue::None)
+pub fn is_none(value: &Record) -> bool {
+    matches!(value, Record::Null)
 }
 
 /// `(value.get(key) or {})`.
-pub fn get_or_empty(value: &PyValue, key: &str) -> Result<PyValue, Raised> {
-    Ok(or_default(
-        get(value, key)?,
-        PyValue::Dict(crate::pyvalue::PyDict::new()),
-    ))
+pub fn get_or_empty(value: &Record, key: &str) -> Result<Record, Raised> {
+    Ok(or_default(get(value, key)?, Record::Object(Vec::new())))
 }
 
 /// `value["a"]["b"]...`.
-pub fn chain(value: &PyValue, keys: &[&str]) -> Result<PyValue, Raised> {
+pub fn chain(value: &Record, keys: &[&str]) -> Result<Record, Raised> {
     let mut current = value.clone();
     for key in keys {
-        current = subscript(&current, key)?;
+        current = record_index(&current, key)?;
     }
     Ok(current)
 }
 
 /// `value.startswith(prefix)` for a value that must be a string.
-pub fn starts_with(value: &PyValue, prefix: &str) -> Result<bool, Raised> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(text
-            .to_utf8()
-            .is_some_and(|plain| plain.starts_with(prefix))),
+pub fn starts_with(value: &Record, prefix: &str) -> Result<bool, Raised> {
+    match value {
+        Record::String(text) => Ok(text.as_str().is_some_and(|plain| plain.starts_with(prefix))),
         other => Err(Raised::new(
             "AttributeError",
             &format!(
@@ -183,11 +173,11 @@ pub fn starts_with(value: &PyValue, prefix: &str) -> Result<bool, Raised> {
 }
 
 /// `value > 0` for a loaded JSON value.
-pub fn greater_than_zero(value: &PyValue) -> Result<bool, Raised> {
-    match value.peel() {
-        PyValue::Int(number) => Ok(number.to_f64().is_none_or(|plain| plain > 0.0)),
-        PyValue::Float(number) => Ok(*number > 0.0),
-        PyValue::Bool(flag) => Ok(*flag),
+pub fn greater_than_zero(value: &Record) -> Result<bool, Raised> {
+    match value {
+        Record::Integer(number) => Ok(number.parse::<f64>().is_ok_and(|plain| plain > 0.0)),
+        Record::Float(number) => Ok(*number > 0.0),
+        Record::Bool(flag) => Ok(*flag),
         other => Err(Raised::new(
             "TypeError",
             &format!(
@@ -199,12 +189,11 @@ pub fn greater_than_zero(value: &PyValue) -> Result<bool, Raised> {
 }
 
 /// `len(value)` for the kinds a loaded JSON value can have.
-pub fn py_len(value: &PyValue) -> Result<usize, Raised> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(text.len()),
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items.len()),
-        PyValue::Dict(map) => Ok(map.len()),
-        PyValue::Bytes(bytes) => Ok(bytes.len()),
+pub fn py_len(value: &Record) -> Result<usize, Raised> {
+    match value {
+        Record::String(text) => Ok(text.code_points().count()),
+        Record::Array(items) => Ok(items.len()),
+        Record::Object(map) => Ok(map.len()),
         other => Err(Raised::new(
             "TypeError",
             &format!("object of type '{}' has no len()", other.type_name()),
@@ -213,16 +202,19 @@ pub fn py_len(value: &PyValue) -> Result<usize, Raised> {
 }
 
 /// `str(value)`.
-pub fn py_str(value: &PyValue) -> String {
-    value.display_text().to_utf8().unwrap_or_default()
+pub fn py_str(value: &Record) -> String {
+    crate::campaign_record::CampaignField::Open(value)
+        .display_text()
+        .to_utf8()
+        .unwrap_or_default()
 }
 
 /// `value and build()`: the value itself when it is falsy, else what `build` gives; an exception of `build`
 /// propagates (a detail expression that raises is the program's exception).
 pub fn and_then_value(
-    value: &PyValue,
-    build: impl FnOnce() -> Result<PyValue, Raised>,
-) -> Result<PyValue, Raised> {
+    value: &Record,
+    build: impl FnOnce() -> Result<Record, Raised>,
+) -> Result<Record, Raised> {
     if value.is_truthy() {
         build()
     } else {
@@ -242,12 +234,20 @@ pub fn py_lstrip(text: &str) -> String {
 }
 
 /// A detail that is the `str()` of a tuple.
-pub fn tuple_text(items: Vec<PyValue>) -> String {
-    tuple(items).repr()
+pub fn tuple_text(items: Vec<Record>) -> String {
+    let trailing = if items.len() == 1 { "," } else { "" };
+    format!(
+        "({}{trailing})",
+        items
+            .iter()
+            .map(Record::repr)
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 /// `dict(name: value, ...)` for details: a dict literal.
-pub fn dict_of(entries: Vec<(&str, PyValue)>) -> PyValue {
+pub fn dict_of(entries: Vec<(&str, Record)>) -> Record {
     crate::verify_fixture::object(entries)
 }
 

@@ -6,49 +6,50 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{dict, list, load_json_file, load_jsonl, oracle_dir, text_of};
+use common::{oracle_dir, wire_file, wire_integer, wire_lines, wire_record, wire_text};
 use sweep_stop::jsonl::evaluate_lines;
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{Format, Record};
+use agent_runtime_support::serde_json::Value;
 use sweep_stop::{evaluate, parse_utc};
 
-fn reference() -> (Vec<PyValue>, Vec<PyValue>) {
+fn reference() -> (Vec<Record>, Vec<Record>) {
     let dir = oracle_dir();
-    (
-        list(load_json_file(&dir.join("cases.json"))),
-        list(load_json_file(&dir.join("expected.json"))),
-    )
+    let list = |name: &str| {
+        let Record::Array(items) = wire_file(&dir.join(name)) else {
+            panic!("{name} is not a JSON array");
+        };
+        items
+    };
+    (list("cases.json"), list("expected.json"))
 }
 
 /// The record the original's reference harness stores for one case.
-fn library_outcome(case: &PyValue) -> PyValue {
-    let case = dict(case);
+fn library_outcome(case: &Record) -> Record {
     let state = case.get("state").expect("case has state");
     let now = case.get("now_utc").expect("case has now_utc");
-    let mut record = PyDict::new();
+    let mut record = Record::Object(Vec::new());
     record.set("id", case.get("id").cloned().expect("case has id"));
     match parse_utc(now, "--now-utc").and_then(|now| evaluate(state, &now)) {
         Ok(evaluation) => {
-            record.set("kind", PyValue::str("value"));
+            record.set("kind", Record::from(Value::from("value")));
             record.set("value", evaluation.to_value());
-            record.set("exit_code", PyValue::int(evaluation.exit_code()));
+            record.set("exit_code", Record::from(Value::from(evaluation.exit_code())));
         }
         Err(error) => {
-            record.set("kind", PyValue::str("exception"));
-            record.set("type", PyValue::str(error.python_type()));
-            record.set("message", PyValue::str(&error.message()));
+            record.set("kind", Record::from(Value::from("exception")));
+            record.set("type", Record::from(Value::from(error.python_type())));
+            record.set("message", Record::from(Value::from(error.message())));
         }
     }
-    PyValue::Dict(record)
+    record
 }
 
-fn kind_counts(outcomes: &[PyValue]) -> (usize, usize, usize) {
+fn kind_counts(outcomes: &[Record]) -> (usize, usize, usize) {
     let mut counts = (0, 0, 0);
     for outcome in outcomes {
-        let outcome = dict(outcome);
         match (
-            text_of(outcome.get("kind")).as_str(),
-            outcome.get("type").map(|t| text_of(Some(t))),
+            wire_text(outcome.get("kind")),
+            outcome.get("type").map(|t| wire_text(Some(t))),
         ) {
             ("value", _) => counts.0 += 1,
             (_, Some(kind)) if kind == "StopEvalError" => counts.1 += 1,
@@ -59,7 +60,7 @@ fn kind_counts(outcomes: &[PyValue]) -> (usize, usize, usize) {
     counts
 }
 
-fn assert_all_equal(label: &str, got: &[PyValue], want: &[PyValue]) {
+fn assert_all_equal(label: &str, got: &[Record], want: &[Record]) {
     assert_eq!(got.len(), want.len(), "{label}: case count");
     let mismatches: Vec<String> = got
         .iter()
@@ -80,7 +81,7 @@ fn assert_all_equal(label: &str, got: &[PyValue], want: &[PyValue]) {
 fn library_matches_every_expected_outcome() {
     let (cases, expected) = reference();
     assert_eq!(cases.len(), 465, "the reference has 465 inputs");
-    let got: Vec<PyValue> = cases.iter().map(library_outcome).collect();
+    let got: Vec<Record> = cases.iter().map(library_outcome).collect();
     assert_eq!(
         kind_counts(&expected),
         (370, 93, 2),
@@ -96,15 +97,15 @@ fn jsonl_transport_matches_every_expected_outcome() {
     let input: String = cases
         .iter()
         .map(|case| {
-            let mut line = case.dumps_ascii().unwrap();
+            let mut line = case.encode(Format::Ascii).unwrap().to_utf8().unwrap();
             line.push('\n');
             line
         })
         .collect();
     let output = evaluate_lines(&input);
-    let got: Vec<PyValue> = output
+    let got: Vec<Record> = output
         .lines()
-        .map(|line| loads(line).expect("output line is JSON"))
+        .map(|line| wire_record(line))
         .collect();
     assert_all_equal("jsonl", &got, &expected);
 }
@@ -112,28 +113,28 @@ fn jsonl_transport_matches_every_expected_outcome() {
 #[test]
 fn verdict_json_is_byte_identical_to_python_dumps() {
     let (cases, _) = reference();
-    let goldens = load_jsonl("pretty_goldens.jsonl");
+    let goldens = wire_lines("pretty_goldens.jsonl");
     assert_eq!(goldens.len(), 370, "one golden per value case");
-    let by_id: std::collections::HashMap<String, &PyValue> = cases
+    let by_id: std::collections::HashMap<&str, &Record> = cases
         .iter()
-        .map(|case| (text_of(dict(case).get("id")), case))
+        .map(|case| (wire_text(case.get("id")), case))
         .collect();
     for golden in &goldens {
-        let id = text_of(golden.get("id"));
-        let case = dict(by_id[&id]);
+        let id = wire_text(golden.get("id"));
+        let case = by_id[id];
         let now = parse_utc(case.get("now_utc").unwrap(), "--now-utc").unwrap();
         let evaluation = evaluate(case.get("state").unwrap(), &now).unwrap();
-        let mut rendered = evaluation.to_value().dumps_pretty().unwrap();
+        let mut rendered = evaluation.render_pretty().unwrap();
         rendered.push_str("\n");
         let rendered = rendered.to_utf8().unwrap();
         assert_eq!(
             rendered,
-            text_of(golden.get("stdout")),
+            wire_text(golden.get("stdout")),
             "stdout bytes for {id}"
         );
         let exit_code = golden
             .get("exit_code")
-            .and_then(PyValue::as_plain_int)
+            .and_then(wire_integer)
             .unwrap();
         assert_eq!(
             exit_code.to_string(),
@@ -155,14 +156,11 @@ fn repeat_floor_tracks_the_campaign_schema() {
                 .unwrap()
                 .to_path_buf()
         });
-    let schema = load_json_file(&root.join("campaigns/_template/campaign.schema.json"));
+    let schema = wire_file(&root.join("campaigns/_template/campaign.schema.json"));
     let minimum = ["definitions", "budgets", "properties", "repeats", "minimum"]
         .iter()
-        .try_fold(&schema, |node, key| match node {
-            PyValue::Dict(map) => map.get(key),
-            _ => None,
-        })
-        .and_then(PyValue::as_plain_int)
+        .try_fold(&schema, |node, key| node.get(key))
+        .and_then(wire_integer)
         .expect("schema declares budgets.repeats.minimum");
     assert_eq!(
         minimum.to_string(),
@@ -176,14 +174,14 @@ fn an_unprintable_integer_is_reported_like_python_not_hidden() {
     let state = format!(
         "{{\"declared_budget\": {{\"max_cells\": 6, \"wall_clock_budget_s\": 3600, \"consecutive_failure_limit\": 3, \"declared_by\": \"a\", \"basis\": \"b\"}}, \"cells_planned\": 0, \"started_utc\": \"2026-09-04T09:00:00Z\", \"cells\": [{{\"cell_key\": \"a\", \"cell_outcome\": \"measured\", \"repetition\": {{\"runs_attempted\": {digits}}}}}, {{\"cell_key\": \"b\", \"cell_outcome\": \"measured\", \"repetition\": {{\"runs_attempted\": {digits}}}}}], \"cells_remaining\": []}}"
     );
-    let state = loads(&state).unwrap();
-    let now = parse_utc(&PyValue::str("2026-09-04T09:30:00Z"), "--now-utc").unwrap();
+    let state = wire_record(&state);
+    let now = parse_utc(&Record::String("2026-09-04T09:30:00Z".to_owned().into()), "--now-utc").unwrap();
     let verdict = evaluate(&state, &now).unwrap();
     assert_eq!(
         verdict.runs_attempted.to_string().len(),
         4301,
         "the sum is computed exactly"
     );
-    let error = verdict.to_value().dumps_pretty().unwrap_err();
-    assert_eq!(error.python_type(), "ValueError");
+    let error = verdict.render_pretty().unwrap_err();
+    assert_eq!(error.class, "ValueError");
 }

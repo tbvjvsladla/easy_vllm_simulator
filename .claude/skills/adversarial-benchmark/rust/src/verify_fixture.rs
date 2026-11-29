@@ -9,15 +9,16 @@
 //!
 //! Failures are [`Raised`] values: the exception class and message the original's traceback ends with.
 
+use crate::campaign_record::set_field;
+use crate::campaign_record::{record_int, record_text};
 use crate::captured_process::{captured_text, run_captured_in, ChildSettings};
-use crate::conformance::{dict_get, iterate_values, Raised};
+use crate::conformance::{read_record, record_get, record_items, Raised};
 use crate::dataset_commands::spawn_failure;
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::pyfs;
-use crate::pyjson::{decode_file_text, loads_text};
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -160,11 +161,9 @@ pub fn unlink(path: &Path) -> Result<(), Raised> {
 /// `Path.read_text(encoding="utf-8")`: strict UTF-8, universal newlines.
 pub fn read_text(path: &Path) -> Result<String, Raised> {
     let bytes = pyfs::read_bytes(&path_text(path)).map_err(from_failure)?;
-    let text = decode_file_text(&bytes)
-        .map_err(|error| from_failure(crate::repeat_api_cli::load_failure(&error)))?;
-    Ok(text
-        .to_utf8()
-        .expect("strictly decoded text holds no surrogates"))
+    agent_runtime_support::text::decode_file_utf8(&bytes)
+        .map(|text| text.into_owned())
+        .map_err(|error| from_failure(Failure::new("UnicodeDecodeError", &error.to_string())))
 }
 
 /// `Path.read_bytes()`.
@@ -178,10 +177,9 @@ pub fn write_bytes(path: &Path, data: &[u8]) -> Result<(), Raised> {
 }
 
 /// `json.loads(path.read_text(encoding="utf-8"))`.
-pub fn load_json(path: &Path) -> Result<PyValue, Raised> {
+pub fn load_json(path: &Path) -> Result<Record, Raised> {
     let text = read_text(path)?;
-    loads_text(&PyStr::new(&text))
-        .map_err(|error| from_failure(crate::repeat_api_cli::load_failure(&error)))
+    read_record(&PyStr::new(&text))
 }
 
 /// The fixtures' `_write`: parent folders first, then the text as UTF-8.
@@ -368,10 +366,10 @@ fn first_usable_temporary_root(candidates: &[PathBuf]) -> Result<PathBuf, Raised
             return Ok(directory);
         }
     }
-    let shown = PyValue::List(
+    let shown = Record::Array(
         candidates
             .iter()
-            .map(|path| PyValue::Str(path_text(path)))
+            .map(|path| crate::campaign_record::record_points(path_text(path)))
             .collect(),
     );
     Err(from_failure(Failure::new(
@@ -422,10 +420,10 @@ pub struct TextRun {
     pub stderr: String,
 }
 
-fn command_words(words: &[OsString]) -> (Vec<PyValue>, Vec<OsString>) {
+fn command_words(words: &[OsString]) -> (Vec<PyStr>, Vec<OsString>) {
     let shown = words
         .iter()
-        .map(|word| PyValue::Str(PyStr::from_surrogateescape(word.as_bytes())))
+        .map(|word| PyStr::from_surrogateescape(word.as_bytes()))
         .collect();
     (shown, words.to_vec())
 }
@@ -473,7 +471,7 @@ pub fn run_text_within(
 /// ran past the limit is killed and reaped; a failing child is a `CalledProcessError`.
 pub fn run_checked_inherited(command: &[OsString]) -> Result<(), Raised> {
     let (shown, words) = command_words(command);
-    let shown_command = PyValue::List(shown).repr();
+    let shown_command = crate::captured_process::command_repr(&shown);
     let mut child = Command::new(&words[0])
         .args(&words[1..])
         .stdin(Stdio::inherit())
@@ -637,65 +635,57 @@ pub fn status_and_stderr_tail(run: &TextRun, count: usize) -> String {
 
 // ── JSON values of the fixtures ──────────────────────────────────────────────────
 
-pub fn text(value: &str) -> PyValue {
-    PyValue::str(value)
+pub fn text(value: &str) -> Record {
+    record_text(value)
 }
 
-pub fn list(items: Vec<PyValue>) -> PyValue {
-    PyValue::List(items)
+pub fn list(items: Vec<Record>) -> Record {
+    Record::Array(items)
 }
 
-pub fn object(entries: Vec<(&str, PyValue)>) -> PyValue {
-    let mut map = PyDict::new();
+pub fn object(entries: Vec<(&str, Record)>) -> Record {
+    let mut map = Record::Object(Vec::new());
     for (key, value) in entries {
         map.set(key, value);
     }
-    PyValue::Dict(map)
+    map
 }
 
-fn dump_failure(error: &crate::pyvalue::DumpError) -> Raised {
-    let text = error.to_string();
-    let message = text
-        .strip_prefix(&format!("{}: ", error.python_type()))
-        .unwrap_or(&text);
-    Raised::new(error.python_type(), message)
-}
-
-/// `json.dumps(value)`: ASCII-escaped.
-pub fn dumps(value: &PyValue) -> Result<PyStr, Raised> {
+/// ASCII-escaped JSON using the default separators.
+pub fn dumps(value: &Record) -> Result<PyStr, Raised> {
     value
-        .dumps_ascii()
-        .map(|text| PyStr::new(&text))
-        .map_err(|error| dump_failure(&error))
+        .encode(agent_runtime_support::json::wire::Format::Ascii)
+        .map_err(crate::campaign_record::record_encode_failure)
+        .map_err(from_failure)
 }
 
-/// `json.dumps(value, ensure_ascii=False)`.
-pub fn dumps_unicode(value: &PyValue) -> Result<PyStr, Raised> {
-    value.dumps_unicode().map_err(|error| dump_failure(&error))
+pub fn dumps_unicode(value: &Record) -> Result<PyStr, Raised> {
+    crate::campaign_record::dump_open(value, None, false, false)
+        .map_err(crate::campaign_record::record_encode_failure)
+        .map_err(from_failure)
 }
 
-/// `json.dumps(value, ensure_ascii=False, indent=2)`.
-pub fn dumps_pretty(value: &PyValue) -> Result<PyStr, Raised> {
-    value.dumps_pretty().map_err(|error| dump_failure(&error))
+pub fn dumps_pretty(value: &Record) -> Result<PyStr, Raised> {
+    crate::json_stream::render_indented(value, 2).map_err(from_failure)
 }
 
 /// `json.dumps(value, ensure_ascii=False)` as text for a check's detail line.
-pub fn detail_json(value: &PyValue) -> Result<String, Raised> {
+pub fn detail_json(value: &Record) -> Result<String, Raised> {
     Ok(dumps_unicode(value)?.to_utf8().unwrap_or_default())
 }
 
 /// `json.dumps(value)` (ASCII-escaped) as text for a check's detail line.
-pub fn detail_json_ascii(value: &PyValue) -> Result<String, Raised> {
+pub fn detail_json_ascii(value: &Record) -> Result<String, Raised> {
     Ok(dumps(value)?.to_utf8().unwrap_or_default())
 }
 
 /// `value.get(key)`: only a dict has `get`; a missing key is `None`.
-pub fn get(value: &PyValue, key: &str) -> Result<PyValue, Raised> {
-    dict_get(value, key)
+pub fn get(value: &Record, key: &str) -> Result<Record, Raised> {
+    record_get(value, key)
 }
 
 /// `value or default`.
-pub fn or_default(value: PyValue, default: PyValue) -> PyValue {
+pub fn or_default(value: Record, default: Record) -> Record {
     if value.is_truthy() {
         value
     } else {
@@ -704,27 +694,22 @@ pub fn or_default(value: PyValue, default: PyValue) -> PyValue {
 }
 
 /// `(value.get(key) or {})`.
-pub fn get_object(value: &PyValue, key: &str) -> Result<PyValue, Raised> {
-    Ok(or_default(get(value, key)?, PyValue::Dict(PyDict::new())))
+pub fn get_object(value: &Record, key: &str) -> Result<Record, Raised> {
+    Ok(or_default(get(value, key)?, Record::Object(Vec::new())))
 }
 
 /// `for item in (value or [])`.
-pub fn items_or_empty(value: PyValue) -> Result<Vec<PyValue>, Raised> {
-    iterate_values(&or_default(value, PyValue::List(Vec::new())))
+pub fn items_or_empty(value: Record) -> Result<Vec<Record>, Raised> {
+    record_items(&or_default(value, Record::Array(Vec::new())))
 }
 
 /// `dict.pop(key, None)` on a loaded document: the document without that key (the order of the others kept). Only a
 /// dict has `pop`.
-pub fn without_key(document: PyValue, key: &str) -> Result<PyValue, Raised> {
-    match document.peel() {
-        PyValue::Dict(map) => {
-            let mut rest = PyDict::new();
-            for (name, value) in map.iter() {
-                if !name.equals(key) {
-                    rest.insert(name.clone(), value.clone());
-                }
-            }
-            Ok(PyValue::Dict(rest))
+pub fn without_key(document: Record, key: &str) -> Result<Record, Raised> {
+    match document {
+        Record::Object(mut fields) => {
+            fields.retain(|(name, _)| name.as_str() != Some(key));
+            Ok(Record::Object(fields))
         }
         other => Err(Raised::new(
             "AttributeError",
@@ -734,46 +719,50 @@ pub fn without_key(document: PyValue, key: &str) -> Result<PyValue, Raised> {
 }
 
 /// `dict(template, id=value)` for a loaded JSON document: a copy with `id` set (an existing key keeps its place).
-pub fn with_id(template: &PyValue, id: &str) -> Result<PyValue, Raised> {
-    match template.peel() {
-        PyValue::Dict(map) => {
-            let mut copy = map.clone();
+pub fn with_id(template: &Record, id: &str) -> Result<Record, Raised> {
+    match template {
+        Record::Object(_) => {
+            let mut copy = template.clone();
             copy.set("id", text(id));
-            Ok(PyValue::Dict(copy))
+            Ok(copy)
         }
-        PyValue::Str(own) if own.code_points().is_empty() => Ok(object(vec![("id", text(id))])),
-        PyValue::List(items) if items.is_empty() => Ok(object(vec![("id", text(id))])),
-        PyValue::Str(_) => Err(Raised::new(
+        Record::String(own) if own.code_points().next().is_none() => {
+            Ok(object(vec![("id", text(id))]))
+        }
+        Record::Array(items) if items.is_empty() => Ok(object(vec![("id", text(id))])),
+        Record::String(_) => Err(Raised::new(
             "ValueError",
             "dictionary update sequence element #0 has length 1; 2 is required",
         )),
-        PyValue::List(items) => match items[0].peel() {
-            PyValue::List(pair) if pair.len() == 2 => {
-                let mut map = PyDict::new();
+        Record::Array(items) => match &items[0] {
+            Record::Array(pair) if pair.len() == 2 => {
+                let mut map = Record::Object(Vec::new());
                 for item in items {
-                    match item.peel() {
-                        PyValue::List(pair) if pair.len() == 2 => match pair[0].peel() {
-                            PyValue::Str(key) => map.insert(key.clone(), pair[1].clone()),
+                    match item {
+                        Record::Array(pair) if pair.len() == 2 => match &pair[0] {
+                            Record::String(key) => {
+                                set_field(&mut map, key.clone(), pair[1].clone())
+                            }
                             _ => return Err(unsupported_dictionary_source()),
                         },
                         _ => return Err(unsupported_dictionary_source()),
                     }
                 }
                 map.set("id", text(id));
-                Ok(PyValue::Dict(map))
+                Ok(map)
             }
-            PyValue::List(pair) => Err(Raised::new(
+            Record::Array(pair) => Err(Raised::new(
                 "ValueError",
                 &format!(
                     "dictionary update sequence element #0 has length {}; 2 is required",
                     pair.len()
                 ),
             )),
-            PyValue::Str(own) => Err(Raised::new(
+            Record::String(own) => Err(Raised::new(
                 "ValueError",
                 &format!(
                     "dictionary update sequence element #0 has length {}; 2 is required",
-                    own.code_points().len()
+                    own.code_points().count()
                 ),
             )),
             _ => Err(Raised::new(
@@ -796,13 +785,11 @@ fn unsupported_dictionary_source() -> Raised {
 }
 
 /// `needle in value` for a loaded JSON value: substring of a string, member of a list, key of a dict.
-pub fn contains(value: &PyValue, needle: &str) -> Result<bool, Raised> {
-    match value.peel() {
-        PyValue::Str(own) => Ok(own.to_utf8().is_some_and(|text| text.contains(needle))),
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items
-            .iter()
-            .any(|item| matches!(item.peel(), PyValue::Str(own) if own.equals(needle)))),
-        PyValue::Dict(map) => Ok(map.contains_key(needle)),
+pub fn contains(value: &Record, needle: &str) -> Result<bool, Raised> {
+    match value {
+        Record::String(own) => Ok(own.as_str().is_some_and(|text| text.contains(needle))),
+        Record::Array(items) => Ok(items.iter().any(|item| is_text(item, needle))),
+        Record::Object(_) => Ok(value.get(needle).is_some()),
         other => Err(Raised::new(
             "TypeError",
             &format!("argument of type '{}' is not iterable", other.type_name()),
@@ -811,8 +798,8 @@ pub fn contains(value: &PyValue, needle: &str) -> Result<bool, Raised> {
 }
 
 /// `value == "text"`.
-pub fn is_text(value: &PyValue, expected: &str) -> bool {
-    matches!(value.peel(), PyValue::Str(own) if own.equals(expected))
+pub fn is_text(value: &Record, expected: &str) -> bool {
+    crate::campaign_record::CampaignField::Open(value).text_is(expected)
 }
 
 // ── the isolated checkout ────────────────────────────────────────────────────────
@@ -879,7 +866,7 @@ impl IsolatedCheckout {
             &format!("{CAMPAIGN}\n"),
         )?;
         let declaration = object(vec![
-            ("schema_version", PyValue::int(1)),
+            ("schema_version", record_int(1)),
             ("id", text(CAMPAIGN)),
             ("plan_ref", text("docs/plan/fixture.md")),
             (
@@ -1064,7 +1051,7 @@ mod tests {
 
     #[test]
     fn a_template_that_is_not_an_object_is_refused_like_dict_update() {
-        let message = |value: PyValue| {
+        let message = |value: Record| {
             with_id(&value, "c")
                 .expect_err("refused")
                 .failure()
@@ -1072,14 +1059,14 @@ mod tests {
                 .to_utf8()
                 .expect("text")
         };
-        assert_eq!(message(PyValue::int(3)), "'int' object is not iterable");
-        assert_eq!(message(PyValue::None), "'NoneType' object is not iterable");
+        assert_eq!(message(record_int(3)), "'int' object is not iterable");
+        assert_eq!(message(Record::Null), "'NoneType' object is not iterable");
         assert_eq!(
             message(text("ab")),
             "dictionary update sequence element #0 has length 1; 2 is required"
         );
         assert_eq!(
-            message(list(vec![PyValue::int(1)])),
+            message(list(vec![record_int(1)])),
             "cannot convert dictionary update sequence element #0 to a sequence"
         );
         assert_eq!(
@@ -1093,9 +1080,9 @@ mod tests {
         assert!(contains(&text("needs PyYAML here"), "PyYAML").expect("a string"));
         assert!(contains(&list(vec![text("PyYAML")]), "PyYAML").expect("a list"));
         assert!(!contains(&list(vec![text("PyYAML here")]), "PyYAML").expect("a list"));
-        assert!(contains(&object(vec![("PyYAML", PyValue::None)]), "PyYAML").expect("a dict"));
+        assert!(contains(&object(vec![("PyYAML", Record::Null)]), "PyYAML").expect("a dict"));
         assert_eq!(
-            contains(&PyValue::None, "PyYAML")
+            contains(&Record::Null, "PyYAML")
                 .expect_err("not iterable")
                 .failure()
                 .message
@@ -1108,9 +1095,9 @@ mod tests {
     #[test]
     fn a_dict_loses_one_key_and_keeps_the_order_of_the_rest() {
         let document = object(vec![
-            ("a", PyValue::int(1)),
+            ("a", record_int(1)),
             ("rubric_authority", text("weak")),
-            ("b", PyValue::int(2)),
+            ("b", record_int(2)),
         ]);
         let rest = without_key(document, "rubric_authority").expect("a dict");
         assert_eq!(
@@ -1279,9 +1266,9 @@ mod tests {
         assert_eq!(error.failure().class, "FileNotFoundError");
         let expected = format!(
             "[Errno 2] No usable temporary directory found in {}",
-            PyValue::List(vec![
-                PyValue::Str(path_text(&missing)),
-                PyValue::Str(path_text(&file))
+            Record::Array(vec![
+                crate::campaign_record::record_points(path_text(&missing)),
+                crate::campaign_record::record_points(path_text(&file))
             ])
             .repr()
         );

@@ -14,10 +14,11 @@ use crate::lite_engine_log::{
     decode_log_text, first_kv_memory_group, kv_tokens_group, nontorch_group, weights_group,
 };
 use crate::pyfs::{self, FsFailure};
-use crate::pynumber::{float_from_str, int_from_str, round_to_places, round_to_two_places};
-use crate::pyops::{compare, num_of, Compare, Num};
+use agent_runtime_support::decimal::{float_from_points, int_from_points, round_to_places, round_to_two_places};
+use crate::campaign_record::RecordNumber;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::report_support::ReportValue;
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::{BigInt, Sign};
@@ -74,10 +75,10 @@ enum LiteInput<'a> {
     Float(f64),
 }
 
-fn with_input<T>(wire: &PyValue, operation: impl FnOnce(LiteInput<'_>) -> T) -> T {
-    match Value::try_from(wire) {
-        Ok(value) => operation(LiteInput::native(&value)),
-        Err(_) => operation(LiteInput::wire(wire)),
+fn with_input<T>(wire: &Record, operation: impl FnOnce(LiteInput<'_>) -> T) -> T {
+    match wire.project() {
+        Some(value) => operation(LiteInput::native(&value)),
+        None => operation(LiteInput::open(wire)),
     }
 }
 
@@ -88,8 +89,8 @@ impl<'a> LiteInput<'a> {
         Self::Record(CampaignField::Native(value))
     }
 
-    fn wire(value: &'a PyValue) -> Self {
-        Self::Record(CampaignField::Wire(value))
+    fn open(value: &'a Record) -> Self {
+        Self::Record(CampaignField::Open(value))
     }
 
     fn optional_float(value: Option<f64>) -> Self {
@@ -178,24 +179,22 @@ impl<'a> LiteInput<'a> {
         }
     }
 
-    fn number(self) -> Option<Num> {
+    fn number(self) -> Option<RecordNumber> {
         match self {
-            Self::Record(CampaignField::Wire(value)) => num_of(value.peel()),
             Self::Record(value) => value.number(),
-            Self::Float(value) => Some(Num::Float(value)),
+            Self::Float(value) => Some(RecordNumber::Float(value)),
         }
     }
 
-    fn positive(self) -> Option<Num> {
+    fn positive(self) -> Option<RecordNumber> {
         self.number().filter(|number| match number {
-            Num::Int(value) => value.sign() == Sign::Plus,
-            Num::Float(value) => *value > 0.0,
+            RecordNumber::Int(value) => value.sign() == Sign::Plus,
+            RecordNumber::Float(value) => *value > 0.0,
         })
     }
 
-    fn to_float(self) -> Result<f64, crate::pynumber::PyException> {
+    fn to_float(self) -> Result<f64, agent_runtime_support::decimal::NumberError> {
         match self {
-            Self::Record(CampaignField::Wire(value)) => crate::pynumber::float_call(value.peel()),
             Self::Record(value) => value.coerce_float(),
             Self::Float(value) => Ok(value),
         }
@@ -228,8 +227,8 @@ impl<'a> LiteInput<'a> {
 
     fn decimal_text(self) -> Result<String, Failure> {
         match self.number() {
-            Some(Num::Int(number)) => Ok(number.to_string()),
-            Some(Num::Float(number)) => Ok(crate::pynumber::int_from_float(number)?.to_string()),
+            Some(RecordNumber::Int(number)) => Ok(number.to_string()),
+            Some(RecordNumber::Float(number)) => Ok(agent_runtime_support::decimal::int_from_float(number)?.to_string()),
             None => Err(failure(
                 "TypeError",
                 format!(
@@ -247,30 +246,11 @@ impl<'a> LiteInput<'a> {
         }
     }
 
-    fn to_wire(self) -> PyValue {
-        match self {
-            Self::Record(value) => value.to_wire(),
-            Self::Float(value) => PyValue::Float(value),
-        }
-    }
 }
 
 fn numbers_equal(left: LiteInput<'_>, right: LiteInput<'_>) -> bool {
-    match (left.number(), right.number()) {
-        (Some(Num::Int(a)), Some(Num::Int(b))) => a == b,
-        (Some(Num::Float(a)), Some(Num::Float(b))) => a == b,
-        (Some(a), Some(b)) => {
-            let (a, b) = (a.into_value(), b.into_value());
-            matches!(
-                (
-                    compare(Compare::LessEqual, &a, &b),
-                    compare(Compare::GreaterEqual, &a, &b)
-                ),
-                (Ok(true), Ok(true))
-            )
-        }
-        _ => false,
-    }
+    left.number().zip(right.number())
+        .is_some_and(|(left, right)| left.order(&right).is_some_and(std::cmp::Ordering::is_eq))
 }
 
 fn kv_share(kv: LiteInput<'_>, total: LiteInput<'_>) -> Result<f64, Failure> {
@@ -281,22 +261,22 @@ fn kv_share(kv: LiteInput<'_>, total: LiteInput<'_>) -> Result<f64, Failure> {
         )
     };
     let kv = match kv.number() {
-        Some(Num::Int(number)) => Num::Int(number * 100),
-        Some(Num::Float(number)) => Num::Float(100.0 * number),
+        Some(RecordNumber::Int(number)) => RecordNumber::Int(number * 100),
+        Some(RecordNumber::Float(number)) => RecordNumber::Float(100.0 * number),
         None => return Err(error("*", "int", kv.type_name())),
     };
     let divisor = total.number().ok_or_else(|| {
         error(
             "/",
             match kv {
-                Num::Int(_) => "int",
-                Num::Float(_) => "float",
+                RecordNumber::Int(_) => "int",
+                RecordNumber::Float(_) => "float",
             },
             total.type_name(),
         )
     })?;
     match (kv, divisor) {
-        (Num::Int(a), Num::Int(b)) => integer_ratio(&a, &b),
+        (RecordNumber::Int(a), RecordNumber::Int(b)) => integer_ratio(&a, &b),
         (a, b) => {
             let (a, b) = (a.to_f64()?, b.to_f64()?);
             if b == 0.0 {
@@ -391,28 +371,22 @@ pub(crate) enum OpenTarget {
 }
 
 /// The checks `open(path, ...)` makes of its argument before it touches a file.
-pub(crate) fn open_target(path: &PyValue) -> Result<OpenTarget, Failure> {
-    let not_a_path = |value: &PyValue| {
-        failure(
-            "TypeError",
-            format!(
-                "expected str, bytes or os.PathLike object, not {}",
-                value.type_name()
-            ),
-        )
-    };
-    match path.peel() {
-        PyValue::Str(text) => Ok(OpenTarget::Path(text.clone())),
-        PyValue::Bool(flag) => Ok(OpenTarget::Descriptor(i32::from(*flag))),
-        PyValue::Int(number) => match number.to_i32() {
-            Some(descriptor) if descriptor < 0 => {
-                Err(failure("ValueError", "negative file descriptor"))
-            }
-            Some(descriptor) => Ok(OpenTarget::Descriptor(descriptor)),
-            None => Err(not_a_path(path.peel())),
-        },
-        other => Err(not_a_path(other)),
+pub(crate) fn open_target(path: CampaignField<'_>) -> Result<OpenTarget, Failure> {
+    if let Some(text) = path.text_points() {
+        return Ok(OpenTarget::Path(text));
     }
+    if let Some(RecordNumber::Int(number)) = path.number() {
+        if let Some(descriptor) = number.to_i32() {
+            return if descriptor < 0 {
+                Err(failure("ValueError", "negative file descriptor"))
+            } else {
+                Ok(OpenTarget::Descriptor(descriptor))
+            };
+        }
+    }
+    Err(failure("TypeError", format!(
+        "expected str, bytes or os.PathLike object, not {}", path.type_name(),
+    )))
 }
 
 /// `open(fd, encoding=...).read()` for a descriptor number named by a raw reading: the bytes from the **current
@@ -456,12 +430,8 @@ pub(crate) fn read_descriptor(descriptor: i32) -> std::io::Result<Vec<u8>> {
 /// `_load_json(path)`: the JSON document, or `None` when there is no path, the file cannot be read or decoded, or
 /// the text is not JSON. A path of a type `open` rejects raises, and so does a document nested beyond the
 /// recursion limit.
-pub fn load_json(path: &PyValue) -> Result<Option<PyValue>, Failure> {
-    use crate::pyjson::{decode_file_text, loads_text};
-    let Some(bytes) = read_json_input(LiteInput::wire(path))? else {
-        return Ok(None);
-    };
-    pyfs::optional_json(decode_file_text(&bytes).and_then(|text| loads_text(&text)))
+pub fn load_json(path: &Record) -> Result<Option<Record>, Failure> {
+    load_lite_document(LiteInput::open(path)).map(|loaded| loaded.map(CampaignRecord::into_open))
 }
 
 fn load_lite_document(path: LiteInput<'_>) -> Result<Option<CampaignRecord>, Failure> {
@@ -473,10 +443,10 @@ fn load_lite_document(path: LiteInput<'_>) -> Result<Option<CampaignRecord>, Fai
 
 fn open_input(path: LiteInput<'_>) -> Result<OpenTarget, Failure> {
     match path {
-        LiteInput::Record(CampaignField::Native(Value::String(text))) => {
-            Ok(OpenTarget::Path(PyStr::new(text)))
-        }
-        _ => open_target(&path.to_wire()),
+        LiteInput::Record(field) => open_target(field),
+        LiteInput::Float(_) => Err(failure(
+            "TypeError", "expected str, bytes or os.PathLike object, not float",
+        )),
     }
 }
 
@@ -516,7 +486,7 @@ pub struct GenTps {
 }
 
 /// `gen_tps_from_bench(bench)`: `1000 / median_tpot_ms`, else `output_throughput`, else nothing.
-pub fn gen_tps_from_bench(bench: &PyValue) -> Result<Option<GenTps>, Failure> {
+pub fn gen_tps_from_bench(bench: &Record) -> Result<Option<GenTps>, Failure> {
     with_input(bench, gen_tps)
 }
 
@@ -551,15 +521,15 @@ pub struct AcceptLength {
 }
 
 impl AcceptLength {
-    pub fn value(&self) -> PyValue {
-        self.value.clone().into_wire()
+    pub fn value(&self) -> Record {
+        self.value.clone().into_open()
     }
 }
 
 /// `accept_len_from_bench(bench, leg)`.
 pub fn accept_len_from_bench(
-    bench: &PyValue,
-    leg: &PyValue,
+    bench: &Record,
+    leg: &Record,
 ) -> Result<Option<AcceptLength>, Failure> {
     with_input(bench, |bench| {
         with_input(leg, |leg| accept_length(bench, leg))
@@ -587,7 +557,7 @@ fn accept_length(
 }
 
 /// `cold_ttft_ms(bench_cold)`: `median_ttft_ms` (else `mean_ttft_ms`) when positive, else the first of `ttfts`.
-pub fn cold_ttft_ms(bench_cold: &PyValue) -> Result<Option<f64>, Failure> {
+pub fn cold_ttft_ms(bench_cold: &Record) -> Result<Option<f64>, Failure> {
     with_input(bench_cold, cold_ttft)
 }
 
@@ -628,8 +598,8 @@ fn optional_number(value: Option<f64>) -> CampaignRecord {
 }
 
 impl EngineLog {
-    pub fn to_value(&self) -> PyValue {
-        self.to_record().into_wire()
+    pub fn to_value(&self) -> Record {
+        self.to_record().into_open()
     }
 
     pub(crate) fn to_record(&self) -> CampaignRecord {
@@ -664,14 +634,14 @@ impl EngineLog {
 
 /// The figure of a captured group (`float(raw)` or nothing for text `float` refuses), rounded to two places.
 fn rounded_group(group: Option<String>) -> Option<f64> {
-    float_from_str(&PyStr::new(&group?))
+    float_from_points(PyStr::new(&group?).code_points())
         .ok()
         .map(round_to_two_places)
 }
 
 /// `parse_engine_log(path)`: KV cache size, weights and non-torch figures of a serve log. A missing path, an
 /// unreadable file or a missing line is `None` for the figures concerned.
-pub fn parse_engine_log(path: &PyValue) -> Result<EngineLog, Failure> {
+pub fn parse_engine_log(path: &Record) -> Result<EngineLog, Failure> {
     with_input(path, engine_log)
 }
 
@@ -692,7 +662,7 @@ fn engine_log(path: LiteInput<'_>) -> Result<EngineLog, Failure> {
     };
     let text = decode_log_text(&bytes);
     if let Some(raw) = first_kv_memory_group(&text) {
-        if let Ok(value) = float_from_str(&PyStr::new(&raw.replace(',', ""))) {
+        if let Ok(value) = float_from_points(PyStr::new(&raw.replace(',', "")).code_points()) {
             // Bytes (large numbers) become GiB; a figure already in GiB stays.
             engine.kv_gib = Some(if value > 1e6 {
                 round_to_two_places(value / GIB)
@@ -702,7 +672,7 @@ fn engine_log(path: LiteInput<'_>) -> Result<EngineLog, Failure> {
         }
     }
     engine.kv_tokens = kv_tokens_group(&text)
-        .and_then(|raw| int_from_str(&PyStr::new(&raw.replace(',', ""))).ok());
+        .and_then(|raw| int_from_points(PyStr::new(&raw.replace(',', "")).code_points()).ok());
     engine.weights_gib = rounded_group(weights_group(&text));
     engine.nontorch_gib = rounded_group(nontorch_group(&text));
     let parts: Vec<f64> = [engine.weights_gib, engine.nontorch_gib, engine.kv_gib]
@@ -719,7 +689,7 @@ fn engine_log(path: LiteInput<'_>) -> Result<EngineLog, Failure> {
 
 /// `_num(v)`: `float(v)`, or `None` for what `float` refuses as `TypeError`/`ValueError`. An `int` too large for a
 /// double is an `OverflowError` and escapes.
-pub fn number_or_none(value: &PyValue) -> Result<Option<f64>, Failure> {
+pub fn number_or_none(value: &Record) -> Result<Option<f64>, Failure> {
     with_input(value, |input| input.optional_number())
 }
 
@@ -738,8 +708,8 @@ impl NodeCapacity {
         }
     }
 
-    pub fn to_value(&self) -> PyValue {
-        self.to_record().into_wire()
+    pub fn to_value(&self) -> Record {
+        self.to_record().into_open()
     }
 
     pub(crate) fn to_record(&self) -> CampaignRecord {
@@ -753,9 +723,9 @@ impl NodeCapacity {
 /// `node_capacity(node, engine, is_master)`: VRAM from `nvidia-smi`, else the serve log's reserved total on the
 /// master, else `N/A`; RAM from `/proc/meminfo`. A missing figure is never replaced by a made-up one.
 pub fn node_capacity(
-    node: &PyValue,
-    engine: &PyValue,
-    is_master: &PyValue,
+    node: &Record,
+    engine: &Record,
+    is_master: &Record,
 ) -> Result<NodeCapacity, Failure> {
     with_input(node, |node| {
         with_input(engine, |engine| {
@@ -840,11 +810,11 @@ fn figure_text(
 
 /// `render_single(...)`: the five-row single-node table.
 pub fn render_single(
-    gen: &PyValue,
-    cap: &PyValue,
-    ttft: &PyValue,
-    kv_gib: &PyValue,
-    gpu_total_gib: &PyValue,
+    gen: &Record,
+    cap: &Record,
+    ttft: &Record,
+    kv_gib: &Record,
+    gpu_total_gib: &Record,
 ) -> Result<PyStr, Failure> {
     with_input(gen, |gen| {
         with_input(cap, |cap| {
@@ -898,10 +868,10 @@ fn single_table(
 
 /// `render_multi(...)`: the merged Main | Sub table (speed and cold TTFT on the master row only).
 pub fn render_multi(
-    gen: &PyValue,
-    ttft: &PyValue,
-    caps: &PyValue,
-    kv_gib: &PyValue,
+    gen: &Record,
+    ttft: &Record,
+    caps: &Record,
+    kv_gib: &Record,
 ) -> Result<PyStr, Failure> {
     with_input(gen, |gen| {
         with_input(ttft, |ttft| {
@@ -1023,8 +993,8 @@ pub struct LiteMetrics {
 impl LiteMetrics {
     /// The dict the original returns, keys in its order. The `engine` object lists its five keys in one fixed order;
     /// the original's order there comes from a set and differs between processes.
-    pub fn to_value(&self) -> PyValue {
-        self.to_record().into_wire()
+    pub fn to_value(&self) -> Record {
+        self.to_record().into_open()
     }
 
     pub(crate) fn to_record(&self) -> CampaignRecord {
@@ -1104,43 +1074,24 @@ fn gpu_total_gib(node: LiteInput<'_>) -> Result<Option<f64>, Failure> {
 }
 
 fn nodes_of(value: LiteInput<'_>) -> Result<Vec<LiteInput<'_>>, Failure> {
-    match value {
-        LiteInput::Record(field) if field.is_array() => {
+    if let LiteInput::Record(field) = value {
+        if field.is_array() {
             return Ok(field.items().map(LiteInput::Record).collect());
         }
-        LiteInput::Record(CampaignField::Wire(value)) => {
-            if let PyValue::Tuple(items) = value.peel() {
-                return Ok(items.iter().map(LiteInput::wire).collect());
-            }
+        if field.is_object() || field.type_name() == "str" {
+            return if field.truthy() {
+                Err(failure("AttributeError", "'str' object has no attribute 'get'"))
+            } else {
+                Ok(Vec::new())
+            };
         }
-        _ => {}
     }
-    // Objects, strings and bytes are iterable in historical raw documents.
-    // Every element they yield fails the node-role lookup.
-    let wire = value.to_wire();
-    let first = match wire.peel() {
-        PyValue::Dict(map) => map.iter().next().map(|(key, _)| PyValue::Str(key.clone())),
-        PyValue::Str(text) => text
-            .code_points()
-            .first()
-            .map(|&point| PyValue::Str(PyStr::from_code_points(vec![point]))),
-        PyValue::Bytes(bytes) => bytes.first().map(|&byte| PyValue::int(byte)),
-        _ => {
-            return Err(failure(
-                "TypeError",
-                format!("'{}' object is not iterable", value.type_name()),
-            ))
-        }
-    };
-    if let Some(first) = &first {
-        node_role(LiteInput::wire(first))?;
-    }
-    Ok(Vec::new())
+    Err(failure("TypeError", format!("'{}' object is not iterable", value.type_name())))
 }
 
 /// `build(raw)`: the five metrics and their table from one raw reading. The topology and every node's role must be
 /// declared; there is no default for either.
-pub fn build(raw: &PyValue) -> Result<LiteMetrics, Failure> {
+pub fn build(raw: &Record) -> Result<LiteMetrics, Failure> {
     with_input(raw, build_input)
 }
 
@@ -1290,59 +1241,34 @@ impl Judgement {
         Judgement { verdict, reasons }
     }
 
-    /// The four keys `_verdict` returns (and `--judge` writes into the raw reading).
-    pub fn to_value(&self) -> PyValue {
-        PyValue::Dict(PyDict::from_distinct_entries([
-            (
-                PyStr::new("lite_verdict"),
-                PyValue::str(self.verdict.label()),
-            ),
-            (
-                PyStr::new("lite_exit"),
-                PyValue::int(self.verdict.exit_code()),
-            ),
-            (
-                PyStr::new("lite_verdict_reasons"),
-                PyValue::List(self.reasons.iter().cloned().map(PyValue::Str).collect()),
-            ),
-            (
-                PyStr::new("lite_verdict_source"),
-                PyValue::str(VERDICT_SOURCE),
-            ),
-        ]))
+    /// The four keys of a verdict record, in their output order.
+    pub fn to_value(&self) -> Record {
+        verdict_fields(
+            Record::string(self.verdict.label()),
+            self.verdict.exit_code(),
+            Record::Array(self.reasons.iter().cloned().map(Record::from_text).collect()),
+        )
     }
 }
 
-/// `_verdict(v, reasons)` for any `v` and `reasons` a caller passes.
-pub fn verdict_record(verdict: &PyValue, reasons: &PyValue) -> Result<PyValue, Failure> {
-    let known = match verdict.peel() {
-        PyValue::Str(text) => LITE_EXIT_CODES
-            .iter()
-            .find(|(name, _)| text.equals(name))
-            .map(|&(_, code)| code),
-        PyValue::List(_) | PyValue::Dict(_) => {
-            return Err(failure(
-                "TypeError",
-                format!("unhashable type: '{}'", verdict.type_name()),
-            ))
-        }
-        _ => None,
+fn verdict_fields(verdict: Record, code: i64, reasons: Record) -> Record {
+    Record::object([
+        ("lite_verdict", verdict),
+        ("lite_exit", Record::int(code)),
+        ("lite_verdict_reasons", reasons),
+        ("lite_verdict_source", Record::string(VERDICT_SOURCE)),
+    ])
+}
+
+/// `_verdict(v, reasons)` for any verdict and reasons a caller passes.
+pub fn verdict_record(verdict: &Record, reasons: &Record) -> Result<Record, Failure> {
+    if matches!(verdict, Record::Array(_) | Record::Object(_)) {
+        return Err(failure("TypeError", format!("unhashable type: '{}'", verdict.type_name())));
+    }
+    let Some((_, code)) = LITE_EXIT_CODES.iter().find(|(name, _)| verdict.text_is(name)) else {
+        return Err(failure("KeyError", verdict.repr()));
     };
-    let Some(code) = known else {
-        return Err(Failure::with_message(
-            "KeyError",
-            PyStr::new(&verdict.repr()),
-        ));
-    };
-    Ok(PyValue::Dict(PyDict::from_distinct_entries([
-        (PyStr::new("lite_verdict"), verdict.clone()),
-        (PyStr::new("lite_exit"), PyValue::int(code)),
-        (PyStr::new("lite_verdict_reasons"), reasons.clone()),
-        (
-            PyStr::new("lite_verdict_source"),
-            PyValue::str(VERDICT_SOURCE),
-        ),
-    ])))
+    Ok(verdict_fields(verdict.clone(), *code, reasons.clone()))
 }
 
 /// Whether one bench file shows every request completed with tokens generated, or why not.
@@ -1360,18 +1286,18 @@ impl RequestsCheck {
         }
     }
 
-    pub fn to_value(&self) -> PyValue {
+    pub fn to_value(&self) -> Record {
         match self {
-            RequestsCheck::AllSucceeded => PyValue::Tuple(vec![PyValue::Bool(true), PyValue::None]),
+            RequestsCheck::AllSucceeded => Record::Array(vec![Record::Bool(true), Record::Null]),
             RequestsCheck::Rejected(reason) => {
-                PyValue::Tuple(vec![PyValue::Bool(false), PyValue::Str(reason.clone())])
+                Record::Array(vec![Record::Bool(false), Record::from_text(reason.clone())])
             }
         }
     }
 }
 
 /// `_requests_ok(bench, expected)`.
-pub fn requests_ok(bench: &PyValue, expected: &PyValue) -> Result<RequestsCheck, Failure> {
+pub fn requests_ok(bench: &Record, expected: &Record) -> Result<RequestsCheck, Failure> {
     with_input(bench, |bench| {
         with_input(expected, |expected| check_requests(bench, expected))
     })
@@ -1447,7 +1373,7 @@ fn reason(text: String) -> PyStr {
 
 /// `judge_lite(raw, built)`: whether the run was established. `raw` carries the inputs the shell script recorded;
 /// anything missing is a measurement-path failure, never a pass.
-pub fn judge_lite(raw: &PyValue, built: &PyValue) -> Result<Judgement, Failure> {
+pub fn judge_lite(raw: &Record, built: &Record) -> Result<Judgement, Failure> {
     with_input(raw, |raw| {
         with_input(built, |built| {
             judge_reading(raw, || missing_from_record(built))
@@ -1526,7 +1452,7 @@ fn judge_reading(
     let mut reasons = Vec::new();
     let burst_n = raw.get("burst_n")?;
     let burst_ok =
-        matches!(burst_n.number(), Some(Num::Int(number)) if number.sign() == Sign::Plus);
+        matches!(burst_n.number(), Some(RecordNumber::Int(number)) if number.sign() == Sign::Plus);
     if !burst_ok {
         reasons.push(reason(format!(
             "판정 입력 burst_n 부재·무효({})",
@@ -1623,8 +1549,8 @@ fn judge_reading(
 
 /// `read_lite_verdict(raw)`: the one rule callers use to read a stored verdict. Not a dict, or a verdict outside
 /// the vocabulary, is `None`; callers read `None` as "not passed".
-pub fn read_lite_verdict(raw: &PyValue) -> Option<LiteVerdict> {
-    read_lite_verdict_record(CampaignField::Wire(raw))
+pub fn read_lite_verdict(raw: &Record) -> Option<LiteVerdict> {
+    read_lite_verdict_record(CampaignField::Open(raw))
 }
 
 pub(crate) fn read_lite_verdict_record(raw: CampaignField<'_>) -> Option<LiteVerdict> {

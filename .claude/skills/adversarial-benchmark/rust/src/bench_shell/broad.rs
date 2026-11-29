@@ -8,9 +8,8 @@ use crate::assemble_sweep_meta::is_digit_text;
 use crate::campaign_record::{CampaignField as Field, CampaignRecord as Record};
 use crate::guidellm::Failure;
 use crate::ospath;
-use crate::pynumber::int_from_str;
+use agent_runtime_support::decimal::int_from_points;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::PyValue;
 use crate::repeat_text::cat;
 use crate::dataset_prep::dump_failure;
 use crate::report_support::ReportValue;
@@ -39,7 +38,7 @@ fn get_or_empty_object<'a>(value: Field<'a>, key: &str) -> Result<Field<'a>, Fai
 fn positive(context: &Context<'_>, console: &mut Console, name: &str) -> Result<Record, Stop> {
     let raw = context.required(name)?;
     let number = if is_digit_text(&raw) {
-        let number = int_from_str(&raw).map_err(Failure::from)?;
+        let number = int_from_points(raw.code_points()).map_err(Failure::from)?;
         (number > BigInt::from(0)).then_some(number)
     } else {
         None
@@ -171,8 +170,8 @@ fn bench_mode_fields(
     context.required("SDIR")?;
     let index_path = ospath::join_all(sweep_dir, &["sweep_index.json"]);
     let decision = crate::classify_cell::read_bench_mode_record_for(
-        &PyValue::Str(index_path),
-        &PyValue::None,
+        Record::from_text(index_path).value(),
+        Field::NULL,
         index,
     )?;
     let Some(record) = decision.record else {

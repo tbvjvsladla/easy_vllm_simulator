@@ -7,13 +7,13 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{data_path, dict, list, load_json_file, text_of};
+use common::{data_path, wire_file, wire_string};
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 
 struct Ran {
     status: Option<i32>,
@@ -68,8 +68,8 @@ fn scratch(label: &str) -> PathBuf {
     path
 }
 
-fn vectors() -> PyValue {
-    load_json_file(&data_path("bench_shell/numeric_vectors.json"))
+fn vectors() -> Record {
+    wire_file(&data_path("bench_shell/numeric_vectors.json"))
 }
 
 fn text(value: &str) -> Vec<u8> {
@@ -79,23 +79,17 @@ fn text(value: &str) -> Vec<u8> {
 #[test]
 fn warm_fraction_is_cpythons_rounded_true_division() {
     let document = vectors();
-    for case in list(
-        dict(&document)
-            .get("warm_fraction")
-            .expect("vectors")
-            .clone(),
-    ) {
-        let case = dict(&case);
-        let args: Vec<String> = list(case.get("args").expect("args").clone())
+    for case in document.get("warm_fraction").and_then(Record::items).expect("fixture array") {
+        let args: Vec<String> = case.get("args").expect("args").items().expect("fixture array")
             .iter()
-            .map(|value| text_of(Some(value)))
+            .map(|value| wire_string(Some(value)))
             .collect();
         let ran = run(&["warm-fraction", &args[0], &args[1]], &[], b"", None);
         match case.get("out") {
-            Some(PyValue::Str(out)) => {
+            Some(Record::String(out)) => {
                 assert_eq!(
                     ran.stdout,
-                    format!("{}\n", out.to_utf8().unwrap()).into_bytes(),
+                    format!("{}\n", out.as_str().unwrap()).into_bytes(),
                     "{args:?}"
                 );
                 assert_eq!(ran.status, Some(0));
@@ -111,28 +105,22 @@ fn warm_fraction_is_cpythons_rounded_true_division() {
     }
 }
 
-fn contract() -> PyValue {
-    load_json_file(&data_path("bench_shell/value_contract.json"))
+fn contract() -> Record {
+    wire_file(&data_path("bench_shell/value_contract.json"))
 }
 
 #[test]
 fn plain_decimal_counts_are_values_under_the_recorded_contract() {
     // Leading zeros and an explicit plus sign are decimal values now (the original source refused `01`).
     let document = contract();
-    let rows = list(
-        dict(&document)
-            .get("warm_fraction_values")
-            .expect("rows")
-            .clone(),
-    );
+    let rows = document.get("warm_fraction_values").and_then(Record::items).expect("fixture array");
     assert!(rows.len() >= 10);
     for row in rows {
-        let row = dict(&row);
-        let args: Vec<String> = list(row.get("args").expect("args").clone())
+        let args: Vec<String> = row.get("args").expect("args").items().expect("fixture array")
             .iter()
-            .map(|value| text_of(Some(value)))
+            .map(|value| wire_string(Some(value)))
             .collect();
-        let want = text_of(row.get("out"));
+        let want = wire_string(row.get("out"));
         let ran = run(&["warm-fraction", &args[0], &args[1]], &[], b"", None);
         assert_eq!(ran.status, Some(0), "{args:?}");
         assert_eq!(ran.stdout, format!("{want}\n").into_bytes(), "{args:?}");
@@ -167,19 +155,14 @@ fn all_zero_runs_are_values_and_the_first_bad_operand_decides() {
 #[test]
 fn warm_fraction_refuses_everything_outside_the_declared_grammar_without_evaluating_it() {
     let document = contract();
-    let refusal = text_of(dict(&document).get("refusal_stderr"));
+    let refusal = wire_string(document.get("refusal_stderr"));
     assert!(refusal.starts_with("[bench_shell] ERROR warm-fraction"));
-    let rows = list(
-        dict(&document)
-            .get("warm_fraction_refused")
-            .expect("rows")
-            .clone(),
-    );
+    let rows = document.get("warm_fraction_refused").and_then(Record::items).expect("fixture array");
     assert!(rows.len() >= 20);
     for row in rows {
-        let args: Vec<String> = list(dict(&row).get("args").expect("args").clone())
+        let args: Vec<String> = row.get("args").and_then(Record::items).expect("args")
             .iter()
-            .map(|value| text_of(Some(value)))
+            .map(|value| wire_string(Some(value)))
             .collect();
         let mut argv = vec!["warm-fraction"];
         argv.extend(args.iter().map(String::as_str));
@@ -307,15 +290,9 @@ fn a_nul_in_the_path_is_the_loaders_error_for_both_operations_at_library_level()
 #[test]
 fn prefix_snapshot_sums_counters_like_cpython() {
     let document = vectors();
-    for case in list(
-        dict(&document)
-            .get("prefix_snapshot")
-            .expect("vectors")
-            .clone(),
-    ) {
-        let case = dict(&case);
-        let input = text_of(case.get("stdin"));
-        let want = text_of(case.get("out"));
+    for case in document.get("prefix_snapshot").and_then(Record::items).expect("fixture array") {
+        let input = wire_string(case.get("stdin"));
+        let want = wire_string(case.get("out"));
         let ran = run(&["prefix-snapshot"], &[], input.as_bytes(), None);
         assert_eq!(ran.status, Some(0), "{input:?}");
         assert_eq!(
@@ -342,16 +319,10 @@ fn a_malformed_counter_is_the_valueerror_of_float() {
 fn prefix_record_computes_the_rate_with_exact_integer_division() {
     let document = vectors();
     let directory = scratch("record");
-    for case in list(
-        dict(&document)
-            .get("prefix_record")
-            .expect("vectors")
-            .clone(),
-    ) {
-        let case = dict(&case);
+    for case in document.get("prefix_record").and_then(Record::items).expect("fixture array") {
         let out = directory.join("record.json");
-        let before = text_of(case.get("before"));
-        let after = text_of(case.get("after"));
+        let before = wire_string(case.get("before"));
+        let after = wire_string(case.get("after"));
         let ran = run(
             &[
                 "prefix-record",
@@ -367,14 +338,14 @@ fn prefix_record_computes_the_rate_with_exact_integer_division() {
         );
         assert_eq!(ran.status, Some(0), "{before} -> {after}");
         let written = std::fs::read_to_string(&out).expect("record");
-        let parsed = agent_runtime_support::pyjson::loads(&written).expect("record is JSON");
-        let rate = dict(&parsed)
+        let parsed = common::wire_record(&written);
+        let rate = parsed
             .get("hit_rate_run")
             .cloned()
             .expect("rate member");
         match (rate, case.get("hit_rate_run")) {
-            (PyValue::None, Some(PyValue::None)) => {}
-            (PyValue::Float(got), Some(PyValue::Float(want))) => {
+            (Record::Null, Some(Record::Null)) => {}
+            (Record::Float(got), Some(Record::Float(want))) => {
                 assert_eq!(got, *want, "{before} -> {after}")
             }
             (got, want) => panic!("{before} -> {after}: {got:?} vs {want:?}"),

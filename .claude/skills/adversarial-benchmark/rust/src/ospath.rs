@@ -20,11 +20,6 @@ fn from_points(points: &[u32]) -> PyStr {
     PyStr::from_code_points(points.to_vec())
 }
 
-/// `os.fspath(value)` for the value kinds a JSON document can hold: only a `str` is a path.
-pub fn fspath(value: &crate::pyvalue::PyValue) -> Result<PyStr, Failure> {
-    fspath_field(crate::campaign_record::CampaignField::Wire(value))
-}
-
 pub(crate) fn fspath_field(
     value: crate::campaign_record::CampaignField<'_>,
 ) -> Result<PyStr, Failure> {

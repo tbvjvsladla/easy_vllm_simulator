@@ -17,12 +17,12 @@
 //!
 //! Every call is a real call: results are never cached or shared between callers.
 
+use crate::campaign_record::{record_int, record_text, CampaignField};
 use crate::conformance::Raised;
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
-use crate::pyjson::loads_text;
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
 use hintlib::core::HintError;
 use hintlib::render_bench_section as rbs;
 use hintlib::value::J;
@@ -33,13 +33,16 @@ const BRIDGE_ERROR: &str = "OwnerBridgeError";
 /// What the reader returned for a sweep report (`render_bench_section::parse_report`): the `level` of each parsed sweep
 /// row, the `truncated` value (`None` when the parsed report has no such key) and `repr(parsed)` for a failure detail.
 pub struct SweepReportParse {
-    pub levels: PyValue,
-    pub truncated: Option<PyValue>,
+    pub levels: Record,
+    pub truncated: Option<Record>,
     pub shown: String,
 }
 
-fn py_text_of(value: &PyValue) -> String {
-    value.display_text().to_utf8().unwrap_or_default()
+fn py_text_of(value: &Record) -> String {
+    CampaignField::Open(value)
+        .display_text()
+        .to_utf8()
+        .unwrap_or_default()
 }
 
 fn bridge_error(message: &str) -> Raised {
@@ -91,9 +94,9 @@ fn raised_of(error: &HintError, module: &str) -> Raised {
 }
 
 /// A reader value in the verifiers' value model (through its JSON text: both models are JSON-shaped).
-fn value_of(value: &J) -> Result<PyValue, Raised> {
+fn value_of(value: &J) -> Result<Record, Raised> {
     let text = hintlib::value::dumps_unicode(value);
-    loads_text(&PyStr::new(&text))
+    crate::conformance::read_record(&PyStr::new(&text))
         .map_err(|error| bridge_error(&format!("a reader value cannot be carried over: {error:?}")))
 }
 
@@ -118,9 +121,9 @@ impl OwnerBridge {
         &mut self,
         _console: &mut dyn Console,
         text: &str,
-    ) -> Result<PyValue, Raised> {
+    ) -> Result<Record, Raised> {
         match rbs::parse_measurement_config(text).map_err(|e| raised_of(&e, LITE_MODULE))? {
-            None => Ok(PyValue::None),
+            None => Ok(Record::Null),
             Some(table) => value_of(&table),
         }
     }
@@ -149,10 +152,10 @@ impl OwnerBridge {
         _console: &mut dyn Console,
         text: &str,
         name: &str,
-    ) -> Result<PyValue, Raised> {
+    ) -> Result<Record, Raised> {
         let parsed = rbs::parse_lite_report(text).map_err(|e| raised_of(&e, LITE_MODULE))?;
         let rendered = rbs::render_lite(&parsed, name).map_err(|e| raised_of(&e, LITE_MODULE))?;
-        Ok(PyValue::str(&rendered))
+        Ok(record_text(&rendered))
     }
 
     /// `len(rbs.parse_report(text)["levels"])`.
@@ -160,11 +163,11 @@ impl OwnerBridge {
         &mut self,
         _console: &mut dyn Console,
         text: &str,
-    ) -> Result<PyValue, Raised> {
+    ) -> Result<Record, Raised> {
         let parsed = rbs::parse_report(text).map_err(|e| raised_of(&e, LITE_MODULE))?;
         match &parsed {
             J::Dict(map) => match map.get("levels") {
-                Some(J::List(levels)) => Ok(PyValue::int(levels.len() as i64)),
+                Some(J::List(levels)) => Ok(record_int(levels.len() as i64)),
                 _ => Err(bridge_error(
                     "the reader's parsed report has no `levels` list",
                 )),
@@ -186,15 +189,15 @@ impl OwnerBridge {
             Err(error) => return Ok(Err(raised_of(&error, SWEEP_MODULE))),
         };
         let value = value_of(&parsed)?;
-        let PyValue::Dict(map) = value.peel() else {
+        let map @ Record::Object(_) = &value else {
             return Err(bridge_error("the reader's parsed report is not a record"));
         };
-        let levels = match map.get("levels").map(PyValue::peel) {
-            Some(PyValue::List(rows)) => PyValue::List(
+        let levels = match map.get("levels") {
+            Some(Record::Array(rows)) => Record::Array(
                 rows.iter()
-                    .map(|row| match row.peel() {
-                        PyValue::Dict(row) => row.get("level").cloned().unwrap_or(PyValue::None),
-                        _ => PyValue::None,
+                    .map(|row| match row {
+                        Record::Object(_) => row.get("level").cloned().unwrap_or(Record::Null),
+                        _ => Record::Null,
                     })
                     .collect(),
             ),
@@ -217,17 +220,17 @@ impl OwnerBridge {
         &mut self,
         _console: &mut dyn Console,
         name: &str,
-    ) -> Result<PyValue, Raised> {
+    ) -> Result<Record, Raised> {
         match name {
-            "MEASUREMENT_CONFIG_TITLE" => Ok(PyValue::str(rbs::MEASUREMENT_CONFIG_TITLE)),
-            "MEASUREMENT_CONFIG_KEYS" => Ok(PyValue::Tuple(
+            "MEASUREMENT_CONFIG_TITLE" => Ok(record_text(rbs::MEASUREMENT_CONFIG_TITLE)),
+            "MEASUREMENT_CONFIG_KEYS" => Ok(Record::Array(
                 rbs::MEASUREMENT_CONFIG_KEYS
                     .iter()
-                    .map(|key| PyValue::str(key))
+                    .map(|key| record_text(key))
                     .collect(),
             )),
-            "LITE_SECTION_TITLE" => Ok(PyValue::str(rbs::LITE_SECTION_TITLE)),
-            "REPORT_HEADER" => Ok(PyValue::str(rbs::REPORT_HEADER)),
+            "LITE_SECTION_TITLE" => Ok(record_text(rbs::LITE_SECTION_TITLE)),
+            "REPORT_HEADER" => Ok(record_text(rbs::REPORT_HEADER)),
             other => Err(Raised::new(
                 "ValueError",
                 &format!(
@@ -261,9 +264,9 @@ impl OwnerBridge {
         &mut self,
         _console: &mut dyn Console,
         name: &str,
-    ) -> Result<PyValue, Raised> {
+    ) -> Result<Record, Raised> {
         match name {
-            "LITE_BENCH_MODE" => Ok(PyValue::str(policy_publisher::LITE_BENCH_MODE)),
+            "LITE_BENCH_MODE" => Ok(record_text(policy_publisher::LITE_BENCH_MODE)),
             other => Err(bridge_error(&format!(
                 "unknown publisher constant `{other}`"
             ))),
@@ -275,27 +278,29 @@ impl OwnerBridge {
         &mut self,
         _console: &mut dyn Console,
         text: &str,
-    ) -> Result<(PyValue, bool), Raised> {
+    ) -> Result<(Record, bool), Raised> {
         let (fields, ok) = policy_gate::completion_gate::parse_flat_certificate(text);
-        let mut dict = PyDict::new();
+        let mut dict = Record::Object(Vec::new());
         for (key, value) in &fields.0 {
-            dict.set(key, PyValue::str(value));
+            dict.set(key, record_text(value));
         }
-        Ok((PyValue::Dict(dict), ok))
+        Ok((dict, ok))
     }
 
     /// `gate.certificate_run_key(fields) is not None` — the Rust completion gate library.
     pub fn certificate_run_key_present(
         &mut self,
         _console: &mut dyn Console,
-        fields: &PyValue,
+        fields: &Record,
     ) -> Result<bool, Raised> {
         let mut flat = policy_gate::completion_gate::Fields::default();
-        if let PyValue::Dict(dict) = fields.peel() {
+        if let Record::Object(dict) = fields {
             for (key, value) in dict.iter() {
-                if !matches!(value.peel(), PyValue::None) {
-                    flat.0
-                        .push((py_text_of(&PyValue::Str(key.clone())), py_text_of(value)));
+                if !matches!(value, Record::Null) {
+                    flat.0.push((
+                        key.as_str().unwrap_or_default().to_owned(),
+                        py_text_of(value),
+                    ));
                 }
             }
         }

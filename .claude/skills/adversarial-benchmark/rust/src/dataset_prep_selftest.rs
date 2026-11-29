@@ -3,14 +3,14 @@
 
 use crate::dataset_commands::{cmd_slice, Namespace};
 use crate::dataset_prep::{
-    column_mapper_arg, data_arg, target_rows, Console, Recorder, OUTPUT_COUNT_COL, PREP_META,
+    column_mapper, dataset_argument, target_rows, Console, Recorder, OUTPUT_COUNT_COL, PREP_META,
     PREP_NAME, PROMPT_COUNT_COL,
 };
 use crate::guidellm::Failure;
-use crate::pyjson::loads;
-use crate::pysort::py_eq;
+use crate::campaign_record::CampaignField;
+use crate::report_support::ReportValue;
+use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -18,26 +18,18 @@ fn repeated(count: i64, line: &str, times: usize) -> Vec<Value> {
     vec![json!([count, line]); times]
 }
 
-fn dict(entries: &[(&str, PyValue)]) -> PyValue {
-    let mut map = PyDict::new();
-    for (key, value) in entries {
-        map.set(key, value.clone());
-    }
-    PyValue::Dict(map)
+fn dict(entries: &[(&str, Record)]) -> Record {
+    Record::object(entries.iter().cloned())
 }
 
-fn parsed(text: &PyStr) -> PyValue {
-    loads(&text.to_utf8().expect("ASCII arguments")).expect("the arguments are JSON")
+fn loads(text: &str) -> Result<Record, wire::Error> {
+    wire::from_str(text).map(|document| Record::decode(document.root()))
 }
 
-fn member<'a>(value: &'a PyValue, key: &str) -> Option<&'a PyValue> {
-    match value {
-        PyValue::Dict(map) => map.get(key),
-        _ => None,
-    }
+fn parsed(text: &PyStr) -> Record {
+    loads(&text.to_utf8().expect("JSON arguments are ASCII")).expect("JSON argument")
 }
 
-/// A scratch folder that disappears with it (`tempfile.TemporaryDirectory`).
 struct ScratchDir(PathBuf);
 
 impl ScratchDir {
@@ -102,27 +94,22 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         found.pool.is_empty(),
         console,
     )?;
-    let mapper = parsed(&column_mapper_arg(
-        &dict(&[(
-            "column_map",
-            dict(&[("text_column", PyValue::str("article"))]),
-        )]),
-        &PyValue::Bool(true),
-    )?);
-    let data = parsed(&data_arg(
-        &PyValue::str("json_file"),
-        &PyValue::str("/out/x.jsonl"),
+    let spec = dict(&[("column_map", dict(&[("text_column", Record::string("article"))]))]);
+    let mapper = parsed(&column_mapper(CampaignField::Open(&spec), true)?);
+    let data = parsed(&dataset_argument(
+        CampaignField::Open(&Record::string("json_file")),
+        CampaignField::Open(&Record::string("/out/x.jsonl")),
     )?);
     let expected_mappings = dict(&[
-        ("text_column", PyValue::str("article")),
-        ("prompt_tokens_count_column", PyValue::str(PROMPT_COUNT_COL)),
-        ("output_tokens_count_column", PyValue::str(OUTPUT_COUNT_COL)),
+        ("text_column", Record::string("article")),
+        ("prompt_tokens_count_column", Record::string(PROMPT_COUNT_COL)),
+        ("output_tokens_count_column", Record::string(OUTPUT_COUNT_COL)),
     ]);
-    let split = dict(&[("split", PyValue::str("train"))]);
+    let split = dict(&[("split", Record::string("train"))]);
     check(
         "T4 데이터·매퍼 인자는 JSON 객체(쉼표 분할 회피)",
-        member(&mapper, "column_mappings").is_some_and(|found| py_eq(found, &expected_mappings))
-            && member(&data, "load_kwargs").is_some_and(|found| py_eq(found, &split)),
+        mapper.get("column_mappings").is_some_and(|found| found.same_value(&expected_mappings))
+            && data.get("load_kwargs").is_some_and(|found| found.same_value(&split)),
         console,
     )?;
 
@@ -151,26 +138,28 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
             .map(|id| format!("{{\"{PROMPT_COUNT_COL}\": 1024, \"id\": {id}}}\n"))
             .collect(),
     )?;
-    let text_of = |name: &str| PyValue::str(&folder.join(name).display().to_string());
+    let text_of = |name: &str| Record::string(&folder.join(name).display().to_string());
     let slice = |index: i64, salt: &str| -> Result<Vec<i64>, Failure> {
-        let mut namespace = PyDict::new();
+        let mut namespace = Record::Object(Vec::new());
         namespace.set("spec", text_of("spec.json"));
-        namespace.set("cache", PyValue::str(&folder.display().to_string()));
-        namespace.set("run_index", PyValue::int(index));
-        namespace.set("count", PyValue::int(10));
-        namespace.set("input_len", PyValue::int(1024));
-        namespace.set("output_len", PyValue::int(256));
+        namespace.set("cache", Record::string(&folder.display().to_string()));
+        namespace.set("run_index", Record::int(index));
+        namespace.set("count", Record::int(10));
+        namespace.set("input_len", Record::int(1024));
+        namespace.set("output_len", Record::int(256));
         namespace.set("out", text_of("o.jsonl"));
         namespace.set("sidecar", text_of("s.json"));
-        namespace.set("tokenizer_label", PyValue::str("t"));
-        namespace.set("sweep_salt", PyValue::str(salt));
+        namespace.set("tokenizer_label", Record::string("t"));
+        namespace.set("sweep_salt", Record::string(salt));
         cmd_slice(&Namespace(&namespace), &mut Recorder::default())?;
         let written = std::fs::read_to_string(folder.join("o.jsonl")).unwrap_or_default();
         Ok(written
             .lines()
             .filter_map(|line| loads(line).ok())
-            .filter_map(|row| member(&row, "id").and_then(|id| id.as_plain_int().cloned()))
-            .filter_map(|id| i64::try_from(id).ok())
+            .filter_map(|row| match row.get("id")? {
+                Record::Integer(id) => id.parse().ok(),
+                _ => None,
+            })
             .collect())
     };
     check(
@@ -193,7 +182,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     )?;
     drop(scratch);
     if !failures.is_empty() {
-        let list = PyValue::List(failures.iter().map(|label| PyValue::str(label)).collect());
+        let list = Record::Array(failures.iter().map(|label| Record::string(label)).collect());
         console.error(&PyStr::new(&format!(
             "[dataset_prep] self-test FAIL {}\n",
             list.repr()

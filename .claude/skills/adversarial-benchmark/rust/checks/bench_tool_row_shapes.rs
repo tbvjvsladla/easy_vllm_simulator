@@ -9,22 +9,17 @@ use common::*;
 use sweep_stop::bench_tool_api::evaluate_operation;
 use sweep_stop::bench_tool_pin::accepted_digests;
 use sweep_stop::dataset_prep::Recorder;
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 fn load(row_json: &str) -> Result<String, (String, String)> {
     let scratch = Scratch::new("row");
     let record =
         format!(r#"{{"tools":{{"t":{{"default_version":"1","versions":{{"1":{row_json}}}}}}}}}"#);
     std::fs::write(scratch.root.join("pin.json"), record).expect("record");
-    let mut arguments = PyDict::new();
-    arguments.set(
-        "path",
-        PyValue::str(&format!("{}/pin.json", scratch.text())),
-    );
-    arguments.set("tool", PyValue::str("t"));
+    let mut arguments = Record::Object(Vec::new());
+    arguments.set("path", record_text(&format!("{}/pin.json", scratch.text())));
+    arguments.set("tool", record_text("t"));
     let mut streams = Recorder::default();
-    evaluate_operation("load_pin", &arguments, &mut streams)
+    evaluate_operation("load_pin", arguments.members(), &mut streams)
         .map(|value| key(&value))
         .map_err(|failure| {
             (

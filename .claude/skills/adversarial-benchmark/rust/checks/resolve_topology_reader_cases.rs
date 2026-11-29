@@ -13,13 +13,11 @@ mod common;
 use common::*;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::PyValue;
 
 fn ask(scratch: &Scratch, operation: &str, argument: &str, value: &str) -> (String, String) {
     let row = format!(
         r#"{{"id":"x","operation":"{operation}","arguments":{{"{argument}":{}}}}}"#,
-        PyValue::str(value).dumps_ascii().expect("row")
+        key(&record_text(value))
     );
     let mut child = Command::new(env!("CARGO_BIN_EXE_resolve_topology_api"))
         .arg("evaluate-jsonl")
@@ -162,10 +160,7 @@ fn the_manifests_are_the_files_one_level_below_output_and_the_repository_path_is
     std::fs::write(hidden.join("manifest.yaml"), "topology: x\n").expect("manifest");
     let literal = format!("{}/a[b]c", scratch.text());
     // the brackets are part of the folder name, a hidden folder is not read, and a trailing slash changes nothing
-    let want = value(&format!(
-        "[\"{}/output/single/manifest.yaml\"]",
-        literal
-    ));
+    let want = value(&format!("[\"{}/output/single/manifest.yaml\"]", literal));
     assert_eq!(ask(&scratch, "_manifests", "repo", &literal), want);
     assert_eq!(
         ask(&scratch, "_manifests", "repo", &format!("{literal}/")),
@@ -202,7 +197,7 @@ fn a_path_that_is_not_text_is_the_open_error_and_a_nul_is_a_value_error() {
 fn limited_ask(scratch: &Scratch, path: &str) -> (Option<i32>, String, String) {
     let row = format!(
         r#"{{"id":"x","operation":"_manifest_topology_line","arguments":{{"path":{}}}}}"#,
-        PyValue::str(path).dumps_ascii().expect("row")
+        key(&record_text(path))
     );
     let mut child = Command::new("/bin/sh")
         .arg("-c")

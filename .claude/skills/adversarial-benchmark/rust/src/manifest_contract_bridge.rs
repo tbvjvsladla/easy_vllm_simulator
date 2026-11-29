@@ -12,12 +12,10 @@
 //! which role names which entry, truthiness, topology comparison, git branch, grammar classification of `main` argv) is made here.
 
 use crate::manifest_contract::Environment;
-use crate::typed_wire::{
-    field, int_of, items_of, str_value, tagged, text_of, Decoder, Encoder, TIMESTAMP_UNSUPPORTED,
-};
+use crate::typed_wire::{hex_encode, wtf8_encode, Decoder, TIMESTAMP_UNSUPPORTED};
 use agent_runtime_support::pyjson::loads_text;
 use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::{PyDict, PyValue, Typed};
 use role_contract::load::LoadFailure;
 use role_contract::manifest_gate::api::{
     effective_model_source_which, evaluate_contract_plan, load_manifest_answer, manifest_tp_answer,
@@ -26,7 +24,10 @@ use role_contract::manifest_gate::api::{
 use role_contract::manifest_gate::{GateFailure, Raised, Step};
 use role_contract::manifest_gate_cli::{execute, parse_exact, GitBranch};
 use role_contract::pyprofile;
+use num_bigint::Sign;
+use std::collections::HashMap;
 use std::io::Write;
+use std::sync::Arc;
 
 pub const BRIDGE_ENV: &str = "MANIFEST_CONTRACT_BRIDGE";
 /// The file the REQUEST arrives in (a private file the adapter wrote with mode 0600 and removes after the answer): no descriptor other than
@@ -440,4 +441,225 @@ pub fn serve(input: &[u8], env: &Environment) -> Result<String, String> {
     PyValue::Dict(framed)
         .dumps_ascii()
         .map_err(|error| error.to_string())
+}
+
+pub fn tagged(tag: &str) -> PyDict {
+    let mut dict = PyDict::new();
+    dict.set("t", PyValue::str(tag));
+    dict
+}
+
+pub fn field<'a>(value: &'a PyValue, name: &str) -> Result<&'a PyValue, String> {
+    match value.peel() {
+        PyValue::Dict(map) => map
+            .get(name)
+            .ok_or_else(|| format!("missing field {name:?}")),
+        _ => Err(format!("an object with {name:?} was expected")),
+    }
+}
+
+pub fn text_of(value: &PyValue) -> Result<String, String> {
+    match value.peel() {
+        PyValue::Str(text) => text
+            .to_utf8()
+            .ok_or_else(|| "text with a lone surrogate".to_string()),
+        _ => Err("text expected".into()),
+    }
+}
+
+pub fn int_of(value: &PyValue) -> Result<i64, String> {
+    match value.peel() {
+        PyValue::Int(number) => number
+            .to_string()
+            .parse()
+            .map_err(|_| "integer out of range".to_string()),
+        _ => Err("integer expected".into()),
+    }
+}
+
+pub fn items_of(value: &PyValue) -> Result<&[PyValue], String> {
+    match value.peel() {
+        PyValue::List(items) => Ok(items),
+        _ => Err("list expected".into()),
+    }
+}
+
+/// Encoder state for ONE answer.
+#[derive(Default)]
+pub struct Encoder {
+    next: i64,
+    shared: HashMap<usize, i64>,
+    nans: HashMap<usize, i64>,
+    open: Vec<i64>,
+}
+
+fn str_wire(text: &PyStr) -> PyValue {
+    let mut out = tagged("str");
+    out.set(
+        "utf8_surrogatepass_hex",
+        PyValue::str(&hex_encode(&wtf8_encode(text.code_points()))),
+    );
+    out.set("codepoints", PyValue::int(text.len() as i64));
+    PyValue::Dict(out)
+}
+
+pub fn str_value(text: &str) -> PyValue {
+    str_wire(&PyStr::new(text))
+}
+
+impl Encoder {
+    pub fn new() -> Self {
+        Encoder::default()
+    }
+
+    fn fresh(&mut self) -> i64 {
+        self.next += 1;
+        self.next
+    }
+
+    fn nan_id(&mut self, key: usize) -> i64 {
+        let next = self.nans.len() as i64 + 1;
+        *self.nans.entry(key).or_insert(next)
+    }
+
+    pub fn encode(&mut self, value: &PyValue) -> Result<PyValue, String> {
+        self.encode_with(value, None)
+    }
+
+    fn encode_with(&mut self, value: &PyValue, forced: Option<i64>) -> Result<PyValue, String> {
+        if let PyValue::Shared(object) = value {
+            let key = Arc::as_ptr(object) as *const () as usize;
+            if let PyValue::Float(number) = object.as_ref() {
+                if number.is_nan() {
+                    let mut out = tagged("float");
+                    out.set("repr", PyValue::str("nan"));
+                    out.set("nan_id", PyValue::int(self.nan_id(key)));
+                    return Ok(PyValue::Dict(out));
+                }
+            }
+            if let Some(id) = self.shared.get(&key) {
+                let mut out = tagged("ref");
+                out.set("id", PyValue::int(*id));
+                return Ok(PyValue::Dict(out));
+            }
+            let id = self.fresh();
+            self.shared.insert(key, id);
+            return self.encode_with(object.as_ref(), Some(id));
+        }
+        let mut out;
+        match value {
+            PyValue::None => out = tagged("none"),
+            PyValue::Bool(flag) => {
+                out = tagged("bool");
+                out.set("v", PyValue::Bool(*flag));
+            }
+            PyValue::Int(number) => {
+                out = tagged("int");
+                out.set(
+                    "sign",
+                    PyValue::str(if number.sign() == Sign::Minus {
+                        "-"
+                    } else {
+                        "+"
+                    }),
+                );
+                out.set("hex", PyValue::str(&number.magnitude().to_str_radix(16)));
+            }
+            PyValue::Float(number) => {
+                out = tagged("float");
+                out.set("repr", PyValue::str(&value.repr()));
+                if number.is_nan() {
+                    // a bare NaN is an object nobody else refers to
+                    out.set(
+                        "nan_id",
+                        PyValue::int(self.nan_id(value as *const PyValue as usize)),
+                    );
+                }
+            }
+            PyValue::Str(text) => return Ok(str_wire(text)),
+            PyValue::Bytes(bytes) => {
+                out = tagged("bytes");
+                out.set("hex", PyValue::str(&hex_encode(bytes)));
+            }
+            PyValue::List(items) | PyValue::Tuple(items) => {
+                let id = forced.unwrap_or_else(|| self.fresh());
+                out = tagged(if matches!(value, PyValue::List(_)) {
+                    "list"
+                } else {
+                    "tuple"
+                });
+                out.set("id", PyValue::int(id));
+                self.open.push(id);
+                let mut wire = Vec::new();
+                for item in items {
+                    wire.push(self.encode(item)?);
+                }
+                self.open.pop();
+                out.set("v", PyValue::List(wire));
+            }
+            PyValue::Dict(map) => {
+                let id = forced.unwrap_or_else(|| self.fresh());
+                out = tagged("dict");
+                out.set("id", PyValue::int(id));
+                self.open.push(id);
+                let mut pairs = Vec::new();
+                for (other, key, item) in map.keyed_entries() {
+                    let key_wire = match other {
+                        None => str_wire(key),
+                        Some(non_string) => match non_string.value.as_deref() {
+                            Some(inner) => self.encode(inner)?,
+                            None => {
+                                return Err(
+                                    "a dictionary key without its value cannot be carried".into()
+                                )
+                            }
+                        },
+                    };
+                    pairs.push(PyValue::List(vec![key_wire, self.encode(item)?]));
+                }
+                self.open.pop();
+                out.set("pairs", PyValue::List(pairs));
+            }
+            PyValue::Opaque(opaque) => match &opaque.typed {
+                Typed::Cycle(up) => {
+                    let target = self
+                        .open
+                        .len()
+                        .checked_sub(*up)
+                        .and_then(|at| self.open.get(at))
+                        .ok_or("a cycle marker points above the document")?;
+                    out = tagged("ref");
+                    out.set("id", PyValue::int(*target));
+                }
+                Typed::Date(iso) => {
+                    out = tagged("date");
+                    out.set("iso", PyValue::str(iso));
+                }
+                Typed::DateTime(iso) => {
+                    out = tagged("datetime");
+                    out.set("iso", PyValue::str(iso));
+                }
+                Typed::Set(members) => {
+                    let id = forced.unwrap_or_else(|| self.fresh());
+                    out = tagged("set");
+                    out.set("id", PyValue::int(id));
+                    self.open.push(id);
+                    let mut wire = Vec::new();
+                    for member in members {
+                        wire.push(self.encode(member)?);
+                    }
+                    self.open.pop();
+                    out.set("members", PyValue::List(wire));
+                }
+                _ => {
+                    return Err(format!(
+                        "a value of type {} cannot be carried",
+                        opaque.type_name
+                    ))
+                }
+            },
+            PyValue::Shared(_) => unreachable!("handled above"),
+        }
+        Ok(PyValue::Dict(out))
+    }
 }

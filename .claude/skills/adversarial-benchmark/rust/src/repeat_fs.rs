@@ -7,17 +7,17 @@
 //! `json.dumps(doc, ensure_ascii=False, indent=2) + "\n"`; `aggregate_level` is idempotent because it drops the
 //! keys it owns before it adds them again (at the end of the document, in a fixed order).
 
+use crate::campaign_record::{record_points, record_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::guidellm::Failure;
 use crate::pyfs;
-use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{DumpError, PyDict, PyValue};
 use crate::repeat_axis::{
     band_pct, repeat_axis_error, AGGREGATE_KEYS, BAND_FORMULA, BAND_METRIC,
     IMPLEMENTED_REPEAT_KINDS, REPEAT_KINDS, RUN_META_NAME, RUN_METRIC_KEYS,
 };
 use crate::repeat_text::cat;
-use agent_runtime_support::serde_json::{Map, Value};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::text::CodePointString as PyStr;
 use num_bigint::BigInt;
 
 const MEASURED_NAME: &str = "measured.json";
@@ -26,30 +26,22 @@ const REPRESENTATIVE_RUN_RULE: &str =
     "첫 완주 run — 최상위 측정 필드·판정점·인증서가 이 run 하나에 묶인다(합성 ✗)";
 
 /// `Path(value)`: a string is the path; any other type is the `TypeError` pathlib raises.
-pub fn path_from_value(value: &PyValue) -> Result<PyStr, Failure> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(pyfs::normalize(text)),
-        other => Err(Failure::new(
+pub fn path_from_value(value: &Record) -> Result<PyStr, Failure> {
+    match CampaignField::Open(value).text_points() {
+        Some(text) => Ok(pyfs::normalize(&text)),
+        None => Err(Failure::new(
             "TypeError",
             &format!(
                 "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",
-                other.type_name()
+                value.type_name()
             ),
         )),
     }
 }
 
-fn dump_failure(error: DumpError) -> Failure {
-    let text = error.to_string();
-    let message = text
-        .strip_prefix(&format!("{}: ", error.python_type()))
-        .unwrap_or(&text);
-    Failure::new(error.python_type(), message)
-}
-
-/// `json.dumps(document, ensure_ascii=False, indent=2) + "\n"`.
-fn document_text(document: PyValue) -> Result<PyStr, Failure> {
-    let mut text = document.dumps_pretty().map_err(dump_failure)?;
+/// The indented document followed by its terminating newline.
+fn document_text(document: &Record) -> Result<PyStr, Failure> {
+    let mut text = crate::json_stream::render_indented(document, 2)?;
     text.push_str("\n");
     Ok(text)
 }
@@ -60,16 +52,16 @@ fn document_text(document: PyValue) -> Result<PyStr, Failure> {
 /// not look at their type.
 #[derive(Clone, Debug)]
 pub struct RunBoundary {
-    pub level: PyValue,
-    pub run: PyValue,
-    pub started_utc: PyValue,
-    pub ended_utc: PyValue,
-    pub run_bench_rc: PyValue,
-    pub parse_rc: PyValue,
+    pub level: Record,
+    pub run: Record,
+    pub started_utc: Record,
+    pub ended_utc: Record,
+    pub run_bench_rc: Record,
+    pub parse_rc: Record,
 }
 
 impl RunBoundary {
-    fn fields(&self) -> [(&'static str, &PyValue); 6] {
+    fn fields(&self) -> [(&'static str, &Record); 6] {
         [
             ("level", &self.level),
             ("run", &self.run),
@@ -80,14 +72,14 @@ impl RunBoundary {
         ]
     }
 
-    fn to_document(&self) -> PyValue {
-        let mut fields = PyDict::with_capacity(8);
-        fields.set("schema_version", PyValue::int(1));
+    fn to_document(&self) -> Record {
+        let mut fields = Record::Object(Vec::with_capacity(8));
+        fields.set("schema_version", Record::Integer((1).to_string()));
         for (key, field) in self.fields() {
             fields.set(key, field.clone());
         }
-        fields.set("provenance", PyValue::str(RUN_PROVENANCE));
-        PyValue::Dict(fields)
+        fields.set("provenance", record_text(RUN_PROVENANCE));
+        fields
     }
 }
 
@@ -95,7 +87,7 @@ impl RunBoundary {
 ///
 /// Failure state: a directory that could not be made leaves what was made; a file that could not be written leaves
 /// the directory (and, for text that cannot be encoded, an empty file).
-pub fn record_run(run_dir: &PyValue, boundary: &RunBoundary) -> Result<PyStr, Failure> {
+pub fn record_run(run_dir: &Record, boundary: &RunBoundary) -> Result<PyStr, Failure> {
     write_run_boundary(&path_from_value(run_dir)?, || boundary.to_document())
 }
 
@@ -103,26 +95,15 @@ pub(crate) fn record_run_from_cli(
     run_dir: &PyStr,
     boundary: &RunBoundary,
 ) -> Result<PyStr, Failure> {
-    write_run_boundary(&pyfs::normalize(run_dir), || {
-        let mut fields = Map::new();
-        fields.insert("schema_version".to_owned(), Value::from(1));
-        for (key, field) in boundary.fields() {
-            let Ok(value) = Value::try_from(field) else {
-                return boundary.to_document();
-            };
-            fields.insert(key.to_owned(), value);
-        }
-        fields.insert("provenance".to_owned(), Value::from(RUN_PROVENANCE));
-        PyValue::from(Value::Object(fields))
-    })
+    write_run_boundary(&pyfs::normalize(run_dir), || boundary.to_document())
 }
 
 fn write_run_boundary(
     run_dir: &PyStr,
-    document: impl FnOnce() -> PyValue,
+    document: impl FnOnce() -> Record,
 ) -> Result<PyStr, Failure> {
     pyfs::mkdir_parents_exist_ok(run_dir)?;
-    let text = document_text(document())?;
+    let text = document_text(&document())?;
     let out = pyfs::join(run_dir, RUN_META_NAME);
     pyfs::write_text(&out, &text)?;
     Ok(out)
@@ -153,7 +134,10 @@ fn run_directory_number(name: &PyStr) -> Option<BigInt> {
     {
         return None;
     }
-    crate::pynumber::int_from_str(&PyStr::from_code_points(digits.to_vec())).ok()
+    agent_runtime_support::decimal::int_from_points(
+        PyStr::from_code_points(digits.to_vec()).code_points(),
+    )
+    .ok()
 }
 
 fn run_directories(level_dir: &PyStr) -> Result<Vec<RunDirectory>, Failure> {
@@ -185,29 +169,23 @@ fn run_directories(level_dir: &PyStr) -> Result<Vec<RunDirectory>, Failure> {
 
 /// `value == 0` for a JSON value (`0`, `0.0` and `False` are equal to it).
 fn is_zero(value: Option<CampaignField<'_>>) -> bool {
-    match value {
-        Some(CampaignField::Native(value)) => {
-            value.as_f64() == Some(0.0) || value.as_bool() == Some(false)
-        }
-        Some(CampaignField::Open(value)) => match value {
-            agent_runtime_support::json::wire::Record::Integer(n) => n == "0",
-            agent_runtime_support::json::wire::Record::Float(n) => *n == 0.0,
-            agent_runtime_support::json::wire::Record::Bool(flag) => !flag,
-            _ => false,
-        },
-        Some(CampaignField::Wire(value)) => value.equals_int(&BigInt::from(0)),
-        None => false,
-    }
+    value.is_some_and(|value| {
+        value.boolean() == Some(false)
+            || value.number().is_some_and(|number| {
+                number.order(&crate::campaign_record::RecordNumber::Int(BigInt::from(0)))
+                    == Some(std::cmp::Ordering::Equal)
+            })
+    })
 }
 
 fn load_run_record(path: &PyStr) -> Result<Option<CampaignRecord>, Failure> {
     Ok(CampaignRecord::load_optional(path)?.filter(|record| record.value().is_object()))
 }
 
-fn field_or_null(record: Option<CampaignField<'_>>, key: &str) -> PyValue {
+fn field_or_null(record: Option<CampaignField<'_>>, key: &str) -> Record {
     record
         .and_then(|record| record.get(key))
-        .map_or(PyValue::None, CampaignField::to_wire)
+        .map_or(Record::Null, |field| field.to_record().into_open())
 }
 
 fn index_error() -> Failure {
@@ -217,13 +195,15 @@ fn index_error() -> Failure {
 /// What the aggregation asks of a level: the request the sweep recorded and the repeat kind.
 #[derive(Clone, Copy, Debug)]
 pub struct AggregateRequest<'a> {
-    pub requested: &'a PyValue,
-    pub requested_source: &'a PyValue,
-    pub kind: &'a PyValue,
+    pub requested: &'a Record,
+    pub requested_source: &'a Record,
+    pub kind: &'a Record,
 }
 
-fn kind_is_implemented(kind: &PyValue) -> bool {
-    matches!(kind.peel(), PyValue::Str(text) if IMPLEMENTED_REPEAT_KINDS.iter().any(|known| text.equals(known)))
+fn kind_is_implemented(kind: &Record) -> bool {
+    IMPLEMENTED_REPEAT_KINDS
+        .iter()
+        .any(|known| CampaignField::Open(kind).text_is(known))
 }
 
 fn tuple_text(names: &[&str]) -> String {
@@ -243,9 +223,9 @@ fn tuple_text(names: &[&str]) -> String {
 /// Failure state: nothing is written when the aggregation fails; a write that fails after the file was opened
 /// leaves it truncated (see the module documentation).
 pub fn aggregate_level(
-    level_dir: &PyValue,
+    level_dir: &Record,
     request: &AggregateRequest<'_>,
-) -> Result<PyValue, Failure> {
+) -> Result<Record, Failure> {
     let level_dir = path_from_value(level_dir)?;
     if !kind_is_implemented(request.kind) {
         return Err(repeat_axis_error(cat!(
@@ -275,7 +255,7 @@ pub fn aggregate_level(
         }
     };
 
-    let mut runs: Vec<PyValue> = Vec::new();
+    let mut runs: Vec<Record> = Vec::new();
     let mut completed: Vec<usize> = Vec::new();
     for directory in run_directories(&level_dir)? {
         let meta_path = pyfs::join(&directory.path, RUN_META_NAME);
@@ -299,42 +279,45 @@ pub fn aggregate_level(
         let ok = is_zero(meta.get("run_bench_rc"))
             && is_zero(meta.get("parse_rc"))
             && measured.is_some_and(measurement_ok);
-        let mut entry = PyDict::with_capacity(7 + RUN_METRIC_KEYS.len());
-        entry.set("run", PyValue::Int(directory.number.clone()));
-        entry.set("dir", PyValue::Str(directory.label.clone()));
+        let mut entry = Record::Object(Vec::with_capacity(7 + RUN_METRIC_KEYS.len()));
+        entry.set("run", Record::Integer(directory.number.to_string()));
+        entry.set("dir", record_points(directory.label.clone()));
         for key in ["started_utc", "ended_utc", "run_bench_rc", "parse_rc"] {
             entry.set(key, field_or_null(Some(meta), key));
         }
-        entry.set("measurement_ok", PyValue::Bool(ok));
+        entry.set("measurement_ok", Record::Bool(ok));
         for key in RUN_METRIC_KEYS {
             entry.set(key, field_or_null(measured, key));
         }
         if ok {
             completed.push(runs.len());
         }
-        runs.push(PyValue::Dict(entry));
+        runs.push(entry);
     }
 
-    let metric_values: Vec<PyValue> = completed
+    let metric_values: Vec<Record> = completed
         .iter()
         .map(|&index| entry_field(&runs[index], BAND_METRIC))
         .collect();
-    let band = band_pct(&PyValue::List(metric_values))?;
+    let band = band_pct(&Record::Array(metric_values))?;
     let first_completed = completed.first().ok_or_else(index_error)?;
 
-    let PyValue::Dict(representative) = representative.into_wire() else {
+    let Record::Object(mut fields) = representative.into_open() else {
         unreachable!("the representative run is an object")
     };
-    let mut document = PyDict::with_capacity(representative.len() + AGGREGATE_KEYS.len());
-    for (key, value) in representative.iter() {
-        if !AGGREGATE_KEYS.iter().any(|owned| key.equals(owned)) {
-            document.insert(key.clone(), value.clone());
-        }
-    }
-    document.set("runs", PyValue::List(runs.clone()));
+    fields.retain(|(key, _)| {
+        !AGGREGATE_KEYS
+            .iter()
+            .any(|owned| key.as_str() == Some(owned))
+    });
+    let mut document = Record::Object(fields);
+    document.set("runs", Record::Array(runs.clone()));
     document.set("repeats_requested", request.requested.clone());
     document.set("repeats_requested_source", request.requested_source.clone());
-    document.set("repeats_completed", PyValue::int(completed.len()));
+    document.set(
+        "repeats_completed",
+        Record::Integer(completed.len().to_string()),
+    );
     document.set("repeat_kind", request.kind.clone());
     document.set(
         "representative_run",
@@ -342,25 +325,21 @@ pub fn aggregate_level(
     );
     document.set(
         "representative_run_rule",
-        PyValue::str(REPRESENTATIVE_RUN_RULE),
+        record_text(REPRESENTATIVE_RUN_RULE),
     );
     document.set(
         "repro_band_pct",
-        band.percent.map_or(PyValue::None, PyValue::Float),
+        band.percent.map_or(Record::Null, Record::Float),
     );
-    document.set("repro_band_source", PyValue::Str(band.source.clone()));
-    document.set("repro_band_metric", PyValue::str(BAND_METRIC));
-    document.set("repro_band_formula", PyValue::str(BAND_FORMULA));
+    document.set("repro_band_source", record_points(band.source.clone()));
+    document.set("repro_band_metric", record_text(BAND_METRIC));
+    document.set("repro_band_formula", record_text(BAND_FORMULA));
 
-    let document = PyValue::Dict(document);
-    let text = document_text(document.clone())?;
+    let text = document_text(&document)?;
     pyfs::write_text(&measured_path, &text)?;
     Ok(document)
 }
 
-fn entry_field(entry: &PyValue, key: &str) -> PyValue {
-    match entry {
-        PyValue::Dict(map) => map.get(key).cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    }
+fn entry_field(entry: &Record, key: &str) -> Record {
+    entry.get(key).cloned().unwrap_or(Record::Null)
 }

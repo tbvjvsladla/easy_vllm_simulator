@@ -16,10 +16,11 @@
 
 use crate::bench_verify_support::{py_str, py_strip, st};
 use crate::captured_process::{run_captured_in, ChildSettings};
-use crate::conformance::{py_equals, splitlines, Raised};
+use crate::conformance::{record_eq, splitlines, Raised};
 use crate::dataset_prep::Console;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
+use crate::campaign_record::{record_int, record_text};
 use crate::sweep_meta_deployed::{DeployedProducer, ProducerRun};
 use crate::verify_fixture::{
     dumps, get, is_file, load_json, read_text, repo_root_unknown_message, write_str, write_text,
@@ -126,7 +127,7 @@ pub struct BuildMeta<'a> {
     pub no_cfg: bool,
     pub cfg_text: Option<&'a str>,
     /// Existing `sweep_index.json` meta: the `--reassemble-only` path.
-    pub prior_meta: Option<PyValue>,
+    pub prior_meta: Option<Record>,
 }
 
 impl SweepMeta {
@@ -136,7 +137,7 @@ impl SweepMeta {
         &self,
         console: &mut dyn Console,
         arguments: &BuildMeta<'_>,
-    ) -> Result<PyValue, Raised> {
+    ) -> Result<Record, Raised> {
         let directory = TemporaryDirectory::create("tmp")?;
         let outcome = self.run_fixture(console, arguments, directory.path());
         directory.close()?;
@@ -148,7 +149,7 @@ impl SweepMeta {
         console: &mut dyn Console,
         arguments: &BuildMeta<'_>,
         root: &Path,
-    ) -> Result<PyValue, Raised> {
+    ) -> Result<Record, Raised> {
         let sweep_dir = root.join("sweep_x");
         std::fs::create_dir_all(sweep_dir.join("level_01")).map_err(|error| {
             Raised::os_error(&error, &crate::verify_fixture::path_text(&sweep_dir))
@@ -210,7 +211,7 @@ cuda_version: 132\n",
         write_str(&sweep_dir.join("level_01").join("engine_x.log"), &log)?;
         write_str(
             &sweep_dir.join("level_01").join("measured.json"),
-            &json_text(&object(vec![("measurement_ok", PyValue::Bool(true))]))?,
+            &json_text(&object(vec![("measurement_ok", Record::Bool(true))]))?,
         )?;
         write_str(&sweep_dir.join("truncation.log"), "")?;
         if let Some(prior) = &arguments.prior_meta {
@@ -231,7 +232,7 @@ cuda_version: 132\n",
             &json_text(&object(vec![
                 ("bench", st("full-bench")),
                 ("preset", st("fixture")),
-                ("knobs", PyValue::Dict(PyDict::new())),
+                ("knobs", Record::Object(Vec::new())),
             ]))?,
         )?;
         let path_text = |name: &str| root.join(name).to_string_lossy().into_owned();
@@ -271,7 +272,7 @@ cuda_version: 132\n",
             ));
         }
         let index = load_json(&sweep_dir.join("sweep_index.json"))?;
-        crate::conformance::subscript(&index, "meta")
+        crate::conformance::record_index(&index, "meta")
     }
 }
 
@@ -285,12 +286,12 @@ pub fn replay_streams(console: &mut dyn Console, run: &ProducerRun) -> Result<()
     Ok(())
 }
 
-fn object(entries: Vec<(&str, PyValue)>) -> PyValue {
+fn object(entries: Vec<(&str, Record)>) -> Record {
     crate::verify_fixture::object(entries)
 }
 
 /// `json.dumps(value)` as text (ASCII-escaped, default separators).
-fn json_text(value: &PyValue) -> Result<String, Raised> {
+fn json_text(value: &Record) -> Result<String, Raised> {
     Ok(dumps(value)?.to_utf8().unwrap_or_default())
 }
 
@@ -305,11 +306,11 @@ enum Want {
 }
 
 impl Want {
-    fn value(self) -> PyValue {
+    fn value(self) -> Record {
         match self {
-            Want::Text(text) => PyValue::str(text),
-            Want::Number(number) => PyValue::int(number),
-            Want::Absent => PyValue::None,
+            Want::Text(text) => record_text(text),
+            Want::Number(number) => record_int(number),
+            Want::Absent => Record::Null,
         }
     }
 }
@@ -487,7 +488,7 @@ fn speculation_cases() -> Vec<Case> {
     let prior_on = || {
         object(vec![
             ("spec_declared", st("on")),
-            ("spec_declared_k", PyValue::int(3)),
+            ("spec_declared_k", record_int(3)),
             ("spec_declared_source", st(DECLARED_SOURCE)),
         ])
     };
@@ -658,7 +659,7 @@ enum AxisMode {
 
 struct AxisCase {
     name: &'static str,
-    raw_document: Option<PyValue>,
+    raw_document: Option<Record>,
     warm_text: Option<&'static str>,
     mode: AxisMode,
     /// The phrase the truncation log must hold; `None` = the log must stay empty.
@@ -669,12 +670,12 @@ const WARM_WITH_SPEC: &str = r#"{"completed": 3, "failed": 0, "median_tpot_ms": 
 const WARM_WITHOUT_SPEC: &str = r#"{"completed": 3, "failed": 0, "median_tpot_ms": 30.0}"#;
 
 /// The multi-node pointer document the lite raw is: it names the warm JSON, it is not the inheritance source.
-fn pointer_document(warm: &str) -> PyValue {
+fn pointer_document(warm: &str) -> Record {
     object(vec![
         ("topology", st("multi")),
-        ("burst_n", PyValue::int(3)),
+        ("burst_n", record_int(3)),
         ("bench_warm_json", st(warm)),
-        ("nodes", PyValue::List(vec![])),
+        ("nodes", Record::Array(vec![])),
     ])
 }
 
@@ -713,7 +714,7 @@ fn axis_cases() -> Vec<AxisCase> {
             name: "W5 포인터에 bench_warm_json 없음 → 강등 · 사유 기재",
             raw_document: Some(object(vec![
                 ("topology", st("multi")),
-                ("nodes", PyValue::List(vec![])),
+                ("nodes", Record::Array(vec![])),
             ])),
             warm_text: None,
             mode: AxisMode::Absent,
@@ -761,9 +762,9 @@ fn run_spec_axis(
     let mut raw_path: Option<PathBuf> = None;
     if let Some(document) = &case.raw_document {
         let mut copy = document.clone();
-        if let PyValue::Dict(map) = &mut copy {
+        if let map @ Record::Object(_) = &mut copy {
             if map.get("bench_warm_json").is_some_and(
-                |value| matches!(value.peel(), PyValue::Str(own) if own.equals("<WARM>")),
+                |value| crate::verify_fixture::is_text(value, "<WARM>"),
             ) {
                 map.set("bench_warm_json", st(&warm.to_string_lossy()));
             }
@@ -789,9 +790,9 @@ fn run_spec_axis(
         scripts_dir.as_os_str().to_os_string(),
         arguments_file.clone().into_os_string(),
     ];
-    let shown: Vec<PyValue> = command
+    let shown: Vec<PyStr> = command
         .iter()
-        .map(|word| PyValue::Str(crate::verify_fixture::path_text(Path::new(word))))
+        .map(|word| crate::verify_fixture::path_text(Path::new(word)))
         .collect();
     let captured = run_captured_in(
         &command,
@@ -886,12 +887,12 @@ pub fn main(
 
     let compare = |failures: &mut Vec<String>,
                    prefix: &str,
-                   document: &PyValue,
+                   document: &Record,
                    expect: &[(&str, Want)]|
      -> Result<(), Raised> {
         for (key, want) in expect {
             let got = get(document, key)?;
-            if !py_equals(&got, &want.value()) {
+            if !record_eq(&got, &want.value()) {
                 failures.push(format!(
                     "{prefix}: meta[{}] = {} (기대 {})",
                     PyStr::new(key).repr(),
@@ -974,7 +975,7 @@ pub fn main(
             AxisMode::Absent => run.arguments == ["--spec-axis-absent".to_string()],
         };
         if !accepted {
-            let shown = PyValue::List(run.arguments.iter().map(|word| st(word)).collect()).repr();
+            let shown = Record::Array(run.arguments.iter().map(|word| st(word)).collect()).repr();
             let mode = match case.mode {
                 AxisMode::Warm => "warm",
                 AxisMode::Absent => "absent",
@@ -999,14 +1000,14 @@ pub fn main(
             _ => {}
         }
         if verbose {
-            let shown = PyValue::List(run.arguments.iter().map(|word| st(word)).collect()).repr();
+            let shown = Record::Array(run.arguments.iter().map(|word| st(word)).collect()).repr();
             say(console, &format!("  ..   {} → {shown}", case.name))?;
         }
     }
     // Negative control: the pointer document itself as the inheritance source is refused (why the call site
     // had to be corrected). The owner of that refusal is the native GuideLLM library.
     let pointer = pointer_document("lite_warm_x.json");
-    match crate::guidellm::inherit_accept_len(&pointer, &st("lite_raw_x.json")) {
+    match crate::guidellm::inherit_result(crate::campaign_record::CampaignField::Open(&pointer), &PyStr::new("lite_raw_x.json")) {
         Ok(_) => failures
             .push("W1 음성대조: 포인터 문서가 승계원으로 수용됐다(조용한 None 승계)".to_string()),
         Err(failure) if failure.class == "ValueError" => {}
@@ -1034,7 +1035,7 @@ pub fn main(
         };
         for (key, want) in &expect {
             let got = get(&document, key)?;
-            if !py_equals(&got, &want.value()) {
+            if !record_eq(&got, &want.value()) {
                 failures.push(format!(
                     "실 config {name}: meta[{}] = {} (기대 {})",
                     PyStr::new(key).repr(),
@@ -1075,7 +1076,7 @@ pub fn main(
         };
         for (key, expected) in [("quantization", quant), ("kv_cache_dtype", kvdt)] {
             let got = get(&document, key)?;
-            if !py_equals(&got, &st(expected)) {
+            if !record_eq(&got, &st(expected)) {
                 failures.push(format!(
                     "실로그 {name}: meta[{}] = {} (기대 {})",
                     PyStr::new(key).repr(),

@@ -18,13 +18,12 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{command, data_path, load_json_file, same};
+use common::{command, data_path, wire_file, wire_integer, wire_record, wire_same};
 use std::path::{Path, PathBuf};
 use sweep_stop::classify_cell::Diagnostics;
 use sweep_stop::classify_cell_api_cli::evaluate_operation;
 use sweep_stop::classify_cell_owner::{Owners, SCRIPTS_DIR_ENV};
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{Format, Record, Text};
 
 fn base64_decode(text: &str) -> Vec<u8> {
     let value = |byte: u8| match byte {
@@ -49,14 +48,22 @@ fn base64_decode(text: &str) -> Vec<u8> {
     out
 }
 
-fn get<'a>(map: &'a PyDict, key: &str) -> &'a PyValue {
+fn get<'a>(map: &'a Record, key: &str) -> &'a Record {
     map.get(key)
         .unwrap_or_else(|| panic!("record has no {key}"))
 }
 
-fn text(value: &PyValue) -> String {
+fn ascii(value: &Record) -> String {
+    value.encode(Format::Ascii).expect("serialisable").to_utf8().expect("ASCII")
+}
+
+fn string(value: &str) -> Record {
+    Record::String(value.to_owned().into())
+}
+
+fn text(value: &Record) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("UTF-8 text"),
+        Record::String(text) => text.as_str().expect("UTF-8 text").to_owned(),
         other => panic!("not a string: {}", other.repr()),
     }
 }
@@ -138,11 +145,13 @@ fn snapshot(root: &Path) -> Vec<(String, Option<Vec<u8>>)> {
 }
 
 /// A tree description `{name: {kind, bytes_base64}}` as a sorted list.
-fn described_tree(tree: &PyDict) -> Vec<(String, Option<Vec<u8>>)> {
+fn described_tree(tree: &Record) -> Vec<(String, Option<Vec<u8>>)> {
     let mut out: Vec<(String, Option<Vec<u8>>)> = tree
+        .members()
         .iter()
         .map(|(name, node)| {
-            let PyValue::Dict(node) = node else {
+            let node = node;
+        if !matches!(node, Record::Object(_)) {
                 panic!("node")
             };
             let bytes = match text(get(node, "kind")).as_str() {
@@ -150,21 +159,22 @@ fn described_tree(tree: &PyDict) -> Vec<(String, Option<Vec<u8>>)> {
                 "file" => Some(base64_decode(&text(get(node, "bytes_base64")))),
                 other => panic!("unsupported node kind {other}"),
             };
-            (name.to_utf8().expect("name"), bytes)
+            (name.as_str().expect("name").to_owned(), bytes)
         })
         .collect();
     out.sort();
     out
 }
 
-fn stage_tree(root: &Path, tree: &PyDict) {
+fn stage_tree(root: &Path, tree: &Record) {
     std::fs::create_dir_all(root).expect("directory");
     let root_text = root.to_str().expect("UTF-8 path").to_string();
-    for (name, node) in tree.iter() {
-        let PyValue::Dict(node) = node else {
+    for (name, node) in tree.members().iter() {
+        let node = node;
+        if !matches!(node, Record::Object(_)) {
             panic!("node")
         };
-        let path = root.join(name.to_utf8().expect("name"));
+        let path = root.join(name.as_str().expect("name"));
         if text(get(node, "kind")) == "directory" {
             std::fs::create_dir_all(&path).expect("directory");
         } else {
@@ -183,7 +193,7 @@ fn evaluate_rows(
     file: &str,
     owners: &Owners,
     reference: Option<&str>,
-) -> Vec<(String, PyDict, bool)> {
+) -> Vec<(String, Record, bool)> {
     let source = std::fs::read_to_string(data_path(file)).expect("api rows");
     let mut results = Vec::new();
     for line in source.lines() {
@@ -191,54 +201,58 @@ fn evaluate_rows(
             Some(root) => line.replace("@REF@", &root.replace('\\', "\\\\")),
             None => line.to_string(),
         };
-        let PyValue::Dict(row) = loads(&line).expect("row") else {
+        let row = wire_record(&line);
+        if !matches!(row, Record::Object(_)) {
             panic!("row is not an object")
         };
         let (id, operation) = (text(get(&row, "id")), text(get(&row, "operation")));
         if only("CLASSIFY_CELL_ONLY_ROWS").is_some_and(|ids| !ids.contains(&id)) {
             continue;
         }
-        let PyValue::Dict(arguments) = get(&row, "arguments").clone() else {
+        let arguments = get(&row, "arguments").clone();
+        if !matches!(arguments, Record::Object(_)) {
             panic!("arguments are not an object")
         };
         let mut diagnostics = Diagnostics::default();
-        let mut actual = PyDict::new();
+        let mut actual = Record::Object(Vec::new());
         match evaluate_operation(&operation, &arguments, owners, &mut diagnostics) {
             Ok(value) => {
-                actual.set("kind", PyValue::str("value"));
+                actual.set("kind", string("value"));
                 actual.set("value", value);
             }
             Err(failure) => {
-                actual.set("kind", PyValue::str("exception"));
-                actual.set("type", PyValue::str(failure.class));
-                actual.set("message", PyValue::Str(failure.message));
+                actual.set("kind", string("exception"));
+                actual.set("type", string(failure.class));
+                actual.set("message", Record::String(Text::from_code_points(failure.message.code_points().to_vec())));
             }
         }
         // The wire is JSON text; tuples are lists there.
-        let wire = PyValue::Dict(actual).dumps_ascii().expect("serialisable");
-        let actual = loads(&wire).expect("round trip");
+        let wire = ascii(&actual);
+        let actual = wire_record(&wire);
         let expected = get(&row, "expected").clone();
         let quiet = diagnostics.stderr.is_empty();
-        let PyValue::Dict(actual) = actual else {
+        let actual = actual;
+        if !matches!(actual, Record::Object(_)) {
             panic!()
         };
-        let mut compare = PyDict::new();
-        compare.set("id", PyValue::str(&id));
-        for (key, value) in actual.iter() {
-            compare.set(&key.to_utf8().expect("key"), value.clone());
+        let mut compare = Record::Object(Vec::new());
+        compare.set("id", string(&id));
+        for (key, value) in actual.members().iter() {
+            compare.set(&key.as_str().expect("key"), value.clone());
         }
-        let mut want = PyDict::new();
-        want.set("id", PyValue::str(&id));
-        let PyValue::Dict(expected) = expected else {
+        let mut want = Record::Object(Vec::new());
+        want.set("id", string(&id));
+        let expected = expected;
+        if !matches!(expected, Record::Object(_)) {
             panic!()
         };
-        for (key, value) in expected.iter() {
-            want.set(&key.to_utf8().expect("key"), value.clone());
+        for (key, value) in expected.members().iter() {
+            want.set(&key.as_str().expect("key"), value.clone());
         }
         results.push((
             format!("{id} {operation}"),
             compare.clone(),
-            same(&PyValue::Dict(compare), &PyValue::Dict(want)) && quiet,
+            wire_same(&compare, &want) && quiet,
         ));
     }
     results
@@ -254,7 +268,7 @@ fn pure_rows_equal_the_original() {
     let failed: Vec<String> = results
         .iter()
         .filter(|(_, _, passed)| !passed)
-        .map(|(label, actual, _)| format!("{label}: {}", PyValue::Dict(actual.clone()).repr()))
+        .map(|(label, actual, _)| format!("{label}: {}", actual.repr()))
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
@@ -264,23 +278,27 @@ fn pure_rows_equal_the_original() {
 #[test]
 fn owner_rows_and_records_equal_the_original() {
     let owners = installed_owners();
-    let data = load_json_file(&data_path("classify_cell/owner_trees.json"));
-    let PyValue::Dict(data) = data else {
+    let data = wire_file(&data_path("classify_cell/owner_trees.json"));
+    let data = data;
+        if !matches!(data, Record::Object(_)) {
         panic!("owner_trees.json is not an object")
     };
     let reference = scratch("owner");
-    let PyValue::Dict(owner_tree) = get(&data, "owner_tree") else {
+    let owner_tree = get(&data, "owner_tree");
+        if !matches!(owner_tree, Record::Object(_)) {
         panic!("owner_tree")
     };
     stage_tree(&reference.join("owner-tree"), owner_tree);
-    let PyValue::List(records) = get(&data, "records") else {
+    let Record::Array(records) = get(&data, "records") else {
         panic!("records")
     };
     for record in records {
-        let PyValue::Dict(record) = record else {
+        let record = record;
+        if !matches!(record, Record::Object(_)) {
             panic!("record")
         };
-        let PyValue::Dict(before) = get(record, "before") else {
+        let before = get(record, "before");
+        if !matches!(before, Record::Object(_)) {
             panic!("before")
         };
         stage_tree(&reference.join(text(get(record, "dir"))), before);
@@ -301,7 +319,7 @@ fn owner_rows_and_records_equal_the_original() {
     let mut failed: Vec<String> = results
         .iter()
         .filter(|(_, _, passed)| !passed)
-        .map(|(label, actual, _)| format!("{label}: {}", PyValue::Dict(actual.clone()).repr()))
+        .map(|(label, actual, _)| format!("{label}: {}", actual.repr()))
         .collect();
     assert_eq!(
         snapshot(&reference.join("owner-tree")),
@@ -310,10 +328,12 @@ fn owner_rows_and_records_equal_the_original() {
     );
     // the durable-record trees belong to the record-writing rows: a restricted run of other rows leaves them untouched
     for record in records.iter().filter(|_| restricted.is_none()) {
-        let PyValue::Dict(record) = record else {
+        let record = record;
+        if !matches!(record, Record::Object(_)) {
             panic!()
         };
-        let PyValue::Dict(after) = get(record, "after") else {
+        let after = get(record, "after");
+        if !matches!(after, Record::Object(_)) {
             panic!("after")
         };
         let directory = reference.join(text(get(record, "dir")));
@@ -361,8 +381,8 @@ fn stderr_equal(actual: &[u8], expected: &[u8]) -> bool {
 fn cli_cases_equal_the_original() {
     let owners = installed_owners();
     let _ = owners;
-    let cases = match load_json_file(&data_path("classify_cell/cli_cases.json")) {
-        PyValue::List(cases) => cases,
+    let cases = match wire_file(&data_path("classify_cell/cli_cases.json")) {
+        Record::Array(cases) => cases,
         other => panic!("cases are not a list: {}", other.type_name()),
     };
     assert_eq!(cases.len(), 20, "the frozen contract has 17 + 3 CLI cases");
@@ -371,7 +391,8 @@ fn cli_cases_equal_the_original() {
     let bin = env!("CARGO_BIN_EXE_classify_cell");
     let mut mismatches = Vec::new();
     for case in &cases {
-        let PyValue::Dict(case) = case else {
+        let case = case;
+        if !matches!(case, Record::Object(_)) {
             panic!("case")
         };
         let id = text(get(case, "id"));
@@ -381,11 +402,12 @@ fn cli_cases_equal_the_original() {
         replayed += 1;
         let root = scratch(&format!("cli_{id}"));
         let root_text = root.to_str().expect("UTF-8 path").to_string();
-        let PyValue::Dict(before) = get(case, "before") else {
+        let before = get(case, "before");
+        if !matches!(before, Record::Object(_)) {
             panic!("before")
         };
         stage_tree(&root, before);
-        let PyValue::List(argv) = get(case, "argv") else {
+        let Record::Array(argv) = get(case, "argv") else {
             panic!("argv")
         };
         let argv: Vec<String> = argv
@@ -400,16 +422,15 @@ fn cli_cases_equal_the_original() {
         let (stdout, stderr) = (normalise(&output.stdout), normalise(&output.stderr));
         let want_stdout = text(get(case, "stdout")).into_bytes();
         let want_stderr = text(get(case, "stderr")).into_bytes();
-        let PyValue::Dict(after) = get(case, "after") else {
+        let after = get(case, "after");
+        if !matches!(after, Record::Object(_)) {
             panic!("after")
         };
         let checks = [
             (
                 "exit",
                 output.status.code()
-                    == get(case, "exit_code")
-                        .as_plain_int()
-                        .and_then(|number| i32::try_from(number.clone()).ok()),
+                    == wire_integer(get(case, "exit_code")).and_then(|number| number.parse().ok()),
             ),
             ("stdout", stdout == want_stdout),
             ("stderr", stderr_equal(&stderr, &want_stderr)),
@@ -469,8 +490,8 @@ fn self_test_transcript_equals_the_original() {
 #[test]
 fn valid_manifests_with_unread_metadata_equal_the_original() {
     let owners = installed_owners();
-    let cases = match load_json_file(&data_path("classify_cell/role_transport_cases.json")) {
-        PyValue::List(cases) => cases,
+    let cases = match wire_file(&data_path("classify_cell/role_transport_cases.json")) {
+        Record::Array(cases) => cases,
         other => panic!("cases are not a list: {}", other.type_name()),
     };
     assert_eq!(
@@ -480,7 +501,8 @@ fn valid_manifests_with_unread_metadata_equal_the_original() {
     );
     let mut failed = Vec::new();
     for case in &cases {
-        let PyValue::Dict(case) = case else {
+        let case = case;
+        if !matches!(case, Record::Object(_)) {
             panic!("case")
         };
         let id = text(get(case, "id"));
@@ -489,18 +511,19 @@ fn valid_manifests_with_unread_metadata_equal_the_original() {
         let manifest = root.join("output/multi/manifest.yaml");
         std::fs::create_dir_all(manifest.parent().expect("parent")).expect("directory");
         std::fs::write(&manifest, text(get(case, "manifest"))).expect("manifest");
-        let PyValue::Dict(arguments) = get(case, "arguments").clone() else {
+        let arguments = get(case, "arguments").clone();
+        if !matches!(arguments, Record::Object(_)) {
             panic!("arguments")
         };
-        let mut staged = PyDict::new();
-        for (name, value) in arguments.iter() {
+        let mut staged = Record::Object(Vec::new());
+        for (name, value) in arguments.members().iter() {
             let value = match value {
-                PyValue::Str(path) => {
-                    PyValue::str(&path.to_utf8().expect("text").replace("@ROOT@", &root_text))
+                Record::String(path) => {
+                    string(&path.as_str().expect("text").replace("@ROOT@", &root_text))
                 }
                 other => other.clone(),
             };
-            staged.insert(name.clone(), value);
+            staged.set(name.as_str().expect("argument name"), value);
         }
         let mut diagnostics = Diagnostics::default();
         let value = evaluate_operation(
@@ -510,20 +533,17 @@ fn valid_manifests_with_unread_metadata_equal_the_original() {
             &mut diagnostics,
         )
         .unwrap_or_else(|failure| panic!("{id}: {}", failure.line().to_utf8().expect("text")));
-        let PyValue::Dict(expected) = get(case, "expected") else {
+        let expected = get(case, "expected");
+        if !matches!(expected, Record::Object(_)) {
             panic!("expected")
         };
-        let wanted = loads(
-            &PyValue::Dict(expected.clone())
-                .dumps_ascii()
-                .expect("json")
-                .replace("@ROOT@", &root_text.replace('\\', "\\\\")),
-        )
-        .expect("expected");
-        let PyValue::Dict(wanted) = wanted else {
+        let want = ascii(expected).replace("@ROOT@", &root_text.replace('\\', "\\\\"));
+        let wanted = wire_record(&want);
+        let wanted = wanted;
+        if !matches!(wanted, Record::Object(_)) {
             panic!()
         };
-        if !same(&value, get(&wanted, "value")) {
+        if !wire_same(&value, get(&wanted, "value")) {
             failed.push(format!("{id}: {}", value.repr()));
         }
     }

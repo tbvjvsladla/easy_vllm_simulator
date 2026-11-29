@@ -7,8 +7,6 @@
 //! shared object. Nothing here normalises: lone surrogates, integer sizes, NaN identity and container order are carried as they are.
 
 use agent_runtime_support::json::wire::{Array, Kind as JsonKind, Number, Value as JsonValue};
-use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{bytes_repr, PyDict, PyValue, Typed};
 use agent_runtime_support::repr_text::exact::{float_repr, repr_code_points};
 use num_bigint::{BigInt, Sign};
 use std::collections::{HashMap, HashSet};
@@ -18,12 +16,6 @@ use std::sync::Arc;
 /// `unsupported` (see `manifest_contract_bridge::serve`).
 pub const TIMESTAMP_UNSUPPORTED: &str =
     "a date or datetime value is not carried by the YAML reader";
-
-pub fn tagged(tag: &str) -> PyDict {
-    let mut dict = PyDict::new();
-    dict.set("t", PyValue::str(tag));
-    dict
-}
 
 pub fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -91,41 +83,6 @@ pub fn wtf8_encode(points: &[u32]) -> Vec<u8> {
     out
 }
 
-pub fn field<'a>(value: &'a PyValue, name: &str) -> Result<&'a PyValue, String> {
-    match value.peel() {
-        PyValue::Dict(map) => map
-            .get(name)
-            .ok_or_else(|| format!("missing field {name:?}")),
-        _ => Err(format!("an object with {name:?} was expected")),
-    }
-}
-
-pub fn text_of(value: &PyValue) -> Result<String, String> {
-    match value.peel() {
-        PyValue::Str(text) => text
-            .to_utf8()
-            .ok_or_else(|| "text with a lone surrogate".to_string()),
-        _ => Err("text expected".into()),
-    }
-}
-
-pub fn int_of(value: &PyValue) -> Result<i64, String> {
-    match value.peel() {
-        PyValue::Int(number) => number
-            .to_string()
-            .parse()
-            .map_err(|_| "integer out of range".to_string()),
-        _ => Err("integer expected".into()),
-    }
-}
-
-pub fn items_of(value: &PyValue) -> Result<&[PyValue], String> {
-    match value.peel() {
-        PyValue::List(items) => Ok(items),
-        _ => Err("list expected".into()),
-    }
-}
-
 fn json_field<'a>(value: JsonValue<'a>, name: &str) -> Result<JsonValue<'a>, String> {
     value
         .as_object()
@@ -156,6 +113,31 @@ fn json_items(value: JsonValue<'_>) -> Result<Array<'_>, String> {
     value.as_array().ok_or_else(|| "list expected".into())
 }
 
+pub(crate) fn bytes_repr(bytes: &[u8]) -> String {
+    let quote = if bytes.contains(&b'\'') && !bytes.contains(&b'"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = format!("b{quote}");
+    for &byte in bytes {
+        match byte {
+            b'\\' => out.push_str("\\\\"),
+            b'\t' => out.push_str("\\t"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b if char::from(b) == quote => {
+                out.push('\\');
+                out.push(quote);
+            }
+            0x20..=0x7E => out.push(char::from(byte)),
+            _ => out.push_str(&format!("\\x{byte:02x}")),
+        }
+    }
+    out.push(quote);
+    out
+}
+
 fn scan_refs(value: JsonValue<'_>, out: &mut HashSet<i64>) {
     match value.kind() {
         JsonKind::Object(fields) => {
@@ -173,7 +155,7 @@ fn scan_refs(value: JsonValue<'_>, out: &mut HashSet<i64>) {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Container {
     List,
     Dict,
@@ -198,6 +180,7 @@ impl Container {
     }
 }
 
+#[derive(Clone, Debug)]
 pub enum Argument {
     Null,
     Bool(bool),
@@ -213,12 +196,27 @@ pub enum Argument {
     Cycle { up: usize, container: Container },
 }
 
+#[derive(Clone, Debug)]
 pub struct EntryKey {
     identity: KeyIdentity,
     repr: String,
+    argument: Option<Arc<Argument>>,
 }
 
 impl EntryKey {
+    /// Create an entry key for a fixture that may inspect the typed key itself.
+    pub fn from_argument(value: Argument, index: usize) -> Result<Self, String> {
+        let mut key = value.key(index)?;
+        if key.text().is_none() {
+            key.argument = Some(Arc::new(value));
+        }
+        Ok(key)
+    }
+
+    pub(crate) fn argument(&self) -> Option<&Argument> {
+        self.argument.as_deref()
+    }
+
     pub fn text(&self) -> Option<&[u32]> {
         match &self.identity {
             KeyIdentity::Text(points) => Some(points),
@@ -231,7 +229,7 @@ impl EntryKey {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum KeyIdentity {
     Text(Vec<u32>),
     Null,
@@ -243,6 +241,38 @@ enum KeyIdentity {
 }
 
 impl Argument {
+    pub(crate) fn type_name(&self) -> &'static str {
+        match self.deref() {
+            Self::Null => "NoneType",
+            Self::Bool(_) => "bool",
+            Self::Integer(_) => "int",
+            Self::Float(_) => "float",
+            Self::Text(_) => "str",
+            Self::Bytes(_) => "bytes",
+            Self::List(_) => "list",
+            Self::Tuple(_) => "tuple",
+            Self::Dict(_) => "dict",
+            Self::Set(_) => "set",
+            Self::Cycle { container, .. } => container.name(),
+            Self::Ref(_) => unreachable!("references dereference to their value"),
+        }
+    }
+
+    pub(crate) fn is_truthy(&self) -> bool {
+        match self.deref() {
+            Self::Null => false,
+            Self::Bool(flag) => *flag,
+            Self::Integer(number) => number.sign() != Sign::NoSign,
+            Self::Float(number) => *number != 0.0,
+            Self::Text(points) => !points.is_empty(),
+            Self::Bytes(bytes) => !bytes.is_empty(),
+            Self::List(items) | Self::Tuple(items) | Self::Set(items) => !items.is_empty(),
+            Self::Dict(fields) => !fields.is_empty(),
+            Self::Cycle { .. } => true,
+            Self::Ref(_) => unreachable!("references dereference to their value"),
+        }
+    }
+
     pub fn deref(&self) -> &Self {
         match self {
             Self::Ref(value) => value.deref(),
@@ -250,7 +280,7 @@ impl Argument {
         }
     }
 
-    fn repr(&self) -> String {
+    pub(crate) fn repr(&self) -> String {
         let values = |items: &[Self]| items.iter().map(Self::repr).collect::<Vec<_>>().join(", ");
         match self.deref() {
             Self::Null => "None".into(),
@@ -277,7 +307,7 @@ impl Argument {
         }
     }
 
-    fn ensure_hashable(&self) -> Result<(), String> {
+    pub(crate) fn ensure_hashable(&self) -> Result<(), String> {
         match self.deref() {
             Self::List(_) => Err("unhashable type: 'list'".into()),
             Self::Dict(_) => Err("unhashable type: 'dict'".into()),
@@ -304,14 +334,18 @@ impl Argument {
                 _ => KeyIdentity::FreshNan(index),
             },
             Self::Float(number) if number.is_finite() && number.fract() == 0.0 => {
-                let integer = agent_runtime_support::pynumber::int_from_float(*number)
+                let integer = agent_runtime_support::decimal::int_from_float(*number)
                     .expect("a finite integral float has an exact integer");
                 KeyIdentity::Integer(integer)
             }
             Self::Float(number) => KeyIdentity::Float(number.to_bits()),
             _ => KeyIdentity::Other(repr.clone()),
         };
-        Ok(EntryKey { identity, repr })
+        Ok(EntryKey {
+            identity,
+            repr,
+            argument: None,
+        })
     }
 }
 
@@ -452,185 +486,5 @@ impl Decoder {
                 ))
             }
         })
-    }
-}
-
-/// Encoder state for ONE answer.
-#[derive(Default)]
-pub struct Encoder {
-    next: i64,
-    shared: HashMap<usize, i64>,
-    nans: HashMap<usize, i64>,
-    open: Vec<i64>,
-}
-
-fn str_wire(text: &PyStr) -> PyValue {
-    let mut out = tagged("str");
-    out.set(
-        "utf8_surrogatepass_hex",
-        PyValue::str(&hex_encode(&wtf8_encode(text.code_points()))),
-    );
-    out.set("codepoints", PyValue::int(text.len() as i64));
-    PyValue::Dict(out)
-}
-
-pub fn str_value(text: &str) -> PyValue {
-    str_wire(&PyStr::new(text))
-}
-
-impl Encoder {
-    pub fn new() -> Self {
-        Encoder::default()
-    }
-
-    fn fresh(&mut self) -> i64 {
-        self.next += 1;
-        self.next
-    }
-
-    fn nan_id(&mut self, key: usize) -> i64 {
-        let next = self.nans.len() as i64 + 1;
-        *self.nans.entry(key).or_insert(next)
-    }
-
-    pub fn encode(&mut self, value: &PyValue) -> Result<PyValue, String> {
-        self.encode_with(value, None)
-    }
-
-    fn encode_with(&mut self, value: &PyValue, forced: Option<i64>) -> Result<PyValue, String> {
-        if let PyValue::Shared(object) = value {
-            let key = Arc::as_ptr(object) as *const () as usize;
-            if let PyValue::Float(number) = object.as_ref() {
-                if number.is_nan() {
-                    let mut out = tagged("float");
-                    out.set("repr", PyValue::str("nan"));
-                    out.set("nan_id", PyValue::int(self.nan_id(key)));
-                    return Ok(PyValue::Dict(out));
-                }
-            }
-            if let Some(id) = self.shared.get(&key) {
-                let mut out = tagged("ref");
-                out.set("id", PyValue::int(*id));
-                return Ok(PyValue::Dict(out));
-            }
-            let id = self.fresh();
-            self.shared.insert(key, id);
-            return self.encode_with(object.as_ref(), Some(id));
-        }
-        let mut out;
-        match value {
-            PyValue::None => out = tagged("none"),
-            PyValue::Bool(flag) => {
-                out = tagged("bool");
-                out.set("v", PyValue::Bool(*flag));
-            }
-            PyValue::Int(number) => {
-                out = tagged("int");
-                out.set(
-                    "sign",
-                    PyValue::str(if number.sign() == Sign::Minus {
-                        "-"
-                    } else {
-                        "+"
-                    }),
-                );
-                out.set("hex", PyValue::str(&number.magnitude().to_str_radix(16)));
-            }
-            PyValue::Float(number) => {
-                out = tagged("float");
-                out.set("repr", PyValue::str(&value.repr()));
-                if number.is_nan() {
-                    // a bare NaN is an object nobody else refers to
-                    out.set(
-                        "nan_id",
-                        PyValue::int(self.nan_id(value as *const PyValue as usize)),
-                    );
-                }
-            }
-            PyValue::Str(text) => return Ok(str_wire(text)),
-            PyValue::Bytes(bytes) => {
-                out = tagged("bytes");
-                out.set("hex", PyValue::str(&hex_encode(bytes)));
-            }
-            PyValue::List(items) | PyValue::Tuple(items) => {
-                let id = forced.unwrap_or_else(|| self.fresh());
-                out = tagged(if matches!(value, PyValue::List(_)) {
-                    "list"
-                } else {
-                    "tuple"
-                });
-                out.set("id", PyValue::int(id));
-                self.open.push(id);
-                let mut wire = Vec::new();
-                for item in items {
-                    wire.push(self.encode(item)?);
-                }
-                self.open.pop();
-                out.set("v", PyValue::List(wire));
-            }
-            PyValue::Dict(map) => {
-                let id = forced.unwrap_or_else(|| self.fresh());
-                out = tagged("dict");
-                out.set("id", PyValue::int(id));
-                self.open.push(id);
-                let mut pairs = Vec::new();
-                for (other, key, item) in map.keyed_entries() {
-                    let key_wire = match other {
-                        None => str_wire(key),
-                        Some(non_string) => match non_string.value.as_deref() {
-                            Some(inner) => self.encode(inner)?,
-                            None => {
-                                return Err(
-                                    "a dictionary key without its value cannot be carried".into()
-                                )
-                            }
-                        },
-                    };
-                    pairs.push(PyValue::List(vec![key_wire, self.encode(item)?]));
-                }
-                self.open.pop();
-                out.set("pairs", PyValue::List(pairs));
-            }
-            PyValue::Opaque(opaque) => match &opaque.typed {
-                Typed::Cycle(up) => {
-                    let target = self
-                        .open
-                        .len()
-                        .checked_sub(*up)
-                        .and_then(|at| self.open.get(at))
-                        .ok_or("a cycle marker points above the document")?;
-                    out = tagged("ref");
-                    out.set("id", PyValue::int(*target));
-                }
-                Typed::Date(iso) => {
-                    out = tagged("date");
-                    out.set("iso", PyValue::str(iso));
-                }
-                Typed::DateTime(iso) => {
-                    out = tagged("datetime");
-                    out.set("iso", PyValue::str(iso));
-                }
-                Typed::Set(members) => {
-                    let id = forced.unwrap_or_else(|| self.fresh());
-                    out = tagged("set");
-                    out.set("id", PyValue::int(id));
-                    self.open.push(id);
-                    let mut wire = Vec::new();
-                    for member in members {
-                        wire.push(self.encode(member)?);
-                    }
-                    self.open.pop();
-                    out.set("members", PyValue::List(wire));
-                }
-                _ => {
-                    return Err(format!(
-                        "a value of type {} cannot be carried",
-                        opaque.type_name
-                    ))
-                }
-            },
-            PyValue::Shared(_) => unreachable!("handled above"),
-        }
-        Ok(PyValue::Dict(out))
     }
 }

@@ -11,13 +11,13 @@
 //! Failures are [`Raised`] values: the class and message that the transport reports, plus the `repr()` the original
 //! prints when it catches an exception and writes `repr(exc)` into a check's detail.
 
+use crate::campaign_record::{record_int, CampaignField};
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
-use crate::pyjson::{decode_file_text, LoadError};
+use crate::typed_wire::bytes_repr;
+use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{bytes_repr, PyDict, PyValue};
-use num_bigint::BigInt;
-use num_traits::Zero;
+use agent_runtime_support::text::{decode_file_utf8, DecodeError};
 use std::path::Path;
 
 /// The one environment variable that selects the scripts directory (`SDIR` of the original).
@@ -223,10 +223,10 @@ impl Raised {
 
     /// The failure of decoding `bytes` (a stream or a file): a UTF-8 error carries its five arguments (codec,
     /// the bytes, start, end, reason) in its `repr()`; JSON errors are their class and message.
-    pub fn decoding(bytes: &[u8], error: &LoadError) -> Raised {
-        let failure = crate::repeat_api_cli::load_failure(error);
-        match (error, std::str::from_utf8(bytes)) {
-            (LoadError::Encoding(_), Err(utf8)) => {
+    pub fn decoding(bytes: &[u8], error: &DecodeError) -> Raised {
+        let failure = Failure::new("UnicodeDecodeError", &error.to_string());
+        match std::str::from_utf8(bytes) {
+            Err(utf8) => {
                 let start = utf8.valid_up_to();
                 let (length, reason) = match utf8.error_len() {
                     None => (bytes.len() - start, "unexpected end of data"),
@@ -364,43 +364,77 @@ pub fn read_optional_strict(path: &PyStr) -> Result<String, Raised> {
     let Ok(bytes) = read_file_bytes(path) else {
         return Ok(String::new());
     };
-    match decode_file_text(&bytes) {
-        Ok(text) => Ok(text
-            .to_utf8()
-            .expect("strict decoding yields no surrogates")),
+    match decode_file_utf8(&bytes) {
+        Ok(text) => Ok(text.into_owned()),
         Err(error) => Err(Raised::decoding(&bytes, &error)),
     }
 }
 
-// ── the report ──────────────────────────────────────────────────────────────────
-
-/// What `for name, good, detail in results` iterates: the items of a list or tuple, the characters of a string, the
-/// keys of a dict. Anything else is not iterable.
-pub fn iterate_values(value: &PyValue) -> Result<Vec<PyValue>, Raised> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items.clone()),
-        PyValue::Str(text) => Ok(text
-            .code_points()
-            .iter()
-            .map(|&point| PyValue::Str(PyStr::from_code_points(vec![point])))
-            .collect()),
-        PyValue::Dict(map) => Ok(map
-            .iter()
-            .map(|(key, _)| PyValue::Str(key.clone()))
-            .collect()),
-        other => Err(Raised::new(
-            "TypeError",
-            &format!("'{}' object is not iterable", other.type_name()),
-        )),
-    }
+pub(crate) fn read_record(text: &PyStr) -> Result<Record, Raised> {
+    wire::from_code_points(text.code_points().iter().copied(), false)
+        .map_err(|error| Raised::from_failure(crate::repeat_api_cli::wire_load_failure(&error)))
 }
 
+pub(crate) fn record_items(value: &Record) -> Result<Vec<Record>, Raised> {
+    let mut items = Vec::new();
+    CampaignField::Open(value)
+        .visit_items(|item| {
+            items.push(item.to_record().into_open());
+            Ok(())
+        })
+        .map_err(Raised::from_failure)?;
+    Ok(items)
+}
+
+pub(crate) fn record_get(value: &Record, key: &str) -> Result<Record, Raised> {
+    CampaignField::Open(value)
+        .get_or_null(key)
+        .map(|field| field.to_record().into_open())
+        .map_err(Raised::from_failure)
+}
+
+pub(crate) fn record_index(value: &Record, key: &str) -> Result<Record, Raised> {
+    CampaignField::Open(value)
+        .required(key)
+        .map(|field| field.to_record().into_open())
+        .map_err(Raised::from_failure)
+}
+
+pub(crate) fn record_eq(left: &Record, right: &Record) -> bool {
+    CampaignField::Open(left).same_value(CampaignField::Open(right))
+}
+
+pub(crate) fn record_text_is(value: &Record, text: &str) -> bool {
+    CampaignField::Open(value).text_is(text)
+}
+
+pub(crate) fn record_int_is(value: &Record, number: i64) -> bool {
+    record_eq(value, &record_int(number))
+}
+
+pub(crate) fn record_join_error(value: &Record) -> Raised {
+    Raised::new(
+        "TypeError",
+        &format!(
+            "join() argument must be str, bytes, or os.PathLike object, not '{}'",
+            value.type_name(),
+        ),
+    )
+}
+
+pub(crate) fn record_join(base: &PyStr, value: &Record) -> Result<PyStr, Raised> {
+    let text = CampaignField::Open(value)
+        .text_points()
+        .ok_or_else(|| record_join_error(value))?;
+    Ok(crate::ospath::join(base, &[&text]))
+}
+
+// ── the report ──────────────────────────────────────────────────────────────────
+
 /// `name, good, detail = item`.
-fn unpack_triple(item: &PyValue) -> Result<[PyValue; 3], Raised> {
-    let parts = match item.peel() {
-        PyValue::List(_) | PyValue::Tuple(_) | PyValue::Str(_) | PyValue::Dict(_) => {
-            iterate_values(item)?
-        }
+fn unpack_triple(item: &Record) -> Result<[Record; 3], Raised> {
+    let parts = match item {
+        Record::Array(_) | Record::String(_) | Record::Object(_) => record_items(item)?,
         other => {
             return Err(Raised::new(
                 "TypeError",
@@ -435,15 +469,15 @@ fn unpack_triple(item: &PyValue) -> Result<[PyValue; 3], Raised> {
 /// The detail of a failed row is appended with `"  — " + detail`: only a string can be, so a failed row whose detail is
 /// any other truthy value (the checks hand over a dict for the D1 verdicts) ends the report with a `TypeError`
 /// after the lines already printed. That is the original's behaviour and is kept.
-pub fn emit(results: &PyValue, console: &mut dyn Console) -> Result<bool, Raised> {
+pub fn emit(results: &Record, console: &mut dyn Console) -> Result<bool, Raised> {
     let mut all_good = true;
-    for item in iterate_values(results)? {
+    for item in record_items(results)? {
         let [name, good, detail] = unpack_triple(&item)?;
         let good = good.is_truthy();
         let mut line = PyStr::new(if good { "PASS " } else { "FAIL " });
-        line.push_py(&name.display_text());
+        line.push_py(&CampaignField::Open(&name).display_text());
         if detail.is_truthy() && !good {
-            let PyValue::Str(text) = detail.peel() else {
+            let Some(text) = CampaignField::Open(&detail).text_points() else {
                 return Err(Raised::new(
                     "TypeError",
                     &format!(
@@ -453,12 +487,12 @@ pub fn emit(results: &PyValue, console: &mut dyn Console) -> Result<bool, Raised
                 ));
             };
             line.push_str("  — ");
-            line.push_py(text);
+            line.push_py(&text);
         }
         console.print(&line).map_err(Raised::from_failure)?;
         all_good = all_good && good;
     }
-    let rows = iterate_values(results)?;
+    let rows = record_items(results)?;
     let passed = rows
         .iter()
         .filter(|row| unpack_triple(row).is_ok_and(|[_, good, _]| good.is_truthy()))
@@ -472,132 +506,6 @@ pub fn emit(results: &PyValue, console: &mut dyn Console) -> Result<bool, Raised
         .print(&PyStr::new(&summary))
         .map_err(Raised::from_failure)?;
     Ok(all_good)
-}
-
-// ── Python behaviours the checks lean on ────────────────────────────────────────
-
-/// Python `==` between two JSON-shaped values: `int`, `float` and `bool` compare as numbers (`1 == True`,
-/// `6 == 6.0`), a list never equals a tuple, dicts compare without regard to order.
-pub fn py_equals(left: &PyValue, right: &PyValue) -> bool {
-    match (left.peel(), right.peel()) {
-        (PyValue::None, PyValue::None) => true,
-        (PyValue::Str(a), PyValue::Str(b)) => a == b,
-        (PyValue::List(a), PyValue::List(b)) | (PyValue::Tuple(a), PyValue::Tuple(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| py_equals(x, y))
-        }
-        (PyValue::Dict(a), PyValue::Dict(b)) => {
-            a.len() == b.len() && a.iter().all(|(key, value)| key_equals(b, key, value))
-        }
-        (PyValue::Bytes(a), PyValue::Bytes(b)) => a == b,
-        (a, b) => match (number_of(a), number_of(b)) {
-            (Some(x), Some(y)) => numbers_equal(&x, &y),
-            _ => false,
-        },
-    }
-}
-
-fn key_equals(other: &PyDict, key: &PyStr, value: &PyValue) -> bool {
-    key.to_utf8()
-        .and_then(|text| other.get(&text).map(|found| py_equals(value, found)))
-        .unwrap_or(false)
-}
-
-enum Number {
-    Whole(BigInt),
-    Fractional(f64),
-}
-
-fn number_of(value: &PyValue) -> Option<Number> {
-    match value {
-        PyValue::Bool(flag) => Some(Number::Whole(BigInt::from(u8::from(*flag)))),
-        PyValue::Int(number) => Some(Number::Whole(number.clone())),
-        PyValue::Float(number) => Some(Number::Fractional(*number)),
-        _ => None,
-    }
-}
-
-fn numbers_equal(left: &Number, right: &Number) -> bool {
-    match (left, right) {
-        (Number::Whole(a), Number::Whole(b)) => a == b,
-        (Number::Fractional(a), Number::Fractional(b)) => a == b,
-        (Number::Whole(whole), Number::Fractional(fraction))
-        | (Number::Fractional(fraction), Number::Whole(whole)) => {
-            fraction.is_finite()
-                && fraction.fract() == 0.0
-                && num_traits::FromPrimitive::from_f64(*fraction).as_ref() == Some(whole)
-        }
-    }
-}
-
-/// `value == 0`.
-pub fn equals_zero(value: &PyValue) -> bool {
-    py_equals(value, &PyValue::Int(BigInt::zero()))
-}
-
-/// `value == number`.
-pub fn equals_int(value: &PyValue, number: i64) -> bool {
-    py_equals(value, &PyValue::int(number))
-}
-
-/// `value == "text"`.
-pub fn equals_text(value: &PyValue, text: &str) -> bool {
-    matches!(value.peel(), PyValue::Str(own) if own.equals(text))
-}
-
-/// `value["key"]`: a dict is indexed; every other kind raises the `TypeError` or `KeyError` Python does.
-pub fn subscript(value: &PyValue, key: &str) -> Result<PyValue, Raised> {
-    match value.peel() {
-        PyValue::Dict(map) => map
-            .get(key)
-            .cloned()
-            .ok_or_else(|| Raised::new("KeyError", &PyStr::new(key).repr())),
-        PyValue::List(_) => Err(Raised::new(
-            "TypeError",
-            "list indices must be integers or slices, not str",
-        )),
-        PyValue::Tuple(_) => Err(Raised::new(
-            "TypeError",
-            "tuple indices must be integers or slices, not str",
-        )),
-        PyValue::Str(_) => Err(Raised::new(
-            "TypeError",
-            "string indices must be integers, not 'str'",
-        )),
-        other => Err(Raised::new(
-            "TypeError",
-            &format!("'{}' object is not subscriptable", other.type_name()),
-        )),
-    }
-}
-
-/// `value.get("key")`: only a dict has `get`.
-pub fn dict_get(value: &PyValue, key: &str) -> Result<PyValue, Raised> {
-    match value.peel() {
-        PyValue::Dict(map) => Ok(map.get(key).cloned().unwrap_or(PyValue::None)),
-        other => Err(Raised::new(
-            "AttributeError",
-            &format!("'{}' object has no attribute 'get'", other.type_name()),
-        )),
-    }
-}
-
-/// The `TypeError` of `os.path.join(str, value)` for a `value` that is not a string.
-pub fn join_argument_error(value: &PyValue) -> Raised {
-    Raised::new(
-        "TypeError",
-        &format!(
-            "join() argument must be str, bytes, or os.PathLike object, not '{}'",
-            value.type_name()
-        ),
-    )
-}
-
-/// `os.path.join(base, value)` for a value read from JSON.
-pub fn join_value(base: &PyStr, value: &PyValue) -> Result<PyStr, Raised> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(crate::ospath::join(base, &[text])),
-        other => Err(join_argument_error(other)),
-    }
 }
 
 /// `text.find(needle)` as Python reports it: the position in characters (not bytes), `-1` when absent.
@@ -704,10 +612,9 @@ mod tests {
     }
     use super::*;
     use crate::dataset_prep::Recorder;
-    use crate::pyjson::loads;
 
-    fn rows(text: &str) -> PyValue {
-        loads(text).expect("literal JSON")
+    fn rows(text: &str) -> Record {
+        read_record(&PyStr::new(text)).expect("literal JSON")
     }
 
     #[test]
@@ -718,29 +625,26 @@ mod tests {
 
     #[test]
     fn python_equality_treats_numbers_and_containers_as_python_does() {
-        assert!(py_equals(&rows("6"), &rows("6.0")));
-        assert!(py_equals(&rows("true"), &rows("1")));
-        assert!(!py_equals(
-            &rows("[1]"),
-            &PyValue::Tuple(vec![PyValue::int(1)])
-        ));
-        assert!(py_equals(
+        assert!(record_eq(&rows("6"), &rows("6.0")));
+        assert!(record_eq(&rows("true"), &rows("1")));
+        assert_ne!(crate::typed_wire::Argument::List(vec![]).type_name(), crate::typed_wire::Argument::Tuple(vec![]).type_name());
+        assert!(record_eq(
             &rows("{\"a\": 1, \"b\": 2}"),
             &rows("{\"b\": 2.0, \"a\": 1}")
         ));
-        assert!(!py_equals(
+        assert!(!record_eq(
             &rows("{\"a\": 1}"),
             &rows("{\"a\": 1, \"b\": 2}")
         ));
-        assert!(!py_equals(&rows("\"1\""), &rows("1")));
-        assert!(equals_zero(&rows("false")));
-        assert!(!equals_zero(&PyValue::None));
+        assert!(!record_eq(&rows("\"1\""), &rows("1")));
+        assert!(record_int_is(&rows("false"), 0));
+        assert!(!record_int_is(&Record::Null, 0));
     }
 
     #[test]
     fn indexing_failures_carry_the_python_messages() {
         let message = |value: &str| {
-            subscript(&rows(value), "k")
+            record_index(&rows(value), "k")
                 .unwrap_err()
                 .failure()
                 .message
@@ -759,7 +663,7 @@ mod tests {
         assert_eq!(message("null"), "'NoneType' object is not subscriptable");
         assert_eq!(message("{}"), "'k'");
         assert_eq!(
-            dict_get(&rows("[]"), "k")
+            record_get(&rows("[]"), "k")
                 .unwrap_err()
                 .failure()
                 .message

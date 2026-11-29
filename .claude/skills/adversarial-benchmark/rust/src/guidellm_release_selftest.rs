@@ -8,26 +8,15 @@ use crate::guidellm_release::{
     default_record_path, fetch_latest, image_ref, is_os_error, is_value_error, load_record,
     merge_record, resolution, version_from_tag, ReleaseRequest, ReleaseTransport, REPO_DEFAULT,
 };
-use crate::pydyn::{as_get_target, subscript};
+use crate::report_support::ReportValue;
+use crate::repeat_api_cli::ascii_record;
 use crate::pyfs;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
 use std::io::{Cursor, Read};
 
-fn text(value: &str) -> PyValue {
-    PyValue::str(value)
-}
-
-fn object(entries: &[(&str, PyValue)]) -> PyValue {
-    let mut map = PyDict::new();
-    for (key, value) in entries {
-        map.set(key, value.clone());
-    }
-    PyValue::Dict(map)
-}
-
-fn is(value: &PyValue, expected: &str) -> bool {
-    matches!(value.peel(), PyValue::Str(found) if found.equals(expected))
+fn object(entries: &[(&str, Record)]) -> Record {
+    Record::object(entries.iter().cloned())
 }
 
 /// The stand-in for the opener of the original's T5: answers one fixed document.
@@ -102,21 +91,20 @@ impl Drop for ScratchFolder {
 fn shipped_record_shape() -> Result<(bool, String), Failure> {
     let outcome = (|| -> Result<bool, Failure> {
         let record = load_record(&default_record_path())?;
-        let tools = subscript(&record, "tools")?;
-        let guidellm = subscript(tools, "guidellm")?;
-        let versions = as_get_target(guidellm)?.get("versions");
-        let Some(PyValue::Dict(versions)) = versions.map(PyValue::peel) else {
+        let tools = record.required("tools")?;
+        let guidellm = tools.required("guidellm")?;
+        let Some(Record::Object(versions)) = guidellm.checked_field("versions")? else {
             return Ok(false);
         };
-        let default = as_get_target(guidellm)?
-            .get("default_version")
-            .cloned()
-            .unwrap_or(PyValue::None);
-        crate::pydyn::ensure_hashable(&default)?;
-        Ok(match default.peel() {
-            PyValue::Str(name) => versions.iter().any(|(key, _)| key == name),
-            _ => false,
-        })
+        let default = guidellm.get_or_null("default_version")?;
+        if matches!(default, Record::Array(_) | Record::Object(_)) {
+            return Err(Failure::new(
+                "TypeError", &format!("unhashable type: '{}'", default.type_name()),
+            ));
+        }
+        Ok(default.text().is_some_and(|name| {
+            versions.iter().any(|(key, _)| key.code_points().eq(name.code_points()))
+        }))
     })();
     match outcome {
         Ok(found) => Ok((found, String::new())),
@@ -140,24 +128,24 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         console,
         failures: Vec::new(),
     };
-    let default_repo = text(REPO_DEFAULT);
+    let default_repo = Record::string(REPO_DEFAULT);
 
     report.check(
         "T1 태그 v0.7.3 → 0.7.3",
-        version_from_tag(&text("v0.7.3")).is_ok_and(|v| v.equals("0.7.3")),
+        version_from_tag(&Record::string("v0.7.3")).is_ok_and(|v| v.equals("0.7.3")),
         "",
     )?;
     report.check(
         "T2 v 없는 태그도 읽는다",
-        version_from_tag(&text("0.8.0")).is_ok_and(|v| v.equals("0.8.0")),
+        version_from_tag(&Record::string("0.8.0")).is_ok_and(|v| v.equals("0.8.0")),
         "",
     )?;
     for bad in [
-        text(""),
-        PyValue::None,
-        text("release-candidate"),
-        text("v"),
-        text("latest"),
+        Record::string(""),
+        Record::Null,
+        Record::string("release-candidate"),
+        Record::string("v"),
+        Record::string("latest"),
     ] {
         let name = format!("T3 형태가 아니면 거부({})", bad.repr());
         match version_from_tag(&bad) {
@@ -170,7 +158,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     }
     report.check(
         "T4 이미지 참조 조립",
-        image_ref(&text("0.7.3"), &default_repo).equals("ghcr.io/vllm-project/guidellm:v0.7.3"),
+        image_ref(&Record::string("0.7.3"), &default_repo).equals("ghcr.io/vllm-project/guidellm:v0.7.3"),
         "",
     )?;
 
@@ -181,36 +169,33 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
             "{\"tag_name\": \"v0.9.1\", \"published_at\": \"2026-08-30T12:00:00Z\"}".to_string(),
         ),
     )?;
-    let tag = subscript(&release, "tag_name")?;
-    let published = as_get_target(&release)?
-        .get("published_at")
-        .cloned()
-        .unwrap_or(PyValue::None);
+    let tag = release.required("tag_name")?;
+    let published = release.get_or_null("published_at")?;
     let res = resolution(
-        &PyValue::Str(version_from_tag(tag)?),
-        &text("measured(GitHub Releases latest)"),
+        &Record::from_text(version_from_tag(tag)?),
+        &Record::string("measured(GitHub Releases latest)"),
         &default_repo,
-        &published,
+        published,
     );
-    let field = |map: &PyDict, key: &str| map.get(key).cloned().unwrap_or(PyValue::None);
+    let field = |record: &Record, key: &str| record.get(key).cloned().unwrap_or(Record::Null);
     report.check(
         "T5 최신 릴리즈 해소 → 버전·이미지·출처",
-        is(&field(&res, "version"), "0.9.1")
-            && matches!(field(&res, "image_ref").peel(), PyValue::Str(r) if r.to_utf8().is_some_and(|r| r.ends_with(":v0.9.1")))
-            && is(&field(&res, "published_utc"), "2026-08-30T12:00:00Z")
-            && matches!(field(&res, "version_source").peel(), PyValue::Str(s) if s.to_utf8().is_some_and(|s| s.starts_with("measured("))),
+        field(&res, "version").text_is("0.9.1")
+            && field(&res, "image_ref").text().and_then(|text| text.as_str()).is_some_and(|text| text.ends_with(":v0.9.1"))
+            && field(&res, "published_utc").text_is("2026-08-30T12:00:00Z")
+            && field(&res, "version_source").text().and_then(|text| text.as_str()).is_some_and(|text| text.starts_with("measured(")),
         "",
     )?;
     let declared = resolution(
-        &text("0.7.3"),
-        &text("declared(--version)"),
+        &Record::string("0.7.3"),
+        &Record::string("declared(--version)"),
         &default_repo,
-        &PyValue::None,
+        &Record::Null,
     );
     report.check(
         "T6 선언 override 는 출처가 declared 다",
-        is(&field(&declared, "version_source"), "declared(--version)")
-            && matches!(field(&declared, "published_utc"), PyValue::None),
+        field(&declared, "version_source").text_is("declared(--version)")
+            && matches!(field(&declared, "published_utc"), Record::Null),
         "",
     )?;
 
@@ -219,7 +204,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         let folder = ScratchFolder::create()?;
         let path = folder.file("rec.json");
         let start = object(&[
-            ("schema_version", PyValue::int(1)),
+            ("schema_version", Record::int(1)),
             (
                 "tools",
                 object(&[(
@@ -229,42 +214,34 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
                         object(&[(
                             "0.7.3",
                             object(&[
-                                ("image_ref", text("ghcr.io/x:v0.7.3")),
-                                ("index_digest", text("sha256:old")),
+                                ("image_ref", Record::string("ghcr.io/x:v0.7.3")),
+                                ("index_digest", Record::string("sha256:old")),
                             ]),
                         )]),
                     )]),
                 )]),
             ),
         ]);
-        let initial = start
-            .dumps_ascii()
-            .map_err(crate::dataset_prep::dump_failure)?;
+        let initial = ascii_record(&start)?;
         pyfs::write_bytes(&path, initial.as_bytes())?;
         merge_record(
-            &PyValue::Str(path.clone()),
-            &PyValue::Dict(res.clone()),
-            &text("sha256:new"),
+            &Record::from_text(path.clone()),
+            &res,
+            &Record::string("sha256:new"),
         )?;
         let document = load_record(&path)?;
-        let versions = subscript(
-            subscript(subscript(&document, "tools")?, "guidellm")?,
-            "versions",
-        )?;
-        let versions_map = as_get_target(versions)?;
+        let guidellm = document.required("tools")?.required("guidellm")?;
+        let versions = guidellm.required("versions")?;
         report.check(
             "T7 기록 병합이 옛 버전을 지우지 않는다",
-            versions_map.contains_key("0.7.3") && versions_map.contains_key("0.9.1"),
+            versions.checked_field("0.7.3")?.is_some() && versions.checked_field("0.9.1")?.is_some(),
             "",
         )?;
-        let default_version = subscript(
-            subscript(subscript(&document, "tools")?, "guidellm")?,
-            "default_version",
-        )?;
-        let digest = subscript(subscript(versions, "0.9.1")?, "index_digest")?;
+        let default_version = guidellm.required("default_version")?;
+        let digest = versions.required("0.9.1")?.required("index_digest")?;
         report.check(
             "T8 새 기본 버전과 digest 가 기록된다",
-            is(default_version, "0.9.1") && is(digest, "sha256:new"),
+            default_version.text_is("0.9.1") && digest.text_is("sha256:new"),
             "",
         )?;
     }
@@ -282,7 +259,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         ))?;
         Ok(0)
     } else {
-        let listed = PyValue::List(report.failures.iter().map(|name| text(name)).collect());
+        let listed = Record::Array(report.failures.iter().map(|name| Record::string(name)).collect());
         let message = format!(
             "[resolve_guidellm --self-test] FAIL {} 건: {}\n",
             report.failures.len(),

@@ -22,7 +22,8 @@ use crate::guidellm::Failure;
 use crate::lite_metrics::{build_reading, judge_measurement};
 use crate::pyfs::{os_error_class, os_string};
 use agent_runtime_support::text::{EncodeFailure, CodePointString as PyStr};
-use crate::pyvalue::PyValue;
+use crate::json_stream::render_indented;
+use agent_runtime_support::json::wire::Record;
 use crate::terminal;
 use std::io::Write;
 use std::path::Path;
@@ -125,10 +126,14 @@ fn process(raw_path: &PyStr, as_json: bool, judge: bool) -> Finished {
             Ok(judgement) => judgement,
             Err(failure) => return Finished::raised(&failure),
         };
-        let mut raw = raw.into_wire();
-        if let (PyValue::Dict(map), PyValue::Dict(verdict)) = (&mut raw, judgement.to_value()) {
-            for (key, value) in verdict.iter() {
-                map.insert(key.clone(), value.clone());
+        let mut raw = raw.into_open();
+        if let (Record::Object(fields), Record::Object(verdict)) = (&mut raw, judgement.to_value()) {
+            for (key, value) in verdict {
+                if let Some((_, current)) = fields.iter_mut().find(|(field, _)| field == &key) {
+                    *current = value;
+                } else {
+                    fields.push((key, value));
+                }
             }
         }
         if let Err(failure) = rewrite_raw_reading(raw_path, &raw) {
@@ -148,12 +153,16 @@ fn process(raw_path: &PyStr, as_json: bool, judge: bool) -> Finished {
         return ok(prints);
     }
     if as_json {
-        return match metrics.to_value().dumps_pretty() {
+        return match render_indented(&metrics.to_value(), 2) {
             Ok(text) => ok(vec![text]),
-            Err(error) => Finished::raised(&Failure::new(error.python_type(), &error.to_string())),
+            Err(failure) => Finished::raised(&with_class_in_message(failure)),
         };
     }
     ok(vec![metrics.table])
+}
+
+fn with_class_in_message(failure: Failure) -> Failure {
+    Failure::with_message(failure.class, failure.line())
 }
 
 fn os_failure(error: &std::io::Error, path: &PyStr) -> Failure {
@@ -208,7 +217,7 @@ pub(crate) fn unencodable_chunk(points: &[u32]) -> Option<(usize, EncodeFailure)
 /// The file is opened (created or truncated, following a symlink) before anything is encoded; the document is
 /// written chunk by chunk, so a string that cannot be encoded leaves the text before it in the temporary file and
 /// no replacement happens. `os.replace` moves the temporary name itself (a symlink moves as a symlink).
-fn rewrite_raw_reading(raw_path: &PyStr, raw: &PyValue) -> Result<(), Failure> {
+fn rewrite_raw_reading(raw_path: &PyStr, raw: &Record) -> Result<(), Failure> {
     let mut temporary = raw_path.clone();
     temporary.push_str(".tmp");
     let to_failure = |error: crate::pyfs::FsFailure| error.into_failure();
@@ -219,9 +228,7 @@ fn rewrite_raw_reading(raw_path: &PyStr, raw: &PyValue) -> Result<(), Failure> {
         .truncate(true)
         .open(Path::new(&temporary_os))
         .map_err(|error| os_failure(&error, &temporary))?;
-    let text = raw
-        .dumps_indented(1)
-        .map_err(|error| Failure::new(error.python_type(), &error.to_string()))?;
+    let text = render_indented(raw, 1).map_err(with_class_in_message)?;
     let points = text.code_points();
     let (writable, encoding_failure) = match unencodable_chunk(points) {
         Some((chunk_start, failure)) => (&points[..chunk_start], Some(failure)),

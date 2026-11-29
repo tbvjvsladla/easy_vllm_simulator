@@ -13,17 +13,17 @@
 //! other native programs, and this program's own binaries); a source that is not configured is an error that ends
 //! the run, never a shorter run. Printed check names are the original's. Nothing replays a transcript.
 
+use crate::campaign_record::{record_int, record_points, record_text, CampaignField};
 use crate::captured_process::ChildSettings;
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::pyfs;
-use crate::pyjson::{decode_file_text, loads_text};
-use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::PyValue;
 use crate::resolve_topology::{
     capture_text, resolve, Resolution, ResolveContext, RunLimit, EXIT_UNRESOLVED,
     EXIT_UNTERRAFORMED, TAG,
 };
+use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::text::CodePointString as PyStr;
 
 /// The Rust launcher of the parity predicate, relative to a checkout.
 const PARITY_LAUNCHER_REL: &str = ".claude/policies/runtime/topology_parity.sh";
@@ -59,10 +59,7 @@ const CALLERS: [&str; 6] = [
 ];
 /// The resolver's own scripts, copied with the callers from the scripts directory (the retained reference
 /// implementation and the two launchers).
-const RESOLVER_SCRIPTS: [&str; 2] = [
-    "resolve_topology.sh",
-    "resolve_topology_api.sh",
-];
+const RESOLVER_SCRIPTS: [&str; 2] = ["resolve_topology.sh", "resolve_topology_api.sh"];
 /// The scripts of the tools the callers reach after the resolver (repeat axis, measurement presets), copied byte for
 /// byte from the repository root's scripts directory.
 const DEPENDENCY_SCRIPTS: [&str; 5] = [
@@ -204,8 +201,8 @@ fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-fn path_value(path: &Path) -> PyValue {
-    PyValue::Str(path_text(path))
+fn path_value(path: &Path) -> Record {
+    record_points(path_text(path))
 }
 
 fn os_failure(error: &std::io::Error, path: &Path) -> Failure {
@@ -296,7 +293,9 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), Failure> {
 /// `open(path, encoding="utf-8").read()` of a text the checks inspect or copy: universal newlines, strict UTF-8.
 fn read_text(path: &Path) -> Result<PyStr, Failure> {
     let bytes = std::fs::read(path).map_err(|error| os_failure(&error, path))?;
-    decode_file_text(&bytes).map_err(|error| crate::repeat_api_cli::load_failure(&error))
+    agent_runtime_support::text::decode_file_utf8(&bytes)
+        .map(|text| PyStr::new(&text))
+        .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))
 }
 
 /// `shutil.which(name)`: the first executable regular file named `name` along `PATH`.
@@ -315,16 +314,16 @@ fn contains(text: &PyStr, needle: &str) -> bool {
     text.to_utf8().unwrap_or_default().contains(needle)
 }
 
-fn words(items: &[&str]) -> PyValue {
-    PyValue::List(items.iter().map(|item| PyValue::str(item)).collect())
+fn words(items: &[&str]) -> Record {
+    Record::Array(items.iter().map(|item| record_text(item)).collect())
 }
 
 /// `git -C root *args` with the output discarded (the original ignores it; an exception it raises is not ignored).
 fn git(root: &Path, args: &[&str]) -> Result<(), Failure> {
-    let mut command = vec![PyValue::str("git"), PyValue::str("-C"), path_value(root)];
-    command.extend(args.iter().map(|argument| PyValue::str(argument)));
+    let mut command = vec![record_text("git"), record_text("-C"), path_value(root)];
+    command.extend(args.iter().map(|argument| record_text(argument)));
     capture_text(
-        &PyValue::List(command),
+        &Record::Array(command),
         &RunLimit::seconds(GIT_LIMIT_SECONDS),
         &ChildSettings::default(),
     )
@@ -342,13 +341,13 @@ impl Report<'_> {
         &mut self,
         name: &str,
         condition: bool,
-        detail: impl FnOnce() -> PyValue,
+        detail: impl FnOnce() -> Record,
     ) -> Result<(), Failure> {
         if condition {
             return self.console.print(&PyStr::new(&format!("  [PASS] {name}")));
         }
         self.failures.push(name.to_string());
-        let shown = detail().display_text();
+        let shown = CampaignField::Open(&detail()).display_text();
         let points = shown.code_points();
         let tail =
             PyStr::from_code_points(points[points.len().saturating_sub(DETAIL_TAIL)..].to_vec());
@@ -358,8 +357,19 @@ impl Report<'_> {
     }
 }
 
-fn resolved(rc: &Resolution) -> PyValue {
-    PyValue::Tuple(vec![PyValue::int(rc.code), PyValue::Str(rc.why.clone())])
+fn diagnostic_tuple(items: &[Record]) -> Record {
+    record_text(&format!(
+        "({})",
+        items
+            .iter()
+            .map(Record::repr)
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+}
+
+fn resolved(rc: &Resolution) -> Record {
+    diagnostic_tuple(&[record_int(rc.code), record_points(rc.why.clone())])
 }
 
 // ── the checks ──────────────────────────────────────────────────────────────────
@@ -388,7 +398,7 @@ pub fn self_test(
         report.check(
             "P0 git 이 있어야 메인 경로(4자일치 술어)를 실행으로 친다",
             false,
-            || PyValue::str("git 없음"),
+            || record_text("git 없음"),
         )?;
     } else {
         parity_checks(&mut report, context)?;
@@ -398,18 +408,18 @@ pub fn self_test(
         caller_execution_checks(&mut report, sources, repo_root, scripts_dir, &real_parity)?;
     }
     if !report.failures.is_empty() {
-        let names = PyValue::List(
+        let names = Record::Array(
             report
                 .failures
                 .iter()
-                .map(|name| PyValue::str(name))
+                .map(|name| record_text(name))
                 .collect(),
         );
         let mut text = PyStr::new(&format!(
             "{TAG} --self-test FAIL {} 건: ",
             report.failures.len()
         ));
-        text.push_py(&names.display_text());
+        text.push_py(&CampaignField::Open(&names).display_text());
         text.push_str("\n");
         report.console.error(&text);
         return Ok(1);
@@ -425,10 +435,10 @@ fn manifest_only_checks(report: &mut Report<'_>, context: &ResolveContext) -> Re
     let temp = TempDir::create("resolve_topology_R.")?;
     let bare = temp.join("bare");
     std::fs::create_dir(&bare).map_err(|error| os_failure(&error, &bare))?;
-    let outcome = resolve(&path_value(&bare), &PyValue::None, context)?;
+    let outcome = resolve(&path_value(&bare), &Record::Null, context)?;
     report.check(
         "R1 manifest 없음 → 3 미테라포밍",
-        outcome.code == EXIT_UNTERRAFORMED && matches!(outcome.topology, PyValue::None),
+        outcome.code == EXIT_UNTERRAFORMED && matches!(outcome.topology, Record::Null),
         || resolved(&outcome),
     )?;
     write_file(
@@ -436,10 +446,10 @@ fn manifest_only_checks(report: &mut Report<'_>, context: &ResolveContext) -> Re
         "self_role: sub\ntopology: single\n",
         None,
     )?;
-    let outcome = resolve(&path_value(&bare), &PyValue::None, context)?;
+    let outcome = resolve(&path_value(&bare), &Record::Null, context)?;
     report.check(
         "R2 manifest 있으나 parity 없음 → 5",
-        outcome.code == EXIT_UNRESOLVED && matches!(outcome.topology, PyValue::None),
+        outcome.code == EXIT_UNRESOLVED && matches!(outcome.topology, Record::Null),
         || resolved(&outcome),
     )
 }
@@ -486,12 +496,9 @@ fn install_parity_launcher(root: &Path, launcher: &Path) -> Result<(), Failure> 
 }
 
 /// P: the real parity owner on small checkouts.
-fn parity_checks(
-    report: &mut Report<'_>,
-    context: &ResolveContext,
-) -> Result<(), Failure> {
+fn parity_checks(report: &mut Report<'_>, context: &ResolveContext) -> Result<(), Failure> {
     let temp = TempDir::create("resolve_topology_P.")?;
-    let ask = |root: &Path| resolve(&path_value(root), &PyValue::None, context);
+    let ask = |root: &Path| resolve(&path_value(root), &Record::Null, context);
 
     let root = main_repo(
         &temp.path,
@@ -501,7 +508,7 @@ fn parity_checks(
         &[("multi", "multi"), ("single", "single")],
     )?;
     let outcome = ask(&root)?;
-    let multi = matches!(&outcome.topology, PyValue::Str(text) if text.equals("multi"));
+    let multi = CampaignField::Open(&outcome.topology).text_is("multi");
     report.check(
         "P1 메인 multi-node 체크아웃 · 특화 헤더 multi · output/multi manifest 일치 → multi · 출처 4자일치",
         outcome.code == 0 && multi && outcome.why.to_utf8().is_some_and(|why| why.starts_with("topology_parity(")),
@@ -519,7 +526,7 @@ fn parity_checks(
     report.check(
         "★P2 음성대조: 운영 브랜치가 아닌 이름 → 5(종전 관용구는 여기서 조용히 single)",
         outcome.code == EXIT_UNRESOLVED
-            && matches!(outcome.topology, PyValue::None)
+            && matches!(outcome.topology, Record::Null)
             && contains(&outcome.why, "BRANCH_UNKNOWN"),
         || resolved(&outcome),
     )?;
@@ -618,10 +625,10 @@ struct CallerCheckout {
 
 impl CallerCheckout {
     fn run(&self, name: &str, arguments: &[&str]) -> Result<CallerRun, Failure> {
-        let mut command = vec![PyValue::str("bash"), path_value(&self.scripts.join(name))];
-        command.extend(arguments.iter().map(|argument| PyValue::str(argument)));
+        let mut command = vec![record_text("bash"), path_value(&self.scripts.join(name))];
+        command.extend(arguments.iter().map(|argument| record_text(argument)));
         let ran = capture_text(
-            &PyValue::List(command),
+            &Record::Array(command),
             &RunLimit::seconds(CALLER_LIMIT_SECONDS),
             &self.settings,
         )?;
@@ -653,14 +660,15 @@ impl CallerCheckout {
             .ok_or_else(|| Failure::new("IndexError", "list index out of range"))
     }
 
-    fn state_topology(&self) -> Result<PyValue, Failure> {
+    fn state_topology(&self) -> Result<Record, Failure> {
         if !self.state.is_file() {
-            return Ok(PyValue::None);
+            return Ok(Record::Null);
         }
-        let document = loads_text(&read_text(&self.state)?)
-            .map_err(|error| crate::repeat_api_cli::load_failure(&error))?;
-        match document.peel() {
-            PyValue::Dict(map) => Ok(map.get("topology").cloned().unwrap_or(PyValue::None)),
+        let text = read_text(&self.state)?;
+        let document = wire::from_code_points(text.code_points().iter().copied(), false)
+            .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))?;
+        match document {
+            value @ Record::Object(_) => Ok(value.get("topology").cloned().unwrap_or(Record::Null)),
             other => Err(Failure::new(
                 "AttributeError",
                 &format!("'{}' object has no attribute 'get'", other.type_name()),
@@ -669,8 +677,8 @@ impl CallerCheckout {
     }
 }
 
-fn gate_value(topology: &Option<String>) -> PyValue {
-    topology.as_deref().map_or(PyValue::None, PyValue::str)
+fn gate_value(topology: &Option<String>) -> Record {
+    topology.as_deref().map_or(Record::Null, record_text)
 }
 
 /// Builds the S checkout: the callers and their closure copied byte for byte, the native programs, the configuration,
@@ -836,16 +844,16 @@ fn caller_execution_checks(
     report.check(
         "S1 judge_bench(--topology 없음) → manifest 통로 multi 로 해소(output/multi 경로에서 멈춘다)",
         ran.code == Some(2) && contains(&ran.output, "output/multi/benchlog") && contains(&ran.output, TAG),
-        || PyValue::Tuple(vec![ran.code.map_or(PyValue::None, PyValue::int), PyValue::Str(ran.output.clone())]),
+        || diagnostic_tuple(&[ran.code.map_or(Record::Null, record_int), record_points(ran.output.clone())]),
     )?;
     let ran = checkout.run("sweep_bench.sh", &sweep_arguments())?;
     report.check(
         "S2 sweep_bench --dry-run(--topology 없음) → topo=multi",
         ran.code == Some(0) && contains(&ran.output, "topo=multi"),
         || {
-            PyValue::Tuple(vec![
-                ran.code.map_or(PyValue::None, PyValue::int),
-                PyValue::Str(ran.output.clone()),
+            diagnostic_tuple(&[
+                ran.code.map_or(Record::Null, record_int),
+                record_points(ran.output.clone()),
             ])
         },
     )?;
@@ -855,10 +863,10 @@ fn caller_execution_checks(
         "S3 lite_bench(--topology 없음) → 해소된 multi 가 Flag 게이트까지 흘러간다(exit 4)",
         ran.code == Some(4) && gate.as_deref() == Some("multi"),
         || {
-            PyValue::Tuple(vec![
-                ran.code.map_or(PyValue::None, PyValue::int),
+            diagnostic_tuple(&[
+                ran.code.map_or(Record::Null, record_int),
                 gate_value(&gate),
-                PyValue::Str(ran.output.clone()),
+                record_points(ran.output.clone()),
             ])
         },
     )?;
@@ -869,10 +877,10 @@ fn caller_execution_checks(
         "S4 run_bench(--topology 없음) → 해소된 multi 가 Flag 게이트까지 흘러간다(exit 4)",
         ran.code == Some(4) && gate.as_deref() == Some("multi"),
         || {
-            PyValue::Tuple(vec![
-                ran.code.map_or(PyValue::None, PyValue::int),
+            diagnostic_tuple(&[
+                ran.code.map_or(Record::Null, record_int),
                 gate_value(&gate),
-                PyValue::Str(ran.output.clone()),
+                record_points(ran.output.clone()),
             ])
         },
     )?;
@@ -881,12 +889,12 @@ fn caller_execution_checks(
     let recorded = checkout.state_topology()?;
     report.check(
         "S5 broad_search init(--topology 없음) → 상태 파일 topology=multi",
-        ran.code == Some(0) && matches!(&recorded, PyValue::Str(text) if text.equals("multi")),
+        ran.code == Some(0) && CampaignField::Open(&recorded).text_is("multi"),
         || {
-            PyValue::Tuple(vec![
-                ran.code.map_or(PyValue::None, PyValue::int),
+            diagnostic_tuple(&[
+                ran.code.map_or(Record::Null, record_int),
                 recorded.clone(),
-                PyValue::Str(ran.output.clone()),
+                record_points(ran.output.clone()),
             ])
         },
     )?;
@@ -895,9 +903,9 @@ fn caller_execution_checks(
         "S6 max_envelope --dry-run(--topology 없음) → topo=multi",
         ran.code == Some(0) && contains(&ran.output, "topo=multi"),
         || {
-            PyValue::Tuple(vec![
-                ran.code.map_or(PyValue::None, PyValue::int),
-                PyValue::Str(ran.output.clone()),
+            diagnostic_tuple(&[
+                ran.code.map_or(Record::Null, record_int),
+                record_points(ran.output.clone()),
             ])
         },
     )?;
@@ -922,7 +930,7 @@ fn caller_execution_checks(
     report.check(
         "S7 broad_search cell 의 --confirm-risk 게이트(exit 5)는 토폴로지 해소보다 앞선다(인자 평면 가드 보존)",
         ran.code == Some(5) && !contains(&ran.output, TAG),
-        || PyValue::Tuple(vec![ran.code.map_or(PyValue::None, PyValue::int), PyValue::Str(ran.output.clone())]),
+        || diagnostic_tuple(&[ran.code.map_or(Record::Null, record_int), record_points(ran.output.clone())]),
     )?;
 
     // Negative control: a branch that is not an operating one - the old idiom silently chose `single` here.
@@ -959,7 +967,7 @@ fn caller_execution_checks(
                 && !contains(&ran.output, "topo=single")
                 && !checkout.marker.is_file()
                 && !checkout.state.is_file(),
-            || PyValue::Tuple(vec![ran.code.map_or(PyValue::None, PyValue::int), PyValue::Str(ran.output.clone())]),
+            || diagnostic_tuple(&[ran.code.map_or(Record::Null, record_int), record_points(ran.output.clone())]),
         )?;
     }
     let ran = checkout.run(
@@ -972,9 +980,9 @@ fn caller_execution_checks(
             && contains(&ran.output, "output/single/benchlog")
             && !contains(&ran.output, TAG),
         || {
-            PyValue::Tuple(vec![
-                ran.code.map_or(PyValue::None, PyValue::int),
-                PyValue::Str(ran.output.clone()),
+            diagnostic_tuple(&[
+                ran.code.map_or(Record::Null, record_int),
+                record_points(ran.output.clone()),
             ])
         },
     )?;
@@ -988,16 +996,16 @@ fn caller_execution_checks(
     report.check(
         "S10 manifest 가 한 장도 없는 트리 → run_bench exit 4(미테라포밍 info-only · smoke_clone A8 계약 보존)",
         ran.code == Some(4) && contains(&ran.output, "미테라포밍") && !checkout.marker.is_file(),
-        || PyValue::Tuple(vec![ran.code.map_or(PyValue::None, PyValue::int), PyValue::Str(ran.output.clone())]),
+        || diagnostic_tuple(&[ran.code.map_or(Record::Null, record_int), record_points(ran.output.clone())]),
     )?;
     let ran = checkout.run("judge_bench.sh", &["_probe", "--authority", "weak"])?;
     report.check(
         "S11 manifest 부재 트리 → judge_bench exit 2(fail-loud · --topology 명시 안내)",
         ran.code == Some(2) && contains(&ran.output, "--topology"),
         || {
-            PyValue::Tuple(vec![
-                ran.code.map_or(PyValue::None, PyValue::int),
-                PyValue::Str(ran.output.clone()),
+            diagnostic_tuple(&[
+                ran.code.map_or(Record::Null, record_int),
+                record_points(ran.output.clone()),
             ])
         },
     )

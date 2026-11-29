@@ -31,13 +31,12 @@ use crate::classify_cell::{
     bench_mode_kind_value, BENCH_MODE_LITE, BENCH_MODE_RECORD_NAME,
     BENCH_MODE_SOURCE_DECLARED_PREFIX,
 };
-use crate::conformance::{py_equals, splitlines, Raised};
+use crate::conformance::{record_eq, splitlines, Raised};
 use crate::dataset_prep::Console;
 use crate::owner_bridge::OwnerBridge;
-use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
-use crate::pyvalue::{PyDict, PyValue};
 use crate::render_report::{
-    lite_identity_compat, LITE_BENCH_TOOL, MEASUREMENT_CONFIG_KEYS, MEASUREMENT_CONFIG_TITLE,
+    lite_identity_with_environment, LITE_BENCH_TOOL, MEASUREMENT_CONFIG_KEYS,
+    MEASUREMENT_CONFIG_TITLE,
 };
 use crate::selftest_sweep_meta::{engine_log_line, BuildMeta, SweepMeta};
 use crate::verify_fixture::{
@@ -45,6 +44,8 @@ use crate::verify_fixture::{
     run_checked_inherited, run_text_within, tail, unlink_if_present, which, words, write_str,
     write_text, TemporaryDirectory, TextRun, BENCHMARK_SCRIPTS,
 };
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -404,16 +405,16 @@ fn measured_utc_shape(text: &str) -> bool {
             })
 }
 
-fn load_raw(path: &Path) -> Result<PyValue, Raised> {
+fn load_raw(path: &Path) -> Result<Record, Raised> {
     crate::verify_fixture::load_json(path)
 }
 
-fn names_value(names: &[String]) -> PyValue {
-    PyValue::List(names.iter().map(|name| st(name)).collect())
+fn names_value(names: &[String]) -> Record {
+    Record::Array(names.iter().map(|name| st(name)).collect())
 }
 
-fn is_dict(value: &PyValue) -> bool {
-    matches!(value.peel(), PyValue::Dict(_))
+fn is_dict(value: &Record) -> bool {
+    matches!(value, Record::Object(_))
 }
 
 /// `(value or {}).get("bench_mode")`.
@@ -422,9 +423,9 @@ fn published_mode(config: Option<&agent_runtime_support::serde_json::Value>) -> 
 }
 
 /// `raw.get(key, default)`: the default only for an absent key (an explicit null stays `None`).
-fn get_or(value: &PyValue, key: &str, default: &str) -> Result<PyValue, Raised> {
-    match value.peel() {
-        PyValue::Dict(map) => Ok(map.get(key).cloned().unwrap_or_else(|| st(default))),
+fn get_or(value: &Record, key: &str, default: &str) -> Result<Record, Raised> {
+    match value {
+        Record::Object(_) => Ok(value.get(key).cloned().unwrap_or_else(|| st(default))),
         _ => get(value, key),
     }
 }
@@ -556,9 +557,10 @@ fn run_sandbox_cases(
         run.status == 0 && names.len() == 1,
         || tuple_text(vec![int(run.status), names_value(&names), st(&run.stderr)]),
     )?;
-    let empty_environment = PyValue::Dict(PyDict::new());
+    let empty_environment = Record::Object(Vec::new());
     let identity = if raw.is_truthy() {
-        lite_identity_compat(&raw, Some(&empty_environment)).map_err(Raised::from_failure)?
+        lite_identity_with_environment(&raw, Some(&empty_environment))
+            .map_err(Raised::from_failure)?
     } else {
         dict_of(vec![])
     };
@@ -568,8 +570,8 @@ fn run_sandbox_cases(
                 &st("bench_report"),
                 &identity,
                 &get(&raw, "measured_utc")?,
-                &PyValue::None,
-                &PyValue::None,
+                &Record::Null,
+                &Record::Null,
             )
             .map_err(Raised::from_failure)?;
             expected.equals(&names[0])
@@ -594,7 +596,7 @@ fn run_sandbox_cases(
         || identity.repr(),
     )?;
     let measurement_config = if report_text.is_empty() {
-        PyValue::None
+        Record::Null
     } else {
         bridge.parse_measurement_config(checks.console(), &report_text)?
     };
@@ -648,9 +650,11 @@ fn run_sandbox_cases(
         String::new,
     )?;
     let named_time = measurement_ts(&st(&report_text)).map_err(Raised::from_failure)?;
-    let cond = match (&named_time, get(&raw, "measured_utc")?.peel()) {
-        (Some(left), PyValue::Str(right)) => left == right,
-        (None, PyValue::None) => true,
+    let cond = match (&named_time, get(&raw, "measured_utc")?) {
+        (Some(left), Record::String(right)) => {
+            left.code_points().iter().copied().eq(right.code_points())
+        }
+        (None, Record::Null) => true,
         _ => false,
     };
     checks.check(
@@ -820,7 +824,7 @@ fn run_remaining_cases(
 
     // ── L8 naming key cross-check (embedded sweep program, executed, against lite_identity) ──
     let meta_source = SweepMeta::load(scripts_dir)?;
-    let empty_environment = PyValue::Dict(PyDict::new());
+    let empty_environment = Record::Object(Vec::new());
     for (label, engine) in [
         ("엔진 로그 있음", Some(("fp8", "fp8"))),
         ("엔진 로그 없음", None),
@@ -831,7 +835,7 @@ fn run_remaining_cases(
         };
         let meta = meta_source.build_meta(checks.console(), &arguments)?;
         let directory = TemporaryDirectory::create("lite-identity.")?;
-        let identity = (|| -> Result<PyValue, Raised> {
+        let identity = (|| -> Result<Record, Raised> {
             let base = directory.path();
             write_str(
                 &base.join("cfg.yaml"),
@@ -859,14 +863,15 @@ fn run_remaining_cases(
                 ("engine_log", st(&path_str(&base.join("engine.log")))),
                 ("topology", st("single")),
             ]);
-            lite_identity_compat(&raw, Some(&empty_environment)).map_err(Raised::from_failure)
+            lite_identity_with_environment(&raw, Some(&empty_environment))
+                .map_err(Raised::from_failure)
         })();
         directory.close()?;
         let identity = identity?;
         let keys = ["model", "model_source", "gpu_key", "vllm_version"];
         let mut same = true;
         for key in keys {
-            if !py_equals(&get(&meta, key)?, &get(&identity, key)?) {
+            if !record_eq(&get(&meta, key)?, &get(&identity, key)?) {
                 same = false;
                 break;
             }
@@ -877,7 +882,7 @@ fn run_remaining_cases(
             ),
             same,
             || -> Result<String, Raised> {
-                let pick = |document: &PyValue| -> Result<PyValue, Raised> {
+                let pick = |document: &Record| -> Result<Record, Raised> {
                     Ok(dict_of(
                         keys.iter()
                             .map(|key| Ok((*key, get(document, key)?)))
@@ -896,15 +901,15 @@ fn run_remaining_cases(
 
     // ── L10 the contract constants between the two skills ───────────────────────────────
     let title = bridge.reader_constant(checks.console(), "MEASUREMENT_CONFIG_TITLE")?;
-    let cond = py_equals(&title, &st(MEASUREMENT_CONFIG_TITLE)) && {
+    let cond = record_eq(&title, &st(MEASUREMENT_CONFIG_TITLE)) && {
         let keys = bridge.reader_constant(checks.console(), "MEASUREMENT_CONFIG_KEYS")?;
-        py_equals(
-            &PyValue::Tuple(match keys.peel() {
-                PyValue::List(items) | PyValue::Tuple(items) => items.clone(),
+        record_eq(
+            &Record::Array(match &keys {
+                Record::Array(items) => items.clone(),
                 _ => Vec::new(),
             }),
-            &PyValue::Tuple(MEASUREMENT_CONFIG_KEYS.iter().map(|key| st(key)).collect()),
-        ) && matches!(keys.peel(), PyValue::List(_) | PyValue::Tuple(_))
+            &Record::Array(MEASUREMENT_CONFIG_KEYS.iter().map(|key| st(key)).collect()),
+        ) && matches!(keys, Record::Array(_))
     };
     checks.check(
         "L10 측정 구성 표 제목·키가 writer(render_report)와 reader(render_bench_section)에서 같다",
@@ -919,13 +924,13 @@ fn run_remaining_cases(
     )?;
     checks.check(
         "L10 lite 도구 토큰이 sweep_bench 조립부의 도구 기본 토큰과 같은 철자다",
-        py_equals(&default_tool, &st(LITE_BENCH_TOOL)),
+        record_eq(&default_tool, &st(LITE_BENCH_TOOL)),
         String::new,
     )?;
     let lite_mode = bridge.publisher_constant(checks.console(), "LITE_BENCH_MODE")?;
     checks.check(
         "L10 publish-lite-report 가 받는 bench_mode 토큰 = classify_cell 어휘의 lite",
-        py_equals(&lite_mode, &st(BENCH_MODE_LITE)),
+        record_eq(&lite_mode, &st(BENCH_MODE_LITE)),
         String::new,
     )?;
     Ok(())
@@ -955,7 +960,7 @@ fn full_report_cases(
         ),
         (
             "levels",
-            PyValue::List(vec![dict_of(vec![
+            Record::Array(vec![dict_of(vec![
                 ("level", int(1)),
                 ("status", st("ok")),
                 (
@@ -977,7 +982,7 @@ fn full_report_cases(
                 ("completed_by_level", dict_of(vec![("1", int(2))])),
             ]),
         ),
-        ("truncated", PyValue::List(vec![])),
+        ("truncated", Record::Array(vec![])),
     ]);
     write_text(&base.join("sweep_index.json"), &dumps(&index)?)?;
     write_text(
@@ -990,15 +995,14 @@ fn full_report_cases(
 
     let full_render = |checks: &mut BracketChecks<'_>,
                        bridge: &mut OwnerBridge,
-                       record: Option<PyValue>|
-     -> Result<(TextRun, PyValue), Raised> {
+                       record: Option<Record>|
+     -> Result<(TextRun, Record), Raised> {
         let record_path = base.join(BENCH_MODE_RECORD_NAME);
         match record {
             None => unlink_if_present(&record_path)?,
-            Some(PyValue::Dict(map)) => {
-                let mut document = map.clone();
+            Some(mut document @ Record::Object(_)) => {
                 document.set("sweep_index_generated_utc", st(generated));
-                write_text(&record_path, &dumps(&PyValue::Dict(document))?)?;
+                write_text(&record_path, &dumps(&document)?)?;
             }
             Some(_) => unreachable!("the L9 records are objects"),
         }
@@ -1015,7 +1019,7 @@ fn full_report_cases(
         let config = if run.status == 0 {
             bridge.parse_measurement_config(checks.console(), &run.stdout)?
         } else {
-            PyValue::None
+            Record::Null
         };
         Ok((run, config))
     };
@@ -1046,7 +1050,7 @@ fn full_report_cases(
         && config
             .as_ref()
             .is_some_and(|config| bench_mode_kind_value(config) == "downgraded-lite")
-        && py_equals(
+        && record_eq(
             &bridge.parse_report_level_count(checks.console(), &run.stdout)?,
             &int(1),
         )
@@ -1059,8 +1063,8 @@ fn full_report_cases(
     let full = dict_of(vec![
         ("bench_mode", st("full")),
         ("bench_mode_source", st("runs[] 집계(판정점 완주 3)")),
-        ("downgrade_reason", PyValue::None),
-        ("downgrade_reason_source", PyValue::None),
+        ("downgrade_reason", Record::Null),
+        ("downgrade_reason_source", Record::Null),
         ("downgrade_correlation", st("not_applicable")),
     ]);
     let (run, full_config) = full_render(checks, bridge, Some(full))?;

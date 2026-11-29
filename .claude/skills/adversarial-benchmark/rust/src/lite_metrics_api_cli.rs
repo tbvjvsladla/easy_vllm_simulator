@@ -9,13 +9,12 @@
 //!   Arguments follow the Python signatures (names and the `TypeError` a wrong call raises); path arguments are
 //!   relative to the process's working directory and the files they name are read when the operation runs.
 //!   Opt-in: `arguments_json` (each argument as raw JSON text, decoded separately) and `result_json: true` (the result
-//!   as compact ASCII JSON text in `value_json`), so the envelope never adds depth to a deep document. Rows and
-//!   `arguments_json` texts are decoded with the `NaN`-identity decoder (`pyjson::loads_objects`); the operations
-//!   treat that carrier as the number it is.
+//!   as compact ASCII JSON text in `value_json`), so the envelope never adds depth to a deep document.
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `self-test` - native checks of the core operations and of the owner's D1 fixture (`LITE_METRICS_FIXTURE`).
 //! * `native-help` - this list.
 
+use crate::repeat_api_cli::owner_signature;
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
 use crate::lite_metrics::{
@@ -26,12 +25,13 @@ use crate::lite_metrics::{
     VERDICT_SOURCE, WEIGHTS_PATTERN,
 };
 use crate::lite_metrics_selftest::run_self_test;
-use crate::pyjson::decode_file_text;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::campaign_record::CampaignField;
+use crate::report_support::ReportValue;
+use agent_runtime_support::json::wire::Record;
 use crate::repeat_api_cli::{
-    exception_record, operation_lines, print_failed, print_text, strings, value_record, Bound,
-    CallArguments, RequestRow, Signature,
+    ascii_record, print_failed, print_text, record_exception, record_operation_lines, record_result,
+    BoundRecords, RecordArguments, RequestRow, Signature,
 };
 
 const NATIVE_HELP: &str = "lite_metrics_api Rust-only commands:\n  lite_metrics_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  lite_metrics_api constants        the module constants as one JSON object\n  lite_metrics_api self-test        native checks of the core operations and the owner's D1 fixture (LITE_METRICS_FIXTURE)\n  lite_metrics_api native-help      this text\n";
@@ -41,7 +41,7 @@ pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(io),
         Some("constants") if args.len() == 1 => {
-            print_text(io, &constants().dumps_ascii().unwrap_or_default())
+            print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
         Some("self-test") if args.len() == 1 => {
             let report = run_self_test(std::env::var_os("LITE_METRICS_FIXTURE"));
@@ -66,95 +66,87 @@ pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 }
 
 /// The constants of the original module, from this crate.
-pub fn constants() -> PyValue {
-    let mut exits = PyDict::new();
+pub fn constants() -> Record {
+    let mut exits = Record::Object(Vec::new());
     for (name, code) in LITE_EXIT_CODES {
-        exits.set(name, PyValue::int(code));
+        exits.set(name, Record::int(code));
     }
-    let mut map = PyDict::new();
-    map.set("GIB", PyValue::Float(GIB));
-    map.set("LITE_VERDICTS", strings(&LITE_VERDICT_NAMES));
-    map.set("LITE_EXIT", PyValue::Dict(exits));
-    map.set("_KV_PATTERNS", strings(&KV_PATTERNS));
-    map.set("_KV_TOKENS_PAT", PyValue::str(KV_TOKENS_PATTERN));
-    map.set("_WEIGHTS_PAT", PyValue::str(WEIGHTS_PATTERN));
-    map.set("_NONTORCH_PAT", PyValue::str(NONTORCH_PATTERN));
-    map.set("_INITIAL_TEST_FAILED", PyValue::str(INITIAL_TEST_FAILED));
-    map.set("_CONNECT_ERROR_RE", PyValue::str(CONNECT_ERROR_PATTERN));
-    map.set("VERDICT_SOURCE", PyValue::str(VERDICT_SOURCE));
-    PyValue::Dict(map)
+    let mut map = Record::Object(Vec::new());
+    map.set("GIB", Record::Float(GIB));
+    map.set("LITE_VERDICTS", record_strings(&LITE_VERDICT_NAMES));
+    map.set("LITE_EXIT", exits);
+    map.set("_KV_PATTERNS", record_strings(&KV_PATTERNS));
+    map.set("_KV_TOKENS_PAT", Record::string(KV_TOKENS_PATTERN));
+    map.set("_WEIGHTS_PAT", Record::string(WEIGHTS_PATTERN));
+    map.set("_NONTORCH_PAT", Record::string(NONTORCH_PATTERN));
+    map.set("_INITIAL_TEST_FAILED", Record::string(INITIAL_TEST_FAILED));
+    map.set("_CONNECT_ERROR_RE", Record::string(CONNECT_ERROR_PATTERN));
+    map.set("VERDICT_SOURCE", Record::string(VERDICT_SOURCE));
+    map
+}
+
+fn record_strings(values: &[&str]) -> Record {
+    Record::Array(values.iter().map(|value| Record::string(value)).collect())
 }
 
 // ── Python call binding ─────────────────────────────────────────────────────────
 
-const fn signature(function: &'static str, positional: &'static [&'static str]) -> Signature {
-    Signature {
-        function,
-        positional,
-        keyword_only: &[],
-        optional: &[],
-    }
-}
+const GEN_TPS: Signature = owner_signature!("gen_tps_from_bench"; ["bench"], []);
+const ACCEPT_LEN: Signature = owner_signature!("accept_len_from_bench"; ["bench", "leg"], []);
+const COLD_TTFT: Signature = owner_signature!("cold_ttft_ms"; ["bench_cold"], []);
+const PARSE_ENGINE_LOG: Signature = owner_signature!("parse_engine_log"; ["path"], []);
+const NODE_CAPACITY: Signature = owner_signature!("node_capacity"; ["node", "engine", "is_master"], []);
+const RENDER_SINGLE: Signature = owner_signature!("render_single"; ["gen", "gen_src", "ttft", "cap", "kv_gib", "gpu_total_gib"], []);
+const RENDER_MULTI: Signature = owner_signature!("render_multi"; ["gen", "ttft", "caps", "kv_gib"], []);
+const BUILD: Signature = owner_signature!("build"; ["raw"], []);
+const JUDGE_LITE: Signature = owner_signature!("judge_lite"; ["raw", "built"], []);
+const READ_LITE_VERDICT: Signature = owner_signature!("read_lite_verdict"; ["raw"], []);
+const LOAD_JSON: Signature = owner_signature!("_load_json"; ["path"], []);
+const NUM: Signature = owner_signature!("_num"; ["v"], []);
+const REQUESTS_OK: Signature = owner_signature!("_requests_ok"; ["bench", "expected"], []);
+const VERDICT: Signature = owner_signature!("_verdict"; ["v", "reasons"], []);
+const CONSTANTS: Signature = owner_signature!("constants"; [], []);
 
-const GEN_TPS: Signature = signature("gen_tps_from_bench", &["bench"]);
-const ACCEPT_LEN: Signature = signature("accept_len_from_bench", &["bench", "leg"]);
-const COLD_TTFT: Signature = signature("cold_ttft_ms", &["bench_cold"]);
-const PARSE_ENGINE_LOG: Signature = signature("parse_engine_log", &["path"]);
-const NODE_CAPACITY: Signature = signature("node_capacity", &["node", "engine", "is_master"]);
-const RENDER_SINGLE: Signature = signature(
-    "render_single",
-    &["gen", "gen_src", "ttft", "cap", "kv_gib", "gpu_total_gib"],
-);
-const RENDER_MULTI: Signature = signature("render_multi", &["gen", "ttft", "caps", "kv_gib"]);
-const BUILD: Signature = signature("build", &["raw"]);
-const JUDGE_LITE: Signature = signature("judge_lite", &["raw", "built"]);
-const READ_LITE_VERDICT: Signature = signature("read_lite_verdict", &["raw"]);
-const LOAD_JSON: Signature = signature("_load_json", &["path"]);
-const NUM: Signature = signature("_num", &["v"]);
-const REQUESTS_OK: Signature = signature("_requests_ok", &["bench", "expected"]);
-const VERDICT: Signature = signature("_verdict", &["v", "reasons"]);
-const CONSTANTS: Signature = signature("constants", &[]);
-
-fn pair(first: PyValue, second: PyValue) -> PyValue {
-    PyValue::Tuple(vec![first, second])
+fn pair(first: Record, second: Record) -> Record {
+    Record::Array(vec![first, second])
 }
 
 /// One operation of the module by name, with the arguments as a Python call gives them.
-pub fn evaluate_operation(operation: &str, arguments: &PyDict) -> Result<PyValue, Failure> {
-    dispatch(operation, CallArguments::Compat(arguments))
+pub fn evaluate_operation(operation: &str, arguments: &Record) -> Result<Record, Failure> {
+    dispatch(operation, RecordArguments::Records(arguments.members()))
 }
 
-fn dispatch(operation: &str, arguments: CallArguments<'_>) -> Result<PyValue, Failure> {
+fn dispatch(operation: &str, arguments: RecordArguments<'_>) -> Result<Record, Failure> {
     match operation {
         "gen_tps_from_bench" => {
-            let call: Bound<'_> = GEN_TPS.bind_arguments(arguments)?;
+            let call: BoundRecords<'_> = GEN_TPS.bind_records(arguments)?;
             Ok(match gen_tps_from_bench(&call.get("bench"))? {
                 Some(gen) => pair(
-                    PyValue::Float(gen.tokens_per_second),
-                    PyValue::str(gen.source.label()),
+                    Record::Float(gen.tokens_per_second),
+                    Record::string(gen.source.label()),
                 ),
-                None => pair(PyValue::None, PyValue::None),
+                None => pair(Record::Null, Record::Null),
             })
         }
         "accept_len_from_bench" => {
-            let call = ACCEPT_LEN.bind_arguments(arguments)?;
+            let call = ACCEPT_LEN.bind_records(arguments)?;
             Ok(
                 match accept_len_from_bench(&call.get("bench"), &call.get("leg"))? {
-                    Some(accept) => pair(accept.value(), PyValue::Str(accept.source)),
-                    None => pair(PyValue::None, PyValue::None),
+                    Some(accept) => pair(accept.value(), Record::from_text(accept.source)),
+                    None => pair(Record::Null, Record::Null),
                 },
             )
         }
         "cold_ttft_ms" => {
-            let call = COLD_TTFT.bind_arguments(arguments)?;
-            Ok(cold_ttft_ms(&call.get("bench_cold"))?.map_or(PyValue::None, PyValue::Float))
+            let call = COLD_TTFT.bind_records(arguments)?;
+            Ok(cold_ttft_ms(&call.get("bench_cold"))?.map_or(Record::Null, Record::Float))
         }
         "parse_engine_log" => {
-            let call = PARSE_ENGINE_LOG.bind_arguments(arguments)?;
+            let call = PARSE_ENGINE_LOG.bind_records(arguments)?;
             Ok(parse_engine_log(&call.get("path"))?.to_value())
         }
         "node_capacity" => {
-            let call = NODE_CAPACITY.bind_arguments(arguments)?;
+            let call = NODE_CAPACITY.bind_records(arguments)?;
             Ok(node_capacity(
                 &call.get("node"),
                 &call.get("engine"),
@@ -163,8 +155,8 @@ fn dispatch(operation: &str, arguments: CallArguments<'_>) -> Result<PyValue, Fa
             .to_value())
         }
         "render_single" => {
-            let call = RENDER_SINGLE.bind_arguments(arguments)?;
-            Ok(PyValue::Str(render_single(
+            let call = RENDER_SINGLE.bind_records(arguments)?;
+            Ok(Record::from_text(render_single(
                 &call.get("gen"),
                 &call.get("cap"),
                 &call.get("ttft"),
@@ -173,8 +165,8 @@ fn dispatch(operation: &str, arguments: CallArguments<'_>) -> Result<PyValue, Fa
             )?))
         }
         "render_multi" => {
-            let call = RENDER_MULTI.bind_arguments(arguments)?;
-            Ok(PyValue::Str(render_multi(
+            let call = RENDER_MULTI.bind_records(arguments)?;
+            Ok(Record::from_text(render_multi(
                 &call.get("gen"),
                 &call.get("ttft"),
                 &call.get("caps"),
@@ -182,36 +174,36 @@ fn dispatch(operation: &str, arguments: CallArguments<'_>) -> Result<PyValue, Fa
             )?))
         }
         "build" => {
-            let call = BUILD.bind_arguments(arguments)?;
-            Ok(build_reading(call.record("raw").value())?.to_value())
+            let call = BUILD.bind_records(arguments)?;
+            Ok(build_reading(CampaignField::Open(&call.get("raw")))?.to_value())
         }
         "judge_lite" => {
-            let call = JUDGE_LITE.bind_arguments(arguments)?;
+            let call = JUDGE_LITE.bind_records(arguments)?;
             Ok(judge_lite(&call.get("raw"), &call.get("built"))?.to_value())
         }
         "read_lite_verdict" => {
-            let call = READ_LITE_VERDICT.bind_arguments(arguments)?;
-            Ok(read_lite_verdict_record(call.record("raw").value())
-                .map_or(PyValue::None, |verdict| PyValue::str(verdict.label())))
+            let call = READ_LITE_VERDICT.bind_records(arguments)?;
+            Ok(read_lite_verdict_record(CampaignField::Open(&call.get("raw")))
+                .map_or(Record::Null, |verdict| Record::string(verdict.label())))
         }
         "_load_json" => {
-            let call = LOAD_JSON.bind_arguments(arguments)?;
-            Ok(load_json(&call.get("path"))?.unwrap_or(PyValue::None))
+            let call = LOAD_JSON.bind_records(arguments)?;
+            Ok(load_json(&call.get("path"))?.unwrap_or(Record::Null))
         }
         "_num" => {
-            let call = NUM.bind_arguments(arguments)?;
-            Ok(number_or_none(&call.get("v"))?.map_or(PyValue::None, PyValue::Float))
+            let call = NUM.bind_records(arguments)?;
+            Ok(number_or_none(&call.get("v"))?.map_or(Record::Null, Record::Float))
         }
         "_requests_ok" => {
-            let call = REQUESTS_OK.bind_arguments(arguments)?;
+            let call = REQUESTS_OK.bind_records(arguments)?;
             Ok(requests_ok(&call.get("bench"), &call.get("expected"))?.to_value())
         }
         "_verdict" => {
-            let call = VERDICT.bind_arguments(arguments)?;
+            let call = VERDICT.bind_records(arguments)?;
             verdict_record(&call.get("v"), &call.get("reasons"))
         }
         "constants" => {
-            CONSTANTS.bind_arguments(arguments)?;
+            CONSTANTS.bind_records(arguments)?;
             Ok(constants())
         }
         other => Err(Failure::new(
@@ -223,17 +215,17 @@ fn dispatch(operation: &str, arguments: CallArguments<'_>) -> Result<PyValue, Fa
 
 // ── evaluate-jsonl ──────────────────────────────────────────────────────────────
 
-fn evaluate_row(row: RequestRow<'_>) -> PyValue {
-    let id = row.id();
+fn evaluate_row(row: RequestRow<'_>) -> Record {
+    let id = row.id_record();
     let wire = row.output();
     let outcome = (|| {
         let operation = row.operation()?;
         let arguments = row.arguments()?;
-        dispatch(&operation, CallArguments::Wire(&arguments))
+        dispatch(&operation, RecordArguments::Wire(&arguments))
     })();
     match outcome {
-        Ok(value) => value_record(id, value, wire),
-        Err(failure) => exception_record(id, &failure, wire),
+        Ok(value) => record_result(id, value, wire),
+        Err(failure) => record_exception(id, &failure, wire),
     }
 }
 
@@ -247,10 +239,8 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         return 2;
     }
     // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
-    let text = match decode_file_text(&bytes) {
-        Ok(text) => text
-            .to_utf8()
-            .expect("strict decoding yields no surrogates"),
+    let text = match agent_runtime_support::text::decode_file_utf8(&bytes) {
+        Ok(text) => text,
         Err(error) => {
             write_stderr(
                 io,
@@ -259,7 +249,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
             return 2;
         }
     };
-    let output = on_large_stack(|| operation_lines(&text, true, evaluate_row));
+    let output = on_large_stack(|| record_operation_lines(&text, evaluate_row));
     match io.print_lines(&PyStr::new(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),

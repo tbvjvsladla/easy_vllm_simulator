@@ -10,11 +10,13 @@
 //! * `repeat_axis/sort_boundary_api.jsonl` - the 8 original `summarize` observations root froze for lengths 63..128
 //!   with NaN levels, fed to `evaluate-jsonl` and compared as whole ordered records.
 
-use agent_runtime_support::pysort::comparison_schedule;
+use agent_runtime_support::json::wire::{self, Format, Record};
+use agent_runtime_support::sort_schedule::sort_with;
+use sweep_stop::repeat_axis::level_key_less;
+use std::cell::RefCell;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+
 
 fn data(name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -23,26 +25,36 @@ fn data(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-fn as_dict(value: &PyValue) -> &PyDict {
-    match value {
-        PyValue::Dict(map) => map,
-        other => panic!("expected object, got {}", other.repr()),
-    }
+fn loads(source: &str) -> Record {
+    Record::decode(wire::from_str(source).expect("fixture JSON").root())
 }
 
-fn text(value: Option<&PyValue>) -> String {
+fn ascii(value: &Record) -> String {
+    value.encode(Format::Ascii).unwrap().to_utf8().unwrap()
+}
+
+fn comparison_schedule(keys: &[Record]) -> (Vec<(usize, usize)>, Result<Vec<usize>, agent_runtime_support::text::Failure>) {
+    let pairs = RefCell::new(Vec::new());
+    let outcome = sort_with(keys.len(), &|a, b| {
+        pairs.borrow_mut().push((a, b));
+        level_key_less(&keys[a], &keys[b])
+    });
+    (pairs.into_inner(), outcome)
+}
+
+fn text(value: Option<&Record>) -> String {
     match value {
-        Some(PyValue::Str(text)) => text.to_utf8().unwrap(),
+        Some(Record::String(text)) => text.as_str().unwrap().to_owned(),
         other => panic!("expected string, got {other:?}"),
     }
 }
 
-fn indices(value: &PyValue) -> Vec<usize> {
+fn indices(value: &Record) -> Vec<usize> {
     match value {
-        PyValue::List(items) => items
+        Record::Array(items) => items
             .iter()
             .map(|item| match item {
-                PyValue::Int(number) => number.to_string().parse().unwrap(),
+                Record::Integer(number) => number.to_string().parse().unwrap(),
                 other => panic!("expected int, got {}", other.repr()),
             })
             .collect(),
@@ -55,11 +67,10 @@ fn comparison_schedule_equals_the_interpreters() {
     let mut count = 0;
     let (mut longest, mut with_error, mut galloping_sized) = (0, 0, 0);
     for line in data("sort_schedule_goldens.jsonl").lines() {
-        let row = loads(line).unwrap();
-        let row = as_dict(&row);
+        let row = loads(line);
         let id = text(row.get("id"));
         let keys = match row.get("keys").unwrap() {
-            PyValue::List(keys) => keys.clone(),
+            Record::Array(keys) => keys.clone(),
             other => panic!("{id}: keys {}", other.repr()),
         };
         let expected_pairs = indices(row.get("pairs").unwrap());
@@ -75,7 +86,6 @@ fn comparison_schedule_equals_the_interpreters() {
         match (row.get("order"), row.get("exception"), outcome) {
             (Some(order), None, Ok(own)) => assert_eq!(own, indices(order), "{id}: order"),
             (None, Some(exception), Err(failure)) => {
-                let exception = as_dict(exception);
                 assert_eq!(failure.class, text(exception.get("type")), "{id}");
                 assert_eq!(
                     failure.message.to_utf8().unwrap(),
@@ -100,18 +110,18 @@ fn comparison_schedule_equals_the_interpreters() {
 #[test]
 fn nan_levels_beyond_the_old_limit_summarize_as_the_original_does() {
     let raw = data("sort_boundary_api.jsonl");
-    let records: Vec<PyDict> = raw
+    let records: Vec<Record> = raw
         .lines()
-        .map(|line| as_dict(&loads(line).unwrap()).clone())
+        .map(loads)
         .collect();
     assert_eq!(records.len(), 8);
     let mut input = String::new();
     for record in &records {
-        let mut row = PyDict::new();
+        let mut row = Record::Object(Vec::new());
         for key in ["id", "operation", "arguments"] {
             row.set(key, record.get(key).unwrap().clone());
         }
-        input.push_str(&PyValue::Dict(row).dumps_ascii().unwrap());
+        input.push_str(&ascii(&row));
         input.push('\n');
     }
     let mut child = Command::new(env!("CARGO_BIN_EXE_repeat_axis_api"))
@@ -136,14 +146,13 @@ fn nan_levels_beyond_the_old_limit_summarize_as_the_original_does() {
         .collect();
     assert_eq!(lines.len(), 8);
     for (record, line) in records.iter().zip(lines) {
-        let answer = loads(&line).unwrap();
-        let answer = as_dict(&answer);
-        let expected = as_dict(record.get("expected").unwrap());
+        let answer = loads(&line);
+        let expected = record.get("expected").unwrap();
         let id = text(record.get("id"));
         assert_eq!(text(answer.get("kind")), text(expected.get("kind")), "{id}");
         assert_eq!(
-            answer.get("value").unwrap().dumps_ascii().unwrap(),
-            expected.get("value").unwrap().dumps_ascii().unwrap(),
+            ascii(answer.get("value").unwrap()),
+            ascii(expected.get("value").unwrap()),
             "{id}: whole ordered summary"
         );
     }

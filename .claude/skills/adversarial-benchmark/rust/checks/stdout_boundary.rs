@@ -15,11 +15,12 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{command, load_json_file, load_jsonl, open_pty, text_of};
+use common::{command, wire_file, wire_lines, open_pty, wire_string};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{Format, Record};
+use sweep_stop::campaign_record::record_text;
 
 const PARSE_BENCH: &str = env!("CARGO_BIN_EXE_parse_bench");
 const SWEEP_STOP: &str = env!("CARGO_BIN_EXE_sweep_stop");
@@ -41,25 +42,25 @@ struct Golden {
 }
 
 fn goldens() -> Vec<Golden> {
-    load_jsonl("parse_bench/write_boundary_baseline.jsonl")
+    wire_lines("parse_bench/write_boundary_baseline.jsonl")
         .into_iter()
-        .map(|record: PyDict| Golden {
-            label: text_of(record.get("label")),
-            program: text_of(record.get("program")),
-            redirect: text_of(record.get("redirect")),
+        .map(|record| Golden {
+            label: wire_string(record.get("label")),
+            program: wire_string(record.get("program")),
+            redirect: wire_string(record.get("redirect")),
             exit_code: int_of(record.get("exit_code")).unwrap() as i32,
-            stderr: text_of(record.get("stderr")),
+            stderr: wire_string(record.get("stderr")),
             body_bytes: int_of(record.get("body_bytes")),
-            state_case: record.get("state_case").map(|v| text_of(Some(v))),
-            warn: matches!(record.get("warn"), Some(PyValue::Bool(true))),
+            state_case: record.get("state_case").map(|v| wire_string(Some(v))),
+            warn: matches!(record.get("warn"), Some(Record::Bool(true))),
         })
         .collect()
 }
 
-fn int_of(value: Option<&PyValue>) -> Option<usize> {
+fn int_of(value: Option<&Record>) -> Option<usize> {
     value
-        .and_then(PyValue::as_plain_int)
-        .map(|n| n.to_string().parse().unwrap())
+        .and_then(common::wire_integer)
+        .map(|n| n.parse().unwrap())
 }
 
 fn scratch(name: &str) -> PathBuf {
@@ -181,51 +182,36 @@ fn pipe_output(bin: &str, args: &[String]) -> Vec<u8> {
 }
 
 fn sweep_states() -> Vec<(String, PathBuf, String)> {
-    let reference = common::list(load_json_file(&common::data_path("reference/cases.json")));
-    let cli = common::list(load_json_file(&common::data_path(
-        "reference/cli-reference.json",
-    )));
-    let field = |value: &PyValue, key: &str| match value {
-        PyValue::Dict(map) => map.get(key).cloned().unwrap(),
-        other => panic!("not an object: {other:?}"),
-    };
+    let reference = wire_file(&common::data_path("reference/cases.json"));
+    let cli = wire_file(&common::data_path("reference/cli-reference.json"));
     let find = |id: &str| {
-        reference
-            .iter()
-            .find(|case| text_of(Some(&field(case, "id"))) == id)
+        reference.items().expect("oracle rows").iter()
+            .find(|case| common::wire_text(case.get("id")) == id)
             .unwrap_or_else(|| panic!("no reference case {id}"))
-            .clone()
     };
-    let stop_id = cli
-        .iter()
-        .find(|c| {
-            field(c, "exit_code")
-                .as_plain_int()
-                .is_some_and(|n| n.to_string() == "3")
-        })
-        .map(|c| text_of(Some(&field(c, "case"))))
+    let stop_id = cli.items().expect("oracle rows").iter()
+        .find(|case| case.get("exit_code").and_then(common::wire_integer) == Some("3"))
+        .map(|case| common::wire_text(case.get("case")))
         .expect("a stopping case");
     let dir = scratch("states");
     let mut out = Vec::new();
     for (name, case) in [
         ("continue", find("continue-empty")),
-        ("stop", find(&stop_id)),
+        ("stop", find(stop_id)),
         ("big-continue", find("continue-empty")),
     ] {
-        let mut state = match field(&case, "state") {
-            PyValue::Dict(map) => map,
-            other => panic!("state is not an object: {other:?}"),
-        };
+        let mut state = case.get("state").expect("state").clone();
+        assert!(matches!(state, Record::Object(_)), "state is not an object");
         if name == "big-continue" {
-            let names = (0..1000).map(|n| PyValue::str(&format!("c{n}"))).collect();
-            state.set("cells_remaining", PyValue::List(names));
+            let names = (0..1000).map(|n| record_text(&format!("c{n}"))).collect();
+            state.set("cells_remaining", Record::Array(names));
         }
         let path = dir.join(format!("state-{name}.json"));
-        std::fs::write(&path, PyValue::Dict(state).dumps_ascii().unwrap()).expect("state file");
+        std::fs::write(&path, state.encode(Format::Ascii).unwrap().to_utf8().unwrap()).expect("state file");
         out.push((
             name.to_string(),
             path,
-            text_of(Some(&field(&case, "now_utc"))),
+            wire_string(case.get("now_utc")),
         ));
     }
     out

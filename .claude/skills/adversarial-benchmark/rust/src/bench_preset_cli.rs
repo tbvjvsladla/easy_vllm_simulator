@@ -23,15 +23,16 @@ use crate::bench_preset::{
 };
 use crate::bench_preset_selftest::run_self_test;
 use crate::campaign_record::CampaignRecord as JsonRecord;
+use crate::campaign_record::{record_points, record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
 use crate::pyfs;
-use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
-use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_owner::{ConfiguredCampaignOwner, RepoRoot};
 use crate::repeat_text::cat;
 use crate::terminal;
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
+use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
 
 /// What a run is configured with besides its arguments.
 #[derive(Clone, Debug)]
@@ -344,18 +345,19 @@ fn traceback_line(failure: &Failure) -> PyStr {
     text
 }
 
-fn text_value(matches: &Matches, action: usize) -> PyValue {
+fn text_value(matches: &Matches, action: usize) -> Record {
     matches
         .value(action)
-        .map_or(PyValue::None, |text| PyValue::Str(text.clone()))
+        .map_or(Record::Null, |text| record_points(text.clone()))
 }
 
-fn texts_value(matches: &Matches, action: usize) -> PyValue {
-    PyValue::List(
+fn texts_value(matches: &Matches, action: usize) -> Record {
+    Record::Array(
         matches
             .values_of(action)
             .iter()
-            .map(|text| PyValue::Str(text.clone()))
+            .cloned()
+            .map(record_points)
             .collect(),
     )
 }
@@ -386,12 +388,12 @@ fn default_line(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Fail
     let Some(knob_doc) = knob.to_utf8().and_then(|name| knob_map.get(&name)) else {
         let mut names: Vec<_> = knob_map.keys().collect();
         names.sort_unstable();
-        let names = names.into_iter().map(|name| PyValue::str(name)).collect();
+        let names = names.into_iter().map(|name| record_text(name)).collect();
         return Err(preset_error(cat!(
             "knob ",
             knob.repr(),
             " 를 모른다(",
-            PyValue::List(names).repr(),
+            Record::Array(names).repr(),
             ")"
         )));
     };
@@ -405,7 +407,7 @@ fn default_line(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Fail
     }
     let shown = default.shell_text();
     let name = if preset.is_truthy() {
-        preset.display_text()
+        CampaignField::Open(&preset).display_text()
     } else {
         PyStr::new(DEFAULT_PRESET)
     };
@@ -430,7 +432,11 @@ fn relative_to(path: &PyStr, root: &PyStr) -> Option<PyStr> {
 
 fn resolve_lines(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Failure> {
     use arg::resolve as option;
-    let blank = |value: &PyValue| matches!(value, PyValue::Str(text) if text.strip().is_empty());
+    let blank = |value: &Record| {
+        CampaignField::Open(value)
+            .text_points()
+            .is_some_and(|text| text.strip().is_empty())
+    };
     let pinned_by = text_value(matches, option::PINNED_BY);
     if blank(&pinned_by) {
         return Err(preset_error(PyStr::new(
@@ -448,9 +454,9 @@ fn resolve_lines(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Fai
     let name = if preset.is_truthy() {
         preset.clone()
     } else {
-        PyValue::str(DEFAULT_PRESET)
+        record_text(DEFAULT_PRESET)
     };
-    let mut cli = PyDict::new();
+    let mut cli = Record::Object(Vec::new());
     for spec in &KNOB_SPECS {
         let action = match spec.name {
             "levels" => Some(option::LEVELS),
@@ -465,17 +471,15 @@ fn resolve_lines(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Fai
         };
         cli.set(
             spec.name,
-            action.map_or(PyValue::None, |action| text_value(matches, action)),
+            action.map_or(Record::Null, |action| text_value(matches, action)),
         );
     }
     let dry_run = matches.flag(option::DRY_RUN);
     let serving =
         read_serving_caps(&text_value(matches, option::SERVING_YAML), dry_run)?.into_record();
-    let dry_run = PyValue::Bool(dry_run);
+    let dry_run = Record::Bool(dry_run);
     let pins = parse_pins(&texts_value(matches, option::PIN))?;
     let reasons = parse_knob_reasons(&texts_value(matches, option::KNOB_REASON))?;
-    let cli = PyValue::Dict(cli);
-    let (pins, reasons) = (PyValue::Dict(pins), PyValue::Dict(reasons));
     let (tool, campaign_id, repeats_source) = (
         text_value(matches, option::TOOL),
         text_value(matches, option::CAMPAIGN_ID),
@@ -535,9 +539,7 @@ fn write_resolution<V: ResolveValue>(
             .unwrap_or_default(),
     );
     pyfs::mkdir_parents_exist_ok(&pyfs::parent(&record_out))?;
-    let mut text = output_record
-        .dumps_pretty()
-        .map_err(|error| Failure::new(error.python_type(), &error.to_string()))?;
+    let mut text = crate::json_stream::render_indented(&output_record.into_open(), 2)?;
     text.push_str("\n");
     pyfs::write_text(&record_out, &text)?;
     let mut lines = Vec::new();

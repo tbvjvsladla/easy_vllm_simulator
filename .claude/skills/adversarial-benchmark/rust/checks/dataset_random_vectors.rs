@@ -8,7 +8,7 @@ mod common;
 use common::*;
 use sweep_stop::dataset_random::PythonRandom;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 
 #[test]
 fn seeded_draws_equal_the_standard_library() {
@@ -18,10 +18,10 @@ fn seeded_draws_equal_the_standard_library() {
     for vector in &vectors {
         let vector = dict(vector);
         let seed = text(field(vector, "seed"));
-        let PyValue::Int(bound) = field(vector, "bound") else {
+        let Record::Integer(bound) = field(vector, "bound") else {
             panic!("bound is an integer")
         };
-        let bound = u64::try_from(bound.clone()).expect("bound fits 64 bits");
+        let bound = bound.parse::<u64>().expect("bound fits 64 bits");
         let mut generator = PythonRandom::from_text(&PyStr::new(&seed)).expect("encodable seed");
         let drawn: Vec<String> = (0..40)
             .map(|_| generator.randbelow(bound).to_string())
@@ -29,7 +29,7 @@ fn seeded_draws_equal_the_standard_library() {
         let wanted: Vec<String> = list(field(vector, "draws").clone())
             .iter()
             .map(|draw| match draw {
-                PyValue::Int(number) => number.to_string(),
+                Record::Integer(number) => number.to_string(),
                 other => panic!("draw {}", other.repr()),
             })
             .collect();

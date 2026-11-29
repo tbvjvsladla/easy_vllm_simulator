@@ -13,9 +13,9 @@
 //! line decides which of those are `ValueError`s (exit 2) and which end the program (exit 1).
 
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
-use crate::pynumber::{float_from_int, round_to_two_places};
+use agent_runtime_support::decimal::{float_from_int, round_to_two_places};
 use agent_runtime_support::text::{lit, CodePointString as PyStr};
-use crate::pyvalue::{PyDict, PyValue};
+use crate::report_support::ReportValue;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::serde_json::Value;
@@ -55,13 +55,6 @@ pub use agent_runtime_support::text::Failure;
 
 type Outcome<T> = Result<T, Failure>;
 
-fn attribute_error_get(value: &PyValue) -> Failure {
-    Failure::new(
-        "AttributeError",
-        &format!("'{}' object has no attribute 'get'", value.type_name()),
-    )
-}
-
 fn report_object(value: JsonField<'_>) -> bool {
     value.is_object()
 }
@@ -77,7 +70,6 @@ fn report_member<'a>(value: JsonField<'a>, key: &str) -> Option<JsonField<'a>> {
 enum ReportList<'a> {
     Open(&'a [Record]),
     Native(&'a [Value]),
-    Wire(&'a [PyValue]),
 }
 
 impl<'a> ReportList<'a> {
@@ -85,7 +77,6 @@ impl<'a> ReportList<'a> {
         match value {
             JsonField::Native(Value::Array(items)) => Some(Self::Native(items)),
             JsonField::Open(Record::Array(items)) => Some(Self::Open(items)),
-            JsonField::Wire(PyValue::List(items)) => Some(Self::Wire(items)),
             _ => None,
         }
     }
@@ -94,7 +85,6 @@ impl<'a> ReportList<'a> {
         match self {
             Self::Native(items) => items.len(),
             Self::Open(items) => items.len(),
-            Self::Wire(items) => items.len(),
         }
     }
 
@@ -102,7 +92,6 @@ impl<'a> ReportList<'a> {
         match self {
             Self::Native(items) => items.get(position).map(JsonField::Native),
             Self::Open(items) => items.get(position).map(JsonField::Open),
-            Self::Wire(items) => items.get(position).map(JsonField::Wire),
         }
     }
 }
@@ -144,7 +133,7 @@ fn optional_float(number: Option<f64>) -> JsonRecord {
 fn real_number(value: Option<JsonField<'_>>) -> Outcome<Option<f64>> {
     match value {
         Some(JsonField::Native(Value::Number(number))) if number.is_f64() => Ok(number.as_f64()),
-        Some(JsonField::Wire(PyValue::Float(number)) | JsonField::Open(Record::Float(number))) => {
+        Some(JsonField::Open(Record::Float(number))) => {
             Ok(Some(*number))
         }
         other => other
@@ -173,8 +162,8 @@ fn stat(metrics: JsonField<'_>, path: &str, field: &str) -> Outcome<Option<f64>>
 }
 
 /// `_pct`: `metrics[path]["successful"]["percentiles"]["p99"]` as a float, `None` when absent or not a number.
-pub(crate) fn p99(metrics: &PyDict, path: &str) -> Outcome<Option<f64>> {
-    p99_at(metrics.get(path).map(JsonField::Wire))
+pub(crate) fn p99(metrics: &Record, path: &str) -> Outcome<Option<f64>> {
+    p99_at(metrics.get(path).map(JsonField::Open))
 }
 
 fn p99_at(node: Option<JsonField<'_>>) -> Outcome<Option<f64>> {
@@ -208,7 +197,7 @@ pub struct ErrorSplit {
     /// Up to three reasons (first 200 characters) of the requests counted as server faults.
     pub unclassified_samples: Vec<PyStr>,
     /// The observation exactly as the caller gave it (the original stores whatever value arrived).
-    pub server_alive_at_bench_end: PyValue,
+    pub server_alive_at_bench_end: Record,
 }
 
 /// What a liveness observation says. The original compares by identity (`is False`, `is True`), so only the JSON
@@ -221,10 +210,10 @@ pub enum Liveness {
 }
 
 impl Liveness {
-    pub fn of(observation: &PyValue) -> Self {
+    pub fn of(observation: &Record) -> Self {
         match observation {
-            PyValue::Bool(false) => Liveness::Dead,
-            PyValue::Bool(true) => Liveness::Alive,
+            Record::Bool(false) => Liveness::Dead,
+            Record::Bool(true) => Liveness::Alive,
             _ => Liveness::Unobserved,
         }
     }
@@ -244,29 +233,16 @@ impl ErrorSplit {
         Liveness::of(&self.server_alive_at_bench_end).boundary_exemption()
     }
 
-    pub fn to_value(&self) -> PyValue {
-        let mut out = PyDict::with_capacity(5);
-        out.insert(lit!("tool_boundary"), PyValue::int(self.tool_boundary));
-        out.insert(lit!("server"), PyValue::int(self.server));
-        out.insert(
-            lit!("unclassified_samples"),
-            PyValue::List(
-                self.unclassified_samples
-                    .iter()
-                    .cloned()
-                    .map(PyValue::Str)
-                    .collect(),
-            ),
-        );
-        out.insert(
-            lit!("server_alive_at_bench_end"),
-            self.server_alive_at_bench_end.clone(),
-        );
-        out.insert(
-            lit!("boundary_exemption"),
-            PyValue::Str(self.boundary_exemption()),
-        );
-        PyValue::Dict(out)
+    pub fn to_value(&self) -> Record {
+        Record::object([
+            ("tool_boundary", Record::Integer(self.tool_boundary.to_string())),
+            ("server", Record::Integer(self.server.to_string())),
+            ("unclassified_samples", Record::Array(
+                self.unclassified_samples.iter().cloned().map(Record::from_text).collect(),
+            )),
+            ("server_alive_at_bench_end", self.server_alive_at_bench_end.clone()),
+            ("boundary_exemption", Record::from_text(self.boundary_exemption())),
+        ])
     }
 }
 
@@ -309,10 +285,6 @@ fn errored_records<'a>(run: JsonField<'a>, index: JsonField<'_>) -> Option<JsonF
                         .1,
                 )
             }
-            JsonField::Wire(PyValue::Dict(map)) => {
-                let key = index.text_points()?;
-                JsonField::Wire(&map.iter().find(|(name, _)| *name == key)?.1)
-            }
             // A string indexes to a string that cannot be subscripted again.
             _ => return None,
         }
@@ -348,14 +320,14 @@ fn contains_pattern(haystack: &[char], pattern: &str) -> bool {
 /// output tokens; with `server_alive_at_bench_end is False` (the JSON `false`, not any falsy value) the exemption is void altogether. A document
 /// without `requests.errored` is not split (`None`): unknown is not exempt.
 pub fn classify_errors(
-    run: &PyValue,
-    benchmark_index: &PyValue,
-    server_alive_at_bench_end: &PyValue,
+    run: &Record,
+    benchmark_index: &Record,
+    server_alive_at_bench_end: &Record,
 ) -> Outcome<Option<ErrorSplit>> {
     let liveness = Liveness::of(server_alive_at_bench_end);
     Ok(split_errors(
-        JsonField::Wire(run),
-        JsonField::Wire(benchmark_index),
+        JsonField::Open(run),
+        JsonField::Open(benchmark_index),
         liveness,
     )?
     .map(|split| ErrorSplit {
@@ -422,46 +394,45 @@ fn split_errors(
 /// The `spec` argument of [`build`]: the acceptance length (verbatim) and where it came from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpecAxis {
-    pub accept_len: PyValue,
-    pub source: PyValue,
+    pub accept_len: Record,
+    pub source: Record,
 }
 
 impl SpecAxis {
     /// `spec=None`: both entries absent.
     pub fn unspecified() -> Self {
         SpecAxis {
-            accept_len: PyValue::None,
-            source: PyValue::None,
+            accept_len: Record::Null,
+            source: Record::Null,
         }
     }
 
     /// The axis declared absent on the command line: no acceptance length, provenance `declared-absent`.
     pub fn declared_absent() -> Self {
         SpecAxis {
-            accept_len: PyValue::None,
-            source: PyValue::Str(lit!("declared-absent")),
+            accept_len: Record::Null,
+            source: Record::from_text(lit!("declared-absent")),
         }
     }
 
     /// `spec = spec or {}; spec.get("accept_len"), spec.get("source")` for whatever value the caller passed: a
     /// falsy value is the empty mapping, a mapping is read, and any other value has no `get`.
-    pub fn from_argument(spec: &PyValue) -> Outcome<Self> {
-        match spec {
-            value if !value.is_truthy() => Ok(SpecAxis::unspecified()),
-            PyValue::Dict(map) => Ok(SpecAxis {
-                accept_len: map.get("accept_len").cloned().unwrap_or(PyValue::None),
-                source: map.get("source").cloned().unwrap_or(PyValue::None),
-            }),
-            other => Err(attribute_error_get(other)),
+    pub fn from_argument(spec: &Record) -> Outcome<Self> {
+        if !spec.is_truthy() {
+            return Ok(SpecAxis::unspecified());
         }
+        Ok(SpecAxis {
+            accept_len: spec.get_or_null("accept_len")?.clone(),
+            source: spec.get_or_null("source")?.clone(),
+        })
     }
 
-    /// The mapping form (`{"accept_len": ..., "source": ...}`) a caller hands to [`build`].
-    pub fn to_value(&self) -> PyValue {
-        let mut map = PyDict::with_capacity(2);
-        map.insert(lit!("accept_len"), self.accept_len.clone());
-        map.insert(lit!("source"), self.source.clone());
-        PyValue::Dict(map)
+    /// The mapping form a caller hands to the report builder.
+    pub fn to_value(&self) -> Record {
+        Record::object([
+            ("accept_len", self.accept_len.clone()),
+            ("source", self.source.clone()),
+        ])
     }
 }
 
@@ -474,8 +445,8 @@ enum Real {
 impl Real {
     fn of(value: JsonField<'_>) -> Option<Real> {
         match value.number()? {
-            crate::pyops::Num::Int(number) => Some(Real::Int(number)),
-            crate::pyops::Num::Float(number) => Some(Real::Float(number)),
+            crate::campaign_record::RecordNumber::Int(number) => Some(Real::Int(number)),
+            crate::campaign_record::RecordNumber::Float(number) => Some(Real::Float(number)),
         }
     }
 }
@@ -528,8 +499,8 @@ fn spec_enabled(accept_len: JsonField<'_>) -> Outcome<bool> {
 /// The source must look like a bench result: a document without an acceptance length *and* without `completed`
 /// (for example a lite raw pointer document) is refused, because inheriting `None` from it silently was the root
 /// of every spec-declared sweep being recorded as missing.
-pub fn inherit_accept_len(src: &PyValue, path: &PyValue) -> Outcome<SpecAxis> {
-    inherit_result(JsonField::Wire(src), &path.display_text())
+pub fn inherit_accept_len(src: &Record, path: &Record) -> Outcome<SpecAxis> {
+    inherit_result(JsonField::Open(src), &path.display())
 }
 
 pub(crate) fn inherit_result(src: JsonField<'_>, path: &PyStr) -> Outcome<SpecAxis> {
@@ -566,8 +537,8 @@ pub(crate) fn inherit_result(src: JsonField<'_>, path: &PyStr) -> Outcome<SpecAx
         ));
     }
     let accept_len = match (value, real_number(value)?) {
-        (None, _) => PyValue::None,
-        (_, Some(number)) => PyValue::Float(number),
+        (None, _) => Record::Null,
+        (_, Some(number)) => Record::Float(number),
         (Some(other), None) => {
             return Err(Failure::new(
                 "ValueError",
@@ -580,7 +551,7 @@ pub(crate) fn inherit_result(src: JsonField<'_>, path: &PyStr) -> Outcome<SpecAx
     };
     Ok(SpecAxis {
         accept_len,
-        source: PyValue::Str(with_path("inherited(", ")")),
+        source: Record::from_text(with_path("inherited(", ")")),
     })
 }
 
@@ -590,11 +561,11 @@ pub(crate) fn inherit_result(src: JsonField<'_>, path: &PyStr) -> Outcome<SpecAx
 ///
 /// The original function takes arbitrary JSON values here and either uses them, stores them in the output or
 /// fails at the operation that needs them, in a fixed order; nothing is validated up front. So every field is a
-/// raw [`PyValue`] and the checks live at their operation (`benchmark_index` in the range test, `engine_max`
+/// raw [`Record`] and the checks live at their operation (`benchmark_index` in the range test, `engine_max`
 /// in the division, `spec` at its `.get`, `max_error_rate` in the validity comparison). The command line's own
 /// typed values (`int`, `float`, `bool`, `None`) go through the same fields.
 #[derive(Clone, Debug)]
-pub struct BuildRequest<V = PyValue> {
+pub struct BuildRequest<V = Record> {
     pub benchmark_index: V,
     /// The highest generation throughput the engine log reports (`None` when there is none).
     pub engine_max: V,
@@ -607,11 +578,11 @@ impl Default for BuildRequest {
     /// The original signature's defaults: `0`, `None`, `None`, `0.0`, `None`.
     fn default() -> Self {
         BuildRequest {
-            benchmark_index: PyValue::int(0),
-            engine_max: PyValue::None,
-            spec: PyValue::None,
-            max_error_rate: PyValue::Float(0.0),
-            server_alive_at_bench_end: PyValue::None,
+            benchmark_index: Record::int(0),
+            engine_max: Record::Null,
+            spec: Record::Null,
+            max_error_rate: Record::Float(0.0),
+            server_alive_at_bench_end: Record::Null,
         }
     }
 }
@@ -650,7 +621,7 @@ fn select_run(index: JsonField<'_>, length: usize) -> Outcome<BigInt> {
                     "cannot convert float infinity to integer",
                 ))
             }
-            Real::Float(value) => crate::pynumber::int_from_float(*value)?.to_string(),
+            Real::Float(value) => agent_runtime_support::decimal::int_from_float(*value)?.to_string(),
         };
         return Err(Failure::new(
             "ValueError",
@@ -712,18 +683,18 @@ fn quotient(numerator: &BigInt, denominator: &BigInt) -> Outcome<f64> {
 }
 
 /// `build`: a GuideLLM report document to the measurement object, in the program's key order.
-pub fn build(doc: &PyValue, request: &BuildRequest) -> Outcome<PyValue> {
+pub fn build(doc: &Record, request: &BuildRequest) -> Outcome<Record> {
     build_record(
-        JsonField::Wire(doc),
+        JsonField::Open(doc),
         &BuildRequest {
-            benchmark_index: JsonField::Wire(&request.benchmark_index),
-            engine_max: JsonField::Wire(&request.engine_max),
-            spec: JsonField::Wire(&request.spec),
-            max_error_rate: JsonField::Wire(&request.max_error_rate),
-            server_alive_at_bench_end: JsonField::Wire(&request.server_alive_at_bench_end),
+            benchmark_index: JsonField::Open(&request.benchmark_index),
+            engine_max: JsonField::Open(&request.engine_max),
+            spec: JsonField::Open(&request.spec),
+            max_error_rate: JsonField::Open(&request.max_error_rate),
+            server_alive_at_bench_end: JsonField::Open(&request.server_alive_at_bench_end),
         },
     )
-    .map(JsonRecord::into_wire)
+    .map(JsonRecord::into_open)
 }
 
 pub(crate) fn build_record(
@@ -996,17 +967,17 @@ pub(crate) fn build_record(
 /// What [`carry_prefix_cache`] decided: the record for the output and the warning, if one is due.
 #[derive(Debug, PartialEq)]
 pub struct PrefixCacheCarry {
-    pub record: PyValue,
+    pub record: Record,
     pub warning: Option<PyStr>,
 }
 
 /// `prefix_cache_run` after the file has been loaded: a mapping yields a record holding only the closed key list
 /// (in that list's order); anything else yields `None`. A hit rate of at least 0.5 only warns (never blocks).
 /// `isinstance(rate, (int, float))` includes `bool`, as in Python.
-pub fn carry_prefix_cache(observation: &PyValue) -> Outcome<PrefixCacheCarry> {
-    let (record, warning) = prefix_cache_record(JsonField::Wire(observation))?;
+pub fn carry_prefix_cache(observation: &Record) -> Outcome<PrefixCacheCarry> {
+    let (record, warning) = prefix_cache_record(JsonField::Open(observation))?;
     Ok(PrefixCacheCarry {
-        record: record.into_wire(),
+        record: record.into_open(),
         warning,
     })
 }
@@ -1024,7 +995,7 @@ pub(crate) fn prefix_cache_record(
         }
     }
     let rate = match observation.get("hit_rate_run") {
-        Some(JsonField::Native(Value::Bool(true)) | JsonField::Wire(PyValue::Bool(true))) => {
+        Some(JsonField::Native(Value::Bool(true))) => {
             Some(1.0)
         }
         Some(field) if field.type_name() == "float" => {
@@ -1041,7 +1012,7 @@ pub(crate) fn prefix_cache_record(
         PyStr::new(&format!(
             "[parse_guidellm] WARN prefix cache 실행 적중률 {} — 같은 프롬프트 반복 또는 다른 트래픽 혼입 의심(requests_delta={}). TTFT 가 cache 도움을 받았을 수 있다.\n",
             format_fixed_decimal(rate, 2),
-            observation.get("requests_delta").map_or_else(|| "None".to_string(), |value| value.to_wire().repr()),
+            observation.get("requests_delta").map_or_else(|| "None".to_string(), JsonField::repr),
         ))
     });
     Ok((record, warning))

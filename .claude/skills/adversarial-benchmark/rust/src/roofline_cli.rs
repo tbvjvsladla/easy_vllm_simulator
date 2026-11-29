@@ -104,12 +104,12 @@ fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
         }
         Err(Stop::Raise(error)) => raise(io, "", &error),
         Ok(Err(error)) => {
-            let text = error.to_string();
+            let text = crate::campaign_record::encode_error_text(error);
             let (class, message) = text.split_once(": ").unwrap_or(("ValueError", &text));
             raise(
                 io,
                 "",
-                &crate::pynumber::PyException::new(
+                &agent_runtime_support::decimal::NumberError::new(
                     if class == "RecursionError" {
                         "RecursionError"
                     } else {
@@ -154,8 +154,8 @@ fn run_aggregate(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
         return 2;
     };
     let (Ok(experts), Ok(per_token)) = (
-        crate::pynumber::int_from_str(&experts),
-        crate::pynumber::int_from_str(&per_token),
+        agent_runtime_support::decimal::int_from_points(experts.code_points()),
+        agent_runtime_support::decimal::int_from_points(per_token.code_points()),
     ) else {
         write_stderr(io, &PyStr::new(AGGREGATE_USAGE));
         return 2;
@@ -201,7 +201,10 @@ fn run_aggregate(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
         Ok(Err(error)) => raise(
             io,
             "",
-            &crate::pynumber::PyException::new("ValueError", error.to_string()),
+            &agent_runtime_support::decimal::NumberError::new(
+                "ValueError",
+                crate::campaign_record::encode_error_text(error),
+            ),
         ),
         Ok(Ok(json)) => match io.print(&json) {
             Ok(()) => 0,

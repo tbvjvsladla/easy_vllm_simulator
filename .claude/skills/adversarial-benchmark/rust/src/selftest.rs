@@ -2,9 +2,10 @@
 //!
 //! Names and output lines match the original so the two programs' transcripts can be compared line by line.
 
-use crate::evaluate::{evaluate, DeclaredLimits, Evaluation, StopReason};
-use crate::pyvalue::{PyDict, PyValue};
-use crate::utc::{parse_utc, UtcInstant};
+use crate::campaign_record::CampaignField;
+use crate::evaluate::{evaluate_record, DeclaredLimits, Evaluation, StopReason};
+use crate::utc::{parse_utc_field, UtcInstant};
+use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 
 const MEASURED: &str = "measured";
@@ -21,86 +22,80 @@ pub struct SelfTestReport {
 }
 
 fn instant(text: &str) -> UtcInstant {
-    parse_utc(&PyValue::str(text), "now").expect("fixture timestamps are valid")
+    parse_utc_field(CampaignField::Native(&Value::from(text)), "now").expect("fixture timestamps are valid")
 }
 
-fn base_budget() -> PyDict {
-    let mut budget = PyDict::new();
-    budget.set("max_cells", PyValue::int(6));
-    budget.set("wall_clock_budget_s", PyValue::int(3600));
-    budget.set("consecutive_failure_limit", PyValue::int(3));
-    budget.set("repeats", PyValue::int(3));
-    budget.set(
-        "repeats_source",
-        PyValue::str("declared(fixture campaign.yaml budgets.repeats)"),
+fn base_budget() -> Map<String, Value> {
+    let mut budget = Map::new();
+    budget.insert("max_cells".to_owned(), Value::from(6));
+    budget.insert("wall_clock_budget_s".to_owned(), Value::from(3600));
+    budget.insert("consecutive_failure_limit".to_owned(), Value::from(3));
+    budget.insert("repeats".to_owned(), Value::from(3));
+    budget.insert(        "repeats_source".to_owned(),
+        Value::from("declared(fixture campaign.yaml budgets.repeats)"),
     );
-    budget.set("declared_by", PyValue::str("hitl:2026-09-04 깊이 승인"));
-    budget.set("basis", PyValue::str("직전 로드 실측 12분 × 6셀"));
+    budget.insert("declared_by".to_owned(), Value::from("hitl:2026-09-04 깊이 승인"));
+    budget.insert("basis".to_owned(), Value::from("직전 로드 실측 12분 × 6셀"));
     budget
 }
 
-fn budget_with(changes: &[(&str, PyValue)]) -> PyDict {
+fn budget_with(changes: &[(&str, Value)]) -> Map<String, Value> {
     let mut budget = base_budget();
     for (key, value) in changes {
-        budget.set(key, value.clone());
+        budget.insert((*key).to_owned(), value.clone());
     }
     budget
 }
 
-fn budget_without(key: &str) -> PyDict {
-    let mut budget = PyDict::new();
-    for (name, value) in base_budget().iter() {
-        if !name.equals(key) {
-            budget.insert(name.clone(), value.clone());
-        }
-    }
+fn budget_without(key: &str) -> Map<String, Value> {
+    let mut budget = base_budget();
+    budget.shift_remove(key);
     budget
 }
 
-fn state_with(cells: Vec<PyValue>, remaining: &[&str], started: &str, budget: PyDict) -> PyDict {
-    let mut state = PyDict::new();
-    state.set("declared_budget", PyValue::Dict(budget));
-    state.set("cells_planned", PyValue::int(6));
-    state.set("started_utc", PyValue::str(started));
-    state.set("cells", PyValue::List(cells));
-    state.set(
-        "cells_remaining",
-        PyValue::List(remaining.iter().map(|key| PyValue::str(key)).collect()),
+fn state_with(cells: Vec<Value>, remaining: &[&str], started: &str, budget: Map<String, Value>) -> Map<String, Value> {
+    let mut state = Map::new();
+    state.insert("declared_budget".to_owned(), Value::Object(budget));
+    state.insert("cells_planned".to_owned(), Value::from(6));
+    state.insert("started_utc".to_owned(), Value::from(started));
+    state.insert("cells".to_owned(), Value::Array(cells));
+    state.insert(        "cells_remaining".to_owned(),
+        Value::Array(remaining.iter().map(|key| Value::from(*key)).collect()),
     );
     state
 }
 
-fn state(cells: Vec<PyValue>, remaining: &[&str]) -> PyDict {
+fn state(cells: Vec<Value>, remaining: &[&str]) -> Map<String, Value> {
     state_with(cells, remaining, "2026-09-04T09:00:00Z", base_budget())
 }
 
-fn cell(key: &str, outcome: &str) -> PyValue {
-    let mut cell = PyDict::new();
-    cell.set("cell_key", PyValue::str(key));
-    cell.set("cell_outcome", PyValue::str(outcome));
-    PyValue::Dict(cell)
+fn cell(key: &str, outcome: &str) -> Value {
+    let mut cell = Map::new();
+    cell.insert("cell_key".to_owned(), Value::from(key));
+    cell.insert("cell_outcome".to_owned(), Value::from(outcome));
+    Value::Object(cell)
 }
 
-fn repeated_cell(key: &str, requested: i64, runs: i64) -> PyValue {
-    let PyValue::Dict(mut cell) = cell(key, MEASURED) else {
+fn repeated_cell(key: &str, requested: i64, runs: i64) -> Value {
+    let Value::Object(mut cell) = cell(key, MEASURED) else {
         unreachable!("cell() builds a dict")
     };
-    let mut repetition = PyDict::new();
-    repetition.set("requested", PyValue::int(requested));
-    repetition.set("requested_source", PyValue::str("declared(x)"));
-    repetition.set("runs_attempted", PyValue::int(runs));
-    cell.set("repetition", PyValue::Dict(repetition));
-    PyValue::Dict(cell)
+    let mut repetition = Map::new();
+    repetition.insert("requested".to_owned(), Value::from(requested));
+    repetition.insert("requested_source".to_owned(), Value::from("declared(x)"));
+    repetition.insert("runs_attempted".to_owned(), Value::from(runs));
+    cell.insert("repetition".to_owned(), Value::Object(repetition));
+    Value::Object(cell)
 }
 
-fn cells(count: usize, outcome: &str) -> Vec<PyValue> {
+fn cells(count: usize, outcome: &str) -> Vec<Value> {
     (0..count)
         .map(|index| cell(&format!("c{index}"), outcome))
         .collect()
 }
 
-fn run(state: PyDict, now: &UtcInstant) -> Evaluation {
-    evaluate(&PyValue::Dict(state), now).expect("scenario state is valid")
+fn run(state: Map<String, Value>, now: &UtcInstant) -> Evaluation {
+    evaluate_record(CampaignField::Native(&Value::Object(state)), now).expect("scenario state is valid")
 }
 
 struct Recorder {
@@ -117,8 +112,8 @@ impl Recorder {
         }
     }
 
-    fn expect_error(&mut self, name: &'static str, state: PyDict, fragment: &str, now: &str) {
-        let outcome = evaluate(&PyValue::Dict(state), &instant(now));
+    fn expect_error(&mut self, name: &'static str, state: Map<String, Value>, fragment: &str, now: &str) {
+        let outcome = evaluate_record(CampaignField::Native(&Value::Object(state)), &instant(now));
         self.check(
             name,
             matches!(&outcome, Err(error) if error.message().contains(fragment)),
@@ -223,8 +218,8 @@ pub fn run_self_test() -> SelfTestReport {
     );
 
     let mut without_budget = state(vec![], &["c1"]);
-    without_budget.set("declared_budget", PyValue::None);
-    without_budget.set("cells_planned", PyValue::int(1));
+    without_budget.insert("declared_budget".to_owned(), Value::Null);
+    without_budget.insert("cells_planned".to_owned(), Value::from(1));
     rec.expect_error(
         "S8 declared_budget 부재 → 거부",
         without_budget,
@@ -243,7 +238,7 @@ pub fn run_self_test() -> SelfTestReport {
         ),
     ] {
         let mut broken = state(vec![], &["c1"]);
-        broken.set("declared_budget", PyValue::Dict(budget_without(key)));
+        broken.insert("declared_budget".to_owned(), Value::Object(budget_without(key)));
         rec.expect_error(name, broken, &format!("{key} 미선언"), DEFAULT_ERROR_NOW);
     }
     rec.expect_error(
@@ -252,7 +247,7 @@ pub fn run_self_test() -> SelfTestReport {
             vec![],
             &["c1"],
             "2026-09-04T09:00:00Z",
-            budget_with(&[("max_cells", PyValue::int(0))]),
+            budget_with(&[("max_cells", Value::from(0))]),
         ),
         "양의 정수",
         DEFAULT_ERROR_NOW,
@@ -263,7 +258,7 @@ pub fn run_self_test() -> SelfTestReport {
             vec![],
             &["c1"],
             "2026-09-04T09:00:00Z",
-            budget_with(&[("declared_by", PyValue::str("  "))]),
+            budget_with(&[("declared_by", Value::from("  "))]),
         ),
         "declared_budget.declared_by",
         DEFAULT_ERROR_NOW,
@@ -274,7 +269,7 @@ pub fn run_self_test() -> SelfTestReport {
             vec![],
             &["c1"],
             "2026-09-04T09:00:00Z",
-            budget_with(&[("basis", PyValue::str(""))]),
+            budget_with(&[("basis", Value::from(""))]),
         ),
         "declared_budget.basis",
         DEFAULT_ERROR_NOW,
@@ -346,7 +341,7 @@ pub fn run_self_test() -> SelfTestReport {
             vec![],
             &["c1"],
             "2026-09-04T09:00:00Z",
-            budget_with(&[("repeats", PyValue::int(2))]),
+            budget_with(&[("repeats", Value::from(2))]),
         ),
         "full 정의",
         DEFAULT_ERROR_NOW,
@@ -357,7 +352,7 @@ pub fn run_self_test() -> SelfTestReport {
             vec![],
             &["c1"],
             "2026-09-04T09:00:00Z",
-            budget_with(&[("repeats", PyValue::str("3"))]),
+            budget_with(&[("repeats", Value::from("3"))]),
         ),
         "양의 정수",
         DEFAULT_ERROR_NOW,

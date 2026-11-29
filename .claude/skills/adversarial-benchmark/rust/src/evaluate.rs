@@ -8,7 +8,8 @@
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::error::SweepError;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::text::Failure;
 use crate::utc::{parse_utc_field, UtcInstant};
 use crate::FULL_REPEATS_MIN;
 use num_bigint::BigInt;
@@ -123,8 +124,15 @@ impl Evaluation {
     }
 
     /// The JSON document the original prints, in field order.
-    pub fn to_value(&self) -> PyValue {
-        self.to_record().into_wire()
+    pub fn to_value(&self) -> Record {
+        self.to_record().into_open()
+    }
+
+    /// Pretty-print the evaluation with its original output layout.
+    pub fn render_pretty(&self) -> Result<PyStr, Failure> {
+        self.to_record()
+            .dumps_pretty()
+            .map_err(|error| Failure::new(crate::campaign_record::record_encode_failure(error).class, &crate::campaign_record::encode_error_text(error)))
     }
 
     pub(crate) fn to_record(&self) -> CampaignRecord {
@@ -407,8 +415,8 @@ fn count_reached(count: usize, limit: &BigInt) -> bool {
 }
 
 /// Judges the state at `now`. Pure: no files, clock or environment are read.
-pub fn evaluate(state: &PyValue, now: &UtcInstant) -> Result<Evaluation, SweepError> {
-    evaluate_record(CampaignField::Wire(state), now)
+pub fn evaluate(state: &Record, now: &UtcInstant) -> Result<Evaluation, SweepError> {
+    evaluate_record(CampaignField::Open(state), now)
 }
 
 pub(crate) fn evaluate_record(

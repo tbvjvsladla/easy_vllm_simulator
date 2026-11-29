@@ -12,9 +12,9 @@
 //! The arguments and environment are those the former Python bodies read (`SHIM_ROOT`, `SHIM_CONFIG`, `SHIM_CONC`,
 //! `SHIM_OUT`, `SHIM_PLAN`); the files keep their names, keys and order.
 
-use crate::pyjson::loads;
+use crate::campaign_record::{field_mut, record_int, record_text, CampaignField};
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -32,28 +32,26 @@ fn env_text(name: &str) -> Option<String> {
 }
 
 /// `json.loads(os.environ.get("SHIM_PLAN") or "{}")`.
-fn plan() -> Result<PyValue, String> {
+fn plan() -> Result<Record, String> {
     let text = env_text("SHIM_PLAN").filter(|text| !text.is_empty());
     loads(text.as_deref().unwrap_or("{}")).map_err(|error| format!("SHIM_PLAN: {error}"))
 }
 
 /// `(plan.get(name) or {})` as a dict view (a missing, falsy or non-dict entry is empty).
-fn section<'a>(plan: &'a PyValue, name: &str) -> Option<&'a PyDict> {
-    match plan.peel() {
-        PyValue::Dict(map) => match map.get(name).map(PyValue::peel) {
-            Some(PyValue::Dict(inner)) if !inner.is_empty() => Some(inner),
-            _ => None,
-        },
-        _ => None,
-    }
+fn section<'a>(plan: &'a Record, name: &str) -> Option<&'a Record> {
+    plan.get(name)
+        .filter(|value| matches!(value, Record::Object(fields) if !fields.is_empty()))
 }
 
-/// What `print(value)` writes for a JSON scalar.
-fn printed(value: &PyValue) -> String {
-    match value.peel() {
-        PyValue::Str(text) => text.to_utf8().unwrap_or_default(),
-        other => other.display_text().to_utf8().unwrap_or_default(),
-    }
+fn printed(value: &Record) -> String {
+    CampaignField::Open(value)
+        .display_text()
+        .to_utf8()
+        .unwrap_or_default()
+}
+
+fn loads(text: &str) -> Result<Record, agent_runtime_support::json::wire::Error> {
+    agent_runtime_support::json::wire::from_str(text).map(|doc| Record::decode(doc.root()))
 }
 
 fn lite_plan() -> i32 {
@@ -96,8 +94,9 @@ fn utc_now() -> String {
     )
 }
 
-fn dumps(value: &PyValue) -> Result<String, String> {
-    value.dumps_ascii().map_err(|error| error.to_string())
+fn dumps(value: &Record) -> Result<String, String> {
+    crate::repeat_api_cli::ascii_record(value)
+        .map_err(|failure| failure.line().to_utf8().unwrap_or_default())
 }
 
 fn write_file(path: &Path, text: &str) -> Result<(), String> {
@@ -114,11 +113,11 @@ fn run_number(out: &Path) -> u64 {
         .unwrap_or(1)
 }
 
-fn dict_mut<'a>(value: &'a mut PyValue, key: &str) -> Result<&'a mut PyValue, String> {
+fn dict_mut<'a>(value: &'a mut Record, key: &str) -> Result<&'a mut Record, String> {
     match value {
-        PyValue::Dict(map) => map
-            .get_mut(key)
-            .ok_or_else(|| format!("the GuideLLM sample has no {key:?}")),
+        Record::Object(_) => {
+            field_mut(value, key).ok_or_else(|| format!("the GuideLLM sample has no {key:?}"))
+        }
         _ => Err(format!("the GuideLLM sample is not an object at {key:?}")),
     }
 }
@@ -148,17 +147,17 @@ fn run_bench() -> Result<i32, String> {
         } else {
             "thermal_trip"
         };
-        let mut line = PyDict::new();
-        line.set("ts", PyValue::str(&utc_now()));
-        line.set("kind", PyValue::str(kind));
-        line.set("source", PyValue::str("selftest-shim"));
-        line.set("mode", PyValue::str("armed"));
+        let mut line = Record::Object(Vec::new());
+        line.set("ts", record_text(&utc_now()));
+        line.set("kind", record_text(kind));
+        line.set("source", record_text("selftest-shim"));
+        line.set("mode", record_text("armed"));
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&events)
             .map_err(|error| format!("{}: {error}", events.display()))?;
-        writeln!(file, "{}", dumps(&PyValue::Dict(line))?).map_err(|error| error.to_string())?;
+        writeln!(file, "{}", dumps(&line)?).map_err(|error| error.to_string())?;
         return Ok(3);
     }
     if action == Some("rc") {
@@ -172,31 +171,31 @@ fn run_bench() -> Result<i32, String> {
     let text = std::fs::read_to_string(&sample)
         .map_err(|error| format!("{}: {error}", sample.display()))?;
     let mut document = loads(&text).map_err(|error| error.to_string())?;
-    if let PyValue::Dict(metadata) = dict_mut(&mut document, "metadata")? {
-        metadata.set("guidellm_version", PyValue::str("0.0.0+selftest-shim"));
+    if let metadata @ Record::Object(_) = dict_mut(&mut document, "metadata")? {
+        metadata.set("guidellm_version", record_text("0.0.0+selftest-shim"));
     }
-    let tpots: Vec<PyValue> = section(&plan, "tpot")
+    let tpots: Vec<Record> = section(&plan, "tpot")
         .and_then(|map| map.get(&concurrency.to_string()))
-        .and_then(|value| match value.peel() {
-            PyValue::List(items) if !items.is_empty() => Some(items.clone()),
+        .and_then(|value| match value {
+            Record::Array(items) if !items.is_empty() => Some(items.clone()),
             _ => None,
         })
         .unwrap_or_else(|| {
             vec![
-                PyValue::Float(25.0),
-                PyValue::Float(24.0),
-                PyValue::Float(26.0),
+                Record::Float(25.0),
+                Record::Float(24.0),
+                Record::Float(26.0),
             ]
         });
     let index = usize::try_from((run - 1) % tpots.len() as u64).unwrap_or(0);
-    let tpot = match tpots[index].peel() {
-        PyValue::Float(number) => *number,
-        PyValue::Int(number) => num_traits::ToPrimitive::to_f64(number).unwrap_or(f64::NAN),
-        PyValue::Bool(flag) => f64::from(u8::from(*flag)),
+    let tpot = match &tpots[index] {
+        Record::Float(number) => *number,
+        Record::Integer(number) => number.parse::<f64>().unwrap_or(f64::NAN),
+        Record::Bool(flag) => f64::from(u8::from(*flag)),
         other => return Err(format!("a planned TPOT is a {}", other.type_name())),
     };
     let benchmarks = dict_mut(&mut document, "benchmarks")?;
-    let PyValue::List(items) = benchmarks else {
+    let Record::Array(items) = benchmarks else {
         return Err("the GuideLLM sample's benchmarks is not a list".to_string());
     };
     let benchmark = items
@@ -205,17 +204,17 @@ fn run_bench() -> Result<i32, String> {
     {
         let metrics = dict_mut(benchmark, "metrics")?;
         let successful = dict_mut(dict_mut(metrics, "time_per_output_token_ms")?, "successful")?;
-        if let PyValue::Dict(map) = successful {
-            map.set("median", PyValue::Float(tpot));
+        if let map @ Record::Object(_) = successful {
+            map.set("median", Record::Float(tpot));
         }
         if action == Some("measurement") {
-            if let PyValue::Dict(totals) = dict_mut(metrics, "request_totals")? {
-                totals.set("incomplete", PyValue::int(2));
+            if let totals @ Record::Object(_) = dict_mut(metrics, "request_totals")? {
+                totals.set("incomplete", record_int(2));
             }
         }
     }
-    if let PyValue::Dict(profile) = dict_mut(dict_mut(benchmark, "config")?, "profile")? {
-        profile.set("streams", PyValue::List(vec![PyValue::int(concurrency)]));
+    if let profile @ Record::Object(_) = dict_mut(dict_mut(benchmark, "config")?, "profile")? {
+        profile.set("streams", Record::Array(vec![record_int(concurrency)]));
     }
     write_file(
         &out.join(format!("guidellm_{config}.json")),
@@ -225,12 +224,12 @@ fn run_bench() -> Result<i32, String> {
         &out.join(format!("engine_{config}.log")),
         "INFO generation throughput: 40.0 tokens/s\n",
     )?;
-    let mut health = PyDict::new();
-    health.set("server_alive_at_bench_end", PyValue::Bool(true));
-    health.set("provenance", PyValue::str("selftest-shim"));
+    let mut health = Record::Object(Vec::new());
+    health.set("server_alive_at_bench_end", Record::Bool(true));
+    health.set("provenance", record_text("selftest-shim"));
     write_file(
         &out.join(format!("post_health_{config}.json")),
-        &dumps(&PyValue::Dict(health))?,
+        &dumps(&health)?,
     )?;
     Ok(0)
 }

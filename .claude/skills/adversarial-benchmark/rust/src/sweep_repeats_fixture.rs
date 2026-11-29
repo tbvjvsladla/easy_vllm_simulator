@@ -11,13 +11,14 @@
 //! Copies are made with [`crate::verify_fixture::IsolatedCheckout::copy_from`], which writes each file as a new inode
 //! (`copy2` refuses a destination that is the source file); nothing is hard-linked or written through an alias.
 
+use crate::campaign_record::record_int;
 use crate::conformance::{splitlines, Raised};
-use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
 use crate::verify_fixture::{
     chmod, dumps, is_file, list, load_json, object, read_text, run_text_within, text,
     unlink_if_present, write_bytes, write_str, IsolatedCheckout, TextRun,
 };
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -141,7 +142,7 @@ exit "$LRC"
 "##;
 
 /// What `json.dumps(value)` writes (ASCII-escaped, default separators), as text.
-fn json_text(value: &PyValue) -> Result<String, Raised> {
+fn json_text(value: &Record) -> Result<String, Raised> {
     Ok(dumps(value)?.to_utf8().unwrap_or_default())
 }
 
@@ -193,18 +194,18 @@ impl Sandbox {
         write_str(
             &model.join("config.json"),
             &json_text(&object(vec![
-                ("hidden_size", PyValue::int(64)),
-                ("num_hidden_layers", PyValue::int(2)),
+                ("hidden_size", record_int(64)),
+                ("num_hidden_layers", record_int(2)),
             ]))?,
         )?;
         let header = json_text(&object(vec![(
             "w",
             object(vec![
                 ("dtype", text("F16")),
-                ("shape", list(vec![PyValue::int(1_365_000_000_i64)])),
+                ("shape", list(vec![record_int(1_365_000_000_i64)])),
                 (
                     "data_offsets",
-                    list(vec![PyValue::int(0), PyValue::int(2_730_000_000_i64)]),
+                    list(vec![record_int(0), record_int(2_730_000_000_i64)]),
                 ),
             ]),
         )]))?;
@@ -267,11 +268,11 @@ impl Sandbox {
     }
 
     fn declare_cells(&self, repeats: Option<i64>, cells: &[&str]) -> Result<(), Raised> {
-        let mut budgets = PyDict::new();
-        budgets.set("smoke_budget_overhead_mib", PyValue::int(1));
-        budgets.set("ready_max_seconds", PyValue::int(1));
+        let mut budgets = Record::Object(Vec::new());
+        budgets.set("smoke_budget_overhead_mib", record_int(1));
+        budgets.set("ready_max_seconds", record_int(1));
         if let Some(repeats) = repeats {
-            budgets.set("repeats", PyValue::int(repeats));
+            budgets.set("repeats", record_int(repeats));
         }
         let assignments = object(vec![(
             "main",
@@ -283,7 +284,7 @@ impl Sandbox {
             ),
         )]);
         let declaration = object(vec![
-            ("schema_version", PyValue::int(1)),
+            ("schema_version", record_int(1)),
             ("id", text(CAMPAIGN)),
             ("plan_ref", text("docs/plan/fixture.md")),
             (
@@ -295,7 +296,7 @@ impl Sandbox {
                 ])]),
             ),
             ("assignments", assignments),
-            ("budgets", PyValue::Dict(budgets)),
+            ("budgets", budgets),
             (
                 "control_variables",
                 object(vec![
@@ -372,7 +373,7 @@ impl Sandbox {
 
     /// `sb.run(argv, plan=..)`: the command in the checkout with the shimmed `PATH`, the shim plan as `SHIM_PLAN`
     /// (a plan that is an empty object is still set), under the 170 second limit.
-    pub fn run(&self, words: Vec<OsString>, plan: Option<&PyValue>) -> Result<TextRun, Raised> {
+    pub fn run(&self, words: Vec<OsString>, plan: Option<&Record>) -> Result<TextRun, Raised> {
         let mut environment = vec![
             (OsString::from("PATH"), self.search_path.clone()),
             (
@@ -399,7 +400,7 @@ impl Sandbox {
         &self,
         config: &str,
         extra: &[&str],
-        plan: Option<&PyValue>,
+        plan: Option<&Record>,
         levels: &str,
     ) -> Result<TextRun, Raised> {
         self.config(config, "single")?;
@@ -430,7 +431,7 @@ impl Sandbox {
     }
 
     /// `Sandbox.load(path)`: the parsed JSON file, or `None` when it cannot be read or parsed.
-    pub fn load(path: &Path) -> Option<PyValue> {
+    pub fn load(path: &Path) -> Option<Record> {
         load_json(path).ok()
     }
 }

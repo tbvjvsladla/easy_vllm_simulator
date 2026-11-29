@@ -9,18 +9,17 @@
 //! The installed resolver reads native JSON and carries a selected pin and observed digests into classification.
 //! The public value functions also serve callers of the original Python-shaped API.
 
-use crate::campaign_record::{CampaignField, CampaignRecord};
+use crate::campaign_record::{record_int, record_points, CampaignField, CampaignRecord};
 use crate::captured_process::{
     captured_text, run_captured_in_with_display, seconds_text, ChildSettings,
 };
 use crate::dataset_commands::exec_argument;
 use crate::dataset_prep::{is_os_or_value_error, read_text};
 use crate::guidellm::Failure;
-use crate::pydyn::{ensure_hashable, iterate, Text};
-use crate::pyjson::{loads_text, loads_text_objects, LoadError};
+use crate::repeat_text::cat;
+use agent_runtime_support::json::wire::{self, Record, Text};
+use agent_runtime_support::serde_json;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{DictKey, NonStringKey, PyDict, PyValue};
-use agent_runtime_support::serde_json::{self, Value};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::time::Duration;
@@ -74,85 +73,101 @@ fn sequence_error(index: usize, length: usize) -> Failure {
     )
 }
 
-static NAN_KEYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// A value used as a dict key: strings stay strings; the other hashable JSON values are keys told apart by
-/// equality (`1`, `1.0` and `True` are one key). Lists and dicts are unhashable.
-pub(crate) fn dict_key(value: &PyValue) -> Result<DictKey, Failure> {
-    ensure_hashable(value)?;
-    let (identity, repr) = match value.peel() {
-        PyValue::Str(text) => return Ok(DictKey::Str(text.clone())),
-        PyValue::None => ("None".to_string(), "None".to_string()),
-        PyValue::Bool(flag) => (format!("n:{}", u8::from(*flag)), value.repr()),
-        PyValue::Int(number) => (format!("n:{number}"), value.repr()),
-        PyValue::Float(number) if number.is_nan() => (
-            format!(
-                "nan:{}",
-                NAN_KEYS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            ),
-            value.repr(),
-        ),
-        PyValue::Float(number) if number.is_finite() && number.fract() == 0.0 => {
-            (format!("n:{number:.0}"), value.repr())
-        }
-        other => (format!("v:{}", other.repr()), other.repr()),
-    };
-    Ok(DictKey::Other(NonStringKey {
-        identity,
-        repr,
-        value: None,
-    }))
+fn ensure_hashable(value: CampaignField<'_>) -> Result<(), Failure> {
+    if value.is_array() || value.is_object() {
+        return Err(Failure::new(
+            "TypeError",
+            &format!("unhashable type: '{}'", value.type_name()),
+        ));
+    }
+    Ok(())
 }
 
-/// One element of the iterable handed to `dict(...)`: a two-item sequence (a list, a two-character string, or a
-/// two-key dict, whose keys are what iterating it yields).
-fn pair_of(index: usize, element: &PyValue) -> Result<(PyValue, PyValue), Failure> {
-    let items = match element.peel() {
-        PyValue::List(_) | PyValue::Tuple(_) | PyValue::Dict(_) | PyValue::Str(_) => {
-            iterate(element)?
+fn elements(value: &Record) -> Result<Vec<Record>, Failure> {
+    let mut items = Vec::new();
+    CampaignField::Open(value).visit_items(|item| {
+        items.push(item.to_record().into_open());
+        Ok(())
+    })?;
+    Ok(items)
+}
+
+/// Python scalar keys retain their original spelling when an equal key replaces the value.
+fn scalar_key(value: &Record) -> (Option<String>, Text<'static>) {
+    match value {
+        Record::String(text) => (Some(format!("text:{}", value.repr())), text.clone()),
+        Record::Null => (Some("null".to_owned()), "null".to_owned().into()),
+        Record::Bool(flag) => (
+            Some(format!("n:{}", u8::from(*flag))),
+            flag.to_string().into(),
+        ),
+        Record::Integer(number) => (Some(format!("n:{number}")), number.clone().into()),
+        Record::Float(number) => {
+            let spelling = match *number {
+                value if value.is_nan() => "NaN".to_owned(),
+                f64::INFINITY => "Infinity".to_owned(),
+                f64::NEG_INFINITY => "-Infinity".to_owned(),
+                value => agent_runtime_support::repr_text::exact::float_repr(value),
+            };
+            let identity = if number.is_nan() {
+                None
+            } else if number.is_finite() && number.fract() == 0.0 {
+                Some(format!("n:{number:.0}"))
+            } else {
+                Some(format!("float:{spelling}"))
+            };
+            (identity, spelling.into())
         }
-        _ => {
-            return Err(Failure::new(
+        _ => unreachable!("only scalar values are hashable"),
+    }
+}
+
+/// Copy a record or coerce a sequence of two-item entries into an ordered object.
+fn pin_row(value: CampaignField<'_>) -> Result<Record, Failure> {
+    let value = value.to_record().into_open();
+    if matches!(&value, Record::Object(_)) {
+        return Ok(value);
+    }
+    let mut entries: Vec<(Option<String>, Text<'static>, Record)> = Vec::new();
+    for (index, element) in elements(&value)?.iter().enumerate() {
+        let pair = elements(element).map_err(|_| {
+            Failure::new(
                 "TypeError",
                 &format!(
                     "cannot convert dictionary update sequence element #{index} to a sequence"
                 ),
-            ))
+            )
+        })?;
+        let [key, value] =
+            <[Record; 2]>::try_from(pair).map_err(|items| sequence_error(index, items.len()))?;
+        ensure_hashable(CampaignField::Open(&key))?;
+        let (identity, spelling) = scalar_key(&key);
+        if let Some((_, _, current)) = identity.as_ref().and_then(|key| {
+            entries
+                .iter_mut()
+                .find(|(existing, _, _)| existing.as_ref() == Some(key))
+        }) {
+            *current = value;
+        } else {
+            entries.push((identity, spelling, value));
         }
-    };
-    match <[PyValue; 2]>::try_from(items) {
-        Ok([key, value]) => Ok((key, value)),
-        Err(items) => Err(sequence_error(index, items.len())),
     }
-}
-
-/// `dict(value)`: a dict is copied (keys and order kept); any other iterable must yield two-item sequences.
-fn dict_from(value: &PyValue) -> Result<PyDict, Failure> {
-    match value.peel() {
-        PyValue::Dict(map) => Ok(map.clone()),
-        PyValue::List(_) | PyValue::Tuple(_) | PyValue::Str(_) => {
-            let mut row = PyDict::new();
-            for (index, element) in iterate(value)?.iter().enumerate() {
-                let (key, item) = pair_of(index, element)?;
-                row.insert_key(dict_key(&key)?, item);
-            }
-            Ok(row)
-        }
-        other => Err(Failure::new(
-            "TypeError",
-            &format!("'{}' object is not iterable", other.type_name()),
-        )),
-    }
+    Ok(Record::Object(
+        entries
+            .into_iter()
+            .map(|(_, key, value)| (key, value))
+            .collect(),
+    ))
 }
 
 // ── load_pin ────────────────────────────────────────────────────────────────────
 
 /// `open(path)` accepts text paths here; any other type is the `TypeError` Python raises for a path. An integer
 /// would be a file descriptor, which is not modelled and is refused as such.
-fn pin_path_text(path: &PyValue) -> Result<PyStr, Failure> {
-    match path.peel() {
-        PyValue::Str(text) => Ok(text.clone()),
-        PyValue::Int(_) | PyValue::Bool(_) => Err(Failure::new(
+fn pin_path_text(path: &Record) -> Result<PyStr, Failure> {
+    match path {
+        Record::String(text) => Ok(PyStr::from_code_points(text.code_points().collect())),
+        Record::Integer(_) | Record::Bool(_) => Err(Failure::new(
             "NotImplementedError",
             "an integer file descriptor as the pin path is not modelled",
         )),
@@ -166,45 +181,34 @@ fn pin_path_text(path: &PyValue) -> Result<PyStr, Failure> {
     }
 }
 
-/// `json.load(open(path, encoding="utf-8"))`: an unreadable file, undecodable text or malformed JSON is a
-/// `PinError`; anything else (nesting beyond the recursion limit) escapes.
-fn read_pin_document<T>(
-    path: &PyStr,
-    decode: impl FnOnce(&PyStr) -> Result<T, LoadError>,
-) -> Result<T, Failure> {
+/// An unreadable file, undecodable text or malformed JSON is a pin error.
+fn read_pin_document(path: &PyStr) -> Result<CampaignRecord, Failure> {
     let read = read_text(path).and_then(|text| {
-        decode(&text).map_err(|error| crate::repeat_api_cli::load_failure(&error))
+        CampaignRecord::parse_text(&text)
+            .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))
     });
     match read {
-        Ok(document) => Ok(document),
-        Err(failure) if is_os_or_value_error(failure.class) => Err(pin_error(
-            Text::new()
-                .lit("기록 파일을 읽을 수 없다(")
-                .str(path)
-                .lit("): ")
-                .str(&failure.message)
-                .done(),
-        )),
-        Err(failure) => Err(failure),
+        Err(failure) if is_os_or_value_error(failure.class) => Err(pin_error(cat!(
+            "기록 파일을 읽을 수 없다(",
+            path,
+            "): ",
+            &failure.message,
+        ))),
+        result => result,
     }
 }
 
 /// `sorted(mapping)` as `str(list)`: the keys in code point order, shown the way a list of strings is.
 fn sorted_keys_text(map: CampaignField<'_>) -> String {
-    let mut keys: Vec<PyStr> = match map {
-        CampaignField::Native(value) => value
-            .as_object()
-            .into_iter()
-            .flat_map(|map| map.keys())
-            .map(|key| PyStr::new(key))
-            .collect(),
-        CampaignField::Open(value) => value.members().iter().map(|(key, _)| PyStr::from_code_points(key.code_points().collect())).collect(),
-        CampaignField::Wire(value) => crate::pydyn::dict_of(value)
-            .into_iter()
-            .flat_map(|map| map.iter())
-            .map(|(key, _)| key.clone())
-            .collect(),
-    };
+    let mut keys = Vec::new();
+    // This helper is called only with a selected object.
+    map.visit_items(|key| {
+        if let Some(text) = key.text_points() {
+            keys.push(text);
+        }
+        Ok(())
+    })
+    .expect("selected mapping");
     keys.sort_by(|left, right| left.code_points().cmp(right.code_points()));
     format!(
         "[{}]",
@@ -218,27 +222,18 @@ fn member<'a>(
     map: CampaignField<'a>,
     key: CampaignField<'_>,
 ) -> Result<Option<CampaignField<'a>>, Failure> {
-    if let CampaignField::Wire(value) = key {
-        ensure_hashable(value)?;
-    } else if key.is_array() || key.is_object() {
-        return Err(crate::pydyn::type_error(&format!(
-            "unhashable type: '{}'",
-            key.type_name()
-        )));
-    }
-    match map {
-        CampaignField::Native(_) => Ok(key.text().and_then(|text| map.get(&text))),
-        CampaignField::Open(record) => Ok(key.text_points().and_then(|text| record.members().iter().find(|(key, _)| key.code_points().eq(text.code_points().iter().copied())).map(|(_, value)| CampaignField::Open(value)))),
-        CampaignField::Wire(value) => {
-            let Some(text) = key.text_points() else {
-                return Ok(None);
-            };
-            Ok(crate::pydyn::dict_of(value).and_then(|map| {
-                map.keyed_entries()
-                    .find(|(other, name, _)| other.is_none() && **name == text)
-                    .map(|(_, _, value)| CampaignField::Wire(value))
-            }))
-        }
+    ensure_hashable(key)?;
+    let Some(text) = key.text_points() else {
+        return Ok(None);
+    };
+    if let CampaignField::Open(record) = map {
+        Ok(record
+            .members()
+            .iter()
+            .find(|(field, _)| field.code_points().eq(text.code_points().iter().copied()))
+            .map(|(_, value)| CampaignField::Open(value)))
+    } else {
+        Ok(text.to_utf8().and_then(|text| map.get(&text)))
     }
 }
 
@@ -256,27 +251,25 @@ fn select_pin<'a>(
     };
     let Some(entry) = entry else {
         let listed = tools.map_or_else(|| "없음".to_string(), sorted_keys_text);
-        return Err(pin_error(
-            Text::new()
-                .lit("기록에 도구 ")
-                .lit(&tool.repr())
-                .lit(" 이 없다(있는 것: ")
-                .lit(&listed)
-                .lit(")")
-                .done(),
-        ));
+        return Err(pin_error(cat!(
+            "기록에 도구 ",
+            &tool.repr(),
+            " 이 없다(있는 것: ",
+            &listed,
+            ")",
+        )));
     };
     let tool_name = tool.display_text();
     let versions = entry.checked_get("versions")?;
     let Some(versions) = versions.filter(|versions| versions.is_object() && versions.truthy())
     else {
         return Err(pin_error(
-            Text::new()
-                .lit("기록 ")
-                .str(&tool_name)
+            cat!(
+                "기록 ",
+                &tool_name,
                 // plan_26111708 B L8: the remedy names the live `resolve_guidellm.sh` launcher.
-                .lit(".versions 가 비었다 — 스테이징한 버전이 없다(resolve_guidellm.sh --record 로 먼저 해소·스테이징하라)")
-                .done(),
+                ".versions 가 비었다 — 스테이징한 버전이 없다(resolve_guidellm.sh --record 로 먼저 해소·스테이징하라)",
+            ),
         ));
     };
     let wanted = if version.truthy() {
@@ -285,17 +278,15 @@ fn select_pin<'a>(
         entry.get("default_version").unwrap_or(CampaignField::NULL)
     };
     let Some(chosen) = member(versions, wanted)? else {
-        return Err(pin_error(
-            Text::new()
-                .lit("기록에 ")
-                .str(&tool_name)
-                .lit(" 버전 ")
-                .lit(&wanted.repr())
-                .lit(" 이 없다(있는 것: ")
-                .lit(&sorted_keys_text(versions))
-                .lit(") — 버전을 스테이징하라")
-                .done(),
-        ));
+        return Err(pin_error(cat!(
+            "기록에 ",
+            &tool_name,
+            " 버전 ",
+            &wanted.repr(),
+            " 이 없다(있는 것: ",
+            &sorted_keys_text(versions),
+            ") — 버전을 스테이징하라",
+        )));
     };
     Ok((chosen, wanted))
 }
@@ -307,15 +298,13 @@ fn pin_fields(
 ) -> Result<(PyStr, Option<PyStr>), Failure> {
     let image_ref = row.get("image_ref").and_then(CampaignField::text_points);
     let Some(image_ref) = image_ref.filter(|text| !text.is_blank()) else {
-        return Err(pin_error(
-            Text::new()
-                .lit("기록 ")
-                .str(tool)
-                .lit(".")
-                .str(version)
-                .lit(".image_ref 가 비었다")
-                .done(),
-        ));
+        return Err(pin_error(cat!(
+            "기록 ",
+            tool,
+            ".",
+            version,
+            ".image_ref 가 비었다",
+        )));
     };
     let index = row.get("index_digest").unwrap_or(CampaignField::NULL);
     if index.is_null() {
@@ -327,38 +316,29 @@ fn pin_fields(
     }) {
         return Ok((image_ref, Some(text)));
     }
-    Err(pin_error(
-        Text::new()
-            .lit("기록 ")
-            .str(tool)
-            .lit(".")
-            .str(version)
-            .lit(".index_digest 가 sha256: 로 시작하지 않는다(")
-            .lit(&index.repr())
-            .lit(")")
-            .done(),
-    ))
+    Err(pin_error(cat!(
+        "기록 ",
+        tool,
+        ".",
+        version,
+        ".index_digest 가 sha256: 로 시작하지 않는다(",
+        &index.repr(),
+        ")",
+    )))
 }
 
 /// The selected record's own fields, with `version` added. Any falsy version selects `default_version`.
-pub fn load_pin(path: &PyValue, tool: &PyValue, version: &PyValue) -> Result<PyDict, Failure> {
-    let document = read_pin_document(&pin_path_text(path)?, loads_text_objects)?;
-    let (chosen, wanted) = select_pin(
-        CampaignField::Wire(&document),
-        CampaignField::Wire(tool),
-        CampaignField::Wire(version),
-    )?;
-    let mut row = dict_from(&chosen.to_wire())?;
-    row.set("version", wanted.to_wire());
-    let row = PyValue::Dict(row);
+pub fn load_pin(path: &Record, tool: &Record, version: &Record) -> Result<Record, Failure> {
+    let document = read_pin_document(&pin_path_text(path)?)?;
+    let tool = CampaignField::Open(tool);
+    let (chosen, wanted) = select_pin(document.value(), tool, CampaignField::Open(version))?;
+    let mut row = pin_row(chosen)?;
+    row.set("version", wanted.to_record().into_open());
     pin_fields(
-        CampaignField::Wire(&row),
+        CampaignField::Open(&row),
         &tool.display_text(),
         &wanted.display_text(),
     )?;
-    let PyValue::Dict(row) = row else {
-        unreachable!("dict_from returns a dict")
-    };
     Ok(row)
 }
 
@@ -371,34 +351,12 @@ pub(crate) struct Pin {
     digests: AcceptedDigests,
 }
 
-fn has_float(value: &Value) -> bool {
-    match value {
-        Value::Number(number) => number.is_f64(),
-        Value::Array(items) => items.iter().any(has_float),
-        Value::Object(fields) => fields.values().any(has_float),
-        _ => false,
-    }
-}
-
-fn decode_pin(text: &PyStr) -> Result<CampaignRecord, LoadError> {
-    if let Some(value) = text
-        .to_utf8()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .filter(|value| !has_float(value))
-    {
-        return Ok(CampaignRecord::Native(value));
-    }
-    // The installed reader also accepts extended JSON. Decode floats here to retain their exact
-    // rounding, the integer spelling of -0, and oversized integers.
-    loads_text_objects(text).map(CampaignRecord::from_wire)
-}
-
 pub(crate) fn load_installed_pin(
     path: &PyStr,
     tool: &PyStr,
     version: Option<&PyStr>,
 ) -> Result<Pin, Failure> {
-    let document = read_pin_document(path, decode_pin)?;
+    let document = read_pin_document(path)?;
     let tool_value = CampaignRecord::from_text(tool.clone());
     let version = version
         .cloned()
@@ -408,8 +366,8 @@ pub(crate) fn load_installed_pin(
     let row = if chosen.is_object() {
         chosen
     } else {
-        coerced = PyValue::Dict(dict_from(&chosen.to_wire())?);
-        CampaignField::Wire(&coerced)
+        coerced = pin_row(chosen)?;
+        CampaignField::Open(&coerced)
     };
     let version = wanted.display_text();
     let (image_ref, index_digest) = pin_fields(row, tool, &version)?;
@@ -476,8 +434,8 @@ impl AcceptedDigests {
 
 /// `accepted_digests(entry)`: `index_digest` when truthy (it must then be hashable) plus the non-empty string
 /// values of `platform_digests` when that is an object.
-pub fn accepted_digests(entry: &PyValue) -> Result<AcceptedDigests, Failure> {
-    accepted_digest_fields(CampaignField::Wire(entry))
+pub fn accepted_digests(entry: &Record) -> Result<AcceptedDigests, Failure> {
+    accepted_digest_fields(CampaignField::Open(entry))
 }
 
 fn accepted_digest_fields(entry: CampaignField<'_>) -> Result<AcceptedDigests, Failure> {
@@ -487,7 +445,7 @@ fn accepted_digest_fields(entry: CampaignField<'_>) -> Result<AcceptedDigests, F
         if let Some(text) = index.text_points() {
             digests.insert_text(&text);
         } else {
-            ensure_hashable(&index.to_wire())?;
+            ensure_hashable(index)?;
             digests.has_non_text_member = true;
         }
     }
@@ -539,13 +497,13 @@ impl Classification {
     }
 
     /// The tuple the original returns.
-    pub fn to_value(&self) -> PyValue {
-        PyValue::Tuple(vec![
-            PyValue::int(self.resolution.code()),
+    pub fn to_value(&self) -> Record {
+        Record::Array(vec![
+            record_int(self.resolution.code()),
             self.observed_digest
                 .clone()
-                .map_or(PyValue::None, PyValue::Str),
-            self.matches_record.map_or(PyValue::None, PyValue::Bool),
+                .map_or(Record::Null, record_points),
+            self.matches_record.map_or(Record::Null, Record::Bool),
         ])
     }
 }
@@ -588,10 +546,10 @@ fn observed_digests(repo_digests: CampaignField<'_>) -> Result<BTreeSet<Vec<u32>
 }
 
 /// Compare the observed digests with the selected pin.
-pub fn classify(entry: &PyValue, repo_digests: &PyValue) -> Result<Classification, Failure> {
+pub fn classify(entry: &Record, repo_digests: &Record) -> Result<Classification, Failure> {
     classify_fields(
-        CampaignField::Wire(entry),
-        CampaignField::Wire(repo_digests),
+        CampaignField::Open(entry),
+        CampaignField::Open(repo_digests),
     )
 }
 
@@ -656,19 +614,22 @@ fn inspect_document(image_ref: &PyStr, reference: OsString) -> Result<Option<PyS
     Ok(Some(stdout.strip()))
 }
 
-fn decode_inspection(document: &PyStr) -> Result<Option<Vec<PyValue>>, Failure> {
-    match loads_text(document) {
-        Ok(PyValue::List(items)) => Ok(Some(items)),
+fn decode_inspection(document: &PyStr) -> Result<Option<Vec<Record>>, Failure> {
+    match wire::from_code_points(document.code_points().iter().copied(), false) {
+        Ok(Record::Array(items)) => Ok(Some(items)),
         Ok(_) => Ok(None),
-        Err(error @ LoadError::TooDeep { .. }) => Err(crate::repeat_api_cli::load_failure(&error)),
+        Err(error @ wire::Error::TooDeep { .. }) => {
+            Err(crate::repeat_api_cli::wire_load_failure(&error))
+        }
         Err(_) => Ok(None),
     }
 }
 
 /// Inspect the local image, decoding both streams even when Docker fails. This operation never pulls.
-pub fn inspect(image_ref: &PyValue) -> Result<Option<Vec<PyValue>>, Failure> {
-    let reference = exec_argument(image_ref)?;
-    match inspect_document(&image_ref.display_text(), reference)? {
+pub fn inspect(image_ref: &Record) -> Result<Option<Vec<Record>>, Failure> {
+    let image = CampaignField::Open(image_ref);
+    let reference = exec_argument(image)?;
+    match inspect_document(&image.display_text(), reference)? {
         Some(document) => decode_inspection(&document),
         None => Ok(None),
     }
@@ -692,7 +653,7 @@ pub(crate) fn resolve_installed_pin(pin: &Pin) -> Result<Classification, Failure
             observed
         }
         None => match decode_inspection(&document)? {
-            Some(items) => observed_digests(CampaignField::Wire(&PyValue::List(items)))?,
+            Some(items) => observed_digests(CampaignField::Open(&Record::Array(items)))?,
             None => return Ok(Classification::absent()),
         },
     };

@@ -35,9 +35,8 @@
 //! * M the judging reason code (`SPEC_ACCEPT_LEN_MISSING`) of `verdict.json` reaches the cell record's
 //!   `verdict_narrative`; negative control: with `reason_code=null` the narrative keeps its former shape.
 
-use crate::conformance::{py_equals, Raised};
+use crate::conformance::{record_eq, Raised};
 use crate::dataset_prep::Console;
-use crate::pyvalue::PyValue;
 use crate::verify_fixture::{
     detail_json_ascii, dumps, dumps_unicode, exists, get, get_object, is_file, is_text,
     items_or_empty, list, load_json, object, or_default, read_bytes, repo_root_unknown_message,
@@ -45,6 +44,7 @@ use crate::verify_fixture::{
     write_bytes, write_str, write_text, BroadSearchDriver, Checks, IsolatedCheckout, TextRun,
     CAMPAIGN, CELL, CONFIG, NOW_UTC,
 };
+use agent_runtime_support::json::wire::Record;
 use std::path::{Path, PathBuf};
 
 /// The program's name in its messages.
@@ -151,7 +151,7 @@ fn build_checkout(checkout: &IsolatedCheckout, repo_root: &Path) -> Result<(), R
 }
 
 /// Writes (`Some`) or removes (`None`) the cell's lockset.
-fn set_lockset(checkout: &IsolatedCheckout, document: Option<&PyValue>) -> Result<(), Raised> {
+fn set_lockset(checkout: &IsolatedCheckout, document: Option<&Record>) -> Result<(), Raised> {
     let path = lockset_path(checkout);
     match document {
         None => unlink_if_present(&path),
@@ -169,7 +169,7 @@ fn lockset_path(checkout: &IsolatedCheckout) -> PathBuf {
         .join("lockset.json")
 }
 
-fn lockset_with(provenance: &str) -> PyValue {
+fn lockset_with(provenance: &str) -> Record {
     object(vec![("id", text(CELL)), ("provenance", text(provenance))])
 }
 
@@ -242,7 +242,7 @@ fn run_cell(driver: &BroadSearchDriver, sweep: &Sweep, extra: &[&str]) -> Result
 }
 
 /// The last record of the fixture cell in the sweep file, or an empty object when there is none.
-fn cell_record(sweep: &Sweep) -> Result<PyValue, Raised> {
+fn cell_record(sweep: &Sweep) -> Result<Record, Raised> {
     let document = load_json(&sweep.state)?;
     let mut last = None;
     for candidate in items_or_empty(get(&document, "cells")?)? {
@@ -254,7 +254,7 @@ fn cell_record(sweep: &Sweep) -> Result<PyValue, Raised> {
 }
 
 /// `(record.get("cell_provenance") or {})`.
-fn provenance_verdict(sweep: &Sweep) -> Result<PyValue, Raised> {
+fn provenance_verdict(sweep: &Sweep) -> Result<Record, Raised> {
     get_object(&cell_record(sweep)?, "cell_provenance")
 }
 
@@ -333,7 +333,7 @@ fn run_cases(
     )?;
     checks.check(
         "A 거부된 셀은 스윕 기록에 들어가지 않는다",
-        py_equals(&cell_record(&sweep)?, &object(Vec::new())),
+        record_eq(&cell_record(&sweep)?, &object(Vec::new())),
         "",
     )?;
 
@@ -415,7 +415,7 @@ fn run_cases(
     )?;
     checks.check(
         "E 불일치는 셀 결과를 바꾸지 않는다(기재일 뿐)",
-        py_equals(
+        record_eq(
             &get(&cell_status, "cell_outcome")?,
             &get(&record, "cell_outcome")?,
         ),
@@ -505,7 +505,12 @@ fn run_cases(
                 && !exists(&marker)?
                 // the absence branch itself stopped it, not the later "cannot judge" branch
                 && !run.stderr.contains("판정 불가(rc="),
-            &format!("rc={} marker={} {}", run.status, python_bool(exists(&marker)?), tail(&run.stderr, 400)),
+            &format!(
+                "rc={} marker={} {}",
+                run.status,
+                python_bool(exists(&marker)?),
+                tail(&run.stderr, 400)
+            ),
         )
     })?;
 
@@ -514,32 +519,40 @@ fn run_cases(
     // problem would make an operator overwrite the lockset with a false label, so the classification must differ.
     // The stand-in fails only the precheck question (rc 1, empty stdout); every other campaign question reaches the real
     // launcher, kept beside it as `campaign_init.real.sh` for the duration of the case.
-    let real = checkout.root().join(CAMPAIGN_INIT).with_file_name("campaign_init.real.sh");
+    let real = checkout
+        .root()
+        .join(CAMPAIGN_INIT)
+        .with_file_name("campaign_init.real.sh");
     write_bytes(&real, &read_bytes(&checkout.root().join(CAMPAIGN_INIT))?)?;
     let stand_in = format!(
         "#!/bin/bash\ncase \" $* \" in *\" --lockset-precheck \"*) exit 1 ;; esac\nexec bash {} \"$@\"\n",
         agent_runtime_support::text::CodePointString::new(&real.to_string_lossy()).repr()
     );
-    let k_outcome = while_replaced(&checkout.root().join(CAMPAIGN_INIT), stand_in.as_bytes(), &marker, || {
-        let sweep = init_state(driver, CAMPAIGN, "k")?;
-        let run = run_cell(driver, &sweep, &["--confirm-risk"])?;
-        checks.check(
-            "K 판정자가 판정하지 못함(rc 1 · 빈 출력) → exit 2 '판정 불가' · health 프로브 전",
-            run.status == 2 && run.stderr.contains("판정 불가") && !exists(&marker)?,
-            &format!(
-                "rc={} marker={} {}",
-                run.status,
-                python_bool(exists(&marker)?),
-                tail(&run.stderr, 400)
-            ),
-        )?;
-        checks.check(
-            "K 판정 불가를 '출처 표시 없음' 으로 오분류하지 않는다(hand-authored 표시 안내 ✗)",
-            !run.stderr.contains("hand-authored 로 표시하라")
-                && !run.stderr.contains("precheck 거부"),
-            &tail(&run.stderr, 400),
-        )
-    });
+    let k_outcome = while_replaced(
+        &checkout.root().join(CAMPAIGN_INIT),
+        stand_in.as_bytes(),
+        &marker,
+        || {
+            let sweep = init_state(driver, CAMPAIGN, "k")?;
+            let run = run_cell(driver, &sweep, &["--confirm-risk"])?;
+            checks.check(
+                "K 판정자가 판정하지 못함(rc 1 · 빈 출력) → exit 2 '판정 불가' · health 프로브 전",
+                run.status == 2 && run.stderr.contains("판정 불가") && !exists(&marker)?,
+                &format!(
+                    "rc={} marker={} {}",
+                    run.status,
+                    python_bool(exists(&marker)?),
+                    tail(&run.stderr, 400)
+                ),
+            )?;
+            checks.check(
+                "K 판정 불가를 '출처 표시 없음' 으로 오분류하지 않는다(hand-authored 표시 안내 ✗)",
+                !run.stderr.contains("hand-authored 로 표시하라")
+                    && !run.stderr.contains("precheck 거부"),
+                &tail(&run.stderr, 400),
+            )
+        },
+    );
     unlink(&real)?;
     k_outcome?;
 
@@ -583,8 +596,8 @@ fn run_cases(
             "rubric",
             object(vec![
                 ("authority", text("explore")),
-                ("source", PyValue::None),
-                ("floor", PyValue::None),
+                ("source", Record::Null),
+                ("floor", Record::Null),
             ]),
         ),
     ]);
@@ -608,13 +621,13 @@ fn run_cases(
     )?;
     let passing = object(vec![
         ("verdict", text("PASS")),
-        ("reason_code", PyValue::None),
+        ("reason_code", Record::Null),
         (
             "rubric",
             object(vec![
                 ("authority", text("explore")),
                 ("source", text("E")),
-                ("floor", PyValue::Float(1.0)),
+                ("floor", Record::Float(1.0)),
             ]),
         ),
     ]);
@@ -625,7 +638,7 @@ fn run_cases(
     checks.check(
         "M 음성대조: reason_code=null 이면 서술은 종전 모양 그대로(사유 꼬리 없음)",
         run.status == 0
-            && py_equals(
+            && record_eq(
                 &narrative,
                 &text("PASS · authority=explore · source=E · floor=1.0"),
             ),
@@ -635,7 +648,7 @@ fn run_cases(
 }
 
 /// `(record.get("verdict_narrative") or "")`.
-fn verdict_narrative(sweep: &Sweep) -> Result<PyValue, Raised> {
+fn verdict_narrative(sweep: &Sweep) -> Result<Record, Raised> {
     Ok(or_default(
         get(&cell_record(sweep)?, "verdict_narrative")?,
         text(""),
@@ -644,9 +657,9 @@ fn verdict_narrative(sweep: &Sweep) -> Result<PyValue, Raised> {
 
 /// The text of a value on which the program calls a `str` method (`endswith`, `startswith`): any other kind has no
 /// such method.
-fn string_method(value: &PyValue, method: &str) -> Result<String, Raised> {
-    match value.peel() {
-        PyValue::Str(own) => Ok(own.to_utf8().unwrap_or_default()),
+fn string_method(value: &Record, method: &str) -> Result<String, Raised> {
+    match value {
+        Record::String(own) => Ok(own.as_str().unwrap_or_default().to_owned()),
         other => Err(Raised::new(
             "AttributeError",
             &format!("'{}' object has no attribute '{method}'", other.type_name()),
@@ -656,8 +669,8 @@ fn string_method(value: &PyValue, method: &str) -> Result<String, Raised> {
 
 /// The record that serving gmu 0.80 differs from the declared 0.85: exactly one entry of the knob
 /// `gpu_memory_utilization`.
-fn recorded_gmu_mismatch(mismatch: &PyValue) -> Result<bool, Raised> {
-    let PyValue::List(entries) = mismatch.peel() else {
+fn recorded_gmu_mismatch(mismatch: &Record) -> Result<bool, Raised> {
+    let Record::Array(entries) = mismatch else {
         return Ok(false);
     };
     if entries.len() != 1 {
@@ -665,8 +678,8 @@ fn recorded_gmu_mismatch(mismatch: &PyValue) -> Result<bool, Raised> {
     }
     Ok(
         is_text(&get(&entries[0], "knob")?, "gpu_memory_utilization")
-            && py_equals(&get(&entries[0], "declared")?, &PyValue::Float(0.85))
-            && py_equals(&get(&entries[0], "observed")?, &PyValue::Float(0.8)),
+            && record_eq(&get(&entries[0], "declared")?, &Record::Float(0.85))
+            && record_eq(&get(&entries[0], "observed")?, &Record::Float(0.8)),
     )
 }
 

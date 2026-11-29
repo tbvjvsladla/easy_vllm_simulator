@@ -16,8 +16,7 @@ use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::Instant;
 use sweep_stop::lite_metrics_api_cli::evaluate_operation;
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{self, Record};
 
 fn fail(message: &str) -> ExitCode {
     eprintln!("[lite_metrics_bench] ERROR {message}");
@@ -26,21 +25,23 @@ fn fail(message: &str) -> ExitCode {
 
 struct Prepared {
     operation: String,
-    arguments: PyDict,
+    arguments: Record,
 }
 
 fn prepare(rows: &str, wanted: &[String]) -> Result<Vec<Prepared>, String> {
     let mut found: Vec<(String, Prepared)> = Vec::new();
     for line in rows.lines().filter(|line| !line.trim().is_empty()) {
-        let PyValue::Dict(row) = loads(line).map_err(|error| error.to_string())? else {
+        let document = wire::from_str(line).map_err(|error| error.to_string())?;
+        let row = Record::decode(document.root());
+        if !matches!(row, Record::Object(_)) {
             return Err("a row is not an object".to_string());
-        };
+        }
         let text = |key: &str| match row.get(key) {
-            Some(PyValue::Str(text)) => text.to_utf8().ok_or_else(|| format!("{key} is not UTF-8")),
+            Some(Record::String(text)) => text.as_str().map(str::to_owned).ok_or_else(|| format!("{key} is not UTF-8")),
             _ => Err(format!("a row has no string {key}")),
         };
         let arguments = match row.get("arguments") {
-            Some(PyValue::Dict(arguments)) => arguments.clone(),
+            Some(arguments @ Record::Object(_)) => arguments.clone(),
             _ => return Err("a row has no arguments object".to_string()),
         };
         found.push((

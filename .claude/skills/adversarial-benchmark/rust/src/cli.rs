@@ -19,7 +19,8 @@ use crate::argv::{self, LegacyArgs, Parsed, PROG};
 use crate::campaign_record::CampaignRecord;
 use crate::evaluate::evaluate_record;
 use crate::jsonl::evaluate_lines;
-use crate::pyjson::{decode_file_text, decode_stdin_text, LoadError};
+use agent_runtime_support::json::wire;
+use agent_runtime_support::text::decode_file_utf8;
 use agent_runtime_support::text::{EncodeFailure, CodePointString as PyStr};
 use crate::report;
 use crate::selftest::run_self_test;
@@ -274,7 +275,7 @@ pub(crate) fn print_failed(
 pub(crate) fn raise(
     io: &mut Streams<'_>,
     stderr_so_far: &str,
-    error: &crate::pynumber::PyException,
+    error: &agent_runtime_support::decimal::NumberError,
 ) -> i32 {
     let text = format!("{stderr_so_far}{TRACEBACK_HEADER}{error}\n");
     write_stderr(io, &PyStr::new(&text));
@@ -386,15 +387,14 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 /// Decodes and parses the state, evaluates it and renders the verdict; all of the original's `main` after the
 /// argument checks. Runs on the large-stack thread because the parsed state may be deeply nested.
 fn judge(bytes: &[u8], from_stdin: bool, now_utc: PyStr) -> Finished {
-    let text = if from_stdin {
-        Ok(decode_stdin_text(bytes))
+    let state = if from_stdin {
+        CampaignRecord::parse_text(&PyStr::from_surrogateescape(bytes))
     } else {
-        decode_file_text(bytes)
+        CampaignRecord::parse_file(bytes)
     };
-    let state = text.and_then(|text| CampaignRecord::parse_text(&text));
     let state = match state {
         Ok(state) => state,
-        Err(error @ LoadError::TooDeep { .. }) => {
+        Err(error @ wire::Error::TooDeep { .. }) => {
             return Finished::failure(1, format!("{error}\n"))
         }
         Err(error) => {
@@ -416,7 +416,7 @@ fn judge(bytes: &[u8], from_stdin: bool, now_utc: PyStr) -> Finished {
                     stderr: String::new(),
                 }
             }
-            Err(error) => Finished::failure(1, format!("{error}\n")),
+            Err(error) => Finished::failure(1, format!("{}\n", crate::campaign_record::encode_error_text(error))),
         },
         Err(error) if error.is_declaration_error() => {
             Finished::failure(2, format!("[sweep_stop] ERROR {error}\n"))
@@ -471,10 +471,8 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         return 2;
     }
     // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
-    let text = match decode_file_text(&bytes) {
-        Ok(text) => text
-            .to_utf8()
-            .expect("strict decoding yields no surrogates"),
+    let text = match decode_file_utf8(&bytes) {
+        Ok(text) => text,
         Err(error) => {
             write_stderr(
                 io,

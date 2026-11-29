@@ -13,50 +13,48 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{command, data_path, dict, hex_decode, list, load_json_file, text_of};
+use common::{command, data_path, hex_decode, wire_file, wire_string};
 use std::process::Stdio;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 
-fn int_of(value: Option<&PyValue>) -> i32 {
+fn int_of(value: Option<&Record>) -> i32 {
     match value {
-        Some(PyValue::Int(number)) => number.to_string().parse().expect("small integer"),
+        Some(Record::Integer(number)) => number.parse().expect("small integer"),
         other => panic!("expected an integer, got {other:?}"),
     }
 }
 
 #[test]
 fn number_and_nan_keys_are_the_originals() {
-    let fixture = load_json_file(&data_path("roofline_verdict/key_range_cases.json"));
-    let fixture = dict(&fixture);
+    let fixture = wire_file(&data_path("roofline_verdict/key_range_cases.json"));
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("key_range_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("model")).expect("scratch");
-    let PyValue::Dict(files) = fixture.get("files").expect("files") else {
+    let Record::Object(files) = fixture.get("files").expect("files") else {
         panic!("files is not an object");
     };
     for (name, content) in files.iter() {
-        let name = name.to_utf8().expect("name");
-        std::fs::write(dir.join(&name), hex_decode(&text_of(Some(content)))).expect("model file");
+        let name = name.as_str().expect("name");
+        std::fs::write(dir.join(&name), hex_decode(&wire_string(Some(content)))).expect("model file");
     }
-    let PyValue::Dict(manifests) = fixture.get("manifests").expect("manifests") else {
+    let Record::Object(manifests) = fixture.get("manifests").expect("manifests") else {
         panic!("manifests is not an object");
     };
     for (name, content) in manifests.iter() {
         std::fs::write(
-            dir.join(name.to_utf8().expect("name")),
-            text_of(Some(content)),
+            dir.join(name.as_str().expect("name")),
+            wire_string(Some(content)),
         )
         .expect("manifest");
     }
     let model = dir.join("model");
-    let cases = list(fixture.get("cases").expect("cases").clone());
+    let cases = fixture.get("cases").expect("cases").items().expect("fixture array");
     assert!(cases.len() >= 21, "only {} key cases", cases.len());
     let mut failures = Vec::new();
-    for case in &cases {
-        let case = dict(case);
-        let id = text_of(case.get("id"));
-        let manifest = dir.join(text_of(case.get("manifest")));
+    for case in cases {
+        let id = wire_string(case.get("id"));
+        let manifest = dir.join(wire_string(case.get("manifest")));
         let output = command(
             env!("CARGO_BIN_EXE_roofline"),
             None,
@@ -75,11 +73,11 @@ fn number_and_nan_keys_are_the_originals() {
         .output()
         .expect("run");
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        let want = text_of(case.get("stdout")).replace("{MODEL}", model.to_str().unwrap());
+        let want = wire_string(case.get("stdout")).replace("{MODEL}", model.to_str().unwrap());
         let exit = output.status.code().unwrap_or(-1);
         if exit != int_of(case.get("exit"))
             || stdout != want
-            || String::from_utf8_lossy(&output.stderr) != text_of(case.get("stderr"))
+            || String::from_utf8_lossy(&output.stderr) != wire_string(case.get("stderr"))
         {
             failures.push(format!(
                 "{id}: exit {exit} (original {}), stdout differs: {}",

@@ -9,10 +9,12 @@
 //! Not checked here, stated plainly: traceback frames of raised exceptions; the fresh adapter capture (owned by the parent Root after
 //! the source freeze).
 
-use agent_runtime_support::pyvalue::PyValue;
-use sweep_stop::scan_node_selfcheck::{
-    get, items, parse, run_all, run_golden, text_of, OwnerUid, GOLDEN,
-};
+#[path = "common.rs"]
+mod common;
+
+use agent_runtime_support::json::wire::Record;
+use common::{wire_record, wire_string};
+use sweep_stop::scan_node_selfcheck::{run_all, run_golden, OwnerUid, GOLDEN};
 
 #[test]
 fn rows_run_as_the_original_actually_answered() {
@@ -43,27 +45,24 @@ fn rows_run_as_the_original_actually_answered() {
 
 #[test]
 fn golden_is_the_whole_closed_set_with_identity_classified() {
-    let golden = parse(GOLDEN);
-    let rows = items(get(&golden, "rows"));
+    let golden = wire_record(GOLDEN);
+    let rows = golden.get("rows").and_then(Record::items).expect("rows");
     assert_eq!(rows.len(), 107);
     let ids: std::collections::BTreeSet<String> =
-        rows.iter().map(|row| text_of(get(row, "id"))).collect();
+        rows.iter().map(|row| wire_string(row.get("id"))).collect();
     assert_eq!(ids.len(), 107, "row ids are unique");
-    let count = |key: &str| {
-        rows.iter()
-            .filter(|row| match get(get(row, "identity"), key).peel() {
-                PyValue::List(entries) => !entries.is_empty(),
-                _ => false,
-            })
-            .count()
+    let has_entries = |row: &Record, key| {
+        row.get("identity").expect("identity").get(key).expect("identity field")
+            .items().is_some_and(|entries| !entries.is_empty())
     };
+    let count = |key| rows.iter().filter(|row| has_entries(row, key)).count();
     // raw refs of the saved run: six rows return the caller's own list; two rows only carry an argument NaN (no returned alias)
     assert_eq!(count("returned_argrefs"), 6);
     assert_eq!(count("arg_nan_identity"), 2);
     let aliasing: Vec<String> = rows
         .iter()
-        .filter(|row| matches!(get(get(row, "identity"), "returned_argrefs").peel(), PyValue::List(e) if !e.is_empty()))
-        .map(|row| text_of(get(row, "id")))
+        .filter(|row| has_entries(row, "returned_argrefs"))
+        .map(|row| wire_string(row.get("id")))
         .collect();
     assert_eq!(
         aliasing,

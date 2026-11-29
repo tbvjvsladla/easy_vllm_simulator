@@ -9,7 +9,8 @@
 //! self-test and prints no result object, so it cannot be mistaken for evidence about a served model.
 
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
+use crate::campaign_record::CampaignField;
 use crate::roofline::{
     active_bytes_moe, resolve_accept_len, run, RooflineOptions, Stop, ACCEPT_LEN_ABSENT,
     ACCEPT_LEN_DECLARED,
@@ -124,18 +125,18 @@ fn kinds_text(kinds: &[(&'static str, BigInt)]) -> String {
         .join(",")
 }
 
-fn number(result: &PyDict, key: &str) -> Option<f64> {
+fn number(result: &Record, key: &str) -> Option<f64> {
     match result.get(key)? {
-        PyValue::Float(value) => Some(*value),
-        PyValue::Int(value) => value.to_string().parse().ok(),
+        Record::Float(value) => Some(*value),
+        Record::Integer(value) => value.to_string().parse().ok(),
         _ => None,
     }
 }
 
-fn text(result: &PyDict, key: &str) -> String {
+fn text(result: &Record, key: &str) -> String {
     result
         .get(key)
-        .map(|v| v.display_text().to_utf8().unwrap_or_default())
+        .map(|v| CampaignField::Open(v).display())
         .unwrap_or_default()
 }
 
@@ -182,7 +183,7 @@ pub fn run_self_test() -> SelfTestReport {
     // R1: the original selftest_roofline.py, with its exact figures.
     let before_dir = sparse_model(&scratch, "sparse-before", false);
     let after_dir = sparse_model(&scratch, "sparse-after", true);
-    let moe = |dir: &Path| active_bytes_moe(&path_text(dir), &PyValue::int(8), &PyValue::int(2));
+    let moe = |dir: &Path| active_bytes_moe(&path_text(dir), &Record::Integer("8".into()), &Record::Integer("2".into()));
     let (before, after) = (moe(&before_dir), moe(&after_dir));
     let figures = |m: &Result<crate::roofline::MoeBytes, Stop>| {
         m.as_ref().ok().map(|m| {
@@ -288,7 +289,7 @@ pub fn run_self_test() -> SelfTestReport {
         o.interconnect_gbps = Some(200.0);
         run(&o).result.ok().map(|r| {
             (
-                r.get("tp").map(PyValue::repr).unwrap_or_default(),
+                r.get("tp").map(Record::repr).unwrap_or_default(),
                 text(&r, "tp_source"),
             )
         })
@@ -341,7 +342,7 @@ pub fn run_self_test() -> SelfTestReport {
     check(
         "R8 느린 링크에서 comm_bound=true 이고 t_comm 이 계산된다",
         comm.is_some_and(|r| {
-            matches!(r.get("comm_bound"), Some(PyValue::Bool(true)))
+            matches!(r.get("comm_bound"), Some(Record::Bool(true)))
                 && number(&r, "t_comm_ms").is_some_and(|t| t > 0.0)
         }),
     );
@@ -364,7 +365,7 @@ pub fn run_self_test() -> SelfTestReport {
     check(
         "R10 중첩 llm_config 의 MoE 를 감지한다(active 2150 · 전체 가중치 아님) · text config 후보 둘은 모호로 멈춘다",
         nested.result.as_ref().ok().is_some_and(|r| {
-            matches!(r.get("is_moe"), Some(PyValue::Bool(true))) && number(r, "active_bytes") == Some(2150.0)
+            matches!(r.get("is_moe"), Some(Record::Bool(true))) && number(r, "active_bytes") == Some(2150.0)
         }) && matches!(run(&options(&ambiguous_dir)).result, Err(Stop::Die(_))),
     );
 

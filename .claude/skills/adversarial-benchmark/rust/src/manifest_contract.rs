@@ -14,7 +14,8 @@
 
 use crate::cli::{PrintFailure, Streams};
 use agent_runtime_support::text::CodePointString as CallerText;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::campaign_record::CampaignRecord;
+use agent_runtime_support::serde_json::json;
 use agent_runtime_support::text::CodePointString as Text;
 use role_contract::manifest_gate::BranchProbe;
 use role_contract::manifest_gate_cli::{
@@ -147,34 +148,18 @@ fn observe(
     let Some(path) = &env.observer else {
         return Ok(());
     };
-    let mut line = PyDict::new();
-    line.set("route", PyValue::str(route.name()));
-    line.set(
-        "legacy_reason",
-        route.reason().map_or(PyValue::None, PyValue::str),
-    );
-    line.set(
-        "native_outcome",
-        native_outcome.map_or(PyValue::None, PyValue::str),
-    );
-    line.set("pid", PyValue::int(std::process::id()));
-    line.set(
-        "owner_path",
-        owner.map_or(PyValue::None, |bytes| {
-            PyValue::Str(CallerText::from_surrogateescape(bytes))
-        }),
-    );
-    line.set(
-        "shape",
-        if parse_exact(args).is_some() {
-            PyValue::str("gate")
-        } else {
-            PyValue::None
-        },
-    );
-    let text = PyValue::Dict(line)
-        .dumps_ascii()
-        .map_err(|e| e.to_string())?;
+    let mut line = CampaignRecord::Native(json!({
+        "route": route.name(),
+        "legacy_reason": route.reason(),
+        "native_outcome": native_outcome,
+        "pid": std::process::id(),
+        "owner_path": null,
+        "shape": parse_exact(args).is_some().then_some("gate"),
+    }));
+    if let Some(bytes) = owner {
+        line.set_record("owner_path", CampaignRecord::from_text(CallerText::from_surrogateescape(bytes)));
+    }
+    let text = line.dumps_ascii().map_err(crate::campaign_record::encode_error_text)?;
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)

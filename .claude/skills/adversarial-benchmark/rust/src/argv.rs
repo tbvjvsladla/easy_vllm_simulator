@@ -14,7 +14,7 @@
 //! [`crate::terminal`].
 
 use crate::help_layouts::Layout;
-use crate::pynumber::{float_from_str, int_from_str};
+use agent_runtime_support::decimal::{float_from_points, int_from_points};
 use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
 use num_bigint::BigInt;
 
@@ -1315,10 +1315,10 @@ fn convert_value(definition: &ActionDef, text: &PyStr) -> Result<Option<ArgNumbe
     let number = match definition.conversion {
         Conversion::Text => None,
         Conversion::Float => Some(ArgNumber::Float(
-            float_from_str(text).map_err(|_| invalid("float"))?,
+            float_from_points(text.code_points()).map_err(|_| invalid("float"))?,
         )),
         Conversion::Int => Some(ArgNumber::Int(
-            int_from_str(text).map_err(|_| invalid("int"))?,
+            int_from_points(text.code_points()).map_err(|_| invalid("int"))?,
         )),
     };
     if !definition.choices.is_empty()

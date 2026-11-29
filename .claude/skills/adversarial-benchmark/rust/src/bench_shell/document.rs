@@ -5,24 +5,13 @@ use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::pyfs::os_error_class;
-use crate::pyjson::LoadError;
+use agent_runtime_support::json::wire;
 use agent_runtime_support::text::CodePointString as PyStr;
 use std::io::Write;
 
 /// The exception a failed `json.load`/`json.loads` raises.
-pub(crate) fn load_failure(error: LoadError) -> Failure {
-    match error {
-        LoadError::Decode { .. } => Failure::new("JSONDecodeError", &error.to_string()),
-        LoadError::IntegerTooLong { .. } => Failure::new("ValueError", &error.to_string()),
-        LoadError::Encoding(message) => Failure::new("UnicodeDecodeError", &message),
-        LoadError::TooDeep { .. } => {
-            let text = error.to_string();
-            Failure::new(
-                "RecursionError",
-                text.strip_prefix("RecursionError: ").unwrap_or(&text),
-            )
-        }
-    }
+pub(crate) fn load_failure(error: wire::Error) -> Failure {
+    crate::repeat_api_cli::wire_load_failure(&error)
 }
 
 /// Reads with strict UTF-8 and universal newlines, retaining errors from each step.

@@ -8,7 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use agent_runtime_support::json::wire::{self, Record, Text};
-use agent_runtime_support::pyvalue::PyValue;
+use sweep_stop::campaign_record::{record_int, record_text};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_topology_parity");
 
@@ -380,26 +380,26 @@ fn the_resolver_runs_only_the_native_helper_and_names_a_request_for_the_retired_
     let root = fixture_checkout("route_native_only");
     let owner_dir = root.join(".claude/policies/runtime");
     std::fs::create_dir_all(&owner_dir).expect("owner dir");
-    let repo = PyValue::str(root.to_str().expect("UTF-8"));
+    let repo = record_text(root.to_str().expect("UTF-8"));
     let native = ResolveContext::native().with_native_helper(PathBuf::from(HELPER));
     // no owner file at all: the native helper still judges (the reviewed fixture checkout passes as single)
-    let without = resolve(&repo, &PyValue::None, &native).expect("resolve");
+    let without = resolve(&repo, &Record::Null, &native).expect("resolve");
     assert_eq!(without.code, 0, "{}", without.why.to_utf8().unwrap_or_default());
-    assert!(matches!(&without.topology, PyValue::Str(t) if t.equals("single")));
+    assert!(without.topology.text().and_then(|text| text.as_str()) == Some("single"));
     // a stand-in owner in the checkout changes nothing: it is never run
     std::fs::write(owner_dir.join("topology_parity.sh"), MARKER_OWNER).expect("owner");
-    for falsy in [PyValue::None, PyValue::str(""), PyValue::int(0), PyValue::Bool(false)] {
+    for falsy in [Record::Null, record_text(""), record_int(0), Record::Bool(false)] {
         let judged = resolve(&repo, &falsy, &native).expect("resolve");
         assert_eq!(judged.code, 0);
         assert!(!judged.why.to_utf8().unwrap_or_default().contains("PYTHON-OWNER-RAN"));
     }
     // a truthy interpreter argument asks for the retired route: a named configuration error, nothing runs
-    let refused = resolve(&repo, &PyValue::str("python3"), &native).expect_err("named configuration error");
+    let refused = resolve(&repo, &record_text("python3"), &native).expect_err("named configuration error");
     assert_eq!(refused.class, CONFIGURATION_ERROR);
     assert!(refused.message.to_utf8().unwrap_or_default().contains("retired"));
     // a missing helper is a named configuration error, not a Python fallback
     let missing = ResolveContext::native().with_native_helper(root.join("no_such_helper"));
-    let failure = resolve(&repo, &PyValue::None, &missing).expect_err("named configuration error");
+    let failure = resolve(&repo, &Record::Null, &missing).expect_err("named configuration error");
     assert_eq!(failure.class, CONFIGURATION_ERROR);
     let _ = std::fs::remove_dir_all(&root);
 }

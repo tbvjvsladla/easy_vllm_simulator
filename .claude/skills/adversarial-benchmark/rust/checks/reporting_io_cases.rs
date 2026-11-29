@@ -7,12 +7,12 @@ mod common;
 
 use common::*;
 use sweep_stop::bench_reporting_api::evaluate_operation;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 use sweep_stop::report_support::Diagnostics;
 
 #[test]
 fn readers_identity_and_scan_match_the_original_with_whole_trees() {
-    let PyValue::List(cases) = read_json("io_cases.json") else {
+    let Record::Array(cases) = read_json("io_cases.json") else {
         panic!("cases are a list")
     };
     assert_eq!(cases.len(), 39);

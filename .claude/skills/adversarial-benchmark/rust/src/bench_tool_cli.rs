@@ -15,12 +15,12 @@ use crate::bench_tool_pin::{
 use crate::bench_tool_selftest::self_test;
 use crate::campaign_record::CampaignRecord;
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
-use crate::dataset_prep::{dump_failure, Console};
+use crate::dataset_prep::Console;
 use crate::dataset_prep_cli::{exit_status, StreamsConsole};
 use crate::guidellm::Failure;
-use crate::pydyn::Text;
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::repeat_text::cat;
 use crate::terminal;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
 pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
@@ -118,32 +118,32 @@ pub fn main_with(args: &[PyStr], console: &mut dyn Console) -> Result<i32, Failu
         result.set("matches_record", classification.matches_record.into());
         result.set_record("platform_note", text(matches.value(arg::PLATFORM)));
         result.set("status", classification.resolution.status().into());
-        let document = result.dumps_cli_pretty().map_err(dump_failure)?;
+        let document = crate::json_stream::render_indented(&result.into_open(), 2)?;
         console.print(&document)?;
     }
 
     let code = classification.resolution.code();
     if code == RC_ABSENT {
-        let message = Text::new()
-            .lit("[resolve_bench_tool] ABSENT ")
-            .str(&pin.image_ref)
-            .lit(" 가 이 노드에 없다. 자동 pull 하지 않는다(airgap-safe 불변식). 사전 스테이징:\n  docker pull ")
-            .str(&pin.image_ref)
-            .lit("\n")
-            .done();
+        let message = cat!(
+                "[resolve_bench_tool] ABSENT ",
+                &pin.image_ref,
+                " 가 이 노드에 없다. 자동 pull 하지 않는다(airgap-safe 불변식). 사전 스테이징:\n  docker pull ",
+                &pin.image_ref,
+                "\n",
+            );
         console.error(&message);
     } else if classification.matches_record == Some(false) {
         let none = PyStr::new("None");
-        let message = Text::new()
-            .lit("[resolve_bench_tool] NOTE ")
-            .str(&pin.image_ref)
-            .lit(" 의 로컬 digest(")
-            .str(observed.unwrap_or(&none))
-            .lit(")가 기록(")
-            .str(recorded.unwrap_or(&none))
-            // plan_26111708 B L8: the remedy names the live `resolve_guidellm.sh` launcher (resolve_guidellm.py is retired).
-            .lit(")과 다르다. 막지 않는다 — 실제로 돈 digest 를 결과·리포트에 적는다(측정 provenance). 기록을 갱신하려면 resolve_guidellm.sh --record 를 쓴다.\n")
-            .done();
+        let message = cat!(
+                "[resolve_bench_tool] NOTE ",
+                &pin.image_ref,
+                " 의 로컬 digest(",
+                observed.unwrap_or(&none),
+                ")가 기록(",
+                recorded.unwrap_or(&none),
+                // plan_26111708 B L8: the remedy names the live `resolve_guidellm.sh` launcher (resolve_guidellm.py is retired).
+                ")과 다르다. 막지 않는다 — 실제로 돈 digest 를 결과·리포트에 적는다(측정 provenance). 기록을 갱신하려면 resolve_guidellm.sh --record 를 쓴다.\n",
+            );
         console.error(&message);
     }
     Ok(code)

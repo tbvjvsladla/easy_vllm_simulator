@@ -3,29 +3,15 @@
 //! neighbours, the one-to-many U+0130, scalars Unicode 15 does not know but newer Unicode does). The data was produced
 //! once by the interpreter itself, not by this crate, so it is an oracle and not an echo of the table.
 
+#[path = "common.rs"]
+mod common;
+
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::text::lowercase;
+use common::{data_path, wire_file, wire_text};
 use ring::digest::{Context, SHA256};
-use std::path::Path;
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::PyValue;
-
-fn oracle() -> PyValue {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/lowercase/oracle.json");
-    loads(&std::fs::read_to_string(path).expect("oracle")).expect("JSON")
-}
-
-fn member(value: &PyValue, key: &str) -> PyValue {
-    match value.peel() {
-        PyValue::Dict(map) => map.get(key).expect("member").clone(),
-        other => panic!("not an object: {}", other.repr()),
-    }
-}
-
-fn text(value: &PyValue) -> String {
-    match value.peel() {
-        PyValue::Str(own) => own.to_utf8().expect("scalar text"),
-        other => panic!("not a string: {}", other.repr()),
-    }
+fn oracle() -> Record {
+    wire_file(&data_path("lowercase/oracle.json"))
 }
 
 #[test]
@@ -44,23 +30,19 @@ fn every_scalar_lowers_as_cpython_3_12_3_does() {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    assert_eq!(hex, text(&member(&oracle(), "scalars_sha256")));
+    assert_eq!(hex, wire_text(oracle().get("scalars_sha256")));
 }
 
 #[test]
 fn the_final_sigma_and_new_scalar_contexts_lower_as_cpython_does() {
     let document = oracle();
-    let PyValue::List(rows) = member(&document, "contexts").peel().clone() else {
-        panic!("contexts")
-    };
+    let rows = document.get("contexts").and_then(Record::items).expect("contexts");
     assert_eq!(rows.len(), 600);
     let mut final_forms = 0;
-    for row in &rows {
-        let PyValue::List(pair) = row.peel() else {
-            panic!("row")
-        };
-        let (given, want) = (text(&pair[0]), text(&pair[1]));
-        assert_eq!(lowercase(&given), want, "{given:?}");
+    for row in rows {
+        let pair = row.items().expect("row");
+        let (given, want) = (wire_text(pair.first()), wire_text(pair.get(1)));
+        assert_eq!(lowercase(given), want, "{given:?}");
         final_forms += usize::from(want.contains('\u{3c2}'));
     }
     assert!(

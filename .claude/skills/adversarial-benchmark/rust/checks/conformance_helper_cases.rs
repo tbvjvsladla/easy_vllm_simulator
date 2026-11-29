@@ -5,29 +5,29 @@
 #[path = "conformance_common.rs"]
 mod common;
 
+use agent_runtime_support::text::CodePointString as PyStr;
 use common::*;
+use sweep_stop::campaign_record::{record_int, record_points, record_text};
 use sweep_stop::conformance::{emit, read, read_optional_strict, Raised};
 use sweep_stop::conformance_checks::main;
 use sweep_stop::conformance_native::native_value;
 use sweep_stop::dataset_prep::Recorder;
-use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
-fn outcome_record(result: Result<PyValue, Raised>, stdout: Option<&Recorder>) -> PyDict {
-    let mut record = PyDict::new();
+fn outcome_record(result: Result<Record, Raised>, stdout: Option<&Recorder>) -> Record {
+    let mut record = Record::Object(Vec::new());
     match result {
         Ok(value) => {
-            record.set("kind", PyValue::str("value"));
+            record.set("kind", record_text("value"));
             record.set("value", value);
         }
         Err(raised) => {
-            record.set("kind", PyValue::str("exception"));
-            record.set("type", PyValue::str(raised.failure().class));
-            record.set("message", PyValue::Str(raised.failure().message.clone()));
+            record.set("kind", record_text("exception"));
+            record.set("type", record_text(raised.failure().class));
+            record.set("message", record_points(raised.failure().message.clone()));
         }
     }
     if let Some(recorder) = stdout {
-        record.set("stdout", PyValue::Str(recorder.stdout.clone()));
+        record.set("stdout", record_points(recorder.stdout.clone()));
     }
     record
 }
@@ -42,7 +42,7 @@ fn emitter_cases_match_the_frozen_original() {
         }
         let arguments = dict(field(case, "arguments"));
         let mut console = Recorder::default();
-        let result = emit(field(arguments, "results"), &mut console).map(PyValue::Bool);
+        let result = emit(field(arguments, "results"), &mut console).map(Record::Bool);
         let record = outcome_record(result, Some(&console));
         expected_matches(&record, dict(field(case, "expected")))
             .unwrap_or_else(|why| panic!("{}: {why}", text(field(case, "id"))));
@@ -63,7 +63,7 @@ fn reader_cases_match_the_frozen_original() {
         tree.materialize(dict(field(case, "before")));
         let name = text(field(dict(field(case, "arguments")), "name"));
         let result = read(&tree.context(), &PyStr::new(&name))
-            .map(|found| found.map_or(PyValue::None, |text| PyValue::str(&text)));
+            .map(|found| found.map_or(Record::Null, |text| record_text(&text)));
         expected_matches(&outcome_record(result, None), dict(field(case, "expected")))
             .unwrap_or_else(|why| panic!("{}: {why}", text(field(case, "id"))));
         seen += 1;
@@ -84,7 +84,7 @@ fn transport_cases_match_the_frozen_original() {
             field(arguments, "operation"),
             field(arguments, "arguments"),
         )
-        .map(PyValue::Str);
+        .map(record_points);
         expected_matches(&outcome_record(result, None), dict(field(case, "expected")))
             .unwrap_or_else(|why| panic!("{}: {why}", text(field(case, "id"))));
         seen += 1;
@@ -201,8 +201,8 @@ fn a_transport_that_cannot_start_is_reported_with_its_python_arguments() {
     std::fs::create_dir_all(tree.path("bench_reporting_api.sh")).expect("directory");
     let error = native_value(
         &tree.context(),
-        &PyValue::str("render_report.build_md"),
-        &PyValue::Dict(PyDict::new()),
+        &record_text("render_report.build_md"),
+        &Record::Object(Vec::new()),
     )
     .unwrap_err();
     assert_eq!(error.failure().class, "RuntimeError");
@@ -226,10 +226,9 @@ fn native_value_delivers_a_large_request_to_a_child_that_closed_its_outputs() {
         b"exec >&- 2>&-\ncat > \"$(dirname \"$0\")/received.bin\"\n",
     );
     let payload = "x".repeat(262_144);
-    let mut arguments = PyDict::new();
-    arguments.set("payload", PyValue::str(&payload));
-    let operation = PyValue::str("closed-output");
-    let arguments = PyValue::Dict(arguments);
+    let mut arguments = Record::Object(Vec::new());
+    arguments.set("payload", record_text(&payload));
+    let operation = record_text("closed-output");
     let started = std::time::Instant::now();
     let error = native_value(&tree.context(), &operation, &arguments).unwrap_err();
     assert!(
@@ -242,11 +241,11 @@ fn native_value_delivers_a_large_request_to_a_child_that_closed_its_outputs() {
         error.failure().message.to_utf8().unwrap(),
         "Expecting value: line 1 column 1 (char 0)"
     );
-    let mut row = PyDict::new();
-    row.set("id", PyValue::str("conformance"));
+    let mut row = Record::Object(Vec::new());
+    row.set("id", record_text("conformance"));
     row.set("operation", operation);
     row.set("arguments", arguments);
-    let expected = format!("{}\n", PyValue::Dict(row).dumps_ascii().expect("JSON"));
+    let expected = format!("{}\n", dump(&row));
     let received = std::fs::read(tree.path("received.bin")).expect("received request");
     assert_eq!(
         received.len(),
@@ -270,9 +269,9 @@ fn the_lite_metrics_call_without_a_limit_writes_waits_and_answers() {
     let lite = LiteMetrics::beside_adapter(&tree.context());
     let started = std::time::Instant::now();
     let answer = lite
-        .call("build", &[("raw", &PyValue::str(&"y".repeat(400_000)))])
+        .call("build", &[("raw", &record_text(&"y".repeat(400_000)))])
         .expect("answer");
-    assert_eq!(answer, PyValue::int(7));
+    assert_eq!(answer, record_int(7));
     assert!(started.elapsed() >= std::time::Duration::from_millis(300));
     let received = std::fs::read(tree.path("received.bin")).expect("received request");
     assert!(

@@ -10,15 +10,13 @@
 //! predicate that keeps a zero, negative, non-finite or non-numeric value from becoming a vacuous floor.
 
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as VerdictDocument};
-use crate::pynumber::{float_call, float_from_str, round_to_places, PyException};
-use crate::pyops::{compare, multiply, num_of, Compare, Num};
+use agent_runtime_support::decimal::{NumberError, float_from_points, round_to_places};
+use crate::campaign_record::RecordNumber;
 use agent_runtime_support::text::{lit, CodePointString as PyStr};
-use crate::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::serde_json::{Map, Number, Value};
 use num_bigint::BigInt;
-use std::borrow::Cow;
 
 /// Ladder slot labels (written once, as in the original).
 pub const SRC_E: &str = "E(external_reference)";
@@ -71,33 +69,6 @@ impl Authority {
 
 // ── small helpers over untyped values ────────────────────────────────────────────
 
-static NONE: PyValue = PyValue::None;
-
-/// `document[key]` with a string key.
-fn subscript<'a>(document: &'a PyValue, key: &str) -> Result<&'a PyValue, PyException> {
-    match document {
-        PyValue::Dict(map) => map
-            .get(key)
-            .ok_or_else(|| PyException::new("KeyError", PyStr::new(key).repr())),
-        PyValue::List(_) => Err(PyException::new(
-            "TypeError",
-            "list indices must be integers or slices, not str",
-        )),
-        PyValue::Str(_) => Err(PyException::new(
-            "TypeError",
-            "string indices must be integers, not 'str'",
-        )),
-        other => Err(PyException::new(
-            "TypeError",
-            format!("'{}' object is not subscriptable", other.type_name()),
-        )),
-    }
-}
-
-fn equals_text(value: &PyValue, text: &str) -> bool {
-    matches!(value, PyValue::Str(own) if own.equals(text))
-}
-
 /// Concatenates message pieces (text may carry lone surrogates, so pieces are code-point strings).
 fn message(parts: &[&PyStr]) -> PyStr {
     let mut points = Vec::with_capacity(parts.iter().map(|part| part.len()).sum());
@@ -112,7 +83,7 @@ fn t(text: &str) -> PyStr {
 }
 
 fn float_text(number: f64) -> PyStr {
-    PyStr::new(&crate::pyvalue::float_repr(number))
+    PyStr::new(&agent_runtime_support::repr_text::exact::float_repr(number))
 }
 
 /// The text of one of the ladder's source labels, shared like a literal.
@@ -136,16 +107,11 @@ fn verdict_text(label: &str) -> PyStr {
     }
 }
 
-/// A dict display with written-out, distinct keys (the keys are literals of this file).
-fn dict_of<const N: usize>(items: [(PyStr, PyValue); N]) -> PyDict {
-    PyDict::from_distinct_entries(items)
-}
-
 // ── D1: ladder candidate validity ───────────────────────────────────────────────
 
 /// A ladder slot's state: `unset`, `invalid` (with the offending value) or `valid` (a finite positive float).
 #[derive(Clone, Debug, PartialEq)]
-pub enum Candidate<V = PyValue> {
+pub enum Candidate<V = Record> {
     Unset,
     Invalid(V),
     Valid(f64),
@@ -169,37 +135,22 @@ impl<V> Candidate<V> {
     }
 }
 
-impl Candidate<PyValue> {
+impl Candidate<Record> {
     /// The `(state, value)` pair the original returns.
-    pub fn to_value(&self) -> PyValue {
+    pub fn to_value(&self) -> Record {
         let value = match self {
-            Candidate::Unset => PyValue::None,
+            Candidate::Unset => Record::Null,
             Candidate::Invalid(raw) => raw.clone(),
-            Candidate::Valid(number) => PyValue::Float(*number),
+            Candidate::Valid(number) => Record::Float(*number),
         };
-        PyValue::List(vec![PyValue::Str(self.state_text()), value])
+        Record::Array(vec![<Record as VerdictValue>::text(self.state_text()), value])
     }
 }
 
 /// `rubric_candidate(label, raw)`: the single predicate for a ladder slot. `OverflowError` (an `int` beyond the
 /// double range) is not a rejection: it escapes, as in the original.
-pub fn rubric_candidate(raw: &PyValue) -> Result<Candidate, PyException> {
-    if let Ok(value) = Value::try_from(raw) {
-        return candidate(&value)
-            .map(Candidate::into_wire)
-            .map_err(VerdictError::into_exception);
-    }
+pub fn rubric_candidate(raw: &Record) -> Result<Candidate, NumberError> {
     candidate(raw).map_err(VerdictError::into_exception)
-}
-
-impl Candidate<Value> {
-    fn into_wire(self) -> Candidate<PyValue> {
-        match self {
-            Self::Unset => Candidate::Unset,
-            Self::Invalid(value) => Candidate::Invalid(PyValue::from(value)),
-            Self::Valid(value) => Candidate::Valid(value),
-        }
-    }
 }
 
 fn candidate<V: VerdictValue>(raw: &V) -> Result<Candidate<V>, VerdictError> {
@@ -224,14 +175,11 @@ fn candidate<V: VerdictValue>(raw: &V) -> Result<Candidate<V>, VerdictError> {
 }
 
 /// `_finite_measure(raw)`: `(ok, value)` of a measurement.
-pub fn finite_measure(raw: &PyValue) -> Result<(bool, Option<f64>), PyException> {
-    match Value::try_from(raw) {
-        Ok(value) => finite_value(&value),
-        Err(_) => finite_value(raw),
-    }
+pub fn finite_measure(raw: &Record) -> Result<(bool, Option<f64>), NumberError> {
+    finite_value(raw)
 }
 
-fn finite_value<V: VerdictValue>(raw: &V) -> Result<(bool, Option<f64>), PyException> {
+fn finite_value<V: VerdictValue>(raw: &V) -> Result<(bool, Option<f64>), NumberError> {
     if matches!(raw.type_name(), "NoneType" | "bool") {
         return Ok((false, None));
     }
@@ -250,7 +198,7 @@ fn finite_value<V: VerdictValue>(raw: &V) -> Result<(bool, Option<f64>), PyExcep
 
 /// The arguments `_validate_cli` takes, untyped as the API passes them.
 #[derive(Clone, Debug)]
-pub struct CliArguments<V = PyValue> {
+pub struct CliArguments<V = Record> {
     pub authority: V,
     pub reference_tps: V,
     pub target_tps: V,
@@ -264,38 +212,34 @@ impl Default for CliArguments {
     /// The defaults of the self-test helper `_st_opts` (which are also the CLI defaults).
     fn default() -> Self {
         CliArguments {
-            authority: PyValue::Str(lit!("weak")),
-            reference_tps: PyValue::None,
-            target_tps: PyValue::None,
-            tolerance: PyValue::Float(0.15),
-            node_vram_gib: PyValue::None,
-            balance_tol: PyValue::Float(0.10),
-            spec_declared: PyValue::Str(lit!("unknown")),
+            authority: Record::String("weak".to_owned().into()),
+            reference_tps: Record::Null,
+            target_tps: Record::Null,
+            tolerance: Record::Float(0.15),
+            node_vram_gib: Record::Null,
+            balance_tol: Record::Float(0.10),
+            spec_declared: Record::String("unknown".to_owned().into()),
         }
     }
 }
 
-/// The validated option object for existing callers at the wire boundary.
-pub fn validate_cli(arguments: &CliArguments) -> Result<(PyDict, Vec<PyStr>), PyException> {
-    let (options, errors) = validate_cli_record(arguments)?;
-    let PyValue::Dict(options) = options.into_wire() else {
-        unreachable!("CLI option record")
-    };
-    Ok((options, errors))
+/// The validated option object in its field order.
+pub fn validate_cli(arguments: &CliArguments) -> Result<(Record, Vec<PyStr>), NumberError> {
+    validate_cli_record(arguments).map(|(options, errors)| (options.into_open(), errors))
 }
 
 pub(crate) fn validate_cli_record(
     arguments: &CliArguments,
-) -> Result<(VerdictDocument, Vec<PyStr>), PyException> {
+) -> Result<(VerdictDocument, Vec<PyStr>), NumberError> {
     let native = || -> Option<CliArguments<Value>> {
         Some(CliArguments {
-            authority: Value::try_from(&arguments.authority).ok()?,
-            reference_tps: Value::try_from(&arguments.reference_tps).ok()?,
-            target_tps: Value::try_from(&arguments.target_tps).ok()?,
-            tolerance: Value::try_from(&arguments.tolerance).ok()?,
-            node_vram_gib: Value::try_from(&arguments.node_vram_gib).ok()?,
-            balance_tol: Value::try_from(&arguments.balance_tol).ok()?,
-            spec_declared: Value::try_from(&arguments.spec_declared).ok()?,
+            authority: arguments.authority.project()?,
+            reference_tps: arguments.reference_tps.project()?,
+            target_tps: arguments.target_tps.project()?,
+            tolerance: arguments.tolerance.project()?,
+            node_vram_gib: arguments.node_vram_gib.project()?,
+            balance_tol: arguments.balance_tol.project()?,
+            spec_declared: arguments.spec_declared.project()?,
         })
     };
     if let Some(arguments) = native() {
@@ -306,7 +250,7 @@ pub(crate) fn validate_cli_record(
         }
     }
     let (value, errors) = validate_values(arguments).map_err(VerdictError::into_exception)?;
-    Ok((VerdictDocument::Wire(value), errors))
+    Ok((VerdictDocument::Open(value), errors))
 }
 
 /// `_validate_cli`: the options and the (possibly empty) list of input errors.
@@ -382,7 +326,7 @@ fn validate_values<V: VerdictValue>(
             if piece.strip().is_empty() {
                 continue;
             }
-            match float_from_str(&piece) {
+            match float_from_points(piece.code_points()) {
                 Ok(number) => parsed.push(number),
                 Err(_) => {
                     failed = true;
@@ -441,12 +385,12 @@ fn split_on(text: &PyStr, separator: char) -> Vec<PyStr> {
 }
 
 enum VerdictError {
-    Input(PyException),
+    Input(NumberError),
     OutsideJson,
 }
 
 impl VerdictError {
-    fn into_exception(self) -> PyException {
+    fn into_exception(self) -> NumberError {
         match self {
             Self::Input(error) => error,
             Self::OutsideJson => unreachable!("historical verdict accepts extended numbers"),
@@ -454,8 +398,8 @@ impl VerdictError {
     }
 }
 
-impl From<PyException> for VerdictError {
-    fn from(error: PyException) -> Self {
+impl From<NumberError> for VerdictError {
+    fn from(error: NumberError) -> Self {
         Self::Input(error)
     }
 }
@@ -470,28 +414,24 @@ trait VerdictValue: Clone + 'static {
     fn string(text: &str) -> Self {
         Self::text(PyStr::new(text))
     }
-    fn from_number(number: Num) -> Result<Self, VerdictError>;
+    fn from_number(number: RecordNumber) -> Result<Self, VerdictError>;
     fn float(value: f64) -> Result<Self, VerdictError> {
-        Self::from_number(Num::Float(value))
+        Self::from_number(RecordNumber::Float(value))
     }
     fn object<const N: usize>(items: [(PyStr, Self); N]) -> Self;
-    fn number(&self) -> Option<Num>;
+    fn number(&self) -> Option<RecordNumber>;
     fn field(&self, key: &str) -> Option<&Self>;
     fn set_field(&mut self, key: PyStr, value: Self);
     fn push_field_list(&mut self, key: &str, value: Self);
-    fn elements(&self) -> Result<Vec<Self>, PyException>;
+    fn elements(&self) -> Result<Vec<Self>, NumberError>;
     fn repr(&self) -> String;
     fn type_name(&self) -> &'static str;
     fn is_truthy(&self) -> bool;
     fn equals_text(&self, label: &str) -> bool;
     fn display_text(&self) -> PyStr;
     fn as_field(&self) -> JsonField<'_>;
-    fn to_wire(&self) -> PyValue;
-    fn to_float(&self) -> Result<f64, PyException>;
-    fn read_value(&self) -> &Self {
-        self
-    }
-    fn required(&self, key: &str) -> Result<&Self, PyException>;
+    fn to_float(&self) -> Result<f64, NumberError>;
+    fn required(&self, key: &str) -> Result<&Self, NumberError>;
 }
 
 impl VerdictValue for Value {
@@ -519,14 +459,14 @@ impl VerdictValue for Value {
     fn string(text: &str) -> Self {
         Self::String(text.to_owned())
     }
-    fn from_number(number: Num) -> Result<Self, VerdictError> {
+    fn from_number(number: RecordNumber) -> Result<Self, VerdictError> {
         use num_traits::ToPrimitive;
         match number {
-            Num::Int(integer) => integer
+            RecordNumber::Int(integer) => integer
                 .to_i64()
                 .map(Number::from)
                 .or_else(|| integer.to_u64().map(Number::from)),
-            Num::Float(number) => Number::from_f64(number),
+            RecordNumber::Float(number) => Number::from_f64(number),
         }
         .map(Self::Number)
         .ok_or(VerdictError::OutsideJson)
@@ -539,7 +479,7 @@ impl VerdictValue for Value {
                 .collect::<Map<_, _>>(),
         )
     }
-    fn number(&self) -> Option<Num> {
+    fn number(&self) -> Option<RecordNumber> {
         self.as_field().number()
     }
     fn field(&self, key: &str) -> Option<&Self> {
@@ -555,7 +495,7 @@ impl VerdictValue for Value {
             values.push(value);
         }
     }
-    fn elements(&self) -> Result<Vec<Self>, PyException> {
+    fn elements(&self) -> Result<Vec<Self>, NumberError> {
         match self {
             Self::Array(items) => Ok(items.clone()),
             Self::Object(map) => Ok(map.keys().cloned().map(Self::String).collect()),
@@ -584,15 +524,12 @@ impl VerdictValue for Value {
     fn as_field(&self) -> JsonField<'_> {
         JsonField::Native(self)
     }
-    fn to_wire(&self) -> PyValue {
-        PyValue::from(self)
-    }
-    fn to_float(&self) -> Result<f64, PyException> {
+    fn to_float(&self) -> Result<f64, NumberError> {
         match self {
             Self::Bool(flag) => Ok(f64::from(u8::from(*flag))),
             Self::Number(number) => Ok(number.as_f64().expect("finite JSON number")),
-            Self::String(text) => float_from_str(&PyStr::new(text)),
-            other => Err(PyException::new(
+            Self::String(text) => float_from_points(PyStr::new(text).code_points()),
+            other => Err(NumberError::new(
                 "TypeError",
                 format!(
                     "float() argument must be a string or a real number, not '{}'",
@@ -601,18 +538,18 @@ impl VerdictValue for Value {
             )),
         }
     }
-    fn required(&self, key: &str) -> Result<&Self, PyException> {
+    fn required(&self, key: &str) -> Result<&Self, NumberError> {
         let message = match self {
             Self::Object(map) => {
                 return map
                     .get(key)
-                    .ok_or_else(|| PyException::new("KeyError", PyStr::new(key).repr()))
+                    .ok_or_else(|| NumberError::new("KeyError", PyStr::new(key).repr()))
             }
             Self::Array(_) => "list indices must be integers or slices, not str".into(),
             Self::String(_) => "string indices must be integers, not 'str'".into(),
             other => format!("'{}' object is not subscriptable", other.type_name()),
         };
-        Err(PyException::new("TypeError", message))
+        Err(NumberError::new("TypeError", message))
     }
 }
 
@@ -641,10 +578,10 @@ impl VerdictValue for Record {
         crate::report_support::ReportValue::from_text(text)
     }
 
-    fn from_number(number: Num) -> Result<Self, VerdictError> {
+    fn from_number(number: RecordNumber) -> Result<Self, VerdictError> {
         Ok(match number {
-            Num::Int(number) => Self::Integer(number.to_string()),
-            Num::Float(number) => Self::Float(number),
+            RecordNumber::Int(number) => Self::Integer(number.to_string()),
+            RecordNumber::Float(number) => Self::Float(number),
         })
     }
 
@@ -657,7 +594,7 @@ impl VerdictValue for Record {
         )
     }
 
-    fn number(&self) -> Option<Num> {
+    fn number(&self) -> Option<RecordNumber> {
         self.as_field().number()
     }
 
@@ -691,7 +628,7 @@ impl VerdictValue for Record {
         }
     }
 
-    fn elements(&self) -> Result<Vec<Self>, PyException> {
+    fn elements(&self) -> Result<Vec<Self>, NumberError> {
         crate::report_support::ReportValue::items(self)
             .map(|items| items.into_owned())
             .map_err(|_| not_iterable(self.type_name()))
@@ -721,17 +658,14 @@ impl VerdictValue for Record {
         JsonField::Open(self)
     }
 
-    fn to_wire(&self) -> PyValue {
-        self.as_field().to_wire()
-    }
 
-    fn to_float(&self) -> Result<f64, PyException> {
+    fn to_float(&self) -> Result<f64, NumberError> {
         self.as_field().coerce_float()
     }
 
-    fn required(&self, key: &str) -> Result<&Self, PyException> {
+    fn required(&self, key: &str) -> Result<&Self, NumberError> {
         crate::report_support::ReportValue::required(self, key).map_err(|error| {
-            PyException::new(
+            NumberError::new(
                 error.class,
                 error.message.to_utf8().expect("lookup diagnostic"),
             )
@@ -739,119 +673,27 @@ impl VerdictValue for Record {
     }
 }
 
-impl VerdictValue for PyValue {
-    fn null_ref() -> &'static Self {
-        &NONE
-    }
-    fn null() -> Self {
-        Self::None
-    }
-    fn boolean(value: bool) -> Self {
-        Self::Bool(value)
-    }
-    fn integer(value: i64) -> Self {
-        Self::int(value)
-    }
-    fn list(items: Vec<Self>) -> Self {
-        Self::List(items)
-    }
-    fn text(text: PyStr) -> Self {
-        Self::Str(text)
-    }
-    fn from_number(number: Num) -> Result<Self, VerdictError> {
-        Ok(number.into_value())
-    }
-    fn object<const N: usize>(items: [(PyStr, Self); N]) -> Self {
-        Self::Dict(dict_of(items))
-    }
-    fn number(&self) -> Option<Num> {
-        num_of(self)
-    }
-    fn field(&self, key: &str) -> Option<&Self> {
-        match self {
-            Self::Dict(map) => map.get(key),
-            _ => None,
-        }
-    }
-    fn set_field(&mut self, key: PyStr, value: Self) {
-        let Self::Dict(map) = self else {
-            unreachable!("verdict record")
-        };
-        map.insert(key, value);
-    }
-    fn push_field_list(&mut self, key: &str, value: Self) {
-        let Self::Dict(map) = self else {
-            unreachable!("verdict record")
-        };
-        if let Some(Self::List(items)) = map.get_mut(key) {
-            items.push(value);
-        }
-    }
-    fn elements(&self) -> Result<Vec<Self>, PyException> {
-        match self {
-            Self::List(items) => Ok(items.clone()),
-            Self::Str(text) => Ok(text
-                .code_points()
-                .iter()
-                .map(|&point| Self::Str(PyStr::from_code_points(vec![point])))
-                .collect()),
-            Self::Dict(map) => Ok(map.iter().map(|(key, _)| Self::Str(key.clone())).collect()),
-            other => Err(not_iterable(other.type_name())),
-        }
-    }
-    fn repr(&self) -> String {
-        PyValue::repr(self)
-    }
-    fn type_name(&self) -> &'static str {
-        PyValue::type_name(self)
-    }
-    fn is_truthy(&self) -> bool {
-        PyValue::is_truthy(self)
-    }
-    fn equals_text(&self, label: &str) -> bool {
-        equals_text(self, label)
-    }
-    fn display_text(&self) -> PyStr {
-        PyValue::display_text(self)
-    }
-    fn as_field(&self) -> JsonField<'_> {
-        JsonField::Wire(self)
-    }
-    fn to_wire(&self) -> PyValue {
-        self.clone()
-    }
-    fn to_float(&self) -> Result<f64, PyException> {
-        float_call(self)
-    }
-    fn read_value(&self) -> &Self {
-        self.peel()
-    }
-    fn required(&self, key: &str) -> Result<&Self, PyException> {
-        subscript(self, key)
-    }
-}
-
-fn not_iterable(type_name: &str) -> PyException {
-    PyException::new("TypeError", format!("'{type_name}' object is not iterable"))
+fn not_iterable(type_name: &str) -> NumberError {
+    NumberError::new("TypeError", format!("'{type_name}' object is not iterable"))
 }
 
 fn field_or_none<'a, V: VerdictValue + 'static>(
     document: &'a V,
     key: &str,
-) -> Result<&'a V, PyException> {
-    let value = document.read_value();
+) -> Result<&'a V, NumberError> {
+    let value = document;
     if value.type_name() != "dict" {
-        return Err(PyException::new(
+        return Err(NumberError::new(
             "AttributeError",
             format!("'{}' object has no attribute 'get'", value.type_name()),
         ));
     }
     Ok(value
         .field(key)
-        .map_or_else(|| V::null_ref(), VerdictValue::read_value))
+        .unwrap_or_else(|| V::null_ref()))
 }
 
-fn required<'a, V: VerdictValue>(document: &'a V, key: &str) -> Result<&'a V, PyException> {
+fn required<'a, V: VerdictValue>(document: &'a V, key: &str) -> Result<&'a V, NumberError> {
     document.required(key)
 }
 
@@ -870,28 +712,52 @@ fn one_of<V: VerdictValue>(value: &V, names: &[&str]) -> bool {
 fn positive<V: VerdictValue>(value: &V) -> bool {
     use num_bigint::Sign;
     match value.number() {
-        Some(Num::Int(number)) => number.sign() == Sign::Plus,
-        Some(Num::Float(number)) => number > 0.0,
+        Some(RecordNumber::Int(number)) => number.sign() == Sign::Plus,
+        Some(RecordNumber::Float(number)) => number > 0.0,
         None => false,
     }
 }
 
-fn compare_values<V: VerdictValue>(op: Compare, left: &V, right: &V) -> Result<bool, PyException> {
-    let order = match (left.number(), right.number()) {
-        (Some(Num::Int(a)), Some(Num::Int(b))) => Some(a.cmp(&b)),
-        (Some(Num::Float(a)), Some(Num::Float(b))) => a.partial_cmp(&b),
-        _ => return compare(op, &left.to_wire(), &right.to_wire()),
+#[derive(Clone, Copy)]
+enum Compare {
+    Less,
+    LessEqual,
+    Greater,
+}
+
+impl Compare {
+    fn symbol(self) -> &'static str {
+        match self {
+            Self::Less => "<",
+            Self::LessEqual => "<=",
+            Self::Greater => ">",
+        }
+    }
+}
+
+fn compare_values<V: VerdictValue>(op: Compare, left: &V, right: &V) -> Result<bool, NumberError> {
+    let order = if let (Some(left), Some(right)) = (left.number(), right.number()) {
+        left.order(&right)
+    } else if let (Some(left), Some(right)) = (
+        left.as_field().text_points(),
+        right.as_field().text_points(),
+    ) {
+        Some(left.code_points().cmp(right.code_points()))
+    } else {
+        return Err(NumberError::new(
+            "TypeError",
+            format!("'{}' not supported between instances of '{}' and '{}'", op.symbol(), left.type_name(), right.type_name()),
+        ));
     };
     Ok(order.is_some_and(|order| match op {
         Compare::Less => order.is_lt(),
         Compare::LessEqual => order.is_le(),
         Compare::Greater => order.is_gt(),
-        Compare::GreaterEqual => order.is_ge(),
     }))
 }
 
-fn arithmetic_error(operator: &str, left: &str, right: &str) -> PyException {
-    PyException::new(
+fn arithmetic_error(operator: &str, left: &str, right: &str) -> NumberError {
+    NumberError::new(
         "TypeError",
         format!("unsupported operand type(s) for {operator}: '{left}' and '{right}'"),
     )
@@ -899,29 +765,37 @@ fn arithmetic_error(operator: &str, left: &str, right: &str) -> PyException {
 
 fn multiply_values<V: VerdictValue>(left: &V, right: &V) -> Result<V, VerdictError> {
     let number = match (left.number(), right.number()) {
-        (Some(Num::Int(a)), Some(Num::Int(b))) => Num::Int(a * b),
-        (Some(a), Some(b)) => Num::Float(a.to_f64()? * b.to_f64()?),
-        _ => num_of(&multiply(&left.to_wire(), &right.to_wire())?).expect("numeric product"),
+        (Some(RecordNumber::Int(a)), Some(RecordNumber::Int(b))) => RecordNumber::Int(a * b),
+        (Some(a), Some(b)) => RecordNumber::Float(a.to_f64()? * b.to_f64()?),
+        _ => {
+            let (left, right) = (left.type_name(), right.type_name());
+            if (matches!(left, "str" | "list") && right == "float")
+                || (matches!(right, "str" | "list") && left == "float")
+            {
+                return Err(NumberError::new("TypeError", "can't multiply sequence by non-int of type 'float'").into());
+            }
+            return Err(arithmetic_error("*", left, right).into());
+        }
     };
     V::from_number(number)
 }
 
 fn subtract_values<V: VerdictValue>(left: &V, right: &V) -> Result<V, VerdictError> {
     let number = match (left.number(), right.number()) {
-        (Some(Num::Int(a)), Some(Num::Int(b))) => Num::Int(a - b),
-        (Some(a), Some(b)) => Num::Float(a.to_f64()? - b.to_f64()?),
+        (Some(RecordNumber::Int(a)), Some(RecordNumber::Int(b))) => RecordNumber::Int(a - b),
+        (Some(a), Some(b)) => RecordNumber::Float(a.to_f64()? - b.to_f64()?),
         _ => return Err(arithmetic_error("-", left.type_name(), right.type_name()).into()),
     };
     V::from_number(number)
 }
 
-fn divide_values<V: VerdictValue>(left: &V, right: &V) -> Result<f64, PyException> {
+fn divide_values<V: VerdictValue>(left: &V, right: &V) -> Result<f64, NumberError> {
     let (Some(a), Some(b)) = (left.number(), right.number()) else {
         return Err(arithmetic_error("/", left.type_name(), right.type_name()));
     };
     let (a, b) = (a.to_f64()?, b.to_f64()?);
     if b == 0.0 {
-        return Err(PyException::new(
+        return Err(NumberError::new(
             "ZeroDivisionError",
             "float division by zero",
         ));
@@ -929,9 +803,9 @@ fn divide_values<V: VerdictValue>(left: &V, right: &V) -> Result<f64, PyExceptio
     Ok(a / b)
 }
 
-fn format_percent<V: VerdictValue>(value: &V, places: u32) -> Result<String, PyException> {
+fn format_percent<V: VerdictValue>(value: &V, places: u32) -> Result<String, NumberError> {
     let number = value.number().ok_or_else(|| {
-        PyException::new(
+        NumberError::new(
             "TypeError",
             format!("must be real number, not {}", value.type_name()),
         )
@@ -939,18 +813,11 @@ fn format_percent<V: VerdictValue>(value: &V, places: u32) -> Result<String, PyE
     Ok(format_fixed_decimal(number.to_f64()?, places))
 }
 
-fn wire(document: &VerdictDocument) -> Cow<'_, PyValue> {
-    match document {
-        VerdictDocument::Native(_) | VerdictDocument::Open(_) => Cow::Owned(document.value().to_wire()),
-        VerdictDocument::Wire(value) => Cow::Borrowed(value),
-    }
-}
-
 pub(crate) fn compute_verdict(
     measured: &VerdictDocument,
     roofline: &VerdictDocument,
     opts: &VerdictDocument,
-) -> Result<VerdictDocument, PyException> {
+) -> Result<VerdictDocument, NumberError> {
     if let (
         VerdictDocument::Native(measured),
         VerdictDocument::Native(roofline),
@@ -963,56 +830,31 @@ pub(crate) fn compute_verdict(
             Err(VerdictError::OutsideJson) => {}
         }
     }
-    if ![measured, roofline, opts]
-        .iter()
-        .any(|document| matches!(document, VerdictDocument::Wire(_)))
-    {
-        return evaluate_verdict(
-            &measured.clone().into_open(),
-            &roofline.clone().into_open(),
-            &opts.clone().into_open(),
-        )
-        .map(VerdictDocument::Open)
-        .map_err(VerdictError::into_exception);
-    }
-    evaluate_verdict(&*wire(measured), &*wire(roofline), &*wire(opts))
-        .map(VerdictDocument::Wire)
-        .map_err(VerdictError::into_exception)
+    evaluate_verdict(
+        &measured.clone().into_open(),
+        &roofline.clone().into_open(),
+        &opts.clone().into_open(),
+    )
+    .map(VerdictDocument::Open)
+    .map_err(VerdictError::into_exception)
 }
 
-/// The verdict at the historical library and JSONL boundary.
+/// The verdict at the ordered library and JSONL boundary.
 pub fn build_verdict(
-    measured: &PyValue,
-    roofline: &PyValue,
-    opts: &PyValue,
-) -> Result<PyValue, PyException> {
-    let measured = VerdictDocument::from_wire(measured.clone());
-    let roofline = VerdictDocument::from_wire(roofline.clone());
-    let opts = VerdictDocument::from_wire(opts.clone());
-    compute_verdict(&measured, &roofline, &opts).map(VerdictDocument::into_wire)
+    measured: &Record,
+    roofline: &Record,
+    opts: &Record,
+) -> Result<Record, NumberError> {
+    evaluate_verdict(measured, roofline, opts).map_err(VerdictError::into_exception)
 }
 
-/// The declaration and provenance record at the historical library boundary.
+/// The declaration and provenance record.
 pub fn resolve_spec_axis(
-    spec_declared: &PyValue,
-    roofline: &PyValue,
-    measured: &PyValue,
-) -> Result<PyDict, PyException> {
-    let result = match (
-        Value::try_from(spec_declared),
-        Value::try_from(roofline),
-        Value::try_from(measured),
-    ) {
-        (Ok(spec_declared), Ok(roofline), Ok(measured)) => PyValue::from(
-            spec_axis(&spec_declared, &roofline, &measured)
-                .map_err(VerdictError::into_exception)?,
-        ),
-        _ => spec_axis(spec_declared, roofline, measured).map_err(VerdictError::into_exception)?,
-    };
-    let PyValue::Dict(record) = result else {
-        unreachable!("spec axis is a record")
-    };
-    Ok(record)
+    spec_declared: &Record,
+    roofline: &Record,
+    measured: &Record,
+) -> Result<Record, NumberError> {
+    spec_axis(spec_declared, roofline, measured).map_err(VerdictError::into_exception)
 }
 
 // ── spec axis ───────────────────────────────────────────────────────────────────
@@ -1293,11 +1135,11 @@ fn evaluate_verdict<V: VerdictValue>(
     ]);
     let Some(selected) = selected else {
         return Err(match authority.type_name() {
-            "list" | "dict" => PyException::new(
+            "list" | "dict" => NumberError::new(
                 "TypeError",
                 format!("unhashable type: '{}'", authority.type_name()),
             ),
-            _ => PyException::new("KeyError", authority.repr()),
+            _ => NumberError::new("KeyError", authority.repr()),
         }
         .into());
     };

@@ -1,14 +1,15 @@
 //! `json.loads(bytes)` / `json.load(binary_file)`: JSON from raw bytes, decoded the way CPython 3.12 does it.
 //!
-//! A file opened as text is strict UTF-8 ([`crate::pyjson::decode_file_text`]). An HTTP response is read as bytes, and
+//! A file opened as text is strict UTF-8 ([`agent_runtime_support::text::decode_file_utf8`]). An HTTP response is read as bytes, and
 //! `json.loads` then guesses the encoding from the first bytes (`json.detect_encoding`) and decodes with the
 //! `surrogatepass` error handler - so a byte-order mark, UTF-16 and UTF-32 bodies are accepted, a lone surrogate
 //! survives into the text, and everything else that cannot be decoded is a `UnicodeDecodeError` with CPython's text.
 //! The decoded text is then parsed by the same decoder as every other JSON text of this crate.
 
-use crate::pyjson::{loads_text_objects, LoadError};
+use agent_runtime_support::json::wire::{self, Record};
+use crate::guidellm::Failure;
+use crate::repeat_api_cli::wire_load_failure;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::PyValue;
 
 const BOM_UTF8: [u8; 3] = [0xEF, 0xBB, 0xBF];
 const BOM_UTF16_LE: [u8; 2] = [0xFF, 0xFE];
@@ -66,10 +67,15 @@ fn detect_encoding(bytes: &[u8]) -> Encoding {
 }
 
 /// `json.loads(data)` for `bytes`: detect the encoding, decode with `surrogatepass`, parse. Failures are
-/// [`LoadError::Encoding`] (the `UnicodeDecodeError` text) or the parse errors of the JSON decoder.
-pub fn loads_bytes(bytes: &[u8]) -> Result<PyValue, LoadError> {
-    let text = decode_bytes(bytes).map_err(LoadError::Encoding)?;
-    loads_text_objects(&text)
+/// a `UnicodeDecodeError` or a parse error of the JSON decoder.
+pub fn loads_bytes(bytes: &[u8]) -> Result<Record, Failure> {
+    let text = decode_bytes(bytes).map_err(|message| Failure::new("UnicodeDecodeError", &message))?;
+    let document = if let Some(utf8) = text.to_utf8() {
+        wire::from_str(&utf8).map(|document| Record::decode(document.root()))
+    } else {
+        wire::from_code_points(text.code_points().iter().copied(), false)
+    };
+    document.map_err(|error| wire_load_failure(&error))
 }
 
 /// `data.decode(detect_encoding(data), "surrogatepass")`.
@@ -332,7 +338,7 @@ mod tests {
     #[test]
     fn json_is_read_from_bytes() {
         let value = loads_bytes(b"\xEF\xBB\xBF{\"tag_name\":\"v1.2.3\"}").expect("BOM JSON");
-        assert_eq!(value.dumps_ascii().unwrap(), "{\"tag_name\": \"v1.2.3\"}");
+        assert_eq!(value.encode(wire::Format::Ascii).unwrap().to_utf8().unwrap(), "{\"tag_name\": \"v1.2.3\"}");
         assert!(loads_bytes(b"").is_err());
     }
 }

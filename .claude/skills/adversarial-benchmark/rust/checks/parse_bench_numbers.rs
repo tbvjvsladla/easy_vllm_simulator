@@ -7,38 +7,30 @@
 #[path = "common.rs"]
 mod common;
 
-use agent_runtime_support::pynumber::{float_from_int, float_from_str, int_from_str, round_to_two_places};
-use common::{load_jsonl, text_of};
+use agent_runtime_support::decimal::{float_from_int, float_from_points, int_from_points, round_to_two_places};
+use common::{wire_lines, wire_points, wire_text};
 use num_bigint::BigInt;
-use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{float_repr, PyValue};
-
-fn python_text(record: &agent_runtime_support::pyvalue::PyDict) -> PyStr {
-    match record.get("input") {
-        Some(PyValue::Str(text)) => text.clone(),
-        other => panic!("input must be a string, got {other:?}"),
-    }
-}
+use agent_runtime_support::repr_text::exact::float_repr;
 
 #[test]
 fn conversions_match_the_interpreter() {
     let mut failures = Vec::new();
-    let records = load_jsonl("parse_bench/numbers.jsonl");
+    let records = wire_lines("parse_bench/numbers.jsonl");
     assert!(
         records.len() >= 2000,
         "golden set shrank: {}",
         records.len()
     );
     for record in &records {
-        let kind = text_of(record.get("kind"));
-        let want = text_of(record.get("want"));
-        let input = python_text(record);
-        let got = match kind.as_str() {
-            "float_str" => match float_from_str(&input) {
+        let kind = wire_text(record.get("kind"));
+        let want = wire_text(record.get("want"));
+        let input = wire_points(record.get("input"));
+        let got = match kind {
+            "float_str" => match float_from_points(input.code_points()) {
                 Ok(number) => float_repr(number),
                 Err(error) => error.class.to_string(),
             },
-            "int_str" => match int_from_str(&input) {
+            "int_str" => match int_from_points(input.code_points()) {
                 Ok(number) => number.to_string(),
                 Err(error) => format!(
                     "{}:{}",

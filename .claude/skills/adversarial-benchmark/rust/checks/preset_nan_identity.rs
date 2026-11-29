@@ -4,26 +4,35 @@
 //! numeric `==` of two NaNs stays false. The YAML reader (`agent_runtime_support::yaml`) refuses `.nan`, so a YAML
 //! document never brings a NaN object: that refusal is the contract checked last.
 //!
-//! The identity is the object itself (an `Arc` carried as `PyValue::Shared`), not a number inside the float, so these
-//! checks need no count of loads or nodes: separate objects are separate allocations whatever their number.
+//! Tagged arguments retain explicit object references. Ordinary JSON readers keep an IEEE float, while preset
+//! membership and container equality apply the shared JSON literal rule.
 
-use agent_runtime_support::pyjson::{loads, loads_objects};
-use agent_runtime_support::pysort::{py_eq, same_or_eq};
-use agent_runtime_support::pyvalue::{nan_object, same_nan_object, PyValue};
+use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::yaml;
+use std::sync::Arc;
+use sweep_stop::bench_preset::{equal_records, same_literal};
+use sweep_stop::typed_wire::Argument;
 
-fn items(value: &PyValue) -> Vec<PyValue> {
-    match value.peel() {
-        PyValue::List(items) => items.clone(),
-        other => panic!("not a list: {}", other.type_name()),
-    }
+fn items(text: &str) -> Vec<Record> {
+    let document = wire::from_str(text).unwrap();
+    let Record::Array(items) = Record::decode(document.root()) else {
+        panic!("expected array")
+    };
+    items
+}
+
+fn same_nan_object(left: &Argument, right: &Argument) -> bool {
+    matches!((left, right), (Argument::Ref(a), Argument::Ref(b))
+        if Arc::ptr_eq(a, b) && matches!(a.as_ref(), Argument::Float(n) if n.is_nan()))
+}
+
+fn nan_object() -> Argument {
+    Argument::Ref(Arc::new(Argument::Float(f64::NAN)))
 }
 
 #[test]
 fn tagged_arguments_keep_identity_and_ordered_key_replacement() {
-    use agent_runtime_support::json::wire;
-    use std::sync::Arc;
-    use sweep_stop::typed_wire::{Argument, Decoder};
+    use sweep_stop::typed_wire::Decoder;
 
     let input = r#"[
         {"t":"list","id":1,"v":[{"t":"ref","id":1},{"t":"float","repr":"nan","nan_id":7}]},
@@ -62,35 +71,29 @@ fn tagged_arguments_keep_identity_and_ordered_key_replacement() {
 
 #[test]
 fn json_nan_is_one_object_for_the_process() {
-    let pair = items(&loads_objects("[NaN,NaN]").unwrap());
-    let other = items(&loads_objects("[NaN]").unwrap());
-    assert!(same_nan_object(&pair[0], &pair[1]) && same_nan_object(&pair[0], &other[0]));
-    assert!(!py_eq(&pair[0], &pair[1]), "numeric == of NaN stays false");
+    let pair = items("[NaN,NaN]");
+    let other = items("[NaN]");
+    assert!(same_literal(&pair[0], &pair[1]) && same_literal(&pair[0], &other[0]));
     assert!(
-        same_or_eq(&pair[0], &pair[1]),
-        "`in` and container equality find the same object"
+        !equal_records(&pair[0], &pair[1]),
+        "numeric == of NaN stays false"
     );
     assert!(
-        py_eq(
-            &PyValue::List(vec![pair[0].clone()]),
-            &PyValue::List(vec![pair[1].clone()])
+        equal_records(
+            &Record::Array(vec![pair[0].clone()]),
+            &Record::Array(vec![pair[1].clone()])
         ),
         "[nan] == [nan] holds one object"
     );
-    assert!(
-        matches!(pair[0].peel(), PyValue::Float(number) if number.is_nan()),
-        "it is a NaN to every reader"
-    );
+    assert!(matches!(pair[0], Record::Float(number) if number.is_nan()));
 }
 
 #[test]
 fn the_plain_decoder_keeps_plain_floats_for_its_readers() {
-    let plain = items(&loads("[NaN,NaN]").unwrap());
-    assert!(
-        matches!(plain[0], PyValue::Float(number) if number.is_nan()),
-        "readers that match on Float see Float"
-    );
-    assert!(!same_nan_object(&plain[0], &plain[1]) && !same_or_eq(&plain[0], &plain[1]));
+    let plain = items("[NaN,NaN]");
+    assert!(matches!(plain[0], Record::Float(number) if number.is_nan()));
+    assert!(matches!(plain[1], Record::Float(number) if number.is_nan()));
+    assert!(!equal_records(&plain[0], &plain[1]));
 }
 
 #[test]
@@ -112,20 +115,22 @@ fn identity_is_the_object_not_a_number_so_it_cannot_collide() {
     // two objects stay two objects however many exist; a reference-copy of one stays that one
     let first = nan_object();
     let second = nan_object();
-    assert!(same_nan_object(&first, &first.clone()) && same_or_eq(&first, &first.clone()));
-    assert!(!same_nan_object(&first, &second) && !same_or_eq(&first, &second));
-    let many: Vec<PyValue> = (0..2000).map(|_| nan_object()).collect();
+    assert!(same_nan_object(&first, &first.clone()));
+    assert!(!same_nan_object(&first, &second));
+    let many: Vec<Argument> = (0..2000).map(|_| nan_object()).collect();
     for (index, value) in many.iter().enumerate() {
         assert!(same_nan_object(value, &value.clone()));
         assert!(!same_nan_object(value, &many[(index + 1) % many.len()]));
     }
     // numeric equality is a separate question and stays false for every pair, including an object with itself
-    assert!(!py_eq(&first, &first.clone()) && !py_eq(&first, &second));
+    assert!(
+        matches!((first.deref(), second.deref()), (Argument::Float(a), Argument::Float(b)) if *a != *a && a != b)
+    );
 }
 
 #[test]
 fn a_bare_float_nan_is_an_object_nobody_shares() {
-    let bare = PyValue::Float(f64::NAN);
-    assert!(!same_nan_object(&bare, &bare.clone()) && !same_or_eq(&bare, &bare.clone()));
-    assert!(!py_eq(&PyValue::Float(f64::NAN), &PyValue::Float(f64::NAN)));
+    let bare = Argument::Float(f64::NAN);
+    assert!(!same_nan_object(&bare, &bare.clone()));
+    assert!(matches!(bare, Argument::Float(value) if value != value));
 }

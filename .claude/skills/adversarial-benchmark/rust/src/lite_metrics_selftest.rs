@@ -14,9 +14,9 @@ use crate::lite_metrics::{
     node_capacity, read_lite_verdict, render_multi, render_single, requests_ok, GenTpsSource,
     LiteVerdict, RequestsCheck, LITE_EXIT_CODES, LITE_VERDICT_NAMES,
 };
-use crate::pyjson::loads;
+use crate::report_support::ReportValue;
+use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
 use crate::selftest::SelfTestReport;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -38,66 +38,57 @@ impl Recorder {
     }
 }
 
-fn document(json: &str) -> PyValue {
-    loads(json).expect("fixture JSON is valid")
+fn document(json: &str) -> Record {
+    let document = wire::from_str(json).expect("fixture JSON is valid");
+    Record::decode(document.root())
 }
 
-fn verdict_of(raw: &PyValue) -> Result<(LiteVerdict, i64), String> {
+fn verdict_of(raw: &Record) -> Result<(LiteVerdict, i64), String> {
     let built = build(raw).map_err(|failure| failure.line().to_utf8().unwrap_or_default())?;
     let judgement = judge_lite(raw, &built.to_value())
         .map_err(|failure| failure.line().to_utf8().unwrap_or_default())?;
     Ok((judgement.verdict, judgement.verdict.exit_code()))
 }
 
-fn with(raw: &PyValue, key: &str, value: PyValue) -> PyValue {
-    let mut map = match raw {
-        PyValue::Dict(map) => map.clone(),
-        _ => PyDict::new(),
-    };
-    map.set(key, value);
-    PyValue::Dict(map)
+fn with(raw: &Record, key: &str, value: Record) -> Record {
+    let mut record = if raw.is_object() { raw.clone() } else { Record::Object(Vec::new()) };
+    record.set(key, value);
+    record
 }
 
 /// The owner's D1 fixture with its bench file names resolved beside it, or why it cannot be used.
-fn load_fixture(path: &Path) -> Result<PyValue, String> {
+fn load_fixture(path: &Path) -> Result<Record, String> {
     let location = path.to_string_lossy().into_owned();
-    let raw = load_json(&PyValue::str(&location))
+    let raw = load_json(&Record::string(&location))
         .map_err(|failure| failure.line().to_utf8().unwrap_or_default())?
         .ok_or_else(|| format!("fixture {location} is not readable JSON"))?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut resolved = match raw {
-        PyValue::Dict(map) => map,
-        _ => return Err(format!("fixture {location} is not a JSON object")),
-    };
+    let mut resolved = raw;
+    if !resolved.is_object() {
+        return Err(format!("fixture {location} is not a JSON object"));
+    }
     for key in ["bench_cold_json", "bench_warm_json"] {
         let name = match resolved.get(key) {
-            Some(PyValue::Str(name)) => name.to_utf8().unwrap_or_default(),
+            Some(Record::String(name)) => name.as_str().unwrap_or_default(),
             _ => return Err(format!("fixture {location} declares no {key}")),
         };
         let sibling = parent.join(name);
         if !sibling.is_file() {
             return Err(format!("fixture sibling {} is missing", sibling.display()));
         }
-        resolved.set(key, PyValue::str(&sibling.to_string_lossy()));
+        resolved.set(key, Record::string(&sibling.to_string_lossy()));
     }
-    Ok(PyValue::Dict(resolved))
+    Ok(resolved)
 }
 
-fn fixture_checks(rec: &mut Recorder, fixture: &PyValue) {
-    let cold_completed = match fixture {
-        PyValue::Dict(map) => map
-            .get("bench_cold_json")
-            .and_then(|path| load_json(path).ok().flatten()),
-        _ => None,
-    }
-    .and_then(|bench| match bench {
-        PyValue::Dict(map) => map.get("completed").cloned(),
-        _ => None,
-    });
+fn fixture_checks(rec: &mut Recorder, fixture: &Record) {
+    let cold_completed = fixture.get("bench_cold_json")
+        .and_then(|path| load_json(path).ok().flatten())
+        .and_then(|bench| bench.get("completed").cloned());
     rec.check(
         "D1 fixture has the real shape: rc 0 while the result file says nothing completed",
-        matches!(fixture, PyValue::Dict(map) if map.get("bench_cold_rc") == Some(&PyValue::int(0)))
-            && cold_completed == Some(PyValue::int(0)),
+        fixture.get("bench_cold_rc") == Some(&Record::int(0))
+            && cold_completed == Some(Record::int(0)),
     );
     rec.check(
         "D1 connection refused -> measurement_path_failed, exit 6 (a harness defect, not a server failure)",
@@ -105,12 +96,12 @@ fn fixture_checks(rec: &mut Recorder, fixture: &PyValue) {
     );
     rec.check(
         "D1 negative control: a reachable client plane does not turn the connection-error text into a server failure",
-        verdict_of(&with(fixture, "client_plane_health", PyValue::str("200")))
+        verdict_of(&with(fixture, "client_plane_health", Record::string("200")))
             == Ok((LiteVerdict::MeasurementPathFailed, 6)),
     );
     rec.check(
         "D1 host plane dead too (server died while measured) -> server_failed, exit 7",
-        verdict_of(&with(fixture, "host_health_after", PyValue::str("000")))
+        verdict_of(&with(fixture, "host_health_after", Record::string("000")))
             == Ok((LiteVerdict::ServerFailed, 7)),
     );
 }
@@ -128,7 +119,7 @@ fn core_checks(rec: &mut Recorder) {
     );
     rec.check(
         "read_lite_verdict: absent, out-of-vocabulary or the retired spelling is None, a stored verdict is read back",
-        read_lite_verdict(&PyValue::None).is_none()
+        read_lite_verdict(&Record::Null).is_none()
             && read_lite_verdict(&document("{}")).is_none()
             && read_lite_verdict(&document(r#"{"lite_verdict": "ok"}"#)).is_none()
             && read_lite_verdict(&document(r#"{"lite_verdict": "pass"}"#)).is_none()
@@ -158,11 +149,11 @@ fn core_checks(rec: &mut Recorder) {
     rec.check(
         "accept length is the bench's own number: no rounding, a bool is not a number",
         matches!(
-            accept_len_from_bench(&document(r#"{"spec_decode_acceptance_length": 1.2345}"#), &PyValue::str("warm")),
-            Ok(Some(accept)) if accept.value() == PyValue::Float(1.2345)
+            accept_len_from_bench(&document(r#"{"spec_decode_acceptance_length": 1.2345}"#), &Record::string("warm")),
+            Ok(Some(accept)) if accept.value() == Record::Float(1.2345)
                 && accept.source.equals("warm.spec_decode_acceptance_length")
         ) && matches!(
-            accept_len_from_bench(&document(r#"{"spec_decode_acceptance_length": true}"#), &PyValue::str("warm")),
+            accept_len_from_bench(&document(r#"{"spec_decode_acceptance_length": true}"#), &Record::string("warm")),
             Ok(None)
         ),
     );
@@ -173,22 +164,22 @@ fn core_checks(rec: &mut Recorder) {
     let unified = document("{}");
     rec.check(
         "node capacity: nvidia-smi figure, else the master's serve-log total, else N/A (never invented)",
-        node_capacity(&node, &engine, &PyValue::Bool(false)).is_ok_and(|cap| {
+        node_capacity(&node, &engine, &Record::Bool(false)).is_ok_and(|cap| {
             cap.gpu.equals("8.0 GiB (50%)") && cap.ram.equals("16.0 GiB (50%)")
-        }) && node_capacity(&unified, &engine, &PyValue::Bool(true))
+        }) && node_capacity(&unified, &engine, &Record::Bool(true))
             .is_ok_and(|cap| cap.gpu.equals("~34.2 GiB (serve-log 분해; nvidia-smi N/A)"))
-            && node_capacity(&unified, &engine, &PyValue::Bool(false)).is_ok_and(|cap| {
+            && node_capacity(&unified, &engine, &Record::Bool(false)).is_ok_and(|cap| {
                 cap.gpu.equals("N/A (통합메모리 nvidia-smi 미보고 · serve-log 분해 없음)")
                     && cap.ram.equals("N/A")
             }),
     );
     let cap = document(r#"{"gpu": "8 GiB", "ram": "16 GiB"}"#);
     let single = render_single(
-        &PyValue::Float(40.0),
+        &Record::Float(40.0),
         &cap,
-        &PyValue::Float(125.5),
-        &PyValue::Float(20.0),
-        &PyValue::int(16),
+        &Record::Float(125.5),
+        &Record::Float(20.0),
+        &Record::int(16),
     );
     rec.check(
         "single table: five rows, KV share of the GPU total",
@@ -199,10 +190,10 @@ fn core_checks(rec: &mut Recorder) {
         }),
     );
     let multi = render_multi(
-        &PyValue::None,
-        &PyValue::None,
+        &Record::Null,
+        &Record::Null,
         &document(r#"{"main": {"gpu": "8 GiB", "ram": "16 GiB"}, "sub": null}"#),
-        &PyValue::None,
+        &Record::Null,
     );
     rec.check(
         "multi table: N/A where there is no value, the sub column marks the failed probe",
@@ -214,11 +205,11 @@ fn core_checks(rec: &mut Recorder) {
     );
     rec.check(
         "request counts: all completed with tokens passes; a missing file, a count or a failure is rejected with its reason",
-        requests_ok(&document(r#"{"completed": 1, "failed": 0, "total_output_tokens": 10}"#), &PyValue::int(1))
+        requests_ok(&document(r#"{"completed": 1, "failed": 0, "total_output_tokens": 10}"#), &Record::int(1))
             == Ok(RequestsCheck::AllSucceeded)
-            && requests_ok(&PyValue::None, &PyValue::int(1))
+            && requests_ok(&Record::Null, &Record::int(1))
                 == Ok(RequestsCheck::Rejected(PyStr::new("결과 파일 없음")))
-            && requests_ok(&document(r#"{"completed": 2, "failed": 0, "total_output_tokens": 10}"#), &PyValue::int(1))
+            && requests_ok(&document(r#"{"completed": 2, "failed": 0, "total_output_tokens": 10}"#), &Record::int(1))
                 == Ok(RequestsCheck::Rejected(PyStr::new("completed=2 ≠ 요청 1"))),
     );
     let log = decode_log_text(

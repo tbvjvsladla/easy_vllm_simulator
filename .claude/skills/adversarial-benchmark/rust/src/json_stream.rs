@@ -22,7 +22,8 @@ use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::pyfs::{os_error_class, os_string};
 use agent_runtime_support::text::{EncodeFailure, CodePointString as PyStr};
-use crate::pyvalue::{json_key, NonStringKey, PyValue};
+use crate::campaign_record::{dump_open, record_encode_failure};
+use agent_runtime_support::json::wire::{Format, Record};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -52,7 +53,7 @@ pub fn recursion_error() -> Failure {
 /// frame number of the outermost container's generator (for a call made by `main()` of a script it is 5: module,
 /// `main`, `dump`, `_iterencode`, `_iterencode_dict`).
 pub fn dump_indented(
-    value: &PyValue,
+    value: &Record,
     indent: usize,
     top_frame: usize,
     sink: &mut dyn ChunkSink,
@@ -62,6 +63,18 @@ pub fn dump_indented(
         sink,
     };
     encoder.value(value, 0, top_frame)
+}
+
+/// Render an ordered record as one indented document.
+pub fn render_indented(value: &Record, indent: usize) -> Res<PyStr> {
+    dump_open(value, Some(indent), false, false).map_err(record_encode_failure)
+}
+
+/// Render an ordered record as compact ASCII JSON.
+pub fn render_compact_ascii(value: &Record) -> Res<String> {
+    dump_open(value, None, true, true)
+        .map(|text| text.to_utf8().expect("ASCII JSON"))
+        .map_err(record_encode_failure)
 }
 
 struct Encoder<'a> {
@@ -104,7 +117,7 @@ impl Encoder<'_> {
     }
 
     /// One scalar as a chunk of its own.
-    fn scalar(&mut self, scalar: &PyValue, frame: usize) -> Res<()> {
+    fn scalar(&mut self, scalar: &Record, frame: usize) -> Res<()> {
         match scalar_piece(scalar, frame)? {
             Piece::Ascii(piece) => self.ascii(&piece),
             Piece::Text(piece) => self.chunk(&piece),
@@ -112,13 +125,13 @@ impl Encoder<'_> {
     }
 
     /// `_iterencode(o, level)` for the outermost value.
-    fn value(&mut self, value: &PyValue, level: usize, frame: usize) -> Res<()> {
-        match value.peel() {
-            PyValue::List(items) | PyValue::Tuple(items) => {
+    fn value(&mut self, value: &Record, level: usize, frame: usize) -> Res<()> {
+        match value {
+            Record::Array(items) => {
                 enter(frame)?;
                 self.list(items, level, frame)
             }
-            PyValue::Dict(_) => {
+            Record::Object(_) => {
                 enter(frame)?;
                 self.dict(value, level, frame)
             }
@@ -126,11 +139,9 @@ impl Encoder<'_> {
         }
     }
 
-    fn dict(&mut self, value: &PyValue, level: usize, frame: usize) -> Res<()> {
-        let PyValue::Dict(map) = value.peel() else {
-            unreachable!("caller checked the kind")
-        };
-        if map.is_empty() {
+    fn dict(&mut self, value: &Record, level: usize, frame: usize) -> Res<()> {
+        let fields = value.members();
+        if fields.is_empty() {
             return self.ascii("{}");
         }
         self.ascii("{")?;
@@ -138,16 +149,12 @@ impl Encoder<'_> {
         let newline = self.newline_indent(level);
         let separator = format!(",{newline}");
         self.ascii(&newline)?;
-        for (position, (other, key, item)) in map.keyed_entries().enumerate() {
+        for (position, (key, item)) in fields.iter().enumerate() {
             if position > 0 {
                 self.ascii(&separator)?;
             }
             let mut encoded_key = PyStr::default();
-            match other {
-                // `None`, booleans and numbers are keys as their JSON spelling (`null`, `true`, `1.5`), quoted.
-                Some(other) => key_text(other)?.write_json(&mut encoded_key, false),
-                None => key.write_json(&mut encoded_key, false),
-            }
+            PyStr::from_code_points(key.code_points().collect()).write_json(&mut encoded_key, false);
             self.chunk(&encoded_key)?;
             self.ascii(": ")?;
             self.item(item, level, frame)?;
@@ -158,13 +165,13 @@ impl Encoder<'_> {
     }
 
     /// A dict value: scalars are chunks of their own, containers are generators one frame deeper.
-    fn item(&mut self, item: &PyValue, level: usize, frame: usize) -> Res<()> {
-        match item.peel() {
-            PyValue::List(items) | PyValue::Tuple(items) => {
+    fn item(&mut self, item: &Record, level: usize, frame: usize) -> Res<()> {
+        match item {
+            Record::Array(items) => {
                 let child = child_frame(frame)?;
                 self.list(items, level, child)
             }
-            PyValue::Dict(_) => {
+            Record::Object(_) => {
                 let child = child_frame(frame)?;
                 self.dict(item, level, child)
             }
@@ -172,7 +179,7 @@ impl Encoder<'_> {
         }
     }
 
-    fn list(&mut self, items: &[PyValue], level: usize, frame: usize) -> Res<()> {
+    fn list(&mut self, items: &[Record], level: usize, frame: usize) -> Res<()> {
         if items.is_empty() {
             return self.ascii("[]");
         }
@@ -184,13 +191,13 @@ impl Encoder<'_> {
             if position > 0 {
                 lead.clone_from(&separator);
             }
-            match item.peel() {
-                PyValue::List(inner) | PyValue::Tuple(inner) => {
+            match item {
+                Record::Array(inner) => {
                     self.ascii(&lead)?;
                     let child = child_frame(frame)?;
                     self.list(inner, level, child)?;
                 }
-                PyValue::Dict(_) => {
+                Record::Object(_) => {
                     self.ascii(&lead)?;
                     let child = child_frame(frame)?;
                     self.dict(item, level, child)?;
@@ -226,54 +233,22 @@ enum Piece {
     Text(PyStr),
 }
 
-/// What `json.dump` writes for a dict key that is not a string.
-fn key_text(key: &NonStringKey) -> Res<PyStr> {
-    json_key(key).map_err(|error| {
-        let rendered = error.to_string();
-        Failure::new(
-            error.python_type(),
-            rendered
-                .strip_prefix(&format!("{}: ", error.python_type()))
-                .unwrap_or(&rendered),
-        )
-    })
-}
-
-/// The chunk of a scalar (`_encoder(str)`, `null`, `true`, `false`, `int.__repr__`, `float.__repr__`), or the
-/// failure of a value JSON cannot carry. `frame` is the frame of the container writing it: a float goes through the
-/// encoder's Python helper `floatstr`, one frame deeper, while strings and integers are built-in calls.
-fn scalar_piece(value: &PyValue, frame: usize) -> Res<Piece> {
-    if matches!(value, PyValue::Float(_)) {
-        enter(frame + 1)?;
-    }
+/// A float goes through the encoder's helper one frame deeper.
+fn scalar_piece(value: &Record, frame: usize) -> Res<Piece> {
     match value {
-        PyValue::Str(string) => {
+        Record::String(text) => {
             let mut out = PyStr::default();
-            string.write_json(&mut out, false);
+            PyStr::from_code_points(text.code_points().collect()).write_json(&mut out, false);
             Ok(Piece::Text(out))
         }
-        PyValue::None => Ok(Piece::Ascii("null".into())),
-        PyValue::Bool(true) => Ok(Piece::Ascii("true".into())),
-        PyValue::Bool(false) => Ok(Piece::Ascii("false".into())),
-        PyValue::Int(_) | PyValue::Float(_) => value
-            .dumps_ascii()
-            .map(|rendered| Piece::Ascii(rendered.into()))
-            .map_err(|error| {
-                let rendered = error.to_string();
-                Failure::new(
-                    error.python_type(),
-                    rendered
-                        .strip_prefix(&format!("{}: ", error.python_type()))
-                        .unwrap_or(&rendered),
-                )
-            }),
-        other => Err(Failure::new(
-            "TypeError",
-            &format!(
-                "Object of type {} is not JSON serializable",
-                other.type_name()
-            ),
-        )),
+        Record::Array(_) | Record::Object(_) => unreachable!("containers have their own writer"),
+        scalar => {
+            if matches!(scalar, Record::Float(_)) {
+                enter(frame + 1)?;
+            }
+            let encoded = scalar.encode(Format::Ascii).map_err(record_encode_failure)?;
+            Ok(Piece::Ascii(encoded.to_utf8().expect("ASCII scalar").into()))
+        }
     }
 }
 
@@ -363,7 +338,9 @@ impl ChunkSink for FileSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pyjson::loads;
+    fn loads(text: &str) -> Result<Record, agent_runtime_support::json::wire::Error> {
+        agent_runtime_support::json::wire::from_str(text).map(|document| Record::decode(document.root()))
+    }
 
     struct Collect(Vec<String>);
 
@@ -381,7 +358,7 @@ mod tests {
         dump_indented(&value, 2, 5, &mut sink).unwrap();
         assert_eq!(
             sink.0.concat(),
-            value.dumps_pretty().unwrap().to_utf8().unwrap()
+            render_indented(&value, 2).unwrap().to_utf8().unwrap()
         );
         // a list item and the separator in front of it are one chunk; a dict value is its own chunk
         assert!(sink.0.contains(&"[\n    1".to_string()));
@@ -391,11 +368,11 @@ mod tests {
 
     #[test]
     fn a_container_past_the_frame_limit_fails_after_the_chunks_before_it() {
-        let mut value = PyValue::Dict(crate::pyvalue::PyDict::new());
+        let mut value = Record::Object(Vec::new());
         for _ in 0..5 {
-            let mut outer = crate::pyvalue::PyDict::new();
+            let mut outer = Record::Object(Vec::new());
             outer.set("x", value);
-            value = PyValue::Dict(outer);
+            value = outer;
         }
         let mut sink = Collect(Vec::new());
         // the outermost container is frame 998, so only two levels below it exist (999, 1000)

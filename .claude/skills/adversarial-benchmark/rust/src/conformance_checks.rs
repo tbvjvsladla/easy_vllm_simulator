@@ -10,56 +10,58 @@
 //! Output order is the order of the checks; the report is printed once, at the end ([`crate::conformance::emit`]).
 //! Everything that can raise in the original raises here with the same class and message.
 
+use crate::campaign_record::{record_int, record_points, record_text};
 use crate::conformance::{
-    dict_get, emit, equals_int, equals_text, equals_zero, find_position, join_value, py_equals,
-    read, read_file_bytes, read_optional_strict, subscript, Context, Raised, CERT_LITE_FIELDS,
-    LITE_METRIC_KEYS,
+    emit, find_position, read, read_file_bytes, read_optional_strict, read_record, record_eq,
+    record_get, record_index, record_int_is, record_join, record_text_is, Context, Raised,
+    CERT_LITE_FIELDS, LITE_METRIC_KEYS,
 };
 use crate::conformance_native::{native_fixture_value, native_lite_certificate_gates, LiteMetrics};
 use crate::dataset_prep::Console;
-use crate::pyjson::{decode_file_text, loads_text};
-use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use crate::repeat_api_cli::ascii_record;
 use crate::sweep_meta_deployed::{caller_binding, DeployedProducer, ProducerRun};
 use crate::verify_fixture::TemporaryDirectory;
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::json;
+use agent_runtime_support::text::decode_file_utf8;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 /// The rows of the report: `(name, ok, detail)`, in check order.
 #[derive(Default)]
 struct Report {
-    rows: Vec<PyValue>,
+    rows: Vec<Record>,
 }
 
 impl Report {
     /// `check(name, ok, detail)` with a text detail (shown only when the check fails).
     fn check(&mut self, name: &str, ok: bool, detail: &str) {
-        self.check_with(name, ok, PyValue::str(detail));
+        self.check_with(name, ok, record_text(detail));
     }
 
     /// `check(name, ok, detail)` with any value as the detail; the report printer accepts only text for a failed row.
-    fn check_with(&mut self, name: &str, ok: bool, detail: PyValue) {
-        self.rows.push(PyValue::Tuple(vec![
-            PyValue::str(name),
-            PyValue::Bool(ok),
+    fn check_with(&mut self, name: &str, ok: bool, detail: Record) {
+        self.rows.push(Record::Array(vec![
+            record_text(name),
+            Record::Bool(ok),
             detail,
         ]));
     }
 
-    fn value(&self) -> PyValue {
-        PyValue::List(self.rows.clone())
+    fn value(&self) -> Record {
+        Record::Array(self.rows.clone())
     }
 }
 
-fn object<const N: usize>(items: [(&str, PyValue); N]) -> PyValue {
-    let mut map = PyDict::new();
+fn object<const N: usize>(items: [(&str, Record); N]) -> Record {
+    let mut map = Record::Object(Vec::new());
     for (key, value) in items {
         map.set(key, value);
     }
-    PyValue::Dict(map)
+    map
 }
 
-fn empty_object() -> PyValue {
-    PyValue::Dict(PyDict::new())
+fn empty_object() -> Record {
+    Record::Object(Vec::new())
 }
 
 /// The texts the native output checks produced; empty until their step has run (a step that failed leaves the
@@ -254,7 +256,7 @@ pub fn main(context: &Context, console: &mut dyn Console) -> Result<i32, Raised>
         launcher_present && !producer_source.is_empty(),
         "생성부가 없으면 full 산출물의 lite 블록을 만드는 주체가 없다",
     );
-    let mut produced_lite = PyValue::None;
+    let mut produced_lite = Record::Null;
     if let Some(exception) = caught_as_exception(produced_lite_block(context, &mut produced_lite))?
     {
         report.check(
@@ -270,11 +272,10 @@ pub fn main(context: &Context, console: &mut dyn Console) -> Result<i32, Raised>
             "lite_metrics 산출 키가 full 산출물에 전달되지 않으면 열 결손",
         );
     }
-    let reads_lite_metrics_from_owner = (producer_source.contains("crate::lite_metrics::build(")
-        && producer_source.contains("crate::lite_metrics::read_lite_verdict("))
-        || (producer_source.contains("crate::lite_metrics::LiteDocument::from_wire(")
-            && producer_source.contains("crate::lite_metrics::build_reading(document.input())")
-            && producer_source.contains(".verdict()"));
+    let reads_lite_metrics_from_owner = producer_source
+        .contains("crate::lite_metrics::build_reading(reading)")
+        && producer_source.contains("crate::lite_metrics::read_lite_verdict_record(reading)")
+        && producer_source.contains("block.set(\"lite_verdict\", verdict)");
     report.check(
         "native index 생성부가 lite 산정을 재구현하지 않고 소유자 함수를 직접 호출하며 raw 판정을 그대로 옮긴다",
         reads_lite_metrics_from_owner
@@ -362,13 +363,14 @@ fn caught_as_exception(outcome: Result<(), Raised>) -> Result<Option<Raised>, Ra
 /// The verdict the produced raw record carries: it must reach the index unchanged (the raw record is the one authority).
 const PRODUCED_VERDICT: &str = "server_failed";
 
-fn has_member(value: &PyValue, key: &str) -> bool {
-    matches!(value.peel(), PyValue::Dict(map) if map.contains_key(key))
+fn has_member(value: &Record, key: &str) -> bool {
+    value.get(key).is_some()
 }
 
-fn member_is_text(value: &PyValue, key: &str, text: &str) -> bool {
-    matches!(value.peel(), PyValue::Dict(map)
-        if map.get(key).is_some_and(|member| crate::pydyn::is_text(member, text)))
+fn member_is_text(value: &Record, key: &str, text: &str) -> bool {
+    value
+        .get(key)
+        .is_some_and(|field| record_text_is(field, text))
 }
 
 fn runtime_error(message: &str) -> Raised {
@@ -377,7 +379,7 @@ fn runtime_error(message: &str) -> Raised {
 
 /// One real run of the deployed producer on a private cell whose lite raw record is the D1 fixture (with its result
 /// files made absolute and a stored verdict); `lite` is the block it wrote into the index.
-fn produced_lite_block(context: &Context, lite: &mut PyValue) -> Result<(), Raised> {
+fn produced_lite_block(context: &Context, lite: &mut Record) -> Result<(), Raised> {
     let scripts = crate::pyfs::os_string(context.scripts_dir())
         .map_err(|failure| Raised::from_failure(failure.into_failure()))?;
     let producer = DeployedProducer::bind_installed(
@@ -390,29 +392,23 @@ fn produced_lite_block(context: &Context, lite: &mut PyValue) -> Result<(), Rais
         &["fixtures", "lite_raw_d1_connection_refused.json"],
     );
     let bytes = read_file_bytes(&fixture)?;
-    let text = decode_file_text(&bytes).map_err(|error| Raised::decoding(&bytes, &error))?;
-    let mut raw = loads_text(&text)
-        .map_err(|error| Raised::from_failure(crate::repeat_api_cli::load_failure(&error)))?;
+    let text = decode_file_utf8(&bytes).map_err(|error| Raised::decoding(&bytes, &error))?;
+    let mut raw = read_record(&PyStr::new(&text))?;
     let fixture_dir = crate::ospath::dirname(&fixture);
     for key in ["bench_cold_json", "bench_warm_json"] {
-        let joined = join_value(&fixture_dir, &subscript(&raw, key)?)?;
-        if let PyValue::Dict(map) = &mut raw {
-            map.set(key, PyValue::Str(joined));
-        }
+        let joined = record_join(&fixture_dir, &record_index(&raw, key)?)?;
+        raw.set(key, record_points(joined));
     }
-    if let PyValue::Dict(map) = &mut raw {
-        map.set("lite_verdict", PyValue::str(PRODUCED_VERDICT));
-    }
+    raw.set("lite_verdict", record_text(PRODUCED_VERDICT));
     let directory = TemporaryDirectory::create("conformance-producer-")?;
-    let outcome = (|| -> Result<PyValue, Raised> {
+    let outcome = (|| -> Result<Record, Raised> {
         let root = directory.path();
         let cell = crate::assemble_sweep_meta_cli::lay_out_cell(root, "none")
             .map_err(|message| runtime_error(&message))?;
         let raw_path = root.join("lite_raw.json");
         crate::verify_fixture::write_str(
             &raw_path,
-            &raw.dumps_ascii()
-                .map_err(|error| runtime_error(&error.to_string()))?,
+            &ascii_record(&raw).map_err(Raised::from_failure)?,
         )?;
         let mut environment = cell.pairs();
         environment.push(("LITE_RAW", raw_path.to_string_lossy().into_owned()));
@@ -427,17 +423,22 @@ fn produced_lite_block(context: &Context, lite: &mut PyValue) -> Result<(), Rais
                 crate::verify_fixture::tail(shown.trim(), 300)
             )));
         }
-        let index =
-            crate::verify_fixture::load_json(&root.join("sweep_x").join("sweep_index.json"))?;
-        subscript(&index, "lite")
+        let index = read_record(&PyStr::new(&crate::verify_fixture::read_text(
+            &root.join("sweep_x").join("sweep_index.json"),
+        )?))?;
+        record_index(&index, "lite")
     })();
     directory.close()?;
     *lite = outcome?;
     Ok(())
 }
 
-fn is_none(value: &PyValue) -> bool {
-    matches!(value.peel(), PyValue::None)
+fn record_zero(value: &Record) -> bool {
+    record_int_is(value, 0)
+}
+
+fn is_none(value: &Record) -> bool {
+    matches!(value, Record::Null)
 }
 
 /// The verdict vocabulary, the reading rule and the D1 fixture judged through the installed lite metrics owner.
@@ -451,23 +452,23 @@ fn lite_verdict_checks(context: &Context, report: &mut Report) -> Result<(), Rai
             .verdicts
             .iter()
             .zip(expected_vocabulary)
-            .all(|(own, expected)| equals_text(own, expected));
+            .all(|(own, expected)| record_text_is(own, expected));
     let expected_exit = object([
-        ("PASS", PyValue::int(0)),
-        ("measurement_path_failed", PyValue::int(6)),
-        ("server_failed", PyValue::int(7)),
+        ("PASS", record_int(0)),
+        ("measurement_path_failed", record_int(6)),
+        ("server_failed", record_int(7)),
     ]);
     report.check(
         "E 판정 어휘·종료코드 = PASS 0 · measurement_path_failed 6 · server_failed 7",
-        vocabulary_matches && py_equals(&bindings.exit, &expected_exit),
+        vocabulary_matches && record_eq(&bindings.exit, &expected_exit),
         "",
     );
 
-    let rule_holds = is_none(&lite.read_lite_verdict(&PyValue::None)?)
+    let rule_holds = is_none(&lite.read_lite_verdict(&Record::Null)?)
         && is_none(&lite.read_lite_verdict(&empty_object())?)
-        && is_none(&lite.read_lite_verdict(&object([("lite_verdict", PyValue::str("ok"))]))?)
-        && equals_text(
-            &lite.read_lite_verdict(&object([("lite_verdict", PyValue::str("PASS"))]))?,
+        && is_none(&lite.read_lite_verdict(&object([("lite_verdict", record_text("ok"))]))?)
+        && record_text_is(
+            &lite.read_lite_verdict(&object([("lite_verdict", record_text("PASS"))]))?,
             "PASS",
         );
     report.check(
@@ -481,26 +482,23 @@ fn lite_verdict_checks(context: &Context, report: &mut Report) -> Result<(), Rai
         &["fixtures", "lite_raw_d1_connection_refused.json"],
     );
     let bytes = read_file_bytes(&fixture)?;
-    let text = decode_file_text(&bytes).map_err(|error| Raised::decoding(&bytes, &error))?;
-    let mut d1 = loads_text(&text)
-        .map_err(|error| Raised::from_failure(crate::repeat_api_cli::load_failure(&error)))?;
+    let text = decode_file_utf8(&bytes).map_err(|error| Raised::decoding(&bytes, &error))?;
+    let mut d1 = read_record(&PyStr::new(&text))?;
     // The result files named by the fixture are relative to the fixture directory (an excerpt of a real run:
     // connection refused with exit status 0, `completed` 0, `failed` N).
     let fixture_dir = crate::ospath::dirname(&fixture);
     for key in ["bench_cold_json", "bench_warm_json"] {
-        let joined = join_value(&fixture_dir, &subscript(&d1, key)?)?;
-        if let PyValue::Dict(map) = &mut d1 {
-            map.set(key, PyValue::Str(joined));
-        }
+        let joined = record_join(&fixture_dir, &record_index(&d1, key)?)?;
+        d1.set(key, record_points(joined));
     }
-    let looks_real = if equals_zero(&dict_get(&d1, "bench_cold_rc")?) {
-        let loaded = lite.load_json(&subscript(&d1, "bench_cold_json")?)?;
+    let looks_real = if record_zero(&record_get(&d1, "bench_cold_rc")?) {
+        let loaded = lite.load_json(&record_index(&d1, "bench_cold_json")?)?;
         let loaded = if loaded.is_truthy() {
             loaded
         } else {
             empty_object()
         };
-        equals_zero(&dict_get(&loaded, "completed")?)
+        record_zero(&record_get(&loaded, "completed")?)
     } else {
         false
     };
@@ -510,23 +508,21 @@ fn lite_verdict_checks(context: &Context, report: &mut Report) -> Result<(), Rai
         "",
     );
 
-    let verdict_of = |raw: &PyValue| -> Result<PyValue, Raised> {
+    let verdict_of = |raw: &Record| -> Result<Record, Raised> {
         let built = lite.build(raw)?;
         lite.judge_lite(raw, &built)
     };
-    let with = |key: &str, value: &str| -> PyValue {
+    let with = |key: &str, value: &str| -> Record {
         let mut copy = d1.clone();
-        if let PyValue::Dict(map) = &mut copy {
-            map.set(key, PyValue::str(value));
-        }
+        copy.set(key, record_text(value));
         copy
     };
 
     let refused = verdict_of(&d1)?;
-    let refused_ok = equals_text(
-        &subscript(&refused, "lite_verdict")?,
+    let refused_ok = record_text_is(
+        &record_index(&refused, "lite_verdict")?,
         "measurement_path_failed",
-    ) && equals_int(&subscript(&refused, "lite_exit")?, 6);
+    ) && record_int_is(&record_index(&refused, "lite_exit")?, 6);
     report.check_with(
         "E D1 연결거부 픽스처 → measurement_path_failed · exit 6(하네스 결함 · 서버 실패로 접지 않는다)",
         refused_ok,
@@ -534,8 +530,8 @@ fn lite_verdict_checks(context: &Context, report: &mut Report) -> Result<(), Rai
     );
 
     let client_reachable = verdict_of(&with("client_plane_health", "200"))?;
-    let client_ok = equals_text(
-        &subscript(&client_reachable, "lite_verdict")?,
+    let client_ok = record_text_is(
+        &record_index(&client_reachable, "lite_verdict")?,
         "measurement_path_failed",
     );
     report.check_with(
@@ -545,8 +541,8 @@ fn lite_verdict_checks(context: &Context, report: &mut Report) -> Result<(), Rai
     );
 
     let host_dead = verdict_of(&with("host_health_after", "000"))?;
-    let host_ok = equals_text(&subscript(&host_dead, "lite_verdict")?, "server_failed")
-        && equals_int(&subscript(&host_dead, "lite_exit")?, 7);
+    let host_ok = record_text_is(&record_index(&host_dead, "lite_verdict")?, "server_failed")
+        && record_int_is(&record_index(&host_dead, "lite_exit")?, 7);
     report.check_with(
         "E 호스트 평면도 죽었으면(측정 중 서버 사망) → server_failed · exit 7",
         host_ok,

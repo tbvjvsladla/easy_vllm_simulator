@@ -1107,7 +1107,7 @@ fn scan_flow(
     }
     let rendered = result
         .dumps_cli_pretty()
-        .map_err(|error| scan::raise("ValueError", &error.to_string()))?;
+        .map_err(|error| scan::raise("ValueError", &crate::campaign_record::encode_error_text(error)))?;
     stdout.push(rendered);
     stdout.push(PyStr::new("\n"));
     if a.emit_manifest && gate_ok && (a.topology.equals("single") || a.topology.equals("multi")) {

@@ -8,8 +8,11 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::PyValue;
+#[path = "common.rs"]
+mod common;
+
+use agent_runtime_support::json::wire::Record;
+use common::{wire_record, wire_string, wire_text};
 
 struct Scratch {
     root: PathBuf,
@@ -77,24 +80,15 @@ fn ambiguous_and_invalid_prefixes_end_in_the_stdlib_parser_errors_byte_for_byte_
     let elf = env!("CARGO_BIN_EXE_scan_node");
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/scan_node/residual_prefix_stderr.json");
     let text = std::fs::read_to_string(&golden).unwrap_or_else(|e| panic!("NOT_RUN: {}: {e}", golden.display()));
-    let PyValue::Dict(doc) = loads(&text).expect("golden JSON") else { panic!("golden is an object") };
-    let Some(PyValue::List(rows)) = doc.get("rows") else { panic!("golden rows") };
+    let doc = wire_record(&text);
+    let rows = doc.get("rows").and_then(Record::items).expect("golden rows");
     assert_eq!(rows.len(), 5);
     for row in rows {
-        let PyValue::Dict(row) = row else { panic!("row") };
-        let argv: Vec<String> = match row.get("argv") {
-            Some(PyValue::List(words)) => words.iter().map(|w| match w {
-                PyValue::Str(t) => t.to_utf8().expect("UTF-8"),
-                _ => panic!("argv word"),
-            }).collect(),
-            _ => panic!("argv"),
-        };
-        assert!(matches!(row.get("kind"), Some(PyValue::Str(k)) if k.equals("exit2")), "{argv:?}");
-        let expected_text = match row.get("stderr") {
-            Some(PyValue::Str(t)) => t.to_utf8().expect("UTF-8"),
-            _ => panic!("stderr"),
-        };
-        let expected = format!("{}}}", serde_like(&expected_text));
+        let argv: Vec<String> = row.get("argv").and_then(Record::items)
+            .expect("argv").iter().map(|word| wire_string(Some(word))).collect();
+        assert_eq!(wire_text(row.get("kind")), "exit2", "{argv:?}");
+        let expected_text = wire_text(row.get("stderr"));
+        let expected = format!("{}}}", serde_like(expected_text));
         let output = Command::new(elf)
             .env_clear()
             .env("COLUMNS", "80")

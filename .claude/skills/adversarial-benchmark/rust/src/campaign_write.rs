@@ -5,11 +5,10 @@
 //! `sort_keys=True`, `indent=1` (writer files) or insertion order, `indent=2` (declaration, pointers); journey lines are
 //! compact, key-sorted JSON. A refusal prints `[campaign_init] FAIL <message>` and exits with status 1.
 
-use crate::campaign_record::{CampaignField, CampaignRecord};
+use crate::campaign_record::{dump_open, record_encode_failure, CampaignField, CampaignRecord};
 use crate::lite_metrics::read_lite_verdict_record;
-use crate::pyjson;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{self, EncodeError, Record, Text};
 use agent_runtime_support::serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -243,10 +242,82 @@ impl Args {
     }
 }
 
-// ── Python-shaped helpers ───────────────────────────────────────────────────────────────────
+// ── ordered campaign JSON ──────────────────────────────────────────────────────────────
 
-pub(crate) fn py(text: &str) -> PyValue {
-    PyValue::Str(PyStr::new(text))
+pub type Fields = Vec<(Text<'static>, Record)>;
+
+pub(crate) trait CampaignMembers {
+    fn field(&self, key: &str) -> Option<&Record>;
+    fn contains_key(&self, key: &str) -> bool {
+        self.field(key).is_some()
+    }
+    fn set(&mut self, key: &str, value: Record);
+    fn set_text(&mut self, key: Text<'static>, value: Record);
+}
+
+impl CampaignMembers for Fields {
+    fn field(&self, key: &str) -> Option<&Record> {
+        self.iter().find(|(name, _)| name.as_str() == Some(key)).map(|(_, value)| value)
+    }
+
+    fn set(&mut self, key: &str, value: Record) {
+        self.set_text(key.to_owned().into(), value);
+    }
+
+    fn set_text(&mut self, key: Text<'static>, value: Record) {
+        match self.iter_mut().find(|(name, _)| name == &key) {
+            Some((_, previous)) => *previous = value,
+            None => self.push((key, value)),
+        }
+    }
+}
+
+pub(crate) trait CampaignValue {
+    fn display_text(&self) -> PyStr;
+    fn compact_text(&self) -> Result<PyStr, EncodeError>;
+    fn indented_text(&self, indent: usize) -> Result<PyStr, EncodeError>;
+    fn into_fields(self) -> Option<Fields>;
+}
+
+impl CampaignValue for Record {
+    fn display_text(&self) -> PyStr {
+        CampaignField::Open(self).display_text()
+    }
+
+    fn compact_text(&self) -> Result<PyStr, EncodeError> {
+        dump_open(self, None, false, false)
+    }
+
+    fn indented_text(&self, indent: usize) -> Result<PyStr, EncodeError> {
+        dump_open(self, Some(indent), false, false)
+    }
+
+    fn into_fields(self) -> Option<Fields> {
+        match self {
+            Self::Object(fields) => Some(fields),
+            _ => None,
+        }
+    }
+}
+
+fn open_value(field: CampaignField<'_>) -> Record {
+    field.to_record().into_open()
+}
+
+pub(crate) fn open_record(record: Record) -> CampaignRecord {
+    CampaignRecord::Open(record).into_native_if_lossless()
+}
+
+pub(crate) fn read_record(source: &str) -> Result<Record, wire::Error> {
+    wire::from_str(source).map(|document| Record::decode(document.root()))
+}
+
+fn integer(number: i64) -> Record {
+    Record::Integer(number.to_string())
+}
+
+pub(crate) fn py(text: &str) -> Record {
+    Record::String(text.to_owned().into())
 }
 
 pub(crate) fn py_repr(text: &str) -> String {
@@ -258,65 +329,60 @@ fn py_list_repr(items: &[String]) -> String {
     format!("[{}]", inner.join(", "))
 }
 
-pub(crate) fn dict_of(value: &PyValue) -> Option<&PyDict> {
-    match value.peel() {
-        PyValue::Dict(dict) => Some(dict),
+pub(crate) fn dict_of(value: &Record) -> Option<&Fields> {
+    match value {
+        Record::Object(dict) => Some(dict),
         _ => None,
     }
 }
 
-pub(crate) fn list_of(value: &PyValue) -> Option<&Vec<PyValue>> {
-    match value.peel() {
-        PyValue::List(items) => Some(items),
+pub(crate) fn list_of(value: &Record) -> Option<&Vec<Record>> {
+    match value {
+        Record::Array(items) => Some(items),
         _ => None,
     }
 }
 
-pub(crate) fn text_of(value: &PyValue) -> Option<String> {
-    match value.peel() {
-        PyValue::Str(text) => text.to_utf8(),
+pub(crate) fn text_of(value: &Record) -> Option<String> {
+    match value {
+        Record::String(text) => text.as_str().map(str::to_owned),
         _ => None,
     }
 }
 
-pub(crate) fn get_text(dict: &PyDict, key: &str) -> Option<String> {
-    dict.get(key).and_then(text_of)
+pub(crate) fn get_text(dict: &Fields, key: &str) -> Option<String> {
+    dict.field(key).and_then(text_of)
 }
 
-fn get_dict<'a>(dict: &'a PyDict, key: &str) -> Option<&'a PyDict> {
-    dict.get(key).and_then(dict_of)
+fn get_dict<'a>(dict: &'a Fields, key: &str) -> Option<&'a Fields> {
+    dict.field(key).and_then(dict_of)
 }
 
-fn truthy(value: Option<&PyValue>) -> bool {
+fn truthy(value: Option<&Record>) -> bool {
     value.map(|v| v.is_truthy()).unwrap_or(false)
 }
 
-fn int_of(value: Option<&PyValue>) -> Option<i64> {
-    match value.map(PyValue::peel) {
-        Some(PyValue::Int(n)) => i64::try_from(n.clone()).ok(),
-        Some(PyValue::Bool(b)) => Some(i64::from(*b)),
+fn int_of(value: Option<&Record>) -> Option<i64> {
+    match value {
+        Some(Record::Integer(n)) => n.parse().ok(),
+        Some(Record::Bool(b)) => Some(i64::from(*b)),
         _ => None,
     }
 }
 
-fn str_list(items: Vec<String>) -> PyValue {
-    PyValue::List(items.iter().map(|s| py(s)).collect())
+fn str_list(items: Vec<String>) -> Record {
+    Record::Array(items.iter().map(|s| py(s)).collect())
 }
 
-fn sorted_value(value: &PyValue) -> PyValue {
-    match value.peel() {
-        PyValue::Dict(dict) => {
-            let mut entries: Vec<(PyStr, PyValue)> =
-                dict.iter().map(|(k, v)| (k.clone(), sorted_value(v))).collect();
+fn sorted_value(value: &Record) -> Record {
+    match value {
+        Record::Object(dict) => {
+            let mut entries: Fields = dict
+                .iter().map(|(key, value)| (key.clone(), sorted_value(value))).collect();
             entries.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
-            let mut out = PyDict::new();
-            for (key, value) in entries {
-                out.insert(key, value);
-            }
-            PyValue::Dict(out)
+            Record::Object(entries)
         }
-        PyValue::List(items) => PyValue::List(items.iter().map(sorted_value).collect()),
-        PyValue::Tuple(items) => PyValue::List(items.iter().map(sorted_value).collect()),
+        Record::Array(items) => Record::Array(items.iter().map(sorted_value).collect()),
         other => other.clone(),
     }
 }
@@ -496,20 +562,20 @@ fn git_stdout(root: &Path, args: &[&str]) -> Option<String> {
 // ── files ────────────────────────────────────────────────────────────────────────────────────
 
 /// `_read_json(path)`: the value, or `None` when it cannot be read or parsed.
-pub fn read_json(path: &Path) -> Option<PyValue> {
+pub fn read_json(path: &Path) -> Option<Record> {
     let bytes = std::fs::read(path).ok()?;
     let text = String::from_utf8(bytes).ok()?;
-    pyjson::loads(&text).ok()
+    read_record(&text).ok()
 }
 
 /// `read_declaration(base)`: the declaration object or an empty dict.
-pub fn read_declaration(base: &Path) -> PyDict {
+pub fn read_declaration(base: &Path) -> Fields {
     match read_json(&base.join("campaign.yaml")) {
-        Some(value) => match value.peel() {
-            PyValue::Dict(dict) => dict.clone(),
-            _ => PyDict::new(),
+        Some(value) => match value {
+            Record::Object(dict) => dict.clone(),
+            _ => Fields::new(),
         },
-        None => PyDict::new(),
+        None => Fields::new(),
     }
 }
 
@@ -520,10 +586,14 @@ pub(crate) fn read_declaration_record(base: &Path) -> CampaignRecord {
         .unwrap_or(CampaignRecord::NULL)
 }
 
-fn dump(value: &PyValue, indent: usize) -> R<String> {
+fn encode_refusal(error: EncodeError) -> Stop {
+    Stop::Refuse(record_encode_failure(error).line().to_utf8().expect("UTF-8 diagnostic"))
+}
+
+fn dump(value: &Record, indent: usize) -> R<String> {
     let text = value
-        .dumps_indented(indent)
-        .map_err(|e| Stop::Refuse(e.to_string()))?;
+        .indented_text(indent)
+        .map_err(encode_refusal)?;
     text.to_utf8()
         .ok_or_else(|| Stop::Refuse("UnicodeEncodeError: surrogates not allowed".to_string()))
 }
@@ -536,13 +606,13 @@ fn write_text(path: &Path, text: &str) -> R<()> {
 }
 
 /// `_write_json`: sorted keys, `indent=1`, newline.
-pub fn write_json(path: &Path, doc: &PyValue) -> R<()> {
+pub fn write_json(path: &Path, doc: &Record) -> R<()> {
     let text = dump(&sorted_value(doc), 1)?;
     write_text(path, &(text + "\n"))
 }
 
 /// `json.dumps(doc, ensure_ascii=False, indent=2) + "\n"` in insertion order.
-fn write_json_ordered(path: &Path, doc: &PyValue) -> R<()> {
+fn write_json_ordered(path: &Path, doc: &Record) -> R<()> {
     let text = dump(doc, 2)?;
     write_text(path, &(text + "\n"))
 }
@@ -550,18 +620,18 @@ fn write_json_ordered(path: &Path, doc: &PyValue) -> R<()> {
 fn write_declaration_record(path: &Path, declaration: &CampaignRecord) -> R<()> {
     let text = declaration
         .dumps_pretty()
-        .map_err(|error| Stop::Refuse(error.to_string()))?
+        .map_err(|error| Stop::Refuse(crate::campaign_record::encode_error_text(error)))?
         .to_utf8()
         .ok_or_else(|| Stop::Refuse("UnicodeEncodeError: surrogates not allowed".to_string()))?;
     write_text(path, &(text + "\n"))
 }
 
 /// `writer_append_journey`: one compact key-sorted line.
-pub fn append_journey(base: &Path, entry: &PyValue) -> R<PathBuf> {
+pub fn append_journey(base: &Path, entry: &Record) -> R<PathBuf> {
     let path = base.join(JOURNEY_NAME);
     let line = sorted_value(entry)
-        .dumps_unicode()
-        .map_err(|e| Stop::Refuse(e.to_string()))?
+        .compact_text()
+        .map_err(encode_refusal)?
         .to_utf8()
         .ok_or_else(|| Stop::Refuse("UnicodeEncodeError: surrogates not allowed".to_string()))?;
     if let Some(parent) = path.parent() {
@@ -578,7 +648,7 @@ pub fn append_journey(base: &Path, entry: &PyValue) -> R<PathBuf> {
 }
 
 /// `read_journey`: parsed lines; an unparsable line becomes `{"_unparsed": line}`.
-pub fn read_journey(base: &Path) -> Vec<PyValue> {
+pub fn read_journey(base: &Path) -> Vec<Record> {
     let path = base.join(JOURNEY_NAME);
     let Ok(bytes) = std::fs::read(&path) else {
         return Vec::new();
@@ -590,12 +660,12 @@ pub fn read_journey(base: &Path) -> Vec<PyValue> {
         if line.is_empty() {
             continue;
         }
-        match pyjson::loads(line) {
+        match read_record(line) {
             Ok(value) => out.push(value),
             Err(_) => {
-                let mut dict = PyDict::new();
+                let mut dict = Fields::new();
                 dict.set("_unparsed", py(line));
-                out.push(PyValue::Dict(dict));
+                out.push(Record::Object(dict));
             }
         }
     }
@@ -605,19 +675,19 @@ pub fn read_journey(base: &Path) -> Vec<PyValue> {
 // ── declaration helpers (the validator's assignment functions) ───────────────────────────────
 
 /// `assignments_of(doc)`: entries of the `assignments` object in declaration order.
-pub(crate) fn assignments_of(doc: &PyDict) -> Vec<(String, PyValue)> {
+pub(crate) fn assignments_of(doc: &Fields) -> Vec<(String, Record)> {
     match get_dict(doc, "assignments") {
         Some(map) => map
             .iter()
-            .map(|(k, v)| (k.to_utf8().unwrap_or_default(), v.clone()))
+            .map(|(k, v)| (k.as_str().unwrap_or_default().to_owned(), v.clone()))
             .collect(),
         None => Vec::new(),
     }
 }
 
 /// `assigned_cells(doc, node)`: cells in declaration order, de-duplicated, placeholders skipped.
-pub fn assigned_cells(doc: &PyDict, node: Option<&str>) -> Vec<String> {
-    assigned_cells_in(doc.get("assignments").map(CampaignField::Wire), node)
+pub fn assigned_cells(doc: &Fields, node: Option<&str>) -> Vec<String> {
+    assigned_cells_in(doc.field("assignments").map(CampaignField::Open), node)
 }
 
 pub(crate) fn assigned_cells_in(assignments: Option<CampaignField<'_>>, node: Option<&str>) -> Vec<String> {
@@ -640,7 +710,7 @@ pub(crate) fn assigned_cells_in(assignments: Option<CampaignField<'_>>, node: Op
 }
 
 /// `cell_mode(doc, node, cell)`.
-fn cell_mode(doc: &PyDict, node: &str, cell: &str) -> String {
+fn cell_mode(doc: &Fields, node: &str, cell: &str) -> String {
     for (nid, items) in assignments_of(doc) {
         if nid != node {
             continue;
@@ -696,7 +766,7 @@ pub(crate) fn lockset_provenance_reason(ctx: &Ctx, path: &Path) -> Option<String
         ));
     }
     let bytes = std::fs::read(path).ok()?;
-    let doc = match String::from_utf8(bytes).ok().map(|t| pyjson::loads(&t)) {
+    let doc = match String::from_utf8(bytes).ok().map(|t| read_record(&t)) {
         Some(Ok(doc)) => doc,
         Some(Err(error)) => return Some(format!("lockset 파손({}): {error}", ctx.rel(path))),
         None => return Some(format!("lockset 파손({}): invalid utf-8", ctx.rel(path))),
@@ -704,12 +774,12 @@ pub(crate) fn lockset_provenance_reason(ctx: &Ctx, path: &Path) -> Option<String
     let Some(doc) = dict_of(&doc) else {
         return Some(format!("lockset 최상위가 객체가 아니다: {}", ctx.rel(path)));
     };
-    match doc.get("provenance").map(PyValue::peel) {
-        None | Some(PyValue::None) => Some(format!(
+    match doc.field("provenance") {
+        None | Some(Record::Null) => Some(format!(
             "lockset provenance 부재: {} — 값 {ALLOWED} 중 하나로 출처를 표시하라(손작성은 금지가 아니라 표시 대상이다)",
             ctx.rel(path)
         )),
-        Some(PyValue::Str(text)) if ["explorer-phase2", "hand-authored"].iter().any(|a| text.equals(a)) => None,
+        Some(Record::String(text)) if matches!(text.as_str(), Some("explorer-phase2" | "hand-authored")) => None,
         Some(other) => Some(format!(
             "lockset provenance 무효: {} ({}) — 허용 {ALLOWED}",
             other.repr(),
@@ -718,18 +788,18 @@ pub(crate) fn lockset_provenance_reason(ctx: &Ctx, path: &Path) -> Option<String
     }
 }
 
-fn lockset_stamp(ldoc: &PyDict) -> PyValue {
-    match ldoc.get("provenance").and_then(text_of).as_deref() {
+fn lockset_stamp(ldoc: &Fields) -> Record {
+    match ldoc.field("provenance").and_then(text_of).as_deref() {
         Some("hand-authored") => py("hand"),
         Some("explorer-phase2") => {
-            let trial = ldoc.get("trial_provenance").and_then(text_of);
+            let trial = ldoc.field("trial_provenance").and_then(text_of);
             if matches!(trial.as_deref(), Some("measured" | "mock" | "dry-run")) {
                 py("machine")
             } else {
                 py("self-declared")
             }
         }
-        _ => PyValue::None,
+        _ => Record::Null,
     }
 }
 
@@ -740,27 +810,27 @@ pub struct Fold {
     pub campaign_id: String,
     pub state: String,
     pub close_reason: Option<String>,
-    pub parent: PyValue,
+    pub parent: Record,
     pub topology: Option<String>,
-    pub suspended_pins: PyValue,
-    pub released_resources: Vec<PyValue>,
+    pub suspended_pins: Record,
+    pub released_resources: Vec<Record>,
     pub interrupted_cells: Vec<String>,
-    pub last_transition_event: Option<PyValue>,
+    pub last_transition_event: Option<Record>,
     pub answered: bool,
-    pub pending_query: PyValue,
+    pub pending_query: Record,
     pub sub_convergence: Option<String>,
-    pub sub_nodes: Vec<PyValue>,
+    pub sub_nodes: Vec<Record>,
     pub sub_echoed: Vec<String>,
-    pub handoff_pointers: Vec<PyValue>,
-    pub parked_devlog: PyValue,
-    pub open_pending: PyValue,
+    pub handoff_pointers: Vec<Record>,
+    pub parked_devlog: Record,
+    pub open_pending: Record,
     pub sub_accepted: Vec<String>,
-    pub reslice_pending: Vec<(String, PyValue)>,
-    pub unknown_events: Vec<PyValue>,
+    pub reslice_pending: Vec<(String, Record)>,
+    pub unknown_events: Vec<Record>,
 }
 
-fn is_lifecycle(entry: &PyValue) -> bool {
-    let entry = CampaignField::Wire(entry);
+fn is_lifecycle(entry: &Record) -> bool {
+    let entry = CampaignField::Open(entry);
     entry
         .get("kind")
         .and_then(CampaignField::text)
@@ -788,7 +858,7 @@ fn declared_topology(base: &Path) -> Option<String> {
 }
 
 /// `_sub_nodes(base)`.
-pub(crate) fn sub_nodes_of(ctx: &Ctx, base: &Path) -> Vec<PyValue> {
+pub(crate) fn sub_nodes_of(ctx: &Ctx, base: &Path) -> Vec<Record> {
     if declared_topology(base).as_deref() != Some("single") {
         return Vec::new();
     }
@@ -813,13 +883,13 @@ pub(crate) fn sub_nodes_of(ctx: &Ctx, base: &Path) -> Vec<PyValue> {
         .collect()
 }
 
-fn lifecycle_dict(index: usize, kind: &str, utc: PyValue) -> PyValue {
-    let mut d = PyDict::new();
+fn lifecycle_dict(index: usize, kind: &str, utc: Record) -> Record {
+    let mut d = Fields::new();
     d.set("ref", py(&format!("{index}:{kind}")));
-    d.set("index", PyValue::int(index as i64));
+    d.set("index", integer(index as i64));
     d.set("kind", py(kind));
     d.set("utc", utc);
-    PyValue::Dict(d)
+    Record::Object(d)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -857,20 +927,20 @@ pub fn fold_lifecycle(ctx: &Ctx, base: &Path, active: Option<&str>) -> Fold {
         campaign_id: camp.clone(),
         state: String::new(),
         close_reason: None,
-        parent: PyValue::None,
+        parent: Record::Null,
         topology: declared_topology(base),
-        suspended_pins: PyValue::None,
+        suspended_pins: Record::Null,
         released_resources: Vec::new(),
         interrupted_cells: Vec::new(),
         last_transition_event: None,
         answered: false,
-        pending_query: PyValue::None,
+        pending_query: Record::Null,
         sub_convergence: None,
         sub_nodes: Vec::new(),
         sub_echoed: Vec::new(),
         handoff_pointers: Vec::new(),
-        parked_devlog: PyValue::None,
-        open_pending: PyValue::None,
+        parked_devlog: Record::Null,
+        open_pending: Record::Null,
         sub_accepted: Vec::new(),
         reslice_pending: Vec::new(),
         unknown_events: Vec::new(),
@@ -882,15 +952,15 @@ pub fn fold_lifecycle(ctx: &Ctx, base: &Path, active: Option<&str>) -> Fold {
         if !is_lifecycle(&entry) {
             continue;
         }
-        let entry = CampaignRecord::from_wire(entry);
+        let entry = open_record(entry);
         let e = entry.value();
         let text = |key| e.get(key).and_then(CampaignField::text);
-        let payload = |key| e.get(key).map_or(PyValue::None, CampaignField::to_wire);
+        let payload = |key| e.get(key).map_or(Record::Null, open_value);
         let array = |key| {
             e.get(key)
                 .into_iter()
                 .flat_map(CampaignField::items)
-                .map(CampaignField::to_wire)
+                .map(open_value)
                 .collect()
         };
         let truthy = |key| e.get(key).is_some_and(CampaignField::truthy);
@@ -903,11 +973,11 @@ pub fn fold_lifecycle(ctx: &Ctx, base: &Path, active: Option<&str>) -> Fold {
             .as_deref()
             .is_some_and(|k| LIFECYCLE_KINDS.contains(&k));
         if !known || version > LIFECYCLE_V {
-            let mut d = PyDict::new();
-            d.set("index", PyValue::int(i as i64));
+            let mut d = Fields::new();
+            d.set("index", integer(i as i64));
             d.set("kind", payload("kind"));
             d.set("lifecycle_v", payload("lifecycle_v"));
-            out.unknown_events.push(PyValue::Dict(d));
+            out.unknown_events.push(Record::Object(d));
             continue;
         }
         let kind = kind.expect("known kind is text");
@@ -985,7 +1055,7 @@ pub fn fold_lifecycle(ctx: &Ctx, base: &Path, active: Option<&str>) -> Fold {
                         && text("decision").as_deref() == Some("keep")
                     {
                         state = Some(LifecycleState::Suspended);
-                        out.pending_query = PyValue::None;
+                        out.pending_query = Record::Null;
                     }
                 }
                 continue;
@@ -1006,20 +1076,20 @@ pub fn fold_lifecycle(ctx: &Ctx, base: &Path, active: Option<&str>) -> Fold {
             }
             "campaign_resume_pending" => {
                 state = Some(LifecycleState::ResumePending);
-                let mut q = PyDict::new();
+                let mut q = Fields::new();
                 q.set("trigger", payload("trigger"));
                 q.set("child", payload("child"));
                 q.set("child_reason", payload("child_reason"));
-                q.set("pointers", PyValue::List(array("pointers")));
+                q.set("pointers", Record::Array(array("pointers")));
                 q.set("utc", payload("utc"));
-                out.pending_query = PyValue::Dict(q);
+                out.pending_query = Record::Object(q);
             }
             "campaign_resumed" => {
                 state = Some(LifecycleState::Active);
                 out.interrupted_cells.clear();
                 out.handoff_pointers = array("handoff_pointers");
-                out.open_pending = PyValue::None;
-                out.pending_query = PyValue::None;
+                out.open_pending = Record::Null;
+                out.pending_query = Record::Null;
                 out.sub_nodes = array("sub_nodes");
                 control = Some("resume");
                 echoed.clear();
@@ -1030,8 +1100,8 @@ pub fn fold_lifecycle(ctx: &Ctx, base: &Path, active: Option<&str>) -> Fold {
                     Some(v) if v.truthy() => v.display(),
                     _ => "completed".to_string(),
                 };
-                out.open_pending = PyValue::None;
-                out.pending_query = PyValue::None;
+                out.open_pending = Record::Null;
+                out.pending_query = Record::Null;
                 out.sub_nodes = array("sub_nodes");
                 out.sub_accepted.clear();
                 control = Some(if reason == "abandoned" {
@@ -1077,10 +1147,10 @@ pub fn fold_lifecycle(ctx: &Ctx, base: &Path, active: Option<&str>) -> Fold {
     out
 }
 
-fn list_or_empty(value: Option<&PyValue>) -> Vec<PyValue> {
+fn list_or_empty(value: Option<&Record>) -> Vec<Record> {
     match value {
-        Some(v) if v.is_truthy() => match v.peel() {
-            PyValue::List(items) | PyValue::Tuple(items) => items.clone(),
+        Some(v) if v.is_truthy() => match v {
+            Record::Array(items) => items.clone(),
             _ => Vec::new(),
         },
         _ => Vec::new(),
@@ -1143,7 +1213,7 @@ fn guard_writer_ops(ctx: &Ctx, base: &Path, ops: &[(&str, bool)]) -> R<()> {
     let name = base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let fold = fold_lifecycle(ctx, base, Some(&name));
     if fold.state == "unknown" {
-        let events = PyValue::List(fold.unknown_events.clone()).repr();
+        let events = Record::Array(fold.unknown_events.clone()).repr();
         return refuse(format!(
             "{name} 의 journey 에 이 버전이 모르는 수명 이벤트가 있다 {events} — 상태를 unknown 으로 두고 쓰기를 전부 거부한다. 브랜치 공통층을 동기화한 뒤 다시 하라(오배달 방지)"
         ));
@@ -1259,7 +1329,7 @@ fn write_phase(
         None
     };
     let mut doc = existing
-        .map(CampaignRecord::from_wire)
+        .map(open_record)
         .filter(|record| record.value().is_object())
         .unwrap_or_else(|| CampaignRecord::Native(json!({})));
     doc.set("schema_version", json!(1));
@@ -1301,7 +1371,7 @@ fn write_phase(
             doc.set(key, Value::Null);
         }
     }
-    write_json(&path, &doc.into_wire())?;
+    write_json(&path, &doc.into_open())?;
     Ok(path)
 }
 
@@ -1317,7 +1387,7 @@ pub(crate) fn tuple_repr(items: &[&str]) -> String {
 // ── --cell-set ───────────────────────────────────────────────────────────────────────────────
 
 /// `latest_grounding(base)`: the newest valid record under `grounding/`.
-fn latest_grounding(base: &Path) -> Option<(PathBuf, PyDict)> {
+fn latest_grounding(base: &Path) -> Option<(PathBuf, Fields)> {
     let dir = base.join("grounding");
     let read = std::fs::read_dir(&dir).ok()?;
     let mut names: Vec<PathBuf> = read
@@ -1337,7 +1407,7 @@ fn latest_grounding(base: &Path) -> Option<(PathBuf, PyDict)> {
     None
 }
 
-fn chain_dict<'a>(dict: &'a PyDict, key: &str) -> Option<&'a PyDict> {
+fn chain_dict<'a>(dict: &'a Fields, key: &str) -> Option<&'a Fields> {
     get_dict(dict, key)
 }
 
@@ -1395,12 +1465,12 @@ pub fn write_cell(
     let mut doc = match existing.as_ref().and_then(dict_of) {
         Some(d) => d.clone(),
         None => {
-            let mut d = PyDict::new();
-            d.set("schema_version", PyValue::int(1));
+            let mut d = Fields::new();
+            d.set("schema_version", integer(1));
             d
         }
     };
-    doc.set("schema_version", PyValue::int(1));
+    doc.set("schema_version", integer(1));
     doc.set("cell_id", py(cell));
     doc.set("cell_outcome", py(outcome));
     doc.set("_cell_outcome_enum", str_list(CELL_OUTCOMES.iter().map(|s| s.to_string()).collect()));
@@ -1409,7 +1479,7 @@ pub fn write_cell(
             doc.set(key, py(v));
         }
         if !doc.contains_key(key) {
-            doc.set(key, PyValue::None);
+            doc.set(key, Record::Null);
         }
     }
     let sweep_state = args.get("--sweep-state").filter(|s| !s.is_empty()).map(PathBuf::from);
@@ -1437,9 +1507,9 @@ pub fn write_cell(
     if sweep_output.is_some() && outcome != "measured" {
         return refuse("measured sweep 출력 경로와 셀 outcome이 모순이다");
     }
-    let mut meas = match doc.get("measurement").and_then(dict_of) {
+    let mut meas = match doc.field("measurement").and_then(dict_of) {
         Some(d) => d.clone(),
-        None => PyDict::new(),
+        None => Fields::new(),
     };
     if sweep_state.is_some() {
         for key in ["sweep_dir", "sweep_generated_utc", "sweep_config", "sweep_source"] {
@@ -1457,27 +1527,27 @@ pub fn write_cell(
         }
     }
     if let Some(number) = decode_tps {
-        meas.set("decode_tps_conc1", PyValue::Float(number));
-        meas.set("measurement_ok", PyValue::Bool(true));
+        meas.set("decode_tps_conc1", Record::Float(number));
+        meas.set("measurement_ok", Record::Bool(true));
     }
     if let Some(source) = &measurement_source {
         meas.set("source", py(source));
     }
     for (key, default) in [
-        ("decode_tps_conc1", PyValue::None),
-        ("measurement_ok", PyValue::Bool(false)),
-        ("source", PyValue::None),
+        ("decode_tps_conc1", Record::Null),
+        ("measurement_ok", Record::Bool(false)),
+        ("source", Record::Null),
     ] {
         if !meas.contains_key(key) {
             meas.set(key, default);
         }
     }
-    if truthy(meas.get("measurement_ok")) && !truthy(meas.get("source")) {
+    if truthy(meas.field("measurement_ok")) && !truthy(meas.field("source")) {
         return refuse("측정값을 적으려면 --measurement-source 가 필요하다(출처 표시)");
     }
     if let Some(why) = gap.filter(|g| !g.is_empty()) {
         meas.set("gap", py(&why));
-    } else if outcome == "measured" && !truthy(meas.get("measurement_ok")) {
+    } else if outcome == "measured" && !truthy(meas.field("measurement_ok")) {
         meas.set(
             "gap",
             py("outcome=measured 인데 측정값이 도착하지 않았다 — --sweep-state 또는 --measurement-decode-tps 미제공(결손 기재)"),
@@ -1485,12 +1555,12 @@ pub fn write_cell(
     } else {
         remove_key(&mut meas, "gap");
     }
-    doc.set("measurement", PyValue::Dict(meas));
+    doc.set("measurement", Record::Object(meas));
 
     // image axis (no sweep record in this shape)
-    let mut img = match doc.get("image").and_then(dict_of) {
+    let mut img = match doc.field("image").and_then(dict_of) {
         Some(d) => d.clone(),
-        None => PyDict::new(),
+        None => Fields::new(),
     };
     let image_tag = args.get("--image-tag");
     let image_digest = args.get("--image-digest").filter(|s| !s.is_empty());
@@ -1509,19 +1579,19 @@ pub fn write_cell(
     }
     if let Some(d) = derived {
         for (k, v) in d.iter() {
-            img.insert(k.clone(), v.clone());
+            img.set_text(k.clone(), v.clone());
         }
         remove_key(&mut img, "gap");
     } else if let Some(digest) = image_digest {
         img.set("digest", py(digest));
-        img.set("tag", image_tag.map(py).unwrap_or(PyValue::None));
+        img.set("tag", image_tag.map(py).unwrap_or(Record::Null));
         img.set("source", py("campaign_init --image-digest(선언)"));
         remove_key(&mut img, "gap");
     } else {
         for (key, default) in [
-            ("digest", PyValue::None),
-            ("tag", image_tag.map(py).unwrap_or(PyValue::None)),
-            ("source", PyValue::None),
+            ("digest", Record::Null),
+            ("tag", image_tag.map(py).unwrap_or(Record::Null)),
+            ("source", Record::Null),
         ] {
             if !img.contains_key(key) {
                 img.set(key, default);
@@ -1534,47 +1604,47 @@ pub fn write_cell(
         };
         img.set("gap", py(&gap_text));
     }
-    doc.set("image", PyValue::Dict(img));
+    doc.set("image", Record::Object(img));
 
-    let prior = doc.get("provenance").and_then(dict_of).cloned().unwrap_or_default();
-    let prior_mismatch = list_or_empty(doc.get("provenance_mismatch"));
+    let prior = doc.field("provenance").and_then(dict_of).cloned().unwrap_or_default();
+    let prior_mismatch = list_or_empty(doc.field("provenance_mismatch"));
     let (provenance, mismatch) =
         cell_provenance(ctx, base, cell, node.as_deref(), sweep_state.as_deref(), &prior, prior_mismatch)?;
-    doc.set("provenance", PyValue::Dict(provenance));
-    doc.set("provenance_mismatch", PyValue::List(mismatch));
+    doc.set("provenance", Record::Object(provenance));
+    doc.set("provenance_mismatch", Record::Array(mismatch));
 
-    let mut grounding = PyDict::new();
+    let mut grounding = Fields::new();
     match latest_grounding(base) {
         Some((gpath, g)) => {
             let status = chain_dict(&g, "export")
                 .and_then(|e| chain_dict(e, "resolution"))
-                .and_then(|r| r.get("status").cloned())
-                .unwrap_or(PyValue::None);
+                .and_then(|r| r.field("status").cloned())
+                .unwrap_or(Record::Null);
             let gap = chain_dict(&g, "attestation")
-                .and_then(|a| a.get("grounding_gap").cloned())
-                .unwrap_or(PyValue::None);
+                .and_then(|a| a.field("grounding_gap").cloned())
+                .unwrap_or(Record::Null);
             grounding.set("status", status);
             grounding.set("source", py(&ctx.rel(&gpath)));
             grounding.set("gap", gap);
         }
         None => {
-            let mut gap = PyDict::new();
+            let mut gap = Fields::new();
             gap.set("status", py("absent"));
             gap.set("reason", py("그라운딩 기록이 없다(C1 미수행)"));
             grounding.set("status", py("absent"));
-            grounding.set("source", PyValue::None);
-            grounding.set("gap", PyValue::Dict(gap));
+            grounding.set("source", Record::Null);
+            grounding.set("gap", Record::Object(gap));
         }
     }
-    doc.set("grounding", PyValue::Dict(grounding));
-    doc.set("void_reason", void_reason.map(py).unwrap_or(PyValue::None));
-    doc.set("void_reason_source", void_source.map(py).unwrap_or(PyValue::None));
+    doc.set("grounding", Record::Object(grounding));
+    doc.set("void_reason", void_reason.map(py).unwrap_or(Record::Null));
+    doc.set("void_reason_source", void_source.map(py).unwrap_or(Record::Null));
     let mut lite_verdict: Option<String> = None;
     let lite_raw = args.get("--lite-raw").filter(|s| !s.is_empty());
     if let Some(raw) = lite_raw {
-        let mut record = CampaignRecord::from_wire(PyValue::Dict(doc));
+        let mut record = open_record(Record::Object(doc));
         lite_verdict = apply_lite_gate(ctx, &mut record, raw, args.get("--utc"))?;
-        doc = record.into_wire_object().expect("the cell record remains an object");
+        doc = record.into_open().into_fields().expect("the cell record remains an object");
     }
     let axis = args.get("--axis-citation");
     let intent = args.get("--next-intent");
@@ -1584,35 +1654,28 @@ pub fn write_cell(
     if let Some(n) = intent {
         doc.set("next_intent", py(n));
     }
-    write_json(&path, &PyValue::Dict(doc))?;
+    write_json(&path, &Record::Object(doc))?;
 
     let mut journey = None;
     if intent.map(|n| !n.is_empty()).unwrap_or(false) {
-        let mut entry = PyDict::new();
-        entry.set("utc", args.get("--utc").map(py).unwrap_or(PyValue::None));
-        entry.set("node_id", node.as_deref().map(py).unwrap_or(PyValue::None));
+        let mut entry = Fields::new();
+        entry.set("utc", args.get("--utc").map(py).unwrap_or(Record::Null));
+        entry.set("node_id", node.as_deref().map(py).unwrap_or(Record::Null));
         entry.set("cell_id", py(cell));
         entry.set("outcome", py(outcome));
-        entry.set("axis_citation", axis.map(py).unwrap_or(PyValue::None));
-        entry.set("next_intent", intent.map(py).unwrap_or(PyValue::None));
+        entry.set("axis_citation", axis.map(py).unwrap_or(Record::Null));
+        entry.set("next_intent", intent.map(py).unwrap_or(Record::Null));
         entry.set("source", py("campaign_init --cell-set"));
         if lite_raw.is_some() {
-            entry.set("lite_verdict", lite_verdict.as_deref().map(py).unwrap_or(PyValue::None));
+            entry.set("lite_verdict", lite_verdict.as_deref().map(py).unwrap_or(Record::Null));
         }
-        journey = Some(append_journey(base, &PyValue::Dict(entry))?);
+        journey = Some(append_journey(base, &Record::Object(entry))?);
     }
     Ok((path, journey))
 }
 
-fn remove_key(dict: &mut PyDict, key: &str) {
-    let kept: Vec<(PyStr, PyValue)> = dict.iter().filter(|(k, _)| !k.equals(key)).cloned().collect();
-    if kept.len() != dict.len() {
-        let mut next = PyDict::new();
-        for (k, v) in kept {
-            next.insert(k, v);
-        }
-        *dict = next;
-    }
+fn remove_key(dict: &mut Fields, key: &str) {
+    dict.retain(|(name, _)| name.as_str() != Some(key));
 }
 
 /// Python `float(text)` for the spellings Rust parses identically; anything else is the owner's refusal.
@@ -1633,12 +1696,12 @@ fn cell_provenance(
     cell: &str,
     node: Option<&str>,
     sweep_state: Option<&Path>,
-    prior: &PyDict,
-    prior_mismatch: Vec<PyValue>,
-) -> R<(PyDict, Vec<PyValue>)> {
+    prior: &Fields,
+    prior_mismatch: Vec<Record>,
+) -> R<(Fields, Vec<Record>)> {
     need_validator(ctx)?;
     let decl = read_declaration_record(base);
-    let mut prov = PyDict::new();
+    let mut prov = Fields::new();
     if !lockset_observable(decl.value(), node) {
         prov.set("observability", py("not_observable"));
         prov.set(
@@ -1648,36 +1711,36 @@ fn cell_provenance(
                 node.unwrap_or("None")
             )),
         );
-        prov.set("lockset", PyValue::None);
-        prov.set("lockset_source", PyValue::None);
-        prov.set("lockset_gap", PyValue::None);
-        prov.set("compared", PyValue::List(Vec::new()));
-        prov.set("compare_gaps", PyValue::List(Vec::new()));
-        prov.set("pending_knobs", PyValue::List(Vec::new()));
+        prov.set("lockset", Record::Null);
+        prov.set("lockset_source", Record::Null);
+        prov.set("lockset_gap", Record::Null);
+        prov.set("compared", Record::Array(Vec::new()));
+        prov.set("compare_gaps", Record::Array(Vec::new()));
+        prov.set("pending_knobs", Record::Array(Vec::new()));
         return Ok((prov, prior_mismatch));
     }
     let lock = base.join("cells").join(cell).join("lockset.json");
     let ldoc = if lock.is_file() { read_json(&lock) } else { None };
     let ldoc = ldoc.as_ref().and_then(dict_of).cloned().unwrap_or_default();
     prov.set("observability", py("observed"));
-    prov.set("observability_reason", PyValue::None);
+    prov.set("observability_reason", Record::Null);
     prov.set(
         "lockset",
-        ldoc.get("provenance").filter(|v| text_of(v).is_some()).cloned().unwrap_or(PyValue::None),
+        ldoc.field("provenance").filter(|v| text_of(v).is_some()).cloned().unwrap_or(Record::Null),
     );
-    prov.set("lockset_source", if lock.is_file() { py(&ctx.rel(&lock)) } else { PyValue::None });
+    prov.set("lockset_source", if lock.is_file() { py(&ctx.rel(&lock)) } else { Record::Null });
     prov.set(
         "lockset_gap",
-        lockset_provenance_reason(ctx, &lock).map(|s| py(&s)).unwrap_or(PyValue::None),
+        lockset_provenance_reason(ctx, &lock).map(|s| py(&s)).unwrap_or(Record::Null),
     );
     prov.set(
         "lockset_trial_provenance",
-        ldoc.get("trial_provenance").filter(|v| text_of(v).is_some()).cloned().unwrap_or(PyValue::None),
+        ldoc.field("trial_provenance").filter(|v| text_of(v).is_some()).cloned().unwrap_or(Record::Null),
     );
     prov.set("lockset_stamp", lockset_stamp(&ldoc));
-    prov.set("compared", PyValue::List(list_or_empty(prior.get("compared"))));
-    prov.set("compare_gaps", PyValue::List(list_or_empty(prior.get("compare_gaps"))));
-    prov.set("pending_knobs", PyValue::List(Vec::new()));
+    prov.set("compared", Record::Array(list_or_empty(prior.field("compared"))));
+    prov.set("compare_gaps", Record::Array(list_or_empty(prior.field("compare_gaps"))));
+    prov.set("pending_knobs", Record::Array(Vec::new()));
     let Some(sweep) = sweep_state else {
         return Ok((prov, prior_mismatch));
     };
@@ -1685,19 +1748,18 @@ fn cell_provenance(
 }
 
 /// `lockset_provenance` text of a lockset field (`lockset_source` is the repository-relative path or null).
-fn prov_text(prov: &PyDict, key: &str) -> PyValue {
-    prov.get(key).cloned().unwrap_or(PyValue::None)
+fn prov_text(prov: &Fields, key: &str) -> Record {
+    prov.field(key).cloned().unwrap_or(Record::Null)
 }
 
-fn as_number(value: &PyValue) -> Option<f64> {
-    match value.peel() {
-        PyValue::Bool(_) => None,
-        PyValue::Int(n) => {
-            use num_traits::ToPrimitive;
-            n.to_f64()
+fn as_number(value: &Record) -> Option<f64> {
+    match value {
+        Record::Bool(_) => None,
+        Record::Integer(n) => {
+            n.parse::<num_bigint::BigInt>().ok().and_then(|number| num_traits::ToPrimitive::to_f64(&number))
         }
-        PyValue::Float(f) => Some(*f),
-        PyValue::Str(text) => parse_sweep_number(&text.to_utf8()?),
+        Record::Float(f) => Some(*f),
+        Record::String(text) => parse_sweep_number(text.as_str()?),
         _ => None,
     }
 }
@@ -1720,7 +1782,6 @@ fn sweep_number(value: CampaignField<'_>) -> Option<f64> {
             _ => value.text()?.as_str().and_then(parse_sweep_number),
         },
         CampaignField::Native(_) => None,
-        CampaignField::Wire(value) => as_number(value),
     }
 }
 
@@ -1783,7 +1844,7 @@ fn declared_target_gmu(ctx: &Ctx, cfg: &Path) -> R<(Option<f64>, String)> {
     let loaded = std::fs::read(cfg)
         .ok()
         .and_then(|b| String::from_utf8(b).ok())
-        .map(|text| agent_runtime_support::yaml::from_str(&text).map(|value| PyValue::from(&value)));
+        .map(|text| agent_runtime_support::yaml::from_str(&text).map(|value| Record::from(value)));
     let doc = match loaded {
         Some(Ok(doc)) => doc,
         // A YAML error message names a place in the text; that rendering is the owner's.
@@ -1791,7 +1852,7 @@ fn declared_target_gmu(ctx: &Ctx, cfg: &Path) -> R<(Option<f64>, String)> {
     };
     let value = dict_of(&doc)
         .and_then(|d| get_dict(d, "target_gpu"))
-        .and_then(|t| t.get("target_gmu"))
+        .and_then(|t| t.field("target_gmu"))
         .and_then(as_number);
     Ok(match value {
         Some(v) => (Some(v), format!("{}#target_gpu.target_gmu", ctx.rel(cfg))),
@@ -1802,8 +1863,8 @@ fn declared_target_gmu(ctx: &Ctx, cfg: &Path) -> R<(Option<f64>, String)> {
     })
 }
 
-fn number_or_none(v: Option<f64>) -> PyValue {
-    v.map(PyValue::Float).unwrap_or(PyValue::None)
+fn number_or_none(v: Option<f64>) -> Record {
+    v.map(Record::Float).unwrap_or(Record::Null)
 }
 
 fn compare_with_sweep(
@@ -1811,11 +1872,11 @@ fn compare_with_sweep(
     base: &Path,
     cell: &str,
     sweep: &Path,
-    ldoc: &PyDict,
-    mut prov: PyDict,
-    prior_mismatch: Vec<PyValue>,
-) -> R<(PyDict, Vec<PyValue>)> {
-    let mut fresh: Vec<PyValue> = Vec::new();
+    ldoc: &Fields,
+    mut prov: Fields,
+    prior_mismatch: Vec<Record>,
+) -> R<(Fields, Vec<Record>)> {
+    let mut fresh: Vec<Record> = Vec::new();
     let mut compared: Vec<String> = Vec::new();
     let mut gaps: Vec<String> = Vec::new();
     let lockset_prov = prov_text(&prov, "lockset");
@@ -1836,22 +1897,22 @@ fn compare_with_sweep(
     } else {
         compared.push("gpu_memory_utilization".to_string());
         if declared != observed {
-            let mut m = PyDict::new();
+            let mut m = Fields::new();
             m.set("knob", py("gpu_memory_utilization"));
             m.set("declared", number_or_none(declared));
             m.set("declared_source", py(&dsrc));
             m.set("observed", number_or_none(observed));
             m.set("observed_source", py(&osrc));
             m.set("lockset_provenance", lockset_prov.clone());
-            m.set("lockset_gmu_source", ldoc.get("gmu_source").cloned().unwrap_or(PyValue::None));
-            fresh.push(PyValue::Dict(m));
+            m.set("lockset_gmu_source", ldoc.field("gmu_source").cloned().unwrap_or(Record::Null));
+            fresh.push(Record::Object(m));
         }
     }
     for (lkey, block, skey, src_key) in [
         ("batch", "coordinates", "max_num_seqs", "batch_source"),
         ("kv_cache_memory_bytes", "capacity", "kv_cache_memory_bytes", "kv_source"),
     ] {
-        let declared_k = ldoc.get(lkey).and_then(as_number);
+        let declared_k = ldoc.field(lkey).and_then(as_number);
         let (observed_raw_k, osrc_k) = sweep_coordinate(ctx, sweep, cell, skey, block);
         let observed_k = observed_raw_k
             .as_ref()
@@ -1876,9 +1937,9 @@ fn compare_with_sweep(
         let source_key = format!("lockset_{src_key}");
         match declared_k {
             None => {
-                let mut m = PyDict::new();
+                let mut m = Fields::new();
                 m.set("knob", py(lkey));
-                m.set("declared", PyValue::None);
+                m.set("declared", Record::Null);
                 m.set("declared_state", py("UNDETERMINED"));
                 m.set(
                     "declared_source",
@@ -1887,53 +1948,53 @@ fn compare_with_sweep(
                         None => py("lockset 부재"),
                     },
                 );
-                m.set("observed", PyValue::Float(observed_k));
+                m.set("observed", Record::Float(observed_k));
                 m.set("observed_source", py(&osrc_k));
                 m.set("lockset_provenance", lockset_prov.clone());
-                m.set(&source_key, ldoc.get(src_key).cloned().unwrap_or(PyValue::None));
-                fresh.push(PyValue::Dict(m));
+                m.set(&source_key, ldoc.field(src_key).cloned().unwrap_or(Record::Null));
+                fresh.push(Record::Object(m));
             }
             Some(d) if d != observed_k => {
-                let mut m = PyDict::new();
+                let mut m = Fields::new();
                 m.set("knob", py(lkey));
-                m.set("declared", PyValue::Float(d));
+                m.set("declared", Record::Float(d));
                 m.set(
                     "declared_source",
                     py(&format!("{}#{lkey}", lockset_source.clone().unwrap_or_else(|| "None".to_string()))),
                 );
-                m.set("observed", PyValue::Float(observed_k));
+                m.set("observed", Record::Float(observed_k));
                 m.set("observed_source", py(&osrc_k));
                 m.set("lockset_provenance", lockset_prov.clone());
-                m.set(&source_key, ldoc.get(src_key).cloned().unwrap_or(PyValue::None));
-                fresh.push(PyValue::Dict(m));
+                m.set(&source_key, ldoc.field(src_key).cloned().unwrap_or(Record::Null));
+                fresh.push(Record::Object(m));
             }
             Some(_) => {}
         }
     }
     if get_text(ldoc, "batch_source").as_deref() == Some("hand-lever") {
         let der = get_dict(ldoc, "batch_derivation").cloned().unwrap_or_default();
-        let hand = ldoc.get("batch").and_then(as_number);
-        let would = der.get("derived_batch_would_be").and_then(as_number);
+        let hand = ldoc.field("batch").and_then(as_number);
+        let would = der.field("derived_batch_would_be").and_then(as_number);
         match (hand, would) {
             (Some(hand), Some(would)) => {
                 compared.push("batch_hand_lever".to_string());
                 if hand != would {
                     let src = lockset_source.clone().unwrap_or_else(|| "None".to_string());
-                    let mut m = PyDict::new();
+                    let mut m = Fields::new();
                     m.set("knob", py("batch_hand_lever"));
-                    m.set("declared", PyValue::Float(hand));
+                    m.set("declared", Record::Float(hand));
                     m.set("declared_source", py(&format!("{src}#batch(batch_source=hand-lever)")));
-                    m.set("observed", PyValue::Float(would));
+                    m.set("observed", Record::Float(would));
                     m.set(
                         "observed_source",
                         py(&format!("{src}#batch_derivation.derived_batch_would_be")),
                     );
                     m.set(
                         "observed_source_kind",
-                        der.get("derived_batch_source_would_be").cloned().unwrap_or(PyValue::None),
+                        der.field("derived_batch_source_would_be").cloned().unwrap_or(Record::Null),
                     );
                     m.set("lockset_provenance", lockset_prov.clone());
-                    fresh.push(PyValue::Dict(m));
+                    fresh.push(Record::Object(m));
                 }
             }
             _ => gaps.push(
@@ -1943,7 +2004,7 @@ fn compare_with_sweep(
     }
     prov.set("compared", str_list(compared.clone()));
     prov.set("compare_gaps", str_list(gaps));
-    let mut kept: Vec<PyValue> = prior_mismatch
+    let mut kept: Vec<Record> = prior_mismatch
         .into_iter()
         .filter(|m| match dict_of(m) {
             Some(d) => !get_text(d, "knob").map(|k| compared.contains(&k)).unwrap_or(false),
@@ -1977,7 +2038,7 @@ fn sweep_measurement(ctx: &Ctx, sweep: &Path, cell: &str) -> (Option<f64>, Strin
 }
 
 /// `_sweep_image(sweep_path, cell)`.
-fn sweep_image(ctx: &Ctx, sweep: &Path, cell: &str) -> (Option<PyDict>, String) {
+fn sweep_image(ctx: &Ctx, sweep: &Path, cell: &str) -> (Option<Fields>, String) {
     let Some(state) = read_sweep_state(sweep) else {
         return (None, format!("sweep 기록을 읽지 못했다: {}", ctx.rel(sweep)));
     };
@@ -1998,11 +2059,11 @@ fn sweep_image(ctx: &Ctx, sweep: &Path, cell: &str) -> (Option<PyDict>, String) 
         let tag = coordinates
             .and_then(|coord| coord.get("image_tag"))
             .filter(|v| v.truthy());
-        let mut out = PyDict::new();
+        let mut out = Fields::new();
         out.set("digest", py(&digest.display_text().to_utf8().unwrap_or_default()));
         out.set(
             "tag",
-            tag.map(|t| py(&t.display_text().to_utf8().unwrap_or_default())).unwrap_or(PyValue::None),
+            tag.map(|t| py(&t.display_text().to_utf8().unwrap_or_default())).unwrap_or(Record::Null),
         );
         out.set(
             "source",
@@ -2124,7 +2185,7 @@ fn sweep_output(
     if index_path.is_symlink() || !index_path.is_file() {
         return refuse("sweep 출력 index는 실재 정규파일이어야 한다(symlink 불가)");
     }
-    let index = read_json(&index_path).map(CampaignRecord::from_wire);
+    let index = read_json(&index_path).map(open_record);
     let index = index.as_ref().map(CampaignRecord::value);
     let meta = index.and_then(|index| index.get("meta"));
     let declared_config = meta
@@ -2166,7 +2227,7 @@ const REENTRY_ROUTES: [(&str, &str); 2] = [
 
 /// `_read_lite_raw(raw_path)`: `(verdict, measured_utc, source)`.
 fn read_lite_raw(ctx: &Ctx, raw_path: &str) -> R<(Option<String>, CampaignRecord, String)> {
-    let raw = read_json(Path::new(raw_path)).map(CampaignRecord::from_wire);
+    let raw = read_json(Path::new(raw_path)).map(open_record);
     let Some(reading) = raw
         .as_ref()
         .map(CampaignRecord::value)
@@ -2270,7 +2331,7 @@ fn apply_lite_gate(ctx: &Ctx, doc: &mut CampaignRecord, raw: &str, utc: Option<&
 
 // ── --write-brief ────────────────────────────────────────────────────────────────────────────
 
-fn campaign_brief(ctx: &Ctx, base: &Path, node: &str, utc: &str) -> PyValue {
+fn campaign_brief(ctx: &Ctx, base: &Path, node: &str, utc: &str) -> Record {
     let decl = read_declaration(base);
     let cells_dir = base.join("cells");
     let mut assigned = assigned_cells(&decl, Some(node));
@@ -2306,87 +2367,87 @@ fn campaign_brief(ctx: &Ctx, base: &Path, node: &str, utc: &str) -> PyValue {
         let st = read_json(&cells_dir.join(cell).join("cell.status.json"));
         let st = st.as_ref().and_then(dict_of).cloned().unwrap_or_default();
         let meas = get_dict(&st, "measurement").cloned().unwrap_or_default();
-        let outcome = st.get("cell_outcome").cloned().unwrap_or(PyValue::None);
-        let mut c = PyDict::new();
+        let outcome = st.field("cell_outcome").cloned().unwrap_or(Record::Null);
+        let mut c = Fields::new();
         c.set("cell_id", py(cell));
         c.set("mode", py(&cell_mode(&decl, node, cell)));
         c.set("cell_outcome", outcome.clone());
-        c.set("decode_tps_conc1", meas.get("decode_tps_conc1").cloned().unwrap_or(PyValue::None));
-        c.set("measurement_gap", meas.get("gap").cloned().unwrap_or(PyValue::None));
-        c.set("axis_citation", st.get("axis_citation").cloned().unwrap_or(PyValue::None));
-        c.set("void_reason", st.get("void_reason").cloned().unwrap_or(PyValue::None));
+        c.set("decode_tps_conc1", meas.field("decode_tps_conc1").cloned().unwrap_or(Record::Null));
+        c.set("measurement_gap", meas.field("gap").cloned().unwrap_or(Record::Null));
+        c.set("axis_citation", st.field("axis_citation").cloned().unwrap_or(Record::Null));
+        c.set("void_reason", st.field("void_reason").cloned().unwrap_or(Record::Null));
         let is_pending = match text_of(&outcome) {
-            _ if matches!(outcome.peel(), PyValue::None) => true,
+            _ if matches!(outcome, Record::Null) => true,
             Some(o) => CELL_OUTCOMES_PENDING.contains(&o.as_str()),
             None => false,
         };
         if is_pending {
             pending.push(py(cell));
         }
-        cells.push(PyValue::Dict(c));
+        cells.push(Record::Object(c));
     }
-    let mut phases = PyDict::new();
+    let mut phases = Fields::new();
     for phase in PHASE_NAMES {
         let st = read_json(&base.join("phases").join(node).join(format!("{phase}.status.json")));
         let Some(st) = st.as_ref().and_then(dict_of) else {
-            phases.set(phase, PyValue::None);
+            phases.set(phase, Record::Null);
             continue;
         };
         let proof = get_dict(st, "proof").cloned().unwrap_or_default();
-        let mut p = PyDict::new();
-        p.set("state", st.get("state").cloned().unwrap_or(PyValue::None));
-        p.set("proof_ok", PyValue::Bool(truthy(proof.get("ok"))));
-        p.set("proof_source", proof.get("source").cloned().unwrap_or(PyValue::None));
-        p.set("first_started_utc", st.get("first_started_utc").cloned().unwrap_or(PyValue::None));
-        p.set("started_utc", st.get("started_utc").cloned().unwrap_or(PyValue::None));
-        p.set("ended_utc", st.get("ended_utc").cloned().unwrap_or(PyValue::None));
+        let mut p = Fields::new();
+        p.set("state", st.field("state").cloned().unwrap_or(Record::Null));
+        p.set("proof_ok", Record::Bool(truthy(proof.field("ok"))));
+        p.set("proof_source", proof.field("source").cloned().unwrap_or(Record::Null));
+        p.set("first_started_utc", st.field("first_started_utc").cloned().unwrap_or(Record::Null));
+        p.set("started_utc", st.field("started_utc").cloned().unwrap_or(Record::Null));
+        p.set("ended_utc", st.field("ended_utc").cloned().unwrap_or(Record::Null));
         for key in ["started_utc", "ended_utc"] {
-            if let Some(t) = st.get(key).and_then(text_of) {
+            if let Some(t) = st.field(key).and_then(text_of) {
                 stamps.push(t);
             }
         }
-        phases.set(phase, PyValue::Dict(p));
+        phases.set(phase, Record::Object(p));
     }
     let journey = read_journey(base);
     for j in &journey {
-        if let Some(t) = dict_of(j).and_then(|d| d.get("utc")).and_then(text_of) {
+        if let Some(t) = dict_of(j).and_then(|d| d.field("utc")).and_then(text_of) {
             stamps.push(t);
         }
     }
-    let tail: Vec<PyValue> = journey.iter().rev().take(3).rev().cloned().collect();
+    let tail: Vec<Record> = journey.iter().rev().take(3).rev().cloned().collect();
     let ep = read_json(&base.join("evidence_pointers.json"));
     let pointers = ep
         .as_ref()
         .and_then(dict_of)
-        .and_then(|d| d.get("pointers"))
+        .and_then(|d| d.field("pointers"))
         .and_then(list_of)
         .cloned();
-    let claims: Vec<PyValue> = pointers
+    let claims: Vec<Record> = pointers
         .iter()
         .flatten()
         .filter(|p| dict_of(p).map(|d| get_text(d, "node_id").as_deref() == Some(node)).unwrap_or(false))
         .cloned()
         .collect();
-    let self_role = match decl.get("self_role") {
+    let self_role = match decl.field("self_role") {
         Some(v) if v.is_truthy() => v.clone(),
-        _ => list_of(decl.get("nodes").unwrap_or(&PyValue::None))
+        _ => list_of(decl.field("nodes").unwrap_or(&Record::Null))
             .into_iter()
             .flatten()
             .filter_map(dict_of)
             .find(|n| get_text(n, "node_id").as_deref() == Some(node))
-            .and_then(|n| n.get("role").cloned())
-            .unwrap_or(PyValue::None),
+            .and_then(|n| n.field("role").cloned())
+            .unwrap_or(Record::Null),
     };
     let fold = fold_lifecycle(ctx, base, None);
-    let mut life = PyDict::new();
+    let mut life = Fields::new();
     life.set("state", py(&fold.state));
-    life.set("close_reason", fold.close_reason.as_deref().map(py).unwrap_or(PyValue::None));
+    life.set("close_reason", fold.close_reason.as_deref().map(py).unwrap_or(Record::Null));
     life.set("parent", fold.parent.clone());
-    life.set("last_transition_event", fold.last_transition_event.clone().unwrap_or(PyValue::None));
+    life.set("last_transition_event", fold.last_transition_event.clone().unwrap_or(Record::Null));
     life.set("interrupted_cells", str_list(fold.interrupted_cells.clone()));
     stamps.sort();
-    let mut doc = PyDict::new();
-    doc.set("schema_version", PyValue::int(1));
+    let mut doc = Fields::new();
+    doc.set("schema_version", integer(1));
     doc.set("generated_utc", py(utc));
     doc.set(
         "campaign_id",
@@ -2395,16 +2456,16 @@ fn campaign_brief(ctx: &Ctx, base: &Path, node: &str, utc: &str) -> PyValue {
     doc.set("node_id", py(node));
     doc.set("self_role", self_role);
     doc.set("authored_by", py(node));
-    doc.set("plan_ref", decl.get("plan_ref").cloned().unwrap_or(PyValue::None));
-    doc.set("cells", PyValue::List(cells));
-    doc.set("pending_cells", PyValue::List(pending));
-    doc.set("phases", PyValue::Dict(phases));
-    doc.set("journey_tail", PyValue::List(tail));
-    doc.set("lifecycle", PyValue::Dict(life));
-    doc.set("evidence_pointer_count", PyValue::int(pointers.as_ref().map(Vec::len).unwrap_or(0) as i64));
-    doc.set("evidence_pointers", PyValue::List(claims));
-    doc.set("last_utc", stamps.last().map(|s| py(s)).unwrap_or(PyValue::None));
-    PyValue::Dict(doc)
+    doc.set("plan_ref", decl.field("plan_ref").cloned().unwrap_or(Record::Null));
+    doc.set("cells", Record::Array(cells));
+    doc.set("pending_cells", Record::Array(pending));
+    doc.set("phases", Record::Object(phases));
+    doc.set("journey_tail", Record::Array(tail));
+    doc.set("lifecycle", Record::Object(life));
+    doc.set("evidence_pointer_count", integer(pointers.as_ref().map(Vec::len).unwrap_or(0) as i64));
+    doc.set("evidence_pointers", Record::Array(claims));
+    doc.set("last_utc", stamps.last().map(|s| py(s)).unwrap_or(Record::Null));
+    Record::Object(doc)
 }
 
 fn op_write_brief(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
@@ -2451,19 +2512,19 @@ fn wrote_line(io: &mut Sinks<'_>, camp: &str, paths: &[String]) {
     io.say(&format!("[campaign_init] wrote({camp}): {}", paths.join(" ")));
 }
 
-fn load_pointer_doc(ctx: &Ctx, ep: &Path, missing: &str) -> R<PyDict> {
+fn load_pointer_doc(ctx: &Ctx, ep: &Path, missing: &str) -> R<Fields> {
     let _ = ctx;
     match read_json(ep) {
-        Some(v) => match v.peel() {
-            PyValue::Dict(d) => Ok(d.clone()),
+        Some(v) => match v {
+            Record::Object(d) => Ok(d.clone()),
             _ => refuse(missing.to_string()),
         },
         None => refuse(missing.to_string()),
     }
 }
 
-fn refuse_if_frozen(doc: &PyDict, message: impl FnOnce(&str) -> String, unfreeze: bool) -> R<()> {
-    if let Some(frozen) = doc.get("frozen_utc").filter(|v| v.is_truthy()) {
+fn refuse_if_frozen(doc: &Fields, message: impl FnOnce(&str) -> String, unfreeze: bool) -> R<()> {
+    if let Some(frozen) = doc.field("frozen_utc").filter(|v| v.is_truthy()) {
         if !unfreeze {
             return refuse(message(&frozen.display_text().to_utf8().unwrap_or_default()));
         }
@@ -2471,7 +2532,7 @@ fn refuse_if_frozen(doc: &PyDict, message: impl FnOnce(&str) -> String, unfreeze
     Ok(())
 }
 
-fn pointer_matches(ptr: &PyValue, kind: &str, path: &str) -> bool {
+fn pointer_matches(ptr: &Record, kind: &str, path: &str) -> bool {
     dict_of(ptr)
         .map(|d| get_text(d, "path").as_deref() == Some(path) && get_text(d, "kind").as_deref() == Some(kind))
         .unwrap_or(false)
@@ -2505,14 +2566,14 @@ fn add_evidence(ctx: &Ctx, base: &Path, camp: &str, args: &Args) -> R<PathBuf> {
         }
     }
     let declaration = read_declaration(&base);
-    let declared_nodes: Vec<&PyDict> = list_of(declaration.get("nodes").unwrap_or(&PyValue::None)).into_iter().flatten().filter_map(dict_of).collect();
+    let declared_nodes: Vec<&Fields> = list_of(declaration.field("nodes").unwrap_or(&Record::Null)).into_iter().flatten().filter_map(dict_of).collect();
     let declared = declared_nodes.len();
     if get_text(&declaration, "self_role").as_deref() == Some("sub") {
         if node.is_none() && declared == 1 {
-            node = declared_nodes[0].get("node_id").and_then(text_of);
+            node = declared_nodes[0].field("node_id").and_then(text_of);
         }
-        let node_value = node.as_deref().map(py).unwrap_or(PyValue::None);
-        sub_evidence_binding(&base, &node_value, &cell_id.as_deref().map(py).unwrap_or(PyValue::None))?;
+        let node_value = node.as_deref().map(py).unwrap_or(Record::Null);
+        sub_evidence_binding(&base, &node_value, &cell_id.as_deref().map(py).unwrap_or(Record::Null))?;
         let local = sub_evidence_path(&py(kind), &py(path_rel), &ctx.root.join("docs"))?;
         if !local.is_file() && !(kind == "simlog" && local.is_dir()) {
             return refuse(format!("서브 증거는 실재 정규파일 또는 simlog 디렉터리여야 한다: {path_rel}"));
@@ -2533,9 +2594,9 @@ fn add_evidence(ctx: &Ctx, base: &Path, camp: &str, args: &Args) -> R<PathBuf> {
     let mut doc = match existing.as_ref().and_then(dict_of) {
         Some(d) => d.clone(),
         None => {
-            let mut d = PyDict::new();
-            d.set("schema_version", PyValue::int(1));
-            d.set("pointers", PyValue::List(Vec::new()));
+            let mut d = Fields::new();
+            d.set("schema_version", integer(1));
+            d.set("pointers", Record::Array(Vec::new()));
             d
         }
     };
@@ -2544,8 +2605,8 @@ fn add_evidence(ctx: &Ctx, base: &Path, camp: &str, args: &Args) -> R<PathBuf> {
         |f| format!("이 스냅샷은 {f} 에 동결됐다 — 동결 이후에는 입력이 바뀌지 않는다(사람이 명시로 건 캠페인 전체 스냅샷이다).\n  → 정말 바꿔야 하면 사람이 --unfreeze 를 붙인다."),
         args.has("--unfreeze"),
     )?;
-    let mut pointers = list_or_empty(doc.get("pointers"));
-    if doc.get("pointers").and_then(list_of).is_none() {
+    let mut pointers = list_or_empty(doc.field("pointers"));
+    if doc.field("pointers").and_then(list_of).is_none() {
         pointers = Vec::new();
     }
     if let Some(at) = pointers.iter().position(|p| pointer_matches(p, kind, path_rel)) {
@@ -2553,8 +2614,8 @@ fn add_evidence(ctx: &Ctx, base: &Path, camp: &str, args: &Args) -> R<PathBuf> {
         let mut changed = false;
         for (key, val) in [("node_id", node.as_deref()), ("cell_id", cell_id.as_deref())] {
             let Some(val) = val else { continue };
-            let have = ptr.get(key).cloned().unwrap_or(PyValue::None);
-            let empty = matches!(have.peel(), PyValue::None) || text_of(&have).as_deref() == Some("");
+            let have = ptr.field(key).cloned().unwrap_or(Record::Null);
+            let empty = matches!(have, Record::Null) || text_of(&have).as_deref() == Some("");
             if empty {
                 ptr.set(key, py(val));
                 changed = true;
@@ -2567,23 +2628,23 @@ fn add_evidence(ctx: &Ctx, base: &Path, camp: &str, args: &Args) -> R<PathBuf> {
             }
         }
         if changed {
-            pointers[at] = PyValue::Dict(ptr);
-            doc.set("pointers", PyValue::List(pointers));
-            write_json(&ep, &PyValue::Dict(doc))?;
+            pointers[at] = Record::Object(ptr);
+            doc.set("pointers", Record::Array(pointers));
+            write_json(&ep, &Record::Object(doc))?;
         }
         return Ok(ep);
     }
-    let mut ptr = PyDict::new();
+    let mut ptr = Fields::new();
     ptr.set("kind", py(kind));
     ptr.set("path", py(path_rel));
-    ptr.set("cell_id", cell_id.as_deref().map(py).unwrap_or(PyValue::None));
-    ptr.set("node_id", node.as_deref().map(py).unwrap_or(PyValue::None));
-    pointers.push(PyValue::Dict(ptr));
-    doc.set("pointers", PyValue::List(pointers));
+    ptr.set("cell_id", cell_id.as_deref().map(py).unwrap_or(Record::Null));
+    ptr.set("node_id", node.as_deref().map(py).unwrap_or(Record::Null));
+    pointers.push(Record::Object(ptr));
+    doc.set("pointers", Record::Array(pointers));
     if !doc.contains_key("campaign_id") {
         doc.set("campaign_id", py(camp));
     }
-    write_json(&ep, &PyValue::Dict(doc))?;
+    write_json(&ep, &Record::Object(doc))?;
     Ok(ep)
 }
 
@@ -2604,7 +2665,7 @@ fn op_evidence_untag(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let ep = base.join("evidence_pointers.json");
     let mut doc = load_pointer_doc(ctx, &ep, &format!("증거 포인터 파일이 없다: {}", ctx.rel(&ep)))?;
     refuse_if_frozen(&doc, |f| format!("이 스냅샷은 {f} 에 동결됐다 — 사람이 --unfreeze 를 붙여야 한다"), args.has("--unfreeze"))?;
-    let mut pointers = list_or_empty(doc.get("pointers"));
+    let mut pointers = list_or_empty(doc.field("pointers"));
     let hits: Vec<usize> = pointers.iter().enumerate().filter(|(_, p)| pointer_matches(p, kind, path_rel)).map(|(i, _)| i).collect();
     if hits.len() != 1 {
         return refuse(format!(
@@ -2615,7 +2676,7 @@ fn op_evidence_untag(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         ));
     }
     let mut ptr = dict_of(&pointers[hits[0]]).expect("matched").clone();
-    let have = ptr.get("cell_id").cloned().unwrap_or(PyValue::None);
+    let have = ptr.field("cell_id").cloned().unwrap_or(Record::Null);
     if text_of(&have).as_deref() != Some(cell) {
         return refuse(format!(
             "이 포인터의 cell_id 는 {} 다 — --cell {} 와 다르다(엉뚱한 해제 ✗)",
@@ -2623,17 +2684,17 @@ fn op_evidence_untag(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             py_repr(cell)
         ));
     }
-    let mut history = list_or_empty(ptr.get("untagged"));
-    let mut entry = PyDict::new();
+    let mut history = list_or_empty(ptr.field("untagged"));
+    let mut entry = Fields::new();
     entry.set("cell_id", py(cell));
     entry.set("reason", py(reason.trim()));
     entry.set("utc", py(utc));
-    history.push(PyValue::Dict(entry));
-    ptr.set("untagged", PyValue::List(history));
-    ptr.set("cell_id", PyValue::None);
-    pointers[hits[0]] = PyValue::Dict(ptr);
-    doc.set("pointers", PyValue::List(pointers));
-    write_json(&ep, &PyValue::Dict(doc))?;
+    history.push(Record::Object(entry));
+    ptr.set("untagged", Record::Array(history));
+    ptr.set("cell_id", Record::Null);
+    pointers[hits[0]] = Record::Object(ptr);
+    doc.set("pointers", Record::Array(pointers));
+    write_json(&ep, &Record::Object(doc))?;
     wrote_line(io, &camp, &[ctx.rel(&ep)]);
     Ok(0)
 }
@@ -2665,7 +2726,7 @@ fn op_evidence_relocate(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     if !ctx.root.join(path_to).exists() {
         return refuse(format!("새 경로가 실재하지 않는다: {path_to}"));
     }
-    let mut pointers = list_or_empty(doc.get("pointers"));
+    let mut pointers = list_or_empty(doc.field("pointers"));
     let hits: Vec<usize> = pointers.iter().enumerate().filter(|(_, p)| pointer_matches(p, kind, path_from)).map(|(i, _)| i).collect();
     if hits.len() != 1 {
         return refuse(format!(
@@ -2680,8 +2741,8 @@ fn op_evidence_relocate(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     }
     let is_sub = get_text(&read_declaration(&base), "self_role").as_deref() == Some("sub");
     let mut ptr = dict_of(&pointers[hits[0]]).expect("matched").clone();
-    let mut history = list_or_empty(ptr.get("relocated"));
-    let mut h = PyDict::new();
+    let mut history = list_or_empty(ptr.field("relocated"));
+    let mut h = Fields::new();
     h.set("from", py(path_from));
     h.set("reason", py(reason.trim()));
     h.set("utc", py(utc));
@@ -2710,19 +2771,19 @@ fn op_evidence_relocate(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             return refuse("정정 목적지는 실제 docs/testlog Markdown 요약 정규파일이어야 한다");
         }
         h.set("mode", py("reference-correction"));
-        h.set("source_preserved", PyValue::Bool(true));
+        h.set("source_preserved", Record::Bool(true));
         h.set("node_id", py(node));
         h.set("cell_id", py(cell));
     } else if is_sub {
-        sub_evidence_binding(&base, &ptr.get("node_id").cloned().unwrap_or(PyValue::None), &ptr.get("cell_id").cloned().unwrap_or(PyValue::None))?;
+        sub_evidence_binding(&base, &ptr.field("node_id").cloned().unwrap_or(Record::Null), &ptr.field("cell_id").cloned().unwrap_or(Record::Null))?;
         sub_evidence_path(&py(kind), &py(path_to), &ctx.root.join("docs"))?;
     }
-    history.push(PyValue::Dict(h));
-    ptr.set("relocated", PyValue::List(history));
+    history.push(Record::Object(h));
+    ptr.set("relocated", Record::Array(history));
     ptr.set("path", py(path_to));
-    pointers[hits[0]] = PyValue::Dict(ptr);
-    doc.set("pointers", PyValue::List(pointers));
-    write_json(&ep, &PyValue::Dict(doc))?;
+    pointers[hits[0]] = Record::Object(ptr);
+    doc.set("pointers", Record::Array(pointers));
+    write_json(&ep, &Record::Object(doc))?;
     wrote_line(io, &camp, &[ctx.rel(&ep)]);
     Ok(0)
 }
@@ -2732,20 +2793,20 @@ fn op_evidence_prune_stubs(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32>
     let ep = base.join("evidence_pointers.json");
     let mut doc = load_pointer_doc(ctx, &ep, "evidence_pointers.json 이 없거나 파손")?;
     refuse_if_frozen(&doc, |f| format!("이 스냅샷은 {f} 에 동결됐다 — 사람이 --unfreeze 를 붙인다"), args.has("--unfreeze"))?;
-    let (mut kept, mut dropped): (Vec<PyValue>, Vec<String>) = (Vec::new(), Vec::new());
-    for ptr in list_or_empty(doc.get("pointers")) {
-        let blob = ptr.dumps_unicode().map_err(|e| Stop::Refuse(e.to_string()))?.to_utf8().unwrap_or_default();
+    let (mut kept, mut dropped): (Vec<Record>, Vec<String>) = (Vec::new(), Vec::new());
+    for ptr in list_or_empty(doc.field("pointers")) {
+        let blob = ptr.compact_text().map_err(encode_refusal)?.to_utf8().unwrap_or_default();
         if blob.contains(FILL) {
             dropped.push(blob);
         } else {
             kept.push(ptr);
         }
     }
-    doc.set("pointers", PyValue::List(kept));
+    doc.set("pointers", Record::Array(kept));
     if get_text(&doc, "campaign_id").as_deref() == Some(FILL) {
         doc.set("campaign_id", py(&camp));
     }
-    write_json(&ep, &PyValue::Dict(doc))?;
+    write_json(&ep, &Record::Object(doc))?;
     io.warn(&format!("[campaign_init] 스텁 포인터 {}건 제거:", dropped.len()));
     for d in &dropped {
         io.warn(&format!("  - {d}"));
@@ -2762,7 +2823,7 @@ fn op_freeze_evidence(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let ep = base.join("evidence_pointers.json");
     let mut doc = load_pointer_doc(ctx, &ep, "evidence_pointers.json 이 없거나 파손 — 동결할 스냅샷이 없다")?;
     doc.set("frozen_utc", py(utc));
-    write_json(&ep, &PyValue::Dict(doc))?;
+    write_json(&ep, &Record::Object(doc))?;
     wrote_line(io, &camp, &[ctx.rel(&ep)]);
     Ok(0)
 }
@@ -2798,42 +2859,42 @@ fn op_revise(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     }
     let path = base.join("campaign.yaml");
     let mut doc = load_pointer_doc(ctx, &path, "campaign.yaml 이 없거나 파손")?;
-    let mut revs = list_or_empty(doc.get("revisions"));
-    if doc.get("revisions").and_then(list_of).is_none() {
+    let mut revs = list_or_empty(doc.field("revisions"));
+    if doc.field("revisions").and_then(list_of).is_none() {
         revs = Vec::new();
     }
     if revs.is_empty() {
-        let base_vals = match doc.get("control_variables") {
+        let base_vals = match doc.field("control_variables") {
             Some(v) if v.is_truthy() => v.clone(),
-            _ => PyValue::Dict(PyDict::new()),
+            _ => Record::Object(Fields::new()),
         };
-        let mut r = PyDict::new();
-        r.set("rev", PyValue::int(0));
+        let mut r = Fields::new();
+        r.set("rev", integer(0));
         r.set(
             "declared_utc",
-            doc.get("declared_utc").cloned().unwrap_or(PyValue::None),
+            doc.field("declared_utc").cloned().unwrap_or(Record::Null),
         );
         r.set("values", base_vals);
         r.set("reason", py("t0 선언"));
         r.set(
             "evidence",
-            doc.get("plan_ref").cloned().unwrap_or(PyValue::None),
+            doc.field("plan_ref").cloned().unwrap_or(Record::Null),
         );
         r.set("approved_by", py("t0"));
-        revs.push(PyValue::Dict(r));
+        revs.push(Record::Object(r));
     }
     let previous_values = revs
         .last()
         .and_then(dict_of)
-        .and_then(|r| r.get("values").filter(|v| v.is_truthy()))
+        .and_then(|r| r.field("values").filter(|v| v.is_truthy()))
         .and_then(dict_of)
         .cloned()
         .unwrap_or_default();
-    let mut merged = CampaignRecord::from_wire(PyValue::Dict(previous_values));
+    let mut merged = open_record(Record::Object(previous_values));
     for (key, value) in values {
         merged.set(&key, value);
     }
-    let mut revision = PyValue::from(json!({
+    let mut revision = Record::from(json!({
         "rev": revs.len() as i64,
         "declared_utc": args.get("--utc"),
         "values": null,
@@ -2841,13 +2902,13 @@ fn op_revise(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         "evidence": evidence,
         "approved_by": approved,
     }));
-    let PyValue::Dict(fields) = &mut revision else {
+    let Record::Object(fields) = &mut revision else {
         unreachable!("revision object")
     };
-    fields.set("values", merged.into_wire());
+    fields.set("values", merged.into_open());
     revs.push(revision);
-    doc.set("revisions", PyValue::List(revs));
-    write_json(&path, &PyValue::Dict(doc))?;
+    doc.set("revisions", Record::Array(revs));
+    write_json(&path, &Record::Object(doc))?;
     wrote_line(io, &camp, &[ctx.rel(&path)]);
     Ok(0)
 }
@@ -2879,11 +2940,11 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         return refuse("--cells 는 필수다 — 승인할 셀을 명시 열거한다(빈 목록 = 전 셀 해석은 폐기 · 백지 승인 ✗)");
     }
     no_fill(&[("node", node), ("approved_by", approved_by), ("utc", utc), ("source", source), ("cells", &wanted.join(","))])?;
-    let mut approval = PyDict::new();
+    let mut approval = Fields::new();
     approval.set("approved_by", py(approved_by));
     approval.set("approved_utc", py(utc));
     approval.set("source", py(source));
-    let approval = PyValue::Dict(approval);
+    let approval = Record::Object(approval);
     if let Some(why) = hint_approval_reason(&approval) {
         return refuse(format!("승인이 완결되지 않았다 — {why}"));
     }
@@ -2892,7 +2953,7 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     if get_text(&doc, "self_role").as_deref() == Some("sub") {
         return refuse("self_role=sub 인스턴스다 — 발행 승인은 메인 선언에만 적는다. 서브 셀이면 메인에서 `--hint-approve --node <그 서브 노드>` 로 적고, 파생 선언(--emit-slice)이 그 노드 몫을 운반한다");
     }
-    let declared = list_of(doc.get("nodes").unwrap_or(&PyValue::None))
+    let declared = list_of(doc.field("nodes").unwrap_or(&Record::Null))
         .into_iter()
         .flatten()
         .filter_map(dict_of)
@@ -2917,12 +2978,12 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             before.iter().map(|b| format!("  - {b}")).collect::<Vec<_>>().join("\n")
         ));
     }
-    let mut targets = match doc.get("hint_targets").and_then(list_of) {
+    let mut targets = match doc.field("hint_targets").and_then(list_of) {
         Some(t) => t.clone(),
         None => Vec::new(),
     };
-    let target_cells = |t: &PyValue| -> Vec<String> {
-        dict_of(t).and_then(|d| d.get("cells")).and_then(list_of).map(|l| l.iter().filter_map(text_of).collect()).unwrap_or_default()
+    let target_cells = |t: &Record| -> Vec<String> {
+        dict_of(t).and_then(|d| d.field("cells")).and_then(list_of).map(|l| l.iter().filter_map(text_of).collect()).unwrap_or_default()
     };
     let mut approved_at: Vec<(String, usize)> = Vec::new();
     for (i, t) in targets.iter().enumerate() {
@@ -2935,7 +2996,7 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     }
     let at = |c: &str| approved_at.iter().find(|(n, _)| n == c).map(|(_, i)| *i);
     let same = targets.iter().position(|t| {
-        dict_of(t).map(|d| get_text(d, "node_id").as_deref() == Some(node) && d.get("approval") == Some(&approval)).unwrap_or(false)
+        dict_of(t).map(|d| get_text(d, "node_id").as_deref() == Some(node) && d.field("approval") == Some(&approval)).unwrap_or(false)
     });
     let added: Vec<String> = wanted.iter().filter(|c| at(c).is_none()).cloned().collect();
     let already: Vec<String> = wanted.iter().filter(|c| at(c).is_some() && at(c) == same).cloned().collect();
@@ -2946,21 +3007,21 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         match same {
             Some(i) => {
                 let mut t = dict_of(&targets[i]).expect("same is an object").clone();
-                let mut cells = list_or_empty(t.get("cells"));
+                let mut cells = list_or_empty(t.field("cells"));
                 cells.extend(added.iter().map(|c| py(c)));
-                t.set("cells", PyValue::List(cells));
-                targets[i] = PyValue::Dict(t);
+                t.set("cells", Record::Array(cells));
+                targets[i] = Record::Object(t);
             }
             None => {
-                let mut t = PyDict::new();
+                let mut t = Fields::new();
                 t.set("node_id", py(node));
                 t.set("cells", str_list(added.clone()));
                 t.set("approval", approval.clone());
-                targets.push(PyValue::Dict(t));
+                targets.push(Record::Object(t));
                 index = Some(targets.len() - 1);
             }
         }
-        doc.set("hint_targets", PyValue::List(targets.clone()));
+        doc.set("hint_targets", Record::Array(targets.clone()));
         let after = hint_target_reasons(&doc);
         if !after.is_empty() {
             return refuse(format!(
@@ -2968,7 +3029,7 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                 after.iter().map(|x| format!("  - {x}")).collect::<Vec<_>>().join("\n")
             ));
         }
-        write_json(&path, &PyValue::Dict(doc))?;
+        write_json(&path, &Record::Object(doc))?;
         wrote.push(ctx.rel(&path));
         io.warn(&format!(
             "[campaign_init] hint 사전승인 hint_targets[{}] ← {}",
@@ -2981,7 +3042,7 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     }
     for (cell, i) in kept {
         let a = dict_of(&targets[i]).and_then(|d| get_dict(d, "approval")).cloned().unwrap_or_default();
-        let shown = |k: &str| a.get(k).map(|v| v.display_text().to_utf8().unwrap_or_default()).unwrap_or_else(|| "None".to_string());
+        let shown = |k: &str| a.field(k).map(|v| v.display_text().to_utf8().unwrap_or_default()).unwrap_or_else(|| "None".to_string());
         io.warn(&format!(
             "[campaign_init] ⓘ {} 은 이미 hint_targets[{i}] 가 승인했다({} · {}) — 옛 승인을 지킨다(귀속을 조용히 바꾸지 않는다)",
             py_repr(&cell),
@@ -2995,12 +3056,12 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 
 // ── --resume-brief ───────────────────────────────────────────────────────────────────────────
 
-fn shown(value: Option<&PyValue>) -> String {
+fn shown(value: Option<&Record>) -> String {
     value.map(|v| v.display_text().to_utf8().unwrap_or_default()).unwrap_or_else(|| "None".to_string())
 }
 
 /// `_short(text, limit)`: one line, cut to `limit` characters.
-fn short(value: Option<&PyValue>, limit: usize) -> String {
+fn short(value: Option<&Record>, limit: usize) -> String {
     let text = match value {
         Some(v) if v.is_truthy() => v.display_text().to_utf8().unwrap_or_default(),
         _ => String::new(),
@@ -3028,7 +3089,7 @@ fn lifecycle_table(ctx: &Ctx) -> Vec<(String, Fold)> {
 }
 
 fn pending_query_field(f: &Fold, key: &str) -> String {
-    shown(dict_of(&f.pending_query).and_then(|d| d.get(key)).or(None))
+    shown(dict_of(&f.pending_query).and_then(|d| d.field(key)).or(None))
 }
 
 /// `lifecycle_line(table)`: the first line of the brief.
@@ -3063,7 +3124,7 @@ fn lifecycle_line(ctx: &Ctx, table: &[(String, Fold)]) -> String {
         })
         .map(|(_, f)| {
             let d = dict_of(&f.open_pending);
-            format!("{}@{}", shown(d.and_then(|d| d.get("id"))), shown(d.and_then(|d| d.get("topology"))))
+            format!("{}@{}", shown(d.and_then(|d| d.field("id"))), shown(d.and_then(|d| d.field("topology"))))
         })
         .collect();
     let unconv: Vec<String> = table
@@ -3154,33 +3215,33 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
         return Ok(l.join("\n") + "\n");
     }
     let doc = read_declaration(&base);
-    let revs: Vec<PyValue> = doc.get("revisions").and_then(list_of).cloned().unwrap_or_default();
-    let cur: PyDict = revs
+    let revs: Vec<Record> = doc.field("revisions").and_then(list_of).cloned().unwrap_or_default();
+    let cur: Fields = revs
         .last()
         .and_then(dict_of)
-        .and_then(|r| r.get("values").filter(|v| v.is_truthy()))
+        .and_then(|r| r.field("values").filter(|v| v.is_truthy()))
         .and_then(dict_of)
         .cloned()
-        .or_else(|| doc.get("control_variables").filter(|v| v.is_truthy()).and_then(dict_of).cloned())
+        .or_else(|| doc.field("control_variables").filter(|v| v.is_truthy()).and_then(dict_of).cloned())
         .unwrap_or_default();
     l.push(String::new());
     l.push("## 1. layer-1 선언 (통제변인)".to_string());
     if !cur.is_empty() {
-        let mut keys: Vec<&(PyStr, PyValue)> = cur.iter().collect();
+        let mut keys: Vec<&(Text<'static>, Record)> = cur.iter().collect();
         keys.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
         for (k, v) in keys {
-            l.push(format!("- {}: {}", k.to_utf8().unwrap_or_default(), shown(Some(v))));
+            l.push(format!("- {}: {}", k.as_str().unwrap_or_default().to_owned(), shown(Some(v))));
         }
     } else {
         l.push("- (선언 없음 — 결손)".to_string());
     }
     let tail = if revs.len() > 1 {
-        format!(" · 최신 사유: {}", shown(revs.last().and_then(dict_of).and_then(|r| r.get("reason"))))
+        format!(" · 최신 사유: {}", shown(revs.last().and_then(dict_of).and_then(|r| r.field("reason"))))
     } else {
         String::new()
     };
     l.push(format!("- 개정 수: {}{tail}", revs.len().saturating_sub(1)));
-    l.push(format!("- plan_ref: {}", shown(doc.get("plan_ref"))));
+    l.push(format!("- plan_ref: {}", shown(doc.field("plan_ref"))));
 
     need_validator(ctx)?;
     let mut plan: Vec<(Option<String>, String, Option<String>)> = Vec::new();
@@ -3211,36 +3272,36 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
     l.push(String::new());
     l.push("## 2. 셀 진행표 (노드별 배정 순 — **다른 노드의 리스트는 동시에 돈다**)".to_string());
     let mut pending: Vec<String> = Vec::new();
-    let mut refuted: Vec<(String, Option<PyValue>, Option<PyValue>)> = Vec::new();
-    let mut reentry_pending: Vec<(String, Option<PyValue>, Option<PyValue>)> = Vec::new();
+    let mut refuted: Vec<(String, Option<Record>, Option<Record>)> = Vec::new();
+    let mut reentry_pending: Vec<(String, Option<Record>, Option<Record>)> = Vec::new();
     for (node_of, cell, mode) in &listed {
         let st = read_json(&cells_dir.join(cell).join("cell.status.json"));
         let st = st.as_ref().and_then(dict_of).cloned().unwrap_or_default();
-        let outcome_value = st.get("cell_outcome").filter(|v| v.is_truthy()).cloned();
+        let outcome_value = st.field("cell_outcome").filter(|v| v.is_truthy()).cloned();
         let outcome = match &outcome_value {
             Some(v) => v.display_text().to_utf8().unwrap_or_default(),
             None if cells_dir.join(cell).is_dir() => "(상태파일 없음)".to_string(),
             None => "(미개설)".to_string(),
         };
-        let tps = get_dict(&st, "measurement").and_then(|m| m.get("decode_tps_conc1")).filter(|v| !matches!(v.peel(), PyValue::None));
+        let tps = get_dict(&st, "measurement").and_then(|m| m.field("decode_tps_conc1")).filter(|v| !matches!(v, Record::Null));
         let mut extra: Vec<String> = Vec::new();
         if let Some(t) = tps {
             extra.push(format!("decode {} t/s", shown(Some(t))));
         }
-        if truthy(st.get("void_reason")) {
-            extra.push(format!("void: {}", short(st.get("void_reason"), 110)));
+        if truthy(st.field("void_reason")) {
+            extra.push(format!("void: {}", short(st.field("void_reason"), 110)));
         }
         let rc = get_dict(&st, "reconciliation").cloned().unwrap_or_default();
         let re = get_dict(&st, "reentry").cloned().unwrap_or_default();
-        if truthy(rc.get("spent")) {
-            let status = match re.get("status") {
+        if truthy(rc.field("spent")) {
+            let status = match re.field("status") {
                 Some(v) if v.is_truthy() => shown(Some(v)),
                 _ => "기록 없음".to_string(),
             };
-            extra.push(format!("lite ② · cap 차감 {} · 재발동 {status}", shown(rc.get("spent"))));
+            extra.push(format!("lite ② · cap 차감 {} · 재발동 {status}", shown(rc.field("spent"))));
         }
         if get_text(&re, "status").as_deref() == Some("proposed") {
-            reentry_pending.push((cell.clone(), rc.get("spent").cloned(), re.get("proposed_utc").cloned()));
+            reentry_pending.push((cell.clone(), rc.field("spent").cloned(), re.field("proposed_utc").cloned()));
         }
         let tag = match node_of {
             Some(n) => format!("[{n} · {}]", mode.clone().unwrap_or_default()),
@@ -3252,7 +3313,7 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
             pending.push(cell.clone());
         }
         if ["serve_failed", "build_failed", "void", "measurement_void"].contains(&outcome.as_str()) {
-            refuted.push((cell.clone(), st.get("axis_citation").cloned(), st.get("void_reason").cloned()));
+            refuted.push((cell.clone(), st.field("axis_citation").cloned(), st.field("void_reason").cloned()));
         }
     }
     if listed.is_empty() {
@@ -3278,7 +3339,7 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
     l.push(String::new());
     l.push("## 3. 노드별 phase 진행표".to_string());
     let phases_dir = base.join("phases");
-    let mut nodes: Vec<String> = list_of(doc.get("nodes").unwrap_or(&PyValue::None))
+    let mut nodes: Vec<String> = list_of(doc.field("nodes").unwrap_or(&Record::Null))
         .into_iter()
         .flatten()
         .filter_map(dict_of)
@@ -3310,8 +3371,8 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
             match st.as_ref().and_then(dict_of) {
                 None => row.push(format!("{ph}=—")),
                 Some(st) => {
-                    let ok = get_dict(st, "proof").map(|p| truthy(p.get("ok"))).unwrap_or(false);
-                    row.push(format!("{ph}={}{}", shown(st.get("state")), if ok { "✓" } else { "·" }));
+                    let ok = get_dict(st, "proof").map(|p| truthy(p.field("ok"))).unwrap_or(false);
+                    row.push(format!("{ph}={}{}", shown(st.field("state")), if ok { "✓" } else { "·" }));
                 }
             }
         }
@@ -3324,16 +3385,16 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
     l.push("## 4. 여정 (마지막 3줄)".to_string());
     for e in jour.iter().rev().take(3).rev() {
         let d = dict_of(e).cloned().unwrap_or_default();
-        let axis = if truthy(d.get("axis_citation")) {
-            format!("   (축: {})", short(d.get("axis_citation"), 90))
+        let axis = if truthy(d.field("axis_citation")) {
+            format!("   (축: {})", short(d.field("axis_citation"), 90))
         } else {
             String::new()
         };
         l.push(format!(
             "- [{}] {} → {}{axis}",
-            shown(d.get("utc")),
-            shown(d.get("cell_id")),
-            short(d.get("next_intent"), 160)
+            shown(d.field("utc")),
+            shown(d.field("cell_id")),
+            short(d.field("next_intent"), 160)
         ));
     }
     if jour.is_empty() {
@@ -3342,7 +3403,7 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
 
     l.push(String::new());
     l.push("## 5. 다음에 할 일".to_string());
-    let last_intent = jour.last().and_then(dict_of).and_then(|d| d.get("next_intent")).filter(|v| v.is_truthy());
+    let last_intent = jour.last().and_then(dict_of).and_then(|d| d.field("next_intent")).filter(|v| v.is_truthy());
     let more = if pending.len() > 1 { format!("   · 이후 {}건", pending.len() - 1) } else { String::new() };
     l.push(format!(
         "- 다음 pending 셀: {}{more}",
@@ -3370,11 +3431,11 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
     }
     let ep = read_json(&base.join("evidence_pointers.json"));
     let ep_dict = ep.as_ref().and_then(dict_of);
-    let ptrs: Vec<PyValue> = ep_dict.and_then(|d| d.get("pointers")).and_then(list_of).cloned().unwrap_or_default();
+    let ptrs: Vec<Record> = ep_dict.and_then(|d| d.field("pointers")).and_then(list_of).cloned().unwrap_or_default();
     let mut kinds: Vec<String> = ptrs
         .iter()
         .filter_map(dict_of)
-        .map(|p| shown(p.get("kind")))
+        .map(|p| shown(p.field("kind")))
         .collect();
     kinds.sort();
     kinds.dedup();
@@ -3389,7 +3450,7 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
         "- relay_summary: {}",
         if kinds.iter().any(|k| k == "relay_summary") { "있음" } else { "**없음(purge 선행조건 미충족)**" }
     ));
-    if let Some(frozen) = ep_dict.and_then(|d| d.get("frozen_utc")).filter(|v| v.is_truthy()) {
+    if let Some(frozen) = ep_dict.and_then(|d| d.field("frozen_utc")).filter(|v| v.is_truthy()) {
         l.push(format!("- 스냅샷 동결: {} (이후 --evidence-add 는 거부된다)", shown(Some(frozen))));
     }
     Ok(l.join("\n") + "\n")
@@ -3415,16 +3476,16 @@ fn op_emit_slice(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         return refuse(format!("선언을 읽지 못했다: {}", ctx.rel(&base.join("campaign.yaml"))));
     }
     need_validator(ctx)?;
-    let all_nodes: Vec<&PyDict> = list_of(decl.get("nodes").unwrap_or(&PyValue::None))
+    let all_nodes: Vec<&Fields> = list_of(decl.field("nodes").unwrap_or(&Record::Null))
         .into_iter()
         .flatten()
         .filter_map(dict_of)
         .collect();
-    let nodes: Vec<&PyDict> = all_nodes.iter().copied().filter(|n| get_text(n, "node_id").as_deref() == Some(node.as_str())).collect();
+    let nodes: Vec<&Fields> = all_nodes.iter().copied().filter(|n| get_text(n, "node_id").as_deref() == Some(node.as_str())).collect();
     if nodes.is_empty() {
         return refuse(format!("nodes[] 에 {} 가 없다 — 없는 노드에 배정을 자를 수 없다", py_repr(&node)));
     }
-    let items: Vec<PyValue> = assignments_of(&decl)
+    let items: Vec<Record> = assignments_of(&decl)
         .into_iter()
         .find(|(n, _)| *n == node)
         .and_then(|(_, v)| list_of(&v).map(|l| l.iter().filter(|x| dict_of(x).is_some()).cloned().collect()))
@@ -3437,11 +3498,11 @@ fn op_emit_slice(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         .filter(|n| get_text(n, "role").as_deref() == Some("main"))
         .filter_map(|n| get_text(n, "node_id"))
         .collect();
-    let own_targets: Vec<PyValue> = list_or_empty(decl.get("hint_targets"))
+    let own_targets: Vec<Record> = list_or_empty(decl.field("hint_targets"))
         .into_iter()
         .filter(|t| dict_of(t).map(|d| get_text(d, "node_id").as_deref() == Some(node.as_str())).unwrap_or(false))
         .collect();
-    let mut carried: Vec<PyValue> = Vec::new();
+    let mut carried: Vec<Record> = Vec::new();
     if !own_targets.is_empty() && get_text(nodes[0], "role").as_deref() == Some("sub") {
         let why = crate::campaign_validator::hint_target_reasons(&decl);
         if !why.is_empty() {
@@ -3459,7 +3520,7 @@ fn op_emit_slice(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                 ctx.rel(&contract)
             ));
         }
-        let topology = nodes[0].get("topology").cloned().unwrap_or(PyValue::None);
+        let topology = nodes[0].field("topology").cloned().unwrap_or(Record::Null);
         let known = text_of(&topology).map(|t| ["single", "multi"].contains(&t.as_str())).unwrap_or(false);
         if !known {
             return refuse(format!(
@@ -3475,46 +3536,46 @@ fn op_emit_slice(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             carried = own_targets.clone();
         }
     }
-    let truthy_or = |key: &str, default: PyValue| match decl.get(key) {
+    let truthy_or = |key: &str, default: Record| match decl.field(key) {
         Some(v) if v.is_truthy() => v.clone(),
         _ => default,
     };
-    let revisions = truthy_or("revisions", PyValue::List(Vec::new()));
-    let assignment_revision = list_or_empty(decl.get("assignment_revisions"))
+    let revisions = truthy_or("revisions", Record::Array(Vec::new()));
+    let assignment_revision = list_or_empty(decl.field("assignment_revisions"))
         .iter()
         .rev()
         .filter_map(dict_of)
         .find(|r| get_text(r, "node").as_deref() == Some(node.as_str()))
         .map(|r| {
-            let mut d = PyDict::new();
+            let mut d = Fields::new();
             for k in ["rev", "reason", "evidence", "approved_by", "declared_utc"] {
-                d.set(k, r.get(k).cloned().unwrap_or(PyValue::None));
+                d.set(k, r.field(k).cloned().unwrap_or(Record::Null));
             }
-            PyValue::Dict(d)
+            Record::Object(d)
         })
-        .unwrap_or(PyValue::None);
-    let mut out = PyDict::new();
-    out.set("schema_version", PyValue::int(1));
-    out.set("id", decl.get("id").cloned().unwrap_or(PyValue::None));
-    out.set("plan_ref", decl.get("plan_ref").cloned().unwrap_or(PyValue::None));
-    out.set("declared_utc", decl.get("declared_utc").cloned().unwrap_or(PyValue::None));
-    out.set("nodes", PyValue::List(nodes.iter().map(|n| PyValue::Dict((*n).clone())).collect()));
-    out.set("matrix", decl.get("matrix").cloned().unwrap_or(PyValue::None));
-    let mut assignments = PyDict::new();
-    assignments.set(&node, PyValue::List(items));
-    out.set("assignments", PyValue::Dict(assignments));
-    out.set("budgets", decl.get("budgets").cloned().unwrap_or(PyValue::None));
-    out.set("control_variables", decl.get("control_variables").cloned().unwrap_or(PyValue::None));
+        .unwrap_or(Record::Null);
+    let mut out = Fields::new();
+    out.set("schema_version", integer(1));
+    out.set("id", decl.field("id").cloned().unwrap_or(Record::Null));
+    out.set("plan_ref", decl.field("plan_ref").cloned().unwrap_or(Record::Null));
+    out.set("declared_utc", decl.field("declared_utc").cloned().unwrap_or(Record::Null));
+    out.set("nodes", Record::Array(nodes.iter().map(|n| Record::Object((*n).clone())).collect()));
+    out.set("matrix", decl.field("matrix").cloned().unwrap_or(Record::Null));
+    let mut assignments = Fields::new();
+    assignments.set(&node, Record::Array(items));
+    out.set("assignments", Record::Object(assignments));
+    out.set("budgets", decl.field("budgets").cloned().unwrap_or(Record::Null));
+    out.set("control_variables", decl.field("control_variables").cloned().unwrap_or(Record::Null));
     out.set("revisions", revisions);
-    out.set("hint_targets", PyValue::List(carried));
-    out.set("topology_sections", truthy_or("topology_sections", PyValue::Dict(PyDict::new())));
-    out.set("self_role", nodes[0].get("role").cloned().unwrap_or(PyValue::None));
+    out.set("hint_targets", Record::Array(carried));
+    out.set("topology_sections", truthy_or("topology_sections", Record::Object(Fields::new())));
+    out.set("self_role", nodes[0].field("role").cloned().unwrap_or(Record::Null));
     out.set("authored_by", py("main-derived"));
-    out.set("derived_from", mains.first().map(|m| py(m)).unwrap_or(PyValue::None));
+    out.set("derived_from", mains.first().map(|m| py(m)).unwrap_or(Record::Null));
     out.set("derived_utc", py(utc));
     out.set("_lifecycle_parent", fold_lifecycle(ctx, &base, None).parent);
     out.set("_assignment_revision", assignment_revision);
-    let blob = dump(&PyValue::Dict(out), 2)? + "\n";
+    let blob = dump(&Record::Object(out), 2)? + "\n";
     match args.get("--out") {
         Some(path) => {
             write_text(Path::new(path), &blob)?;
@@ -3529,14 +3590,14 @@ fn op_emit_slice(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 
 // ── lifecycle reads and echoes ───────────────────────────────────────────────────────────────
 
-fn lifecycle_event(kind: &str, utc: &str, extra: Vec<(&str, PyValue)>) -> PyValue {
-    let mut event = PyValue::from(json!({
+fn lifecycle_event(kind: &str, utc: &str, extra: Vec<(&str, Record)>) -> Record {
+    let mut event = Record::from(json!({
         "utc": utc,
         "kind": kind,
         "lifecycle_v": LIFECYCLE_V,
         "source": "campaign_init",
     }));
-    let PyValue::Dict(fields) = &mut event else {
+    let Record::Object(fields) = &mut event else {
         unreachable!("lifecycle event object")
     };
     for (key, value) in extra {
@@ -3553,12 +3614,12 @@ fn require_transition_pair(utc: Option<&str>, approved_by: Option<&str>, what: &
     require_transition(utc.filter(|s| !s.is_empty()), approved_by.filter(|s| !s.is_empty()), what)
 }
 
-fn last_ref(f: &Fold) -> PyValue {
+fn last_ref(f: &Fold) -> Record {
     f.last_transition_event
         .as_ref()
         .and_then(dict_of)
-        .and_then(|d| d.get("ref").cloned())
-        .unwrap_or(PyValue::None)
+        .and_then(|d| d.field("ref").cloned())
+        .unwrap_or(Record::Null)
 }
 
 fn print_messages(io: &mut Sinks<'_>, mode: &str, messages: &[String]) {
@@ -3589,7 +3650,7 @@ fn op_answer_query(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     }
     if args.has("--apply") {
         let trigger = dict_of(&f.pending_query)
-            .and_then(|d| d.get("trigger"))
+            .and_then(|d| d.field("trigger"))
             .filter(|v| v.is_truthy())
             .cloned()
             .unwrap_or_else(|| py("explicit"));
@@ -3600,7 +3661,7 @@ fn op_answer_query(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                 args.get("--utc").unwrap_or_default(),
                 vec![
                     ("decision", py("keep")),
-                    ("approved_by", args.get("--approved-by").map(py).unwrap_or(PyValue::None)),
+                    ("approved_by", args.get("--approved-by").map(py).unwrap_or(Record::Null)),
                     ("trigger", trigger),
                     ("answers", last_ref(&f)),
                 ],
@@ -3628,8 +3689,8 @@ fn op_sub_echo(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     if control == "reslice" {
         match f.reslice_pending.iter().find(|(n, _)| n == node) {
             None => {
-                let pending = PyValue::Dict({
-                    let mut d = PyDict::new();
+                let pending = Record::Object({
+                    let mut d = Fields::new();
                     for (n, v) in &f.reslice_pending {
                         d.set(n, v.clone());
                     }
@@ -3646,7 +3707,7 @@ fn op_sub_echo(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     } else if !f.sub_nodes.iter().filter_map(text_of).any(|n| n == node) {
         return transition_refuse(format!(
             "{node} 는 {camp} 의 마지막 전이가 지목한 서브가 아니다({})",
-            PyValue::List(f.sub_nodes.clone()).repr()
+            Record::Array(f.sub_nodes.clone()).repr()
         ));
     }
     if args.has("--apply") {
@@ -3684,7 +3745,7 @@ fn op_sub_unconverged_accept(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i3
     if !f.sub_nodes.iter().filter_map(text_of).any(|n| n == node) {
         return transition_refuse(format!(
             "{node} 는 {camp} 의 종결이 지목한 서브가 아니다({})",
-            PyValue::List(f.sub_nodes.clone()).repr()
+            Record::Array(f.sub_nodes.clone()).repr()
         ));
     }
     if f.sub_echoed.iter().any(|n| n == node) {
@@ -3700,7 +3761,7 @@ fn op_sub_unconverged_accept(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i3
                 args.get("--utc").unwrap_or_default(),
                 vec![
                     ("node", py(node)),
-                    ("approved_by", args.get("--approved-by").map(py).unwrap_or(PyValue::None)),
+                    ("approved_by", args.get("--approved-by").map(py).unwrap_or(Record::Null)),
                     ("control", py(control)),
                 ],
             ),
@@ -3710,48 +3771,48 @@ fn op_sub_unconverged_accept(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i3
     Ok(0)
 }
 
-fn fold_value(ctx: &Ctx, base: &Path, f: &Fold) -> PyValue {
-    let mut d = PyDict::new();
+fn fold_value(ctx: &Ctx, base: &Path, f: &Fold) -> Record {
+    let mut d = Fields::new();
     d.set("campaign_id", py(&f.campaign_id));
     d.set("state", py(&f.state));
-    d.set("close_reason", f.close_reason.as_deref().map(py).unwrap_or(PyValue::None));
+    d.set("close_reason", f.close_reason.as_deref().map(py).unwrap_or(Record::Null));
     d.set("parent", f.parent.clone());
-    d.set("topology", f.topology.as_deref().map(py).unwrap_or(PyValue::None));
+    d.set("topology", f.topology.as_deref().map(py).unwrap_or(Record::Null));
     d.set("suspended_pins", f.suspended_pins.clone());
-    d.set("released_resources", PyValue::List(f.released_resources.clone()));
+    d.set("released_resources", Record::Array(f.released_resources.clone()));
     d.set("interrupted_cells", str_list(f.interrupted_cells.clone()));
-    d.set("last_transition_event", f.last_transition_event.clone().unwrap_or(PyValue::None));
-    d.set("answered", PyValue::Bool(f.answered));
+    d.set("last_transition_event", f.last_transition_event.clone().unwrap_or(Record::Null));
+    d.set("answered", Record::Bool(f.answered));
     d.set("pending_query", f.pending_query.clone());
-    d.set("sub_convergence", f.sub_convergence.as_deref().map(py).unwrap_or(PyValue::None));
-    d.set("sub_nodes", PyValue::List(f.sub_nodes.clone()));
+    d.set("sub_convergence", f.sub_convergence.as_deref().map(py).unwrap_or(Record::Null));
+    d.set("sub_nodes", Record::Array(f.sub_nodes.clone()));
     d.set("sub_echoed", str_list(f.sub_echoed.clone()));
-    d.set("handoff_pointers", PyValue::List(f.handoff_pointers.clone()));
+    d.set("handoff_pointers", Record::Array(f.handoff_pointers.clone()));
     d.set("parked_devlog", f.parked_devlog.clone());
     d.set("open_pending", f.open_pending.clone());
     d.set("sub_accepted", str_list(f.sub_accepted.clone()));
-    let mut r = PyDict::new();
+    let mut r = Fields::new();
     for (n, v) in &f.reslice_pending {
         r.set(n, v.clone());
     }
-    d.set("reslice_pending", PyValue::Dict(r));
-    d.set("unknown_events", PyValue::List(f.unknown_events.clone()));
+    d.set("reslice_pending", Record::Object(r));
+    d.set("unknown_events", Record::Array(f.unknown_events.clone()));
     d.set("source", py(&format!("{} fold", ctx.rel(&base.join(JOURNEY_NAME)))));
-    PyValue::Dict(d)
+    Record::Object(d)
 }
 
 fn op_lifecycle(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let which = args.get("--lifecycle").unwrap_or("*");
     let value = if which == "*" {
         let table = lifecycle_table(ctx);
-        let mut campaigns = PyDict::new();
+        let mut campaigns = Fields::new();
         for (name, f) in &table {
             campaigns.set(name, fold_value(ctx, &ctx.campaigns().join(name), f));
         }
-        let mut d = PyDict::new();
+        let mut d = Fields::new();
         d.set("line", py(&lifecycle_line(ctx, &table)));
-        d.set("campaigns", PyValue::Dict(campaigns));
-        PyValue::Dict(d)
+        d.set("campaigns", Record::Object(campaigns));
+        Record::Object(d)
     } else {
         let base = ctx.campaigns().join(which);
         fold_value(ctx, &base, &fold_lifecycle(ctx, &base, None))
@@ -3770,15 +3831,15 @@ fn matches_tombstone(name: &str, pattern: &str) -> bool {
         .matches(name)
 }
 
-fn residue_scan(ctx: &Ctx) -> PyDict {
+fn residue_scan(ctx: &Ctx) -> Fields {
     let registry = read_json(&ctx.root.join(".claude/policies/root_registry.json"));
     let registry = registry.as_ref().and_then(dict_of).cloned().unwrap_or_default();
-    let declared: Vec<String> = list_or_empty(registry.get("entries"))
+    let declared: Vec<String> = list_or_empty(registry.field("entries"))
         .iter()
         .filter_map(dict_of)
         .filter_map(|e| get_text(e, "name"))
         .collect();
-    let tombs: Vec<String> = list_or_empty(registry.get("tombstones"))
+    let tombs: Vec<String> = list_or_empty(registry.field("tombstones"))
         .iter()
         .filter_map(dict_of)
         .filter_map(|t| get_text(t, "name"))
@@ -3812,9 +3873,9 @@ fn residue_scan(ctx: &Ctx) -> PyDict {
             volatile.push(format!("campaigns/{name}"));
         }
     }
-    let mut out = PyDict::new();
+    let mut out = Fields::new();
     out.set("workspace", str_list(workspace));
-    out.set("evidence", PyValue::List(Vec::new()));
+    out.set("evidence", Record::Array(Vec::new()));
     out.set("volatile", str_list(volatile));
     out.set("leak", str_list(leak));
     out.set("unclassified", str_list(unclassified));
@@ -3823,7 +3884,7 @@ fn residue_scan(ctx: &Ctx) -> PyDict {
 
 fn op_residue_scan(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let out = residue_scan(ctx);
-    io.say(&dump(&PyValue::Dict(out.clone()), 2)?);
+    io.say(&dump(&Record::Object(out.clone()), 2)?);
     match args.get("--utc").filter(|u| !u.is_empty()) {
         Some(utc) => {
             let camp = args.get("--campaign-id").filter(|c| !c.is_empty()).map(str::to_string).unwrap_or_else(|| ctx.active_id());
@@ -3832,20 +3893,20 @@ fn op_residue_scan(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                 io.warn("[campaign_init] residue → (활성 캠페인 없음 — 미기재)");
             } else {
                 let path = base.join("residue.json");
-                let mut doc = PyDict::new();
+                let mut doc = Fields::new();
                 if let Some(old) = read_json(&path).as_ref().and_then(dict_of) {
                     for (k, v) in old.iter() {
-                        if k.to_utf8().map(|s| s.starts_with('_')).unwrap_or(false) {
-                            doc.insert(k.clone(), v.clone());
+                        if k.as_str().map(|s| s.starts_with('_')).unwrap_or(false) {
+                            doc.set_text(k.clone(), v.clone());
                         }
                     }
                 }
-                doc.set("schema_version", PyValue::int(1));
+                doc.set("schema_version", integer(1));
                 doc.set("scanned_utc", py(utc));
                 for (k, v) in out.iter() {
-                    doc.insert(k.clone(), v.clone());
+                    doc.set_text(k.clone(), v.clone());
                 }
-                write_json(&path, &PyValue::Dict(doc))?;
+                write_json(&path, &Record::Object(doc))?;
                 io.warn(&format!("[campaign_init] residue → {}", ctx.rel(&path)));
             }
         }
@@ -3856,15 +3917,15 @@ fn op_residue_scan(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 
 // ── --backfill-from-docs and --import-sub ────────────────────────────────────────────────────
 
-fn number_text(value: &PyValue) -> String {
-    match value.peel() {
-        PyValue::Int(n) => PyValue::Float(i64::try_from(n.clone()).map(|v| v as f64).unwrap_or(0.0)).repr(),
+fn number_text(value: &Record) -> String {
+    match value {
+        Record::Integer(n) => Record::Float(n.parse::<i64>().map(|v| v as f64).unwrap_or(0.0)).repr(),
         other => other.repr(),
     }
 }
 
-fn plain_number(value: Option<&PyValue>) -> Option<&PyValue> {
-    value.filter(|v| matches!(v.peel(), PyValue::Int(_) | PyValue::Float(_)))
+fn plain_number(value: Option<&Record>) -> Option<&Record> {
+    value.filter(|v| matches!(v, Record::Integer(_) | Record::Float(_)))
 }
 
 fn sorted_files(dir: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
@@ -3887,18 +3948,18 @@ fn op_backfill(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     for dir in [ctx.root.join("docs").join("benchmark"), ctx.root.join("sync_staging").join("sub_docs").join("benchmark")] {
         sources.extend(sorted_files(&dir, "sweep_map_", ".json"));
     }
-    let mut records: Vec<(String, (PyValue, PyValue, String))> = Vec::new();
+    let mut records: Vec<(String, (Record, Record, String))> = Vec::new();
     for src in sources {
         let Some(doc) = read_json(&src) else { continue };
         let Some(doc) = dict_of(&doc) else { continue };
-        for rec in list_or_empty(doc.get("cells")).iter().filter_map(dict_of) {
+        for rec in list_or_empty(doc.field("cells")).iter().filter_map(dict_of) {
             let key = get_text(rec, "cell_key");
-            let val = get_dict(rec, "concurrency_vector").and_then(|v| v.get("1"));
+            let val = get_dict(rec, "concurrency_vector").and_then(|v| v.field("1"));
             if let (Some(key), Some(val)) = (key, plain_number(val)) {
                 if !records.iter().any(|(k, _)| *k == key) {
                     records.push((
                         key,
-                        (val.clone(), rec.get("cell_outcome").cloned().unwrap_or(PyValue::None), ctx.rel(&src)),
+                        (val.clone(), rec.field("cell_outcome").cloned().unwrap_or(Record::Null), ctx.rel(&src)),
                     ));
                 }
             }
@@ -3920,8 +3981,8 @@ fn op_backfill(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         let st = read_json(&cells_dir.join(&cell).join("cell.status.json"));
         let st = st.as_ref().and_then(dict_of).cloned().unwrap_or_default();
         let meas = get_dict(&st, "measurement").cloned().unwrap_or_default();
-        let need_tps = meas.get("decode_tps_conc1").map(|v| matches!(v.peel(), PyValue::None)).unwrap_or(true);
-        let need_node = !truthy(st.get("node_id"));
+        let need_tps = meas.field("decode_tps_conc1").map(|v| matches!(v, Record::Null)).unwrap_or(true);
+        let need_node = !truthy(st.field("node_id"));
         if !(need_tps || need_node || st.is_empty()) {
             continue;
         }
@@ -3932,16 +3993,16 @@ fn op_backfill(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                 continue;
             }
         }
-        let outcome = match st.get("cell_outcome").filter(|v| v.is_truthy()).or(rec.map(|r| &r.1).filter(|v| v.is_truthy())) {
+        let outcome = match st.field("cell_outcome").filter(|v| v.is_truthy()).or(rec.map(|r| &r.1).filter(|v| v.is_truthy())) {
             Some(v) => text_of(v).filter(|t| CELL_OUTCOMES.contains(&t.as_str())).unwrap_or_else(|| "pending".to_string()),
             None => "pending".to_string(),
         };
         let mut pairs: Vec<(&str, String)> = vec![("--outcome", outcome.clone())];
-        if let Some(n) = st.get("node_id").and_then(text_of) {
+        if let Some(n) = st.field("node_id").and_then(text_of) {
             pairs.push(("--node", n));
         }
         for (flag, key) in [("--version", "version"), ("--model", "model"), ("--void-reason", "void_reason"), ("--void-reason-source", "void_reason_source"), ("--axis-citation", "axis_citation")] {
-            if let Some(v) = st.get(key).and_then(text_of) {
+            if let Some(v) = st.field(key).and_then(text_of) {
                 pairs.push((flag, v));
             }
         }
@@ -3954,7 +4015,7 @@ fn op_backfill(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         }
         let (cpath, _) = write_cell(ctx, &base, &Args::synthetic(pairs), &cell, &outcome)?;
         let after = read_json(&cpath);
-        if !after.as_ref().and_then(dict_of).map(|d| truthy(d.get("node_id"))).unwrap_or(false) {
+        if !after.as_ref().and_then(dict_of).map(|d| truthy(d.field("node_id"))).unwrap_or(false) {
             gaps.push(format!("{cell}: 노드를 배정에서 파생하지 못했다(assignments 에 없는 셀)"));
         }
         repaired.push(ctx.rel(&cpath));
@@ -3972,19 +4033,19 @@ const SUB_ID_OK: fn(&str) -> bool = |t| {
 };
 
 /// `_sub_evidence_binding(base, node, cell_id)`.
-fn sub_evidence_binding(base: &Path, node: &PyValue, cell_id: &PyValue) -> R<()> {
+fn sub_evidence_binding(base: &Path, node: &Record, cell_id: &Record) -> R<()> {
     let decl = read_declaration(base);
-    let own: Vec<&PyDict> = list_of(decl.get("nodes").unwrap_or(&PyValue::None))
+    let own: Vec<&Fields> = list_of(decl.field("nodes").unwrap_or(&Record::Null))
         .into_iter()
         .flatten()
         .filter_map(dict_of)
-        .filter(|n| n.get("node_id") == Some(node))
+        .filter(|n| n.field("node_id") == Some(node))
         .collect();
     let node_text = text_of(node);
     if !node_text.as_deref().map(SUB_ID_OK).unwrap_or(false) || own.len() != 1 || get_text(own[0], "role").as_deref() != Some("sub") {
         return refuse(format!("서브 증거 node_id가 선언된 sub가 아니다: {}", node.repr()));
     }
-    if !matches!(cell_id.peel(), PyValue::None) {
+    if !matches!(cell_id, Record::Null) {
         let cell_text = text_of(cell_id);
         let ok = cell_text.as_deref().map(|c| SUB_ID_OK(c) && node_of_cell(base, c) == node_text).unwrap_or(false);
         if !ok {
@@ -4018,7 +4079,7 @@ fn resolve_nonstrict(path: &Path) -> PathBuf {
 }
 
 /// `_sub_evidence_path(kind, path_rel, docs_root)`.
-fn sub_evidence_path(kind: &PyValue, path_rel: &PyValue, docs_root: &Path) -> R<PathBuf> {
+fn sub_evidence_path(kind: &Record, path_rel: &Record, docs_root: &Path) -> R<PathBuf> {
     let kind_text = text_of(kind).filter(|k| EVIDENCE_KINDS.contains(&k.as_str()));
     let path = text_of(path_rel);
     let parts_ok = path.as_deref().map(|p| {
@@ -4045,14 +4106,14 @@ fn sub_evidence_path(kind: &PyValue, path_rel: &PyValue, docs_root: &Path) -> R<
     Ok(local)
 }
 
-fn journey_key(entry: &PyDict) -> String {
-    let mut d = PyDict::new();
+fn journey_key(entry: &Fields) -> String {
+    let mut d = Fields::new();
     for (k, v) in entry.iter() {
-        if !k.equals("imported_from") && !k.equals("imported_utc") {
-            d.insert(k.clone(), v.clone());
+        if !matches!(k.as_str(), Some("imported_from" | "imported_utc")) {
+            d.set_text(k.clone(), v.clone());
         }
     }
-    sorted_value(&PyValue::Dict(d)).dumps_unicode().ok().and_then(|t| t.to_utf8()).unwrap_or_default()
+    sorted_value(&Record::Object(d)).compact_text().ok().and_then(|t| t.to_utf8()).unwrap_or_default()
 }
 
 fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
@@ -4082,7 +4143,7 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         ));
     }
     let name = base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut briefs: Vec<(PathBuf, PyDict)> = Vec::new();
+    let mut briefs: Vec<(PathBuf, Fields)> = Vec::new();
     for bpath in &discovered {
         let doc = read_json(bpath);
         let Some(doc) = doc.as_ref().and_then(dict_of) else {
@@ -4099,52 +4160,52 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     if briefs.is_empty() {
         return refuse(format!("현재 캠페인({name})의 브리핑이 회수 미러에 없다 — 다른 캠페인의 역사로 현재 진행표를 만들지 않는다"));
     }
-    let falsy_or = |v: Option<&PyValue>, default: PyValue| match v {
+    let falsy_or = |v: Option<&Record>, default: Record| match v {
         Some(x) if x.is_truthy() => x.clone(),
         _ => default,
     };
     let mut claim_paths: Vec<((usize, usize), PathBuf)> = Vec::new();
     for (bi, (bpath, doc)) in briefs.iter().enumerate() {
-        let node = doc.get("node_id").cloned().unwrap_or(PyValue::None);
-        sub_evidence_binding(&base, &node, &PyValue::None)?;
-        let phases = falsy_or(doc.get("phases"), PyValue::Dict(PyDict::new()));
-        let cells = falsy_or(doc.get("cells"), PyValue::List(Vec::new()));
-        let journey = falsy_or(doc.get("journey_tail"), PyValue::List(Vec::new()));
+        let node = doc.field("node_id").cloned().unwrap_or(Record::Null);
+        sub_evidence_binding(&base, &node, &Record::Null)?;
+        let phases = falsy_or(doc.field("phases"), Record::Object(Fields::new()));
+        let cells = falsy_or(doc.field("cells"), Record::Array(Vec::new()));
+        let journey = falsy_or(doc.field("journey_tail"), Record::Array(Vec::new()));
         let (Some(phases), Some(cells), Some(journey)) = (dict_of(&phases), list_of(&cells), list_of(&journey)) else {
             return refuse(format!("브리핑의 phases/cells/journey_tail 형식이 무효다: {}", ctx.rel(bpath)));
         };
         for (phase, st) in phases.iter() {
-            let phase = phase.to_utf8().unwrap_or_default();
+            let phase = phase.as_str().unwrap_or_default().to_owned();
             let Some(st) = dict_of(st) else { continue };
             if !PHASE_NAMES.contains(&phase.as_str()) {
                 continue;
             }
-            let state = falsy_or(st.get("state"), py("pending"));
+            let state = falsy_or(st.field("state"), py("pending"));
             if !text_of(&state).map(|t| PHASE_STATES.contains(&t.as_str())).unwrap_or(false) {
-                return refuse(format!("브리핑 phase state가 무효다: {phase}={}", st.get("state").map(PyValue::repr).unwrap_or_else(|| "None".to_string())));
+                return refuse(format!("브리핑 phase state가 무효다: {phase}={}", st.field("state").map(Record::repr).unwrap_or_else(|| "None".to_string())));
             }
-            if let Some(src) = st.get("proof_source").and_then(text_of) {
+            if let Some(src) = st.field("proof_source").and_then(text_of) {
                 no_fill(&[("source", &src)])?;
             }
         }
         for cell in cells.iter().filter_map(dict_of) {
-            let known = text_of(&cell.get("cell_outcome").cloned().unwrap_or(PyValue::None)).map(|o| CELL_OUTCOMES.contains(&o.as_str())).unwrap_or(false);
-            if truthy(cell.get("cell_id")) && known {
-                sub_evidence_binding(&base, &node, cell.get("cell_id").expect("truthy"))?;
+            let known = text_of(&cell.field("cell_outcome").cloned().unwrap_or(Record::Null)).map(|o| CELL_OUTCOMES.contains(&o.as_str())).unwrap_or(false);
+            if truthy(cell.field("cell_id")) && known {
+                sub_evidence_binding(&base, &node, cell.field("cell_id").expect("truthy"))?;
             }
         }
         for entry in journey.iter() {
             if let Some(d) = dict_of(entry) {
                 if !is_lifecycle(entry) {
-                    let who = d.get("node_id").cloned().unwrap_or(PyValue::None);
-                    if !matches!(who.peel(), PyValue::None) && who != node {
+                    let who = d.field("node_id").cloned().unwrap_or(Record::Null);
+                    if !matches!(who, Record::Null) && who != node {
                         return refuse("브리핑 journey의 node_id가 brief node와 다르다");
                     }
-                    sub_evidence_binding(&base, &node, &d.get("cell_id").cloned().unwrap_or(PyValue::None))?;
+                    sub_evidence_binding(&base, &node, &d.field("cell_id").cloned().unwrap_or(Record::Null))?;
                 }
             }
         }
-        let Some(claims) = doc.get("evidence_pointers").filter(|v| !matches!(v.peel(), PyValue::None)) else { continue };
+        let Some(claims) = doc.field("evidence_pointers").filter(|v| !matches!(v, Record::Null)) else { continue };
         let Some(claims) = list_of(claims) else {
             return refuse(format!("브리핑 evidence_pointers 가 목록이 아니다: {}", ctx.rel(bpath)));
         };
@@ -4152,12 +4213,12 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             let Some(claim) = dict_of(claim) else {
                 return refuse(format!("브리핑 evidence claim 이 객체가 아니다: {}", ctx.rel(bpath)));
             };
-            let claim_node = claim.get("node_id").cloned().unwrap_or(PyValue::None);
+            let claim_node = claim.field("node_id").cloned().unwrap_or(Record::Null);
             if claim_node != node {
                 return refuse(format!("브리핑 evidence claim node_id({})가 brief node({})와 다르다", claim_node.repr(), node.repr()));
             }
-            sub_evidence_binding(&base, &node, &claim.get("cell_id").cloned().unwrap_or(PyValue::None))?;
-            let local = sub_evidence_path(&claim.get("kind").cloned().unwrap_or(PyValue::None), &claim.get("path").cloned().unwrap_or(PyValue::None), &mirror)?;
+            sub_evidence_binding(&base, &node, &claim.field("cell_id").cloned().unwrap_or(Record::Null))?;
+            let local = sub_evidence_path(&claim.field("kind").cloned().unwrap_or(Record::Null), &claim.field("path").cloned().unwrap_or(Record::Null), &mirror)?;
             if !local.starts_with(&ctx.root) {
                 return refuse(format!("회수 evidence mirror는 저장소 안이어야 한다: {}", ctx.rel(&mirror)));
             }
@@ -4169,46 +4230,46 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         let node = get_text(doc, "node_id").unwrap_or_default();
         let brel = ctx.rel(bpath);
         for (phase, st) in get_dict(doc, "phases").cloned().unwrap_or_default().iter() {
-            let phase = phase.to_utf8().unwrap_or_default();
+            let phase = phase.as_str().unwrap_or_default().to_owned();
             let Some(st) = dict_of(st) else { continue };
             if !PHASE_NAMES.contains(&phase.as_str()) {
                 continue;
             }
-            let state = text_of(&falsy_or(st.get("state"), py("pending"))).unwrap_or_default();
+            let state = text_of(&falsy_or(st.field("state"), py("pending"))).unwrap_or_default();
             let mut pairs: Vec<(&str, String)> = vec![
-                ("--proof-predicate", format!("서브 회수(brief {})", shown(doc.get("generated_utc")))),
-                ("--proof-source", match st.get("proof_source").filter(|v| v.is_truthy()) {
+                ("--proof-predicate", format!("서브 회수(brief {})", shown(doc.field("generated_utc")))),
+                ("--proof-source", match st.field("proof_source").filter(|v| v.is_truthy()) {
                     Some(v) => shown(Some(v)),
                     None => format!("{brel}#phases.{phase}"),
                 }),
                 ("--authored-by", node.clone()),
             ];
-            if truthy(st.get("proof_ok")) {
+            if truthy(st.field("proof_ok")) {
                 pairs.push(("--proof-ok", String::new()));
             }
-            if let Some(v) = st.get("first_started_utc").filter(|v| v.is_truthy()).or(st.get("started_utc").filter(|v| v.is_truthy())) {
+            if let Some(v) = st.field("first_started_utc").filter(|v| v.is_truthy()).or(st.field("started_utc").filter(|v| v.is_truthy())) {
                 pairs.push(("--started-utc", shown(Some(v))));
             }
-            if let Some(v) = st.get("ended_utc").filter(|v| v.is_truthy()) {
+            if let Some(v) = st.field("ended_utc").filter(|v| v.is_truthy()) {
                 pairs.push(("--ended-utc", shown(Some(v))));
             }
             let path = write_phase(ctx, &base, &Args::synthetic(pairs), &node, &phase, &state, None)?;
             wrote.push(ctx.rel(&path));
         }
-        for cell in list_or_empty(doc.get("cells")).iter().filter_map(dict_of) {
-            let outcome = cell.get("cell_outcome").and_then(text_of).filter(|o| CELL_OUTCOMES.contains(&o.as_str()));
-            let (true, Some(outcome)) = (truthy(cell.get("cell_id")), outcome) else { continue };
-            let cid = shown(cell.get("cell_id"));
+        for cell in list_or_empty(doc.field("cells")).iter().filter_map(dict_of) {
+            let outcome = cell.field("cell_outcome").and_then(text_of).filter(|o| CELL_OUTCOMES.contains(&o.as_str()));
+            let (true, Some(outcome)) = (truthy(cell.field("cell_id")), outcome) else { continue };
+            let cid = shown(cell.field("cell_id"));
             let mut pairs: Vec<(&str, String)> = vec![("--outcome", outcome.clone()), ("--node", node.clone()), ("--utc", utc.to_string())];
-            if let Some(t) = plain_number(cell.get("decode_tps_conc1")) {
+            if let Some(t) = plain_number(cell.field("decode_tps_conc1")) {
                 pairs.push(("--measurement-decode-tps", number_text(t)));
                 pairs.push(("--measurement-source", format!("{brel}#cells[{cid}]")));
             }
-            if let Some(v) = cell.get("void_reason").filter(|v| v.is_truthy()) {
+            if let Some(v) = cell.field("void_reason").filter(|v| v.is_truthy()) {
                 pairs.push(("--void-reason", shown(Some(v))));
                 pairs.push(("--void-reason-source", format!("{brel}#cells[{cid}].void_reason")));
             }
-            if let Some(v) = cell.get("axis_citation").and_then(text_of) {
+            if let Some(v) = cell.field("axis_citation").and_then(text_of) {
                 pairs.push(("--axis-citation", v));
             }
             let (cpath, jpath) = write_cell(ctx, &base, &Args::synthetic(pairs), &cid, &outcome)?;
@@ -4218,7 +4279,7 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             }
         }
         let mut have: Vec<String> = read_journey(&base).iter().filter_map(dict_of).map(journey_key).collect();
-        for entry in list_or_empty(doc.get("journey_tail")).iter() {
+        for entry in list_or_empty(doc.field("journey_tail")).iter() {
             if is_lifecycle(entry) {
                 continue;
             }
@@ -4231,9 +4292,9 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             let mut e = d.clone();
             e.set("imported_from", py(&brel));
             e.set("imported_utc", py(utc));
-            wrote.push(ctx.rel(&append_journey(&base, &PyValue::Dict(e))?));
+            wrote.push(ctx.rel(&append_journey(&base, &Record::Object(e))?));
         }
-        let Some(claims) = doc.get("evidence_pointers").filter(|v| !matches!(v.peel(), PyValue::None)) else {
+        let Some(claims) = doc.field("evidence_pointers").filter(|v| !matches!(v, Record::Null)) else {
             warnings.push(format!("브리핑에 scoped evidence_pointers 가 없다: {brel} — 진행표만 편입"));
             continue;
         };
@@ -4250,7 +4311,7 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                 ("--path", local.strip_prefix(&ctx.root).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()),
                 ("--node", node.clone()),
             ];
-            if let Some(c) = claim.get("cell_id").and_then(text_of) {
+            if let Some(c) = claim.field("cell_id").and_then(text_of) {
                 pairs.push(("--cell", c));
             }
             if args.has("--unfreeze") {
@@ -4271,11 +4332,11 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 }
 
 trait PeelList {
-    fn peel_list(&self) -> Vec<PyValue>;
+    fn peel_list(&self) -> Vec<Record>;
 }
 
-impl PeelList for PyValue {
-    fn peel_list(&self) -> Vec<PyValue> {
+impl PeelList for Record {
+    fn peel_list(&self) -> Vec<Record> {
         list_of(self).cloned().unwrap_or_default()
     }
 }
@@ -4325,40 +4386,40 @@ fn warm_start_library(ctx: &Ctx) -> R<String> {
     if run.status != 0 && run.status != 4 {
         return Ok(format!("입고 실패(rc={}): {}", run.status, run.stderr.trim()));
     }
-    let out = match pyjson::loads(&run.stdout) {
+    let out = match read_record(&run.stdout) {
         Ok(v) => v,
         Err(_) => return Ok("입고 완료(출력 판독 불가)".to_string()),
     };
-    let out = match out.peel() {
-        PyValue::Dict(d) => d.clone(),
-        _ => PyDict::new(),
+    let out = match out {
+        Record::Object(d) => d.clone(),
+        _ => Fields::new(),
     };
     if get_text(&out, "ingest_status").as_deref() == Some("not-yet-ingested") {
         return Ok(format!(
             "not-yet-ingested — 서고 미도달(stage={}) · 다음 입고가 따라잡는다",
-            shown(out.get("stage"))
+            shown(out.field("stage"))
         ));
     }
-    let n = |k: &str| list_or_empty(out.get(k)).len();
+    let n = |k: &str| list_or_empty(out.field(k)).len();
     Ok(format!("입고 완료 — created={} updated={} archived={}", n("created"), n("updated"), n("archived")))
 }
 
-fn resolution(status: &str, reason: PyValue, extra: Vec<(&str, PyValue)>) -> PyDict {
-    let mut r = PyDict::new();
+fn resolution(status: &str, reason: Record, extra: Vec<(&str, Record)>) -> Fields {
+    let mut r = Fields::new();
     r.set("status", py(status));
     r.set("librarian", py("wiki-desk"));
     r.set("reason", reason);
     for (k, v) in extra {
         r.set(k, v);
     }
-    let mut out = PyDict::new();
-    out.set("resolution", PyValue::Dict(r));
-    out.set("references", PyValue::List(Vec::new()));
+    let mut out = Fields::new();
+    out.set("resolution", Record::Object(r));
+    out.set("references", Record::Array(Vec::new()));
     out
 }
 
 /// `query_library(terms)`: the exported pointers, an honest gap or a refusal.
-fn query_library(ctx: &Ctx, terms: &[String]) -> R<PyDict> {
+fn query_library(ctx: &Ctx, terms: &[String]) -> R<Fields> {
     if !ctx.root.join(WIKI_CLI).is_file() {
         return Ok(resolution("unresolved", py(&format!("사서 도구 부재({WIKI_CLI})")), vec![]));
     }
@@ -4371,7 +4432,7 @@ fn query_library(ctx: &Ctx, terms: &[String]) -> R<PyDict> {
     if run.status == 126 && !run.stderr.starts_with("[wiki-desk] Invalid Rust executable:") {
         return Ok(resolution("refused", py(run.stderr.trim()), vec![]));
     }
-    let out = if run.status == 0 { pyjson::loads(&run.stdout).ok() } else { None };
+    let out = if run.status == 0 { read_record(&run.stdout).ok() } else { None };
     let Some(out) = out else {
         return Ok(resolution(
             "unresolved",
@@ -4380,30 +4441,30 @@ fn query_library(ctx: &Ctx, terms: &[String]) -> R<PyDict> {
         ));
     };
     let out = dict_of(&out).cloned().unwrap_or_default();
-    let mut refs: Vec<PyValue> = Vec::new();
-    for (i, r) in list_or_empty(out.get("results")).iter().enumerate() {
+    let mut refs: Vec<Record> = Vec::new();
+    for (i, r) in list_or_empty(out.field("results")).iter().enumerate() {
         let r = dict_of(r).cloned().unwrap_or_default();
-        let mut d = PyDict::new();
+        let mut d = Fields::new();
         d.set("ref_id", py(&format!("R{}", i + 1)));
-        d.set("path", r.get("path").cloned().unwrap_or(PyValue::None));
-        d.set("score", r.get("score").cloned().unwrap_or(PyValue::None));
-        let spans: Vec<PyValue> = list_or_empty(r.get("spans"))
+        d.set("path", r.field("path").cloned().unwrap_or(Record::Null));
+        d.set("score", r.field("score").cloned().unwrap_or(Record::Null));
+        let spans: Vec<Record> = list_or_empty(r.field("spans"))
             .iter()
-            .map(|sp| dict_of(sp).and_then(|d| d.get("ref").cloned()).unwrap_or(PyValue::None))
+            .map(|sp| dict_of(sp).and_then(|d| d.field("ref").cloned()).unwrap_or(Record::Null))
             .collect();
-        d.set("spans", PyValue::List(spans));
-        refs.push(PyValue::Dict(d));
+        d.set("spans", Record::Array(spans));
+        refs.push(Record::Object(d));
     }
     let resolved = !refs.is_empty();
     let mut res = resolution(
         if resolved { "resolved" } else { "unresolved" },
-        if resolved { PyValue::None } else { py("질의 결과 0건(정직한 공백)") },
+        if resolved { Record::Null } else { py("질의 결과 0건(정직한 공백)") },
         vec![
-            ("unmatched_tokens", out.get("unmatched_tokens").cloned().unwrap_or(PyValue::None)),
-            ("stale", out.get("stale").cloned().unwrap_or(PyValue::None)),
+            ("unmatched_tokens", out.field("unmatched_tokens").cloned().unwrap_or(Record::Null)),
+            ("stale", out.field("stale").cloned().unwrap_or(Record::Null)),
         ],
     );
-    res.set("references", PyValue::List(refs));
+    res.set("references", Record::Array(refs));
     Ok(res)
 }
 
@@ -4455,8 +4516,6 @@ fn grounding_terms_for(decl: CampaignField<'_>) -> Vec<String> {
             .map(|(key, value)| (PyStr::new(key), CampaignField::Native(value))).collect(),
         Some(CampaignField::Open(value)) => value.members().iter()
             .map(|(key, value)| (PyStr::from_code_points(key.code_points().collect()), CampaignField::Open(value))).collect(),
-        Some(CampaignField::Wire(value)) => dict_of(value).into_iter().flat_map(PyDict::iter)
-            .map(|(key, value)| (key.clone(), CampaignField::Wire(value))).collect(),
         _ => Vec::new(),
     };
     fields.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
@@ -4494,7 +4553,7 @@ fn op_ground(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         None => {
             return refuse(format!(
                 "--ground 는 활성 캠페인의 control_variables.topology 를 요구한다 — 현재 값 {}. 기본값으로 대체하지 않는다(그라운딩 기록에 거짓 사실이 실리면 fail-closed 백스톱이 무의미해진다). 선언을 먼저 고쳐라.",
-                topology_value.to_wire().repr()
+                topology_value.repr()
             ))
         }
     };
@@ -4512,46 +4571,46 @@ fn op_ground(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     }
     let note = if args.has("--no-warm-start") { "입고 생략(호출부 지시)".to_string() } else { warm_start_library(ctx)? };
     let exchange = format!("{camp}-{utc}");
-    let mut query = PyDict::new();
+    let mut query = Fields::new();
     query.set("terms", str_list(terms.clone()));
-    let mut request = PyDict::new();
-    request.set("schema_version", PyValue::int(1));
+    let mut request = Fields::new();
+    request.set("schema_version", integer(1));
     request.set("kind", py("library.resolution.request"));
     request.set("exchange_id", py(&exchange));
     request.set("node_id", py(&node_id));
     request.set("topology", py(&topology));
-    request.set("query", PyValue::Dict(query));
+    request.set("query", Record::Object(query));
     request.set("purpose", py("캠페인 착수 그라운딩 — 이 통제변인으로 참고할 내부 자료가 있는가"));
     let export = query_library(ctx, &terms)?;
-    let status = get_dict(&export, "resolution").and_then(|r| r.get("status").cloned()).unwrap_or(PyValue::None);
-    let refs = list_or_empty(export.get("references"));
-    let cited: Vec<PyValue> = refs.iter().map(|r| dict_of(r).and_then(|d| d.get("ref_id").cloned()).unwrap_or(PyValue::None)).collect();
+    let status = get_dict(&export, "resolution").and_then(|r| r.field("status").cloned()).unwrap_or(Record::Null);
+    let refs = list_or_empty(export.field("references"));
+    let cited: Vec<Record> = refs.iter().map(|r| dict_of(r).and_then(|d| d.field("ref_id").cloned()).unwrap_or(Record::Null)).collect();
     let gap = if text_of(&status).as_deref() == Some("resolved") {
-        PyValue::None
+        Record::Null
     } else {
-        let mut g = PyDict::new();
+        let mut g = Fields::new();
         g.set("status", status.clone());
         g.set("asked_utc", py(utc));
-        g.set("reason", get_dict(&export, "resolution").and_then(|r| r.get("reason").cloned()).unwrap_or(PyValue::None));
-        PyValue::Dict(g)
+        g.set("reason", get_dict(&export, "resolution").and_then(|r| r.field("reason").cloned()).unwrap_or(Record::Null));
+        Record::Object(g)
     };
-    let mut attestation = PyDict::new();
+    let mut attestation = Fields::new();
     attestation.set("kind", py("library.resolution.attestation"));
     attestation.set("exchange_id", py(&exchange));
     attestation.set("node_id", py(&node_id));
     attestation.set("status", status.clone());
-    attestation.set("cited_refs", PyValue::List(cited));
+    attestation.set("cited_refs", Record::Array(cited));
     attestation.set("grounding_gap", gap);
-    let mut doc = PyDict::new();
-    doc.set("schema_version", PyValue::int(1));
+    let mut doc = Fields::new();
+    doc.set("schema_version", integer(1));
     doc.set("campaign_id", py(&camp));
     doc.set("asked_utc", py(utc));
     doc.set("library_intake", py(&note));
-    doc.set("request", PyValue::Dict(request));
-    doc.set("export", PyValue::Dict(export));
-    doc.set("attestation", PyValue::Dict(attestation));
+    doc.set("request", Record::Object(request));
+    doc.set("export", Record::Object(export));
+    doc.set("attestation", Record::Object(attestation));
     let path = base.join("grounding").join(format!("{}.json", utc.replace(':', "").replace('-', "")));
-    write_json(&path, &PyValue::Dict(doc))?;
+    write_json(&path, &Record::Object(doc))?;
     io.warn(&format!(
         "[campaign_init] 그라운딩 · {note} · 판정={} 참조={}건",
         shown(Some(&status)),
@@ -4587,17 +4646,17 @@ fn parse_assign_cells(spec: &str) -> R<Vec<CampaignRecord>> {
 /// `_cell_lock_reason(base, cell)`: why the cell's assignment may no longer change (`None` = it is still pending).
 fn cell_lock_reason(base: &Path, cell: &str) -> Option<String> {
     if let Some(st) = read_json(&base.join("cells").join(cell).join("cell.status.json")).as_ref().and_then(dict_of) {
-        if let Some(oc) = st.get("cell_outcome").filter(|v| v.is_truthy()) {
+        if let Some(oc) = st.field("cell_outcome").filter(|v| v.is_truthy()) {
             let shown_oc = oc.display_text().to_utf8().unwrap_or_default();
             if !shown_oc.contains(FILL) && !CELL_OUTCOMES_PENDING.contains(&shown_oc.as_str()) {
                 return Some(format!("cell_outcome={shown_oc}"));
             }
         }
         let meas = get_dict(st, "measurement").cloned().unwrap_or_default();
-        if meas.get("decode_tps_conc1").map(|v| !matches!(v.peel(), PyValue::None)).unwrap_or(false) {
+        if meas.field("decode_tps_conc1").map(|v| !matches!(v, Record::Null)).unwrap_or(false) {
             return Some("측정값이 기록됐다".to_string());
         }
-        if truthy(st.get("void_reason")) {
+        if truthy(st.field("void_reason")) {
             return Some("사유가 기록됐다".to_string());
         }
     }
@@ -4827,13 +4886,13 @@ fn assign_set(
             utc,
             vec![
                 ("node", py(node)),
-                ("rev", PyValue::int(rev_number)),
+                ("rev", integer(rev_number)),
                 ("cells", str_list(new_cells)),
                 ("removed", str_list(removed)),
                 ("added", str_list(added)),
                 ("approved_by", py(approved_by)),
                 ("source", py(source)),
-                ("sub_target", PyValue::Bool(sub_target)),
+                ("sub_target", Record::Bool(sub_target)),
             ],
         ),
     )?;
@@ -4869,67 +4928,67 @@ fn op_assign_set(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 // ── --slice-update ───────────────────────────────────────────────────────────────────────────
 
 /// Python `==` on JSON values: dicts compare without order, `1 == 1.0`.
-fn py_equal(a: &PyValue, b: &PyValue) -> bool {
-    match (a.peel(), b.peel()) {
-        (PyValue::Dict(x), PyValue::Dict(y)) => {
+fn py_equal(a: &Record, b: &Record) -> bool {
+    match (a, b) {
+        (Record::Object(x), Record::Object(y)) => {
             x.len() == y.len()
-                && x.iter().all(|(k, v)| y.get(&k.to_utf8().unwrap_or_default()).map(|w| py_equal(v, w)).unwrap_or(false))
+                && x.iter().all(|(k, v)| y.field(&k.as_str().unwrap_or_default().to_owned()).map(|w| py_equal(v, w)).unwrap_or(false))
         }
-        (PyValue::List(x), PyValue::List(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| py_equal(p, q)),
-        (PyValue::Int(x), PyValue::Float(y)) | (PyValue::Float(y), PyValue::Int(x)) => {
+        (Record::Array(x), Record::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| py_equal(p, q)),
+        (Record::Integer(x), Record::Float(y)) | (Record::Float(y), Record::Integer(x)) => {
             use num_traits::ToPrimitive;
-            x.to_f64() == Some(*y)
+            x.parse::<num_bigint::BigInt>().ok().and_then(|number| number.to_f64()) == Some(*y)
         }
-        (PyValue::Bool(x), PyValue::Int(y)) | (PyValue::Int(y), PyValue::Bool(x)) => *y == i64::from(*x).into(),
+        (Record::Bool(x), Record::Integer(y)) | (Record::Integer(y), Record::Bool(x)) => y == &u8::from(*x).to_string(),
         (x, y) => x == y,
     }
 }
 
-fn nonblank(value: Option<&PyValue>) -> bool {
+fn nonblank(value: Option<&Record>) -> bool {
     value.and_then(text_of).map(|t| !t.trim().is_empty()).unwrap_or(false)
 }
 
 /// `_slice_revision_extension(decl, sd)`: the control revisions the main added after the sub's prefix.
-fn slice_revision_extension(decl: &PyDict, sd: &PyDict) -> R<Vec<PyValue>> {
+fn slice_revision_extension(decl: &Fields, sd: &Fields) -> R<Vec<Record>> {
     for key in ["id", "plan_ref", "declared_utc", "control_variables", "derived_from"] {
-        let (a, b) = (decl.get(key).cloned().unwrap_or(PyValue::None), sd.get(key).cloned().unwrap_or(PyValue::None));
+        let (a, b) = (decl.field(key).cloned().unwrap_or(Record::Null), sd.field(key).cloned().unwrap_or(Record::Null));
         if !py_equal(&a, &b) {
             return refuse(format!("slice-update control identity mismatch: {key}"));
         }
     }
-    let Some(control) = decl.get("control_variables").filter(|v| dict_of(v).is_some()).cloned() else {
+    let Some(control) = decl.field("control_variables").filter(|v| dict_of(v).is_some()).cloned() else {
         return refuse("slice-update original control variables are missing");
     };
-    if !nonblank(decl.get("derived_from")) {
+    if !nonblank(decl.field("derived_from")) {
         return refuse("slice-update main origin is missing");
     }
-    let local_value = decl.get("revisions").cloned().unwrap_or_else(|| PyValue::List(Vec::new()));
-    let incoming_value = sd.get("revisions").cloned().unwrap_or(PyValue::None);
+    let local_value = decl.field("revisions").cloned().unwrap_or_else(|| Record::Array(Vec::new()));
+    let incoming_value = sd.field("revisions").cloned().unwrap_or(Record::Null);
     let (Some(local), Some(incoming)) = (list_of(&local_value).cloned(), list_of(&incoming_value).cloned()) else {
         return refuse("slice-update revision history is missing or malformed");
     };
     if local.is_empty() && incoming.is_empty() {
         return Ok(Vec::new());
     }
-    if !nonblank(decl.get("declared_utc")) || !nonblank(decl.get("plan_ref")) {
+    if !nonblank(decl.field("declared_utc")) || !nonblank(decl.field("plan_ref")) {
         return refuse("slice-update original revision identity is incomplete");
     }
-    let mut t0 = PyDict::new();
-    t0.set("rev", PyValue::int(0));
-    t0.set("declared_utc", decl.get("declared_utc").cloned().unwrap_or(PyValue::None));
+    let mut t0 = Fields::new();
+    t0.set("rev", integer(0));
+    t0.set("declared_utc", decl.field("declared_utc").cloned().unwrap_or(Record::Null));
     t0.set("values", control.clone());
     t0.set("reason", py("t0 선언"));
-    t0.set("evidence", decl.get("plan_ref").cloned().unwrap_or(PyValue::None));
+    t0.set("evidence", decl.field("plan_ref").cloned().unwrap_or(Record::Null));
     t0.set("approved_by", py("t0"));
-    let t0 = PyValue::Dict(t0);
-    let validate = |history: &[PyValue]| -> R<()> {
+    let t0 = Record::Object(t0);
+    let validate = |history: &[Record]| -> R<()> {
         if history.is_empty() {
             return Ok(());
         }
         if !py_equal(&history[0], &t0) {
             return refuse("slice-update t0 revision conflicts with original declaration");
         }
-        let mut previous: PyDict = dict_of(&control).cloned().unwrap_or_default();
+        let mut previous: Fields = dict_of(&control).cloned().unwrap_or_default();
         for (index, item) in history.iter().enumerate().skip(1) {
             let bad = (|| {
                 let d = dict_of(item)?;
@@ -4937,20 +4996,20 @@ fn slice_revision_extension(decl: &PyDict, sd: &PyDict) -> R<Vec<PyValue>> {
                 if d.len() != want.len() || !want.iter().all(|k| d.contains_key(k)) {
                     return Some(());
                 }
-                if !matches!(d.get("rev").map(PyValue::peel), Some(PyValue::Int(n)) if *n == (index as i64).into()) {
+                if !matches!(d.field("rev"), Some(Record::Integer(n)) if n == &index.to_string()) {
                     return Some(());
                 }
-                let values = d.get("values").and_then(dict_of)?;
-                if !previous.iter().all(|(k, _)| values.contains_key(&k.to_utf8().unwrap_or_default())) {
+                let values = d.field("values").and_then(dict_of)?;
+                if !previous.iter().all(|(k, _)| values.contains_key(&k.as_str().unwrap_or_default().to_owned())) {
                     return Some(());
                 }
-                if ["declared_utc", "reason", "evidence", "approved_by"].iter().any(|k| !nonblank(d.get(k))) || get_text(d, "approved_by").as_deref() == Some("t0") {
+                if ["declared_utc", "reason", "evidence", "approved_by"].iter().any(|k| !nonblank(d.field(k))) || get_text(d, "approved_by").as_deref() == Some("t0") {
                     return Some(());
                 }
                 previous = values.clone();
                 None
             })();
-            if bad.is_some() || dict_of(item).is_none() || dict_of(item).and_then(|d| d.get("values")).and_then(dict_of).is_none() {
+            if bad.is_some() || dict_of(item).is_none() || dict_of(item).and_then(|d| d.field("values")).and_then(dict_of).is_none() {
                 return refuse("slice-update malformed or unapproved control revision");
             }
         }
@@ -4974,7 +5033,7 @@ fn op_slice_update(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     if get_text(&sd, "self_role").as_deref() != Some("sub") || get_text(&sd, "authored_by").as_deref() != Some("main-derived") {
         return refuse("--slice-update 는 메인 파생 선언(self_role=sub · authored_by=main-derived)만 받는다");
     }
-    let camp_value = sd.get("id").cloned().unwrap_or(PyValue::None);
+    let camp_value = sd.field("id").cloned().unwrap_or(Record::Null);
     let camp = camp_value.display_text().to_utf8().unwrap_or_default();
     let base = ctx.campaigns().join(&camp);
     need_validator(ctx)?;
@@ -4985,61 +5044,61 @@ fn op_slice_update(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     if get_text(&decl, "self_role").as_deref() != Some("sub") {
         return refuse(format!("campaigns/{camp} 은 서브 자기 인스턴스가 아니다 — 메인 배정은 --assign-set 으로 바꾼다"));
     }
-    let assign_keys: Vec<String> = match sd.get("assignments").filter(|v| v.is_truthy()).and_then(dict_of) {
-        Some(d) => d.iter().map(|(k, _)| k.to_utf8().unwrap_or_default()).collect(),
+    let assign_keys: Vec<String> = match sd.field("assignments").filter(|v| v.is_truthy()).and_then(dict_of) {
+        Some(d) => d.iter().map(|(k, _)| k.as_str().unwrap_or_default().to_owned()).collect(),
         None => Vec::new(),
     };
-    let own: Vec<PyValue> = list_of(decl.get("nodes").unwrap_or(&PyValue::None))
+    let own: Vec<Record> = list_of(decl.field("nodes").unwrap_or(&Record::Null))
         .into_iter()
         .flatten()
         .filter_map(dict_of)
-        .map(|n| n.get("node_id").cloned().unwrap_or(PyValue::None))
+        .map(|n| n.field("node_id").cloned().unwrap_or(Record::Null))
         .collect();
     if assign_keys.len() != 1 || !own.iter().any(|o| text_of(o).as_deref() == Some(assign_keys[0].as_str())) {
         return refuse(format!(
             "선언의 배정 노드 {} 가 이 인스턴스의 노드 {} 가 아니다(오배달 방지)",
             py_list_repr(&assign_keys),
-            PyValue::List(own).repr()
+            Record::Array(own).repr()
         ));
     }
     let node = assign_keys[0].clone();
-    let sd_nodes = sd.get("nodes").cloned().unwrap_or(PyValue::None);
-    let decl_nodes = decl.get("nodes").cloned().unwrap_or(PyValue::None);
+    let sd_nodes = sd.field("nodes").cloned().unwrap_or(Record::Null);
+    let decl_nodes = decl.field("nodes").cloned().unwrap_or(Record::Null);
     let any_not_sub = list_of(&sd_nodes).into_iter().flatten().filter_map(dict_of).any(|n| get_text(n, "role").as_deref() != Some("sub"));
     if !py_equal(&sd_nodes, &decl_nodes) || any_not_sub {
         return refuse("slice-update node identity or role differs");
     }
     let extension = slice_revision_extension(&decl, &sd)?;
-    let meta = sd.get("_assignment_revision").filter(|v| v.is_truthy()).and_then(dict_of).cloned().unwrap_or_default();
+    let meta = sd.field("_assignment_revision").filter(|v| v.is_truthy()).and_then(dict_of).cloned().unwrap_or_default();
     guard_writer_ops(ctx, &base, &[("assign_set", true)])?;
-    let raw = get_dict(&sd, "assignments").and_then(|a| a.get(&node)).cloned().unwrap_or(PyValue::None);
+    let raw = get_dict(&sd, "assignments").and_then(|a| a.field(&node)).cloned().unwrap_or(Record::Null);
     let Some(items) = list_of(&raw).filter(|l| l.iter().all(|i| dict_of(i).is_some())).cloned() else {
         return refuse("slice-update assignment list is malformed");
     };
-    let current: Vec<PyValue> = assignments_of(&decl)
+    let current: Vec<Record> = assignments_of(&decl)
         .into_iter()
         .find(|(n, _)| *n == node)
         .and_then(|(_, v)| list_of(&v).map(|l| l.iter().filter(|x| dict_of(x).is_some()).cloned().collect()))
         .unwrap_or_default();
-    let changed = !py_equal(&PyValue::List(current), &PyValue::List(items.clone()));
-    if changed && ["reason", "evidence", "approved_by", "declared_utc"].iter().any(|k| !nonblank(meta.get(k))) {
+    let changed = !py_equal(&Record::Array(current), &Record::Array(items.clone()));
+    if changed && ["reason", "evidence", "approved_by", "declared_utc"].iter().any(|k| !nonblank(meta.field(k))) {
         return refuse("slice-update assignment change lacks main approval evidence");
     }
-    let cells: Vec<PyValue> = items.iter().map(|i| dict_of(i).and_then(|d| d.get("cell").cloned()).unwrap_or(PyValue::None)).collect();
-    let cells_repr = PyValue::List(cells).repr();
+    let cells: Vec<Record> = items.iter().map(|i| dict_of(i).and_then(|d| d.field("cell").cloned()).unwrap_or(Record::Null)).collect();
+    let cells_repr = Record::Array(cells).repr();
     if !args.has("--apply") {
         print_messages(io, mode, &[format!("dry-run slice-update {camp}@{node} → {cells_repr}; control revisions +{}", extension.len())]);
         return Ok(0);
     }
     let rev_text = if changed {
-        let approved = format!("main-a2a: {}", shown(meta.get("approved_by")));
-        let source_note = format!("campaign_init --slice-update (main rev {})", shown(meta.get("rev")));
+        let approved = format!("main-a2a: {}", shown(meta.field("approved_by")));
+        let source_note = format!("campaign_init --slice-update (main rev {})", shown(meta.field("rev")));
         let (_, rev, _) = assign_set(
             ctx,
             &base,
             &node,
-            items.into_iter().map(CampaignRecord::Wire).collect(),
-            [meta.get("reason").and_then(text_of).as_deref(), meta.get("evidence").and_then(text_of).as_deref(), Some(&approved), Some(utc)],
+            items.into_iter().map(CampaignRecord::Open).collect(),
+            [meta.field("reason").and_then(text_of).as_deref(), meta.field("evidence").and_then(text_of).as_deref(), Some(&approved), Some(utc)],
             &source_note,
         )?;
         rev.value().get("rev").map(CampaignField::display).unwrap_or_else(|| "None".to_string())
@@ -5048,10 +5107,10 @@ fn op_slice_update(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     };
     if !extension.is_empty() {
         let mut current = read_declaration(&base);
-        let mut revisions = list_or_empty(current.get("revisions"));
+        let mut revisions = list_or_empty(current.field("revisions"));
         revisions.extend(extension.iter().cloned());
-        current.set("revisions", PyValue::List(revisions));
-        write_json(&base.join("campaign.yaml"), &PyValue::Dict(current))?;
+        current.set("revisions", Record::Array(revisions));
+        write_json(&base.join("campaign.yaml"), &Record::Object(current))?;
     }
     print_messages(
         io,
@@ -5112,12 +5171,12 @@ fn judge_escalation(
             tail_chars(&String::from_utf8_lossy(&output.stderr), 200)
         ));
     }
-    let doc = pyjson::loads(&String::from_utf8_lossy(&output.stdout))
+    let doc = read_record(&String::from_utf8_lossy(&output.stdout))
         .map_err(|e| Stop::Refuse(format!("술어 ① 판정기 출력을 읽지 못했다: {e}")))?;
     if dict_of(&doc).is_none() {
         return refuse("술어 ① 판정기 출력이 객체가 아니다");
     }
-    Ok(CampaignRecord::from_wire(doc))
+    Ok(open_record(doc))
 }
 
 fn op_escalation_add(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
@@ -5141,7 +5200,7 @@ fn op_escalation_add(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         "node_id": args.get("--node"),
         "symptoms": symptoms,
     });
-    let PyValue::Dict(mut entry) = PyValue::from(header) else {
+    let Record::Object(mut entry) = Record::from(header) else {
         unreachable!("escalation row header is an object")
     };
     for key in [
@@ -5158,11 +5217,11 @@ fn op_escalation_add(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             verdict
                 .value()
                 .get(key)
-                .map_or(PyValue::None, CampaignField::to_wire),
+                .map_or(Record::Null, open_value),
         );
     }
     entry.set("source", py("campaign_init --escalation-add"));
-    let line = sorted_value(&PyValue::Dict(entry)).dumps_unicode().map_err(|e| Stop::Refuse(e.to_string()))?.to_utf8().unwrap_or_default();
+    let line = sorted_value(&Record::Object(entry)).compact_text().map_err(encode_refusal)?.to_utf8().unwrap_or_default();
     let path = base.join("escalation_candidates.jsonl");
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| Stop::Refuse(e.to_string()))?;
     file.write_all((line + "\n").as_bytes()).map_err(|e| Stop::Refuse(e.to_string()))?;
@@ -5178,18 +5237,18 @@ const MATERIALIZE_SET_KEYS: [&str; 13] = [
     "test_device_total_gib", "kv_cache_dtype_bytes", "port",
 ];
 
-fn yaml_scalar(v: &PyValue) -> String {
-    match v.peel() {
-        PyValue::None => "null".to_string(),
-        PyValue::Bool(b) => if *b { "true" } else { "false" }.to_string(),
-        PyValue::Int(_) | PyValue::Float(_) => v.repr(),
+fn yaml_scalar(v: &Record) -> String {
+    match v {
+        Record::Null => "null".to_string(),
+        Record::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+        Record::Integer(_) | Record::Float(_) => v.repr(),
         _ => {
             let t = v.display_text().to_utf8().unwrap_or_default();
             let plain = !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || "_./+-".contains(c));
             if plain && !["null", "true", "false", "yes", "no"].contains(&t.to_lowercase().as_str()) {
                 t
             } else {
-                py(&t).dumps_unicode().ok().and_then(|x| x.to_utf8()).unwrap_or_default()
+                py(&t).compact_text().ok().and_then(|x| x.to_utf8()).unwrap_or_default()
             }
         }
     }
@@ -5213,8 +5272,8 @@ fn meminfo_gib() -> Option<f64> {
 }
 
 /// `recipe._memory_model(man)`: `unified`/`discrete`/unknown from observed facts only, and the source sentence.
-fn memory_model(ctx: &Ctx, man: &PyDict) -> (Option<&'static str>, String) {
-    let strip = |k: &str| man.get(k).filter(|v| v.is_truthy()).map(|v| v.display_text().to_utf8().unwrap_or_default().trim().trim_matches('"').to_string()).unwrap_or_default();
+fn memory_model(ctx: &Ctx, man: &Fields) -> (Option<&'static str>, String) {
+    let strip = |k: &str| man.field(k).filter(|v| v.is_truthy()).map(|v| v.display_text().to_utf8().unwrap_or_default().trim().trim_matches('"').to_string()).unwrap_or_default();
     match strip("gpu_memory_model").as_str() {
         "unified" => return (Some("unified"), "manifest.gpu_memory_model".to_string()),
         "discrete" => return (Some("discrete"), "manifest.gpu_memory_model".to_string()),
@@ -5242,7 +5301,7 @@ fn memory_model(ctx: &Ctx, man: &PyDict) -> (Option<&'static str>, String) {
     (None, "미상(manifest gpu_memory_model 부재 · references.md 미등재)".to_string())
 }
 
-fn device_total_gib(ctx: &Ctx, mf: &PyDict) -> (Option<f64>, String) {
+fn device_total_gib(ctx: &Ctx, mf: &Fields) -> (Option<f64>, String) {
     // The memory-model rule's owner is the explorer's Rust `recipe` (`recipe_cmd::memory_model`), not the retired recipe.py.
     let owner = ctx.root.join(".claude/skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd.rs");
     if !owner.is_file() {
@@ -5251,21 +5310,21 @@ fn device_total_gib(ctx: &Ctx, mf: &PyDict) -> (Option<f64>, String) {
     let (mm, source) = memory_model(ctx, mf);
     match mm {
         Some("unified") => (meminfo_gib(), format!("measured /proc/meminfo MemTotal(통합메모리 ← {source})")),
-        Some("discrete") if truthy(mf.get("gpu_vram_mib")) => {
-            let mib = mf.get("gpu_vram_mib").and_then(as_number).unwrap_or(0.0);
+        Some("discrete") if truthy(mf.field("gpu_vram_mib")) => {
+            let mib = mf.field("gpu_vram_mib").and_then(as_number).unwrap_or(0.0);
             (format!("{:.1}", mib / 1024.0).parse().ok(), format!("measured manifest gpu_vram_mib(discrete ← {source})"))
         }
         _ => (None, source),
     }
 }
 
-fn load_yaml(path: &Path) -> R<Option<PyValue>> {
+fn load_yaml(path: &Path) -> R<Option<Record>> {
     let Some(text) = std::fs::read(path).ok().and_then(|b| String::from_utf8(b).ok()) else {
         return Err(Stop::Fallback);
     };
     match agent_runtime_support::yaml::from_str(&text) {
         Ok(agent_runtime_support::serde_json::Value::Null) => Ok(None),
-        Ok(v) => Ok(Some(PyValue::from(&v))),
+        Ok(v) => Ok(Some(Record::from(v))),
         Err(_) => Err(Stop::Fallback),
     }
 }
@@ -5332,67 +5391,67 @@ fn op_cell_materialize(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         return refuse(format!("서빙 yaml {} 부재 — 셀 id = config 이름이어야 한다", ctx.rel(&syaml)));
     }
     let sv_value = load_yaml(&syaml)?;
-    let sv: PyDict = match sv_value.as_ref() {
-        None => PyDict::new(),
+    let sv: Fields = match sv_value.as_ref() {
+        None => Fields::new(),
         Some(v) => dict_of(v).cloned().ok_or(Stop::Fallback)?,
     };
     let env = ctx.root.join("output").join(&topo).join("envs").join(format!(".env.{cell}"));
     let mf_path = ctx.root.join("output").join(&topo).join("manifest.yaml");
-    let mf: PyDict = if mf_path.is_file() { load_yaml(&mf_path)?.as_ref().and_then(dict_of).cloned().unwrap_or_default() } else { PyDict::new() };
-    let kv_name = match sv.get("kv-cache-dtype") { Some(v) => v.display_text().to_utf8().unwrap_or_default(), None => "auto".to_string() };
+    let mf: Fields = if mf_path.is_file() { load_yaml(&mf_path)?.as_ref().and_then(dict_of).cloned().unwrap_or_default() } else { Fields::new() };
+    let kv_name = match sv.field("kv-cache-dtype") { Some(v) => v.display_text().to_utf8().unwrap_or_default(), None => "auto".to_string() };
     let kv_bytes = match kv_name.as_str() {
         "auto" | "bfloat16" | "float16" | "half" => Some(2),
         "fp8" | "fp8_e4m3" | "fp8_e5m2" | "fp8_inc" | "fp8_ds_mla" => Some(1),
         _ => None,
     };
-    let get_or = |k: &str, d: PyValue| sv.get(k).cloned().unwrap_or(d);
+    let get_or = |k: &str, d: Record| sv.field(k).cloned().unwrap_or(d);
     let (dev, dev_src) = device_total_gib(ctx, &mf);
     let env_variant = env_value(&env, "VARIANT").filter(|v| !v.is_empty());
     let env_name = env_value(&env, "SERVING_MODEL_NAME").filter(|v| !v.is_empty());
-    let derived: Vec<(&str, PyValue, String)> = vec![
-        ("path", get_or("model", PyValue::None), format!("output/{topo}/configs/{cell}.yaml#model")),
-        ("context_len", get_or("max-model-len", PyValue::None), "서빙 yaml#max-model-len".to_string()),
+    let derived: Vec<(&str, Record, String)> = vec![
+        ("path", get_or("model", Record::Null), format!("output/{topo}/configs/{cell}.yaml#model")),
+        ("context_len", get_or("max-model-len", Record::Null), "서빙 yaml#max-model-len".to_string()),
         ("kv_cache_dtype", get_or("kv-cache-dtype", py("auto")), "서빙 yaml#kv-cache-dtype(부재 = vLLM 기본 auto)".to_string()),
-        ("tp", get_or("tensor-parallel-size", PyValue::int(1)), "서빙 yaml#tensor-parallel-size(부재 = 1)".to_string()),
-        ("target_gmu", get_or("gpu-memory-utilization", PyValue::None), "서빙 yaml#gpu-memory-utilization(서빙된 값)".to_string()),
+        ("tp", get_or("tensor-parallel-size", integer(1)), "서빙 yaml#tensor-parallel-size(부재 = 1)".to_string()),
+        ("target_gmu", get_or("gpu-memory-utilization", Record::Null), "서빙 yaml#gpu-memory-utilization(서빙된 값)".to_string()),
         ("variant", py(env_variant.as_deref().unwrap_or("stock")), format!(".env.{cell}#VARIANT(부재 = stock)")),
         (
             "served_model_name",
-            env_name.as_deref().map(py).unwrap_or_else(|| sv.get("served-model-name").filter(|v| v.is_truthy()).cloned().unwrap_or(PyValue::None)),
+            env_name.as_deref().map(py).unwrap_or_else(|| sv.field("served-model-name").filter(|v| v.is_truthy()).cloned().unwrap_or(Record::Null)),
             format!(".env.{cell}#SERVING_MODEL_NAME"),
         ),
         ("config_name", py(&cell), "셀 id".to_string()),
-        ("gpu_model", mf.get("gpu_model").cloned().unwrap_or(PyValue::None), format!("output/{topo}/manifest.yaml#gpu_model")),
+        ("gpu_model", mf.field("gpu_model").cloned().unwrap_or(Record::Null), format!("output/{topo}/manifest.yaml#gpu_model")),
         (
             "nas_host_root",
-            if get_text(&mf, "model_source").as_deref() == Some("managed") { mf.get("nas_model_path").cloned().unwrap_or(PyValue::None) } else { PyValue::None },
+            if get_text(&mf, "model_source").as_deref() == Some("managed") { mf.field("nas_model_path").cloned().unwrap_or(Record::Null) } else { Record::Null },
             format!("output/{topo}/manifest.yaml#nas_model_path(model_source=managed)"),
         ),
-        ("test_device_total_gib", dev.map(PyValue::Float).unwrap_or(PyValue::None), dev_src),
+        ("test_device_total_gib", dev.map(Record::Float).unwrap_or(Record::Null), dev_src),
         (
             "kv_cache_dtype_bytes",
-            kv_bytes.map(PyValue::int).unwrap_or(PyValue::None),
+            kv_bytes.map(|count| Record::Integer(count.to_string())).unwrap_or(Record::Null),
             "서빙 yaml#kv-cache-dtype → 원소 바이트(auto = 모델 dtype bf16/fp16 전제)".to_string(),
         ),
-        ("port", get_or("port", PyValue::int(8000)), "서빙 yaml#port(부재 = vLLM 기본 8000)".to_string()),
+        ("port", get_or("port", integer(8000)), "서빙 yaml#port(부재 = vLLM 기본 8000)".to_string()),
     ];
-    let mut vals: Vec<(String, PyValue)> = Vec::new();
+    let mut vals: Vec<(String, Record)> = Vec::new();
     let mut src: Vec<(String, String)> = Vec::new();
-    let put_val = |k: &str, v: PyValue, why: String, vals: &mut Vec<(String, PyValue)>, src: &mut Vec<(String, String)>| {
+    let put_val = |k: &str, v: Record, why: String, vals: &mut Vec<(String, Record)>, src: &mut Vec<(String, String)>| {
         match vals.iter_mut().find(|(n, _)| n == k) { Some(slot) => slot.1 = v, None => vals.push((k.to_string(), v)) }
         match src.iter_mut().find(|(n, _)| n == k) { Some(slot) => slot.1 = why, None => src.push((k.to_string(), why)) }
     };
     for (k, v, why) in derived {
-        if !matches!(v.peel(), PyValue::None) {
+        if !matches!(v, Record::Null) {
             put_val(k, v, why, &mut vals, &mut src);
         }
     }
     for (k, raw) in &sets {
         let v = if raw.trim().is_empty() {
-            PyValue::None
+            Record::Null
         } else {
             match agent_runtime_support::yaml::from_str(raw) {
-                Ok(v) => PyValue::from(&v),
+                Ok(v) => Record::from(v),
                 Err(_) => return Err(Stop::Fallback),
             }
         };
@@ -5437,14 +5496,14 @@ fn op_cell_materialize(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let mut lock = read_json(&ctx.template().join("cells/_cell/lockset.json")).as_ref().and_then(dict_of).cloned().ok_or(Stop::Fallback)?;
     lock.set("id", py(&cell));
     lock.set("provenance", py("hand-authored"));
-    lock.set("max_model_len", vals.iter().find(|(n, _)| n == "context_len").map(|(_, v)| v.clone()).unwrap_or(PyValue::None));
-    lock.set("quantization", sv.get("quantization").cloned().unwrap_or(PyValue::None));
+    lock.set("max_model_len", vals.iter().find(|(n, _)| n == "context_len").map(|(_, v)| v.clone()).unwrap_or(Record::Null));
+    lock.set("quantization", sv.field("quantization").cloned().unwrap_or(Record::Null));
     let mut st = read_json(&ctx.template().join("cells/_cell/cell.status.json")).as_ref().and_then(dict_of).cloned().ok_or(Stop::Fallback)?;
     st.set("cell_id", py(&cell));
     st.set("node_id", py(&node));
     write_text(&cdir.join("config.yaml"), &(head + &text))?;
-    write_json(&cdir.join("lockset.json"), &PyValue::Dict(lock))?;
-    write_json(&cdir.join("cell.status.json"), &PyValue::Dict(st))?;
+    write_json(&cdir.join("lockset.json"), &Record::Object(lock))?;
+    write_json(&cdir.join("cell.status.json"), &Record::Object(st))?;
     wrote_line(io, &camp, &names.iter().map(|n| ctx.rel(&cdir.join(n))).collect::<Vec<_>>());
     Ok(0)
 }
@@ -5509,7 +5568,7 @@ pub fn purge_gate_reasons(ctx: &Ctx, previous_id: &str) -> R<Vec<String>> {
         ));
         return Ok(reasons);
     };
-    let record = CampaignRecord::from_wire(doc);
+    let record = open_record(doc);
     let mut pointers = record.value().get("pointers").into_iter().flat_map(CampaignField::items).peekable();
     if pointers.peek().is_none() {
         reasons.push(format!(
@@ -5607,7 +5666,7 @@ fn parent_on_close(ctx: &Ctx, base: &Path, reason: &str, utc: &str) -> R<Option<
     if fold_lifecycle(ctx, &pbase, Some(BOOTSTRAP)).state != "suspended" {
         return Ok(None);
     }
-    let ep = read_json(&base.join("evidence_pointers.json")).map(CampaignRecord::from_wire);
+    let ep = read_json(&base.join("evidence_pointers.json")).map(open_record);
     let pointers = ep
         .as_ref()
         .and_then(|ep| ep.value().get("pointers"))
@@ -5620,7 +5679,7 @@ fn parent_on_close(ctx: &Ctx, base: &Path, reason: &str, utc: &str) -> R<Option<
             )
         })
         .filter_map(|pointer| pointer.get("path").filter(|path| path.truthy()))
-        .map(CampaignField::to_wire)
+        .map(open_value)
         .collect();
     let child = base
         .file_name()
@@ -5633,7 +5692,7 @@ fn parent_on_close(ctx: &Ctx, base: &Path, reason: &str, utc: &str) -> R<Option<
             ("trigger", py("child_closed")),
             ("child", py(&child)),
             ("child_reason", py(reason)),
-            ("pointers", PyValue::List(pointers)),
+            ("pointers", Record::Array(pointers)),
         ],
     );
     append_journey(&pbase, &event)?;
@@ -5698,7 +5757,7 @@ fn op_close(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         "sub_nodes": subs,
         "note": "ACTIVE → _bootstrap (인스턴스 보존 · 다음 --init --purge-previous 가 지운다)",
     });
-    append_journey(&base, &PyValue::from(event))?;
+    append_journey(&base, &Record::from(event))?;
     write_text(&ctx.active_pointer(), &format!("{BOOTSTRAP}\n"))?;
     let tail = sub_close_hint(camp_id, &subs, "close");
     let message = match parent_on_close(ctx, &base, "completed", utc)? {
@@ -5736,12 +5795,12 @@ fn copy_tree(from: &Path, to: &Path) -> R<()> {
     Ok(())
 }
 
-fn without_notes(doc: &PyValue) -> PyDict {
-    let mut out = PyDict::new();
+fn without_notes(doc: &Record) -> Fields {
+    let mut out = Fields::new();
     if let Some(d) = dict_of(doc) {
         for (k, v) in d.iter() {
-            if !k.to_utf8().map(|s| s.starts_with('_')).unwrap_or(false) {
-                out.insert(k.clone(), v.clone());
+            if !k.as_str().map(|s| s.starts_with('_')).unwrap_or(false) {
+                out.set_text(k.clone(), v.clone());
             }
         }
     }
@@ -5749,12 +5808,12 @@ fn without_notes(doc: &PyValue) -> PyDict {
 }
 
 /// `_load_slice(source)`: one main-derived declaration from a file or from standard input (`-`).
-fn load_slice(source: &str) -> R<PyDict> {
+fn load_slice(source: &str) -> R<Fields> {
     let value = if source == "-" {
         let mut bytes = Vec::new();
         let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes);
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        match pyjson::loads(&text) {
+        match read_record(&text) {
             Ok(v) => Some(v),
             Err(e) => return refuse(format!("stdin 파생 선언 JSON을 읽지 못했다: {e}")),
         }
@@ -5769,7 +5828,7 @@ fn load_slice(source: &str) -> R<PyDict> {
 
 // ── lifecycle transitions: pins, resources, suspension, resumption, abandonment, opening ─────
 
-fn running_cells(base: &Path) -> Vec<(String, String, PyValue)> {
+fn running_cells(base: &Path) -> Vec<(String, String, Record)> {
     let mut out = Vec::new();
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(base.join("phases")).map(|r| r.filter_map(Result::ok).map(|e| e.path()).collect()).unwrap_or_default();
     dirs.sort();
@@ -5780,10 +5839,10 @@ fn running_cells(base: &Path) -> Vec<(String, String, PyValue)> {
         }
         for ph in PHASE_NAMES {
             let Some(record) = read_json(&ndir.join(format!("{ph}.status.json")))
-                .map(CampaignRecord::from_wire) else { continue };
+                .map(open_record) else { continue };
             let status = record.value();
             if status.get("state").and_then(CampaignField::text).as_deref() == Some("running") {
-                let cell = status.get("cell_id").map_or(PyValue::None, CampaignField::to_wire);
+                let cell = status.get("cell_id").map_or(Record::Null, open_value);
                 out.push((name.clone(), ph.to_string(), cell));
             }
         }
@@ -5791,28 +5850,28 @@ fn running_cells(base: &Path) -> Vec<(String, String, PyValue)> {
     out
 }
 
-fn capture_pins(base: &Path) -> PyValue {
+fn capture_pins(base: &Path) -> Record {
     let decl = read_declaration(base);
-    let revs = list_or_empty(decl.get("revisions"));
+    let revs = list_or_empty(decl.field("revisions"));
     let cur = revs
         .last()
         .and_then(dict_of)
-        .and_then(|r| r.get("values").filter(|v| v.is_truthy()))
+        .and_then(|r| r.field("values").filter(|v| v.is_truthy()))
         .cloned()
-        .or_else(|| decl.get("control_variables").filter(|v| v.is_truthy()).cloned())
-        .unwrap_or_else(|| PyValue::Dict(PyDict::new()));
+        .or_else(|| decl.field("control_variables").filter(|v| v.is_truthy()).cloned())
+        .unwrap_or_else(|| Record::Object(Fields::new()));
     let cells = base.join("cells");
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(&cells).map(|r| r.filter_map(Result::ok).map(|e| e.path()).collect()).unwrap_or_default();
     dirs.sort();
-    let mut images: Vec<PyValue> = Vec::new();
+    let mut images: Vec<Record> = Vec::new();
     for cdir in dirs {
         if let Some(st) = read_json(&cdir.join("cell.status.json")).as_ref().and_then(dict_of) {
             if let Some(img) = get_dict(st, "image") {
-                if truthy(img.get("tag")) && truthy(img.get("digest")) {
-                    let mut e = PyDict::new();
-                    e.set("tag", img.get("tag").cloned().unwrap_or(PyValue::None));
-                    e.set("digest", img.get("digest").cloned().unwrap_or(PyValue::None));
-                    let e = PyValue::Dict(e);
+                if truthy(img.field("tag")) && truthy(img.field("digest")) {
+                    let mut e = Fields::new();
+                    e.set("tag", img.field("tag").cloned().unwrap_or(Record::Null));
+                    e.set("digest", img.field("digest").cloned().unwrap_or(Record::Null));
+                    let e = Record::Object(e);
                     if !images.iter().any(|x| py_equal(x, &e)) {
                         images.push(e);
                     }
@@ -5820,12 +5879,12 @@ fn capture_pins(base: &Path) -> PyValue {
             }
         }
     }
-    let mut d = PyDict::new();
-    d.set("topology", declared_topology(base).as_deref().map(py).unwrap_or(PyValue::None));
-    d.set("vllm_version", dict_of(&cur).and_then(|c| c.get("vllm_version").cloned()).unwrap_or(PyValue::None));
-    d.set("images", PyValue::List(images));
+    let mut d = Fields::new();
+    d.set("topology", declared_topology(base).as_deref().map(py).unwrap_or(Record::Null));
+    d.set("vllm_version", dict_of(&cur).and_then(|c| c.field("vllm_version").cloned()).unwrap_or(Record::Null));
+    d.set("images", Record::Array(images));
     d.set("source", py("campaign.yaml(현행 개정) · cells/*/cell.status.json#image"));
-    PyValue::Dict(d)
+    Record::Object(d)
 }
 
 /// `_image_digest(tag)`: `docker image inspect --format {{.Id}}`, `None` when it cannot answer.
@@ -5841,11 +5900,11 @@ fn image_digest(tag: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
 }
 
-fn pin_drift(pins: &PyValue) -> Vec<String> {
+fn pin_drift(pins: &Record) -> Vec<String> {
     let mut drift = Vec::new();
-    for img in dict_of(pins).map(|p| list_or_empty(p.get("images"))).unwrap_or_default() {
+    for img in dict_of(pins).map(|p| list_or_empty(p.field("images"))).unwrap_or_default() {
         let Some(img) = dict_of(&img) else { continue };
-        let (tag, digest) = (shown(img.get("tag")), shown(img.get("digest")));
+        let (tag, digest) = (shown(img.field("tag")), shown(img.field("digest")));
         match image_digest(&tag) {
             None => drift.push(format!("이미지 {tag}: 현재 digest 를 확인할 수 없다(로컬 부재 또는 docker 불가) — 보류 당시 {digest}")),
             Some(now) if now != digest => drift.push(format!("이미지 {tag}: 보류 당시 {digest} → 현재 {now}")),
@@ -5855,21 +5914,21 @@ fn pin_drift(pins: &PyValue) -> Vec<String> {
     drift
 }
 
-fn release_resources(ctx: &Ctx, topology: Option<&str>, releases: &[String], apply: bool) -> R<Vec<PyValue>> {
+fn release_resources(ctx: &Ctx, topology: Option<&str>, releases: &[String], apply: bool) -> R<Vec<Record>> {
     if releases.is_empty() {
         return transition_refuse("보류는 자원을 반납한다 — `--release <config>`(반복) 로 이 캠페인이 띄운 서빙을 지목하거나, 띄운 것이 없으면 `--release none` 으로 그 사실을 선언하라(정상 차단: 침묵 skip 은 고아 서빙을 남긴다)");
     }
-    let one = |config: PyValue, status: &str, extra: Vec<(&str, PyValue)>| {
-        let mut d = PyDict::new();
+    let one = |config: Record, status: &str, extra: Vec<(&str, Record)>| {
+        let mut d = Fields::new();
         d.set("config", config);
         d.set("status", py(status));
         for (k, v) in extra {
             d.set(k, v);
         }
-        PyValue::Dict(d)
+        Record::Object(d)
     };
     if releases == ["none".to_string()] {
-        return Ok(vec![one(PyValue::None, "none-declared", vec![])]);
+        return Ok(vec![one(Record::Null, "none-declared", vec![])]);
     }
     if releases.iter().any(|r| r == "none") {
         return transition_refuse("`--release none` 은 다른 --release 와 함께 올 수 없다(의도 모순)");
@@ -5912,7 +5971,7 @@ fn release_resources(ctx: &Ctx, topology: Option<&str>, releases: &[String], app
                 tail_chars(&tail600, 400)
             ));
         }
-        out.push(one(py(cfg), "released", vec![("script", py(script)), ("rc", PyValue::int(rc as i64))]));
+        out.push(one(py(cfg), "released", vec![("script", py(script)), ("rc", integer(rc as i64))]));
     }
     Ok(out)
 }
@@ -5925,9 +5984,9 @@ fn devlog_name(ctx: &Ctx, utc: &str, topic: &str) -> R<(PathBuf, String)> {
     if !owner.is_file() {
         return transition_refuse(format!("문서 명명 SSOT 를 적재하지 못했다: {}", ctx.rel(&owner)));
     }
-    let arg = PyValue::List(vec![py("devlog"), py(utc), py(topic), str_list(existing)])
-        .dumps_unicode()
-        .map_err(|e| Stop::Refuse(e.to_string()))?
+    let arg = Record::Array(vec![py("devlog"), py(utc), py(topic), str_list(existing)])
+        .compact_text()
+        .map_err(encode_refusal)?
         .to_utf8()
         .unwrap_or_default();
     let output = std::process::Command::new(&owner)
@@ -5936,42 +5995,42 @@ fn devlog_name(ctx: &Ctx, utc: &str, topic: &str) -> R<(PathBuf, String)> {
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| Stop::Refuse(format!("wiki-doc-naming 을 시작할 수 없다: {e}")))?;
-    let out = pyjson::loads(&String::from_utf8_lossy(&output.stdout)).ok().and_then(|v| dict_of(&v).cloned()).unwrap_or_default();
-    if !truthy(out.get("ok")) {
-        let why = match out.get("message").filter(|v| v.is_truthy()) {
+    let out = read_record(&String::from_utf8_lossy(&output.stdout)).ok().and_then(|v| dict_of(&v).cloned()).unwrap_or_default();
+    if !truthy(out.field("ok")) {
+        let why = match out.field("message").filter(|v| v.is_truthy()) {
             Some(m) => shown(Some(m)),
             None => tail_chars(&String::from_utf8_lossy(&output.stderr), 200),
         };
         return transition_refuse(format!("문서 명명 SSOT 실패(rc={}): {why}", output.status.code().unwrap_or(-1)));
     }
-    let name = shown(out.get("value"));
+    let name = shown(out.field("value"));
     Ok((ddir.join(&name), name))
 }
 
-fn write_parked_devlog(ctx: &Ctx, camp: &str, event: &PyDict, apply: bool) -> R<Option<String>> {
+fn write_parked_devlog(ctx: &Ctx, camp: &str, event: &Fields, apply: bool) -> R<Option<String>> {
     let slug: String = camp.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '.' { c } else { '_' }).collect();
-    let utc = shown(event.get("utc"));
+    let utc = shown(event.field("utc"));
     let (path, name) = devlog_name(ctx, &utc, &format!("PARKED_캠페인보류_{slug}"))?;
     if !apply {
         return Ok(Some(ctx.rel(&path)));
     }
-    let released: Vec<String> = list_or_empty(event.get("released")).iter().filter_map(dict_of).map(|r| shown(r.get("config"))).collect();
+    let released: Vec<String> = list_or_empty(event.field("released")).iter().filter_map(dict_of).map(|r| shown(r.field("config"))).collect();
     let released = if released.is_empty() { "없음".to_string() } else { released.join(", ") };
-    let nxt = event.get("next").filter(|v| v.is_truthy()).and_then(dict_of).cloned().unwrap_or_default();
+    let nxt = event.field("next").filter(|v| v.is_truthy()).and_then(dict_of).cloned().unwrap_or_default();
     let join_or_none = |key: &str| {
-        let items: Vec<String> = list_or_empty(event.get(key)).iter().map(|v| shown(Some(v))).collect();
+        let items: Vec<String> = list_or_empty(event.field(key)).iter().map(|v| shown(Some(v))).collect();
         if items.is_empty() { "없음".to_string() } else { items.join(", ") }
     };
-    let pins = event.get("pins").cloned().unwrap_or(PyValue::None).dumps_unicode().ok().and_then(|t| t.to_utf8()).unwrap_or_default();
-    let reason = match event.get("reason").filter(|v| v.is_truthy()) { Some(r) => shown(Some(r)), None => "(사유 미기재)".to_string() };
-    let preempted = match event.get("preempted_by").filter(|v| v.is_truthy()) { Some(p) => shown(Some(p)), None => "(없음 — 단독 보류)".to_string() };
-    let wait = if nxt.is_empty() { String::new() } else { format!(" · 개설 대기 {}@{}", shown(nxt.get("id")), shown(nxt.get("topology"))) };
+    let pins = event.field("pins").cloned().unwrap_or(Record::Null).compact_text().ok().and_then(|t| t.to_utf8()).unwrap_or_default();
+    let reason = match event.field("reason").filter(|v| v.is_truthy()) { Some(r) => shown(Some(r)), None => "(사유 미기재)".to_string() };
+    let preempted = match event.field("preempted_by").filter(|v| v.is_truthy()) { Some(p) => shown(Some(p)), None => "(없음 — 단독 보류)".to_string() };
+    let wait = if nxt.is_empty() { String::new() } else { format!(" · 개설 대기 {}@{}", shown(nxt.field("id")), shown(nxt.field("topology"))) };
     let body = vec![
         format!("# {}", name.strip_suffix(".md").unwrap_or(&name)),
         String::new(),
         format!("PARKED: 캠페인 `{camp}` 보류 — {reason}"),
         String::new(),
-        format!("- 시각(UTC): {utc} · 승인: {}", shown(event.get("approved_by"))),
+        format!("- 시각(UTC): {utc} · 승인: {}", shown(event.field("approved_by"))),
         format!("- 선점한 캠페인: {preempted}{wait}"),
         format!("- 내린 자원: {released}"),
         format!("- 중단된 셀(재개 시 pending 으로 복귀): {}", join_or_none("interrupted_cells")),
@@ -6000,9 +6059,9 @@ fn suspend_campaign(
     releases: &[String],
     preempt: bool,
     preempted_by: Option<&str>,
-    nxt: Option<PyValue>,
+    nxt: Option<Record>,
     apply: bool,
-) -> R<(PyDict, Vec<String>)> {
+) -> R<(Fields, Vec<String>)> {
     let base = ctx.campaigns().join(camp);
     if !is_dir(&base) {
         return transition_refuse(format!("인스턴스가 없다: campaigns/{camp}"));
@@ -6029,20 +6088,20 @@ fn suspend_campaign(
         vec![
             ("approved_by", py(approved_by)),
             ("reason", py(reason)),
-            ("preempted_by", preempted_by.map(py).unwrap_or(PyValue::None)),
-            ("preempt", PyValue::Bool(!run.is_empty() && preempt)),
-            ("released", PyValue::List(released.clone())),
+            ("preempted_by", preempted_by.map(py).unwrap_or(Record::Null)),
+            ("preempt", Record::Bool(!run.is_empty() && preempt)),
+            ("released", Record::Array(released.clone())),
             ("pins", capture_pins(&base)),
             ("interrupted_cells", str_list(interrupted)),
-            ("sub_nodes", PyValue::List(sub_nodes_of(ctx, &base))),
-            ("next", nxt.unwrap_or(PyValue::None)),
+            ("sub_nodes", Record::Array(sub_nodes_of(ctx, &base))),
+            ("next", nxt.unwrap_or(Record::Null)),
         ],
     ) {
-        PyValue::Dict(d) => d,
-        _ => PyDict::new(),
+        Record::Object(d) => d,
+        _ => Fields::new(),
     };
     let parked = write_parked_devlog(ctx, camp, &event, apply)?;
-    event.set("parked_devlog", parked.as_deref().map(py).unwrap_or(PyValue::None));
+    event.set("parked_devlog", parked.as_deref().map(py).unwrap_or(Record::Null));
     let mut wrote = Vec::new();
     if apply {
         for (node, phase, cell) in &run {
@@ -6065,13 +6124,13 @@ fn suspend_campaign(
                             ("cell_id", cell.clone()),
                             ("node", py(node)),
                             ("phase", py(phase)),
-                            ("preempted_by", preempted_by.map(py).unwrap_or(PyValue::None)),
+                            ("preempted_by", preempted_by.map(py).unwrap_or(Record::Null)),
                         ],
                     ),
                 )?;
             }
         }
-        wrote.push(ctx.rel(&append_journey(&base, &PyValue::Dict(event.clone()))?));
+        wrote.push(ctx.rel(&append_journey(&base, &Record::Object(event.clone()))?));
         if ctx.active_id() == camp {
             write_text(&ctx.active_pointer(), &format!("{BOOTSTRAP}\n"))?;
         }
@@ -6100,15 +6159,15 @@ fn op_suspend(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     )?;
     io.say(&format!(
         "[campaign_init] {mode} suspended {camp} · 내린 자원 {} · 중단 셀 {} · {}",
-        shown_repr(event.get("released")),
-        shown_repr(event.get("interrupted_cells")),
+        shown_repr(event.field("released")),
+        shown_repr(event.field("interrupted_cells")),
         wrote.join(" ")
     ));
     Ok(0)
 }
 
-fn shown_repr(v: Option<&PyValue>) -> String {
-    v.map(PyValue::repr).unwrap_or_else(|| "None".to_string())
+fn shown_repr(v: Option<&Record>) -> String {
+    v.map(Record::repr).unwrap_or_else(|| "None".to_string())
 }
 
 fn op_resume_campaign(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
@@ -6160,12 +6219,12 @@ fn op_resume_campaign(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         ];
         write_cell(ctx, &base, &Args::synthetic(pairs), cell, "pending")?;
     }
-    let handoff = if truthy(pq.get("child")) {
-        let mut h = PyDict::new();
-        h.set("child", pq.get("child").cloned().unwrap_or(PyValue::None));
-        h.set("child_reason", pq.get("child_reason").cloned().unwrap_or(PyValue::None));
-        h.set("pointers", pq.get("pointers").cloned().unwrap_or(PyValue::None));
-        vec![PyValue::Dict(h)]
+    let handoff = if truthy(pq.field("child")) {
+        let mut h = Fields::new();
+        h.set("child", pq.field("child").cloned().unwrap_or(Record::Null));
+        h.set("child_reason", pq.field("child_reason").cloned().unwrap_or(Record::Null));
+        h.set("pointers", pq.field("pointers").cloned().unwrap_or(Record::Null));
+        vec![Record::Object(h)]
     } else {
         Vec::new()
     };
@@ -6178,9 +6237,9 @@ fn op_resume_campaign(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             vec![
                 ("approved_by", py(approved_by)),
                 ("accepted_drift", str_list(drift)),
-                ("handoff_pointers", PyValue::List(handoff)),
+                ("handoff_pointers", Record::Array(handoff)),
                 ("requeued_cells", str_list(f.interrupted_cells.clone())),
-                ("sub_nodes", PyValue::List(subs.clone())),
+                ("sub_nodes", Record::Array(subs.clone())),
                 ("answers", last_ref(&f)),
             ],
         ),
@@ -6205,7 +6264,7 @@ fn abandoned_gate_reasons(ctx: &Ctx, camp: &str, summary: Option<&str>) -> Vec<S
         Some(_) => {}
     }
     let ep = read_json(&base.join("evidence_pointers.json"));
-    let ptrs: Vec<PyDict> = ep.as_ref().and_then(dict_of).map(|d| list_or_empty(d.get("pointers"))).unwrap_or_default().iter().filter_map(dict_of).cloned().collect();
+    let ptrs: Vec<Fields> = ep.as_ref().and_then(dict_of).map(|d| list_or_empty(d.field("pointers"))).unwrap_or_default().iter().filter_map(dict_of).cloned().collect();
     let cells = base.join("cells");
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(&cells).map(|r| r.filter_map(Result::ok).map(|e| e.path()).collect()).unwrap_or_default();
     dirs.sort();
@@ -6215,15 +6274,15 @@ fn abandoned_gate_reasons(ctx: &Ctx, camp: &str, summary: Option<&str>) -> Vec<S
         if !measured {
             continue;
         }
-        let mine: Vec<&PyDict> = ptrs
+        let mine: Vec<&Fields> = ptrs
             .iter()
-            .filter(|p| get_text(p, "cell_id").as_deref() == Some(name.as_str()) && truthy(p.get("path")) && !shown(p.get("path")).contains(FILL))
+            .filter(|p| get_text(p, "cell_id").as_deref() == Some(name.as_str()) && truthy(p.field("path")) && !shown(p.field("path")).contains(FILL))
             .collect();
         if mine.is_empty() {
             reasons.push(format!("측정된 셀 {name} 의 증거 포인터가 없다 — 측정은 docs 평면에 도착해야 지울 수 있다"));
         }
         for p in mine {
-            let path = shown(p.get("path"));
+            let path = shown(p.field("path"));
             if !ctx.root.join(&path).exists() {
                 reasons.push(format!("측정된 셀 {name} 의 증거가 실재하지 않는다: {path}"));
             }
@@ -6250,7 +6309,7 @@ fn op_abandon(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         let tail = if f.state == "unknown" { " (모르는 이벤트: 브랜치 공통층 동기화 필요)" } else { "" };
         return transition_refuse(format!("{camp} 은 {} 다 — 포기할 수 없다{tail}", f.state));
     }
-    let mut released: Vec<PyValue> = Vec::new();
+    let mut released: Vec<Record> = Vec::new();
     if f.state == "active" {
         if !running_cells(&base).is_empty() {
             return transition_refuse("진행 중인 셀이 있다 — 셀을 끝내거나 먼저 `--suspend --preempt` 로 내린 뒤 포기하라");
@@ -6266,12 +6325,12 @@ fn op_abandon(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         print_messages(io, mode, &[format!("dry-run abandon {camp}")]);
         return Ok(0);
     }
-    let main_node = list_of(read_declaration(&base).get("nodes").unwrap_or(&PyValue::None))
+    let main_node = list_of(read_declaration(&base).field("nodes").unwrap_or(&Record::Null))
         .into_iter()
         .flatten()
         .filter_map(dict_of)
-        .find(|n| get_text(n, "role").as_deref() == Some("main") && !shown(n.get("node_id")).contains(FILL))
-        .and_then(|n| n.get("node_id").cloned());
+        .find(|n| get_text(n, "role").as_deref() == Some("main") && !shown(n.field("node_id")).contains(FILL))
+        .and_then(|n| n.field("node_id").cloned());
     let summary_text = summary.unwrap_or_default();
     let mut pairs: Vec<(&str, String)> = vec![("--kind", "testlog".to_string()), ("--path", summary_text.to_string()), ("--unfreeze", String::new())];
     if let Some(n) = main_node.as_ref().and_then(text_of) {
@@ -6289,8 +6348,8 @@ fn op_abandon(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                 ("note", py(reason)),
                 ("approved_by", py(approved_by)),
                 ("summary_testlog", py(summary_text)),
-                ("released", PyValue::List(released)),
-                ("sub_nodes", PyValue::List(subs.clone())),
+                ("released", Record::Array(released)),
+                ("sub_nodes", Record::Array(subs.clone())),
                 ("answers", last_ref(&f)),
             ],
         ),
@@ -6398,19 +6457,19 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
     let preempt = args.has("--preempt");
     let releases: Vec<String> = args.all("--release").to_vec();
     let purge_previous: Vec<String> = args.all("--purge-previous").to_vec();
-    let mut derived_from: PyValue = args.get("--derived-from").filter(|d| !d.is_empty()).map(py).unwrap_or(PyValue::None);
+    let mut derived_from: Record = args.get("--derived-from").filter(|d| !d.is_empty()).map(py).unwrap_or(Record::Null);
     let cur = ctx.active_id();
     let table = lifecycle_table(ctx);
     let here = ctx.checkout_topology();
     let mut msgs: Vec<String> = Vec::new();
-    let slice: Option<PyDict> = match args.get("--from-slice") {
+    let slice: Option<Fields> = match args.get("--from-slice") {
         Some(source) => Some(load_slice(source)?),
         None => None,
     };
     let sub_slice = slice.as_ref().filter(|d| get_text(d, "self_role").as_deref() == Some("sub"));
     if let Some(sd) = sub_slice {
         if !derived_from.is_truthy() {
-            derived_from = sd.get("_lifecycle_parent").cloned().unwrap_or(PyValue::None);
+            derived_from = sd.field("_lifecycle_parent").cloned().unwrap_or(Record::Null);
         }
     }
     let waiting = table.iter().find(|(_, f)| {
@@ -6420,7 +6479,7 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
     let mut need: Vec<String> = Vec::new();
     if let (Some((_, wf)), false) = (waiting, suspend_current) {
         let pending = dict_of(&wf.open_pending).cloned().unwrap_or_default();
-        let want = pending.get("topology").cloned().unwrap_or(PyValue::None);
+        let want = pending.field("topology").cloned().unwrap_or(Record::Null);
         if cur != BOOTSTRAP {
             return transition_refuse(format!("개설 대기 {new_id} 를 이어받으려면 ACTIVE 가 비어 있어야 한다(현재 {cur})"));
         }
@@ -6432,11 +6491,11 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
             ));
         }
         if !derived_from.is_truthy() {
-            derived_from = pending.get("parent").cloned().unwrap_or(PyValue::None);
+            derived_from = pending.field("parent").cloned().unwrap_or(Record::Null);
         }
         target_arg = text_of(&want);
         if approved_by.as_deref().map(str::is_empty).unwrap_or(true) {
-            approved_by = pending.get("approved_by").and_then(text_of);
+            approved_by = pending.field("approved_by").and_then(text_of);
         }
         require_transition_pair(utc, approved_by.as_deref(), "개설 대기 이어받기(2단)")?;
     } else {
@@ -6488,13 +6547,13 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
     let stage1_only = Some(target.as_str()) != here.as_deref();
     if suspend_current {
         let nxt = if stage1_only {
-            let mut n = PyDict::new();
+            let mut n = Fields::new();
             n.set("id", py(new_id));
             n.set("topology", py(&target));
             n.set("plan_ref", py(plan_ref));
             n.set("parent", derived_from.clone());
-            n.set("approved_by", approved_by.as_deref().map(py).unwrap_or(PyValue::None));
-            Some(PyValue::Dict(n))
+            n.set("approved_by", approved_by.as_deref().map(py).unwrap_or(Record::Null));
+            Some(Record::Object(n))
         } else {
             None
         };
@@ -6513,8 +6572,8 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
         )?;
         msgs.push(format!(
             "suspended {cur} (내린 자원 {} · 중단 셀 {})",
-            list_or_empty(event.get("released")).len(),
-            list_or_empty(event.get("interrupted_cells")).len()
+            list_or_empty(event.field("released")).len(),
+            list_or_empty(event.field("interrupted_cells")).len()
         ));
         msgs.extend(wrote);
     } else if stage1_only {
@@ -6572,38 +6631,38 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
             if get_text(sd, "id").as_deref() != Some(new_id) {
                 return refuse(format!(
                     "파생 선언의 id({})와 개설 이름({})이 다르다 — 이름이 곧 증거 연결이다",
-                    sd.get("id").map(PyValue::repr).unwrap_or_else(|| "None".to_string()),
+                    sd.field("id").map(Record::repr).unwrap_or_else(|| "None".to_string()),
                     py_repr(new_id)
                 ));
             }
-            doc = without_notes(&PyValue::Dict(sd.clone()));
+            doc = without_notes(&Record::Object(sd.clone()));
         }
         doc.set("id", py(new_id));
         if slice.is_none() {
             doc.set("plan_ref", py(plan_ref));
         } else if !doc.contains_key("plan_ref") {
-            doc.set("plan_ref", PyValue::None);
+            doc.set("plan_ref", Record::Null);
         }
-        write_json_ordered(&dest.join("campaign.yaml"), &PyValue::Dict(doc))?;
+        write_json_ordered(&dest.join("campaign.yaml"), &Record::Object(doc))?;
         let ep_path = dest.join("evidence_pointers.json");
         let ep = read_json(&ep_path).ok_or_else(|| Stop::Refuse("evidence_pointers.json 을 읽지 못했다".to_string()))?;
         let mut ep = without_notes(&ep);
         ep.set("campaign_id", py(new_id));
         if !ep.contains_key("pointers") {
-            ep.set("pointers", PyValue::List(Vec::new()));
+            ep.set("pointers", Record::Array(Vec::new()));
         }
-        write_json_ordered(&ep_path, &PyValue::Dict(ep))?;
+        write_json_ordered(&ep_path, &Record::Object(ep))?;
         write_text(&ctx.active_pointer(), &format!("{new_id}\n"))?;
         let mut doc = read_declaration(&dest);
         let mut cv = get_dict(&doc, "control_variables").cloned().unwrap_or_default();
-        let unset = match cv.get("topology") {
+        let unset = match cv.field("topology") {
             None => true,
-            Some(v) => matches!(v.peel(), PyValue::None) || text_of(v).as_deref() == Some(FILL),
+            Some(v) => matches!(v, Record::Null) || text_of(v).as_deref() == Some(FILL),
         };
         if unset {
             cv.set("topology", py(&target));
-            doc.set("control_variables", PyValue::Dict(cv));
-            write_json_ordered(&dest.join("campaign.yaml"), &PyValue::Dict(doc))?;
+            doc.set("control_variables", Record::Object(cv));
+            write_json_ordered(&dest.join("campaign.yaml"), &Record::Object(doc))?;
         }
         if !utc_text.is_empty() {
             append_journey(
@@ -6614,7 +6673,7 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
                     vec![
                         ("parent", derived_from.clone()),
                         ("topology", py(&target)),
-                        ("approved_by", approved_by.as_deref().map(py).unwrap_or(PyValue::None)),
+                        ("approved_by", approved_by.as_deref().map(py).unwrap_or(Record::Null)),
                         ("plan_ref", py(plan_ref)),
                     ],
                 ),
@@ -6666,7 +6725,7 @@ fn op_reentry_decide(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         let status = doc
             .as_ref()
             .and_then(|d| get_dict(d, "reentry"))
-            .map(|r| r.get("status").map(PyValue::repr).unwrap_or_else(|| "None".to_string()))
+            .map(|r| r.field("status").map(Record::repr).unwrap_or_else(|| "None".to_string()))
             .unwrap_or_else(|| "None".to_string());
         return refuse(format!(
             "셀 {cell} 에 대기 중인 재발동 제안이 없다(status={status}) — 제안은 lite ② 가 셀 상태에 실릴 때 생긴다(--cell-set --lite-raw)"
@@ -6675,23 +6734,23 @@ fn op_reentry_decide(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let mut doc_dict = doc.take().expect("reentry came from the document");
     let status = if decision == "approve" { "approved" } else { "declined" };
     reentry.set("status", py(status));
-    let mut d = PyDict::new();
+    let mut d = Fields::new();
     d.set("decision", py(decision));
-    d.set("route", route_text.map(py).unwrap_or(PyValue::None));
+    d.set("route", route_text.map(py).unwrap_or(Record::Null));
     d.set("approved_by", py(approved_by));
     d.set("utc", py(utc));
-    reentry.set("decision", PyValue::Dict(d));
-    doc_dict.set("reentry", PyValue::Dict(reentry));
-    write_json(&path, &PyValue::Dict(doc_dict.clone()))?;
-    let mut entry = PyDict::new();
+    reentry.set("decision", Record::Object(d));
+    doc_dict.set("reentry", Record::Object(reentry));
+    write_json(&path, &Record::Object(doc_dict.clone()))?;
+    let mut entry = Fields::new();
     entry.set("utc", py(utc));
-    entry.set("node_id", doc_dict.get("node_id").cloned().unwrap_or(PyValue::None));
+    entry.set("node_id", doc_dict.field("node_id").cloned().unwrap_or(Record::Null));
     entry.set("cell_id", py(&cell));
-    entry.set("outcome", doc_dict.get("cell_outcome").cloned().unwrap_or(PyValue::None));
+    entry.set("outcome", doc_dict.field("cell_outcome").cloned().unwrap_or(Record::Null));
     entry.set("reentry", py(status));
-    entry.set("route", route_text.map(py).unwrap_or(PyValue::None));
+    entry.set("route", route_text.map(py).unwrap_or(Record::Null));
     entry.set("source", py("campaign_init --reentry-decide"));
-    let journey = append_journey(&base, &PyValue::Dict(entry))?;
+    let journey = append_journey(&base, &Record::Object(entry))?;
     wrote_line(io, &camp, &[ctx.rel(&path), ctx.rel(&journey)]);
     Ok(0)
 }
@@ -6704,7 +6763,7 @@ fn op_lockset_precheck(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     };
     let camp_id = args.get("--campaign-id").filter(|s| !s.is_empty());
     let camp = camp_id.map(str::to_string).unwrap_or_else(|| ctx.active_id());
-    let mut verdict = PyDict::new();
+    let mut verdict = Fields::new();
     if camp == BOOTSTRAP {
         let fact = if camp_id.is_none() {
             ctx.active_pointer_fact()
@@ -6714,15 +6773,15 @@ fn op_lockset_precheck(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         verdict.set("status", py("not_applicable"));
         verdict.set("campaign_id", py(BOOTSTRAP));
         verdict.set("cell", py(cell));
-        verdict.set("lockset", PyValue::None);
-        verdict.set("provenance", PyValue::None);
+        verdict.set("lockset", Record::Null);
+        verdict.set("provenance", Record::Null);
         verdict.set(
             "reason",
             py(&format!(
                 "{fact} → _bootstrap — 캠페인 셀 문맥이 없어 lockset 의 거처가 없다(writer no-op 과 같은 경계). 셀 출처 precheck 대상이 아니다"
             )),
         );
-        let line = PyValue::Dict(verdict).dumps_unicode().map_err(|e| Stop::Refuse(e.to_string()))?;
+        let line = Record::Object(verdict).compact_text().map_err(encode_refusal)?;
         io.say(&line.to_utf8().unwrap_or_default());
         io.warn(&format!(
             "[campaign_init] ⓘ 셀 출처 precheck 대상 아님 — {fact} → _bootstrap — 캠페인 셀 문맥이 없어 lockset 의 거처가 없다(writer no-op 과 같은 경계). 셀 출처 precheck 대상이 아니다"
@@ -6737,7 +6796,7 @@ fn op_lockset_precheck(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     need_validator(ctx)?;
     let mut why = lockset_provenance_reason(ctx, &path);
     let doc = if path.is_file() { read_json(&path) } else { None };
-    let prov = doc.as_ref().and_then(dict_of).and_then(|d| d.get("provenance")).filter(|v| text_of(v).is_some()).cloned();
+    let prov = doc.as_ref().and_then(dict_of).and_then(|d| d.field("provenance")).filter(|v| text_of(v).is_some()).cloned();
     if let Some(reason) = why.as_mut() {
         if node_of_cell(&base, cell).is_none() {
             reason.push_str(&format!(
@@ -6750,9 +6809,9 @@ fn op_lockset_precheck(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     verdict.set("campaign_id", py(&camp));
     verdict.set("cell", py(cell));
     verdict.set("lockset", py(&ctx.rel(&path)));
-    verdict.set("provenance", prov.unwrap_or(PyValue::None));
-    verdict.set("reason", why.as_deref().map(py).unwrap_or(PyValue::None));
-    let line = PyValue::Dict(verdict).dumps_unicode().map_err(|e| Stop::Refuse(e.to_string()))?;
+    verdict.set("provenance", prov.unwrap_or(Record::Null));
+    verdict.set("reason", why.as_deref().map(py).unwrap_or(Record::Null));
+    let line = Record::Object(verdict).compact_text().map_err(encode_refusal)?;
     io.say(&line.to_utf8().unwrap_or_default());
     if let Some(reason) = why {
         io.warn(&format!("[campaign_init] 셀 출처 precheck 거부 — {reason}"));
@@ -6774,8 +6833,8 @@ pub fn grounding_reasons(ctx: &Ctx, base: &Path) -> Vec<String> {
     };
     let status = chain_dict(&doc, "export")
         .and_then(|e| chain_dict(e, "resolution"))
-        .and_then(|r| r.get("status").cloned())
-        .unwrap_or(PyValue::None);
+        .and_then(|r| r.field("status").cloned())
+        .unwrap_or(Record::Null);
     match text_of(&status).as_deref() {
         Some("refused") => vec![format!(
             "사서가 질의를 **거절**했다({}) — 공백과 거절은 다른 사실이고 거절은 차단이다(D5)",
@@ -6809,12 +6868,12 @@ fn op_grounding_check(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 
 fn op_escalation_summary(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let Some((base, _)) = writer_target(ctx, args.get("--campaign-id"))? else {
-        let mut d = PyDict::new();
-        d.set("campaign_id", PyValue::None);
-        d.set("total", PyValue::int(0));
-        d.set("hitl_required", PyValue::Bool(false));
+        let mut d = Fields::new();
+        d.set("campaign_id", Record::Null);
+        d.set("total", integer(0));
+        d.set("hitl_required", Record::Bool(false));
         d.set("_note", py("ACTIVE=_bootstrap — 캠페인 밖에는 후보가 없다"));
-        let line = PyValue::Dict(d).dumps_unicode().map_err(|e| Stop::Refuse(e.to_string()))?;
+        let line = Record::Object(d).compact_text().map_err(encode_refusal)?;
         io.say(&line.to_utf8().unwrap_or_default());
         return Ok(0);
     };
@@ -6822,10 +6881,10 @@ fn op_escalation_summary(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         Ok(bytes) => String::from_utf8_lossy(&bytes)
             .lines()
             .filter_map(|line| {
-                let row = pyjson::loads(line.trim()).ok()?;
+                let row = read_record(line.trim()).ok()?;
                 dict_of(&row).is_some().then_some(row)
             })
-            .map(CampaignRecord::from_wire)
+            .map(open_record)
             .collect(),
         Err(_) => Vec::new(),
     };
@@ -6862,23 +6921,23 @@ fn op_escalation_summary(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         out.dedup();
         out
     };
-    let mut d = PyDict::new();
+    let mut d = Fields::new();
     d.set("campaign_id", py(&base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
-    d.set("total", PyValue::int(rows.len() as i64));
-    d.set("predicate_1_standing", PyValue::int(standing.len() as i64));
-    d.set("host_plane_only", PyValue::int(host.len() as i64));
+    d.set("total", integer(rows.len() as i64));
+    d.set("predicate_1_standing", integer(standing.len() as i64));
+    d.set("host_plane_only", integer(host.len() as i64));
     d.set("cells_standing", str_list(cells(&standing)));
     d.set("cells_host_plane", str_list(cells(&host)));
-    d.set("hitl_required", PyValue::Bool(!standing.is_empty()));
+    d.set("hitl_required", Record::Bool(!standing.is_empty()));
     d.set(
         "rows",
-        PyValue::List(rows.into_iter().map(CampaignRecord::into_wire).collect()),
+        Record::Array(rows.into_iter().map(CampaignRecord::into_open).collect()),
     );
     d.set(
         "_note",
         py("술어 ① 이 선 후보가 하나라도 있으면 캠페인 종결 시 사람에게 묻는다 — 빌드 평면 재전략(포크 핀·빌드 패치·이미지 재빌드)은 통제변인을 바꾸므로 캠페인 중간에 발동하지 않는다. ① 이 서지 않은 줄은 예산·호스트 평면의 일이며 그 처방은 R1~R3 의 게이트가 이미 갖고 있다."),
     );
-    let text = PyValue::Dict(d).dumps_indented(2).map_err(|e| Stop::Refuse(e.to_string()))?;
+    let text = Record::Object(d).indented_text(2).map_err(encode_refusal)?;
     io.say(&text.to_utf8().unwrap_or_default());
     Ok(0)
 }

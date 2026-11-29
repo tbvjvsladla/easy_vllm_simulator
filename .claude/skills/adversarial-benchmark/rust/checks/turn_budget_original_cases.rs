@@ -11,18 +11,18 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{data_path, dict, hex_decode, list, load_json_file, text_of};
+use common::{data_path, hex_decode, wire_file, wire_string};
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
 
 const BIN: &str = env!("CARGO_BIN_EXE_turn_budget");
 const OWNER_REL: &str = ".claude/skills/terraforming_node/scripts/turn_budget.py";
 const SCHEMA_REL: &str = ".claude/schemas/agent-control-request.schema.json";
 
-fn int_of(value: &PyValue) -> i64 {
+fn int_of(value: &Record) -> i64 {
     value.repr().parse().expect("an integer")
 }
 
@@ -52,51 +52,49 @@ struct World {
 }
 
 /// A fresh private tree holding the layouts and the schema fixtures of the capture.
-fn materialize(data: &PyDict, tag: &str) -> World {
+fn materialize(data: &Record, tag: &str) -> World {
     let base = std::env::temp_dir().join(format!("turn_budget_{tag}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     let (layouts, fix) = (base.join("layouts"), base.join("fix"));
     fs::create_dir_all(&layouts).expect("layouts dir");
     fs::create_dir_all(fix.join("schemas")).expect("fixtures dir");
     let mut links = Vec::new();
-    for (name, spec) in dict(data.get("layouts").expect("layouts")).iter() {
-        let name = name.to_utf8().expect("layout name");
-        let spec = dict(spec);
+    for (name, spec) in data.get("layouts").expect("layouts").members() {
+        let name = name.as_str().expect("layout name");
         if let Some(target) = spec.get("symlink_to") {
-            links.push((name, text_of(Some(target))));
+            links.push((name, wire_string(Some(target))));
             continue;
         }
         let root = layouts.join(&name);
         fs::create_dir_all(root.join(".claude/schemas")).expect("schemas dir");
         fs::create_dir_all(root.join(".claude/skills/terraforming_node/scripts"))
             .expect("scripts dir");
-        if let Some(PyValue::Str(hex)) = spec.get("schema_hex") {
-            let hex = hex.to_utf8().expect("hex");
+        if let Some(Record::String(hex)) = spec.get("schema_hex") {
+            let hex = hex.as_str().expect("hex");
             fs::write(root.join(SCHEMA_REL), hex_decode(&hex)).expect("schema");
         }
     }
     for (name, target) in links {
         symlink(layouts.join(target), layouts.join(name)).expect("layout symlink");
     }
-    for (name, spec) in dict(data.get("schemas").expect("schemas")).iter() {
+    for (name, spec) in data.get("schemas").expect("schemas").members() {
         let path = fix
             .join("schemas")
-            .join(name.to_utf8().expect("fixture name"));
-        let spec = dict(spec);
-        if text_of(spec.get("kind")) == "dir" {
+            .join(name.as_str().expect("fixture name"));
+        if wire_string(spec.get("kind")) == "dir" {
             fs::create_dir_all(&path).expect("fixture dir");
             continue;
         }
-        fs::write(&path, hex_decode(&text_of(spec.get("hex")))).expect("fixture file");
-        let mode = u32::from_str_radix(&text_of(spec.get("mode")), 8).expect("octal mode");
+        fs::write(&path, hex_decode(&wire_string(spec.get("hex")))).expect("fixture file");
+        let mode = u32::from_str_radix(&wire_string(spec.get("mode")), 8).expect("octal mode");
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("mode");
     }
     World { layouts, fix }
 }
 
-fn golden() -> PyDict {
-    match load_json_file(&data_path("turn_budget/original139.json")) {
-        PyValue::Dict(data) => data,
+fn golden() -> Record {
+    match wire_file(&data_path("turn_budget/original139.json")) {
+        data @ Record::Object(_) => data,
         other => panic!("the golden file is not an object: {}", other.repr()),
     }
 }
@@ -105,13 +103,12 @@ fn golden() -> PyDict {
 fn command_line_rows_match_the_saved_original_bytes() {
     let data = golden();
     let world = materialize(&data, "cli");
-    let rows = list(data.get("cli").expect("cli rows").clone());
+    let rows = data.get("cli").expect("cli rows").items().expect("fixture array");
     assert_eq!(rows.len(), 39, "the capture has 39 command-line rows");
     let (mut compared, mut skipped, mut failures) = (0usize, Vec::new(), Vec::new());
-    for row in &rows {
-        let row = dict(row);
-        let id = text_of(row.get("id"));
-        let streams = text_of(row.get("streams"));
+    for row in rows {
+        let id = wire_string(row.get("id"));
+        let streams = wire_string(row.get("streams"));
         if streams != "STREAMS_P1_SEPARATE_PIPES" && streams != "STREAMS_P4_STDOUT_DEV_FULL" {
             skipped.push(format!("{id} ({streams})"));
             continue;
@@ -122,22 +119,22 @@ fn command_line_rows_match_the_saved_original_bytes() {
             ));
             continue;
         }
-        let root = world.layouts.join(text_of(row.get("layout")));
+        let root = world.layouts.join(wire_string(row.get("layout")));
         let owner = root.join(OWNER_REL);
         let mut command = Command::new(BIN);
         command
             .args(
-                list(row.get("argv").expect("argv").clone())
+                row.get("argv").expect("argv").items().expect("fixture array")
                     .iter()
-                    .map(|a| text_of(Some(a))),
+                    .map(|a| wire_string(Some(a))),
             )
             .env_clear()
             .current_dir(&root)
             .env("TURN_BUDGET_OWNER_PATH", &owner)
             .stdin(Stdio::null())
             .stderr(Stdio::piped());
-        for (key, value) in dict(row.get("env").expect("env")).iter() {
-            command.env(key.to_utf8().expect("env name"), text_of(Some(value)));
+        for (key, value) in row.get("env").expect("env").members() {
+            command.env(key.as_str().expect("env name"), wire_string(Some(value)));
         }
         if streams == "STREAMS_P4_STDOUT_DEV_FULL" {
             let full = fs::OpenOptions::new()
@@ -153,10 +150,10 @@ fn command_line_rows_match_the_saved_original_bytes() {
             .expect("spawn")
             .wait_with_output()
             .expect("wait");
-        let raw = dict(row.get("raw").expect("raw"));
+        let raw = row.get("raw").expect("raw");
         let expect = |name: &str| -> Vec<u8> {
             raw.get(name)
-                .map(|hex| untoken(&hex_decode(&text_of(Some(hex))), &root, &world.fix))
+                .map(|hex| untoken(&hex_decode(&wire_string(Some(hex))), &root, &world.fix))
                 .unwrap_or_default()
         };
         let want_exit = int_of(row.get("exit").expect("exit")) as i32;
@@ -192,9 +189,9 @@ fn command_line_rows_match_the_saved_original_bytes() {
     assert_eq!(compared + skipped.len(), 39);
 }
 
-fn c40_golden() -> PyDict {
-    match load_json_file(&data_path("turn_budget/c40.json")) {
-        PyValue::Dict(data) => data,
+fn c40_golden() -> Record {
+    match wire_file(&data_path("turn_budget/c40.json")) {
+        data @ Record::Object(_) => data,
         other => panic!("the C40 golden is not an object: {}", other.repr()),
     }
 }
@@ -205,16 +202,16 @@ fn the_actual_c40_help_through_an_ascii_codec_matches_the_saved_original_bytes()
     // position 173) below the argparse frames, first exit 1, nothing on stdout. Literal copy of the ONE actual capture.
     let world = materialize(&golden(), "c40");
     let data = c40_golden();
-    let rows = list(data.get("cli").expect("cli rows").clone());
+    let rows = data.get("cli").expect("cli rows").items().expect("fixture array");
     assert_eq!(rows.len(), 1);
-    let row = dict(&rows[0]);
-    let root = world.layouts.join(text_of(row.get("layout")));
+    let row = &rows[0];
+    let root = world.layouts.join(wire_string(row.get("layout")));
     let mut command = Command::new(BIN);
     command
         .args(
-            list(row.get("argv").expect("argv").clone())
+            row.get("argv").expect("argv").items().expect("fixture array")
                 .iter()
-                .map(|a| text_of(Some(a))),
+                .map(|a| wire_string(Some(a))),
         )
         .env_clear()
         .current_dir(&root)
@@ -222,16 +219,16 @@ fn the_actual_c40_help_through_an_ascii_codec_matches_the_saved_original_bytes()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for (key, value) in dict(row.get("env").expect("env")).iter() {
-        command.env(key.to_utf8().expect("env name"), text_of(Some(value)));
+    for (key, value) in row.get("env").expect("env").members() {
+        command.env(key.as_str().expect("env name"), wire_string(Some(value)));
     }
     let output = command
         .spawn()
         .expect("spawn")
         .wait_with_output()
         .expect("wait");
-    let raw = dict(row.get("raw").expect("raw"));
-    let expect = |name: &str| untoken(&hex_decode(&text_of(raw.get(name))), &root, &world.fix);
+    let raw = row.get("raw").expect("raw");
+    let expect = |name: &str| untoken(&hex_decode(&wire_string(raw.get(name))), &root, &world.fix);
     let _ = fs::remove_dir_all(world.layouts.parent().expect("base"));
     assert_eq!(
         output.status.code(),
@@ -378,18 +375,18 @@ fn contract_fixes_codec_module_facts_and_route_events() {
     let observer = world.layouts.parent().expect("base").join("route.jsonl");
     let observed = run_cli(&root, &["--caps"], &[], Some(&observer), false);
     assert_eq!(observed.status.code(), Some(0));
-    let lines: Vec<PyValue> = fs::read_to_string(&observer)
+    let lines: Vec<Record> = fs::read_to_string(&observer)
         .expect("observer file")
         .lines()
-        .map(|line| agent_runtime_support::pyjson::loads(line).expect("event is JSON"))
+        .map(|line| common::wire_record(line))
         .collect();
     assert_eq!(lines.len(), 2);
-    let (start, end) = (dict(&lines[0]), dict(&lines[1]));
-    assert_eq!(text_of(start.get("event")), "start");
-    assert_eq!(text_of(start.get("route")), "NativeCurrentSource");
-    assert_eq!(text_of(start.get("shape")), "caps");
-    assert_eq!(text_of(end.get("event")), "end");
-    assert_eq!(text_of(end.get("outcome")), "exit:0");
+    let (start, end) = (&lines[0], &lines[1]);
+    assert_eq!(wire_string(start.get("event")), "start");
+    assert_eq!(wire_string(start.get("route")), "NativeCurrentSource");
+    assert_eq!(wire_string(start.get("shape")), "caps");
+    assert_eq!(wire_string(end.get("event")), "end");
+    assert_eq!(wire_string(end.get("outcome")), "exit:0");
     assert_eq!(
         int_of(start.get("pid").expect("pid")),
         int_of(end.get("pid").expect("pid"))
@@ -399,7 +396,7 @@ fn contract_fixes_codec_module_facts_and_route_events() {
         i64::from(std::process::id())
     );
     assert_eq!(
-        text_of(start.get("owner_path")),
+        wire_string(start.get("owner_path")),
         root.join(OWNER_REL).to_str().expect("utf-8")
     );
     let _ = fs::remove_dir_all(world.layouts.parent().expect("base"));

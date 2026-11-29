@@ -23,14 +23,14 @@ use crate::bench_verify_support::{
     greater_than_zero, int, is_none, st, starts_with, tuple_text, BracketChecks, DetailStyle,
 };
 use crate::captured_process::ChildSettings;
-use crate::conformance::{py_equals, Raised};
+use crate::conformance::{record_eq, Raised};
 use crate::dataset_prep::Console;
-use crate::pyvalue::PyValue;
 use crate::verify_fixture::{
     contains, exists, get, head, is_file, load_json, or_default, read_bytes, read_text,
     repo_root_unknown_message, run_checked_inherited, run_text_within, tail, words, write_bytes,
     write_str, write_text, IsolatedCheckout, TextRun, BENCHMARK_SCRIPTS,
 };
+use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -171,7 +171,7 @@ impl Sandbox {
         ];
         if let SpecDeclaration::Declared { state, k } = spec {
             meta.push(("spec_declared", st(state)));
-            meta.push(("spec_declared_k", k.map_or(PyValue::None, int)));
+            meta.push(("spec_declared_k", k.map_or(Record::Null, int)));
             meta.push(("spec_declared_source", st("fixture")));
         }
         let index = dict_of(vec![
@@ -180,7 +180,7 @@ impl Sandbox {
             ("generated_utc", st("2026-01-01T00:00:00Z")),
             (
                 "levels",
-                PyValue::List(vec![dict_of(vec![("level", int(1)), ("status", st("ok"))])]),
+                Record::Array(vec![dict_of(vec![("level", int(1)), ("status", st("ok"))])]),
             ),
         ]);
         write_text(
@@ -190,11 +190,11 @@ impl Sandbox {
         let speculative = accept_len.is_some_and(|value| value > 1.05);
         let measured = dict_of(vec![
             ("decode_tps", float(decode_tps)),
-            ("spec_on", PyValue::Bool(speculative)),
-            ("accept_len", accept_len.map_or(PyValue::None, float)),
+            ("spec_on", Record::Bool(speculative)),
+            ("accept_len", accept_len.map_or(Record::Null, float)),
             ("completed", int(16)),
             ("failed", int(0)),
-            ("measurement_ok", PyValue::Bool(true)),
+            ("measurement_ok", Record::Bool(true)),
         ]);
         write_text(
             &directory.join("level_01/measured.json"),
@@ -224,8 +224,8 @@ impl Sandbox {
     }
 
     /// The loader of the sandbox: any unreadable or unparsable file is absence.
-    fn load(path: &Path) -> PyValue {
-        load_json(path).unwrap_or(PyValue::None)
+    fn load(path: &Path) -> Record {
+        load_json(path).unwrap_or(Record::Null)
     }
 }
 
@@ -457,8 +457,8 @@ fn run_cases(checks: &mut BracketChecks<'_>, sandbox: &Sandbox, repo: &Path) -> 
     let cond = status_is(&run, 0)
         && roofline.is_truthy()
         && get_eq_text(&roofline, "accept_len_source", "declared-absent")?
-        && py_equals(&get(&roofline, "R_token")?, &get(&roofline, "R_fp")?)
-        && py_equals(&get(&roofline, "R_fp")?, &float(100.0))
+        && record_eq(&get(&roofline, "R_token")?, &get(&roofline, "R_fp")?)
+        && record_eq(&get(&roofline, "R_fp")?, &float(100.0))
         && get_eq(&roofline, "expected_achievable", &float(35.0))?
         && verdict.is_truthy()
         && get_eq_text(&verdict, "verdict", "PASS")?
@@ -469,7 +469,7 @@ fn run_cases(checks: &mut BracketChecks<'_>, sandbox: &Sandbox, repo: &Path) -> 
         )?
         && eq(
             &chain(&verdict, &["rubric", "spec_axis", "missing"])?,
-            &PyValue::Bool(false),
+            &Record::Bool(false),
         );
     checks.check(
         "J3 spec off — declared-absent · R_token==R_fp · R_fp 상한 PASS(결손 아님)",
@@ -586,25 +586,14 @@ fn run_cases(checks: &mut BracketChecks<'_>, sandbox: &Sandbox, repo: &Path) -> 
         "J4d★ 제자리 무효 명시 → exit 2 · 기존 roofline/verdict 바이트 불변 · 임시 파일 잔재 없음",
         cond,
         || {
-            let sizes = PyValue::Dict({
-                let mut map = crate::pyvalue::PyDict::new();
-                for (index, name) in pair.iter().enumerate() {
-                    let after_size = after[index].as_ref().map_or(0, Vec::len);
-                    map.set(
-                        name,
-                        tuple(vec![
-                            int(before[index].len() as i64),
-                            int(after_size as i64),
-                        ]),
-                    );
-                }
-                map
-            });
+            let sizes = pair.iter().enumerate().map(|(index, name)| {
+                let after_size = after[index].as_ref().map_or(0, Vec::len);
+                format!("{}: ({}, {after_size})", st(name).repr(), before[index].len())
+            }).collect::<Vec<_>>().join(", ");
             format!(
-                "({}, {}, {})",
+                "({}, {{{sizes}}}, {})",
                 run.status,
-                sizes.repr(),
-                PyValue::List(leftovers.iter().map(|name| st(name)).collect()).repr()
+                Record::Array(leftovers.iter().map(|name| st(name)).collect()).repr()
             )
         },
     )?;
@@ -646,7 +635,7 @@ fn run_cases(checks: &mut BracketChecks<'_>, sandbox: &Sandbox, repo: &Path) -> 
         && is_none(&get(&verdict, "reason_code")?)
         && eq(
             &chain(&verdict, &["rubric", "physical", "exceeds"])?,
-            &PyValue::Bool(true),
+            &Record::Bool(true),
         );
     checks.check(
         "J5b★ unknown ∧ 실측 없음 → 사유코드 없이 물리 초과 NEEDS_RUBRIC(지문 없으면 결손 식별 불가)",
@@ -691,7 +680,7 @@ fn run_cases(checks: &mut BracketChecks<'_>, sandbox: &Sandbox, repo: &Path) -> 
             Ok(tuple_text(vec![
                 int(run.status),
                 and_then_value(&verdict_6, || get(&verdict_6, "verdict"))?,
-                PyValue::Bool(sandbox.marker().exists()),
+                Record::Bool(sandbox.marker().exists()),
                 st(&tail(&run.stdout, 300)),
             ]))
         },
@@ -715,7 +704,7 @@ fn run_cases(checks: &mut BracketChecks<'_>, sandbox: &Sandbox, repo: &Path) -> 
         || {
             tuple_text(vec![
                 int(run.status),
-                PyValue::Bool(sandbox.marker().exists()),
+                Record::Bool(sandbox.marker().exists()),
             ])
         },
     )?;
@@ -786,7 +775,7 @@ fn run_cases(checks: &mut BracketChecks<'_>, sandbox: &Sandbox, repo: &Path) -> 
         || {
             tuple_text(vec![
                 int(run.status),
-                PyValue::Bool(out_8.exists()),
+                Record::Bool(out_8.exists()),
                 st(&tail(&run.stdout, 300)),
             ])
         },
@@ -856,12 +845,11 @@ fn run_cases(checks: &mut BracketChecks<'_>, sandbox: &Sandbox, repo: &Path) -> 
             ])
         })?;
     }
-    let document = |run: &TextRun| -> Result<PyValue, Raised> {
+    let document = |run: &TextRun| -> Result<Record, Raised> {
         if run.status == 0 {
-            let loaded = crate::pyjson::loads_text(&agent_runtime_support::text::CodePointString::new(&run.stdout))
-                .map_err(|error| {
-                    Raised::from_failure(crate::repeat_api_cli::load_failure(&error))
-                })?;
+            let loaded = crate::conformance::read_record(
+                &agent_runtime_support::text::CodePointString::new(&run.stdout),
+            )?;
             Ok(loaded)
         } else {
             Ok(dict_of(vec![]))
@@ -964,8 +952,4 @@ fn run_cases(checks: &mut BracketChecks<'_>, sandbox: &Sandbox, repo: &Path) -> 
     )?;
 
     Ok(())
-}
-
-fn tuple(items: Vec<PyValue>) -> PyValue {
-    PyValue::Tuple(items)
 }

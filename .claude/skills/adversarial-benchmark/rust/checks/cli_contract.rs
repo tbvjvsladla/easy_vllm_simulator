@@ -5,11 +5,11 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{dict, list, load_json_file, oracle_dir, text_of};
+use common::{oracle_dir, wire_file, wire_integer, wire_record, wire_text};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Format;
 
 const NOW: &str = "2026-09-04T09:30:00Z";
 
@@ -58,17 +58,16 @@ fn state_json(cells: &str, remaining: &str) -> String {
 #[test]
 fn stdin_runs_reproduce_the_recorded_python_cli_output() {
     let dir = oracle_dir();
-    let reference = list(load_json_file(&dir.join("cli-reference.json")));
-    let cases = list(load_json_file(&dir.join("cases.json")));
+    let reference = wire_file(&dir.join("cli-reference.json"));
+    let rows = reference.items().expect("reference rows");
+    let cases = wire_file(&dir.join("cases.json"));
     let mut compared = 0;
-    for entry in &reference {
-        let entry = dict(entry);
-        let name = text_of(entry.get("case"));
+    for entry in rows {
+        let name = wire_text(entry.get("case"));
         let want_code: i32 = entry
             .get("exit_code")
-            .and_then(PyValue::as_plain_int)
+            .and_then(wire_integer)
             .unwrap()
-            .to_string()
             .parse()
             .unwrap();
         if name == "existing-self-test" {
@@ -76,31 +75,29 @@ fn stdin_runs_reproduce_the_recorded_python_cli_output() {
             assert_eq!(got.code, want_code, "self-test exit");
             assert_eq!(
                 got.stdout,
-                text_of(entry.get("stdout")),
+                wire_text(entry.get("stdout")),
                 "self-test transcript is the original's, line for line"
             );
-            assert_eq!(got.stderr, text_of(entry.get("stderr")), "self-test stderr");
+            assert_eq!(got.stderr, wire_text(entry.get("stderr")), "self-test stderr");
             compared += 1;
             continue;
         }
-        let case = cases
-            .iter()
-            .map(dict)
-            .find(|case| text_of(case.get("id")) == name)
+        let case = cases.items().expect("input rows").iter()
+            .find(|case| wire_text(case.get("id")) == name)
             .expect("case exists");
-        let now = text_of(case.get("now_utc"));
-        let state = case.get("state").unwrap().dumps_ascii().unwrap();
-        let got = run(&["--state", "-", "--now-utc", &now], &state);
+        let now = wire_text(case.get("now_utc"));
+        let state = case.get("state").unwrap().encode(Format::Ascii).unwrap().to_utf8().unwrap();
+        let got = run(&["--state", "-", "--now-utc", now], &state);
         assert_eq!(got.code, want_code, "{name}: exit code");
         assert_eq!(
             got.stdout,
-            text_of(entry.get("stdout")),
+            wire_text(entry.get("stdout")),
             "{name}: stdout bytes"
         );
-        assert_eq!(got.stderr, text_of(entry.get("stderr")), "{name}: stderr");
+        assert_eq!(got.stderr, wire_text(entry.get("stderr")), "{name}: stderr");
         compared += 1;
     }
-    assert_eq!(compared, reference.len());
+    assert_eq!(compared, rows.len());
     assert!(
         compared >= 5,
         "reference holds four evaluations and the self-test"
@@ -277,13 +274,12 @@ fn jsonl_transport_answers_every_line() {
         lines[0].starts_with("{\"id\": 1, \"kind\": \"value\", \"value\": {\"schema_version\": 1")
     );
     assert!(lines[0].ends_with("\"exit_code\": 0}"));
-    let second = agent_runtime_support::pyjson::loads(lines[1]).expect("answers are JSON");
-    let second = dict(&second);
-    assert_eq!(text_of(second.get("id")), "bad-now");
-    assert_eq!(text_of(second.get("kind")), "exception");
-    assert_eq!(text_of(second.get("type")), "StopEvalError");
+    let second = wire_record(lines[1]);
+    assert_eq!(wire_text(second.get("id")), "bad-now");
+    assert_eq!(wire_text(second.get("kind")), "exception");
+    assert_eq!(wire_text(second.get("type")), "StopEvalError");
     assert_eq!(
-        text_of(second.get("message")),
+        wire_text(second.get("message")),
         "--now-utc 는 ISO-8601 UTC 문자열이어야 한다(받은 값: None)"
     );
     assert!(lines[2].contains("\"kind\": \"invalid_input\""));

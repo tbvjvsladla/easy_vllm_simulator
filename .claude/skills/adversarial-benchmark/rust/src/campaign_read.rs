@@ -14,7 +14,7 @@
 
 use crate::cli::{PrintFailure, Streams};
 use agent_runtime_support::text::CodePointString as CallerText;
-use crate::pyvalue::PyValue;
+use crate::campaign_record::CampaignRecord;
 use agent_runtime_support::text::CodePointString as Text;
 use agent_runtime_support::serde_json::json;
 use role_contract::campaign::{self, Derived, OwnedModuleSite};
@@ -490,7 +490,7 @@ fn observe(
         None => None,
     };
     let owner_path = owner.and_then(|bytes| std::str::from_utf8(bytes).ok());
-    let mut line = PyValue::from(json!({
+    let mut line = CampaignRecord::Native(json!({
         "route": route.name(),
         "legacy_reason": route.reason(),
         "native_outcome": native_outcome,
@@ -498,14 +498,14 @@ fn observe(
         "owner_path": owner_path,
         "shape": shape,
     }));
-    if let (Some(bytes), None, PyValue::Dict(fields)) = (owner, owner_path, &mut line) {
+    if let (Some(bytes), None) = (owner, owner_path) {
         // The observer carries a non-UTF-8 owner path via the historical ASCII surrogate escapes.
-        fields.set(
+        line.set_record(
             "owner_path",
-            PyValue::Str(CallerText::from_surrogateescape(bytes)),
+            CampaignRecord::from_text(CallerText::from_surrogateescape(bytes)),
         );
     }
-    let text = line.dumps_ascii().map_err(|e| e.to_string())?;
+    let text = line.dumps_ascii().map_err(crate::campaign_record::encode_error_text)?;
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)

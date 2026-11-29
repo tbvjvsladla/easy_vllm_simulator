@@ -13,8 +13,6 @@ mod common;
 use common::*;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 const API: &str = env!("CARGO_BIN_EXE_resolve_topology_api");
 
@@ -23,7 +21,7 @@ fn evaluate(
     scratch: &Scratch,
     rows: &[String],
     environment: &[(&str, Option<&str>)],
-) -> Vec<PyValue> {
+) -> Vec<Record> {
     let mut command = Command::new(API);
     command
         .arg("evaluate-jsonl")
@@ -56,15 +54,15 @@ fn evaluate(
         .collect()
 }
 
-fn request(id: &str, operation: &str, arguments: &PyValue) -> String {
-    let mut request = PyDict::new();
-    request.set("id", PyValue::str(id));
-    request.set("operation", PyValue::str(operation));
+fn request(id: &str, operation: &str, arguments: &Record) -> String {
+    let mut request = Record::Object(Vec::new());
+    request.set("id", record_text(id));
+    request.set("operation", record_text(operation));
     request.set("arguments", arguments.clone());
-    PyValue::Dict(request).dumps_ascii().expect("row")
+    key(&request)
 }
 
-fn same_answer(answer: &PyValue, want: &PyDict, id: &str) {
+fn same_answer(answer: &Record, want: &Record, id: &str) {
     let answer = dict(answer);
     assert_eq!(text(field(answer, "id")), id);
     assert_eq!(
@@ -146,14 +144,14 @@ fn passing_scratch() -> Scratch {
 fn resolve_row(scratch: &Scratch, extra: &str) -> String {
     format!(
         r#"{{"id":"r","operation":"resolve","arguments":{{"repo":{}{extra}}}}}"#,
-        PyValue::str(&scratch.text()).dumps_ascii().unwrap()
+        key(&record_text(&scratch.text()))
     )
 }
 
 #[test]
 fn an_interpreter_request_is_the_named_configuration_error_and_a_falsy_one_is_the_native_default() {
     let scratch = passing_scratch();
-    let value_of = |answers: &[PyValue]| key(field(dict(&answers[0]), "value"));
+    let value_of = |answers: &[Record]| key(field(dict(&answers[0]), "value"));
     // a falsy `python` (absent, null, "", 0, false, []) is the native helper (here the stand-in that declares PASS single)
     for extra in [
         "",
@@ -164,14 +162,29 @@ fn an_interpreter_request_is_the_named_configuration_error_and_a_falsy_one_is_th
         r#","python":[]"#,
     ] {
         let answers = evaluate(&scratch, &[resolve_row(&scratch, extra)], &[]);
-        assert!(value_of(&answers).starts_with("[0, \"single\""), "{extra}: {}", value_of(&answers));
+        assert!(
+            value_of(&answers).starts_with("[0, \"single\""),
+            "{extra}: {}",
+            value_of(&answers)
+        );
     }
     // a truthy `python` (any type) asks for the retired interpreter route: the named configuration error, nothing runs
-    for extra in [r#","python":"python3""#, r#","python":"/nonexistent/interpreter""#, r#","python":5"#] {
+    for extra in [
+        r#","python":"python3""#,
+        r#","python":"/nonexistent/interpreter""#,
+        r#","python":5"#,
+    ] {
         let answers = evaluate(&scratch, &[resolve_row(&scratch, extra)], &[]);
         let answer = dict(&answers[0]);
-        assert_eq!(text(field(answer, "type")), "ResolveTopologyConfigurationError", "{extra}");
-        assert!(text(field(answer, "message")).contains("retired"), "{extra}");
+        assert_eq!(
+            text(field(answer, "type")),
+            "ResolveTopologyConfigurationError",
+            "{extra}"
+        );
+        assert!(
+            text(field(answer, "message")).contains("retired"),
+            "{extra}"
+        );
     }
     // so does a non-empty RESOLVE_TOPOLOGY_PYTHON in the environment, `python3` included
     let answers = evaluate(
@@ -179,7 +192,10 @@ fn an_interpreter_request_is_the_named_configuration_error_and_a_falsy_one_is_th
         &[resolve_row(&scratch, "")],
         &[("RESOLVE_TOPOLOGY_PYTHON", Some("python3"))],
     );
-    assert_eq!(text(field(dict(&answers[0]), "type")), "ResolveTopologyConfigurationError");
+    assert_eq!(
+        text(field(dict(&answers[0]), "type")),
+        "ResolveTopologyConfigurationError"
+    );
 }
 
 fn run_row(argv: &str, timeout: Option<&str>) -> String {
@@ -187,7 +203,7 @@ fn run_row(argv: &str, timeout: Option<&str>) -> String {
     format!(r#"{{"id":"x","operation":"_run","arguments":{{"argv":{argv}{timeout}}}}}"#)
 }
 
-fn answer_value(answers: &[PyValue]) -> String {
+fn answer_value(answers: &[Record]) -> String {
     key(field(dict(&answers[0]), "value"))
 }
 

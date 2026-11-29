@@ -9,8 +9,7 @@ use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use agent_runtime_support::pyjson::{decode_file_text, loads_text};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{self, Record};
 
 /// Directory holding the externally captured reference (`cases.json`, `expected.json`, `cli-reference.json`).
 /// A missing directory fails the check: an absent oracle must never read as a pass.
@@ -33,48 +32,47 @@ pub fn data_path(name: &str) -> PathBuf {
         .join(name)
 }
 
-pub fn load_json_file(path: &Path) -> PyValue {
-    let bytes =
-        std::fs::read(path).unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
-    let text = decode_file_text(&bytes).expect("reference files are UTF-8");
-    loads_text(&text).unwrap_or_else(|err| panic!("{} is not valid JSON: {err}", path.display()))
+pub fn wire_record(text: &str) -> Record {
+    Record::decode(wire::from_str(text).expect("reference is valid JSON").root())
 }
 
-pub fn load_jsonl(name: &str) -> Vec<PyDict> {
+pub fn wire_file(path: &Path) -> Record {
+    let bytes = std::fs::read(path)
+        .unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
+    let text = agent_runtime_support::text::decode_file_utf8(&bytes).expect("reference files are UTF-8");
+    wire_record(&text)
+}
+
+pub fn wire_lines(name: &str) -> Vec<Record> {
     let path = data_path(name);
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
-    let records: Vec<PyDict> = text
-        .lines()
-        .map(
-            |line| match agent_runtime_support::pyjson::loads(line).expect("data line is JSON") {
-                PyValue::Dict(record) => record,
-                other => panic!("data line is not an object: {}", other.repr()),
-            },
-        )
-        .collect();
+    let records: Vec<_> = text.lines().map(wire_record).collect();
     assert!(!records.is_empty(), "{name} is empty");
+    assert!(records.iter().all(|record| matches!(record, Record::Object(_))));
     records
 }
 
-pub fn list(value: PyValue) -> Vec<PyValue> {
-    match value {
-        PyValue::List(items) => items,
-        other => panic!("expected a JSON array, got {}", other.type_name()),
-    }
+pub fn wire_text(value: Option<&Record>) -> &str {
+    value
+        .and_then(Record::text)
+        .and_then(wire::Text::as_str)
+        .expect("reference field is Unicode text")
 }
 
-pub fn dict(value: &PyValue) -> &PyDict {
-    match value {
-        PyValue::Dict(map) => map,
-        other => panic!("expected a JSON object, got {}", other.type_name()),
-    }
+pub fn wire_string(value: Option<&Record>) -> String {
+    wire_text(value).to_owned()
 }
 
-pub fn text_of(value: Option<&PyValue>) -> String {
+pub fn wire_points(value: Option<&Record>) -> agent_runtime_support::text::CodePointString {
+    let text = value.and_then(Record::text).expect("reference field is text");
+    agent_runtime_support::text::CodePointString::from_code_points(text.code_points().collect())
+}
+
+pub fn wire_integer(value: &Record) -> Option<&str> {
     match value {
-        Some(PyValue::Str(text)) => text.to_utf8().expect("reference text is encodable"),
-        other => panic!("expected a string field, got {other:?}"),
+        Record::Integer(number) => Some(number),
+        _ => None,
     }
 }
 
@@ -205,34 +203,24 @@ pub fn roofline_inputs() -> &'static Path {
         let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("roofline_verdict_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        for record in load_jsonl("roofline_verdict/inputs.jsonl") {
-            let path = root.join(text_of(record.get("path")));
-            if matches!(record.get("dir"), Some(PyValue::Bool(true))) {
+        for record in wire_lines("roofline_verdict/inputs.jsonl") {
+            let path = root.join(wire_text(record.get("path")));
+            if matches!(record.get("dir"), Some(Record::Bool(true))) {
                 std::fs::create_dir_all(&path).expect("input directory");
                 continue;
             }
             std::fs::create_dir_all(path.parent().expect("parent")).expect("input directory");
-            std::fs::write(&path, hex_decode(&text_of(record.get("hex")))).expect("input file");
+            std::fs::write(&path, hex_decode(wire_text(record.get("hex")))).expect("input file");
         }
         root
     })
 }
 
-/// Type-aware equality of two parsed JSON documents: key order matters, NaN equals NaN, `1` differs from `1.0`.
-pub fn same(left: &PyValue, right: &PyValue) -> bool {
-    match (left, right) {
-        (PyValue::Float(a), PyValue::Float(b)) => {
-            a == b && a.is_sign_negative() == b.is_sign_negative() || (a.is_nan() && b.is_nan())
-        }
-        (PyValue::List(a), PyValue::List(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y))
-        }
-        (PyValue::Dict(a), PyValue::Dict(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .zip(b.iter())
-                    .all(|((ka, va), (kb, vb))| ka == kb && same(va, vb))
-        }
-        _ => left == right,
+/// Type- and order-aware comparison of JSON, including signed zero and NaN.
+pub fn wire_same(left: &Record, right: &Record) -> bool {
+    use agent_runtime_support::json::wire::Format;
+    match (left.encode(Format::Ascii), right.encode(Format::Ascii)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
     }
 }

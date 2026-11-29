@@ -21,9 +21,9 @@
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::ospath;
-use crate::pyjson::decode_utf8_strict;
+use agent_runtime_support::text::decode_file_utf8;
+use crate::typed_wire::Argument;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
 use std::ffi::OsString;
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -187,7 +187,10 @@ impl Owners {
 
     /// `resolve_self_node(repo)`: the node id of the node this repository sits on and where that answer came from, or
     /// `None` and the reason. The resolver is run for real; its failure text is carried, not swallowed.
-    pub fn resolve_self_node(&self, repo: &PyValue) -> Result<(Option<PyStr>, PyStr), Failure> {
+    pub fn resolve_self_node(
+        &self,
+        repo: &agent_runtime_support::json::wire::Record,
+    ) -> Result<(Option<PyStr>, PyStr), Failure> {
         if !repo.is_truthy() {
             return Ok((None, PyStr::new("repo 미지정")));
         }
@@ -199,15 +202,16 @@ impl Owners {
                 ),
             ));
         };
-        let repo = ospath::fspath(repo).map_err(|_| {
-            Failure::new(
-                "TypeError",
-                &format!(
-                    "expected str, bytes or os.PathLike object, not {}",
-                    repo.type_name()
-                ),
-            )
-        })?;
+        let repo = ospath::fspath_field(crate::campaign_record::CampaignField::Open(repo))
+            .map_err(|_| {
+                Failure::new(
+                    "TypeError",
+                    &format!(
+                        "expected str, bytes or os.PathLike object, not {}",
+                        repo.type_name()
+                    ),
+                )
+            })?;
         // The logical command of the original: the text of a timeout names it.
         let command = [
             PyStr::new("bash"),
@@ -268,10 +272,7 @@ impl Owners {
             }
         };
         let node = ran.stdout.strip();
-        let acceptable = ran.code == 0 && {
-            let value = PyValue::Str(node.clone());
-            crate::classify_cell::path_segment(&value)
-        };
+        let acceptable = ran.code == 0 && crate::classify_cell::segment_text(&node);
         if !acceptable {
             // `" / ".join(line.strip() for line in stderr.splitlines()[:2] if line.strip())`
             let why: Vec<PyStr> = splitlines(&ran.stderr)
@@ -452,9 +453,9 @@ fn run_captured(command: &[PyStr], timeout: Duration) -> Result<Ran, Failure> {
     let out_bytes = out_reader.join().unwrap_or_default();
     let err_bytes = err_reader.join().unwrap_or_default();
     let decode = |bytes: &[u8]| -> Result<PyStr, Failure> {
-        let text = decode_utf8_strict(bytes)
-            .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))?;
-        Ok(universal_newlines(&text))
+        decode_file_utf8(bytes)
+            .map(|text| PyStr::new(&text))
+            .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))
     };
     let code = status
         .code()
@@ -468,26 +469,6 @@ fn run_captured(command: &[PyStr], timeout: Duration) -> Result<Ran, Failure> {
     }))
 }
 
-/// `\r\n` and `\r` become `\n` (a text-mode pipe).
-fn universal_newlines(text: &PyStr) -> PyStr {
-    let points = text.code_points();
-    let (cr, lf) = (0x0D_u32, 0x0A_u32);
-    let mut out = Vec::with_capacity(points.len());
-    let mut index = 0;
-    while index < points.len() {
-        if points[index] == cr {
-            out.push(lf);
-            if points.get(index + 1) == Some(&lf) {
-                index += 1;
-            }
-        } else {
-            out.push(points[index]);
-        }
-        index += 1;
-    }
-    PyStr::from_code_points(out)
-}
-
 // ── the role-contract owner ─────────────────────────────────────────────────────
 
 /// What an owner call returned, or the exception it raised.
@@ -497,7 +478,7 @@ pub type Raised<T> = Result<T, Failure>;
 /// handle into the shared document with its type and length (so `isinstance`, truthiness and `len` need no content).
 #[derive(Clone, Debug)]
 pub enum Descriptor {
-    Value(PyValue),
+    Value(Argument),
     Container {
         node: Node,
         kind: &'static str,
@@ -529,12 +510,12 @@ impl Descriptor {
 
     /// A value of the same type with no content: for the places where Python only looks at the type (an error message,
     /// an unhashability check) and the content is never read.
-    pub fn type_only(&self) -> PyValue {
+    pub fn type_only(&self) -> Argument {
         match self {
             Descriptor::Value(value) => value.clone(),
-            Descriptor::Container { kind: "list", .. } => PyValue::List(Vec::new()),
-            Descriptor::Container { kind: "tuple", .. } => PyValue::Tuple(Vec::new()),
-            Descriptor::Container { .. } => PyValue::Dict(PyDict::new()),
+            Descriptor::Container { kind: "list", .. } => Argument::List(Vec::new()),
+            Descriptor::Container { kind: "tuple", .. } => Argument::Tuple(Vec::new()),
+            Descriptor::Container { .. } => Argument::Dict(Vec::new()),
         }
     }
 }
@@ -545,7 +526,7 @@ mod tests {
 
     #[test]
     fn captured_text_has_universal_newlines() {
-        let text = universal_newlines(&PyStr::new("a\r\nb\rc\n"));
+        let text = PyStr::new(&decode_file_utf8(b"a\r\nb\rc\n").unwrap());
         assert_eq!(text.to_utf8().unwrap(), "a\nb\nc\n");
     }
 }

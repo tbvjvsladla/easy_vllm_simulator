@@ -15,8 +15,7 @@ use std::hint::black_box;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::Instant;
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::{self, Record};
 use sweep_stop::{evaluate, parse_utc};
 
 const NOW: &str = "2026-09-04T09:30:00Z";
@@ -130,8 +129,8 @@ fn main() {
         }
     };
     let text = state_text(settings.cells);
-    let state = loads(&text).expect("generated state is valid JSON");
-    let now = parse_utc(&PyValue::str(NOW), "--now-utc").expect("fixed timestamp is valid");
+    let state = Record::decode(wire::from_str(&text).expect("generated state is valid JSON").root());
+    let now = parse_utc(&Record::String(NOW.to_owned().into()), "--now-utc").expect("fixed timestamp is valid");
     black_box(evaluate(&state, &now).expect("generated state is valid"));
 
     let evaluate_typed = time_rounds(settings.rounds, settings.iterations, || {
@@ -145,12 +144,11 @@ fn main() {
         );
     });
     let in_process = time_rounds(settings.rounds, settings.iterations, || {
-        let state = loads(black_box(&text)).expect("valid state");
+        let state = Record::decode(wire::from_str(black_box(&text)).expect("valid state").root());
         let verdict = evaluate(&state, &now).expect("valid verdict");
         black_box(
             verdict
-                .to_value()
-                .dumps_pretty()
+                .render_pretty()
                 .expect("encodable verdict"),
         );
     });

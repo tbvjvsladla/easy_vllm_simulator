@@ -8,7 +8,7 @@ mod common;
 
 use common::*;
 use std::process::Command;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 
 fn binary(owner: &str) -> &'static str {
     match owner {
@@ -23,7 +23,7 @@ fn binary(owner: &str) -> &'static str {
 
 #[test]
 fn every_invocation_matches_the_original_streams_status_and_tree() {
-    let PyValue::List(cases) = read_json("cli_cases.json") else {
+    let Record::Array(cases) = read_json("cli_cases.json") else {
         panic!("cases are a list")
     };
     assert_eq!(cases.len(), 91);
@@ -33,7 +33,7 @@ fn every_invocation_matches_the_original_streams_status_and_tree() {
         let id = text(field(case, "id"));
         let scratch = Scratch::new("cli");
         scratch.populate(field(case, "before"));
-        let PyValue::List(argv) = field(case, "argv") else {
+        let Record::Array(argv) = field(case, "argv") else {
             panic!("argv is a list")
         };
         let output = Command::new(binary(&text(field(case, "owner"))))
@@ -49,7 +49,7 @@ fn every_invocation_matches_the_original_streams_status_and_tree() {
             |bytes: &[u8]| String::from_utf8_lossy(bytes).replace(&scratch.text(), "@ROOT@");
         let status_ok = output.status.code()
             == Some(match field(case, "exit_code") {
-                PyValue::Int(code) => i32::try_from(code.clone()).expect("exit code"),
+                Record::Integer(code) => code.parse().expect("exit code"),
                 other => panic!("exit code {}", other.repr()),
             });
         let stdout_ok = rebased(&output.stdout) == text(field(case, "stdout"));

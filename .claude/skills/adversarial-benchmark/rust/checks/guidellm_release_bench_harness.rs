@@ -66,9 +66,7 @@ fn the_bench_never_reaches_the_network_and_a_merge_row_is_timed_on_a_real_file()
     std::fs::write(&record, "{}").expect("record");
     let row = format!(
         "{{\"id\":\"merge\",\"operation\":\"merge_record\",\"arguments\":{{\"path\":{},\"res\":{{\"version\":\"1.0\",\"image_ref\":\"i\",\"version_source\":\"s\"}}}}}}",
-        agent_runtime_support::pyvalue::PyValue::str(&scratch.root.join("record.json").to_string_lossy())
-            .dumps_ascii()
-            .expect("path")
+        key(&string(&scratch.root.join("record.json").to_string_lossy()))
     );
     let output = bench(&format!("{row}\n"), &[]);
     assert_eq!(

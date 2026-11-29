@@ -32,10 +32,11 @@ use crate::classify_cell_selftest_names::CHECK_NAMES;
 use crate::cli::Streams;
 use crate::guidellm::Failure;
 use crate::ospath;
-use crate::pydyn::{dict_of, is_text};
-use crate::pyjson::{decode_file_text, loads_text};
+use crate::report_support::ReportValue;
+use crate::repeat_api_cli::ascii_record;
+use agent_runtime_support::text::decode_file_utf8;
 use agent_runtime_support::text::CodePointString as PyStr;
-use crate::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{self, Record};
 use crate::selftest::SelfTestReport;
 use crate::stdout::StdoutProfile;
 use crate::utc::UtcInstant;
@@ -72,69 +73,72 @@ impl Recorder {
 
 // ── small value builders ─────────────────────────────────────────────────────────
 
-fn s(text: &str) -> PyValue {
-    PyValue::str(text)
+fn s(text: &str) -> Record {
+    Record::string(text)
 }
 
-fn n(number: i64) -> PyValue {
-    PyValue::int(number)
+fn n(number: i64) -> Record {
+    Record::int(number)
 }
 
-fn obj(entries: Vec<(&str, PyValue)>) -> PyValue {
-    let mut map = PyDict::with_capacity(entries.len());
-    for (key, value) in entries {
-        map.set(key, value);
-    }
-    PyValue::Dict(map)
+fn obj(entries: Vec<(&str, Record)>) -> Record {
+    Record::object(entries)
 }
 
-fn arr(items: Vec<PyValue>) -> PyValue {
-    PyValue::List(items)
+fn dict_of(record: &Record) -> Option<&Record> {
+    record.is_object().then_some(record)
 }
 
-fn texts(items: &[&str]) -> PyValue {
-    PyValue::List(items.iter().map(|item| s(item)).collect())
+fn loads_text(text: &PyStr) -> Result<Record, wire::Error> {
+    wire::from_code_points(text.code_points().iter().copied(), false)
+}
+
+fn arr(items: Vec<Record>) -> Record {
+    Record::Array(items)
+}
+
+fn texts(items: &[&str]) -> Record {
+    Record::Array(items.iter().map(|item| s(item)).collect())
 }
 
 /// `value[key]` as a value (`None` when absent: the checks only read keys that exist).
-fn g(value: &PyValue, key: &str) -> PyValue {
+fn g(value: &Record, key: &str) -> Record {
     dict_of(value)
         .and_then(|map| map.get(key))
         .cloned()
-        .unwrap_or(PyValue::None)
+        .unwrap_or(Record::Null)
 }
 
 /// `value[a][b]...` through nested dicts.
-fn at(value: &PyValue, path: &[&str]) -> PyValue {
+fn at(value: &Record, path: &[&str]) -> Record {
     path.iter()
         .fold(value.clone(), |current, key| g(&current, key))
 }
 
-fn is_none(value: &PyValue) -> bool {
-    matches!(value.peel(), PyValue::None)
+fn is_none(value: &Record) -> bool {
+    matches!(value, Record::Null)
 }
 
-fn eq_text(value: &PyValue, text: &str) -> bool {
-    is_text(value, text)
+fn eq_text(value: &Record, text: &str) -> bool {
+    value.text_is(text)
 }
 
-fn starts_with(value: &PyValue, prefix: &str) -> bool {
-    match value.peel() {
-        PyValue::Str(text) => {
+fn starts_with(value: &Record, prefix: &str) -> bool {
+    match value {
+        Record::String(text) => {
             let prefix: Vec<u32> = prefix.chars().map(u32::from).collect();
-            text.code_points().starts_with(&prefix)
+            text.code_points().take(prefix.len()).eq(prefix.iter().copied())
         }
         _ => false,
     }
 }
 
-fn contains(value: &PyValue, needle: &str) -> bool {
-    match value.peel() {
-        PyValue::Str(text) => {
+fn contains(value: &Record, needle: &str) -> bool {
+    match value {
+        Record::String(text) => {
             let needle: Vec<u32> = needle.chars().map(u32::from).collect();
             needle.is_empty()
-                || text
-                    .code_points()
+                || text.code_points().collect::<Vec<_>>()
                     .windows(needle.len())
                     .any(|window| window == needle.as_slice())
         }
@@ -142,20 +146,20 @@ fn contains(value: &PyValue, needle: &str) -> bool {
     }
 }
 
-fn len_of(value: &PyValue) -> usize {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => items.len(),
-        PyValue::Dict(map) => map.len(),
+fn len_of(value: &Record) -> usize {
+    match value {
+        Record::Array(items) => items.len(),
+        Record::Object(map) => map.len(),
         _ => 0,
     }
 }
 
-fn shown(value: &PyValue) -> String {
-    value.display_text().to_utf8().unwrap_or_default()
+fn shown(value: &Record) -> String {
+    value.display().to_utf8().unwrap_or_default()
 }
 
-fn json_compact(value: &PyValue) -> String {
-    value.dumps_ascii().unwrap_or_default()
+fn json_compact(value: &Record) -> String {
+    ascii_record(value).unwrap_or_default()
 }
 
 fn instant(text: &str, field: &str) -> Result<UtcInstant, Failure> {
@@ -181,22 +185,22 @@ fn armed(kind: &str, ts: &str) -> String {
     ev(kind, ts, "armed")
 }
 
-fn lines_of(items: &[String]) -> PyValue {
-    PyValue::List(items.iter().map(|line| s(line)).collect())
+fn lines_of(items: &[String]) -> Record {
+    Record::Array(items.iter().map(|line| s(line)).collect())
 }
 
 fn hits_of(
     lines: &[String],
     started: UtcInstant,
     ended: UtcInstant,
-) -> Result<Vec<PyValue>, Failure> {
+) -> Result<Vec<Record>, Failure> {
     match kill_events_in_window(
         &lines_of(lines),
         Moment::At(started),
         Moment::At(ended),
         &n(0),
     )? {
-        PyValue::List(items) => Ok(items),
+        Record::Array(items) => Ok(items),
         _ => Ok(Vec::new()),
     }
 }
@@ -204,7 +208,7 @@ fn hits_of(
 // ── the sweep documents of the D checks ──────────────────────────────────────────
 
 /// `run(k, ok, tps, base)`: run `k` is at minute `base + k - 1`, from `:00` to `:50`.
-fn run_doc(k: i64, ok: bool, tps: f64, base: i64) -> PyValue {
+fn run_doc(k: i64, ok: bool, tps: f64, base: i64) -> Record {
     obj(vec![
         ("run", n(k)),
         (
@@ -217,23 +221,23 @@ fn run_doc(k: i64, ok: bool, tps: f64, base: i64) -> PyValue {
         ),
         ("run_bench_rc", n(0)),
         ("parse_rc", n(0)),
-        ("measurement_ok", PyValue::Bool(ok)),
-        ("decode_tps", PyValue::Float(tps)),
+        ("measurement_ok", Record::Bool(ok)),
+        ("decode_tps", Record::Float(tps)),
     ])
 }
 
-fn run_ok(k: i64) -> PyValue {
+fn run_ok(k: i64) -> Record {
     run_doc(k, true, 30.0, 1)
 }
 
-fn level_doc(level: i64, runs: Vec<PyValue>) -> PyValue {
+fn level_doc(level: i64, runs: Vec<Record>) -> Record {
     obj(vec![
         ("level", n(level)),
         ("status", s("ok")),
         (
             "measured",
             obj(vec![
-                ("measurement_ok", PyValue::Bool(true)),
+                ("measurement_ok", Record::Bool(true)),
                 ("runs", arr(runs)),
             ]),
         ),
@@ -242,11 +246,11 @@ fn level_doc(level: i64, runs: Vec<PyValue>) -> PyValue {
 
 /// `index(*levels, requested, clamp_run, verdict_point)`.
 fn index_doc(
-    levels: Vec<PyValue>,
+    levels: Vec<Record>,
     requested: i64,
-    clamp_run: Option<PyValue>,
+    clamp_run: Option<Record>,
     verdict_point: Option<i64>,
-) -> PyValue {
+) -> Record {
     let mut repetition = vec![
         ("requested", n(requested)),
         ("requested_source", s("declared(fixture)")),
@@ -262,33 +266,33 @@ fn index_doc(
     obj(doc)
 }
 
-fn plain_index(levels: Vec<PyValue>) -> PyValue {
+fn plain_index(levels: Vec<Record>) -> Record {
     index_doc(levels, 3, None, Some(1))
 }
 
-fn with_key(doc: &PyValue, key: &str, value: PyValue) -> PyValue {
-    let mut map = dict_of(doc).cloned().unwrap_or_default();
+fn with_key(doc: &Record, key: &str, value: Record) -> Record {
+    let mut map = dict_of(doc).cloned().unwrap_or_else(|| Record::Object(Vec::new()));
     map.set(key, value);
-    PyValue::Dict(map)
+    map
 }
 
 /// `classify_bench_mode(index, lines, scanned, tolerance_s)` with no node scans (the explicit-events path).
 fn bench_mode(
-    index: &PyValue,
+    index: &Record,
     lines: &[String],
-    scanned: &PyValue,
+    scanned: &Record,
     tolerance: i64,
-) -> Result<PyValue, Failure> {
+) -> Result<Record, Failure> {
     let (event_lines, tolerance) = (lines_of(lines), n(tolerance));
     classify_bench_mode(&BenchModeRequest {
         index,
         event_lines: &event_lines,
         events_scanned: scanned,
         tolerance_s: &tolerance,
-        node_scans: &PyValue::None,
-        plan: &PyValue::None,
-        cross_node_tolerance_s: &PyValue::None,
-        cross_node_tolerance_source: &PyValue::None,
+        node_scans: &Record::Null,
+        plan: &Record::Null,
+        cross_node_tolerance_s: &Record::Null,
+        cross_node_tolerance_source: &Record::Null,
     })
 }
 
@@ -344,7 +348,7 @@ impl Drop for TempDir {
 }
 
 /// The original's `main(argv)` called in process with its streams captured: `(exit status, stdout JSON or {})`.
-fn cli(owners: &Owners, argv: &[&str]) -> (i32, PyValue) {
+fn cli(owners: &Owners, argv: &[&str]) -> (i32, Record) {
     let args: Vec<PyStr> = argv.iter().map(|item| PyStr::new(item)).collect();
     let (mut input, mut output, mut errors) =
         (std::io::empty(), Vec::<u8>::new(), Vec::<u8>::new());
@@ -358,7 +362,7 @@ fn cli(owners: &Owners, argv: &[&str]) -> (i32, PyValue) {
             StdoutProfile::default(),
         ),
     );
-    let parsed = decode_file_text(&output)
+    let parsed = decode_file_utf8(&output).map(|text| PyStr::new(&text))
         .ok()
         .and_then(|text| {
             if text.is_blank() {
@@ -367,23 +371,23 @@ fn cli(owners: &Owners, argv: &[&str]) -> (i32, PyValue) {
                 loads_text(&text).ok()
             }
         })
-        .unwrap_or_else(|| PyValue::Dict(PyDict::new()));
+        .unwrap_or_else(|| Record::Object(Vec::new()));
     (status, parsed)
 }
 
-fn node_status(record: &PyValue, node: &str) -> PyValue {
-    match at(record, &["events_scan", "nodes"]).peel() {
-        PyValue::List(entries) => entries
+fn node_status(record: &Record, node: &str) -> Record {
+    match at(record, &["events_scan", "nodes"]) {
+        Record::Array(entries) => entries
             .iter()
             .find(|entry| eq_text(&g(entry, "node"), node))
-            .map_or(PyValue::None, |entry| g(entry, "status")),
-        _ => PyValue::None,
+            .map_or(Record::Null, |entry| g(entry, "status")),
+        _ => Record::Null,
     }
 }
 
-fn node_names(record: &PyValue) -> Vec<String> {
-    match at(record, &["events_scan", "nodes"]).peel() {
-        PyValue::List(entries) => entries
+fn node_names(record: &Record) -> Vec<String> {
+    match at(record, &["events_scan", "nodes"]) {
+        Record::Array(entries) => entries
             .iter()
             .map(|entry| shown(&g(entry, "node")))
             .collect(),
@@ -391,17 +395,17 @@ fn node_names(record: &PyValue) -> Vec<String> {
     }
 }
 
-fn status_of(pair: &PyValue) -> PyValue {
-    match pair.peel() {
-        PyValue::Tuple(items) | PyValue::List(items) if items.len() == 2 => items[1].clone(),
-        _ => PyValue::None,
+fn status_of(pair: &Record) -> Record {
+    match pair {
+        Record::Array(items) if items.len() == 2 => items[1].clone(),
+        _ => Record::Null,
     }
 }
 
-fn record_of(pair: &PyValue) -> PyValue {
-    match pair.peel() {
-        PyValue::Tuple(items) | PyValue::List(items) if items.len() == 2 => items[0].clone(),
-        _ => PyValue::None,
+fn record_of(pair: &Record) -> Record {
+    match pair {
+        Record::Array(items) if items.len() == 2 => items[0].clone(),
+        _ => Record::Null,
     }
 }
 
@@ -545,7 +549,7 @@ fn run_checks(rec: &mut Recorder, owners: &Owners) -> Result<(), Failure> {
     );
     rec.check("K3", hits.len() == 2, String::new);
 
-    let none = PyValue::None;
+    let none = Record::Null;
     let no_hits = arr(Vec::new());
     let events_main = s("docs/logs/main/events/2026-09.jsonl");
 
@@ -574,7 +578,7 @@ fn run_checks(rec: &mut Recorder, owners: &Owners) -> Result<(), Failure> {
             && starts_with(&g(&out, "void_reason_source"), "correlation-miss("),
         String::new,
     );
-    let trip_hits: Vec<PyValue> = hits
+    let trip_hits: Vec<Record> = hits
         .iter()
         .filter(|hit| {
             TRIP_EVENT_KINDS
@@ -641,10 +645,10 @@ fn run_checks(rec: &mut Recorder, owners: &Owners) -> Result<(), Failure> {
 fn lite_checks(
     rec: &mut Recorder,
     started: UtcInstant,
-    hits_value: &PyValue,
+    hits_value: &Record,
 ) -> Result<(), Failure> {
     let dir = TempDir::new("classify-cell-lite.").map_err(|error| io_failure(&error))?;
-    let raw = |name: &str, verdict: &str, measured: &str| -> Result<PyValue, Failure> {
+    let raw = |name: &str, verdict: &str, measured: &str| -> Result<Record, Failure> {
         let text = json_compact(&obj(vec![
             ("lite_verdict", s(verdict)),
             ("measured_utc", s(measured)),
@@ -652,7 +656,7 @@ fn lite_checks(
         let path = dir.put(name, &text).map_err(|error| io_failure(&error))?;
         Ok(s(&path))
     };
-    let none = PyValue::None;
+    let none = Record::Null;
     let no_hits = arr(Vec::new());
     let started_some = Some(Moment::At(started));
 
@@ -707,11 +711,11 @@ fn lite_checks(
     });
     let absent = read_cell_lite(&s(&dir.join("nope.json")), started_some)?;
     let expected = obj(vec![
-        ("lite_verdict", PyValue::None),
-        ("lite_verdict_source", PyValue::None),
+        ("lite_verdict", Record::Null),
+        ("lite_verdict_source", Record::Null),
         ("lite_raw_status", s("absent")),
     ]);
-    rec.check("L6", crate::pydyn::equals(&absent, &expected), || {
+    rec.check("L6", crate::classify_cell::equals(&absent, &expected), || {
         shown(&absent)
     });
     let out = classify(&n(0), &n(0), &no_hits, &s("none"), &none, &server_failed)?;
@@ -877,7 +881,7 @@ fn bench_mode_checks(rec: &mut Recorder) -> Result<(), Failure> {
                 ("level", n(1)),
                 (
                     "measured",
-                    obj(vec![("measurement_ok", PyValue::Bool(true))]),
+                    obj(vec![("measurement_ok", Record::Bool(true))]),
                 ),
             ])]),
         ),
@@ -954,7 +958,7 @@ fn bench_mode_checks(rec: &mut Recorder) -> Result<(), Failure> {
 
     let declared_ok = obj(vec![
         ("bench_mode", s("lite")),
-        ("downgrade_reason", PyValue::None),
+        ("downgrade_reason", Record::Null),
         (
             "bench_mode_source",
             s("declared(lite_bench · lite-only 셀)"),
@@ -962,7 +966,7 @@ fn bench_mode_checks(rec: &mut Recorder) -> Result<(), Failure> {
     ]);
     let undetermined_plain = obj(vec![
         ("bench_mode", s("lite")),
-        ("downgrade_reason", PyValue::None),
+        ("downgrade_reason", Record::Null),
         ("bench_mode_source", s("runs[]")),
     ]);
     let unknown_reason = obj(vec![
@@ -974,16 +978,16 @@ fn bench_mode_checks(rec: &mut Recorder) -> Result<(), Failure> {
         bench_mode_kind(&declared_ok) == "declared-lite"
             && bench_mode_kind(&undetermined_plain) == "undetermined"
             && bench_mode_kind(&unknown_reason) == "undetermined"
-            && bench_mode_kind(&PyValue::None) == "undetermined",
+            && bench_mode_kind(&Record::Null) == "undetermined",
         String::new,
     );
     let declared = declared_lite_record(&s("lite_bench · lite-only 셀"))?;
-    let shape = BenchModeFields::new(PyValue::None, s("x")).into_record();
-    let keys = |value: &PyValue| -> Vec<String> {
+    let shape = BenchModeFields::new(Record::Null, s("x")).into_record();
+    let keys = |value: &Record| -> Vec<String> {
         let mut found: Vec<String> = dict_of(value)
             .map(|map| {
-                map.iter()
-                    .map(|(key, _)| key.to_utf8().unwrap_or_default())
+                map.members().iter()
+                    .map(|(key, _)| key.as_str().unwrap_or_default().to_owned())
                     .collect()
             })
             .unwrap_or_default();
@@ -1147,7 +1151,7 @@ fn record_checks(rec: &mut Recorder, owners: &Owners) -> Result<(), Failure> {
     dir.put("sweep_index.json", &json_compact(&doc))
         .map_err(|error| io_failure(&error))?;
     let path_value = s(&index_path);
-    let read = |doc: &PyValue| read_bench_mode_record(&path_value, doc, &PyValue::None);
+    let read = |doc: &Record| read_bench_mode_record(&path_value, doc, &Record::Null);
 
     let pair = read(&doc)?;
     rec.check(
@@ -1215,7 +1219,7 @@ fn record_checks(rec: &mut Recorder, owners: &Owners) -> Result<(), Failure> {
         "E3",
         status == 0
             && eq_text(&g(&record, "downgrade_reason"), DOWNGRADE_BLACKBOX_KILL)
-            && crate::pydyn::equals(&g(&record, "tolerance_s"), &n(200)),
+            && crate::classify_cell::equals(&g(&record, "tolerance_s"), &n(200)),
         || shown(&record),
     );
     let pair = read(&with_key(&doc, "generated_utc", s("2026-09-04T12:00:00Z")))?;
@@ -1300,10 +1304,10 @@ fn node_checks(rec: &mut Recorder, owners: &Owners) -> Result<(), Failure> {
                 repo: Option<&str>| {
         events_node_plan(
             &s(topology),
-            &measured.map_or(PyValue::None, s),
-            &source.map_or(PyValue::None, s),
-            &manifest.map_or(PyValue::None, s),
-            &repo.map_or(PyValue::None, s),
+            &measured.map_or(Record::Null, s),
+            &source.map_or(Record::Null, s),
+            &manifest.map_or(Record::Null, s),
+            &repo.map_or(Record::Null, s),
             owners,
         )
     };
@@ -1318,7 +1322,7 @@ fn node_checks(rec: &mut Recorder, owners: &Owners) -> Result<(), Failure> {
     rec.check(
         "N1",
         is_none(&g(&pl, "undeterminable"))
-            && crate::pydyn::equals(&g(&pl, "nodes"), &texts(&["main"]))
+            && crate::classify_cell::equals(&g(&pl, "nodes"), &texts(&["main"]))
             && eq_text(&g(&pl, "self_node"), "main")
             && g(&pl, "excluded_rule").is_truthy(),
         || shown(&pl),
@@ -1326,7 +1330,7 @@ fn node_checks(rec: &mut Recorder, owners: &Owners) -> Result<(), Failure> {
     let pl = plan("single", None, None, Some(&single_manifest), Some(&repo))?;
     rec.check(
         "N2",
-        crate::pydyn::equals(&g(&pl, "nodes"), &texts(&["main"]))
+        crate::classify_cell::equals(&g(&pl, "nodes"), &texts(&["main"]))
             && contains(&g(&pl, "source"), "node_identity.sh --resolve"),
         || shown(&pl),
     );
@@ -1360,7 +1364,7 @@ fn node_checks(rec: &mut Recorder, owners: &Owners) -> Result<(), Failure> {
         "N4",
         !contract_ok
             || (is_none(&g(&pl, "undeterminable"))
-                && crate::pydyn::equals(&g(&pl, "nodes"), &texts(&["main", "sub"]))
+                && crate::classify_cell::equals(&g(&pl, "nodes"), &texts(&["main", "sub"]))
                 && eq_text(&g(&pl, "self_node"), "main")),
         || shown(&pl),
     );
@@ -1529,8 +1533,8 @@ fn multi_scenarios(
             "fixture 선언",
         ],
     );
-    let sub_entry = match at(&record, &["events_scan", "nodes"]).peel() {
-        PyValue::List(entries) => entries
+    let sub_entry = match at(&record, &["events_scan", "nodes"]) {
+        Record::Array(entries) => entries
             .iter()
             .find(|entry| eq_text(&g(entry, "node"), "sub"))
             .cloned()
@@ -1541,7 +1545,7 @@ fn multi_scenarios(
         "F5",
         status == 0
             && eq_text(&g(&record, "downgrade_correlation"), CORRELATION_MISS)
-            && crate::pydyn::equals(&g(&sub_entry, "tolerance_s"), &n(2))
+            && crate::classify_cell::equals(&g(&sub_entry, "tolerance_s"), &n(2))
             && eq_text(&g(&sub_entry, "tolerance_source"), "declared(fixture 선언)"),
         || shown(&record),
     );
@@ -1766,18 +1770,18 @@ fn single_scenarios(
         owners,
         &["--sweep-index", &idx_sub, "--events-from-repo", repo],
     );
-    let first_remote = match at(&record, &["events_scan", "nodes"]).peel() {
-        PyValue::List(entries) => entries
+    let first_remote = match at(&record, &["events_scan", "nodes"]) {
+        Record::Array(entries) => entries
             .first()
-            .map_or(PyValue::None, |entry| g(entry, "remote")),
-        _ => PyValue::None,
+            .map_or(Record::Null, |entry| g(entry, "remote")),
+        _ => Record::Null,
     };
     rec.check(
         "G3",
         status == 0
             && eq_text(&g(&record, "downgrade_reason"), DOWNGRADE_BLACKBOX_KILL)
             && node_names(&record) == ["sub"]
-            && matches!(first_remote.peel(), PyValue::Bool(false)),
+            && matches!(first_remote, Record::Bool(false)),
         || shown(&record),
     );
 
@@ -1966,7 +1970,7 @@ fn k_mirror(rec: &mut Recorder, owners: &Owners) -> Result<(), Failure> {
         return Ok(());
     }
     let bytes = crate::pyfs::read_bytes(&fetch)?;
-    let source = decode_file_text(&bytes)
+    let source = decode_file_utf8(&bytes).map(|text| PyStr::new(&text))
         .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))?
         .to_utf8()
         .unwrap_or_default();

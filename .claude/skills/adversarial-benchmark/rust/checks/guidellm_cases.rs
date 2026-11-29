@@ -20,14 +20,13 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{command, data_path};
+use common::{command, data_path, wire_file, wire_integer, wire_record};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use agent_runtime_support::pyjson::loads;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{Format, Record};
 
 const BIN: &str = env!("CARGO_BIN_EXE_parse_guidellm");
 const TRACEBACK: &str = "Traceback (most recent call last):\n";
@@ -51,30 +50,35 @@ fn fixture() -> PathBuf {
     path
 }
 
-fn jsonl(name: &str) -> Vec<PyDict> {
+fn ascii(record: &Record) -> String {
+    record.encode(Format::Ascii).expect("ASCII JSON").to_utf8().expect("text")
+}
+
+fn jsonl(name: &str) -> Vec<Record> {
     let text = std::fs::read_to_string(data_path(&format!("guidellm/{name}")))
         .unwrap_or_else(|error| panic!("{name}: {error}"));
     text.lines()
-        .map(|line| match loads(line).expect("data line is JSON") {
-            PyValue::Dict(record) => record,
-            other => panic!("not an object: {}", other.repr()),
+        .map(|line| {
+            let record = wire_record(line);
+            assert!(matches!(record, Record::Object(_)), "not an object: {}", record.repr());
+            record
         })
         .collect()
 }
 
-fn s(record: &PyDict, key: &str) -> PyStr {
+fn s(record: &Record, key: &str) -> PyStr {
     match record.get(key) {
-        Some(PyValue::Str(text)) => text.clone(),
+        Some(Record::String(text)) => PyStr::from_code_points(text.code_points().collect()),
         other => panic!("{key}: expected a string, got {other:?}"),
     }
 }
 
-fn argv_of(record: &PyDict) -> Vec<PyStr> {
+fn argv_of(record: &Record) -> Vec<PyStr> {
     match record.get("argv") {
-        Some(PyValue::List(items)) => items
+        Some(Record::Array(items)) => items
             .iter()
             .map(|item| match item {
-                PyValue::Str(text) => text.clone(),
+                Record::String(text) => PyStr::from_code_points(text.code_points().collect()),
                 other => panic!("argv item {other:?}"),
             })
             .collect(),
@@ -82,10 +86,10 @@ fn argv_of(record: &PyDict) -> Vec<PyStr> {
     }
 }
 
-fn exit_of(record: &PyDict) -> i32 {
+fn exit_of(record: &Record) -> i32 {
     record
         .get("exit_code")
-        .and_then(PyValue::as_plain_int)
+        .and_then(wire_integer)
         .and_then(|n| n.to_string().parse().ok())
         .expect("exit_code")
 }
@@ -226,21 +230,21 @@ fn api_observations_match_as_whole_ordered_records() {
     for row in &rows {
         let operation = s(row, "operation").to_utf8().unwrap();
         *counts.entry(operation).or_default() += 1;
-        let mut request = PyDict::new();
+        let mut request = Record::Object(Vec::new());
         for key in ["id", "operation", "arguments"] {
             request.set(key, row.get(key).cloned().expect("field"));
         }
-        input.push_str(&PyValue::Dict(request).dumps_ascii().unwrap());
+        input.push_str(&ascii(&request));
         input.push('\n');
-        let mut want = PyDict::new();
+        let mut want = Record::Object(Vec::new());
         want.set("id", row.get("id").cloned().unwrap());
-        let PyValue::Dict(outcome) = row.get("expected").cloned().expect("expected") else {
+        let Record::Object(outcome) = row.get("expected").cloned().expect("expected") else {
             panic!("expected is an object")
         };
         for (key, value) in outcome.iter() {
-            want.set(&key.to_utf8().unwrap(), value.clone());
+            want.set(key.as_str().unwrap(), value.clone());
         }
-        expected.push(PyValue::Dict(want).dumps_ascii().unwrap());
+        expected.push(ascii(&want));
     }
     assert_eq!(
         counts,
@@ -379,13 +383,7 @@ fn json_nesting_boundary_matches_in_all_four_read_contexts() {
     stage_inputs(&dir);
     let depth_dir = dir.join("depth");
     std::fs::create_dir_all(&depth_dir).unwrap();
-    let heads =
-        match loads(&std::fs::read_to_string(data_path("guidellm/depth_heads.json")).unwrap())
-            .unwrap()
-        {
-            PyValue::Dict(map) => map,
-            other => panic!("{other:?}"),
-        };
+    let heads = wire_file(&data_path("guidellm/depth_heads.json"));
     let dir_text = dir.to_str().unwrap().to_string();
     let cases = jsonl("depth_cases.jsonl");
     assert_eq!(cases.len(), 92);
@@ -395,7 +393,7 @@ fn json_nesting_boundary_matches_in_all_four_read_contexts() {
         let kind = s(case, "kind").to_utf8().unwrap();
         let depth: usize = case
             .get("depth")
-            .and_then(PyValue::as_plain_int)
+            .and_then(wire_integer)
             .unwrap()
             .to_string()
             .parse()
@@ -439,24 +437,23 @@ fn worker_extra_counterexamples_match() {
         let id = s(case, "id").to_utf8().unwrap();
         let dir = scratch(&format!("extra-{id}"));
         let binary: Vec<String> = match case.get("binary") {
-            Some(PyValue::Dict(map)) => map.iter().map(|(k, _)| k.to_utf8().unwrap()).collect(),
+            Some(Record::Object(fields)) => fields.iter().map(|(key, _)| key.as_str().unwrap().to_owned()).collect(),
             _ => Vec::new(),
         };
-        if let Some(PyValue::Dict(files)) = case.get("files") {
+        if let Some(Record::Object(files)) = case.get("files") {
             for (name, content) in files.iter() {
-                let name = name.to_utf8().unwrap();
-                let PyValue::Str(content) = content else {
+                let name = name.as_str().unwrap().to_owned();
+                let Record::String(content) = content else {
                     panic!("file text")
                 };
                 let bytes = if binary.contains(&name) {
                     content
                         .code_points()
-                        .iter()
-                        .map(|&p| u8::try_from(p).unwrap())
+                        .map(|p| u8::try_from(p).unwrap())
                         .collect()
                 } else {
                     // text files may hold lone surrogates written as the interpreter wrote them
-                    content_bytes(content)
+                    content_bytes(&PyStr::from_code_points(content.code_points().collect()))
                 };
                 let dir_text = dir.to_str().unwrap();
                 let bytes = if binary.contains(&name) {
@@ -591,22 +588,22 @@ fn api_round_trip(name: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut input = String::new();
     let (mut ids, mut expected) = (Vec::new(), Vec::new());
     for row in &rows {
-        let mut request = PyDict::new();
+        let mut request = Record::Object(Vec::new());
         for key in ["id", "operation", "arguments"] {
             request.set(key, row.get(key).cloned().expect("field"));
         }
-        input.push_str(&PyValue::Dict(request).dumps_ascii().unwrap());
+        input.push_str(&ascii(&request));
         input.push('\n');
-        let mut want = PyDict::new();
+        let mut want = Record::Object(Vec::new());
         want.set("id", row.get("id").cloned().unwrap());
-        let PyValue::Dict(outcome) = row.get("expected").cloned().expect("expected") else {
+        let Record::Object(outcome) = row.get("expected").cloned().expect("expected") else {
             panic!("expected is an object")
         };
         for (key, value) in outcome.iter() {
-            want.set(&key.to_utf8().unwrap(), value.clone());
+            want.set(key.as_str().unwrap(), value.clone());
         }
         ids.push(s(row, "id").to_utf8().unwrap());
-        expected.push(PyValue::Dict(want).dumps_ascii().unwrap());
+        expected.push(ascii(&want));
     }
     let mut child = std::process::Command::new(BIN)
         .arg("evaluate-jsonl")
@@ -710,7 +707,7 @@ fn liveness_zero_is_unobserved_and_a_float_index_fails_at_list_indexing() {
 /// Runs the helper the way the original was observed: a shell opens descriptor 3 on the data file (read or
 /// write-only), moves the shared offset, starts the helper with the descriptor inherited, then reports how many
 /// bytes are still unread behind the shared offset.
-fn run_with_descriptor(case: &PyDict, dir: &Path) -> (Seen, usize) {
+fn run_with_descriptor(case: &Record, dir: &Path) -> (Seen, usize) {
     let hex = s(case, "data_hex").to_utf8().unwrap();
     let data: Vec<u8> = (0..hex.len())
         .step_by(2)
@@ -723,7 +720,7 @@ fn run_with_descriptor(case: &PyDict, dir: &Path) -> (Seen, usize) {
     std::fs::write(&raw, s(case, "raw").to_utf8().unwrap()).unwrap();
     let offset: usize = case
         .get("offset")
-        .and_then(PyValue::as_plain_int)
+        .and_then(wire_integer)
         .unwrap()
         .to_string()
         .parse()
@@ -789,14 +786,14 @@ fn a_descriptor_pointer_reads_the_current_offset_of_the_shared_description() {
         let (seen, left) = run_with_descriptor(case, &dir);
         let after: usize = case
             .get("after_offset")
-            .and_then(PyValue::as_plain_int)
+            .and_then(wire_integer)
             .unwrap()
             .to_string()
             .parse()
             .unwrap();
         let size: usize = case
             .get("size")
-            .and_then(PyValue::as_plain_int)
+            .and_then(wire_integer)
             .unwrap()
             .to_string()
             .parse()
@@ -910,13 +907,7 @@ fn numeric_pointers_outside_a_descriptor_keep_the_original_errors() {
 
 /// A source-accepted document at the nesting limit: `head` + N arrays around `0`, as the depth cases do.
 fn deep_document(depth: usize) -> String {
-    let heads =
-        match loads(&std::fs::read_to_string(data_path("guidellm/depth_heads.json")).unwrap())
-            .unwrap()
-        {
-            PyValue::Dict(map) => map,
-            other => panic!("{other:?}"),
-        };
+    let heads = wire_file(&data_path("guidellm/depth_heads.json"));
     format!(
         "{}{}0{}}}",
         s(&heads, "bench").to_utf8().unwrap(),
@@ -925,7 +916,7 @@ fn deep_document(depth: usize) -> String {
     )
 }
 
-fn transport(input: &str) -> Vec<PyValue> {
+fn transport(input: &str) -> Vec<Record> {
     let mut child = std::process::Command::new(BIN)
         .arg("evaluate-jsonl")
         .stdin(Stdio::piped())
@@ -949,13 +940,13 @@ fn transport(input: &str) -> Vec<PyValue> {
     String::from_utf8(output.stdout)
         .unwrap()
         .lines()
-        .map(|line| loads(line).expect("record JSON"))
+        .map(wire_record)
         .collect()
 }
 
-fn record_field(record: &PyValue, key: &str) -> PyValue {
+fn record_field(record: &Record, key: &str) -> Record {
     match record {
-        PyValue::Dict(map) => map.get(key).cloned().unwrap_or(PyValue::None),
+        Record::Object(_) => record.get(key).cloned().unwrap_or(Record::Null),
         other => panic!("{other:?}"),
     }
 }
@@ -978,16 +969,16 @@ fn the_json_transport_carries_a_document_the_envelope_cannot_nest() {
     let ok = &records[0];
     assert!(record_field(ok, "encoding").equals_str("json-values-v1"));
     assert!(record_field(ok, "kind").equals_str("value"));
-    let PyValue::Str(text) = record_field(ok, "value_json") else {
+    let Record::String(text) = record_field(ok, "value_json") else {
         panic!("value_json is text")
     };
-    let value = loads(&text.to_utf8().unwrap()).unwrap();
-    assert_eq!(record_field(&value, "completed"), PyValue::int(16));
+    let value = wire_record(text.as_str().unwrap());
+    assert_eq!(record_field(&value, "completed"), Record::Integer("16".into()));
     assert!(record_field(&value, "bench_tool").equals_str("guidellm"));
     // the standard record keeps its schema: no encoding field, and the same document is a RecursionError there
     assert!(matches!(
         record_field(&records[1], "encoding"),
-        PyValue::None
+        Record::Null
     ));
     assert!(record_field(&records[1], "type").equals_str("RecursionError"));
 }
@@ -996,9 +987,9 @@ trait EqualsStr {
     fn equals_str(&self, text: &str) -> bool;
 }
 
-impl EqualsStr for PyValue {
+impl EqualsStr for Record {
     fn equals_str(&self, text: &str) -> bool {
-        matches!(self, PyValue::Str(own) if own.equals(text))
+        matches!(self, Record::String(own) if own.as_str() == Some(text))
     }
 }
 
@@ -1032,25 +1023,25 @@ fn the_json_transport_preserves_specials_and_errors() {
         "{\"id\":7,\"operation\":\"build\",\"arguments\":{\"doc\":null}}".to_string(),
     ];
     let records = transport(&(lines.join("\n") + "\n"));
-    let PyValue::Str(text) = record_field(&records[0], "value_json") else {
+    let Record::String(text) = record_field(&records[0], "value_json") else {
         panic!("{:?}", records[0])
     };
-    let first = loads(&text.to_utf8().unwrap()).unwrap();
+    let first = wire_record(text.as_str().unwrap());
     assert!(
-        matches!(record_field(&first, "max_error_rate_declared"), PyValue::Float(rate) if rate.is_nan())
+        matches!(record_field(&first, "max_error_rate_declared"), Record::Float(rate) if rate.is_nan())
     );
     assert!(
-        matches!(record_field(&first, "engine_gen_throughput_max"), PyValue::Float(engine) if engine.is_infinite())
+        matches!(record_field(&first, "engine_gen_throughput_max"), Record::Float(engine) if engine.is_infinite())
     );
-    let PyValue::Str(text) = record_field(&records[1], "value_json") else {
+    let Record::String(text) = record_field(&records[1], "value_json") else {
         panic!("{:?}", records[1])
     };
-    let inherited = loads(&text.to_utf8().unwrap()).unwrap();
-    let PyValue::Str(source) = record_field(&inherited, "source") else {
+    let inherited = wire_record(text.as_str().unwrap());
+    let Record::String(source) = record_field(&inherited, "source") else {
         panic!()
     };
     assert_eq!(
-        source.code_points(),
+        source.code_points().collect::<Vec<_>>(),
         &[105, 110, 104, 101, 114, 105, 116, 101, 100, 40, 97, 0xD800, 98, 41]
     );
     for (at, class, message) in [
@@ -1072,7 +1063,7 @@ fn the_json_transport_preserves_specials_and_errors() {
         .equals_str("arguments and arguments_json are mutually exclusive"));
     assert!(matches!(
         record_field(&records[6], "encoding"),
-        PyValue::None
+        Record::Null
     ));
     assert!(record_field(&records[6], "type").equals_str("ValueError"));
 }

@@ -6,7 +6,8 @@
 
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::evaluate::evaluate_record;
-use crate::pyvalue::DumpError;
+use crate::campaign_record::{encode_error_text, record_encode_failure};
+use agent_runtime_support::json::wire::EncodeError;
 use crate::utc::parse_utc_field;
 
 /// Output lines for all records in `text`, each terminated by a newline.
@@ -74,7 +75,7 @@ fn invalid_input(id: CampaignRecord, message: String) -> CampaignRecord {
 }
 
 /// A verdict that cannot be encoded (for example an integer beyond 4300 digits) still gets its line.
-fn unprintable(answer: &CampaignRecord, error: &DumpError) -> String {
+fn unprintable(answer: &CampaignRecord, error: &EncodeError) -> String {
     let id = answer
         .value()
         .get("id")
@@ -82,8 +83,8 @@ fn unprintable(answer: &CampaignRecord, error: &DumpError) -> String {
     let mut result = CampaignRecord::object();
     result.set_record("id", id);
     result.set("kind", "exception".into());
-    result.set("type", error.python_type().into());
-    result.set("message", error.to_string().into());
+    result.set("type", record_encode_failure(*error).class.into());
+    result.set("message", encode_error_text(*error).into());
     result
         .dumps_ascii()
         .unwrap_or_else(|_| "{\"kind\": \"invalid_input\"}".to_owned())

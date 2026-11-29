@@ -20,9 +20,10 @@
 
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
-use crate::pynumber::int_from_str;
+use agent_runtime_support::decimal::int_from_points;
 use agent_runtime_support::text::{is_digit_point as is_python_digit, CodePointString as PyStr};
-use crate::pyvalue::{DumpError, PyDict, PyValue};
+use crate::campaign_record::record_encode_failure as dump_failure;
+use agent_runtime_support::json::wire::Record;
 use crate::repeat_axis::SummarizeRequest;
 use crate::repeat_text::cat;
 use crate::report_support::ReportValue;
@@ -243,7 +244,7 @@ pub(crate) fn is_digit_text(value: &PyStr) -> bool {
     !value.is_empty() && value.code_points().iter().copied().all(is_python_digit)
 }
 
-fn int_failure(error: crate::pynumber::PyException) -> Failure {
+fn int_failure(error: agent_runtime_support::decimal::NumberError) -> Failure {
     Failure::new(error.class, &error.message)
 }
 
@@ -331,7 +332,7 @@ fn derived_tensor_parallel(manifest: &[char], topology: &PyStr) -> String {
     let manifest_topology = scan::grep_yaml(manifest, "topology")
         .filter(|own| !own.is_empty())
         .map_or_else(|| topology.clone(), |own| PyStr::new(&own));
-    let parse = |value: &str| int_from_str(&PyStr::new(value));
+    let parse = |value: &str| int_from_points(PyStr::new(value).code_points());
     let derived = || -> Option<String> {
         let shown = manifest_topology.strip();
         let points = shown.code_points();
@@ -401,42 +402,21 @@ fn tool_fields(measured: Option<JsonField<'_>>) -> Flow<ToolMeasurement> {
 
 /// `json.dumps(value, ensure_ascii=False, sort_keys=True)`.
 fn sorted_dumps(value: JsonField<'_>) -> Result<PyStr, Failure> {
-    fn sorted(value: &PyValue) -> PyValue {
-        match value.peel() {
-            PyValue::Dict(map) => {
-                let mut entries: Vec<&(PyStr, PyValue)> = map.iter().collect();
-                entries.sort_by(|left, right| left.0.code_points().cmp(right.0.code_points()));
-                let mut out = PyDict::with_capacity(entries.len());
-                for (key, member) in entries {
-                    out.insert(key.clone(), sorted(member));
-                }
-                PyValue::Dict(out)
+    fn sort_fields(record: &mut Record) {
+        match record {
+            Record::Object(fields) => {
+                fields.sort_by(|(left, _), (right, _)| left.code_points().cmp(right.code_points()));
+                fields.iter_mut().for_each(|(_, value)| sort_fields(value));
             }
-            PyValue::List(items) => PyValue::List(items.iter().map(sorted).collect()),
-            PyValue::Tuple(items) => PyValue::Tuple(items.iter().map(sorted).collect()),
-            other => other.clone(),
+            Record::Array(items) => items.iter_mut().for_each(sort_fields),
+            _ => {}
         }
     }
-    match value {
-        JsonField::Native(value) => {
-            let mut value = value.clone();
-            value.sort_all_objects();
-            value.dumps()
-        }
-        JsonField::Open(_) => sorted(&value.to_wire()).dumps_unicode().map_err(dump_failure),
-        JsonField::Wire(value) => sorted(value).dumps_unicode().map_err(dump_failure),
-    }
+    let mut record = value.to_record().into_open();
+    sort_fields(&mut record);
+    JsonRecord::Open(record).dumps_compact().map_err(dump_failure)
 }
 
-fn dump_failure(error: DumpError) -> Failure {
-    let shown = error.to_string();
-    Failure::new(
-        error.python_type(),
-        shown
-            .strip_prefix(&format!("{}: ", error.python_type()))
-            .unwrap_or(&shown),
-    )
-}
 
 /// The dataset-provenance sidecars of every completed level: the first one that is not empty, whether any run sampled
 /// with duplicates, and how many were read. Returns `None` when no sidecar exists.
@@ -518,21 +498,10 @@ fn lite_block(env: &dyn EnvSource) -> Flow<JsonRecord> {
 fn lite_attempt(raw_path: &PyStr) -> Result<JsonRecord, Failure> {
     let bytes = crate::pyfs::read_bytes(raw_path)?;
     let document = JsonRecord::parse_file(&bytes)
-        .map_err(|error| crate::repeat_api_cli::load_failure(&error))?;
-    let (metrics, verdict) = match &document {
-        JsonRecord::Native(_) | JsonRecord::Open(_) => {
-            let reading = document.value();
-            (
-                crate::lite_metrics::build_reading(reading)?,
-                crate::lite_metrics::read_lite_verdict_record(reading),
-            )
-        }
-        JsonRecord::Wire(reading) => (
-            crate::lite_metrics::build(reading)?,
-            crate::lite_metrics::read_lite_verdict(reading),
-        ),
-    };
-    let built = JsonRecord::from_wire(metrics.to_value());
+        .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))?;
+    let reading = document.value();
+    let built = crate::lite_metrics::build_reading(reading)?.to_record();
+    let verdict = crate::lite_metrics::read_lite_verdict_record(reading);
     let verdict = verdict.map_or(Value::Null, |own| text(own.label()));
     let mut block = JsonRecord::object();
     block.set_record("raw_json", JsonRecord::from_text(raw_path.clone()));
@@ -589,8 +558,8 @@ impl RepeatRequest {
             }
         }
         let [levels, requested, source, kind, clamp] =
-            fields.map(|record| record.value().to_wire());
-        Ok(JsonRecord::from_wire(crate::repeat_axis::summarize_legacy(
+            fields.map(|record| record.clone().into_open());
+        Ok(JsonRecord::Open(crate::repeat_axis::summarize_record(
             &SummarizeRequest {
                 levels: &levels,
                 requested: &requested,
@@ -625,13 +594,13 @@ fn repeat_request(
         });
     }
     let requested = match non_empty(env, "REPEATS").filter(is_digit_text) {
-        Some(digits) => JsonRecord::from_integer(int_from_str(&digits).map_err(int_failure)?),
+        Some(digits) => JsonRecord::from_integer(int_from_points(digits.code_points()).map_err(int_failure)?),
         None => NULL,
     };
     let optional = |name: &str| non_empty(env, name).map_or(NULL, JsonRecord::from_text);
     let mut clamp = NULL;
     if let Some(level) = non_empty(env, "CLAMP_LEVEL").filter(is_digit_text) {
-        let number = int_from_str(&level).map_err(int_failure)?;
+        let number = int_from_points(level.code_points()).map_err(int_failure)?;
         let record = join(
             sweep_dir,
             &[
@@ -712,7 +681,7 @@ fn read_json_file(path: &PyStr) -> Flow<Result<JsonRecord, PyStr>> {
     match JsonRecord::parse_file(&bytes) {
         Ok(document) => Ok(Ok(document)),
         Err(error) if error.is_value_error() => Ok(Err(PyStr::new(&error.to_string()))),
-        Err(error) => Err(crate::repeat_api_cli::load_failure(&error).into()),
+        Err(error) => Err(crate::repeat_api_cli::wire_load_failure(&error).into()),
     }
 }
 
@@ -1167,7 +1136,7 @@ fn assemble_inner(
     let mut completed: Vec<BigInt> = Vec::new();
     if let Some(listed) = var(env, "COMPLETED") {
         for word in split_words(&listed) {
-            completed.push(int_from_str(&word).map_err(int_failure)?);
+            completed.push(int_from_points(word.code_points()).map_err(int_failure)?);
         }
     }
 
@@ -1365,7 +1334,7 @@ fn assemble_inner(
             let given = required(env, "ILEN")?;
             (
                 generated_utc,
-                JsonRecord::from_integer(int_from_str(&given).map_err(int_failure)?),
+                JsonRecord::from_integer(int_from_points(given.code_points()).map_err(int_failure)?),
             )
         }
     };
@@ -1460,7 +1429,7 @@ pub(crate) fn write_pretty_document(
             file.write_all(&bytes).map_err(write_failure)
         }
         Err(_) => {
-            let (kept, failing) = split_at_failing_chunk(&record.value().to_wire(), &dumped);
+            let (kept, failing) = split_at_failing_chunk(&record.clone().into_open(), &dumped);
             let prefix = crate::pyfs::strict_utf8(&kept)
                 .expect("the chunks before the first lone surrogate are encodable");
             file.write_all(&prefix).map_err(write_failure)?;
@@ -1475,18 +1444,14 @@ fn is_surrogate(point: u32) -> bool {
     (0xD800..=0xDFFF).contains(&point)
 }
 
-fn has_surrogate(value: &PyStr) -> bool {
-    value.code_points().iter().copied().any(is_surrogate)
-}
-
 /// Whether the first string (in output order) that holds a lone surrogate is an element of a list. The encoder
 /// yields such an element together with the separator that precedes it; a key or a dict value is a chunk of its own.
-fn first_surrogate_is_list_element(value: &PyValue) -> Option<bool> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => {
+fn first_surrogate_is_list_element(value: &Record) -> Option<bool> {
+    match value {
+        Record::Array(items) => {
             for item in items {
-                match item.peel() {
-                    PyValue::Str(own) if has_surrogate(own) => return Some(true),
+                match item {
+                    Record::String(own) if own.code_points().any(is_surrogate) => return Some(true),
                     other => {
                         if let Some(found) = first_surrogate_is_list_element(other) {
                             return Some(found);
@@ -1496,13 +1461,13 @@ fn first_surrogate_is_list_element(value: &PyValue) -> Option<bool> {
             }
             None
         }
-        PyValue::Dict(map) => {
-            for (key, member) in map.iter() {
-                if has_surrogate(key) {
+        Record::Object(fields) => {
+            for (key, member) in fields {
+                if key.code_points().any(is_surrogate) {
                     return Some(false);
                 }
-                match member.peel() {
-                    PyValue::Str(own) if has_surrogate(own) => return Some(false),
+                match member {
+                    Record::String(own) if own.code_points().any(is_surrogate) => return Some(false),
                     other => {
                         if let Some(found) = first_surrogate_is_list_element(other) {
                             return Some(found);
@@ -1517,7 +1482,7 @@ fn first_surrogate_is_list_element(value: &PyValue) -> Option<bool> {
 }
 
 /// The dumped text split where the failing chunk begins: what `json.dump` has written before it, and the chunk.
-fn split_at_failing_chunk(index: &PyValue, dumped: &PyStr) -> (PyStr, PyStr) {
+fn split_at_failing_chunk(index: &Record, dumped: &PyStr) -> (PyStr, PyStr) {
     let points = dumped.code_points();
     let quote = u32::from('"');
     let backslash = u32::from('\\');

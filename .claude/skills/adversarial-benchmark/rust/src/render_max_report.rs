@@ -7,8 +7,7 @@
 
 use crate::campaign_record::CampaignField;
 use agent_runtime_support::text::{lit, CodePointString as PyStr};
-use crate::pyvalue::PyValue;
-use crate::report_support::{na, na_json, py, Res};
+use crate::report_support::{py, Res};
 use agent_runtime_support::serde_json::Value;
 
 const SNAPSHOT_KEYS: [&str; 9] = [
@@ -39,22 +38,6 @@ pub fn build_md(index: &Value) -> Res<String> {
         text.to_utf8()
             .expect("native JSON contains only Unicode scalar values")
     })
-}
-
-/// JSON-values-v1 and the original file decoder also admit nonfinite numbers, wide integers and
-/// lone surrogates. Render such input with the same layout using its original values and text encoding.
-pub(crate) fn build_md_compat(index: &PyValue) -> Res<PyStr> {
-    match Value::try_from(index) {
-        Ok(index) => build_md(&index).map(|text| py(&text)),
-        Err(_) => render(CampaignField::Wire(index)),
-    }
-}
-
-pub(crate) fn na_compat(value: &PyValue) -> PyStr {
-    match Value::try_from(value) {
-        Ok(value) => na_json(&value),
-        Err(_) => na(value),
-    }
 }
 
 pub(crate) fn render(index: CampaignField<'_>) -> Res<PyStr> {
