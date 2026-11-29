@@ -18,7 +18,7 @@ use crate::bench_verify_support::{py_str, py_strip, st};
 use crate::captured_process::{run_captured_in, ChildSettings};
 use crate::conformance::{py_equals, splitlines, Raised};
 use crate::dataset_prep::Console;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::sweep_meta_deployed::{DeployedProducer, ProducerRun};
 use crate::verify_fixture::{

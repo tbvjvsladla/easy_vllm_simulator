@@ -36,7 +36,7 @@ use crate::guidellm::{
 use crate::guidellm_selftest::run_self_test;
 use crate::pyjson::{decode_file_text, LoadError};
 use crate::pynumber::{float_from_str, round_to_two_places};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_api_cli::{PreparedArguments, RequestRow, Wire};
 use crate::terminal;

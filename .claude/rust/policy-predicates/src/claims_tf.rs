@@ -8,7 +8,7 @@
 //! `.py` SOURCE text as evidence, the clause now reads the Rust source that carries the same property (the `.py` is no longer
 //! the implementation), with the same fail-closed, non-vacuous shape.
 use crate::support::*;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

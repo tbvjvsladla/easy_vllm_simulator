@@ -518,7 +518,7 @@ fn run_cases(
     write_bytes(&real, &read_bytes(&checkout.root().join(CAMPAIGN_INIT))?)?;
     let stand_in = format!(
         "#!/bin/bash\ncase \" $* \" in *\" --lockset-precheck \"*) exit 1 ;; esac\nexec bash {} \"$@\"\n",
-        crate::pystr::PyStr::new(&real.to_string_lossy()).repr()
+        agent_runtime_support::text::CodePointString::new(&real.to_string_lossy()).repr()
     );
     let k_outcome = while_replaced(&checkout.root().join(CAMPAIGN_INIT), stand_in.as_bytes(), &marker, || {
         let sweep = init_state(driver, CAMPAIGN, "k")?;

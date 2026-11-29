@@ -11,7 +11,7 @@
 use crate::pyprofile::{encode_stream, fs_decode, with_profile, Errors, TextProfile};
 use crate::topology::{self, Crash, Detail, Frame, Where};
 use crate::topology_doc::DESCRIPTION;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 pub const EXIT_OK: i32 = 0;

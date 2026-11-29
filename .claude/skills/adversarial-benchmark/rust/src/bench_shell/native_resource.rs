@@ -1,6 +1,6 @@
 use super::{native_attachment, Console, Context, Done, Stop};
 use crate::native_guidellm::Runner;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::{
     json,
     serde_json::{self, json, Value},

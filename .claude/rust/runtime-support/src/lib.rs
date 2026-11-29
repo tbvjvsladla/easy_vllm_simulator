@@ -9,16 +9,12 @@
 pub use serde_json;
 
 pub mod decimal;
-pub mod failure;
 pub mod json;
-pub mod pycall;
 pub mod pydyn;
 pub mod pyjson;
-pub mod pylower;
 pub mod pynumber;
 pub mod pyops;
 pub mod pysort;
-pub mod pystr;
 pub mod schema;
 pub mod schema_value;
 pub mod sort_schedule;
@@ -27,9 +23,6 @@ pub mod repr_text;
 pub mod text;
 pub mod value_bridge;
 pub mod yaml;
-mod unicode_alnum_table;
-mod unicode_lower_table;
-mod unicode_tables;
 
 #[inline]
 fn in_ranges(table: &[(u32, u32)], code_point: u32) -> bool {

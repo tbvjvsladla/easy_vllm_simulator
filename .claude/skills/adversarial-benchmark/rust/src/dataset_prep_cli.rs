@@ -18,7 +18,7 @@ use crate::dataset_commands::{
 use crate::dataset_prep::Console;
 use crate::dataset_prep_selftest::self_test;
 use crate::guidellm::Failure;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::stdout::OutputFailure;
 use crate::terminal;

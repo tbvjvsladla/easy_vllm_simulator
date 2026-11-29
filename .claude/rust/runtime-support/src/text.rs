@@ -147,6 +147,13 @@ pub fn is_decimal_point(point: u32) -> bool {
     char::from_u32(point).is_some_and(crate::decimal::is_decimal)
 }
 
+/// Returns the decimal digit value of a Unicode code point.
+pub fn decimal_point_value(point: u32) -> Option<u32> {
+    char::from_u32(point)
+        .and_then(crate::decimal::digit_value)
+        .map(u32::from)
+}
+
 pub fn is_digit_point(point: u32) -> bool {
     char::from_u32(point).is_some_and(crate::decimal::is_digit)
 }

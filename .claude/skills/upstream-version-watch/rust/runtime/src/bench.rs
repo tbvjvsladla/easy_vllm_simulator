@@ -13,7 +13,7 @@ use crate::api::{call, resolve_operation, Capture, Globals};
 use crate::dto::encode;
 use crate::host::YamlProfile;
 use crate::manifest::World;
-use agent_runtime_support::failure::Failure;
+use agent_runtime_support::text::Failure;
 use agent_runtime_support::pyjson::loads;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::bench::Case;

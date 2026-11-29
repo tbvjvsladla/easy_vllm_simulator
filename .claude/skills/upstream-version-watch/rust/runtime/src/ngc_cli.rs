@@ -15,7 +15,7 @@ use crate::ngc_main::{main, NgcWorld, Stop, PROGRAM};
 use crate::runtime_patch::StdioProfile;
 use crate::torch_main::{Refusal, REFUSAL_STATUS};
 use crate::torch_traceback::render;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::os::unix::ffi::OsStrExt;
 
 fn script_file(argv0: Option<&PyStr>) -> PyStr {

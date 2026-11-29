@@ -1,7 +1,7 @@
 //! `recipe.py estimate` port: the Flag gate runs before the config is read (exit 4 on a tree with no manifest), the unported
 //! sub-commands stop with status 2 and a named message, and an empty command line is a usage error.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::{self, Value};
 use recipe_runtime::recipe_cmd::recipe_main;
 

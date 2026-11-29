@@ -20,7 +20,7 @@ use crate::json_stream::{dump_indented, open_for_writing, ChunkSink, FileSink};
 use crate::pydyn::{as_get_target, subscript, Text};
 use crate::pyfs::{os_error_class, read_bytes};
 use crate::pyjson::{decode_file_text, loads_text};
-use crate::pystr::{decimal_digit_value, PyStr};
+use agent_runtime_support::text::{decimal_point_value as decimal_digit_value, CodePointString as PyStr};
 use crate::pyvalue::{PyDict, PyValue};
 use std::io::Read;
 use std::time::Duration;

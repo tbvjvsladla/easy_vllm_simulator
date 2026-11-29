@@ -15,7 +15,7 @@ use crate::model_dyn::is_os_error;
 use crate::pyexpr::Res;
 use crate::transform_cli::Console;
 use agent_runtime_support::pyjson::loads_text_objects;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{self, Value};
 use std::io::{BufRead, Write};

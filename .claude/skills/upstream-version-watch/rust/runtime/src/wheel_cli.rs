@@ -15,7 +15,7 @@ use crate::runtime_patch::StdioProfile;
 use crate::torch_main::{Refusal, REFUSAL_STATUS};
 use crate::wheel_fetch::fetch_json_process;
 use crate::wheel_main::{main, script_file, ReleaseFetcher, Stop, WheelWorld, PROGRAM};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::os::unix::ffi::OsStrExt;
 
 /// The named report of an outcome this port does not decide.

@@ -62,7 +62,7 @@ fn get_int(value: &PyValue, key: &str, number: i64) -> Result<bool, Raised> {
 fn posix_repr(path: &Path) -> String {
     format!(
         "PosixPath({})",
-        crate::pystr::PyStr::new(&path_str(path)).repr()
+        agent_runtime_support::text::CodePointString::new(&path_str(path)).repr()
     )
 }
 
@@ -407,7 +407,7 @@ fn run_cases(
             } else {
                 &beta_bytes
             };
-            let document = crate::pyjson::loads_text(&crate::pystr::PyStr::new(
+            let document = crate::pyjson::loads_text(&agent_runtime_support::text::CodePointString::new(
                 &String::from_utf8_lossy(document_bytes),
             ))
             .map_err(|error| Raised::from_failure(crate::repeat_api_cli::load_failure(&error)))?;

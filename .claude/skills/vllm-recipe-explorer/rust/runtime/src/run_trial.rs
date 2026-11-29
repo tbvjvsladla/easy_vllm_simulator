@@ -6,8 +6,8 @@
 use crate::model_dyn::{json_float, json_text};
 use crate::model_files::{ModelJson, ModelObject, ModelValue};
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::{json, Map, Value};

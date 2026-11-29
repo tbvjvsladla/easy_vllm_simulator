@@ -14,7 +14,7 @@ use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::PyException;
 use agent_runtime_support::json::wire::{self, Error, Record};
 use agent_runtime_support::pyjson::utf8_error_parts;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 
 /// Where in the interpreter's `json` package a failure was raised, which decides the frames an uncaught report shows.

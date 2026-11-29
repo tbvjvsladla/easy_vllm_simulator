@@ -16,7 +16,7 @@ use common::{command, hex_decode, load_jsonl, text_of};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 
 const BIN: &str = env!("CARGO_BIN_EXE_parse_bench");

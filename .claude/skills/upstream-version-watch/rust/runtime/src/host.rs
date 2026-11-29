@@ -2,7 +2,7 @@
 //! import. The business code knows nothing else of the world.
 
 use crate::thrown::{Done, Thrown};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 use recipe_runtime::escalation::Raised;
 

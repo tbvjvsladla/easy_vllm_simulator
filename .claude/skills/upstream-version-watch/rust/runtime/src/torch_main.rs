@@ -24,7 +24,7 @@ use crate::torch_traceback::{
     json_default_frames, json_encoder_frames, Site, MAIN_BUILD_SYSTEM_GET, MAIN_REQUIRES_LOOP,
     MODULE_ENTRY,
 };
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::repr_text::exact::float_repr;
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,

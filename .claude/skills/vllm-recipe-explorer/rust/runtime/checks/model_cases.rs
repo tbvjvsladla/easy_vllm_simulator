@@ -5,7 +5,7 @@
 //! keys at every nesting level, floor division across number types, Python's argument-binding order, and the write-in-place of
 //! warnings lists supplied as arguments.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::model_api::answer;
 use recipe_runtime::model_files::PrivateDirectory;

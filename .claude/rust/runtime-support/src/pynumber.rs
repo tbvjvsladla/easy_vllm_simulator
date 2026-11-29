@@ -7,7 +7,7 @@
 //! [`PyException`] values so a caller can handle some classes (`TypeError`, `ValueError`) and let the others
 //! escape, exactly as the Python program does.
 
-use crate::pystr::PyStr;
+use crate::text::CodePointString as PyStr;
 use crate::pyvalue::PyValue;
 use num_bigint::BigInt;
 

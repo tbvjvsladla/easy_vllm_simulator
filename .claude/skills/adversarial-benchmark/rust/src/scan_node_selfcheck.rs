@@ -4,7 +4,7 @@
 
 use crate::scan_node_boundary::{FixedClock, StdFiles};
 use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use num_bigint::{BigInt, Sign};
 use role_contract::scan_node::{self as scan, Failure, GateArgs, Raised, Res};

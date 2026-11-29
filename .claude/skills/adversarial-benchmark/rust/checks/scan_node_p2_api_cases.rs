@@ -1,7 +1,7 @@
 //! The scan-node command line through the native executable, over the frozen P3 rows and fake commands.
 
 use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 use role_contract::scan_node::Res;
 use role_contract::scan_node_files::{FileFault, Files};

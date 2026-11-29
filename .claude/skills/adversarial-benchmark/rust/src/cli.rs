@@ -20,7 +20,7 @@ use crate::campaign_record::CampaignRecord;
 use crate::evaluate::evaluate_record;
 use crate::jsonl::evaluate_lines;
 use crate::pyjson::{decode_file_text, decode_stdin_text, LoadError};
-use crate::pystr::{EncodeFailure, PyStr};
+use agent_runtime_support::text::{EncodeFailure, CodePointString as PyStr};
 use crate::report;
 use crate::selftest::run_self_test;
 use crate::stdout::{OutputFailure, StdoutModel, StdoutProfile, EXIT_FLUSH_FAILED};

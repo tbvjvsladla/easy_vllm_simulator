@@ -16,8 +16,8 @@ use super::projection::{project_input, secret_for_seed, SCOPE};
 use crate::dto::encode;
 use crate::dto_decode::decode;
 use crate::parser_service::Request;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 use num_traits::ToPrimitive;
 

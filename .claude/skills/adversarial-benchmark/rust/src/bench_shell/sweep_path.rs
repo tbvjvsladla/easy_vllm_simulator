@@ -4,7 +4,7 @@ use super::{Console, Context, Done, Stop};
 use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pyfs::{is_dir, mkdir_parents_exist_ok, mkdir_plain, normalize, os_string, FsFailure};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::path::Path;
 
 /// `print("[sweep_bench] ERROR --sweep-dir: " + reason, file=sys.stderr)` and `SystemExit(2)`.

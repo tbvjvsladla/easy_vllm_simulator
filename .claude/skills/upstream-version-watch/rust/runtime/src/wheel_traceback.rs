@@ -14,7 +14,7 @@
 use crate::http_direct::PyException;
 use crate::wheel_fetch::Origin;
 use crate::wheel_json::JsonSite;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 pub const STDLIB_PREFIX: &str = "/usr/lib/python3.12";
 

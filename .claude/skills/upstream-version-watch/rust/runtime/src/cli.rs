@@ -6,7 +6,7 @@ use crate::live::LiveConsole;
 use crate::main_cmd::{main, PROGRAM};
 use crate::manifest::World;
 use crate::thrown::Thrown;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 
 /// How a run of the command line ended.

@@ -4,7 +4,7 @@
 use crate::live::LiveConsole;
 use crate::role_main::{main, RoleWorld, PROGRAM};
 use crate::torch_main::{Refusal, REFUSAL_STATUS};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 pub fn refusal_report(refusal: &Refusal) -> PyStr {
     PyStr::new(&format!(

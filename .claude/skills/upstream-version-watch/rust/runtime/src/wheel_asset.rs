@@ -20,7 +20,7 @@ use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::PyException;
 use crate::resolver_json::Report;
 use agent_runtime_support::decimal::int_from_points;
-use agent_runtime_support::pystr::{is_decimal_digit, PyStr};
+use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use num_bigint::BigInt;

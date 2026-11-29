@@ -14,7 +14,7 @@ use crate::pyfs;
 use crate::pyjson::{decode_file_text, loads_text_objects, LoadError};
 use crate::pyops::{compare, subtract, Compare};
 use crate::pysort::py_eq;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{DumpError, PyValue};
 use crate::repeat_api_cli::load_failure;
 use crate::report_support::{json_text, JsonText};

@@ -12,7 +12,7 @@
 //! (`copy2` refuses a destination that is the source file); nothing is hard-linked or written through an alias.
 
 use crate::conformance::{splitlines, Raised};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::verify_fixture::{
     chmod, dumps, is_file, list, load_json, object, read_text, run_text_within, text,

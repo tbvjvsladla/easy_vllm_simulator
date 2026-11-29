@@ -8,7 +8,7 @@
 //! the traceback frames are not reproduced.
 
 use crate::gate_cli::{self, Values};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
 use recipe_runtime::cliparse::{Kind, Opt, Spec};

@@ -11,7 +11,7 @@
 //! address (CPython lists every socket type), and the text encoding of the locale is taken to be UTF-8.
 
 use crate::guidellm_release_http::{load_trust_roots, select_trust_sources, HttpEnvironment};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use role_contract::scan_node_probe::{Capture, Host};
 use std::ffi::OsStr;
 use std::io::{Read, Write};

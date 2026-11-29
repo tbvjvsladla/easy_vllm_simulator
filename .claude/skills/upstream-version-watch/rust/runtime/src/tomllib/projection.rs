@@ -5,7 +5,7 @@
 use super::failure::{LoadsFailure, Raised, UnsupportedDomain};
 use super::parser::loads;
 use super::value::{Table, TomlValue};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::repr_text::exact::float_repr;
 use num_bigint::Sign;

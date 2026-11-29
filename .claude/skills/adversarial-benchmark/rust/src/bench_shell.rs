@@ -24,7 +24,7 @@ mod sweep_path;
 use crate::assemble_sweep_meta::{current_utc_text, EnvSource, ProcessEnv};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use role_contract::build_method::{read_installed, BuildMethod, Error};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;

@@ -858,7 +858,7 @@ fn run_cases(checks: &mut BracketChecks<'_>, sandbox: &Sandbox, repo: &Path) -> 
     }
     let document = |run: &TextRun| -> Result<PyValue, Raised> {
         if run.status == 0 {
-            let loaded = crate::pyjson::loads_text(&crate::pystr::PyStr::new(&run.stdout))
+            let loaded = crate::pyjson::loads_text(&agent_runtime_support::text::CodePointString::new(&run.stdout))
                 .map_err(|error| {
                     Raised::from_failure(crate::repeat_api_cli::load_failure(&error))
                 })?;

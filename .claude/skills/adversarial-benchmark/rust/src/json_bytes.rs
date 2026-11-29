@@ -7,7 +7,7 @@
 //! The decoded text is then parsed by the same decoder as every other JSON text of this crate.
 
 use crate::pyjson::{loads_text_objects, LoadError};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::PyValue;
 
 const BOM_UTF8: [u8; 3] = [0xEF, 0xBB, 0xBF];

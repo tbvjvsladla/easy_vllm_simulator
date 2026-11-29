@@ -16,7 +16,7 @@ use crate::pyfs;
 use crate::pyjson::loads;
 use crate::pynumber::round_to_places;
 use crate::pysort::py_eq;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_axis::{
     band_pct, parse_repeats, repetition_established, summarize_compat, SummarizeRequest,

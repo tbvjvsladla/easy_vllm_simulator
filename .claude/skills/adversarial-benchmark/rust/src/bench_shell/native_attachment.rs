@@ -1,7 +1,7 @@
 //! Reads a live Native attachment from the upstream serving owner.
 
 use super::{Console, Context, Done, Stop};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::{json, serde_json::Value};
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddrV4};

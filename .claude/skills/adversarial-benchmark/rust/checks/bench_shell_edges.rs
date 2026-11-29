@@ -287,7 +287,7 @@ fn a_nul_in_the_path_is_the_loaders_error_for_both_operations_at_library_level()
     // The operating system cannot hand a NUL in argv, so this is a library context, not a fabricated CLI call.
     use sweep_stop::assemble_sweep_meta::MapEnv;
     use sweep_stop::bench_shell::{execute, Console, Context, Ending, Operation};
-    use agent_runtime_support::pystr::PyStr;
+    use agent_runtime_support::text::CodePointString as PyStr;
     let args = [PyStr::new("a\0b")];
     let env = MapEnv::new();
     let ended = |operation| {

@@ -9,7 +9,7 @@
 
 use crate::http_direct::PyException;
 use crate::wheel_traceback::{exception_block, script, stdlib, traceback, Frame, Underline};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Site {

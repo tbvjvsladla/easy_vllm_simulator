@@ -5,7 +5,7 @@
 use super::{execute, Console, Context, Ending, Operation, PROGRAM};
 use crate::assemble_sweep_meta::MapEnv;
 use crate::cli::{write_stderr, Streams};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::path::Path;
 
 fn arguments(words: &[&str]) -> Vec<PyStr> {

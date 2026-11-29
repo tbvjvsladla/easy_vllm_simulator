@@ -13,7 +13,7 @@ use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
 use std::process::{Command, Stdio};
 use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 
 /// Two independent 64-bit checksums of very large stdout goldens (stored instead of the bytes).

@@ -13,9 +13,9 @@
 //! UTF-8 (documented residual). An observer line is written when `MANIFEST_CONTRACT_ROUTE_OBSERVER` names a file.
 
 use crate::cli::{PrintFailure, Streams};
-use crate::pystr::PyStr as CallerText;
+use agent_runtime_support::text::CodePointString as CallerText;
 use crate::pyvalue::{PyDict, PyValue};
-use agent_runtime_support::pystr::PyStr as Text;
+use agent_runtime_support::text::CodePointString as Text;
 use role_contract::manifest_gate::BranchProbe;
 use role_contract::manifest_gate_cli::{
     execute, parse_exact, print_failure, print_write_failure, Answer, PrintSite,

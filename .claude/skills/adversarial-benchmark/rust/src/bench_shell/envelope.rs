@@ -8,7 +8,7 @@ use crate::guidellm::Failure;
 use crate::lite_engine_log::decode_log_text;
 use crate::ospath;
 use crate::pynumber::int_from_str;
-use crate::pystr::{is_python_space, PyStr};
+use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
 use crate::repeat_text::cat;
 use crate::sweep_meta_scan as scan;
 use agent_runtime_support::serde_json::Value;

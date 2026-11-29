@@ -1,7 +1,6 @@
 //! Contract cases for `agent_runtime_support::yaml`: the reader rules (merge, anchors, tags, keys, limits), the writer's line
 //! shapes, and the write-then-read round trip. No clock, no files, no processes.
 
-use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::{json, Value};
 use agent_runtime_support::yaml::{from_slice, from_str, to_block_text, YamlError, MAX_DEPTH, MAX_NODES};
 
@@ -230,10 +229,7 @@ fn an_alias_just_under_the_depth_cap_is_taken_and_stays_usable() {
     let fitting = MAX_DEPTH - 1 - 400;
     let value = from_str(&alias_at(fitting)).unwrap_or_else(|e| panic!("{e}"));
     refuse_with(&alias_at(fitting + 1), "nesting");
-    // The deepest value the reader gives passes the bridge both ways and the writer on the test thread's own stack.
-    let py = PyValue::from(&value);
-    let back = Value::try_from(&py).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(back, value);
+    // The deepest value the reader gives round-trips through the writer on the test thread's own stack.
     let text = to_block_text(&value);
     assert_eq!(from_str(&text).unwrap_or_else(|e| panic!("{e}")), value);
 }

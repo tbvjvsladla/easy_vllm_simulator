@@ -2,7 +2,7 @@
 //! and workspace and supplies either a snapshot and turn or fresh session dates.
 use agent_runtime_support::{
     json, pyjson,
-    pystr::PyStr,
+    text::CodePointString as PyStr,
     pyvalue::PyValue,
     serde_json::{json, Map, Value},
 };

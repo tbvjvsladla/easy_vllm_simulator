@@ -14,7 +14,7 @@
 use crate::topology::{Crash, Detail, Frame, Where};
 use agent_runtime_support::json::wire;
 use agent_runtime_support::pyjson::{loads, LoadError};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::repr_text::exact::repr_str;
 use agent_runtime_support::text::{decode_file_utf8, decode_utf8, is_space};

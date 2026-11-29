@@ -16,9 +16,9 @@
 use crate::campaign_record::CampaignField;
 use crate::classify_cell_owner::{Descriptor, Raised};
 use crate::guidellm::Failure;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{DictKey, Opaque, PyDict, PyValue};
-use agent_runtime_support::pystr::PyStr as QStr;
+use agent_runtime_support::text::CodePointString as QStr;
 use agent_runtime_support::pyvalue::PyValue as QValue;
 use agent_runtime_support::serde_json::Value;
 use role_contract::load::LoadFailure;

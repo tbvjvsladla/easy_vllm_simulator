@@ -17,7 +17,7 @@ use crate::cli::TRACEBACK_HEADER;
 use crate::guidellm::Failure;
 use crate::pyfs;
 use crate::pysort::py_eq;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_axis::SCHEMA_REL;
 use crate::repeat_owner::{ConfiguredCampaignOwner, RepoRoot};

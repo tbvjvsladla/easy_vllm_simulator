@@ -12,7 +12,7 @@ use crate::dto_decode::{decode_args, decode_kwargs};
 use crate::host::YamlProfile;
 use crate::layout_api::{call, resolve_operation, Globals};
 use crate::layout_files::LayoutWorld;
-use agent_runtime_support::failure::Failure;
+use agent_runtime_support::text::Failure;
 use agent_runtime_support::pyjson::loads;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::bench::Case;

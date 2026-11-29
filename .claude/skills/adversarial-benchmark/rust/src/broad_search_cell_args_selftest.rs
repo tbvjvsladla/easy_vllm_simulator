@@ -325,7 +325,7 @@ fn run_cases(
         ],
     )?;
     let judge_argv = recorded_argv(&markers.judge_argv)?;
-    let shown_argv = crate::pystr::PyStr::new(&judge_argv).repr();
+    let shown_argv = agent_runtime_support::text::CodePointString::new(&judge_argv).repr();
     checks.check(
         "N3★ 판정기가 상태 파일 권한 weak 를 받는다",
         judge_argv.contains("--authority weak"),

@@ -10,7 +10,7 @@
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::guidellm::Failure;
 use crate::pyfs;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{DumpError, PyDict, PyValue};
 use crate::repeat_axis::{
     band_pct, repeat_axis_error, AGGREGATE_KEYS, BAND_FORMULA, BAND_METRIC,
@@ -149,7 +149,7 @@ fn run_directory_number(name: &PyStr) -> Option<BigInt> {
     if digits.len() < 2
         || !digits
             .iter()
-            .all(|&point| crate::pystr::is_decimal_digit(point))
+            .all(|&point| agent_runtime_support::text::is_decimal_point(point))
     {
         return None;
     }

@@ -3,7 +3,7 @@
 //! the facts - are exercised without a machine. Nothing here is measured on hardware; the real host is covered by the `sweep-stop`
 //! checks (fixture commands and injected peer reachability). Expected values follow the original's source text and the closed P23 rows.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use role_contract::scan_node::{Failure, GateReportValue};
 use role_contract::scan_node_probe::{self as probe, Capture, Host};

@@ -5,7 +5,7 @@ use crate::pytext::{int_of_digits, is_alpha, is_digit, py_str, text_of};
 use crate::shell_json::Field;
 use crate::thrown::{Done, Thrown};
 use agent_runtime_support::pydyn::as_get_target;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;

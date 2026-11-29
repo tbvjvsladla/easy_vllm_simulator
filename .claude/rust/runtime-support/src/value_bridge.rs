@@ -6,7 +6,7 @@
 //! - `PyValue -> Value` is `TryFrom<&PyValue>` and refuses what JSON cannot carry. It never stringifies, nulls, rounds or
 //!   replaces lossy: the refusal says which value and where ([`BridgeError`]).
 
-use crate::pystr::PyStr;
+use crate::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;

@@ -18,7 +18,7 @@ use crate::http_direct::{Dial, PyException};
 use crate::py_errors::{builtin, os_error_with_filename, os_error_without_filename};
 use crate::wheel_fetch::{open_url_text, FetchError, Origin};
 use agent_runtime_support::decimal::int_from_points;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 use num_bigint::BigInt;
 use std::io::Write;

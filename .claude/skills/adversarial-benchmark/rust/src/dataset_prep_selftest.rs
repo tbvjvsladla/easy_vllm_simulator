@@ -9,7 +9,7 @@ use crate::dataset_prep::{
 use crate::guidellm::Failure;
 use crate::pyjson::loads;
 use crate::pysort::py_eq;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{json, Value};
 use std::path::PathBuf;

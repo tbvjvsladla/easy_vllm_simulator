@@ -21,8 +21,8 @@ use crate::dto_decode::bind_required;
 use agent_runtime_support::json::call::{required, Param, Signature};
 use crate::torch_pin::Raised;
 use crate::version_api::{parse_request, record as refusal_record, Request};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 /// The one operation of this service.

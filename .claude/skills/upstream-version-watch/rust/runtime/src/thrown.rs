@@ -1,8 +1,8 @@
 //! An exception of a call with the constructor fields of each row of its chain, and the ancestry the caller reported for it.
 
 use crate::dto::encode_hex;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::escalation::Raised;
 
@@ -180,7 +180,7 @@ pub(crate) fn is_os_error_name(class: &str) -> bool {
 /// its five constructor fields, taken from the failure itself.
 pub fn encode_thrown(
     object: &PyStr,
-    failure: &agent_runtime_support::pystr::EncodeFailure,
+    failure: &agent_runtime_support::text::EncodeFailure,
 ) -> Box<Thrown> {
     Box::new(Thrown {
         raised: Raised::plain("UnicodeEncodeError", &failure.message()),

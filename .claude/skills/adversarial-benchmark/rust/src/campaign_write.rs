@@ -8,7 +8,7 @@
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::lite_metrics::read_lite_verdict_record;
 use crate::pyjson;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -1572,7 +1572,9 @@ pub fn write_cell(
     let mut lite_verdict: Option<String> = None;
     let lite_raw = args.get("--lite-raw").filter(|s| !s.is_empty());
     if let Some(raw) = lite_raw {
-        lite_verdict = apply_lite_gate(ctx, &mut doc, raw, args.get("--utc"))?;
+        let mut record = CampaignRecord::from_wire(PyValue::Dict(doc));
+        lite_verdict = apply_lite_gate(ctx, &mut record, raw, args.get("--utc"))?;
+        doc = record.into_wire_object().expect("the cell record remains an object");
     }
     let axis = args.get("--axis-citation");
     let intent = args.get("--next-intent");
@@ -2163,7 +2165,7 @@ const REENTRY_ROUTES: [(&str, &str); 2] = [
 ];
 
 /// `_read_lite_raw(raw_path)`: `(verdict, measured_utc, source)`.
-fn read_lite_raw(ctx: &Ctx, raw_path: &str) -> R<(Option<String>, PyValue, String)> {
+fn read_lite_raw(ctx: &Ctx, raw_path: &str) -> R<(Option<String>, CampaignRecord, String)> {
     let raw = read_json(Path::new(raw_path)).map(CampaignRecord::from_wire);
     let Some(reading) = raw
         .as_ref()
@@ -2177,7 +2179,7 @@ fn read_lite_raw(ctx: &Ctx, raw_path: &str) -> R<(Option<String>, PyValue, Strin
     let measured = reading
         .get("measured_utc")
         .unwrap_or(CampaignField::NULL)
-        .to_wire();
+        .to_record();
     // The lite verdict owner is installed when its launcher is (the reading rule itself is native: read_lite_verdict).
     let owner = ctx
         .root
@@ -2202,49 +2204,66 @@ fn read_lite_raw(ctx: &Ctx, raw_path: &str) -> R<(Option<String>, PyValue, Strin
 }
 
 /// `_apply_lite_gate(doc, lite_raw, utc)`: the lite verdict, with the charge and the re-entry proposal of a `server_failed`.
-fn apply_lite_gate(ctx: &Ctx, doc: &mut PyDict, raw: &str, utc: Option<&str>) -> R<Option<String>> {
+fn apply_lite_gate(ctx: &Ctx, doc: &mut CampaignRecord, raw: &str, utc: Option<&str>) -> R<Option<String>> {
     let (verdict, measured, source) = read_lite_raw(ctx, raw)?;
-    let mut gate = PyDict::new();
-    gate.set("verdict", verdict.as_deref().map(py).unwrap_or(PyValue::None));
-    gate.set("measured_utc", measured.clone());
-    gate.set("source", py(&source));
-    doc.set("lite_gate", PyValue::Dict(gate));
+    let mut gate = CampaignRecord::object();
+    gate.set("verdict", json!(verdict));
+    gate.set_record("measured_utc", measured.clone());
+    gate.set("source", Value::from(source.as_str()));
+    doc.set_record("lite_gate", gate);
     if verdict.as_deref() != Some("server_failed") {
         return Ok(verdict);
     }
-    let rec = doc.get("reconciliation").and_then(dict_of).cloned().unwrap_or_default();
-    let mut charges: Vec<PyValue> = list_or_empty(rec.get("charges")).into_iter().filter(|c| dict_of(c).is_some()).collect();
-    let key = if measured.is_truthy() { measured.clone() } else { py(&source) };
-    let fresh = !charges.iter().any(|c| dict_of(c).and_then(|d| d.get("key")) == Some(&key));
+    let previous = doc
+        .value()
+        .get("reconciliation")
+        .and_then(|record| record.get("charges"))
+        .unwrap_or(CampaignField::NULL);
+    let mut charges: Vec<_> = previous
+        .items()
+        .filter(|charge| charge.is_object())
+        .map(CampaignField::to_record)
+        .collect();
+    let key = if measured.value().truthy() {
+        measured
+    } else {
+        CampaignRecord::Native(Value::from(source.as_str()))
+    };
+    let fresh = !charges.iter().any(|charge| {
+        charge
+            .value()
+            .get("key")
+            .is_some_and(|previous| previous.same_declaration_value(key.value()))
+    });
     if fresh {
-        let mut c = PyDict::new();
-        c.set("key", key.clone());
-        c.set("utc", utc.map(py).unwrap_or(PyValue::None));
-        c.set("reason", py("lite_verdict=server_failed(실사용 불가)"));
-        c.set("source", py(&source));
-        charges.push(PyValue::Dict(c));
+        let mut charge = CampaignRecord::object();
+        charge.set_record("key", key.clone());
+        charge.set("utc", json!(utc));
+        charge.set("reason", Value::from("lite_verdict=server_failed(실사용 불가)"));
+        charge.set("source", Value::from(source.as_str()));
+        charges.push(charge);
     }
-    let mut reconciliation = PyDict::new();
-    let spent = charges.len() as i64;
-    reconciliation.set("charges", PyValue::List(charges));
-    reconciliation.set("spent", PyValue::int(spent));
+    let mut reconciliation = CampaignRecord::object();
+    let spent = charges.len();
+    reconciliation.set_record("charges", CampaignRecord::array(charges));
+    reconciliation.set("spent", Value::from(spent));
     // plan_26111708 B L8: the cap owner is the explorer's `recipe.sh simulate --cap` (the retired recipe.py is gone).
     reconciliation.set(
         "cap_owner",
-        py("vllm-recipe-explorer recipe.sh simulate --cap — 잔여 = cap − spent(cap 값은 여기에 적지 않는다)"),
+        Value::from("vllm-recipe-explorer recipe.sh simulate --cap — 잔여 = cap − spent(cap 값은 여기에 적지 않는다)"),
     );
-    doc.set("reconciliation", PyValue::Dict(reconciliation));
-    let prior = doc.get("reentry").and_then(dict_of).is_some();
+    doc.set_record("reconciliation", reconciliation);
+    let prior = doc.value().get("reentry").is_some_and(CampaignField::is_object);
     if fresh || !prior {
-        let mut r = PyDict::new();
-        r.set("status", py("proposed"));
-        r.set("reason", py("lite_verdict=server_failed"));
-        r.set("charge_key", key);
-        r.set("proposed_utc", utc.map(py).unwrap_or(PyValue::None));
-        r.set("routes", str_list(REENTRY_ROUTES.iter().map(|(_, v)| v.to_string()).collect()));
-        r.set("decision", PyValue::None);
-        r.set("gate", py("사람 승인(대화 평면) → campaign_init --reentry-decide 로 기록 · 자동 실행 ✗"));
-        doc.set("reentry", PyValue::Dict(r));
+        let mut proposal = CampaignRecord::object();
+        proposal.set("status", Value::from("proposed"));
+        proposal.set("reason", Value::from("lite_verdict=server_failed"));
+        proposal.set_record("charge_key", key);
+        proposal.set("proposed_utc", json!(utc));
+        proposal.set("routes", json!(REENTRY_ROUTES.map(|(_, route)| route)));
+        proposal.set("decision", Value::Null);
+        proposal.set("gate", Value::from("사람 승인(대화 평면) → campaign_init --reentry-decide 로 기록 · 자동 실행 ✗"));
+        doc.set_record("reentry", proposal);
     }
     Ok(verdict)
 }

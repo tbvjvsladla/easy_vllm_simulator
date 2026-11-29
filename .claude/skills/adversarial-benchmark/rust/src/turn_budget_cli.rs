@@ -16,12 +16,12 @@
 use crate::argv::{self, turn_budget_args as arg, Outcome, TURN_BUDGET};
 use crate::campaign_record::CampaignRecord;
 use crate::cli::{PrintFailure, Streams};
-use crate::pystr::PyStr as CallerText;
+use agent_runtime_support::text::CodePointString as CallerText;
 use crate::report_support::{json_text, JsonText};
 use crate::stdout::OutputFailure;
 use crate::terminal;
 use agent_runtime_support::decimal::BigInt;
-use agent_runtime_support::pystr::PyStr as Text;
+use agent_runtime_support::text::CodePointString as Text;
 use agent_runtime_support::pyvalue::DumpError;
 use agent_runtime_support::serde_json::Value;
 use role_contract::pyprofile::{self, encode_stream, EncodeFailure, Errors, TextProfile};

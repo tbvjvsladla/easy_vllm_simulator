@@ -20,8 +20,9 @@ use crate::model_files::join;
 use crate::pyexpr::Res;
 use crate::stdio::{inherited_stdout, os_failure, TextStdout};
 use crate::transform_cli::{read_process_stdin, Console};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::text::CodePointString;
 use std::io::IsTerminal;
 
 /// The program name of `sys.argv[0]` in the normal command line (the usage says `cleanup_docker.py`).
@@ -202,8 +203,8 @@ pub fn exit_status(exit: &Thrown) -> i32 {
 /// Runs `main(canonical_only=False)` over `argv` (the whole `sys.argv`).
 pub fn run(
     console: &mut dyn CleanupConsole,
-    repo: &PyValue,
-    argv: &[PyStr],
+    repo: Res<&CodePointString>,
+    argv: &[CodePointString],
     columns: Option<&str>,
     tracing: bool,
 ) -> End {
@@ -211,7 +212,7 @@ pub fn run(
         &mut World { console, tracing },
         repo,
         argv,
-        &PyValue::Bool(false),
+        false,
         columns,
     );
     match outcome {
@@ -247,6 +248,6 @@ pub fn run_process(args: &[PyStr], columns: Option<&str>) -> i32 {
     };
     let mut argv = vec![PyStr::new(PROGRAM)];
     argv.extend(args.iter().cloned());
-    let end = run(&mut console, &PyValue::Str(repo), &argv, columns, false);
+    let end = run(&mut console, Ok(&repo), &argv, columns, false);
     conclude(&mut console, end)
 }

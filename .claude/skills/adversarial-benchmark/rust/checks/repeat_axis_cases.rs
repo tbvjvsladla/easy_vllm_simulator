@@ -658,7 +658,7 @@ mod r44_routes {
     use super::{command, data_path, owner_root, Scratch, CLI, OWNER_REL};
     use std::path::Path;
     use std::process::Command;
-    use agent_runtime_support::pystr::PyStr;
+    use agent_runtime_support::text::CodePointString as PyStr;
     use agent_runtime_support::pyvalue::{PyDict, PyValue};
     use sweep_stop::repeat_owner::{CampaignOwner, ConfiguredCampaignOwner};
 

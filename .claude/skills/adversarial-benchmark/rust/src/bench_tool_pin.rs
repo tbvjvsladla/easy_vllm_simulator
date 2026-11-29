@@ -18,7 +18,7 @@ use crate::dataset_prep::{is_os_or_value_error, read_text};
 use crate::guidellm::Failure;
 use crate::pydyn::{ensure_hashable, iterate, Text};
 use crate::pyjson::{loads_text, loads_text_objects, LoadError};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{DictKey, NonStringKey, PyDict, PyValue};
 use agent_runtime_support::serde_json::{self, Value};
 use std::collections::BTreeSet;

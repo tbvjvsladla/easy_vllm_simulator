@@ -18,7 +18,7 @@
 //! usage errors is this helper's private domain (unsupported text profile, a retired flag, a sidecar that cannot be created).
 
 use crate::cli::{write_stderr, Streams};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::repeat_api_cli::print_failed;
 use role_contract::pyprofile::TextProfile;
 use role_contract::topology_cli::{run as run_native, Environment};

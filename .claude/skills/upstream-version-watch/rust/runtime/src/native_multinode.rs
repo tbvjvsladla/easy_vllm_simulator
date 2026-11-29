@@ -9,7 +9,7 @@
 
 use crate::gate_cli::{self, Values};
 use crate::shell_json::{Field, ShellJson};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{json, Map, Value};
 use recipe_runtime::cliparse::{Kind, Opt, Spec, Value as ArgValue};

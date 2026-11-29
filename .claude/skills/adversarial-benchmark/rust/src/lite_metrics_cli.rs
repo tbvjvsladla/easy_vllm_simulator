@@ -21,7 +21,7 @@ use crate::cli::{
 use crate::guidellm::Failure;
 use crate::lite_metrics::{build_reading, judge_measurement};
 use crate::pyfs::{os_error_class, os_string};
-use crate::pystr::{EncodeFailure, PyStr};
+use agent_runtime_support::text::{EncodeFailure, CodePointString as PyStr};
 use crate::pyvalue::PyValue;
 use crate::terminal;
 use std::io::Write;

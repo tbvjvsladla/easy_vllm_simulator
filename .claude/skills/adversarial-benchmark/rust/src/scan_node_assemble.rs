@@ -10,7 +10,7 @@
 //!
 //! Both are decided before the argparse interface of the original (like `--narrow-env-mode`), so the original usage and help stay as they were.
 
-use crate::pystr::PyStr as BStr;
+use agent_runtime_support::text::CodePointString as BStr;
 use crate::scan_node_build_method::{
     initialize_at, parse_capability, CAPABILITY_FLAG, METHOD_FLAG,
 };

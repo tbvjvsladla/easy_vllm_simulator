@@ -7,7 +7,7 @@
 //! of 8192 bytes or more fails inside the `print` that produced it (an uncaught `OSError`, status 1). [`TextStdout`] reproduces
 //! exactly that sequence over any [`Write`] sink, and every write, read and flush result is looked at, never dropped.
 
-use agent_runtime_support::failure::Failure;
+use agent_runtime_support::text::Failure;
 use std::io::Write;
 
 /// The text layer's chunk size (`TextIOWrapper._CHUNK_SIZE`).

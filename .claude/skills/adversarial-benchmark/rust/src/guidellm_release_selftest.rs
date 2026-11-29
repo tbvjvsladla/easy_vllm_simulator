@@ -10,7 +10,7 @@ use crate::guidellm_release::{
 };
 use crate::pydyn::{as_get_target, subscript};
 use crate::pyfs;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use std::io::{Cursor, Read};
 

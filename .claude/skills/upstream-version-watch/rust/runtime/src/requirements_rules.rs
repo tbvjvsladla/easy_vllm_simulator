@@ -11,7 +11,7 @@
 
 use crate::http_direct::PyException;
 use crate::py_errors::{attribute_error, builtin, not_a_container, not_iterable};
-use agent_runtime_support::pystr::{is_python_space, PyStr};
+use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
 use agent_runtime_support::pyvalue::{PyValue, Typed};
 
 /// `BASE_PROVIDED`: packages the base image provides; a requirement of one of them is dropped.

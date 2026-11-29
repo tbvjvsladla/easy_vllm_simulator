@@ -10,7 +10,7 @@
 //!
 //! The texts are decoded file contents (valid characters), so everything works on `&[char]`.
 
-use crate::pystr::{is_decimal_digit, is_python_space};
+use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, is_space_point as is_python_space};
 
 fn is_space(character: char) -> bool {
     is_python_space(u32::from(character))
@@ -20,7 +20,7 @@ fn is_space(character: char) -> bool {
 /// Unicode 15.0.0 table. Rust's own alphanumeric class is not used: it counts combining marks such as U+0345 that
 /// CPython does not.
 fn is_word(character: char) -> bool {
-    crate::pystr::is_python_word(u32::from(character))
+    agent_runtime_support::text::is_word_point(u32::from(character))
 }
 
 fn is_ascii_digit(character: char) -> bool {
@@ -753,7 +753,7 @@ fn digits_after_name(text: &[char]) -> Result<Option<num_bigint::BigInt>, ScanFa
         if at == from {
             continue;
         }
-        let group = crate::pystr::PyStr::new(&to_string(&text[from..at]));
+        let group = agent_runtime_support::text::CodePointString::new(&to_string(&text[from..at]));
         return match crate::pynumber::int_from_str(&group) {
             Ok(number) => Ok(Some(number)),
             Err(error) => Err(ScanFailure {

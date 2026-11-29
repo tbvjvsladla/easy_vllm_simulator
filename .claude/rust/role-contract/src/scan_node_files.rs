@@ -10,7 +10,7 @@ use crate::scan_node::{
 use crate::scan_node_probe::Interconnect;
 use agent_runtime_support::pydyn::iterate;
 use agent_runtime_support::pysort::{py_eq, sorted_by_key};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{json, Map, Value};
 use agent_runtime_support::text::{decode_utf8, is_space, DecodeReason};

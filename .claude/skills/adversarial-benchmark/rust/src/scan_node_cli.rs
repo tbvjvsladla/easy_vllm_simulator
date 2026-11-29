@@ -20,11 +20,11 @@
 use crate::argv::{parse_with, ActionDef, Conversion, Kind, Outcome, Spec};
 use crate::campaign_record::{CampaignField as ReportField, CampaignRecord as ScanReport};
 use crate::cli::{on_large_stack, write_stderr, Streams, TRACEBACK_HEADER};
-use crate::pystr::PyStr as BStr;
+use agent_runtime_support::text::CodePointString as BStr;
 use crate::scan_node_build_method::{self as method_cli, CAPABILITY_FLAG, METHOD_FLAG};
 use crate::terminal;
 use agent_runtime_support::decimal::BigInt;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
 use role_contract::build_method::{BuildMethod, Error as MethodError, ManifestPolicy};

@@ -6,7 +6,7 @@
 //! here reads a Python file, runs Python or claims that it ran. An exception that escaped through a site this table does not hold (for example a
 //! `ValueError` raised inside `packaging.version`) is reported by its `Class: message` block alone.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 pub const STDLIB_PREFIX: &str = "/usr/lib/python3.12";
 

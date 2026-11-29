@@ -23,10 +23,11 @@ use crate::dto::encode;
 use crate::dto_decode::{decode_args, decode_kwargs};
 use crate::http_direct::PyException;
 use crate::wheel_api::exception_row;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pycall::{required, Param, Signature};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::json::call::{required, Param, Signature};
+use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::pyjson::loads_text_objects;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 pub const SCHEMA: &str = "classify_failure-api/1";
@@ -46,11 +47,11 @@ pub enum Operation {
     MatchedLines,
 }
 
-fn default_max_lines() -> PyValue {
-    PyValue::int(DEFAULT_MAX_LINES)
+fn default_max_lines() -> Value {
+    Value::from(DEFAULT_MAX_LINES)
 }
-fn default_max_chars() -> PyValue {
-    PyValue::int(DEFAULT_MAX_CHARS)
+fn default_max_chars() -> Value {
+    Value::from(DEFAULT_MAX_CHARS)
 }
 
 impl Operation {
@@ -320,11 +321,14 @@ pub fn answer(line: &PyStr) -> PyValue {
         Err(row) => return row,
     };
     let signature = request.operation.signature();
-    let ended = match signature.bind(&request.args, &request.kwargs) {
+    let ended = match signature.bind_values(
+        &request.args,
+        request.kwargs.iter().map(|(key, value)| (key, value)),
+    ) {
         Err(failure) => Ended::Exception(Box::new(crate::py_errors::utf8_binding_error(failure))),
         Ok(bound) => {
             let values: Vec<PyValue> = (0..signature.params.len())
-                .map(|i| bound[i].clone())
+                .map(|i| bound[i].as_ref().clone())
                 .collect();
             run(&request, &values)
         }

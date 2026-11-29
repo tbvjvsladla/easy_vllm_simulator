@@ -11,7 +11,7 @@
 //! * `pattern_cases` holds the line shapes of an error text that the classifier counts as an exception, and the ones it does not.
 
 use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::observe::same_value;

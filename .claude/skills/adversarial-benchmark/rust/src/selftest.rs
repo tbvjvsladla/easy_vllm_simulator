@@ -401,7 +401,7 @@ pub fn run_self_test() -> SelfTestReport {
     }
     let names: Vec<String> = failures
         .iter()
-        .map(|name| crate::pystr::PyStr::new(name).repr())
+        .map(|name| agent_runtime_support::text::CodePointString::new(name).repr())
         .collect();
     SelfTestReport {
         stdout,

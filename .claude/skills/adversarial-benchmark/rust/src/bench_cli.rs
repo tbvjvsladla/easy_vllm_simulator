@@ -20,7 +20,7 @@ use crate::cli::{
 };
 use crate::parse_bench::measure_record;
 use crate::pyjson::{decode_file_text, loads_text, LoadError};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::terminal;
 
 const NATIVE_HELP: &str = "parse_bench Rust-only commands (the legacy options are unchanged; see -h):\n  parse_bench self-test     native checks on in-memory fixtures (not a measurement)\n  parse_bench native-help   this text\n";

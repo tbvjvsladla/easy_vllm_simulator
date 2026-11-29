@@ -28,7 +28,7 @@ use crate::bench_preset::{
 use crate::bench_preset_cli::Runtime;
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_api_cli::{
     exception_record, operation_lines, print_failed, print_text, strings, value_record,

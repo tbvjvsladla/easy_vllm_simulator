@@ -15,7 +15,7 @@
 
 use crate::help_layouts::Layout;
 use crate::pynumber::{float_from_str, int_from_str};
-use crate::pystr::{is_decimal_digit, PyStr};
+use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
 use num_bigint::BigInt;
 
 /// The program name argparse derives from `sys.argv[0]` of the original `sweep_stop.py`.

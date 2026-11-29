@@ -5,7 +5,7 @@ use crate::business::text_comment_index;
 use crate::host::Host;
 use crate::textfile::TextStream;
 use crate::thrown::{encode_thrown, Ctor, Done, Thrown};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{json, Map, Value};
 use agent_runtime_support::yaml::{self, YamlError};
@@ -54,7 +54,7 @@ pub fn is_file(world: &mut World<'_>, path: &PyStr) -> bool {
     found
 }
 
-fn failure_thrown(failure: agent_runtime_support::failure::Failure) -> Box<Thrown> {
+fn failure_thrown(failure: agent_runtime_support::text::Failure) -> Box<Thrown> {
     Thrown::plain(Raised::from(failure))
 }
 
@@ -211,7 +211,7 @@ fn flat_line(out: &mut Map<String, Value>, line: &str) {
     let points = s.code_points();
     let leading = points
         .iter()
-        .position(|&c| !agent_runtime_support::pystr::is_python_space(c))
+        .position(|&c| !agent_runtime_support::text::is_space_point(c))
         .unwrap_or(points.len());
     // `s.lstrip().startswith("#")`
     if points.get(leading) == Some(&u32::from('#')) {

@@ -26,7 +26,7 @@ use crate::wheel_traceback::{
     MAIN_ITERATE, MAIN_MATCH, MAIN_NAME, MAIN_NEAREST, MAIN_PRINT_NO_ASSETS, MAIN_PRINT_NO_CUDA,
     MAIN_PRINT_RESULT, MAIN_REQUESTED_MAJOR, MAIN_REQUESTED_MINOR, NEAREST_GENERATOR,
 };
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,

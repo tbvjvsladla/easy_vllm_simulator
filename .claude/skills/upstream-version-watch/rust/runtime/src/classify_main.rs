@@ -21,7 +21,7 @@ use crate::thrown::Done;
 use crate::torch_main::Refusal;
 use crate::wheel_main::ascii_encode_error;
 use agent_runtime_support::json;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::{Map, Value as JsonValue};
 use fancy_regex::Regex;

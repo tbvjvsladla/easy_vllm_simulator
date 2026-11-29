@@ -19,7 +19,7 @@ use crate::py_errors::{builtin, os_error_with_filename};
 use crate::shell_json::strip;
 use crate::textfile::{StreamFailure, TextStream};
 use crate::unicode_escape::{decode, EscapeFailure, InvalidEscape};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 use fancy_regex::Regex;
 use num_bigint::BigInt;

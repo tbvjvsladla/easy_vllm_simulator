@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use sweep_stop::classify_cell_cli::run;
 use sweep_stop::classify_cell_owner::Owners;
 use sweep_stop::cli::Streams;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use sweep_stop::stdout::StdoutProfile;
 
 fn main() -> ExitCode {

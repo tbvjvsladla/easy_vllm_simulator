@@ -2,7 +2,7 @@
 //! `str.__repr__`, taken from the common package.
 
 use super::flags::Key;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 /// `repr(text)` for a string given as code points.
 pub fn text_repr(points: &[u32]) -> String {

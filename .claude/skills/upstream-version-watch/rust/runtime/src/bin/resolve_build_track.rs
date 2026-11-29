@@ -1,4 +1,4 @@
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 use upstream_runtime::cli::run_process;

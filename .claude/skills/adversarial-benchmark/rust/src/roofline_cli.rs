@@ -7,7 +7,7 @@
 use crate::argv::{self, roofline_args as arg, Outcome, ROOFLINE};
 use crate::campaign_record::CampaignRecord as JsonRecord;
 use crate::cli::{on_large_stack, print_failed, raise, write_stderr, Streams};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::roofline::{measure_moe_bytes, run_record, RooflineOptions, Stop};
 use crate::terminal;
 use num_bigint::BigInt;

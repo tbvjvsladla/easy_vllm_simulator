@@ -10,7 +10,7 @@ use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pyfs;
-use crate::pystr::{is_python_digit, is_python_space, lit, PyStr};
+use agent_runtime_support::text::{is_digit_point as is_python_digit, is_space_point as is_python_space, lit, CodePointString as PyStr};
 use crate::pyvalue::{DumpError, PyValue};
 use crate::repeat_api_cli::load_failure;
 use agent_runtime_support::json::wire::{Record, Text};

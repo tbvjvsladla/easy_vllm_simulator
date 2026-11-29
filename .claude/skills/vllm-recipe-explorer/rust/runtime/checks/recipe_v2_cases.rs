@@ -515,7 +515,7 @@ fn injected(metric: &str, expected: PyValue, fail_from_call: Option<usize>) -> C
             let number = calls.fetch_add(1, Ordering::SeqCst) + 1;
             match fail_from_call {
                 Some(first) if number >= first => Err(
-                    agent_runtime_support::failure::Failure::new("ValueError", "injected"),
+                    agent_runtime_support::text::Failure::new("ValueError", "injected"),
                 ),
                 _ => Ok(expected.clone()),
             }

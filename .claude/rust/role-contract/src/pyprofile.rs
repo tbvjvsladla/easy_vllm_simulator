@@ -14,7 +14,7 @@
 //!
 //! The profile is a thread-local scope ([`with_profile`]) so that the path, Git and report code reads one answer.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::text::{decode_ascii, decode_utf8, surrogateescaped};
 use std::cell::RefCell;
 use std::ffi::OsString;

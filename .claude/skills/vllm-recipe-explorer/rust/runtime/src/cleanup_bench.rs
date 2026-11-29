@@ -12,7 +12,7 @@ use crate::bench::Case;
 use crate::cleanup_api::{call, resolve, Capture, Defaults, Globals};
 use crate::cleanup_docker::World;
 use crate::pyexpr::Res;
-use agent_runtime_support::failure::Failure;
+use agent_runtime_support::text::Failure;
 use agent_runtime_support::pyjson::loads;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 

@@ -2,8 +2,8 @@
 //! build itself: subscripting, iteration, hashing, equality, `str.join`, `.get` on a non-dict, and
 //! `datetime.timedelta(seconds=value)`. Each failure is the exception (class and message) CPython raises.
 
-use crate::failure::Failure;
-use crate::pystr::PyStr;
+use crate::text::Failure;
+use crate::text::CodePointString as PyStr;
 use crate::pyvalue::{DictKey, NonStringKey, PyDict, PyValue};
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive, Signed, ToPrimitive, Zero};

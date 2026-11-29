@@ -21,7 +21,7 @@ use crate::conformance::Raised;
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::pyjson::loads_text;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use hintlib::core::HintError;
 use hintlib::render_bench_section as rbs;

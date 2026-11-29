@@ -1,5 +1,5 @@
 use super::support::{items, member, text_of, Fixture, Pki, Scratch};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::observe::same_value;

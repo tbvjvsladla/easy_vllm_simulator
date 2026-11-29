@@ -1,7 +1,7 @@
 //! File listing, temporary directories and the argument parser of the model scripts' file handling: what their callers rely on,
 //! observed on directories made for each check.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use recipe_runtime::model_files::{entries_ending_with, PrivateDirectory};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;

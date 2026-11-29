@@ -10,7 +10,7 @@
 use crate::assemble_sweep_meta::ENV_NAMES;
 use crate::captured_process::{captured_text, run_captured_in, Captured, ChildSettings};
 use crate::conformance::Raised;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::PyValue;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

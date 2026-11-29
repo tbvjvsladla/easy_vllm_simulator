@@ -9,7 +9,7 @@
 use crate::dataset_commands::spawn_failure;
 use crate::guidellm::Failure;
 use crate::pyjson::decode_file_text;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::PyValue;
 use rustix::event::{poll, PollFd, PollFlags};
 use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};

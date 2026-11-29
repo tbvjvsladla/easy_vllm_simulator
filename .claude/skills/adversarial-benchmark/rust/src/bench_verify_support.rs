@@ -6,7 +6,7 @@
 
 use crate::conformance::{py_equals, subscript, Raised};
 use crate::dataset_prep::Console;
-use crate::pystr::{is_python_space, PyStr};
+use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
 use crate::pyvalue::PyValue;
 use crate::verify_fixture::{get, or_default, tail};
 use num_traits::ToPrimitive;
@@ -73,13 +73,13 @@ impl<'a> BracketChecks<'a> {
 
     pub fn print(&mut self, line: &str) -> Result<(), Raised> {
         self.console
-            .print(&crate::pystr::PyStr::new(line))
+            .print(&agent_runtime_support::text::CodePointString::new(line))
             .map_err(Raised::from_failure)
     }
 
     /// `sys.stderr.write(text)` / `print(text, file=sys.stderr)`: `text` carries its own newline.
     pub fn write_error(&mut self, text: &str) {
-        self.console.error(&crate::pystr::PyStr::new(text));
+        self.console.error(&agent_runtime_support::text::CodePointString::new(text));
     }
 
     /// `"[...] FAIL %d 건: %s" % (len(failures), failures)`: the list as Python shows it.

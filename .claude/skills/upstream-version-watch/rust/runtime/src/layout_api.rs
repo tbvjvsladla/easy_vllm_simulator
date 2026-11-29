@@ -15,10 +15,10 @@ use crate::layout_rules::{
     DSPARK_ONLY_MARKERS, PLAIN_MTP_COMPONENTS, SPEC_KEY_FLAGS, SPEC_KEY_PATTERN,
 };
 use crate::thrown::{from_failure, Done, Thrown};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pycall::{required, Param, Signature};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::pyjson::loads_text_objects;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::observe::same_value;
@@ -183,7 +183,9 @@ pub fn call(
     kwargs: &PyDict,
 ) -> Done<PyValue> {
     let signature = function.signature();
-    let bound = signature.bind(args, kwargs).map_err(from_failure)?;
+    let bound = signature
+        .bind_values(args, kwargs.iter().map(|(key, value)| (key, value)))
+        .map_err(from_failure)?;
     match function {
         Function::ReadMethodFromConfig => read_method_from_config(world, &bound[0]),
         Function::LoadIndexKeys => load_index_keys(world, &bound[0]),

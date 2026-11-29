@@ -19,7 +19,7 @@ use crate::dataset_prep::{dump_failure, Console};
 use crate::dataset_prep_cli::{exit_status, StreamsConsole};
 use crate::guidellm::Failure;
 use crate::pydyn::Text;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::terminal;
 
 /// Runs the program and returns its exit status. `args` excludes the program name.

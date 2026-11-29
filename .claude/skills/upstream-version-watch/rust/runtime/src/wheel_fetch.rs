@@ -27,7 +27,7 @@ use crate::http_direct::url::RequestUrl;
 use crate::http_direct::{Dial, PyException};
 use crate::wheel_json::{loads_bytes, JsonFailure, JsonSite};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 
 /// The headers of the `Request`, in the original's order.

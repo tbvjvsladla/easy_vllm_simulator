@@ -14,7 +14,7 @@ use crate::wheel_traceback::{
     exception_block, handshake_frames, script, stdlib, traceback, Frame, Underline, CALL_CHAIN,
     DO_OPEN_RAISE, HTTPS_OPEN, OPENER_OPEN, OPENER_OPEN_UNDERSCORE, REQUEST, URLOPEN,
 };
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 const ZIPFILE: &str = "zipfile/__init__.py";
 

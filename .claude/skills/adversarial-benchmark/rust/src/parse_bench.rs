@@ -13,7 +13,7 @@
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::engine_log::{decode_replacing, generation_throughputs};
 use crate::pynumber::{float_from_str, round_to_two_places, PyException};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::PyValue;
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};

@@ -7,7 +7,7 @@
 //! `seed0-toml-<NNN>/owner-record.json`); the production code contains no path, label or expected value. These checks start no Python.
 
 use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use std::path::PathBuf;
 use upstream_runtime::api::render;

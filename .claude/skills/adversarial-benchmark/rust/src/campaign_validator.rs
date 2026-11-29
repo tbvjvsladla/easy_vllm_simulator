@@ -596,8 +596,8 @@ pub fn strip_annotations(doc: &PyDict) -> PyDict {
 pub fn render_declaration(
     template: &str,
     fields: agent_runtime_support::serde_json::Map<String, Value>,
-) -> Result<String, agent_runtime_support::failure::Failure> {
-    use agent_runtime_support::failure::Failure;
+) -> Result<String, agent_runtime_support::text::Failure> {
+    use agent_runtime_support::text::Failure;
 
     let declaration = CampaignRecord::parse(template)
         .map_err(|error| Failure::new("ValueError", &format!("{error:?}")))?;

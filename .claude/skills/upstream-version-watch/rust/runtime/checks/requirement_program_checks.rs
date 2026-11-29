@@ -4,7 +4,7 @@
 //! `R35_REQUIREMENT_REFERENCE`. No Python is started and no original is replayed.
 
 use agent_runtime_support::pyjson::{loads, loads_text};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use std::io::Write;
 use std::path::PathBuf;

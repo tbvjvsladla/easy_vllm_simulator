@@ -208,7 +208,7 @@ pub fn rebase(value: &PyValue, from: &str, to: &str) -> PyValue {
             let mut out = PyDict::new();
             for (key, item) in map.iter() {
                 out.insert(
-                    agent_runtime_support::pystr::PyStr::new(
+                    agent_runtime_support::text::CodePointString::new(
                         &key.to_utf8().expect("UTF-8").replace(from, to),
                     ),
                     rebase(item, from, to),

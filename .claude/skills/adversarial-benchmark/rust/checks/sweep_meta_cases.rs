@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use sweep_stop::assemble_sweep_meta::{assemble, Ending, EnvSource, MapEnv, Produced};
 use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 
 pub const PRODUCER: &str = env!("CARGO_BIN_EXE_assemble_sweep_meta");

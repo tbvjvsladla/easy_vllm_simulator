@@ -19,7 +19,7 @@ use crate::mail_headers::{parse_header_section, redent};
 use crate::py_errors::os_error_with_filename;
 use crate::requirements_rules::{read_metadata_fields, Metadata};
 use crate::tempdir::Provenance;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -113,7 +113,7 @@ fn normalize(name: &str) -> String {
 
 /// The distribution name a child of a `sys.path` entry is filed under, when it is a `.dist-info` / `.egg-info` entry.
 fn filed_name(child: &str) -> Option<String> {
-    let low = agent_runtime_support::pylower::python_lower(child);
+    let low = agent_runtime_support::text::lowercase(child);
     if !(low.ends_with(".dist-info") || low.ends_with(".egg-info")) {
         return None;
     }

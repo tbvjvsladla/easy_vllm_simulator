@@ -15,7 +15,7 @@ use crate::lite_metrics::{
     LiteVerdict, RequestsCheck, LITE_EXIT_CODES, LITE_VERDICT_NAMES,
 };
 use crate::pyjson::loads;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::selftest::SelfTestReport;
 use std::ffi::OsString;

@@ -8,7 +8,7 @@ use crate::argv::{self, Outcome as Parse, BENCH_JSON, ENGINE_LOG, PARSE_BENCH};
 use crate::campaign_record::CampaignRecord;
 use crate::parse_bench::{measure_record, Measurement};
 use crate::pyjson::loads;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::selftest::SelfTestReport;
 use num_bigint::BigInt;
 

@@ -16,7 +16,7 @@ use crate::lite_engine_log::{
 use crate::pyfs::{self, FsFailure};
 use crate::pynumber::{float_from_str, int_from_str, round_to_places, round_to_two_places};
 use crate::pyops::{compare, num_of, Compare, Num};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::serde_json::{Map, Value};

@@ -5,7 +5,7 @@
 //! or claims that it ran; an exception that escaped through a site the table does not hold is reported without frames (see `ABI-r2.md`).
 
 use crate::layout_sites::{Site, SiteFile, SiteId, SITES, STDLIB_PREFIX};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 /// The site record of an id.
 pub fn site(id: SiteId) -> &'static Site {

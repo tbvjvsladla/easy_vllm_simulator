@@ -21,7 +21,7 @@
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::pyfs::{os_error_class, os_string};
-use crate::pystr::{EncodeFailure, PyStr};
+use agent_runtime_support::text::{EncodeFailure, CodePointString as PyStr};
 use crate::pyvalue::{json_key, NonStringKey, PyValue};
 use std::fs::File;
 use std::io::{BufWriter, Write};

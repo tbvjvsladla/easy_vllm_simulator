@@ -43,7 +43,7 @@ use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
 use crate::pydyn::iterate;
 use crate::pyjson::{decode_file_utf8, loads};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_api_cli::{
     exception_record, load_failure, operation_lines, print_failed, print_text, Bound,

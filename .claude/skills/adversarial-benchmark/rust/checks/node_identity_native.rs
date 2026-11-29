@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use sweep_stop::classify_cell_owner::{Owners, CONFIGURATION_ERROR};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 
 const HELPER: &str = env!("CARGO_BIN_EXE_node_identity_resolve");

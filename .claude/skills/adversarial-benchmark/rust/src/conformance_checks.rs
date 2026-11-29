@@ -18,7 +18,7 @@ use crate::conformance::{
 use crate::conformance_native::{native_fixture_value, native_lite_certificate_gates, LiteMetrics};
 use crate::dataset_prep::Console;
 use crate::pyjson::{decode_file_text, loads_text};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::sweep_meta_deployed::{caller_binding, DeployedProducer, ProducerRun};
 use crate::verify_fixture::TemporaryDirectory;
@@ -211,8 +211,8 @@ pub fn main(context: &Context, console: &mut dyn Console) -> Result<i32, Raised>
     report.check(
         "E② campaign_init writer 가 ② 에서 cap 차감(charges)·재발동 제안을 적고 결정 기록 문을 갖는다(cap 값은 적지 않는다)",
         campaign_init.contains("read_lite_verdict")
-            && campaign_init.contains("reconciliation.set(\"charges\", PyValue::List(charges))")
-            && campaign_init.contains("r.set(\"status\", py(\"proposed\"))")
+            && campaign_init.contains("reconciliation.set_record(\"charges\", CampaignRecord::array(charges))")
+            && campaign_init.contains("proposal.set(\"status\", Value::from(\"proposed\"))")
             && campaign_init.contains("--reentry-decide"),
         "",
     );

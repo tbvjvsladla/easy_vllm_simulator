@@ -7,7 +7,7 @@
 //! the first of them in [`Decoded::first_invalid_escape`] so the caller can decide whether the warning is visible. `\N{name}` needs the Unicode name
 //! database, which is not shipped: a well-formed one is [`EscapeFailure::NamedCharacter`].
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 /// The first escape the interpreter would warn about: its text as the warning prints it.
 #[derive(Clone, Debug, PartialEq, Eq)]

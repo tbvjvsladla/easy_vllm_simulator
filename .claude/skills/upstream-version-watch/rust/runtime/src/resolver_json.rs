@@ -1,6 +1,6 @@
 //! Ordered JSON reports from the Torch, NGC and wheel resolvers.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::text::Failure;
 use recipe_runtime::operation_record::{render, string, text, Layout};

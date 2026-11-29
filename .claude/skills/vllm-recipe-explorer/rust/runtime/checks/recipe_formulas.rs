@@ -4,7 +4,7 @@
 //! option set, the hybrid-layer fallback order, stable ranking of equal results, and the benchmark program's shape.
 
 use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 use recipe_runtime::api::answer;
 use recipe_runtime::operation_record::render_line as render;

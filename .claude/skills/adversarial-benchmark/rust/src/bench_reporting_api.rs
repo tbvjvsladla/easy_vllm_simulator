@@ -23,7 +23,7 @@ use crate::bench_naming::{
 use crate::campaign_record::CampaignRecord;
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::render_max_report;
 use crate::render_report::{

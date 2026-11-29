@@ -6,7 +6,7 @@
 //! pool size or a result.
 
 use crate::pyfs::strict_utf8;
-use crate::pystr::{EncodeFailure, PyStr};
+use agent_runtime_support::text::{EncodeFailure, CodePointString as PyStr};
 use ring::digest::{digest, SHA512};
 
 const STATE_WORDS: usize = 624;

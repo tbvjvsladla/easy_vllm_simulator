@@ -12,7 +12,7 @@
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as VerdictDocument};
 use crate::pynumber::{float_call, float_from_str, round_to_places, PyException};
 use crate::pyops::{compare, multiply, num_of, Compare, Num};
-use crate::pystr::{lit, PyStr};
+use agent_runtime_support::text::{lit, CodePointString as PyStr};
 use crate::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::repr_text::format_fixed_decimal;

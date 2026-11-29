@@ -1,7 +1,7 @@
 //! Message construction for text that may hold lone surrogates: `PyStr` pieces and plain `&str` pieces joined in
 //! order, the way `%`-formatting concatenates them.
 
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 /// A piece of a message.
 pub(crate) trait Piece {
@@ -35,7 +35,7 @@ impl<T: Piece + ?Sized> Piece for &T {
 /// `cat!("a", pystr, format!(..))` -> one `PyStr`.
 macro_rules! cat {
     ($($piece:expr),* $(,)?) => {{
-        let mut out = $crate::pystr::PyStr::default();
+        let mut out = ::agent_runtime_support::text::CodePointString::default();
         $( $crate::repeat_text::Piece::push_onto(&$piece, &mut out); )*
         out
     }};

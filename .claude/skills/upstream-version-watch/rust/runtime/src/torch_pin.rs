@@ -13,9 +13,9 @@
 
 use crate::dto_decode::bind_required;
 use crate::pep440::{Refusal, Version};
-use agent_runtime_support::failure::Failure;
+use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::call::{required, Param, Signature, Source};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue, Typed as PyTyped};
 use std::borrow::Cow;
 

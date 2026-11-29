@@ -16,7 +16,7 @@ use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::pyfs;
 use crate::pyjson::{decode_file_text, loads_text};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use std::ffi::OsString;
 use std::io::{Read, Write};

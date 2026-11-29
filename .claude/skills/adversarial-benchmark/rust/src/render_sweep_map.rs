@@ -11,7 +11,7 @@
 //! original's Python operations would.
 
 use crate::guidellm::Failure;
-use crate::pystr::{lit, PyStr};
+use agent_runtime_support::text::{lit, CodePointString as PyStr};
 use crate::report_support::{join_report_items, join_text, py, ReportValue, Res};
 
 pub const RENDER_ERROR: &str = "RenderError";

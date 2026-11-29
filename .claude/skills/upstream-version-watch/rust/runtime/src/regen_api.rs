@@ -25,10 +25,11 @@ use crate::regen_flow::{read_installed_metadata, read_wheel_metadata, FlowError}
 use crate::requirements_rules::{parse_requires, Metadata, BASE_PROVIDED, KNOWN_INCOMPAT};
 use crate::tempdir::{Provenance, TempBase};
 use crate::wheel_api::exception_row;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pycall::{required, Bound, Param, Signature};
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::json::call::{required, Param, Signature};
+use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::pyjson::loads_text_objects;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{Opaque, PyDict, PyValue, Typed};
 use std::cell::RefCell;
 
@@ -52,8 +53,8 @@ pub enum Operation {
     FromInstalled,
 }
 
-fn none_default() -> PyValue {
-    PyValue::None
+fn none_default() -> Value {
+    Value::Null
 }
 
 impl Operation {
@@ -312,7 +313,7 @@ fn installed_profile(environment: &ApiEnvironment<'_>) -> Result<InstalledProfil
 
 fn run(
     operation: Operation,
-    bound: &Bound<'_>,
+    bound: &[std::borrow::Cow<'_, PyValue>],
     environment: &ApiEnvironment<'_>,
     provenance: &mut Provenance,
 ) -> Ended {
@@ -411,7 +412,10 @@ pub fn answer_with(line: &PyStr, environment: &ApiEnvironment<'_>) -> PyValue {
     };
     let mut provenance = Provenance::default();
     let signature = request.operation.signature();
-    let ended = match signature.bind(&request.args, &request.kwargs) {
+    let ended = match signature.bind_values(
+        &request.args,
+        request.kwargs.iter().map(|(key, value)| (key, value)),
+    ) {
         Err(failure) => Ended::Exception(Box::new(crate::py_errors::utf8_binding_error(failure))),
         Ok(bound) => run(request.operation, &bound, environment, &mut provenance),
     };

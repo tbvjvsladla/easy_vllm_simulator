@@ -11,7 +11,7 @@ use crate::layout_main::{main, PROGRAM};
 use crate::layout_sites::SiteId;
 use crate::layout_traceback::render;
 use crate::live::LiveConsole;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 /// How a run of the command line ended, with what its report needs.
 pub struct Run {

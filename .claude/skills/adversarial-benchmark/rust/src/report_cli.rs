@@ -9,7 +9,7 @@
 use crate::argv::{self, Outcome, Spec};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::report_support::Diagnostics;
 use crate::terminal;
 

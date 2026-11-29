@@ -2,7 +2,7 @@
 //! sources that are cheap to pin without a saved observation (path normalization, pointer rules, header window and 8192-byte
 //! chunking, derive kinds). Saved-observation replays are in the B package check `topology_parity_native`.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use role_contract::campaign::{
     active_campaign_id, derive_path, join, normalize, read_declaration, Derived, ModuleSite,
     BOOTSTRAP,
@@ -422,7 +422,7 @@ fn other_combinations_follow_the_startup_rules_and_unsupported_ones_are_named() 
 
 #[test]
 fn stdout_encoding_follows_the_profile_and_stderr_never_fails() {
-    let text = agent_runtime_support::pystr::PyStr::new("é를");
+    let text = agent_runtime_support::text::CodePointString::new("é를");
     assert_eq!(
         encode_stream(&text, Encoding::Utf8, Errors::Strict).expect("utf-8"),
         "é를".as_bytes()
@@ -562,7 +562,7 @@ fn encode_and_os_crashes_carry_their_typed_constructor_details() {
         ("PYTHONCOERCECLOCALE", "0"),
     ])
     .expect("strict C");
-    let camp = agent_runtime_support::pystr::PyStr::new("é");
+    let camp = agent_runtime_support::text::CodePointString::new("é");
     let crash = with_profile(&ascii, || {
         derive(
             "root",
@@ -609,7 +609,7 @@ fn encode_and_os_crashes_carry_their_typed_constructor_details() {
 // ---- R44: the module's own location and the typed `derive_path("root", camp_id=...)` the repeat callers ask ----------------
 
 mod owner_queries {
-    use agent_runtime_support::pystr::PyStr;
+    use agent_runtime_support::text::CodePointString as PyStr;
     use agent_runtime_support::pyvalue::{PyDict, PyValue};
     use role_contract::campaign::{derive_root_path, module_site, ModuleSite};
     use std::path::PathBuf;

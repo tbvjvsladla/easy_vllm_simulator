@@ -7,7 +7,7 @@
 //! uses Unicode rules: `\s` is `str.isspace`, `\d` is a Unicode decimal digit, and `IGNORECASE` compares simple
 //! lower-case mappings plus the equivalences `i`/`ı` and `s`/`ſ`.
 
-use crate::pystr::{is_decimal_digit, is_python_space};
+use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, is_space_point as is_python_space};
 
 const PREFIX: &str = "generation throughput:";
 const SUFFIX: &str = "tokens/s";

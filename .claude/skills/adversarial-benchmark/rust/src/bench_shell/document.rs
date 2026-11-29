@@ -6,7 +6,7 @@ use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::pyfs::os_error_class;
 use crate::pyjson::LoadError;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::io::Write;
 
 /// The exception a failed `json.load`/`json.loads` raises.

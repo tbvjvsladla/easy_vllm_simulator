@@ -24,10 +24,10 @@ use crate::runtime_patch::StdioProfile;
 use crate::thrown::Done;
 use crate::wheel_fetch::{fetch_json_process, url_text, FetchError};
 use crate::wheel_main::{main, ReleaseFetcher, Stop, WheelWorld, PROGRAM};
-use agent_runtime_support::failure::Failure;
+use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::pyjson::loads_text_objects;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 pub const SCHEMA: &str = "resolve_wheel-api/1";

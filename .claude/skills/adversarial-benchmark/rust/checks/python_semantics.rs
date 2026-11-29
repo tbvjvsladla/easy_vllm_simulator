@@ -9,7 +9,7 @@ mod common;
 
 use common::{load_jsonl, text_of};
 use agent_runtime_support::pyjson::{loads, LoadError};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 use sweep_stop::{parse_utc, SweepError};
 

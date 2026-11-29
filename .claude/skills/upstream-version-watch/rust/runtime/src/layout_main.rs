@@ -10,7 +10,7 @@ use crate::layout_rules::{
 use crate::layout_sites::SiteId;
 use crate::main_cmd::{argument_error, basename, exit_with, intern, split_usage};
 use crate::thrown::{Done, Thrown};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{Opaque, PyDict, PyValue, Typed};
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,

@@ -160,7 +160,7 @@ pub enum Parsed {
 }
 
 fn repr(text: &str) -> String {
-    crate::pystr::PyStr::new(text).repr()
+    agent_runtime_support::text::CodePointString::new(text).repr()
 }
 
 /// `_negative_number_matcher` = `^-\d+$|^-\d*\.\d+$`.

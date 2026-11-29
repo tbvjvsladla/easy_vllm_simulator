@@ -10,7 +10,7 @@ use crate::dto::decode_hex;
 use crate::host::{parser_write_failure, Host, Sink};
 use crate::thrown::{Ctor, Done, Thrown};
 use agent_runtime_support::pyjson::loads_text_objects;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::escalation::Raised;
 use std::io::{BufRead, Write};

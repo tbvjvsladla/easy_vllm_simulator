@@ -15,7 +15,7 @@
 //! by the test; no external endpoint, Python, benchmark or original is started.
 
 use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

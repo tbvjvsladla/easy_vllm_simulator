@@ -8,7 +8,7 @@
 //! `notices/NOTICE.md`). A C string is modelled as bytes followed by an implicit NUL.
 
 use crate::error::SweepError;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::PyValue;
 
 const MICROS_PER_SECOND: i64 = 1_000_000;

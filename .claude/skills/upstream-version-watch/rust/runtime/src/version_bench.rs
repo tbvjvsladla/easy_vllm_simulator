@@ -17,7 +17,7 @@ use crate::bench::{benchmark_error, iterations_of, text_of};
 use crate::dto_decode::{decode_args, decode_kwargs};
 use crate::torch_pin::{Raised, Returned};
 use crate::version_api::{resolve_operation, typed_result, Function};
-use agent_runtime_support::failure::Failure;
+use agent_runtime_support::text::Failure;
 use agent_runtime_support::pyjson::loads;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::observe::same_value;

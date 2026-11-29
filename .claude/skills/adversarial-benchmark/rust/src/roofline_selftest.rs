@@ -8,7 +8,7 @@
 //! lookup, the published-size cross-check and the communication-bound regime. The transcript names itself a
 //! self-test and prints no result object, so it cannot be mistaken for evidence about a served model.
 
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::roofline::{
     active_bytes_moe, resolve_accept_len, run, RooflineOptions, Stop, ACCEPT_LEN_ABSENT,

@@ -13,7 +13,7 @@
 //!
 //! Not ported: the temporary-array growth policy (a `Vec` is used per merge) and reverse-sorting (not used here).
 
-use crate::failure::Failure;
+use crate::text::Failure;
 use crate::sort_schedule::sort_with;
 use crate::pynumber::PyException;
 use crate::pyops::{compare, num_of, Compare};
@@ -123,7 +123,7 @@ pub fn comparison_schedule(keys: &[PyValue]) -> ScheduleTrace {
 mod tests {
     use super::*;
     use crate::pynumber::int_from_str;
-    use crate::pystr::PyStr;
+    use crate::text::CodePointString as PyStr;
 
     fn ints(values: &[i64]) -> Vec<PyValue> {
         values.iter().map(|&v| PyValue::int(v)).collect()

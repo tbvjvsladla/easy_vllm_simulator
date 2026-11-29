@@ -15,12 +15,12 @@ use crate::escalation::Raised;
 use crate::memory_cli::write_real_stderr;
 use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::model_api::encode;
-use crate::model_files::join;
+use crate::model_files::{fspath, join};
 use crate::pyexpr::Res;
 use crate::transform_cli::Console;
-use agent_runtime_support::failure::Failure;
+use agent_runtime_support::text::Failure;
 use agent_runtime_support::pyjson::loads_text_objects;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 fn rebase_text(text: &PyStr, root: &PyStr) -> PyStr {
@@ -347,7 +347,13 @@ pub fn run_cli_case(case: &Case, root: &PyStr, columns: Option<&str>) -> (i32, P
         }
     };
     let mut console = Controlled::new();
-    let end = run(&mut console, &globals.repo, &globals.argv, columns, true);
+    let end = run(
+        &mut console,
+        fspath(&globals.repo, false),
+        &globals.argv,
+        columns,
+        true,
+    );
     let status = match &end {
         End::Returned => {
             row.set("kind", PyValue::str("return"));

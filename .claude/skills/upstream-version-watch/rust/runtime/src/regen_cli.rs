@@ -13,7 +13,7 @@ use crate::live::LiveConsole;
 use crate::regen_main::{main, script_file, BaseChoice, RegenWorld, Stop, PROGRAM};
 use crate::runtime_patch::StdioProfile;
 use crate::torch_main::{Refusal, REFUSAL_STATUS};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 

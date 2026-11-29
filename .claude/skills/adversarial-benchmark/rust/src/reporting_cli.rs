@@ -29,7 +29,7 @@ use crate::json_stream::{dump_indented, open_for_writing, write_text_once, FileS
 use crate::lite_metrics::{build_reading, read_lite_verdict_record, LiteVerdict};
 use crate::ospath;
 use crate::pyfs;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::PyValue;
 use crate::render_max_report;
 use crate::render_report::{
@@ -257,7 +257,7 @@ fn is_utc_second_text(text: &PyStr) -> bool {
             10 => point == u32::from('T'),
             13 | 16 => point == u32::from(':'),
             19 => point == u32::from('Z'),
-            _ => crate::pystr::is_decimal_digit(point),
+            _ => agent_runtime_support::text::is_decimal_point(point),
         })
 }
 

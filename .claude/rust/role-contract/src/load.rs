@@ -5,7 +5,7 @@
 //! carries the reader's message and position only; it claims no Python traceback chain.
 
 use crate::{pyprofile::fs_decode, FrameRoot, SourceFrame, OWNER_FILE};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml::{self, YamlError};
 use std::ffi::OsStr;

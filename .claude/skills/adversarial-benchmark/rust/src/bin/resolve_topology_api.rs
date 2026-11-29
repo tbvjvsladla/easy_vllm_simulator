@@ -2,7 +2,7 @@ use std::io::{stderr, stdin, stdout};
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 use sweep_stop::cli::{on_large_stack, Streams};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use sweep_stop::resolve_topology_api::run;
 use sweep_stop::stdout::StdoutProfile;
 

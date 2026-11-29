@@ -21,7 +21,7 @@ use crate::tempdir::{with_temporary_directory, Provenance, TempBase};
 use crate::urlretrieve::{urlretrieve, urlretrieve_text};
 use crate::wheel_fetch::FetchError;
 use crate::zip_archive::{ZipArchive, ZipError};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 use std::path::Path;
 

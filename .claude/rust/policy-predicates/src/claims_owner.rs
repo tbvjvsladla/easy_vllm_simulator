@@ -147,8 +147,8 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C2() -> R {
 
 struct FixedClock;
 impl role_contract::scan_node_manifest::Clock for FixedClock {
-    fn local_hour(&self) -> agent_runtime_support::pystr::PyStr {
-        agent_runtime_support::pystr::PyStr::new("2026-01-01T00")
+    fn local_hour(&self) -> agent_runtime_support::text::CodePointString {
+        agent_runtime_support::text::CodePointString::new("2026-01-01T00")
     }
 }
 

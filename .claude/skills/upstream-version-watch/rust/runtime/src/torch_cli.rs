@@ -20,7 +20,7 @@ use crate::pyhash::{os_entropy, parse_hash_seed, HashSecret};
 use crate::thrown::Thrown;
 use crate::torch_main::{main, Fetcher, Refusal, Stop, TorchWorld, PROGRAM, REFUSAL_STATUS};
 use crate::torch_traceback::{render, Site};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::os::unix::ffi::OsStrExt;
 
 /// How a run ended, with what its report needs.

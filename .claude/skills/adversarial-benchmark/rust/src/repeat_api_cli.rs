@@ -18,7 +18,7 @@
 use crate::cli::{on_large_stack, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
 use crate::pyjson::{loads_text, loads_text_objects, LoadError};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_axis::{
     band_pct, repetition_established, summarize_compat, SummarizeRequest, AGGREGATE_KEYS,

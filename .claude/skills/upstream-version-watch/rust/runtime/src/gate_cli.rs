@@ -2,7 +2,7 @@
 //! recipe package (usage, help, error text and exit status 2 as argparse writes them) and the plain output of a command line that is a thin
 //! wrapper over a pure computation.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use num_traits::ToPrimitive;
 use recipe_runtime::cliparse::{parse, Outcome, Spec, Value};
 use std::collections::BTreeMap;

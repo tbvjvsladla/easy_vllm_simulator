@@ -9,7 +9,7 @@
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::pyjson::{decode_file_text, loads_text, LoadError};
-use crate::pystr::{EncodeFailure, PyStr};
+use agent_runtime_support::text::{EncodeFailure, CodePointString as PyStr};
 use crate::pyvalue::PyValue;
 use std::ffi::OsString;
 use std::io::Write;

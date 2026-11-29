@@ -34,7 +34,7 @@ use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pydyn::{dict_of, is_text};
 use crate::pyjson::{decode_file_text, loads_text};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::selftest::SelfTestReport;
 use crate::stdout::StdoutProfile;

@@ -4,7 +4,7 @@
 //! The callers supply comparisons so missing order (such as NaN) and
 //! the first failing comparison are preserved.
 
-use crate::failure::Failure;
+use crate::text::Failure;
 
 type Less<'a> = &'a dyn Fn(usize, usize) -> Result<bool, Failure>;
 

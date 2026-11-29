@@ -10,7 +10,7 @@
 
 use crate::http_direct::PyException;
 use crate::py_errors::{os_error_with_filename, with_message};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};

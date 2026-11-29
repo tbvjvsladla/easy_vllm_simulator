@@ -3,7 +3,7 @@
 
 use crate::guidellm::Failure;
 use crate::pyops::Num;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::repr_text::{
     format_exponent_decimal, format_fixed_decimal, format_general_decimal,

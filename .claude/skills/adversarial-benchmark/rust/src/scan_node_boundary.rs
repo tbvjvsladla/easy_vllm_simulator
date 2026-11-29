@@ -4,7 +4,7 @@
 //! with the C library's `localtime_r`, exactly the source of Python's `datetime.now()`. A check supplies [`FixedClock`] with a
 //! literal hour and its provenance instead of pretending to be the current time.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use role_contract::scan_node_files::{FileFault, Files};
 use role_contract::scan_node_manifest::Clock;
 use std::ffi::{c_char, c_int, c_long};

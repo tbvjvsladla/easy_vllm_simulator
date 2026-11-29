@@ -14,7 +14,7 @@ use crate::campaign::{self, is_file, os_class, os_error_message, os_error_text, 
 use crate::load::{load_yaml_at, LoadFailure};
 use agent_runtime_support::json::wire;
 use agent_runtime_support::pyjson::{loads, utf8_error_text};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{json, Map, Value};
 use agent_runtime_support::text::is_space;

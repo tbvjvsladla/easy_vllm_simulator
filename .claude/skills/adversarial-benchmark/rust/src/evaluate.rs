@@ -7,7 +7,7 @@
 
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::error::SweepError;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::PyValue;
 use crate::utc::{parse_utc_field, UtcInstant};
 use crate::FULL_REPEATS_MIN;

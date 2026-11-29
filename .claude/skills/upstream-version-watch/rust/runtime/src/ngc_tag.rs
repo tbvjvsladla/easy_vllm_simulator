@@ -111,7 +111,7 @@ impl Raised {
         error
     }
 
-    fn from_failure(failure: agent_runtime_support::failure::Failure) -> Raised {
+    fn from_failure(failure: agent_runtime_support::text::Failure) -> Raised {
         let message = failure.message;
         Raised::Exception(Box::new(Row {
             class: failure.class,

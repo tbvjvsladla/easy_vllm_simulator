@@ -12,7 +12,7 @@
 //! The recursion of `_joinrealpath` through link targets is bounded ([`MAX_LINK_DEPTH`]); the interpreter's own limit is a stack depth, so a
 //! chain beyond the bound is named ([`PathFailure::TooDeep`]) and not decided.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use recipe_runtime::stdio::os_failure;
 use std::collections::HashMap;
 use std::ffi::OsStr;

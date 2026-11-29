@@ -34,7 +34,7 @@ use crate::classify_cell::{
 use crate::conformance::{py_equals, splitlines, Raised};
 use crate::dataset_prep::Console;
 use crate::owner_bridge::OwnerBridge;
-use crate::pystr::{is_decimal_digit, PyStr};
+use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
 use crate::pyvalue::{PyDict, PyValue};
 use crate::render_report::{
     lite_identity_compat, LITE_BENCH_TOOL, MEASUREMENT_CONFIG_KEYS, MEASUREMENT_CONFIG_TITLE,

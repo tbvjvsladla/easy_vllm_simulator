@@ -13,7 +13,7 @@
 //! `SHIM_OUT`, `SHIM_PLAN`); the files keep their names, keys and order.
 
 use crate::pyjson::loads;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use std::io::Write;
 use std::path::{Path, PathBuf};

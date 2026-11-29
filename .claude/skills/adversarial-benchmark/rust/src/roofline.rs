@@ -19,7 +19,7 @@ use crate::pynumber::{
     round_to_places, PyException,
 };
 use crate::pyops::{compare, num_of, Compare, Num};
-use crate::pystr::{is_decimal_digit, PyStr};
+use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
 use crate::pyvalue::{PyDict, PyValue};
 use crate::report_support::ReportValue;
 use agent_runtime_support::repr_text::format_fixed_decimal;

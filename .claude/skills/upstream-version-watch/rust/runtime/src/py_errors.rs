@@ -7,8 +7,8 @@
 
 use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::{Link, PyException};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 
 /// An exception of `module` raised with only a message: `args == (message,)`, no captured attributes.

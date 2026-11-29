@@ -9,7 +9,7 @@ use crate::bench_tool_pin::{
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::pyfs;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 
 fn text(value: &str) -> PyValue {

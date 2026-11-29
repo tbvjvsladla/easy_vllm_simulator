@@ -6,7 +6,7 @@ use super::{Console, Context, Done, Stop};
 use crate::campaign_record::{CampaignField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
 use crate::pynumber::{float_from_str, int_from_float, int_from_str, round_to_places};
-use crate::pystr::{is_python_space, PyStr};
+use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
 use crate::pyvalue::float_repr;
 use crate::repeat_text::cat;
 use num_bigint::{BigInt, Sign};

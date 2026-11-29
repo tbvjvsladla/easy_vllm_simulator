@@ -8,7 +8,7 @@
 //! restricted by file modes. The native process-level capture on the real Git fixtures is a separate, later cohort.
 
 use agent_runtime_support::pyjson;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 use role_contract::manifest_gate::{BranchProbe, OWNER_FRAMES};
 use role_contract::manifest_gate_cli::{execute, parse_exact, print_failure, MAIN_FRAMES};

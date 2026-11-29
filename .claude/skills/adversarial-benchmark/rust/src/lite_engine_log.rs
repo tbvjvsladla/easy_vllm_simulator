@@ -25,7 +25,7 @@
 //! The decoding of the file (`open(path, encoding="utf-8", errors="replace")` with universal newlines) is
 //! [`decode_log_text`].
 
-use crate::pystr::{is_decimal_digit, is_python_space};
+use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, is_space_point as is_python_space};
 
 type Text<'a> = &'a [char];
 /// Range of the capture group in the text, `start..end` in characters.

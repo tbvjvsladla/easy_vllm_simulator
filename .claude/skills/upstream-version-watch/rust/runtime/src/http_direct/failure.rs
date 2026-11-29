@@ -10,7 +10,7 @@
 //! [`ssl_cert_verification_error`]) are the ones it needs for the TLS and CONNECT failures it models.
 
 use agent_runtime_support::pyjson::utf8_error_text;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 use num_bigint::BigInt;
 

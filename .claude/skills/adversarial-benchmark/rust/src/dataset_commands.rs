@@ -16,7 +16,7 @@ use crate::pyfs;
 use crate::pyjson::loads_text;
 use crate::pynumber::{float_from_int, int_call};
 use crate::pysort::py_eq;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};

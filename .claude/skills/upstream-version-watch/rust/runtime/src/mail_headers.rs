@@ -13,7 +13,7 @@
 //! * `From ` on the first line is the envelope line and no header; as the last line of the section it ends parsing; elsewhere it is skipped. A
 //!   continuation before any header, and a line starting with `:`, are skipped.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 fn code(ch: char) -> u32 {
     u32::from(ch)

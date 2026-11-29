@@ -7,8 +7,8 @@
 //! (a child that writes straight to the descriptor comes out before it).
 
 use crate::gate_cli::{self, Values};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 use recipe_runtime::cliparse::{exit_with_text, Kind, Opt, Positional, Spec};
 use recipe_runtime::memory::{self, GateArguments, Host, LogChoice, Provider};
@@ -405,7 +405,7 @@ impl Host for GateHost {
 }
 
 mod memory_res {
-    pub type Res<T> = Result<T, agent_runtime_support::failure::Failure>;
+    pub type Res<T> = Result<T, agent_runtime_support::text::Failure>;
 }
 
 fn show_gate_value(value: Option<&Record>) -> String {

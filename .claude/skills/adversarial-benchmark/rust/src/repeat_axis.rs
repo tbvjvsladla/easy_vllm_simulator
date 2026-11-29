@@ -15,7 +15,7 @@ use crate::guidellm::Failure;
 use crate::pynumber::{float_from_int, int_from_str, round_to_places};
 use crate::pyops::{compare, Compare};
 use crate::pysort::{py_eq, sorted_by_borrowed_key, sorted_by_key};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_text::cat;
 use crate::FULL_REPEATS_MIN;

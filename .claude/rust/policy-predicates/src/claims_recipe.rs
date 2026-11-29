@@ -9,9 +9,8 @@
 //! argparse/imports/source order, `inspect.getsource` of the `recipe.py` functions) the same property is read from the
 //! Rust owner source that now implements it.
 use crate::support::*;
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::Value;
+use agent_runtime_support::text::{CodePointString as PyStr, Failure};
 use recipe_runtime::cleanup_docker::{self as cd, CleanupConsole, Done, Thrown, World};
 use recipe_runtime::cliparse::Kind;
 use recipe_runtime::escalation::Raised;
@@ -28,7 +27,7 @@ fn rt_src(rel: &str) -> R<String> {
     read(&format!("{RECIPE_RT}/{rel}"))
 }
 
-fn owner(f: agent_runtime_support::failure::Failure) -> Fail {
+fn owner(f: Failure) -> Fail {
     Fail::new(f.class, f.message.to_utf8().unwrap_or_default())
 }
 
@@ -109,7 +108,7 @@ impl Host for GateHost {
         Ok(())
     }
     fn call_log(&mut self, _message: &PyStr) -> Res<()> {
-        Err(agent_runtime_support::failure::Failure::new("RuntimeError", "no callable log"))
+        Err(Failure::new("RuntimeError", "no callable log"))
     }
 }
 
@@ -327,7 +326,7 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C8() -> R {
     let dockerfile = rendered("dockerfile")?;
     let dockerfile_from = findall("(?m)^FROM\\s+(\\S+)", &dockerfile).into_iter().next()
         .ok_or_else(|| Fail::new("AttributeError", "'NoneType' object has no attribute 'group'"))?;
-    let repo = PyValue::Str(root_ps());
+    let repo = root_ps();
     let tmp = TempDir::new("pp-cleanup-c8-")?;
     let rmi_log = tmp.path().join("rmi.log");
     let (repo_part, tag_part) = dockerfile_from.split_once(':').unwrap_or((dockerfile_from.as_str(), ""));
@@ -350,11 +349,11 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C8() -> R {
     let _path = FakePath::install(tmp.path());
 
     let mut console = Capture::default();
-    let keep = cd::preserve_set(&mut World { console: &mut console, tracing: false }, &repo, &PyValue::Bool(true)).map_err(thrown)?;
+    let keep = cd::preserve_set(&mut World { console: &mut console, tracing: false }, &repo, true).map_err(thrown)?;
     req(keep.contains(&ps(&dockerfile_from)), "preserve_set() must really collect the tracked Dockerfile's FROM base as a preserved ref")?;
 
     let mut console = Capture::default();
-    cd::main(&mut World { console: &mut console, tracing: false }, &repo, &[ps("cleanup_docker.sh")], &PyValue::Bool(true), Some("80")).map_err(thrown)?;
+    cd::main(&mut World { console: &mut console, tracing: false }, Ok(&repo), &[ps("cleanup_docker.sh")], true, Some("80")).map_err(thrown)?;
     let report = console.out.clone();
     let rm_lines: Vec<&str> = report.lines().filter(|l| l.trim().starts_with("RM")).collect();
     let keep_lines: Vec<&str> = report.lines().filter(|l| l.trim().starts_with("KEEP")).collect();
@@ -387,7 +386,7 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C5() -> R {
     use recipe_runtime::operation_record::{parse, string, ObjectFields};
     let tol = Record::Float(0.05);
     let never = |_: &Record| -> Res<Record> {
-        Err(agent_runtime_support::failure::Failure::new("AssertionError", "the network boundary must not be reached without a repo_id"))
+        Err(Failure::new("AssertionError", "the network boundary must not be reached without a repo_id"))
     };
     let r = crosscheck_external_vram(&Record::Null, &Record::Null, &tol, &never).map_err(owner)?;
     req(r.field("verdict").and_then(Record::text).and_then(|value| value.as_str()) == Some("UNAVAILABLE"), "predicate requirement failed at original line 1234")?;

@@ -6,9 +6,9 @@
 use crate::dto::encode;
 use crate::dto_decode::decode_optional_call;
 use crate::torch_pin::{norm_prefix, pick_bound, Raised, Returned, MODULE};
-use agent_runtime_support::failure::Failure;
+use agent_runtime_support::text::Failure;
 use agent_runtime_support::pyjson::loads_text_objects;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 /// The two functions.

@@ -10,7 +10,7 @@ use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonR
 use crate::dataset_prep::dump_failure;
 use crate::guidellm::Failure;
 use crate::native_guidellm::Runner;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::PyValue;
 use crate::repeat_text::cat;
 use crate::report_support::ReportValue;

@@ -6,7 +6,7 @@
 
 use crate::guidellm::Failure;
 use crate::pyfs::os_string;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::path::Path;
 
 const SLASH: u32 = '/' as u32;

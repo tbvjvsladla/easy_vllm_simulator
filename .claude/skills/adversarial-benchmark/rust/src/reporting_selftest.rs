@@ -14,7 +14,7 @@ use crate::bench_naming::{
 };
 use crate::guidellm::Failure;
 use crate::pyjson::loads;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::render_sweep_map::{assert_no_ranking, build, render_markdown, FORBIDDEN_HEADERS};
 use crate::report_support::Res;

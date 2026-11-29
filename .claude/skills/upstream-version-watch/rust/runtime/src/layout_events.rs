@@ -3,7 +3,7 @@
 
 use crate::events::EventHost;
 use crate::layout_api::{answer_on, Defaults};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::io::{BufRead, Write};
 
 pub use crate::events::read_request;

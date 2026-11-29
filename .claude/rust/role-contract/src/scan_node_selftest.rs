@@ -11,7 +11,7 @@ use crate::scan_node_files::{cross_validate, Files};
 use crate::scan_node_manifest::{build_sub_manifest, build_sub_manifest_as, emit_manifest_block, Clock};
 use crate::scan_node_probe::{iface_ipv4, resolves_to_loopback, Host};
 use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 
 fn j(text: &str) -> PyValue {

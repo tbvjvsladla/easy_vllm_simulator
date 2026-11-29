@@ -28,7 +28,7 @@ use crate::conformance::{iterate_values, py_equals, splitlines, Raised};
 use crate::dataset_prep::Console;
 use crate::owner_bridge::OwnerBridge;
 use crate::pyjson::loads_text;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::sweep_repeats_fixture::{Sandbox, CAMPAIGN, SKILL};
 use crate::verify_fixture::{

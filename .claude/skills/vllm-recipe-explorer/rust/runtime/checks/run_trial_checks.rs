@@ -1,7 +1,7 @@
 //! Characterization of the pure part of `run_trial.py`: the expected values were recorded from the original's own functions on the
 //! same candidate (docker command, audit failure), plus its self-test and mock path.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::{self, Map, Value};
 use recipe_runtime::run_trial::*;
 

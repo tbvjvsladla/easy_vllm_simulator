@@ -20,7 +20,7 @@ use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pydyn::ensure_hashable;
 use crate::pyfs;
-use crate::pystr::{decimal_digit_value, is_decimal_digit, lit, PyStr};
+use agent_runtime_support::text::{decimal_point_value as decimal_digit_value, is_decimal_point as is_decimal_digit, lit, CodePointString as PyStr};
 use crate::pyvalue::{PyDict, PyValue};
 use crate::report_support::{
     display, lossy_text_ignoring_errors, native_inputs, py, stat_path_argument, ReportValue,

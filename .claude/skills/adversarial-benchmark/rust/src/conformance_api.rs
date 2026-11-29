@@ -27,7 +27,7 @@ use crate::conformance_native::{
 use crate::dataset_prep::Recorder;
 use crate::guidellm::Failure;
 use crate::pyjson::decode_file_text;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_api_cli::{
     exception_record, operation_lines, print_failed, print_text, strings, value_record,

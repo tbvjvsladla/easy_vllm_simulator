@@ -3,7 +3,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 use sweep_stop::broad_search_selftest_cli::run_cell_args;
 use sweep_stop::cli::{on_large_stack, Streams};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use sweep_stop::stdout::StdoutProfile;
 
 fn main() -> ExitCode {

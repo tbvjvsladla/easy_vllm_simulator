@@ -5,7 +5,7 @@
 //! character positions as `json.JSONDecodeError`. It follows the structure of CPython 3.12.3
 //! `Modules/_json.c` (scanner) and `Lib/json/decoder.py`; see `notices/NOTICE.md`.
 
-use crate::pystr::PyStr;
+use crate::text::CodePointString as PyStr;
 use crate::pyvalue::{json_nan_constant, PyDict, PyValue};
 use num_bigint::BigInt;
 use std::collections::hash_map::Entry;

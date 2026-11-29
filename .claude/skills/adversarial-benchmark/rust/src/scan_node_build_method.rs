@@ -1,5 +1,5 @@
 use crate::cli::{print_failed, write_stderr, Streams};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use role_contract::build_method::{self, BuildMethod, Error, ManifestPolicy};
 use role_contract::scan_node_files::Files;
 use std::os::unix::ffi::OsStrExt;

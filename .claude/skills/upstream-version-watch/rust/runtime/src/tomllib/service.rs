@@ -15,8 +15,8 @@ use super::projection::{observe_loads_points, SCOPE};
 use crate::dto::encode;
 use crate::dto_decode::decode;
 use crate::parser_service::Request;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 
 /// The one operation of this service.

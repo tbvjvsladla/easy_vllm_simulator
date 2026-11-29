@@ -6,7 +6,7 @@
 //! the production module holds no case, value or expected hash. These checks start no Python, process, socket or benchmark.
 
 use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use upstream_runtime::pyhash::{
     frozenset_iteration_order, hash_str, hash_tuple, HashSecret, PyHash,
@@ -322,7 +322,7 @@ fn collision_cases_keep_all_forty_eight_distinct_keys() {
 }
 
 mod entropy_selection {
-    use agent_runtime_support::pystr::PyStr;
+    use agent_runtime_support::text::CodePointString as PyStr;
     use upstream_runtime::pyhash::{
         hash_str, os_entropy, parse_hash_seed, HashSecret, HashSeedSetting,
     };

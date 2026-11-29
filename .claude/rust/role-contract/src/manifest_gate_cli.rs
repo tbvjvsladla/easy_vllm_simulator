@@ -28,7 +28,7 @@ use crate::manifest_gate::{
 use crate::pyprofile::fs_decode;
 use crate::topology::{abspath, Frame};
 use crate::topology_cli::push_frame;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::Value;
 use std::ffi::{OsStr, OsString};

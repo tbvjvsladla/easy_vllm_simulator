@@ -7,7 +7,7 @@
 
 use crate::host::{parser_write_failure, Host, Sink, YamlProfile};
 use crate::thrown::{encode_thrown, write_thrown, Done, Thrown};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::memory_cli::write_real_stderr;
 use recipe_runtime::memory_system::{startup_stdio, StdioAtStart};

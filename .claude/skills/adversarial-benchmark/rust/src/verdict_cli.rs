@@ -20,7 +20,7 @@ use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonR
 use crate::cli::{on_large_stack, print_failed, raise, read_path, write_stderr, Streams};
 use crate::pyjson::{decode_file_text, loads_text, LoadError};
 use crate::pynumber::PyException;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::roofline::{
     json_field, json_record, AcceptanceLength, ACCEPT_LEN_ABSENT, ACCEPT_LEN_DECLARED,

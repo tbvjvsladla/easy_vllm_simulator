@@ -15,7 +15,7 @@ use crate::argv::{
 };
 use crate::cli::{on_large_stack, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
-use crate::pystr::{is_decimal_digit, PyStr};
+use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
 use crate::pyvalue::PyValue;
 use crate::repeat_axis::REPEAT_KIND_WARM;
 use crate::repeat_fs::{aggregate_level, record_run_from_cli, AggregateRequest, RunBoundary};

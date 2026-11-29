@@ -6,7 +6,7 @@
 //! the callers formerly produced with an inline `python3 -c`.
 
 use crate::gate_cli::{self, Values};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::cliparse::{Kind, Opt, Spec};
 use std::path::{Path, PathBuf};

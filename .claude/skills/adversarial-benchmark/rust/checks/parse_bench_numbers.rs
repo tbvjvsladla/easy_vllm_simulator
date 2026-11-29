@@ -10,7 +10,7 @@ mod common;
 use agent_runtime_support::pynumber::{float_from_int, float_from_str, int_from_str, round_to_two_places};
 use common::{load_jsonl, text_of};
 use num_bigint::BigInt;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{float_repr, PyValue};
 
 fn python_text(record: &agent_runtime_support::pyvalue::PyDict) -> PyStr {

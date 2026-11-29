@@ -11,7 +11,7 @@ use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::conformance::{Context, Raised};
 use crate::conformance_checks::main;
 use crate::dataset_prep_cli::StreamsConsole;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 /// Runs the program and returns its exit status. `args` excludes the program name and is not read.
 pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {

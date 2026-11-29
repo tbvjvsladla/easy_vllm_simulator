@@ -10,7 +10,7 @@
 use crate::live::LiveConsole;
 use crate::runtime_patch::{main, StdioProfile, Stop, World, PROGRAM};
 use crate::torch_main::{Refusal, REFUSAL_STATUS};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use std::os::unix::ffi::OsStrExt;
 
 /// The file name the script's own frames show: the caller's `argv[0]` when it names the script, else the canonical logical name.

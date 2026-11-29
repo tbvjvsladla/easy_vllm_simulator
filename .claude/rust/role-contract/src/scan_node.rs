@@ -15,11 +15,11 @@
 //! exceptions CPython raises for a shape the original did not guard (`AttributeError` on `.get`, `KeyError`, `TypeError`).
 
 use agent_runtime_support::decimal::BigInt;
-use agent_runtime_support::failure::Failure as TextFailure;
+use agent_runtime_support::text::Failure as TextFailure;
 use agent_runtime_support::pynumber::{int_from_str, PyException};
 use agent_runtime_support::pyops::{compare, num_of, Compare};
 use agent_runtime_support::pysort::py_eq;
-use agent_runtime_support::pystr::{decimal_digit_value, is_decimal_digit, PyStr};
+use agent_runtime_support::text::{decimal_point_value as decimal_digit_value, is_decimal_point as is_decimal_digit, CodePointString as PyStr};
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::repr_text::exact::float_repr;
 

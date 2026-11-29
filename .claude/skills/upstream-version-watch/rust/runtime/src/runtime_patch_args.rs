@@ -17,7 +17,7 @@
 //! first. Each error alone, and a missing argument with any other single error, are the argparse texts.
 
 use crate::main_cmd::{basename, intern, split_usage};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use recipe_runtime::cliparse::{
     format_help, format_usage, parse, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
 };

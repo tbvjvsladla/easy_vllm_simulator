@@ -14,9 +14,9 @@ use crate::host::{Host, Sink, YamlProfile};
 use crate::live::LiveConsole;
 use crate::manifest::World;
 use crate::thrown::{Done, Thrown};
-use agent_runtime_support::failure::Failure;
+use agent_runtime_support::text::Failure;
 use agent_runtime_support::pyjson::loads_text_objects;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::escalation::Raised;
 

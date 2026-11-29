@@ -18,7 +18,7 @@ use crate::conformance::{
 };
 use crate::guidellm::Failure;
 use crate::pyjson::{decode_file_text, loads_text};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{DumpError, PyDict, PyValue};
 use agent_runtime_support::json::python_default;
 use agent_runtime_support::serde_json::{json, Value};

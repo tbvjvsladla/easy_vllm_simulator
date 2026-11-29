@@ -7,7 +7,7 @@
 //! shared object. Nothing here normalises: lone surrogates, integer sizes, NaN identity and container order are carried as they are.
 
 use agent_runtime_support::json::wire::{Array, Kind as JsonKind, Number, Value as JsonValue};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{bytes_repr, PyDict, PyValue, Typed};
 use agent_runtime_support::repr_text::exact::{float_repr, repr_code_points};
 use num_bigint::{BigInt, Sign};

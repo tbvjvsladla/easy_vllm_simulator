@@ -7,7 +7,7 @@ mod common;
 
 use common::*;
 use sweep_stop::dataset_random::PythonRandom;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 
 #[test]

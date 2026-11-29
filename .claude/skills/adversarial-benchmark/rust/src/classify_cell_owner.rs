@@ -22,7 +22,7 @@ use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pyjson::decode_utf8_strict;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use std::ffi::OsString;
 use std::io::Read;

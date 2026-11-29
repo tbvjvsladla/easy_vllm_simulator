@@ -17,7 +17,7 @@ use crate::conformance::Raised;
 use crate::conformance_cli::traceback_line;
 use crate::dataset_prep::Console;
 use crate::dataset_prep_cli::StreamsConsole;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::verify_fixture::resolve_repo_root;
 use std::path::Path;
 

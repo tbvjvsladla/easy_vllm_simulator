@@ -18,7 +18,7 @@ fn elf() -> &'static str {
 /// A minimal reader for the golden (the crate has no JSON dependency for checks: the golden is read through the program's own JSON reader).
 mod serde_like {
     use agent_runtime_support::pyjson::loads_text;
-    use agent_runtime_support::pystr::PyStr;
+    use agent_runtime_support::text::CodePointString as PyStr;
     use agent_runtime_support::pyvalue::PyValue;
     pub struct Value(PyValue);
     pub fn parse(text: &str) -> Value {

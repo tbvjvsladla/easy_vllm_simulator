@@ -4,7 +4,7 @@
 
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::read_path;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::report_support::ReportValue;
 use agent_runtime_support::serde_json::Value;
 use std::fmt;

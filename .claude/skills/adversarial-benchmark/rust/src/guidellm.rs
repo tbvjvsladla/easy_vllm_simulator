@@ -14,7 +14,7 @@
 
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::pynumber::{float_from_int, round_to_two_places};
-use crate::pystr::{lit, PyStr};
+use agent_runtime_support::text::{lit, CodePointString as PyStr};
 use crate::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::format_fixed_decimal;
@@ -51,7 +51,7 @@ pub const PREFIX_CACHE_KEYS: [&str; 8] = [
 const PREFIX_CACHE_WARN: f64 = 0.5;
 
 /// The exception a Python-compatible operation raises: one nominal type shared with `agent-runtime-support` (plan_26111708 A2).
-pub use agent_runtime_support::failure::Failure;
+pub use agent_runtime_support::text::Failure;
 
 type Outcome<T> = Result<T, Failure>;
 

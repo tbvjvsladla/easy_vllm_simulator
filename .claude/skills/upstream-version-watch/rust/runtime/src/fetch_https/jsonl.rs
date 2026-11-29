@@ -10,8 +10,8 @@
 use super::{fetch_https_text_with, FetchEnvironment, SCOPE};
 use crate::http_direct::jsonl::{answer_request, evaluate_lines, Service};
 use crate::http_direct::{Dial, UreqDialer};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 
 /// The one operation of this service.

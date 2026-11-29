@@ -9,7 +9,7 @@ use crate::campaign_record::{CampaignField as Field, CampaignRecord as Record};
 use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pynumber::int_from_str;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::PyValue;
 use crate::repeat_text::cat;
 use crate::dataset_prep::dump_failure;

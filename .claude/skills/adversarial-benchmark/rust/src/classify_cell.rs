@@ -25,8 +25,8 @@ use crate::pydyn::{
 };
 use crate::pyfs::{os_error_class, os_string};
 use crate::pyjson::{decode_file_text, loads_text, LoadError};
-use crate::pystr::lit;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::lit;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{DumpError, PyDict, PyValue};
 use crate::repeat_axis::{repetition_established, summarize_compat, SummarizeRequest};
 use crate::utc::{parse_instant_text, InstantFailure, UtcInstant};

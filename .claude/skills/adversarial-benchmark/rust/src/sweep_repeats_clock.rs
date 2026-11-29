@@ -10,7 +10,7 @@
 //! writer leaves the year unpadded, as the C library's `%Y` does.
 
 use crate::conformance::Raised;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::PyValue;
 
 const FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";

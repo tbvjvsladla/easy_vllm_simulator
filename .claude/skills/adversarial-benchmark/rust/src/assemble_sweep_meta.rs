@@ -21,7 +21,7 @@
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
 use crate::pynumber::int_from_str;
-use crate::pystr::{is_python_digit, PyStr};
+use agent_runtime_support::text::{is_digit_point as is_python_digit, CodePointString as PyStr};
 use crate::pyvalue::{DumpError, PyDict, PyValue};
 use crate::repeat_axis::SummarizeRequest;
 use crate::repeat_text::cat;
@@ -277,7 +277,7 @@ fn normalise_measured(value: &str) -> String {
     if stripped == "None" {
         "none".to_string()
     } else {
-        crate::pylower::python_lower(&stripped)
+        agent_runtime_support::text::lowercase(&stripped)
     }
 }
 
@@ -295,7 +295,7 @@ fn measured_first(measured: Option<&str>, declared: Option<&str>) -> Measured {
     };
     let mismatch = match (&measured, &declared) {
         (Some(m), Some(d)) => {
-            if *m == crate::pylower::python_lower(d) {
+            if *m == agent_runtime_support::text::lowercase(d) {
                 "no".to_string()
             } else {
                 format!("YES(measured={m} declared={d})")
@@ -976,7 +976,7 @@ fn truncation_lines(sweep_dir: &PyStr) -> Vec<Value> {
         .iter()
         .map(|line| scan::to_string(line))
         .filter_map(|line| {
-            let line = line.trim_matches(|c: char| crate::pystr::is_python_space(u32::from(c)));
+            let line = line.trim_matches(|c: char| agent_runtime_support::text::is_space_point(u32::from(c)));
             (line.starts_with("level ") && line.contains("truncated")).then(|| text(line))
         })
         .collect()
@@ -1240,7 +1240,7 @@ fn assemble_inner(
         .map_or_else(|| cfg.clone(), pystr_of);
     let (model_key, model_source) = if !model_base.is_empty() {
         (
-            pystr_of(&crate::pylower::python_lower(&model_base)),
+            pystr_of(&agent_runtime_support::text::lowercase(&model_base)),
             "derived(model_path basename · lowercased)",
         )
     } else if let Some(name) = &serving_name {
@@ -1417,7 +1417,7 @@ fn split_words(value: &PyStr) -> Vec<PyStr> {
     let mut words = Vec::new();
     let mut current: Vec<u32> = Vec::new();
     for &point in value.code_points() {
-        if crate::pystr::is_python_space(point) {
+        if agent_runtime_support::text::is_space_point(point) {
             if !current.is_empty() {
                 words.push(PyStr::from_code_points(std::mem::take(&mut current)));
             }

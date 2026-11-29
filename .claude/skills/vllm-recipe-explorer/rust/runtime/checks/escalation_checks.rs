@@ -14,7 +14,7 @@
 //! * `bench_cases`: the benchmark program on a tiny schedule (diagnostic children).
 
 use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::observe::same_value;

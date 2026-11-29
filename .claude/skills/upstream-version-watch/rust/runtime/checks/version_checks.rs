@@ -6,7 +6,7 @@
 //! code contains no path, label or expected value. These checks start no benchmark and no Python.
 
 use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::observe::same_value;
 use std::path::PathBuf;

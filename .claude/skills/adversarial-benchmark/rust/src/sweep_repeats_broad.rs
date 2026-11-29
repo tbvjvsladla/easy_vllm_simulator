@@ -713,7 +713,7 @@ impl Program<'_, '_> {
             ),
             None,
         )?;
-        let parsed = crate::pyjson::loads_text(&crate::pystr::PyStr::new(&status_run.stdout)).ok();
+        let parsed = crate::pyjson::loads_text(&agent_runtime_support::text::CodePointString::new(&status_run.stdout)).ok();
         let out_md = self.sb.temporary().join("legacy_map.md");
         let mut map_words = with_path(
             arguments(&["map", "--state"]),
@@ -1214,7 +1214,7 @@ fn pop_required(value: &PyValue, key: &str) -> Result<PyValue, Raised> {
         }
         PyValue::Dict(_) => Err(Raised::new(
             "KeyError",
-            &crate::pystr::PyStr::new(key).repr(),
+            &agent_runtime_support::text::CodePointString::new(key).repr(),
         )),
         other => Err(Raised::new(
             "AttributeError",

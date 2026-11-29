@@ -12,7 +12,7 @@
 use crate::guidellm::{build, inherit_accept_len, p99, BuildRequest, Failure, SpecAxis};
 use crate::guidellm_cli::{prefix_cache_run, Termination};
 use crate::pyjson::{decode_file_text, loads, loads_text};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::PyValue;
 use crate::selftest::SelfTestReport;
 use num_bigint::BigInt;

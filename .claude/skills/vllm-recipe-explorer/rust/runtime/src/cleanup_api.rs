@@ -16,19 +16,21 @@ use crate::cleanup_process::run_text;
 use crate::escalation::Raised;
 use crate::memory_api::{parse_request, Request};
 use crate::model_api::encode;
+use crate::model_files::fspath;
 use crate::pyexpr::Res;
 use crate::transform_cli::Console;
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pycall::{optional, required, Param, Signature};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::json::call::{optional, required, Param, Signature};
+use agent_runtime_support::serde_json::Value;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
-fn sixty() -> PyValue {
-    PyValue::int(60)
+fn sixty() -> Value {
+    Value::from(60)
 }
 
-fn falsy() -> PyValue {
-    PyValue::Bool(false)
+fn falsy() -> Value {
+    Value::Bool(false)
 }
 
 const RUN: &[Param] = &[required("cmd"), optional("timeout", sixty)];
@@ -259,7 +261,7 @@ pub fn call(
 ) -> Done<PyValue> {
     let signature = function.signature();
     let bound = signature
-        .bind(args, kwargs)
+        .bind_values(args, kwargs.iter().map(|(key, value)| (key, value)))
         .map_err(|failure| Thrown::plain(Raised::from(failure)))?;
     match function {
         Function::Run => {
@@ -267,11 +269,20 @@ pub fn call(
             Ok(dto::run_tuple(code, &out))
         }
         Function::Preserve => {
-            preserve_set(world, &globals.repo, &bound[0]).map(|keep| dto::preserve_tuple(&keep))
+            let repo = fspath(&globals.repo, false)
+                .map_err(|failure| Thrown::plain(Raised::from(failure)))?;
+            preserve_set(world, repo, bound[0].is_truthy()).map(|keep| dto::preserve_tuple(&keep))
         }
         Function::ListImages => list_images(world).map(dto::json),
         Function::Main => {
-            main(world, &globals.repo, &globals.argv, &bound[0], columns).map(|()| dto::none())
+            main(
+                world,
+                fspath(&globals.repo, false),
+                &globals.argv,
+                bound[0].is_truthy(),
+                columns,
+            )
+            .map(|()| dto::none())
         }
     }
 }

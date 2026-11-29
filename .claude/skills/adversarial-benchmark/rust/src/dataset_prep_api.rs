@@ -25,7 +25,7 @@ use crate::dataset_prep::{
 use crate::dataset_prep_cli::main_with;
 use crate::dataset_prep_selftest::self_test;
 use crate::guidellm::Failure;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::repeat_api_cli::{
     exception_record, operation_lines, print_failed, Bound, CallArguments, RequestRow, Signature,

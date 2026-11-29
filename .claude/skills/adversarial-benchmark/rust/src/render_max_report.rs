@@ -6,7 +6,7 @@
 //! carries the same carry-forward warning as the other reports: a different driver or hardware invalidates it.
 
 use crate::campaign_record::CampaignField;
-use crate::pystr::{lit, PyStr};
+use agent_runtime_support::text::{lit, CodePointString as PyStr};
 use crate::pyvalue::PyValue;
 use crate::report_support::{na, na_json, py, Res};
 use agent_runtime_support::serde_json::Value;

@@ -19,7 +19,7 @@ use crate::guidellm_release::{
 use crate::guidellm_release_http::HttpsTransport;
 use crate::guidellm_release_selftest::self_test;
 use crate::pydyn::{as_get_target, or_none, Text};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::terminal;
 

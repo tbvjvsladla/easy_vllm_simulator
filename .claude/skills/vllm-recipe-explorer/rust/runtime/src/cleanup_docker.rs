@@ -19,13 +19,13 @@ use crate::cliparse::{Kind, Opt, Spec, Value};
 use crate::escalation::Raised;
 use crate::functional_smoke::Observe;
 use crate::memory::open_text_file;
-use crate::model_files::{fspath, join, os_failure, splitlines};
+use crate::model_files::{join, os_failure, splitlines};
 use crate::pyexpr::{get, get_or};
 use crate::transform_cli::{parse_command, Console};
-use agent_runtime_support::failure::Failure;
 use agent_runtime_support::pyjson::{decode_utf8_strict, loads_text};
-use agent_runtime_support::pystr::{EncodeFailure, PyStr};
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{DumpError, PyDict, PyValue};
+use agent_runtime_support::text::{CodePointString, EncodeFailure, Failure};
 use std::collections::HashSet;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -518,7 +518,7 @@ fn load_json(text: &PyStr) -> Done<PyValue> {
 // ── the regular expressions of the original, by hand ─────────────────────────────────────────────
 
 fn space(point: u32) -> bool {
-    agent_runtime_support::pystr::is_python_space(point)
+    agent_runtime_support::text::is_space_point(point)
 }
 
 fn line_starts(points: &[u32], at: usize) -> bool {
@@ -812,15 +812,7 @@ fn add_from(keep: &mut Keep, reference: &PyStr, reason: &str) {
 }
 
 /// `preserve_set(canonical_only)`.
-pub fn preserve_set(world: &mut World<'_>, repo: &PyValue, canonical_only: &PyValue) -> Done<Keep> {
-    preserve_set_at(
-        world,
-        fspath(repo, false).map_err(from_failure)?,
-        canonical_only.is_truthy(),
-    )
-}
-
-fn preserve_set_at(world: &mut World<'_>, repo: &PyStr, canonical_only: bool) -> Done<Keep> {
+pub fn preserve_set(world: &mut World<'_>, repo: &CodePointString, canonical_only: bool) -> Done<Keep> {
     let mut keep = Keep::default();
     let topologies: &[&str] = if canonical_only {
         &[]
@@ -1084,11 +1076,12 @@ impl RemovalTarget {
 }
 
 /// `main(canonical_only)` over `argv` (`sys.argv`, the program name first).
+/// A repository-path error is reported after parsing, so help and usage errors retain precedence.
 pub fn main(
     world: &mut World<'_>,
-    repo: &PyValue,
-    argv: &[PyStr],
-    canonical_only: &PyValue,
+    repo: Result<&CodePointString, Failure>,
+    argv: &[CodePointString],
+    canonical_only: bool,
     columns: Option<&str>,
 ) -> Done<()> {
     if argv.is_empty() {
@@ -1148,7 +1141,7 @@ pub fn main(
         _ => Vec::new(),
     };
 
-    let mut keep = preserve_set(world, repo, canonical_only)?;
+    let mut keep = preserve_set(world, repo.map_err(from_failure)?, canonical_only)?;
     for reference in &extra {
         keep.insert(reference.clone(), &text("--keep 수동"));
     }

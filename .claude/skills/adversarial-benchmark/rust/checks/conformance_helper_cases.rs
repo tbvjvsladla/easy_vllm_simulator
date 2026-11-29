@@ -10,7 +10,7 @@ use sweep_stop::conformance::{emit, read, read_optional_strict, Raised};
 use sweep_stop::conformance_checks::main;
 use sweep_stop::conformance_native::native_value;
 use sweep_stop::dataset_prep::Recorder;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 fn outcome_record(result: Result<PyValue, Raised>, stdout: Option<&Recorder>) -> PyDict {

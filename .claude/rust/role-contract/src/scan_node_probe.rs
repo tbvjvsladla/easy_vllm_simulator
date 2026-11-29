@@ -24,8 +24,9 @@ use crate::scan_node::{
 };
 use agent_runtime_support::decimal::{parse_integer, BigInt, MAX_INT_DIGITS};
 use agent_runtime_support::pynumber::int_from_str;
-use agent_runtime_support::pystr::{
-    decimal_digit_value, is_decimal_digit, is_python_space, is_python_word, PyStr,
+use agent_runtime_support::text::{
+    decimal_point_value as decimal_digit_value, is_decimal_point as is_decimal_digit,
+    is_space_point as is_python_space, is_word_point as is_python_word, CodePointString as PyStr,
 };
 use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::{json, Value};

@@ -7,7 +7,7 @@ use crate::scan_node::{
     platform_preset, raise, shown, subscript, text, yaml_str, yaml_text, Failure, Res, ScanTopology,
 };
 use agent_runtime_support::pydyn::iterate;
-use agent_runtime_support::pystr::{is_decimal_digit, PyStr};
+use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::{Map, Value};

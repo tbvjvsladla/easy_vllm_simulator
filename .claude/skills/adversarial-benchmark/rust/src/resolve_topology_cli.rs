@@ -11,7 +11,7 @@ use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::dataset_prep::Console;
 use crate::dataset_prep_cli::{exit_status, StreamsConsole};
 use crate::guidellm::Failure;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::resolve_topology::{
     resolve_repository, ResolveContext, EXIT_OK, EXIT_UNTERRAFORMED, EXIT_USAGE, TAG,
 };

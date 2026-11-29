@@ -29,7 +29,7 @@ use crate::runtime_patch_traceback::{symlink_loop_report, Action, ResolveCall};
 use crate::shell_json::{Field, LoadError, ShellJson};
 use crate::thrown::{Ctor, Done, Thrown};
 use crate::torch_main::Refusal;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::{json, serde_json::json};
 use recipe_runtime::escalation::Raised;
 use ring::digest::{digest, SHA256};

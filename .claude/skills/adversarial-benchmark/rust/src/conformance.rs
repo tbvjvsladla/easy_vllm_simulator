@@ -14,7 +14,7 @@
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::pyjson::{decode_file_text, LoadError};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{bytes_repr, PyDict, PyValue};
 use num_bigint::BigInt;
 use num_traits::Zero;

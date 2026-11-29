@@ -249,7 +249,7 @@ pub const _SLUG_PRODUCER_PATH: &str = ".claude/skills/adversarial-benchmark/rust
 pub const _SLUG_PRODUCER_LITERALS: [&str; 3] = [
     "let model_base = crate::ospath::basename(&PyStr::new(model_path.trim_end_matches('/')))\n        .strip()",
     "let (model_key, model_source) = if !model_base.is_empty() {",
-    "pystr_of(&crate::pylower::python_lower(&model_base)),\n            \"derived(model_path basename · lowercased)\"",
+    "pystr_of(&agent_runtime_support::text::lowercase(&model_base)),\n            \"derived(model_path basename · lowercased)\"",
 ];
 
 // ── 자료형 ───────────────────────────────────────────────────────────────────────────────────

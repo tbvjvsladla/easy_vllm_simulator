@@ -13,9 +13,9 @@
 //! `CAMPAIGN_READ_ROUTE_OBSERVER` names a file; an unwritable requested file is a control failure.
 
 use crate::cli::{PrintFailure, Streams};
-use crate::pystr::PyStr as CallerText;
+use agent_runtime_support::text::CodePointString as CallerText;
 use crate::pyvalue::PyValue;
-use agent_runtime_support::pystr::PyStr as Text;
+use agent_runtime_support::text::CodePointString as Text;
 use agent_runtime_support::serde_json::json;
 use role_contract::campaign::{self, Derived, OwnedModuleSite};
 use role_contract::pyprofile::{self, encode_stream, Errors, TextProfile};

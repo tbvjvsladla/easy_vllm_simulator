@@ -3,7 +3,7 @@
 //! spec's `args` (`@CASE@`/`@BASE@` rebased); standard output, standard error and the exit status are the program's own; the control
 //! record goes to the new file `--control`.
 
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use recipe_runtime::cleanup_fixture::{run_cli_case, Case};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;

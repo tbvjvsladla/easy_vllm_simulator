@@ -36,7 +36,7 @@ use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pydyn::Text;
 use crate::pyjson::{loads_text, LoadError};
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{float_repr, PyValue};
 use num_traits::ToPrimitive;
 use std::ffi::OsString;

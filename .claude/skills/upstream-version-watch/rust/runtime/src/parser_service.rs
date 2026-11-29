@@ -1,7 +1,7 @@
 //! The common request and response envelope of the requirement and TOML parser services.
 
 use agent_runtime_support::pyjson::loads_text_objects;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 pub(crate) struct Request {

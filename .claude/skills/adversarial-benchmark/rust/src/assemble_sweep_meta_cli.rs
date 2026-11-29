@@ -14,7 +14,7 @@ use crate::assemble_sweep_meta::{
 };
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::PyValue;
 use crate::repeat_text::cat;
 use std::path::Path;

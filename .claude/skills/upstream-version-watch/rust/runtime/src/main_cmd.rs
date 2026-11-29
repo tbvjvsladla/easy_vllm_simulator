@@ -6,7 +6,7 @@ use crate::business::{
 use crate::manifest::{is_file, load_manifest_value, World};
 use crate::thrown::{Done, Thrown};
 use agent_runtime_support::json;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::json;
 use recipe_runtime::cliparse::{

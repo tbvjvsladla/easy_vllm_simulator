@@ -8,7 +8,7 @@ use crate::pytext::{is_decimal, py_str};
 use crate::shell_json::{code_points, ShellJson};
 use agent_runtime_support::json::wire::Record;
 use crate::thrown::{Done, Thrown};
-use agent_runtime_support::pystr::{is_python_space, PyStr};
+use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
 use agent_runtime_support::pyvalue::{float_repr, PyValue};
 use num_bigint::BigInt;
 use std::borrow::Cow;

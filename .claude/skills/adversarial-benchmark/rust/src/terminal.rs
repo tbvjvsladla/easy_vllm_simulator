@@ -10,7 +10,7 @@
 //! The environment is read from the running process only; nothing here changes the terminal, locale or any
 //! profile.
 
-use crate::pystr::{decimal_digit_value, is_python_space, PyStr};
+use agent_runtime_support::text::{decimal_point_value as decimal_digit_value, is_space_point as is_python_space, CodePointString as PyStr};
 
 const FALLBACK_COLUMNS: u32 = 80;
 /// `sys.get_int_max_str_digits()` default: longer decimal strings make `int()` raise `ValueError`.

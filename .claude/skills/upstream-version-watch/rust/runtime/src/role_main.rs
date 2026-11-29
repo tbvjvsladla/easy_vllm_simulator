@@ -16,7 +16,7 @@ use crate::main_cmd::{argument_error, split_usage};
 use crate::shell_json::{Field, ShellJson};
 use crate::torch_main::Refusal;
 use agent_runtime_support::json::{self, wire::{Record, Text}};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::{json, Value as JsonValue};
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,

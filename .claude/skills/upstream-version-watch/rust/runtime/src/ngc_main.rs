@@ -22,7 +22,7 @@ use crate::runtime_patch::StdioProfile;
 use crate::thrown::Done;
 use crate::torch_main::Refusal;
 use crate::torch_traceback::Site;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::{json, serde_json};
 use num_bigint::BigInt;
 use recipe_runtime::cliparse::{

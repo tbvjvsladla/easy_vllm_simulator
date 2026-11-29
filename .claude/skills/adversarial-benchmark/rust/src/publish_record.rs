@@ -11,7 +11,7 @@
 //! minimal scenario; it carries no performance verdict and is the ground for publishing a hint, never for claiming
 //! performance. Nothing here judges: every verdict and mode is read from the owners that decide them.
 
-use crate::pystr::{lit, PyStr};
+use agent_runtime_support::text::{lit, CodePointString as PyStr};
 use crate::report_support::{join_report_items, join_text, py, ReportValue, Res};
 
 pub const ENTRY_LITE_ONLY: &str = "beta_lite_only_cell";

@@ -1,7 +1,7 @@
 //! JSON values with the Python types the original program observes: `int` is arbitrary precision and distinct
 //! from `bool` and `float`, dicts keep insertion order, strings are Python strings.
 
-use crate::pystr::PyStr;
+use crate::text::CodePointString as PyStr;
 pub use crate::repr_text::exact::float_repr;
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive, Zero};

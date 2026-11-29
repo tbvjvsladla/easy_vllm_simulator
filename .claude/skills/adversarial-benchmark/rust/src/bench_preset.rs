@@ -20,7 +20,7 @@ use crate::pyfs;
 use crate::pyjson::{decode_file_text, loads_text_objects};
 use crate::pyops::{compare, Compare};
 use crate::pysort::{py_eq, same_or_eq, sorted_by_key};
-use crate::pystr::{is_python_space, PyStr};
+use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
 use crate::pyvalue::{DumpError, NonStringKey, Opaque, PyDict, PyValue, Typed};
 use crate::repeat_axis::REPEAT_KIND_WARM;
 use crate::repeat_owner::{

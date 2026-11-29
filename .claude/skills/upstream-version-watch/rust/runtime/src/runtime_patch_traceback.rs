@@ -7,7 +7,7 @@
 //! that was executing), never counted by hand. The block layout is the common [`crate::torch_traceback::render`].
 
 use crate::torch_traceback::{render, Site, SiteFile};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 
 const PATHLIB: SiteFile = SiteFile::Stdlib("pathlib.py");
 

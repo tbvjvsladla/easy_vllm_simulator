@@ -9,7 +9,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use sweep_stop::pyfs::os_string;
 use agent_runtime_support::pyjson::{decode_file_text, loads_text};
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 pub fn data(name: &str) -> PathBuf {

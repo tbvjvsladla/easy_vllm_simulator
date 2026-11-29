@@ -19,7 +19,7 @@ use crate::bench_naming::gpu_key_text;
 use crate::classify_cell::{bench_mode_kind, declared_lite_record, summarize_events_scan};
 use crate::guidellm::Failure;
 use crate::pynumber::int_from_str;
-use crate::pystr::{lit, PyStr};
+use agent_runtime_support::text::{lit, CodePointString as PyStr};
 use crate::pyvalue::PyValue;
 use crate::report_support::{
     grep_env, grep_yaml, join_text, native_inputs, py, read_text_or_empty, ReportValue, Res,
@@ -1120,7 +1120,7 @@ fn engine_build(log: &[u32]) -> Option<PyStr> {
             let end = triple_end
                 + log[triple_end..]
                     .iter()
-                    .take_while(|&&p| p != u32::from(')') && !crate::pystr::is_python_space(p))
+                    .take_while(|&&p| p != u32::from(')') && !agent_runtime_support::text::is_space_point(p))
                     .count();
             return Some(PyStr::from_code_points(log[start + 1..end].to_vec()));
         }
@@ -1144,7 +1144,7 @@ fn config_comment_version(text: &[u32]) -> Option<PyStr> {
         .filter(|&at| starts_at(text, at, "vLLM"))
         .find_map(|at| {
             let mut from = at + 4;
-            while from < text.len() && crate::pystr::is_python_space(text[from]) {
+            while from < text.len() && agent_runtime_support::text::is_space_point(text[from]) {
                 from += 1;
             }
             dotted_triple(text, from).map(|end| PyStr::from_code_points(text[from..end].to_vec()))
@@ -1167,7 +1167,7 @@ fn engine_quantization(log: &[u32]) -> Option<PyStr> {
         })?;
     let key: Vec<u32> = "quantization=".chars().map(u32::from).collect();
     let is_boundary = |p: u32| {
-        crate::pystr::is_python_space(p)
+        agent_runtime_support::text::is_space_point(p)
             || [',', '(', '{', '['].contains(&char::from_u32(p).unwrap_or('\0'))
     };
     for at in 0..config.len() {
@@ -1180,7 +1180,7 @@ fn engine_quantization(log: &[u32]) -> Option<PyStr> {
         };
         if let Some(from) = value_at {
             let stop = |p: u32| {
-                crate::pystr::is_python_space(p)
+                agent_runtime_support::text::is_space_point(p)
                     || [',', ')', ']', '}'].contains(&char::from_u32(p).unwrap_or('\0'))
             };
             let run = config[from..].iter().take_while(|&&p| !stop(p)).count();
@@ -1218,7 +1218,7 @@ fn role_item_count(text: &[u32]) -> usize {
         }
         let mut at = position;
         let space = |at: &mut usize| {
-            while *at < text.len() && crate::pystr::is_python_space(text[*at]) {
+            while *at < text.len() && agent_runtime_support::text::is_space_point(text[*at]) {
                 *at += 1;
             }
         };

@@ -11,8 +11,8 @@ use crate::ngc_tag::{
 };
 use crate::torch_pin::Returned;
 use crate::version_api::{parse_request, typed_result};
-use agent_runtime_support::failure::Failure;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::Failure;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

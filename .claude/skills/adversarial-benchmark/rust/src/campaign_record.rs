@@ -5,7 +5,7 @@ use crate::guidellm::Failure;
 use crate::pynumber::{
     float_call, float_from_int, float_from_str, int_call, int_from_float, int_from_str, PyException,
 };
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{DumpError, PyDict, PyValue};
 use crate::report_support::{json_text, JsonText, ReportValue};
 use agent_runtime_support::json::wire::{self, Record, Text};

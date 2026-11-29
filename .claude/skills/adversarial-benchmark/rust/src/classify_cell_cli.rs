@@ -28,7 +28,7 @@ use crate::pydyn::{dict_of, or_none, Text};
 use crate::pyfs::os_string;
 use crate::pyjson::{decode_file_text, loads_text, LoadError};
 use crate::pynumber::int_from_str;
-use crate::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::pyvalue::{PyDict, PyValue};
 use crate::terminal;
 use num_bigint::BigInt;

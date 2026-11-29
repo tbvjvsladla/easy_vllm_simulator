@@ -5,7 +5,7 @@ use super::grammar::parse_requirement;
 use super::specifier::SpecifierSet;
 use super::{Rejection, UnsupportedDomain};
 use crate::pyhash::HashSecret;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 /// The scope string of every record this component writes.

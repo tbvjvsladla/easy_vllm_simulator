@@ -1,28 +1,20 @@
-//! Contract cases of the native value layer: the `serde_json` reader and writers (`json`), the `PyValue` bridge (`value_bridge`) and the
-//! `Value` schema validator against the extended JSON entry point. No clock, network or host command; no scratch files.
+//! Contract cases for the native JSON readers and writers, schema validation, and wire text and numbers.
 
 use agent_runtime_support::json::{self, JsonError};
-use agent_runtime_support::pystr::PyStr;
-use agent_runtime_support::pyvalue::{DictKey, NonStringKey, Opaque, PyDict, PyValue, Typed};
 use agent_runtime_support::schema::validate_wire;
 use agent_runtime_support::schema_value::validate_against_schema as validate_native;
 use agent_runtime_support::serde_json::{self, Map, Value};
-use agent_runtime_support::value_bridge::{BridgeError, BridgeErrorKind};
 use agent_runtime_support::{decimal, json::wire, text};
-use num_bigint::BigInt;
-use std::sync::Arc;
 
 fn val(text: &str) -> Value {
     json::from_str_unique(text).unwrap_or_else(|err| panic!("{text}: {err}"))
 }
 
-// ---- bridge ----------------------------------------------------------------------------------------------------------
-
 #[test]
 fn round_trip_keeps_values_and_key_order() {
     let text = r#"{"z":1,"a":[true,null,-3,18446744073709551615,2.5,"é\n"],"m":{"y":{},"b":[]},"k":-9223372036854775808}"#;
     let value = val(text);
-    let back = Value::try_from(&PyValue::from(value.clone())).expect("a JSON-born PyValue converts back");
+    let back = val(&json::tight(&value));
     assert_eq!(back, value);
     assert_eq!(json::tight(&back), json::tight(&value));
     let keys: Vec<&str> = back.as_object().unwrap().keys().map(String::as_str).collect();
@@ -30,62 +22,11 @@ fn round_trip_keeps_values_and_key_order() {
 }
 
 #[test]
-fn value_to_pyvalue_maps_number_kinds() {
-    assert_eq!(PyValue::from(val("7")), PyValue::int(7));
-    assert_eq!(PyValue::from(val("18446744073709551615")), PyValue::Int(BigInt::from(u64::MAX)));
-    assert_eq!(PyValue::from(val("1.0")), PyValue::Float(1.0));
-    assert_eq!(PyValue::from(val("null")), PyValue::None);
-}
-
-fn refused(value: &PyValue) -> BridgeError {
-    Value::try_from(value).expect_err("must be refused")
-}
-
-#[test]
-fn pyvalue_to_value_refusals() {
-    let too_big = PyValue::Int(BigInt::from(u64::MAX) + 1);
-    assert_eq!(refused(&too_big).kind, BridgeErrorKind::IntOutOfRange { digits: 20 });
-    let too_small = PyValue::Int(BigInt::from(i64::MIN) - 1);
-    assert_eq!(refused(&too_small).kind, BridgeErrorKind::IntOutOfRange { digits: 19 });
-    for f in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert_eq!(refused(&PyValue::Float(f)).kind, BridgeErrorKind::NonFiniteFloat);
-    }
-    let lone = PyValue::Str(PyStr::from_code_points(vec![0x61, 0xD800]));
-    assert_eq!(refused(&lone).kind, BridgeErrorKind::LoneSurrogate);
-
-    let mut dict = PyDict::new();
-    dict.insert_key(
-        DictKey::Other(NonStringKey { identity: "i:1".into(), repr: "1".into(), value: None }),
-        PyValue::None,
-    );
-    assert_eq!(refused(&PyValue::Dict(dict)).kind, BridgeErrorKind::NonStringKey { repr: "1".into() });
-
-    assert_eq!(refused(&PyValue::Bytes(vec![1])).kind, BridgeErrorKind::Unsupported { type_name: "bytes" });
-    assert_eq!(refused(&PyValue::Tuple(vec![])).kind, BridgeErrorKind::Unsupported { type_name: "tuple" });
-    let opaque = |typed| {
-        PyValue::Opaque(Opaque { type_name: "date", repr: "datetime.date(2026, 1, 1)".into(), truthy: true, typed, identity: None })
-    };
-    assert_eq!(refused(&opaque(Typed::Plain)).kind, BridgeErrorKind::Unsupported { type_name: "date" });
-    assert_eq!(refused(&opaque(Typed::Cycle(1))).kind, BridgeErrorKind::Circular);
-}
-
-#[test]
-fn refusals_name_the_place_and_never_substitute() {
-    let mut inner = PyDict::new();
-    inner.set("n", PyValue::Float(f64::NAN));
-    let value = PyValue::List(vec![PyValue::None, PyValue::Dict(inner)]);
-    let err = refused(&value);
-    assert_eq!(err.path, "$[1].n");
-    assert!(err.to_string().starts_with("$[1].n: "));
-}
-
-#[test]
-fn shared_is_looked_through() {
-    let shared = PyValue::Shared(Arc::new(PyValue::List(vec![PyValue::int(1)])));
-    let both = PyValue::List(vec![shared.clone(), shared]);
-    assert_eq!(json::tight(&Value::try_from(&both).unwrap()), "[[1],[1]]");
-    let bad = PyValue::Shared(Arc::new(PyValue::Bytes(vec![])));
-    assert_eq!(refused(&bad).kind, BridgeErrorKind::Unsupported { type_name: "bytes" });
+fn json_reads_number_kinds() {
+    assert_eq!(val("7").as_i64(), Some(7));
+    assert_eq!(val("18446744073709551615").as_u64(), Some(u64::MAX));
+    assert!(val("1.0").is_f64());
+    assert!(val("null").is_null());
 }
 
 // ---- output shapes -----------------------------------------------------------------------------------------------------

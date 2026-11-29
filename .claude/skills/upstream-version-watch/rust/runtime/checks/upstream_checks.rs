@@ -10,7 +10,7 @@
 //! * `bench_cases`: the frozen benchmark.
 
 use agent_runtime_support::pyjson::loads_text;
-use agent_runtime_support::pystr::PyStr;
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::observe::same_value;
@@ -2421,7 +2421,7 @@ mod bench_cases {
                 seen.push(id);
                 let own = seen.iter().filter(|row| **row == id).count();
                 if fail_from.is_some_and(|from| own >= from) {
-                    return Err(agent_runtime_support::failure::Failure::new(
+                    return Err(agent_runtime_support::text::Failure::new(
                         "RuntimeError",
                         "controlled",
                     ));

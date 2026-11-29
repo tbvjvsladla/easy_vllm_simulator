@@ -1,9 +1,9 @@
-//! `pylower::python_lower` against what CPython 3.12.3 (Unicode 15.0.0) answered for `str.lower()`: every scalar (as one
+//! Native lowercase against what CPython 3.12.3 (Unicode 15.0.0) answered for `str.lower()`: every scalar (as one
 //! digest of all 1,112,064 answers) and 600 strings built to stress the Final_Sigma context (cased and case-ignorable
 //! neighbours, the one-to-many U+0130, scalars Unicode 15 does not know but newer Unicode does). The data was produced
 //! once by the interpreter itself, not by this crate, so it is an oracle and not an echo of the table.
 
-use agent_runtime_support::pylower::python_lower;
+use agent_runtime_support::text::lowercase;
 use ring::digest::{Context, SHA256};
 use std::path::Path;
 use agent_runtime_support::pyjson::loads;
@@ -35,7 +35,7 @@ fn every_scalar_lowers_as_cpython_3_12_3_does() {
         let Some(scalar) = char::from_u32(point) else {
             continue;
         };
-        context.update(python_lower(&scalar.to_string()).as_bytes());
+        context.update(lowercase(&scalar.to_string()).as_bytes());
         context.update(&[0]);
     }
     let hex: String = context
@@ -60,7 +60,7 @@ fn the_final_sigma_and_new_scalar_contexts_lower_as_cpython_does() {
             panic!("row")
         };
         let (given, want) = (text(&pair[0]), text(&pair[1]));
-        assert_eq!(python_lower(&given), want, "{given:?}");
+        assert_eq!(lowercase(&given), want, "{given:?}");
         final_forms += usize::from(want.contains('\u{3c2}'));
     }
     assert!(
@@ -73,5 +73,5 @@ fn the_final_sigma_and_new_scalar_contexts_lower_as_cpython_does() {
 fn rusts_own_lower_case_is_not_cpythons_for_a_scalar_unicode_15_does_not_know() {
     // the reason the helper exists: Rust's newer Unicode maps U+1C89, CPython 3.12.3 leaves it
     assert_ne!("\u{1c89}".to_lowercase(), "\u{1c89}");
-    assert_eq!(python_lower("\u{1c89}"), "\u{1c89}");
+    assert_eq!(lowercase("\u{1c89}"), "\u{1c89}");
 }
