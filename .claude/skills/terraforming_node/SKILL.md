@@ -100,7 +100,7 @@ when_to_use: >-
 
 Rust 설치·노드별 검증·새 프로세스 실행은 `references/install/rust_runtime.md`가 소유한다.
 각 노드의 프로젝트 관리 환경을 준비하며 HW 재스캔이나 별도 ready flag를 만들지 않는다.
-→ `references/install/harness_environment.md`. Codex는 main/sub 모두 `default_permissions = ":danger-full-access"`와 `approval_policy = "never"`를 설치하며 역할별 named 프로필을 생성하지 않는다. 정체성·업무 소유는 manifest·SSH·노드 제어 계약으로 검증한다. 공통 업무·소유·승인을 provider별 실행 계약에 연결한다. 테라포밍이 설정·조건부 환경 복구 request·검증을 소유하며, 호스트 정책 설치는 **사람이 sudo로 수행**한다. 에이전트는 설치 요청을 발행하고 회수 증거를 판정한다. HW Flag와 독립된 하네스 검증이며 별도 비공식 ready flag를 발급하지 않는다.
+→ `references/install/harness_environment.md`. Codex는 main/sub 모두 `default_permissions = ":danger-full-access"`와 `approval_policy = "never"`를 설치하며 역할별 named 프로필을 생성하지 않는다. 정체성·업무 소유는 manifest·SSH·노드 제어 계약으로 검증한다. 공통 업무·소유·승인을 provider별 실행 계약에 연결한다. 테라포밍이 설정·조건부 환경 복구 request·검증을 소유하며, 호스트 정책 설치는 **사람이 sudo로 수행**하며, 권한 줄 개정에는 [권한 헌장](references/install/permission_charter.md)을 따른다. 에이전트는 설치 요청을 발행하고 회수 증거를 판정한다. HW Flag와 독립된 하네스 검증이며 별도 비공식 ready flag를 발급하지 않는다.
 
 ### 블랙박스 — `references/blackbox/`
 

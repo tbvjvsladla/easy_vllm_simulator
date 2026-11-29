@@ -342,15 +342,19 @@ fn body(ctx: &Ctx) -> Res<bool> {
         let st = load_json(&pj(&o, ".claude/settings.local.json"))?;
         let al = strs_at(&st, &["permissions", "allow"]);
         let dn = strs_at(&st, &["permissions", "deny"]);
-        let ends = format!("/{kit})");
-        let in_allow = al.iter().any(|x| x.ends_with(&ends) && x.starts_with("Edit("));
-        let in_deny = dn.iter().any(|x| x.ends_with(&ends) && x.starts_with("Edit("));
+        let ws = g(&p, "WORKSPACE_PATH");
+        let kit_rule = format!("Edit(/{ws}/{kit})");
+        let in_allow = al.contains(&kit_rule);
+        let in_deny = dn.contains(&kit_rule);
         let both: Vec<&String> = al.iter().chain(dn.iter()).collect();
         let no_write = !both.iter().any(|x| x.starts_with("Write("));
         let no_marker = !both.iter().any(|x| x.starts_with("MODE:"));
-        let ws = g(&p, "WORKSPACE_PATH");
-        let mut common = dn.iter().any(|x| x == "Bash(git push:*)") && dn.iter().any(|x| *x == format!("Edit({ws}/.claude/**)"));
-        common &= ["AGENTS.md", ".agents/**", ".codex/**"].iter().all(|q| dn.iter().any(|x| *x == format!("Edit({ws}/{q})")));
+        let mut common = dn.iter().any(|x| x == "Bash(git push:*)")
+            && al.contains(&format!("Read(/{ws}/**)"))
+            && al.contains(&format!("Edit(/{ws}/configs/**)"));
+        common &= [".claude/**", "AGENTS.md", ".agents/**", ".codex/**"]
+            .iter()
+            .all(|q| dn.contains(&format!("Edit(/{ws}/{q})")));
         let codex_text = String::from_utf8_lossy(&read_bytes(&pj(&o, ".codex/config.toml"))?).into_owned();
         let codex = toml::loads(&codex_text).map_err(|e| Fail::Raise(Raised::new("tomllib.TOMLDecodeError", &e)))?;
         let codex_ok = codex.get("default_permissions") == Some(&toml::Toml::Str(":danger-full-access".into()))
