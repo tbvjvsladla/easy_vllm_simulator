@@ -3,11 +3,11 @@
 //! The fixture format also records return identity and exception constructors.
 
 use crate::scan_node_boundary::{FixedClock, StdFiles};
-use agent_runtime_support::pyjson::loads_text;
+use agent_runtime_support::json::wire::{self, Format, Record, Text};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use role_contract::scan_node_fixture::{FixtureFields, FixtureValue};
 use num_bigint::{BigInt, Sign};
-use role_contract::scan_node::{self as scan, Failure, GateArgs, Raised, Res};
+use role_contract::scan_node::{self as scan, Failure, GateArgs, GateReportValue, Raised, Res};
 use role_contract::scan_node_files as files;
 use role_contract::scan_node_manifest::{self as manifest, Clock};
 use std::os::unix::fs::PermissionsExt;
@@ -17,33 +17,42 @@ use std::sync::Arc;
 pub const GOLDEN: &str = include_str!("../checks/data/scan_node/p1_golden.json");
 pub const TOKEN: &str = "$R50_FIXTURES";
 
-pub fn parse(text: &str) -> PyValue {
-    loads_text(&PyStr::new(text)).expect("JSON")
+fn parse(text: &str) -> Record {
+    let document = wire::from_stdin(text.as_bytes()).expect("saved JSON");
+    Record::decode(document.root())
 }
 
-pub fn get<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
-    match value.peel() {
-        PyValue::Dict(map) => map.get(key).unwrap_or_else(|| panic!("no member {key}")),
-        _ => panic!("not an object while reading {key}"),
-    }
+fn get<'a>(value: &'a Record, key: &str) -> &'a Record {
+    value.get(key).unwrap_or_else(|| panic!("no member {key}"))
 }
 
-pub fn text_of(value: &PyValue) -> String {
-    match value.peel() {
-        PyValue::Str(own) => own.to_utf8().expect("utf-8"),
-        other => panic!("not a string: {}", other.type_name()),
-    }
+fn text_of(value: &Record) -> String {
+    let text = value.text().expect("string");
+    text.as_str().expect("UTF-8").to_owned()
 }
 
-pub fn items(value: &PyValue) -> &Vec<PyValue> {
-    match value.peel() {
-        PyValue::List(items) => items,
-        _ => panic!("not a list"),
-    }
+fn items(value: &Record) -> &[Record] {
+    value.items().expect("list")
 }
 
-pub fn canon(value: &PyValue) -> String {
-    value.dumps_ascii().expect("dump")
+fn canon(value: &Record) -> String {
+    value.encode(Format::Ascii).expect("fixture record").to_utf8().expect("ASCII")
+}
+
+fn points(text: &Text<'_>) -> PyStr {
+    PyStr::from_code_points(text.code_points().collect())
+}
+
+fn wire_text(text: &PyStr) -> Record {
+    Record::String(Text::from_code_points(text.code_points().to_vec()))
+}
+
+fn unhex(value: &str) -> Vec<u8> {
+    assert_eq!(value.len() % 2, 0, "hex byte pairs");
+    (0..value.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&value[at..at + 2], 16).expect("hex"))
+        .collect()
 }
 
 fn fixtures_root() -> PathBuf {
@@ -56,7 +65,7 @@ fn fixtures_root() -> PathBuf {
     root
 }
 
-fn lay_out(root: &Path, row: &PyValue) {
+fn lay_out(root: &Path, row: &Record) {
     let fixture = get(row, "fixture");
     let case_dir = root.join(text_of(get(fixture, "case_dir")));
     std::fs::create_dir_all(&case_dir).expect("case dir");
@@ -69,16 +78,12 @@ fn lay_out(root: &Path, row: &PyValue) {
         if text_of(get(entry, "kind")) == "dir" {
             std::fs::create_dir_all(&path).expect("dir");
         } else {
-            let hex = text_of(get(entry, "content_hex"));
-            let bytes: Vec<u8> = (0..hex.len())
-                .step_by(2)
-                .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hex"))
-                .collect();
+            let bytes = unhex(&text_of(get(entry, "content_hex")));
             std::fs::write(&path, bytes).expect("write");
         }
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("mode");
-        if let PyValue::Str(after) = get(entry, "opaque_mode_after_receipt").peel() {
-            let opaque = u32::from_str_radix(&after.to_utf8().expect("mode"), 8).expect("mode");
+        if let Record::String(after) = get(entry, "opaque_mode_after_receipt") {
+            let opaque = u32::from_str_radix(after.as_str().expect("mode"), 8).expect("mode");
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(opaque)).expect("mode");
         }
     }
@@ -95,149 +100,147 @@ fn errno_class(errno: &str) -> String {
 }
 
 /// The frozen fixture path of each input container and NaN whose identity may be returned.
-type FixtureObjects = Vec<(Arc<PyValue>, Vec<PyValue>)>;
+type FixtureObjects = Vec<(Arc<FixtureValue>, Vec<Record>)>;
 
 fn fixture_input(
-    value: &PyValue,
-    path: &mut Vec<PyValue>,
+    value: &Record,
+    path: &mut Vec<Record>,
     objects: &mut FixtureObjects,
-) -> PyValue {
+) -> FixtureValue {
     let tag = text_of(get(value, "t"));
     let parsed = match tag.as_str() {
-        "none" => PyValue::None,
-        "bool" | "str" => get(value, "v").clone(),
+        "none" => FixtureValue::Null,
+        "bool" => match get(value, "v") {
+            Record::Bool(flag) => FixtureValue::Bool(*flag),
+            _ => panic!("fixture bool"),
+        },
+        "str" => FixtureValue::Text(points(get(value, "v").text().expect("fixture text"))),
+        "bytes" => FixtureValue::Bytes(unhex(&text_of(get(value, "hex")))),
         "int" => {
             let word = text_of(get(value, "hex"));
             let digits = &word[1..];
             let number = BigInt::parse_bytes(digits.as_bytes(), 16).expect("fixture int");
-            PyValue::Int(if word.starts_with('-') {
+            FixtureValue::Integer(if word.starts_with('-') {
                 -number
             } else {
                 number
             })
         }
-        "float" => PyValue::Float(text_of(get(value, "repr")).parse().expect("fixture float")),
+        "float" => FixtureValue::Float(text_of(get(value, "repr")).parse().expect("fixture float")),
         "list" | "tuple" => {
             let entries = items(get(value, "v"))
                 .iter()
                 .enumerate()
                 .map(|(index, entry)| {
-                    path.push(PyValue::int(index));
+                    path.push(Record::Integer(index.to_string()));
                     let entry = fixture_input(entry, path, objects);
                     path.pop();
                     entry
                 })
                 .collect();
             if tag == "list" {
-                PyValue::List(entries)
+                FixtureValue::List(entries)
             } else {
-                PyValue::Tuple(entries)
+                FixtureValue::Tuple(entries)
             }
         }
         "dict" => {
-            let mut map = PyDict::new();
+            let mut map = FixtureFields::default();
             for pair in items(get(value, "v")) {
                 let pair = items(pair);
                 let key = get(&pair[0], "v").clone();
                 path.push(key.clone());
                 let entry = fixture_input(&pair[1], path, objects);
                 path.pop();
-                map.set(&text_of(&key), entry);
+                map.insert(points(key.text().expect("dictionary key")), entry);
             }
-            PyValue::Dict(map)
+            FixtureValue::Object(map)
         }
         _ => panic!("unknown P1 fixture value {tag:?}"),
     };
     if matches!(
         &parsed,
-        PyValue::List(_) | PyValue::Tuple(_) | PyValue::Dict(_)
-    ) || matches!(&parsed, PyValue::Float(n) if n.is_nan())
+        FixtureValue::List(_) | FixtureValue::Tuple(_) | FixtureValue::Object(_)
+    ) || matches!(&parsed, FixtureValue::Float(n) if n.is_nan())
     {
         let shared = Arc::new(parsed);
         objects.push((Arc::clone(&shared), path.clone()));
-        PyValue::Shared(shared)
+        FixtureValue::Shared(shared)
     } else {
         parsed
     }
 }
 
-fn tagged(tag: &str) -> PyDict {
-    let mut dict = PyDict::new();
-    dict.set("t", PyValue::str(tag));
-    dict
+fn tagged(tag: &str) -> Record {
+    let mut record = Record::Object(Vec::new());
+    record.set("t", Record::literal(tag));
+    record
 }
 
-fn fixture_result(value: &PyValue, objects: &FixtureObjects) -> PyValue {
-    if let PyValue::Shared(value) = value {
+fn fixture_result(value: &FixtureValue, objects: &FixtureObjects) -> Record {
+    if let FixtureValue::Shared(value) = value {
         if let Some((_, path)) = objects.iter().find(|(input, _)| Arc::ptr_eq(input, value)) {
             let mut out = tagged("argref");
-            out.set("path", PyValue::List(path.clone()));
-            return PyValue::Dict(out);
+            out.set("path", Record::Array(path.clone()));
+            return out;
         }
     }
-    let tag = if matches!(value.peel(), PyValue::None) {
+    let tag = if matches!(value.resolved(), FixtureValue::Null) {
         "none"
     } else {
         value.type_name()
     };
     let mut out = tagged(tag);
-    match value.peel() {
-        PyValue::None => {}
-        PyValue::Bool(_) | PyValue::Str(_) => out.set("v", value.peel().clone()),
-        PyValue::Int(number) => {
-            let sign = if number.sign() == Sign::Minus {
-                "-"
-            } else {
-                "+"
-            };
-            out.set(
-                "hex",
-                PyValue::str(&format!("{sign}{:x}", number.magnitude())),
-            );
+    match value.resolved() {
+        FixtureValue::Null => {}
+        FixtureValue::Bool(flag) => out.set("v", Record::Bool(*flag)),
+        FixtureValue::Text(text) => out.set("v", wire_text(text)),
+        FixtureValue::Integer(number) => {
+            let sign = if number.sign() == Sign::Minus { "-" } else { "+" };
+            out.set("hex", Record::literal(&format!("{sign}{:x}", number.magnitude())));
         }
-        PyValue::Float(_) => out.set("repr", PyValue::str(&value.repr())),
-        PyValue::List(entries) | PyValue::Tuple(entries) => {
-            out.set(
-                "v",
-                PyValue::List(
-                    entries
-                        .iter()
-                        .map(|entry| fixture_result(entry, objects))
-                        .collect(),
-                ),
-            );
+        FixtureValue::Float(_) => out.set("repr", Record::literal(&value.repr())),
+        FixtureValue::Bytes(bytes) => {
+            use std::fmt::Write as _;
+            let mut hex = String::new();
+            for byte in bytes {
+                write!(hex, "{byte:02x}").expect("write to String");
+            }
+            out.set("hex", Record::literal(&hex));
         }
-        PyValue::Dict(map) => {
-            let pairs = map.iter().map(|(key, entry)| {
-                PyValue::List(vec![
-                    fixture_result(&PyValue::Str(key.clone()), objects),
-                    fixture_result(entry, objects),
-                ])
+        FixtureValue::List(entries) | FixtureValue::Tuple(entries) => {
+            out.set("v", Record::Array(entries.iter().map(|entry| fixture_result(entry, objects)).collect()));
+        }
+        FixtureValue::Object(fields) => {
+            let pairs = fields.iter().map(|(key, entry)| {
+                let mut encoded_key = tagged("str");
+                encoded_key.set("v", wire_text(key));
+                Record::Array(vec![encoded_key, fixture_result(entry, objects)])
             });
-            out.set("v", PyValue::List(pairs.collect()));
+            out.set("v", Record::Array(pairs.collect()));
         }
-        other => panic!("unknown P1 result type {}", other.type_name()),
+        FixtureValue::Shared(_) => unreachable!("resolved value"),
     }
-    PyValue::Dict(out)
+    out
 }
 
-fn replay(operation: &str, args: &PyDict, clock: &dyn Clock) -> Res<PyValue> {
+fn replay(operation: &str, args: &FixtureFields, clock: &dyn Clock) -> Res<FixtureValue> {
     let arg = |name| {
         args.get(name)
             .unwrap_or_else(|| panic!("missing fixture argument {name}"))
     };
     match operation {
-        "valid_host" => Ok(PyValue::Bool(scan::valid_host(arg("value")))),
+        "valid_host" => Ok(FixtureValue::Bool(scan::valid_host(arg("value")))),
         "_ver_tuple" => scan::ver_tuple(arg("s")),
-        "_yaml_str" => Ok(PyValue::Str(scan::yaml_str(arg("value")))),
+        "_yaml_str" => Ok(FixtureValue::Text(scan::yaml_str(arg("value")))),
         "parse_gpu_memory_line" => scan::parse_gpu_memory_line(arg("line")),
         "check_model_env" => {
-            let word = |name| match arg(name).peel() {
-                PyValue::Str(value) => value.to_utf8().unwrap_or_default(),
+            let word = |name| match arg(name).resolved() {
+                FixtureValue::Text(value) => value.to_utf8().unwrap_or_default(),
                 _ => String::new(),
             };
-            let measured = |name| match arg(name).peel() {
-                PyValue::Bool(flag) => Some(*flag),
+            let measured = |name| match arg(name).resolved() {
+                FixtureValue::Bool(flag) => Some(*flag),
                 _ => None,
             };
             let reason = scan::model_env_blocker(
@@ -246,15 +249,15 @@ fn replay(operation: &str, args: &PyDict, clock: &dyn Clock) -> Res<PyValue> {
                 measured("nas_reachable"),
                 measured("hf_token_present"),
             );
-            let mut answer = PyDict::new();
-            answer.set("ok", PyValue::Bool(reason.is_none()));
-            answer.set("reason", reason.as_deref().map_or(PyValue::None, PyValue::str));
-            Ok(PyValue::Dict(answer))
+            let mut answer = FixtureFields::default();
+            answer.set("ok", FixtureValue::Bool(reason.is_none()));
+            answer.set("reason", reason.as_deref().map_or(FixtureValue::Null, FixtureValue::text));
+            Ok(FixtureValue::Object(answer))
         }
         "derive_platform_preset" => scan::derive_platform_preset(arg("gpu_model")),
         "assert_homogeneity" => scan::assert_homogeneity(arg("local"), arg("peer")),
-        "default_env_interconnect_path" => match arg("compose_path").peel() {
-            PyValue::Str(path) => Ok(PyValue::Str(scan::default_env_interconnect_path(path))),
+        "default_env_interconnect_path" => match arg("compose_path").resolved() {
+            FixtureValue::Text(path) => Ok(FixtureValue::Text(scan::default_env_interconnect_path(path))),
             other => Err(scan::raise(
                 "TypeError",
                 &format!(
@@ -263,10 +266,10 @@ fn replay(operation: &str, args: &PyDict, clock: &dyn Clock) -> Res<PyValue> {
                 ),
             )),
         },
-        "emit_gate" => Ok(PyValue::int(scan::emit_gate(
+        "emit_gate" => Ok(FixtureValue::integer(scan::emit_gate(
             arg("emit_manifest").is_truthy(),
-            match arg("topology").peel() {
-                PyValue::Str(text) => text.to_utf8(),
+            match arg("topology").resolved() {
+                FixtureValue::Text(text) => text.to_utf8(),
                 _ => None,
             }.as_deref(),
         ))),
@@ -291,10 +294,10 @@ fn replay(operation: &str, args: &PyDict, clock: &dyn Clock) -> Res<PyValue> {
             manifest_read_error: arg("manifest_read_error").clone(),
         })
         .map(|out| {
-            PyValue::Tuple(vec![
-                PyValue::Dict(out.assertion),
-                PyValue::Dict(out.gate),
-                PyValue::int(out.exit_code),
+            FixtureValue::Tuple(vec![
+                FixtureValue::Object(out.assertion),
+                FixtureValue::Object(out.gate),
+                FixtureValue::integer(out.exit_code),
             ])
         }),
         "emission_blockers" => scan::emission_blockers(arg("result")),
@@ -307,7 +310,7 @@ fn replay(operation: &str, args: &PyDict, clock: &dyn Clock) -> Res<PyValue> {
             clock,
         ),
         "emit_manifest_block" => {
-            manifest::emit_manifest_block(arg("result"), clock).map(PyValue::Str)
+            manifest::emit_manifest_block(arg("result"), clock).map(FixtureValue::Text)
         }
         "cross_validate" => files::cross_validate(
             arg("ic"),
@@ -324,7 +327,7 @@ fn replay(operation: &str, args: &PyDict, clock: &dyn Clock) -> Res<PyValue> {
 }
 
 fn compare_raised(
-    expected: &PyValue,
+    expected: &Record,
     actual: &Raised,
     objects: &FixtureObjects,
     problems: &mut Vec<String>,
@@ -339,12 +342,12 @@ fn compare_raised(
         .iter()
         .map(|item| fixture_result(item, objects))
         .collect();
-    if canon(&PyValue::List(ctor)) != canon(get(expected, "ctor")) {
+    if canon(&Record::Array(ctor)) != canon(get(expected, "ctor")) {
         problems.push(format!("{id}: constructor arguments differ"));
     }
-    match (get(expected, "cause").peel(), &actual.cause) {
-        (PyValue::None, None) => {}
-        (want @ PyValue::Dict(_), Some(have)) => {
+    match (get(expected, "cause"), &actual.cause) {
+        (Record::Null, None) => {}
+        (want @ Record::Object(_), Some(have)) => {
             // The saved OSError gives its filename separately, but native construction takes it as the third argument.
             let want_ctor = items(get(want, "ctor"));
             let filename = get(get(want, "attrs"), "filename");
@@ -371,13 +374,13 @@ fn compare_raised(
     }
 }
 
-fn contains_argref(value: &PyValue) -> bool {
-    match value.peel() {
-        PyValue::Dict(map) => {
-            map.get("t").is_some_and(|t| text_of(t) == "argref")
-                || map.iter().any(|(_, m)| contains_argref(m))
+fn contains_argref(value: &Record) -> bool {
+    match value {
+        Record::Object(fields) => {
+            value.get("t").is_some_and(|tag| text_of(tag) == "argref")
+                || fields.iter().any(|(_, field)| contains_argref(field))
         }
-        PyValue::List(entries) => entries.iter().any(contains_argref),
+        Record::Array(entries) => entries.iter().any(contains_argref),
         _ => false,
     }
 }
@@ -410,23 +413,27 @@ pub fn run_golden(source: &str) -> Outcome {
     for row in items(get(&golden, "rows")) {
         let id = text_of(get(row, "id"));
         lay_out(&root, row);
-        let PyValue::Dict(params) = get(row, "params").peel() else {
+        let Record::Object(params) = get(row, "params") else {
             panic!("fixture params must be a mapping");
         };
         let mut objects = FixtureObjects::new();
-        let mut args = PyDict::new();
+        let mut args = FixtureFields::default();
         for (name, value) in params.iter() {
-            let mut path = vec![PyValue::Str(name.clone())];
-            args.insert(name.clone(), fixture_input(value, &mut path, &mut objects));
+            let mut path = vec![Record::String(name.clone())];
+            args.insert(points(name), fixture_input(value, &mut path, &mut objects));
+        }
+        let nan_count = objects.iter().filter(|(value, _)| {
+            matches!(value.resolved(), FixtureValue::Float(number) if number.is_nan())
+        }).count();
+        let expected_nan_count = items(get(get(row, "identity"), "arg_nan_identity")).len();
+        if nan_count != expected_nan_count {
+            outcome.problems.push(format!("{id}: NaN argument identities differ"));
         }
         // only the clock rows carry a bracket; for every other row the hour is never read (and would fail loudly if it were)
-        let hour = match row.peel() {
-            PyValue::Dict(map) => map.get("clock").map_or_else(
-                || String::from("not-a-clock-row"),
-                |clock| text_of(get(clock, "hour")),
-            ),
-            _ => unreachable!("a row is an object"),
-        };
+        let hour = row.get("clock").map_or_else(
+            || String::from("not-a-clock-row"),
+            |clock| text_of(get(clock, "hour")),
+        );
         let clock = FixedClock {
             hour,
             provenance: "the local hour of the row's own recorded before/after bracket",

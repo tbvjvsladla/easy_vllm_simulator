@@ -8,10 +8,11 @@ use crate::scan_node::{
     dict_of, raise, subscript, text, unsupported, Failure, Raised, Res, NCCL_KEYS,
 };
 use crate::scan_node_probe::Interconnect;
-use agent_runtime_support::pydyn::iterate;
-use agent_runtime_support::pysort::{py_eq, sorted_by_key};
+use agent_runtime_support::sort_schedule::sort_with;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::scan_node_fixture::{FixtureFields, FixtureValue};
+use crate::scan_node::{fixture_equal, fixture_less_than};
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{json, Map, Value};
 use agent_runtime_support::text::{decode_utf8, is_space, DecodeReason};
 use std::ffi::OsStr;
@@ -38,18 +39,18 @@ pub trait Files {
     fn read(&self, path: &[u8]) -> Result<Vec<u8>, FileFault>;
 }
 
-fn type_name_error(prefix: &str, value: &PyValue) -> Failure {
+fn type_name_error(prefix: &str, value: &FixtureValue) -> Failure {
     raise("TypeError", &format!("{prefix}, not {}", value.type_name()))
 }
 
 /// The `str` path of a call, or the error CPython raises for another type (`open`'s wording when `reading`, `os.stat`'s otherwise).
-fn path_text(path: &PyValue, reading: bool) -> Res<PyStr> {
-    match path.peel() {
-        PyValue::Str(own) => Ok(own.clone()),
-        PyValue::Bool(_) | PyValue::Int(_) => Err(unsupported(
+fn path_text(path: &FixtureValue, reading: bool) -> Res<PyStr> {
+    match path.resolved() {
+        FixtureValue::Text(own) => Ok(own.clone()),
+        FixtureValue::Bool(_) | FixtureValue::Integer(_) => Err(unsupported(
             "an integer path is a file descriptor in the original and is not modelled",
         )),
-        PyValue::Bytes(_) => Err(unsupported("a bytes path is not modelled")),
+        FixtureValue::Bytes(_) => Err(unsupported("a bytes path is not modelled")),
         other => Err(type_name_error(
             if reading {
                 "expected str, bytes or os.PathLike object"
@@ -93,9 +94,9 @@ fn unicode_decode_error(object: &[u8], start: usize, end: usize, reason: &str) -
         message: PyStr::new(&message),
         ctor: vec![
             text("utf-8"),
-            PyValue::Bytes(object.to_vec()),
-            PyValue::int(start),
-            PyValue::int(end),
+            FixtureValue::Bytes(object.to_vec()),
+            FixtureValue::integer(start),
+            FixtureValue::integer(end),
             text(reason),
         ],
         ctor_kwargs: Vec::new(),
@@ -179,9 +180,9 @@ fn os_error(fault: &FileFault, filename: &PyStr) -> Raised {
         class: "OSError",
         message: PyStr::new(&os_error_message(fault, filename)),
         ctor: vec![
-            PyValue::int(fault.errno),
+            FixtureValue::integer(fault.errno),
             text(&fault.strerror),
-            PyValue::Str(filename.clone()),
+            FixtureValue::Text(filename.clone()),
         ],
         ctor_kwargs: Vec::new(),
         cause: None,
@@ -239,13 +240,13 @@ fn read_nccl_path(files: &dyn Files, path: &PyStr, sep: Option<&str>) -> Res<Ncc
 }
 
 /// Read the fixture's dynamic path and separator.
-pub fn parse_nccl_lines(files: &dyn Files, path: &PyValue, sep: &PyValue) -> Res<PyDict> {
+pub fn parse_nccl_lines(files: &dyn Files, path: &FixtureValue, sep: &FixtureValue) -> Res<FixtureFields> {
     let Some(sep) = crate::scan_node::as_str(sep) else {
         return Err(unsupported(
             "`key + sep` with a non-string separator is not modelled",
         ));
     };
-    let mut parsed = PyDict::new();
+    let mut parsed = FixtureFields::default();
     for (key, value) in read_nccl_path(files, &path_text(path, true)?, sep.to_utf8().as_deref())? {
         parsed.set(key, text(&value));
     }
@@ -313,13 +314,13 @@ pub enum NcclValidation {
 }
 
 impl NcclValidation {
-    pub fn into_report(self) -> PyValue {
+    pub fn into_report(self) -> FixtureValue {
         match self {
             Self::Missing(reason) => dict_of(vec![
-                ("checked", PyValue::Bool(false)),
-                ("reason", PyValue::Str(reason)),
+                ("checked", FixtureValue::Bool(false)),
+                ("reason", FixtureValue::Text(reason)),
             ]),
-            Self::Compared(result) => PyValue::from(result),
+            Self::Compared(result) => FixtureValue::from_record(Record::from(result)),
         }
     }
 }
@@ -391,11 +392,11 @@ pub fn validate_nccl(
 
 /// `cross_validate(ic, compose_path, env_interconnect_path)`: the scanned interconnect against the deployed NCCL values of the two sources.
 pub fn cross_validate(
-    ic: &PyValue,
-    compose_path: &PyValue,
-    env_interconnect_path: &PyValue,
+    ic: &FixtureValue,
+    compose_path: &FixtureValue,
+    env_interconnect_path: &FixtureValue,
     files: &dyn Files,
-) -> Res<PyValue> {
+) -> Res<FixtureValue> {
     let compose = path_text(compose_path, true)?;
     let compose_fields = read_nccl_path(files, &compose, Some(":"))?;
     let env = env_interconnect_path
@@ -411,60 +412,64 @@ pub fn cross_validate(
     if merged.0.is_empty() {
         return Ok(NcclValidation::Missing(absent_reason(&compose, env.as_ref())).into_report());
     }
-    let mut checks: Vec<PyValue> = Vec::new();
+    let mut checks: Vec<FixtureValue> = Vec::new();
     let mut matches: Vec<bool> = Vec::new();
     if let Some((raw, source)) = merged.get("NCCL_IB_HCA") {
-        let deployed = PyValue::List(deployed_hcas(raw).into_iter().map(text).collect());
+        let deployed = FixtureValue::List(deployed_hcas(raw).into_iter().map(text).collect());
         let hcas = subscript(ic, "hca_devices")?;
-        let scanned = iterate(&hcas)?;
-        let scanned_sorted = sorted_by_key(scanned.clone(), &scanned)?;
-        let matched = py_eq(&PyValue::List(scanned_sorted), &deployed);
+        let scanned = hcas.elements()?;
+        let order = sort_with(scanned.len(), &|a, b| fixture_less_than(&scanned[a], &scanned[b]))?;
+        let FixtureValue::List(devices) = &deployed else { unreachable!("list of deployed HCAs") };
+        let matched = order.len() == devices.len()
+            && order.into_iter().zip(devices).all(|(position, device)| {
+                fixture_equal(&scanned[position], device)
+            });
         matches.push(matched);
         checks.push(dict_of(vec![
             ("field", text("hca_devices")),
             ("scanned", hcas),
             ("deployed", deployed),
             ("source", text(source)),
-            ("match", PyValue::Bool(matched)),
+            ("match", FixtureValue::Bool(matched)),
         ]));
     }
     if let Some((deployed, source)) = merged.get("NCCL_IB_GID_INDEX") {
-        let scanned = PyValue::Str(subscript(ic, "gid_index")?.display_text());
+        let scanned = FixtureValue::Text(subscript(ic, "gid_index")?.display_text());
         let deployed = text(deployed);
-        let matched = py_eq(&scanned, &deployed);
+        let matched = fixture_equal(&scanned, &deployed);
         matches.push(matched);
         checks.push(dict_of(vec![
             ("field", text("gid_index")),
             ("scanned", scanned),
             ("deployed", deployed),
             ("source", text(source)),
-            ("match", PyValue::Bool(matched)),
+            ("match", FixtureValue::Bool(matched)),
         ]));
     }
     if let Some((deployed, source)) = merged.get("NCCL_SOCKET_IFNAME") {
         let scanned = subscript(ic, "socket_iface")?;
         let deployed = text(deployed);
-        let matched = py_eq(&scanned, &deployed);
+        let matched = fixture_equal(&scanned, &deployed);
         matches.push(matched);
         checks.push(dict_of(vec![
             ("field", text("socket_iface")),
             ("scanned", scanned),
             ("deployed", deployed),
             ("source", text(source)),
-            ("match", PyValue::Bool(matched)),
+            ("match", FixtureValue::Bool(matched)),
         ]));
     }
     Ok(dict_of(vec![
-        ("checked", PyValue::Bool(true)),
-        ("all_match", PyValue::Bool(matches.iter().all(|m| *m))),
-        ("sources", PyValue::from(Value::Object(merged.sources()))),
-        ("checks", PyValue::List(checks)),
+        ("checked", FixtureValue::Bool(true)),
+        ("all_match", FixtureValue::Bool(matches.iter().all(|m| *m))),
+        ("sources", FixtureValue::from_record(Record::from(Value::Object(merged.sources())))),
+        ("checks", FixtureValue::List(checks)),
     ]))
 }
 
 /// `_read_manifest_line(path, prefix)`: the value of the first line starting with `prefix`; `None` when the file is absent or has no such line;
 /// `ManifestUnreadable` (from the `OSError`) when it exists and cannot be read.
-pub fn read_manifest_line_of(files: &dyn Files, path: &PyValue, prefix: &PyValue) -> Res<PyValue> {
+pub fn read_manifest_line_of(files: &dyn Files, path: &FixtureValue, prefix: &FixtureValue) -> Res<FixtureValue> {
     let Some(prefix) = crate::scan_node::as_str(prefix) else {
         return Err(unsupported(
             "`line.startswith(prefix)` with a non-string prefix is not modelled",
@@ -502,7 +507,7 @@ impl ManifestReadError {
                 message.push_py(&cause.message);
                 Failure::Raised(Raised {
                     class: "ManifestUnreadable",
-                    ctor: vec![PyValue::Str(message.clone())],
+                    ctor: vec![FixtureValue::Text(message.clone())],
                     ctor_kwargs: Vec::new(),
                     message,
                     cause: Some(Box::new(cause)),
@@ -562,11 +567,11 @@ pub fn read_manifest_topology(
     read_manifest_line(files, path, Some("topology:"))
 }
 
-fn read_manifest_value(files: &dyn Files, path: &PyValue, prefix: &PyStr) -> Res<PyValue> {
+fn read_manifest_value(files: &dyn Files, path: &FixtureValue, prefix: &PyStr) -> Res<FixtureValue> {
     // A prefix containing a surrogate cannot match decoded UTF-8, but file errors still apply.
     let path = path_text(path, false)?;
     if has_nul(&path) {
-        return Ok(PyValue::None);
+        return Ok(FixtureValue::Null);
     }
     let bytes = fs_bytes(&path)?;
     let found = read_manifest_line(
@@ -575,18 +580,18 @@ fn read_manifest_value(files: &dyn Files, path: &PyValue, prefix: &PyStr) -> Res
         prefix.to_utf8().as_deref(),
     )
     .map_err(ManifestReadError::into_failure)?;
-    Ok(found.as_deref().map_or(PyValue::None, text))
+    Ok(found.as_deref().map_or(FixtureValue::Null, text))
 }
 
 /// Replay the typed fixture's key and path validation before reading the manifest.
-pub fn read_manifest_field_value(files: &dyn Files, path: &PyValue, key: &PyValue) -> Res<PyValue> {
-    let prefix = match key.peel() {
-        PyValue::Str(own) => {
+pub fn read_manifest_field_value(files: &dyn Files, path: &FixtureValue, key: &FixtureValue) -> Res<FixtureValue> {
+    let prefix = match key.resolved() {
+        FixtureValue::Text(own) => {
             let mut joined = own.clone();
             joined.push_str(":");
             joined
         }
-        other @ (PyValue::List(_) | PyValue::Tuple(_)) => {
+        other @ (FixtureValue::List(_) | FixtureValue::Tuple(_)) => {
             return Err(raise(
                 "TypeError",
                 &format!(
@@ -609,6 +614,6 @@ pub fn read_manifest_field_value(files: &dyn Files, path: &PyValue, key: &PyValu
 }
 
 /// Replay the typed fixture's path validation before reading the topology.
-pub fn read_manifest_topology_value(files: &dyn Files, path: &PyValue) -> Res<PyValue> {
+pub fn read_manifest_topology_value(files: &dyn Files, path: &FixtureValue) -> Res<FixtureValue> {
     read_manifest_value(files, path, &PyStr::new("topology:"))
 }

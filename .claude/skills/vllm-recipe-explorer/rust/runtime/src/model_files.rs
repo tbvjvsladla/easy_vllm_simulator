@@ -9,7 +9,6 @@ use crate::pyexpr::Res;
 use agent_runtime_support::text::Failure;
 use agent_runtime_support::json;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{self, Map, Value};
 use num_bigint::BigInt;
 use std::io::Read;
@@ -77,13 +76,6 @@ fn os_path(path: &PyStr) -> Res<PathBuf> {
 pub fn record_path(value: &Record, joining: bool) -> Res<PyStr> {
     match value {
         Record::String(text) => Ok(wire_text(text)),
-        other => Err(path_type_failure(other.type_name(), joining)),
-    }
-}
-
-pub fn fspath(value: &PyValue, joining: bool) -> Res<&PyStr> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(text),
         other => Err(path_type_failure(other.type_name(), joining)),
     }
 }
@@ -308,48 +300,6 @@ pub(crate) fn set_record_field(
 
 pub(crate) fn wire_text(text: &Text<'_>) -> PyStr {
     PyStr::from_code_points(text.code_points().collect())
-}
-
-pub(crate) fn record_to_value(record: &Record) -> PyValue {
-    match record {
-        Record::Null => PyValue::None,
-        Record::Bool(flag) => PyValue::Bool(*flag),
-        Record::Integer(number) => PyValue::Int(number.parse().expect("validated integer")),
-        Record::Float(number) => PyValue::Float(*number),
-        Record::String(text) => PyValue::Str(wire_text(text)),
-        Record::Array(items) => PyValue::List(items.iter().map(record_to_value).collect()),
-        Record::Object(fields) => {
-            let mut map = PyDict::new();
-            for (key, value) in fields {
-                map.insert(wire_text(key), record_to_value(value));
-            }
-            PyValue::Dict(map)
-        }
-    }
-}
-
-// These writers and compatibility fixtures still receive the original JSON DTO.
-pub(crate) fn record_from_value(value: PyValue) -> Record {
-    match value {
-        PyValue::None => Record::Null,
-        PyValue::Bool(flag) => Record::Bool(flag),
-        PyValue::Int(number) => Record::Integer(number.to_string()),
-        PyValue::Float(number) => Record::Float(number),
-        PyValue::Str(text) => Record::String(Text::from_code_points(text.code_points().to_vec())),
-        PyValue::List(items) => Record::Array(items.into_iter().map(record_from_value).collect()),
-        PyValue::Dict(fields) => Record::Object(fields.iter().map(|(key, value)| {
-            (Text::from_code_points(key.code_points().to_vec()), record_from_value(value.clone()))
-        }).collect()),
-        other => record_from_peeled(&other),
-    }
-}
-
-fn record_from_peeled(value: &PyValue) -> Record {
-    match value.peel() {
-        PyValue::Tuple(items) => Record::Array(items.iter().cloned().map(record_from_value).collect()),
-        PyValue::Opaque(_) | PyValue::Bytes(_) => unreachable!("opaque values are outside the model JSON contract"),
-        value => record_from_value(value.clone()),
-    }
 }
 
 fn is_nonfinite_token(token: &str) -> bool {

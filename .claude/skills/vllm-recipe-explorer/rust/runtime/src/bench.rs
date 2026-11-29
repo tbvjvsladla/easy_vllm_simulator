@@ -6,8 +6,7 @@
 //! kept alive with `black_box`, and a failing call ends the run. All series and the header are buffered: nothing is
 //! reported unless every series succeeded, so a later failure leaves no timing from an earlier series.
 
-use crate::observe::{same_record, same_value};
-use agent_runtime_support::pyvalue::PyValue;
+use crate::observe::same_record;
 use crate::operations::resolve;
 use crate::pyexpr::Res;
 use agent_runtime_support::text::Failure;
@@ -18,7 +17,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 /// One measured function call with the value it must produce.
-pub struct Case<T = PyValue> {
+pub struct Case<T = Record> {
     pub metric: String,
     pub call: Box<dyn Fn() -> Res<T>>,
     pub expected: T,
@@ -32,16 +31,6 @@ pub trait Observation {
 impl Observation for Record {
     fn matches(&self, value: &Self) -> bool {
         same_record(self, value)
-    }
-
-    fn repr(&self) -> String {
-        self.repr()
-    }
-}
-
-impl Observation for PyValue {
-    fn matches(&self, value: &Self) -> bool {
-        same_value(self, value)
     }
 
     fn repr(&self) -> String {

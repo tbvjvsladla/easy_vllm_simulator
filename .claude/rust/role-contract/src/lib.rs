@@ -18,6 +18,7 @@ pub mod native_install;
 pub mod pyprofile;
 pub mod scan_node;
 pub mod scan_node_files;
+pub mod scan_node_fixture;
 pub mod scan_node_manifest;
 pub mod scan_node_probe;
 pub mod scan_node_selftest;

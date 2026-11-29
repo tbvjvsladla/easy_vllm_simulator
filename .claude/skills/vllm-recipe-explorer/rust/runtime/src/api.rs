@@ -7,15 +7,13 @@
 //! as the common reader and writer carry them). A request that is not a usable request object is answered by a record
 //! of kind `exception` with a `RequestError` class, never skipped and never mixed with a function's own exception.
 
-use crate::model_files::wire_text;
 use crate::operations::resolve;
 use crate::operation_record::{integer, string, text, ObjectFields};
 use crate::{estimate_vram, quant_table};
 use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::call::{BindError, ErrorKind};
-use agent_runtime_support::json::wire::{self, Array, Document, Fields, Kind, Number, Record};
+use agent_runtime_support::json::wire::{self, Array, Document, Fields, Kind, Record};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 
 /// The constants object of the numeric operation service.
 pub fn constants() -> Record {
@@ -62,34 +60,6 @@ pub(crate) fn request_bytes(line: &PyStr) -> Result<Vec<u8>, String> {
 
 pub(crate) fn read_request(bytes: &[u8]) -> Result<Document<'_>, String> {
     wire::from_stdin(bytes).map_err(|error| format!("not JSON: {error}"))
-}
-
-pub(crate) fn wire_value(value: wire::Value<'_>) -> PyValue {
-    protocol_value(value, false)
-}
-
-/// The observed fixture protocol treats a literal NaN as a shared constant.
-pub(crate) fn protocol_value(value: wire::Value<'_>, shared_nan: bool) -> PyValue {
-    match value.kind() {
-        Kind::Null => PyValue::None,
-        Kind::Bool(flag) => PyValue::Bool(flag),
-        Kind::Number(Number::Integer(number)) => PyValue::Int(number.parse().expect("valid integer")),
-        Kind::Number(Number::Float("NaN")) if shared_nan => {
-            agent_runtime_support::pyvalue::json_nan_constant()
-        }
-        Kind::Number(Number::Float(number)) => PyValue::Float(number.parse().expect("valid float")),
-        Kind::String(text) => PyValue::Str(wire_text(text)),
-        Kind::Array(items) => PyValue::List(items.iter().map(|value| protocol_value(value, shared_nan)).collect()),
-        Kind::Object(fields) => PyValue::Dict(protocol_kwargs(fields, shared_nan)),
-    }
-}
-
-pub(crate) fn protocol_kwargs(fields: Fields<'_>, shared_nan: bool) -> PyDict {
-    let mut kwargs = PyDict::new();
-    for (key, value) in fields.iter() {
-        kwargs.insert(wire_text(key), protocol_value(value, shared_nan));
-    }
-    kwargs
 }
 
 pub(crate) fn bind_failure(error: BindError<'_>) -> Failure {
@@ -162,8 +132,4 @@ pub fn answer(line: &PyStr) -> Record {
     record(Record::decode(request.id), outcome)
 }
 
-/// One output line of a record.
-pub fn render(row: &PyValue) -> Result<String, Failure> {
-    row.dumps_ascii()
-        .map_err(|error| Failure::new(error.python_type(), &error.to_string()))
-}
+pub use crate::operation_record::render_line as render;

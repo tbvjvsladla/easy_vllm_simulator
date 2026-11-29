@@ -192,7 +192,7 @@ pub enum End {
 
 /// The process status of a `SystemExit`: its integer code.
 pub fn exit_status(exit: &Thrown) -> i32 {
-    match exit.raised.chain_record().items().and_then(|rows| rows[0].get("code")) {
+    match exit.raised.code.as_deref() {
         Some(Record::Integer(code)) => code.parse().unwrap_or(1),
         Some(Record::Null) | None => 0,
         Some(_) => 1,

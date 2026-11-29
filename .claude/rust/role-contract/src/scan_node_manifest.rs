@@ -6,9 +6,8 @@ use crate::scan_node::{
     as_str, attribute_error, dict_get, dict_get_or, dict_of, equals_text, is_none, or,
     platform_preset, raise, shown, subscript, text, yaml_str, yaml_text, Failure, Res, ScanTopology,
 };
-use agent_runtime_support::pydyn::iterate;
 use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::scan_node_fixture::{FixtureFields, FixtureValue};
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::{Map, Value};
 
@@ -49,24 +48,24 @@ fn cuda_digits(shown_text: &PyStr) -> Option<PyStr> {
 }
 
 /// `dict(value)` of a value the original copies: a dict is copied, a sequence of pairs is paired up, anything else raises as CPython does.
-fn dict_copy(value: &PyValue) -> Res<PyValue> {
-    match value.peel() {
-        PyValue::Dict(map) => Ok(PyValue::Dict(map.clone())),
-        PyValue::None | PyValue::Bool(_) | PyValue::Int(_) | PyValue::Float(_) => Err(raise(
+fn dict_copy(value: &FixtureValue) -> Res<FixtureValue> {
+    match value.resolved() {
+        FixtureValue::Object(map) => Ok(FixtureValue::Object(map.clone())),
+        FixtureValue::Null | FixtureValue::Bool(_) | FixtureValue::Integer(_) | FixtureValue::Float(_) => Err(raise(
             "TypeError",
             &format!("'{}' object is not iterable", value.type_name()),
         )),
-        PyValue::List(items) | PyValue::Tuple(items) => {
-            let mut out = PyDict::new();
+        FixtureValue::List(items) | FixtureValue::Tuple(items) => {
+            let mut out = FixtureFields::default();
             for (index, item) in items.iter().enumerate() {
-                let pair = match item.peel() {
-                    PyValue::List(inner) | PyValue::Tuple(inner) => inner.clone(),
-                    PyValue::Str(own) if own.len() == 2 => own
+                let pair = match item.resolved() {
+                    FixtureValue::List(inner) | FixtureValue::Tuple(inner) => inner.clone(),
+                    FixtureValue::Text(own) if own.len() == 2 => own
                         .code_points()
                         .iter()
-                        .map(|&point| PyValue::Str(PyStr::from_code_points(vec![point])))
+                        .map(|&point| FixtureValue::Text(PyStr::from_code_points(vec![point])))
                         .collect(),
-                    PyValue::Dict(_) | PyValue::Str(_) | PyValue::Bytes(_) => iterate(item)?,
+                    FixtureValue::Object(_) | FixtureValue::Text(_) | FixtureValue::Bytes(_) => item.elements()?,
                     _ => {
                         return Err(raise(
                             "TypeError",
@@ -85,18 +84,18 @@ fn dict_copy(value: &PyValue) -> Res<PyValue> {
                         ),
                     ));
                 };
-                let PyValue::Str(key) = key.peel() else {
+                let FixtureValue::Text(key) = key.resolved() else {
                     return Err(Failure::Unsupported(
                         "dict() of a pair with a non-string key is not modelled".into(),
                     ));
                 };
                 out.insert(key.clone(), member.clone());
             }
-            Ok(PyValue::Dict(out))
+            Ok(FixtureValue::Object(out))
         }
-        PyValue::Str(own) => {
+        FixtureValue::Text(own) => {
             if own.is_empty() {
-                Ok(PyValue::Dict(PyDict::new()))
+                Ok(FixtureValue::Object(FixtureFields::default()))
             } else {
                 Err(raise(
                     "ValueError",
@@ -112,25 +111,25 @@ fn dict_copy(value: &PyValue) -> Res<PyValue> {
 }
 
 /// The items `for n in value` yields.
-fn items_of(value: &PyValue) -> Res<Vec<PyValue>> {
-    Ok(iterate(value)?)
+fn items_of(value: &FixtureValue) -> Res<Vec<FixtureValue>> {
+    Ok(value.elements()?)
 }
 
 /// `.get(key)` where `key` is any value: strings look up, an unhashable key is a `TypeError`, any other key finds nothing in a string-keyed dict.
-fn dict_get_any(map: &PyValue, key: &PyValue) -> Res<PyValue> {
-    match key.peel() {
-        PyValue::Str(own) => match own.to_utf8() {
+fn dict_get_any(map: &FixtureValue, key: &FixtureValue) -> Res<FixtureValue> {
+    match key.resolved() {
+        FixtureValue::Text(own) => match own.to_utf8() {
             Some(name) => dict_get(map, &name),
-            None => match map.peel() {
-                PyValue::Dict(dict) => Ok(dict
+            None => match map.resolved() {
+                FixtureValue::Object(dict) => Ok(dict
                     .iter()
                     .find(|(candidate, _)| candidate == own)
                     .map(|(_, value)| value.clone())
-                    .unwrap_or(PyValue::None)),
+                    .unwrap_or(FixtureValue::Null)),
                 _ => Err(attribute_error(map, "get")),
             },
         },
-        PyValue::List(_) | PyValue::Dict(_) => {
+        FixtureValue::List(_) | FixtureValue::Object(_) => {
             dict_get(map, "")?;
             Err(raise(
                 "TypeError",
@@ -139,7 +138,7 @@ fn dict_get_any(map: &PyValue, key: &PyValue) -> Res<PyValue> {
         }
         _ => {
             dict_get(map, "")?;
-            Ok(PyValue::None)
+            Ok(FixtureValue::Null)
         }
     }
 }
@@ -176,9 +175,9 @@ trait AssemblyValue: Clone {
     }
 }
 
-impl AssemblyValue for PyValue {
+impl AssemblyValue for FixtureValue {
     fn null() -> Self {
-        Self::None
+        Self::Null
     }
     fn text(value: &str) -> Self {
         text(value)
@@ -520,13 +519,13 @@ pub(crate) fn assemble_sub_values(
 
 /// Assemble the frozen scanner fixture's lossless values.
 pub fn build_sub_manifest(
-    result: &PyValue,
-    peer_hw: &PyValue,
-    main_manifest: &PyValue,
-    scanned_at: &PyValue,
-    egress_peer: &PyValue,
+    result: &FixtureValue,
+    peer_hw: &FixtureValue,
+    main_manifest: &FixtureValue,
+    scanned_at: &FixtureValue,
+    egress_peer: &FixtureValue,
     clock: &dyn Clock,
-) -> Res<PyValue> {
+) -> Res<FixtureValue> {
     build_sub_manifest_as(
         "main",
         result,
@@ -540,13 +539,13 @@ pub fn build_sub_manifest(
 
 pub(crate) fn build_sub_manifest_as(
     issuer: &str,
-    result: &PyValue,
-    peer_hw: &PyValue,
-    main_manifest: &PyValue,
-    scanned_at: &PyValue,
-    egress_peer: &PyValue,
+    result: &FixtureValue,
+    peer_hw: &FixtureValue,
+    main_manifest: &FixtureValue,
+    scanned_at: &FixtureValue,
+    egress_peer: &FixtureValue,
     clock: &dyn Clock,
-) -> Res<PyValue> {
+) -> Res<FixtureValue> {
     assemble(
         issuer,
         result,
@@ -554,7 +553,7 @@ pub(crate) fn build_sub_manifest_as(
         main_manifest,
         scanned_at.clone(),
         egress_peer,
-        || PyValue::Str(clock.local_hour()),
+        || FixtureValue::Text(clock.local_hour()),
     )
 }
 
@@ -742,7 +741,7 @@ fn bandwidth_source(measured: bool) -> &'static str {
     }
 }
 
-fn nullable(value: &PyValue) -> PyStr {
+fn nullable(value: &FixtureValue) -> PyStr {
     if is_none(value) {
         null_text()
     } else {
@@ -750,18 +749,29 @@ fn nullable(value: &PyValue) -> PyStr {
     }
 }
 
-fn yaml_member(result: &PyValue, key: &str) -> Res<Option<PyStr>> {
+fn yaml_member(result: &FixtureValue, key: &str) -> Res<Option<PyStr>> {
     let value = dict_get(result, key)?;
     Ok(value.is_truthy().then(|| yaml_str(&value)))
 }
 
 /// Replay the fixture's dynamic operations in their original order, including the clock call.
-pub fn emit_manifest_block(result: &PyValue, clock: &dyn Clock) -> Res<PyStr> {
+pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<PyStr> {
     let ic = subscript(result, "interconnect")?;
     let hca_items = subscript(&ic, "hca_devices")?;
-    let joined = agent_runtime_support::pydyn::join(", ", &hca_items)?;
     let mut hcas = PyStr::new("[");
-    hcas.push_py(&joined);
+    let elements = hca_items.elements().map_err(|_| raise("TypeError", "can only join an iterable"))?;
+    for (index, item) in elements.iter().enumerate() {
+        let Some(name) = as_str(item) else {
+            return Err(raise("TypeError", &format!(
+                "sequence item {index}: expected str instance, {} found",
+                item.type_name()
+            )));
+        };
+        if index != 0 {
+            hcas.push_str(", ");
+        }
+        hcas.push_py(name);
+    }
     hcas.push_str("]");
     let topo = if equals_text(&subscript(result, "topology_declared")?, "multi") {
         "multi"
@@ -788,15 +798,15 @@ pub fn emit_manifest_block(result: &PyValue, clock: &dyn Clock) -> Res<PyStr> {
         .cloned();
     let nas = yaml_member(result, "nas_model_path")?;
     let egress_all = or(dict_get(result, "egress")?, || {
-        Ok(PyValue::Dict(PyDict::new()))
+        Ok(FixtureValue::Object(FixtureFields::default()))
     })?;
     let self_egress = or(dict_get(&egress_all, "self")?, || {
-        Ok(PyValue::Dict(PyDict::new()))
+        Ok(FixtureValue::Object(FixtureFields::default()))
     })?;
     let egress = dict_get(&self_egress, "egress")?;
     let egress = egress.is_truthy().then(|| shown(&egress));
-    let nodes_value = or(dict_get_or(result, "nodes", PyValue::List(vec![]))?, || {
-        Ok(PyValue::List(vec![]))
+    let nodes_value = or(dict_get_or(result, "nodes", FixtureValue::List(vec![]))?, || {
+        Ok(FixtureValue::List(vec![]))
     })?;
     let mut nodes = Vec::new();
     for node in items_of(&nodes_value)? {
@@ -813,7 +823,7 @@ pub fn emit_manifest_block(result: &PyValue, clock: &dyn Clock) -> Res<PyStr> {
         let work_dir = yaml_member(&node, "work_dir")?;
         let verified = if is_sub
             && dict_get(
-                &dict_get_or(result, "homogeneity", PyValue::Dict(PyDict::new()))?,
+                &dict_get_or(result, "homogeneity", FixtureValue::Object(FixtureFields::default()))?,
                 "verified",
             )?
             .is_truthy()

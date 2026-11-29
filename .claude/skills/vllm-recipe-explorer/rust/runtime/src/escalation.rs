@@ -12,11 +12,10 @@
 
 use crate::pyexpr::Res;
 use agent_runtime_support::text::Failure;
-use crate::model_files::{record_from_value, record_to_value, wire_text};
+use crate::model_files::wire_text;
 use crate::operation_record::{display, ensure_hashable, equal, items, mapping, string, text, truthy, Members, ObjectFields};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
 use num_bigint::BigInt;
 
 /// The module name of the original and of its classifier dependency, as exceptions and traces name them.
@@ -122,7 +121,7 @@ pub struct Raised {
     /// The link to `cause` is the implicit context (`__context__`), not an explicit `raise ... from`.
     pub via_context: bool,
     pub suppress_context: bool,
-    pub code: Option<Box<PyValue>>,
+    pub code: Option<Box<Record>>,
 }
 
 impl From<Failure> for Raised {
@@ -155,12 +154,12 @@ impl Raised {
     /// `SystemExit(message)`: its code is the message.
     pub fn system_exit(message: PyStr) -> Raised {
         let mut raised = Raised::new("SystemExit", "builtins", message.clone());
-        raised.code = Some(Box::new(PyValue::Str(message)));
+        raised.code = Some(Box::new(Record::String(text(&message))));
         raised
     }
 
-    pub(crate) fn set_status(&mut self, status: impl Into<num_bigint::BigInt>) {
-        self.code = Some(Box::new(PyValue::Int(status.into())));
+    pub(crate) fn set_status(&mut self, status: impl ToString) {
+        self.code = Some(Box::new(Record::Integer(status.to_string())));
     }
 
     #[cfg(feature = "fixture")]
@@ -194,7 +193,7 @@ impl Raised {
                 },
             );
             if let Some(code) = &link.code {
-                row.set("code", record_from_value(code.as_ref().clone()));
+                row.set("code", code.as_ref().clone());
             }
             rows.push(Record::Object(row));
             current = link.cause.as_deref();
@@ -202,7 +201,7 @@ impl Raised {
         Record::Array(rows)
     }
 
-    /// The exception a chain encodes, decoded strictly against the encoding [`Raised::chain_value`] writes: a non-empty list of objects,
+    /// The exception a chain encodes, decoded strictly against the encoding [`Raised::chain_record`] writes: a non-empty list of objects,
     /// top exception first, each with exactly `type`, `module`, `message` (text), `suppress_context` (a bool), `relation` (`null`,
     /// `"cause"` or `"context"`), and `code` if and only if `type` is `SystemExit`. A row has a relation exactly when another row follows
     /// it; `"cause"` is an explicit `__cause__` (with either `suppress_context`: Python sets it on assignment and the caller may set it
@@ -250,19 +249,11 @@ impl Raised {
             let mut raised = Raised::new(&class, &text("module")?.to_utf8()?, text("message")?);
             raised.suppress_context = suppress_context;
             raised.via_context = via_context;
-            raised.code = map.field("code").map(record_to_value).map(Box::new);
+            raised.code = map.field("code").cloned().map(Box::new);
             raised.cause = chain.take().map(Box::new);
             chain = Some(raised);
         }
         chain
-    }
-
-    pub fn chain_value(&self) -> PyValue {
-        record_to_value(&self.chain_record())
-    }
-
-    pub fn from_chain(rows: &PyValue) -> Option<Raised> {
-        Self::from_chain_record(&record_from_value(rows.clone()))
     }
 
     /// `Class: message` as an uncaught report names the class (a class of another module is qualified by it).

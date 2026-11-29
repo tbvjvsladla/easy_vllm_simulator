@@ -4,10 +4,11 @@
 //! checks (fixture commands and injected peer reachability). Expected values follow the original's source text and the closed P23 rows.
 
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::decimal::BigInt;
 use agent_runtime_support::json::wire::{Format, Record};
 use role_contract::scan_node::{Failure, GateReportValue};
-use role_contract::scan_node_probe::{self as probe, Capture, Host};
+use role_contract::scan_node_fixture::FixtureValue;
+use role_contract::scan_node_probe::{self as probe, Capture, Host, ProbeCommand};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -93,16 +94,8 @@ impl Host for Scripted {
     }
 }
 
-fn shown(value: &PyValue) -> String {
-    value
-        .dumps_unicode()
-        .expect("dump")
-        .to_utf8()
-        .expect("utf-8")
-}
-
-fn s(text: &str) -> PyValue {
-    PyValue::str(text)
+fn s(text: &str) -> PyStr {
+    PyStr::new(text)
 }
 
 const GIDS: &str = "DEV\tPORT\tINDEX\tGID\t\t\tIPv4\t\tVER\tDEV\n---\t----\t-----\t---\nrocep1s0f1\t1\t0\tfe80::1\t\t\t\t\tv1\tenp1s0f1np1\nroceP2p1s0f1\t1\t3\t0000:ffff:cb00:710b\t203.0.113.20\tv2\tenP2p1s0f1np1\nrocep1s0f1\t1\t3\t0000:ffff:cb00:710a\t203.0.113.10\tv2\tenp1s0f1np1\nrocep1s0f1\t1\t1\tfe80::1\t\t\t\t\t\tv2\tenp1s0f1np1\n";
@@ -221,7 +214,7 @@ fn local_hw_runs_nvcc_first_then_the_dictionary_in_key_order_with_the_originals_
     let host = gpu_host();
     let hw = probe::collect_local_hw(&host);
     assert_eq!(
-        shown(&PyValue::record(hw.report_fields().into())),
+        render_report(&Record::record(hw.report_fields().into())),
         r#"{"cpu_arch": "aarch64", "gpu_model": "NVIDIA GB10", "gpus_per_node": 1, "cuda": "13.2", "driver": "580.95.05"}"#
     );
     let order: Vec<String> = host
@@ -304,37 +297,20 @@ fn iface_address_needs_a_word_boundary_and_a_zero_exit() {
     let line = |text: &'static str| Scripted::default().command("ip", move |_, _| out(0, text));
     let ok = line("2: enp1s0f1np1    inet 203.0.113.10/24 brd 203.0.113.255\n");
     assert_eq!(
-        shown(&probe::iface_ipv4(&ok, &s("enp1s0f1np1")).expect("ip")),
-        r#""203.0.113.10""#
+        probe::iface_ipv4(&ok, Some(&s("enp1s0f1np1"))).expect("ip").as_deref(),
+        Some("203.0.113.10")
     );
     assert_eq!(
-        shown(&probe::iface_ipv4(&line("2: x    xinet 1.2.3.4/24\n"), &s("x")).expect("ip")),
-        "null",
+        probe::iface_ipv4(&line("2: x    xinet 1.2.3.4/24\n"), Some(&s("x"))).expect("ip"),
+        None,
         "\\binet"
     );
-    assert_eq!(
-        shown(
-            &probe::iface_ipv4(
-                &Scripted::default().command("ip", |_, _| out(1, "inet 1.2.3.4/24")),
-                &s("x")
-            )
-            .expect("ip")
-        ),
-        "null"
-    );
-    assert_eq!(
-        shown(&probe::iface_ipv4(&Scripted::default(), &s("x")).expect("ip")),
-        "null",
-        "ip absent: OSError folded"
-    );
-    assert_eq!(
-        shown(&probe::iface_ipv4(&Scripted::default(), &PyValue::None).expect("ip")),
-        "null"
-    );
-    assert_eq!(
-        shown(&probe::iface_ipv4(&Scripted::default(), &s("")).expect("ip")),
-        "null"
-    );
+    let nonzero = Scripted::default().command("ip", |_, _| out(1, "inet 1.2.3.4/24"));
+    assert_eq!(probe::iface_ipv4(&nonzero, Some(&s("x"))).expect("ip"), None);
+    let absent = Scripted::default();
+    assert_eq!(probe::iface_ipv4(&absent, Some(&s("x"))).expect("ip"), None, "ip absent: OSError folded");
+    assert_eq!(probe::iface_ipv4(&absent, None).expect("ip"), None);
+    assert_eq!(probe::iface_ipv4(&absent, Some(&s(""))).expect("ip"), None);
 }
 
 fn ssh_host(script: impl Fn(&[Vec<u8>], Option<&[u8]>) -> Capture + 'static) -> Scripted {
@@ -363,15 +339,15 @@ fn peer_hw_parses_key_values_and_folds_every_failure_to_the_empty_dictionary_wit
         assert_eq!(stdin, Some(probe::PEER_HW_PROBE.as_bytes()));
         out(0, reply)
     });
-    let hw = probe::collect_peer_hw(&host, &s("user@h"), &PyValue::None).expect("hw");
+    let hw = probe::collect_peer_hw(&host, &s("user@h"), &[]).expect("hw");
     assert_eq!(
-        shown(&hw),
+        render_report(&hw),
         r#"{"cpu_arch": "aarch64", "gpu_model": "NVIDIA GB10", "gpus_per_node": 1, "cuda": null, "driver": "580.95.05", "gpu_memory_model": "unified", "gpu_vram_mib": null, "compute_capability": "12.1"}"#
     );
     assert!(host.stderr.borrow().is_empty());
     let timed = ssh_host(|_, _| Capture::TimedOut);
     assert_eq!(
-        shown(&probe::collect_peer_hw(&timed, &s("user@h"), &PyValue::None).expect("hw")),
+        render_report(&probe::collect_peer_hw(&timed, &s("user@h"), &[]).expect("hw")),
         "{}"
     );
     assert_eq!(
@@ -381,7 +357,7 @@ fn peer_hw_parses_key_values_and_folds_every_failure_to_the_empty_dictionary_wit
     assert_eq!(timed.stderr.borrow()[1], "[scan]   ssh stderr: TimeoutExpired: Command '['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', 'user@h', 'bash', '-ls']' timed out after 25 seconds");
     let empty = ssh_host(|_, _| out(0, "  \n"));
     assert_eq!(
-        shown(&probe::collect_peer_hw(&empty, &s("user@h"), &PyValue::None).expect("hw")),
+        render_report(&probe::collect_peer_hw(&empty, &s("user@h"), &[]).expect("hw")),
         "{}"
     );
     assert!(
@@ -393,13 +369,13 @@ fn peer_hw_parses_key_values_and_folds_every_failure_to_the_empty_dictionary_wit
         stdout: vec![0xff],
         stderr: vec![],
     });
-    probe::collect_peer_hw(&undecodable, &s("user@h"), &PyValue::None).expect("hw");
+    probe::collect_peer_hw(&undecodable, &s("user@h"), &[]).expect("hw");
     assert!(undecodable.stderr.borrow()[1].contains("UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"));
     let custom = ssh_host(|argv, _| {
         assert_eq!(String::from_utf8_lossy(&argv[1]), "-i");
         out(0, "ARCH=x\nGPUS=²\n")
     });
-    let odd = probe::collect_peer_hw(&custom, &s("u@h"), &PyValue::List(vec![s("-i"), s("k")]));
+    let odd = probe::collect_peer_hw(&custom, &s("u@h"), &[s("-i"), s("k")]);
     assert!(
         matches!(odd, Err(Failure::Unsupported(_))),
         "str.isdigit() of a non-decimal numeric character is not modelled (as in P1)"
@@ -417,8 +393,8 @@ fn peer_ssh_failures_are_told_apart_host_key_mismatch_from_key_rejection() {
     };
     let cause_of = |stderr: &'static str| {
         let host = failing(stderr);
-        let hw = probe::collect_peer_hw(&host, &s("user@h"), &PyValue::None).expect("hw");
-        assert_eq!(shown(&hw), "{}", "a failed probe folds to the empty dictionary");
+        let hw = probe::collect_peer_hw(&host, &s("user@h"), &[]).expect("hw");
+        assert_eq!(render_report(&hw), "{}", "a failed probe folds to the empty dictionary");
         let errors = host.errors.borrow().clone();
         assert_eq!(errors.len(), 1, "one diagnostic per failed round");
         errors[0].1.clone()
@@ -443,15 +419,15 @@ fn peer_egress_and_model_env_follow_the_originals_probe_text_and_folding() {
     let egress = probe::collect_peer_egress(
         &host,
         &s("u@h"),
-        &s("huggingface.co"),
-        &s("8.8.8.8"),
-        &PyValue::int(443),
-        &PyValue::int(5),
-        &PyValue::None,
+        "huggingface.co",
+        "8.8.8.8",
+        &BigInt::from(443),
+        &BigInt::from(5),
+        &[],
     )
     .expect("egress");
     assert_eq!(
-        shown(&PyValue::from(egress)),
+        render_report(&Record::from(egress.report())),
         r#"{"egress": "online", "hf_reachable": true, "gateway_reachable": true}"#
     );
     for (reply, expected) in [
@@ -466,15 +442,15 @@ fn peer_egress_and_model_env_follow_the_originals_probe_text_and_folding() {
         let found = probe::collect_peer_egress(
             &host,
             &s("u@h"),
-            &s("huggingface.co"),
-            &s("8.8.8.8"),
-            &PyValue::int(443),
-            &PyValue::int(5),
-            &PyValue::None,
+            "huggingface.co",
+            "8.8.8.8",
+            &BigInt::from(443),
+            &BigInt::from(5),
+            &[],
         )
         .expect("egress");
         assert_eq!(
-            found["egress"] == "online",
+            found.report()["egress"] == "online",
             expected,
             "{reply:?}"
         );
@@ -483,28 +459,28 @@ fn peer_egress_and_model_env_follow_the_originals_probe_text_and_folding() {
         assert_eq!(String::from_utf8_lossy(stdin.expect("input")), "[ -d /nas/models ] && echo NAS=1 || echo NAS=0\nLC_ALL=C grep -aEq '^[[:space:]]*HF_TOKEN=.*[!#-&(-~]' '/h/w s'/envs/.env 2>/dev/null && echo TOK=1 || echo TOK=0\n");
         out(0, "NAS=0\nTOK=1\nother\n")
     });
-    let found = probe::collect_peer_model_env_value(
+    let found = probe::collect_peer_model_env_with_options(
         &env,
         &s("u@h"),
-        &s("/nas/models"),
-        &s("/h/w s"),
-        &PyValue::None,
+        Some(&s("/nas/models")),
+        Some(&s("/h/w s")),
+        &[],
     )
     .expect("env");
     assert_eq!(
-        shown(&PyValue::from(found)),
+        render_report(&Record::from(found.report())),
         r#"{"nas_reachable": false, "hf_token_present": true, "probed": true, "source": "measured:peer-ssh"}"#
     );
-    let nothing = probe::collect_peer_model_env_value(
+    let nothing = probe::collect_peer_model_env_with_options(
         &Scripted::default(),
         &s("u@h"),
-        &PyValue::None,
-        &s(""),
-        &PyValue::None,
+        None,
+        Some(&s("")),
+        &[],
     )
     .expect("env");
     assert_eq!(
-        shown(&PyValue::from(nothing)),
+        render_report(&Record::from(nothing.report())),
         r#"{"nas_reachable": null, "hf_token_present": null, "probed": false}"#
     );
 }
@@ -589,15 +565,15 @@ fn the_sub_hf_token_probe_run_by_a_shell_answers_as_the_main_rule_over_the_same_
                 assert!(!String::from_utf8_lossy(&ran.stdout).contains(VALUE) && ran.stderr.is_empty(), "{ran:?}");
                 Capture::Exited { code: ran.status.code().unwrap_or(-1), stdout: ran.stdout, stderr: ran.stderr }
             });
-            let found = probe::collect_peer_model_env_value(
+            let found = probe::collect_peer_model_env_with_options(
                 &ssh,
                 &s("u@h"),
-                &PyValue::None,
-                &s(&work_dir.display().to_string()),
-                &PyValue::None,
+                None,
+                Some(&s(&work_dir.display().to_string())),
+                &[],
             )
             .expect("env");
-            let rendered = shown(&PyValue::from(found));
+            let rendered = render_report(&Record::from(found.report()));
             assert_eq!(
                 rendered,
                 format!(r#"{{"nas_reachable": null, "hf_token_present": {main}, "probed": true, "source": "measured:peer-ssh"}}"#),
@@ -657,28 +633,28 @@ fn loopback_resolution_takes_the_first_loopback_address_in_resolver_order() {
         vec!["203.0.113.1".into(), "::ffff:127.0.0.1".into()],
     );
     assert_eq!(
-        probe::resolves_to_loopback(&host, &s("name")).expect("r").as_deref(),
+        probe::scan_loopback_address(&host, "name").expect("r").as_deref(),
         Some("127.0.1.1")
     );
     assert_eq!(
-        probe::resolves_to_loopback(&host, &s("v6")).expect("r").as_deref(),
+        probe::scan_loopback_address(&host, "v6").expect("r").as_deref(),
         Some("::1")
     );
     assert_eq!(
-        probe::resolves_to_loopback(&host, &s("far")).expect("r"),
+        probe::scan_loopback_address(&host, "far").expect("r"),
         None
     );
     assert_eq!(
-        probe::resolves_to_loopback(&host, &s("unknown")).expect("r"),
+        probe::scan_loopback_address(&host, "unknown").expect("r"),
         None,
         "resolver failure is folded"
     );
     assert_eq!(
-        probe::resolves_to_loopback(&host, &s("")).expect("r"),
+        probe::scan_loopback_address(&host, "").expect("r"),
         None
     );
     assert!(matches!(
-        probe::resolves_to_loopback(&host, &s("bad\0host")),
+        probe::scan_loopback_address(&host, "bad\0host"),
         Err(Failure::Unsupported(_))
     ));
 }
@@ -688,8 +664,25 @@ fn git_branch_and_the_run_helper_follow_the_originals_empty_string_contract() {
     let host = Scripted::default().command("git", |_, _| out(0, "  single-node \n"));
     assert_eq!(probe::git_branch(&host).as_deref(), Some("single-node"));
     assert_eq!(probe::git_branch(&Scripted::default()), None);
-    let empty = probe::run(&Scripted::default(), &s("nvcc"), &PyValue::int(10)).expect("run");
-    assert_eq!(shown(&empty), r#""""#, "a str command is looked up by its FIRST CHARACTER (cmd[0]) exactly as the closed rows S50K01-05 measured");
+    let nvcc = PyStr::new("nvcc");
+    let host = Scripted::default().command("nvcc", |_, _| out(0, "available"));
+    let empty = probe::run(&host, ProbeCommand::Word(&nvcc), Some(10.0)).expect("run");
+    assert!(empty.is_empty(), "a word is looked up by its first code point");
+    assert!(host.started.borrow().is_empty());
+
+    let invalid = PyStr::from_code_points(vec![0xd800]);
+    let args = [PyStr::new("missing"), invalid.clone()];
+    assert!(probe::run(&host, ProbeCommand::List(&args), Some(0.25)).expect("lookup").is_empty());
+    let args = [nvcc, invalid];
+    assert!(matches!(probe::run(&host, ProbeCommand::List(&args), Some(0.25)), Err(Failure::Unsupported(_))));
+    assert!(host.started.borrow().is_empty());
+    for (command, expected) in [(ProbeCommand::List(&[]), "list"), (ProbeCommand::Tuple(&[]), "tuple")] {
+        let Err(Failure::Raised(error)) = probe::run(&host, command, None) else {
+            panic!("empty argv must raise");
+        };
+        assert_eq!(error.class, "IndexError");
+        assert_eq!(error.message.to_utf8().unwrap(), format!("{expected} index out of range"));
+    }
 }
 
 #[test]
@@ -715,22 +708,59 @@ fn an_undecodable_ip_stream_is_unsupported_whatever_the_return_code_never_a_sile
         ("stdout, rc 2", bad_stdout_nonzero),
         ("stderr, rc 0", bad_stderr_zero),
     ] {
-        match probe::iface_ipv4(&host, &s("x")) {
+        match probe::iface_ipv4(&host, Some(&s("x"))) {
             Err(Failure::Unsupported(reason)) => {
                 assert!(reason.contains("UnicodeDecodeError"), "{name}: {reason}");
             }
             other => panic!(
                 "{name}: expected an explicit unsupported boundary, got {:?}",
-                other.map(|v| shown(&v))
+                other
             ),
         }
     }
     // a clean non-zero exit is still the original's `None`
     let clean_failure = Scripted::default().command("ip", |_, _| out(1, ""));
     assert_eq!(
-        shown(&probe::iface_ipv4(&clean_failure, &s("x")).expect("ip")),
-        "null"
+        probe::iface_ipv4(&clean_failure, Some(&s("x"))).expect("ip"),
+        None
     );
+}
+
+#[test]
+fn manifest_decode_error_preserves_the_byte_constructor_argument() {
+    use role_contract::scan_node_files::{read_manifest_topology, FileFault, Files};
+    use std::path::Path;
+
+    struct InvalidManifest;
+    impl Files for InvalidManifest {
+        fn exists(&self, _: &[u8]) -> bool {
+            true
+        }
+
+        fn read(&self, _: &[u8]) -> Result<Vec<u8>, FileFault> {
+            Ok(vec![0xff])
+        }
+    }
+
+    let error = read_manifest_topology(&InvalidManifest, Path::new("manifest.yaml"))
+        .expect_err("invalid UTF-8")
+        .into_failure();
+    let Failure::Raised(error) = error else {
+        panic!("the constructor must be carried");
+    };
+    assert_eq!(error.class, "UnicodeDecodeError");
+    assert_eq!(
+        error.ctor,
+        [
+            FixtureValue::text("utf-8"),
+            FixtureValue::Bytes(vec![0xff]),
+            FixtureValue::integer(0),
+            FixtureValue::integer(1),
+            FixtureValue::text("invalid start byte"),
+        ],
+    );
+    assert!(error.ctor_kwargs.is_empty());
+    assert!(error.cause.is_none());
 }
 
 #[test]

@@ -1,26 +1,12 @@
-//! The first scan-node migration phase (P1) covers the pure and file-reading logic of `scan_node.py`.
-//! Some inputs retain Python-compatible values ([`PyValue`]) for the saved fixtures. The operations include `valid_host`,
-//! `_ver_tuple`, `_yaml_str`, `parse_gpu_memory_line`, `check_model_env`, `derive_platform_preset`, `assert_homogeneity`,
-//! `default_env_interconnect_path`, `emit_gate`, `evaluate_gate`, `emission_blockers` (this file), `build_sub_manifest` and
-//! `emit_manifest_block` ([`crate::scan_node_manifest`]), `cross_validate`, `read_manifest_field` and `read_manifest_topology`
-//! ([`crate::scan_node_files`]).
-//!
-//! **Not the whole scanner.** The hardware probes, the SSH and network collection, the argument parser and `main` of the original are
-//! other phases; this crate neither runs a process nor opens a socket. The two boundaries a P1 function touches are explicit arguments:
-//! the files it reads ([`crate::scan_node_files::Files`]) and the local clock hour ([`crate::scan_node_manifest::Clock`]); the pure
-//! functions take neither.
-//!
-//! **Python behaviour reproduced, not fixed.** Truthiness chains (`a or b or c` returns the operand), `is False` identity, `in` over
-//! closed tuples by equality, `isinstance` with `bool` as an `int`, dict insertion order, f-string `str()` of any value, and the
-//! exceptions CPython raises for a shape the original did not guard (`AttributeError` on `.get`, `KeyError`, `TypeError`).
+//! Scanner gate decisions and hardware comparisons. Saved replays supply lossless fixture values;
+//! production callers pass observed facts and receive a typed report.
 
+use crate::scan_node_fixture::{FixtureFields, FixtureValue};
 use agent_runtime_support::decimal::BigInt;
 use agent_runtime_support::text::Failure as TextFailure;
 use agent_runtime_support::decimal::{int_from_points, NumberError};
 use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::pysort::py_eq;
 use agent_runtime_support::text::{decimal_point_value as decimal_digit_value, is_decimal_point as is_decimal_digit, CodePointString as PyStr};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::repr_text::exact::float_repr;
 
 /// `TOKEN_RE`, `PRESET_RE`, `CUDA_RE`, `HOST_LABEL_RE` are character-class patterns used with `fullmatch`; they are written as predicates.
@@ -36,10 +22,10 @@ const NVSMI_ABSENT: [&str; 5] = ["[n/a]", "n/a", "not supported", "[not supporte
 pub struct Raised {
     pub class: &'static str,
     pub message: PyStr,
-    pub ctor: Vec<PyValue>,
+    pub ctor: Vec<FixtureValue>,
     /// Keyword arguments of the constructor (`AttributeError(msg, name=..., obj=...)`); `obj` is the actual object whose attribute
     /// access failed, carried as a value (a caller's object travels as the shared-identity plan of the bridge, never as a copy).
-    pub ctor_kwargs: Vec<(String, PyValue)>,
+    pub ctor_kwargs: Vec<(String, FixtureValue)>,
     pub cause: Option<Box<Raised>>,
 }
 
@@ -48,7 +34,7 @@ impl Raised {
     pub fn with_message(class: &'static str, message: PyStr) -> Raised {
         Raised {
             class,
-            ctor: vec![PyValue::Str(message.clone())],
+            ctor: vec![FixtureValue::Text(message.clone())],
             ctor_kwargs: Vec::new(),
             message,
             cause: None,
@@ -56,16 +42,16 @@ impl Raised {
     }
 
     /// `AttributeError("'T' object has no attribute 'name'", name=name, obj=obj)` as CPython 3.12 raises it for a failed attribute read.
-    pub fn attribute(obj: &PyValue, name: &str) -> Raised {
+    pub fn attribute(obj: &FixtureValue, name: &str) -> Raised {
         let message = PyStr::new(&format!(
             "'{}' object has no attribute '{name}'",
             obj.type_name()
         ));
         Raised {
             class: "AttributeError",
-            ctor: vec![PyValue::Str(message.clone())],
+            ctor: vec![FixtureValue::Text(message.clone())],
             ctor_kwargs: vec![
-                ("name".to_string(), PyValue::str(name)),
+                ("name".to_string(), FixtureValue::text(name)),
                 ("obj".to_string(), obj.clone()),
             ],
             message,
@@ -104,7 +90,7 @@ pub fn raise(class: &'static str, message: &str) -> Failure {
 }
 
 /// The `AttributeError` of `obj.name` where `obj` has no such attribute.
-pub fn attribute_error(obj: &PyValue, name: &str) -> Failure {
+pub fn attribute_error(obj: &FixtureValue, name: &str) -> Failure {
     Failure::Raised(Raised::attribute(obj, name))
 }
 
@@ -114,34 +100,34 @@ pub fn unsupported(reason: &str) -> Failure {
 
 // ── small Python operations over values ─────────────────────────────────────────────────────────────────────────────────────────
 
-pub(crate) fn text(value: &str) -> PyValue {
-    PyValue::str(value)
+pub(crate) fn text(value: &str) -> FixtureValue {
+    FixtureValue::text(value)
 }
 
-pub(crate) fn none_if_absent(value: Option<&PyValue>) -> PyValue {
-    value.cloned().unwrap_or(PyValue::None)
+pub(crate) fn none_if_absent(value: Option<&FixtureValue>) -> FixtureValue {
+    value.cloned().unwrap_or(FixtureValue::Null)
 }
 
 /// `value.get(key)` (`AttributeError` when the value is not a dict).
-pub(crate) fn dict_get(value: &PyValue, key: &str) -> Res<PyValue> {
-    match value.peel() {
-        PyValue::Dict(map) => Ok(none_if_absent(map.get(key))),
+pub(crate) fn dict_get(value: &FixtureValue, key: &str) -> Res<FixtureValue> {
+    match value.resolved() {
+        FixtureValue::Object(map) => Ok(none_if_absent(map.get(key))),
         _ => Err(attribute_error(value, "get")),
     }
 }
 
 /// `value.get(key, default)`.
-pub(crate) fn dict_get_or(value: &PyValue, key: &str, default: PyValue) -> Res<PyValue> {
-    match value.peel() {
-        PyValue::Dict(map) => Ok(map.get(key).cloned().unwrap_or(default)),
+pub(crate) fn dict_get_or(value: &FixtureValue, key: &str, default: FixtureValue) -> Res<FixtureValue> {
+    match value.resolved() {
+        FixtureValue::Object(map) => Ok(map.get(key).cloned().unwrap_or(default)),
         _ => Err(attribute_error(value, "get")),
     }
 }
 
 /// `value[key]` for a string key (`KeyError(key)` when absent; the subscript errors of the other types).
-pub(crate) fn subscript(value: &PyValue, key: &str) -> Res<PyValue> {
-    match value.peel() {
-        PyValue::Dict(map) => match map.get(key) {
+pub(crate) fn subscript(value: &FixtureValue, key: &str) -> Res<FixtureValue> {
+    match value.resolved() {
+        FixtureValue::Object(map) => match map.get(key) {
             Some(found) => Ok(found.clone()),
             None => Err(Failure::Raised(Raised {
                 class: "KeyError",
@@ -151,15 +137,21 @@ pub(crate) fn subscript(value: &PyValue, key: &str) -> Res<PyValue> {
                 cause: None,
             })),
         },
-        other => Err(agent_runtime_support::pydyn::subscript(other, key)
-            .err()
-            .map(Failure::from)
-            .unwrap_or_else(|| raise("TypeError", "unsubscriptable"))),
+        other => {
+            let message = match other {
+                FixtureValue::List(_) => "list indices must be integers or slices, not str".into(),
+                FixtureValue::Tuple(_) => "tuple indices must be integers or slices, not str".into(),
+                FixtureValue::Text(_) => "string indices must be integers, not 'str'".into(),
+                FixtureValue::Bytes(_) => "byte indices must be integers or slices, not str".into(),
+                _ => format!("'{}' object is not subscriptable", other.type_name()),
+            };
+            Err(raise("TypeError", &message))
+        }
     }
 }
 
 /// `a or b`: the first operand when it is truthy, otherwise the second.
-pub(crate) fn or(left: PyValue, right: impl FnOnce() -> Res<PyValue>) -> Res<PyValue> {
+pub(crate) fn or(left: FixtureValue, right: impl FnOnce() -> Res<FixtureValue>) -> Res<FixtureValue> {
     if left.is_truthy() {
         Ok(left)
     } else {
@@ -168,60 +160,60 @@ pub(crate) fn or(left: PyValue, right: impl FnOnce() -> Res<PyValue>) -> Res<PyV
 }
 
 /// `str(value)` of any value (an f-string field without a format spec).
-pub(crate) fn shown(value: &PyValue) -> PyStr {
+pub(crate) fn shown(value: &FixtureValue) -> PyStr {
     value.display_text()
 }
 
-pub(crate) fn as_str(value: &PyValue) -> Option<&PyStr> {
-    match value.peel() {
-        PyValue::Str(text) => Some(text),
+pub(crate) fn as_str(value: &FixtureValue) -> Option<&PyStr> {
+    match value.resolved() {
+        FixtureValue::Text(text) => Some(text),
         _ => None,
     }
 }
 
 /// `value == "literal"` for a value of any type.
-pub(crate) fn equals_text(value: &PyValue, literal: &str) -> bool {
-    matches!(value.peel(), PyValue::Str(own) if own.equals(literal))
+pub(crate) fn equals_text(value: &FixtureValue, literal: &str) -> bool {
+    matches!(value.resolved(), FixtureValue::Text(own) if own.equals(literal))
 }
 
 /// `value in ("a", "b", ...)`.
-pub(crate) fn in_texts(value: &PyValue, literals: &[&str]) -> bool {
+pub(crate) fn in_texts(value: &FixtureValue, literals: &[&str]) -> bool {
     literals.iter().any(|literal| equals_text(value, literal))
 }
 
 /// `value is False`.
-pub(crate) fn is_false(value: &PyValue) -> bool {
-    matches!(value.peel(), PyValue::Bool(false))
+pub(crate) fn is_false(value: &FixtureValue) -> bool {
+    matches!(value.resolved(), FixtureValue::Bool(false))
 }
 
-pub(crate) fn is_none(value: &PyValue) -> bool {
-    matches!(value.peel(), PyValue::None)
+pub(crate) fn is_none(value: &FixtureValue) -> bool {
+    matches!(value.resolved(), FixtureValue::Null)
 }
 
 /// `isinstance(value, int) and not isinstance(value, bool)`.
-pub(crate) fn plain_int(value: &PyValue) -> bool {
-    matches!(value.peel(), PyValue::Int(_))
+pub(crate) fn plain_int(value: &FixtureValue) -> bool {
+    matches!(value.resolved(), FixtureValue::Integer(_))
 }
 
 /// `value >= 0` / `value < 1` etc. for an `int` value (cannot raise).
-fn int_at_least(value: &PyValue, bound: i64) -> bool {
-    matches!(value.peel(), PyValue::Int(number) if number >= &BigInt::from(bound))
+fn int_at_least(value: &FixtureValue, bound: i64) -> bool {
+    matches!(value.resolved(), FixtureValue::Integer(number) if number >= &BigInt::from(bound))
 }
 
-pub(crate) fn dict_of(entries: Vec<(&str, PyValue)>) -> PyValue {
-    PyValue::Dict(object_of(entries))
+pub(crate) fn dict_of(entries: Vec<(&str, FixtureValue)>) -> FixtureValue {
+    FixtureValue::Object(object_of(entries))
 }
 
-fn object_of(entries: Vec<(&str, PyValue)>) -> PyDict {
-    let mut dict = PyDict::new();
+fn object_of(entries: Vec<(&str, FixtureValue)>) -> FixtureFields {
+    let mut dict = FixtureFields::default();
     for (key, value) in entries {
         dict.set(key, value);
     }
     dict
 }
 
-pub(crate) fn list_of_texts(items: &[PyStr]) -> PyValue {
-    PyValue::List(items.iter().cloned().map(PyValue::Str).collect())
+pub(crate) fn list_of_texts(items: &[PyStr]) -> FixtureValue {
+    FixtureValue::List(items.iter().cloned().map(FixtureValue::Text).collect())
 }
 
 fn is_ascii_alnum(point: u32) -> bool {
@@ -293,7 +285,7 @@ fn is_ip_address(text: &PyStr) -> bool {
 // ── pure P1 functions ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// `valid_host(value)`: an IP address, or dot-separated RFC 1123 labels (one optional trailing dot), at most 253 characters.
-pub fn valid_host(value: &PyValue) -> bool {
+pub fn valid_host(value: &FixtureValue) -> bool {
     let Some(host) = as_str(value) else {
         return false;
     };
@@ -318,16 +310,16 @@ fn valid_host_text(host: &PyStr) -> bool {
 }
 
 /// `_ver_tuple(s)`: the first two `\d+` runs of `str(s)` as an int tuple; `None` for a falsy value or text without digits.
-pub fn ver_tuple(value: &PyValue) -> Res<PyValue> {
+pub fn ver_tuple(value: &FixtureValue) -> Res<FixtureValue> {
     if !value.is_truthy() {
-        return Ok(PyValue::None);
+        return Ok(FixtureValue::Null);
     }
     let shown_text = shown(value);
     let numbers = version_numbers(&shown_text)?;
     Ok(if numbers.is_empty() {
-        PyValue::None
+        FixtureValue::Null
     } else {
-        PyValue::Tuple(numbers.iter().map(ExactInteger::report_value).collect())
+        FixtureValue::Tuple(numbers.iter().map(ExactInteger::report_value).collect())
     })
 }
 
@@ -350,7 +342,7 @@ fn version_numbers(shown_text: &PyStr) -> Res<Vec<ExactInteger>> {
 }
 
 /// `_yaml_str(value)`: `json.dumps(value, ensure_ascii=False)` of a non-blank string, otherwise `null`.
-pub fn yaml_str(value: &PyValue) -> PyStr {
+pub fn yaml_str(value: &FixtureValue) -> PyStr {
     yaml_text(as_str(value))
 }
 
@@ -484,14 +476,14 @@ pub(crate) fn parse_gpu_memory(whole: &PyStr) -> Res<GpuMemory> {
 }
 
 /// Adapt the frozen fixture's dynamically typed CSV input.
-pub fn parse_gpu_memory_line(line: &PyValue) -> Res<PyValue> {
+pub fn parse_gpu_memory_line(line: &FixtureValue) -> Res<FixtureValue> {
     let empty = PyStr::default();
     let whole = if line.is_truthy() {
         as_str(line).ok_or_else(|| attribute_error(line, "split"))?
     } else {
         &empty
     };
-    Ok(PyValue::record(
+    Ok(FixtureValue::record(
         parse_gpu_memory(whole)?.report_fields().into(),
     ))
 }
@@ -518,9 +510,9 @@ pub fn model_env_blocker(
 }
 
 /// `derive_platform_preset(gpu_model)`: `(preset, source)` from the closed GPU table (`generic` is the default; there is no failure).
-pub fn derive_platform_preset(gpu_model: &PyValue) -> Res<PyValue> {
+pub fn derive_platform_preset(gpu_model: &FixtureValue) -> Res<FixtureValue> {
     let (preset, source) = platform_preset(as_str(gpu_model))?;
-    Ok(PyValue::Tuple(vec![text(preset), text(&source)]))
+    Ok(FixtureValue::Tuple(vec![text(preset), text(&source)]))
 }
 
 pub(crate) fn platform_preset(gpu_model: Option<&PyStr>) -> Res<(&'static str, String)> {
@@ -536,15 +528,15 @@ pub(crate) fn platform_preset(gpu_model: Option<&PyStr>) -> Res<(&'static str, S
 }
 
 /// `assert_homogeneity(local, peer)`: the five-fact main/sub comparison (three exact, two by version) as `{verified, blocks, warns, detail}`.
-pub fn assert_homogeneity(local: &PyValue, peer: &PyValue) -> Res<PyValue> {
+pub fn assert_homogeneity(local: &FixtureValue, peer: &FixtureValue) -> Res<FixtureValue> {
     if !peer.is_truthy() {
         return Ok(dict_of(vec![
-            ("verified", PyValue::Bool(false)),
-            ("warns", PyValue::List(vec![])),
-            ("detail", PyValue::Dict(PyDict::new())),
+            ("verified", FixtureValue::Bool(false)),
+            ("warns", FixtureValue::List(vec![])),
+            ("detail", FixtureValue::Object(FixtureFields::default())),
             (
                 "blocks",
-                PyValue::List(vec![text(
+                FixtureValue::List(vec![text(
                     "서브 HW 수집 실패(SSH/nvidia-smi 미도달) — 동질성 미검증(fail-closed)",
                 )]),
             ),
@@ -552,16 +544,16 @@ pub fn assert_homogeneity(local: &PyValue, peer: &PyValue) -> Res<PyValue> {
     }
     let mut blocks: Vec<PyStr> = Vec::new();
     let mut warns: Vec<PyStr> = Vec::new();
-    let mut detail = PyDict::new();
+    let mut detail = FixtureFields::default();
     for field in ["cpu_arch", "gpu_model", "gpus_per_node"] {
         let (lv, pv) = (dict_get(local, field)?, dict_get(peer, field)?);
-        let matched = py_eq(&lv, &pv) && !is_none(&lv);
+        let matched = fixture_equal(&lv, &pv) && !is_none(&lv);
         detail.set(
             field,
             dict_of(vec![
                 ("main", lv.clone()),
                 ("sub", pv.clone()),
-                ("match", PyValue::Bool(matched)),
+                ("match", FixtureValue::Bool(matched)),
             ]),
         );
         if is_none(&lv) || is_none(&pv) {
@@ -572,7 +564,7 @@ pub fn assert_homogeneity(local: &PyValue, peer: &PyValue) -> Res<PyValue> {
                     (&pv, " — 수집 실패(None==None 은 동질 아님)"),
                 ],
             ));
-        } else if !py_eq(&lv, &pv) {
+        } else if !fixture_equal(&lv, &pv) {
             blocks.push(gate_message(
                 &format!("{field}{}", " 불일치(하드): main="),
                 &[(&lv, " ≠ sub="), (&pv, "")],
@@ -584,7 +576,7 @@ pub fn assert_homogeneity(local: &PyValue, peer: &PyValue) -> Res<PyValue> {
         let (lt, pt) = (ver_tuple(&lv)?, ver_tuple(&pv)?);
         let (lhead, phead) = (tuple_head(&lt), tuple_head(&pt));
         let major_match = match (&lhead, &phead) {
-            (Some(left), Some(right)) => py_eq(left, right),
+            (Some(left), Some(right)) => fixture_equal(left, right),
             _ => false,
         };
         detail.set(
@@ -592,7 +584,7 @@ pub fn assert_homogeneity(local: &PyValue, peer: &PyValue) -> Res<PyValue> {
             dict_of(vec![
                 ("main", lv.clone()),
                 ("sub", pv.clone()),
-                ("major_match", PyValue::Bool(major_match)),
+                ("major_match", FixtureValue::Bool(major_match)),
             ]),
         );
         if !lt.is_truthy() || !pt.is_truthy() {
@@ -605,7 +597,7 @@ pub fn assert_homogeneity(local: &PyValue, peer: &PyValue) -> Res<PyValue> {
                 &format!("{field}{}", " major 불일치(하드): main="),
                 &[(&lv, " ≠ sub="), (&pv, "")],
             ));
-        } else if !py_eq(&lt, &pt) {
+        } else if !fixture_equal(&lt, &pt) {
             warns.push(gate_message(
                 &format!("{field}{}", " minor/patch drift(허용·경고): main="),
                 &[(&lv, " sub="), (&pv, "")],
@@ -613,23 +605,23 @@ pub fn assert_homogeneity(local: &PyValue, peer: &PyValue) -> Res<PyValue> {
         }
     }
     Ok(dict_of(vec![
-        ("verified", PyValue::Bool(blocks.is_empty())),
+        ("verified", FixtureValue::Bool(blocks.is_empty())),
         ("blocks", list_of_texts(&blocks)),
         ("warns", list_of_texts(&warns)),
-        ("detail", PyValue::Dict(detail)),
+        ("detail", FixtureValue::Object(detail)),
     ]))
 }
 
-fn tuple_head(value: &PyValue) -> Option<PyValue> {
-    match value.peel() {
-        PyValue::Tuple(items) => items.first().cloned(),
+fn tuple_head(value: &FixtureValue) -> Option<FixtureValue> {
+    match value.resolved() {
+        FixtureValue::Tuple(items) => items.first().cloned(),
         _ => None,
     }
 }
 
-fn heads_equal(left: &Option<PyValue>, right: &Option<PyValue>) -> bool {
+fn heads_equal(left: &Option<FixtureValue>, right: &Option<FixtureValue>) -> bool {
     match (left, right) {
-        (Some(l), Some(r)) => py_eq(l, r),
+        (Some(l), Some(r)) => fixture_equal(l, r),
         (None, None) => true,
         _ => false,
     }
@@ -868,20 +860,20 @@ pub fn emit_gate(emit_manifest: bool, topology: Option<&str>) -> i64 {
 
 /// `not isinstance(x, (int, float)) or isinstance(x, bool) or not math.isfinite(x) or x < 0` for a number that must be finite and
 /// non-negative. `OverflowError` for an `int` too large for `math.isfinite`.
-pub(crate) fn invalid_number(value: &PyValue) -> Res<bool> {
-    match value.peel() {
-        PyValue::Int(number) => {
+pub(crate) fn invalid_number(value: &FixtureValue) -> Res<bool> {
+    match value.resolved() {
+        FixtureValue::Integer(number) => {
             let float = agent_runtime_support::decimal::float_from_int(number)?;
             Ok(float < 0.0)
         }
-        PyValue::Float(number) => Ok(!number.is_finite() || *number < 0.0),
+        FixtureValue::Float(number) => Ok(!number.is_finite() || *number < 0.0),
         _ => Ok(true),
     }
 }
 
 /// The arguments of `evaluate_gate` (keyword-only in the original), each of any type.
 #[derive(Clone, Debug)]
-pub struct GateArgs<V = PyValue> {
+pub struct GateArgs<V = Record> {
     pub declared: V,
     pub ic_present: V,
     pub peer_given: V,
@@ -976,7 +968,7 @@ trait GateFact {
     fn display(&self) -> PyStr;
 }
 
-impl GateFact for PyValue {
+impl GateFact for FixtureValue {
     fn present(&self) -> bool {
         !is_none(self)
     }
@@ -990,23 +982,21 @@ impl GateFact for PyValue {
         is_false(self)
     }
     fn equal(&self, other: &Self) -> bool {
-        py_eq(self, other)
+        fixture_equal(self, other)
     }
     fn invalid_number(&self) -> Res<bool> {
         invalid_number(self)
     }
     fn less_than(&self, other: &Self) -> Res<bool> {
-        let (left, right) = (self.peel(), other.peel());
-        if let (PyValue::Str(a), PyValue::Str(b)) = (left, right) {
+        if let (FixtureValue::Text(a), FixtureValue::Text(b)) = (self.resolved(), other.resolved()) {
             return Ok(a.code_points() < b.code_points());
         }
-        let numeric = |value: &PyValue| match value {
-            PyValue::Bool(flag) => Some(GateNumber::Integer(BigInt::from(*flag))),
-            PyValue::Int(number) => Some(GateNumber::Integer(number.clone())),
-            PyValue::Float(number) => Some(GateNumber::Float(*number)),
-            _ => None,
-        };
-        less_than_numbers(numeric(left), numeric(right), left.type_name(), right.type_name())
+        less_than_numbers(
+            GateNumber::from_fixture(self),
+            GateNumber::from_fixture(other),
+            self.type_name(),
+            other.type_name(),
+        ).map_err(Failure::from)
     }
     fn display(&self) -> PyStr {
         shown(self)
@@ -1019,6 +1009,15 @@ enum GateNumber {
 }
 
 impl GateNumber {
+    fn from_fixture(value: &FixtureValue) -> Option<Self> {
+        match value.resolved() {
+            FixtureValue::Bool(flag) => Some(Self::Integer(BigInt::from(*flag))),
+            FixtureValue::Integer(number) => Some(Self::Integer(number.clone())),
+            FixtureValue::Float(number) => Some(Self::Float(*number)),
+            _ => None,
+        }
+    }
+
     fn from_record(value: &Record) -> Option<Self> {
         match value {
             Record::Bool(flag) => Some(Self::Integer(BigInt::from(*flag))),
@@ -1057,13 +1056,64 @@ fn less_than_numbers(
     b: Option<GateNumber>,
     left_type: &str,
     right_type: &str,
-) -> Res<bool> {
+) -> Result<bool, TextFailure> {
     match (a, b) {
         (Some(a), Some(b)) => Ok(a.compare(&b).is_some_and(std::cmp::Ordering::is_lt)),
-        _ => Err(raise(
+        _ => Err(TextFailure::new(
             "TypeError",
             &format!("'<' not supported between instances of '{left_type}' and '{right_type}'"),
         )),
+    }
+}
+
+pub(crate) fn fixture_equal(left: &FixtureValue, right: &FixtureValue) -> bool {
+    use FixtureValue::{List, Object, Tuple};
+    if let (Some(a), Some(b)) = (GateNumber::from_fixture(left), GateNumber::from_fixture(right)) {
+        return a.compare(&b) == Some(std::cmp::Ordering::Equal);
+    }
+    let same_element = |a: &FixtureValue, b: &FixtureValue| {
+        if let (FixtureValue::Shared(a), FixtureValue::Shared(b)) = (a, b) {
+            if std::sync::Arc::ptr_eq(a, b) && matches!(a.resolved(), FixtureValue::Float(n) if n.is_nan()) {
+                return true;
+            }
+        }
+        fixture_equal(a, b)
+    };
+    match (left.resolved(), right.resolved()) {
+        (List(a), List(b)) | (Tuple(a), Tuple(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_element(a, b))
+        }
+        (Object(a), Object(b)) => {
+            a.iter().len() == b.iter().len()
+                && a.iter().all(|(key, value)| {
+                    b.iter().find(|(other, _)| other == key)
+                        .is_some_and(|(_, other)| same_element(value, other))
+                })
+        }
+        (a, b) => a == b,
+    }
+}
+
+pub(crate) fn fixture_less_than(left: &FixtureValue, right: &FixtureValue) -> Result<bool, TextFailure> {
+    use FixtureValue::{Bytes, List, Text, Tuple};
+    let (left, right) = (left.resolved(), right.resolved());
+    match (left, right) {
+        (Text(a), Text(b)) => Ok(a.code_points() < b.code_points()),
+        (Bytes(a), Bytes(b)) => Ok(a < b),
+        (List(a), List(b)) | (Tuple(a), Tuple(b)) => {
+            for (a, b) in a.iter().zip(b) {
+                if !fixture_equal(a, b) {
+                    return fixture_less_than(a, b);
+                }
+            }
+            Ok(a.len() < b.len())
+        }
+        _ => less_than_numbers(
+            GateNumber::from_fixture(left),
+            GateNumber::from_fixture(right),
+            left.type_name(),
+            right.type_name(),
+        ),
     }
 }
 
@@ -1127,7 +1177,7 @@ impl GateFact for Record {
             GateNumber::from_record(other),
             self.type_name(),
             other.type_name(),
-        )
+        ).map_err(Failure::from)
     }
 
     fn display(&self) -> PyStr {
@@ -1219,9 +1269,9 @@ pub trait GateReportValue: Sized {
     fn record(entries: Vec<(&'static str, Self)>) -> Self;
 }
 
-impl GateReportValue for PyValue {
-    type Object = PyDict;
-    const NULL: Self = Self::None;
+impl GateReportValue for FixtureValue {
+    type Object = FixtureFields;
+    const NULL: Self = Self::Null;
 
     fn flag(value: bool) -> Self {
         Self::Bool(value)
@@ -1230,21 +1280,21 @@ impl GateReportValue for PyValue {
         text(value)
     }
     fn lossless(value: PyStr) -> Self {
-        Self::Str(value)
+        Self::Text(value)
     }
     fn number(value: f64) -> Self {
         Self::Float(value)
     }
     fn integer(value: BigInt) -> Self {
-        Self::Int(value)
+        Self::Integer(value)
     }
     fn list(values: Vec<Self>) -> Self {
         Self::List(values)
     }
     fn record(entries: Vec<(&'static str, Self)>) -> Self {
-        Self::Dict(Self::object(entries))
+        Self::Object(Self::object(entries))
     }
-    fn object(entries: Vec<(&'static str, Self)>) -> Self::Object {
+    fn object(entries: Vec<(&'static str, Self)>) -> FixtureFields {
         object_of(entries)
     }
 }
@@ -1321,7 +1371,7 @@ pub fn evaluate_observed_gate_report<R: GateReportValue>(
     core_gate(&facts, Observation::report::<R>)
 }
 
-pub struct GateEvaluation<R = PyDict> {
+pub struct GateEvaluation<R = Record> {
     pub assertion: R,
     pub gate: R,
     pub exit_code: i32,
@@ -1333,8 +1383,8 @@ pub fn evaluate_wire_gate(args: &GateArgs<Record>) -> Res<GateEvaluation<Record>
     core_gate(args, Record::clone)
 }
 
-pub fn evaluate_gate(args: &GateArgs) -> Res<GateEvaluation> {
-    core_gate(args, PyValue::clone)
+pub fn evaluate_gate(args: &GateArgs<FixtureValue>) -> Res<GateEvaluation<FixtureFields>> {
+    core_gate(args, FixtureValue::clone)
 }
 
 fn gate_message<V: GateFact>(prefix: &str, fields: &[(&V, &str)]) -> PyStr {
@@ -1612,7 +1662,7 @@ fn sorted_texts(mut items: Vec<String>) -> Vec<String> {
     items
 }
 
-fn count_equal(roles: &[PyValue], literal: &str) -> usize {
+fn count_equal(roles: &[FixtureValue], literal: &str) -> usize {
     roles
         .iter()
         .filter(|role| equals_text(role, literal))
@@ -1692,7 +1742,7 @@ pub fn observed_emission_blockers(
 }
 
 /// `emission_blockers(result)`: the canonical scan facts that forbid a `complete: true` manifest emission, sorted.
-pub fn emission_blockers(result: &PyValue) -> Res<PyValue> {
+pub fn emission_blockers(result: &FixtureValue) -> Res<FixtureValue> {
     let mut blockers: Vec<String> = Vec::new();
     for field in ["cpu_arch", "cuda_version", "gpu_model"] {
         let got = dict_get(result, field)?;
@@ -1725,7 +1775,7 @@ pub fn emission_blockers(result: &PyValue) -> Res<PyValue> {
         blockers.push("topology_declared".into());
     }
     let interconnect = dict_get(result, "interconnect")?;
-    let PyValue::Dict(ic) = interconnect.peel() else {
+    let FixtureValue::Object(ic) = interconnect.resolved() else {
         blockers.push("interconnect".into());
         return Ok(strings_value(sorted_texts(blockers)));
     };
@@ -1738,8 +1788,8 @@ pub fn emission_blockers(result: &PyValue) -> Res<PyValue> {
         blockers.push("interconnect.type".into());
     }
     let hcas = none_if_absent(ic.get("hca_devices"));
-    let hca_items: Option<&Vec<PyValue>> = match hcas.peel() {
-        PyValue::List(items) => Some(items),
+    let hca_items: Option<&Vec<FixtureValue>> = match hcas.resolved() {
+        FixtureValue::List(items) => Some(items),
         _ => None,
     };
     if hca_items.is_none_or(|items| {
@@ -1752,13 +1802,13 @@ pub fn emission_blockers(result: &PyValue) -> Res<PyValue> {
     let gid_index = none_if_absent(ic.get("gid_index"));
     let gid_scalar_valid =
         is_none(&gid_index) || (plain_int(&gid_index) && int_at_least(&gid_index, 0));
-    let gid_list_valid = match gid_index.peel() {
-        PyValue::List(items) if items.len() >= 2 => {
+    let gid_list_valid = match gid_index.resolved() {
+        FixtureValue::List(items) if items.len() >= 2 => {
             items
                 .iter()
                 .all(|item| plain_int(item) && int_at_least(item, 0))
                 && items.windows(2).all(|pair| {
-                    matches!((pair[0].peel(), pair[1].peel()), (PyValue::Int(a), PyValue::Int(b)) if a < b)
+                    matches!((pair[0].resolved(), pair[1].resolved()), (FixtureValue::Integer(a), FixtureValue::Integer(b)) if a < b)
                 })
         }
         _ => false,
@@ -1791,14 +1841,14 @@ pub fn emission_blockers(result: &PyValue) -> Res<PyValue> {
     }
     if equals_text(&dict_get(result, "topology_declared")?, "multi") {
         let nodes = dict_get(result, "nodes")?;
-        let node_list: Option<&Vec<PyValue>> = match nodes.peel() {
-            PyValue::List(items) => Some(items),
+        let node_list: Option<&Vec<FixtureValue>> = match nodes.resolved() {
+            FixtureValue::List(items) => Some(items),
             _ => None,
         };
-        let roles: Vec<PyValue> = match node_list {
+        let roles: Vec<FixtureValue> = match node_list {
             Some(items) => items
                 .iter()
-                .filter(|node| matches!(node.peel(), PyValue::Dict(_)))
+                .filter(|node| matches!(node.resolved(), FixtureValue::Object(_)))
                 .map(|node| dict_get(node, "role"))
                 .collect::<Res<Vec<_>>>()?,
             None => Vec::new(),
@@ -1808,7 +1858,7 @@ pub fn emission_blockers(result: &PyValue) -> Res<PyValue> {
         }
         if let Some(items) = node_list {
             for (index, node) in items.iter().enumerate() {
-                if !matches!(node.peel(), PyValue::Dict(_)) {
+                if !matches!(node.resolved(), FixtureValue::Object(_)) {
                     blockers.push(format!("nodes[{index}]"));
                     continue;
                 }
@@ -1825,6 +1875,6 @@ pub fn emission_blockers(result: &PyValue) -> Res<PyValue> {
     Ok(strings_value(unique.into_iter().collect()))
 }
 
-fn strings_value(items: Vec<String>) -> PyValue {
-    PyValue::List(items.iter().map(|item| text(item)).collect())
+fn strings_value(items: Vec<String>) -> FixtureValue {
+    FixtureValue::List(items.iter().map(|item| text(item)).collect())
 }

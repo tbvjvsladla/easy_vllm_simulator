@@ -1,9 +1,8 @@
 //! The scan-node command line through the native executable, over the frozen P3 rows and fake commands.
 
-use agent_runtime_support::pyjson::loads_text;
+use agent_runtime_support::json::wire::{self, Format, Record};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
-use role_contract::scan_node::Res;
+use role_contract::scan_node::{GateReportValue, Res};
 use role_contract::scan_node_files::{FileFault, Files};
 use role_contract::scan_node_probe::{Capture, Host};
 use std::ffi::OsString;
@@ -18,29 +17,21 @@ use sweep_stop::stdout::StdoutProfile;
 const SCENARIOS: &str = include_str!("data/scan_node/p23_scenarios.json");
 const CLI_GOLDEN: &str = include_str!("data/scan_node/p23_cli_golden.json");
 
-fn parse(text: &str) -> PyValue {
-    loads_text(&PyStr::new(text)).expect("json")
+fn parse(text: &str) -> Record {
+    let document = wire::from_stdin(text.as_bytes()).expect("saved JSON");
+    Record::decode(document.root())
 }
 
-fn member<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
-    match value.peel() {
-        PyValue::Dict(map) => map.get(key).unwrap_or_else(|| panic!("no key {key}")),
-        other => panic!("not an object: {}", other.repr()),
-    }
+fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
+    value.get(key).unwrap_or_else(|| panic!("no key {key}"))
 }
 
-fn text_of(value: &PyValue) -> String {
-    match value.peel() {
-        PyValue::Str(text) => text.to_utf8().expect("utf-8"),
-        other => panic!("not a string: {}", other.repr()),
-    }
+fn text_of(value: &Record) -> String {
+    value.text().and_then(|text| text.as_str()).expect("UTF-8 text").to_owned()
 }
 
-fn items(value: &PyValue) -> Vec<PyValue> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => items.clone(),
-        other => panic!("not a list: {}", other.repr()),
-    }
+fn items(value: &Record) -> &[Record] {
+    value.items().unwrap_or_else(|| panic!("not a list: {}", value.repr()))
 }
 
 fn shell_quote(text: &str) -> String {
@@ -49,7 +40,7 @@ fn shell_quote(text: &str) -> String {
 
 /// One fake command (a `/bin/sh` script) of the declared scenario entries: first entry whose `match` equals the arguments; every
 /// invocation logs its argv and standard input under `log`.
-fn fake_script(entries: &[PyValue], log: &Path) -> String {
+fn fake_script(entries: &[Record], log: &Path) -> String {
     let mut body = String::from("#!/bin/sh\n");
     body += &format!(
         "LOG={}\nSTAMP=$(/bin/date +%s%N)\n",
@@ -71,32 +62,32 @@ fn fake_script(entries: &[PyValue], log: &Path) -> String {
             parts.join(" && ")
         };
         body += &format!("if {condition}; then\n");
-        if let Some(PyValue::Int(seconds)) = member_opt(entry, "sleep_s") {
+        if let Some(Record::Integer(seconds)) = member_opt(entry, "sleep_s") {
             body += &format!("  /bin/sleep {seconds}\n");
         }
-        if let Some(PyValue::Str(stdout)) = member_opt(entry, "stdout") {
+        if let Some(Record::String(stdout)) = member_opt(entry, "stdout") {
             body += &format!(
                 "  printf '%s' {}\n",
-                shell_quote(&stdout.to_utf8().expect("utf-8"))
+                shell_quote(&stdout.as_str().expect("utf-8"))
             );
         }
-        if let Some(PyValue::Str(hex)) = member_opt(entry, "stdout_hex") {
+        if let Some(Record::String(hex)) = member_opt(entry, "stdout_hex") {
             let octal: String = hex
-                .to_utf8()
+                .as_str()
                 .expect("utf-8")
                 .split_whitespace()
                 .map(|byte| format!("\\{:03o}", u8::from_str_radix(byte, 16).expect("hex")))
                 .collect();
             body += &format!("  printf '{octal}'\n");
         }
-        if let Some(PyValue::Str(stderr)) = member_opt(entry, "stderr") {
+        if let Some(Record::String(stderr)) = member_opt(entry, "stderr") {
             body += &format!(
                 "  printf '%s' {} >&2\n",
-                shell_quote(&stderr.to_utf8().expect("utf-8"))
+                shell_quote(&stderr.as_str().expect("utf-8"))
             );
         }
         let rc = match member_opt(entry, "rc") {
-            Some(PyValue::Int(number)) => number.to_string(),
+            Some(Record::Integer(number)) => number.to_string(),
             _ => "0".into(),
         };
         body += &format!("  exit {rc}\nfi\n");
@@ -105,11 +96,8 @@ fn fake_script(entries: &[PyValue], log: &Path) -> String {
     body
 }
 
-fn member_opt(value: &PyValue, key: &str) -> Option<PyValue> {
-    match value.peel() {
-        PyValue::Dict(map) => map.get(key).map(|found| found.peel().clone()),
-        _ => None,
-    }
+fn member_opt<'a>(value: &'a Record, key: &str) -> Option<&'a Record> {
+    value.get(key)
 }
 
 struct Scratch {
@@ -130,10 +118,10 @@ impl Scratch {
         let dir = self.root.join("bin").join(name);
         std::fs::create_dir_all(&dir).expect("bin dir");
         let entry = member(member(&scenarios, "dirs"), name);
-        if let PyValue::Dict(commands) = member(entry, "commands").peel() {
+        if let Record::Object(commands) = member(entry, "commands") {
             for (command, entries) in commands.iter() {
-                let path = dir.join(command.to_utf8().expect("name"));
-                std::fs::write(&path, fake_script(&items(entries), log)).expect("script");
+                let path = dir.join(command.as_str().expect("name"));
+                std::fs::write(&path, fake_script(items(entries), log)).expect("script");
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
                     .expect("chmod");
             }
@@ -156,7 +144,7 @@ fn machine() -> String {
         .to_string()
 }
 
-fn sysfs_hcas() -> PyValue {
+fn sysfs_hcas() -> Record {
     let mut names: Vec<String> = std::fs::read_dir("/sys/class/infiniband")
         .map(|dir| {
             dir.filter_map(Result::ok)
@@ -165,27 +153,23 @@ fn sysfs_hcas() -> PyValue {
         })
         .unwrap_or_default();
     names.sort();
-    PyValue::List(names.iter().map(|name| PyValue::str(name)).collect())
+    Record::Array(names.iter().map(|name| Record::literal(name)).collect())
 }
 
-fn host_mtu(iface: &str) -> PyValue {
+fn host_mtu(iface: &str) -> Record {
     std::fs::read_to_string(format!("/sys/class/net/{iface}/mtu"))
         .ok()
         .and_then(|text| text.trim().parse::<i64>().ok())
-        .map_or(PyValue::None, PyValue::int)
+        .map_or(Record::Null, |value| Record::Integer(value.to_string()))
 }
 
-fn render(value: &PyValue) -> String {
-    value
-        .dumps_unicode()
-        .expect("dump")
-        .to_utf8()
-        .expect("utf-8")
+fn render(value: &Record) -> String {
+    value.encode(Format::Ascii).expect("fixture record").to_utf8().expect("ASCII")
 }
 
 #[test]
 fn run_starts_a_listed_command_kills_a_slow_one_and_folds_bad_output() {
-    use role_contract::scan_node_probe;
+    use role_contract::scan_node_probe::{self, ProbeCommand};
     use sweep_stop::scan_node_host::StdHost;
 
     let scratch = Scratch::new("run");
@@ -202,55 +186,54 @@ fn run_starts_a_listed_command_kills_a_slow_one_and_folds_bad_output() {
     );
     let host = StdHost::direct();
     let run = |name: &str, args: &[&str], timeout| {
-        let mut argv = vec![PyValue::str(&format!("{dir}/{name}"))];
-        argv.extend(args.iter().map(|word| PyValue::str(word)));
-        let value = scan_node_probe::run(&host, &PyValue::List(argv), &timeout)
-            .expect("run probe result");
-        text_of(&value)
+        let mut argv = vec![PyStr::new(&format!("{dir}/{name}"))];
+        argv.extend(args.iter().map(|word| PyStr::new(word)));
+        scan_node_probe::run(&host, ProbeCommand::List(&argv), timeout)
+            .expect("run probe result").to_utf8().expect("UTF-8 output")
     };
     let started = std::time::Instant::now();
-    assert_eq!(run("slow", &[], PyValue::int(1)), "");
+    assert_eq!(run("slow", &[], Some(0.25)), "");
     assert!(started.elapsed().as_secs_f64() < 4.5, "command timeout");
     let started = std::time::Instant::now();
-    assert_eq!(run("slowgroup", &[], PyValue::int(1)), "");
+    assert_eq!(run("slowgroup", &[], Some(0.25)), "");
     assert!(started.elapsed().as_secs_f64() < 4.5, "bounded pipe drain");
     for name in ["fail", "garbage", "nonexistent-command"] {
-        assert_eq!(run(name, &[], PyValue::int(10)), "", "{name}");
+        assert_eq!(run(name, &[], Some(10.0)), "", "{name}");
     }
-    assert_eq!(run("crlf", &[], PyValue::int(10)), "a\nb\nc\n");
-    assert_eq!(run("ok", &["a b", ""], PyValue::None), "out:a b ");
+    assert_eq!(run("crlf", &[], Some(10.0)), "a\nb\nc\n");
+    assert_eq!(run("ok", &["a b", ""], None), "out:a b ");
 }
 
 // ───────────────────────────── P3: the command line, row by row ─────────────────────────────
 
-fn put(value: &mut PyValue, path: &[&str], new: PyValue) {
-    if let PyValue::Dict(map) = value {
-        if path.len() == 1 {
-            if map.contains_key(path[0]) {
-                map.set(path[0], new);
-            }
-        } else if let Some(inner) = map.get_mut(path[0]) {
-            put(inner, &path[1..], new);
+fn put(value: &mut Record, path: &[&str], new: Record) {
+    let Some((key, rest)) = path.split_first() else {
+        *value = new;
+        return;
+    };
+    if let Record::Object(fields) = value {
+        if let Some((_, field)) = fields.iter_mut().find(|(name, _)| name.as_str() == Some(key)) {
+            put(field, rest, new);
         }
     }
 }
 
 /// The fields of a scan envelope that read THIS machine (HOST_OBSERVED): replaced by what the machine reports, on both sides.
-fn host_fields(envelope: &mut PyValue) {
+fn host_fields(envelope: &mut Record) {
     let socket_iface =
-        match member_opt(envelope, "interconnect").and_then(|ic| member_opt(&ic, "socket_iface")) {
-            Some(PyValue::Str(iface)) => Some(iface.to_utf8().expect("name")),
+        match member_opt(envelope, "interconnect").and_then(|ic| member_opt(ic, "socket_iface")) {
+            Some(Record::String(iface)) => Some(iface.as_str().expect("name")),
             _ => None,
         };
     if let Some(iface) = socket_iface {
         put(envelope, &["interconnect", "mtu"], host_mtu(&iface));
     }
     put(envelope, &["scan_detail", "_sysfs_hcas"], sysfs_hcas());
-    put(envelope, &["cpu_arch"], PyValue::str(&machine()));
+    put(envelope, &["cpu_arch"], Record::literal(&machine()));
     put(
         envelope,
         &["homogeneity", "local", "cpu_arch"],
-        PyValue::str(&machine()),
+        Record::literal(&machine()),
     );
 }
 
@@ -265,7 +248,7 @@ fn node_name() -> String {
 /// The saved reachable-peer row needs a successful TCP result. Replay its declared commands
 /// and peer reachability through the scanner's existing effect boundaries.
 struct ReachablePeer {
-    commands: PyValue,
+    commands: Record,
     case: PathBuf,
 }
 
@@ -299,10 +282,10 @@ impl Host for ReachablePeer {
             })
             .expect("a declared command matches");
         let bytes = |field| {
-            member_opt(entry, field).map_or_else(Vec::new, |value| text_of(&value).into_bytes())
+            member_opt(entry, field).map_or_else(Vec::new, |value| text_of(value).into_bytes())
         };
         let code = match member_opt(entry, "rc") {
-            Some(PyValue::Int(code)) => i32::try_from(code).expect("fixture exit code"),
+            Some(Record::Integer(code)) => code.parse().expect("fixture exit code"),
             None => 0,
             _ => panic!("non-integer fixture exit code"),
         };
@@ -374,7 +357,7 @@ impl Files for ReachablePeer {
     }
 }
 
-fn reachable_peer_row(case: &Path, args: &[String], row: &PyValue) -> (i32, Vec<u8>, Vec<u8>) {
+fn reachable_peer_row(case: &Path, args: &[String], row: &Record) -> (i32, Vec<u8>, Vec<u8>) {
     let mut dirs = items(member(row, "path_dirs")).into_iter();
     let name = text_of(&dirs.next().expect("fixture scenario"));
     assert!(dirs.next().is_none(), "one combined scenario");
@@ -461,9 +444,9 @@ fn every_saved_p3_command_line_row_is_reproduced_by_the_native_scanner() {
             .current_dir(&case)
             .args(&args)
             .stdin(Stdio::null());
-        if let PyValue::Dict(env) = member(&row, "env").peel() {
+        if let Record::Object(env) = member(&row, "env") {
             for (key, value) in env.iter() {
-                command.env(key.to_utf8().expect("key"), text_of(value));
+                command.env(key.as_str().expect("key"), text_of(value));
             }
         }
         let (code, stdout, stderr) = if id == "S50C13" {
@@ -476,8 +459,8 @@ fn every_saved_p3_command_line_row_is_reproduced_by_the_native_scanner() {
                 output.stderr,
             )
         };
-        let first_exit = match member(&row, "first_exit").peel() {
-            PyValue::Int(code) => code.to_string(),
+        let first_exit = match member(&row, "first_exit") {
+            Record::Integer(code) => code.to_string(),
             other => panic!("exit {}", other.repr()),
         };
         assert_eq!(code.to_string(), first_exit, "{id}: first exit");
@@ -611,14 +594,14 @@ fn single_with_a_peer_ssh_registers_the_sub_and_judges_it_by_observation_not_hom
         "single:peer-observed(gpus>=1)"
     );
     assert!(matches!(
-        member(homogeneity, "verified").peel(),
-        PyValue::Bool(true)
+        member(homogeneity, "verified"),
+        Record::Bool(true)
     ));
     // the key order of the envelope: gate was assigned before homogeneity in the original
-    let keys: Vec<String> = match envelope.peel() {
-        PyValue::Dict(map) => map
+    let keys: Vec<String> = match envelope {
+        Record::Object(map) => map
             .iter()
-            .map(|(key, _)| key.to_utf8().expect("key"))
+            .map(|(key, _)| key.as_str().expect("key").to_owned())
             .collect(),
         _ => unreachable!(),
     };

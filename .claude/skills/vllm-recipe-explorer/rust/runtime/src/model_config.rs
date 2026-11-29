@@ -21,7 +21,6 @@ use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::sort_schedule::sort_with;
 use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
@@ -112,11 +111,11 @@ pub struct ResolvedConfig<M> {
 /// sub-config is an object; a value of another type (or `null`) is not a config (the parser always ignored a non-mapping
 /// `text_config`). vLLM's extra `num_attention_heads` check on the sub-config is not repeated here — the parser reports a
 /// missing field as a warning instead of stopping.
-pub fn text_config_of(config: &PyDict) -> Res<TextConfig<'_, PyDict>> {
+pub fn text_config_of(config: &Members) -> Res<TextConfig<'_, Members>> {
     resolve_text_config(
-        |key| config.contains_key(key),
-        |key| match config.get(key).map(PyValue::peel) {
-            Some(PyValue::Dict(map)) => Some(map),
+        |name| config.field(name).is_some(),
+        |name| match config.field(name) {
+            Some(Record::Object(fields)) => Some(fields),
             _ => None,
         },
     )
@@ -1921,16 +1920,6 @@ mod text_config_tests {
         fields
     }
 
-    fn resolve_record(config: &Members) -> Res<TextConfig<'_, Members>> {
-        resolve_text_config(
-            |name| config.field(name).is_some(),
-            |name| match config.field(name) {
-                Some(Record::Object(fields)) => Some(fields),
-                _ => None,
-            },
-        )
-    }
-
     fn hidden(resolved: &TextConfig<'_, Members>) -> Option<Record> {
         resolved.nested.and_then(|map| map.field("hidden_size").cloned())
     }
@@ -1946,7 +1935,7 @@ mod text_config_tests {
             let value = agent_runtime_support::serde_json::from_str::<Value>(source).unwrap();
             let native = text_config_of_value(value.as_object().unwrap());
             let wire_map = dict(source);
-            let wire = resolve_record(&wire_map);
+            let wire = text_config_of(&wire_map);
             match (native, wire) {
                 (Ok(native), Ok(wire)) => {
                     assert_eq!(native.key, wire.key);
@@ -1969,7 +1958,7 @@ mod text_config_tests {
         let nemotron = dict(
             r#"{"model_type": "nemotron_h_omni", "llm_config": {"hidden_size": 4096}, "vision_config": {"hidden_size": 1}}"#,
         );
-        let r = resolve_record(&nemotron).expect("one");
+        let r = text_config_of(&nemotron).expect("one");
         assert_eq!(
             (r.key, r.remapped_from, hidden(&r)),
             (
@@ -1980,14 +1969,14 @@ mod text_config_tests {
         );
         // text_config present → the remap does not apply (vLLM: `if not hasattr(config, new_attr)`)
         let both = dict(r#"{"text_config": {"hidden_size": 8}, "llm_config": {"hidden_size": 9}}"#);
-        let r = resolve_record(&both).expect("one");
+        let r = text_config_of(&both).expect("one");
         assert_eq!(
             (r.key, r.remapped_from, hidden(&r)),
             (Some("text_config"), None, Some(integer(8)))
         );
         // transformers' other names
         let decoder = dict(r#"{"decoder": {"hidden_size": 7}}"#);
-        assert_eq!(resolve_record(&decoder).expect("one").key, Some("decoder"));
+        assert_eq!(text_config_of(&decoder).expect("one").key, Some("decoder"));
         // flat, null, non-mapping → the config itself
         for flat in [
             r#"{"hidden_size": 5}"#,
@@ -1996,12 +1985,12 @@ mod text_config_tests {
             r#"{"generator": "x"}"#,
         ] {
             let config = dict(flat);
-            let r = resolve_record(&config).expect("flat");
+            let r = text_config_of(&config).expect("flat");
             assert!(r.nested.is_none() && r.key.is_none(), "{flat}");
         }
         // negative: two text configs are transformers' ambiguity error
         let failure =
-            resolve_record(&dict(r#"{"decoder": {}, "text_config": {}}"#)).expect_err("ambiguous");
+            text_config_of(&dict(r#"{"decoder": {}, "text_config": {}}"#)).expect_err("ambiguous");
         assert!(
             failure.is_value_error()
                 && failure

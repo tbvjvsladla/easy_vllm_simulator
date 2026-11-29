@@ -18,7 +18,6 @@ use agent_runtime_support::json::call::{optional, required, Param, Signature, So
 use agent_runtime_support::json::wire::{Kind, Record};
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{DictKey, PyDict, PyValue};
 use num_bigint::BigInt;
 use std::ops::Index;
 
@@ -459,33 +458,6 @@ pub fn constants() -> Record {
     Record::Object(all)
 }
 
-/// Tuples become `{"__tuple__": [...]}`, recursively.
-pub fn encode(value: &PyValue) -> PyValue {
-    match value {
-        PyValue::Tuple(items) => {
-            let mut tagged = PyDict::new();
-            tagged.set(
-                "__tuple__",
-                PyValue::List(items.iter().map(encode).collect()),
-            );
-            PyValue::Dict(tagged)
-        }
-        PyValue::List(items) => PyValue::List(items.iter().map(encode).collect()),
-        PyValue::Dict(map) => {
-            let mut copy = PyDict::new();
-            for (other, key, item) in map.keyed_entries() {
-                match other {
-                    Some(other) => copy.insert_key(DictKey::Other(other.clone()), encode(item)),
-                    None => copy.insert(key.clone(), encode(item)),
-                }
-            }
-            PyValue::Dict(copy)
-        }
-        other => other.clone(),
-    }
-}
-
-/// The record of one request.
 fn record(
     id: Record,
     outcome: Result<Record, Failure>,

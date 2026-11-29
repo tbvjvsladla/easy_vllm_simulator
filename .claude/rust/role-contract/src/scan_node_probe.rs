@@ -1,5 +1,4 @@
 //! The second scan-node migration phase (P2) covers hardware probes, interconnect detection, and SSH/network collection.
-//! Probe inputs retain the original value and error semantics where they use [`PyValue`].
 //!
 //! **Purity.** This crate neither runs a process nor opens a socket. Every outside effect the original had - `shutil.which`,
 //! `subprocess.run`, `os.listdir`, `open()`, `socket.create_connection`, `socket.getaddrinfo`, `urllib` HEAD, `platform.machine()` and
@@ -19,8 +18,7 @@
 //! IDNA-encoded name to the resolver: an unmeasured shape of that kind); the text encoding of a non-UTF-8 locale.
 
 use crate::scan_node::{
-    as_str, digits_only, list_of_texts, parse_gpu_memory, raise, text, unsupported, ExactInteger,
-    GateReportValue, GpuMemory, Res,
+    digits_only, parse_gpu_memory, raise, unsupported, ExactInteger, GateReportValue, GpuMemory, Res,
 };
 use agent_runtime_support::decimal::{parse_integer, BigInt, MAX_INT_DIGITS};
 use agent_runtime_support::decimal::int_from_points;
@@ -28,7 +26,7 @@ use agent_runtime_support::text::{
     decimal_point_value as decimal_digit_value, is_decimal_point as is_decimal_digit,
     is_space_point as is_python_space, is_word_point as is_python_word, CodePointString as PyStr,
 };
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{json, Value};
 use agent_runtime_support::text::{decode_file_utf8, is_space};
 use std::ffi::OsStr;
@@ -265,40 +263,6 @@ fn utf8(text: &str) -> PyStr {
     PyStr::new(text)
 }
 
-/// The number a `timeout=` argument carries: `None`, an `int` or a `float`. Anything else is not a measured shape.
-fn timeout_of(value: &PyValue, what: &str) -> Res<Option<f64>> {
-    match value.peel() {
-        PyValue::None => Ok(None),
-        PyValue::Int(number) => Ok(Some(big_to_f64(number))),
-        PyValue::Float(number) => Ok(Some(*number)),
-        PyValue::Bool(flag) => Ok(Some(f64::from(u8::from(*flag)))),
-        other => Err(unsupported(&format!(
-            "{what} of type {} is not modelled",
-            other.type_name()
-        ))),
-    }
-}
-
-fn big_to_f64(number: &impl std::fmt::Display) -> f64 {
-    number.to_string().parse::<f64>().unwrap_or(f64::INFINITY)
-}
-
-fn strings_of(value: &PyValue, what: &str) -> Res<Vec<PyStr>> {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => items
-            .iter()
-            .map(|item| {
-                as_str(item).cloned().ok_or_else(|| {
-                    unsupported(&format!("{what} with a non-str element is not modelled"))
-                })
-            })
-            .collect(),
-        _ => Err(unsupported(&format!(
-            "{what} that is not a list of str is not modelled"
-        ))),
-    }
-}
-
 /// The text of a captured stream the way `text=True` returns it, or the `UnicodeDecodeError` text.
 fn decode(bytes: &[u8]) -> Result<PyStr, String> {
     decode_file_utf8(bytes)
@@ -382,49 +346,50 @@ fn run_quiet(host: &dyn Host, argv: &[&str], timeout: f64) -> PyStr {
         return utf8("");
     }
     let vector: Vec<Vec<u8>> = argv.iter().map(|arg| arg.as_bytes().to_vec()).collect();
-    match run_text(host, &vector, None, Some(timeout)) {
+    quiet_stdout(host, &vector, Some(timeout))
+}
+
+fn quiet_stdout(host: &dyn Host, argv: &[Vec<u8>], timeout: Option<f64>) -> PyStr {
+    match run_text(host, argv, None, timeout) {
         Ok(ran) if ran.code == 0 => ran.stdout,
-        _ => utf8(""),
+        _ => PyStr::default(),
     }
 }
 
-/// `_run(cmd, timeout=10)` with the caller's own values (`str` or list of `str` for the command).
-pub fn run(host: &dyn Host, cmd: &PyValue, timeout: &PyValue) -> Res<PyValue> {
-    let (first, vector): (PyStr, Vec<PyStr>) = match cmd.peel() {
-        PyValue::Str(whole) => {
-            let Some(&head) = pts(whole).first() else {
-                return Err(raise("IndexError", "string index out of range"));
-            };
-            (PyStr::from_code_points(vec![head]), vec![whole.clone()])
-        }
-        PyValue::List(_) | PyValue::Tuple(_) => {
-            let items = strings_of(cmd, "a command")?;
-            let Some(first) = items.first() else {
-                let kind = if matches!(cmd.peel(), PyValue::List(_)) {
-                    "list"
-                } else {
-                    "tuple"
+/// A command supplied by the probe fixture. A single word uses its first
+/// code point for lookup and is passed whole to the process.
+pub enum ProbeCommand<'a> {
+    List(&'a [PyStr]),
+    Tuple(&'a [PyStr]),
+    Word(&'a PyStr),
+}
+
+/// Look up the executable before encoding the rest of argv or starting the process.
+pub fn run(host: &dyn Host, command: ProbeCommand<'_>, timeout: Option<f64>) -> Res<PyStr> {
+    let (lookup, argv) = match command {
+        ProbeCommand::List(argv) | ProbeCommand::Tuple(argv) => {
+            let first = argv.first().ok_or_else(|| {
+                let kind = match command {
+                    ProbeCommand::List(_) => "list",
+                    ProbeCommand::Tuple(_) => "tuple",
+                    ProbeCommand::Word(_) => unreachable!(),
                 };
-                return Err(raise("IndexError", &format!("{kind} index out of range")));
-            };
-            (first.clone(), items)
+                raise("IndexError", &format!("{kind} index out of range"))
+            })?;
+            (bytes_of(first)?, argv)
         }
-        other => {
-            return Err(unsupported(&format!(
-                "a command of type {} is not modelled",
-                other.type_name()
-            )))
+        ProbeCommand::Word(word) => {
+            let &first = word.code_points().first()
+                .ok_or_else(|| raise("IndexError", "string index out of range"))?;
+            let lookup = bytes_of(&PyStr::from_code_points(vec![first]))?;
+            (lookup, std::slice::from_ref(word))
         }
     };
-    if !host.which(&bytes_of(&first)?) {
-        return Ok(text(""));
+    if !host.which(&lookup) {
+        return Ok(PyStr::default());
     }
-    let timeout = timeout_of(timeout, "a timeout")?;
-    let argv: Vec<Vec<u8>> = vector.iter().map(bytes_of).collect::<Res<_>>()?;
-    match run_text(host, &argv, None, timeout) {
-        Ok(ran) if ran.code == 0 => Ok(PyValue::Str(ran.stdout)),
-        _ => Ok(text("")),
-    }
+    let argv: Vec<Vec<u8>> = argv.iter().map(bytes_of).collect::<Res<_>>()?;
+    Ok(quiet_stdout(host, &argv, timeout))
 }
 
 // ── the probes ──────────────────────────────────────────────────────────────────────────
@@ -549,12 +514,6 @@ fn gid_row_value<R: GateReportValue>(row: &GidRow) -> R {
     ])
 }
 
-pub fn scan_roce_v2_gids(host: &dyn Host) -> Res<PyValue> {
-    Ok(PyValue::List(
-        gid_rows(host)?.iter().map(gid_row_value).collect(),
-    ))
-}
-
 /// `sorted(os.listdir("/sys/class/infiniband"))` (code point order of the names), `[]` for an `OSError`.
 fn infiniband_names(host: &dyn Host) -> Vec<PyStr> {
     let mut names: Vec<PyStr> = host
@@ -565,26 +524,6 @@ fn infiniband_names(host: &dyn Host) -> Vec<PyStr> {
         .collect();
     names.sort_by(|a, b| pts(a).cmp(pts(b)));
     names
-}
-
-pub fn scan_infiniband_hcas(host: &dyn Host) -> PyValue {
-    list_of_texts(&infiniband_names(host))
-}
-
-/// `_read_iface_mtu(iface)` with the caller's own value: falsy -> `None`, a `str` -> the measured `mtu`, any other type is not modelled.
-pub fn read_iface_mtu_value(host: &dyn Host, iface: &PyValue) -> Res<PyValue> {
-    if !iface.is_truthy() {
-        return Ok(scan_iface_ipv4(host, None)?.as_deref().map_or(PyValue::None, text));
-    }
-    match as_str(iface) {
-        Some(name) => Ok(read_iface_mtu(host, name)
-            .as_deref()
-            .map_or(PyValue::None, exact_integer_value)),
-        None => Err(unsupported(&format!(
-            "an interface of type {} is not modelled",
-            iface.type_name()
-        ))),
-    }
 }
 
 /// `_read_iface_mtu(iface)`: the measured `mtu` of the interface, `None` when it cannot be read or parsed.
@@ -599,11 +538,6 @@ fn read_iface_mtu(host: &dyn Host, iface: &PyStr) -> Option<String> {
     let content = host.read_file(&bytes)?;
     let decoded = decode_file_utf8(&content).ok()?;
     parse_integer(decoded.trim_matches(is_space), MAX_INT_DIGITS).map(|number| number.to_string())
-}
-
-/// Convert an already validated decimal measurement for the scanner's legacy JSON encoder.
-fn exact_integer_value(decimal: &str) -> PyValue {
-    PyValue::Int(decimal.parse().expect("canonical decimal integer"))
 }
 
 #[derive(Default)]
@@ -902,17 +836,9 @@ pub fn git_branch(host: &dyn Host) -> Option<String> {
 }
 
 /// `_iface_ipv4(iface)`: the first IPv4 of an interface from `ip -o -4 addr show`, `None` for any failure the original folds.
-pub fn iface_ipv4(host: &dyn Host, iface: &PyValue) -> Res<PyValue> {
-    let name = if iface.is_truthy() {
-        let name = as_str(iface).ok_or_else(|| unsupported(&format!(
-            "an interface of type {} is not modelled",
-            iface.type_name()
-        )))?;
-        Some(bytes_of(name)?)
-    } else {
-        None
-    };
-    Ok(scan_iface_ipv4(host, name)?.as_deref().map_or(PyValue::None, text))
+pub fn iface_ipv4(host: &dyn Host, iface: Option<&PyStr>) -> Res<Option<String>> {
+    let name = iface.filter(|name| !name.is_empty()).map(bytes_of).transpose()?;
+    scan_iface_ipv4(host, name)
 }
 
 pub(crate) fn scan_iface_ipv4(host: &dyn Host, name: Option<Vec<u8>>) -> Res<Option<String>> {
@@ -1010,15 +936,12 @@ fn default_options() -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// `ssh_opts or [...]`: the caller's list when it is a non-empty list of `str`, the defaults for every falsy value.
-fn ssh_options(value: &PyValue) -> Res<Vec<Vec<u8>>> {
-    if !value.is_truthy() {
-        return Ok(default_options());
+fn ssh_options(options: &[PyStr]) -> Res<Vec<Vec<u8>>> {
+    if options.is_empty() {
+        Ok(default_options())
+    } else {
+        options.iter().map(bytes_of).collect()
     }
-    strings_of(value, "ssh options")?
-        .iter()
-        .map(bytes_of)
-        .collect()
 }
 
 fn ssh_argv(options: &[Vec<u8>], target: Vec<u8>) -> Vec<Vec<u8>> {
@@ -1028,15 +951,6 @@ fn ssh_argv(options: &[Vec<u8>], target: Vec<u8>) -> Vec<Vec<u8>> {
     argv.push(b"bash".to_vec());
     argv.push(b"-ls".to_vec());
     argv
-}
-
-fn target_of(value: &PyValue) -> Res<PyStr> {
-    as_str(value).cloned().ok_or_else(|| {
-        unsupported(&format!(
-            "an ssh target of type {} is not modelled",
-            value.type_name()
-        ))
-    })
 }
 
 /// One ssh round: stdout text of a successful run, `""` with the diagnostic for every failure (what the original does thrice).
@@ -1054,13 +968,11 @@ fn ssh_round(host: &dyn Host, what: &str, argv: &[Vec<u8>], input: &str, timeout
     }
 }
 
-pub fn collect_peer_hw(host: &dyn Host, ssh_target: &PyValue, ssh_opts: &PyValue) -> Res<PyValue> {
+/// Collect the peer's report using the supplied SSH options or the scanner defaults.
+pub fn collect_peer_hw(host: &dyn Host, ssh_target: &PyStr, ssh_opts: &[PyStr]) -> Res<Record> {
     let options = ssh_options(ssh_opts)?;
-    let target = target_of(ssh_target)?;
-    let observed = peer_hardware(host, bytes_of(&target)?, &options)?;
-    Ok(PyValue::Dict(peer_hardware_report::<PyValue>(
-        observed.as_ref(),
-    )))
+    let observed = peer_hardware(host, bytes_of(ssh_target)?, &options)?;
+    Ok(peer_hardware_report::<Record>(observed.as_ref()))
 }
 
 /// Collect hardware through the resolved SSH target and the scanner defaults.
@@ -1151,20 +1063,6 @@ fn shell_quote(word: &PyStr) -> PyStr {
     out
 }
 
-fn quoted_argument(value: &PyValue, what: &str) -> Res<Option<PyStr>> {
-    if !value.is_truthy() {
-        return Ok(None);
-    }
-    as_str(value)
-        .map(|word| Some(shell_quote(word)))
-        .ok_or_else(|| {
-            unsupported(&format!(
-                "{what} of type {} is not modelled",
-                value.type_name()
-            ))
-        })
-}
-
 #[derive(Default)]
 pub struct PeerModelEnv {
     pub nas_reachable: Option<bool>,
@@ -1211,22 +1109,24 @@ pub fn scan_peer_model_env(
     )
 }
 
-pub fn collect_peer_model_env_value(
+pub fn collect_peer_model_env_with_options(
     host: &dyn Host,
-    ssh_target: &PyValue,
-    nas_path: &PyValue,
-    sub_work_dir: &PyValue,
-    ssh_opts: &PyValue,
-) -> Res<Value> {
+    ssh_target: &PyStr,
+    nas_path: Option<&PyStr>,
+    sub_work_dir: Option<&PyStr>,
+    ssh_opts: &[PyStr],
+) -> Res<PeerModelEnv> {
     let options = ssh_options(ssh_opts)?;
+    let quote_path = |path: Option<&PyStr>| {
+        Ok(path.filter(|word| !word.is_empty()).map(shell_quote))
+    };
     collect_peer_model_env(
         host,
-        || bytes_of(&target_of(ssh_target)?),
-        || quoted_argument(nas_path, "a NAS path"),
-        || quoted_argument(sub_work_dir, "a sub work directory"),
+        || bytes_of(ssh_target),
+        || quote_path(nas_path),
+        || quote_path(sub_work_dir),
         &options,
     )
-    .map(|observed| observed.report())
 }
 
 /// The remote NAS and workspace tests return presence flags without returning any file contents.
@@ -1287,42 +1187,20 @@ fn collect_peer_model_env(
     Ok(observed)
 }
 
-fn plain_text(value: &PyValue, what: &str) -> Res<String> {
-    match value.peel() {
-        PyValue::Str(word) => word
-            .to_utf8()
-            .ok_or_else(|| unsupported(&format!("{what} with a lone surrogate is not modelled"))),
-        PyValue::Int(number) => Ok(number.to_string()),
-        other => Err(unsupported(&format!(
-            "{what} of type {} is not modelled",
-            other.type_name()
-        ))),
-    }
-}
-
 pub fn collect_peer_egress(
     host: &dyn Host,
-    ssh_target: &PyValue,
-    hf_host: &PyValue,
-    gw_host: &PyValue,
-    gw_port: &PyValue,
-    timeout: &PyValue,
-    ssh_opts: &PyValue,
-) -> Res<Value> {
+    ssh_target: &PyStr,
+    hf_host: &str,
+    gw_host: &str,
+    gw_port: &BigInt,
+    timeout_seconds: &BigInt,
+    ssh_opts: &[PyStr],
+) -> Res<Egress> {
     let options = ssh_options(ssh_opts)?;
-    let (hf, gw, port, seconds) = (
-        plain_text(hf_host, "an HF host")?,
-        plain_text(gw_host, "a gateway host")?,
-        plain_text(gw_port, "a gateway port")?,
-        plain_text(timeout, "an egress timeout")?,
-    );
-    let limit = match timeout.peel() {
-        PyValue::Int(number) => big_to_f64(number) * 2.0 + 10.0,
-        _ => return Err(unsupported("a non-int egress timeout is not modelled")),
-    };
-    let target = move || bytes_of(&target_of(ssh_target)?);
-    peer_egress(host, target, &options, [&hf, &gw, &port, &seconds], limit)
-        .map(|observed| observed.report())
+    let port = gw_port.to_string();
+    let seconds = timeout_seconds.to_string();
+    let limit = seconds.parse::<f64>().expect("decimal timeout") * 2.0 + 10.0;
+    peer_egress(host, || bytes_of(ssh_target), &options, [hf_host, gw_host, &port, &seconds], limit)
 }
 
 pub fn scan_peer_egress(host: &dyn Host, target: &OsStr) -> Res<Egress> {
@@ -1394,23 +1272,6 @@ impl Egress {
 
 // ── network ────────────────────────────────────────────────────────────────────────────
 
-/// A host name or address the port hands to the resolver: ASCII without NUL (see the module documentation for what is not).
-fn resolver_name(value: &PyValue, what: &str) -> Res<String> {
-    let Some(word) = as_str(value) else {
-        return Err(unsupported(&format!(
-            "{what} of type {} is not modelled",
-            value.type_name()
-        )));
-    };
-    if pts(word).contains(&0) {
-        return Err(resolver_nul(what));
-    }
-    if pts(word).iter().any(|&point| point > 0x7f) {
-        return Err(resolver_non_ascii(what));
-    }
-    Ok(word.to_utf8().expect("ASCII is UTF-8"))
-}
-
 fn resolver_nul(what: &str) -> crate::scan_node::Failure {
     unsupported(&format!("{what} with a NUL: CPython hands the truncated name to the C resolver (an unmeasured shape), not modelled"))
 }
@@ -1431,62 +1292,6 @@ fn resolver_bytes<'a>(word: &'a [u8], what: &str) -> Res<&'a str> {
     Ok(std::str::from_utf8(word).expect("ASCII is UTF-8"))
 }
 
-fn socket_timeout(value: &PyValue) -> Res<Option<f64>> {
-    let timeout = timeout_of(value, "a timeout")?;
-    if timeout.is_some_and(|seconds| seconds.is_nan() || seconds < 0.0) {
-        return Err(unsupported(
-            "a negative or NaN socket timeout (ValueError in CPython) is not modelled",
-        ));
-    }
-    Ok(timeout)
-}
-
-fn port_of(value: &PyValue) -> Res<u16> {
-    match value.peel() {
-        PyValue::Int(number) => u16::try_from(number.clone()).map_err(|_| {
-            unsupported("a port outside 0-65535 (OverflowError in CPython) is not modelled")
-        }),
-        other => Err(unsupported(&format!(
-            "a port of type {} is not modelled",
-            other.type_name()
-        ))),
-    }
-}
-
-pub fn peer_reachable(
-    host: &dyn Host,
-    ip: &PyValue,
-    port: &PyValue,
-    timeout: &PyValue,
-) -> Res<bool> {
-    let name = resolver_name(ip, "a peer host")?;
-    if name.is_empty() {
-        return Err(unsupported("an empty peer host is not modelled"));
-    }
-    let port = port_of(port)?;
-    let timeout = socket_timeout(timeout)?;
-    Ok(host.tcp_connect(&name, port, timeout))
-}
-
-pub fn scan_egress(
-    host: &dyn Host,
-    hf_host: &PyValue,
-    gw_host: &PyValue,
-    gw_port: &PyValue,
-    timeout: &PyValue,
-) -> Res<Value> {
-    let authority = resolver_name(hf_host, "an HF host")?;
-    let gateway = resolver_name(gw_host, "a gateway host")?;
-    if gateway.is_empty() {
-        return Err(unsupported("an empty gateway host is not modelled"));
-    }
-    let port = port_of(gw_port)?;
-    let timeout = socket_timeout(timeout)?;
-    let hf_ok = host.https_head_ok(&authority, timeout);
-    let gw_ok = host.tcp_connect(&gateway, port, timeout);
-    Ok(Egress { hf_ok, gw_ok }.report())
-}
-
 pub fn scan_local_egress(host: &dyn Host) -> Egress {
     let hf_ok = host.https_head_ok("huggingface.co", Some(5.0));
     let gw_ok = host.tcp_connect("8.8.8.8", 443, Some(5.0));
@@ -1499,14 +1304,6 @@ pub fn scan_peer_reachable(host: &dyn Host, name: &OsStr, port: &BigInt) -> Res<
         unsupported("a port outside 0-65535 (OverflowError in CPython) is not modelled")
     })?;
     Ok(host.tcp_connect(name, port, Some(5.0)))
-}
-
-pub fn resolves_to_loopback(host: &dyn Host, name: &PyValue) -> Res<Option<String>> {
-    if !name.is_truthy() {
-        return Ok(None);
-    }
-    let word = resolver_name(name, "a host name")?;
-    Ok(loopback_address(host, &word))
 }
 
 pub fn scan_loopback_address(host: &dyn Host, name: &str) -> Res<Option<String>> {

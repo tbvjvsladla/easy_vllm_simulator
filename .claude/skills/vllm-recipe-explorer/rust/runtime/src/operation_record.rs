@@ -274,7 +274,7 @@ pub fn request(line: &PyStr) -> Result<Request, Record> {
     request_with(line, &["globals"])
 }
 
-pub(crate) fn request_with(line: &PyStr, extras: &[&str]) -> Result<Request, Record> {
+pub fn request_with(line: &PyStr, extras: &[&str]) -> Result<Request, Record> {
     use crate::api::{read_request, request_bytes, WireRequest};
     let bytes = request_bytes(line).map_err(|message| request_error(Record::Null, &message))?;
     let document = read_request(&bytes).map_err(|message| request_error(Record::Null, &message))?;

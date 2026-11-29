@@ -3,8 +3,8 @@
 //! What is here, and why each piece exists (`contract/types.md` 4절):
 //!
 //! - [`from_str_unique`] / [`from_slice_unique`]: a reader that refuses a repeated key inside one object. `serde_json`'s own
-//!   `Value` reader lets the later value win, which is what the plain readers of this repository do; the two call sites that
-//!   rejected duplicates in `pyjson::loads_text_unique` need this one. Objects that merely share a key name are fine.
+//!   `Value` reader lets the later value win. Use the unique readers at boundaries that reject duplicate keys.
+//!   Keys in separate objects are independent.
 //! - [`pretty`] / [`pretty_indent`] / [`tight`] / [`python_default`]: the three output shapes that other crates and shell
 //!   scripts read as text (indent-2 with `"k": v` on one line; no whitespace at all; Python's default `", "` and `": "`).
 //!   Non-ASCII text is written as UTF-8, never as `\uXXXX` (no consumer was found that depends on `ensure_ascii`).

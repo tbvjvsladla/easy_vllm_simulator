@@ -17,16 +17,13 @@ use crate::memory::{
     DROP_HELPER, MIB,
 };
 use crate::memory_system::System;
-use crate::model_api::encode;
 use crate::pyexpr::Res;
 use agent_runtime_support::text::Failure;
 use crate::operation_record::{self, bind, integer, object, string, text, Members, ObjectFields};
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
-use crate::api::{protocol_kwargs, protocol_value, read_request, request_bytes, WireRequest};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use num_bigint::BigInt;
 
 /// The module `preload_ram_gate`.
@@ -248,80 +245,6 @@ pub(crate) fn response(
     row.set("args_after", Record::Array(args));
     row.set("kwargs_after", Record::Object(kwargs));
     Record::Object(row)
-}
-
-/// The record of one request.
-pub fn record(
-    id: PyValue,
-    outcome: Result<PyValue, Failure>,
-    streams: (PyStr, PyStr),
-    arguments_after: (PyValue, PyValue),
-) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("id", id);
-    match outcome {
-        Ok(value) => {
-            row.set("kind", PyValue::str("value"));
-            row.set("value", encode(&value));
-        }
-        Err(failure) => {
-            row.set("kind", PyValue::str("exception"));
-            row.set("type", PyValue::str(failure.class));
-            row.set("message", PyValue::Str(failure.message));
-        }
-    }
-    row.set("stdout", PyValue::Str(streams.0));
-    row.set("stderr", PyValue::Str(streams.1));
-    row.set("args_after", arguments_after.0);
-    row.set("kwargs_after", arguments_after.1);
-    PyValue::Dict(row)
-}
-
-fn request_record(id: PyValue, message: &str) -> PyValue {
-    record(
-        id,
-        Err(Failure::new("RequestError", message)),
-        (PyStr::default(), PyStr::default()),
-        (PyValue::List(Vec::new()), PyValue::Dict(PyDict::new())),
-    )
-}
-
-/// A request that passed the shape checks: the function it names is looked up when it is answered.
-pub struct Request {
-    pub id: PyValue,
-    operation: PyStr,
-    pub args: Vec<PyValue>,
-    pub kwargs: PyDict,
-    pub members: PyDict,
-}
-
-/// Reads one request line. The members allowed besides `id`, `operation`, `args` and `kwargs` are named by the caller (the
-/// session service allows one more); any other member is refused. `Err` is the finished record to answer with.
-pub fn parse_request(line: &PyStr, extra_members: &[&str]) -> Result<Request, PyValue> {
-    let bytes = request_bytes(line).map_err(|error| request_record(PyValue::None, &error))?;
-    let document = read_request(&bytes).map_err(|error| request_record(PyValue::None, &error))?;
-    let request = WireRequest::parse(&document, Some(extra_members))
-        .map_err(|(id, error)| request_record(id.map_or(PyValue::None, crate::api::wire_value), &error))?;
-    let members = protocol_kwargs(request.members, true);
-    // Preserve extended text on the original member even when operation lookup cannot use it.
-    let operation = match members.get("operation") {
-        Some(PyValue::Str(text)) => text.clone(),
-        _ => unreachable!("operation shape was validated"),
-    };
-    Ok(Request {
-        id: protocol_value(request.members.get("id").expect("validated id"), true),
-        operation,
-        args: request.args.iter().map(|value| protocol_value(value, true)).collect(),
-        kwargs: protocol_kwargs(request.kwargs, true),
-        members,
-    })
-}
-
-impl Request {
-    /// The function the request names.
-    pub fn function(&self) -> Result<&'static Function, Failure> {
-        resolve(&self.operation.to_utf8().unwrap_or_default())
-    }
 }
 
 /// The standard error of one request: what the gate's default log wrote, kept for the record.

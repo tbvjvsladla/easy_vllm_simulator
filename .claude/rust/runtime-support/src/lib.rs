@@ -1,5 +1,5 @@
-//! `agent-runtime-support`: the Python-compatible value, text, number, JSON and YAML semantics that several owner
-//! packages need, as plain typed data and functions. Nothing here knows a skill, a node, a topology or a serving rule,
+//! `agent-runtime-support`: shared text, number, JSON and YAML operations as plain typed data and functions.
+//! Nothing here knows a skill, a node, a topology or a serving rule,
 //! starts a process, opens a network connection or reads a credential; the YAML reader takes the bytes its caller read.
 //!
 //! Owner packages use these shared module paths directly, so their callers share the same nominal types.
@@ -10,18 +10,11 @@ pub use serde_json;
 
 pub mod decimal;
 pub mod json;
-pub mod pydyn;
-pub mod pyjson;
-pub mod pynumber;
-pub mod pyops;
-pub mod pysort;
 pub mod schema;
 pub mod schema_value;
 pub mod sort_schedule;
-pub mod pyvalue;
 pub mod repr_text;
 pub mod text;
-pub mod value_bridge;
 pub mod yaml;
 
 #[inline]
