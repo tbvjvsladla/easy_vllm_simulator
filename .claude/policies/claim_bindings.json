@@ -728,8 +728,8 @@
     ],
     "TERRAFORM_FLAG_GATE.C4": [
       {
-        "path": ".claude/skills/wiki-desk/src/cli.ts",
-        "assertion_ids": ["runLocal"]
+        "path": ".claude/skills/wiki-desk/rust/src/cli.rs",
+        "assertion_ids": ["run"]
       },
       {
         "path": ".claude/rust/policy-predicates/src/claims_owner.rs",
@@ -890,8 +890,8 @@
         "assertion_ids": ["cmd_finalize"]
       },
       {
-        "path": ".claude/skills/wiki-desk/src/cli.ts",
-        "assertion_ids": ["runLocal"]
+        "path": ".claude/skills/wiki-desk/rust/src/cli.rs",
+        "assertion_ids": ["run"]
       }
     ],
     "LIBRARY_GROUNDING_FAIL_CLOSED.C5": [
@@ -900,12 +900,12 @@
         "assertion_ids": ["predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C5"]
       },
       {
-        "path": ".claude/skills/wiki-desk/src/accessor.ts",
-        "assertion_ids": ["resolveAccessor"]
+        "path": ".claude/skills/wiki-desk/rust/src/accessor.rs",
+        "assertion_ids": ["resolve"]
       },
       {
-        "path": ".claude/skills/wiki-desk/src/gateway.ts",
-        "assertion_ids": ["vet", "ALLOWED"]
+        "path": ".claude/skills/wiki-desk/rust/src/gateway.rs",
+        "assertion_ids": ["vet", "wiki_args"]
       },
       {
         "path": ".claude/skills/terraforming_node/rust/src/library_access.rs",
@@ -918,8 +918,20 @@
         "assertion_ids": ["predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C6"]
       },
       {
-        "path": ".claude/skills/wiki-desk/src/concurrency.ts",
-        "assertion_ids": ["reexecUnderLock", "recoverJournal", "readLedger", "ownerOf"]
+        "path": ".claude/skills/wiki-desk/rust/src/shelf.rs",
+        "assertion_ids": ["lock"]
+      },
+      {
+        "path": ".claude/skills/wiki-desk/rust/src/shelf/sources.rs",
+        "assertion_ids": ["owner_of"]
+      },
+      {
+        "path": ".claude/skills/wiki-desk/rust/src/shelf/requests.rs",
+        "assertion_ids": ["replay"]
+      },
+      {
+        "path": ".claude/skills/wiki-desk/rust/src/shelf/transaction.rs",
+        "assertion_ids": ["recover"]
       }
     ],
     "BRANCH_CONSTITUTION_LAYERING.C1": [

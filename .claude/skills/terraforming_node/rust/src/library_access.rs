@@ -1,7 +1,7 @@
 //! `library_access.py` — issue/revoke the library access point (ssh forced-command gateway) of a Sub's wiki-desk.
 //!
 //! The library (`__llm-wiki`) is one, on the Main; access points are N. A Sub gets one librarian command, not a shell:
-//! `command="<node> <repo>/.claude/skills/wiki-desk/src/gateway.ts --node <node_id>",restrict <sub key>`. `--apply`/`--revoke`
+//! `command="<repo>/.claude/skills/wiki-desk/rust/target/release/wiki-desk-gateway --node <node_id>",restrict <sub key>`. `--apply`/`--revoke`
 //! change the Main's authorized_keys and need the human approval transcript (`--approved-by`, HITL every time).
 //! Exit: 0 success · 2 input error · 3 blocked (preflight failure · approval missing) · 1 uncaught exception of the original.
 
@@ -14,8 +14,8 @@ use agent_runtime_support::{json, serde_json::{json, Map, Value}};
 use agent_runtime_support::yaml;
 use std::path::{Path, PathBuf};
 
-pub const GATEWAY_REL: &str = ".claude/skills/wiki-desk/src/gateway.ts";
-pub const NODE_MAJOR_MIN: i64 = 24;
+pub const GATEWAY_REL: &str = ".claude/skills/wiki-desk/rust/target/release/wiki-desk-gateway";
+const WIKI_CLI_REL: &str = ".claude/skills/wiki-desk/rust/target/release/wiki-desk";
 pub const KEY_NAME: &str = "wiki_desk_ed25519";
 pub const KNOWN_HOSTS_NAME: &str = "wiki_desk_known_hosts";
 pub const MARKER: &str = "wiki-desk-gateway:";
@@ -133,43 +133,21 @@ fn nodes(man: &Value, node_id: &str) -> Result<(Value, Value), Stop> {
     Ok((main, sub))
 }
 
-/// `re.match(r"v?(\d+)\.", version.strip())`.
-pub fn node_major(version: &str) -> Option<i64> {
-    let t = py::strip(version);
-    let t = t.strip_prefix('v').unwrap_or(t);
-    let digits: String = t.chars().take_while(|c| is_unicode_decimal(*c)).collect();
-    if digits.is_empty() || !t[digits.len()..].starts_with('.') {
-        return None;
-    }
-    digits.chars().try_fold(0i64, |acc, c| {
-        Some(acc.checked_mul(10)? + decimal_value(c)? as i64)
-    })
-}
-fn is_unicode_decimal(c: char) -> bool {
-    crate::bb::decimal_digit(c).is_some()
-}
-fn decimal_value(c: char) -> Option<u32> {
-    crate::bb::decimal_digit(c)
-}
-
-/// `re.search(r"^(PATTERN)$", out, re.M)` for the two line patterns of the preflight: the first line that matches.
-fn line_match(out: &str, pred: impl Fn(&str) -> bool) -> Option<&str> {
-    out.split('\n').find(|l| pred(l))
-}
 fn nonspace_run(t: &str) -> bool {
     !t.is_empty() && !t.chars().any(py::is_space)
 }
-fn is_version_line(l: &str) -> bool {
-    // v\d+\.\S+
-    let Some(r) = l.strip_prefix('v') else {
+fn executable_elf(path: &Path) -> bool {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+
+    let Ok(metadata) = path.metadata() else { return false };
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
         return false;
-    };
-    let d = r
-        .chars()
-        .take_while(|c| is_unicode_decimal(*c))
-        .map(char::len_utf8)
-        .sum::<usize>();
-    d > 0 && r[d..].starts_with('.') && nonspace_run(&r[d + 1..])
+    }
+    let mut magic = [0; 4];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .is_ok() && &magic == b"\x7fELF"
 }
 fn home_of(l: &str) -> Option<&str> {
     let r = l.strip_prefix("HOME=")?;
@@ -189,18 +167,12 @@ fn tail_chars(t: &str, n: usize) -> String {
 pub fn preflight(sub: &Value, repo: &Path, ssh: Ssh) -> Result<Map<String, Value>, Raised> {
     let mut reasons: Vec<String> = vec![];
     let mut facts = Map::new();
-    let node = proc::which("node");
-    facts.insert("main_node".into(), json!(node));
-    match &node {
-        None => reasons.push(format!("메인에 node 가 없다(>= {NODE_MAJOR_MIN} 필요)")),
-        Some(n) => {
-            let v = proc::run(&[n.clone(), "--version".into()], None, None)?.stdout;
-            if node_major(&v).unwrap_or(0) < NODE_MAJOR_MIN {
-                reasons.push(format!(
-                    "메인 node 가 낮다: {} (>= {NODE_MAJOR_MIN})",
-                    py::strip(&v)
-                ));
-            }
+    for (fact, rel) in [("main_gateway", GATEWAY_REL), ("main_wiki_desk", WIKI_CLI_REL)] {
+        let path = repo.join(rel);
+        let ready = executable_elf(&path);
+        facts.insert(fact.into(), if ready { json!(path) } else { Value::Null });
+        if !ready {
+            reasons.push(format!("메인 wiki-desk 실행 ELF 부재/비정상: {} — build_rust_packages.sh 선행", path.display()));
         }
     }
     for tool in ["flock", "rsync", "rrsync"] {
@@ -214,7 +186,11 @@ pub fn preflight(sub: &Value, repo: &Path, ssh: Ssh) -> Result<Map<String, Value
                 .into(),
         );
     }
-    let r = ssh(sub, "bash -lc 'command -v node >/dev/null && node --version; command -v rsync >/dev/null && echo rsync-ok; echo HOME=$HOME'", None)?;
+    let sub_cli = shquote(&format!("{}/{WIKI_CLI_REL}", display_opt(get(sub, "work_dir"))));
+    let probe = format!(
+        r#"tool={sub_cli}; if [[ -f "$tool" && -x "$tool" ]] && IFS= read -r -N 4 magic < "$tool" && [[ "$magic" = $'\177ELF' ]]; then echo wiki-desk-ok; fi; command -v rsync >/dev/null && echo rsync-ok; printf 'HOME=%s\n' "$HOME""#
+    );
+    let r = ssh(sub, &format!("bash -lc {}", shquote(&probe)), None)?;
     if r.returncode != 0 {
         reasons.push(format!(
             "서브에 ssh 로 닿지 못했다(rc={}): {}",
@@ -223,13 +199,10 @@ pub fn preflight(sub: &Value, repo: &Path, ssh: Ssh) -> Result<Map<String, Value
         ));
     } else {
         let out = &r.stdout;
-        let m = line_match(out, is_version_line);
-        facts.insert("sub_node_version".into(), json!(m));
-        if m.is_none_or(|v| node_major(v).unwrap_or(0) < NODE_MAJOR_MIN) {
-            reasons.push(format!(
-                "서브 node 가 없거나 낮다({}) — Node.js >= {NODE_MAJOR_MIN} 를 사람이 설치한다(자동 설치 ✗)",
-                m.unwrap_or("None")
-            ));
+        let ready = out.lines().any(|line| line == "wiki-desk-ok");
+        facts.insert("sub_wiki_desk".into(), json!(ready));
+        if !ready {
+            reasons.push("서브 wiki-desk 실행 ELF 부재/비정상 — build_rust_packages.sh 선행".into());
         }
         if !out.contains("rsync-ok") {
             reasons.push("서브에 rsync 가 없다(반입 불가)".into());
@@ -256,7 +229,6 @@ fn is_node_id(id: &str) -> bool {
 /// One authorized_keys line — only values that cannot carry shell metacharacters.
 pub fn gateway_line(
     repo: &Path,
-    node_bin: &str,
     node_id: &str,
     pubkey: &str,
 ) -> Result<String, String> {
@@ -267,13 +239,12 @@ pub fn gateway_line(
     if parts.len() < 2 || parts[0] != "ssh-ed25519" {
         return Err("서브 공개키가 ed25519 한 줄이 아니다".into());
     }
-    let cmd = format!(
-        "{node_bin} {}/{GATEWAY_REL} --node {node_id}",
-        repo.display()
-    );
-    if cmd.contains('"') || cmd.contains('\\') {
+    let path = repo.join(GATEWAY_REL);
+    let path = path.to_str().ok_or("게이트웨이 명령 경로가 UTF-8 이 아니다")?;
+    if path.contains(['"', '\'', '\\', '\r', '\n']) {
         return Err("게이트웨이 명령 경로에 인용 문자가 있다".into());
     }
+    let cmd = format!("{} --node {node_id}", shquote(path));
     Ok(format!(
         "command=\"{cmd}\",restrict {} {} {MARKER}{node_id}",
         parts[0], parts[1]
@@ -594,8 +565,7 @@ pub fn run(a: &Args, repo: &Path, ssh: Ssh) -> Result<i32, Stop> {
             tail_chars(py::strip(&r.stderr), 200)
         )));
     }
-    let main_node = facts.get("main_node").and_then(Value::as_str).unwrap_or("None");
-    let line = gateway_line(repo, main_node, &a.node, &pubkey).map_err(Stop::Blocked)?;
+    let line = gateway_line(repo, &a.node, &pubkey).map_err(Stop::Blocked)?;
     if let Some(parent) = ak.parent() {
         if !parent.is_dir() {
             use std::os::unix::fs::DirBuilderExt;
@@ -666,9 +636,9 @@ fn self_test(repo: &Path) -> i32 {
         ok = ok && c;
     };
     let pubk = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample host";
-    let line = gateway_line(repo, "/usr/bin/node", "sub", pubk).unwrap_or_default();
+    let line = gateway_line(repo, "sub", pubk).unwrap_or_default();
     chk(
-        line.starts_with("command=\"/usr/bin/node ")
+        line.contains(&format!("{GATEWAY_REL} --node sub\",restrict"))
             && line.contains(",restrict ssh-ed25519 ")
             && line.ends_with(&format!("{MARKER}sub")),
         "강제명령 줄 = command + restrict + 마커",
@@ -679,12 +649,12 @@ fn self_test(repo: &Path) -> i32 {
     );
     for bad in ["main", "Sub", "a;rm", ""] {
         chk(
-            gateway_line(repo, "/usr/bin/node", bad, pubk).is_err(),
+            gateway_line(repo, bad, pubk).is_err(),
             &format!("잘못된 node_id 거부: {}", crate::bb::repr(bad)),
         );
     }
     chk(
-        gateway_line(repo, "/usr/bin/node", "sub", "ssh-rsa AAAA x").is_err(),
+        gateway_line(repo, "sub", "ssh-rsa AAAA x").is_err(),
         "ed25519 외 키 거부",
     );
     let ak =
@@ -737,12 +707,12 @@ fn self_test(repo: &Path) -> i32 {
         ("known_hosts", s("/h/.ssh/kh")),
         ("node_id", s("sub")),
     ]);
-    chk(lib.as_ref() == Some(&want), "서브 library 블록 = wiki-desk accessor.ts 스키마(transport·host·user·repo_root·wiki_dir·identity_file·known_hosts·node_id)");
-    let fake_sub = dict(vec![("ssh_user", s("u")), ("host", s("h"))]);
+    chk(lib.as_ref() == Some(&want), "서브 library 블록 = wiki-desk accessor.rs 스키마(transport·host·user·repo_root·wiki_dir·identity_file·known_hosts·node_id)");
+    let fake_sub = dict(vec![("ssh_user", s("u")), ("host", s("h")), ("work_dir", s("/w/sub"))]);
     for (out, want) in [
-        ("rsync-ok\nHOME=/h\n", "서브 node 가 없거나 낮다"),
-        ("v22.1.0\nrsync-ok\nHOME=/h\n", "서브 node 가 없거나 낮다"),
-        ("v26.7.0\nHOME=/h\n", "서브에 rsync 가 없다"),
+        ("rsync-ok\nHOME=/h\n", "서브 wiki-desk 실행 ELF 부재/비정상"),
+        ("wiki-desk-ok\nHOME=/h\n", "서브에 rsync 가 없다"),
+        ("wiki-desk-ok\nrsync-ok\n", "서브 HOME 을 읽지 못했다"),
     ] {
         let fake = move |_: &Value, _: &str, _: Option<&str>| {
             Ok(proc::Completed {
@@ -763,7 +733,7 @@ fn self_test(repo: &Path) -> i32 {
     let fine = |_: &Value, _: &str, _: Option<&str>| {
         Ok(proc::Completed {
             returncode: 0,
-            stdout: "v26.7.0\nrsync-ok\nHOME=/h\n".into(),
+            stdout: "wiki-desk-ok\nrsync-ok\nHOME=/h\n".into(),
             stderr: String::new(),
         })
     };

@@ -55,7 +55,7 @@ library:
   node_id: sub
 ```
 
-- wiki-desk `src/accessor.ts`가 이 블록을 읽는다. 특화헌법 헤더 `**topology: X**` 로 `output/X/manifest.yaml`을 고르고, 브랜치에서 추론하지 않는다.
+- wiki-desk `rust/src/accessor.rs`가 이 블록을 읽는다. 특화헌법 헤더 `**topology: X**` 로 `output/X/manifest.yaml`을 고르고, 브랜치에서 추론하지 않는다.
 - 블록이 없으면 local로 둔다(출처 `default:no-library-block`). 블록이 있는데 형식이 틀리면 거부한다(침묵 폴백 ✗).
 
 #### 게이트웨이 — 서브가 얻는 것은 셸이 아니라 사서 명령 하나
@@ -63,7 +63,7 @@ library:
 메인 `~/.ssh/authorized_keys`에 서브 전용 키 1줄이 들어간다.
 
 ```
-command="<node> <repo>/.claude/skills/wiki-desk/src/gateway.ts --node <node_id>",restrict ssh-ed25519 <키> wiki-desk-gateway:<node_id>
+command="<repo>/.claude/skills/wiki-desk/rust/target/release/wiki-desk-gateway --node <node_id>",restrict ssh-ed25519 <키> wiki-desk-gateway:<node_id>
 ```
 
 - 허용은 두 모양뿐이다. ① `wiki-desk-v1 <base64url(JSON argv)>` — 닫힌 명령 목록(query·read·tree·check·status·contract·sync)과 플래그 목록만 받는다. ② `rsync --server` 수신 — `rrsync -wo <자기 미러>`가 받는다. 그 밖(셸·임의 명령·`--sender` 반출용 rsync)은 exit 126으로 거부한다.
@@ -79,11 +79,11 @@ bash .claude/skills/terraforming_node/scripts/library_access.sh --topology <t> -
 bash .claude/skills/terraforming_node/scripts/library_access.sh --topology <t> --node <id> --revoke --approved-by "<전사>"
 ```
 
-1. **사전검사**를 한다. 메인에는 node≥24·flock·rsync·rrsync·서고 계약이 있어야 하고, 서브에는 node≥24·rsync가 있어야 한다. 하나라도 없으면 exit 3으로 **차단 사유를 보고**한다. 자동 설치는 하지 않는다.
+1. **사전검사**를 한다. 메인과 서브에 배달된 소스를 `build_rust_packages.sh`로 빌드한다. 메인은 wiki-desk와 wiki-desk-gateway ELF·flock·rsync·rrsync·서고 계약을 검사하고, 서브는 wiki-desk ELF·rsync를 검사한다. 누락 또는 비정상은 exit 3으로 **차단 사유를 보고**한다.
 2. **서브 전용 키**는 서브에서 만든다. 개인키는 서브를 떠나지 않는다.
 3. **메인 호스트 키**를 서브 전용 known_hosts에 넣는다. TOFU(첫 접속 신뢰)를 쓰지 않는다.
 4. 메인 authorized_keys에 강제명령 줄을 넣는다. 마커로 멱등 교체한다. **메인 authorized_keys 변경은 매번 HITL이다**(`--approved-by` 없으면 차단).
-5. manifest `library` 블록을 메인과 `sub_manifest.yaml` 양쪽에 쓴다. 이후 `render_sub_env.sh --sub-manifest` → `sync_to_sub.sh --provision`으로 배달한다(wiki-desk 패키지는 tool plane으로 함께 간다).
+5. manifest `library` 블록을 메인과 `sub_manifest.yaml` 양쪽에 쓴다. `render_sub_env.sh --sub-manifest` → `sync_to_sub.sh --provision`으로 갱신된 접근자 설정을 배달한다. 처음 연결하는 서브의 wiki-desk 소스 배달과 노드 로컬 빌드는 1단계 사전검사 전에 마친다.
 
 - 회수(`--revoke`)는 노드를 해제하거나 재설치할 때만 한다. 주기적인 키 회전은 없다(D11).
 - 이것은 노드 제어 불변식 1(무단 스캔 금지)과 충돌하지 않는다. 서브가 메인에 *쓰는* 것은 자기 문서(반입)와 자기 카드뿐이고, 상향 회수는 여전히 문서 기반이다. 메인이 서브를 읽는 통로는 이 절과 무관하다.

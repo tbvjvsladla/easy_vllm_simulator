@@ -86,7 +86,7 @@ fn test_canonical_claim_bindings_are_production_owned() -> R {
         Ok(entries.iter().filter_map(|entry| entry.get("path").and_then(wire_text)).collect())
     };
     let p = paths("TERRAFORM_FLAG_GATE.C4")?;
-    req(p.contains(&".claude/skills/wiki-desk/src/cli.ts"), "'.claude/skills/wiki-desk/src/cli.ts' not found in paths")?;
+    req(p.contains(&".claude/skills/wiki-desk/rust/src/cli.rs"), "native wiki-desk CLI not found in paths")?;
     req(!p.is_empty(), "set() is not true")?;
     req(p.iter().all(|x| !x.starts_with("tests/") && !x.starts_with("scripts/")), "False is not true")?;
     let c2 = paths("RUNTIME_PATCH_NO_CARRY_FORWARD.C2")?;

@@ -1937,11 +1937,11 @@ pub fn cmd_finalize(ctx: &Ctx, a: &Args) -> R<Exit> {
     write_evidence_dir_file(&repo_root, &name, dumps_pretty_sorted(&manifest).as_bytes(), "WORK_MANIFEST")?;
     let manifest_path = manifest_dir.join(&name);
     // C4 library ingest
-    let wd = repo_root.join(".claude/skills/wiki-desk/src/cli.ts");
+    let wd = repo_root.join(".claude/skills/wiki-desk/rust/launch.sh");
     if wd.is_file() {
-        let o = std::process::Command::new("node")
+        let o = std::process::Command::new("bash")
             .arg(&wd)
-            .args(["sync", "--apply", "--root"])
+            .args(["wiki-desk", "sync", "--apply", "--root"])
             .arg(&repo_root)
             .current_dir(&repo_root)
             .stdin(std::process::Stdio::inherit())

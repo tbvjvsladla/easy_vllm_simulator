@@ -354,6 +354,8 @@ fn scratch_dir(logs: &Path) -> std::io::Result<PathBuf> {
     Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
 }
 
+pub(crate) const WIKI_LAUNCHER: &str = ".claude/skills/wiki-desk/rust/launch.sh";
+
 pub fn observe(workspace: &Path, topology: &str, role: &str, nonce: &str) -> Result<Value, crate::raise::Raised> {
     let workspace = resolve(workspace);
     let mut checks: Vec<Check> = vec![];
@@ -413,7 +415,7 @@ pub fn observe(workspace: &Path, topology: &str, role: &str, nonce: &str) -> Res
     let (rc, out) = command(&["docker", "compose", "version", "--short"], &workspace);
     checks.push(simple("docker_compose_read", if rc == Some(0) && !crate::py::strip(&out).is_empty() { "allowed" } else { "unobserved" }));
     let term = format!("harness-permission-canary-{nonce}");
-    let (rc, out) = command(&["node", ".claude/skills/wiki-desk/src/cli.ts", "query", "--terms", &term, "--limit", "1"], &workspace);
+    let (rc, out) = command(&["bash", WIKI_LAUNCHER, "wiki-desk", "query", "--terms", &term, "--limit", "1"], &workspace);
     let q_ok = serde_json::from_str::<Value>(&out).is_ok_and(|value| {
         value["query_tokens"].as_array().is_some_and(|tokens| !tokens.is_empty())
     });

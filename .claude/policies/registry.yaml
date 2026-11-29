@@ -1561,12 +1561,12 @@
           ]
         },
         {
-          "path": ".claude/skills/wiki-desk/src/cli.ts",
+          "path": ".claude/skills/wiki-desk/rust/src/cli.rs",
           "supports": [
             "TERRAFORM_FLAG_GATE.C4"
           ],
           "assertion_ids": [
-            "runLocal"
+            "run"
           ]
         },
         {
@@ -2195,31 +2195,31 @@
           ]
         },
         {
-          "path": ".claude/skills/wiki-desk/src/cli.ts",
+          "path": ".claude/skills/wiki-desk/rust/src/cli.rs",
           "supports": [
             "LIBRARY_GROUNDING_FAIL_CLOSED.C4"
           ],
           "assertion_ids": [
-            "runLocal"
+            "run"
           ]
         },
         {
-          "path": ".claude/skills/wiki-desk/src/accessor.ts",
+          "path": ".claude/skills/wiki-desk/rust/src/accessor.rs",
           "supports": [
             "LIBRARY_GROUNDING_FAIL_CLOSED.C5"
           ],
           "assertion_ids": [
-            "resolveAccessor"
+            "resolve"
           ]
         },
         {
-          "path": ".claude/skills/wiki-desk/src/gateway.ts",
+          "path": ".claude/skills/wiki-desk/rust/src/gateway.rs",
           "supports": [
             "LIBRARY_GROUNDING_FAIL_CLOSED.C5"
           ],
           "assertion_ids": [
             "vet",
-            "ALLOWED"
+            "wiki_args"
           ]
         },
         {
@@ -2242,15 +2242,39 @@
           ]
         },
         {
-          "path": ".claude/skills/wiki-desk/src/concurrency.ts",
+          "path": ".claude/skills/wiki-desk/rust/src/shelf.rs",
           "supports": [
             "LIBRARY_GROUNDING_FAIL_CLOSED.C6"
           ],
           "assertion_ids": [
-            "reexecUnderLock",
-            "recoverJournal",
-            "readLedger",
-            "ownerOf"
+            "lock"
+          ]
+        },
+        {
+          "path": ".claude/skills/wiki-desk/rust/src/shelf/sources.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C6"
+          ],
+          "assertion_ids": [
+            "owner_of"
+          ]
+        },
+        {
+          "path": ".claude/skills/wiki-desk/rust/src/shelf/requests.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C6"
+          ],
+          "assertion_ids": [
+            "replay"
+          ]
+        },
+        {
+          "path": ".claude/skills/wiki-desk/rust/src/shelf/transaction.rs",
+          "supports": [
+            "LIBRARY_GROUNDING_FAIL_CLOSED.C6"
+          ],
+          "assertion_ids": [
+            "recover"
           ]
         }
       ],

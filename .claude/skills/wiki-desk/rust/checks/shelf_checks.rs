@@ -480,3 +480,55 @@ fn main_and_mirror_owners_share_index_but_validate_receipt_and_intake() {
     assert!(shelf.remove_owned(true).unwrap_err().contains("receipt 형식 오류"));
     assert_eq!(bytes_before, read(&root, &card_path(HUMAN)));
 }
+
+#[test]
+fn concurrent_native_writers_and_reader_share_one_shelf() {
+    let scratch = Scratch::new();
+    let root = scratch.dir("native-race");
+    let mut contract: Value = serde_json::from_slice(VALID).unwrap();
+    contract["source_roots"] = json!(["docs", "mirror"]);
+    contract["node_mirror_root"] = "mirror".into();
+    initialize(&root, &serde_json::to_vec(&contract).unwrap(), true, OLD).unwrap();
+    put(&root, HUMAN, document("main fixture"));
+    let mut owners = Vec::new();
+    for owner in ["sub-a", "sub-b", "sub-c"] {
+        let path = format!("mirror/{owner}/{VERIFIED}");
+        let text = document(owner);
+        put(&root, &path, &text);
+        put(
+            &root,
+            &format!("mirror/{owner}/.wiki-desk-intake.json"),
+            json!({"entries": [[VERIFIED, wiki_desk::shelf::digest(text.as_bytes())]]}).to_string(),
+        );
+        owners.push((owner, path));
+    }
+    let shelf = Shelf::open(&root, LockMode::Exclusive).unwrap();
+    let cli = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_wiki-desk"));
+        command.args(["--local", "--root"]).arg(&root);
+        command
+    };
+    let mut main = cli().args(["sync", "--apply"]).spawn().unwrap();
+    let mut reader = cli().arg("status").spawn().unwrap();
+    let writers = owners.iter().map(|(owner, _)| {
+        let payload = shelf.mirror_payload_sha(owner).unwrap();
+        cli().args(["sync", "--apply", "--as", owner, "--request-id", "request-race", "--payload-sha", &payload])
+            .spawn().unwrap()
+    }).collect::<Vec<_>>();
+    drop(shelf);
+    assert!(main.wait().unwrap().success());
+    assert!(reader.wait().unwrap().success());
+    for mut writer in writers {
+        assert!(writer.wait().unwrap().success());
+    }
+    let shelf = Shelf::open(&root, LockMode::Shared).unwrap();
+    assert_eq!(shelf.check().unwrap()["ok"], true);
+    let receipt: Value = serde_json::from_slice(&read(&root, RECEIPT)).unwrap();
+    let receipt = receipt["files"].as_object().unwrap();
+    assert_eq!(receipt.keys().filter(|path| path.ends_with(".card.md")).count(), 4);
+    for source in std::iter::once(HUMAN).chain(owners.iter().map(|(_, path)| path.as_str())) {
+        let card = card_path(source);
+        assert_eq!(receipt[&card], wiki_desk::shelf::digest(&read(&root, &card)));
+    }
+    assert_eq!(String::from_utf8(read(&root, INDEX)).unwrap().matches(".card.md)").count(), 4);
+}

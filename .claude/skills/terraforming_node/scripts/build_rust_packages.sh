@@ -38,7 +38,7 @@ pd="$REPO/.claude/rust/policy-distribution"
 pf="$REPO/.claude/rust/policy-predicates"
 # hint-publisher Rust port (plan_26111615 · Q path dependency) — built where the skill is delivered.
 h="$REPO/.claude/skills/hint-publisher/rust"
-# Wiki-desk formats library and retained YAML 1.1 oracle.
+# Native wiki-desk and its retained YAML 1.1 oracle.
 wd="$REPO/.claude/skills/wiki-desk/rust"
 # Every role consumer must carry its library and Q path dependency.
 for consumer in "$REPO/.claude/skills/adversarial-benchmark/rust" "$u"; do
@@ -55,6 +55,11 @@ for skill in vllm-recipe-explorer upstream-version-watch; do
     }
   fi
 done
+if [ -f "$wd/launch.sh" ]; then
+  [ -f "$wd/Cargo.toml" ] && [ -f "$q/Cargo.toml" ] || {
+    echo "Delivered wiki-desk/Q path dependency missing" >&2; exit 2;
+  }
+fi
 # mktemp (임시 metadata 디렉터리)는 이 helper 가 실제로 쓰는 호스트 도구다 — 없으면 원인을 말하고 멈춘다(Python 은 쓰지 않는다).
 for tool in mktemp; do
   command -v "$tool" >/dev/null 2>&1 || { printf '[build_rust_packages] ERROR 필요한 도구가 PATH 에 없다: %s (임시 디렉터리에 사용)\n' "$tool" >&2; exit 4; }
@@ -92,6 +97,16 @@ if [ -f "$h/Cargo.toml" ]; then
   env -i PATH= LC_ALL=C.UTF-8 COLUMNS=80 "$h/target/release/hint" --help >/dev/null
 fi
 if [ -f "$wd/Cargo.toml" ]; then
+  status=0
+  env -i PATH= LC_ALL=C.UTF-8 "$wd/launch.sh" wiki-desk 2>"$tmp/metadata.json" || status=$?
+  [ "$status" -eq 1 ] && [[ $(<"$tmp/metadata.json") == *"<명령>"* ]] || {
+    echo "wiki-desk missing-command smoke failed (rc=$status)" >&2; exit 1;
+  }
+  status=0
+  env -i PATH= LC_ALL=C.UTF-8 "$wd/launch.sh" wiki-desk-gateway --node smoke 2>"$tmp/metadata.json" || status=$?
+  [ "$status" -eq 126 ] && [[ $(<"$tmp/metadata.json") == *"SSH_ORIGINAL_COMMAND 없음"* ]] || {
+    echo "wiki-desk-gateway missing-command smoke failed (rc=$status)" >&2; exit 1;
+  }
   env -i PATH= LC_ALL=C.UTF-8 "$wd/target/release/yaml11_oracle" --self-test >/dev/null || { echo "yaml11_oracle --self-test smoke failed" >&2; exit 1; }
 fi
 if [ -f "$u/Cargo.toml" ]; then

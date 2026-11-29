@@ -49,8 +49,7 @@ owner의 build 진입점은 위 helper의 동일 관리 환경으로(상속된 `
 다른 관리 runtime 위치가 필요한 검증은 `--runtime-home DIR`로 명시한다.
 Q/T/P/U helper도 `--offline`·`--runtime-home DIR`을 받는다. 실제 manifest의 Cargo metadata에서
 required-features 없는 bin 목록을 파생하고 ELF·실행비트를 검사한다. 공유 Q는 B/P/U를 받는 평면에, 역할 정책 T(`.claude/rust/role-contract`)는 B/U를 받는
-평면에 소스로 동행한다. B만 배달돼도 Q/T가 필요하다. wiki-only ray-worker에는 이 업무
-라이브러리를 배달하지 않는다. tool_plane에 있는 owner의 manifest나
+평면에 소스로 동행한다. B만 배달돼도 Q/T가 필요하다. wiki-desk는 도구 평면의 역할에 맞춰 소스와 Q 의존을 받는다. tool_plane에 있는 owner의 manifest나
 path dependency가 없으면 빌드·배달은 실패한다. B helper의 자체검사 단계는 유지한다.
 모든 생성물은 각 package의 ignored `target/`에 두고, 실행 런처는 컴파일 결과를 직접 기동한다.
 일반 기동이 설치/다운로드/컴파일을 수행하거나 Python으로 대체하지 않는다.
@@ -179,7 +178,7 @@ Rust 설치(`rust_bootstrap.sh install|check`)는 어떤 검증기·Flag·ELF �
 | pre-commit 훅 | `.claude/hooks/pre-commit` → `runtime_selftest.sh --tripwires-only` (crate `.claude/rust/policy-selftest` 의 `runtime_selftest` ELF · 2026-11-16 Rust 이식 — Python 을 띄우지 않는다) · `py_boundary_guard.sh check --staged-additions`(crate `.claude/rust/py-boundary-guard`) | **policy-selftest** · **py-boundary-guard**(둘 다 `build_rust_packages.sh` 정상 빌드) — 훅 배선(onboarding 0.5.9)은 그 노드의 정상 빌드 뒤에 한다. 미빌드 노드에서 훅을 켠 채 커밋이 거부되는 것은 정상 차단이며 `--no-verify` 로 우회하지 않는다 |
 | 서브 권한 카나리 | `harness_permission_probe.sh` | **terraforming_node/rust**(그 노드 · `harness_permission_probe` ELF) — 2026-11-16 Rust 이식: manifest·compose YAML 은 ELF 가 직접 읽는다(예전의 배달 Python 리더 `manifest_contract_compat_owner.py` 실행·무결성 핀은 실행할 Python 이 없어져 걷혔다). ELF 가 없거나 실행 불가면 런처가 status 2 + 빌드 안내로 멈춘다 — `unobserved` 로 가리지 않는다 |
 
-wiki-only ray-worker(`tool_plane`=wiki-desk)는 B/Q/T/P/U 를 받지 않는다: 도구체인 install/check 와 "불필요" 열의 명령만 쓰며 메인 ELF 를 복사하지 않는다. 서브의 권한 카나리 ELF(`harness_permission_probe`)가 없으면 런처는 `unobserved` 로 가리지 않고 분명한 오류(status 2)로 멈춘다.
+wiki-desk가 도구 평면에 있는 서브는 배달된 wiki-desk 소스와 Q 의존으로 `build_rust_packages.sh --offline`을 실행한다. 서고 질의는 현지에서 빌드된 wiki-desk ELF를 시작한다. 서브의 권한 카나리 ELF(`harness_permission_probe`)가 없으면 런처는 분명한 오류(status 2)로 멈춘다.
 
 ## 서브와 다른 PC 배포
 

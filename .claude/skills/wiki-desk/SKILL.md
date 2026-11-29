@@ -2,14 +2,14 @@
 name: wiki-desk
 description: "Use when querying or indexing this project's own documents. 위키 조회, 근거 문서 찾아줘, 이전에 뭐 했는지, 결정·승인·결과 원문 위치 확인, 관련 plan/devlog 찾아줘, 문서 입고(작업 기록 발행 시)에 사용한다. Searches the project's single OKF 0.2 pointer library (__llm-wiki on the main node) and returns evidence spans as path:start-end. On a sub node the same CLI reaches the main library through the manifest `library` accessor (ssh gateway) — only the path differs. Use when starting an Ouroboros interview, writing a plan, devising a serving strategy, bumping vLLM, or grounding a campaign."
 license: MIT
-compatibility: "Node.js 24+ (runs .ts directly, zero runtime dependencies) · util-linux flock(1) · rsync/rrsync on the main node. Checks: node --test 'checks/*.check.ts'."
+compatibility: "Node-local Rust build (terraforming_node build_rust_packages.sh) · Linux · util-linux flock(1) and rrsync on the main gateway · rsync on remote clients."
 metadata:
   version: "3.1.0"
   lineage: "TypeScript redesign of wiki-desk 1.1.0 (Python) · 3.0.0 seed + easy_vllm_simulator additions (accessor·gateway·concurrency·doc_naming·PII scanner · plan_26101912)"
   knowledge-format: "OKF 0.2"
 ---
 
-# wiki-desk — 프로젝트 지식 사서 (TS)
+# wiki-desk — 프로젝트 지식 사서
 
 ## 역할
 이 프로젝트 루트 안 문서(계약의 `source_roots`)의 **위치·근거 구간**을 빠르게 찾아 주는 결정론 검색 도구다. `__llm-wiki/`는 원문을 담지 않는 **포인터 카드(OKF 0.2) 모음**이고, 원문은 절대 수정하지 않는다. 검색 결과는 후보일 뿐이며, 판단 전에 원문 구간을 직접 읽는다.
@@ -23,17 +23,17 @@ metadata:
 - 헌법(`/CLAUDE.md`·`/.claude/`)은 **색인하지 않는다**(확증편향 방지 — 서고는 헌법이 아직 성문화하지 않은 패턴을 보여 주는 중립 근거다).
 
 ## 명령 (프로젝트 루트에서)
-명령은 한 줄에 하나씩 그대로 실행한다. 셸 변수(`W=...; $W`)나 `cd ... &&`로 묶으면 서브에이전트의 Bash 허용 규칙(`Bash(node .claude/skills/wiki-desk/src/cli.ts:*)`)에 걸리지 않아 거부될 수 있다.
+명령은 한 줄에 하나씩 그대로 실행한다. 셸 변수(`W=...; $W`)나 `cd ... &&`로 묶으면 서브에이전트의 Bash 허용 규칙(`Bash(bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk:*)`)에 걸리지 않아 거부될 수 있다.
 ```bash
-node .claude/skills/wiki-desk/src/cli.ts query --terms "멀티턴 기본값" --terms "multi-turn default"   # 변형 여러 개 = OR
-node .claude/skills/wiki-desk/src/cli.ts tree <원문 경로>.md                 # 헤딩 트리(줄범위) — 구조 조회
-node .claude/skills/wiki-desk/src/cli.ts read <원문 경로>.md:41-58       # 근거 구간 원문 읽기
-node .claude/skills/wiki-desk/src/cli.ts status    # 원문·카드·보존 카드 수, 색인 캐시 유무 (stale·누락은 check)
-node .claude/skills/wiki-desk/src/cli.ts check     # OKF 0.2 MUST·카드 누락/고아/stale 검사
-node .claude/skills/wiki-desk/src/cli.ts sync      # 입고 계획만 출력(쓰기 0)
-node .claude/skills/wiki-desk/src/cli.ts sync --apply   # 계획 적용(카드 생성·갱신)
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk query --terms "멀티턴 기본값" --terms "multi-turn default"   # 변형 여러 개 = OR
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk tree <원문 경로>.md                 # 헤딩 트리(줄범위) — 구조 조회
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk read <원문 경로>.md:41-58       # 근거 구간 원문 읽기
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk status    # 원문·카드·보존 카드 수, 색인 캐시 유무 (stale·누락은 check)
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk check     # OKF 0.2 MUST·카드 누락/고아/stale 검사
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk sync      # 입고 계획만 출력(쓰기 0)
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk sync --apply   # 계획 적용(카드 생성·갱신)
 ```
-출력은 JSON(stdout). 명시 검증 오류는 한국어 메시지, 그 밖의 시스템 오류는 Node 원문 메시지로 exit≠0. `check`는 문제가 있으면 JSON을 낸 뒤 exit 1.
+출력은 JSON(stdout). 진단은 stderr와 비정상 종료 코드로 전달한다. `check`는 문제가 있으면 JSON을 낸 뒤 exit 1. 실행 파일이 없으면 `terraforming_node/scripts/build_rust_packages.sh`로 노드에서 빌드한다.
 `query`는 색인 가능한 토큰이 하나도 없으면(1글자 영숫자·기호만) 거부하고, 출력에 `query_tokens`·`unmatched_tokens`·`stale`·`missing_cards`·`invalid_cards`를 함께 준다. `--limit`로 계약의 `result_limit`보다 많이 받을 수 있다.
 
 ## 질의 루프 (권장)

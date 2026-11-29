@@ -94,6 +94,8 @@ pub const POLICY_RUST_LIBRARIES: [&str; 2] = [".claude/rust/policy-gate", ".clau
 /// lite/sweep self-checks ask (plan_26111615 pass 3), so it is delivered with the B crate whether or not the hint-publisher
 /// skill (its scripts and the `hints/` plane) is.
 pub const HINT_RUST_LIBRARY: &str = ".claude/skills/hint-publisher/rust";
+pub const WIKI_RUST_LIBRARY: &str = ".claude/skills/wiki-desk/rust";
+const WIKI_NATIVE_FILES: &[&str] = &["rust/", "assets/", "checks/fixtures/", "reference/", "references/", "SKILL.md", "LICENSE"];
 pub const RUST_ONLY_PREFIXES: [&str; 2] = ["rust/", "scripts/"];
 pub fn rust_only_inputs(name: &str) -> &'static [&'static str] {
     match name {
@@ -109,7 +111,7 @@ pub fn rust_only_inputs(name: &str) -> &'static [&'static str] {
 }
 /// `SHARED_RUST_LIBRARIES` (copy order).
 pub fn shared_rust_libraries() -> Vec<&'static str> {
-    let mut v = vec![SHARED_RUST_SUPPORT, ROLE_RUST_SUPPORT];
+    let mut v = vec![SHARED_RUST_SUPPORT, ROLE_RUST_SUPPORT, WIKI_RUST_LIBRARY];
     v.extend(POLICY_RUST_LIBRARIES);
     v.push(HINT_RUST_LIBRARY);
     v.push(TERRAFORMING_RUST);
@@ -1522,7 +1524,8 @@ pub fn render_tree(
             };
             let dst_skill = pj(&claude, &format!("skills/{name}"));
             let ex = runtime_block_excludes(name);
-            let (n, _) = copy_tracked(&ctx.repo, &format!(".claude/skills/{name}"), &dst_skill, tracked, ex, None)?;
+            let only = (name == "wiki-desk").then_some(WIKI_NATIVE_FILES);
+            let (n, _) = copy_tracked(&ctx.repo, &format!(".claude/skills/{name}"), &dst_skill, tracked, ex, only)?;
             produced.push(format!(
                 ".claude/skills/{name}/ ({n} tracked files{}",
                 match ex {
@@ -1567,6 +1570,9 @@ pub fn render_tree(
             produced.push(format!(".claude/skills/{name}/ (Rust 전용 · {n} tracked files · 스킬 아님)"));
         }
         for support in shared_rust_libraries() {
+            if support == WIKI_RUST_LIBRARY && names.iter().any(|name| name == "wiki-desk") {
+                continue;
+            }
             let (count, _) = copy_tracked(&ctx.repo, support, &pj(out_dir, support), tracked, None, None)?;
             produced.push(format!("{support}/ ({count} tracked files)"));
         }

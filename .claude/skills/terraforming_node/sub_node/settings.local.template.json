@@ -66,7 +66,7 @@
       "Bash(git branch:*)",
       "Bash(git stash:*)",
       "Bash(git clone:*)",
-      "Bash(node .claude/skills/wiki-desk/src/cli.ts:*)"
+      "Bash(bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk:*)"
     ],
     "deny": [
       "MODE:ray-worker Edit({{ WORKSPACE_PATH }}/output/**/Dockerfile)",

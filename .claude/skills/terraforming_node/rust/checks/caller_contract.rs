@@ -596,8 +596,8 @@ fn blackbox_daemons_run_as_installed() {
     assert!(envelope.is_object(), "{envelope:?}");
 }
 
-/// `library_access --revoke --approved-by WHO --node ID --topology T` (SKILL.md §2.7.8; wiki-desk `accessor.ts` and
-/// `gateway.ts` read the result): drops the authorized_keys line that ends with `wiki-desk-gateway:<id>` (other lines
+/// `library_access --revoke --approved-by WHO --node ID --topology T` (SKILL.md §2.7.8; wiki-desk `accessor.rs` and
+/// `gateway.rs` read the result): drops the authorized_keys line that ends with `wiki-desk-gateway:<id>` (other lines
 /// stay), rewrites the manifest's `library` block after the rest of the manifest (two-space keys, JSON-string paths,
 /// `access_points.<id>`), prints `{"mode": "revoke", "node_id", "approved_by"}`. Without `--approved-by` it is exit 3 and
 /// changes nothing; without `--topology` exit 2. The tree is a copy of the launcher (the repository is found from it);
@@ -612,8 +612,8 @@ fn library_access_revoke_rewrites_the_block_and_the_marked_line() {
     let home = s.0.join("home");
     let keys = home.join(".ssh/authorized_keys");
     let kept_key = "ssh-ed25519 AAAAkeep me@main";
-    let other_gateway = r#"command="node /w/repo/.claude/skills/wiki-desk/src/gateway.ts --node sub2",restrict ssh-ed25519 AAAAsub2 wiki-desk-gateway:sub2"#;
-    let gateway = r#"command="node /w/repo/.claude/skills/wiki-desk/src/gateway.ts --node sub",restrict ssh-ed25519 AAAAsub wiki-desk-gateway:sub"#;
+    let other_gateway = r#"command="/w/repo/.claude/skills/wiki-desk/rust/target/release/wiki-desk-gateway --node sub2",restrict ssh-ed25519 AAAAsub2 wiki-desk-gateway:sub2"#;
+    let gateway = r#"command="/w/repo/.claude/skills/wiki-desk/rust/target/release/wiki-desk-gateway --node sub",restrict ssh-ed25519 AAAAsub wiki-desk-gateway:sub"#;
     write(&keys, &format!("{kept_key}\n{gateway}\n{other_gateway}\n"));
     let rest = "# manifest fixture\ntopology: single\ngpus_per_node: 1\nnodes:\n  - role: main\n    host: main.invalid\n    ssh_user: u\n    work_dir: /w/repo\n  - role: sub\n    host: sub.invalid\n    ssh_user: u\n    work_dir: /w/sub\n    node_id: sub\n";
     let block = "library:\n  transport: local\n  wiki_dir: __llm-wiki\n  repo_root: \"/w/repo\"\n  access_points:\n    sub:\n      identity_file: \"/h/.ssh/k\"\n      known_hosts: \"/h/.ssh/kh\"\n    sub2:\n      identity_file: \"/h/.ssh/k2\"\n      known_hosts: \"/h/.ssh/kh2\"\n";

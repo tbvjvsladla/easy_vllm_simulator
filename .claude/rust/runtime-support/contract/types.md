@@ -361,8 +361,8 @@ runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다
 
 - YAML 쓰기(지금 `pyyaml::dump`는 recipe `simlog.rs:735`의 `trialNN_candidate.yaml` 하나뿐)는 `yaml_rust2::YamlEmitter`로 옮긴다. 그 파일은 사람용 산출물이며
   하네스가 다시 읽지 않는다(`recipe_cmd/simulate_body.rs:194`). 바이트 차이는 `golden`.
-- `wiki-desk/rust`의 `yaml11_oracle`(PyYAML 6.0.1 해소 손 재현)은 c45가 "하네스 YAML 파서로 문자열 왕복" 검사로 바꾼다(plan c45). frontmatter.check.ts의 기대값도 그때 고친다.
-  wiki-desk `checks/contract_checks.rs`(c21 a)는 YAML 1.1과 1.2가 같게 해소하는 스칼라만 고정한다(`:62-66` `plain_scalars_show_their_resolution`). 1.1 전용 해소(`yes`·앞자리 0 8진·타임스탬프·중복 키)는 고정하지 않으므로 c45가 오라클을 바꿔도 그 시험은 그대로 돈다.
+- `wiki-desk/rust`의 `yaml11_oracle`은 독립 보존 오라클이다. 운영 frontmatter는 native `rust/src/frontmatter.rs`와 `format_checks`가 소유한다.
+  wiki-desk `checks/contract_checks.rs`(c21 a)는 YAML 1.1과 1.2가 같게 해소하는 스칼라만 고정한다(`:62-66` `plain_scalars_show_their_resolution`). 이 시험과 오라클 빌드/스모크는 A19까지 보존한다.
 - 오류: `ScanError`의 위치(줄·열)는 사람용 메시지(L3)로만 쓴다. PyYAML 문구·Traceback·`RecursionError` 흉내(`pyyaml/frames.rs`, `sites.rs`)는 버린다.
 
 ### yaml_inputs.tsv (YAML 1.1 의존 입력 인벤토리)
@@ -423,7 +423,7 @@ runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다
 | argv 파서 | adversarial-benchmark `src/argv.rs` 1794 · upstream `src/runtime_patch_args.rs` 353 | — | clap | c44·c43 |
 | fnmatch/glob | recipe `src/model_files.rs` 865 · policy-distribution `src/fsglob.rs` 79 · adversarial-benchmark `src/ospath.rs` 587 · policy-selftest `src/tripwires.rs:513` · adversarial-benchmark `src/campaign_write.rs:3532` | — | globset(+ walkdir 또는 표준 `read_dir` 재귀) | c34·c42·c44·c51 |
 | Python `re` 엔진 | recipe `src/vllm_log.rs` 688 · upstream `src/py_regex_engine.rs`+`py_regex_parse.rs` 2526 · upstream `src/requirement/pyre.rs` 673 · terraforming `src/pyre.rs` 406 · hint-publisher `src/pyre.rs` 207 | — | regex(lookaround가 꼭 필요한 패턴만 fancy-regex 유지) | c34·c43·c40·c33 |
-| YAML 1.1 해소 | wiki-desk `rust/src/main.rs`(`yaml11_oracle`) | 352 | yaml-rust2 왕복 검사 | c45 |
+| YAML 1.1 해소 | wiki-desk `rust/src/main.rs`(`yaml11_oracle`) | 352 | 보존 계약 시험·빌드 스모크 | A19 퇴역 후보 |
 
 - clap·globset·regex·walkdir·indexmap은 기준 허용 목록에 넣지 않았다. 이 노드의 오프라인 캐시(M·W 모두)에 없어 정확한 판을 정할 수 없기 때문이다.
   쓰는 cell이 cell별 추가안으로 판을 올리고 사람 승인(D9)을 받는다. regex 퍼사드는 이미 고정된 `regex-automata 0.4.18`·`regex-syntax 0.8.11`과 맞는 판을 고른다.

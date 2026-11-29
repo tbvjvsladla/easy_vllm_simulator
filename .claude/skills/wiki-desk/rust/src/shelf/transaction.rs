@@ -357,6 +357,38 @@ mod checks {
     use super::*;
 
     #[test]
+    fn shared_cli_recovers_a_partial_native_transaction() {
+        let root = std::env::temp_dir().join(format!("wiki-transaction-recovery-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("docs")).unwrap();
+        let now = "2026-10-01T00:00:00.000Z";
+        let contract = include_bytes!("../../../checks/fixtures/contract/valid.json");
+        super::super::initialize(&root, contract, true, now).unwrap();
+        let fs = files::Files(files::root(&root).unwrap());
+        let wiki = "__llm-wiki";
+        let index = format!("{wiki}/index.md");
+        let log = format!("{wiki}/log.md");
+        let index_before = files::read_file(&fs.resolve(&index).unwrap()).unwrap();
+        let log_before = files::read_file(&fs.resolve(&log).unwrap()).unwrap();
+        let plan = Plan::new(&fs, wiki, vec![
+            Write::put(index.clone(), b"partial"),
+            Write::put(log.clone(), b"pending"),
+        ]).unwrap();
+        plan.journal().unwrap();
+        let change = &plan.changes[0];
+        restore(&fs, &change.rel, change.after.as_ref()).unwrap();
+        assert_ne!(files::read_file(&fs.resolve(&index).unwrap()).unwrap(), index_before);
+        let report = crate::cli::run(&["status".into(), "--local".into()], &root, now).unwrap();
+        let report: Value = serde_json::from_str(&report.stdout).unwrap();
+        assert_eq!(report["journal_recovered"]["rolled_back"], json!([index]));
+        assert_eq!(files::read_file(&fs.resolve(&index).unwrap()).unwrap(), index_before);
+        assert_eq!(files::read_file(&fs.resolve(&log).unwrap()).unwrap(), log_before);
+        assert!(!fs.exists(&journal_path(wiki)).unwrap());
+        assert!(super::super::Shelf::open(&root, super::super::LockMode::Exclusive).is_ok());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn chmod_after_planning_refuses_to_write_or_create_a_journal() {
         let base = std::env::temp_dir().join(format!("wiki-transaction-mode-{}", std::process::id()));
         fs::create_dir(&base).unwrap();

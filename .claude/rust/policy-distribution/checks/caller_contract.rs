@@ -146,7 +146,7 @@ const CHECK_NAMES: &[&str] = &[
     "upstream_layer_ledger_selftest", "upstream_push_branches_selftest", "upstream_branch_sync_mechanics_selftest",
     "recipe_preload_ram_gate_selftest", "recipe_escalation_predicate_selftest", "recipe_rope_translate_selftest",
     "benchmark_broad_search_confirm_gate", "benchmark_broad_search_provenance_precheck", "benchmark_broad_search_cell_args",
-    "benchmark_resolve_topology_selftest", "recipe_gmu_roles_batch_selftest", "wiki_node_test", "wiki_frontmatter_check",
+    "benchmark_resolve_topology_selftest", "recipe_gmu_roles_batch_selftest", "wiki_native_shelf_and_transport", "wiki_native_format_check",
     "wiki_doc_naming_selftest", "doc_naming_shim_selftest", "policy_registry_verify", "single_up_grounding_before_any_state",
     "production_claim_predicates",
 ];

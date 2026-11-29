@@ -4263,7 +4263,7 @@ impl PeelList for PyValue {
 
 // ── the library (wiki-desk): intake, query, grounding ───────────────────────────────────────
 
-const WIKI_CLI: &str = ".claude/skills/wiki-desk/src/cli.ts";
+const WIKI_CLI: &str = ".claude/skills/wiki-desk/rust/launch.sh";
 const GROUNDING_TOP: usize = 6;
 
 struct WikiRun {
@@ -4272,17 +4272,18 @@ struct WikiRun {
     stderr: String,
 }
 
-/// `_wiki(root, *args)`: the node-run wiki-desk command line (not Python).
+/// Run wiki-desk from the campaign's checkout.
 fn wiki(ctx: &Ctx, args: &[String]) -> R<WikiRun> {
-    let output = std::process::Command::new("node")
+    let output = std::process::Command::new("bash")
         .arg(ctx.root.join(WIKI_CLI))
+        .arg("wiki-desk")
         .args(args)
         .arg("--root")
         .arg(&ctx.root)
         .current_dir(&ctx.root)
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| Stop::Refuse(format!("node 를 시작할 수 없다: {e}")))?;
+        .map_err(|e| Stop::Refuse(format!("wiki-desk 를 시작할 수 없다: {e}")))?;
     Ok(WikiRun {
         status: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -4348,7 +4349,7 @@ fn query_library(ctx: &Ctx, terms: &[String]) -> R<PyDict> {
         argv.push(t.clone());
     }
     let run = wiki(ctx, &argv)?;
-    if run.status == 126 {
+    if run.status == 126 && !run.stderr.starts_with("[wiki-desk] Invalid Rust executable:") {
         return Ok(resolution("refused", py(run.stderr.trim()), vec![]));
     }
     let out = if run.status == 0 { pyjson::loads(&run.stdout).ok() } else { None };

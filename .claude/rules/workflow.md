@@ -183,7 +183,7 @@ arch-wall은 단계를 건너뛰지 않는다: deps-패치 → 소스-게이트 
 ### scratch 평면 승격 심사 (2026-10-26 신설 · `plan_26102609`)
 
 `temp`·`tmp`·`test`·`tests`(깊이 무관)는 에이전트 임시 작업·유닛테스트 잔재의 자리다 — **추적 제외**
-(`.gitignore`) · **입고 제외**(wiki-desk `remote.ts` 반입 필터) · **사서 색인 제외**(wiki-desk `contract.ts`
+(`.gitignore`) · **입고 제외**(wiki-desk `rust/src/remote/intake.rs` 반입 필터) · **사서 색인 제외**(wiki-desk `rust/src/contract.rs`
 `SCRATCH_PARTS`)가 기본값이고, 배포 검사 `verify_distribution.sh`(crate `.claude/rust/policy-distribution`) `scratch_dirs_untracked` 가 추적물에서
 그 이름을 0건으로 집행한다. scratch 안의 무엇을 자산으로 올리려면 아래 3문항을 심사해 plan 으로 발행하고
 **사람 HITL** 뒤에만 편입한다(심사자 = 에이전트 · 승인자 = 사람 · 편입 실행자 = 에이전트).

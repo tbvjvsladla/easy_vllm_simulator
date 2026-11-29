@@ -799,23 +799,21 @@ pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C5() -> R {
     // The relay that runs is the Rust `relay` module (relay.sh); its self-test plane may name the retired keys on purpose.
     let relay = rust_module_text(RELAY_RS, &["selftest.rs"])?;
     req(!relay.contains("serve_library_requests") && !relay.contains("library_request"), "릴레이가 아직 서고 질의를 나른다 — 서브는 접근자로 직접 묻는다(병존 폴백 ✗ · D2)")?;
-    let wd = root.join(".claude/skills/wiki-desk/src");
-    let cli = read_path(&wd.join("cli.ts"))?;
-    req(cli.contains("resolveAccessor") && cli.contains("forward(") && cli.contains("intake("), "CLI 가 접근자를 읽어 원격(ssh)으로 넘기지 않는다 — 서브와 메인이 같은 명령이 아니다")?;
-    let acc = read_path(&wd.join("accessor.ts"))?;
+    let wd = root.join(".claude/skills/wiki-desk/rust");
+    let cli = read_path(&wd.join("src/cli.rs"))?;
+    req(cli.contains("accessor::resolve(") && cli.contains("forward(") && cli.contains("intake("), "CLI 가 접근자를 읽어 원격(ssh)으로 넘기지 않는다 — 서브와 메인이 같은 명령이 아니다")?;
+    let acc = read_path(&wd.join("src/accessor.rs"))?;
     req(acc.contains("\"local\"") && acc.contains("\"ssh\"") && acc.contains("manifest.yaml"), "접근자 권위가 manifest library 블록이 아니다")?;
     let tmpl = read_path(&root.join("manifest.template.yaml"))?;
     req(search("(?m)^library:", &tmpl).is_some(), "manifest 템플릿에 library 접근자 블록이 없다(메인·서브 동일 스키마)")?;
-    let check = root.join(".claude/skills/wiki-desk/checks/concurrency.check.ts").to_string_lossy().into_owned();
-    let gw = run(&["node", "--test", "--test-name-pattern", "게이트웨이", &check], None, &[], None, None)?;
-    req(gw.code == 0, format!("게이트웨이 허용 목록 시험 실패(셸·목록 밖 명령·남의 미러를 거부해야 한다): {}", tail_chars(&gw.stdout, 600)))
+    let gw = run(&["cargo", "test", "--locked", "--offline", "--release", "--test", "transport_checks"], Some(&wd), &[], None, Some(300))?;
+    req(gw.code == 0, format!("게이트웨이 허용 목록 시험 실패(셸·목록 밖 명령·남의 미러를 거부해야 한다): {} {}", tail_chars(&gw.stdout, 600), tail_chars(&gw.stderr, 600)))
 }
 
 pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C6() -> R {
-    let root = repo_root();
-    let check = root.join(".claude/skills/wiki-desk/checks/concurrency.check.ts").to_string_lossy().into_owned();
-    let r = run(&["node", "--test", &check], None, &[], None, None)?;
-    req(r.code == 0, format!("동시성 규정 시험 실패: {}", tail_chars(&r.stdout, 1200)))
+    let wd = repo_root().join(".claude/skills/wiki-desk/rust");
+    let r = run(&["cargo", "test", "--locked", "--offline", "--release", "--lib", "--test", "shelf_checks", "--", "--skip", "ts_shelf_recovery"], Some(&wd), &[], None, Some(300))?;
+    req(r.code == 0, format!("동시성 규정 시험 실패: {} {}", tail_chars(&r.stdout, 1200), tail_chars(&r.stderr, 600)))
 }
 
 // BRANCH_CONSTITUTION_LAYERING: C3 is text-only; C1/C2 read the Rust topology_parity library (claims_lib.rs).

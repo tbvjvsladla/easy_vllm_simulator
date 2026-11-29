@@ -250,25 +250,43 @@
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "wiki-desk/src/accessor.ts",
+      "callee": "wiki-desk/rust/src/accessor.rs",
       "phase": "verification_plane",
       "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "wiki-desk/src/cli.ts",
+      "callee": "wiki-desk/rust/src/cli.rs",
       "phase": "verification_plane",
       "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "wiki-desk/src/concurrency.ts",
+      "callee": "wiki-desk/rust/src/shelf.rs",
       "phase": "verification_plane",
       "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
     },
     {
       "caller": ".claude/policies/claim_bindings.json",
-      "callee": "wiki-desk/src/gateway.ts",
+      "callee": "wiki-desk/rust/src/shelf/requests.rs",
+      "phase": "verification_plane",
+      "reason": "서고 멱등 원장 증거"
+    },
+    {
+      "caller": ".claude/policies/claim_bindings.json",
+      "callee": "wiki-desk/rust/src/shelf/sources.rs",
+      "phase": "verification_plane",
+      "reason": "서고 원문 키별 소유자 증거"
+    },
+    {
+      "caller": ".claude/policies/claim_bindings.json",
+      "callee": "wiki-desk/rust/src/shelf/transaction.rs",
+      "phase": "verification_plane",
+      "reason": "서고 저널 복구 증거"
+    },
+    {
+      "caller": ".claude/policies/claim_bindings.json",
+      "callee": "wiki-desk/rust/src/gateway.rs",
       "phase": "verification_plane",
       "reason": "정책 증거 원장의 evidence 경로(registry.yaml 과 등식 검사)"
     },
@@ -526,25 +544,43 @@
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "wiki-desk/src/accessor.ts",
+      "callee": "wiki-desk/rust/src/accessor.rs",
       "phase": "verification_plane",
       "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "wiki-desk/src/cli.ts",
+      "callee": "wiki-desk/rust/src/cli.rs",
       "phase": "verification_plane",
       "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "wiki-desk/src/concurrency.ts",
+      "callee": "wiki-desk/rust/src/shelf.rs",
       "phase": "verification_plane",
       "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
     },
     {
       "caller": ".claude/policies/registry.yaml",
-      "callee": "wiki-desk/src/gateway.ts",
+      "callee": "wiki-desk/rust/src/shelf/requests.rs",
+      "phase": "verification_plane",
+      "reason": "서고 멱등 원장 증거"
+    },
+    {
+      "caller": ".claude/policies/registry.yaml",
+      "callee": "wiki-desk/rust/src/shelf/sources.rs",
+      "phase": "verification_plane",
+      "reason": "서고 원문 키별 소유자 증거"
+    },
+    {
+      "caller": ".claude/policies/registry.yaml",
+      "callee": "wiki-desk/rust/src/shelf/transaction.rs",
+      "phase": "verification_plane",
+      "reason": "서고 저널 복구 증거"
+    },
+    {
+      "caller": ".claude/policies/registry.yaml",
+      "callee": "wiki-desk/rust/src/gateway.rs",
       "phase": "verification_plane",
       "reason": "정책 등록부 clause evidence 경로(claim_bindings.json 과 등식 검사)"
     },
@@ -1174,13 +1210,7 @@
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
-      "callee": "wiki-desk/checks/concurrency.check.ts",
-      "phase": "verification_plane",
-      "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
-    },
-    {
-      "caller": ".claude/rust/policy-predicates/src/claims_text.rs",
-      "callee": "wiki-desk/src",
+      "callee": "wiki-desk/rust",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
     },
@@ -1276,7 +1306,7 @@
     },
     {
       "caller": ".claude/rust/policy-predicates/src/claims_tf.rs",
-      "callee": "wiki-desk/src/cli.ts",
+      "callee": "wiki-desk/rust/launch.sh",
       "phase": "verification_plane",
       "reason": "claim 술어 — 주장의 대상이 스킬의 동작·문구다(in-process 적재·텍스트 읽기 · plan_26093022 E1)"
     },
@@ -1384,7 +1414,7 @@
     },
     {
       "caller": ".claude/rust/policy-predicates/src/runtime_patch.rs",
-      "callee": "wiki-desk/src/cli.ts",
+      "callee": "wiki-desk/rust/src/cli.rs",
       "phase": "verification_plane",
       "reason": "런타임 패치 술어 — 검증기·배달 스크립트 경로 문자열"
     },
@@ -1414,7 +1444,7 @@
     },
     {
       "caller": ".claude/rust/policy-publisher/src/publisher.rs",
-      "callee": "wiki-desk/src/cli.ts",
+      "callee": "wiki-desk/rust/launch.sh",
       "phase": "runtime_operational",
       "reason": "C4 서가 입고의 실행자 — 사서 CLI `sync --apply`(메인 local · 서브 ssh 접근자 · plan_26101912) · 실패·미도달은 발행을 죽이지 않고 기재한다"
     },

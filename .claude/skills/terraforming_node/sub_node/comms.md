@@ -62,10 +62,10 @@
 네 manifest `library` 블록(transport: ssh)이 접근자이며, 명령은 메인과 같다(한 줄에 하나씩 · 셸 변수·`cd &&` 로 묶지 마라):
 
 ```bash
-node .claude/skills/wiki-desk/src/cli.ts query --terms "<핵심어>" --terms "<동의어·영문>"   # 후보 + 근거 span
-node .claude/skills/wiki-desk/src/cli.ts read <경로>:<시작>-<끝>                        # 근거 구간 원문
-node .claude/skills/wiki-desk/src/cli.ts tree <경로>                                    # 헤딩 구조
-node .claude/skills/wiki-desk/src/cli.ts sync --apply                                   # 입고(네 docs 를 메인 서고에)
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk query --terms "<핵심어>" --terms "<동의어·영문>"   # 후보 + 근거 span
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk read <경로>:<시작>-<끝>                        # 근거 구간 원문
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk tree <경로>                                    # 헤딩 구조
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk sync --apply                                   # 입고(네 docs 를 메인 서고에)
 ```
 
 - 결과의 경로는 **메인 저장소 기준**이다. 그 경로를 네 디스크에서 열려고 하지 마라 — `read` 로 연다. 반출은 질의 결과뿐이고

@@ -1,6 +1,6 @@
-# 서고 하나 · 접근점 N개 — 동시성 규정 (TS판 · 프로젝트 추가)
+# 서고 하나 · 접근점 N개 — 동시성 규정
 
-> 정본 코드는 `src/concurrency.ts`(잠금·저널·원장·소유)와 `src/gateway.ts`(허용 목록)다. 시험은 `checks/concurrency.check.ts`다(claim 술어 C5·C6 이 실행하는 승격 하네스 · plan_26102609).
+> 정본 코드는 `rust/src/shelf.rs`와 하위 모듈(잠금·저널·원장·소유), `rust/src/gateway.rs`(허용 목록)다. C5는 `rust/checks/transport_checks.rs`, C6은 native shelf와 transaction 시험으로 검증한다.
 > 정책은 `policy:LIBRARY_GROUNDING_FAIL_CLOSED` C5(접근 경로)와 C6(동시성)이다. 근거 자료는
 > `seed/h_report_26101910_동시성_문제와_16개_핵심_개념_및_제어_기법.md`(이하 h_report)다. 결정 기록은 `docs/plan/plan_26101912_*`다.
 
@@ -29,7 +29,7 @@ h_report §1.2는 보호 범위를 먼저 그리라고 한다. 이 서고에서�
 
 | # | 질문 | 이 서고의 답 | 채택 |
 |---|---|---|---|
-| 1 | 공유 변경을 없앨 수 있는가 | 카드는 원문 키마다 소유자를 하나로 정할 수 있다. 메인 원문은 `main`이 소유하고, 미러 `sync_staging/library_mirror/<node_id>/**`는 그 node_id가 소유한다. | **C12 키별 단일 소유자** — `ownerOf()`. 게이트웨이는 `--as <키의 node_id>`를 강제하므로 남의 카드는 계획에도 들어가지 않는다. |
+| 1 | 공유 변경을 없앨 수 있는가 | 카드는 원문 키마다 소유자를 하나로 정할 수 있다. 메인 원문은 `main`이 소유하고, 미러 `sync_staging/library_mirror/<node_id>/**`는 그 node_id가 소유한다. | **C12 키별 단일 소유자** — `owner_of()`. 게이트웨이는 `--as <키의 node_id>`를 강제하므로 남의 카드는 계획에도 들어가지 않는다. |
 | 2 | 같은 프로세스의 작은 복합 상태인가 | 아니다. 여러 프로세스다. | — |
 | 3 | 진짜 목적이 실행량 제한인가 | 아니다. | 세마포어·풀을 쓰지 않는다. 상호배제와 혼동하지 않는다(h_report §5). |
 | 4 | 공통 저장소에 정본이 있는가 | 메인 로컬 FS 하나다. 그러나 receipt·index·log는 모든 소유자가 함께 쓰는 공유 파일이다. | **C06 상호배제 = 커널 `flock(1)`**(`<wiki>/.lock`). 쓰기(`sync --apply`·`remove --apply`·rsync 수신)는 배타 잠금, 읽기(query·read·tree·check·status·contract)는 공유 잠금을 쓴다. 잠금 보유자는 자식 프로세스이므로, 그 프로세스가 죽으면 커널이 잠금을 푼다. 대기 상한은 120초이고 넘으면 fail-loud로 끝난다. |

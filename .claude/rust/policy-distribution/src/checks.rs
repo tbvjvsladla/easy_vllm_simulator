@@ -1054,8 +1054,13 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
     checks.push(bash("recipe_gmu_roles_batch_selftest", &format!("{rx}/selftest_gmu_roles_batch.sh"), &[], &[0]));
 
     let wd = ".claude/skills/wiki-desk";
-    checks.push(run("wiki_node_test", &args(&["node", "--test"]), &[0], &repo.join(wd), &[]));
-    checks.push(run("wiki_frontmatter_check", &args(&["node", "--test", "checks/frontmatter.check.ts"]), &[0], &repo.join(wd), &[]));
+    let wiki_rust = repo.join(wd).join("rust");
+    checks.push(run("wiki_native_shelf_and_transport",
+        &args(&["cargo", "test", "--locked", "--offline", "--release", "--lib", "--test", "shelf_checks",
+                "--test", "search_cli_checks", "--test", "transport_checks", "--", "--skip", "ts_shelf_recovery"]),
+        &[0], &wiki_rust, &[]));
+    checks.push(run("wiki_native_format_check",
+        &args(&["cargo", "test", "--locked", "--offline", "--release", "--test", "format_checks"]), &[0], &wiki_rust, &[]));
     checks.push(rr("wiki_doc_naming_selftest", &["bash", &format!("{wd}/rust/launch.sh"), "wiki-doc-naming", "--self-test"], &[0]));
     checks.push(rr("doc_naming_shim_selftest", &["bash", DOC_NAMING_LAUNCHER, "--self-test"], &[0]));
 

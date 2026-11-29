@@ -48,25 +48,16 @@ fn manifest_contract_main(args: &[&str]) -> R<i32> {
 
 pub fn predicate_TERRAFORM_FLAG_GATE_C4() -> R {
     let wiki_dir = repo_root().join(".claude/skills/wiki-desk");
-    let mut ts_files = Vec::new();
-    for sub in ["src", "scripts"] {
-        if let Ok(rd) = std::fs::read_dir(wiki_dir.join(sub)) {
-            for e in rd.flatten() {
-                if e.file_name().to_string_lossy().ends_with(".ts") {
-                    ts_files.push(e.path());
-                }
-            }
-        }
-    }
-    ts_files.sort();
-    req(!ts_files.is_empty(), "wiki-desk TS sources must exist to be scanned")?;
-    for f in &ts_files {
-        let text = read_path(f)?;
+    let rust_src = wiki_dir.join("rust/src");
+    let files = rglob_files(&rust_src);
+    req(!files.is_empty(), "wiki-desk Rust sources must exist to be scanned")?;
+    for f in files.iter().filter(|f| f.ends_with(".rs")) {
+        let text = read_path(&rust_src.join(f))?;
         for token in ["manifest_contract", "_require_terraform_flag", "terraforming.complete", "a2a_delegation"] {
-            req(!text.contains(token), format!("{} must never reference {}", f.file_name().unwrap().to_string_lossy(), repr(token)))?;
+            req(!text.contains(token), format!("{f} must never reference {}", repr(token)))?;
         }
     }
-    let cli = wiki_dir.join("src/cli.ts").to_string_lossy().into_owned();
+    let cli = wiki_dir.join("rust/launch.sh").to_string_lossy().into_owned();
     let contract_text =
         wiki_probe_contract(&wiki_dir.join("assets/project-contract.example.json"))?;
     let run_query = |repo: &Path| -> R<(i32, String)> {
@@ -76,7 +67,7 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C4() -> R {
         let steps: [Vec<&str>; 3] = [vec!["init", "--contract", c.as_str(), "--apply"], vec!["sync", "--apply", "--as", "all"], vec!["query", "--terms", "flag gate probe"]];
         let mut last = String::new();
         for step in steps {
-            let mut argv = vec!["node", cli.as_str()];
+            let mut argv = vec!["bash", cli.as_str(), "wiki-desk"];
             argv.extend(step);
             argv.extend(["--root", r.as_str(), "--local"]);
             let out = run(&argv, None, &[], None, None)?;

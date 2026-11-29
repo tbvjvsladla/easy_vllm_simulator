@@ -465,52 +465,58 @@ fn grounding_without_the_library_tool_records_an_honest_gap() {
     let (status, out, err) = call(&root, &["--ground", "--utc", "2026-11-15T01:00:00Z"]);
     assert_eq!(status, Some(0), "{err}");
     assert_eq!(out, "[campaign_init] wrote(camp-a): campaigns/camp-a/grounding/20261115T010000Z.json\n");
-    assert!(err.contains("입고 건너뜀 — 사서 도구 부재(.claude/skills/wiki-desk/src/cli.ts) · 판정=unresolved 참조=0건"), "{err}");
+    assert!(err.contains("입고 건너뜀 — 사서 도구 부재(.claude/skills/wiki-desk/rust/launch.sh) · 판정=unresolved 참조=0건"), "{err}");
     assert_eq!(call(&root, &["--grounding-check"]).0, Some(0));
     let (_, out, _) = call(&root, &["--warm-start-library"]);
     assert!(out.starts_with("[campaign_init] 입고 건너뜀"), "{out}");
 }
 
-/// A stand-in `cli.ts` a real `node` runs: the cause on the first stderr line, frames past 200 characters, exit 1.
-const FAILING_WIKI_CLI: &str = "process.stderr.write('Error: LIBRARY_CAUSE_MARKER 계약 파일은 정확히 하나여야 한다\\n');\n\
-for (let i = 0; i < 40; i++) process.stderr.write('    at frame' + i + ' (file:///stand/in/frame.js:1:1) padding padding padding\\n');\n\
-process.exit(1);\n";
+/// A stand-in native launcher with a cause and multiline stderr.
+const FAILING_WIKI_CLI: &str = r#"
+[[ $1 == wiki-desk && ( $2 == sync || $2 == query ) ]] || exit 2
+printf '%s\n' 'Error: LIBRARY_CAUSE_MARKER 계약 파일은 정확히 하나여야 한다' >&2
+for ((i=0; i<40; i++)); do printf 'diagnostic %d: fixture detail\n' "$i" >&2; done
+exit 1
+"#;
 
 #[test]
 fn a_failed_library_command_reports_the_cause_line_and_the_whole_stderr() {
     let root = scratch("wikifail");
     active(&root);
     put(&root, "campaigns/camp-a/campaign.yaml", "{\"id\": \"camp-a\", \"nodes\": [{\"node_id\": \"main\", \"role\": \"main\"}], \"assignments\": {\"main\": [{\"cell\": \"c1\"}]}, \"control_variables\": {\"topology\": \"single\", \"model\": \"M\"}}");
-    put(&root, ".claude/skills/wiki-desk/src/cli.ts", FAILING_WIKI_CLI);
+    put(&root, ".claude/skills/wiki-desk/rust/launch.sh", FAILING_WIKI_CLI);
     let (_, out, _) = call(&root, &["--warm-start-library"]);
-    assert!(out.contains("입고 실패(rc=1)") && out.contains("LIBRARY_CAUSE_MARKER") && out.contains("at frame39"), "{out}");
+    assert!(out.contains("입고 실패(rc=1)") && out.contains("LIBRARY_CAUSE_MARKER") && out.contains("diagnostic 39"), "{out}");
     let (status, _, err) = call(&root, &["--ground", "--utc", "2026-11-15T01:00:00Z"]);
     assert_eq!(status, Some(0), "{err}");
     assert!(err.contains("입고 실패(rc=1)") && err.contains("LIBRARY_CAUSE_MARKER"), "{err}");
     let (status, reason, gap_reason) = grounding_resolution(&root, "campaigns/camp-a/grounding/20261115T010000Z.json");
     assert_eq!(status, "unresolved");
     for text in [&reason, &gap_reason] {
-        assert!(text.contains("사서 질의 실패(rc=1)") && text.contains("LIBRARY_CAUSE_MARKER") && text.contains("at frame39"), "{text}");
+        assert!(text.contains("사서 질의 실패(rc=1)") && text.contains("LIBRARY_CAUSE_MARKER") && text.contains("diagnostic 39"), "{text}");
     }
 }
 
-/// A stand-in `cli.ts` that refuses (exit 126) with the cause on the first stderr line and frames past 300 characters.
-const REFUSING_WIKI_CLI: &str = "process.stderr.write('Error: LIBRARY_REFUSAL_MARKER 서고 접근이 거절되었다\\n');\n\
-for (let i = 0; i < 40; i++) process.stderr.write('    at frame' + i + ' (file:///stand/in/frame.js:1:1) padding padding padding\\n');\n\
-process.exit(126);\n";
+/// A stand-in native launcher forwarding an exit 126 gateway refusal.
+const REFUSING_WIKI_CLI: &str = r#"
+[[ $1 == wiki-desk && ( $2 == sync || $2 == query ) ]] || exit 2
+printf '%s\n' 'wiki-desk gateway: 거부 — LIBRARY_REFUSAL_MARKER' >&2
+for ((i=0; i<40; i++)); do printf 'diagnostic %d: fixture detail\n' "$i" >&2; done
+exit 126
+"#;
 
 #[test]
 fn a_refused_library_query_reports_the_cause_line_and_the_whole_stderr() {
     let root = scratch("wikirefused");
     active(&root);
     put(&root, "campaigns/camp-a/campaign.yaml", "{\"id\": \"camp-a\", \"nodes\": [{\"node_id\": \"main\", \"role\": \"main\"}], \"assignments\": {\"main\": [{\"cell\": \"c1\"}]}, \"control_variables\": {\"topology\": \"single\", \"model\": \"M\"}}");
-    put(&root, ".claude/skills/wiki-desk/src/cli.ts", REFUSING_WIKI_CLI);
+    put(&root, ".claude/skills/wiki-desk/rust/launch.sh", REFUSING_WIKI_CLI);
     let (status, _, err) = call(&root, &["--ground", "--utc", "2026-11-15T01:00:00Z"]);
     assert_eq!(status, Some(0), "{err}");
     let (status, reason, gap_reason) = grounding_resolution(&root, "campaigns/camp-a/grounding/20261115T010000Z.json");
     assert_eq!(status, "refused");
     for text in [&reason, &gap_reason] {
-        assert!(text.contains("LIBRARY_REFUSAL_MARKER") && text.contains("at frame39"), "{text}");
+        assert!(text.contains("LIBRARY_REFUSAL_MARKER") && text.contains("diagnostic 39"), "{text}");
     }
 }
 

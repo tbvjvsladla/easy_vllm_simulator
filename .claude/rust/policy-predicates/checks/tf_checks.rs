@@ -105,7 +105,7 @@ const MUTATIONS: [(&str, &str, &str, &str, &str); 13] = [
      "grounding.set(\"status\", py(\"absent\"));", "grounding.set(\"status\", PyValue::None);",
      "PredicateFailure: 셀 상태 writer 가 그라운딩 자기표시(부재 = absent)를 쓰지 않는다"),
     ("LIBRARY_GROUNDING_FAIL_CLOSED.C4", ".claude/rust/policy-publisher/src/publisher.rs",
-     ".args([\"sync\", \"--apply\", \"--root\"])", ".args([\"query\", \"--root\"])",
+     ".args([\"wiki-desk\", \"sync\", \"--apply\", \"--root\"])", ".args([\"wiki-desk\", \"query\", \"--root\"])",
      "PredicateFailure: 발행기 종료부가 입고를 부르지 않는다"),
     ("ROOT_SURFACE_REGISTRY.C2", ".gitignore",
      "!/campaigns/README.md\n", "",

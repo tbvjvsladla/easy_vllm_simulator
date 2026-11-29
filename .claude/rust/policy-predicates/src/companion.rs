@@ -114,21 +114,11 @@ fn test_manifest_template_carries_no_hf_token_pointer() -> R {
 
 fn test_wiki_desk_scripts_never_reference_the_flag_gate() -> R {
     let wiki = repo_root().join(".claude/skills/wiki-desk");
-    let mut files = Vec::new();
-    for sub in ["src", "scripts"] {
-        if let Ok(rd) = std::fs::read_dir(wiki.join(sub)) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.file_name().map_or(false, |n| n.to_string_lossy().ends_with(".ts")) {
-                    files.push(p);
-                }
-            }
-        }
-    }
-    files.sort();
+    let rust_src = wiki.join("rust/src");
+    let files: Vec<_> = rglob_files(&rust_src).into_iter().filter(|p| p.ends_with(".rs")).map(|p| rust_src.join(p)).collect();
     req(!files.is_empty(), "[] is not true : expected at least one wiki-desk script to scan")?;
     let py: Vec<String> = rglob_files(&wiki).into_iter().filter(|p| p.ends_with(".py")).collect();
-    req(py.is_empty(), format!("Lists differ: {} != [] : wiki-desk 안에 Python 이 남았다(D6 · TS 전환)", repr_list(&py)))?;
+    req(py.is_empty(), format!("Lists differ: {} != [] : wiki-desk 안에 Python 이 남았다", repr_list(&py)))?;
     let banned = ["manifest_contract", "_require_terraform_flag", "terraform.complete", "a2a_delegation"];
     let mut offenders = Vec::new();
     for f in &files {

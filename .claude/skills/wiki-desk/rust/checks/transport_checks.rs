@@ -72,7 +72,9 @@ fn gateway_binds_writes_and_accepts_only_closed_routes() {
     expected.extend(["--as", "sub-1", "--root", "/trusted", "--local"].map(str::to_owned));
     assert_eq!(vet(&sync).unwrap(), Route::Wiki(expected));
     for argv in [
+        &["remove", "--apply"][..],
         &["sync", "--apply", "--as", "main"][..],
+        &["sync", "--apply", "--request-id", "req-0001", "--accept-removed", "mirror/sub-2/docs/other.md"][..],
         &["sync", "--apply"][..],
         &["read", "one", "two"][..],
         &["query", "--root", "/tmp"][..],
@@ -81,6 +83,7 @@ fn gateway_binds_writes_and_accepts_only_closed_routes() {
     }
     assert_eq!(raw("rsync --server . .").unwrap(), Route::Receive);
     assert_eq!(raw("rsync --server --sender . .").unwrap_err().code, 126);
+    assert_eq!(raw("sh -c status").unwrap_err().code, 126);
     let elf = Path::new("/trusted/.claude/skills/wiki-desk/rust/target/release/wiki-desk-gateway");
     assert_eq!(gateway::delivered_root(elf).unwrap(), root);
 }

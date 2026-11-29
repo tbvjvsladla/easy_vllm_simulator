@@ -5,8 +5,8 @@
 //! writes/commits only within a disposable local fixture checkout; the Docker/library answers are substituted there and
 //! never counted as live observations.
 //!
-//! The original patched `harness_permission_probe._command`; here the probe's real command runner meets stub `docker`
-//! and `node` executables first on `PATH` (a recording `git` wrapper where the original asserted "not called"). The
+//! The probe's command runner meets a fixture `docker` on `PATH` and a fixture wiki-desk launcher in the workspace
+//! (plus a recording `git` wrapper where the original asserted "not called"). The
 //! canary and probe are called as the Rust libraries (`bootstrap_canary`, `harness_permission_probe`).
 
 use super::{dumps, git, j, path_with, snapshot, stub, Checks, TempDir};
@@ -22,7 +22,7 @@ struct Fx {
     manifest: PathBuf,
 }
 
-/// `PATH` replaced for the duration of one closure (the probe's runner resolves `docker`/`node`/`git` through it).
+/// `PATH` replaced for the duration of one closure (the probe's runner resolves `docker` and `git` through it).
 fn with_path<T>(dir: &Path, f: impl FnOnce() -> T) -> T {
     let saved = std::env::var_os("PATH");
     std::env::set_var("PATH", path_with(dir));
@@ -34,10 +34,13 @@ fn with_path<T>(dir: &Path, f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// Stub `docker` (`version` → a JSON server version, anything else → a compose version) and `node` (a library answer).
-fn fixture_tools(dir: &Path, library: &str) {
+/// Stub Docker version checks and the wiki-desk query.
+fn fixture_tools(dir: &Path, workspace: &Path, library: &str) {
     stub(&dir.join("docker"), "if [ \"$1\" = version ]; then echo '\"fixture-server\"'; else echo fixture-compose; fi\n");
-    stub(&dir.join("node"), &format!("echo {}\n", shlex_quote(library)));
+    super::write(&workspace.join(probe::WIKI_LAUNCHER), &format!(
+        "test \"$1\" = wiki-desk && test \"$2\" = query || exit 2\nprintf '%s\\n' {}\n",
+        shlex_quote(library),
+    ));
 }
 
 fn strs(v: &[&str]) -> Vec<String> {
@@ -402,7 +405,7 @@ pub fn run() -> i32 {
         std::fs::write(out.join("manifest.yaml"), format!("topology: single\nmodel_source: managed\nnas_model_path: {}\n", clone.display())).expect("manifest");
         let saved = snapshot(&[&out], &out);
         let bin = TempDir::new("bootstrap-permissions-bin-");
-        fixture_tools(bin.path(), r#"{"query_tokens":["fixture"],"results":[]}"#);
+        fixture_tools(bin.path(), &ws, r#"{"query_tokens":["fixture"],"results":[]}"#);
         let packet = with_path(bin.path(), || probe::observe(&ws, "single", "main", &"ab".repeat(16))).unwrap_or(V::Null);
         let checks = items(g(&packet, "checks")).to_vec();
         c.ck("every non-protected check allowed", !checks.is_empty() && checks.iter()
@@ -620,7 +623,7 @@ pub fn run() -> i32 {
         super::write(&output.join("requirements.txt"), "fixture\n");
         super::write(&output.join("manifest.yaml"), "model_source: ephemeral\n");
         let bin = TempDir::new("bootstrap-permissions-bin-");
-        fixture_tools(bin.path(), r#"{"query_tokens":["fixture"]}"#);
+        fixture_tools(bin.path(), &own, r#"{"query_tokens":["fixture"]}"#);
         let observed = with_path(bin.path(), || probe::observe(&own, "multi", "main", &"cd".repeat(16))).unwrap_or(V::Null);
         for (k, v) in saved {
             match v {

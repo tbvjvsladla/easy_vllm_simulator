@@ -2,16 +2,16 @@
 
 > **에이전트가 기억에 기대어 답하지 않고, 프로젝트 원문의 위치와 근거 줄범위로 돌아가 읽게 하는 지식 사서 스킬입니다.**
 >
-> 배포 버전 **3.0.0 (TypeScript)** · 브랜치 `wiki-desk_TS` · Node.js 24 · Claude Code 프로젝트 스킬용 전체 폴더 패키지
+> easy_vllm_simulator의 메인·서브는 노드에서 빌드한 Native Rust wiki-desk를 사용합니다.
 
-## 브랜치 안내 — 같은 사서, 두 구현
+## 이전 seed 배포
 
 | 브랜치 | 구현 | 대상 | 상태 |
 |---|---|---|---|
 | `wiki-desk_PY` | Python 3.10+ · PyYAML | Hermes · Codex · Claude Code 공통 seed, 설치기·이관·형식 교정 포함 | 1.1.0 |
-| `wiki-desk_TS` (이 브랜치) | TypeScript (Node.js 24, 런타임 의존성 0) | Claude Code 프로젝트 스킬, 포인터 카드 + 결정론 검색 | 3.0.0 |
+| `wiki-desk_TS` | TypeScript (Node.js 24, 런타임 의존성 0) | Claude Code 프로젝트 스킬, 포인터 카드 + 결정론 검색 | 3.0.0 |
 
-이 판은 1.1.0을 TypeScript로 **재설계**한 것입니다. 단순 번역이 아니라 카드 형식·검색 알고리즘·소유권 기록 위치가 바뀌었습니다. 계약 파일·위키 배치·명령이 달라 **한쪽 설치본을 다른 쪽 명령으로 관리할 수 없습니다.**
+3.0.0은 1.1.0의 카드 형식·검색 알고리즘·소유권 기록 위치를 바꿨습니다. 현재 Native Rust 런타임은 이 프로젝트의 3.x 계약, 서고와 게이트웨이 프로토콜을 이어받습니다.
 
 ### 3.0.0에서 바뀐 것 (2.0.0 설치본은 재구축 필요)
 
@@ -63,31 +63,12 @@ wiki-desk는 그 확인을 돕는 **사서**입니다. 원문을 복사하거나
 >
 > **에이전트**: `docs/plan/…_설계.md:41-58`에 기본값 OFF 결정이 있고, 이후 devlog에서 그대로 유지됐습니다. 두 문서의 해당 줄을 근거로 답합니다. 카드 메타가 원문보다 오래됐다는 `stale` 표시는 없었습니다.
 
-## 설치 여정 1 — 스킬 폴더 넣기
+## 설치 여정 1 — 프로젝트에서 빌드
 
-준비물은 Node.js 24 이상뿐입니다. 없으면 차단 사유를 보고하고 자동 설치하지 않습니다.
-
-**폴더 전체가 한 단위입니다.** `SKILL.md`만 복사하면 CLI가 빠집니다. 기존 동명 스킬이 있으면 덮어쓰지 말고 차이를 먼저 검토하세요.
-
-배포 단위는 **태그된 커밋**입니다. `git archive`로 받으면 `PACKAGE_MANIFEST.json`과 바이트 단위로 같은 트리가 설치됩니다.
+메인은 프로젝트 체크아웃에서, 서브는 Terraform으로 배달받은 소스에서 빌드합니다. 각 노드에서 [고정 Rust 환경](../terraforming_node/references/install/rust_runtime.md)을 설치·검사한 다음 아래 명령을 실행합니다.
 
 ```bash
-(
-  set -euo pipefail
-  SOURCE="/absolute/path/to/wiki-desk"     # 이 저장소를 받은 폴더(git clone)
-  VERSION="v3.0.0"
-  PROJECT="/absolute/path/to/project"      # 설치할 프로젝트 루트
-  DEST="$PROJECT/.claude/skills/wiki-desk"
-  if [ -e "$DEST" ] || [ -L "$DEST" ]; then
-    printf '중단: 기존 스킬을 보존합니다: %s\n' "$DEST" >&2
-    exit 1
-  fi
-  mkdir -p "$DEST"
-  git -C "$SOURCE" archive "$VERSION" | tar -x -C "$DEST"
-  cd "$DEST"
-  node scripts/package-manifest.ts --check   # v3.0.0 태그에 포함된 검증기
-  node --test 'checks/*.check.ts'
-)
+bash .claude/skills/terraforming_node/scripts/build_rust_packages.sh --offline
 ```
 
 테스트 통과는 패키지 회귀 확인일 뿐입니다. Claude Code가 스킬을 실제로 인식하는지는 **새 세션의 스킬 목록**에서 따로 확인합니다.
@@ -116,11 +97,11 @@ wiki-desk는 그 확인을 돕는 **사서**입니다. 원문을 복사하거나
 프로젝트 루트에서 실행합니다. 모든 쓰기 명령은 `--apply` 없이 계획만 출력합니다.
 
 ```bash
-node .claude/skills/wiki-desk/src/cli.ts init --contract <합의한 계약 파일>            # 계획
-node .claude/skills/wiki-desk/src/cli.ts init --contract <합의한 계약 파일> --apply    # 위키 골격 생성
-node .claude/skills/wiki-desk/src/cli.ts sync                                         # 카드 생성 계획
-node .claude/skills/wiki-desk/src/cli.ts sync --apply                                 # 카드 생성
-node .claude/skills/wiki-desk/src/cli.ts check                                        # OKF 0.2 MUST·누락·고아·stale
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk init --contract <합의한 계약 파일>            # 계획
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk init --contract <합의한 계약 파일> --apply    # 위키 골격 생성
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk sync                                         # 카드 생성 계획
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk sync --apply                                 # 카드 생성
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk check                                        # OKF 0.2 MUST·누락·고아·stale
 ```
 
 위키(`__llm-wiki/`·`__llm_wiki/` 어느 쪽이든)가 이미 있으면 `init`은 거부합니다. 적용 뒤 `git diff --diff-filter=MD -- <source_roots>`가 비어 있는지로 원문 불변을 확인하세요.
@@ -130,22 +111,22 @@ node .claude/skills/wiki-desk/src/cli.ts check                                  
 ### 1. 질의하고 근거 구간을 직접 읽습니다
 
 ```bash
-node .claude/skills/wiki-desk/src/cli.ts query --terms "멀티턴 기본값" --terms "multi-turn default"
-node .claude/skills/wiki-desk/src/cli.ts read docs/devlog/<file>.md:41-58
-node .claude/skills/wiki-desk/src/cli.ts tree docs/devlog/<file>.md
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk query --terms "멀티턴 기본값" --terms "multi-turn default"
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk read docs/devlog/<file>.md:41-58
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk tree docs/devlog/<file>.md
 ```
 
 - `--terms`를 여러 번 주면 OR 검색입니다. 동의어·한영 표현을 함께 넘기세요.
 - 결과에는 `results[].spans[].ref`(근거 구간)와 함께 `unmatched_tokens`·`stale`·`missing_cards`·`invalid_cards`가 나옵니다. 색인할 토큰이 하나도 없으면 거부합니다.
-- **명령은 한 줄에 하나씩** 실행합니다. 셸 변수(`W=...; $W`)나 `cd ... &&`로 묶으면 서브에이전트의 Bash 허용 규칙(`Bash(node .claude/skills/wiki-desk/src/cli.ts:*)`)에 걸리지 않아 거부될 수 있습니다.
+- **명령은 한 줄에 하나씩** 실행합니다. 셸 변수(`W=...; $W`)나 `cd ... &&`로 묶으면 서브에이전트의 Bash 허용 규칙(`Bash(bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk:*)`)에 걸리지 않아 거부될 수 있습니다.
 
 ### 2. 문서를 발행할 때 입고합니다
 
 자동 hook은 없습니다. 작업 기록 문서를 발행하는 절차 안에서 사람이나 에이전트가 직접 실행합니다.
 
 ```bash
-node .claude/skills/wiki-desk/src/cli.ts sync            # 계획
-node .claude/skills/wiki-desk/src/cli.ts sync --apply
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk sync            # 계획
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk sync --apply
 ```
 
 | 보고 | 뜻 | 조치 |
@@ -157,8 +138,8 @@ node .claude/skills/wiki-desk/src/cli.ts sync --apply
 ### 3. 제거해도 사람 것은 남깁니다
 
 ```bash
-node .claude/skills/wiki-desk/src/cli.ts remove            # 계획
-node .claude/skills/wiki-desk/src/cli.ts remove --apply
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk remove            # 계획
+bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk remove --apply
 ```
 
 receipt에 기록되고 **바뀌지 않은** 생성물과 색인 캐시만 지웁니다. `contract.json`·사람이 고치거나 추가한 파일·원문은 보존합니다. receipt가 없거나 위키 밖 경로를 담고 있으면 거부합니다.
@@ -175,7 +156,6 @@ receipt에 기록되고 **바뀌지 않은** 생성물과 색인 캐시만 지�
 - daemon·cron·hook·자동 갱신·전역 설정 편집은 없습니다.
 - 확인한 실행 환경은 Linux/WSL의 Claude Code입니다. `.agents/skills`(Hermes/Codex) 경로, Windows·macOS는 미검증입니다.
 - 1.0.x 이관과 OKF 형식 교정(`format`)은 범위 밖입니다. 필요하면 `wiki-desk_PY`를 쓰세요.
-- 알려진 미수정 사항: sync가 소유를 판정한 뒤 쓰기까지 약 0.1초 사이에 사람이 같은 카드를 저장하면 덮어쓸 수 있음, 계약 JSON의 중복 키를 거부하지 않음, 상시 타입 검사 단계 없음(TypeScript strict 점검은 개발 중 1회 통과).
 
 프로젝트 루트에서 [Rust 패키지 빌드](../terraforming_node/scripts/build_rust_packages.sh)를 실행합니다.
 배포 트리를 준비한 뒤 아래 순서로 검사하고 명세를 생성합니다. 명세의 단위는 아카이브 안의 wiki-desk 패키지입니다.
@@ -189,7 +169,14 @@ bash "$launch" package-manifest --check "$package"
 ```
 
 배포 트리에 포함한 `PACKAGE_MANIFEST.json`은 기존 `1.0.0` 형식입니다. 생성과 설치 확인에 같은 명세를 사용합니다.
-TypeScript 호환성 검사는 스킬 디렉터리에서 `node --test 'checks/*.check.ts'`로 실행합니다.
+고정 Rust 환경에서 스킬의 native 검사를 실행합니다.
+
+```bash
+cd .claude/skills/wiki-desk/rust
+cargo test --locked --offline --release --lib --test format_checks --test transport_checks --test shelf_checks --test search_cli_checks --test publication_checks -- --skip ts_shelf_recovery
+```
+
+보존된 TypeScript 호환성 검사는 스킬 디렉터리에서 `node --test 'checks/*.check.ts'`로 실행합니다.
 
 `checks/frontmatter.check.ts`는 모호한 키와 값이 모두 이중 따옴표로 출력되는지와 TypeScript 파서 왕복을 검사합니다.
 YAML 1.1 오라클(`rust/`)은 [Rust 패키지 빌드](../terraforming_node/scripts/build_rust_packages.sh)에서 빌드해

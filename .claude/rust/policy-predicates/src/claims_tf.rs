@@ -800,12 +800,12 @@ pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C4() -> R {
     req(src.contains("fn warm_start_library("), "입고 실행자가 없다")?;
     let pubsrc = read(".claude/rust/policy-publisher/src/publisher.rs")?;
     let fin = rust_fn_body(&pubsrc, "cmd_finalize")?;
-    req(fin.contains(".claude/skills/wiki-desk/src/cli.ts") && fin.contains("\"sync\", \"--apply\""), "발행기 종료부가 입고를 부르지 않는다 — 발행과 입고가 갈라지면 서가는 늘 한 캠페인 늦다")?;
+    req(fin.contains(".claude/skills/wiki-desk/rust/launch.sh") && fin.contains("\"wiki-desk\", \"sync\", \"--apply\""), "발행기 종료부가 입고를 부르지 않는다 — 발행과 입고가 갈라지면 서가는 늘 한 캠페인 늦다")?;
     req(src.contains("서가 입고(C4)"), "publish 위상 종료부의 입고 호출이 사라졌다")?;
     let body = rust_fn_body(&src, "warm_start_library")?;
     req(body.contains("\"sync\".to_string(), \"--apply\".to_string()") && body.contains("WIKI_CLI"), "publish 위상의 입고가 사서의 입고(sync --apply) 계약을 부르지 않는다")?;
     // incremental intake, proven by execution (wiki-desk's real CLI).
-    let cli = ps(&repo_root().join(".claude/skills/wiki-desk/src/cli.ts"));
+    let cli = ps(&repo_root().join(".claude/skills/wiki-desk/rust/launch.sh"));
     let contract = wiki_probe_contract(
         &repo_root().join(".claude/skills/wiki-desk/assets/project-contract.example.json"),
     )?;
@@ -815,7 +815,7 @@ pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C4() -> R {
     write(&repo.join("contract.json"), &contract)?;
     let r = ps(repo);
     let wiki = |a: &[&str]| -> R<Proc> {
-        let mut argv = vec!["node", cli.as_str()];
+        let mut argv = vec!["bash", cli.as_str(), "wiki-desk"];
         argv.extend_from_slice(a);
         argv.extend(["--root", r.as_str(), "--local"]);
         run(&argv, None, &[], None, Some(300))

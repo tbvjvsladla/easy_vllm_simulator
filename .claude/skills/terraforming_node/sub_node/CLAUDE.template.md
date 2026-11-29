@@ -55,7 +55,7 @@ Rust 기동 환경은 메인이 배달한 `scripts/rust_bootstrap.sh`와 버전 
   재스캔하지 않으므로, **네 리포트가 유일한 증거**다.
 - **인터커넥트는 네 일이 아니다** — NCCL/RDMA·Ray·rank 는 멀티 평면의 개념이고 이 모드에는 없다.
 <!-- /MODE:a2a-agent -->
-- **도서관은 메인에 하나이고 너도 직접 닿는다**: 근거가 필요하면 `node .claude/skills/wiki-desk/src/cli.ts query --terms …`
+- **도서관은 메인에 하나이고 너도 직접 닿는다**: 근거가 필요하면 `bash .claude/skills/wiki-desk/rust/launch.sh wiki-desk query --terms …`
   로 조회하고 `read` 로 근거 구간을 연다(메인과 같은 명령 · 경로만 다르다 — `.claude/rules/comms.md` §도서관). 추측으로
   결정하지 마라 — 인용 없는 결정은 거짓이 아니라 **누락**이고, 서빙 진입 게이트(그라운딩 기록)가 fail-closed 로 잡는다.
 

@@ -3,11 +3,11 @@
 //!   `PRE_RUNTIME_NOT_HEALTHY`, a non-null `state`, a written work manifest, and the publisher does not invent a
 //!   `runtime` block;
 //! - a failed library ingest is reported on stderr with the whole stderr of the ingest command (the cause line comes
-//!   first and a stack follows it), and the gate JSON on stdout and the exit code come out as they would without the
+//!   first and diagnostic detail follows it), and the gate JSON on stdout and the exit code come out as they would without the
 //!   failure (registry LIBRARY_GROUNDING_FAIL_CLOSED C4: an ingest failure never blocks publication).
 //!
 //! The program runs for real through its launcher with `--repo-root` set to a scratch directory. The ingest command is
-//! a stand-in `cli.ts` in the scratch root that a real `node` runs. No network, GPU or sudo, and no clock.
+//! a stand-in wiki-desk launcher in the scratch root.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -65,10 +65,13 @@ fn publish(cwd: &Path, args: &[&str]) -> Output {
 
 const CAUSE: &str = "INGEST_CAUSE_MARKER_계약 파일은 정확히 하나여야 한다";
 
-/// A stand-in `cli.ts`: the cause on the first stderr line, then frames well past 200 characters, exit 1.
-const FAILING_CLI: &str = "process.stderr.write('Error: INGEST_CAUSE_MARKER_계약 파일은 정확히 하나여야 한다\\n');\n\
-for (let i = 0; i < 40; i++) process.stderr.write('    at frame' + i + ' (file:///stand/in/frame.js:1:1) padding padding padding\\n');\n\
-process.exit(1);\n";
+/// A stand-in launcher with the cause on the first stderr line and a long diagnostic.
+const FAILING_CLI: &str = r#"
+[[ $1 == wiki-desk && $2 == sync && $3 == --apply && $4 == --root ]] || exit 2
+printf '%s\n' 'Error: INGEST_CAUSE_MARKER_계약 파일은 정확히 하나여야 한다' >&2
+for ((i=0; i<40; i++)); do printf 'diagnostic %d: fixture detail\n' "$i" >&2; done
+exit 1
+"#;
 
 fn harness_publication(tag: &str) -> Scratch {
     let s = scratch(tag);
@@ -110,12 +113,12 @@ fn a_failed_ingest_reports_the_whole_stderr_and_does_not_block_publication() {
     let expected = finalize(&plain);
 
     let s = harness_publication("ingest-fail");
-    write(&s.0.join(".claude/skills/wiki-desk/src/cli.ts"), FAILING_CLI);
+    write(&s.0.join(".claude/skills/wiki-desk/rust/launch.sh"), FAILING_CLI);
     let out = finalize(&s);
     let se = String::from_utf8_lossy(&out.stderr);
     assert!(se.contains("입고 실패(rc=1)"), "{se}");
     assert!(se.contains(CAUSE), "the cause line is first in the stderr and must survive: {se}");
-    assert!(se.contains("at frame39"), "the whole stderr is carried: {se}");
+    assert!(se.contains("diagnostic 39"), "the whole stderr is carried: {se}");
     assert_eq!(out.status.code(), expected.status.code());
     assert_eq!(out.stdout, expected.stdout, "the gate JSON does not depend on the ingest");
 }
