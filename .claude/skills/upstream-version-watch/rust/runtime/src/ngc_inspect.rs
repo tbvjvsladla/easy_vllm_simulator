@@ -54,6 +54,8 @@ extern "C" {
     fn poll(descriptors: *mut PollDescriptor, count: std::ffi::c_ulong, timeout_ms: i32) -> i32;
 }
 
+const CLOSE_RANGE_CLOEXEC: i32 = 1 << 2;
+
 /// `struct pollfd` of `poll(2)`.
 #[repr(C)]
 struct PollDescriptor {
@@ -175,11 +177,11 @@ impl Docker for ProcessDocker {
             .stdin(Stdio::inherit())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        // SAFETY: the closure runs between fork and exec and only calls `close_range`, an async-signal-safe system call wrapper that
-        // allocates nothing and touches no Rust state; its failure (no such call in an old kernel) leaves the descriptors as they were.
+        // SAFETY: close_range is the only operation in the closure. Marking the descriptors
+        // close-on-exec keeps Command's error pipe open until exec reports success or failure.
         unsafe {
             command.pre_exec(|| {
-                close_range(3, u32::MAX, 0);
+                close_range(3, u32::MAX, CLOSE_RANGE_CLOEXEC);
                 Ok(())
             });
         }

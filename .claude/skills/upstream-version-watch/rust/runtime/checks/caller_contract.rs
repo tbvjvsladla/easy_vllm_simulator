@@ -135,6 +135,7 @@ fn same(a: &Record, b: &Record) -> bool {
 fn exe(bin: &str) -> &'static str {
     match bin {
         "budget_preflight" => env!("CARGO_BIN_EXE_budget_preflight"),
+        "check_spec_layout" => env!("CARGO_BIN_EXE_check_spec_layout"),
         "check_smoke_model" => env!("CARGO_BIN_EXE_check_smoke_model"),
         "inline_json" => env!("CARGO_BIN_EXE_inline_json"),
         "judge_version_delta" => env!("CARGO_BIN_EXE_judge_version_delta"),
@@ -143,14 +144,16 @@ fn exe(bin: &str) -> &'static str {
         "regen_build_patches_src" => env!("CARGO_BIN_EXE_regen_build_patches_src"),
         "render_dockerfile" => env!("CARGO_BIN_EXE_render_dockerfile"),
         "resolve_build_track" => env!("CARGO_BIN_EXE_resolve_build_track"),
+        "validate_runtime_patch" => env!("CARGO_BIN_EXE_validate_runtime_patch"),
         "slave_forward" => env!("CARGO_BIN_EXE_slave_forward"),
         "sub_runner" => env!("CARGO_BIN_EXE_sub_runner"),
         other => panic!("no bin {other}"),
     }
 }
 
-const RUNTIME_BINS: [&str; 9] = [
+const RUNTIME_BINS: [&str; 11] = [
     "budget_preflight",
+    "check_spec_layout",
     "check_smoke_model",
     "inline_json",
     "judge_version_delta",
@@ -159,6 +162,7 @@ const RUNTIME_BINS: [&str; 9] = [
     "render_dockerfile",
     "resolve_build_track",
     "slave_forward",
+    "validate_runtime_patch",
 ];
 
 /// A runtime root (`EASY_VLLM_UPSTREAM_RUNTIME_ROOT`) whose `target/release/<bin>` are this build's executables.
@@ -1172,6 +1176,124 @@ fn launchers_refuse_a_missing_runtime_root_or_bin_with_exit_2() {
 /// A usage error of the parsers: exit 2 with a usage block on stderr.
 fn usage_error(out: &Output) -> bool {
     out.status.code() == Some(2) && text(&out.stderr).to_ascii_lowercase().contains("usage")
+}
+
+fn launch_without_host_tools(rt: &Path, cwd: &Path, launcher: &str, args: &[&str]) -> Output {
+    Command::new("/bin/bash")
+        .arg(root().join(launcher))
+        .args(args)
+        .env_clear()
+        .env("PATH", "")
+        .env("LC_ALL", "C.UTF-8")
+        .env("COLUMNS", "80")
+        .env("EASY_VLLM_UPSTREAM_RUNTIME_ROOT", rt)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run upstream launcher")
+}
+
+#[test]
+fn check_spec_layout_preserves_reports_parser_status_and_typed_failure() {
+    let s = scratch("spec-layout");
+    let rt = runtime_root(&s);
+    let launcher = scripts("check_spec_layout.sh");
+    let run = |args: &[&str]| launch_without_host_tools(&rt, &s.0, &launcher, args);
+
+    let help = run(&["-h"]);
+    assert_eq!(help.status.code(), Some(0));
+    assert!(help.stderr.is_empty());
+    assert!(text(&help.stdout).starts_with("usage: check_spec_layout.sh"));
+    for option in ["--model-dir", "--method", "--config"] {
+        assert!(text(&help.stdout).contains(option), "{option}");
+    }
+    for args in [&[][..], &["--model-dir"][..]] {
+        let invalid = run(args);
+        assert!(usage_error(&invalid));
+        assert!(invalid.stdout.is_empty());
+    }
+
+    let model = s.0.join("model");
+    let index = model.join("model.safetensors.index.json");
+    let config = model.join("config.json");
+    write(&index, r#"{"weight_map":{"mtp.0.attn.w":"s"}}"#);
+    write(&config, r#"{"num_nextn_predict_layers":1}"#);
+    let args = ["--model-dir=model", "--method", "mtp"];
+    let compatible = run(&args);
+    assert_eq!(compatible.status.code(), Some(0), "{}", text(&compatible.stderr));
+    assert!(compatible.stderr.is_empty());
+    assert!(text(&compatible.stdout).starts_with("[spec-layout] provenance=measured src=model.safetensors.index.json"));
+
+    let index_text = r#"{"weight_map":{"mtp.0.main_norm.w":"s"}}"#;
+    write(&index, index_text);
+    let incompatible = run(&args);
+    assert_eq!(incompatible.status.code(), Some(8));
+    assert!(text(&incompatible.stdout).starts_with("[spec-layout] provenance=measured src=model.safetensors.index.json"));
+    assert!(text(&incompatible.stderr).contains("[spec-layout] STOP:"));
+
+    let invalid_config = r#"{"num_nextn_predict_layers":"2"}"#;
+    write(&config, invalid_config);
+    let invalid = run(&args);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(text(&invalid.stdout).contains("[spec-layout] 부품집합=['main_norm']"));
+    assert!(text(&invalid.stderr).contains(&format!("File \"{}\"", root().join(&launcher).display())));
+    assert!(text(&invalid.stderr).ends_with("TypeError: unsupported operand type(s) for -: 'str' and 'int'\n"));
+    assert_eq!(std::fs::read_to_string(&index).unwrap(), index_text);
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), invalid_config);
+    assert_eq!(std::fs::read_dir(&model).unwrap().count(), 2);
+}
+
+#[test]
+fn role_and_track_launchers_keep_help_and_build_track_results() {
+    let s = scratch("role-track");
+    let rt = runtime_root(&s);
+    let run = |launcher: &str, args: &[&str]| launch_without_host_tools(&rt, &s.0, launcher, args);
+    let track = scripts("resolve_build_track.sh");
+    for (launcher, program, required) in [
+        (ROLE_LAUNCHER, "node_role_contract.sh", "evaluate"),
+        (track.as_str(), "resolve_build_track.sh", "--torch-pin"),
+    ] {
+        let help = run(launcher, &["--help"]);
+        assert_eq!(help.status.code(), Some(0));
+        assert!(help.stderr.is_empty());
+        assert!(text(&help.stdout).starts_with(&format!("usage: {program}")));
+        assert!(text(&help.stdout).contains(required));
+    }
+
+    let resolved = run(&track, &["--torch-pin=2.11.0", "--sm-arch", "12.1a"]);
+    assert_eq!(resolved.status.code(), Some(0));
+    assert!(resolved.stderr.is_empty());
+    let record = parse(&text(&resolved.stdout));
+    assert_eq!(string(at(at(&record, "build_track"), "decision")).as_deref(), Some("source-build"));
+    assert_eq!(string(at(at(&record, "source_build"), "torch_cuda_arch")).as_deref(), Some("12.1a"));
+
+    let missing = run(&track, &[]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(missing.stdout.is_empty());
+    let error = parse(&text(&missing.stderr));
+    assert!(string(at(&error, "error")).unwrap().contains("--torch-pin"));
+    assert_eq!(std::fs::read_dir(&s.0).unwrap().count(), 1, "only the runtime fixture");
+}
+
+#[test]
+fn runtime_patch_usage_errors_have_exit_two_without_writing_files() {
+    let s = scratch("patch-usage");
+    let rt = runtime_root(&s);
+    let launcher = scripts("validate_runtime_patch.sh");
+    let run = |args: &[&str]| launch_without_host_tools(&rt, &s.0, &launcher, args);
+    let help = run(&["--help"]);
+    assert_eq!(help.status.code(), Some(0));
+    assert!(help.stderr.is_empty());
+    assert!(text(&help.stdout).starts_with("usage: validate_runtime_patch.sh"));
+    for option in ["--patch", "--topology", "--config-dir", "--env-dir", "--resolution", "stamp", "verify"] {
+        assert!(text(&help.stdout).contains(option), "{option}");
+    }
+    for args in [&[][..], &["--unknown"][..], &["stamp", "--topology=mesh"][..]] {
+        let invalid = run(args);
+        assert!(usage_error(&invalid), "{}", text(&invalid.stderr));
+        assert!(invalid.stdout.is_empty());
+    }
+    assert_eq!(std::fs::read_dir(&s.0).unwrap().count(), 1, "only the runtime fixture");
 }
 
 /// The options sync_to_sub.sh passes to `regen_build_patches_src` (`snapshot-modules --canonical --snapshot --topology`,

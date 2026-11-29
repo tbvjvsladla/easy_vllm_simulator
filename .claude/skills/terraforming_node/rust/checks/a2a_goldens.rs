@@ -1,5 +1,5 @@
 //! The A2A control-plane parity stages (`ta` agent_control/providers · `tb` render_sub_env · `tc` canary, probe,
-//! staleness gate, hint equip · `td` relay) run against THIS crate's executables and compared with the committed goldens of the original
+//! staleness gate, hint equip · `td` relay) run against the owning crates' executables and compared with the committed goldens of the original
 //! Python (`.claude/rust/parity/data/<id>/`). Each case runs in a parity-style sandbox: a copy of the working tree (tracked +
 //! untracked, not ignored) with cwd = the copy, the case `setup` files written into it and the declared `outputs` compared as a
 //! file delta. No Python is executed — the goldens were captured once from the original programs.
@@ -22,6 +22,25 @@ fn repo() -> PathBuf {
 
 fn bin_dir() -> PathBuf {
     Path::new(env!("CARGO_BIN_EXE_relay")).parent().unwrap().to_path_buf()
+}
+
+/// These launchers live under terraforming_node but their executables are delivered by adversarial-benchmark.
+fn case_command(repo: &Path, root: &Path, entry: &str, prog: &str) -> Command {
+    let binary_override = match prog {
+        "campaign_init" => "CAMPAIGN_READ_BIN",
+        "campaign_template_validator" => "CAMPAIGN_VALIDATOR_BIN",
+        "manifest_contract" => "MANIFEST_CONTRACT_BIN",
+        _ => return Command::new(bin_dir().join(prog)),
+    };
+    let binary = repo.join(".claude/skills/adversarial-benchmark/rust/target/release").join(prog);
+    assert!(
+        binary.is_file(),
+        "missing owner binary {}; build adversarial-benchmark release binaries before replaying tc",
+        binary.display()
+    );
+    let mut command = Command::new("/bin/bash");
+    command.arg(root.join(entry)).env(binary_override, binary);
+    command
 }
 
 fn scrub_ts(s: &str) -> String {
@@ -180,7 +199,7 @@ fn run_stage(stage: &str) {
         }
         let outputs = strs(c.get("outputs"));
         let before = snapshot(&root, &outputs);
-        let mut cmd = Command::new(bin_dir().join(&prog));
+        let mut cmd = case_command(&repo, &root, &entry, &prog);
         cmd.args(strs(c.get("args")))
             .current_dir(&root)
             .env_remove("EASY_VLLM_SOURCE_ROOT")

@@ -421,7 +421,12 @@ fn install(area: &Area, exchanges: &[Exchange], repeat: bool) -> Standin {
     script.push(format!("*) {mismatch} ;;"));
     script.push("esac".to_string());
     let path = bin.join("docker");
-    std::fs::write(&path, format!("{}\n", script.join("\n"))).expect("the stand-in");
+    // Keep the writable descriptor in the writer child. Concurrent fixture children can
+    // otherwise inherit it during fork and make the executable fail with ETXTBSY.
+    let mut writer = command("/bin/bash", area, "");
+    writer.args(["-c", "exec /bin/cat > \"$1\"", "write-stand-in"]).arg(&path);
+    let written = finish(writer, Some(format!("{}\n", script.join("\n")).as_bytes()));
+    assert!(written.status.success(), "{}", String::from_utf8_lossy(&written.stderr));
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
     Standin {
         peer,
@@ -2129,6 +2134,50 @@ mod new_cases {
     }
 
     #[test]
+    fn public_cleanup_launcher_keeps_parser_streams_and_dry_run_effects() {
+        let work = lab("cleanup-launcher", &table_exchanges(), false);
+        let launcher = "node/.claude/skills/vllm-recipe-explorer/scripts/cleanup_docker.sh";
+        put(&work.area.root, launcher, include_bytes!("../../../scripts/cleanup_docker.sh"));
+        let executable = PathBuf::from(layout_name(&work.area.root, "cleanup_docker"));
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_cleanup_docker"), executable).unwrap();
+        let run = |args: &[&str]| {
+            let mut child = command("/bin/bash", &work.area, &bin_path(&work.standin));
+            child.arg(launcher).args(args).env("COLUMNS", "80");
+            finish(child, None)
+        };
+
+        let help = run(&["-h"]);
+        assert_eq!(help.status.code(), Some(0));
+        assert!(help.stderr.is_empty());
+        let help_text = String::from_utf8(help.stdout).unwrap();
+        assert!(help_text.starts_with("usage: cleanup_docker.sh"));
+        for option in ["--apply", "--keep", "--cache-age-hours"] {
+            assert!(help_text.contains(option), "{option}");
+        }
+        for bad in ["--bogus", "--keep"] {
+            let invalid = run(&["--apply", bad]);
+            assert_eq!(invalid.status.code(), Some(2));
+            assert!(invalid.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&invalid.stderr).contains(bad));
+        }
+        assert!(work.standin.calls().is_empty());
+
+        let dry = run(&["--keep=easy-vllm:keepme"]);
+        assert_eq!(dry.status.code(), Some(0));
+        assert!(dry.stderr.is_empty());
+        let report = String::from_utf8(dry.stdout).unwrap();
+        assert!(report.contains("KEEP  easy-vllm:keepme"));
+        assert!(report.contains("DRY-RUN"));
+        assert_eq!(work.standin.calls(), [
+            vec!["ps", "-a", "--format", "{{.Image}}"],
+            vec!["image", "ls", "-a", "--format", "{{json .}}"],
+            vec!["system", "df"],
+        ]);
+        assert!(!work.standin.state().mismatch);
+    }
+
+    #[test]
     fn the_dry_run_table_is_the_original_text_with_code_point_padding_str_of_any_json_value_and_dangling_targets(
     ) {
         let work = lab("table", &table_exchanges(), false);
@@ -3167,7 +3216,7 @@ mod events_cases {
 
     /// The same with the arguments as JSON texts (a lone surrogate can be said in JSON only).
     fn main_request_json(work: &Lab, args: &[String]) -> String {
-        let mut argv = vec![jstr("cleanup_docker.py")];
+        let mut argv = vec![jstr("cleanup_docker.sh")];
         argv.extend(args.iter().cloned());
         request(
             1,

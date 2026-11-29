@@ -6,8 +6,7 @@
 //!
 //! The rows that ask the owners (`node_identity.sh` run for real, the node-role contract through the native
 //! `role-contract` library after the owner-file lookup) need the installed owners: `CLASSIFY_CELL_SCRIPTS_DIR` (the
-//! scripts directory the original found from its own file). A missing variable fails the check (`NOT_RUN`), it never
-//! skips a row.
+//! scripts directory the original found from its own file), or the scripts from the Cargo checkout.
 //!
 //! Row selection (checks only, for a narrow delta run): `CLASSIFY_CELL_ONLY_ROWS` (comma-separated owner/pure row ids)
 //! and `CLASSIFY_CELL_ONLY_CLI` (comma-separated command-line case ids) restrict the replay to those ids; unset means
@@ -17,6 +16,7 @@
 
 #[path = "common.rs"]
 mod common;
+mod fixture_inputs;
 
 use common::{command, data_path, wire_file, wire_integer, wire_record, wire_same};
 use std::path::{Path, PathBuf};
@@ -83,13 +83,24 @@ fn replace_bytes(haystack: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The installed owner configuration; absent variables fail the check.
+fn scripts_dir() -> PathBuf {
+    fixture_inputs::required_path(
+        SCRIPTS_DIR_ENV,
+        std::env::var_os(SCRIPTS_DIR_ENV),
+        "../scripts",
+        Path::is_dir,
+    )
+}
+
+/// Use the same installed scripts for the in-process owner and the executable replays.
 fn installed_owners() -> Owners {
-    assert!(
-        std::env::var_os(SCRIPTS_DIR_ENV).is_some_and(|value| !value.is_empty()),
-        "NOT_RUN: {SCRIPTS_DIR_ENV} is not set; the owner rows need the installed owners (no row is skipped)"
-    );
-    Owners::from_environment()
+    let scripts = scripts_dir();
+    let owners = Owners::new(Some(agent_runtime_support::text::CodePointString::from_surrogateescape(
+        scripts.as_os_str().as_encoded_bytes(),
+    )));
+    assert!(owners.node_identity_resolver().expect("owner lookup").is_some(),
+        "NOT_RUN: no node identity owner for {}", scripts.display());
+    owners
 }
 
 /// The ids a restricted run replays (`None`: every row).
@@ -379,8 +390,8 @@ fn stderr_equal(actual: &[u8], expected: &[u8]) -> bool {
 /// after-tree of the staged directory (the program runs with `COLUMNS=80`).
 #[test]
 fn cli_cases_equal_the_original() {
-    let owners = installed_owners();
-    let _ = owners;
+    let _ = installed_owners();
+    let scripts = scripts_dir();
     let cases = match wire_file(&data_path("classify_cell/cli_cases.json")) {
         Record::Array(cases) => cases,
         other => panic!("cases are not a list: {}", other.type_name()),
@@ -416,6 +427,7 @@ fn cli_cases_equal_the_original() {
             .collect();
         let output = command(bin, Some("80"), &argv)
             .current_dir(&root)
+            .env(SCRIPTS_DIR_ENV, &scripts)
             .output()
             .expect("run");
         let normalise = |bytes: &[u8]| replace_bytes(bytes, root_text.as_bytes(), b"@ROOT@");
@@ -457,6 +469,7 @@ fn self_test_transcript_equals_the_original() {
     let _ = installed_owners();
     let bin = env!("CARGO_BIN_EXE_classify_cell");
     let output = command(bin, Some("80"), &["--self-test".to_string()])
+        .env(SCRIPTS_DIR_ENV, scripts_dir())
         .output()
         .expect("run");
     let expected =

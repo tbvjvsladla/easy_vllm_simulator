@@ -4,8 +4,7 @@
 //! traceback projected as the references define it) and the whole tree afterwards are compared. None of them reaches
 //! the network: a declared version needs none.
 //!
-//! The self-test reads the shipped pin record through `GUIDELLM_RECORD_PATH`, which the environment of the check run
-//! must name (`NOT_RUN` otherwise): the binary has no other default in this tree.
+//! The self-test reads the shipped pin record from the Cargo checkout or `GUIDELLM_RECORD_PATH`.
 //!
 //! The remaining tests characterise what the references do not record: which record path wins, the abbreviations of
 //! argparse, and that an empty `--version` takes the latest-release branch (aimed at a closed loopback proxy port, so no
@@ -13,6 +12,7 @@
 
 #[path = "guidellm_release_common.rs"]
 mod common;
+mod fixture_inputs;
 
 use common::*;
 use std::process::{Command, Output};
@@ -57,8 +57,13 @@ fn exit_code(case: &Record) -> i32 {
 }
 
 fn require_shipped_record() -> std::ffi::OsString {
-    let path = std::env::var_os(RECORD_ENV).filter(|path| std::path::Path::new(path).is_file());
-    path.unwrap_or_else(|| panic!("NOT_RUN: {RECORD_ENV} must name the shipped pin record"))
+    fixture_inputs::required_path(
+        RECORD_ENV,
+        std::env::var_os(RECORD_ENV),
+        "../bench_tool_pin.json",
+        |path| path.metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0),
+    )
+    .into_os_string()
 }
 
 fn run_case(case: &Record, record: &std::ffi::OsString) -> (Scratch, Output) {

@@ -173,17 +173,22 @@ fn renamed(name: &str) -> String {
 }
 
 fn stub_report(tree: &Path, py: &str) -> Value {
+    report_with_command_failure(tree, py, None)
+}
+
+fn report_with_command_failure(tree: &Path, py: &str, failed_command: Option<&str>) -> Value {
     let run = |name: &str, argv: &[String], expected: &[i64], cwd: &Path, env: &[(&str, &str)]| -> Value {
         let mut e: Vec<i64> = expected.to_vec();
         e.sort();
+        let failed = failed_command == Some(name);
         let mut envd = Map::new();
         for (k, v) in env {
             envd.insert(k.to_string(), json_str(v));
         }
         dict(vec![
             ("name", json_str(name)),
-            ("ok", Value::Bool(true)),
-            ("rc", json_int(0)),
+            ("ok", Value::Bool(!failed)),
+            ("rc", json_int(if failed { 1 } else { 0 })),
             ("expected_rc", list_ints(&e)),
             ("argv", Value::Array(argv.iter().map(|a| json_str(a)).collect())),
             ("cwd", json_str(&cwd.to_string_lossy())),
@@ -200,6 +205,13 @@ fn stub_report(tree: &Path, py: &str) -> Value {
     let hooks = Hooks { run: &run, gitless: &gitless, flag_issued: &flag };
     let report = verify_with(tree, &hooks).expect("no uncaught exception");
     norm(&report, tree, py)
+}
+
+fn failed_checks(report: &Value) -> Vec<Value> {
+    items(get(report, "checks"))
+        .into_iter()
+        .filter(|check| get(check, "ok") == &Value::Bool(false))
+        .collect()
 }
 
 fn port_single_up_calls(tree: &Path) {
@@ -226,7 +238,12 @@ fn compare_reports(golden_name: &str, mutate: bool) {
     let got = stub_report(&tree.0, py);
     let want = get(&g, "report");
     for key in ["schema_version", "repo", "verdict"] {
-        assert_eq!(dumps(get(&got, key)), dumps(get(want, key)), "{golden_name}: top-level {key}");
+        assert_eq!(
+            dumps(get(&got, key)),
+            dumps(get(want, key)),
+            "{golden_name}: top-level {key}; failed checks: {}",
+            dumps(&Value::Array(failed_checks(&got)))
+        );
     }
     let gc: Vec<Value> = items(get(&got, "checks")).into_iter().filter(|c| !ADDED_CHECKS.contains(&st(get(c, "name")).as_str())).collect();
     for added in ADDED_CHECKS {
@@ -318,6 +335,55 @@ fn missing_policy_launcher_fails_closed() {
 #[test]
 fn verify_static_failing_branches_match_original() {
     compare_reports("verify_static_mutated.json", true);
+}
+
+#[test]
+fn current_wiki_checks_have_ordered_native_commands_and_report_child_failure() {
+    let tree = frozen_tree("HEAD", "native-wiki");
+    let report = report_with_command_failure(&tree.0, "/unused-python-golden-stub", None);
+    assert_eq!(
+        st(get(&report, "verdict")), "PASS",
+        "failed checks: {}", dumps(&Value::Array(failed_checks(&report)))
+    );
+    let checks = items(get(&report, "checks"));
+    let names: Vec<_> = checks.iter().map(|check| st(get(check, "name"))).collect();
+    let wiki_checks = [
+        "wiki_native_shelf_and_transport",
+        "wiki_native_format_check",
+        "wiki_doc_naming_selftest",
+    ];
+    let first = names.iter().position(|name| name == wiki_checks[0]).unwrap();
+    assert_eq!(names[first..first + wiki_checks.len()], wiki_checks);
+    let wiki_shelf = [
+        "cargo", "test", "--locked", "--offline", "--release", "--lib", "--test", "shelf_checks",
+        "--test", "search_cli_checks", "--test", "transport_checks", "--", "--skip", "ts_shelf_recovery",
+    ];
+    let wiki_format = ["cargo", "test", "--locked", "--offline", "--release", "--test", "format_checks"];
+    let wiki_naming = ["bash", ".claude/skills/wiki-desk/rust/launch.sh", "wiki-doc-naming", "--self-test"];
+    for (index, argv) in [&wiki_shelf[..], &wiki_format[..], &wiki_naming[..]].into_iter().enumerate() {
+        let check = &checks[first + index];
+        assert_eq!(items(get(check, "argv")).iter().map(st).collect::<Vec<_>>(), argv);
+        assert_eq!(items(get(check, "expected_rc")), [json_int(0)]);
+    }
+    for name in wiki_checks {
+        let report = report_with_command_failure(&tree.0, "/unused-python-golden-stub", Some(name));
+        assert_eq!(st(get(&report, "verdict")), "FAIL");
+        let failed = failed_checks(&report);
+        assert_eq!(failed.len(), 1, "{}", dumps(&Value::Array(failed.clone())));
+        assert_eq!(st(get(&failed[0], "name")), name);
+        assert_eq!(get(&failed[0], "rc"), &json_int(1));
+    }
+
+    let native_replacement = ".claude/skills/vllm-recipe-explorer/scripts/cleanup_docker.sh";
+    let relocation = checks.iter().find(|c| st(get(c, "name")) == "local_exact_relocation_replacements").unwrap();
+    assert_eq!(get(relocation, "ok"), &Value::Bool(true));
+    let legacy = frozen_tree("b1f3563e", "legacy-relocation");
+    let missing = stub_report(&legacy.0, "/unused-python-golden-stub");
+    assert_eq!(st(get(&missing, "verdict")), "FAIL");
+    let failed = failed_checks(&missing);
+    let relocation = failed.iter().find(|c| st(get(c, "name")) == "local_exact_relocation_replacements").unwrap();
+    assert!(items(get(relocation, "expected")).iter().any(|p| st(p) == native_replacement));
+    assert!(!items(get(relocation, "actual")).iter().any(|p| st(p) == native_replacement));
 }
 
 #[test]

@@ -640,11 +640,18 @@ mod fixture_and_program {
     fn the_normal_bench_program_reports_a_tiny_run_and_refuses_a_wrong_row_without_a_report() {
         // TEST-INTERNAL benchmark children (not official): exactly one measuring process (one round, one iteration of one call) and one refused row
         // process that never reaches a timer.
-        let dir = PathBuf::from(
-            std::env::var("TMPDIR").expect("TMPDIR must name the private temporary directory"),
-        )
-        .join(format!("version_checks_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let parent = PathBuf::from(
+            std::env::var_os("TMPDIR").unwrap_or_else(|| env!("CARGO_TARGET_TMPDIR").into()),
+        );
+        assert!(!parent.as_os_str().is_empty(), "TMPDIR must name a directory");
+        let dir = (0..)
+            .map(|serial| parent.join(format!("version_checks_{}_{serial}", std::process::id())))
+            .find(|path| match std::fs::create_dir(path) {
+                Ok(()) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+                Err(error) => panic!("create {}: {error}", path.display()),
+            })
+            .unwrap();
         let tiny = |wrong: bool| {
             let mut rows = fixture_rows();
             let Argument::List(listed) = &mut rows else {
@@ -672,6 +679,9 @@ mod fixture_and_program {
             std::fs::write(&path, text).unwrap();
             std::process::Command::new(env!("CARGO_BIN_EXE_upstream_version_bench"))
                 .args(["--fixture", path.to_str().unwrap(), "--rounds", "1"])
+                .env_clear()
+                .env("PATH", "")
+                .current_dir(&dir)
                 .output()
                 .expect("the program runs")
         };

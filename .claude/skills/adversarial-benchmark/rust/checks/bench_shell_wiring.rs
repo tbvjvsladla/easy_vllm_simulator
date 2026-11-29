@@ -1,7 +1,8 @@
 //! The wiring between the installed shell scripts and the native `bench_shell`: what the scripts call, how the
 //! launcher finds the program and what it does when the program is missing or cannot run. The installed skill is
-//! the one `BENCH_SHELL_WIRING_ROOT` names, or else `BENCH_VERIFY_REPO_ROOT` (a missing variable fails the check; an
-//! absent installation must never read as a pass).
+//! the Cargo checkout, unless `BENCH_SHELL_WIRING_ROOT` or `BENCH_VERIFY_REPO_ROOT` points to an explicit installation.
+
+mod fixture_inputs;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -24,12 +25,14 @@ const KEPT_INLINE: [(&str, &str); 2] = [
 ];
 
 fn scripts_dir() -> PathBuf {
-    let root = std::env::var_os("BENCH_SHELL_WIRING_ROOT")
-        .or_else(|| std::env::var_os("BENCH_VERIFY_REPO_ROOT"))
-        .unwrap_or_else(|| {
-            panic!("NOT_RUN: BENCH_SHELL_WIRING_ROOT names no installed repository")
-        });
-    PathBuf::from(root).join(".claude/skills/adversarial-benchmark/scripts")
+    let root = fixture_inputs::required_path(
+        "BENCH_SHELL_WIRING_ROOT",
+        std::env::var_os("BENCH_SHELL_WIRING_ROOT")
+            .or_else(|| std::env::var_os("BENCH_VERIFY_REPO_ROOT")),
+        "../../../..",
+        Path::is_dir,
+    );
+    root.join(".claude/skills/adversarial-benchmark/scripts")
 }
 
 fn source(name: &str) -> String {

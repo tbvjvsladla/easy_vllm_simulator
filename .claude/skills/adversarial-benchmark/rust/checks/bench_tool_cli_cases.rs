@@ -5,16 +5,22 @@
 //!
 //! The container engine is a script placed first on `PATH` of the child (a command and side-effect fixture only: it
 //! answers from three environment variables, starts nothing, queries no image and uses no network). The binary
-//! knows nothing of it. The two cases that use the shipped pin read it through `BENCH_TOOL_PIN_PATH`, which the
-//! environment of the check run must name (`NOT_RUN` otherwise): the binary has no other default in this tree.
+//! knows nothing of it. The two cases that use the shipped pin read it from the Cargo checkout or `BENCH_TOOL_PIN_PATH`.
 
 #[path = "bench_tool_common.rs"]
 mod common;
+mod fixture_inputs;
 
 use common::*;
 use std::process::{Command, Output};
 
 const PIN_ENV: &str = "BENCH_TOOL_PIN_PATH";
+
+fn shipped_pin() -> std::path::PathBuf {
+    fixture_inputs::required_path(PIN_ENV, std::env::var_os(PIN_ENV), "../bench_tool_pin.json", |path| {
+        path.metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+    })
+}
 
 fn run(scratch: &Scratch, argv: &[Record], environment: &Record) -> Output {
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -29,6 +35,7 @@ fn run(scratch: &Scratch, argv: &[Record], environment: &Record) -> Output {
         )
         .current_dir(&scratch.root)
         .env("PATH", search)
+        .env(PIN_ENV, shipped_pin())
         .env_remove("COLUMNS")
         .env_remove("LINES");
     for (name, value) in environment.members() {
@@ -62,16 +69,8 @@ fn exit_code(case: &Record) -> i32 {
     }
 }
 
-fn require_shipped_pin() {
-    assert!(
-        std::env::var_os(PIN_ENV).is_some_and(|path| std::path::Path::new(&path).is_file()),
-        "NOT_RUN: {PIN_ENV} must name the shipped pin file"
-    );
-}
-
 #[test]
 fn every_invocation_matches_the_original_streams_status_and_tree() {
-    require_shipped_pin();
     let cases = list(read_json("cli_cases.json"));
     assert_eq!(cases.len(), 45);
     let mut failures = Vec::new();
@@ -103,11 +102,11 @@ fn every_invocation_matches_the_original_streams_status_and_tree() {
 
 #[test]
 fn the_self_test_prints_what_the_original_printed() {
-    require_shipped_pin();
     let scratch = Scratch::new("selftest");
     let output = Command::new(env!("CARGO_BIN_EXE_resolve_bench_tool"))
         .arg("--self-test")
         .current_dir(&scratch.root)
+        .env(PIN_ENV, shipped_pin())
         .output()
         .expect("run");
     assert_eq!(output.status.code(), Some(0));

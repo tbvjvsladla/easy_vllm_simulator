@@ -320,7 +320,7 @@ pub fn codex_discovery_checks(root: &Path) -> Value {
                     if string_of("approval_policy") != Some("never") {
                         defects.push("main-approval-policy".into());
                     }
-                    if config.contains_key("permissions") {
+                    if config.get("permissions").is_some_and(|value| !approved_main_profile(value)) {
                         defects.push("unexpected-custom-permission-profiles".into());
                     }
                     if config.contains_key("sandbox_mode") || config.contains_key("sandbox_workspace_write") {
@@ -331,6 +331,49 @@ pub fn codex_discovery_checks(root: &Path) -> Value {
         },
     }
     dict(vec![("name", s("codex_entry_and_skill_closure")), ("ok", b(defects.is_empty())), ("defects", list_strs(&defects))])
+}
+
+/// Match the filesystem and network tables rendered by terraforming's c22_permissions::main_profile.
+/// Distribution checks also run on Gitless copies, so check the declared path layout here.
+/// The C22 invocation gate checks the canonical installed workspace before selecting the profile.
+fn approved_main_profile(value: &toml::Value) -> bool {
+    const WRITE_ROOTS: &[&str] = &[
+        ".claude/rules", ".claude/rust", ".claude/schemas", ".claude/skills",
+        ".claude/policies", ".claude/runtime", ".git",
+    ];
+    const READ_ONLY: &[&str] = &[".git/config", ".git/config.worktree", ".git/hooks"];
+
+    let Some(profiles) = value.as_table().filter(|profiles| profiles.len() == 1) else {
+        return false;
+    };
+    let Some(profile) = profiles.get("c22-b-main").and_then(toml::Value::as_table) else {
+        return false;
+    };
+    let Some(filesystem) = profile.get("filesystem").and_then(toml::Value::as_table) else {
+        return false;
+    };
+    let Some(network) = profile.get("network").and_then(toml::Value::as_table) else {
+        return false;
+    };
+    if profile.len() != 2 || network.len() != 1
+        || network.get("enabled").and_then(toml::Value::as_bool) != Some(false)
+    {
+        return false;
+    }
+    let Some(workspace) = filesystem.keys().find_map(|path| path.strip_suffix("/.git")) else {
+        return false;
+    };
+    if !workspace.strip_prefix('/').is_some_and(|path| {
+        path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+            && !path.chars().any(|c| c.is_control() || "\\*?[]{}".contains(c))
+    }) {
+        return false;
+    }
+    let access = |path: &str| filesystem.get(path).and_then(toml::Value::as_str);
+    filesystem.len() == 1 + WRITE_ROOTS.len() + READ_ONLY.len()
+        && access(":root") == Some("read")
+        && WRITE_ROOTS.iter().all(|rel| access(&format!("{workspace}/{rel}")) == Some("write"))
+        && READ_ONLY.iter().all(|rel| access(&format!("{workspace}/{rel}")) == Some("read"))
 }
 
 /// The crate's short message on one line, with the line and column of the error's start when it has a span.

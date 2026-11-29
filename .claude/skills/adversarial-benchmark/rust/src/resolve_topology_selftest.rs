@@ -62,8 +62,9 @@ const CALLERS: [&str; 6] = [
 const RESOLVER_SCRIPTS: [&str; 2] = ["resolve_topology.sh", "resolve_topology_api.sh"];
 /// The scripts of the tools the callers reach after the resolver (repeat axis, measurement presets), copied byte for
 /// byte from the repository root's scripts directory.
-const DEPENDENCY_SCRIPTS: [&str; 5] = [
+const DEPENDENCY_SCRIPTS: [&str; 6] = [
     "bench_shell.sh",
+    "bench_serve.sh",
     "repeat_axis.sh",
     "repeat_axis_api.sh",
     "bench_preset.sh",
@@ -738,7 +739,7 @@ fn build_caller_checkout(
     git(&root, &["add", "-A"])?;
     write_file(
         &root.join("output/multi/manifest.yaml"),
-        "self_role: main\ntopology: multi\n",
+        "self_role: main\ntopology: multi\nbuild_method: docker\ndocker_capable: true\n",
         None,
     )?;
     write_file(

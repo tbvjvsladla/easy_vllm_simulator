@@ -11,7 +11,7 @@
 //!   name of case B059) is compared as the exact owned `parent/prefix` followed by eight characters of `[a-z0-9_]`, and only there.
 //!
 //! The replay needs `UPSTREAM_R36_REFERENCE` (the capture directory) and `UPSTREAM_R36_REPLAY_OUT` (an empty directory for the fresh roots);
-//! without them it reports NOT_RUN and passes nothing.
+//! both are required. Each replay must own its output directory.
 
 use upstream_runtime::tagged::read as loads;
 use upstream_runtime::tagged::Argument;
@@ -536,14 +536,21 @@ fn project_random(stderr: &str, root: &str) -> String {
 
 #[test]
 fn replay_saved_captures() {
-    let (Some(reference), Some(output)) = (
-        std::env::var_os("UPSTREAM_R36_REFERENCE"),
-        std::env::var_os("UPSTREAM_R36_REPLAY_OUT"),
-    ) else {
-        eprintln!("NOT_RUN: UPSTREAM_R36_REFERENCE and UPSTREAM_R36_REPLAY_OUT are not set");
-        return;
+    let required_dir = |name| {
+        let path = std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| panic!("NOT_RUN: {name} must name a directory"));
+        assert!(path.is_dir(), "NOT_RUN: {name} is not a directory: {}", path.display());
+        path
     };
-    let (reference, output) = (PathBuf::from(reference), PathBuf::from(output));
+    let reference = required_dir("UPSTREAM_R36_REFERENCE");
+    let output = required_dir("UPSTREAM_R36_REPLAY_OUT");
+    assert!(
+        fs::read_dir(&output).unwrap().next().is_none(),
+        "UPSTREAM_R36_REPLAY_OUT must name an empty directory: {}",
+        output.display()
+    );
     let mut ids: Vec<String> = fs::read_dir(&reference)
         .unwrap()
         .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
@@ -562,8 +569,10 @@ fn replay_saved_captures() {
         let case = reference.join(id);
         let execution = json(&case.join("execution.json"));
         let saved_root = string(field(&execution, "cwd"));
-        let fresh = output.join(id).join("root");
-        fs::create_dir_all(&fresh).unwrap();
+        let case_output = output.join(id);
+        fs::create_dir(&case_output).unwrap();
+        let fresh = case_output.join("root");
+        fs::create_dir(&fresh).unwrap();
         let fresh_text = fresh.to_string_lossy().into_owned();
         let before = rebuild(&fresh, &json(&case.join("prepared.json")), &saved_root);
         let argv: Vec<OsString> = items(field(&execution, "argv"))

@@ -3,7 +3,7 @@
 //!
 //! Every scenario edits only a private copy of the sources in a scratch tree (the actual sources are read, never
 //! changed) and runs this package's binary with the sources named by the environment variables of the self-test.
-//! The actual sources come from the environment of the run (`NOT_RUN` when it does not name them).
+//! The sources default to the Cargo checkout and build, with explicit overrides for installed layouts.
 
 #[path = "resolve_topology_common.rs"]
 mod common;
@@ -14,13 +14,6 @@ use std::process::{Command, Output};
 
 const CLI: &str = env!("CARGO_BIN_EXE_resolve_topology");
 const API: &str = env!("CARGO_BIN_EXE_resolve_topology_api");
-
-fn source(name: &str) -> PathBuf {
-    std::env::var_os(name)
-        .map(PathBuf::from)
-        .filter(|path| path.exists())
-        .unwrap_or_else(|| panic!("NOT_RUN: {name} must name the actual source of the self-test"))
-}
 
 /// Private copies: a scripts directory (every file of the actual one) the scenarios may edit.
 fn copy_scripts(scratch: &Scratch) -> PathBuf {

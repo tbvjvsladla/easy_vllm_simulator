@@ -5,9 +5,7 @@
 //! projected as the references define it: the text before the traceback and its last line) and the whole tree
 //! afterwards are compared.
 //!
-//! The `--self-test` case reads the checkout of the run (`RESOLVE_TOPOLOGY_REPO_ROOT`, `_SCRIPTS_DIR`, `_RUNTIME_DIR`
-//! name the actual sources; `NOT_RUN` when they are not set). The binary under test is the one Cargo built for this
-//! package (`CARGO_BIN_EXE_...`); the self-test copies that very binary and the API binary Cargo built.
+//! The `--self-test` case reads the Cargo checkout and binaries, with explicit overrides for the repository, scripts and runtime.
 
 #[path = "resolve_topology_common.rs"]
 mod common;
@@ -17,12 +15,6 @@ use std::process::{Command, Output};
 
 const CLI: &str = env!("CARGO_BIN_EXE_resolve_topology");
 const API: &str = env!("CARGO_BIN_EXE_resolve_topology_api");
-const SOURCES: [&str; 3] = [
-    "RESOLVE_TOPOLOGY_REPO_ROOT",
-    "RESOLVE_TOPOLOGY_SCRIPTS_DIR",
-    "RESOLVE_TOPOLOGY_RUNTIME_DIR",
-];
-
 fn run(scratch: &Scratch, argv: &[Record]) -> Output {
     let mut command = Command::new(CLI);
     command
@@ -33,6 +25,9 @@ fn run(scratch: &Scratch, argv: &[Record]) -> Output {
         .env_remove("RESOLVE_TOPOLOGY_BIN")
         .env_remove("COLUMNS")
         .env_remove("LINES");
+    for name in SOURCES {
+        command.env(name, source(name));
+    }
     // the frozen resolutions that declare an owner answer are judged by the check-only stand-in of the native helper
     match helper_for(scratch) {
         Some(stub) => command.env("RESOLVE_TOPOLOGY_PARITY_BIN", stub),
@@ -73,18 +68,8 @@ fn exit_code(case: &Record) -> i32 {
     }
 }
 
-fn require_sources() {
-    for name in SOURCES {
-        assert!(
-            std::env::var_os(name).is_some_and(|value| std::path::Path::new(&value).exists()),
-            "NOT_RUN: {name} must name the actual source of the self-test"
-        );
-    }
-}
-
 #[test]
 fn every_invocation_matches_the_original_streams_status_and_tree() {
-    require_sources();
     let cases = list(read_json("cli_cases.json"));
     assert_eq!(cases.len(), 33);
     let mut failures = Vec::new();
@@ -116,7 +101,6 @@ fn every_invocation_matches_the_original_streams_status_and_tree() {
 
 #[test]
 fn the_selftest_transcript_is_the_originals_and_nothing_goes_to_standard_error() {
-    require_sources();
     let scratch = Scratch::new("selftest");
     let output = run(&scratch, &[record_text("--self-test")]);
     assert_eq!(output.status.code(), Some(0));

@@ -13,6 +13,27 @@ use std::path::{Path, PathBuf};
 pub use sweep_stop::campaign_record::record_text;
 use sweep_stop::pyfs::os_string;
 
+#[path = "fixture_inputs.rs"]
+mod fixture_inputs;
+
+pub const SOURCES: [&str; 3] = [
+    "RESOLVE_TOPOLOGY_REPO_ROOT",
+    "RESOLVE_TOPOLOGY_SCRIPTS_DIR",
+    "RESOLVE_TOPOLOGY_RUNTIME_DIR",
+];
+
+pub fn source(name: &str) -> PathBuf {
+    let default = match name {
+        "RESOLVE_TOPOLOGY_REPO_ROOT" => Path::new("../../../.."),
+        "RESOLVE_TOPOLOGY_SCRIPTS_DIR" => Path::new("../scripts"),
+        "RESOLVE_TOPOLOGY_RUNTIME_DIR" => Path::new(env!("CARGO_BIN_EXE_resolve_topology"))
+            .parent()
+            .expect("Cargo executable directory"),
+        _ => panic!("unknown resolve_topology source {name}"),
+    };
+    fixture_inputs::required_path(name, std::env::var_os(name), default, Path::is_dir)
+}
+
 pub fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("checks")

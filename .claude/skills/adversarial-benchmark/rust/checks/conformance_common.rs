@@ -140,12 +140,16 @@ impl Drop for Tree {
     }
 }
 
-/// The scripts directory of the installation whose sources the checks read (environment `CONFORMANCE_SCRIPTS_DIR`).
+#[path = "fixture_inputs.rs"]
+mod fixture_inputs;
+
+/// The scripts directory of the installation whose sources the checks read.
 pub fn installed_scripts_dir() -> PathBuf {
-    PathBuf::from(
-        std::env::var_os("CONFORMANCE_SCRIPTS_DIR").unwrap_or_else(|| {
-            panic!("NOT_RUN: CONFORMANCE_SCRIPTS_DIR names no installed scripts directory")
-        }),
+    fixture_inputs::required_path(
+        "CONFORMANCE_SCRIPTS_DIR",
+        std::env::var_os("CONFORMANCE_SCRIPTS_DIR"),
+        "../scripts",
+        Path::is_dir,
     )
 }
 

@@ -196,9 +196,31 @@ fn codex_defects(s: &Scratch, config: Option<&str>) -> Vec<String> {
 const PERMISSIONS: &str = "default_permissions = \":danger-full-access\"\n";
 const APPROVAL: &str = "approval_policy = \"never\"\n";
 
-/// The four facts `verify_distribution` reads from `.codex/config.toml` (evs-rust-261122 c7): `default_permissions` and
-/// `approval_policy` are those strings, and neither a top-level `permissions` key nor a legacy sandbox key is present.
-/// Each broken fact is its own defect; the checkout's own config has none.
+#[test]
+fn retired_policy_date_options_fail_before_creating_the_report() {
+    let s = failing_checkout();
+    let report = s.0.join("report.json");
+    for old in [&["--policy-as-of", "2026-11-16"][..], &["--policy-as-of=2026-11-16"][..], &["--pol", "2026-11-16"][..]] {
+        let output = Command::new("/bin/bash")
+            .arg(s.0.join(LAUNCHER_REL))
+            .args(["--json-out", report.to_str().unwrap()])
+            .args(old)
+            .env_clear()
+            .env("PATH", "")
+            .env("VERIFY_DISTRIBUTION_BIN", env!("CARGO_BIN_EXE_verify_distribution"))
+            .current_dir(&s.0)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("Usage: verify_distribution.sh"), "{stderr}");
+        assert!(stderr.contains(old[0].split('=').next().unwrap()), "{stderr}");
+        assert!(!report.exists());
+    }
+}
+
+/// The config retains the built-in default, disables approvals, and rejects legacy overrides and unapproved custom profiles.
 #[test]
 fn the_codex_config_facts_are_each_a_named_defect() {
     let s = codex_root();
@@ -219,6 +241,60 @@ fn the_codex_config_facts_are_each_a_named_defect() {
     ];
     for (text, defect) in cases {
         assert_eq!(codex_defects(&s, Some(&text)), [defect], "{text}");
+    }
+}
+
+#[test]
+fn c22_main_is_optional_and_requires_the_complete_restricted_profile() {
+    let s = codex_root();
+    let plain = format!("{PERMISSIONS}{APPROVAL}");
+    assert!(codex_defects(&s, Some(&plain)).is_empty());
+    let config = format!("{plain}
+[permissions.c22-b-main.filesystem]
+\":root\" = \"read\"
+\"/fixture/main/.claude/rules\" = \"write\"
+\"/fixture/main/.claude/rust\" = \"write\"
+\"/fixture/main/.claude/schemas\" = \"write\"
+\"/fixture/main/.claude/skills\" = \"write\"
+\"/fixture/main/.claude/policies\" = \"write\"
+\"/fixture/main/.claude/runtime\" = \"write\"
+\"/fixture/main/.git\" = \"write\"
+\"/fixture/main/.git/config\" = \"read\"
+\"/fixture/main/.git/config.worktree\" = \"read\"
+\"/fixture/main/.git/hooks\" = \"read\"
+
+[permissions.c22-b-main.network]
+enabled = false
+");
+    assert!(codex_defects(&s, Some(&config)).is_empty());
+    let makes_default = config.replace(":danger-full-access", "c22-b-main");
+    assert_eq!(codex_defects(&s, Some(&makes_default)), ["main-permission-profile"]);
+    let extra_profile = format!("{config}\n[permissions.c22-b-sub]\n");
+    assert_eq!(codex_defects(&s, Some(&extra_profile)), ["unexpected-custom-permission-profiles"]);
+    for (old, new) in [
+        ("c22-b-main", "c22-b-sub"),
+        ("enabled = false", "enabled = true"),
+        ("enabled = false", "enabled = \"false\""),
+        ("enabled = false", "enabled = false\nextra = true"),
+        ("enabled = false", ""),
+        ("\":root\" = \"read\"", "\":root\" = \"write\""),
+        ("\"/fixture/main/.git/config\" = \"read\"", "\"/fixture/main/.git/config\" = \"write\""),
+        ("\"/fixture/main/.git/config.worktree\" = \"read\"", ""),
+        ("\"/fixture/main/.git/hooks\" = \"read\"", ""),
+        ("\"/fixture/main/.claude/rust\" = \"write\"", ""),
+        ("\"/fixture/main/.claude/rust\"", "\"/other/workspace/.claude/rust\""),
+        ("/fixture/main/", "fixture/main/"),
+        ("/fixture/main/", "/fixture/../main/"),
+        ("/fixture/main/", "/fixture/*/"),
+        ("[permissions.c22-b-main.network]", "[permissions.c22-b-main]\nextends = \":workspace\"\n[permissions.c22-b-main.network]"),
+        ("\":root\" = \"read\"", "\":root\" = \"read\"\n\"/fixture/main\" = \"write\""),
+    ] {
+        let changed = config.replace(old, new);
+        assert_ne!(changed, config);
+        assert_eq!(
+            codex_defects(&s, Some(&changed)), ["unexpected-custom-permission-profiles"],
+            "changed {old:?} to {new:?}"
+        );
     }
 }
 
