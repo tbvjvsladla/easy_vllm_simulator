@@ -560,7 +560,7 @@ pub fn run_session(
 ) -> Result<Map<String, Value>, SessionError> {
     let trial = match run_session_with_candidate(ModelJson::Native(candidate), simlog_dir, trial_number, opts)? {
         ModelJson::Native(trial) => trial,
-        ModelJson::Wire(trial) => Value::try_from(&crate::model_files::record_to_value(&trial))
+        ModelJson::Wire(trial) => trial.project_checked()
             .map_err(|error| Failure::new("ValueError", &error.to_string()))?,
     };
     let Value::Object(trial) = trial else { unreachable!("session returns a trial record") };

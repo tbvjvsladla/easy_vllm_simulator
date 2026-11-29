@@ -2,11 +2,13 @@
 //! line test is h11): exit codes and the JSON keys on stdout. Each test names its callers. The executables run for real in scratch
 //! directories, with no network, GPU or sudo; each test finishes well inside 30 seconds. Message texts are not part of the contract.
 
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::parse_str as loads;
+use recipe_runtime::operation_record::ObjectFields;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::PyValue;
+
 
 struct Scratch(PathBuf);
 impl Drop for Scratch {
@@ -42,40 +44,39 @@ fn write(path: &Path, body: &str) {
     std::fs::write(path, body).unwrap();
 }
 
-fn parse(out: &Output) -> PyValue {
+fn parse(out: &Output) -> Record {
     let t = text(&out.stdout);
-    loads(&t).unwrap_or_else(|e| panic!("{e:?}: {t}{}", text(&out.stderr))).peel().clone()
+    loads(&t).unwrap_or_else(|e| panic!("{e:?}: {t}{}", text(&out.stderr))).clone()
 }
 
-fn at<'a>(v: &'a PyValue, key: &str) -> &'a PyValue {
-    match v.peel() {
-        PyValue::Dict(m) => m.get(key).unwrap_or_else(|| panic!("key {key} missing in {}", v.repr())).peel(),
+fn at<'a>(v: &'a Record, key: &str) -> &'a Record {
+    match v {
+        Record::Object(m) => m.field(key).unwrap_or_else(|| panic!("key {key} missing in {}", v.repr())),
         other => panic!("not an object ({other:?}) while reading {key}"),
     }
 }
 
-fn kind(v: &PyValue) -> &'static str {
-    match v.peel() {
-        PyValue::None => "null",
-        PyValue::Bool(_) => "bool",
-        PyValue::Int(_) | PyValue::Float(_) => "number",
-        PyValue::Str(_) => "string",
-        PyValue::List(_) => "array",
-        PyValue::Dict(_) => "object",
-        other => panic!("{other:?}"),
+fn kind(v: &Record) -> &'static str {
+    match v {
+        Record::Null => "null",
+        Record::Bool(_) => "bool",
+        Record::Integer(_) | Record::Float(_) => "number",
+        Record::String(_) => "string",
+        Record::Array(_) => "array",
+        Record::Object(_) => "object",
     }
 }
 
-fn string(v: &PyValue) -> Option<String> {
-    match v.peel() {
-        PyValue::Str(s) => s.to_utf8(),
+fn string(v: &Record) -> Option<String> {
+    match v {
+        Record::String(s) => s.as_str().map(str::to_owned),
         _ => None,
     }
 }
 
-fn strs(v: &PyValue) -> Vec<String> {
-    match v.peel() {
-        PyValue::List(items) => items.iter().map(|i| string(i).unwrap_or_else(|| panic!("{i:?}"))).collect(),
+fn strs(v: &Record) -> Vec<String> {
+    match v {
+        Record::Array(items) => items.iter().map(|i| string(i).unwrap_or_else(|| panic!("{i:?}"))).collect(),
         other => panic!("not an array: {other:?}"),
     }
 }
@@ -142,7 +143,7 @@ fn escalation_predicate_verdict_json_and_events_window() {
     assert_eq!(strs(at(&doc, "model_plane_refuted")), ["serve_init_immediate_death"]);
     assert!(strs(at(&doc, "model_plane_standing")).is_empty());
     let kills = match at(&doc, "kill_events_executed") {
-        PyValue::List(items) => items.clone(),
+        Record::Array(items) => items.clone(),
         other => panic!("{other:?}"),
     };
     assert_eq!(kills.len(), 1, "{}", doc.repr());
@@ -155,7 +156,7 @@ fn escalation_predicate_verdict_json_and_events_window() {
     assert_eq!(at(&doc, "predicate_1").repr(), "True");
     assert_eq!(strs(at(&doc, "model_plane_standing")), ["serve_init_immediate_death"]);
     assert!(strs(at(&doc, "model_plane_refuted")).is_empty());
-    assert!(matches!(at(&doc, "kill_events_executed"), PyValue::List(items) if items.is_empty()), "{}", doc.repr());
+    assert!(matches!(at(&doc, "kill_events_executed"), Record::Array(items) if items.is_empty()), "{}", doc.repr());
     assert_eq!(string(at(&doc, "evidence_source")).as_deref(), Some(ev));
     let out = windowed(&[]);
     assert_eq!((out.status.code(), text(&out.stdout)), (Some(2), String::new()));

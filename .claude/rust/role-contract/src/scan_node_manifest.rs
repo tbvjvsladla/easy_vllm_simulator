@@ -253,7 +253,7 @@ impl AssemblyValue for Value {
         match self {
             // The sub assembler searches for a version in the same text as the fixture.
             Self::String(text) => PyStr::new(text),
-            other => PyValue::from(other).display_text(),
+            other => PyStr::new(&agent_runtime_support::repr_text::exact::repr_value(other)),
         }
     }
     fn member(&self, key: &str) -> Res<Self> {
@@ -478,14 +478,26 @@ pub(crate) fn assemble_from_values(
     values: &Value,
     clock: &dyn Clock,
 ) -> Res<Value> {
+    assemble_sub_values(issuer, result, local_hw, values, Value::Null, &Value::Null, clock)
+}
+
+pub(crate) fn assemble_sub_values(
+    issuer: &str,
+    result: &Value,
+    local_hw: &Value,
+    values: &Value,
+    scanned_at: Value,
+    egress: &Value,
+    clock: &dyn Clock,
+) -> Res<Value> {
     let mut unencodable_hour = false;
     let output = assemble(
         issuer,
         result,
         local_hw,
         values,
-        Value::Null,
-        &Value::Null,
+        scanned_at,
+        egress,
         || {
             // Report encoding failure after construction, as the original JSON boundary did.
             clock.local_hour().to_utf8().map_or_else(

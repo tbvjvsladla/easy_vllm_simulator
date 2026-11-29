@@ -87,7 +87,7 @@ pub const LEGACY_LAYER_TYPE_REMAP: [(&str, &str); 4] = [
 ];
 
 /// Where the language-model fields of a `config.json` live (see [`text_config_of`]).
-pub type TextConfig<'a, M = PyDict> = ResolvedConfig<&'a M>;
+pub type TextConfig<'a, M> = ResolvedConfig<&'a M>;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ResolvedConfig<M> {
@@ -112,7 +112,7 @@ pub struct ResolvedConfig<M> {
 /// sub-config is an object; a value of another type (or `null`) is not a config (the parser always ignored a non-mapping
 /// `text_config`). vLLM's extra `num_attention_heads` check on the sub-config is not repeated here — the parser reports a
 /// missing field as a warning instead of stopping.
-pub fn text_config_of(config: &PyDict) -> Res<TextConfig<'_>> {
+pub fn text_config_of(config: &PyDict) -> Res<TextConfig<'_, PyDict>> {
     resolve_text_config(
         |key| config.contains_key(key),
         |key| match config.get(key).map(PyValue::peel) {
@@ -171,24 +171,6 @@ fn resolve_text_config<M: Copy>(
                 ),
             ))
         }
-    }
-}
-
-/// `layer_types` with [`LEGACY_LAYER_TYPE_REMAP`] applied (a list stays a list, item by item; anything else is returned as
-/// it is).
-pub fn remap_legacy_layer_types(layer_types: &PyValue) -> PyValue {
-    match layer_types.peel() {
-        PyValue::List(items) => PyValue::List(
-            items
-                .iter()
-                .map(|item| match item.peel() {
-                    PyValue::Str(name) => remapped_layer_name(ModelText::Legacy(name))
-                        .map_or_else(|| item.clone(), PyValue::str),
-                    _ => item.clone(),
-                })
-                .collect(),
-        ),
-        _ => layer_types.clone(),
     }
 }
 
@@ -1930,24 +1912,31 @@ mod text_config_tests {
     //! plan_26111708 B L9: the one owner of nested text-config resolution, and the Nemotron omni VL shape end to end
     //! (parse → `is_moe` · hybrid layers → estimate without an error).
     use super::*;
-    use crate::pyexpr::get;
-    use agent_runtime_support::pyjson::loads_text;
+    use crate::operation_record::{parse_str, render_line};
 
-    fn dict(json: &str) -> PyDict {
-        match loads_text(&PyStr::new(json)).expect("json") {
-            PyValue::Dict(map) => map,
-            other => panic!("{other:?}"),
-        }
+    fn dict(json: &str) -> Members {
+        let Record::Object(fields) = parse_str(json).expect("JSON") else {
+            panic!("a config object");
+        };
+        fields
     }
 
-    fn hidden(resolved: &TextConfig<'_>) -> Option<PyValue> {
-        resolved
-            .nested
-            .and_then(|map| map.get("hidden_size").cloned())
+    fn resolve_record(config: &Members) -> Res<TextConfig<'_, Members>> {
+        resolve_text_config(
+            |name| config.field(name).is_some(),
+            |name| match config.field(name) {
+                Some(Record::Object(fields)) => Some(fields),
+                _ => None,
+            },
+        )
+    }
+
+    fn hidden(resolved: &TextConfig<'_, Members>) -> Option<Record> {
+        resolved.nested.and_then(|map| map.field("hidden_size").cloned())
     }
 
     #[test]
-    fn native_and_roofline_text_config_select_the_same_section() {
+    fn native_and_wire_text_config_select_the_same_section() {
         for source in [
             r#"{"llm_config":{"hidden_size":8},"vision_config":{"hidden_size":1}}"#,
             r#"{"text_config":null,"llm_config":{"hidden_size":8}}"#,
@@ -1956,18 +1945,18 @@ mod text_config_tests {
         ] {
             let value = agent_runtime_support::serde_json::from_str::<Value>(source).unwrap();
             let native = text_config_of_value(value.as_object().unwrap());
-            let legacy_map = dict(source);
-            let legacy = text_config_of(&legacy_map);
-            match (native, legacy) {
-                (Ok(native), Ok(legacy)) => {
-                    assert_eq!(native.key, legacy.key);
-                    assert_eq!(native.remapped_from, legacy.remapped_from);
+            let wire_map = dict(source);
+            let wire = resolve_record(&wire_map);
+            match (native, wire) {
+                (Ok(native), Ok(wire)) => {
+                    assert_eq!(native.key, wire.key);
+                    assert_eq!(native.remapped_from, wire.remapped_from);
                     let hidden_size = native.nested.and_then(|map| map.get("hidden_size"));
-                    assert_eq!(hidden_size.map(PyValue::from), hidden(&legacy));
+                    assert_eq!(hidden_size.cloned().map(Record::from), hidden(&wire));
                 }
-                (Err(native), Err(legacy)) => {
-                    assert_eq!(native.class, legacy.class);
-                    assert_eq!(native.message, legacy.message);
+                (Err(native), Err(wire)) => {
+                    assert_eq!(native.class, wire.class);
+                    assert_eq!(native.message, wire.message);
                 }
                 other => panic!("different resolutions: {other:?}"),
             }
@@ -1980,25 +1969,25 @@ mod text_config_tests {
         let nemotron = dict(
             r#"{"model_type": "nemotron_h_omni", "llm_config": {"hidden_size": 4096}, "vision_config": {"hidden_size": 1}}"#,
         );
-        let r = text_config_of(&nemotron).expect("one");
+        let r = resolve_record(&nemotron).expect("one");
         assert_eq!(
             (r.key, r.remapped_from, hidden(&r)),
             (
                 Some("text_config"),
                 Some("llm_config"),
-                Some(PyValue::int(4096))
+                Some(integer(4096))
             )
         );
         // text_config present → the remap does not apply (vLLM: `if not hasattr(config, new_attr)`)
         let both = dict(r#"{"text_config": {"hidden_size": 8}, "llm_config": {"hidden_size": 9}}"#);
-        let r = text_config_of(&both).expect("one");
+        let r = resolve_record(&both).expect("one");
         assert_eq!(
             (r.key, r.remapped_from, hidden(&r)),
-            (Some("text_config"), None, Some(PyValue::int(8)))
+            (Some("text_config"), None, Some(integer(8)))
         );
         // transformers' other names
         let decoder = dict(r#"{"decoder": {"hidden_size": 7}}"#);
-        assert_eq!(text_config_of(&decoder).expect("one").key, Some("decoder"));
+        assert_eq!(resolve_record(&decoder).expect("one").key, Some("decoder"));
         // flat, null, non-mapping → the config itself
         for flat in [
             r#"{"hidden_size": 5}"#,
@@ -2007,12 +1996,12 @@ mod text_config_tests {
             r#"{"generator": "x"}"#,
         ] {
             let config = dict(flat);
-            let r = text_config_of(&config).expect("flat");
+            let r = resolve_record(&config).expect("flat");
             assert!(r.nested.is_none() && r.key.is_none(), "{flat}");
         }
         // negative: two text configs are transformers' ambiguity error
         let failure =
-            text_config_of(&dict(r#"{"decoder": {}, "text_config": {}}"#)).expect_err("ambiguous");
+            resolve_record(&dict(r#"{"decoder": {}, "text_config": {}}"#)).expect_err("ambiguous");
         assert!(
             failure.is_value_error()
                 && failure
@@ -2025,17 +2014,19 @@ mod text_config_tests {
 
     #[test]
     fn legacy_layer_names_are_remapped_and_others_kept() {
-        let types = loads_text(&PyStr::new(
-            r#"["mamba", "attention", "moe", "full_attention", "sliding_attention", 3]"#,
-        ))
-        .unwrap();
-        let want = loads_text(&PyStr::new(r#"["linear_attention", "full_attention", "moe", "full_attention", "sliding_attention", 3]"#)).unwrap();
-        assert_eq!(remap_legacy_layer_types(&types), want);
-        assert_eq!(remap_legacy_layer_types(&PyValue::None), PyValue::None);
+        for (source, expected) in [
+            ("mamba", Some("linear_attention")),
+            ("attention", Some("full_attention")),
+            ("moe", None),
+            ("full_attention", None),
+            ("sliding_attention", None),
+        ] {
+            assert_eq!(remapped_layer_name(ModelText::Native(source)), expected);
+        }
     }
 
     /// The Nemotron-3.5-Super-VL layout in miniature: the language model under `llm_config` (MoE · `layers_block_type` with
-    /// legacy names · no `num_hidden_layers`), a top-level ModelOpt MIXED_PRECISION `quantization_config`, one weight file.
+    /// wire names · no `num_hidden_layers`), a top-level ModelOpt MIXED_PRECISION `quantization_config`, one weight file.
     fn nemotron_dir(label: &str) -> std::path::PathBuf {
         let dir =
             std::env::temp_dir().join(format!("rx_nemotron_vl_{}_{label}", std::process::id()));
@@ -2076,51 +2067,48 @@ mod text_config_tests {
             &string("/app/models"),
         )
         .expect("parse");
-        let PyValue::Dict(parsed) = crate::model_files::record_to_value(&Record::Object(parsed)) else {
-            panic!("model report object");
-        };
-        let at = |key: &str| parsed.get(key).cloned().unwrap_or(PyValue::None);
-        assert_eq!(at("is_moe"), PyValue::Bool(true));
-        assert_eq!(at("num_experts"), PyValue::int(512));
-        assert_eq!(at("num_hidden_layers"), PyValue::int(11));
-        assert_eq!(at("num_full_attention_layers"), PyValue::int(2));
-        assert_eq!(at("is_hybrid"), PyValue::Bool(true));
+        let at = |key: &str| parsed.field(key).cloned().unwrap_or(Record::Null);
+        assert_eq!(at("is_moe"), Record::Bool(true));
+        assert_eq!(at("num_experts"), integer(512));
+        assert_eq!(at("num_hidden_layers"), integer(11));
+        assert_eq!(at("num_full_attention_layers"), integer(2));
+        assert_eq!(at("is_hybrid"), Record::Bool(true));
         assert_eq!(
             (at("num_key_value_heads"), at("head_dim")),
-            (PyValue::int(2), PyValue::int(128))
+            (integer(2), integer(128))
         );
         assert_eq!(
             at("weight_basis"),
-            PyValue::str("disk_total/disk_bpw(prequant_mixed_precision)")
+            string("disk_total/disk_bpw(prequant_mixed_precision)")
         );
-        let warnings = at("warnings").dumps_ascii().unwrap();
+        let warnings = render_line(&at("warnings")).unwrap();
         assert!(
             !warnings.contains("unknown quant_method")
                 && !warnings.contains("hidden_size \\ub204\\ub77d"),
             "{warnings}"
         );
-        let parsed = PyValue::Dict(parsed);
+        let parsed = Record::Object(parsed);
         let candidate = |quant: &str| {
-            PyValue::Dict(dict(&format!(
+            Record::Object(dict(&format!(
                 r#"{{"id": "r1", "quantization": "{quant}", "max_model_len": 4096, "gpu_memory_utilization": 0.9}}"#
             )))
         };
-        let result = crate::model_files::record_to_value(&crate::estimate_vram::estimate(
-            &crate::model_files::record_from_value(parsed),
-            &crate::model_files::record_from_value(candidate("modelopt_mixed")),
+        let result = crate::estimate_vram::estimate(
+            &parsed,
+            &candidate("modelopt_mixed"),
             &crate::operation_record::integer(2),
             &Record::Float(96.0),
             &Record::Float(0.9),
             &crate::operation_record::integer(2),
         )
-        .expect("estimate"));
+        .expect("estimate");
         assert_eq!(
-            get(&result, "error").unwrap(),
-            PyValue::None,
+            result.get("error").cloned().unwrap_or(Record::Null),
+            Record::Null,
             "{}",
-            result.dumps_ascii().unwrap()
+            render_line(&result).unwrap()
         );
-        assert_eq!(get(&result, "kv_layers").unwrap(), PyValue::int(2));
+        assert_eq!(result.get("kv_layers"), Some(&integer(2)));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2128,32 +2116,32 @@ mod text_config_tests {
     /// the generic `unknown_quant_method`.
     #[test]
     fn modelopt_mixed_without_a_prequantized_checkpoint_has_a_named_reason() {
-        let parsed = PyValue::Dict(dict(
+        let parsed = Record::Object(dict(
             r#"{"prequantized": false, "num_params": 1000000, "serve_bpw": 2.0, "num_hidden_layers": 2,
                                          "num_key_value_heads": 2, "head_dim": 64}"#,
         ));
         let run = |quant: &str| {
-            let candidate = PyValue::Dict(dict(&format!(
+            let candidate = Record::Object(dict(&format!(
                 r#"{{"id": "r1", "quantization": "{quant}", "max_model_len": 4096, "gpu_memory_utilization": 0.9}}"#
             )));
-            let result = crate::model_files::record_to_value(&crate::estimate_vram::estimate(
-                &crate::model_files::record_from_value(parsed.clone()),
-                &crate::model_files::record_from_value(candidate),
+            let result = crate::estimate_vram::estimate(
+                &parsed,
+                &candidate,
                 &crate::operation_record::integer(1),
                 &Record::Float(96.0),
                 &Record::Float(0.9),
                 &crate::operation_record::integer(2),
             )
-            .unwrap());
-            get(&result, "error").unwrap()
+            .unwrap();
+            result.get("error").cloned().unwrap_or(Record::Null)
         };
         assert_eq!(
             run("modelopt_mixed"),
-            PyValue::str("mixed_precision_requires_prequantized_checkpoint")
+            string("mixed_precision_requires_prequantized_checkpoint")
         );
-        assert_eq!(run("no-such-method"), PyValue::str("unknown_quant_method"));
+        assert_eq!(run("no-such-method"), string("unknown_quant_method"));
         let failure =
-            crate::estimate_vram::weights_bytes_for(&crate::model_files::record_from_value(parsed), &crate::operation_record::string("MODELOPT_MIXED"))
+            crate::estimate_vram::weights_bytes_for(&parsed, &crate::operation_record::string("MODELOPT_MIXED"))
                 .expect_err("named");
         assert!(failure
             .message

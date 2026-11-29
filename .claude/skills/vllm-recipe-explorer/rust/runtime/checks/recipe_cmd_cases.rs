@@ -155,7 +155,7 @@ fn simulate_preserves_exact_candidate_until_the_yaml_write() {
     ] {
         std::fs::write(&input, candidate).unwrap();
         let exact = recipe_runtime::model_files::load_json_file(&PyStr::new(input.to_str().unwrap())).unwrap();
-        let error = Value::try_from(&exact).unwrap_err();
+        let error = exact.project_checked().unwrap_err();
         let raised = recipe_runtime::escalation::Raised::new(
             "RepresenterError", "yaml.representer", PyStr::new(&error.to_string()),
         );
@@ -183,9 +183,9 @@ fn simulate_keeps_last_finite_candidate_value_at_the_first_key_position() {
     let tree = candidate_tree("candidate-duplicate");
     let input = tree.base.join("candidate.json");
     std::fs::write(&input, r#"{"max_model_len":4096,"batch":1,"metadata":{"z":184467440737095516170,"a":-0,"z":3},"batch":2}"#).unwrap();
-    // Baseline simulate loaded this open record with the ordinary legacy reader.
+    // Baseline simulate loaded this open record as an open JSON record.
     let baseline = recipe_runtime::model_files::load_json_file(&PyStr::new(input.to_str().unwrap())).unwrap();
-    let baseline = Value::try_from(&baseline).unwrap();
+    let baseline = baseline.project_checked().unwrap();
     let run = simulate_dry_run(&tree, &input, "duplicate-candidate");
     assert_eq!(run.status, 3, "{}", run.stderr.to_utf8().unwrap());
     let dir = tree.base.join("docs/simlog/duplicate-candidate");

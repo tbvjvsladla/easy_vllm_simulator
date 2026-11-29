@@ -159,9 +159,13 @@ impl Raised {
         raised
     }
 
+    pub(crate) fn set_status(&mut self, status: impl Into<num_bigint::BigInt>) {
+        self.code = Some(Box::new(PyValue::Int(status.into())));
+    }
+
     #[cfg(feature = "fixture")]
     pub(crate) fn set_exit_status(&mut self, status: i32) {
-        self.code = Some(Box::new(PyValue::int(status)));
+        self.set_status(status);
     }
 
     /// `raise self from cause`.

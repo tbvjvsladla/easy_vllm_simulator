@@ -13,11 +13,19 @@
 //! * `session_cases`: the loader session with a scripted caller.
 //! * `bench_cases`: the benchmark program on a tiny schedule (diagnostic children).
 
-use agent_runtime_support::pyjson::loads_text;
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::parse as loads_text;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::integer;
+use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::ObjectFields;
+#[path = "record_checks.rs"]
+pub mod record_checks;
+use record_checks::InspectRecord;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+
 use recipe_runtime::model_files::PrivateDirectory;
-use recipe_runtime::observe::same_value;
+use recipe_runtime::observe::same_record;
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -34,28 +42,28 @@ fn data(relative: &str) -> PathBuf {
         .join(relative)
 }
 
-fn load(relative: &str) -> PyValue {
+fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
     loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
 }
 
-fn member<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
+fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
     match value {
-        PyValue::Dict(map) => map.get(key).unwrap_or_else(|| panic!("missing {key}")),
+        Record::Object(map) => map.field(key).unwrap_or_else(|| panic!("missing {key}")),
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn items(value: &PyValue) -> &[PyValue] {
+fn items(value: &Record) -> &[Record] {
     match value {
-        PyValue::List(items) => items,
+        Record::Array(items) => items,
         other => panic!("not a list: {}", other.repr()),
     }
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Record) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Record::String(text) => text.as_str().expect("text").to_owned(),
         other => panic!("not text: {}", other.repr()),
     }
 }
@@ -83,47 +91,47 @@ fn replace_bytes(bytes: &[u8], token: &str, with: &[u8]) -> Vec<u8> {
 }
 
 /// Every text of the value with `@CASE@` replaced by `root`.
-fn rebase(value: &PyValue, root: &str) -> PyValue {
+fn rebase(value: &Record, root: &str) -> Record {
     match value {
-        PyValue::Str(text) => PyValue::str(&text.to_utf8().expect("text").replace("@CASE@", root)),
-        PyValue::List(entries) => {
-            PyValue::List(entries.iter().map(|each| rebase(each, root)).collect())
+        Record::String(text) => wire_string(&text.as_str().expect("text").to_owned().replace("@CASE@", root)),
+        Record::Array(entries) => {
+            Record::Array(entries.iter().map(|each| rebase(each, root)).collect())
         }
-        PyValue::Dict(map) => {
-            let mut copy = PyDict::new();
+        Record::Object(map) => {
+            let mut copy = Members::new();
             for (key, each) in map.iter() {
-                copy.insert(key.clone(), rebase(each, root));
+                copy.push((key.clone(), rebase(each, root)));
             }
-            PyValue::Dict(copy)
+            Record::Object(copy)
         }
         other => other.clone(),
     }
 }
 
-fn without(value: &PyValue, names: &[&str]) -> PyValue {
-    let PyValue::Dict(map) = value else {
+fn without(value: &Record, names: &[&str]) -> Record {
+    let Record::Object(map) = value else {
         panic!("not an object")
     };
-    let mut copy = PyDict::new();
+    let mut copy = Members::new();
     for (key, each) in map.iter() {
-        if !names.iter().any(|name| key.equals(name)) {
-            copy.insert(key.clone(), each.clone());
+        if !names.iter().any(|name| key.as_str() == Some(name)) {
+            copy.push((key.clone(), each.clone()));
         }
     }
-    PyValue::Dict(copy)
+    Record::Object(copy)
 }
 
 // ── trees ────────────────────────────────────────────────────────────────────────────────────────
 
 type Tree = BTreeMap<String, (String, u32, Vec<u8>)>;
 
-fn entry_bytes(bundle: &PyValue, entry: &PyValue) -> Vec<u8> {
+fn entry_bytes(bundle: &Record, entry: &Record) -> Vec<u8> {
     match entry {
-        PyValue::Dict(map) if map.contains_key("source") => hex_decode(&text_of(member(
+        Record::Object(map) if map.field("source").is_some() => hex_decode(&text_of(member(
             member(bundle, "sources"),
             &text_of(member(entry, "source")),
         ))),
-        PyValue::Dict(map) if map.contains_key("bytes_hex") => {
+        Record::Object(map) if map.field("bytes_hex").is_some() => {
             hex_decode(&text_of(member(entry, "bytes_hex")))
         }
         _ => Vec::new(),
@@ -131,16 +139,16 @@ fn entry_bytes(bundle: &PyValue, entry: &PyValue) -> Vec<u8> {
 }
 
 /// The saved tree `index` as expected observations: path, kind, mode, bytes.
-fn expected_tree(bundle: &PyValue, index: &PyValue) -> Tree {
-    let PyValue::Int(number) = index else {
+fn expected_tree(bundle: &Record, index: &Record) -> Tree {
+    let Record::Integer(number) = index else {
         panic!("a tree index")
     };
-    let at = usize::try_from(number.clone()).expect("an index");
+    let at = number.parse::<usize>().expect("an index");
     items(&items(member(bundle, "trees"))[at])
         .iter()
         .map(|entry| {
             let mode = match member(entry, "mode") {
-                PyValue::Int(mode) => u32::try_from(mode.clone()).expect("mode"),
+                Record::Integer(mode) => mode.parse::<u32>().expect("mode"),
                 other => panic!("{}", other.repr()),
             };
             (
@@ -156,7 +164,7 @@ fn expected_tree(bundle: &PyValue, index: &PyValue) -> Tree {
 }
 
 /// Writes the saved tree `index` into the (new, empty) directory `root`.
-fn build_tree(bundle: &PyValue, index: &PyValue, root: &Path) {
+fn build_tree(bundle: &Record, index: &Record, root: &Path) {
     let expected = expected_tree(bundle, index);
     let mut directories: Vec<(PathBuf, u32)> = Vec::new();
     for (path, (kind, mode, bytes)) in &expected {
@@ -255,7 +263,7 @@ struct Case {
 }
 
 /// A new private area with the case root rebuilt from the saved tree (and the tree it must end as).
-fn new_case(bundle: &PyValue, name: &str, before: &PyValue) -> Case {
+fn new_case(bundle: &Record, name: &str, before: &Record) -> Case {
     let area = PrivateDirectory::create(&format!("memory-{name}-")).expect("a private directory");
     let root = area.path().join("case");
     std::fs::create_dir(&root).expect("the case root");
@@ -267,7 +275,7 @@ fn new_case(bundle: &PyValue, name: &str, before: &PyValue) -> Case {
     }
 }
 
-fn write_json(path: &Path, value: &PyValue) {
+fn write_json(path: &Path, value: &Record) {
     std::fs::write(path, value.dumps_ascii().expect("JSON")).expect("a file");
 }
 
@@ -276,7 +284,7 @@ fn root_text(case: &Case) -> String {
 }
 
 /// The control record the program wrote (a new file it was told to create).
-fn read_control(path: &Path) -> PyValue {
+fn read_control(path: &Path) -> Record {
     let bytes = std::fs::read(path).expect("the control record");
     loads_text(&PyStr::from_surrogateescape(&bytes)).expect("control JSON")
 }
@@ -337,10 +345,10 @@ fn canonical_elf() -> PathBuf {
 
 /// The environment the original's collector gave the launcher: the backend (the canonical ELF, or the case's owned backend), the
 /// scripts directory and the role adapter path.
-fn dependency_environment(command: &mut Command, case: &Case, request: &PyValue) {
+fn dependency_environment(command: &mut Command, case: &Case, request: &Record) {
     let backend = match request {
-        PyValue::Dict(map) => match map.get("context") {
-            Some(PyValue::Dict(context)) => context.get("backend").cloned(),
+        Record::Object(map) => match map.field("context") {
+            Some(Record::Object(context)) => context.field("backend").cloned(),
             _ => None,
         },
         _ => None,
@@ -430,9 +438,9 @@ fn project_traceback(saved: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-fn status_of(case: &PyValue) -> String {
+fn status_of(case: &Record) -> String {
     match member(case, "exit_code") {
-        PyValue::Int(number) => number.to_string(),
+        Record::Integer(number) => number.to_string(),
         other => panic!("{}", other.repr()),
     }
 }
@@ -442,7 +450,7 @@ fn status_of(case: &PyValue) -> String {
 mod reference_cases {
     use super::*;
 
-    fn api_problems(bundle: &PyValue, case: &PyValue) -> Vec<String> {
+    fn api_problems(bundle: &Record, case: &Record) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = new_case(bundle, &id, member(case, "before"));
@@ -484,7 +492,7 @@ mod reference_cases {
         if control.exists() {
             let got = read_control(&control);
             let want = rebase(member(case, "original"), &root);
-            if !same_value(&want, &got) {
+            if !same_record(&want, &got) {
                 problems.push(format!(
                     "record differs:\n  want {}\n  got  {}",
                     want.repr(),
@@ -520,7 +528,7 @@ mod reference_cases {
         );
     }
 
-    fn cli_problems(bundle: &PyValue, case: &PyValue) -> Vec<String> {
+    fn cli_problems(bundle: &Record, case: &Record) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = new_case(bundle, &id, member(case, "before"));
@@ -576,7 +584,7 @@ mod reference_cases {
         if control.exists() {
             let got = read_control(&control);
             let want = rebase(member(case, "original"), &root);
-            if !same_value(&want, &got) {
+            if !same_record(&want, &got) {
                 problems.push(format!(
                     "record differs:\n  want {}\n  got  {}",
                     want.repr(),
@@ -632,7 +640,7 @@ mod reference_cases {
             r#"{"a": 1, "b": [1, null]}"#,
         ] {
             assert!(
-                !same_value(&record, &loads_text(&PyStr::new(changed)).expect("json")),
+                !same_record(&record, &loads_text(&PyStr::new(changed)).expect("json")),
                 "{changed}"
             );
         }
@@ -643,7 +651,7 @@ mod reference_cases {
 
 /// `<area>/skills/{vllm-recipe-explorer/rust/runtime/target/release,adversarial-benchmark/scripts}`: the layout the programs derive
 /// their skill root and the classifier asset from. Returns the skill root; the program is linked under the release directory.
-fn installed_layout(bundle: &PyValue, area: &Path, program: &str) -> PathBuf {
+fn installed_layout(bundle: &Record, area: &Path, program: &str) -> PathBuf {
     let skills = area.join("skills");
     let release = skills.join("vllm-recipe-explorer/rust/runtime/target/release");
     std::fs::create_dir_all(&release).expect("the release directory");
@@ -695,7 +703,7 @@ mod production_cases {
         command.output().expect("run the service")
     }
 
-    fn records_of(output: &std::process::Output) -> Vec<PyValue> {
+    fn records_of(output: &std::process::Output) -> Vec<Record> {
         String::from_utf8(output.stdout.clone())
             .expect("text")
             .lines()
@@ -704,12 +712,12 @@ mod production_cases {
     }
 
     /// Whether the saved case can be asked of the installed layout as it is: the standard assets and backend, whatever globals.
-    fn is_standard(request: &PyValue) -> bool {
+    fn is_standard(request: &Record) -> bool {
         match member(request, "context") {
-            PyValue::Dict(context) => context.iter().all(|(key, _)| {
+            Record::Object(context) => context.iter().all(|(key, _)| {
                 ["model_add", "host_add", "refuted"]
                     .iter()
-                    .any(|name| key.equals(name))
+                    .any(|name| key.as_str() == Some(name))
             }),
             _ => false,
         }
@@ -737,18 +745,18 @@ mod production_cases {
             if !is_standard(request) {
                 continue;
             }
-            let mut line = PyDict::new();
+            let mut line = Members::new();
             line.set("id", member(request, "id").clone());
-            line.set("operation", PyValue::str("escalation_predicate.judge"));
+            line.set("operation", wire_string("escalation_predicate.judge"));
             line.set("args", member(request, "args").clone());
             line.set("kwargs", member(request, "kwargs").clone());
-            if matches!(member(request, "context"), PyValue::Dict(context) if !context.is_empty()) {
+            if matches!(member(request, "context"), Record::Object(context) if !context.is_empty()) {
                 line.set(
                     "globals",
                     member(member(case, "original"), "globals_before").clone(),
                 );
             }
-            protocol.push_str(&PyValue::Dict(line).dumps_ascii().expect("a request"));
+            protocol.push_str(&Record::Object(line).dumps_ascii().expect("a request"));
             protocol.push('\n');
             wanted.push(without(
                 member(case, "original"),
@@ -775,7 +783,7 @@ mod production_cases {
         let wrong: Vec<String> = wanted
             .iter()
             .zip(&got)
-            .filter(|(want, got)| !same_value(want, got))
+            .filter(|(want, got)| !same_record(want, got))
             .map(|(want, got)| format!("want {}\n  got {}", want.repr(), got.repr()))
             .collect();
         assert!(
@@ -803,7 +811,7 @@ mod production_cases {
             "REFUTED_BY_KILL",
         ] {
             assert!(
-                same_value(member(reference, name), member(&got, name)),
+                same_record(member(reference, name), member(&got, name)),
                 "{name}"
             );
         }
@@ -1016,13 +1024,13 @@ mod session_cases {
     }
 
     struct Ended {
-        events: Vec<PyValue>,
-        last: PyValue,
+        events: Vec<Record>,
+        last: Record,
     }
 
     const KINDS: &str = r#"["watchdog_kill_ack", "thermal_kill_ack", "earlyoom_kill"]"#;
 
-    fn saved(number: usize) -> PyValue {
+    fn saved(number: usize) -> Record {
         items(member(&load("bundle.json"), "api"))[number].clone()
     }
 
@@ -1031,9 +1039,9 @@ mod session_cases {
         let request = member(&case, "request");
         let area = PrivateDirectory::create("escalation-session-").expect("a private directory");
         let zero = area.path().join("zero");
-        let mut line = PyDict::new();
+        let mut line = Members::new();
         line.set("id", member(request, "id").clone());
-        line.set("operation", PyValue::str("escalation_predicate.judge"));
+        line.set("operation", wire_string("escalation_predicate.judge"));
         line.set("args", member(request, "args").clone());
         line.set("kwargs", member(request, "kwargs").clone());
         let (mut command, mut writer) = over_descriptor(
@@ -1044,7 +1052,7 @@ mod session_cases {
         let mut child = command.spawn().expect("start the session");
         writer
             .write_all(
-                format!("{}\n", PyValue::Dict(line).dumps_ascii().expect("request")).as_bytes(),
+                format!("{}\n", Record::Object(line).dumps_ascii().expect("request")).as_bytes(),
             )
             .expect("the request");
         let mut input = Some(writer);
@@ -1057,10 +1065,10 @@ mod session_cases {
                 break;
             }
             let value = loads_text(&PyStr::new(&text)).expect("a JSON line");
-            let PyValue::Dict(members) = &value else {
+            let Record::Object(members) = &value else {
                 panic!("not an object")
             };
-            if !members.contains_key("event") {
+            if !members.field("event").is_some() {
                 last = Some(value);
                 break;
             }
@@ -1103,7 +1111,7 @@ mod session_cases {
     }
 
     /// The final record is the service's record for the saved call: the saved original minus the collector's observations.
-    fn expected(number: usize) -> PyValue {
+    fn expected(number: usize) -> Record {
         without(
             member(&saved(number), "original"),
             &["trace", "rpc", "globals_before", "globals_after"],
@@ -1115,12 +1123,12 @@ mod session_cases {
         // Saved case 57 (duplicates, host sign, unknowns, two executed kills): one event, the caller's tuple, the saved whole value.
         let ended = drive(57, Reply::Loaded(KINDS));
         assert_eq!(ended.events.len(), 1);
-        assert!(same_value(
+        assert!(same_record(
             &loads_text(&PyStr::new(r#"{"event": "load", "seq": 1}"#)).expect("json"),
             &ended.events[0]
         ));
         assert!(
-            same_value(&expected(57), &ended.last),
+            same_record(&expected(57), &ended.last),
             "{}",
             ended.last.repr()
         );
@@ -1128,7 +1136,7 @@ mod session_cases {
         let ended = drive(65, Reply::Loaded(KINDS));
         assert_eq!(ended.events.len(), 1);
         assert!(
-            same_value(&expected(65), &ended.last),
+            same_record(&expected(65), &ended.last),
             "{}",
             ended.last.repr()
         );
@@ -1144,7 +1152,7 @@ mod session_cases {
             let ended = drive(number, Reply::Abort);
             assert!(ended.events.is_empty(), "case {number}");
             assert!(
-                same_value(&expected(number), &ended.last),
+                same_record(&expected(number), &ended.last),
                 "case {number}: {}",
                 ended.last.repr()
             );
@@ -1161,7 +1169,7 @@ mod session_cases {
         let ended = drive(0, Reply::Raise(chain_json));
         assert_eq!(kind_of(&ended), "exception");
         assert_eq!(text_of(member(&ended.last, "type")), "ImportError");
-        assert!(same_value(
+        assert!(same_record(
             member(chain, "exception_chain"),
             member(&ended.last, "exception_chain")
         ));
@@ -1172,7 +1180,7 @@ mod session_cases {
             Reply::Raise(member(exit, "exception_chain").dumps_ascii().expect("json")),
         );
         assert_eq!(text_of(member(&ended.last, "type")), "SystemExit");
-        assert!(same_value(
+        assert!(same_record(
             member(exit, "exception_chain"),
             member(&ended.last, "exception_chain")
         ));
@@ -1200,7 +1208,7 @@ mod session_cases {
             let ended = drive(57, reply);
             assert_eq!(kind_of(&ended), "aborted", "{reason}");
             assert_eq!(text_of(member(&ended.last, "reason")), reason);
-            assert!(same_value(member(&ended.last, "seq"), &PyValue::int(1)));
+            assert!(same_record(member(&ended.last, "seq"), &integer(1)));
         }
     }
 }
@@ -1210,7 +1218,7 @@ mod session_cases {
 mod bench_cases {
     use super::*;
 
-    fn row(bundle: &PyValue, provider: &str, mutate: bool) -> String {
+    fn row(bundle: &Record, provider: &str, mutate: bool) -> String {
         let case = &items(member(bundle, "api"))[57];
         let request = member(case, "request");
         let mut expected = without(
@@ -1229,16 +1237,16 @@ mod bench_cases {
             ],
         );
         let expected_value = match &mut expected {
-            PyValue::Dict(map) => map.get("value").cloned().expect("a value"),
+            Record::Object(map) => map.field("value").cloned().expect("a value"),
             _ => panic!("a record"),
         };
         let mut expected_value = expected_value;
         if mutate {
-            if let PyValue::Dict(map) = &mut expected_value {
-                map.set("predicate_1", PyValue::Bool(true));
+            if let Record::Object(map) = &mut expected_value {
+                map.set("predicate_1", Record::Bool(true));
             }
         }
-        let text = |value: &PyValue| value.dumps_ascii().expect("json");
+        let text = |value: &Record| value.dumps_ascii().expect("json");
         format!(
             "[{{\"metric\": \"judge\", \"operation\": \"escalation_predicate.judge\", \"args\": {}, \"kwargs\": {}, \"provider\": {provider}, \"expected\": {}}}]",
             text(member(request, "args")),
@@ -1280,7 +1288,7 @@ mod bench_cases {
             &bundle,
             &format!(
                 "{{\"kind\": \"canonical-classifier\", \"classifier\": {}}}",
-                PyValue::str(asset.to_str().expect("a path"))
+                wire_string(asset.to_str().expect("a path"))
                     .dumps_ascii()
                     .expect("json")
             ),
@@ -1306,7 +1314,7 @@ mod bench_cases {
             let report = loads_text(&PyStr::new(lines[1])).expect("a row");
             let counts = member(&report, "dependency_counts");
             let number = |scope: &str, key: &str| match member(member(counts, scope), key) {
-                PyValue::Int(value) => usize::try_from(value.clone()).expect("a count"),
+                Record::Integer(value) => value.parse::<usize>().expect("a count"),
                 other => panic!("{}", other.repr()),
             };
             assert_eq!(
@@ -1457,7 +1465,7 @@ mod raise_decoding_cases {
 
     const ROW: &str = r#"{"type": "ValueError", "module": "builtins", "message": "x", "suppress_context": false, "relation": null}"#;
 
-    fn drive_raise(chain: &str) -> PyValue {
+    fn drive_raise(chain: &str) -> Record {
         let area = PrivateDirectory::create("escalation-raise-").expect("a private directory");
         let zero = area.path().join("zero");
         let (mut command, mut writer) = over_descriptor(
@@ -1490,7 +1498,7 @@ mod raise_decoding_cases {
         let last = drive_raise(chain);
         text_of(member(&last, "kind")) == "aborted"
             && text_of(member(&last, "reason")) == "malformed_ack"
-            && matches!(member(&last, "seq"), PyValue::Int(number) if *number == 1.into())
+            && matches!(member(&last, "seq"), Record::Integer(number) if number == "1")
     }
 
     /// Every chain that is not exactly the encoding `exception_chain` writes ends the call as a malformed acknowledgement.
@@ -1623,7 +1631,7 @@ mod raise_decoding_cases {
             assert_eq!(text_of(member(&last, "kind")), "exception", "{chain}");
             let want = loads_text(&PyStr::new(&chain)).expect("json");
             assert!(
-                same_value(&want, member(&last, "exception_chain")),
+                same_record(&want, member(&last, "exception_chain")),
                 "{chain}\n{}",
                 last.repr()
             );

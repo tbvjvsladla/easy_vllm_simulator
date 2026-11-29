@@ -19,12 +19,11 @@ use crate::cliparse::{Kind, Opt, Spec, Value};
 use crate::escalation::Raised;
 use crate::functional_smoke::Observe;
 use crate::memory::open_text_file;
-use crate::model_files::{join, os_failure, record_to_value, splitlines, wire_failure, wire_text};
-use crate::operation_record::{display, get, optional_field, string};
+use crate::model_files::{join, os_failure, splitlines, wire_failure, wire_text};
+use crate::operation_record::{code_text, display, get, integer, object, optional_field, string, text as field_text, Members, ObjectFields};
 use crate::transform_cli::{parse_command, Console};
 use agent_runtime_support::json::wire::{self, EncodeError, Format, Record, Text};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::text::{decode_utf8, CodePointString, DecodeError, EncodeFailure, Failure};
 use std::collections::HashSet;
 use std::io::Read;
@@ -96,21 +95,20 @@ impl Thrown {
     }
 
     /// The chain rows of `raised`, each with its `constructor` when it has one.
-    pub fn chain(&self) -> PyValue {
-        let mut chain = self.raised.chain_value();
-        if let PyValue::List(rows) = &mut chain {
+    pub fn chain(&self) -> Record {
+        let mut chain = self.raised.chain_record();
+        if let Record::Array(rows) = &mut chain {
             for (index, row) in rows.iter_mut().enumerate() {
                 let Some(Some(ctor)) = self.ctors.get(index) else {
                     continue;
                 };
-                let PyValue::Dict(row) = row else { continue };
-                let mut fields = PyDict::new();
+                let mut fields = Members::new();
                 match ctor {
                     Ctor::Json { msg, doc, pos } => {
-                        fields.set("kind", PyValue::str("json_decode"));
-                        fields.set("msg", PyValue::Str(msg.clone()));
-                        fields.set("doc", PyValue::Str(doc.clone()));
-                        fields.set("pos", PyValue::int(*pos));
+                        fields.set("kind", string("json_decode"));
+                        fields.set("msg", code_text(&msg));
+                        fields.set("doc", code_text(&doc));
+                        fields.set("pos", integer(*pos));
                     }
                     Ctor::Unicode {
                         encoding,
@@ -119,20 +117,20 @@ impl Thrown {
                         end,
                         reason,
                     } => {
-                        fields.set("kind", PyValue::str("unicode_decode"));
-                        fields.set("encoding", PyValue::str(encoding));
+                        fields.set("kind", string("unicode_decode"));
+                        fields.set("encoding", string(encoding));
                         fields.set(
                             "object_hex",
-                            PyValue::str(
+                            string(
                                 &object
                                     .iter()
                                     .map(|b| format!("{b:02x}"))
                                     .collect::<String>(),
                             ),
                         );
-                        fields.set("start", PyValue::int(*start));
-                        fields.set("end", PyValue::int(*end));
-                        fields.set("reason", PyValue::str(reason));
+                        fields.set("start", integer(*start));
+                        fields.set("end", integer(*end));
+                        fields.set("reason", string(reason));
                     }
                     Ctor::Encode {
                         encoding,
@@ -141,15 +139,15 @@ impl Thrown {
                         end,
                         reason,
                     } => {
-                        fields.set("kind", PyValue::str("unicode_encode"));
-                        fields.set("encoding", PyValue::str(encoding));
-                        fields.set("object", PyValue::Str(object.clone()));
-                        fields.set("start", PyValue::int(*start));
-                        fields.set("end", PyValue::int(*end));
-                        fields.set("reason", PyValue::str(reason));
+                        fields.set("kind", string("unicode_encode"));
+                        fields.set("encoding", string(encoding));
+                        fields.set("object", code_text(&object));
+                        fields.set("start", integer(*start));
+                        fields.set("end", integer(*end));
+                        fields.set("reason", string(reason));
                     }
                 }
-                row.set("constructor", PyValue::Dict(fields));
+                row.set("constructor", Record::Object(fields));
             }
         }
         chain
@@ -177,7 +175,7 @@ fn dump_error(error: EncodeError) -> Box<Thrown> {
 
 fn exit_with(code: i64) -> Box<Thrown> {
     let mut raised = Raised::new("SystemExit", "builtins", PyStr::new(&code.to_string()));
-    raised.code = Some(Box::new(PyValue::int(code)));
+    raised.set_status(code);
     Thrown::plain(raised)
 }
 
@@ -232,14 +230,14 @@ impl Observe for World<'_> {
         self.tracing
     }
 
-    fn record(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
-        self.console.observe(name, fields);
+    fn record_wire(&mut self, name: &str, fields: Vec<(&str, Record)>) {
+        self.console.observe_wire(name, fields);
     }
 }
 
-fn note(world: &mut World<'_>, name: &str, fields: Vec<(&str, PyValue)>) {
+fn note(world: &mut World<'_>, name: &str, fields: Vec<(&str, Record)>) {
     if world.tracing {
-        world.console.observe(name, fields);
+        world.console.observe_wire(name, fields);
     }
 }
 
@@ -271,7 +269,7 @@ fn native(path: &PyStr) -> Option<std::path::PathBuf> {
 
 /// `os.path.isdir` / `os.path.isfile`, observed.
 fn exists_as(world: &mut World<'_>, name: &str, path: &PyStr) -> bool {
-    note(world, name, vec![("path", PyValue::Str(path.clone()))]);
+    note(world, name, vec![("path", code_text(&path))]);
     let found = native(path)
         .and_then(|native| std::fs::metadata(native).ok())
         .is_some_and(|metadata| {
@@ -284,14 +282,14 @@ fn exists_as(world: &mut World<'_>, name: &str, path: &PyStr) -> bool {
     note(
         world,
         &format!("{name}_return"),
-        vec![("value", PyValue::Bool(found))],
+        vec![("value", Record::Bool(found))],
     );
     found
 }
 
 /// `os.listdir(path)` in the order the directory gives its entries, observed.
 fn list_dir(world: &mut World<'_>, path: &PyStr) -> Done<Vec<PyStr>> {
-    note(world, "listdir", vec![("path", PyValue::Str(path.clone()))]);
+    note(world, "listdir", vec![("path", code_text(&path))]);
     let outcome: Result<Vec<PyStr>, Failure> = match native(path) {
         None => Err(Failure::new("ValueError", "embedded null byte")),
         Some(native) => std::fs::read_dir(&native)
@@ -313,7 +311,7 @@ fn list_dir(world: &mut World<'_>, path: &PyStr) -> Done<Vec<PyStr>> {
                 "listdir_return",
                 vec![(
                     "value",
-                    PyValue::List(names.iter().cloned().map(PyValue::Str).collect()),
+                    Record::Array(names.iter().map(code_text).collect()),
                 )],
             );
             Ok(names)
@@ -324,9 +322,9 @@ fn list_dir(world: &mut World<'_>, path: &PyStr) -> Done<Vec<PyStr>> {
                 world,
                 "listdir_error",
                 vec![
-                    ("type", PyValue::str(&raised.class)),
-                    ("module", PyValue::str(&raised.module)),
-                    ("message", PyValue::Str(raised.message.clone())),
+                    ("type", string(&raised.class)),
+                    ("module", string(&raised.module)),
+                    ("message", code_text(&raised.message)),
                 ],
             );
             Err(from_raised(raised))
@@ -411,20 +409,20 @@ pub fn write_thrown(error: &std::io::Error) -> Box<Thrown> {
 
 /// `open(path, encoding="utf-8"[, errors=...])` and `.read()`, observed as the collector observes them.
 fn read_file(world: &mut World<'_>, path: &PyStr, errors: Errors) -> Done<PyStr> {
-    let mut keywords = PyDict::new();
-    keywords.set("encoding", PyValue::str("utf-8"));
+    let mut keywords = Members::new();
+    keywords.set("encoding", string("utf-8"));
     match errors {
         Errors::Default => {}
-        Errors::Strict => keywords.set("errors", PyValue::str("strict")),
-        Errors::Replace => keywords.set("errors", PyValue::str("replace")),
+        Errors::Strict => keywords.set("errors", string("strict")),
+        Errors::Replace => keywords.set("errors", string("replace")),
     }
     note(
         world,
         "file_open",
         vec![
-            ("path", PyValue::Str(path.clone())),
-            ("args", PyValue::List(Vec::new())),
-            ("kwargs", PyValue::Dict(keywords)),
+            ("path", code_text(&path)),
+            ("args", Record::Array(Vec::new())),
+            ("kwargs", Record::Object(keywords)),
         ],
     );
     let mut file = match open_checked(path) {
@@ -434,9 +432,9 @@ fn read_file(world: &mut World<'_>, path: &PyStr, errors: Errors) -> Done<PyStr>
                 world,
                 "file_open_error",
                 vec![
-                    ("path", PyValue::Str(path.clone())),
-                    ("type", PyValue::str(&thrown.raised.class)),
-                    ("message", PyValue::Str(thrown.raised.message.clone())),
+                    ("path", code_text(&path)),
+                    ("type", string(&thrown.raised.class)),
+                    ("message", code_text(&thrown.raised.message)),
                 ],
             );
             return Err(thrown);
@@ -446,9 +444,9 @@ fn read_file(world: &mut World<'_>, path: &PyStr, errors: Errors) -> Done<PyStr>
         world,
         "file_read",
         vec![
-            ("args", PyValue::List(Vec::new())),
-            ("kwargs", PyValue::Dict(PyDict::new())),
-            ("path", PyValue::Str(path.clone())),
+            ("args", Record::Array(Vec::new())),
+            ("kwargs", Record::Object(Members::new())),
+            ("path", code_text(&path)),
         ],
     );
     let mut bytes = Vec::new();
@@ -465,14 +463,14 @@ fn read_file(world: &mut World<'_>, path: &PyStr, errors: Errors) -> Done<PyStr>
         Ok(text) => note(
             world,
             "file_read_return",
-            vec![("text", PyValue::Str(text.clone()))],
+            vec![("text", code_text(&text))],
         ),
         Err(failure) => note(
             world,
             "file_read_error",
             vec![
-                ("type", PyValue::str(&failure.raised.class)),
-                ("message", PyValue::Str(failure.raised.message.clone())),
+                ("type", string(&failure.raised.class)),
+                ("message", code_text(&failure.raised.message)),
             ],
         ),
     }
@@ -1110,7 +1108,7 @@ pub fn main(
                 "builtins",
                 PyStr::new(&exit.status.to_string()),
             );
-            raised.code = Some(Box::new(PyValue::int(exit.status)));
+            raised.set_status(exit.status);
             // `parse_known_args` turns an `ArgumentError` into `self.error(str(err))`: the exit is raised while it is handled
             if let Some(cause) = exit.context.or_else(|| argument_error(message.as_ref())) {
                 raised.cause = Some(Box::new(cause));
@@ -1306,8 +1304,8 @@ impl Console for Tap<'_> {
         self.inner.write_uncaught(text);
     }
 
-    fn observe(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
-        self.inner.observe(name, fields);
+    fn observe_wire(&mut self, name: &str, fields: Vec<(&str, Record)>) {
+        self.inner.observe_wire(name, fields);
     }
 
     fn read_stdin(&mut self) -> Result<PyStr, Raised> {
@@ -1329,42 +1327,42 @@ fn argument_error(message: Option<&PyStr>) -> Option<Raised> {
 pub mod dto {
     use super::*;
 
-    fn kind(name: &str) -> PyDict {
-        let mut map = PyDict::new();
-        map.set("kind", PyValue::str(name));
+    fn kind(name: &str) -> Members {
+        let mut map = Members::new();
+        map.set("kind", string(name));
         map
     }
 
-    pub fn run_tuple(code: i64, out: &PyStr) -> PyValue {
+    pub fn run_tuple(code: i64, out: &PyStr) -> Record {
         let mut map = kind("run_tuple");
         map.set(
             "items",
-            PyValue::List(vec![PyValue::int(code), PyValue::Str(out.clone())]),
+            Record::Array(vec![integer(code), code_text(&out)]),
         );
-        PyValue::Dict(map)
+        Record::Object(map)
     }
 
-    pub fn preserve_tuple(keep: &Keep) -> PyValue {
+    pub fn preserve_tuple(keep: &Keep) -> Record {
         let mut map = kind("preserve_tuple");
         map.set(
             "keep",
-            PyValue::List(keep.sorted().into_iter().map(PyValue::Str).collect()),
+            Record::Array(keep.sorted().iter().map(code_text).collect()),
         );
-        let mut why = PyDict::new();
+        let mut why = Members::new();
         for (reference, reason) in &keep.why {
-            why.insert(reference.clone(), PyValue::Str(reason.clone()));
+            why.push((field_text(reference), code_text(reason)));
         }
-        map.set("why", PyValue::Dict(why));
-        PyValue::Dict(map)
+        map.set("why", Record::Object(why));
+        Record::Object(map)
     }
 
-    pub fn json(data: Vec<Record>) -> PyValue {
+    pub fn json(data: Vec<Record>) -> Record {
         let mut map = kind("json");
-        map.set("data", PyValue::List(data.iter().map(record_to_value).collect()));
-        PyValue::Dict(map)
+        map.set("data", Record::Array(data));
+        Record::Object(map)
     }
 
-    pub fn none() -> PyValue {
-        PyValue::Dict(kind("none"))
+    pub fn none() -> Record {
+        object([("kind", string("none"))])
     }
 }

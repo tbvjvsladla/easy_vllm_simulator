@@ -18,7 +18,7 @@
 
 use crate::{repr, truthy};
 use agent_runtime_support::decimal::{parse_integer, BigInt, MAX_INT_DIGITS};
-use agent_runtime_support::pynumber::int_from_float;
+use agent_runtime_support::decimal::int_from_float;
 use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::{Map, Value};

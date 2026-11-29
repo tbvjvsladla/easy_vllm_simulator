@@ -1,8 +1,15 @@
-use agent_runtime_support::pyjson::loads_text;
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+
+use recipe_runtime::operation_record::parse as loads_text;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::ObjectFields;
+#[path = "record_checks.rs"]
+pub mod record_checks;
+use record_checks::InspectRecord;
 use recipe_runtime::model_files::PrivateDirectory;
-use recipe_runtime::observe::same_value;
+use recipe_runtime::observe::same_record;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -19,28 +26,28 @@ fn data(relative: &str) -> PathBuf {
         .join(relative)
 }
 
-fn load(relative: &str) -> PyValue {
+fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
     loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
 }
 
-fn member<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
+fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
     match value {
-        PyValue::Dict(map) => map.get(key).unwrap_or_else(|| panic!("missing {key}")),
+        Record::Object(map) => map.field(key).unwrap_or_else(|| panic!("missing {key}")),
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn items(value: &PyValue) -> &[PyValue] {
+fn items(value: &Record) -> &[Record] {
     match value {
-        PyValue::List(items) => items,
+        Record::Array(items) => items,
         other => panic!("not a list: {}", other.repr()),
     }
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Record) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Record::String(text) => text.as_str().expect("text").to_owned(),
         other => panic!("not text: {}", other.repr()),
     }
 }
@@ -68,13 +75,13 @@ fn replace_bytes(bytes: &[u8], token: &str, with: &[u8]) -> Vec<u8> {
 }
 
 /// Every text of the value with `@CASE@` replaced by `root`.
-fn rebase(value: &PyValue, root: &str) -> PyValue {
+fn rebase(value: &Record, root: &str) -> Record {
     match value {
-        PyValue::Str(text) => {
+        Record::String(text) => {
             // By code point: a saved text may hold a lone surrogate.
             let marker: Vec<u32> = "@CASE@".chars().map(u32::from).collect();
             let replacement: Vec<u32> = root.chars().map(u32::from).collect();
-            let points = text.code_points();
+            let points: Vec<_> = text.code_points().collect();
             let mut out = Vec::with_capacity(points.len());
             let mut at = 0;
             while at < points.len() {
@@ -86,46 +93,46 @@ fn rebase(value: &PyValue, root: &str) -> PyValue {
                     at += 1;
                 }
             }
-            PyValue::Str(PyStr::from_code_points(out))
+            Record::String(agent_runtime_support::json::wire::Text::from_code_points(out))
         }
-        PyValue::List(entries) => {
-            PyValue::List(entries.iter().map(|each| rebase(each, root)).collect())
+        Record::Array(entries) => {
+            Record::Array(entries.iter().map(|each| rebase(each, root)).collect())
         }
-        PyValue::Dict(map) => {
-            let mut copy = PyDict::new();
+        Record::Object(map) => {
+            let mut copy = Members::new();
             for (key, each) in map.iter() {
-                copy.insert(key.clone(), rebase(each, root));
+                copy.push((key.clone(), rebase(each, root)));
             }
-            PyValue::Dict(copy)
+            Record::Object(copy)
         }
         other => other.clone(),
     }
 }
 
-fn without(value: &PyValue, names: &[&str]) -> PyValue {
-    let PyValue::Dict(map) = value else {
+fn without(value: &Record, names: &[&str]) -> Record {
+    let Record::Object(map) = value else {
         panic!("not an object")
     };
-    let mut copy = PyDict::new();
+    let mut copy = Members::new();
     for (key, each) in map.iter() {
-        if !names.iter().any(|name| key.equals(name)) {
-            copy.insert(key.clone(), each.clone());
+        if !names.iter().any(|name| key.as_str() == Some(name)) {
+            copy.push((key.clone(), each.clone()));
         }
     }
-    PyValue::Dict(copy)
+    Record::Object(copy)
 }
 
 // ── trees ────────────────────────────────────────────────────────────────────────────────────────
 
 type Tree = BTreeMap<String, (String, u32, Vec<u8>)>;
 
-fn entry_bytes(bundle: &PyValue, entry: &PyValue) -> Vec<u8> {
+fn entry_bytes(bundle: &Record, entry: &Record) -> Vec<u8> {
     match entry {
-        PyValue::Dict(map) if map.contains_key("source") => hex_decode(&text_of(member(
+        Record::Object(map) if map.field("source").is_some() => hex_decode(&text_of(member(
             member(bundle, "sources"),
             &text_of(member(entry, "source")),
         ))),
-        PyValue::Dict(map) if map.contains_key("bytes_hex") => {
+        Record::Object(map) if map.field("bytes_hex").is_some() => {
             hex_decode(&text_of(member(entry, "bytes_hex")))
         }
         _ => Vec::new(),
@@ -133,16 +140,16 @@ fn entry_bytes(bundle: &PyValue, entry: &PyValue) -> Vec<u8> {
 }
 
 /// The saved tree `index` as expected observations: path, kind, mode, bytes.
-fn expected_tree(bundle: &PyValue, index: &PyValue) -> Tree {
-    let PyValue::Int(number) = index else {
+fn expected_tree(bundle: &Record, index: &Record) -> Tree {
+    let Record::Integer(number) = index else {
         panic!("a tree index")
     };
-    let at = usize::try_from(number.clone()).expect("an index");
+    let at = number.parse::<usize>().expect("an index");
     items(&items(member(bundle, "trees"))[at])
         .iter()
         .map(|entry| {
             let mode = match member(entry, "mode") {
-                PyValue::Int(mode) => u32::try_from(mode.clone()).expect("mode"),
+                Record::Integer(mode) => mode.parse::<u32>().expect("mode"),
                 other => panic!("{}", other.repr()),
             };
             (
@@ -158,7 +165,7 @@ fn expected_tree(bundle: &PyValue, index: &PyValue) -> Tree {
 }
 
 /// Writes the saved tree `index` into the (new, empty) directory `root`.
-fn build_tree(bundle: &PyValue, index: &PyValue, root: &Path) {
+fn build_tree(bundle: &Record, index: &Record, root: &Path) {
     let expected = expected_tree(bundle, index);
     let mut directories: Vec<(PathBuf, u32)> = Vec::new();
     for (path, (kind, mode, bytes)) in &expected {
@@ -257,7 +264,7 @@ struct Case {
 }
 
 /// A new private area with the case root rebuilt from the saved tree (and the tree it must end as).
-fn new_case(bundle: &PyValue, name: &str, before: &PyValue) -> Case {
+fn new_case(bundle: &Record, name: &str, before: &Record) -> Case {
     let area = PrivateDirectory::create(&format!("simlog-{name}-")).expect("a private directory");
     let root = area.path().join("case");
     std::fs::create_dir(&root).expect("the case root");
@@ -269,7 +276,7 @@ fn new_case(bundle: &PyValue, name: &str, before: &PyValue) -> Case {
     }
 }
 
-fn write_json(path: &Path, value: &PyValue) {
+fn write_json(path: &Path, value: &Record) {
     std::fs::write(path, value.dumps_ascii().expect("JSON")).expect("a file");
 }
 
@@ -278,7 +285,7 @@ fn root_text(case: &Case) -> String {
 }
 
 /// The control record the program wrote (a new file it was told to create).
-fn read_control(path: &Path) -> PyValue {
+fn read_control(path: &Path) -> Record {
     let bytes = std::fs::read(path).expect("the control record");
     loads_text(&PyStr::from_surrogateescape(&bytes)).expect("control JSON")
 }
@@ -331,7 +338,7 @@ fn status_text(output: &std::process::Output) -> Option<String> {
 mod reference_cases {
     use super::*;
 
-    fn fixture_problems(bundle: &PyValue, case: &PyValue) -> Vec<String> {
+    fn fixture_problems(bundle: &Record, case: &Record) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = new_case(bundle, &id, member(case, "before"));
@@ -376,7 +383,7 @@ mod reference_cases {
         if control.exists() {
             let got = read_control(&control);
             let want = rebase(member(case, "original"), &root);
-            if !same_value(&want, &got) {
+            if !same_record(&want, &got) {
                 problems.push(format!(
                     "record differs:\n  want {}\n  got  {}",
                     want.repr(),
@@ -413,23 +420,23 @@ mod reference_cases {
     }
 
     /// One production `evaluate-jsonl` run (descriptor 3, umask 022, working directory the case root) over one saved call.
-    fn service_problems(bundle: &PyValue, case: &PyValue) -> Vec<String> {
+    fn service_problems(bundle: &Record, case: &Record) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = new_case(bundle, &format!("service-{id}"), member(case, "before"));
         let root = root_text(&work);
-        let mut line = PyDict::new();
+        let mut line = Members::new();
         line.set("id", member(request, "id").clone());
         line.set(
             "operation",
-            PyValue::str(&format!(
+            wire_string(&format!(
                 "simlog_writer.{}",
                 text_of(member(request, "function"))
             )),
         );
         line.set("args", rebase(member(request, "args"), &root));
         line.set("kwargs", rebase(member(request, "kwargs"), &root));
-        if matches!(member(request, "context"), PyValue::Dict(context) if !context.is_empty()) {
+        if matches!(member(request, "context"), Record::Object(context) if !context.is_empty()) {
             line.set("globals", member(request, "context").clone());
         }
         let zero = work.area.join("zero");
@@ -443,7 +450,7 @@ mod reference_cases {
             .write_all(
                 format!(
                     "{}\n",
-                    PyValue::Dict(line).dumps_ascii().expect("a request")
+                    Record::Object(line).dumps_ascii().expect("a request")
                 )
                 .as_bytes(),
             )
@@ -468,7 +475,7 @@ mod reference_cases {
                     ),
                     &root,
                 );
-                if !same_value(&want, &got) {
+                if !same_record(&want, &got) {
                     problems.push(format!(
                         "record differs:\n  want {}\n  got  {}",
                         want.repr(),
@@ -505,7 +512,7 @@ mod reference_cases {
 
 // ── the service's own contract ───────────────────────────────────────────────────────────────────
 
-fn run_service(directory: &Path, lines: &[String]) -> (std::process::Output, Vec<PyValue>) {
+fn run_service(directory: &Path, lines: &[String]) -> (std::process::Output, Vec<Record>) {
     let zero = directory.join("zero");
     let (mut command, mut writer) = over_descriptor(
         env!("CARGO_BIN_EXE_recipe_simlog_api"),
@@ -539,7 +546,7 @@ mod contract_cases {
         let module = member(&got, "simlog_writer");
         assert!(matches!(
             member(member(module, "globals"), "yaml_enabled"),
-            PyValue::Bool(true)
+            Record::Bool(true)
         ));
         assert_eq!(
             text_of(member(member(module, "globals"), "yaml_version")),
@@ -571,7 +578,7 @@ mod contract_cases {
                 .collect::<Vec<_>>(),
         );
         assert_eq!(output.status.code(), Some(0));
-        let kind = |row: &PyValue| {
+        let kind = |row: &Record| {
             (
                 text_of(member(row, "type")),
                 text_of(member(row, "message")),
@@ -676,7 +683,7 @@ mod new_cases {
     use super::*;
 
     /// One service call in a fresh private directory; the directory and the record.
-    fn call(function: &str, args: &str, globals: Option<&str>) -> (PrivateDirectory, PyValue) {
+    fn call(function: &str, args: &str, globals: Option<&str>) -> (PrivateDirectory, Record) {
         let area = PrivateDirectory::create("simlog-new-").expect("a private directory");
         let root = area.path().to_str().expect("a path").to_string();
         let args = args.replace("@ROOT@", &root);
@@ -764,20 +771,20 @@ mod new_cases {
                 None,
             )
         };
-        let object_of = |record: &PyValue| -> (Vec<u32>, i64, i64) {
+        let object_of = |record: &Record| -> (Vec<u32>, i64, i64) {
             let row = &items(member(record, "exception_chain"))[0];
             let args = items(member(row, "constructor_args"));
-            let PyValue::Str(object) = &args[1] else {
+            let Record::String(object) = &args[1] else {
                 panic!("an object text")
             };
-            let number = |value: &PyValue| match value {
-                PyValue::Int(number) => i64::try_from(number.clone()).expect("a position"),
+            let number = |value: &Record| match value {
+                Record::Integer(number) => number.parse::<i64>().expect("a position"),
                 other => panic!("{}", other.repr()),
             };
             assert_eq!(text_of(&args[0]), "utf-8");
             assert_eq!(text_of(&args[4]), "surrogates not allowed");
             (
-                object.code_points().to_vec(),
+                object.code_points().collect(),
                 number(&args[2]),
                 number(&args[3]),
             )
@@ -851,7 +858,7 @@ mod bench_cases {
     use super::*;
 
     fn rows(
-        bundle: &PyValue,
+        bundle: &Record,
         root: &str,
         picks: &[usize],
         mutate_value: bool,
@@ -863,7 +870,7 @@ mod bench_cases {
             let request = member(case, "request");
             let mut expected = member(member(case, "original"), "value").clone();
             if mutate_value {
-                expected = PyValue::str("trial99");
+                expected = wire_string("trial99");
             }
             let mut files = Vec::new();
             let after = expected_tree(bundle, member(case, "after"));
@@ -873,25 +880,25 @@ mod bench_cases {
                     if mutate_file {
                         bytes.push(b'!');
                     }
-                    let mut entry = PyDict::new();
-                    entry.set("path", PyValue::str(&format!("{root}/{path}")));
+                    let mut entry = Members::new();
+                    entry.set("path", wire_string(&format!("{root}/{path}")));
                     entry.set(
                         "bytes_hex",
-                        PyValue::str(
+                        wire_string(
                             &bytes
                                 .iter()
                                 .map(|byte| format!("{byte:02x}"))
                                 .collect::<String>(),
                         ),
                     );
-                    files.push(PyValue::Dict(entry));
+                    files.push(Record::Object(entry));
                 }
             }
-            let mut row = PyDict::new();
-            row.set("metric", PyValue::str(&format!("case_{pick}")));
+            let mut row = Members::new();
+            row.set("metric", wire_string(&format!("case_{pick}")));
             row.set(
                 "operation",
-                PyValue::str(&format!(
+                wire_string(&format!(
                     "simlog_writer.{}",
                     text_of(member(request, "function"))
                 )),
@@ -900,10 +907,10 @@ mod bench_cases {
             row.set("kwargs", rebase(member(request, "kwargs"), root));
             row.set("globals", member(request, "context").clone());
             row.set("expected", rebase(&expected, root));
-            row.set("expected_files", PyValue::List(files));
-            rows.push(PyValue::Dict(row));
+            row.set("expected_files", Record::Array(files));
+            rows.push(Record::Object(row));
         }
-        PyValue::List(rows).dumps_ascii().expect("json")
+        Record::Array(rows).dumps_ascii().expect("json")
     }
 
     fn run_bench(directory: &Path, fixture: &Path, extra: &[&str]) -> std::process::Output {
@@ -999,20 +1006,23 @@ mod bench_cases {
 
 mod helper_cases {
     use super::*;
-    use agent_runtime_support::pyvalue::StreamError;
+    use recipe_runtime::operation_record::write_json_chunks;
     use agent_runtime_support::serde_json::Value;
     use agent_runtime_support::yaml;
 
-    fn value(text: &str) -> PyValue {
+    #[derive(Debug)]
+    enum ChunkError { Sink, Encode }
+
+    fn value(text: &str) -> Record {
         loads_text(&PyStr::new(text)).expect("JSON")
     }
 
-    fn chunks(value: &PyValue) -> Vec<String> {
+    fn chunks(value: &Record) -> Vec<String> {
         let mut seen = Vec::new();
-        let result = value.json_dump_chunks::<()>(2, &mut |chunk: &PyStr| {
+        let result = write_json_chunks(value, 2, |chunk| {
             seen.push(chunk.to_utf8().expect("text"));
             Ok(())
-        });
+        }, |_| ChunkError::Encode);
         assert!(result.is_ok());
         seen
     }
@@ -1059,27 +1069,27 @@ mod helper_cases {
     #[test]
     fn a_failing_sink_ends_the_stream_at_that_chunk_and_the_chunks_before_it_were_handed_over() {
         let mut taken = 0;
-        let result = value(r#"["a", "b", "c"]"#).json_dump_chunks(2, &mut |_: &PyStr| {
+        let result = write_json_chunks(&value(r#"["a", "b", "c"]"#), 2, |_| {
             taken += 1;
             if taken == 3 {
-                Err("stop")
+                Err(ChunkError::Sink)
             } else {
                 Ok(())
             }
-        });
-        assert!(matches!(result, Err(StreamError::Sink("stop"))));
+        }, |_| ChunkError::Encode);
+        assert!(matches!(result, Err(ChunkError::Sink)));
         assert_eq!(taken, 3);
         // Nesting past the encoder's depth is refused, after the chunks before it.
-        let mut deep = PyValue::List(Vec::new());
+        let mut deep = Record::Array(Vec::new());
         for _ in 0..1000 {
-            deep = PyValue::List(vec![deep]);
+            deep = Record::Array(vec![deep]);
         }
         let mut count = 0;
-        let result = deep.json_dump_chunks::<()>(2, &mut |_: &PyStr| {
+        let result = write_json_chunks(&deep, 2, |_| {
             count += 1;
             Ok(())
-        });
-        assert!(matches!(result, Err(StreamError::Dump(_))));
+        }, |_| ChunkError::Encode);
+        assert!(matches!(result, Err(ChunkError::Encode)));
         assert!(count > 900);
     }
 
@@ -1088,8 +1098,7 @@ mod helper_cases {
         yaml::to_block_text(&parsed)
     }
 
-    /// Contract of `yaml::to_block_text`: block collections, empty collections as `[]`/`{}`, the quoted forms, and a bytes or tuple value
-    /// refused by the bridge (the candidate dump writes only JSON values).
+    /// Block collections, empty collections, quoted forms and rejection of non-JSON bytes and tuple syntax.
     #[test]
     fn the_yaml_text_follows_the_emitters_block_layout() {
         assert_eq!(
@@ -1106,8 +1115,8 @@ mod helper_cases {
             "- a'b\n- 'it''s: x'\n- '#c'\n- 'a #b'\n- '- x'\n- '?'\n- 'x:'\n"
         );
         assert_eq!(yaml(r#"[true, "true", "True", "off", "0o7", "1_000", "2001-01-01", "=", "<<"]"#), "- true\n- 'true'\n- 'True'\n- 'off'\n- '0o7'\n- '1_000'\n- '2001-01-01'\n- '='\n- '<<'\n");
-        assert!(Value::try_from(&PyValue::Bytes(vec![1])).is_err());
-        assert!(Value::try_from(&PyValue::Tuple(vec![PyValue::int(1)])).is_err());
+        assert!(agent_runtime_support::json::wire::from_slice(&[1]).is_err());
+        assert!(agent_runtime_support::json::wire::from_str("(1,)").is_err());
     }
 }
 
@@ -1119,10 +1128,9 @@ mod buffering_cases {
         run_in_block, write_summary, write_trial, Done, FsRaw, Host, Plain, Raw, TextFile,
     };
     use recipe_runtime::simlog_api::chain_of as chain_record;
-    use agent_runtime_support::json::wire::Record;
     use recipe_runtime::operation_record::{integer, parse, render_line, string};
 
-    fn chain_of(failure: &recipe_runtime::simlog::Thrown) -> PyValue {
+    fn chain_of(failure: &recipe_runtime::simlog::Thrown) -> Record {
         let line = render_line(&chain_record(failure)).expect("JSON chain");
         loads_text(&PyStr::new(&line)).expect("JSON chain")
     }
@@ -1140,22 +1148,22 @@ mod buffering_cases {
     }
 
     impl Plan {
-        fn from_saved(plan: &PyValue) -> Plan {
-            let PyValue::Dict(map) = plan else {
+        fn from_saved(plan: &Record) -> Plan {
+            let Record::Object(map) = plan else {
                 panic!("a plan")
             };
             let mut parsed = Plan::default();
             for (key, action) in map.iter() {
-                let key = key.to_utf8().expect("text");
+                let key = key.as_str().expect("text").to_owned();
                 match (key.as_str(), action) {
-                    ("always", PyValue::Str(_)) => parsed.always = true,
-                    ("close", PyValue::Str(_)) => parsed.close_fails = true,
-                    (index, PyValue::Str(_)) => {
+                    ("always", Record::String(_)) => parsed.always = true,
+                    ("close", Record::String(_)) => parsed.close_fails = true,
+                    (index, Record::String(_)) => {
                         parsed.fail_at.push(index.parse().expect("an index"))
                     }
-                    (index, PyValue::Int(size)) => parsed.partial.push((
+                    (index, Record::Integer(size)) => parsed.partial.push((
                         index.parse().expect("an index"),
-                        usize::try_from(size.clone()).expect("a size"),
+                        size.parse::<usize>().expect("a size"),
                     )),
                     other => panic!("a plan entry {other:?}"),
                 }
@@ -1213,20 +1221,20 @@ mod buffering_cases {
         }
     }
 
-    fn int(number: usize) -> PyValue {
-        PyValue::int(number)
+    fn int(number: usize) -> Record {
+        integer(number)
     }
 
     fn text_of_size(chars: usize, wide: bool) -> PyStr {
         PyStr::new(&(if wide { "\u{e9}" } else { "x" }).repeat(chars))
     }
 
-    fn saved_list(name: &str) -> Vec<PyValue> {
+    fn saved_list(name: &str) -> Vec<Record> {
         items(&load(name)).to_vec()
     }
 
-    fn calls_value(calls: &[usize]) -> PyValue {
-        PyValue::List(calls.iter().map(|&size| int(size)).collect())
+    fn calls_value(calls: &[usize]) -> Record {
+        Record::Array(calls.iter().map(|&size| int(size)).collect())
     }
 
     /// The saved primitive 1: a controlled `io.TextIOWrapper` over `io.BufferedWriter` over a recording raw object. The raw writes the model
@@ -1240,27 +1248,27 @@ mod buffering_cases {
         for scenario in scenarios {
             let name = text_of(member(scenario, "name"));
             let size = match member(scenario, "buffer_size") {
-                PyValue::Int(number) => usize::try_from(number.clone()).expect("a size"),
+                Record::Integer(number) => number.parse::<usize>().expect("a size"),
                 other => panic!("{}", other.repr()),
             };
             let chars: Vec<usize> = items(member(scenario, "chunk_chars"))
                 .iter()
                 .map(|value| match value {
-                    PyValue::Int(number) => usize::try_from(number.clone()).expect("a count"),
+                    Record::Integer(number) => number.parse::<usize>().expect("a count"),
                     other => panic!("{}", other.repr()),
                 })
                 .collect();
             let bytes: Vec<usize> = items(member(scenario, "chunk_bytes"))
                 .iter()
                 .map(|value| match value {
-                    PyValue::Int(number) => usize::try_from(number.clone()).expect("a count"),
+                    Record::Integer(number) => number.parse::<usize>().expect("a count"),
                     other => panic!("{}", other.repr()),
                 })
                 .collect();
             let flush_after: Vec<usize> = items(member(scenario, "flush_after"))
                 .iter()
                 .map(|value| match value {
-                    PyValue::Int(number) => usize::try_from(number.clone()).expect("an index"),
+                    Record::Integer(number) => number.parse::<usize>().expect("an index"),
                     other => panic!("{}", other.repr()),
                 })
                 .collect();
@@ -1291,21 +1299,21 @@ mod buffering_cases {
             .expect("the block");
             let got_after_close = calls_value(&log.borrow().calls);
             assert!(
-                same_value(
+                same_record(
                     member(scenario, "raw_after_each_chunk"),
-                    &PyValue::List(after_each)
+                    &Record::Array(after_each)
                 ),
                 "{name} {size}: after each chunk"
             );
             assert!(
-                same_value(
+                same_record(
                     member(scenario, "raw_before_close"),
                     &calls_value(&before_close)
                 ),
                 "{name} {size}: before the close"
             );
             assert!(
-                same_value(member(scenario, "raw_after_close"), &got_after_close),
+                same_record(member(scenario, "raw_after_close"), &got_after_close),
                 "{name} {size}: after the close"
             );
         }
@@ -1348,17 +1356,17 @@ mod buffering_cases {
             let outcome: Done<()> = run_in_block(&mut Plain, file, |host, file| {
                 for (index, chunk) in chunks_of(&name).iter().enumerate() {
                     match file.write_text(host, chunk) {
-                        Ok(()) => steps.push(PyValue::List(vec![
+                        Ok(()) => steps.push(Record::Array(vec![
                             int(index),
-                            PyValue::str("ok"),
+                            wire_string("ok"),
                             calls_value(&log.borrow().calls),
                             int(log.borrow().attempts),
                         ])),
                         Err(failure) => {
-                            steps.push(PyValue::List(vec![
+                            steps.push(Record::Array(vec![
                                 int(index),
-                                PyValue::str(&failure.raised.class),
-                                PyValue::Str(failure.raised.message.clone()),
+                                wire_string(&failure.raised.class),
+                                Record::String(recipe_runtime::operation_record::text(&failure.raised.message)),
                                 calls_value(&log.borrow().calls),
                                 int(log.borrow().attempts),
                             ]));
@@ -1369,16 +1377,16 @@ mod buffering_cases {
                 Ok(())
             });
             assert!(
-                same_value(member(scenario, "steps"), &PyValue::List(steps)),
+                same_record(member(scenario, "steps"), &Record::Array(steps)),
                 "{name}: steps"
             );
             let rows = match &outcome {
-                Ok(()) => PyValue::None,
-                Err(failure) => PyValue::List(
+                Ok(()) => Record::Null,
+                Err(failure) => Record::Array(
                     items(&chain_of(failure))
                         .iter()
                         .map(|row| {
-                            PyValue::List(vec![
+                            Record::Array(vec![
                                 member(row, "type").clone(),
                                 member(row, "message").clone(),
                                 member(row, "relation").clone(),
@@ -1391,14 +1399,14 @@ mod buffering_cases {
             let want = text_of_chain(member(scenario, "result"));
             assert_eq!(text_of_chain(&rows), want, "{name}: chain");
             assert!(
-                same_value(
+                same_record(
                     member(scenario, "raw_calls"),
                     &calls_value(&log.borrow().calls)
                 ),
                 "{name}: raw writes"
             );
             let attempts = match member(scenario, "raw_attempts") {
-                PyValue::Int(number) => usize::try_from(number.clone()).expect("a count"),
+                Record::Integer(number) => number.parse::<usize>().expect("a count"),
                 other => panic!("{}", other.repr()),
             };
             assert_eq!(log.borrow().attempts, attempts, "{name}: attempts");
@@ -1406,9 +1414,9 @@ mod buffering_cases {
         }
     }
 
-    fn text_of_chain(rows: &PyValue) -> Vec<(String, String, String)> {
+    fn text_of_chain(rows: &Record) -> Vec<(String, String, String)> {
         match rows {
-            PyValue::None => Vec::new(),
+            Record::Null => Vec::new(),
             other => items(other)
                 .iter()
                 .map(|row| {
@@ -1417,7 +1425,7 @@ mod buffering_cases {
                         text_of(&parts[0]),
                         text_of(&parts[1]).replace("[Errno 5] close failed", "close failed"),
                         match &parts[2] {
-                            PyValue::None => "none".to_string(),
+                            Record::Null => "none".to_string(),
                             relation => text_of(relation),
                         },
                     )
@@ -1563,9 +1571,9 @@ mod buffering_cases {
             let args = items(member(&items(&chain)[row], "constructor_args"));
             assert_eq!(text_of(&args[0]), "utf-8");
             assert!(
-                matches!(&args[1], PyValue::Str(text) if text.code_points() == object.as_slice())
+                matches!(&args[1], Record::String(text) if text.code_points().eq(object.iter().copied()))
             );
-            assert!(same_value(&args[2], &int(6)) && same_value(&args[3], &int(7)));
+            assert!(same_record(&args[2], &int(6)) && same_record(&args[3], &int(7)));
             assert_eq!(text_of(&args[4]), "surrogates not allowed");
         };
         // The first flush at the close fails, the second succeeds: that failure is the block's, the body's error its context.
@@ -1670,10 +1678,9 @@ mod close_cases {
     use super::*;
     use recipe_runtime::simlog::{write_summary, FsRaw, Host, Raw};
     use recipe_runtime::simlog_api::chain_of as chain_record;
-    use agent_runtime_support::json::wire::Record;
     use recipe_runtime::operation_record::{parse, render_line, string};
 
-    fn chain_of(failure: &recipe_runtime::simlog::Thrown) -> PyValue {
+    fn chain_of(failure: &recipe_runtime::simlog::Thrown) -> Record {
         let line = render_line(&chain_record(failure)).expect("JSON chain");
         loads_text(&PyStr::new(&line)).expect("JSON chain")
     }

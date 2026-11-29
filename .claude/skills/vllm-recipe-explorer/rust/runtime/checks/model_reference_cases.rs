@@ -9,10 +9,15 @@
 //! answers on 127.0.0.1:30067 when that port is free (else on a free port, and then the base URL of the saved context and rows is
 //! rebased to it), and the requests it received are compared with the saved ones.
 
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::parse_str as loads;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::ObjectFields;
+use super::record_checks::InspectRecord;
 use recipe_runtime::operation_record::render_line as render;
 use recipe_runtime::model_api::answer;
-use recipe_runtime::observe::same_value;
+use recipe_runtime::observe::same_record;
 use std::io::Read;
 use std::process::{Command, Stdio};
 
@@ -39,23 +44,23 @@ fn the_182_saved_function_calls_are_reproduced_whole() {
         assert_eq!(id, text_of(member(saved, "id")));
         let expected = rebased(saved, &replacements);
         let mut args = member(case, "args").clone();
-        if let PyValue::Dict(map) = case {
-            if let Some(PyValue::Str(source)) = map.get("args_from_saved_case") {
-                let source = source.to_utf8().expect("id");
+        if let Record::Object(map) = case {
+            if let Some(Record::String(source)) = map.field("args_from_saved_case") {
+                let source = source.as_str().expect("id").to_owned();
                 let row = rows
                     .iter()
                     .find(|row| text_of(member(row, "id")) == source)
                     .expect("the saved row a case builds on");
-                args = PyValue::List(vec![member(row, "value").clone()]);
+                args = Record::Array(vec![member(row, "value").clone()]);
             }
         }
         let args = rebased(&args, &replacements);
         let kwargs = rebased(member(case, "kwargs"), &replacements);
-        let mut request = PyDict::new();
-        request.set("id", PyValue::str(&id));
+        let mut request = Members::new();
+        request.set("id", wire_string(&id));
         request.set(
             "operation",
-            PyValue::str(&format!(
+            wire_string(&format!(
                 "{}.{}",
                 text_of(member(case, "owner")),
                 text_of(member(case, "function"))
@@ -63,17 +68,17 @@ fn the_182_saved_function_calls_are_reproduced_whole() {
         );
         request.set("args", args);
         request.set("kwargs", kwargs);
-        if let PyValue::Dict(map) = case {
-            if let Some(context) = map.get("context") {
+        if let Record::Object(map) = case {
+            if let Some(context) = map.field("context") {
                 request.set("context", rebased(context, &replacements));
             }
         }
-        let line = PyValue::Dict(request)
+        let line = Record::Object(request)
             .dumps_unicode()
             .expect("a request line");
         let actual = render(&answer(&line)).expect("every record renders");
-        let actual = agent_runtime_support::pyjson::loads(&actual).expect("JSON reply");
-        if !same_value(&expected, &actual) {
+        let actual = loads(&actual).expect("JSON reply");
+        if !same_record(&expected, &actual) {
             failures.push(format!(
                 "{id}\n  want {}\n  got  {}",
                 expected.repr().chars().take(700).collect::<String>(),
@@ -146,7 +151,7 @@ fn the_23_saved_command_lines_end_as_the_originals_did() {
             .output()
             .expect("run the program");
         let expected_status = match member(row, "exit_code") {
-            PyValue::Int(number) => number.to_string(),
+            Record::Integer(number) => number.to_string(),
             other => panic!("{}", other.repr()),
         };
         let want_out = replace_bytes(

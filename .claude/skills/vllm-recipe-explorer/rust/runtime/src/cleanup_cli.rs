@@ -20,8 +20,7 @@ use crate::model_files::join;
 use crate::pyexpr::Res;
 use crate::stdio::{inherited_stdout, os_failure, TextStdout};
 use crate::transform_cli::{read_process_stdin, Console};
-use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::{json::wire::Record, text::CodePointString as PyStr};
 use agent_runtime_support::text::CodePointString;
 use std::io::IsTerminal;
 
@@ -193,9 +192,9 @@ pub enum End {
 
 /// The process status of a `SystemExit`: its integer code.
 pub fn exit_status(exit: &Thrown) -> i32 {
-    match exit.raised.code.as_deref().map(PyValue::peel) {
-        Some(PyValue::Int(code)) => i32::try_from(code).unwrap_or(1),
-        Some(PyValue::None) | None => 0,
+    match exit.raised.chain_record().items().and_then(|rows| rows[0].get("code")) {
+        Some(Record::Integer(code)) => code.parse().unwrap_or(1),
+        Some(Record::Null) | None => 0,
         Some(_) => 1,
     }
 }

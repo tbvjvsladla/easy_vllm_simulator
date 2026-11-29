@@ -25,7 +25,6 @@ use agent_runtime_support::text::{is_space_point as is_python_space, CodePointSt
 use agent_runtime_support::json::wire::Record;
 use crate::operation_record::{self, integer, string, Members, ObjectFields};
 use crate::operation_record::text;
-use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::json;
 use num_bigint::BigInt;
 use std::io::Write;
@@ -484,11 +483,11 @@ fn reported(record: ModelObject<'_>) -> Raised {
     }
     match BUILTIN_ERRORS.iter().find(|known| **known == name) {
         Some(known) => {
-            let mut raised = Raised::new(known, "builtins", message.clone());
             if *known == "SystemExit" {
-                raised.code = Some(Box::new(PyValue::Str(message)));
+                Raised::system_exit(message)
+            } else {
+                Raised::new(known, "builtins", message)
             }
-            raised
         }
         None => {
             let mut line = PyStr::new(&format!("classifier native owner reported {name}: "));

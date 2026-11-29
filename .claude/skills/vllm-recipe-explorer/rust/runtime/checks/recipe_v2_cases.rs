@@ -10,10 +10,18 @@
 //! * carriage returns and CRLF kept literal in the report;
 //! * the benchmark program's preflight against whole expected values, and its refusal to report after any failure.
 
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::parse_str as loads;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::integer;
+use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::ObjectFields;
+#[path = "record_checks.rs"]
+pub mod record_checks;
+use record_checks::InspectRecord;
 use recipe_runtime::bench::{run_cases, Case};
-use recipe_runtime::observe::same_value;
+use recipe_runtime::observe::same_record;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -26,20 +34,20 @@ fn data(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn document() -> PyDict {
+fn document() -> Members {
     let text = std::fs::read_to_string(data("v2_cases.json")).expect("NOT_RUN: saved v2 cases");
     match loads(&text).expect("JSON") {
-        PyValue::Dict(dict) => dict,
+        Record::Object(dict) => dict,
         other => panic!("{}", other.repr()),
     }
 }
 
-fn rows(key: &str) -> Vec<PyDict> {
-    match document().get(key) {
-        Some(PyValue::List(items)) => items
+fn rows(key: &str) -> Vec<Members> {
+    match document().field(key) {
+        Some(Record::Array(items)) => items
             .iter()
             .map(|item| match item {
-                PyValue::Dict(dict) => dict.clone(),
+                Record::Object(dict) => dict.clone(),
                 other => panic!("{}", other.repr()),
             })
             .collect(),
@@ -47,21 +55,21 @@ fn rows(key: &str) -> Vec<PyDict> {
     }
 }
 
-fn text(value: Option<&PyValue>) -> String {
+fn text(value: Option<&Record>) -> String {
     match value {
-        Some(PyValue::Str(own)) => own.to_utf8().expect("text"),
+        Some(Record::String(own)) => own.as_str().expect("text").to_owned(),
         other => panic!("{other:?}"),
     }
 }
 
-fn api(requests: &[PyDict]) -> Vec<PyDict> {
+fn api(requests: &[Members]) -> Vec<Members> {
     let mut input = String::new();
     for request in requests {
-        let mut line = PyDict::new();
+        let mut line = Members::new();
         for key in ["id", "operation", "args", "kwargs"] {
-            line.set(key, request.get(key).cloned().expect("request member"));
+            line.set(key, request.field(key).cloned().expect("request member"));
         }
-        input.push_str(&PyValue::Dict(line).dumps_ascii().expect("request"));
+        input.push_str(&Record::Object(line).dumps_ascii().expect("request"));
         input.push('\n');
     }
     let mut child = Command::new(env!("CARGO_BIN_EXE_recipe_numeric_api"))
@@ -84,7 +92,7 @@ fn api(requests: &[PyDict]) -> Vec<PyDict> {
         .expect("utf-8")
         .lines()
         .map(|line| match loads(line).expect("record") {
-            PyValue::Dict(dict) => dict,
+            Record::Object(dict) => dict,
             other => panic!("{}", other.repr()),
         })
         .collect()
@@ -97,19 +105,19 @@ fn check_api(key: &str, count: usize) {
     assert_eq!(answers.len(), count);
     let mut problems = Vec::new();
     for (case, got) in cases.iter().zip(&answers) {
-        let id = text(case.get("id"));
-        let PyValue::Dict(want) = case.get("expected").expect("expected") else {
+        let id = text(case.field("id"));
+        let Record::Object(want) = case.field("expected").expect("expected") else {
             panic!()
         };
         for (member, value) in want.iter() {
-            let name = member.to_utf8().unwrap();
+            let name = member.as_str().unwrap().to_owned();
             if !got
-                .get(&name)
-                .is_some_and(|actual| same_value(value, actual))
+                .field(&name)
+                .is_some_and(|actual| same_record(value, actual))
             {
                 problems.push(format!(
                     "{id} {name}: {:?} != {}",
-                    got.get(&name).map(PyValue::repr),
+                    got.field(&name).map(Record::repr),
                     value.repr().chars().take(200).collect::<String>()
                 ));
             }
@@ -125,25 +133,25 @@ fn signed_c_int_precision_and_index_sized_repetition_raise_the_originals_overflo
     // signed index range, are the OverflowError; a count in range repeats (bool counts as an integer).
     let probe = |operation: &str, args: &str| {
         let request = format!(r#"{{"id": "p", "operation": "{operation}", "args": {args}}}"#);
-        let mut dict = PyDict::new();
-        if let PyValue::Dict(parsed) = loads(&request).unwrap() {
+        let mut dict = Members::new();
+        if let Record::Object(parsed) = loads(&request).unwrap() {
             for (key, value) in parsed.iter() {
-                dict.set(&key.to_utf8().unwrap(), value.clone());
+                dict.set(&key.as_str().unwrap().to_owned(), value.clone());
             }
         }
-        dict.set("kwargs", PyValue::Dict(PyDict::new()));
+        dict.set("kwargs", Record::Object(Members::new()));
         api(&[dict]).remove(0)
     };
-    let value = |row: &PyDict| row.get("value").cloned().unwrap_or(PyValue::None);
+    let value = |row: &Members| row.field("value").cloned().unwrap_or(Record::Null);
     assert_eq!(
         value(&probe("rank_recipes._fmt_num", "[1.5, -2147483648]")),
-        PyValue::str("2")
+        wire_string("2")
     );
     let error = probe("rank_recipes._fmt_num", "[1.5, -2147483649]");
-    assert_eq!(error.get("type"), Some(&PyValue::str("OverflowError")));
+    assert_eq!(error.field("type"), Some(&wire_string("OverflowError")));
     assert_eq!(
-        error.get("message"),
-        Some(&PyValue::str("Python int too large to convert to C int"))
+        error.field("message"),
+        Some(&wire_string("Python int too large to convert to C int"))
     );
     let report = value(&probe(
         "rank_recipes.render_report",
@@ -159,8 +167,8 @@ fn signed_c_int_precision_and_index_sized_repetition_raise_the_originals_overflo
         r#"[{}, {}, "ab", 9223372036854775808, 1]"#,
     );
     assert_eq!(
-        limit.get("message"),
-        Some(&PyValue::str(
+        limit.field("message"),
+        Some(&wire_string(
             "cannot fit 'int' into an index-sized integer"
         ))
     );
@@ -169,11 +177,11 @@ fn signed_c_int_precision_and_index_sized_repetition_raise_the_originals_overflo
         "rank_recipes.render_report",
         r#"[{}, {}, "ab", 9223372036854775807, 1]"#,
     );
-    let kind = text(big.get("type"));
+    let kind = text(big.field("type"));
     assert!(
         kind == "OverflowError" || kind == "MemoryError",
         "{}",
-        PyValue::Dict(big).repr()
+        Record::Object(big).repr()
     );
 }
 
@@ -201,14 +209,14 @@ fn program(name: &str) -> &'static str {
     }
 }
 
-fn args_of(case: &PyDict) -> Vec<String> {
+fn args_of(case: &Members) -> Vec<String> {
     let inputs = [
         ("{BINPUT}", data("boundary_input")),
         ("{CRINPUT}", data("cr_input")),
         ("{INPUT}", data("cli_input")),
     ];
-    match case.get("args") {
-        Some(PyValue::List(items)) => items
+    match case.field("args") {
+        Some(Record::Array(items)) => items
             .iter()
             .map(|item| {
                 let mut value = text(Some(item));
@@ -222,8 +230,8 @@ fn args_of(case: &PyDict) -> Vec<String> {
     }
 }
 
-fn expected_text(case: &PyDict, key: &str) -> String {
-    let mut value = text(case.get(key));
+fn expected_text(case: &Members, key: &str) -> String {
+    let mut value = text(case.field(key));
     for (name, path) in [
         ("{BINPUT}", data("boundary_input")),
         ("{CRINPUT}", data("cr_input")),
@@ -238,15 +246,15 @@ fn expected_text(case: &PyDict, key: &str) -> String {
 fn the_boundary_command_lines_end_as_the_originals_did() {
     for case in rows("boundary_cli") {
         let (code, out, err) = run_cli(
-            program(&text(case.get("program"))),
+            program(&text(case.field("program"))),
             &args_of(&case),
             Stdio::piped(),
         );
-        let id = text(case.get("id"));
+        let id = text(case.field("id"));
         assert_eq!(
             code.map(i64::from),
-            match case.get("exit") {
-                Some(PyValue::Int(n)) => n.to_string().parse().ok(),
+            match case.field("exit") {
+                Some(Record::Integer(n)) => n.to_string().parse().ok(),
                 _ => None,
             },
             "{id}"
@@ -277,28 +285,28 @@ fn keywords_are_checked_before_surplus_positionals_as_cpython_binds() {
         let request = format!(
             r#"{{"id": "b", "operation": "quant_table.is_offline_only_quant", "args": [null, null], "kwargs": {kwargs}}}"#
         );
-        let mut dict = PyDict::new();
-        if let PyValue::Dict(parsed) = loads(&request).unwrap() {
+        let mut dict = Members::new();
+        if let Record::Object(parsed) = loads(&request).unwrap() {
             for (key, value) in parsed.iter() {
-                dict.set(&key.to_utf8().unwrap(), value.clone());
+                dict.set(&key.as_str().unwrap().to_owned(), value.clone());
             }
         }
         let row = api(&[dict]).remove(0);
-        assert_eq!(row.get("type"), Some(&PyValue::str("TypeError")));
-        assert_eq!(row.get("message"), Some(&PyValue::str(message)));
+        assert_eq!(row.field("type"), Some(&wire_string("TypeError")));
+        assert_eq!(row.field("message"), Some(&wire_string(message)));
     }
     // With no bad keyword the surplus positional is still reported, then missing parameters.
     let request = r#"{"id": "b", "operation": "quant_table.is_offline_only_quant", "args": [null, null], "kwargs": {}}"#;
-    let mut dict = PyDict::new();
-    if let PyValue::Dict(parsed) = loads(request).unwrap() {
+    let mut dict = Members::new();
+    if let Record::Object(parsed) = loads(request).unwrap() {
         for (key, value) in parsed.iter() {
-            dict.set(&key.to_utf8().unwrap(), value.clone());
+            dict.set(&key.as_str().unwrap().to_owned(), value.clone());
         }
     }
     let row = api(&[dict]).remove(0);
     assert_eq!(
-        row.get("message"),
-        Some(&PyValue::str(
+        row.field("message"),
+        Some(&wire_string(
             "is_offline_only_quant() takes 1 positional argument but 2 were given"
         ))
     );
@@ -315,12 +323,12 @@ fn a_full_output_descriptor_ends_every_program_as_the_interpreter_or_a_deliberat
         )
     };
     for case in rows("io") {
-        let id = text(case.get("id"));
-        let (code, _, err) = run_cli(program(&text(case.get("program"))), &args_of(&case), full());
+        let id = text(case.field("id"));
+        let (code, _, err) = run_cli(program(&text(case.field("program"))), &args_of(&case), full());
         assert_eq!(
             code.map(i64::from),
-            match case.get("exit") {
-                Some(PyValue::Int(n)) => n.to_string().parse().ok(),
+            match case.field("exit") {
+                Some(Record::Integer(n)) => n.to_string().parse().ok(),
                 _ => None,
             },
             "{id}"
@@ -357,11 +365,11 @@ fn a_full_output_descriptor_ends_every_program_as_the_interpreter_or_a_deliberat
 
 #[test]
 fn carriage_returns_and_crlf_stay_literal_in_the_report() {
-    let PyValue::Dict(case) = document().get("cr").cloned().expect("cr case") else {
+    let Record::Object(case) = document().field("cr").cloned().expect("cr case") else {
         panic!()
     };
     let (code, out, err) = run_cli(
-        program(&text(case.get("program"))),
+        program(&text(case.field("program"))),
         &args_of(&case),
         Stdio::piped(),
     );
@@ -389,16 +397,16 @@ impl std::ops::Deref for BenchFixture {
     }
 }
 
-fn bench_fixture(edit: impl Fn(&mut Vec<PyValue>)) -> BenchFixture {
+fn bench_fixture(edit: impl Fn(&mut Vec<Record>)) -> BenchFixture {
     let directory = recipe_runtime::model_files::PrivateDirectory::create("recipe-bench-v2-")
         .expect("a private fixture directory");
     let source = std::fs::read_to_string(data("bench_fixture_v2.json")).expect("fixture");
-    let PyValue::List(mut rows) = loads(&source).unwrap() else {
+    let Record::Array(mut rows) = loads(&source).unwrap() else {
         panic!()
     };
     edit(&mut rows);
     let path = directory.path().join("fixture.json");
-    std::fs::write(&path, PyValue::List(rows).dumps_ascii().unwrap()).unwrap();
+    std::fs::write(&path, Record::Array(rows).dumps_ascii().unwrap()).unwrap();
     BenchFixture {
         _directory: directory,
         path,
@@ -425,8 +433,8 @@ fn run_bench(fixture: &std::path::Path) -> (Option<i32>, String, String) {
     )
 }
 
-fn set_member(rows: &mut [PyValue], index: usize, key: &str, value: PyValue) {
-    if let PyValue::Dict(dict) = &mut rows[index] {
+fn set_member(rows: &mut [Record], index: usize, key: &str, value: Record) {
+    if let Record::Object(dict) = &mut rows[index] {
         dict.set(key, value);
     }
 }
@@ -440,42 +448,42 @@ fn the_benchmark_checks_every_whole_value_before_any_loop_and_reports_only_compl
     assert_eq!(out.lines().count(), 4, "{out}");
     // A wrong value, a wrong type (float 2.0 as the integer 2) or a different key order in the expected whole value is a
     // preflight failure: no report at all, although the first series would have succeeded.
-    let wrong_value = bench_fixture(|rows| set_member(rows, 2, "expected", PyValue::Float(0.25)));
+    let wrong_value = bench_fixture(|rows| set_member(rows, 2, "expected", Record::Float(0.25)));
     let wrong_type = bench_fixture(|rows| {
-        let PyValue::Dict(row) = &rows[1] else {
+        let Record::Object(row) = &rows[1] else {
             panic!()
         };
-        let PyValue::Dict(expected) = row.get("expected").unwrap() else {
+        let Record::Object(expected) = row.field("expected").unwrap() else {
             panic!()
         };
-        let mut changed = PyDict::new();
+        let mut changed = Members::new();
         for (key, value) in expected.iter() {
-            let key_text = key.to_utf8().unwrap();
+            let key_text = key.as_str().unwrap().to_owned();
             changed.set(
                 &key_text,
                 if key_text == "kv_gib" {
-                    PyValue::int(2)
+                    integer(2)
                 } else {
                     value.clone()
                 },
             );
         }
-        set_member(rows, 1, "expected", PyValue::Dict(changed));
+        set_member(rows, 1, "expected", Record::Object(changed));
     });
     let reordered = bench_fixture(|rows| {
-        let PyValue::Dict(row) = &rows[1] else {
+        let Record::Object(row) = &rows[1] else {
             panic!()
         };
-        let PyValue::Dict(expected) = row.get("expected").unwrap() else {
+        let Record::Object(expected) = row.field("expected").unwrap() else {
             panic!()
         };
         let mut entries: Vec<_> = expected.iter().cloned().collect();
         entries.swap(0, 1);
-        let mut changed = PyDict::new();
+        let mut changed = Members::new();
         for (key, value) in entries {
-            changed.insert(key, value);
+            changed.push((key, value));
         }
-        set_member(rows, 1, "expected", PyValue::Dict(changed));
+        set_member(rows, 1, "expected", Record::Object(changed));
     });
     for fixture in [&wrong_value, &wrong_type, &reordered] {
         let (code, out, err) = run_bench(fixture);
@@ -490,14 +498,14 @@ fn the_benchmark_checks_every_whole_value_before_any_loop_and_reports_only_compl
         );
     }
     let missing = bench_fixture(|rows| {
-        if let PyValue::Dict(row) = &mut rows[0] {
-            let mut copy = PyDict::new();
+        if let Record::Object(row) = &mut rows[0] {
+            let mut copy = Members::new();
             for (key, value) in row.iter() {
-                if !key.equals("expected") {
-                    copy.insert(key.clone(), value.clone());
+                if key.as_str() != Some("expected") {
+                    copy.push((key.clone(), value.clone()));
                 }
             }
-            rows[0] = PyValue::Dict(copy);
+            rows[0] = Record::Object(copy);
         }
     });
     let (code, out, err) = run_bench(&missing);
@@ -506,7 +514,7 @@ fn the_benchmark_checks_every_whole_value_before_any_loop_and_reports_only_compl
     // The fixture directories are removed by their owners when they go out of scope.
 }
 
-fn injected(metric: &str, expected: PyValue, fail_from_call: Option<usize>) -> Case {
+fn injected(metric: &str, expected: Record, fail_from_call: Option<usize>) -> Case<Record> {
     let calls = AtomicUsize::new(0);
     Case {
         metric: metric.to_string(),
@@ -526,7 +534,7 @@ fn injected(metric: &str, expected: PyValue, fail_from_call: Option<usize>) -> C
 #[test]
 fn a_failure_inside_a_measured_loop_or_in_the_warm_call_leaves_no_report_even_after_an_earlier_series(
 ) {
-    let value = || PyValue::Float(0.5);
+    let value = || Record::Float(0.5);
     let ok = run_cases(
         &[
             injected("first", value(), None),
@@ -574,8 +582,8 @@ fn a_failure_inside_a_measured_loop_or_in_the_warm_call_leaves_no_report_even_af
     let wrong = run_cases(
         &[Case {
             metric: "m".into(),
-            expected: PyValue::int(1),
-            call: Box::new(|| Ok(PyValue::Bool(true))),
+            expected: integer(1),
+            call: Box::new(|| Ok(Record::Bool(true))),
         }],
         1,
         1,

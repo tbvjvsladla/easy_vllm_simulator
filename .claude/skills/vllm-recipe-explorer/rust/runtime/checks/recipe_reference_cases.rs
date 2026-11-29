@@ -9,8 +9,14 @@
 //! computed by the code under test. The exception frames of the original tracebacks were removed from the saved CLI
 //! stderr (the final `Class: message` line is kept); native stderr is compared as it is.
 
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::parse_str as loads;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::ObjectFields;
+#[path = "record_checks.rs"]
+pub mod record_checks;
+use record_checks::InspectRecord;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -22,14 +28,14 @@ fn data(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn read_rows(name: &str) -> Vec<PyDict> {
+fn read_rows(name: &str) -> Vec<Members> {
     let text =
         std::fs::read_to_string(data(name)).unwrap_or_else(|e| panic!("NOT_RUN: {name}: {e}"));
     match loads(&text).expect("the saved data is JSON") {
-        PyValue::List(rows) => rows
+        Record::Array(rows) => rows
             .into_iter()
             .map(|row| match row {
-                PyValue::Dict(dict) => dict,
+                Record::Object(dict) => dict,
                 other => panic!("not an object: {}", other.repr()),
             })
             .collect(),
@@ -38,15 +44,15 @@ fn read_rows(name: &str) -> Vec<PyDict> {
 }
 
 /// Type-exact equality as the original's observer used: NaN equals NaN, objects compare their key order.
-fn strict_equal(left: &PyValue, right: &PyValue) -> bool {
-    match (left.peel(), right.peel()) {
-        (PyValue::Float(a), PyValue::Float(b)) => {
+fn strict_equal(left: &Record, right: &Record) -> bool {
+    match (left, right) {
+        (Record::Float(a), Record::Float(b)) => {
             (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits() || a == b
         }
-        (PyValue::List(a), PyValue::List(b)) => {
+        (Record::Array(a), Record::Array(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| strict_equal(x, y))
         }
-        (PyValue::Dict(a), PyValue::Dict(b)) => {
+        (Record::Object(a), Record::Object(b)) => {
             a.len() == b.len()
                 && a.iter()
                     .zip(b.iter())
@@ -56,13 +62,13 @@ fn strict_equal(left: &PyValue, right: &PyValue) -> bool {
     }
 }
 
-fn field<'a>(row: &'a PyDict, key: &str) -> &'a PyValue {
-    row.get(key).unwrap_or_else(|| panic!("missing {key}"))
+fn field<'a>(row: &'a Members, key: &str) -> &'a Record {
+    row.field(key).unwrap_or_else(|| panic!("missing {key}"))
 }
 
-fn text(value: &PyValue) -> String {
+fn text(value: &Record) -> String {
     match value {
-        PyValue::Str(own) => own.to_utf8().expect("text"),
+        Record::String(own) => own.as_str().expect("text").to_owned(),
         other => panic!("not a string: {}", other.repr()),
     }
 }
@@ -73,12 +79,12 @@ fn every_saved_function_call_is_reproduced_by_one_api_process() {
     assert_eq!(cases.len(), 255);
     let mut input = String::new();
     for case in &cases {
-        let mut request = PyDict::new();
+        let mut request = Members::new();
         request.set("id", field(case, "id").clone());
         request.set("operation", field(case, "operation").clone());
         request.set("args", field(case, "args").clone());
         request.set("kwargs", field(case, "kwargs").clone());
-        input.push_str(&PyValue::Dict(request).dumps_ascii().expect("request"));
+        input.push_str(&Record::Object(request).dumps_ascii().expect("request"));
         input.push('\n');
     }
     let mut child = Command::new(env!("CARGO_BIN_EXE_recipe_numeric_api"))
@@ -110,11 +116,11 @@ fn every_saved_function_call_is_reproduced_by_one_api_process() {
     let mut problems = Vec::new();
     for (case, line) in cases.iter().zip(&answers) {
         let got = match loads(line).expect("a record is JSON") {
-            PyValue::Dict(dict) => dict,
+            Record::Object(dict) => dict,
             other => panic!("not an object: {}", other.repr()),
         };
         let want = match field(case, "expected") {
-            PyValue::Dict(dict) => dict,
+            Record::Object(dict) => dict,
             other => panic!("not an object: {}", other.repr()),
         };
         let id = text(field(case, "id"));
@@ -170,7 +176,7 @@ fn every_saved_command_line_run_is_reproduced() {
             other => panic!("unknown program {other}"),
         };
         let args: Vec<String> = match field(case, "args") {
-            PyValue::List(items) => items
+            Record::Array(items) => items
                 .iter()
                 .map(|item| text(item).replace("{INPUT}", input_text))
                 .collect(),
@@ -183,7 +189,7 @@ fn every_saved_command_line_run_is_reproduced() {
             .output()
             .expect("run");
         let want_exit = match field(case, "exit") {
-            PyValue::Int(number) => number.to_string(),
+            Record::Integer(number) => number.to_string(),
             other => panic!("exit: {}", other.repr()),
         };
         let want_out = text(field(case, "stdout")).replace("{INPUT}", input_text);

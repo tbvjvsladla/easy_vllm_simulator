@@ -41,9 +41,8 @@ fn main() -> ExitCode {
     let columns =
         recipe_runtime::cliparse::effective_columns(std::env::var("COLUMNS").ok().as_deref());
     let (status, record) = run_cli_case(&case, &root, Some(&columns));
-    let written = record
-        .dumps_ascii()
-        .map_err(|error| error.to_string())
+    let written = recipe_runtime::cleanup_api::render(&record)
+        .map_err(|error| error.message.to_utf8().unwrap_or_default())
         .and_then(|text| {
             let mut file = std::fs::OpenOptions::new()
                 .write(true)

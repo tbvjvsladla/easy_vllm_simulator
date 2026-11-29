@@ -8,9 +8,6 @@ use agent_runtime_support::repr_text::exact::repr_value;
 use crate::pyexpr::Res;
 use agent_runtime_support::text::Failure;
 use agent_runtime_support::json;
-use agent_runtime_support::pyjson::{
-    loads_text_objects, LoadError,
-};
 use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use agent_runtime_support::serde_json::{self, Map, Value};
@@ -77,36 +74,31 @@ fn os_path(path: &PyStr) -> Res<PathBuf> {
 }
 
 /// `os.fspath(value)` for the places that take a path: only `str` is a path here (JSON has no `bytes` or path objects).
-pub fn fspath(value: &PyValue, joining: bool) -> Res<&PyStr> {
-    match value.peel() {
-        PyValue::Str(text) => Ok(text),
-        other => Err(Failure::new(
-            "TypeError",
-            &if joining {
-                format!(
-                    "join() argument must be str, bytes, or os.PathLike object, not '{}'",
-                    other.type_name()
-                )
-            } else {
-                format!(
-                    "expected str, bytes or os.PathLike object, not {}",
-                    other.type_name()
-                )
-            },
-        )),
+pub fn record_path(value: &Record, joining: bool) -> Res<PyStr> {
+    match value {
+        Record::String(text) => Ok(wire_text(text)),
+        other => Err(path_type_failure(other.type_name(), joining)),
     }
 }
 
+pub fn fspath(value: &PyValue, joining: bool) -> Res<&PyStr> {
+    match value.peel() {
+        PyValue::Str(text) => Ok(text),
+        other => Err(path_type_failure(other.type_name(), joining)),
+    }
+}
+
+fn path_type_failure(kind: &str, joining: bool) -> Failure {
+    let message = if joining {
+        format!("join() argument must be str, bytes, or os.PathLike object, not '{kind}'")
+    } else {
+        format!("expected str, bytes or os.PathLike object, not {kind}")
+    };
+    Failure::new("TypeError", &message)
+}
+
 pub(crate) fn model_path(value: ModelValue<'_>, joining: bool) -> Res<PyStr> {
-    value.text().map(ModelText::to_pystr).ok_or_else(|| {
-        let kind = value.type_name();
-        let message = if joining {
-            format!("join() argument must be str, bytes, or os.PathLike object, not '{kind}'")
-        } else {
-            format!("expected str, bytes or os.PathLike object, not {kind}")
-        };
-        Failure::new("TypeError", &message)
-    })
+    value.text().map(ModelText::to_pystr).ok_or_else(|| path_type_failure(value.type_name(), joining))
 }
 
 fn point(c: char) -> u32 {
@@ -130,10 +122,10 @@ pub fn join(first: &PyStr, second: &PyStr) -> PyStr {
 }
 
 /// `os.path.join(a, b)` for values of any type (the `TypeError` is raised for the first one that is not a path).
-pub fn join_values(first: &PyValue, second: &PyValue) -> Res<PyStr> {
-    let a = fspath(first, true)?;
-    let b = fspath(second, true)?;
-    Ok(join(a, b))
+pub fn join_values(first: &Record, second: &Record) -> Res<PyStr> {
+    let a = record_path(first, true)?;
+    let b = record_path(second, true)?;
+    Ok(join(&a, &b))
 }
 
 /// `os.path.basename(path)`: the text after the last `/`.
@@ -214,25 +206,9 @@ pub fn read_text_replacing(path: &PyStr) -> Res<PyStr> {
     Ok(PyStr::from_code_points(points))
 }
 
-/// The failure of the common JSON reader or text decoder as the Python exception it stands for.
-pub fn load_failure(error: LoadError) -> Failure {
-    match error {
-        LoadError::Decode { .. } => Failure::new("JSONDecodeError", &error.to_string()),
-        LoadError::IntegerTooLong { .. } => Failure::new("ValueError", &error.to_string()),
-        LoadError::Encoding(message) => Failure::new("UnicodeDecodeError", &message),
-        LoadError::TooDeep { container } => Failure::new(
-            "RecursionError",
-            &format!(
-                "maximum recursion depth exceeded while decoding a JSON {container} from a unicode string"
-            ),
-        ),
-    }
-}
-
 /// `json.load(open(path, encoding="utf-8"))`.
-pub fn load_json_file(path: &PyStr) -> Res<PyValue> {
-    let text = read_text(path)?;
-    loads_text_objects(&text).map_err(load_failure)
+pub fn load_json_file(path: &PyStr) -> Res<Record> {
+    loads_str(&read_text(path)?)
 }
 
 /// Locksets accept the original ordered JSON values, with nonfinite tokens
@@ -1004,10 +980,10 @@ fn detect_encoding(bytes: &[u8]) -> &'static str {
 }
 
 /// `json.loads(bytes)` (encoding detected, decoded with `surrogatepass`).
-pub fn loads_bytes(bytes: &[u8]) -> Res<PyValue> {
+pub fn loads_bytes(bytes: &[u8]) -> Res<Record> {
     let text = decode_surrogatepass(bytes, detect_encoding(bytes))
         .map_err(|message| Failure::new("UnicodeDecodeError", &message))?;
-    loads_text_objects(&text).map_err(load_failure)
+    loads_str(&text)
 }
 
 /// Closed safetensors metadata. Keep the header's existing BOM and UTF-16/32
@@ -1027,8 +1003,8 @@ pub fn decode_utf8(bytes: &[u8]) -> Res<PyStr> {
 }
 
 /// `json.loads(text)`.
-pub fn loads_str(text: &PyStr) -> Res<PyValue> {
-    loads_text_objects(text).map_err(load_failure)
+pub fn loads_str(text: &PyStr) -> Res<Record> {
+    wire::from_code_points(text.code_points().iter().copied(), false).map_err(wire_failure)
 }
 
 /// The size of the file behind an open handle (`os.fstat(f.fileno()).st_size`).

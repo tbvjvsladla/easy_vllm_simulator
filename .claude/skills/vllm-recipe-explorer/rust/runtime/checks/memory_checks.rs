@@ -19,11 +19,19 @@
 //!   primitive, never of the original module) and the real timeout, kill and reap of the helper runner with harmless commands.
 //! * `bench_cases` runs the benchmark program on a tiny schedule (diagnostic children, never the official measurement).
 
-use agent_runtime_support::pyjson::loads_text;
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::parse as loads_text;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::integer;
+use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::ObjectFields;
+#[path = "record_checks.rs"]
+pub mod record_checks;
+use record_checks::InspectRecord;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+
 use recipe_runtime::model_files::PrivateDirectory;
-use recipe_runtime::observe::same_value;
+use recipe_runtime::observe::same_record;
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -41,28 +49,28 @@ fn data(relative: &str) -> PathBuf {
         .join(relative)
 }
 
-fn load(relative: &str) -> PyValue {
+fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
     loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
 }
 
-fn member<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
+fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
     match value {
-        PyValue::Dict(map) => map.get(key).unwrap_or_else(|| panic!("missing {key}")),
+        Record::Object(map) => map.field(key).unwrap_or_else(|| panic!("missing {key}")),
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn items(value: &PyValue) -> &[PyValue] {
+fn items(value: &Record) -> &[Record] {
     match value {
-        PyValue::List(items) => items,
+        Record::Array(items) => items,
         other => panic!("not a list: {}", other.repr()),
     }
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Record) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Record::String(text) => text.as_str().expect("text").to_owned(),
         other => panic!("not text: {}", other.repr()),
     }
 }
@@ -90,47 +98,47 @@ fn replace_bytes(bytes: &[u8], token: &str, with: &[u8]) -> Vec<u8> {
 }
 
 /// Every text of the value with `@CASE@` replaced by `root`.
-fn rebase(value: &PyValue, root: &str) -> PyValue {
+fn rebase(value: &Record, root: &str) -> Record {
     match value {
-        PyValue::Str(text) => PyValue::str(&text.to_utf8().expect("text").replace("@CASE@", root)),
-        PyValue::List(entries) => {
-            PyValue::List(entries.iter().map(|each| rebase(each, root)).collect())
+        Record::String(text) => wire_string(&text.as_str().expect("text").to_owned().replace("@CASE@", root)),
+        Record::Array(entries) => {
+            Record::Array(entries.iter().map(|each| rebase(each, root)).collect())
         }
-        PyValue::Dict(map) => {
-            let mut copy = PyDict::new();
+        Record::Object(map) => {
+            let mut copy = Members::new();
             for (key, each) in map.iter() {
-                copy.insert(key.clone(), rebase(each, root));
+                copy.push((key.clone(), rebase(each, root)));
             }
-            PyValue::Dict(copy)
+            Record::Object(copy)
         }
         other => other.clone(),
     }
 }
 
-fn without(value: &PyValue, names: &[&str]) -> PyValue {
-    let PyValue::Dict(map) = value else {
+fn without(value: &Record, names: &[&str]) -> Record {
+    let Record::Object(map) = value else {
         panic!("not an object")
     };
-    let mut copy = PyDict::new();
+    let mut copy = Members::new();
     for (key, each) in map.iter() {
-        if !names.iter().any(|name| key.equals(name)) {
-            copy.insert(key.clone(), each.clone());
+        if !names.iter().any(|name| key.as_str() == Some(name)) {
+            copy.push((key.clone(), each.clone()));
         }
     }
-    PyValue::Dict(copy)
+    Record::Object(copy)
 }
 
 // ── trees ────────────────────────────────────────────────────────────────────────────────────────
 
 type Tree = BTreeMap<String, (String, u32, Vec<u8>)>;
 
-fn entry_bytes(bundle: &PyValue, entry: &PyValue) -> Vec<u8> {
+fn entry_bytes(bundle: &Record, entry: &Record) -> Vec<u8> {
     match entry {
-        PyValue::Dict(map) if map.contains_key("source") => hex_decode(&text_of(member(
+        Record::Object(map) if map.field("source").is_some() => hex_decode(&text_of(member(
             member(bundle, "sources"),
             &text_of(member(entry, "source")),
         ))),
-        PyValue::Dict(map) if map.contains_key("bytes_hex") => {
+        Record::Object(map) if map.field("bytes_hex").is_some() => {
             hex_decode(&text_of(member(entry, "bytes_hex")))
         }
         _ => Vec::new(),
@@ -138,16 +146,16 @@ fn entry_bytes(bundle: &PyValue, entry: &PyValue) -> Vec<u8> {
 }
 
 /// The saved tree `index` as expected observations: path, kind, mode, bytes.
-fn expected_tree(bundle: &PyValue, index: &PyValue) -> Tree {
-    let PyValue::Int(number) = index else {
+fn expected_tree(bundle: &Record, index: &Record) -> Tree {
+    let Record::Integer(number) = index else {
         panic!("a tree index")
     };
-    let at = usize::try_from(number.clone()).expect("an index");
+    let at = number.parse::<usize>().expect("an index");
     items(&items(member(bundle, "trees"))[at])
         .iter()
         .map(|entry| {
             let mode = match member(entry, "mode") {
-                PyValue::Int(mode) => u32::try_from(mode.clone()).expect("mode"),
+                Record::Integer(mode) => mode.parse::<u32>().expect("mode"),
                 other => panic!("{}", other.repr()),
             };
             (
@@ -163,7 +171,7 @@ fn expected_tree(bundle: &PyValue, index: &PyValue) -> Tree {
 }
 
 /// Writes the saved tree `index` into the (new, empty) directory `root`.
-fn build_tree(bundle: &PyValue, index: &PyValue, root: &Path) {
+fn build_tree(bundle: &Record, index: &Record, root: &Path) {
     let expected = expected_tree(bundle, index);
     let mut directories: Vec<(PathBuf, u32)> = Vec::new();
     for (path, (kind, mode, bytes)) in &expected {
@@ -262,7 +270,7 @@ struct Case {
 }
 
 /// A new private area with the case root rebuilt from the saved tree (and the tree it must end as).
-fn new_case(bundle: &PyValue, name: &str, before: &PyValue) -> Case {
+fn new_case(bundle: &Record, name: &str, before: &Record) -> Case {
     let area = PrivateDirectory::create(&format!("memory-{name}-")).expect("a private directory");
     let root = area.path().join("case");
     std::fs::create_dir(&root).expect("the case root");
@@ -274,7 +282,7 @@ fn new_case(bundle: &PyValue, name: &str, before: &PyValue) -> Case {
     }
 }
 
-fn write_json(path: &Path, value: &PyValue) {
+fn write_json(path: &Path, value: &Record) {
     std::fs::write(path, value.dumps_ascii().expect("JSON")).expect("a file");
 }
 
@@ -283,7 +291,7 @@ fn root_text(case: &Case) -> String {
 }
 
 /// The control record the program wrote (a new file it was told to create).
-fn read_control(path: &Path) -> PyValue {
+fn read_control(path: &Path) -> Record {
     let bytes = std::fs::read(path).expect("the control record");
     loads_text(&PyStr::from_surrogateescape(&bytes)).expect("control JSON")
 }
@@ -397,7 +405,7 @@ mod reference_cases {
     use super::*;
 
     /// Runs one function case through the fixture API; the problems found (empty = the saved observation reproduced).
-    fn api_problems(bundle: &PyValue, case: &PyValue) -> Vec<String> {
+    fn api_problems(bundle: &Record, case: &Record) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = new_case(bundle, &id, member(case, "before"));
@@ -416,7 +424,7 @@ mod reference_cases {
         let output = command.output().expect("run the fixture API");
         let mut problems = Vec::new();
         let wanted_status = match member(case, "exit_code") {
-            PyValue::Int(number) => number.to_string(),
+            Record::Integer(number) => number.to_string(),
             other => panic!("{}", other.repr()),
         };
         if output.status.code().map(|code| code.to_string()) != Some(wanted_status.clone()) {
@@ -448,7 +456,7 @@ mod reference_cases {
         if control.exists() {
             let got = read_control(&control);
             let want = rebase(member(case, "original"), &root);
-            if !same_value(&want, &got) {
+            if !same_record(&want, &got) {
                 problems.push(format!(
                     "record differs:\n  want {}\n  got  {}",
                     want.repr(),
@@ -483,7 +491,7 @@ mod reference_cases {
         );
     }
 
-    fn cli_problems(bundle: &PyValue, case: &PyValue) -> Vec<String> {
+    fn cli_problems(bundle: &Record, case: &Record) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = new_case(bundle, &id, member(case, "before"));
@@ -503,7 +511,7 @@ mod reference_cases {
         let root_bytes = root.as_bytes();
         let mut problems = Vec::new();
         let wanted_status = match member(case, "exit_code") {
-            PyValue::Int(number) => number.to_string(),
+            Record::Integer(number) => number.to_string(),
             other => panic!("{}", other.repr()),
         };
         if output.status.code().map(|code| code.to_string()) != Some(wanted_status.clone()) {
@@ -543,7 +551,7 @@ mod reference_cases {
         if control.exists() {
             let got = read_control(&control);
             let want = rebase(member(case, "original"), &root);
-            if !same_value(&want, &got) {
+            if !same_record(&want, &got) {
                 problems.push(format!(
                     "record differs:\n  want {}\n  got  {}",
                     want.repr(),
@@ -600,7 +608,7 @@ mod reference_cases {
             r#"{"a": 1, "b": [1, null]}"#,
         ] {
             let other = loads_text(&PyStr::new(changed)).expect("json");
-            assert!(!same_value(&record, &other), "{changed}");
+            assert!(!same_record(&record, &other), "{changed}");
         }
     }
 }
@@ -628,7 +636,7 @@ mod production_cases {
         child.wait_with_output().expect("the service ends")
     }
 
-    fn records(output: &std::process::Output) -> Vec<PyValue> {
+    fn records(output: &std::process::Output) -> Vec<Record> {
         String::from_utf8(output.stdout.clone())
             .expect("text")
             .lines()
@@ -643,7 +651,7 @@ mod production_cases {
         assert_eq!(output.status.code(), Some(0));
         let got = loads_text(&PyStr::from_surrogateescape(&output.stdout)).expect("constants");
         assert!(
-            same_value(member(&bundle, "constants"), &got),
+            same_record(member(&bundle, "constants"), &got),
             "{}",
             got.repr()
         );
@@ -666,29 +674,29 @@ mod production_cases {
             run += 1;
             let work = new_case(&bundle, &id, member(case, "before"));
             let root = root_text(&work);
-            let mut line = PyDict::new();
+            let mut line = Members::new();
             line.set("id", member(request, "id").clone());
             line.set(
                 "operation",
-                PyValue::str(&format!(
+                wire_string(&format!(
                     "preload_ram_gate.{}",
                     text_of(member(request, "function"))
                 )),
             );
             line.set("args", rebase(member(request, "args"), &root));
             line.set("kwargs", rebase(member(request, "kwargs"), &root));
-            let text = PyValue::Dict(line).dumps_ascii().expect("a request");
+            let text = Record::Object(line).dumps_ascii().expect("a request");
             let output = run_service(&format!("{text}\n"), &["evaluate-jsonl"]);
             let got = records(&output);
             let want = rebase(
                 &without(member(case, "original"), &["trace", "context_after"]),
                 &root,
             );
-            if output.status.code() != Some(0) || got.len() != 1 || !same_value(&want, &got[0]) {
+            if output.status.code() != Some(0) || got.len() != 1 || !same_record(&want, &got[0]) {
                 failures.push(format!(
                     "{id}: want {} got {:?}",
                     want.repr(),
-                    got.iter().map(PyValue::repr).collect::<Vec<_>>()
+                    got.iter().map(Record::repr).collect::<Vec<_>>()
                 ));
             }
         }
@@ -722,7 +730,7 @@ mod production_cases {
                     .starts_with("the request has a member this service does not take: "),
                 "{number}"
             );
-            assert!(same_value(member(record, "id"), &PyValue::int(number)));
+            assert!(same_record(member(record, "id"), &integer(number)));
         }
         for arguments in [
             vec!["fixture"],
@@ -820,15 +828,15 @@ mod session_cases {
     }
 
     struct Ended {
-        events: Vec<PyValue>,
-        last: PyValue,
-        control: PyValue,
+        events: Vec<Record>,
+        last: Record,
+        control: Record,
     }
 
     fn counters(ended: &Ended) -> (i64, i64) {
         let state = member(&ended.control, "context_after");
         let number = |name: &str| match member(state, name) {
-            PyValue::Int(value) => i64::try_from(value.clone()).expect("a counter"),
+            Record::Integer(value) => value.parse::<i64>().expect("a counter"),
             other => panic!("{}", other.repr()),
         };
         (number("mem_consumed"), number("drop_calls"))
@@ -842,7 +850,7 @@ mod session_cases {
     }
 
     /// One session over standard input: the request sent, the events answered by `respond` (index from 1, the event), the final record.
-    fn drive(context: &str, request: &str, respond: impl FnMut(usize, &PyValue) -> Reply) -> Ended {
+    fn drive(context: &str, request: &str, respond: impl FnMut(usize, &Record) -> Reply) -> Ended {
         drive_with(None, context, request, respond)
     }
 
@@ -851,10 +859,10 @@ mod session_cases {
         descriptor_zero: Option<&Path>,
         context: &str,
         request: &str,
-        mut respond: impl FnMut(usize, &PyValue) -> Reply,
+        mut respond: impl FnMut(usize, &Record) -> Reply,
     ) -> Ended {
         let bundle = load("bundle.json");
-        let work = new_case(&bundle, "session", &PyValue::int(0));
+        let work = new_case(&bundle, "session", &integer(0));
         let (spec, control) = (work.area.join("spec.json"), work.area.join("control.json"));
         std::fs::write(
             &spec,
@@ -915,16 +923,16 @@ mod session_cases {
                 break;
             }
             let value = loads_text(&PyStr::new(&line)).expect("a JSON line");
-            let PyValue::Dict(members) = &value else {
+            let Record::Object(members) = &value else {
                 panic!("not an object: {line}")
             };
-            if !members.contains_key("event") {
+            if !members.field("event").is_some() {
                 last = Some(value);
                 break;
             }
             events.push(value.clone());
             let sequence = match member(&value, "seq") {
-                PyValue::Int(number) => number.to_string(),
+                Record::Integer(number) => number.to_string(),
                 other => panic!("{}", other.repr()),
             };
             let answer = match respond(events.len(), &value) {
@@ -962,12 +970,12 @@ mod session_cases {
     const MEM_TWICE: &str = r#"{"mem": [0, 0], "drop": true}"#;
     const SHORT_GATE: &str = r#"{"id": "g", "operation": "preload_ram_gate.gate", "args": [21474836480], "kwargs": {"log": null}, "log": {"kind": "callable"}}"#;
 
-    fn saved(number: usize) -> PyValue {
+    fn saved(number: usize) -> Record {
         let bundle = load("bundle.json");
         items(member(&bundle, "api"))[number].clone()
     }
 
-    fn callback_messages(case: &PyValue) -> Vec<String> {
+    fn callback_messages(case: &Record) -> Vec<String> {
         items(member(member(case, "original"), "trace"))
             .iter()
             .filter(|event| text_of(member(event, "event")) == "callback")
@@ -991,14 +999,14 @@ mod session_cases {
             .collect();
         assert_eq!(messages, callback_messages(&saved(106)));
         for (event, number) in ended.events.iter().zip(1..) {
-            assert!(same_value(member(event, "seq"), &PyValue::int(number)));
+            assert!(same_record(member(event, "seq"), &integer(number)));
         }
         let want = loads_text(&PyStr::new(&format!(
             "{{\"id\": \"g\", \"kind\": \"value\", \"value\": {}, \"stdout\": \"\", \"stderr\": \"\", \"args_after\": [21474836480], \"kwargs_after\": {{\"log\": null}}}}",
             member(member(&saved(106), "original"), "value").dumps_ascii().expect("json")
         )))
         .expect("the expected record");
-        assert!(same_value(&want, &ended.last), "{}", ended.last.repr());
+        assert!(same_record(&want, &ended.last), "{}", ended.last.repr());
         assert_eq!(counters(&ended), (2, 1));
         assert_eq!(provider_events(&ended), ["mem", "drop", "mem"]);
     }
@@ -1017,7 +1025,7 @@ mod session_cases {
             let original = member(&saved(saved_case), "original").clone();
             let state = member(&original, "context_after");
             let want = |name: &str| match member(state, name) {
-                PyValue::Int(value) => i64::try_from(value.clone()).expect("a counter"),
+                Record::Integer(value) => value.parse::<i64>().expect("a counter"),
                 other => panic!("{}", other.repr()),
             };
             assert_eq!(
@@ -1030,7 +1038,7 @@ mod session_cases {
                 "{{\"id\": \"g\", \"kind\": \"aborted\", \"reason\": \"abort\", \"seq\": {stop}}}"
             )))
             .expect("json");
-            assert!(same_value(&reason, &ended.last), "{}", ended.last.repr());
+            assert!(same_record(&reason, &ended.last), "{}", ended.last.repr());
         }
         // An abort at the skip notice stops before the memory is read at all (the saved callback that raised on the first call).
         let ended = drive(
@@ -1065,7 +1073,7 @@ mod session_cases {
                 "malformed_ack",
                 "{malformed}"
             );
-            assert!(same_value(member(&ended.last, "seq"), &PyValue::int(1)));
+            assert!(same_record(member(&ended.last, "seq"), &integer(1)));
             assert_eq!(counters(&ended), (1, 0), "{malformed}");
             assert_eq!(ended.events.len(), 1);
         }
@@ -1096,7 +1104,7 @@ mod session_cases {
             .all(|event| text_of(member(event, "event")) == "stderr"));
         let want_value = member(member(&saved(11), "original"), "value").clone();
         assert!(
-            same_value(&want_value, member(&ended.last, "value")),
+            same_record(&want_value, member(&ended.last, "value")),
             "{}",
             ended.last.repr()
         );
@@ -1218,20 +1226,20 @@ mod system_cases {
     use recipe_runtime::memory_system::{run_with_timeout, FileMeminfo, HelperInput};
     use std::time::{Duration, Instant};
 
-    fn expand(recipe: &PyValue) -> Vec<u8> {
+    fn expand(recipe: &Record) -> Vec<u8> {
         let mut bytes = Vec::new();
         for part in items(member(recipe, "parts")) {
-            let PyValue::Dict(map) = part else {
+            let Record::Object(map) = part else {
                 panic!("a part")
             };
-            if let Some(PyValue::Str(text)) = map.get("ascii") {
-                bytes.extend_from_slice(text.to_utf8().expect("text").as_bytes());
-            } else if let Some(PyValue::Str(letter)) = map.get("repeat") {
+            if let Some(Record::String(text)) = map.field("ascii") {
+                bytes.extend_from_slice(text.as_str().expect("text").to_owned().as_bytes());
+            } else if let Some(Record::String(letter)) = map.field("repeat") {
                 let count = match member(part, "count") {
-                    PyValue::Int(number) => usize::try_from(number.clone()).expect("a count"),
+                    Record::Integer(number) => number.parse::<usize>().expect("a count"),
                     other => panic!("{}", other.repr()),
                 };
-                bytes.extend_from_slice(letter.to_utf8().expect("text").repeat(count).as_bytes());
+                bytes.extend_from_slice(letter.as_str().expect("text").to_owned().repeat(count).as_bytes());
             } else {
                 bytes.extend_from_slice(&hex_decode(&text_of(member(part, "hex"))));
             }
@@ -1263,8 +1271,8 @@ mod system_cases {
                 FileMeminfo::new(PyStr::from_surrogateescape(path.as_os_str().as_bytes()));
             let got = outcome_text(&mut source);
             let want = match member(&expected, &name) {
-                PyValue::None => "null".to_string(),
-                PyValue::Str(text) => text.to_utf8().expect("text"),
+                Record::Null => "null".to_string(),
+                Record::String(text) => text.as_str().expect("text").to_owned(),
                 other => other.repr(),
             };
             if got != want {
@@ -1331,7 +1339,7 @@ mod system_cases {
 mod transport_cases {
     use super::*;
 
-    fn records_of(output: &std::process::Output) -> Vec<PyValue> {
+    fn records_of(output: &std::process::Output) -> Vec<Record> {
         String::from_utf8(output.stdout.clone())
             .expect("text")
             .lines()
@@ -1368,18 +1376,18 @@ mod transport_cases {
         for number in [146usize, 153, 156, 167, 175] {
             let case = &cases[number];
             let request = member(case, "request");
-            let mut line = PyDict::new();
+            let mut line = Members::new();
             line.set("id", member(request, "id").clone());
             line.set(
                 "operation",
-                PyValue::str(&format!(
+                wire_string(&format!(
                     "preload_ram_gate.{}",
                     text_of(member(request, "function"))
                 )),
             );
             line.set("args", rebase(member(request, "args"), &root));
             line.set("kwargs", rebase(member(request, "kwargs"), &root));
-            protocol.push_str(&PyValue::Dict(line).dumps_ascii().expect("a request"));
+            protocol.push_str(&Record::Object(line).dumps_ascii().expect("a request"));
             protocol.push('\n');
             wanted.push(rebase(
                 &without(member(case, "original"), &["trace", "context_after"]),
@@ -1400,7 +1408,7 @@ mod transport_cases {
         assert_eq!(got.len(), wanted.len());
         for (want, got) in wanted.iter().zip(&got) {
             assert!(
-                same_value(want, got),
+                same_record(want, got),
                 "want {} got {}",
                 want.repr(),
                 got.repr()
@@ -1531,7 +1539,7 @@ mod transport_cases {
         };
         let row = probe(b"alpha\nbeta\n");
         assert!(
-            same_value(member(&row, "status"), &PyValue::int(11)),
+            same_record(member(&row, "status"), &integer(11)),
             "{}",
             row.repr()
         );
@@ -1539,7 +1547,7 @@ mod transport_cases {
         // The probe tells standard-input bytes apart: different bytes, different status; the protocol is intact either way.
         let row = probe(b"gamma\ndelta\n");
         assert!(
-            same_value(member(&row, "status"), &PyValue::int(12)),
+            same_record(member(&row, "status"), &integer(12)),
             "{}",
             row.repr()
         );
@@ -1614,7 +1622,7 @@ mod stderr_cases {
 
     /// The saved command line `index` run through the fixture program whose standard error is a pipe nobody reads (every write to it
     /// fails with a broken pipe): the exit status and the control record.
-    fn with_broken_stderr(index: usize) -> (Option<i32>, Vec<u8>, PyValue) {
+    fn with_broken_stderr(index: usize) -> (Option<i32>, Vec<u8>, Record) {
         let bundle = load("bundle.json");
         let case = &items(member(&bundle, "cli"))[index];
         let request = member(case, "request");
@@ -1642,7 +1650,7 @@ mod stderr_cases {
         (output.status.code(), output.stdout, read_control(&control))
     }
 
-    fn counters(record: &PyValue) -> (PyValue, PyValue) {
+    fn counters(record: &Record) -> (Record, Record) {
         let state = member(record, "context_after");
         (
             member(state, "mem_consumed").clone(),
@@ -1663,15 +1671,15 @@ mod stderr_cases {
             text_of(member(&record, "message")),
             "[Errno 32] Broken pipe"
         );
-        assert!(same_value(member(&record, "status"), &PyValue::int(1)));
+        assert!(same_record(member(&record, "status"), &integer(1)));
         let events: Vec<String> = items(member(&record, "trace"))
             .iter()
             .map(|event| text_of(member(event, "event")))
             .collect();
         assert_eq!(events, ["mem"]);
         assert!(
-            same_value(&counters(&record).0, &PyValue::int(1))
-                && same_value(&counters(&record).1, &PyValue::int(0))
+            same_record(&counters(&record).0, &integer(1))
+                && same_record(&counters(&record).1, &integer(0))
         );
     }
 
@@ -1683,8 +1691,8 @@ mod stderr_cases {
         assert_eq!(text_of(member(&record, "type")), "BrokenPipeError");
         assert!(items(member(&record, "trace")).is_empty());
         assert!(
-            same_value(&counters(&record).0, &PyValue::int(0))
-                && same_value(&counters(&record).1, &PyValue::int(0))
+            same_record(&counters(&record).0, &integer(0))
+                && same_record(&counters(&record).1, &integer(0))
         );
     }
 }
@@ -1700,7 +1708,7 @@ mod startup_cases {
 
     struct Ran {
         output: std::process::Output,
-        control: PyValue,
+        control: Record,
     }
 
     /// The saved command line `index` through the fixture program with the given shell redirections applied before it starts.
@@ -1711,7 +1719,7 @@ mod startup_cases {
     }
 
     /// A request (the saved case `index` with other arguments, or as saved) with the redirections applied before it starts.
-    fn run_request(bundle: &PyValue, index: usize, request: &PyValue, redirections: &str) -> Ran {
+    fn run_request(bundle: &Record, index: usize, request: &Record, redirections: &str) -> Ran {
         let case = &items(member(bundle, "cli"))[index];
         let work = new_case(bundle, "closed", member(case, "before"));
         let (spec, control) = (work.area.join("spec.json"), work.area.join("control.json"));
@@ -1744,21 +1752,21 @@ mod startup_cases {
     }
 
     /// The saved case `index` with the arguments replaced.
-    fn with_arguments(index: usize, args: &[&str]) -> PyValue {
+    fn with_arguments(index: usize, args: &[&str]) -> Record {
         let bundle = load("bundle.json");
         let saved = member(&items(member(&bundle, "cli"))[index], "request");
-        let PyValue::Dict(map) = saved else {
+        let Record::Object(map) = saved else {
             panic!("a request")
         };
-        let mut copy = PyDict::new();
+        let mut copy = Members::new();
         for (key, value) in map.iter() {
-            copy.insert(key.clone(), value.clone());
+            copy.push((key.clone(), value.clone()));
         }
         copy.set(
             "args",
-            PyValue::List(args.iter().map(|argument| PyValue::str(argument)).collect()),
+            Record::Array(args.iter().map(|argument| wire_string(argument)).collect()),
         );
-        PyValue::Dict(copy)
+        Record::Object(copy)
     }
 
     fn saved(index: usize, stream: &str) -> Vec<u8> {
@@ -1776,7 +1784,7 @@ mod startup_cases {
             .collect()
     }
 
-    fn counters(ran: &Ran) -> (PyValue, PyValue) {
+    fn counters(ran: &Ran) -> (Record, Record) {
         let state = member(&ran.control, "context_after");
         (
             member(state, "mem_consumed").clone(),
@@ -1787,7 +1795,7 @@ mod startup_cases {
     fn assert_counters(ran: &Ran, mem: i64, drop: i64) {
         let (got_mem, got_drop) = counters(ran);
         assert!(
-            same_value(&got_mem, &PyValue::int(mem)) && same_value(&got_drop, &PyValue::int(drop)),
+            same_record(&got_mem, &integer(mem)) && same_record(&got_drop, &integer(drop)),
             "{}",
             ran.control.repr()
         );
@@ -1941,30 +1949,30 @@ mod startup_cases {
 mod bench_cases {
     use super::*;
 
-    fn api_original(bundle: &PyValue, number: usize) -> PyValue {
+    fn api_original(bundle: &Record, number: usize) -> Record {
         member(&items(member(bundle, "api"))[number], "original").clone()
     }
 
-    fn fixture_text(bundle: &PyValue, meminfo: &Path, mutated: bool) -> String {
+    fn fixture_text(bundle: &Record, meminfo: &Path, mutated: bool) -> String {
         let pure = api_original(bundle, 6);
         let mut value = member(&pure, "value").clone();
         if mutated {
-            if let PyValue::Dict(map) = &mut value {
-                map.set("required_mib", PyValue::int(1));
+            if let Record::Object(map) = &mut value {
+                map.set("required_mib", integer(1));
             }
         }
         let io = api_original(bundle, 113);
         let rows = loads_text(&PyStr::new(&format!(
             "[{{\"metric\": \"pure\", \"operation\": \"preload_ram_gate.gate\", \"args\": [1], \"kwargs\": {{}}, \"context\": {{\"mem\": 20480}}, \"expected\": {}}}, {{\"metric\": \"io\", \"operation\": \"preload_ram_gate.mem_available_mib\", \"args\": [], \"kwargs\": {{}}, \"context\": {{\"meminfo_file\": {}}}, \"expected\": {}}}]",
             value.dumps_ascii().expect("json"),
-            PyValue::str(meminfo.to_str().expect("a path")).dumps_ascii().expect("json"),
+            wire_string(meminfo.to_str().expect("a path")).dumps_ascii().expect("json"),
             member(&io, "value").dumps_ascii().expect("json"),
         )))
         .expect("the fixture rows");
         rows.dumps_ascii().expect("json")
     }
 
-    fn meminfo_file(bundle: &PyValue, area: &Path) -> PathBuf {
+    fn meminfo_file(bundle: &Record, area: &Path) -> PathBuf {
         let case = &items(member(bundle, "api"))[113];
         let entries = expected_tree(bundle, member(case, "before"));
         let (_, (_, _, bytes)) = entries
@@ -2009,7 +2017,7 @@ mod bench_cases {
             let row = loads_text(&PyStr::new(line)).expect("a report row");
             assert_eq!(text_of(member(&row, "metric")), metric);
             assert_eq!(text_of(member(&row, "unit")), "ns_per_call");
-            assert!(same_value(member(&row, "round_count"), &PyValue::int(2)));
+            assert!(same_record(member(&row, "round_count"), &integer(2)));
             assert_eq!(items(member(&row, "rounds")).len(), 2);
         }
         // A value that differs from the saved one ends the run before any timer: no report, status 1.

@@ -15,14 +15,13 @@
 use crate::escalation::Raised;
 use crate::functional_http::{open, parse_url, OpenError};
 use crate::model_dyn::{json_text, json_truthy};
-use crate::model_files::{model_json_from_text, record_to_value, wire_text, ModelJson, ModelValue};
+use crate::model_files::{model_json_from_text, wire_text, ModelJson, ModelValue};
 use crate::operation_record::{self, bind, integer, object, string, text as record_text, truthy, Layout, Members};
 use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
 use crate::model_files::decode_utf8;
 use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
-use agent_runtime_support::pyvalue::PyValue;
 use crate::operation_record::ObjectFields;
 use agent_runtime_support::serde_json::{self, Value};
 
@@ -33,11 +32,7 @@ pub trait Observe {
     fn enabled(&self) -> bool {
         false
     }
-    fn record(&mut self, _name: &str, _fields: Vec<(&str, PyValue)>) {}
-
-    fn record_wire(&mut self, name: &str, fields: Vec<(&str, Record)>) {
-        self.record(name, fields.into_iter().map(|(key, value)| (key, record_to_value(&value))).collect());
-    }
+    fn record_wire(&mut self, _name: &str, _fields: Vec<(&str, Record)>) {}
 }
 
 /// An observer that observes nothing.

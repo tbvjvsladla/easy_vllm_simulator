@@ -3,6 +3,8 @@
 //! formatting) and `bench_cases` (the frozen measurement program's preflight and report). `support` is what they share.
 //! `extra_cases` holds the second round's boundary corrections (HTTPS trust, timeouts, key identity, `--`, private directories).
 
+pub mod record_checks;
+
 #[path = "model_support.rs"]
 mod support;
 

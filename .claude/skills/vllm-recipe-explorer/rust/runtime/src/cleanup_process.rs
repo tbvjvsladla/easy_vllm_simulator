@@ -455,7 +455,7 @@ fn communicate_inner(
                 }
                 let now_left = end - started.elapsed().as_secs_f64();
                 if now_left <= 0.0 {
-                    let shown = agent_runtime_support::pyvalue::float_repr(left);
+                    let shown = agent_runtime_support::repr_text::exact::float_repr(left);
                     return Err(expired(cmd, &CodePointString::new(&shown), None, None));
                 }
                 delay = (delay * 2.0).min(now_left).min(0.05);

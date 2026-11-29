@@ -4,7 +4,8 @@
 //! checks (fixture commands and injected peer reachability). Expected values follow the original's source text and the closed P23 rows.
 
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::{Format, Record};
 use role_contract::scan_node::{Failure, GateReportValue};
 use role_contract::scan_node_probe::{self as probe, Capture, Host};
 use std::cell::RefCell;
@@ -123,12 +124,17 @@ fn roce_host(table: &'static str) -> Scripted {
     host
 }
 
-fn interconnect_report(host: &dyn Host) -> role_contract::scan_node::Res<PyValue> {
-    let (mut public, detail) = probe::detect_interconnect(host)?.report::<PyValue>(None);
-    for (key, value) in detail.iter() {
-        public.insert(key.clone(), value.clone());
-    }
-    Ok(PyValue::Dict(public))
+fn interconnect_report(host: &dyn Host) -> role_contract::scan_node::Res<Record> {
+    let (record, details) = probe::detect_interconnect(host)?.report::<Record>(None);
+    let (Record::Object(mut record), Record::Object(details)) = (record, details) else {
+        panic!("interconnect report objects");
+    };
+    record.extend(details);
+    Ok(Record::Object(record))
+}
+
+fn render_report(report: &Record) -> String {
+    report.encode(Format::Ascii).expect("wire record").to_utf8().expect("ASCII")
 }
 
 #[test]
@@ -136,7 +142,7 @@ fn interconnect_orders_by_lowest_ipv4_dedups_hcas_and_reads_the_bootstrap_interf
     let host = roce_host(GIDS);
     let found = interconnect_report(&host).expect("detect");
     assert_eq!(
-        shown(&found),
+        render_report(&found),
         r#"{"type": "RoCE v2", "hca_devices": ["rocep1s0f1", "roceP2p1s0f1"], "gid_index": 3, "socket_iface": "enp1s0f1np1", "mtu": 9000, "bandwidth_gbps": null, "platform_preset": null, "_sysfs_hcas": ["roceP2p1s0f0", "rocep1s0f0", "rocep1s0f1"], "_roce_v2_gids": [{"hca": "roceP2p1s0f1", "port": "1", "gid_index": 3, "ipv4": "203.0.113.20", "iface": "enP2p1s0f1np1"}, {"hca": "rocep1s0f1", "port": "1", "gid_index": 3, "ipv4": "203.0.113.10", "iface": "enp1s0f1np1"}]}"#
     );
 }
@@ -147,19 +153,19 @@ fn interconnect_gid_index_is_single_sorted_list_or_invalid_and_without_v2_rows_i
     let mixed = "a 1 5 g 203.0.113.10 v2 e1\nb 1 3 g 203.0.113.20 v2 e2\n";
     let found = interconnect_report(&roce_host(mixed)).expect("detect");
     assert!(
-        shown(&found).contains(r#""gid_index": [3, 5]"#),
+        render_report(&found).contains(r#""gid_index": [3, 5]"#),
         "{}",
-        shown(&found)
+        render_report(&found)
     );
     let bad = "a 1 x g 203.0.113.10 v2 e1\nb 1 3 g 203.0.113.20 v2 e2\n";
     assert!(
-        shown(&interconnect_report(&roce_host(bad)).expect("detect"))
+        render_report(&interconnect_report(&roce_host(bad)).expect("detect"))
             .contains(r#""gid_index": "invalid""#)
     );
     let none =
         roce_host("DEV PORT INDEX GID IPv4 VER DEV\nrocep1s0f1 1 0 fe80::1 v1 enp1s0f1np1\n");
     assert_eq!(
-        shown(&interconnect_report(&none).expect("detect")),
+        render_report(&interconnect_report(&none).expect("detect")),
         r#"{"type": "generic-ethernet", "hca_devices": [], "gid_index": null, "socket_iface": null, "mtu": null, "bandwidth_gbps": null, "platform_preset": null, "_sysfs_hcas": ["roceP2p1s0f0", "rocep1s0f0", "rocep1s0f1"], "_roce_v2_gids": []}"#
     );
 }
@@ -183,9 +189,9 @@ fn mtu_is_none_when_unreadable_undecodable_or_not_a_number() {
         };
         let found = interconnect_report(&host).expect("detect");
         assert!(
-            shown(&found).contains(&format!(r#""mtu": {expected}"#)),
+            render_report(&found).contains(&format!(r#""mtu": {expected}"#)),
             "{expected}: {}",
-            shown(&found)
+            render_report(&found)
         );
     }
 }
@@ -239,15 +245,11 @@ fn local_hw_runs_nvcc_first_then_the_dictionary_in_key_order_with_the_originals_
         ]
     );
     assert_eq!(probe::scan_cuda_version(&host).as_deref(), Some("132"));
-    let mut report = PyDict::new();
-    for (key, value) in probe::scan_gpu_memory(&host)
-        .expect("memory")
-        .report_fields::<PyValue>()
-    {
-        report.set(key, value);
-    }
+    let report = Record::record(
+        probe::scan_gpu_memory(&host).expect("memory").report_fields::<Record>().into()
+    );
     assert_eq!(
-        shown(&PyValue::Dict(report)),
+        render_report(&report),
         r#"{"gpu_memory_model": "unified", "gpu_vram_mib": null, "compute_capability": "12.1"}"#
     );
 }
@@ -729,4 +731,40 @@ fn an_undecodable_ip_stream_is_unsupported_whatever_the_return_code_never_a_sile
         shown(&probe::iface_ipv4(&clean_failure, &s("x")).expect("ip")),
         "null"
     );
+}
+
+#[test]
+fn scanner_self_test_keeps_the_saved_gate_verdicts_with_wire_inputs() {
+    use role_contract::scan_node_files::{FileFault, Files};
+    use role_contract::scan_node_manifest::Clock;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    struct FixtureFiles;
+    impl Files for FixtureFiles {
+        fn exists(&self, path: &[u8]) -> bool {
+            Path::new(OsStr::from_bytes(path)).exists()
+        }
+
+        fn read(&self, path: &[u8]) -> Result<Vec<u8>, FileFault> {
+            std::fs::read(OsStr::from_bytes(path)).map_err(|error| FileFault {
+                errno: error.raw_os_error().unwrap_or_default(),
+                strerror: error.to_string(),
+            })
+        }
+    }
+
+    struct FixedHour;
+    impl Clock for FixedHour {
+        fn local_hour(&self) -> PyStr {
+            PyStr::new("2026090516")
+        }
+    }
+
+    let mut host = Scripted::default();
+    host.resolver.insert("localhost".into(), vec!["127.0.0.1".into()]);
+    let (out, status) = role_contract::scan_node_selftest::run(&host, &FixtureFiles, &FixedHour);
+    assert_eq!(status, 0, "{out}");
+    assert!(out.ends_with("self-test: 61/61 PASS\n"), "{out}");
 }

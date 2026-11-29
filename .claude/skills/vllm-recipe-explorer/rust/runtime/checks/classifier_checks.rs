@@ -10,11 +10,19 @@
 //!   nothing else. The original module is never run: the expected values are the saved observations of the capture.
 //! * `pattern_cases` holds the line shapes of an error text that the classifier counts as an exception, and the ones it does not.
 
-use agent_runtime_support::pyjson::loads_text;
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::parse as loads_text;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::integer;
+use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::ObjectFields;
+#[path = "record_checks.rs"]
+pub mod record_checks;
+use record_checks::InspectRecord;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+
 use recipe_runtime::model_files::PrivateDirectory;
-use recipe_runtime::observe::same_value;
+use recipe_runtime::observe::same_record;
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
@@ -29,28 +37,28 @@ fn data(relative: &str) -> PathBuf {
         .join(relative)
 }
 
-fn load(relative: &str) -> PyValue {
+fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
     loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
 }
 
-fn member<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
+fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
     match value {
-        PyValue::Dict(map) => map.get(key).unwrap_or_else(|| panic!("missing {key}")),
+        Record::Object(map) => map.field(key).unwrap_or_else(|| panic!("missing {key}")),
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn items(value: &PyValue) -> &[PyValue] {
+fn items(value: &Record) -> &[Record] {
     match value {
-        PyValue::List(items) => items,
+        Record::Array(items) => items,
         other => panic!("not a list: {}", other.repr()),
     }
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Record) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Record::String(text) => text.as_str().expect("text").to_owned(),
         other => panic!("not text: {}", other.repr()),
     }
 }
@@ -120,11 +128,11 @@ mod reference_cases {
         assert_eq!((items(&cases).len(), items(&rows).len()), (147, 147));
         let mut input = Vec::new();
         for case in items(&cases) {
-            let mut request = agent_runtime_support::pyvalue::PyDict::new();
+            let mut request = Members::new();
             request.set("id", member(case, "id").clone());
             request.set(
                 "operation",
-                PyValue::str(&format!(
+                wire_string(&format!(
                     "sim_classify.{}",
                     text_of(member(case, "function"))
                 )),
@@ -132,7 +140,7 @@ mod reference_cases {
             request.set("args", member(case, "args").clone());
             request.set("kwargs", member(case, "kwargs").clone());
             input.extend_from_slice(
-                PyValue::Dict(request)
+                Record::Object(request)
                     .dumps_ascii()
                     .expect("a request")
                     .as_bytes(),
@@ -173,7 +181,7 @@ mod reference_cases {
         let mut wrong: Vec<String> = Vec::new();
         for (line, expected) in lines.iter().zip(items(&rows)) {
             let got = loads_text(&PyStr::from_surrogateescape(line)).expect("a record");
-            if !same_value(expected, &got) {
+            if !same_record(expected, &got) {
                 wrong.push(format!(
                     "{}\n  want {}\n  got  {}",
                     text_of(member(expected, "id")),
@@ -238,14 +246,14 @@ mod reference_cases {
         Ok(rest.to_vec())
     }
 
-    fn run_command_line(case: &PyValue) -> Option<String> {
+    fn run_command_line(case: &Record) -> Option<String> {
         let id = text_of(member(case, "id"));
         let area =
             PrivateDirectory::create(&format!("classifier-{id}-")).expect("a private directory");
         let root = area.path().join("case");
         std::fs::create_dir(&root).expect("the case root");
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o775)).expect("a mode");
-        let has_trial = matches!(case, PyValue::Dict(map) if map.contains_key("trial_hex"));
+        let has_trial = matches!(case, Record::Object(map) if map.field("trial_hex").is_some());
         if has_trial {
             let path = root.join("trial.json");
             std::fs::write(&path, hex_decode(&text_of(member(case, "trial_hex"))))
@@ -287,7 +295,7 @@ mod reference_cases {
             }
         };
         let wanted_status = match member(case, "exit_code") {
-            PyValue::Int(number) => number.to_string(),
+            Record::Integer(number) => number.to_string(),
             other => panic!("{}", other.repr()),
         };
         let mut problems: Vec<String> = Vec::new();
@@ -416,9 +424,9 @@ mod pattern_cases {
 /// checked KV-fit, `api-135` the batch refinement of a passing trial) with the saved whole values as expectations.
 mod bench_cases {
     use super::*;
-    use agent_runtime_support::pyvalue::PyDict;
 
-    fn case(id: &str) -> (PyValue, PyValue) {
+
+    fn case(id: &str) -> (Record, Record) {
         let cases = load("cases.json");
         let rows = load("results.json");
         let request = items(&cases)
@@ -434,13 +442,13 @@ mod bench_cases {
         (request, saved)
     }
 
-    fn row(metric: &str, id: &str) -> PyDict {
+    fn row(metric: &str, id: &str) -> Members {
         let (request, saved) = case(id);
-        let mut row = PyDict::new();
-        row.set("metric", PyValue::str(metric));
+        let mut row = Members::new();
+        row.set("metric", wire_string(metric));
         row.set(
             "operation",
-            PyValue::str(&format!(
+            wire_string(&format!(
                 "sim_classify.{}",
                 text_of(member(&request, "function"))
             )),
@@ -451,7 +459,7 @@ mod bench_cases {
         row
     }
 
-    fn run(edit: impl Fn(&mut Vec<PyDict>)) -> (Option<i32>, String, String) {
+    fn run(edit: impl Fn(&mut Vec<Members>)) -> (Option<i32>, String, String) {
         let area = PrivateDirectory::create("classifier-bench-").expect("a private directory");
         let mut rows = vec![
             row("pure.profile", "api-006"),
@@ -460,7 +468,7 @@ mod bench_cases {
         ];
         edit(&mut rows);
         let fixture = area.path().join("fixture.json");
-        let text = PyValue::List(rows.into_iter().map(PyValue::Dict).collect())
+        let text = Record::Array(rows.into_iter().map(Record::Object).collect())
             .dumps_ascii()
             .expect("JSON");
         std::fs::write(&fixture, text).expect("the fixture");
@@ -510,39 +518,39 @@ mod bench_cases {
     ) {
         // The last row's value differs: the earlier rows' series are never reported (the report is buffered).
         let (code, out, err) = run(|rows| {
-            let mut expected = match rows[1].get("expected") {
-                Some(PyValue::Dict(map)) => map.clone(),
+            let mut expected = match rows[1].field("expected") {
+                Some(Record::Object(map)) => map.clone(),
                 _ => panic!(),
             };
-            expected.set("exceeds", PyValue::Bool(true));
-            rows[1].set("expected", PyValue::Dict(expected));
+            expected.set("exceeds", Record::Bool(true));
+            rows[1].set("expected", Record::Object(expected));
         });
         assert_refused(code, &out, &err, "differs from the saved original result");
         // The same keys in another order are another value.
         let (code, out, err) = run(|rows| {
-            let expected = match rows[2].get("expected") {
-                Some(PyValue::Dict(map)) => map.clone(),
+            let expected = match rows[2].field("expected") {
+                Some(Record::Object(map)) => map.clone(),
                 _ => panic!(),
             };
-            let mut reordered = PyDict::new();
-            let mut entries: Vec<(PyStr, PyValue)> = expected.iter().cloned().collect();
+            let mut reordered = Members::new();
+            let mut entries: Members = expected.iter().cloned().collect();
             entries.swap(0, 1);
             for (key, value) in entries {
-                reordered.insert(key, value);
+                reordered.push((key, value));
             }
-            rows[2].set("expected", PyValue::Dict(reordered));
+            rows[2].set("expected", Record::Object(reordered));
         });
         assert_refused(code, &out, &err, "differs from the saved original result");
         // An integer is not the float the function returns.
         let (code, out, err) = run(|rows| {
-            rows[0].set("expected", PyValue::int(3));
+            rows[0].set("expected", integer(3));
         });
         assert_refused(code, &out, &err, "differs from the saved original result");
         // A call that fails before any measurement.
         let (code, out, err) = run(|rows| {
             rows[2].set(
                 "args",
-                PyValue::List(vec![PyValue::None, PyValue::int(80), PyValue::Float(0.9)]),
+                Record::Array(vec![Record::Null, integer(80), Record::Float(0.9)]),
             );
         });
         assert_refused(code, &out, &err, "fails before measurement");
@@ -675,7 +683,7 @@ mod product_cases {
             // The reply is written with ASCII escapes: compare the parsed values (the raw text of the request is not the writer's).
             let want = loads_text(&PyStr::new(&expected)).expect("the expected reply");
             let got = loads_text(&PyStr::new(line)).expect("a reply");
-            if !same_value(&want, &got) {
+            if !same_record(&want, &got) {
                 wrong.push(format!(
                     "{index}: want {}\n  got {}",
                     want.repr(),

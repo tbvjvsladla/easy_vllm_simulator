@@ -39,6 +39,10 @@ pub fn text(value: &PyStr) -> Text<'static> {
     Text::from_code_points(value.code_points().to_vec())
 }
 
+pub(crate) fn code_text(value: &PyStr) -> Record {
+    Record::String(text(value))
+}
+
 pub fn integer(value: impl ToString) -> Record {
     Record::Integer(value.to_string())
 }
@@ -50,6 +54,11 @@ pub fn object<const N: usize>(fields: [(&str, Record); N]) -> Record {
             .map(|(key, value)| (key.to_owned().into(), value))
             .collect(),
     )
+}
+
+pub fn parse_str(input: &str) -> Result<Record, Failure> {
+    let document = wire::from_str(input).map_err(crate::model_files::wire_failure)?;
+    Ok(Record::decode(document.root()))
 }
 
 pub fn parse(input: &PyStr) -> Result<Record, Failure> {
@@ -373,7 +382,7 @@ pub fn evaluate_jsonl(
 
 /// The order and boundaries of the original indented JSON writes matter
 /// when a text chunk cannot be encoded or a buffered file write fails.
-pub(crate) fn write_json_chunks<E>(
+pub fn write_json_chunks<E>(
     value: &Record,
     indent: usize,
     mut sink: impl FnMut(&PyStr) -> Result<(), E>,

@@ -16,8 +16,8 @@
 
 use agent_runtime_support::decimal::BigInt;
 use agent_runtime_support::text::Failure as TextFailure;
-use agent_runtime_support::pynumber::{int_from_str, PyException};
-use agent_runtime_support::pyops::{compare, num_of, Compare};
+use agent_runtime_support::decimal::{int_from_points, NumberError};
+use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::pysort::py_eq;
 use agent_runtime_support::text::{decimal_point_value as decimal_digit_value, is_decimal_point as is_decimal_digit, CodePointString as PyStr};
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
@@ -90,8 +90,8 @@ impl From<TextFailure> for Failure {
     }
 }
 
-impl From<PyException> for Failure {
-    fn from(error: PyException) -> Self {
+impl From<NumberError> for Failure {
+    fn from(error: NumberError) -> Self {
         Failure::Raised(Raised::with_message(
             error.class,
             PyStr::new(&error.message),
@@ -205,7 +205,7 @@ pub(crate) fn plain_int(value: &PyValue) -> bool {
 
 /// `value >= 0` / `value < 1` etc. for an `int` value (cannot raise).
 fn int_at_least(value: &PyValue, bound: i64) -> bool {
-    compare(Compare::GreaterEqual, value.peel(), &PyValue::int(bound)).unwrap_or(false)
+    matches!(value.peel(), PyValue::Int(number) if number >= &BigInt::from(bound))
 }
 
 pub(crate) fn dict_of(entries: Vec<(&str, PyValue)>) -> PyValue {
@@ -407,7 +407,7 @@ pub struct ExactInteger(String);
 
 impl ExactInteger {
     pub(crate) fn parse(text: &PyStr) -> Res<Self> {
-        Ok(Self(int_from_str(text)?.to_string()))
+        Ok(Self(int_from_points(text.code_points())?.to_string()))
     }
 
     /// An exact count already measured as a native integer.
@@ -869,18 +869,14 @@ pub fn emit_gate(emit_manifest: bool, topology: Option<&str>) -> i64 {
 /// `not isinstance(x, (int, float)) or isinstance(x, bool) or not math.isfinite(x) or x < 0` for a number that must be finite and
 /// non-negative. `OverflowError` for an `int` too large for `math.isfinite`.
 pub(crate) fn invalid_number(value: &PyValue) -> Res<bool> {
-    let value = value.peel();
-    if matches!(value, PyValue::Bool(_)) {
-        return Ok(true);
+    match value.peel() {
+        PyValue::Int(number) => {
+            let float = agent_runtime_support::decimal::float_from_int(number)?;
+            Ok(float < 0.0)
+        }
+        PyValue::Float(number) => Ok(!number.is_finite() || *number < 0.0),
+        _ => Ok(true),
     }
-    let Some(number) = num_of(value) else {
-        return Ok(true);
-    };
-    let as_float = number.to_f64().map_err(Failure::from)?;
-    if !as_float.is_finite() {
-        return Ok(true);
-    }
-    Ok(compare(Compare::Less, value, &PyValue::int(0))?)
 }
 
 /// The arguments of `evaluate_gate` (keyword-only in the original), each of any type.
@@ -1000,10 +996,145 @@ impl GateFact for PyValue {
         invalid_number(self)
     }
     fn less_than(&self, other: &Self) -> Res<bool> {
-        Ok(compare(Compare::Less, self.peel(), other.peel())?)
+        let (left, right) = (self.peel(), other.peel());
+        if let (PyValue::Str(a), PyValue::Str(b)) = (left, right) {
+            return Ok(a.code_points() < b.code_points());
+        }
+        let numeric = |value: &PyValue| match value {
+            PyValue::Bool(flag) => Some(GateNumber::Integer(BigInt::from(*flag))),
+            PyValue::Int(number) => Some(GateNumber::Integer(number.clone())),
+            PyValue::Float(number) => Some(GateNumber::Float(*number)),
+            _ => None,
+        };
+        less_than_numbers(numeric(left), numeric(right), left.type_name(), right.type_name())
     }
     fn display(&self) -> PyStr {
         shown(self)
+    }
+}
+
+enum GateNumber {
+    Integer(BigInt),
+    Float(f64),
+}
+
+impl GateNumber {
+    fn from_record(value: &Record) -> Option<Self> {
+        match value {
+            Record::Bool(flag) => Some(Self::Integer(BigInt::from(*flag))),
+            Record::Integer(digits) => Some(Self::Integer(digits.parse().expect("canonical integer"))),
+            Record::Float(number) => Some(Self::Float(*number)),
+            _ => None,
+        }
+    }
+
+    fn compare(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        use std::cmp::Ordering;
+        fn int_float(integer: &BigInt, float: f64) -> Option<Ordering> {
+            if float.is_nan() {
+                return None;
+            }
+            if float == f64::INFINITY {
+                return Some(Ordering::Less);
+            }
+            if float == f64::NEG_INFINITY {
+                return Some(Ordering::Greater);
+            }
+            let integral = agent_runtime_support::decimal::int_from_float(float).expect("finite float");
+            Some(integer.cmp(&integral).then_with(|| 0.0_f64.partial_cmp(&float.fract()).expect("finite fraction")))
+        }
+        match (self, other) {
+            (Self::Integer(a), Self::Integer(b)) => Some(a.cmp(b)),
+            (Self::Float(a), Self::Float(b)) => a.partial_cmp(b),
+            (Self::Integer(a), Self::Float(b)) => int_float(a, *b),
+            (Self::Float(a), Self::Integer(b)) => int_float(b, *a).map(Ordering::reverse),
+        }
+    }
+}
+
+fn less_than_numbers(
+    a: Option<GateNumber>,
+    b: Option<GateNumber>,
+    left_type: &str,
+    right_type: &str,
+) -> Res<bool> {
+    match (a, b) {
+        (Some(a), Some(b)) => Ok(a.compare(&b).is_some_and(std::cmp::Ordering::is_lt)),
+        _ => Err(raise(
+            "TypeError",
+            &format!("'<' not supported between instances of '{left_type}' and '{right_type}'"),
+        )),
+    }
+}
+
+fn equal_records(left: &Record, right: &Record) -> bool {
+    if let (Some(a), Some(b)) = (GateNumber::from_record(left), GateNumber::from_record(right)) {
+        return a.compare(&b) == Some(std::cmp::Ordering::Equal);
+    }
+    match (left, right) {
+        (Record::Array(a), Record::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| equal_records(x, y))
+        }
+        (Record::Object(a), Record::Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(key, value)| {
+                b.iter().find(|(name, _)| name == key)
+                    .is_some_and(|(_, other)| equal_records(value, other))
+            })
+        }
+        _ => left == right,
+    }
+}
+
+impl GateFact for Record {
+    fn present(&self) -> bool {
+        !matches!(self, Record::Null)
+    }
+
+    fn truthy(&self) -> bool {
+        self.is_truthy()
+    }
+
+    fn is_text(&self, target: &str) -> bool {
+        self.text().and_then(Text::as_str) == Some(target)
+    }
+
+    fn is_false(&self) -> bool {
+        matches!(self, Record::Bool(false))
+    }
+
+    fn equal(&self, other: &Self) -> bool {
+        equal_records(self, other)
+    }
+
+    fn invalid_number(&self) -> Res<bool> {
+        match self {
+            Record::Float(number) => Ok(!number.is_finite() || *number < 0.0),
+            Record::Integer(digits) => {
+                let integer = digits.parse().expect("canonical integer");
+                let number = agent_runtime_support::decimal::float_from_int(&integer)?;
+                Ok(number < 0.0)
+            }
+            _ => Ok(true),
+        }
+    }
+
+    fn less_than(&self, other: &Self) -> Res<bool> {
+        if let (Record::String(a), Record::String(b)) = (self, other) {
+            return Ok(a.code_points().cmp(b.code_points()).is_lt());
+        }
+        less_than_numbers(
+            GateNumber::from_record(self),
+            GateNumber::from_record(other),
+            self.type_name(),
+            other.type_name(),
+        )
+    }
+
+    fn display(&self) -> PyStr {
+        match self {
+            Record::String(text) => PyStr::from_code_points(text.code_points().collect()),
+            other => PyStr::new(&other.repr()),
+        }
     }
 }
 
@@ -1118,9 +1249,48 @@ impl GateReportValue for PyValue {
     }
 }
 
-/// Evaluate measured scanner data without passing through the fixture's dynamic values.
-pub fn evaluate_observed_gate(args: &ObservedGate<'_>) -> Res<GateEvaluation> {
-    evaluate_observed_gate_report::<PyValue>(args)
+impl GateReportValue for Record {
+    type Object = Record;
+    const NULL: Self = Self::Null;
+
+    fn flag(value: bool) -> Self {
+        Self::Bool(value)
+    }
+
+    fn literal(value: &str) -> Self {
+        Self::String(value.to_owned().into())
+    }
+
+    fn lossless(value: PyStr) -> Self {
+        Self::String(Text::from_code_points(value.code_points().to_vec()))
+    }
+
+    fn number(value: f64) -> Self {
+        Self::Float(value)
+    }
+
+    fn integer(value: BigInt) -> Self {
+        Self::Integer(value.to_string())
+    }
+
+    fn list(values: Vec<Self>) -> Self {
+        Self::Array(values)
+    }
+
+    fn object(entries: Vec<(&'static str, Self)>) -> Self {
+        Self::Object(
+            entries.into_iter().map(|(name, field)| (name.to_owned().into(), field)).collect()
+        )
+    }
+
+    fn record(entries: Vec<(&'static str, Self)>) -> Self {
+        Self::object(entries)
+    }
+}
+
+/// Evaluate measured scanner data as ordered wire records.
+pub fn evaluate_observed_gate(args: &ObservedGate<'_>) -> Res<GateEvaluation<Record>> {
+    evaluate_observed_gate_report::<Record>(args)
 }
 
 /// Evaluate measured scanner data and construct the report in the caller's record type.
@@ -1158,6 +1328,11 @@ pub struct GateEvaluation<R = PyDict> {
 }
 
 /// Evaluates the gate while preserving the original values carried in its report fields.
+/// Evaluate scanner gate inputs from an ordered wire record.
+pub fn evaluate_wire_gate(args: &GateArgs<Record>) -> Res<GateEvaluation<Record>> {
+    core_gate(args, Record::clone)
+}
+
 pub fn evaluate_gate(args: &GateArgs) -> Res<GateEvaluation> {
     core_gate(args, PyValue::clone)
 }
@@ -1583,7 +1758,7 @@ pub fn emission_blockers(result: &PyValue) -> Res<PyValue> {
                 .iter()
                 .all(|item| plain_int(item) && int_at_least(item, 0))
                 && items.windows(2).all(|pair| {
-                    compare(Compare::Less, pair[0].peel(), pair[1].peel()).unwrap_or(false)
+                    matches!((pair[0].peel(), pair[1].peel()), (PyValue::Int(a), PyValue::Int(b)) if a < b)
                 })
         }
         _ => false,

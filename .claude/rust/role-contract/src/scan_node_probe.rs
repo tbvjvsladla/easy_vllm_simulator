@@ -23,7 +23,7 @@ use crate::scan_node::{
     GateReportValue, GpuMemory, Res,
 };
 use agent_runtime_support::decimal::{parse_integer, BigInt, MAX_INT_DIGITS};
-use agent_runtime_support::pynumber::int_from_str;
+use agent_runtime_support::decimal::int_from_points;
 use agent_runtime_support::text::{
     decimal_point_value as decimal_digit_value, is_decimal_point as is_decimal_digit,
     is_space_point as is_python_space, is_word_point as is_python_word, CodePointString as PyStr,
@@ -516,7 +516,7 @@ fn gid_rows(host: &dyn Host) -> Res<Vec<GidRow>> {
         };
         let index_text = from(&tokens[2]);
         let gid_index = if digits_only(&index_text)? {
-            GidIndex::Number(int_from_str(&index_text)?.to_string())
+            GidIndex::Number(int_from_points(index_text.code_points())?.to_string())
         } else {
             GidIndex::Text(index_text)
         };
@@ -574,7 +574,7 @@ pub fn scan_infiniband_hcas(host: &dyn Host) -> PyValue {
 /// `_read_iface_mtu(iface)` with the caller's own value: falsy -> `None`, a `str` -> the measured `mtu`, any other type is not modelled.
 pub fn read_iface_mtu_value(host: &dyn Host, iface: &PyValue) -> Res<PyValue> {
     if !iface.is_truthy() {
-        return Ok(PyValue::None);
+        return Ok(scan_iface_ipv4(host, None)?.as_deref().map_or(PyValue::None, text));
     }
     match as_str(iface) {
         Some(name) => Ok(read_iface_mtu(host, name)
@@ -643,6 +643,21 @@ pub struct Interconnect {
 }
 
 impl Interconnect {
+    pub(crate) fn from_scan_fields(
+        hcas: Vec<String>,
+        gid: Option<&str>,
+        socket_iface: Option<String>,
+        mtu: Option<String>,
+    ) -> Self {
+        Self {
+            hcas,
+            gid: gid.map_or(InterconnectGid::Absent, |index| InterconnectGid::Single(index.into())),
+            socket_iface,
+            mtu,
+            ..Self::default()
+        }
+    }
+
     pub fn present(&self) -> bool {
         self.socket_iface.is_some()
     }
@@ -888,18 +903,23 @@ pub fn git_branch(host: &dyn Host) -> Option<String> {
 
 /// `_iface_ipv4(iface)`: the first IPv4 of an interface from `ip -o -4 addr show`, `None` for any failure the original folds.
 pub fn iface_ipv4(host: &dyn Host, iface: &PyValue) -> Res<PyValue> {
-    if !iface.is_truthy() {
-        return Ok(PyValue::None);
-    }
-    let Some(name) = as_str(iface) else {
-        return Err(unsupported(&format!(
+    let name = if iface.is_truthy() {
+        let name = as_str(iface).ok_or_else(|| unsupported(&format!(
             "an interface of type {} is not modelled",
             iface.type_name()
-        )));
+        )))?;
+        Some(bytes_of(name)?)
+    } else {
+        None
     };
-    Ok(read_iface_ipv4(host, bytes_of(name)?)?
-        .as_deref()
-        .map_or(PyValue::None, text))
+    Ok(scan_iface_ipv4(host, name)?.as_deref().map_or(PyValue::None, text))
+}
+
+pub(crate) fn scan_iface_ipv4(host: &dyn Host, name: Option<Vec<u8>>) -> Res<Option<String>> {
+    match name {
+        Some(name) => read_iface_ipv4(host, name),
+        None => Ok(None),
+    }
 }
 
 /// Read the first IPv4 for the measured interface.
@@ -1340,7 +1360,7 @@ fn peer_egress(
     let code = lines.first().cloned().unwrap_or_else(|| ascii("000"));
     let code_text = from(&code);
     let hf_ok = if digits_only(&code_text)? {
-        let value = int_from_str(&code_text)?;
+        let value = int_from_points(code_text.code_points())?;
         value >= BigInt::from(200) && value < BigInt::from(500)
     } else {
         false
@@ -1490,6 +1510,9 @@ pub fn resolves_to_loopback(host: &dyn Host, name: &PyValue) -> Res<Option<Strin
 }
 
 pub fn scan_loopback_address(host: &dyn Host, name: &str) -> Res<Option<String>> {
+    if name.is_empty() {
+        return Ok(None);
+    }
     let name = resolver_bytes(name.as_bytes(), "a host name")?;
     Ok(loopback_address(host, name))
 }

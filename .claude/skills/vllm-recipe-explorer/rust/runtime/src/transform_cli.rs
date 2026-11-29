@@ -30,7 +30,6 @@ use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::wire::Record;
 use crate::model_files::decode_file_text;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
 use num_bigint::BigInt;
 use std::io::Read;
 
@@ -52,7 +51,6 @@ pub trait Console {
     /// The interpreter's report of an exception nothing handled: standard error only, a failure to write it ignored.
     fn write_uncaught(&mut self, text: &PyStr);
     /// Records an ordered observation (a check's control record); nothing in a production run.
-    fn observe(&mut self, _name: &str, _fields: Vec<(&str, PyValue)>) {}
     fn observe_wire(&mut self, _name: &str, _fields: Vec<(&str, Record)>) {}
     /// `sys.stdin.read()`: everything, as text (bytes that are not UTF-8 are surrogate escapes, line ends untouched).
     fn read_stdin(&mut self) -> Result<PyStr, Raised>;

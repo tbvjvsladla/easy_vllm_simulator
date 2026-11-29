@@ -2,13 +2,17 @@
 //! and the shape of the report. The fixture is built from the saved original results (the three pure and the two file-reading
 //! functions of the measurement contract); the checks run only a handful of timed iterations (diagnostics, not a measurement).
 
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::ObjectFields;
+use super::record_checks::InspectRecord;
 use recipe_runtime::model_bench::{load, run_cases};
 
 use super::support::{items, load as load_saved, member, rebased, text_of, Scratch, TOKEN};
 
 /// The saved case and result rows of one id, as a fixture row `{metric, operation, args, kwargs, expected, source_id}`.
-fn fixture_row(id: &str, reference: &str) -> PyValue {
+fn fixture_row(id: &str, reference: &str) -> Record {
     let cases = load_saved("cases.json");
     let results = load_saved("results.json");
     let case = items(&cases)
@@ -25,18 +29,18 @@ fn fixture_row(id: &str, reference: &str) -> PyValue {
         text_of(member(case, "owner")),
         text_of(member(case, "function"))
     );
-    let mut dict = PyDict::new();
-    dict.set("metric", PyValue::str(&operation));
-    dict.set("operation", PyValue::str(&operation));
+    let mut dict = Members::new();
+    dict.set("metric", wire_string(&operation));
+    dict.set("operation", wire_string(&operation));
     dict.set("args", rebased(member(case, "args"), &replacements));
     dict.set("kwargs", rebased(member(case, "kwargs"), &replacements));
     dict.set("expected", rebased(member(row, "value"), &replacements));
-    dict.set("source_id", PyValue::str(id));
-    PyValue::Dict(dict)
+    dict.set("source_id", wire_string(id));
+    Record::Object(dict)
 }
 
 fn fixture(ids: &[&str], reference: &str) -> String {
-    PyValue::List(ids.iter().map(|id| fixture_row(id, reference)).collect())
+    Record::Array(ids.iter().map(|id| fixture_row(id, reference)).collect())
         .dumps_unicode()
         .expect("a fixture")
         .to_utf8()

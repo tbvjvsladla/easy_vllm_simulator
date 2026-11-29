@@ -13,11 +13,20 @@
 //! * `parser_cases`, `anchor_cases`, `clock_cases`, `path_cases` check the pieces the saved cases cannot reach: how the command lines
 //!   end for their shell callers, the deployed-root anchoring, the production clock's text, and the directory making.
 
-use agent_runtime_support::pyjson::loads_text;
+use agent_runtime_support::json::wire::{Record, Text};
+fn wire_text(value: &PyStr) -> Record { Record::String(Text::from_code_points(value.code_points().to_vec())) }
+use recipe_runtime::operation_record::parse as loads_text;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::integer;
+use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::ObjectFields;
+#[path = "record_checks.rs"]
+pub mod record_checks;
+use record_checks::InspectRecord;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+
 use recipe_runtime::model_files::PrivateDirectory;
-use recipe_runtime::observe::same_value;
+use recipe_runtime::observe::same_record;
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -67,32 +76,32 @@ mod support {
             .join(relative)
     }
 
-    pub fn load(relative: &str) -> PyValue {
+    pub fn load(relative: &str) -> Record {
         let bytes = std::fs::read(data(relative)).expect("saved data");
         loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
     }
 
-    pub fn member<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
+    pub fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
         match value {
-            PyValue::Dict(map) => map.get(key).unwrap_or_else(|| panic!("missing {key}")),
+            Record::Object(map) => map.field(key).unwrap_or_else(|| panic!("missing {key}")),
             other => panic!("not an object: {}", other.repr()),
         }
     }
 
-    pub fn has(value: &PyValue, key: &str) -> bool {
-        matches!(value, PyValue::Dict(map) if map.contains_key(key))
+    pub fn has(value: &Record, key: &str) -> bool {
+        matches!(value, Record::Object(map) if map.field(key).is_some())
     }
 
-    pub fn items(value: &PyValue) -> &[PyValue] {
+    pub fn items(value: &Record) -> &[Record] {
         match value {
-            PyValue::List(items) => items,
+            Record::Array(items) => items,
             other => panic!("not a list: {}", other.repr()),
         }
     }
 
-    pub fn text_of(value: &PyValue) -> PyStr {
+    pub fn text_of(value: &Record) -> PyStr {
         match value {
-            PyValue::Str(text) => text.clone(),
+            Record::String(text) => PyStr::from_code_points(text.code_points().collect()),
             other => panic!("not text: {}", other.repr()),
         }
     }
@@ -122,21 +131,20 @@ mod support {
     }
 
     /// Every string of the value with `@CASE@` replaced by `root`.
-    pub fn rebased(value: &PyValue, root: &PyStr) -> PyValue {
+    pub fn rebased(value: &Record, root: &PyStr) -> Record {
         match value {
-            PyValue::Str(text) => PyValue::Str(replace_token(text, "@CASE@", root)),
-            PyValue::List(items) => {
-                PyValue::List(items.iter().map(|item| rebased(item, root)).collect())
+            Record::String(text) => wire_text(&replace_token(&PyStr::from_code_points(text.code_points().collect()), "@CASE@", root)),
+            Record::Array(items) => {
+                Record::Array(items.iter().map(|item| rebased(item, root)).collect())
             }
-            PyValue::Tuple(items) => {
-                PyValue::Tuple(items.iter().map(|item| rebased(item, root)).collect())
-            }
-            PyValue::Dict(map) => {
-                let mut copy = PyDict::new();
+            Record::Object(map) => {
+                let mut copy = Members::new();
                 for (key, item) in map.iter() {
-                    copy.insert(replace_token(key, "@CASE@", root), rebased(item, root));
+                    let key = PyStr::from_code_points(key.code_points().collect());
+                    let key = replace_token(&key, "@CASE@", root);
+                    copy.push((Text::from_code_points(key.code_points().to_vec()), rebased(item, root)));
                 }
-                PyValue::Dict(copy)
+                Record::Object(copy)
             }
             other => other.clone(),
         }
@@ -284,7 +292,7 @@ mod tree {
                     _ => None,
                 };
                 let mode = match member(row, "mode") {
-                    PyValue::Int(number) => u32::try_from(number.clone()).expect("a mode"),
+                    Record::Integer(number) => number.parse::<u32>().expect("a mode"),
                     other => panic!("{}", other.repr()),
                 };
                 Entry {
@@ -362,7 +370,7 @@ impl Case {
 }
 
 /// `setup(case, root, cli)` of the capture's fixture machinery, declaratively.
-fn setup(case: &PyValue, root: &Path, command_line: bool) {
+fn setup(case: &Record, root: &Path, command_line: bool) {
     let write = |path: &Path, bytes: &[u8]| {
         std::fs::write(path, bytes).expect("write a fixture file");
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o664)).expect("a mode");
@@ -445,7 +453,7 @@ fn setup(case: &PyValue, root: &Path, command_line: bool) {
             );
             make_dirs(path.parent().expect("a parent"));
             let mode = |at: usize| match &parts[at] {
-                PyValue::Int(number) => u32::try_from(number.clone()).expect("a mode"),
+                Record::Integer(number) => number.parse::<u32>().expect("a mode"),
                 other => panic!("{}", other.repr()),
             };
             match kind.as_str() {
@@ -564,22 +572,22 @@ mod reference_cases {
         Ok(rest.to_vec())
     }
 
-    fn api_request(case: &PyValue, root: &PyStr) -> PyValue {
-        let mut request = PyDict::new();
+    fn api_request(case: &Record, root: &PyStr) -> Record {
+        let mut request = Members::new();
         request.set("id", member(case, "id").clone());
         let mut operation = text_of(member(case, "owner"));
         operation.push_str(".");
         operation.push_py(&text_of(member(case, "function")));
-        request.set("operation", PyValue::Str(operation));
+        request.set("operation", wire_text(&operation));
         request.set("args", member(case, "args").clone());
         request.set("kwargs", member(case, "kwargs").clone());
         if has(case, "context") {
             request.set("context", member(case, "context").clone());
         }
-        rebased(&PyValue::Dict(request), root)
+        rebased(&Record::Object(request), root)
     }
 
-    fn run_api(case: &PyValue) -> Option<String> {
+    fn run_api(case: &Record) -> Option<String> {
         let id = text_of(member(case, "id")).to_utf8().expect("text");
         let directory = Case::new(&id);
         setup(case, &directory.root, false);
@@ -631,7 +639,7 @@ mod reference_cases {
             &load(&format!("api/{id}/original.json")),
             &directory.root_text,
         );
-        if !same_value(&expected, &got) {
+        if !same_record(&expected, &got) {
             return Some(format!(
                 "{id}: the record differs\n  want {}\n  got  {}",
                 expected.repr(),
@@ -676,7 +684,7 @@ mod reference_cases {
         ))
     }
 
-    fn run_command_line(case: &PyValue) -> Option<String> {
+    fn run_command_line(case: &Record) -> Option<String> {
         let id = text_of(member(case, "id")).to_utf8().expect("text");
         let owner = text_of(member(case, "owner")).to_utf8().expect("text");
         let directory = Case::new(&id);
@@ -752,7 +760,7 @@ mod reference_cases {
             }
         };
         let wanted_status = match member(&saved, "exit_code") {
-            PyValue::Int(number) => number.to_string(),
+            Record::Integer(number) => number.to_string(),
             other => panic!("{}", other.repr()),
         };
         let mut problems: Vec<String> = Vec::new();
@@ -803,8 +811,8 @@ mod reference_cases {
             let stamp = text_of(member(&record, "timestamp"))
                 .to_utf8()
                 .expect("text");
-            let keys = |value: &PyValue| match value {
-                PyValue::Dict(map) => map.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>(),
+            let keys = |value: &Record| match value {
+                Record::Object(map) => map.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>(),
                 other => panic!("{}", other.repr()),
             };
             let interval = instant(&began) <= instant(&stamp) && instant(&stamp) <= instant(&ended);
@@ -822,9 +830,9 @@ mod reference_cases {
             }
             let mut projected = String::from_utf8(raw).expect("UTF-8 log");
             for key in ["timestamp", "selection_timestamp"] {
-                let shown = |value: &PyValue| {
-                    PyValue::Dict({
-                        let mut one = PyDict::new();
+                let shown = |value: &Record| {
+                    Record::Object({
+                        let mut one = Members::new();
                         one.set(key, member(value, key).clone());
                         one
                     })
@@ -1182,7 +1190,7 @@ mod anchor_cases {
                 r#"{{"id":"d","operation":"feedback_log.append","args":[{{"timestamp":"t","selection_timestamp":"s"}}],"kwargs":{{}},"context":{{"now_iso":"2026-11-06T01:02:03","skill_root":{extra}}}}}"#
             )
         };
-        let root_json = PyValue::Str(area.root_text.clone())
+        let root_json = wire_text(&area.root_text)
             .dumps_ascii()
             .expect("JSON");
         let mut command = Command::new(env!("CARGO_BIN_EXE_recipe_generation_api"));
@@ -1232,7 +1240,7 @@ mod anchor_cases {
 mod bench_cases {
     use super::*;
 
-    fn case_of(id: &str) -> PyValue {
+    fn case_of(id: &str) -> Record {
         let cases = load("cases.json");
         items(&cases)
             .iter()
@@ -1241,7 +1249,7 @@ mod bench_cases {
             .clone()
     }
 
-    fn saved_value(id: &str, root: &PyStr) -> PyValue {
+    fn saved_value(id: &str, root: &PyStr) -> Record {
         rebased(
             member(&load(&format!("api/{id}/original.json")), "value"),
             root,
@@ -1252,41 +1260,41 @@ mod bench_cases {
         text_of(member(&load(&format!("api/{id}/original.json")), key))
     }
 
-    fn row(metric: &str, id: &str, root: &PyStr, keep_context: bool) -> PyDict {
+    fn row(metric: &str, id: &str, root: &PyStr, keep_context: bool) -> Members {
         let case = rebased(&case_of(id), root);
-        let mut row = PyDict::new();
-        row.set("metric", PyValue::str(metric));
+        let mut row = Members::new();
+        row.set("metric", wire_string(metric));
         let mut operation = text_of(member(&case, "owner"));
         operation.push_str(".");
         operation.push_py(&text_of(member(&case, "function")));
-        row.set("operation", PyValue::Str(operation));
+        row.set("operation", wire_text(&operation));
         row.set("args", member(&case, "args").clone());
         row.set("kwargs", member(&case, "kwargs").clone());
         if keep_context && has(&case, "context") {
             row.set("context", member(&case, "context").clone());
         }
         row.set("expected", saved_value(id, root));
-        row.set("expected_stderr", PyValue::Str(saved_text(id, "stderr")));
+        row.set("expected_stderr", wire_text(&saved_text(id, "stderr")));
         row
     }
 
     /// `files` / `log` expectations from the saved tree after the call.
-    fn file_expectation(id: &str, path: &str, root: &PyStr) -> PyValue {
+    fn file_expectation(id: &str, path: &str, root: &PyStr) -> Record {
         let entry = tree::saved(&format!("api/{id}/after.json"))
             .into_iter()
             .find(|entry| entry.path.equals(path))
             .unwrap_or_else(|| panic!("{path}"));
-        let mut item = PyDict::new();
+        let mut item = Members::new();
         let mut absolute = root.clone();
         absolute.push_str("/");
         absolute.push_py(&entry.path);
-        item.set("path", PyValue::Str(absolute));
+        item.set("path", wire_text(&absolute));
         item.set(
             "text",
-            PyValue::str(&String::from_utf8(entry.bytes.expect("bytes")).expect("UTF-8")),
+            wire_string(&String::from_utf8(entry.bytes.expect("bytes")).expect("UTF-8")),
         );
-        item.set("mode", PyValue::int(entry.mode));
-        PyValue::Dict(item)
+        item.set("mode", integer(entry.mode));
+        Record::Object(item)
     }
 
     struct Prepared {
@@ -1294,7 +1302,7 @@ mod bench_cases {
         fixture: PathBuf,
     }
 
-    fn prepare(edit: impl Fn(&mut Vec<PyDict>)) -> Prepared {
+    fn prepare(edit: impl Fn(&mut Vec<Members>)) -> Prepared {
         let case = Case::new("bench");
         // The existing three files of the force row are made the way the saved case made them.
         setup(&case_of("api-083"), &case.root, false);
@@ -1307,7 +1315,7 @@ mod bench_cases {
         let mut generate = row("io.generate", "api-083", root, true);
         generate.set(
             "files",
-            PyValue::List(vec![
+            Record::Array(vec![
                 file_expectation("api-083", "node/configs/generated.yaml", root),
                 file_expectation("api-083", "node/configs/generated.sh", root),
                 file_expectation("api-083", "node/envs/.env.generated", root),
@@ -1316,15 +1324,15 @@ mod bench_cases {
         rows.push(generate);
         let mut append = row("io.append", "api-101", root, true);
         let line = file_expectation("api-101", "logs/nested/feedback.jsonl", root);
-        let mut log = PyDict::new();
+        let mut log = Members::new();
         log.set("path", member(&line, "path").clone());
         log.set("line", member(&line, "text").clone());
         log.set("mode", member(&line, "mode").clone());
-        append.set("log", PyValue::Dict(log));
+        append.set("log", Record::Object(log));
         rows.push(append);
         edit(&mut rows);
         let fixture = case.root.join("fixture.json");
-        let text = PyValue::List(rows.into_iter().map(PyValue::Dict).collect())
+        let text = Record::Array(rows.into_iter().map(Record::Object).collect())
             .dumps_ascii()
             .expect("JSON");
         std::fs::write(&fixture, text).expect("the fixture");
@@ -1414,47 +1422,47 @@ mod bench_cases {
         // A later row with a wrong whole value: nothing is reported even though the first rows are right.
         assert_no_report(
             &prepare(|rows| {
-                rows[1].set("expected", PyValue::List(vec![]));
+                rows[1].set("expected", Record::Array(vec![]));
             }),
             "differs from the saved original result",
         );
         // The standard error is part of the original result.
         assert_no_report(
             &prepare(|rows| {
-                rows[3].set("expected_stderr", PyValue::str("unexpected warning\n"));
+                rows[3].set("expected_stderr", wire_string("unexpected warning\n"));
             }),
             "differs from the saved original result",
         );
         // A file the call must leave behind with other text.
         assert_no_report(
             &prepare(|rows| {
-                let mut files = match rows[3].get("files") {
-                    Some(PyValue::List(items)) => items.clone(),
+                let mut files = match rows[3].field("files") {
+                    Some(Record::Array(items)) => items.clone(),
                     _ => panic!(),
                 };
-                if let PyValue::Dict(first) = &mut files[0] {
-                    first.set("text", PyValue::str("other"));
+                if let Record::Object(first) = &mut files[0] {
+                    first.set("text", wire_string("other"));
                 }
-                rows[3].set("files", PyValue::List(files));
+                rows[3].set("files", Record::Array(files));
             }),
             "differs from the saved original result",
         );
         // A log whose appended line is not the expected one.
         assert_no_report(
             &prepare(|rows| {
-                let mut log = match rows[4].get("log") {
-                    Some(PyValue::Dict(map)) => map.clone(),
+                let mut log = match rows[4].field("log") {
+                    Some(Record::Object(map)) => map.clone(),
                     _ => panic!(),
                 };
-                log.set("line", PyValue::str("{}\n"));
-                rows[4].set("log", PyValue::Dict(log));
+                log.set("line", wire_string("{}\n"));
+                rows[4].set("log", Record::Object(log));
             }),
             "does not hold exactly 1 expected line",
         );
         // A call that fails before measurement.
         assert_no_report(
             &prepare(|rows| {
-                rows[2].set("args", PyValue::List(vec![PyValue::int(3)]));
+                rows[2].set("args", Record::Array(vec![integer(3)]));
             }),
             "fails before measurement",
         );
@@ -1476,9 +1484,9 @@ mod constants_cases {
         let constants =
             loads_text(&PyStr::from_surrogateescape(&output.stdout)).expect("constants");
         let keys: Vec<String> = match &constants {
-            PyValue::Dict(map) => map
+            Record::Object(map) => map
                 .iter()
-                .map(|(key, _)| key.to_utf8().expect("text"))
+                .map(|(key, _)| key.as_str().expect("text").to_owned())
                 .collect(),
             other => panic!("{}", other.repr()),
         };
@@ -1494,7 +1502,7 @@ mod constants_cases {
                 "DEFAULT_LOG_PATH"
             ]
         );
-        let strings = |value: &PyValue| -> Vec<String> {
+        let strings = |value: &Record| -> Vec<String> {
             items(value)
                 .iter()
                 .map(|item| text_of(item).to_utf8().expect("text"))
@@ -1513,7 +1521,7 @@ mod constants_cases {
         // The sets: the same members as the original's set displays.
         let native = items(member(&constants, "_NATIVE_QUANT_VALUES"));
         assert_eq!(native.len(), 11);
-        assert!(native.iter().any(|item| matches!(item, PyValue::None)));
+        assert!(native.iter().any(|item| matches!(item, Record::Null)));
         let mut exempt = strings(member(&constants, "_PARITY_EXEMPT"));
         let mut want = strings(member(&golden, "_PARITY_EXEMPT"));
         exempt.sort();
@@ -1521,11 +1529,11 @@ mod constants_cases {
         assert_eq!(exempt.len(), 11);
         assert_eq!(exempt, want);
         let probe = member(&constants, "_PROBE");
-        assert_eq!(member(probe, "enforce_eager"), &PyValue::Bool(true));
-        assert_eq!(member(probe, "batch"), &PyValue::int(4242));
+        assert_eq!(member(probe, "enforce_eager"), &Record::Bool(true));
+        assert_eq!(member(probe, "batch"), &integer(4242));
         assert_eq!(
             member(probe, "gpu_memory_utilization"),
-            &PyValue::Float(0.77)
+            &Record::Float(0.77)
         );
         assert!(text_of(member(&constants, "DEFAULT_LOG_PATH"))
             .to_utf8()

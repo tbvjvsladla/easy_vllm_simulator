@@ -1,10 +1,8 @@
 //! Exact scalar conversions used by recipe calculations and argument boundaries.
 
 use agent_runtime_support::text::Failure;
-use agent_runtime_support::pydyn::as_get_target;
 use agent_runtime_support::decimal::{float_from_int, NumberError};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
@@ -21,19 +19,6 @@ pub fn big(value: i64) -> BigInt {
 /// `float(integer)`: `OverflowError` beyond the double range.
 pub fn float_of_int(value: &BigInt) -> Res<f64> {
     float_from_int(value).map_err(exception)
-}
-
-/// `value.get(key)` (`None` when absent); a value that is not an object has no `get`.
-pub fn get(value: &PyValue, key: &str) -> Res<PyValue> {
-    Ok(as_get_target(value)?
-        .get(key)
-        .cloned()
-        .unwrap_or(PyValue::None))
-}
-
-/// `value.get(key, default)`.
-pub fn get_or(value: &PyValue, key: &str, default: PyValue) -> Res<PyValue> {
-    Ok(as_get_target(value)?.get(key).cloned().unwrap_or(default))
 }
 
 /// `KeyError(key)`.

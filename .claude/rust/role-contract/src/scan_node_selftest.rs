@@ -5,32 +5,34 @@
 use crate::manifest_gate::evaluate_manifest_value;
 use agent_runtime_support::serde_json::Value;
 use crate::scan_node::{
-    assert_homogeneity, emit_gate, evaluate_gate, model_env_blocker, parse_gpu_memory_line, GateArgs,
+    compare_hardware, emit_gate, evaluate_wire_gate, model_env_blocker, parse_gpu_memory,
+    ExactInteger, GateArgs, GateReportValue, GpuMemory, Res, ScanTopology,
 };
-use crate::scan_node_files::{cross_validate, Files};
-use crate::scan_node_manifest::{build_sub_manifest, build_sub_manifest_as, emit_manifest_block, Clock};
-use crate::scan_node_probe::{iface_ipv4, resolves_to_loopback, Host};
-use agent_runtime_support::pyjson::loads_text;
+use crate::scan_node_files::{validate_nccl, Files, NcclValidation};
+use crate::scan_node_manifest::{assemble_sub_values, emit_observed_manifest, Clock, ManifestScan, ScannedNode};
+use crate::scan_node_probe::{scan_iface_ipv4, scan_loopback_address, Hardware, Host, Interconnect};
+use agent_runtime_support::json::wire::{self, Record, Text};
+use std::path::Path;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
 
-fn j(text: &str) -> PyValue {
-    loads_text(&PyStr::new(text)).expect("self-test fixture JSON")
+fn j(text: &str) -> Record {
+    Record::decode(wire::from_str(text).expect("self-test fixture JSON").root())
 }
 
-fn g(value: &PyValue, key: &str) -> PyValue {
-    match value.peel() {
-        PyValue::Dict(map) => map.get(key).cloned().unwrap_or(PyValue::None),
-        _ => PyValue::None,
-    }
+fn g<'a>(record: &'a Record, name: &str) -> &'a Record {
+    record.get(name).unwrap_or(&Record::Null)
 }
 
-fn eqs(value: &PyValue, text: &str) -> bool {
-    *value == PyValue::str(text)
+fn field_text<'a>(record: &'a Record, name: &str) -> Option<&'a str> {
+    record.get(name).and_then(Record::text).and_then(Text::as_str)
 }
 
-fn eqi(value: &PyValue, number: i64) -> bool {
-    *value == PyValue::int(number)
+fn eqs(value: &Record, text: &str) -> bool {
+    value.text().and_then(Text::as_str) == Some(text)
+}
+
+fn eqi(value: &Record, number: i64) -> bool {
+    matches!(value, Record::Integer(digits) if *digits == number.to_string())
 }
 
 fn py(flag: bool) -> &'static str {
@@ -41,55 +43,113 @@ fn py(flag: bool) -> &'static str {
     }
 }
 
-fn shown(value: &PyValue) -> String {
-    value.display_text().to_utf8().unwrap_or_default()
+fn shown(value: &Record) -> String {
+    value.text().and_then(Text::as_str).map_or_else(|| value.repr(), str::to_owned)
 }
 
-fn text_has(value: &PyValue, needle: &str) -> bool {
+fn text_has(value: &Record, needle: &str) -> bool {
     shown(value).contains(needle)
 }
 
-fn len_of(value: &PyValue) -> usize {
-    match value.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => items.len(),
-        PyValue::Dict(map) => map.len(),
-        _ => 0,
-    }
+fn len_of(value: &Record) -> usize {
+    value.items().map_or_else(|| value.members().len(), <[Record]>::len)
 }
 
-fn gate_args(kwargs: &str) -> GateArgs {
-    let k = j(kwargs);
-    let or = |key: &str, default: PyValue| match k.peel() {
-        PyValue::Dict(map) => map.get(key).cloned().unwrap_or(default),
-        _ => default,
+fn fixture_hardware(record: &Record, cuda: &str, driver: &str) -> Res<Hardware> {
+    let field = |name| field_text(record, name).map(str::to_owned);
+    let gpus_per_node = match record.get("gpus_per_node") {
+        Some(Record::Integer(digits)) => Some(ExactInteger::parse(&PyStr::new(digits))?),
+        _ => None,
     };
+    Ok(Hardware {
+        cpu_arch: field("cpu_arch"),
+        gpu_model: field("gpu_model"),
+        gpus_per_node,
+        cuda: field(cuda),
+        driver: field(driver),
+    })
+}
+
+fn fixture_interconnect(record: &Record) -> Interconnect {
+    let integer = |name| match record.get(name) {
+        Some(Record::Integer(digits)) => Some(digits.as_str()),
+        _ => None,
+    };
+    let hcas = g(record, "hca_devices").items().unwrap_or_default().iter().map(shown).collect();
+    Interconnect::from_scan_fields(
+        hcas,
+        integer("gid_index"),
+        field_text(record, "socket_iface").map(str::to_owned),
+        integer("mtu").map(str::to_owned),
+    )
+}
+
+fn fixture_manifest(record: &Record, clock: &dyn Clock) -> Res<PyStr> {
+    let topology = field_text(record, "topology_declared").and_then(ScanTopology::parse)
+        .expect("self-test fixture topology");
+    let nodes = g(record, "nodes").items().unwrap_or_default().iter().map(|node| {
+        let field = |name| field_text(node, name).map(PyStr::new);
+        ScannedNode {
+            role: if eqs(g(node, "role"), "sub") { "sub" } else { "main" },
+            host: field("host").expect("self-test fixture host"),
+            node_id: field("node_id"),
+            hostname: field("hostname"),
+            ssh_user: field("ssh_user"),
+            work_dir: field("work_dir"),
+        }
+    }).collect::<Vec<_>>();
+    let interconnect = g(record, "interconnect");
+    let homogeneity = g(record, "homogeneity");
+    let verified_peer = g(homogeneity, "verified").is_truthy()
+        .then(|| fixture_hardware(g(homogeneity, "peer"), "cuda", "driver")).transpose()?;
+    let bandwidth = match g(interconnect, "bandwidth_gbps") {
+        Record::Float(value) => Some(*value),
+        _ => None,
+    };
+    emit_observed_manifest(&ManifestScan {
+        topology,
+        hardware: &fixture_hardware(record, "cuda_version", "driver_version")?,
+        memory: &GpuMemory::default(),
+        interconnect: &fixture_interconnect(interconnect),
+        bandwidth,
+        nodes: &nodes,
+        model_source: field_text(record, "model_source").map(PyStr::new).as_ref(),
+        nas_model_path: field_text(record, "nas_model_path").map(PyStr::new).as_ref(),
+        egress: None,
+        verified_peer: verified_peer.as_ref(),
+    }, clock)
+}
+
+fn gate_args(kwargs: &str) -> GateArgs<Record> {
+    let record = j(kwargs);
+    let or = |key: &str, default: Record| record.get(key).cloned().unwrap_or(default);
     GateArgs {
-        declared: or("declared", PyValue::None),
-        ic_present: or("ic_present", PyValue::None),
-        peer_given: or("peer_given", PyValue::None),
-        peer_reachable: or("peer_reachable", PyValue::None),
-        bandwidth: or("bandwidth", PyValue::None),
-        bw_floor: or("bw_floor", PyValue::None),
-        per_port_gbps: or("per_port_gbps", PyValue::None),
-        per_port_floor: or("per_port_floor", PyValue::None),
-        branch: or("branch", PyValue::None),
-        branch_topo: or("branch_topo", PyValue::None),
-        mani_topo: or("mani_topo", PyValue::None),
-        mani_path: or("mani_path", PyValue::str("manifest.yaml")),
-        peer_ip: or("peer_ip", PyValue::None),
-        egress_self: or("egress_self", PyValue::None),
-        egress_peer: or("egress_peer", PyValue::None),
-        model_env_ok: or("model_env_ok", PyValue::None),
-        model_env_reason: or("model_env_reason", PyValue::None),
-        manifest_read_error: or("manifest_read_error", PyValue::None),
+        declared: or("declared", Record::Null),
+        ic_present: or("ic_present", Record::Null),
+        peer_given: or("peer_given", Record::Null),
+        peer_reachable: or("peer_reachable", Record::Null),
+        bandwidth: or("bandwidth", Record::Null),
+        bw_floor: or("bw_floor", Record::Null),
+        per_port_gbps: or("per_port_gbps", Record::Null),
+        per_port_floor: or("per_port_floor", Record::Null),
+        branch: or("branch", Record::Null),
+        branch_topo: or("branch_topo", Record::Null),
+        mani_topo: or("mani_topo", Record::Null),
+        mani_path: or("mani_path", Record::literal("manifest.yaml")),
+        peer_ip: or("peer_ip", Record::Null),
+        egress_self: or("egress_self", Record::Null),
+        egress_peer: or("egress_peer", Record::Null),
+        model_env_ok: or("model_env_ok", Record::Null),
+        model_env_reason: or("model_env_reason", Record::Null),
+        manifest_read_error: or("manifest_read_error", Record::Null),
     }
 }
 
 /// `(gate, exit code, consistent)` of one `evaluate_gate` call, `None` when the function raised.
 fn run_gate(kwargs: &str) -> Option<(String, i64, bool)> {
-    let verdict = evaluate_gate(&gate_args(kwargs)).ok()?;
+    let verdict = evaluate_wire_gate(&gate_args(kwargs)).ok()?;
     Some((
-        shown(verdict.gate.get("branch")?),
+        verdict.gate.get("branch")?.text()?.as_str()?.to_owned(),
         i64::from(verdict.exit_code),
         verdict.assertion.get("consistent")?.is_truthy(),
     ))
@@ -189,7 +249,7 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
         ("multi 서브 미상(센티넬 남김)", r#"{"topology_declared":"multi","cpu_arch":"aarch64","cuda_version":"132","gpus_per_node":1,"gpu_model":"NVIDIA GB10","nodes":[{"role":"main","host":"node-a","hostname":"node-a","ssh_user":"u","work_dir":"/w"},{"role":"sub","host":"node-b"}],"interconnect":{"type":"RoCE v2","hca_devices":[],"gid_index":null,"socket_iface":null,"bandwidth_gbps":null,"platform_preset":null}}"#, vec!["main", "sub"]),
     ];
     for (name, result, roles) in emit_cases {
-        let blk = emit_manifest_block(&j(result), clock)
+        let blk = fixture_manifest(&j(result), clock)
             .ok()
             .and_then(|v| v.to_utf8())
             .unwrap_or_default();
@@ -223,12 +283,10 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
     let hl = r#"{"cpu_arch":"aarch64","gpu_model":"NVIDIA GB10","gpus_per_node":1,"cuda":"13.2","driver":"565.57.01"}"#;
     let with = |key: &str, value: &str| {
         let mut base = j(hl);
-        if let PyValue::Dict(map) = &mut base {
-            map.set(key, j(value));
-        }
+        base.set(key, j(value));
         base
     };
-    let homo_cases: Vec<(&str, PyValue, bool)> = vec![
+    let homo_cases: Vec<(&str, Record, bool)> = vec![
         ("동질 pass", j(hl), true),
         ("arch 불일치 → block", with("cpu_arch", "\"x86_64\""), false),
         ("gpu_model 불일치 → block", with("gpu_model", "\"NVIDIA RTX 5090\""), false),
@@ -239,10 +297,11 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
         ("gpu_model 미상(None) → block(WARN-4)", with("gpu_model", "null"), false),
         ("peer 수집실패 → block", j("{}"), false),
     ];
+    let local = fixture_hardware(&j(hl), "cuda", "driver").expect("self-test fixture hardware");
     for (name, peer, want) in homo_cases {
-        let h = assert_homogeneity(&j(hl), &peer).unwrap_or(PyValue::None);
-        let verified = g(&h, "verified").is_truthy();
-        let (blocks, warns) = (len_of(&g(&h, "blocks")), len_of(&g(&h, "warns")));
+        let peer = peer.is_truthy().then(|| fixture_hardware(&peer, "cuda", "driver").expect("self-test peer hardware"));
+        let (verified, blocks, warns) = compare_hardware(&local, peer.as_ref(), false)
+            .map_or((false, 0, 0), |h| (h.blocks.is_empty(), h.blocks.len(), h.warnings.len()));
         let mut ok = verified == want;
         if !want {
             ok = ok && blocks >= 1;
@@ -253,7 +312,7 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
         t.line(ok, &format!("homo:{name}: verified={} blocks={blocks} warns={warns}", py(verified)));
     }
 
-    let s = |x: &str| PyValue::str(x);
+    let s = Record::literal;
     let cme = [
         ("managed+NAS도달 → ok", "managed", "online", Some(true), None, true),
         ("managed+NAS미도달 → block", "managed", "online", Some(false), None, false),
@@ -286,7 +345,17 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
     let write = |path: &str, body: &str| {
         let _ = std::fs::write(path, body);
     };
-    let cv = |c: &str, e: &str| cross_validate(&ic, &PyValue::str(c), &PyValue::str(e), files).unwrap_or(PyValue::None);
+    let interconnect = fixture_interconnect(&ic);
+    let cv = |compose: &str, env: &str| {
+        match validate_nccl(&interconnect, Path::new(compose), Some(Path::new(env)), files) {
+            Ok(NcclValidation::Compared(report)) => Record::from(report),
+            Ok(NcclValidation::Missing(reason)) => Record::record(vec![
+                ("checked", Record::Bool(false)),
+                ("reason", Record::lossless(reason)),
+            ]),
+            Err(_) => Record::Null,
+        }
+    };
     write(&comp, "services:\n  vllm:\n    environment:\n      NCCL_IB_HCA: \"=rocep1s0f1,roceP2p1s0f1\"\n      NCCL_SOCKET_IFNAME: enp1s0f1np1\n");
     write(&envf, "# rendered\nNCCL_IB_GID_INDEX=3\nNCCL_IB_HCA==rocep1s0f1,roceP2p1s0f1\nNCCL_SOCKET_IFNAME=enp1s0f1np1\n");
     let r = cv(&comp, &none);
@@ -310,14 +379,13 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
         t.line(ok, &format!("cross-validate:{name}"));
     }
 
-    let none_of = |r: crate::scan_node::Res<PyValue>| matches!(r.map(|v| v.peel().clone()), Ok(PyValue::None));
-    let loop_name = resolves_to_loopback(host, &s("localhost")).ok().flatten();
+    let loop_name = scan_loopback_address(host, "localhost").ok().flatten();
     for (name, ok) in [
-        ("iface 미지정 → None", none_of(iface_ipv4(host, &PyValue::None))),
-        ("없는 iface → None(예외 ✗)", none_of(iface_ipv4(host, &s("nonexistent-iface-xyz0")))),
+        ("iface 미지정 → None", matches!(scan_iface_ipv4(host, None), Ok(None))),
+        ("없는 iface → None(예외 ✗)", matches!(scan_iface_ipv4(host, Some(b"nonexistent-iface-xyz0".to_vec())), Ok(None))),
         ("localhost → 루프백 탐지", loop_name.is_some_and(|name| name.starts_with("127."))),
-        ("빈 이름 → None", matches!(resolves_to_loopback(host, &s("")), Ok(None))),
-        ("해소 불가 이름 → None(예외 ✗)", matches!(resolves_to_loopback(host, &s("no-such-host.invalid")), Ok(None))),
+        ("빈 이름 → None", matches!(scan_loopback_address(host, ""), Ok(None))),
+        ("해소 불가 이름 → None(예외 ✗)", matches!(scan_loopback_address(host, "no-such-host.invalid"), Ok(None))),
     ] {
         t.line(ok, name);
     }
@@ -325,41 +393,39 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
     let fx_result = r#"{"declared_topology":"single","model_source":"managed","nas_model_path":"/srv/test-models","homogeneity":{"verified":true,"verified_rule":"single:peer-observed(gpus>=1)"},"nodes":[{"role":"main","host":"203.0.113.10"},{"role":"sub","host":"203.0.113.11","hw_verified":true}]}"#;
     let fx_peer = r#"{"cpu_arch":"aarch64","gpu_model":"NVIDIA TEST","gpus_per_node":1,"cuda":"13.2","driver":"580.0.1"}"#;
     let fx_main = r#"{"quant_model_path":"/srv/quant","tiktoken_host_path":"/srv/tok","origin_url":"https://example.invalid/r","interconnect":{"type":"RoCE v2","mtu":9000}}"#;
-    let patched = |base: &str, key: &str, value: PyValue| {
-        let mut v = j(base);
-        if let PyValue::Dict(map) = &mut v {
-            map.set(key, value);
-        }
-        v
+    let patched = |base: &str, key: &str, value: Record| {
+        let mut record = j(base);
+        record.set(key, value);
+        record
     };
     // evs-rust-261122:h1 — the sub issues (`issued_by: sub`); the Flag is readiness only after the main's confirmation, which these cases set
     // by hand on the dictionary (the writer under test elsewhere is `sub_assembly::apply_confirmation`).
-    let confirmed_by_hand = |m: PyValue| {
-        let mut m = m;
-        if let PyValue::Dict(map) = &mut m {
-            if let Some(PyValue::Dict(terra)) = map.get_mut("terraforming") {
-                terra.set("confirmed_by", s("main"));
-                terra.set("confirmed_at", s("2026-11-22T13:40:00Z"));
-            }
+    let confirmed_by_hand = |mut record: Record| {
+        if let Some(mut terra) = record.get("terraforming").cloned() {
+            terra.set("confirmed_by", s("main"));
+            terra.set("confirmed_at", s("2026-11-22T13:40:00Z"));
+            record.set("terraforming", terra);
         }
-        m
+        record
     };
-    let flag_of = |sub: crate::scan_node::Res<PyValue>| {
-        sub.ok()
-            .map(confirmed_by_hand)
-            .and_then(|m| sm_flag(&m))
+    let flag_of = |sub: Res<Record>| sub.ok().map(confirmed_by_hand).and_then(|m| sm_flag(&m));
+    let assemble = |issuer: &str, result: &Record, peer: &Record, scanned: Record, egress: Record| {
+        let json = |record: &Record| record.project_checked().expect("self-test manifest JSON");
+        assemble_sub_values(
+            issuer, &json(result), &json(peer), &json(&j(fx_main)), json(&scanned), &json(&egress), clock,
+        ).map(Record::from)
     };
-    let build = |r: &PyValue, p: &PyValue, scanned: PyValue, egress: PyValue| {
-        build_sub_manifest_as("sub", r, p, &j(fx_main), &scanned, &egress, clock)
+    let build = |result: &Record, peer: &Record, scanned: Record, egress: Record| {
+        assemble("sub", result, peer, scanned, egress)
     };
-    let sm_unconfirmed = build(&j(fx_result), &j(fx_peer), s("2026090516"), s("online")).unwrap_or(PyValue::None);
+    let sm_unconfirmed = build(&j(fx_result), &j(fx_peer), s("2026090516"), s("online")).unwrap_or(Record::Null);
     let sm = confirmed_by_hand(sm_unconfirmed.clone());
-    let main_issued = build_sub_manifest(&j(fx_result), &j(fx_peer), &j(fx_main), &s("2026090516"), &s("online"), clock)
+    let main_issued = assemble("main", &j(fx_result), &j(fx_peer), s("2026090516"), s("online"))
         .map(confirmed_by_hand)
-        .unwrap_or(PyValue::None);
+        .unwrap_or(Record::Null);
     let flag = sm_flag(&sm) == Some(true);
-    let roles: Vec<String> = match g(&sm, "nodes").peel() {
-        PyValue::List(items) => items.iter().map(|n| shown(&g(n, "role"))).collect(),
+    let roles: Vec<String> = match g(&sm, "nodes") {
+        Record::Array(items) => items.iter().map(|n| shown(&g(n, "role"))).collect(),
         _ => Vec::new(),
     };
     let net = g(&sm, "network");
@@ -371,25 +437,27 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
         ("sub-manifest: cuda 13.2→'132' · gpus int · driver 실측", eqs(&g(&sm, "cuda_version"), "132") && eqi(&g(&sm, "gpus_per_node"), 1) && eqs(&g(&sm, "driver_version"), "580.0.1")),
         ("sub-manifest: 경로는 공유 NAS(메인 manifest) · egress 는 서브 실측 출처", eqs(&g(&sm, "quant_model_path"), "/srv/quant") && len_of(&net) == 2 && eqs(&g(&net, "egress"), "online") && eqs(&g(&net, "egress_source"), "measured:peer-probe")),
         ("sub-manifest: 로스터 = 메인과 동일(main+sub)", roles == ["main", "sub"]),
-        ("sub-manifest 음성대조: model_source 없음 → Flag 무효", flag_of(build(&patched(fx_result, "model_source", PyValue::None), &j(fx_peer), PyValue::None, PyValue::None)) == Some(false)),
-        ("sub-manifest 음성대조: 서브 GPU 미관측 → Flag 무효(gpus 결손)", flag_of(build(&j(fx_result), &patched(fx_peer, "gpus_per_node", PyValue::None), PyValue::None, PyValue::None)) == Some(false)),
+        ("sub-manifest 음성대조: model_source 없음 → Flag 무효", flag_of(build(&patched(fx_result, "model_source", Record::Null), &j(fx_peer), Record::Null, Record::Null)) == Some(false)),
+        ("sub-manifest 음성대조: 서브 GPU 미관측 → Flag 무효(gpus 결손)", flag_of(build(&j(fx_result), &patched(fx_peer, "gpus_per_node", Record::Null), Record::Null, Record::Null)) == Some(false)),
     ];
     for (name, ok) in sc {
         t.line(ok, name);
     }
 
-    let gm = |line: &str| parse_gpu_memory_line(&s(line)).unwrap_or(PyValue::None);
-    let triple = |v: &PyValue, m: Option<&str>, vram: Option<i64>, cc: Option<&str>| {
-        let part = |value: PyValue, want: Option<PyValue>| value == want.unwrap_or(PyValue::None);
-        part(g(v, "gpu_memory_model"), m.map(PyValue::str))
-            && part(g(v, "gpu_vram_mib"), vram.map(PyValue::int))
-            && part(g(v, "compute_capability"), cc.map(PyValue::str))
+    let gm = |line: &str| {
+        parse_gpu_memory(&PyStr::new(line)).map(|memory| Record::record(memory.report_fields().into()))
+            .unwrap_or(Record::Null)
+    };
+    let triple = |value: &Record, model: Option<&str>, vram: Option<i64>, compute: Option<&str>| {
+        value.get("gpu_memory_model") == Some(&model.map_or(Record::Null, Record::literal))
+            && value.get("gpu_vram_mib") == Some(&vram.map_or(Record::Null, |n| Record::Integer(n.to_string())))
+            && value.get("compute_capability") == Some(&compute.map_or(Record::Null, Record::literal))
     };
     for (name, ok) in [
         ("GB10 '[N/A], 12.1' → unified · vram None · cc 12.1", triple(&gm("[N/A], 12.1"), Some("unified"), None, Some("12.1"))),
         ("discrete '32607, 12.0' → discrete · 32607 MiB · cc 12.0", triple(&gm("32607, 12.0"), Some("discrete"), Some(32607), Some("12.0"))),
         ("nvidia-smi 부재(빈 줄) → 전부 None(추측 ✗)", triple(&gm(""), None, None, None)),
-        ("판독 불가 값 → None(unified 로 접지 않는다)", g(&gm("garbage, x"), "gpu_memory_model") == PyValue::None),
+        ("판독 불가 값 → None(unified 로 접지 않는다)", gm("garbage, x").get("gpu_memory_model") == Some(&Record::Null)),
     ] {
         t.line(ok, name);
     }
@@ -404,7 +472,7 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
     (t.out, if all { 0 } else { 1 })
 }
 
-fn sm_flag(sm: &PyValue) -> Option<bool> {
-    let manifest = Value::try_from(sm).ok()?;
+fn sm_flag(sm: &Record) -> Option<bool> {
+    let manifest = sm.project_checked().ok()?;
     evaluate_manifest_value(&manifest, &Value::from("single")).ok().map(|e| e.flag())
 }
