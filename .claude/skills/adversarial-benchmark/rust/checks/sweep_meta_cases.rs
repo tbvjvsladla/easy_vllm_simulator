@@ -1478,8 +1478,7 @@ fn launcher() -> PathBuf {
 }
 
 #[test]
-fn the_installed_launcher_runs_the_program_it_is_pointed_at_and_refuses_a_missing_one_with_status_two(
-) {
+fn the_installed_launcher_distinguishes_missing_and_non_executable_programs() {
     let launcher = launcher();
     assert!(
         launcher.is_file(),
@@ -1501,9 +1500,9 @@ fn the_installed_launcher_runs_the_program_it_is_pointed_at_and_refuses_a_missin
     assert!(String::from_utf8_lossy(&ok.stdout).contains("self-test OK"));
     let scratch = Scratch::new("launcher");
     scratch.write("not_executable", "#!/bin/sh\n");
-    for missing in [scratch.path("absent"), scratch.path("not_executable")] {
-        let output = run(&missing.to_string_lossy());
-        assert_eq!(output.status.code(), Some(2), "{}", missing.display());
+    for (path, expected) in [(scratch.path("absent"), 127), (scratch.path("not_executable"), 126)] {
+        let output = run(&path.to_string_lossy());
+        assert_eq!(output.status.code(), Some(expected), "{}", path.display());
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         assert!(
             stderr.contains("[assemble_sweep_meta] ERROR Rust 실행파일이 없다/실행 불가: "),

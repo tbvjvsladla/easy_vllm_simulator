@@ -60,7 +60,7 @@ mod e1 {
         // "source present, launcher absent" case cannot occur any more: the owner path is the launcher (plan_26111717).
         std::fs::write(d.join(".claude/policies/runtime/completion_gate.sh"), "x = 1\n").unwrap();
         let r = e::authorize(&d, &J::from("m.json"), "x").unwrap_err();
-        assert_eq!((r.code.as_str(), r.exit_code), ("HINT_GATE_OUTPUT_UNREADABLE", 2));
+        assert_eq!((r.code.as_str(), r.exit_code), ("HINT_GATE_OUTPUT_UNREADABLE", 1));
         assert!(r.message.starts_with("completion_gate.sh authorize (exit="), "{}", r.message);
         // the API presence check of cgate(): a present launcher is judged by the Rust gate source this checkout builds
         // (not by the launcher's own text), so the API is present

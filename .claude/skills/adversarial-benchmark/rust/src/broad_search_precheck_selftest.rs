@@ -3,7 +3,7 @@
 //!
 //! Why it exists (plan_26091407 §4.0, §7 O1): 11 of 11 campaign cells were measured from a hand-written yaml with no
 //! lockset and nothing marked that fact (F1). The correction is one precheck at the measurement entry: a missing or
-//! invalid provenance mark is exit 2, `hand-authored` passes, and a mismatch between the declaration and the served
+//! invalid provenance mark is exit 1, `hand-authored` passes, and a mismatch between the declaration and the served
 //! reality is *recorded* in `cell.status`. The precheck lives inside the shell script, so a unit test of the
 //! campaign owner (`campaign_init --selftest`) cannot show that the call stands in the real entry path. The deployed
 //! script itself is therefore run here.
@@ -19,10 +19,10 @@
 //!
 //! Cases (a positive control = must be blocked, a negative control = must pass):
 //!
-//! * A load path, no lockset: exit 2 before the health probe (shim not called).
-//! * B reassembly path, no lockset: exit 2.
-//! * C provenance outside the list: exit 2.
-//! * D skeleton copy (`provenance=<<FILL>>`): exit 2.
+//! * A load path, no lockset: exit 1 before the health probe (shim not called).
+//! * B reassembly path, no lockset: exit 1.
+//! * C provenance outside the list: exit 1.
+//! * D skeleton copy (`provenance=<<FILL>>`): exit 1.
 //! * E `hand-authored`: exit 0, the sweep record and `cell.status` carry the provenance, a gmu mismatch is recorded.
 //! * F load path with `hand-authored`: past the precheck to the health probe (shim called).
 //! * G `explorer-phase2`: exit 0.
@@ -312,8 +312,8 @@ fn run_cases(
     let sweep = init_state(driver, CAMPAIGN, "a")?;
     let run = run_cell(driver, &sweep, &["--confirm-risk"])?;
     checks.check(
-        "A 부하 경로 · lockset 부재 → exit 2",
-        run.status == 2,
+        "A 부하 경로 · lockset 부재 → exit 1",
+        run.status == 1,
         &status_and_stderr_tail(&run, 400),
     )?;
     checks.check(
@@ -341,15 +341,15 @@ fn run_cases(
     let sweep = init_state(driver, CAMPAIGN, "b")?;
     let run = run_cell(driver, &sweep, &["--reassemble-only"])?;
     checks.check(
-        "B 재조립 경로 · lockset 부재 → exit 2",
-        run.status == 2,
+        "B 재조립 경로 · lockset 부재 → exit 1",
+        run.status == 1,
         &status_and_stderr_tail(&run, 400),
     )?;
     set_lockset(checkout, Some(&lockset_with("explorer")))?;
     let run = run_cell(driver, &sweep, &["--reassemble-only"])?;
     checks.check(
-        "C provenance 목록 밖 값 → exit 2 · 거부로 분류",
-        run.status == 2
+        "C provenance 목록 밖 값 → exit 1 · 거부로 분류",
+        run.status == 1
             && run.stderr.contains("precheck 거부")
             && !run.stderr.contains("판정 불가(rc="),
         &status_and_stderr_tail(&run, 400),
@@ -358,8 +358,8 @@ fn run_cases(
     set_lockset(checkout, Some(&with_id(&template, CELL)?))?;
     let run = run_cell(driver, &sweep, &["--reassemble-only"])?;
     checks.check(
-        "D 뼈대 복사본(provenance=<<FILL>>) → exit 2",
-        run.status == 2,
+        "D 뼈대 복사본(provenance=<<FILL>>) → exit 1",
+        run.status == 1,
         &status_and_stderr_tail(&run, 400),
     )?;
 
@@ -563,8 +563,8 @@ fn run_cases(
     write_str(&active, "camp-typo\n")?;
     let run = run_cell(driver, &sweep, &["--reassemble-only"])?;
     checks.check(
-        "L 포인터 무효 ∧ 상태 파일 campaigns/<캠페인>/sweeps · lockset 부재 → exit 2(not_applicable 로 새지 않는다)",
-        run.status == 2 && run.stderr.contains("precheck 거부") && run.stderr.contains("활성 캠페인은"),
+        "L 포인터 무효 ∧ 상태 파일 campaigns/<캠페인>/sweeps · lockset 부재 → exit 1(not_applicable 로 새지 않는다)",
+        run.status == 1 && run.stderr.contains("precheck 거부") && run.stderr.contains("활성 캠페인은"),
         &status_and_stderr_tail(&run, 600),
     )?;
     set_lockset(checkout, Some(&lockset_with("hand-authored")))?;

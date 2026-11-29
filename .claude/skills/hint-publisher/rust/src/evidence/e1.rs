@@ -850,8 +850,8 @@ pub fn _identity_from_certificate(repo: &Path, cert: &J) -> HR<J> {
 }
 
 /// `completion_gate.py authorize --mode promotion` once, through the gate's native launcher (`completion_gate.sh`).
-/// Launcher absent / not runnable = `HINT_GATE_SUBPROCESS_UNAVAILABLE` (exit 2) · stdout not JSON =
-/// `HINT_GATE_OUTPUT_UNREADABLE` (exit 2) · denied = `HINT_GATE_DENIED` (message = gate stdout).
+/// Launcher absent / not runnable = `HINT_GATE_SUBPROCESS_UNAVAILABLE` (exit 1) · stdout not JSON =
+/// `HINT_GATE_OUTPUT_UNREADABLE` (exit 1) · denied = `HINT_GATE_DENIED` (message = gate stdout).
 pub fn authorize(repo: &Path, manifest_path: &J, action: &str) -> HR<J> {
     let repo = core::resolve(repo);
     let mp = path_of(manifest_path).unwrap_or_default();
@@ -876,7 +876,7 @@ pub fn authorize(repo: &Path, manifest_path: &J, action: &str) -> HR<J> {
                 "HINT_GATE_SUBPROCESS_UNAVAILABLE",
                 format!("completion_gate.sh authorize 를 실행할 수 없다: {}", e.message),
                 None,
-                2,
+                1,
             )
         }
     };
@@ -891,7 +891,7 @@ pub fn authorize(repo: &Path, manifest_path: &J, action: &str) -> HR<J> {
                     crate::value::py_repr(&core::head_chars(pstrip(&proc.stderr), 500))
                 ),
                 None,
-                2,
+                1,
             )
         }
     };

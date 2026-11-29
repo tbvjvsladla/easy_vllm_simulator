@@ -1844,8 +1844,8 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     }
     let bj = crate::value::loads(&o).ok().filter(J::is_dict);
     c.ck(
-        &format!("CLI 게이트 판독 불가 = 결정론 포장 JSON stdout(allowed:false) · rc 2(옛 계약)(rc={rc})"),
-        rc == 2
+        &format!("CLI 게이트 판독 불가 = 결정론 포장 JSON stdout(allowed:false) · rc 1(rc={rc})"),
+        rc == 1
             && bj.as_ref().is_some_and(|b| {
                 b["allowed"] == J::Bool(false) && b["action"].as_str() == Some("hint_verify") && util::py_eq(&b["reason_codes"], &jl!["HINT_GATE_OUTPUT_UNREADABLE"])
             }),

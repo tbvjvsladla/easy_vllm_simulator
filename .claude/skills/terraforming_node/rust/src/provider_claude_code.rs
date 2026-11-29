@@ -6,6 +6,7 @@
 //! Same argv, result envelopes (key order), stderr diagnostics and classification as the original.
 
 use crate::agent_control::pyhelp::{number_lt, truthy, type_name, WireReadError};
+pub use crate::agent_control::{EXIT_EXECUTION_FAILED, EXIT_MALFORMED_OUTPUT, EXIT_TIMEOUT};
 use crate::agent_control::process::{subprocess_run, Completed, RunError, RunFn};
 use crate::agent_control::pyhelp::{
     as_int, dict, dumps_sorted_unicode, dumps_unicode, get, has, head_chars, int, is_plain_int, py_in, repr,
@@ -20,9 +21,6 @@ pub const STATUS_EXECUTION_FAILED: &str = "execution_failed";
 pub const STATUS_MALFORMED_OUTPUT: &str = "malformed_output";
 pub const STATUS_TIMEOUT: &str = "timeout";
 pub const EXIT_SUCCESS: i64 = 0;
-pub const EXIT_EXECUTION_FAILED: i64 = 4;
-pub const EXIT_MALFORMED_OUTPUT: i64 = 5;
-pub const EXIT_TIMEOUT: i64 = 124;
 pub const PROVIDER_NAME: &str = "claude_code";
 pub const REASON_RUNNER_UNAVAILABLE: &str = "RUNNER_UNAVAILABLE";
 

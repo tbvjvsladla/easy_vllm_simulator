@@ -807,7 +807,7 @@ fn self_test() -> i32 {
     if ok {
         0
     } else {
-        2
+        1
     }
 }
 

@@ -6,11 +6,11 @@
 //!   `.claude/policies/runtime/topology_parity.sh`); the launchers honour the override variables (`CAMPAIGN_READ_BIN`,
 //!   `CAMPAIGN_VALIDATOR_BIN`, `MANIFEST_CONTRACT_BIN`, `SCAN_NODE_BIN`, `TURN_BUDGET_BIN`, `TOPOLOGY_PARITY_BIN`) and the
 //!   availability checks (`*_VALIDATE_ONLY=1`), export the owner path the programs derive the checkout root from, and
-//!   refuse an absent executable with exit 2 and nothing on stdout;
+//!   refuse an absent executable with exit 127 and nothing on stdout;
 //! - broad_search.sh·sweep_bench.sh·lite_bench.sh·fetch_sub_docs.sh·single_serve_up.sh·multinode_serve_smoke.sh,
 //!   hint-publisher `evidence/e4.rs`, terraforming `relay/core.rs` and its lifecycle self-test, recipe
 //!   `run_trial_session.rs`: the `campaign_init` read shapes (`--active`, `--derive`, `--assigned-cells`,
-//!   `--lockset-precheck` JSON with exit 0/2, `--grounding-check`), the writers (`--phase-set`, `--cell-set`,
+//!   `--lockset-precheck` JSON with exit 0/1, `--grounding-check`), the writers (`--phase-set`, `--cell-set`,
 //!   `--write-brief`, `--escalation-add`, `--assign-set`), the relay shapes (`--emit-slice [--out]`, `--lifecycle` JSON,
 //!   `--sub-echo` and its `[campaign_init] APPLIED ` line), hint-publisher's `--evidence-relocate`, fetch_sub_docs.sh's
 //!   `--import-sub`, the `--resume-brief` first line, the `--verify-purge-gate` reason lines, usage exit 2; the options
@@ -242,7 +242,7 @@ struct Launcher {
     var: &'static str,
     bin: &'static str,
     validate_only: Option<&'static str>,
-    /// The launcher refuses a non-ELF executable (exit 2).
+    /// The launcher refuses a non-ELF executable (exit 126).
     elf_only: bool,
 }
 
@@ -293,9 +293,9 @@ fn launchers() -> [Launcher; 6] {
     ]
 }
 
-/// The launchers the consumers and documents name exist; an absent override executable is exit 2 with nothing on stdout;
+/// The launchers the consumers and documents name exist; an absent override executable is exit 127 with nothing on stdout;
 /// `<NAME>_VALIDATE_ONLY=1` (fetch_sub_docs.sh, broad_search.sh, run_bench.sh, lite_bench.sh) is exit 0 with no output
-/// when the executable is there and exit 2 when it is not; the ELF-only launchers refuse a non-ELF executable with 2;
+/// when the executable is there and exit 127 when it is missing; the ELF-only launchers refuse a non-ELF executable with 126;
 /// closing_sequence.sh and sync_to_sub.sh run `topology_parity.sh` directly (its executable bit).
 #[test]
 fn launchers_overrides_validate_only_and_absent_executable() {
@@ -311,7 +311,7 @@ fn launchers_overrides_validate_only_and_absent_executable() {
             &s.0,
             &[(l.var, OsStr::new("/nonexistent/contract-check/bin"))],
         );
-        assert_rc(&out, 2, l.rel);
+        assert_rc(&out, 127, l.rel);
         assert!(
             out.stdout.is_empty(),
             "{}: stdout of an absent executable",
@@ -338,7 +338,7 @@ fn launchers_overrides_validate_only_and_absent_executable() {
                     (vo, OsStr::new("1")),
                 ],
             );
-            assert_rc(&out, 2, vo);
+            assert_rc(&out, 127, vo);
         }
         if l.elf_only {
             let out = bash(
@@ -347,7 +347,7 @@ fn launchers_overrides_validate_only_and_absent_executable() {
                 &s.0,
                 &[(l.var, not_elf.as_os_str())],
             );
-            assert_rc(&out, 2, l.rel);
+            assert_rc(&out, 126, l.rel);
             assert!(
                 out.stdout.is_empty(),
                 "{}: a non-ELF executable is not started",
@@ -1097,7 +1097,7 @@ fn one_line(out: &Output) -> String {
 /// The read shapes the scripts capture (broad_search.sh, sweep_bench.sh, fetch_sub_docs.sh, single_serve_up.sh,
 /// run_trial_session.rs): `--active` prints the active id (`_bootstrap` when none); `--assigned-cells <node>` the
 /// comma-separated cells; `--derive sweep|cell-status|config|lockset` one absolute path; `--lockset-precheck --cell`
-/// one JSON object (`status` not_applicable|PASS = exit 0, refused = exit 2, `campaign_id`, `cell`, `lockset`,
+/// one JSON object (`status` not_applicable|PASS = exit 0, refused = exit 1, `campaign_id`, `cell`, `lockset`,
 /// `provenance`, `reason`); `--grounding-check` exit 0 without an active campaign and non-zero (the callers' STOP) when
 /// the active campaign has no grounding record; `--lifecycle` JSON `line` + `campaigns`.
 #[test]
@@ -1153,7 +1153,7 @@ fn campaign_init_read_shapes_and_lockset_precheck() {
         let mut args = vec!["--lockset-precheck", "--cell", "c1"];
         args.extend_from_slice(extra);
         let out = c.ci(&args);
-        assert_rc(&out, 2, "lockset absent");
+        assert_rc(&out, 1, "lockset absent");
         assert!(
             !out.stderr.is_empty(),
             "the refusal reason is on stderr too"

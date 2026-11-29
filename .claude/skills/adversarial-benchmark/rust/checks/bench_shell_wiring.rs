@@ -142,7 +142,7 @@ fn the_launcher_runs_the_override_and_refuses_a_missing_or_unrunnable_program() 
         &["warm-fraction", "1", "4"],
         Some("/nonexistent/bench_shell"),
     );
-    assert_eq!(status, Some(2));
+    assert_eq!(status, Some(127));
     assert!(out.is_empty());
     assert_eq!(
         err,
@@ -155,7 +155,7 @@ fn the_launcher_runs_the_override_and_refuses_a_missing_or_unrunnable_program() 
     let plain = directory.join("not-executable");
     std::fs::write(&plain, "#!/bin/sh\n").expect("file");
     let (status, _, err) = launcher(&scripts, &["max-level"], Some(plain.to_str().unwrap()));
-    assert_eq!(status, Some(2));
+    assert_eq!(status, Some(126));
     assert!(err.contains("실행할 수 없다"), "{err}");
     let _ = std::fs::remove_dir_all(&directory);
 }
@@ -171,7 +171,7 @@ fn the_launcher_finds_the_installed_program_beside_the_scripts_by_default() {
     std::fs::create_dir_all(&release).expect("release");
     std::fs::copy(scripts_dir().join(LAUNCHER), scripts.join(LAUNCHER)).expect("launcher");
     let (status, _, err) = launcher(&scripts, &["warm-fraction", "1", "4"], None);
-    assert_eq!(status, Some(2), "no program installed yet");
+    assert_eq!(status, Some(127), "no program installed yet");
     assert!(err.contains("rust/target/release/bench_shell"), "{err}");
     std::fs::copy(
         env!("CARGO_BIN_EXE_bench_shell"),

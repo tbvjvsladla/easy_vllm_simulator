@@ -152,7 +152,7 @@ fn completion_gate_help_is_exit_0_on_stdout() {
     }
 }
 
-/// An absent executable behind the launcher is exit 2 with nothing on stdout (the sync scripts read that as "gate
+/// An absent executable behind the launcher is exit 127 with nothing on stdout (the sync scripts read that as "gate
 /// unreadable") and a stderr that names the build script; no other program starts.
 #[test]
 fn completion_gate_launcher_without_its_executable_names_the_build() {
@@ -164,7 +164,7 @@ fn completion_gate_launcher_without_its_executable_names_the_build() {
         .current_dir(&s.0)
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(127));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "");
     assert!(String::from_utf8_lossy(&out.stderr).contains("build_rust_packages.sh"), "{}", String::from_utf8_lossy(&out.stderr));
 }

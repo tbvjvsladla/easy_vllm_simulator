@@ -204,14 +204,14 @@ fn the_command_line_availability_probe_still_answers_without_business() {
     );
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty() && output.stderr.is_empty());
-    // a missing program is still the visible status-2 failure, probe or not
+    // A missing program reports 127 before the availability probe can succeed.
     let output = run_launcher(
         &[
             ("SCAN_NODE_BIN", "/nonexistent/scan_node"),
             ("SCAN_NODE_VALIDATE_ONLY", "1"),
         ],
     );
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.status.code(), Some(127));
     assert!(String::from_utf8_lossy(&output.stderr).contains("[scan_node] ERROR"));
 }
 

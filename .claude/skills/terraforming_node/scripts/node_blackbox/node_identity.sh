@@ -5,7 +5,7 @@
 #   Exit codes: 0 = resolved (one slug line on stdout), self-test passed or help ·
 #   1 = resolution or self-test failure · 2 = invalid arguments. There is no hostname fallback.
 # Priority, highest first: explicit --node-id · manifest self_role (a Sub) · the only `role: main` (the main node).
-# This file is run, not sourced. A missing or non-ELF executable is an explicit error (status 2 + build guidance).
+# This file is run, not sourced. A missing or non-ELF executable is an explicit error (127 if missing, 126 if unusable, with build guidance).
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SDIR_RAW="${SELF%/*}"; [ -n "$SDIR_RAW" ] || SDIR_RAW=/ ;; *) SDIR_RAW=. ;; esac
@@ -17,13 +17,16 @@ BIN="${TERRAFORMING_BIN_DIR:-$BB_RUST}/bb_host"
 if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   printf '[node-identity] ERROR Rust 실행파일이 없다/실행 불가: %s\n' "$BIN" >&2
   printf '[node-identity] 먼저 Terraform Rust install/check 후 실행: bash %q\n' "$BB_BUILD" >&2
-  exit 2
+  if [ ! -e "$BIN" ]; then
+    exit 127
+  fi
+  exit 126
 fi
 magic=''
 IFS= read -r -N 4 magic < "$BIN" || :
 if [ "$magic" != $'\177ELF' ]; then
   printf '[node-identity] ERROR Rust 실행파일이 ELF 가 아니다: %s\n' "$BIN" >&2
-  exit 2
+  exit 126
 fi
 # The executable derives the default --repo from this path.
 export TERRAFORMING_OWNER_PATH="$SDIR/node_identity.sh"

@@ -770,7 +770,7 @@ pub fn cmd_check_keys(a: &A) -> R<i32> {
         errs.len(),
         unknown.len()
     );
-    Ok(3)
+    Ok(1)
 }
 
 /// `envelope_age_days(envelope, now_utc)`.
@@ -952,7 +952,7 @@ fn cmd_regen_with(a: &A, mem_reader: fn() -> Option<i64>) -> R<i32> {
         for e in errs {
             eprintln!("  ✗ {e}");
         }
-        return Ok(3);
+        return Ok(1);
     }
     let out = match a.output.as_deref().filter(|o| !o.is_empty()) {
         Some(o) => o.to_string(),
@@ -1333,7 +1333,7 @@ fn self_test() -> i32 {
     if ok_all {
         0
     } else {
-        2
+        1
     }
 }
 

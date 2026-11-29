@@ -341,11 +341,11 @@ fn main() -> ExitCode {
             let mut text = String::new();
             if let Err(e) = std::io::stdin().read_to_string(&mut text) {
                 eprintln!("[yaml11_oracle] stdin read failed: {e}");
-                return ExitCode::from(3);
+                return ExitCode::from(2);
             }
             match parse(&text) {
                 Ok(rows) => { println!("{}", render(&rows)); ExitCode::SUCCESS }
-                Err(e) => { eprintln!("[yaml11_oracle] unsupported input (fail-loud): {e}"); ExitCode::from(3) }
+                Err(e) => { eprintln!("[yaml11_oracle] unsupported input (fail-loud): {e}"); ExitCode::from(2) }
             }
         }
     }

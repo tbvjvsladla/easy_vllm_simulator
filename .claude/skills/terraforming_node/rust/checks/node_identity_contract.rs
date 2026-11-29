@@ -156,6 +156,6 @@ fn a_missing_executable_is_an_explicit_error_not_a_silent_start() {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert_eq!(answer(&o).0, 2);
+    assert_eq!(answer(&o).0, 127);
     assert!(String::from_utf8_lossy(&o.stderr).contains("Rust 실행파일이 없다"));
 }

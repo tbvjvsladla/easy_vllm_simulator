@@ -7,7 +7,7 @@
 #   Exit codes: 0 = pgid target gone · 2 = usage error / arming refused · 143 = stopped by TERM (`kill <pid>`, never `pkill -f`).
 # The resident unit does not use this file: it runs the installed copy `/usr/local/sbin/easy-vllm-memwatch @vllm 10240 1`.
 # The process runs as `<this path> …` (`exec -a`), so verify and purge find a narrow instance by the argv name of this file.
-# A missing or non-ELF executable is an explicit error (status 2 + build guidance) before anything else happens.
+# A missing or non-ELF executable is an explicit error (127 if missing, 126 if unusable, with build guidance) before anything else happens.
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SDIR_RAW="${SELF%/*}"; [ -n "$SDIR_RAW" ] || SDIR_RAW=/ ;; *) SDIR_RAW=. ;; esac
@@ -19,12 +19,15 @@ BIN="${TERRAFORMING_BIN_DIR:-$BB_RUST}/mem_watchdog"
 if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   printf '[mem-watchdog] ERROR Rust 실행파일이 없다/실행 불가: %s\n' "$BIN" >&2
   printf '[mem-watchdog] 먼저 Terraform Rust install/check 후 실행: bash %q\n' "$BB_BUILD" >&2
-  exit 2
+  if [ ! -e "$BIN" ]; then
+    exit 127
+  fi
+  exit 126
 fi
 magic=''
 IFS= read -r -N 4 magic < "$BIN" || :
 if [ "$magic" != $'\177ELF' ]; then
   printf '[mem-watchdog] ERROR Rust 실행파일이 ELF 가 아니다: %s\n' "$BIN" >&2
-  exit 2
+  exit 126
 fi
 exec -a "$SDIR/mem_watchdog.sh" "$BIN" "$@"

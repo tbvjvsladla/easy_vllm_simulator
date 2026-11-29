@@ -114,7 +114,7 @@ pub fn verify_main(argv: &[String]) -> i32 {
     let report = &report["report"];
     if !report.is_object() {
         eprintln!("[verify-sub-assembly] 입력에 'report' 객체가 없다 — relay 가 저장한 attempt 파일(campaigns/<camp-id>/relay/<context_id>.reports/attempt-NN.json)을 그대로 넣어라. 확인하지 않는다");
-        return 3;
+        return 2;
     }
     let schema = match load_schema(&task_report_schema()) {
         Ok(schema) => schema,
@@ -129,12 +129,12 @@ pub fn verify_main(argv: &[String]) -> i32 {
             eprintln!("[verify-sub-assembly] 리포트가 task-report 스키마에 맞지 않는다 — {line}");
         }
         eprintln!("[verify-sub-assembly] 확인하지 않는다 — relay 리포트 그대로를 넣어라(손으로 뽑은 파일 ✗)");
-        return 3;
+        return 2;
     }
     let summary = &report["assembly_summary"];
     if !summary.is_object() {
         eprintln!("[verify-sub-assembly] 리포트에 assembly_summary 가 없다 — 서브 자기조립 위임의 리포트가 아니다. 확인하지 않는다");
-        return 3;
+        return 2;
     }
     match verify_report(summary, &main_manifest, &peer_facts, &at) {
         Ok(record) => {
@@ -143,7 +143,7 @@ pub fn verify_main(argv: &[String]) -> i32 {
                 Some(path) => {
                     if let Err(error) = std::fs::write(&path, &text) {
                         eprintln!("[verify-sub-assembly] {path} 를 쓸 수 없다: {error}");
-                        return 3;
+                        return 1;
                     }
                     println!("[verify-sub-assembly] 확인 기록 → {path} (relay 로 서브에 보내라 — 서브가 자기 manifest 에 적는다)");
                 }
@@ -156,7 +156,7 @@ pub fn verify_main(argv: &[String]) -> i32 {
                 eprintln!("[verify-sub-assembly] 불일치 — {line}");
             }
             eprintln!("[verify-sub-assembly] 확인하지 않는다 — 서브에 조립 재실행을 지시하거나 원인을 문서로 회수하라(메인 대리 발급 ✗)");
-            3
+            1
         }
     }
 }

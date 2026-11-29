@@ -1155,19 +1155,19 @@ const LAUNCHER_SCRIPTS: [&str; 22] = [
     "node_role_contract.sh",
 ];
 
-/// An empty `EASY_VLLM_UPSTREAM_RUNTIME_ROOT` and a root without the executable are exit 2 with nothing on stdout: the
-/// callers read an empty stdout as "no answer" and exit 2 as "the tool is not installed".
+/// An empty `EASY_VLLM_UPSTREAM_RUNTIME_ROOT` is exit 2. A root without the executable is exit 127.
+/// Both diagnostics leave stdout empty.
 #[test]
-fn launchers_refuse_a_missing_runtime_root_or_bin_with_exit_2() {
+fn launchers_distinguish_an_empty_runtime_root_from_a_missing_executable() {
     let s = scratch("absent-runtime");
     let empty_root = s.0.join("empty-root");
     std::fs::create_dir_all(&empty_root).unwrap();
     for name in LAUNCHER_SCRIPTS {
         let launcher = if name == "node_role_contract.sh" { ROLE_LAUNCHER.to_string() } else { scripts(name) };
         assert!(root().join(&launcher).is_file(), "{launcher}");
-        for bad in [Path::new(""), empty_root.as_path()] {
+        for (bad, expected) in [(Path::new(""), 2), (empty_root.as_path(), 127)] {
             let out = launch(bad, &s.0, &launcher, &["--help"]);
-            assert_eq!(out.status.code(), Some(2), "{launcher} with runtime root {bad:?}: {}", text(&out.stderr));
+            assert_eq!(out.status.code(), Some(expected), "{launcher} with runtime root {bad:?}: {}", text(&out.stderr));
             assert_eq!(text(&out.stdout), "", "{launcher}");
         }
     }

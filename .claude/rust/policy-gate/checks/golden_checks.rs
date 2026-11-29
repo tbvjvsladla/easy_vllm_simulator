@@ -161,7 +161,7 @@ fn launcher_runs_the_native_program() {
     let want = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/cg/golden/cli-help.out")).unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), want);
     let missing = Command::new("bash").arg(&launcher).env("COMPLETION_GATE_BIN", "/nonexistent/completion_gate").output().unwrap();
-    assert_eq!(missing.status.code(), Some(2), "absent native program = exit 2, never a Python start");
+    assert_eq!(missing.status.code(), Some(127), "absent native program = exit 127, never a Python start");
     assert!(String::from_utf8_lossy(&missing.stderr).contains("build_rust_packages.sh"));
 }
 

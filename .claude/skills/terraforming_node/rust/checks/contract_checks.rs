@@ -1,7 +1,7 @@
 //! Contract checks of the terraforming bins (plan 26111805 「보존 계약」, cell c21b): what their consumers read
 //! (runtime-support/contract/consumers.tsv L1·L2 rows of this crate) —
 //! - every consumer starts a bin through its launcher (`scripts/*.sh`, `scripts/node_blackbox/*.sh`); the launchers honour
-//!   `TERRAFORMING_BIN_DIR`, export `TERRAFORMING_OWNER_PATH` (their own path) and refuse an absent executable with exit 2;
+//!   `TERRAFORMING_BIN_DIR`, export `TERRAFORMING_OWNER_PATH` (their own path) and refuse an absent executable with exit 127;
 //!   the skill documents name subcommands and long options;
 //! - policy-distribution `checks.rs`, policy-selftest `suite.rs` and `verify_node_blackbox.sh` run the self-tests and the
 //!   self-test drivers and need exit 0;
@@ -144,7 +144,7 @@ fn env_program() -> PathBuf {
         .expect("env on PATH")
 }
 
-/// Every launcher exists; a `TERRAFORMING_BIN_DIR` without the executable is exit 2 with nothing on stdout; the launcher
+/// Every launcher exists; a `TERRAFORMING_BIN_DIR` without the executable is exit 127 with nothing on stdout; the launcher
 /// exports `TERRAFORMING_OWNER_PATH` = its own path to the program it starts; with this build the bin starts (`--help`).
 #[test]
 fn launchers_bin_dir_override_and_owner_path() {
@@ -157,7 +157,7 @@ fn launchers_bin_dir_override_and_owner_path() {
         let path = skill().join("scripts").join(launcher);
         assert!(path.is_file(), "{launcher}");
         let out = launch_with(&empty, &s.0, launcher, &["--help"]);
-        assert_eq!(out.status.code(), Some(2), "{launcher}: no executable");
+        assert_eq!(out.status.code(), Some(127), "{launcher}: no executable");
         assert_eq!(text(&out.stdout), "", "{launcher}");
         std::os::unix::fs::symlink(env_program(), probe.join(stem(launcher))).unwrap();
         let out = launch_with(&probe, &s.0, launcher, &[]);
@@ -1761,7 +1761,7 @@ fn render_sub_env_bootstrap_render_delivers_the_values_file_and_no_main_hardware
     assert!(identity.contains("자기 manifest 참조"));
 }
 
-/// The main's supervision command: a matching report yields the confirmation record (exit 0); a differing field is exit 3 and named;
+/// The main's supervision command: a matching report yields the confirmation record (exit 0); a differing field is exit 1 and named;
 /// a missing input is usage (exit 2). The confirmation time is an input.
 #[test]
 fn render_sub_env_verify_sub_assembly_confirms_by_value_comparison() {
@@ -1807,20 +1807,20 @@ fn render_sub_env_verify_sub_assembly_confirms_by_value_comparison() {
     assert!(record.contains("\"confirmed_by\": \"main\"") && record.contains("2026-11-22T13:40:00Z"), "{record}");
     write(&report, &summary("999.9.9"));
     let bad = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
-    assert_eq!(bad.status.code(), Some(3), "{}", text(&bad.stderr));
+    assert_eq!(bad.status.code(), Some(1), "{}", text(&bad.stderr));
     assert!(text(&bad.stderr).contains("driver_version"), "{}", text(&bad.stderr));
     assert_eq!(text(&bad.stdout), "", "a mismatch produces no confirmation record");
     write(&report, &summary_body("580.0.1"));
     let bare = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
-    assert_eq!(bare.status.code(), Some(3), "a bare summary is not a stored relay attempt: {}", text(&bare.stderr));
+    assert_eq!(bare.status.code(), Some(2), "a bare summary is not a stored relay attempt: {}", text(&bare.stderr));
     assert_eq!(text(&bare.stdout), "", "no confirmation record for an input outside the stored shape");
     write(&report, &stored(&format!("{{\"assembly_summary\":{},\"task_id\":\"t1\"}}", summary_body("580.0.1"))));
     let off_schema = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
-    assert_eq!(off_schema.status.code(), Some(3), "a report missing the schema's required fields is not confirmed: {}", text(&off_schema.stderr));
+    assert_eq!(off_schema.status.code(), Some(2), "a report missing the schema's required fields is not confirmed: {}", text(&off_schema.stderr));
     assert_eq!(text(&off_schema.stdout), "");
     write(&report, &stored(&relay_report("")));
     let missing = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
-    assert_eq!(missing.status.code(), Some(3), "{}", text(&missing.stderr));
+    assert_eq!(missing.status.code(), Some(2), "{}", text(&missing.stderr));
     assert!(text(&missing.stderr).contains("assembly_summary"), "{}", text(&missing.stderr));
     assert_eq!(text(&missing.stdout), "", "no confirmation record without the summary");
     write(&report, &summary("580.0.1"));

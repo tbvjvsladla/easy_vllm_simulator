@@ -462,7 +462,7 @@ fn assert_parser_takes(cwd: &Path, file: &str, args: &[&str], at: usize, env: &[
 
 // ───────────────────────────────────────────── launchers
 
-/// Every launcher exists; an absent `<NAME>_BIN` executable is exit 2 with nothing on stdout (the consumers read an
+/// Every launcher exists; an absent `<NAME>_BIN` executable is exit 127 with nothing on stdout (the consumers read an
 /// empty stdout as "no answer"); a present one is started with the arguments as given and its exit code and stdout
 /// pass through unchanged.
 #[test]
@@ -479,7 +479,7 @@ fn launchers_override_and_absent_executable() {
             .current_dir(&s.0)
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{file}: absent {var}");
+        assert_eq!(out.status.code(), Some(127), "{file}: absent {var}");
         assert_eq!(
             text(&out.stdout),
             "",

@@ -9,6 +9,9 @@ if [[ -f "$binary" && -x "$binary" ]]; then
 fi
 if [[ "$magic" != $'\177ELF' ]]; then
   printf '[native-single] rebuild the node-local upstream runtime: %s\n' "$binary" >&2
-  exit 2
+  if [ ! -e "$binary" ]; then
+    exit 127
+  fi
+  exit 126
 fi
 exec "$binary" "$@"

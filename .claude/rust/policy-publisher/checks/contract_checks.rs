@@ -130,7 +130,7 @@ fn publication_root(tag: &str) -> Scratch {
 }
 
 /// The launcher: it is the file the documents and fixtures name; `EVIDENCE_PUBLISHER_BIN` selects the executable; an
-/// absent or non-ELF executable is exit 2 with nothing on stdout.
+/// absent executable is exit 127 and a non-ELF executable is exit 126 with nothing on stdout.
 /// An input file the native reader cannot take is an input error: exit 2 and the owner's reason code, the message free
 /// (L3). h11: RFC 8259 only — `NaN`/`Infinity` tokens and out-of-range numbers (`1e400`) are not JSON any more; the
 /// Python reader took them. Not UTF-8 stays `*_INVALID_UTF8`.
@@ -177,14 +177,14 @@ fn launcher_override_and_absent_executable() {
     let fake = s.0.join("not-elf");
     write(&fake, "#!/bin/bash\necho '{}'\n");
     std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    for bin in [PathBuf::from("/nonexistent/evidence_publisher"), fake] {
+    for (bin, expected) in [(PathBuf::from("/nonexistent/evidence_publisher"), 127), (fake, 126)] {
         let out = Command::new("bash")
             .arg(launcher())
             .arg("--help")
             .env("EVIDENCE_PUBLISHER_BIN", &bin)
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{}", bin.display());
+        assert_eq!(out.status.code(), Some(expected), "{}", bin.display());
         assert_eq!(text(&out.stdout), "", "{}", bin.display());
     }
     let out = publish(&s.0, &["--help"]);

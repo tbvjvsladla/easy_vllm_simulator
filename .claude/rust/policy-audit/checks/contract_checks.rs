@@ -98,7 +98,7 @@ fn codes(doc: &Json) -> Vec<String> {
 }
 
 /// Both launchers are the files the documents, the ledger and sync_branches.sh name; `POLICY_REGISTRY_BIN` and
-/// `HARNESS_VERIFY_BIN` select the executables; an absent one is exit 2 with nothing on stdout; `--help` is exit 0.
+/// `HARNESS_VERIFY_BIN` select the executables; an absent one is exit 127 with nothing on stdout; `--help` is exit 0.
 #[test]
 fn launchers_override_and_absent_executable() {
     for (rel, var, bin) in [
@@ -121,7 +121,7 @@ fn launchers_override_and_absent_executable() {
             .env(var, "/nonexistent/bin")
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{rel}");
+        assert_eq!(out.status.code(), Some(127), "{rel}");
         assert_eq!(text(&out.stdout), "", "{rel}");
         let out = Command::new("bash")
             .arg(&launcher)

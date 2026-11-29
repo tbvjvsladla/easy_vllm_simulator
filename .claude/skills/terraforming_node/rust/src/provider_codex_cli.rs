@@ -9,6 +9,7 @@
 //! util-linux `setsid`/`flock`, never Python.
 
 use crate::agent_control::pyhelp::truthy;
+use crate::agent_control::{EXIT_EXECUTION_FAILED, EXIT_MALFORMED_OUTPUT, EXIT_TIMEOUT};
 use crate::agent_control::process::{returncode, spawn, OsErr};
 use crate::agent_control::pyhelp::{
     as_int, b64decode_strict, b64encode, dict, dumps_ascii, dumps_sorted_tight_unicode, dumps_unicode, get,
@@ -268,7 +269,7 @@ fn result(request: &Value, r: R) -> Value {
         ("provider", s(PROVIDER_NAME)),
         ("intent", get(request, "intent").cloned().unwrap_or(Value::Null)),
         ("status", s(r.status.unwrap_or("execution_failed"))),
-        ("exit_code", int(r.exit_code.unwrap_or(4))),
+        ("exit_code", int(r.exit_code.unwrap_or(EXIT_EXECUTION_FAILED))),
         ("model_requested", get(request, "model").cloned().unwrap_or(Value::Null)),
         ("model_used", Value::Array(r.model_used.iter().map(|m| s(m)).collect())),
         ("reason_codes", Value::Array(r.reasons.iter().map(|x| s(x)).collect())),
@@ -720,7 +721,7 @@ fn parse_output_with_digest(request: &Value, stdout: &str, stderr: &str,
         if denial {
             reasons.push("PERMISSION_DENIED");
         }
-        return result(request, common(R { status: Some("timeout"), exit_code: Some(124), reasons, output: denial_note,
+        return result(request, common(R { status: Some("timeout"), exit_code: Some(EXIT_TIMEOUT), reasons, output: denial_note,
                                           evidence, budget_outcome: Some("external_interruption"), ..base() }));
     }
     if child_signal.is_some() {
@@ -748,7 +749,7 @@ fn parse_output_with_digest(request: &Value, stdout: &str, stderr: &str,
     }
     if malformed || protocol_bad {
         sig(&mut evidence, if malformed { "malformed_jsonl" } else { "invalid_event_sequence" });
-        let mut failure = result(request, common(R { status: Some("malformed_output"), exit_code: Some(5),
+        let mut failure = result(request, common(R { status: Some("malformed_output"), exit_code: Some(EXIT_MALFORMED_OUTPUT),
             reasons: vec![if malformed { "MALFORMED_JSON" } else { "PROVIDER_RESULT_INVALID" }], evidence, ..base() }));
         if live_requested && !native_stdout.is_empty() {
             set(&mut failure, "cli_native_stdout", s(&native_stdout));
@@ -762,13 +763,13 @@ fn parse_output_with_digest(request: &Value, stdout: &str, stderr: &str,
     let empty_msg = message.as_ref().map_or(true, |m| crate::py::strip(m).is_empty());
     if session.is_none() || !started || !completed || empty_msg {
         sig(&mut evidence, "incomplete_event_stream_or_empty_message");
-        return result(request, common(R { status: Some("malformed_output"), exit_code: Some(5),
+        return result(request, common(R { status: Some("malformed_output"), exit_code: Some(EXIT_MALFORMED_OUTPUT),
                                           reasons: vec!["PROVIDER_RESULT_INVALID"], evidence, ..base() }));
     }
     if let Some(r) = get(request, "resume_session_id").filter(|r| truthy(r)) {
         if session.as_deref() != Some(str_of(r).as_str()) {
             sig(&mut evidence, "resume_not_honored");
-            return result(request, common(R { status: Some("malformed_output"), exit_code: Some(5),
+            return result(request, common(R { status: Some("malformed_output"), exit_code: Some(EXIT_MALFORMED_OUTPUT),
                                               reasons: vec!["PROVIDER_RESULT_INVALID"], evidence, ..base() }));
         }
     }
@@ -782,14 +783,14 @@ fn parse_output_with_digest(request: &Value, stdout: &str, stderr: &str,
             }
             _ => {
                 sig(&mut evidence, "cli_last_message_unverified");
-                return result(request, common(R { status: Some("malformed_output"), exit_code: Some(5),
+                return result(request, common(R { status: Some("malformed_output"), exit_code: Some(EXIT_MALFORMED_OUTPUT),
                                                   reasons: vec!["PROVIDER_RESULT_INVALID"], evidence, ..base() }));
             }
         }
     }
     if live_requested && verified_capture.is_none() {
         sig(&mut evidence, "cli_live_capture_unverified");
-        let mut failure = result(request, common(R { status: Some("malformed_output"), exit_code: Some(5),
+        let mut failure = result(request, common(R { status: Some("malformed_output"), exit_code: Some(EXIT_MALFORMED_OUTPUT),
             reasons: vec!["PROVIDER_RESULT_INVALID"], evidence, ..base() }));
         if !native_stdout.is_empty() {
             set(&mut failure, "cli_native_stdout", s(&native_stdout));

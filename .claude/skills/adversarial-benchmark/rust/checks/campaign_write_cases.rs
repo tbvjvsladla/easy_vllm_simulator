@@ -166,7 +166,7 @@ fn lockset_precheck_names_the_verdict_on_one_line() {
     let root = scratch("precheck");
     active(&root);
     let (status, out, err) = call(&root, &["--lockset-precheck", "--cell", "c1"]);
-    assert_eq!(status, Some(2));
+    assert_eq!(status, Some(1));
     assert!(out.starts_with("{\"status\": \"refused\", \"campaign_id\": \"camp-a\", \"cell\": \"c1\""), "{out}");
     assert!(err.starts_with("[campaign_init] 셀 출처 precheck 거부 — lockset 부재: campaigns/camp-a/cells/c1/lockset.json"));
     put(&root, "campaigns/camp-a/cells/c1/lockset.json", "{\"provenance\": \"hand-authored\"}");

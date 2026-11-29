@@ -33,10 +33,10 @@ REPO="$(cd "$SDIR/../../../.." && pwd)"
 # docker 를 못 물어본 것을 "없다"로 접지 않는다 — rc 를 본다(single_serve_down 의 규율과 동일).
 if ! IMG_RAW="$(docker images --digests --format '{{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Digest}}\t{{.CreatedAt}}\t{{.Size}}' 2>&1)"; then
   echo "$TAG FAIL: docker 이미지 조회 불가(rc≠0) — 부재가 아니라 **판정 불가**다." >&2
-  echo "$TAG   docker: $IMG_RAW" >&2; exit 2
+  echo "$TAG   docker: $IMG_RAW" >&2; exit 1
 fi
 if ! PS_RAW="$(docker ps --format '{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}' 2>&1)"; then
-  echo "$TAG FAIL: docker 컨테이너 조회 불가(rc≠0)" >&2; exit 2
+  echo "$TAG FAIL: docker 컨테이너 조회 불가(rc≠0)" >&2; exit 1
 fi
 
 REPO="$REPO" TOPO="$TOPO" FILTER="$FILTER" FMT="$FMT" IMG_RAW="$IMG_RAW" PS_RAW="$PS_RAW" \

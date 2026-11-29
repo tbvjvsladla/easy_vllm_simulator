@@ -569,7 +569,7 @@ _attest_write build
 _BUILD_PHASE_OPEN=0
 _campaign_phase build done 1 "양 노드 compose build rc=0 + 빌드 후 대조(wheel: torch ABI·vllm 버전)" \
   "multinode_serve_smoke.sh: compose build master rc=$MR · slave rc=$SR (image=$IMG) · ${ATTEST_JSON#$REPO/}" "$_BUILD_T0"
-  else echo "[mn] FAIL: 빌드(master=$MR slave=$SR). tail:"; tail -n 6 "$MASTER_BUILD_LOG" "$SLAVE_BUILD_LOG"; exit 2; fi
+  else echo "[mn] FAIL: 빌드(master=$MR slave=$SR). tail:"; tail -n 6 "$MASTER_BUILD_LOG" "$SLAVE_BUILD_LOG"; exit 1; fi
 fi
 
 if [ "$BUILD_ONLY" = "1" ]; then
@@ -1202,7 +1202,7 @@ fi
 #                                              (evidence=v1.completions) · 확증 실패면 FAIL
 #     ③ 둘 다 비었음                          → FAIL (종전과 동일)
 #   ②의 탈출구는 `SMOKE_ALLOW_REASONING_ONLY=1` 이며, 쓰면 **크게 로그를 남긴다**(침묵 완화 ✗).
-RESULT=2
+RESULT=1
 SMOKE_VERDICT="not_attempted"; SMOKE_EVIDENCE=""; CH_CLEN=""; CH_RLEN=""; CH_FR=""; CO_LEN=""
 if [ "$READY" = "1" ]; then
   printf '{"model":"%s","messages":[{"role":"user","content":"2+2= ? \xec\x88\xab\xec\x9e\x90\xeb\xa7\x8c \xeb\x8b\xb5\xed\x95\x98\xec\x84\xb8\xec\x9a\x94."}],"max_tokens":256}' "$MODEL" > /tmp/mn_req.json

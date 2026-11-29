@@ -625,7 +625,7 @@ fn a_producer_program_that_is_missing_or_does_not_start_is_a_binding_failure_wit
     assert_eq!((meta.status, meta.stdout.as_str()), (Some(1), ""));
     assert!(
         meta.stderr
-            .starts_with("[selftest_sweep_meta] native index 생성부가 기동하지 않는다(rc=2): "),
+            .starts_with("[selftest_sweep_meta] native index 생성부가 기동하지 않는다(rc=127): "),
         "{}",
         meta.stderr
     );

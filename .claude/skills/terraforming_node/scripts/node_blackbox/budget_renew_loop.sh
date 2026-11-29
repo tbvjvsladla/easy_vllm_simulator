@@ -6,7 +6,7 @@
 #   bash budget_renew_loop.sh --node-dir <docs/logs/<node_id>> --pgid <N> --starttime <S> [same options]   (native serving)
 #   Exit codes: 0 = target gone / --once renewed / declaration superseded · 2 = usage error · 5 = renewal failed.
 # The process runs as `<this path> renew-loop …` (`exec -a`), so a teardown that finds the loop by argv matches this file name.
-# A missing or non-ELF executable is an explicit error (status 2 + build guidance) before anything else happens.
+# A missing or non-ELF executable is an explicit error (127 if missing, 126 if unusable, with build guidance) before anything else happens.
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SDIR_RAW="${SELF%/*}"; [ -n "$SDIR_RAW" ] || SDIR_RAW=/ ;; *) SDIR_RAW=. ;; esac
@@ -18,13 +18,16 @@ BIN="${TERRAFORMING_BIN_DIR:-$BB_RUST}/blackbox_session"
 if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   printf '[budget-renew] ERROR Rust 실행파일이 없다/실행 불가: %s\n' "$BIN" >&2
   printf '[budget-renew] 먼저 Terraform Rust install/check 후 실행: bash %q\n' "$BB_BUILD" >&2
-  exit 2
+  if [ ! -e "$BIN" ]; then
+    exit 127
+  fi
+  exit 126
 fi
 magic=''
 IFS= read -r -N 4 magic < "$BIN" || :
 if [ "$magic" != $'\177ELF' ]; then
   printf '[budget-renew] ERROR Rust 실행파일이 ELF 가 아니다: %s\n' "$BIN" >&2
-  exit 2
+  exit 126
 fi
 export TERRAFORMING_OWNER_PATH="$SDIR/budget_renew_loop.sh"
 exec -a "$SDIR/budget_renew_loop.sh" "$BIN" renew-loop "$@"

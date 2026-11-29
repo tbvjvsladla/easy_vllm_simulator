@@ -6,7 +6,7 @@
 //! `result["exit_code"]`. This module stays provider-neutral: it never builds a provider CLI command line (the
 //! self-test checks that boundary against this file's source).
 //!
-//! Exit-code <-> status <-> reason_codes table (single source of truth):
+//! Provider result codes follow `.claude/rules/codes.tsv`:
 //!     0   completed              reason_codes == []
 //!     2   invalid_request        REQUEST_SCHEMA_INVALID
 //!     4   execution_failed       NONZERO_EXIT | IS_ERROR | PERMISSION_DENIED
@@ -30,6 +30,9 @@ pub const SCHEMA_VERSION_DEFAULT: i64 = 1;
 pub const KNOWN_INTENTS: &[&str] = &["delegate", "probe", "bootstrap_canary"];
 pub const KNOWN_PROVIDERS: &[&str] = &["claude_code", "codex_cli"];
 pub const EXIT_INVALID_REQUEST: i64 = 2;
+pub const EXIT_EXECUTION_FAILED: i64 = 4;
+pub const EXIT_MALFORMED_OUTPUT: i64 = 5;
+pub const EXIT_TIMEOUT: i64 = 124;
 
 fn owner() -> PathBuf {
     crate::owner::owner_path("agent_control.sh")

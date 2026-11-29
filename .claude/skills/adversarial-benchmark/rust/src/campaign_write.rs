@@ -6815,7 +6815,7 @@ fn op_lockset_precheck(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     io.say(&line.to_utf8().unwrap_or_default());
     if let Some(reason) = why {
         io.warn(&format!("[campaign_init] 셀 출처 precheck 거부 — {reason}"));
-        return Ok(2);
+        return Ok(1);
     }
     Ok(0)
 }

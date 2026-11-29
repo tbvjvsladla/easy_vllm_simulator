@@ -70,7 +70,7 @@ for _a in "$@"; do
 done
 case "$FETCH_TOPOLOGY" in
     ""|single|multi) ;;
-    *) echo "[fetch] FAIL: --topology 는 single|multi (받은 값: $FETCH_TOPOLOGY)" >&2; exit 4 ;;
+    *) echo "[fetch] FAIL: --topology 는 single|multi (받은 값: $FETCH_TOPOLOGY)" >&2; exit 2 ;;
 esac
 
 _fetch_resolve() {   # $1=host|work_dir → 선언된 통로, 없으면 두 통로(갈리면 선언 요구)

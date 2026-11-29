@@ -737,7 +737,7 @@ fn mem_watchdog_refuses_to_arm_on_a_wrong_target() {
     ] {
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut child = spawn_daemon(&mem_bin(), &argv, &[], &bin, &out);
-        assert_eq!(child.wait().unwrap().code(), Some(2), "{args:?}");
+        assert_eq!(child.wait().unwrap().code(), Some(1), "{args:?}");
     }
     assert!(g.alive(), "a refused arming leaves the target alone");
     // the watchdog's own process group is never a target
@@ -936,7 +936,7 @@ fn a_launcher_without_its_executable_says_what_to_build() {
     std::fs::create_dir_all(&empty).unwrap();
     for rel in ["host_safety/mem_watchdog.sh", "node_blackbox/mem_watchdog_eta.sh", "node_blackbox/thermal_watchdog.sh"] {
         let o = exec_gate::output(Command::new("bash").arg(launcher(rel)).env("TERRAFORMING_BIN_DIR", &empty));
-        assert_eq!(o.status.code(), Some(2), "{rel}");
+        assert_eq!(o.status.code(), Some(127), "{rel}");
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(err.contains("Rust 실행파일이 없다") && err.contains("build_rust_packages.sh"), "{rel}: {err}");
     }
@@ -945,7 +945,7 @@ fn a_launcher_without_its_executable_says_what_to_build() {
     std::fs::create_dir_all(&fake).unwrap();
     exec_gate::write_exec(&fake.join("mem_watchdog"), "#!/bin/sh\nexit 0\n");
     let o = exec_gate::output(Command::new("bash").arg(launcher("host_safety/mem_watchdog.sh")).env("TERRAFORMING_BIN_DIR", &fake));
-    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(o.status.code(), Some(126));
     assert!(String::from_utf8_lossy(&o.stderr).contains("ELF 가 아니다"));
 }
 

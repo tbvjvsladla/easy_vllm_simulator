@@ -6,7 +6,7 @@
 #   Run by a human with sudo (the terraforming "호스트 안전체계" step); the default is a dry-run:
 #     sudo bash .claude/skills/terraforming_node/scripts/host_safety/install_host_safety.sh --apply
 #   See --help for the bb_host exit codes.
-# A missing or non-ELF executable is an explicit error (status 2 + build guidance) before anything else happens.
+# A missing or non-ELF executable is an explicit error (127 if missing, 126 if unusable, with build guidance) before anything else happens.
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SDIR_RAW="${SELF%/*}"; [ -n "$SDIR_RAW" ] || SDIR_RAW=/ ;; *) SDIR_RAW=. ;; esac
@@ -18,13 +18,16 @@ BIN="${TERRAFORMING_BIN_DIR:-$BB_RUST}/bb_host"
 if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   printf '[host-safety] ERROR Rust 실행파일이 없다/실행 불가: %s\n' "$BIN" >&2
   printf '[host-safety] 먼저 Terraform Rust install/check 후 실행: bash %q\n' "$BB_BUILD" >&2
-  exit 2
+  if [ ! -e "$BIN" ]; then
+    exit 127
+  fi
+  exit 126
 fi
 magic=''
 IFS= read -r -N 4 magic < "$BIN" || :
 if [ "$magic" != $'\177ELF' ]; then
   printf '[host-safety] ERROR Rust 실행파일이 ELF 가 아니다: %s\n' "$BIN" >&2
-  exit 2
+  exit 126
 fi
 # The executable finds its sibling assets (mem_watchdog.sh, host/vllm-drop-caches.sh) from this path.
 export TERRAFORMING_OWNER_PATH="$SDIR/install_host_safety.sh"

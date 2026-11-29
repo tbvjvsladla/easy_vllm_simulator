@@ -35,10 +35,10 @@ fn scratch(tag: &str) -> Scratch {
     Scratch(p)
 }
 
-/// Every launcher refuses an absent executable with exit 2 and an empty stdout (the hook fails closed on it). The probe is
-/// `--help`, which each real bin answers with exit 0, so the 2 comes from the absent override and not from the bin.
+/// Every launcher refuses an absent executable with exit 127 and an empty stdout (the hook fails closed on it). The probe is
+/// `--help`, which each real bin answers with exit 0, so the 127 comes from the absent override and not from the bin.
 #[test]
-fn an_absent_executable_is_exit_2_with_nothing_on_stdout() {
+fn an_absent_executable_is_exit_127_with_nothing_on_stdout() {
     let s = scratch("absent");
     for (launcher, var) in [
         (".claude/policies/runtime/py_boundary_guard.sh", "PY_BOUNDARY_GUARD_BIN"),
@@ -54,7 +54,7 @@ fn an_absent_executable_is_exit_2_with_nothing_on_stdout() {
             .current_dir(&s.0)
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{launcher}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(127), "{launcher}: {}", String::from_utf8_lossy(&out.stderr));
         assert!(out.stdout.is_empty(), "{launcher}");
     }
 }

@@ -279,7 +279,7 @@ fn render_without_a_sub_manifest_follows_the_trees_topology() {
     }
 }
 
-/// The main's supervision command: a matching report yields the confirmation record (exit 0); a differing field is exit 3 and named;
+/// The main's supervision command: a matching report yields the confirmation record (exit 0); a differing field is exit 1 and named;
 /// a missing input is usage (exit 2). The confirmation time is an input.
 #[test]
 fn verify_sub_assembly_confirms_by_value_comparison() {
@@ -322,20 +322,20 @@ fn verify_sub_assembly_confirms_by_value_comparison() {
     assert!(record.contains("\"confirmed_by\": \"main\"") && record.contains("2026-11-22T13:40:00Z"), "{record}");
     write(&report, &summary("999.9.9"));
     let bad = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
-    assert_eq!(bad.status.code(), Some(3), "{}", text(&bad.stderr));
+    assert_eq!(bad.status.code(), Some(1), "{}", text(&bad.stderr));
     assert!(text(&bad.stderr).contains("driver_version"), "{}", text(&bad.stderr));
     assert_eq!(text(&bad.stdout), "", "a mismatch produces no confirmation record");
     write(&report, &summary_body("580.0.1"));
     let bare = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
-    assert_eq!(bare.status.code(), Some(3), "a bare summary is not a stored relay attempt: {}", text(&bare.stderr));
+    assert_eq!(bare.status.code(), Some(2), "a bare summary is not a stored relay attempt: {}", text(&bare.stderr));
     assert_eq!(text(&bare.stdout), "", "no confirmation record for an input outside the stored shape");
     write(&report, &stored(&format!("{{\"assembly_summary\":{},\"task_id\":\"t1\"}}", summary_body("580.0.1"))));
     let off_schema = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
-    assert_eq!(off_schema.status.code(), Some(3), "a report missing the schema's required fields is not confirmed: {}", text(&off_schema.stderr));
+    assert_eq!(off_schema.status.code(), Some(2), "a report missing the schema's required fields is not confirmed: {}", text(&off_schema.stderr));
     assert_eq!(text(&off_schema.stdout), "");
     write(&report, &stored(&relay_report("")));
     let missing = run(&["--confirmed-at", "2026-11-22T13:40:00Z"]);
-    assert_eq!(missing.status.code(), Some(3), "{}", text(&missing.stderr));
+    assert_eq!(missing.status.code(), Some(2), "{}", text(&missing.stderr));
     assert!(text(&missing.stderr).contains("assembly_summary"), "{}", text(&missing.stderr));
     assert_eq!(text(&missing.stdout), "", "no confirmation record without the summary");
     write(&report, &summary("580.0.1"));

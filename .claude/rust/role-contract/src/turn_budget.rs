@@ -30,7 +30,7 @@ const MAX_INT_DIGITS: usize = 4300;
 /// The text every refusal starts with.
 pub const FAIL_PREFIX: &str = "[turn-budget] FAIL: ";
 pub const UNITS: [&str; 2] = ["native_turns", "wall_time"];
-pub const EXIT_SELF_TEST_FAILED: i32 = 2;
+pub const EXIT_SELF_TEST_FAILED: i32 = 1;
 /// The names the self-test's tripwire looks for in the module namespace, in its order (the revived grade table and its
 /// escalation vocabulary). This program owns the list, its order and the labels.
 pub const REVIVABLE_NAMES: [&str; 7] = [
@@ -912,7 +912,7 @@ const fn site(line: u32, code: &'static str) -> PrintSite {
     PrintSite { line, code }
 }
 
-/// `_self_test()`: `emit(text, site)` is one `print`; the return value is the exit status (0 or 2).
+/// `_self_test()`: `emit(text, site)` is one `print`; the return value is the exit status (0 or 1).
 pub fn self_test<E>(
     default_schema: &PyStr,
     module_names: Option<&[PyStr]>,

@@ -167,10 +167,10 @@ fn stdout_json(out: &Output) -> Record {
     Record::decode(doc.root())
 }
 
-/// Every launcher script exists; an absent `<NAME>_BIN` executable is exit 2 with nothing on stdout (the consumers read an
+/// Every launcher script exists; an absent `<NAME>_BIN` executable is exit 127 with nothing on stdout (the consumers read an
 /// empty stdout as "no answer"); a present one is started with the arguments as given and its exit code and stdout pass through.
 #[test]
-fn launchers_absent_bin_is_exit_2_and_a_present_one_passes_through() {
+fn launchers_absent_bin_is_exit_127_and_a_present_one_passes_through() {
     let s = scratch("launchers");
     let stub = s.0.join("stub");
     write_exe(&stub, "#!/bin/sh\nprintf 'ARGS'; for a in \"$@\"; do printf '|%s' \"$a\"; done; printf '\\n'\nexit 7\n");
@@ -180,7 +180,7 @@ fn launchers_absent_bin_is_exit_2_and_a_present_one_passes_through() {
         let mut cmd = Command::new("bash");
         cmd.arg(&script).arg("--help").env(var, s.0.join("absent")).current_dir(&s.0);
         let out = clean(cmd).output().unwrap();
-        assert_eq!(out.status.code(), Some(2), "{file}: absent {var}");
+        assert_eq!(out.status.code(), Some(127), "{file}: absent {var}");
         assert_eq!(text(&out.stdout), "", "{file}: absent {var} prints nothing on stdout");
         let mut cmd = Command::new("bash");
         cmd.arg(&script).args(["a b", "--x"]).env(var, &stub).current_dir(&s.0);

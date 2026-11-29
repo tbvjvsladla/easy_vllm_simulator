@@ -265,4 +265,4 @@ if [ "$FAILED" = "0" ]; then
   exit 0
 fi
 echo "$TAG 일부 단계 실패 — 위 FAIL 을 확인하라(부분 회수 상태다)." >&2
-exit 2
+exit 1

@@ -36,8 +36,12 @@ pub struct Cfg {
 }
 
 fn usage_fail(msg: &str) -> i32 {
+    fail(msg, 2)
+}
+
+fn fail(msg: &str, code: i32) -> i32 {
     eprintln!("{P} FAIL: {msg} ({USAGE})");
-    2
+    code
 }
 
 fn cli() -> Command {
@@ -378,7 +382,7 @@ fn self_test() -> i32 {
     if fails == 0 {
         0
     } else {
-        2
+        1
     }
 }
 
@@ -396,14 +400,14 @@ pub fn main_with(argv: Vec<String>) -> i32 {
     }
     if let Kind::Pgid { pgid, starttime } = &cfg.kind {
         let Some(me) = proc_ident(&cfg.proc_dir, std::process::id() as i32) else {
-            return usage_fail(&format!("자기 /proc/{}/stat 판독 실패", std::process::id()));
+            return fail(&format!("자기 /proc/{}/stat 판독 실패", std::process::id()), 1);
         };
         if me.pgrp == *pgid {
             return usage_fail(&format!("표적 pgid={pgid} 가 워치독 자신의 프로세스그룹이다 — 서빙은 setsid 로 별도 그룹에서 띄워라"));
         }
         match target_state(&cfg.proc_dir, *pgid, starttime) {
             TargetState::Alive => {}
-            TargetState::Gone(why) | TargetState::Mismatch(why) => return usage_fail(&format!("무장 거부 — {why}")),
+            TargetState::Gone(why) | TargetState::Mismatch(why) => return fail(&format!("무장 거부 — {why}"), 1),
         }
     }
     daemon::install_stop_handlers();

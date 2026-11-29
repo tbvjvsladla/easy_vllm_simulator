@@ -122,7 +122,7 @@ if [ "$BUILD" = 1 ]; then
   $DC build >/tmp/cs_build_m.log 2>&1 & MP=$!
   $SSH "$SUB_HOST" "bash -lc '$SUB_CD docker compose -f $COMPOSE --profile debug build'" >/tmp/cs_build_s.log 2>&1 & SP=$!
   wait $MP; MBR=$?; wait $SP; SBR=$?
-  [ $MBR -eq 0 ] && [ $SBR -eq 0 ] || { echo "[cs] FAIL 빌드(master=$MBR slave=$SBR):"; tail -6 /tmp/cs_build_m.log /tmp/cs_build_s.log; exit 2; }
+  [ $MBR -eq 0 ] && [ $SBR -eq 0 ] || { echo "[cs] FAIL 빌드(master=$MBR slave=$SBR):"; tail -6 /tmp/cs_build_m.log /tmp/cs_build_s.log; exit 1; }
   echo "[cs] 빌드 OK(양 노드)"
 fi
 
@@ -185,7 +185,7 @@ BUSBW=$(printf '%s' "$RES" | grep -oP 'busbw_gbps=\K[0-9.]+' || true)
 IB=$(grep -ciE 'NET/IB|GPU Direct RDMA|GDRDMA|via NET/IB|\[IB' "$M_OUT" 2>/dev/null || true)
 SOCK=$(grep -ciE 'NET/Socket' "$M_OUT" 2>/dev/null || true)
 
-RESULT=2
+RESULT=1
 if [ "$MR" = 0 ] && [ "$SR" = 0 ] && [ "${CORRECT:-0}" = "1" ]; then
   if [ "${IB:-0}" -ge 1 ]; then
     [ "${SOCK:-0}" -ge 1 ] && echo "[cs] ⚠ WARN: NET/IB 와 NET/Socket 혼재(sock_hits=$SOCK) — 부분 socket 폴백 의심(RDMA 일부만). NCCL 로그 확인 권장."

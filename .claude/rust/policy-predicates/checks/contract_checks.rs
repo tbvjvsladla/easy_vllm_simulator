@@ -119,7 +119,7 @@ fn verdict(out: &Output) -> Json {
 }
 
 /// The three launchers are the files the documents, the ledger and the harness name; the override variable selects the
-/// executable; an absent or non-ELF one is exit 2 with nothing on stdout.
+/// executable; an absent or non-ELF one exits 127 or 126, respectively with nothing on stdout.
 #[test]
 fn launchers_override_and_absent_executable() {
     let s = scratch("launchers");
@@ -129,13 +129,13 @@ fn launchers_override_and_absent_executable() {
     for (rel, var, _) in [CLAIM, COMPANION, PATCH] {
         let launcher = root().join(rel);
         assert!(launcher.is_file(), "{rel}");
-        for bin in [Path::new("/nonexistent/bin"), fake.as_path()] {
+        for (bin, expected) in [(Path::new("/nonexistent/bin"), 127), (fake.as_path(), 126)] {
             let out = Command::new("bash")
                 .arg(&launcher)
                 .env(var, bin)
                 .output()
                 .unwrap();
-            assert_eq!(out.status.code(), Some(2), "{rel} {}", bin.display());
+            assert_eq!(out.status.code(), Some(expected), "{rel} {}", bin.display());
             assert_eq!(text(&out.stdout), "", "{rel} {}", bin.display());
         }
     }

@@ -1404,7 +1404,7 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut StoredJson, lp: &str, task: &str
         say(&format!("[relay]   원문 보존: {}", py_str(g(&att, "report_path"))));
         return Ok(4);
     }
-    Ok(if is(g(&att, "status"), "completed") { 0 } else { 2 })
+    Ok(if is(g(&att, "status"), "completed") { 0 } else { 1 })
 }
 
 // ── capacity bursts ───────────────────────────────────────────────────────────────────────────────────────────────────

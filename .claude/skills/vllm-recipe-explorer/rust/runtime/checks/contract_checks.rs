@@ -1,7 +1,7 @@
 //! Contract checks of the recipe-runtime bins (plan 26111805 「보존 계약」, cell c21b): what their consumers read
 //! (runtime-support/contract/consumers.tsv L1·L2 rows of this crate) —
 //! - every consumer and document starts a bin through its launcher in `scripts/`; the launchers honour
-//!   `EASY_VLLM_RECIPE_RUNTIME_ROOT` (smoke_clone.sh) and refuse an absent executable with exit 2;
+//!   `EASY_VLLM_RECIPE_RUNTIME_ROOT` (smoke_clone.sh) and refuse an absent executable with exit 127;
 //! - the skill documents name subcommands and long options (`recipe.sh {estimate,generate,simulate}`, …);
 //! - policy-distribution `checks.rs` runs the self-tests (`--self-test`, `selftest_gmu_roles_batch.sh` without
 //!   arguments, `gen_recipe_set.sh --check-parity`) and needs exit 0;
@@ -127,8 +127,8 @@ fn launch(rt: &Path, cwd: &Path, launcher: &str, args: &[&str]) -> Output {
     launch_from(&skill().join("scripts").join(launcher), rt, cwd, args)
 }
 
-/// Every launcher of `scripts/` exists; an empty `EASY_VLLM_RECIPE_RUNTIME_ROOT` and a root without the executable are
-/// exit 2 with nothing on stdout; a root holding the build starts the bin (`--help` is exit 0).
+/// Every launcher of `scripts/` exists; an empty `EASY_VLLM_RECIPE_RUNTIME_ROOT` produces exit 2. A root without the executable
+/// produces exit 127. A root holding the build starts the bin (`--help` is exit 0).
 #[test]
 fn launchers_and_the_runtime_root_override() {
     let s = scratch("launch");
@@ -144,7 +144,7 @@ fn launchers_and_the_runtime_root_override() {
         assert_eq!(out.status.code(), Some(2), "{launcher}: empty runtime root");
         assert_eq!(text(&out.stdout), "", "{launcher}");
         let out = launch(&empty_root, &s.0, launcher, &["--help"]);
-        assert_eq!(out.status.code(), Some(2), "{launcher}: no executable");
+        assert_eq!(out.status.code(), Some(127), "{launcher}: no executable");
         assert_eq!(text(&out.stdout), "", "{launcher}");
         if launcher == "selftest_gmu_roles_batch.sh" {
             continue; // a self-test driver without options (run in consumer_self_tests_pass)

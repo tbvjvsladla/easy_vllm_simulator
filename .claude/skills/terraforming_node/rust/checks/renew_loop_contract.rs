@@ -327,7 +327,7 @@ fn a_missing_executable_is_an_explicit_error_not_a_silent_start() {
             .env("PATH", "/bin:/usr/bin")
             .env("TERRAFORMING_BIN_DIR", s.0.join("no-such-dir")),
     );
-    assert_eq!(code(&o), 2);
+    assert_eq!(code(&o), 127);
     assert!(err(&o).contains("Rust 실행파일이 없다"), "{}", err(&o));
 }
 

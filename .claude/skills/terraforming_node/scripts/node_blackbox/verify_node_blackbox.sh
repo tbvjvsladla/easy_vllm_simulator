@@ -7,7 +7,7 @@
 #   Run by a human with sudo:  sudo bash verify_node_blackbox.sh --check
 #   Exit codes: 0 = no failed checks or help · 1 = precondition or check failure · 2 = invalid arguments ·
 #   3 = crash test refused.
-# A missing or non-ELF executable is an explicit error (status 2 + build guidance) before anything else happens.
+# A missing or non-ELF executable is an explicit error (127 if missing, 126 if unusable, with build guidance) before anything else happens.
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SDIR_RAW="${SELF%/*}"; [ -n "$SDIR_RAW" ] || SDIR_RAW=/ ;; *) SDIR_RAW=. ;; esac
@@ -19,13 +19,16 @@ BIN="${TERRAFORMING_BIN_DIR:-$BB_RUST}/bb_host"
 if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   printf '[bb-verify] ERROR Rust 실행파일이 없다/실행 불가: %s\n' "$BIN" >&2
   printf '[bb-verify] 먼저 Terraform Rust install/check 후 실행: bash %q\n' "$BB_BUILD" >&2
-  exit 2
+  if [ ! -e "$BIN" ]; then
+    exit 127
+  fi
+  exit 126
 fi
 magic=''
 IFS= read -r -N 4 magic < "$BIN" || :
 if [ "$magic" != $'\177ELF' ]; then
   printf '[bb-verify] ERROR Rust 실행파일이 ELF 가 아니다: %s\n' "$BIN" >&2
-  exit 2
+  exit 126
 fi
 # The executable finds the engine launchers and the watchdog scripts it tests from this path.
 export TERRAFORMING_OWNER_PATH="$SDIR/verify_node_blackbox.sh"

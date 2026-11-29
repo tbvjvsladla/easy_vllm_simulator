@@ -1,6 +1,6 @@
 #!/bin/bash
 # Scanner command line and self-checks through the node-local Rust executable (B build, `scan_node`). Installation and build
-# are explicit operations. A missing or non-executable file produces exit 2 and build guidance.
+# are explicit operations. A missing or non-executable file produces exit 127 or 126 and build guidance.
 # `--narrow-env-mode` alone (plan_26112012 #2) narrows the main
 # workspace's envs/.env to mode & 0o600; the workspace is the root of SCAN_NODE_OWNER_PATH below, never an argument.
 set -euo pipefail
@@ -13,13 +13,16 @@ BIN="${SCAN_NODE_BIN:-$SDIR/../../adversarial-benchmark/rust/target/release/scan
 if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   printf '[scan_node] ERROR Rust 실행파일이 없다/실행 불가: %s\n' "$BIN" >&2
   printf '[scan_node] 먼저 Terraform Rust install/check 후 실행: bash %q\n' "$SDIR/../../adversarial-benchmark/scripts/build_rust.sh" >&2
-  exit 2
+  if [ ! -e "$BIN" ]; then
+    exit 127
+  fi
+  exit 126
 fi
 magic=''
 IFS= read -r -N 4 magic < "$BIN" || :
 if [ "$magic" != $'\177ELF' ]; then
   printf '[scan_node] ERROR Rust 실행파일이 ELF 가 아니다: %s\n' "$BIN" >&2
-  exit 2
+  exit 126
 fi
 # `SCAN_NODE_VALIDATE_ONLY=1` returns 0 after the ELF and executable-bit checks.
 if [ "${SCAN_NODE_VALIDATE_ONLY:-}" = 1 ]; then

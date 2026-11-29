@@ -759,9 +759,9 @@ const LAUNCHERS: [&str; 26] = [
 ];
 
 /// A `TERRAFORMING_BIN_DIR` without the launcher's executable is exit 2 with nothing on stdout: the callers read an empty
-/// stdout as "no answer" and exit 2 as "the tool is not installed".
+/// stdout as "no answer" and exit 127 as "the tool is not installed".
 #[test]
-fn launchers_refuse_an_absent_bin_with_exit_2_and_nothing_on_stdout() {
+fn launchers_refuse_an_absent_bin_with_exit_127_and_nothing_on_stdout() {
     let s = scratch("absent-bin");
     let empty = s.0.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
@@ -777,7 +777,7 @@ fn launchers_refuse_an_absent_bin_with_exit_2_and_nothing_on_stdout() {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{launcher}: {}", text(&out.stderr));
+        assert_eq!(out.status.code(), Some(127), "{launcher}: {}", text(&out.stderr));
         assert_eq!(text(&out.stdout), "", "{launcher}");
     }
 }

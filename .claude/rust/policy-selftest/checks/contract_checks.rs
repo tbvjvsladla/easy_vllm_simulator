@@ -158,7 +158,7 @@ fn last_line(s: &str) -> &str {
 }
 
 /// The three launchers are the files the documents, the ledger and the harness name; the override variable selects
-/// the executable; an absent one is exit 2 with nothing on stdout; `--help` is exit 0.
+/// the executable; an absent one is exit 127 with nothing on stdout; `--help` is exit 0.
 #[test]
 fn launchers_override_and_absent_executable() {
     let s = scratch("launchers");
@@ -172,7 +172,7 @@ fn launchers_override_and_absent_executable() {
             .env(var, "/nonexistent/bin")
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2), "{rel}");
+        assert_eq!(out.status.code(), Some(127), "{rel}");
         assert_eq!(text(&out.stdout), "", "{rel}");
         let out = run(rel, &s.0, &["--help"]);
         assert_eq!(out.status.code(), Some(0), "{rel}");

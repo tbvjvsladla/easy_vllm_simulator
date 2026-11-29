@@ -545,7 +545,7 @@ fn cli_usage_errors_and_accepted_names() {
     assert_eq!(out.status.code(), Some(0));
 }
 
-/// The launcher: `COMPLETION_GATE_BIN` selects the executable; an absent one is exit 2 with an empty stdout (the sync
+/// The launcher: `COMPLETION_GATE_BIN` selects the executable; an absent one is exit 127 with an empty stdout (the sync
 /// scripts and hint read an empty or non-JSON stdout as "gate unreadable"). The launcher is the file the ledgers and
 /// documents name.
 #[test]
@@ -558,7 +558,7 @@ fn launcher_override_and_absent_executable() {
         .env("COMPLETION_GATE_BIN", "/nonexistent/completion_gate")
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(127));
     assert_eq!(text(&out.stdout), "");
     let dn = root().join(".claude/policies/runtime/doc_naming.sh");
     assert!(dn.is_file());
@@ -568,7 +568,7 @@ fn launcher_override_and_absent_executable() {
         .env("DOC_NAMING_BIN", "/nonexistent/doc_naming")
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(127));
     assert_eq!(text(&out.stdout), "");
 }
 

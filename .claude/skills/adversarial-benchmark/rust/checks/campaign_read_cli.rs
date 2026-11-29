@@ -697,7 +697,7 @@ fn the_launcher_reports_a_missing_or_non_executable_binary_before_any_route() {
     let missing = scratch("launcher-missing").join("no-binary");
     for python in [None, Some("<STUB>")] {
         let (ran, base) = run_launcher("launcher-missing", Some(&missing), python);
-        assert_eq!(ran.status, Some(2));
+        assert_eq!(ran.status, Some(127));
         assert!(ran.stdout.is_empty());
         let err = String::from_utf8_lossy(&ran.stderr);
         assert!(
@@ -715,7 +715,7 @@ fn the_launcher_reports_a_missing_or_non_executable_binary_before_any_route() {
     fs::write(&plain, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).unwrap();
     let (ran, _) = run_launcher("launcher-nonexec2", Some(&plain), Some("<STUB>"));
-    assert_eq!(ran.status, Some(2));
+    assert_eq!(ran.status, Some(126));
 }
 
 #[test]
@@ -777,13 +777,13 @@ fn recorder(dir: &Path) -> PathBuf {
 #[test]
 fn validate_only_stops_on_a_missing_or_non_executable_runtime_and_runs_no_business_on_a_valid_one()
 {
-    // missing and non-executable: visible guidance, status 2, nothing started (even with an explicit interpreter)
+    // A missing binary exits 127 and a non-executable binary exits 126, both before business.
     let base = scratch("validate-missing");
     let missing = base.join("none");
     let plain = base.join("plain");
     fs::write(&plain, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).unwrap();
-    for bin in [&missing, &plain] {
+    for (bin, expected) in [(&missing, 127), (&plain, 126)] {
         let (ran, dir) = launcher_run(
             "validate-missing2",
             Some(bin),
@@ -792,7 +792,7 @@ fn validate_only_stops_on_a_missing_or_non_executable_runtime_and_runs_no_busine
                 ("CAMPAIGN_READ_PYTHON", "/nonexistent/python"),
             ],
         );
-        assert_eq!(ran.status, Some(2));
+        assert_eq!(ran.status, Some(expected));
         assert!(ran.stdout.is_empty());
         let err = String::from_utf8_lossy(&ran.stderr);
         assert!(
@@ -877,7 +877,7 @@ fn fetch_sub_docs_validates_the_runtime_before_any_remote_access() {
         spawn("bash", &[script.display().to_string()], &env, &base, b"")
     };
     let ran = run_fetch(None);
-    assert_eq!(ran.status, Some(2));
+    assert_eq!(ran.status, Some(127));
     let err = String::from_utf8_lossy(&ran.stderr);
     assert!(
         err.contains("[campaign_init] ERROR Rust 실행파일이 없다/실행 불가")

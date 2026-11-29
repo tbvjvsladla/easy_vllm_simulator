@@ -508,7 +508,7 @@ MSG
   #     X 가 `_bootstrap` 이 아니면 X 의 셀을 판정한다(`--campaign-id X`). 포인터가 없거나 무효(오타·
   #     purge 잔존)라는 이유로 캠페인 셀의 게이트가 열리면 그것이 조용한 우회다. 그 밖(상태 파일이
   #     캠페인 밖)이면 ACTIVE 가 정한다.
-  #   · 판정자 rc·JSON 을 **분류**한다: `refused`(rc 2 ∧ JSON status=refused)만 "출처 표시 없음" 이고,
+  #   · 판정자 rc·JSON 을 **분류**한다: `refused`(rc 1 ∧ JSON status=refused)만 "출처 표시 없음" 이고,
   #     그 밖의 비0·파싱 불가는 **판정 불가**(배선 결함)다. 둘에 같은 안내를 내면 운영자는 lockset 에
   #     거짓 `hand-authored` 를 덮어쓰고도 여전히 막힌다(workflow.md §막힘 3분류 — 안내문이 분류를
   #     잘못 말하면 가드가 있어도 사고가 난다).
@@ -536,12 +536,12 @@ MSG
   _PCRC=$?
   set -e
   _PC_STATUS="$(printf '%s' "$CELL_PROV" | bash "$SDIR/bench_shell.sh" provenance-status 2>/dev/null || true)"
-  if [ "$_PCRC" = "2" ] && [ "$_PC_STATUS" = "refused" ]; then
+  if [ "$_PCRC" = "1" ] && [ "$_PC_STATUS" = "refused" ]; then
     echo "[broad_search] ERROR 셀 출처 precheck 거부(위 사유 참조) — 셀 '$CELL_KEY' 의 lockset.json 이 없거나" >&2
     echo "[broad_search]   provenance(explorer-phase2|hand-authored) 표시가 없다/목록 밖이다. 셀 materialize 는 explorer 소관이다" >&2
     echo "[broad_search]   (vllm-recipe-explorer Phase-2 가 잠근 lockset 을 쓰거나, 손으로 적었다면 hand-authored 로 표시하라." >&2
     echo "[broad_search]    셀 키는 campaign.yaml assignments 의 셀 id 와 같은 이름이어야 한다)." >&2
-    exit 2
+    exit 1
   fi
   if [ "$_PCRC" != "0" ] || { [ "$_PC_STATUS" != "PASS" ] && [ "$_PC_STATUS" != "not_applicable" ]; }; then
     echo "[broad_search] ERROR 셀 출처 precheck 판정 불가(rc=$_PCRC · status='${_PC_STATUS:-없음}') — 판정자가" >&2

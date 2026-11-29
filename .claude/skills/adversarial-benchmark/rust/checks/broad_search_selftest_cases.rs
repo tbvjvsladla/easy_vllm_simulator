@@ -353,12 +353,11 @@ fn cell_args_fails_n4_when_cell_accepts_an_authority() {
 fn precheck_fails_the_classification_checks_when_a_refusal_is_reported_as_cannot_judge() {
     let scratch = Scratch::new("precheck-mutant");
     let repo = PrivateRepo::new(&scratch, &PRECHECK_DEPLOYED_FILES, &[]);
-    // Without its own branch a refusal falls through to the "cannot judge" branch: still exit 2, but the two
-    // classifications prescribe different repairs, which is what the classification checks guard.
+    // Keep the refusal's status and change its diagnostic to the "cannot judge" classification.
     repo.mutate(
         BROAD_SEARCH,
-        "  if [ \"$_PCRC\" = \"2\" ] && [ \"$_PC_STATUS\" = \"refused\" ]; then\n",
-        "  if false; then\n",
+        "precheck 거부(위 사유 참조)",
+        "precheck 판정 불가(rc=$_PCRC)",
     );
     let output = run(&scratch, PRECHECK, &repo.root);
     assert_eq!(output.status.code(), Some(1));
@@ -371,7 +370,7 @@ fn precheck_fails_the_classification_checks_when_a_refusal_is_reported_as_cannot
         failed,
         [
             "  FAIL A 표시 부재는 **거부**로 분류된다('판정 불가' 로 새지 않는다 — 두 분류는 처방이 다르다)",
-            "  FAIL C provenance 목록 밖 값 → exit 2 · 거부로 분류",
+            "  FAIL C provenance 목록 밖 값 → exit 1 · 거부로 분류",
         ]
     );
     assert_eq!(stdout.matches("  PASS ").count(), 25, "{stdout}");
@@ -384,7 +383,7 @@ fn precheck_fails_the_classification_checks_when_a_refusal_is_reported_as_cannot
         "{stderr}"
     );
     assert!(
-        stderr.contains("\n  - C provenance 목록 밖 값 → exit 2 · 거부로 분류 — rc=2 "),
+        stderr.contains("\n  - C provenance 목록 밖 값 → exit 1 · 거부로 분류 — rc=1 "),
         "{stderr}"
     );
     scratch.assert_temporary_directory_removed();
@@ -396,22 +395,22 @@ fn precheck_fails_the_exit_checks_when_the_whole_precheck_is_removed() {
     let repo = PrivateRepo::new(&scratch, &PRECHECK_DEPLOYED_FILES, &[]);
     repo.mutate(
         BROAD_SEARCH,
-        "  if [ \"$_PCRC\" != \"0\" ] || { [ \"$_PC_STATUS\" != \"passed\" ] && [ \"$_PC_STATUS\" != \"not_applicable\" ]; }; then\n",
+        "  if [ \"$_PCRC\" != \"0\" ] || { [ \"$_PC_STATUS\" != \"PASS\" ] && [ \"$_PC_STATUS\" != \"not_applicable\" ]; }; then\n",
         "  if false; then\n",
     );
     repo.mutate(
         BROAD_SEARCH,
-        "  if [ \"$_PCRC\" = \"2\" ] && [ \"$_PC_STATUS\" = \"refused\" ]; then\n",
+        "  if [ \"$_PCRC\" = \"1\" ] && [ \"$_PC_STATUS\" = \"refused\" ]; then\n",
         "  if false; then\n",
     );
     let output = run(&scratch, PRECHECK, &repo.root);
     assert_eq!(output.status.code(), Some(1));
     let stdout = stdout_of(&output);
     for label in [
-        "  FAIL A 부하 경로 · lockset 부재 → exit 2\n",
-        "  FAIL B 재조립 경로 · lockset 부재 → exit 2\n",
-        "  FAIL C provenance 목록 밖 값 → exit 2 · 거부로 분류\n",
-        "  FAIL D 뼈대 복사본(provenance=<<FILL>>) → exit 2\n",
+        "  FAIL A 부하 경로 · lockset 부재 → exit 1\n",
+        "  FAIL B 재조립 경로 · lockset 부재 → exit 1\n",
+        "  FAIL C provenance 목록 밖 값 → exit 1 · 거부로 분류\n",
+        "  FAIL D 뼈대 복사본(provenance=<<FILL>>) → exit 1\n",
     ] {
         assert!(stdout.contains(label), "{label}\n{stdout}");
     }
@@ -421,7 +420,7 @@ fn precheck_fails_the_exit_checks_when_the_whole_precheck_is_removed() {
     );
     let stderr = stderr_of(&output);
     assert!(
-        stderr.contains("건:\n  - A 부하 경로 · lockset 부재 → exit 2 — rc=0 "),
+        stderr.contains("건:\n  - A 부하 경로 · lockset 부재 → exit 1 — rc=0 "),
         "{stderr}"
     );
     scratch.assert_temporary_directory_removed();

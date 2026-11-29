@@ -928,7 +928,7 @@ fn self_test() -> i32 {
     }
     let _ = std::fs::remove_dir_all(&d);
     println!("self-test: {}", if ok { "PASS" } else { "FAIL" });
-    if ok { 0 } else { 2 }
+    if ok { 0 } else { 1 }
 }
 
 // ── CLI ──────────────────────────────────────────────────────────────────────────────────────

@@ -4,7 +4,7 @@
 //! the owner file of a fixture is either a marker script that records a start (and must stay unrecorded) or the reviewed
 //! bytes (identical bytes route natively, so Python is never entered). `git` is replaced by a shim that always fails.
 //!
-//! Checked: a missing or non-executable program is a visible exit 2 with build guidance before any legacy route, even when an
+//! Checked: a missing or non-executable program is exit 127 or 126, respectively, with build guidance before any legacy route, even when an
 //! explicit legacy interpreter is named; `MANIFEST_CONTRACT_VALIDATE_ONLY=1` is an availability check only (no program start,
 //! no observer line); the launcher exports the owner and treats an empty interpreter variable as unset; the callers show the
 //! launcher's guidance and propagate its status (outside the old discarded-status exit 4); a native run with an unissued Flag
@@ -144,14 +144,14 @@ const EXACT: [&str; 6] = [
 ];
 
 #[test]
-fn a_missing_or_non_executable_program_is_a_visible_exit_2_before_any_legacy_route() {
+fn a_launcher_reports_a_missing_or_unusable_program() {
     let f = fixture(Some(b"#!/bin/sh\necho started >> \"$MC_TEST_MARKER\"\n"));
     let absent = f.root.join("no-such-program");
     let (code, out, err) = run(f
         .launcher()
         .env("MANIFEST_CONTRACT_BIN", &absent)
         .args(EXACT));
-    assert_eq!(code, 2);
+    assert_eq!(code, 127);
     assert!(out.is_empty());
     assert!(
         err.contains("[manifest_contract] ERROR Rust 실행파일이 없다/실행 불가"),
@@ -164,7 +164,7 @@ fn a_missing_or_non_executable_program_is_a_visible_exit_2_before_any_legacy_rou
         .launcher()
         .env("MANIFEST_CONTRACT_BIN", &plain_file)
         .args(EXACT));
-    assert_eq!(code, 2, "{err}");
+    assert_eq!(code, 126, "{err}");
     // An explicit legacy interpreter does not rescue a missing program, and a legacy shape does not either.
     for args in [&EXACT[..], &["-h"][..], &["--self-test"][..]] {
         let (code, _, err) = run(f
@@ -172,7 +172,7 @@ fn a_missing_or_non_executable_program_is_a_visible_exit_2_before_any_legacy_rou
             .env("MANIFEST_CONTRACT_BIN", &absent)
             .env("MANIFEST_CONTRACT_PYTHON", "/bin/sh")
             .args(args));
-        assert_eq!(code, 2, "{err}");
+        assert_eq!(code, 127, "{err}");
         assert!(err.contains("실행파일이 없다"), "{err}");
     }
     assert_eq!(
@@ -201,7 +201,7 @@ fn validate_only_is_an_availability_check_and_nothing_else() {
         .env("MANIFEST_CONTRACT_BIN", f.root.join("missing"))
         .env("MANIFEST_CONTRACT_VALIDATE_ONLY", "1"));
     assert_eq!(
-        code, 2,
+        code, 127,
         "an unavailable program fails the availability check: {err}"
     );
     // Any other value is not an availability check: the program starts and does not see the variable.
@@ -274,7 +274,7 @@ fn the_callers_show_the_launcher_guidance_and_propagate_its_status() {
             .caller(script)
             .env("MANIFEST_CONTRACT_BIN", f.root.join("missing"))
             .args(&args));
-        assert_eq!(code, 2, "{script}: {err}");
+        assert_eq!(code, 127, "{script}: {err}");
         assert!(
             err.contains("[manifest_contract] ERROR Rust 실행파일이 없다/실행 불가"),
             "{script}: {err}"

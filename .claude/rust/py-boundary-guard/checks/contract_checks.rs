@@ -84,10 +84,10 @@ const LAUNCHERS: [(&str, &str); 3] = [
     ),
 ];
 
-/// Every launcher refuses an absent executable with exit 2 and starts nothing (the hook fails closed on it). The probe is
-/// `--help`, which every real bin answers with exit 0, so the 2 comes from the absent override, not from the bin.
+/// Every launcher refuses an absent executable with exit 127 and starts nothing (the hook fails closed on it). The probe is
+/// `--help`, which every real bin answers with exit 0, so the 127 comes from the absent override, not from the bin.
 #[test]
-fn launchers_exist_and_an_absent_executable_is_exit_2() {
+fn launchers_exist_and_an_absent_executable_is_exit_127() {
     let r = repo("absent");
     for (launcher, var) in LAUNCHERS {
         assert!(root().join(launcher).is_file(), "{launcher}");
@@ -98,7 +98,7 @@ fn launchers_exist_and_an_absent_executable_is_exit_2() {
             &r.0,
             &["--help"],
         );
-        assert_eq!(code(&out), Some(2), "{launcher}");
+        assert_eq!(code(&out), Some(127), "{launcher}");
         assert_eq!(text(&out.stdout), "", "{launcher}");
     }
 }

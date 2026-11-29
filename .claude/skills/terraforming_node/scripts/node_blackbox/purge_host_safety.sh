@@ -10,7 +10,7 @@
 #     sudo grep -c 'crashkernel=\|reserve_mem=\|ramoops\.' /boot/grub/grub.cfg   # 0 is clean
 #   Exit codes: 0 = success (including dry-run) or help · 1 = precondition, removal or verification failure ·
 #   2 = invalid arguments.
-# A missing or non-ELF executable is an explicit error (status 2 + build guidance) before anything else happens.
+# A missing or non-ELF executable is an explicit error (127 if missing, 126 if unusable, with build guidance) before anything else happens.
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SDIR_RAW="${SELF%/*}"; [ -n "$SDIR_RAW" ] || SDIR_RAW=/ ;; *) SDIR_RAW=. ;; esac
@@ -22,13 +22,16 @@ BIN="${TERRAFORMING_BIN_DIR:-$BB_RUST}/bb_host"
 if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
   printf '[purge] ERROR Rust 실행파일이 없다/실행 불가: %s\n' "$BIN" >&2
   printf '[purge] 먼저 Terraform Rust install/check 후 실행: bash %q\n' "$BB_BUILD" >&2
-  exit 2
+  if [ ! -e "$BIN" ]; then
+    exit 127
+  fi
+  exit 126
 fi
 magic=''
 IFS= read -r -N 4 magic < "$BIN" || :
 if [ "$magic" != $'\177ELF' ]; then
   printf '[purge] ERROR Rust 실행파일이 ELF 가 아니다: %s\n' "$BIN" >&2
-  exit 2
+  exit 126
 fi
 # The executable resolves the repository (node id, seed) from this path.
 export TERRAFORMING_OWNER_PATH="$SDIR/purge_host_safety.sh"

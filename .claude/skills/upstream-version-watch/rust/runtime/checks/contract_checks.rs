@@ -266,8 +266,8 @@ fn scripts(name: &str) -> String {
     format!(".claude/skills/upstream-version-watch/scripts/{name}")
 }
 
-/// Every launcher exists; an empty `EASY_VLLM_UPSTREAM_RUNTIME_ROOT` and a root without the executable are exit 2 with
-/// nothing on stdout; a root holding the build starts the bin. policy-distribution's `--help` loop needs exit 0.
+/// An empty `EASY_VLLM_UPSTREAM_RUNTIME_ROOT` is exit 2 and a missing executable is exit 127.
+/// Both leave stdout empty. A root holding the build starts the binary.
 #[test]
 fn launchers_and_the_runtime_root_override() {
     let s = scratch("launch");
@@ -276,11 +276,11 @@ fn launchers_and_the_runtime_root_override() {
     std::fs::create_dir_all(&empty_root).unwrap();
     for (launcher, _) in LAUNCHERS {
         assert!(root().join(launcher).is_file(), "{launcher}");
-        for bad in [Path::new(""), empty_root.as_path()] {
+        for (bad, expected) in [(Path::new(""), 2), (empty_root.as_path(), 127)] {
             let out = launch(bad, &s.0, launcher, &["--help"]);
             assert_eq!(
                 out.status.code(),
-                Some(2),
+                Some(expected),
                 "{launcher} with runtime root {bad:?}"
             );
             assert_eq!(text(&out.stdout), "", "{launcher}");

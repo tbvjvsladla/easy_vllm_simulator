@@ -81,9 +81,9 @@ fn builtin_self_test_passes() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "[evidence_publisher] self-test PASS\n");
 }
 
-/// The launcher refuses to start without its native executable (exit 2 + build guidance, never an interpreter).
+/// The launcher refuses to start without its native executable (exit 127 and build guidance).
 #[test]
-fn launcher_without_binary_is_exit_2() {
+fn launcher_without_binary_is_exit_127() {
     let dir = crate_dir();
     let repo = dir.parent().and_then(|p| p.parent()).and_then(|p| p.parent()).unwrap().to_path_buf();
     let out = Command::new("bash")
@@ -92,7 +92,7 @@ fn launcher_without_binary_is_exit_2() {
         .env("EVIDENCE_PUBLISHER_BIN", "/nonexistent/evidence_publisher")
         .output()
         .expect("run launcher");
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(127));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("[evidence_publisher] ERROR Rust 실행파일이 없다/실행 불가") && err.contains("build_rust_packages.sh"), "{err}");
 }

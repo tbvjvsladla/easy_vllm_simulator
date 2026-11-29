@@ -629,7 +629,7 @@ fn self_test() -> i32 {
     ];
     let lines: Vec<String> = py::splitlines(&fixture.join("\n"));
     let Ok((mut samples, events, c)) = parse_journal(&lines) else {
-        return 2;
+        return 1;
     };
     compute_rates(&mut samples);
     let lat = kill_latency_bounds(&samples, &events, 20000);
@@ -683,7 +683,7 @@ fn self_test() -> i32 {
     if ok {
         0
     } else {
-        2
+        1
     }
 }
 

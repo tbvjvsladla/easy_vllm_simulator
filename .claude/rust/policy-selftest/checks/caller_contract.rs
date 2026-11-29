@@ -58,10 +58,10 @@ fn launch(launcher: &Path, var: &str, bin: &str, cwd: &Path, args: &[&str]) -> O
         .unwrap()
 }
 
-/// The hook fails closed on an absent executable: each launcher answers exit 2 with nothing on stdout, so a missing
+/// The hook fails closed on an absent executable: each launcher answers exit 127 with nothing on stdout, so a missing
 /// build can never read as "tripwires passed".
 #[test]
-fn an_absent_executable_is_exit_2_with_nothing_on_stdout() {
+fn an_absent_executable_is_exit_127_with_nothing_on_stdout() {
     let s = scratch("absent");
     for (rel, var) in [
         (RUNTIME_REL, "RUNTIME_SELFTEST_BIN"),
@@ -71,7 +71,7 @@ fn an_absent_executable_is_exit_2_with_nothing_on_stdout() {
         let launcher = root().join(rel);
         assert!(launcher.is_file(), "{rel}");
         let out = launch(&launcher, var, "/nonexistent/bin", &s.0, &["--tripwires-only"]);
-        assert_eq!(out.status.code(), Some(2), "{rel}: {}", text(&out.stderr));
+        assert_eq!(out.status.code(), Some(127), "{rel}: {}", text(&out.stderr));
         assert_eq!(text(&out.stdout), "", "{rel}");
     }
 }

@@ -14,7 +14,7 @@ global	exit	*	127	실행파일 없음(셸 예약)	fixed	-	h32 E1	evs-rust-261122
 global	exit	*	128+N	신호 N 으로 끝남(129 HUP · 130 INT · 143 TERM)	fixed	-	h30 결정 4	evs-rust-261122:h30
 role-contract	status	build_method	docker	Docker 설치 정책 또는 해당 런의 실행 방식	fixed	-	.claude/rust/role-contract/src/build_method.rs	evs-rust-261122:h21
 role-contract	status	build_method	native	호스트 uv + venv 설치 정책 또는 해당 런의 실행 방식	fixed	-	.claude/rust/role-contract/src/build_method.rs	evs-rust-261122:h22
-launcher	exit	*	2	런처 공통 형식 "ELF 없음·실행 불가 → 2"(약 234곳) — 정본은 127·126(E1). 런처를 옮기는 cell 이 없어 c21 이 모아 고친다	clash-pending	c21-clash-cleanup	.claude/rust/runtime-support/contract/consumers.md「런처와 환경 변수」;.claude/skills/terraforming_node/scripts/manifest_contract.sh:5	evs-rust-261122:h32
+launcher	exit	*	2	공통 런처 실행파일 부재·실행 불가를 2 로 합치던 옛 코드 — 127·126(E1)으로 분리	retired	c21-clash-cleanup	.claude/skills/terraforming_node/scripts/manifest_contract.sh;.claude/policies/runtime/completion_gate.sh	evs-rust-261122:h32
 # ── adversarial-benchmark
 exec	exit	lite_bench.sh	3	serve 미가동	fixed	-	.claude/skills/adversarial-benchmark/scripts/lite_bench.sh:172	-
 exec	exit	lite_bench.sh	4	정체성·Flag 게이트(info-only) — resolve_topology 3 도 4 로 바꿔 낸다(K16)	fixed	-	.claude/skills/adversarial-benchmark/scripts/lite_bench.sh:102	-
@@ -22,8 +22,8 @@ exec	exit	lite_bench.sh	5	리포트·lite 인증서 발행 실패(측정·판정
 exec	exit	lite_bench.sh	6	lite 불통과 ① 측정 경로 불성립(raw lite_verdict 가 단일 권위)	fixed	-	.claude/skills/adversarial-benchmark/scripts/lite_bench.sh:322	-
 exec	exit	lite_bench.sh	7	lite 불통과 ② 서버 응답 실패	fixed	-	.claude/skills/adversarial-benchmark/scripts/lite_bench.sh:37	-
 exec	exit	lite_bench.sh	8	Native GuideLLM resource decision pending before lite	fixed	c23-build-method	.claude/skills/adversarial-benchmark/scripts/lite_bench.sh	evs-rust-261122:h25
-exec	exit	lite_metrics	6	lite_verdict measurement_path_failed 를 6 으로 대응 — 종료 코드로 나가는지 확인되지 않음	clash-pending	c17-value-s5-adversarial	.claude/skills/adversarial-benchmark/rust/src/lite_metrics.rs:1048	evs-rust-261122:h30
-exec	exit	lite_metrics	7	lite_verdict server_failed 를 7 로 대응 — 종료 코드로 나가는지 확인되지 않음	clash-pending	c17-value-s5-adversarial	.claude/skills/adversarial-benchmark/rust/src/lite_metrics.rs:1049	evs-rust-261122:h30
+exec	exit	lite_metrics	6	lite_exit 6 은 measurement_path_failed 에 대한 기록 값이다. lite_metrics 프로세스는 이 값을 내지 않는다	retired	c17-value-s5-adversarial	.claude/skills/adversarial-benchmark/rust/src/lite_metrics_cli.rs;.claude/skills/adversarial-benchmark/scripts/lite_bench.sh	evs-rust-261122:h30
+exec	exit	lite_metrics	7	lite_exit 7 은 server_failed 에 대한 기록 값이다. lite_metrics 프로세스는 이 값을 내지 않는다	retired	c17-value-s5-adversarial	.claude/skills/adversarial-benchmark/rust/src/lite_metrics_cli.rs;.claude/skills/adversarial-benchmark/scripts/lite_bench.sh	evs-rust-261122:h30
 exec	exit	sweep_bench.sh	3	판정점(레벨 1) 측정 불가	fixed	-	.claude/skills/adversarial-benchmark/scripts/sweep_bench.sh:576	-
 exec	exit	sweep_bench.sh	6	lite_bench 6 을 그대로 전달(측정 경로 불성립)	fixed	-	.claude/rules/workflow.md 실패 라우팅	-
 exec	exit	sweep_bench.sh	7	lite_bench 7 을 그대로 전달(서버 응답 실패)	fixed	-	.claude/rules/workflow.md 실패 라우팅	-
@@ -41,11 +41,11 @@ exec	exit	run_bench.sh	8	Native GuideLLM resource decision pending	fixed	c23-bui
 exec	exit	bench_shell	8	Native GuideLLM resource decision pending	fixed	c23-build-method	.claude/skills/adversarial-benchmark/rust/src/bench_shell/native_resource.rs	evs-rust-261122:h25
 exec	exit	native_health_probes.sh	4	필수 도구 부재(/bin/bash·coreutils)	fixed	-	.claude/skills/adversarial-benchmark/scripts/native_health_probes.sh:21	-
 exec	exit	sweep_stop	3	정지 판정(stopped_by 가 비지 않음). 옛 consumers.md 의 "사실 없음"은 틀렸다(K23, 표로 해소)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/evaluate.rs:118	evs-rust-261122:h30
-exec	exit	resolve_topology	3	manifest 없음(미테라포밍) — 같은 뜻의 이름이 EXIT_NO_MANIFEST·EXIT_UNTERRAFORMED·리터럴 3 으로 흩어짐(K03)	clash-pending	c14-value-s2-role-tf	.claude/skills/adversarial-benchmark/rust/src/resolve_topology.rs:51	evs-rust-261122:h30
+exec	exit	resolve_topology	3	manifest 없음(미테라포밍, EXIT_UNTERRAFORMED) — resolve_topology 실행파일의 결과(K03)	fixed	c14-value-s2-role-tf	.claude/skills/adversarial-benchmark/rust/src/resolve_topology.rs;.claude/skills/adversarial-benchmark/scripts/run_bench.sh	evs-rust-261122:h30
 exec	exit	resolve_topology	5	계약 위반·모호·판정기 부재	fixed	-	.claude/skills/adversarial-benchmark/rust/src/resolve_topology.rs:53	-
-exec	exit	resolve_bench_tool	3	생성 경로 미추적(옛 consumers.md 는 '도구 부재')	clash-pending	c17-value-s5-adversarial	.claude/rust/runtime-support/contract/consumers.tsv:1451	evs-rust-261122:h30
+exec	exit	resolve_bench_tool	3	로컬 계측 도구 이미지 부재(RC_ABSENT) — status=absent 와 함께 반환	fixed	c17-value-s5-adversarial	.claude/skills/adversarial-benchmark/rust/src/bench_tool_pin.rs;.claude/rust/policy-predicates/src/claims_text.rs	evs-rust-261122:h30
 exec	exit	manifest_contract	2	실행 준비 실패(EXIT_CONTROL_FAILURE=2) — 같은 이름이 scan_node 에서는 3(K01), 입력 탓인지 실행 탓인지 미정(K33)	clash-pending	c17-value-s5-adversarial	.claude/skills/adversarial-benchmark/rust/src/manifest_contract.rs:36	evs-rust-261122:h30
-exec	exit	manifest_contract	3	manifest 없음(EXIT_NO_MANIFEST, K03)	clash-pending	c14-value-s2-role-tf	.claude/rust/role-contract/src/manifest_gate.rs:31	evs-rust-261122:h30
+exec	exit	manifest_contract	3	manifest 없음(EXIT_NO_MANIFEST, K03)	fixed	c14-value-s2-role-tf	.claude/rust/role-contract/src/manifest_gate_cli.rs;.claude/rust/policy-predicates/src/claims_tf.rs	evs-rust-261122:h30
 exec	exit	manifest_contract	4	Flag 미발행	fixed	-	.claude/rust/role-contract/src/manifest_gate.rs:32	-
 exec	exit	manifest_contract	5	Flag 있으나 필드 누락·무효	fixed	-	.claude/rust/role-contract/src/manifest_gate.rs:33	-
 exec	exit	manifest_contract	6	토폴로지 불일치	fixed	-	.claude/rust/role-contract/src/manifest_gate.rs:34	-
@@ -56,7 +56,7 @@ library	exit	role-contract	5	계약 위반(EXIT_CONTRACT_VIOLATION) — 같은 5
 exec	exit	scan_node	3	이식이 나르지 않는 경계·제어 실패, 또는 서브 manifest 조립·확인 거부 — 뜻 둘·이름 셋(K04) · EXIT_CONTROL_FAILURE=3(K01)	clash-pending	c17-value-s5-adversarial	.claude/skills/adversarial-benchmark/rust/src/scan_node_cli.rs:33;.claude/skills/adversarial-benchmark/rust/src/scan_node_assemble.rs:28	evs-rust-261122:h30
 exec	exit	scan_node	4	--narrow-env-mode 미교정(unknown)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/scan_node_cli.rs:43	-
 exec	exit	scan_node	5	서브 manifest 무효	fixed	-	.claude/skills/adversarial-benchmark/rust/src/scan_node_assemble.rs:29	-
-exec	exit	campaign_init	2	셀 출처 precheck 거부(검사 실패를 2 로 냄) — broad_search.sh 가 그대로 전달(K19)	clash-pending	c17-value-s5-adversarial	.claude/skills/adversarial-benchmark/rust/src/campaign_write.rs:6469	evs-rust-261122:h30
+exec	exit	campaign_init	2	셀 출처 precheck 거부의 옛 코드 — 1 및 JSON status=refused 를 broad_search.sh 가 함께 읽는다(K19)	retired	c17-value-s5-adversarial	.claude/skills/adversarial-benchmark/rust/src/campaign_write.rs;.claude/skills/adversarial-benchmark/scripts/broad_search.sh	evs-rust-261122:h30
 exec	exit	campaign_init	4	그라운딩 백스톱 불통과(LIBRARY_GROUNDING_FAIL_CLOSED C2)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/campaign_write.rs:6514	-
 exec	exit	render_sweep_map	3	순위 필드 거부	fixed	-	.claude/skills/adversarial-benchmark/rust/src/reporting_cli.rs:432	-
 exec	exit	publish_benchmark_record	3	lite_verdict 가 통과가 아니라 lite 인증서 미발행	fixed	-	.claude/skills/adversarial-benchmark/rust/src/reporting_cli.rs:685	-
@@ -70,31 +70,31 @@ exec	exit	bb_host	3	verify crash test 거부(전제 불충족)	fixed	-	.claude/s
 exec	exit	install_netconsole.sh	1	실행 전제 또는 netconsole 적재 확인 실패(전역 1, K11)	fixed	-	.claude/skills/terraforming_node/scripts/host_safety/install_netconsole.sh:117	evs-rust-261122:h30
 exec	exit	install_netconsole.sh	2	모르는 인자(전역 2, K09)	fixed	-	.claude/skills/terraforming_node/scripts/host_safety/install_netconsole.sh:26	evs-rust-261122:h30
 exec	exit	node_identity	2	CLI 사용법·입력 오류(bb_host identity, 전역 2)	fixed	-	.claude/skills/terraforming_node/rust/src/hostsafety.rs:112;h30 결정 12	evs-rust-261122:h30
-exec	exit	regen_envelope	2	--self-test 실패를 2 로 냄 — 1(K08)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/rust/src/regen_envelope.rs:1245	evs-rust-261122:h30
-exec	exit	regen_envelope	3	envelope 키 불일치·재생성 검증 오류 — 전역 1 과 같은 뜻(K29, E2: 1 로 접는다)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/rust/src/regen_envelope.rs:773;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서브 런처 ssh 통로	evs-rust-261122:h32
-exec	exit	agent_guard	2	--self-test 실패를 2 로 냄 — 1(K08)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/rust/src/agent_guard.rs:825	evs-rust-261122:h30
-exec	exit	blackbox_collect	2	--self-test 실패를 2 로 냄 — 1(K08)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/rust/src/blackbox_collect.rs:954	evs-rust-261122:h30
-exec	exit	blackbox_eta	2	--self-test 실패를 2 로 냄 — 1(K08)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/rust/src/blackbox_eta.rs:1211	evs-rust-261122:h30
-exec	exit	blackbox_events	2	--self-test 실패를 2 로 냄 — 1(K08)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/rust/src/blackbox_events.rs:953	evs-rust-261122:h30
-exec	exit	blackbox_thermal	2	--self-test 실패를 2 로 냄 — 1(K08)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/rust/src/blackbox_thermal.rs:865	evs-rust-261122:h30
-exec	exit	logs_lifecycle	2	--self-test 실패를 2 로 냄 — 1(K08)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/rust/src/logs_lifecycle.rs:724	evs-rust-261122:h30
-exec	exit	seed_from_journal	2	--self-test 실패를 2 로 냄 — 1(K08)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/rust/src/seed_journal.rs:738	evs-rust-261122:h30
-exec	exit	mem_watchdog	2	--self-test 실패(K08)와 '무장 거부'(K30)를 사용법 오류와 같은 2 로 냄	clash-pending	c4-terraforming	.claude/skills/terraforming_node/rust/src/hostsafety/mem_watchdog.rs:379;.claude/skills/terraforming_node/scripts/host_safety/mem_watchdog.sh:7;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서브 런처 ssh 통로	evs-rust-261122:h30
-exec	exit	adversarial_stress	2	--self-test 실패를 2 로 냄 — 1(K08)	clash-pending	c19-value-s2b-terraforming	.claude/skills/terraforming_node/rust/src/stress.rs:395	evs-rust-261122:h30
+exec	exit	regen_envelope	2	--self-test 실패의 옛 코드 — 1(K08)	retired	c4-terraforming	.claude/skills/terraforming_node/rust/src/regen_envelope.rs	evs-rust-261122:h30
+exec	exit	regen_envelope	3	envelope 키 불일치·재생성 검증 오류의 옛 코드 — 1 로 통일(E2)	retired	c4-terraforming	.claude/skills/terraforming_node/rust/src/regen_envelope.rs	evs-rust-261122:h32
+exec	exit	agent_guard	2	--self-test 실패의 옛 코드 — 1(K08)	retired	c4-terraforming	.claude/skills/terraforming_node/rust/src/agent_guard.rs	evs-rust-261122:h30
+exec	exit	blackbox_collect	2	--self-test 실패의 옛 코드 — 1(K08)	retired	c4-terraforming	.claude/skills/terraforming_node/rust/src/blackbox_collect.rs	evs-rust-261122:h30
+exec	exit	blackbox_eta	2	--self-test 실패의 옛 코드 — 1(K08)	retired	c4-terraforming	.claude/skills/terraforming_node/rust/src/blackbox_eta.rs	evs-rust-261122:h30
+exec	exit	blackbox_events	2	--self-test 실패의 옛 코드 — 1(K08)	retired	c4-terraforming	.claude/skills/terraforming_node/rust/src/blackbox_events.rs	evs-rust-261122:h30
+exec	exit	blackbox_thermal	2	--self-test 실패의 옛 코드 — 1(K08)	retired	c4-terraforming	.claude/skills/terraforming_node/rust/src/blackbox_thermal.rs	evs-rust-261122:h30
+exec	exit	logs_lifecycle	2	--self-test 실패의 옛 코드 — 1(K08)	retired	c4-terraforming	.claude/skills/terraforming_node/rust/src/logs_lifecycle.rs	evs-rust-261122:h30
+exec	exit	seed_from_journal	2	--self-test 실패의 옛 코드 — 1(K08)	retired	c4-terraforming	.claude/skills/terraforming_node/rust/src/seed_journal.rs	evs-rust-261122:h30
+exec	exit	mem_watchdog	2	--self-test 실패와 무장 실행 실패의 옛 코드 — 1(K08·K30). 잘못된 인자는 사용법 2	retired	c4-terraforming	.claude/skills/terraforming_node/rust/src/hostsafety/mem_watchdog.rs	evs-rust-261122:h30
+exec	exit	adversarial_stress	2	--self-test 실패의 옛 코드 — 1(K08)	retired	c19-value-s2b-terraforming	.claude/skills/terraforming_node/rust/src/stress.rs	evs-rust-261122:h30
 exec	exit	adversarial_stress	3	연결 오류 > 성공(서빙 사망 의심)	fixed	-	.claude/skills/terraforming_node/rust/src/stress.rs:565	-
-exec	exit	bootstrap_canary	2	--self-test 실패를 2 로 냄 — 1(K08)	clash-pending	c19-value-s2b-terraforming	.claude/skills/terraforming_node/rust/src/bootstrap_canary.rs:943	evs-rust-261122:h30
+exec	exit	bootstrap_canary	2	--self-test 실패의 옛 코드 — 1(K08)	retired	c19-value-s2b-terraforming	.claude/skills/terraforming_node/rust/src/bootstrap_canary.rs	evs-rust-261122:h30
 exec	exit	bootstrap_canary	4	native 결과가 JSON 이 아님·미증명	fixed	-	.claude/skills/terraforming_node/rust/src/bootstrap_canary.rs:1079	-
-exec	exit	render_sub_env	3	manifest 없음과 verify-sub-assembly 입력 거부·기록 쓰기 실패가 같은 3(K28·K03)	clash-pending	c14-value-s2-role-tf	.claude/skills/terraforming_node/rust/src/render_sub_env.rs:1839;.claude/skills/terraforming_node/rust/src/sub_supervision.rs:126	evs-rust-261122:h30
+exec	exit	render_sub_env	3	manifest 없음 — verify-sub-assembly 의 입력 오류는 2, 검사·기록 실패는 1(K28·K03)	fixed	c14-value-s2-role-tf	.claude/skills/terraforming_node/rust/src/render_sub_env.rs;.claude/skills/terraforming_node/rust/src/sub_supervision.rs	evs-rust-261122:h30
 exec	exit	render_sub_env	5	토폴로지 규칙 불일치(TOPOLOGY_RULES_MISMATCH)	fixed	-	.claude/skills/terraforming_node/rust/src/render_sub_env.rs:1833	-
 exec	exit	library_access	3	차단(EXIT_BLOCKED)	fixed	-	.claude/skills/terraforming_node/rust/src/library_access.rs:42;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서고 접근자	-
 exec	exit	check_sub_hint_equip	3	미준비·push 전송 차단(서브에서 돌고 메인이 rc 로 판정)	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:34;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서브 정비 호출	-
 exec	exit	check_sub_hint_equip	4	장착 실패	fixed	-	.claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs:35	-
 exec	exit	staleness_gate	4	preflight 필요	fixed	-	.claude/skills/terraforming_node/rust/src/staleness_gate.rs:14	-
 exec	exit	agent_card_contract	5	카드 계약 위반	fixed	-	.claude/skills/terraforming_node/rust/src/agent_card.rs:16	-
-exec	exit	agent_control	4	provider 실행 실패 — codex 쪽은 이름 없는 리터럴 4·5·124 를 쓴다(K06)	clash-pending	c21-clash-cleanup	.claude/skills/terraforming_node/rust/src/provider_claude_code.rs:22;.claude/skills/terraforming_node/rust/src/provider_codex_cli.rs:237	evs-rust-261122:h30
-exec	exit	agent_control	5	provider 출력 형식 오류	fixed	-	.claude/skills/terraforming_node/rust/src/provider_claude_code.rs:23	-
-exec	exit	agent_control	124	타임아웃(GNU timeout 관례 값, K26)	clash-pending	c4-terraforming	.claude/skills/terraforming_node/rust/src/provider_claude_code.rs:24	evs-rust-261122:h30
-exec	exit	relay	2	서브 status≠completed(과업 결과)를 2 로 냄(K18)	clash-pending	c11-a2a-report-defects	.claude/skills/terraforming_node/rust/src/relay/dispatch.rs:1318	evs-rust-261122:h30
+exec	exit	agent_control	4	provider 실행 실패(EXIT_EXECUTION_FAILED, K06)	fixed	c21-clash-cleanup	.claude/skills/terraforming_node/rust/src/agent_control.rs;.claude/skills/terraforming_node/rust/src/provider_codex_cli.rs	evs-rust-261122:h30
+exec	exit	agent_control	5	provider 출력 형식 오류	fixed	-	.claude/skills/terraforming_node/rust/src/agent_control.rs	-
+exec	exit	agent_control	124	provider 타임아웃(EXIT_TIMEOUT, GNU timeout 관례, K26)	fixed	c4-terraforming	.claude/skills/terraforming_node/rust/src/agent_control.rs;.claude/skills/terraforming_node/rust/src/provider_codex_cli.rs	evs-rust-261122:h30
+exec	exit	relay	2	완료되지 않은 서브 과업 결과의 옛 코드 — 1(K18)	retired	c11-a2a-report-defects	.claude/skills/terraforming_node/rust/src/relay/dispatch.rs	evs-rust-261122:h30
 exec	exit	relay	3	정지(재발급 보류·예산 소진·러너 사다리 소진)	fixed	-	.claude/skills/terraforming_node/rust/src/relay/dispatch.rs:607	-
 exec	exit	relay	4	서브 리포트 JSON 없음	fixed	-	.claude/skills/terraforming_node/rust/src/relay/dispatch.rs:1299	-
 exec	exit	relay	5	러너 평면 실패(runner_unavailable)	fixed	-	.claude/skills/terraforming_node/rust/src/relay/dispatch.rs:1291	-
@@ -119,8 +119,8 @@ exec	exit	sync_to_sub.sh	13	서브 hint push 전송 차단(거래 마감 뒤) �
 exec	exit	sync_to_sub.sh	98	서브 sub_runner retirement-scan 의 비0 을 내부 98 로 바꾼 뒤 2 로 냄(K13)	clash-pending	x1-sync-common	.claude/skills/upstream-version-watch/scripts/sync_to_sub.sh:1114;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서브 정비 호출	evs-rust-261122:h30
 exec	exit	sync_to_sub.sh	130	INT·TERM 둘 다 130 — TERM 은 143(K12)	clash-pending	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/sync_to_sub.sh:1279	evs-rust-261122:h30
 exec	exit	fetch_sub_docs.sh	3	SSH 불가·서브 docs 판독 불가	fixed	-	.claude/skills/upstream-version-watch/scripts/fetch_sub_docs.sh:125	-
-exec	exit	fetch_sub_docs.sh	4	서브 주소 미해소 — --topology 값 오류도 4(사용법이라 2 여야 한다, K14)	clash-pending	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/fetch_sub_docs.sh:73	evs-rust-261122:h30
-exec	exit	sync_branches.sh	2	completion_gate 런처 부재를 2 로 냄(E1: 실행파일 없음은 127) · 인자 오류 2 는 전역 뜻	clash-pending	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/sync_branches.sh:348	evs-rust-261122:h32
+exec	exit	fetch_sub_docs.sh	4	서브 주소 미해소 — 잘못된 --topology 는 전역 사용법 2(K14)	fixed	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/fetch_sub_docs.sh	evs-rust-261122:h30
+exec	exit	sync_branches.sh	2	completion_gate 런처 부재의 옛 코드 — 127(E1). 인자 오류 2 는 전역 뜻	retired	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/sync_branches.sh	evs-rust-261122:h32
 exec	exit	sync_branches.sh	3	전제 실패(레포·브랜치·판정기 판본·allowlist 충돌)	fixed	-	.claude/skills/upstream-version-watch/scripts/sync_branches.sh:308	-
 exec	exit	sync_branches.sh	4	relocation tombstone·replacement 불일치	fixed	-	.claude/skills/upstream-version-watch/scripts/sync_branches.sh:841	-
 exec	exit	sync_branches.sh	7	갈라진 파일(cherry-pick 선행 필요)	fixed	-	.claude/skills/upstream-version-watch/scripts/sync_branches.sh:649	-
@@ -133,14 +133,14 @@ exec	exit	single_serve_up.sh	2	단계 실패를 2 로 냄 — 1(K15) · budget_p
 exec	exit	single_serve_up.sh	3	설정·통로 부재	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:115	-
 exec	exit	single_serve_up.sh	4	예산 선판정(감시기) 거부(budget_preflight 4 를 그대로 냄)	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:171	-
 exec	exit	single_serve_up.sh	5	health 타임아웃(정리됨)	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:374	-
-exec	exit	single_serve_down.sh	2	일부 단계 실패(부분 회수)를 2 로 냄 — 1(K15)	clash-pending	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/single_serve_down.sh:253	evs-rust-261122:h30
+exec	exit	single_serve_down.sh	2	일부 단계 실패(부분 회수)의 옛 코드 — 1(K15)	retired	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/single_serve_down.sh	evs-rust-261122:h30
 exec	exit	single_serve_down.sh	3	설정·통로 부재	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_down.sh:34	-
-exec	exit	multinode_serve_smoke.sh	2	이미지 빌드·스모크 실패를 2 로 냄 — 1(K15) · 정본 워치독 파일 부재 → 2(E1: 127)	clash-pending	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:497;.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:574	evs-rust-261122:h32
+exec	exit	multinode_serve_smoke.sh	2	이미지 빌드·스모크 실패의 옛 코드 — 1(K15). 정본 워치독 파일 부재는 127(E1)	retired	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh	evs-rust-261122:h32
 exec	exit	multinode_serve_smoke.sh	3	NAS·설정 실패(check_smoke_model 7 을 3 으로 바꿔 냄, K16)	fixed	-	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:101	-
 exec	exit	multinode_serve_smoke.sh	4	예산 선언 실패(진입 차단)	fixed	-	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh:882	-
-exec	exit	multinode_comms_smoke.sh	2	빌드·통신 실패를 2 로 냄 — 1(K15)	clash-pending	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/multinode_comms_smoke.sh:82	evs-rust-261122:h30
+exec	exit	multinode_comms_smoke.sh	2	빌드·통신 검사 실패의 옛 코드 — 1(K15)	retired	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/multinode_comms_smoke.sh	evs-rust-261122:h30
 exec	exit	multinode_comms_smoke.sh	3	설정·해소 실패	fixed	-	.claude/skills/upstream-version-watch/scripts/multinode_comms_smoke.sh:35	-
-exec	exit	container_inventory.sh	2	docker 조회 불가(판정 불가)를 2 로 냄 — 1(K21)	clash-pending	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/container_inventory.sh:36	evs-rust-261122:h30
+exec	exit	container_inventory.sh	2	Docker 조회 실패의 옛 코드 — 1(K21)	retired	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/container_inventory.sh	evs-rust-261122:h30
 exec	exit	check_smoke_model	2	모델 부재(사실 부재)를 2 로 냄 — 새 exec 값으로(K17)	clash-pending	c16-value-s4-upstream	.claude/skills/upstream-version-watch/rust/runtime/src/smoke_model.rs:599	evs-rust-261122:h30
 exec	exit	check_smoke_model	3	설정·NAS 해소 실패 — --topology/--base 누락(사용법)도 3(K17)	clash-pending	c16-value-s4-upstream	.claude/skills/upstream-version-watch/rust/runtime/src/smoke_model.rs:616	evs-rust-261122:h30
 exec	exit	check_smoke_model	7	적재 전 RAM 게이트 거부	fixed	-	.claude/rust/runtime-support/contract/consumers.tsv:674	-
@@ -155,10 +155,10 @@ exec	exit	judge_version_delta	3	델타 수집 실패(--repo-cache 없음·로컬
 exec	exit	judge_version_delta	4	UNDETERMINED(옛 workflow.md 의 "비-0 = 수집 실패"는 틀렸다, K24 — 표로 해소)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/judge_delta.rs:85	evs-rust-261122:h32
 exec	exit	layer_ledger	5	divergence 있음, 또는 append·validate rejected	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/layer_ledger.rs:1591	-
 exec	exit	push_branches	5	push 실패	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/push_branches.rs:180	-
-exec	exit	native_multinode_serve	3	실패(EXIT_FAIL) — 전역 1 과 같은 뜻(K29, E2: 1 로 접는다)	clash-pending	c16-value-s4-upstream	.claude/skills/upstream-version-watch/rust/runtime/src/native_multinode.rs:31	evs-rust-261122:h32
+exec	exit	native_multinode_serve	3	일반 실행 실패의 옛 코드 — 1(E2)	retired	c16-value-s4-upstream	.claude/skills/upstream-version-watch/rust/runtime/src/native_multinode.rs	evs-rust-261122:h32
 exec	exit	native_multinode_serve	4	fail-closed(소유 정체 불명)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/native_multinode.rs:32	-
 exec	exit	native_remote	3	요청 거절(die) — 메인은 비0 을 거절로 읽고 stderr 꼬리를 사유로 싣는다(native_multinode.rs:754-757) · 0 은 요청 처리(결과 JSON)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/native_multinode/remote.rs:13;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」native multinode 고정 러너	-
-exec	exit	native_wheelhouse	3	검사 status≠PASS — 전역 1 과 같은 뜻(K29, E2: 1 로 접는다 · 서브 실행 루트에서 돈다)	clash-pending	c16-value-s4-upstream	.claude/skills/upstream-version-watch/rust/runtime/src/wheelhouse_cli.rs:146;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서브 러너 ELF 배달	evs-rust-261122:h32
+exec	exit	native_wheelhouse	3	검사 status≠PASS 의 옛 코드 — 1(E2)	retired	c16-value-s4-upstream	.claude/skills/upstream-version-watch/rust/runtime/src/wheelhouse_cli.rs;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서브 러너 ELF 배달	evs-rust-261122:h32
 exec	exit	sub_runner	1	retirement-scan 스캐너 실패(빈 목록·심볼릭 링크)	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/bin/sub_runner.rs:4;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서브 정비 호출	-
 exec	exit	sub_runner	9	prune-empty-dirs 의 prune 실패	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/bin/sub_runner.rs:57;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서브 정비 호출	-
 exec	exit	node_role_contract	5	계약 위반	fixed	-	.claude/skills/upstream-version-watch/rust/runtime/src/role_main.rs:338	-
@@ -172,13 +172,13 @@ exec	exit	recipe	4	Flag 미발행	fixed	-	.claude/rust/runtime-support/contract/
 predicate	exit	escalation_predicate	0	참 — predicate_1 성립(E4: 판정값을 종료 코드로 내는 술어 행)	fixed	-	.claude/rust/runtime-support/contract/consumers.tsv:176	evs-rust-261122:h32
 predicate	exit	escalation_predicate	1	거짓 — predicate_1 불성립. 그 밖의 비0 은 거절(E4)	fixed	-	.claude/rust/runtime-support/contract/consumers.tsv:176	evs-rust-261122:h32
 # ── hint-publisher · wiki-desk
-exec	exit	hint	2	completion_gate 실행 불가·출력 판독 불가를 2 로 냄 — 1(K20)	clash-pending	c5-hint-wiki	.claude/skills/hint-publisher/rust/src/evidence/e1.rs:879	evs-rust-261122:h30
+exec	exit	hint	2	completion_gate 실행 불가·출력 판독 불가의 옛 코드 — 1(K20)	retired	c5-hint-wiki	.claude/skills/hint-publisher/rust/src/evidence/e1.rs;.claude/skills/hint-publisher/rust/src/cli/ops.rs	evs-rust-261122:h30
 exec	exit	hint	4	로컬 태그 오브젝트 부재(EXIT_LOCAL_TAG_OBJECT_MISSING)	fixed	-	.claude/skills/hint-publisher/rust/src/catalog.rs:19	-
 exec	exit	cli.ts	4	서고 미도달로 입고 미뤄짐(not-yet-ingested)	fixed	-	.claude/skills/wiki-desk/src/remote.ts:23;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서고 접근자	-
-exec	exit	cli.ts	75	공유 잠금 중 남은 저널(배타로 재시도) — sysexits EX_TEMPFAIL 관례(K25)	clash-pending	c5-hint-wiki	.claude/skills/wiki-desk/src/concurrency.ts:21	evs-rust-261122:h30
+exec	exit	cli.ts	75	공유 잠금 중 남은 저널 — 배타 잠금으로 한 번 재시도(EX_TEMPFAIL, K25)	fixed	c5-hint-wiki	.claude/skills/wiki-desk/src/concurrency.ts;.claude/skills/wiki-desk/src/commands.ts	evs-rust-261122:h30
 exec	exit	gateway.ts	126	게이트웨이 거부 — 셸 예약 126 을 '거부'로 씀, 서브 remote.ts 가 그 rc 를 그대로 전달(K02)	clash-pending	c5-hint-wiki	.claude/skills/wiki-desk/src/gateway.ts:20;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서고 접근자	evs-rust-261122:h30
 exec	exit	doc_naming.ts	3	함수 오류(예외, JSON ok:false)	fixed	-	.claude/skills/wiki-desk/src/doc_naming.ts:142	-
-exec	exit	yaml11_oracle	3	stdin 읽기 실패·미지원 입력 — 입력 오류라 2 여야 한다(K22)	clash-pending	c5-hint-wiki	.claude/skills/wiki-desk/rust/src/main.rs:344	evs-rust-261122:h30
+exec	exit	yaml11_oracle	3	stdin 읽기 실패·미지원 입력의 옛 코드 — 2(K22)	retired	c5-hint-wiki	.claude/skills/wiki-desk/rust/src/main.rs	evs-rust-261122:h30
 # ── 판정·상태값: adversarial-benchmark
 adversarial-benchmark	verdict	verdict	PASS	verdict.json·인증서·스윕 판정: 루브릭 통과	fixed	-	.claude/skills/adversarial-benchmark/rust/src/verdict.rs:126	-
 adversarial-benchmark	verdict	verdict	REFUTE	루브릭 미달 반증(발행을 막지 않는다)	fixed	-	.claude/skills/adversarial-benchmark/rust/checks/contract_checks.rs:2711	-
