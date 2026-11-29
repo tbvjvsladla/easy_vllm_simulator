@@ -7,8 +7,8 @@
 //!
 //! The saved reference is read through `R41_ROLE_REFERENCE`. No Python, original or network is used; production code holds no case id or saved value.
 
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::PyValue;
+use upstream_runtime::tagged::read as loads;
+use upstream_runtime::tagged::Argument;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -19,21 +19,21 @@ fn reference() -> PathBuf {
     )
 }
 
-fn load(path: &Path) -> PyValue {
+fn load(path: &Path) -> Argument {
     loads(&std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
         .expect("saved JSON")
 }
 
-fn member<'a>(value: &'a PyValue, key: &str) -> Option<&'a PyValue> {
+fn member<'a>(value: &'a Argument, key: &str) -> Option<&'a Argument> {
     match value {
-        PyValue::Dict(members) => members.get(key),
+        Argument::Dict(members) => members.get(key),
         _ => None,
     }
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Argument) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Argument::Str(text) => text.to_utf8().expect("text"),
         other => panic!("a string was expected: {other:?}"),
     }
 }
@@ -106,7 +106,7 @@ fn selected_saved_cli_cases_through_the_normal_program() {
         let saved_root = saved_business(id);
         let mine = business.to_string_lossy().into_owned();
         let argv: Vec<String> = match member(&case_json, "argv") {
-            Some(PyValue::List(items)) => items[7..]
+            Some(Argument::List(items)) => items[7..]
                 .iter()
                 .map(|a| text_of(a).replace(&saved_root, &mine))
                 .collect(),
@@ -114,7 +114,7 @@ fn selected_saved_cli_cases_through_the_normal_program() {
         };
         let mut command = Command::new(&carrier);
         command.args(&argv).current_dir(&business).env_clear();
-        if let Some(PyValue::Dict(env)) = member(&case_json, "env") {
+        if let Some(Argument::Dict(env)) = member(&case_json, "env") {
             for (k, v) in env.iter() {
                 command.env(k.to_utf8().unwrap(), text_of(v));
             }
@@ -144,7 +144,7 @@ fn selected_saved_cli_cases_through_the_normal_program() {
             &mine,
         );
         let expected_code = match member(&case_json, "exit_code") {
-            Some(PyValue::Int(code)) => code.to_string().parse::<i32>().unwrap(),
+            Some(Argument::Int(code)) => code.to_string().parse::<i32>().unwrap(),
             other => panic!("{other:?}"),
         };
         assert_eq!(

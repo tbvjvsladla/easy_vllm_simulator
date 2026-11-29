@@ -25,9 +25,9 @@ use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::json::wire::{self, Record};
 use recipe_runtime::operation_record::truthy;
 use agent_runtime_support::decimal::{int_from_points, NumberError};
-use agent_runtime_support::pysort::{py_eq, same_or_eq};
+use crate::tagged::{equal, same_or_equal};
 use agent_runtime_support::text::{is_decimal_point, is_space_point, CodePointString as PyStr};
-use agent_runtime_support::pyvalue::{PyDict, PyValue, Typed};
+use crate::tagged::{ArgumentMap, Argument, SpecialKind};
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
@@ -72,8 +72,8 @@ pub struct Row {
     pub class: &'static str,
     pub module: &'static str,
     pub message: PyStr,
-    pub args: Vec<PyValue>,
-    pub attributes: Vec<(&'static str, PyValue)>,
+    pub args: Vec<Argument>,
+    pub attributes: Vec<(&'static str, Argument)>,
     pub at: Where,
 }
 
@@ -92,21 +92,21 @@ impl Raised {
         Raised::Exception(Box::new(Row {
             class,
             module: "builtins",
-            args: vec![PyValue::Str(message.clone())],
+            args: vec![Argument::Str(message.clone())],
             message,
             attributes: Vec::new(),
             at,
         }))
     }
 
-    fn missing_attribute(object: &PyValue, name: &'static str, at: Where) -> Raised {
+    fn missing_attribute(object: &Argument, name: &'static str, at: Where) -> Raised {
         let mut error = Raised::builtin(
             "AttributeError",
             &format!("'{}' object has no attribute '{name}'", object.type_name()),
             at,
         );
         if let Raised::Exception(row) = &mut error {
-            row.attributes = vec![("name", PyValue::str(name)), ("obj", object.clone())];
+            row.attributes = vec![("name", Argument::str(name)), ("obj", object.clone())];
         }
         error
     }
@@ -116,7 +116,7 @@ impl Raised {
         Raised::Exception(Box::new(Row {
             class: failure.class,
             module: "builtins",
-            args: vec![PyValue::Str(message.clone())],
+            args: vec![Argument::Str(message.clone())],
             message,
             attributes: Vec::new(),
             at: Where::Elsewhere,
@@ -189,7 +189,7 @@ pub fn release_of_text(text: &PyStr) -> Call<Option<Vec<BigInt>>> {
 }
 
 /// `release_tuple(v)` for any value: `str(v)` first.
-pub fn release_of(value: &PyValue) -> Call<Option<Vec<BigInt>>> {
+pub fn release_of(value: &Argument) -> Call<Option<Vec<BigInt>>> {
     release_of_text(&value.display_text())
 }
 
@@ -240,7 +240,7 @@ static GEN_CANDIDATES: Signature = Signature {
     rest: false,
 };
 
-fn plain(value: PyValue) -> Returned {
+fn plain(value: Argument) -> Returned {
     Returned {
         value,
         origin: None,
@@ -248,20 +248,20 @@ fn plain(value: PyValue) -> Returned {
 }
 
 /// `release_tuple(v)`.
-pub fn release_tuple(args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
+pub fn release_tuple(args: &[Argument], kwargs: &ArgumentMap) -> Call<Returned> {
     let [(value, _)] =
         bind_required(&RELEASE_TUPLE, args, kwargs).map_err(Raised::from_failure)?;
     Ok(plain(match release_of(value)? {
-        Some(release) => PyValue::Tuple(release.into_iter().map(PyValue::Int).collect()),
-        None => PyValue::None,
+        Some(release) => Argument::Tuple(release.into_iter().map(Argument::Int).collect()),
+        None => Argument::None,
     }))
 }
 
 /// `norm(v)`: the joined release, or the very argument.
-pub fn norm(args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
+pub fn norm(args: &[Argument], kwargs: &ArgumentMap) -> Call<Returned> {
     let [(v, source)] = bind_required(&NORM, args, kwargs).map_err(Raised::from_failure)?;
     Ok(match release_of(v)? {
-        Some(release) => plain(PyValue::str(&release_text(&release))),
+        Some(release) => plain(Argument::str(&release_text(&release))),
         None => Returned {
             value: v.clone(),
             origin: Some(source.into()),
@@ -273,21 +273,21 @@ pub fn norm(args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
 // is_tuple_prefix
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 
-fn length_of(value: &PyValue) -> Call<usize> {
+fn length_of(value: &Argument) -> Call<usize> {
     match value.peel() {
-        PyValue::Str(text) => Ok(text.len()),
-        PyValue::Bytes(bytes) => Ok(bytes.len()),
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items.len()),
-        PyValue::Dict(map) => Ok(map.len()),
-        PyValue::Opaque(opaque) => match &opaque.typed {
-            Typed::Set(items) => Ok(items.len()),
+        Argument::Str(text) => Ok(text.len()),
+        Argument::Bytes(bytes) => Ok(bytes.len()),
+        Argument::List(items) | Argument::Tuple(items) => Ok(items.len()),
+        Argument::Dict(map) => Ok(map.len()),
+        Argument::Special(opaque) => match &opaque.typed {
+            SpecialKind::Set(items) => Ok(items.len()),
             _ => Err(no_len(value)),
         },
         other => Err(no_len(other)),
     }
 }
 
-fn no_len(value: &PyValue) -> Raised {
+fn no_len(value: &Argument) -> Raised {
     Raised::builtin(
         "TypeError",
         &format!("object of type '{}' has no len()", value.type_name()),
@@ -296,15 +296,15 @@ fn no_len(value: &PyValue) -> Raised {
 }
 
 /// `value[:count]`.
-fn leading(value: &PyValue, count: usize) -> Call<PyValue> {
+fn leading(value: &Argument, count: usize) -> Call<Argument> {
     Ok(match value.peel() {
-        PyValue::Str(text) => PyValue::Str(PyStr::from_code_points(
+        Argument::Str(text) => Argument::Str(PyStr::from_code_points(
             text.code_points()[..count].to_vec(),
         )),
-        PyValue::Bytes(bytes) => PyValue::Bytes(bytes[..count].to_vec()),
-        PyValue::List(items) => PyValue::List(items[..count].to_vec()),
-        PyValue::Tuple(items) => PyValue::Tuple(items[..count].to_vec()),
-        PyValue::Dict(_) => {
+        Argument::Bytes(bytes) => Argument::Bytes(bytes[..count].to_vec()),
+        Argument::List(items) => Argument::List(items[..count].to_vec()),
+        Argument::Tuple(items) => Argument::Tuple(items[..count].to_vec()),
+        Argument::Dict(_) => {
             return Err(Raised::builtin(
                 "TypeError",
                 "unhashable type: 'slice'",
@@ -322,12 +322,12 @@ fn leading(value: &PyValue, count: usize) -> Call<PyValue> {
 }
 
 /// `is_tuple_prefix(a, b)`.
-pub fn is_tuple_prefix(args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
+pub fn is_tuple_prefix(args: &[Argument], kwargs: &ArgumentMap) -> Call<Returned> {
     let [(a, _), (b, _)] =
         bind_required(&IS_TUPLE_PREFIX, args, kwargs).map_err(Raised::from_failure)?;
     let (a, b) = (a.peel(), b.peel());
-    if matches!(a, PyValue::None) || matches!(b, PyValue::None) || py_eq(a, b) {
-        return Ok(plain(PyValue::Bool(false)));
+    if matches!(a, Argument::None) || matches!(b, Argument::None) || equal(a, b) {
+        return Ok(plain(Argument::Bool(false)));
     }
     let (length_a, length_b) = (length_of(a)?, length_of(b)?);
     let (short, long, short_length, long_length) = if length_a <= length_b {
@@ -336,10 +336,10 @@ pub fn is_tuple_prefix(args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
         (b, a, length_b, length_a)
     };
     if short_length >= long_length {
-        return Ok(plain(PyValue::Bool(false)));
+        return Ok(plain(Argument::Bool(false)));
     }
     let head = leading(long, short_length)?;
-    Ok(plain(PyValue::Bool(same_or_eq(&head, short))))
+    Ok(plain(Argument::Bool(same_or_equal(&head, short))))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -364,10 +364,10 @@ fn two_digits(number: &BigInt) -> Call<String> {
     ))
 }
 
-fn start_text(start: &PyValue) -> Call<&PyStr> {
+fn start_text(start: &Argument) -> Call<&PyStr> {
     match start.peel() {
-        PyValue::Str(text) => Ok(text),
-        PyValue::Bytes(_) => Err(Raised::builtin(
+        Argument::Str(text) => Ok(text),
+        Argument::Bytes(_) => Err(Raised::builtin(
             "TypeError",
             "a bytes-like object is required, not 'str'",
             Where::GenSplit,
@@ -406,10 +406,10 @@ fn year_and_month(start: &PyStr) -> Call<(BigInt, BigInt)> {
 }
 
 /// `range(months)` for the count (only an `int` or `bool` is an index).
-fn range_length(months: &PyValue) -> Call<u64> {
+fn range_length(months: &Argument) -> Call<u64> {
     match months.peel() {
-        PyValue::Int(number) => bounded_months(number),
-        PyValue::Bool(flag) => Ok(u64::from(*flag)),
+        Argument::Int(number) => bounded_months(number),
+        Argument::Bool(flag) => Ok(u64::from(*flag)),
         other => Err(Raised::builtin(
             "TypeError",
             &format!(
@@ -434,7 +434,7 @@ fn bounded_months(count: &BigInt) -> Call<u64> {
 }
 
 /// `gen_candidates(start, months)` over a text start (the command line's case) or any value (the API's).
-fn candidates_of(start: &PyValue, months: &PyValue) -> Call<Vec<String>> {
+fn candidates_of(start: &Argument, months: &Argument) -> Call<Vec<String>> {
     let (year, month) = year_and_month(start_text(start)?)?;
     month_tags(year, month, range_length(months)?)
 }
@@ -467,13 +467,13 @@ fn month_tags(mut year: BigInt, mut month: BigInt, length: u64) -> Call<Vec<Stri
 }
 
 /// `gen_candidates(start, months)`.
-pub(crate) fn gen_candidates_dto(args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
+pub(crate) fn gen_candidates_dto(args: &[Argument], kwargs: &ArgumentMap) -> Call<Returned> {
     let [(start, _), (months, _)] =
         bind_required(&GEN_CANDIDATES, args, kwargs).map_err(Raised::from_failure)?;
-    Ok(plain(PyValue::List(
+    Ok(plain(Argument::List(
         candidates_of(start, months)?
             .into_iter()
-            .map(|tag| PyValue::str(&tag))
+            .map(|tag| Argument::str(&tag))
             .collect(),
     )))
 }
@@ -525,10 +525,10 @@ impl ImageEnvironment {
             .map(|(_, value)| value)
     }
 
-    fn into_dict(self) -> PyDict {
-        let mut dict = PyDict::with_capacity(self.0.len());
+    fn into_dict(self) -> ArgumentMap {
+        let mut dict = ArgumentMap::with_capacity(self.0.len());
         for (key, value) in self.0 {
-            dict.insert(key, PyValue::Str(value));
+            dict.insert(key, Argument::Str(value));
         }
         dict
     }
@@ -616,7 +616,7 @@ fn insert_environment(variables: &mut ImageEnvironment, mut points: impl Iterato
 }
 
 /// `inspect_env(tag, arch)`: `Ok(None)` is the original's `None` (the run or the JSON failed inside its `try`).
-fn inspect_dto(docker: &dyn Docker, tag: &PyValue, arch: &PyValue) -> Call<Option<PyDict>> {
+fn inspect_dto(docker: &dyn Docker, tag: &Argument, arch: &Argument) -> Call<Option<ArgumentMap>> {
     inspect_env(docker, InspectRequest { tag: &tag.display_text(), arch: &arch.display_text() })
     .map(|environment| environment.map(ImageEnvironment::into_dict))
 }
@@ -646,12 +646,12 @@ pub fn inspect_env(docker: &dyn Docker, request: InspectRequest<'_>) -> Call<Opt
 }
 
 /// `inspect_env(tag, arch)` as a called function.
-pub(crate) fn inspect_env_dto(docker: &dyn Docker, args: &[PyValue], kwargs: &PyDict) -> Call<Returned> {
+pub(crate) fn inspect_env_dto(docker: &dyn Docker, args: &[Argument], kwargs: &ArgumentMap) -> Call<Returned> {
     let [(tag, _), (arch, _)] =
         bind_required(&INSPECT_ENV, args, kwargs).map_err(Raised::from_failure)?;
     Ok(plain(match inspect_dto(docker, tag, arch)? {
-        Some(variables) => PyValue::Dict(variables),
-        None => PyValue::None,
+        Some(variables) => Argument::Dict(variables),
+        None => Argument::None,
     }))
 }
 
@@ -659,11 +659,11 @@ pub(crate) fn inspect_env_dto(docker: &dyn Docker, args: &[PyValue], kwargs: &Py
 mod tests {
     use super::*;
 
-    fn text(value: &str) -> PyValue {
-        PyValue::str(value)
+    fn text(value: &str) -> Argument {
+        Argument::str(value)
     }
 
-    fn release(value: &PyValue) -> Option<Vec<String>> {
+    fn release(value: &Argument) -> Option<Vec<String>> {
         release_of(value)
             .expect("no exception")
             .map(|numbers| numbers.iter().map(BigInt::to_string).collect())
@@ -687,8 +687,8 @@ mod tests {
         assert_eq!(release(&text("2.11.")), Some(vec!["2".into(), "11".into()]));
         assert_eq!(release(&text("V2.11")), None);
         assert_eq!(release(&text("\u{b2}.11")), None);
-        assert_eq!(release(&PyValue::int(211)), Some(vec!["211".into()]));
-        assert_eq!(release(&PyValue::Bytes(b"2.11".to_vec())), None);
+        assert_eq!(release(&Argument::int(211)), Some(vec!["211".into()]));
+        assert_eq!(release(&Argument::Bytes(b"2.11".to_vec())), None);
     }
 
     #[test]
@@ -722,7 +722,7 @@ mod tests {
 
     #[test]
     fn unpack_errors_follow_the_generator_order() {
-        let message = |start: &str| match candidates_of(&text(start), &PyValue::int(0)) {
+        let message = |start: &str| match candidates_of(&text(start), &Argument::int(0)) {
             Err(Raised::Exception(row)) => row.message.to_utf8().unwrap(),
             other => panic!("{other:?}"),
         };
@@ -739,23 +739,23 @@ mod tests {
 
     #[test]
     fn prefix_uses_python_equality_len_and_slicing() {
-        let call = |a: PyValue, b: PyValue| is_tuple_prefix(&[a, b], &PyDict::new());
+        let call = |a: Argument, b: Argument| is_tuple_prefix(&[a, b], &ArgumentMap::new());
         let tuple =
-            |items: &[i64]| PyValue::Tuple(items.iter().map(|&n| PyValue::int(n)).collect());
-        let verdict = |result: Call<Returned>| matches!(result.unwrap().value, PyValue::Bool(true));
+            |items: &[i64]| Argument::Tuple(items.iter().map(|&n| Argument::int(n)).collect());
+        let verdict = |result: Call<Returned>| matches!(result.unwrap().value, Argument::Bool(true));
         assert!(verdict(call(tuple(&[2, 11]), tuple(&[2, 11, 0]))));
         assert!(verdict(call(tuple(&[2, 11, 0]), tuple(&[2, 11]))));
         assert!(!verdict(call(tuple(&[2, 11]), tuple(&[2, 11]))));
-        assert!(!verdict(call(PyValue::None, tuple(&[2]))));
+        assert!(!verdict(call(Argument::None, tuple(&[2]))));
         assert!(verdict(call(
-            PyValue::Tuple(vec![PyValue::Bool(true)]),
+            Argument::Tuple(vec![Argument::Bool(true)]),
             tuple(&[1, 0])
         )));
         assert!(!verdict(call(
-            PyValue::List(vec![PyValue::int(2)]),
+            Argument::List(vec![Argument::int(2)]),
             tuple(&[2, 0])
         )));
-        let Err(Raised::Exception(row)) = call(PyValue::int(1), tuple(&[1])) else {
+        let Err(Raised::Exception(row)) = call(Argument::int(1), tuple(&[1])) else {
             panic!("len")
         };
         assert_eq!(

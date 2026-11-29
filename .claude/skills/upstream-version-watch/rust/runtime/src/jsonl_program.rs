@@ -3,9 +3,10 @@
 //! `--input-fd FD` only chooses the channel the requests are read from: a readable descriptor the caller passed to this process, above 2;
 //! standard input is then left alone. Nothing else selects a file, a program or a provider.
 
-use crate::{api::render, events::read_request};
+use crate::events::read_request;
 use agent_runtime_support::text::{CodePointString as PyStr, Failure};
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::render_line;
 use recipe_runtime::memory_system::{adopt_input_fd, input_fd_option};
 use recipe_runtime::stdio::os_failure;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -17,23 +18,6 @@ const EVENT_USAGE: &str =
 
 /// What a program turns the request bytes into: all its response lines, or the failure to render them.
 pub type Evaluate = fn(&[u8]) -> Result<Vec<u8>, Failure>;
-
-/// Answers nonblank input lines in order and uses the shared ASCII record format.
-pub(crate) fn evaluate_lines(
-    input: &[u8],
-    answer: &dyn Fn(&PyStr) -> PyValue,
-) -> Result<Vec<u8>, Failure> {
-    let mut out = Vec::new();
-    for bytes in input.split(|&byte| byte == b'\n') {
-        let line = PyStr::from_surrogateescape(bytes);
-        if line.strip().is_empty() {
-            continue;
-        }
-        out.extend_from_slice(render(&answer(&line))?.as_bytes());
-        out.push(b'\n');
-    }
-    Ok(out)
-}
 
 fn deliver(program: &str, bytes: &[u8]) -> ExitCode {
     let mut out = std::io::stdout().lock();
@@ -137,7 +121,7 @@ fn evaluate_channel(
 /// Runs the resolver or layout wire. Event mode owns one inherited descriptor for the request and ACKs.
 pub fn run_with_events(
     program: &str,
-    constants: impl FnOnce() -> Result<PyValue, String>,
+    constants: impl FnOnce() -> Result<Record, String>,
     evaluate: impl FnOnce(&[u8]) -> Result<Vec<u8>, Failure>,
     run_events: impl FnOnce(&PyStr, &mut dyn Write, &mut dyn BufRead) -> Result<(), String>,
 ) -> ExitCode {
@@ -147,7 +131,7 @@ pub fn run_with_events(
     };
     match command.as_str() {
         "constants" if rest.is_empty() => {
-            match constants().and_then(|value| render(&value).map_err(failure_line)) {
+            match constants().and_then(|value| render_line(&value).map_err(failure_line)) {
                 Ok(text) => deliver(program, format!("{text}\n").as_bytes()),
                 Err(problem) => failed(program, &problem),
             }

@@ -9,7 +9,8 @@ use crate::shell_json::{code_points, ShellJson};
 use agent_runtime_support::json::wire::Record;
 use crate::thrown::{Done, Thrown};
 use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
-use agent_runtime_support::pyvalue::{float_repr, PyValue};
+use agent_runtime_support::repr_text::exact::float_repr;
+use crate::tagged::{Argument};
 use num_bigint::BigInt;
 use std::borrow::Cow;
 
@@ -230,10 +231,10 @@ impl Method {
         }
     }
 
-    pub(crate) fn into_value(self) -> PyValue {
+    pub(crate) fn into_value(self) -> Argument {
         match self {
-            Self::Absent => PyValue::None,
-            Self::Text(text) => PyValue::Str(text),
+            Self::Absent => Argument::None,
+            Self::Text(text) => Argument::Str(text),
             Self::Other(value) => fixture_value(value.into_record()),
         }
     }
@@ -264,7 +265,7 @@ pub(crate) enum Nextn<'a> {
     Integer(Cow<'a, BigInt>),
     Boolean(bool),
     Float(f64),
-    Other(&'a PyValue),
+    Other(&'a Argument),
     Open(Record),
 }
 
@@ -279,12 +280,12 @@ impl Nextn<'static> {
         }
     }
 
-    pub(crate) fn into_value(self) -> PyValue {
+    pub(crate) fn into_value(self) -> Argument {
         match self {
-            Self::Absent => PyValue::None,
-            Self::Integer(number) => PyValue::Int(number.into_owned()),
-            Self::Boolean(flag) => PyValue::Bool(flag),
-            Self::Float(number) => PyValue::Float(number),
+            Self::Absent => Argument::None,
+            Self::Integer(number) => Argument::Int(number.into_owned()),
+            Self::Boolean(flag) => Argument::Bool(flag),
+            Self::Float(number) => Argument::Float(number),
             Self::Other(value) => value.clone(),
             Self::Open(value) => fixture_value(value),
         }
@@ -292,12 +293,12 @@ impl Nextn<'static> {
 }
 
 impl<'a> Nextn<'a> {
-    fn borrowed(value: &'a PyValue) -> Self {
+    fn borrowed(value: &'a Argument) -> Self {
         match value.peel() {
-            PyValue::None => Self::Absent,
-            PyValue::Int(number) => Self::Integer(Cow::Borrowed(number)),
-            PyValue::Bool(flag) => Self::Boolean(*flag),
-            PyValue::Float(number) => Self::Float(*number),
+            Argument::None => Self::Absent,
+            Argument::Int(number) => Self::Integer(Cow::Borrowed(number)),
+            Argument::Bool(flag) => Self::Boolean(*flag),
+            Argument::Float(number) => Self::Float(*number),
             other => Self::Other(other),
         }
     }
@@ -348,33 +349,33 @@ impl<'a> Nextn<'a> {
 }
 
 // Fixture ABI uses tagged values to represent opaque observed result fields.
-fn fixture_value(record: Record) -> PyValue {
-    use agent_runtime_support::pyvalue::PyDict;
+fn fixture_value(record: Record) -> Argument {
+    use crate::tagged::ArgumentMap;
 
     match record {
-        Record::Null => PyValue::None,
-        Record::Bool(flag) => PyValue::Bool(flag),
-        Record::Integer(number) => PyValue::Int(number.parse().expect("integer token")),
-        Record::Float(number) => PyValue::Float(number),
-        Record::String(text) => PyValue::Str(code_points(&text)),
-        Record::Array(items) => PyValue::List(items.into_iter().map(fixture_value).collect()),
+        Record::Null => Argument::None,
+        Record::Bool(flag) => Argument::Bool(flag),
+        Record::Integer(number) => Argument::Int(number.parse().expect("integer token")),
+        Record::Float(number) => Argument::Float(number),
+        Record::String(text) => Argument::Str(code_points(&text)),
+        Record::Array(items) => Argument::List(items.into_iter().map(fixture_value).collect()),
         Record::Object(fields) => {
-            let mut object = PyDict::new();
+            let mut object = ArgumentMap::new();
             for (key, value) in fields {
                 object.insert(code_points(&key), fixture_value(value));
             }
-            PyValue::Dict(object)
+            Argument::Dict(object)
         }
     }
 }
 
 /// `nextn in (1, None)`: tuple membership uses `==`, so `True` and `1.0` are `1`.
-pub fn is_one_or_none(nextn: &PyValue) -> bool {
+pub fn is_one_or_none(nextn: &Argument) -> bool {
     Nextn::borrowed(nextn).is_one_or_none()
 }
 
 /// `nextn - 1` for the value a JSON document holds: an `int`, a `float` or a `bool` subtract; any other type is the `TypeError` Python raises.
-pub fn minus_one(nextn: &PyValue) -> Done<PyValue> {
+pub fn minus_one(nextn: &Argument) -> Done<Argument> {
     Nextn::borrowed(nextn).minus_one().map(Nextn::into_value)
 }
 
@@ -486,16 +487,16 @@ mod tests {
 
     #[test]
     fn the_nextn_tests_follow_python_equality_and_subtraction() {
-        assert!(is_one_or_none(&PyValue::None));
-        assert!(is_one_or_none(&PyValue::int(1)));
-        assert!(is_one_or_none(&PyValue::Bool(true)));
-        assert!(is_one_or_none(&PyValue::Float(1.0)));
-        assert!(!is_one_or_none(&PyValue::Bool(false)));
-        assert!(!is_one_or_none(&PyValue::str("1")));
-        assert_eq!(minus_one(&PyValue::int(3)).unwrap().repr(), "2");
-        assert_eq!(minus_one(&PyValue::Bool(false)).unwrap().repr(), "-1");
-        assert_eq!(minus_one(&PyValue::Float(2.5)).unwrap().repr(), "1.5");
-        let error = minus_one(&PyValue::str("2")).unwrap_err();
+        assert!(is_one_or_none(&Argument::None));
+        assert!(is_one_or_none(&Argument::int(1)));
+        assert!(is_one_or_none(&Argument::Bool(true)));
+        assert!(is_one_or_none(&Argument::Float(1.0)));
+        assert!(!is_one_or_none(&Argument::Bool(false)));
+        assert!(!is_one_or_none(&Argument::str("1")));
+        assert_eq!(minus_one(&Argument::int(3)).unwrap().repr(), "2");
+        assert_eq!(minus_one(&Argument::Bool(false)).unwrap().repr(), "-1");
+        assert_eq!(minus_one(&Argument::Float(2.5)).unwrap().repr(), "1.5");
+        let error = minus_one(&Argument::str("2")).unwrap_err();
         assert_eq!(
             error.raised.message.to_utf8().unwrap(),
             "unsupported operand type(s) for -: 'str' and 'int'"

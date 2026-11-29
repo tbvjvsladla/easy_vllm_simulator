@@ -9,11 +9,11 @@
 //!   exceptions, the event protocol's refusals, stdout failures), expectations derived from the original source and CPython 3.12.
 //! * `bench_cases`: the frozen benchmark.
 
-use agent_runtime_support::pyjson::loads_text;
+use upstream_runtime::tagged::read_points as loads_text;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use upstream_runtime::tagged::{ArgumentMap, Argument};
 use recipe_runtime::model_files::PrivateDirectory;
-use recipe_runtime::observe::same_value;
+use upstream_runtime::tagged::same_argument;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::symlink;
@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 
 // ── data ─────────────────────────────────────────────────────────────────────────────────────────
 
-fn load(relative: &str) -> PyValue {
+fn load(relative: &str) -> Argument {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("checks")
         .join("data")
@@ -32,42 +32,42 @@ fn load(relative: &str) -> PyValue {
     loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
 }
 
-fn j(text: &str) -> PyValue {
+fn j(text: &str) -> Argument {
     loads_text(&PyStr::new(text)).expect("JSON")
 }
 
 fn jstr(text: &str) -> String {
-    PyValue::str(text).dumps_ascii().expect("a JSON string")
+    Argument::str(text).dumps_ascii().expect("a JSON string")
 }
 
-fn member<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
+fn member<'a>(value: &'a Argument, key: &str) -> &'a Argument {
     match value {
-        PyValue::Dict(map) => map.get(key).unwrap_or_else(|| panic!("missing {key}")),
+        Argument::Dict(map) => map.get(key).unwrap_or_else(|| panic!("missing {key}")),
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn has(value: &PyValue, key: &str) -> bool {
-    matches!(value, PyValue::Dict(map) if map.contains_key(key))
+fn has(value: &Argument, key: &str) -> bool {
+    matches!(value, Argument::Dict(map) if map.contains_key(key))
 }
 
-fn items(value: &PyValue) -> &[PyValue] {
+fn items(value: &Argument) -> &[Argument] {
     match value {
-        PyValue::List(items) => items,
+        Argument::List(items) => items,
         other => panic!("not a list: {}", other.repr()),
     }
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Argument) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Argument::Str(text) => text.to_utf8().expect("text"),
         other => panic!("not text: {}", other.repr()),
     }
 }
 
-fn int_of(value: &PyValue) -> i64 {
+fn int_of(value: &Argument) -> i64 {
     match value {
-        PyValue::Int(number) => i64::try_from(number.clone()).expect("an integer"),
+        Argument::Int(number) => i64::try_from(number.clone()).expect("an integer"),
         other => panic!("not an integer: {}", other.repr()),
     }
 }
@@ -95,9 +95,9 @@ fn replace_bytes(bytes: &[u8], token: &str, with: &[u8]) -> Vec<u8> {
 }
 
 /// Every text of the value with `@CASE@` replaced (by code point: a saved text may hold a lone surrogate).
-fn rebase_all(value: &PyValue, root: &str) -> PyValue {
+fn rebase_all(value: &Argument, root: &str) -> Argument {
     match value {
-        PyValue::Str(text) => {
+        Argument::Str(text) => {
             let marker: Vec<u32> = "@CASE@".chars().map(u32::from).collect();
             let replacement: Vec<u32> = root.chars().map(u32::from).collect();
             let points = text.code_points();
@@ -112,28 +112,28 @@ fn rebase_all(value: &PyValue, root: &str) -> PyValue {
                     at += 1;
                 }
             }
-            PyValue::Str(PyStr::from_code_points(out))
+            Argument::Str(PyStr::from_code_points(out))
         }
-        PyValue::List(entries) => {
-            PyValue::List(entries.iter().map(|each| rebase_all(each, root)).collect())
+        Argument::List(entries) => {
+            Argument::List(entries.iter().map(|each| rebase_all(each, root)).collect())
         }
-        PyValue::Dict(map) => {
-            let mut copy = PyDict::new();
+        Argument::Dict(map) => {
+            let mut copy = ArgumentMap::new();
             for (key, each) in map.iter() {
                 copy.insert(key.clone(), rebase_all(each, root));
             }
-            PyValue::Dict(copy)
+            Argument::Dict(copy)
         }
         other => other.clone(),
     }
 }
 
-fn dict(entries: Vec<(&str, PyValue)>) -> PyValue {
-    let mut map = PyDict::new();
+fn dict(entries: Vec<(&str, Argument)>) -> Argument {
+    let mut map = ArgumentMap::new();
     for (key, value) in entries {
         map.set(key, value);
     }
-    PyValue::Dict(map)
+    Argument::Dict(map)
 }
 
 // ── the case area and its file tree ──────────────────────────────────────────────────────────────
@@ -168,8 +168,8 @@ fn put(root: &Path, relative: &str, bytes: &[u8]) {
 }
 
 /// Writes the files a saved case prepares: `{path: {kind: file, hex} | {kind: dir} | {kind: link, target}}`.
-fn build_files(spec: &PyValue, root: &Path) {
-    let PyValue::Dict(files) = spec else {
+fn build_files(spec: &Argument, root: &Path) {
+    let Argument::Dict(files) = spec else {
         panic!("a file spec")
     };
     for (path, entry) in files.iter() {
@@ -284,7 +284,7 @@ fn over_descriptor(
     (command, writer)
 }
 
-fn serve_lines(area: &Area, lines: &[String], flat: bool) -> (std::process::Output, Vec<PyValue>) {
+fn serve_lines(area: &Area, lines: &[String], flat: bool) -> (std::process::Output, Vec<Argument>) {
     let (mut command, mut writer) = over_descriptor(
         env!("CARGO_BIN_EXE_upstream_api"),
         &["evaluate-jsonl", "--input-fd", "3"],
@@ -311,7 +311,7 @@ fn request(id: i64, operation: &str, args: &str, kwargs: &str, globals: &str) ->
     )
 }
 
-fn call1(area: &Area, flat: bool, operation: &str, args: &str) -> PyValue {
+fn call1(area: &Area, flat: bool, operation: &str, args: &str) -> Argument {
     let (output, mut records) = serve_lines(
         area,
         &[request(
@@ -356,7 +356,7 @@ struct Session {
     writes: Vec<(i64, String, PyStr)>,
     /// The sequences of the `yaml_import` events, and the write count before each.
     imports: Vec<(i64, usize)>,
-    result: Option<PyValue>,
+    result: Option<Argument>,
     status: Option<i32>,
     stderr: String,
     stray: Vec<String>,
@@ -411,7 +411,7 @@ fn session(
             "write" => {
                 let sequence = int_of(member(&event, "sequence"));
                 let stream = text_of(member(&event, "stream"));
-                let PyValue::Str(written) = member(&event, "text") else {
+                let Argument::Str(written) = member(&event, "text") else {
                     panic!("text")
                 };
                 seen.writes
@@ -465,7 +465,7 @@ struct Prepared {
     before: Tree,
 }
 
-fn prepare(case: &PyValue, prefix: &str) -> Prepared {
+fn prepare(case: &Argument, prefix: &str) -> Prepared {
     let request = member(case, "request");
     let id = text_of(member(request, "id"));
     let work = area(&format!("{prefix}-{id}"));
@@ -480,7 +480,7 @@ fn prepare(case: &PyValue, prefix: &str) -> Prepared {
     }
 }
 
-fn argv_of(request: &PyValue, root: &str) -> Vec<String> {
+fn argv_of(request: &Argument, root: &str) -> Vec<String> {
     if has(request, "argv") {
         items(member(request, "argv"))
             .iter()
@@ -509,7 +509,7 @@ fn tree_problems(work: &Prepared, id: &str) -> Vec<String> {
     }
 }
 
-fn read_control(path: &Path) -> PyValue {
+fn read_control(path: &Path) -> Argument {
     let bytes = std::fs::read(path).expect("the control record");
     loads_text(&PyStr::from_surrogateescape(&bytes)).expect("control JSON")
 }
@@ -517,7 +517,7 @@ fn read_control(path: &Path) -> PyValue {
 mod reference_cases {
     use super::*;
 
-    fn fixture_problems(case: &PyValue, cli: bool) -> Vec<String> {
+    fn fixture_problems(case: &Argument, cli: bool) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = prepare(case, "fixture");
@@ -591,7 +591,7 @@ mod reference_cases {
         if control.exists() {
             let got = read_control(&control);
             let want = rebase_all(member(case, "original"), &work.root);
-            if !same_value(&want, &got) {
+            if !same_argument(&want, &got) {
                 problems.push(format!(
                     "record differs:\n  want {}\n  got  {}",
                     want.repr(),
@@ -637,11 +637,11 @@ mod reference_cases {
     }
 
     /// The original record as the services give it: no owner, module, code, trace, globals, argv; streams before the arguments.
-    fn service_view(original: &PyValue) -> PyValue {
-        let PyValue::Dict(map) = original else {
+    fn service_view(original: &Argument) -> Argument {
+        let Argument::Dict(map) = original else {
             panic!("a record")
         };
-        let mut out = PyDict::new();
+        let mut out = ArgumentMap::new();
         for key in ["id", "kind", "value", "type", "message", "exception_chain"] {
             if let Some(value) = map.get(key) {
                 out.set(key, value.clone());
@@ -650,20 +650,20 @@ mod reference_cases {
         for key in ["stdout", "stderr", "args_after", "kwargs_after"] {
             out.set(key, member(original, key).clone());
         }
-        PyValue::Dict(out)
+        Argument::Dict(out)
     }
 
-    fn request_line(case: &PyValue, work: &Prepared) -> String {
+    fn request_line(case: &Argument, work: &Prepared) -> String {
         let request_row = member(case, "request");
-        let argv: Vec<PyValue> = argv_of(request_row, &work.root)
+        let argv: Vec<Argument> = argv_of(request_row, &work.root)
             .iter()
-            .map(|each| PyValue::str(each))
+            .map(|each| Argument::str(each))
             .collect();
-        let mut line = PyDict::new();
+        let mut line = ArgumentMap::new();
         line.set("id", member(request_row, "id").clone());
         line.set(
             "operation",
-            PyValue::str(&format!(
+            Argument::str(&format!(
                 "resolve_build_track.{}",
                 text_of(member(request_row, "function"))
             )),
@@ -673,11 +673,11 @@ mod reference_cases {
             "kwargs",
             rebase_all(member(request_row, "kwargs"), &work.root),
         );
-        line.set("globals", dict(vec![("argv", PyValue::List(argv))]));
-        PyValue::Dict(line).dumps_ascii().expect("a request")
+        line.set("globals", dict(vec![("argv", Argument::List(argv))]));
+        Argument::Dict(line).dumps_ascii().expect("a request")
     }
 
-    fn service_problems(case: &PyValue) -> Vec<String> {
+    fn service_problems(case: &Argument) -> Vec<String> {
         let id = text_of(member(member(case, "request"), "id"));
         let work = prepare(case, "service");
         let (output, records) = serve_lines(&work.area, &[request_line(case, &work)], work.flat);
@@ -690,7 +690,7 @@ mod reference_cases {
             ));
         } else {
             let want = service_view(&rebase_all(member(case, "original"), &work.root));
-            if !same_value(&want, &records[0]) {
+            if !same_argument(&want, &records[0]) {
                 problems.push(format!(
                     "record differs:\n  want {}\n  got  {}",
                     want.repr(),
@@ -717,21 +717,21 @@ mod reference_cases {
     }
 
     /// Whether the original reached its `import yaml` in this case: `load_manifest` always does, `main` when its manifest path is a file.
-    fn imports_expected(case: &PyValue) -> usize {
+    fn imports_expected(case: &Argument) -> usize {
         let request = member(case, "request");
         match text_of(member(request, "function")).as_str() {
             "load_manifest" => 1,
             "main" => usize::from(items(member(member(case, "original"), "trace")).iter().any(
                 |step| {
                     text_of(member(step, "event")) == "isfile"
-                        && matches!(member(step, "result"), PyValue::Bool(true))
+                        && matches!(member(step, "result"), Argument::Bool(true))
                 },
             )),
             _ => 0,
         }
     }
 
-    fn events_problems(case: &PyValue) -> Vec<String> {
+    fn events_problems(case: &Argument) -> Vec<String> {
         let id = text_of(member(member(case, "request"), "id"));
         let work = prepare(case, "events");
         let flat = work.flat;
@@ -751,15 +751,15 @@ mod reference_cases {
         }
         let original = rebase_all(member(case, "original"), &work.root);
         let mut want_record = service_view(&original);
-        if let PyValue::Dict(map) = &mut want_record {
-            map.set("stdout", PyValue::str(""));
-            map.set("stderr", PyValue::str(""));
+        if let Argument::Dict(map) = &mut want_record {
+            map.set("stdout", Argument::str(""));
+            map.set("stderr", Argument::str(""));
         }
         let Some(got) = &seen.result else {
             problems.push("no result event".to_string());
             return problems.into_iter().map(|p| format!("{id}: {p}")).collect();
         };
-        if !same_value(&want_record, got) {
+        if !same_argument(&want_record, got) {
             problems.push(format!(
                 "record differs:\n  want {}\n  got  {}",
                 want_record.repr(),
@@ -774,7 +774,7 @@ mod reference_cases {
                 .filter(|(_, name, _)| name == stream)
                 .flat_map(|(_, _, text)| text.code_points().to_vec())
                 .collect();
-            let PyValue::Str(want) = member(&original, key) else {
+            let Argument::Str(want) = member(&original, key) else {
                 panic!("a stream")
             };
             if joined != want.code_points() {
@@ -814,7 +814,7 @@ mod reference_cases {
         );
     }
 
-    fn program_problems(case: &PyValue) -> Vec<String> {
+    fn program_problems(case: &Argument) -> Vec<String> {
         let request = member(case, "request");
         let id = text_of(member(request, "id"));
         let work = prepare(case, "program");
@@ -896,15 +896,15 @@ mod reference_cases {
     }
 
     /// Whether a file of a saved case holds a `dddd-dd-dd` run (a date or timestamp text): the cases the identity and `repr` repair can touch.
-    fn holds_date_text(case: &PyValue) -> bool {
-        let PyValue::Dict(files) = member(member(case, "request"), "files") else {
+    fn holds_date_text(case: &Argument) -> bool {
+        let Argument::Dict(files) = member(member(case, "request"), "files") else {
             return false;
         };
         files.iter().any(|(_, file)| {
-            let PyValue::Dict(spec) = file else {
+            let Argument::Dict(spec) = file else {
                 return false;
             };
-            let Some(PyValue::Str(hex)) = spec.get("hex") else {
+            let Some(Argument::Str(hex)) = spec.get("hex") else {
                 return false;
             };
             let bytes = hex_decode(&hex.to_utf8().unwrap_or_default());
@@ -922,7 +922,7 @@ mod reference_cases {
     #[test]
     fn the_saved_calls_whose_files_hold_date_text_still_agree_through_all_three_routes() {
         let bundle = load("bundle.json");
-        let selected: Vec<&PyValue> = items(member(&bundle, "api"))
+        let selected: Vec<&Argument> = items(member(&bundle, "api"))
             .iter()
             .filter(|case| holds_date_text(case))
             .collect();
@@ -966,7 +966,7 @@ mod reference_cases {
 // ── a crafted case through the fixture program ───────────────────────────────────────────────────
 
 /// Runs a made case (`function`, JSON `args`) through the API fixture over `area` and returns the control record.
-fn fixture_api(area: &Area, function: &str, args: &str, profile: &str) -> PyValue {
+fn fixture_api(area: &Area, function: &str, args: &str, profile: &str) -> Argument {
     let spec = area.dir.join("made-spec.json");
     static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let number = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -994,14 +994,14 @@ fn fixture_api(area: &Area, function: &str, args: &str, profile: &str) -> PyValu
     read_control(&control)
 }
 
-fn trace_of(record: &PyValue) -> Vec<(String, PyValue)> {
+fn trace_of(record: &Argument) -> Vec<(String, Argument)> {
     items(member(record, "trace"))
         .iter()
         .map(|step| (text_of(member(step, "event")), step.clone()))
         .collect()
 }
 
-fn dto(text: &str) -> PyValue {
+fn dto(text: &str) -> Argument {
     j(text)
 }
 
@@ -1016,7 +1016,7 @@ mod contract_cases {
         let output = finish(run, None);
         assert_eq!(output.status.code(), Some(0));
         let got = loads_text(&PyStr::from_surrogateescape(&output.stdout)).expect("constants");
-        assert!(same_value(
+        assert!(same_argument(
             &got,
             &dto(
                 r#"{"resolve_build_track": {"SOURCE_BUILD_MIN": ["tuple", [["int", "2"], ["int", "11"]]], "_MANIFEST_SM_KEYS": ["tuple", [["str", "compute_capability"], ["str", "sm_arch"], ["str", "gpu_compute_capability"], ["str", "cuda_arch"]]]}}"#
@@ -1029,11 +1029,11 @@ mod contract_cases {
             "globals_before",
         );
         let module = member(&got, "resolve_build_track");
-        assert!(same_value(
+        assert!(same_argument(
             member(saved, "SOURCE_BUILD_MIN"),
             member(module, "SOURCE_BUILD_MIN")
         ));
-        assert!(same_value(
+        assert!(same_argument(
             member(saved, "_MANIFEST_SM_KEYS"),
             member(module, "_MANIFEST_SM_KEYS")
         ));
@@ -1068,7 +1068,7 @@ mod contract_cases {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let kind = |row: &PyValue| {
+        let kind = |row: &Argument| {
             (
                 text_of(member(row, "type")),
                 text_of(member(row, "message")),
@@ -1229,7 +1229,7 @@ mod new_cases {
         format!("[{}]", jstr(&format!("{}/{name}", root_text(work))))
     }
 
-    fn value_of(record: &PyValue) -> &PyValue {
+    fn value_of(record: &Argument) -> &Argument {
         assert_eq!(
             text_of(member(record, "kind")),
             "value",
@@ -1239,7 +1239,7 @@ mod new_cases {
         member(record, "value")
     }
 
-    fn exception_of(record: &PyValue) -> (String, String) {
+    fn exception_of(record: &Argument) -> (String, String) {
         assert_eq!(
             text_of(member(record, "kind")),
             "exception",
@@ -1252,7 +1252,7 @@ mod new_cases {
         )
     }
 
-    fn rows(record: &PyValue) -> &[PyValue] {
+    fn rows(record: &Argument) -> &[Argument] {
         items(member(record, "exception_chain"))
     }
 
@@ -1282,7 +1282,7 @@ mod new_cases {
               [["str", "b"], ["bytes", "4869"]]
             ]]"#);
         assert!(
-            same_value(&want, value_of(&record)),
+            same_argument(&want, value_of(&record)),
             "{}",
             value_of(&record).repr()
         );
@@ -1347,14 +1347,14 @@ mod new_cases {
               [["str", "q"], ["str", "a # b"]]
             ]]"#);
         assert!(
-            same_value(&want, value_of(&record)),
+            same_argument(&want, value_of(&record)),
             "{}",
             value_of(&record).repr()
         );
         // universal newlines: a bare CR and CR-LF end lines, the last line needs no newline
         put(&work.root, "cr.yaml", b"a: 1\rb: 2\r\nc: 3");
         let record = call1(&work, true, "_load_yaml_flat", &path_arg(&work, "cr.yaml"));
-        assert!(same_value(
+        assert!(same_argument(
             &dto(
                 r#"["dict", [[["str", "a"], ["str", "1"]], [["str", "b"], ["str", "2"]], [["str", "c"], ["str", "3"]]]]"#
             ),
@@ -1386,7 +1386,7 @@ mod new_cases {
             match name.as_str() {
                 "file_read" => {
                     reads += 1;
-                    assert!(same_value(member(step, "args"), &j("[4096]")));
+                    assert!(same_argument(member(step, "args"), &j("[4096]")));
                 }
                 "file_read_return" => returned.push_str(&text_of(member(step, "text"))),
                 _ => {}
@@ -1495,16 +1495,16 @@ mod new_cases {
         ] {
             let record = fixture_api(&work, function, &path_arg(&work, "manifest.yaml"), profile);
             let value = value_of(&record);
-            let PyValue::List(parts) = value else {
+            let Argument::List(parts) = value else {
                 panic!("a dto")
             };
-            let PyValue::List(pairs) = &parts[1] else {
+            let Argument::List(pairs) = &parts[1] else {
                 panic!("pairs")
             };
-            let PyValue::List(pair) = &pairs[0] else {
+            let Argument::List(pair) = &pairs[0] else {
                 panic!("a pair")
             };
-            let PyValue::List(shown) = &pair[1] else {
+            let Argument::List(shown) = &pair[1] else {
                 panic!("a str")
             };
             assert!(text_of(&shown[1]).ends_with('한'), "{function}");
@@ -1607,7 +1607,7 @@ mod new_cases {
         });
         assert_eq!(seen.status, Some(0), "{}", seen.stderr);
         let record = seen.result.expect("a result");
-        assert!(same_value(
+        assert!(same_argument(
             &dto(
                 r#"["dict", [[["str", "compute_capability"], ["str", "12.1"]], [["str", "sm_arch"], ["str", "old"]]]]"#
             ),
@@ -1659,7 +1659,7 @@ mod new_cases {
         let seen = session(&work, &line("manifest.yaml"), accept_all, |_| {
             Some(missing.clone())
         });
-        assert!(same_value(
+        assert!(same_argument(
             &dto(r#"["dict", []]"#),
             value_of(&seen.result.expect("a result"))
         ));
@@ -1667,7 +1667,7 @@ mod new_cases {
         let seen = session(&work, &line("manifest.yaml"), accept_all, |sequence| {
             Some(import_ack(sequence, true))
         });
-        assert!(same_value(
+        assert!(same_argument(
             &dto(
                 r#"["dict", [[["str", "compute_capability"], ["str", "12.1"]], [["str", "sm_arch"], ["str", "old"]]]]"#
             ),
@@ -1819,7 +1819,7 @@ mod new_cases {
             |s| Some(import_ack(s, false)),
         );
         assert_eq!(seen.writes.len(), 2);
-        assert!(text_of(&PyValue::Str(seen.writes[1].2.clone()))
+        assert!(text_of(&Argument::Str(seen.writes[1].2.clone()))
             .starts_with("resolve_build_track.sh: error: unrecognized arguments"));
         assert_eq!(
             exception_of(&seen.result.expect("a result")),
@@ -1835,7 +1835,7 @@ mod new_cases {
             .map(|(_, stream, _)| stream.as_str())
             .collect();
         assert_eq!(streams, ["stderr", "stderr"]);
-        assert_eq!(text_of(&PyValue::Str(seen.writes[1].2.clone())), "\n");
+        assert_eq!(text_of(&Argument::Str(seen.writes[1].2.clone())), "\n");
     }
 
     #[test]
@@ -2051,49 +2051,49 @@ mod new_cases {
         let work = area("small");
         let record = |operation: &str, args: &str| call1(&work, false, operation, args);
         let value = |operation: &str, args: &str| value_of(&record(operation, args)).clone();
-        assert!(same_value(
+        assert!(same_argument(
             &value("norm_release", "[2.5]"),
             &dto(r#"["tuple", [["int", "2"], ["int", "5"]]]"#)
         ));
-        assert!(same_value(
+        assert!(same_argument(
             &value("norm_release", r#"["٣.١٤"]"#),
             &dto(r#"["tuple", [["int", "3"], ["int", "14"]]]"#)
         ));
-        assert!(same_value(
+        assert!(same_argument(
             &value("norm_release", "[[2, 11]]"),
             &dto(r#"["none"]"#)
         ));
-        assert!(same_value(
+        assert!(same_argument(
             &value("norm_release", r#"["2.11.0.5"]"#),
             &dto(r#"["tuple", [["int", "2"], ["int", "11"]]]"#)
         ));
-        assert!(same_value(
+        assert!(same_argument(
             &value("map_torch_cuda_arch", "[121]"),
             &dto(r#"["str", "12.1"]"#)
         ));
-        assert!(same_value(
+        assert!(same_argument(
             &value("map_torch_cuda_arch", r#"[" 9 "]"#),
             &dto(r#"["str", "9.0"]"#)
         ));
-        assert!(same_value(
+        assert!(same_argument(
             &value("map_torch_cuda_arch", r#"["sm_٩٠a"]"#),
             &dto(r#"["str", "9.٠a"]"#)
         ));
-        assert!(same_value(
+        assert!(same_argument(
             &value("map_torch_cuda_arch", r#"["SM_90"]"#),
             &dto(r#"["str", "9.0"]"#)
         ));
-        assert!(same_value(
+        assert!(same_argument(
             &value("_strip_inline_comment", r##"[["a", " ", "#", "b"]]"##),
             &dto(r#"["list", [["str", "a"], ["str", " "]]]"#)
         ));
-        assert!(same_value(
+        assert!(same_argument(
             &value("sm_from_manifest", r#"[{"cuda_arch": [1], "sm_arch": ""}]"#),
             &dto(r#"["tuple", [["str", "[1]"], ["str", "cuda_arch"]]]"#)
         ));
         // the proposal's text names the pin as `str()` shows it
         let proposal = value("propose_track", "[2.5]");
-        let PyValue::List(parts) = &proposal else {
+        let Argument::List(parts) = &proposal else {
             panic!("a dto")
         };
         assert!(text_of(&parts[0]) == "dict");
@@ -2127,7 +2127,7 @@ mod new_cases {
               [["str", "2001-12-14T21:59:43Z"], ["str", "a"]],
               [["str", "2001-12-14T22:59:43+01:00"], ["str", "b"]]
             ]]"#);
-        assert!(same_value(&want, value_of(&record)), "{}", value_of(&record).repr());
+        assert!(same_argument(&want, value_of(&record)), "{}", value_of(&record).repr());
         for (at, tagged) in ["!!set {a, b}", "!!binary SGk=", "!!timestamp 2026-01-01", "!!omap [x: 1]", "!!pairs [a: 1]"].iter().enumerate() {
             let name = format!("tagged-{at}.yaml");
             put(&work.root, &name, format!("a: 1\nb: {tagged}\n").as_bytes());
@@ -2198,7 +2198,7 @@ mod new_cases {
         assert_eq!(text_of(member(&record, "kind")), "value");
         let names: Vec<String> = trace_of(&record).into_iter().map(|(name, _)| name).collect();
         assert_eq!(names, ["file_open", "file_read", "file_close"]);
-        let PyValue::List(parts) = value_of(&record) else { panic!("a dto") };
+        let Argument::List(parts) = value_of(&record) else { panic!("a dto") };
         assert_eq!(items(&parts[1]).len(), keys);
     }
 
@@ -2273,20 +2273,20 @@ mod new_cases {
 mod bench_cases {
     use super::*;
 
-    fn saved<'a>(bundle: &'a PyValue, id: &str) -> &'a PyValue {
+    fn saved<'a>(bundle: &'a Argument, id: &str) -> &'a Argument {
         items(member(bundle, "api"))
             .iter()
             .find(|case| text_of(member(member(case, "request"), "id")) == id)
             .unwrap_or_else(|| panic!("no saved case {id}"))
     }
 
-    fn row(metric: &str, case: &PyValue, root: &str, flat: bool, expected: &PyValue) -> PyValue {
+    fn row(metric: &str, case: &Argument, root: &str, flat: bool, expected: &Argument) -> Argument {
         let request = member(case, "request");
         dict(vec![
-            ("metric", PyValue::str(metric)),
+            ("metric", Argument::str(metric)),
             (
                 "operation",
-                PyValue::str(&format!(
+                Argument::str(&format!(
                     "resolve_build_track.{}",
                     text_of(member(request, "function"))
                 )),
@@ -2295,7 +2295,7 @@ mod bench_cases {
             ("kwargs", rebase_all(member(request, "kwargs"), root)),
             (
                 "profile",
-                PyValue::str(if flat { "flat" } else { "pyyaml-6.0.3" }),
+                Argument::str(if flat { "flat" } else { "pyyaml-6.0.3" }),
             ),
             ("expected", expected.clone()),
         ])
@@ -2307,9 +2307,9 @@ mod bench_cases {
         finish(run, None)
     }
 
-    fn write_rows(work: &Area, name: &str, rows: Vec<PyValue>) -> PathBuf {
+    fn write_rows(work: &Area, name: &str, rows: Vec<Argument>) -> PathBuf {
         let path = work.dir.join(name);
-        std::fs::write(&path, PyValue::List(rows).dumps_ascii().expect("JSON")).expect("a fixture");
+        std::fs::write(&path, Argument::List(rows).dumps_ascii().expect("JSON")).expect("a fixture");
         path
     }
 
@@ -2410,9 +2410,9 @@ mod bench_cases {
     fn counted(
         log: &std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
         id: usize,
-        answer: PyValue,
+        answer: Argument,
         fail_from: Option<usize>,
-    ) -> recipe_runtime::bench::Case {
+    ) -> recipe_runtime::bench::Case<Argument> {
         let log = log.clone();
         recipe_runtime::bench::Case {
             metric: format!("m{id}"),
@@ -2432,7 +2432,7 @@ mod bench_cases {
         }
     }
 
-    fn ok_answer() -> PyValue {
+    fn ok_answer() -> Argument {
         dto(r#"["str", "ok"]"#)
     }
 
@@ -2549,7 +2549,7 @@ mod bench_cases {
         let work = area("bench-mixed");
         build_files(member(member(manifest, "request"), "files"), &work.root);
         let root = root_text(&work);
-        let with_count = |metric: &str, case: &PyValue, count: Option<&str>| -> PyValue {
+        let with_count = |metric: &str, case: &Argument, count: Option<&str>| -> Argument {
             let mut value = row(
                 metric,
                 case,
@@ -2557,7 +2557,7 @@ mod bench_cases {
                 false,
                 member(member(case, "original"), "value"),
             );
-            if let (Some(count), PyValue::Dict(members)) = (count, &mut value) {
+            if let (Some(count), Argument::Dict(members)) = (count, &mut value) {
                 members.set("iterations", dto(count));
             }
             value

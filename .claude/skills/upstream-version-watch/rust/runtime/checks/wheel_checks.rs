@@ -14,7 +14,7 @@
 
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::text::CodePointString;
-use agent_runtime_support::pyvalue::PyValue;
+use upstream_runtime::tagged::Argument;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ServerConfig, ServerConnection};
@@ -432,34 +432,34 @@ impl TlsPeer {
     }
 }
 
-fn load(path: PathBuf) -> PyValue {
-    agent_runtime_support::pyjson::loads(&std::fs::read_to_string(path).expect("saved file"))
+fn load(path: PathBuf) -> Argument {
+    upstream_runtime::tagged::read(&std::fs::read_to_string(path).expect("saved file"))
         .expect("saved JSON")
 }
 
-fn member<'a>(value: &'a PyValue, key: &str) -> Option<&'a PyValue> {
+fn member<'a>(value: &'a Argument, key: &str) -> Option<&'a Argument> {
     match value {
-        PyValue::Dict(members) => members.get(key),
+        Argument::Dict(members) => members.get(key),
         _ => None,
     }
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Argument) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Argument::Str(text) => text.to_utf8().expect("text"),
         other => panic!("a string was expected: {other:?}"),
     }
 }
 
-fn items(value: Option<&PyValue>) -> Vec<&PyValue> {
+fn items(value: Option<&Argument>) -> Vec<&Argument> {
     match value {
-        Some(PyValue::List(items)) => items.iter().collect(),
+        Some(Argument::List(items)) => items.iter().collect(),
         _ => Vec::new(),
     }
 }
 
 /// The `raw_hex` of every member of `list` that has one and whose `event` (when `kinds` is not empty) is one of `kinds`, in order.
-fn raw_bytes(list: Option<&PyValue>, kinds: &[&str]) -> Vec<Vec<u8>> {
+fn raw_bytes(list: Option<&Argument>, kinds: &[&str]) -> Vec<Vec<u8>> {
     items(list)
         .into_iter()
         .filter(|entry| {
@@ -489,7 +489,7 @@ fn replay_saved_case(case: &str, scratch: &Path) -> Vec<String> {
 
     let responses = raw_bytes(member(&description, "responses"), &[]);
     let environment: Vec<(String, String)> = match member(&execution, "env") {
-        Some(PyValue::Dict(members)) => members
+        Some(Argument::Dict(members)) => members
             .iter()
             .map(|(name, value)| (name.to_utf8().expect("name"), text_of(value)))
             .collect(),
@@ -553,7 +553,7 @@ fn replay_saved_case(case: &str, scratch: &Path) -> Vec<String> {
         ));
     }
     let saved_exit = match member(&execution, "exit_code") {
-        Some(PyValue::Int(code)) => i64::try_from(code.clone()).expect("a status"),
+        Some(Argument::Int(code)) => i64::try_from(code.clone()).expect("a status"),
         other => panic!("the saved exit status: {other:?}"),
     };
     if i64::from(output.status.code().unwrap_or(-1)) != saved_exit {

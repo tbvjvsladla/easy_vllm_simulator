@@ -1,7 +1,6 @@
-//! `upstream-runtime`: `resolve_build_track.py` of the upstream-version-watch skill as one native package: the build-track proposal, the torch CUDA
-//! arch mapping, the manifest loader (PyYAML 6.0.3 semantics, or the flat mini parser where the original's `import yaml` raises `ImportError`),
-//! the command line and the typed value DTO. Python-compatible values, errors, YAML and text semantics come from the common
-//! `agent-runtime-support` package; the argparse model, stdout buffering and benchmark harness are the recipe package's public generic pieces.
+//! Native upstream resolution, rendering, and verification commands.
+//! The shared runtime supplies ordered JSON records, YAML, code-point text and diagnostics.
+//! The typed call protocol keeps its tuple, byte and key distinctions at the service boundary.
 
 pub mod api;
 pub mod bench;
@@ -48,6 +47,7 @@ pub mod ngc_tag;
 pub mod ngc_traceback;
 mod parser_service;
 mod pep440;
+mod protocol_record;
 pub mod pyhash;
 pub mod pytext;
 pub mod requirement;
@@ -102,6 +102,7 @@ pub mod role_errors;
 pub mod role_main;
 pub mod layer_ledger;
 pub mod shell_json;
+pub mod tagged;
 pub mod push_branches;
 pub mod push_branches_selftest;
 pub mod slave_forward;

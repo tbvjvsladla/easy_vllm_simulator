@@ -18,7 +18,7 @@
 use agent_runtime_support::decimal::digit_value;
 use agent_runtime_support::repr_text::exact::repr_str;
 use agent_runtime_support::text::is_space;
-use agent_runtime_support::pyvalue::bytes_repr;
+use crate::pytext::bytes_repr;
 use num_bigint::BigInt;
 
 /// The `-X int_max_str_digits` value of the interpreter profile the saved originals ran under.

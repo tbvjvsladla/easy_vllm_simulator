@@ -14,9 +14,9 @@
 //! code contains no path, label or expected value. Every socket is on `127.0.0.1` and owned
 //! by the test; no external endpoint, Python, benchmark or original is started.
 
-use agent_runtime_support::pyjson::loads;
+use upstream_runtime::tagged::read as loads;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use upstream_runtime::tagged::{ArgumentMap, Argument};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -41,30 +41,30 @@ fn supplement_reference() -> PathBuf {
     ))
 }
 
-fn read_json(path: PathBuf) -> PyValue {
+fn read_json(path: PathBuf) -> Argument {
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     loads(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn member<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
+fn member<'a>(value: &'a Argument, key: &str) -> &'a Argument {
     match value {
-        PyValue::Dict(map) => map
+        Argument::Dict(map) => map
             .get(key)
             .unwrap_or_else(|| panic!("no member {key} in {}", value.repr())),
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Argument) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Argument::Str(text) => text.to_utf8().expect("text"),
         other => panic!("not text: {}", other.repr()),
     }
 }
 
-fn list(value: &PyValue) -> &[PyValue] {
+fn list(value: &Argument) -> &[Argument] {
     match value {
-        PyValue::List(items) => items,
+        Argument::List(items) => items,
         other => panic!("not an array: {}", other.repr()),
     }
 }
@@ -225,31 +225,31 @@ fn no_proxies() -> ProxyEnvironment {
 }
 
 fn request_line(id: &str, operation: &str, url: &str) -> String {
-    let args = vec![PyValue::List(vec![PyValue::str("str"), PyValue::str(url)])];
-    let mut row = PyDict::new();
-    row.set("id", PyValue::str(id));
-    row.set("operation", PyValue::str(operation));
+    let args = vec![Argument::List(vec![Argument::str("str"), Argument::str(url)])];
+    let mut row = ArgumentMap::new();
+    row.set("id", Argument::str(id));
+    row.set("operation", Argument::str(operation));
     row.set(
         "args_dto",
-        PyValue::List(vec![PyValue::str("list"), PyValue::List(args)]),
+        Argument::List(vec![Argument::str("list"), Argument::List(args)]),
     );
-    PyValue::Dict(row).dumps_ascii().expect("request")
+    Argument::Dict(row).dumps_ascii().expect("request")
 }
 
-fn ask(line: &str) -> PyValue {
-    answer_with(&PyStr::new(line), &no_proxies(), &UreqDialer::new())
+fn ask(line: &str) -> Argument {
+    Argument::from(answer_with(&PyStr::new(line), &no_proxies(), &UreqDialer::new()))
 }
 
-fn ask_url(id: &str, url: &str) -> PyValue {
+fn ask_url(id: &str, url: &str) -> Argument {
     ask(&request_line(id, OPERATION, url))
 }
 
 /// The saved exception record without the interpreter-only observations (frames, the fp state of `HTTPError`), recursively.
-fn without_interpreter_observations(value: &PyValue) -> PyValue {
-    let PyValue::Dict(map) = value else {
+fn without_interpreter_observations(value: &Argument) -> Argument {
+    let Argument::Dict(map) = value else {
         return value.clone();
     };
-    let mut kept = PyDict::new();
+    let mut kept = ArgumentMap::new();
     for (key, item) in map.iter() {
         let name = key.to_utf8().expect("key");
         if name == "frames" || name == "http_fp_state" {
@@ -264,18 +264,18 @@ fn without_interpreter_observations(value: &PyValue) -> PyValue {
             },
         );
     }
-    PyValue::Dict(kept)
+    Argument::Dict(kept)
 }
 
 /// The saved facts of one case, rebased to the new peer.
 struct Saved {
     id: String,
-    original: PyValue,
+    original: Argument,
     peer_requests: Vec<Vec<u8>>,
     old_base: String,
 }
 
-fn load_case(root: &Path, case: &PyValue) -> (Saved, Vec<Vec<u8>>) {
+fn load_case(root: &Path, case: &Argument) -> (Saved, Vec<Vec<u8>>) {
     let id = text_of(member(case, "id"));
     let folder = root.join(&id);
     let original = read_json(folder.join("original.json"));
@@ -322,7 +322,7 @@ struct Totals {
 
 /// Drives every saved case of `root` through `run` (which returns the service record for the case, given its URL) against a fresh owned peer
 /// and compares the whole record and the peer's request bytes with the saved original. Only the saved peer base is rebased.
-fn drive_saved_cases(root: &Path, run: &dyn Fn(&PyValue, &str) -> PyValue) -> Totals {
+fn drive_saved_cases(root: &Path, run: &dyn Fn(&Argument, &str) -> Argument) -> Totals {
     let directory = read_json(root.join("cases.json"));
     let mut totals = Totals::default();
     for case in list(member(&directory, "cases")) {
@@ -431,7 +431,7 @@ fn saved_original_cases_through_the_json_service() {
 /// The normal program as a subprocess: its pid, first exit status and raw streams are kept under `R35_REPAIR_LOG_DIR` when that
 /// (test-only) variable names a directory, as `<tag>.{pid,exit,stdout.bin,stderr.bin,environment}`.
 struct ProgramRun {
-    records: Vec<PyValue>,
+    records: Vec<Argument>,
     status: std::process::ExitStatus,
     stderr: Vec<u8>,
 }
@@ -494,9 +494,9 @@ fn run_program(tag: &str, lines: &[String], environment: &[(Vec<u8>, Vec<u8>)]) 
 }
 
 /// A supplement case runs through the production program when it names an actor environment (the saved original ran with it), else in process.
-fn run_supplement_case(case: &PyValue, url: &str) -> PyValue {
+fn run_supplement_case(case: &Argument, url: &str) -> Argument {
     let id = text_of(member(case, "id"));
-    let PyValue::Dict(members) = case else {
+    let Argument::Dict(members) = case else {
         panic!("case is an object")
     };
     let Some(environment) = members.get("actor_environment_hex") else {
@@ -653,7 +653,7 @@ fn a_redirect_chain_follows_location_and_keeps_the_wire_shape() {
 // Scope boundaries: named refusals, never guesses and never Python.
 // ---------------------------------------------------------------------------------------------------------------------------
 
-fn kind_of(record: &PyValue) -> String {
+fn kind_of(record: &Argument) -> String {
     text_of(member(record, "kind"))
 }
 
@@ -677,20 +677,20 @@ fn other_schemes_urls_and_proxies_are_refused_by_name() {
         "unknown url type: 'no-scheme/x'"
     );
     // a non-str URL
-    let mut row = PyDict::new();
-    row.set("id", PyValue::str("nonstr"));
-    row.set("operation", PyValue::str(OPERATION));
+    let mut row = ArgumentMap::new();
+    row.set("id", Argument::str("nonstr"));
+    row.set("operation", Argument::str(OPERATION));
     row.set(
         "args_dto",
-        PyValue::List(vec![
-            PyValue::str("list"),
-            PyValue::List(vec![PyValue::List(vec![
-                PyValue::str("bytes"),
-                PyValue::str("6162"),
+        Argument::List(vec![
+            Argument::str("list"),
+            Argument::List(vec![Argument::List(vec![
+                Argument::str("bytes"),
+                Argument::str("6162"),
             ])]),
         ]),
     );
-    let record = ask(&PyValue::Dict(row).dumps_ascii().unwrap());
+    let record = ask(&Argument::Dict(row).dumps_ascii().unwrap());
     assert_eq!(kind_of(&record), "out_of_scope");
     assert_eq!(text_of(member(&record, "boundary")), "non_str_url");
     // an http proxy in the environment is refused, not bypassed
@@ -699,7 +699,7 @@ fn other_schemes_urls_and_proxies_are_refused_by_name() {
         "http://127.0.0.1:9".to_string(),
     )]);
     let line = request_line("proxy", OPERATION, "http://127.0.0.1:9/x");
-    let record = answer_with(&PyStr::new(&line), &proxied, &UreqDialer::new());
+    let record = Argument::from(answer_with(&PyStr::new(&line), &proxied, &UreqDialer::new()));
     assert_eq!(kind_of(&record), "out_of_scope");
     assert_eq!(text_of(member(&record, "boundary")), "proxy_environment");
 }

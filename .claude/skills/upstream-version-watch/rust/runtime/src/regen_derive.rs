@@ -10,7 +10,7 @@ use crate::regen_patches_src::{
     fail, log, provenance_text, sha256_bytes, verify, walk, Fail, Opts, Provenance,
 };
 use crate::shell_json::{Field, ShellJson};
-use agent_runtime_support::pyjson::decode_file_utf8;
+use agent_runtime_support::text::decode_file_utf8;
 use agent_runtime_support::{
     json,
     serde_json::{json, Map, Value},
@@ -576,7 +576,7 @@ fn materialize(tree: &str, files_root: &str, files: &[(String, String)]) -> Resu
 
 fn load_spec(spec_path: &str) -> Result<ShellJson, Fail> {
     let bytes = std::fs::read(spec_path).or_else(|e| io_fail(spec_path, e))?;
-    let text = decode_file_utf8(&bytes).map_err(|e| Fail(format!("{spec_path}: {e:?}")))?;
+    let text = decode_file_utf8(&bytes).map_err(|e| Fail(format!("{spec_path}: Encoding({:?})", e.to_string())))?;
     ShellJson::text(&text).map_err(|e| Fail(format!("{spec_path}: {e}")))
 }
 

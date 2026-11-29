@@ -3,13 +3,16 @@
 //! typed value (or the exception with its whole chain and constructor arguments), `input_ref` (the origin of an original-input return), the two
 //! streams (always empty: the functions print nothing) and the arguments after the call (never modified).
 
-use crate::dto::encode;
-use crate::dto_decode::decode_optional_call;
+use crate::dto::encode_record;
+use crate::dto_decode::decode_optional_record_call;
 use crate::torch_pin::{norm_prefix, pick_bound, Raised, Returned, MODULE};
 use agent_runtime_support::text::Failure;
-use agent_runtime_support::pyjson::loads_text_objects;
+use crate::protocol_record::read_points;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::repr_text::exact::repr_code_points;
+use recipe_runtime::operation_record::{self, string, text};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::tagged::{ArgumentMap, Argument};
 
 /// The two functions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +31,7 @@ impl Function {
     }
 
     /// Runs the function: the typed result of the call.
-    pub fn call(self, args: &[PyValue], kwargs: &PyDict) -> Result<Returned, Raised> {
+    pub fn call(self, args: &[Argument], kwargs: &ArgumentMap) -> Result<Returned, Raised> {
         match self {
             Function::NormPrefix => norm_prefix(args, kwargs),
             Function::PickBound => pick_bound(args, kwargs),
@@ -55,97 +58,97 @@ pub fn resolve_operation(operation: &str) -> Result<Function, Raised> {
 
 /// A request that passed the shape checks.
 pub struct Request {
-    pub id: PyValue,
+    pub id: Record,
     pub operation: String,
-    pub args: Vec<PyValue>,
-    pub kwargs: PyDict,
+    pub args: Vec<Argument>,
+    pub kwargs: ArgumentMap,
 }
 
-fn refused(id: PyValue, message: &str) -> PyValue {
+fn refused(id: Record, message: &str) -> Record {
     record(
         id,
         Err(Raised::builtin("RequestError", message)),
         &[],
-        &PyDict::new(),
+        &ArgumentMap::new(),
     )
 }
 
 /// Reads one request line. `Err` is the finished record to answer with.
-pub fn parse_request(line: &PyStr) -> Result<Request, PyValue> {
-    let request = match loads_text_objects(line) {
+pub fn parse_request(line: &PyStr) -> Result<Request, Record> {
+    let request = match read_points(line) {
         Ok(request) => request,
-        Err(error) => return Err(refused(PyValue::None, &format!("not JSON: {error}"))),
+        Err(error) => return Err(refused(Record::Null, &format!("not JSON: {error}"))),
     };
-    let PyValue::Dict(members) = request else {
-        return Err(refused(PyValue::None, "the request is not an object"));
+    let members @ Record::Object(_) = request else {
+        return Err(refused(Record::Null, "the request is not an object"));
     };
     let Some(id) = members.get("id").cloned() else {
-        return Err(refused(PyValue::None, "the request has no id"));
+        return Err(refused(Record::Null, "the request has no id"));
     };
-    for (key, _) in members.iter() {
+    for (key, _) in members.members() {
         let known = ["id", "operation", "args_dto", "kwargs_dto"]
             .iter()
-            .any(|name| key.equals(name));
+            .any(|name| key.as_str() == Some(*name));
         if !known {
             return Err(refused(
                 id,
                 &format!(
                     "the request has a member this service does not take: {}",
-                    key.repr()
+                    repr_code_points(key.code_points(), 0)
                 ),
             ));
         }
     }
-    let Some(PyValue::Str(operation)) = members.get("operation") else {
+    let Some(Record::String(operation)) = members.get("operation") else {
         return Err(refused(id, "operation must be a string 'module.function'"));
     };
     let (args, kwargs) =
-        decode_optional_call(&members).map_err(|problem| refused(id.clone(), &problem))?;
+        decode_optional_record_call(&members).map_err(|problem| refused(id.clone(), &problem))?;
     Ok(Request {
         id,
-        operation: operation.to_utf8().unwrap_or_default(),
+        operation: operation.as_str().unwrap_or_default().to_owned(),
         args,
         kwargs,
     })
 }
 
 /// The typed record of a returned value: `{value, input_ref}` members as the service writes them (also the benchmark's per-call result).
-pub fn typed_result(returned: &Returned) -> Result<(PyValue, PyValue), String> {
-    let value = encode(&returned.value)?;
+pub fn typed_result(returned: &Returned) -> Result<(Record, Record), String> {
+    let value = encode_record(&returned.value)?;
     let origin = match &returned.origin {
-        Some(origin) => origin.to_value(),
-        None => PyValue::None,
+        Some(origin) => origin.to_record(),
+        None => Record::Null,
     };
     Ok((value, origin))
 }
 
 /// `exception_chain`: one row per exception, the saved originals' shape.
-fn chain_value(error: &Raised) -> PyValue {
+fn chain_value(error: &Raised) -> Record {
     let last = error.rows.len() - 1;
-    PyValue::List(
+    Record::Array(
         error
             .rows
             .iter()
             .enumerate()
             .map(|(at, row)| {
-                let mut out = PyDict::new();
-                out.set("type", PyValue::str(&row.class));
-                out.set("module", PyValue::str(&row.module));
-                out.set("message", PyValue::Str(row.message.clone()));
-                out.set("suppress_context", PyValue::Bool(false));
+                let mut out = Record::Object(Vec::new());
+                out.set("type", string(&row.class));
+                out.set("module", string(&row.module));
+                out.set("message", Record::String(text(&row.message)));
+                out.set("suppress_context", Record::Bool(false));
                 out.set(
                     "relation",
                     if at == last {
-                        PyValue::None
+                        Record::Null
                     } else {
-                        PyValue::str("context")
+                        string("context")
                     },
                 );
                 out.set(
                     "args",
-                    encode(&PyValue::Tuple(row.args.clone())).unwrap_or(PyValue::None),
+                    encode_record(&Argument::Tuple(row.args.clone())).unwrap_or(Record::Null),
                 );
-                PyValue::Dict(out)
+                out
             })
             .collect(),
     )
@@ -153,45 +156,45 @@ fn chain_value(error: &Raised) -> PyValue {
 
 /// The answer of a call.
 pub fn record(
-    id: PyValue,
+    id: Record,
     outcome: Result<Returned, Raised>,
-    args: &[PyValue],
-    kwargs: &PyDict,
-) -> PyValue {
-    let mut row = PyDict::new();
+    args: &[Argument],
+    kwargs: &ArgumentMap,
+) -> Record {
+    let mut row = Record::Object(Vec::new());
     row.set("id", id);
     let shown = outcome.and_then(|returned| {
         typed_result(&returned).map_err(|refusal| Raised::builtin("TypeError", &refusal))
     });
     match shown {
         Ok((value, origin)) => {
-            row.set("kind", PyValue::str("value"));
+            row.set("kind", string("value"));
             row.set("value", value);
             row.set("input_ref", origin);
         }
         Err(error) => {
-            row.set("kind", PyValue::str("exception"));
-            row.set("type", PyValue::str(&error.rows[0].class));
-            row.set("module", PyValue::str(&error.rows[0].module));
-            row.set("message", PyValue::Str(error.rows[0].message.clone()));
+            row.set("kind", string("exception"));
+            row.set("type", string(&error.rows[0].class));
+            row.set("module", string(&error.rows[0].module));
+            row.set("message", Record::String(text(&error.rows[0].message)));
             row.set("exception_chain", chain_value(&error));
         }
     }
-    row.set("stdout", PyValue::str(""));
-    row.set("stderr", PyValue::str(""));
+    row.set("stdout", string(""));
+    row.set("stderr", string(""));
     row.set(
         "args_after",
-        encode(&PyValue::List(args.to_vec())).unwrap_or(PyValue::None),
+        encode_record(&Argument::List(args.to_vec())).unwrap_or(Record::Null),
     );
     row.set(
         "kwargs_after",
-        encode(&PyValue::Dict(kwargs.clone())).unwrap_or(PyValue::None),
+        encode_record(&Argument::Dict(kwargs.clone())).unwrap_or(Record::Null),
     );
-    PyValue::Dict(row)
+    row
 }
 
 /// Answers one request line.
-pub fn answer(line: &PyStr) -> PyValue {
+pub fn answer(line: &PyStr) -> Record {
     let request = match parse_request(line) {
         Ok(request) => request,
         Err(row) => return row,
@@ -205,5 +208,5 @@ pub fn answer(line: &PyStr) -> PyValue {
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
 pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
-    crate::http_direct::jsonl::evaluate_lines(input, &answer)
+    operation_record::evaluate_jsonl(input, answer)
 }

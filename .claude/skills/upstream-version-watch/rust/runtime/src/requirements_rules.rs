@@ -12,7 +12,7 @@
 use crate::http_direct::PyException;
 use crate::py_errors::{attribute_error, builtin, not_a_container, not_iterable};
 use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
-use agent_runtime_support::pyvalue::{PyValue, Typed};
+use crate::tagged::{Argument, SpecialKind};
 
 /// `BASE_PROVIDED`: packages the base image provides; a requirement of one of them is dropped.
 pub const BASE_PROVIDED: [&str; 8] = [
@@ -232,27 +232,27 @@ pub fn parse_requirement_texts(requirements: &[PyStr], exempt_transformers: bool
 }
 
 /// `version == "0.32.0"` for any Python value.
-pub fn is_exempt_version(version: &PyValue) -> bool {
-    matches!(version.peel(), PyValue::Str(text) if text.equals(EXEMPT_VERSION))
+pub fn is_exempt_version(version: &Argument) -> bool {
+    matches!(version.peel(), Argument::Str(text) if text.equals(EXEMPT_VERSION))
 }
 
 /// The elements `for r in reqs` yields. A `str` yields its characters, a `dict` its keys, a `set` its members in the order the caller observed,
 /// `bytes` its integers; a value that is not iterable fails as the loop would.
-fn elements(reqs: &PyValue) -> Result<Vec<PyValue>, Box<PyException>> {
+fn elements(reqs: &Argument) -> Result<Vec<Argument>, Box<PyException>> {
     match reqs.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items.clone()),
-        PyValue::Dict(members) => Ok(members
+        Argument::List(items) | Argument::Tuple(items) => Ok(items.clone()),
+        Argument::Dict(members) => Ok(members
             .iter()
-            .map(|(key, _)| PyValue::Str(key.clone()))
+            .map(|(key, _)| Argument::Str(key.clone()))
             .collect()),
-        PyValue::Str(text) => Ok(text
+        Argument::Str(text) => Ok(text
             .code_points()
             .iter()
-            .map(|&code| PyValue::Str(PyStr::from_code_points(vec![code])))
+            .map(|&code| Argument::Str(PyStr::from_code_points(vec![code])))
             .collect()),
-        PyValue::Bytes(bytes) => Ok(bytes.iter().map(|&byte| PyValue::int(byte)).collect()),
-        PyValue::Opaque(opaque) => match &opaque.typed {
-            Typed::Set(members) => Ok(members.clone()),
+        Argument::Bytes(bytes) => Ok(bytes.iter().map(|&byte| Argument::int(byte)).collect()),
+        Argument::Special(opaque) => match &opaque.typed {
+            SpecialKind::Set(members) => Ok(members.clone()),
             _ => Err(Box::new(not_iterable(reqs))),
         },
         _ => Err(Box::new(not_iterable(reqs))),
@@ -260,18 +260,18 @@ fn elements(reqs: &PyValue) -> Result<Vec<PyValue>, Box<PyException>> {
 }
 
 /// The text of one element, or the exception `";" in r` / `r.split(";")` raise for it.
-fn element_text(element: &PyValue) -> Result<PyStr, Box<PyException>> {
+fn element_text(element: &Argument) -> Result<PyStr, Box<PyException>> {
     match element.peel() {
-        PyValue::Str(text) => Ok(text.clone()),
-        PyValue::Bytes(_) => Err(Box::new(builtin(
+        Argument::Str(text) => Ok(text.clone()),
+        Argument::Bytes(_) => Err(Box::new(builtin(
             "TypeError",
             "a bytes-like object is required, not 'str'",
         ))),
         // a container answers `";" in r`, and then has no `split`
-        PyValue::List(_) | PyValue::Tuple(_) | PyValue::Dict(_) => {
+        Argument::List(_) | Argument::Tuple(_) | Argument::Dict(_) => {
             Err(Box::new(attribute_error(element, "split")))
         }
-        PyValue::Opaque(opaque) if matches!(opaque.typed, Typed::Set(_)) => {
+        Argument::Special(opaque) if matches!(opaque.typed, SpecialKind::Set(_)) => {
             Err(Box::new(attribute_error(element, "split")))
         }
         other => Err(Box::new(not_a_container(other))),
@@ -279,7 +279,7 @@ fn element_text(element: &PyValue) -> Result<PyStr, Box<PyException>> {
 }
 
 /// `parse_requires(reqs, version)` for any typed arguments.
-pub fn parse_requires(reqs: &PyValue, version: &PyValue) -> Result<Parsed, Box<PyException>> {
+pub fn parse_requires(reqs: &Argument, version: &Argument) -> Result<Parsed, Box<PyException>> {
     let mut texts = Vec::new();
     for element in elements(reqs)? {
         texts.push(element_text(&element)?);
@@ -400,12 +400,12 @@ mod tests {
             ["fastapi>=0.133.0,<0.137.0", "transformers>=5.16.1,<5.20.0"]
         );
         assert_eq!(applied, ["fastapi<0.137.0"]);
-        assert!(is_exempt_version(&PyValue::str("0.32.0")));
+        assert!(is_exempt_version(&Argument::str("0.32.0")));
         for other in [
-            PyValue::str("0.32.0+local"),
-            PyValue::str(" 0.32.0"),
-            PyValue::None,
-            PyValue::int(32),
+            Argument::str("0.32.0+local"),
+            Argument::str(" 0.32.0"),
+            Argument::None,
+            Argument::int(32),
         ] {
             assert!(!is_exempt_version(&other));
         }
@@ -439,38 +439,38 @@ mod tests {
 
     #[test]
     fn typed_arguments_fail_as_the_interpreter_does_at_the_element_that_fails() {
-        let none = parse_requires(&PyValue::None, &PyValue::None).unwrap_err();
+        let none = parse_requires(&Argument::None, &Argument::None).unwrap_err();
         assert_eq!(
             none.message.to_utf8().unwrap(),
             "'NoneType' object is not iterable"
         );
-        let integer_element = PyValue::List(vec![PyValue::str("a"), PyValue::int(3)]);
-        let error = parse_requires(&integer_element, &PyValue::None).unwrap_err();
+        let integer_element = Argument::List(vec![Argument::str("a"), Argument::int(3)]);
+        let error = parse_requires(&integer_element, &Argument::None).unwrap_err();
         assert_eq!(
             error.message.to_utf8().unwrap(),
             "argument of type 'int' is not iterable"
         );
-        let bytes_element = PyValue::List(vec![PyValue::Bytes(b"a".to_vec())]);
-        let error = parse_requires(&bytes_element, &PyValue::None).unwrap_err();
+        let bytes_element = Argument::List(vec![Argument::Bytes(b"a".to_vec())]);
+        let error = parse_requires(&bytes_element, &Argument::None).unwrap_err();
         assert_eq!(
             error.message.to_utf8().unwrap(),
             "a bytes-like object is required, not 'str'"
         );
-        let list_element = PyValue::List(vec![PyValue::List(Vec::new())]);
-        let error = parse_requires(&list_element, &PyValue::None).unwrap_err();
+        let list_element = Argument::List(vec![Argument::List(Vec::new())]);
+        let error = parse_requires(&list_element, &Argument::None).unwrap_err();
         assert_eq!(
             (error.class, error.message.to_utf8().unwrap().as_str()),
             ("AttributeError", "'list' object has no attribute 'split'")
         );
         // a string iterates its characters; a dict its keys; `bytes` its integers
-        let parsed = parse_requires(&PyValue::str("ab"), &PyValue::None).unwrap();
+        let parsed = parse_requires(&Argument::str("ab"), &Argument::None).unwrap();
         assert_eq!(shown(&parsed.lines), ["a", "b"]);
-        let error = parse_requires(&PyValue::Bytes(b"x".to_vec()), &PyValue::None).unwrap_err();
+        let error = parse_requires(&Argument::Bytes(b"x".to_vec()), &Argument::None).unwrap_err();
         assert_eq!(
             error.message.to_utf8().unwrap(),
             "argument of type 'int' is not iterable"
         );
-        assert!(parse_requires(&PyValue::Bytes(Vec::new()), &PyValue::None)
+        assert!(parse_requires(&Argument::Bytes(Vec::new()), &Argument::None)
             .unwrap()
             .lines
             .is_empty());

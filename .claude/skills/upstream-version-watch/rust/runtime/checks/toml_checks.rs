@@ -6,9 +6,9 @@
 //! The saved results are read through the environment variable `R35_TOML_REFERENCE` (the directory that holds `cases.json` and
 //! `seed0-toml-<NNN>/owner-record.json`); the production code contains no path, label or expected value. These checks start no Python.
 
-use agent_runtime_support::pyjson::loads;
+use upstream_runtime::tagged::read as loads;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use upstream_runtime::tagged::{ArgumentMap, Argument};
 use std::path::PathBuf;
 use upstream_runtime::api::render;
 use upstream_runtime::tomllib::projection::{observe_loads, SCOPE};
@@ -23,60 +23,60 @@ fn reference() -> PathBuf {
     ))
 }
 
-fn read(path: PathBuf) -> PyValue {
+fn read(path: PathBuf) -> Argument {
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     loads(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn dict(value: &PyValue) -> &PyDict {
+fn dict(value: &Argument) -> &ArgumentMap {
     match value {
-        PyValue::Dict(map) => map,
+        Argument::Dict(map) => map,
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn list(value: &PyValue) -> &[PyValue] {
+fn list(value: &Argument) -> &[Argument] {
     match value {
-        PyValue::List(items) => items,
+        Argument::List(items) => items,
         other => panic!("not an array: {}", other.repr()),
     }
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Argument) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Argument::Str(text) => text.to_utf8().expect("text"),
         other => panic!("not text: {}", other.repr()),
     }
 }
 
-fn shown(value: &PyValue) -> String {
+fn shown(value: &Argument) -> String {
     render(value).expect("renderable")
 }
 
-fn field<'a>(record: &'a PyValue, name: &str) -> &'a PyValue {
+fn field<'a>(record: &'a Argument, name: &str) -> &'a Argument {
     dict(record)
         .get(name)
         .unwrap_or_else(|| panic!("record has no {name}: {}", shown(record)))
 }
 
-fn str_dto(text: &str) -> PyValue {
-    PyValue::List(vec![PyValue::str("str"), PyValue::str(text)])
+fn str_dto(text: &str) -> Argument {
+    Argument::List(vec![Argument::str("str"), Argument::str(text)])
 }
 
-fn request_line(id: &str, input_dto: &PyValue) -> PyStr {
+fn request_line(id: &str, input_dto: &Argument) -> PyStr {
     PyStr::new(&format!(
         r#"{{"id": {}, "operation": "{OPERATION}", "input_dto": {}}}"#,
-        shown(&PyValue::str(id)),
+        shown(&Argument::str(id)),
         shown(input_dto)
     ))
 }
 
-fn answer_for(id: &str, input_dto: &PyValue) -> PyValue {
-    answer(&request_line(id, input_dto))
+fn answer_for(id: &str, input_dto: &Argument) -> Argument {
+    Argument::from(answer(&request_line(id, input_dto)))
 }
 
 /// The projection of the record the service answers for `source`.
-fn projection_of(source: &str) -> PyValue {
+fn projection_of(source: &str) -> Argument {
     let record = answer_for("probe", &str_dto(source));
     field(&record, "projection").clone()
 }
@@ -112,10 +112,10 @@ fn chain_of(source: &str) -> Vec<(String, String, bool, Option<String>)> {
         .iter()
         .map(|row| {
             let relation = match field(row, "relation") {
-                PyValue::None => None,
+                Argument::None => None,
                 other => Some(text_of(other)),
             };
-            let PyValue::Bool(suppress) = field(row, "suppress_context") else {
+            let Argument::Bool(suppress) = field(row, "suppress_context") else {
                 panic!("suppress_context is a bool")
             };
             (
@@ -134,11 +134,11 @@ fn expect_error(source: &str, class: &str, message: &str) {
     assert_eq!(rows[0].1, message, "{source:?}");
 }
 
-fn all_cases() -> Vec<PyValue> {
+fn all_cases() -> Vec<Argument> {
     list(&read(reference().join("cases.json"))).to_vec()
 }
 
-fn saved(id: &str) -> PyValue {
+fn saved(id: &str) -> Argument {
     let number = id.strip_prefix("toml-").expect("case id");
     read(reference().join(format!("seed0-toml-{number}/owner-record.json")))
 }
@@ -197,14 +197,14 @@ fn all_68_saved_results_match_through_the_json_lines_request_path() {
 fn all_68_saved_results_match_through_the_library_call() {
     for case in all_cases() {
         let id = text_of(field(&case, "id"));
-        let PyValue::List(parts) = field(&case, "input_dto") else {
+        let Argument::List(parts) = field(&case, "input_dto") else {
             panic!("dto")
         };
-        let PyValue::Str(source) = &parts[1] else {
+        let Argument::Str(source) = &parts[1] else {
             panic!("text")
         };
         // The library call itself, not the request path.
-        let projection = observe_loads(source).expect("modelled");
+        let projection = Argument::from(observe_loads(source).expect("modelled"));
         assert_eq!(
             shown(&projection),
             shown(field(&saved(&id), "projection")),
@@ -679,7 +679,7 @@ fn the_exception_classes_report_their_modules_and_single_argument() {
 
 // ---- protocol ---------------------------------------------------------------------------------------------------------------------------
 
-fn kind_of(record: &PyValue) -> String {
+fn kind_of(record: &Argument) -> String {
     match dict(record).get("refusal") {
         Some(refusal) => text_of(field(refusal, "kind")),
         None => "business".to_string(),
@@ -739,7 +739,7 @@ fn protocol_problems_are_distinct_refusals_without_a_projection() {
         ),
     ];
     for (line, expected) in cases {
-        let record = answer(&PyStr::new(&line));
+        let record = Argument::from(answer(&PyStr::new(&line)));
         assert_eq!(kind_of(&record), expected, "{line}");
         if expected != "business" {
             assert!(dict(&record).get("projection").is_none(), "{line}");

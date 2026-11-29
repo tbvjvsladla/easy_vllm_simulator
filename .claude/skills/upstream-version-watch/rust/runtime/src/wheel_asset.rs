@@ -22,7 +22,7 @@ use crate::resolver_json::Report;
 use agent_runtime_support::decimal::int_from_points;
 use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::tagged::{ArgumentMap, Argument};
 use num_bigint::BigInt;
 use num_traits::Signed;
 
@@ -69,15 +69,15 @@ const DEFAULT_VARIANT_LABEL: &str = "default(release-CUDA, 파일명에 cuXXX �
 
 impl Candidate {
     /// The dictionary the original builds for it, with its keys in the original order.
-    pub fn to_value(&self) -> PyValue {
-        let mut fields = PyDict::new();
-        fields.set("name", PyValue::Str(self.name.clone()));
-        fields.set("cuda", self.cuda.clone().map_or(PyValue::None, PyValue::Str));
-        fields.set("manylinux", PyValue::Str(self.manylinux.clone()));
+    pub fn to_value(&self) -> Argument {
+        let mut fields = ArgumentMap::new();
+        fields.set("name", Argument::Str(self.name.clone()));
+        fields.set("cuda", self.cuda.clone().map_or(Argument::None, Argument::Str));
+        fields.set("manylinux", Argument::Str(self.manylinux.clone()));
         if let Some(label) = self.variant {
-            fields.set("variant", PyValue::str(label));
+            fields.set("variant", Argument::str(label));
         }
-        PyValue::Dict(fields)
+        Argument::Dict(fields)
     }
 
     pub(crate) fn report(&self) -> Report {
@@ -118,7 +118,7 @@ fn plain(class: &'static str, message: &str) -> PyException {
         class,
         module: "builtins",
         message: PyStr::new(message),
-        args: vec![ErrorValue::Plain(PyValue::str(message))],
+        args: vec![ErrorValue::text(message)],
         attributes: Vec::new(),
         http_headers: None,
         link: None,
@@ -140,8 +140,8 @@ fn assets_value(release: &Record) -> Result<Option<&Record>, Raised> {
             let message = format!("'{}' object has no attribute 'get'", other.type_name());
             let mut error = plain("AttributeError", &message);
             error.attributes = vec![
-                ("name", PyValue::str("get").into()),
-                ("obj", ErrorValue::Plain(crate::dto::json_value(other))),
+                ("name", ErrorValue::text("get")),
+                ("obj", ErrorValue::Json(other.clone())),
             ];
             Err(Raised {
                 error: Box::new(error),
@@ -167,7 +167,7 @@ fn name_of(asset: &Record) -> Result<&Record, Raised> {
             Some(name) => Ok(name),
             None => {
                 let mut error = plain("KeyError", "'name'");
-                error.args = vec![ErrorValue::Plain(PyValue::str("name"))];
+                error.args = vec![ErrorValue::text("name")];
                 Err(Raised {
                     error: Box::new(error),
                     site,
@@ -490,8 +490,8 @@ pub fn select(
 }
 
 /// A list of candidates as the list of dictionaries the original dumps.
-pub fn candidate_values(candidates: &[Candidate]) -> PyValue {
-    PyValue::List(candidates.iter().map(Candidate::to_value).collect())
+pub fn candidate_values(candidates: &[Candidate]) -> Argument {
+    Argument::List(candidates.iter().map(Candidate::to_value).collect())
 }
 
 #[cfg(test)]

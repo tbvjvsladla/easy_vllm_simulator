@@ -9,7 +9,6 @@
 use crate::gate_cli::{self, Values};
 use agent_runtime_support::text::Failure;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
 use recipe_runtime::cliparse::{exit_with_text, Kind, Opt, Positional, Spec};
 use recipe_runtime::memory::{self, GateArguments, Host, LogChoice, Provider};
 use recipe_runtime::memory_system::System;
@@ -559,7 +558,7 @@ fn rope_check(scripts: &Path, host_path: &str, cfg: &Path, mml: u64) -> Option<i
         .output()
         .ok()?;
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    let Ok(PyValue::Dict(rope)) = agent_runtime_support::pyjson::loads(&text) else {
+    let Ok(rope @ Record::Object(_)) = crate::protocol_record::read(&text) else {
         return None;
     };
     let truthy = |k: &str| rope.get(k).is_some_and(|v| v.is_truthy());
@@ -575,13 +574,13 @@ fn rope_check(scripts: &Path, host_path: &str, cfg: &Path, mml: u64) -> Option<i
             err("     트리플렛에 이 줄을 넣어라(기존 rope 키를 전부 실은 병합 결과다 — 갈아끼우면 mrope·partial rotary 가 사라진다):\n");
             let dumped = rope
                 .get("hf_overrides")
-                .and_then(|v| v.dumps_ascii_tight().ok())
+                .and_then(|v| crate::protocol_record::ascii(v, recipe_runtime::operation_record::Layout::Tight).ok())
                 .unwrap_or_default();
             err(&format!("       hf-overrides: '{dumped}'\n"));
         }
         for (key, prefix) in [("unknowns", "     ⚠ 미검증: "), ("reasons", "     · ")] {
             if key == "reasons" || key == "unknowns" {
-                if let Some(PyValue::List(items)) = rope.get(key) {
+                if let Some(Record::Array(items)) = rope.get(key) {
                     for item in items {
                         err(&format!("{prefix}{}\n", crate::budget_preflight::show(Some(item))));
                     }

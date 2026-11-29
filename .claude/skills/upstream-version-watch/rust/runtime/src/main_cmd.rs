@@ -5,9 +5,10 @@ use crate::business::{
 };
 use crate::manifest::{is_file, load_manifest_value, World};
 use crate::thrown::{Done, Thrown};
-use agent_runtime_support::json;
+use agent_runtime_support::{json, json::wire::Record};
+use recipe_runtime::operation_record::{render, text, Layout};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use crate::tagged::Argument;
 use agent_runtime_support::serde_json::json;
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,
@@ -110,9 +111,7 @@ fn print(world: &mut World<'_>, text: &PyStr) -> Done<()> {
 }
 
 pub(crate) fn exit_with(code: i64) -> Box<Thrown> {
-    let mut raised = Raised::new("SystemExit", "builtins", PyStr::new(&code.to_string()));
-    raised.code = Some(Box::new(PyValue::int(code)));
-    Thrown::plain(raised)
+    Thrown::plain(crate::thrown::exit_with_code(code))
 }
 
 /// The `ArgumentError` behind a usage error whose message names an argument; the errors `parse_args` itself reports (`unrecognized arguments`)
@@ -172,8 +171,7 @@ fn parse_arguments(world: &mut World<'_>) -> Done<std::collections::BTreeMap<&'s
         }
         return Err(failure);
     }
-    let mut raised = Raised::new("SystemExit", "builtins", PyStr::new(&status.to_string()));
-    raised.code = Some(Box::new(PyValue::int(status)));
+    let mut raised = crate::thrown::exit_with_code(i64::from(status));
     if let Some(context) = message.as_ref().and_then(argument_error) {
         raised.cause = Some(Box::new(context));
         raised.via_context = true;
@@ -195,23 +193,23 @@ pub(crate) fn split_usage(usage: &PyStr, report: &PyStr) -> (PyStr, PyStr) {
 }
 
 /// `_self_test()`: the same assertions through the same functions, then the one line it prints.
-pub fn self_test(world: &mut World<'_>) -> Done<PyValue> {
-    let none = PyValue::None;
-    let decision = |pin: &str, arch: &PyValue| -> Done<String> {
-        let resolved = resolve(&PyValue::str(pin), arch)?;
-        let PyValue::Dict(map) = resolved else {
+pub fn self_test(world: &mut World<'_>) -> Done<Argument> {
+    let none = Argument::None;
+    let decision = |pin: &str, arch: &Argument| -> Done<String> {
+        let resolved = resolve(&Argument::str(pin), arch)?;
+        let Argument::Dict(map) = resolved else {
             unreachable!("resolve returns a dict")
         };
-        let Some(PyValue::Dict(track)) = map.get("build_track") else {
+        let Some(Argument::Dict(track)) = map.get("build_track") else {
             unreachable!("a build_track")
         };
         Ok(match track.get("decision") {
-            Some(PyValue::Str(text)) => text.to_utf8().unwrap_or_default(),
+            Some(Argument::Str(text)) => text.to_utf8().unwrap_or_default(),
             _ => String::new(),
         })
     };
     let check =
-        |condition: bool, message: &str| require(&PyValue::Bool(condition), &PyValue::str(message));
+        |condition: bool, message: &str| require(&Argument::Bool(condition), &Argument::str(message));
     check(
         decision("2.11.0", &none)? == "source-build",
         "2.11 source build",
@@ -226,38 +224,38 @@ pub fn self_test(world: &mut World<'_>) -> Done<PyValue> {
     )?;
     check(decision("2.10.0", &none)? == "wheel", "2.10 wheel")?;
     check(decision("2.9.1", &none)? == "wheel", "2.9 wheel")?;
-    let resolved = resolve(&PyValue::str("2.11.0"), &none)?;
+    let resolved = resolve(&Argument::str("2.11.0"), &none)?;
     let arbiter = match &resolved {
-        PyValue::Dict(map) => match map.get("build_track") {
-            Some(PyValue::Dict(track)) => track.get("arbiter").cloned(),
+        Argument::Dict(map) => match map.get("build_track") {
+            Some(Argument::Dict(track)) => track.get("arbiter").cloned(),
             _ => None,
         },
         _ => None,
     };
     check(
-        matches!(arbiter, Some(PyValue::Str(ref text)) if text.equals("smoke")),
+        matches!(arbiter, Some(Argument::Str(ref text)) if text.equals("smoke")),
         "smoke arbiter",
     )?;
-    let maps = |arg: PyValue, want: Option<&str>, message: &str| -> Done<PyValue> {
+    let maps = |arg: Argument, want: Option<&str>, message: &str| -> Done<Argument> {
         let got = map_torch_cuda_arch(&arg)?;
         let same = match (&got, want) {
-            (PyValue::Str(text), Some(want)) => text.equals(want),
-            (PyValue::None, None) => true,
+            (Argument::Str(text), Some(want)) => text.equals(want),
+            (Argument::None, None) => true,
             _ => false,
         };
         check(same, message)
     };
-    maps(PyValue::str("sm_121a"), Some("12.1a"), "sm_121a mapping")?;
-    maps(PyValue::str("121a"), Some("12.1a"), "121a mapping")?;
-    maps(PyValue::str("sm_90a"), Some("9.0a"), "sm_90a mapping")?;
-    maps(PyValue::str("89"), Some("8.9"), "89 mapping")?;
-    maps(PyValue::str("12.1a"), Some("12.1a"), "12.1a mapping")?;
+    maps(Argument::str("sm_121a"), Some("12.1a"), "sm_121a mapping")?;
+    maps(Argument::str("121a"), Some("12.1a"), "121a mapping")?;
+    maps(Argument::str("sm_90a"), Some("9.0a"), "sm_90a mapping")?;
+    maps(Argument::str("89"), Some("8.9"), "89 mapping")?;
+    maps(Argument::str("12.1a"), Some("12.1a"), "12.1a mapping")?;
     maps(
-        PyValue::str("12.0"),
+        Argument::str("12.0"),
         Some("12.0"),
         "12.0(RTX 5090 · nvidia-smi compute_cap) mapping",
     )?;
-    maps(PyValue::None, None, "None arch mapping")?;
+    maps(Argument::None, None, "None arch mapping")?;
     check(
         decision("garbage", &none)? == "source-build",
         "invalid version fail-closed",
@@ -266,15 +264,15 @@ pub fn self_test(world: &mut World<'_>) -> Done<PyValue> {
         world,
         &PyStr::new("[build_track] self-test OK — track 제안(wheel/source) + torch_cuda_arch 결정론 매핑 정상"),
     )?;
-    Ok(PyValue::None)
+    Ok(Argument::None)
 }
 
 /// `main()`: reads `sys.argv[1:]`; the proposal is printed as JSON (`ensure_ascii=False`, indent 2).
-pub fn main(world: &mut World<'_>) -> Done<PyValue> {
+pub fn main(world: &mut World<'_>) -> Done<Argument> {
     let values = parse_arguments(world)?;
     if values.contains_key("self_test") {
         self_test(world)?;
-        return Ok(PyValue::None);
+        return Ok(Argument::None);
     }
     let Some(torch_pin) = text_value(&values, "torch_pin").filter(|pin| !pin.is_empty()) else {
         let line =
@@ -300,7 +298,7 @@ pub fn main(world: &mut World<'_>) -> Done<PyValue> {
                 PyStr::new("manifest.yaml")
             };
             let manifest = if is_file(world, &mpath) {
-                load_manifest_value(world, &PyValue::Str(mpath))?
+                load_manifest_value(world, &mpath)?
             } else {
                 json!({})
             };
@@ -312,7 +310,7 @@ pub fn main(world: &mut World<'_>) -> Done<PyValue> {
     let (track, arch) = resolve_text(torch_pin, sm_arch.as_ref())?;
     let shown = format_proposal(track, arch, sm_arch, sm_source)?;
     print(world, &shown)?;
-    Ok(PyValue::None)
+    Ok(Argument::None)
 }
 
 fn format_proposal(
@@ -344,30 +342,27 @@ fn format_proposal(
     }
     // Unix arguments can carry lone surrogates. Preserve them through to the
     // existing stdout encoder, which decides their byte and error behavior.
-    let PyValue::Dict(mut report) = PyValue::from(report) else {
-        unreachable!("build-track report is an object")
-    };
-    let mut fill = |section: &str, fields: Vec<(&str, PyValue)>| {
-        let Some(PyValue::Dict(mut object)) = report.get(section).cloned() else {
+    let mut report = Record::from(report);
+    let mut fill = |section: &str, fields: Vec<(&str, Record)>| {
+        let Some(mut object @ Record::Object(_)) = report.get(section).cloned() else {
             unreachable!("build-track report section")
         };
         for (key, value) in fields {
             object.set(key, value);
         }
-        report.set(section, PyValue::Dict(object));
+        report.set(section, object);
     };
     fill(
         "build_track",
-        vec![("rationale", PyValue::Str(track.rationale))],
+        vec![("rationale", Record::String(text(&track.rationale)))],
     );
     fill(
         "source_build",
         vec![
-            ("torch_cuda_arch", arch.map_or(PyValue::None, PyValue::Str)),
-            ("sm_arch_input", input.map_or(PyValue::None, PyValue::Str)),
+            ("torch_cuda_arch", arch.as_ref().map_or(Record::Null, |value| Record::String(text(value)))),
+            ("sm_arch_input", input.as_ref().map_or(Record::Null, |value| Record::String(text(value)))),
         ],
     );
-    PyValue::Dict(report)
-        .dumps_pretty()
-        .map_err(|error| Thrown::builtin(error.python_type(), &error.to_string()))
+    render(&report, false, Layout::Pretty(2))
+        .map_err(crate::thrown::from_failure)
 }

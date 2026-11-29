@@ -16,7 +16,9 @@ use crate::pep440::{Refusal, Version};
 use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::call::{required, Param, Signature, Source};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue, Typed as PyTyped};
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::{integer, string};
+use crate::tagged::{ArgumentMap, Argument, SpecialKind as PyTyped};
 use std::borrow::Cow;
 
 pub const MODULE: &str = "resolve_torch_pin";
@@ -37,16 +39,16 @@ impl Origin {
     }
 
     /// The path as the saved originals write it: a list of steps, each a list (`["item", 0]`).
-    pub fn to_value(&self) -> PyValue {
-        PyValue::List(
+    pub fn to_record(&self) -> Record {
+        Record::Array(
             self.0
                 .iter()
                 .map(|(kind, index)| {
-                    let mut step = vec![PyValue::str(kind)];
+                    let mut step = vec![string(kind)];
                     if let Some(index) = index {
-                        step.push(PyValue::int(*index));
+                        step.push(integer(*index));
                     }
-                    PyValue::List(step)
+                    Record::Array(step)
                 })
                 .collect(),
         )
@@ -56,7 +58,7 @@ impl Origin {
 /// The typed result of a call.
 #[derive(Clone, Debug)]
 pub struct Returned {
-    pub value: PyValue,
+    pub value: Argument,
     pub origin: Option<Origin>,
 }
 
@@ -66,7 +68,7 @@ pub struct Row {
     pub class: String,
     pub module: String,
     pub message: PyStr,
-    pub args: Vec<PyValue>,
+    pub args: Vec<Argument>,
 }
 
 /// An exception with its context chain, top exception first (every row but the last has the next one as its implicit `__context__`).
@@ -80,7 +82,7 @@ impl Raised {
         Row {
             class: class.to_string(),
             module: "builtins".to_string(),
-            args: vec![PyValue::Str(message.clone())],
+            args: vec![Argument::Str(message.clone())],
             message,
         }
     }
@@ -111,7 +113,7 @@ fn invalid_version(text: &[u32]) -> Row {
     Row {
         class: "InvalidVersion".to_string(),
         module: "packaging.version".to_string(),
-        args: vec![PyValue::Str(message.clone())],
+        args: vec![Argument::Str(message.clone())],
         message,
     }
 }
@@ -152,10 +154,10 @@ fn version_text(text: &PyStr) -> Result<Option<Version>, Raised> {
     }
 }
 
-fn version_of(value: &PyValue) -> Result<Option<Version>, Raised> {
+fn version_of(value: &Argument) -> Result<Option<Version>, Raised> {
     match value.peel() {
-        PyValue::Str(text) => version_text(text),
-        PyValue::Bytes(_) => Err(Raised::builtin(
+        Argument::Str(text) => version_text(text),
+        Argument::Bytes(_) => Err(Raised::builtin(
             "TypeError",
             "cannot use a string pattern on a bytes-like object",
         )),
@@ -178,11 +180,11 @@ pub(crate) fn prefix_text(text: &PyStr) -> Result<PyStr, Raised> {
 }
 
 /// `norm_prefix(v)`.
-pub fn norm_prefix(args: &[PyValue], kwargs: &PyDict) -> Result<Returned, Raised> {
+pub fn norm_prefix(args: &[Argument], kwargs: &ArgumentMap) -> Result<Returned, Raised> {
     let [(v, source)] = bind_required(&NORM_PREFIX, args, kwargs).map_err(Raised::from_failure)?;
     match version_of(v)? {
         Some(version) => Ok(Returned {
-            value: PyValue::str(&version.release_text()),
+            value: Argument::str(&version.release_text()),
             origin: None,
         }),
         None => Ok(Returned {
@@ -194,11 +196,11 @@ pub fn norm_prefix(args: &[PyValue], kwargs: &PyDict) -> Result<Returned, Raised
 
 /// One element of the iterated container: the object and the step that reaches it in the graph (none: it is created by the iteration).
 struct Element<'a> {
-    value: Cow<'a, PyValue>,
+    value: Cow<'a, Argument>,
     step: Option<(&'static str, usize)>,
 }
 
-fn not_iterable(value: &PyValue) -> Raised {
+fn not_iterable(value: &Argument) -> Raised {
     Raised::builtin(
         "TypeError",
         &format!("'{}' object is not iterable", value.type_name()),
@@ -206,9 +208,9 @@ fn not_iterable(value: &PyValue) -> Raised {
 }
 
 /// `iter(versions)` consumed: the members in iteration order (a dict gives its keys, a set the order it was observed in).
-fn elements(versions: &PyValue) -> Result<Vec<Element<'_>>, Raised> {
+fn elements(versions: &Argument) -> Result<Vec<Element<'_>>, Raised> {
     Ok(match versions {
-        PyValue::List(items) | PyValue::Tuple(items) => items
+        Argument::List(items) | Argument::Tuple(items) => items
             .iter()
             .enumerate()
             .map(|(at, item)| Element {
@@ -216,33 +218,33 @@ fn elements(versions: &PyValue) -> Result<Vec<Element<'_>>, Raised> {
                 step: Some(("item", at)),
             })
             .collect(),
-        PyValue::Str(text) => text
+        Argument::Str(text) => text
             .code_points()
             .iter()
             .map(|&point| Element {
-                value: Cow::Owned(PyValue::Str(PyStr::from_code_points(vec![point]))),
+                value: Cow::Owned(Argument::Str(PyStr::from_code_points(vec![point]))),
                 step: None,
             })
             .collect(),
-        PyValue::Bytes(bytes) => bytes
+        Argument::Bytes(bytes) => bytes
             .iter()
             .map(|&byte| Element {
-                value: Cow::Owned(PyValue::int(byte)),
+                value: Cow::Owned(Argument::int(byte)),
                 step: None,
             })
             .collect(),
-        PyValue::Dict(map) => map
+        Argument::Dict(map) => map
             .keyed_entries()
             .enumerate()
             .map(|(at, (other, key, _))| Element {
                 value: match other.and_then(|other| other.value.as_deref()) {
                     Some(typed) => Cow::Borrowed(typed),
-                    None => Cow::Owned(PyValue::Str(key.clone())),
+                    None => Cow::Owned(Argument::Str(key.clone())),
                 },
                 step: Some(("key", at)),
             })
             .collect(),
-        PyValue::Opaque(opaque) => match &opaque.typed {
+        Argument::Special(opaque) => match &opaque.typed {
             PyTyped::Set(items) => items
                 .iter()
                 .enumerate()
@@ -258,26 +260,26 @@ fn elements(versions: &PyValue) -> Result<Vec<Element<'_>>, Raised> {
 }
 
 /// `versions[0]` of the original container, as the `except InvalidVersion` branch returns it; `bad` is the text of the failing element.
-fn first_of(versions: &PyValue, base: &Origin, bad: &PyValue) -> Result<Returned, Raised> {
-    let text = |value: &PyValue| match value.peel() {
-        PyValue::Str(text) => text.code_points().to_vec(),
+fn first_of(versions: &Argument, base: &Origin, bad: &Argument) -> Result<Returned, Raised> {
+    let text = |value: &Argument| match value.peel() {
+        Argument::Str(text) => text.code_points().to_vec(),
         _ => Vec::new(),
     };
     let context = || invalid_version(&text(bad));
     match versions {
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(Returned {
+        Argument::List(items) | Argument::Tuple(items) => Ok(Returned {
             value: items[0].clone(),
             origin: Some(base.with("item", 0)),
         }),
-        PyValue::Str(characters) => Ok(Returned {
-            value: PyValue::Str(PyStr::from_code_points(vec![characters.code_points()[0]])),
+        Argument::Str(characters) => Ok(Returned {
+            value: Argument::Str(PyStr::from_code_points(vec![characters.code_points()[0]])),
             origin: None,
         }),
-        PyValue::Bytes(bytes) => Ok(Returned {
-            value: PyValue::int(bytes[0]),
+        Argument::Bytes(bytes) => Ok(Returned {
+            value: Argument::int(bytes[0]),
             origin: None,
         }),
-        PyValue::Dict(map) => {
+        Argument::Dict(map) => {
             // `versions[0]`: the key `0` (an int, a float or a bool equal to it) gives its VALUE
             let found = map
                 .keyed_entries()
@@ -290,7 +292,7 @@ fn first_of(versions: &PyValue, base: &Origin, bad: &PyValue) -> Result<Returned
                 }),
                 None => {
                     let mut error = Raised::builtin("KeyError", "0");
-                    error.rows[0].args = vec![PyValue::int(0)];
+                    error.rows[0].args = vec![Argument::int(0)];
                     Err(error.in_context_of(context()))
                 }
             }
@@ -304,7 +306,7 @@ fn first_of(versions: &PyValue, base: &Origin, bad: &PyValue) -> Result<Returned
 }
 
 /// `pick_bound(versions, newest)`.
-pub fn pick_bound(args: &[PyValue], kwargs: &PyDict) -> Result<Returned, Raised> {
+pub fn pick_bound(args: &[Argument], kwargs: &ArgumentMap) -> Result<Returned, Raised> {
     let [(versions, source), (newest, _)] =
         bind_required(&PICK_BOUND, args, kwargs).map_err(Raised::from_failure)?;
     let versions = versions.peel();
@@ -313,8 +315,8 @@ pub fn pick_bound(args: &[PyValue], kwargs: &PyDict) -> Result<Returned, Raised>
         // `return None`: the singleton. When `versions` IS `None` the returned object is that very argument (the saved originals list it as an alias);
         // other `None` nodes of the graph (a `None` newest, a `None` inside a container) are not reported (see `ABI.md`, scope gaps).
         return Ok(Returned {
-            value: PyValue::None,
-            origin: matches!(versions, PyValue::None).then_some(base),
+            value: Argument::None,
+            origin: matches!(versions, Argument::None).then_some(base),
         });
     }
     let items = elements(versions)?;

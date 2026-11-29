@@ -9,9 +9,10 @@
 //! Names come from operating-system entropy (`/dev/urandom`) by rejection sampling; they are not meant to equal any earlier run's names.
 
 use crate::http_direct::PyException;
+use crate::http_direct::ErrorValue;
 use crate::py_errors::{os_error_with_filename, with_message};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use crate::tagged::Argument;
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -124,19 +125,19 @@ impl TempBase {
             }
         }
         let listed =
-            PyValue::List(candidates.iter().map(|item| PyValue::str(item)).collect()).repr();
+            Argument::List(candidates.iter().map(|item| Argument::str(item)).collect()).repr();
         let message = format!("No usable temporary directory found in {listed}");
         let mut error = with_message(
             "FileNotFoundError",
             "builtins",
             &format!("[Errno 2] {message}"),
         );
-        error.args = vec![PyValue::int(2).into(), PyValue::str(&message).into()];
+        error.args = vec![ErrorValue::integer(2), ErrorValue::text(&message)];
         error.attributes = vec![
-            ("errno", PyValue::int(2).into()),
-            ("strerror", PyValue::str(&message).into()),
-            ("filename", PyValue::None.into()),
-            ("filename2", PyValue::None.into()),
+            ("errno", ErrorValue::integer(2)),
+            ("strerror", ErrorValue::text(&message)),
+            ("filename", ErrorValue::null()),
+            ("filename2", ErrorValue::null()),
         ];
         Err(Box::new(error))
     }
@@ -177,8 +178,8 @@ fn make_directory(base: &TempBase) -> Result<PathBuf, Box<PyException>> {
         "[Errno 17] No usable temporary directory name found",
     );
     error.args = vec![
-        PyValue::int(17).into(),
-        PyValue::str("No usable temporary directory name found").into(),
+        ErrorValue::integer(17),
+        ErrorValue::text("No usable temporary directory name found"),
     ];
     Err(Box::new(error))
 }

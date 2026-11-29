@@ -13,8 +13,8 @@
 //! The replay needs `UPSTREAM_R36_REFERENCE` (the capture directory) and `UPSTREAM_R36_REPLAY_OUT` (an empty directory for the fresh roots);
 //! without them it reports NOT_RUN and passes nothing.
 
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::PyValue;
+use upstream_runtime::tagged::read as loads;
+use upstream_runtime::tagged::Argument;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -348,36 +348,36 @@ fn fresh_the_patch_must_resolve_under_the_configuration_directory_and_a_loop_is_
 
 // ---------- saved-capture replay ----------
 
-fn json(path: &Path) -> PyValue {
+fn json(path: &Path) -> Argument {
     let bytes = fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     loads(std::str::from_utf8(&bytes).unwrap())
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-fn field<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
+fn field<'a>(value: &'a Argument, key: &str) -> &'a Argument {
     match value.peel() {
-        PyValue::Dict(dict) => dict.get(key).unwrap_or_else(|| panic!("missing {key}")),
+        Argument::Dict(dict) => dict.get(key).unwrap_or_else(|| panic!("missing {key}")),
         other => panic!("not an object: {other:?}"),
     }
 }
 
-fn string(value: &PyValue) -> String {
+fn string(value: &Argument) -> String {
     match value.peel() {
-        PyValue::Str(text) => text.to_utf8().expect("utf8 text"),
+        Argument::Str(text) => text.to_utf8().expect("utf8 text"),
         other => panic!("not a string: {other:?}"),
     }
 }
 
-fn number(value: &PyValue) -> i64 {
+fn number(value: &Argument) -> i64 {
     match value.peel() {
-        PyValue::Int(number) => number.to_string().parse().expect("small integer"),
+        Argument::Int(number) => number.to_string().parse().expect("small integer"),
         other => panic!("not an integer: {other:?}"),
     }
 }
 
-fn items(value: &PyValue) -> &[PyValue] {
+fn items(value: &Argument) -> &[Argument] {
     match value.peel() {
-        PyValue::List(items) => items,
+        Argument::List(items) => items,
         other => panic!("not a list: {other:?}"),
     }
 }
@@ -402,7 +402,7 @@ fn substitute(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
 }
 
 /// Rebuilds a prepared snapshot in `root`: entries in saved order, directory modes applied last.
-fn rebuild(root: &Path, prepared: &PyValue, from: &str) -> BTreeMap<String, u64> {
+fn rebuild(root: &Path, prepared: &Argument, from: &str) -> BTreeMap<String, u64> {
     let mut modes: Vec<(PathBuf, u32)> = Vec::new();
     for entry in items(prepared) {
         let relative = string(field(entry, "path"));
@@ -491,7 +491,7 @@ fn walk(root: &Path) -> Vec<(String, Entry, u64)> {
     found
 }
 
-fn saved_entries(after: &PyValue, from: &str, to: &str) -> BTreeMap<String, Entry> {
+fn saved_entries(after: &Argument, from: &str, to: &str) -> BTreeMap<String, Entry> {
     items(after)
         .iter()
         .map(|entry| {
@@ -572,7 +572,7 @@ fn replay_saved_captures() {
             .map(|argument| OsString::from(string(argument).replace(&saved_root, &fresh_text)))
             .collect();
         let saved_env = match field(&execution, "env").peel() {
-            PyValue::Dict(dict) => dict
+            Argument::Dict(dict) => dict
                 .iter()
                 .map(|(k, v)| (k.to_utf8().unwrap(), string(v)))
                 .collect::<Vec<_>>(),

@@ -13,61 +13,62 @@
 //! ascending by compact ASCII JSON, no stated iteration order; membership is all this component observes) is read as `["set", members, "sorted"]`.
 
 use super::projection::{project_input, secret_for_seed, SCOPE};
-use crate::dto::encode;
-use crate::dto_decode::decode;
+use crate::dto::encode_record;
+use crate::dto_decode::decode_record;
 use crate::parser_service::Request;
 use agent_runtime_support::text::Failure;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
-use num_traits::ToPrimitive;
+use crate::tagged::Argument;
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::string;
 
 /// The one operation of this service.
 pub const OPERATION: &str = "packaging24.requirement_main_projection";
 
 /// `dto` with every two-part set (`["set", members]`) widened to the three-part form the shared decoder reads, through lists, tuples, sets and dicts.
-fn with_two_part_sets_widened(dto: &PyValue) -> PyValue {
-    let PyValue::List(parts) = dto else {
+fn with_two_part_sets_widened(dto: &Record) -> Record {
+    let Record::Array(parts) = dto else {
         return dto.clone();
     };
     let tag = match parts.first() {
-        Some(PyValue::Str(tag)) => tag.to_utf8().unwrap_or_default(),
+        Some(Record::String(tag)) => tag.as_str().unwrap_or_default(),
         _ => return dto.clone(),
     };
-    let rewrite_all = |data: &PyValue| match data {
-        PyValue::List(items) => {
-            PyValue::List(items.iter().map(with_two_part_sets_widened).collect())
+    let rewrite_all = |data: &Record| match data {
+        Record::Array(items) => {
+            Record::Array(items.iter().map(with_two_part_sets_widened).collect())
         }
         other => other.clone(),
     };
-    match (tag.as_str(), parts.as_slice()) {
-        ("set", [tag, members]) => PyValue::List(vec![
+    match (tag, parts.as_slice()) {
+        ("set", [tag, members]) => Record::Array(vec![
             tag.clone(),
             rewrite_all(members),
-            PyValue::str("sorted"),
+            string("sorted"),
         ]),
         ("list" | "tuple" | "set", [tag, members, rest @ ..]) => {
             let mut widened = vec![tag.clone(), rewrite_all(members)];
             widened.extend_from_slice(rest);
-            PyValue::List(widened)
+            Record::Array(widened)
         }
-        ("dict", [tag, PyValue::List(entries)]) => PyValue::List(vec![
+        ("dict", [tag, Record::Array(entries)]) => Record::Array(vec![
             tag.clone(),
-            PyValue::List(entries.iter().map(rewrite_all).collect()),
+            Record::Array(entries.iter().map(rewrite_all).collect()),
         ]),
         _ => dto.clone(),
     }
 }
 
 /// The hash seed of a request: a JSON integer.
-fn seed_of(value: &PyValue) -> Option<u32> {
+fn seed_of(value: &Record) -> Option<u32> {
     match value {
-        PyValue::Int(number) => number.to_u32(),
+        Record::Integer(number) => number.parse().ok(),
         _ => None,
     }
 }
 
 /// Answers one request line.
-pub fn answer(line: &PyStr) -> PyValue {
+pub fn answer(line: &PyStr) -> Record {
     let request = match Request::read(line, SCOPE, OPERATION, &["hash_seed"]) {
         Ok(request) => request,
         Err(refusal) => return refusal,
@@ -84,33 +85,33 @@ pub fn answer(line: &PyStr) -> PyValue {
     let Some(dto) = request.member("input_dto") else {
         return request.refuse("malformed_request", "the request has no input_dto");
     };
-    let input = match decode(&with_two_part_sets_widened(dto)) {
+    let input = match decode_record(&with_two_part_sets_widened(dto)) {
         Ok(input) => input,
         Err(problem) => {
             return request.refuse("malformed_input_dto", &format!("input_dto: {problem}"))
         }
     };
-    let Ok(input_before) = encode(&input) else {
+    let Ok(input_before) = encode_record(&input) else {
         return request.refuse(
             "malformed_input_dto",
             "input_dto is outside the typed profile",
         );
     };
     let source = match input.peel() {
-        PyValue::Str(source) => Some(source.code_points()),
+        Argument::Str(source) => Some(source.code_points()),
         _ => None,
     };
     let observation = match project_input(source, &secret) {
         Ok(observation) => observation,
         Err(domain) => return request.refuse(domain.name(), domain.detail()),
     };
-    let Ok(input_after) = encode(&input) else {
+    let Ok(input_after) = encode_record(&input) else {
         return request.refuse(
             "malformed_input_dto",
             "input is outside the typed profile after the call",
         );
     };
-    let Ok(projection) = encode(&observation.projection.to_value()) else {
+    let Ok(projection) = encode_record(&observation.projection.to_value()) else {
         return request.refuse(
             "malformed_request",
             "the projection is outside the typed profile",
@@ -121,5 +122,5 @@ pub fn answer(line: &PyStr) -> PyValue {
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
 pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
-    crate::http_direct::jsonl::evaluate_lines(input, &answer)
+    recipe_runtime::operation_record::evaluate_jsonl(input, answer)
 }

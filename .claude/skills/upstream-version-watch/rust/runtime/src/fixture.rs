@@ -6,27 +6,29 @@
 //! the working directory the caller chose (the root). `profile` (`pyyaml-6.0.3` or `flat`) chooses the dependency the original's `import yaml`
 //! meets; the record carries it in `globals_*` as the collector's does.
 
-use crate::api::{call, resolve_operation, Capture, Function};
+use crate::api::{call, event, resolve_operation, Capture, Function};
 use crate::business::{manifest_sm_keys, source_build_min};
 use crate::cli::{conclude, exit_status, run, End};
-use crate::dto::{dict_of, encode};
+use crate::dto::encode_record;
 use crate::host::{Host, Sink, YamlProfile};
 use crate::live::LiveConsole;
 use crate::manifest::World;
 use crate::thrown::{Done, Thrown};
 use agent_runtime_support::text::Failure;
-use agent_runtime_support::pyjson::loads_text_objects;
+use crate::protocol_record::{points, read_points};
+use agent_runtime_support::json::wire::{Record, Text};
+use recipe_runtime::operation_record::{integer, object, string, text};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::tagged::{from_json_argument, json_keywords, Argument, ArgumentMap};
 use recipe_runtime::escalation::Raised;
 
 pub const OWNER: &str = "resolve_build_track";
 
-pub(crate) fn rebase(value: &PyValue, root: &PyStr) -> PyValue {
+pub(crate) fn rebase(value: &Record, root: &PyStr) -> Record {
     match value {
-        PyValue::Str(text) => {
+        Record::String(text) => {
             let marker: Vec<u32> = "@CASE@".chars().map(u32::from).collect();
-            let points = text.code_points();
+            let points: Vec<_> = text.code_points().collect();
             let mut out = Vec::with_capacity(points.len());
             let mut at = 0;
             while at < points.len() {
@@ -38,18 +40,12 @@ pub(crate) fn rebase(value: &PyValue, root: &PyStr) -> PyValue {
                     at += 1;
                 }
             }
-            PyValue::Str(PyStr::from_code_points(out))
+            Record::String(Text::from_code_points(out))
         }
-        PyValue::List(items) => {
-            PyValue::List(items.iter().map(|item| rebase(item, root)).collect())
+        Record::Array(items) => {
+            Record::Array(items.iter().map(|item| rebase(item, root)).collect())
         }
-        PyValue::Dict(map) => {
-            let mut copy = PyDict::new();
-            for (key, item) in map.iter() {
-                copy.insert(key.clone(), rebase(item, root));
-            }
-            PyValue::Dict(copy)
-        }
+        Record::Object(fields) => Record::Object(fields.iter().map(|(key, value)| (key.clone(), rebase(value, root))).collect()),
         other => other.clone(),
     }
 }
@@ -60,56 +56,56 @@ pub(crate) fn spec_error(message: &str) -> Failure {
 
 /// A case read from its JSON text.
 pub struct Case {
-    pub id: PyValue,
+    pub id: Record,
     function: Option<PyStr>,
-    args: Vec<PyValue>,
-    kwargs: PyDict,
-    argv: Vec<PyValue>,
+    args: Vec<Record>,
+    kwargs: Record,
+    argv: Vec<Record>,
     profile: YamlProfile,
     cli: bool,
 }
 
 impl Case {
     pub fn parse(text: &PyStr) -> Result<Case, Failure> {
-        let PyValue::Dict(members) = loads_text_objects(text)
+        let members @ Record::Object(_) = read_points(text)
             .map_err(|error| spec_error(&format!("the spec is not JSON: {error}")))?
         else {
             return Err(spec_error("the spec is not an object"));
         };
-        if !matches!(members.get("owner"), Some(PyValue::Str(owner)) if owner.equals(OWNER)) {
+        if !matches!(members.get("owner"), Some(Record::String(owner)) if owner.as_str() == Some(OWNER)) {
             return Err(spec_error("the owner is resolve_build_track"));
         }
         let profile = match members.get("profile") {
-            Some(PyValue::Str(name)) => name
-                .to_utf8()
-                .and_then(|name| YamlProfile::from_declared(&name))
+            Some(Record::String(name)) => name
+                .as_str()
+                .and_then(YamlProfile::from_declared)
                 .ok_or_else(|| spec_error("the profile is pyyaml-6.0.3 or flat"))?,
             _ => return Err(spec_error("the spec declares its profile")),
         };
         let list = |key: &str| match members.get(key) {
-            Some(PyValue::List(items)) => items.clone(),
+            Some(Record::Array(items)) => items.clone(),
             _ => Vec::new(),
         };
         let kwargs = match members.get("kwargs") {
-            Some(PyValue::Dict(map)) => map.clone(),
-            _ => PyDict::new(),
+            Some(map @ Record::Object(_)) => map.clone(),
+            _ => Record::Object(Vec::new()),
         };
         let function = match members.get("function") {
-            Some(PyValue::Str(name)) => Some(name.clone()),
+            Some(Record::String(name)) => Some(points(name)),
             _ => None,
         };
         let mut argv = list("argv");
-        if !members.contains_key("argv") {
-            argv = vec![PyValue::str(crate::main_cmd::PROGRAM)];
+        if members.get("argv").is_none() {
+            argv = vec![string(crate::main_cmd::PROGRAM)];
         }
         Ok(Case {
-            id: members.get("id").cloned().unwrap_or(PyValue::None),
+            id: members.get("id").cloned().unwrap_or(Record::Null),
             function,
             args: list("args"),
             kwargs,
             argv,
             profile,
-            cli: matches!(members.get("kind"), Some(PyValue::Str(kind)) if kind.equals("cli")),
+            cli: matches!(members.get("kind"), Some(Record::String(kind)) if kind.as_str() == Some("cli")),
         })
     }
 
@@ -121,7 +117,7 @@ impl Case {
         self.argv
             .iter()
             .map(|item| match rebase(item, root) {
-                PyValue::Str(text) => Ok(text),
+                Record::String(text) => Ok(points(&text)),
                 _ => Err(spec_error("argv holds text only")),
             })
             .collect()
@@ -144,82 +140,72 @@ impl Case {
     }
 }
 
-pub(crate) fn event(name: &str, fields: Vec<(&str, PyValue)>) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("event", PyValue::str(name));
-    for (key, value) in fields {
-        row.set(key, value);
-    }
-    PyValue::Dict(row)
-}
-
-fn globals_of(profile: YamlProfile) -> PyValue {
-    dict_of(vec![
+fn globals_of(profile: YamlProfile) -> Record {
+    object([
         (
             "SOURCE_BUILD_MIN",
-            encode(&source_build_min()).unwrap_or(PyValue::None),
+            encode_record(&source_build_min()).unwrap_or(Record::Null),
         ),
         (
             "_MANIFEST_SM_KEYS",
-            encode(&manifest_sm_keys()).unwrap_or(PyValue::None),
+            encode_record(&manifest_sm_keys()).unwrap_or(Record::Null),
         ),
-        ("yaml_profile", PyValue::str(profile.declared())),
+        ("yaml_profile", string(profile.declared())),
     ])
 }
 
-pub(crate) fn argv_value(argv: &[PyStr]) -> PyValue {
-    PyValue::List(argv.iter().cloned().map(PyValue::Str).collect())
+pub(crate) fn argv_value(argv: &[PyStr]) -> Record {
+    Record::Array(argv.iter().map(|value| Record::String(text(value))).collect())
 }
 
-pub(crate) fn put_outcome(row: &mut PyDict, cli: bool, outcome: &Done<PyValue>) {
+pub(crate) fn put_outcome(row: &mut Record, cli: bool, outcome: &Done<Argument>) {
     // a value outside the DTO profile is the program's refusal: a `TypeError` record, never a silent value
     let shown = match outcome {
-        Ok(value) => encode(value).map_err(|refusal| Thrown::builtin("TypeError", &refusal)),
+        Ok(value) => encode_record(value).map_err(|refusal| Thrown::builtin("TypeError", &refusal)),
         Err(thrown) => Err(thrown.clone()),
     };
     match shown {
         Ok(value) => {
-            row.set("kind", PyValue::str(if cli { "return" } else { "value" }));
+            row.set("kind", string(if cli { "return" } else { "value" }));
             row.set("value", value);
         }
         Err(thrown) => {
             let exit = thrown.raised.class == "SystemExit";
             row.set(
                 "kind",
-                PyValue::str(if exit && cli { "exit" } else { "exception" }),
+                string(if exit && cli { "exit" } else { "exception" }),
             );
-            row.set("type", PyValue::str(&thrown.raised.class));
-            row.set("module", PyValue::str(&thrown.raised.module));
-            row.set("message", PyValue::Str(thrown.raised.message.clone()));
-            row.set("exception_chain", thrown.chain());
-            if let Some(code) = &thrown.raised.code {
-                row.set("code", (**code).clone());
+            row.set("type", string(&thrown.raised.class));
+            row.set("module", string(&thrown.raised.module));
+            row.set("message", Record::String(text(&thrown.raised.message)));
+            row.set("exception_chain", thrown.chain_record());
+            if let Some(code) = thrown.code() {
+                row.set("code", code);
             }
         }
     }
 }
 
 /// Runs one API case: the control record in the original collector's format.
-pub fn run_api_case(case: &Case, root: &PyStr, columns: Option<&str>) -> PyValue {
-    let mut row = PyDict::new();
+pub fn run_api_case(case: &Case, root: &PyStr, columns: Option<&str>) -> Record {
+    let mut row = Record::Object(Vec::new());
     row.set("id", case.id.clone());
-    row.set("owner", PyValue::str(OWNER));
+    row.set("owner", string(OWNER));
     let argv = match case.argv(root) {
         Ok(argv) => argv,
         Err(failure) => {
             let thrown = Thrown::plain(Raised::from(failure));
             put_outcome(&mut row, false, &Err(thrown));
-            return PyValue::Dict(row);
+            return row;
         }
     };
-    let PyValue::List(args) = rebase(&PyValue::List(case.args.clone()), root) else {
-        unreachable!("a list stays a list")
+    let args: Vec<_> = case.args.iter().map(|value| from_json_argument(rebase(value, root))).collect();
+    let Record::Object(fields) = rebase(&case.kwargs, root) else {
+        unreachable!("object case keywords")
     };
-    let PyValue::Dict(kwargs) = rebase(&PyValue::Dict(case.kwargs.clone()), root) else {
-        unreachable!("a dict stays a dict")
-    };
+    let kwargs = json_keywords(fields);
     let mut capture = Capture::new(case.profile, true);
-    let outcome: Done<PyValue> = match case.function() {
+    let outcome: Done<Argument> = match case.function() {
         Err(raised) => Err(Thrown::plain(raised)),
         Ok(function) => call(
             function,
@@ -233,27 +219,27 @@ pub fn run_api_case(case: &Case, root: &PyStr, columns: Option<&str>) -> PyValue
         ),
     };
     put_outcome(&mut row, false, &outcome);
-    row.set("trace", PyValue::List(std::mem::take(&mut capture.trace)));
+    row.set("trace", Record::Array(std::mem::take(&mut capture.trace)));
     row.set("globals_before", globals_of(case.profile));
     row.set("globals_after", globals_of(case.profile));
     row.set(
         "args_after",
-        encode(&PyValue::List(args)).unwrap_or(PyValue::None),
+        encode_record(&Argument::List(args)).unwrap_or(Record::Null),
     );
     row.set(
         "kwargs_after",
-        encode(&PyValue::Dict(kwargs)).unwrap_or(PyValue::None),
+        encode_record(&Argument::Dict(kwargs)).unwrap_or(Record::Null),
     );
     row.set("argv_after", argv_value(&argv));
-    row.set("stdout", PyValue::Str(capture.stdout.clone()));
-    row.set("stderr", PyValue::Str(capture.stderr.clone()));
-    PyValue::Dict(row)
+    row.set("stdout", Record::String(text(&capture.stdout)));
+    row.set("stderr", Record::String(text(&capture.stderr)));
+    row
 }
 
 /// The recording console of a command-line run: the production console's live standard output, the trace of the file steps.
 pub(crate) struct Controlled {
     pub(crate) live: LiveConsole,
-    pub(crate) trace: Vec<PyValue>,
+    pub(crate) trace: Vec<Record>,
 }
 
 impl Sink for Controlled {
@@ -281,7 +267,7 @@ impl Sink for Controlled {
         true
     }
 
-    fn trace(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
+    fn trace(&mut self, name: &str, fields: Vec<(&str, Record)>) {
         self.trace.push(event(name, fields));
     }
 }
@@ -293,16 +279,16 @@ impl Host for Controlled {
 }
 
 /// Runs one command-line case (the standard streams are the real ones): the exit status and the control record.
-pub fn run_cli_case(case: &Case, root: &PyStr, columns: Option<&str>) -> (i32, PyValue) {
-    let mut row = PyDict::new();
+pub fn run_cli_case(case: &Case, root: &PyStr, columns: Option<&str>) -> (i32, Record) {
+    let mut row = Record::Object(Vec::new());
     row.set("id", case.id.clone());
-    row.set("owner", PyValue::str(OWNER));
+    row.set("owner", string(OWNER));
     let argv = match case.argv(root) {
         Ok(argv) => argv,
         Err(failure) => {
             put_outcome(&mut row, true, &Err(Thrown::plain(Raised::from(failure))));
-            row.set("status", PyValue::int(1));
-            return (1, PyValue::Dict(row));
+            row.set("status", integer(1));
+            return (1, row);
         }
     };
     let mut console = Controlled {
@@ -312,7 +298,7 @@ pub fn run_cli_case(case: &Case, root: &PyStr, columns: Option<&str>) -> (i32, P
     let end = run(&mut console, &argv, columns);
     let status = match &end {
         End::Returned => {
-            put_outcome(&mut row, true, &Ok(PyValue::None));
+            put_outcome(&mut row, true, &Ok(Argument::None));
             0
         }
         End::Exited(thrown) => {
@@ -325,21 +311,21 @@ pub fn run_cli_case(case: &Case, root: &PyStr, columns: Option<&str>) -> (i32, P
         }
     };
     let trace = std::mem::take(&mut console.trace);
-    row.set("trace", PyValue::List(trace));
+    row.set("trace", Record::Array(trace));
     row.set("globals_before", globals_of(case.profile));
     row.set("globals_after", globals_of(case.profile));
     row.set(
         "args_after",
-        encode(&PyValue::List(Vec::new())).unwrap_or(PyValue::None),
+        encode_record(&Argument::List(Vec::new())).unwrap_or(Record::Null),
     );
     row.set(
         "kwargs_after",
-        encode(&PyValue::Dict(PyDict::new())).unwrap_or(PyValue::None),
+        encode_record(&Argument::Dict(ArgumentMap::new())).unwrap_or(Record::Null),
     );
     row.set("argv_after", argv_value(&argv));
-    row.set("status", PyValue::int(status));
+    row.set("status", integer(status));
     // The process ends as the interpreter ends it: an uncaught exception is reported, the streams are closed (the flush of standard output
     // can still fail: status 120 while the record above says what `main` itself did).
     let status = conclude(&mut console.live, end);
-    (status, PyValue::Dict(row))
+    (status, row)
 }

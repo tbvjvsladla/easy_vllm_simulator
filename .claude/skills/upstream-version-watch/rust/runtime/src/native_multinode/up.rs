@@ -12,7 +12,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 pub const BUDGET_EVENT_WAIT_S: f64 = 40.0;
 pub const SMOKE_PROMPT: &str = "2+2= ? 숫자만 답하세요.";
 
-pub type HttpFn<'a> = &'a dyn Fn(&str, &str, Option<&PyValue>, u64) -> (i64, String);
+pub type HttpFn<'a> = &'a dyn Fn(&str, &str, Option<&Record>, u64) -> (i64, String);
 
 fn find_after(text: &str, key: &str) -> Option<String> {
     let i = text.find(key)?;
@@ -20,7 +20,7 @@ fn find_after(text: &str, key: &str) -> Option<String> {
 }
 
 /// `_http` for the local vLLM server (plain HTTP/1.0, `Connection: close`).
-pub fn real_http(method: &str, url: &str, body: Option<&PyValue>, timeout: u64) -> (i64, String) {
+pub fn real_http(method: &str, url: &str, body: Option<&Record>, timeout: u64) -> (i64, String) {
     let rest = match url.strip_prefix("http://") {
         Some(r) => r,
         None => return (0, String::new()),
@@ -66,22 +66,22 @@ pub fn real_http(method: &str, url: &str, body: Option<&PyValue>, timeout: u64) 
 pub fn parse_verify_verdict(text: &str) -> (bool, Env, String) {
     let t = text.trim();
     let last = t.lines().last().unwrap_or("");
-    let mut doc: Option<PyValue> = None;
+    let mut doc: Option<Record> = None;
     for cand in [t, last] {
-        if let Ok(d) = agent_runtime_support::pyjson::loads(cand) {
+        if let Ok(d) = crate::protocol_record::read(cand) {
             doc = Some(d);
             break;
         }
     }
     let doc = match doc {
-        Some(d) if matches!(d.peel(), PyValue::Dict(_)) => d,
+        Some(d) if matches!(d, Record::Object(_)) => d,
         _ => return (false, Env::new(), "verify 출력이 JSON object 가 아니다".into()),
     };
     let verdict = if truthy(dget(&doc, "verdict")) { py_str(dget(&doc, "verdict")).to_uppercase() } else { String::new() };
     let mut env: Env = Env::new();
-    if let Some(PyValue::Dict(d)) = dget(&doc, "env") {
+    if let Some(Record::Object(d)) = dget(&doc, "env") {
         for (k, v) in d.iter() {
-            env.insert(k.to_utf8().unwrap_or_default(), py_str(Some(v)));
+            env.insert(k.as_str().unwrap_or_default().to_owned(), py_str(Some(v)));
         }
     }
     let envld = env.get("LD_LIBRARY_PATH").cloned().filter(|s| !s.is_empty());
@@ -91,9 +91,9 @@ pub fn parse_verify_verdict(text: &str) -> (bool, Env, String) {
     };
     let selected = dget(&doc, "selected");
     if verdict != "PASS" {
-        let sel = match selected.map(PyValue::peel) {
+        let sel = match selected {
             None => "None".to_string(),
-            Some(PyValue::Str(_)) => PyValue::repr(selected.unwrap()),
+            Some(Record::String(_)) => Record::repr(selected.unwrap()),
             Some(_) => py_str(selected),
         };
         return (false, Env::new(), format!("verify verdict={} (selected={sel})", if verdict.is_empty() { "없음" } else { &verdict }));
@@ -554,12 +554,12 @@ impl<'a> NativeServe<'a> {
         let owner = src_root.join(".claude/skills/wiki-desk/rust/target/release/wiki-doc-naming");
         let mut ex: Vec<&String> = existing.iter().collect();
         ex.sort();
-        let args = PyValue::List(vec![vs(generated_utc), vs(topic), PyValue::List(ex.iter().map(|s| vs(s)).collect())]);
-        let json = args.dumps_unicode().ok().and_then(|s| s.to_utf8()).unwrap_or_default();
+        let args = Record::Array(vec![vs(generated_utc), vs(topic), Record::Array(ex.iter().map(|s| vs(s)).collect())]);
+        let json = crate::protocol_record::unicode(&args, Layout::Compact).unwrap_or_default();
         let out = Command::new(&owner).arg("simlog_dirname").arg(json).output().map_err(|e| Err::Serve(format!("{} 실행 실패: {e}", owner.display())))?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let doc = agent_runtime_support::pyjson::loads(&text).map_err(|_| Err::Serve(format!("wiki-doc-naming failed (exit {:?}): {}", out.status.code(), String::from_utf8_lossy(&out.stderr).trim())))?;
-        if matches!(dget(&doc, "ok"), Some(PyValue::Bool(true))) {
+        let doc = crate::protocol_record::read(&text).map_err(|_| Err::Serve(format!("wiki-doc-naming failed (exit {:?}): {}", out.status.code(), String::from_utf8_lossy(&out.stderr).trim())))?;
+        if matches!(dget(&doc, "ok"), Some(Record::Bool(true))) {
             return as_str(dget(&doc, "value")).ok_or_else(|| Err::Serve("doc_naming: value 없음".into()));
         }
         serve(py_str(dget(&doc, "message")))
@@ -813,11 +813,11 @@ impl<'a> NativeServe<'a> {
             return Ok(obs);
         }
         let msg = dict(vec![("role", vs("user")), ("content", vs(SMOKE_PROMPT))]);
-        let body = dict(vec![("model", vs(&c.model_name)), ("messages", PyValue::List(vec![msg])), ("max_tokens", vi(256))]);
+        let body = dict(vec![("model", vs(&c.model_name)), ("messages", Record::Array(vec![msg])), ("max_tokens", vi(256))]);
         let t_inf = self.clock.mono();
         let (code, text) = (self.http)("POST", &format!("{base}/v1/chat/completions"), Some(&body), 120);
         let (mut content, mut reasoning, mut fr) = (String::new(), String::new(), None::<String>);
-        if let Ok(doc) = agent_runtime_support::pyjson::loads(&text) {
+        if let Ok(doc) = crate::protocol_record::read(&text) {
             if let Some(ch) = list_items(dget(&doc, "choices")).first() {
                 if let Some(msg) = dget(ch, "message") {
                     content = as_str(dget(msg, "content")).unwrap_or_default().trim().to_string();
@@ -841,7 +841,7 @@ impl<'a> NativeServe<'a> {
             let b2 = dict(vec![("model", vs(&c.model_name)), ("prompt", vs("2+2=")), ("max_tokens", vi(32))]);
             let (c2, t2) = (self.http)("POST", &format!("{base}/v1/completions"), Some(&b2), 120);
             let mut n = 0i64;
-            if let Ok(doc) = agent_runtime_support::pyjson::loads(&t2) {
+            if let Ok(doc) = crate::protocol_record::read(&t2) {
                 if let Some(ch) = list_items(dget(&doc, "choices")).first() {
                     n = as_str(dget(ch, "text")).unwrap_or_default().trim().chars().count() as i64;
                 }

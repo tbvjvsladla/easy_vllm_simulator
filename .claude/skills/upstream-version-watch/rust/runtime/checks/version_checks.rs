@@ -5,10 +5,10 @@
 //! The saved controls are read through the environment variable `R35_REFERENCE` (the directory that holds `api-001` ... `api-220`); the production
 //! code contains no path, label or expected value. These checks start no benchmark and no Python.
 
-use agent_runtime_support::pyjson::loads;
+use upstream_runtime::tagged::read as loads;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use recipe_runtime::observe::same_value;
+use upstream_runtime::tagged::{ArgumentMap, Argument};
+use upstream_runtime::tagged::same_argument;
 use std::path::PathBuf;
 use upstream_runtime::torch_pin::{norm_prefix, pick_bound};
 use upstream_runtime::version_api::answer;
@@ -20,51 +20,51 @@ fn reference() -> PathBuf {
     )
 }
 
-fn read(path: PathBuf) -> PyValue {
+fn read(path: PathBuf) -> Argument {
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     loads(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn dict(value: &PyValue) -> &PyDict {
+fn dict(value: &Argument) -> &ArgumentMap {
     match value {
-        PyValue::Dict(map) => map,
+        Argument::Dict(map) => map,
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Argument) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Argument::Str(text) => text.to_utf8().expect("text"),
         other => panic!("not text: {}", other.repr()),
     }
 }
 
-fn list(value: &PyValue) -> &[PyValue] {
+fn list(value: &Argument) -> &[Argument] {
     match value {
-        PyValue::List(items) => items,
+        Argument::List(items) => items,
         other => panic!("not an array: {}", other.repr()),
     }
 }
 
-fn index_of(value: &PyValue) -> usize {
+fn index_of(value: &Argument) -> usize {
     match value {
-        PyValue::Int(number) => usize::try_from(number.clone()).expect("index"),
+        Argument::Int(number) => usize::try_from(number.clone()).expect("index"),
         other => panic!("not an index: {}", other.repr()),
     }
 }
 
 /// The node of a DTO (`["list"|"tuple", [..]]`, `["dict", [[k, v], ..]]`) one step of a saved path leads to.
-fn step_into<'a>(node: &'a mut PyValue, kind: &str, at: usize) -> &'a mut PyValue {
-    let PyValue::List(parts) = node else {
+fn step_into<'a>(node: &'a mut Argument, kind: &str, at: usize) -> &'a mut Argument {
+    let Argument::List(parts) = node else {
         panic!("a DTO is an array")
     };
-    let PyValue::List(members) = &mut parts[1] else {
+    let Argument::List(members) = &mut parts[1] else {
         panic!("a DTO holds an array")
     };
     match kind {
         "item" => &mut members[at],
         "key" | "value" => {
-            let PyValue::List(pair) = &mut members[at] else {
+            let Argument::List(pair) = &mut members[at] else {
                 panic!("a dict entry is a pair")
             };
             &mut pair[usize::from(kind == "value")]
@@ -75,7 +75,7 @@ fn step_into<'a>(node: &'a mut PyValue, kind: &str, at: usize) -> &'a mut PyValu
 
 type Path = Vec<(String, Option<usize>)>;
 
-fn steps_of(path: &PyValue) -> Path {
+fn steps_of(path: &Argument) -> Path {
     list(path)
         .iter()
         .map(|step| {
@@ -87,12 +87,12 @@ fn steps_of(path: &PyValue) -> Path {
 
 /// Gives every saved set argument its 3-tag input form: the order the original observed (its `set_item i` input nodes) as a permutation of the
 /// sorted members. Nothing is re-sorted: the order comes from the saved input graph.
-fn with_observed_set_order(args: &mut PyValue, kwargs: &mut PyValue, nodes: &[PyValue]) {
+fn with_observed_set_order(args: &mut Argument, kwargs: &mut Argument, nodes: &[Argument]) {
     let sets: Vec<Path> = nodes
         .iter()
         .filter_map(|node| {
             let node = dict(node);
-            let PyValue::List(value) = node.get("value").expect("value") else {
+            let Argument::List(value) = node.get("value").expect("value") else {
                 return None;
             };
             (text_of(&value[0]) == "set" && value.len() == 2)
@@ -105,7 +105,7 @@ fn with_observed_set_order(args: &mut PyValue, kwargs: &mut PyValue, nodes: &[Py
                 .iter()
                 .find(|node| steps_of(dict(node).get("path").unwrap()) == path)
                 .unwrap();
-            let PyValue::List(parts) = dict(node).get("value").unwrap() else {
+            let Argument::List(parts) = dict(node).get("value").unwrap() else {
                 unreachable!()
             };
             list(&parts[1])
@@ -131,7 +131,7 @@ fn with_observed_set_order(args: &mut PyValue, kwargs: &mut PyValue, nodes: &[Py
             }
         }
         observed.sort();
-        let order = PyValue::List(observed.iter().map(|&(_, m)| PyValue::int(m)).collect());
+        let order = Argument::List(observed.iter().map(|&(_, m)| Argument::int(m)).collect());
         let root = if path[0].0 == "args" {
             &mut *args
         } else {
@@ -141,7 +141,7 @@ fn with_observed_set_order(args: &mut PyValue, kwargs: &mut PyValue, nodes: &[Py
         for (kind, at) in &path[1..] {
             node = step_into(node, kind, at.unwrap());
         }
-        let PyValue::List(parts) = node else {
+        let Argument::List(parts) = node else {
             unreachable!()
         };
         parts.push(order);
@@ -151,9 +151,9 @@ fn with_observed_set_order(args: &mut PyValue, kwargs: &mut PyValue, nodes: &[Py
 struct Saved {
     id: String,
     function: String,
-    args: PyValue,
-    kwargs: PyValue,
-    original: PyValue,
+    args: Argument,
+    kwargs: Argument,
+    original: Argument,
 }
 
 fn saved(number: usize) -> Saved {
@@ -178,23 +178,23 @@ fn saved(number: usize) -> Saved {
 }
 
 fn request_line(case: &Saved) -> PyStr {
-    let mut row = PyDict::new();
-    row.set("id", PyValue::str(&case.id));
+    let mut row = ArgumentMap::new();
+    row.set("id", Argument::str(&case.id));
     row.set(
         "operation",
-        PyValue::str(&format!("resolve_torch_pin.{}", case.function)),
+        Argument::str(&format!("resolve_torch_pin.{}", case.function)),
     );
     row.set("args_dto", case.args.clone());
     row.set("kwargs_dto", case.kwargs.clone());
-    PyValue::Dict(row).dumps_unicode().expect("a request line")
+    Argument::Dict(row).dumps_unicode().expect("a request line")
 }
 
-fn differences(case: &Saved, got: &PyValue) -> Vec<String> {
+fn differences(case: &Saved, got: &Argument) -> Vec<String> {
     let original = dict(&case.original);
     let got = dict(got);
     let mut problems = Vec::new();
-    let mut check = |what: &str, want: &PyValue, have: Option<&PyValue>| match have {
-        Some(have) if same_value(want, have) => {}
+    let mut check = |what: &str, want: &Argument, have: Option<&Argument>| match have {
+        Some(have) if same_argument(want, have) => {}
         Some(have) => problems.push(format!(
             "{}: {what}: want {} got {}",
             case.id,
@@ -203,7 +203,7 @@ fn differences(case: &Saved, got: &PyValue) -> Vec<String> {
         )),
         None => problems.push(format!("{}: {what}: missing", case.id)),
     };
-    check("id", &PyValue::str(&case.id), got.get("id"));
+    check("id", &Argument::str(&case.id), got.get("id"));
     check("kind", original.get("kind").unwrap(), got.get("kind"));
     if text_of(original.get("kind").unwrap()) == "value" {
         check("value", original.get("value").unwrap(), got.get("value"));
@@ -213,7 +213,7 @@ fn differences(case: &Saved, got: &PyValue) -> Vec<String> {
             "{}: more than one alias is not modelled",
             case.id
         );
-        let want = aliases.first().cloned().unwrap_or(PyValue::None);
+        let want = aliases.first().cloned().unwrap_or(Argument::None);
         check("input_ref", &want, got.get("input_ref"));
     } else {
         for key in ["type", "module", "message", "exception_chain"] {
@@ -258,7 +258,7 @@ mod saved_cases {
         let mut problems = Vec::new();
         for number in 1..=220 {
             let case = saved(number);
-            let got = answer(&request_line(&case));
+            let got = Argument::from(answer(&request_line(&case)));
             problems.extend(differences(&case, &got));
         }
         all_or_fail(problems);
@@ -281,21 +281,21 @@ mod saved_cases {
 mod source_contract {
     use super::*;
 
-    fn text(value: &str) -> PyValue {
-        PyValue::str(value)
+    fn text(value: &str) -> Argument {
+        Argument::str(value)
     }
 
-    fn norm(value: PyValue) -> Result<PyValue, String> {
-        norm_prefix(&[value], &PyDict::new())
+    fn norm(value: Argument) -> Result<Argument, String> {
+        norm_prefix(&[value], &ArgumentMap::new())
             .map(|returned| returned.value)
             .map_err(|raised| raised.rows[0].message.to_utf8().unwrap_or_default())
     }
 
     fn bound(items: &[&str], newest: bool) -> String {
-        let versions = PyValue::List(items.iter().map(|item| text(item)).collect());
-        match pick_bound(&[versions, PyValue::Bool(newest)], &PyDict::new()) {
+        let versions = Argument::List(items.iter().map(|item| text(item)).collect());
+        match pick_bound(&[versions, Argument::Bool(newest)], &ArgumentMap::new()) {
             Ok(returned) => match returned.value {
-                PyValue::Str(shown) => shown.to_utf8().unwrap_or_default(),
+                Argument::Str(shown) => shown.to_utf8().unwrap_or_default(),
                 other => other.repr(),
             },
             Err(raised) => format!(
@@ -316,7 +316,7 @@ mod source_contract {
             ("v1!2.3.4.5.6.7.8.9", "2.3.4.5.6.7.8.9"),
         ] {
             assert!(
-                same_value(&norm(text(given)).unwrap().clone(), &text(want)),
+                same_argument(&norm(text(given)).unwrap().clone(), &text(want)),
                 "{given}"
             );
         }
@@ -324,22 +324,22 @@ mod source_contract {
 
     #[test]
     fn only_invalid_version_gives_the_original_back_and_everything_else_propagates() {
-        assert!(same_value(
+        assert!(same_argument(
             &norm(text("not a version")).unwrap(),
             &text("not a version")
         ));
         // ASCII digits only: an Arabic-Indic digit is not a digit of the pattern
-        assert!(same_value(
+        assert!(same_argument(
             &norm(text("\u{663}.1")).unwrap(),
             &text("\u{663}.1")
         ));
         // a non-text is the TypeError of the pattern's `search`
         assert_eq!(
-            norm(PyValue::int(3)).unwrap_err(),
+            norm(Argument::int(3)).unwrap_err(),
             "expected string or bytes-like object, got 'int'"
         );
         assert_eq!(
-            norm(PyValue::Bytes(b"1.0".to_vec())).unwrap_err(),
+            norm(Argument::Bytes(b"1.0".to_vec())).unwrap_err(),
             "cannot use a string pattern on a bytes-like object"
         );
     }
@@ -347,15 +347,15 @@ mod source_contract {
     #[test]
     fn re_ignorecase_letters_and_unicode_space_are_the_patterns_not_ascii_lowercase() {
         // `ſ` matches the `s` of `post` and `İ` the `i` of `preview`; neither is rewritten to the ordinary label
-        assert!(same_value(
+        assert!(same_argument(
             &norm(text("1.2.po\u{17f}t3")).unwrap(),
             &text("1.2")
         ));
-        assert!(same_value(
+        assert!(same_argument(
             &norm(text("1.2prev\u{130}ew4")).unwrap(),
             &text("1.2")
         ));
-        assert!(same_value(
+        assert!(same_argument(
             &norm(text("1.2+k\u{212a}\u{131}")).unwrap(),
             &text("1.2")
         ));
@@ -373,11 +373,11 @@ mod source_contract {
             "1.0prev\u{130}ew1"
         );
         // a line feed is whitespace and anchors; NUL and a lone surrogate do not match
-        assert!(same_value(
+        assert!(same_argument(
             &norm(text(" \u{85}1.5\n")).unwrap(),
             &text("1.5")
         ));
-        assert!(same_value(
+        assert!(same_argument(
             &norm(text("1.5\u{0}")).unwrap(),
             &text("1.5\u{0}")
         ));
@@ -422,32 +422,32 @@ mod fixture_and_program {
     use std::io::Write;
 
     /// The saved results of api-001..044 as one norm_prefix row and api-220 as the pick_bound row, the way the Root controller builds them.
-    fn fixture_rows() -> PyValue {
+    fn fixture_rows() -> Argument {
         let call = |number: usize| {
             let case = saved(number);
             let original = dict(&case.original);
             let aliases = list(original.get("return_aliases").unwrap());
-            let mut expected = PyDict::new();
+            let mut expected = ArgumentMap::new();
             expected.set("value", original.get("value").unwrap().clone());
             expected.set(
                 "input_ref",
-                aliases.first().cloned().unwrap_or(PyValue::None),
+                aliases.first().cloned().unwrap_or(Argument::None),
             );
-            let mut row = PyDict::new();
+            let mut row = ArgumentMap::new();
             row.set("args_dto", case.args);
             row.set("kwargs_dto", case.kwargs);
-            row.set("expected", PyValue::Dict(expected));
-            PyValue::Dict(row)
+            row.set("expected", Argument::Dict(expected));
+            Argument::Dict(row)
         };
-        let row = |metric: &str, operation: &str, calls: Vec<PyValue>, iterations: usize| {
-            let mut row = PyDict::new();
-            row.set("metric", PyValue::str(metric));
-            row.set("operation", PyValue::str(operation));
-            row.set("calls", PyValue::List(calls));
-            row.set("iterations", PyValue::int(iterations));
-            PyValue::Dict(row)
+        let row = |metric: &str, operation: &str, calls: Vec<Argument>, iterations: usize| {
+            let mut row = ArgumentMap::new();
+            row.set("metric", Argument::str(metric));
+            row.set("operation", Argument::str(operation));
+            row.set("calls", Argument::List(calls));
+            row.set("iterations", Argument::int(iterations));
+            Argument::Dict(row)
         };
-        PyValue::List(vec![
+        Argument::List(vec![
             row(
                 "norm_prefix_batch44",
                 "resolve_torch_pin.norm_prefix",
@@ -469,27 +469,27 @@ mod fixture_and_program {
 
     /// The fixture text after `change` was applied to call `call_at` of row `row_at`, with that row's iterations made absurd (10^12): if any timer ran
     /// before the row was refused, the check below would not return.
-    fn fixture_changed(row_at: usize, call_at: usize, change: impl FnOnce(&mut PyDict)) -> String {
+    fn fixture_changed(row_at: usize, call_at: usize, change: impl FnOnce(&mut ArgumentMap)) -> String {
         let mut rows = fixture_rows();
-        let PyValue::List(listed) = &mut rows else {
+        let Argument::List(listed) = &mut rows else {
             unreachable!()
         };
-        let PyValue::Dict(row) = &mut listed[row_at] else {
+        let Argument::Dict(row) = &mut listed[row_at] else {
             unreachable!()
         };
-        row.set("iterations", PyValue::int(1_000_000_000_000u64));
-        let Some(PyValue::List(calls)) = row.get_mut("calls") else {
+        row.set("iterations", Argument::int(1_000_000_000_000u64));
+        let Some(Argument::List(calls)) = row.get_mut("calls") else {
             unreachable!()
         };
-        let PyValue::Dict(call) = &mut calls[call_at] else {
+        let Argument::Dict(call) = &mut calls[call_at] else {
             unreachable!()
         };
         change(call);
         rows.dumps_unicode().unwrap().to_utf8().unwrap()
     }
 
-    fn change_expected(call: &mut PyDict, member: &str, to: PyValue) {
-        let Some(PyValue::Dict(expected)) = call.get_mut("expected") else {
+    fn change_expected(call: &mut ArgumentMap, member: &str, to: Argument) {
+        let Some(Argument::Dict(expected)) = call.get_mut("expected") else {
             unreachable!()
         };
         expected.set(member, to);
@@ -554,7 +554,7 @@ mod fixture_and_program {
             change_expected(
                 call,
                 "value",
-                PyValue::List(vec![PyValue::str("str"), PyValue::str("wrong")]),
+                Argument::List(vec![Argument::str("str"), Argument::str("wrong")]),
             );
         });
         let line = refusal(&text);
@@ -563,7 +563,7 @@ mod fixture_and_program {
             "{line}"
         );
         // a different expected origin: a null one made a path, and a path made null (the pick_bound row)
-        let path = PyValue::List(vec![PyValue::List(vec![PyValue::str("args")])]);
+        let path = Argument::List(vec![Argument::List(vec![Argument::str("args")])]);
         let text = fixture_changed(0, 0, |call| change_expected(call, "input_ref", path));
         let line = refusal(&text);
         assert!(
@@ -571,7 +571,7 @@ mod fixture_and_program {
             "{line}"
         );
         let text = fixture_changed(1, 0, |call| {
-            change_expected(call, "input_ref", PyValue::None)
+            change_expected(call, "input_ref", Argument::None)
         });
         let line = refusal(&text);
         assert!(
@@ -582,7 +582,7 @@ mod fixture_and_program {
         let text = fixture_changed(0, 5, |call| {
             call.set(
                 "args_dto",
-                PyValue::List(vec![PyValue::str("list"), PyValue::List(vec![])]),
+                Argument::List(vec![Argument::str("list"), Argument::List(vec![])]),
             );
         });
         let line = refusal(&text);
@@ -608,13 +608,14 @@ mod fixture_and_program {
         for forbidden in [
             "typed_result",
             "encode",
-            "to_value",
-            "PyDict",
-            "PyValue",
+            "to_record",
+            "Record",
+            "ArgumentMap",
+            "Argument",
             "dumps",
             "loads",
             "expected",
-            "same_value",
+            "same_record",
             "preflight",
             "format!",
             "repr(",
@@ -646,23 +647,23 @@ mod fixture_and_program {
         std::fs::create_dir_all(&dir).unwrap();
         let tiny = |wrong: bool| {
             let mut rows = fixture_rows();
-            let PyValue::List(listed) = &mut rows else {
+            let Argument::List(listed) = &mut rows else {
                 unreachable!()
             };
             listed.truncate(1);
-            let PyValue::Dict(row) = &mut listed[0] else {
+            let Argument::Dict(row) = &mut listed[0] else {
                 unreachable!()
             };
-            row.set("iterations", PyValue::int(1));
-            let Some(PyValue::List(calls)) = row.get_mut("calls") else {
+            row.set("iterations", Argument::int(1));
+            let Some(Argument::List(calls)) = row.get_mut("calls") else {
                 unreachable!()
             };
             calls.truncate(1);
             if wrong {
-                let PyValue::Dict(call) = &mut calls[0] else {
+                let Argument::Dict(call) = &mut calls[0] else {
                     unreachable!()
                 };
-                change_expected(call, "value", PyValue::None);
+                change_expected(call, "value", Argument::None);
             }
             rows.dumps_unicode().unwrap().to_utf8().unwrap()
         };
@@ -722,7 +723,7 @@ mod fixture_and_program {
     #[test]
     fn unknown_members_operations_and_modules_are_refused_with_request_errors() {
         let refused = |line: &str| {
-            let row = answer(&PyStr::new(line));
+            let row = Argument::from(answer(&PyStr::new(line)));
             let row = dict(&row);
             (
                 text_of(row.get("kind").unwrap()),

@@ -22,7 +22,7 @@ use crate::urlretrieve::{urlretrieve, urlretrieve_text};
 use crate::wheel_fetch::FetchError;
 use crate::zip_archive::{ZipArchive, ZipError};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use crate::tagged::Argument;
 use std::path::Path;
 
 /// The `RuntimeError` text of a wheel without exactly one METADATA member.
@@ -122,7 +122,7 @@ pub fn identity_of(text: &PyStr) -> Result<(Vec<PyStr>, PyStr), Box<PyException>
 
 /// `wheel_metadata(url)`: `(Requires-Dist values, METADATA Version)`.
 pub fn wheel_metadata(
-    url: &PyValue,
+    url: &Argument,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
     base: &TempBase,
@@ -132,7 +132,7 @@ pub fn wheel_metadata(
 }
 
 pub(crate) fn read_wheel_metadata(
-    url: &PyValue,
+    url: &Argument,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
     base: &TempBase,
@@ -201,7 +201,7 @@ fn read_wheel_via(
         let raw = archive
             .read_entry(member)
             .map_err(|error| from_zip(error, Stage::ZipMember))?;
-        let text = match std::str::from_utf8(&raw) {
+        let text = match agent_runtime_support::text::decode_utf8(&raw) {
             Ok(text) => text,
             Err(error) => return Err(raised(utf8_decode_error(&raw, &error), Stage::ZipMember)),
         };
@@ -217,7 +217,7 @@ fn read_wheel_via(
 
 /// `from_wheel_url(url)`: only the `Requires-Dist` values.
 pub fn from_wheel_url(
-    url: &PyValue,
+    url: &Argument,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
     base: &TempBase,
@@ -316,7 +316,7 @@ mod tests {
     fn fetch(url: &str, base: &TempBase) -> (Result<(Vec<PyStr>, PyStr), FlowError>, Provenance) {
         let mut provenance = Provenance::default();
         let outcome = wheel_metadata(
-            &PyValue::str(url),
+            &Argument::str(url),
             &FetchEnvironment::default(),
             &UreqDialer::unbounded(),
             base,

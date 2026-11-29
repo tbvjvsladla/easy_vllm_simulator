@@ -11,11 +11,10 @@ use crate::layout_sites::SiteId;
 use crate::main_cmd::{argument_error, basename, exit_with, intern, split_usage};
 use crate::thrown::{Done, Thrown};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{Opaque, PyDict, PyValue, Typed};
+use crate::tagged::{SpecialValue, ArgumentMap, Argument, SpecialKind};
 use recipe_runtime::cliparse::{
     format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,
 };
-use recipe_runtime::escalation::Raised;
 use std::collections::BTreeMap;
 
 /// The program name of `sys.argv[0]` in the command line (every usage and error text says `check_spec_layout.py`).
@@ -131,8 +130,7 @@ fn parse_arguments(world: &mut LayoutWorld<'_>) -> Done<BTreeMap<&'static str, V
         }
         return Err(failure);
     }
-    let mut raised = Raised::new("SystemExit", "builtins", PyStr::new(&status.to_string()));
-    raised.code = Some(Box::new(PyValue::int(status)));
+    let mut raised = crate::thrown::exit_with_code(i64::from(status));
     if let Some(context) = message.as_ref().and_then(argument_error) {
         raised.cause = Some(Box::new(context));
         raised.via_context = true;
@@ -220,13 +218,13 @@ impl Layout {
 }
 
 /// `for k in keys`: what the loop sees. A dict yields its keys (of any type), a string its characters, bytes their integers.
-fn iterate_keys(keys: &PyValue) -> Done<Vec<PyValue>> {
+fn iterate_keys(keys: &Argument) -> Done<Vec<Argument>> {
     match keys.peel() {
-        PyValue::List(items) | PyValue::Tuple(items) => Ok(items.clone()),
-        PyValue::Dict(map) => map
+        Argument::List(items) | Argument::Tuple(items) => Ok(items.clone()),
+        Argument::Dict(map) => map
             .keyed_entries()
             .map(|(other, key, _)| match other {
-                None => Ok(PyValue::Str(key.clone())),
+                None => Ok(Argument::Str(key.clone())),
                 Some(other) => match &other.value {
                     Some(value) => Ok((**value).clone()),
                     None => Err(Thrown::builtin(
@@ -236,15 +234,15 @@ fn iterate_keys(keys: &PyValue) -> Done<Vec<PyValue>> {
                 },
             })
             .collect(),
-        PyValue::Str(text) => Ok(text
+        Argument::Str(text) => Ok(text
             .code_points()
             .iter()
-            .map(|&point| PyValue::Str(PyStr::from_code_points(vec![point])))
+            .map(|&point| Argument::Str(PyStr::from_code_points(vec![point])))
             .collect()),
-        PyValue::Bytes(bytes) => Ok(bytes.iter().map(|&byte| PyValue::int(byte)).collect()),
+        Argument::Bytes(bytes) => Ok(bytes.iter().map(|&byte| Argument::int(byte)).collect()),
         // a set yields its members in the order its caller observed (an input fact of the live set)
-        PyValue::Opaque(opaque) if opaque.type_name == "set" => match &opaque.typed {
-            Typed::Set(members) => Ok(members.clone()),
+        Argument::Special(opaque) if opaque.type_name == "set" => match &opaque.typed {
+            SpecialKind::Set(members) => Ok(members.clone()),
             _ => Err(Thrown::builtin(
                 "TypeError",
                 "a set without its members is outside the DTO profile",
@@ -258,12 +256,12 @@ fn iterate_keys(keys: &PyValue) -> Done<Vec<PyValue>> {
 }
 
 /// `analyze(keys)`: the spec-decoder keys of `keys`, per index, and how many keys matched (a duplicate counts every time).
-pub fn analyze_keys(keys: &PyValue) -> Done<Layout> {
+pub fn analyze_keys(keys: &Argument) -> Done<Layout> {
     let mut layout = Layout::default();
     for key in iterate_keys(keys)? {
         let text = match key.peel() {
-            PyValue::Str(text) => text,
-            PyValue::Bytes(_) => {
+            Argument::Str(text) => text,
+            Argument::Bytes(_) => {
                 return Err(Thrown::builtin(
                     "TypeError",
                     "cannot use a string pattern on a bytes-like object",
@@ -284,15 +282,15 @@ pub fn analyze_keys(keys: &PyValue) -> Done<Layout> {
     Ok(layout)
 }
 
-fn set_value(parts: &[Vec<u32>]) -> PyValue {
+fn set_value(parts: &[Vec<u32>]) -> Argument {
     let mut sorted: Vec<&Vec<u32>> = parts.iter().collect();
     sorted.sort();
-    let members: Vec<PyValue> = sorted
+    let members: Vec<Argument> = sorted
         .iter()
-        .map(|part| PyValue::Str(text_of(part)))
+        .map(|part| Argument::Str(text_of(part)))
         .collect();
-    let shown: Vec<String> = members.iter().map(PyValue::repr).collect();
-    PyValue::Opaque(Opaque {
+    let shown: Vec<String> = members.iter().map(Argument::repr).collect();
+    Argument::Special(SpecialValue {
         type_name: "set",
         repr: if shown.is_empty() {
             "set()".to_string()
@@ -300,21 +298,21 @@ fn set_value(parts: &[Vec<u32>]) -> PyValue {
             format!("{{{}}}", shown.join(", "))
         },
         truthy: !shown.is_empty(),
-        typed: Typed::Set(members),
+        typed: SpecialKind::Set(members),
         identity: None,
     })
 }
 
 /// `analyze(keys)` as the value the original returns: `(per_index, total)` with `per_index` a `dict` of `set`s.
-pub fn analyze(keys: &PyValue) -> Done<PyValue> {
+pub fn analyze(keys: &Argument) -> Done<Argument> {
     let layout = analyze_keys(keys)?;
-    let mut per_index = PyDict::new();
+    let mut per_index = ArgumentMap::new();
     for (index, parts) in &layout.per_index {
         per_index.insert(text_of(index), set_value(parts));
     }
-    Ok(PyValue::Tuple(vec![
-        PyValue::Dict(per_index),
-        PyValue::int(layout.total),
+    Ok(Argument::Tuple(vec![
+        Argument::Dict(per_index),
+        Argument::int(layout.total),
     ]))
 }
 
@@ -330,7 +328,7 @@ enum LayoutExit {
 }
 
 /// `main()`: every path ends in `sys.exit`, so the outcome is always the `SystemExit` (or the exception that stopped the command).
-pub fn main(world: &mut LayoutWorld<'_>) -> Done<PyValue> {
+pub fn main(world: &mut LayoutWorld<'_>) -> Done<Argument> {
     Err(exit_with(check_layout(world)? as i64))
 }
 

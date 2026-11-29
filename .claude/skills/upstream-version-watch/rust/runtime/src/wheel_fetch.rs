@@ -28,7 +28,7 @@ use crate::http_direct::{Dial, PyException};
 use crate::wheel_json::{loads_bytes, JsonFailure, JsonSite};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use crate::tagged::Argument;
 
 /// The headers of the `Request`, in the original's order.
 pub const API_HEADERS: [(&str, &str); 2] = [
@@ -100,10 +100,10 @@ fn timeout_error() -> PyException {
         class: "TimeoutError",
         module: "builtins",
         message: PyStr::new("timed out"),
-        args: vec![PyValue::str("timed out").into()],
+        args: vec![ErrorValue::text("timed out")],
         attributes: ["errno", "strerror", "filename", "filename2"]
             .into_iter()
-            .map(|name| (name, PyValue::None.into()))
+            .map(|name| (name, ErrorValue::null()))
             .collect(),
         http_headers: None,
         link: None,
@@ -128,13 +128,13 @@ fn url_error_of_text(reason: &str) -> PyException {
         class: "URLError",
         module: "urllib.error",
         message: PyStr::new(&format!("<urlopen error {reason}>")),
-        args: vec![ErrorValue::Plain(PyValue::str(reason))],
+        args: vec![ErrorValue::text(reason)],
         attributes: vec![
-            ("errno", PyValue::None.into()),
-            ("strerror", PyValue::None.into()),
-            ("filename", PyValue::None.into()),
-            ("filename2", PyValue::None.into()),
-            ("reason", PyValue::str(reason).into()),
+            ("errno", ErrorValue::null()),
+            ("strerror", ErrorValue::null()),
+            ("filename", ErrorValue::null()),
+            ("filename2", ErrorValue::null()),
+            ("reason", ErrorValue::text(reason)),
         ],
         http_headers: None,
         link: None,
@@ -181,12 +181,12 @@ fn file_error(errno: i32, path: &str) -> Option<PyException> {
         class,
         module: "builtins",
         message: PyStr::new(&message),
-        args: vec![PyValue::int(errno).into(), PyValue::str(strerror).into()],
+        args: vec![ErrorValue::integer(errno), ErrorValue::text(strerror)],
         attributes: vec![
-            ("errno", PyValue::int(errno).into()),
-            ("strerror", PyValue::str(strerror).into()),
-            ("filename", PyValue::str(path).into()),
-            ("filename2", PyValue::None.into()),
+            ("errno", ErrorValue::integer(errno)),
+            ("strerror", ErrorValue::text(strerror)),
+            ("filename", ErrorValue::text(path)),
+            ("filename2", ErrorValue::null()),
         ],
         http_headers: None,
         link: None,
@@ -232,16 +232,16 @@ fn refusal(boundary: &'static str, detail: impl Into<String>) -> ScopeRefusal {
 }
 
 /// `str(url)` as `Request.full_url` takes it.
-pub(crate) fn url_text(url: &PyValue) -> PyStr {
+pub(crate) fn url_text(url: &Argument) -> PyStr {
     match url {
-        PyValue::Str(text) => text.clone(),
+        Argument::Str(text) => text.clone(),
         other => other.display_text(),
     }
 }
 
 /// `urllib.request.urlopen(Request(url, headers=...), timeout=20)` up to the response body: the raw bytes of a 2xx answer.
 pub fn open_url(
-    url: &PyValue,
+    url: &Argument,
     headers: &RequestHeaders,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
@@ -340,7 +340,7 @@ mod tests {
         let environment = FetchEnvironment::default();
         let dialer = crate::http_direct::UreqDialer::new();
         let headers = RequestHeaders::default();
-        let url = PyValue::Bytes(b"http://127.0.0.1:1/json".to_vec());
+        let url = Argument::Bytes(b"http://127.0.0.1:1/json".to_vec());
         let Err(FetchError::Raised { error, .. }) = open_url(&url, &headers, &environment, &dialer)
         else {
             panic!("raised")
@@ -351,7 +351,7 @@ mod tests {
         );
         assert!(error.link.is_none());
         let Err(FetchError::Raised { error, .. }) =
-            open_url(&PyValue::None, &headers, &environment, &dialer)
+            open_url(&Argument::None, &headers, &environment, &dialer)
         else {
             panic!("raised")
         };

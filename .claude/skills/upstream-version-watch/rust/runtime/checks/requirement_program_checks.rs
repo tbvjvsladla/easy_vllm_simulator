@@ -3,9 +3,9 @@
 //! `CARGO_TARGET_TMPDIR/r35-requirement-program/<scenario>/`, and the records are compared with the saved originals read through
 //! `R35_REQUIREMENT_REFERENCE`. No Python is started and no original is replayed.
 
-use agent_runtime_support::pyjson::{loads, loads_text};
+use upstream_runtime::tagged::{read as loads, read_points as loads_text};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use upstream_runtime::tagged::{ArgumentMap, Argument};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -21,32 +21,32 @@ fn reference() -> PathBuf {
     )
 }
 
-fn read(path: PathBuf) -> PyValue {
+fn read(path: PathBuf) -> Argument {
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     loads(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn dict(value: &PyValue) -> &PyDict {
+fn dict(value: &Argument) -> &ArgumentMap {
     match value {
-        PyValue::Dict(map) => map,
+        Argument::Dict(map) => map,
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn member<'a>(value: &'a PyValue, name: &str) -> &'a PyValue {
+fn member<'a>(value: &'a Argument, name: &str) -> &'a Argument {
     dict(value)
         .get(name)
         .unwrap_or_else(|| panic!("no {name} in {}", render(value).unwrap()))
 }
 
-fn shown(value: &PyValue) -> String {
+fn shown(value: &Argument) -> String {
     render(value).expect("renderable")
 }
 
 /// The saved input DTO of a case.
-fn case_input(id: &str) -> PyValue {
+fn case_input(id: &str) -> Argument {
     let cases = read(reference().join("cases.json"));
-    let PyValue::List(cases) = cases else {
+    let Argument::List(cases) = cases else {
         panic!("cases")
     };
     cases
@@ -60,16 +60,16 @@ trait EqualsText {
     fn equals_text(&self, text: &str) -> bool;
 }
 
-impl EqualsText for PyValue {
+impl EqualsText for Argument {
     fn equals_text(&self, text: &str) -> bool {
-        matches!(self, PyValue::Str(own) if own.equals(text))
+        matches!(self, Argument::Str(own) if own.equals(text))
     }
 }
 
-fn request(id: &str, input: &PyValue, seed: u32) -> String {
+fn request(id: &str, input: &Argument, seed: u32) -> String {
     format!(
         r#"{{"id": {}, "operation": "{OPERATION}", "input_dto": {}, "hash_seed": {seed}}}"#,
-        shown(&PyValue::str(id)),
+        shown(&Argument::str(id)),
         shown(input)
     )
 }
@@ -81,7 +81,7 @@ struct Run {
 }
 
 impl Run {
-    fn records(&self) -> Vec<PyValue> {
+    fn records(&self) -> Vec<Argument> {
         String::from_utf8(self.stdout.clone())
             .expect("utf-8 records")
             .lines()
@@ -143,7 +143,7 @@ fn run(scenario: &str, args: &[&str], bytes: &[u8], through_descriptor: bool) ->
     }
 }
 
-fn saved(seed: u32, id: &str) -> PyValue {
+fn saved(seed: u32, id: &str) -> Argument {
     let number = id.strip_prefix("requirement-").expect("case id");
     read(reference().join(format!("seed{seed}-requirement-{number}/owner-record.json")))
 }
@@ -160,7 +160,7 @@ const REPRESENTATIVE: [&str; 9] = [
     "requirement-112",
 ];
 
-fn compare_with_saved(records: &[PyValue], expected: &[(u32, &str)]) {
+fn compare_with_saved(records: &[Argument], expected: &[(u32, &str)]) {
     assert_eq!(records.len(), expected.len());
     for (record, (seed, id)) in records.iter().zip(expected) {
         let original = saved(*seed, id);
@@ -246,9 +246,9 @@ fn the_seed_profiles_differ_where_the_originals_differ() {
 
 #[test]
 fn protocol_problems_are_refusal_records_with_a_clean_exit() {
-    let good = shown(&PyValue::List(vec![
-        PyValue::str("str"),
-        PyValue::str("torch"),
+    let good = shown(&Argument::List(vec![
+        Argument::str("str"),
+        Argument::str("torch"),
     ]));
     let text = format!(
         "this is not json\n{}\n{}\n{}\n{}\n",

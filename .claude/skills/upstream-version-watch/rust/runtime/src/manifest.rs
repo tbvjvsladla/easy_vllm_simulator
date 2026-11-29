@@ -6,12 +6,15 @@ use crate::host::Host;
 use crate::textfile::TextStream;
 use crate::thrown::{encode_thrown, Ctor, Done, Thrown};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::tagged::Argument;
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::{object, string, text};
 use agent_runtime_support::serde_json::{json, Map, Value};
 use agent_runtime_support::yaml::{self, YamlError};
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::memory::open_text_file;
-use recipe_runtime::model_files::{fspath, os_failure};
+use recipe_runtime::model_files::os_failure;
+use crate::tagged::fspath;
 use std::io::Read;
 
 /// What a call runs on, as the manifest code sees it.
@@ -24,15 +27,9 @@ pub struct World<'a> {
 }
 
 impl World<'_> {
-    pub fn note(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
+    fn event(&mut self, name: &str, path: &PyStr, extra: Vec<(&str, Record)>) {
         if self.host.tracing() {
-            self.host.trace(name, fields);
-        }
-    }
-
-    fn event(&mut self, name: &str, path: &PyStr, extra: Vec<(&str, PyValue)>) {
-        if self.host.tracing() {
-            let mut fields = vec![("path", PyValue::Str(path.clone()))];
+            let mut fields = vec![("path", Record::String(text(path)))];
             fields.extend(extra);
             self.host.trace(name, fields);
         }
@@ -50,7 +47,7 @@ pub fn is_file(world: &mut World<'_>, path: &PyStr) -> bool {
             std::fs::metadata(std::ffi::OsStr::from_bytes(&bytes)).ok()
         })
         .is_some_and(|metadata| metadata.is_file());
-    world.event("isfile", path, vec![("result", PyValue::Bool(found))]);
+    world.event("isfile", path, vec![("result", Record::Bool(found))]);
     found
 }
 
@@ -59,27 +56,25 @@ fn failure_thrown(failure: agent_runtime_support::text::Failure) -> Box<Thrown> 
 }
 
 /// `open(path, encoding="utf-8")` and the whole content of the file, told as the collector sees it (`file_open`, `file_open_error`).
-fn open_file(world: &mut World<'_>, path: &PyValue) -> Done<(PyStr, Vec<u8>)> {
-    let name = fspath(path, false).map_err(failure_thrown)?.clone();
-    let mut keywords = PyDict::new();
-    keywords.set("encoding", PyValue::str("utf-8"));
+fn open_file(world: &mut World<'_>, name: &PyStr) -> Done<(PyStr, Vec<u8>)> {
+    let keywords = object([("encoding", string("utf-8"))]);
     world.event(
         "file_open",
-        &name,
+        name,
         vec![
-            ("args", PyValue::List(Vec::new())),
-            ("kwargs", PyValue::Dict(keywords)),
+            ("args", Record::Array(Vec::new())),
+            ("kwargs", keywords),
         ],
     );
     let opened = match name.to_surrogateescape_bytes() {
-        Err(failure) => Err(encode_thrown(&name, &failure)),
-        Ok(_) => open_text_file(&name).map_err(failure_thrown),
+        Err(failure) => Err(encode_thrown(name, &failure)),
+        Ok(_) => open_text_file(name).map_err(failure_thrown),
     };
     match opened {
         Ok(mut file) => {
             let mut bytes = Vec::new();
             match file.read_to_end(&mut bytes) {
-                Ok(_) => Ok((name, bytes)),
+                Ok(_) => Ok((name.clone(), bytes)),
                 Err(error) => Err(failure_thrown(os_failure(&error, None))),
             }
         }
@@ -88,8 +83,8 @@ fn open_file(world: &mut World<'_>, path: &PyValue) -> Done<(PyStr, Vec<u8>)> {
                 "file_open_error",
                 &name,
                 vec![
-                    ("type", PyValue::str(&thrown.raised.class)),
-                    ("message", PyValue::Str(thrown.raised.message.clone())),
+                    ("type", string(&thrown.raised.class)),
+                    ("message", Record::String(text(&thrown.raised.message))),
                 ],
             );
             Err(thrown)
@@ -107,15 +102,15 @@ fn yaml_thrown(error: YamlError) -> Box<Thrown> {
 }
 
 /// `with open(path, encoding="utf-8") as f: return yaml.safe_load(f) or {}`.
-fn yaml_branch(world: &mut World<'_>, path: &PyValue) -> Done<Value> {
+fn yaml_branch(world: &mut World<'_>, path: &PyStr) -> Done<Value> {
     let (name, bytes) = open_file(world, path)?;
     // the file is read once, whole
     world.event(
         "file_read",
         &name,
         vec![
-            ("args", PyValue::List(Vec::new())),
-            ("kwargs", PyValue::Dict(PyDict::new())),
+            ("args", Record::Array(Vec::new())),
+            ("kwargs", Record::Object(Vec::new())),
         ],
     );
     let result = yaml::from_slice(&bytes);
@@ -130,18 +125,25 @@ fn yaml_branch(world: &mut World<'_>, path: &PyValue) -> Done<Value> {
 
 /// `load_manifest(path)`: PyYAML when `import yaml` succeeds, the flat parser when it raises `ImportError` (an exception raised there has the
 /// import error as its context), `{}` for a missing file; every other exception is the original's.
-pub fn load_manifest(world: &mut World<'_>, path: &PyValue) -> Done<PyValue> {
-    load_manifest_value(world, path).map(PyValue::from)
+pub fn load_manifest(world: &mut World<'_>, path: &Argument) -> Done<Argument> {
+    load_manifest_with(world, || fspath(path).map_err(failure_thrown)).map(Argument::from)
 }
 
-pub(crate) fn load_manifest_value(world: &mut World<'_>, path: &PyValue) -> Done<Value> {
+pub(crate) fn load_manifest_value(world: &mut World<'_>, path: &PyStr) -> Done<Value> {
+    load_manifest_with(world, || Ok(path))
+}
+
+fn load_manifest_with<'a>(
+    world: &mut World<'_>,
+    path: impl FnOnce() -> Done<&'a PyStr>,
+) -> Done<Value> {
     match world.host.import_yaml() {
-        Ok(()) => match yaml_branch(world, path) {
+        Ok(()) => match path().and_then(|path| yaml_branch(world, path)) {
             Err(thrown) if thrown.is_a("FileNotFoundError") => Ok(json!({})),
             other => other,
         },
         Err(imported) if imported.is_a("ImportError") => {
-            load_flat_value(world, path).map_err(|thrown| thrown.with_context(&imported))
+            path().and_then(|path| load_flat_value(world, path)).map_err(|thrown| thrown.with_context(&imported))
         }
         Err(imported) if imported.is_a("FileNotFoundError") => Ok(json!({})),
         Err(imported) => Err(imported),
@@ -149,11 +151,11 @@ pub(crate) fn load_manifest_value(world: &mut World<'_>, path: &PyValue) -> Done
 }
 
 /// `_load_yaml_flat(path)`: the first colon of each top-level line splits key and value; indented, `-` and comment lines are skipped.
-pub fn load_yaml_flat(world: &mut World<'_>, path: &PyValue) -> Done<PyValue> {
-    load_flat_value(world, path).map(PyValue::from)
+pub fn load_yaml_flat(world: &mut World<'_>, path: &Argument) -> Done<Argument> {
+    load_flat_value(world, fspath(path).map_err(failure_thrown)?).map(Argument::from)
 }
 
-fn load_flat_value(world: &mut World<'_>, path: &PyValue) -> Done<Value> {
+fn load_flat_value(world: &mut World<'_>, path: &PyStr) -> Done<Value> {
     let (name, bytes) = match open_file(world, path) {
         Ok(opened) => opened,
         Err(thrown) if thrown.is_a("FileNotFoundError") => return Ok(json!({})),
@@ -180,8 +182,8 @@ fn flat_lines(world: &mut World<'_>, name: &PyStr, bytes: Vec<u8>) -> Done<Value
                     "file_iter_error",
                     name,
                     vec![
-                        ("type", PyValue::str("UnicodeDecodeError")),
-                        ("message", PyValue::str(&message)),
+                        ("type", string("UnicodeDecodeError")),
+                        ("message", string(&message)),
                     ],
                 );
                 return Err(Box::new(Thrown {
@@ -197,7 +199,7 @@ fn flat_lines(world: &mut World<'_>, name: &PyStr, bytes: Vec<u8>) -> Done<Value
                 }));
             }
         };
-        world.event("file_iter_line", name, vec![("text", PyValue::str(&line))]);
+        world.event("file_iter_line", name, vec![("text", string(&line))]);
         flat_line(&mut out, &line);
     }
 }

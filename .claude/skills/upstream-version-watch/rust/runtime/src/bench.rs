@@ -14,17 +14,19 @@ use crate::dto::encode;
 use crate::host::YamlProfile;
 use crate::manifest::World;
 use agent_runtime_support::text::Failure;
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::protocol_record::{ascii, read};
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::{string, Layout};
+use crate::tagged::{ArgumentMap, Argument};
 use recipe_runtime::bench::Case;
-use recipe_runtime::observe::same_value;
+use crate::tagged::same_argument;
 use recipe_runtime::pyexpr::Res;
 use std::hint::black_box;
 use std::time::Instant;
 
 /// One measured series: the case and the number of iterations of each of its rounds (`None`: the process's own count).
 pub struct Series {
-    pub case: Case,
+    pub case: Case<Argument>,
     pub iterations: Option<usize>,
 }
 
@@ -32,10 +34,11 @@ pub(crate) fn benchmark_error(message: String) -> Failure {
     Failure::new("BenchmarkError", &message)
 }
 
-pub(crate) fn text_of(members: &PyDict, key: &str) -> Res<String> {
+pub(crate) fn text_of(members: &Record, key: &str) -> Res<String> {
     match members.get(key) {
-        Some(PyValue::Str(own)) => own
-            .to_utf8()
+        Some(Record::String(own)) => own
+            .as_str()
+            .map(str::to_owned)
             .ok_or_else(|| benchmark_error(format!("{key} is not text"))),
         _ => Err(benchmark_error(format!(
             "a fixture row has no text member {key}"
@@ -44,10 +47,10 @@ pub(crate) fn text_of(members: &PyDict, key: &str) -> Res<String> {
 }
 
 /// The optional per-row `iterations`: absent is `None`; present it is an integer of at least one that fits the machine.
-pub(crate) fn iterations_of(members: &PyDict, metric: &str) -> Res<Option<usize>> {
+pub(crate) fn iterations_of(members: &Record, metric: &str) -> Res<Option<usize>> {
     match members.get("iterations") {
         None => Ok(None),
-        Some(PyValue::Int(count)) => match usize::try_from(count.clone()) {
+        Some(Record::Integer(count)) => match count.parse::<usize>() {
             Ok(count) if count > 0 => Ok(Some(count)),
             _ => Err(benchmark_error(format!(
                 "{metric}: iterations is not a positive integer"
@@ -65,14 +68,14 @@ pub fn load(
     columns: Option<String>,
     default_profile: YamlProfile,
 ) -> Res<Vec<Series>> {
-    let PyValue::List(rows) =
-        loads(source).map_err(|error| benchmark_error(format!("fixture is not JSON: {error}")))?
+    let Record::Array(rows) =
+        read(source).map_err(|error| benchmark_error(format!("fixture is not JSON: {error}")))?
     else {
         return Err(benchmark_error("the fixture is not an array".to_string()));
     };
     let mut cases = Vec::new();
     for row in rows {
-        let PyValue::Dict(members) = row else {
+        let members @ Record::Object(_) = row else {
             return Err(benchmark_error(
                 "a fixture row is not an object".to_string(),
             ));
@@ -85,12 +88,15 @@ pub fn load(
             ))
         })?;
         let args = match members.get("args") {
-            Some(PyValue::List(items)) => items.clone(),
+            Some(Record::Array(items)) => items.iter().cloned().map(Argument::from).collect(),
             _ => Vec::new(),
         };
         let kwargs = match members.get("kwargs") {
-            Some(PyValue::Dict(map)) => map.clone(),
-            _ => PyDict::new(),
+            Some(map @ Record::Object(_)) => match Argument::from(map.clone()) {
+                Argument::Dict(map) => map,
+                _ => unreachable!("object record"),
+            },
+            _ => ArgumentMap::new(),
         };
         let mut globals = Globals::defaults();
         if let Some(given) = members.get("globals") {
@@ -100,9 +106,9 @@ pub fn load(
         }
         let profile = match members.get("profile") {
             None => default_profile,
-            Some(PyValue::Str(name)) => name
-                .to_utf8()
-                .and_then(|name| YamlProfile::from_declared(&name))
+            Some(Record::String(name)) => name
+                .as_str()
+                .and_then(YamlProfile::from_declared)
                 .ok_or_else(|| benchmark_error(format!("{metric}: unknown profile")))?,
             Some(_) => return Err(benchmark_error(format!("{metric}: profile is text"))),
         };
@@ -132,7 +138,7 @@ pub fn load(
                 })?;
                 encode(&value).map_err(benchmark_error)
             }),
-            expected,
+            expected: Argument::from(expected),
         };
         cases.push(Series { case, iterations });
     }
@@ -154,7 +160,7 @@ pub fn run_series(series: &[Series], rounds: usize, default_iterations: usize) -
                 failure.line().to_utf8().unwrap_or_default()
             ))
         })?;
-        if !same_value(&case.expected, &value) {
+        if !same_argument(&case.expected, &value) {
             return Err(benchmark_error(format!(
                 "{}: the value differs from the saved original result: {}",
                 case.metric,
@@ -192,9 +198,8 @@ pub fn run_series(series: &[Series], rounds: usize, default_iterations: usize) -
             .iter()
             .map(|sample| format!("{sample:.1}"))
             .collect();
-        let metric = PyValue::str(&case.metric)
-            .dumps_ascii()
-            .map_err(|error| benchmark_error(format!("cannot encode a metric name: {error}")))?;
+        let metric = ascii(&string(&case.metric), Layout::Compact)
+            .map_err(|error| benchmark_error(format!("cannot encode a metric name: {}", error.message.to_utf8().unwrap_or_default())))?;
         report.push_str(&format!(
             "{{\"metric\": {metric}, \"unit\": \"ns_per_call\", \"median\": {median:.1}, \"rounds\": [{}], \"round_count\": {rounds}, \"iterations\": {iterations}}}\n",
             shown.join(", ")

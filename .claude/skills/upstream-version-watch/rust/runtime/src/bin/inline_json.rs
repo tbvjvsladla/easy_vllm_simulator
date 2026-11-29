@@ -2,8 +2,7 @@
 //! `multinode_serve_smoke.sh`, `single_serve_down.sh`) used to run as inline `python3 -c` / `python3 - <<PY`.
 //! Each subcommand keeps the stdout bytes and exit status of the heredoc it replaced (failure → the same fallback text).
 //! Delivered to the sub by the main node like `sub_runner`; no Python and no cargo is needed where it runs.
-use agent_runtime_support::pyvalue::PyValue;
-use agent_runtime_support::{json, pyjson, serde_json::json};
+use agent_runtime_support::{json, json::wire, serde_json::json};
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
@@ -74,8 +73,9 @@ fn cmd_allowed() -> i32 {
     let mut bytes = Vec::new();
     let ok = std::io::stdin().read_to_end(&mut bytes).is_ok()
         && matches!(
-            pyjson::loads_text(&pyjson::decode_stdin_text(&bytes)),
-            Ok(PyValue::Dict(fields)) if matches!(fields.get("allowed"), Some(PyValue::Bool(true)))
+            wire::from_stdin(&bytes),
+            Ok(doc) if matches!(doc.root().kind(), wire::Kind::Object(fields)
+                if fields.get("allowed").is_some_and(|value| matches!(value.kind(), wire::Kind::Bool(true))))
         );
     emit(if ok { "true\n" } else { "false\n" });
     0

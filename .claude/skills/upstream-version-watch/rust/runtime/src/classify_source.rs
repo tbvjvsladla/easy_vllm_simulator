@@ -15,12 +15,13 @@
 //! string operations, so the public API can name the caller object a returned string *is*, without comparing values.
 
 use crate::http_direct::PyException;
+use crate::http_direct::ErrorValue;
 use crate::py_errors::{builtin, os_error_with_filename};
 use crate::shell_json::strip;
 use crate::textfile::{StreamFailure, TextStream};
 use crate::unicode_escape::{decode, EscapeFailure, InvalidEscape};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use crate::tagged::Argument;
 use fancy_regex::Regex;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
@@ -55,7 +56,7 @@ fn out_of_scope(boundary: &'static str, detail: impl Into<String>) -> SourceFail
     }
 }
 
-pub fn type_name(value: &PyValue) -> &'static str {
+pub fn type_name(value: &Argument) -> &'static str {
     value.peel().type_name()
 }
 
@@ -81,18 +82,18 @@ pub fn unicode_decode_exception(
         module: "builtins",
         message: PyStr::new(&message),
         args: vec![
-            PyValue::str(encoding).into(),
-            PyValue::Bytes(object.to_vec()).into(),
-            PyValue::int(start).into(),
-            PyValue::int(end).into(),
-            PyValue::str(reason).into(),
+            ErrorValue::text(encoding),
+            ErrorValue::bytes(object.to_vec()),
+            ErrorValue::integer(start),
+            ErrorValue::integer(end),
+            ErrorValue::text(reason),
         ],
         attributes: vec![
-            ("reason", PyValue::str(reason).into()),
-            ("encoding", PyValue::str(encoding).into()),
-            ("object", PyValue::Bytes(object.to_vec()).into()),
-            ("start", PyValue::int(start).into()),
-            ("end", PyValue::int(end).into()),
+            ("reason", ErrorValue::text(reason)),
+            ("encoding", ErrorValue::text(encoding)),
+            ("object", ErrorValue::bytes(object.to_vec())),
+            ("start", ErrorValue::integer(start)),
+            ("end", ErrorValue::integer(end)),
         ],
         http_headers: None,
         link: None,
@@ -177,14 +178,14 @@ pub(crate) struct Registry {
 }
 
 /// The path argument of `open`: a `str` here; the other types are told by their `TypeError` or named as outside the profile.
-fn open_path(path: &PyValue) -> Result<&PyStr, SourceFailure> {
+fn open_path(path: &Argument) -> Result<&PyStr, SourceFailure> {
     match path.peel() {
-        PyValue::Str(text) => Ok(text),
-        PyValue::Bool(_) | PyValue::Int(_) => Err(out_of_scope(
+        Argument::Str(text) => Ok(text),
+        Argument::Bool(_) | Argument::Int(_) => Err(out_of_scope(
             "open_file_descriptor",
             "an integer path is a file descriptor for open(); not modelled",
         )),
-        PyValue::Bytes(_) => Err(out_of_scope(
+        Argument::Bytes(_) => Err(out_of_scope(
             "open_bytes_path",
             "a bytes path names its file in bytes in the errors; not modelled",
         )),
@@ -223,7 +224,7 @@ fn open_registry(name: &PyStr) -> Result<std::fs::File, SourceFailure> {
 }
 
 /// `load_patterns(path)`.
-pub(crate) fn load_patterns(path: &PyValue) -> Result<Registry, SourceFailure> {
+pub(crate) fn load_patterns(path: &Argument) -> Result<Registry, SourceFailure> {
     load_registry(open_path(path)?)
 }
 
@@ -339,12 +340,12 @@ pub(crate) const DEFAULT_MAX_LINES: usize = 5;
 pub(crate) const DEFAULT_MAX_CHARS: usize = 1000;
 
 /// `len(lines) >= max_lines` with the types Python compares.
-fn at_least(count: usize, limit: &PyValue) -> Result<bool, SourceFailure> {
+fn at_least(count: usize, limit: &Argument) -> Result<bool, SourceFailure> {
     let count_big = BigInt::from(count);
     match limit.peel() {
-        PyValue::Int(value) => Ok(count_big >= *value),
-        PyValue::Bool(value) => Ok(count >= usize::from(*value)),
-        PyValue::Float(value) => Ok((count as f64) >= *value),
+        Argument::Int(value) => Ok(count_big >= *value),
+        Argument::Bool(value) => Ok(count >= usize::from(*value)),
+        Argument::Float(value) => Ok((count as f64) >= *value),
         other => Err(type_error(&format!(
             "'>=' not supported between instances of 'int' and '{}'",
             type_name(other)
@@ -353,7 +354,7 @@ fn at_least(count: usize, limit: &PyValue) -> Result<bool, SourceFailure> {
 }
 
 /// The stop of `[:max_chars]`.
-fn slice_stop(limit: &PyValue, length: usize) -> Result<usize, SourceFailure> {
+fn slice_stop(limit: &Argument, length: usize) -> Result<usize, SourceFailure> {
     let clamp = |value: &BigInt| -> usize {
         if value.is_negative() {
             let back = (-value).to_usize().unwrap_or(usize::MAX);
@@ -363,9 +364,9 @@ fn slice_stop(limit: &PyValue, length: usize) -> Result<usize, SourceFailure> {
         }
     };
     match limit.peel() {
-        PyValue::None => Ok(length),
-        PyValue::Int(value) => Ok(clamp(value)),
-        PyValue::Bool(value) => Ok(usize::from(*value).min(length)),
+        Argument::None => Ok(length),
+        Argument::Int(value) => Ok(clamp(value)),
+        Argument::Bool(value) => Ok(usize::from(*value).min(length)),
         _ => Err(type_error(
             "slice indices must be integers or None or have an __index__ method",
         )),
@@ -386,18 +387,18 @@ fn compile_text_pattern(pattern: &PyStr) -> Result<Regex, SourceFailure> {
         .map_err(|error| out_of_scope("pattern_compile", format!("{source:?}: {error}")))
 }
 
-fn compiled_pattern(pattern: &PyValue) -> Result<Pattern, SourceFailure> {
+fn compiled_pattern(pattern: &Argument) -> Result<Pattern, SourceFailure> {
     match pattern.peel() {
-        PyValue::Str(text) => compile_text_pattern(text).map(Pattern::Text),
-        PyValue::Bytes(_) => Ok(Pattern::Bytes),
-        PyValue::List(_) | PyValue::Dict(_) => Err(type_error(&format!(
+        Argument::Str(text) => compile_text_pattern(text).map(Pattern::Text),
+        Argument::Bytes(_) => Ok(Pattern::Bytes),
+        Argument::List(_) | Argument::Dict(_) => Err(type_error(&format!(
             "unhashable type: '{}'",
             type_name(pattern)
         ))),
-        PyValue::Tuple(items) => {
+        Argument::Tuple(items) => {
             if let Some(inner) = items
                 .iter()
-                .find(|item| matches!(item.peel(), PyValue::List(_) | PyValue::Dict(_)))
+                .find(|item| matches!(item.peel(), Argument::List(_) | Argument::Dict(_)))
             {
                 return Err(type_error(&format!(
                     "unhashable type: '{}'",
@@ -416,26 +417,26 @@ fn compiled_pattern(pattern: &PyValue) -> Result<Pattern, SourceFailure> {
 
 /// `matched_lines(text, pattern, max_lines, max_chars)`.
 pub(crate) fn matched_lines(
-    text: &PyValue,
-    pattern: &PyValue,
-    max_lines: &PyValue,
-    max_chars: &PyValue,
+    text: &Argument,
+    pattern: &Argument,
+    max_lines: &Argument,
+    max_chars: &Argument,
 ) -> Result<MatchedLines, SourceFailure> {
     let compiled = compiled_pattern(pattern)?;
     let (regex, subject) = match (compiled, text.peel()) {
-        (Pattern::Text(regex), PyValue::Str(subject)) => (regex, subject),
-        (Pattern::Bytes, PyValue::Bytes(_)) => {
+        (Pattern::Text(regex), Argument::Str(subject)) => (regex, subject),
+        (Pattern::Bytes, Argument::Bytes(_)) => {
             return Err(out_of_scope(
                 "bytes_pattern",
                 "a bytes pattern over bytes is not searched",
             ));
         }
-        (Pattern::Text(_), PyValue::Bytes(_)) => {
+        (Pattern::Text(_), Argument::Bytes(_)) => {
             return Err(type_error(
                 "cannot use a string pattern on a bytes-like object",
             ));
         }
-        (Pattern::Bytes, PyValue::Str(_)) => {
+        (Pattern::Bytes, Argument::Str(_)) => {
             return Err(type_error(
                 "cannot use a bytes pattern on a string-like object",
             ));
@@ -531,11 +532,11 @@ fn collect_matches(
 mod tests {
     use super::*;
 
-    fn s(text: &str) -> PyValue {
-        PyValue::str(text)
+    fn s(text: &str) -> Argument {
+        Argument::str(text)
     }
     fn lines(text: &str, pattern: &str) -> MatchedLines {
-        matched_lines(&s(text), &s(pattern), &PyValue::int(5), &PyValue::int(1000)).unwrap()
+        matched_lines(&s(text), &s(pattern), &Argument::int(5), &Argument::int(1000)).unwrap()
     }
     fn value(result: &MatchedLines) -> &str {
         &result.text
@@ -569,33 +570,33 @@ mod tests {
         );
         assert_eq!(lines("A FAIL\nB FAIL", "FAIL").origin, Origin::Fresh);
         assert_eq!(lines("a\nb", "a.b").origin, Origin::Singleton);
-        let cut = matched_lines(&s("한글x"), &s("x"), &PyValue::int(5), &PyValue::int(-1)).unwrap();
+        let cut = matched_lines(&s("한글x"), &s("x"), &Argument::int(5), &Argument::int(-1)).unwrap();
         assert_eq!(value(&cut), "한글");
         assert_eq!(cut.origin, Origin::Fresh);
     }
 
     #[test]
     fn limits_follow_the_source_order_and_the_python_types() {
-        let two = |max_lines: PyValue, max_chars: PyValue| {
+        let two = |max_lines: Argument, max_chars: Argument| {
             matched_lines(&s("x\ny"), &s("x|y"), &max_lines, &max_chars)
         };
         assert_eq!(
-            value(&two(PyValue::int(0), PyValue::int(1000)).unwrap()),
+            value(&two(Argument::int(0), Argument::int(1000)).unwrap()),
             "x"
         );
         assert_eq!(
-            value(&two(PyValue::int(-1), PyValue::int(1000)).unwrap()),
+            value(&two(Argument::int(-1), Argument::int(1000)).unwrap()),
             "x"
         );
-        assert_eq!(value(&two(PyValue::int(5), PyValue::int(0)).unwrap()), "");
-        match two(PyValue::Bool(true), PyValue::Float(1.0)) {
+        assert_eq!(value(&two(Argument::int(5), Argument::int(0)).unwrap()), "");
+        match two(Argument::Bool(true), Argument::Float(1.0)) {
             Err(SourceFailure::Raised(error)) => assert_eq!(
                 error.message.to_utf8().unwrap(),
                 "slice indices must be integers or None or have an __index__ method"
             ),
             other => panic!("{other:?}"),
         }
-        match two(PyValue::str("2"), PyValue::int(5)) {
+        match two(Argument::str("2"), Argument::int(5)) {
             Err(SourceFailure::Raised(error)) => assert_eq!(
                 error.message.to_utf8().unwrap(),
                 "'>=' not supported between instances of 'int' and 'str'"
@@ -606,32 +607,32 @@ mod tests {
 
     #[test]
     fn type_errors_use_the_interpreters_text_and_undecidable_patterns_are_refused_by_name() {
-        let message = |text: PyValue, pattern: PyValue| match matched_lines(
+        let message = |text: Argument, pattern: Argument| match matched_lines(
             &text,
             &pattern,
-            &PyValue::int(5),
-            &PyValue::int(1000),
+            &Argument::int(5),
+            &Argument::int(1000),
         ) {
             Err(SourceFailure::Raised(error)) => error.message.to_utf8().unwrap(),
             other => panic!("{other:?}"),
         };
         assert_eq!(
-            message(PyValue::None, s("x")),
+            message(Argument::None, s("x")),
             "expected string or bytes-like object, got 'NoneType'"
         );
         assert_eq!(
-            message(s("text"), PyValue::Bytes(b"x".to_vec())),
+            message(s("text"), Argument::Bytes(b"x".to_vec())),
             "cannot use a bytes pattern on a string-like object"
         );
         for (text, pattern, boundary) in [
             (
-                PyValue::Bytes(b"x\n".to_vec()),
-                PyValue::Bytes(b"x".to_vec()),
+                Argument::Bytes(b"x\n".to_vec()),
+                Argument::Bytes(b"x".to_vec()),
                 "bytes_pattern",
             ),
             (s("text"), s("["), "pattern_compile"),
         ] {
-            match matched_lines(&text, &pattern, &PyValue::int(5), &PyValue::int(1000)) {
+            match matched_lines(&text, &pattern, &Argument::int(5), &Argument::int(1000)) {
                 Err(SourceFailure::OutOfScope {
                     boundary: named, ..
                 }) => {
@@ -642,7 +643,7 @@ mod tests {
         }
     }
 
-    fn registry(content: &[u8]) -> (std::path::PathBuf, PyValue) {
+    fn registry(content: &[u8]) -> (std::path::PathBuf, Argument) {
         let dir = std::env::temp_dir().join(format!(
             "classify-source-{}-{}",
             std::process::id(),
@@ -654,7 +655,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("patterns.yaml");
         std::fs::write(&path, content).unwrap();
-        let name = PyValue::str(&path.to_string_lossy());
+        let name = Argument::str(&path.to_string_lossy());
         (dir, name)
     }
 
@@ -722,11 +723,11 @@ mod tests {
             Err(SourceFailure::Raised(error)) => assert_eq!(error.class, "FileNotFoundError"),
             other => panic!("{other:?}"),
         }
-        match load_patterns(&PyValue::str(&std::env::temp_dir().to_string_lossy())) {
+        match load_patterns(&Argument::str(&std::env::temp_dir().to_string_lossy())) {
             Err(SourceFailure::Raised(error)) => assert_eq!(error.class, "IsADirectoryError"),
             other => panic!("{other:?}"),
         }
-        match load_patterns(&PyValue::None) {
+        match load_patterns(&Argument::None) {
             Err(SourceFailure::Raised(error)) => assert_eq!(
                 error.message.to_utf8().unwrap(),
                 "expected str, bytes or os.PathLike object, not NoneType"

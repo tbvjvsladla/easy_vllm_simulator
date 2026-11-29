@@ -3,7 +3,7 @@
 
 use crate::thrown::{Done, Thrown};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 use recipe_runtime::escalation::Raised;
 
 /// The installation the original's `import yaml` meets: the bundled PyYAML 6.0.3, or none.
@@ -81,7 +81,7 @@ pub trait Sink {
     fn tracing(&self) -> bool {
         false
     }
-    fn trace(&mut self, _name: &str, _fields: Vec<(&str, PyValue)>) {}
+    fn trace(&mut self, _name: &str, _fields: Vec<(&str, Record)>) {}
 }
 
 /// A sink that also answers the original's `import yaml` at the point the original makes it.

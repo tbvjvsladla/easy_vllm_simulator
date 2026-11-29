@@ -14,20 +14,22 @@
 //!   one whole row iteration (the 44 calls of the batch row, the single call of the other).
 
 use crate::bench::{benchmark_error, iterations_of, text_of};
-use crate::dto_decode::{decode_args, decode_kwargs};
+use crate::dto_decode::{decode_args_record, decode_kwargs_record};
 use crate::torch_pin::{Raised, Returned};
 use crate::version_api::{resolve_operation, typed_result, Function};
 use agent_runtime_support::text::Failure;
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
-use recipe_runtime::observe::same_value;
+use crate::protocol_record::{ascii, read};
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::{string, Layout};
+use crate::tagged::{ArgumentMap, Argument};
+use recipe_runtime::observe::same_record;
 use recipe_runtime::pyexpr::Res;
 use std::hint::black_box;
 use std::time::Instant;
 
 struct Input {
-    args: Vec<PyValue>,
-    kwargs: PyDict,
+    args: Vec<Argument>,
+    kwargs: ArgumentMap,
 }
 
 /// One fixture row, decoded once.
@@ -36,7 +38,7 @@ pub struct Row {
     function: Function,
     inputs: Vec<Input>,
     /// For each call: the saved value DTO and the saved origin path (`null` or a path).
-    expected: Vec<(PyValue, PyValue)>,
+    expected: Vec<(Record, Record)>,
     iterations: Option<usize>,
 }
 
@@ -54,14 +56,14 @@ impl Row {
 
 /// Reads the fixture: a JSON array of rows, decoded once.
 pub fn load(source: &str) -> Res<Vec<Row>> {
-    let PyValue::List(rows) =
-        loads(source).map_err(|error| benchmark_error(format!("fixture is not JSON: {error}")))?
+    let Record::Array(rows) =
+        read(source).map_err(|error| benchmark_error(format!("fixture is not JSON: {error}")))?
     else {
         return Err(benchmark_error("the fixture is not an array".to_string()));
     };
     let mut out = Vec::new();
     for row in rows {
-        let PyValue::Dict(members) = row else {
+        let members @ Record::Object(_) = row else {
             return Err(benchmark_error(
                 "a fixture row is not an object".to_string(),
             ));
@@ -73,7 +75,7 @@ pub fn load(source: &str) -> Res<Vec<Row>> {
                 raised.rows[0].message.to_utf8().unwrap_or_default()
             ))
         })?;
-        let Some(PyValue::List(calls)) = members.get("calls") else {
+        let Some(Record::Array(calls)) = members.get("calls") else {
             return Err(benchmark_error(format!("{metric}: the row has no calls")));
         };
         if calls.is_empty() {
@@ -82,23 +84,23 @@ pub fn load(source: &str) -> Res<Vec<Row>> {
         let mut inputs = Vec::new();
         let mut expected = Vec::new();
         for call in calls {
-            let PyValue::Dict(call) = call else {
+            let Record::Object(_) = call else {
                 return Err(benchmark_error(format!(
                     "{metric}: a call is not an object"
                 )));
             };
             let args = match call.get("args_dto") {
                 None => Vec::new(),
-                Some(dto) => decode_args(dto)
+                Some(dto) => decode_args_record(dto)
                     .map_err(|problem| benchmark_error(format!("{metric}: args_dto: {problem}")))?,
             };
             let kwargs = match call.get("kwargs_dto") {
-                None => PyDict::new(),
-                Some(dto) => decode_kwargs(dto).map_err(|problem| {
+                None => ArgumentMap::new(),
+                Some(dto) => decode_kwargs_record(dto).map_err(|problem| {
                     benchmark_error(format!("{metric}: kwargs_dto: {problem}"))
                 })?,
             };
-            let Some(PyValue::Dict(want)) = call.get("expected") else {
+            let Some(want @ Record::Object(_)) = call.get("expected") else {
                 return Err(benchmark_error(format!(
                     "{metric}: a call has no expected {{value, input_ref}}"
                 )));
@@ -147,14 +149,14 @@ pub fn preflight(rows: &[Row]) -> Res<()> {
                     ))
                 })?;
             let (value, origin) = typed_result(&returned).map_err(benchmark_error)?;
-            if !same_value(want_value, &value) {
+            if !same_record(want_value, &value) {
                 return Err(benchmark_error(format!(
                     "{} call {at}: the value differs from the saved original result: {}",
                     row.metric,
                     value.repr().chars().take(160).collect::<String>()
                 )));
             }
-            if !same_value(want_ref, &origin) {
+            if !same_record(want_ref, &origin) {
                 return Err(benchmark_error(format!(
                     "{} call {at}: the origin differs from the saved original: {}",
                     row.metric,
@@ -196,9 +198,8 @@ fn measure(rows: &[Row], rounds: usize, default_iterations: usize) -> Res<String
             .iter()
             .map(|sample| format!("{sample:.1}"))
             .collect();
-        let metric = PyValue::str(&row.metric)
-            .dumps_ascii()
-            .map_err(|error| benchmark_error(format!("cannot encode a metric name: {error}")))?;
+        let metric = ascii(&string(&row.metric), Layout::Compact)
+            .map_err(|error| benchmark_error(format!("cannot encode a metric name: {}", error.message.to_utf8().unwrap_or_default())))?;
         report.push_str(&format!(
             "{{\"metric\": {metric}, \"unit\": \"ns_per_call\", \"median\": {median:.1}, \"rounds\": [{}], \"round_count\": {rounds}, \"iterations\": {iterations}}}\n",
             shown.join(", ")

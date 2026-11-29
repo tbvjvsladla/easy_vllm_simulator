@@ -9,7 +9,7 @@ use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::{Link, PyException};
 use agent_runtime_support::text::Failure;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use crate::tagged::Argument;
 
 /// An exception of `module` raised with only a message: `args == (message,)`, no captured attributes.
 pub fn with_message(class: &'static str, module: &'static str, message: &str) -> PyException {
@@ -21,7 +21,7 @@ fn message_exception(class: &'static str, module: &'static str, message: PyStr) 
         class,
         module,
         message: message.clone(),
-        args: vec![ErrorValue::Plain(PyValue::Str(message))],
+        args: vec![ErrorValue::points(message)],
         attributes: Vec::new(),
         http_headers: None,
         link: None,
@@ -46,7 +46,7 @@ pub fn builtin(class: &'static str, message: &str) -> PyException {
 }
 
 /// `AttributeError("'T' object has no attribute 'name'")` with its `name` and `obj` attributes.
-pub fn attribute_error(owner: &PyValue, name: &str) -> PyException {
+pub fn attribute_error(owner: &Argument, name: &str) -> PyException {
     let mut error = builtin(
         "AttributeError",
         &format!(
@@ -55,14 +55,14 @@ pub fn attribute_error(owner: &PyValue, name: &str) -> PyException {
         ),
     );
     error.attributes = vec![
-        ("name", PyValue::str(name).into()),
+        ("name", ErrorValue::text(name)),
         ("obj", ErrorValue::Plain(owner.clone())),
     ];
     error
 }
 
 /// `TypeError("argument of type 'T' is not iterable")`: `"x" in value` for a value without `__contains__` or `__iter__`.
-pub fn not_a_container(value: &PyValue) -> PyException {
+pub fn not_a_container(value: &Argument) -> PyException {
     builtin(
         "TypeError",
         &format!(
@@ -73,7 +73,7 @@ pub fn not_a_container(value: &PyValue) -> PyException {
 }
 
 /// `TypeError("'T' object is not iterable")`: `for x in value`.
-pub fn not_iterable(value: &PyValue) -> PyException {
+pub fn not_iterable(value: &Argument) -> PyException {
     builtin(
         "TypeError",
         &format!("'{}' object is not iterable", value.peel().type_name()),
@@ -121,12 +121,12 @@ pub fn os_error_with_filename(error: &std::io::Error, filename: &PyStr) -> Optio
         class: os_class(errno),
         module: "builtins",
         message: PyStr::new(&message),
-        args: vec![PyValue::int(errno).into(), PyValue::str(&text).into()],
+        args: vec![ErrorValue::integer(errno), ErrorValue::text(&text)],
         attributes: vec![
-            ("errno", PyValue::int(errno).into()),
-            ("strerror", PyValue::str(&text).into()),
-            ("filename", PyValue::Str(filename.clone()).into()),
-            ("filename2", PyValue::None.into()),
+            ("errno", ErrorValue::integer(errno)),
+            ("strerror", ErrorValue::text(&text)),
+            ("filename", ErrorValue::points(filename.clone())),
+            ("filename2", ErrorValue::null()),
         ],
         http_headers: None,
         link: None,
@@ -142,12 +142,12 @@ pub fn os_error_without_filename(error: &std::io::Error) -> Option<PyException> 
         class: os_class(errno),
         module: "builtins",
         message: PyStr::new(&message),
-        args: vec![PyValue::int(errno).into(), PyValue::str(&text).into()],
+        args: vec![ErrorValue::integer(errno), ErrorValue::text(&text)],
         attributes: vec![
-            ("errno", PyValue::int(errno).into()),
-            ("strerror", PyValue::str(&text).into()),
-            ("filename", PyValue::None.into()),
-            ("filename2", PyValue::None.into()),
+            ("errno", ErrorValue::integer(errno)),
+            ("strerror", ErrorValue::text(&text)),
+            ("filename", ErrorValue::null()),
+            ("filename2", ErrorValue::null()),
         ],
         http_headers: None,
         link: None,
@@ -205,14 +205,14 @@ mod tests {
     #[test]
     fn container_and_iteration_errors_name_the_python_type() {
         assert_eq!(
-            not_a_container(&PyValue::int(3)).message.to_utf8().unwrap(),
+            not_a_container(&Argument::int(3)).message.to_utf8().unwrap(),
             "argument of type 'int' is not iterable"
         );
         assert_eq!(
-            not_iterable(&PyValue::None).message.to_utf8().unwrap(),
+            not_iterable(&Argument::None).message.to_utf8().unwrap(),
             "'NoneType' object is not iterable"
         );
-        let error = attribute_error(&PyValue::List(Vec::new()), "split");
+        let error = attribute_error(&Argument::List(Vec::new()), "split");
         assert_eq!(
             error.message.to_utf8().unwrap(),
             "'list' object has no attribute 'split'"

@@ -16,7 +16,7 @@
 use crate::http_direct::PyException;
 use crate::py_errors::{builtin, with_message};
 use agent_runtime_support::repr_text::exact::repr_str;
-use agent_runtime_support::pyvalue::bytes_repr;
+use crate::pytext::bytes_repr;
 use miniz_oxide::inflate::{decompress_to_vec, TINFLStatus};
 
 const END_SIGNATURE: &[u8; 4] = b"PK\x05\x06";
@@ -109,7 +109,7 @@ pub struct ZipArchive<'a> {
 /// `bytes.decode("utf-8")` of a name or `cp437` when the entry does not say UTF-8.
 fn decode_name(raw: &[u8], flags: u16) -> Result<String, ZipError> {
     if flags & FLAG_UTF8_NAME != 0 {
-        return match std::str::from_utf8(raw) {
+        return match agent_runtime_support::text::decode_utf8(raw) {
             Ok(text) => Ok(text.to_owned()),
             Err(error) => Err(crate::http_direct::failure::utf8_decode_error(raw, &error).into()),
         };

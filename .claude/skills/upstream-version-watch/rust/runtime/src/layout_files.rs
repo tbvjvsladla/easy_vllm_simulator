@@ -23,9 +23,11 @@ use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::text::decode_file_utf8;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::tagged::Argument;
+use recipe_runtime::operation_record::{object, string, text};
 use recipe_runtime::escalation::Raised;
-use recipe_runtime::model_files::{fspath, is_dir, is_file, join, os_failure};
+use recipe_runtime::model_files::{is_dir, is_file, join, os_failure};
+use crate::tagged::fspath;
 use std::io::Read;
 
 /// What a call runs on: the console and trace sink, `sys.argv` (the program name first) and the terminal width argparse formats for.
@@ -89,33 +91,32 @@ enum Observation<'a> {
 }
 
 impl Observation<'_> {
-    fn wire_fields(self) -> (&'static str, Vec<(&'static str, PyValue)>) {
+    fn wire_fields(self) -> (&'static str, Vec<(&'static str, Record)>) {
         let call = |keywords| {
             vec![
-                ("args", PyValue::List(Vec::new())),
-                ("kwargs", PyValue::Dict(keywords)),
+                ("args", Record::Array(Vec::new())),
+                ("kwargs", keywords),
             ]
         };
         let failure = |class: &str, message: &PyStr| {
             vec![
-                ("type", PyValue::str(class)),
-                ("message", PyValue::Str(message.clone())),
+                ("type", string(class)),
+                ("message", Record::String(text(message))),
             ]
         };
-        let text = |value: &PyStr| vec![("text", PyValue::Str(value.clone()))];
+        let text_field = |value: &PyStr| vec![("text", Record::String(text(value)))];
         match self {
-            Self::IsFile(found) => ("isfile", vec![("result", PyValue::Bool(found))]),
-            Self::IsDir(found) => ("isdir", vec![("result", PyValue::Bool(found))]),
+            Self::IsFile(found) => ("isfile", vec![("result", Record::Bool(found))]),
+            Self::IsDir(found) => ("isdir", vec![("result", Record::Bool(found))]),
             Self::Open => {
-                let mut keywords = PyDict::new();
-                keywords.set("encoding", PyValue::str("utf-8"));
+                let keywords = object([("encoding", string("utf-8"))]);
                 ("file_open", call(keywords))
             }
             Self::OpenError(class, message) => ("file_open_error", failure(class, message)),
-            Self::Read => ("file_read", call(PyDict::new())),
+            Self::Read => ("file_read", call(Record::Object(Vec::new()))),
             Self::ReadError(class, message) => ("file_read_error", failure(class, message)),
-            Self::ReadReturn(value) => ("file_read_return", text(value)),
-            Self::IterLine(value) => ("file_iter_line", text(value)),
+            Self::ReadReturn(value) => ("file_read_return", text_field(value)),
+            Self::IterLine(value) => ("file_iter_line", text_field(value)),
             Self::IterEnd => ("file_iter_end", Vec::new()),
             Self::IterError(class, message) => ("file_iter_error", failure(class, message)),
             Self::Close => ("file_close", Vec::new()),
@@ -127,7 +128,7 @@ impl LayoutWorld<'_> {
     fn observe(&mut self, path: &PyStr, observation: Observation<'_>) {
         if self.host.tracing() {
             let (name, extra) = observation.wire_fields();
-            let mut fields = vec![("path", PyValue::Str(path.clone()))];
+            let mut fields = vec![("path", Record::String(text(path)))];
             fields.extend(extra);
             self.host.trace(name, fields);
         }
@@ -452,9 +453,9 @@ fn first_method(
 /// (an `OSError`), has no such line, or its value holds no method; a malformed value is searched by the source pattern.
 pub fn read_method_from_config(
     world: &mut LayoutWorld<'_>,
-    config_yaml: &PyValue,
-) -> Done<PyValue> {
-    let path = fspath(config_yaml, false).map_err(failure_thrown)?;
+    config_yaml: &Argument,
+) -> Done<Argument> {
+    let path = fspath(config_yaml).map_err(failure_thrown)?;
     read_method(world, path).map(Method::into_value)
 }
 
@@ -532,16 +533,16 @@ fn weight_keys(weight_map: ShellJson) -> Done<Vec<PyStr>> {
 
 /// `load_index_keys(model_dir)`: `(keys, file name)` of the first index file that exists, or `(None, reason)` when none does or the first that does
 /// cannot be read as JSON (the second is then NOT tried).
-pub fn load_index_keys(world: &mut LayoutWorld<'_>, model_dir: &PyValue) -> Done<PyValue> {
-    let directory = fspath(model_dir, false).map_err(failure_thrown)?;
+pub fn load_index_keys(world: &mut LayoutWorld<'_>, model_dir: &Argument) -> Done<Argument> {
+    let directory = fspath(model_dir).map_err(failure_thrown)?;
     let (keys, source) = match read_index_keys(world, directory)? {
         IndexKeys::Loaded { keys, filename } => (
-            PyValue::List(keys.into_iter().map(PyValue::Str).collect()),
-            PyValue::str(filename),
+            Argument::List(keys.into_iter().map(Argument::Str).collect()),
+            Argument::str(filename),
         ),
-        IndexKeys::Unavailable(reason) => (PyValue::None, PyValue::Str(reason)),
+        IndexKeys::Unavailable(reason) => (Argument::None, Argument::Str(reason)),
     };
-    Ok(PyValue::Tuple(vec![keys, source]))
+    Ok(Argument::Tuple(vec![keys, source]))
 }
 
 pub(crate) enum IndexKeys {
@@ -589,8 +590,8 @@ pub(crate) fn read_index_keys(world: &mut LayoutWorld<'_>, directory: &PyStr) ->
 
 /// `read_num_nextn(model_dir)`: the `num_nextn_predict_layers` of `config.json` as the document holds it (no coercion), `None` when the file
 /// cannot be opened or is not JSON.
-pub fn read_num_nextn(world: &mut LayoutWorld<'_>, model_dir: &PyValue) -> Done<PyValue> {
-    let directory = fspath(model_dir, false).map_err(failure_thrown)?;
+pub fn read_num_nextn(world: &mut LayoutWorld<'_>, model_dir: &Argument) -> Done<Argument> {
+    let directory = fspath(model_dir).map_err(failure_thrown)?;
     read_nextn(world, directory).map(Nextn::into_value)
 }
 
@@ -646,7 +647,7 @@ mod tests {
             self.asked.set(self.asked.get() + 1);
             self.traces
         }
-        fn trace(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
+        fn trace(&mut self, name: &str, fields: Vec<(&str, Record)>) {
             self.told.push((
                 name.to_string(),
                 fields.iter().map(|(key, _)| key.to_string()).collect(),

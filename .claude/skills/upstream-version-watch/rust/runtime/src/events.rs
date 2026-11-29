@@ -9,9 +9,10 @@ use crate::api::{answer_on, Defaults};
 use crate::dto::decode_hex;
 use crate::host::{parser_write_failure, Host, Sink};
 use crate::thrown::{Ctor, Done, Thrown};
-use agent_runtime_support::pyjson::loads_text_objects;
+use crate::protocol_record::{ascii, points};
+use agent_runtime_support::json::wire::{self, Record, Text};
+use recipe_runtime::operation_record::Layout;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use recipe_runtime::escalation::Raised;
 use std::io::{BufRead, Write};
 
@@ -60,7 +61,7 @@ impl Event<'_> {
         }
     }
 
-    fn acknowledge(&self, ack: &PyDict) -> Result<Acknowledgement, String> {
+    fn acknowledge(&self, ack: &Record) -> Result<Acknowledgement, String> {
         match self {
             Self::Write(..) => parse_write_ack(ack),
             Self::ImportYaml => parse_import_ack(ack),
@@ -119,10 +120,13 @@ impl<'a> EventHost<'a> {
         }
         let sequence = self.sequence;
         self.sequence += 1;
-        let line = PyStr::from_surrogateescape(&raw);
-        let Ok(PyValue::Dict(ack)) = loads_text_objects(&line) else {
+        let Ok(doc) = wire::from_stdin(&raw) else {
             return Err(self.abandon("invalid acknowledgement: not a JSON object"));
         };
+        let ack = Record::decode(doc.root());
+        if !matches!(ack, Record::Object(_)) {
+            return Err(self.abandon("invalid acknowledgement: not a JSON object"));
+        }
         if int_member(&ack, "sequence") != Some(sequence) {
             return Err(self.abandon("invalid acknowledgement: out of sequence"));
         }
@@ -132,47 +136,46 @@ impl<'a> EventHost<'a> {
             .outcome()
     }
 
-    pub(crate) fn finish(self, record: PyValue) -> Result<(), String> {
+    pub(crate) fn finish(self, record: Record) -> Result<(), String> {
         if let Some(why) = self.fatal {
             return Err(why);
         }
-        let record = record
-            .dumps_ascii()
-            .map_err(|error| format!("cannot encode the result: {error}"))?;
+        let record = ascii(&record, Layout::Compact)
+            .map_err(|error| format!("cannot encode the result: {}", error.message.to_utf8().unwrap_or_default()))?;
         let line = format!(r#"{{"event": "result", "record": {record}}}"#);
         send_line(self.events, &line).map_err(|error| format!("cannot send the result: {error}"))
     }
 }
 
-fn int_member(map: &PyDict, key: &str) -> Option<i64> {
+fn int_member(map: &Record, key: &str) -> Option<i64> {
     match map.get(key) {
-        Some(PyValue::Int(number)) => i64::try_from(number.clone()).ok(),
+        Some(Record::Integer(number)) => number.parse().ok(),
         _ => None,
     }
 }
 
-fn text_member<'a>(map: &'a PyDict, key: &str) -> Option<&'a PyStr> {
+fn text_member<'a>(map: &'a Record, key: &str) -> Option<&'a Text<'static>> {
     match map.get(key) {
-        Some(PyValue::Str(text)) => Some(text),
+        Some(Record::String(text)) => Some(text),
         _ => None,
     }
 }
 
-fn index_member(map: &PyDict, key: &str) -> Option<usize> {
+fn index_member(map: &Record, key: &str) -> Option<usize> {
     int_member(map, key).and_then(|number| usize::try_from(number).ok())
 }
 
-fn has_exactly(map: &PyDict, names: &[&str]) -> bool {
-    map.len() == names.len() && names.iter().all(|name| map.contains_key(name))
+fn has_exactly(map: &Record, names: &[&str]) -> bool {
+    map.members().len() == names.len() && names.iter().all(|name| map.get(name).is_some())
 }
 
 /// The constructor DTO of an acknowledged exception (`unicode_encode` / `unicode_decode`).
-fn constructor_of(value: &PyValue) -> Result<Ctor, String> {
+fn constructor_of(value: &Record) -> Result<Ctor, String> {
     let bad = || "invalid acknowledgement: invalid constructor".to_string();
-    let PyValue::Dict(map) = value else {
+    let map @ Record::Object(_) = value else {
         return Err(bad());
     };
-    let utf8 = |key: &str| text_member(map, key).and_then(|text| text.to_utf8());
+    let utf8 = |key: &str| text_member(map, key).and_then(Text::as_str);
     let (Some(kind), Some(encoding), Some(reason)) =
         (utf8("kind"), utf8("encoding"), utf8("reason"))
     else {
@@ -181,20 +184,20 @@ fn constructor_of(value: &PyValue) -> Result<Ctor, String> {
     let (Some(start), Some(end)) = (index_member(map, "start"), index_member(map, "end")) else {
         return Err(bad());
     };
-    match kind.as_str() {
+    match kind {
         "unicode_encode"
             if has_exactly(
                 map,
                 &["kind", "encoding", "object", "start", "end", "reason"],
             ) =>
         {
-            let object = text_member(map, "object").ok_or_else(bad)?.clone();
+            let object = points(text_member(map, "object").ok_or_else(bad)?);
             Ok(Ctor::Encode {
-                encoding,
+                encoding: encoding.to_owned(),
                 object,
                 start,
                 end,
-                reason,
+                reason: reason.to_owned(),
             })
         }
         "unicode_decode"
@@ -204,14 +207,14 @@ fn constructor_of(value: &PyValue) -> Result<Ctor, String> {
             ) =>
         {
             let object = utf8("object_hex")
-                .and_then(|hex| decode_hex(&hex))
+                .and_then(decode_hex)
                 .ok_or_else(bad)?;
             Ok(Ctor::Decode {
-                encoding,
+                encoding: encoding.to_owned(),
                 object,
                 start,
                 end,
-                reason,
+                reason: reason.to_owned(),
             })
         }
         _ => Err(bad()),
@@ -221,15 +224,15 @@ fn constructor_of(value: &PyValue) -> Result<Ctor, String> {
 /// The `builtin_bases` descriptor of an exception acknowledgement: the canonical builtin classes of the real MRO, in order. A non-empty list of
 /// distinct non-empty names ending `BaseException` (optionally followed by `object`). The immediate class and module are descriptive strings,
 /// never proof of identity: the constraints on the hierarchy are read from the canonical names PRESENT in the list.
-fn bases_of(value: Option<&PyValue>) -> Result<Vec<String>, String> {
+fn bases_of(value: Option<&Record>) -> Result<Vec<String>, String> {
     let bad = |why: &str| format!("invalid acknowledgement: builtin_bases {why}");
-    let Some(PyValue::List(rows)) = value else {
+    let Some(Record::Array(rows)) = value else {
         return Err(bad("is not a list"));
     };
     let mut bases: Vec<String> = Vec::new();
     for row in rows {
         let Some(name) = (match row {
-            PyValue::Str(text) => text.to_utf8().filter(|name| !name.is_empty()),
+            Record::String(text) => text.as_str().filter(|name| !name.is_empty()).map(str::to_owned),
             _ => None,
         }) else {
             return Err(bad("holds a name that is not non-empty text"));
@@ -271,25 +274,25 @@ fn bases_of(value: Option<&PyValue>) -> Result<Vec<String>, String> {
     Ok(bases)
 }
 
-fn parse_write_ack(ack: &PyDict) -> Result<Acknowledgement, String> {
+fn parse_write_ack(ack: &Record) -> Result<Acknowledgement, String> {
     let invalid = |why: &str| format!("invalid acknowledgement: {why}");
-    if text_member(ack, "event").is_none_or(|event| !event.equals("write_ack")) {
+    if text_member(ack, "event").is_none_or(|event| event.as_str() != Some("write_ack")) {
         return Err(invalid("not a write_ack"));
     }
     let Some(kind) = text_member(ack, "kind") else {
         return Err(invalid("no kind"));
     };
-    if kind.equals("ok") {
+    if kind.as_str() == Some("ok") {
         return if has_exactly(ack, &["event", "sequence", "kind"]) {
             Ok(Acknowledgement::Accepted)
         } else {
             Err(invalid("members of an ok acknowledgement"))
         };
     }
-    if !kind.equals("exception") {
+    if kind.as_str() != Some("exception") {
         return Err(invalid("unknown kind"));
     }
-    let with_constructor = ack.contains_key("constructor");
+    let with_constructor = ack.get("constructor").is_some();
     let expected = [
         "event",
         "sequence",
@@ -305,8 +308,8 @@ fn parse_write_ack(ack: &PyDict) -> Result<Acknowledgement, String> {
         return Err(invalid("members of an exception acknowledgement"));
     }
     let (Some(class), Some(module), Some(message)) = (
-        text_member(ack, "type").and_then(|text| text.to_utf8()),
-        text_member(ack, "module").and_then(|text| text.to_utf8()),
+        text_member(ack, "type").and_then(Text::as_str),
+        text_member(ack, "module").and_then(Text::as_str),
         text_member(ack, "message"),
     ) else {
         return Err(invalid("type, module and message are text"));
@@ -329,53 +332,49 @@ fn parse_write_ack(ack: &PyDict) -> Result<Acknowledgement, String> {
         }
     }
     Ok(Acknowledgement::Exception(Box::new(Thrown {
-        raised: Raised::new(&class, &module, message.clone()),
+        raised: Raised::new(class, module, points(message)),
         ctors: vec![ctor],
         bases: Some(bases),
     })))
 }
 
-fn parse_import_ack(ack: &PyDict) -> Result<Acknowledgement, String> {
+fn parse_import_ack(ack: &Record) -> Result<Acknowledgement, String> {
     let invalid = |why: &str| format!("invalid acknowledgement: {why}");
-    if text_member(ack, "event").is_none_or(|event| !event.equals("yaml_import_ack")) {
+    if text_member(ack, "event").is_none_or(|event| event.as_str() != Some("yaml_import_ack")) {
         return Err(invalid("not a yaml_import_ack"));
     }
     let Some(kind) = text_member(ack, "kind") else {
         return Err(invalid("no kind"));
     };
-    if kind.equals("available") {
+    if kind.as_str() == Some("available") {
         if !has_exactly(ack, &["event", "sequence", "kind", "version"]) {
             return Err(invalid("members of an available acknowledgement"));
         }
         return match text_member(ack, "version") {
-            Some(version) if version.equals("6.0.3") => Ok(Acknowledgement::Accepted),
+            Some(version) if version.as_str() == Some("6.0.3") => Ok(Acknowledgement::Accepted),
             _ => Err(invalid("only PyYAML 6.0.3 is modelled")),
         };
     }
-    if !kind.equals("exception")
+    if kind.as_str() != Some("exception")
         || !has_exactly(ack, &["event", "sequence", "kind", "exception_chain"])
     {
         return Err(invalid("members of an import exception acknowledgement"));
     }
-    let Some(PyValue::List(rows)) = ack.get("exception_chain") else {
+    let Some(Record::Array(rows)) = ack.get("exception_chain") else {
         return Err(invalid("exception_chain is not a list"));
     };
     let mut rows = rows.clone();
-    let Some(PyValue::Dict(first)) = rows.first_mut() else {
+    let Some(first @ Record::Object(_)) = rows.first_mut() else {
         return Err(invalid("exception_chain is empty or holds a non-object"));
     };
     let bases = bases_of(first.get("builtin_bases"))?;
-    let mut stripped = PyDict::new();
-    for (key, value) in first.iter() {
-        if !key.equals("builtin_bases") {
-            stripped.insert(key.clone(), value.clone());
-        }
+    if let Record::Object(fields) = first {
+        fields.retain(|(key, _)| key.as_str() != Some("builtin_bases"));
     }
-    *first = stripped;
-    if rows.iter().any(|row| matches!(row, PyValue::Dict(map) if map.contains_key("constructor") || map.contains_key("builtin_bases"))) {
+    if rows.iter().any(|row| row.get("constructor").is_some() || row.get("builtin_bases").is_some()) {
         return Err(invalid("a constructor or a later descriptor in an import chain"));
     }
-    let Some(raised) = Raised::from_chain(&PyValue::List(rows)) else {
+    let Some(raised) = Raised::from_chain_record(&Record::Array(rows)) else {
         return Err(invalid("exception_chain is not a valid chain"));
     };
     Ok(Acknowledgement::Exception(Box::new(Thrown {

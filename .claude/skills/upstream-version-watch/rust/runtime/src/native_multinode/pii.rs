@@ -217,7 +217,7 @@ fn is_role(v: &str) -> bool {
     !b.is_empty() && b[0].is_ascii_lowercase() && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
 }
 
-fn node_labels(nodes: &[&PyValue]) -> Vec<String> {
+fn node_labels(nodes: &[&Record]) -> Vec<String> {
     let ok: Vec<Option<String>> = nodes
         .iter()
         .map(|n| as_str(dget(n, "role")).filter(|r| is_role(r)))
@@ -242,20 +242,20 @@ fn node_labels(nodes: &[&PyValue]) -> Vec<String> {
     labels
 }
 
-fn sorted_entries(d: &PyDict) -> Vec<(String, &PyValue)> {
-    let mut e: Vec<(String, &PyValue)> = d.iter().filter_map(|(k, v)| k.to_utf8().map(|k| (k, v.peel()))).collect();
+fn sorted_entries<'a>(d: &'a [(agent_runtime_support::json::wire::Text<'static>, Record)]) -> Vec<(String, &'a Record)> {
+    let mut e: Vec<(String, &Record)> = d.iter().filter_map(|(k, v)| k.as_str().map(str::to_owned).map(|k| (k, v))).collect();
     e.sort_by(|a, b| a.0.cmp(&b.0));
     e
 }
 
-fn walk_strings(obj: &PyValue, prefix: &str, top: bool, out: &mut Vec<(String, String)>) {
-    match obj.peel() {
-        PyValue::Dict(d) => {
+fn walk_strings(obj: &Record, prefix: &str, top: bool, out: &mut Vec<(String, String)>) {
+    match obj {
+        Record::Object(d) => {
             for (key, v) in sorted_entries(d) {
                 let path = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
                 if key == "nodes" && prefix.is_empty() && top {
-                    if let PyValue::List(l) = v.peel() {
-                        let refs: Vec<&PyValue> = l.iter().map(PyValue::peel).collect();
+                    if let Record::Array(l) = v {
+                        let refs: Vec<&Record> = l.iter().collect();
                         let labels = node_labels(&refs);
                         for (i, item) in refs.iter().enumerate() {
                             walk_strings(item, &format!("nodes[{}]", labels[i]), false, out);
@@ -266,13 +266,13 @@ fn walk_strings(obj: &PyValue, prefix: &str, top: bool, out: &mut Vec<(String, S
                 walk_strings(v, &path, false, out);
             }
         }
-        PyValue::List(l) => {
+        Record::Array(l) => {
             for (i, item) in l.iter().enumerate() {
                 walk_strings(item, &format!("{prefix}[{i}]"), false, out);
             }
         }
-        PyValue::Str(s) => {
-            if let Some(s) = s.to_utf8() {
+        Record::String(s) => {
+            if let Some(s) = s.as_str().map(str::to_owned) {
                 out.push((prefix.to_string(), s));
             }
         }
@@ -309,16 +309,16 @@ fn nic_values(items: &[&str]) -> Vec<String> {
     out
 }
 
-fn walk_nic(obj: &PyValue, key: &str, out: &mut Vec<String>) {
-    match obj.peel() {
-        PyValue::Dict(d) => {
+fn walk_nic(obj: &Record, key: &str, out: &mut Vec<String>) {
+    match obj {
+        Record::Object(d) => {
             for (k, v) in sorted_entries(d) {
                 if k == "nodes" && key.is_empty() {
                     continue;
                 }
-                let strs: Option<Vec<String>> = match v.peel() {
-                    PyValue::Str(s) => s.to_utf8().map(|s| vec![s]),
-                    PyValue::List(l) => l.iter().map(|x| if let PyValue::Str(s) = x.peel() { s.to_utf8() } else { None }).collect(),
+                let strs: Option<Vec<String>> = match v {
+                    Record::String(s) => s.as_str().map(str::to_owned).map(|s| vec![s]),
+                    Record::Array(l) => l.iter().map(|x| if let Record::String(s) = x { s.as_str().map(str::to_owned) } else { None }).collect(),
                     _ => None,
                 };
                 match strs {
@@ -327,7 +327,7 @@ fn walk_nic(obj: &PyValue, key: &str, out: &mut Vec<String>) {
                 }
             }
         }
-        PyValue::List(l) => {
+        Record::Array(l) => {
             for item in l {
                 walk_nic(item, key, out);
             }
@@ -352,7 +352,7 @@ fn abspath(p: &Path) -> String {
 }
 
 /// `substitution_table(repo, manifest)`: `[(literal, placeholder)]`, longest literal first.
-pub fn substitution_table(repo: &Path, manifest: Option<&PyValue>) -> R<Vec<(String, String)>> {
+pub fn substitution_table(repo: &Path, manifest: Option<&Record>) -> R<Vec<(String, String)>> {
     let mut best: BTreeMap<String, (u8, String)> = BTreeMap::new();
     let mut add = |prio: u8, literal: &str, ph: &str| {
         if literal.is_empty() {
@@ -380,25 +380,25 @@ pub fn substitution_table(repo: &Path, manifest: Option<&PyValue>) -> R<Vec<(Str
         }
     }
     if let Some(man) = manifest {
-        let PyValue::Dict(md) = man.peel() else {
+        let Record::Object(_) = man else {
             return serve("HINT_PII_MANIFEST_SHAPE: manifest 는 dict 여야 한다");
         };
-        let nodes_v = md.get("nodes").map(PyValue::peel);
-        let nodes: Vec<&PyValue> = match nodes_v {
-            None | Some(PyValue::None) => Vec::new(),
-            Some(PyValue::List(l)) => l.iter().map(PyValue::peel).collect(),
+        let nodes_v = man.get("nodes");
+        let nodes: Vec<&Record> = match nodes_v {
+            None | Some(Record::Null) => Vec::new(),
+            Some(Record::Array(l)) => l.iter().collect(),
             Some(v) if !v.is_truthy() => Vec::new(),
             Some(_) => return serve("HINT_PII_MANIFEST_SHAPE: manifest.nodes 는 목록이어야 한다"),
         };
         let labels = node_labels(&nodes);
         let mut nic_owner: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (i, node) in nodes.iter().enumerate() {
-            let PyValue::Dict(nd) = node else {
+            let Record::Object(nd) = node else {
                 return serve(format!("HINT_PII_MANIFEST_SHAPE: manifest.nodes[{i}] 가 mapping 이 아니다"));
             };
             for (key, val) in sorted_entries(nd) {
-                let PyValue::Str(s) = val.peel() else { continue };
-                let Some(s) = s.to_utf8() else { continue };
+                let Record::String(s) = val else { continue };
+                let Some(s) = s.as_str().map(str::to_owned) else { continue };
                 let v = s.trim();
                 if v == "localhost" || v == "0.0.0.0" || v.starts_with("127.") {
                     continue;
@@ -467,9 +467,9 @@ pub fn launch_substitution_table(c: &Ctx) -> R<Vec<(String, String)>> {
     let man_path = c.repo.join("output").join(TOPOLOGY).join("manifest.yaml");
     let bytes = std::fs::read(&man_path).map_err(|e| Err::Serve(format!("{}: {e}", man_path.display())))?;
     let man = agent_runtime_support::yaml::from_slice(&bytes)
-        .map(|value| PyValue::from(&value))
+        .map(Record::from)
         .map_err(|_| Err::Serve(format!("yaml 해석 실패: {}", man_path.display())))?;
-    let man = if man.is_truthy() { man } else { PyValue::Dict(PyDict::new()) };
+    let man = if man.is_truthy() { man } else { Record::Object(Vec::new()) };
     let mut extra: BTreeMap<String, String> = BTreeMap::new();
     extra.insert(c.base.trim_end_matches('/').to_string(), PH_RUN_ROOT_BASE.to_string());
     for spec in [&c.main, &c.sub] {

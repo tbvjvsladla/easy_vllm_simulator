@@ -9,10 +9,12 @@
 //! The HTTPS fetch (`crate::fetch_https`) shares these types; the constructors at the end of the exceptions ([`url_error`], [`os_error`],
 //! [`ssl_cert_verification_error`]) are the ones it needs for the TLS and CONNECT failures it models.
 
-use agent_runtime_support::pyjson::utf8_error_text;
+use agent_runtime_support::text::DecodeError;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use crate::tagged::Argument;
 use num_bigint::BigInt;
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::string;
 
 pub const HTTP_CLIENT_MODULE: &str = "http.client";
 
@@ -30,8 +32,10 @@ pub enum Link {
 #[derive(Clone, Debug)]
 pub enum ErrorValue {
     /// An opaque value carried through from a tagged request.
-    Plain(PyValue),
+    Plain(Argument),
     Scalar(ErrorScalar),
+    /// An open JSON payload forwarded by a resolver.
+    Json(Record),
     Exception(Box<PyException>),
     /// An `http.client.HTTPMessage`: the ordered raw header items (duplicates and spelling kept), as the public value
     /// `["http_message", {type, module, raw_items}]`.
@@ -50,13 +54,13 @@ pub enum ErrorScalar {
 }
 
 impl ErrorScalar {
-    pub(crate) fn dto(&self) -> PyValue {
-        use crate::dto::{encode_hex, tag};
+    pub(crate) fn dto(&self) -> Record {
+        use crate::dto::{encode_hex, wire_tag};
         match self {
-            Self::Null => PyValue::List(vec![PyValue::str("none")]),
-            Self::Text(text) => tag("str", PyValue::Str(text.clone())),
-            Self::Integer(value) => tag("int", PyValue::str(&value.to_string())),
-            Self::Bytes(bytes) => tag("bytes", PyValue::str(&encode_hex(bytes))),
+            Self::Null => Record::Array(vec![string("none")]),
+            Self::Text(text) => wire_tag("str", Record::String(recipe_runtime::operation_record::text(text))),
+            Self::Integer(value) => wire_tag("int", string(&value.to_string())),
+            Self::Bytes(bytes) => wire_tag("bytes", string(&encode_hex(bytes))),
         }
     }
 }
@@ -68,6 +72,18 @@ impl From<ErrorScalar> for ErrorValue {
 }
 
 impl ErrorValue {
+    pub(crate) fn null() -> Self {
+        ErrorScalar::Null.into()
+    }
+
+    pub(crate) fn points(value: PyStr) -> Self {
+        ErrorScalar::Text(value).into()
+    }
+
+    pub(crate) fn bytes(value: Vec<u8>) -> Self {
+        ErrorScalar::Bytes(value).into()
+    }
+
     pub(crate) fn text(value: &str) -> Self {
         ErrorScalar::Text(PyStr::new(value)).into()
     }
@@ -77,28 +93,28 @@ impl ErrorValue {
     }
 }
 
-impl From<PyValue> for ErrorValue {
-    fn from(value: PyValue) -> ErrorValue {
+impl From<Argument> for ErrorValue {
+    fn from(value: Argument) -> ErrorValue {
         ErrorValue::Plain(value)
     }
 }
 
 /// The public value of an `http.client.HTTPMessage`: `["http_message", {type, module, raw_items}]`, `raw_items` being the ordered
 /// `[name, value]` pairs as received.
-pub fn http_message_dto(raw_items: &[(String, String)]) -> PyValue {
-    let mut node = agent_runtime_support::pyvalue::PyDict::new();
-    node.set("type", PyValue::str("HTTPMessage"));
-    node.set("module", PyValue::str(HTTP_CLIENT_MODULE));
+pub fn http_message_dto(raw_items: &[(String, String)]) -> Record {
+    let mut node = Record::Object(Vec::new());
+    node.set("type", string("HTTPMessage"));
+    node.set("module", string(HTTP_CLIENT_MODULE));
     node.set(
         "raw_items",
-        PyValue::List(
+        Record::Array(
             raw_items
                 .iter()
-                .map(|(name, value)| PyValue::List(vec![PyValue::str(name), PyValue::str(value)]))
+                .map(|(name, value)| Record::Array(vec![string(name), string(value)]))
                 .collect(),
         ),
     );
-    PyValue::List(vec![PyValue::str("http_message"), PyValue::Dict(node)])
+    Record::Array(vec![string("http_message"), node])
 }
 
 /// An exception of the original, with what the selected contract captures of it.
@@ -281,17 +297,19 @@ pub fn value_error(message: &str) -> PyException {
 }
 
 /// The `UnicodeDecodeError` of `bytes.decode("utf-8")` for the failure `std::str::from_utf8` reported on `object`.
-pub fn utf8_decode_error(object: &[u8], failure: &std::str::Utf8Error) -> PyException {
-    let (start, length, reason) = agent_runtime_support::pyjson::utf8_error_parts(object, failure);
+pub fn utf8_decode_error(object: &[u8], failure: &DecodeError) -> PyException {
+    let start = failure.range.start;
+    let end = failure.range.end;
+    let reason = crate::textfile::decode_reason(failure.reason);
     PyException {
         class: "UnicodeDecodeError",
         module: "builtins",
-        message: PyStr::new(&utf8_error_text(object, failure)),
+        message: PyStr::new(&failure.to_string()),
         args: vec![
             ErrorValue::text("utf-8"),
             ErrorScalar::Bytes(object.to_vec()).into(),
             ErrorValue::integer(start),
-            ErrorValue::integer(start + length),
+            ErrorValue::integer(end),
             ErrorValue::text(reason),
         ],
         attributes: vec![
@@ -299,7 +317,7 @@ pub fn utf8_decode_error(object: &[u8], failure: &std::str::Utf8Error) -> PyExce
             ("encoding", ErrorValue::text("utf-8")),
             ("object", ErrorScalar::Bytes(object.to_vec()).into()),
             ("start", ErrorValue::integer(start)),
-            ("end", ErrorValue::integer(start + length)),
+            ("end", ErrorValue::integer(end)),
         ],
         http_headers: None,
         link: None,

@@ -1,9 +1,8 @@
 //! Local projection for V's c22 B rollout check. The caller binds the session
 //! and workspace and supplies either a snapshot and turn or fresh session dates.
 use agent_runtime_support::{
-    json, pyjson,
-    text::CodePointString as PyStr,
-    pyvalue::PyValue,
+    json,
+    json::wire::{self, Record},
     serde_json::{json, Map, Value},
 };
 use std::ffi::OsStr;
@@ -308,24 +307,24 @@ fn parse_row(line: &str) -> Result<Value> {
             // surrogate or a number outside f64. Validate the whole row, including
             // duplicate keys, before adapting its types for projection.
             let value =
-                pyjson::loads_text_unique(&PyStr::new(line)).map_err(|_| "invalid rollout JSON")?;
-            Ok(legacy_row_shape(&value))
+                wire::from_str_unique(line).map_err(|_| "invalid rollout JSON")?;
+            Ok(rollout_projection(&Record::decode(value.root())))
         }
     }
 }
 
-fn legacy_row_shape(value: &PyValue) -> Value {
+fn rollout_projection(value: &Record) -> Value {
     // Projection only reads objects, arrays, and strings. A non-Unicode key
     // cannot name a projected field, and invalid scalars fail the type checks.
     match value {
-        PyValue::Dict(fields) => Value::Object(
+        Record::Object(fields) => Value::Object(
             fields
                 .iter()
-                .filter_map(|(key, value)| Some((key.to_utf8()?, legacy_row_shape(value))))
+                .filter_map(|(key, value)| Some((key.as_str()?.to_owned(), rollout_projection(value))))
                 .collect(),
         ),
-        PyValue::List(items) => Value::Array(items.iter().map(legacy_row_shape).collect()),
-        PyValue::Str(text) => text.to_utf8().map_or(Value::Null, Value::String),
+        Record::Array(items) => Value::Array(items.iter().map(rollout_projection).collect()),
+        Record::String(text) => text.as_str().map_or(Value::Null, |text| Value::String(text.to_owned())),
         _ => Value::Null,
     }
 }

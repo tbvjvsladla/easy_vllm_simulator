@@ -6,7 +6,7 @@ use super::specifier::SpecifierSet;
 use super::{Rejection, UnsupportedDomain};
 use crate::pyhash::HashSecret;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::tagged::{ArgumentMap, Argument};
 
 /// The scope string of every record this component writes.
 pub const SCOPE: &str = "requirement-main-projection-packaging24";
@@ -48,11 +48,11 @@ const CONSTRUCTION_STACK_BYTES: usize = 1 << 30;
 
 /// `Requirement(value)` under the hash profile of `secret`. `Err` is a domain this component does not model (a refusal, not a rejection).
 pub fn project_requirement(
-    value: &PyValue,
+    value: &Argument,
     secret: &HashSecret,
 ) -> Result<Observation, UnsupportedDomain> {
     let source = match value.peel() {
-        PyValue::Str(source) => Some(source.code_points()),
+        Argument::Str(source) => Some(source.code_points()),
         _ => None,
     };
     project_input(source, secret)
@@ -125,27 +125,27 @@ fn construct(source: &[u32], secret: &HashSecret) -> Result<Observation, Unsuppo
 
 impl Projection {
     /// The captured typed value: `{accepted: False}`, or `{accepted: True, name, specifier_text, specifiers: [(operator, version), ...]}`.
-    pub fn to_value(&self) -> PyValue {
-        let mut fields = PyDict::new();
+    pub fn to_value(&self) -> Argument {
+        let mut fields = ArgumentMap::new();
         match self {
-            Projection::Rejected => fields.set("accepted", PyValue::Bool(false)),
+            Projection::Rejected => fields.set("accepted", Argument::Bool(false)),
             Projection::Accepted(accepted) => {
-                fields.set("accepted", PyValue::Bool(true));
-                fields.set("name", PyValue::str(&accepted.name));
+                fields.set("accepted", Argument::Bool(true));
+                fields.set("name", Argument::str(&accepted.name));
                 fields.set(
                     "specifier_text",
-                    PyValue::Str(accepted.specifier_text.clone()),
+                    Argument::Str(accepted.specifier_text.clone()),
                 );
                 fields.set(
                     "specifiers",
-                    PyValue::List(
+                    Argument::List(
                         accepted
                             .specifiers
                             .iter()
                             .map(|(operator, version)| {
-                                PyValue::Tuple(vec![
-                                    PyValue::str(operator),
-                                    PyValue::Str(version.clone()),
+                                Argument::Tuple(vec![
+                                    Argument::str(operator),
+                                    Argument::Str(version.clone()),
                                 ])
                             })
                             .collect(),
@@ -153,7 +153,7 @@ impl Projection {
                 );
             }
         }
-        PyValue::Dict(fields)
+        Argument::Dict(fields)
     }
 }
 

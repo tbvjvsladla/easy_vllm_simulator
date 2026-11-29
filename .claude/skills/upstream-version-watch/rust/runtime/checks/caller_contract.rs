@@ -7,8 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::{self, Record};
 
 /// The repository root (this crate is `.claude/skills/upstream-version-watch/rust/runtime`).
 fn root() -> PathBuf {
@@ -62,71 +61,71 @@ fn git(dir: &Path, args: &[&str]) -> String {
     text(&out.stdout)
 }
 
-// ---- JSON reading over the shared Python-compatible loader -------------------------------------------------------------
+// ---- JSON reading over the native wire reader -------------------------------------------------------------
 
-fn parse(t: &str) -> PyValue {
-    loads(t).unwrap_or_else(|e| panic!("{e:?}: {t}")).peel().clone()
+fn parse(t: &str) -> Record {
+    let document = wire::from_str(t).unwrap_or_else(|e| panic!("{e:?}: {t}"));
+    Record::decode(document.root())
 }
 
-fn get<'a>(v: &'a PyValue, key: &str) -> Option<&'a PyValue> {
-    match v.peel() {
-        PyValue::Dict(m) => m.get(key).map(PyValue::peel),
+fn get<'a>(v: &'a Record, key: &str) -> Option<&'a Record> {
+    match v {
+        Record::Object(_) => v.get(key),
         other => panic!("not an object ({other:?}) while reading {key}"),
     }
 }
 
-fn at<'a>(v: &'a PyValue, key: &str) -> &'a PyValue {
+fn at<'a>(v: &'a Record, key: &str) -> &'a Record {
     get(v, key).unwrap_or_else(|| panic!("key {key} missing in {}", v.repr()))
 }
 
-fn keys(v: &PyValue) -> Vec<String> {
-    match v.peel() {
-        PyValue::Dict(m) => m.iter().map(|(k, _)| k.to_utf8().unwrap()).collect(),
+fn keys(v: &Record) -> Vec<String> {
+    match v {
+        Record::Object(m) => m.iter().map(|(k, _)| k.as_str().unwrap().to_owned()).collect(),
         other => panic!("not an object: {other:?}"),
     }
 }
 
-fn kind(v: &PyValue) -> &'static str {
-    match v.peel() {
-        PyValue::None => "null",
-        PyValue::Bool(_) => "bool",
-        PyValue::Int(_) | PyValue::Float(_) => "number",
-        PyValue::Str(_) => "string",
-        PyValue::List(_) => "array",
-        PyValue::Dict(_) => "object",
-        other => panic!("{other:?}"),
+fn kind(v: &Record) -> &'static str {
+    match v {
+        Record::Null => "null",
+        Record::Bool(_) => "bool",
+        Record::Integer(_) | Record::Float(_) => "number",
+        Record::String(_) => "string",
+        Record::Array(_) => "array",
+        Record::Object(_) => "object",
     }
 }
 
-fn string(v: &PyValue) -> Option<String> {
-    match v.peel() {
-        PyValue::Str(s) => s.to_utf8(),
+fn string(v: &Record) -> Option<String> {
+    match v {
+        Record::String(s) => s.as_str().map(str::to_owned),
         _ => None,
     }
 }
 
-fn strs(v: &PyValue) -> Vec<String> {
-    match v.peel() {
-        PyValue::List(items) => items.iter().map(|i| string(i).unwrap_or_else(|| panic!("{i:?}"))).collect(),
+fn strs(v: &Record) -> Vec<String> {
+    match v {
+        Record::Array(items) => items.iter().map(|i| string(i).unwrap_or_else(|| panic!("{i:?}"))).collect(),
         other => panic!("not an array: {other:?}"),
     }
 }
 
 /// The value with object members in key order, so two objects are equal whatever order their members were written in.
-fn canon(v: &PyValue) -> String {
-    match v.peel() {
-        PyValue::Dict(m) => {
-            let mut members: Vec<(String, String)> = m.iter().map(|(k, val)| (k.to_utf8().unwrap(), canon(val))).collect();
+fn canon(v: &Record) -> String {
+    match v {
+        Record::Object(m) => {
+            let mut members: Vec<(&str, String)> = m.iter().map(|(k, val)| (k.as_str().unwrap(), canon(val))).collect();
             members.sort();
             let body: Vec<String> = members.into_iter().map(|(k, val)| format!("{k:?}: {val}")).collect();
             format!("{{{}}}", body.join(", "))
         }
-        PyValue::List(items) => format!("[{}]", items.iter().map(canon).collect::<Vec<_>>().join(", ")),
+        Record::Array(items) => format!("[{}]", items.iter().map(canon).collect::<Vec<_>>().join(", ")),
         other => other.repr(),
     }
 }
 
-fn same(a: &PyValue, b: &PyValue) -> bool {
+fn same(a: &Record, b: &Record) -> bool {
     canon(a) == canon(b)
 }
 
@@ -323,7 +322,7 @@ fn inline_json_lines_for_the_shell_consumers() {
     assert_eq!(string(at(&doc, "phase")).as_deref(), Some("build"));
     assert_eq!(at(&doc, "parity_blocking").repr(), "False");
     let checks = match at(&doc, "checks") {
-        PyValue::List(items) => items.clone(),
+        Record::Array(items) => items.clone(),
         other => panic!("{other:?}"),
     };
     assert_eq!(checks.len(), 2);
@@ -606,7 +605,7 @@ fn slave_forward_prefix_json_and_refusal() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let doc = parse(&text(&out.stdout));
     let rows = match at(&doc, "forwards") {
-        PyValue::List(items) => items.clone(),
+        Record::Array(items) => items.clone(),
         other => panic!("{other:?}"),
     };
     assert!(!rows.is_empty(), "{}", doc.repr());
@@ -942,7 +941,7 @@ fn native_remote_stdin_request_protocol() {
         assert_eq!(text(&out.stdout), "", "{what}");
         assert!(!text(&out.stderr).trim().is_empty(), "{what}: a reason on stderr");
     };
-    let is = |doc: &PyValue, expected: &str| assert!(same(doc, &parse(expected)), "{}", doc.repr());
+    let is = |doc: &Record, expected: &str| assert!(same(doc, &parse(expected)), "{}", doc.repr());
 
     is(&ok(r#""op": "exists""#), r#"{"exists": false}"#);
     is(&ok(r#""op": "init", "ensure_parent": true"#), r#"{"ok": true}"#);
@@ -961,7 +960,7 @@ fn native_remote_stdin_request_protocol() {
     let me = std::process::id().to_string();
     let doc = ok(&format!(r#""op": "tree", "pids": [{me}], "pgids": []"#));
     let rows = match at(&doc, "processes") {
-        PyValue::List(items) => items.clone(),
+        Record::Array(items) => items.clone(),
         other => panic!("{other:?}"),
     };
     assert!(rows.iter().any(|r| at(r, "pid").repr() == me), "{}", doc.repr());
@@ -1060,7 +1059,7 @@ fn judge_version_delta_write_resolved_keeps_keys() {
     };
     let sha = |tag: &str| git(&cache, &["rev-parse", tag]).trim().to_string();
     let was = parse(original);
-    let kept = |doc: &PyValue| {
+    let kept = |doc: &Record| {
         for key in keys(&was) {
             if key == "upstream_delta" || key.starts_with("upstream_delta_") {
                 continue;
@@ -1068,7 +1067,7 @@ fn judge_version_delta_write_resolved_keeps_keys() {
             assert!(same(at(doc, &key), at(&was, &key)), "{key} kept: {}", doc.repr());
         }
     };
-    let delta_keys = |delta: &PyValue, from: &str, to: &str, verdict: &str| {
+    let delta_keys = |delta: &Record, from: &str, to: &str, verdict: &str| {
         assert_eq!(at(delta, "schema_version").repr(), "1");
         assert_eq!(string(at(delta, "from_ref")).as_deref(), Some(from));
         assert_eq!(string(at(delta, "to_ref")).as_deref(), Some(to));

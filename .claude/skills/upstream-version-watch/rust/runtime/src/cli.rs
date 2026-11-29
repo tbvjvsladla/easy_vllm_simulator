@@ -7,7 +7,7 @@ use crate::main_cmd::{main, PROGRAM};
 use crate::manifest::World;
 use crate::thrown::Thrown;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 
 /// How a run of the command line ended.
 pub enum End {
@@ -21,9 +21,9 @@ pub enum End {
 
 /// The process status of a `SystemExit`: its integer code.
 pub fn exit_status(exit: &Thrown) -> i32 {
-    match exit.raised.code.as_deref().map(PyValue::peel) {
-        Some(PyValue::Int(code)) => i32::try_from(code).unwrap_or(1),
-        Some(PyValue::None) | None => 0,
+    match exit.code() {
+        Some(Record::Integer(code)) => code.parse().unwrap_or(1),
+        Some(Record::Null) | None => 0,
         Some(_) => 1,
     }
 }

@@ -5,9 +5,9 @@
 //! The saved controls are read through the environment variable `R35_REQUIREMENT_REFERENCE` (the directory that holds `cases.json` and
 //! `seed<N>-requirement-<NNN>/owner-record.json`); the production code contains no path, label or expected value. These checks start no Python.
 
-use agent_runtime_support::pyjson::loads;
+use upstream_runtime::tagged::read as loads;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use upstream_runtime::tagged::{ArgumentMap, Argument};
 use std::path::PathBuf;
 use upstream_runtime::api::render;
 use upstream_runtime::requirement::service::{answer, evaluate_jsonl, OPERATION};
@@ -20,74 +20,74 @@ fn reference() -> PathBuf {
     ))
 }
 
-fn read(path: PathBuf) -> PyValue {
+fn read(path: PathBuf) -> Argument {
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     loads(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn dict(value: &PyValue) -> &PyDict {
+fn dict(value: &Argument) -> &ArgumentMap {
     match value {
-        PyValue::Dict(map) => map,
+        Argument::Dict(map) => map,
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn list(value: &PyValue) -> &[PyValue] {
+fn list(value: &Argument) -> &[Argument] {
     match value {
-        PyValue::List(items) => items,
+        Argument::List(items) => items,
         other => panic!("not an array: {}", other.repr()),
     }
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Argument) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Argument::Str(text) => text.to_utf8().expect("text"),
         other => panic!("not text: {}", other.repr()),
     }
 }
 
-fn shown(value: &PyValue) -> String {
+fn shown(value: &Argument) -> String {
     render(value).expect("renderable")
 }
 
-fn request_line(id: &str, input_dto: &PyValue, seed: u32) -> PyStr {
+fn request_line(id: &str, input_dto: &Argument, seed: u32) -> PyStr {
     let line = format!(
         r#"{{"id": {}, "operation": "{OPERATION}", "input_dto": {}, "hash_seed": {seed}}}"#,
-        shown(&PyValue::str(id)),
+        shown(&Argument::str(id)),
         shown(input_dto)
     );
     PyStr::new(&line)
 }
 
-fn answer_for(id: &str, input_dto: &PyValue, seed: u32) -> PyValue {
-    answer(&request_line(id, input_dto, seed))
+fn answer_for(id: &str, input_dto: &Argument, seed: u32) -> Argument {
+    Argument::from(answer(&request_line(id, input_dto, seed)))
 }
 
-fn str_dto(text: &str) -> PyValue {
-    PyValue::List(vec![PyValue::str("str"), PyValue::str(text)])
+fn str_dto(text: &str) -> Argument {
+    Argument::List(vec![Argument::str("str"), Argument::str(text)])
 }
 
-fn field<'a>(record: &'a PyValue, name: &str) -> &'a PyValue {
+fn field<'a>(record: &'a Argument, name: &str) -> &'a Argument {
     dict(record)
         .get(name)
         .unwrap_or_else(|| panic!("record has no {name}: {}", shown(record)))
 }
 
 /// The `stderr` text of a record.
-fn stderr_of(record: &PyValue) -> String {
+fn stderr_of(record: &Argument) -> String {
     text_of(field(record, "stderr"))
 }
 
 /// The members of the typed projection dict as `(name, typed value)` pairs.
-fn projection_members(record: &PyValue) -> Vec<(String, PyValue)> {
-    let PyValue::List(parts) = field(record, "projection") else {
+fn projection_members(record: &Argument) -> Vec<(String, Argument)> {
+    let Argument::List(parts) = field(record, "projection") else {
         panic!("projection is a typed array")
     };
     list(&parts[1])
         .iter()
         .map(|pair| {
             let pair = list(pair);
-            let PyValue::List(key) = &pair[0] else {
+            let Argument::List(key) = &pair[0] else {
                 panic!("typed key")
             };
             (text_of(&key[1]), pair[1].clone())
@@ -95,19 +95,19 @@ fn projection_members(record: &PyValue) -> Vec<(String, PyValue)> {
         .collect()
 }
 
-fn is_accepted(record: &PyValue) -> bool {
+fn is_accepted(record: &Argument) -> bool {
     let members = projection_members(record);
     let (_, flag) = members
         .iter()
         .find(|(name, _)| name == "accepted")
         .expect("accepted");
-    let PyValue::List(parts) = flag else {
+    let Argument::List(parts) = flag else {
         panic!("typed bool")
     };
-    matches!(parts[1], PyValue::Bool(true))
+    matches!(parts[1], Argument::Bool(true))
 }
 
-fn refusal_kind(record: &PyValue) -> String {
+fn refusal_kind(record: &Argument) -> String {
     text_of(field(field(record, "refusal"), "kind"))
 }
 
@@ -137,7 +137,7 @@ fn all_224_saved_originals_match_field_for_field() {
                     "{id} seed {seed}: {name}"
                 );
             }
-            assert_eq!(shown(field(&record, "id")), shown(&PyValue::str(&id)));
+            assert_eq!(shown(field(&record, "id")), shown(&Argument::str(&id)));
             assert_eq!(
                 text_of(field(&record, "scope")),
                 "requirement-main-projection-packaging24"
@@ -162,7 +162,7 @@ fn the_seed_changes_only_the_iteration_order_of_a_set_with_several_specifiers() 
         shown(field(&first, "projection")),
         shown(field(&second, "projection"))
     );
-    let text = |record: &PyValue| {
+    let text = |record: &Argument| {
         let members = projection_members(record);
         shown(
             &members
@@ -271,7 +271,7 @@ fn an_integer_over_the_conversion_limit_rejects_the_requirement() {
 
 #[test]
 fn a_non_str_input_is_rejected_unchanged() {
-    let input = PyValue::List(vec![PyValue::str("int"), PyValue::str("1")]);
+    let input = Argument::List(vec![Argument::str("int"), Argument::str("1")]);
     let record = answer_for("n", &input, 17);
     assert!(!is_accepted(&record));
     assert_eq!(
@@ -332,7 +332,7 @@ fn protocol_problems_are_refusals_and_never_a_rejection() {
         ),
     ];
     for (line, kind) in cases {
-        let record = answer(&PyStr::new(&line));
+        let record = Argument::from(answer(&PyStr::new(&line)));
         assert_eq!(refusal_kind(&record), kind, "{line}");
         assert!(dict(&record).get("projection").is_none(), "{line}");
     }

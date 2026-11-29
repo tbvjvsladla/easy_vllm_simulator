@@ -13,9 +13,8 @@
 use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::PyException;
 use agent_runtime_support::json::wire::{self, Error, Record};
-use agent_runtime_support::pyjson::utf8_error_parts;
+use agent_runtime_support::text::decode_utf8;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
 
 /// Where in the interpreter's `json` package a failure was raised, which decides the frames an uncaught report shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,18 +116,18 @@ pub fn unicode_decode_error(
         module: "builtins",
         message: PyStr::new(&message),
         args: vec![
-            PyValue::str(encoding).into(),
-            PyValue::Bytes(object.to_vec()).into(),
-            PyValue::int(start).into(),
-            PyValue::int(end).into(),
-            PyValue::str(reason).into(),
+            ErrorValue::text(encoding),
+            ErrorValue::bytes(object.to_vec()),
+            ErrorValue::integer(start),
+            ErrorValue::integer(end),
+            ErrorValue::text(reason),
         ],
         attributes: vec![
-            ("reason", PyValue::str(reason).into()),
-            ("encoding", PyValue::str(encoding).into()),
-            ("object", PyValue::Bytes(object.to_vec()).into()),
-            ("start", PyValue::int(start).into()),
-            ("end", PyValue::int(end).into()),
+            ("reason", ErrorValue::text(reason)),
+            ("encoding", ErrorValue::text(encoding)),
+            ("object", ErrorValue::bytes(object.to_vec())),
+            ("start", ErrorValue::integer(start)),
+            ("end", ErrorValue::integer(end)),
         ],
         http_headers: None,
         link: None,
@@ -140,13 +139,13 @@ fn decode_utf8_surrogatepass(bytes: &[u8]) -> Result<Vec<u32>, UndecodableRun> {
     let mut points: Vec<u32> = Vec::with_capacity(bytes.len());
     let mut at = 0;
     while at < bytes.len() {
-        match std::str::from_utf8(&bytes[at..]) {
+        match decode_utf8(&bytes[at..]) {
             Ok(rest) => {
                 points.extend(rest.chars().map(u32::from));
                 return Ok(points);
             }
             Err(error) => {
-                let valid_end = at + error.valid_up_to();
+                let valid_end = at + error.range.start;
                 points.extend(
                     std::str::from_utf8(&bytes[at..valid_end])
                         .expect("valid prefix")
@@ -158,11 +157,10 @@ fn decode_utf8_surrogatepass(bytes: &[u8]) -> Result<Vec<u32>, UndecodableRun> {
                     at = valid_end + 3;
                     continue;
                 }
-                let (start, length, reason) = utf8_error_parts(&bytes[at..], &error);
                 return Err(UndecodableRun {
-                    start: at + start,
-                    end: at + start + length,
-                    reason,
+                    start: valid_end,
+                    end: at + error.range.end,
+                    reason: crate::textfile::decode_reason(error.reason),
                 });
             }
         }
@@ -312,13 +310,13 @@ pub fn json_decode_error(
         class: "JSONDecodeError",
         module: "json.decoder",
         message: PyStr::new(&message),
-        args: vec![PyValue::str(&message).into()],
+        args: vec![ErrorValue::text(&message)],
         attributes: vec![
-            ("msg", PyValue::str(msg).into()),
-            ("doc", PyValue::Str(doc.clone()).into()),
-            ("pos", PyValue::int(position).into()),
-            ("lineno", PyValue::int(line).into()),
-            ("colno", PyValue::int(column).into()),
+            ("msg", ErrorValue::text(msg)),
+            ("doc", ErrorValue::points(doc.clone())),
+            ("pos", ErrorValue::integer(position)),
+            ("lineno", ErrorValue::integer(line)),
+            ("colno", ErrorValue::integer(column)),
         ],
         http_headers: None,
         link: None,
@@ -330,7 +328,7 @@ fn plain_error(class: &'static str, message: &str) -> PyException {
         class,
         module: "builtins",
         message: PyStr::new(message),
-        args: vec![ErrorValue::Plain(PyValue::str(message))],
+        args: vec![ErrorValue::text(message)],
         attributes: Vec::new(),
         http_headers: None,
         link: None,

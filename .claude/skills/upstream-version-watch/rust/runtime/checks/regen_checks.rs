@@ -14,9 +14,9 @@
 //! The saved reference is read through `R39_REQUIREMENTS_REFERENCE`. Every socket is on `127.0.0.1` and owned by the test; no Python, original,
 //! external endpoint or package index is used. Production code holds no case id, saved value or fixture lookup.
 
-use agent_runtime_support::pyjson::loads;
+use upstream_runtime::tagged::read as loads;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use upstream_runtime::tagged::{ArgumentMap, Argument};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::symlink;
@@ -33,7 +33,7 @@ fn reference() -> PathBuf {
     )
 }
 
-fn load(path: PathBuf) -> PyValue {
+fn load(path: PathBuf) -> Argument {
     loads(
         &std::fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display())),
@@ -41,23 +41,23 @@ fn load(path: PathBuf) -> PyValue {
     .expect("saved JSON")
 }
 
-fn member<'a>(value: &'a PyValue, key: &str) -> Option<&'a PyValue> {
+fn member<'a>(value: &'a Argument, key: &str) -> Option<&'a Argument> {
     match value {
-        PyValue::Dict(members) => members.get(key),
+        Argument::Dict(members) => members.get(key),
         _ => None,
     }
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Argument) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Argument::Str(text) => text.to_utf8().expect("text"),
         other => panic!("a string was expected: {other:?}"),
     }
 }
 
-fn items(value: Option<&PyValue>) -> Vec<&PyValue> {
+fn items(value: Option<&Argument>) -> Vec<&Argument> {
     match value {
-        Some(PyValue::List(items)) => items.iter().collect(),
+        Some(Argument::List(items)) => items.iter().collect(),
         _ => Vec::new(),
     }
 }
@@ -98,7 +98,7 @@ fn scratch(tag: &str) -> PathBuf {
 
 /// Rebuilds the saved pre-run tree below `business`: directories, files with their saved bytes, symbolic links. The carrier and the private temporary
 /// directory are made by the replay itself.
-fn rebuild_before(snapshot: &PyValue, business: &Path) {
+fn rebuild_before(snapshot: &Argument, business: &Path) {
     for entry in items(Some(snapshot)) {
         let relative = text_of(member(entry, "path").expect("path"));
         if relative == "." || relative.starts_with("node") || relative.starts_with("private-tmp") {
@@ -185,7 +185,7 @@ fn replay_cli_case(case: &str, scratch_root: &Path) -> Vec<String> {
     for argument in items(member(&case_json, "argv")) {
         command.arg(rebase(&text_of(argument)));
     }
-    let Some(PyValue::Dict(environment)) = member(&execution, "env") else {
+    let Some(Argument::Dict(environment)) = member(&execution, "env") else {
         panic!("saved environment")
     };
     for (name, value) in environment.iter() {
@@ -216,7 +216,7 @@ fn replay_cli_case(case: &str, scratch_root: &Path) -> Vec<String> {
     let mut differences = Vec::new();
     let saved_peer_port =
         member(&load(saved.join("peer-observed.json")), "port").map(|port| match port {
-            PyValue::Int(port) => port.to_string(),
+            Argument::Int(port) => port.to_string(),
             other => panic!("saved port {other:?}"),
         });
     let rebased_saved = |bytes: &[u8]| {
@@ -251,7 +251,7 @@ fn replay_cli_case(case: &str, scratch_root: &Path) -> Vec<String> {
         ));
     }
     let saved_exit = match member(&execution, "exit_code") {
-        Some(PyValue::Int(code)) => i64::try_from(code.clone()).unwrap(),
+        Some(Argument::Int(code)) => i64::try_from(code.clone()).unwrap(),
         other => panic!("saved exit status {other:?}"),
     };
     if i64::from(output.status.code().unwrap_or(-1)) != saved_exit {
@@ -334,12 +334,12 @@ fn selected_saved_api_cases_through_the_service() {
         let globals = member(&load(saved.join("api-before-call.json")), "globals")
             .cloned()
             .expect("saved globals");
-        let mut request = PyDict::new();
-        request.set("schema", PyValue::str(SCHEMA));
+        let mut request = ArgumentMap::new();
+        request.set("schema", Argument::str(SCHEMA));
         request.set("id", member(&case_json, "id").cloned().unwrap());
         request.set(
             "operation",
-            PyValue::str(&format!(
+            Argument::str(&format!(
                 "regen_requirements.{}",
                 text_of(member(&case_json, "function").unwrap())
             )),
@@ -350,11 +350,11 @@ fn selected_saved_api_cases_through_the_service() {
             member(&case_json, "kwargs_dto").cloned().unwrap(),
         );
         request.set("globals", globals);
-        let line = upstream_runtime::api::render(&PyValue::Dict(request)).unwrap();
-        let PyValue::Dict(record) = answer_with(&PyStr::new(&line), &environment) else {
+        let line = upstream_runtime::api::render(&Argument::Dict(request)).unwrap();
+        let Argument::Dict(record) = Argument::from(answer_with(&PyStr::new(&line), &environment)) else {
             panic!("record")
         };
-        let record = PyValue::Dict(record);
+        let record = Argument::Dict(record);
         let kind = text_of(member(&original, "kind").unwrap());
         if text_of(member(&record, "kind").unwrap()) != kind {
             differences.push(format!(
@@ -477,12 +477,12 @@ fn replay_api_case_without_peer(case: &str, scratch_root: &Path) -> Vec<String> 
     let globals = member(&load(saved.join("api-before-call.json")), "globals")
         .cloned()
         .expect("saved globals");
-    let mut request = PyDict::new();
-    request.set("schema", PyValue::str(SCHEMA));
+    let mut request = ArgumentMap::new();
+    request.set("schema", Argument::str(SCHEMA));
     request.set("id", member(&case_json, "id").cloned().unwrap());
     request.set(
         "operation",
-        PyValue::str(&format!(
+        Argument::str(&format!(
             "regen_requirements.{}",
             text_of(member(&case_json, "function").unwrap())
         )),
@@ -493,7 +493,7 @@ fn replay_api_case_without_peer(case: &str, scratch_root: &Path) -> Vec<String> 
         member(&case_json, "kwargs_dto").cloned().unwrap(),
     );
     request.set("globals", globals);
-    let line = rebase(upstream_runtime::api::render(&PyValue::Dict(request)).unwrap());
+    let line = rebase(upstream_runtime::api::render(&Argument::Dict(request)).unwrap());
     let (fetch, dialer) = (FetchEnvironment::default(), UreqDialer::unbounded());
     let environment = ApiEnvironment::new(
         &fetch,
@@ -503,12 +503,12 @@ fn replay_api_case_without_peer(case: &str, scratch_root: &Path) -> Vec<String> 
             private_tmp.clone(),
         )),
     );
-    let record = answer_with(&PyStr::new(&line), &environment);
-    let shown = |value: Option<&PyValue>| {
-        rebase(upstream_runtime::api::render(value.unwrap_or(&PyValue::None)).unwrap())
+    let record = Argument::from(answer_with(&PyStr::new(&line), &environment));
+    let shown = |value: Option<&Argument>| {
+        rebase(upstream_runtime::api::render(value.unwrap_or(&Argument::None)).unwrap())
     };
-    let saved_shown = |value: Option<&PyValue>| {
-        upstream_runtime::api::render(value.unwrap_or(&PyValue::None))
+    let saved_shown = |value: Option<&Argument>| {
+        upstream_runtime::api::render(value.unwrap_or(&Argument::None))
             .unwrap()
             .replace(&saved_business, &business.to_string_lossy())
     };

@@ -14,8 +14,8 @@
 //! tracked `failure_patterns.yaml` (override: `R40_CLASSIFY_REGISTRY`). Nothing here runs Python, the
 //! original or the network. Production code holds no case id, saved value or lookup.
 
-use agent_runtime_support::pyjson::loads;
-use agent_runtime_support::pyvalue::PyValue;
+use upstream_runtime::tagged::read as loads;
+use upstream_runtime::tagged::Argument;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -35,21 +35,21 @@ fn registry() -> PathBuf {
     }
 }
 
-fn load(path: &Path) -> PyValue {
+fn load(path: &Path) -> Argument {
     loads(&std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
         .expect("saved JSON")
 }
 
-fn member<'a>(value: &'a PyValue, key: &str) -> Option<&'a PyValue> {
+fn member<'a>(value: &'a Argument, key: &str) -> Option<&'a Argument> {
     match value {
-        PyValue::Dict(members) => members.get(key),
+        Argument::Dict(members) => members.get(key),
         _ => None,
     }
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Argument) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Argument::Str(text) => text.to_utf8().expect("text"),
         other => panic!("a string was expected: {other:?}"),
     }
 }
@@ -74,10 +74,10 @@ fn scratch(label: &str) -> PathBuf {
     root
 }
 
-fn accepted_case(id: &str) -> PyValue {
+fn accepted_case(id: &str) -> Argument {
     let all = load(&reference().join("accepted-cases.json"));
     match member(&all, "cases") {
-        Some(PyValue::List(cases)) => cases
+        Some(Argument::List(cases)) => cases
             .iter()
             .find(|c| text_of(member(c, "id").unwrap()) == id)
             .unwrap_or_else(|| panic!("no case {id}"))
@@ -103,14 +103,14 @@ fn spawn_retrying_etxtbsy(command: &mut Command) -> std::process::Child {
     }
 }
 
-fn build_business(root: &Path, case: &PyValue, executable: &str) -> (PathBuf, PathBuf) {
+fn build_business(root: &Path, case: &Argument, executable: &str) -> (PathBuf, PathBuf) {
     let business = root.join("business");
     let scripts = business.join("node/.claude/skills/upstream-version-watch/scripts");
     std::fs::create_dir_all(&scripts).unwrap();
     let carrier = scripts.join("classify_failure.sh");
     std::fs::copy(executable, &carrier).unwrap();
     std::fs::copy(registry(), scripts.join("../failure_patterns.yaml")).unwrap();
-    if let Some(PyValue::List(files)) = member(case, "files") {
+    if let Some(Argument::List(files)) = member(case, "files") {
         for file in files {
             let rel = text_of(member(file, "path").unwrap());
             if rel.starts_with('@') {
@@ -118,7 +118,7 @@ fn build_business(root: &Path, case: &PyValue, executable: &str) -> (PathBuf, Pa
             }
             let path = business.join(&rel);
             let mode = match member(file, "mode") {
-                Some(PyValue::Int(m)) => m.to_string().parse::<u32>().unwrap(),
+                Some(Argument::Int(m)) => m.to_string().parse::<u32>().unwrap(),
                 _ => 0o644,
             };
             match text_of(member(file, "kind").unwrap()).as_str() {
@@ -159,7 +159,7 @@ fn selected_saved_cli_cases_through_the_normal_program() {
         let (business, carrier) =
             build_business(&root, &case, env!("CARGO_BIN_EXE_classify_failure"));
         let args: Vec<String> = match member(&case, "argv") {
-            Some(PyValue::List(items)) => items
+            Some(Argument::List(items)) => items
                 .iter()
                 .map(|a| text_of(a).replace("@ROOT@", &business.to_string_lossy()))
                 .collect(),
@@ -175,7 +175,7 @@ fn selected_saved_cli_cases_through_the_normal_program() {
             .env("LC_ALL", "C.UTF-8")
             .env("COLUMNS", "80")
             .env("PATH", "");
-        if let Some(PyValue::Dict(over)) = member(&case, "child_env_override") {
+        if let Some(Argument::Dict(over)) = member(&case, "child_env_override") {
             for (k, v) in over.iter() {
                 command.env(k.to_utf8().unwrap(), text_of(v));
             }
@@ -201,7 +201,7 @@ fn selected_saved_cli_cases_through_the_normal_program() {
         );
         let execution = load(&reference().join(id).join("execution.json"));
         let expected_code = match member(&execution, "exit_code") {
-            Some(PyValue::Int(code)) => code.to_string().parse::<i32>().unwrap(),
+            Some(Argument::Int(code)) => code.to_string().parse::<i32>().unwrap(),
             other => panic!("{other:?}"),
         };
         assert_eq!(
@@ -246,9 +246,9 @@ fn a_signature_that_does_not_compile_is_refused_by_name_with_status_70() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-fn api_request(id: &str, case: &PyValue, business: &Path) -> String {
+fn api_request(id: &str, case: &Argument, business: &Path) -> String {
     let function = text_of(member(case, "function").unwrap());
-    let substitute = |value: &PyValue| {
+    let substitute = |value: &Argument| {
         let text = loads_to_string(value);
         text.replace("@ROOT@", &business.to_string_lossy()).replace(
             "@PATTERNS_FILE@",
@@ -267,7 +267,7 @@ fn api_request(id: &str, case: &PyValue, business: &Path) -> String {
     )
 }
 
-fn loads_to_string(value: &PyValue) -> String {
+fn loads_to_string(value: &Argument) -> String {
     upstream_runtime::api::render(value).expect("renderable DTO")
 }
 
@@ -339,7 +339,7 @@ fn selected_saved_api_cases_through_the_service() {
             kind,
             "{id}: kind {record:?}"
         );
-        assert_eq!(member(&record, "stdout"), Some(&PyValue::str("")), "{id}");
+        assert_eq!(member(&record, "stdout"), Some(&Argument::str("")), "{id}");
         assert_eq!(
             member(&record, "args_after"),
             member(&saved, "args_after"),
@@ -357,14 +357,14 @@ fn selected_saved_api_cases_through_the_service() {
                 "{id}: value"
             );
             let aliased =
-                matches!(member(&saved, "return_aliases"), Some(PyValue::List(a)) if !a.is_empty());
-            let reference = !matches!(member(&record, "input_ref"), Some(PyValue::None));
+                matches!(member(&saved, "return_aliases"), Some(Argument::List(a)) if !a.is_empty());
+            let reference = !matches!(member(&record, "input_ref"), Some(Argument::None));
             assert_eq!(
                 reference, aliased,
                 "{id}: input_ref against the saved return alias"
             );
             if aliased {
-                let PyValue::List(aliases) = member(&saved, "return_aliases").unwrap() else {
+                let Argument::List(aliases) = member(&saved, "return_aliases").unwrap() else {
                     unreachable!()
                 };
                 assert_eq!(
@@ -430,19 +430,19 @@ fn the_service_refuses_what_it_does_not_decide_by_name_and_keeps_one_record_per_
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 2, "{text}");
     let first = loads(lines[0]).unwrap();
-    assert_eq!(member(&first, "kind"), Some(&PyValue::str("value")));
+    assert_eq!(member(&first, "kind"), Some(&Argument::str("value")));
     assert_eq!(
         member(&first, "value"),
-        Some(&PyValue::List(vec![
-            PyValue::str("str"),
-            PyValue::str("İıſK x")
+        Some(&Argument::List(vec![
+            Argument::str("str"),
+            Argument::str("İıſK x")
         ]))
     );
     let second = loads(lines[1]).unwrap();
-    assert_eq!(member(&second, "kind"), Some(&PyValue::str("out_of_scope")));
+    assert_eq!(member(&second, "kind"), Some(&Argument::str("out_of_scope")));
     assert_eq!(
         member(&second, "boundary"),
-        Some(&PyValue::str("pattern_compile"))
+        Some(&Argument::str("pattern_compile"))
     );
     std::fs::remove_dir_all(root).unwrap();
 }

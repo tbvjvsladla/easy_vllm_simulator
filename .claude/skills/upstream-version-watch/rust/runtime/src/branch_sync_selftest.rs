@@ -7,8 +7,7 @@
 //! root) and the broken-judge injection (a fake runtime root whose `layer_ledger` is this program in fault mode).
 //! Other bundles' programs the scripts call (completion gate, campaign_init, render_sub_env, hint) run through their launchers as those scripts call them.
 //! Remote, sub node and real ledger are never touched: the remote is a temporary bare repository, ssh is a shim that records calls.
-use agent_runtime_support::pyjson;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -277,24 +276,21 @@ fn jq(s: &str) -> String {
     o.push('"');
     o
 }
-fn loads(text: &str) -> Option<PyValue> {
-    pyjson::loads(text).ok()
+fn loads(text: &str) -> Option<Record> {
+    crate::protocol_record::read(text).ok()
 }
-fn get<'a>(v: &'a PyValue, key: &str) -> Option<&'a PyValue> {
-    match v.peel() {
-        PyValue::Dict(d) => d.get(key),
+fn get<'a>(v: &'a Record, key: &str) -> Option<&'a Record> {
+    v.get(key)
+}
+fn text(v: Option<&Record>) -> Option<String> {
+    match v.map(|x| x) {
+        Some(Record::String(s)) => s.as_str().map(str::to_owned),
         _ => None,
     }
 }
-fn text(v: Option<&PyValue>) -> Option<String> {
-    match v.map(|x| x.peel()) {
-        Some(PyValue::Str(s)) => s.to_utf8(),
-        _ => None,
-    }
-}
-fn list(v: Option<&PyValue>) -> Vec<PyValue> {
-    match v.map(|x| x.peel()) {
-        Some(PyValue::List(l)) => l.clone(),
+fn list(v: Option<&Record>) -> Vec<Record> {
+    match v.map(|x| x) {
+        Some(Record::Array(l)) => l.clone(),
         _ => Vec::new(),
     }
 }
@@ -437,7 +433,7 @@ fn test_sync_to_sub_guard(real: &Path) -> R<()> {
         let before = tree_snapshot(repo);
         let r = sync_to_sub(&sb, repo, &["--branch", branch], None);
         let gate = loads(&r.stdout);
-        let allowed_false = gate.as_ref().is_some_and(|g| matches!(g.peel(), PyValue::Dict(_)) && matches!(get(g, "allowed").map(|v| v.peel()), Some(PyValue::Bool(false))));
+        let allowed_false = gate.as_ref().is_some_and(|g| matches!(g, Record::Object(_)) && matches!(get(g, "allowed"), Some(Record::Bool(false))));
         let name = repo.file_name().unwrap().to_string_lossy().into_owned();
         ck(
             &format!("★S6 양성: {name} 체크아웃 + --branch {branch} → 가드 통과 · 다음 문(인가 게이트)이 manifest 부재로 거부"),
@@ -683,7 +679,7 @@ fn test_closing_sequence(real: &Path) -> R<()> {
         let repo = &fx.repo;
         let r = sb.run(&sv(&["bash", &p2s(&repo.join(CLOSING)), "preflight", "--repo", &p2s(repo)]), &sb.root, &[]);
         let marker = "② 분류표 빈칸";
-        let skeleton: Option<PyValue> = r.stdout.split_once(marker).and_then(|(_, rest)| rest.split_once('\n')).and_then(|(_, body)| loads(body)).filter(|v| matches!(v.peel(), PyValue::Dict(_)));
+        let skeleton: Option<Record> = r.stdout.split_once(marker).and_then(|(_, rest)| rest.split_once('\n')).and_then(|(_, body)| loads(body)).filter(|v| matches!(v, Record::Object(_)));
         let files: Vec<String> = skeleton.as_ref().map(|s| list(get(s, "classification")).iter().filter_map(|row| text(get(row, "file"))).collect()).unwrap_or_default();
         ck("preflight 가 분류표 빈칸 JSON 을 낸다", r.rc == 0 && skeleton.is_some(), &format!("({}, {}, {})", r.rc, tail(&r.stdout, 500), tail(&r.stderr, 500)));
         let has = |f: &str| files.iter().any(|x| x == f);

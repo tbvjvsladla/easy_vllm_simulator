@@ -19,7 +19,7 @@ use crate::py_errors::{builtin, os_error_with_filename, os_error_without_filenam
 use crate::wheel_fetch::{open_url_text, FetchError, Origin};
 use agent_runtime_support::decimal::int_from_points;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use crate::tagged::Argument;
 use num_bigint::BigInt;
 use std::io::Write;
 use std::path::Path;
@@ -42,10 +42,10 @@ fn refusal(boundary: &'static str, detail: &str) -> FetchError {
 }
 
 /// `_splittype(url)`: a regular expression matched against the URL, so only text is accepted.
-fn url_text(url: &PyValue) -> Result<&PyStr, FetchError> {
+fn url_text(url: &Argument) -> Result<&PyStr, FetchError> {
     match url.peel() {
-        PyValue::Str(text) => Ok(text),
-        PyValue::Bytes(_) => Err(raised(builtin(
+        Argument::Str(text) => Ok(text),
+        Argument::Bytes(_) => Err(raised(builtin(
             "TypeError",
             "cannot use a string pattern on a bytes-like object",
         ))),
@@ -88,17 +88,17 @@ fn content_too_short(
         class: "ContentTooShortError",
         module: "urllib.error",
         message: PyStr::new(&format!("<urlopen error {reason}>")),
-        args: vec![ErrorValue::Plain(PyValue::str(&reason))],
+        args: vec![ErrorValue::text(&reason)],
         attributes: vec![
-            ("errno", PyValue::None.into()),
-            ("strerror", PyValue::None.into()),
-            ("filename", PyValue::None.into()),
-            ("filename2", PyValue::None.into()),
-            ("reason", PyValue::str(&reason).into()),
+            ("errno", ErrorValue::null()),
+            ("strerror", ErrorValue::null()),
+            ("filename", ErrorValue::null()),
+            ("filename2", ErrorValue::null()),
+            ("reason", ErrorValue::text(&reason)),
             (
                 "content",
                 ErrorValue::Tuple(vec![
-                    PyValue::str(&destination.to_string_lossy()).into(),
+                    ErrorValue::text(&destination.to_string_lossy()),
                     ErrorValue::HttpMessage(headers.to_vec()),
                 ]),
             ),
@@ -110,7 +110,7 @@ fn content_too_short(
 
 /// `urlretrieve(url, destination)` for any typed `url`.
 pub fn urlretrieve(
-    url: &PyValue,
+    url: &Argument,
     destination: &Path,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
@@ -247,7 +247,7 @@ mod tests {
 
     fn retrieve(url: &str, destination: &Path) -> Result<(), FetchError> {
         urlretrieve(
-            &PyValue::str(url),
+            &Argument::str(url),
             destination,
             &FetchEnvironment::default(),
             &UreqDialer::unbounded(),
@@ -306,7 +306,7 @@ mod tests {
             panic!("tuple")
         };
         assert!(
-            matches!(&members[0], ErrorValue::Plain(PyValue::Str(path)) if path.to_utf8().unwrap() == destination.to_string_lossy())
+            matches!(&members[0], ErrorValue::Scalar(crate::http_direct::failure::ErrorScalar::Text(path)) if path.to_utf8().unwrap() == destination.to_string_lossy())
         );
         assert!(
             matches!(&members[1], ErrorValue::HttpMessage(items) if items == &[("Content-Length".to_string(), "20".to_string()), ("Connection".to_string(), "close".to_string())])
@@ -320,18 +320,18 @@ mod tests {
         let destination = directory.join("pkg.whl");
         for (url, expected) in [
             (
-                PyValue::None,
+                Argument::None,
                 "expected string or bytes-like object, got 'NoneType'",
             ),
             (
-                PyValue::int(1),
+                Argument::int(1),
                 "expected string or bytes-like object, got 'int'",
             ),
             (
-                PyValue::Bytes(b"http://x".to_vec()),
+                Argument::Bytes(b"http://x".to_vec()),
                 "cannot use a string pattern on a bytes-like object",
             ),
-            (PyValue::str(""), "unknown url type: ''"),
+            (Argument::str(""), "unknown url type: ''"),
         ] {
             let outcome = urlretrieve(
                 &url,

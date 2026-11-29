@@ -11,6 +11,7 @@
 //! `argv[0]` (the script path the legacy entry hands over), so the `scripts/..` segment stays literal.
 
 use crate::classify_source::{evidence_lines, load_registry, SourceFailure};
+use crate::http_direct::ErrorValue;
 use crate::classify_traceback::{block_report, report, Site};
 use crate::host::Sink;
 use crate::main_cmd::{argument_error, basename, intern, split_usage};
@@ -22,7 +23,6 @@ use crate::torch_main::Refusal;
 use crate::wheel_main::ascii_encode_error;
 use agent_runtime_support::json;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
 use agent_runtime_support::serde_json::{Map, Value as JsonValue};
 use fancy_regex::Regex;
 use recipe_runtime::cliparse::{
@@ -280,7 +280,7 @@ fn refused_by_source(failure: SourceFailure, site: Site, script_path: &PyStr) ->
             let known = matches!(error.class, "FileNotFoundError" | "IsADirectoryError" | "PermissionError" | "NotADirectoryError" | "OSError")
                 && site == Site::OpenPatterns
                 || error.class == "UnicodeDecodeError" && site == Site::EscapeDecode && error.attributes.iter().any(|(n, v)| {
-                    *n == "encoding" && matches!(v, crate::http_direct::ErrorValue::Plain(PyValue::Str(s)) if s.equals("unicodeescape"))
+                    *n == "encoding" && matches!(v, crate::http_direct::ErrorValue::Scalar(crate::http_direct::failure::ErrorScalar::Text(s)) if s.equals("unicodeescape"))
                 });
             if known {
                 Stop::Rendered(report(&error, site, script_path))
@@ -379,7 +379,7 @@ pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
         let Some(found) = first else { continue };
         let Some(class) = record.class.as_deref() else {
             let mut error = builtin("KeyError", "'class'");
-            error.args = vec![PyValue::str("class").into()];
+            error.args = vec![ErrorValue::text("class")];
             return Err(Stop::Rendered(report(&error, Site::ClassKey, &script_path)));
         };
         let note = record.note.as_deref().unwrap_or_default();

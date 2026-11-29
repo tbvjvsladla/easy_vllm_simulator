@@ -3,8 +3,31 @@
 use crate::thrown::{Done, Thrown};
 use agent_runtime_support::decimal::int_from_points;
 use agent_runtime_support::text::{is_alphabetic, is_decimal_point, is_digit_point, CodePointString as PyStr};
-use agent_runtime_support::pyvalue::{PyValue, Typed};
+use crate::tagged::{Argument, SpecialKind};
 use num_bigint::BigInt;
+use std::fmt::Write;
+
+/// Byte literal used in the diagnostics of ZIP filenames and integer parsing.
+pub(crate) fn bytes_repr(bytes: &[u8]) -> String {
+    let quote = if bytes.contains(&b'\'') && !bytes.contains(&b'"') { '"' } else { '\'' };
+    let mut out = format!("b{quote}");
+    for &byte in bytes {
+        match byte {
+            b'\\' => out.push_str("\\\\"),
+            b'\t' => out.push_str("\\t"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            byte if char::from(byte) == quote => {
+                out.push('\\');
+                out.push(quote);
+            }
+            0x20..=0x7e => out.push(char::from(byte)),
+            _ => write!(out, "\\x{byte:02x}").expect("writing to a String"),
+        }
+    }
+    out.push(quote);
+    out
+}
 
 /// `str.isdigit()` of one character (decimal digits and the other digit characters such as `²`).
 pub fn is_digit(code_point: u32) -> bool {
@@ -28,11 +51,11 @@ pub fn int_of_digits(points: &[u32]) -> Done<BigInt> {
 }
 
 /// `str(value)`: a date prints its ISO date, a datetime its ISO form with a space, everything else as the common `str()` does.
-pub fn py_str(value: &PyValue) -> PyStr {
-    if let PyValue::Opaque(opaque) = value.peel() {
+pub fn py_str(value: &Argument) -> PyStr {
+    if let Argument::Special(opaque) = value.peel() {
         match &opaque.typed {
-            Typed::Date(iso) => return PyStr::new(iso),
-            Typed::DateTime(iso) => return PyStr::new(&iso.replacen('T', " ", 1)),
+            SpecialKind::Date(iso) => return PyStr::new(iso),
+            SpecialKind::DateTime(iso) => return PyStr::new(&iso.replacen('T', " ", 1)),
             _ => {}
         }
     }

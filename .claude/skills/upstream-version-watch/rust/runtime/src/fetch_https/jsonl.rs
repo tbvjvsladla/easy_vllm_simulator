@@ -8,11 +8,11 @@
 //! Python spelling was not captured).
 
 use super::{fetch_https_text_with, FetchEnvironment, SCOPE};
-use crate::http_direct::jsonl::{answer_request, evaluate_lines, Service};
+use crate::http_direct::jsonl::{answer_request, Service};
 use crate::http_direct::{Dial, UreqDialer};
 use agent_runtime_support::text::Failure;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use agent_runtime_support::json::wire::Record;
 
 /// The one operation of this service.
 pub const OPERATION: &str = "resolve_torch_pin.fetch_https";
@@ -24,14 +24,14 @@ const SERVICE: Service = Service {
 };
 
 /// Answers one request line with the environment and dialer given.
-pub fn answer_with(line: &PyStr, environment: &FetchEnvironment, dialer: &dyn Dial) -> PyValue {
+pub fn answer_with(line: &PyStr, environment: &FetchEnvironment, dialer: &dyn Dial) -> Record {
     answer_request(line, &SERVICE, &|url| {
         fetch_https_text_with(url, environment, dialer)
     })
 }
 
 /// Answers one request line in this process's environment over real connections.
-pub fn answer(line: &PyStr) -> PyValue {
+pub fn answer(line: &PyStr) -> Record {
     answer_with(line, &FetchEnvironment::from_process(), &UreqDialer::new())
 }
 
@@ -39,5 +39,5 @@ pub fn answer(line: &PyStr) -> PyValue {
 pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
     let environment = FetchEnvironment::from_process();
     let dialer = UreqDialer::new();
-    evaluate_lines(input, &|line| answer_with(line, &environment, &dialer))
+    recipe_runtime::operation_record::evaluate_jsonl(input, |line| answer_with(line, &environment, &dialer))
 }

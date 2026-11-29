@@ -20,7 +20,6 @@ use crate::py_errors::os_error_with_filename;
 use crate::requirements_rules::{read_metadata_fields, Metadata};
 use crate::tempdir::Provenance;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -191,7 +190,7 @@ fn read_text(path: &Path, provenance: &mut Provenance) -> Result<Option<String>,
             });
         }
     };
-    let text = match std::str::from_utf8(&bytes) {
+    let text = match agent_runtime_support::text::decode_utf8(&bytes) {
         Ok(text) => text,
         Err(error) if bytes.len() <= TEXT_CHUNK_BYTES => {
             return Err(utf8_decode_error(&bytes, &error).into());
@@ -225,11 +224,11 @@ fn package_not_found(name: &str) -> PyException {
         class: "PackageNotFoundError",
         module: "importlib.metadata",
         message: PyStr::new(&format!("No package metadata was found for {name}")),
-        args: vec![ErrorValue::Plain(PyValue::str(name))],
+        args: vec![ErrorValue::text(name)],
         attributes: vec![
-            ("name", PyValue::str(name).into()),
-            ("path", PyValue::None.into()),
-            ("msg", PyValue::str(name).into()),
+            ("name", ErrorValue::text(name)),
+            ("path", ErrorValue::null()),
+            ("msg", ErrorValue::text(name)),
         ],
         http_headers: None,
         link: Some(Link::Context(Box::new(PyException {

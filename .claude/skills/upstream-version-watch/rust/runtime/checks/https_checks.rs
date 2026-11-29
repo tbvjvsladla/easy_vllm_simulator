@@ -17,9 +17,9 @@
 //! test server's certificates and keys are the saved test data only; no external endpoint, Python, benchmark or original is started, and
 //! the client's certificate and host name verification is on in every run.
 
-use agent_runtime_support::pyjson::loads;
+use upstream_runtime::tagged::read as loads;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use upstream_runtime::tagged::{ArgumentMap, Argument};
 use recipe_runtime::tls_trust;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -47,34 +47,34 @@ fn reference() -> PathBuf {
     ))
 }
 
-fn read_json(path: PathBuf) -> PyValue {
+fn read_json(path: PathBuf) -> Argument {
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     loads(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn member<'a>(value: &'a PyValue, key: &str) -> &'a PyValue {
+fn member<'a>(value: &'a Argument, key: &str) -> &'a Argument {
     match value {
-        PyValue::Dict(map) => map
+        Argument::Dict(map) => map
             .get(key)
             .unwrap_or_else(|| panic!("no member {key} in {}", value.repr())),
         other => panic!("not an object: {}", other.repr()),
     }
 }
 
-fn has_member(value: &PyValue, key: &str) -> bool {
-    matches!(value, PyValue::Dict(map) if map.get(key).is_some())
+fn has_member(value: &Argument, key: &str) -> bool {
+    matches!(value, Argument::Dict(map) if map.get(key).is_some())
 }
 
-fn text_of(value: &PyValue) -> String {
+fn text_of(value: &Argument) -> String {
     match value {
-        PyValue::Str(text) => text.to_utf8().expect("text"),
+        Argument::Str(text) => text.to_utf8().expect("text"),
         other => panic!("not text: {}", other.repr()),
     }
 }
 
-fn list(value: &PyValue) -> &[PyValue] {
+fn list(value: &Argument) -> &[Argument] {
     match value {
-        PyValue::List(items) => items,
+        Argument::List(items) => items,
         other => panic!("not an array: {}", other.repr()),
     }
 }
@@ -321,18 +321,18 @@ fn tls_plan(data: &TestData, leaf: &str, response: &[u8]) -> Plan {
 // ---------------------------------------------------------------------------------------------------------------------------
 
 fn request_line(id: &str, operation: &str, url: &str) -> String {
-    let args = vec![PyValue::List(vec![PyValue::str("str"), PyValue::str(url)])];
-    let mut row = PyDict::new();
-    row.set("id", PyValue::str(id));
-    row.set("operation", PyValue::str(operation));
+    let args = vec![Argument::List(vec![Argument::str("str"), Argument::str(url)])];
+    let mut row = ArgumentMap::new();
+    row.set("id", Argument::str(id));
+    row.set("operation", Argument::str(operation));
     row.set(
         "args_dto",
-        PyValue::List(vec![PyValue::str("list"), PyValue::List(args)]),
+        Argument::List(vec![Argument::str("list"), Argument::List(args)]),
     );
-    PyValue::Dict(row).dumps_ascii().expect("request")
+    Argument::Dict(row).dumps_ascii().expect("request")
 }
 
-fn kind_of(record: &PyValue) -> String {
+fn kind_of(record: &Argument) -> String {
     text_of(member(record, "kind"))
 }
 
@@ -357,16 +357,16 @@ impl Run<'_> {
         }
     }
 
-    fn in_process(&self) -> PyValue {
-        answer_with(
+    fn in_process(&self) -> Argument {
+        Argument::from(answer_with(
             &PyStr::new(&request_line(&self.id, OPERATION, &self.url)),
             &self.environment(),
             &UreqDialer::new(),
-        )
+        ))
     }
 
     /// The normal program with exactly the environment of the saved owner child: the CA file, the empty CA directory and the owned proxy.
-    fn as_program(&self) -> PyValue {
+    fn as_program(&self) -> Argument {
         let mut environment = vec![
             (
                 b"SSL_CERT_FILE".to_vec(),
@@ -409,7 +409,7 @@ fn path_bytes(path: &Path) -> Vec<u8> {
 }
 
 struct ProgramRun {
-    records: Vec<PyValue>,
+    records: Vec<Argument>,
     status: std::process::ExitStatus,
     stderr: Vec<u8>,
 }
@@ -474,10 +474,10 @@ fn run_program(tag: &str, lines: &[String], environment: &[(Vec<u8>, Vec<u8>)]) 
 }
 
 /// The saved exception record without the interpreter-only observations (frames, the fp state of `HTTPError`), at every depth.
-fn without_interpreter_observations(value: &PyValue) -> PyValue {
+fn without_interpreter_observations(value: &Argument) -> Argument {
     match value {
-        PyValue::Dict(map) => {
-            let mut kept = PyDict::new();
+        Argument::Dict(map) => {
+            let mut kept = ArgumentMap::new();
             for (key, item) in map.iter() {
                 let name = key.to_utf8().expect("key");
                 if name == "frames" || name == "http_fp_state" {
@@ -485,10 +485,10 @@ fn without_interpreter_observations(value: &PyValue) -> PyValue {
                 }
                 kept.set(&name, without_interpreter_observations(item));
             }
-            PyValue::Dict(kept)
+            Argument::Dict(kept)
         }
-        PyValue::List(items) => {
-            PyValue::List(items.iter().map(without_interpreter_observations).collect())
+        Argument::List(items) => {
+            Argument::List(items.iter().map(without_interpreter_observations).collect())
         }
         other => other.clone(),
     }
@@ -498,7 +498,7 @@ fn without_interpreter_observations(value: &PyValue) -> PyValue {
 // The saved cases.
 // ---------------------------------------------------------------------------------------------------------------------------
 
-fn saved_events(peer: &PyValue, old_host: &str, new_host: &str) -> Vec<Event> {
+fn saved_events(peer: &Argument, old_host: &str, new_host: &str) -> Vec<Event> {
     list(member(peer, "events"))
         .iter()
         .map(|event| {
@@ -508,7 +508,7 @@ fn saved_events(peer: &PyValue, old_host: &str, new_host: &str) -> Vec<Event> {
                 "connect_request" => Event::ConnectRequest(raw("raw_hex")),
                 "connect_response" => Event::ConnectResponse(raw("raw_hex")),
                 "tls_sni" => Event::TlsSni(match member(event, "name") {
-                    PyValue::None => None,
+                    Argument::None => None,
                     name => Some(text_of(name)),
                 }),
                 "tls_ready" => Event::TlsReady,
@@ -538,7 +538,7 @@ struct Totals {
 
 /// Drives the saved cases named by `only` (all when empty) through `run` against a fresh owned peer and compares the whole record and the
 /// peer's plaintext wire with the saved original and the saved peer record. Only the saved loopback endpoint is rebased.
-fn drive_saved_cases(only: &[&str], run: &dyn Fn(&Run) -> PyValue) -> Totals {
+fn drive_saved_cases(only: &[&str], run: &dyn Fn(&Run) -> Argument) -> Totals {
     let data = test_data();
     let directory = read_json(data.root.join("cases.json"));
     let mut totals = Totals::default();
@@ -661,9 +661,9 @@ fn drive_saved_cases(only: &[&str], run: &dyn Fn(&Run) -> PyValue) -> Totals {
     totals
 }
 
-fn int_of(value: &PyValue) -> i64 {
+fn int_of(value: &Argument) -> i64 {
     match value {
-        PyValue::Int(number) => i64::try_from(number.clone()).expect("small"),
+        Argument::Int(number) => i64::try_from(number.clone()).expect("small"),
         other => panic!("not an int: {}", other.repr()),
     }
 }
@@ -1087,15 +1087,15 @@ impl Dial for RecordingDialer {
 }
 
 /// `[tag, value]` of a typed value of the service record.
-fn typed(value: &PyValue) -> (String, String) {
+fn typed(value: &Argument) -> (String, String) {
     let parts = list(value);
     (text_of(&parts[0]), text_of(&parts[1]))
 }
 
-fn service_exception(url: &str) -> (PyValue, bool) {
+fn service_exception(url: &str) -> (Argument, bool) {
     let dialer = RecordingDialer(AtomicBool::new(false));
     let line = request_line("encode", OPERATION, url);
-    let record = answer_with(&PyStr::new(&line), &FetchEnvironment::default(), &dialer);
+    let record = Argument::from(answer_with(&PyStr::new(&line), &FetchEnvironment::default(), &dialer));
     assert_eq!(kind_of(&record), "exception", "{}", record.repr());
     (
         member(&record, "exception").clone(),
@@ -1103,7 +1103,7 @@ fn service_exception(url: &str) -> (PyValue, bool) {
     )
 }
 
-fn assert_full_unicode_encode_error(exception: &PyValue, object: &str, message: &str) {
+fn assert_full_unicode_encode_error(exception: &Argument, object: &str, message: &str) {
     assert_eq!(text_of(member(exception, "type")), "UnicodeEncodeError");
     assert_eq!(text_of(member(exception, "module")), "builtins");
     assert_eq!(text_of(member(exception, "message")), message);

@@ -10,7 +10,8 @@
 use crate::gate_cli::{self, Values};
 use crate::shell_json::{Field, ShellJson};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use agent_runtime_support::json::wire::{Format, Record};
+use recipe_runtime::operation_record::{integer, string, Layout};
 use agent_runtime_support::serde_json::{json, Map, Value};
 use recipe_runtime::cliparse::{Kind, Opt, Spec, Value as ArgValue};
 use role_contract::build_method::{self, BuildMethod};
@@ -118,72 +119,58 @@ fn b64(data: &[u8]) -> String {
     out
 }
 
-fn vs(s: &str) -> PyValue {
-    PyValue::str(s)
+fn vs(s: &str) -> Record {
+    string(s)
 }
-fn vi(n: i64) -> PyValue {
-    PyValue::int(n)
+fn vi(n: i64) -> Record {
+    integer(n)
 }
-fn dict(items: Vec<(&str, PyValue)>) -> PyValue {
-    let mut d = PyDict::new();
-    for (k, v) in items {
-        d.set(k, v);
+fn dict(items: Vec<(&str, Record)>) -> Record {
+    let mut record = Record::Object(Vec::with_capacity(items.len()));
+    for (key, value) in items {
+        record.set(key, value);
     }
-    PyValue::Dict(d)
+    record
 }
-/// Recursively sorted keys (`sort_keys=True`).
-fn sorted(v: &PyValue) -> PyValue {
-    match v.peel() {
-        PyValue::Dict(d) => {
-            let mut e: Vec<(PyStr, PyValue)> = d.iter().map(|(k, x)| (k.clone(), sorted(x))).collect();
-            e.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
-            let mut out = PyDict::new();
-            for (k, x) in e {
-                out.insert(k, x);
-            }
-            PyValue::Dict(out)
-        }
-        PyValue::List(l) => PyValue::List(l.iter().map(sorted).collect()),
-        o => o.clone(),
-    }
+fn dumps_pretty(value: &Record) -> String {
+    value.encode(Format::PrettySorted).ok().and_then(|text| text.to_utf8()).unwrap_or_default() + "\n"
 }
-fn dumps_pretty(v: &PyValue) -> String {
-    sorted(v).dumps_pretty().ok().and_then(|s| s.to_utf8()).unwrap_or_default() + "\n"
+
+fn dumps_tight(value: &Record) -> String {
+    let sorted = crate::protocol_record::sorted(value);
+    crate::protocol_record::ascii(&sorted, Layout::Tight).unwrap_or_default()
 }
-fn dumps_tight(v: &PyValue) -> String {
-    sorted(v).dumps_ascii_tight().unwrap_or_default()
+
+fn dget<'a>(value: &'a Record, key: &str) -> Option<&'a Record> {
+    value.get(key)
 }
-fn dget<'a>(v: &'a PyValue, k: &str) -> Option<&'a PyValue> {
-    match v.peel() {
-        PyValue::Dict(d) => d.get(k).map(PyValue::peel),
-        _ => None,
-    }
-}
-fn dpath<'a>(v: &'a PyValue, ks: &[&str]) -> Option<&'a PyValue> {
+
+fn dpath<'a>(v: &'a Record, ks: &[&str]) -> Option<&'a Record> {
     let mut cur = v;
     for k in ks {
         cur = dget(cur, k)?;
     }
     Some(cur)
 }
-fn as_str(v: Option<&PyValue>) -> Option<String> {
-    match v?.peel() {
-        PyValue::Str(s) => s.to_utf8(),
+fn as_str(v: Option<&Record>) -> Option<String> {
+    match v? {
+        Record::String(s) => s.as_str().map(str::to_owned),
         _ => None,
     }
 }
-fn py_str(v: Option<&PyValue>) -> String {
+fn py_str(v: Option<&Record>) -> String {
     match v {
         None => "None".into(),
-        Some(x) => x.display_text().to_utf8().unwrap_or_default(),
+        Some(Record::String(text)) => text.as_str().unwrap_or_default().to_owned(),
+        Some(value) => value.repr(),
     }
 }
-fn truthy(v: Option<&PyValue>) -> bool {
-    v.is_some_and(PyValue::is_truthy)
+fn truthy(v: Option<&Record>) -> bool {
+    v.is_some_and(Record::is_truthy)
 }
-fn list_items(v: Option<&PyValue>) -> Vec<&PyValue> {
-    match v.map(PyValue::peel) {
-        Some(PyValue::List(l)) => l.iter().map(PyValue::peel).collect(),
+fn list_items(v: Option<&Record>) -> Vec<&Record> {
+    match v {
+        Some(Record::Array(l)) => l.iter().collect(),
         _ => Vec::new(),
     }
 }
@@ -544,7 +531,7 @@ pub struct Identity {
     pub log_rel: String,
 }
 impl Identity {
-    pub fn row(&self) -> PyValue {
+    pub fn row(&self) -> Record {
         self.frame().into()
     }
     fn frame(&self) -> Value {
@@ -978,7 +965,7 @@ pub struct NodeSpec {
     pub wheel_accept: String,
 }
 impl NodeSpec {
-    pub fn row(&self) -> PyValue {
+    pub fn row(&self) -> Record {
         self.frame().into()
     }
 

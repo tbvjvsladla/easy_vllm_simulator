@@ -10,7 +10,11 @@ use crate::business::{
     manifest_sm_keys, map_torch_cuda_arch, norm_release, propose_track, require, resolve,
     sm_from_manifest, source_build_min, strip_inline_comment,
 };
-use crate::dto::{dict_of, encode, encode_owned};
+use crate::dto::encode_record;
+use crate::protocol_record::points;
+use agent_runtime_support::repr_text::exact::repr_code_points;
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::{object, string, text};
 use crate::dto_decode::bind_required;
 use crate::host::{Host, Sink, YamlProfile};
 use crate::main_cmd::{main, self_test, PROGRAM};
@@ -19,10 +23,10 @@ use crate::thrown::{from_failure, Done, Thrown};
 use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::{PyDict, PyValue};
+use crate::tagged::{ArgumentMap, Argument};
 use recipe_runtime::escalation::Raised;
-use recipe_runtime::memory_api::{parse_request, Request};
-use recipe_runtime::observe::same_value;
+use recipe_runtime::operation_record;
+use recipe_runtime::observe::same_record;
 
 pub const MODULE: &str = "resolve_build_track";
 
@@ -93,14 +97,11 @@ impl Function {
 }
 
 /// The constants, keyed by owner.
-pub fn constants() -> Result<PyValue, String> {
-    Ok(dict_of(vec![(
-        MODULE,
-        dict_of(vec![
-            ("SOURCE_BUILD_MIN", encode(&source_build_min())?),
-            ("_MANIFEST_SM_KEYS", encode(&manifest_sm_keys())?),
-        ]),
-    )]))
+pub fn constants() -> Result<Record, String> {
+    Ok(object([(MODULE, object([
+        ("SOURCE_BUILD_MIN", encode_record(&source_build_min())?),
+        ("_MANIFEST_SM_KEYS", encode_record(&manifest_sm_keys())?),
+    ]))]))
 }
 
 /// The module values a call can read: `sys.argv`.
@@ -116,24 +117,20 @@ impl Globals {
         }
     }
 
-    pub fn to_value(&self) -> PyValue {
-        PyValue::List(self.argv.iter().cloned().map(PyValue::Str).collect())
-    }
-
     /// Takes the members a request's `globals` names; anything else is refused with the reason. The two source constants are accepted
     /// only when they are the source's own (any other value would need the dynamic semantics of arbitrary Python objects).
-    pub fn replace_from(&mut self, given: &PyValue) -> Result<(), String> {
-        let PyValue::Dict(members) = given else {
+    pub fn replace_from(&mut self, given: &Record) -> Result<(), String> {
+        let Record::Object(members) = given else {
             return Err("globals must be an object".to_string());
         };
         for (key, _) in members.iter() {
-            if !key.equals("argv")
-                && !key.equals("SOURCE_BUILD_MIN")
-                && !key.equals("_MANIFEST_SM_KEYS")
+            if key.as_str() != Some("argv")
+                && key.as_str() != Some("SOURCE_BUILD_MIN")
+                && key.as_str() != Some("_MANIFEST_SM_KEYS")
             {
                 return Err(format!(
                     "globals holds argv and the two source constants only: {}",
-                    key.repr()
+                    repr_code_points(key.code_points(), 0)
                 ));
             }
         }
@@ -141,25 +138,25 @@ impl Globals {
             ("SOURCE_BUILD_MIN", source_build_min()),
             ("_MANIFEST_SM_KEYS", manifest_sm_keys()),
         ] {
-            if let Some(value) = members.get(name) {
-                let want = encode(&canonical)?;
-                if !same_value(&want, value) {
+            if let Some(value) = given.get(name) {
+                let want = encode_record(&canonical)?;
+                if !same_record(&want, value) {
                     return Err(format!(
                         "{name} is the source's constant (a DTO): no other value is modelled"
                     ));
                 }
             }
         }
-        if let Some(argv) = members.get("argv") {
-            let PyValue::List(items) = argv else {
+        if let Some(argv) = given.get("argv") {
+            let Record::Array(items) = argv else {
                 return Err("argv must be an array of strings".to_string());
             };
             let mut strings = Vec::new();
             for item in items {
-                let PyValue::Str(text) = item else {
+                let Record::String(text) = item else {
                     return Err("argv must be an array of strings".to_string());
                 };
-                strings.push(text.clone());
+                strings.push(points(text));
             }
             self.argv = strings;
         }
@@ -189,7 +186,7 @@ pub struct Capture {
     pub stdout: PyStr,
     pub stderr: PyStr,
     pub tracing: bool,
-    pub trace: Vec<PyValue>,
+    pub trace: Vec<Record>,
     profile: YamlProfile,
 }
 
@@ -205,13 +202,13 @@ impl Capture {
     }
 }
 
-fn event(name: &str, fields: Vec<(&str, PyValue)>) -> PyValue {
-    let mut row = PyDict::new();
-    row.set("event", PyValue::str(name));
+pub(crate) fn event(name: &str, fields: Vec<(&str, Record)>) -> Record {
+    let mut row = Record::Object(Vec::new());
+    row.set("event", string(name));
     for (key, value) in fields {
         row.set(key, value);
     }
-    PyValue::Dict(row)
+    row
 }
 
 impl Sink for Capture {
@@ -238,7 +235,7 @@ impl Sink for Capture {
         self.tracing
     }
 
-    fn trace(&mut self, name: &str, fields: Vec<(&str, PyValue)>) {
+    fn trace(&mut self, name: &str, fields: Vec<(&str, Record)>) {
         self.trace.push(event(name, fields));
     }
 }
@@ -253,9 +250,9 @@ impl Host for Capture {
 pub fn call(
     function: Function,
     world: &mut World<'_>,
-    args: &[PyValue],
-    kwargs: &PyDict,
-) -> Done<PyValue> {
+    args: &[Argument],
+    kwargs: &ArgumentMap,
+) -> Done<Argument> {
     let signature = function.signature();
     let one = || bind_required(&signature, args, kwargs)
         .map(|[(value, _)]| value)
@@ -295,44 +292,44 @@ pub fn call(
 
 /// The answer of a call: the outcome with the streams and the arguments after it.
 pub fn record(
-    id: PyValue,
-    outcome: Done<PyValue>,
+    id: Record,
+    outcome: Done<Argument>,
     stdout: &PyStr,
     stderr: &PyStr,
-    args: Vec<PyValue>,
-    kwargs: PyDict,
-) -> PyValue {
-    let mut row = PyDict::new();
+    args: Vec<Argument>,
+    kwargs: ArgumentMap,
+) -> Record {
+    let mut row = Record::Object(Vec::new());
     row.set("id", id);
     let shown = outcome.and_then(|value| {
-        encode_owned(value).map_err(|refusal| Thrown::builtin("TypeError", &refusal))
+        encode_record(&value).map_err(|refusal| Thrown::builtin("TypeError", &refusal))
     });
     match shown {
         Ok(value) => {
-            row.set("kind", PyValue::str("value"));
+            row.set("kind", string("value"));
             row.set("value", value);
         }
         Err(thrown) => {
-            row.set("kind", PyValue::str("exception"));
-            row.set("type", PyValue::str(&thrown.raised.class));
-            row.set("message", PyValue::Str(thrown.raised.message.clone()));
-            row.set("exception_chain", thrown.chain());
+            row.set("kind", string("exception"));
+            row.set("type", string(&thrown.raised.class));
+            row.set("message", Record::String(text(&thrown.raised.message)));
+            row.set("exception_chain", thrown.chain_record());
         }
     }
-    row.set("stdout", PyValue::Str(stdout.clone()));
-    row.set("stderr", PyValue::Str(stderr.clone()));
+    row.set("stdout", Record::String(text(stdout)));
+    row.set("stderr", Record::String(text(stderr)));
     row.set(
         "args_after",
-        encode_owned(PyValue::List(args)).unwrap_or(PyValue::None),
+        encode_record(&Argument::List(args)).unwrap_or(Record::Null),
     );
     row.set(
         "kwargs_after",
-        encode(&PyValue::Dict(kwargs)).unwrap_or(PyValue::None),
+        encode_record(&Argument::Dict(kwargs)).unwrap_or(Record::Null),
     );
-    PyValue::Dict(row)
+    row
 }
 
-fn request_record(id: PyValue, message: &str) -> PyValue {
+fn request_record(id: Record, message: &str) -> Record {
     record(
         id,
         Err(Thrown::plain(Raised::from(Failure::new(
@@ -342,15 +339,8 @@ fn request_record(id: PyValue, message: &str) -> PyValue {
         &PyStr::default(),
         &PyStr::default(),
         Vec::new(),
-        PyDict::new(),
+        ArgumentMap::new(),
     )
-}
-
-fn operation_of(request: &Request) -> String {
-    match request.members.get("operation") {
-        Some(PyValue::Str(text)) => text.to_utf8().unwrap_or_default(),
-        _ => String::new(),
-    }
 }
 
 /// What a service run is configured with: the terminal width and the YAML installation.
@@ -361,18 +351,20 @@ pub struct Defaults {
 
 /// Answers one request line on `host` (the files are read and every real write goes through `host`). The streams of the record are empty:
 /// what the call wrote is whatever `host` did with it.
-pub fn answer_on(line: &PyStr, defaults: &Defaults, host: &mut dyn Host) -> PyValue {
-    let request = match parse_request(line, &["globals"]) {
+pub fn answer_on(line: &PyStr, defaults: &Defaults, host: &mut dyn Host) -> Record {
+    let request = match operation_record::request(line) {
         Ok(request) => request,
         Err(row) => return row,
     };
     let mut globals = Globals::defaults();
-    if let Some(given) = request.members.get("globals") {
-        if let Err(problem) = globals.replace_from(given) {
-            return request_record(request.id.clone(), &problem);
+    if let Some(given) = request.globals {
+        if let Err(problem) = globals.replace_from(&given) {
+            return request_record(request.id, &problem);
         }
     }
-    let outcome = match resolve_operation(&operation_of(&request)) {
+    let args: Vec<_> = request.args.into_iter().map(crate::tagged::from_json_argument).collect();
+    let kwargs = crate::tagged::json_keywords(request.kwargs);
+    let outcome = match resolve_operation(&request.operation) {
         Err(raised) => Err(Thrown::plain(raised)),
         Ok(function) => call(
             function,
@@ -381,8 +373,8 @@ pub fn answer_on(line: &PyStr, defaults: &Defaults, host: &mut dyn Host) -> PyVa
                 argv: &globals.argv,
                 columns: defaults.columns.as_deref(),
             },
-            &request.args,
-            &request.kwargs,
+            &args,
+            &kwargs,
         ),
     };
     record(
@@ -390,30 +382,28 @@ pub fn answer_on(line: &PyStr, defaults: &Defaults, host: &mut dyn Host) -> PyVa
         outcome,
         &PyStr::default(),
         &PyStr::default(),
-        request.args,
-        request.kwargs,
+        args,
+        kwargs,
     )
 }
 
 /// Answers one request line; what the call printed is in the record.
-pub fn answer(line: &PyStr, defaults: &Defaults) -> PyValue {
+pub fn answer(line: &PyStr, defaults: &Defaults) -> Record {
     let mut capture = Capture::new(defaults.profile, false);
     let mut row = answer_on(line, defaults, &mut capture);
-    if let PyValue::Dict(map) = &mut row {
-        if map.contains_key("stdout") {
-            map.set("stdout", PyValue::Str(capture.stdout.clone()));
-            map.set("stderr", PyValue::Str(capture.stderr.clone()));
-        }
+    if row.get("stdout").is_some() {
+        row.set("stdout", Record::String(text(&capture.stdout)));
+        row.set("stderr", Record::String(text(&capture.stderr)));
     }
     row
 }
 
 /// One output line of a record.
-pub fn render(row: &PyValue) -> Result<String, Failure> {
-    recipe_runtime::api::render(row)
+pub fn render(row: &Argument) -> Result<String, Failure> {
+    row.dumps_ascii()
 }
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
 pub fn evaluate_jsonl(input: &[u8], defaults: &Defaults) -> Result<Vec<u8>, Failure> {
-    crate::jsonl_program::evaluate_lines(input, &|line| answer(line, defaults))
+    operation_record::evaluate_jsonl(input, |line| answer(line, defaults))
 }

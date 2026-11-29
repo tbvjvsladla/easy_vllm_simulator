@@ -12,18 +12,19 @@
 //!   result of a parse.
 
 use super::projection::{observe_loads_points, SCOPE};
-use crate::dto::encode;
-use crate::dto_decode::decode;
+use crate::dto::encode_record;
+use agent_runtime_support::json::wire::Record;
+use crate::dto_decode::decode_record;
 use crate::parser_service::Request;
 use agent_runtime_support::text::Failure;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::pyvalue::PyValue;
+use crate::tagged::Argument;
 
 /// The one operation of this service.
 pub const OPERATION: &str = "tomllib.loads.default";
 
 /// Answers one request line.
-pub fn answer(line: &PyStr) -> PyValue {
+pub fn answer(line: &PyStr) -> Record {
     let request = match Request::read(line, SCOPE, OPERATION, &[]) {
         Ok(request) => request,
         Err(refusal) => return refusal,
@@ -31,19 +32,19 @@ pub fn answer(line: &PyStr) -> PyValue {
     let Some(dto) = request.member("input_dto") else {
         return request.refuse("malformed_request", "the request has no input_dto");
     };
-    let input = match decode(dto) {
+    let input = match decode_record(dto) {
         Ok(input) => input,
         Err(problem) => {
             return request.refuse("malformed_input_dto", &format!("input_dto: {problem}"))
         }
     };
-    let PyValue::Str(text) = input.peel() else {
+    let Argument::Str(text) = input.peel() else {
         return request.refuse(
             "non_text_input",
             "input_dto must be [\"str\", text]: the parser consumes the text its fetch returns, so no other argument type is modelled",
         );
     };
-    let Ok(input_before) = encode(&input) else {
+    let Ok(input_before) = encode_record(&input) else {
         return request.refuse(
             "malformed_input_dto",
             "input_dto is outside the typed profile",
@@ -53,7 +54,7 @@ pub fn answer(line: &PyStr) -> PyValue {
         Ok(projection) => projection,
         Err(domain) => return request.refuse(domain.name(), domain.detail()),
     };
-    let Ok(input_after) = encode(&input) else {
+    let Ok(input_after) = encode_record(&input) else {
         return request.refuse(
             "malformed_input_dto",
             "input is outside the typed profile after the call",
@@ -64,5 +65,5 @@ pub fn answer(line: &PyStr) -> PyValue {
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
 pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
-    crate::http_direct::jsonl::evaluate_lines(input, &answer)
+    recipe_runtime::operation_record::evaluate_jsonl(input, answer)
 }
