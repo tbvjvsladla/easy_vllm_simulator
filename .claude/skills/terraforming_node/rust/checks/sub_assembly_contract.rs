@@ -7,6 +7,7 @@
 //! reads, copied from this checkout, and a constitution rules file declaring the topology under test), so both topologies
 //! are checked from one checkout whatever its own rules declare.
 
+use agent_runtime_support::serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -72,6 +73,87 @@ fn launch(cwd: &Path, launcher: &str, args: &[&str]) -> Output {
         .stdin(Stdio::null())
         .output()
         .unwrap()
+}
+
+fn report_fixture(artifact_kind: &str) -> Value {
+    json!({
+        "task_id": "assemble-1",
+        "context_id": "assemble-1",
+        "turn": 1,
+        "phase": "inspect",
+        "status": "completed",
+        "node_id": "sub",
+        "self_verification": {"checks_run": ["schema"], "schema_valid": true},
+        "artifacts": [{"kind": artifact_kind, "path": "output/single/manifest.yaml"}]
+    })
+}
+
+#[test]
+fn relay_checks_extracted_reports_against_the_task_report_schema() {
+    use terraforming_runtime::relay::core::checked_task_report;
+
+    let schema = skill().join("sub_node/task-report.schema.json");
+    let invalid = Value::from(report_fixture("manifest").to_string());
+    let valid = report_fixture("other");
+    let fenced = Value::from(format!("```json\n{valid}\n```"));
+
+    for historical in [false, true] {
+        let (report, errors) = checked_task_report(&invalid, &schema, historical).unwrap();
+        assert!(report.is_null(), "{report:?}");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].starts_with("$.artifacts[0].kind:"), "{errors:?}");
+
+        let (report, errors) = checked_task_report(&fenced, &schema, historical).unwrap();
+        assert_eq!(*report, valid);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+}
+
+#[test]
+fn canary_verifies_the_extracted_task_report() {
+    let s = scratch("canary-report");
+    let cases: Value = agent_runtime_support::serde_json::from_str(
+        &std::fs::read_to_string(root().join(".claude/rust/parity/cases/tc.json")).unwrap(),
+    )
+    .unwrap();
+    let setup = &cases
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["id"] == "TC-01-verify")
+        .unwrap()["setup"];
+    write(&s.0.join("r.json"), setup["r.json"].as_str().unwrap());
+    let mut result: Value =
+        agent_runtime_support::serde_json::from_str(setup["s.json"].as_str().unwrap()).unwrap();
+
+    for (output, status, error_path) in [
+        (format!("```json\n{}\n```", report_fixture("other")), "PASS", None),
+        (
+            format!("```json\n{}\n```", report_fixture("manifest")),
+            "unproven",
+            Some("$.artifacts[0].kind:"),
+        ),
+        ("not json".into(), "unproven", Some("$: expected type")),
+    ] {
+        result["output"] = Value::from(output);
+        write(&s.0.join("s.json"), &result.to_string());
+        let out = launch(
+            &s.0,
+            "bootstrap_canary.sh",
+            &["--verify-request", "r.json", "--verify-result", "s.json"],
+        );
+        assert_eq!(out.status.code(), Some(4), "{}", text(&out.stderr));
+        let verification: Value = agent_runtime_support::serde_json::from_slice(&out.stdout).unwrap();
+        let report = &verification["task_report"];
+        assert_eq!(report["status"], status, "{verification}");
+        let errors = report["schema_errors"].as_array().unwrap();
+        if let Some(path) = error_path {
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert!(errors[0].as_str().unwrap().starts_with(path), "{errors:?}");
+        } else {
+            assert!(errors.is_empty(), "{errors:?}");
+        }
+    }
 }
 
 /// What a `--no-runtime-block` render reads from its tree, relative to the root: the scripts directory (the launcher's

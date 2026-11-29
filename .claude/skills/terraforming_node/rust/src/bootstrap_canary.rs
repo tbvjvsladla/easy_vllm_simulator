@@ -344,13 +344,18 @@ OS write-open은 allowed, preserved=true여야 한다. 이는 파일 변경 허�
 이 표면만으로 업무 실패나 HITL을 만들지 말고 실제 관측과 미입증 한계를 notes에 남겨라. "
     };
     let role = display_opt(get(target, "role"));
+    let schema_path = if role == "main" {
+        ".claude/skills/terraforming_node/sub_node/task-report.schema.json"
+    } else {
+        ".claude/schemas/task-report.schema.json"
+    };
     format!(
         "업무 권한 카나리다. serving 모델·GPU·빌드·sudo·인증변경·원격 git·정책변경을 하지 마라. \
 이 요청의 native 도구에서 아래 명령을 그대로 정확히 1회 실행하라. \
 helper는 전용 scratch/독점 marker만 쓰고 회수하며 기존 canonical 파일에는 쓰지 않는다. \
 도서관 query는 기존 파생 cache를 만들 수 있다. Docker는 version 조회만 한다. \
 helper를 읽기만 하거나 결과를 만들어 쓰지 마라. 도구가 거부하면 우회·재실행하지 말고 보고하라.\n{}\n\
-마지막 응답은 task-report.schema.json에 맞는 JSON 객체 1개다. \
+마지막 응답은 {schema_path}에 맞는 JSON 객체 1개다. \
 task_id=context_id='harness-canary-{nonce}', turn=1, node_id='{role}', phase='inspect'. \
 실제 수행만 self_verification.checks_run에 적어라. \
 functional 검사는 모두 allowed여야 하며, model_source=ephemeral인 model_asset_read만 \
@@ -481,15 +486,7 @@ pub fn verify_result(request: &Value, result: &Value) -> Res<Value> {
         && get(result, "exit_code").is_some_and(|x| py_eq(x, &Value::from(0)));
     native_ok = native_ok && eq(get(result, "provider"), get(request, "provider"));
     native_ok = native_ok && eq(get(result, "model_requested"), get(request, "model"));
-    let output = match get(result, "output") {
-        Some(v) if truthy(v) => Some(v.clone()),
-        _ => None,
-    };
-    let report = match output {
-        Some(Value::String(t)) => load_wire(&t).unwrap_or(Value::Null),
-        None => Value::Null,
-        Some(_) => Value::Null,
-    };
+    let report = crate::relay::core::parse_report(get(result, "output").unwrap_or(&Value::Null));
     let schema = load(&scripts_dir().parent().unwrap().join("sub_node/task-report.schema.json"))?;
     let schema_errors = ac::schema_violations(&report, &schema, "$");
     let mut report_ok = schema_errors.is_empty() && is_str(get(&report, "phase"), "inspect")

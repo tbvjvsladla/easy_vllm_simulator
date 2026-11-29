@@ -1589,6 +1589,21 @@ pub(super) fn parse_stored_report(output: &V, historical: bool) -> StoredJson {
     decode_report(output, |text| StoredJson::read_echo(text, historical).ok()).unwrap_or_default()
 }
 
+/// Extract a stored report and return any schema violations that prevented its acceptance.
+pub fn checked_task_report(output: &V, schema_path: &Path, historical: bool) -> Res<(StoredJson, Vec<String>)> {
+    let report = parse_stored_report(output, historical);
+    if pv::is_none(&report) {
+        return Ok((report, Vec::new()));
+    }
+    let schema = crate::agent_control::load_schema(schema_path).map_err(|m| tb(&m))?;
+    let violations = crate::agent_control::schema_violations(&report, &schema, "$");
+    if violations.is_empty() {
+        Ok((report, violations))
+    } else {
+        Ok((StoredJson::default(), violations))
+    }
+}
+
 fn decode_report<T: std::borrow::Borrow<V>>(
     output: &V,
     decode: impl Fn(&str) -> Option<T>,

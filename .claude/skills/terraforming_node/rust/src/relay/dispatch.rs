@@ -847,7 +847,7 @@ pub fn load_dispatch_outcome(repo_root: &str, doc: &V, selected_path: Option<&st
     Ok((request, result))
 }
 
-pub fn commit_dispatch_outcome(a: &Args, doc: &mut StoredJson, lp: &str, request: &V, result: &V, ended: &str, control_stderr: &str, reconciled: bool) -> Res<(StoredJson, StoredJson)> {
+pub fn commit_dispatch_outcome(a: &Args, doc: &mut StoredJson, lp: &str, request: &V, result: &V, ended: &str, control_stderr: &str, reconciled: bool) -> Res<(StoredJson, StoredJson, Vec<String>)> {
     let reservation = g(doc, "inflight").clone();
     let dispatch_id = g(&reservation, "dispatch_id").clone();
     let latest = load_ledger(lp)?;
@@ -860,17 +860,11 @@ pub fn commit_dispatch_outcome(a: &Args, doc: &mut StoredJson, lp: &str, request
     {
         return Err(Exit::msg("[relay] STOP: recovery attempt sequence changed"));
     }
-    let mut report = if pv::contains_str(g(result, "reason_codes"), RUNNER_UNAVAILABLE) {
-        StoredJson::default()
+    let (report, schema_errors) = if pv::contains_str(g(result, "reason_codes"), RUNNER_UNAVAILABLE) {
+        (StoredJson::default(), Vec::new())
     } else {
-        parse_stored_report(g(result, "output"), reconciled)
+        checked_task_report(g(result, "output"), &task_report_schema(), reconciled)?
     };
-    if reconciled && !pv::is_none(&report) {
-        let schema = crate::agent_control::load_schema(&task_report_schema()).map_err(|m| tb(&m))?;
-        if !crate::agent_control::schema_violations(&report, &schema, "$").is_empty() {
-            report = StoredJson::default();
-        }
-    }
     let meta = AttemptMeta {
         resume_declared: g(&reservation, "resume_declared").clone(),
         request_path: g(&reservation, "request_path").clone(),
@@ -939,7 +933,7 @@ pub fn commit_dispatch_outcome(a: &Args, doc: &mut StoredJson, lp: &str, request
     doc.move_exact(INFLIGHT_SCOPE, format!("{attempt_path}/task_instruction/scope{CONTROLS}"));
     pv::pop(doc, "inflight");
     save_ledger(lp, doc)?;
-    Ok((doc.subtree(&attempt_path), report))
+    Ok((doc.subtree(&attempt_path), report, schema_errors))
 }
 
 pub fn reconcile_inflight(a: &Args, doc: &mut StoredJson, lp: &str) -> Res<i32> {
@@ -957,7 +951,7 @@ pub fn reconcile_inflight(a: &Args, doc: &mut StoredJson, lp: &str) -> Res<i32> 
         say("[relay] dry-run: pass --apply to append this observed outcome and consume its dispatch");
         return Ok(0);
     }
-    let (att, report) = commit_dispatch_outcome(a, doc, lp, &request, &result, &utcnow(), "", true)?;
+    let (att, report, _) = commit_dispatch_outcome(a, doc, lp, &request, &result, &utcnow(), "", true)?;
     let crash = dispatch_crash(&att, &report);
     let rep = if truthy(&report) { (*report).clone() } else { pv::empty() };
     surface_requests(&a.repo_root, &py_str(g(doc, "context_id")), &rep, pv::int(g(&att, "attempt")).unwrap_or(0), &crash)?;
@@ -1273,7 +1267,7 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut StoredJson, lp: &str, task: &str
     if ne(&result, &durable) {
         return Err(Exit::msg("[relay] STOP: stdout result differs from durable dispatch evidence"));
     }
-    let (att, report) = commit_dispatch_outcome(a, doc, lp, &req, &result, &ended, &control_stderr, false)?;
+    let (att, report, schema_errors) = commit_dispatch_outcome(a, doc, lp, &req, &result, &ended, &control_stderr, false)?;
     let crash = dispatch_crash(&att, &report);
     let rep = if truthy(&report) { (*report).clone() } else { pv::empty() };
     let hp = surface_requests(&a.repo_root, &ctx, &rep, pv::int(g(&att, "attempt")).unwrap_or(0), &crash)?;
@@ -1391,15 +1385,17 @@ pub fn run_attempt_once(a: &mut Args, doc: &mut StoredJson, lp: &str, task: &str
     }
     if pv::is_none(&report) {
         let raw = g(&result, "output");
-        let what = if pv::is_none(raw) || py_str(raw).trim().is_empty() {
-            "출력이 비었다(서브가 아무것도 돌려주지 않았거나 전송이 실패했다)".to_string()
+        let what = if !schema_errors.is_empty() {
+            format!("task-report 스키마에 맞지 않는다 — {}", schema_errors[..schema_errors.len().min(3)].join("; "))
+        } else if pv::is_none(raw) || py_str(raw).trim().is_empty() {
+            "서브 리포트(JSON) 없음 — 출력이 비었다(서브가 아무것도 돌려주지 않았거나 전송이 실패했다)".to_string()
         } else {
-            format!("출력 {}자가 왔지만 그 안에서 JSON 객체를 찾지 못했다", py_str(raw).chars().count())
+            format!("서브 리포트(JSON) 없음 — 출력 {}자가 왔지만 그 안에서 JSON 객체를 찾지 못했다", py_str(raw).chars().count())
         };
         let codes: Vec<String> = items(g(&att, "reason_codes")).iter().map(py_str).collect();
         let codes = if codes.is_empty() { "-".to_string() } else { codes.join(",") };
         say(&format!(
-            "[relay] ⚠ 서브 리포트(JSON) 없음 — {what}. control={} codes={codes}. 성공으로 집계하지 않는다.",
+            "[relay] ⚠ {what}. control={} codes={codes}. 성공으로 집계하지 않는다.",
             py_str(g(&att, "control_status"))
         ));
         if !control_stderr.is_empty() {
