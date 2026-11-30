@@ -10,15 +10,17 @@
 //! raw (R49C07..C12, C15); the remaining stdlib lines (`json/__init__.py` 335, `json/decoder.py` 340 and 353) are the 3.12.3
 //! source lines of the same functions and are *derived*, not observed (see `PORTING.md`).
 
-use crate::pyprofile::{fs_decode, fs_path};
+use crate::pyprofile::{fs_path, path_points, trim_space};
 use crate::topology::{abspath, Frame};
 use agent_runtime_support::decimal::BigInt;
+use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::{self, Record, Text};
+use agent_runtime_support::repr_text::exact::repr_code_points;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::text::decode_file_utf8;
+use std::borrow::Cow;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The segments `REQUEST_SCHEMA = os.path.join(REPO, ".claude", "schemas", "agent-control-request.schema.json")` joins.
 pub const REQUEST_SCHEMA_SEGMENTS: [&str; 3] =
@@ -248,12 +250,16 @@ fn string(value: &str) -> Record {
 }
 
 impl Raised {
-    fn new(class: &'static str, message: PyStr, frames: Vec<Frame>) -> Raised {
+    fn new(class: &'static str, message: &str, frames: Vec<Frame>) -> Raised {
+        Self::with_text(class, Text::from(message), frames)
+    }
+
+    fn with_text(class: &'static str, message: Text<'_>, frames: Vec<Frame>) -> Raised {
         Raised {
             class,
-            ctor: vec![text_arg(&message)],
+            ctor: vec![ExceptionArgument::Json(Record::String(message.clone().into_owned()))],
             ctor_kwargs: Box::default(),
-            message,
+            message: message.into(),
             context: None,
             suppress_context: false,
             frames,
@@ -290,24 +296,12 @@ impl From<Raised> for Failure {
     }
 }
 
-fn exit(message: PyStr, frames: Vec<Frame>) -> Raised {
-    Raised::new("SystemExit", message, frames)
+fn exit(message: String, frames: Vec<Frame>) -> Raised {
+    Raised::with_text("SystemExit", Text::from(message), frames)
 }
 
-fn fail_text(body: &str) -> PyStr {
-    PyStr::new(&format!("{FAIL_PREFIX}{body}"))
-}
-
-fn join(parts: &[&PyStr]) -> PyStr {
-    let mut out = PyStr::new("");
-    for part in parts {
-        out.push_py(part);
-    }
-    out
-}
-
-fn text(value: &str) -> PyStr {
-    PyStr::new(value)
+fn fail_text(body: &str) -> String {
+    format!("{FAIL_PREFIX}{body}")
 }
 
 // ── paths ──────────────────────────────────────────────────────────────
@@ -349,7 +343,34 @@ fn os_class(errno: i32) -> &'static str {
     }
 }
 
-fn os_raised(error: &std::io::Error, filename: Option<&PyStr>, frames: Vec<Frame>) -> Raised {
+#[derive(Clone, Copy)]
+enum SchemaPath<'a> {
+    Native(&'a Path),
+    Legacy(&'a PyStr),
+}
+
+impl<'a> SchemaPath<'a> {
+    fn diagnostic_text(self) -> Text<'static> {
+        match self {
+            Self::Native(path) => {
+                Text::from_code_points(path_points(path.as_os_str().as_bytes()).collect())
+            }
+            Self::Legacy(text) => Text::from(text),
+        }
+    }
+
+    fn open_path(self) -> Result<Cow<'a, Path>, Failure> {
+        match self {
+            Self::Native(path) => {
+                check_path_nul(path)?;
+                Ok(Cow::Borrowed(path))
+            }
+            Self::Legacy(text) => os_path(text).map(Cow::Owned),
+        }
+    }
+}
+
+fn os_raised(error: &std::io::Error, filename: Option<SchemaPath<'_>>, frames: Vec<Frame>) -> Raised {
     let errno = error.raw_os_error().unwrap_or(0);
     let shown = error.to_string();
     let strerror = shown
@@ -359,10 +380,11 @@ fn os_raised(error: &std::io::Error, filename: Option<&PyStr>, frames: Vec<Frame
         .to_string();
     let mut message = format!("[Errno {errno}] {strerror}");
     let mut ctor = vec![integer_arg(errno), ExceptionArgument::Json(string(&strerror))];
-    if let Some(name) = filename {
+    if let Some(path) = filename {
+        let name = path.diagnostic_text();
         message.push_str(": ");
-        message.push_str(&name.repr());
-        ctor.push(text_arg(name));
+        message.push_str(&repr_code_points(name.code_points(), 0));
+        ctor.push(ExceptionArgument::Json(Record::String(name)));
     }
     Raised {
         class: os_class(errno),
@@ -379,7 +401,7 @@ fn os_path(path: &PyStr) -> Result<PathBuf, Failure> {
     let path = fs_path(path).map_err(|failure| {
         let mut raised = Raised::new(
             "UnicodeEncodeError",
-            PyStr::new(&failure.message),
+            &failure.message,
             vec![frame_open()],
         );
         raised.ctor = vec![
@@ -391,17 +413,22 @@ fn os_path(path: &PyStr) -> Result<PathBuf, Failure> {
         ];
         raised
     })?;
-    if path.as_os_str().as_bytes().contains(&0) {
-        return Err(
-            Raised::new("ValueError", text("embedded null byte"), vec![frame_open()]).into(),
-        );
-    }
+    check_path_nul(&path)?;
     Ok(path)
 }
 
+fn check_path_nul(path: &Path) -> Result<(), Failure> {
+    if path.as_os_str().as_bytes().contains(&0) {
+        return Err(
+            Raised::new("ValueError", "embedded null byte", vec![frame_open()]).into(),
+        );
+    }
+    Ok(())
+}
+
 /// `open(path, encoding="utf-8")` then `json.load`: the decoded document.
-fn load_document(path: &PyStr) -> Result<String, Failure> {
-    let os = os_path(path)?;
+fn load_document(path: SchemaPath<'_>) -> Result<String, Failure> {
+    let os = path.open_path()?;
     let mut file = std::fs::File::open(os)
         .map_err(|error| os_raised(&error, Some(path), vec![frame_open()]))?;
     let mut bytes = Vec::new();
@@ -425,7 +452,7 @@ fn load_document(path: &PyStr) -> Result<String, Failure> {
             let mut frames = frames_json_load();
             frames.push(stdlib("<frozen codecs>", 322, "decode", "", ""));
             let mut raised =
-                Raised::new("UnicodeDecodeError", PyStr::new(&error.to_string()), frames);
+                Raised::new("UnicodeDecodeError", &error.to_string(), frames);
             raised.ctor = vec![
                 ExceptionArgument::Json(string("utf-8")),
                 ExceptionArgument::Bytes(bytes.to_vec()),
@@ -458,7 +485,7 @@ fn json_raised(error: &wire::Error, doc: &str) -> Raised {
                 JsonSite::Scanner
             };
             let hides_stop = matches!(site, JsonSite::ExpectingValue);
-            let mut raised = Raised::new("JSONDecodeError", PyStr::new(&shown), frames_json(site));
+            let mut raised = Raised::new("JSONDecodeError", &shown, frames_json(site));
             raised.ctor = vec![
                 ExceptionArgument::Json(string(message)),
                 ExceptionArgument::Json(string(doc)),
@@ -466,7 +493,7 @@ fn json_raised(error: &wire::Error, doc: &str) -> Raised {
             ];
             if hides_stop {
                 let mut stop =
-                    Raised::new("StopIteration", PyStr::new(&position.to_string()), vec![]);
+                    Raised::new("StopIteration", &position.to_string(), vec![]);
                 stop.ctor = vec![integer_arg(*position)];
                 raised.context = Some(Box::new(stop));
                 raised.suppress_context = true;
@@ -475,7 +502,7 @@ fn json_raised(error: &wire::Error, doc: &str) -> Raised {
         }
         wire::Error::IntegerTooLong { .. } => Raised::new(
             "ValueError",
-            PyStr::new(&error.to_string()),
+            &error.to_string(),
             frames_json(JsonSite::Scanner),
         ),
         wire::Error::TooDeep { .. } => {
@@ -483,7 +510,7 @@ fn json_raised(error: &wire::Error, doc: &str) -> Raised {
             let body = shown.strip_prefix("RecursionError: ").unwrap_or(&shown);
             Raised::new(
                 "RecursionError",
-                PyStr::new(body),
+                body,
                 frames_json(JsonSite::Scanner),
             )
         }
@@ -500,7 +527,7 @@ fn attribute_error(owner_value: Record, frame: Frame) -> Raised {
         "'{}' object has no attribute 'get'",
         owner_value.type_name()
     );
-    let mut raised = Raised::new("AttributeError", PyStr::new(&message), vec![frame]);
+    let mut raised = Raised::new("AttributeError", &message, vec![frame]);
     raised.ctor_kwargs = Box::new(vec![
         ("name", string("get")),
         ("obj", owner_value),
@@ -526,8 +553,8 @@ fn schema_object<'a>(
 
 // ── schema_cap ─────────────────────────────────────────────────────────────
 
-pub fn schema_cap_at(field: &str, path: &std::path::Path) -> Result<SchemaCap, Failure> {
-    read_schema_cap(field, &fs_decode(path.as_os_str().as_bytes()))
+pub fn schema_cap_at(field: &str, path: &Path) -> Result<SchemaCap, Failure> {
+    read_schema_cap(field, SchemaPath::Native(path))
 }
 
 pub enum SchemaCap {
@@ -566,7 +593,7 @@ impl SchemaCap {
     }
 }
 
-fn read_schema_cap(field: &str, path: &PyStr) -> Result<SchemaCap, Failure> {
+fn read_schema_cap(field: &str, path: SchemaPath<'_>) -> Result<SchemaCap, Failure> {
     let source = load_document(path)?;
     let document = wire::from_str(&source).map_err(|error| json_raised(&error, &source))?;
     let fields = schema_fields(document.root(), frame_doc_get())?;
@@ -584,19 +611,15 @@ fn read_schema_cap(field: &str, path: &PyStr) -> Result<SchemaCap, Failure> {
             _ => {}
         }
     }
-    let message = join(&[
-        &text(&format!("{FAIL_PREFIX}요청 스키마에서 ")),
-        &text(field),
-        &text(" 상한을 읽지 못했다 — "),
-        path,
-    ]);
+    let mut message = Text::from(format!("{FAIL_PREFIX}요청 스키마에서 {field} 상한을 읽지 못했다 — "));
+    message.extend_code_points(path.diagnostic_text().code_points());
     let frame = owner(
         44,
         "schema_cap",
         "raise SystemExit(f\"[turn-budget] FAIL: 요청 스키마에서 {field} 상한을 읽지 못했다 — {path}\")",
         "",
     );
-    Err(exit(message, vec![frame]).into())
+    Err(Raised::with_text("SystemExit", message, vec![frame]).into())
 }
 
 // ── declare ───────────────────────────────────────────────────────────
@@ -621,7 +644,7 @@ impl<'a> From<Option<&'a BigInt>> for Amount<'a> {
 struct Inputs<'a> {
     max_turns: Amount<'a>,
     timeout_seconds: Amount<'a>,
-    source: &'a PyStr,
+    source: &'a Text<'a>,
     unit: &'a str,
 }
 
@@ -662,10 +685,10 @@ pub fn declare_native(
         Inputs {
             max_turns: max_turns.into(),
             timeout_seconds: timeout_seconds.into(),
-            source,
+            source: &Text::from(source),
             unit: "native_turns",
         },
-        default_schema,
+        SchemaPath::Legacy(default_schema),
     )
 }
 
@@ -675,23 +698,23 @@ pub fn declare_request(
     timeout_seconds: &agent_runtime_support::serde_json::Value,
     source: &str,
     unit: &str,
-    path: &std::path::Path,
+    path: &Path,
 ) -> Result<DeclaredBudget, Failure> {
     declare_values(
         &Record::from(max_turns.clone()),
         &Record::from(timeout_seconds.clone()),
-        &PyStr::new(source),
+        &Text::from(source),
         unit,
-        &fs_decode(path.as_os_str().as_bytes()),
+        SchemaPath::Native(path),
     )
 }
 
 fn declare_values(
     max_turns: &Record,
     timeout_seconds: &Record,
-    source: &PyStr,
+    source: &Text<'_>,
     unit: &str,
-    schema: &PyStr,
+    schema: SchemaPath<'_>,
 ) -> Result<DeclaredBudget, Failure> {
     fn integer(value: &Record) -> Option<BigInt> {
         match value {
@@ -719,7 +742,7 @@ fn declare_values(
     )
 }
 
-fn declare_budget(inputs: Inputs<'_>, default_schema: &PyStr) -> Result<DeclaredBudget, Failure> {
+fn declare_budget(inputs: Inputs<'_>, default_schema: SchemaPath<'_>) -> Result<DeclaredBudget, Failure> {
     // Read both schema fields in the original order before checking the unit or values.
     let max_turns = read_schema_cap("max_turns", default_schema).map_err(|failure| {
         under_failure(
@@ -779,8 +802,8 @@ fn declare_budget(inputs: Inputs<'_>, default_schema: &PyStr) -> Result<Declared
             &max_turns,
         )?)
     };
-    let source = inputs.source.strip();
-    if source.is_empty() {
+    let source = trimmed_source(inputs.source);
+    if source.code_points().next().is_none() {
         return Err(exit(
             fail_text("예산 출처(source)가 비어 있다 — 값 옆에 출처를 적는다."),
             vec![declare_frame(
@@ -793,9 +816,20 @@ fn declare_budget(inputs: Inputs<'_>, default_schema: &PyStr) -> Result<Declared
     Ok(DeclaredBudget {
         max_turns: max_turns.cloned(),
         timeout_seconds: timeout_seconds.clone(),
-        source,
+        source: source.into(),
         wall_time,
     })
+}
+
+fn trimmed_source<'a>(text: &'a Text<'_>) -> Text<'a> {
+    if let Some(text) = text.as_str() {
+        return Text::from(text.trim_matches(trim_space));
+    }
+    let points: Vec<_> = text.code_points().collect();
+    let nonspace = |point: &u32| !char::from_u32(*point).is_some_and(trim_space);
+    let start = points.iter().position(nonspace).unwrap_or(points.len());
+    let end = points.iter().rposition(nonspace).map_or(start, |last| last + 1);
+    Text::from_code_points(points[start..end].to_vec())
 }
 
 fn validate_amount<'a>(
@@ -837,12 +871,10 @@ fn validate_amount<'a>(
         return Ok(value);
     }
     let shown = checked_integer_text(value, &frames)?;
-    let cap = text(&cap.display());
-    let message = join(&[
-        &text(&format!("{FAIL_PREFIX}{key}={shown} 가 전송 상한 ")),
-        &cap,
-        &text(" 을 넘는다(요청 스키마).\n  → 상한에서 모자란다면 예산 문제가 아니라 **과업을 더 작게 쪼개라는 신호**다(scope ⊥ budget)."),
-    ]);
+    let message = fail_text(&format!(
+        "{key}={shown} 가 전송 상한 {} 을 넘는다(요청 스키마).\n  → 상한에서 모자란다면 예산 문제가 아니라 **과업을 더 작게 쪼개라는 신호**다(scope ⊥ budget).",
+        cap.display()
+    ));
     Err(exit(message, frames.to_vec()).into())
 }
 
@@ -851,7 +883,7 @@ fn checked_integer_text(value: &BigInt, frames: &[Frame]) -> Result<String, Rais
     if decimal.trim_start_matches('-').len() > MAX_INT_DIGITS {
         return Err(Raised::new(
             "ValueError",
-            text("Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit"),
+            "Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit",
             frames.to_vec(),
         ));
     }
@@ -869,7 +901,7 @@ fn under_failure(failure: Failure, caller: Frame) -> Failure {
 /// The document `--caps` dumps: both caps read from the schema now and the source line naming the schema.
 pub fn caps_document(default_schema: &PyStr) -> Result<CapsReport, Failure> {
     let call = |line: u32, code: &'static str, field: &'static str, expr: &'static str| {
-        read_schema_cap(field, default_schema)
+        read_schema_cap(field, SchemaPath::Legacy(default_schema))
             .map_err(|failure| under_failure(failure, owner(line, "main", code, expr)))
     };
     let max_turns = call(
@@ -919,10 +951,9 @@ pub fn self_test<E>(
     emit: &mut dyn FnMut(&PyStr, PrintSite) -> Result<(), E>,
 ) -> Result<i32, SelfTestStop<E>> {
     let mut ok = true;
-    let mut chk = |cond: bool, label: &PyStr, at: PrintSite| -> Result<(), SelfTestStop<E>> {
-        let mut line = PyStr::new(if cond { "  [PASS] " } else { "  [FAIL] " });
-        line.push_py(label);
-        emit(&line, at).map_err(|error| SelfTestStop::Print(error, at))?;
+    let mut chk = |cond: bool, label: &str, at: PrintSite| -> Result<(), SelfTestStop<E>> {
+        let prefix = if cond { "  [PASS] " } else { "  [FAIL] " };
+        emit(&PyStr::new(&format!("{prefix}{label}")), at).map_err(|error| SelfTestStop::Print(error, at))?;
         ok = ok && cond;
         Ok(())
     };
@@ -933,23 +964,17 @@ pub fn self_test<E>(
     };
 
     // tripwire: the module namespace never holds the revived grade-table names (the importer's own names when it marshals them)
-    let standalone: Vec<PyStr> = STANDALONE_GLOBALS
-        .iter()
-        .map(|name| PyStr::new(name))
-        .collect();
     let revived = Record::Array(
-        revived_names(module_names.unwrap_or(&standalone))
-            .iter()
-            .map(record_text)
-            .collect(),
+        REVIVABLE_NAMES.iter().filter(|name| {
+            match module_names {
+                Some(names) => names.iter().any(|known| known.equals(name)),
+                None => STANDALONE_GLOBALS.contains(name),
+            }
+        }).map(|name| string(name)).collect(),
     );
     chk(
         !revived.is_truthy(),
-        &join(&[
-            &text("등급표·증액계수·정지한계가 되살아나지 않았다(발견 "),
-            &PyStr::new(&revived.repr()),
-            &text(")"),
-        ]),
+        &format!("등급표·증액계수·정지한계가 되살아나지 않았다(발견 {})", revived.repr()),
         site(
             105,
             "chk(revived == [], f\"등급표·증액계수·정지한계가 되살아나지 않았다(발견 {revived})\")",
@@ -957,9 +982,10 @@ pub fn self_test<E>(
     )?;
 
     const CAPS_LINE: &str = "caps = {\"max_turns\": schema_cap(\"max_turns\"), \"timeout_seconds\": schema_cap(\"timeout_seconds\")}";
-    let max_turns_cap = read_schema_cap("max_turns", default_schema)
+    let schema = SchemaPath::Legacy(default_schema);
+    let max_turns_cap = read_schema_cap("max_turns", schema)
         .map_err(|f| wrap(f, 107, CAPS_LINE, "schema_cap(\"max_turns\")"))?;
-    let timeout_cap = read_schema_cap("timeout_seconds", default_schema)
+    let timeout_cap = read_schema_cap("timeout_seconds", schema)
         .map_err(|f| wrap(f, 107, CAPS_LINE, "schema_cap(\"timeout_seconds\")"))?;
     let caps_record = |turns, timeout| Record::Object(vec![
         ("max_turns".to_owned().into(), turns),
@@ -968,10 +994,7 @@ pub fn self_test<E>(
     let caps = caps_record(max_turns_cap.to_record(), timeout_cap.to_record());
     chk(
         caps == caps_record(record_integer(100), record_integer(3600)),
-        &join(&[
-            &text("상한을 요청 스키마에서 읽는다(상수 복제 ✗) → "),
-            &PyStr::new(&caps.repr()),
-        ]),
+        &format!("상한을 요청 스키마에서 읽는다(상수 복제 ✗) → {}", caps.repr()),
         site(
             108,
             "chk(caps == {\"max_turns\": 100, \"timeout_seconds\": 3600},",
@@ -979,7 +1002,7 @@ pub fn self_test<E>(
     )?;
 
     let call = |max_turns: Record, timeout: Record, source: &str, unit: &str| {
-        declare_values(&max_turns, &timeout, &PyStr::new(source), unit, default_schema)
+        declare_values(&max_turns, &timeout, &Text::from(source), unit, schema)
             .map(|budget| budget.to_record())
     };
     let native = "native_turns";
@@ -1001,7 +1024,7 @@ pub fn self_test<E>(
     chk(
         declared.get("max_turns") == Some(&record_integer(24))
             && declared.get("timeout_seconds") == Some(&record_integer(1800)),
-        &text("선언한 값이 그대로 나온다(재계산·보정 ✗)"),
+        "선언한 값이 그대로 나온다(재계산·보정 ✗)",
         site(
             112,
             "chk(d[\"max_turns\"] == 24 and d[\"timeout_seconds\"] == 1800,",
@@ -1011,7 +1034,7 @@ pub fn self_test<E>(
         .and_then(Text::as_str).is_some_and(|source| source.contains("원장"));
     chk(
         has_origin,
-        &text("값 옆에 출처가 남는다"),
+        "값 옆에 출처가 남는다",
         site(
             114,
             "chk(\"원장\" in d[\"source\"], \"값 옆에 출처가 남는다\")",
@@ -1026,7 +1049,7 @@ pub fn self_test<E>(
         (Record::String("10".to_owned().into()), "문자열"),
     ];
     for (bad, label) in bad_values {
-        let label_pass = join(&[&text(label), &text(" max_turns → fail-loud")]);
+        let label_pass = format!("{label} max_turns → fail-loud");
         match call(bad, record_integer(600), "s", native) {
             Ok(_) => chk(
                 false,
@@ -1050,10 +1073,10 @@ pub fn self_test<E>(
     }
 
     match call(record_integer(10), Record::Null, "s", native) {
-        Ok(_) => chk(false, &text("timeout 미선언 → fail-loud"), site(124, "chk(False, \"timeout 미선언 → fail-loud\")"))?,
+        Ok(_) => chk(false, "timeout 미선언 → fail-loud", site(124, "chk(False, \"timeout 미선언 → fail-loud\")"))?,
         Err(Failure::Raised(raised)) if raised.is_system_exit() => chk(
             raised.message.to_utf8().is_some_and(|m| m.contains("scope ⊥ budget")),
-            &text("timeout 미선언 → fail-loud(두 규율을 함께 말한다)"),
+            "timeout 미선언 → fail-loud(두 규율을 함께 말한다)",
             site(126, "chk(\"scope ⊥ budget\" in str(e), \"timeout 미선언 → fail-loud(두 규율을 함께 말한다)\")"),
         )?,
         Err(failure) => {
@@ -1068,7 +1091,7 @@ pub fn self_test<E>(
     match call(over, record_integer(600), "s", native) {
         Ok(_) => chk(
             false,
-            &text("상한 초과 → fail-loud"),
+            "상한 초과 → fail-loud",
             site(129, "chk(False, \"상한 초과 → fail-loud\")"),
         )?,
         Err(Failure::Raised(raised)) if raised.is_system_exit() => chk(
@@ -1076,7 +1099,7 @@ pub fn self_test<E>(
                 .message
                 .to_utf8()
                 .is_some_and(|m| m.contains("쪼개라")),
-            &text("상한 초과는 증액이 아니라 **과업 분할**을 지시한다"),
+            "상한 초과는 증액이 아니라 **과업 분할**을 지시한다",
             site(
                 131,
                 "chk(\"쪼개라\" in str(e), \"상한 초과는 증액이 아니라 **과업 분할**을 지시한다\")",
@@ -1095,12 +1118,12 @@ pub fn self_test<E>(
     match call(record_integer(10), record_integer(600), "   ", native) {
         Ok(_) => chk(
             false,
-            &text("출처 없는 선언 → fail-loud"),
+            "출처 없는 선언 → fail-loud",
             site(134, "chk(False, \"출처 없는 선언 → fail-loud\")"),
         )?,
         Err(Failure::Raised(raised)) if raised.is_system_exit() => chk(
             true,
-            &text("출처 없는 선언 → fail-loud(출처 표시 규율)"),
+            "출처 없는 선언 → fail-loud(출처 표시 규율)",
             site(
                 136,
                 "chk(True, \"출처 없는 선언 → fail-loud(출처 표시 규율)\")",
@@ -1134,7 +1157,7 @@ pub fn self_test<E>(
         && wall.get("max_dispatches").is_none();
     chk(
         wall_ok,
-        &text("Codex wall-time declaration requires no cumulative dispatch count"),
+        "Codex wall-time declaration requires no cumulative dispatch count",
         site(
             139,
             "chk(wall[\"budget_unit\"] == \"wall_time\" and \"max_dispatches\" not in wall,",
@@ -1151,7 +1174,7 @@ pub fn self_test<E>(
     })?;
     chk(
         legacy.get("max_dispatches").is_none(),
-        &text("new budgets do not emit a legacy dispatch count"),
+        "new budgets do not emit a legacy dispatch count",
         site(142, "chk(\"max_dispatches\" not in legacy, \"new budgets do not emit a legacy dispatch count\")"),
     )?;
     for (max_turns, timeout) in [
@@ -1161,7 +1184,7 @@ pub fn self_test<E>(
         match call(max_turns, timeout, "negative", "wall_time") {
             Ok(_) => chk(
                 false,
-                &text("Codex missing timeout or native turn cap rejected"),
+                "Codex missing timeout or native turn cap rejected",
                 site(
                     147,
                     "chk(False, \"Codex missing timeout or native turn cap rejected\")",
@@ -1169,7 +1192,7 @@ pub fn self_test<E>(
             )?,
             Err(Failure::Raised(raised)) if raised.is_system_exit() => chk(
                 true,
-                &text("Codex missing timeout or native turn cap rejected"),
+                "Codex missing timeout or native turn cap rejected",
                 site(
                     149,
                     "chk(True, \"Codex missing timeout or native turn cap rejected\")",
@@ -1186,15 +1209,15 @@ pub fn self_test<E>(
         }
     }
 
-    let summary = text(if ok {
+    let summary = if ok {
         "self-test: PASS"
     } else {
         "self-test: FAIL"
-    });
+    };
     let at = site(
         151,
         "print(\"self-test: %s\" % (\"PASS\" if ok else \"FAIL\"))",
     );
-    emit(&summary, at).map_err(|error| SelfTestStop::Print(error, at))?;
+    emit(&PyStr::new(summary), at).map_err(|error| SelfTestStop::Print(error, at))?;
     Ok(if ok { 0 } else { EXIT_SELF_TEST_FAILED })
 }

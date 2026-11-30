@@ -4,9 +4,10 @@
 
 use crate::scan_node::{
     as_str, attribute_error, dict_get, dict_get_or, dict_of, equals_text, is_none, or,
-    platform_preset, raise, scalar_text, shown, subscript, text, yaml_str, yaml_text, Failure, Res, ScanTopology,
+    platform_preset, raise, scalar_text, shown, subscript, text, yaml_text, Failure, Res, ScanTopology,
 };
 use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
+use agent_runtime_support::json::wire::Text;
 use crate::scan_node_fixture::{FixtureFields, FixtureValue};
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::{Map, Value};
@@ -581,50 +582,50 @@ pub struct ManifestScan<'a> {
 }
 
 struct NodeBlock {
-    role: PyStr,
-    host: PyStr,
-    node_id: Option<PyStr>,
-    hostname: PyStr,
-    ssh_user: Option<PyStr>,
-    work_dir: Option<PyStr>,
+    role: Text<'static>,
+    host: Text<'static>,
+    node_id: Option<Text<'static>>,
+    hostname: Text<'static>,
+    ssh_user: Option<Text<'static>>,
+    work_dir: Option<Text<'static>>,
     is_sub: bool,
-    verified: Option<[PyStr; 3]>,
+    verified: Option<[Text<'static>; 3]>,
 }
 
 struct ManifestBlock {
     topo: &'static str,
-    scanned_at: PyStr,
-    cpu_arch: PyStr,
-    cuda: PyStr,
-    gpus: PyStr,
-    gpu_model: PyStr,
-    driver: PyStr,
-    memory_model: PyStr,
-    vram: PyStr,
-    compute: PyStr,
-    model_source: Option<PyStr>,
-    nas: Option<PyStr>,
-    egress: Option<PyStr>,
+    scanned_at: Text<'static>,
+    cpu_arch: Text<'static>,
+    cuda: Text<'static>,
+    gpus: Text<'static>,
+    gpu_model: Text<'static>,
+    driver: Text<'static>,
+    memory_model: Text<'static>,
+    vram: Text<'static>,
+    compute: Text<'static>,
+    model_source: Option<Text<'static>>,
+    nas: Option<Text<'static>>,
+    egress: Option<Text<'static>>,
     nodes: Vec<NodeBlock>,
     empty_roster: bool,
-    ic_type: PyStr,
-    hcas: PyStr,
-    gid: PyStr,
-    socket: PyStr,
-    mtu: PyStr,
-    bandwidth: PyStr,
+    ic_type: Text<'static>,
+    hcas: Text<'static>,
+    gid: Text<'static>,
+    socket: Text<'static>,
+    mtu: Text<'static>,
+    bandwidth: Text<'static>,
     bandwidth_source: &'static str,
     preset: &'static str,
     preset_source: String,
 }
 
-fn null_text() -> PyStr {
-    PyStr::new("null")
+fn null_text() -> Text<'static> {
+    Text::from("null")
 }
 
-fn quote_verbatim(value: &PyStr) -> PyStr {
-    let mut quoted = PyStr::new("\"");
-    quoted.push_py(value);
+fn quote_verbatim(value: &Text<'_>) -> Text<'static> {
+    let mut quoted = Text::from("\"");
+    quoted.push_text(value);
     quoted.push_str("\"");
     quoted
 }
@@ -633,12 +634,12 @@ fn present_text(value: &Option<PyStr>) -> Option<&PyStr> {
     value.as_ref().filter(|text| !text.is_empty())
 }
 
-fn yaml_utf8(value: Option<&str>) -> PyStr {
-    yaml_text(value.map(PyStr::new).as_ref())
+fn yaml_utf8(value: Option<&str>) -> Text<'static> {
+    yaml_text(value.map(Text::from).as_ref())
 }
 
-fn scalar(value: Option<&str>) -> PyStr {
-    value.map_or_else(null_text, PyStr::new)
+fn scalar(value: Option<&str>) -> Text<'static> {
+    value.map_or_else(null_text, |text| Text::from(text.to_owned()))
 }
 
 fn model_source(value: &PyStr) -> bool {
@@ -649,9 +650,17 @@ fn model_source(value: &PyStr) -> bool {
 
 /// Render the observed scan without reading its serialized JSON report.
 pub fn emit_observed_manifest(scan: &ManifestScan<'_>, clock: &dyn Clock) -> Res<PyStr> {
+    Ok(render_observed(scan, Text::from(&clock.local_hour())).into())
+}
+
+/// Render the observed scan with a supplied local hour.
+pub fn emit_observed_manifest_text(scan: &ManifestScan<'_>, local_hour: &str) -> Text<'static> {
+    render_observed(scan, Text::from(local_hour.to_owned()))
+}
+
+fn render_observed(scan: &ManifestScan<'_>, scanned_at: Text<'static>) -> Text<'static> {
     let hw = scan.hardware;
     let ic = scan.interconnect;
-    let scanned_at = clock.local_hour();
     let (preset, preset_source) =
         platform_preset(hw.gpu_model.as_deref());
     let nodes = scan
@@ -660,17 +669,17 @@ pub fn emit_observed_manifest(scan: &ManifestScan<'_>, clock: &dyn Clock) -> Res
         .map(|node| {
             let is_sub = node.role == "sub";
             let hostname = if is_sub && present_text(&node.hostname).is_none() {
-                PyStr::new("__REQUIRED__")
+                Text::from("__REQUIRED__")
             } else {
-                yaml_text(node.hostname.as_ref())
+                yaml_text(node.hostname.as_ref().map(Text::from).as_ref())
             };
             NodeBlock {
-                role: PyStr::new(node.role),
-                host: node.host.clone(),
-                node_id: present_text(&node.node_id).map(|text| yaml_text(Some(text))),
+                role: Text::from(node.role),
+                host: Text::from(&node.host),
+                node_id: present_text(&node.node_id).map(|text| yaml_text(Some(&Text::from(text)))),
                 hostname,
-                ssh_user: present_text(&node.ssh_user).map(|text| yaml_text(Some(text))),
-                work_dir: present_text(&node.work_dir).map(|text| yaml_text(Some(text))),
+                ssh_user: present_text(&node.ssh_user).map(|text| yaml_text(Some(&Text::from(text)))),
+                work_dir: present_text(&node.work_dir).map(|text| yaml_text(Some(&Text::from(text)))),
                 is_sub,
                 verified: scan.verified_peer.filter(|_| is_sub).map(|peer| {
                     [
@@ -682,18 +691,18 @@ pub fn emit_observed_manifest(scan: &ManifestScan<'_>, clock: &dyn Clock) -> Res
             }
         })
         .collect();
-    Ok(render_manifest(ManifestBlock {
+    render_manifest(ManifestBlock {
         topo: if scan.topology.equals("multi") {
             "multi"
         } else {
             "single"
         },
         scanned_at,
-        cpu_arch: PyStr::new(hw.cpu_arch.as_deref().unwrap_or("None")),
+        cpu_arch: Text::from(hw.cpu_arch.clone().unwrap_or_else(|| "None".to_owned())),
         cuda: hw
             .cuda
             .as_deref()
-            .map_or_else(null_text, |version| quote_verbatim(&PyStr::new(version))),
+            .map_or_else(null_text, |version| quote_verbatim(&Text::from(version))),
         gpus: scalar(hw.gpus_per_node.as_ref().map(|count| count.as_decimal())),
         gpu_model: yaml_utf8(hw.gpu_model.as_deref()),
         driver: yaml_utf8(hw.driver.as_deref()),
@@ -703,22 +712,22 @@ pub fn emit_observed_manifest(scan: &ManifestScan<'_>, clock: &dyn Clock) -> Res
         model_source: scan
             .model_source
             .filter(|source| model_source(source))
-            .cloned(),
+            .map(Text::from),
         nas: scan
             .nas_model_path
             .filter(|path| !path.is_empty())
-            .map(|text| yaml_text(Some(text))),
-        egress: scan.egress.map(PyStr::new),
+            .map(|text| yaml_text(Some(&Text::from(text)))),
+        egress: scan.egress.map(|text| Text::from(text.to_owned())),
         nodes,
         empty_roster: scan.nodes.is_empty(),
-        ic_type: PyStr::new(if ic.present() {
+        ic_type: Text::from(if ic.present() {
             "RoCE v2"
         } else {
             "generic-ethernet"
         }),
-        hcas: PyStr::new(&format!("[{}]", ic.hcas.join(", "))),
+        hcas: Text::from(format!("[{}]", ic.hcas.join(", "))),
         gid: if ic.present() {
-            PyStr::new(&ic.deployed_gid_text())
+            Text::from(ic.deployed_gid_text())
         } else {
             null_text()
         },
@@ -726,11 +735,11 @@ pub fn emit_observed_manifest(scan: &ManifestScan<'_>, clock: &dyn Clock) -> Res
         mtu: scalar(ic.mtu_decimal()),
         bandwidth: scan
             .bandwidth
-            .map_or_else(null_text, |value| PyStr::new(&float_repr(value))),
+            .map_or_else(null_text, |value| Text::from(float_repr(value))),
         bandwidth_source: bandwidth_source(scan.bandwidth.is_some()),
         preset,
         preset_source,
-    }))
+    })
 }
 
 fn bandwidth_source(measured: bool) -> &'static str {
@@ -741,24 +750,29 @@ fn bandwidth_source(measured: bool) -> &'static str {
     }
 }
 
-fn nullable(value: &FixtureValue) -> PyStr {
+fn nullable(value: &FixtureValue) -> Text<'static> {
     if is_none(value) {
         null_text()
     } else {
-        shown(value)
+        Text::from(&shown(value))
     }
 }
 
-fn yaml_member(result: &FixtureValue, key: &str) -> Res<Option<PyStr>> {
+fn fixture_yaml(value: &FixtureValue) -> Text<'static> {
+    let text = as_str(value).map(Text::from);
+    yaml_text(text.as_ref())
+}
+
+fn yaml_member(result: &FixtureValue, key: &str) -> Res<Option<Text<'static>>> {
     let value = dict_get(result, key)?;
-    Ok(value.is_truthy().then(|| yaml_str(&value)))
+    Ok(value.is_truthy().then(|| fixture_yaml(&value)))
 }
 
 /// Replay the fixture's dynamic operations in their original order, including the clock call.
 pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<PyStr> {
     let ic = subscript(result, "interconnect")?;
     let hca_items = subscript(&ic, "hca_devices")?;
-    let mut hcas = PyStr::new("[");
+    let mut hcas = Text::from("[");
     let elements = hca_items.elements().map_err(|_| raise("TypeError", "can only join an iterable"))?;
     for (index, item) in elements.iter().enumerate() {
         let Some(name) = as_str(item) else {
@@ -770,7 +784,7 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<PySt
         if index != 0 {
             hcas.push_str(", ");
         }
-        hcas.push_py(name);
+        hcas.extend_code_points(name.code_points().iter().copied());
     }
     hcas.push_str("]");
     let topo = if equals_text(&subscript(result, "topology_declared")?, "multi") {
@@ -782,20 +796,20 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<PySt
     let cuda = if is_none(&cuda_value) {
         null_text()
     } else {
-        quote_verbatim(&shown(&cuda_value))
+        quote_verbatim(&Text::from(&shown(&cuda_value)))
     };
     let gpus = nullable(&subscript(result, "gpus_per_node")?);
-    let gpu_model = yaml_str(&dict_get(result, "gpu_model")?);
-    let driver = yaml_str(&dict_get(result, "driver_version")?);
-    let scanned_at = clock.local_hour();
-    let cpu_arch = shown(&subscript(result, "cpu_arch")?);
-    let memory_model = yaml_str(&dict_get(result, "gpu_memory_model")?);
+    let gpu_model = fixture_yaml(&dict_get(result, "gpu_model")?);
+    let driver = fixture_yaml(&dict_get(result, "driver_version")?);
+    let scanned_at = Text::from(&clock.local_hour());
+    let cpu_arch = Text::from(&shown(&subscript(result, "cpu_arch")?));
+    let memory_model = fixture_yaml(&dict_get(result, "gpu_memory_model")?);
     let vram = nullable(&dict_get(result, "gpu_vram_mib")?);
-    let compute = yaml_str(&dict_get(result, "compute_capability")?);
+    let compute = fixture_yaml(&dict_get(result, "compute_capability")?);
     let source = dict_get(result, "model_source")?;
     let model_source = as_str(&source)
         .filter(|source| model_source(source))
-        .cloned();
+        .map(Text::from);
     let nas = yaml_member(result, "nas_model_path")?;
     let egress_all = or(dict_get(result, "egress")?, || {
         Ok(FixtureValue::Object(FixtureFields::default()))
@@ -804,20 +818,20 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<PySt
         Ok(FixtureValue::Object(FixtureFields::default()))
     })?;
     let egress = dict_get(&self_egress, "egress")?;
-    let egress = egress.is_truthy().then(|| shown(&egress));
+    let egress = egress.is_truthy().then(|| Text::from(&shown(&egress)));
     let nodes_value = or(dict_get_or(result, "nodes", FixtureValue::List(vec![]))?, || {
         Ok(FixtureValue::List(vec![]))
     })?;
     let mut nodes = Vec::new();
     for node in items_of(&nodes_value)? {
         let role = subscript(&node, "role")?;
-        let host = shown(&subscript(&node, "host")?);
+        let host = Text::from(&shown(&subscript(&node, "host")?));
         let node_id = yaml_member(&node, "node_id")?;
         let is_sub = equals_text(&role, "sub");
         let hostname = if is_sub {
-            yaml_member(&node, "hostname")?.unwrap_or_else(|| PyStr::new("__REQUIRED__"))
+            yaml_member(&node, "hostname")?.unwrap_or_else(|| Text::from("__REQUIRED__"))
         } else {
-            yaml_str(&dict_get(&node, "hostname")?)
+            fixture_yaml(&dict_get(&node, "hostname")?)
         };
         let ssh_user = yaml_member(&node, "ssh_user")?;
         let work_dir = yaml_member(&node, "work_dir")?;
@@ -830,15 +844,15 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<PySt
         {
             let peer = subscript(&subscript(result, "homogeneity")?, "peer")?;
             Some([
-                yaml_str(&dict_get(&peer, "gpu_model")?),
-                yaml_str(&dict_get(&peer, "driver")?),
-                yaml_str(&dict_get(&peer, "cuda")?),
+                fixture_yaml(&dict_get(&peer, "gpu_model")?),
+                fixture_yaml(&dict_get(&peer, "driver")?),
+                fixture_yaml(&dict_get(&peer, "cuda")?),
             ])
         } else {
             None
         };
         nodes.push(NodeBlock {
-            role: shown(&role),
+            role: Text::from(&shown(&role)),
             host,
             node_id,
             hostname,
@@ -851,7 +865,7 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<PySt
     let empty_roster = !dict_get(result, "nodes")?.is_truthy();
     let model = as_str(&dict_get(result, "gpu_model")?).map(scalar_text).transpose()?;
     let (preset, preset_source) = platform_preset(model.as_deref());
-    let ic_type = shown(&subscript(&ic, "type")?);
+    let ic_type = Text::from(&shown(&subscript(&ic, "type")?));
     let gid = nullable(&subscript(&ic, "gid_index")?);
     let socket = nullable(&subscript(&ic, "socket_iface")?);
     let mtu = nullable(&dict_get(&ic, "mtu")?);
@@ -882,10 +896,10 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<PySt
         bandwidth_source,
         preset,
         preset_source,
-    }))
+    }).into())
 }
 
-fn render_manifest(block: ManifestBlock) -> PyStr {
+fn render_manifest(block: ManifestBlock) -> Text<'static> {
     let ManifestBlock {
         topo,
         scanned_at,
@@ -912,12 +926,12 @@ fn render_manifest(block: ManifestBlock) -> PyStr {
         preset,
         preset_source,
     } = block;
-    let mut out = PyStr::default();
+    let mut out = Text::from(String::new());
     macro_rules! line {
         ($prefix:expr $(, $text:expr)? $(; $value:expr $(, $suffix:expr)?)?) => {{
             out.push_str($prefix);
             $(out.push_str($text);)?
-            $(out.push_py($value); $(out.push_str($suffix);)?)?
+            $(out.push_text($value); $(out.push_str($suffix);)?)?
             out.push_str("\n");
         }};
     }

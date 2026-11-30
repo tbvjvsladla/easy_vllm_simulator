@@ -301,17 +301,18 @@ fn version_numbers(shown_text: &str) -> Res<Vec<ExactInteger>> {
 
 /// `_yaml_str(value)`: `json.dumps(value, ensure_ascii=False)` of a non-blank string, otherwise `null`.
 pub fn yaml_str(value: &FixtureValue) -> PyStr {
-    yaml_text(as_str(value))
+    let text = as_str(value).map(Text::from);
+    yaml_text(text.as_ref()).into()
 }
 
-pub(crate) fn yaml_text(value: Option<&PyStr>) -> PyStr {
+pub(crate) fn yaml_text(value: Option<&Text<'_>>) -> Text<'static> {
     match value {
-        Some(own) if !own.strip().is_empty() => {
-            let mut out = PyStr::default();
-            own.write_json(&mut out, false);
+        Some(text) if text.code_points().any(|point| !char::from_u32(point).is_some_and(trim_space)) => {
+            let mut out = Text::from(String::new());
+            out.push_json_string(text, false);
             out
         }
-        _ => PyStr::new("null"),
+        _ => Text::from("null"),
     }
 }
 

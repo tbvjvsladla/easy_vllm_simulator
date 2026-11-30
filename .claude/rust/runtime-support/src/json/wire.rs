@@ -108,6 +108,14 @@ impl<'a> Text<'a> {
         self.push_bytes(text.as_bytes(), false);
     }
 
+    /// Append wire text, preserving any lone surrogate escapes.
+    pub fn push_text(&mut self, text: &Text<'_>) {
+        match text.as_str() {
+            Some(text) => self.push_str(text),
+            None => self.extend_code_points(text.code_points()),
+        }
+    }
+
     /// Append code points from an exact path or wire value, including lone surrogates.
     pub fn extend_code_points(&mut self, points: impl IntoIterator<Item = u32>) {
         for point in points {
