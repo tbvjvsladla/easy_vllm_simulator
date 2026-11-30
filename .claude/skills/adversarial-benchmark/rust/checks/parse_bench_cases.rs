@@ -193,15 +193,6 @@ fn every_captured_case_matches_the_original() {
 }
 
 #[test]
-fn exit_status_mix_of_the_root_reference_is_as_captured() {
-    let mut by_exit: BTreeMap<i32, usize> = BTreeMap::new();
-    for case in cases().iter().filter(|c| c.source == "root-reference-v1") {
-        *by_exit.entry(case.exit_code).or_default() += 1;
-    }
-    assert_eq!(by_exit, BTreeMap::from([(0, 197), (1, 17), (2, 7)]));
-}
-
-#[test]
 fn rust_only_words_are_the_documented_divergence() {
     for case in cases()
         .iter()

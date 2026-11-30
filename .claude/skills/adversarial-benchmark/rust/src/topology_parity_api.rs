@@ -24,17 +24,11 @@
 //! | `campaigns_dir` | `module`, `repo_root` (or `null`) | `Path` |
 //! | `derive_path` | `module`, `kind`, `cell`, `sweep`, `context`, `camp_id`, `repo_root` | `Path`, or the `PurgeGateRefusal` |
 //!
-//! `module` is the checkout path of `campaign_init.py` (`REPO_ROOT` is `Path(module).resolve().parents[4]`); it is read as bytes
-//! and a path only, never imported or run.
-//!
-//! **Routes.** The native answer is given only for the *reviewed* sources: the campaign module (and, when named, the owner)
-//! must be byte-identical to the canonical originals (`role_contract::source_identity`). For any other source the answer is
-//! `kind: "unmet_condition"` with `route: "LegacySourceVariant"`. The source-version compatibility route that used to run the
-//! original function through `scripts/topology_legacy_api.py` under an interpreter is retired (plan_26111615 pass 3): no
-//! Python runs and nothing is imitated.
+//! `module` names the checkout's native `campaign_init.sh` launcher and locates the checkout root.
+//! The Rust library handles the request directly.
 //!
 //! **Unmet answers execute nothing** (`executed: false` on every `unmet_condition` answer). Their `route` is
-//! `"LegacySourceVariant"` when the source is not the reviewed one, and `"NotExecuted"` for every other unmet condition (a
+//! `"LegacySourceVariant"` when the request names a legacy source, and `"NotExecuted"` for every other unmet condition (a
 //! rejected `compat.deadline_ms`, a missing argument, an owner gate): such an answer never claims `NativeCurrentSource`, a
 //! program that did not run. `compat.deadline_ms`, when present, must be an integer `>= 0` whose deadline the clock can
 //! represent; anything else is the unmet condition `InvalidCompatDeadline`, never a default.
@@ -62,8 +56,11 @@ use agent_runtime_support::pystr::PyStr;
 use agent_runtime_support::pyvalue::{PyDict, PyValue};
 use role_contract::campaign::{self, Derived, ModuleSite};
 use role_contract::pyprofile::{with_profile, TextProfile};
-use role_contract::source_identity::{identify, route, Identity, Route, REVIEWED_CAMPAIGN};
+use role_contract::source_identity::{route, Route};
 use role_contract::topology::{self, Crash, Detail, Frame, Where};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::time::Duration;
 
 const NATIVE_HELP: &str = "topology_parity_api Rust-only commands:\n  topology_parity_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments[, source_owner, module_alias, compat_owner]}\n  topology_parity_api native-help      this text\n";
@@ -525,7 +522,7 @@ fn module_site(args: &PyDict) -> Result<(Vec<u8>, Vec<u8>), Result<Outcome, Brid
     if root.is_empty() {
         root.push(b'/');
     }
-    Ok((root, module))
+    Ok((root, resolved))
 }
 
 // ── operations ──────────────────────────────────────────────────────────────────
@@ -534,20 +531,8 @@ fn unmet(route: &str, why: &str) -> Outcome {
     Outcome::Unmet(format!("{route}: {why}"))
 }
 
-/// A source that is not the reviewed one: the source-version compatibility route that ran the original function through
-/// `topology_legacy_api.py` is retired (plan_26111615 pass 3), so the answer is the unmet condition of that route. Nothing
-/// runs (`executed: false`); the native answer is not given for a source it was not reviewed against.
-fn legacy(
-    _ctx: &Context,
-    _operation: &str,
-    _args: &PyDict,
-    _module: Option<&[u8]>,
-    reason: &str,
-) -> Outcome {
-    unmet(
-        "LegacySourceVariant",
-        &format!("{reason}; the source-version compatibility route (Python original) is retired - only the reviewed source is answered natively"),
-    )
+fn legacy(reason: &str) -> Outcome {
+    unmet("LegacySourceVariant", reason)
 }
 
 fn run_operation(
@@ -565,7 +550,7 @@ fn run_operation(
                 return Ok(unmet("Unmet", &reason));
             }
             if let Route::LegacySourceVariant { reason } = owner_gate(None) {
-                return Ok(legacy(ctx, operation, args, compat_owner, &reason));
+                return Ok(legacy(&reason));
             }
             let (value, why) = topology::read_layer_header(&path);
             Ok(Outcome::Value(dto(
@@ -580,7 +565,7 @@ fn run_operation(
                 return Ok(unmet("Unmet", &reason));
             }
             if let Route::LegacySourceVariant { reason } = owner_gate(None) {
-                return Ok(legacy(ctx, operation, args, compat_owner, &reason));
+                return Ok(legacy(&reason));
             }
             Ok(match topology::layer_files(&repo) {
                 Ok(files) => Outcome::Value(tagged(
@@ -606,7 +591,7 @@ fn run_operation(
                 return Ok(unmet("Unmet", &reason));
             }
             if let Route::LegacySourceVariant { reason } = owner_gate(Some(&root)) {
-                return Ok(legacy(ctx, operation, args, compat_owner, &reason));
+                return Ok(legacy(&reason));
             }
             Ok(match topology::evaluate(&repo, expect.as_deref()) {
                 Ok(report) => Outcome::Value(dto(&report, "value", unsupported)),
@@ -619,38 +604,32 @@ fn run_operation(
                 Err(Ok(outcome)) => return Ok(outcome),
                 Err(Err(bridge)) => return Err(bridge),
             };
-            match identify(&module, REVIEWED_CAMPAIGN) {
-                Identity::Reviewed => {}
-                Identity::Missing => {
+            let path = Path::new(OsStr::from_bytes(&module));
+            match path.metadata() {
+                Ok(metadata) if metadata.is_file() => {}
+                Ok(_) => return Ok(unmet("Unmet", "campaign launcher is not a regular file")),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     return Ok(unmet(
                         "Unmet",
-                        "the campaign module file named by the request does not exist",
-                    ))
+                        "the campaign launcher named by the request does not exist",
+                    ));
                 }
-                Identity::Different => {
-                    return Ok(legacy(
-                        ctx,
-                        operation,
-                        args,
-                        Some(&module),
-                        "the campaign module is not the reviewed campaign_init.py",
-                    ))
+                Err(error) => {
+                    return Ok(legacy(&format!(
+                        "the campaign launcher cannot be inspected ({error})"
+                    )));
                 }
-                Identity::Unreadable(why) => {
-                    return Ok(legacy(
-                        ctx,
-                        operation,
-                        args,
-                        Some(&module),
-                        &format!("the campaign module cannot be read ({why})"),
-                    ))
-                }
+            }
+            if module != campaign::join(&root, campaign::LAUNCHER_REL.as_bytes()) {
+                return Ok(legacy(
+                    "campaign operations require the checkout's campaign_init.sh",
+                ));
             }
             if let Route::Unmet { reason } = owner_gate(None) {
                 return Ok(unmet("Unmet", &reason));
             }
             if let Route::LegacySourceVariant { reason } = owner_gate(None) {
-                return Ok(legacy(ctx, operation, args, compat_owner, &reason));
+                return Ok(legacy(&reason));
             }
             campaign_operation(operation, args, &root, &module, owner, unsupported)
         }

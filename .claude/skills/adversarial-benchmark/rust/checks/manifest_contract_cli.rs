@@ -1,4 +1,4 @@
-//! `manifest_contract` checks: the exact grammar and the routes, the owner-source binding of every frame row, and the frozen
+//! `manifest_contract` checks: the exact grammar and the routes, and the frozen
 //! ORIGINAL190 capture replayed through the native library on owned synthetic fixtures (no Git process, no Python).
 //!
 //! The golden rows are the literal stdout/stderr bytes and first exit status of the one actual original run (Python 3.12.3,
@@ -11,10 +11,9 @@
 mod common;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::text::CodePointString as PyStr;
-use role_contract::manifest_gate::{BranchProbe, OWNER_FRAMES};
-use role_contract::manifest_gate_cli::{execute, parse_exact, print_failure, MAIN_FRAMES};
+use role_contract::manifest_gate::BranchProbe;
+use role_contract::manifest_gate_cli::{execute, parse_exact, print_failure};
 use role_contract::pyprofile::{encode_stream, with_profile, Errors, TextProfile};
-use role_contract::source_identity::REVIEWED_MANIFEST_CONTRACT;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
@@ -103,51 +102,19 @@ fn exact_grammar_accepts_only_the_handled_shapes() {
 #[test]
 fn every_shape_and_every_source_takes_the_native_route() {
     let dir = scratch("routes");
-    let reviewed = dir.join("manifest_contract.sh");
-    std::fs::write(&reviewed, REVIEWED_MANIFEST_CONTRACT).unwrap();
+    let launcher = dir.join("manifest_contract.sh");
+    std::fs::write(&launcher, b"#!/bin/sh\nexit 99\n").unwrap();
     let owner = |path: &Path| path.as_os_str().as_bytes().to_vec();
     for (shape, env) in [
-        (bytes(&["--topology", "single", "--repo", "/r", "--require-flag"]), environment(Some(&reviewed), &[("LC_ALL", "C.UTF-8")])),
-        (bytes(&["-h"]), environment(Some(&reviewed), &[])),
-        (bytes(&["--self-test"]), environment(Some(&reviewed), &[])),
-        (bytes(&["--topology", "single"]), environment(Some(&reviewed), &[("PYTHONIOENCODING", "latin-1")])),
+        (bytes(&["--topology", "single", "--repo", "/r", "--require-flag"]), environment(Some(&launcher), &[("LC_ALL", "C.UTF-8")])),
+        (bytes(&["-h"]), environment(Some(&launcher), &[])),
+        (bytes(&["--self-test"]), environment(Some(&launcher), &[])),
+        (bytes(&["--topology", "single"]), environment(Some(&launcher), &[("PYTHONIOENCODING", "latin-1")])),
     ] {
-        assert_eq!(choose_route(&shape, &env, &owner(&reviewed)), Route::NativeCurrentSource);
+        assert_eq!(choose_route(&shape, &env, &owner(&launcher)), Route::NativeCurrentSource);
         assert_eq!(choose_route(&shape, &env, &owner(&dir.join("missing.py"))), Route::NativeCurrentSource);
     }
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-// ── every frame row is a line of the reviewed owner ─────────────────────────────────────
-
-#[test]
-fn owner_frame_rows_are_bound_to_the_reviewed_source() {
-    let source = std::str::from_utf8(REVIEWED_MANIFEST_CONTRACT).expect("owner is UTF-8");
-    let lines: Vec<&str> = source.split('\n').collect();
-    let mut rows: Vec<(u32, &str, &str)> = OWNER_FRAMES
-        .iter()
-        .map(|row| (row.line, row.code, row.expr))
-        .collect();
-    rows.extend(MAIN_FRAMES.iter().map(|row| (row.line, row.code, row.expr)));
-    for site in [
-        role_contract::manifest_gate_cli::PrintSite::Conflict,
-        role_contract::manifest_gate_cli::PrintSite::Missing,
-        role_contract::manifest_gate_cli::PrintSite::Json,
-        role_contract::manifest_gate_cli::PrintSite::Plain,
-    ] {
-        let frame = site.frame();
-        rows.push((frame.line, frame.code, frame.expr));
-    }
-    for (line, code, expr) in rows {
-        let at = lines
-            .get(line as usize - 1)
-            .unwrap_or_else(|| panic!("owner line {line} exists"));
-        assert_eq!(at.trim(), code, "line {line} of the reviewed owner");
-        assert!(
-            expr.is_empty() || code.contains(expr),
-            "line {line}: expression {expr:?} is part of {code:?}"
-        );
-    }
 }
 
 // ── the frozen ORIGINAL190 capture ──────────────────────────────────────────────────────
@@ -339,7 +306,7 @@ fn replay_golden_body(file: &str, expected_rows: usize) {
     let root = scratch(&format!("fixtures-{}", file.trim_end_matches(".json")));
     let owner_path = root.join("_owner/manifest_contract.py");
     std::fs::create_dir_all(owner_path.parent().unwrap()).unwrap();
-    std::fs::write(&owner_path, REVIEWED_MANIFEST_CONTRACT).unwrap();
+    std::fs::write(&owner_path, b"# inert legacy fixture\n").unwrap();
     std::fs::create_dir_all(root.join("_nogit_bin")).unwrap();
     let owner = owner_path.as_os_str().as_bytes().to_vec();
     let (fixroot, owner_text) = (

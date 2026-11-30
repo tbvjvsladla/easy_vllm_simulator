@@ -291,7 +291,7 @@ pub fn parse_table(table: &'static Table, argv: &[String]) -> Result<Option<Name
             Some(nx) => matches!(classify(table, nx), Ok(Class::Arg)),
         };
         let value: Option<String> = match kind {
-            // `-hX` (a single-dash help with attached characters): CPython 3.12.3 runs the help (measured, TC-CI-short-explicit).
+            // `-hX` (a single-dash help with attached characters): CPython 3.12.3 runs the help.
             K::Help if !word.starts_with("--") => return Ok(None),
             K::Help | K::Flag => {
                 if let Some(e) = explicit {

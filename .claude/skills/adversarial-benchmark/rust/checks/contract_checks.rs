@@ -1416,6 +1416,121 @@ fn bench_shell_operations_lines_and_exit_codes() {
     }
 }
 
+#[test]
+fn bench_shell_column_mapper_keeps_null_and_unicode_and_requires_the_map() {
+    let scratch = scratch("column-mapper");
+    let dir = &scratch.0;
+    let spec = dir.join("dataset.json");
+    for (encoded, value) in [
+        (r#""prompt""#, Json::Str("prompt".into())),
+        (r#""한글""#, Json::Str("한글".into())),
+        ("null", Json::Null),
+    ] {
+        write(
+            &spec,
+            &format!(r#"{{"column_map":{{"text_column":{encoded}}}}}"#),
+        );
+        let out = run(dir, "bench_shell.sh", &["column-mapper", ps(&spec)]);
+        let mapper = parse(&ok(&out, "column-mapper"), "column-mapper");
+        assert_eq!(mapper.at("kind").str(), Some("generative_column_mapper"));
+        let columns = mapper.at("column_mappings");
+        assert_eq!(columns.at("text_column"), &value);
+        for key in ["prompt_tokens_count_column", "output_tokens_count_column"] {
+            assert_eq!(columns.at(key).str(), key.strip_suffix("_column"));
+        }
+    }
+    for (input, error) in [
+        ("{}", "KeyError: 'column_map'"),
+        ("[]", "TypeError:"),
+        ("{bad", "JSONDecodeError:"),
+    ] {
+        write(&spec, input);
+        let out = run(dir, "bench_shell.sh", &["column-mapper", ps(&spec)]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert!(text(&out.stderr).contains(error), "{input}");
+    }
+}
+
+#[test]
+fn broad_cell_replaces_its_record_and_discards_stale_sweep_artifacts_on_failure() {
+    let scratch = scratch("broad-cell");
+    let dir = &scratch.0;
+    let state = dir.join("state.json");
+    write(
+        &state,
+        r#"{"cells":[{"cell_key":"other"},{"cell_key":"sample","cell_outcome":"serve_failed"}],"cells_remaining":["sample","next"]}"#,
+    );
+    let sweep = dir.join("sweep");
+    std::fs::create_dir(&sweep).unwrap();
+    write(
+        &sweep.join("sweep_index.json"),
+        r#"{"generated_utc":"measured","levels":[{"level":1,"measured":{"decode_tps":5}}]}"#,
+    );
+    let record = |classification: &str, failure: Option<&str>| {
+        Run::new(dir, "bench_shell.sh", &["broad-cell", ps(&state)])
+            .env("CLS", classification)
+            .env("CELL_KEY", "sample")
+            .env("CONFIG", "config")
+            .env("STARTED", "start")
+            .env("ENDED", "end")
+            .env("SWEEPDIR", ps(&sweep))
+            .env("REPO", ps(dir))
+            .env("SDIR", ps(dir))
+            .env("CITATION", "citation")
+            .env("SERVE_FAILED_REASON", failure.unwrap_or_default())
+            .env("CELL_PROV", "{bad")
+            .out()
+    };
+    for (classification, outcome, sweep_dir, failure) in [
+        (
+            r#"{"cell_outcome":"measured"}"#,
+            "measured",
+            Json::Str("sweep".into()),
+            None,
+        ),
+        (
+            r#"{"cell_outcome":"serve_failed"}"#,
+            "serve_failed",
+            Json::Null,
+            Some("literal stderr"),
+        ),
+        (
+            r#"{"cell_outcome":"measurement_void","void_reason":"event"}"#,
+            "measurement_void",
+            Json::Null,
+            None,
+        ),
+    ] {
+        let out = record(classification, failure);
+        assert_eq!(
+            ok(&out, "broad-cell"),
+            format!("[broad_search] cell sample → {outcome}\n")
+        );
+        let contents = std::fs::read_to_string(&state).unwrap();
+        let state = parse(&contents, "broad-cell state");
+        let cells = state.at("cells").arr().unwrap();
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0].at("cell_key").str(), Some("other"));
+        assert_eq!(cells[1].at("cell_outcome").str(), Some(outcome));
+        assert_eq!(cells[1].at("sweep_dir"), &sweep_dir);
+        assert_eq!(
+            cells[1].get("serve_failed_reason").and_then(Json::str),
+            failure
+        );
+    }
+    let before = std::fs::read(&state).unwrap();
+    for (classification, error) in [
+        ("{}", "KeyError: 'cell_outcome'"),
+        ("{bad", "JSONDecodeError:"),
+    ] {
+        let out = record(classification, None);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(text(&out.stderr).contains(error), "{classification}");
+        assert_eq!(std::fs::read(&state).unwrap(), before);
+    }
+}
+
 /// max_envelope.sh: `L ML SE ST bench_shell max-level > $MAXDIR/level_<L>/result.json` per level, then `bench_shell
 /// max-index` (env CONFIG, TOPO, CFGYAML, EF, MANIFEST, MAXDIR, SAFE_CEIL, SAFE_LEVELS, ORIG_LEN, SDIR) writes
 /// `$MAXDIR/max_index.json`, the input `render_max_report --max-index` reads.

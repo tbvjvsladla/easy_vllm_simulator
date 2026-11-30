@@ -35,7 +35,7 @@
 #     명시로만 켠다 — broad_search 는 자기 트랜잭션에서 적고 sweep_bench 의 lite 레그는 넘기지 않는다(이중 기록 ✗).
 #     2026-10-17(plan_26101722 K5): 끝난 lite 를 phase=running 으로 보고 강제 전환이 버렸다(plan_26101719 E1 관측).
 #   --out-dir 미지정 시 raw 자리: α·sweep 레그 = output/<t>/benchlog · β(--publish-report) = output/<t>/benchlog/lite_publish/<config>_<UTC>/
-# 종료: 0=lite 통과(요청 시 리포트·lite 인증서 발행 포함) · 2=인자/파일 부재(native --engine-log 부재 포함) · 3=serve 미가동 · 4=정체성/Flag 게이트
+# 종료: 0=lite 통과(요청 시 리포트·lite 인증서 발행 포함) · 2=인자/파일 부재(Native 연결 입력 오류 포함) · 3=serve 미가동 · 4=정체성/Flag 게이트
 #       5=리포트·인증서 발행 실패(측정·판정은 남음) · 6=lite 불통과 ① 측정 경로 불성립(하네스) · 7=lite 불통과 ② 서버 응답 실패
 set -euo pipefail
 

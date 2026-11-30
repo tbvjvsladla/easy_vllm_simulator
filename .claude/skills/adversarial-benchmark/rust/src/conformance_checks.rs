@@ -226,9 +226,10 @@ pub fn main(context: &Context, console: &mut dyn Console) -> Result<i32, Raised>
         "",
     );
     report.check(
-        "E② lite_bench 는 native 에 --engine-log 를 요구하고 β raw 를 lite_publish/ 에 따로 둔다",
+        "E② lite_bench 는 Native 연결에서 엔진 로그를 확인하고 β raw 를 lite_publish/ 에 따로 둔다",
         lite_bench.contains("lite_publish/${CONFIG}_")
-            && lite_bench.contains("native에는 --engine-log"),
+            && lite_bench.contains("bench_validate_measurement_serve")
+            && lite_bench.contains(r#"[ ! -f "$NATIVE_ELOG" ]"#),
         "",
     );
 

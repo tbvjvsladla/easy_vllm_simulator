@@ -42,11 +42,7 @@ pub fn read_text(name: &str) -> String {
 }
 
 pub fn current_normal_stdout() -> String {
-    read_text("normal_stdout.txt").replacen(
-        "E 판정 어휘·종료코드 = pass 0",
-        "E 판정 어휘·종료코드 = PASS 0",
-        1,
-    )
+    read_text("normal_stdout.txt")
 }
 
 pub fn list(value: Record) -> Vec<Record> {

@@ -1,8 +1,6 @@
 //! Shell-level checks of the `manifest_contract` launcher and of its two callers (`run_bench.sh`, `lite_bench.sh`), run against
 //! owned fixture repositories under the system temporary directory. Every run stops before any workload side effect (before
-//! the environment file is read), no Docker/serving/download is reachable, and the canonical Python owner is never started:
-//! the owner file of a fixture is either a marker script that records a start (and must stay unrecorded) or the reviewed
-//! bytes (identical bytes route natively, so Python is never entered). `git` is replaced by a shim that always fails.
+//! the environment file is read), no Docker/serving/download is reachable, and legacy inputs can include a marker script whose start would be recorded. `git` is replaced by a shim that always fails.
 //!
 //! Checked: a missing or non-executable program is exit 127 or 126, respectively, with build guidance before any legacy route, even when an
 //! explicit legacy interpreter is named; `MANIFEST_CONTRACT_VALIDATE_ONLY=1` is an availability check only (no program start,
@@ -11,7 +9,6 @@
 //! is still 4, an issued Flag passes the gate (the caller then stops at its own missing environment file with 2), and a
 //! caller whose owner file is absent keeps the old exit 4 without any availability check.
 
-use role_contract::source_identity::REVIEWED_MANIFEST_CONTRACT;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -21,10 +18,10 @@ const NATIVE: &str = env!("CARGO_BIN_EXE_manifest_contract");
 const BENCH_SHELL: &str = env!("CARGO_BIN_EXE_bench_shell");
 const SCRIPTS: &str = "../scripts";
 const LAUNCHER_REL: &str = ".claude/skills/terraforming_node/scripts/manifest_contract.sh";
-/// The reviewed original lives beside the launcher as the compat owner (`manifest_contract.py` is the thin import adapter).
+/// Retired compatibility owner filename used by negative fixtures.
 const OWNER_REL: &str =
     ".claude/skills/terraforming_node/scripts/manifest_contract_compat_owner.py";
-/// The callers (`run_bench.sh`, `lite_bench.sh`) take the presence of `manifest_contract.py` (now the thin import adapter) as the gate's owner presence.
+/// Retired adapter filename used by negative fixtures.
 const ADAPTER_REL: &str = ".claude/skills/terraforming_node/scripts/manifest_contract.py";
 
 fn installed(rel: &str) -> PathBuf {
@@ -306,8 +303,7 @@ fn a_native_gate_keeps_the_old_flag_statuses_and_stops_before_the_workload() {
         } else {
             vec!["cfg", "--topology", "single", "--backend", "openai"]
         };
-        // Reviewed owner bytes route natively: the Python program is never entered.
-        let f = fixture(Some(REVIEWED_MANIFEST_CONTRACT));
+        let f = fixture(None);
         f.manifest(&unissued);
         let (code, _, err) = run(f
             .caller(script)

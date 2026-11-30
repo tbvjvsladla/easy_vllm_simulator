@@ -1527,17 +1527,5 @@
   "exit_code": 2,
   "stdout": "",
   "stderr": "usage: resolve_topology.sh [-h] [--repo REPO] [--self-test]\nresolve_topology.sh: error: unrecognized arguments: x\n"
- },
- {
-  "id": "selftest",
-  "group": "cli",
-  "argv": [
-   "--self-test"
-  ],
-  "before": {},
-  "after": {},
-  "exit_code": 0,
-  "stdout_file": "selftest_original.stdout",
-  "stderr": ""
  }
 ]

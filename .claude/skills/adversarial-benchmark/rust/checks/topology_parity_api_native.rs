@@ -54,8 +54,8 @@ fn checkout(label: &str) -> PathBuf {
     );
     put(
         &root,
-        ".claude/skills/terraforming_node/scripts/campaign_init.py",
-        role_contract::source_identity::REVIEWED_CAMPAIGN,
+        role_contract::campaign::LAUNCHER_REL,
+        b"#!/bin/sh\nexit 99\n",
     );
     put(
         &root,
@@ -168,7 +168,7 @@ fn js(text: &str) -> String {
 
 fn module_of(root: &Path) -> String {
     js(root
-        .join(".claude/skills/terraforming_node/scripts/campaign_init.py")
+        .join(role_contract::campaign::LAUNCHER_REL)
         .to_str()
         .expect("UTF-8"))
 }
@@ -470,14 +470,15 @@ fn exceptions_carry_typed_args_attributes_module_alias_and_keep_bridge_metadata_
 }
 
 #[test]
-fn a_different_campaign_module_is_a_concrete_unmet_condition_not_a_current_source_answer() {
+fn a_checkout_with_only_a_legacy_campaign_owner_is_rejected() {
     let root = checkout("different_module");
+    std::fs::remove_file(root.join(role_contract::campaign::LAUNCHER_REL)).unwrap();
     put(
         &root,
         ".claude/skills/terraforming_node/scripts/campaign_init.py",
         b"raise SystemExit(7)\n",
     );
-    let module = module_of(&root);
+    let module = js(root.join(role_contract::campaign::MODULE_REL).to_str().unwrap());
     let repo = js(root.to_str().expect("UTF-8"));
     let answers = call_without_bridge("different_module", &[
         row(
@@ -492,12 +493,8 @@ fn a_different_campaign_module_is_a_concrete_unmet_condition_not_a_current_sourc
         json(&field(&answers[0], "route")),
         r#""LegacySourceVariant""#
     );
-    // evaluate over a checkout with a non-reviewed campaign module is not answered natively either
-    let evaluated = json(&field(&answers[1], "kind"));
-    assert!(
-        evaluated == r#""exception""# || evaluated == r#""unmet_condition""#,
-        "{evaluated}"
-    );
+    assert_eq!(json(&field(&answers[1], "kind")), r#""unmet_condition""#);
+    assert_eq!(json(&field(&answers[1], "executed")), "false");
 }
 
 #[test]
@@ -654,7 +651,7 @@ fn changed_module(label: &str, body: &[u8]) -> (PathBuf, String, String) {
         ".claude/skills/terraforming_node/scripts/campaign_init.py",
         body,
     );
-    let module = module_of(&root);
+    let module = js(root.join(role_contract::campaign::MODULE_REL).to_str().unwrap());
     let repo = js(root.to_str().expect("UTF-8"));
     (root, module, repo)
 }
