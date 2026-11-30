@@ -3,12 +3,11 @@ use agent_runtime_support::serde_json::json;
 use plan::Input;
 use std::{
     os::{
-        fd::{AsRawFd, RawFd},
+        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::fs::DirBuilderExt,
     },
     process::{Child, ChildStdin, ChildStdout},
     thread,
-    time::Instant,
 };
 use upstream_runtime::native_multinode::{STOP_WAIT_S, WATCHDOG_INTERVAL_S};
 
@@ -16,6 +15,80 @@ const POLL: Duration = Duration::from_millis(250);
 const STOP_REQUEST: &str = "stop-request";
 const STOP_RESULT: &str = "teardown-result";
 const WAIT: Duration = Duration::from_secs(STOP_WAIT_S);
+
+// These timers enforce relative process deadlines. Their expiry has no calendar date.
+struct Deadline(OwnedFd);
+
+impl Deadline {
+    fn after(duration: Duration) -> io::Result<Self> {
+        // SAFETY: timerfd_create takes only the clock identifier and descriptor flags.
+        let fd = unsafe { libc::timerfd_create(libc::CLOCK_MONOTONIC, libc::TFD_CLOEXEC) };
+        if fd == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the kernel returned a new descriptor and ownership is transferred here.
+        let timer = Self(unsafe { OwnedFd::from_raw_fd(fd) });
+        timer.reset(duration)?;
+        Ok(timer)
+    }
+
+    fn reset(&self, duration: Duration) -> io::Result<()> {
+        need(!duration.is_zero(), "Native deadline must be positive")?;
+        let value = libc::itimerspec {
+            it_interval: libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            },
+            it_value: libc::timespec {
+                tv_sec: duration.as_secs().try_into().map_err(io::Error::other)?,
+                tv_nsec: duration.subsec_nanos().into(),
+            },
+        };
+        // SAFETY: value is valid for the duration of the call. No old value is requested.
+        if unsafe { libc::timerfd_settime(self.0.as_raw_fd(), 0, &value, std::ptr::null_mut()) }
+            == -1
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn remaining(&self) -> io::Result<Duration> {
+        let mut value = std::mem::MaybeUninit::<libc::itimerspec>::uninit();
+        // SAFETY: value has writable storage for the kernel's timer state.
+        if unsafe { libc::timerfd_gettime(self.0.as_raw_fd(), value.as_mut_ptr()) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: timerfd_gettime initialized value and returned a normalized duration.
+        let remaining = unsafe { value.assume_init() }.it_value;
+        Ok(Duration::new(
+            remaining.tv_sec as u64,
+            remaining.tv_nsec as u32,
+        ))
+    }
+
+    fn expired(&self) -> io::Result<bool> {
+        Ok(self.remaining()?.is_zero())
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[test]
+    fn relative_deadline_expires_and_can_be_rearmed_for_renewal() {
+        let deadline = Deadline::after(Duration::from_millis(1)).unwrap();
+        assert!(readable(deadline.0.as_raw_fd(), WAIT).unwrap());
+        assert!(deadline.expired().unwrap());
+        assert!(deadline.reset(Duration::ZERO).is_err());
+
+        deadline.reset(WAIT).unwrap();
+        let remaining = deadline.remaining().unwrap();
+        assert!(!remaining.is_zero() && remaining <= WAIT);
+        assert!(!readable(deadline.0.as_raw_fd(), Duration::ZERO).unwrap());
+    }
+}
 
 fn private_dir(path: &Path, recursive: bool) -> io::Result<fs::File> {
     fs::DirBuilder::new()
@@ -122,7 +195,7 @@ pub(super) fn stop(repo: &Path, cell: &str, id: &str, node: &str, dry: bool) -> 
         "could not deliver exact Native stop request",
     )?;
     let result = run.join(STOP_RESULT);
-    let deadline = Instant::now() + WAIT + WAIT;
+    let deadline = Deadline::after(WAIT + WAIT)?;
     loop {
         if present(&result)? {
             owned_file(&result)?;
@@ -138,7 +211,7 @@ pub(super) fn stop(repo: &Path, cell: &str, id: &str, node: &str, dry: bool) -> 
             return Ok(());
         }
         need(
-            Instant::now() < deadline,
+            !deadline.expired()?,
             "Native keeper did not confirm teardown; recovery preserved",
         )?;
         thread::sleep(POLL);
@@ -281,10 +354,10 @@ impl Scope {
 
     fn close(mut self, dir: &Path) -> io::Result<()> {
         drop(self.lease.take());
-        let end = Instant::now() + WAIT;
+        let end = Deadline::after(WAIT)?;
         while self.child.try_wait()?.is_none() {
             need(
-                Instant::now() < end,
+                !end.expired()?,
                 "D30 owner has not been reaped after lease close",
             )?;
             thread::sleep(POLL);
@@ -361,8 +434,9 @@ fn cleanup(
 }
 
 fn proof(input: &Input, id: &str, timeout: Duration) -> io::Result<Vec<u8>> {
+    let timeout = format!("{}.{:09}s", timeout.as_secs(), timeout.subsec_nanos());
     let output = command("/usr/bin/timeout")
-        .args(["--foreground", &format!("{}s", timeout.as_secs().max(1))])
+        .args(["--foreground", &timeout])
         .arg(input.repo.join(BIN).join("native_serve_admission"))
         .current_dir(&input.repo)
         .arg("--verify-live")
@@ -495,11 +569,11 @@ pub(super) fn keep(input: Input) -> io::Result<()> {
                 .output()?,
         )?;
         let interval = renewal_interval(input.ttl);
-        let mut next_renew = Instant::now() + interval;
+        let renewal = Deadline::after(interval)?;
         scope = Some(Scope::start(&input, &id, &dir)?);
         let scope = scope.as_mut().unwrap();
         scope.release(&input)?;
-        let deadline = Instant::now() + Duration::from_secs(input.ready);
+        let readiness = Deadline::after(Duration::from_secs(input.ready))?;
         loop {
             if stop_requested(&dir, &id)? {
                 return Ok(());
@@ -508,22 +582,24 @@ pub(super) fn keep(input: Input) -> io::Result<()> {
                 scope.child.try_wait()?.is_none(),
                 "protected vLLM scope exited; inspect engine.log",
             )?;
-            let current = Instant::now();
-            if current >= next_renew {
+            if renewal.expired()? {
                 renew(&input, &id)?;
-                next_renew = Instant::now() + interval;
+                renewal.reset(interval)?;
             }
             if !ready {
                 need(
                     !readable(libc::STDIN_FILENO, Duration::ZERO)?,
                     "startup caller departed",
                 )?;
-                let remaining = deadline.saturating_duration_since(current);
+                let remaining = readiness.remaining()?;
                 need(
                     !remaining.is_zero(),
                     "D30 readiness deadline expired; inspect keeper.log",
                 )?;
-                let until_renew = next_renew.saturating_duration_since(current);
+                let until_renew = renewal.remaining()?;
+                if until_renew.is_zero() {
+                    continue;
+                }
                 match proof(&input, &id, remaining.min(until_renew).min(WAIT)) {
                     Ok(bytes) => {
                         let live = validate_proof(&input, &dir, &id, &bytes)?;
@@ -541,6 +617,10 @@ pub(super) fn keep(input: Input) -> io::Result<()> {
                         if stop_requested(&dir, &id)? {
                             return Ok(());
                         }
+                        need(
+                            !readiness.expired()?,
+                            "D30 readiness deadline expired; inspect keeper.log",
+                        )?;
                         publish(&dir.join("serve-proof.json"), &bytes)?;
                         writeln!(
                             io::stdout().lock(),
