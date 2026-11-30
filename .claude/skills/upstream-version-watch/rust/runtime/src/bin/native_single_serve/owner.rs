@@ -592,7 +592,7 @@ pub(super) fn keep(input: Input) -> io::Result<()> {
         .and(result_record)
         .and(work);
     if ready {
-        Ok(())
+        result
     } else {
         result.and_then(|()| {
             Err(fail(format!(

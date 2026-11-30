@@ -277,7 +277,7 @@ fn verify_distribution(
     let site = site.ok_or("managed venv site-packages is unavailable")?;
     owner.checked(&site, true)?;
     let mut distribution = None;
-    for entry in fs::read_dir(site).map_err(|e| e.to_string())? {
+    for entry in fs::read_dir(&site).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         if !entry.file_name().to_str().is_some_and(|name| {
             name.to_ascii_lowercase().starts_with("guidellm-") && name.ends_with(".dist-info")

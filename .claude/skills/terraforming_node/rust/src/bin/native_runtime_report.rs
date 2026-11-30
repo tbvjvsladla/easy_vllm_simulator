@@ -596,6 +596,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn report_keeps_usage_and_evidence_failures_distinct() {
@@ -616,9 +617,11 @@ mod tests {
     fn completed_report_evidence_requires_the_producers_original_bytes() {
         let root = std::env::temp_dir().join(format!("native-report-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let runtime = Runtime { root: &root };
         let relative = Path::new("evidence.json");
         fs::write(root.join(relative), br#"{"count":1}"#).unwrap();
+        fs::set_permissions(root.join(relative), fs::Permissions::from_mode(0o600)).unwrap();
         let original = runtime.record(relative, RECORD_LIMIT).unwrap();
         let digest = json!(report_attempt::sha256(&original.original));
         assert!(runtime.completed_evidence(&original, &digest).is_ok());

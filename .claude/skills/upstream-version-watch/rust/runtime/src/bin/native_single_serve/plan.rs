@@ -278,6 +278,10 @@ fn approved_prep(
                         "TRITON_PTXAS_PATH" => {
                             path.starts_with(cuda.join("bin"))
                                 && resolved.starts_with(cuda.join("bin"))
+                                && cuda
+                                    .join("bin/ptxas")
+                                    .canonicalize()
+                                    .is_ok_and(|ptxas| ptxas == resolved)
                                 && resolved
                                     .metadata()
                                     .is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
@@ -802,6 +806,9 @@ mod tests {
         ] {
             fs::create_dir_all(dir).unwrap();
         }
+        for dir in [&prep, &venv, &venv.join("bin")] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         for executable in [venv.join("bin/vllm"), cuda.join("bin/ptxas")] {
             fs::write(&executable, b"").unwrap();
             fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
@@ -840,6 +847,12 @@ mod tests {
             format!("{}:{}", lib.display(), site.display())
         );
 
+        let other_tool = cuda.join("bin/other");
+        fs::copy(cuda.join("bin/ptxas"), &other_tool).unwrap();
+        report["env"]["TRITON_PTXAS_PATH"] = json!(other_tool);
+        fs::write(&receipt, report.to_string()).unwrap();
+        assert!(approved_prep(&repo, &venv, "fixture:v1", "main").is_err());
+        report["env"]["TRITON_PTXAS_PATH"] = json!(cuda.join("bin/ptxas"));
         let foreign = repo.join("foreign");
         fs::create_dir(&foreign).unwrap();
         let escape = lib.join("escape");

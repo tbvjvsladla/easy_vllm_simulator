@@ -420,7 +420,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     #[test]
     fn native_runtime_keeps_usage_and_integrity_failures_distinct() {
@@ -446,10 +446,14 @@ mod tests {
         let stage = root.join(STAGE).join("runtime-lib");
         let lib = stage.join("lib");
         let cuda = stage.join("cuda/targets/aarch64-linux/lib");
-        fs::create_dir_all(&lib).unwrap();
-        fs::create_dir_all(&cuda).unwrap();
-        fs::write(lib.join("libtorch.so.2"), b"\x7fELF").unwrap();
-        fs::write(cuda.join("libcudart.so.12"), b"\x7fELF").unwrap();
+        for leaf in [&lib, &cuda] {
+            fs::create_dir_all(leaf).unwrap();
+            for dir in leaf.ancestors().take_while(|dir| dir.starts_with(&root)) {
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+        provision::write_new(&lib.join("libtorch.so.2"), 0o600, b"\x7fELF").unwrap();
+        provision::write_new(&cuda.join("libcudart.so.12"), 0o600, b"\x7fELF").unwrap();
         symlink("libtorch.so.2", lib.join("libtorch.so")).unwrap();
         symlink("targets/aarch64-linux/lib", stage.join("cuda/lib64")).unwrap();
         symlink("libcudart.so.12", cuda.join("libcudart.so")).unwrap();

@@ -192,7 +192,7 @@ fn launch(args: &[String]) -> io::Result<()> {
         .ok_or_else(|| fail("missing startup pipe"))?;
     BufReader::new(output).read_line(&mut reply)?;
     if let Some(ready) = reply.strip_prefix("READY ") {
-        print!("READY {ready}");
+        write!(io::stdout().lock(), "READY {ready}")?;
         return Ok(());
     }
     drop(child.stdin.take());
@@ -279,7 +279,8 @@ fn run(args: &[String]) -> Result<(), ServeError> {
             };
             if let Err(error) = result {
                 let message = error.to_string().replace(['\r', '\n'], " ");
-                writeln!(io::stdout().lock(), "FAIL {message}")?;
+                // The startup reader may already have received READY and closed its pipe.
+                let _ = writeln!(io::stdout().lock(), "FAIL {message}");
                 return Err(error.into());
             }
             Ok(())
@@ -299,7 +300,7 @@ fn run(args: &[String]) -> Result<(), ServeError> {
             } else {
                 "CLEAN"
             };
-            println!("{result} config={cell} session={id}");
+            writeln!(io::stdout().lock(), "{result} config={cell} session={id}")?;
             Ok(())
         }
         _ => Err(ServeError::Usage(
