@@ -15686,265 +15686,265 @@
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-absent/exit_code",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-absent/stderr",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-absent/stdout",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-drift/exit_code",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-drift/stderr",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-drift/stdout",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-fresh/exit_code",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-fresh/stderr",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-fresh/stdout",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-help/exit_code",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-help/stderr",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-help/stdout",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-badyaml/exit_code",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-badyaml/stderr",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-badyaml/stdout",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-empty/exit_code",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-empty/stderr",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-empty/stdout",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-wrongtopo/exit_code",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-wrongtopo/stderr",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-man-wrongtopo/stdout",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-multi-drift/exit_code",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-multi-drift/stderr",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-multi-drift/stdout",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-noflag/exit_code",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-noflag/stderr",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-noflag/stdout",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-badjson/exit_code",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-badjson/stderr",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-badjson/stdout",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-invalid/exit_code",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-invalid/stderr",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-invalid/stdout",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-missing/exit_code",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-missing/stderr",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-missing/stdout",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-null/exit_code",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-null/stderr",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-obs-null/stdout",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-self-test/exit_code",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-self-test/stderr",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/TC-03-self-test/stdout",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/data/staleness_gate/cases.json",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
           "file": ".claude/skills/terraforming_node/rust/checks/staleness_gate_goldens.rs",
           "verdict": "common_promote",
-          "reason": "staleness_gate Rust 골든(지운 TC-03 parity 사례의 명령줄 경로 · h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
+          "reason": "staleness_gate 현행 Rust 계약 입력과 출력(h24 승인). single·multi 픽스처는 두 토폴로지를 한 시험에서 함께 검사하는 것이라 공통이다. 고정 표면 변경 D17 의 소비자 시험.",
           "provenance": "agent-judged"
         },
         {
