@@ -1,5 +1,4 @@
-//! `naming` checks (owner: the naming port). Byte parity with the Python original is the `hp_naming` golden stage;
-//! these are the Rust-side facts: the ported selftest and a few focused contracts other modules rely on.
+//! Hint tag and path naming contracts.
 use hintlib::naming::{self as n, _fixture_vocab, _tag2_facts};
 use hintlib::value::J;
 use hintlib::{jd, jl};

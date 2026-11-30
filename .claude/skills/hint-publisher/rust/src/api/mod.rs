@@ -1,4 +1,4 @@
-//! `hint_api`: the JSON-lines library bridge the golden checks drive. One request per stdin line:
+//! `hint_api`: the typed JSONL interface exercised by native contract tests. One request per stdin line:
 //!
 //! ```text
 //! {"id": "n1", "fn": "naming.parse_tag", "args": [...], "kwargs": {...}}
@@ -12,18 +12,17 @@
 //! {"id": "n1", "kind": "exception", "type": "ValueError", "message": "<str(exc)>"}
 //! ```
 //!
-//! The Python counterpart is the capture shim `.claude/rust/parity/cases/shims/hint_api.py`; both sides must agree on the
-//! value encoding (`to_json` there):
+//! The response uses the following value encoding:
 //! - `None/bool/int/float/str` as JSON; `dict` keeps order; `list`/`tuple` = array; `set`/`frozenset` = sorted array;
 //! - `Path` = `{"__path__": "<str(path)>"}`; a dataclass = `{"__class__": "<Name>", <fields in declaration order>}`;
 //! - a compiled pattern = `{"__re__": "<pattern>"}`; `bytes` = `{"__bytes__": "<hex>"}`; anything else `{"__repr__": repr}`.
 //!
 //! Argument encoding: `{"__path__": s}` = `Path(s)`; `{"__tuple__": [...]}`; `{"__set__": [...]}`; `{"__bytes__": hex}`;
 //! `{"__call__": {<request without id>}}` = the result of that call (so a dataclass made by one function can be handed to
-//! another). Pseudo-functions (same on both sides): `__sh__` (`sh -c CMD` → `{"rc", "stdout", "stderr"}`), `__write__`
+//! another). Pseudo-functions: `__sh__` (`sh -c CMD` → `{"rc", "stdout", "stderr"}`), `__write__`
 //! (`path, text` → `None`), `__read__` (`path` → text), `__env__` (`name, value|None` → `None`, sets/unsets an env var).
 //! A request with `"hex": true` is answered `{"id", "hex": <hex of the UTF-8 JSON of the response without its id>}` (keeps
-//! PII-shaped scanner results out of tracked goldens as text).
+//! PII-shaped scanner results out of plain-text test output).
 use std::path::PathBuf;
 
 use crate::core::HintError;

@@ -1,5 +1,4 @@
-//! `tag` checks (owner: the tag port). Byte parity with the Python original is the `hp_tag` golden stage; these are the
-//! Rust-side facts: the ported selftest and the contracts other modules rely on.
+//! Hint tagging and Git reference contracts.
 use hintlib::core::HintError;
 use hintlib::jd;
 use hintlib::tag as t;

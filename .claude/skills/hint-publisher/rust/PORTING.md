@@ -17,15 +17,10 @@ bash .claude/skills/hint-publisher/scripts/render_bench_section.sh    # 원본 r
 
 실행파일 부재 = exit 2 + 빌드 안내(설치·컴파일·Python 대체를 하지 않는다). `target/` 은 노드 로컬 생성물이다.
 
-## 골든 대조
+## Rust 계약 시험
 
-- 골든은 **원본 Python 을 실행해** 캡처하고 커밋한다: `.claude/rust/parity/cases/hp_<module>.json` →
-  `.claude/rust/parity/data/HP-<module>-*/`. 캡처는 `parity capture --stage hp_<module> --repo "$PWD"` 이며 원본은
-  `orig_rev` 의 git archive 에서 돈다(작업트리의 Rust 빌드물이 섞이지 않는다).
-- 대조는 `parity compare --stage hp_<module> --repo "$PWD"` — Rust 진입점(`scripts/hint_api.sh` · `hint.sh` ·
-  `render_bench_section.sh`)만 실행하고 strace 로 Python exec 0 을 함께 판정한다. **Rust 검사는 .py 를 실행하지 않는다.**
-- 라이브러리 함수는 JSON-lines 다리(`hint_api` · 원본 쪽 = `.claude/rust/parity/cases/shims/hint_api.py`)로 잰다.
-  요청/응답/값 인코딩 계약은 `src/api/mod.rs` 머리말이 정본이다.
+- `cargo test`는 명명, 계보, 카탈로그, 템플릿과 실제 launcher의 호출 계약을 검사한다.
+- `hint_api`의 JSONL 응답은 `checks/contract_checks.rs`가 CLI에서 직접 검사한다. 값 인코딩은 `src/api/mod.rs`를 따른다.
 
 ## 이식 규약 (모듈 담당자 공통)
 
@@ -47,7 +42,7 @@ bash .claude/skills/hint-publisher/scripts/render_bench_section.sh    # 원본 r
 
 | 원본 | Rust | 상태 |
 |---|---|---|
-| hintlib/core.py | src/core.rs | ported · 골든 HP-core-api |
+| hintlib/core.py | src/core.rs | Rust CLI 계약 |
 | hintlib/naming.py | src/naming.rs | pending |
 | hintlib/pii.py | src/pii.rs | pending |
 | hintlib/lineage.py | src/lineage.rs | pending |

@@ -289,7 +289,7 @@ pub(super) fn _fx_repo(td: &Path) -> HR<(PathBuf, J)> {
         }
     }
     // 의도된 차이: launcher 는 자기 (심링크) 자리 옆의 빌드 산출물(`target/`)에서 native 실행파일을 찾는다 — 원본 `python3 <소유>.py`
-    //   는 빌드 산출물이 필요 없다. 이 체크아웃의 빌드 산출물 디렉터리를 같은 자리에 링크한다(parity 격리 사본과 같은 방식).
+    //   는 빌드 산출물이 필요 없다. 이 체크아웃의 빌드 산출물 디렉터리를 같은 자리에 링크한다.
     for t in [
         ".claude/rust/policy-gate/target",
         ".claude/rust/policy-publisher/target",

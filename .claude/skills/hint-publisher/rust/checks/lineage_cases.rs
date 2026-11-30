@@ -1,5 +1,4 @@
-//! `lineage` checks (owner: the lineage port). Byte parity with the original is the golden stage `hp_lineage`; these
-//! checks cover the module selftest and a few pure helpers without the bridge.
+//! Lineage ordering and resolution contracts.
 use hintlib::jd;
 use hintlib::lineage as l;
 use hintlib::value::J;

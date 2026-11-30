@@ -1,5 +1,4 @@
-//! `render_bench_section` checks (owner: the render_bench_section port). Byte parity with the original Python is the
-//! parity stage `hp_rbs` (goldens under `.claude/rust/parity/data/HP-rbs-*`); these checks never run Python.
+//! Benchmark section rendering contracts.
 use hintlib::render_bench_section as r;
 use hintlib::value::J;
 use hintlib::{jd, jl};

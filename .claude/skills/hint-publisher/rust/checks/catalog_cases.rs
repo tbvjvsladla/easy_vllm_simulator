@@ -1,5 +1,4 @@
-//! `catalog` checks (owner: the catalog port). Byte parity with the Python original is the `hp_catalog` golden stage;
-//! these are the Rust-side facts: the ported selftest and a few focused contracts other modules rely on.
+//! Catalog marker, index and self-test contracts.
 use hintlib::catalog as c;
 use hintlib::value::J;
 use hintlib::{jd, jl};

@@ -1,5 +1,4 @@
-//! `template` checks (owner: the template port). Byte parity with the Python original is the goldens
-//! (`.claude/rust/parity/cases/hp_template_*.json`); these are quick invariants per part.
+//! Hint template rendering contracts.
 use hintlib::template as t;
 use hintlib::value::{loads, J};
 use std::path::Path;
