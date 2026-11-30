@@ -98,7 +98,7 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
     req(ihs.contains("fn earlyoom_defaults(") && ihs.contains("EARLYOOM_ARGS=\\\"-m 4 "), "earlyoom backstop must be installed at the -m 4 threshold")?;
 
     let mut real = GateHost::new(None, mem::DROP_HELPER);
-    let res = real.measure(None, 1, mem::DEFAULT_FLOOR_MIB.into(), true)?;
+    let res = real.measure(None, 1, mem::DEFAULT_FLOOR_MIB, true)?;
     req(res.ok && res.skipped, "predicate requirement failed at original line 201")?;
 
     let mut h = GateHost::new(Some(5000), mem::DROP_HELPER);
