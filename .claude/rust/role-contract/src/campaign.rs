@@ -2,11 +2,7 @@
 //! `read_declaration`, `campaigns_dir`, `active_campaign_id`, `derive_path` and the constants and the exception they need.
 //! No writer, relay or campaign action is ported.
 //!
-//! **Scope (contract C3).** This is the *fixed current source* of that module. The original predicate loaded the checkout's
-//! `campaign_init.py` with Python's import system and called it; a checkout whose copy is some other program (top-level
-//! raise, syntax error, empty module, `sys.exit`) is a different contract that cannot be reproduced without running Python.
-//! Callers that need to tell the two apart ask [`crate::topology::Predicate`] to gate on a registered source identity
-//! (see `ROOT_ABI_PROPOSAL.json`); nothing here pretends that an arbitrary file is the current source.
+//! The topology predicate uses this read side when the checkout carries the native campaign launcher.
 //!
 //! Values keep Python's types where the original's callers can observe them: the declaration is a JSON document
 //! ([`Record`], big integers exact); paths are byte strings joined with `pathlib`'s normalization rules.

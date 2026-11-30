@@ -981,39 +981,16 @@ fn campaign_leg(
     leg4: &mut Record,
     reasons: &mut Vec<String>,
 ) -> Result<(), Crash> {
-    let module = campaign::join(root, campaign::MODULE_REL.as_bytes());
-    // The campaign component is present when its program is: the original `campaign_init.py` (whose bytes must be the
-    // reviewed source's: a different program is not answered here), or - with the original retired - the native launcher
-    // `campaign_init.sh` beside it.
-    let module_present = is_file(&module).map_err(|error| {
-        Crash::new(
-            os_class_name(&error),
-            &os_error_text(&error, &module),
-            Where::Opaque,
-        )
-        .with_detail(campaign::os_detail(&error, &module))
+    let launcher = crate::source_identity::campaign_launcher(root).map_err(|reason| {
+        Crash::new("SourceUnmatched", &PyStr::new(&reason), Where::Opaque)
+            .with_detail(Detail::SourceUnmatched)
     })?;
-    if module_present {
-        match crate::source_identity::identify(&module, crate::source_identity::REVIEWED_CAMPAIGN) {
-            crate::source_identity::Identity::Reviewed => {}
-            other => {
-                return Err(Crash::new(
-                    "SourceUnmatched",
-                    &PyStr::new(&format!("campaign_init.py of the checkout is not the reviewed source ({other:?}); only the original program can answer for it")),
-                    Where::Opaque,
-                )
-                .with_detail(Detail::SourceUnmatched))
-            }
-        }
-    }
-    let launcher = campaign::join(root, campaign::LAUNCHER_REL.as_bytes());
-    let present = module_present || matches!(is_file(&launcher), Ok(true));
-    if !present {
+    let Some(launcher) = launcher else {
         leg4.set("status", s("absent"));
-        leg4.set("detail", s("campaign_init.py 를 적재하지 못했다 -- ACTIVE 해소 규약의 단일 권위가 없으면 이 다리는 판정하지 않는다"));
+        leg4.set("detail", s("campaign_init.sh 부재 -- ACTIVE 해소 규약의 단일 권위가 없으면 이 다리는 판정하지 않는다"));
         return Ok(());
-    }
-    let camp_id = campaign::active_campaign_id(Some(root), root, &module)?;
+    };
+    let camp_id = campaign::active_campaign_id(Some(root), root, &launcher)?;
     leg4.set("campaign_id", s(&camp_id));
     if camp_id == campaign::BOOTSTRAP {
         leg4.set("status", s("not_applicable"));
@@ -1069,8 +1046,7 @@ fn campaign_leg(
     Ok(())
 }
 
-/// The predicate of the reviewed current sources (the campaign leg refuses a different `campaign_init.py`, see
-/// [`crate::source_identity`]).
+/// The native topology predicate resolves the campaign leg through the checkout launcher.
 #[derive(Default)]
 pub struct Predicate;
 

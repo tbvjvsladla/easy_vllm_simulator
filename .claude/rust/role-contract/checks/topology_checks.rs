@@ -45,11 +45,14 @@ fn topo_git(root: &Path, args: &[&str]) {
 }
 
 fn topology_json(root: &Path, expect: &str, exit: i32) -> Value {
-    let CliOutput {
-        status,
-        stdout,
-        stderr,
-    } = topology_cli::run(
+    let CliOutput { status, stdout, stderr } = topology_output(root, expect);
+    assert_eq!(status, exit, "{stderr:?}");
+    assert!(stderr.is_empty(), "{stderr:?}");
+    serde_json::from_slice(&stdout).expect("topology JSON")
+}
+
+fn topology_output(root: &Path, expect: &str) -> CliOutput {
+    topology_cli::run(
         &[
             b"evaluate".to_vec(),
             b"--repo".to_vec(),
@@ -63,10 +66,7 @@ fn topology_json(root: &Path, expect: &str, exit: i32) -> Value {
             source_owner: b"topology_parity.sh".to_vec(),
             tmpdir: None,
         },
-    );
-    assert_eq!(status, exit, "{stderr:?}");
-    assert!(stderr.is_empty(), "{stderr:?}");
-    serde_json::from_slice(&stdout).expect("topology JSON")
+    )
 }
 
 #[test]
@@ -717,23 +717,38 @@ fn an_invalid_pythonutf8_is_a_concrete_startup_profile_failure_not_zero() {
 }
 
 #[test]
-fn a_named_owner_that_does_not_exist_is_unmet_while_a_missing_campaign_module_stays_the_absent_leg()
-{
+fn legacy_campaign_owner_is_refused_and_the_native_launcher_selects_the_campaign_leg() {
     let root = scratch("route");
+    let repo = bytes(&root);
+    topo_git(&root, &["init", "-q", "--initial-branch", "single-node"]);
     assert!(matches!(
         route(Some(&bytes(&root.join("no_such_owner.py"))), None),
         Route::Unmet { .. }
     ));
-    assert_eq!(
-        route(None, Some(&bytes(&root))),
-        Route::NativeCurrentSource,
-        "no campaign module: the original's absent leg"
-    );
-    let owner = put(&root, "owner.py", b"print('a different owner')\n");
+    let owner = put(&root, "owner.py", b"# retired owner\n");
     assert!(matches!(
         route(Some(&owner), None),
         Route::LegacySourceVariant { .. }
     ));
+    assert_eq!(route(None, Some(&repo)), Route::NativeCurrentSource);
+    assert_eq!(topology_json(&root, "single", 0)["legs"]["campaign"]["status"], "absent");
+
+    put(&root, role_contract::campaign::MODULE_REL, b"# retired campaign owner\n");
+    assert!(matches!(
+        route(None, Some(&repo)),
+        Route::LegacySourceVariant { .. }
+    ));
+    let output = topology_output(&root, "single");
+    assert_eq!(output.status, 2);
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("campaign_init.sh is required"));
+
+    put(&root, role_contract::campaign::LAUNCHER_REL, b"#!/bin/bash\n");
+    assert_eq!(route(None, Some(&repo)), Route::NativeCurrentSource);
+    assert_eq!(
+        topology_json(&root, "single", 0)["legs"]["campaign"]["status"],
+        "not_applicable"
+    );
 }
 
 #[test]

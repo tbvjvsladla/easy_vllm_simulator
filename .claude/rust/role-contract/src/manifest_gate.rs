@@ -12,9 +12,7 @@
 //! The frozen CLI corpus comes from Python 3.12.3 with PyYAML 6.0.1. Native callers reach this gate after parsing; the C12 reader
 //! rejects nonfinite numbers and handles YAML scalars according to its own profile. Traceback rows preserve the captured owner
 //! locations, including rows for input shapes available in the legacy corpus.
-//!
-//! Each [`OwnerFrame`] row and each reason string is bound to the bytes of the reviewed owner by a unit check
-//! (`source_identity::REVIEWED_MANIFEST_CONTRACT`).
+
 
 use crate::{repr, truthy};
 use agent_runtime_support::decimal::{parse_integer, BigInt, MAX_INT_DIGITS};
