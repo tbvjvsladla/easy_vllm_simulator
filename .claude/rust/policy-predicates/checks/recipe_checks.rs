@@ -75,7 +75,7 @@ fn mutations() -> Vec<(&'static str, String, &'static str, &'static str, &'stati
          "PredicateFailure: predicate requirement failed at original line 450"),
         ("HOST_SAFETY_LAYERED_DEFENSE.C8", format!("{RT}/cleanup_cli.rs"), "pub fn default_repo()", "fn _tick() { std::thread::sleep(std::time::Duration::from_secs(3600)); }\npub fn default_repo()",
          "PredicateFailure: no scheduling library may be imported -- this routine is never periodic"),
-        ("MODEL_ACQUISITION_TERNARY_GATE.C3", format!("{RT}/model_card.rs"), "pub fn crosscheck(\n    model_dir: &PyValue,", "pub fn crosscheck(\n    model_dir: &PyValue,\n    model_source: &PyValue,",
+        ("MODEL_ACQUISITION_TERNARY_GATE.C3", format!("{RT}/model_card.rs"), "pub fn crosscheck(\n    model_dir: &Record,", "pub fn crosscheck(\n    model_dir: &Record,\n    model_source: &Record,",
          "PredicateFailure: predicate requirement failed at original line 1164"),
         ("KV_ABSOLUTE_CLAMP_PORTABILITY.C1", format!("{RT}/recipe_cmd.rs"), "            7,\n            \"config.target_gpu 정의됨 — Phase-1(generate)", "            3,\n            \"config.target_gpu 정의됨 — Phase-1(generate)",
          "PredicateFailure: predicate requirement failed at original line 1278"),
@@ -83,7 +83,7 @@ fn mutations() -> Vec<(&'static str, String, &'static str, &'static str, &'stati
          "PredicateFailure: discrete GPU: no hard clamp, per-card VRAM from references.md"),
         ("KV_ABSOLUTE_CLAMP_PORTABILITY.C4", format!("{RT}/recipe_cmd.rs"), "    let key = gpu_model.trim().to_lowercase();\n", "    let key = gpu_model.trim().to_lowercase(); // manifest.yaml\n",
          "PredicateFailure: _lookup_gpu_spec must never read manifest state"),
-        ("KV_ABSOLUTE_CLAMP_PORTABILITY.C4", format!("{RT}/recipe_cmd.rs"), "    let (man, _) = read_manifest(root)?;\n    if starts_with(&truthy_get(&man, \"topology\"), \"single\") {", "    let man = empty_dict();\n    if starts_with(&truthy_get(&man, \"topology\"), \"single\") {",
+        ("KV_ABSOLUTE_CLAMP_PORTABILITY.C4", format!("{RT}/recipe_cmd.rs"), "    let (man, _) = read_manifest(root)?;\n    if man[\"topology\"]", "    let man = JsonValue::Null;\n    if man[\"topology\"]",
          "PredicateFailure: _target_tp must read manifest state (node_count) -- its contrast with resolve_target_gpu_budget's manifest-free source is the proof of a deliberate split, not an accidental absence of manifest access anywhere in the module"),
     ]
 }

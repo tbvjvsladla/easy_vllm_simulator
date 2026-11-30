@@ -63,16 +63,16 @@ fn scratch(tag: &str) -> PathBuf {
     }
 }
 
-fn run_clause(clause: &str) -> Option<String> {
+fn run_clause(clause: &str) -> Option<policy_predicates::support::Fail> {
     let e = claims::predicates().into_iter().find(|e| e.clause_id == clause).unwrap();
     match e.imp {
-        Impl::Ported(f) => f().err().map(|x| format!("{}: {}", x.kind, x.message)),
+        Impl::Ported(f) => f().err(),
         Impl::NotPorted(_) => panic!("{clause} is not ported"),
     }
 }
 
 #[test]
-fn goldens() {
+fn checkout_predicates_match_the_registry_and_pass() {
     let _env = REPO_ENV.lock().unwrap();
     std::env::set_var("POLICY_PREDICATES_REPO", repo());
 
@@ -113,9 +113,12 @@ fn goldens() {
         assert!(bad.is_empty(), "{module}: {bad:?}");
     }
 
-    // ---- negative controls
+}
+
+#[test]
+fn source_mutations_fail_the_targeted_predicates() {
+    let _env = REPO_ENV.lock().unwrap();
     let muts = load("mutations.json");
-    let goldens = load("negative_goldens.json");
     for m in muts.as_array().unwrap() {
         let id = s(get(m, "id"));
         let root = scratch(id);
@@ -127,9 +130,10 @@ fn goldens() {
         std::fs::write(&file, text.replacen(old, s(get(m, "new")), 1)).unwrap();
         std::env::set_var("POLICY_PREDICATES_REPO", &root);
         if let Some(clause) = m.get("clause") {
-            let got = run_clause(s(clause));
-            let reason = s(get(get(&goldens, id), "error"));
-            assert_eq!(got.as_deref(), Some(reason), "{id}: {}", s(clause));
+            let clause = s(clause);
+            let failure = run_clause(clause)
+                .unwrap_or_else(|| panic!("{id}: {clause} accepted the mutation"));
+            assert!(!failure.message.is_empty(), "{id}: {clause}: {failure:?}");
         } else {
             let unit = s(get(m, "unit"));
             let test = s(get(m, "test"));

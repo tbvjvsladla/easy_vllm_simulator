@@ -136,20 +136,23 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C2() -> R {
     for flag in ["--yes", "--auto-approve", "--no-confirm", "--skip-confirm", "--force"] {
         req(!spec.contains(flag), format!("no blanket-authorization flag ({flag}) may exist on the external-fetch CLI"))?;
     }
-    // inspect.getsource(crosscheck_model_card.main) -> the Rust `crosscheck_main`
-    let main_src = rust_top_fn(&ccsrc, "crosscheck_main")
-        .ok_or_else(|| Fail::new("AttributeError", "module 'crosscheck_model_card' has no attribute 'main'"))?;
-    req(main_src.contains("--hf-repo-id 필수"), "missing --hf-repo-id on --ephemeral-estimate must abort rather than silently proceeding with an implicit/blanket target")?;
-    let missing_idx = index(&main_src, "--hf-repo-id 필수")?;
-    let exit3_idx = index_from(&main_src, "streams.finish(3)", missing_idx)?;
+    // The CLI and the injected entry point share the argument gate.
+    let real = rust_top_fn(&ccsrc, "crosscheck_main_real").unwrap_or_default();
+    let hf = rust_top_fn(&ccsrc, "crosscheck_with_hf").unwrap_or_default();
+    let injected = rust_top_fn(&ccsrc, "crosscheck_main").unwrap_or_default();
+    let shared = rust_top_fn(&ccsrc, "crosscheck_with_count").unwrap_or_default();
+    let missing = shared
+        .split_once("if flag(&values, \"ephemeral_estimate\") {")
+        .and_then(|(_, body)| body.split_once("let Some(repo) = repo else {"))
+        .and_then(|(_, body)| body.split_once("\n        };"))
+        .map_or("", |(body, _)| body);
+    req(real.contains("crosscheck_with_hf(args, columns,")
+        && hf.contains("crosscheck_with_count(args, columns,")
+        && injected.contains("crosscheck_with_count(args, columns,")
+        && missing.contains("--hf-repo-id 필수"), "missing --hf-repo-id on --ephemeral-estimate must abort rather than silently proceeding with an implicit/blanket target")?;
+    let missing_idx = index(missing, "--hf-repo-id 필수")?;
+    let exit3_idx = index_from(missing, "return streams.finish(3);", missing_idx)?;
     req(exit3_idx > missing_idx, "the missing-repo-id message must precede a real abort(exit 3)")
-}
-
-struct FixedClock;
-impl role_contract::scan_node_manifest::Clock for FixedClock {
-    fn local_hour(&self) -> agent_runtime_support::text::CodePointString {
-        agent_runtime_support::text::CodePointString::new("2026-01-01T00")
-    }
 }
 
 /// `manifest_contract.evaluate_contract(man, topology)` (Rust owner `role_contract::manifest_gate`).
@@ -160,7 +163,7 @@ pub(crate) fn evaluate(man: &str, topology: &str) -> R<role_contract::manifest_g
 
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C3() -> R {
     use role_contract::scan_node::{ExactInteger, GpuMemory, ScanTopology};
-    use role_contract::scan_node_manifest::{emit_observed_manifest, ManifestScan};
+    use role_contract::scan_node_manifest::{emit_observed_manifest_text, ManifestScan};
     use role_contract::scan_node_probe::{Hardware, Interconnect};
     let scan_src = read(".claude/rust/role-contract/src/scan_node_manifest.rs")?;
     let scan = ManifestScan {
@@ -181,8 +184,8 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C3() -> R {
         egress: None,
         verified_peer: None,
     };
-    let block = emit_observed_manifest(&scan, &FixedClock).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))?;
-    let block = block.to_utf8().unwrap_or_default();
+    let block = emit_observed_manifest_text(&scan, "2026-01-01T00");
+    let block = block.as_str().ok_or_else(|| Fail::new("RuntimeError", "scanner fixture produced non-UTF-8 YAML"))?;
     req(block.contains("terraforming:") && block.contains("complete: true"), "predicate requirement failed at original line 282")?;
     req(!block.contains("host_safety:"), "predicate requirement failed at original line 283")?;
     req(scan_src.contains("host_safety.installed") && scan_src.contains("Flag 와 독립"), "predicate requirement failed at original line 284")?;

@@ -8,43 +8,17 @@
 //! Where the original read a `.py` SOURCE as evidence (`run_trial.py` `_start_memwatch`, the `cleanup_docker.py`
 //! argparse/imports/source order, `inspect.getsource` of the `recipe.py` functions) the same property is read from the
 //! Rust owner source that now implements it.
+use crate::recipe_boundary::{self, GateHost};
 use crate::support::*;
-use agent_runtime_support::serde_json::Value;
-use agent_runtime_support::text::{CodePointString as PyStr, Failure};
-use recipe_runtime::cleanup_docker::{self as cd, CleanupConsole, Done, Thrown, World};
+use recipe_runtime::cleanup_docker as cd;
 use recipe_runtime::cliparse::Kind;
-use recipe_runtime::escalation::Raised;
-use recipe_runtime::memory::{self as mem, DropSystem, HelperRequest, HelperRun, Host, LogChoice, Provider};
-use recipe_runtime::memory_cli::{self, CliHost};
-use recipe_runtime::model_cli::Streams;
-use recipe_runtime::pyexpr::Res;
-use recipe_runtime::transform_cli::Console;
+use recipe_runtime::memory as mem;
 use std::path::Path;
 
 const RECIPE_RT: &str = ".claude/skills/vllm-recipe-explorer/rust/runtime";
 
 fn rt_src(rel: &str) -> R<String> {
     read(&format!("{RECIPE_RT}/{rel}"))
-}
-
-fn owner(f: Failure) -> Fail {
-    Fail::new(f.class, f.message.to_utf8().unwrap_or_default())
-}
-
-fn thrown(t: Box<Thrown>) -> Fail {
-    Fail::new("OwnerException", format!("{}: {}", t.raised.class, t.raised.message.to_utf8().unwrap_or_default()))
-}
-
-fn ps(s: &str) -> PyStr {
-    PyStr::new(s)
-}
-
-fn txt(v: &PyStr) -> String {
-    v.to_utf8().unwrap_or_default()
-}
-
-fn root_ps() -> PyStr {
-    PyStr::new(&repo_root().to_string_lossy())
 }
 
 /// The text of one top-level Rust `fn <name>(` (with or without `pub`) up to its closing column-0 brace.
@@ -58,71 +32,6 @@ fn rust_fn_body(src: &str, name: &str) -> R<String> {
     let rest = &src[start..];
     let end = rest.find("\n}\n").map(|e| e + 3).unwrap_or(rest.len());
     Ok(rest[..end].to_string())
-}
-
-// the pre-load RAM gate host
-
-/// `os.path.exists(DROP_HELPER)` for a (possibly redirected) helper path; the run is never reached for a missing one.
-struct HelperAt(String);
-
-impl DropSystem for HelperAt {
-    fn helper_exists(&mut self) -> bool {
-        Path::new(&self.0).exists()
-    }
-    fn run_helper(&mut self, _request: &HelperRequest) -> HelperRun {
-        HelperRun::Failed
-    }
-}
-
-/// The gate's machine with `mem_available_mib` replaced (the original's `lambda: N`), the drop helper redirected, and
-/// every write captured.
-struct GateHost {
-    mem: Option<i64>,
-    helper: String,
-    stderr: String,
-    stdout: String,
-}
-
-impl GateHost {
-    fn new(mem: Option<i64>, helper: &str) -> Self {
-        GateHost { mem, helper: helper.to_string(), stderr: String::new(), stdout: String::new() }
-    }
-}
-
-impl Provider for GateHost {
-    fn mem_available_mib(&mut self) -> Res<agent_runtime_support::json::wire::Record> {
-        match self.mem {
-            Some(m) => Ok(recipe_runtime::operation_record::integer(m)),
-            // the unpatched original: the real /proc/meminfo
-            None => mem::mem_available_mib(&mut recipe_runtime::memory_system::FileMeminfo::new(PyStr::new(mem::MEMINFO_PATH))),
-        }
-    }
-    fn try_drop_caches(&mut self) -> Res<bool> {
-        Ok(mem::try_drop_caches(&mut HelperAt(self.helper.clone())))
-    }
-}
-
-impl Host for GateHost {
-    fn write_stderr(&mut self, text: &PyStr) -> Res<()> {
-        self.stderr.push_str(&txt(text));
-        Ok(())
-    }
-    fn call_log(&mut self, _message: &PyStr) -> Res<()> {
-        Err(Failure::new("RuntimeError", "no callable log"))
-    }
-}
-
-impl CliHost for GateHost {
-    fn write_stdout(&mut self, text: &PyStr) {
-        self.stdout.push_str(&txt(text));
-    }
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
-        self.stderr.push_str(&txt(usage));
-        self.stderr.push_str(&txt(message));
-    }
-    fn parser_help(&mut self, help: &PyStr) {
-        self.stdout.push_str(&txt(help));
-    }
 }
 
 fn mib(n: i64) -> i64 {
@@ -189,12 +98,12 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
     req(ihs.contains("fn earlyoom_defaults(") && ihs.contains("EARLYOOM_ARGS=\\\"-m 4 "), "earlyoom backstop must be installed at the -m 4 threshold")?;
 
     let mut real = GateHost::new(None, mem::DROP_HELPER);
-    let res = mem::gate_integers(&mut real, None, 1.into(), mem::DEFAULT_FLOOR_MIB.into(), true, &LogChoice::Default).map_err(owner)?;
+    let res = real.measure(None, 1, mem::DEFAULT_FLOOR_MIB.into(), true)?;
     req(res.ok && res.skipped, "predicate requirement failed at original line 201")?;
 
     let mut h = GateHost::new(Some(5000), mem::DROP_HELPER);
     let mut measure = |checkpoint_mib, tp: i64, floor_mib: i64| {
-        mem::gate_integers(&mut h, Some(&mib(checkpoint_mib).into()), tp.into(), floor_mib.into(), false, &LogChoice::Default).map_err(owner)
+        h.measure(Some(mib(checkpoint_mib)), tp, floor_mib, false)
     };
     let r_tp1 = measure(8192, 1, 1024)?;
     let r_tp4 = measure(8192, 4, 1024)?;
@@ -208,7 +117,7 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
 
 pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C4() -> R {
     let missing = "/nonexistent/vllm-drop-caches";
-    req(!mem::try_drop_caches(&mut HelperAt(missing.to_string())), "predicate requirement failed at original line 327")?;
+    req(!recipe_boundary::drop_caches_available(missing), "predicate requirement failed at original line 327")?;
     host_safety_c4_scenario(missing, 100)
 }
 
@@ -217,62 +126,19 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C4() -> R {
 pub fn host_safety_c4_scenario(missing: &str, mem_mib: i64) -> R {
     let mut h = GateHost::new(Some(mem_mib), missing);
     let gib500 = 500i64 * (1i64 << 30);
-    let res = mem::gate_integers(&mut h, Some(&gib500.into()), 1.into(), 10240.into(), true, &LogChoice::Default).map_err(owner)?;
+    let res = h.measure(Some(gib500), 1, 10240, true)?;
     req(!res.ok, "refusal must be preserved even when the drop helper is absent")?;
     req(!res.dropped && !res.skipped, "predicate requirement failed at original line 332")?;
 
     let mut cli = GateHost::new(Some(mem_mib), missing);
     let bytes = (500i64 * (1i64 << 30)).to_string();
-    let args: Vec<PyStr> = ["--checkpoint-bytes", bytes.as_str(), "--tp", "1"].iter().map(|a| ps(a)).collect();
-    let skill_root = ps(&repo_root().join(".claude/skills/vllm-recipe-explorer").to_string_lossy());
-    let code = memory_cli::execute(&mut cli, &skill_root, &args, Some("80")).map_err(owner)?;
+    let args = ["--checkpoint-bytes", bytes.as_str(), "--tp", "1"];
+    let skill_root = repo_root().join(".claude/skills/vllm-recipe-explorer");
+    let code = cli.run_cli(&skill_root, &args)?;
     req(code == 7, format!("CLI must exit 7 on insufficient memory, got {code}"))?;
     let report = &cli.stderr;
     req(report.contains("drop-caches 헬퍼 미가용"), "the CLI must truthfully report the missing drop-caches helper, never silently proceed")?;
     req(report.contains("REFUSE") && !report.contains("PASS"), "the CLI must truthfully report REFUSE, never a fabricated PASS")
-}
-
-// cleanup_docker
-
-/// The cleanup's console: every write captured, parser sinks captured, no stdin.
-#[derive(Default)]
-struct Capture {
-    out: String,
-    err: String,
-}
-
-impl Console for Capture {
-    fn print_stderr(&mut self, text: &PyStr) -> Res<()> {
-        self.err.push_str(&txt(text));
-        Ok(())
-    }
-    fn write_stdout(&mut self, text: &PyStr) {
-        self.out.push_str(&txt(text));
-    }
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
-        self.err.push_str(&txt(usage));
-        self.err.push_str(&txt(message));
-    }
-    fn parser_help(&mut self, help: &PyStr) {
-        self.out.push_str(&txt(help));
-    }
-    fn write_uncaught(&mut self, text: &PyStr) {
-        self.err.push_str(&txt(text));
-    }
-    fn read_stdin(&mut self) -> Result<PyStr, Raised> {
-        Ok(PyStr::default())
-    }
-}
-
-impl CleanupConsole for Capture {
-    fn out(&mut self, text: &PyStr) -> Done<()> {
-        self.out.push_str(&txt(text));
-        Ok(())
-    }
-    fn err(&mut self, text: &PyStr) -> Done<()> {
-        self.err.push_str(&txt(text));
-        Ok(())
-    }
 }
 
 /// `PATH` with a stand-in `docker` first, restored on drop (the predicates run one at a time).
@@ -326,7 +192,7 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C8() -> R {
     let dockerfile = rendered("dockerfile")?;
     let dockerfile_from = findall("(?m)^FROM\\s+(\\S+)", &dockerfile).into_iter().next()
         .ok_or_else(|| Fail::new("AttributeError", "'NoneType' object has no attribute 'group'"))?;
-    let repo = root_ps();
+    let repo = repo_root();
     let tmp = TempDir::new("pp-cleanup-c8-")?;
     let rmi_log = tmp.path().join("rmi.log");
     let (repo_part, tag_part) = dockerfile_from.split_once(':').unwrap_or((dockerfile_from.as_str(), ""));
@@ -348,13 +214,9 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C8() -> R {
     }
     let _path = FakePath::install(tmp.path());
 
-    let mut console = Capture::default();
-    let keep = cd::preserve_set(&mut World { console: &mut console, tracing: false }, &repo, true).map_err(thrown)?;
-    req(keep.contains(&ps(&dockerfile_from)), "preserve_set() must really collect the tracked Dockerfile's FROM base as a preserved ref")?;
+    req(recipe_boundary::preserves_image(&repo, &dockerfile_from)?, "preserve_set() must really collect the tracked Dockerfile's FROM base as a preserved ref")?;
 
-    let mut console = Capture::default();
-    cd::main(&mut World { console: &mut console, tracing: false }, Ok(&repo), &[ps("cleanup_docker.sh")], true, Some("80")).map_err(thrown)?;
-    let report = console.out.clone();
+    let report = recipe_boundary::cleanup_report(&repo)?;
     let rm_lines: Vec<&str> = report.lines().filter(|l| l.trim().starts_with("RM")).collect();
     let keep_lines: Vec<&str> = report.lines().filter(|l| l.trim().starts_with("KEEP")).collect();
     let rmi_called = rmi_log.exists();
@@ -374,30 +236,30 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C3() -> R {
     req(params.len() >= 4 && !params.contains(&"model_source") && !params.contains(&"mode"), "predicate requirement failed at original line 1164")?;
 
     let cfg = fixture_json("{\"quantization_config\": {\"quant_method\": \"fp8\"}}")?;
-    let cprec = recipe_runtime::model_card::config_precision_value(&cfg).map_err(owner)?;
-    req(txt(&cprec).starts_with("fp8"), "predicate requirement failed at original line 1168")?;
+    let cprec = recipe_boundary::config_precision(&cfg)?;
+    req(cprec.starts_with("fp8"), "predicate requirement failed at original line 1168")?;
     let card = "| DeepSeek-V4-Flash | FP4 + FP8 Mixed (experts FP4) |\n";
     req(recipe_runtime::model_card::card_has_precision_evidence(card, "DeepSeek-V4-Flash"), "predicate requirement failed at original line 1171")
 }
 
 pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C5() -> R {
     use agent_runtime_support::json::wire::Record;
-    use recipe_runtime::model_card::crosscheck_external_vram;
-    use recipe_runtime::operation_record::{parse, string, ObjectFields};
-    let tol = Record::Float(0.05);
-    let never = |_: &Record| -> Res<Record> {
-        Err(Failure::new("AssertionError", "the network boundary must not be reached without a repo_id"))
-    };
-    let r = crosscheck_external_vram(&Record::Null, &Record::Null, &tol, &never).map_err(owner)?;
+    use agent_runtime_support::serde_json::json;
+    use recipe_runtime::operation_record::{string, ObjectFields};
+    let fetch_called = std::cell::Cell::new(false);
+    let r = recipe_boundary::external_vram(&Record::Null, |_| {
+        fetch_called.set(true);
+        Record::Null
+    })?;
+    req(!fetch_called.get(), "the network boundary must not be reached without a repo_id")?;
     req(r.field("verdict").and_then(Record::text).and_then(|value| value.as_str()) == Some("UNAVAILABLE"), "predicate requirement failed at original line 1234")?;
     req(matches!(r.field("external_total"), Some(Record::Null)), "no fabricated external total on lookup failure")?;
     let reason = r.field("reason").and_then(Record::text).and_then(|value| value.as_str()).unwrap_or_default();
     req(reason.contains("repo_id") || reason.contains("미지정"), "predicate requirement failed at original line 1236")?;
 
-    let stub = |_: &Record| -> Res<Record> {
-        parse(&PyStr::new("{\"ok\": true, \"total\": 1000000, \"parameters\": {\"BF16\": 500000, \"F8_E4M3\": 500000}}"))
-    };
-    let r_ok = crosscheck_external_vram(&Record::Null, &string("org/model"), &tol, &stub).map_err(owner)?;
+    let r_ok = recipe_boundary::external_vram(&string("org/model"), |_| {
+        Record::from(json!({"ok": true, "total": 1000000, "parameters": {"BF16": 500000, "F8_E4M3": 500000}}))
+    })?;
     req(r_ok.field("verdict").and_then(Record::text).and_then(|value| value.as_str()) == Some("OK") && r_ok.field("mode").and_then(Record::text).and_then(|value| value.as_str()) == Some("ephemeral-estimate"), "predicate requirement failed at original line 1247")?;
     req(matches!(r_ok.field("external_total"), Some(Record::Integer(number)) if number == "1000000"), "predicate requirement failed at original line 1248")?;
     req(r_ok.field("external_native_weight_bytes_est").is_some_and(|value| !matches!(value, Record::Null)), "a successful ephemeral lookup must produce a real (non-None) pre-download size estimate")?;
@@ -406,15 +268,8 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C5() -> R {
 
 fn build_yaml_lines(recipe_json: &str) -> R<Vec<String>> {
     let recipe = fixture_json(recipe_json)?;
-    let y = recipe_runtime::recipe_set::build_yaml_value("/app/models/org/model", "org/model", &recipe, 8000).map_err(owner)?;
-    Ok(splitlines(&txt(&y)).into_iter().map(str::to_string).collect())
-}
-
-fn budget(gpu_model: &str, target_gmu: f64, per_card: Option<f64>) -> R<(f64, f64, String)> {
-    let mut streams = Streams::default();
-    let per = per_card.map_or(Value::Null, Value::from);
-    recipe_runtime::recipe_cmd::resolve_target_gpu_budget(&mut streams, &Value::from(gpu_model), &Value::from(target_gmu), &per, &root_ps())
-        .map_err(|d| Fail::new("SystemExit", format!("{}: {}", d.code, txt(&d.text))))
+    let yaml = recipe_boundary::build_yaml(&recipe)?;
+    Ok(splitlines(&yaml).into_iter().map(str::to_string).collect())
 }
 
 pub fn predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C1() -> R {
@@ -438,9 +293,9 @@ pub fn predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C1() -> R {
 }
 
 pub fn predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C2() -> R {
-    let (per_card, gmu, model) = budget("NVIDIA RTX PRO 6000", 0.95, None)?;
+    let (per_card, gmu, model) = recipe_boundary::budget("NVIDIA RTX PRO 6000", 0.95, None)?;
     req(per_card == 96.0 && gmu == 0.95 && model == "NVIDIA RTX PRO 6000", "discrete GPU: no hard clamp, per-card VRAM from references.md")?;
-    let (_per_card2, gmu2, _model2) = budget("NVIDIA GB10", 0.95, Some(120.0))?;
+    let (_per_card2, gmu2, _model2) = recipe_boundary::budget("NVIDIA GB10", 0.95, Some(120.0))?;
     req(gmu2 == 0.9, "unified-memory GPU (GB10) must hard-clamp target_gmu to 0.90")?;
     let lines = build_yaml_lines(&format!("{{\"quantization\": \"native\", \"gpu_memory_utilization\": {gmu2:?}, \"max_model_len\": 8192, \"kv_cache_memory_bytes\": 987654321}}"))?;
     req(lines.iter().any(|l| l == "gpu-memory-utilization: 0.9") && lines.iter().any(|l| l == "kv-cache-memory-bytes: 987654321"), "gpu-memory-utilization must be co-emitted alongside kv-cache-memory-bytes, never dropped")?;
@@ -451,7 +306,7 @@ pub fn predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C2() -> R {
 }
 
 pub fn predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C3() -> R {
-    let (budget_gib, margin, model) = budget("NVIDIA RTX PRO 6000", 0.90, Some(50.0))?;
+    let (budget_gib, margin, model) = recipe_boundary::budget("NVIDIA RTX PRO 6000", 0.90, Some(50.0))?;
     req(budget_gib == 50.0 && margin == 0.9 && model == "NVIDIA RTX PRO 6000", "predicate requirement failed at original line 1353")?;
     kv_c3_scenario(budget_gib, margin, 40.0)
 }
@@ -473,13 +328,12 @@ pub fn kv_c3_scenario(budget_gib: f64, margin: f64, weights_gib: f64) -> R {
 }
 
 pub fn predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C4() -> R {
-    use recipe_runtime::recipe_cmd::lookup_gpu_spec;
     let src = rt_src("src/recipe_cmd.rs")?;
     let lookup_src = rust_fn_body(&src, "lookup_gpu_spec")?;
     req(!lookup_src.to_lowercase().contains("manifest"), "_lookup_gpu_spec must never read manifest state")?;
-    let (per_card, is_unified) = lookup_gpu_spec("NVIDIA GB10", &root_ps());
+    let (per_card, is_unified) = recipe_boundary::lookup_gpu_spec("NVIDIA GB10");
     req(is_unified == Some(true) && per_card.is_none(), "GB10's references.md section is marked unified-memory but has no per-card VRAM line (quick-win override required) -- proves this is a static reference lookup, not a live scan")?;
-    let (per_card2, is_unified2) = lookup_gpu_spec("nonexistent-gpu-xyz", &root_ps());
+    let (per_card2, is_unified2) = recipe_boundary::lookup_gpu_spec("nonexistent-gpu-xyz");
     req(per_card2.is_none() && is_unified2.is_none(), "predicate requirement failed at original line 1406")?;
     let budget_src = rust_fn_body(&src, "resolve_target_gpu_budget")?;
     req(!budget_src.to_lowercase().contains("manifest") && !budget_src.contains("read_manifest"), "resolve_target_gpu_budget (config-time intent plane) must never read manifest state -- it is a pure function of cfg.target_gpu + the static references.md lookup")?;

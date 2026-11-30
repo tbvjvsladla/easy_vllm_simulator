@@ -19,6 +19,7 @@ pub mod claims_tf;
 #[allow(non_snake_case)]
 pub mod claims_upstream;
 pub mod companion;
+mod recipe_boundary;
 pub mod runtime_patch;
 pub mod support;
 pub mod unit;

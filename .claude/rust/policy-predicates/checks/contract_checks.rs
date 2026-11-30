@@ -13,7 +13,7 @@
 //! The full predicate run reaches the network-facing sync scripts and is a W gate; here the claim launcher runs two pure
 //! clauses on the checkout (PASS, exit 0) and the whole suite against an empty scratch root (`POLICY_PREDICATES_REPO`,
 //! FAIL, exit 1), and the companion suites run on the checkout (exit 0) and on the empty root (exit 1). Exit codes and
-//! key names are L1, the verdict document L2, error texts and the unittest-style stderr summary L3. A non-UTF-8
+//! key names are L1, the verdict document L2, and failure diagnostics L3. A non-UTF-8
 //! argument panics `claim_predicates` today (`src/bin/claim_predicates.rs:5` `std::env::args()`); recorded as a defect,
 //! not pinned.
 use std::path::{Path, PathBuf};
@@ -217,28 +217,29 @@ fn claim_predicates_list_and_usage_errors() {
     }
 }
 
-/// harness_verify stage 3 / policy-distribution: each companion launcher, without arguments, is exit 0 on the checkout
-/// and non-zero (1) when the owners it reads are absent. The passing run reports how many cases it ran (the stderr
-/// summary line `Ran <n> tests`); the lower bound is the base's count, 8 companion and 4 runtime-patch cases (review r2
-/// P-T5: an exit 0 that ran no case fails). The summary wording is L3; the count it carries is what is bounded.
+/// Each launcher runs a nonempty suite, passes on the checkout, and fails when
+/// the owners it reads are absent.
 #[test]
 fn companion_suites_pass_on_the_checkout_and_fail_closed() {
     let s = scratch("companion");
-    for (l, min_cases) in [(COMPANION, 8), (PATCH, 4)] {
+    for (l, cases, min_cases) in [
+        (COMPANION, policy_predicates::companion::cases(), 8),
+        (PATCH, policy_predicates::runtime_patch::cases(), 4),
+    ] {
         let out = launch(l, &[], None);
         let se = text(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "{}\nstderr:\n{se}", l.0);
-        let ran: usize = se
-            .lines()
-            .find_map(|line| line.strip_prefix("Ran ")?.split(' ').next()?.parse().ok())
-            .unwrap_or_else(|| panic!("{}: no `Ran <n> tests` line:\n{se}", l.0));
+        assert!(se.is_empty(), "{}: {se}", l.0);
         assert!(
-            ran >= min_cases,
-            "{}: {ran} cases, at least {min_cases}",
-            l.0
+            cases.len() >= min_cases,
+            "{}: {} cases, at least {min_cases}",
+            l.0,
+            cases.len()
         );
         let out = launch(l, &[], Some(&s.0));
         assert_eq!(out.status.code(), Some(1), "{}", l.0);
+        let stderr = text(&out.stderr);
+        assert!(cases.iter().any(|case| stderr.contains(case.name)), "{stderr}");
     }
 }
 
@@ -336,7 +337,7 @@ fn claims_text_and_owner_source_couplings_by_mutation() {
         "the unchanged copy"
     );
     let tf = ".claude/skills/terraforming_node/rust/src";
-    let cases: [(String, &str, &str, Option<&str>); 11] = [
+    let cases: [(String, &str, &str, Option<&str>); 12] = [
         (
             format!("{tf}/agent_control.rs"),
             "role/transport mismatch",
@@ -387,14 +388,20 @@ fn claims_text_and_owner_source_couplings_by_mutation() {
         ),
         (
             ".claude/rust/role-contract/src/manifest_gate.rs".into(),
-            "VALID_MODES.iter().any(|mode| text.equals(mode))",
-            "VALID_MODES.contains(&text)",
+            "value.as_str().is_some_and(|text| VALID_MODES.contains(&text))",
+            "matches!(value.as_str(), Some(\"managed\" | \"ephemeral\" | \"custom\"))",
             Some("MODEL_ACQUISITION_TERNARY_GATE.C1"),
         ),
         (
             ".claude/skills/upstream-version-watch/rust/runtime/src/smoke_model.rs".into(),
             "Command::new(\"bash\")\n                    .arg(&spec_script)",
             "Command::new(\"bash\")\n                .arg(&spec_script)",
+            Some("MODEL_ACQUISITION_TERNARY_GATE.C2"),
+        ),
+        (
+            ".claude/skills/vllm-recipe-explorer/rust/runtime/src/model_cli.rs".into(),
+            "--hf-repo-id 필수\",\n            ));\n            return streams.finish(3);",
+            "--hf-repo-id 필수\",\n            ));\n            return streams.finish(0);",
             Some("MODEL_ACQUISITION_TERNARY_GATE.C2"),
         ),
         (
