@@ -27,7 +27,7 @@ use crate::manifest_gate::{
 };
 use crate::pyprofile::{path_points, trim_space};
 use crate::topology::{abspath, Frame};
-use crate::topology_cli::push_frame;
+use crate::topology_cli::push_frame_text;
 use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::repr_text::exact::float_repr;
@@ -226,7 +226,11 @@ fn owner_frame(file: &[u8], row: &OwnerFrame) -> Frame {
 
 /// `Traceback (most recent call last):`, the frames (outermost first) and `Class: message`.
 pub fn render_traceback(frames: &[Frame], class: &str, message: &PyStr) -> PyStr {
-    let mut out = PyStr::new("Traceback (most recent call last):\n");
+    traceback_text(frames, class, &Text::from(message)).into()
+}
+
+fn traceback_text(frames: &[Frame], class: &str, message: &Text<'_>) -> Text<'static> {
+    let mut out = Text::from("Traceback (most recent call last):\n");
     let mut run = 0usize;
     let mut previous: Option<&Frame> = None;
     for frame in frames {
@@ -242,15 +246,15 @@ pub fn render_traceback(frames: &[Frame], class: &str, message: &PyStr) -> PyStr
             run = 1;
         }
         if run <= REPEAT_CUTOFF {
-            push_frame(&mut out, frame);
+            push_frame_text(&mut out, frame);
         }
         previous = Some(frame);
     }
     push_repeats(&mut out, run);
     out.push_str(class);
-    if !message.is_empty() {
+    if message.code_points().next().is_some() {
         out.push_str(": ");
-        out.push_py(message);
+        out.push_text(message);
     }
     out.push_str("\n");
     out
@@ -259,7 +263,7 @@ pub fn render_traceback(frames: &[Frame], class: &str, message: &PyStr) -> PyStr
 /// `traceback._RECURSIVE_CUTOFF`.
 const REPEAT_CUTOFF: usize = 3;
 
-fn push_repeats(out: &mut PyStr, run: usize) {
+fn push_repeats(out: &mut Text<'_>, run: usize) {
     if run > REPEAT_CUTOFF {
         let more = run - REPEAT_CUTOFF;
         out.push_str(&format!(
@@ -381,13 +385,13 @@ impl Answer {
             exception: None,
         }
     }
-    fn crash(frames: &[Frame], class: &str, message: &PyStr) -> Answer {
+    fn crash(frames: &[Frame], class: &str, message: Text<'_>) -> Answer {
         Answer {
             stdout: None,
-            stderr: Some(render_traceback(frames, class, message)),
+            stderr: Some(traceback_text(frames, class, &message).into()),
             status: 1,
             crashed: true,
-            exception: Some((class.to_string(), message.clone())),
+            exception: Some((class.to_string(), message.into())),
         }
     }
 }
@@ -401,7 +405,7 @@ pub fn print_failure(owner: &[u8], site: PrintSite, message: &str) -> Answer {
             owner_frame(owner, &site.frame()),
         ],
         "UnicodeEncodeError",
-        &PyStr::new(message),
+        Text::from(message),
     )
 }
 
@@ -412,13 +416,13 @@ pub fn print_write_failure(owner: &[u8], site: PrintSite, last_line: &PyStr) -> 
         owner_frame(owner, &MODULE_EXIT),
         owner_frame(owner, &site.frame()),
     ];
-    let mut out = PyStr::new("Traceback (most recent call last):\n");
+    let mut out = Text::from("Traceback (most recent call last):\n");
     for frame in &frames {
-        push_frame(&mut out, frame);
+        push_frame_text(&mut out, frame);
     }
-    out.push_py(last_line);
+    out.push_text(&Text::from(last_line));
     out.push_str("\n");
-    out
+    out.into()
 }
 
 fn refusal_json(reason: &Text<'_>, topology: Option<&str>) -> Text<'static> {
@@ -734,7 +738,7 @@ fn dumps_failure(owner: &[u8], path: &[Container], found: Found) -> Answer {
         }));
     }
     frames.push(std_frame(terminal));
-    Answer::crash(&frames, class, &PyStr::new(message))
+    Answer::crash(&frames, class, Text::from(message))
 }
 
 // ── the run ─────────────────────────────────────────────────────────────────────────────
@@ -753,7 +757,7 @@ fn crash_of_gate(owner: &[u8], raised: &Raised) -> Answer {
         owner_frame(owner, &MAIN_EVALUATE),
     ];
     frames.extend(raised.frames.iter().map(|row| owner_frame(owner, row)));
-    Answer::crash(&frames, raised.class, &raised.message)
+    Answer::crash(&frames, raised.class, Text::from(&raised.message))
 }
 
 /// `os.path.abspath(path)`: an absolute path never asks for the working directory; a relative one does, and CPython's `posixpath`
@@ -794,7 +798,7 @@ fn getcwd_failure(owner: &[u8], error: &std::io::Error) -> Answer {
     Answer::crash(
         &frames,
         class,
-        &PyStr::new(&format!("[Errno {number}] {text}")),
+        Text::from(format!("[Errno {number}] {text}")),
     )
 }
 

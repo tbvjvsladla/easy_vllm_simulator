@@ -26,7 +26,7 @@ use agent_runtime_support::decimal::{
     digit_value, is_decimal, parse_integer, BigInt, MAX_INT_DIGITS,
 };
 use agent_runtime_support::encoding::{decode_file_utf8, surrogateescaped};
-use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::repr_text::exact::repr_code_points;
 use agent_runtime_support::serde_json::{json, Value};
 use agent_runtime_support::text::{is_word, CodePointString as PyStr};
@@ -556,7 +556,7 @@ impl Interconnect {
                 R::list(
                     self.sysfs_hcas
                         .iter()
-                        .map(|name| R::lossless(PyStr::from_surrogateescape(name)))
+                        .map(|name| R::wire_text(Text::from_os_bytes(name)))
                         .collect(),
                 ),
             ),

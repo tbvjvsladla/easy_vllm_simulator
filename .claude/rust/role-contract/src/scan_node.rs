@@ -206,8 +206,8 @@ fn object_of(entries: Vec<(&str, FixtureValue)>) -> FixtureFields {
     dict
 }
 
-pub(crate) fn list_of_texts(items: &[PyStr]) -> FixtureValue {
-    FixtureValue::List(items.iter().cloned().map(FixtureValue::Text).collect())
+fn list_of_texts(items: Vec<Text<'static>>) -> FixtureValue {
+    FixtureValue::List(items.into_iter().map(FixtureValue::wire_text).collect())
 }
 
 /// `TOKEN_RE.fullmatch(text)`: `[A-Za-z0-9_.:-]+`.
@@ -515,8 +515,8 @@ pub fn assert_homogeneity(local: &FixtureValue, peer: &FixtureValue) -> Res<Fixt
             ),
         ]));
     }
-    let mut blocks: Vec<PyStr> = Vec::new();
-    let mut warns: Vec<PyStr> = Vec::new();
+    let mut blocks = Vec::new();
+    let mut warns = Vec::new();
     let mut detail = FixtureFields::default();
     for field in ["cpu_arch", "gpu_model", "gpus_per_node"] {
         let (lv, pv) = (dict_get(local, field)?, dict_get(peer, field)?);
@@ -579,8 +579,8 @@ pub fn assert_homogeneity(local: &FixtureValue, peer: &FixtureValue) -> Res<Fixt
     }
     Ok(dict_of(vec![
         ("verified", FixtureValue::Bool(blocks.is_empty())),
-        ("blocks", list_of_texts(&blocks)),
-        ("warns", list_of_texts(&warns)),
+        ("blocks", list_of_texts(blocks)),
+        ("warns", list_of_texts(warns)),
         ("detail", FixtureValue::Object(detail)),
     ]))
 }
@@ -938,7 +938,7 @@ trait GateFact {
     fn equal(&self, other: &Self) -> bool;
     fn invalid_number(&self) -> Res<bool>;
     fn less_than(&self, other: &Self) -> Res<bool>;
-    fn display(&self) -> PyStr;
+    fn display(&self) -> Text<'_>;
 }
 
 impl GateFact for FixtureValue {
@@ -971,8 +971,11 @@ impl GateFact for FixtureValue {
             other.type_name(),
         )
     }
-    fn display(&self) -> PyStr {
-        shown(self)
+    fn display(&self) -> Text<'_> {
+        match self.resolved() {
+            FixtureValue::Text(text) => Text::from(text),
+            other => Text::from(other.repr()),
+        }
     }
 }
 
@@ -1153,10 +1156,10 @@ impl GateFact for Record {
         )
     }
 
-    fn display(&self) -> PyStr {
+    fn display(&self) -> Text<'_> {
         match self {
-            Record::String(text) => PyStr::from_code_points(text.code_points().collect()),
-            other => PyStr::new(&other.repr()),
+            Record::String(text) => text.clone(),
+            other => Text::from(other.repr()),
         }
     }
 }
@@ -1202,14 +1205,14 @@ impl GateFact for Observation<'_> {
             _ => unreachable!("the scanner supplies numeric measurements and floors"),
         }
     }
-    fn display(&self) -> PyStr {
+    fn display(&self) -> Text<'_> {
         match self {
-            Self::Absent => PyStr::new("None"),
-            Self::Flag(flag) => PyStr::new(if *flag { "True" } else { "False" }),
-            Self::Scalar(value) => PyStr::new(value),
-            Self::Os(value) => PyStr::from_surrogateescape(value.as_encoded_bytes()),
-            Self::Lossless(value) => (*value).clone(),
-            Self::Number(value) => PyStr::new(&float_repr(*value)),
+            Self::Absent => Text::from("None"),
+            Self::Flag(flag) => Text::from(if *flag { "True" } else { "False" }),
+            Self::Scalar(value) => Text::from(*value),
+            Self::Os(value) => Text::from_os_bytes(value.as_encoded_bytes()),
+            Self::Lossless(value) => Text::from(*value),
+            Self::Number(value) => Text::from(float_repr(*value)),
         }
     }
 }
@@ -1220,8 +1223,8 @@ impl Observation<'_> {
             Self::Absent => R::NULL,
             Self::Flag(value) => R::flag(*value),
             Self::Scalar(value) => R::literal(value),
-            Self::Os(value) => R::lossless(PyStr::from_surrogateescape(value.as_encoded_bytes())),
-            Self::Lossless(value) => R::lossless((*value).clone()),
+            Self::Os(value) => R::wire_text(Text::from_os_bytes(value.as_encoded_bytes())),
+            Self::Lossless(value) => R::wire_text(Text::from(*value)),
             Self::Number(value) => R::number(*value),
         }
     }
@@ -1235,6 +1238,9 @@ pub trait GateReportValue: Sized {
     fn flag(value: bool) -> Self;
     fn literal(value: &str) -> Self;
     fn lossless(value: PyStr) -> Self;
+    fn wire_text(value: Text<'_>) -> Self {
+        Self::lossless(value.into())
+    }
     fn number(value: f64) -> Self;
     fn integer(value: BigInt) -> Self;
     fn list(values: Vec<Self>) -> Self;
@@ -1285,7 +1291,11 @@ impl GateReportValue for Record {
     }
 
     fn lossless(value: PyStr) -> Self {
-        Self::String(Text::from_code_points(value.code_points().to_vec()))
+        Self::wire_text(Text::from(&value))
+    }
+
+    fn wire_text(value: Text<'_>) -> Self {
+        Self::String(value.into_owned())
     }
 
     fn number(value: f64) -> Self {
@@ -1360,10 +1370,10 @@ pub fn evaluate_gate(args: &GateArgs<FixtureValue>) -> Res<GateEvaluation<Fixtur
     core_gate(args, FixtureValue::clone)
 }
 
-fn gate_message<V: GateFact>(prefix: &str, fields: &[(&V, &str)]) -> PyStr {
-    let mut message = PyStr::new(prefix);
+fn gate_message<V: GateFact>(prefix: &str, fields: &[(&V, &str)]) -> Text<'static> {
+    let mut message = Text::from(prefix.to_owned());
     for (value, suffix) in fields {
-        message.push_py(&value.display());
+        message.push_text(&value.display());
         message.push_str(suffix);
     }
     message
@@ -1373,8 +1383,8 @@ fn core_gate<V: GateFact, R: GateReportValue>(
     args: &GateArgs<V>,
     report: impl Fn(&V) -> R,
 ) -> Res<GateEvaluation<R::Object>> {
-    let mut mism: Vec<PyStr> = Vec::new();
-    let mut warns: Vec<PyStr> = Vec::new();
+    let mut mism = Vec::new();
+    let mut warns = Vec::new();
     let declared = &args.declared;
     if declared.is_text("single") || declared.is_text("multi") {
         if args.branch_topo.truthy() && !args.branch_topo.equal(declared) {
@@ -1392,10 +1402,10 @@ fn core_gate<V: GateFact, R: GateReportValue>(
             );
         }
         if declared.is_text("multi") && !args.ic_present.truthy() {
-            mism.push(PyStr::new("declared=multi 인데 스캔: RoCE v2 미탐지"));
+            mism.push(Text::from("declared=multi 인데 스캔: RoCE v2 미탐지"));
         }
         if declared.is_text("single") && args.ic_present.truthy() {
-            warns.push(PyStr::new(
+            warns.push(Text::from(
                 "single 선언 + RoCE 하드웨어 존재 — 멀티 가능 머신의 단일노드 운용(정상·정보)",
             ));
         }
@@ -1460,11 +1470,11 @@ fn core_gate<V: GateFact, R: GateReportValue>(
         ("consistent", R::flag(mism.is_empty())),
         (
             "mismatches",
-            R::list(mism.iter().cloned().map(R::lossless).collect()),
+            R::list(mism.iter().cloned().map(R::wire_text).collect()),
         ),
         (
             "warnings",
-            R::list(warns.into_iter().map(R::lossless).collect()),
+            R::list(warns.into_iter().map(R::wire_text).collect()),
         ),
         (
             "per_port_evaluated",
@@ -1484,7 +1494,7 @@ fn core_gate<V: GateFact, R: GateReportValue>(
     let mut exit_code = 0;
     let gate;
     if declared.is_text("single") {
-        let mut blockers: Vec<R> = mism.iter().cloned().map(R::lossless).collect();
+        let mut blockers: Vec<R> = mism.iter().cloned().map(R::wire_text).collect();
         if let Some(block) = model_block {
             blockers.push(block);
         }
@@ -1513,7 +1523,7 @@ fn core_gate<V: GateFact, R: GateReportValue>(
         if !args.peer_given.truthy() {
             struct_block.push(R::literal("peer-ip 미지정(도달성 미검증)"));
         } else if !args.peer_reachable.truthy() {
-            struct_block.push(R::lossless(gate_message(
+            struct_block.push(R::wire_text(gate_message(
                 "peer ",
                 &[(&args.peer_ip, " 미도달")],
             )));
@@ -1531,7 +1541,7 @@ fn core_gate<V: GateFact, R: GateReportValue>(
                 "대역폭 측정값이 finite non-negative number가 아님",
             ));
         }
-        struct_block.extend(mism.iter().cloned().map(R::lossless));
+        struct_block.extend(mism.iter().cloned().map(R::wire_text));
         if !struct_block.is_empty() {
             gate = R::object(vec![
                 ("branch", R::literal("gamma")),
@@ -1550,7 +1560,7 @@ fn core_gate<V: GateFact, R: GateReportValue>(
                 ("pending", R::list(vec![R::literal("bandwidth_gbps")])),
                 (
                     "note",
-                    R::lossless(gate_message(
+                    R::wire_text(gate_message(
                         "구조 충족·성능 미측정(fail-closed). ib_write_bw 로 포트당 ≥",
                         &[
                             (&args.per_port_floor, "Gb/s 및 합산 ≥"),
@@ -1572,7 +1582,7 @@ fn core_gate<V: GateFact, R: GateReportValue>(
             if short {
                 let mut reasons: Vec<R> = Vec::new();
                 if args.bandwidth.less_than(&args.bw_floor)? {
-                    reasons.push(R::lossless(gate_message(
+                    reasons.push(R::wire_text(gate_message(
                         "합산 대역폭 ",
                         &[
                             (&args.bandwidth, "Gb/s < 합격선 "),
@@ -1581,7 +1591,7 @@ fn core_gate<V: GateFact, R: GateReportValue>(
                     )));
                 }
                 if per_port_present && per_port_less()? {
-                    reasons.push(R::lossless(gate_message(
+                    reasons.push(R::wire_text(gate_message(
                         "포트당 대역폭 ",
                         &[
                             (&args.per_port_gbps, "Gb/s < 합격선 "),
@@ -1594,7 +1604,7 @@ fn core_gate<V: GateFact, R: GateReportValue>(
                     ("branch", R::literal("gamma")),
                     ("status", R::literal("blocked")),
                     ("reasons", R::list(reasons)),
-                    ("note", R::lossless(note)),
+                    ("note", R::wire_text(note)),
                 ]);
                 exit_code = 2;
             } else {
@@ -1609,7 +1619,7 @@ fn core_gate<V: GateFact, R: GateReportValue>(
                     ("branch", R::literal("multi-ready")),
                     ("status", R::literal("ok")),
                     ("bandwidth_gbps", report(&args.bandwidth)),
-                    ("note", R::lossless(note)),
+                    ("note", R::wire_text(note)),
                 ]);
             }
         }

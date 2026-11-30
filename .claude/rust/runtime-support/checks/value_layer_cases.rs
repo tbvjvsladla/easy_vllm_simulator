@@ -141,6 +141,31 @@ fn insertion_order_and_shift_remove() {
     assert_eq!(map.keys().map(String::as_str).collect::<Vec<_>>(), ["c", "b", "d"]);
 }
 
+#[test]
+fn wire_output_preserves_key_order_and_stream_escaping() {
+    use wire::{Format, Record};
+
+    let decode = |input| Record::decode(wire::from_str(input).unwrap().root());
+    let record = decode(r#"{"z":"é","a":"😀","ctrl":"\u007f"}"#);
+    assert_eq!(
+        record.encode_text(Format::Ascii).unwrap().as_str(),
+        Some(r#"{"z": "\u00e9", "a": "\ud83d\ude00", "ctrl": "\u007f"}"#),
+    );
+    assert_eq!(
+        record.encode_text(Format::PrettySorted).unwrap().as_str(),
+        Some("{\n  \"a\": \"😀\",\n  \"ctrl\": \"\u{7f}\",\n  \"z\": \"é\"\n}"),
+    );
+
+    let record = decode(r#"{"z":"\ud800"}"#);
+    assert_eq!(
+        record.encode_text(Format::Ascii).unwrap().as_str(),
+        Some(r#"{"z": "\ud800"}"#),
+    );
+    let pretty = record.encode_text(Format::PrettySorted).unwrap();
+    assert!(pretty.as_str().is_none());
+    assert_eq!(pretty.code_points().filter(|point| *point == 0xd800).count(), 1);
+}
+
 // ---- schema: the Value and extended JSON validators agree -------------------------------------------------------------
 
 fn both(instance: &str, schema: &str) -> Result<Vec<(String, String)>, (String, String)> {

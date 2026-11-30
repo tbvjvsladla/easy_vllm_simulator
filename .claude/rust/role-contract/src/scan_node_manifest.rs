@@ -6,8 +6,9 @@ use crate::scan_node::{
     as_str, attribute_error, dict_get, dict_get_or, dict_of, equals_text, is_none, or,
     platform_preset, raise, scalar_text, shown, subscript, text, yaml_text, Failure, Res, ScanTopology,
 };
-use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
+use agent_runtime_support::decimal::is_decimal;
 use agent_runtime_support::json::wire::Text;
+use agent_runtime_support::text::CodePointString as PyStr;
 use crate::scan_node_fixture::{FixtureFields, FixtureValue};
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::{Map, Value};
@@ -18,34 +19,21 @@ pub trait Clock {
 }
 
 /// `re.search(r"(\d+)\.(\d+)", text)` as the two digit runs joined (`f"{major}{minor}"`), or `None`.
-fn cuda_digits(shown_text: &PyStr) -> Option<PyStr> {
-    let points = shown_text.code_points();
-    let dot = u32::from(b'.');
-    let mut start = 0;
-    while start < points.len() {
-        if !is_decimal_digit(points[start]) {
-            start += 1;
-            continue;
-        }
-        let mut end = start;
-        while end < points.len() && is_decimal_digit(points[end]) {
-            end += 1;
-        }
-        if points.get(end) == Some(&dot) {
-            let mut tail = end + 1;
-            while tail < points.len() && is_decimal_digit(points[tail]) {
-                tail += 1;
-            }
-            if tail > end + 1 {
-                let mut joined = points[start..end].to_vec();
-                joined.extend_from_slice(&points[end + 1..tail]);
-                return Some(PyStr::from_code_points(joined));
-            }
-        }
-        // A start inside the same digit run cannot do better than this one; resume after it.
-        start = end;
-    }
-    None
+fn cuda_digits(text: &Text<'_>) -> Option<String> {
+    let shown = text.as_str().map_or_else(
+        || std::borrow::Cow::Owned(text.code_points().map(|point| {
+            // Lone surrogates cannot belong to a digit run.
+            char::from_u32(point).unwrap_or(char::REPLACEMENT_CHARACTER)
+        }).collect::<String>()),
+        std::borrow::Cow::Borrowed,
+    );
+    shown.match_indices('.').find_map(|(dot, _)| {
+        let (before, after) = (&shown[..dot], &shown[dot + 1..]);
+        let start = before.char_indices().rev().find(|&(_, c)| !is_decimal(c))
+            .map_or(0, |(index, c)| index + c.len_utf8());
+        let end = after.find(|c| !is_decimal(c)).unwrap_or(after.len());
+        (start < dot && end > 0).then(|| format!("{}{}", &before[start..], &after[..end]))
+    })
 }
 
 /// `dict(value)` of a value the original copies: a dict is copied, a sequence of pairs is paired up, anything else raises as CPython does.
@@ -153,7 +141,7 @@ trait AssemblyValue: Clone {
     fn yes() -> Self;
     fn truthy(&self) -> bool;
     fn string_is(&self, value: &str) -> bool;
-    fn display(&self) -> PyStr;
+    fn display(&self) -> Text<'_>;
     fn member(&self, key: &str) -> Res<Self>;
     fn lookup(&self, key: &Self) -> Res<Self>;
     fn items(&self) -> Res<Vec<Self>>;
@@ -198,8 +186,11 @@ impl AssemblyValue for FixtureValue {
     fn string_is(&self, value: &str) -> bool {
         equals_text(self, value)
     }
-    fn display(&self) -> PyStr {
-        shown(self)
+    fn display(&self) -> Text<'_> {
+        match self.resolved() {
+            FixtureValue::Text(text) => Text::from(text),
+            other => Text::from(other.repr()),
+        }
     }
     fn member(&self, key: &str) -> Res<Self> {
         dict_get(self, key)
@@ -249,11 +240,11 @@ impl AssemblyValue for Value {
     fn string_is(&self, value: &str) -> bool {
         self.as_str() == Some(value)
     }
-    fn display(&self) -> PyStr {
+    fn display(&self) -> Text<'_> {
         match self {
             // The sub assembler searches for a version in the same text as the fixture.
-            Self::String(text) => PyStr::new(text),
-            other => PyStr::new(&agent_runtime_support::repr_text::exact::repr_value(other)),
+            Self::String(text) => Text::from(text.as_str()),
+            other => Text::from(agent_runtime_support::repr_text::exact::repr_value(other)),
         }
     }
     fn member(&self, key: &str) -> Res<Self> {
@@ -343,7 +334,6 @@ fn assemble<V: AssemblyValue>(
     let cuda_raw = peer_hw.member("cuda")?;
     let cuda = if cuda_raw.truthy() {
         cuda_digits(&cuda_raw.display())
-            .and_then(|digits| digits.to_utf8())
             .map_or_else(V::null, |digits| V::text(&digits))
     } else {
         V::null()

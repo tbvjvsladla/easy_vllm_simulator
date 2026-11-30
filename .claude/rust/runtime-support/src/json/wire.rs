@@ -77,6 +77,11 @@ enum Decoded<'a> {
 }
 
 impl<'a> Text<'a> {
+    /// Borrow a UTF-8 path, or preserve its undecodable bytes for a wire field.
+    pub fn from_os_bytes(bytes: &'a [u8]) -> Self {
+        Self::from_bytes(bytes, false)
+    }
+
     pub fn as_str(&self) -> Option<&str> {
         match &self.0 {
             Decoded::Utf8(value) => Some(value),
@@ -105,7 +110,13 @@ impl<'a> Text<'a> {
 
     /// Append UTF-8 text to a wire string.
     pub fn push_str(&mut self, text: &str) {
-        self.push_bytes(text.as_bytes(), false);
+        if text.is_empty() {
+            return;
+        }
+        match &mut self.0 {
+            Decoded::Utf8(value) => value.to_mut().push_str(text),
+            Decoded::CodePoints(points) => points.extend(text.chars().map(u32::from)),
+        }
     }
 
     /// Append wire text, preserving any lone surrogate escapes.
@@ -131,10 +142,8 @@ impl<'a> Text<'a> {
     }
 
     fn push_bytes(&mut self, bytes: &[u8], surrogatepass: bool) {
-        if let (Decoded::Utf8(text), Ok(suffix)) = (&mut self.0, std::str::from_utf8(bytes)) {
-            if !suffix.is_empty() {
-                text.to_mut().push_str(suffix);
-            }
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            self.push_str(text);
         } else {
             for point in decoded_points(bytes, surrogatepass) {
                 self.push(point);
