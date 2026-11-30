@@ -13,7 +13,8 @@ use role_contract::native_install::{
     INSTALL, VLLM_PREPARATION as VLLM,
 };
 use std::{
-    env, fs, io,
+    env, fs,
+    io::{self, Read},
     os::unix::{
         fs::{FileTypeExt, MetadataExt},
         process::CommandExt,
@@ -26,6 +27,7 @@ const B: &str = ".claude/skills/adversarial-benchmark";
 const U: &str = ".claude/skills/upstream-version-watch";
 const T: &str = ".claude/skills/terraforming_node";
 const BRANCH: &str = "refs/heads/single-node";
+const STAGE: &str = ".claude/runtime/native/wheelhouse";
 const GUIDELLM: &str = ".claude/runtime/guidellm/venv";
 
 fn command(program: impl AsRef<Path>) -> Command {
@@ -106,6 +108,34 @@ fn venv_alias(root: &Path, path: &Path, venv: &Path) -> io::Result<()> {
     elf(&target, Some(root))
 }
 
+fn stage_alias(root: &Path, link: &Path) -> io::Result<bool> {
+    let libraries = root.join(STAGE).join("runtime-lib");
+    for base in [libraries.join("lib"), libraries.join("cuda")] {
+        if !link.starts_with(&base) {
+            continue;
+        }
+        require(
+            metadata(link)?.uid() == metadata(root)?.uid(),
+            "foreign Native stage alias",
+        )?;
+        let target = fs::canonicalize(link)?;
+        require(
+            target.starts_with(&base),
+            "Native library alias escapes its stage base",
+        )?;
+        let meta = metadata(&target)?;
+        safe_mode(&target, &meta, true)?;
+        if !meta.is_dir() {
+            require(meta.is_file() && meta.nlink() == 1, "unsafe Native library alias target")?;
+            let mut magic = [0; 4];
+            fs::File::open(&target)?.read_exact(&mut magic)?;
+            require(magic == *b"\x7fELF", "Native library alias target is not ELF")?;
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn check_tree(root: &Path, path: &Path, multi: bool) -> io::Result<()> {
     let meta = metadata(path)?;
     safe_mode(path, &meta, true)?;
@@ -134,7 +164,7 @@ fn check_tree(root: &Path, path: &Path, multi: bool) -> io::Result<()> {
                 }
             }
             if entry.file_type()?.is_symlink() {
-                if multi && multi::package_alias(root, &child)? {
+                if stage_alias(root, &child)? || (multi && multi::package_alias(root, &child)?) {
                     continue;
                 }
                 if let Some(venv) = [root.join(VLLM).join("venv"), root.join(GUIDELLM)]
@@ -289,5 +319,33 @@ fn main() -> ExitCode {
             eprintln!("[native-runtime] {error}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn single_seal_tree_accepts_owned_soname_and_cuda_aliases() {
+        let root = env::temp_dir().join(format!("single-stage-{}", std::process::id()));
+        provision::private_dir(&root).unwrap();
+        let stage = root.join(STAGE).join("runtime-lib");
+        let lib = stage.join("lib");
+        let cuda = stage.join("cuda/targets/aarch64-linux/lib");
+        fs::create_dir_all(&lib).unwrap();
+        fs::create_dir_all(&cuda).unwrap();
+        fs::write(lib.join("libtorch.so.2"), b"\x7fELF").unwrap();
+        fs::write(cuda.join("libcudart.so.12"), b"\x7fELF").unwrap();
+        symlink("libtorch.so.2", lib.join("libtorch.so")).unwrap();
+        symlink("targets/aarch64-linux/lib", stage.join("cuda/lib64")).unwrap();
+        symlink("libcudart.so.12", cuda.join("libcudart.so")).unwrap();
+        let accepted = check_tree(&root, &root.join(".claude/runtime"), false);
+        symlink("../cuda/lib64/libcudart.so", lib.join("escape.so")).unwrap();
+        let escaped = check_tree(&root, &root.join(".claude/runtime"), false);
+        fs::remove_dir_all(&root).unwrap();
+        accepted.unwrap();
+        assert!(escaped.unwrap_err().to_string().contains("escapes its stage base"));
     }
 }

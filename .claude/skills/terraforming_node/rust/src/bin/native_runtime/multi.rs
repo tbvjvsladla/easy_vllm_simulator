@@ -11,7 +11,6 @@ pub(super) const BRANCH: &str = "refs/heads/multi-node";
 pub(super) const MANIFEST: &str = "output/multi/manifest.yaml";
 const MAIN_MANIFEST: &str = ".claude/runtime/native/multi-main-manifest.yaml";
 const PREPARATIONS: &str = ".claude/runtime/native/multi-vllm";
-const STAGE: &str = ".claude/runtime/native/wheelhouse";
 const REQUIREMENTS: &str = "requirements-closure.txt";
 const VERIFIER: &str =
     ".claude/skills/upstream-version-watch/rust/runtime/target/release/native_wheelhouse";
@@ -35,27 +34,6 @@ pub(super) fn package_alias(root: &Path, link: &Path) -> io::Result<bool> {
                 return Ok(true);
             }
         }
-    }
-    let libraries = root.join(STAGE).join("runtime-lib");
-    for base in [libraries.join("lib"), libraries.join("cuda")] {
-        if !link.starts_with(&base) {
-            continue;
-        }
-        require(
-            metadata(link)?.uid() == metadata(root)?.uid(),
-            "foreign Multi package alias",
-        )?;
-        let target = fs::canonicalize(link)?;
-        require(
-            target.starts_with(&base),
-            "staged Multi library alias escapes the owner stage",
-        )?;
-        if base.ends_with("cuda") && metadata(&target)?.is_dir() {
-            directories(&target, Some(root))?;
-        } else {
-            file(&target, Some(root))?;
-        }
-        return Ok(true);
     }
     Ok(false)
 }

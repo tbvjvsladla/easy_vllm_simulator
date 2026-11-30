@@ -247,6 +247,13 @@ fn approved_prep(
         }),
         "prepared source is outside current upstream approval",
     )?;
+    let stage = repo.join(native_install::INSTALL).join("wheelhouse");
+    need(
+        fs::canonicalize(&stage)? == stage && stage.is_dir()
+            && report["wheelhouse_dir"].as_str().map(Path::new) == Some(stage.as_path()),
+        "D28 preparation report must name the installed stage",
+    )?;
+    let cuda = stage.join("runtime-lib/cuda");
     let mut env = Env::new();
     let environment = report["env"]
         .as_object()
@@ -265,14 +272,20 @@ fn approved_prep(
             ) && paths.iter().all(|entry| {
                 let path = Path::new(entry);
                 path.is_absolute()
-                    && fs::canonicalize(path).is_ok_and(|resolved| resolved.starts_with(prep))
-                    && match name.as_str() {
-                        "CUDA_HOME" => path == prep.join("runtime-lib/cuda") && path.is_dir(),
+                    && fs::canonicalize(path).is_ok_and(|resolved| match name.as_str() {
+                        "CUDA_HOME" => path == cuda && resolved == cuda && resolved.is_dir(),
                         "TRITON_PTXAS_PATH" => {
-                            path == prep.join("runtime-lib/cuda/bin/ptxas") && path.is_file()
+                            path.starts_with(cuda.join("bin"))
+                                && resolved.starts_with(cuda.join("bin"))
+                                && resolved.metadata().is_ok_and(|meta| {
+                                    meta.is_file() && meta.mode() & 0o111 != 0
+                                })
                         }
-                        _ => path.is_dir(),
-                    }
+                        _ => {
+                            (resolved.starts_with(&stage) || resolved.starts_with(venv))
+                                && resolved.is_dir()
+                        }
+                    })
             }),
             "unavailable or unapproved D28 runtime library path",
         )?;
@@ -758,4 +771,70 @@ pub(super) fn prepare(args: &[String]) -> io::Result<Input> {
     };
     input.unchanged()?;
     Ok(input)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_runtime_support::serde_json::json;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn approved_uv_report_binds_sibling_stage_and_venv_paths() {
+        let repo = env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("single-prep-{}", std::process::id()));
+        let prep = repo.join(native_install::VLLM_PREPARATION);
+        let venv = prep.join("venv");
+        let site = venv.join("lib/python3.12/site-packages/torch/lib");
+        let stage = repo.join(native_install::INSTALL).join("wheelhouse");
+        let lib = stage.join("runtime-lib/lib");
+        let cuda = stage.join("runtime-lib/cuda");
+        let accept = repo.join(WHEEL_ACCEPT_REL);
+        for dir in [&venv.join("bin"), &site, &lib, &cuda.join("bin"), accept.parent().unwrap()] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        for executable in [venv.join("bin/vllm"), cuda.join("bin/ptxas")] {
+            fs::write(&executable, b"").unwrap();
+            fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::write(&accept, br#"{"images":[{"node":"main","tag":"fixture:v1","id":"sha256:fixture"}]}"#)
+            .unwrap();
+        let receipt = prep.join("wheelhouse-verify.json");
+        let mut report = json!({
+            "kind": "native_wheelhouse_verify", "schema_version": 1, "verdict": "PASS",
+            "diagnostic_only": false, "installer": "uv", "venv": venv, "wheelhouse_dir": stage,
+            "accept": {"image_node": "main", "image_tag": "fixture:v1", "image_id": "sha256:fixture"},
+            "gates": {
+                "installed_set": {"result": "PASS", "pins": 3},
+                "ldd": {"result": "PASS"}, "import_cuda": {"result": "PASS"},
+                "installed_abi": {"result": "PASS"},
+            },
+            "env": {
+                "LD_LIBRARY_PATH": format!("{}:{}", lib.display(), site.display()),
+                "CUDA_HOME": cuda, "TRITON_PTXAS_PATH": cuda.join("bin/ptxas"),
+            },
+        });
+        let mut file = private_file(&receipt, 0o600).unwrap();
+        file.write_all(report.to_string().as_bytes()).unwrap();
+        let (client, environment, _) = approved_prep(&repo, &venv, "fixture:v1", "main").unwrap();
+        assert_eq!(client, venv.join("bin/vllm"));
+        assert_eq!(environment["CUDA_HOME"], cuda.to_str().unwrap());
+        assert_eq!(environment["TRITON_PTXAS_PATH"], cuda.join("bin/ptxas").to_str().unwrap());
+        assert_eq!(environment["LD_LIBRARY_PATH"], format!("{}:{}", lib.display(), site.display()));
+
+        let foreign = repo.join("foreign");
+        fs::create_dir(&foreign).unwrap();
+        let escape = lib.join("escape");
+        symlink(&foreign, &escape).unwrap();
+        report["env"]["LD_LIBRARY_PATH"] = json!(escape);
+        fs::write(&receipt, report.to_string()).unwrap();
+        assert!(approved_prep(&repo, &venv, "fixture:v1", "main").is_err());
+        report["env"]["LD_LIBRARY_PATH"] = json!(lib);
+        report["wheelhouse_dir"] = json!(foreign);
+        fs::write(&receipt, report.to_string()).unwrap();
+        assert!(approved_prep(&repo, &venv, "fixture:v1", "main").is_err());
+        fs::remove_dir_all(repo).unwrap();
+    }
 }
