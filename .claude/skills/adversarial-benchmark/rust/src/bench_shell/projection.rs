@@ -291,17 +291,6 @@ pub(super) fn native_tool_version(context: &Context<'_>, console: &mut Console) 
         )
         .into());
     }
-    let installed = runner.installed_version()?;
-    if expected != installed {
-        return Err(Failure::new(
-            "NativeGuideLlmError",
-            &format!(
-                "GuideLLM installed version {installed:?} differs from the selected pin {}",
-                expected
-            ),
-        )
-        .into());
-    }
     console.print(PyStr::new(expected));
     Ok(())
 }

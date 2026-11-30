@@ -243,57 +243,6 @@ impl Runner {
             run().map_err(|e| format!("cannot confirm the Native GuideLLM measurement: {e}"))?;
         measurement_outcome(status, &report, self.budget_mib)
     }
-
-    pub(crate) fn installed_version(&self) -> Result<String, Failure> {
-        let bin = self
-            .client
-            .parent()
-            .expect("absolute executable path has a parent");
-        let python = bin.join("python");
-        // Venvs may symlink Python to the base interpreter. Probe the local distribution and
-        // require its installation record to own the exact console script we will execute.
-        let output = self
-            .command("none", Some("30"), &python)
-            .args([
-                "-I",
-                "-B",
-                "-c",
-                r#"
-from importlib.metadata import distribution
-from pathlib import Path
-import sys
-
-client = Path(sys.argv[1])
-prefix = Path(sys.prefix).resolve()
-dist = distribution("guidellm")
-if (sys.prefix == sys.base_prefix or client.parent.resolve() != prefix / "bin"
-    or not Path(dist.locate_file("")).resolve().is_relative_to(prefix)
-    or not any(entry.group == "console_scripts" and entry.name == client.name
-               for entry in dist.entry_points)
-    or not any(Path(dist.locate_file(path)).resolve() == client.resolve()
-               for path in (dist.files or ()))):
-    sys.exit("GuideLLM executable is unowned by the selected venv distribution")
-print(dist.version)
-"#,
-            ])
-            .arg(&self.client)
-            .stderr(Stdio::inherit())
-            .output()
-            .map_err(|error| {
-                configuration_error(&format!("cannot probe GuideLLM venv: {error}"))
-            })?;
-        if !output.status.success() {
-            return Err(configuration_error(&format!(
-                "GuideLLM venv version probe failed ({})",
-                output.status
-            )));
-        }
-        String::from_utf8(output.stdout)
-            .map(|text| text.trim_end().to_owned())
-            .map_err(|error| {
-                configuration_error(&format!("invalid GuideLLM version output: {error}"))
-            })
-    }
 }
 
 #[cfg(test)]

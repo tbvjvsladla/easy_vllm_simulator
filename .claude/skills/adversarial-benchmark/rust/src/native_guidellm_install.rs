@@ -229,9 +229,36 @@ fn verify_venv_tree(
     Ok(())
 }
 
+fn owns_console(entry_points: &str, record: &str, site: &Path, client: &Path) -> bool {
+    let mut group = "";
+    let entry = entry_points.lines().map(str::trim).any(|line| {
+        if let Some(section) = line
+            .strip_prefix('[')
+            .and_then(|line| line.strip_suffix(']'))
+        {
+            group = section;
+            return false;
+        }
+        group == "console_scripts"
+            && line.split_once('=').is_some_and(|(name, _)| {
+                client.file_name().is_some_and(|entry| entry == name.trim())
+            })
+    });
+    entry
+        && record.lines().any(|row| {
+            // uv writes this relative console path from site-packages.
+            row.starts_with("../../../bin/guidellm,")
+                && site
+                    .join("../../../bin/guidellm")
+                    .canonicalize()
+                    .is_ok_and(|path| path == client)
+        })
+}
+
 fn verify_distribution(
     owner: &Bootstrap,
     venv: &Path,
+    client: &Path,
     origin: &str,
     version: &str,
 ) -> Result<(), String> {
@@ -269,13 +296,11 @@ fn verify_distribution(
         return Err("installed Native GuideLLM distribution differs from the tracked pin".into());
     }
     verify_origin(&owner.read(&dist.join("direct_url.json"))?, origin, version)?;
+    let entry_points = owner.read(&dist.join("entry_points.txt"))?;
     let record = owner.read(&dist.join("RECORD"))?;
-    if !record
-        .lines()
-        .any(|row| row.starts_with("../../../bin/guidellm,"))
-    {
+    if !owns_console(&entry_points, &record, &site, client) {
         return Err(
-            "installed distribution does not record the managed GuideLLM console script".into(),
+            "installed distribution does not own the managed GuideLLM console script".into(),
         );
     }
     Ok(())
@@ -313,7 +338,7 @@ pub(crate) fn installed(
     }
     owner.elf(&selected.supervisor)?;
     verify_venv(&owner, &venv, &selected.client)?;
-    verify_distribution(&owner, &venv, origin, version)?;
+    verify_distribution(&owner, &venv, &selected.client, origin, version)?;
     Ok(Installation {
         version: version.to_owned(),
         ..selected
@@ -338,6 +363,31 @@ mod tests {
             header("Name: guidellm\n\nVersion: 0.7.3\n", "Version: "),
             None
         );
+    }
+
+    #[test]
+    fn distribution_must_declare_and_record_the_managed_console() {
+        let venv = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("guidellm-console-{}", std::process::id()));
+        let site = venv.join("lib/python3.12/site-packages");
+        let client = venv.join("bin/guidellm");
+        fs::create_dir_all(&site).unwrap();
+        fs::create_dir_all(client.parent().unwrap()).unwrap();
+        fs::write(&client, b"fixture").unwrap();
+        let entry = "[console_scripts]\nguidellm = guidellm.__main__:main\n";
+        let record = "../../../bin/guidellm,sha256=fixture,7\n";
+        assert!(owns_console(entry, record, &site, &client));
+        assert!(!owns_console(
+            "[gui_scripts]\nguidellm = module:main",
+            record,
+            &site,
+            &client
+        ));
+        assert!(!owns_console(entry, "../../../bin/other,,", &site, &client));
+        assert!(!owns_console(entry, record, &site, &venv.join("bin/other")));
+        fs::remove_dir_all(venv).unwrap();
     }
 
     #[test]

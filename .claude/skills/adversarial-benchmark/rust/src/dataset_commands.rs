@@ -424,7 +424,6 @@ fn docker_prepare_command(
     command.push(tool.clone());
     command.extend(preprocess_command());
     command
-
 }
 
 #[cfg(test)]
@@ -445,10 +444,25 @@ mod prepare_tests {
             .iter()
             .map(|item| exec_argument(JsonField::Open(item)).unwrap())
             .collect();
-        assert_eq!(&argv[..5], ["docker", "run", "--rm", "--name", "guidellm-preprocess-test"]);
+        assert_eq!(
+            &argv[..5],
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--name",
+                "guidellm-preprocess-test"
+            ]
+        );
         assert_eq!(
             &argv[argv.len() - 5..],
-            ["--entrypoint", "guidellm", "guidellm:fixture", "preprocess", "dataset"]
+            [
+                "--entrypoint",
+                "guidellm",
+                "guidellm:fixture",
+                "preprocess",
+                "dataset"
+            ]
         );
     }
 }
