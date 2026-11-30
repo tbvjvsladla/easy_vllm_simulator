@@ -232,8 +232,9 @@ fn the_retired_policy_as_of_option_is_a_usage_error() {
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
+        let option = args[0].split('=').next().unwrap();
         assert!(
-            stderr.contains("unexpected argument") && stderr.contains(args[0].split('=').next().unwrap()),
+            stderr.contains("unexpected argument") && stderr.contains(option),
             "{args:?}: {stderr}"
         );
         assert!(out.stdout.is_empty(), "{args:?}");

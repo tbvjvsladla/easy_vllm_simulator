@@ -1,5 +1,5 @@
 #!/bin/bash
-# Fixture repositories for the tripwire / lint / scanner goldens of this crate.
+# Fixture repositories for native tripwire, lint and scanner contracts.
 #
 #   fixtures.sh list                    case names, one per line
 #   fixtures.sh build <case> <dir>      build <dir> (must not exist) as the fixture of <case>
