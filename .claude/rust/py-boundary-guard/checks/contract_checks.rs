@@ -417,7 +417,11 @@ fn crate_allow_path_package_needs_a_tracked_manifest_beside_its_lock() {
 #[test]
 fn crate_allow_only_the_closed_list_of_harness_crates_is_exempt() {
     let two = crate_repo("list-two", "3.0.9");
-    write(&two.0, HARNESS_LOCK, &lock(&[HARNESS, ("policy-gate", "0.1.0")]));
+    write(
+        &two.0,
+        HARNESS_LOCK,
+        &lock(&[HARNESS, ("policy-gate", "0.1.0")]),
+    );
     write(
         &two.0,
         ".claude/rust/policy-gate/Cargo.toml",

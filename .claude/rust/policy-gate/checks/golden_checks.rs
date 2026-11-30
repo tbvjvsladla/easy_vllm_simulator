@@ -17,8 +17,15 @@ fn launcher_runs_the_native_program() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
     let help = String::from_utf8_lossy(&out.stdout);
-    assert!(help.to_ascii_lowercase().contains("usage: completion_gate.sh"), "{help}");
-    assert!(help.contains("verify") && help.contains("authorize"), "{help}");
+    assert!(
+        help.to_ascii_lowercase()
+            .contains("usage: completion_gate.sh"),
+        "{help}"
+    );
+    assert!(
+        help.contains("verify") && help.contains("authorize"),
+        "{help}"
+    );
     assert!(out.stderr.is_empty());
     let missing = Command::new("bash").arg(&launcher).env("COMPLETION_GATE_BIN", "/nonexistent/completion_gate").output().unwrap();
     assert_eq!(missing.status.code(), Some(127), "absent native program = exit 127, never a Python start");

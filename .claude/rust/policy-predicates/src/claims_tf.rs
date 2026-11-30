@@ -845,7 +845,9 @@ pub const ENV_SECRET_LEDGER_KEYS: [&str; 3] = ["GITHUB_TOKEN", "HF_TOKEN", "HINT
 /// Test planes of the harness sources: check and self-test code and this crate (its fixtures write keys on purpose).
 fn is_test_plane(rel: &str) -> bool {
     let name = rel.rsplit('/').next().unwrap_or(rel);
-    ["/checks/", "/selftests/", "/tests/"].iter().any(|d| rel.contains(d))
+    ["/checks/", "/selftests/", "/tests/"]
+        .iter()
+        .any(|d| rel.contains(d))
         || name.contains("selftest")
         || name.contains("self_test")
         || rel.starts_with(".claude/rust/policy-predicates/")

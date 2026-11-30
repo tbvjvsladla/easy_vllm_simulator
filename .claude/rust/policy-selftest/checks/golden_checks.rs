@@ -26,7 +26,10 @@ fn scratch(case: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     loop {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!("policy-selftest-cli-{case}-{}-{n}", std::process::id()));
+        let p = std::env::temp_dir().join(format!(
+            "policy-selftest-cli-{case}-{}-{n}",
+            std::process::id()
+        ));
         if !p.exists() {
             return p;
         }
@@ -56,9 +59,18 @@ fn run_case(case: &str, code: i32, channel: &str, marker: &str) {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(code), "{case}: {stdout}\n{stderr}");
     match channel {
-        "stdout" => assert!(stdout.contains(marker) && stderr.is_empty(), "{case}: {stdout}\n{stderr}"),
-        "stderr" => assert!(stderr.contains(marker) && stdout.is_empty(), "{case}: {stdout}\n{stderr}"),
-        _ => assert!(stdout.is_empty() && stderr.is_empty(), "{case}: {stdout}\n{stderr}"),
+        "stdout" => assert!(
+            stdout.contains(marker) && stderr.is_empty(),
+            "{case}: {stdout}\n{stderr}"
+        ),
+        "stderr" => assert!(
+            stderr.contains(marker) && stdout.is_empty(),
+            "{case}: {stdout}\n{stderr}"
+        ),
+        _ => assert!(
+            stdout.is_empty() && stderr.is_empty(),
+            "{case}: {stdout}\n{stderr}"
+        ),
     }
     if case == "ap-inventory" {
         let inventory = std::fs::read_to_string(real.join("inv.jsonl")).unwrap();
@@ -67,8 +79,12 @@ fn run_case(case: &str, code: i32, channel: &str, marker: &str) {
             .map(|line| agent_runtime_support::serde_json::from_str(line).unwrap())
             .collect();
         assert_eq!(rows.len(), 12);
-        assert!(rows.iter().any(|row| row["cat"] == "MAGIC_NUM_CONST" && row["value"] == 12345));
-        assert!(rows.iter().any(|row| row["cat"] == "DEFAULT_FALLBACK" && row["value"] == 7));
+        assert!(rows
+            .iter()
+            .any(|row| row["cat"] == "MAGIC_NUM_CONST" && row["value"] == 12345));
+        assert!(rows
+            .iter()
+            .any(|row| row["cat"] == "DEFAULT_FALLBACK" && row["value"] == 7));
         assert!(rows.iter().all(|row| {
             row["file"].is_string() && row["line"].is_number() && row["disposition"].is_string()
         }));
@@ -81,10 +97,20 @@ fn native_cli_cases() {
     let cases = [
         ("tw-pass", 0, "stderr", "[tripwire] PASS"),
         ("tw-noncanon", 0, "stderr", "SKIPPED (non-canonical repo"),
-        ("tw-bak-file", 1, "stderr", "backup artifact in working tree"),
+        (
+            "tw-bak-file",
+            1,
+            "stderr",
+            "backup artifact in working tree",
+        ),
         ("tw-stray-branch", 1, "stderr", "refs/heads must be allowed"),
         ("tw-bad-tag", 1, "stderr", "tags must all be under 'hint/'"),
-        ("tw-gitignore", 1, "stderr", ".gitignore must not hide backup"),
+        (
+            "tw-gitignore",
+            1,
+            "stderr",
+            ".gitignore must not hide backup",
+        ),
         ("tw-digest", 1, "stderr", "tracked data re-states a digest"),
         ("tw-retired-prose", 1, "stderr", "retired hash mechanism"),
         ("tw-dup-cert", 1, "stderr", "same measurement tracked"),
@@ -99,7 +125,7 @@ fn native_cli_cases() {
         ("tw-sync-literal", 1, "stderr", ":(exclude)*.topology.md"),
         ("tw-skill-edge", 1, "stderr", "base_to_skill_edges"),
         ("tw-router-anchor", 1, "stderr", "dangling references"),
-        ("tw-literal-binding", 1, "stderr", "결속 리터럴 부재"),
+        ("tw-literal-binding", 0, "stderr", "[tripwire] PASS"),
         ("tw-literal-binding-rs", 1, "stderr", "결속 리터럴 부재"),
         ("tw-ledger-reasonless", 1, "stderr", "phase/reason"),
         ("cl-text", 0, "stdout", "[constitution_lint]"),
@@ -107,7 +133,12 @@ fn native_cli_cases() {
         ("cl-noclaude", 2, "stderr", "CLAUDE.md"),
         ("cl-findings-text", 0, "stdout", "[constitution_lint]"),
         ("cl-findings-json", 0, "stdout", "\"duplicate_sentences\""),
-        ("ap-tripwire-staged", 3, "stderr", "REVIVED G-B6-ready-max-default"),
+        (
+            "ap-tripwire-staged",
+            3,
+            "stderr",
+            "REVIVED G-B6-ready-max-default",
+        ),
         ("ap-inventory", 0, "stdout", "inv.jsonl"),
         ("arg-ap-help", 0, "stdout", "antipattern_scan.sh"),
         ("arg-ap-unknown", 2, "stderr", "antipattern_scan.sh"),

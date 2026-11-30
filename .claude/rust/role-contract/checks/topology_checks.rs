@@ -45,7 +45,11 @@ fn topo_git(root: &Path, args: &[&str]) {
 }
 
 fn topology_json(root: &Path, expect: &str, exit: i32) -> Value {
-    let CliOutput { status, stdout, stderr } = topology_output(root, expect);
+    let CliOutput {
+        status,
+        stdout,
+        stderr,
+    } = topology_output(root, expect);
     assert_eq!(status, exit, "{stderr:?}");
     assert!(stderr.is_empty(), "{stderr:?}");
     serde_json::from_slice(&stdout).expect("topology JSON")
@@ -733,9 +737,16 @@ fn legacy_campaign_owner_is_refused_and_the_native_launcher_selects_the_campaign
         Route::LegacySourceVariant { .. }
     ));
     assert_eq!(route(None, Some(&repo)), Route::NativeCurrentSource);
-    assert_eq!(topology_json(&root, "single", 0)["legs"]["campaign"]["status"], "absent");
+    assert_eq!(
+        topology_json(&root, "single", 0)["legs"]["campaign"]["status"],
+        "absent"
+    );
 
-    put(&root, role_contract::campaign::MODULE_REL, b"# retired campaign owner\n");
+    put(
+        &root,
+        role_contract::campaign::MODULE_REL,
+        b"# retired campaign owner\n",
+    );
     assert!(matches!(
         route(None, Some(&repo)),
         Route::LegacySourceVariant { .. }
@@ -745,7 +756,11 @@ fn legacy_campaign_owner_is_refused_and_the_native_launcher_selects_the_campaign
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("campaign_init.sh is required"));
 
-    put(&root, role_contract::campaign::LAUNCHER_REL, b"#!/bin/bash\n");
+    put(
+        &root,
+        role_contract::campaign::LAUNCHER_REL,
+        b"#!/bin/bash\n",
+    );
     assert_eq!(route(None, Some(&repo)), Route::NativeCurrentSource);
     assert_eq!(
         topology_json(&root, "single", 0)["legs"]["campaign"]["status"],

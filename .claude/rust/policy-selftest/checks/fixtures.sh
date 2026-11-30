@@ -4,13 +4,8 @@
 #   fixtures.sh list                    case names, one per line
 #   fixtures.sh build <case> <dir>      build <dir> (must not exist) as the fixture of <case>
 #
-# The goldens checks/data/cli/<case>/{stdout,stderr,exit_code} are frozen: they were captured from the original Python
-# programs, which are deleted (plan_26111615), so the capture mode is retired (plan_26111717).
-# Each fixture is a minimal canonical repository (CLAUDE.md, rules/workflow.md, policies/registry.yaml, branch
-# single-node) whose untracked overlay carries the programs the ORIGINAL loads from the checked root
-# (antipattern_scan.py, topology_parity.py) and the wiki-desk forbidden-string scanner; one mutation per case
-# drives exactly one tripwire branch. The cargo check builds the same fixture and runs the native binary with
-# argv[0] = <fixture>/.claude/policies/runtime/<name>.sh (the launcher's own repository-root rule).
+# Each fixture adds one condition to a minimal repository. The Rust test exercises the native executable
+# with argv[0] pointing at the fixture launcher so it reads that repository.
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 CHECKS="$(cd "${SELF%/*}" && pwd)"
@@ -135,12 +130,11 @@ JSON
     tw-literal-binding)
       printf "def f():\n    s = _read('.claude/skills/terraforming_node/SKILL.md')\n    _require('## 3.1 없는 절' in s)\n    _require('## 2.7 노드' not in s)\n" \
         > "$D/.claude/policies/runtime/p_check.py"
-      # plan_26111615 pass 3: a harness .py is no longer a base→skill edge source (tripwire ⑨ reads the launchers and the
-      # Rust policy sources), so this fixture lists no edge; ⑩④ still judges the .py (golden captured from the original).
+      # plan_26111615 pass 3: a retired .py does not participate in native edge or binding checks.
       printf '{"edges": []}\n' > "$D/.claude/policies/base_skill_edges.json"
       g add -f -- .claude/policies/runtime/p_check.py; commit_all ;;
     tw-literal-binding-rs)
-      # The Rust form of the same binding (hand-maintained golden: the original never read Rust sources).
+      # The active Rust binding must still be rejected.
       mkdir -p "$D/.claude/rust/policy-fx/src"
       printf 'pub fn f() -> R {\n    let s = read(".claude/skills/%s/SKILL.md")?;\n    req(s.contains("## 3.1 없는 절"), "a")?;\n    req(!s.contains("## 2.7 노드"), "b")\n}\n' "$TN" \
         > "$D/.claude/rust/policy-fx/src/p_check.rs"

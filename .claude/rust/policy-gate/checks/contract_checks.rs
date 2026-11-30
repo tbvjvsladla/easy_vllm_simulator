@@ -721,7 +721,9 @@ fn doc_naming_self_test_and_usage() {
         let out = dn(args);
         assert_eq!(out.status.code(), Some(0), "{args:?}");
         assert!(
-            text(&out.stdout).to_ascii_lowercase().contains("usage: doc_naming.sh"),
+            text(&out.stdout)
+                .to_ascii_lowercase()
+                .contains("usage: doc_naming.sh"),
             "{args:?}: {}",
             text(&out.stdout)
         );
@@ -732,7 +734,9 @@ fn doc_naming_self_test_and_usage() {
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}");
         assert!(
-            text(&out.stderr).to_ascii_lowercase().contains("usage: doc_naming.sh"),
+            text(&out.stderr)
+                .to_ascii_lowercase()
+                .contains("usage: doc_naming.sh"),
             "{args:?}: {}",
             text(&out.stderr)
         );

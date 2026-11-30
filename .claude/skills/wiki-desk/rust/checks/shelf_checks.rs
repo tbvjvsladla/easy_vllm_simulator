@@ -116,7 +116,10 @@ fn a_shared_reader_recovers_a_version_one_journal() {
     assert_eq!(recovery.rolled_back, [INDEX, added.as_str()]);
     assert_eq!(recovery.debris_removed, [debris]);
     assert_eq!(read(&root, INDEX), original);
-    assert_eq!(fs::metadata(root.join(INDEX)).unwrap().permissions().mode() & 0o777, 0o640);
+    assert_eq!(
+        fs::metadata(root.join(INDEX)).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
     for rel in [&journal, &added_dir, &debris.to_owned()] {
         assert!(!root.join(rel).exists(), "{rel}");
     }
@@ -147,10 +150,15 @@ fn reconcile_preserves_human_edits_and_replays_the_request() {
         ..Default::default()
     };
     for (id, now) in [("request-old", OLD), ("request-edge", BOUNDARY)] {
-        shelf.reconcile_sources(options(now, Some(Request {
-            id,
-            payload_sha256: PAYLOAD,
-        }))).unwrap();
+        shelf
+            .reconcile_sources(options(
+                now,
+                Some(Request {
+                    id,
+                    payload_sha256: PAYLOAD,
+                }),
+            ))
+            .unwrap();
     }
     let request_dir = root.join(WIKI).join(".requests/main");
     put(&root, &format!("{WIKI}/.requests/main/broken.json"), "{");
@@ -187,7 +195,10 @@ fn reconcile_preserves_human_edits_and_replays_the_request() {
     fs::remove_file(root.join(ARCHIVE)).unwrap();
 
     let accept = [ARCHIVE.to_owned()];
-    let request = Request { id: "request-new", payload_sha256: PAYLOAD };
+    let request = Request {
+        id: "request-new",
+        payload_sha256: PAYLOAD,
+    };
     let reconcile = || ReconcileOptions {
         accept_removed: &accept,
         ..options(NOW, Some(request))
@@ -207,15 +218,24 @@ fn reconcile_preserves_human_edits_and_replays_the_request() {
         (LOG, 0o640),
         (&card_path(HUMAN), 0o604),
     ] {
-        assert_eq!(fs::metadata(root.join(path)).unwrap().permissions().mode() & 0o777, mode);
+        assert_eq!(
+            fs::metadata(root.join(path)).unwrap().permissions().mode() & 0o777,
+            mode
+        );
     }
     assert!(!request_dir.join("request-old.json").exists());
     assert!(request_dir.join("request-edge.json").is_file());
     assert!(request_dir.join("broken.json").is_file());
     let receipt = read(&root, RECEIPT);
-    assert_eq!(shelf.reconcile_sources(reconcile()).unwrap()["replayed"], true);
+    assert_eq!(
+        shelf.reconcile_sources(reconcile()).unwrap()["replayed"],
+        true
+    );
     let collision = ReconcileOptions {
-        request: Some(Request { payload_sha256: "other", ..request }),
+        request: Some(Request {
+            payload_sha256: "other",
+            ..request
+        }),
         ..reconcile()
     };
     assert!(shelf.reconcile_sources(collision).unwrap_err().contains("멱등 키 충돌"));
@@ -226,7 +246,10 @@ fn reconcile_preserves_human_edits_and_replays_the_request() {
     put(&root, HUMAN, document("human updated again"));
     let result = shelf.reconcile_sources(options(NOW, None)).unwrap();
     for path in [INDEX, LOG] {
-        assert!(result["protected"].as_array().unwrap().contains(&path.into()));
+        assert!(result["protected"]
+            .as_array()
+            .unwrap()
+            .contains(&path.into()));
     }
     shelf.remove_owned(true).unwrap();
     assert_eq!(read(&root, INDEX), b"Human index.\n");

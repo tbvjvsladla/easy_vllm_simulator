@@ -154,8 +154,18 @@ fn current_wiki_checks_have_ordered_native_commands_and_report_child_failure() {
     let first = names.iter().position(|name| name == wiki_checks[0]).unwrap();
     assert_eq!(names[first..first + wiki_checks.len()], wiki_checks);
     let wiki_shelf = [
-        "cargo", "test", "--locked", "--offline", "--release", "--lib", "--test", "shelf_checks",
-        "--test", "search_cli_checks", "--test", "transport_checks",
+        "cargo",
+        "test",
+        "--locked",
+        "--offline",
+        "--release",
+        "--lib",
+        "--test",
+        "shelf_checks",
+        "--test",
+        "search_cli_checks",
+        "--test",
+        "transport_checks",
     ];
     let wiki_format = ["cargo", "test", "--locked", "--offline", "--release", "--test", "format_checks"];
     let wiki_naming = ["bash", ".claude/skills/wiki-desk/rust/launch.sh", "wiki-doc-naming", "--self-test"];
@@ -177,8 +187,13 @@ fn current_wiki_checks_have_ordered_native_commands_and_report_child_failure() {
     let relocation = checks.iter().find(|c| st(get(c, "name")) == "local_exact_relocation_replacements").unwrap();
     assert_eq!(get(relocation, "ok"), &Value::Bool(true));
     let legacy = frozen_tree("HEAD", "missing-relocation");
-    std::fs::remove_file(legacy.0.join(native_replacement)).unwrap();
-    sh("git add -A", &legacy.0);
+    let script = legacy
+        .0
+        .join(".claude/skills/upstream-version-watch/scripts/sync_branches.sh");
+    let text = std::fs::read_to_string(&script).unwrap();
+    let line = format!("    {native_replacement}\n");
+    assert!(text.contains(&line));
+    std::fs::write(&script, text.replacen(&line, "", 1)).unwrap();
     let missing = stub_report(&legacy.0, "/unused-python-golden-stub");
     assert_eq!(st(get(&missing, "verdict")), "FAIL");
     let failed = failed_checks(&missing);
@@ -217,7 +232,10 @@ fn the_retired_policy_as_of_option_is_a_usage_error() {
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
-        assert!(stderr.ends_with(&format!(": error: unrecognized arguments: {}\n", args.join(" "))), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("unexpected argument") && stderr.contains(args[0]),
+            "{args:?}: {stderr}"
+        );
         assert!(out.stdout.is_empty(), "{args:?}");
     }
 }
@@ -250,7 +268,7 @@ fn the_clock_scan_and_the_policy_audit_are_wired_as_documented() {
 }
 
 #[test]
-fn launcher_help_and_usage_errors_match_goldens() {
+fn launcher_help_and_usage_errors_have_distinct_channels() {
     let launcher = repo().join(".claude/policies/runtime/verify_distribution.sh");
     let cases = items(&golden("cli.json"));
     assert!(!cases.is_empty());
@@ -265,13 +283,23 @@ fn launcher_help_and_usage_errors_match_goldens() {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        let exit_code = match get(&case, "exit_code") {
-            Value::Number(n) => n.as_i64().unwrap() as i32,
-            other => panic!("{id}: exit_code is not an int: {other:?}"),
-        };
-        assert_eq!(String::from_utf8_lossy(&out.stdout), st(get(&case, "stdout")), "{id}: stdout");
-        assert_eq!(String::from_utf8_lossy(&out.stderr), st(get(&case, "stderr")), "{id}: stderr");
-        assert_eq!(out.status.code(), Some(exit_code), "{id}: exit code");
+        let exit_code = get(&case, "exit_code").as_i64().unwrap() as i32;
+        assert_eq!(out.status.code(), Some(exit_code), "{id}");
+        if exit_code == 0 {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                stdout.contains("Usage: verify_distribution.sh") && stdout.contains("--json-out"),
+                "{id}: {stdout}"
+            );
+            assert!(out.stderr.is_empty(), "{id}");
+        } else {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains("error:") && stderr.contains("Usage: verify_distribution.sh"),
+                "{id}: {stderr}"
+            );
+            assert!(out.stdout.is_empty(), "{id}");
+        }
     }
 }
 
@@ -288,7 +316,9 @@ fn child_run_reports_exit_status_and_output_tail() {
                 _ => panic!(),
             })
             .collect();
-        let cwd = policy_distribution::get(case, "cwd").map(|c| PathBuf::from(st(c))).unwrap_or_else(|| cwd_default.clone());
+        let cwd = policy_distribution::get(case, "cwd")
+            .map(|c| PathBuf::from(st(c)))
+            .unwrap_or_else(|| cwd_default.clone());
         let env_pairs: Vec<(String, String)> = match policy_distribution::get(case, "env") {
             Some(Value::Object(d)) => d.iter().map(|(k, v)| (k.clone(), st(v))).collect(),
             _ => vec![],

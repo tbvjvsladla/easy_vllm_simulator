@@ -100,6 +100,10 @@ impl Case {
 
     /// `bash scripts/agent_control.sh invoke --request <request.json>` with the stub first on PATH.
     fn invoke(&self, request: &str) -> (Output, V) {
+        self.invoke_with(request, &[])
+    }
+
+    fn invoke_with(&self, request: &str, extra: &[&str]) -> (Output, V) {
         let req = self.s.0.join("request.json");
         write(&req, request);
         let path = format!("{}:{}", self.s.0.join("bin").display(), std::env::var("PATH").unwrap_or_default());
@@ -108,6 +112,7 @@ impl Case {
                 .arg(skill().join("scripts/agent_control.sh"))
                 .args(["invoke", "--request"])
                 .arg(&req)
+                .args(extra)
                 .env("TERRAFORMING_BIN_DIR", bin_dir())
                 .env_remove("TERRAFORMING_OWNER_PATH")
                 .env("PATH", path)
@@ -238,6 +243,30 @@ fn claude_delegate_capture_narrows_bash_and_returns_the_raw_events() {
     }
     assert_eq!(ok_files.len(), 8, "nothing else is written in the scratch: {ok_files:?}");
     assert_eq!(repo_status(), before, "the repository work tree is unchanged");
+}
+
+#[test]
+fn agent_control_persists_the_dispatched_request_and_result() {
+    let case = Case::new("outcome", "claude", &[FINAL_OK]);
+    let outcome = case.s.0.join("outcome.json");
+    let path = outcome.to_str().unwrap();
+    let request = claude_request(&case.work(), "");
+
+    let (refused, _) = case.invoke_with(&request, &["--result-file", path]);
+    assert_eq!(refused.status.code(), Some(2), "{}", text(&refused.stderr));
+    assert!(text(&refused.stderr).contains("--dispatch-id"));
+    assert!(!outcome.exists());
+    assert!(case.argv().is_none());
+
+    let (out, result) = case.invoke_with(
+        &request,
+        &["--result-file", path, "--dispatch-id", "fixture-dispatch"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let recorded = pv::loads(&std::fs::read_to_string(outcome).unwrap()).unwrap();
+    assert_eq!(py_str(g(&recorded, "dispatch_id")), "fixture-dispatch");
+    assert_eq!(g(&recorded, "request"), &pv::loads(&request).unwrap());
+    assert_eq!(g(&recorded, "result"), &result);
 }
 
 /// 5: `allowed_commands` without `execute`, a pattern that would add a rule, and Codex v2 with `allowed_commands` or capture

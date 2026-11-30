@@ -10,17 +10,38 @@ fn simlog_copies_are_append_only() {
     let out = publish(
         root,
         &[
-            "init", "--repo-root", repo, "--topic", "simlog", "--task-class", "full_benchmark",
-            "--generated-utc", "2026-01-01T00:00:00Z", "--identity-json", "identity.json",
-            "--benchmark-mode", "full", "--benchmark-verdict", "REFUTE",
+            "init",
+            "--repo-root",
+            repo,
+            "--topic",
+            "simlog",
+            "--task-class",
+            "full_benchmark",
+            "--generated-utc",
+            "2026-01-01T00:00:00Z",
+            "--identity-json",
+            "identity.json",
+            "--benchmark-mode",
+            "full",
+            "--benchmark-verdict",
+            "REFUTE",
         ],
     );
     assert_eq!(out.status.code(), Some(0), "{:?}", envelope(&out));
     write(&root.join("measurement.json"), "{\"samples\": 1}\n");
     let append = |extra: &[&str]| {
         let mut args = vec![
-            "append-raw", "--repo-root", repo, "--topic", "simlog", "--kind", "simlog", "--src", "measurement.json",
-            "--recorded-utc", "2026-01-01T00:01:00Z",
+            "append-raw",
+            "--repo-root",
+            repo,
+            "--topic",
+            "simlog",
+            "--kind",
+            "simlog",
+            "--src",
+            "measurement.json",
+            "--recorded-utc",
+            "2026-01-01T00:01:00Z",
         ];
         args.extend_from_slice(extra);
         publish(root, &args)
@@ -39,13 +60,19 @@ fn simlog_copies_are_append_only() {
         assert_eq!(out.status.code(), Some(2));
         assert_eq!(envelope(&out).at("reason_codes").strs(), [reason]);
     }
-    assert_eq!(std::fs::read_to_string(copied).unwrap(), "{\"samples\": 1}\n");
+    assert_eq!(
+        std::fs::read_to_string(copied).unwrap(),
+        "{\"samples\": 1}\n"
+    );
     let out = append(&[]);
     assert_eq!(out.status.code(), Some(0));
     let result = envelope(&out);
     let copied = root.join(result.at("recorded_path").str().unwrap());
     assert_eq!(copied.file_name().unwrap(), "measurement.json");
-    assert_eq!(std::fs::read_to_string(copied).unwrap(), "{\"samples\": 2}\n");
+    assert_eq!(
+        std::fs::read_to_string(copied).unwrap(),
+        "{\"samples\": 2}\n"
+    );
 }
 
 #[test]

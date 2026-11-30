@@ -31,7 +31,6 @@ use std::process::{Command, ExitCode};
 const DEFAULT_ALLOWLIST: &str = ".claude/rust/py-boundary-guard/inline_python_allowlist.tsv";
 const CLASSES: [&str; 2] = ["container", "golden-capture"];
 
-/// Frozen golden data planes: recorded outputs of the original programs, never executed.
 
 struct Entry {
     path: String,

@@ -3,8 +3,8 @@
 //!
 //! A source-less package in a lock is exempt from the crates.io rules only when its name and version are one of
 //! these entries **and** the tracked manifest at that entry's path declares exactly that name and version. Any other
-//! source-less package is a `path-unknown` finding: a vendored copy (with or without a tracked lock of its own), a
-//! 17th crate, a harness crate whose version moved without this list, a harness manifest that is not tracked.
+//! source-less package is a `path-unknown` finding: a vendored copy (with or without a tracked lock of its own), an
+//! unregistered crate, a harness crate whose version moved without this list, a harness manifest that is not tracked.
 //!
 //! The list is a tripwire (a closed list that forces a review on change, `.claude/rules/workflow.md` §결정론 규율):
 //! adding a harness crate or raising one's version changes `HARNESS_CRATES` in the same commit, or the check fails.

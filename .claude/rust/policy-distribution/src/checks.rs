@@ -1098,14 +1098,56 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
 
     let wd = ".claude/skills/wiki-desk";
     let wiki_rust = repo.join(wd).join("rust");
-    checks.push(run("wiki_native_shelf_and_transport",
-        &args(&["cargo", "test", "--locked", "--offline", "--release", "--lib", "--test", "shelf_checks",
-                "--test", "search_cli_checks", "--test", "transport_checks"]),
-        &[0], &wiki_rust, &[]));
-    checks.push(run("wiki_native_format_check",
-        &args(&["cargo", "test", "--locked", "--offline", "--release", "--test", "format_checks"]), &[0], &wiki_rust, &[]));
-    checks.push(rr("wiki_doc_naming_selftest", &["bash", &format!("{wd}/rust/launch.sh"), "wiki-doc-naming", "--self-test"], &[0]));
-    checks.push(rr("doc_naming_shim_selftest", &["bash", DOC_NAMING_LAUNCHER, "--self-test"], &[0]));
+    checks.push(run(
+        "wiki_native_shelf_and_transport",
+        &args(&[
+            "cargo",
+            "test",
+            "--locked",
+            "--offline",
+            "--release",
+            "--lib",
+            "--test",
+            "shelf_checks",
+            "--test",
+            "search_cli_checks",
+            "--test",
+            "transport_checks",
+        ]),
+        &[0],
+        &wiki_rust,
+        &[],
+    ));
+    checks.push(run(
+        "wiki_native_format_check",
+        &args(&[
+            "cargo",
+            "test",
+            "--locked",
+            "--offline",
+            "--release",
+            "--test",
+            "format_checks",
+        ]),
+        &[0],
+        &wiki_rust,
+        &[],
+    ));
+    checks.push(rr(
+        "wiki_doc_naming_selftest",
+        &[
+            "bash",
+            &format!("{wd}/rust/launch.sh"),
+            "wiki-doc-naming",
+            "--self-test",
+        ],
+        &[0],
+    ));
+    checks.push(rr(
+        "doc_naming_shim_selftest",
+        &["bash", DOC_NAMING_LAUNCHER, "--self-test"],
+        &[0],
+    ));
 
     let policy_runner = repo.join(POLICY_REGISTRY_LAUNCHER);
     if policy_runner.is_file() {

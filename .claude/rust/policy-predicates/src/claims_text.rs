@@ -812,8 +812,30 @@ pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C5() -> R {
 
 pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C6() -> R {
     let wd = repo_root().join(".claude/skills/wiki-desk/rust");
-    let r = run(&["cargo", "test", "--locked", "--offline", "--release", "--lib", "--test", "shelf_checks"], Some(&wd), &[], None, Some(300))?;
-    req(r.code == 0, format!("동시성 규정 시험 실패: {} {}", tail_chars(&r.stdout, 1200), tail_chars(&r.stderr, 600)))
+    let r = run(
+        &[
+            "cargo",
+            "test",
+            "--locked",
+            "--offline",
+            "--release",
+            "--lib",
+            "--test",
+            "shelf_checks",
+        ],
+        Some(&wd),
+        &[],
+        None,
+        Some(300),
+    )?;
+    req(
+        r.code == 0,
+        format!(
+            "동시성 규정 시험 실패: {} {}",
+            tail_chars(&r.stdout, 1200),
+            tail_chars(&r.stderr, 600)
+        ),
+    )
 }
 
 // BRANCH_CONSTITUTION_LAYERING: C3 is text-only; C1/C2 read the Rust topology_parity library (claims_lib.rs).
