@@ -1,7 +1,7 @@
 //! Reader for open JSON records that observe number spelling or escaped code points.
 //! The document owns its index and decoded escapes. Views borrow the index and original input.
 
-use crate::text::{self, DecodeError};
+use crate::encoding::{self, DecodeError};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
@@ -146,6 +146,14 @@ impl Text<'static> {
         match points.iter().copied().map(char::from_u32).collect::<Option<String>>() {
             Some(text) => text.into(),
             None => Self(Decoded::CodePoints(points)),
+        }
+    }
+
+    /// Return the encoded text if every character is a Unicode scalar value.
+    pub fn into_utf8(self) -> Option<String> {
+        match self.0 {
+            Decoded::Utf8(text) => Some(text.into_owned()),
+            Decoded::CodePoints(_) => None,
         }
     }
 }
@@ -321,7 +329,7 @@ pub fn from_str_unique(input: &str) -> Result<Document<'_>, Error> {
 
 /// Refuse invalid UTF-8 before reading JSON.
 pub fn from_slice(input: &[u8]) -> Result<Document<'_>, Error> {
-    from_str(text::decode_utf8(input).map_err(Error::Encoding)?)
+    from_str(encoding::decode_utf8(input).map_err(Error::Encoding)?)
 }
 
 /// Read stdin with surrogateescape and preserve the original newlines.
@@ -355,7 +363,7 @@ pub fn from_code_points(
 }
 
 fn decoded_points(input: &[u8], surrogatepass: bool) -> impl Iterator<Item = u32> + '_ {
-    let mut points = text::surrogateescaped(input).peekable();
+    let mut points = encoding::surrogateescaped(input).peekable();
     std::iter::from_fn(move || {
         let first = points.next()?;
         // The surrogateescape iterator emits exactly this three-byte

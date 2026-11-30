@@ -1,9 +1,7 @@
 //! Bind positional and keyword arguments from a validated JSON request.
 
 use super::wire::{Array, Fields, Text, Value};
-use crate::text::{CodePointString, Failure};
 use serde_json::Value as Json;
-use std::borrow::Cow;
 use std::fmt;
 
 pub struct Param {
@@ -217,37 +215,6 @@ impl Signature {
             return Err(error(ErrorKind::Missing { parameters }));
         }
         Ok(slots)
-    }
-
-    /// Bind the named slots of an already decoded request. Supplied arguments
-    /// remain borrowed, including any identity in the caller's representation.
-    pub fn bind_values<'a, T: Clone + From<Json>>(
-        &self,
-        args: &'a [T],
-        keywords: impl IntoIterator<Item = (&'a CodePointString, &'a T)>,
-    ) -> Result<Vec<Cow<'a, T>>, Failure> {
-        let keywords: Vec<_> = keywords
-            .into_iter()
-            .map(|(key, value)| (Text::from_code_points(key.code_points().to_vec()), value))
-            .collect();
-        let sources = self
-            .sources(args.len(), keywords.iter().map(|(key, _)| key))
-            .map_err(|error| {
-                Failure::with_message(
-                    "TypeError",
-                    CodePointString::from_code_points(error.message_points()),
-                )
-            })?;
-        Ok(self
-            .params
-            .iter()
-            .zip(sources)
-            .map(|(param, source)| match source {
-                Source::Positional(index) => Cow::Borrowed(&args[index]),
-                Source::Keyword(index) => Cow::Borrowed(keywords[index].1),
-                Source::Default => Cow::Owned(T::from(param.default.expect("bound default")())),
-            })
-            .collect())
     }
 
     /// Inspect keywords in wire order, then positional arity, then missing parameters.

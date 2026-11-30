@@ -167,10 +167,17 @@ impl std::fmt::Display for ProjectionError {
         let at = &self.path;
         match self.kind {
             ProjectionErrorKind::IntegerOutOfRange(digits) => {
-                write!(f, "{at}: an integer of {digits} digits does not fit i64 or u64")
+                write!(
+                    f,
+                    "{at}: an integer of {digits} digits does not fit i64 or u64"
+                )
             }
-            ProjectionErrorKind::NonFinite => write!(f, "{at}: a NaN or infinite float is not JSON"),
-            ProjectionErrorKind::Surrogate => write!(f, "{at}: a string with a lone surrogate is not UTF-8"),
+            ProjectionErrorKind::NonFinite => {
+                write!(f, "{at}: a NaN or infinite float is not JSON")
+            }
+            ProjectionErrorKind::Surrogate => {
+                write!(f, "{at}: a string with a lone surrogate is not UTF-8")
+            }
         }
     }
 }
@@ -198,7 +205,10 @@ impl Record {
         let Self::Object(fields) = self else {
             panic!("setting a JSON field requires an object");
         };
-        match fields.iter_mut().find(|(key, _)| key.as_str() == Some(name)) {
+        match fields
+            .iter_mut()
+            .find(|(key, _)| key.as_str() == Some(name))
+        {
             Some((_, current)) => *current = value,
             None => fields.push((name.to_owned().into(), value)),
         }
@@ -224,16 +234,28 @@ impl Record {
     fn project_at(&self, path: &mut String) -> Result<Value, ProjectionError> {
         use std::fmt::Write;
 
-        let fail = |kind| ProjectionError { path: path.clone(), kind };
+        let fail = |kind| ProjectionError {
+            path: path.clone(),
+            kind,
+        };
         match self {
             Self::Null => Ok(Value::Null),
             Self::Bool(flag) => Ok(Value::Bool(*flag)),
-            Self::Integer(number) => number.parse::<i64>().map(Value::from)
+            Self::Integer(number) => number
+                .parse::<i64>()
+                .map(Value::from)
                 .or_else(|_| number.parse::<u64>().map(Value::from))
-                .map_err(|_| fail(ProjectionErrorKind::IntegerOutOfRange(number.trim_start_matches('-').len()))),
-            Self::Float(number) => JsonNumber::from_f64(*number).map(Value::Number)
+                .map_err(|_| {
+                    fail(ProjectionErrorKind::IntegerOutOfRange(
+                        number.trim_start_matches('-').len(),
+                    ))
+                }),
+            Self::Float(number) => JsonNumber::from_f64(*number)
+                .map(Value::Number)
                 .ok_or_else(|| fail(ProjectionErrorKind::NonFinite)),
-            Self::String(text) => text.as_str().map(|text| Value::String(text.to_owned()))
+            Self::String(text) => text
+                .as_str()
+                .map(|text| Value::String(text.to_owned()))
                 .ok_or_else(|| fail(ProjectionErrorKind::Surrogate)),
             Self::Array(items) => {
                 let mut values = Vec::with_capacity(items.len());
@@ -265,16 +287,23 @@ impl Record {
         }
     }
 
-    /// Encode an ordered wire record with the selected JSON output format.
-    pub fn encode(&self, format: Format) -> Result<crate::text::CodePointString, EncodeError> {
-        let mut out = crate::text::CodePointString::default();
+    /// Encode an ordered wire record. ASCII output always has a UTF-8 representation.
+    /// Pretty output preserves any lone surrogates for the caller's stream encoder.
+    pub fn encode_text(&self, format: Format) -> Result<Text<'static>, EncodeError> {
+        let mut out = Text::from(String::new());
         format.write(self, &mut out, 0)?;
         Ok(out)
     }
 }
 
+impl Text<'_> {
+    fn push_str(&mut self, text: &str) {
+        self.push_bytes(text.as_bytes(), false);
+    }
+}
+
 impl Format {
-    fn separator(self, out: &mut crate::text::CodePointString, index: usize, depth: usize) {
+    fn separator(self, out: &mut Text<'_>, index: usize, depth: usize) {
         match self {
             Self::Ascii if index != 0 => out.push_str(", "),
             Self::Ascii => (),
@@ -287,21 +316,46 @@ impl Format {
         }
     }
 
-    fn indent(self, out: &mut crate::text::CodePointString, depth: usize) {
+    fn indent(self, out: &mut Text<'_>, depth: usize) {
         if self == Self::PrettySorted {
             out.push_str("\n");
             out.push_str(&"  ".repeat(depth));
         }
     }
 
-    fn text(self, out: &mut crate::text::CodePointString, text: &Text<'_>) {
-        crate::text::CodePointString::from_code_points(text.code_points().collect())
-            .write_json(out, self == Self::Ascii);
+    fn text(self, out: &mut Text<'_>, text: &Text<'_>) {
+        out.push(u32::from('"'));
+        for point in text.code_points() {
+            match point {
+                0x22 => out.push_str("\\\""),
+                0x5c => out.push_str("\\\\"),
+                0x08 => out.push_str("\\b"),
+                0x0c => out.push_str("\\f"),
+                0x0a => out.push_str("\\n"),
+                0x0d => out.push_str("\\r"),
+                0x09 => out.push_str("\\t"),
+                p if p < 0x20 || (self == Self::Ascii && (0x7f..=0xffff).contains(&p)) => {
+                    out.push_str(&format!("\\u{p:04x}"));
+                }
+                p if self == Self::Ascii && p >= 0x10000 => {
+                    let offset = p - 0x10000;
+                    let high = 0xd800 + (offset >> 10);
+                    let low = 0xdc00 + (offset & 0x3ff);
+                    out.push_str(&format!("\\u{high:04x}\\u{low:04x}"));
+                }
+                p => out.push(p),
+            }
+        }
+        out.push(u32::from('"'));
     }
 
-    fn write(self, value: &Record, out: &mut crate::text::CodePointString, depth: usize) -> Result<(), EncodeError> {
-        if self == Self::PrettySorted && depth >= 995
-            && matches!(value, Record::Float(_) | Record::Array(_) | Record::Object(_))
+    fn write(self, value: &Record, out: &mut Text<'_>, depth: usize) -> Result<(), EncodeError> {
+        if self == Self::PrettySorted
+            && depth >= 995
+            && matches!(
+                value,
+                Record::Float(_) | Record::Array(_) | Record::Object(_)
+            )
         {
             return Err(EncodeError::TooDeep);
         }

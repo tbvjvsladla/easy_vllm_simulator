@@ -4,9 +4,9 @@
 //! The callers supply comparisons so missing order (such as NaN) and
 //! the first failing comparison are preserved.
 
-use crate::text::Failure;
+pub use crate::text::sort_with;
 
-type Less<'a> = &'a dyn Fn(usize, usize) -> Result<bool, Failure>;
+type Less<'a, E> = &'a dyn Fn(usize, usize) -> Result<bool, E>;
 
 /// `MIN_GALLOP`: galloping mode starts when one run wins this many times in a row.
 const MIN_GALLOP: usize = 7;
@@ -26,7 +26,7 @@ struct MergeState {
 }
 
 /// `list.sort` of `count` elements whose keys are compared through `less(left_key_index, right_key_index)`.
-pub fn sort_with(count: usize, less: Less<'_>) -> Result<Vec<usize>, Failure> {
+pub fn sort_indices<E>(count: usize, less: Less<'_, E>) -> Result<Vec<usize>, E> {
     let mut order: Vec<usize> = (0..count).collect();
     if count < 2 {
         return Ok(order);
@@ -77,7 +77,7 @@ fn merge_compute_minrun(mut n: usize) -> usize {
 
 /// `count_run`: the length of the run at the start of `keys` (at least one element) and whether it is strictly
 /// descending (the caller reverses it).
-fn count_run(keys: &[usize], less: Less<'_>) -> Result<(usize, bool), Failure> {
+fn count_run<E>(keys: &[usize], less: Less<'_, E>) -> Result<(usize, bool), E> {
     if keys.len() == 1 {
         return Ok((1, false));
     }
@@ -97,13 +97,13 @@ fn count_run(keys: &[usize], less: Less<'_>) -> Result<(usize, bool), Failure> {
 
 /// `binarysort`: `order[low..start]` is sorted; insert `order[start..high]` one by one by bisection, after equal
 /// keys (stable).
-fn binary_insertion(
+fn binary_insertion<E>(
     order: &mut [usize],
     low: usize,
     high: usize,
     start: usize,
-    less: Less<'_>,
-) -> Result<(), Failure> {
+    less: Less<'_, E>,
+) -> Result<(), E> {
     let start = if start == low { start + 1 } else { start };
     for position in start..high {
         let pivot = order[position];
@@ -124,13 +124,13 @@ fn binary_insertion(
 
 /// `gallop_left`: where `key` belongs in the sorted `a[..n]`, before any equal element, starting the search at
 /// `hint`. Returns `k` with `a[k-1] < key <= a[k]`.
-fn gallop_left(
+fn gallop_left<E>(
     key: usize,
     a: &[usize],
     n: usize,
     hint: usize,
-    less: Less<'_>,
-) -> Result<usize, Failure> {
+    less: Less<'_, E>,
+) -> Result<usize, E> {
     let (n, hint) = (n as isize, hint as isize);
     let at = |offset: isize| a[(hint + offset) as usize];
     let (mut last_offset, mut offset) = (0isize, 1isize);
@@ -177,13 +177,13 @@ fn gallop_left(
 }
 
 /// `gallop_right`: like [`gallop_left`], but after any equal element: `a[k-1] <= key < a[k]`.
-fn gallop_right(
+fn gallop_right<E>(
     key: usize,
     a: &[usize],
     n: usize,
     hint: usize,
-    less: Less<'_>,
-) -> Result<usize, Failure> {
+    less: Less<'_, E>,
+) -> Result<usize, E> {
     let (n, hint) = (n as isize, hint as isize);
     let at = |offset: isize| a[(hint + offset) as usize];
     let (mut last_offset, mut offset) = (0isize, 1isize);
@@ -256,12 +256,12 @@ enum Ending {
 
 impl MergeState {
     /// `found_new_run`: a run of length `next_len` starts after the pending ones; apply the powersort policy.
-    fn found_new_run(
+    fn found_new_run<E>(
         &mut self,
         order: &mut [usize],
         next_len: usize,
-        less: Less<'_>,
-    ) -> Result<(), Failure> {
+        less: Less<'_, E>,
+    ) -> Result<(), E> {
         let Some(&top) = self.pending.last() else {
             return Ok(());
         };
@@ -275,7 +275,7 @@ impl MergeState {
     }
 
     /// `merge_force_collapse`: merge everything that is left.
-    fn force_collapse(&mut self, order: &mut [usize], less: Less<'_>) -> Result<(), Failure> {
+    fn force_collapse<E>(&mut self, order: &mut [usize], less: Less<'_, E>) -> Result<(), E> {
         while self.pending.len() > 1 {
             let mut index = self.pending.len() - 2;
             if index > 0 && self.pending[index - 1].len < self.pending[index + 1].len {
@@ -287,12 +287,12 @@ impl MergeState {
     }
 
     /// `merge_at`: merge the runs at stack positions `index` and `index + 1`.
-    fn merge_at(
+    fn merge_at<E>(
         &mut self,
         order: &mut [usize],
         index: usize,
-        less: Less<'_>,
-    ) -> Result<(), Failure> {
+        less: Less<'_, E>,
+    ) -> Result<(), E> {
         let (first, second) = (self.pending[index], self.pending[index + 1]);
         let (mut start_a, mut len_a, start_b, mut len_b) =
             (first.base, first.len, second.base, second.len);
@@ -328,15 +328,15 @@ impl MergeState {
     }
 
     /// `merge_lo`: merge a (copied out) into the front, `len_a <= len_b`.
-    fn merge_low(
+    fn merge_low<E>(
         &mut self,
         order: &mut [usize],
         start_a: usize,
         mut len_a: usize,
         start_b: usize,
         mut len_b: usize,
-        less: Less<'_>,
-    ) -> Result<(), Failure> {
+        less: Less<'_, E>,
+    ) -> Result<(), E> {
         let temp: Vec<usize> = order[start_a..start_a + len_a].to_vec();
         let (mut dest, mut a, mut b) = (start_a, 0usize, start_b);
         order[dest] = order[b];
@@ -451,15 +451,15 @@ impl MergeState {
     }
 
     /// `merge_hi`: merge b (copied out) into the back, `len_a >= len_b`.
-    fn merge_high(
+    fn merge_high<E>(
         &mut self,
         order: &mut [usize],
         start_a: usize,
         mut len_a: usize,
         start_b: usize,
         mut len_b: usize,
-        less: Less<'_>,
-    ) -> Result<(), Failure> {
+        less: Less<'_, E>,
+    ) -> Result<(), E> {
         let temp: Vec<usize> = order[start_b..start_b + len_b].to_vec();
         let mut dest = (start_b + len_b - 1) as isize;
         let mut a = (start_a + len_a - 1) as isize;

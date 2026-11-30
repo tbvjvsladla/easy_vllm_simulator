@@ -1,6 +1,4 @@
-//! Native topology predicate and campaign read side (`role_contract::{topology, campaign}`): the facts of their original
-//! sources that are cheap to pin without a saved observation (path normalization, pointer rules, header window and 8192-byte
-//! chunking, derive kinds). Saved-observation replays are in the B package check `topology_parity_native`.
+//! Topology predicate and campaign reader tests with local Git trees and file fixtures.
 
 use agent_runtime_support::serde_json::{self, json, Value};
 use agent_runtime_support::text::CodePointString as PyStr;
@@ -217,6 +215,62 @@ fn topology_json_uses_fail_for_manifest_and_campaign_mismatches() {
         );
         assert_eq!(report["legs_checked"], 4);
     }
+}
+
+#[test]
+fn topology_rejects_an_unreadable_manifest() {
+    let root = scratch("unreadable_manifest");
+    topo_git(&root, &["init", "-q", "--initial-branch", "single-node"]);
+    put(&root, "fixture.topology.md", b"**topology: single**\n");
+    topo_git(&root, &["add", "--", "fixture.topology.md"]);
+    put(&root, "output/single/manifest.yaml", b"topology: [\n");
+
+    let report = topology_json(&root, "single", 5);
+    assert_eq!(report["verdict"], "FAIL");
+    assert_eq!(report["reason_codes"], json!(["MANIFEST_UNREADABLE"]));
+    assert_eq!(report["legs"]["manifest"]["status"], "FAIL");
+    assert!(report["legs"]["manifest"]["value"].is_null());
+    assert!(report["reasons"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("MANIFEST_UNREADABLE: output/single/manifest.yaml"));
+}
+
+#[test]
+fn topology_rejects_malformed_mismatched_and_split_layer_headers() {
+    let root = scratch("layer_header_failures");
+    topo_git(&root, &["init", "-q", "--initial-branch", "single-node"]);
+    put(&root, "output/single/manifest.yaml", b"topology: single\n");
+    let layer = "a.topology.md";
+    put(&root, layer, b"**topology: unknown**\n");
+    topo_git(&root, &["add", "--", layer]);
+
+    let report = topology_json(&root, "single", 5);
+    assert_eq!(report["reason_codes"], json!(["LAYER_HEADER_MALFORMED"]));
+    let leg = &report["legs"]["layer"];
+    assert_eq!(leg["status"], "FAIL");
+    assert_eq!(leg["files"][0]["path"], layer);
+    assert!(leg["files"][0]["topology"].is_null());
+
+    put(&root, layer, b"**topology: multi**\n");
+    let report = topology_json(&root, "single", 5);
+    assert_eq!(report["reason_codes"], json!(["LAYER_HEADER_MISMATCH"]));
+    assert_eq!(report["legs"]["layer"]["status"], "FAIL");
+    assert_eq!(report["legs"]["layer"]["value"], "multi");
+
+    put(&root, "b.topology.md", b"**topology: single**\n");
+    topo_git(&root, &["add", "--", "b.topology.md"]);
+    let report = topology_json(&root, "single", 5);
+    assert_eq!(
+        report["reason_codes"],
+        json!(["LAYER_HEADER_MISMATCH", "LAYER_HEADER_SPLIT"])
+    );
+    let leg = &report["legs"]["layer"];
+    assert_eq!(leg["status"], "FAIL");
+    assert!(leg["value"].is_null());
+    assert_eq!(leg["count"], 2);
+    assert_eq!(leg["files"][0]["topology"], "multi");
+    assert_eq!(leg["files"][1]["topology"], "single");
 }
 
 #[test]

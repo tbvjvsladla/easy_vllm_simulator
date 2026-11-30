@@ -9,13 +9,7 @@ pub const MAX_INT_DIGITS: usize = 4300;
 
 /// Parse a signed decimal integer with the wire boundary's whitespace and underscore rules.
 pub fn parse_integer(text: &str, max_digits: usize) -> Option<BigInt> {
-    let text = text.trim_matches(|scalar: char| {
-        if scalar.is_ascii() {
-            matches!(scalar, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
-        } else {
-            crate::text::is_space(scalar)
-        }
-    });
+    let text = text.trim();
     let (negative, digits) = match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),
         Some(b'+') => (false, &text[1..]),
@@ -198,7 +192,7 @@ fn transform_decimal_and_space(text: &[u32]) -> Vec<u8> {
     for &point in points {
         if point < 127 {
             out.push(point as u8);
-        } else if char::from_u32(point).is_some_and(crate::text::is_space) {
+        } else if char::from_u32(point).is_some_and(char::is_whitespace) {
             out.push(b' ');
         } else if let Some(digit) = char::from_u32(point).and_then(digit_value).map(u32::from) {
             out.push(b'0' + digit as u8);
