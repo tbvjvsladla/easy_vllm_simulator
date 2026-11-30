@@ -1100,7 +1100,7 @@ pub fn verify_with(repo: &Path, hooks: &Hooks) -> Result<Value, Uncaught> {
     let wiki_rust = repo.join(wd).join("rust");
     checks.push(run("wiki_native_shelf_and_transport",
         &args(&["cargo", "test", "--locked", "--offline", "--release", "--lib", "--test", "shelf_checks",
-                "--test", "search_cli_checks", "--test", "transport_checks", "--", "--skip", "ts_shelf_recovery"]),
+                "--test", "search_cli_checks", "--test", "transport_checks"]),
         &[0], &wiki_rust, &[]));
     checks.push(run("wiki_native_format_check",
         &args(&["cargo", "test", "--locked", "--offline", "--release", "--test", "format_checks"]), &[0], &wiki_rust, &[]));

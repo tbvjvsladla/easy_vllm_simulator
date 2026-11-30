@@ -155,7 +155,7 @@ fn current_wiki_checks_have_ordered_native_commands_and_report_child_failure() {
     assert_eq!(names[first..first + wiki_checks.len()], wiki_checks);
     let wiki_shelf = [
         "cargo", "test", "--locked", "--offline", "--release", "--lib", "--test", "shelf_checks",
-        "--test", "search_cli_checks", "--test", "transport_checks", "--", "--skip", "ts_shelf_recovery",
+        "--test", "search_cli_checks", "--test", "transport_checks",
     ];
     let wiki_format = ["cargo", "test", "--locked", "--offline", "--release", "--test", "format_checks"];
     let wiki_naming = ["bash", ".claude/skills/wiki-desk/rust/launch.sh", "wiki-doc-naming", "--self-test"];

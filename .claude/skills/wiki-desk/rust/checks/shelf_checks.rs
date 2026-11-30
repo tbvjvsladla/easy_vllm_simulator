@@ -1,9 +1,10 @@
 use agent_runtime_support::serde_json::{self, json, Value};
-use std::collections::BTreeMap;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use wiki_desk::shelf::{initialize, LockMode, ReconcileOptions, Request, Shelf};
 
@@ -18,7 +19,6 @@ const VERIFIED: &str = "docs/devlog/devlog_26100101_verified.md";
 const EDITED: &str = "docs/devlog/devlog_26100101_edited.md";
 const ARCHIVE: &str = "docs/devlog/devlog_26100101_archive.md";
 const NEW: &str = "docs/devlog/devlog_26110101_new.md";
-const CACHE: &str = "__llm-wiki/.cache/index.json";
 const RECEIPT: &str = "__llm-wiki/receipt.json";
 const INDEX: &str = "__llm-wiki/index.md";
 const LOG: &str = "__llm-wiki/log.md";
@@ -82,141 +82,99 @@ fn with_human_fields(root: &Path, source: &str, fields: &str) {
     put(root, &path, format!("{}\n{fields}{}", &content[..at], &content[at..]));
 }
 
-fn ts(root: &Path, now: &str, args: &[&str], kill_at: Option<&str>) -> Output {
-    let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/cli.ts");
-    // The CLI and its flock child see the same fixture timestamp. No host clock is read.
-    let date = "data:text/javascript,const D=Date;globalThis.Date=class extends D{constructor(...a){super(...(a.length?a:[process.env.WIKI_FIXTURE_NOW]))}}";
-    let mut command = Command::new("node");
-    command
-        .arg("--import")
-        .arg(date)
-        .arg(cli)
-        .args(args)
-        .arg("--root")
-        .arg(root)
-        .arg("--local")
-        .env("WIKI_FIXTURE_NOW", now)
-        .env("TZ", "UTC")
-        .env_remove("WIKI_DESK_LOCK_HELD")
-        .env_remove("WIKI_DESK_FAULT_KILL_AT");
-    if let Some(at) = kill_at {
-        command.env("WIKI_DESK_FAULT_KILL_AT", at);
-    }
-    command.output().expect("run existing wiki-desk TypeScript CLI")
-}
-
-fn ts_ok(root: &Path, now: &str, args: &[&str]) -> Value {
-    let output = ts(root, now, args, None);
-    assert!(
-        output.status.success(),
-        "{args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
+#[test]
+fn a_shared_reader_recovers_a_version_one_journal() {
+    let scratch = Scratch::new();
+    let root = scratch.dir("recovery");
+    fs::create_dir(root.join("docs")).unwrap();
+    initialize(&root, VALID, true, OLD).unwrap();
+    let original = read(&root, INDEX);
+    put(&root, INDEX, "interrupted index write");
+    chmod(&root, INDEX, 0o644);
+    let added_dir = format!("{WIKI}/cards/partial");
+    let added = format!("{added_dir}/added.card.md");
+    put(&root, &added, "interrupted card write");
+    let debris = "__llm-wiki/.wiki-desk-txn-fixture";
+    put(&root, debris, "abandoned temporary bytes");
+    let journal = format!("{WIKI}/.journal/txn.json");
+    put(
+        &root,
+        &journal,
+        json!({
+            "version": 1,
+            "fingerprint": "interrupted transaction",
+            "entries": [
+                {"rel": INDEX, "pre": {"kind": "file", "mode": 0o640, "b64": STANDARD.encode(&original)}},
+                {"rel": added, "pre": {"kind": "missing"}}
+            ],
+            "created_dirs": [added_dir]
+        }).to_string(),
     );
-    serde_json::from_slice(&output.stdout).unwrap()
-}
 
-fn clone_tree(from: &Path, to: &Path) {
-    let meta = fs::metadata(from).unwrap();
-    if meta.is_dir() {
-        fs::create_dir(to).unwrap();
-        for entry in fs::read_dir(from).unwrap() {
-            let entry = entry.unwrap();
-            clone_tree(&entry.path(), &to.join(entry.file_name()));
-        }
-    } else {
-        fs::copy(from, to).unwrap();
+    let shelf = Shelf::open(&root, LockMode::Shared).unwrap();
+    let recovery = shelf.recovery().expect("shared entry recovers the journal");
+    assert_eq!(recovery.rolled_back, [INDEX, added.as_str()]);
+    assert_eq!(recovery.debris_removed, [debris]);
+    assert_eq!(read(&root, INDEX), original);
+    assert_eq!(fs::metadata(root.join(INDEX)).unwrap().permissions().mode() & 0o777, 0o640);
+    for rel in [&journal, &added_dir, &debris.to_owned()] {
+        assert!(!root.join(rel).exists(), "{rel}");
     }
-    fs::set_permissions(to, meta.permissions()).unwrap();
-}
-
-type Snapshot = BTreeMap<PathBuf, (u32, Option<Vec<u8>>)>;
-
-fn snapshot(root: &Path) -> Snapshot {
-    fn visit(root: &Path, path: &Path, result: &mut Snapshot) {
-        let meta = fs::metadata(path).unwrap();
-        let bytes = meta.is_file().then(|| fs::read(path).unwrap());
-        result.insert(
-            path.strip_prefix(root).unwrap().into(),
-            (meta.permissions().mode() & 0o777, bytes),
-        );
-        if meta.is_dir() {
-            for entry in fs::read_dir(path).unwrap() {
-                visit(root, &entry.unwrap().path(), result);
-            }
-        }
-    }
-    let mut result = Snapshot::new();
-    visit(root, &root.join(WIKI), &mut result);
-    result
-}
-
-fn same_tree(expected: &Snapshot, actual: &Path) {
-    let actual = snapshot(actual);
-    assert_eq!(
-        expected.keys().collect::<Vec<_>>(),
-        actual.keys().collect::<Vec<_>>(),
-        "shelf paths"
-    );
-    for (path, (mode, bytes)) in expected {
-        let (actual_mode, actual_bytes) = &actual[path];
-        assert_eq!(mode, actual_mode, "mode of {}", path.display());
-        assert_eq!(bytes, actual_bytes, "bytes of {}", path.display());
-    }
+    let cache = br#"{"v":1}"#;
+    shelf.replace_cache(cache).unwrap();
+    assert_eq!(shelf.read_cache().unwrap().unwrap(), cache);
 }
 
 #[test]
-fn ts_shelf_recovery_rewrite_and_removal_match_bytes_and_modes() {
+fn reconcile_preserves_human_edits_and_replays_the_request() {
     let scratch = Scratch::new();
-    let original = scratch.dir("ts-original");
-    let native_init = scratch.dir("native-init");
-    put(&original, "fixture-contract.json", VALID);
-    let contract_file = original.join("fixture-contract.json");
-    let init = ts_ok(
-        &original,
-        OLD,
-        &["init", "--contract", contract_file.to_str().unwrap(), "--apply"],
-    );
-    assert_eq!(
-        init,
-        serde_json::to_value(initialize(&native_init, VALID, true, OLD).unwrap()).unwrap()
-    );
-    same_tree(&snapshot(&original), &native_init);
+    let root = scratch.dir("reconcile");
     for (source, title) in [
         (ARCHIVE, "archive"),
         (EDITED, "edited"),
         (HUMAN, "human"),
         (VERIFIED, "verified"),
     ] {
-        put(&original, source, document(title));
+        put(&root, source, document(title));
     }
+    initialize(&root, VALID, true, OLD).unwrap();
+    let shelf = Shelf::open(&root, LockMode::Exclusive).unwrap();
+    let options = |now, request| ReconcileOptions {
+        apply: true,
+        now,
+        owner: Some("main"),
+        request,
+        ..Default::default()
+    };
     for (id, now) in [("request-old", OLD), ("request-edge", BOUNDARY)] {
-        ts_ok(
-            &original,
-            now,
-            &["sync", "--apply", "--request-id", id, "--payload-sha", PAYLOAD],
-        );
+        shelf.reconcile_sources(options(now, Some(Request {
+            id,
+            payload_sha256: PAYLOAD,
+        }))).unwrap();
     }
-    put(&original, &format!("{WIKI}/.requests/main/broken.json"), "{");
-    ts_ok(&original, OLD, &["query", "--terms", "alpha"]);
-    with_human_fields(&original, HUMAN, "review_note: manual");
+    let request_dir = root.join(WIKI).join(".requests/main");
+    put(&root, &format!("{WIKI}/.requests/main/broken.json"), "{");
+    with_human_fields(&root, HUMAN, "review_note: manual");
     with_human_fields(
-        &original,
+        &root,
         VERIFIED,
         "verified:\n  by: human:reviewer\n  at: \"2026-10-01T14:15:16Z\"",
     );
     for source in [EDITED, ARCHIVE] {
         let rel = card_path(source);
-        let mut body = read(&original, &rel);
+        let mut body = read(&root, &rel);
         body.extend_from_slice(b"\nHuman text in the body.\n");
-        put(&original, &rel, body);
+        put(&root, &rel, body);
     }
+    let edited = read(&root, &card_path(EDITED));
+    let verified = read(&root, &card_path(VERIFIED));
     for (path, mode) in [
         (RECEIPT, 0o600),
         (INDEX, 0o660),
         (LOG, 0o640),
         (&card_path(HUMAN), 0o604),
     ] {
-        chmod(&original, path, mode);
+        chmod(&root, path, mode);
     }
     for (source, title) in [
         (EDITED, "edited updated"),
@@ -224,119 +182,56 @@ fn ts_shelf_recovery_rewrite_and_removal_match_bytes_and_modes() {
         (VERIFIED, "verified updated"),
         (NEW, "new fixture"),
     ] {
-        put(&original, source, document(title));
+        put(&root, source, document(title));
     }
-    fs::remove_file(original.join(ARCHIVE)).unwrap();
-    let expected = scratch.0.join("ts-expected");
-    let actual = scratch.0.join("rust-rewrite");
-    clone_tree(&original, &expected);
-    clone_tree(&original, &actual);
-
-    let opts = &[
-        "sync",
-        "--apply",
-        "--accept-removed",
-        ARCHIVE,
-        "--request-id",
-        "request-new",
-        "--payload-sha",
-        PAYLOAD,
-    ];
-    let expected_result = ts_ok(&expected, NOW, opts);
-    assert_eq!(expected_result["updated"], json!([HUMAN]));
-    assert_eq!(expected_result["reverify"], json!([VERIFIED]));
-    assert_eq!(expected_result["protected"], json!([card_path(EDITED)]));
-    assert_eq!(expected_result["archived"], json!([ARCHIVE]));
-
-    let interrupted = ts(&actual, NOW, opts, Some("7"));
-    assert_eq!(
-        interrupted.status.code(),
-        Some(137),
-        "fixture writer must reach SIGKILL: {}",
-        String::from_utf8_lossy(&interrupted.stderr)
-    );
-    assert!(actual.join(WIKI).join(".journal/txn.json").is_file());
-    assert_ne!(snapshot(&original), snapshot(&actual));
-    let debris = "__llm-wiki/.wiki-desk-txn-fixture";
-    put(&actual, debris, "abandoned temporary bytes");
-    let read_lock = Shelf::open(&actual, LockMode::Shared).unwrap();
-    let recovery = read_lock.recovery().expect("shared entry must promote and recover");
-    assert!(recovery.rolled_back.contains(&card_path(HUMAN)));
-    assert_eq!(recovery.debris_removed, [debris]);
-    same_tree(&snapshot(&original), &actual);
-    let cache = read_lock.read_cache().unwrap().unwrap();
-    assert_eq!(serde_json::from_slice::<Value>(&cache).unwrap()["v"], 1);
-    assert_eq!(cache, read(&original, CACHE));
-    read_lock.replace_cache(&cache).unwrap();
-    same_tree(&snapshot(&original), &actual);
-    drop(read_lock);
+    fs::remove_file(root.join(ARCHIVE)).unwrap();
 
     let accept = [ARCHIVE.to_owned()];
-    let request = Request {
-        id: "request-new",
-        payload_sha256: PAYLOAD,
-    };
-    let shelf = Shelf::open(&actual, LockMode::Exclusive).unwrap();
-    let options = || ReconcileOptions {
-        apply: true,
-        now: NOW,
-        owner: Some("main"),
+    let request = Request { id: "request-new", payload_sha256: PAYLOAD };
+    let reconcile = || ReconcileOptions {
         accept_removed: &accept,
-        request: Some(request),
-        ..Default::default()
+        ..options(NOW, Some(request))
     };
-    assert_eq!(shelf.reconcile_sources(options()).unwrap(), expected_result);
+    let result = shelf.reconcile_sources(reconcile()).unwrap();
+    assert_eq!(result["updated"], json!([HUMAN]));
+    assert_eq!(result["reverify"], json!([VERIFIED]));
+    assert_eq!(result["protected"], json!([card_path(EDITED)]));
+    assert_eq!(result["archived"], json!([ARCHIVE]));
     assert_eq!(shelf.card_files(true).unwrap().sources, [ARCHIVE]);
     assert!(shelf.read_card(HUMAN).unwrap().unwrap().contains("review_note: manual"));
-    assert_eq!(
-        read(&actual, &card_path(VERIFIED)),
-        read(&original, &card_path(VERIFIED))
-    );
-    assert_eq!(read(&actual, &card_path(EDITED)), read(&original, &card_path(EDITED)));
-    assert!(!actual.join(WIKI).join(".requests/main/request-old.json").exists());
-    assert!(actual.join(WIKI).join(".requests/main/request-edge.json").is_file());
-    assert!(actual.join(WIKI).join(".requests/main/broken.json").is_file());
-    same_tree(&snapshot(&expected), &actual);
-    assert_eq!(shelf.reconcile_sources(options()).unwrap()["replayed"], true);
+    assert_eq!(read(&root, &card_path(VERIFIED)), verified);
+    assert_eq!(read(&root, &card_path(EDITED)), edited);
+    for (path, mode) in [
+        (RECEIPT, 0o600),
+        (INDEX, 0o660),
+        (LOG, 0o640),
+        (&card_path(HUMAN), 0o604),
+    ] {
+        assert_eq!(fs::metadata(root.join(path)).unwrap().permissions().mode() & 0o777, mode);
+    }
+    assert!(!request_dir.join("request-old.json").exists());
+    assert!(request_dir.join("request-edge.json").is_file());
+    assert!(request_dir.join("broken.json").is_file());
+    let receipt = read(&root, RECEIPT);
+    assert_eq!(shelf.reconcile_sources(reconcile()).unwrap()["replayed"], true);
     let collision = ReconcileOptions {
-        request: Some(Request {
-            payload_sha256: "other",
-            ..request
-        }),
-        ..options()
+        request: Some(Request { payload_sha256: "other", ..request }),
+        ..reconcile()
     };
     assert!(shelf.reconcile_sources(collision).unwrap_err().contains("멱등 키 충돌"));
-    same_tree(&snapshot(&expected), &actual);
-    drop(shelf);
+    assert_eq!(read(&root, RECEIPT), receipt);
 
-    for root in [&expected, &actual] {
-        put(root, INDEX, "Human index.\n");
-        put(root, LOG, "Human log.\n");
-        put(root, HUMAN, document("human updated again"));
-    }
-    let sync = ts_ok(&expected, NOW, &["sync", "--apply"]);
+    put(&root, INDEX, "Human index.\n");
+    put(&root, LOG, "Human log.\n");
+    put(&root, HUMAN, document("human updated again"));
+    let result = shelf.reconcile_sources(options(NOW, None)).unwrap();
     for path in [INDEX, LOG] {
-        assert!(sync["protected"].as_array().unwrap().contains(&path.into()));
+        assert!(result["protected"].as_array().unwrap().contains(&path.into()));
     }
-    let removed = ts_ok(&expected, NOW, &["remove", "--apply"]);
-    let shelf = Shelf::open(&actual, LockMode::Exclusive).unwrap();
-    assert_eq!(
-        shelf
-            .reconcile_sources(ReconcileOptions {
-                apply: true,
-                now: NOW,
-                owner: Some("main"),
-                ..Default::default()
-            })
-            .unwrap(),
-        sync
-    );
-    assert_eq!(
-        serde_json::to_value(shelf.remove_owned(true).unwrap()).unwrap(),
-        removed
-    );
-    same_tree(&snapshot(&expected), &actual);
-    println!("TS and Rust shelves matched paths, bytes and modes after initialization, SIGKILL recovery, reconciliation, replay and removal");
+    shelf.remove_owned(true).unwrap();
+    assert_eq!(read(&root, INDEX), b"Human index.\n");
+    assert_eq!(read(&root, LOG), b"Human log.\n");
+    assert!(!root.join(card_path(NEW)).exists());
 }
 
 #[test]

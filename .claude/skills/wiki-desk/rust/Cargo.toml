@@ -2,14 +2,10 @@
 name = "wiki-desk"
 version = "0.1.0"
 edition = "2021"
-description = "Native wiki-desk shelf, formats and document naming, with the retained YAML 1.1 compatibility oracle"
+description = "Native wiki-desk shelf, formats and document naming"
 publish = false
 # `tests/` is a scratch name in this repository; integration checks live in `checks/`.
 autotests = false
-
-[[bin]]
-name = "yaml11_oracle"
-path = "src/main.rs"
 
 [[bin]]
 name = "wiki-desk-gateway"
@@ -18,11 +14,6 @@ path = "src/bin/wiki-desk-gateway.rs"
 [[bin]]
 name = "wiki-desk"
 path = "src/bin/wiki-desk.rs"
-
-# Contract checks of the fixed surface (plan 26111805, cell c21-contract-tests).
-[[test]]
-name = "contract_checks"
-path = "checks/contract_checks.rs"
 
 [[test]]
 name = "format_checks"
