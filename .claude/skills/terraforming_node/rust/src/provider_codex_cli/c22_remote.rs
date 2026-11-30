@@ -1,6 +1,6 @@
 //! The c22 SSH executor owns policy verification, the last-message file and live capture.
 
-use super::{locked_transport, shlex_quote, text_of, REMOTE_WATCHDOG};
+use super::{locked_transport, remote_watchdog, shlex_quote, text_of, REMOTE_CLOCK};
 use crate::agent_control::pyhelp::{get, get_text};
 use crate::c22_permissions::{c22_live_probe_spec, SubPolicy, MAX_LAST_MESSAGE_BYTES, SUB};
 use agent_runtime_support::serde_json::Value;
@@ -57,7 +57,7 @@ live=0
 case $1 in
   c22-live-invalid) block live_request ;;
   c22-live)
-    live=1; positive=$2; negative=$3; token=$4; testlog_relative=$5; shift 5 ;;
+    live=1; positive=$2; negative=$3; token=$4; shift 4 ;;
 esac
 [[ $(git symbolic-ref --quiet HEAD) == "refs/heads/$branch" ]] || block branch
 for root in "${roots[@]}"; do
@@ -98,8 +98,14 @@ native+=(-o "$file" "$@")
 if (( live )); then
   [[ $# == 2 && ${native[1]} == exec && $2 != *"$negative"* ]] || block live_request
   capture_argv=("${native[@]:0:${#native[@]}-1}")
-  live_prestate || block live_prestate
-  negative_probe=$(observe_negative_probe) || block live_negative_probe
+  live_prestate "$(now_us)" || block live_prestate
+  printf -v log_instruction '\n\nInclude this artifact in the task report on success: {"kind":"log","path":"%s"}. Leave creation and observation of that log to the trusted launcher.' "$testlog_relative"
+  native[-1]+=$log_instruction
+  negative_stderr_limit=4096
+  negative_probe_argv
+  negative_started_us=$(now_us)
+  negative_stderr=$(run_negative_probe) || block live_negative_probe
+  negative_probe=$(observe_negative_probe "$negative_stderr" "$negative_started_us" "$(now_us)") || block live_negative_probe
 fi
 printf '{"type":"adapter.c22_policy_verified","request_digest":"%s"}\n' "$digest"
 run_watchdog() {
@@ -107,8 +113,10 @@ run_watchdog() {
     'printf "%s\n" "{\"type\":\"adapter.lock_acquired\"}"; exec "$@"' a2a-worker "${native[@]}"
 }
 if (( live )); then
+  process_started_us=$(now_us)
   observe_watchdog
   rc=$?
+  process_ended_us=$(now_us)
 else
   run_watchdog
   rc=$?
@@ -118,6 +126,7 @@ fi
 if (( live )); then
   post_observed=0
   live_poststate && post_observed=1
+  after_us=$(now_us)
 fi
 if [[ -f $file && ! -L $file && -O $file && $(stat -c %h -- "$file") == 1 ]]; then
   data=$(timeout --kill-after=1s 1s head -c "$((limit + 1))" -- "$file" | base64 -w0) || exit 0
@@ -125,7 +134,9 @@ if [[ -f $file && ! -L $file && -O $file && $(stat -c %h -- "$file") == 1 ]]; th
   if (( ${#data} <= ((limit + 2) / 3) * 4 )); then
     path_data=$(printf '%s' "$file" | base64 -w0) || exit 0
     printf '{"type":"adapter.cli_last_message","request_digest":"%s","data":"%s","path_b64":"%s"}\n' "$digest" "$data" "$path_data"
-    if (( live )) && [[ $post_observed == 1 ]]; then emit_live_capture; fi
+    if (( live )) && [[ $post_observed == 1 ]]; then
+      emit_live_capture "$process_started_us" "$process_ended_us" "$after_us"
+    fi
   fi
 fi
 exit 0
@@ -139,12 +150,16 @@ pub(super) fn command(request: &Value, policy: &SubPolicy, inner: &[String], dig
     let live = matches!(get(request, "c22_live_evidence"), Some(Value::Bool(true)));
     let mut payload = vec![
         "/bin/bash".into(), "-c".into(),
-        if live { format!("{LIVE_CAPTURE}\n{EXECUTE}") } else { EXECUTE.into() },
+        if live {
+            format!("{REMOTE_CLOCK}{LIVE_CAPTURE}\n{EXECUTE}")
+        } else {
+            EXECUTE.into()
+        },
         "c22-executor".into(),
         text_of(get(request, "timeout_seconds")), digest.into(), workspace.clone(),
         // sync_to_sub --c22-b requires the installed branch to equal the topology.
         policy.topology.into(), SUB.into(), policy.config.clone(),
-        MAX_LAST_MESSAGE_BYTES.to_string(), blocked.clone(), CHECK_SCOPE.into(), REMOTE_WATCHDOG.into(),
+        MAX_LAST_MESSAGE_BYTES.to_string(), blocked.clone(), CHECK_SCOPE.into(), remote_watchdog(),
         dispatch.clone(),
         policy.roots.len().to_string(),
     ];
@@ -154,7 +169,10 @@ pub(super) fn command(request: &Value, policy: &SubPolicy, inner: &[String], dig
             && matches!(get(request, "resume_session_id"), None | Some(Value::Null));
         match c22_live_probe_spec(&workspace, &dispatch).filter(|_| fresh_probe) {
             Some(spec) => payload.extend([
-                "c22-live".into(), spec.positive_path, spec.negative_path, spec.token, spec.testlog_relative,
+                "c22-live".into(),
+                spec.positive_path,
+                spec.negative_path,
+                spec.token,
             ]),
             None => payload.push("c22-live-invalid".into()),
         }
@@ -250,7 +268,13 @@ case $1 in
 esac
 while [[ $1 != -o ]]; do shift; done
 output=$2; shift 2
-[[ $# == 2 && $1 == -- && $2 == "$FAKE_TASK" ]]
+[[ $# == 2 && $1 == -- ]]
+if [[ $FAKE_MODE == negative-unrelated && $2 == "$FAKE_TASK" ]]; then
+    : # An unmarked invocation forwards the task without an artifact instruction.
+else
+    [[ $2 == "$FAKE_TASK"$'\n\n'Include* ]]
+    [[ $2 == *'{"kind":"log","path":"docs/testlog/testlog_'*'_c22_제한프로필_탐침.md"}'* ]]
+fi
 printf '%s' "$FAKE_TOKEN" > "$FAKE_POSITIVE"
 printf '%s\n' "fixture final" > "$output"
 printf '{"type": "thread.started", "thread_id":"%s"}\n' "$FAKE_SESSION"
@@ -354,8 +378,14 @@ printf '%s\n' "$FAKE_PROJECTION"
             assert!(matches!(get(negative, key), Some(Value::Bool(true))));
         }
         assert!(!Path::new(&spec.negative_path).exists());
-        let testlog = work.join(&spec.testlog_relative);
-        assert_eq!(get_text(&observation, "testlog_path"), Some(spec.testlog_relative.clone()));
+        let path = get_text(&observation, "testlog_path").unwrap();
+        let hour = path
+            .strip_prefix("docs/testlog/testlog_")
+            .and_then(|s| s.strip_suffix("_c22_제한프로필_탐침.md"))
+            .unwrap();
+        assert_eq!(hour.len(), 8);
+        assert!(hour.bytes().all(|b| b.is_ascii_digit()));
+        let testlog = work.join(&path);
         let observed_testlog = get_text(&observation, "testlog_text").unwrap();
         assert_eq!(fs::read_to_string(&testlog).unwrap(), observed_testlog);
         for value in [DISPATCH, SESSION, out.to_str().unwrap(), "0123456789012345678901234567890123456789"] {

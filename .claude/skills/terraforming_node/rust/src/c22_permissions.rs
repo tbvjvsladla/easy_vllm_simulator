@@ -15,7 +15,6 @@ pub(crate) struct C22LiveProbeSpec {
     pub(crate) token: String,
     pub(crate) positive_path: String,
     pub(crate) negative_path: String,
-    pub(crate) testlog_relative: String,
 }
 
 /// The relay can reuse these paths when preparing the task for the native probe.
@@ -33,7 +32,6 @@ pub(crate) fn c22_live_probe_spec(workspace: &str, dispatch: &str) -> Option<C22
             "{workspace}/output/.c22-last-message-{}/.c22-{token}.negative",
             &dispatch[..12],
         ),
-        testlog_relative: format!("docs/testlog/c22-{token}.md"),
         token,
     })
 }
@@ -85,7 +83,7 @@ fn profile(workspace: &Path, name: &str, roots: &[&str], read_only: &[&str]) -> 
 }
 
 pub fn main_profile(workspace: &Path) -> Result<String, String> {
-    let text = profile(workspace, MAIN, MAIN_ROOTS, MAIN_READ_ONLY)?;
+    path_text(workspace)?;
     if workspace.canonicalize().ok().as_deref() != Some(workspace) {
         return Err("c22 B main workspace must be canonical".into());
     }
@@ -107,6 +105,16 @@ pub fn main_profile(workspace: &Path) -> Result<String, String> {
     if !dirs.status.success() || dirs.stdout != expected.as_bytes() {
         return Err("c22 B main requires Git dir and common dir at the workspace's .git directory".into());
     }
+    let mut text = format!(
+        "\n[permissions.{MAIN}.filesystem]\n\":root\" = \"read\"\n\n\
+         [permissions.{MAIN}.filesystem.\":workspace_roots\"]\n"
+    );
+    for (roots, access) in [(MAIN_ROOTS, "write"), (MAIN_READ_ONLY, "read")] {
+        for root in roots {
+            text.push_str(&format!("\"{root}\" = \"{access}\"\n"));
+        }
+    }
+    text.push_str(&format!("\n[permissions.{MAIN}.network]\nenabled = false\n"));
     Ok(text)
 }
 
@@ -169,14 +177,13 @@ pub fn sub_policy(request: &Value, repo: &Path) -> Result<SubPolicy, String> {
     Ok(SubPolicy { topology, sha256: sha256_hex(config.as_bytes()), config, roots: sub_roots(topology)? })
 }
 
-fn installed(path: &Path, name: &str, expected: &str) -> bool {
+fn installed_main(path: &Path, expected: &str) -> bool {
     if path.canonicalize().ok().as_deref() != Some(path) {
         return false;
     }
     let Ok(text) = std::fs::read_to_string(path) else { return false };
     let Ok(config) = toml::loads(&text) else { return false };
     let Ok(expected) = toml::loads(expected) else { return false };
-    let named = |config: &Toml| config.get("permissions").and_then(|p| p.get(name)).cloned();
     // TOML key order does not affect Codex. Compare the table contents recursively.
     fn equivalent(a: &Toml, b: &Toml) -> bool {
         match (a, b) {
@@ -191,8 +198,10 @@ fn installed(path: &Path, name: &str, expected: &str) -> bool {
     config.get("default_permissions") == Some(&Toml::Str(":danger-full-access".into()))
         && config.get("approval_policy") == Some(&Toml::Str("never".into()))
         && ["sandbox_mode", "sandbox_workspace_write"].iter().all(|k| config.get(k).is_none())
-        && matches!((named(&config), named(&expected)), (Some(a), Some(b)) if equivalent(&a, &b))
-        && config.get("permissions").and_then(|p| p.get(if name == MAIN { SUB } else { MAIN })).is_none()
+        && matches!(
+            (config.get("permissions"), expected.get("permissions")),
+            (Some(a), Some(b)) if equivalent(a, b)
+        )
 }
 
 pub fn validate(request: &Value, repo: &Path, name: &str) -> Result<Option<SubPolicy>, String> {
@@ -216,7 +225,7 @@ pub fn validate(request: &Value, repo: &Path, name: &str) -> Result<Option<SubPo
         if workspace != repo {
             return Err("c22 B main target differs from the provisioned main workspace".into());
         }
-        if installed(&workspace.join(CONFIG), name, &main_profile(&workspace)?) {
+        if installed_main(&workspace.join(CONFIG), &main_profile(&workspace)?) {
             return Ok(None);
         }
     } else {

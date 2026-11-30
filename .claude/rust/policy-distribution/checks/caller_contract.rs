@@ -252,16 +252,18 @@ fn c22_main_is_optional_and_requires_the_complete_restricted_profile() {
     let config = format!("{plain}
 [permissions.c22-b-main.filesystem]
 \":root\" = \"read\"
-\"/fixture/main/.claude/rules\" = \"write\"
-\"/fixture/main/.claude/rust\" = \"write\"
-\"/fixture/main/.claude/schemas\" = \"write\"
-\"/fixture/main/.claude/skills\" = \"write\"
-\"/fixture/main/.claude/policies\" = \"write\"
-\"/fixture/main/.claude/runtime\" = \"write\"
-\"/fixture/main/.git\" = \"write\"
-\"/fixture/main/.git/config\" = \"read\"
-\"/fixture/main/.git/config.worktree\" = \"read\"
-\"/fixture/main/.git/hooks\" = \"read\"
+
+[permissions.c22-b-main.filesystem.\":workspace_roots\"]
+\".claude/rules\" = \"write\"
+\".claude/rust\" = \"write\"
+\".claude/schemas\" = \"write\"
+\".claude/skills\" = \"write\"
+\".claude/policies\" = \"write\"
+\".claude/runtime\" = \"write\"
+\".git\" = \"write\"
+\".git/config\" = \"read\"
+\".git/config.worktree\" = \"read\"
+\".git/hooks\" = \"read\"
 
 [permissions.c22-b-main.network]
 enabled = false
@@ -278,16 +280,20 @@ enabled = false
         ("enabled = false", "enabled = false\nextra = true"),
         ("enabled = false", ""),
         ("\":root\" = \"read\"", "\":root\" = \"write\""),
-        ("\"/fixture/main/.git/config\" = \"read\"", "\"/fixture/main/.git/config\" = \"write\""),
-        ("\"/fixture/main/.git/config.worktree\" = \"read\"", ""),
-        ("\"/fixture/main/.git/hooks\" = \"read\"", ""),
-        ("\"/fixture/main/.claude/rust\" = \"write\"", ""),
-        ("\"/fixture/main/.claude/rust\"", "\"/other/workspace/.claude/rust\""),
-        ("/fixture/main/", "fixture/main/"),
-        ("/fixture/main/", "/fixture/../main/"),
-        ("/fixture/main/", "/fixture/*/"),
+        ("\".git/config\" = \"read\"", "\".git/config\" = \"write\""),
+        ("\".git/config.worktree\" = \"read\"", ""),
+        ("\".git/hooks\" = \"read\"", ""),
+        ("\".claude/rust\" = \"write\"", ""),
+        ("\".claude/rust\"", "\"/fixture/main/.claude/rust\""),
+        ("\".claude/rust\"", "\"../.claude/rust\""),
+        ("\".claude/rust\"", "\".claude/*\""),
+        (".filesystem.\":workspace_roots\"", ".filesystem.\":other\""),
         ("[permissions.c22-b-main.network]", "[permissions.c22-b-main]\nextends = \":workspace\"\n[permissions.c22-b-main.network]"),
         ("\":root\" = \"read\"", "\":root\" = \"read\"\n\"/fixture/main\" = \"write\""),
+        (
+            "\".git\" = \"write\"",
+            "\".git\" = \"write\"\n\".\" = \"write\"",
+        ),
     ] {
         let changed = config.replace(old, new);
         assert_ne!(changed, config);

@@ -138,16 +138,23 @@ pub(crate) fn canonical_request_digest(preimage: &str) -> String {
     sha256_hex(preimage.as_bytes())
 }
 
+// The SSH adapter shares its runtime clock with the C22 evidence producer.
+const REMOTE_CLOCK: &str = r#"now_us() { local t=$EPOCHREALTIME; t=${t//[.,]/}; echo $((10#$t)); }
+"#;
+
 /// The remote deadline owner (bash; formerly a `python3 -c` program). `$1` seconds, `$2` request digest, the rest is
 /// the worker argv. The worker runs in its own session (`setsid` in place: a process-substitution child is not a group
 /// leader) with stdin from /dev/null; every stdout line is re-emitted as a base64 `adapter.child_line` frame. At the
 /// deadline the whole group gets SIGTERM, then SIGKILL after 3 s, and `adapter.deadline_reaped` is written only after
 /// that (exit 124); otherwise `adapter.worker_exited` carries the worker's status. After the worker exits only the
 /// bytes already available are drained, so an inherited pipe cannot hold the watchdog open.
-pub const REMOTE_WATCHDOG: &str = r#"seconds=$1; digest=$2; shift 2
+fn remote_watchdog() -> String {
+    format!("{REMOTE_CLOCK}{REMOTE_WATCHDOG}")
+}
+
+const REMOTE_WATCHDOG: &str = r#"seconds=$1; digest=$2; shift 2
 emit() { printf '%s\n' "$1"; }
 child_line() { emit "{\"type\":\"adapter.child_line\",\"data\":\"$(printf '%s' "$1" | base64 -w0)\"}"; }
-now_us() { local t=$EPOCHREALTIME; t=${t//[.,]/}; echo $((10#$t)); }
 case $seconds in *.*) whole=${seconds%%.*}; frac=${seconds#*.}000000; frac=${frac:0:6} ;; *) whole=$seconds; frac=0 ;; esac
 emit "{\"type\":\"adapter.framing_started\",\"request_digest\":\"$digest\"}"
 exec 3< <(exec setsid "$@" </dev/null)
@@ -213,7 +220,7 @@ fn build_argv_with_digest<'a>(request: &Value, inner: &[String], digest: impl Fn
     let mut tokens: Vec<String> = vec![
         "bash".into(),
         "-c".into(),
-        REMOTE_WATCHDOG.into(),
+        remote_watchdog(),
         "a2a-watchdog".into(),
         text_of(get(request, "timeout_seconds")),
         digest().into(),

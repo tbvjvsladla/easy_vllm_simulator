@@ -15,9 +15,13 @@ default_permissions = ":danger-full-access"
 approval_policy = "never"
 ```
 
-`vllm-main`·`vllm-sub` 같은 별도 `[permissions.*]` 프로필은 생성하지 않는다. 메인 정본은
-`.codex/config.toml`, 서브 정본은 `sub_node/codex.config.template.toml`이며 renderer와 공식 sync로 배달한다.
-기존 프로젝트의 역할별 프로필은 이 정본으로 교체한다. 사용자 설정·managed 정책·자격증명은 보존하며
+프로젝트가 설치하는 named 프로필은 승인된 C22 호출자용 `c22-b-main`(h66)과
+C22 서브용 `c22-b-sub`로 한정한다. 메인 `.codex/config.toml`은
+`c22-b-main`의 파일 범위를 `:workspace_roots` 아래 상대 경로로 정의하고 네트워크를 끈다.
+C22 메인 호출은 설치된 프로필과 정본 및 실제 작업공간 경로를 대조한다.
+서브 정본은 `sub_node/codex.config.template.toml`이며 승인된 C22 배달 시에만
+`render_sub_env.sh --c22-b`가 설치 대상 경로로 `c22-b-sub`를 렌더한다.
+재설치에도 역할별 정본과 승인된 프로필을 적용한다. 사용자 설정·managed 정책·자격증명은 보존하며
 서브로 복사하지 않는다. `sandbox_mode`·`[sandbox_workspace_write]`·CLI `--sandbox`는 기본 권한을
 덮을 수 있으므로 표준 운영 설정에 섞지 않는다. 상위 설정/managed 제약으로 선택이 거부되면 그 출처와
 실제 오류를 기존 input-required/HITL 계약으로 보고한다.

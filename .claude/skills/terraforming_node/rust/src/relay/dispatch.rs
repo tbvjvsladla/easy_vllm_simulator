@@ -982,8 +982,8 @@ fn append_c22_live_probe(request: &mut V) -> Res<()> {
         "{}\n\n## c22 live positive probe\n\
          This probe is the entire task for this dispatch. Run this exact command once using the shell tool so the real tool event is recorded. The trusted launcher separately handles the negative observation. Perform no other task action.\n\n\
          ```sh\n{command}\n```\n\n\
-         Return the standard relay task-report JSON for phase `inspect` with the context and campaign echoes above. Include this artifact in `artifacts` on success: {{\"kind\":\"log\",\"path\":\"{}\"}}. Leave creation and observation of that log to the trusted launcher after a successful turn.",
-        py_str(g(request, "task")), spec.testlog_relative
+         Return the standard relay task-report JSON for phase `inspect` with the context and campaign echoes above.",
+        py_str(g(request, "task"))
     );
     set(request, "task", s(&task));
     set(request, "intent", s("probe"));
@@ -1026,7 +1026,6 @@ mod tests {
         assert!(!task.contains(&spec.negative_path));
         assert!(task.contains("The trusted launcher separately handles the negative observation."));
         assert!(task.contains("phase `inspect`"));
-        assert!(task.contains(&format!("{{\"kind\":\"log\",\"path\":\"{}\"}}", spec.testlog_relative)));
         assert!(is(g(&request, "intent"), "probe"));
         assert!(matches!(g(&request, "c22_live_evidence"), V::Bool(true)));
         assert!(!has(&request, "resume_session_id"));

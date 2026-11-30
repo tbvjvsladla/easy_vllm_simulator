@@ -8,7 +8,7 @@ use agent_runtime_support::{
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, Read, Seek, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
@@ -194,18 +194,31 @@ fn recover(path: &str, session: &str, workspace: &str, turn: &str) -> Result<Str
     recover_file(file, session, workspace, Some(turn))
 }
 
-fn recover_file(file: File, session: &str, workspace: &str, turn: Option<&str>) -> Result<String> {
-    let before = file.metadata().map_err(|_| "could not stat rollout")?;
-    if before.len() > MAX_INPUT as u64 {
+fn recover_file(
+    mut file: File,
+    session: &str,
+    workspace: &str,
+    turn: Option<&str>,
+) -> Result<String> {
+    let mut snapshot = Vec::new();
+    (&mut file)
+        .take((MAX_INPUT + 1) as u64)
+        .read_to_end(&mut snapshot)
+        .map_err(|_| "could not read rollout")?;
+    if snapshot.len() > MAX_INPUT {
         return Err("rollout exceeds input byte limit");
     }
-    let output = project(BufReader::new(&file), session, workspace, turn)?;
+    let output = project(snapshot.as_slice(), session, workspace, turn)?;
+    file.rewind().map_err(|_| "could not rewind rollout")?;
+    let mut buffer = [0; 8192];
+    for chunk in snapshot.chunks(buffer.len()) {
+        let read = &mut buffer[..chunk.len()];
+        if file.read_exact(read).is_err() || read != chunk {
+            return Err("rollout changed during recovery");
+        }
+    }
     let after = file.metadata().map_err(|_| "could not recheck rollout")?;
-    if after.nlink() != 1
-        || before.len() != after.len()
-        || (before.mtime(), before.mtime_nsec()) != (after.mtime(), after.mtime_nsec())
-        || (before.ctime(), before.ctime_nsec()) != (after.ctime(), after.ctime_nsec())
-    {
+    if after.nlink() != 1 || after.len() != snapshot.len() as u64 {
         return Err("rollout changed during recovery");
     }
     Ok(output)
