@@ -92,3 +92,36 @@ fn finalize_refuses_a_symlinked_evidence_directory() {
     );
     assert_eq!(std::fs::read_dir(outside).unwrap().count(), 0);
 }
+
+#[test]
+fn init_refuses_a_symlinked_plan_directory() {
+    let scratch = publication_root("symlinked-plan");
+    let root = &scratch.0;
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("docs/plan")).unwrap();
+    let out = publish(
+        root,
+        &[
+            "init",
+            "--repo-root",
+            root.to_str().unwrap(),
+            "--topic",
+            "t1",
+            "--task-class",
+            "harness_change",
+            "--generated-utc",
+            "2026-01-01T00:00:00Z",
+            "--identity-json",
+            "identity.json",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        envelope(&out).at("reason_codes").strs(),
+        ["SCAFFOLD_PLAN_DIR_OPEN_FAILED"]
+    );
+    assert_eq!(std::fs::read_dir(outside).unwrap().count(), 0);
+    assert!(!root.join("docs/_evidence/t1.json").exists());
+}

@@ -83,6 +83,9 @@ helper가 없으면 명시 빌드 필요 오류로 반환하며, 일반 기동�
 T의 `topology_parity` 판정은 Rust 라이브러리가 처리한다. 캠페인 판정은 해당 체크아웃의
 `campaign_init.sh`가 있을 때 수행한다. 퇴역한 Python 캠페인 파일만 있는 체크아웃은 상태 2로 거부한다.
 
+`resolve_topology.sh`·`resolve_topology_api.sh`에 `RESOLVE_TOPOLOGY_PYTHON`을 비어 있지 않게 지정하면 Python을 대신 실행하지 않고
+이름 붙은 설정 오류(퇴역한 경로)로 멈춘다. 새 PC에서 이 값을 채우지 않는다.
+
 반복 수와 프리셋의 캠페인 조회도 같은 B 빌드의 `repeat_axis`·`repeat_axis_api`·`bench_preset`·
 `bench_preset_api` 실행파일을 사용한다. 네 shell 진입점(`repeat_axis.sh`·`repeat_axis_api.sh`·`bench_preset.sh`·`bench_preset_api.sh`)은
 저장소 루트만 전달하고, 캠페인 조회는 공유 T(`role_contract::campaign`)가 같은 Rust 프로세스 안에서 답한다.
