@@ -1,92 +1,58 @@
-//! Shell text → its clock reads. Used for tracked shell files, for the lines of Rust string literals (remote command
-//! lines, unit texts, fixture scripts) and for the argv of a Rust `Command` chain. A line that ends in an unquoted `\`
-//! goes on in the next line: the joined command is read and its reads are reported at the line where it starts.
-//!
-//! A read is
-//! - `date` in command position that prints the clock: with options, or with its output taken (inside `$(…)` or
-//!   backticks, piped or redirected). `date -d`/`--date` converts a given time and is a read when that value is
-//!   missing, empty or relative to now (`now`, `yesterday`, `+90 days`, `"$t + 90 days"`); `@epoch` and a value made of
-//!   expansions only (`"$t"`, `"$(cat stamp)"`) are given times. `date -f`/`--file` (times from a file this lint cannot
-//!   see) and `date -r FILE` (a mtime) always are reads;
-//! - `$EPOCHSECONDS`, `$EPOCHREALTIME`, `$SECONDS`, and those names bare in an arithmetic context: inside
-//!   `(( … ))`/`$(( … ))`, in an operand of `-eq`/`-ne`/`-lt`/`-le`/`-gt`/`-ge` inside `[[ … ]]`, and in an argument of
-//!   `let` (quoted or not), the `[[` or `let` standing in command position outside quotes;
-//! - `printf '%(…)T'`;
-//! - `stat` with a `%X`/`%Y`/`%Z`/`%W` (or lowercase) format;
-//! - `find -mtime/-mmin/-ctime/-cmin/-atime/-amin/-newer…`;
-//! - `-nt`/`-ot` file tests;
-//! - `git … --since/--until/--before/--after` with a date relative to now (`2.weeks`, `"2 weeks ago"`);
-//! - `openssl verify` without `-attime`/`-no_check_time` (it checks certificate validity against the clock);
-//! - an assignment to a calendar-period name (`…_DAYS=`, `…_WEEKS=`, `…_MONTHS=`);
-//! - any of these inside a command substitution (`$(…)` or backticks, outside single quotes) or inside the command text
-//!   of `bash -c`/`sh -c`, `ssh <host>` or `eval`, which are read again as shell. The output of a wrapped command is
-//!   taken when the wrapper's is: inside a substitution, piped, or redirected.
-//!
-//! A command word is in command position at the start of a command, after `;`, `|`, `&`, `(`, `{`, `!` or a backtick,
-//! after `then`/`do`/`else`/`elif`/`if`/`while`/`until`, after assignments, and after the prefix commands `exec`,
-//! `env`, `command`, `builtin`, `nice`, `nohup`, `sudo`, `time`, `timeout <duration>` and `xargs` (with their options;
-//! `command` without options).
-//!
-//! A line whose first word starts with `#` is a comment, and so is a `#` after whitespace outside quotes.
+//! Shell calendar conditions, with the shell word and wrapper reader shared by the code-table guard.
 
 use std::ops::Range;
 
-use super::is_period_name;
+use super::{
+    date_literal, epoch_literal, is_period_name, option_finding, policy_date_option, Bindings,
+    Time, DATE_COMPARISON, DATE_SWITCH,
+};
 
 const COMMAND_KEYWORDS: [&str; 8] = ["then", "do", "else", "elif", "if", "while", "until", "!"];
 const COMMAND_PREFIXES: [&str; 10] = [
     "exec", "env", "command", "builtin", "nice", "nohup", "sudo", "time", "timeout", "xargs",
 ];
-const ARITHMETIC_COMPARISONS: [&str; 6] = ["-eq", "-ne", "-lt", "-le", "-gt", "-ge"];
-const EPOCH_VARIABLES: [&str; 3] = ["EPOCHSECONDS", "EPOCHREALTIME", "SECONDS"];
-const FIND_TIME_PREDICATES: [&str; 6] = ["-mtime", "-mmin", "-ctime", "-cmin", "-atime", "-amin"];
-const GIT_TIME_FILTERS: [&str; 4] = ["--since", "--until", "--before", "--after"];
-const OPENSSL_GIVEN_TIME_OPTIONS: [&str; 2] = ["attime", "no_check_time"];
-const OPENSSL_VERIFY: &str = "verify";
 const RELATIVE_DATE_WORDS: &[&str] = &[
-    "ago", "now", "today", "tomorrow", "yesterday", "midnight", "noon", "tea", "this", "last", "next", "sec", "secs",
-    "second", "seconds", "min", "mins", "minute", "minutes", "hour", "hours", "day", "days", "week", "weeks",
-    "fortnight", "fortnights", "month", "months", "year", "years", "monday", "tuesday", "wednesday", "thursday",
-    "friday", "saturday", "sunday",
+    "ago",
+    "now",
+    "today",
+    "tomorrow",
+    "yesterday",
+    "midnight",
+    "noon",
+    "tea",
+    "this",
+    "last",
+    "next",
+    "sec",
+    "secs",
+    "second",
+    "seconds",
+    "min",
+    "mins",
+    "minute",
+    "minutes",
+    "hour",
+    "hours",
+    "day",
+    "days",
+    "week",
+    "weeks",
+    "fortnight",
+    "fortnights",
+    "month",
+    "months",
+    "year",
+    "years",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
 ];
 const SHELLS: [&str; 7] = ["sh", "bash", "dash", "zsh", "ksh", "mksh", "ash"];
 const SSH_OPTIONS_WITH_VALUE: &str = "BbcDEeFIiJLlmOoPpQRSWw";
-const UNQUOTED_ARGUMENT: &str = "%+-./:=@_,";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Output {
-    Shown,
-    Taken,
-}
-
-pub fn line_reads(line: &str) -> Vec<String> {
-    reads_in(line, Output::Shown)
-}
-
-pub fn source_reads(source: &str) -> Vec<(usize, String)> {
-    let mut reads = Vec::new();
-    let mut lines = source.lines().enumerate();
-    while let Some((first, line)) = lines.next() {
-        let mut command = line.to_string();
-        while continues_on_next_line(&command) {
-            command.pop();
-            let Some((_, next)) = lines.next() else { break };
-            command.push_str(next);
-        }
-        reads.extend(line_reads(&command).into_iter().map(|read| (first, read)));
-    }
-    reads
-}
-
-pub fn argv_reads(program: &str, args: &[Option<&str>], output: Output) -> Vec<String> {
-    let mut line = quote(program);
-    for arg in args {
-        line.push(' ');
-        line.push_str(&arg.map_or_else(|| "_".to_string(), quote));
-    }
-    reads_in(&line, output)
-}
-
 /// Visit the arguments of real commands on a shell line, including recognized wrappers.
 pub fn command_matches(line: &str, name: &str, arguments_match: &impl Fn(&str) -> bool) -> bool {
     if !line.contains(name) {
@@ -94,18 +60,22 @@ pub fn command_matches(line: &str, name: &str, arguments_match: &impl Fn(&str) -
     }
     let code = strip_trailing_comment(line);
     let substitutions = substitution_bodies(code);
-    if substitutions.iter().any(|body| command_matches(&code[body.clone()], name, arguments_match)) {
-        return true;
-    }
-    let code = blank(code, &substitutions);
-    let wrapped = wrapped_commands(&code, Output::Shown);
-    if wrapped.iter().any(|cmd| !is_quoted_at(&code, cmd.span.start)
-        && command_matches(&cmd.text, name, arguments_match))
+    if substitutions
+        .iter()
+        .any(|body| command_matches(&code[body.clone()], name, arguments_match))
     {
         return true;
     }
+    let code = blank(code, &substitutions);
+    let wrapped = wrapped_commands(&code);
+    if wrapped.iter().any(|cmd| {
+        !is_quoted_at(&code, cmd.span.start) && command_matches(&cmd.text, name, arguments_match)
+    }) {
+        return true;
+    }
     let matched = word_spans(&code, name).any(|(start, end)| {
-        !is_quoted_at(&code, start) && positioned_command_start(&code, start).is_some()
+        !is_quoted_at(&code, start)
+            && positioned_command_start(&code, start).is_some()
             && arguments_match(&code[end..])
     });
     matched
@@ -116,63 +86,6 @@ fn continues_on_next_line(line: &str) -> bool {
         return false;
     }
     line.chars().rev().take_while(|c| *c == '\\').count() % 2 == 1
-}
-
-fn reads_in(line: &str, output: Output) -> Vec<String> {
-    if line.trim_start().starts_with('#') {
-        return Vec::new();
-    }
-    let code = strip_trailing_comment(line);
-    let substitutions = substitution_bodies(code);
-    let mut reads: Vec<String> =
-        substitutions.iter().flat_map(|body| reads_in(&code[body.clone()], Output::Taken)).collect();
-    let code = blank(code, &substitutions);
-    let wrapped = wrapped_commands(&code, output);
-    reads.extend(wrapped.iter().flat_map(|command| reads_in(&command.text, command.output)));
-    let code = blank(&code, &wrapped.iter().map(|command| command.span.clone()).collect::<Vec<_>>());
-    let code = code.as_str();
-    date_reads(code, output, &mut reads);
-    epoch_reads(code, &mut reads);
-    arithmetic_reads(code, &mut reads);
-    conditional_arithmetic_reads(code, &mut reads);
-    let_reads(code, &mut reads);
-    let words: Vec<&str> = code.split_whitespace().collect();
-    if has_word(code, "printf") && code.find("%(").is_some_and(|at| code[at..].contains(")T")) {
-        reads.push(format!("printf {}", "%(…)T"));
-    }
-    if has_word(code, "stat") {
-        if let Some(spec) = stat_time_format(code) {
-            reads.push(format!("stat %{spec}"));
-        }
-    }
-    if has_word(code, "find") {
-        for word in &words {
-            if FIND_TIME_PREDICATES.contains(word) || word.starts_with("-newer") {
-                reads.push(format!("find {word}"));
-            }
-        }
-    }
-    if (code.contains('[') || has_word(code, "test")) && words.iter().any(|w| *w == "-nt" || *w == "-ot") {
-        for word in words.iter().filter(|w| **w == "-nt" || **w == "-ot") {
-            reads.push(format!("test {word}"));
-        }
-    }
-    if has_word(code, "git") {
-        git_reads(code, &mut reads);
-    }
-    if has_word(code, "openssl") {
-        openssl_reads(code, &mut reads);
-    }
-    period_assignments(code, &mut reads);
-    reads
-}
-
-fn quote(word: &str) -> String {
-    if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || UNQUOTED_ARGUMENT.contains(c)) {
-        word.to_string()
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
-    }
 }
 
 pub fn is_relative_to_now(value: &str) -> bool {
@@ -266,7 +179,9 @@ fn substitution_bodies(code: &str) -> Vec<Range<usize>> {
             '\\' => at += 1,
             '\'' if !double => at = single_quote_close(&chars, at + 1).unwrap_or(chars.len()),
             '"' => double = !double,
-            '$' if char_at(&chars, at + 1) == Some('(') && char_at(&chars, at + 2) == Some('(') => at += 2,
+            '$' if char_at(&chars, at + 1) == Some('(') && char_at(&chars, at + 2) == Some('(') => {
+                at += 2
+            }
             '$' if char_at(&chars, at + 1) == Some('(') => {
                 let close = substitution_close(&chars, at + 2).unwrap_or(chars.len());
                 bodies.push(byte(at + 2)..byte(close));
@@ -295,9 +210,12 @@ fn without_expansions(value: &str) -> String {
             ('$', Some('(')) => substitution_close(&chars, at + 2),
             ('$', Some('{')) => brace_close(&chars, at + 2),
             ('`', _) => backtick_close(&chars, at + 1),
-            ('$', Some(n)) if is_name_char(n) => {
-                Some((at + 1..chars.len()).take_while(|&k| is_name_char(chars[k].1)).last().unwrap_or(at + 1))
-            }
+            ('$', Some(n)) if is_name_char(n) => Some(
+                (at + 1..chars.len())
+                    .take_while(|&k| is_name_char(chars[k].1))
+                    .last()
+                    .unwrap_or(at + 1),
+            ),
             ('$', Some(n)) if "@*#?$!-".contains(n) => Some(at + 1),
             _ => {
                 out.push(c);
@@ -326,39 +244,21 @@ fn word_spans<'a>(code: &'a str, word: &'a str) -> impl Iterator<Item = (usize, 
     code.match_indices(word).filter_map(move |(at, _)| {
         let before = code[..at].chars().next_back();
         let after = code[at + word.len()..].chars().next();
-        let bounded = |c: Option<char>| c.is_none_or(|c| !(is_name_char(c) || c == '-' || c == '.'));
+        let bounded =
+            |c: Option<char>| c.is_none_or(|c| !(is_name_char(c) || c == '-' || c == '.'));
         (bounded(before) && bounded(after)).then_some((at, at + word.len()))
     })
-}
-
-fn has_word(code: &str, word: &str) -> bool {
-    word_spans(code, word).next().is_some()
 }
 
 fn is_assignment(word: &str) -> bool {
     match word.split_once('=') {
         Some((name, _)) => {
-            !name.is_empty() && name.chars().all(is_name_char) && !name.starts_with(|c: char| c.is_ascii_digit())
+            !name.is_empty()
+                && name.chars().all(is_name_char)
+                && !name.starts_with(|c: char| c.is_ascii_digit())
         }
         None => false,
     }
-}
-
-fn before_assignments(left: &str) -> &str {
-    let mut rest = left.trim_end();
-    loop {
-        let start = after_last(rest, |c| c.is_whitespace() || "$(`;|&{".contains(c));
-        let word = &rest[start..];
-        if is_assignment(word) {
-            rest = rest[..start].trim_end();
-        } else {
-            return rest;
-        }
-    }
-}
-
-fn opens_substitution(left: &str) -> bool {
-    left.ends_with("$(") || left.ends_with('`')
 }
 
 fn is_duration(word: &str) -> bool {
@@ -382,7 +282,10 @@ fn is_command_position(left: &str) -> bool {
         if word == "command" {
             continue;
         }
-        while words.next_if(|w| w.len() > 1 && w.starts_with('-')).is_some() {}
+        while words
+            .next_if(|w| w.len() > 1 && w.starts_with('-'))
+            .is_some()
+        {}
         if word == "timeout" {
             words.next_if(|w| is_duration(w));
         }
@@ -393,7 +296,8 @@ fn is_command_position(left: &str) -> bool {
 fn positioned_command_start(code: &str, start: usize) -> Option<usize> {
     let command_start = after_last(&code[..start], |c| c != '/' && !is_name_char(c) && c != '.');
     let path = &code[command_start..start];
-    let positioned = (path.is_empty() || path.starts_with('/')) && is_command_position(&code[..command_start]);
+    let positioned =
+        (path.is_empty() || path.starts_with('/')) && is_command_position(&code[..command_start]);
     positioned.then_some(command_start)
 }
 
@@ -408,7 +312,10 @@ fn is_separator(c: char) -> bool {
 }
 
 fn words(code: &str, from: usize, stop_at_separator: bool) -> Vec<Word> {
-    let chars: Vec<(usize, char)> = code[from..].char_indices().map(|(at, c)| (at + from, c)).collect();
+    let chars: Vec<(usize, char)> = code[from..]
+        .char_indices()
+        .map(|(at, c)| (at + from, c))
+        .collect();
     let end_of = |i: usize| chars.get(i).map_or(code.len(), |(at, _)| *at);
     let mut found = Vec::new();
     let mut i = 0;
@@ -444,7 +351,11 @@ fn words(code: &str, from: usize, stop_at_separator: bool) -> Vec<Word> {
                 '"' => {
                     while i < chars.len() && chars[i].1 != '"' {
                         let c = chars[i].1;
-                        if c == '\\' && chars.get(i + 1).is_some_and(|(_, n)| "$`\"\\\n".contains(*n)) {
+                        if c == '\\'
+                            && chars
+                                .get(i + 1)
+                                .is_some_and(|(_, n)| "$`\"\\\n".contains(*n))
+                        {
                             value.push(chars[i + 1].1);
                             i += 2;
                         } else {
@@ -488,7 +399,11 @@ fn words(code: &str, from: usize, stop_at_separator: bool) -> Vec<Word> {
                 _ => value.push(c),
             }
         }
-        found.push(Word { start, end: end_of(i.min(chars.len())), value });
+        found.push(Word {
+            start,
+            end: end_of(i.min(chars.len())),
+            value,
+        });
     }
     found
 }
@@ -496,10 +411,9 @@ fn words(code: &str, from: usize, stop_at_separator: bool) -> Vec<Word> {
 struct WrappedCommand {
     span: Range<usize>,
     text: String,
-    output: Output,
 }
 
-fn wrapped_commands(code: &str, output: Output) -> Vec<WrappedCommand> {
+fn wrapped_commands(code: &str) -> Vec<WrappedCommand> {
     let mut candidates: Vec<(usize, usize, &str)> = SHELLS
         .iter()
         .chain(["eval", "ssh"].iter())
@@ -508,7 +422,9 @@ fn wrapped_commands(code: &str, output: Output) -> Vec<WrappedCommand> {
     candidates.sort();
     let mut bodies: Vec<WrappedCommand> = Vec::new();
     for (start, end, name) in candidates {
-        if bodies.iter().any(|b| b.span.contains(&start)) || positioned_command_start(code, start).is_none() {
+        if bodies.iter().any(|b| b.span.contains(&start))
+            || positioned_command_start(code, start).is_none()
+        {
             continue;
         }
         let after = words(code, end, true);
@@ -519,21 +435,18 @@ fn wrapped_commands(code: &str, output: Output) -> Vec<WrappedCommand> {
         };
         if let Some(body @ [first, ..]) = body {
             let body_end = body[body.len() - 1].end;
-            let text = body.iter().map(|w| w.value.as_str()).collect::<Vec<_>>().join(" ");
-            let taken = output == Output::Taken || output_is_taken(&code[body_end..]);
-            let output = if taken { Output::Taken } else { Output::Shown };
-            bodies.push(WrappedCommand { span: first.start..body_end, text, output });
+            let text = body
+                .iter()
+                .map(|w| w.value.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            bodies.push(WrappedCommand {
+                span: first.start..body_end,
+                text,
+            });
         }
     }
     bodies
-}
-
-fn output_is_taken(rest_of_command: &str) -> bool {
-    let (arguments, separator) = argument_text(rest_of_command);
-    let piped = separator.starts_with('|') && !separator.starts_with("||");
-    let redirected = (separator.starts_with('>') && !arguments.ends_with(|c: char| c.is_ascii_digit() && c != '1'))
-        || separator.starts_with("&>");
-    piped || redirected
 }
 
 fn shell_command_string(after: &[Word]) -> Option<&[Word]> {
@@ -541,11 +454,17 @@ fn shell_command_string(after: &[Word]) -> Option<&[Word]> {
     let mut at = 0;
     while let Some(word) = after.get(at) {
         let option = word.value.as_str();
-        if !(option.starts_with('-') || option.starts_with('+')) || option == "--" || option == "-" {
+        if !(option.starts_with('-') || option.starts_with('+')) || option == "--" || option == "-"
+        {
             break;
         }
-        has_command_string |= option.starts_with('-') && !option.starts_with("--") && option.contains('c');
-        at += if option == "-o" || option == "+o" { 2 } else { 1 };
+        has_command_string |=
+            option.starts_with('-') && !option.starts_with("--") && option.contains('c');
+        at += if option == "-o" || option == "+o" {
+            2
+        } else {
+            1
+        };
     }
     let at = at + usize::from(after.get(at).is_some_and(|w| w.value == "--"));
     has_command_string.then(|| after.get(at..at + 1)).flatten()
@@ -554,7 +473,9 @@ fn shell_command_string(after: &[Word]) -> Option<&[Word]> {
 fn ssh_command(after: &[Word]) -> Option<&[Word]> {
     let mut at = 0;
     while let Some(word) = after.get(at) {
-        let Some(cluster) = word.value.strip_prefix('-') else { break };
+        let Some(cluster) = word.value.strip_prefix('-') else {
+            break;
+        };
         at += 1;
         if cluster == "-" {
             break;
@@ -611,125 +532,43 @@ enum DateInput {
     Given(String),
 }
 
-fn date_input(arguments: &str) -> DateInput {
-    let words = words(arguments, 0, true);
-    let value_after = |at: usize| words.get(at + 1).map_or_else(String::new, |w| w.value.clone());
+fn date_input(words: &[&str]) -> DateInput {
+    let value_after = |at: usize| words.get(at + 1).copied().unwrap_or("").to_string();
     for (at, word) in words.iter().enumerate() {
-        if let Some(long) = word.value.strip_prefix("--") {
-            let (name, attached) = long.split_once('=').map_or((long, None), |(n, v)| (n, Some(v)));
+        if let Some(long) = word.strip_prefix("--") {
+            let (name, attached) = long
+                .split_once('=')
+                .map_or((long, None), |(n, v)| (n, Some(v)));
             match name {
-                "date" => return DateInput::Given(attached.map_or_else(|| value_after(at), str::to_string)),
-                "file" => return DateInput::File,
+                "date" => {
+                    return DateInput::Given(
+                        attached.map_or_else(|| value_after(at), str::to_string),
+                    )
+                }
+                "file" | "reference" => return DateInput::File,
                 _ => continue,
             }
         }
-        let Some(cluster) = word.value.strip_prefix('-') else { continue };
+        let Some(cluster) = word.strip_prefix('-') else {
+            continue;
+        };
         for (k, flag) in cluster.char_indices() {
             match flag {
                 'd' => {
                     let attached = &cluster[k + 1..];
-                    return DateInput::Given(if attached.is_empty() { value_after(at) } else { attached.to_string() });
+                    return DateInput::Given(if attached.is_empty() {
+                        value_after(at)
+                    } else {
+                        attached.to_string()
+                    });
                 }
-                'f' => return DateInput::File,
+                'f' | 'r' => return DateInput::File,
                 c if c.is_ascii_alphabetic() && c != 'I' => continue,
                 _ => break,
             }
         }
     }
     DateInput::Clock
-}
-
-fn date_reads(code: &str, output: Output, reads: &mut Vec<String>) {
-    for (start, end) in word_spans(code, "date") {
-        let Some(command_start) = positioned_command_start(code, start) else { continue };
-        let left = before_assignments(&code[..command_start]);
-        let (arguments, after) = argument_text(&code[end..]);
-        let arguments = arguments.split_whitespace().collect::<Vec<_>>().join(" ");
-        if arguments.is_empty() {
-            if output == Output::Shown && !opens_substitution(left) && after.is_empty() {
-                continue;
-            }
-        } else if !arguments.trim_start_matches(['\'', '"']).starts_with(['-', '+']) {
-            continue;
-        }
-        if let DateInput::Given(value) = date_input(&arguments) {
-            if !value.trim().is_empty() && !is_relative_to_now(&value) {
-                continue;
-            }
-        }
-        reads.push(if arguments.is_empty() { "date".to_string() } else { format!("date {arguments}") });
-    }
-}
-
-fn epoch_reads(code: &str, reads: &mut Vec<String>) {
-    for variable in EPOCH_VARIABLES {
-        for form in [format!("${variable}"), format!("${{{variable}")] {
-            for (at, _) in code.match_indices(&form) {
-                let next = code[at + form.len()..].chars().next();
-                if next.is_none_or(|c| !is_name_char(c)) {
-                    reads.push(format!("${variable}"));
-                }
-            }
-        }
-    }
-}
-
-fn arithmetic_reads(code: &str, reads: &mut Vec<String>) {
-    let mut from = 0;
-    while let Some(open) = code[from..].find("((").map(|at| at + from) {
-        let body_start = open + 2;
-        let mut depth = 0usize;
-        let mut body_end = code.len();
-        let bytes = code.as_bytes();
-        let mut at = body_start;
-        while at < bytes.len() {
-            match bytes[at] {
-                b'(' => depth += 1,
-                b')' if depth == 0 && bytes.get(at + 1) == Some(&b')') => {
-                    body_end = at;
-                    break;
-                }
-                b')' => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-            at += 1;
-        }
-        bare_epoch_names(&code[body_start..body_end], reads);
-        from = (body_end + 2).min(code.len()).max(body_start);
-    }
-}
-
-fn bare_epoch_names(expression: &str, reads: &mut Vec<String>) {
-    for variable in EPOCH_VARIABLES {
-        for (at, _) in expression.match_indices(variable) {
-            let before = expression[..at].chars().next_back();
-            let after = expression[at + variable.len()..].chars().next();
-            let bare = before.is_none_or(|c| !(is_name_char(c) || c == '$' || c == '{'));
-            if bare && after.is_none_or(|c| !is_name_char(c)) {
-                reads.push(format!("${variable}"));
-            }
-        }
-    }
-}
-
-fn conditional_arithmetic_reads(code: &str, reads: &mut Vec<String>) {
-    let mut from = 0;
-    while let Some(open) = code[from..].find("[[").map(|at| at + from) {
-        let body_start = open + 2;
-        let body_end = code[body_start..].find("]]").map_or(code.len(), |at| at + body_start);
-        if !is_quoted_at(code, open) && is_command_position(&code[..open]) {
-            let operands = words(&code[body_start..body_end], 0, false);
-            for (at, word) in operands.iter().enumerate() {
-                if !ARITHMETIC_COMPARISONS.contains(&word.value.as_str()) {
-                    continue;
-                }
-                for side in [at.checked_sub(1), Some(at + 1)].into_iter().flatten().filter_map(|k| operands.get(k)) {
-                    bare_epoch_names(&side.value, reads);
-                }
-            }
-        }
-        from = (body_end + 2).min(code.len());
-    }
 }
 
 fn is_quoted_at(code: &str, at: usize) -> bool {
@@ -746,78 +585,6 @@ fn is_quoted_at(code: &str, at: usize) -> bool {
         }
     }
     single || double
-}
-
-fn let_reads(code: &str, reads: &mut Vec<String>) {
-    for (start, end) in word_spans(code, "let") {
-        if is_quoted_at(code, start) || positioned_command_start(code, start).is_none() {
-            continue;
-        }
-        let (arguments, _) = argument_text(&code[end..]);
-        for expression in words(arguments, 0, true) {
-            bare_epoch_names(&expression.value, reads);
-        }
-    }
-}
-
-fn git_reads(code: &str, reads: &mut Vec<String>) {
-    let words = words(code, 0, false);
-    for (at, word) in words.iter().enumerate() {
-        let (option, attached) = word.value.split_once('=').map_or((word.value.as_str(), None), |(o, v)| (o, Some(v)));
-        if !GIT_TIME_FILTERS.contains(&option) {
-            continue;
-        }
-        let value = attached.map_or_else(|| words.get(at + 1).map_or_else(String::new, |w| w.value.clone()), str::to_string);
-        if is_relative_to_now(&value) {
-            reads.push(format!("git {option}"));
-        }
-    }
-}
-
-fn openssl_reads(code: &str, reads: &mut Vec<String>) {
-    for (start, end) in word_spans(code, "openssl") {
-        if positioned_command_start(code, start).is_none() {
-            continue;
-        }
-        let (arguments, _) = argument_text(&code[end..]);
-        let arguments = words(arguments, 0, true);
-        if arguments.first().map(|w| w.value.as_str()) != Some(OPENSSL_VERIFY) {
-            continue;
-        }
-        let given_time = arguments.iter().any(|w| {
-            let option = w.value.trim_start_matches('-');
-            w.value.starts_with('-') && OPENSSL_GIVEN_TIME_OPTIONS.contains(&option)
-        });
-        if !given_time {
-            reads.push(format!("openssl {OPENSSL_VERIFY}"));
-        }
-    }
-}
-
-fn stat_time_format(code: &str) -> Option<char> {
-    let mut chars = code.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '%' {
-            if let Some(&spec) = chars.peek() {
-                if "XYZWxyzw".contains(spec) {
-                    return Some(spec);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn period_assignments(code: &str, reads: &mut Vec<String>) {
-    for (at, _) in code.match_indices('=') {
-        let name_start = after_last(&code[..at], |c| !is_name_char(c));
-        let name = &code[name_start..at];
-        let before = code[..name_start].chars().next_back();
-        let in_command_position = before.is_none_or(|c| c.is_whitespace() || c == ';' || c == '(');
-        if !name.is_empty() && in_command_position && is_period_name(name) {
-            reads.push(format!("{name}="));
-        }
-    }
 }
 
 fn strip_trailing_comment(line: &str) -> &str {
@@ -840,44 +607,284 @@ fn strip_trailing_comment(line: &str) -> &str {
     line
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{is_relative_to_now, line_reads};
+fn clock_value(code: &str, bindings: &Bindings) -> Time {
+    let mut value = Time::default();
+    for body in substitution_bodies(code) {
+        let command = code[body].trim();
+        let returned = bindings.get(command).copied().unwrap_or_default();
+        value = value.merge(date_command(command, bindings)).merge(returned);
+    }
+    let code = blank(code, &substitution_bodies(code));
+    let elapsed_timer = code
+        .split(|c: char| !is_name_char(c))
+        .any(|word| word == "SECONDS");
+    for word in code.split(|c: char| !is_name_char(c)) {
+        value = value.merge(bindings.get(word).copied().unwrap_or_default());
+        value.calendar |= matches!(word, "EPOCHSECONDS" | "EPOCHREALTIME");
+        value.period |= is_period_name(word);
+    }
+    let word = code.trim().trim_matches(['"', '\'']);
+    value.fixed |= date_literal(word) || epoch_literal(word);
+    if elapsed_timer
+        || code.split_once(" - ").is_some_and(|(left, right)| {
+            clock_value(left, bindings).calendar && clock_value(right, bindings).calendar
+        })
+    {
+        return value.elapsed();
+    }
+    value
+}
 
-    const CASES: &str = include_str!("../../checks/data/verdict_clock/shell_lines.tsv");
-    const CASE_ROWS: usize = 173;
-
-    #[test]
-    fn shell_lines_give_their_reads() {
-        let mut checked = 0;
-        for row in CASES.lines().filter(|row| !row.is_empty()) {
-            let mut fields = row.split('\t');
-            let line = fields.next().unwrap();
-            let want: Vec<&str> = fields.collect();
-            assert_eq!(line_reads(line), want, "{line:?}");
-            checked += 1;
+fn date_command(code: &str, bindings: &Bindings) -> Time {
+    for (start, end) in word_spans(code, "date") {
+        if is_quoted_at(code, start) || positioned_command_start(code, start).is_none() {
+            continue;
         }
-        assert_eq!(checked, CASE_ROWS);
+        let (arguments, _) = argument_text(&code[end..]);
+        let fields = words(arguments, 0, true);
+        let args = fields
+            .iter()
+            .map(|word| word.value.as_str())
+            .collect::<Vec<_>>();
+        return date_value(&args, bindings);
+    }
+    if command_matches(code, "printf", &|args| {
+        let fields = words(args, 0, true);
+        fields
+            .first()
+            .is_some_and(|format| format.value.contains("%(") && format.value.contains(")T"))
+            && fields.get(1).is_none_or(|field| field.value == "-1")
+    }) {
+        return Time {
+            calendar: true,
+            ..Time::default()
+        };
+    }
+    Time::default()
+}
+
+pub(super) fn date_argv(argv: &[Option<String>], bindings: &Bindings) -> Time {
+    let fields = argv
+        .iter()
+        .map(|arg| arg.as_deref().unwrap_or("$given_time"))
+        .collect::<Vec<_>>();
+    date_value(&fields, bindings)
+}
+
+fn date_value(argv: &[&str], bindings: &Bindings) -> Time {
+    match date_input(argv) {
+        DateInput::Clock => Time {
+            calendar: true,
+            ..Time::default()
+        },
+        DateInput::File => Time::default(),
+        DateInput::Given(text) => {
+            let mut value = clock_value(&text, bindings);
+            let given = text.trim_start();
+            value.fixed |= given.get(..10).is_some_and(date_literal);
+            let relative = is_relative_to_now(given);
+            value.calendar |=
+                given.is_empty() || relative && !given.starts_with(['$', '@', '`']) && !value.fixed;
+            value.period |= relative
+                && given.split_whitespace().any(|word| {
+                    matches!(
+                        word.trim_end_matches('s'),
+                        "day" | "week" | "month" | "year"
+                    )
+                });
+            value
+        }
+    }
+}
+
+fn comparison(expression: &str, bindings: &Bindings) -> bool {
+    let masked = blank(expression, &substitution_bodies(expression));
+    let chars: Vec<_> = masked.char_indices().collect();
+    let mut depth = 0usize;
+    let mut at = 0;
+    let mut operands = Vec::new();
+    let mut start = 0;
+    let mut compare = None;
+    while at < chars.len() {
+        let (byte, c) = chars[at];
+        let rest = &masked[byte..];
+        let operator = if depth == 0 {
+            [
+                "&&", "||", " -a ", " -o ", " -eq ", " -ne ", " -lt ", " -le ", " -gt ", " -ge ",
+                "==", "!=", "<=", ">=", "\\<", "\\>", "<", ">", " = ",
+            ]
+            .into_iter()
+            .find(|op| rest.starts_with(op))
+        } else {
+            None
+        };
+        if let Some(op) = operator {
+            if matches!(op, "&&" | "||" | " -a " | " -o ") {
+                operands.push((start, compare.take(), byte));
+                start = byte + op.len();
+            } else {
+                compare = Some((byte, byte + op.len()));
+            }
+            while chars.get(at).is_some_and(|(i, _)| *i < byte + op.len()) {
+                at += 1;
+            }
+            continue;
+        }
+        match c {
+            '\\' => at += 1,
+            '\'' => at = single_quote_close(&chars, at + 1).unwrap_or(chars.len()),
+            '"' => at = double_quote_close(&chars, at + 1).unwrap_or(chars.len()),
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        at += 1;
+    }
+    operands.push((start, compare, expression.len()));
+    operands.into_iter().any(|(start, compare, end)| {
+        let Some((left_end, right_start)) = compare else {
+            return false;
+        };
+        let left = clock_value(&expression[start..left_end], bindings);
+        let right = clock_value(&expression[right_start..end], bindings);
+        left.crosses(right) || right.crosses(left)
+    })
+}
+
+#[derive(Default)]
+struct Scanner {
+    bindings: Bindings,
+    cases: Vec<bool>,
+}
+
+impl Scanner {
+    fn line(&mut self, line: &str) -> Vec<String> {
+        let code = strip_trailing_comment(line);
+        let mut found = Vec::new();
+        if let Some((name, body)) = code.split_once("()") {
+            let name = name.trim();
+            if !name.is_empty() && name.chars().all(is_name_char) {
+                let body = body.trim().trim_start_matches('{').trim();
+                let value = date_command(body, &self.bindings);
+                // Arithmetic and assignments inside single-line bodies still get checked below.
+                if value.is_calendar() {
+                    self.bindings.insert(name.to_string(), value);
+                }
+            }
+        }
+
+        for wrapped in wrapped_commands(code) {
+            if !is_quoted_at(code, wrapped.span.start.saturating_sub(1)) {
+                found.extend(self.line(&wrapped.text));
+            }
+        }
+
+        for field in words(code, 0, false) {
+            if !is_quoted_at(code, field.start)
+                && is_assignment(&field.value)
+                && is_command_position(
+                    &code[..field.start].trim_end_matches(|c: char| c.is_whitespace()),
+                )
+            {
+                let (name, _) = field.value.split_once('=').expect("assignment checked");
+                let raw = &code[field.start + name.len() + 1..field.end];
+                let value = clock_value(raw, &self.bindings);
+                self.bindings.insert(name.to_string(), value);
+            }
+        }
+        // Shell declarations use the same assignment syntax as a standalone binding.
+        for declaration in ["local", "export", "readonly", "declare", "typeset"] {
+            for (start, end) in word_spans(code, declaration) {
+                if !is_quoted_at(code, start) && positioned_command_start(code, start).is_some() {
+                    for field in words(code, end, true) {
+                        if let Some((name, _)) = field
+                            .value
+                            .split_once('=')
+                            .filter(|_| is_assignment(&field.value))
+                        {
+                            let value = clock_value(
+                                &code[field.start + name.len() + 1..field.end],
+                                &self.bindings,
+                            );
+                            self.bindings.insert(name.to_string(), value);
+                        }
+                    }
+                }
+            }
+        }
+
+        for (open, close) in [("[[", "]]"), ("[", "]"), ("((", "))"), ("test", ";")] {
+            for (at, _) in code.match_indices(open) {
+                if is_quoted_at(code, at) || !is_command_position(&code[..at]) {
+                    continue;
+                }
+                let tail = &code[at + open.len()..];
+                // The last closing token also handles a parenthesized subexpression.
+                let body = tail.rsplit_once(close).map_or(tail, |(body, _)| body);
+                if comparison(body, &self.bindings) {
+                    found.push(DATE_COMPARISON.into());
+                    break;
+                }
+            }
+        }
+
+        let trimmed = code.trim_start();
+        if let Some(tail) = trimmed.strip_prefix("case ") {
+            if let Some((subject, rest)) = tail.split_once(" in") {
+                self.cases
+                    .push(clock_value(subject, &self.bindings).is_calendar());
+                found.extend(self.case_pattern(rest.trim_start()));
+            }
+        } else if trimmed.starts_with("esac") {
+            self.cases.pop();
+        } else if !self.cases.is_empty() {
+            found.extend(self.case_pattern(trimmed));
+        }
+        found.dedup();
+        found
     }
 
-    #[test]
-    fn relative_and_given_dates() {
-        for relative in ["now", "yesterday", "+90 days", "1 day ago", "$created + 90 days", "2.weeks", "last friday"] {
-            assert!(is_relative_to_now(relative), "{relative}");
-        }
-        for given in [
-            "@1700000000",
-            "@$ts",
-            "$ets",
-            "${ets}",
-            "2026-01-01T19:30:00Z",
-            "{created_s}",
-            "$start_day 00:00",
-            "$(cat \"$state/last-run\")",
-            "`cat last`",
-            "${last_week}",
-        ] {
-            assert!(!is_relative_to_now(given), "{given}");
-        }
+    fn case_pattern(&self, code: &str) -> Vec<String> {
+        let Some((pattern, _)) = code.split_once(')') else {
+            return Vec::new();
+        };
+        pattern
+            .trim_start_matches('(')
+            .split('|')
+            .filter_map(|pattern| {
+                let word = pattern.trim().trim_matches(['"', '\'']);
+                let option = word.split('=').next().unwrap_or(word);
+                if option.starts_with("--") && policy_date_option(option) {
+                    Some(option_finding(0, option).text)
+                } else if self.cases.last() == Some(&true)
+                    && (date_literal(word) || epoch_literal(word))
+                {
+                    Some(DATE_SWITCH.to_string())
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
+}
+
+pub fn source_reads(source: &str) -> Vec<(usize, String)> {
+    let mut scanner = Scanner::default();
+    let mut findings = Vec::new();
+    let mut lines = source.lines().enumerate();
+    while let Some((first, line)) = lines.next() {
+        let mut command = line.to_string();
+        while continues_on_next_line(&command) {
+            command.pop();
+            let Some((_, next)) = lines.next() else { break };
+            command.push_str(next);
+        }
+        findings.extend(
+            scanner
+                .line(&command)
+                .into_iter()
+                .map(|finding| (first, finding)),
+        );
+    }
+    findings
 }

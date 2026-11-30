@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs the node-built verdict_clock_scan executable (check [...] | --self-test: wall-clock reads within verdict_clock_allowlist.tsv; crate .claude/rust/py-boundary-guard).
+# Runs the node-built verdict_clock_scan executable (check [...] | --self-test: calendar-dependent harness switches against verdict_clock_allowlist.tsv; crate .claude/rust/py-boundary-guard).
 set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 case "$SELF" in */*) SDIR_RAW="${SELF%/*}"; [ -n "$SDIR_RAW" ] || SDIR_RAW=/ ;; *) SDIR_RAW=. ;; esac
