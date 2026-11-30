@@ -149,7 +149,7 @@ fn native_cli_cases() {
         ("arg-ap-prefix", 2, "stderr", "Usage:"),
         ("arg-ap-noaction", 2, "stdout", "antipattern_scan.sh"),
         ("arg-cl-help", 0, "stdout", "constitution_lint.sh"),
-        ("arg-cl-choice", 2, "stderr", "constitution_lint.sh"),
+        ("arg-cl-choice", 2, "stderr", "--format"),
         ("arg-cl-ambiguous", 2, "stderr", "Usage:"),
         ("arg-rs-help", 0, "stdout", "runtime_selftest.sh"),
         ("arg-rs-unknown", 2, "stderr", "runtime_selftest.sh"),

@@ -296,8 +296,12 @@ fn launcher_help_and_usage_errors_have_distinct_channels() {
         } else {
             let stderr = String::from_utf8_lossy(&out.stderr);
             assert!(stderr.starts_with("error:"), "{id}: {stderr}");
-            if id == "PD-missing-value" || id == "PD-json-out-value-looks-like-option" {
-                assert!(stderr.contains("--json-out"), "{id}: {stderr}");
+            match id.as_str() {
+                "PD-missing-value" => assert!(stderr.contains("--json-out"), "{id}: {stderr}"),
+                "PD-json-out-value-looks-like-option" => {
+                    assert!(stderr.contains("--bogus"), "{id}: {stderr}");
+                }
+                _ => {}
             }
             assert!(out.stdout.is_empty(), "{id}");
         }

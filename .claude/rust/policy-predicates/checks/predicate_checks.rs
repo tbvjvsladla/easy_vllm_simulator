@@ -1,11 +1,5 @@
-//! Goldens of the original Python predicates (captured by `checks/capture_goldens.sh` [retired with the originals · frozen · plan_26111717]; nothing here runs Python):
-//!   * the real tree (derived from the registry, no frozen verdict is compared): every ported clause passes, the mapping
-//!     equals the registry clauses that admit the predicate evidence kind, the payload says PASS / failed_count 0 /
-//!     predicate_count = that clause count, and every clause that is not ported is reported as a failure (never a silent pass);
-//!   * negative controls: each mutation of `checks/data/mutations.json`, applied to a copy of the tracked tree, makes
-//!     the targeted clause fail with exactly the original's `<Class>: <message>` (or, for the unittest suites, fails
-//!     the targeted test case with exit code 1).
-//! One sequential test: the predicates read the repository root from `POLICY_PREDICATES_REPO`.
+//! Native predicate contracts on the tracked tree and controlled mutations.
+//! Each mutation must refuse its targeted clause or named unit case.
 use agent_runtime_support::serde_json::{self, Value};
 use policy_predicates::claims::{self, Impl};
 use policy_predicates::support::TempDir;
