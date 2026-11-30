@@ -163,23 +163,23 @@ ib_write_bw 오케스트레이션 · 호스트 안전체계 Y/N 설명·승인(�
 ## 4. 공개 표면 — 외부(다른 스킬·기초층·훅·서브 렌더 트리)가 부르는 진입점 전수
 
 호출자 목록은 적지 않는다(파생값 — `antipattern_scan.sh --tripwire` 의 `public_surface` 검사가 이 표 밖의 외부 호출을 막는다).
-배달 = `render_sub_env.sh` 가 서브 렌더 트리에 싣는지. 1열의 `.py` 행은 지워진 원본(bf23f11e)의 이름이다 — 원본 동일성 상수·동결 골든(각 행 4열 · 그리고 모든 행 공통으로 감사·배포 검사 동결 데이터(`.claude/rust/policy-audit/checks/data/`·`.claude/rust/policy-distribution/checks/data/`))이 그 이름을 참조하므로 행을 남기며 아무것도 배달하지 않는다. 호출은 같은 stem 의 `.sh` 로 한다.
+배달 = `render_sub_env.sh` 가 서브 렌더 트리에 싣는지. 퇴역 경로는 배달하지 않으며, 실제 호출 경로는 `.sh` 런처다.
 
 | 진입점 | 소유 § | 배달 | 비고 |
 |---|---|---|---|
-| `scripts/campaign_init.py` | 캠페인 체인 | — | 지워진 원본의 이름(bf23f11e). 남은 참조는 원본 동일성 상수 `.claude/rust/role-contract/reviewed/campaign_init.py.golden`(검토된 원본 바이트 · 비교 데이터이며 실행하지 않는다)·경로 상수 `role_contract::campaign::MODULE_REL`(체크아웃 루트 파생 · 파일 실재 불요)과 동결 골든(parity `cases/s4.json`·`data/S4-*`)이고, 호출은 `campaign_init.sh` |
+| `scripts/campaign_init.py` | 캠페인 체인 | — | 퇴역 경로. 현행 진입점은 `scripts/campaign_init.sh`다. |
 | `scripts/selftest_campaign_lifecycle.sh` (Rust `rust/src/selftests/campaign_lifecycle.rs` · 원본 `scripts/selftest_campaign_lifecycle.py` 는 지워졌다) | 캠페인 체인 | — | 수명 상태(보류·재개·포기·선점 · 서브 종결 전파 · 재배정) 자체검사 · 회귀 실행자 `verify_distribution.sh` |
 | `scripts/campaign_init.sh` | 캠페인 체인 | ✓ | 캠페인 상태의 **유일한 writer**. 공유 B 의 `campaign_init` 실행파일(노드에서 빌드)이 모든 인자 형태를 처리하며 Python 을 시작하지 않는다. 사람 승인 인자 필수 동사: `--revise` · `--reentry-decide` · `--hint-approve` · 수명 전이(`--init --suspend-current` · `--suspend` · `--resume-campaign` · `--abandon` · `--answer-query` · `--dispose` · `--sub-unconverged-accept`) · 배정 변경(`--assign-set`). 나머지 플래그는 `--help` · 실행파일 부재/실행 불가는 exit 2 + 빌드 안내 · 배달되는 것은 이 런처뿐이고 B 산출물은 B 를 받아 자체 빌드한 노드에만 있다 |
 | `scripts/campaign_template_validator.sh` | 캠페인 체인 | ✓ | 캠페인 뼈대·선언·인스턴스·합격 술어(P1~P6)를 공유 B 의 `campaign_template_validator` 실행파일(노드에서 빌드)로 처리하는 런처 — 플래그는 `--help` · Python 을 시작하지 않는다 · 실행파일 부재/실행 불가는 exit 2 + 빌드 안내 |
-| `scripts/campaign_template_validator.py` | 캠페인 체인 | — | 지워진 원본의 이름(bf23f11e). 선언·인스턴스 술어(P1~P3)는 `campaign_template_validator.sh` 가 처리한다. 남은 참조는 동결 골든(parity `cases/s4.json`·`cases/tc.json`)과 Rust 의 출처 주석(B `rust/src/campaign_validator.rs` 등)이다 |
-| `scripts/manifest_contract.py` | §0.5 · §1S · §2.7.10 | — | 지워진 원본의 이름(bf23f11e). 남은 참조는 원본 동일성 상수 `.claude/rust/role-contract/reviewed/manifest_contract.py.golden`(검토된 원본 e84fa13c… 바이트 · 비교 데이터)과 동결 골든(parity `cases/s3.json`·`cases/tb.json`·`cases/tc.json` · B `rust/checks/manifest_contract_*`)이고, 호출은 `manifest_contract.sh`. 옛 프로세스 안 import 사용자(`render_sub_env`·`publish_install_request`·`render_dockerfile`·claim predicates)는 Rust 로 옮겨 공유 T 라이브러리 `role_contract::manifest_gate` 를 직접 쓴다 |
-| `scripts/manifest_contract_compat_owner.py` | §2.7.10 | — | 지워진 원본의 이름(bf23f11e). 검토된 원본 바이트(e84fa13c…)를 들던 파일이며, 그 바이트는 지금 `.claude/rust/role-contract/reviewed/manifest_contract.py.golden` 에 동결돼 있다(비교 데이터 · 실행하지 않는다). 남은 참조는 동결 골든(parity `cases/tc.json`·`data/TC-MC-*` · B `rust/checks/manifest_contract_shell.rs`)이고, 호출은 `manifest_contract.sh` 다(레거시 compat 경로는 없다) |
+| `scripts/campaign_template_validator.py` | 캠페인 체인 | — | 퇴역 경로. 현행 진입점은 `scripts/campaign_template_validator.sh`다. |
+| `scripts/manifest_contract.py` | §0.5 · §1S · §2.7.10 | — | 퇴역 경로. 현행 진입점은 `scripts/manifest_contract.sh`다. |
+| `scripts/manifest_contract_compat_owner.py` | §2.7.10 | — | 퇴역 경로. 현행 진입점은 `scripts/manifest_contract.sh`다. |
 | `scripts/manifest_contract.sh` | §0.5 · §1S · §2.7.10 | ✓ | `--topology T --repo R [--require-flag] [--json]` 게이트 판정을 공유 B 의 `manifest_contract` 실행파일(노드에서 빌드)로 처리하는 런처 — Python 을 시작하지 않는다 · 실행파일 부재/실행 불가는 exit 2 + 빌드 안내(Flag 미발급 4·manifest 부재 3 과 구별) · 프로세스 안 판정 사용자(`render_sub_env`·`publish_install_request`·`render_dockerfile`·claim predicates)는 이 런처가 아니라 공유 T `role_contract::manifest_gate` 를 직접 쓴다 |
-| `scripts/node_role_contract.py` | §2.7.0 · §2.7.6 | — | 지워진 원본의 이름(bf23f11e). 역할 정책은 공유 `.claude/rust/role-contract` 라이브러리이고 CLI 는 upstream runtime U 의 `node_role_contract` 실행파일이다. 최초 Rust 빌드 전 bootstrap 경로는 없다(빌드 전 클론에서 런처는 상태 2). 남은 참조는 동결 골든(parity `cases/s3.json` · 검토 원본 사본 `role-contract/reviewed/*.py.golden` 안의 import)과 U crate 의 출처 주석이고, 호출은 `node_role_contract.sh` |
+| `scripts/node_role_contract.py` | §2.7.0 · §2.7.6 | — | 퇴역 경로. 현행 진입점은 `scripts/node_role_contract.sh`다. |
 | `scripts/node_role_contract.sh` | §2.7.0 · §2.7.6 | ✓ | upstream runtime U 의 `node_role_contract` 실행파일 직접 기동(설치·빌드·다운로드·Python 대체 없음 · 실행파일 부재/ELF 아님 = 상태 2) · 서브 support delivery 에 실린다(`render_sub_env` 의 계약 리더) · U 배달 서브의 직접 실행 경로는 `references/install/rust_runtime.md` |
 | `scripts/check_sub_hint_equip.sh` (원본 `scripts/check_sub_hint_equip.py` 는 지워졌다) | §2.5.1 | ✓(single) | single 서브 hint 발행 장착 판정·장착 · JSON 보고 · 비밀 미출력 · 사람 요청 템플릿 `templates/requests/sub_hint_push_equip.md` · `--clone` 은 push 주소를 자격 없는 https 로 고정한다(ssh·scp형·로컬 `--remote-url` 거부) · 읽기 전용 `--push-transport`(메인 동기화용) · `--narrow-env-mode`(`envs/.env` mode & 0o600) · 플래그는 `--help` |
-| `scripts/scan_node.py` | §1.3–§1.5 · §2.7.10 | — | 지워진 원본의 이름(bf23f11e). 스캐너 전체(P1 판정·manifest 조립 · P2 probe · 명령줄 · `--self-test`)는 `scan_node.sh` → B 의 `scan_node` 실행파일이 처리하며 Python 경로는 없다. 남은 참조는 동결 골든(parity `cases/s3.json` · B `rust/checks/scan_node_*`)과 B·T crate 의 출처 주석이다 |
-| `scripts/scan_node_original.py` | §1.3–§1.5 | — | 지워진 원본의 이름(bf23f11e). 원본 소유자(바이트 동일 · sha256 `2d9e8a86…`)였고 그 compat 경로는 원본과 함께 없어졌다 — 호출은 `scan_node.sh`. 남은 참조는 동결 골든의 출처 표시(B `rust/checks/data/scan_node/`)와 배포 검사 변이 데이터(`policy-distribution/checks/data/mutations.json`)다 |
+| `scripts/scan_node.py` | §1.3–§1.5 · §2.7.10 | — | 퇴역 경로. 현행 진입점은 `scripts/scan_node.sh`다. |
+| `scripts/scan_node_original.py` | §1.3–§1.5 | — | 퇴역 경로. 현행 진입점은 `scripts/scan_node.sh`다. |
 | `scripts/scan_node.sh` | §1.3–§1.5 | ✓(벤치 owner가 가는 서브 한정) | 노드 로컬 `scan_node` Rust 실행파일(B) 런처: 스캐너 명령줄(P1 판정·manifest 조립 · P2 probe · `--emit-manifest` · `--self-test`)·`--p1-self-check`·`--narrow-env-mode`(메인 `envs/.env` 를 mode & 0o600 으로 좁힌다 · 넓히지 않음 · 내용 비열람 · 승인된 단계에서만)를 제공한다. 배달 후 Sub의 기본 건강 검사는 P1 자체검사에 한정한다. 실행파일 없음/ELF 아님은 상태2와 빌드 안내이며 Python 경로는 없다. 서브 자기조립: `--assemble-sub-manifest <메인 값 파일>`(서브 실측 + 값 파일 → 자기 manifest · `issued_by: sub` · 확인 전 info-only)·`--confirm-sub-manifest <확인 기록.json>`(메인 확인을 서브가 자기 manifest 에 적는다)은 서브에서 도는 모드다. 미이식 경계: 메인 쪽 `--emit-sub-manifest` 는 세 가드 뒤 서브 manifest 를 쓰지 않고 상태 3 으로 멈춘다(역할 없음 · 퇴역 후보) |
 | `scripts/render_sub_env.sh` (원본 `scripts/render_sub_env.py` 는 지워졌다) | §2.3 | — | 서브 환경·Card 렌더 + 메인 값 파일(서브 manifest 없이 부트스트랩 렌더) · `--verify-sub-assembly`(메인 감독 대조 — 서브 보고 ↔ 메인 `nodes[sub]` 실측 → 확인 기록)(Rust `terraforming_node/rust`) |
 | `scripts/staleness_gate.sh` (원본 `scripts/staleness_gate.py` 는 지워졌다) | spine 1 · §0.5 | — | 조건부 preflight 트리거 |
@@ -193,22 +193,22 @@ ib_write_bw 오케스트레이션 · 호스트 안전체계 Y/N 설명·승인(�
 | `scripts/selftest_sub_hint_write_scopes.sh` (Rust `rust/src/selftests/` · 원본 `scripts/selftest_sub_hint_write_scopes.py` 는 지워졌다) | §2.5.2 | — | 외부 hint 경로의 역할·대상·범위 검증 회귀 |
 | `scripts/selftest_claude_native_events.sh` (Rust `rust/src/selftests/` · 원본 `scripts/selftest_claude_native_events.py` 는 지워졌다) | §2.5.2 | — | opt-in native 도구 실행 기록과 기존 Claude 호출 호환 회귀 |
 | `scripts/relay.sh` (원본 `scripts/relay.py` 는 지워졌다) | §2.7.7a · §2.7.11 | — | 턴제 릴레이·감독 스텝·러너 사다리 |
-| `scripts/turn_budget.py` | §2.7.7a | — | 지워진 원본의 이름(bf23f11e). CLI 는 `turn_budget.sh` → B 의 `turn_budget` 실행파일이고, 옛 importer(relay·bootstrap_canary 등)는 Rust 로 옮겨 공유 T `role_contract::turn_budget` 를 직접 부른다. 남은 참조는 동결 골든(parity `cases/s3.json`·`cases/tb.json` · B `rust/checks/turn_budget_*`)과 tripwire 자체시험의 경로 상수(`policy-selftest` `antipattern.rs`)다 |
+| `scripts/turn_budget.py` | §2.7.7a | — | 퇴역 경로. 현행 진입점은 `scripts/turn_budget.sh`다. |
 | `scripts/turn_budget.sh` | §2.7.7a | — | `turn_budget` Rust 실행파일 런처(실행파일 없음/실행 불가 = 상태 2 + 빌드 안내 · Python 경로 없음 · `TURN_BUDGET_VALIDATE_ONLY=1` 은 가용성 확인일 뿐 업무 통과가 아니다 · `TURN_BUDGET_OWNER_PATH`=기본 스키마의 어휘적 출처) |
 | `scripts/agent_control.sh` (Rust `rust/src/agent_control.rs` · 원본 `scripts/agent_control.py` · `scripts/providers/` 는 지워졌다) · `rust/src/provider_claude_code.rs` · `rust/src/provider_codex_cli.rs` | §2.7.7 | — | provider-neutral 전송 orchestrator · native 실행 구문은 각 provider adapter만 발행 · v1 native-turn / v2 wall-time 계약 |
 | `scripts/selftest_harness_switch.sh` (Rust `rust/src/selftests/harness_switch.rs` · 부분 이식 — 이식 안 된 dispatch 경로 사례는 모듈 문서에 열거 · 원본 `scripts/selftest_harness_switch.py` 는 지워졌다) | §2.7.7 | — | 하네스 전환·예산·세션 결속·중복 실행·원장 경쟁 음성대조 |
 | `scripts/library_access.sh` | §2.7.8 | — | 서브 서고 접근점 발급·회수(키·강제명령·manifest library 블록 · HITL) — `terraforming_node/rust` 의 `library_access` Rust 실행파일 런처(부재/ELF 아님 = 상태 2 + 빌드 안내 · Python 경로 없음) |
-| `scripts/library_access.py` | §2.7.8 | — | 지워진 원본의 이름(bf23f11e). 남은 참조는 동결 골든(parity `cases/s5.json`·`data/S5-03-*` · 배포 검사 `policy-distribution/checks/data/verify_static*.json`)과 런처·Rust 의 출처 주석이고, 호출은 `library_access.sh` · 정책 증거 원장 `claim_bindings.json` 의 evidence 경로는 Rust `rust/src/library_access.rs` 다 |
+| `scripts/library_access.py` | §2.7.8 | — | 퇴역 경로. 현행 진입점은 `scripts/library_access.sh`다. |
 | `scripts/audit_session_ssh.sh` | §2.7.7 | — | 세션 transcript 의 허가 통로 밖 ssh 감사(술어 A1) — `audit_session_ssh` Rust 실행파일 런처(부재 = 상태 2 + 빌드 안내 · Python 경로 없음) |
-| `scripts/audit_session_ssh.py` | §2.7.7 | — | 지워진 원본의 이름(bf23f11e). 남은 참조는 동결 골든(parity `cases/s5.json`·`data/S5-01-*`)과 런처·Rust 의 출처 주석이고, 호출은 `audit_session_ssh.sh` |
+| `scripts/audit_session_ssh.py` | §2.7.7 | — | 퇴역 경로. 현행 진입점은 `scripts/audit_session_ssh.sh`다. |
 | `scripts/agent_card_contract.sh` | §2.7.10 | — | Agent Card metadata 검증기(`validate --card` · `--self-test`) — `agent_card_contract` Rust 실행파일 런처(부재 = 상태 2 + 빌드 안내 · Python 경로 없음) |
-| `scripts/agent_card_contract.py` | §2.7.10 | — | 지워진 원본의 이름(bf23f11e). 남은 참조는 동결 골든(parity `cases/s5.json`·`data/S5-02-*`)과 런처·Rust 의 출처 주석이고, 호출은 `agent_card_contract.sh` · Rust `render_sub_env` 는 이 계약을 in-process(Rust `agent_card`)로 든다 |
-| `scripts/node_blackbox/logs_lifecycle.sh` | §2.6 | — | `docs/logs` 수명 집행 — `logs_lifecycle` Rust 실행파일 런처. 설치기는 같은 실행파일을 `easy-vllm-bb-lifecycle` 로 배치한다. 지워진 원본 `logs_lifecycle.py` 의 출력은 parity s5 동결 골든(`data/S5-04-*`)에 남아 있다 |
-| `scripts/node_blackbox/logs_lifecycle.py` | §2.6 | — | 지워진 원본의 이름(bf23f11e). 남은 참조는 동결 골든(parity `cases/s5.json`·`data/S5-04-*`)과 런처·Rust 의 출처 주석이고, 호출·설치는 Rust 실행파일(`logs_lifecycle.sh` · 설치 이름 `easy-vllm-bb-lifecycle`)로 한다 |
+| `scripts/agent_card_contract.py` | §2.7.10 | — | 퇴역 경로. 현행 진입점은 `scripts/agent_card_contract.sh`다. |
+| `scripts/node_blackbox/logs_lifecycle.sh` | §2.6 | — | `docs/logs` 수명 집행 — `logs_lifecycle` Rust 실행파일 런처. 설치기는 같은 실행파일을 `easy-vllm-bb-lifecycle` 로 배치한다. |
+| `scripts/node_blackbox/logs_lifecycle.py` | §2.6 | — | 퇴역 경로. 현행 진입점은 `scripts/node_blackbox/logs_lifecycle.sh`다. |
 | `scripts/node_blackbox/seed_from_journal.sh` | §2.6 | — | Phase 0 수확기(레거시 저널 → `docs/logs/<node>/seed/`) — `seed_from_journal` Rust 실행파일 런처(부재 = 상태 2 + 빌드 안내 · Python 경로 없음) |
-| `scripts/node_blackbox/seed_from_journal.py` | §2.6 | — | 지워진 원본의 이름(bf23f11e). 남은 참조는 동결 골든(parity `cases/s5.json`·`data/S5-06-*`)과 런처·Rust 의 출처 주석이고, 호출은 `seed_from_journal.sh` |
+| `scripts/node_blackbox/seed_from_journal.py` | §2.6 | — | 퇴역 경로. 현행 진입점은 `scripts/node_blackbox/seed_from_journal.sh`다. |
 | `scripts/node_blackbox/adversarial_stress.sh` | §2.6 | — | 방어층 시험용 가압기(벤치마커 ✗) — `adversarial_stress` Rust 실행파일 런처(평문 `http://` 엔드포인트 · 부재 = 상태 2 + 빌드 안내 · Python 경로 없음) |
-| `scripts/node_blackbox/adversarial_stress.py` | §2.6 | — | 지워진 원본의 이름(bf23f11e). 남은 참조는 동결 골든(parity `cases/s5.json`·`data/S5-05-*`)과 런처·Rust 의 출처 주석이고, 호출은 `adversarial_stress.sh` |
+| `scripts/node_blackbox/adversarial_stress.py` | §2.6 | — | 퇴역 경로. 현행 진입점은 `scripts/node_blackbox/adversarial_stress.sh`다. |
 | `scripts/node_blackbox/node_identity.sh` | §2.7.6 | ✓ | node_id 해소(실패하면 죽는다 · `bb_host identity` 런처, `--resolve --repo --node-id`) |
 | `scripts/node_blackbox/`(런타임: `blackbox_session.sh` · `budget_renew_loop.sh` · `blackbox_eta.sh` · `regen_envelope.sh` · `blackbox_thermal.sh` · `mem_watchdog_eta.sh`(`blackbox_watchdog mem`) · `thermal_watchdog.sh`(`blackbox_watchdog thermal`) · `agent_guard.sh` — `.sh` 는 Rust 실행파일 런처, 워치독 런처는 `exec -a` 로 프로세스 argv 에 자기 이름을 남긴다) | §2.6 | ✓ | `references/blackbox/host_safety.md` |
 | `scripts/node_blackbox/`(설치: `install_node_blackbox.sh` · `verify_node_blackbox.sh` · `purge_host_safety.sh` — `bb_host install`·`verify`·`purge` 런처, 본체 `rust/src/hostsafety/` · `publish_install_request.sh`) | §2.6 · §2.6.1 | ✓ | HITL sudo |
