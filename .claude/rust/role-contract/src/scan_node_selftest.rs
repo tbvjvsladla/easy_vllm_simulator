@@ -58,7 +58,7 @@ fn len_of(value: &Record) -> usize {
 fn fixture_hardware(record: &Record, cuda: &str, driver: &str) -> Res<Hardware> {
     let field = |name| field_text(record, name).map(str::to_owned);
     let gpus_per_node = match record.get("gpus_per_node") {
-        Some(Record::Integer(digits)) => Some(ExactInteger::parse(&PyStr::new(digits))?),
+        Some(Record::Integer(digits)) => Some(ExactInteger::parse(digits)?),
         _ => None,
     };
     Ok(Hardware {
@@ -445,7 +445,7 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
     }
 
     let gm = |line: &str| {
-        parse_gpu_memory(&PyStr::new(line)).map(|memory| Record::record(memory.report_fields().into()))
+        parse_gpu_memory(line).map(|memory| Record::record(memory.report_fields().into()))
             .unwrap_or(Record::Null)
     };
     let triple = |value: &Record, model: Option<&str>, vram: Option<i64>, compute: Option<&str>| {

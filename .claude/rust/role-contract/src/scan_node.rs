@@ -3,11 +3,11 @@
 
 use crate::scan_node_fixture::{FixtureFields, FixtureValue};
 use agent_runtime_support::decimal::BigInt;
-use agent_runtime_support::text::Failure as TextFailure;
-use agent_runtime_support::decimal::{int_from_points, NumberError};
+use agent_runtime_support::decimal::{digit_value, int_from_points, is_decimal, parse_integer, NumberError, MAX_INT_DIGITS};
 use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::text::{decimal_point_value as decimal_digit_value, is_decimal_point as is_decimal_digit, CodePointString as PyStr};
+use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::repr_text::exact::float_repr;
+use crate::pyprofile::trim_space;
 
 /// `TOKEN_RE`, `PRESET_RE`, `CUDA_RE`, `HOST_LABEL_RE` are character-class patterns used with `fullmatch`; they are written as predicates.
 pub const NCCL_KEYS: [&str; 3] = ["NCCL_IB_HCA", "NCCL_IB_GID_INDEX", "NCCL_SOCKET_IFNAME"];
@@ -69,12 +69,6 @@ pub enum Failure {
 }
 
 pub type Res<T> = Result<T, Failure>;
-
-impl From<TextFailure> for Failure {
-    fn from(error: TextFailure) -> Self {
-        Failure::Raised(Raised::with_message(error.class, error.message))
-    }
-}
 
 impl From<NumberError> for Failure {
     fn from(error: NumberError) -> Self {
@@ -216,62 +210,41 @@ pub(crate) fn list_of_texts(items: &[PyStr]) -> FixtureValue {
     FixtureValue::List(items.iter().cloned().map(FixtureValue::Text).collect())
 }
 
-fn is_ascii_alnum(point: u32) -> bool {
-    char::from_u32(point).is_some_and(|c| c.is_ascii_alphanumeric())
-}
-
 /// `TOKEN_RE.fullmatch(text)`: `[A-Za-z0-9_.:-]+`.
-pub(crate) fn token_matches(text: &PyStr) -> bool {
+pub(crate) fn token_matches(text: &str) -> bool {
     !text.is_empty()
-        && text.code_points().iter().all(|&point| {
-            is_ascii_alnum(point) || matches!(char::from_u32(point), Some('_' | '.' | ':' | '-'))
-        })
+        && text.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b':' | b'-'))
 }
 
 /// `PRESET_RE.fullmatch(text)`: `[A-Za-z0-9][A-Za-z0-9._-]*`.
-pub(crate) fn preset_matches(text: &PyStr) -> bool {
-    let points = text.code_points();
-    !points.is_empty()
-        && is_ascii_alnum(points[0])
-        && points[1..].iter().all(|&point| {
-            is_ascii_alnum(point) || matches!(char::from_u32(point), Some('.' | '_' | '-'))
-        })
+pub(crate) fn preset_matches(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    bytes.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && bytes.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
 }
 
 /// `CUDA_RE.fullmatch(text)`: `[0-9]{2,4}`.
-pub(crate) fn cuda_matches(text: &PyStr) -> bool {
-    let points = text.code_points();
-    (2..=4).contains(&points.len()) && points.iter().all(|&point| (0x30..=0x39).contains(&point))
+pub(crate) fn cuda_matches(text: &str) -> bool {
+    (2..=4).contains(&text.len()) && text.bytes().all(|c| c.is_ascii_digit())
 }
 
 /// `HOST_LABEL_RE.fullmatch(label)`: `[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?`.
-fn host_label_matches(label: &[u32]) -> bool {
-    let alnum = |point: u32| is_ascii_alnum(point);
-    match label.len() {
-        0 => false,
-        1 => alnum(label[0]),
-        length => {
-            length <= 63
-                && alnum(label[0])
-                && alnum(label[length - 1])
-                && label[1..length - 1]
-                    .iter()
-                    .all(|&point| alnum(point) || point == u32::from(b'-'))
-        }
-    }
+fn host_label_matches(label: &str) -> bool {
+    let bytes = label.as_bytes();
+    bytes.len() <= 63
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-')
 }
 
 /// `ipaddress.ip_address(text)` succeeds (IPv4 dotted quad, or IPv6 with the optional `%scope` of Python 3.9+).
-fn is_ip_address(text: &PyStr) -> bool {
-    let Some(utf8) = text.to_utf8() else {
-        return false;
-    };
-    if utf8.parse::<std::net::Ipv4Addr>().is_ok() {
+fn is_ip_address(text: &str) -> bool {
+    if text.parse::<std::net::Ipv4Addr>().is_ok() {
         return true;
     }
-    let (address, scope) = match utf8.split_once('%') {
+    let (address, scope) = match text.split_once('%') {
         Some((address, scope)) => (address, Some(scope)),
-        None => (utf8.as_str(), None),
+        None => (text, None),
     };
     if let Some(scope) = scope {
         // `_split_scope_id`: the scope id is non-empty and holds no second `%`; Python also refuses `/` in it.
@@ -286,26 +259,17 @@ fn is_ip_address(text: &PyStr) -> bool {
 
 /// `valid_host(value)`: an IP address, or dot-separated RFC 1123 labels (one optional trailing dot), at most 253 characters.
 pub fn valid_host(value: &FixtureValue) -> bool {
-    let Some(host) = as_str(value) else {
-        return false;
-    };
-    valid_host_text(host)
+    as_str(value).and_then(PyStr::to_utf8).as_deref().is_some_and(valid_host_text)
 }
 
-fn valid_host_text(host: &PyStr) -> bool {
-    if host.is_empty() || host.len() > 253 {
+fn valid_host_text(host: &str) -> bool {
+    if host.is_empty() || host.chars().count() > 253 {
         return false;
     }
     if is_ip_address(host) {
         return true;
     }
-    let points = host.code_points();
-    let body = if points.last() == Some(&u32::from(b'.')) {
-        &points[..points.len() - 1]
-    } else {
-        points
-    };
-    body.split(|&point| point == u32::from(b'.'))
+    host.strip_suffix('.').unwrap_or(host).split('.')
         .all(host_label_matches)
 }
 
@@ -315,6 +279,10 @@ pub fn ver_tuple(value: &FixtureValue) -> Res<FixtureValue> {
         return Ok(FixtureValue::Null);
     }
     let shown_text = shown(value);
+    // A non-scalar code point separates digit runs just like a replacement character.
+    let shown_text: String = shown_text.code_points().iter().map(|&point| {
+        char::from_u32(point).unwrap_or(char::REPLACEMENT_CHARACTER)
+    }).collect();
     let numbers = version_numbers(&shown_text)?;
     Ok(if numbers.is_empty() {
         FixtureValue::Null
@@ -323,22 +291,12 @@ pub fn ver_tuple(value: &FixtureValue) -> Res<FixtureValue> {
     })
 }
 
-fn version_numbers(shown_text: &PyStr) -> Res<Vec<ExactInteger>> {
-    let points = shown_text.code_points();
-    let mut runs: Vec<PyStr> = Vec::new();
-    let mut index = 0;
-    while index < points.len() && runs.len() < 2 {
-        if is_decimal_digit(points[index]) {
-            let start = index;
-            while index < points.len() && is_decimal_digit(points[index]) {
-                index += 1;
-            }
-            runs.push(PyStr::from_code_points(points[start..index].to_vec()));
-        } else {
-            index += 1;
-        }
-    }
-    runs.iter().map(ExactInteger::parse).collect()
+fn version_numbers(shown_text: &str) -> Res<Vec<ExactInteger>> {
+    shown_text.split(|c| !is_decimal(c))
+        .filter(|group| !group.is_empty())
+        .take(2)
+        .map(ExactInteger::parse)
+        .collect()
 }
 
 /// `_yaml_str(value)`: `json.dumps(value, ensure_ascii=False)` of a non-blank string, otherwise `null`.
@@ -358,12 +316,12 @@ pub(crate) fn yaml_text(value: Option<&PyStr>) -> PyStr {
 }
 
 /// `str.isdigit()` of the characters `int()` accepts: only decimal digits are modelled.
-pub(crate) fn digits_only(value: &PyStr) -> Res<bool> {
+pub(crate) fn digits_only(value: &str) -> Res<bool> {
     let mut all_decimal = true;
-    for &point in value.code_points() {
-        if decimal_digit_value(point).is_none() {
+    for digit in value.chars() {
+        if digit_value(digit).is_none() {
             all_decimal = false;
-            if char::from_u32(point).is_some_and(char::is_numeric) {
+            if digit.is_numeric() {
                 return Err(unsupported(
                     "str.isdigit() of a non-decimal numeric character is not modelled",
                 ));
@@ -373,23 +331,9 @@ pub(crate) fn digits_only(value: &PyStr) -> Res<bool> {
     Ok(!value.is_empty() && all_decimal)
 }
 
-/// `re.fullmatch(r"\d+\.\d+", text)` (Unicode decimal digits).
-pub(crate) fn is_dotted_digits(text: &PyStr) -> bool {
-    let points = text.code_points();
-    let Some(dot) = points.iter().position(|&point| point == u32::from(b'.')) else {
-        return false;
-    };
-    let (head, tail) = (&points[..dot], &points[dot + 1..]);
-    !head.is_empty()
-        && !tail.is_empty()
-        && head.iter().all(|&point| is_decimal_digit(point))
-        && tail.iter().all(|&point| is_decimal_digit(point))
-}
-
-fn lower_text(value: &PyStr) -> Res<String> {
+pub(crate) fn scalar_text(value: &PyStr) -> Res<String> {
     value
         .to_utf8()
-        .map(|own| own.to_lowercase())
         .ok_or_else(|| unsupported("str.lower() of a lone surrogate is not modelled"))
 }
 
@@ -398,8 +342,8 @@ fn lower_text(value: &PyStr) -> Res<String> {
 pub struct ExactInteger(String);
 
 impl ExactInteger {
-    pub(crate) fn parse(text: &PyStr) -> Res<Self> {
-        Ok(Self(int_from_points(text.code_points())?.to_string()))
+    pub(crate) fn parse(text: &str) -> Res<Self> {
+        decimal_integer(text).map(|value| Self(value.to_string()))
     }
 
     /// An exact count already measured as a native integer.
@@ -418,6 +362,15 @@ impl ExactInteger {
     pub fn report_value<R: GateReportValue>(&self) -> R {
         R::integer(self.0.parse().expect("canonical decimal integer"))
     }
+}
+
+pub(crate) fn decimal_integer(text: &str) -> Res<BigInt> {
+    if let Some(value) = parse_integer(text, MAX_INT_DIGITS) {
+        return Ok(value);
+    }
+    // Retain the numeric boundary's exact limit and invalid-literal diagnostics.
+    let points = text.chars().map(u32::from).collect::<Vec<_>>();
+    int_from_points(&points).map_err(Failure::from)
 }
 
 #[derive(Default)]
@@ -448,26 +401,30 @@ impl GpuMemory {
 }
 
 /// Decode the first two CSV fields of a GPU memory probe, preserving integer precision.
-pub(crate) fn parse_gpu_memory(whole: &PyStr) -> Res<GpuMemory> {
-    let mut parts = whole.code_points().split(|&point| point == u32::from(b','));
+pub(crate) fn parse_gpu_memory(whole: &str) -> Res<GpuMemory> {
+    let mut parts = whole.split(',');
     let (Some(memory), Some(compute)) = (parts.next(), parts.next()) else {
         return Ok(GpuMemory::default());
     };
-    let memory = PyStr::from_code_points(memory.to_vec()).strip();
-    let compute = PyStr::from_code_points(compute.to_vec()).strip();
-    let lowered = lower_text(&memory)?;
+    gpu_memory_fields(memory.trim_matches(trim_space), Some(compute.trim_matches(trim_space)))
+}
+
+fn gpu_memory_fields(memory: &str, compute: Option<&str>) -> Res<GpuMemory> {
+    let lowered = memory.to_lowercase();
     let (model, vram_mib) = if NVSMI_ABSENT.contains(&lowered.as_str()) {
         (Some("unified"), None)
-    } else if digits_only(&memory)? {
-        (Some("discrete"), Some(ExactInteger::parse(&memory)?))
+    } else if digits_only(memory)? {
+        (Some("discrete"), Some(ExactInteger::parse(memory)?))
     } else {
         (None, None)
     };
-    let compute_capability = if is_dotted_digits(&compute) {
-        compute.to_utf8()
-    } else {
-        None
-    };
+    let compute_capability = compute
+        .filter(|text| {
+            text.split_once('.').is_some_and(|(major, minor)| {
+                [major, minor].iter().all(|part| !part.is_empty() && part.chars().all(is_decimal))
+            })
+        })
+        .map(str::to_owned);
     Ok(GpuMemory {
         model,
         vram_mib,
@@ -477,15 +434,29 @@ pub(crate) fn parse_gpu_memory(whole: &PyStr) -> Res<GpuMemory> {
 
 /// Adapt the frozen fixture's dynamically typed CSV input.
 pub fn parse_gpu_memory_line(line: &FixtureValue) -> Res<FixtureValue> {
-    let empty = PyStr::default();
-    let whole = if line.is_truthy() {
-        as_str(line).ok_or_else(|| attribute_error(line, "split"))?
+    let memory = if line.is_truthy() {
+        let whole = as_str(line).ok_or_else(|| attribute_error(line, "split"))?;
+        if let Some(whole) = whole.to_utf8() {
+            parse_gpu_memory(&whole)?
+        } else {
+            let mut parts = whole.code_points().split(|&point| point == u32::from(','));
+            match (parts.next(), parts.next()) {
+                (Some(memory), Some(compute)) => {
+                    let memory = memory.iter().copied().map(char::from_u32).collect::<Option<String>>()
+                        .ok_or_else(|| unsupported("str.lower() of a lone surrogate is not modelled"))?;
+                    let compute = compute.iter().copied().map(char::from_u32).collect::<Option<String>>();
+                    gpu_memory_fields(
+                        memory.trim_matches(trim_space),
+                        compute.as_deref().map(|word| word.trim_matches(trim_space)),
+                    )?
+                }
+                _ => GpuMemory::default(),
+            }
+        }
     } else {
-        &empty
+        GpuMemory::default()
     };
-    Ok(FixtureValue::record(
-        parse_gpu_memory(whole)?.report_fields().into(),
-    ))
+    Ok(FixtureValue::record(memory.report_fields().into()))
 }
 
 /// Returns the blocking reason, if any. An unmeasured NAS or token is represented by `None`.
@@ -511,20 +482,21 @@ pub fn model_env_blocker(
 
 /// `derive_platform_preset(gpu_model)`: `(preset, source)` from the closed GPU table (`generic` is the default; there is no failure).
 pub fn derive_platform_preset(gpu_model: &FixtureValue) -> Res<FixtureValue> {
-    let (preset, source) = platform_preset(as_str(gpu_model))?;
+    let model = as_str(gpu_model).map(scalar_text).transpose()?;
+    let (preset, source) = platform_preset(model.as_deref());
     Ok(FixtureValue::Tuple(vec![text(preset), text(&source)]))
 }
 
-pub(crate) fn platform_preset(gpu_model: Option<&PyStr>) -> Res<(&'static str, String)> {
+pub(crate) fn platform_preset(gpu_model: Option<&str>) -> (&'static str, String) {
     if let Some(model) = gpu_model {
-        let lowered = lower_text(model)?;
+        let lowered = model.to_lowercase();
         for (needle, preset) in PLATFORM_PRESET_BY_GPU {
             if lowered.contains(&needle.to_lowercase()) {
-                return Ok((preset, format!("derived:gpu_model~{needle}")));
+                return (preset, format!("derived:gpu_model~{needle}"));
             }
         }
     }
-    Ok((PLATFORM_PRESET_DEFAULT, "default:no-gpu-model-match".into()))
+    (PLATFORM_PRESET_DEFAULT, "default:no-gpu-model-match".into())
 }
 
 /// `assert_homogeneity(local, peer)`: the five-fact main/sub comparison (three exact, two by version) as `{verified, blocks, warns, detail}`.
@@ -775,7 +747,7 @@ pub fn compare_hardware<'a>(
         ] {
             let (main, sub) = (local.unwrap_or("None"), peer.unwrap_or("None"));
             let versions = |value: Option<&str>| {
-                value.map_or_else(|| Ok(Vec::new()), |text| version_numbers(&PyStr::new(text)))
+                value.map_or_else(|| Ok(Vec::new()), version_numbers)
             };
             let (main_ver, sub_ver) = (versions(local)?, versions(peer)?);
             let matches = !main_ver.is_empty() && main_ver.first() == sub_ver.first();
@@ -996,7 +968,7 @@ impl GateFact for FixtureValue {
             GateNumber::from_fixture(other),
             self.type_name(),
             other.type_name(),
-        ).map_err(Failure::from)
+        )
     }
     fn display(&self) -> PyStr {
         shown(self)
@@ -1056,10 +1028,10 @@ fn less_than_numbers(
     b: Option<GateNumber>,
     left_type: &str,
     right_type: &str,
-) -> Result<bool, TextFailure> {
+) -> Res<bool> {
     match (a, b) {
         (Some(a), Some(b)) => Ok(a.compare(&b).is_some_and(std::cmp::Ordering::is_lt)),
-        _ => Err(TextFailure::new(
+        _ => Err(raise(
             "TypeError",
             &format!("'<' not supported between instances of '{left_type}' and '{right_type}'"),
         )),
@@ -1094,7 +1066,7 @@ pub(crate) fn fixture_equal(left: &FixtureValue, right: &FixtureValue) -> bool {
     }
 }
 
-pub(crate) fn fixture_less_than(left: &FixtureValue, right: &FixtureValue) -> Result<bool, TextFailure> {
+pub(crate) fn fixture_less_than(left: &FixtureValue, right: &FixtureValue) -> Res<bool> {
     use FixtureValue::{Bytes, List, Text, Tuple};
     let (left, right) = (left.resolved(), right.resolved());
     match (left, right) {
@@ -1177,7 +1149,7 @@ impl GateFact for Record {
             GateNumber::from_record(other),
             self.type_name(),
             other.type_name(),
-        ).map_err(Failure::from)
+        )
     }
 
     fn display(&self) -> PyStr {
@@ -1681,14 +1653,14 @@ pub fn observed_emission_blockers(
     if hw
         .cuda
         .as_deref()
-        .is_none_or(|version| !cuda_matches(&PyStr::new(version)))
+        .is_none_or(|version| !cuda_matches(version))
     {
         blockers.push("cuda_version".into());
     }
     if hw
         .gpu_model
         .as_deref()
-        .is_none_or(|model| PyStr::new(model).strip().is_empty())
+        .is_none_or(|model| model.trim_matches(trim_space).is_empty())
     {
         blockers.push("gpu_model".into());
     }
@@ -1710,7 +1682,7 @@ pub fn observed_emission_blockers(
     }
     let ic = scan.interconnect;
     if (ic.present() && ic.hcas.is_empty())
-        || ic.hcas.iter().any(|name| !token_matches(&PyStr::new(name)))
+        || ic.hcas.iter().any(|name| !token_matches(name))
     {
         blockers.push("interconnect.hca_devices".into());
     }
@@ -1719,7 +1691,7 @@ pub fn observed_emission_blockers(
     }
     if ic
         .socket_iface()
-        .is_some_and(|iface| !token_matches(&PyStr::new(iface)))
+        .is_some_and(|iface| !token_matches(iface))
     {
         blockers.push("interconnect.socket_iface".into());
     }
@@ -1733,7 +1705,7 @@ pub fn observed_emission_blockers(
             if !matches!(node.role, "main" | "sub") {
                 blockers.push(format!("nodes[{index}].role"));
             }
-            if !valid_host_text(&node.host) {
+            if !node.host.to_utf8().as_deref().is_some_and(valid_host_text) {
                 blockers.push(format!("nodes[{index}].host"));
             }
         }
@@ -1759,7 +1731,7 @@ pub fn emission_blockers(result: &FixtureValue) -> Res<FixtureValue> {
     }
     let cuda = dict_get(result, "cuda_version")?;
     if let Some(own) = as_str(&cuda) {
-        if !cuda_matches(own) {
+        if !own.to_utf8().as_deref().is_some_and(cuda_matches) {
             blockers.push("cuda_version".into());
         }
     }
@@ -1795,7 +1767,7 @@ pub fn emission_blockers(result: &FixtureValue) -> Res<FixtureValue> {
     if hca_items.is_none_or(|items| {
         items
             .iter()
-            .any(|item| as_str(item).is_none_or(|own| !token_matches(own)))
+            .any(|item| as_str(item).is_none_or(|own| !own.to_utf8().as_deref().is_some_and(token_matches)))
     }) {
         blockers.push("interconnect.hca_devices".into());
     }
@@ -1818,13 +1790,13 @@ pub fn emission_blockers(result: &FixtureValue) -> Res<FixtureValue> {
     }
     let socket_iface = none_if_absent(ic.get("socket_iface"));
     if !ic.contains_key("socket_iface")
-        || (!is_none(&socket_iface) && as_str(&socket_iface).is_none_or(|own| !token_matches(own)))
+        || (!is_none(&socket_iface) && as_str(&socket_iface).is_none_or(|own| !own.to_utf8().as_deref().is_some_and(token_matches)))
     {
         blockers.push("interconnect.socket_iface".into());
     }
     let preset = none_if_absent(ic.get("platform_preset"));
     if !ic.contains_key("platform_preset")
-        || (!is_none(&preset) && as_str(&preset).is_none_or(|own| !preset_matches(own)))
+        || (!is_none(&preset) && as_str(&preset).is_none_or(|own| !own.to_utf8().as_deref().is_some_and(preset_matches)))
     {
         blockers.push("interconnect.platform_preset".into());
     }

@@ -8,13 +8,14 @@ use crate::scan_node::{
     dict_of, raise, subscript, text, unsupported, Failure, Raised, Res, NCCL_KEYS,
 };
 use crate::scan_node_probe::Interconnect;
-use agent_runtime_support::sort_schedule::sort_with;
+use agent_runtime_support::sort_schedule::sort_indices;
 use agent_runtime_support::text::CodePointString as PyStr;
 use crate::scan_node_fixture::{FixtureFields, FixtureValue};
 use crate::scan_node::{fixture_equal, fixture_less_than};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{json, Map, Value};
-use agent_runtime_support::text::{decode_utf8, is_space, DecodeReason};
+use agent_runtime_support::encoding::{decode_utf8, DecodeReason};
+use crate::pyprofile::trim_space;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -203,7 +204,7 @@ fn read_nccl(files: &dyn Files, path: &Path, sep: Option<&str>) -> Res<NcclField
     let decoded = decode_lines(&bytes)?;
     if let Some(sep) = sep.filter(|sep| !sep.is_empty()) {
         let prefixes = NCCL_KEYS.map(|key| (key, format!("{key}{sep}")));
-        let space = is_space;
+        let space = trim_space;
         for line in &decoded.lines {
             let line = line.trim_matches(space);
             for (key, prefix) in &prefixes {
@@ -418,7 +419,7 @@ pub fn cross_validate(
         let deployed = FixtureValue::List(deployed_hcas(raw).into_iter().map(text).collect());
         let hcas = subscript(ic, "hca_devices")?;
         let scanned = hcas.elements()?;
-        let order = sort_with(scanned.len(), &|a, b| fixture_less_than(&scanned[a], &scanned[b]))?;
+        let order = sort_indices(scanned.len(), &|a, b| fixture_less_than(&scanned[a], &scanned[b]))?;
         let FixtureValue::List(devices) = &deployed else { unreachable!("list of deployed HCAs") };
         let matched = order.len() == devices.len()
             && order.into_iter().zip(devices).all(|(position, device)| {
@@ -533,7 +534,7 @@ fn read_manifest_line(
             fault,
         })?;
     let decoded = decode_lines(&bytes).map_err(ManifestReadError::InvalidText)?;
-    let space = is_space;
+    let space = trim_space;
     for line in &decoded.lines {
         let stripped = line.trim_matches(space);
         if prefix.is_some_and(|prefix| stripped.starts_with(prefix)) {

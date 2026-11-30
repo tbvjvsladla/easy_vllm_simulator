@@ -4,7 +4,7 @@
 
 use crate::scan_node::{
     as_str, attribute_error, dict_get, dict_get_or, dict_of, equals_text, is_none, or,
-    platform_preset, raise, shown, subscript, text, yaml_str, yaml_text, Failure, Res, ScanTopology,
+    platform_preset, raise, scalar_text, shown, subscript, text, yaml_str, yaml_text, Failure, Res, ScanTopology,
 };
 use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
 use crate::scan_node_fixture::{FixtureFields, FixtureValue};
@@ -653,7 +653,7 @@ pub fn emit_observed_manifest(scan: &ManifestScan<'_>, clock: &dyn Clock) -> Res
     let ic = scan.interconnect;
     let scanned_at = clock.local_hour();
     let (preset, preset_source) =
-        platform_preset(hw.gpu_model.as_deref().map(PyStr::new).as_ref())?;
+        platform_preset(hw.gpu_model.as_deref());
     let nodes = scan
         .nodes
         .iter()
@@ -849,7 +849,8 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<PySt
         });
     }
     let empty_roster = !dict_get(result, "nodes")?.is_truthy();
-    let (preset, preset_source) = platform_preset(as_str(&dict_get(result, "gpu_model")?))?;
+    let model = as_str(&dict_get(result, "gpu_model")?).map(scalar_text).transpose()?;
+    let (preset, preset_source) = platform_preset(model.as_deref());
     let ic_type = shown(&subscript(&ic, "type")?);
     let gid = nullable(&subscript(&ic, "gid_index")?);
     let socket = nullable(&subscript(&ic, "socket_iface")?);
