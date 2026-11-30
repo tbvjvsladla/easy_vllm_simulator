@@ -89,7 +89,7 @@ path	form	count	reason
 .claude/skills/adversarial-benchmark/rust/src/bin/resolve_topology.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/rust/src/bin/resolve_topology_api.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/rust/src/bin/roofline.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
-.claude/skills/adversarial-benchmark/rust/src/bin/scan_node.rs	exit-dynamic	5	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/scan_node.rs	exit-dynamic	2	반환값·변수 · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/rust/src/bin/selftest_broad_search_cell_args.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/rust/src/bin/selftest_broad_search_precheck.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/rust/src/bin/selftest_judge_bench.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
@@ -101,7 +101,7 @@ path	form	count	reason
 .claude/skills/adversarial-benchmark/rust/src/bin/sweep_stop.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/rust/src/bin/topology_parity.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/rust/src/bin/topology_parity_api.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
-.claude/skills/adversarial-benchmark/rust/src/bin/turn_budget.rs	exit-dynamic	4	반환값·변수 · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/src/bin/turn_budget.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/rust/src/bin/verdict_rule.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/scripts/lite_bench.sh	exit-dynamic	2	자식·변수 전달 · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/scripts/run_bench.sh	exit-dynamic	2	자식·변수 전달 · evs-rust-261122:h30
@@ -127,6 +127,7 @@ path	form	count	reason
 .claude/skills/terraforming_node/rust/src/bin/library_access.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/terraforming_node/rust/src/bin/logs_lifecycle.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/terraforming_node/rust/src/bin/mem_watchdog.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/terraforming_node/rust/src/bin/native_runtime/route.rs	exit-dynamic	1	자식 종료 코드 전달(신호 종료는 128+N) · evs-rust-261122:h69
 .claude/skills/terraforming_node/rust/src/bin/publish_install_request.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/terraforming_node/rust/src/bin/regen_envelope.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/terraforming_node/rust/src/bin/relay.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
@@ -170,6 +171,7 @@ path	form	count	reason
 .claude/skills/upstream-version-watch/scripts/fetch_sub_docs.sh	exit-dynamic	1	자식·변수 전달 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/scripts/multinode_comms_smoke.sh	exit-dynamic	1	자식·변수 전달 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh	exit-dynamic	1	자식·변수 전달 · evs-rust-261122:h30
+.claude/skills/upstream-version-watch/scripts/single_serve_up.sh	exit-dynamic	1	Native prepare_venv 함수의 반환 상태 전달 · evs-rust-261122:h69
 .claude/skills/upstream-version-watch/scripts/sync_branches.sh	exit-dynamic	1	자식·변수 전달 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/scripts/sync_to_sub.sh	exit-dynamic	4	자식·변수 전달 · evs-rust-261122:h30
 .claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/cleanup_docker.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
@@ -195,6 +197,9 @@ path	form	count	reason
 .claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/run_trial.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/selftest_gmu_roles_batch.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/skills/vllm-recipe-explorer/rust/runtime/src/bin/sim_classify.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
+.claude/skills/wiki-desk/rust/src/bin/wiki-desk-gateway.rs	exit-dynamic	2	게이트웨이가 반환한 코드와 오류에 담긴 코드 전달 · evs-rust-261122:h69
+.claude/skills/wiki-desk/rust/src/bin/wiki-desk.rs	exit-dynamic	1	서고 CLI가 반환한 코드 전달 · evs-rust-261122:h69
+.claude/skills/wiki-desk/rust/src/publication.rs	exit-dynamic	1	발행 도구가 반환한 코드 전달(오류는 1) · evs-rust-261122:h69
 .claude/skills/wiki-desk/scripts/package-manifest.ts	exit-dynamic	1	변수 · evs-rust-261122:h30
 .claude/skills/wiki-desk/scripts/sanitize-check.ts	exit-dynamic	1	변수 · evs-rust-261122:h30
 .claude/skills/wiki-desk/scripts/scan-forbidden-strings.ts	exit-dynamic	1	변수 · evs-rust-261122:h30

@@ -21,14 +21,16 @@ path	target	reason
 .claude/skills/hint-publisher/rust/src/catalog.rs	hint	EXIT_LOCAL_TAG_OBJECT_MISSING 은 cli/ops.rs 를 거쳐 bin hint 로 나간다(hint_api 는 다리 bin)
 .claude/skills/terraforming_node/rust/src/agent_card.rs	agent_card_contract	bin agent_card_contract 의 본체 모듈
 .claude/skills/terraforming_node/rust/src/agent_control.rs	agent_control	bin agent_control 의 본체 모듈
+.claude/skills/terraforming_node/rust/src/bin/native_runtime/multi.rs	native_runtime	bin native_runtime 의 멀티 노드 명령을 처리하는 모듈
 .claude/skills/terraforming_node/rust/src/check_sub_hint_equip.rs	check_sub_hint_equip	bin check_sub_hint_equip 의 본체 모듈
 .claude/skills/terraforming_node/rust/src/library_access.rs	library_access	bin library_access 의 본체 모듈
 .claude/skills/terraforming_node/rust/src/provider_claude_code.rs	agent_control	agent_control.rs invoke 로 agent_control 의 종료 코드가 된다(relay 는 같은 크레이트 안에서 agent_control 을 부르고 결과 JSON 을 읽는다)
 .claude/skills/terraforming_node/rust/src/renew_loop.rs	blackbox_session	blackbox_session renew-loop 서브커맨드(런처 budget_renew_loop.sh)
 .claude/skills/terraforming_node/rust/src/staleness_gate.rs	staleness_gate	bin staleness_gate 의 본체 모듈
-.claude/skills/upstream-version-watch/rust/runtime/src/jsonl_program.rs	library:upstream-jsonl-api	upstream_http_direct_api·upstream_https_api·upstream_requirement_api·upstream_toml_api 가 함께 쓰는 JSONL 다리 본체
+.claude/skills/upstream-version-watch/rust/runtime/src/jsonl_program.rs	library:upstream-jsonl-api	여러 upstream 다리 bin 이 공유한다. evaluate-events 종료 코드는 upstream_api 와 upstream_layout_api 에서 나간다
 .claude/skills/upstream-version-watch/rust/runtime/src/native_multinode.rs	native_multinode_serve	EXIT_* 는 bin native_multinode_serve 의 판정이다(native_remote 의 거절은 remote.rs 가 낸다)
 .claude/skills/upstream-version-watch/rust/runtime/src/native_multinode/remote.rs	native_remote	die() 의 exit 3 은 native_remote 쪽에만 있다
+.claude/skills/wiki-desk/rust/src/remote.rs	wiki-desk	EXIT_NOT_INGESTED 는 cli.rs 를 거쳐 bin wiki-desk 의 종료 코드가 된다
 .claude/skills/wiki-desk/src/concurrency.ts	cli.ts	잠금·저널 모듈 — cli.ts 의 종료 코드가 된다
 .claude/skills/wiki-desk/src/remote.ts	cli.ts	서고 접근자 모듈 — cli.ts 의 종료 코드가 된다
 .claude/skills/adversarial-benchmark/rust/src/bench_shell/native_resource.rs	bench_shell	EXIT_RESOURCE_DECISION 은 Native GuideLLM 자원 결정이 필요할 때 Stop::Exit 를 거쳐 bin bench_shell 의 종료 코드로 나간다
