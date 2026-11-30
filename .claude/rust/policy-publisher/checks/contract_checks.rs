@@ -176,7 +176,7 @@ fn launcher_override_and_absent_executable() {
     let s = scratch("launcher");
     let fake = s.0.join("not-elf");
     write(&fake, "#!/bin/bash\necho '{}'\n");
-    std::fs::set_permissions(&fake, std::os::unix::std::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     for (bin, expected) in [(PathBuf::from("/nonexistent/evidence_publisher"), 127), (fake, 126)] {
         let out = Command::new("bash")
             .arg(launcher())
