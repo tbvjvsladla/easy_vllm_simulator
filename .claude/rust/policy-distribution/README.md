@@ -54,13 +54,5 @@ Residual divergences (no gate decision on the repository's inputs depends on the
 
 ## Checks
 
-`cargo test` (`checks/pure_goldens.rs`, 8 tests) compares against the goldens in `checks/data/`. Most are captures of
-the original (its capture script was retired with the `.py`): the full static report with stubbed children on the
-frozen tree of commit `b1f3563e` and on a mutated copy that fails every static check (`mutations.json`; the report
-goldens without the retired `policy_as_of` fields), the assert detector over every shipped `.py` + snippets,
-shell arrays / ordered-between, and `_run` results (rc, CRLF, 1000-char tails, missing program/cwd, signal, env).
-`cli.json` holds the launcher's help and usage errors, recorded from the Rust launcher. Without a golden, a wiring test
-checks the argv and expected exit codes of `verdict_clock_scan` and `verdict_clock_scan_selftest` (right after
-`inline_python_scan`) and of `policy_registry_verify`. The checks never run Python.
-Parity stage `pd` (`.claude/rust/parity/cases/pd.json`) has no case left: every recorded command line printed the
-retired `--policy-as-of` (h20).
+`cargo test` checks fail-closed behavior for missing native launchers, wiki-desk and policy-audit wiring, clock checks,
+shell arrays, marker order and child process output. The CLI fixtures cover native help and usage errors. The tests never run Python.

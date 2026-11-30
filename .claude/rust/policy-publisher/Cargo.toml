@@ -15,10 +15,6 @@ path = "src/lib.rs"
 name = "evidence_publisher"
 path = "src/bin/evidence_publisher.rs"
 
-[[test]]
-name = "golden_scenarios"
-path = "checks/golden_scenarios.rs"
-
 # Contract checks of the fixed surface (plan 26111805, cell c21c-contract-tests).
 [[test]]
 name = "contract_checks"

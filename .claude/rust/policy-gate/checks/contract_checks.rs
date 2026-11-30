@@ -717,10 +717,25 @@ fn doc_naming_self_test_and_usage() {
     };
     let out = dn(&["--self-test"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    for args in [&["--help"][..], &["-h", "extra"]] {
+        let out = dn(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert!(
+            text(&out.stdout).to_ascii_lowercase().contains("usage: doc_naming.sh"),
+            "{args:?}: {}",
+            text(&out.stdout)
+        );
+        assert!(out.stderr.is_empty(), "{args:?}");
+    }
     for args in [&["--bogus"][..], &["extra"], &[]] {
         let out = dn(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
-        assert_eq!(text(&out.stdout), "", "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert!(
+            text(&out.stderr).to_ascii_lowercase().contains("usage: doc_naming.sh"),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
     }
 }
 

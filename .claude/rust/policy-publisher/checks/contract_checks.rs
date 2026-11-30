@@ -176,7 +176,7 @@ fn launcher_override_and_absent_executable() {
     let s = scratch("launcher");
     let fake = s.0.join("not-elf");
     write(&fake, "#!/bin/bash\necho '{}'\n");
-    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&fake, std::os::unix::std::fs::PermissionsExt::from_mode(0o755)).unwrap();
     for (bin, expected) in [(PathBuf::from("/nonexistent/evidence_publisher"), 127), (fake, 126)] {
         let out = Command::new("bash")
             .arg(launcher())
@@ -186,6 +186,11 @@ fn launcher_override_and_absent_executable() {
             .unwrap();
         assert_eq!(out.status.code(), Some(expected), "{}", bin.display());
         assert_eq!(text(&out.stdout), "", "{}", bin.display());
+        if expected == 127 {
+            let stderr = text(&out.stderr);
+            assert!(stderr.contains("[evidence_publisher] ERROR Rust 실행파일이 없다/실행 불가"));
+            assert!(stderr.contains("build_rust_packages.sh"), "{stderr}");
+        }
     }
     let out = publish(&s.0, &["--help"]);
     assert_eq!(out.status.code(), Some(0));
@@ -205,11 +210,7 @@ fn self_test_through_the_launcher_passes() {
         "stdout:\n{so}\nstderr:\n{}",
         text(&out.stderr)
     );
-    let last = so.lines().last().unwrap_or_default();
-    assert!(
-        last.starts_with("[evidence_publisher]") && last.split_whitespace().any(|w| w == "PASS"),
-        "the self-test's report line: {so:?}"
-    );
+    assert_eq!(so, "[evidence_publisher] self-test PASS\n");
 }
 
 /// `init`, `append-raw` and `finalize` on a scratch `--repo-root`: exit codes, the JSON keys and types the agents and
@@ -831,6 +832,8 @@ fn append_raw_refuses_an_unknown_key_inside_a_record_item() {
     assert!(unchanged, "the refused record keeps its bytes");
     assert!(!raw_written, "nothing is appended for a refused record");
 }
+
+mod publication_boundaries;
 
 /// A small RFC 8259 reader for the contract checks: the fixed surface is the parsed value (L2), so the checks read the
 /// output as JSON instead of comparing bytes. Numbers keep their source text; no dependency of the crate is used.

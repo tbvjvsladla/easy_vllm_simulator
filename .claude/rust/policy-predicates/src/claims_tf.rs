@@ -842,10 +842,10 @@ pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C4() -> R {
 /// `env_ledger_keys_constant_equals_the_clause_closed_list` pins this list to the clause's three keys.
 pub const ENV_SECRET_LEDGER_KEYS: [&str; 3] = ["GITHUB_TOKEN", "HF_TOKEN", "HINT_CLONE_DIR"];
 
-/// Test planes of the harness sources: check and self-test code, parity data, and this crate (its fixtures write keys on purpose).
+/// Test planes of the harness sources: check and self-test code and this crate (its fixtures write keys on purpose).
 fn is_test_plane(rel: &str) -> bool {
     let name = rel.rsplit('/').next().unwrap_or(rel);
-    ["/checks/", "/selftests/", "/tests/", "/parity/"].iter().any(|d| rel.contains(d))
+    ["/checks/", "/selftests/", "/tests/"].iter().any(|d| rel.contains(d))
         || name.contains("selftest")
         || name.contains("self_test")
         || rel.starts_with(".claude/rust/policy-predicates/")

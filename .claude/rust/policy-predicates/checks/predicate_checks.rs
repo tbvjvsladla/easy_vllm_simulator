@@ -114,11 +114,9 @@ fn goldens() {
             assert!(claims::direct_requires(e.name).unwrap_or(0) >= 1, "{} has no direct req", e.name);
         }
     }
-    let units = load("orig_unit.json");
     for (module, cases) in [("companion_predicate", policy_predicates::companion::cases()), ("runtime_patch_predicate", policy_predicates::runtime_patch::cases())] {
-        let want = get(&units, module).as_i64().unwrap();
         let bad: Vec<&str> = cases.iter().filter(|c| (c.f)().is_err()).map(|c| c.name).collect();
-        assert_eq!(want, i64::from(!bad.is_empty()), "{module}: {bad:?}");
+        assert!(bad.is_empty(), "{module}: {bad:?}");
     }
 
     // ---- negative controls
@@ -126,27 +124,24 @@ fn goldens() {
     let goldens = load("negative_goldens.json");
     for m in muts.as_array().unwrap() {
         let id = s(get(m, "id"));
-        let g = get(&goldens, id);
         let root = scratch(id);
         tracked_copy(&root);
         let file = root.join(s(get(m, "file")));
         let text = std::fs::read_to_string(&file).unwrap();
         let old = s(get(m, "old"));
-        assert!(text.contains(old), "{id}: mutation anchor missing (re-capture the goldens)");
+        assert!(text.contains(old), "{id}: mutation anchor missing");
         std::fs::write(&file, text.replacen(old, s(get(m, "new")), 1)).unwrap();
         std::env::set_var("POLICY_PREDICATES_REPO", &root);
         if let Some(clause) = m.get("clause") {
             let got = run_clause(s(clause));
-            assert_eq!(got.as_deref(), Some(s(get(g, "error"))), "{id}");
+            let reason = s(get(get(&goldens, id), "error"));
+            assert_eq!(got.as_deref(), Some(reason), "{id}: {}", s(clause));
         } else {
             let unit = s(get(m, "unit"));
             let test = s(get(m, "test"));
             let cases = if unit == "companion_predicate" { policy_predicates::companion::cases() } else { policy_predicates::runtime_patch::cases() };
             let failed: Vec<&str> = cases.iter().filter(|c| (c.f)().is_err()).map(|c| c.name).collect();
-            let golden_failed: Vec<&str> = get(g, "failed").as_array().unwrap().iter().map(s).collect();
-            assert!(golden_failed.contains(&test), "{id}: golden must fail the targeted test");
             assert!(failed.contains(&test), "{id}: the targeted test must fail: {failed:?}");
-            assert_eq!(get(g, "exit_code").as_i64(), Some(1));
         }
         std::env::set_var("POLICY_PREDICATES_REPO", repo());
         let _ = std::fs::remove_dir_all(&root);

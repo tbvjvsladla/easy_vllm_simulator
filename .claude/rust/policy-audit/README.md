@@ -41,8 +41,8 @@ option wins, no abbreviations, `-h`/`--help` on stdout with exit 0 (`--help` add
 ## Behaviour notes
 
 - **Assertion ids for `.py` evidence**: the original used CPython `ast` (top-level `def`, top-level `Assign`/`AnnAssign`
-  name targets, `Class.test*` of any `TestCase` subclass). `pyids.rs` reads the same facts with a small Python lexer; on every
-  `.py` file and evidence path of commit `b1f3563e` the sets are identical (`checks/ids_golden.rs`). An unterminated
+  name targets, `Class.test*` of any `TestCase` subclass). `pyids.rs` reads the same facts with a small Python lexer; recognizing
+  top-level declarations and test methods. An unterminated
   string/bracket is `None` like a `SyntaxError`; other syntax errors are not detected. `.rs`, `.ts`, `.sh`, `.yaml/.yml`, `.md`
   and `.json` evidence use the original's regex/lexical rules unchanged (the `.rs` kind already existed in the original), so
   registry entries can be re-pointed at Rust files without any change here.
@@ -79,14 +79,8 @@ option wins, no abbreviations, `-h`/`--help` on stdout with exit 0 (`--help` add
 
 `cargo test --release --offline --locked` runs:
 
-- `ids_golden` — assertion-id sets vs. `checks/data/assertion_ids.json` (frozen — capture tool retired).
-- `cli_golden` — the CLI cases in `checks/data/cli/<id>/` (fixture `case.sh` + recorded `stdout`/`stderr`/`exit_code`),
-  run here through the launchers by `checks/run_case.sh`. Most recordings are captures of the Python originals; the
-  cases whose output changed when the date rules and `--as-of` were removed, and the cases added after that, are
-  recorded from the Rust launchers (`checks/run_case.sh <case dir> <out dir> rust`).
-  Fixtures are git repos built from commit `b1f3563e`'s blobs or literal text (helpers in `checks/fixture_lib.sh`).
-  The help cases and the usage-error cases record argparse's wording; since the clap switch only their texts differ
-  (exit codes and envelope fields are unchanged and fixed by `caller_contract`), so they fail and are retirement candidates.
+- `cli_golden` exercises the policy registry and harness launchers against fixture repositories, checking exit codes,
+  JSON violation identities and the failure channel.
 - `schema_v3_checks` — the tracked schema accepts the tracked registry (version 4) and refuses the version-2 fields
   `added_at`, `last_reproduced`, `review` and `schema_version` 2.
 - `evidence_kinds_checks` — contract tests of the version-4 evidence shape (accepted/refused non-file evidence, admitted
@@ -98,5 +92,4 @@ option wins, no abbreviations, `-h`/`--help` on stdout with exit 0 (`--help` add
 - `caller_contract` — what the callers rely on: help exit 0, usage errors exit 2 (the envelope's keys for
   `policy_registry`), `--opt=value`, the last repeat, `--self-test` position, and every caller's command shape.
 
-The assertion-id and citation goldens are frozen captures: their capture tools were retired with the Python originals
-(plan_26111717 R1, 28556136). The checks never run Python.
+The citation fixtures exercise the current scanner's tokens, line numbers and diagnostics. The checks never run Python.
