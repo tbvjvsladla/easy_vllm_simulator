@@ -1,4 +1,0 @@
-usage: regen_requirements.sh [-h]
-                             (--from-wheel-url FROM_WHEEL_URL | --use-installed | --self-test)
-                             [-o OUT]
-regen_requirements.sh: error: one of the arguments --from-wheel-url --use-installed --self-test is required

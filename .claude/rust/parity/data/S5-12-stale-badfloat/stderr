@@ -1,3 +1,0 @@
-usage: regen_envelope.sh staleness [-h] --now NOW [--envelope ENVELOPE]
-                                   [--max-age-days MAX_AGE_DAYS]
-regen_envelope.sh staleness: error: argument --max-age-days: invalid float value: 'x'

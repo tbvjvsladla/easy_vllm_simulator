@@ -1,3 +1,0 @@
-usage: manifest_contract.sh [-h] [--topology {single,multi}] [--repo REPO]
-                            [--require-flag] [--json] [--self-test]
-manifest_contract.sh: error: argument --repo: expected one argument

@@ -1,6 +1,0 @@
-usage: blackbox_session.sh start [-h] --session-id SESSION_ID --model MODEL
-                                 [--model-path MODEL_PATH] [--recipe RECIPE]
-                                 --topology {single,multi} [--tp TP]
-                                 [--config-file CONFIG_FILE] [--image IMAGE]
-                                 --now NOW [--note NOTE] [--force]
-blackbox_session.sh start: error: ambiguous option: --no could match --now, --note

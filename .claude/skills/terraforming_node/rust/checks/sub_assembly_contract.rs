@@ -112,19 +112,30 @@ fn relay_checks_extracted_reports_against_the_task_report_schema() {
 #[test]
 fn canary_verifies_the_extracted_task_report() {
     let s = scratch("canary-report");
-    let cases: Value = agent_runtime_support::serde_json::from_str(
-        &std::fs::read_to_string(root().join(".claude/rust/parity/cases/tc.json")).unwrap(),
-    )
-    .unwrap();
-    let setup = &cases
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["id"] == "TC-01-verify")
-        .unwrap()["setup"];
-    write(&s.0.join("r.json"), setup["r.json"].as_str().unwrap());
-    let mut result: Value =
-        agent_runtime_support::serde_json::from_str(setup["s.json"].as_str().unwrap()).unwrap();
+    let request = json!({
+        "schema_version": 1,
+        "provider": "claude_code",
+        "intent": "bootstrap_canary",
+        "model": "sonnet",
+        "task": "Inspect the subnode",
+        "target": {
+            "role": "sub",
+            "transport": "ssh",
+            "host": "sub.invalid",
+            "ssh_user": "tester",
+            "work_dir": "/srv/ws"
+        },
+        "capabilities": ["read", "execute"],
+        "timeout_seconds": 600,
+        "max_turns": 10
+    });
+    write(&s.0.join("r.json"), &request.to_string());
+    let mut result = json!({
+        "status": "completed",
+        "exit_code": 0,
+        "provider": "claude_code",
+        "model_requested": "sonnet"
+    });
 
     for (output, status, error_path) in [
         (format!("```json\n{}\n```", report_fixture("other")), "PASS", None),

@@ -1,4 +1,0 @@
-usage: campaign_template_validator.sh [-h] [--campaign CAMPAIGN]
-                                      [--instance INSTANCE] [--template]
-                                      [--acceptance INSTANCE] [--selftest]
-campaign_template_validator.sh: error: unrecognized arguments: --bogus
