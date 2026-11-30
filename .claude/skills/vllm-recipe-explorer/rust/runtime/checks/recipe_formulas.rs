@@ -386,48 +386,6 @@ fn help_follows_the_terminal_width_the_environment_names() {
 }
 
 #[test]
-fn the_benchmark_program_measures_the_library_and_refuses_a_failing_request() {
-    // The fixture rows carry the expected whole value; the failing request is refused before any loop.
-    // A directory this test creates for itself (exclusively; a name that exists is never reused) and removes at the end.
-    let private = recipe_runtime::model_files::PrivateDirectory::create("recipe-bench-").unwrap();
-    let directory = private.path().to_path_buf();
-    let fixture = directory.join("fixture.json");
-    std::fs::write(&fixture, r#"[{"metric": "quant_table.vllm_quant_bpw", "operation": "quant_table.vllm_quant_bpw", "args": ["AWQ", 2.0], "kwargs": {}, "expected": 0.5}]"#).unwrap();
-    let bench = env!("CARGO_BIN_EXE_recipe_numeric_bench");
-    let (code, out, err) = run(
-        bench,
-        &[
-            "--fixture",
-            fixture.to_str().unwrap(),
-            "--rounds",
-            "3",
-            "--iterations",
-            "5",
-        ],
-    );
-    assert_eq!(code, Some(0), "{err}");
-    let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines.len(), 2);
-    let metric = json(lines[1]);
-    assert_eq!(
-        member(&metric, "metric"),
-        wire_string("quant_table.vllm_quant_bpw")
-    );
-    assert_eq!(member(&metric, "unit"), wire_string("ns_per_call"));
-    let Record::Array(rounds) = member(&metric, "rounds") else {
-        panic!()
-    };
-    assert_eq!(rounds.len(), 3);
-    std::fs::write(&fixture, r#"[{"metric": "m", "operation": "quant_table.vllm_quant_bpw", "args": ["unknown", 2.0], "kwargs": {}, "expected": 0.5}]"#).unwrap();
-    let (code, out, err) = run(bench, &["--fixture", fixture.to_str().unwrap()]);
-    assert_eq!(code, Some(1));
-    assert!(
-        out.is_empty() && err.contains("ValueError") && err.contains("fails before measurement"),
-        "{err}"
-    );
-}
-
-#[test]
 fn the_constants_object_carries_every_original_constant_in_order() {
     let (code, out, _) = run(env!("CARGO_BIN_EXE_recipe_numeric_api"), &["constants"]);
     assert_eq!(code, Some(0));

@@ -21,10 +21,6 @@ name = "upstream_api"
 path = "src/bin/upstream_api.rs"
 
 [[bin]]
-name = "upstream_bench"
-path = "src/bin/upstream_bench.rs"
-
-[[bin]]
 name = "check_spec_layout"
 path = "src/bin/check_spec_layout.rs"
 
@@ -33,19 +29,9 @@ name = "upstream_layout_api"
 path = "src/bin/upstream_layout_api.rs"
 
 [[bin]]
-name = "upstream_layout_bench"
-path = "src/bin/upstream_layout_bench.rs"
-
-# The ported `resolve_torch_pin.norm_prefix` / `pick_bound` (stage A): the JSON-lines service and the frozen timing.
-[[bin]]
 name = "upstream_version_api"
 path = "src/bin/upstream_version_api.rs"
 
-[[bin]]
-name = "upstream_version_bench"
-path = "src/bin/upstream_version_bench.rs"
-
-# The normal JSON-lines program of the direct-HTTP plain-str URL component (`http_direct`).
 [[bin]]
 name = "upstream_http_direct_api"
 path = "src/bin/upstream_http_direct_api.rs"
@@ -77,10 +63,6 @@ name = "resolve_ngc_tag"
 path = "src/bin/resolve_ngc_tag.rs"
 
 [[bin]]
-name = "upstream_ngc_api"
-path = "src/bin/upstream_ngc_api.rs"
-
-[[bin]]
 name = "validate_runtime_patch"
 path = "src/bin/validate_runtime_patch.rs"
 
@@ -90,11 +72,6 @@ name = "resolve_wheel"
 path = "src/bin/resolve_wheel.rs"
 
 # The normal JSON-lines program of `fetch_json` and `main` of `resolve_wheel.py` (`wheel_api`).
-[[bin]]
-name = "upstream_wheel_api"
-path = "src/bin/upstream_wheel_api.rs"
-
-# The unchanged public command line of `regen_requirements.py`: wheel or installed METADATA to requirements.txt (native ZIP/header/temp-dir/urlretrieve).
 [[bin]]
 name = "regen_requirements"
 path = "src/bin/regen_requirements.rs"

@@ -7,7 +7,6 @@
 //! * `contract_cases`: constants (default `REPO` from the installed layout), `globals`, refusals, argument binding, source scan.
 //! * `new_cases`: behaviour the saved cases do not pin (regular expressions, `str.splitlines`, argparse forms, `%-Ns` padding, the child
 //!   process: output sizes, signals, `PATH` search, the apply sequence), expectations derived from the original source and CPython 3.12.
-//! * `bench_cases`: the frozen benchmark.
 
 use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::text::CodePointString as PyStr;
@@ -1432,7 +1431,6 @@ mod contract_cases {
             ),
             ("cleanup_cli.rs", include_str!("../src/cleanup_cli.rs")),
             ("cleanup_api.rs", include_str!("../src/cleanup_api.rs")),
-            ("cleanup_bench.rs", include_str!("../src/cleanup_bench.rs")),
             (
                 "bin/cleanup_docker.rs",
                 include_str!("../src/bin/cleanup_docker.rs"),
@@ -1440,10 +1438,6 @@ mod contract_cases {
             (
                 "bin/recipe_cleanup_api.rs",
                 include_str!("../src/bin/recipe_cleanup_api.rs"),
-            ),
-            (
-                "bin/recipe_cleanup_bench.rs",
-                include_str!("../src/bin/recipe_cleanup_bench.rs"),
             ),
         ];
         let mut found = Vec::new();
@@ -2447,194 +2441,6 @@ mod width_cases {
 }
 
 // ── the frozen benchmark ─────────────────────────────────────────────────────────────────────────
-
-mod bench_cases {
-    use super::*;
-
-    fn run_bench(work: &Lab, fixture: &Path, extra: &[&str]) -> std::process::Output {
-        let mut run = command(
-            env!("CARGO_BIN_EXE_recipe_cleanup_bench"),
-            &work.area,
-            &bin_path(&work.standin),
-        );
-        run.arg("--fixture").arg(fixture).args(extra);
-        finish(run, None)
-    }
-
-    fn row(work: &Lab, metric: &str, operation: &str, args: &str, expected: &str) -> String {
-        format!(
-            "{{\"metric\": \"{metric}\", \"operation\": \"cleanup_docker.{operation}\", \"args\": {args}, \"kwargs\": {{}}, \"globals\": {}, \"expected\": {expected}}}",
-            globals_text(work)
-        )
-    }
-
-    fn write_rows(work: &Lab, name: &str, rows: &[String]) -> PathBuf {
-        let path = work.area.dir.join(name);
-        std::fs::write(&path, format!("[{}]", rows.join(","))).expect("a fixture");
-        path
-    }
-
-    /// One real call to check the value, then `rounds * iterations` timed calls: the stand-in counts how many real children were run.
-    fn series(
-        name: &str,
-        plan: Vec<Exchange>,
-        operation: &str,
-        args: &str,
-        expected: &str,
-        calls_per_operation: u64,
-    ) {
-        let work = lab(&format!("bench-{name}"), &plan, true);
-        let good = write_rows(
-            &work,
-            "good.json",
-            &[row(&work, name, operation, args, expected)],
-        );
-        let output = run_bench(&work, &good, &["--rounds", "2", "--iterations", "3"]);
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "{name}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let text = String::from_utf8(output.stdout).expect("text");
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 2, "{text}");
-        assert_eq!(lines[0], "{\"rounds\": 2, \"iterations\": 3}");
-        let report = parse(&PyStr::new(lines[1])).expect("a row");
-        assert_eq!(text_of(member(&report, "metric")), name);
-        assert_eq!(text_of(member(&report, "unit")), "ns_per_call");
-        assert_eq!(items(member(&report, "rounds")).len(), 2);
-        assert_eq!(int_of(member(&report, "iterations")), 3);
-        // One preflight call and 2 x 3 measured calls, each of them real child processes.
-        let state = work.standin.state();
-        assert_eq!(state.counter, Some(calls_per_operation * 7), "{name}");
-        assert!(!state.mismatch && !state.partial, "{name}");
-        // A wrong value ends the run before any timer: no report and only the preflight call's children.
-        let wrong_work = lab(&format!("bench-{name}-wrong"), &plan, true);
-        let wrong = write_rows(
-            &wrong_work,
-            "wrong.json",
-            &[row(
-                &wrong_work,
-                name,
-                operation,
-                args,
-                "{\"kind\": \"none\", \"extra\": 1}",
-            )],
-        );
-        let output = run_bench(&wrong_work, &wrong, &["--rounds", "2", "--iterations", "3"]);
-        assert_eq!(output.status.code(), Some(1), "{name}");
-        assert!(output.stdout.is_empty(), "{name}");
-        assert_eq!(
-            wrong_work.standin.state().counter,
-            Some(calls_per_operation),
-            "{name}"
-        );
-    }
-
-    #[test]
-    fn the_benchmark_calls_each_real_function_once_to_check_the_whole_dto_then_measures_whole_calls_with_real_children(
-    ) {
-        let ps = |stdout: &[u8], code: i64| {
-            exchange(&["ps", "-a", "--format", "{{.Image}}"], stdout, code)
-        };
-        let ls =
-            |stdout: &[u8]| exchange(&["image", "ls", "-a", "--format", "{{json .}}"], stdout, 0);
-        series(
-            "run",
-            vec![exchange(&["probe"], b"ok\n", 0)],
-            "_run",
-            "[[\"docker\", \"probe\"]]",
-            "{\"kind\": \"run_tuple\", \"items\": [0, \"ok\\n\"]}",
-            1,
-        );
-        series(
-            "list",
-            vec![ls(b"{\"Repository\": \"a\", \"Tag\": \"b\"}\n")],
-            "list_images",
-            "[]",
-            "{\"kind\": \"json\", \"data\": [{\"Repository\": \"a\", \"Tag\": \"b\"}]}",
-            1,
-        );
-        series(
-            "preserve",
-            vec![ps(b"busy/x:1\n", 0)],
-            "preserve_set",
-            "[]",
-            &format!(
-                "{{\"kind\": \"preserve_tuple\", \"keep\": [\"busy/x:1\", \"{BASE_REF}\"], \"why\": {{\"{BASE_REF}\": \"shared production resolution (default)\", \"busy/x:1\": \"container in use\"}}}}"
-            ),
-            1,
-        );
-        series(
-            "main",
-            vec![
-                ps(b"busy/x:1\n", 0),
-                ls(b""),
-                exchange(&["system", "df"], b"T\n", 0),
-            ],
-            "main",
-            "[]",
-            "{\"kind\": \"none\"}",
-            3,
-        );
-    }
-
-    #[test]
-    fn a_failing_call_an_unknown_operation_and_a_bad_option_end_the_run_without_a_report() {
-        let work = lab(
-            "bench-refusals",
-            &[exchange(
-                &["image", "ls", "-a", "--format", "{{json .}}"],
-                b"bad\n",
-                1,
-            )],
-            true,
-        );
-        // `list_images` exits with 2 when the listing fails: an error, not a sample.
-        let failing = write_rows(
-            &work,
-            "failing.json",
-            &[row(
-                &work,
-                "bad",
-                "list_images",
-                "[]",
-                "{\"kind\": \"json\", \"data\": []}",
-            )],
-        );
-        let output = run_bench(&work, &failing, &[]);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        let unknown = write_rows(
-            &work,
-            "unknown.json",
-            &[row(&work, "bad", "nothing", "[]", "null")],
-        );
-        assert_eq!(run_bench(&work, &unknown, &[]).status.code(), Some(1));
-        let other_module = write_rows(
-            &work,
-            "module.json",
-            &[row(&work, "bad", "x", "[]", "null").replace("cleanup_docker.x", "other.x")],
-        );
-        assert_eq!(run_bench(&work, &other_module, &[]).status.code(), Some(1));
-        let no_expected = write_rows(&work, "none.json", &["{\"metric\": \"m\", \"operation\": \"cleanup_docker._run\", \"args\": [], \"kwargs\": {}}".to_string()]);
-        assert_eq!(run_bench(&work, &no_expected, &[]).status.code(), Some(1));
-        for extra in [
-            vec!["--rounds", "0"],
-            vec!["--iterations", "x"],
-            vec!["--bogus", "1"],
-        ] {
-            assert_eq!(
-                run_bench(&work, &failing, &extra).status.code(),
-                Some(2),
-                "{extra:?}"
-            );
-        }
-        let missing = work.area.dir.join("absent.json");
-        assert_eq!(run_bench(&work, &missing, &[]).status.code(), Some(1));
-    }
-}
 
 // ── controls: the comparators of these checks do detect a difference ─────────────────────────────
 

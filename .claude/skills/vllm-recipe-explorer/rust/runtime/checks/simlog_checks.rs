@@ -640,14 +640,9 @@ mod contract_cases {
         let sources = [
             ("simlog.rs", include_str!("../src/simlog.rs")),
             ("simlog_api.rs", include_str!("../src/simlog_api.rs")),
-            ("simlog_bench.rs", include_str!("../src/simlog_bench.rs")),
             (
                 "bin/recipe_simlog_api.rs",
                 include_str!("../src/bin/recipe_simlog_api.rs"),
-            ),
-            (
-                "bin/recipe_simlog_bench.rs",
-                include_str!("../src/bin/recipe_simlog_bench.rs"),
             ),
         ];
         let mut found = Vec::new();
@@ -666,9 +661,7 @@ mod contract_cases {
                 "python3",
                 "expected_files_of",
             ] {
-                if text.contains(forbidden)
-                    && !(name == "simlog_bench.rs" && forbidden == "expected_files_of")
-                {
+                if text.contains(forbidden) {
                     found.push(format!("{name}: {forbidden}"));
                 }
             }
@@ -853,154 +846,6 @@ mod new_cases {
 }
 
 // ── the benchmark program ────────────────────────────────────────────────────────────────────────
-
-mod bench_cases {
-    use super::*;
-
-    fn rows(
-        bundle: &Record,
-        root: &str,
-        picks: &[usize],
-        mutate_value: bool,
-        mutate_file: bool,
-    ) -> String {
-        let mut rows = Vec::new();
-        for pick in picks {
-            let case = &items(member(bundle, "api"))[*pick];
-            let request = member(case, "request");
-            let mut expected = member(member(case, "original"), "value").clone();
-            if mutate_value {
-                expected = wire_string("trial99");
-            }
-            let mut files = Vec::new();
-            let after = expected_tree(bundle, member(case, "after"));
-            for (path, (kind, _, bytes)) in &after {
-                if kind == "file" && path.starts_with("run/") {
-                    let mut bytes = bytes.clone();
-                    if mutate_file {
-                        bytes.push(b'!');
-                    }
-                    let mut entry = Members::new();
-                    entry.set("path", wire_string(&format!("{root}/{path}")));
-                    entry.set(
-                        "bytes_hex",
-                        wire_string(
-                            &bytes
-                                .iter()
-                                .map(|byte| format!("{byte:02x}"))
-                                .collect::<String>(),
-                        ),
-                    );
-                    files.push(Record::Object(entry));
-                }
-            }
-            let mut row = Members::new();
-            row.set("metric", wire_string(&format!("case_{pick}")));
-            row.set(
-                "operation",
-                wire_string(&format!(
-                    "simlog_writer.{}",
-                    text_of(member(request, "function"))
-                )),
-            );
-            row.set("args", rebase(member(request, "args"), root));
-            row.set("kwargs", rebase(member(request, "kwargs"), root));
-            row.set("globals", member(request, "context").clone());
-            row.set("expected", rebase(&expected, root));
-            row.set("expected_files", Record::Array(files));
-            rows.push(Record::Object(row));
-        }
-        Record::Array(rows).dumps_ascii().expect("json")
-    }
-
-    fn run_bench(directory: &Path, fixture: &Path, extra: &[&str]) -> std::process::Output {
-        let mut command = umask_command(env!("CARGO_BIN_EXE_recipe_simlog_bench"), directory);
-        command.arg("--fixture").arg(fixture).args(extra);
-        command.output().expect("run the benchmark")
-    }
-
-    #[test]
-    fn the_benchmark_calls_the_real_writer_once_to_check_value_and_files_then_measures_whole_calls()
-    {
-        let bundle = load("bundle.json");
-        let cases = items(member(&bundle, "api"));
-        // api-052 (the YAML four-file workload) and api-053 (the JSON one) write the same run directory: each is checked right after its own preflight call.
-        let ids: Vec<usize> = [52usize, 53].to_vec();
-        assert_eq!(
-            text_of(member(member(&cases[52], "request"), "id")),
-            "api-052"
-        );
-        assert_eq!(
-            text_of(member(member(&cases[53], "request"), "id")),
-            "api-053"
-        );
-        let work = new_case(&bundle, "bench", member(&cases[52], "before"));
-        let root = root_text(&work);
-        let fixture = work.area.join("fixture.json");
-        std::fs::write(&fixture, rows(&bundle, &root, &ids, false, false)).expect("a fixture");
-        let output = run_bench(
-            &work.root,
-            &fixture,
-            &["--rounds", "2", "--iterations", "3"],
-        );
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let text = String::from_utf8(output.stdout).expect("text");
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 3, "{text}");
-        assert_eq!(lines[0], "{\"rounds\": 2, \"iterations\": 3}");
-        for (line, metric) in lines[1..].iter().zip(["case_52", "case_53"]) {
-            let report = loads_text(&PyStr::new(line)).expect("a row");
-            assert_eq!(text_of(member(&report, "metric")), metric);
-            assert_eq!(items(member(&report, "rounds")).len(), 2);
-        }
-        // The last row wrote the JSON candidate: the files are the real ones of the final preflight and loops.
-        assert!(work.root.join("run/trial01_vllm.log").exists());
-        // A wrong value or a wrong file ends the run before any timer: no report.
-        for (name, wrong_value, wrong_file) in [("value", true, false), ("file", false, true)] {
-            let work = new_case(
-                &bundle,
-                &format!("bench-{name}"),
-                member(&cases[52], "before"),
-            );
-            let root = root_text(&work);
-            let path = work.area.join("wrong.json");
-            std::fs::write(&path, rows(&bundle, &root, &[52], wrong_value, wrong_file))
-                .expect("a fixture");
-            let output = run_bench(&work.root, &path, &["--rounds", "2", "--iterations", "3"]);
-            assert_eq!(output.status.code(), Some(1), "{name}");
-            assert!(output.stdout.is_empty(), "{name}");
-            let message = String::from_utf8_lossy(&output.stderr).into_owned();
-            assert!(
-                message.contains("differs from the saved original"),
-                "{name}: {message}"
-            );
-        }
-        // A failing call is an error, not a sample; a bad option or operation stops the run.
-        let failing = work.area.join("failing.json");
-        std::fs::write(
-            &failing,
-            r#"[{"metric": "bad", "operation": "simlog_writer._trial_prefix", "args": ["x"], "kwargs": {}, "expected": "trial00", "expected_files": []}]"#,
-        )
-        .expect("a fixture");
-        let output = run_bench(&work.root, &failing, &[]);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        let unknown = work.area.join("unknown.json");
-        std::fs::write(&unknown, r#"[{"metric": "bad", "operation": "simlog_writer.nothing", "args": [], "kwargs": {}, "expected": null, "expected_files": []}]"#).expect("a fixture");
-        assert_eq!(run_bench(&work.root, &unknown, &[]).status.code(), Some(1));
-        assert_eq!(
-            run_bench(&work.root, &fixture, &["--rounds", "0"])
-                .status
-                .code(),
-            Some(2)
-        );
-    }
-}
 
 // ── the common helpers the owner reaches: the streamed JSON chunks and the YAML text ─────────────
 

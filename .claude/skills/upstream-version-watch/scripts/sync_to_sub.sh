@@ -1776,7 +1776,7 @@ RUNTIME_BLOCK_OWNED_ROOTS=(
     .codex
     # ★ 2026-11-17(plan_26111615 P6): 하네스 Rust 이식으로 서브가 crate 소스(`.claude/rust/**`)를 받고,
     #   blackbox 런처는 render_sub_env 가 `.claude/runtime/node_blackbox/` 에 둔다. 두 루트가 여기 없어서
-    #   그 아래 옛 `.py`(parity shim 10 · gen_yaml_sites · sub_na · blackbox 10 = 22건)가 잔재 리포트·은퇴
+    #   그 아래 구 설치의 하네스 파일이 잔재 리포트·은퇴
     #   모두에서 **구조적으로 보이지 않았다**. 노드-로컬 빌드(`target/`)는 비추적이라 대상이 아니다.
     .claude/rust
     .claude/runtime/node_blackbox

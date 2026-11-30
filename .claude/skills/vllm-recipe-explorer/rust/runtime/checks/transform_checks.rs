@@ -879,10 +879,6 @@ mod production_cases {
             ),
             ("vllm_log.rs", include_str!("../src/vllm_log.rs")),
             ("transform_api.rs", include_str!("../src/transform_api.rs")),
-            (
-                "transform_bench.rs",
-                include_str!("../src/transform_bench.rs"),
-            ),
             ("transform_cli.rs", include_str!("../src/transform_cli.rs")),
             (
                 "bin/rope_scaling_translate.rs",
@@ -895,10 +891,6 @@ mod production_cases {
             (
                 "bin/recipe_transform_api.rs",
                 include_str!("../src/bin/recipe_transform_api.rs"),
-            ),
-            (
-                "bin/recipe_transform_bench.rs",
-                include_str!("../src/bin/recipe_transform_bench.rs"),
             ),
         ];
         let mut found = Vec::new();
@@ -1160,98 +1152,6 @@ mod new_cases {
 }
 
 // ── the benchmark program ────────────────────────────────────────────────────────────────────────
-
-mod bench_cases {
-    use super::*;
-
-    fn rows(bundle: &Record, picks: &[usize], mutate: bool) -> String {
-        let mut rows = Vec::new();
-        for pick in picks {
-            let case = &items(member(bundle, "api"))[*pick];
-            let request = member(case, "request");
-            let mut expected = member(member(case, "original"), "value").clone();
-            if mutate {
-                if let Record::Object(map) = &mut expected {
-                    map.set("needed", Record::Bool(false));
-                    map.set("weights_gib", wire_string("changed"));
-                }
-            }
-            let mut row = Members::new();
-            row.set("metric", wire_string(&format!("case_{pick}")));
-            row.set(
-                "operation",
-                wire_string(&format!(
-                    "{}.{}",
-                    text_of(member(request, "owner")),
-                    text_of(member(request, "function"))
-                )),
-            );
-            row.set("args", member(request, "args").clone());
-            row.set("kwargs", member(request, "kwargs").clone());
-            row.set("expected", expected);
-            rows.push(Record::Object(row));
-        }
-        Record::Array(rows).dumps_ascii().expect("json")
-    }
-
-    fn run_bench(fixture: &Path, extra: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_recipe_transform_bench"))
-            .arg("--fixture")
-            .arg(fixture)
-            .args(extra)
-            .env_clear()
-            .stdin(Stdio::null())
-            .output()
-            .expect("run the benchmark")
-    }
-
-    #[test]
-    fn the_benchmark_checks_whole_values_first_and_reports_one_line_per_function() {
-        let bundle = load("bundle.json");
-        let area = PrivateDirectory::create("transform-bench-").expect("a private directory");
-        let good = area.path().join("good.json");
-        std::fs::write(&good, rows(&bundle, &[2, 95], false)).expect("a fixture");
-        let output = run_bench(&good, &["--rounds", "2", "--iterations", "3"]);
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let text = String::from_utf8(output.stdout).expect("text");
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 3, "{text}");
-        assert_eq!(lines[0], "{\"rounds\": 2, \"iterations\": 3}");
-        for (line, metric) in lines[1..].iter().zip(["case_2", "case_95"]) {
-            let report = loads_text(&PyStr::new(line)).expect("a row");
-            assert_eq!(text_of(member(&report, "metric")), metric);
-            assert_eq!(items(member(&report, "rounds")).len(), 2);
-        }
-        // A differing whole value (or one of another type) ends the run before any timer: no report at all.
-        let wrong = area.path().join("wrong.json");
-        std::fs::write(&wrong, rows(&bundle, &[2, 95], true)).expect("a fixture");
-        let output = run_bench(&wrong, &["--rounds", "2", "--iterations", "3"]);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr)
-            .contains("differs from the saved original result"));
-        // A failing call is an error, not a sample; an unknown operation or a bad option stops the run.
-        let failing = area.path().join("failing.json");
-        let failing_row = r#"[{"metric": "bad", "operation": "parse_vllm_log.parse_log", "args": [1], "kwargs": {}, "expected": {}}]"#;
-        std::fs::write(&failing, failing_row).expect("a fixture");
-        let output = run_bench(&failing, &[]);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        let unknown = area.path().join("unknown.json");
-        std::fs::write(
-            &unknown,
-            failing_row.replace("parse_vllm_log.parse_log", "parse_vllm_log.nothing"),
-        )
-        .expect("a fixture");
-        assert_eq!(run_bench(&unknown, &[]).status.code(), Some(1));
-        assert_eq!(run_bench(&good, &["--rounds", "0"]).status.code(), Some(2));
-    }
-}
 
 // ── the review delta: a literal NaN in the globals, and a standard input that was closed at start ─
 

@@ -37,7 +37,7 @@
 #        [--replace-native-run <old-id> --resource-request-id <approved-request>]
 #   bash single_serve_up.sh <config_name> --prepare-venv <empty-owned-dir>
 #        --staged-wheelhouse <dir> --uv <path> --expected-image-node <main|sub>
-# 종료코드: 0=서빙 READY 또는 venv PREPARED · 2=실행 방식 거부/단계 실패(정리됨) · 3=설정/통로 부재 · 4=RAM 게이트 거부 · 5=health 타임아웃(정리됨)
+# 종료코드의 의미는 .claude/rules/codes.tsv의 single_serve_up.sh 행을 참조한다.
 set -uo pipefail
 
 TAG="[single-up]"

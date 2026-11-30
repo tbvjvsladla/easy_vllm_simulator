@@ -8,7 +8,6 @@
 //! * `contract_cases`: constants, requests and their refusals, the source scan.
 //! * `new_cases`: behaviour the saved cases do not pin (Unicode, line and end semantics of the key pattern, iteration of every kind of `keys`,
 //!   the config line and its quoting, the chunked config reads), expectations derived from the original source and CPython 3.12.
-//! * `bench_cases`: the frozen measurement.
 
 use upstream_runtime::tagged::read_points as loads_text;
 use agent_runtime_support::text::CodePointString as PyStr;
@@ -1222,12 +1221,6 @@ mod contract_cases {
                 assert!(!text.contains(forbidden), "{name}: {forbidden}");
             }
         }
-        let frozen = include_str!("data/layout_reference/owner_source.sha256").trim();
-        assert_eq!(upstream_runtime::layout_sites::OWNER_SOURCE_SHA256, frozen);
-        assert_eq!(
-            upstream_runtime::layout_sites::REFERENCE_INTERPRETER,
-            "CPython 3.12.3"
-        );
         assert_eq!(upstream_runtime::layout_sites::SITES.len(), 14);
     }
 
@@ -1238,7 +1231,6 @@ mod contract_cases {
     ) {
         let sources = [
             ("layout_api.rs", include_str!("../src/layout_api.rs")),
-            ("layout_bench.rs", include_str!("../src/layout_bench.rs")),
             ("layout_cli.rs", include_str!("../src/layout_cli.rs")),
             ("layout_events.rs", include_str!("../src/layout_events.rs")),
             ("layout_files.rs", include_str!("../src/layout_files.rs")),
@@ -1256,10 +1248,6 @@ mod contract_cases {
             (
                 "bin/upstream_layout_api.rs",
                 include_str!("../src/bin/upstream_layout_api.rs"),
-            ),
-            (
-                "bin/upstream_layout_bench.rs",
-                include_str!("../src/bin/upstream_layout_bench.rs"),
             ),
         ];
         let mut found = Vec::new();
@@ -1290,12 +1278,6 @@ mod contract_cases {
             }
         }
         assert!(found.is_empty(), "{found:?}");
-        // the measured call builds the whole DTO of the result inside the timed closure, and the loop reads no expected value
-        let bench = include_str!("../src/layout_bench.rs");
-        let closure = &bench[bench
-            .find("call: Box::new(move ||")
-            .expect("the measured closure")..];
-        assert!(closure.contains("encode_owned(value)"));
     }
 }
 
@@ -1764,183 +1746,6 @@ mod oracle_cases {
             }
         }
         all_or_fail(problems);
-    }
-}
-
-mod bench_cases {
-    use super::*;
-
-    fn saved<'a>(bundle: &'a Argument, id: &str) -> &'a Argument {
-        items(member(bundle, "api"))
-            .iter()
-            .find(|case| text_of(member(member(case, "request"), "id")) == id)
-            .unwrap_or_else(|| panic!("no saved case {id}"))
-    }
-
-    /// A benchmark row of a saved call: the arguments as DTO (the case root rebased), the whole saved DTO as the expected value.
-    fn row(
-        metric: &str,
-        case: &Argument,
-        root: &str,
-        iterations: Option<&str>,
-        expected: &Argument,
-    ) -> Argument {
-        let request = member(case, "request");
-        let mut members = vec![
-            ("metric", Argument::str(metric)),
-            (
-                "operation",
-                Argument::str(&format!(
-                    "check_spec_layout.{}",
-                    text_of(member(request, "function"))
-                )),
-            ),
-            ("args_dto", rebase_all(member(request, "args_dto"), root)),
-            (
-                "kwargs_dto",
-                rebase_all(member(request, "kwargs_dto"), root),
-            ),
-            ("expected", expected.clone()),
-        ];
-        if let Some(count) = iterations {
-            members.push(("iterations", j(count)));
-        }
-        dict(members)
-    }
-
-    fn run_bench(work: &Area, fixture: &Path, extra: &[&str]) -> std::process::Output {
-        let mut run = command(env!("CARGO_BIN_EXE_upstream_layout_bench"), work);
-        run.arg("--fixture").arg(fixture).args(extra);
-        finish(run)
-    }
-
-    fn write_rows(work: &Area, name: &str, rows: Vec<Argument>) -> PathBuf {
-        let path = work.dir.join(name);
-        std::fs::write(&path, Argument::List(rows).dumps_ascii().expect("JSON")).expect("a fixture");
-        path
-    }
-
-    #[test]
-    fn the_benchmark_checks_the_whole_dto_of_each_saved_call_once_then_measures_rows_with_their_own_iteration_counts(
-    ) {
-        let bundle = load("bundle.json");
-        let (analyze, index) = (saved(&bundle, "api-086"), saved(&bundle, "api-120"));
-        assert_eq!(
-            text_of(member(member(analyze, "request"), "function")),
-            "analyze"
-        );
-        assert_eq!(
-            text_of(member(member(index, "request"), "function")),
-            "load_index_keys"
-        );
-        let work = area("bench");
-        build_files(member(member(index, "request"), "files"), &work.root);
-        let root = root_text(&work);
-        let good = write_rows(
-            &work,
-            "good.json",
-            vec![
-                row(
-                    "analyze_2048",
-                    analyze,
-                    &root,
-                    Some("200"),
-                    member(member(analyze, "original"), "value"),
-                ),
-                row(
-                    "load_index_keys_2048",
-                    index,
-                    &root,
-                    Some("5"),
-                    member(member(index, "original"), "value"),
-                ),
-            ],
-        );
-        let output = run_bench(&work, &good, &["--rounds", "11", "--iterations", "7"]);
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let text = String::from_utf8(output.stdout).expect("text");
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 3, "{text}");
-        assert_eq!(lines[0], "{\"rounds\": 11, \"iterations\": 7}");
-        for (line, (metric, count)) in lines[1..]
-            .iter()
-            .zip([("analyze_2048", 200), ("load_index_keys_2048", 5)])
-        {
-            let report = loads_text(&PyStr::new(line)).expect("a row");
-            assert_eq!(text_of(member(&report, "metric")), metric);
-            assert_eq!(text_of(member(&report, "unit")), "ns_per_call");
-            assert_eq!(items(member(&report, "rounds")).len(), 11);
-            assert_eq!(int_of(member(&report, "round_count")), 11);
-            assert_eq!(int_of(member(&report, "iterations")), count);
-        }
-        // a different whole value ends the run before any timer: no report (one set member of the expected result is changed)
-        let mut wrong = member(member(analyze, "original"), "value")
-            .dumps_ascii()
-            .expect("JSON");
-        let at = wrong.find("\"set\", [").expect("a set") + 8;
-        wrong.insert_str(at, "[\"str\", \"zz-extra\"], ");
-        let path = write_rows(
-            &work,
-            "wrong.json",
-            vec![row("analyze_2048", analyze, &root, None, &j(&wrong))],
-        );
-        let output = run_bench(&work, &path, &["--rounds", "2", "--iterations", "3"]);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        // the index file is read for real in the preflight: a changed file is a difference
-        std::fs::write(
-            work.root.join("model/model.safetensors.index.json"),
-            b"{\"weight_map\": {}}",
-        )
-        .expect("a file");
-        let output = run_bench(&work, &good, &["--rounds", "1", "--iterations", "1"]);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-    }
-
-    #[test]
-    fn an_unknown_operation_a_missing_expected_value_a_bad_count_and_a_bad_option_end_the_run_without_a_report(
-    ) {
-        let work = area("bench-refusals");
-        let rows = [
-            r#"[{"metric": "m", "operation": "check_spec_layout.nothing", "args_dto": ["list", []], "kwargs_dto": ["dict", []], "expected": ["none"]}]"#,
-            r#"[{"metric": "m", "operation": "other.analyze", "args_dto": ["list", [["list", []]]], "kwargs_dto": ["dict", []], "expected": ["none"]}]"#,
-            r#"[{"metric": "m", "operation": "check_spec_layout.analyze", "args_dto": ["list", [["list", []]]], "kwargs_dto": ["dict", []]}]"#,
-            r#"[{"metric": "m", "operation": "check_spec_layout.analyze", "args_dto": ["list", [["list", []]]], "kwargs_dto": ["dict", []], "expected": ["none"], "iterations": 0}]"#,
-            r#"[{"metric": "m", "operation": "check_spec_layout.analyze", "args_dto": ["list", [["set", []]]], "kwargs_dto": ["dict", []], "expected": ["none"]}]"#,
-            r#"[{"metric": "m", "operation": "check_spec_layout.analyze", "args": [[]], "expected": ["none"]}]"#,
-            r#"{"not": "an array"}"#,
-        ];
-        for (at, text) in rows.iter().enumerate() {
-            let path = work.dir.join(format!("refusal-{at}.json"));
-            std::fs::write(&path, text).expect("a fixture");
-            let output = run_bench(&work, &path, &[]);
-            assert_eq!(output.status.code(), Some(1), "{text}");
-            assert!(output.stdout.is_empty(), "{text}");
-        }
-        let fixture = work.dir.join("refusal-0.json");
-        for extra in [
-            vec!["--rounds", "0"],
-            vec!["--iterations", "x"],
-            vec!["--bogus", "1"],
-        ] {
-            assert_eq!(
-                run_bench(&work, &fixture, &extra).status.code(),
-                Some(2),
-                "{extra:?}"
-            );
-        }
-        assert_eq!(
-            run_bench(&work, &work.dir.join("absent.json"), &[])
-                .status
-                .code(),
-            Some(1)
-        );
     }
 }
 

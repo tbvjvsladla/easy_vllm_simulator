@@ -836,14 +836,13 @@ fn sub_runner_delivered_subcommands() {
     write(&work.join("docs/owner.md"), "canonical .claude/skills/upstream-version-watch/scripts/old_tool.sh\nalso ./.claude/skills/upstream-version-watch/scripts/old_tool.sh\n");
     write(&work.join("docs/other.md"), "scripts/old_tool.sh.bak xscripts/old_tool.sh\n");
     write(&work.join(".claude/rust/policy-gate/checks/t.rs"), "// scripts/old_tool.sh\n");
-    write(&work.join(".claude/rust/parity/cases/c.json"), "\"scripts/old_tool.sh\"\n");
     std::fs::create_dir_all(work.join("docs/dir")).unwrap();
-    let list = "docs/a.md\ndocs/crlf.md\ndocs/owner.md\ndocs/other.md\n.claude/rust/policy-gate/checks/t.rs\n.claude/rust/parity/cases/c.json\ndocs/absent.md\ndocs/dir\n";
+    let list = "docs/a.md\ndocs/crlf.md\ndocs/owner.md\ndocs/other.md\n.claude/rust/policy-gate/checks/t.rs\ndocs/absent.md\ndocs/dir\n";
     let out = sr(&["retirement-scan", stale], Some(list));
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let so = text(&out.stdout);
     let mut lines = so.lines();
-    assert_eq!(lines.next(), Some("6"), "{so:?}");
+    assert_eq!(lines.next(), Some("5"), "{so:?}");
     let mut hits: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
     hits.sort();
     assert_eq!(hits, ["docs/a.md:2:see scripts/old_tool.sh here", "docs/crlf.md:2:run scripts/old_tool.sh"]);

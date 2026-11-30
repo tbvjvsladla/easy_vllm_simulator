@@ -17,7 +17,6 @@
 //!   abort, end of input and malformed acknowledgements, and what the machine was asked after each stop.
 //! * `system_cases` runs the file parser at chunk edges (the saved expectations come from one stdlib probe of the language
 //!   primitive, never of the original module) and the real timeout, kill and reap of the helper runner with harmless commands.
-//! * `bench_cases` runs the benchmark program on a tiny schedule (diagnostic children, never the official measurement).
 
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::parse as loads_text;
@@ -766,7 +765,6 @@ mod production_cases {
         let sources = [
             ("memory.rs", include_str!("../src/memory.rs")),
             ("memory_api.rs", include_str!("../src/memory_api.rs")),
-            ("memory_bench.rs", include_str!("../src/memory_bench.rs")),
             ("memory_cli.rs", include_str!("../src/memory_cli.rs")),
             (
                 "memory_selftest.rs",
@@ -784,10 +782,6 @@ mod production_cases {
             (
                 "bin/recipe_memory_api.rs",
                 include_str!("../src/bin/recipe_memory_api.rs"),
-            ),
-            (
-                "bin/recipe_memory_bench.rs",
-                include_str!("../src/bin/recipe_memory_bench.rs"),
             ),
         ];
         let mut found = Vec::new();
@@ -1945,107 +1939,3 @@ mod startup_cases {
 }
 
 // ── the benchmark program ────────────────────────────────────────────────────────────────────────
-
-mod bench_cases {
-    use super::*;
-
-    fn api_original(bundle: &Record, number: usize) -> Record {
-        member(&items(member(bundle, "api"))[number], "original").clone()
-    }
-
-    fn fixture_text(bundle: &Record, meminfo: &Path, mutated: bool) -> String {
-        let pure = api_original(bundle, 6);
-        let mut value = member(&pure, "value").clone();
-        if mutated {
-            if let Record::Object(map) = &mut value {
-                map.set("required_mib", integer(1));
-            }
-        }
-        let io = api_original(bundle, 113);
-        let rows = loads_text(&PyStr::new(&format!(
-            "[{{\"metric\": \"pure\", \"operation\": \"preload_ram_gate.gate\", \"args\": [1], \"kwargs\": {{}}, \"context\": {{\"mem\": 20480}}, \"expected\": {}}}, {{\"metric\": \"io\", \"operation\": \"preload_ram_gate.mem_available_mib\", \"args\": [], \"kwargs\": {{}}, \"context\": {{\"meminfo_file\": {}}}, \"expected\": {}}}]",
-            value.dumps_ascii().expect("json"),
-            wire_string(meminfo.to_str().expect("a path")).dumps_ascii().expect("json"),
-            member(&io, "value").dumps_ascii().expect("json"),
-        )))
-        .expect("the fixture rows");
-        rows.dumps_ascii().expect("json")
-    }
-
-    fn meminfo_file(bundle: &Record, area: &Path) -> PathBuf {
-        let case = &items(member(bundle, "api"))[113];
-        let entries = expected_tree(bundle, member(case, "before"));
-        let (_, (_, _, bytes)) = entries
-            .iter()
-            .find(|(path, _)| path.as_str() == "meminfo")
-            .expect("the saved meminfo");
-        let path = area.join("meminfo");
-        std::fs::write(&path, bytes).expect("a file");
-        path
-    }
-
-    fn run_bench(fixture: &Path, extra: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_recipe_memory_bench"))
-            .arg("--fixture")
-            .arg(fixture)
-            .args(extra)
-            .env_clear()
-            .stdin(Stdio::null())
-            .output()
-            .expect("run the benchmark")
-    }
-
-    #[test]
-    fn the_benchmark_reports_controlled_timings_only_after_every_value_matched() {
-        let bundle = load("bundle.json");
-        let area = PrivateDirectory::create("memory-bench-").expect("a private directory");
-        let meminfo = meminfo_file(&bundle, area.path());
-        let fixture = area.path().join("fixture.json");
-        std::fs::write(&fixture, fixture_text(&bundle, &meminfo, false)).expect("a fixture");
-        let output = run_bench(&fixture, &["--rounds", "2", "--iterations", "3"]);
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let text = String::from_utf8(output.stdout).expect("text");
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 3, "{text}");
-        assert_eq!(lines[0], "{\"rounds\": 2, \"iterations\": 3}");
-        for (line, metric) in lines[1..].iter().zip(["pure", "io"]) {
-            let row = loads_text(&PyStr::new(line)).expect("a report row");
-            assert_eq!(text_of(member(&row, "metric")), metric);
-            assert_eq!(text_of(member(&row, "unit")), "ns_per_call");
-            assert!(same_record(member(&row, "round_count"), &integer(2)));
-            assert_eq!(items(member(&row, "rounds")).len(), 2);
-        }
-        // A value that differs from the saved one ends the run before any timer: no report, status 1.
-        std::fs::write(
-            area.path().join("wrong.json"),
-            fixture_text(&bundle, &meminfo, true),
-        )
-        .expect("a fixture");
-        let output = run_bench(
-            &area.path().join("wrong.json"),
-            &["--rounds", "2", "--iterations", "3"],
-        );
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr)
-            .contains("differs from the saved original result"));
-        // A machine that is not exactly one of the two controlled shapes is refused.
-        let both = fixture_text(&bundle, &meminfo, false).replace(
-            "{\"mem\": 20480}",
-            "{\"mem\": 20480, \"meminfo_file\": \"/x\"}",
-        );
-        std::fs::write(area.path().join("both.json"), both).expect("a fixture");
-        let output = run_bench(&area.path().join("both.json"), &[]);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr)
-            .contains("the context is exactly one of mem, meminfo_file"));
-        let output = run_bench(&area.path().join("both.json"), &["--rounds", "0"]);
-        assert_eq!(output.status.code(), Some(2));
-    }
-}

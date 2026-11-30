@@ -5,13 +5,10 @@
 
 pub mod anchor;
 pub mod api;
-pub mod bench;
 pub mod classifier;
 pub mod classifier_api;
-pub mod classifier_bench;
 pub mod classifier_cli;
 pub mod cleanup_api;
-pub mod cleanup_bench;
 pub mod cleanup_cli;
 pub mod cleanup_docker;
 pub mod cleanup_events;
@@ -22,7 +19,6 @@ pub mod cli;
 pub mod cliparse;
 pub mod escalation;
 pub mod escalation_api;
-pub mod escalation_bench;
 pub mod escalation_bridge;
 pub mod escalation_cli;
 #[cfg(feature = "fixture")]
@@ -30,7 +26,6 @@ pub mod escalation_fixture;
 pub mod estimate_vram;
 pub mod feedback;
 pub mod functional_api;
-pub mod functional_bench;
 pub mod functional_cli;
 #[cfg(feature = "fixture")]
 pub mod functional_fixture;
@@ -38,12 +33,10 @@ pub mod functional_http;
 pub mod functional_smoke;
 pub mod generation_api;
 pub mod gmu_roles_selftest;
-pub mod generation_bench;
 pub mod generation_cli;
 pub mod hf_http;
 pub mod memory;
 pub mod memory_api;
-pub mod memory_bench;
 pub mod memory_cli;
 #[cfg(feature = "fixture")]
 pub mod memory_fixture;
@@ -51,7 +44,6 @@ pub mod memory_selftest;
 pub mod memory_session;
 pub mod memory_system;
 pub mod model_api;
-pub mod model_bench;
 pub mod model_card;
 pub mod model_cli;
 pub mod model_config;
@@ -72,7 +64,6 @@ pub mod run_trial_cli;
 pub mod run_trial_session;
 pub mod simlog;
 pub mod simlog_api;
-pub mod simlog_bench;
 #[cfg(feature = "fixture")]
 pub mod simlog_fixture;
 pub mod simulate_math;
@@ -81,7 +72,6 @@ pub mod terminal;
 pub mod tls_trust;
 pub mod tls_verify;
 pub mod transform_api;
-pub mod transform_bench;
 pub mod transform_cli;
 #[cfg(feature = "fixture")]
 pub mod transform_fixture;

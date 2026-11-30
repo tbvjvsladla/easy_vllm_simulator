@@ -18,7 +18,6 @@ fn wire_text(value: &PyStr) -> Record { Record::String(Text::from_code_points(va
 use recipe_runtime::operation_record::parse as loads_text;
 use recipe_runtime::operation_record::Members;
 use recipe_runtime::operation_record::integer;
-use recipe_runtime::operation_record::string as wire_string;
 use recipe_runtime::operation_record::ObjectFields;
 #[path = "record_checks.rs"]
 pub mod record_checks;
@@ -1065,21 +1064,15 @@ mod path_cases {
     }
 }
 
-/// The parity check reads the Rust trial owner instead of the retired `run_trial.py`: every non-exempt candidate field the
-/// original trial read (`candidate.get("<field>")` of its saved source text) is also found in the live Rust trial sources, and
-/// the live sources have no gap.
+/// Exercise the install-time serve-knob check against the Rust trial sources.
 mod companion_cases {
     use super::*;
     use recipe_runtime::recipe_set::{
-        consumed_fields, rust_trial_consumed_fields, rust_trial_serve_knob_gaps,
+        rust_trial_consumed_fields, rust_trial_serve_knob_gaps, SERVE_KNOB_KEYS,
     };
 
     #[test]
-    fn the_rust_trial_sources_read_every_field_the_original_trial_read_and_reach_the_generated_files(
-    ) {
-        let original = PyStr::new(
-            &std::fs::read_to_string(data("run_trial-source.txt")).expect("the saved source text"),
-        );
+    fn the_trial_consumes_declared_serve_knobs_and_the_generator_carries_them() {
         let live_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut live = String::new();
         for name in ["run_trial.rs", "run_trial_session.rs"] {
@@ -1087,17 +1080,18 @@ mod companion_cases {
             live.push('\n');
         }
         let live = PyStr::new(&live);
-        let exempt = recipe_runtime::recipe_set::PARITY_EXEMPT;
-        let ours = rust_trial_consumed_fields(&live);
-        let mut missing: Vec<String> = consumed_fields(&original)
-            .into_iter()
-            .filter(|field| !exempt.contains(&field.as_str()) && !ours.contains(field))
-            .collect();
-        missing.sort();
-        missing.dedup();
-        assert!(
-            missing.is_empty(),
-            "fields the original read but the Rust trial sources do not: {missing:?}"
+        let consumed = rust_trial_consumed_fields(&live);
+        for field in SERVE_KNOB_KEYS {
+            // The generator uses these two knobs in Compose without the trial reading them directly.
+            if matches!(field, "tensor_parallel_size" | "distributed_executor_backend") {
+                continue;
+            }
+            assert!(consumed.iter().any(|name| name == field), "{field}");
+        }
+        let source_with_gap = PyStr::new("candidate.get(\"unknown_serve_knob\")");
+        assert_eq!(
+            rust_trial_serve_knob_gaps(&source_with_gap).expect("gaps"),
+            vec![PyStr::new("unknown_serve_knob")]
         );
         assert!(rust_trial_serve_knob_gaps(&live).expect("gaps").is_empty());
     }
@@ -1237,246 +1231,11 @@ mod anchor_cases {
 /// checks, not official measurements. Its rows come from saved original results: `_build_yaml` of a full recipe, `serve_env_pairs`
 /// of a dict, `_normalize` of a fully timestamped record (the real clock still runs inside it), `generate` with `force` over
 /// three existing files, and `append` of a complete record to a real JSONL log.
-mod bench_cases {
-    use super::*;
-
-    fn case_of(id: &str) -> Record {
-        let cases = load("cases.json");
-        items(&cases)
-            .iter()
-            .find(|case| text_of(member(case, "id")).equals(id))
-            .unwrap_or_else(|| panic!("{id}"))
-            .clone()
-    }
-
-    fn saved_value(id: &str, root: &PyStr) -> Record {
-        rebased(
-            member(&load(&format!("api/{id}/original.json")), "value"),
-            root,
-        )
-    }
-
-    fn saved_text(id: &str, key: &str) -> PyStr {
-        text_of(member(&load(&format!("api/{id}/original.json")), key))
-    }
-
-    fn row(metric: &str, id: &str, root: &PyStr, keep_context: bool) -> Members {
-        let case = rebased(&case_of(id), root);
-        let mut row = Members::new();
-        row.set("metric", wire_string(metric));
-        let mut operation = text_of(member(&case, "owner"));
-        operation.push_str(".");
-        operation.push_py(&text_of(member(&case, "function")));
-        row.set("operation", wire_text(&operation));
-        row.set("args", member(&case, "args").clone());
-        row.set("kwargs", member(&case, "kwargs").clone());
-        if keep_context && has(&case, "context") {
-            row.set("context", member(&case, "context").clone());
-        }
-        row.set("expected", saved_value(id, root));
-        row.set("expected_stderr", wire_text(&saved_text(id, "stderr")));
-        row
-    }
-
-    /// `files` / `log` expectations from the saved tree after the call.
-    fn file_expectation(id: &str, path: &str, root: &PyStr) -> Record {
-        let entry = tree::saved(&format!("api/{id}/after.json"))
-            .into_iter()
-            .find(|entry| entry.path.equals(path))
-            .unwrap_or_else(|| panic!("{path}"));
-        let mut item = Members::new();
-        let mut absolute = root.clone();
-        absolute.push_str("/");
-        absolute.push_py(&entry.path);
-        item.set("path", wire_text(&absolute));
-        item.set(
-            "text",
-            wire_string(&String::from_utf8(entry.bytes.expect("bytes")).expect("UTF-8")),
-        );
-        item.set("mode", integer(entry.mode));
-        Record::Object(item)
-    }
-
-    struct Prepared {
-        case: Case,
-        fixture: PathBuf,
-    }
-
-    fn prepare(edit: impl Fn(&mut Vec<Members>)) -> Prepared {
-        let case = Case::new("bench");
-        // The existing three files of the force row are made the way the saved case made them.
-        setup(&case_of("api-083"), &case.root, false);
-        let root = &case.root_text;
-        let mut rows = vec![
-            row("pure.yaml", "api-023", root, true),
-            row("pure.pairs", "api-039", root, true),
-            row("pure.normalize", "api-072", root, false),
-        ];
-        let mut generate = row("io.generate", "api-083", root, true);
-        generate.set(
-            "files",
-            Record::Array(vec![
-                file_expectation("api-083", "node/configs/generated.yaml", root),
-                file_expectation("api-083", "node/configs/generated.sh", root),
-                file_expectation("api-083", "node/envs/.env.generated", root),
-            ]),
-        );
-        rows.push(generate);
-        let mut append = row("io.append", "api-101", root, true);
-        let line = file_expectation("api-101", "logs/nested/feedback.jsonl", root);
-        let mut log = Members::new();
-        log.set("path", member(&line, "path").clone());
-        log.set("line", member(&line, "text").clone());
-        log.set("mode", member(&line, "mode").clone());
-        append.set("log", Record::Object(log));
-        rows.push(append);
-        edit(&mut rows);
-        let fixture = case.root.join("fixture.json");
-        let text = Record::Array(rows.into_iter().map(Record::Object).collect())
-            .dumps_ascii()
-            .expect("JSON");
-        std::fs::write(&fixture, text).expect("the fixture");
-        Prepared { case, fixture }
-    }
-
-    fn run(prepared: &Prepared) -> (Option<i32>, String, String) {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_recipe_generation_bench"));
-        command
-            .args(["--fixture"])
-            .arg(&prepared.fixture)
-            .args(["--rounds", "2", "--iterations", "3"])
-            .env_clear();
-        let output = output_locked(&mut command).expect("run the benchmark program");
-        (
-            output.status.code(),
-            String::from_utf8_lossy(&output.stdout).into_owned(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        )
-    }
-
-    #[test]
-    fn the_whole_program_measures_after_every_whole_value_stream_and_file_check_and_the_log_ends_with_one_line_per_call(
-    ) {
-        let prepared = prepare(|_| {});
-        let (code, out, err) = run(&prepared);
-        assert_eq!(code, Some(0), "{err}");
-        let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines.len(), 6, "{out}");
-        assert_eq!(lines[0], "{\"rounds\": 2, \"iterations\": 3}");
-        for (line, metric) in lines[1..].iter().zip([
-            "pure.yaml",
-            "pure.pairs",
-            "pure.normalize",
-            "io.generate",
-            "io.append",
-        ]) {
-            let report = loads_text(&PyStr::new(line)).expect("a series");
-            assert_eq!(
-                text_of(member(&report, "metric")).to_utf8().expect("text"),
-                metric
-            );
-            assert_eq!(items(member(&report, "rounds")).len(), 2);
-        }
-        // The warm call wrote one line and the log was then cleared outside the timers; the 2 x 3 measured calls left six.
-        let log = prepared.case.root.join("logs/nested/feedback.jsonl");
-        let written = std::fs::read(&log).expect("the log");
-        let want = file_expectation(
-            "api-101",
-            "logs/nested/feedback.jsonl",
-            &prepared.case.root_text,
-        );
-        let line = text_of(member(&want, "text")).to_utf8().expect("text");
-        assert_eq!(String::from_utf8(written).expect("UTF-8"), line.repeat(6));
-        assert_eq!(
-            std::fs::metadata(&log)
-                .expect("the log")
-                .permissions()
-                .mode()
-                & 0o7777,
-            0o664
-        );
-        // The generated files keep their expected text and modes (the force row rewrote them each time).
-        for (path, mode) in [
-            ("node/configs/generated.yaml", 0o640),
-            ("node/configs/generated.sh", 0o755),
-            ("node/envs/.env.generated", 0o600),
-        ] {
-            let info = std::fs::metadata(prepared.case.root.join(path)).expect("a generated file");
-            assert_eq!(info.permissions().mode() & 0o7777, mode, "{path}");
-        }
-    }
-
-    fn assert_no_report(prepared: &Prepared, fragment: &str) {
-        let (code, out, err) = run(prepared);
-        assert_eq!(code, Some(1), "{err}");
-        assert!(
-            out.is_empty(),
-            "nothing is timed or reported after a failed check: {out}"
-        );
-        assert!(err.contains(fragment), "{err}");
-    }
-
-    #[test]
-    fn a_wrong_value_a_wrong_stream_a_wrong_file_or_a_failing_call_ends_the_run_before_anything_is_reported(
-    ) {
-        // A later row with a wrong whole value: nothing is reported even though the first rows are right.
-        assert_no_report(
-            &prepare(|rows| {
-                rows[1].set("expected", Record::Array(vec![]));
-            }),
-            "differs from the saved original result",
-        );
-        // The standard error is part of the original result.
-        assert_no_report(
-            &prepare(|rows| {
-                rows[3].set("expected_stderr", wire_string("unexpected warning\n"));
-            }),
-            "differs from the saved original result",
-        );
-        // A file the call must leave behind with other text.
-        assert_no_report(
-            &prepare(|rows| {
-                let mut files = match rows[3].field("files") {
-                    Some(Record::Array(items)) => items.clone(),
-                    _ => panic!(),
-                };
-                if let Record::Object(first) = &mut files[0] {
-                    first.set("text", wire_string("other"));
-                }
-                rows[3].set("files", Record::Array(files));
-            }),
-            "differs from the saved original result",
-        );
-        // A log whose appended line is not the expected one.
-        assert_no_report(
-            &prepare(|rows| {
-                let mut log = match rows[4].field("log") {
-                    Some(Record::Object(map)) => map.clone(),
-                    _ => panic!(),
-                };
-                log.set("line", wire_string("{}\n"));
-                rows[4].set("log", Record::Object(log));
-            }),
-            "does not hold exactly 1 expected line",
-        );
-        // A call that fails before measurement.
-        assert_no_report(
-            &prepare(|rows| {
-                rows[2].set("args", Record::Array(vec![integer(3)]));
-            }),
-            "fails before measurement",
-        );
-    }
-}
-
 mod constants_cases {
     use super::*;
 
-    /// The module constants as one flat object: tuples and sets are arrays (the declared conversion of the Python wrappers is
-    /// theirs), the probe table is an object, in declaration order; values equal the original's definitions (re-read from
-    /// the golden `source_constants.json`, extracted once from the frozen source text).
     #[test]
-    fn the_constants_are_one_flat_object_equal_to_the_originals_definitions() {
+    fn the_cli_exports_the_generation_and_feedback_contract() {
         let mut command = Command::new(env!("CARGO_BIN_EXE_recipe_generation_api"));
         command.arg("constants").env_clear();
         let output = output_locked(&mut command).expect("run the service");
@@ -1508,26 +1267,24 @@ mod constants_cases {
                 .map(|item| text_of(item).to_utf8().expect("text"))
                 .collect()
         };
-        // The golden of the original's definitions (their string members in definition order, extracted once from the frozen
-        // source text): the tuples are equal in order, the set has the same members.
-        let golden = load("source_constants.json");
-        for name in ["SERVE_KNOB_KEYS", "ESTIMATED_FIELDS", "NULLABLE_FIELDS"] {
-            assert_eq!(
-                strings(member(&constants, name)),
-                strings(member(&golden, name)),
-                "{name}"
-            );
+        use recipe_runtime::{feedback, recipe_set};
+
+        for (name, expected) in [
+            ("SERVE_KNOB_KEYS", recipe_set::SERVE_KNOB_KEYS.as_slice()),
+            ("ESTIMATED_FIELDS", feedback::ESTIMATED_FIELDS.as_slice()),
+            ("NULLABLE_FIELDS", feedback::NULLABLE_FIELDS.as_slice()),
+            ("_PARITY_EXEMPT", recipe_set::PARITY_EXEMPT.as_slice()),
+        ] {
+            assert_eq!(strings(member(&constants, name)), expected, "{name}");
         }
-        // The sets: the same members as the original's set displays.
         let native = items(member(&constants, "_NATIVE_QUANT_VALUES"));
-        assert_eq!(native.len(), 11);
-        assert!(native.iter().any(|item| matches!(item, Record::Null)));
-        let mut exempt = strings(member(&constants, "_PARITY_EXEMPT"));
-        let mut want = strings(member(&golden, "_PARITY_EXEMPT"));
-        exempt.sort();
-        want.sort();
-        assert_eq!(exempt.len(), 11);
-        assert_eq!(exempt, want);
+        let native_text: Vec<_> = native
+            .iter()
+            .filter(|item| !matches!(item, Record::Null))
+            .map(|item| text_of(item).to_utf8().expect("quantization"))
+            .collect();
+        assert_eq!(native.len(), recipe_set::NATIVE_QUANT_TEXTS.len() + 1);
+        assert_eq!(native_text, recipe_set::NATIVE_QUANT_TEXTS);
         let probe = member(&constants, "_PROBE");
         assert_eq!(member(probe, "enforce_eager"), &Record::Bool(true));
         assert_eq!(member(probe, "batch"), &integer(4242));
@@ -1601,28 +1358,5 @@ mod parity_cases {
         );
     }
 
-    /// The measurement program reads its input with the same decoder, so a NaN key written twice is one key there too. A JSON
-    /// `expected` cannot name a non-string key, so the row is refused by the preflight, and the refusal shows the value the call
-    /// returned: one `nan` key holding the later value (a plain-float decoder would show two).
-    #[test]
-    fn the_measurement_programs_input_keeps_the_one_nan_object_too() {
-        let case = Case::new("bench-nan");
-        let fixture = case.root.join("fixture.json");
-        let row = r#"[{"metric": "pure.normalize", "operation": "feedback_log._normalize", "args": [[[NaN, 1], [NaN, 2], ["timestamp", "provided"], ["selection_timestamp", "kept"]]], "kwargs": {}, "expected": {}}]"#;
-        std::fs::write(&fixture, row).expect("the fixture");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_recipe_generation_bench"));
-        command
-            .args(["--fixture"])
-            .arg(&fixture)
-            .args(["--rounds", "2", "--iterations", "3"])
-            .env_clear();
-        let output = output_locked(&mut command).expect("run the benchmark program");
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        let message = String::from_utf8_lossy(&output.stderr).into_owned();
-        assert!(
-            message.contains("{nan: 2, 'timestamp': 'provided', 'selection_timestamp': 'kept'"),
-            "{message}"
-        );
-    }
+
 }

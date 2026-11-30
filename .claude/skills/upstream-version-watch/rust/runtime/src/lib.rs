@@ -3,7 +3,6 @@
 //! The typed call protocol keeps its tuple, byte and key distinctions at the service boundary.
 
 pub mod api;
-pub mod bench;
 pub mod branch_sync_selftest;
 pub mod budget_preflight;
 pub mod business;
@@ -20,7 +19,6 @@ pub mod host;
 pub mod http_direct;
 pub mod jsonl_program;
 pub mod layout_api;
-pub mod layout_bench;
 pub mod layout_cli;
 pub mod layout_events;
 pub mod layout_files;
@@ -65,7 +63,6 @@ pub mod torch_main;
 pub mod torch_pin;
 pub mod torch_traceback;
 pub mod version_api;
-pub mod version_bench;
 pub mod wheel_api;
 pub mod wheel_asset;
 pub mod wheel_cli;

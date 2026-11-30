@@ -11,7 +11,6 @@
 //!   after. Only the token `@CASE@` is rebased. The original is never run. The four interop helper cases belong to the Python layer.
 //! * `production_cases`: the installed programs (the layout the skill root and the asset are derived from).
 //! * `session_cases`: the loader session with a scripted caller.
-//! * `bench_cases`: the benchmark program on a tiny schedule (diagnostic children).
 
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::parse as loads_text;
@@ -962,10 +961,6 @@ mod production_cases {
                 include_str!("../src/escalation_api.rs"),
             ),
             (
-                "escalation_bench.rs",
-                include_str!("../src/escalation_bench.rs"),
-            ),
-            (
                 "escalation_bridge.rs",
                 include_str!("../src/escalation_bridge.rs"),
             ),
@@ -980,10 +975,6 @@ mod production_cases {
             (
                 "bin/recipe_escalation_api.rs",
                 include_str!("../src/bin/recipe_escalation_api.rs"),
-            ),
-            (
-                "bin/recipe_escalation_bench.rs",
-                include_str!("../src/bin/recipe_escalation_bench.rs"),
             ),
         ];
         let mut found = Vec::new();
@@ -1214,135 +1205,6 @@ mod session_cases {
 }
 
 // ── the benchmark program ────────────────────────────────────────────────────────────────────────
-
-mod bench_cases {
-    use super::*;
-
-    fn row(bundle: &Record, provider: &str, mutate: bool) -> String {
-        let case = &items(member(bundle, "api"))[57];
-        let request = member(case, "request");
-        let mut expected = without(
-            member(case, "original"),
-            &[
-                "trace",
-                "rpc",
-                "globals_before",
-                "globals_after",
-                "id",
-                "kind",
-                "stdout",
-                "stderr",
-                "args_after",
-                "kwargs_after",
-            ],
-        );
-        let expected_value = match &mut expected {
-            Record::Object(map) => map.field("value").cloned().expect("a value"),
-            _ => panic!("a record"),
-        };
-        let mut expected_value = expected_value;
-        if mutate {
-            if let Record::Object(map) = &mut expected_value {
-                map.set("predicate_1", Record::Bool(true));
-            }
-        }
-        let text = |value: &Record| value.dumps_ascii().expect("json");
-        format!(
-            "[{{\"metric\": \"judge\", \"operation\": \"escalation_predicate.judge\", \"args\": {}, \"kwargs\": {}, \"provider\": {provider}, \"expected\": {}}}]",
-            text(member(request, "args")),
-            text(member(request, "kwargs")),
-            text(&expected_value)
-        )
-    }
-
-    fn run_bench(fixture: &Path, extra: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_recipe_escalation_bench"))
-            .arg("--fixture")
-            .arg(fixture)
-            .args(extra)
-            .env_clear()
-            .env("CLASSIFY_CELL_API_BIN", canonical_elf())
-            .stdin(Stdio::null())
-            .output()
-            .expect("run the benchmark")
-    }
-
-    #[test]
-    fn the_benchmark_checks_whole_values_first_and_counts_launcher_runs_without_a_growing_trace() {
-        let bundle = load("bundle.json");
-        let area = PrivateDirectory::create("escalation-bench-").expect("a private directory");
-        installed_layout(
-            &bundle,
-            area.path(),
-            env!("CARGO_BIN_EXE_recipe_escalation_bench"),
-        );
-        let asset = area
-            .path()
-            .join("skills/adversarial-benchmark/scripts/classify_cell_native.py");
-        let fixed = row(
-            &bundle,
-            r#"{"kind": "fixed-classifier", "kill_event_kinds": ["watchdog_kill_ack", "thermal_kill_ack", "earlyoom_kill"]}"#,
-            false,
-        );
-        let canonical = row(
-            &bundle,
-            &format!(
-                "{{\"kind\": \"canonical-classifier\", \"classifier\": {}}}",
-                wire_string(asset.to_str().expect("a path"))
-                    .dumps_ascii()
-                    .expect("json")
-            ),
-            false,
-        );
-        for (name, fixture, runs) in [
-            ("fixed", fixed, 0usize),
-            ("canonical", canonical, 1 + 2 * 3),
-        ] {
-            let path = area.path().join(format!("{name}.json"));
-            std::fs::write(&path, fixture).expect("a fixture");
-            let output = run_bench(&path, &["--rounds", "2", "--iterations", "3"]);
-            assert_eq!(
-                output.status.code(),
-                Some(0),
-                "{name}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let text = String::from_utf8(output.stdout).expect("text");
-            let lines: Vec<&str> = text.lines().collect();
-            assert_eq!(lines.len(), 2, "{text}");
-            assert_eq!(lines[0], "{\"rounds\": 2, \"iterations\": 3}");
-            let report = loads_text(&PyStr::new(lines[1])).expect("a row");
-            let counts = member(&report, "dependency_counts");
-            let number = |scope: &str, key: &str| match member(member(counts, scope), key) {
-                Record::Integer(value) => value.parse::<usize>().expect("a count"),
-                other => panic!("{}", other.repr()),
-            };
-            assert_eq!(
-                (
-                    number("preflight", "launcher_runs"),
-                    number("loop", "launcher_runs")
-                ),
-                (runs.min(1), runs - runs.min(1)),
-                "{name}"
-            );
-            assert_eq!(number("loop", "succeeded"), number("loop", "launcher_runs"));
-            assert_eq!(
-                text_of(member(&report, "provider")),
-                format!("{name}-classifier")
-            );
-        }
-        // A differing whole value ends the run before any timer: no report.
-        let wrong = area.path().join("wrong.json");
-        std::fs::write(&wrong, row(&bundle, r#"{"kind": "fixed-classifier", "kill_event_kinds": ["watchdog_kill_ack", "thermal_kill_ack", "earlyoom_kill"]}"#, true)).expect("a fixture");
-        let output = run_bench(&wrong, &["--rounds", "2", "--iterations", "3"]);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr)
-            .contains("differs from the saved original result"));
-        let output = run_bench(&wrong, &["--rounds", "0"]);
-        assert_eq!(output.status.code(), Some(2));
-    }
-}
 
 // ── the two boundaries of the independent review ─────────────────────────────────────────────────
 

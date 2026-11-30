@@ -2077,7 +2077,7 @@ fn line_set(out: &str) -> Vec<String> {
 ///   top entries, not below the subdirectories of a POST top directory); nothing when every name is clean; exit 0.
 /// - `retirement-scan STALE`, stdin the active surface (paths relative to the work tree, one per line): stdout first line
 ///   the number of regular files it classified, then one `<path>:<line number>:<line>` per reference to STALE that is not
-///   the owner path `.claude/skills/upstream-version-watch/<STALE>` (Rust `checks/` files and the parity fixtures are
+///   the owner path `.claude/skills/upstream-version-watch/<STALE>` (Rust `checks/` fixtures are
 ///   counted, not read); an empty list or a symbolic link in it is exit 1.
 /// - a wrong argument count is exit 2. policy-distribution `checks.rs:735-739` matches three tokens of the source.
 #[test]
@@ -2211,17 +2211,13 @@ fn sub_runner_delivered_subcommands() {
         &work.join(".claude/rust/policy-gate/checks/t.rs"),
         "// scripts/old_tool.sh\n",
     );
-    write(
-        &work.join(".claude/rust/parity/cases/c.json"),
-        "\"scripts/old_tool.sh\"\n",
-    );
     std::fs::create_dir_all(work.join("docs/dir")).unwrap();
-    let list = "docs/a.md\ndocs/crlf.md\ndocs/owner.md\ndocs/other.md\n.claude/rust/policy-gate/checks/t.rs\n.claude/rust/parity/cases/c.json\ndocs/absent.md\ndocs/dir\n";
+    let list = "docs/a.md\ndocs/crlf.md\ndocs/owner.md\ndocs/other.md\n.claude/rust/policy-gate/checks/t.rs\ndocs/absent.md\ndocs/dir\n";
     let out = sr(&["retirement-scan", stale], Some(list));
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let so = text(&out.stdout);
     let mut lines = so.lines();
-    assert_eq!(lines.next(), Some("6"), "{so:?}");
+    assert_eq!(lines.next(), Some("5"), "{so:?}");
     let mut hits: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
     hits.sort();
     assert_eq!(

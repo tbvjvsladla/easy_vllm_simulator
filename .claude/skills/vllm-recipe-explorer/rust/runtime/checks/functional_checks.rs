@@ -1205,20 +1205,12 @@ mod contract_cases {
                 include_str!("../src/functional_api.rs"),
             ),
             (
-                "functional_bench.rs",
-                include_str!("../src/functional_bench.rs"),
-            ),
-            (
                 "bin/functional_smoke.rs",
                 include_str!("../src/bin/functional_smoke.rs"),
             ),
             (
                 "bin/recipe_functional_api.rs",
                 include_str!("../src/bin/recipe_functional_api.rs"),
-            ),
-            (
-                "bin/recipe_functional_bench.rs",
-                include_str!("../src/bin/recipe_functional_bench.rs"),
             ),
         ];
         let mut found = Vec::new();
@@ -1477,112 +1469,3 @@ mod new_cases {
 }
 
 // ── the benchmark program ────────────────────────────────────────────────────────────────────────
-
-mod bench_cases {
-    use super::*;
-
-    fn rows(bundle: &Record, picks: &[usize], peer: &Peer, mutate: bool) -> String {
-        let mut rows = Vec::new();
-        for pick in picks {
-            let case = &items(member(bundle, "api"))[*pick];
-            let request = member(case, "request");
-            let mut expected = member(member(case, "original"), "value").clone();
-            if mutate {
-                if let Record::Object(map) = &mut expected {
-                    map.set("passed", wire_string("changed"));
-                }
-            }
-            let marks = vec![
-                ("@CASE@", "/nonexistent".to_string()),
-                ("@BASE@", peer.base.clone()),
-                ("@HOST@", peer.host.clone()),
-            ];
-            let mut row = Members::new();
-            row.set("metric", wire_string(&format!("case_{pick}")));
-            row.set(
-                "operation",
-                wire_string(&format!(
-                    "functional_smoke.{}",
-                    text_of(member(request, "function"))
-                )),
-            );
-            row.set("args", rebase_all(member(request, "args"), &marks));
-            row.set("kwargs", rebase_all(member(request, "kwargs"), &marks));
-            row.set("expected", rebase_all(&expected, &marks));
-            rows.push(Record::Object(row));
-        }
-        Record::Array(rows).dumps_ascii().expect("json")
-    }
-
-    fn run_bench(fixture: &Path, extra: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_recipe_functional_bench"))
-            .arg("--fixture")
-            .arg(fixture)
-            .args(extra)
-            .env_clear()
-            .stdin(Stdio::null())
-            .output()
-            .expect("run the benchmark")
-    }
-
-    #[test]
-    fn the_benchmark_calls_the_real_smoke_once_to_check_the_value_then_measures_whole_calls_with_real_exchanges(
-    ) {
-        let bundle = load("bundle.json");
-        let cases = items(member(&bundle, "api"));
-        assert_eq!(
-            text_of(member(member(&cases[105], "request"), "id")),
-            "api-105"
-        );
-        assert_eq!(
-            text_of(member(member(&cases[162], "request"), "id")),
-            "api-162"
-        );
-        let area = PrivateDirectory::create("functional-bench-").expect("a private directory");
-        let peer = peer_for(member(&cases[162], "request")).expect("a peer");
-        let good = area.path().join("good.json");
-        std::fs::write(&good, rows(&bundle, &[105, 162], &peer, false)).expect("a fixture");
-        let output = run_bench(&good, &["--rounds", "2", "--iterations", "3"]);
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let text = String::from_utf8(output.stdout).expect("text");
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 3, "{text}");
-        assert_eq!(lines[0], "{\"rounds\": 2, \"iterations\": 3}");
-        for (line, metric) in lines[1..].iter().zip(["case_105", "case_162"]) {
-            let report = loads_text(&PyStr::new(line)).expect("a row");
-            assert_eq!(text_of(member(&report, "metric")), metric);
-            assert_eq!(items(member(&report, "rounds")).len(), 2);
-        }
-        // One preflight call and 2 x 3 measured calls of the HTTP row, three real requests each: 21; the mock row sent none.
-        assert_eq!(peer.requests().len(), 21);
-        // A wrong value ends the run before any timer: no report, and the HTTP row made no request at all.
-        let second = peer_for(member(&cases[162], "request")).expect("a peer");
-        let wrong = area.path().join("wrong.json");
-        std::fs::write(&wrong, rows(&bundle, &[162], &second, true)).expect("a fixture");
-        let output = run_bench(&wrong, &["--rounds", "2", "--iterations", "3"]);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr)
-            .contains("differs from the saved original result"));
-        assert_eq!(
-            second.requests().len(),
-            3,
-            "only the preflight call's three requests"
-        );
-        // A failing call is an error, not a sample; an unknown operation or a bad option stops the run.
-        let failing = area.path().join("failing.json");
-        std::fs::write(&failing, r#"[{"metric": "bad", "operation": "functional_smoke._check_completion", "args": [], "kwargs": {}, "expected": false}]"#).expect("a fixture");
-        let output = run_bench(&failing, &[]);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        let unknown = area.path().join("unknown.json");
-        std::fs::write(&unknown, r#"[{"metric": "bad", "operation": "functional_smoke.nothing", "args": [], "kwargs": {}, "expected": null}]"#).expect("a fixture");
-        assert_eq!(run_bench(&unknown, &[]).status.code(), Some(1));
-        assert_eq!(run_bench(&good, &["--rounds", "0"]).status.code(), Some(2));
-    }
-}

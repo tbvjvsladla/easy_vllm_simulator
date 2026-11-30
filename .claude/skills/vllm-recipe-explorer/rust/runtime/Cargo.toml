@@ -42,10 +42,6 @@ name = "recipe_numeric_api"
 path = "src/bin/recipe_numeric_api.rs"
 
 [[bin]]
-name = "recipe_numeric_bench"
-path = "src/bin/recipe_numeric_bench.rs"
-
-[[bin]]
 name = "parse_model_config"
 path = "src/bin/parse_model_config.rs"
 
@@ -56,10 +52,6 @@ path = "src/bin/crosscheck_model_card.rs"
 [[bin]]
 name = "recipe_model_api"
 path = "src/bin/recipe_model_api.rs"
-
-[[bin]]
-name = "recipe_model_bench"
-path = "src/bin/recipe_model_bench.rs"
 
 [[bin]]
 name = "gen_recipe_set"
@@ -74,20 +66,12 @@ name = "recipe_generation_api"
 path = "src/bin/recipe_generation_api.rs"
 
 [[bin]]
-name = "recipe_generation_bench"
-path = "src/bin/recipe_generation_bench.rs"
-
-[[bin]]
 name = "sim_classify"
 path = "src/bin/sim_classify.rs"
 
 [[bin]]
 name = "recipe_classifier_api"
 path = "src/bin/recipe_classifier_api.rs"
-
-[[bin]]
-name = "recipe_classifier_bench"
-path = "src/bin/recipe_classifier_bench.rs"
 
 [[bin]]
 name = "preload_ram_gate"
@@ -98,20 +82,12 @@ name = "recipe_memory_api"
 path = "src/bin/recipe_memory_api.rs"
 
 [[bin]]
-name = "recipe_memory_bench"
-path = "src/bin/recipe_memory_bench.rs"
-
-[[bin]]
 name = "escalation_predicate"
 path = "src/bin/escalation_predicate.rs"
 
 [[bin]]
 name = "recipe_escalation_api"
 path = "src/bin/recipe_escalation_api.rs"
-
-[[bin]]
-name = "recipe_escalation_bench"
-path = "src/bin/recipe_escalation_bench.rs"
 
 [[bin]]
 name = "rope_scaling_translate"
@@ -125,12 +101,6 @@ path = "src/bin/parse_vllm_log.rs"
 name = "recipe_transform_api"
 path = "src/bin/recipe_transform_api.rs"
 
-[[bin]]
-name = "recipe_transform_bench"
-path = "src/bin/recipe_transform_bench.rs"
-
-# The two entry points that run the same library over an owned root and record the original collector's control record: checks only,
-# built with `--features fixture`.
 [[bin]]
 name = "recipe_transform_fixture_api"
 path = "src/bin/recipe_transform_fixture_api.rs"
@@ -146,10 +116,6 @@ name = "recipe_simlog_api"
 path = "src/bin/recipe_simlog_api.rs"
 
 [[bin]]
-name = "recipe_simlog_bench"
-path = "src/bin/recipe_simlog_bench.rs"
-
-[[bin]]
 name = "functional_smoke"
 path = "src/bin/functional_smoke.rs"
 
@@ -157,12 +123,6 @@ path = "src/bin/functional_smoke.rs"
 name = "recipe_functional_api"
 path = "src/bin/recipe_functional_api.rs"
 
-[[bin]]
-name = "recipe_functional_bench"
-path = "src/bin/recipe_functional_bench.rs"
-
-# The two entry points that run the same library over an owned root and an owned peer and record the original collector's control record:
-# checks only, built with `--features fixture`.
 [[bin]]
 name = "recipe_functional_fixture_api"
 path = "src/bin/recipe_functional_fixture_api.rs"
@@ -211,11 +171,6 @@ path = "src/bin/cleanup_docker.rs"
 name = "recipe_cleanup_api"
 path = "src/bin/recipe_cleanup_api.rs"
 
-[[bin]]
-name = "recipe_cleanup_bench"
-path = "src/bin/recipe_cleanup_bench.rs"
-
-# The two entry points that run the same library over an owned root: checks only, built with `--features fixture`.
 [[bin]]
 name = "recipe_cleanup_fixture_api"
 path = "src/bin/recipe_cleanup_fixture_api.rs"

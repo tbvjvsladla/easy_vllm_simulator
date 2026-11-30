@@ -4,20 +4,7 @@
 //! columns of the instruction the interpreter reports, for the sites the command can raise through. Generator: gen_layout_sites.py (the saved
 //! source is only compiled, never run; the reference interpreter's `json/__init__.py` and `codecs.py` are compiled/parsed the same way).
 
-pub const OWNER_SOURCE_SHA256: &str =
-    "c1eed9af09992c06b7cef8bf3a4923353cd6bb4ceaa6fb51e4e493e144aeda52";
-pub const REFERENCE_INTERPRETER: &str = "CPython 3.12.3";
 pub const STDLIB_PREFIX: &str = "/usr/lib/python3.12";
-pub const STDLIB_SOURCE_SHA256: [(&str, &str); 2] = [
-    (
-        "json/__init__.py",
-        "d5d41e2c29049515d295d81a6d40b4890fbec8d8482cfb401630f8ef2f77e4d5",
-    ),
-    (
-        "codecs.py",
-        "7b7839e53a77961153240aecfe11edc8054d05b1dedd83894450dae21ec05785",
-    ),
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SiteId {
