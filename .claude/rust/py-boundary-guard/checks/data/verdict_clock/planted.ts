@@ -18,3 +18,17 @@ function elapsedAndStamps(cert: Certificate) {
   record(`stamp-${new Date().toISOString()}`, fs.statSync(path).mtime);
   if (new Date() > cert.notAfter) reject();
 }
+
+if (Date.now() >= new Date(2027, 0, 1).getTime()) enable();
+if (Date.now() - Date.parse(recorded) > 90 * DAY_MS) enable();
+if (performance.now() - startPerf > 90 * DAY_MS) notifyTimeout();
+if (new Date(2027).getTime() < injectedNow) decide();
+if (Date.now() > new Date(2027).getTime()) measureEpoch();
+
+if (Date.parse("2027-01-01") - Date.now() <= 0) enable();
+if (performance.now() - startPerf >= 0) measure();
+
+if (new Date().getFullYear() >= 2027) enable();
+if (new Date().getUTCFullYear() >= 2027) enable();
+if (new Date(injectedNow).getUTCFullYear() >= 2027) decide();
+if (performance.now() >= 2027) notifyTimeout();

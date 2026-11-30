@@ -2,7 +2,7 @@
 //! comments and regex bodies and follows expressions inside template literals.
 
 use super::{
-    date_literal, epoch_literal, is_period_name, option_finding, policy_date_option, Bindings,
+    date_literal, is_period_name, option_finding, policy_date_option, Bindings, DateFormat,
     Finding, Time, DATE_COMPARISON, DATE_SWITCH,
 };
 
@@ -286,6 +286,12 @@ fn tokens(lines: &[String]) -> Vec<Token> {
         .collect()
 }
 
+fn starts_with_year(tokens: &[Token]) -> bool {
+    tokens
+        .first()
+        .is_some_and(|t| t.text.len() == 4 && t.text.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn time(tokens: &[Token], bindings: &Bindings) -> Time {
     if let Some(at) = tokens.iter().position(|token| token.text == "-") {
         let (left, right) = (
@@ -302,14 +308,21 @@ fn time(tokens: &[Token], bindings: &Bindings) -> Time {
         let text = &token.text;
         let next = tokens.get(at + 1);
         value = value.merge(time(&token.children, bindings));
-        if !matches!(
+        let property = matches!(
             tokens.get(at.wrapping_sub(1)).map(|t| t.text.as_str()),
             Some("." | "?.")
-        ) {
+        );
+        if !property {
             value = value.merge(bindings.get(text).copied().unwrap_or_default());
         }
+        if property
+            && matches!(text.as_str(), "getFullYear" | "getUTCFullYear")
+            && next.is_some_and(|t| t.text == "(")
+        {
+            value.format = Some(DateFormat::Year);
+        }
         value.period |= is_period_name(text);
-        value.fixed |= date_literal(text.trim_matches(['"', '\''])) || epoch_literal(text);
+        value = value.with_date_literal(text.trim_matches(['"', '\'']));
         if text == "Date" {
             let is_new = tokens
                 .get(at.wrapping_sub(1))
@@ -317,6 +330,12 @@ fn time(tokens: &[Token], bindings: &Bindings) -> Time {
                 || at >= 3 && tokens[at - 3].text == "new" && tokens[at - 1].text == ".";
             if is_new {
                 value.calendar |= next.is_none_or(|t| t.text != "(" || t.children.is_empty());
+                value.fixed |= next.is_some_and(|t| {
+                    t.text == "("
+                        && t.children.get(1).is_some_and(|second| second.text == ",")
+                        && t.children.len() >= 3
+                        && starts_with_year(&t.children)
+                });
             } else if next.is_some_and(|t| t.text == "(")
                 || next.is_some_and(|t| t.text == ".")
                     && tokens.get(at + 2).is_some_and(|t| t.text == "now")
@@ -327,10 +346,7 @@ fn time(tokens: &[Token], bindings: &Bindings) -> Time {
             {
                 value.fixed |= tokens
                     .get(at + 3)
-                    .and_then(|t| t.children.first())
-                    .is_some_and(|t| {
-                        t.text.len() == 4 && t.text.bytes().all(|b| b.is_ascii_digit())
-                    });
+                    .is_some_and(|t| starts_with_year(&t.children));
             }
         }
     }
@@ -422,10 +438,7 @@ fn scan(tokens: &[Token], bindings: &mut Bindings, found: &mut Vec<Finding>) {
                     let value = time(&subject.children, bindings);
                     for pair in body.children.windows(2) {
                         let label = pair[1].text.trim_matches(['"', '\'']);
-                        if pair[0].text == "case"
-                            && value.is_calendar()
-                            && (date_literal(label) || epoch_literal(label))
-                        {
+                        if pair[0].text == "case" && value.matches_date(label) {
                             found.push(Finding {
                                 line: pair[1].line,
                                 text: DATE_SWITCH.into(),

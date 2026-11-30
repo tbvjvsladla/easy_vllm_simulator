@@ -3,8 +3,8 @@
 use std::ops::Range;
 
 use super::{
-    date_literal, epoch_literal, is_period_name, option_finding, policy_date_option, Bindings,
-    Time, DATE_COMPARISON, DATE_SWITCH,
+    date_literal, is_period_name, option_finding, policy_date_option, Bindings, DateFormat, Time,
+    DATE_COMPARISON, DATE_SWITCH,
 };
 
 const COMMAND_KEYWORDS: [&str; 8] = ["then", "do", "else", "elif", "if", "while", "until", "!"];
@@ -608,31 +608,43 @@ fn strip_trailing_comment(line: &str) -> &str {
 }
 
 fn clock_value(code: &str, bindings: &Bindings) -> Time {
+    let code = code.trim();
+    let unquoted = code
+        .strip_prefix('"')
+        .and_then(|body| body.strip_suffix('"'))
+        .unwrap_or(code);
+    let code = unquoted
+        .strip_prefix("$((")
+        .and_then(|body| body.strip_suffix("))"))
+        .unwrap_or(code);
+    let substitutions = substitution_bodies(code);
+    let masked = blank(code, &substitutions);
+    if let Some(at) = masked.find(" - ") {
+        let left = clock_value(&code[..at], bindings);
+        let right = clock_value(&code[at + 3..], bindings);
+        let value = left.merge(right);
+        return if left.calendar && right.calendar {
+            value.elapsed()
+        } else {
+            value
+        };
+    }
     let mut value = Time::default();
-    for body in substitution_bodies(code) {
+    for body in substitutions {
         let command = code[body].trim();
         let returned = bindings.get(command).copied().unwrap_or_default();
         value = value.merge(date_command(command, bindings)).merge(returned);
     }
-    let code = blank(code, &substitution_bodies(code));
-    let elapsed_timer = code
-        .split(|c: char| !is_name_char(c))
-        .any(|word| word == "SECONDS");
-    for word in code.split(|c: char| !is_name_char(c)) {
+    for word in masked.split(|c: char| !is_name_char(c)) {
         value = value.merge(bindings.get(word).copied().unwrap_or_default());
         value.calendar |= matches!(word, "EPOCHSECONDS" | "EPOCHREALTIME");
         value.period |= is_period_name(word);
+        value.elapsed |= word == "SECONDS";
     }
-    let word = code.trim().trim_matches(['"', '\'']);
-    value.fixed |= date_literal(word) || epoch_literal(word);
-    if elapsed_timer
-        || code.split_once(" - ").is_some_and(|(left, right)| {
-            clock_value(left, bindings).calendar && clock_value(right, bindings).calendar
-        })
-    {
+    if value.elapsed {
         return value.elapsed();
     }
-    value
+    value.with_date_literal(masked.trim().trim_matches(['"', '\'']))
 }
 
 fn date_command(code: &str, bindings: &Bindings) -> Time {
@@ -672,7 +684,12 @@ pub(super) fn date_argv(argv: &[Option<String>], bindings: &Bindings) -> Time {
 }
 
 fn date_value(argv: &[&str], bindings: &Bindings) -> Time {
-    match date_input(argv) {
+    let format = argv.iter().find_map(|word| match *word {
+        "+%Y" => Some(DateFormat::Year),
+        "+%Y%m" | "+%Y-%m" => Some(DateFormat::YearMonth),
+        _ => None,
+    });
+    let mut value = match date_input(argv) {
         DateInput::Clock => Time {
             calendar: true,
             ..Time::default()
@@ -694,7 +711,52 @@ fn date_value(argv: &[&str], bindings: &Bindings) -> Time {
                 });
             value
         }
+    };
+    value.format = format;
+    value
+}
+
+fn test_body<'a>(tail: &'a str, close: &str) -> &'a str {
+    let chars: Vec<_> = tail.char_indices().collect();
+    let mut depth = 0usize;
+    let mut at = 0;
+    while let Some(&(byte, c)) = chars.get(at) {
+        let rest = &tail[byte..];
+        let closes = match close {
+            ";" => is_separator(c),
+            "]" | "]]" => {
+                rest.starts_with(close)
+                    && tail[..byte].ends_with(char::is_whitespace)
+                    && rest[close.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|next| next.is_whitespace() || is_separator(next))
+            }
+            _ => rest.starts_with(close),
+        };
+        if depth == 0 && closes {
+            return &tail[..byte];
+        }
+        let end = match c {
+            '\\' => Some(at + 1),
+            '\'' => single_quote_close(&chars, at + 1),
+            '"' => double_quote_close(&chars, at + 1),
+            '`' => backtick_close(&chars, at + 1),
+            '$' if char_at(&chars, at + 1) == Some('(') => substitution_close(&chars, at + 2),
+            '$' if char_at(&chars, at + 1) == Some('{') => brace_close(&chars, at + 2),
+            '(' => {
+                depth += 1;
+                Some(at)
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                Some(at)
+            }
+            _ => Some(at),
+        };
+        at = end.map_or(chars.len(), |end| end + 1);
     }
+    tail
 }
 
 fn comparison(expression: &str, bindings: &Bindings) -> bool {
@@ -754,7 +816,7 @@ fn comparison(expression: &str, bindings: &Bindings) -> bool {
 #[derive(Default)]
 struct Scanner {
     bindings: Bindings,
-    cases: Vec<bool>,
+    cases: Vec<Time>,
 }
 
 impl Scanner {
@@ -819,9 +881,10 @@ impl Scanner {
                     continue;
                 }
                 let tail = &code[at + open.len()..];
-                // The last closing token also handles a parenthesized subexpression.
-                let body = tail.rsplit_once(close).map_or(tail, |(body, _)| body);
-                if comparison(body, &self.bindings) {
+                if open == "test" && !tail.starts_with(char::is_whitespace) {
+                    continue;
+                }
+                if comparison(test_body(tail, close), &self.bindings) {
                     found.push(DATE_COMPARISON.into());
                     break;
                 }
@@ -831,8 +894,7 @@ impl Scanner {
         let trimmed = code.trim_start();
         if let Some(tail) = trimmed.strip_prefix("case ") {
             if let Some((subject, rest)) = tail.split_once(" in") {
-                self.cases
-                    .push(clock_value(subject, &self.bindings).is_calendar());
+                self.cases.push(clock_value(subject, &self.bindings));
                 found.extend(self.case_pattern(rest.trim_start()));
             }
         } else if trimmed.starts_with("esac") {
@@ -856,9 +918,9 @@ impl Scanner {
                 let option = word.split('=').next().unwrap_or(word);
                 if option.starts_with("--") && policy_date_option(option) {
                     Some(option_finding(0, option).text)
-                } else if self.cases.last() == Some(&true)
-                    && (date_literal(word) || epoch_literal(word))
-                {
+                } else if self.cases.last().is_some_and(|subject| {
+                    subject.matches_date(word) || subject.is_calendar() && year_glob(word)
+                }) {
                     Some(DATE_SWITCH.to_string())
                 } else {
                     None
@@ -866,6 +928,30 @@ impl Scanner {
             })
             .collect()
     }
+}
+
+fn year_glob(pattern: &str) -> bool {
+    let Some(mut rest) = pattern
+        .strip_prefix("19")
+        .or_else(|| pattern.strip_prefix("20"))
+    else {
+        return false;
+    };
+    for _ in 0..2 {
+        if rest.starts_with(|c: char| c.is_ascii_digit()) {
+            rest = &rest[1..];
+        } else if let Some((digits, tail)) = rest.strip_prefix('[').and_then(|s| s.split_once(']'))
+        {
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+                return false;
+            }
+            rest = tail;
+        } else {
+            return false;
+        }
+    }
+    rest.is_empty() && pattern.contains('[')
+        || rest.starts_with(['-', '*', '?', '[']) && pattern.contains(['*', '?', '['])
 }
 
 pub fn source_reads(source: &str) -> Vec<(usize, String)> {

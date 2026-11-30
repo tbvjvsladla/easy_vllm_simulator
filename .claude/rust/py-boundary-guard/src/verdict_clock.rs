@@ -18,12 +18,42 @@ pub const DEFAULT_ALLOWLIST: &str = ".claude/rust/py-boundary-guard/verdict_cloc
 pub const CLASSES: [&str; 3] = ["runtime-fact", "record-only", "not-time"];
 
 const PLANTED_FIXTURES: &str = ".claude/rust/py-boundary-guard/checks/data/verdict_clock/";
-const PERIOD_UNITS: [&str; 4] = ["DAYS", "WEEKS", "MONTHS", "YEARS"];
-
 const DATE_COMPARISON: &str = "calendar comparison with fixed date or period";
 const DATE_SWITCH: &str = "calendar switch with fixed date";
 
 type Bindings = HashMap<String, Time>;
+
+#[derive(Clone, Copy)]
+enum DateFormat {
+    Year,
+    YearMonth,
+}
+
+impl DateFormat {
+    fn matches(self, text: &str) -> bool {
+        match self {
+            Self::Year => calendar_year(text),
+            Self::YearMonth => {
+                let Some(year) = text.get(..4) else {
+                    return false;
+                };
+                let month = text[4..].strip_prefix('-').unwrap_or(&text[4..]);
+                calendar_year(year)
+                    && month.len() == 2
+                    && month.bytes().all(|b| b.is_ascii_digit())
+                    && month
+                        .parse::<u8>()
+                        .is_ok_and(|month| (1..=12).contains(&month))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RustClock {
+    Instant,
+    SystemTime,
+}
 
 #[derive(Clone, Copy, Default)]
 struct Time {
@@ -31,6 +61,10 @@ struct Time {
     fixed: bool,
     period: bool,
     elapsed: bool,
+    format: Option<DateFormat>,
+    year: bool,
+    year_month: bool,
+    rust_clock: Option<RustClock>,
 }
 
 impl Time {
@@ -40,6 +74,10 @@ impl Time {
             fixed: self.fixed || other.fixed,
             period: self.period || other.period,
             elapsed: self.elapsed || other.elapsed,
+            format: self.format.or(other.format),
+            year: self.year || other.year,
+            year_month: self.year_month || other.year_month,
+            rust_clock: self.rust_clock.or(other.rust_clock),
         }
     }
 
@@ -55,8 +93,35 @@ impl Time {
     }
 
     fn crosses(self, other: Self) -> bool {
-        self.is_calendar() && (other.fixed || other.period || self.period) && !other.calendar
+        let partial_date = match self.format {
+            Some(DateFormat::Year) => other.year,
+            Some(DateFormat::YearMonth) => other.year_month,
+            None => false,
+        };
+        self.is_calendar()
+            && !other.calendar
+            && (other.fixed || other.period || self.fixed || self.period || partial_date)
     }
+
+    fn with_date_literal(mut self, text: &str) -> Self {
+        self.fixed |= date_literal(text) || epoch_literal(text);
+        self.year |= DateFormat::Year.matches(text);
+        self.year_month |= DateFormat::YearMonth.matches(text);
+        self
+    }
+
+    fn matches_date(self, text: &str) -> bool {
+        self.is_calendar()
+            && (date_literal(text)
+                || epoch_literal(text)
+                || self.format.is_some_and(|format| format.matches(text)))
+    }
+}
+
+fn calendar_year(text: &str) -> bool {
+    text.len() == 4
+        && (text.starts_with("19") || text.starts_with("20"))
+        && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn date_literal(text: &str) -> bool {
@@ -95,9 +160,13 @@ pub struct Finding {
 
 pub fn is_period_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    PERIOD_UNITS
-        .iter()
-        .any(|unit| upper.ends_with(&format!("_{unit}")) && upper.len() > unit.len() + 1)
+    let Some((prefix, suffix)) = upper.rsplit_once('_') else {
+        return false;
+    };
+    !prefix.is_empty() && matches!(suffix, "DAYS" | "WEEKS" | "MONTHS" | "YEARS")
+        || upper
+            .split('_')
+            .any(|unit| matches!(unit, "DAY" | "WEEK" | "MONTH" | "YEAR"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

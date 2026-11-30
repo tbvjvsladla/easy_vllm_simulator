@@ -117,7 +117,7 @@ fn run_on(fixtures: &[Fixture], expected: &str) -> Result<usize, Vec<String>> {
 mod tests {
     use super::{run, run_on, Surface};
 
-    const PLANTED_FINDINGS: usize = 27;
+    const PLANTED_FINDINGS: usize = 69;
 
     #[test]
     fn planted_fixtures_give_the_expected_findings() {

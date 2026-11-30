@@ -7,8 +7,8 @@ use syn::{BinOp, Expr, Pat};
 
 use super::shell_reads;
 use super::{
-    date_literal, epoch_literal, is_period_name, option_finding, policy_date_option, Bindings,
-    Finding, Time, DATE_COMPARISON, DATE_SWITCH,
+    date_literal, is_period_name, option_finding, policy_date_option, Bindings, Finding, RustClock,
+    Time, DATE_COMPARISON, DATE_SWITCH,
 };
 
 fn last_name(path: &syn::Path) -> String {
@@ -40,7 +40,56 @@ fn method_period(name: &str) -> bool {
             | "add_weeks"
             | "add_months"
             | "add_years"
+            | "checked_add_days"
+            | "checked_sub_days"
+            | "checked_add_months"
+            | "checked_sub_months"
+            | "try_days"
+            | "try_weeks"
+            | "num_days"
+            | "num_weeks"
     )
+}
+
+fn rust_clock(name: &str, bindings: &Bindings) -> Option<RustClock> {
+    match name {
+        "Instant" => Some(RustClock::Instant),
+        "SystemTime" => Some(RustClock::SystemTime),
+        _ => bindings.get(name).and_then(|value| value.rust_clock),
+    }
+}
+
+fn with_type(mut value: Time, ty: &syn::Type, bindings: &Bindings) -> Time {
+    let ty = if let syn::Type::Reference(reference) = ty {
+        &reference.elem
+    } else {
+        ty
+    };
+    if let syn::Type::Path(path) = ty {
+        value.rust_clock = rust_clock(&last_name(&path.path), bindings).or(value.rust_clock);
+    }
+    value
+}
+
+fn year_argument(arg: &Expr) -> bool {
+    matches!(arg, Expr::Lit(node) if matches!(&node.lit, syn::Lit::Int(n) if n.base10_digits().len() == 4))
+}
+
+fn elapsed_time(expr: &Expr, bindings: &Bindings, clock: Option<RustClock>) -> Time {
+    let value = time(expr, bindings);
+    let measurement = match clock.or(value.rust_clock) {
+        Some(RustClock::Instant) => true,
+        Some(RustClock::SystemTime) => value.is_calendar() && !value.fixed && !value.period,
+        None => is_runtime_start(expr),
+    };
+    if measurement {
+        value.elapsed()
+    } else {
+        Time {
+            calendar: true,
+            ..value
+        }
+    }
 }
 
 fn time(expr: &Expr, bindings: &Bindings) -> Time {
@@ -57,18 +106,19 @@ fn time(expr: &Expr, bindings: &Bindings) -> Time {
             let name = last_name(&path.path);
             let mut value = bindings.get(&name).copied().unwrap_or_default();
             value.period |= is_period_name(&name);
+            if name == "UNIX_EPOCH" {
+                value.rust_clock = Some(RustClock::SystemTime);
+            }
             value
         }
-        Expr::Lit(node) => Time {
-            fixed: match &node.lit {
-                syn::Lit::Str(s) => date_literal(&s.value()),
-                syn::Lit::ByteStr(s) => std::str::from_utf8(&s.value()).is_ok_and(date_literal),
-                syn::Lit::Int(n) => {
-                    date_literal(n.base10_digits()) || epoch_literal(n.base10_digits())
-                }
-                _ => false,
-            },
-            ..Time::default()
+        Expr::Lit(node) => match &node.lit {
+            syn::Lit::Str(s) => Time::default().with_date_literal(&s.value()),
+            syn::Lit::ByteStr(s) => std::str::from_utf8(&s.value()).map_or_else(
+                |_| Time::default(),
+                |s| Time::default().with_date_literal(s),
+            ),
+            syn::Lit::Int(n) => Time::default().with_date_literal(n.base10_digits()),
+            _ => Time::default(),
         },
         Expr::Call(call) => {
             let mut value = call
@@ -84,6 +134,14 @@ fn time(expr: &Expr, bindings: &Bindings) -> Time {
                     .rev()
                     .nth(1)
                     .map(|part| part.ident.to_string());
+                let clock = owner
+                    .as_deref()
+                    .and_then(|owner| rust_clock(owner, bindings));
+                if name == "elapsed" && clock.is_some() {
+                    if let Some(arg) = call.args.first() {
+                        return elapsed_time(arg, bindings, clock);
+                    }
+                }
                 value.calendar |= bindings.get(&name).is_some_and(|v| v.calendar)
                     || matches!(
                         name.as_str(),
@@ -94,14 +152,23 @@ fn time(expr: &Expr, bindings: &Bindings) -> Time {
                             matches!(owner, "SystemTime" | "Utc" | "Local" | "OffsetDateTime")
                                 || bindings.get(owner).is_some_and(|entry| entry.calendar)
                         });
-                value.period |= method_period(&name);
-                value.fixed |= matches!(name.as_str(), "from_ymd" | "from_ymd_opt" | "from_calendar_date")
-                    && call.args.first().is_some_and(|year| matches!(year, Expr::Lit(node) if matches!(&node.lit, syn::Lit::Int(n) if n.base10_digits().len() == 4)));
+                if name == "now" {
+                    value.rust_clock = clock;
+                }
+                value.period |= method_period(&name)
+                    || name == "new" && matches!(owner.as_deref(), Some("Days" | "Months"));
+                value.fixed |= matches!(
+                    name.as_str(),
+                    "from_ymd" | "from_ymd_opt" | "from_calendar_date"
+                ) && call.args.first().is_some_and(year_argument);
             }
             value
         }
         Expr::MethodCall(call) => {
             let name = call.method.to_string();
+            if name == "elapsed" {
+                return elapsed_time(&call.receiver, bindings, None);
+            }
             if name == "output" {
                 let mut argv = Vec::new();
                 if date_argv(&call.receiver, &mut argv) {
@@ -113,20 +180,23 @@ fn time(expr: &Expr, bindings: &Bindings) -> Time {
                 .args
                 .iter()
                 .fold(Time::default(), |v, arg| v.merge(time(arg, bindings)));
-            if name == "elapsed"
-                || matches!(
-                    name.as_str(),
-                    "duration_since" | "saturating_duration_since" | "signed_duration_since"
-                ) && (args.calendar || call.args.first().is_some_and(is_runtime_start))
+            if matches!(
+                name.as_str(),
+                "duration_since" | "saturating_duration_since" | "signed_duration_since"
+            ) && (matches!(receiver.rust_clock, Some(RustClock::Instant))
+                || receiver.calendar && args.calendar
+                || call.args.first().is_some_and(is_runtime_start))
             {
                 return receiver.elapsed();
             }
-            Time {
-                period: method_period(&name),
-                ..Time::default()
+            let mut value = receiver.merge(args);
+            value.period |= method_period(&name);
+            value.fixed |=
+                name == "with_ymd_and_hms" && call.args.first().is_some_and(year_argument);
+            if matches!(name.as_str(), "modified" | "created" | "accessed") {
+                value.rust_clock = Some(RustClock::SystemTime);
             }
-            .merge(receiver)
-            .merge(args)
+            value
         }
         Expr::Field(field) => time(&field.base, bindings),
         Expr::Reference(node) => time(&node.expr, bindings),
@@ -137,11 +207,9 @@ fn time(expr: &Expr, bindings: &Bindings) -> Time {
         Expr::Unary(node) => time(&node.expr, bindings),
         Expr::Closure(node) => time(&node.body, bindings),
         Expr::Let(node) => time(&node.expr, bindings),
-        Expr::Macro(node)
-            if node.mac.path.is_ident("date") || node.mac.path.is_ident("datetime") =>
-        {
+        Expr::Macro(node) if matches!(last_name(&node.mac.path).as_str(), "date" | "datetime") => {
             Time {
-                fixed: date_literal(&node.mac.tokens.to_string().replace(' ', "")),
+                fixed: date_literal(&node.mac.tokens.to_string().replace(" - ", "-")),
                 ..Time::default()
             }
         }
@@ -180,7 +248,11 @@ fn is_runtime_start(expr: &Expr) -> bool {
     matches!(expr, Expr::Path(path) if {
         let name = last_name(&path.path);
         let name = name.to_ascii_lowercase();
-        matches!(name.as_str(), "start" | "started" | "started_at" | "start_time" | "begin" | "baseline")
+        matches!(
+            name.as_str(),
+            "start" | "started" | "started_at" | "start_time" | "begin" | "baseline"
+                | "t0" | "began" | "before"
+        )
     })
 }
 
@@ -222,6 +294,13 @@ impl Walker {
             }
         }
     }
+
+    fn bind_parameter(&mut self, param: &syn::PatType) {
+        if let Pat::Ident(binding) = &*param.pat {
+            let value = with_type(Time::default(), &param.ty, &self.bindings);
+            self.bindings.insert(binding.ident.to_string(), value);
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for Walker {
@@ -251,17 +330,48 @@ impl<'ast> Visit<'ast> for Walker {
         self.bindings = outer;
     }
 
+    fn visit_signature(&mut self, node: &'ast syn::Signature) {
+        for input in &node.inputs {
+            if let syn::FnArg::Typed(param) = input {
+                self.bind_parameter(param);
+            }
+        }
+        visit::visit_signature(self, node);
+    }
+
+    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+        let outer = self.bindings.clone();
+        visit::visit_item_fn(self, node);
+        self.bindings = outer;
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        let outer = self.bindings.clone();
+        visit::visit_impl_item_fn(self, node);
+        self.bindings = outer;
+    }
+
+    fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
+        let outer = self.bindings.clone();
+        visit::visit_trait_item_fn(self, node);
+        self.bindings = outer;
+    }
+
     fn visit_local(&mut self, node: &'ast syn::Local) {
         visit::visit_local(self, node);
-        let pattern = match &node.pat {
-            Pat::Type(typed) => &*typed.pat,
-            pattern => pattern,
+        let (pattern, ty) = match &node.pat {
+            Pat::Type(typed) => (&*typed.pat, Some(&*typed.ty)),
+            pattern => (pattern, None),
         };
         if let Pat::Ident(binding) = pattern {
-            self.bind(
-                binding.ident.to_string(),
-                node.init.as_ref().map(|init| &*init.expr),
-            );
+            let mut value = node
+                .init
+                .as_ref()
+                .map_or_else(Time::default, |init| time(&init.expr, &self.bindings));
+            if let Some(ty) = ty {
+                value = with_type(value, ty, &self.bindings);
+            }
+            self.bindings.insert(binding.ident.to_string(), value);
         } else if let Pat::TupleStruct(binding) = pattern {
             if let [Pat::Ident(binding)] = binding.elems.iter().collect::<Vec<_>>()[..] {
                 self.bind(
@@ -293,14 +403,18 @@ impl<'ast> Visit<'ast> for Walker {
         struct Alias<'a>(&'a mut Bindings);
         impl<'ast> Visit<'ast> for Alias<'_> {
             fn visit_use_rename(&mut self, node: &'ast syn::UseRename) {
-                if matches!(
-                    node.ident.to_string().as_str(),
+                let name = node.ident.to_string();
+                let rust_clock = rust_clock(&name, self.0);
+                let calendar = matches!(
+                    name.as_str(),
                     "SystemTime" | "Utc" | "Local" | "OffsetDateTime"
-                ) {
+                );
+                if calendar || rust_clock.is_some() {
                     self.0.insert(
                         node.rename.to_string(),
                         Time {
-                            calendar: true,
+                            calendar,
+                            rust_clock,
                             ..Time::default()
                         },
                     );
@@ -334,20 +448,16 @@ impl<'ast> Visit<'ast> for Walker {
     }
 
     fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
-        let current = time(&node.expr, &self.bindings).is_calendar();
+        let current = time(&node.expr, &self.bindings);
         for arm in &node.arms {
             pattern_literals(&arm.pat, &mut |lit, line| match lit {
                 syn::Lit::Str(text) if policy_date_option(&text.value()) => {
                     self.found.push(option_finding(line, &text.value()));
                 }
-                syn::Lit::Str(text) if current && date_literal(&text.value()) => {
+                syn::Lit::Str(text) if current.matches_date(&text.value()) => {
                     self.push(line, DATE_SWITCH)
                 }
-                syn::Lit::Int(n)
-                    if current
-                        && (date_literal(n.base10_digits())
-                            || epoch_literal(n.base10_digits())) =>
-                {
+                syn::Lit::Int(n) if current.matches_date(n.base10_digits()) => {
                     self.push(line, DATE_SWITCH);
                 }
                 _ => {}

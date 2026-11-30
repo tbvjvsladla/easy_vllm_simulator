@@ -40,3 +40,75 @@ fn injected(ref_time: Date, record: Date, cert: Certificate) {
     let _ = ref_time > parse_date("2027-01-01");
     let _ = cert.not_after() < ref_time;
 }
+
+fn prune_document_ledger(now: SystemTime, recorded: SystemTime) {
+    let _ = now.duration_since(recorded)? > Duration::from_secs(REVIEW_DAYS * 86_400);
+}
+
+fn housekeeping(recorded: SystemTime) {
+    prune_document_ledger(SystemTime::now(), recorded);
+}
+
+fn record_age(file: Metadata, started: SystemTime, clock: Instant) {
+    let recorded = file.modified()?;
+    let _ = recorded.elapsed()? > Duration::from_secs(REVIEW_DAYS * 86_400);
+    let _ = file.modified()?.elapsed()? > Duration::from_secs(REVIEW_DAYS * 86_400);
+    let _ = started.elapsed()? > Duration::from_secs(REVIEW_DAYS * 86_400);
+    let _ = clock.elapsed() > Duration::from_secs(REVIEW_DAYS * 86_400);
+    let recorded = Instant::now();
+    let _ = recorded.elapsed() > Duration::from_secs(REVIEW_DAYS * 86_400);
+    let initial = SystemTime::now();
+    let _ = initial.elapsed()? > Duration::from_secs(REVIEW_DAYS * 86_400);
+    let before: SystemTime = read_record_time();
+    let _ = before.elapsed()? > Duration::from_secs(REVIEW_DAYS * 86_400);
+}
+
+fn countdown() {
+    const CUTOVER_EPOCH: i64 = 1_798_761_600;
+    let now_secs = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+    let left = CUTOVER_EPOCH - now_secs;
+    let _ = left <= 0;
+    let _ = now_secs - CUTOVER_EPOCH >= 0;
+    let start = Instant::now();
+    let _ = 30 - start.elapsed().as_secs() as i64 <= 0;
+}
+
+fn day_units(recorded: SystemTime, timer: Instant) {
+    let _ = SystemTime::now().duration_since(recorded)? > Duration::from_secs(90 * SECS_PER_DAY);
+    let _ = timer.elapsed() > Duration::from_secs(90 * SECS_PER_DAY);
+}
+
+fn datetime_macros(injected: OffsetDateTime, start: Instant) {
+    let _ = OffsetDateTime::now_utc() >= datetime!(2027-01-01 0:00 UTC);
+    let _ = injected >= time::macros::datetime!(2027-01-01 0:00 UTC);
+    let _ = start.elapsed() > Duration::from_secs(30);
+}
+
+fn chrono(recorded: NaiveDate, reference: DateTime<Utc>, start: Instant, n: Days, months: Months) {
+    let _ = Utc::now().date_naive() > recorded.checked_add_days(Days::new(90)).unwrap();
+    let _ = Utc::now().date_naive() > recorded + Days::new(90);
+    let _ = Utc::now().date_naive() > recorded + Months::new(3);
+    let _ = Utc::now().date_naive() > recorded.checked_sub_days(n).unwrap();
+    let _ = Utc::now().date_naive() > recorded.checked_add_months(months).unwrap();
+    let _ = Utc::now().date_naive() > recorded.checked_sub_months(months).unwrap();
+    let _ = Utc::now().signed_duration_since(reference).num_days() > 90;
+    let _ = Utc::now().signed_duration_since(reference).num_weeks() > 12;
+    let _ = Utc::now() > reference + TimeDelta::try_days(90).unwrap();
+    let _ = Utc::now() > reference + TimeDelta::try_weeks(12).unwrap();
+    let _ = Utc::now() >= Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap();
+    let _ = reference >= Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap();
+    let _ = start.elapsed() > Duration::from_secs(30);
+}
+
+use std::time::{Instant as Steady, SystemTime as Wall};
+
+fn clock_types(start: Wall, recorded: Steady) {
+    let _ = start.elapsed()? > Duration::from_secs(REVIEW_DAYS * 86_400);
+    let _ = recorded.elapsed() > Duration::from_secs(REVIEW_DAYS * 86_400);
+    let _ = Wall::elapsed(&start)? > Duration::from_secs(REVIEW_DAYS * 86_400);
+    let _ = Steady::elapsed(&recorded) > Duration::from_secs(REVIEW_DAYS * 86_400);
+    let stored = UNIX_EPOCH + Duration::from_secs(seconds_from_record);
+    let _ = stored.elapsed()? > Duration::from_secs(REVIEW_DAYS * 86_400);
+    let _ = OffsetDateTime::now_utc() >= time::macros::datetime!(2027-01-01 0:00 UTC);
+    let _ = Steady::now().elapsed() > Duration::from_secs(REVIEW_DAYS * 86_400);
+}

@@ -4,17 +4,59 @@ planted.rs	14	policy date switch --as-of
 planted.rs	14	policy date switch --policy-as-of
 planted.rs	21	calendar switch with fixed date
 planted.rs	21	calendar switch with fixed date
+planted.rs	54	calendar comparison with fixed date or period
+planted.rs	55	calendar comparison with fixed date or period
+planted.rs	56	calendar comparison with fixed date or period
+planted.rs	63	calendar comparison with fixed date or period
+planted.rs	70	calendar comparison with fixed date or period
+planted.rs	71	calendar comparison with fixed date or period
+planted.rs	77	calendar comparison with fixed date or period
+planted.rs	82	calendar comparison with fixed date or period
+planted.rs	88	calendar comparison with fixed date or period
+planted.rs	89	calendar comparison with fixed date or period
+planted.rs	90	calendar comparison with fixed date or period
+planted.rs	91	calendar comparison with fixed date or period
+planted.rs	92	calendar comparison with fixed date or period
+planted.rs	93	calendar comparison with fixed date or period
+planted.rs	94	calendar comparison with fixed date or period
+planted.rs	95	calendar comparison with fixed date or period
+planted.rs	96	calendar comparison with fixed date or period
+planted.rs	97	calendar comparison with fixed date or period
+planted.rs	98	calendar comparison with fixed date or period
+planted.rs	106	calendar comparison with fixed date or period
+planted.rs	108	calendar comparison with fixed date or period
+planted.rs	111	calendar comparison with fixed date or period
+planted.rs	112	calendar comparison with fixed date or period
 planted.sh	4	calendar comparison with fixed date or period
 planted.sh	5	calendar comparison with fixed date or period
 planted.sh	8	calendar comparison with fixed date or period
 planted.sh	10	calendar switch with fixed date
 planted.sh	13	policy date switch --as-of
 planted.sh	13	policy date switch --policy-as-of
+planted.sh	16	calendar comparison with fixed date or period
+planted.sh	17	calendar comparison with fixed date or period
+planted.sh	18	calendar comparison with fixed date or period
+planted.sh	19	calendar comparison with fixed date or period
+planted.sh	25	calendar comparison with fixed date or period
+planted.sh	26	calendar comparison with fixed date or period
+planted.sh	30	calendar comparison with fixed date or period
+planted.sh	31	calendar comparison with fixed date or period
+planted.sh	34	calendar comparison with fixed date or period
+planted.sh	36	calendar switch with fixed date
+planted.sh	37	calendar switch with fixed date
+planted.sh	44	calendar comparison with fixed date or period
+planted.sh	45	calendar comparison with fixed date or period
+planted.sh	48	calendar comparison with fixed date or period
 planted.ts	3	calendar comparison with fixed date or period
 planted.ts	5	calendar comparison with fixed date or period
 planted.ts	7	calendar switch with fixed date
 planted.ts	10	calendar comparison with fixed date or period
 planted.ts	11	policy date switch --policy-as-of
+planted.ts	22	calendar comparison with fixed date or period
+planted.ts	23	calendar comparison with fixed date or period
+planted.ts	28	calendar comparison with fixed date or period
+planted.ts	31	calendar comparison with fixed date or period
+planted.ts	32	calendar comparison with fixed date or period
 regression_lock.rs	4	calendar comparison with fixed date or period
 regression_lock.rs	7	calendar comparison with fixed date or period
 regression_lock.rs	13	calendar comparison with fixed date or period

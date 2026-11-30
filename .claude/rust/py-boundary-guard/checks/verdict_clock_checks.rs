@@ -230,7 +230,8 @@ fn self_test_passes() {
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("--self-test PASS 27 planted findings"));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("--self-test PASS 69 planted findings"), "{stdout}");
 }
 
 #[test]
