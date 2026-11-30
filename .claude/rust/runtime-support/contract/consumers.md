@@ -362,7 +362,6 @@
 | `ab/classify_cell_owner.rs:319-336`(`:221-243`이 쓴다) | `node_identity_resolve`(같은 폴더, `deps/`면 한 단계 위) | `--repo <repo> --source-owner <node_identity.sh 경로>`, 종료 0이어야 하고 stdout = node id, stderr 앞 두 줄을 사유로 | `CONFIGURATION_ERROR` "…`node_identity_resolve` is not installed next to this program…". 비0이면 `node_identity.sh --resolve rc=…` |
 | `ab/resolve_topology.rs:150-163`(`:132-137`, `:557-582`) | `topology_parity` | `evaluate --repo <repo> --format json`, 종료 0·5일 때 stdout JSON `verdict`·`topology`·`reasons`·`legs` | `CONFIGURATION_ERROR` "…`topology_parity` is not installed next to this program…" |
 | `ab/resolve_topology_selftest.rs:139-172` | `bench_shell`·`repeat_axis(_api)`·`bench_preset(_api)`·`topology_parity`·`resolve_topology(_api)` | 직접 부르지 않고 픽스처의 native 폴더로 복사한다 | 복사 실패 → 자기시험 실패 |
-| `ab/bin/sweep_stop_bench.rs:166-173` | `sweep_stop` | `--state - --now-utc <NOW>`, stdin 상태, 출력은 버린다 | panic(벤치 도구, 게이트 아님) |
 | `hp/cli/selftest_e2e.rs:24-36`·`:1870-1874` | `render_bench_section`(환경 변수로 내보냄), `hint` | `hint match --vllm … --model … --json`(env_clear), 종료 0과 JSON 목록 | 내보내지 않음(조용히, 픽스처 런처가 따로 찾는다) / e2e 자기시험 오류 |
 | `up/native_multinode/self_test.rs:334-337` | `native_remote` | `sh -c` 통로로 `<native_remote> -`, stdin JSON 요청(`op`·`root`·`run_id`·`marker`·`created_by`) | 검사 FAIL, 뒤 원격 검사들이 "transport unavailable" |
 | `rx/bin/selftest_gmu_roles_batch.rs:19-22` | `recipe` | `recipe simulate …`(arg0 = 사본의 `target/release/recipe`), 종료 코드·stdout·lockset | 종료 2 "the program under test is missing" |

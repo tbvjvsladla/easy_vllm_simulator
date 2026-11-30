@@ -13,7 +13,7 @@ path	form	count	reason
 .claude/skills/adversarial-benchmark/rust/src/bin/selftest_fixture_docker.rs	exit-exclude	10	셀프테스트용 가짜 docker 픽스처 bin(exit 17 은 시험 신호) · evs-rust-261122:h30
 # ── 동결 기록·픽스처 (키-값)
 .claude/rust/policy-audit/checks/data/	value-exclude	136	동결 골든·픽스처(A14) · evs-rust-261122:h30
-.claude/skills/adversarial-benchmark/rust/checks/data/	value-exclude	6613	동결 캡처(RETURNED·RAISED 등 W14)·골든(A14) · evs-rust-261122:h30
+.claude/skills/adversarial-benchmark/rust/checks/data/	value-exclude	5649	동결 캡처(RETURNED·RAISED 등 W14)·골든(A14) · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/rust/runtime/checks/data/	value-exclude	1	동결 골든·픽스처(A14) · evs-rust-261122:h30
 .claude/skills/vllm-recipe-explorer/rust/runtime/checks/data/	value-exclude	110	동결 골든·픽스처(A14) · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/fixtures/	value-exclude	13	벤치 셀프테스트 픽스처 · evs-rust-261122:h30
