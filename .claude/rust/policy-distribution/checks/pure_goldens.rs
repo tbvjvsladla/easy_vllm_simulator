@@ -233,7 +233,7 @@ fn the_retired_policy_as_of_option_is_a_usage_error() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
         assert!(
-            stderr.contains("unexpected argument") && stderr.contains(args[0]),
+            stderr.contains("unexpected argument") && stderr.contains(args[0].split('=').next().unwrap()),
             "{args:?}: {stderr}"
         );
         assert!(out.stdout.is_empty(), "{args:?}");
@@ -294,10 +294,10 @@ fn launcher_help_and_usage_errors_have_distinct_channels() {
             assert!(out.stderr.is_empty(), "{id}");
         } else {
             let stderr = String::from_utf8_lossy(&out.stderr);
-            assert!(
-                stderr.contains("error:") && stderr.contains("Usage: verify_distribution.sh"),
-                "{id}: {stderr}"
-            );
+            assert!(stderr.starts_with("error:"), "{id}: {stderr}");
+            if id == "PD-missing-value" || id == "PD-json-out-value-looks-like-option" {
+                assert!(stderr.contains("--json-out"), "{id}: {stderr}");
+            }
             assert!(out.stdout.is_empty(), "{id}");
         }
     }

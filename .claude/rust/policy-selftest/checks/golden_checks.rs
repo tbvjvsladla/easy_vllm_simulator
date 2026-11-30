@@ -78,16 +78,18 @@ fn run_case(case: &str, code: i32, channel: &str, marker: &str) {
             .lines()
             .map(|line| agent_runtime_support::serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(rows.len(), 12);
-        assert!(rows
-            .iter()
-            .any(|row| row["cat"] == "MAGIC_NUM_CONST" && row["value"] == 12345));
-        assert!(rows
-            .iter()
-            .any(|row| row["cat"] == "DEFAULT_FALLBACK" && row["value"] == 7));
+        assert_eq!(rows.len(), 3);
         assert!(rows.iter().all(|row| {
-            row["file"].is_string() && row["line"].is_number() && row["disposition"].is_string()
+            row["file"] == ".claude/skills/x/scripts/inv.sh" && row["disposition"] == "review"
         }));
+        assert!(rows.iter().any(|row| {
+            row["line"] == 1 && row["cat"] == "DEFAULT_FALLBACK" && row["value"] == 4096
+        }));
+        for kind in ["image", "version"] {
+            assert!(rows.iter().any(|row| {
+                row["line"] == 3 && row["cat"] == "HARDCODE_STR" && row["sub"] == kind
+            }));
+        }
     }
     std::fs::remove_dir_all(&base).unwrap();
 }

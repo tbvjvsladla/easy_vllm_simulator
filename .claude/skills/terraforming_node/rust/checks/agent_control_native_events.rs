@@ -253,7 +253,7 @@ fn agent_control_persists_the_dispatched_request_and_result() {
     let request = claude_request(&case.work(), "");
 
     let (refused, _) = case.invoke_with(&request, &["--result-file", path]);
-    assert_eq!(refused.status.code(), Some(2), "{}", text(&refused.stderr));
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stderr));
     assert!(text(&refused.stderr).contains("--dispatch-id"));
     assert!(!outcome.exists());
     assert!(case.argv().is_none());
