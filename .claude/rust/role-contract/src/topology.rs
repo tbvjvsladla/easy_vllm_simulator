@@ -845,7 +845,7 @@ fn manifest_leg(
         );
     let manifest = match loaded {
         Err(message) => {
-            leg3["status"] = json!("red");
+            leg3["status"] = json!("FAIL");
             reasons.push(format!(
                 "MANIFEST_UNREADABLE: output/{mtopo}/manifest.yaml 파싱 실패: {message}"
             ));
@@ -882,7 +882,7 @@ fn manifest_leg(
             );
         }
         if value.as_str() != Some(mtopo) {
-            leg3["status"] = json!("red");
+            leg3["status"] = json!("FAIL");
             reasons.push(format!(
                 "MANIFEST_MISMATCH: output/{mtopo}/manifest.yaml#topology={} 인데 통로는 {} 다 -- manifest 가 권위이므로 통로 선택이 틀렸거나 manifest 가 오염됐다",
                 crate::repr(&value), text.repr()
@@ -1016,7 +1016,7 @@ fn campaign_leg(
     let camp_id = campaign::active_campaign_id(Some(root), root, &module)?;
     leg4.set("campaign_id", s(&camp_id));
     if camp_id == campaign::BOOTSTRAP {
-        leg4.set("status", s("not-applicable"));
+        leg4.set("status", s("not_applicable"));
         leg4.set("detail", s("활성 캠페인이 없다(ACTIVE=_bootstrap) -- 캠페인 밖 평시 작업에서는 정상이다. 이번 판정은 이 다리를 빼고 이뤄졌다"));
         return Ok(());
     }
@@ -1043,11 +1043,11 @@ fn campaign_leg(
         cv.text().and_then(Text::as_str).is_some_and(|text| TOPOLOGIES.contains(&text));
     let camp_text = &camp_id;
     if !cv_is_topology {
-        leg4.set("status", s("red"));
+        leg4.set("status", s("FAIL"));
         reasons.push(format!("CAMPAIGN_TOPOLOGY_UNDECLARED: {camp_text} 의 control_variables.topology={} -- 선언이 비면 실행자가 저장소 기본값으로 되돌아간다", repr_of(&cv)));
     } else if let Some(target) = target {
         if cv.text().and_then(Text::as_str) != Some(target) {
-            leg4.set("status", s("red"));
+            leg4.set("status", s("FAIL"));
             reasons.push(format!("CAMPAIGN_MISMATCH: 활성 캠페인 {camp_text} 는 topology={} 로 선언됐는데 체크아웃은 {} 통로다 -- 이 조합이 2026-09-11 사고의 형태다", repr_of(&cv), PyStr::new(target).repr()));
         }
     }
@@ -1056,7 +1056,7 @@ fn campaign_leg(
         .filter(|(_, topo)| topo.is_truthy() && cv.is_truthy() && topo != &cv)
         .collect();
     if !bad.is_empty() {
-        leg4.set("status", s("red"));
+        leg4.set("status", s("FAIL"));
         let shown: Vec<String> = bad
             .iter()
             .map(|(a, b)| format!("[{}, {}]", repr_of(a), repr_of(b)))
@@ -1154,7 +1154,7 @@ impl Predicate {
             "value": topology,
             "raw": branch,
             "source": "git symbolic-ref --short HEAD (fallback: rev-parse --abbrev-ref)",
-            "status": if topology.is_some() { "ok" } else { "red" },
+            "status": if topology.is_some() { "ok" } else { "FAIL" },
         });
         if topology.is_none() {
             let shown = branch.map_or_else(|| "None".to_owned(), |name| PyStr::new(name).repr());
@@ -1166,7 +1166,7 @@ impl Predicate {
         let mut files = Vec::new();
         let mut layer_status = "ok";
         if found.is_empty() {
-            layer_status = "red";
+            layer_status = "FAIL";
             reasons.push(format!("LAYER_ABSENT: 특화헌법 파일이 0개다 -- 추적 트리에 `{LAYER_PATHSPEC}` 가 하나도 없으면 이 체크아웃은 어느 토폴로지의 헌법을 읽고 있는지 스스로 말하지 못한다"));
         }
         for path in &found {
@@ -1175,13 +1175,13 @@ impl Predicate {
             let rel = rel.trim_start_matches('/');
             match value {
                 None => {
-                    layer_status = "red";
+                    layer_status = "FAIL";
                     reasons.push(format!("LAYER_HEADER_MALFORMED: {rel} -- {why}"));
                 }
                 Some(declared_topology) => {
                     declared.push(declared_topology);
                     if let Some(branch_topology) = topology.filter(|t| *t != declared_topology) {
-                        layer_status = "red";
+                        layer_status = "FAIL";
                         let branch = branch.unwrap_or_default();
                         reasons.push(format!("LAYER_HEADER_MISMATCH: {rel} 는 topology={declared_topology} 를 선언하는데 체크아웃 브랜치는 {branch}({branch_topology}) 다 -- 반대 브랜치의 특화 파일이 흘러들어왔다"));
                     }
@@ -1192,7 +1192,7 @@ impl Predicate {
         declared.sort_unstable();
         declared.dedup();
         if declared.len() > 1 {
-            layer_status = "red";
+            layer_status = "FAIL";
             let list: Vec<String> = declared.iter().map(|name| format!("'{name}'")).collect();
             reasons.push(format!(
                 "LAYER_HEADER_SPLIT: 한 체크아웃에 서로 다른 topology 선언이 섞여 있다: [{}]",
@@ -1254,7 +1254,7 @@ impl Predicate {
             ("manifest", manifest["status"].as_str()),
         ]
         .into_iter()
-        .filter(|(_, status)| !matches!(status, Some("skipped" | "absent" | "not-applicable")))
+        .filter(|(_, status)| !matches!(status, Some("skipped" | "absent" | "not_applicable")))
         .map(|(name, _)| name)
         .collect();
         let reason_codes: Vec<&str> = reasons

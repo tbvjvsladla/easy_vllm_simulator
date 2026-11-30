@@ -2,12 +2,14 @@
 //! sources that are cheap to pin without a saved observation (path normalization, pointer rules, header window and 8192-byte
 //! chunking, derive kinds). Saved-observation replays are in the B package check `topology_parity_native`.
 
+use agent_runtime_support::serde_json::{self, json, Value};
 use agent_runtime_support::text::CodePointString as PyStr;
 use role_contract::campaign::{
     active_campaign_id, derive_path, join, normalize, read_declaration, Derived, ModuleSite,
     BOOTSTRAP,
 };
 use role_contract::topology::read_layer_header;
+use role_contract::topology_cli::{self, CliOutput, Environment};
 use std::path::{Path, PathBuf};
 
 fn scratch(label: &str) -> PathBuf {
@@ -28,6 +30,189 @@ fn put(root: &Path, rel: &str, bytes: &[u8]) -> Vec<u8> {
 
 fn bytes(path: &Path) -> Vec<u8> {
     path.to_str().expect("UTF-8").as_bytes().to_vec()
+}
+
+fn topo_git(root: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .expect("git");
+    assert!(output.status.success(), "{args:?}: {:?}", output.stderr);
+}
+
+fn topology_json(root: &Path, expect: &str, exit: i32) -> Value {
+    let CliOutput {
+        status,
+        stdout,
+        stderr,
+    } = topology_cli::run(
+        &[
+            b"evaluate".to_vec(),
+            b"--repo".to_vec(),
+            bytes(root),
+            b"--expect".to_vec(),
+            expect.as_bytes().to_vec(),
+            b"--format=json".to_vec(),
+        ],
+        &Environment {
+            profile: profile_of(&[("LC_ALL", "C.UTF-8")]).expect("UTF-8 profile"),
+            source_owner: b"topology_parity.sh".to_vec(),
+            tmpdir: None,
+        },
+    );
+    assert_eq!(status, exit, "{stderr:?}");
+    assert!(stderr.is_empty(), "{stderr:?}");
+    serde_json::from_slice(&stdout).expect("topology JSON")
+}
+
+#[test]
+fn topology_json_preserves_the_six_retired_parity_contracts() {
+    let cases = [
+        (
+            "agree-single",
+            "single-node",
+            "single",
+            Some("single"),
+            &["LAYER_ABSENT"][..],
+        ),
+        (
+            "agree-multi",
+            "multi-node",
+            "multi",
+            Some("multi"),
+            &["LAYER_ABSENT"][..],
+        ),
+        (
+            "branch-vs-manifest",
+            "single-node",
+            "single",
+            Some("multi"),
+            &["LAYER_ABSENT"][..],
+        ),
+        (
+            "branch-unknown",
+            "feature-x",
+            "single",
+            Some("single"),
+            &["BRANCH_UNKNOWN", "LAYER_ABSENT"][..],
+        ),
+        (
+            "manifest-absent",
+            "single-node",
+            "single",
+            None,
+            &["LAYER_ABSENT"][..],
+        ),
+        (
+            "layer-file-untracked",
+            "multi-node",
+            "single",
+            Some("multi"),
+            &["LAYER_ABSENT", "EXPECT_MISMATCH"][..],
+        ),
+    ];
+    for (case, branch, expect, manifest, reasons) in cases {
+        let root = scratch(case);
+        topo_git(&root, &["init", "-q", "--initial-branch", branch]);
+        put(&root, role_contract::campaign::LAUNCHER_REL, b"");
+        if let Some(manifest) = manifest {
+            put(
+                &root,
+                &format!("output/{manifest}/manifest.yaml"),
+                format!("topology: {manifest}\nterraforming:\n  complete: true\n").as_bytes(),
+            );
+        }
+        if case == "layer-file-untracked" {
+            put(&root, "TOPO.topology.md", b"**topology: single**\n");
+        }
+
+        let report = topology_json(&root, expect, 5);
+        let topology = branch.strip_suffix("-node");
+        let channel = topology.unwrap_or(expect);
+        let legs = &report["legs"];
+        assert_eq!(report["verdict"], "FAIL", "{case}");
+        assert_eq!(report["topology"], json!(topology), "{case}");
+        assert_eq!(report["reason_codes"], json!(reasons), "{case}");
+        assert_eq!(legs["branch"]["raw"], branch, "{case}");
+        assert_eq!(
+            legs["branch"]["status"],
+            if topology.is_some() { "ok" } else { "FAIL" },
+            "{case}"
+        );
+        assert_eq!(legs["layer"]["status"], "FAIL", "{case}");
+        assert_eq!(legs["layer"]["files"], json!([]), "{case}");
+        assert_eq!(legs["layer"]["count"], 0, "{case}");
+        assert_eq!(legs["campaign"]["status"], "not_applicable", "{case}");
+        assert_eq!(legs["campaign"]["campaign_id"], BOOTSTRAP, "{case}");
+        assert!(legs["campaign"]["value"].is_null(), "{case}");
+        assert_eq!(
+            legs["manifest"]["path"],
+            format!("output/{channel}/manifest.yaml"),
+            "{case}"
+        );
+        let mut judged = vec!["branch", "layer"];
+        if manifest == Some(channel) {
+            assert_eq!(legs["manifest"]["status"], "ok", "{case}");
+            assert_eq!(legs["manifest"]["value"], channel, "{case}");
+            assert_eq!(legs["manifest"]["terraforming_complete"], true, "{case}");
+            assert_eq!(legs["manifest"]["branch_verified"], false, "{case}");
+            judged.push("manifest");
+        } else {
+            assert_eq!(legs["manifest"]["status"], "absent", "{case}");
+            assert!(legs["manifest"]["value"].is_null(), "{case}");
+        }
+        assert_eq!(report["legs_judged"], json!(judged), "{case}");
+        assert_eq!(report["legs_checked"], judged.len(), "{case}");
+    }
+}
+
+#[test]
+fn topology_json_uses_fail_for_manifest_and_campaign_mismatches() {
+    let root = scratch("status_failures");
+    topo_git(&root, &["init", "-q", "--initial-branch", "single-node"]);
+    put(&root, "fixture.topology.md", b"**topology: single**\n");
+    topo_git(&root, &["add", "--", "fixture.topology.md"]);
+    put(&root, role_contract::campaign::LAUNCHER_REL, b"");
+    let manifest = "output/single/manifest.yaml";
+    put(&root, manifest, b"topology: multi\n");
+    let report = topology_json(&root, "single", 5);
+    assert_eq!(report["legs"]["manifest"]["status"], "FAIL");
+    assert_eq!(report["reason_codes"], json!(["MANIFEST_MISMATCH"]));
+
+    put(&root, manifest, b"topology: single\n");
+    let report = topology_json(&root, "single", 0);
+    assert_eq!(report["verdict"], "PASS");
+    assert_eq!(report["legs"]["campaign"]["status"], "not_applicable");
+    assert_eq!(report["legs_checked"], 3);
+
+    put(&root, "campaigns/ACTIVE", b"camp-x\n");
+    let declaration = "campaigns/camp-x/campaign.yaml";
+    for (body, reason) in [
+        (r#"{}"#, "CAMPAIGN_TOPOLOGY_UNDECLARED"),
+        (
+            r#"{"control_variables":{"topology":"multi"}}"#,
+            "CAMPAIGN_MISMATCH",
+        ),
+        (
+            r#"{"control_variables":{"topology":"single"},"nodes":[{"node_id":"n","topology":"multi"}]}"#,
+            "CAMPAIGN_NODE_MISMATCH",
+        ),
+    ] {
+        put(&root, declaration, body.as_bytes());
+        let report = topology_json(&root, "single", 5);
+        assert_eq!(report["legs"]["campaign"]["status"], "FAIL", "{reason}");
+        assert_eq!(report["legs"]["campaign"]["campaign_id"], "camp-x");
+        assert_eq!(report["reason_codes"], json!([reason]));
+        assert_eq!(
+            report["legs_judged"],
+            json!(["branch", "campaign", "layer", "manifest"])
+        );
+        assert_eq!(report["legs_checked"], 4);
+    }
 }
 
 #[test]

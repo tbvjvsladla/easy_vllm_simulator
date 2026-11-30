@@ -343,6 +343,10 @@ role-contract	status	status	blocked	scan_node 차단	fixed	-	.claude/rust/role-c
 role-contract	status	status	pending-perf	성능 검증 대기	fixed	-	.claude/rust/role-contract/src/scan_node.rs:888	-
 role-contract	status	status	report-only	보고만(차단하지 않음)	fixed	-	.claude/rust/role-contract/src/scan_node.rs:963	-
 role-contract	status	status	absent	토폴로지 검사에 필요한 입력 또는 캠페인 실행 진입점이 없어 해당 항목을 판정에서 제외	fixed	c20-code-table	.claude/rust/role-contract/src/topology.rs:1009-1014,1257	evs-rust-261122:h69
+role-contract	status	status	not_applicable	활성 캠페인이 없어 캠페인 항목을 판정에서 제외	fixed	c20-code-table	.claude/rust/role-contract/src/topology.rs:1018-1021,1257	evs-rust-261122:h69
+role-contract	status	status	not-applicable	활성 캠페인 해당 없음의 옛 철자. 정본은 not_applicable	retired	c20-code-table	.claude/rust/role-contract/src/topology.rs:1018-1021,1257	evs-rust-261122:h69
+role-contract	status	status	FAIL	브랜치·특화헌법·manifest·캠페인 항목의 토폴로지 검증 실패	fixed	c20-code-table	.claude/rust/role-contract/src/topology.rs:848,885,1046,1050,1059,1157,1169-1195	evs-rust-261122:h69
+role-contract	status	status	red	토폴로지 항목 검증 실패의 옛 철자. 정본은 FAIL	retired	c20-code-table	.claude/rust/role-contract/src/topology.rs:848,885,1046,1050,1059,1157,1169-1195	evs-rust-261122:h69
 # ── 판정·상태값: 스키마 enum
 schema:.claude/schemas/agent-control-result.schema.json	status	status	completed	provider 제어 결과: 완료	fixed	-	.claude/schemas/agent-control-result.schema.json	-
 schema:.claude/schemas/agent-control-result.schema.json	status	status	invalid_request	provider 제어 결과: 요청 무효	fixed	-	.claude/schemas/agent-control-result.schema.json	-

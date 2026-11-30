@@ -249,27 +249,6 @@
   "orig_rev": "379cc822396de5eb47541b992b48db0e2ef3c77a"
  },
  {
-  "id": "S3-04-agree-single-json",
-  "entry": ".claude/skills/adversarial-benchmark/rust/target/release/topology_parity",
-  "orig": ".claude/policies/runtime/topology_parity.py",
-  "args": [
-   "evaluate",
-   "--repo",
-   ".",
-   "--expect",
-   "single",
-   "--format",
-   "json"
-  ],
-  "setup": {
-   ".git/HEAD": "ref: refs/heads/single-node\n",
-   ".git/objects/.keep": "",
-   ".git/refs/heads/.keep": "",
-   ".git/config": "[core]\n\trepositoryformatversion = 0\n",
-   "output/single/manifest.yaml": "topology: single\nterraforming:\n  complete: true\n"
-  }
- },
- {
   "id": "S3-04-agree-single-value",
   "entry": ".claude/skills/adversarial-benchmark/rust/target/release/topology_parity",
   "orig": ".claude/policies/runtime/topology_parity.py",
@@ -291,27 +270,6 @@
   }
  },
  {
-  "id": "S3-04-agree-multi-json",
-  "entry": ".claude/skills/adversarial-benchmark/rust/target/release/topology_parity",
-  "orig": ".claude/policies/runtime/topology_parity.py",
-  "args": [
-   "evaluate",
-   "--repo",
-   ".",
-   "--expect",
-   "multi",
-   "--format",
-   "json"
-  ],
-  "setup": {
-   ".git/HEAD": "ref: refs/heads/multi-node\n",
-   ".git/objects/.keep": "",
-   ".git/refs/heads/.keep": "",
-   ".git/config": "[core]\n\trepositoryformatversion = 0\n",
-   "output/multi/manifest.yaml": "topology: multi\nterraforming:\n  complete: true\n"
-  }
- },
- {
   "id": "S3-04-agree-multi-value",
   "entry": ".claude/skills/adversarial-benchmark/rust/target/release/topology_parity",
   "orig": ".claude/policies/runtime/topology_parity.py",
@@ -326,27 +284,6 @@
   ],
   "setup": {
    ".git/HEAD": "ref: refs/heads/multi-node\n",
-   ".git/objects/.keep": "",
-   ".git/refs/heads/.keep": "",
-   ".git/config": "[core]\n\trepositoryformatversion = 0\n",
-   "output/multi/manifest.yaml": "topology: multi\nterraforming:\n  complete: true\n"
-  }
- },
- {
-  "id": "S3-04-branch-vs-manifest-json",
-  "entry": ".claude/skills/adversarial-benchmark/rust/target/release/topology_parity",
-  "orig": ".claude/policies/runtime/topology_parity.py",
-  "args": [
-   "evaluate",
-   "--repo",
-   ".",
-   "--expect",
-   "single",
-   "--format",
-   "json"
-  ],
-  "setup": {
-   ".git/HEAD": "ref: refs/heads/single-node\n",
    ".git/objects/.keep": "",
    ".git/refs/heads/.keep": "",
    ".git/config": "[core]\n\trepositoryformatversion = 0\n",
@@ -375,27 +312,6 @@
   }
  },
  {
-  "id": "S3-04-branch-unknown-json",
-  "entry": ".claude/skills/adversarial-benchmark/rust/target/release/topology_parity",
-  "orig": ".claude/policies/runtime/topology_parity.py",
-  "args": [
-   "evaluate",
-   "--repo",
-   ".",
-   "--expect",
-   "single",
-   "--format",
-   "json"
-  ],
-  "setup": {
-   ".git/HEAD": "ref: refs/heads/feature-x\n",
-   ".git/objects/.keep": "",
-   ".git/refs/heads/.keep": "",
-   ".git/config": "[core]\n\trepositoryformatversion = 0\n",
-   "output/single/manifest.yaml": "topology: single\nterraforming:\n  complete: true\n"
-  }
- },
- {
   "id": "S3-04-branch-unknown-value",
   "entry": ".claude/skills/adversarial-benchmark/rust/target/release/topology_parity",
   "orig": ".claude/policies/runtime/topology_parity.py",
@@ -417,26 +333,6 @@
   }
  },
  {
-  "id": "S3-04-manifest-absent-json",
-  "entry": ".claude/skills/adversarial-benchmark/rust/target/release/topology_parity",
-  "orig": ".claude/policies/runtime/topology_parity.py",
-  "args": [
-   "evaluate",
-   "--repo",
-   ".",
-   "--expect",
-   "single",
-   "--format",
-   "json"
-  ],
-  "setup": {
-   ".git/HEAD": "ref: refs/heads/single-node\n",
-   ".git/objects/.keep": "",
-   ".git/refs/heads/.keep": "",
-   ".git/config": "[core]\n\trepositoryformatversion = 0\n"
-  }
- },
- {
   "id": "S3-04-manifest-absent-value",
   "entry": ".claude/skills/adversarial-benchmark/rust/target/release/topology_parity",
   "orig": ".claude/policies/runtime/topology_parity.py",
@@ -454,28 +350,6 @@
    ".git/objects/.keep": "",
    ".git/refs/heads/.keep": "",
    ".git/config": "[core]\n\trepositoryformatversion = 0\n"
-  }
- },
- {
-  "id": "S3-04-layer-file-untracked-json",
-  "entry": ".claude/skills/adversarial-benchmark/rust/target/release/topology_parity",
-  "orig": ".claude/policies/runtime/topology_parity.py",
-  "args": [
-   "evaluate",
-   "--repo",
-   ".",
-   "--expect",
-   "single",
-   "--format",
-   "json"
-  ],
-  "setup": {
-   ".git/HEAD": "ref: refs/heads/multi-node\n",
-   ".git/objects/.keep": "",
-   ".git/refs/heads/.keep": "",
-   ".git/config": "[core]\n\trepositoryformatversion = 0\n",
-   "output/multi/manifest.yaml": "topology: multi\nterraforming:\n  complete: true\n",
-   "TOPO.topology.md": "# t\n\n**topology: single** · layer: topology\n"
   }
  },
  {
