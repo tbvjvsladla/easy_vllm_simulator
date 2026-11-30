@@ -67,7 +67,7 @@ fn staleness_gate_command_lines_match_goldens() {
 
 #[test]
 fn a_manifest_that_does_not_parse_is_reported_unreadable_with_the_golden_exit() {
-    // The TC-03-man-badyaml golden freezes PyYAML's message text; the contract kept here is the exit code and the report line.
+    // The native fixture pins the invalid-manifest status and its report channel.
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let root = std::env::temp_dir().join(format!("tf-staleness-badyaml-{}-{n}", std::process::id()));

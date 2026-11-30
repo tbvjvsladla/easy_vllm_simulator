@@ -38,7 +38,7 @@ pd="$REPO/.claude/rust/policy-distribution"
 pf="$REPO/.claude/rust/policy-predicates"
 # hint-publisher Rust port (plan_26111615 · Q path dependency) — built where the skill is delivered.
 h="$REPO/.claude/skills/hint-publisher/rust"
-# Native wiki-desk and its retained YAML 1.1 oracle.
+# Native wiki-desk.
 wd="$REPO/.claude/skills/wiki-desk/rust"
 # Every role consumer must carry its library and Q path dependency.
 for consumer in "$REPO/.claude/skills/adversarial-benchmark/rust" "$u"; do
@@ -107,7 +107,6 @@ if [ -f "$wd/Cargo.toml" ]; then
   [ "$status" -eq 126 ] && [[ $(<"$tmp/metadata.json") == *"SSH_ORIGINAL_COMMAND 없음"* ]] || {
     echo "wiki-desk-gateway missing-command smoke failed (rc=$status)" >&2; exit 1;
   }
-  env -i PATH= LC_ALL=C.UTF-8 "$wd/target/release/yaml11_oracle" --self-test >/dev/null || { echo "yaml11_oracle --self-test smoke failed" >&2; exit 1; }
 fi
 if [ -f "$u/Cargo.toml" ]; then
   env -i PATH= LC_ALL=C.UTF-8 COLUMNS=80 "$u/target/release/node_role_contract" --help

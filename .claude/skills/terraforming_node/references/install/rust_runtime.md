@@ -80,12 +80,8 @@ helper 부재 오류는 이 명시 빌드 경로로 복구한다. 기존 `node_i
 `resolve_topology.sh`·`resolve_topology_api.sh`의 기본 호출은 이 노드에서 빌드한 Rust helper를 사용한다.
 helper가 없으면 명시 빌드 필요 오류로 반환하며, 일반 기동이 설치·컴파일·Python 대체를 시작하지 않는다.
 
-T의 source identity는 검토된 원본 세 개(`topology_parity.py`·`campaign_init.py`·`manifest_contract.py`)의 바이트를
-크레이트 안 `.claude/rust/role-contract/reviewed/*.py.golden`에 동결해 컴파일 문맥으로 든다(`include_bytes!` · 비교 데이터이며 실행하지 않는다).
-원본 `.py`는 bf23f11e에서 지워졌으므로 source overlay에 동행할 것도, 별도 호환 사본이나 메인 ELF를 배달할 것도 없다.
-`topology_parity` 판정은 언제나 Rust(T 라이브러리)가 하며 Python 호환 경로와 source-version 호환 경로는 없다.
-`resolve_topology.sh`·`resolve_topology_api.sh`에 `RESOLVE_TOPOLOGY_PYTHON`을 비어 있지 않게 지정하면 Python을 대신 실행하지 않고
-이름 붙은 설정 오류(퇴역한 경로)로 멈춘다. 새 PC에서 이 값을 채우지 않는다.
+T의 `topology_parity` 판정은 Rust 라이브러리가 처리한다. 캠페인 판정은 해당 체크아웃의
+`campaign_init.sh`가 있을 때 수행한다. 퇴역한 Python 캠페인 파일만 있는 체크아웃은 상태 2로 거부한다.
 
 반복 수와 프리셋의 캠페인 조회도 같은 B 빌드의 `repeat_axis`·`repeat_axis_api`·`bench_preset`·
 `bench_preset_api` 실행파일을 사용한다. 네 shell 진입점(`repeat_axis.sh`·`repeat_axis_api.sh`·`bench_preset.sh`·`bench_preset_api.sh`)은
@@ -113,7 +109,6 @@ Rust 기본 경로의 오류가 발생하면 Python으로 재시도하지 않는
 프로세스 안 판정 사용자(`render_sub_env`·`publish_install_request`·`render_dockerfile`·claim predicates)는 Rust로 옮겨 공유 T
 `role_contract::manifest_gate`를 직접 링크하므로 이 실행파일을 부르지 않는다. 실행파일의 비공개 브리지(`MANIFEST_CONTRACT_BRIDGE`, 타입 그래프 JSON)는
 런처를 그대로 지나 실행파일에 닿으며, 지금 부르는 곳은 B 의 건강 probe `native_health_probes.sh`(manifest_tp 2건)다.
-검토된 원본 바이트(e84fa13c…)는 `.claude/rust/role-contract/reviewed/manifest_contract.py.golden`에 동결돼 있다(`REVIEWED_MANIFEST_CONTRACT` · 비교 데이터).
 노드에서 빌드한 ELF 를 복사해 배포하지 않는다.
 
 턴 예산 선언 검증기의 공개 CLI 는 `terraforming_node/scripts/turn_budget.sh` 런처 → 같은 B 빌드의 `turn_budget` 실행파일이다(순수 업무는 공유 T `role-contract::turn_budget`). 예전의 Python importer(`relay`·`bootstrap_canary`)는 Rust 로 옮겨 같은 T 라이브러리를 직접 링크하므로 이 실행파일을 거치지 않는다. 실행파일이 없거나 실행 불가면 런처가 상태 2 와 빌드 안내로 **먼저** 실패하며 Python 대체 경로는 없다. 소유자 경로 미설정·모델링되지 않은 텍스트 프로필은 업무 전에 보이는 제어 실패(상태 2)이고 `TURN_BUDGET_ROUTE_OBSERVER=<파일>` 이 실행마다 경로·PID 를 JSON 한 줄로 남긴다. 기본 스키마는 `TURN_BUDGET_OWNER_PATH`(기본 이 런처의 위치)의 어휘적 위 네 단계이며 호출마다 다시 읽는다. 실행파일의 비공개 브리지(`TURN_BUDGET_BRIDGE`)는 남아 있으나 그것을 부르던 Python 어댑터는 원본과 함께 지워졌다.

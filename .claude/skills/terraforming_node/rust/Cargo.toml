@@ -129,12 +129,8 @@ name = "check_sub_hint_equip"
 path = "src/bin/check_sub_hint_equip.rs"
 
 [[test]]
-name = "a2a_goldens"
-path = "checks/a2a_goldens.rs"
-
-[[test]]
-name = "golden_cases"
-path = "checks/golden_cases.rs"
+name = "library_access_checks"
+path = "checks/library_access_checks.rs"
 
 [[test]]
 name = "staleness_gate_goldens"

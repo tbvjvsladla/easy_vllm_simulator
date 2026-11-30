@@ -57,5 +57,5 @@ codex-cli 0.172.0이다.
 | 변경 표면 | 고정점 |
 | --- | --- |
 | 서브의 Git allow·deny | `.claude/rust/policy-predicates/src/claims_text.rs`의 `predicate_SUB_GIT_LOCAL_ONLY_C4`가 local의 clone allow, local과 managed의 HF·LFS·원격 Git deny, managed의 포괄 clone deny 부재를 확인한다. 보호 조항·증거에 닿으면 별도 승인 절차를 따른다. |
-| 서브의 렌더된 권한 | `rust/src/render_sub_env/selftest.rs`가 Git 규칙과 Read/Edit의 작업공간 경로 및 모드별 배치를 확인한다. 동결 parity 골든과 결과가 갈리면 차이를 기록하고 골든 처분을 확인받는다. |
+| 서브의 렌더된 권한 | `rust/src/render_sub_env/selftest.rs`가 Git 규칙과 Read/Edit의 작업공간 경로 및 모드별 배치를 확인한다. |
 | 메인 settings의 호출자 규칙 | `rust/src/bootstrap_canary.rs`의 `CALLER_PLANE_RULES`와 §2.5.2 호출자 평면 문구를 대조한다. 메인 settings를 바꾼 뒤 `bootstrap_canary --phase caller`로 확인한다. |

@@ -123,10 +123,6 @@ fn check_tree(root: &Path, path: &Path, multi: bool) -> io::Result<()> {
         for entry in fs::read_dir(path)? {
             let entry = entry?;
             let child = entry.path();
-            if child == root.join(".claude/rust/parity/data") {
-                // These tracked command-test inputs are outside Native dispatch.
-                continue;
-            }
             if relative.starts_with(".claude/skills") || relative.starts_with(".claude/rust") {
                 if path.file_name().is_some_and(|name| name == "target")
                     && entry.file_name() != "release"

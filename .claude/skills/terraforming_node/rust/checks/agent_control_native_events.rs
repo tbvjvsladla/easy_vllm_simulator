@@ -335,9 +335,7 @@ fn relay_carries_capture_and_allowed_commands_into_the_delegation_request() {
     }
 }
 
-/// The relay's help and its argument-combination errors with the two flags added (what the frozen goldens TD-01, TD-04,
-/// TD-22, TD-23 and TD-24 held before the usage text grew): `-h` prints the usage and the options and exits 0; each refused
-/// combination exits 2 with the usage (now naming both flags) on stderr and its one error line last, nothing on stdout.
+/// Relay help lists both flags on stdout. Refused combinations emit a usage error on stderr.
 #[test]
 fn relay_help_and_usage_errors_name_the_new_flags() {
     let s = scratch("relay-usage");
