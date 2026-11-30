@@ -1,6 +1,6 @@
 //! `cli` checks (owner: the cli port): the parts the goldens cannot reach — the intended CLI-path difference, the gate
 //! wrapper JSON of an un-runnable gate, `_build_doc` (the Python takes a `CellEvidence` dataclass the bridge cannot build),
-//! the narrative-linter closure without a draft, and the `--self-test` placeholder.
+//! the narrative-linter closure without a draft, and the in-process self-test.
 use std::path::Path;
 
 use hintlib::cli;
@@ -112,6 +112,6 @@ fn factcheck_gate_waiver_and_eval() {
 }
 
 #[test]
-fn self_test_is_a_placeholder() {
-    assert_eq!(cli::self_test(), 1);
+fn in_process_self_test_passes() {
+    assert_eq!(cli::self_test(), 0);
 }

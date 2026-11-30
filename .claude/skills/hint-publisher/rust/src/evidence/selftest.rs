@@ -2273,12 +2273,15 @@ fn _selftest_v7(c: &mut Ck, repo: &Path, td: &Path, ev: &J, fx: &J, dk: Dk) -> H
     let mc_in = mc_of(Some(in_bk.clone()))?;
     let mc_un = mc_of(None)?;
     let mc_odd = mc_of(Some(jd! {"campaign" => J::Null, "campaign_pins_note" => "캠페인 해소자 부재: x — 선언을 읽지 못했다"}))?;
-    // the owner wording lives in the Rust repeat owner (plan_26111615 D4 · the retired repeat_axis.py is not read)
+    // The consumer recognizes the producer's bootstrap note on the indexed measurement.
     let ra_src = rd(&core::skill_dir().parent().unwrap().join("adversarial-benchmark/rust/src/repeat_owner.rs"))?;
-    c.ck("★F13 측정 시점 캠페인 소속: 캠페인 밖(관측) · 캠페인 id · 기록 없음/해소 실패 = 미관측(구분) · 사유 문구 = repeat_axis 원문(교차검증)",
+    let bootstrap_note = ra_src.split_once("\"활성 캠페인 없음(\",")
+        .and_then(|(_, note)| note.split_once("\")\""))
+        .is_some_and(|(note, _)| note.contains("&bootstrap"));
+    c.ck("★F13 측정 시점 캠페인 소속: 캠페인 밖(관측) · 캠페인 id · 기록 없음/해소 실패 = 미관측(구분) · 생산자의 bootstrap 사유",
         eqs(&mc_out["status"], "outside") && eqs(&mc_out["id"], "_bootstrap") && has(&mc_out["source"], "campaign_pins_note")
         && eqs(&mc_in["status"], "in-campaign") && eqs(&mc_in["id"], "camp-fx") && eqs(&mc_un["status"], "unobserved") && eqs(&mc_odd["status"], "unobserved")
-        && ra_src.contains("\"활성 캠페인 없음(\",") && ra_src.contains("bootstrap.display_text(),"));
+        && bootstrap_note);
     let ab_of = |bk: Option<J>, mode: &str, r: Option<&Path>, base: &J| -> HR<J> {
         let idx = match bk { Some(b) => rep(&sw["index"], &[("bench_knobs", b)]), None => sw["index"].clone() };
         campaign_absence(&rep(base, &[("mode", J::from(mode)), ("sweep", rep(&sw, &[("index", idx)]))]), r)

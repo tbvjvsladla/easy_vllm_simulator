@@ -1,5 +1,4 @@
-//! `pii` checks: the module selftest, the public contract other modules call, and the `exempt_log` list form (the bridge
-//! cannot observe a caller's list on either side, so its entries are pinned here against the original's literal text).
+//! PII scanning and the caller-visible `exempt_log` entries.
 //! Fixture strings that match the four deploy patterns are assembled from fragments (this file is a tracked deploy file).
 use hintlib::pii::{self, Hit};
 use hintlib::value::J;
@@ -26,7 +25,7 @@ fn hit_display_and_render() {
 }
 
 #[test]
-fn exempt_log_entries_match_the_original_text() {
+fn exempt_log_records_the_reason_and_location() {
     let op = format!("/{}/{}", "mnt", "models");
     let text = format!("- ${{NAS:-{op}}}:/app:ro\n  # 기본값 {op} 로\n");
     let mut log: Vec<J> = Vec::new();

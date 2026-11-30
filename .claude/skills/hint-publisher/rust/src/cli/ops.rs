@@ -1,4 +1,5 @@
 //! The command bodies and their helpers (hint.py `_gate` … `cmd_branch_transition`).
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::util::*;
@@ -1648,7 +1649,26 @@ pub fn _commit_catalog(repo: &Path, tagname: &str) -> HR<J> {
 
 pub fn _hint_clone_repo(workspace: &Path, hint_clone: &Path) -> HR<PathBuf> {
     let g = core::resolve(hint_clone);
-    if core::git_nocheck(&g, &["rev-parse", "--is-inside-work-tree"]).map(|p| p.returncode).unwrap_or(1) != 0 {
+    let is_requested_root = |path: &[u8]| {
+        path.strip_suffix(b"\n") == Some(g.as_os_str().as_bytes())
+    };
+    let worktree = core::git_bytes(&g, &["rev-parse", "--show-toplevel"], false)
+        .ok()
+        .flatten();
+    let is_repo_root = match worktree {
+        Some(path) => is_requested_root(&path),
+        None => core::git_bytes(
+            &g,
+            &["rev-parse", "--is-bare-repository", "--absolute-git-dir"],
+            false,
+        )
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(|path| path.strip_prefix(b"true\n"))
+        .is_some_and(is_requested_root),
+    };
+    if !is_repo_root {
         return fail(
             "HINT_CLONE_NOT_A_REPO",
             format!("--hint-clone {} 이 git 저장소가 아니다.", core::posix(&g)),

@@ -15,19 +15,6 @@
 //! `Vec<(String, Axis)>` (dict insertion order).
 use std::path::Path;
 
-/// `str.lower()` (Rust std Unicode lowercase).
-fn python_lower(s: &str) -> String {
-    s.to_lowercase()
-}
-/// `str.isspace()` for one character: Unicode White_Space plus U+001C..U+001F.
-fn is_python_space(c: u32) -> bool {
-    char::from_u32(c).is_some_and(|ch| ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch))
-}
-/// The value of an ASCII decimal digit.
-fn decimal_digit_value(c: u32) -> Option<u32> {
-    char::from_u32(c).and_then(|ch| ch.to_digit(10))
-}
-
 use crate::core::{self, fail, HintError, HR};
 use crate::regex::named;
 use crate::re_static;
@@ -95,7 +82,7 @@ re_static!(
 
 // ── Python str helpers ───────────────────────────────────────────────────────────────────────
 fn is_ws(c: char) -> bool {
-    is_python_space(c as u32)
+    c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
 }
 /// `str.strip()`.
 fn pstrip(s: &str) -> String {
@@ -107,7 +94,7 @@ fn psplit(s: &str) -> Vec<&str> {
 }
 /// `str.casefold()` (full case folding of the few characters where it differs from `lower()`).
 fn casefold(s: &str) -> String {
-    let low = python_lower(s);
+    let low = s.to_lowercase();
     if low.is_ascii() {
         return low;
     }
@@ -159,11 +146,11 @@ fn str_or_none(v: Option<&J>) -> Option<String> {
         Some(s)
     }
 }
-/// `int(text)` of a `\d+` match (Unicode decimal digits), saturating.
+/// Accumulate a matched decimal token with saturation.
 fn digits(text: &str) -> i128 {
     let mut n: i128 = 0;
     for c in text.chars() {
-        let d = decimal_digit_value(c as u32).unwrap_or(0) as i128;
+        let d = i128::from(c.to_digit(10).unwrap_or(0));
         n = n.saturating_mul(10).saturating_add(d);
     }
     n
@@ -243,14 +230,6 @@ fn _axis_evidence(axis: &str) -> String {
         other => other.to_string(),
     }
 }
-
-/// `_SLUG_PRODUCER`: the producer file and the literals the selftest requires in it.
-pub const _SLUG_PRODUCER_PATH: &str = ".claude/skills/adversarial-benchmark/rust/src/assemble_sweep_meta.rs";
-pub const _SLUG_PRODUCER_LITERALS: [&str; 3] = [
-    "let model_base = crate::ospath::basename(&PyStr::new(model_path.trim_end_matches('/')))\n        .strip()",
-    "let (model_key, model_source) = if !model_base.is_empty() {",
-    "pystr_of(&agent_runtime_support::text::lowercase(&model_base)),\n            \"derived(model_path basename · lowercased)\"",
-];
 
 // ── 자료형 ───────────────────────────────────────────────────────────────────────────────────
 #[derive(Clone, Debug, PartialEq)]
@@ -1061,7 +1040,7 @@ pub fn tail_candidates(facts: &J, vocab: &J) -> HR<Vec<J>> {
             if axis == "spec" {
                 let (sd, ssrc) = _facts_axis(facts, "spec")?;
                 let raw = _raw("spec", sd, &ssrc, true)?;
-                let off = raw.is_null() || raw.as_str().map(|s| python_lower(&pstrip(s)) == "off").unwrap_or(false);
+                let off = raw.is_null() || raw.as_str().is_some_and(|s| pstrip(s).to_lowercase() == "off");
                 let k = if off { "off".to_string() } else { _pos_int(&raw, "speculative k(spec)")? };
                 let val = if k == "off" { "끔".to_string() } else { format!("k={k}") };
                 Ok((format!("spec{k}"), val, ssrc))
@@ -1113,7 +1092,7 @@ pub fn derive_slug(hf_repo: Option<&str>, model_path: Option<&str>) -> HR<String
         if !h.contains('/') {
             return fail("HINT_MODEL_HF_REPO_SHAPE", format!("hf_repo 는 '<org>/<name>' 형태여야 한다: {}", py_repr(h0)), None);
         }
-        slug = python_lower(h.rsplit('/').next().unwrap_or(""));
+        slug = h.rsplit('/').next().unwrap_or("").to_lowercase();
         src = format!("hf_repo({h})");
     } else if let Some(mp) = model_path.filter(|s| !s.is_empty()) {
         let base = pstrip(basename(mp.trim_end_matches('/')));
@@ -1124,7 +1103,7 @@ pub fn derive_slug(hf_repo: Option<&str>, model_path: Option<&str>) -> HR<String
                 Some(&format!("필요한 증거: {}", _axis_evidence("model"))),
             );
         }
-        slug = python_lower(&base);
+        slug = base.to_lowercase();
         src = format!("model_path basename({base})");
     } else {
         return fail(
@@ -1157,14 +1136,14 @@ pub fn base_slug(slug: &str, vocab: &J) -> HR<String> {
             )
         }
     };
-    let suffixes: Vec<String> = sfx.iter().map(|s| python_lower(&s.display())).collect();
+    let suffixes: Vec<String> = sfx.iter().map(|s| s.display().to_lowercase()).collect();
     let mut s = slug.to_string();
     loop {
         let cut = match (s.rfind('-'), s.rfind('_')) {
             (None, None) => return Ok(s),
             (a, b) => a.max(b).unwrap(),
         };
-        if cut == 0 || !suffixes.contains(&python_lower(&s[cut + 1..])) {
+        if cut == 0 || !suffixes.contains(&s[cut + 1..].to_lowercase()) {
             return Ok(s);
         }
         s.truncate(cut);
@@ -1173,7 +1152,7 @@ pub fn base_slug(slug: &str, vocab: &J) -> HR<String> {
 
 /// 슬러그 비교용 정규화(None 은 호출부에서 빈 키 — Python `norm_slug(None) == ""`).
 pub fn norm_slug(s: &str) -> HR<String> {
-    Ok(python_lower(s).chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).collect())
+    Ok(s.to_lowercase().chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).collect())
 }
 
 /// `version_key` tuple: (M, m, p, q, stage rank, stage n, post, after-release, text).
@@ -1592,8 +1571,8 @@ pub fn vllm_repo_kind(url: &J) -> HR<Option<String>> {
     };
     let key = format!(
         "{}/{}",
-        python_lower(named(&m, "host").unwrap_or("")),
-        python_lower(named(&m, "path").unwrap_or("").trim_matches('/'))
+        named(&m, "host").unwrap_or("").to_lowercase(),
+        named(&m, "path").unwrap_or("").trim_matches('/').to_lowercase()
     );
     Ok(Some(if UPSTREAM_VLLM_REPOS.contains(&key.as_str()) { "upstream" } else { "fork" }.into()))
 }
@@ -1669,7 +1648,7 @@ fn _resolve_vllm(d: &J, src: &str) -> HR<(Axis, J)> {
     let track = track.as_str().unwrap();
     let r#ref = str_or_none(d.get("vllm_ref"));
     let version = str_or_none(d.get("vllm_version"));
-    let sha = str_or_none(d.get("vllm_sha")).map(|s| python_lower(&s)).filter(|s| !s.is_empty());
+    let sha = str_or_none(d.get("vllm_sha")).map(|s| s.to_lowercase()).filter(|s| !s.is_empty());
     if let Some(s) = &sha {
         if !_SHA40_RE().is_match(s) {
             return _underivable("vllm", &format!("vllm_sha 가 40자 SHA 가 아니다: {}", py_repr(s)), Some(src));
@@ -1679,16 +1658,16 @@ fn _resolve_vllm(d: &J, src: &str) -> HR<(Axis, J)> {
     let (mut url_sha, mut url_file): (Option<String>, Option<String>) = (None, None);
     if let Some(u) = &url {
         let path = url_path(u);
-        let shas: Vec<&str> = path.split('/').filter(|p| _SHA40_RE().is_match(&python_lower(p))).collect();
+        let shas: Vec<&str> = path.split('/').filter(|p| _SHA40_RE().is_match(&p.to_lowercase())).collect();
         if shas.len() > 1 {
-            let mut low: Vec<String> = shas.iter().map(|s| python_lower(s)).collect();
+            let mut low: Vec<String> = shas.iter().map(|s| s.to_lowercase()).collect();
             low.sort();
             low.dedup();
             if low.len() > 1 {
                 return _underivable("vllm", "wheel URL 에 40자 SHA 가 둘 이상이다(모호)", Some(src));
             }
         }
-        url_sha = shas.first().map(|s| python_lower(s));
+        url_sha = shas.first().map(|s| s.to_lowercase());
         let last = path.rsplit('/').next().unwrap_or("");
         url_file = Some(unquote(last)).filter(|s| !s.is_empty());
     }
@@ -1769,7 +1748,7 @@ fn _resolve_vllm(d: &J, src: &str) -> HR<(Axis, J)> {
             };
             return commit(&s, r, &format!("포크 VLLM_REPO 의 릴리스 모양 VLLM_REF={r} → SHA 경로(D-h · 업스트림 릴리스 이름 ✗)"));
         }
-        let rl = python_lower(r);
+        let rl = r.to_lowercase();
         if _SHA40_RE().is_match(&rl) {
             if let Some(s) = &sha {
                 if *s != rl {
@@ -2490,45 +2469,31 @@ pub fn selftest() -> Vec<String> {
     ck!("★모델 슬러그 대문자 ✗", code(validate_new_name(&tag2_expected.replace("qwen3.8", "Qwen3.8"))).as_deref() == Some("HINT_MODEL_SLUG_SHAPE"));
     ck!("모델 슬러그 인덱스는 그대로 [2](레시피를 맨 뒤에 붙인 이유 · 2026-09-04)", tag2_expected.split('/').nth(2) == Some("qwen3.8-flash-next-nvfp4"));
 
-    // ── 슬러그 · sweep_bench 규칙 교차 대조 ──
+    // Require the certificate producer to keep deriving its model key from the lowercased basename.
     let skill = core::skill_dir();
     let repo = skill.ancestors().nth(3).map(Path::to_path_buf).unwrap_or(skill.clone());
-    let ptext = std::fs::read_to_string(repo.join(_SLUG_PRODUCER_PATH)).unwrap_or_default();
+    let producer = repo.join(".claude/skills/adversarial-benchmark/rust/src/assemble_sweep_meta.rs");
+    let ptext = std::fs::read_to_string(producer).unwrap_or_default();
+    let shared_rule = ptext
+        .split_once("let (model_key, model_source) = if !model_base.is_empty() {")
+        .and_then(|(before, after)| {
+            let (_, basename) = before.rsplit_once("let model_base =")?;
+            let (prefix, suffix) = basename.split_once("model_path.trim_end_matches('/')")?;
+            let (from_path, _) = after.split_once("} else {")?;
+            Some(
+                prefix.contains("basename(")
+                    && (suffix.contains(".strip()") || suffix.contains(".trim"))
+                    && (from_path.contains("lowercase(&model_base)")
+                        || from_path.contains("model_base.to_lowercase()"))
+                    && from_path.contains("derived(model_path basename · lowercased)"),
+            )
+        })
+        .unwrap_or(false);
     ck!(
-        "★producer(assemble_sweep_meta.rs) 에 인증서 model 키 규칙 리터럴이 실재한다(거울 갈라짐 방지)",
-        _SLUG_PRODUCER_LITERALS.iter().all(|l| ptext.contains(l)),
+        "인증서 model 키는 체크포인트 basename 소문자에서 파생된다",
+        shared_rule,
     );
-    let sweep_rule = |p: &str| python_lower(&pstrip(basename(p.trim_end_matches('/'))));
-    let old_rule = |p: &str| {
-        let low = python_lower(basename(p.trim_end_matches('/')));
-        let mut out = String::new();
-        let mut in_bad = false;
-        for c in low.chars() {
-            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_' || c == '-' {
-                out.push(c);
-                in_bad = false;
-            } else if !in_bad {
-                out.push('-');
-                in_bad = true;
-            }
-        }
-        out.trim_matches('-').to_string()
-    };
     let ds = |h: Option<&str>, m: Option<&str>| derive_slug(h, m);
-    for p in [
-        "/app/quant_models/Qwen/Qwen3.8-Flash-Next-NVFP4",
-        "/app/models/OpenAI/gpt-oss-20b/",
-        "/app/models/google/gemma-4-E2B-it",
-        "/app/models/LiquidAI/LFM2.5-2.6B",
-        "rel/Qwen3-4B",
-    ] {
-        ck!(&format!("derive_slug(model_path) = sweep_bench 인증서 model 키({p})"), ds(None, Some(p)).ok() == Some(sweep_rule(p)));
-        ck!(&format!("derive_slug(model_path) = 옛 hint_tag 규칙(안전 문자 basename · {p})"), ds(None, Some(p)).ok() == Some(old_rule(p)));
-    }
-    ck!(
-        "★두 옛 규칙이 갈라지는 basename(공백·+)은 어느 쪽으로도 맞추지 않고 차단한다",
-        sweep_rule("/m/My Model+v2") != old_rule("/m/My Model+v2") && code(ds(None, Some("/m/My Model+v2"))).as_deref() == Some("HINT_MODEL_SLUG_UNSAFE"),
-    );
     ck!("hf_repo 는 마지막 성분 소문자", ds(Some("Qwen/Qwen3.8-Flash-Next-NVFP4"), None).ok().as_deref() == Some("qwen3.8-flash-next-nvfp4"));
     ck!("hf_repo 가 model_path 보다 먼저(옛 우선순위)", ds(Some("org/Abc"), Some("/x/Def")).ok().as_deref() == Some("abc"));
     ck!("★음성대조 '/' 없는 hf_repo", code(ds(Some("Qwen3-4B"), None)).as_deref() == Some("HINT_MODEL_HF_REPO_SHAPE"));

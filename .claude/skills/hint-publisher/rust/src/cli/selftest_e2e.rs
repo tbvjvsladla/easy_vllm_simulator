@@ -1486,7 +1486,7 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     c.ck(&format!("★권위 마커 없음 = 단독 push --apply 도 차단({})", h(&why_cli, 60)), ok_cli);
 
     // ── ★별도 hint 클론 ──
-    let notrepo = td.join("not-a-repo");
+    let notrepo = repo.join("not-a-repo");
     mkdirs(&notrepo)?;
     let mut hc1 = cont(_FX_CONTINUE_UTC);
     hc1.hint_clone = Some(notrepo.clone());
@@ -1864,9 +1864,19 @@ pub(super) fn _selftest_e2e(c: &mut Ck) -> HR<()> {
     // 번역: 원본은 `python3 -B <사본>/hint.py match …` 를 PATH 없이 돌린다 — Rust 는 이 실행파일을 사본 스킬 디렉터리로 돌린다.
     let mut exe = std::env::current_exe().map_err(|x| py("OSError", x.to_string()))?;
     if exe.file_name().is_some_and(|n| n != "hint") {
-        // run from the library bridge (`hint_api`): the CLI is the sibling `hint` executable (else `HINT_BIN`)
-        let sib = exe.with_file_name("hint");
-        exe = if sib.is_file() { sib } else { std::env::var_os("HINT_BIN").map(PathBuf::from).unwrap_or(sib) };
+        // The API binary is beside hint. Cargo integration tests run one level below it in deps/.
+        let directory = exe.parent().expect("the current executable has a directory");
+        let package_directory = if directory.ends_with("deps") {
+            directory.parent().unwrap_or(directory)
+        } else {
+            directory
+        };
+        let sibling = package_directory.join("hint");
+        exe = if sibling.is_file() {
+            sibling
+        } else {
+            std::env::var_os("HINT_BIN").map(PathBuf::from).unwrap_or(sibling)
+        };
     }
     let mut cmd = std::process::Command::new(&exe);
     cmd.args(["match", "--vllm", "0.9.0", "--model", "fixture-model-nvfp4", "--json"])

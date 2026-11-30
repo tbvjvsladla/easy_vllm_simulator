@@ -11,6 +11,22 @@ fn selftest_is_green() {
 }
 
 #[test]
+fn checkpoint_basenames_match_the_published_model_keys() {
+    for (path, key) in [
+        (
+            "/app/quant_models/Qwen/Qwen3.8-Flash-Next-NVFP4",
+            "qwen3.8-flash-next-nvfp4",
+        ),
+        ("/app/models/OpenAI/gpt-oss-20b/", "gpt-oss-20b"),
+        ("/app/models/google/gemma-4-E2B-it", "gemma-4-e2b-it"),
+        ("/app/models/LiquidAI/LFM2.5-2.6B", "lfm2.5-2.6b"),
+        ("rel/Qwen3-4B", "qwen3-4b"),
+    ] {
+        assert_eq!(n::derive_slug(None, Some(path)).unwrap(), key, "{path}");
+    }
+}
+
+#[test]
 fn parse_tag_v6_v7_legacy() {
     let t = n::parse_tag(&format!("{T2}-mmap-spec3-eager-t2609290823")).unwrap();
     assert_eq!(t.grammar, n::GRAMMAR_V7);
