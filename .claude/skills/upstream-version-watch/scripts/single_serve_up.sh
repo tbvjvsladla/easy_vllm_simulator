@@ -41,6 +41,12 @@
 set -uo pipefail
 
 TAG="[single-up]"
+NOW_ISO(){ date -u +%FT%TZ; }
+# Supply the protected keeper with the current blackbox record timestamp.
+if [[ "${1:-}" == --native-recorded-utc && "$#" == 1 ]]; then
+  NOW_ISO || exit 1
+  exit 0
+fi
 CONFIG="${1:-}"
 [ -n "$CONFIG" ] || { echo "$TAG FAIL: 사용: single_serve_up.sh <config_name> [--dry-run] …" >&2; exit 3; }
 shift
@@ -99,7 +105,8 @@ METHOD="$(bash "$REPO/.claude/skills/terraforming_node/scripts/scan_node.sh" \
   --resolve-build-method --repo "$REPO" --topology single ${BUILD_METHOD:+--build-method "$BUILD_METHOD"})" || exit 2
 prepare_venv() (
   prep_error() { echo "$TAG FAIL: $*" >&2; exit 2; }
-  local scratch="${1:-}" stage="" uv="" image_node="" image
+  prep_failure() { echo "$TAG FAIL: $*" >&2; exit 1; }
+  local scratch="${1:-}" stage="" uv="" image_node="" image generated_utc
   local accept="$SDIR/../references/native_wheelhouse_accept.json"
   local verifier="$SDIR/../rust/runtime/target/release/native_wheelhouse" magic=''
   local usage="use --prepare-venv DIR --staged-wheelhouse DIR --uv PATH --expected-image-node main|sub"
@@ -124,31 +131,32 @@ prepare_venv() (
   stage="$(realpath -e -- "$stage")" || prep_error "cannot resolve the stage"
   [[ "$scratch/" != "$stage/"* ]] || prep_error "the preparation directory must be outside the stage"
   [[ "$uv" = /* && -f "$uv" && -x "$uv" ]] || prep_error "provide the provisioner-approved absolute path to uv"
-  [[ -f "$accept" && -r "$accept" ]] || prep_error "approved wheelhouse acceptance is unavailable"
-  [[ -f "$verifier" && -x "$verifier" ]] || prep_error "installed Native wheelhouse verifier is unavailable"
+  [[ -f "$accept" && -r "$accept" ]] || prep_failure "approved wheelhouse acceptance is unavailable"
+  [[ -f "$verifier" && -x "$verifier" ]] || prep_failure "installed Native wheelhouse verifier is unavailable"
   IFS= read -r -N 4 magic < "$verifier" ||
-    prep_error "cannot read the installed Native wheelhouse verifier"
-  [[ "$magic" = $'\177ELF' ]] || prep_error "installed Native wheelhouse verifier is not an ELF"
+    prep_failure "cannot read the installed Native wheelhouse verifier"
+  [[ "$magic" = $'\177ELF' ]] || prep_failure "installed Native wheelhouse verifier is not an ELF"
   image="$(grep '^IMAGE_TAG=' "output/single/envs/.env.$CONFIG" 2>/dev/null)"
   image="${image#IMAGE_TAG=}"
   [[ "$image" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*$ ]] ||
     prep_error "the materialized config must contain one IMAGE_TAG for stage provenance"
 
-  exec 9<"$scratch" || prep_error "cannot open the preparation directory"
-  flock -n 9 || prep_error "the preparation directory is locked"
+  exec 9<"$scratch" || prep_failure "cannot open the preparation directory"
+  flock -n 9 || prep_failure "the preparation directory is locked"
   shopt -s nullglob dotglob
-  cd -P -- "$scratch" || prep_error "cannot enter the preparation directory"
+  cd -P -- "$scratch" || prep_failure "cannot enter the preparation directory"
   local -a contents=(*)
   [ "${#contents[@]}" -eq 0 ] || prep_error "the preparation directory must be empty"
   umask 077
+  generated_utc="$(NOW_ISO)" || prep_failure "cannot capture the verification record time"
   TMPDIR="$scratch" "$verifier" verify \
     --wheelhouse-dir "$stage" --venv "$scratch/venv" --out-json "$scratch/wheelhouse-verify.json" \
-    --generated-utc "$(date -u +%FT%TZ)" --accept-file "$accept" --uv "$uv" \
+    --generated-utc "$generated_utc" --accept-file "$accept" --uv "$uv" \
     --expected-image-tag "$image" --expected-image-node "$image_node" ||
-    prep_error "staged wheelhouse verification failed"
+    prep_failure "staged wheelhouse verification failed"
   [[ -f venv/bin/vllm && -x venv/bin/vllm && ! -L venv/bin/vllm &&
      -f wheelhouse-verify.json && -s wheelhouse-verify.json && ! -L wheelhouse-verify.json ]] ||
-    prep_error "a verified vLLM entrypoint and preparation record are required"
+    prep_failure "a verified vLLM entrypoint and preparation record are required"
   echo "$TAG PREPARED venv=$scratch/venv verify=$scratch/wheelhouse-verify.json"
 )
 
@@ -168,7 +176,7 @@ case "$METHOD" in
       echo "$TAG FAIL: use the absolute Terraforming owner-private Native entrypoint" >&2
       exit 2
     fi
-    "$REPO/.claude/runtime/native/native_runtime" check || exit 2
+    "$REPO/.claude/runtime/native/native_runtime" check || exit 1
     if [ "${1:-}" = --prepare-venv ]; then
       shift
       prepare_venv "$@"
@@ -255,7 +263,6 @@ if [ -z "$TTL_S" ]; then
   esac
 fi
 RENEW_SH="$BB_DIR/budget_renew_loop.sh"
-NOW_ISO(){ date -u +%FT%TZ; }
 
 # 실패 시 되돌린다 — 반쯤 올라간 상태를 남기지 않는다.
 CLEANUP_NEEDED=0

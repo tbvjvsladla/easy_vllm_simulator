@@ -62,13 +62,13 @@ Use the exact absolute `$NATIVE` shown above in a trusted owner shell. `describe
 "$NATIVE" down "$CELL" "$RUN"
 ```
 
-The upstream owner returns RUN when ready. Full, sweep and broad use its live same-run C1 attachment and the same private owner paths. Native lite stays local. Full resource shortage returns status 8 and writes the request under `R/output/single/benchlog/native_resource/CAMPAIGN/CELL/RUN/`. Wait for the owner's explicit answer. Use `reply CELL RUN CAMPAIGN REQUEST_ID lite-only` to approve lite on that same eligible run and `retain-lite CELL RUN CAMPAIGN REQUEST_ID RAW` with the verified private lite raw path to finish. Use `reply CELL RUN CAMPAIGN REQUEST_ID reduce-vllm` to authorize the upstream owner to materialize a smaller reviewed config in R and explicitly `up` with `--replace-native-run OLD --resource-request-id REQUEST_ID`. Use `successor CELL NEW_RUN CAMPAIGN OLD_RUN REQUEST_ID` before resuming full. D34's owners validate the exact request, current run identity, allowed transition and capacity.
+The upstream owner returns RUN when ready. Full, sweep and broad use its live same-run C1 attachment and the same private owner paths. Native lite stays local. For the full resource decision (see the `run_bench.sh` and `bench_shell` rows in [codes.tsv](../../../../rules/codes.tsv)), find the request under `R/output/single/benchlog/native_resource/CAMPAIGN/CELL/RUN/`. Wait for the owner's explicit answer. Use `reply CELL RUN CAMPAIGN REQUEST_ID lite-only` to approve lite on that same eligible run and `retain-lite CELL RUN CAMPAIGN REQUEST_ID RAW` with the verified private lite raw path to finish. Use `reply CELL RUN CAMPAIGN REQUEST_ID reduce-vllm` to authorize the upstream owner to materialize a smaller reviewed config in R and explicitly `up` with `--replace-native-run OLD --resource-request-id REQUEST_ID`. Use `successor CELL NEW_RUN CAMPAIGN OLD_RUN REQUEST_ID` before resuming full. D34's owners validate the exact request, current run identity, allowed transition and capacity.
 
 For `broad map`, supply `--state` under the active campaign's private `sweeps` directory and `--out-md` under R's benchlog. The optional `--out-json` uses the same private benchlog. Use the current campaign's existing `--now-utc` input.
 
 ## Export a direct Native benchmark
 
-Choose a fresh ATTEMPT for each producer invocation. Use the current campaign and eligible READY run, with the same CONFIG as the serving cell. The entrypoint reserves the attempt directory and records the producer's exit there. An existing attempt is refused. Report attempts require a filesystem that supplies Linux directory creation time.
+Choose a fresh ATTEMPT for each producer invocation. Use the current campaign and eligible READY run, with the same CONFIG as the serving cell. The entrypoint reserves the attempt directory and records the producer's exit and evidence digests there. Choose a fresh attempt if the directory already exists or its completion record predates evidence digests.
 
 ```sh
 full_rc=0
@@ -83,7 +83,7 @@ else
 fi
 ```
 
-The protected `full` action defaults to GuideLLM. Use the approved measurement shape, allocation and dataset spec under R's Single output. Real dataset runs also require the existing private `--dataset-cache`, `--dataset-run-index` and, when applicable, `--dataset-sweep-salt` inputs. Export after the direct full returns 0. Status 8 is a private h25 decision request.
+The protected `full` action defaults to GuideLLM. Use the approved measurement shape, allocation and dataset spec under R's Single output. Real dataset runs also require the existing private `--dataset-cache`, `--dataset-run-index` and, when applicable, `--dataset-sweep-salt` inputs. Export after the direct full returns 0. For the resource decision, follow the `run_bench.sh` and `bench_shell` rows in [codes.tsv](../../../../rules/codes.tsv).
 
 ```sh
 lite_rc=0
@@ -95,8 +95,8 @@ case "$lite_rc" in
 esac
 ```
 
-A completed lite verdict carries its original status 0, 6 or 7. For the h25 lite-only choice, use the existing protected `reply` and `retain-lite` commands with the original `R/output/single/benchlog/native_reports/CAMPAIGN/CONFIG/RUN/LITE_ATTEMPT/lite_raw_CONFIG.json`. For a resize choice, use the successor run and a fresh attempt after the existing private successor check.
+Export lite for the completed verdict codes in the examples above. See the `lite_bench.sh` and `global` rows in [codes.tsv](../../../../rules/codes.tsv). For the h25 lite-only choice, use the existing protected `reply` and `retain-lite` commands with the original `R/output/single/benchlog/native_reports/CAMPAIGN/CONFIG/RUN/LITE_ATTEMPT/lite_raw_CONFIG.json`. For a resize choice, use the successor run and a fresh attempt after the existing private successor check.
 
-The reserved path is `R/output/single/benchlog/native_reports/CAMPAIGN/CONFIG/RUN/ATTEMPT`. Use `--report-attempt` in place of `--out-dir` for exportable runs. The directory belongs to one direct producer, so keep copies and edits outside it. Default benchlog outputs, sweep and broad aggregates, and retired runs are ineligible. Export while the original run is still current, before teardown or replacement. The report carries an allowlisted evidence projection and the installation's declared W, Single role, node, revision and run scope. It returns one JSON object on stdout and exits 0. A validation refusal exits 2 with empty stdout. The receiving evidence owner may retain the JSON from stdout. Owner-side redirection belongs inside protected storage.
+The reserved path is `R/output/single/benchlog/native_reports/CAMPAIGN/CONFIG/RUN/ATTEMPT`. Use `--report-attempt` in place of `--out-dir` for exportable runs. The directory belongs to one direct producer, so keep copies and edits outside it. Default benchlog outputs, sweep and broad aggregates, and retired runs are ineligible. Export while the original run is still current, before teardown or replacement. The report carries an allowlisted evidence projection and the installation's declared W, Single role, node, revision and run scope. It writes one JSON object to stdout after validating the evidence. See the `native_runtime`, `native_runtime_report`, and `native_single_serve` rows in [codes.tsv](../../../../rules/codes.tsv) for exit codes. For a Multi preparation with an older seal, use a fresh run and prepare it again. The receiving evidence owner may retain the JSON from stdout. Owner-side redirection belongs inside protected storage.
 
 R is the authority for all decisions and control state. A shared report or reply cannot authorize a Native action. Service deployment and hardware evidence follow the existing campaign approvals. Multi Native startup remains subject to its separate fail-closed contract.

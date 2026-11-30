@@ -8,28 +8,57 @@ use std::fs::{self, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::process::ExitCode;
 
 #[path = "native_runtime/report_attempt.rs"]
 mod report_attempt;
-use report_attempt::{uuid, valid_id, valid_run};
+use report_attempt::{uuid, valid_id, valid_run, RECORD_LIMIT, REPORT_LIMIT};
 
 const SERVING: &str = ".claude/runtime/native-serving/single";
 const PIN: &str = ".claude/skills/adversarial-benchmark/native_guidellm_pin.json";
-const RECORD_LIMIT: u64 = 1024 * 1024;
-const REPORT_LIMIT: u64 = 64 * RECORD_LIMIT;
 
-type Result<T> = std::result::Result<T, &'static str>;
+type Result<T> = std::result::Result<T, ReportError>;
+
+#[derive(Debug)]
+enum ReportError {
+    Usage(&'static str),
+    Failure(&'static str),
+}
+
+impl std::fmt::Display for ReportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Usage(message) | Self::Failure(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ReportError {}
+
+impl From<&'static str> for ReportError {
+    fn from(message: &'static str) -> Self {
+        Self::Failure(message)
+    }
+}
+
+impl ReportError {
+    fn exit_code(&self) -> ExitCode {
+        match self {
+            Self::Usage(_) => ExitCode::from(2),
+            Self::Failure(_) => ExitCode::FAILURE,
+        }
+    }
+}
 
 fn require(condition: bool, error: &'static str) -> Result<()> {
-    condition.then_some(()).ok_or(error)
+    condition.then_some(()).ok_or(ReportError::Failure(error))
 }
 
 fn text<'a>(record: &'a Value, key: &'static str) -> Result<&'a str> {
     record[key]
         .as_str()
         .filter(|value| !value.is_empty())
-        .ok_or(key)
+        .ok_or(ReportError::Failure(key))
 }
 
 fn protected_dir(path: &Path) -> Result<Metadata> {
@@ -53,20 +82,13 @@ struct Snapshot {
     record: Value,
 }
 
-fn changed_at(file: &fs::File) -> Result<(i64, i64)> {
-    let meta = file
-        .metadata()
-        .map_err(|_| "cannot inspect protected evidence file")?;
-    Ok((meta.ctime(), meta.ctime_nsec()))
-}
-
 impl Runtime<'_> {
     fn directory(&self, relative: &Path) -> Result<Metadata> {
         let mut path = self.root.to_owned();
         let mut meta = protected_dir(&path)?;
         for part in relative.components() {
             let Component::Normal(name) = part else {
-                return Err("evidence directory must be root-relative");
+                return Err("evidence directory must be root-relative".into());
             };
             path.push(name);
             meta = protected_dir(&path)?;
@@ -136,9 +158,9 @@ impl Runtime<'_> {
         )
     }
 
-    fn completed_evidence(&self, snapshot: &Snapshot, receipt_time: (i64, i64)) -> Result<()> {
+    fn completed_evidence(&self, snapshot: &Snapshot, digest: &Value) -> Result<()> {
         require(
-            changed_at(&self.open(&snapshot.path)?)? <= receipt_time,
+            digest.as_str() == Some(report_attempt::sha256(&snapshot.original).as_str()),
             "protected evidence changed after the producer completed",
         )?;
         self.unchanged(snapshot)
@@ -156,16 +178,16 @@ struct Scope<'a> {
 impl<'a> Scope<'a> {
     fn parse(args: &'a [String]) -> Result<Self> {
         let [campaign, cell, run, mode, attempt] = args else {
-            return Err(report_attempt::USAGE);
+            return Err(ReportError::Usage(report_attempt::USAGE));
         };
-        require(
-            valid_id(campaign)
-                && valid_id(cell)
-                && valid_id(attempt)
-                && valid_run(run)
-                && matches!(mode.as_str(), "full" | "lite"),
-            "unsupported Native report scope",
-        )?;
+        if !(valid_id(campaign)
+            && valid_id(cell)
+            && valid_id(attempt)
+            && valid_run(run)
+            && matches!(mode.as_str(), "full" | "lite"))
+        {
+            return Err(ReportError::Usage("unsupported Native report scope"));
+        }
         Ok(Self {
             campaign,
             cell,
@@ -238,13 +260,7 @@ fn current_run(
     ))
 }
 
-fn full_sample(
-    sample: &Value,
-    endpoint: &str,
-    route: &Value,
-    model: &str,
-    attempt_epoch: f64,
-) -> Result<Value> {
+fn full_sample(sample: &Value, endpoint: &str, route: &Value, model: &str) -> Result<Value> {
     let config = &sample["config"];
     let backend = &config["backend"];
     require(
@@ -262,8 +278,8 @@ fn full_sample(
         .as_f64()
         .ok_or("missing GuideLLM measurement end")?;
     require(
-        start >= attempt_epoch && end >= start,
-        "GuideLLM measurement predates the protected attempt",
+        start.is_finite() && end.is_finite() && end >= start,
+        "invalid GuideLLM measurement interval",
     )?;
     let id = text(config, "id_")?;
     let run = text(config, "run_id")?;
@@ -347,13 +363,7 @@ fn full_report(
                 ids.insert(text(&sample["config"], "id_")?),
                 "duplicate GuideLLM measurement identity",
             )?;
-            full_sample(
-                sample,
-                binding.endpoint,
-                route,
-                model,
-                binding.attempt_epoch,
-            )
+            full_sample(sample, binding.endpoint, route, model)
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(
@@ -364,7 +374,6 @@ fn full_report(
 struct ReportBinding<'a> {
     process: &'a str,
     endpoint: &'a str,
-    attempt_epoch: f64,
 }
 
 fn lite_report(
@@ -374,21 +383,17 @@ fn lite_report(
     boot: &str,
 ) -> Result<Value> {
     let measured = text(raw, "measured_utc")?;
-    let measured_epoch = measured
+    measured
         .is_ascii()
         .then(|| terraforming_runtime::relay::core::parse_utc(measured))
         .flatten()
         .ok_or("invalid lite measurement time")?;
-    require(
-        measured_epoch as f64 >= binding.attempt_epoch.floor(),
-        "lite measurement predates the protected attempt",
-    )?;
     let verdict = text(raw, "lite_verdict")?;
     let expected = match verdict {
         "PASS" => 0,
         "measurement_path_failed" => 6,
         "server_failed" => 7,
-        _ => return Err("unsupported lite verdict"),
+        _ => return Err("unsupported lite verdict".into()),
     };
     require(
         raw["serve_plane"] == "native"
@@ -447,17 +452,9 @@ fn export(
         meta.mode() & 0o077 == 0,
         "report attempt directory must be owner-only",
     )?;
-    // A fresh output directory bounds measurements without reading a verdict-time wall clock.
-    let attempt_epoch = meta
-        .created()
-        .ok()
-        .and_then(|created| created.duration_since(UNIX_EPOCH).ok())
-        .ok_or("protected report attempt has no filesystem creation time")?
-        .as_secs_f64();
     let binding = ReportBinding {
         process: &process,
         endpoint: &endpoint,
-        attempt_epoch,
     };
     let receipt = runtime.record(dir.join(report_attempt::RECEIPT), RECORD_LIMIT)?;
     let receipt_exit = receipt.record["exit"]
@@ -470,8 +467,8 @@ fn export(
             && receipt.record["mode"] == scope.mode,
         "Native benchmark completion belongs to a different attempt",
     )?;
-    let receipt_time = changed_at(&runtime.open(&receipt.path)?)?;
-    let file = |prefix| dir.join(format!("{prefix}_{}.json", scope.cell));
+    let digests = &receipt.record["evidence_sha256"];
+    let file = |prefix| report_attempt::evidence_path(&dir, prefix, scope.cell);
     let other = if scope.mode == "full" {
         "lite_raw"
     } else {
@@ -495,8 +492,8 @@ fn export(
             &pin.record,
             &binding,
         )?;
-        runtime.completed_evidence(&tool, receipt_time)?;
-        runtime.completed_evidence(&health, receipt_time)?;
+        runtime.completed_evidence(&tool, &digests["bench_tool"])?;
+        runtime.completed_evidence(&health, &digests["post_health"])?;
         runtime.unchanged(&pin)?;
         (source, report)
     } else {
@@ -508,7 +505,12 @@ fn export(
         )?;
         (source, report)
     };
-    runtime.completed_evidence(&source, receipt_time)?;
+    let source_prefix = if scope.mode == "full" {
+        "guidellm"
+    } else {
+        "lite_raw"
+    };
+    runtime.completed_evidence(&source, &digests[source_prefix])?;
     runtime.unchanged(&receipt)?;
     runtime.unchanged(&proof)?;
     runtime.unchanged(&declared)?;
@@ -530,21 +532,29 @@ fn export(
 
 fn run() -> Result<()> {
     let mut argv = std::env::args_os();
-    let invoked = PathBuf::from(argv.next().ok_or("missing executable path")?);
+    let invoked = PathBuf::from(
+        argv.next()
+            .ok_or(ReportError::Usage("missing executable path"))?,
+    );
     let args = argv
-        .map(|arg| arg.into_string().map_err(|_| "invalid UTF-8 arguments"))
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| ReportError::Usage("invalid UTF-8 arguments"))
+        })
         .collect::<Result<Vec<_>>>()?;
     if matches!(args.as_slice(), [help] if help == "--help") {
-        println!("{}", report_attempt::USAGE);
+        writeln!(io::stdout().lock(), "{}", report_attempt::USAGE)
+            .map_err(|_| "cannot write report usage to stdout")?;
         return Ok(());
     }
     let scope = Scope::parse(&args)?;
     let exe =
         std::env::current_exe().map_err(|_| "cannot identify the running export executable")?;
-    require(
-        invoked == exe && native_install::clean_absolute(&invoked),
-        "invoke the exact absolute protected export executable",
-    )?;
+    if invoked != exe || !native_install::clean_absolute(&invoked) {
+        return Err(ReportError::Usage(
+            "invoke the exact absolute protected export executable",
+        ));
+    }
     let root = exe
         .ancestors()
         .nth(Path::new(report_attempt::RELEASE).components().count())
@@ -569,12 +579,55 @@ fn run() -> Result<()> {
     io::stdout()
         .lock()
         .write_all(&output)
-        .map_err(|_| "cannot write report to stdout")
+        .map_err(|_| "cannot write report to stdout")?;
+    Ok(())
 }
 
-fn main() {
-    if let Err(error) = run() {
-        eprintln!("native_runtime_report: {error}");
-        std::process::exit(2);
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("native_runtime_report: {error}");
+            error.exit_code()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_keeps_usage_and_evidence_failures_distinct() {
+        assert_eq!(
+            Scope::parse(&[]).err().unwrap().exit_code(),
+            ExitCode::from(2)
+        );
+        let args = ["camp", "cell", "not-a-run", "full", "attempt"].map(String::from);
+        assert_eq!(
+            Scope::parse(&args).err().unwrap().exit_code(),
+            ExitCode::from(2)
+        );
+        let check = require(false, "Native benchmark attempt did not complete");
+        assert_eq!(check.unwrap_err().exit_code(), ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn completed_report_evidence_requires_the_producers_original_bytes() {
+        let root = std::env::temp_dir().join(format!("native-report-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let runtime = Runtime { root: &root };
+        let relative = Path::new("evidence.json");
+        fs::write(root.join(relative), br#"{"count":1}"#).unwrap();
+        let original = runtime.record(relative, RECORD_LIMIT).unwrap();
+        let digest = json!(report_attempt::sha256(&original.original));
+        assert!(runtime.completed_evidence(&original, &digest).is_ok());
+        assert!(runtime.completed_evidence(&original, &Value::Null).is_err());
+
+        fs::write(root.join(relative), br#"{"count":2}"#).unwrap();
+        let edited = runtime.record(relative, RECORD_LIMIT).unwrap();
+        assert!(runtime.completed_evidence(&edited, &digest).is_err());
+        assert!(runtime.completed_evidence(&original, &digest).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 }

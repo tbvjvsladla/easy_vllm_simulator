@@ -12,9 +12,8 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Output, Stdio},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
-use upstream_runtime::native_multinode::utc;
 
 const ROOT: &str = ".claude/runtime/native-serving/single";
 const SCRIPTS: &str = ".claude/skills/upstream-version-watch/scripts";
@@ -73,11 +72,15 @@ fn boot() -> io::Result<String> {
         .to_string())
 }
 
-fn now() -> io::Result<String> {
-    Ok(utc(SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(io::Error::other)?
-        .as_secs_f64()))
+fn recorded_utc(repo: &Path) -> io::Result<String> {
+    let output = checked(
+        "upstream blackbox record time",
+        shell(&repo.join(SCRIPTS).join("single_serve_up.sh"))
+            .arg("--native-recorded-utc")
+            .output()?,
+    )?;
+    let timestamp = std::str::from_utf8(&output).map_err(io::Error::other)?;
+    Ok(timestamp.trim_end().to_owned())
 }
 
 fn field<'a>(doc: &'a Value, key: &str) -> io::Result<&'a str> {
@@ -206,15 +209,68 @@ fn require_install(repo: &str) -> io::Result<()> {
     native_install::require_owner(Path::new(repo), &format!("{BIN}/native_single_serve"))
 }
 
-fn run() -> io::Result<()> {
-    let args: Vec<_> = env::args().skip(1).collect();
-    match args.as_slice() {
-        [verb, repo, ..] if verb == "up" => {
-            require_install(repo)?;
-            launch(&args[1..])
+#[derive(Debug)]
+enum ServeError {
+    Usage(&'static str),
+    Run(io::Error),
+}
+
+impl std::fmt::Display for ServeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Usage(message) => f.write_str(message),
+            Self::Run(error) => error.fmt(f),
         }
-        [verb, repo, ..] if verb == "keep" => {
+    }
+}
+
+impl std::error::Error for ServeError {}
+
+impl From<io::Error> for ServeError {
+    fn from(error: io::Error) -> Self {
+        Self::Run(error)
+    }
+}
+
+impl ServeError {
+    fn exit_code(&self) -> ExitCode {
+        match self {
+            Self::Usage(_) => ExitCode::from(2),
+            Self::Run(_) => ExitCode::FAILURE,
+        }
+    }
+}
+
+fn validate_up(args: &[String]) -> Result<(), ServeError> {
+    let [_, cell, _, node, ttl, overhead, ready, load, old, decision] = args else {
+        return Err(ServeError::Usage("invalid single Native launcher options"));
+    };
+    let number = |value: &str, min: u64, max: u64| {
+        value.parse::<u64>().is_ok_and(|n| (min..=max).contains(&n))
+    };
+    if !slug(cell)
+        || (!node.is_empty() && !slug(node))
+        || (!ttl.is_empty() && !number(ttl, 2, i64::MAX as u64))
+        || !number(overhead, 0, i64::MAX as u64)
+        || !number(ready, 1, 86400)
+        || (!load.is_empty() && !number(load, 1, 86400))
+        || !((old.is_empty() && decision.is_empty()) || (run_id(old) && slug(decision)))
+    {
+        return Err(ServeError::Usage(
+            "invalid Native cell, node, budget, timeout or resize options",
+        ));
+    }
+    Ok(())
+}
+
+fn run(args: &[String]) -> Result<(), ServeError> {
+    match args {
+        [verb, repo, ..] if verb == "up" || verb == "keep" => {
+            validate_up(&args[1..])?;
             require_install(repo)?;
+            if verb == "up" {
+                return Ok(launch(&args[1..])?);
+            }
             // SAFETY: setsid creates a session for this process and takes no arguments.
             let result = if unsafe { libc::setsid() } == -1 {
                 Err(io::Error::last_os_error())
@@ -224,10 +280,18 @@ fn run() -> io::Result<()> {
             if let Err(error) = result {
                 let message = error.to_string().replace(['\r', '\n'], " ");
                 writeln!(io::stdout().lock(), "FAIL {message}")?;
+                return Err(error.into());
             }
             Ok(())
         }
         [verb, repo, cell, id, node, dry] if verb == "down" => {
+            if !slug(cell)
+                || !run_id(id)
+                || (!node.is_empty() && !slug(node))
+                || !matches!(dry.as_str(), "0" | "1")
+            {
+                return Err(ServeError::Usage("invalid Native teardown options"));
+            }
             require_install(repo)?;
             owner::stop(&fs::canonicalize(repo)?, cell, id, node, dry == "1")?;
             let result = if dry == "1" {
@@ -238,18 +302,52 @@ fn run() -> io::Result<()> {
             println!("{result} config={cell} session={id}");
             Ok(())
         }
-        _ => Err(fail(
+        _ => Err(ServeError::Usage(
             "use the normal single_serve_up.sh or single_serve_down.sh entrypoint",
         )),
     }
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let result = env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| ServeError::Usage("Native arguments must be UTF-8"))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .and_then(|args| run(&args));
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("[native-single] {error}");
-            ExitCode::from(2)
+            error.exit_code()
         }
+    }
+}
+
+#[cfg(test)]
+mod exit_tests {
+    use super::*;
+
+    #[test]
+    fn single_serve_keeps_usage_and_run_failures_distinct() {
+        assert_eq!(run(&[]).unwrap_err().exit_code(), ExitCode::from(2));
+        let args = ["down", "/missing", "cell", "wrong-id", "", "0"].map(String::from);
+        assert_eq!(run(&args).unwrap_err().exit_code(), ExitCode::from(2));
+        let args = [
+            "down",
+            "/missing",
+            "cell",
+            "native-01234567-89ab-cdef-0123-456789abcdef",
+            "",
+            "0",
+        ]
+        .map(String::from);
+        assert_eq!(run(&args).unwrap_err().exit_code(), ExitCode::FAILURE);
+        assert_eq!(
+            ServeError::from(fail("unconfirmed teardown")).exit_code(),
+            ExitCode::FAILURE
+        );
     }
 }

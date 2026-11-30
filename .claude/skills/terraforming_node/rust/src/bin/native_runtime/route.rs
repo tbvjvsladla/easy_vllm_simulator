@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    io::Write,
+    io::{Read, Write},
     os::unix::{fs::DirBuilderExt, process::ExitStatusExt},
 };
 
@@ -13,7 +13,7 @@ fn shell(root: &Path, skill: &str, script: &str) -> Command {
 }
 
 fn id(value: &str) -> io::Result<()> {
-    require(
+    require_input(
         report_attempt::valid_id(value),
         "invalid Native cell, campaign, or run identifier",
     )
@@ -27,11 +27,11 @@ fn private_path(root: &Path, value: &str, parent: &str) -> io::Result<PathBuf> {
         root.join(path)
     };
     let parent = root.join(parent);
-    require(
+    require_input(
         !path.starts_with(root.join("output/single/benchlog/native_resource")),
         "Native output paths cannot address HITL state",
     )?;
-    require(
+    require_input(
         clean_absolute(&path) && path.starts_with(&parent) && path != parent,
         format!("Native path must be a child of {}", parent.display()),
     )?;
@@ -41,7 +41,7 @@ fn private_path(root: &Path, value: &str, parent: &str) -> io::Result<PathBuf> {
 
 fn bench_output(root: &Path, value: &str) -> io::Result<PathBuf> {
     let path = private_path(root, value, "output/single/benchlog")?;
-    require(
+    require_input(
         !path.starts_with(root.join(report_attempt::BASE)),
         "Native report output requires a fresh --report-attempt",
     )?;
@@ -54,18 +54,20 @@ pub(super) enum Dispatch {
         command: Command,
         directory: PathBuf,
         mode: String,
+        cell: String,
     },
 }
 
 impl Dispatch {
     pub(super) fn run(self, root: &Path) -> io::Result<ExitCode> {
-        let (mut command, directory, mode) = match self {
+        let (mut command, directory, mode, cell) = match self {
             Self::Exec(mut command) => return Err(command.exec()),
             Self::ReportProducer {
                 command,
                 directory,
                 mode,
-            } => (command, directory, mode),
+                cell,
+            } => (command, directory, mode, cell),
         };
         let output = root.join(&directory);
         let parent = output
@@ -111,8 +113,25 @@ impl Dispatch {
             .filter(|code| report_attempt::completed(&mode, *code))
         {
             directories(&output, Some(root))?;
+            let mut evidence = agent_runtime_support::serde_json::Map::new();
+            for &(prefix, limit) in report_attempt::evidence(&mode) {
+                let path = report_attempt::evidence_path(&output, prefix, &cell);
+                require(
+                    file(&path, Some(root))?.len() <= limit,
+                    "Native report evidence exceeds limit",
+                )?;
+                let mut bytes = Vec::new();
+                fs::File::open(path)?
+                    .take(limit + 1)
+                    .read_to_end(&mut bytes)?;
+                require(
+                    bytes.len() as u64 <= limit,
+                    "Native report evidence exceeds limit",
+                )?;
+                evidence.insert(prefix.into(), report_attempt::sha256(&bytes).into());
+            }
             let receipt = agent_runtime_support::serde_json::json!({
-                "attempt_path": directory, "mode": mode, "exit": code,
+                "attempt_path": directory, "mode": mode, "exit": code, "evidence_sha256": evidence,
             });
             let mut file = fs::OpenOptions::new()
                 .create_new(true)
@@ -142,14 +161,14 @@ fn options(
             cmd.arg(flag);
             continue;
         }
-        require(
+        require_input(
             values.contains(&flag.as_str()),
             format!("unexpected Native option: {flag}"),
         )?;
         let input = args
             .next()
             .filter(|s| !s.is_empty() && !s.starts_with("--"))
-            .ok_or_else(|| fail(format!("{flag} requires a value")))?;
+            .ok_or_else(|| invalid(format!("{flag} requires a value")))?;
         cmd.arg(flag).arg(value(flag, input)?);
     }
     Ok(())
@@ -251,7 +270,7 @@ fn benchmark_options(
                 Ok(path)
             }
             "--native-campaign-id" | "--campaign-id" => {
-                require(
+                require_input(
                     val == campaign,
                     "Native request is outside the active campaign",
                 )?;
@@ -281,7 +300,7 @@ fn benchmark(
         _ => "broad_search.sh",
     };
     if action == "broad" {
-        require(
+        require_input(
             matches!(operand, "init" | "status" | "map" | "cell"),
             "invalid Native broad command",
         )?;
@@ -296,14 +315,14 @@ fn benchmark(
     let forwarded;
     let (attempt, rest) = if let Some(index) = args.iter().position(|arg| arg == "--report-attempt")
     {
-        require(
+        require_input(
             matches!(action, "full" | "lite"),
             "invalid direct Native report attempt",
         )?;
         let attempt = args
             .get(index + 1)
             .filter(|attempt| report_attempt::valid_id(attempt))
-            .ok_or_else(|| fail("invalid Native report attempt identifier"))?;
+            .ok_or_else(|| invalid("invalid Native report attempt identifier"))?;
         forwarded = [&args[..index], &args[index + 2..]].concat();
         (Some(attempt), forwarded.as_slice())
     } else {
@@ -318,7 +337,7 @@ fn benchmark(
     if action == "full" {
         let mut tools = values("--tool");
         if let Some(tool) = tools.next() {
-            require(
+            require_input(
                 tool == "guidellm" && tools.next().is_none(),
                 "protected Native full requires GuideLLM and accepts at most one --tool",
             )?;
@@ -329,7 +348,7 @@ fn benchmark(
     let Some(attempt) = attempt else {
         return Ok(Dispatch::Exec(cmd));
     };
-    require(
+    require_input(
         !rest.iter().any(|arg| {
             matches!(
                 arg.as_str(),
@@ -346,7 +365,7 @@ fn benchmark(
     let run = runs
         .next()
         .filter(|run| report_attempt::valid_run(run) && runs.next().is_none())
-        .ok_or_else(|| fail("a Native report attempt requires one valid --native-run-id"))?;
+        .ok_or_else(|| invalid("a Native report attempt requires one valid --native-run-id"))?;
     if !rest.iter().any(|arg| arg == "--native-campaign-id") {
         cmd.arg("--native-campaign-id").arg(campaign);
     }
@@ -354,17 +373,21 @@ fn benchmark(
         command: cmd,
         directory: report_attempt::directory(campaign, operand, run, attempt),
         mode: action.to_owned(),
+        cell: operand.to_owned(),
     })
 }
 
 pub(super) fn dispatch(root: &Path, record: &Value, args: &[String]) -> io::Result<Dispatch> {
     let campaign = fs::read_to_string(root.join("campaigns/ACTIVE"))?;
     let campaign = campaign.trim();
-    id(campaign)?;
+    require(
+        report_attempt::valid_id(campaign),
+        "invalid active Native campaign",
+    )?;
     let node = text(record, "node")?;
     let command: io::Result<Command> = match args {
         [action, expected_campaign, cell, run, mode, attempt] if action == "report" => {
-            require(
+            require_input(
                 expected_campaign == campaign,
                 "Native report is outside the active campaign",
             )?;
@@ -406,7 +429,7 @@ pub(super) fn dispatch(root: &Path, record: &Value, args: &[String]) -> io::Resu
                 let value = pair
                     .get(1)
                     .filter(|value| !value.is_empty() && !value.starts_with("--"))
-                    .ok_or_else(|| fail(format!("{flag} requires a value")))?;
+                    .ok_or_else(|| invalid(format!("{flag} requires a value")))?;
                 match flag.as_str() {
                     "--ttl-s" => ttl = value,
                     "--overhead-mib" => overhead = value,
@@ -415,7 +438,7 @@ pub(super) fn dispatch(root: &Path, record: &Value, args: &[String]) -> io::Resu
                     "--replace-native-run" if old.is_empty() => old = value,
                     "--resource-request-id" if decision.is_empty() => decision = value,
                     _ => {
-                        return Err(fail(format!(
+                        return Err(invalid(format!(
                             "unexpected or repeated Native up option: {flag}"
                         )))
                     }
@@ -430,7 +453,7 @@ pub(super) fn dispatch(root: &Path, record: &Value, args: &[String]) -> io::Resu
                 capture(&mut resolver)?.trim_end_matches('\n') == "native",
                 "Terraforming resolver did not return native",
             )?;
-            require(
+            require_input(
                 !overhead.is_empty(),
                 "Native serving requires --overhead-mib",
             )?;
@@ -447,7 +470,7 @@ pub(super) fn dispatch(root: &Path, record: &Value, args: &[String]) -> io::Resu
         [action, cell, run, rest @ ..] if action == "down" => {
             id(cell)?;
             id(run)?;
-            require(
+            require_input(
                 rest.is_empty() || rest == ["--dry-run"],
                 "unexpected Native down option",
             )?;
@@ -495,7 +518,7 @@ pub(super) fn dispatch(root: &Path, record: &Value, args: &[String]) -> io::Resu
                 .arg(second);
             Ok(cmd)
         }
-        _ => Err(fail("invalid Native action; see --help")),
+        _ => Err(invalid("invalid Native action; see --help")),
     };
     command.map(Dispatch::Exec)
 }

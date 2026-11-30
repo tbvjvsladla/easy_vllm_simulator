@@ -14,7 +14,7 @@ use role_contract::native_install::{
 };
 use std::{
     env, fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     os::unix::{
         fs::{FileTypeExt, MetadataExt},
         process::CommandExt,
@@ -126,10 +126,16 @@ fn stage_alias(root: &Path, link: &Path) -> io::Result<bool> {
         let meta = metadata(&target)?;
         safe_mode(&target, &meta, true)?;
         if !meta.is_dir() {
-            require(meta.is_file() && meta.nlink() == 1, "unsafe Native library alias target")?;
+            require(
+                meta.is_file() && meta.nlink() == 1,
+                "unsafe Native library alias target",
+            )?;
             let mut magic = [0; 4];
             fs::File::open(&target)?.read_exact(&mut magic)?;
-            require(magic == *b"\x7fELF", "Native library alias target is not ELF")?;
+            require(
+                magic == *b"\x7fELF",
+                "Native library alias target is not ELF",
+            )?;
         }
         return Ok(true);
     }
@@ -231,12 +237,59 @@ fn verify_tree(root: &Path, multi: bool) -> io::Result<()> {
     Ok(())
 }
 
+#[derive(Debug)]
+enum RuntimeError {
+    Usage(io::Error),
+    Failure(io::Error),
+}
+
+impl std::fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Usage(error) | Self::Failure(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for RuntimeError {}
+
+impl From<io::Error> for RuntimeError {
+    fn from(error: io::Error) -> Self {
+        if error.kind() == io::ErrorKind::InvalidInput {
+            Self::Usage(error)
+        } else {
+            Self::Failure(error)
+        }
+    }
+}
+
+impl RuntimeError {
+    fn exit_code(&self) -> ExitCode {
+        match self {
+            Self::Usage(_) => ExitCode::from(2),
+            Self::Failure(_) => ExitCode::FAILURE,
+        }
+    }
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+fn require_input(condition: bool, message: impl Into<String>) -> io::Result<()> {
+    if condition {
+        Ok(())
+    } else {
+        Err(invalid(message))
+    }
+}
+
 fn absolute_entry() -> io::Result<PathBuf> {
     let path = env::args_os()
         .next()
         .map(PathBuf::from)
         .ok_or_else(|| fail("missing argv[0]"))?;
-    require(
+    require_input(
         clean_absolute(&path) && env::current_exe()?.as_os_str() == path.as_os_str(),
         "invoke the exact absolute Native executable path",
     )?;
@@ -244,18 +297,21 @@ fn absolute_entry() -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn run() -> io::Result<ExitCode> {
+fn run() -> Result<ExitCode, RuntimeError> {
     let args: Vec<_> = env::args_os()
         .skip(1)
         .map(|arg| {
             arg.into_string()
-                .map_err(|_| fail("Native arguments must be UTF-8"))
+                .map_err(|_| invalid("Native arguments must be UTF-8"))
         })
         .collect::<io::Result<_>>()?;
     if matches!(args.as_slice(), [help] if help == "--help") {
-        print!("{}", include_str!("native_runtime/usage.txt"));
+        io::stdout()
+            .lock()
+            .write_all(include_bytes!("native_runtime/usage.txt"))?;
         return Ok(ExitCode::SUCCESS);
     }
+    validate_action(&args)?;
     let path = absolute_entry()?;
     match args.as_slice() {
         [action, root, bundle, revision, workspace, role] if action == "provision-source" => {
@@ -268,6 +324,7 @@ fn run() -> io::Result<ExitCode> {
                 false,
             )
             .map(|()| ExitCode::SUCCESS)
+            .map_err(RuntimeError::from)
         }
         [action, root, bundle, revision, workspace, role, topology]
             if action == "provision-source" && topology == "multi" =>
@@ -281,19 +338,21 @@ fn run() -> io::Result<ExitCode> {
                 true,
             )
             .map(|()| ExitCode::SUCCESS)
+            .map_err(RuntimeError::from)
         }
         [action, root] if action == "seal" => {
-            provision::seal(Path::new(root)).map(|()| ExitCode::SUCCESS)
+            provision::seal(Path::new(root))?;
+            Ok(ExitCode::SUCCESS)
         }
         _ => {
             let root = path
                 .ancestors()
                 .nth(Path::new(ENTRY).components().count())
                 .filter(|root| root.join(ENTRY) == path)
-                .ok_or_else(|| fail("use the owner-installed absolute Native entrypoint"))?;
+                .ok_or_else(|| invalid("use the owner-installed absolute Native entrypoint"))?;
             let record = native_install::load_declaration(root)?;
             if record["topology"] == "multi" {
-                return multi::dispatch(root, &record, &args);
+                return Ok(multi::dispatch(root, &record, &args)?);
             }
             native_install::validate_single(root, &record)?;
             verify_tree(root, false)?;
@@ -301,12 +360,48 @@ fn run() -> io::Result<ExitCode> {
             match args.as_slice() {
                 [action] if action == "check" => Ok(ExitCode::SUCCESS),
                 [action] if action == "describe" => {
-                    println!("{record}");
+                    writeln!(io::stdout().lock(), "{record}")?;
                     Ok(ExitCode::SUCCESS)
                 }
-                _ => route::dispatch(root, &record, &args)?.run(root),
+                _ => Ok(route::dispatch(root, &record, &args)?.run(root)?),
             }
         }
+    }
+}
+
+fn validate_action(args: &[String]) -> io::Result<()> {
+    match args {
+        [action, ..] if action == "provision-source" => require_input(
+            matches!(args, [_, _, _, _, _, _] | [_, _, _, _, _, _, _])
+                && args.get(6).is_none_or(|topology| topology == "multi"),
+            "invalid Native provisioning arguments",
+        ),
+        [action, ..] if matches!(action.as_str(), "check" | "describe") => require_input(
+            args.len() == 1,
+            "unexpected Native check or describe argument",
+        ),
+        [action, ..] if action == "seal" => {
+            require_input(args.len() == 2, "Native seal needs one root argument")
+        }
+        [action, ..]
+            if matches!(
+                action.as_str(),
+                "up" | "down"
+                    | "prepare-vllm"
+                    | "multi-readiness"
+                    | "report"
+                    | "full"
+                    | "sweep"
+                    | "lite"
+                    | "broad"
+                    | "reply"
+                    | "retain-lite"
+                    | "successor"
+            ) =>
+        {
+            Ok(())
+        }
+        _ => Err(invalid("invalid Native action; see --help")),
     }
 }
 
@@ -317,7 +412,7 @@ fn main() -> ExitCode {
         Ok(status) => status,
         Err(error) => {
             eprintln!("[native-runtime] {error}");
-            ExitCode::from(2)
+            error.exit_code()
         }
     }
 }
@@ -326,6 +421,23 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn native_runtime_keeps_usage_and_integrity_failures_distinct() {
+        for args in [vec![], vec!["seal".into()], vec!["unknown".into()]] {
+            assert_eq!(
+                RuntimeError::from(validate_action(&args).unwrap_err()).exit_code(),
+                ExitCode::from(2)
+            );
+        }
+        for error in [
+            fail("unsafe source"),
+            fail("stage alias escapes"),
+            io::Error::from(io::ErrorKind::NotFound),
+        ] {
+            assert_eq!(RuntimeError::from(error).exit_code(), ExitCode::FAILURE);
+        }
+    }
 
     #[test]
     fn single_seal_tree_accepts_owned_soname_and_cuda_aliases() {
@@ -346,6 +458,9 @@ mod tests {
         let escaped = check_tree(&root, &root.join(".claude/runtime"), false);
         fs::remove_dir_all(&root).unwrap();
         accepted.unwrap();
-        assert!(escaped.unwrap_err().to_string().contains("escapes its stage base"));
+        assert!(escaped
+            .unwrap_err()
+            .to_string()
+            .contains("escapes its stage base"));
     }
 }

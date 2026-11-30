@@ -135,17 +135,22 @@ fn atomic_seal_accepts_original_but_rejects_byte_copy_at_its_exact_path() {
     let binding = binding("sub", "run");
     let bytes = receipt(&scratch.join("venv"), &scratch.join("stage"), "sub").to_string();
     provision::write_new(&original, 0o600, bytes.as_bytes()).unwrap();
-    let inputs = json!({"receipt": stamp(&metadata(&original).unwrap())});
+    let inputs = json!({"receipt": stamp(&original, &metadata(&original).unwrap()).unwrap()});
     publish_preparation(&scratch, binding.clone(), inputs.clone()).unwrap();
     assert!(!scratch.join("prepared.pending").exists());
     let seal = receipt_document(&fs::read(scratch.join(SEAL)).unwrap()).unwrap();
     check_seal(&seal, &binding, &inputs).unwrap();
 
+    fs::write(&original, b"same inode with changed content").unwrap();
+    let edited = json!({"receipt": stamp(&original, &metadata(&original).unwrap()).unwrap()});
+    assert!(check_seal(&seal, &binding, &edited).is_err());
+    fs::write(&original, bytes.as_bytes()).unwrap();
+
     let removed = scratch.join("original.json");
     fs::rename(&original, &removed).unwrap();
     fs::copy(&removed, &original).unwrap();
     assert_eq!(fs::read(&original).unwrap(), bytes.as_bytes());
-    let copied = json!({"receipt": stamp(&metadata(&original).unwrap())});
+    let copied = json!({"receipt": stamp(&original, &metadata(&original).unwrap()).unwrap()});
     assert!(check_seal(&seal, &binding, &copied).is_err());
     fs::remove_dir_all(scratch).unwrap();
 }

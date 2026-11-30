@@ -6,6 +6,7 @@ use role_contract::{
     native_install::{read_record, revision, workspace},
     resolve_rank,
 };
+use sha2::{Digest, Sha256};
 
 pub(super) const BRANCH: &str = "refs/heads/multi-node";
 pub(super) const MANIFEST: &str = "output/multi/manifest.yaml";
@@ -188,7 +189,7 @@ struct Run<'a> {
 
 impl Run<'_> {
     fn binding(&self, root: &Path, record: &Value, pair: &Value) -> io::Result<Value> {
-        require(
+        require_input(
             [self.campaign, self.cell, self.id]
                 .into_iter()
                 .all(report_attempt::valid_id)
@@ -234,8 +235,21 @@ impl Run<'_> {
     }
 }
 
-fn stamp(meta: &fs::Metadata) -> Value {
-    json!([meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()])
+fn stamp(path: &Path, meta: &fs::Metadata) -> io::Result<Value> {
+    let digest = if meta.is_file() {
+        let mut digest = Sha256::new();
+        let mut file = fs::File::open(path)?;
+        let opened = file.metadata()?;
+        require(
+            (opened.dev(), opened.ino()) == (meta.dev(), meta.ino()),
+            "Multi package input changed during inspection",
+        )?;
+        io::copy(&mut file, &mut digest)?;
+        Some(format!("{:x}", digest.finalize()))
+    } else {
+        None
+    };
+    Ok(json!([meta.dev(), meta.ino(), meta.mode(), digest]))
 }
 
 fn approval<'a>(accept: &'a Value, binding: &Value) -> io::Result<&'a Value> {
@@ -297,10 +311,13 @@ fn receipt_document(bytes: &[u8]) -> io::Result<Value> {
 }
 
 fn local_inputs(root: &Path, preparation: &Path) -> io::Result<Value> {
-    let report = file(&preparation.join(RECEIPT), Some(root))?;
+    let report_path = preparation.join(RECEIPT);
+    let report = file(&report_path, Some(root))?;
     let venv = preparation.join("venv");
-    let client = file(&venv.join("bin/vllm"), Some(root))?;
-    let requirements = file(&root.join(STAGE).join(REQUIREMENTS), Some(root))?;
+    let client_path = venv.join("bin/vllm");
+    let client = file(&client_path, Some(root))?;
+    let requirements_path = root.join(STAGE).join(REQUIREMENTS);
+    let requirements = file(&requirements_path, Some(root))?;
     require(
         report.mode() & 0o777 == 0o600
             && report.len() <= MAX_REPORT
@@ -309,13 +326,13 @@ fn local_inputs(root: &Path, preparation: &Path) -> io::Result<Value> {
         "invalid protected Multi receipt, pins or vLLM console",
     )?;
     Ok(json!({
-        "receipt": stamp(&report), "venv": stamp(&metadata(&venv)?),
-        "client": stamp(&client), "requirements": stamp(&requirements),
+        "receipt": stamp(&report_path, &report)?, "venv": stamp(&venv, &metadata(&venv)?)?,
+        "client": stamp(&client_path, &client)?, "requirements": stamp(&requirements_path, &requirements)?,
     }))
 }
 
 fn prepare(root: &Path, run: &Run<'_>, binding: Value, uv: &Path, utc: &str) -> io::Result<()> {
-    require(
+    require_input(
         utc.len() == 20
             && utc.bytes().enumerate().all(|(index, byte)| match index {
                 4 | 7 => byte == b'-',
@@ -329,7 +346,7 @@ fn prepare(root: &Path, run: &Run<'_>, binding: Value, uv: &Path, utc: &str) -> 
     let verifier = root.join(VERIFIER);
     let stage = root.join(STAGE);
     let requirements = stage.join(REQUIREMENTS);
-    let pins = stamp(&file(&requirements, Some(root))?);
+    let pins = stamp(&requirements, &file(&requirements, Some(root))?)?;
     let accept_path = approved_input(root)?;
     let accept = receipt_document(&fs::read(&accept_path)?)?;
     let accepted = approval(&accept, &binding)?;
@@ -450,7 +467,7 @@ pub(super) fn dispatch(root: &Path, record: &Value, args: &[String]) -> io::Resu
     )?;
     match args {
         [action] if action == "check" => {}
-        [action] if action == "describe" => println!("{record}"),
+        [action] if action == "describe" => writeln!(io::stdout().lock(), "{record}")?,
         [action, campaign, cell, id, image, utc, uv] if action == "prepare-vllm" => {
             let run = Run {
                 campaign,
@@ -477,9 +494,9 @@ pub(super) fn dispatch(root: &Path, record: &Value, args: &[String]) -> io::Resu
             };
             let binding = run.binding(root, record, &pair)?;
             check_participant(&binding["participant"], workspace, role, rank, endpoint)?;
-            println!("{}", readiness(root, &run, &binding)?);
+            writeln!(io::stdout().lock(), "{}", readiness(root, &run, &binding)?)?;
         }
-        _ => return Err(fail("unsupported Multi Native owner action")),
+        _ => return Err(invalid("unsupported Multi Native owner action")),
     }
     Ok(ExitCode::SUCCESS)
 }

@@ -322,7 +322,7 @@ fn cleanup(
     }
     if budget_attempted {
         let output = budget_command(input, "clear-budget")
-            .args(["--now", &now()?, "--expect-label", id])
+            .args(["--now", &recorded_utc(&input.repo)?, "--expect-label", id])
             .output()?;
         if output.status.code() != Some(3) {
             checked("exact Native budget cleanup", output)?;
@@ -345,7 +345,7 @@ fn cleanup(
                 checked(
                     "exact Native blackbox stop",
                     budget_command(input, "stop")
-                        .args(["--session-id", id, "--now", &now()?])
+                        .args(["--session-id", id, "--now", &recorded_utc(&input.repo)?])
                         .output()?,
                 )?;
             }
@@ -401,7 +401,7 @@ fn renew(input: &Input, id: &str) -> io::Result<()> {
         budget_command(input, "renew-budget")
             .args([
                 "--now",
-                &now()?,
+                &recorded_utc(&input.repo)?,
                 "--ttl-s",
                 &input.ttl.to_string(),
                 "--expect-label",
@@ -461,7 +461,13 @@ pub(super) fn keep(input: Input) -> io::Result<()> {
             "exclusive Native budget declaration",
             budget_command(&input, "declare-budget")
                 .args(&input.declare)
-                .args(["--exclusive", "--label", &id, "--now", &now()?])
+                .args([
+                    "--exclusive",
+                    "--label",
+                    &id,
+                    "--now",
+                    &recorded_utc(&input.repo)?,
+                ])
                 .output()?,
         )?;
         session_attempted = true;
@@ -484,7 +490,7 @@ pub(super) fn keep(input: Input) -> io::Result<()> {
                     "--image",
                     &input.image,
                     "--now",
-                    &now()?,
+                    &recorded_utc(&input.repo)?,
                 ])
                 .output()?,
         )?;

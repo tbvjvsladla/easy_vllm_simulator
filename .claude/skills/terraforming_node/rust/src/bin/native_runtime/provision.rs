@@ -34,6 +34,11 @@ pub(super) fn prepare(
     role: &str,
     multi: bool,
 ) -> io::Result<()> {
+    require_input(
+        clean_absolute(root) && clean_absolute(shared) && matches!(role, "main" | "sub")
+            && revision(commit) && !bundle.starts_with(shared) && !bundle.starts_with(root),
+        "provisioning requires canonical R and W, main or sub, and a protected bundle with an exact commit",
+    )?;
     workspace(root, shared)?;
     let (topology, branch) = if multi {
         require(
@@ -45,9 +50,7 @@ pub(super) fn prepare(
         ("single", BRANCH)
     };
     require(
-        clean_absolute(root) && fs::canonicalize(shared)?.as_os_str() == shared.as_os_str()
-            && shared.is_dir() && matches!(role, "main" | "sub") && revision(commit)
-            && !bundle.starts_with(shared) && !bundle.starts_with(root),
+        fs::canonicalize(shared)?.as_os_str() == shared.as_os_str() && shared.is_dir(),
         "provisioning requires canonical R and W, main or sub, and a protected bundle with an exact commit",
     )?;
     directories(
@@ -139,6 +142,10 @@ fn validate_products(root: &Path) -> io::Result<()> {
 }
 
 pub(super) fn seal(root: &Path) -> io::Result<()> {
+    require_input(
+        clean_absolute(root),
+        "Native seal needs a canonical absolute root",
+    )?;
     private_root(root)?;
     require(
         root.join(DECLARATION)

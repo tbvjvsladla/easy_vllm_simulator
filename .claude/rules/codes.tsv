@@ -135,6 +135,15 @@ exec	exit	single_serve_up.sh	2	단계 실패를 2 로 냄 — 1(K15) · budget_p
 exec	exit	single_serve_up.sh	3	설정·통로 부재	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:115	-
 exec	exit	single_serve_up.sh	4	예산 선판정(감시기) 거부(budget_preflight 4 를 그대로 냄)	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:171	-
 exec	exit	single_serve_up.sh	5	health 타임아웃(정리됨)	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_up.sh:374	-
+exec	exit	native_single_serve	0	명령 성공	fixed	c23-build-method	.claude/skills/upstream-version-watch/rust/runtime/src/bin/native_single_serve.rs	evs-rust-261122:h69
+exec	exit	native_single_serve	1	검사·실행·무결성·회수 실패	fixed	c23-build-method	.claude/skills/upstream-version-watch/rust/runtime/src/bin/native_single_serve.rs	evs-rust-261122:h69
+exec	exit	native_single_serve	2	사용법·입력 오류	fixed	c23-build-method	.claude/skills/upstream-version-watch/rust/runtime/src/bin/native_single_serve.rs	evs-rust-261122:h69
+exec	exit	native_runtime	0	명령 성공	fixed	c23-build-method	.claude/skills/terraforming_node/rust/src/bin/native_runtime.rs	evs-rust-261122:h69
+exec	exit	native_runtime	1	검사·실행·무결성·회수 실패	fixed	c23-build-method	.claude/skills/terraforming_node/rust/src/bin/native_runtime.rs	evs-rust-261122:h69
+exec	exit	native_runtime	2	사용법·입력 오류	fixed	c23-build-method	.claude/skills/terraforming_node/rust/src/bin/native_runtime.rs	evs-rust-261122:h69
+exec	exit	native_runtime_report	0	명령 성공	fixed	c23-build-method	.claude/skills/terraforming_node/rust/src/bin/native_runtime_report.rs	evs-rust-261122:h69
+exec	exit	native_runtime_report	1	검사·실행·무결성·회수 실패	fixed	c23-build-method	.claude/skills/terraforming_node/rust/src/bin/native_runtime_report.rs	evs-rust-261122:h69
+exec	exit	native_runtime_report	2	사용법·입력 오류	fixed	c23-build-method	.claude/skills/terraforming_node/rust/src/bin/native_runtime_report.rs	evs-rust-261122:h69
 exec	exit	single_serve_down.sh	2	일부 단계 실패(부분 회수)의 옛 코드 — 1(K15)	retired	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/single_serve_down.sh	evs-rust-261122:h30
 exec	exit	single_serve_down.sh	3	설정·통로 부재	fixed	-	.claude/skills/upstream-version-watch/scripts/single_serve_down.sh:34	-
 exec	exit	multinode_serve_smoke.sh	2	이미지 빌드·스모크 실패의 옛 코드 — 1(K15). 정본 워치독 파일 부재는 127(E1)	retired	c16-value-s4-upstream	.claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh	evs-rust-261122:h32

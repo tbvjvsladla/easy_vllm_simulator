@@ -26,7 +26,7 @@
 # 사용:
 #   bash single_serve_down.sh <config_name> [--dry-run] [--session-id <id>] [--node-id <slug>]
 #                                           [--no-drop-caches] [--keep-session] [--build-method native]
-# 종료코드: 0=전 단계 완료(정당한 skip 포함) · 2=단계 실패 · 3=설정/통로 부재
+# 종료코드: .claude/rules/codes.tsv 의 global, single_serve_down.sh, native_single_serve 행 참조.
 set -uo pipefail
 
 TAG="[single-down]"
