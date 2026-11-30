@@ -1,8 +1,5 @@
 # Fixture helpers sourced by checks/data/cli/*/case.sh (bash; runs inside run_case.sh with ROOT and REPO set).
-# All fixtures are git repos under $ROOT/r built from commit $FX_REV's blobs or from literal text, so a golden never
-# depends on the live working tree.
-FX_REV=b1f3563e
-
+# The audit's checkout tests use tracked inputs from HEAD. Synthetic cases use a small caller-provided schema.
 fx_init() {
   mkdir -p "$ROOT/r"
   git init -q -b single-node "$ROOT/r"
@@ -13,46 +10,29 @@ fx_commit() {
   git -C "$ROOT/r" commit -q -m fixture
 }
 
-# Extract repo-relative paths of $FX_REV into $ROOT/r.
-fx_from_rev() {
-  git -C "$REPO" archive -o "$ROOT/sub.tar" "$FX_REV" -- "$@"
-  tar -x -C "$ROOT/r" -f "$ROOT/sub.tar"
+fx_copy_tracked() {
+  git -C "$REPO" archive -o "$ROOT/sub.tar" HEAD -- "$@" || return 1
+  tar -x -C "$ROOT/r" -f "$ROOT/sub.tar" || return 1
   rm -f -- "$ROOT/sub.tar"
 }
 
-# The real registry with everything its verification reads (evidence files, arch ledger, procedures) at $FX_REV.
 fx_real() {
-  fx_init
-  fx_from_rev .claude/policies/registry.yaml .claude/policies/claim_bindings.json \
+  fx_init || return 1
+  fx_copy_tracked .claude/policies/registry.yaml .claude/policies/claim_bindings.json \
     .claude/schemas/policy-registry.schema.json .claude/policies/arch_variant_ledger.json \
     .claude/policies/arch_variant_evidence .claude/policies/provenance \
     .claude/skills/upstream-version-watch/templates/Dockerfile.source-build.template \
     .claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh \
-    .claude/skills/upstream-version-watch/scripts/slave_forward.py \
     .claude/skills/upstream-version-watch/rust/runtime/src/slave_forward.rs \
-    .claude/skills/upstream-version-watch/scripts/render_dockerfile.py \
+    .claude/skills/upstream-version-watch/rust/runtime/src/render_dockerfile.rs \
     .claude/skills/upstream-version-watch/templates/docker-compose.multi.template.yaml \
-    .claude/rules/workflow.md .claude/skills/upstream-version-watch/SKILL.md \
-    .claude/policies/runtime/policy_registry.py
-  local -a ev
-  mapfile -t ev < <( { jq -r '.policies[].evidence[].path' "$ROOT/r/.claude/policies/registry.yaml"
-                       jq -r '.bindings[][].path' "$ROOT/r/.claude/policies/claim_bindings.json"; } | sort -u)
-  fx_from_rev "${ev[@]}"
-  fx_dedicated_rust
-}
-
-# $FX_REV cites each clause's dedicated predicate in the retired `claim_predicates.py`; the validator now requires it
-# in the Rust port (`.claude/rust/policy-predicates/src/claims*.rs`). Carry those tuples to one fixture Rust file that
-# defines exactly the cited ids, so every other verdict of the real registry stays the one the original produced.
-fx_dedicated_rust() {
-  local old=.claude/policies/predicates/claim_predicates.py
-  local new=.claude/rust/policy-predicates/src/claims_fx.rs
-  mkdir -p "$ROOT/r/${new%/*}"
-  { jq -r --arg o "$old" '.policies[].evidence[] | select(.path == $o) | .assertion_ids[]' "$ROOT/r/.claude/policies/registry.yaml"
-    jq -r --arg o "$old" '.bindings[][] | select(.path == $o) | .assertion_ids[]' "$ROOT/r/.claude/policies/claim_bindings.json"
-  } | sort -u | sed 's/^\(.*\)$/pub fn \1() {}/' >"$ROOT/r/$new"
-  fx_jq .claude/policies/registry.yaml "(.policies[].evidence[] | select(.path == \"$old\") | .path) |= \"$new\""
-  fx_jq .claude/policies/claim_bindings.json "(.bindings[][] | select(.path == \"$old\") | .path) |= \"$new\""
+    .claude/rules/workflow.md .claude/skills/upstream-version-watch/SKILL.md || return 1
+  local -a evidence
+  mapfile -t evidence < <( {
+    jq -r '.policies[].evidence[]? | .path // empty' "$ROOT/r/.claude/policies/registry.yaml"
+    jq -r '.bindings[][].path' "$ROOT/r/.claude/policies/claim_bindings.json"
+  } | sort -u)
+  fx_copy_tracked "${evidence[@]}"
 }
 
 # jq-edit a fixture file in place: fx_jq FILE FILTER
@@ -64,8 +44,27 @@ fx_jq() {
 # A synthetic repo: the real schema plus small evidence files of every kind.
 fx_synth() {
   fx_init
-  fx_from_rev .claude/schemas/policy-registry.schema.json
-  mkdir -p "$ROOT/r/ev" "$ROOT/r/.claude/policies"
+  mkdir -p "$ROOT/r/ev" "$ROOT/r/.claude/policies" "$ROOT/r/.claude/schemas"
+  cat >"$ROOT/r/.claude/schemas/policy-registry.schema.json" <<'JSON'
+{
+  "type": "object",
+  "required": ["schema_version", "policies"],
+  "properties": {
+    "schema_version": {"type": "integer"},
+    "policies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["owner"],
+        "properties": {
+          "status": {"enum": ["active", "candidate", "retired"]}
+        }
+      }
+    }
+  }
+}
+JSON
+  printf 'pub fn alpha() {}\npub fn beta() {}\nconst X: i32 = 1;\n' >"$ROOT/r/ev/a.rs"
   cat >"$ROOT/r/ev/a.py" <<'PY'
 import unittest
 X = 1

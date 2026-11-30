@@ -4,7 +4,8 @@ ARGS=(verify --registry "$ROOT/r/.claude/policies/registry.yaml" --schema "$ROOT
 setup() {
 . "$SDIR/fixture_lib.sh"
 fx_real || return 1
-rm "$ROOT/r/.claude/policies/runtime/completion_gate.py" || return 1
-printf 'x\n' >"$ROOT/r/.claude/skills/terraforming_node/scripts/campaign_init.py" || return 1
+rm "$ROOT/r/.claude/rust/policy-gate/src/completion_gate.rs" || return 1
+sed -i 's/^pub fn request_contract_violations(/pub fn renamed_request_check(/' \
+  "$ROOT/r/.claude/skills/terraforming_node/rust/src/agent_control.rs" || return 1
 fx_commit || return 1
 }

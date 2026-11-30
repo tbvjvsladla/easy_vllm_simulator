@@ -26,7 +26,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "CANON.C1"
           ],
@@ -68,7 +68,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
 }
 JSON_EOF
 cat >"$ROOT/r/.claude/policies/claim_bindings.json" <<'JSON_EOF' || return 1
-{"schema_version": 1, "bindings": {"CANON.C1": [{"path": "ev/a.py", "assertion_ids": ["alpha"]}, {"path": "ev/b.sh", "assertion_ids": ["KEY_OK"]}, {"path": ".claude/rust/policy-predicates/src/x/claims_fx.rs", "assertion_ids": ["predicate_CANON_C1"]}]}}
+{"schema_version": 1, "bindings": {"CANON.C1": [{"path": "ev/a.rs", "assertion_ids": ["alpha"]}, {"path": "ev/b.sh", "assertion_ids": ["KEY_OK"]}, {"path": ".claude/rust/policy-predicates/src/x/claims_fx.rs", "assertion_ids": ["predicate_CANON_C1"]}]}}
 JSON_EOF
 fx_commit || return 1
 }

@@ -24,7 +24,7 @@ cat >"$ROOT/r/reg.json" <<'JSON_EOF' || return 1
       ],
       "evidence": [
         {
-          "path": "ev/a.py",
+          "path": "ev/a.rs",
           "supports": [
             "CANON.C1"
           ],
