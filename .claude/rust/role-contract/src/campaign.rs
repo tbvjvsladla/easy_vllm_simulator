@@ -7,11 +7,12 @@
 //! Values keep Python's types where the original's callers can observe them: the declaration is a JSON document
 //! ([`Record`], big integers exact); paths are byte strings joined with `pathlib`'s normalization rules.
 
-use crate::topology::{Crash, Detail, Frame, Where};
+use crate::pyprofile::{path_from_str, repr_path, trim_space};
+use crate::topology::{path_encode_crash, Crash, Detail, Frame, Where};
+use agent_runtime_support::encoding::{decode_file_utf8, decode_utf8};
 use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::repr_text::exact::repr_str;
-use agent_runtime_support::text::{decode_file_utf8, decode_utf8, is_space};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -132,10 +133,7 @@ pub(crate) fn os_error_message(error: &std::io::Error, path: &[u8]) -> String {
     let message = full
         .strip_suffix(&format!(" (os error {number})"))
         .unwrap_or(&full);
-    format!(
-        "[Errno {number}] {message}: {}",
-        crate::pyprofile::fs_decode(path).repr()
-    )
+    format!("[Errno {number}] {message}: {}", repr_path(path))
 }
 
 /// `Path.read_text(encoding="utf-8")`: `Err(Ok(error))` is an `OSError` (what `open` raises), `Err(Err(message))` the
@@ -197,9 +195,9 @@ pub fn read_json(path: &[u8]) -> Result<Option<Record>, Crash> {
     };
     match wire::from_str(&text) {
         Ok(document) => Ok(Some(Record::decode(document.root()))),
-        Err(error @ wire::Error::TooDeep { .. }) => Err(Crash::new(
+        Err(error @ wire::Error::TooDeep { .. }) => Err(Crash::from_message(
             "RecursionError",
-            &PyStr::new(&format!("{error}")),
+            &error.to_string(),
             Where::Opaque,
         )),
         Err(_) => Ok(None),
@@ -225,9 +223,9 @@ pub fn with_declaration_fields<T>(
     };
     match wire::from_str(&text) {
         Ok(document) => read(document.root().as_object().unwrap_or_default()),
-        Err(error @ wire::Error::TooDeep { .. }) => Err(Crash::new(
+        Err(error @ wire::Error::TooDeep { .. }) => Err(Crash::from_message(
             "RecursionError",
-            &PyStr::new(&error.to_string()),
+            &error.to_string(),
             Where::Opaque,
         )),
         Err(_) => read(wire::Fields::default()),
@@ -252,8 +250,8 @@ pub fn active_campaign_id(
 ) -> Result<String, Crash> {
     let base = campaigns_dir(repo_root, module_root);
     let pointer = join(&base, b"ACTIVE");
-    let site = |frames: Vec<Frame>, class: &'static str, message: PyStr, detail: Detail| {
-        Crash::new(
+    let site = |frames: Vec<Frame>, class: &'static str, message: String, detail: Detail| {
+        Crash::from_message(
             class,
             &message,
             Where::Campaign {
@@ -267,7 +265,7 @@ pub fn active_campaign_id(
         site(
             Vec::new(),
             os_class(&error),
-            os_error_text(&error, &pointer),
+            os_error_message(&error, &pointer),
             os_detail(&error, &pointer),
         )
     })?;
@@ -279,7 +277,7 @@ pub fn active_campaign_id(
                 return Err(site(
                     Frame::pathlib_open(),
                     class,
-                    os_error_text(&error, &pointer),
+                    os_error_message(&error, &pointer),
                     os_detail(&error, &pointer),
                 ));
             }
@@ -287,7 +285,7 @@ pub fn active_campaign_id(
                 return Err(site(
                     Frame::pathlib_read(),
                     "UnicodeDecodeError",
-                    PyStr::new(&info.message),
+                    info.message,
                     Detail::Decode {
                         encoding: "utf-8",
                         object: info.object,
@@ -298,18 +296,18 @@ pub fn active_campaign_id(
                 ));
             }
         };
-        let name = text.trim_matches(is_space);
+        let name = text.trim_matches(trim_space);
         if !name.is_empty() {
-            let bytes = match crate::pyprofile::fs_encode(&PyStr::new(name)) {
-                Ok(bytes) => bytes,
+            let path = match path_from_str(name) {
+                Ok(path) => path,
                 Err(_) => return Ok(BOOTSTRAP.to_owned()),
             };
-            let path = join(&base, &bytes);
+            let path = join(&base, path.as_os_str().as_bytes());
             let directory = is_dir(&path).map_err(|error| {
                 site(
                     Vec::new(),
                     os_class(&error),
-                    os_error_text(&error, &path),
+                    os_error_message(&error, &path),
                     os_detail(&error, &path),
                 )
             })?;
@@ -357,19 +355,53 @@ pub fn derive_path(
     repo_root: Option<&[u8]>,
     site: ModuleSite<'_>,
 ) -> Result<Derived, Crash> {
-    let (module_root, module_file) = (site.root, site.file);
-    let camp = match camp_id.filter(|id| !id.code_points().is_empty()) {
-        Some(id) => id.clone(),
-        None => PyStr::new(&active_campaign_id(repo_root, module_root, module_file)?),
+    let Some(camp) = camp_id.filter(|id| !id.is_empty()) else {
+        return derive_path_for_id(kind, cell, sweep, context, None, repo_root, site);
     };
-    let camp_path = crate::pyprofile::fs_path(&camp)
-        .map_err(|failure| crate::topology::encode_crash(&camp, &failure))?;
+    let camp_path = crate::pyprofile::fs_path(camp)
+        .map_err(|failure| crate::topology::encode_crash(camp, &failure))?;
     let base = join(
-        &campaigns_dir(repo_root, module_root),
+        &campaigns_dir(repo_root, site.root),
         camp_path.as_os_str().as_bytes(),
     );
+    Ok(derive_at(base, kind, cell, sweep, context))
+}
+
+/// Derive a campaign path from a UTF-8 ID or from the active pointer.
+pub fn derive_path_for_id(
+    kind: &str,
+    cell: Option<&str>,
+    sweep: Option<&str>,
+    context: Option<&str>,
+    camp_id: Option<&str>,
+    repo_root: Option<&[u8]>,
+    site: ModuleSite<'_>,
+) -> Result<Derived, Crash> {
+    let active;
+    let camp_id = match camp_id.filter(|id| !id.is_empty()) {
+        Some(id) => id,
+        None => {
+            active = active_campaign_id(repo_root, site.root, site.file)?;
+            &active
+        }
+    };
+    let camp_path = path_from_str(camp_id).map_err(|failure| path_encode_crash(camp_id, &failure))?;
+    let base = join(
+        &campaigns_dir(repo_root, site.root),
+        camp_path.as_os_str().as_bytes(),
+    );
+    Ok(derive_at(base, kind, cell, sweep, context))
+}
+
+fn derive_at(
+    base: Vec<u8>,
+    kind: &str,
+    cell: Option<&str>,
+    sweep: Option<&str>,
+    context: Option<&str>,
+) -> Derived {
     let refuse = |text: String| Derived::Refusal(PurgeGateRefusal(text));
-    Ok(match kind {
+    match kind {
         "root" => Derived::Path(base),
         "config" | "lockset" | "cell-status" => match cell.filter(|c| !c.is_empty()) {
             None => refuse(format!(
@@ -406,7 +438,7 @@ pub fn derive_path(
         "evidence" => Derived::Path(join(&base, b"evidence_pointers.json")),
         "phases" => Derived::Path(join(&base, b"phases")),
         other => refuse(format!("알 수 없는 파생 종류: {}", repr_str(other))),
-    })
+    }
 }
 
 /// Strict UTF-8 decode helper shared with the predicate (`bytes.decode("utf-8")`).
@@ -446,9 +478,9 @@ pub fn module_site(module: &[u8]) -> Result<OwnedModuleSite, Crash> {
         .filter(|part| !part.is_empty())
         .collect();
     if parts.len() < 5 {
-        return Err(Crash::new(
+        return Err(Crash::from_message(
             "IndexError",
-            &PyStr::new("4"),
+            "4",
             Where::Campaign {
                 module: module.to_vec(),
                 frames: Vec::new(),
@@ -494,9 +526,9 @@ pub fn derive_root_path(camp_id: RootCampaign, site: ModuleSite<'_>) -> Result<P
         RootCampaign::Active => PyStr::new(&active_campaign_id(None, site.root, site.file)?),
         RootCampaign::Named(name) => name,
         RootCampaign::Invalid(kind) => {
-            return Err(Crash::new(
+            return Err(Crash::from_message(
                 "TypeError",
-                &PyStr::new(&format!("unsupported operand type(s) for /: 'PosixPath' and '{kind}'")),
+                &format!("unsupported operand type(s) for /: 'PosixPath' and '{kind}'"),
                 Where::Campaign {
                     module: site.file.to_vec(),
                     frames: Vec::new(),

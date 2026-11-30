@@ -103,6 +103,18 @@ impl<'a> Text<'a> {
         })
     }
 
+    /// Append UTF-8 text to a wire string.
+    pub fn push_str(&mut self, text: &str) {
+        self.push_bytes(text.as_bytes(), false);
+    }
+
+    /// Append code points from an exact path or wire value, including lone surrogates.
+    pub fn extend_code_points(&mut self, points: impl IntoIterator<Item = u32>) {
+        for point in points {
+            self.push(point);
+        }
+    }
+
     fn from_bytes(bytes: &'a [u8], surrogatepass: bool) -> Self {
         match std::str::from_utf8(bytes) {
             Ok(text) => Self(Decoded::Utf8(Cow::Borrowed(text))),
@@ -138,6 +150,12 @@ impl<'a> Text<'a> {
 impl From<String> for Text<'static> {
     fn from(text: String) -> Self {
         Self(Decoded::Utf8(Cow::Owned(text)))
+    }
+}
+
+impl<'a> From<&'a str> for Text<'a> {
+    fn from(text: &'a str) -> Self {
+        Self(Decoded::Utf8(Cow::Borrowed(text)))
     }
 }
 

@@ -10,12 +10,14 @@
 //! function, source line and caret range of each frame). Native code runs no Python and has no Python stack: the frames
 //! are source metadata, and a site whose frames were not observed says so ([`Where::Opaque`]).
 
-use crate::campaign::{self, is_file, os_class, os_error_message, os_error_text, ReadFailure};
+use crate::campaign::{self, is_file, os_class, os_error_message, ReadFailure};
 use crate::load::{load_yaml_at, LoadFailure};
+use crate::pyprofile::{path_from_str, repr_path, trim_space};
+use agent_runtime_support::encoding::decode_utf8;
 use agent_runtime_support::json::wire::{self, ProjectionError, Record, Text};
+use agent_runtime_support::repr_text::exact::repr_str;
 use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::{json, Map, Value};
-use agent_runtime_support::text::{decode_utf8, is_space};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -244,11 +246,7 @@ pub enum Detail {
 
 /// The `UnicodeEncodeError` crash of encoding `object` for the file system (typed constructor parts attached).
 pub fn encode_crash(object: &PyStr, failure: &crate::pyprofile::EncodeFailure) -> Crash {
-    Crash::new(
-        "UnicodeEncodeError",
-        &PyStr::new(&failure.message),
-        Where::Opaque,
-    )
+    Crash::from_message("UnicodeEncodeError", &failure.message, Where::Opaque)
     .with_detail(Detail::Encode {
         encoding: failure.encoding,
         object: object.clone(),
@@ -256,6 +254,10 @@ pub fn encode_crash(object: &PyStr, failure: &crate::pyprofile::EncodeFailure) -
         end: failure.end,
         reason: failure.reason.clone(),
     })
+}
+
+pub(crate) fn path_encode_crash(object: &str, failure: &crate::pyprofile::EncodeFailure) -> Crash {
+    encode_crash(&PyStr::new(object), failure)
 }
 
 /// `os.path.abspath(path)`: relative to the current directory, `..` collapsed lexically.
@@ -270,6 +272,10 @@ pub fn abspath(path: &[u8]) -> Vec<u8> {
 }
 
 impl Crash {
+    pub(crate) fn from_message(class: &'static str, message: &str, site: Where) -> Self {
+        Self::new(class, &PyStr::new(message), site)
+    }
+
     pub fn new(class: &'static str, message: &PyStr, site: Where) -> Crash {
         Crash {
             class,
@@ -289,10 +295,6 @@ impl Crash {
 
 fn s(text: &str) -> Record {
     Record::String(text.to_owned().into())
-}
-
-fn as_surrogate_str(bytes: &[u8]) -> PyStr {
-    crate::pyprofile::fs_decode(bytes)
 }
 
 /// `posixpath.join(a, b)` for a relative or absolute `b`.
@@ -425,9 +427,9 @@ pub fn resolve_checked(repo: &[u8]) -> Result<Vec<u8>, Crash> {
     let given = campaign::normalize(repo);
     let (joined, _) = join_realpath(Vec::new(), &given, &mut std::collections::HashMap::new())
         .map_err(|error| {
-            Crash::new(
+            Crash::from_message(
                 os_class(&error),
-                &os_error_text(&error, &given),
+                &os_error_message(&error, &given),
                 Where::Opaque,
             )
             .with_detail(campaign::os_detail(&error, &given))
@@ -444,10 +446,9 @@ pub fn resolve_checked(repo: &[u8]) -> Result<Vec<u8>, Crash> {
     let normalized = campaign::normalize(&resolved);
     if let Err(error) = std::fs::metadata(Path::new(std::ffi::OsStr::from_bytes(&normalized))) {
         if error.raw_os_error() == Some(40) {
-            let mut message = PyStr::new("Symlink loop from ");
-            message.push_str(&as_surrogate_str(&normalized).repr());
+            let message = format!("Symlink loop from {}", repr_path(&normalized));
             return Err(
-                Crash::new("RuntimeError", &message, Where::Opaque).with_detail(
+                Crash::from_message("RuntimeError", &message, Where::Opaque).with_detail(
                     Detail::SymlinkLoop {
                         filename: normalized.clone(),
                     },
@@ -548,7 +549,7 @@ fn git(
 ) -> Result<Option<String>, Crash> {
     match git_run(repo, args) {
         GitRun::Ok(bytes) => Ok(Some(
-            translate_newlines(&bytes).trim_matches(is_space).to_owned(),
+            translate_newlines(&bytes).trim_matches(trim_space).to_owned(),
         )),
         GitRun::None => Ok(None),
         GitRun::Undecodable {
@@ -566,7 +567,7 @@ fn git(
                 Where::Opaque
             };
             Err(
-                Crash::new("UnicodeDecodeError", &PyStr::new(&failure.message), site).with_detail(
+                Crash::from_message("UnicodeDecodeError", &failure.message, site).with_detail(
                     Detail::Decode {
                         encoding: failure.encoding,
                         object,
@@ -590,9 +591,9 @@ pub fn layer_files(repo: &[u8]) -> Result<Vec<Vec<u8>>, Crash> {
         GitRun::Undecodable {
             failure, object, ..
         } => {
-            return Err(Crash::new(
+            return Err(Crash::from_message(
                 "UnicodeDecodeError",
-                &PyStr::new(&failure.message),
+                &failure.message,
                 Where::Opaque,
             )
             .with_detail(Detail::Decode {
@@ -779,9 +780,9 @@ fn crash_eval(
     code: &'static str,
     expr: &'static str,
 ) -> Crash {
-    Crash::new(
+    Crash::from_message(
         class,
-        &PyStr::new(&message),
+        &message,
         Where::Evaluate { line, code, expr },
     )
 }
@@ -813,17 +814,15 @@ fn manifest_leg(
     leg3: &mut Value,
     reasons: &mut Vec<String>,
 ) -> Result<(), Crash> {
-    let text = PyStr::new(mtopo);
-    let topo_bytes =
-        crate::pyprofile::fs_encode(&text).map_err(|failure| encode_crash(&text, &failure))?;
+    let topo_path = path_from_str(mtopo).map_err(|failure| path_encode_crash(mtopo, &failure))?;
     let mpath = campaign::join(
-        &campaign::join(&campaign::join(root, b"output"), &topo_bytes),
+        &campaign::join(&campaign::join(root, b"output"), topo_path.as_os_str().as_bytes()),
         b"manifest.yaml",
     );
     let present = is_file(&mpath).map_err(|error| {
-        Crash::new(
+        Crash::from_message(
             os_class_name(&error),
-            &os_error_text(&error, &mpath),
+            &os_error_message(&error, &mpath),
             Where::Opaque,
         )
         .with_detail(campaign::os_detail(&error, &mpath))
@@ -885,7 +884,7 @@ fn manifest_leg(
             leg3["status"] = json!("FAIL");
             reasons.push(format!(
                 "MANIFEST_MISMATCH: output/{mtopo}/manifest.yaml#topology={} 인데 통로는 {} 다 -- manifest 가 권위이므로 통로 선택이 틀렸거나 manifest 가 오염됐다",
-                crate::repr(&value), text.repr()
+                crate::repr(&value), repr_str(mtopo)
             ));
         }
         leg3["value"] = value;
@@ -982,7 +981,7 @@ fn campaign_leg(
     reasons: &mut Vec<String>,
 ) -> Result<(), Crash> {
     let launcher = crate::source_identity::campaign_launcher(root).map_err(|reason| {
-        Crash::new("SourceUnmatched", &PyStr::new(&reason), Where::Opaque)
+        Crash::from_message("SourceUnmatched", &reason, Where::Opaque)
             .with_detail(Detail::SourceUnmatched)
     })?;
     let Some(launcher) = launcher else {
@@ -997,9 +996,8 @@ fn campaign_leg(
         leg4.set("detail", s("활성 캠페인이 없다(ACTIVE=_bootstrap) -- 캠페인 밖 평시 작업에서는 정상이다. 이번 판정은 이 다리를 빼고 이뤄졌다"));
         return Ok(());
     }
-    let camp_text = PyStr::new(&camp_id);
-    let camp_path = crate::pyprofile::fs_path(&camp_text)
-        .map_err(|failure| encode_crash(&camp_text, &failure))?;
+    let camp_path = path_from_str(&camp_id)
+        .map_err(|failure| path_encode_crash(&camp_id, &failure))?;
     let base = campaign::join(
         &campaign::join(root, b"campaigns"),
         camp_path.as_os_str().as_bytes(),
@@ -1025,7 +1023,7 @@ fn campaign_leg(
     } else if let Some(target) = target {
         if cv.text().and_then(Text::as_str) != Some(target) {
             leg4.set("status", s("FAIL"));
-            reasons.push(format!("CAMPAIGN_MISMATCH: 활성 캠페인 {camp_text} 는 topology={} 로 선언됐는데 체크아웃은 {} 통로다 -- 이 조합이 2026-09-11 사고의 형태다", repr_of(&cv), PyStr::new(target).repr()));
+            reasons.push(format!("CAMPAIGN_MISMATCH: 활성 캠페인 {camp_text} 는 topology={} 로 선언됐는데 체크아웃은 {} 통로다 -- 이 조합이 2026-09-11 사고의 형태다", repr_of(&cv), repr_str(target)));
         }
     }
     let bad: Vec<&(Record, Record)> = nodes
@@ -1133,7 +1131,7 @@ impl Predicate {
             "status": if topology.is_some() { "ok" } else { "FAIL" },
         });
         if topology.is_none() {
-            let shown = branch.map_or_else(|| "None".to_owned(), |name| PyStr::new(name).repr());
+            let shown = branch.map_or_else(|| "None".to_owned(), repr_str);
             reasons.push(format!("BRANCH_UNKNOWN: 브랜치 {shown} 에서 토폴로지 통로를 고를 수 없다 -- `single-node`/`multi-node` 중 하나를 체크아웃하거나 호출부가 --expect 를 명시해야 한다 (unknown 을 single 로 삼던 침묵 기본값은 폐지됐다)"));
         }
 
@@ -1211,13 +1209,13 @@ impl Predicate {
             if !TOPOLOGIES.contains(&expect) {
                 reasons.push(format!(
                     "EXPECT_INVALID: --expect {} 는 single|multi 가 아니다",
-                    PyStr::new(expect).repr()
+                    repr_str(expect)
                 ));
             } else if let Some(actual) = topology.filter(|actual| *actual != expect) {
                 reasons.push(format!(
                     "EXPECT_MISMATCH: 호출부는 {} 를 기대하는데 체크아웃 통로는 {} 다",
-                    PyStr::new(expect).repr(),
-                    PyStr::new(actual).repr()
+                    repr_str(expect),
+                    repr_str(actual)
                 ));
             }
         }

@@ -8,11 +8,11 @@
 //! plain C locale is the original's `UnicodeEncodeError` crash); stderr always uses `backslashreplace`, as Python does.
 //! A [`Crash`] prints as a Python traceback made of logical frames (source metadata, never a native stack).
 
-use crate::pyprofile::{encode_stream, fs_decode, with_profile, Errors, TextProfile};
+use crate::pyprofile::{encode_str, encode_wire, encode_wire_line, path_points, with_profile, Errors, TextProfile};
 use crate::topology::{self, Crash, Detail, Frame, Where};
 use crate::topology_doc::DESCRIPTION;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::json::wire::{Format, Record};
+use agent_runtime_support::json::wire::{Format, Record, Text};
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
@@ -92,10 +92,6 @@ enum Parsed {
     },
 }
 
-fn text(bytes: &[u8]) -> PyStr {
-    fs_decode(bytes)
-}
-
 fn parse(args: &[Vec<u8>]) -> Parsed {
     use std::ffi::OsString;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -129,16 +125,16 @@ fn parse(args: &[Vec<u8>]) -> Parsed {
 // ── encodings ───────────────────────────────────────────────────────────────────
 
 /// `print(text)` to stdout: the profile's codec and error handler; an unencodable character is the original's crash.
-fn encode_stdout(out: &PyStr, profile: &TextProfile) -> Result<Vec<u8>, Crash> {
-    encode_stream(out, profile.stdout, profile.stdout_errors).map_err(|failure| {
-        Crash::new(
+fn encode_stdout(out: &Text<'_>, profile: &TextProfile) -> Result<Vec<u8>, Crash> {
+    encode_wire_line(out, profile.stdout, profile.stdout_errors).map_err(|failure| {
+        Crash::from_message(
             "UnicodeEncodeError",
-            &PyStr::new(&failure.message),
+            &failure.message,
             Where::Print,
         )
         .with_detail(Detail::Encode {
             encoding: failure.encoding,
-            object: out.clone(),
+            object: PyStr::from_code_points(out.code_points().chain([u32::from('\n')]).collect()),
             start: failure.start,
             end: failure.end,
             reason: failure.reason.clone(),
@@ -147,8 +143,8 @@ fn encode_stdout(out: &PyStr, profile: &TextProfile) -> Result<Vec<u8>, Crash> {
 }
 
 /// stderr: the stdout encoding with `backslashreplace` (never fails).
-fn encode_stderr(out: &PyStr, profile: &TextProfile) -> Vec<u8> {
-    encode_stream(out, profile.stdout, Errors::BackslashReplace).unwrap_or_default()
+fn encode_stderr(out: &str, profile: &TextProfile) -> Vec<u8> {
+    encode_str(out, profile.stdout, Errors::BackslashReplace).unwrap_or_default()
 }
 
 // ── traceback ───────────────────────────────────────────────────────────────────
@@ -156,33 +152,45 @@ fn encode_stderr(out: &PyStr, profile: &TextProfile) -> Vec<u8> {
 /// One traceback frame as Python 3.12 prints it: the `File` line, the stripped source line and, when the marked expression is
 /// only part of that line, the caret line. (Exposed unchanged for other Python-compatible command lines.)
 pub fn push_frame(out: &mut PyStr, frame: &Frame) {
-    out.push_py(&PyStr::new("  File \""));
-    out.push_py(&text(&frame.file));
-    out.push_py(&PyStr::new(&format!(
+    let mut text = Text::from(String::new());
+    push_frame_text(&mut text, frame);
+    for point in text.code_points() {
+        out.push_code_point(point);
+    }
+}
+
+pub(crate) fn push_frame_text(out: &mut Text<'_>, frame: &Frame) {
+    out.push_str("  File \"");
+    out.extend_code_points(path_points(&frame.file));
+    out.push_str(&format!(
         "\", line {}, in {}\n",
         frame.line, frame.function
-    )));
+    ));
     if frame.code.is_empty() {
         return;
     }
-    out.push_py(&PyStr::new(&format!("    {}\n", frame.code)));
+    out.push_str(&format!("    {}\n", frame.code));
     if frame.expr.is_empty() || frame.expr == frame.code {
         return;
     }
     if let Some(at) = frame.code.find(frame.expr) {
         let start = frame.code[..at].chars().count();
         let width = frame.expr.chars().count();
-        out.push_py(&PyStr::new(&format!(
+        out.push_str(&format!(
             "    {}{}\n",
             " ".repeat(start),
             "^".repeat(width)
-        )));
+        ));
     }
 }
 
 /// The traceback text of a crash: logical frames, then `Class: message`.
 pub fn format_traceback(crash: &Crash, env: &Environment) -> PyStr {
-    let mut out = PyStr::new("Traceback (most recent call last):\n");
+    PyStr::from_code_points(traceback_text(crash, env).code_points().collect())
+}
+
+fn traceback_text(crash: &Crash, env: &Environment) -> Text<'static> {
+    let mut out = Text::from("Traceback (most recent call last):\n");
     let owner = |line, function, code, expr| Frame {
         file: env.source_owner.clone(),
         line,
@@ -200,9 +208,7 @@ pub fn format_traceback(crash: &Crash, env: &Environment) -> PyStr {
     let mut frames: Vec<Frame> = Vec::new();
     match &crash.site {
         Where::Opaque => {
-            out.push_py(&PyStr::new(
-                "  (native: Python stack frames are not reproduced)\n",
-            ));
+            out.push_str("  (native: Python stack frames are not reproduced)\n");
         }
         Where::Print => frames.extend([
             module,
@@ -239,9 +245,7 @@ pub fn format_traceback(crash: &Crash, env: &Environment) -> PyStr {
             frames: below,
         } => {
             if below.is_empty() {
-                out.push_py(&PyStr::new(
-                    "  (native: Python stack frames are not reproduced)\n",
-                ));
+                out.push_str("  (native: Python stack frames are not reproduced)\n");
             } else {
                 frames.extend([
                     module,
@@ -265,23 +269,20 @@ pub fn format_traceback(crash: &Crash, env: &Environment) -> PyStr {
         }
     }
     for frame in &frames {
-        push_frame(&mut out, frame);
+        push_frame_text(&mut out, frame);
     }
-    out.push_py(&PyStr::new(&format!("{}: ", crash.class)));
-    out.push_py(&crash.message);
+    out.push_str(crash.class);
+    out.push_str(": ");
+    out.extend_code_points(crash.message.code_points().iter().copied());
     out.push_str("\n");
     out
 }
 
 // ── JSON ────────────────────────────────────────────────────────────────────────
 
-fn report_text(report: &Record) -> Result<PyStr, Crash> {
-    report.encode(Format::PrettySorted).map_err(|error| {
-        Crash::new(
-            "TypeError",
-            &PyStr::new(&format!("{error:?}")),
-            Where::Opaque,
-        )
+fn report_text(report: &Record) -> Result<Text<'static>, Crash> {
+    report.encode_text(Format::PrettySorted).map_err(|error| {
+        Crash::from_message("TypeError", &format!("{error:?}"), Where::Opaque)
     })
 }
 
@@ -407,10 +408,10 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
                 status: 2,
                 stdout: Vec::new(),
                 stderr: encode_stderr(
-                    &PyStr::new(&format!(
+                    &format!(
                         "topology_parity: source version compatibility is required ({})\n",
                         crash.message.to_utf8().unwrap_or_default()
-                    )),
+                    ),
                     &env.profile,
                 ),
             };
@@ -418,7 +419,12 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
         CliOutput {
             status: 1,
             stdout: Vec::new(),
-            stderr: encode_stderr(&format_traceback(&crash, env), &env.profile),
+            stderr: encode_wire(
+                &traceback_text(&crash, env),
+                env.profile.stdout,
+                Errors::BackslashReplace,
+            )
+            .unwrap_or_default(),
         }
     };
     let (self_test_flag, command, repo, expect, value_format) = match parse(args) {
@@ -450,14 +456,14 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
                 status: EXIT_OK,
                 stdout: Vec::new(),
                 stderr: encode_stderr(
-                    &PyStr::new("[topology_parity] self-test PASS (6 헤더 케이스 + 열거 1)\n"),
+                    "[topology_parity] self-test PASS (6 헤더 케이스 + 열거 1)\n",
                     &env.profile,
                 ),
             },
             Err(message) => CliOutput {
                 status: 1,
                 stdout: Vec::new(),
-                stderr: encode_stderr(&PyStr::new(&format!("{message}\n")), &env.profile),
+                stderr: encode_stderr(&format!("{message}\n"), &env.profile),
             },
         };
     }
@@ -478,11 +484,11 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
             .topology()
             .filter(|value| passed && !value.is_empty())
         else {
-            let mut err = PyStr::default();
+            let mut err = String::new();
             for reason in report.reasons() {
                 err.push_str("[topology_parity] ");
                 err.push_str(reason);
-                err.push_str("\n");
+                err.push('\n');
             }
             return CliOutput {
                 status: EXIT_CONTRACT_VIOLATION,
@@ -490,8 +496,7 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
                 stderr: encode_stderr(&err, &env.profile),
             };
         };
-        let mut line = PyStr::new(topology);
-        line.push_str("\n");
+        let line = Text::from(topology);
         return match encode_stdout(&line, &env.profile) {
             Ok(stdout) => CliOutput {
                 status: EXIT_OK,
@@ -501,11 +506,10 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
             Err(crash) => crash_output(crash),
         };
     }
-    let mut body = match report_text(&report.into_cli_value()) {
+    let body = match report_text(&report.into_cli_value()) {
         Ok(body) => body,
         Err(crash) => return crash_output(crash),
     };
-    body.push_str("\n");
     match encode_stdout(&body, &env.profile) {
         Ok(stdout) => CliOutput {
             status: if passed {

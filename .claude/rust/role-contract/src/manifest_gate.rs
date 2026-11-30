@@ -18,7 +18,7 @@ use crate::{repr, truthy};
 use agent_runtime_support::decimal::{parse_integer, BigInt, MAX_INT_DIGITS};
 use agent_runtime_support::decimal::int_from_float;
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::repr_text::exact::float_repr;
+use agent_runtime_support::repr_text::exact::{float_repr, repr_str};
 use agent_runtime_support::serde_json::{Map, Value};
 use std::borrow::Cow;
 
@@ -293,17 +293,17 @@ pub fn branch_topology_conflict(
     probe: &mut dyn BranchProbe,
     repo: &[u8],
     explicit: Option<&str>,
-) -> Option<PyStr> {
+) -> Option<String> {
     let explicit = explicit.filter(|text| !text.is_empty())?;
     let derived = resolve_topology(probe, repo, None)?;
     if derived == explicit {
         return None;
     }
-    Some(PyStr::new(&format!(
+    Some(format!(
         "요청 topology={} 이 체크아웃 브랜치가 고르는 통로 {} 와 다르다 — 브랜치를 바꾸거나 요청을 바꿔라(자동 교정하지 않는다). 정본 술어: topology_parity.sh",
-        PyStr::new(explicit).repr(),
-        PyStr::new(&derived).repr()
-    )))
+        repr_str(explicit),
+        repr_str(&derived)
+    ))
 }
 
 // ── effective_model_source / manifest_tp ────────────────────────────────────────────────

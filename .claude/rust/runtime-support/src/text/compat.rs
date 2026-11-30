@@ -50,9 +50,18 @@ pub fn sort_with(
 impl Record {
     /// Encode a record as legacy text for existing stream encoders.
     pub fn encode(&self, format: Format) -> Result<CodePointString, EncodeError> {
-        let text = self.encode_text(format)?;
-        Ok(CodePointString::from_code_points(
-            text.code_points().collect(),
-        ))
+        self.encode_text(format).map(CodePointString::from)
+    }
+}
+
+impl From<Text<'_>> for CodePointString {
+    fn from(text: Text<'_>) -> Self {
+        Self::from_code_points(text.code_points().collect())
+    }
+}
+
+impl From<&CodePointString> for Text<'static> {
+    fn from(text: &CodePointString) -> Self {
+        Self::from_code_points(text.code_points().to_vec())
     }
 }

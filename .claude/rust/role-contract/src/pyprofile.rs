@@ -15,7 +15,8 @@
 //! The profile is a thread-local scope ([`with_profile`]) so that the path, Git and report code reads one answer.
 
 use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::text::{decode_ascii, decode_utf8, surrogateescaped};
+use agent_runtime_support::encoding::{decode_ascii, decode_utf8, surrogateescaped};
+use agent_runtime_support::json::wire::Text;
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
@@ -173,22 +174,29 @@ pub fn current() -> TextProfile {
 
 /// `os.fsdecode(bytes)`: UTF-8 (invalid bytes as lone surrogates) or ASCII (every byte >= 0x80 as a lone surrogate).
 pub fn fs_decode(bytes: &[u8]) -> PyStr {
-    match current().filesystem {
-        Encoding::Utf8 => PyStr::from_code_points(surrogateescaped(bytes).collect()),
-        Encoding::Ascii => {
-            let points: Vec<u32> = bytes
-                .iter()
-                .map(|b| {
-                    if *b < 0x80 {
-                        u32::from(*b)
-                    } else {
-                        0xDC00 + u32::from(*b)
-                    }
-                })
-                .collect();
-            PyStr::from_code_points(points)
-        }
-    }
+    PyStr::from_code_points(path_points(bytes).collect())
+}
+
+pub(crate) fn path_points(bytes: &[u8]) -> impl Iterator<Item = u32> + Clone + '_ {
+    let utf8 = current().filesystem == Encoding::Utf8;
+    surrogateescaped(if utf8 { bytes } else { &[] }).chain(
+        (if utf8 { &[] } else { bytes }).iter().map(|&byte| {
+            if byte.is_ascii() {
+                u32::from(byte)
+            } else {
+                0xdc00 + u32::from(byte)
+            }
+        }),
+    )
+}
+
+pub(crate) fn repr_path(bytes: &[u8]) -> String {
+    agent_runtime_support::repr_text::exact::repr_code_points(path_points(bytes), bytes.len())
+}
+
+pub(crate) fn trim_space(character: char) -> bool {
+    // Campaign pointers and file fields also accept the four ASCII separators.
+    character.is_whitespace() || matches!(character, '\u{1c}'..='\u{1f}')
 }
 
 /// A `UnicodeEncodeError` of the profile's codec: its constructor parts (the object is the encoded text) and `str()`.
@@ -207,6 +215,8 @@ impl std::fmt::Display for EncodeFailure {
         f.write_str(&self.message)
     }
 }
+
+impl std::error::Error for EncodeFailure {}
 
 fn encode_failure(encoding: Encoding, points: &[u32], first: usize, last: usize) -> EncodeFailure {
     let reason = match encoding {
@@ -295,6 +305,12 @@ pub fn fs_path(text: &PyStr) -> Result<PathBuf, EncodeFailure> {
     fs_encode(text).map(|bytes| PathBuf::from(OsString::from_vec(bytes)))
 }
 
+/// Encode scalar text as a path under the filesystem profile.
+pub(crate) fn path_from_str(text: &str) -> Result<PathBuf, EncodeFailure> {
+    encode_str(text, current().filesystem, Errors::SurrogateEscape)
+        .map(|bytes| PathBuf::from(OsString::from_vec(bytes)))
+}
+
 /// The parts of a `UnicodeDecodeError` (its constructor arguments besides the object) and its `str()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodeFailure {
@@ -336,7 +352,46 @@ pub fn encode_stream(
     encoding: Encoding,
     errors: Errors,
 ) -> Result<Vec<u8>, EncodeFailure> {
-    let points = out.code_points();
+    encode_points(out.code_points(), encoding, errors)
+}
+
+pub(crate) fn encode_str(
+    text: &str,
+    encoding: Encoding,
+    errors: Errors,
+) -> Result<Vec<u8>, EncodeFailure> {
+    if encoding == Encoding::Utf8 || text.is_ascii() {
+        return Ok(text.as_bytes().to_vec());
+    }
+    encode_points(&text.chars().map(u32::from).collect::<Vec<_>>(), encoding, errors)
+}
+
+pub(crate) fn encode_wire_line(
+    text: &Text<'_>,
+    encoding: Encoding,
+    errors: Errors,
+) -> Result<Vec<u8>, EncodeFailure> {
+    let mut bytes = encode_wire(text, encoding, errors)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+pub(crate) fn encode_wire(
+    text: &Text<'_>,
+    encoding: Encoding,
+    errors: Errors,
+) -> Result<Vec<u8>, EncodeFailure> {
+    match text.as_str() {
+        Some(text) => encode_str(text, encoding, errors),
+        None => encode_points(&text.code_points().collect::<Vec<_>>(), encoding, errors),
+    }
+}
+
+fn encode_points(
+    points: &[u32],
+    encoding: Encoding,
+    errors: Errors,
+) -> Result<Vec<u8>, EncodeFailure> {
     let bad = |c: u32| match encoding {
         Encoding::Ascii => c >= 128,
         Encoding::Utf8 => (0xD800..0xE000).contains(&c),

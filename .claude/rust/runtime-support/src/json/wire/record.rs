@@ -297,8 +297,32 @@ impl Record {
 }
 
 impl Text<'_> {
-    fn push_str(&mut self, text: &str) {
-        self.push_bytes(text.as_bytes(), false);
+    /// Append a JSON string literal. In UTF-8 mode, lone surrogates are kept
+    /// for the stream encoder to handle.
+    pub fn push_json_string(&mut self, text: &Text<'_>, ascii: bool) {
+        self.push(u32::from('"'));
+        for point in text.code_points() {
+            match point {
+                0x22 => self.push_str("\\\""),
+                0x5c => self.push_str("\\\\"),
+                0x08 => self.push_str("\\b"),
+                0x0c => self.push_str("\\f"),
+                0x0a => self.push_str("\\n"),
+                0x0d => self.push_str("\\r"),
+                0x09 => self.push_str("\\t"),
+                p if p < 0x20 || (ascii && (0x7f..=0xffff).contains(&p)) => {
+                    self.push_str(&format!("\\u{p:04x}"));
+                }
+                p if ascii && p >= 0x10000 => {
+                    let offset = p - 0x10000;
+                    let high = 0xd800 + (offset >> 10);
+                    let low = 0xdc00 + (offset & 0x3ff);
+                    self.push_str(&format!("\\u{high:04x}\\u{low:04x}"));
+                }
+                p => self.push(p),
+            }
+        }
+        self.push(u32::from('"'));
     }
 }
 
@@ -321,32 +345,6 @@ impl Format {
             out.push_str("\n");
             out.push_str(&"  ".repeat(depth));
         }
-    }
-
-    fn text(self, out: &mut Text<'_>, text: &Text<'_>) {
-        out.push(u32::from('"'));
-        for point in text.code_points() {
-            match point {
-                0x22 => out.push_str("\\\""),
-                0x5c => out.push_str("\\\\"),
-                0x08 => out.push_str("\\b"),
-                0x0c => out.push_str("\\f"),
-                0x0a => out.push_str("\\n"),
-                0x0d => out.push_str("\\r"),
-                0x09 => out.push_str("\\t"),
-                p if p < 0x20 || (self == Self::Ascii && (0x7f..=0xffff).contains(&p)) => {
-                    out.push_str(&format!("\\u{p:04x}"));
-                }
-                p if self == Self::Ascii && p >= 0x10000 => {
-                    let offset = p - 0x10000;
-                    let high = 0xd800 + (offset >> 10);
-                    let low = 0xdc00 + (offset & 0x3ff);
-                    out.push_str(&format!("\\u{high:04x}\\u{low:04x}"));
-                }
-                p => out.push(p),
-            }
-        }
-        out.push(u32::from('"'));
     }
 
     fn write(self, value: &Record, out: &mut Text<'_>, depth: usize) -> Result<(), EncodeError> {
@@ -372,7 +370,7 @@ impl Format {
             Record::Float(number) if *number == f64::INFINITY => out.push_str("Infinity"),
             Record::Float(number) if *number == f64::NEG_INFINITY => out.push_str("-Infinity"),
             Record::Float(number) => out.push_str(&float_repr(*number)),
-            Record::String(text) => self.text(out, text),
+            Record::String(text) => out.push_json_string(text, self == Self::Ascii),
             Record::Array(items) => {
                 out.push_str("[");
                 for (index, item) in items.iter().enumerate() {
@@ -392,7 +390,7 @@ impl Format {
                 out.push_str("{");
                 for (index, (key, item)) in ordered.into_iter().enumerate() {
                     self.separator(out, index, depth + 1);
-                    self.text(out, key);
+                    out.push_json_string(key, self == Self::Ascii);
                     out.push_str(": ");
                     self.write(item, out, depth + 1)?;
                 }

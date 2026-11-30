@@ -18,17 +18,18 @@
 //! One `git -C <repo> rev-parse --abbrev-ref HEAD` is run per invocation at most (the owner's `_git_branch`: no timeout, the
 //! environment's `PATH`, stdout stripped, every failure `None`).
 
-use crate::campaign::{join, os_error_text};
+use crate::campaign::{join, os_error_message};
 use crate::load::{load_yaml_at, LoadFailure};
 use crate::manifest_gate::{
     branch_topology_conflict, evaluate_contract, manifest_or_empty, resolve_topology, BranchProbe,
     GateFailure, ManifestEvaluation, OwnerFrame, Raised, ReportField, EXIT_NO_MANIFEST,
     EXIT_TOPOLOGY_MISMATCH, EXIT_USAGE, REDIRECT_TEMPLATE,
 };
-use crate::pyprofile::fs_decode;
+use crate::pyprofile::{path_points, trim_space};
 use crate::topology::{abspath, Frame};
 use crate::topology_cli::push_frame;
 use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::Value;
 use std::ffi::{OsStr, OsString};
@@ -360,20 +361,20 @@ pub struct Unsupported {
 }
 
 impl Answer {
-    fn message(text: PyStr, status: i32) -> Answer {
+    fn message(text: Text<'_>, status: i32) -> Answer {
         let mut line = text;
         line.push_str("\n");
         Answer {
             stdout: None,
-            stderr: Some(line),
+            stderr: Some(line.into()),
             status,
             crashed: false,
             exception: None,
         }
     }
-    fn printed(text: PyStr, site: PrintSite, status: i32) -> Answer {
+    fn printed(text: Text<'_>, site: PrintSite, status: i32) -> Answer {
         Answer {
-            stdout: Some(Printed { text, site }),
+            stdout: Some(Printed { text: text.into(), site }),
             stderr: None,
             status,
             crashed: false,
@@ -420,17 +421,17 @@ pub fn print_write_failure(owner: &[u8], site: PrintSite, last_line: &PyStr) -> 
     out
 }
 
-fn refusal_json(reason: &PyStr, topology: Option<&str>) -> PyStr {
-    let mut out = PyStr::new("{\"flag\": false, \"reason\": ");
-    reason.write_json(&mut out, false);
+fn refusal_json(reason: &Text<'_>, topology: Option<&str>) -> Text<'static> {
+    let mut out = Text::from("{\"flag\": false, \"reason\": ");
+    out.push_json_string(reason, false);
     out.push_str(", \"topology\": ");
     if let Some(topology) = topology {
-        PyStr::new(topology).write_json(&mut out, false);
+        out.push_json_string(&Text::from(topology), false);
     } else {
         out.push_str("null");
     }
     out.push_str(", \"redirect\": ");
-    PyStr::new(REDIRECT_TEMPLATE).write_json(&mut out, false);
+    out.push_json_string(&Text::from(REDIRECT_TEMPLATE), false);
     out.push_str("}");
     out
 }
@@ -529,7 +530,7 @@ impl BranchProbe for GitBranch {
             return None;
         }
         let text = String::from_utf8(output.stdout).ok()?;
-        Some(text.trim_matches(agent_runtime_support::text::is_space).to_owned())
+        Some(text.trim_matches(trim_space).to_owned())
     }
 }
 
@@ -558,7 +559,7 @@ enum Found {
 const MAX_JSON_CONTAINERS: usize = 1000 - 5;
 
 struct ReportWriter {
-    output: PyStr,
+    output: Text<'static>,
     path: Vec<Container>,
 }
 
@@ -600,7 +601,7 @@ impl ReportWriter {
     }
 
     fn string(&mut self, text: &str) {
-        PyStr::new(text).write_json(&mut self.output, false);
+        self.output.push_json_string(&Text::from(text), false);
     }
 
     fn value(&mut self, value: &Value) -> Result<(), Found> {
@@ -672,7 +673,9 @@ impl ReportWriter {
         }
         let next = evaluation.keys().count();
         self.key(next, "manifest_path");
-        fs_decode(path).write_json(&mut self.output, false);
+        let mut path_text = Text::from(String::new());
+        path_text.extend_code_points(path_points(path));
+        self.output.push_json_string(&path_text, false);
         if !evaluation.flag() {
             self.key(next + 1, "redirect");
             self.string(REDIRECT_TEMPLATE);
@@ -807,6 +810,7 @@ pub fn execute(
     };
     let explicit = request.topology;
     if let Some(conflict) = branch_topology_conflict(probe, &repo, explicit) {
+        let conflict = Text::from(conflict);
         return Ok(if request.json {
             Answer::printed(
                 refusal_json(&conflict, explicit),
@@ -819,7 +823,7 @@ pub fn execute(
     }
     let Some(topology) = resolve_topology(probe, &repo, explicit) else {
         return Ok(Answer::message(
-            PyStr::new(
+            Text::from(
                 "topology 불명 — --topology 명시 필요(git 브랜치가 single-node/multi-node 아님)",
             ),
             EXIT_USAGE,
@@ -834,8 +838,8 @@ pub fn execute(
         .map(|meta| meta.is_file())
         .unwrap_or(false);
     if !is_file {
-        let mut message = PyStr::new("manifest 부재: ");
-        message.push_py(&fs_decode(&manifest));
+        let mut message = Text::from("manifest 부재: ");
+        message.extend_code_points(path_points(&manifest));
         message.push_str(" (테라포밍 미완 — info-only)");
         return Ok(if request.json {
             Answer::printed(
@@ -871,7 +875,7 @@ pub fn execute(
     };
     if request.json {
         let mut writer = ReportWriter {
-            output: PyStr::default(),
+            output: Text::from(String::new()),
             path: Vec::new(),
         };
         return Ok(match writer.report(&evaluation, &manifest) {
@@ -902,11 +906,10 @@ pub fn execute(
             show("gpus_per_node"),
             show("model_source")
         );
-        Ok(Answer::printed(PyStr::new(&line), PrintSite::Plain, status))
+        Ok(Answer::printed(Text::from(line), PrintSite::Plain, status))
     } else {
-        let mut message = PyStr::new("Flag 미발급: ");
-        message.push_str(&evaluation.reason);
-        Ok(Answer::message(message, status))
+        let message = format!("Flag 미발급: {}", evaluation.reason_text());
+        Ok(Answer::message(Text::from(message), status))
     }
 }
 
@@ -914,9 +917,9 @@ pub fn execute(
 fn parse_failure(failure: LoadFailure<PathBuf>) -> Result<Answer, Unsupported> {
     let text = match failure {
         LoadFailure::Os { error, filename } => {
-            os_error_text(&error, filename.as_os_str().as_bytes())
+            os_error_message(&error, filename.as_os_str().as_bytes())
         }
-        LoadFailure::Yaml(error) => PyStr::new(&error.to_string()),
+        LoadFailure::Yaml(error) => error.to_string(),
         LoadFailure::EmbeddedNull => {
             return Err(Unsupported {
                 boundary: "manifest_path_not_openable_text",
@@ -925,7 +928,5 @@ fn parse_failure(failure: LoadFailure<PathBuf>) -> Result<Answer, Unsupported> {
             })
         }
     };
-    let mut message = PyStr::new("manifest 파싱 실패: ");
-    message.push_py(&text);
-    Ok(Answer::message(message, EXIT_USAGE))
+    Ok(Answer::message(Text::from(format!("manifest 파싱 실패: {text}")), EXIT_USAGE))
 }
