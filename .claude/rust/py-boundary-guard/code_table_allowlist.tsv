@@ -6,16 +6,12 @@
 # exit-dynamic 사유: 반환값·변수 = main 이 라이브러리가 돌려준 코드·변수를 ExitCode·process::exit 로 낸다 · 자식·변수 전달 = 셸이 자식 rc·변수를 exit 로 낸다 · 변수 = TypeScript 변수 코드.
 path	form	count	reason
 # ── 시험·픽스처·빌드 (종료 지점)
-.claude/rust/parity/data/	exit-exclude	4	parity 녹화 데이터의 가짜 PATH 스텁 — 실행되지 않는 동결 기록 · evs-rust-261122:h30
 .claude/rust/policy-audit/checks/	exit-exclude	4	시험 하네스 run_case.sh(90-93 은 시험 단언) · evs-rust-261122:h30
-.claude/rust/policy-publisher/checks/	exit-exclude	2	시험 시나리오 셸(exit 9 는 시험 단언) · evs-rust-261122:h30
 .claude/rust/policy-selftest/checks/	exit-exclude	2	시험 픽스처 셸 · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/rust/checks/	exit-exclude	1	cargo 시험 소스 · evs-rust-261122:h30
 .claude/skills/upstream-version-watch/rust/runtime/tools/gen_unicode_names.rs	exit-exclude	1	빌드 때 쓰는 생성 도구 · evs-rust-261122:h30
 .claude/skills/adversarial-benchmark/rust/src/bin/selftest_fixture_docker.rs	exit-exclude	10	셀프테스트용 가짜 docker 픽스처 bin(exit 17 은 시험 신호) · evs-rust-261122:h30
 # ── 동결 기록·픽스처 (키-값)
-.claude/rust/parity/data/	value-exclude	124	parity 녹화 데이터 — 동결 기록(A14) · evs-rust-261122:h30
-.claude/rust/parity/cases/	value-exclude	1579	parity 케이스 정의 — 녹화된 기대값(동결, A14) · evs-rust-261122:h30
 .claude/rust/policy-audit/checks/data/	value-exclude	136	동결 골든·픽스처(A14) · evs-rust-261122:h30
 .claude/rust/policy-distribution/checks/data/	value-exclude	2	동결 골든·픽스처(A14) · evs-rust-261122:h30
 .claude/rust/policy-predicates/checks/data/	value-exclude	1	동결 골든·픽스처(A14) · evs-rust-261122:h30
@@ -41,7 +37,6 @@ path	form	count	reason
 .claude/skills/terraforming_node/rust/src/agent_control/selftest.rs	value:result=done	1	오탐: provider CLI 결과 문장(판정이 아님) · evs-rust-261122:h30
 .claude/skills/terraforming_node/rust/src/agent_control/selftest.rs	value:result=…	1	오탐: provider CLI 결과 문장의 말줄임 · evs-rust-261122:h30
 # ── 동적 종료 코드
-.claude/rust/parity/src/main.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/rust/policy-audit/src/bin/harness_verify.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/rust/policy-audit/src/bin/policy_registry.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30
 .claude/rust/policy-distribution/src/bin/verify_distribution.rs	exit-dynamic	1	반환값·변수 · evs-rust-261122:h30

@@ -41,7 +41,7 @@
 
 | id | kind | path | before | after | reason | approval_key |
 |---|---|---|---|---|---|---|
-| d1 | golden | .claude/rust/policy-gate/checks/data/dn/ | `usage: <옛 prog 이름> …` | `Usage: doc_naming …` | wording: clap 도움말로 바뀐 골든 3개(목록은 cell 폴더 golden_list.txt), 소비자 없음(consumers.tsv doc_naming 행) | dn-help |
+| d1 | golden | `policy-gate/checks/contract_checks.rs::doc_naming_self_test_and_usage` | `usage: <옛 prog 이름> …` | `Usage: doc_naming …` | wording: clap 도움말로 바뀐 골든 3개(목록은 cell 폴더 golden_list.txt), 소비자 없음(consumers.tsv doc_naming 행) | dn-help |
 | d2 | output | output/single/manifest.yaml | `on` → bool | `on` → 문자열 | yaml-1.2: yaml_inputs.tsv 처분 이전, wd-yaml 3자 대조 equal | m-yaml12 |
 | d3 | fixed-surface | .claude/policies/runtime/completion_gate.sh | `--json-out` | `--json-output` | surface-change: 소비자 3곳 같은 커밋 갱신, 원장 행 기록 | cg-flag |
 

@@ -32,7 +32,6 @@ const DEFAULT_ALLOWLIST: &str = ".claude/rust/py-boundary-guard/inline_python_al
 const CLASSES: [&str; 2] = ["container", "golden-capture"];
 
 /// Frozen golden data planes: recorded outputs of the original programs, never executed.
-const DATA_PLANES: [&str; 2] = ["/checks/data/", ".claude/rust/parity/data/"];
 
 struct Entry {
     path: String,
@@ -79,7 +78,7 @@ fn parse_allowlist(text: &str) -> Result<Vec<Entry>, String> {
 
 /// Frozen golden data (never executed), for both scans.
 fn in_data_plane(path: &str) -> bool {
-    DATA_PLANES.iter().any(|d| path.contains(d) || path.starts_with(d.trim_start_matches('/')))
+    path.starts_with("checks/data/") || path.contains("/checks/data/")
 }
 
 /// The executable surfaces this scan reads (everything else — prose, data, Rust sources — is out of scope; Rust

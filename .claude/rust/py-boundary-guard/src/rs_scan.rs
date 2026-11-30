@@ -10,8 +10,7 @@
 //!
 //! Both fail the check. A Python started inside a container (`docker exec|run … python3`) is not a host or sub launch
 //! (plan 26111805 D16: the container class), so the finder does not count it. Neither does it follow a program across
-//! files or through struct fields; the strace count of the campaign (`pyexec0`) is the runtime net behind this static
-//! one. A source syn cannot parse as a file (a fragment, a fixture) is read token by token for `Command::new("…")` and
+//! files or through struct fields; the campaign checks those calls on live entry points with `pyexec0`. A source syn cannot parse as a file (a fragment, a fixture) is read token by token for `Command::new("…")` and
 //! named on stderr. A missing default allowlist reads as an empty one (every launch is a violation); an explicit
 //! `--rs-allowlist` that cannot be read, a malformed row and a source that is not even Rust tokens are input errors
 //! (fail-closed).

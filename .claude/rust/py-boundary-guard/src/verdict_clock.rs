@@ -10,9 +10,8 @@
 //! or `not-time` (a name or a never-executed string that matches a rule but reads no time).
 //!
 //! Every tracked `.rs`, `.ts` and shell source is read (a shell source: `.sh`, `.bash`, or any other name whose
-//! shebang interpreter is a shell), test fixtures that tests run included. Two frozen data planes are not: the parity
-//! records `.claude/rust/parity/data/` (recorded outputs, never executed) and this lint's own planted reads
-//! `.claude/rust/py-boundary-guard/checks/data/verdict_clock/` (checked by `--self-test`).
+//! shebang interpreter is a shell), including fixtures that tests execute. This lint's planted clock-read fixtures
+//! under `.claude/rust/py-boundary-guard/checks/data/verdict_clock/` are excluded.
 
 pub mod rust_reads;
 pub mod selftest;
@@ -24,7 +23,7 @@ use std::collections::BTreeMap;
 pub const DEFAULT_ALLOWLIST: &str = ".claude/rust/py-boundary-guard/verdict_clock_allowlist.tsv";
 pub const CLASSES: [&str; 3] = ["runtime-fact", "record-only", "not-time"];
 
-pub const DATA_PLANES: [&str; 2] = [".claude/rust/parity/data/", ".claude/rust/py-boundary-guard/checks/data/verdict_clock/"];
+const PLANTED_FIXTURES: &str = ".claude/rust/py-boundary-guard/checks/data/verdict_clock/";
 const PERIOD_UNITS: [&str; 3] = ["DAYS", "WEEKS", "MONTHS"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,7 +55,7 @@ impl Surface {
 }
 
 pub fn in_data_plane(path: &str) -> bool {
-    DATA_PLANES.iter().any(|plane| path.starts_with(plane))
+    path.starts_with(PLANTED_FIXTURES)
 }
 
 pub fn surface_by_name(path: &str) -> Option<Surface> {
@@ -222,9 +221,14 @@ mod tests {
     fn surfaces() {
         assert_eq!(surface("a/src/x.rs", b""), Some(Surface::Rust));
         assert_eq!(surface("a/checks/data/cli/X/case.sh", b""), Some(Surface::Shell));
-        assert_eq!(surface(".claude/rust/parity/data/S1/x.sh", b""), None);
         assert_eq!(surface(".claude/rust/py-boundary-guard/checks/data/verdict_clock/planted.rs", b""), None);
-        assert_eq!(surface("x/.claude/rust/parity/data/S1/x.sh", b""), Some(Surface::Shell));
+        assert_eq!(
+            surface(
+                "x/.claude/rust/py-boundary-guard/checks/data/verdict_clock/planted.rs",
+                b""
+            ),
+            Some(Surface::Rust)
+        );
         assert_eq!(surface("s/run.sh", b""), Some(Surface::Shell));
         assert_eq!(surface(".claude/hooks/pre-commit", b"#!/bin/bash\nset -e\n"), Some(Surface::Shell));
         assert_eq!(surface("w/src/cli.ts", b""), Some(Surface::TypeScript));

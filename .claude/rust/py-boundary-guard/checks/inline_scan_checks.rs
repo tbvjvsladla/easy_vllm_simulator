@@ -69,7 +69,6 @@ fn prose_comments_and_non_commands_pass() {
     write(&r.0, "docs/a.md", "python3 -c 'print(1)'\n");
     write(&r.0, "src/x.rs", "let a = \"python3 -c\";\n");
     write(&r.0, "a/tool.py", "import os\n");
-    write(&r.0, ".claude/rust/parity/data/case/stdout", "python3 - <<PY\n");
     git(&r.0, &["add", "-A"]);
     let (code, out, err) = run(&r.0);
     assert_eq!(code, 0, "{out}{err}");

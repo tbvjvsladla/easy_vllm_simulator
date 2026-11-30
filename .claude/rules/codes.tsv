@@ -180,7 +180,7 @@ exec	exit	cli.ts	75	공유 잠금 중 남은 저널 — 배타 잠금으로 한 
 exec	exit	wiki-desk	4	서고 미도달(입고 요청은 not-yet-ingested)	fixed	c20-code-table	.claude/skills/wiki-desk/rust/src/remote.rs:22,199-210;.claude/skills/wiki-desk/rust/src/cli.rs:355-357	evs-rust-261122:h69
 exec	exit	gateway.ts	126	게이트웨이 거부 — 셸 예약 126 을 '거부'로 씀, 서브 remote.ts 가 그 rc 를 그대로 전달(K02)	clash-pending	c24-clash-followup	.claude/skills/wiki-desk/src/gateway.ts:20;.claude/rust/runtime-support/contract/consumers.md「A2A 와이어 형식」서고 접근자	evs-rust-261122:h30
 exec	exit	doc_naming.ts	3	함수 오류(예외, JSON ok:false)	fixed	-	.claude/skills/wiki-desk/src/doc_naming.ts:142	-
-exec	exit	yaml11_oracle	3	stdin 읽기 실패·미지원 입력의 옛 코드 — 2(K22)	retired	c5-hint-wiki	.claude/skills/wiki-desk/rust/src/main.rs	evs-rust-261122:h30
+exec	exit	yaml11_oracle	3	stdin 읽기 실패·미지원 입력의 옛 코드 — 2(K22)	retired	c5-hint-wiki	78f5b855 (퇴역 전 wiki-desk 소스)	evs-rust-261122:h30
 # ── 판정·상태값: adversarial-benchmark
 adversarial-benchmark	verdict	verdict	PASS	verdict.json·인증서·스윕 판정: 루브릭 통과	fixed	-	.claude/skills/adversarial-benchmark/rust/src/verdict.rs:126	-
 adversarial-benchmark	verdict	verdict	REFUTE	루브릭 미달 반증(발행을 막지 않는다)	fixed	-	.claude/skills/adversarial-benchmark/rust/checks/contract_checks.rs:2711	-
@@ -317,9 +317,9 @@ policy-predicates	status	status	UNVALIDATED	arch 변종 원장 상태: 미검증
 policy-predicates	status	status	ported	이식됨	fixed	-	.claude/rust/policy-predicates/src/claims.rs:242	-
 policy-predicates	status	status	not_ported	이식되지 않음	fixed	-	.claude/rust/policy-predicates/src/claims.rs:243	-
 policy-predicates	status	status	absent	없음	fixed	-	.claude/rust/policy-predicates/checks/tf_checks.rs:105	-
-policy-publisher	verdict	verdict	PASS	발행 기록 판정 통과	fixed	-	.claude/rust/policy-publisher/checks/scenarios.sh:238	-
-policy-publisher	verdict	verdict	REFUTE	발행 기록 판정 반증	fixed	-	.claude/rust/policy-publisher/checks/scenarios.sh:243	-
-policy-publisher	verdict	verdict	NEEDS_RUBRIC	발행 기록 판정 보류	fixed	-	.claude/rust/policy-publisher/checks/scenarios.sh:253	-
+policy-publisher	verdict	verdict	PASS	발행 기록 판정 통과	fixed	-	.claude/rust/policy-publisher/src/publisher.rs:1630	-
+policy-publisher	verdict	verdict	REFUTE	발행 기록 판정 반증	fixed	-	.claude/rust/policy-publisher/src/selftest.rs:220	-
+policy-publisher	verdict	verdict	NEEDS_RUBRIC	발행 기록 판정 보류	fixed	-	.claude/rust/policy-publisher/src/publisher.rs:1616	-
 policy-publisher	status	benchmark_mode	lite	발행 기록 벤치 등급: lite	fixed	-	.claude/rust/policy-publisher/src/publisher.rs:2459	-
 policy-publisher	status	state	unchanged	바인딩 상태: 바뀌지 않음	fixed	-	.claude/rust/policy-publisher/src/publisher.rs:1792	-
 policy-publisher	status	status	bound	서사 바인딩됨	fixed	-	.claude/rust/policy-publisher/src/publisher.rs:1285	-

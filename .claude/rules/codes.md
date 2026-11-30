@@ -36,7 +36,7 @@
   양쪽 철자를 다 받는 임시 장치는 두지 않는다.
 - 기록: 이미 쌓인 기록(receipt·로그·위키)은 옮기지 않는다. 기록에 남아 다시 읽히는 낱말(lite 인증서·hint 태그 페이로드·
   `resolved.json`)은 바꾸고, 옛 기록은 거부된다(임시 장치 없음). 그 기록은 그것을 만드는 E2E 단계에서 새로 만든다(h32 R1).
-- 동결 골든은 다시 녹화하지 않는다. 뜻이 바뀌어 깨지는 골든은 퇴역 후보로 올리고 계약 시험으로 대체한다.
+- 현재 Rust 계약은 일반 시험에서 종료 코드·판정값·소비자 계약을 직접 검사한다.
 
 ## 3. 종료 코드
 
@@ -64,8 +64,7 @@
 - 오류 값은 크레이트마다 `enum`(+ `std::error::Error`·`Display`)으로 둔다. 문구는 L3 이고, 소비자가 기계로 읽는 분류
   (reason code, `CODE: …` 접두)는 L1 이다. `agent_runtime_support::failure::Failure { class, message }`의 `class`가 기계로 쓰이는 자리는
   열거형 이름을 L1 로 남기고 나머지는 크레이트 오류 타입으로 옮긴다.
-- Python Traceback 흉내는 없앤다. tripwire·소비자가 그 줄을 읽는 자리가 있으면 `consumers.md`가 L1 로 적는다. manifest_contract 골든의
-  Traceback 행(Python 충돌, 종료 1)은 `types.md` 5절 처분을 따른다.
+- Python Traceback 흉내는 없앤다. tripwire·소비자가 그 줄을 읽는 자리가 있으면 `consumers.md`가 L1 로 적는다. manifest 입력의 오류 분류·종료 코드와 출력 채널은 Rust 호출 계약으로 검증한다.
 - 자식 코드 전달·변수 꼴(`exit "$rc"`, `ExitCode::from(code)`, `Ok(n)`)은 값을 판정하지 않는다. 대신 파일별 개수를
   허용 목록 `exit-dynamic` 행으로 센다.
 

@@ -11,9 +11,9 @@
 //! An allowlist row that no lock pins yet (a release approved ahead of its first use) passes 3 on the expression
 //! alone when its source is not downloaded; once downloaded, its manifest must agree.
 //!
-//! A source-less (path) package is exempt from 1–4 only when it is a harness package: one of the 16 entries of the
+//! A source-less (path) package is exempt from 1–4 only when it is a harness package: one of the 15 entries of the
 //! closed list `harness::HARNESS_CRATES` whose tracked `Cargo.toml` declares exactly that name and version. Any other
-//! is `path-unknown` (a vendored copy, a 17th crate with or without its own lock, a version moved without the list).
+//! is `path-unknown` (a vendored copy, an unregistered crate with or without its own lock, a version moved without the list).
 //!
 //! Only the `crate`, `version` and `license` columns of the allowlist and of the notice are read. The other columns
 //! (`transitive`, `scope`, `origin`, `locks`, `use`, `reason`; the notice's `used by`) are values written when the

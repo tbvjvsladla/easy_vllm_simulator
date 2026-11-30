@@ -725,6 +725,8 @@ fn legacy_campaign_owner_is_refused_and_the_native_launcher_selects_the_campaign
         route(Some(&bytes(&root.join("no_such_owner.py"))), None),
         Route::Unmet { .. }
     ));
+    put(&root, "fixture.topology.md", b"**topology: single**\n");
+    topo_git(&root, &["add", "--", "fixture.topology.md"]);
     let owner = put(&root, "owner.py", b"# retired owner\n");
     assert!(matches!(
         route(Some(&owner), None),

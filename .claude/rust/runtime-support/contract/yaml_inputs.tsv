@@ -1,57 +1,5 @@
 scope	path	kind	tokens16	bool_change	other_change	detail	parse	reader	yaml_loader	disposition	owner_cell	reason
 tracked	.claude/policies/registry.yaml	registry	0	0	0	-	ok	.claude/rust/policy-audit/src/cli.rs:92(safe_load_json_object — JSON 로더)	no	손대지 않음	-	JSON 으로 읽는 원장(plan 「목표와 범위」 registry 손대지 않음)
-tracked	.claude/rust/parity/data/HP-artifacts-a3-pure/files/fx/pay/artifacts/compose/plain.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/HP-artifacts-a3-pure/files/fx/s.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S1-08-pub-full-outdir/files/out/benchmark_26071519_deepseek-v4-flash_GB10_0.24.0.yaml	parity-data	1	1	0	nox1	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-brief-main/files/campaigns/_template/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-brief-main/files/campaigns/_template/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-brief-main/files/campaigns/camp-a/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-brief-no-node/files/campaigns/_template/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-brief-no-node/files/campaigns/_template/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-brief-no-node/files/campaigns/camp-a/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-brief-sub/files/campaigns/_template/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-brief-sub/files/campaigns/_template/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-brief-sub/files/campaigns/camp-a/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-cell-bad-outcome/files/campaigns/_template/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-cell-bad-outcome/files/campaigns/_template/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-cell-bad-outcome/files/campaigns/camp-a/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-cell-measured/files/campaigns/_template/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-cell-measured/files/campaigns/_template/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-cell-measured/files/campaigns/camp-a/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-cell-serve-failed/files/campaigns/_template/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-cell-serve-failed/files/campaigns/_template/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-cell-serve-failed/files/campaigns/camp-a/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-init-apply/files/campaigns/_template/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-init-apply/files/campaigns/_template/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-init-apply/files/campaigns/camp-b/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-init-apply/files/campaigns/camp-b/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-init-no-plan-ref/files/campaigns/_template/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-init-no-plan-ref/files/campaigns/_template/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-init-wrong-branch/files/campaigns/_template/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-init-wrong-branch/files/campaigns/_template/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-phase-bad-state/files/campaigns/_template/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-phase-bad-state/files/campaigns/_template/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-phase-bad-state/files/campaigns/camp-a/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-phase-done-proof/files/campaigns/_template/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-phase-done-proof/files/campaigns/_template/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-phase-done-proof/files/campaigns/camp-a/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-phase-running/files/campaigns/_template/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-phase-running/files/campaigns/_template/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-02-phase-running/files/campaigns/camp-a/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-03-bootstrap-noop/files/campaigns/_template/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-03-bootstrap-noop/files/campaigns/_template/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-03-close-no-utc/files/campaigns/_template/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-03-close-no-utc/files/campaigns/_template/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-03-close-no-utc/files/campaigns/camp-a/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-03-init-dry-run/files/campaigns/_template/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-03-init-dry-run/files/campaigns/_template/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-03-phase-no-node/files/campaigns/_template/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-03-phase-no-node/files/campaigns/_template/cells/_cell/config.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S4-03-phase-no-node/files/campaigns/camp-a/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S5-03-revoke-no-ak/files/output/single/manifest.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/S5-03-revoke/files/output/single/manifest.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/TB-09-render-no-block/files/out/output/single/manifest.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
-tracked	.claude/rust/parity/data/TC-CI-revise/files/campaigns/camp-a/campaign.yaml	parity-data	0	0	0	-	ok	parity compare(바이트 대조)	no	손대지 않음	-	parity 데이터 안 사본(요청서 §1·plan 「목표와 범위」 손대지 않음)
 tracked	.claude/rust/policy-gate/checks/data/cg/fx/bench/benchmark_bad.yaml	fixture	0	0	0	-	ok	policy-gate checks(completion_gate flat 인증서 파서)	no	손대지 않음	-	flat 인증서 파서의 시험 픽스처 — YAML 1.1 해소를 쓰지 않는다
 tracked	.claude/rust/policy-gate/checks/data/cg/fx/bench/benchmark_full.yaml	fixture	0	0	0	-	ok	policy-gate checks(completion_gate flat 인증서 파서)	no	손대지 않음	-	flat 인증서 파서의 시험 픽스처 — YAML 1.1 해소를 쓰지 않는다
 tracked	.claude/rust/policy-gate/checks/data/cg/fx/bench/benchmark_lite.yaml	fixture	0	0	0	-	ok	policy-gate checks(completion_gate flat 인증서 파서)	no	손대지 않음	-	flat 인증서 파서의 시험 픽스처 — YAML 1.1 해소를 쓰지 않는다
@@ -416,55 +364,6 @@ untracked	.claude/runtime/rust/cargo/registry/src/index.crates.io-1949cf8c6b5b55
 untracked	.claude/runtime/rust/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/yaml-rust2-0.13.0/appveyor.yml	third-party	1	1	0	offx1	ok	-	no	손대지 않음	-	하네스 입력 아님 — Cargo 레지스트리에 풀린 외부 크레이트 소스(CI 설정)
 untracked	.claude/runtime/rust/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/yaml-rust2-0.13.0/garden.yaml	third-party	0	0	0	-	ok	-	no	손대지 않음	-	하네스 입력 아님 — Cargo 레지스트리에 풀린 외부 크레이트 소스(CI 설정)
 untracked	.claude/runtime/rust/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zmij-1.0.23/.github/workflows/ci.yml	third-party	1	1	0	onx1	ok	-	no	손대지 않음	-	하네스 입력 아님 — Cargo 레지스트리에 풀린 외부 크레이트 소스(CI 설정)
-untracked	.claude/rust/parity/raw/S1-08-pub-full-outdir/files/out/benchmark_26071519_deepseek-v4-flash_GB10_0.24.0.yaml	parity-raw	1	1	0	nox1	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-brief-main/files/campaigns/_template/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-brief-main/files/campaigns/_template/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-brief-main/files/campaigns/camp-a/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-brief-no-node/files/campaigns/_template/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-brief-no-node/files/campaigns/_template/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-brief-no-node/files/campaigns/camp-a/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-brief-sub/files/campaigns/_template/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-brief-sub/files/campaigns/_template/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-brief-sub/files/campaigns/camp-a/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-cell-bad-outcome/files/campaigns/_template/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-cell-bad-outcome/files/campaigns/_template/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-cell-bad-outcome/files/campaigns/camp-a/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-cell-measured/files/campaigns/_template/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-cell-measured/files/campaigns/_template/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-cell-measured/files/campaigns/camp-a/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-cell-serve-failed/files/campaigns/_template/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-cell-serve-failed/files/campaigns/_template/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-cell-serve-failed/files/campaigns/camp-a/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-init-apply/files/campaigns/_template/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-init-apply/files/campaigns/_template/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-init-apply/files/campaigns/camp-b/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-init-apply/files/campaigns/camp-b/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-init-no-plan-ref/files/campaigns/_template/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-init-no-plan-ref/files/campaigns/_template/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-init-wrong-branch/files/campaigns/_template/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-init-wrong-branch/files/campaigns/_template/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-phase-bad-state/files/campaigns/_template/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-phase-bad-state/files/campaigns/_template/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-phase-bad-state/files/campaigns/camp-a/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-phase-done-proof/files/campaigns/_template/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-phase-done-proof/files/campaigns/_template/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-phase-done-proof/files/campaigns/camp-a/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-phase-running/files/campaigns/_template/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-phase-running/files/campaigns/_template/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-02-phase-running/files/campaigns/camp-a/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-03-bootstrap-noop/files/campaigns/_template/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-03-bootstrap-noop/files/campaigns/_template/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-03-close-no-utc/files/campaigns/_template/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-03-close-no-utc/files/campaigns/_template/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-03-close-no-utc/files/campaigns/camp-a/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-03-init-dry-run/files/campaigns/_template/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-03-init-dry-run/files/campaigns/_template/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-03-phase-no-node/files/campaigns/_template/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-03-phase-no-node/files/campaigns/_template/cells/_cell/config.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S4-03-phase-no-node/files/campaigns/camp-a/campaign.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S5-03-revoke-no-ak/files/output/single/manifest.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/S5-03-revoke/files/output/single/manifest.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
-untracked	.claude/rust/parity/raw/TB-09-render-no-block/files/out/output/single/manifest.yaml	parity-raw	0	0	0	-	ok	parity 원시 캡처(비추적)	no	손대지 않음	-	parity 데이터 — 요청서 §1 손대지 않음
 untracked	.claude/skills/adversarial-benchmark/config/guide-llm/cnn_preset.yaml	bench-preset	0	0	0	-	ok	.claude/skills/adversarial-benchmark/rust/src/bench_preset.rs:810(pyyaml safe_load_text)	yes	손대지 않음	-	하네스 YAML 로더가 읽지만 1.1 의존 토큰 0 — 1.1·1.2 해석이 같다. 이전하지 않고 wd-yaml 메인 몫이 c22 yaml_compat compare3 로 같은 값인지 대조만 한다(h11)
 untracked	.claude/skills/upstream-version-watch/config.yaml	local-config	0	0	0	-	ok	사람·에이전트가 읽는 로컬 설정(references/rubric-and-lenses.md:106) — Rust 로더 없음	no	손대지 않음	-	하네스 YAML 로더가 읽지 않는다
 untracked	.claude/skills/vllm-recipe-explorer/config.yaml	local-config	0	0	0	-	ok	사람·에이전트가 읽는 로컬 설정(references/rubric-and-lenses.md:106) — Rust 로더 없음	no	손대지 않음	-	하네스 YAML 로더가 읽지 않는다

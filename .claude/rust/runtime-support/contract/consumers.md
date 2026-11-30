@@ -42,8 +42,8 @@
   5. 소스 본문·경로 결합: `git grep -n '\.claude/[^ ]*\.rs'`(시험 밖 src·스크립트)와 `include_str!`·`read_to_string(…\.rs`·`"<이름>.rs"` 훑기. 다른 코드가 하네스 `.rs`의 토큰·문구·경로에 묶인 자리다.
   6. 형제 실행체: `git grep -n 'current_exe'`에서 실행 파일 옆의 다른 bin을 찾아 부르는 자리.
   - 영속 데이터 독자 셋(resolved.json, 블랙박스 표본 CSV, manifest 줄 모양)과 줄 모양으로 YAML을 읽는 독자(`budget_preflight`)는 검토가 찾은 것을 손으로 확인해 `r4:` 행으로 더했다.
-- `docs/report/*`, `PORTING.md`, `notices/`, parity `data/`, 빌드 스크립트(`build_rust*.sh`, `rust_bootstrap.sh`)는 소비자에서 뺐다(빌드 스크립트는 bin 목록을 나열할 뿐이다).
-- 다른 크레이트·셸·훅·TS 소비자 행은 `checked`다. 나머지(같은 크레이트, 문서, 시험, parity, 원장)는 `auto`다.
+- `docs/report/*`, `PORTING.md`, `notices/`, 빌드 스크립트(`build_rust*.sh`, `rust_bootstrap.sh`)는 소비자에서 뺐다(빌드 스크립트는 bin 목록을 나열할 뿐이다).
+- 다른 크레이트·셸·훅·TS 소비자 행은 `checked`다. 나머지(같은 크레이트, 문서, 시험, 원장)는 `auto`다.
 
 ## 고정 표면 — 주요 기계 계약
 
@@ -76,7 +76,6 @@
 | `resolve_torch_pin` | `multinode_serve_smoke.sh:440-441` | 위치 인자 `<vllm 버전>`. pretty JSON의 `"torch_prefix": "<v>"` 줄을 줄 시작 sed로 읽는다(L1). 압축 출력이면 빈 값이 되어 ABI 검사가 조용히 생략된다 |
 | `render_dockerfile`·`rope_scaling_translate`·`escalation_predicate`·`render_sub_env` | hint `a1.rs`·`a2.rs`, upstream `smoke_model.rs`, `multinode_serve_smoke.sh`, adversarial-benchmark `campaign_write.rs`, upstream `branch_sync_selftest.rs` | `--nccl-envfile`·`--cluster-envfile`·`--env-tier`(JSON `tier`·`detail`), `--json`(`needed`·`hf_overrides`·`native_max_position_embeddings`·…), `predicate_1`·`model_plane_*`, 종료 5/3과 stderr `TOPOLOGY_RUL…` |
 | `campaign_init`(`campaign_init.sh`) | terraforming `relay/dispatch.rs:1231-1241`(`--sub-echo <camp> --node --control --utc …`, reslice면 `--rev`), hint-publisher `cli/selftest.rs:640`(`--evidence-relocate --kind --path --to`)와 기존 행 | 서브커맨드 플래그, stdout `[campaign_init] APPLIED ` 접두 줄, 종료 0/2. 캠페인 상태의 유일한 writer다. 열린 자리의 모르는 키는 보존하고, 닫힌 자리는 검증기의 거부를 보존한다(`types.md` 4절 「영속 문서」). **`--rev`는 base 결함**이다: `campaign_init`에 `--rev`로 시작하는 플래그가 다섯이라 모호한 옵션으로 거부된다(종료 2). 별칭을 만들지 않는다. 처분 owner는 c44(파서·reslice 검사)와 c40(`relay` 호출 쪽), 의미는 그때 사용자 HITL이다(`types.md` 1절) |
-| `yaml11_oracle` | 보존 시험 `rust/checks/contract_checks.rs` | stdin YAML → stdout JSON `[[key, value], …]` |
 | `crate_allow`(`crate_allow.sh`, c20) | 캠페인 검사 `deps-allow` | `check`, 마지막 줄 `DEPS-ALLOW-PASS`, `DEPS-VIOLATION <kind> <crate>@<version> …` 줄(kind: `source`·`unlisted`·`license-denied`·`license-invalid`·`license-mismatch`·`license-undeclared`·`no-source`·`no-notice`·`notice-license`·`path-unknown`), 종료 0/1/2 |
 
 **텍스트로 읽는 JSON(L1 주의):** 셸 소비자 일부가 JSON을 `sed`·`grep`으로 읽는다.
@@ -128,22 +127,19 @@
 
 - 열: `id`, `cmd`(M 루트에서 `bash -c`로 돈다), `class`(`M 가능`|`W 전용`), `note`(출처·bin·문서 교차 확인·c20 probe 결과). T `pyexec.sh`가 `M 가능` 행을 safe_run(strace) 아래에서
   돌려 python 성공 execve를 센다(D17 ①). 종료 코드는 기록만 한다.
-- 행 180개(`M 가능` 153, `W 전용` 27): 런처 127개마다 한 행(자기시험 런처는 자기시험 실행, 나머지는 `--help`, 도움말이 없는 `*_api` 10개는 `native-help`, `claim_predicates`는
+- 행은 런처 127개마다 한 행(자기시험 런처는 자기시험 실행, 나머지는 `--help`, 도움말이 없는 `*_api` 10개는 `native-help`, `claim_predicates`는
   `--list`), 요청서 26111719 §3의 W 게이트·pre-commit 훅·가드·`crate_allow check`·wiki-desk(Rust)·툴체인 런처의 실제 모드, 오케스트레이션·호스트·컨테이너 스크립트.
 - `M 가능`의 근거: c20이 M HEAD `000a9c79`의 쌍둥이(공유 클론, `target/`·`.claude/runtime` 연결)에서 모든 후보를 T safe_run으로 돌렸다. 격리 위반 0, 쌍둥이 작업 트리 변화 0,
   python 성공 execve 0이었다. 실행 기록은 캠페인 c20 cell 폴더 `runs/probe*/`에 있다.
 - 여기서 `M 가능`은 "M에서 격리 위반 없이 돌고 M을 더럽히지 않는다"는 뜻이다(종료 0이 아니어도 된다 — pyexec는 종료 코드를 판정하지 않는다). c19 `wgates.tsv`의 `M 가능`(M에서 종료 0)과
   다르다: `verify_distribution`·`harness_verify`는 여기서 `M 가능`(M에서는 가지·shim 때문에 종료 1·4)이고 `wgates.tsv`에서는 `W 전용`이다.
-- `W 전용`: 실행하면 호스트·컨테이너·서브에 작용하는 스크립트 26개(`cmd`는 구문 확인 `bash -n`뿐 — Python 기동은 `inline_python_scan`(정적)과 E2E strace가 센다)와,
-  strace 아래에서 너무 긴 `parity compare --stage all`(W pyexec에서 센다).
+- `W 전용`: 실행하면 호스트·컨테이너·서브에 작용하는 스크립트 26개(`cmd`는 구문 확인 `bash -n`뿐 — Python 기동은 `inline_python_scan`(정적)과 E2E strace가 센다)다.
 - 스킬·MCP·런처 교차 확인: 추적 MCP 서버 설정은 없다. 스킬 문서가 부르는 명령은 런처(`.sh`)로 연결되며 모두 표에 있다.
   런처 16개는 문서에 이름이 없다(위 「런처와 환경 변수」).
 
 ## 소비자 없는 bin
 
-`consumers.tsv` `class` = `none` 또는 `parity`·문서만: `upstream_ngc_api`, `upstream_wheel_api`, `bench_preset_bench`, `bench_reporting_bench`, `lite_metrics_bench`,
-`parse_guidellm_bench`, `repeat_axis_bench`, `sweep_stop_bench`(parity `cases/tb.json`의 추적 파일 목록에만 나온다). 고정 표면이 없으므로 c21 계약 시험 대상이 아니다.
-이전 cell은 이 bin들을 퇴역(`delete.txt`)할지 정한다.
+`consumers.tsv`의 `none` 행은 실행 소비자가 없는 bin을 표시한다. 실제 호출 계약은 해당 crate의 시험에서 확인한다.
 
 ## 영속 데이터
 
@@ -357,7 +353,7 @@
 **한 번의 이름 바꾸기에 함께 고칠 곳(lockstep):**
 - `tf/provider_claude_code.rs`: `sync_branches.sh:179`, `policy-distribution checks.rs:52`, 실제 트리.
 - 정책 소스·`registry.yaml`·`claim_bindings.json`이 이름을 적은 스킬 `.rs`: 읽는 쪽 상수, `registry.yaml`, `claim_bindings.json`, `base_skill_edges.json`(tripwire ⑨의 "미등재"와 "사라진"이 함께 걸린다). 원장은 손대지 않는 것이므로(요청서 §1) 이 경우는 사람에게 넘긴다.
-- `tf/render_sub_env.rs`: `sub_runner.rs:119-120` 면제, PP 술어, `branch_sync_selftest`, parity TB 골든.
+- `tf/render_sub_env.rs`: `sub_runner.rs:119-120` 면제, PP 술어, `branch_sync_selftest`, Rust `sub_assembly_contract` 시험.
 
 ### 형제 실행체 (`current_exe` 옆의 다른 bin, L1)
 

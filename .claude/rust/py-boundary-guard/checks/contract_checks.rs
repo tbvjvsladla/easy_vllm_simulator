@@ -3,7 +3,7 @@
 //! (policy-distribution `check --repo .`, W gate) and `crate_allow` (campaign check `deps-allow`). The bins run for
 //! real against throwaway git repositories; the checks fix exit codes, marker and finding line prefixes, the
 //! stdout/stderr split and the launcher override variables, not message texts. `crate_allow` also: the harness
-//! exemption of source-less packages is the closed list of the 16 harness crates (`path-unknown` for any other, a 17th
+//! exemption of source-less packages is the closed list of the 15 harness crates (`path-unknown` for any other, an unregistered
 //! crate with its own lock included), and exit 2 for no tracked lock, for a non-UTF-8 argument and for a lock table
 //! header Cargo does not write (contract consumers.md 「계약 시험에 반영할 것」, c20 3회차·4회차).
 //!
@@ -250,7 +250,7 @@ fn inline_python_scan_check_exit_codes() {
 
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
-/// One of the 16 entries of the closed list of harness crates (`src/crate_allow/harness.rs` `HARNESS_CRATES`, contract
+/// One of the 15 entries of the closed list of harness crates (`src/crate_allow/harness.rs` `HARNESS_CRATES`, contract
 /// consumers.md 「계약 시험에 반영할 것」 (4)): the manifest path, `[package]` name and version the list names.
 const HARNESS_MANIFEST: &str = ".claude/rust/py-boundary-guard/Cargo.toml";
 const HARNESS_LOCK: &str = ".claude/rust/py-boundary-guard/Cargo.lock";
@@ -374,7 +374,7 @@ fn crate_allow_check_marker_and_findings() {
 
 /// A source-less (path) package outside the closed list of harness crates is `DEPS-VIOLATION path-unknown
 /// <crate>@<version>`, exit 1, however it is tracked: no manifest declares it, its manifest and lock are not tracked,
-/// its tracked manifest has no tracked lock beside it, and its own tracked manifest and lock (a 17th crate) — the
+/// its tracked manifest has no tracked lock beside it, and its own tracked manifest and lock (an unregistered crate) — the
 /// closed list replaced the round-2 rule "a tracked manifest beside a tracked lock is a harness package" (c20 round 4,
 /// review r2 R2-c21-1). The listed harness package of the same lock passes in every case. The test keeps its
 /// round-2 name (contract check names are kept, FORMAT.md rule 4).
@@ -405,28 +405,28 @@ fn crate_allow_path_package_needs_a_tracked_manifest_beside_its_lock() {
     // b with its own tracked manifest and lock is still not a harness package: the list is closed
     write(&lockless.0, "b/Cargo.lock", &lock(&[("b", "0.2.0")]));
     git(&lockless.0, &["add", "b/Cargo.lock"]);
-    unknown(&lockless, "a 17th crate with its own tracked lock");
+    unknown(&lockless, "an unregistered crate with its own tracked lock");
 }
 
 /// The harness exemption is the closed list itself (consumers.md 「계약 시험에 반영할 것」 (4)): a source-less package
 /// passes only when its name and version are a listed entry and the tracked manifest at that entry's path declares
-/// exactly them. Two listed crates in one lock pass; `path-unknown` (exit 1) for a 17th crate with its own tracked
+/// exactly them. Two listed crates in one lock pass; `path-unknown` (exit 1) for an unregistered crate with its own tracked
 /// manifest and lock beside the listed one, a listed crate whose version moved in its manifest and lock while the list
 /// did not, a listed manifest that declares another version than the lock pins, a listed manifest that is not tracked,
 /// and the listed name and version declared by a tracked manifest at another path (a vendored copy with its lock).
 #[test]
 fn crate_allow_only_the_closed_list_of_harness_crates_is_exempt() {
     let two = crate_repo("list-two", "3.0.9");
-    write(&two.0, HARNESS_LOCK, &lock(&[HARNESS, ("parity", "0.1.0")]));
+    write(&two.0, HARNESS_LOCK, &lock(&[HARNESS, ("policy-gate", "0.1.0")]));
     write(
         &two.0,
-        ".claude/rust/parity/Cargo.toml",
-        &manifest("parity", "0.1.0"),
+        ".claude/rust/policy-gate/Cargo.toml",
+        &manifest("policy-gate", "0.1.0"),
     );
-    git(&two.0, &["add", ".claude/rust/parity/Cargo.toml"]);
+    git(&two.0, &["add", ".claude/rust/policy-gate/Cargo.toml"]);
     assert_pass(&two, "two listed crates");
 
-    let extra = crate_repo("list-17th", "3.0.9");
+    let extra = crate_repo("list-unregistered", "3.0.9");
     let rel = ".claude/rust/extra-crate";
     write(
         &extra.0,
@@ -443,7 +443,7 @@ fn crate_allow_only_the_closed_list_of_harness_crates_is_exempt() {
         &extra,
         "extra-crate@0.1.0",
         Some(HARNESS_ID),
-        "a 17th crate with its own tracked manifest and lock",
+        "an unregistered crate with its own tracked manifest and lock",
     );
 
     let bumped = crate_repo("list-bumped", "3.0.9");

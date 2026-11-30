@@ -327,7 +327,6 @@ fn test_scripts_under_checks_data_are_scanned() {
     write(&r.0, ALLOW_REL, NO_ROWS);
     let case = ".claude/rust/policy-audit/checks/data/cli/PA-x/case.sh";
     write(&r.0, case, &fixture("planted.sh"));
-    write(&r.0, ".claude/rust/parity/data/S1/run.sh", &fixture("planted.sh"));
     write(&r.0, ".claude/rust/py-boundary-guard/checks/data/verdict_clock/planted.sh", &fixture("planted.sh"));
     let scanned_planes = [
         case,

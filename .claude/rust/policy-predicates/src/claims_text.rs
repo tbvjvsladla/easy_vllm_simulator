@@ -812,7 +812,7 @@ pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C5() -> R {
 
 pub fn predicate_LIBRARY_GROUNDING_FAIL_CLOSED_C6() -> R {
     let wd = repo_root().join(".claude/skills/wiki-desk/rust");
-    let r = run(&["cargo", "test", "--locked", "--offline", "--release", "--lib", "--test", "shelf_checks", "--", "--skip", "ts_shelf_recovery"], Some(&wd), &[], None, Some(300))?;
+    let r = run(&["cargo", "test", "--locked", "--offline", "--release", "--lib", "--test", "shelf_checks"], Some(&wd), &[], None, Some(300))?;
     req(r.code == 0, format!("동시성 규정 시험 실패: {} {}", tail_chars(&r.stdout, 1200), tail_chars(&r.stderr, 600)))
 }
 

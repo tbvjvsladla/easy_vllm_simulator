@@ -1,8 +1,7 @@
 //! verdict_clock_scan — 하네스 판정은 벽시계를 읽지 않는다(CLAUDE.md 불변식 · 2026-11-19 사용자 결정 h20).
 //!
-//! Tracked harness sources (`.rs`, shell, `.ts`; the parity records `.claude/rust/parity/data/` and this lint's planted
-//! fixtures `checks/data/verdict_clock/` excepted) must not read the system clock, a file time or a calendar period
-//! outside the rows of `verdict_clock_allowlist.tsv` (`verdict_clock`). A verdict gets its time injected; a runtime that
+//! Tracked Rust, shell and TypeScript are scanned for clock reads, with planted fixtures excluded.
+//! Reads must stay within the rows of `verdict_clock_allowlist.tsv` (`verdict_clock`). A verdict gets its time injected; a runtime that
 //! measures real elapsed time or an outside fact, and a time stamped into a record, are rows, approved through HITL.
 //!
 //! Usage:
