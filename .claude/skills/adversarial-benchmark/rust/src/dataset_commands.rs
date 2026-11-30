@@ -371,6 +371,88 @@ fn remove_container(name: &str) -> Result<(), Failure> {
         .map_err(|error| spawn_failure(&error, &program))
 }
 
+fn preprocess_command() -> [Record; 2] {
+    ["preprocess", "dataset"].map(Record::string)
+}
+
+fn docker_prepare_command(
+    name: &str,
+    budget: &Record,
+    raw: &PyStr,
+    tok: &PyStr,
+    cache: &PyStr,
+    tool: &Record,
+) -> Vec<Record> {
+    let (uid, gid) = (
+        rustix::process::getuid().as_raw(),
+        rustix::process::getgid().as_raw(),
+    );
+    let memory = || Record::from_text(cat!(budget.display(), "m"));
+    let mut command: Vec<Record> = Vec::new();
+    for item in ["docker", "run", "--rm", "--name"] {
+        command.push(Record::string(item));
+    }
+    command.push(Record::string(name));
+    for item in ["--network", "none", "--user"] {
+        command.push(Record::string(item));
+    }
+    command.push(Record::string(&format!("{uid}:{gid}")));
+    command.push(Record::string("--memory"));
+    command.push(memory());
+    command.push(Record::string("--memory-swap"));
+    command.push(memory());
+    for item in [
+        "-e",
+        "HOME=/tmp",
+        "-e",
+        "XDG_CACHE_HOME=/tmp/.cache",
+        "-e",
+        "HF_HUB_OFFLINE=1",
+        "-e",
+        "TRANSFORMERS_OFFLINE=1",
+        "-v",
+    ] {
+        command.push(Record::string(item));
+    }
+    command.push(Record::from_text(cat!(pyfs::parent(raw), ":/data:ro")));
+    command.push(Record::string("-v"));
+    command.push(Record::from_text(cat!(tok, ":/tok:ro")));
+    command.push(Record::string("-v"));
+    command.push(Record::from_text(cat!(cache, ":/out")));
+    command.push(Record::string("--entrypoint"));
+    command.push(Record::string("guidellm"));
+    command.push(tool.clone());
+    command.extend(preprocess_command());
+    command
+
+}
+
+#[cfg(test)]
+mod prepare_tests {
+    use super::*;
+
+    #[test]
+    fn docker_prepare_argv_starts_with_container_and_guidellm_entrypoint() {
+        let command = docker_prepare_command(
+            "guidellm-preprocess-test",
+            &Record::Integer("256".into()),
+            &PyStr::new("/fixture/raw.jsonl"),
+            &PyStr::new("/fixture/tokenizer"),
+            &PyStr::new("/fixture/cache"),
+            &Record::string("guidellm:fixture"),
+        );
+        let argv: Vec<_> = command
+            .iter()
+            .map(|item| exec_argument(JsonField::Open(item)).unwrap())
+            .collect();
+        assert_eq!(&argv[..5], ["docker", "run", "--rm", "--name", "guidellm-preprocess-test"]);
+        assert_eq!(
+            &argv[argv.len() - 5..],
+            ["--entrypoint", "guidellm", "guidellm:fixture", "preprocess", "dataset"]
+        );
+    }
+}
+
 /// `cmd_prepare(a)`: runs `guidellm preprocess dataset` in an offline container unless the cache already holds the
 /// result for exactly this source, tokenizer, lengths, strategy, seed, columns and image.
 pub fn cmd_prepare(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Failure> {
@@ -474,7 +556,7 @@ fn prepare(
     }
     let name = format!("guidellm-preprocess-{}", std::process::id());
     let budget = a.attr("budget_mib")?;
-    let mut command: Vec<Record> = Vec::new();
+    let mut command;
     let (data_path, prepared_path, prepared_file, tokenizer) = if let Some(runner) = runner {
         use std::os::unix::ffi::OsStrExt;
 
@@ -483,6 +565,7 @@ fn prepare(
             let path = std::path::absolute(&path).map_err(|error| spawn_failure(&error, &path))?;
             Ok(PyStr::from_surrogateescape(path.as_os_str().as_bytes()))
         };
+        command = preprocess_command().to_vec();
         let staged = runner.work_dir().join(PREP_NAME);
         let staged = PyStr::from_surrogateescape(staged.as_os_str().as_bytes());
         let mut tokenizer = JsonRecord::object();
@@ -495,45 +578,7 @@ fn prepare(
             crate::dataset_prep::tight_dumps(tokenizer)?,
         )
     } else {
-        let (uid, gid) = (
-            rustix::process::getuid().as_raw(),
-            rustix::process::getgid().as_raw(),
-        );
-        let memory = || Record::from_text(cat!(budget.display(), "m"));
-        let mut command: Vec<Record> = Vec::new();
-        for item in ["docker", "run", "--rm", "--name"] {
-            command.push(Record::string(item));
-        }
-        command.push(Record::string(&name));
-        for item in ["--network", "none", "--user"] {
-            command.push(Record::string(item));
-        }
-        command.push(Record::string(&format!("{uid}:{gid}")));
-        command.push(Record::string("--memory"));
-        command.push(memory());
-        command.push(Record::string("--memory-swap"));
-        command.push(memory());
-        for item in [
-            "-e",
-            "HOME=/tmp",
-            "-e",
-            "XDG_CACHE_HOME=/tmp/.cache",
-            "-e",
-            "HF_HUB_OFFLINE=1",
-            "-e",
-            "TRANSFORMERS_OFFLINE=1",
-            "-v",
-        ] {
-            command.push(Record::string(item));
-        }
-        command.push(Record::from_text(cat!(pyfs::parent(&raw), ":/data:ro")));
-        command.push(Record::string("-v"));
-        command.push(Record::from_text(cat!(tok, ":/tok:ro")));
-        command.push(Record::string("-v"));
-        command.push(Record::from_text(cat!(cache, ":/out")));
-        command.push(Record::string("--entrypoint"));
-        command.push(Record::string("guidellm"));
-        command.push(tool.clone());
+        command = docker_prepare_command(&name, budget, &raw, &tok, &cache, tool);
         (
             cat!("/data/", path_name(&raw)),
             PyStr::new(&format!("/out/{PREP_NAME}")),
@@ -541,8 +586,6 @@ fn prepare(
             PyStr::new("kind=huggingface_auto,model=/tok"),
         )
     };
-    command.push(Record::string("preprocess"));
-    command.push(Record::string("dataset"));
     let data_path = JsonRecord::from_text(data_path);
     command.push(Record::from_text(dataset_argument(kind, data_path.value())?));
     command.push(Record::from_text(prepared_path));

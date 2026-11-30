@@ -223,7 +223,10 @@ fn benchmark_options(
     cmd: &mut Command,
 ) -> io::Result<()> {
     let mut values = BENCH_VALUES.to_vec();
-    let mut switches = vec!["--dry-run", "--reassemble-only", "--check-sweep-dir"];
+    let mut switches = vec!["--check-sweep-dir"];
+    if action != "sweep" {
+        switches.extend(["--dry-run", "--reassemble-only"]);
+    }
     if action == "broad" {
         values.extend(BROAD_VALUES);
         switches.extend(["--confirm-risk", "--ack-uncalibrated-thermal"]);
@@ -500,6 +503,20 @@ pub(super) fn dispatch(root: &Path, record: &Value, args: &[String]) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protected_sweep_refuses_unsupported_switches() {
+        for flag in ["--dry-run", "--reassemble-only"] {
+            let args = [flag.to_owned()];
+            let result = benchmark(Path::new("/unused"), "campaign", "sweep", "cell", &args);
+            assert_eq!(
+                result.err().unwrap().to_string(),
+                format!("unexpected Native option: {flag}")
+            );
+        }
+        let args = ["--check-sweep-dir".to_owned()];
+        assert!(benchmark(Path::new("/unused"), "campaign", "sweep", "cell", &args).is_ok());
+    }
 
     #[test]
     fn protected_full_uses_guidellm_with_or_without_report_attempt() {
