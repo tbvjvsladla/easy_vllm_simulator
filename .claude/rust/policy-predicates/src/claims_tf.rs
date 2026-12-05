@@ -705,14 +705,8 @@ pub fn predicate_ROOT_SURFACE_REGISTRY_C3() -> R {
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
         .collect();
-    let text = render_declaration(&read("campaigns/_template/campaign.yaml")?, fields).map_err(
-        |error| {
-            Fail::new(
-                error.class(),
-                error.text().as_str().unwrap_or_default().to_owned(),
-            )
-        },
-    )?;
+    let text = render_declaration(&read("campaigns/_template/campaign.yaml")?, fields)
+        .map_err(|error| Fail::new(error.class(), error.message()))?;
     write(&camp.join("campaign.yaml"), &text)?;
     let st = camp.join("phases/main/serve.status.json");
     let body = |source: &str| format!("{{\"schema_version\": 1, \"node_id\": \"main\", \"phase\": \"serve\", \"cell_id\": \"cell-a\", \"state\": \"done\", \"proof\": {{\"predicate\": \"health200\", \"ok\": true, \"source\": {}}}}}", json_str(source));
