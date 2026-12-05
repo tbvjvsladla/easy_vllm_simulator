@@ -27,7 +27,7 @@ use crate::bench_preset::{
     VERDICT_LEVEL,
 };
 use crate::bench_preset_cli::Runtime;
-use crate::campaign_record::{record_int, record_points, record_text, CampaignField};
+use crate::campaign_record::{record_int, record_path, record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
 use crate::repeat_api_cli::owner_signature;
@@ -36,9 +36,9 @@ use crate::repeat_api_cli::{
     record_result, record_strings, BoundRecords, RecordArguments, RequestRow, Signature,
 };
 use crate::repeat_owner::RepoRoot;
-use crate::wire_text::{wire_text, WireText};
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::repr_text::exact::repr_str;
 
 const NATIVE_HELP: &str = "bench_preset_api Rust-only commands:\n  bench_preset_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  bench_preset_api constants        the module constants as one JSON object\n  bench_preset_api native-help      this text\n";
 
@@ -158,8 +158,8 @@ fn repo_root_of(call: &BoundRecords<'_>) -> RepoRoot {
     }
 }
 
-fn problems_value(problems: Vec<WireText>) -> Record {
-    Record::Array(problems.into_iter().map(record_points).collect())
+fn problems_value(problems: Vec<String>) -> Record {
+    Record::Array(problems.iter().map(|text| record_text(text)).collect())
 }
 
 /// One operation of the module by name, with the arguments as a Python call gives them.
@@ -190,7 +190,7 @@ fn evaluate_arguments(
         }
         "preset_path" => {
             let call = PRESET_PATH.bind_records(arguments)?;
-            Ok(record_points(preset_path(
+            Ok(record_path(&preset_path(
                 &call.get("name"),
                 &skill_dir_of(&call),
                 &call.get("bindings"),
@@ -200,7 +200,7 @@ fn evaluate_arguments(
             let call = LOAD_PRESET.bind_records(arguments)?;
             let loaded = load_preset(&call.get("name"), &skill_dir_of(&call))?;
             Ok(Record::Array(vec![
-                record_points(loaded.path),
+                record_path(&loaded.path),
                 loaded.document,
                 loaded.bindings,
             ]))
@@ -225,7 +225,7 @@ fn evaluate_arguments(
                 other => return Err(Failure::Builtin(ErrorKind::KeyError, other.repr())),
             };
             Ok(dataset_shape_problem(&name_text, &call.get("value"))?
-                .map_or(Record::Null, record_points))
+                .map_or(Record::Null, |text| record_text(&text)))
         }
         "_parse_cli_value" => {
             let call = PARSE_CLI_VALUE.bind_records(arguments)?;
@@ -253,13 +253,18 @@ fn evaluate_arguments(
             Ok(Record::Array(vec![
                 found.campaign.unwrap_or(Record::Null),
                 found.pins,
-                record_points(found.note),
+                record_text(&found.note),
             ]))
         }
         "_grep_yaml_int" => {
             let call = GREP_YAML_INT.bind_records(arguments)?;
             let text = match call.get("text") {
-                Record::String(text) => WireText::from_code_points(text.code_points().collect()),
+                Record::String(text) => text.into_utf8().ok_or_else(|| {
+                    Failure::Builtin(
+                        ErrorKind::UnicodeError,
+                        "YAML text is not valid UTF-8".into(),
+                    )
+                })?,
                 other => {
                     return Err(Failure::builtin(
                         ErrorKind::TypeError,
@@ -321,7 +326,7 @@ fn evaluate_arguments(
         }
         other => Err(Failure::builtin(
             ErrorKind::ValueError,
-            &format!("unknown operation {}", wire_text(other).repr()),
+            &format!("unknown operation {}", repr_str(other)),
         )),
     }
 }

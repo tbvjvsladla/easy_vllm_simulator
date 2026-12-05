@@ -23,18 +23,19 @@ use crate::bench_preset::{
 };
 use crate::bench_preset_selftest::run_self_test;
 use crate::campaign_record::CampaignRecord as JsonRecord;
-use crate::campaign_record::{record_text, CampaignField};
+use crate::campaign_record::{record_path, record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER};
 use crate::error::ErrorKind;
 use crate::guidellm::Failure;
-use crate::pyfs;
+use crate::pyfs::native as fs;
 use crate::repeat_owner::{ConfiguredCampaignOwner, RepoRoot};
-use crate::repeat_text::cat;
+use crate::repeat_text::native_text as cat;
 use crate::terminal;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::repr_text::exact::repr_str;
 use agent_runtime_support::serde_json::Value;
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 /// What a run is configured with besides its arguments.
 #[derive(Clone, Debug)]
@@ -199,7 +200,7 @@ fn dispatch(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     match on_large_stack(|| execute(&command, runtime)) {
         Ok(lines) => {
             for line in &lines {
-                if let Err(failure) = io.print_wire(line) {
+                if let Err(failure) = line.print(io) {
                     return print_failed(io, &failure);
                 }
             }
@@ -214,7 +215,7 @@ fn dispatch(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
         }
         Err(failure) => {
             let mut text = TRACEBACK_HEADER.to_owned();
-            text.push_str(&traceback_line(&failure).to_string());
+            text.push_str(&traceback_line(&failure));
             text.push_str("\n");
             write_stderr(io, &text);
             1
@@ -224,14 +225,14 @@ fn dispatch(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
 
 /// The last line of the traceback of an uncaught exception: `Class: message`. For the `SyntaxError` family
 /// the traceback shows the bare `msg` while `str(exception)` appends ` (file, line N)`; the suffix is dropped.
-fn traceback_line(failure: &Failure) -> WireText {
+fn traceback_line(failure: &Failure) -> String {
     // An exception class of another module is printed with its module: the original's `repeat_axis.RepeatAxisError`
     // (a `PresetError` is defined in the program itself, `__main__`, and is never printed bare because it is caught).
     if matches!(failure, Failure::RepeatAxis(_)) {
-        let mut text = wire_text("repeat_axis.RepeatAxisError");
+        let mut text = String::from("repeat_axis.RepeatAxisError");
         if !failure.message().is_empty() {
             text.push_str(": ");
-            text.push_text(&crate::wire_text::wire_text(&failure.message()));
+            text.push_str(&failure.message());
         }
         return text;
     }
@@ -242,7 +243,7 @@ fn traceback_line(failure: &Failure) -> WireText {
             _
         )
     ) {
-        return failure.line().into();
+        return failure.line();
     }
     let message = failure.message();
     let shown = message
@@ -256,7 +257,7 @@ fn traceback_line(failure: &Failure) -> WireText {
             !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit())
         })
         .map_or(message.as_str(), |(msg, _)| msg);
-    let mut text = wire_text(failure.class());
+    let mut text = String::from(failure.class());
     if !shown.is_empty() {
         text.push_str(": ");
         text.push_str(shown);
@@ -267,7 +268,7 @@ fn traceback_line(failure: &Failure) -> WireText {
 fn text_value(matches: &Matches, action: usize) -> Record {
     matches
         .path(action)
-        .map(crate::campaign_record::record_path)
+        .map(record_path)
         .unwrap_or_else(|| matches.value(action).map_or(Record::Null, record_text))
 }
 
@@ -275,36 +276,50 @@ fn texts_value(matches: &Matches, action: usize) -> Record {
     Record::Array(matches.values_of(action).map(record_text).collect())
 }
 
+enum OutputLine {
+    Text(String),
+    Path { prefix: String, path: PathBuf },
+}
+
+impl OutputLine {
+    fn print(&self, io: &mut Streams<'_>) -> Result<(), PrintFailure> {
+        match self {
+            Self::Text(line) => io.print(line),
+            Self::Path { prefix, path } => io.print_path_line(prefix, path),
+        }
+    }
+}
+
 /// What the command prints (one `print` per line); the file side effects have happened by then.
-fn execute(command: &Command, runtime: &Runtime) -> Result<Vec<WireText>, Failure> {
+fn execute(command: &Command, runtime: &Runtime) -> Result<Vec<OutputLine>, Failure> {
     match command {
         Command::Validate(matches) => {
             let preset = text_value(matches, arg::validate::PRESET);
             let loaded = load_native_preset(&preset, &runtime.skill_dir)?;
-            Ok(vec![cat!("[bench_preset] OK — ", loaded.path)])
+            Ok(vec![OutputLine::Path {
+                prefix: "[bench_preset] OK — ".into(),
+                path: loaded.path,
+            }])
         }
         Command::Default(matches) => default_line(matches, runtime),
         Command::Resolve(matches) => resolve_lines(matches, runtime),
     }
 }
 
-fn default_line(matches: &Matches, runtime: &Runtime) -> Result<Vec<WireText>, Failure> {
+fn default_line(matches: &Matches, runtime: &Runtime) -> Result<Vec<OutputLine>, Failure> {
     let preset = text_value(matches, arg::default::PRESET);
     let loaded = load_native_preset(&preset, &runtime.skill_dir)?;
-    let knob = matches
-        .value(arg::default::KNOB)
-        .map(wire_text)
-        .unwrap_or_default();
+    let knob = matches.value(arg::default::KNOB).unwrap_or_default();
     let knob_map = loaded.document["knobs"]
         .as_object()
         .expect("validated knobs");
-    let Some(knob_doc) = knob.to_utf8().and_then(|name| knob_map.get(&name)) else {
+    let Some(knob_doc) = knob_map.get(knob) else {
         let mut names: Vec<_> = knob_map.keys().collect();
         names.sort_unstable();
         let names = names.into_iter().map(|name| record_text(name)).collect();
         return Err(preset_error(cat!(
             "knob ",
-            knob.repr(),
+            repr_str(knob),
             " 를 모른다(",
             Record::Array(names).repr(),
             ")"
@@ -314,54 +329,47 @@ fn default_line(matches: &Matches, runtime: &Runtime) -> Result<Vec<WireText>, F
     if default.is_null() {
         return Err(preset_error(cat!(
             "knob ",
-            knob.repr(),
+            repr_str(knob),
             " 는 기본값이 없다(기본값 없음 결정)"
         )));
     }
     let shown = default.shell_text();
-    let name = if preset.is_truthy() {
-        CampaignField::Open(&preset).display_text()
-    } else {
-        wire_text(DEFAULT_PRESET).to_string()
+    let prefix = format!("{shown}\u{1f}");
+    let line = match matches.path(arg::default::PRESET) {
+        Some(path) if !path.as_os_str().is_empty() => OutputLine::Path {
+            prefix,
+            path: path.to_path_buf(),
+        },
+        _ => OutputLine::Text(format!("{prefix}{DEFAULT_PRESET}")),
     };
-    Ok(vec![cat!(shown, "\u{1f}", name)])
+    Ok(vec![line])
 }
 
-/// `str(path.relative_to(root))`, or `None` when `path` is not under `root`.
-fn relative_to(path: &WireText, root: &WireText) -> Option<WireText> {
-    let path = pyfs::normalize(path);
-    let root = pyfs::normalize(root);
-    if path == root {
-        return Some(wire_text("."));
-    }
-    let mut prefix = root.clone();
-    if !prefix.ends_with_code_point(u32::from('/')) {
-        prefix.push_str("/");
-    }
-    path.code_points()
-        .collect::<Vec<_>>()
-        .strip_prefix(prefix.code_points().collect::<Vec<_>>().as_slice())
-        .map(|rest| WireText::from_code_points(rest.to_vec()))
+/// A relative filesystem path for a preset inside the repository.
+fn relative_to(path: &Path, root: &Path) -> Option<PathBuf> {
+    let path = fs::normalize(path);
+    let root = fs::normalize(root);
+    path.strip_prefix(root).ok().map(fs::normalize)
 }
 
-fn resolve_lines(matches: &Matches, runtime: &Runtime) -> Result<Vec<WireText>, Failure> {
+fn resolve_lines(matches: &Matches, runtime: &Runtime) -> Result<Vec<OutputLine>, Failure> {
     use arg::resolve as option;
     let blank = |value: &Record| {
         CampaignField::Open(value)
-            .text_points()
-            .is_some_and(|text| text.strip().is_empty())
+            .text()
+            .is_some_and(|text| text.trim().is_empty())
     };
     let pinned_by = text_value(matches, option::PINNED_BY);
     if blank(&pinned_by) {
-        return Err(preset_error(wire_text(
+        return Err(preset_error(
             "--pinned-by 는 사람 발화의 전사다 — 빈 값은 귀속이 아니다",
-        )));
+        ));
     }
     let approved_by = text_value(matches, option::APPROVED_BY);
     if blank(&approved_by) {
-        return Err(preset_error(wire_text(
+        return Err(preset_error(
             "--approved-by 는 사람 발화의 전사다 — 빈 값은 승인이 아니다",
-        )));
+        ));
     }
     let preset = text_value(matches, option::PRESET);
     let loaded = load_native_preset(&preset, &runtime.skill_dir)?;
@@ -426,21 +434,21 @@ fn write_resolution<V: ResolveValue>(
     runtime: &Runtime,
     loaded: &bench_preset::LoadedPreset<Value>,
     resolution: Resolution<V>,
-) -> Result<Vec<WireText>, Failure> {
+) -> Result<Vec<OutputLine>, Failure> {
     use arg::resolve as option;
     let mut output_record = resolution.block.clone().into_record();
-    let relative = relative_to(
-        &loaded.path,
-        &crate::wire_text::path_text(runtime.repo_root.get()?),
-    );
+    let relative = relative_to(&loaded.path, runtime.repo_root.get()?);
     let shown_path = relative.unwrap_or_else(|| loaded.path.clone());
-    output_record.set_record("preset_path", JsonRecord::from_text(shown_path.clone()));
+    output_record.set_record(
+        "preset_path",
+        JsonRecord::Open(record_path(&shown_path)).into_native_if_lossless(),
+    );
     let bound = loaded.bindings[FULL_BENCH]
         .as_str()
         .expect("validated binding");
-    output_record.set_record(
+    output_record.set(
         "binding",
-        JsonRecord::from_text(cat!(
+        Value::String(cat!(
             FULL_BENCH,
             " → config/",
             bound,
@@ -449,24 +457,23 @@ fn write_resolution<V: ResolveValue>(
             ")"
         )),
     );
-    let record_out = crate::pyfs::normalize(
-        &matches
+    let record_out = fs::normalize(
+        matches
             .path(option::RECORD_OUT)
-            .map(crate::wire_text::path_text)
-            .unwrap_or_default(),
+            .unwrap_or_else(|| Path::new("")),
     );
-    pyfs::mkdir_parents_exist_ok(&pyfs::parent(&record_out))?;
+    fs::mkdir_parents_exist_ok(fs::parent(&record_out).as_path())?;
     let mut text = crate::json_stream::render_indented(&output_record.into_open(), 2)?;
     text.push_str("\n");
-    pyfs::write_text(&record_out, &text)?;
+    fs::write_json_text(&record_out, &text)?;
     let mut lines = Vec::new();
     for spec in &KNOB_SPECS {
         if let Some(shell_key) = spec.shell_key {
             let value = resolution
                 .values
                 .field(spec.name)
-                .map_or_else(WireText::default, ResolveValue::shell_text);
-            lines.push(cat!(shell_key, "\u{1f}", value));
+                .map_or_else(String::new, ResolveValue::shell_text);
+            lines.push(OutputLine::Text(cat!(shell_key, "\u{1f}", value)));
         }
     }
     let repeats_source_text = resolution
@@ -474,25 +481,20 @@ fn write_resolution<V: ResolveValue>(
         .field("knobs")
         .and_then(|knobs| knobs.field("repeats"))
         .and_then(|record| record.field("repeats_source"))
-        .map_or_else(WireText::default, ResolveValue::display_text);
-    let cleaned: Vec<u32> = repeats_source_text
-        .code_points()
-        .collect::<Vec<_>>()
-        .iter()
-        .map(|&p| if p == 0x1F { u32::from(' ') } else { p })
-        .collect();
-    lines.push(cat!(
-        "REPEATS_SOURCE\u{1f}",
-        WireText::from_code_points(cleaned)
-    ));
-    lines.push(cat!("REPEAT_KIND\u{1f}", REPEAT_KIND));
-    lines.push(cat!("PRESET_PATH\u{1f}", shown_path));
-    lines.push(cat!(
+        .map_or_else(String::new, ResolveValue::display_text);
+    let cleaned = repeats_source_text.replace('\u{1f}', " ");
+    lines.push(OutputLine::Text(cat!("REPEATS_SOURCE\u{1f}", cleaned)));
+    lines.push(OutputLine::Text(cat!("REPEAT_KIND\u{1f}", REPEAT_KIND)));
+    lines.push(OutputLine::Path {
+        prefix: "PRESET_PATH\u{1f}".into(),
+        path: shown_path,
+    });
+    lines.push(OutputLine::Text(cat!(
         "DATASET_KIND\u{1f}",
         resolution
             .values
             .field("dataset_kind")
-            .map_or(wire_text("None"), ResolveValue::display_text)
-    ));
+            .map_or("None".into(), ResolveValue::display_text)
+    )));
     Ok(lines)
 }

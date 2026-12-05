@@ -9,19 +9,18 @@
 use crate::error::ErrorKind;
 
 use crate::bench_preset::{
-    self, dumps_sorted, load_bindings, load_preset, resolve_text, resolve_transport, serving_caps,
+    self, dumps_sorted, load_bindings, load_preset, resolve_path, resolve_transport, serving_caps,
     validate_preset, ResolveArguments, SkillDir, BINDINGS_REL, DATASET_KNOBS, KNOB_KEYS,
     KNOB_SPECS, OPTION_KEYS, TOP_KEYS,
 };
 use crate::bench_preset_cli::Runtime;
-use crate::campaign_record::{record_int, record_points, record_text, CampaignField};
+use crate::campaign_record::{record_int, record_path, record_text, CampaignField};
 use crate::cli::TRACEBACK_HEADER;
 use crate::guidellm::Failure;
 use crate::pyfs;
 use crate::repeat_api_cli::ascii_record;
 use crate::repeat_axis::SCHEMA_REL;
 use crate::repeat_owner::{ConfiguredCampaignOwner, RepoRoot};
-use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::json::wire::Record;
 use ring::digest::{digest, SHA256};
@@ -237,9 +236,8 @@ impl Scratch {
         Ok(Scratch(path))
     }
 
-    fn text(&self, rel: &str) -> WireText {
-        use std::os::unix::ffi::OsStrExt;
-        os_text(self.0.join(rel).as_os_str().as_bytes())
+    fn path(&self, rel: &str) -> PathBuf {
+        self.0.join(rel)
     }
 }
 
@@ -278,23 +276,14 @@ fn write(path: &Path, text: &str) -> Result<(), Failure> {
         .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))
 }
 
-fn to_path(text: &WireText) -> PathBuf {
-    use std::os::unix::ffi::OsStringExt;
-    PathBuf::from(std::ffi::OsString::from_vec(
-        text.os_bytes().unwrap_or_default(),
-    ))
-}
-
 /// The last line of the traceback of an exception that ends the suite. The suite reaches the preset program as the
 /// module `bench_preset` (the original imports it, whether run standalone or through `--self-test`), so a
 /// `PresetError` that escapes it is shown with that module name; every other class is shown as it is.
-fn uncaught_line(failure: &Failure) -> WireText {
+fn uncaught_line(failure: &Failure) -> String {
     if !matches!(failure, Failure::Preset(_)) {
-        return failure.line().into();
+        return failure.line();
     }
-    let mut line = wire_text("bench_preset.");
-    line.push_text(&crate::wire_text::wire_text(&failure.line()));
-    line
+    format!("bench_preset.{}", failure.line())
 }
 
 /// Runs the suite against the installation the runtime names.
@@ -308,10 +297,7 @@ pub fn run_self_test(runtime: &Runtime) -> SelfTestReport {
         Err(failure) => {
             return SelfTestReport {
                 stdout: suite.out,
-                stderr: format!(
-                    "{TRACEBACK_HEADER}{}\n",
-                    uncaught_line(&failure).to_utf8().unwrap_or_default()
-                ),
+                stderr: format!("{TRACEBACK_HEADER}{}\n", uncaught_line(&failure)),
                 exit_code: 1,
             }
         }
@@ -559,12 +545,11 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
 
     let scratch = Scratch::new()?;
     // an isolated skill directory (copies of the bindings and presets): the installation is not touched
-    let skill = scratch.text("skill");
-    let skill_path = to_path(&skill);
-    let installed_config = to_path(&pyfs::join(runtime.skill_dir.get()?, "config"));
+    let skill_path = scratch.path("skill");
+    let installed_config = runtime.skill_dir.get()?.join("config");
     copy_tree(&installed_config, &skill_path.join("config"))?;
     let bindings_file = skill_path.join(BINDINGS_REL);
-    let isolated = SkillDir::given(skill.clone());
+    let isolated = SkillDir::given(skill_path.clone());
     write(
         &bindings_file,
         "full-bench: guide-llm\nlite-bench: vllm-bench\n",
@@ -592,24 +577,17 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     let named = load_preset(&s("long_ctx"), &isolated)?;
     suite.ck(
         "R14a 커스텀 프리셋 이름으로 선택 · 같은 검증 통과",
-        named
-            .path
-            .to_utf8()
-            .is_some_and(|path| path.ends_with("/long_ctx.yaml"))
+        named.path.ends_with("long_ctx.yaml")
             && is_int(
                 &at(&named.document, &["knobs", "input_len", "default"]),
                 8192,
             ),
         &none_detail,
     );
-    let long_ctx_text = {
-        use std::os::unix::ffi::OsStrExt;
-        os_text(long_ctx.as_os_str().as_bytes())
-    };
-    let by_path = load_preset(&record_points(long_ctx_text.clone()), &isolated)?;
+    let by_path = load_preset(&record_path(&long_ctx), &isolated)?;
     suite.ck(
         "R14b 커스텀 프리셋 경로로 선택",
-        by_path.path == resolve_text(&long_ctx_text),
+        by_path.path == resolve_path(&long_ctx),
         &none_detail,
     );
     let bad = edited(
@@ -633,8 +611,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     );
 
     // an isolated repository: the campaign owner copy; campaign pins are changed between the checks
-    let root = scratch.text("repo");
-    let root_path = to_path(&root);
+    let root_path = scratch.path("repo");
     // the campaign owner is its native launcher (the retired campaign_init.py may be absent)
     let owner_copy = root_path.join(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL);
     std::fs::create_dir_all(owner_copy.parent().expect("owner path has a parent"))
@@ -1035,16 +1012,16 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         }))?,
         &none_detail,
     );
-    let missing_serving = scratch.text("nope.yaml");
+    let missing_serving = scratch.path("nope.yaml");
     suite.ck(
         "R13 실측에서 서빙 yaml 부재 → 거부",
         rejected(serving_caps(
-            &record_points(missing_serving.clone()),
+            &record_path(&missing_serving),
             &Record::Bool(false),
         ))?,
         &none_detail,
     );
-    let caps = serving_caps(&record_points(missing_serving), &Record::Bool(true))?;
+    let caps = serving_caps(&record_path(&missing_serving), &Record::Bool(true))?;
     suite.ck(
         "R13b dry-run 은 unavailable 로 기록",
         matches!(at(&caps, &["max_num_seqs"]), Record::Null)
@@ -1105,8 +1082,8 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
             && is(&at(&r.block, &["dataset", "dataset_kind"]), "synthetic"),
         &none_detail,
     );
-    let raw = scratch.text("raw.parquet");
-    std::fs::write(to_path(&raw), b"cnn-fixture")
+    let raw = scratch.path("raw.parquet");
+    std::fs::write(&raw, b"cnn-fixture")
         .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
     let digest = digest(&SHA256, b"cnn-fixture");
     let good_sha: String = digest
@@ -1119,7 +1096,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
             ("dataset_kind", s("parquet_file")),
             ("dataset_source", s("managed")),
             ("dataset_id", s("abisee/cnn_dailymail 3.0.0 test")),
-            ("dataset_path", record_points(raw.clone())),
+            ("dataset_path", record_path(&raw)),
             ("dataset_revision", s(&"a".repeat(40))),
             ("source_sha256", s(&good_sha)),
             ("column_map", dict(vec![("text_column", s("article"))])),
@@ -1159,7 +1136,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     suite.ck(
         "D2 사용자 프리셋(CNN 모양)이 같은 검증을 통과한다",
         cnn_problems.is_empty(),
-        &|| Record::Array(cnn_problems.iter().cloned().map(record_points).collect()).repr(),
+        &|| Record::Array(cnn_problems.iter().map(|text| record_text(text)).collect()).repr(),
     );
     let invalid = |doc: Record| -> Result<bool, Failure> {
         Ok(!validate_preset(&doc, &bindings)?.is_empty())
@@ -1249,7 +1226,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         ))?,
         &none_detail,
     );
-    let missing_dataset = record_points(scratch.text("missing.parquet"));
+    let missing_dataset = record_path(&scratch.path("missing.parquet"));
     suite.ck(
         "D9b 원본 부재 → 거부",
         rejected(res_d(

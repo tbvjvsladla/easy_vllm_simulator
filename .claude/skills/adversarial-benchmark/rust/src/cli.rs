@@ -77,6 +77,17 @@ impl<'a> Streams<'a> {
         self.print_encoded(text.as_bytes())
     }
 
+    /// Print a UTF-8 prefix and a filesystem path, using the path's original bytes.
+    pub(crate) fn print_path_line(
+        &mut self,
+        prefix: &str,
+        path: &Path,
+    ) -> Result<(), PrintFailure> {
+        let mut bytes = prefix.as_bytes().to_vec();
+        bytes.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        self.print_encoded(&bytes)
+    }
+
     /// Write UTF-8 text with no added newline.
     pub(crate) fn write_plain(&mut self, text: &str) -> Result<(), PrintFailure> {
         self.write_encoded(text.as_bytes())

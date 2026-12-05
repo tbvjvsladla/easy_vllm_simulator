@@ -21,6 +21,32 @@ fn last_line(text: &str) -> String {
 }
 
 #[test]
+fn validate_preserves_the_bytes_of_a_non_utf8_preset_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let repo = real_repo();
+    let root = scratch("native-preset-path");
+    let preset = root.join(OsStr::from_bytes(b"preset-\xff.yaml"));
+    std::fs::copy(
+        repo.join(SKILL_REL)
+            .join("config/guide-llm/default_preset.yaml"),
+        &preset,
+    )
+    .expect("copy the installed preset");
+    let mut cmd = command(CLI, &repo);
+    cmd.args(["validate", "--preset"]).arg(&preset);
+    let out = run(cmd, b"");
+    std::fs::remove_dir_all(root).expect("remove scratch");
+
+    assert!(out.status.success(), "{:?}", out.stderr);
+    let mut expected = "[bench_preset] OK — ".as_bytes().to_vec();
+    expected.extend_from_slice(preset.as_os_str().as_bytes());
+    expected.push(b'\n');
+    assert_eq!(out.stdout, expected);
+}
+
+#[test]
 fn frozen_45_original_invocations_match_exit_streams_and_trees() {
     real_repo();
     let pack = load_json(&data_path("cli_cases.json"));

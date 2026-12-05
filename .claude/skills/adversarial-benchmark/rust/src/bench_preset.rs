@@ -15,21 +15,21 @@
 //!   `BENCH_PRESET_SKILL_DIR` and `BENCH_PRESET_REPO_ROOT`, and an operation that needs one without it fails by name.
 use crate::error::ErrorKind;
 
-use crate::campaign_record::{record_int, record_points, record_text};
+use crate::campaign_record::{record_int, record_path, record_text};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
-use crate::pyfs;
+use crate::pyfs::native as fs;
 use crate::repeat_api_cli::ascii_record;
 use crate::repeat_axis::REPEAT_KIND_WARM;
 use crate::repeat_owner::{
     read_budget_declaration, resolve_repeat_inputs, BudgetDeclaration, CampaignOwner, RepeatInputs,
     RepoRoot,
 };
-use crate::repeat_text::cat;
+use crate::repeat_text::native_text as cat;
 use crate::report_support::{json_text, JsonText};
-use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::json::wire::{self, ProjectionError, Record, Text};
+use agent_runtime_support::repr_text::exact::repr_str;
 use agent_runtime_support::serde_json::{Map, Number, Value};
 use num_bigint::BigInt;
 use num_traits::Zero;
@@ -38,6 +38,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 
 // ── constants ───────────────────────────────────────────────────────────────────
 
@@ -331,16 +332,23 @@ fn is_dataset_knob(name: &str) -> bool {
 // ── failures and Python helpers ─────────────────────────────────────────────────
 
 /// `PresetError(message)`.
-pub fn preset_error(message: WireText) -> Failure {
-    Failure::Preset(message.to_string())
+pub fn preset_error(message: impl Into<String>) -> Failure {
+    Failure::Preset(message.into())
 }
 
 fn type_error(message: &str) -> Failure {
     Failure::builtin(ErrorKind::TypeError, message)
 }
 
+fn invalid_text() -> Failure {
+    Failure::Builtin(
+        ErrorKind::UnicodeError,
+        "preset text is not valid UTF-8".into(),
+    )
+}
+
 fn key_error(key: &str) -> Failure {
-    Failure::Builtin(ErrorKind::KeyError, wire_text(key).repr())
+    Failure::Builtin(ErrorKind::KeyError, repr_str(key))
 }
 
 fn strs(names: &[&str]) -> Record {
@@ -417,26 +425,26 @@ enum ValidationKey<'a> {
 }
 
 impl ValidationKey<'_> {
-    fn points(&self) -> WireText {
+    fn text(&self) -> Option<&str> {
         match self {
-            Self::Native(name) => wire_text(name),
-            Self::Open(name) => WireText::from_code_points(name.code_points().collect()),
+            Self::Native(name) => Some(name),
+            Self::Open(name) => name.as_str(),
         }
     }
 
     fn equals(&self, expected: &str) -> bool {
-        match self {
-            Self::Native(name) => *name == expected,
-            Self::Open(name) => name.code_points().eq(expected.chars().map(u32::from)),
-        }
+        self.text() == Some(expected)
     }
 
     fn is_reason_code(&self) -> bool {
-        is_reason_code(&self.points())
+        self.text().is_some_and(is_reason_code)
     }
 
     fn repr(&self) -> String {
-        self.points().repr()
+        match self {
+            Self::Native(name) => repr_str(name),
+            Self::Open(name) => name.repr(),
+        }
     }
 }
 
@@ -446,7 +454,7 @@ trait ValidationValue: ResolveValue + 'static {
     fn null_ref() -> &'static Self;
     fn object_len(&self) -> Option<usize>;
     fn list_ref(&self) -> Option<&[Self]>;
-    fn text_ref(&self) -> Option<Cow<'_, WireText>>;
+    fn text_ref(&self) -> Option<&str>;
     fn keyed_fields(&self) -> impl Iterator<Item = (ValidationKey<'_>, &Self)>;
     fn key_contract(&self, wanted: &[&'static str]) -> Result<KeyContract, Failure>;
     fn contains_key(&self, key: &Self) -> Result<bool, Failure>;
@@ -466,8 +474,8 @@ impl ValidationValue for Value {
         self.as_array().map(Vec::as_slice)
     }
 
-    fn text_ref(&self) -> Option<Cow<'_, WireText>> {
-        self.as_str().map(|text| Cow::Owned(wire_text(text)))
+    fn text_ref(&self) -> Option<&str> {
+        self.as_str()
     }
 
     fn keyed_fields(&self) -> impl Iterator<Item = (ValidationKey<'_>, &Self)> {
@@ -523,8 +531,8 @@ impl ValidationValue for Record {
         Record::items(self)
     }
 
-    fn text_ref(&self) -> Option<Cow<'_, WireText>> {
-        JsonField::Open(self).text_points().map(Cow::Owned)
+    fn text_ref(&self) -> Option<&str> {
+        self.text().and_then(Text::as_str)
     }
 
     fn keyed_fields(&self) -> impl Iterator<Item = (ValidationKey<'_>, &Self)> {
@@ -668,12 +676,12 @@ pub struct SkillDir(Location);
 enum Location {
     #[default]
     Unset,
-    Given(WireText),
+    Given(PathBuf),
     Invalid(String),
 }
 
 impl SkillDir {
-    pub fn given(path: WireText) -> Self {
+    pub fn given(path: PathBuf) -> Self {
         SkillDir(Location::Given(path))
     }
 
@@ -684,7 +692,10 @@ impl SkillDir {
     /// A directory as a caller's JSON value gives it: only a string is a path.
     pub fn from_value(value: &Record) -> Self {
         match value {
-            Record::String(path) => SkillDir::given(WireText::from_code_points(path.code_points().collect())),
+            Record::String(_) => match JsonField::Open(value).path() {
+                Ok(path) => SkillDir::given(path),
+                Err(failure) => SkillDir(Location::Invalid(failure.message())),
+            },
             other => SkillDir(Location::Invalid(format!(
                 "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",
                 other.type_name()
@@ -694,14 +705,13 @@ impl SkillDir {
 
     /// The directory named by [`SKILL_DIR_ENV`], canonicalised as the original's `Path(__file__).resolve()`.
     pub fn from_environment() -> Self {
-        use std::os::unix::ffi::OsStrExt;
         match std::env::var_os(SKILL_DIR_ENV).filter(|value| !value.is_empty()) {
-            Some(value) => SkillDir::given(resolve_text(&os_text(value.as_bytes()))),
+            Some(value) => SkillDir::given(resolve_path(Path::new(&value))),
             None => SkillDir::unset(),
         }
     }
 
-    pub fn get(&self) -> Result<&WireText, Failure> {
+    pub fn get(&self) -> Result<&Path, Failure> {
         match &self.0 {
             Location::Given(path) => Ok(path),
             Location::Invalid(message) => Err(type_error(message)),
@@ -731,58 +741,34 @@ pub fn repo_root_from_environment() -> RepoRoot {
     }
 }
 
-/// `str(Path(text).resolve())` (non-strict: a path that does not exist is only normalised).
-pub fn resolve_text(text: &WireText) -> WireText {
-    use std::os::unix::ffi::OsStrExt;
-    let absolute = if text.code_points().collect::<Vec<_>>().first() == Some(&u32::from('/')) {
-        pyfs::normalize(text)
-    } else {
-        pyfs::join_text(&current_dir(), text)
-    };
-    let Ok(os) = pyfs::os_string(&absolute) else {
-        return absolute;
-    };
-    match std::fs::canonicalize(&os) {
-        Ok(real) => os_text(real.as_os_str().as_bytes()),
-        Err(_) => absolute,
-    }
+/// Resolve an absolute filesystem path, normalizing paths that do not exist.
+pub fn resolve_path(path: &Path) -> PathBuf {
+    let absolute = current_dir().join(path);
+    std::fs::canonicalize(&absolute).unwrap_or_else(|_| fs::normalize(&absolute))
 }
 
-/// `Path.cwd()`
-fn current_dir() -> WireText {
-    use std::os::unix::ffi::OsStrExt;
-    match std::env::current_dir() {
-        Ok(path) => os_text(path.as_os_str().as_bytes()),
-        Err(_) => wire_text("."),
-    }
+fn current_dir() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| ".".into())
 }
 
-/// `Path(value)` for a caller's value: a string, normalised, or the `TypeError` of any other type.
-fn path_of(value: &Record) -> Result<WireText, Failure> {
-    match value {
-        Record::String(text) => Ok(pyfs::normalize(&WireText::from_code_points(
-            text.code_points().collect(),
-        ))),
-        other => Err(type_error(&format!(
-            "expected str, bytes or os.PathLike object, not {}",
-            other.type_name()
-        ))),
-    }
+fn path_of(value: &Record) -> Result<PathBuf, Failure> {
+    JsonField::Open(value)
+        .path()
+        .map(|path| fs::normalize(&path))
 }
 
 // ── loading ─────────────────────────────────────────────────────────────────────
 
 /// `_load_yaml(path)`: an unreadable file or a YAML error is a `PresetError`; a document that is not UTF-8 is not. The nesting
 /// limit is the reader's own ([`agent_runtime_support::yaml::MAX_DEPTH`]).
-fn load_yaml(path: &WireText) -> Result<Value, Failure> {
-    let os = pyfs::os_string(path).map_err(|failure| failure.into_failure())?;
-    let bytes = match std::fs::read(std::path::Path::new(&os)) {
+fn load_yaml(path: &Path) -> Result<Value, Failure> {
+    let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) => {
             return Err(preset_error(cat!(
-                path,
+                crate::cli::path_display(path),
                 " 를 읽지 못했다: ",
-                crate::cli::os_error_text(&error, path)
+                crate::cli::os_path_error(&error, path)
             )))
         }
     };
@@ -793,51 +779,30 @@ fn load_yaml(path: &WireText) -> Result<Value, Failure> {
     match agent_runtime_support::yaml::from_str(&text) {
         Ok(document) => Ok(document),
         Err(error) => Err(preset_error(cat!(
-            path,
+            crate::cli::path_display(path),
             " 가 yaml 이 아니다: ",
-            wire_text(&error.to_string())
+            error
         ))),
     }
 }
 
-/// `str.fullmatch(r"[a-z0-9][a-z0-9._-]*")`
-fn is_folder_name(text: &WireText) -> bool {
-    let points = text.code_points().collect::<Vec<_>>();
-    let lower_or_digit = |p: u32| {
-        (u32::from('a')..=u32::from('z')).contains(&p)
-            || (u32::from('0')..=u32::from('9')).contains(&p)
-    };
-    match points.split_first() {
-        Some((&first, rest)) => {
-            lower_or_digit(first)
-                && rest.iter().all(|&p| {
-                    lower_or_digit(p)
-                        || p == u32::from('.')
-                        || p == u32::from('_')
-                        || p == u32::from('-')
-                })
-        }
-        None => false,
-    }
+fn is_folder_name(text: &str) -> bool {
+    let lower_or_digit = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    text.as_bytes().split_first().is_some_and(|(&first, rest)| {
+        lower_or_digit(first)
+            && rest
+                .iter()
+                .all(|&byte| lower_or_digit(byte) || b"._-".contains(&byte))
+    })
 }
 
-/// `str.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*")`
-fn is_preset_name(text: &WireText) -> bool {
-    let points = text.code_points().collect::<Vec<_>>();
-    let alnum = |p: u32| {
-        (u32::from('a')..=u32::from('z')).contains(&p)
-            || (u32::from('A')..=u32::from('Z')).contains(&p)
-            || (u32::from('0')..=u32::from('9')).contains(&p)
-    };
-    match points.split_first() {
-        Some((&first, rest)) => {
-            alnum(first)
-                && rest.iter().all(|&p| {
-                    alnum(p) || p == u32::from('.') || p == u32::from('_') || p == u32::from('-')
-                })
-        }
-        None => false,
-    }
+fn is_preset_name(text: &str) -> bool {
+    text.as_bytes().split_first().is_some_and(|(&first, rest)| {
+        first.is_ascii_alphanumeric()
+            && rest
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(byte))
+    })
 }
 
 /// `load_bindings(skill_dir)`: the bindings document, when it is exactly `{full-bench: <existing tool folder>}`.
@@ -846,8 +811,8 @@ pub fn load_bindings(skill_dir: &SkillDir) -> Result<Record, Failure> {
 }
 
 fn load_native_bindings(skill_dir: &SkillDir) -> Result<Value, Failure> {
-    let skill = pyfs::normalize(skill_dir.get()?);
-    let path = pyfs::join_text(&skill, &wire_text(BINDINGS_REL));
+    let skill = fs::normalize(skill_dir.get()?);
+    let path = skill.join(BINDINGS_REL);
     let document = load_yaml(&path)?;
     if !keys_exactly(&document, &[FULL_BENCH]) {
         let shown = match document.as_object() {
@@ -877,50 +842,35 @@ fn load_native_bindings(skill_dir: &SkillDir) -> Result<Value, Failure> {
             folder.repr()
         )));
     };
-    let tool_dir = pyfs::join_text(&pyfs::join(&skill, "config"), &folder_name);
-    if !pyfs::is_dir(&tool_dir)? {
+    let tool_dir = skill.join("config").join(folder_name);
+    if !fs::is_dir(&tool_dir)? {
         return Err(preset_error(cat!(
             BINDINGS_REL,
             " 가 가리키는 도구 폴더 config/",
-            folder_name.as_ref(),
+            folder_name,
             "/ 가 없다"
         )));
     }
     Ok(document)
 }
 
-/// `Path.suffix` of a normalised path text.
-fn suffix_of(path: &WireText) -> WireText {
-    let points = path.code_points().collect::<Vec<_>>();
-    let name_start = points
-        .iter()
-        .rposition(|&p| p == u32::from('/'))
-        .map_or(0, |at| at + 1);
-    let name = &points[name_start..];
-    match name.iter().rposition(|&p| p == u32::from('.')) {
-        Some(at) if at > 0 && at < name.len() - 1 => {
-            WireText::from_code_points(name[at..].to_vec())
-        }
-        _ => WireText::default(),
-    }
-}
-
-/// The names `Path.glob("*.yaml")` yields in a folder, as stems (an unreadable folder yields none).
-fn yaml_stems(folder: &WireText) -> Vec<WireText> {
-    let Ok(names) = pyfs::list_dir(folder) else {
+/// The file names matching `*.yaml`, shown without their suffix.
+fn yaml_stems(folder: &Path) -> Vec<std::ffi::OsString> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let Ok(names) = fs::list_dir(folder) else {
         return Vec::new();
     };
     names
         .into_iter()
-        .filter(|name| {
-            let points = name.code_points().collect::<Vec<_>>();
-            let tail: Vec<u32> = ".yaml".chars().map(u32::from).collect();
-            points.ends_with(&tail)
-        })
-        .map(|name| {
-            let suffix = suffix_of(&name);
-            let points = name.code_points().collect::<Vec<_>>();
-            WireText::from_code_points(points[..points.len() - suffix.code_point_len()].to_vec())
+        .filter_map(|name| {
+            let bytes = name.as_bytes();
+            bytes.strip_suffix(b".yaml").map(|stem| {
+                if stem.is_empty() {
+                    name.clone()
+                } else {
+                    std::ffi::OsString::from_vec(stem.to_vec())
+                }
+            })
         })
         .collect()
 }
@@ -931,66 +881,61 @@ pub fn preset_path(
     name: &Record,
     skill_dir: &SkillDir,
     bindings: &Record,
-) -> Result<WireText, Failure> {
+) -> Result<PathBuf, Failure> {
     if !bindings.is_truthy() {
         return native_preset_path(name, skill_dir, &load_native_bindings(skill_dir)?);
     }
-    let skill = pyfs::normalize(skill_dir.get()?);
+    let skill = fs::normalize(skill_dir.get()?);
     let bound = item(bindings, FULL_BENCH)?;
-    let Record::String(bound_name) = &bound else {
+    let Record::String(_) = &bound else {
         return Err(type_error(&format!(
             "unsupported operand type(s) for /: 'PosixPath' and '{}'",
             bound.type_name()
         )));
     };
-    preset_path_in_folder(
-        name,
-        &skill,
-        &WireText::from_code_points(bound_name.code_points().collect()),
-    )
+    preset_path_in_folder(name, &skill, &path_of(&bound)?)
 }
 
 fn native_preset_path(
     name: &Record,
     skill_dir: &SkillDir,
     bindings: &Value,
-) -> Result<WireText, Failure> {
-    let skill = pyfs::normalize(skill_dir.get()?);
+) -> Result<PathBuf, Failure> {
+    let skill = fs::normalize(skill_dir.get()?);
     let folder = bindings[FULL_BENCH]
         .as_str()
         .expect("validated binding folder");
-    preset_path_in_folder(name, &skill, &wire_text(folder))
+    preset_path_in_folder(name, &skill, Path::new(folder))
 }
 
 fn preset_path_in_folder(
     name: &Record,
-    skill: &WireText,
-    bound_name: &WireText,
-) -> Result<WireText, Failure> {
-    let folder = pyfs::join_text(&pyfs::join(skill, "config"), bound_name);
+    skill: &Path,
+    bound_name: &Path,
+) -> Result<PathBuf, Failure> {
+    let folder = skill.join("config").join(bound_name);
     let default = record_text(DEFAULT_PRESET);
     let name = if name.is_truthy() { name } else { &default };
     let candidate = path_of(name)?;
-    let shown = name.display_text();
-    let has_slash = shown
-        .code_points()
-        .collect::<Vec<_>>()
-        .contains(&u32::from('/'));
-    let suffix = suffix_of(&candidate);
-    if has_slash || suffix.matches_text(".yaml") || suffix.matches_text(".yml") {
-        let absolute =
-            if candidate.code_points().collect::<Vec<_>>().first() == Some(&u32::from('/')) {
-                candidate
-            } else {
-                pyfs::join_text(&current_dir(), &candidate)
-            };
-        if !pyfs::is_file(&absolute)? {
+    let shown = crate::cli::path_display(&candidate);
+    let has_slash = name
+        .text()
+        .and_then(|text| text.to_os_bytes().ok())
+        .is_some_and(|bytes| bytes.contains(&b'/'));
+    if has_slash
+        || matches!(
+            candidate.extension().and_then(|ext| ext.to_str()),
+            Some("yaml" | "yml")
+        )
+    {
+        let absolute = current_dir().join(candidate);
+        if !fs::is_file(&absolute)? {
             return Err(preset_error(cat!(
                 "프리셋 파일이 없다: ",
                 name.display_text()
             )));
         }
-        return Ok(resolve_text(&absolute));
+        return Ok(resolve_path(&absolute));
     }
     if !is_preset_name(&shown) {
         return Err(preset_error(cat!(
@@ -998,16 +943,21 @@ fn preset_path_in_folder(
             name.repr()
         )));
     }
-    let file = pyfs::join_text(&folder, &cat!(&shown, ".yaml"));
-    if !pyfs::is_file(&file)? {
+    let file = folder.join(format!("{shown}.yaml"));
+    if !fs::is_file(&file)? {
         let mut stems = yaml_stems(&folder);
-        stems.sort_by(|a, b| a.code_points().cmp(b.code_points()));
-        let available = Record::Array(stems.into_iter().map(record_points).collect());
+        stems.sort_by(|left, right| crate::ospath::native::compare_os_names(left, right));
+        let available = Record::Array(
+            stems
+                .into_iter()
+                .map(|stem| record_path(Path::new(&stem)))
+                .collect(),
+        );
         return Err(preset_error(cat!(
             "프리셋 '",
             shown,
             "' 이 config/",
-            bound_name,
+            crate::cli::path_display(bound_name),
             "/ 에 없다(있는 것: ",
             available.repr(),
             ")"
@@ -1018,7 +968,7 @@ fn preset_path_in_folder(
 
 /// What [`load_preset`] returns: the path read, the validated document and the bindings.
 pub struct LoadedPreset<V = Record> {
-    pub path: WireText,
+    pub path: PathBuf,
     pub document: V,
     pub bindings: V,
 }
@@ -1042,16 +992,10 @@ pub(crate) fn load_native_preset(
     let document = load_yaml(&path)?;
     let problems = validate_document(&document)?;
     if !problems.is_empty() {
-        let mut joined = WireText::default();
-        for (index, problem) in problems.iter().enumerate() {
-            if index > 0 {
-                joined.push_str("\n  - ");
-            }
-            joined.push_text(problem);
-        }
+        let joined = problems.join("\n  - ");
         return Err(preset_error(cat!(
             "프리셋 ",
-            path,
+            crate::cli::path_display(&path),
             " 계약 위반 ",
             problems.len().to_string(),
             "건:\n  - ",
@@ -1067,38 +1011,30 @@ pub(crate) fn load_native_preset(
 
 // ── dataset knobs ───────────────────────────────────────────────────────────────
 
-fn is_hex(text: &WireText, length: usize) -> bool {
-    let points = text.code_points().collect::<Vec<_>>();
-    points.len() == length
-        && points.iter().all(|&p| {
-            (u32::from('0')..=u32::from('9')).contains(&p)
-                || (u32::from('a')..=u32::from('f')).contains(&p)
-        })
+fn is_hex(text: &str, length: usize) -> bool {
+    text.len() == length
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn is_column_name(text: &WireText) -> bool {
-    let points = text.code_points().collect::<Vec<_>>();
-    !points.is_empty()
-        && points.iter().all(|&p| {
-            (u32::from('a')..=u32::from('z')).contains(&p)
-                || (u32::from('A')..=u32::from('Z')).contains(&p)
-                || (u32::from('0')..=u32::from('9')).contains(&p)
-                || p == u32::from('_')
-                || p == u32::from('.')
-                || p == u32::from('-')
-        })
+fn is_column_name(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
 }
 
 /// `_dataset_shape_problem(name, value)`: the form of one dataset knob value (existence is checked at measurement).
 /// `None` = fine.
-pub fn dataset_shape_problem(name: &str, value: &Record) -> Result<Option<WireText>, Failure> {
+pub fn dataset_shape_problem(name: &str, value: &Record) -> Result<Option<String>, Failure> {
     match value.project_checked() {
         Ok(native) => dataset_shape(name, &native),
         Err(_) => dataset_shape(name, value),
     }
 }
 
-fn dataset_shape<V: ValidationValue>(name: &str, value: &V) -> Result<Option<WireText>, Failure> {
+fn dataset_shape<V: ValidationValue>(name: &str, value: &V) -> Result<Option<String>, Failure> {
     if value.is_null() {
         return Ok(None);
     }
@@ -1115,15 +1051,12 @@ fn dataset_shape<V: ValidationValue>(name: &str, value: &V) -> Result<Option<Wir
         return Ok(outside(&PREPROCESS_STRATEGIES));
     }
     let text = value.text_ref();
-    let text = text.as_deref();
     if kind == "path" {
-        let ok = text.is_some_and(|text| {
-            text.code_points().collect::<Vec<_>>().first() == Some(&u32::from('/'))
-                && !text
-                    .code_points()
-                    .collect::<Vec<_>>()
-                    .split(|&p| p == u32::from('/'))
-                    .any(|part| part == [u32::from('.'), u32::from('.')])
+        let ok = value.path().is_ok_and(|path| {
+            path.is_absolute()
+                && !path
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir)
         });
         if !ok {
             return Ok(Some(cat!(value.repr(), " 는 '..' 없는 절대경로여야 한다")));
@@ -1141,15 +1074,7 @@ fn dataset_shape<V: ValidationValue>(name: &str, value: &V) -> Result<Option<Wir
             " 는 64자 소문자 hex(sha256)여야 한다"
         )));
     }
-    if kind == "text"
-        && !text.is_some_and(|text| {
-            !text.is_blank()
-                && !text
-                    .code_points()
-                    .collect::<Vec<_>>()
-                    .contains(&u32::from('\n'))
-        })
-    {
+    if kind == "text" && !text.is_some_and(|text| !text.trim().is_empty() && !text.contains('\n')) {
         return Ok(Some(cat!(
             value.repr(),
             " 는 비어 있지 않은 한 줄 문자열이어야 한다"
@@ -1165,7 +1090,7 @@ fn dataset_shape<V: ValidationValue>(name: &str, value: &V) -> Result<Option<Wir
         }
         let names_ok = value
             .keyed_fields()
-            .all(|(_, entry)| entry.text_ref().as_deref().is_some_and(is_column_name));
+            .all(|(_, entry)| entry.text_ref().is_some_and(is_column_name));
         if !names_ok {
             return Ok(Some(cat!(
                 value.repr(),
@@ -1176,7 +1101,7 @@ fn dataset_shape<V: ValidationValue>(name: &str, value: &V) -> Result<Option<Wir
     Ok(None)
 }
 
-fn map_shape(value: &impl ResolveValue) -> WireText {
+fn map_shape(value: &impl ResolveValue) -> String {
     cat!(
         value.repr(),
         " 는 정확히 키 ",
@@ -1187,7 +1112,7 @@ fn map_shape(value: &impl ResolveValue) -> WireText {
 
 /// `dataset_cross_problems(values)`: `synthetic` means every other dataset knob is null, anything else means none
 /// is. `values` is read with `.get`, so a knob that is absent counts as null.
-pub fn dataset_cross_problems(values: &Record) -> Result<Vec<WireText>, Failure> {
+pub fn dataset_cross_problems(values: &Record) -> Result<Vec<String>, Failure> {
     if !values.is_object() {
         return Err(no_method(values, "get"));
     }
@@ -1198,7 +1123,7 @@ pub fn dataset_cross_problems(values: &Record) -> Result<Vec<WireText>, Failure>
 }
 
 /// The cross rule over a reader of the dataset knob values.
-fn cross_problems<'a, V: ResolveValue + 'a>(get: &dyn Fn(&str) -> &'a V) -> Vec<WireText> {
+fn cross_problems<'a, V: ResolveValue + 'a>(get: &dyn Fn(&str) -> &'a V) -> Vec<String> {
     let kind = get("dataset_kind");
     let rest = &DATASET_KNOBS[1..];
     if kind.is_text(DATASET_SYNTHETIC) {
@@ -1255,33 +1180,40 @@ fn dataset_runtime<V: ResolveValue>(values: &V) -> Result<V, ResolveError> {
             Err(no_method(values, "get"))
         }
     };
-    let record = |text: WireText| -> Result<V, ResolveError> {
+    let record = |text: String| -> Result<V, ResolveError> {
         let mut map = V::object();
         map.set("checked", V::from_text(text)?);
         Ok(map)
     };
     if get("dataset_kind")?.is_some_and(|value| value.is_text(DATASET_SYNTHETIC)) {
-        return record(wire_text("not_applicable(synthetic)"));
+        return record(String::from("not_applicable(synthetic)"));
     }
     if get("dataset_source")?.is_some_and(|value| value.is_text("ephemeral")) {
-        return Err(preset_error(wire_text(
+        return Err(preset_error(String::from(
             "dataset_source=ephemeral 은 이번 개정에서 경로가 없다 — 벤치 컨테이너는 HF_HUB_OFFLINE=1 이고 임시 다운로드 경로를 아직 만들지 않았다(managed|custom 으로 원본을 두고 다시)",
         )).into());
     }
     let path = get("dataset_path")?
         .ok_or_else(|| key_error("dataset_path"))?
         .path()?;
-    if !pyfs::is_file(&path)? {
-        return Err(preset_error(cat!("dataset_path 가 없다(또는 파일이 아니다): ", path)).into());
+    if !fs::is_file(&path)? {
+        return Err(preset_error(cat!(
+            "dataset_path 가 없다(또는 파일이 아니다): ",
+            crate::cli::path_display(&path)
+        ))
+        .into());
     }
-    let os = pyfs::os_string(&path).map_err(|failure| failure.into_failure())?;
-    if rustix::fs::access(os.as_os_str(), rustix::fs::Access::READ_OK).is_err() {
-        return Err(preset_error(cat!("dataset_path 를 읽을 수 없다: ", path)).into());
+    if rustix::fs::access(path.as_os_str(), rustix::fs::Access::READ_OK).is_err() {
+        return Err(preset_error(cat!(
+            "dataset_path 를 읽을 수 없다: ",
+            crate::cli::path_display(&path)
+        ))
+        .into());
     }
-    let mut file = std::fs::File::open(&os).map_err(|error| {
+    let mut file = std::fs::File::open(&path).map_err(|error| {
         Failure::builtin(
             crate::pyfs::os_error_kind(&error),
-            &crate::cli::os_error_text(&error, &path),
+            &crate::cli::os_path_error(&error, &path),
         )
     })?;
     let mut digest = Context::new(&SHA256);
@@ -1305,11 +1237,11 @@ fn dataset_runtime<V: ResolveValue>(values: &V) -> Result<V, ResolveError> {
         ))
         .into());
     }
-    let size = std::fs::metadata(&os)
+    let size = std::fs::metadata(&path)
         .map_err(|error| {
             Failure::builtin(
                 crate::pyfs::os_error_kind(&error),
-                &crate::cli::os_error_text(&error, &path),
+                &crate::cli::os_path_error(&error, &path),
             )
         })?
         .len();
@@ -1353,17 +1285,17 @@ fn hex_lower(bytes: &[u8]) -> String {
 /// `validate_preset(doc, bindings)`: the violations of the closed schema (empty = pass). `bindings` is not read.
 ///
 /// The document is only read: a value is looked at where it lies, and a message is built only for a violation.
-pub fn validate_preset(doc: &Record, _bindings: &Record) -> Result<Vec<WireText>, Failure> {
+pub fn validate_preset(doc: &Record, _bindings: &Record) -> Result<Vec<String>, Failure> {
     match doc.project_checked() {
         Ok(native) => validate_document(&native),
         Err(_) => validate_document(doc),
     }
 }
 
-fn validate_document<V: ValidationValue>(top: &V) -> Result<Vec<WireText>, Failure> {
-    let mut problems: Vec<WireText> = Vec::new();
+fn validate_document<V: ValidationValue>(top: &V) -> Result<Vec<String>, Failure> {
+    let mut problems: Vec<String> = Vec::new();
     if !top.is_object() {
-        return Ok(vec![wire_text("프리셋 최상위가 객체가 아니다")]);
+        return Ok(vec![String::from("프리셋 최상위가 객체가 아니다")]);
     }
     if !keys_exactly(top, &TOP_KEYS) {
         let top_contract = top.key_contract(&TOP_KEYS)?;
@@ -1409,7 +1341,7 @@ fn validate_document<V: ValidationValue>(top: &V) -> Result<Vec<WireText>, Failu
     let reasons_map = if reasons_map.object_len().is_some_and(|len| len != 0) {
         reasons_map
     } else {
-        problems.push(wire_text("reason_codes 는 비어 있지 않은 객체여야 한다"));
+        problems.push(String::from("reason_codes 는 비어 있지 않은 객체여야 한다"));
         V::null_ref()
     };
     for (code, description) in reasons_map.keyed_fields() {
@@ -1420,7 +1352,9 @@ fn validate_document<V: ValidationValue>(top: &V) -> Result<Vec<WireText>, Failu
                 " 는 [a-z][a-z0-9_]* 여야 한다"
             ));
         }
-        let description_ok = description.text_ref().is_some_and(|text| !text.is_blank());
+        let description_ok = description
+            .text_ref()
+            .is_some_and(|text| !text.trim().is_empty());
         if !description_ok {
             problems.push(cat!("근거 코드 ", code.repr(), " 의 설명이 비었다"));
         }
@@ -1436,7 +1370,7 @@ fn validate_document<V: ValidationValue>(top: &V) -> Result<Vec<WireText>, Failu
     }
     let knobs = field_of(top, "knobs");
     if !knobs.is_object() {
-        problems.push(wire_text("knobs 는 객체여야 한다"));
+        problems.push(String::from("knobs 는 객체여야 한다"));
         return Ok(problems);
     }
     let spec_names: Vec<&'static str> = KNOB_SPECS.iter().map(|spec| spec.name).collect();
@@ -1474,26 +1408,20 @@ fn validate_document<V: ValidationValue>(top: &V) -> Result<Vec<WireText>, Failu
 }
 
 /// `re.fullmatch(r"[a-z][a-z0-9_]*", code)`
-fn is_reason_code(code: &WireText) -> bool {
-    let points = code.code_points().collect::<Vec<_>>();
-    match points.split_first() {
-        Some((&first, rest)) => {
-            (u32::from('a')..=u32::from('z')).contains(&first)
-                && rest.iter().all(|&p| {
-                    (u32::from('a')..=u32::from('z')).contains(&p)
-                        || (u32::from('0')..=u32::from('9')).contains(&p)
-                        || p == u32::from('_')
-                })
-        }
-        None => false,
-    }
+fn is_reason_code(code: &str) -> bool {
+    code.as_bytes().split_first().is_some_and(|(&first, rest)| {
+        first.is_ascii_lowercase()
+            && rest
+                .iter()
+                .all(|&byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    })
 }
 
 fn validate_knob<V: ValidationValue>(
     spec: &KnobSpec,
     knob_map: &V,
     reason_codes: &V,
-    problems: &mut Vec<WireText>,
+    problems: &mut Vec<String>,
 ) -> Result<(), Failure> {
     let name = spec.name;
     let where_ = || format!("knobs.{name}");
@@ -1764,106 +1692,59 @@ fn validate_knob<V: ValidationValue>(
 /// `_grep_yaml_int(text, key)`: the value of a `key: value` line (a `# comment` cut off, quotes stripped), an
 /// integer when it is all digits, else the text; `None` when no such line. The dash spelling of the key is tried
 /// first, then the underscore one.
-pub fn grep_yaml_int(text: &WireText, key: &str) -> Result<Record, Failure> {
+pub fn grep_yaml_int(text: &str, key: &str) -> Result<Record, Failure> {
     Ok(match yaml_integer(text, key)? {
         YamlInteger::Absent => Record::Null,
         YamlInteger::Integer(number) => record_int(number),
-        YamlInteger::Text(text) => record_points(text),
+        YamlInteger::Text(text) => record_text(&text),
     })
 }
 
 enum YamlInteger {
     Absent,
     Integer(BigInt),
-    Text(WireText),
+    Text(String),
 }
 
-fn yaml_integer(text: &WireText, key: &str) -> Result<YamlInteger, Failure> {
+fn yaml_integer(text: &str, key: &str) -> Result<YamlInteger, Failure> {
     let underscored = key.replace('-', "_");
     for spelled in [key, underscored.as_str()] {
-        if let Some(raw) = find_key_value(&text.code_points().collect::<Vec<_>>(), spelled) {
-            let stripped = WireText::from_code_points(raw).strip();
-            let trimmed = strip_char(&strip_char(&stripped, u32::from('"')), u32::from('\''));
-            let digits = !trimmed.is_empty()
-                && trimmed
-                    .code_points()
-                    .collect::<Vec<_>>()
-                    .iter()
-                    .all(|&p| (u32::from('0')..=u32::from('9')).contains(&p));
-            return Ok(if digits {
+        if let Some(raw) = find_key_value(text, spelled) {
+            let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
+            return Ok(if all_digits(trimmed) {
                 YamlInteger::Integer(
-                    agent_runtime_support::decimal::int_from_code_points(trimmed.code_points())
-                        .map_err(Failure::from)?,
+                    agent_runtime_support::decimal::int_from_code_points(
+                        trimmed.chars().map(u32::from),
+                    )
+                    .map_err(Failure::from)?,
                 )
             } else {
-                YamlInteger::Text(trimmed)
+                YamlInteger::Text(trimmed.to_owned())
             });
         }
     }
     Ok(YamlInteger::Absent)
 }
 
-fn strip_char(text: &WireText, wanted: u32) -> WireText {
-    let points = text.code_points().collect::<Vec<_>>();
-    let start = points
-        .iter()
-        .position(|&p| p != wanted)
-        .unwrap_or(points.len());
-    let end = points
-        .iter()
-        .rposition(|&p| p != wanted)
-        .map_or(start, |last| last + 1);
-    WireText::from_code_points(points[start..end].to_vec())
-}
-
 /// `re.search(r"(?m)^\s*KEY\s*:\s*([^\n#]+)", text)` group 1 with the regex engine's backtracking: the first line
 /// start (the text start, or after a `\n`) where the pattern matches, `\s*` taking whitespace greedily and giving it
 /// back one character at a time when the value group cannot start.
-fn find_key_value(text: &[u32], key: &str) -> Option<Vec<u32>> {
-    let literal: Vec<u32> = key.chars().map(u32::from).collect();
-    let newline = u32::from('\n');
-    let hash = u32::from('#');
-    let mut starts = vec![0usize];
-    starts.extend(
-        text.iter()
-            .enumerate()
-            .filter(|(_, &p)| p == newline)
-            .map(|(at, _)| at + 1),
-    );
-    let skip_space = |from: usize| {
-        let mut at = from;
-        while at < text.len() && char::from_u32(text[at]).is_some_and(char::is_whitespace) {
-            at += 1;
-        }
-        at
-    };
+fn find_key_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let starts = std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1));
     for start in starts {
-        let key_at = skip_space(start);
-        if !text[key_at..].starts_with(&literal) {
+        let Some(after_key) = text[start..].trim_start().strip_prefix(key) else {
             continue;
-        }
-        let after_key = key_at + literal.len();
-        let colon_at = skip_space(after_key);
-        if text.get(colon_at) != Some(&u32::from(':')) {
+        };
+        let Some(tail) = after_key.trim_start().strip_prefix(':') else {
             continue;
+        };
+        let trimmed = tail.trim_start();
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            return trimmed.split(['\n', '#']).next();
         }
-        let first = colon_at + 1;
-        let widest = skip_space(first);
-        let mut begin = widest;
-        loop {
-            if let Some(&p) = text.get(begin) {
-                if p != newline && p != hash {
-                    let end = text[begin..]
-                        .iter()
-                        .position(|&q| q == newline || q == hash)
-                        .map_or(text.len(), |offset| begin + offset);
-                    return Some(text[begin..end].to_vec());
-                }
-            }
-            if begin == first {
-                break;
-            }
-            begin -= 1;
+        let skipped = &tail[..tail.len() - trimmed.len()];
+        if let Some((at, _)) = skipped.char_indices().rfind(|(_, ch)| *ch != '\n') {
+            return tail[at..].split(['\n', '#']).next();
         }
     }
     None
@@ -1879,10 +1760,10 @@ pub fn serving_caps(serving_yaml: &Record, dry_run: &Record) -> Result<Record, F
 
 pub(crate) enum ServingCaps {
     Unavailable {
-        source: WireText,
+        source: String,
     },
     Declared {
-        source: WireText,
+        source: String,
         max_num_seqs: Option<BigInt>,
         max_model_len: Option<BigInt>,
     },
@@ -1898,14 +1779,14 @@ impl ServingCaps {
             Self::Unavailable { source } => {
                 record.set("max_num_seqs", Value::Null);
                 record.set("max_model_len", Value::Null);
-                record.set_record("source", JsonRecord::from_text(source));
+                record.set_record("source", JsonRecord::Native(Value::String(source)));
             }
             Self::Declared {
                 source,
                 max_num_seqs,
                 max_model_len,
             } => {
-                record.set_record("source", JsonRecord::from_text(source));
+                record.set_record("source", JsonRecord::Native(Value::String(source)));
                 record.set_record("max_num_seqs", cap(max_num_seqs));
                 record.set_record("max_model_len", cap(max_model_len));
             }
@@ -1918,7 +1799,7 @@ pub(crate) fn read_serving_caps(
     serving_yaml: &Record,
     dry_run: bool,
 ) -> Result<ServingCaps, Failure> {
-    let missing = !serving_yaml.is_truthy() || !pyfs::is_file(&path_of(serving_yaml)?)?;
+    let missing = !serving_yaml.is_truthy() || !fs::is_file(&path_of(serving_yaml)?)?;
     if missing {
         if dry_run {
             return Ok(ServingCaps::Unavailable {
@@ -1936,7 +1817,7 @@ pub(crate) fn read_serving_caps(
         )));
     }
     let path = path_of(serving_yaml)?;
-    let bytes = pyfs::read_bytes(&path)?;
+    let bytes = fs::read_bytes(&path)?;
     let text = decode_replace(&bytes);
     let source = cat!("declared(", serving_yaml.display_text(), ")");
     let read_limit = |key| match yaml_integer(&text, key)? {
@@ -1948,7 +1829,7 @@ pub(crate) fn read_serving_caps(
             " 의 ",
             key,
             "=",
-            value.repr(),
+            repr_str(&value),
             " 를 정수로 읽지 못했다"
         ))),
     };
@@ -1960,32 +1841,16 @@ pub(crate) fn read_serving_caps(
 }
 
 /// `bytes.decode("utf-8", errors="replace")` with universal newlines, as `Path.read_text` reads it.
-fn decode_replace(bytes: &[u8]) -> WireText {
-    let decoded = String::from_utf8_lossy(bytes);
-    let mut points: Vec<u32> = Vec::with_capacity(decoded.len());
-    let mut chars = decoded.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            points.push(u32::from('\n'));
-        } else {
-            points.push(u32::from(c));
-        }
-    }
-    WireText::from_code_points(points)
+fn decode_replace(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
 }
 
 // ── CLI value parsing ───────────────────────────────────────────────────────────
 
-fn all_digits(text: &WireText) -> bool {
-    !text.is_empty()
-        && text
-            .code_points()
-            .collect::<Vec<_>>()
-            .iter()
-            .all(|&p| (u32::from('0')..=u32::from('9')).contains(&p))
+fn all_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// `_parse_cli_value(name, raw)`: the text of a command-line value as the knob's type. Nothing (or only blanks) is
@@ -2000,39 +1865,48 @@ fn parse_knob<V: ResolveValue>(name: &V, raw: &V) -> Result<V, ResolveError> {
         name.check_hashable()?;
         return Err(Failure::Builtin(ErrorKind::KeyError, name.repr()).into());
     };
+    if raw.type_name() == "str" && raw.scalar_text().is_none() {
+        if spec.kind == "path" {
+            raw.path()?;
+            return Ok(raw.clone());
+        }
+        return Err(invalid_text().into());
+    }
     let text = raw.display_text();
-    if raw.is_null() || raw.type_name() == "str" && text.is_blank() {
+    if raw.is_null() || raw.type_name() == "str" && text.trim().is_empty() {
         return Ok(V::null());
     }
     let flag = || flag_of(spec.name);
     if spec.kind == "list" {
         let mut values = Vec::new();
-        for token in split_on(&text, u32::from(',')) {
-            let token = token.strip();
+        for token in text.split(',') {
+            let token = token.trim();
             if token.is_empty() {
                 continue;
             }
             if !all_digits(&token) {
-                return Err(preset_error(cat!(flag(), " 원소는 정수만: ", token.repr())).into());
+                return Err(preset_error(cat!(flag(), " 원소는 정수만: ", repr_str(token))).into());
             }
-            let number = agent_runtime_support::decimal::int_from_code_points(token.code_points())
-                .map_err(Failure::from)?;
+            let number =
+                agent_runtime_support::decimal::int_from_code_points(token.chars().map(u32::from))
+                    .map_err(Failure::from)?;
             values.push(V::from_integer(number)?);
         }
         return Ok(V::list(values));
     }
     if spec.value_type == ValueType::Int {
-        let stripped = text.strip();
+        let stripped = text.trim();
         if !all_digits(&stripped) {
             return Err(preset_error(cat!(flag(), " 는 정수다: ", raw.repr())).into());
         }
-        let number = agent_runtime_support::decimal::int_from_code_points(stripped.code_points())
-            .map_err(Failure::from)?;
+        let number =
+            agent_runtime_support::decimal::int_from_code_points(stripped.chars().map(u32::from))
+                .map_err(Failure::from)?;
         return Ok(V::from_integer(number)?);
     }
     if spec.value_type == ValueType::Dict {
         let refused = || preset_error(cat!(flag(), " 는 JSON 객체다: ", raw.repr()));
-        return match wire::from_code_points(text.code_points(), false) {
+        return match wire::from_code_points(text.chars().map(u32::from), false) {
             Ok(value @ Record::Object(_)) => Ok(V::from_open_record(value)?),
             Ok(_) => Err(refused().into()),
             Err(error) if !matches!(error, wire::Error::TooDeep { .. }) => Err(refused().into()),
@@ -2046,7 +1920,7 @@ fn parse_knob<V: ResolveValue>(name: &V, raw: &V) -> Result<V, ResolveError> {
             }
         };
     }
-    Ok(V::from_text(text.strip())?)
+    Ok(V::string(text.trim()))
 }
 
 /// `left + right` for the numbers a resolution adds (`bool` counts as 0 or 1); other types are the `TypeError`.
@@ -2071,36 +1945,14 @@ fn add_numbers(left: &Record, right: &Record) -> Result<Record, Failure> {
     )))
 }
 
-/// `text.split(separator)` for one code point.
-fn split_on(text: &WireText, separator: u32) -> Vec<WireText> {
-    text.code_points()
-        .collect::<Vec<_>>()
-        .split(|&p| p == separator)
-        .map(|part| WireText::from_code_points(part.to_vec()))
-        .collect()
-}
-
-/// `str.split(sep, 1)`: the text before and after the first separator.
-fn split_once(text: &WireText, separator: u32) -> Option<(WireText, WireText)> {
-    let points = text.code_points().collect::<Vec<_>>();
-    let at = points.iter().position(|&p| p == separator)?;
-    Some((
-        WireText::from_code_points(points[..at].to_vec()),
-        WireText::from_code_points(points[at + 1..].to_vec()),
-    ))
-}
-
 /// The items of a repeated option as texts: `it in items or []`.
-fn item_texts(items: &Record, option: &str) -> Result<Vec<WireText>, Failure> {
-    let _ = option;
+fn item_texts(items: &Record) -> Result<Vec<&str>, Failure> {
     match items {
         Record::Null => Ok(Vec::new()),
         Record::Array(list) => list
             .iter()
             .map(|entry| match entry {
-                Record::String(text) => {
-                    Ok(WireText::from_code_points(text.code_points().collect()))
-                }
+                Record::String(text) => text.as_str().ok_or_else(invalid_text),
                 other => Err(type_error(&format!(
                     "argument of type '{}' is not iterable",
                     other.type_name()
@@ -2118,31 +1970,27 @@ fn item_texts(items: &Record, option: &str) -> Result<Vec<WireText>, Failure> {
 /// `_parse_knob_reasons(items)`: `KNOB=CODE` texts as a dict (the same knob twice must agree).
 pub fn parse_knob_reasons(items: &Record) -> Result<Record, Failure> {
     let mut out = Record::Object(Vec::new());
-    for text in item_texts(items, "--knob-reason")? {
-        let Some((knob, code)) = split_once(&text, u32::from('=')) else {
+    for text in item_texts(items)? {
+        let Some((knob, code)) = text.split_once('=') else {
             return Err(preset_error(cat!(
                 "--knob-reason 은 KNOB=CODE 모양이다: ",
-                text.repr()
+                repr_str(text)
             )));
         };
-        let (knob, code) = (knob.strip(), code.strip());
-        let known = knob
-            .to_utf8()
-            .as_deref()
-            .is_some_and(|name| knob_spec(name).is_some());
+        let (knob, code) = (knob.trim(), code.trim());
+        let known = knob_spec(knob).is_some();
         if !known {
             let names: Vec<&str> = sorted_knob_names();
             return Err(preset_error(cat!(
                 "--knob-reason 의 knob ",
-                knob.repr(),
+                repr_str(knob),
                 " 를 모른다(",
                 names_repr(&names),
                 ")"
             )));
         }
-        let key = knob.to_utf8().unwrap_or_default();
-        if let Some(existing) = out.get(&key) {
-            if !is_str(existing, &code.to_utf8().unwrap_or_default()) {
+        if let Some(existing) = out.get(knob) {
+            if !is_str(existing, code) {
                 return Err(preset_error(cat!(
                     "--knob-reason ",
                     knob,
@@ -2150,7 +1998,7 @@ pub fn parse_knob_reasons(items: &Record) -> Result<Record, Failure> {
                 )));
             }
         }
-        out.set(&key, record_points(code));
+        out.set(knob, record_text(code));
     }
     Ok(out)
 }
@@ -2165,32 +2013,28 @@ fn sorted_knob_names() -> Vec<&'static str> {
 /// `_parse_pins(items)`: `KNOB=VALUE` texts as a dict (each knob once); the values stay raw text.
 pub fn parse_pins(items: &Record) -> Result<Record, Failure> {
     let mut out = Record::Object(Vec::new());
-    for text in item_texts(items, "--pin")? {
-        let Some((knob, raw)) = split_once(&text, u32::from('=')) else {
+    for text in item_texts(items)? {
+        let Some((knob, raw)) = text.split_once('=') else {
             return Err(preset_error(cat!(
                 "--pin 은 KNOB=VALUE 모양이다: ",
-                text.repr()
+                repr_str(text)
             )));
         };
-        let (knob, raw) = (knob.strip(), raw.strip());
-        let known = knob
-            .to_utf8()
-            .as_deref()
-            .is_some_and(|name| knob_spec(name).is_some());
+        let (knob, raw) = (knob.trim(), raw.trim());
+        let known = knob_spec(knob).is_some();
         if !known {
             return Err(preset_error(cat!(
                 "--pin 의 knob ",
-                knob.repr(),
+                repr_str(knob),
                 " 를 모른다(",
                 names_repr(&sorted_knob_names()),
                 ")"
             )));
         }
-        let key = knob.to_utf8().unwrap_or_default();
-        if out.get(&key).is_some() {
+        if out.get(knob).is_some() {
             return Err(preset_error(cat!("--pin ", knob, " 가 두 번 왔다")));
         }
-        out.set(&key, record_points(raw));
+        out.set(knob, record_text(raw));
     }
     Ok(out)
 }
@@ -2202,7 +2046,7 @@ pub fn parse_pins(items: &Record) -> Result<Record, Failure> {
 pub struct CampaignPins {
     pub campaign: Option<Record>,
     pub pins: Record,
-    pub note: WireText,
+    pub note: String,
 }
 
 /// `_campaign_pins(campaign_id, repo_root)`: the knob pins of the campaign declaration. A declaration that exists
@@ -2217,7 +2061,7 @@ pub fn campaign_pins(
             return Ok(CampaignPins {
                 campaign: None,
                 pins: Record::Object(Vec::new()),
-                note: note.into(),
+                note,
             })
         }
         BudgetDeclaration::Read { campaign, budgets } => (campaign, budgets),
@@ -2238,7 +2082,7 @@ pub fn campaign_pins(
     for (key, value) in pins.members() {
         let key_value = Record::String(key.clone());
         if is_str(&key_value, "repeats") {
-            return Err(preset_error(wire_text(
+            return Err(preset_error(String::from(
                 "budgets.bench_pins.repeats 는 두 번째 자리다 — 반복 수 핀은 budgets.repeats 하나다",
             )));
         }
@@ -2274,7 +2118,7 @@ pub fn campaign_pins(
     Ok(CampaignPins {
         campaign: Some(campaign),
         pins,
-        note: WireText::default(),
+        note: String::default(),
     })
 }
 
@@ -2486,7 +2330,7 @@ impl<'a> ResolutionReads<'a> {
 }
 
 struct KnobRecord<V> {
-    name: WireText,
+    name: String,
     entries: V,
 }
 
@@ -2549,14 +2393,14 @@ pub(crate) trait ResolveValue: Clone + ResolveInput {
     }
     fn to_open_record(&self) -> Record;
     fn into_record(self) -> JsonRecord;
-    fn path(&self) -> Result<WireText, Failure>;
-    fn from_text(text: WireText) -> Result<Self, ProjectionError> {
-        Self::from_open_record(record_points(text))
+    fn path(&self) -> Result<PathBuf, Failure>;
+    fn from_text(text: String) -> Result<Self, ProjectionError> {
+        Ok(Self::string(&text))
     }
     fn set(&mut self, key: &str, value: Self);
-    fn insert(&mut self, key: WireText, value: Self) -> Result<(), ProjectionError>;
+    fn insert(&mut self, key: String, value: Self) -> Result<(), ProjectionError>;
     fn field(&self, key: &str) -> Option<&Self>;
-    fn entries(&self, attribute: &str) -> Result<Vec<(WireText, Self)>, Failure>;
+    fn entries(&self, attribute: &str) -> Result<Vec<(String, Self)>, Failure>;
     fn items(&self) -> Result<Vec<Self>, Failure>;
     fn required(&self, key: &str) -> Result<Self, Failure>;
     fn is_object(&self) -> bool;
@@ -2565,17 +2409,18 @@ pub(crate) trait ResolveValue: Clone + ResolveInput {
     fn is_text(&self, value: &str) -> bool;
     fn is_truthy(&self) -> bool;
     fn type_name(&self) -> &'static str;
-    fn display_text(&self) -> WireText;
+    fn scalar_text(&self) -> Option<&str>;
+    fn display_text(&self) -> String;
     fn repr(&self) -> String;
     fn equal(&self, other: &Self) -> bool;
     fn same_or_equal(&self, other: &Self) -> bool;
     fn check_hashable(&self) -> Result<(), Failure>;
     fn normalized(&self) -> Result<Self, Failure>;
     fn compare(&self, op: Compare, other: &Self) -> Result<bool, Failure>;
-    fn decimal_text(&self) -> Result<WireText, Failure>;
+    fn decimal_text(&self) -> Result<String, Failure>;
     fn sort(values: &mut Vec<Self>) -> Result<(), Failure>;
     fn sorted_unique(values: Vec<Self>) -> Result<Vec<Self>, Failure>;
-    fn shell_text(&self) -> WireText;
+    fn shell_text(&self) -> String;
     fn add(left: &Self, right: &Self) -> Result<Self, ResolveError> {
         Ok(Self::from_open_record(add_numbers(
             &left.to_open_record(),
@@ -2612,9 +2457,9 @@ impl ResolveValue for Value {
     fn into_record(self) -> JsonRecord {
         JsonRecord::Native(self)
     }
-    fn path(&self) -> Result<WireText, Failure> {
+    fn path(&self) -> Result<PathBuf, Failure> {
         self.as_str()
-            .map(|text| pyfs::normalize(&wire_text(text)))
+            .map(|text| fs::normalize(Path::new(text)))
             .ok_or_else(|| {
                 type_error(&format!(
                     "expected str, bytes or os.PathLike object, not {}",
@@ -2632,11 +2477,8 @@ impl ResolveValue for Value {
         }
         Self::from_open_record(record_int(number))
     }
-    fn from_text(text: WireText) -> Result<Self, ProjectionError> {
-        match text.to_utf8() {
-            Some(text) => Ok(Self::String(text)),
-            None => Self::from_open_record(record_points(text)),
-        }
+    fn from_text(text: String) -> Result<Self, ProjectionError> {
+        Ok(Self::String(text))
     }
     fn add(left: &Self, right: &Self) -> Result<Self, ResolveError> {
         if let (Some(left), Some(right)) = (preset_integer(left), preset_integer(right)) {
@@ -2665,19 +2507,19 @@ impl ResolveValue for Value {
         ))
         .into())
     }
-    fn shell_text(&self) -> WireText {
+    fn shell_text(&self) -> String {
         match self {
             Self::Array(items) => {
-                let mut text = WireText::default();
+                let mut text = String::default();
                 for (index, item) in items.iter().enumerate() {
                     if index > 0 {
                         text.push_str(",");
                     }
-                    text.push_text(&item.display_text());
+                    text.push_str(&item.display_text());
                 }
                 text
             }
-            Self::Null => WireText::default(),
+            Self::Null => String::default(),
             other => other.display_text(),
         }
     }
@@ -2686,11 +2528,7 @@ impl ResolveValue for Value {
             .expect("preset record")
             .insert(key.to_owned(), value);
     }
-    fn insert(&mut self, key: WireText, value: Self) -> Result<(), ProjectionError> {
-        let key = match Self::from_text(key)? {
-            Self::String(key) => key,
-            _ => unreachable!("converted a string"),
-        };
+    fn insert(&mut self, key: String, value: Self) -> Result<(), ProjectionError> {
         self.as_object_mut()
             .expect("preset record")
             .insert(key, value);
@@ -2699,11 +2537,11 @@ impl ResolveValue for Value {
     fn field(&self, key: &str) -> Option<&Self> {
         self.get(key)
     }
-    fn entries(&self, attribute: &str) -> Result<Vec<(WireText, Self)>, Failure> {
+    fn entries(&self, attribute: &str) -> Result<Vec<(String, Self)>, Failure> {
         let map = self.as_object().ok_or_else(|| no_method(self, attribute))?;
         Ok(map
             .iter()
-            .map(|(key, value)| (wire_text(key), value.clone()))
+            .map(|(key, value)| (key.clone(), value.clone()))
             .collect())
     }
     fn items(&self) -> Result<Vec<Self>, Failure> {
@@ -2751,8 +2589,11 @@ impl ResolveValue for Value {
     fn type_name(&self) -> &'static str {
         policy_publisher::json::type_name(self)
     }
-    fn display_text(&self) -> WireText {
-        crate::report_support::display_json(self).into()
+    fn scalar_text(&self) -> Option<&str> {
+        self.as_str()
+    }
+    fn display_text(&self) -> String {
+        crate::report_support::display_json(self)
     }
     fn repr(&self) -> String {
         self.to_open_record().repr()
@@ -2790,9 +2631,9 @@ impl ResolveValue for Value {
         }
         compare_records(op, &self.to_open_record(), &other.to_open_record())
     }
-    fn decimal_text(&self) -> Result<WireText, Failure> {
+    fn decimal_text(&self) -> Result<String, Failure> {
         if let Some(integer) = preset_integer(self) {
-            return Ok(wire_text(&integer.to_string()));
+            return Ok(integer.to_string());
         }
         percent_d(&self.to_open_record())
     }
@@ -2956,33 +2797,23 @@ impl ResolveValue for Record {
     fn into_record(self) -> JsonRecord {
         JsonRecord::Open(self)
     }
-    fn path(&self) -> Result<WireText, Failure> {
+    fn path(&self) -> Result<PathBuf, Failure> {
         path_of(self)
     }
-    fn shell_text(&self) -> WireText {
+    fn shell_text(&self) -> String {
         shell_text(self)
     }
     fn set(&mut self, key: &str, value: Self) {
         Record::set(self, key, value);
     }
-    fn insert(&mut self, key: WireText, value: Self) -> Result<(), ProjectionError> {
-        let Self::Object(fields) = self else {
-            unreachable!("preset record")
-        };
-        if let Some((_, old)) = fields
-            .iter_mut()
-            .find(|(name, _)| name.code_points().eq(key.code_points()))
-        {
-            *old = value;
-        } else {
-            fields.push((Text::from_code_points(key.code_points().collect()), value));
-        }
+    fn insert(&mut self, key: String, value: Self) -> Result<(), ProjectionError> {
+        Record::set(self, &key, value);
         Ok(())
     }
     fn field(&self, key: &str) -> Option<&Self> {
         self.get(key)
     }
-    fn entries(&self, attribute: &str) -> Result<Vec<(WireText, Self)>, Failure> {
+    fn entries(&self, attribute: &str) -> Result<Vec<(String, Self)>, Failure> {
         if !self.is_object() {
             return Err(no_method(self, attribute));
         }
@@ -2990,12 +2821,11 @@ impl ResolveValue for Record {
             .members()
             .iter()
             .map(|(key, value)| {
-                (
-                    WireText::from_code_points(key.code_points().collect()),
-                    value.clone(),
-                )
+                key.as_str()
+                    .map(|key| (key.to_owned(), value.clone()))
+                    .ok_or_else(invalid_text)
             })
-            .collect())
+            .collect::<Result<_, _>>()?)
     }
     fn items(&self) -> Result<Vec<Self>, Failure> {
         list_items(self)
@@ -3021,8 +2851,11 @@ impl ResolveValue for Record {
     fn type_name(&self) -> &'static str {
         Record::type_name(self)
     }
-    fn display_text(&self) -> WireText {
-        JsonField::Open(self).display_text().into()
+    fn scalar_text(&self) -> Option<&str> {
+        self.text().and_then(Text::as_str)
+    }
+    fn display_text(&self) -> String {
+        JsonField::Open(self).display_text()
     }
     fn repr(&self) -> String {
         Record::repr(self)
@@ -3048,7 +2881,7 @@ impl ResolveValue for Record {
     fn compare(&self, op: Compare, other: &Self) -> Result<bool, Failure> {
         compare_records(op, self, other)
     }
-    fn decimal_text(&self) -> Result<WireText, Failure> {
+    fn decimal_text(&self) -> Result<String, Failure> {
         percent_d(self)
     }
     fn sort(values: &mut Vec<Self>) -> Result<(), Failure> {
@@ -3104,15 +2937,15 @@ fn resolve_with<V: ResolveValue>(
     }
     let knob_reasons = resolve_object_or_empty(knob_reasons)?;
     let cli_pins = resolve_object_or_empty(cli_pins)?;
-    let pinned_text_present = pinned_by.is_truthy() && !pinned_by.display_text().strip().is_empty();
+    let pinned_text_present = pinned_by.is_truthy() && !pinned_by.display_text().trim().is_empty();
     if !cli_pins.is_empty() && !pinned_text_present {
-        return Err(preset_error(wire_text(
+        return Err(preset_error(String::from(
             "--pin 은 --pinned-by <사람 발화 전사> 와 함께만 쓴다(귀속 없는 핀은 Agent 선택이다)",
         ))
         .into());
     }
     if pinned_by.is_truthy() && cli_pins.is_empty() {
-        return Err(preset_error(wire_text(
+        return Err(preset_error(String::from(
             "--pinned-by 는 --pin KNOB=VALUE 와 함께 쓴다(무엇을 핀했는지 없다)",
         ))
         .into());
@@ -3127,7 +2960,7 @@ fn resolve_with<V: ResolveValue>(
     let knob_entries = knobs_value.entries("items")?;
     for (name_text, spec) in &knob_entries {
         let name_value = V::from_text(name_text.clone())?;
-        let name_utf8 = name_text.to_utf8().unwrap_or_default();
+        let name_utf8 = name_text.as_str();
         let kind = required(spec, "kind")?;
         let is_list = is_text(&kind, "list");
         let mut grade_of: GradeMap<'_, V> = GradeMap::default();
@@ -3137,9 +2970,9 @@ fn resolve_with<V: ResolveValue>(
                 Cow::Owned(required(&option, "grade")?),
             )?;
         }
-        let cli_raw = lookup(cli, &name_utf8)?;
+        let cli_raw = lookup(cli, name_utf8)?;
         let cli_value = parse_knob(&name_value, &cli_raw)?;
-        let pin_value = match cli_pins.field(&name_utf8) {
+        let pin_value = match cli_pins.field(name_utf8) {
             Some(raw) => parse_knob(&name_value, raw)?,
             None => V::null(),
         };
@@ -3147,11 +2980,11 @@ fn resolve_with<V: ResolveValue>(
         let cli_present = !cli_value.is_null();
         if pin_present && cli_present && !resolve_eq(&cli_value, &pin_value) {
             return Err(preset_error(cat!(
-                flag_of(&name_utf8),
+                flag_of(name_utf8),
                 "=",
                 cli_value.repr(),
                 "(Agent) 와 --pin ",
-                name_utf8.as_str(),
+                name_utf8,
                 "=",
                 pin_value.repr(),
                 "(사람)가 다르다 — 사람 핀을 조용히 덮지 않는다"
@@ -3160,7 +2993,7 @@ fn resolve_with<V: ResolveValue>(
         }
         let mut rec = V::object();
         rec.set("owner", required(spec, "owner")?);
-        let campaign_pin = campaign_pins.field(&name_utf8);
+        let campaign_pin = campaign_pins.field(name_utf8);
         let campaign_pin_listed = campaign_pin.is_some();
         if name_utf8 == "bench_budget_mib"
             && !is_text(tool, "guidellm")
@@ -3232,7 +3065,7 @@ fn resolve_with<V: ResolveValue>(
                 "preset"
             };
             value = V::from_integer(resolved.count)?;
-            rec.set("repeats_source", V::from_text(resolved.source.into())?);
+            rec.set("repeats_source", V::from_text(resolved.source)?);
         } else if pin_present {
             source = "cli_pin";
             value = pin_value.clone();
@@ -3244,13 +3077,13 @@ fn resolve_with<V: ResolveValue>(
         } else if let Some(listed) = campaign_pin.filter(|v| !v.is_null()) {
             if cli_present && !resolve_eq(&cli_value, listed) {
                 return Err(preset_error(cat!(
-                    flag_of(&name_utf8),
+                    flag_of(name_utf8),
                     ": Agent 선택 ",
                     cli_value.repr(),
                     " 가 사람 핀(campaigns/",
                     campaign_id_output.display_text(),
                     " budgets.bench_pins.",
-                    name_utf8.as_str(),
+                    name_utf8,
                     "=",
                     listed.repr(),
                     ")과 다르다 — 조용히 덮어쓰지 않는다(사람 핀이면 --pinned-by 로 귀속을 밝혀라)"
@@ -3262,7 +3095,7 @@ fn resolve_with<V: ResolveValue>(
         } else if cli_present {
             source = "agent";
             value = cli_value.clone();
-        } else if !required(spec, "default")?.is_null() || is_dataset_knob(&name_utf8) {
+        } else if !required(spec, "default")?.is_null() || is_dataset_knob(name_utf8) {
             source = "preset";
             value = required(spec, "default")?;
         } else {
@@ -3271,7 +3104,7 @@ fn resolve_with<V: ResolveValue>(
                 .map(|option| required(option, "value"))
                 .collect::<Result<_, _>>()?;
             return Err(preset_error(cat!(
-                flag_of(&name_utf8),
+                flag_of(name_utf8),
                 " 는 필수다 — 프리셋 ",
                 preset_label,
                 " 에 기본값이 없다(기본값 없음 결정). 선택지: ",
@@ -3306,7 +3139,7 @@ fn resolve_with<V: ResolveValue>(
         }
         if !outside.is_empty() {
             return Err(preset_error(cat!(
-                flag_of(&name_utf8),
+                flag_of(name_utf8),
                 "=",
                 V::list(outside).repr(),
                 " 가 프리셋 ",
@@ -3335,7 +3168,7 @@ fn resolve_with<V: ResolveValue>(
                 .filter(|code| !code.is_text(HUMAN_PIN_REASON))
                 .cloned()
                 .collect();
-            let mut given = knob_reasons.field(&name_utf8).cloned().unwrap_or(V::null());
+            let mut given = knob_reasons.field(name_utf8).cloned().unwrap_or(V::null());
             let default = required(spec, "default")?;
             let is_default = if default.is_null() {
                 false
@@ -3352,16 +3185,16 @@ fn resolve_with<V: ResolveValue>(
             };
             if given.is_null() {
                 if !is_default {
-                    let joined: Vec<WireText> = agent_reasons
+                    let joined: Vec<String> = agent_reasons
                         .iter()
                         .map(ResolveValue::display_text)
                         .collect();
-                    let mut text = WireText::default();
+                    let mut text = String::default();
                     for (index, code) in joined.iter().enumerate() {
                         if index > 0 {
                             text.push_str("|");
                         }
-                        text.push_text(code);
+                        text.push_str(code);
                     }
                     let shown = if is_list {
                         V::list(vals.clone()).display_text()
@@ -3369,11 +3202,11 @@ fn resolve_with<V: ResolveValue>(
                         vals[0].display_text()
                     };
                     return Err(preset_error(cat!(
-                        flag_of(&name_utf8),
+                        flag_of(name_utf8),
                         "=",
                         shown,
                         " 는 Agent 선택인데 근거 코드가 없다 — --knob-reason ",
-                        name_utf8.as_str(),
+                        name_utf8,
                         "=<",
                         text,
                         ">"
@@ -3385,7 +3218,7 @@ fn resolve_with<V: ResolveValue>(
             if !resolve_contains(&reasons_allowed, &given) || is_text(&given, HUMAN_PIN_REASON) {
                 return Err(preset_error(cat!(
                     "--knob-reason ",
-                    name_utf8.as_str(),
+                    name_utf8,
                     "=",
                     given.display_text(),
                     " 는 이 knob 의 Agent 근거 코드가 아니다(허용 ",
@@ -3407,7 +3240,7 @@ fn resolve_with<V: ResolveValue>(
                     ""
                 };
                 return Err(preset_error(cat!(
-                    flag_of(&name_utf8),
+                    flag_of(name_utf8),
                     "=",
                     V::list(escalated).display_text(),
                     " 는 escalate 등급이다 — 사람 핀(--pinned-by · campaign.yaml budgets.bench_pins)으로만 열린다",
@@ -3421,7 +3254,7 @@ fn resolve_with<V: ResolveValue>(
                 .collect();
             if !confirm.is_empty() && !approved_by.is_truthy() {
                 return Err(preset_error(cat!(
-                    flag_of(&name_utf8),
+                    flag_of(name_utf8),
                     "=",
                     V::list(confirm).display_text(),
                     " 는 confirm 등급이다 — 셀별 사전 승인(사람 발화 전사 --approved-by)이 있을 때만 Agent 가 고른다"
@@ -3483,7 +3316,7 @@ fn resolve_with<V: ResolveValue>(
                 );
                 if vals.is_empty() {
                     return Err(preset_error(cat!(
-                        flag_of(&name_utf8),
+                        flag_of(name_utf8),
                         ": 상한 필터 뒤 남은 레벨이 없다"
                     ))
                     .into());
@@ -3544,7 +3377,7 @@ fn resolve_with<V: ResolveValue>(
         let source_text = lookup(serving, "source")?;
         let record = records
             .iter_mut()
-            .find(|record| record.name.matches_text("input_len"))
+            .find(|record| record.name == "input_len")
             .ok_or_else(|| key_error("input_len"))?;
         if model_len.is_null() {
             record.entries.set(
@@ -3596,12 +3429,12 @@ fn resolve_with<V: ResolveValue>(
     }
     let cross = cross_problems(&|name| dataset.field(name).expect("collected dataset knob"));
     if !cross.is_empty() {
-        let mut joined = WireText::default();
+        let mut joined = String::default();
         for (index, problem) in cross.iter().enumerate() {
             if index > 0 {
                 joined.push_str("; ");
             }
-            joined.push_text(problem);
+            joined.push_str(problem);
         }
         return Err(preset_error(cat!("데이터셋 knob 해소값 ", joined)).into());
     }
@@ -3625,15 +3458,15 @@ fn resolve_with<V: ResolveValue>(
     } else {
         dataset_runtime(&dataset)?
     };
-    let agent_chosen: HashSet<Vec<u32>> = records
+    let agent_chosen: HashSet<&str> = records
         .iter()
         .filter(|record| matches!(record.entries.field("source"), Some(source) if is_text(source, "agent")))
-        .map(|record| record.name.code_points().collect())
+        .map(|record| record.name.as_str())
         .collect();
     let mut stray: Vec<V> = knob_reasons
         .entries("items")?
         .into_iter()
-        .filter(|(name, _)| !agent_chosen.contains(&name.code_points().collect::<Vec<_>>()))
+        .filter(|(name, _)| !agent_chosen.contains(name.as_str()))
         .map(|(name, _)| V::from_text(name))
         .collect::<Result<_, _>>()?;
     if !stray.is_empty() {
@@ -3689,14 +3522,14 @@ fn list_items(value: &Record) -> Result<Vec<Record>, Failure> {
 
 /// `"%d" % value`: the integer text of a number (a `float` truncates, a `bool` is 0 or 1); anything else is the
 /// `TypeError` Python raises.
-fn percent_d(value: &Record) -> Result<WireText, Failure> {
+fn percent_d(value: &Record) -> Result<String, Failure> {
     match value {
-        Record::Integer(number) => Ok(wire_text(&number.to_string())),
-        Record::Bool(flag) => Ok(wire_text(if *flag { "1" } else { "0" })),
+        Record::Integer(number) => Ok(number.to_string()),
+        Record::Bool(flag) => Ok(String::from(if *flag { "1" } else { "0" })),
         Record::Float(number) => {
             let integer =
                 agent_runtime_support::decimal::int_from_float(*number).map_err(Failure::from)?;
-            Ok(wire_text(&integer.to_string()))
+            Ok(integer.to_string())
         }
         other => Err(type_error(&format!(
             "%d format: a real number is required, not {}",
@@ -3706,19 +3539,19 @@ fn percent_d(value: &Record) -> Result<WireText, Failure> {
 }
 
 /// The `KEY<US>VALUE` text of a resolved value for the shell lines (`,`-joined list, empty for `None`).
-pub fn shell_text(value: &Record) -> WireText {
+pub fn shell_text(value: &Record) -> String {
     match value {
         Record::Array(items) => {
-            let mut text = WireText::default();
+            let mut text = String::default();
             for (index, entry) in items.iter().enumerate() {
                 if index > 0 {
                     text.push_str(",");
                 }
-                text.push_text(&entry.display_text());
+                text.push_str(&entry.display_text());
             }
             text
         }
-        Record::Null => WireText::default(),
+        Record::Null => String::default(),
         other => other.display_text(),
     }
 }
