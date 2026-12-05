@@ -3776,7 +3776,139 @@
           "provenance": "agent-judged"
         },
         {
+          "file": ".claude/rust/runtime-support/src/failure.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
           "file": ".claude/rust/runtime-support/src/lib.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pycall.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pydyn.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pyformat.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pyjson.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pylower.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pynumber.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pyops.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pysort.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pystr.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pyvalue.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pyyaml/compose.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pyyaml/dump.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pyyaml/frames.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pyyaml/mod.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pyyaml/parser.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pyyaml/reader.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pyyaml/scanner.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pyyaml/sites.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/unicode_alnum_table.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/unicode_lower_table.rs",
+          "verdict": "common_promote",
+          "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/unicode_tables.rs",
           "verdict": "common_promote",
           "reason": "공통 Rust 크레이트(role-contract·runtime-support) 소스 폐포 — 양 토폴로지의 노드 자체 빌드 입력. ELF·캐시·인증은 포함하지 않는다",
           "provenance": "agent-judged"
@@ -4057,6 +4189,30 @@
         },
         {
           "file": ".claude/rust/role-contract/src/turn_budget.rs",
+          "verdict": "common_promote",
+          "reason": "공유 Q/T 크레이트(role-contract·runtime-support)의 H12 변경 — 양 토폴로지 노드 자체 빌드 입력",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pyvalue.rs",
+          "verdict": "common_promote",
+          "reason": "공유 Q/T 크레이트(role-contract·runtime-support)의 H12 변경 — 양 토폴로지 노드 자체 빌드 입력",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pyyaml/compose.rs",
+          "verdict": "common_promote",
+          "reason": "공유 Q/T 크레이트(role-contract·runtime-support)의 H12 변경 — 양 토폴로지 노드 자체 빌드 입력",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pyyaml/mod.rs",
+          "verdict": "common_promote",
+          "reason": "공유 Q/T 크레이트(role-contract·runtime-support)의 H12 변경 — 양 토폴로지 노드 자체 빌드 입력",
+          "provenance": "agent-judged"
+        },
+        {
+          "file": ".claude/rust/runtime-support/src/pyyaml/reader.rs",
           "verdict": "common_promote",
           "reason": "공유 Q/T 크레이트(role-contract·runtime-support)의 H12 변경 — 양 토폴로지 노드 자체 빌드 입력",
           "provenance": "agent-judged"
@@ -12180,6 +12336,12 @@
           "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/unicode-lowercase-boundary/expect.json",
           "verdict": "common_promote",
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤"
+        },
+        {
+          "verdict": "common_promote",
+          "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
+          "provenance": "agent-judged",
+          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/unicode-word-boundaries/expect.json"
         },
         {
           "provenance": "agent-judged",
